@@ -4,7 +4,6 @@ import * as path from "path";
 import { CLI_LIST, LOOP_PLUS_INTERACTIVE_MODE, type CliName, type InteractiveMode, MacTaskShell } from "./cli/types";
 import { migrateLegacyLoopJson } from "./loopLegacyMigration";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "./chatMessageLimit";
-import { normalizeDepartmentMaxEmployees, normalizeDepartmentMaxLeaders } from "./departmentSettings";
 import { normalizePromptInputHeight } from "./promptInputHeight";
 import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { withFileLockSync } from "./shared/fileLock";
@@ -47,10 +46,7 @@ export type ToolSettingsState = Partial<NotificationSettings> & {
   newTaskInteractiveMode?: NewTaskInteractiveMode;
   loopEnabled?: boolean;
   loopPlusEnabled?: boolean;
-  departmentEnabled?: boolean;
   loopPlusDecisionSubtaskMax?: number;
-  departmentMaxLeaders?: number;
-  departmentMaxEmployees?: number;
   humanInteractionTimeoutMinutes?: number;
   chatMessageLimit?: number;
   loopGroupChatMessageLimit?: number;
@@ -135,7 +131,6 @@ export function normalizeToolSettings(value: unknown): ToolSettingsState {
   }
   if (typeof record.loopEnabled === "boolean") normalized.loopEnabled = record.loopEnabled;
   if (typeof record.loopPlusEnabled === "boolean") normalized.loopPlusEnabled = record.loopPlusEnabled;
-  if (typeof record.departmentEnabled === "boolean") normalized.departmentEnabled = record.departmentEnabled;
   if (typeof record.historyRetentionDays === "number" || typeof record.historyRetentionDays === "string") {
     const parsed = typeof record.historyRetentionDays === "number"
       ? record.historyRetentionDays
@@ -154,12 +149,6 @@ export function normalizeToolSettings(value: unknown): ToolSettingsState {
     if (Number.isFinite(parsed)) {
       normalized.loopPlusDecisionSubtaskMax = Math.floor(parsed);
     }
-  }
-  if ("departmentMaxLeaders" in record) {
-    normalized.departmentMaxLeaders = normalizeDepartmentMaxLeaders(record.departmentMaxLeaders);
-  }
-  if ("departmentMaxEmployees" in record) {
-    normalized.departmentMaxEmployees = normalizeDepartmentMaxEmployees(record.departmentMaxEmployees);
   }
   if (
     typeof record.humanInteractionTimeoutMinutes === "number"

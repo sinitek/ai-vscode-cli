@@ -614,25 +614,11 @@ test("fills the execution model on a preloaded OpenCode prompt without duplicati
   assert.deepEqual(replacements, [message]);
 });
 
-test("department Owner transport leaves monitoring servers in Owner ownership and preserves output callbacks", async () => {
-  const events: string[] = [];
-  const ports = createRecordingPorts(events, {
-    prepareOpenCodeSubagentRuntime: async () => { assert.fail("EH must not prepare its own server for Owner execution"); },
-  });
-  await runOpenCodePromptTemplate(createInput(), createTarget(), { departmentProcessStream: ports.runCliStream }, ports);
-  assert.ok(events.includes("runCliStream"));
-  assert.ok(events.includes("appendBoundedUtf8Text"));
-  assert.equal(events.includes("prepareOpenCodeSubagentRuntime"), false);
-  assert.equal(events.includes("applyThinkingWorkspaceFiles"), false);
-  assert.equal(events.includes("maybeAutoCompactContextAfterPromptSuccess"), false);
-});
-
-for (const owned of [false, true]) {
-  test(`${owned ? "Owner" : "zero-budget ordinary"} stream cannot retry despite a positive failure evaluation`, async () => {
+test("zero-budget ordinary stream cannot retry despite a positive failure evaluation", async () => {
     const events: string[] = [];
     let attempts = 0;
     const ports = createRecordingPorts(events, {
-      maxHiddenRetries: owned ? 3 : 0,
+      maxHiddenRetries: 0,
       runCliStream: (_cli, _prompt, handlers) => {
         attempts++;
         assert.equal(attempts, 1, "no invocation replay");
@@ -641,22 +627,21 @@ for (const owned of [false, true]) {
       },
       evaluateFailedAttempt: () => ({ hiddenRetryCount: 0, shouldRetry: true }),
     });
-    await runOpenCodePromptTemplate(createInput(), createTarget(), owned ? { departmentProcessStream: ports.runCliStream } : {}, ports);
+    await runOpenCodePromptTemplate(createInput(), createTarget(), {}, ports);
     assert.equal(attempts, 1);
     assert.ok(events.includes("finalizeFailedAttempt"));
     for (const event of ["recordFailedAttemptRetry", "waitForHiddenRetryDelay", "prepareHiddenRetry", "publishSystem", "logHiddenRetry"]) {
       assert.equal(events.includes(event), false, event);
     }
-  });
-}
+});
 
-test("Owner stream with no conclusion cannot recover a fresh session under an ordinary retry budget", async () => {
+test("ordinary Loop main stream with no conclusion cannot recover a fresh session without retry budget", async () => {
   const { resolveOpenCodeSuccessfulExitOutcome } = require("../../openCodeRunCompletion") as typeof import("../../openCodeRunCompletion");
   const events: string[] = [];
   const empty = { finalText: null, errorText: null, statusText: null, hasStructuredFinalAnswer: false };
   let attempts = 0;
   const ports = createRecordingPorts(events, {
-    maxHiddenRetries: 3,
+    maxHiddenRetries: 0,
     runCliStream: (_cli, _prompt, handlers) => {
       assert.equal(++attempts, 1);
       handlers.onExit(0);
@@ -665,9 +650,8 @@ test("Owner stream with no conclusion cannot recover a fresh session under an or
     parseOpenCodeRunOutput: () => empty,
     recoverOpenCodeMissingAssistantOutput: async () => empty,
     resolveOpenCodeSuccessfulExitOutcome,
-    shouldRecoverOpenCodeLoopMainSessionInFreshSession: () => { assert.fail("cannot replace an Owner session"); },
   });
-  await runOpenCodePromptTemplate(createInput({ taskRole: "main", loopTaskId: "leader" }), createTarget(), { departmentProcessStream: ports.runCliStream }, ports);
+  await runOpenCodePromptTemplate(createInput({ taskRole: "main", loopTaskId: "loop-main" }), createTarget(), {}, ports);
   assert.ok(events.includes("finalizeMissingFinalConclusion"));
   assert.equal(events.includes("publishMissingConclusionRetry"), false);
   assert.equal(events.includes("waitForHiddenRetryDelay"), false);

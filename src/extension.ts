@@ -1,18 +1,4 @@
-import { createDepartmentInteractiveRuntime, usesDepartmentInteractiveRuntime } from "./extensionHost/departmentinteractiveruntime";
-import { readDepartmentOrganizationStopFeedback } from "./extensionHost/departmentGroupChatProjection";
-import { createDepartmentProductionCleanup } from "./extensionHost/departmentproductioncleanup";
-import { fingerprintDepartmentExecutionSelection } from "./runtime/departmentexecutionidentity";
-import { createDepartmentCodexPreparation } from "./extensionHost/departmentcodexpreparation";
-import { createDepartmentExecutionProducer } from "./extensionHost/departmentexecutionproducer";
-import { leaderExecutionScopeKey } from "./extensionHost/departmentleaderexecutionledger";
-import { createDepartmentLeaderProductionHost } from "./extensionHost/departmentleaderproductionhost";
-import { createDepartmentLeaderNativeSessionValidator } from "./extensionHost/departmentleadernativesessionvalidation";
-import { createDepartmentExecutionResources } from "./extensionHost/departmentexecutionresources";
-import { sameExecution as sameDepartmentExecution } from "./runtime/departmentexecutionidentity";
-import { buildCliArgs as buildDepartmentProcessArgs } from "./cli/cliRunArgStrategies";
-import { createDepartmentProcessPreparation, startDepartmentProcessInvocation } from "./extensionHost/departmentprocesspreparation";
 import { splitConfiguredCliCommand } from "./cli/commandResolution";
-import { CONFIG_PATHS as DEPARTMENT_CONFIG_PATHS } from "./config/configPaths";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
 import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
@@ -181,21 +167,8 @@ import {
   type ToolSettingsState,
   updateToolSettings,
 } from "./toolSettings";
-import { DepartmentConfigurationSaveBarrier, getDepartmentSelectionContextRevision, invalidateDepartmentSelectionContext, validateDepartmentRoleCandidate } from "./departmentConfiguration";
-import { departmentRoleCliIssue, normalizeDepartmentMetadata, usesDepartmentOwner, type DepartmentExecutionActivity, type DepartmentMetadata } from "./department";
-import { createDepartmentRuntimeComposition, freezeDepartmentThinkingDefaults } from "./extensionHost/departmentruntimecomposition";
-import { DepartmentColdGenerationRecovery, describeDepartmentColdStopFailure } from "./extensionHost/departmentcoldgenerationrecovery";
-import { createDepartmentStoredLeaderIdentityReader } from "./extensionHost/departmentleaderstoredidentity";
-import { canPromoteDepartmentLeaderSession, canRestoreGroupChatLeaderTab, commitDepartmentLeaderSessionPromotion, isDepartmentLeaderMainContext, repairIdleDepartmentLeaderSession } from "./extensionHost/departmentLeaderSessionPromotion";
-import { DepartmentRuntimeStore } from "./extensionHost/departmentruntimestore";
-import { DepartmentExecutionRecovery } from "./extensionHost/departmentexecutionrecovery";
-import { createDepartmentProductionTaskStoreForHost } from "./extensionHost/departmentProductionTaskStore";
-import { readDepartmentHistoricalLeaderIds, readDepartmentHistoricalTask } from "./extensionHost/departmentHistoricalTaskStore";
-import { observeDepartmentExecution, type DepartmentTaskSourceState } from "./extensionHost/departmentExecutionObservation";
-import { prepareDepartmentTaskRecord } from "./extensionHost/departmentOwnedTaskRepository";
 import { readKnownOrdinaryLoopTaskRecord, type LoopTaskUserStopSource } from "./loopTaskStore";
 import { initializeLoopTaskLockRecovery, inspectLoopTaskIdentityOwnership, retryExitedLoopTaskLock } from "./loopTaskIdentityCatalog";
-import { normalizeDepartmentMaxEmployees, normalizeDepartmentMaxLeaders } from "./departmentSettings";
 import { assertModeAvailable } from "./modeAvailability";
 import {
   buildTimedOutHumanInteractionSubmission,
@@ -287,6 +260,7 @@ import { registerExtensionCommands } from "./commandRegistry";
 import { buildEditorContextState, buildLoopMainResumeText, buildLoopSubtaskBatchCompletedText, buildLoopSubtaskBatchStartedText, buildLoopSubtaskExecutionGroupStartedText, buildLoopSubtaskRetryText as buildLoopSubtaskRetryTextWithLimit, buildLoopSubtaskStartedText, buildLoopTaskCompletedText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, buildLoopTaskResumedText, buildLoopTaskStartedText, buildPanelStateWithDeps, buildSessionLabelFromPrompt, buildUserChatMessage, buildVibeModeTransitionPrompt, ensureLoopMainSubChatTranscriptWithDeps, formatLoopEstimatedRemainingRounds, buildPromptWithAutoContext as buildPromptWithAutoContextFromPanelStateBuilder, getLatestAssistantResponseForLongTermMemory, getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle, isCliName, maybeInjectLongTermMemoryForPromptWithEditorContext, normalizeLoopTaskId, resolveLoopConversationTabContextFromMessages, resolveLoopRunConversationTabContext, shouldUseFallbackSessionLabel as shouldUseFallbackSessionLabelWithSet, type LoopConversationTabContext } from "./panelStateBuilder";
 import { appendHiddenRetryErrorTraceMessage, buildHiddenRetryLimitMessage, buildHiddenRetryQueuedMessage, buildHiddenRetryStartedMessage, getAttemptFailureMessage, getErrorInfo, HIDDEN_RETRY_MAX_RETRIES, isAbortErrorInfo, isHiddenRetryEligibleAttempt, waitForHiddenRetryDelay } from "./promptRetry";
 import { isLoopResumePrompt, normalizeLoopResumePrompt } from "./loopTaskMessagePolicy";
+import { hasRetiredDepartmentIdentity, isRetiredDepartmentTab, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
 import { createLoopGroupChatPanelCoordinator, type ConfigLockResumeRequest } from "./extensionHost/loopGroupChatPanelCoordinator";
 import { readLoopTaskStoreResult } from "./loopTaskStore";
 import { applyLoopInvocationModelRouting, applyLoopModelRoutingToPrompt, applyLoopPromptThinkingToOriginProfile, getLoopModelSwitchThinkingOptions, type LoopModelSwitchOption } from "./loopModelSwitch";
@@ -314,14 +288,6 @@ let workspaceSettings: WorkspaceSettings = {};
 let configManagerPanel: ConfigManagerPanel | undefined;
 const loopGroupChatChatPanelsByTaskId = new Map<string, LoopGroupChatPanel>();
 let activeWorkspaceKey: string;
-let departmentWorkspaceGeneration = 0;
-const departmentSaveBarrier = new DepartmentConfigurationSaveBarrier();
-function getDepartmentConfigurationScope(): string {
-  return JSON.stringify([activeWorkspaceKey, departmentWorkspaceGeneration]);
-}
-function getDepartmentConfigurationIssue(): string | null {
-  return departmentSaveBarrier.issue(getDepartmentConfigurationScope());
-}
 let pendingWorkspaceKey: string | null = null;
 let lastResolvedWorkspaceCwd: string | undefined;
 let updateCheckOverride: { autoCheckUpdates?: boolean; autoUpdate?: boolean } | null = null;
@@ -639,9 +605,6 @@ function initializeSessionControllers(loggerReady: Promise<void>): void {
 export function activate(context: vscode.ExtensionContext): void {
   initializeLoopTaskLockRecovery(vscode.env?.machineId);
   const loggerReady = initLogger();
-  try { getDepartmentOwnershipIndex(); }
-  catch (error) { void loggerReady.then(() => logError("department-source-initialization-refused", { error: errorToMessage(error) })).catch(() => undefined); }
-  context.subscriptions.push({ dispose: () => { void departmentOwnershipIndex?.close().catch((error) => logError("department-owner-dispose-failed", { error: errorToMessage(error) })); } });
   isExtensionDeactivating = false;
   extensionContext = context;
   extensionUri = context.extensionUri;
@@ -780,8 +743,6 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 export async function deactivate(): Promise<void> {
   isExtensionDeactivating = true;
-  departmentExecutionProducer?.closeAll();
-  const departmentShutdown = departmentRuntimeComposition?.dispose();
   conversationTaskSummaries.dispose();
   void humanInteractionAttention?.dispose();
   humanInteractionAttention = undefined;
@@ -789,14 +750,6 @@ export async function deactivate(): Promise<void> {
   scheduledTaskScheduler?.stop();
   scheduledTaskScheduler = null;
   stopAllRuns();
-  const departmentDrained = await departmentShutdown;
-  if (departmentDrained === false) {
-    await logError("department-owner-close-blocked", { reason: "department-shutdown-drain-unconfirmed" });
-    return;
-  }
-  // Keep the owned task route available until stopped department runners finish persistence.
-  const ownerClosed = departmentOwnershipIndex?.close();
-  if (ownerClosed && !await ownerClosed) await logError("department-owner-close-blocked", { reason: "写者静止或事务恢复尚未确认，保留 owner marker" });
 }
 function stopAllRuns(): void {
   isExtensionDeactivating = true;
@@ -976,7 +929,7 @@ async function schedulePromptTask(
     ? normalizeVisibleInteractiveMode(message.interactiveMode)
     : getWorkspaceInteractiveMode(cli);
   if (interactiveMode === "department") {
-    return { error: "产研部定时任务入口尚未接入，任务未创建。" };
+    return { error: "该定时任务的模式已退役，任务未创建。" };
   }
   const store = readScheduledTasks();
   const activeTaskCount = store.tasks.filter((task) => task.status === "pending" || task.status === "running").length;
@@ -1089,7 +1042,7 @@ async function executeScheduledTask(task: ScheduledTaskRecord): Promise<void> {
     throw error instanceof Error ? error : new Error("定时任务模式已关闭，任务未执行。");
   }
   if (executionConfig.interactiveMode === "department") {
-    throw new Error("产研部定时任务入口尚未接入，任务未执行。");
+    throw new Error("该定时任务的模式已退役，任务未执行。");
   }
   const targetTabId = ensureScheduledTaskTargetTab(task);
   if (!targetTabId) {
@@ -1170,20 +1123,7 @@ async function handlePanelMessage(message: PanelMessage): Promise<void> {
     disposeInteractiveRunnerIfUnused,
     syncCurrentSessionWithActiveTab,
     getActiveConfigIdForCli,
-    getDepartmentConfigurationScope,
-    getDepartmentSelectionContextRevision,
-    invalidateDepartmentSelectionContext,
-    readDepartmentConfigBinding: (cli) => configService.readSharedConfigSelection(cli),
-    getDepartmentConfigurationIssue,
-    beginDepartmentConfigurationSave: (scope, role) => departmentSaveBarrier.begin(scope, role),
-    getDepartmentRoleCandidates: (cli, configId) => modelSettingsHost.getDepartmentRoleCandidates(cli, configId),
-    startDepartmentPrompt: (request) => createPerformanceTrace("department", request.cli, "director").measure("organization-start",
-      () => getDepartmentRuntimeComposition().startDepartmentPrompt(request)),
-    isDepartmentContinuation: (tabId) => getDepartmentRuntimeComposition().isDepartmentContinuation(tabId),
-    continueDepartmentPrompt: (request) => createPerformanceTrace("department", request.cli).measure("organization-continue",
-      () => getDepartmentRuntimeComposition().continueDepartmentPrompt(request)),
-    resolveDepartmentPromptConfiguration: async (request) => freezeDepartmentThinkingDefaults(
-      await modelSettingsHost.resolveDepartmentPromptConfiguration(request.cli, request.acceptancePlanSelectionId), getEffectiveThinkingMode),
+    isRetiredDepartmentTab: isRetiredDepartmentContinuation,
     selectCliModel,
     selectCliLoopModel,
     selectLoopSubtaskCli,
@@ -1447,18 +1387,12 @@ function buildPanelStateFromConfigState(
     getGlobalNotificationSettings: () => resolveNotificationSettings(readToolSettings()),
     getGlobalLoopEnabled: () => readToolSettings().loopEnabled !== false,
     getGlobalLoopPlusEnabled: () => readToolSettings().loopPlusEnabled !== false,
-    getGlobalDepartmentEnabled: () => readToolSettings().departmentEnabled === true,
     getGlobalHumanInteractionTimeoutMinutes,
     getGlobalHistoryRetentionDays: getHistoryRetentionDays,
     getGlobalChatMessageLimit: () => normalizeChatMessageLimit(readToolSettings().chatMessageLimit),
     getGlobalLoopGroupChatMessageLimit: () => normalizeChatMessageLimit(readToolSettings().loopGroupChatMessageLimit, LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT),
     getGlobalHideInstructionBubbles: () => readToolSettings().hideInstructionBubbles === true,
     getGlobalLoopPlusDecisionSubtaskMax,
-    getDepartmentConfigurationScope,
-    getDepartmentConfigurationIssue,
-    getDepartmentDirector: () => modelSettingsHost.getDepartmentDirectorForPanel(),
-    getGlobalDepartmentMaxLeaders: () => normalizeDepartmentMaxLeaders(readToolSettings().departmentMaxLeaders),
-    getGlobalDepartmentMaxEmployees: () => normalizeDepartmentMaxEmployees(readToolSettings().departmentMaxEmployees),
 
     getDebugLogging,
     getCliEnabledByName: () => readToolSettings().cliEnabledByName,
@@ -1692,14 +1626,13 @@ function cancelHumanInteractionForTab(tabId: string, statusText?: string): void 
 }
 
 const promptRunRuntimeHost = createPromptRunRuntimeHost({
-  isDepartmentOrganizationTask: (task) => Boolean(task.department || task.departmentInvalid),
   resumeWaitingClassicBatch: (taskId) => requireLoopOrchestrationHost().resumeWaitingBatch(taskId)
     || loopOrchestrationOwnership.getCount(taskId) > 0,
   decisionSubtaskMax: () => getEffectiveLoopPlusDecisionSubtaskMax(),
   getActiveWorkspaceKey: () => activeWorkspaceKey, getConversationTabById: (tabId) => getConversationTabById(tabId), getConversationTabs: () => ensureConversationTabs().tabs, createConversationTabId: () => createConversationTabId(), persistConversationTabsToWorkspaceSettings: () => persistConversationTabsToWorkspaceSettings(), postPanelState: () => postPanelState(), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), persistMessagesForTab: (cli, sessionId, tabId, messages) => persistMessagesForTab(cli, sessionId, tabId, messages), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), updatePendingSessionDraft: (tabId, patch, cli) => updatePendingSessionDraft(tabId, patch, cli), sendPanelMessage: (payload) => sendPanelMessage(payload), createMessageId: () => createMessageId(), readTaskStore: () => readTaskStore(), writeTaskStore: (store) => writeTaskStore(store), appendLoopMainSubChatMainDecision: (task, decision, subtasks) => appendLoopMainSubChatMainDecision(task, decision, subtasks), buildLoopGroupChatMessageAction: (taskId, round) => buildLoopGroupChatMessageAction(taskId, round), runLoopPrompt: (input, options) => runLoopPrompt(input, options), isTabRunActive: (tabId) => isTabRunActive(tabId), refreshOpenLoopGroupChatPanelForTask: (taskId) => refreshOpenLoopGroupChatPanelForTask(taskId), resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab), resolveLoopTaskSessionId: (target) => resolveLoopTaskSessionId(target), isLoopTaskBlockedByMainAiFailureLimit: (task) => isLoopTaskBlockedByMainAiFailureLimit(task), appendLoopMainSubChatSubtaskFinished: (task, subtask, runStatus, assistantContent) => appendLoopMainSubChatSubtaskFinished(task, subtask, runStatus, assistantContent), closeConversationTabAndRefreshPanel: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId), prepareSubtaskTabClose: prepareLoopSubtaskTabClose, handleLoopPlusSubtaskContinuation: (context, tabId) => handleLoopPlusSubtaskContinuation(context, tabId), stopLoopPlusParent: (taskId) => stopLoopPlusParent(taskId) });
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, parseLoopMainDecision, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, removeLoopMainDecisionMessage, replaceLoopMainDecisionMessageWithMarkdown, showLoopSubtaskDecisionMarkdown, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { removeLoopPlusClarificationResponse } = promptRunRuntimeHost;
-const modelSettingsHost = createModelSettingsHost({ getDepartmentConfigurationScope, getDepartmentConfigurationIssue, getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getModelStore: () => modelStore, setModelStore: (store) => { modelStore = store; }, getWorkspaceSettings: () => workspaceSettings, setWorkspaceSettings: (settings) => { workspaceSettings = settings; }, getPromptHistoryStore: () => promptHistoryStore, setPromptHistoryStore: (store) => { promptHistoryStore = store; }, getModelSelectionStoreState: () => modelSelectionStoreState, getActiveWorkspaceKey: () => activeWorkspaceKey, getConfigHeartbeatSnapshot: () => configHeartbeatCoordinator.getSnapshot(), getOpenCodeThinkingState: () => openCodeThinkingState, setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; }, getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState, setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; }, getOpenCodeModelsState: () => openCodeModelsState, setOpenCodeModelsState: (state) => { openCodeModelsState = state; }, getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey, setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; }, getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId, setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; }, getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels, setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; }, getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId, setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; }, getWorkspacePreferredConfigIdForCli: (cli) => getWorkspacePreferredConfigIdForCli(cli), resolveModelConfigIdForCli: (cli, configState) => resolveModelConfigIdForCli(cli, configState), postPanelState: () => postPanelState(), resolveWorkspaceCwd: () => resolveWorkspaceCwd(), getExtensionUri: () => extensionUri, updateStatusBar: () => updateStatusBar(), getActiveConversationTab: () => getActiveConversationTab(), getActiveConversationTabId: () => getActiveConversationTabId(), getConversationTabById: (tabId) => getConversationTabById(tabId), isTabRunActive: (tabId) => isTabRunActive(tabId), preloadUserMessageForPrompt: (input, target) => preloadUserMessageForPrompt(input, target), resolvePromptRunTarget: (tabId) => resolvePromptRunTarget(tabId), runPrompt: (input, options) => runPrompt(input, options), sanitizeConversationTabRecord: (value) => sanitizeConversationTabRecord(value), logError: (event, payload) => logError(event, payload) });
+const modelSettingsHost = createModelSettingsHost({ getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getModelStore: () => modelStore, setModelStore: (store) => { modelStore = store; }, getWorkspaceSettings: () => workspaceSettings, setWorkspaceSettings: (settings) => { workspaceSettings = settings; }, getPromptHistoryStore: () => promptHistoryStore, setPromptHistoryStore: (store) => { promptHistoryStore = store; }, getModelSelectionStoreState: () => modelSelectionStoreState, getActiveWorkspaceKey: () => activeWorkspaceKey, getConfigHeartbeatSnapshot: () => configHeartbeatCoordinator.getSnapshot(), getOpenCodeThinkingState: () => openCodeThinkingState, setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; }, getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState, setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; }, getOpenCodeModelsState: () => openCodeModelsState, setOpenCodeModelsState: (state) => { openCodeModelsState = state; }, getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey, setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; }, getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId, setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; }, getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels, setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; }, getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId, setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; }, getWorkspacePreferredConfigIdForCli: (cli) => getWorkspacePreferredConfigIdForCli(cli), resolveModelConfigIdForCli: (cli, configState) => resolveModelConfigIdForCli(cli, configState), postPanelState: () => postPanelState(), resolveWorkspaceCwd: () => resolveWorkspaceCwd(), getExtensionUri: () => extensionUri, updateStatusBar: () => updateStatusBar(), getActiveConversationTab: () => getActiveConversationTab(), getActiveConversationTabId: () => getActiveConversationTabId(), getConversationTabById: (tabId) => getConversationTabById(tabId), isTabRunActive: (tabId) => isTabRunActive(tabId), preloadUserMessageForPrompt: (input, target) => preloadUserMessageForPrompt(input, target), resolvePromptRunTarget: (tabId) => resolvePromptRunTarget(tabId), runPrompt: (input, options) => runPrompt(input, options), sanitizeConversationTabRecord: (value) => sanitizeConversationTabRecord(value), logError: (event, payload) => logError(event, payload) });
 const { getOpenCodeThinkingStateForRole, setOpenCodeThinkingStateForRole, persistOpenCodeVariant, updateOpenCodeVariantForCurrentSelection, updateOpenCodeVariantForConfig, resolveOpenCodeRoleModelsForConfig, refreshOpenCodeThinkingState, getOpenCodeVariantForRun, resolvePromptRunTargetSessionId, resolveLoopTaskSessionId, isLoopTaskBlockedByMainAiFailureLimit, normalizeThinkingModeForCli, getWorkspaceThinkingMode, getCliModelThinkingKey, getStoredCliModelThinkingMode, setCliModelThinkingMode, getEffectiveThinkingMode, getWorkspaceInteractiveMode, setWorkspaceInteractiveModeForCli, getGlobalHumanInteractionEnabled, shouldRequireExplicitFinalAnswerForRun, buildLongTermMemoryRuntimeSettings, getLongTermMemoryDisabledReason, getEffectiveLongTermMemoryEnabled, getActiveWorkspaceMemoryPaths, ensureActiveWorkspaceHarnessScaffold, confirmAndInitializeWorkspaceHarness, createCodeGraphTerminal, installCodeGraphForWorkspace, isCodeGraphInstalling, buildArchitectureInitializationModelPrompt, maybePromptInitializeArchitectureWithAi, getGlobalAutoCompactContextAfterRun, getGlobalLoopPlusDecisionSubtaskMax, getModelStoreOptions, getWorkspaceSettingsStoreOptions, getPromptHistoryStoreOptions, errorToMessage, ensureCliModelStore, readModelStore, writeModelStore, loadModelStore, getActiveConfigIdForCli, getSelectedCliModel, getSelectedLoopCliModel, getSelectedLoopThinkingMode, getSelectedLoopSubtaskCli, getSelectedLoopFrontendCli, selectLoopSubtaskCli, selectLoopFrontendCli, selectLoopFullstackCli, getSelectedLoopFullstackCli, selectLoopSubtaskMode, getSelectedLoopSubtaskMode, setLoopRoleExplicitModel, setLoopRoleThinking, seedLoopFullstackRole, getLoopRoleExplicitModel, refreshLoopSubtaskOpenCodeModels, getLoopSubtaskOpenCodeModels, getManagedModelOptionsForCli, getModelOptionsForCli, selectCliModel: selectCliModelFromStore, selectCliLoopModel: selectCliLoopModelFromStore, setSelectedLoopThinkingMode, updateOpenCodeRoleModelForConfig: updateOpenCodeRoleModelForConfigFromStore, addCliModel, renameCliModel, deleteCliModel, moveCliModel, getEffectiveCliArgs, buildModelState, loadWorkspaceSettings, saveWorkspaceSettings, loadPromptHistoryStore, ensurePromptHistoryStore, buildPromptHistoryState, recordPromptHistory, setPromptHistoryFavorite, clearPromptHistory, setPromptHistoryGlobal, getPromptHistoryFilePath, readPromptHistoryFile, writePromptHistoryFile, deletePromptHistoryFile, cleanupPromptHistoryRetentionAcrossWorkspaces, collectWorkspaceKeysForPromptHistoryCleanup } = modelSettingsHost;
 const getEffectiveLoopPlusDecisionSubtaskMax = modelSettingsHost.getEffectiveLoopPlusDecisionSubtaskMax;
 
@@ -1725,9 +1658,6 @@ async function updateOpenCodeRoleModelForConfig(
 }
 const sessionTabsHost = createExtensionSessionTabsHost({
   readOrdinaryConversationTabTaskRecord: readKnownOrdinaryLoopTaskRecord,
-  readDepartmentTaskRecord: readDepartmentTaskRecordAcrossSources,
-  readDepartmentLeaderTaskIds: (rootTaskId, leaderSubtaskId) => departmentOwnershipIndex?.readDepartmentLeaderTaskIds(rootTaskId, leaderSubtaskId)
-    ?? readDepartmentHistoricalLeaderIds(rootTaskId, leaderSubtaskId),
   onSubtaskTabCreated: (tabId) => sendRunStatusForTab(tabId, "start"),
   resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab),
   logEssential: (event, payload) => { void logEssential(event, payload).catch(() => undefined); },
@@ -1737,7 +1667,6 @@ const sessionTabsHost = createExtensionSessionTabsHost({
 const { loadSessionStore, cleanupSessionRetentionAcrossWorkspaces, buildSessionState, resolveSessionFirstPrompt, ensureLatestSessionForCli, getLatestSessionId, getCurrentSessionId, buildOpenConversationTabSessionMap, buildConversationTabsState, initializeConversationTabsFromWorkspaceSettings, sanitizeConversationTabRecord, ensureConversationTabs, persistConversationTabsToWorkspaceSettings, getConversationTabById, getActiveConversationTabId, getActiveConversationTab, getActiveConversationSessionId, findConversationTabIdBySession, updateActiveConversationTabSession, setActiveConversationTab, switchVisibleConversationTabForLoop, createLoopSubtaskRunTarget, addConversationTab, closeConversationTabAndRefreshPanel, detachConversationTabsFromSession, syncCurrentSessionWithActiveTab, setCurrentSession, startNewSession, markConversationTabExecutionLocked, resetConversationTabSession, captureSessionFromBuffer, adoptDetectedSessionId, adoptFreshOpenCodeLoopRecoverySession, touchSession, updateSessionBuffer, createConversationTabId, getPendingSessionDraft, updatePendingSessionDraft, clearPendingSessionDraft, ensureLocalSession, preparePendingLabel, assignPendingLabel, persistActiveMessages } = sessionTabsHost;
 
 loopOrchestrationHost = createLoopOrchestrationHost({
-  handleDepartmentDecision: (request) => getDepartmentRuntimeComposition().handleDirectorDecision(request),
   isTabRunActive,
   isSubtaskInvocationActive: isLoopSubtaskTabRunActive,
   isSubtaskRunActive: hasActiveLoopSubtask,
@@ -2125,7 +2054,6 @@ function ensureWorkspaceSessionStore(): void {
 function applyWorkspaceSessionStore(workspaceKey: string): void {
   conversationTaskSummaries.clear();
   activeWorkspaceKey = workspaceKey;
-  departmentWorkspaceGeneration += 1;
   sessionStore = loadSessionStore();
   promptHistoryStore = loadPromptHistoryStore();
   workspaceSettings = loadWorkspaceSettings();
@@ -2837,7 +2765,6 @@ async function setCurrentCli(
 }
 
 async function setCurrentCliFromPanelSelection(cli: CliName): Promise<void> {
-  if (cli !== currentCli) invalidateDepartmentSelectionContext();
   await applyCurrentCli(cli, {}, true);
 }
 
@@ -2857,7 +2784,6 @@ async function applyCurrentCli(
     return;
   }
   const previousCli = currentCli;
-  if (previousCli !== cli) invalidateDepartmentSelectionContext();
   currentCli = cli;
   updateStatusBar();
 
@@ -2961,7 +2887,7 @@ function isConfigLockResumeSessionAvailable(task: LoopTaskRecord, restoredTabId?
   if (isExtensionDeactivating || task.workspaceKey !== activeWorkspaceKey || !task.sessionId) return false;
   const nativeSessionId = resolveInteractiveMappedId(task.cli, task.sessionId)
     ?? (isLocalSessionId(task.sessionId) ? null : task.sessionId);
-  if (!nativeSessionId || (task.executionSession && task.executionSession.sessionId !== nativeSessionId)) return false;
+  if (!nativeSessionId) return false;
   const bound = restoredTabId ? resolvePromptRunTarget(restoredTabId) : resolveLoopMainPromptTarget(task, { createIfMissing: false });
   const busy = (tabId: string) => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)
     || loopMainQuestionQueue.isBusy(tabId);
@@ -3107,45 +3033,16 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   normalizeSupplementalRequirement: normalizeLoopSupplementalRequirement,
   appendSupplementalRequirement: appendLoopSupplementalRequirement,
   appendSupplementalRequirementToCommunication: appendLoopSupplementalRequirementToCommunication,
-  readTaskRecord: readDepartmentAwareGroupChatTask,
+  readTaskRecord: (taskId) => readLoopTaskRecord(taskId, { skipLegacyMigration: true }),
   readDisplaySnapshot: (taskId, binding) => {
     const task = readKnownOrdinaryLoopTaskRecord(taskId, binding, true);
     return task?.workspaceKey === activeWorkspaceKey ? task : null;
   },
   reconcileInterruptedTask: markLoopTaskStoppedAfterRuntimeEnded,
-  readDepartmentCapacity: (root) => getDepartmentRuntimeComposition().readCapacity(root),
-  readDepartmentOrganizationControlState: readDepartmentRootControl,
-  hasLocalDepartmentDirectorActivity,
-  getDepartmentTaskSourceState: departmentTaskSourceState,
-  readDepartmentEmployeeAllocation: (root) => getDepartmentRuntimeComposition().readDepartmentEmployeeAllocation(root),
-  updateDepartmentEmployeeLimit: async (root, request) => getDepartmentRuntimeComposition().updateDepartmentEmployeeLimit(root, request),
-  readDepartmentLeaderTaskIds: (root, module) => departmentOwnershipIndex?.readDepartmentLeaderTaskIds(root, module)
-    ?? readDepartmentHistoricalLeaderIds(root, module),
-  departmentOrganizationControl: {
-    continue: (root, prompt, requestId) => getDepartmentRuntimeComposition().organizationControl.continue(root, prompt, requestId),
-    stop: (root) => getDepartmentRuntimeComposition().organizationControl.stop(root),
-    complete: (root) => getDepartmentRuntimeComposition().organizationControl.complete(root),
-  },
-  continueDepartmentLeader: (task, prompt, assertCurrent, requestId) => {
-    assertCurrent();
-    let target = resolveLoopMainPromptTarget(task, { createIfMissing: false });
-    if (!target && canRestoreGroupChatLeaderTab(task, {
-      workspaceKey: activeWorkspaceKey,
-      hasSessionTab: (cli, sessionId) => ensureConversationTabs().tabs.some((tab) => getConversationTabSessionIdForCli(tab, cli) === sessionId),
-      readContext: (cli, sessionId) => resolveLoopConversationTabContextFromMessages(loadSessionMessages(cli, sessionId)),
-    })) target = resolveLoopMainPromptTarget(task, { createIfMissing: true });
-    if (!target || departmentTaskForTab(target.tabId)?.id !== task.id) {
-      throw new Error("组长执行会话当前不可用，请从总监继续产研部。");
-    }
-    return getDepartmentRuntimeComposition().continueDepartmentPrompt({
-      targetTabId: target.tabId, cli: target.cli, displayPrompt: prompt, modelPrompt: prompt, contextTags: [], assertCurrent,
-      ...(requestId ? { continueRequestId: requestId } : {}),
-    });
-  },
   recordPromptHistory,
 
   updateTaskRecord: updateLoopTaskRecord,
-  listTaskStoreFiles: () => [...listLoopTaskStoreFiles(), ...(departmentOwnershipIndex?.listTaskStoreFiles() ?? [])],
+  listTaskStoreFiles: listLoopTaskStoreFiles,
   readTaskStoreTasks: (filePath) => readLoopTaskStore(filePath).tasks,
   collectRunningTaskIds: collectRunningLoopTaskIds,
   readTextFileIfNonEmpty,
@@ -3229,7 +3126,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   restoreOriginalLoopRuntime,
   isConfigLockResumeSessionAvailable,
   readConfigLockResumeTask: (taskId, taskStoreFile) => {
-    if (readLoopTaskRecord(taskId)?.taskStoreFile !== taskStoreFile) return null;
+    if (readLoopTaskRecord(taskId, { skipLegacyMigration: true })?.taskStoreFile !== taskStoreFile) return null;
     const read = readLoopTaskStoreResult(taskStoreFile, true, true);
     if (!read.ok) return null;
     const matches = read.store.tasks.filter((task) => task.id === taskId);
@@ -3241,11 +3138,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   markTaskStoppedByUser: markLoopTaskStoppedByUser,
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
   cancelClassicSubtask: (taskId, subtaskId) => requireLoopOrchestrationHost().cancelClassicSubtask(taskId, subtaskId),
-  wakeClassicLoop: (taskId) => {
-    const task = readLoopTaskRecord(taskId);
-    if (task?.department?.role === "director") getDepartmentRuntimeComposition().wakeDirector(taskId);
-    else requireLoopOrchestrationHost().wakeClassicLoop(taskId);
-  },
+  wakeClassicLoop: (taskId) => requireLoopOrchestrationHost().wakeClassicLoop(taskId),
   readLoopPlusAcceptancePlans: () => buildLoopPlusAcceptancePlansPanelValue(workspaceSettings),
   readLoopPlusAcceptancePlanSelection: () => buildLoopPlusAcceptancePlanSelectionPanelValue(workspaceSettings),
   saveLoopPlusAcceptancePlan: (input) => saveLoopPlusAcceptancePlan(createAcceptancePlanSettingsHost(), input),
@@ -3276,14 +3169,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
         return getPendingSessionDraft(promptTarget.tabId, promptTarget.cli).messages;
       },
       runPrompt: async (input, options) => {
-        const execute = (runOptions: RunPromptOptions) => {
-          if (task.departmentInvalid) throw new Error("部门任务关联无效，无法提问。");
-          if (!usesDepartmentOwner(task.department)) return runPrompt(input, { ...runOptions, mainQueueOwned: true });
-          return runDepartmentLeaderPrompt({ ...input, taskRole: "main", loopTaskId: task.id }, {
-            targetTabId: options.targetTabId, invocationId: createMessageId(), isAborted, signal,
-            registerQuestionRun: runOptions.registerQuestionRun,
-          });
-        };
+        const execute = (runOptions: RunPromptOptions) => runPrompt(input, { ...runOptions, mainQueueOwned: true });
         if (!signal) return execute(options);
         let stop: (() => void) | undefined;
         const abort = () => stop?.();
@@ -3329,7 +3215,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
           && latest.sessionId && currentTarget.sessionId === latest.sessionId
           && currentContext?.taskRole === "main" && currentContext.loopTaskId === latest.id);
         if (!latest || latest.id !== task.id || latest.workspaceKey !== task.workspaceKey || latest.workspaceKey !== activeWorkspaceKey
-          || latest.department?.role !== task.department?.role || latest.departmentInvalid !== task.departmentInvalid
+          || hasRetiredDepartmentIdentity(latest)
           || !currentTarget || currentTarget.tabId !== target.tabId || currentTarget.cli !== target.cli
           || (latest.taskStoreFile !== task.taskStoreFile && !resumedOnOriginalMainTab)
           || (target.sessionId && currentTarget.sessionId !== target.sessionId && !resumedOnOriginalMainTab)) {
@@ -3695,15 +3581,10 @@ function collectRunningLoopTaskIds(): Set<string> {
 function readLoopTaskRunState(
   taskId: string,
   runningTaskIds: ReadonlySet<string> = collectRunningLoopTaskIds(),
-): { isRunning: boolean; status: LoopTaskRecord["status"] | null; departmentExecutionActivity?: DepartmentExecutionActivity } {
-  const task = readLoopTaskRecord(taskId) ?? readDepartmentTaskRecordAcrossSources(taskId);
+): { isRunning: boolean; status: LoopTaskRecord["status"] | null } {
+  const task = readLoopTaskRecord(taskId);
   if (!task) {
     return { isRunning: runningTaskIds.has(taskId), status: null };
-  }
-  if (task.department || task.departmentInvalid) {
-    const { activity } = observeDepartmentExecution(task, runningTaskIds, departmentTaskSourceState, hasLocalDepartmentDirectorActivity);
-    const status = task.status !== "running" || activity === "active" ? task.status : activity === "inactive" ? "stopped" : null;
-    return { isRunning: status === "running", status, departmentExecutionActivity: activity };
   }
   if (isLoopTaskRunOrphaned(task, runningTaskIds)) {
     const reconciled = markLoopTaskStoppedAfterRuntimeEnded(taskId);
@@ -3734,14 +3615,11 @@ function reconcileRunningConversationTabs(requestedAt?: number): void {
   const runningTaskIds = collectRunningLoopTaskIds();
   const checks: ConversationTabRunningFlowCheck[] = ensureConversationTabs().tabs.map((tab) => {
     const { taskRole, loopTaskId: taskId } = resolveConversationTabLoopContext(tab);
-    const task = taskId ? readLoopTaskRecord(taskId) ?? readDepartmentTaskRecordAcrossSources(taskId) : null;
-    const observation = task && (task.department || task.departmentInvalid)
-      ? observeDepartmentExecution(task, runningTaskIds, departmentTaskSourceState, hasLocalDepartmentDirectorActivity) : undefined;
+    const task = taskId ? readLoopTaskRecord(taskId) : null;
     return {
       tabId: tab.id,
       taskRole,
       hasLoopTaskOwner: Boolean(taskId && runningTaskIds.has(taskId)),
-      departmentExecutionActivity: observation?.activity,
       task: task
         ? {
           id: task.id,
@@ -3840,11 +3718,7 @@ function resolveAutoInteractiveModeForConversationTab(
     return readToolSettings().newTaskInteractiveMode ?? "coding";
   }
   const context = resolveConversationTabLoopContext(tab);
-  const actual = context.loopTaskId ? readDepartmentTaskRecordAcrossSources(context.loopTaskId) ?? readLoopTaskRecord(context.loopTaskId) : null;
-  const department = actual && !actual.departmentInvalid ? normalizeDepartmentMetadata(actual.department) : null;
-  if (context.taskRole === "main" && department?.role === "director" && actual
-    && department.rootTaskId === actual.id && actual.workspaceKey === activeWorkspaceKey && actual.cli === tab.cli
-    && actual.sessionId === getConversationTabSessionIdForCli(tab, tab.cli)) return "department";
+  const actual = context.loopTaskId ? readLoopTaskRecord(context.loopTaskId) : null;
   return resolveConversationTabAutoInteractiveMode({
     taskRole: context.taskRole,
     loopTaskId: context.loopTaskId,
@@ -4105,13 +3979,6 @@ function stopRunForTab(tabId: string | null, source: LoopTaskUserStopSource | nu
     return;
   }
   if (source) loopMainQuestionQueue.cancelCompaction(tabId);
-  const departmentTask = typeof departmentTaskForTab === "function" ? departmentTaskForTab(tabId) : null;
-  if (departmentTask?.department?.role === "director") {
-    void getDepartmentRuntimeComposition().organizationControl.stop(departmentTask).catch((error) => {
-      appendSystemMessageForLoop(resolvePromptRunTarget(tabId)!, `部门停止未完成：${errorToMessage(error)}`);
-    });
-    return;
-  }
   const parentStop = resolveLoopPlusParentStopContext(tabId);
   const closeParentGate = parentStop && shouldCloseLoopPlusParentGateBeforeAbort({
     schedulingMode: parentStop.schedulingMode,
@@ -4203,432 +4070,26 @@ function buildSubagentProgressLabels(): SubagentProgressLabels {
 // Parallel prompt runtime moved to extensionHost/promptParallelRuntime.ts.
 
 
-let departmentExecutionStore: DepartmentRuntimeStore | null = null;
-function getDepartmentExecutionStore() {
-  return departmentExecutionStore ??= new DepartmentRuntimeStore(path.join(DATA_DIR, "department-runtime"));
-}
-let departmentExecutionProducer: ReturnType<typeof createDepartmentExecutionProducer> | null = null;
-function getDepartmentExecutionProducer() {
-  return departmentExecutionProducer ??= createDepartmentExecutionProducer({
-    store: getDepartmentExecutionStore(), workspaceKey: () => activeWorkspaceKey, readTask: readLoopTaskRecord,
-    authorityDirectory: path.join(DATA_DIR, "department-generation-authorities"),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    validateRoutes: validateDepartmentRoutes,
-    logError,
-    // Existing OpenCode runtime preparation always builds a private config overlay
-    // for its fixed model. A missing model is unsupported before any builder.
-    processOverlay: (selection) => {
-      if (!selection.model) throw new Error("部门 OpenCode 员工缺少固化模型，不能确认配置 overlay 策略。");
-      return true;
-    },
-  });
-}
-let departmentLeaderProductionHost: ReturnType<typeof createDepartmentLeaderProductionHost> | null = null;
-let departmentExecutionResources: ReturnType<typeof createDepartmentExecutionResources> | null = null;
-function getDepartmentExecutionResources() {
-  return departmentExecutionResources ??= createDepartmentExecutionResources({
-    workspace: () => activeWorkspaceKey, readTab: getConversationTabById, isActive: isTabRunActive,
-    owns(identity) {
-      const read = getDepartmentExecutionStore().read(identity.rootTaskId, identity.workspace);
-      return read.ok && !!read.value && activeWorkspaceKey === identity.workspace
-        && read.value.runtime.leaders.some((l) => l.taskId === identity.leaderTaskId && l.leaderSubtaskId === identity.moduleId && l.generation === identity.generation)
-        && (read.value.executionBindings ?? []).some((b) => sameDepartmentExecution(b.identity, identity));
-    },
-    close: (tab) => sessionTabsHost.closeOwnedConversationTabAndRefreshPanel(tab as import("./sessionTabs").ConversationTabRecord),
-  });
-}
-function getDepartmentLeaderProductionHost() {
-  return departmentLeaderProductionHost ??= createDepartmentLeaderProductionHost({
-    producer: getDepartmentExecutionProducer(), store: getDepartmentExecutionStore(),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    readTask: readLoopTaskRecord, updateTask: updateLoopTaskRecord, logInfo, logError,
-  });
-}
-
-let departmentProcessPreparation: ReturnType<typeof createDepartmentProcessPreparation> | null = null;
-function getDepartmentProcessPreparation() {
-  return departmentProcessPreparation ??= createDepartmentProcessPreparation({
-    store: getDepartmentExecutionStore(), employeeAdmission: getDepartmentExecutionProducer().employeeAdmission,
-    retainOriginalClient: (binding, client, directory) => getDepartmentExecutionProducer().retainOriginalClient(binding, client, directory),
-    prepareNativeContinuation: (...args) => getDepartmentExecutionProducer().prepareNativeContinuation(...args),
-    nativeStopped: (binding) => getDepartmentExecutionProducer().nativeStopped(binding),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    workspaceKey: () => activeWorkspaceKey, readTask: readLoopTaskRecord, updateTask: updateLoopTaskRecord,
-    prepareLaunch: async () => { throw new Error("部门进程缺少本次可信 CLI 准备能力。"); },
-  });
-}
-let departmentCodexPreparation: ReturnType<typeof createDepartmentCodexPreparation> | null = null;
-function getDepartmentCodexPreparation() {
-  return departmentCodexPreparation ??= createDepartmentCodexPreparation({
-    logInfo, logError,
-    retainOriginalClient: (binding, client) => getDepartmentExecutionProducer().retainOriginalClient(binding, client),
-    store: getDepartmentExecutionStore(), employeeAdmission: getDepartmentExecutionProducer().employeeAdmission,
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    workspaceKey: () => activeWorkspaceKey, readTask: readLoopTaskRecord, updateTask: updateLoopTaskRecord,
-  });
-}
-let departmentInteractiveRuntime: ReturnType<typeof createDepartmentInteractiveRuntime> | null = null;
-function getDepartmentInteractiveRuntime() {
-  return departmentInteractiveRuntime ??= createDepartmentInteractiveRuntime({
-    producer: getDepartmentExecutionProducer(), store: getDepartmentExecutionStore(),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    readTask: readLoopTaskRecord, updateTask: updateLoopTaskRecord,
-    log: (event, payload) => { void logInfo(event, payload); },
-  });
-}
-function departmentOwnerPreparation(cli: CliName) {
-  return cli === "codex" ? getDepartmentCodexPreparation() : getDepartmentProcessPreparation();
-}
-function departmentOwnerResources(taskId: string, cli: CliName): boolean {
-  const task = readLoopTaskRecord(taskId);
-  return (cli === "opencode" || cli === "codex") && usesDepartmentOwner(normalizeDepartmentMetadata(task?.department) ?? undefined);
-}
-let departmentRuntimeComposition: ReturnType<typeof createDepartmentRuntimeComposition> | null = null;
-let departmentOwnershipIndex: ReturnType<typeof createDepartmentProductionTaskStoreForHost> | null = null;
-const departmentValidatedRoutes = new Set<string>();
-const departmentRouteRejections = new Map<string, string>();
-
-function departmentTaskForTab(tabId: string | null): LoopTaskRecord | null {
-  const tab = tabId ? getConversationTabById(tabId) : null;
-  if (!tab) return null;
-  const context = resolveConversationTabLoopContext(tab);
-  const task = context.taskRole === "main" && context.loopTaskId ? readLoopTaskRecord(context.loopTaskId) : null;
-  if (!task) return null;
-  const tabSessionId = getConversationTabSessionIdForCli(tab, tab.cli);
-  const workspaceMatches = task.workspaceKey === activeWorkspaceKey;
-  const cliMatches = task.cli === tab.cli;
-  const sessionMatches = task.sessionId === tabSessionId;
-  const rejectionKey = `${task.id}\0${tab.id}`;
-  if (workspaceMatches && cliMatches && sessionMatches) {
-    departmentRouteRejections.delete(rejectionKey);
-    return task;
-  }
-  if (task.department || task.departmentInvalid) {
-    const rejection = JSON.stringify([tab.cli, task.cli, tabSessionId, task.sessionId, workspaceMatches, cliMatches, sessionMatches]);
-    if (departmentRouteRejections.get(rejectionKey) !== rejection) {
-      departmentRouteRejections.set(rejectionKey, rejection);
-      void logError("department-session-route-rejected", {
-        tabId: tab.id,
-        loopTaskId: task.id,
-        departmentRole: task.department?.role ?? null,
-        cli: tab.cli,
-        taskCli: task.cli,
-        tabSessionId,
-        taskSessionId: task.sessionId,
-        workspaceMatches,
-        cliMatches,
-        sessionMatches,
-      }).catch(() => undefined);
-    }
-  }
-  return null;
-}
-function validateDepartmentRoutes(routes: DepartmentMetadata["routes"]): boolean {
-  if (departmentRoleCliIssue("leader", routes.leader.cli) || departmentRoleCliIssue("employee", routes.employee.cli)) return false;
-  return departmentValidatedRoutes.has(JSON.stringify(routes)) && Object.values(routes).every((route) => route.cli
-    && readToolSettings().cliEnabledByName?.[route.cli] !== false);
-}
-async function prepareDepartmentRoutes(routes: DepartmentMetadata["routes"]): Promise<void> {
-  for (const role of ["leader", "employee"] as const) {
-    const issue = departmentRoleCliIssue(role, routes[role].cli);
-    if (issue) throw new Error(issue);
-  }
-  const workspace = activeWorkspaceKey;
-  await Promise.all(Object.values(routes).map(async (route) => {
-    if (!route.cli) throw new Error("部门角色 CLI 缺失。");
-    const candidates = await modelSettingsHost.getDepartmentRoleCandidates(route.cli, route.configId ?? null);
-    validateDepartmentRoleCandidate({ cli: route.cli, configId: route.configId ?? null, model: route.model ?? null,
-      thinkingMode: route.thinkingMode ?? null, openCodeVariant: route.openCodeVariant ?? null }, candidates);
-    if (route.configId && !await configService.getConfigById(route.cli, route.configId)) {
-      throw new Error("部门角色固化档案已不存在，拒绝启动。");
-    }
-  }));
-  if (workspace !== activeWorkspaceKey) throw new Error("部门工作区已切换。");
-  departmentValidatedRoutes.add(JSON.stringify(routes));
-  if (!validateDepartmentRoutes(routes)) throw new Error("部门角色配置在核验期间发生变化。");
-}
-async function prepareDepartmentInvocation(input: PromptRunInput, tabId: string | null): Promise<PromptRunInput> {
-  const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
-  if (!task || (task.department === undefined && !task.departmentInvalid)) return input;
-  const m = task.departmentInvalid ? null : normalizeDepartmentMetadata(task.department);
-  if (!m) throw new Error("部门执行归属无效：固化角色元数据缺失或无效，拒绝启动。");
-  if (task.workspaceKey !== activeWorkspaceKey) throw new Error("部门执行归属无效：任务工作区与当前工作区不一致，拒绝启动。");
-  if (task.status !== "running") throw new Error(`部门执行归属无效：任务当前状态为 ${task.status}，仅 running 可启动。`);
-  const route = input.taskRole === "subtask" ? m.routes.employee : m.role === "director" ? m.routes.director : m.routes.leader;
-  if (!route.thinkingMode && route.cli !== "opencode") throw new Error("部门旧路由尚未固化思考力度，不能借当前界面选择替代执行。");
-  const target = resolvePromptRunTarget(tabId);
-  if (!route.cli || target?.cli !== route.cli) throw new Error("部门执行 CLI 与固化角色不匹配。");
-  const before = JSON.stringify(task.department), workspace = activeWorkspaceKey, targetIdentity = JSON.stringify(target);
-  if (m.executionMode !== "loop-plus") await prepareDepartmentRoutes(m.routes);
-  const current = readLoopTaskRecord(task.id);
-  if (current?.status !== "running"
-    || current.departmentInvalid || JSON.stringify(current.department) !== before || workspace !== activeWorkspaceKey
-    || JSON.stringify(resolvePromptRunTarget(tabId)) !== targetIdentity) throw new Error("部门角色或执行归属已变化，执行未启动。");
-  return { ...input, model: route.model, thinkingModeOverride: route.thinkingMode ?? "off",
-    ...(input.taskRole === "subtask" ? { loopSubtaskModel: route.model, loopSubtaskCli: route.cli, loopSubtaskConfigId: route.configId,
-      loopSubtaskThinkingMode: route.thinkingMode } : { loopMainModel: route.model, loopMainThinkingMode: route.thinkingMode }),
-    executionProfile: route.configId ? { configId: route.configId, model: route.model ?? null,
-      thinkingMode: route.thinkingMode, openCodeVariant: route.openCodeVariant ?? null } : undefined };
-}
-function departmentLeaderSessionPromotionDeps() {
-  return {
-    workspaceKey: activeWorkspaceKey,
-    readTask: readLoopTaskRecord,
-    bindTask: bindLoopTaskToSession,
-    readContext: (cli: CliName, sessionId: string) => resolveLoopConversationTabContextFromMessages(loadSessionMessages(cli, sessionId)),
-  };
-}
-
-function getDepartmentRuntimeComposition(): ReturnType<typeof createDepartmentRuntimeComposition> {
-  if (departmentRuntimeComposition) return departmentRuntimeComposition;
-  const runtime = getLoopPlusRuntimeAdapter();
-  const runtimeStore = getDepartmentExecutionStore();
-  const executionRecovery = new DepartmentExecutionRecovery(runtimeStore, path.join(DATA_DIR, "department-execution-owners"), async () => true);
-  const groupCleanup = createDepartmentProductionCleanup({
-    store: runtimeStore, producer: getDepartmentExecutionProducer(),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    workspaceKey: () => activeWorkspaceKey, readTask: readLoopTaskRecord,
-  });
-  const storedLeaderIdentity = createDepartmentStoredLeaderIdentityReader({
-    store: runtimeStore, workspaceKey: () => activeWorkspaceKey,
-    readSessionContext: (cli, sessionId) => resolveLoopConversationTabContextFromMessages(loadSessionMessages(cli, sessionId)),
-  });
-  const coldRecovery = new DepartmentColdGenerationRecovery({
-    store: runtimeStore, authorityDirectory: path.join(DATA_DIR, "department-generation-authorities"),
-    ownerDirectory: path.join(DATA_DIR, "department-execution-owners"),
-    workspaceKey: () => activeWorkspaceKey, readTask: readLoopTaskRecord, verifyStoredIdentity: storedLeaderIdentity,
-    restoreTarget(task) {
-      // Existing session manager restores the verified local transcript, never a new task/native session.
-      const target = resolveLoopMainPromptTarget(task, { createIfMissing: true });
-      const tab = target?.tabId && getConversationTabById(target.tabId);
-      if (!tab || isTabRunActive(tab.id) || getConversationTabSessionIdForCli(tab, task.cli) !== task.sessionId) return null;
-      const context = resolveConversationTabLoopContext(tab);
-      return context.taskRole === "main" && context.loopTaskId === task.id
-        ? { tabId: tab.id, cli: task.cli, sessionId: task.sessionId, restoredTab: tab } : null;
-    },
-    registerRestoredTarget: capability => getDepartmentExecutionResources().recordRestored(capability),
-    acceptRetirement: capability => getDepartmentExecutionProducer().acceptColdRetirement(capability),
-    logMemberStop: event => {
-      const writeLog = event.result === "unconfirmed" ? logError : logInfo;
-      void writeLog("department-cold-member-stop", event).catch(() => undefined);
-    },
-  });
-  departmentRuntimeComposition = createDepartmentRuntimeComposition({
-    runtime,
-    async prepareColdRecovery(root, assertCurrent) {
-      if (root.department?.executionMode === "loop-plus") return;
-      try { await coldRecovery.prepare(root, assertCurrent); }
-      catch (error) {
-        const { reasons, message } = describeDepartmentColdStopFailure(error);
-        void logError("department-cold-stop-unconfirmed", { rootTaskId: root.id, reasons }).catch(() => undefined);
-        throw new Error(message);
-      }
-    },
-    logOrganizationStop: (event) => {
-      const writeLog = event.result === "unconfirmed" ? logError : logInfo;
-      void writeLog("department-organization-stop", event).catch(() => undefined);
-    },
-    store: runtimeStore,
-    readOrganizationRoot: (id) => getDepartmentOwnershipIndex().readTaskRecord(id),
-    readLeaderTaskIds: (root, module) => getDepartmentOwnershipIndex().readDepartmentLeaderTaskIds(root, module),
-    workspaceKey: () => activeWorkspaceKey,
-    readTask: (taskId, options) => readLoopTaskRecord(taskId, options),
-    updateTask: updateLoopTaskRecord,
-    beginLeaderExecution: (taskId, generation) => getDepartmentExecutionProducer().openNewLeader(taskId, generation),
-    resumeLeaderExecution: (taskId, generation) => getDepartmentExecutionProducer().openContinuedLeader(taskId, generation),
-    prepareLeaderContinuation: (task, expected) => {
-      // Retirement is a same-host capability issued after the original complete
-      // Owner aggregate and durable capacity return, never a disk cleaned flag.
-      const ownerExecution = usesDepartmentOwner(task.department);
-      if ((ownerExecution && !getDepartmentExecutionProducer().canContinueLeader(task.id)) || task.workspaceKey !== activeWorkspaceKey
-        || !validateDepartmentRoutes(expected.routes) || task.cli !== expected.routes.leader.cli
-        || task.originProfile?.configId !== expected.routes.leader.configId) return null;
-      if (!ownerExecution && task.sessionId && isLocalSessionId(task.sessionId)) {
-        const repaired = repairIdleDepartmentLeaderSession(task, {
-          ...departmentLeaderSessionPromotionDeps(), readRuns: () => readTaskStore().runs,
-          isTargetAvailable: (cli, sessionId, taskId) => {
-            const tabs = ensureConversationTabs().tabs.filter((tab) => tab.cli === cli
-              && (getConversationTabSessionIdForCli(tab, cli) === sessionId
-                || isDepartmentLeaderMainContext(resolveConversationTabLoopContext(tab), taskId)));
-            if (tabs.length === 0) return true;
-            const [tab] = tabs;
-            return tabs.length === 1 && !isTabRunActive(tab.id) && getConversationTabSessionIdForCli(tab, cli) === sessionId
-              && isDepartmentLeaderMainContext(resolveConversationTabLoopContext(tab), taskId);
-          },
-        });
-        if (!repaired) return null;
-        task = repaired;
-      }
-      const existing = task.sessionId && findConversationTabIdBySession(task.cli, task.sessionId);
-      if (existing) {
-        const tab = getConversationTabById(existing);
-        if (!tab || isTabRunActive(existing)) return null;
-        const context = resolveConversationTabLoopContext(tab);
-        if (context.loopTaskId && (context.loopTaskId !== task.id || context.taskRole !== "main")) return null;
-      }
-      const target = resolveLoopMainPromptTarget(task, { createIfMissing: true });
-      const tab = target?.tabId ? getConversationTabById(target.tabId) : null;
-      if (!target?.tabId || !tab || tab.cli !== task.cli || target.cli !== task.cli
-        || getConversationTabSessionIdForCli(tab, task.cli) !== task.sessionId || isTabRunActive(tab.id)) return null;
-      const context = resolveConversationTabLoopContext(tab);
-      if (context.loopTaskId && (context.loopTaskId !== task.id || context.taskRole !== "main")) return null;
-      // The existing trusted API creates the actual session tab; establish its
-      // main-task transcript through the normal host writer before inspection.
-      if (!existing && ownerExecution) getDepartmentExecutionResources().recordCreated(tab.id);
-      appendSystemMessageForLoop(target, ownerExecution ? "原代次已完成清理，显式继续同一组长会话。" : "继续同一组长会话。", { taskRole: "main", loopTaskId: task.id, merge: false });
-      const bound = resolveConversationTabLoopContext(tab);
-      return bound.taskRole === "main" && bound.loopTaskId === task.id
-        ? { tabId: tab.id, cli: task.cli, sessionId: task.sessionId! } : null;
-    },
-    createMessageId,
-    prepareRoutes: (routes) => createPerformanceTrace("department", routes.director.cli ?? undefined).measure("route-validation",
-      () => prepareDepartmentRoutes(routes)),
-    validateRoutes: validateDepartmentRoutes,
-    resolveTarget: (tabId) => resolvePromptRunTarget(tabId),
-    taskForTarget: departmentTaskForTab,
-    resolveTargetForRoot: (root) => {
-      const target = resolveLoopMainPromptTarget(root, { createIfMissing: true });
-      return target?.tabId ? { ...target, tabId: target.tabId, sessionId: root.sessionId ?? null } : null;
-    },
-    createRoot: (input, target, configuration) => {
-      // The first department prompt has not yet entered the session draft at
-      // root creation time. Allocate a lifecycle-owned local key for this tab;
-      // the Codex Owner later binds the real native thread independently.
-      ensureLocalSession(target.cli, target.tabId, true);
-      const sessionId = resolveLoopTaskSessionId(target);
-      if (!sessionId) throw new Error("总监独立会话创建失败。");
-      const source = getDepartmentOwnershipIndex();
-      const task = createLoopTaskRecord(target.cli, input.displayPrompt, { sessionId, buildOnly: true });
-      const updated = source.create(prepareDepartmentTaskRecord(task, {
-        version: 1, rootTaskId: task.id, parentTaskId: null, leaderSubtaskId: null, role: "director", executionMode: "loop-plus",
-        moduleTitle: input.displayPrompt, routes: structuredClone(configuration.routes), limits: { ...configuration.limits },
-      }, configuration.loopPlusAcceptancePlan));
-      const directorTab = getConversationTabById(target.tabId);
-      if (directorTab) {
-        directorTab.manualCloseOnly = true;
-        persistConversationTabsToWorkspaceSettings();
-      }
-      ensureLoopCommunicationFiles(updated.id, updated.rootPrompt);
-      ensureLoopMainSubChatTranscript(updated);
-      appendSystemMessageForLoop({ ...target, sessionId }, "产研部总监任务已创建。", { taskRole: "main", loopTaskId: task.id,
-        merge: false, actions: [buildLoopGroupChatMessageAction(task.id)] });
-      return updated;
-    },
-    createLeaderTarget: (route, root) => {
-      if (!route.cli) throw new Error("组长 CLI 缺失。");
-      const target = createLoopSubtaskRunTarget(route.cli);
-      ensureLocalSession(route.cli, target.tabId, true);
-      const sessionId = resolveLoopTaskSessionId(target);
-      if (!sessionId) throw new Error("组长独立会话创建失败。");
-      if (root.department?.executionMode !== "loop-plus" && (route.cli === "codex" || route.cli === "opencode")) getDepartmentExecutionResources().recordCreated(target.tabId);
-      return { ...target, sessionId };
-    },
-    closeCompletedLeaderTab: sessionTabsHost.closeCompletedLeaderTab,
-    verifyStoredLeaderIdentity: storedLeaderIdentity,
-    inspectLeaderSession: (task, expected) => {
-      const recovered = coldRecovery.inspect(task); if (recovered) return recovered;
-      const sessionId = task.sessionId;
-      if (typeof sessionId !== "string" || !sessionId.trim()) return null;
-      const tabId = findConversationTabIdBySession(task.cli, sessionId)
-        ?? (task.department?.executionMode === "loop-plus" && task.status !== "running"
-          ? resolveLoopMainPromptTarget(task, { createIfMissing: true })?.tabId : undefined);
-      if (!tabId || task.cli !== expected.routes.leader.cli || task.originProfile?.configId !== expected.routes.leader.configId) return null;
-      const tab = getConversationTabById(tabId);
-      if (!tab || getConversationTabSessionIdForCli(tab, task.cli) !== sessionId) return null;
-      const context = resolveConversationTabLoopContext(tab);
-      if (context.taskRole !== "main" || context.loopTaskId !== task.id) return null;
-      // EH memory cannot certify a restored coordination lifecycle. An
-      // independent whole-group Owner producer/aggregate is still required.
-      return { target: { tabId, cli: task.cli, sessionId }, live: null };
-    },
-    observeRestoredExecution: (task, attempt) => coldRecovery.owns(task.id)
-      ? coldRecovery.observeAttempt(task, attempt) : executionRecovery.observeAttempt(task, attempt),
-    observeLeaderCleanup: (task, generation) => coldRecovery.owns(task.id) ? coldRecovery.observation(task.id, generation) : groupCleanup.observe(task, generation),
-    leaderReleased: async (taskId, generation) => {
-      if (coldRecovery.owns(taskId)) { await coldRecovery.released(taskId, generation); return; }
-      getDepartmentLeaderProductionHost().release(taskId);
-      departmentCodexPreparation?.releaseTask(taskId);
-      departmentInteractiveRuntime?.releaseTask(taskId);
-      await getDepartmentExecutionProducer().retire(taskId, generation);
-    },
-    stopLeader: async (taskId) => {
-      if (readLoopTaskRecord(taskId)?.department?.executionMode === "loop-plus") {
-        runtime.host().stopParent(taskId); stopLoopRunsForTask(taskId);
-        await runtime.waitForTaskIdle(taskId);
-        return;
-      }
-      if (coldRecovery.owns(taskId)) { await coldRecovery.stop(taskId); return; }
-      const closure = getDepartmentExecutionProducer().close(taskId); // fences grants synchronously
-      runtime.host().stopParent(taskId); stopLoopRunsForTask(taskId);
-      const result = await closure; if (!result.ok) throw new Error(result.error);
-      await runtime.waitForTaskIdle(taskId);
-    },
-    stopDirector: (taskId) => { abortOrchestratorClarification(loopClarificationScope(taskId)); stopLoopRunsForTask(taskId); },
-    waitForDirectorClarification: waitForLoopTaskClarification,
-    runDirectorDecision: (request) => createPerformanceTrace("department", request.target.cli, "director").measure("main-decision",
-      () => requireLoopOrchestrationHost().runClassicLoopMainDecision(request),
-      (result) => result.status === "interrupted" ? (result.runStatus === "stopped" ? "stopped" : "failed") : "returned"),
-    captureDirectorTaskSummary: (input, target) => { rememberConversationTaskSummarySubmission(input, target, true); },
-    openGroupChat: async (taskId) => openLoopGroupChatPanel(taskId),
-    acquireDirectorOwnership: (taskId) => loopOrchestrationOwnership.acquire(taskId),
-    acquireLeaderOwnership: (taskId) => loopOrchestrationOwnership.acquire(taskId),
-    applyClassicDecision: (taskId, decision) => applyLoopMainDecision(taskId, decision),
-    report: (taskId, message) => {
-      const task = readLoopTaskRecord(taskId), target = task && resolveLoopMainPromptTarget(task, { createIfMissing: false });
-      if (target) appendSystemMessageForLoop(target, message, { taskRole: "main", loopTaskId: taskId, merge: false });
-      refreshOpenLoopGroupChatPanelForTask(taskId); void postPanelState();
-    },
-    completed: (task, decision, target) => {
-      appendLoopAnswerConclusionMessage(target, task, decision); appendLoopFinalSummaryMessage(target, task, decision);
-      notifyLoopTaskCompletion(humanInteractionAttention, task); void postPanelState();
-    },
-    log: (event, error) => { void logError(event, { error: errorToMessage(error) }); },
-  });
-  return departmentRuntimeComposition;
-}
-function getDepartmentOwnershipIndex(): ReturnType<typeof createDepartmentProductionTaskStoreForHost> {
-  if (!departmentOwnershipIndex) {
-    departmentOwnershipIndex = createDepartmentProductionTaskStoreForHost(DATA_DIR);
-  }
-  return departmentOwnershipIndex;
-}
-function readDepartmentRootControl(task: LoopTaskRecord): { needsCleanup: boolean; stopState: "stopping" | "unconfirmed" | "confirmed" | undefined } | null {
-  return readDepartmentOrganizationStopFeedback(task, activeWorkspaceKey, {
-    readTaskRecord: (id) => departmentOwnershipIndex?.readTaskRecord(id) ?? null,
-    readCapacity: (id) => {
-      if (departmentRuntimeComposition) return departmentRuntimeComposition.readCapacity(id);
-      const current = departmentOwnershipIndex?.readTaskRecord(id);
-      if (!current) return null;
-      const stored = getDepartmentExecutionStore().read(id, current.workspaceKey);
-      return stored.ok && !stored.value?.runtime.stopping ? stored.value?.capacity ?? null : null;
-    },
-  }, departmentRuntimeComposition?.readOrganizationStopState(task.id));
-}
-function readDepartmentAwareGroupChatTask(taskId: string, binding?: LoopGroupChatBinding): LoopTaskRecord | null {
-  return readDepartmentTaskRecordAcrossSources(taskId) ?? readKnownOrdinaryLoopTaskRecord(taskId, binding);
-}
-
-function readDepartmentTaskRecordAcrossSources(taskId: string): LoopTaskRecord | null {
-  const indexed = departmentOwnershipIndex?.readTaskRecord(taskId) ?? null;
-  const task = indexed ?? readDepartmentHistoricalTask(taskId)?.task;
-  return task?.workspaceKey === activeWorkspaceKey ? task : null;
-}
-
-function hasLocalDepartmentDirectorActivity(rootTaskId: string): boolean {
-  return departmentRuntimeComposition?.hasLocalDirectorActivity(rootTaskId) ?? false;
-}
-
-function departmentTaskSourceState(task: LoopTaskRecord): DepartmentTaskSourceState {
-  if (!task.taskStoreFile || task.workspaceKey !== activeWorkspaceKey) return "unverified";
-  const current = departmentOwnershipIndex?.readTaskRecord(task.id) ?? null;
-  if (current?.taskStoreFile === task.taskStoreFile) return "owned";
-  const historical = readDepartmentHistoricalTask(task.id);
-  if (!historical || historical.task.taskStoreFile !== task.taskStoreFile) return "unverified";
-  return historical.sourceState;
-}
-
-
 let loopPlusRuntimeAdapter: ReturnType<typeof createLoopPlusRuntimeAdapter> | null = null;
+
+function isRetiredDepartmentContinuation(tabId: string | null): boolean {
+  const tab = tabId ? getConversationTabById(tabId) : null;
+  if (!tab) return false;
+  const context = resolveConversationTabLoopContext(tab);
+  return isRetiredDepartmentTab(tab, context.loopTaskId, isRetiredDepartmentTaskId);
+}
+
+function isRetiredDepartmentTaskId(taskId: string): boolean {
+  return inspectLoopTaskIdentityOwnership(taskId) === "department-owned"
+    || hasRetiredDepartmentIdentity(readLoopTaskRecord(taskId, { skipLegacyMigration: true }));
+}
+
+function assertPromptTargetAvailable(tabId: string | null, taskId?: string): void {
+  if (isRetiredDepartmentContinuation(tabId) || (taskId && isRetiredDepartmentTaskId(taskId))) {
+    throw new Error(RETIRED_DEPARTMENT_TASK_MESSAGE);
+  }
+}
+
 let loopPlusParentGateDepth = 0;
 
 function persistLoopPlusTaskUpdate(taskId: string, patch: Partial<LoopTaskRecord>, deferRefresh?: boolean,
@@ -4645,14 +4106,14 @@ function persistLoopPlusTaskUpdate(taskId: string, patch: Partial<LoopTaskRecord
 
 function canAutoResumeLoopPlusMain(task: LoopTaskRecord, target: LoopPlusPromptTarget, nativeSessionId: string | undefined): boolean {
   if (isExtensionDeactivating || task.workspaceKey !== activeWorkspaceKey || target.cli !== "codex"
-    || !target.sessionId || !nativeSessionId || task.executionSessionInvalid) return false;
+    || !target.sessionId || !nativeSessionId) return false;
   const tab = getConversationTabById(target.tabId);
   if (!tab || tab.cli !== target.cli || tab.sessionId !== target.sessionId) return false;
   const context = resolveConversationTabLoopContext(tab);
   if (context.taskRole !== "main" || context.loopTaskId !== task.id) return false;
   const thread = resolveInteractiveMappedId(target.cli, target.sessionId)
     ?? (isLocalSessionId(target.sessionId) ? null : target.sessionId);
-  return thread === nativeSessionId && (!task.executionSession || task.executionSession.sessionId === thread);
+  return thread === nativeSessionId;
 }
 
 function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAdapter> {
@@ -4670,8 +4131,8 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       readTask: readLoopTaskRecord,
       readMainRecoveryTask: readKnownOrdinaryLoopTaskRecord,
       canAutoResumeMain: canAutoResumeLoopPlusMain,
-      createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt, departmentMetadata }) => {
-        let task = createLoopTaskRecord(cli, rootPrompt, { sessionId, buildOnly: Boolean(departmentMetadata) });
+      createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt }) => {
+        let task = createLoopTaskRecord(cli, rootPrompt, { sessionId });
         const modeField = readLoopSubtaskModeField(prompt.loopSubtaskMode);
         if (modeField === null) {
           throw new Error("子任务模式无效，不能创建 Loop+ 任务。");
@@ -4696,19 +4157,7 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
           fullstackConfigId: modelRouting?.subtaskFullstack?.configId ?? prompt.loopSubtaskFullstackConfigId,
           subtaskFullstackThinkingMode: prompt.loopSubtaskFullstackThinkingMode,
         });
-        const acceptancePlan = departmentMetadata ? normalizeLoopPlusAcceptancePlanSnapshot(prompt.loopPlusAcceptancePlan)
-          : normalizeLoopPlusAcceptancePlanSnapshotForStorage(prompt.loopPlusAcceptancePlan);
-        if (departmentMetadata) {
-          if (!acceptancePlan) throw new Error("组长统一验收方案缺失，任务未创建。");
-          task = getDepartmentOwnershipIndex().create(prepareDepartmentTaskRecord({ ...task,
-            schedulingMode: "event_driven", loopPlus: snapshot, loopPlusMainPhase: "decomposing",
-            loopSubtaskMode,
-          }, departmentMetadata, acceptancePlan));
-          if (usesDepartmentOwner(task.department)) getDepartmentExecutionProducer().recordNewLeader(task);
-          ensureLoopCommunicationFiles(task.id, task.rootPrompt);
-          ensureLoopMainSubChatTranscript(task);
-          return task;
-        }
+        const acceptancePlan = normalizeLoopPlusAcceptancePlanSnapshotForStorage(prompt.loopPlusAcceptancePlan);
         task = persistLoopPlusTaskUpdate(task.id, {
           schedulingMode: "event_driven",
           loopPlus: snapshot,
@@ -4785,11 +4234,6 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       waitForClarification: waitForOrchestratorClarificationWithAttention,
       recordInteractionHistory: recordOrchestratorInteractionResponse,
       runPrompt: (input, options) => runPrompt(input, options),
-      runDepartmentMain: runDepartmentLeaderPrompt,
-      closeDepartmentCoordinator: async (taskId) => {
-        const result = await getDepartmentExecutionProducer().close(taskId);
-        if (!result.ok) throw new Error(result.error);
-      },
       getMessages: (target) => getLoopMessagesForTarget(target),
       readRuns: () => readTaskStore().runs,
       subscribeRunCompletion: (listener) => {
@@ -4809,19 +4253,6 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
         const workspaceCwd = resolveWorkspaceCwd();
         return workspaceCwd ? findLegacyGrokLoopCwd(workspaceCwd, sessionId) : null;
       },
-      ownsDepartmentAttemptResources: (request) => {
-        if (usesDepartmentInteractiveRuntime(request.targetCli) && usesDepartmentOwner(readLoopTaskRecord(request.taskId)?.department)) {
-          getDepartmentInteractiveRuntime().authorizeAttempt(request.taskId, request.subtaskId, request.attemptId);
-          return false; // The existing Loop+ adapter owns its root and tab.
-        }
-        if (!departmentOwnerResources(request.taskId, request.targetCli)) return false;
-        departmentOwnerPreparation(request.targetCli).authorizeAttempt(request.taskId, request.subtaskId, request.attemptId);
-        return true;
-      },
-      observeAttemptTermination: (request) => usesDepartmentInteractiveRuntime(request.targetCli) && usesDepartmentOwner(readLoopTaskRecord(request.taskId)?.department)
-        ? getDepartmentInteractiveRuntime().observe(request.taskId, request.attemptId)
-        : departmentOwnerResources(request.taskId, request.targetCli)
-          ? departmentOwnerPreparation(request.targetCli).observe(request.taskId, request.attemptId, request.subtaskId) : null,
       createExecutionRoot: (grokExecutionRootId, useWorkspaceCwd, grokExecutionCwd) => {
         const workspaceCwd = resolveWorkspaceCwd();
         if (!workspaceCwd) return null;
@@ -4830,15 +4261,6 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
           : createWorkspaceLoopSubtaskExecutionRoot(workspaceCwd, grokExecutionRootId, grokExecutionCwd);
       },
       createSubtaskTarget: (cli, options) => createLoopSubtaskRunTarget(cli, options),
-      recordDepartmentSubtaskTarget: (target) => {
-        // The adapter calls this only for a Department leader's freshly created
-        // employee target, before its first prompt installs any tab loop context.
-        // This records creation, not execution authority; native admission still
-        // validates the task, attempt, route, binding and original capability.
-        if (target.cli === "codex" || target.cli === "opencode") {
-          getDepartmentExecutionResources().recordCreated(target.tabId);
-        }
-      },
       onSubtaskPreparationFailed: (tabId, status) => sendRunStatusForTab(tabId, status),
 
       closeSubtaskTab: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId),
@@ -4855,6 +4277,10 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       hiddenContinuePrompt: () => t("run.hiddenContinuePrompt"),
       normalizeContinuePrompt: (prompt) => normalizeLoopContinuePromptForPrompt(prompt),
       appendRefusal: (target, kind) => {
+        if (kind === "retired-task") {
+          void showErrorWithActions("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
+          return;
+        }
         const content = kind === "nested"
           ? t("run.loopPlusNestedRefused")
           : kind === "original-unavailable"
@@ -5151,15 +4577,21 @@ async function runLoopPromptOrchestration(
     if (options.configLockRecovery) throw new Error(options.configLockRecovery.unavailableMessage);
     return;
   }
+  const resumeTaskId = options.resumeTaskId?.trim() || null;
+  const rejectRetiredTask = (): boolean => {
+    if (!isRetiredDepartmentContinuation(target.tabId) && !(resumeTaskId && isRetiredDepartmentTaskId(resumeTaskId))) return false;
+    if (options.configLockRecovery) throw new Error(options.configLockRecovery.unavailableMessage);
+    void showErrorWithActions("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
+    return true;
+  };
+  if (rejectRetiredTask()) return;
   if (target.cli === "opencode") input = await hydrateOpenCodePromptRoleModels(input, target.cli);
+  if (target.cli === "opencode" && rejectRetiredTask()) return;
   if (await runEventDrivenLoopPrompt(input, options, target, onTaskOwnershipAcquired)) {
     return;
   }
   if (options.configLockRecovery) throw new Error(options.configLockRecovery.unavailableMessage);
 
-  const resumeTaskId = typeof options.resumeTaskId === "string" && options.resumeTaskId.trim()
-    ? options.resumeTaskId.trim()
-    : null;
   const resumeRequested = options.resumeRequested === true;
   const preserveLoopOrigin = options.preserveLoopOrigin === true;
 
@@ -5167,7 +4599,11 @@ async function runLoopPromptOrchestration(
   let round = 1;
 
   if (resumeTaskId) {
-    let existingTask = readLoopTaskRecord(resumeTaskId);
+    let existingTask = readLoopTaskRecord(resumeTaskId, { skipLegacyMigration: true });
+    if (hasRetiredDepartmentIdentity(existingTask)) {
+      void showErrorWithActions("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
+    }
     if (existingTask && isLoopTaskBlockedByMainAiFailureLimit(existingTask)) {
       appendSystemMessageForLoop(target, buildLoopTaskNeedsReviewText(existingTask));
       return;
@@ -5687,6 +5123,7 @@ function preemptActivePromptRun(tabId: string): void {
 }
 
 async function takeOverSessionForTab(target: PromptRunTarget, isAborted?: () => boolean): Promise<boolean> {
+  if (isRetiredDepartmentContinuation(target.tabId)) return false;
   return takeOverSessionTab(target, {
     getWorkspaceKey: () => activeWorkspaceKey,
     getTabs: () => ensureConversationTabs().tabs,
@@ -5700,7 +5137,7 @@ async function takeOverSessionForTab(target: PromptRunTarget, isAborted?: () => 
       return runs;
     },
     stopTab: (tabId) => stopRunForTab(tabId, null),
-    requiresManualClose: sessionTabsHost.requiresManualClose,
+    requiresManualClose: (tab) => isRetiredDepartmentContinuation(tab.id) || sessionTabsHost.requiresManualClose(tab),
     isTabRunActive,
     closeTab: closeConversationTabAndRefreshPanel,
   }, () => isExtensionDeactivating || isAborted?.() === true);
@@ -5795,233 +5232,27 @@ async function closeLoopSubtaskTabAndRefreshPanel(tabId: string): Promise<void> 
   await prepareLoopSubtaskTabClose(tabId)();
 }
 
-/** The scheduler's trusted main path reuses the existing interactive consumers
- * and run records, while its transport is the independent multi-turn Owner. */
-async function runDepartmentLeaderPrompt(input: PromptRunInput, options: {
-  targetTabId: string; invocationId: string; isAborted: () => boolean; signal?: AbortSignal; onStarted?: () => void;
-  registerQuestionRun?: RunPromptOptions["registerQuestionRun"];
-}): Promise<void> {
-  const taskId = input.loopTaskId;
-  if (!taskId || input.taskRole !== "main") throw new Error("部门组长调用身份缺失。");
-  const originalTask = readLoopTaskRecord(taskId);
-  if (input.loopAsk && (originalTask?.status !== "running" || originalTask.departmentInvalid
-    || originalTask.department?.role !== "leader" || !originalTask.executionSession || originalTask.executionSessionInvalid)) {
-    throw new Error("组长当前没有可提问的原生会话，请在组长运行后重试。");
-  }
-  if (usesDepartmentInteractiveRuntime(originalTask?.cli)) {
-    return getDepartmentExecutionProducer().track(taskId, () => runDepartmentInteractivePrompt(input, options));
-  }
-  const isAborted = () => isExtensionDeactivating || options.isAborted() || options.signal?.aborted === true;
-  if (isAborted()) return;
-  const leaderCli = originalTask?.department?.routes.leader.cli;
-  if ((leaderCli !== "codex" && leaderCli !== "opencode") || originalTask?.cli !== leaderCli
-    || originalTask.departmentInvalid || originalTask.department?.role !== "leader") throw new Error("部门组长执行 CLI 或归属无效。");
-  const tabId = options.targetTabId;
-  const tab = getConversationTabById(tabId);
-  const originalTarget = resolvePromptRunTarget(tabId);
-  const workspace = activeWorkspaceKey;
-  if (!tab || !originalTarget?.sessionId || originalTarget.cli !== leaderCli
-    || originalTarget.sessionId !== originalTask.sessionId || originalTask.workspaceKey !== workspace) {
-    throw new Error("部门组长执行 Tab 或会话无效。");
-  }
-  const producer = getDepartmentExecutionProducer();
-  const scopeKey = leaderExecutionScopeKey(producer.scope(taskId));
-  const department = JSON.stringify(originalTask.department);
-  const assertCurrent = () => {
-    if (isAborted()) throw new Error("部门组长准备已取消。");
-    const task = readLoopTaskRecord(taskId);
-    const target = task && resolveLoopMainPromptTarget(task, { createIfMissing: false });
-    const current = resolvePromptRunTarget(tabId);
-    if (workspace !== activeWorkspaceKey || getConversationTabById(tabId) !== tab
-      || task?.id !== taskId || task.workspaceKey !== workspace || task.taskStoreFile !== originalTask.taskStoreFile
-      || task.status !== "running" || task.cli !== leaderCli || task.sessionId !== originalTarget.sessionId
-      || task.departmentInvalid || JSON.stringify(task.department) !== department
-      || current?.cli !== leaderCli || current.sessionId !== originalTarget.sessionId
-      || target?.tabId !== tabId || target.cli !== leaderCli || target.sessionId !== originalTarget.sessionId
-      || leaderExecutionScopeKey(producer.scope(taskId)) !== scopeKey) {
-      throw new Error("部门组长执行归属或会话已变化，任务未启动。");
-    }
-  };
-  const execute = () => producer.track(taskId, async () => {
-    const abort = new AbortController();
-    const cancel = () => abort.abort();
-    options.signal?.addEventListener("abort", cancel, { once: true });
-    if (options.signal?.aborted) cancel();
-    const assert = () => {
-      if (abort.signal.aborted) throw new Error("部门组长准备已取消。");
-      assertCurrent();
-    };
-    try {
-      assert();
-      if (!await configApplyQueue.waitForIdle(leaderCli)) throw new Error("配置应用失败，组长任务未启动。");
-      assert();
-      const fixed = await prepareDepartmentInvocation(input, options.targetTabId); assert();
-      const target = resolvePromptRunTarget(options.targetTabId);
-      const expected = { configId: fixed.executionProfile?.configId ?? null, revision: "department-role" };
-      const mode = fixed.thinkingModeOverride;
-      if (!target || target.cli !== leaderCli || !mode) throw new Error("部门组长原生执行配置未支持，任务未启动。");
-      if (leaderCli === "opencode") {
-        if (normalizeThinkingWorkspaceFiles(getThinkingWorkspaceFiles("opencode", mode)).length > 0) {
-          throw new Error("部门 OpenCode 组长暂不支持自定义思考工作区文件，任务未启动。");
-        }
-        const workspaceDirectory = resolveWorkspaceCwd();
-        if (!workspaceDirectory) throw new Error("部门组长缺少执行工作区。");
-        const targetConfig = DEPARTMENT_CONFIG_PATHS.opencode.config;
-        let invoked = false;
-        const tabConsumer = getDepartmentExecutionResources().beginConsumer(target.tabId);
-        let consumed = false;
-        options.onStarted?.();
-        try {
-          // Each leader owns its tab-scoped consumer; primary state is shared.
-          await runPromptParallel(fixed, target, {
-            isAborted: options.isAborted, cwd: workspaceDirectory, isolateProjectInstructions: true,
-            registerQuestionRun: options.registerQuestionRun,
-            departmentLeaderNativeSession: createDepartmentLeaderNativeSessionValidator({
-              localSessionId: target.sessionId, configId: expected.configId,
-              readExecutionSession: () => readLoopTaskRecord(taskId)?.executionSession,
-            }),
-            departmentProcessStream: (cli, prompt, handlers, streamOptions = {}) => {
-              const currentRoute = readLoopTaskRecord(taskId)?.department?.routes.leader;
-              if (invoked || cli !== "opencode" || streamOptions.commandOverride || streamOptions.argsOverride
-                || streamOptions.openCodeServerUrl || !currentRoute || streamOptions.model !== currentRoute.model
-                || (streamOptions.openCodeVariant ?? null) !== (currentRoute.openCodeVariant ?? null)
-                || !streamOptions.openCodeConfigContent) throw new Error("部门组长 OpenCode 执行不能重试或替换 Owner。");
-              invoked = true; assert();
-              const command = splitConfiguredCliCommand(getCliCommand("opencode"));
-              // The multi-round builder owns the run/session argv. Configured
-              // executable prefixes are outside this initial production scope.
-              if (command.length !== 1) throw new Error("部门 OpenCode 组长暂不支持命令预置参数。");
-              const args = buildDepartmentProcessArgs("opencode", { ...streamOptions, isolateProjectInstructions: true });
-              return getDepartmentLeaderProductionHost().runOpenCode(taskId, options.invocationId, prompt, handlers, expected,
-                path.join(path.dirname(targetConfig), ".sinitek-runtime-coordination", path.basename(targetConfig)), {
-                  command: command[0] ?? "opencode", baseArgs: [...command.slice(1), ...args], cwd: workspaceDirectory,
-                  baseEnvironment: streamOptions.environment ? { ...streamOptions.environment } : getDepartmentLeaderProductionHost().captureOpenCodeEnvironment(taskId),
-                  envOverrides: streamOptions.envOverrides ? { ...streamOptions.envOverrides } : undefined,
-                  macTaskShell: getMacTaskShell(), processLabel: streamOptions.processLabel,
-                  openCodeVariant: streamOptions.openCodeVariant,
-                  overlay: streamOptions.openCodeConfigContent && streamOptions.model ? {
-                    configContent: streamOptions.openCodeConfigContent, primaryModel: streamOptions.model,
-                    smallModel: streamOptions.openCodeSmallModel ?? null, primaryVariant: streamOptions.openCodeVariant,
-                    smallVariant: streamOptions.openCodeSmallVariant,
-                  } : null,
-                }, abort.signal, tabConsumer.target);
-            },
-          });
-          consumed = true;
-        } finally { tabConsumer.finish(consumed); }
-        return;
-      }
-      if (!mode || normalizeThinkingWorkspaceFiles(getThinkingWorkspaceFiles("codex", mode)).length > 0) {
-        throw new Error("部门组长原生执行配置未支持，任务未启动。");
-      }
-      const workspaceDirectory = resolveWorkspaceCwd(), command = getCliCommand("codex"), shell = getMacTaskShell();
-      const model = fixed.model ?? null, environment = { ...process.env };
-      if (!workspaceDirectory) throw new Error("部门组长缺少执行工作区。");
-      const args = buildDepartmentProcessArgs("codex", { thinkingMode: mode, model, isolateProjectInstructions: true });
-      const targetConfig = DEPARTMENT_CONFIG_PATHS.codex.config;
-      let invoked = false;
-      options.onStarted?.();
-      const tabConsumer = getDepartmentExecutionResources().beginConsumer(target.tabId);
-      let consumed = false;
-      try {
-      await runPromptInteractive(fixed, target, {
-        isAborted: options.isAborted, isolateProjectInstructions: true,
-        registerQuestionRun: options.registerQuestionRun,
-        cancelDepartmentCodexPreparation: cancel,
-        departmentCodexRun: async (prompt, handlers) => {
-          if (invoked) throw new Error("部门组长本次调用不能重试或重放。");
-          invoked = true; assert();
-          await getDepartmentLeaderProductionHost().run(taskId, options.invocationId, prompt, handlers, expected, async (selection) => {
-            assert();
-            if (selection.model !== model || selection.thinkingMode !== mode) throw new Error("部门组长固化选择冲突。");
-            return { configurationDirectory: path.join(path.dirname(targetConfig), ".sinitek-runtime-coordination", path.basename(targetConfig)),
-              workspaceDirectory, macTaskShell: shell, requestUserInputEnabled: handlers.requestUserInputEnabled === true,
-              runner: { command, args, env: environment, model, thinkingMode: mode, interactiveMode: "coding", threadId: null,
-                configFingerprint: fingerprintDepartmentExecutionSelection(selection).configFingerprint } };
-          }, abort.signal, tabConsumer.target);
-        },
-      });
-      consumed = true;
-      } finally { tabConsumer.finish(consumed); }
-    } finally { options.signal?.removeEventListener("abort", cancel); }
-  });
-  if (input.loopAsk) return execute();
-  await loopMainQuestionQueue.runMain(tabId, execute, {
-    isAborted,
-    signal: options.signal,
-    canRun: () => {
-      if (isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)) return false;
-      assertCurrent();
-      return true;
-    },
-  });
-}
-
-async function runDepartmentInteractivePrompt(input: PromptRunInput, options: {
-  targetTabId?: string | null; invocationId?: string; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
-}): Promise<void> {
-  let failure: unknown;
-  try {
-    const fixed = await prepareDepartmentInvocation(input, options.targetTabId ?? null);
-    const target = resolvePromptRunTarget(options.targetTabId ?? null);
-    const expected = target && { configId: fixed.executionProfile?.configId ?? null, revision: "department-role" };
-    if (!fixed.loopTaskId || !target || !expected) throw new Error("部门任务执行配置或会话缺失。");
-    const interactiveRuntime = getDepartmentInteractiveRuntime();
-    const departmentLeaderNativeSessionId = fixed.taskRole === "main"
-      ? interactiveRuntime.resolveLeaderResumeSession(fixed.loopTaskId, target.sessionId) : undefined;
-    await interactiveRuntime.run({
-      taskId: fixed.loopTaskId, role: fixed.taskRole === "subtask" ? "employee" : "leader",
-      invocationId: options.invocationId ?? fixed.loopAttemptId ?? "", sessionId: target.sessionId,
-      ...(fixed.taskRole === "subtask" && !target.sessionId ? { initializeLocalSession: () => {
-        const before = resolvePromptRunTarget(target.tabId);
-        if (before?.cli !== target.cli || before.sessionId !== null) return null;
-        ensureLocalSession(target.cli, target.tabId, true);
-        const initialized = resolvePromptRunTarget(target.tabId);
-        return initialized?.cli === target.cli && initialized.sessionId && getConversationTabById(target.tabId)
-          ? initialized.sessionId : null;
-      } } : {}),
-      subtaskId: fixed.loopSubtaskId, attemptId: fixed.loopAttemptId, expected,
-      grokExecutionRootId: fixed.grokLoopExecutionRootId,
-      grokExecutionCwd: fixed.grokLoopExecutionCwd,
-      grokRecoveredLegacySessionId: fixed.grokLoopRecoveredLegacySessionId,
-      grokLegacySessionFallbackFromSessionId: fixed.grokLoopLegacySessionFallbackFromSessionId,
-      cancel: () => cancelLoopPlusInvocation(target.tabId),
-      execute: (capture) => runPromptWithDepartmentAdmission(fixed, { ...options, departmentInteractiveRunner: capture,
-        ...(fixed.taskRole === "main" ? { departmentLeaderSession: {
-          localSessionId: target.sessionId!, nativeSessionId: departmentLeaderNativeSessionId ?? null,
-        } } : {}) }),
-    });
-  } catch (error) { failure = error; throw error; }
-  finally {
-    if (input.loopTaskId && input.loopAttemptId) departmentInteractiveRuntime?.rejectUnstarted(input.loopTaskId, input.loopAttemptId, failure);
-  }
-}
-
 type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
   mainQueueOwned?: boolean;
   onLoopSubtaskSessionSettled?: (sessionId: string | null) => void;
-  performanceMode?: "vibe" | "loop" | "loop_plus" | "department";
+  performanceMode?: "vibe" | "loop" | "loop_plus";
   performanceTrace?: PerformanceTrace;
   registerQuestionRun?: (runId: string) => void;
-  departmentInteractiveRunner?: import("./extensionHost/promptExecutionShared").PromptRunExecutionOptions["departmentInteractiveRunner"];
-  departmentLeaderSession?: import("./extensionHost/promptExecutionShared").PromptRunExecutionOptions["departmentLeaderSession"];
   firstMainExecution?: FirstLoopMainExecution };
 
 async function runPrompt(
   input: PromptRunInput,
   options: RunPromptOptions = {},
 ): Promise<void> {
+  assertPromptTargetAvailable(options.targetTabId ?? getActiveConversationTabId(), input.loopTaskId);
   const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
-  const department = task?.department;
-  const mode = options.performanceMode ?? (department || task?.departmentInvalid ? "department"
-    : task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
-  const role = department?.role === "leader" && input.taskRole === "subtask" ? "employee" : department?.role ?? input.taskRole;
+  const mode = options.performanceMode ?? (task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
   const tabId = options.targetTabId ?? getActiveConversationTabId();
   const tab = tabId ? getConversationTabById(tabId) : null;
   const binding = tab ? resolveCompletedLoopSubtaskTabBinding(task, activeWorkspaceKey, input) : null;
   const settleBinding = tab && completedLoopSubtaskTabs.bindPrompt(tab, binding?.context ?? null, binding?.provisional ? { provisional: true } : undefined);
   let settledSession: string | null | undefined;
-  const trace = createPerformanceTrace(mode, tab?.cli, role);
+  const trace = createPerformanceTrace(mode, tab?.cli, input.taskRole);
   const dispatch = trace.start("runner-dispatch");
   let runnerStarted = false;
   const onStarted = options.onStarted;
@@ -6029,16 +5260,10 @@ async function runPrompt(
     onLoopSubtaskSessionSettled: settleBinding ? (sessionId) => { settledSession = sessionId; } : undefined,
     onStarted: () => { runnerStarted = true; dispatch(); onStarted?.(); } };
   const invocation = trace.measure("invocation", async () => {
-    if (options.firstMainExecution && (!task || task.department || task.departmentInvalid || input.taskRole !== "main")) {
+    if (options.firstMainExecution && (!task || input.taskRole !== "main")) {
       throw new Error(t("loopGroupChatChat.originalRuntimeUnavailable"));
     }
-    if (department && usesDepartmentOwner(department)) {
-      if (!task) throw new Error("部门运行任务缺失。");
-      if (input.taskRole !== "subtask") throw new Error("部门组长必须经真实 Loop+ 原生 Owner 调用，禁止普通执行回退。");
-      return getDepartmentExecutionProducer().track(task.id, () => usesDepartmentInteractiveRuntime(department.routes.employee.cli)
-        ? runDepartmentInteractivePrompt(input, options) : runPromptWithDepartmentAdmission(input, options));
-    }
-    return runPromptWithDepartmentAdmission(input, options);
+    return runPromptQueued(input, options);
   });
   void invocation.then(
     () => { if (!runnerStarted) dispatch("stopped"); },
@@ -6051,37 +5276,28 @@ async function runPrompt(
   }
 }
 
-async function runPromptWithDepartmentAdmission(
+async function runPromptQueued(
   input: PromptRunInput,
   options: RunPromptOptions = {},
 ): Promise<void> {
   const tabId = options.targetTabId ?? getActiveConversationTabId();
-  try {
-    if (options.firstMainExecution) return await runPromptNow(input, options);
-    if (input.loopTaskId) input = await prepareDepartmentInvocation(input, tabId);
-    if (input.taskRole === "main" && input.loopTaskId && !input.loopAsk && tabId) {
-      const taskId = input.loopTaskId;
-      return loopMainQuestionQueue.runMain(tabId, () => promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
-        ...options,
-        mainQueueOwned: true,
-        targetTabId: tabId,
-        isAborted: () => isAborted() || options.isAborted?.() === true
-          || (input.loopPlusMainAdmission?.isParentInactive() ?? (readLoopTaskRecord(taskId)?.status !== "running")),
-      })));
-    }
-    if (tabId) {
-      await promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
-        ...options, targetTabId: tabId, isAborted: () => isAborted() || options.isAborted?.() === true,
-      }));
-    } else {
-      await runPromptNow(input, options);
-    }
+  if (options.firstMainExecution) return runPromptNow(input, options);
+  if (input.taskRole === "main" && input.loopTaskId && !input.loopAsk && tabId) {
+    const taskId = input.loopTaskId;
+    return loopMainQuestionQueue.runMain(tabId, () => promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
+      ...options,
+      mainQueueOwned: true,
+      targetTabId: tabId,
+      isAborted: () => isAborted() || options.isAborted?.() === true
+        || (input.loopPlusMainAdmission?.isParentInactive() ?? (readLoopTaskRecord(taskId)?.status !== "running")),
+    })));
   }
-  finally {
-    if (input.loopTaskId && input.loopSubtaskId && input.taskRole === "subtask") {
-      departmentProcessPreparation?.rejectUnstarted(input.loopTaskId, input.loopSubtaskId);
-      departmentCodexPreparation?.rejectUnstarted(input.loopTaskId, input.loopSubtaskId);
-    }
+  if (tabId) {
+    await promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
+      ...options, targetTabId: tabId, isAborted: () => isAborted() || options.isAborted?.() === true,
+    }));
+  } else {
+    await runPromptNow(input, options);
   }
 }
 
@@ -6105,6 +5321,7 @@ async function runPromptNow(
   if (!target) {
     return;
   }
+  assertPromptTargetAvailable(target.tabId, input.loopTaskId);
   const targetTab = getConversationTabById(target.tabId);
   const executionWorkspaceKey = activeWorkspaceKey;
   let preparingSessionId = targetTab ? getConversationTabSessionIdForCli(targetTab, target.cli) : null;
@@ -6157,10 +5374,6 @@ async function runPromptNow(
   if (!requiresOriginalTarget) target.sessionId = sessionLifecycleController.prepareSessionForPromptRun(target.cli, previousSessionId, target.tabId, {
     loopMainTaskId: input.taskRole === "main" ? input.loopTaskId : undefined,
   });
-  if (["codex", "opencode"].includes(target.cli) && input.taskRole === "subtask" && input.loopTaskId
-    && usesDepartmentOwner(readLoopTaskRecord(input.loopTaskId)?.department)) {
-    getDepartmentExecutionResources().confirmSessionTransition(target.tabId, previousSessionId, target.sessionId);
-  }
   preparingSessionId = getConversationTabSessionIdForCli(currentTab, target.cli);
 
   if (previousSessionId && target.sessionId !== previousSessionId) {
@@ -6210,8 +5423,7 @@ async function runPromptNow(
     input,
     input.taskRole === "subtask" && input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null,
   );
-  const departmentProcess = input.taskRole === "subtask" && !!input.loopTaskId && departmentOwnerResources(input.loopTaskId, target.cli);
-  const subtaskExecutionRoot = input.taskRole === "subtask" && !departmentProcess && !useClassicLoopProjectInstructions && !input.executionCwd
+  const subtaskExecutionRoot = input.taskRole === "subtask" && !useClassicLoopProjectInstructions && !input.executionCwd
     ? (() => {
         const workspaceCwd = resolveWorkspaceCwd();
         return workspaceCwd ? createWorkspaceLoopSubtaskExecutionRoot(workspaceCwd) : null;
@@ -6220,8 +5432,6 @@ async function runPromptNow(
   const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
   try {
     const executionOptions = {
-      departmentInteractiveRunner: options.departmentInteractiveRunner,
-      departmentLeaderSession: options.departmentLeaderSession,
       registerQuestionRun: options.registerQuestionRun,
       requireOriginalSession: requiresOriginalTarget,
       isAborted: () => firstMainExecution?.admitted
@@ -6238,13 +5448,6 @@ async function runPromptNow(
       execute: async (attemptInput, attemptTarget) => {
         let appliedExecutionConfigId: string | null = null;
         let currentAttemptInput = attemptInput;
-        let ownerStream: typeof runCliStream | undefined;
-        let departmentCodexRun: import("./extensionHost/promptExecutionShared").PromptRunExecutionOptions["departmentCodexRun"];
-        let departmentTabConsumer: ReturnType<ReturnType<typeof getDepartmentExecutionResources>["beginConsumer"]> | undefined;
-        const codexPreparationAbort = new AbortController();
-        const abortCodexPreparation = () => codexPreparationAbort.abort();
-        options.signal?.addEventListener("abort", abortCodexPreparation, { once: true });
-        if (options.signal?.aborted) abortCodexPreparation();
         try {
           const waitForConfiguration = () => configApplyQueue.waitForIdle(attemptTarget.cli);
           const ready = await (options.performanceTrace?.measure("config-queue", waitForConfiguration, (value) => value ? "returned" : "denied")
@@ -6255,10 +5458,7 @@ async function runPromptNow(
           if (attemptInput.loopTaskId) {
             const invocationTask = readLoopTaskRecord(attemptInput.loopTaskId);
             attemptInput = applyLoopInvocationModelRouting(attemptInput, invocationTask);
-            if (invocationTask?.department || invocationTask?.departmentInvalid) {
-              if (firstMainExecution) throw new Error(t("loopGroupChatChat.originalRuntimeUnavailable"));
-              attemptInput = await prepareDepartmentInvocation(attemptInput, attemptTarget.tabId);
-            }
+            if (hasRetiredDepartmentIdentity(invocationTask)) throw new Error(RETIRED_DEPARTMENT_TASK_MESSAGE);
             currentAttemptInput = attemptInput;
           }
           if (firstMainExecution && (!firstMainExecution.isTargetCurrent()
@@ -6271,21 +5471,9 @@ async function runPromptNow(
             ? attemptInput.loopSubtaskConfigId
             : attemptInput.executionProfile?.configId
               ?? (attemptInput.loopTaskId ? readLoopTaskRecord(attemptInput.loopTaskId)?.originProfile?.configId : undefined);
-          const departmentTask = Boolean(attemptInput.loopTaskId && readLoopTaskRecord(attemptInput.loopTaskId)?.department);
-          const executionConfigId = firstMainExecution?.configId ?? (departmentTask
-            ? previousConfigId ?? configState?.activeConfigId ?? null
-            : configState?.activeConfigId ?? getActiveConfigIdForCli(attemptTarget.cli));
-          if (configState?.configurationError && !departmentTask) throw new Error("当前 CLI 配置读取失败，任务未启动。");
-          if (departmentTask && executionConfigId) {
-            if (!await configService.getConfigById(attemptTarget.cli, executionConfigId)) {
-              throw new Error("部门固化角色档案已不存在，拒绝启动。");
-            }
-            if (executionConfigId !== configState?.activeConfigId
-              && await applyConfigById(attemptTarget.cli, executionConfigId) !== "applied") {
-              throw new Error("部门固化角色档案应用失败，任务未启动。");
-            }
-          }
-          if (!firstMainExecution && !departmentTask && previousConfigId && previousConfigId !== executionConfigId) {
+          const executionConfigId = firstMainExecution?.configId ?? configState?.activeConfigId ?? getActiveConfigIdForCli(attemptTarget.cli);
+          if (configState?.configurationError) throw new Error("当前 CLI 配置读取失败，任务未启动。");
+          if (!firstMainExecution && previousConfigId && previousConfigId !== executionConfigId) {
             if (mainRecovery) return;
             const role = attemptInput.taskRole === "subtask" ? "subtask" : "main";
             const model = attemptInput.taskRole
@@ -6302,73 +5490,6 @@ async function runPromptNow(
             };
           }
           appliedExecutionConfigId = executionConfigId;
-          if (departmentProcess && attemptTarget.cli === "opencode") {
-            const mode = currentAttemptInput.thinkingModeOverride;
-            if (!mode || normalizeThinkingWorkspaceFiles(getThinkingWorkspaceFiles("opencode", mode)).length > 0) {
-              throw new Error("部门独立进程尚不支持自定义思考工作区文件；未改写原工作区或启动任务。");
-            }
-            // Per-invocation closure: raw model input never becomes a launch descriptor.
-            let invoked = false;
-            departmentTabConsumer = getDepartmentExecutionResources().beginConsumer(attemptTarget.tabId);
-            ownerStream = (cli, prompt, handlers, streamOptions = {}) => {
-              if (invoked || cli !== "opencode" || !currentAttemptInput.loopTaskId || !currentAttemptInput.loopSubtaskId) {
-                throw new Error("部门原执行不能重试或替换 Owner。");
-              }
-              invoked = true;
-              return startDepartmentProcessInvocation(getDepartmentProcessPreparation(), currentAttemptInput.loopTaskId,
-                currentAttemptInput.loopSubtaskId, handlers,
-                { configId: executionConfigId, revision: "department-role" }, async (selection, sessionId) => {
-                  if ((streamOptions.sessionId && streamOptions.sessionId !== sessionId) || streamOptions.commandOverride || streamOptions.argsOverride
-                    || (selection.model !== null && streamOptions.model !== selection.model)) throw new Error("部门原生会话或角色参数冲突。");
-                  const command = splitConfiguredCliCommand(getCliCommand(cli));
-                  const workspaceDirectory = resolveWorkspaceCwd();
-                  if (streamOptions.openCodeServerUrl || getCliArgs(cli).some((arg) => /^(--attach|--port)(=|$)/.test(arg))) {
-                    throw new Error("部门独立进程暂不支持外部或 EH 持有的 OpenCode server。");
-                  }
-                  if (!command[0] || !workspaceDirectory) throw new Error("部门执行缺少工作区或 CLI。");
-                  const targetConfig = DEPARTMENT_CONFIG_PATHS.opencode.config;
-            return {
-              configurationDirectory: path.join(path.dirname(targetConfig), ".sinitek-runtime-coordination", path.basename(targetConfig)),
-                    workspaceDirectory,
-                    launch: { command: command[0], args: [...command.slice(1), ...buildDepartmentProcessArgs(cli, { ...streamOptions, sessionId }, prompt)],
-                      baseEnvironment: { ...(streamOptions.environment ?? process.env) }, envOverrides: streamOptions.envOverrides ? { ...streamOptions.envOverrides } : undefined,
-                      macTaskShell: getMacTaskShell(), processLabel: streamOptions.processLabel },
-                    overlay: streamOptions.openCodeConfigContent && streamOptions.model ? {
-                      configContent: streamOptions.openCodeConfigContent, primaryModel: streamOptions.model,
-                      smallModel: streamOptions.openCodeSmallModel ?? null, primaryVariant: streamOptions.openCodeVariant,
-                      smallVariant: streamOptions.openCodeSmallVariant } : null,
-                  };
-                }, { signal: options.signal, isAborted: () => isExtensionDeactivating || options.isAborted?.() === true,
-                  tabTarget: departmentTabConsumer!.target });
-            };
-          }
-          if (departmentProcess && attemptTarget.cli === "codex") {
-            const mode = currentAttemptInput.thinkingModeOverride;
-            if (!mode || normalizeThinkingWorkspaceFiles(getThinkingWorkspaceFiles("codex", mode)).length > 0) {
-              throw new Error("部门独立 Codex 暂不支持自定义思考工作区文件，任务未启动。");
-            }
-            const expectedSelection = { configId: executionConfigId, revision: "department-role" };
-            const command = getCliCommand("codex"), workspaceDirectory = resolveWorkspaceCwd();
-            const shell = getMacTaskShell(), environment = { ...process.env };
-            const model = currentAttemptInput.model ?? null;
-            const args = buildDepartmentProcessArgs("codex", { thinkingMode: mode, model, isolateProjectInstructions: true, imagePaths: currentAttemptInput.imagePaths });
-            if (!workspaceDirectory) throw new Error("部门执行缺少工作区。");
-            const targetConfig = DEPARTMENT_CONFIG_PATHS.codex.config;
-            let invoked = false;
-            departmentTabConsumer = getDepartmentExecutionResources().beginConsumer(attemptTarget.tabId);
-            departmentCodexRun = async (prompt, handlers) => {
-              if (invoked || !currentAttemptInput.loopTaskId || !currentAttemptInput.loopSubtaskId) throw new Error("部门原执行不能重试或替换 Owner。");
-              invoked = true;
-              await getDepartmentCodexPreparation().run(currentAttemptInput.loopTaskId, currentAttemptInput.loopSubtaskId, handlers,
-                expectedSelection, async (fixed, threadId) => {
-                  if (fixed.model !== model || fixed.thinkingMode !== mode) throw new Error("部门 Codex 角色参数冲突。");
-                  return { configurationDirectory: path.join(path.dirname(targetConfig), ".sinitek-runtime-coordination", path.basename(targetConfig)),
-                    workspaceDirectory, macTaskShell: shell, prompt, requestUserInputEnabled: handlers.requestUserInputEnabled === true,
-                    runner: { command, args, env: environment, model, thinkingMode: mode, interactiveMode: "coding", threadId, configFingerprint: fingerprintDepartmentExecutionSelection(fixed).configFingerprint } };
-                }, { signal: codexPreparationAbort.signal, isAborted: () => isExtensionDeactivating || options.isAborted?.() === true,
-                  tabTarget: departmentTabConsumer!.target });
-            };
-          }
           if (attemptTarget.cli === "opencode") {
             const preflightMessage = await getOpenCodeConfigPreflightMessage();
             if (preflightMessage) {
@@ -6381,12 +5502,9 @@ async function runPromptNow(
             }
           }
         } catch (error) {
-          departmentTabConsumer?.finish(false);
-          options.signal?.removeEventListener("abort", abortCodexPreparation);
           appendSystemMessageForPromptTarget(attemptTarget, getErrorInfo(error).message);
           throw error;
         }
-        let departmentConsumed = false;
         let finishFirstMainQueue: (() => void) | undefined;
         let finishRunner: ReturnType<PerformanceTrace["start"]> | undefined;
         try {
@@ -6415,6 +5533,7 @@ async function runPromptNow(
           if (!firstMainExecution && !shouldUseInteractive && !await takeOverSessionForTab(attemptTarget, executionOptions.isAborted)) {
             return;
           }
+          assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
           finishRunner = options.performanceTrace?.start("runner");
           if (firstMainExecution) {
             if (!shouldUseInteractive) throw new Error(firstMainExecution.unavailableMessage);
@@ -6449,23 +5568,20 @@ async function runPromptNow(
               },
             });
           } else if (shouldUseInteractive) {
-            await runPromptInteractive(currentAttemptInput, attemptTarget, { ...executionOptions, departmentCodexRun, cancelDepartmentCodexPreparation: abortCodexPreparation });
+            await runPromptInteractive(currentAttemptInput, attemptTarget, executionOptions);
           } else if (resolvePromptExecutionMode(attemptTarget.cli, hasOtherTabRun(attemptTarget.tabId)) === "parallel") {
-            await runPromptParallel(currentAttemptInput, attemptTarget, { ...executionOptions, departmentProcessStream: ownerStream });
+            await runPromptParallel(currentAttemptInput, attemptTarget, executionOptions);
           } else {
-            await runPromptOneShot(currentAttemptInput, attemptTarget, { ...executionOptions, departmentProcessStream: ownerStream });
+            await runPromptOneShot(currentAttemptInput, attemptTarget, executionOptions);
           }
-          departmentConsumed = true;
         } catch (error) {
           finishRunner?.("threw");
           throw error;
         } finally {
           finishRunner?.();
           finishFirstMainQueue?.();
-          departmentTabConsumer?.finish(departmentConsumed);
-          options.signal?.removeEventListener("abort", abortCodexPreparation);
         }
-        if (!departmentCodexRun && attemptInput.taskRole === "subtask" && attemptInput.loopTaskId && attemptInput.loopSubtaskId) {
+        if (attemptInput.taskRole === "subtask" && attemptInput.loopTaskId && attemptInput.loopSubtaskId) {
           const task = readLoopTaskRecord(attemptInput.loopTaskId);
           const current = getConversationTabById(attemptTarget.tabId);
           const currentSession = resolvePromptRunTargetSessionId(attemptTarget);
@@ -6734,11 +5850,6 @@ async function runContextCompaction(
   isolatedRun = false,
 ): Promise<boolean> {
   const tabId = options.tabId ?? getActiveConversationTabId();
-  const departmentTask = departmentTaskForTab(tabId);
-  if (usesDepartmentOwner(departmentTask?.department) && departmentTask) {
-    if (!options.silent) appendSystemMessageForCli(departmentTask.cli, departmentTask.sessionId ?? null, "组长会话由产研部管理，不支持手动压缩。");
-    return false;
-  }
   const deps: ContextCompactionRunDeps = {
     getCurrentCli: () => currentCli,
     getActiveConversationTabId,
@@ -7418,7 +6529,6 @@ function createLoopTaskRecord(
   options: {
     sessionId?: string | null;
     /** Assemble a complete owned record without publishing an ordinary intermediate task. */
-    buildOnly?: boolean;
   } = {}
 ): LoopTaskRecord {
   const now = Date.now();
@@ -7428,7 +6538,7 @@ function createLoopTaskRecord(
     ? options.sessionId
     : null;
   const taskStoreFile = buildLoopTaskStoreFile(cli, activeWorkspaceKey, sessionId, id);
-  if (!options.buildOnly) ensureLoopCommunicationFiles(id, rootPrompt);
+  ensureLoopCommunicationFiles(id, rootPrompt);
   const record: LoopTaskRecord = {
     id,
     cli,
@@ -7452,7 +6562,6 @@ function createLoopTaskRecord(
     completionRoundSummaries: [],
     completionRequirementCoverage: [],
   };
-  if (options.buildOnly) return record;
   appendLoopTaskRecord(taskStoreFile, record);
   return record;
 }
@@ -7502,17 +6611,7 @@ function migrateLocalSessionToTargetSession(
   targetSessionId: string,
   options: { notifyPanel?: boolean } = {}
 ): void {
-  const promotion = departmentLeaderSessionPromotionDeps();
-  const context = promotion.readContext(cli, localSessionId);
-  const task = context.taskRole === "main" && context.loopTaskId ? readLoopTaskRecord(context.loopTaskId) : null;
-  const leader = task?.status === "running" && task.cli === cli && task.sessionId === localSessionId
-    && canPromoteDepartmentLeaderSession(task, targetSessionId, promotion.workspaceKey) ? task : null;
-  const targetContext = leader && promotion.readContext(cli, targetSessionId);
   sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
-  if (leader && targetContext && ((targetContext.loopTaskId && !isDepartmentLeaderMainContext(targetContext, leader.id))
-    || !commitDepartmentLeaderSessionPromotion(leader, targetSessionId, promotion))) {
-    void logError("department-leader-session-promotion-unconfirmed", { taskId: leader.id });
-  }
 }
 
 function findSupersedingLocalSessionTarget(cli: CliName, sessionId: string): string | null {

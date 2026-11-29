@@ -1,7 +1,7 @@
 import type { CliName } from "./cli/types";
 import type { LoopTaskRecord } from "./loopTaskStore";
 
-export type HistorySessionMode = "vibe" | "loop" | "loop-plus" | "department" | "internal";
+export type HistorySessionMode = "vibe" | "loop" | "loop-plus" | "internal";
 export type HistorySessionTaskRole = "main" | "subtask" | null;
 
 export type HistorySessionClassification = {
@@ -10,13 +10,6 @@ export type HistorySessionClassification = {
 };
 
 function resolveTaskMode(task: LoopTaskRecord): HistorySessionMode {
-  if (task.departmentInvalid) return "internal";
-  if (task.department) {
-    return task.department.role === "director"
-      && task.department.rootTaskId === task.id
-      && task.department.parentTaskId === null
-      && task.department.leaderSubtaskId === null ? "department" : "internal";
-  }
   return task.schedulingMode === "event_driven" ? "loop-plus" : "loop";
 }
 
@@ -37,8 +30,5 @@ export function classifyHistorySession(
   if (matches.length !== 1) return { mode: "internal", taskRole: null };
 
   const match = matches[0];
-  if (match.task.department && (match.task.department.role !== "director" || match.taskRole !== "main")) {
-    return { mode: "internal", taskRole: match.taskRole };
-  }
   return { mode: resolveTaskMode(match.task), taskRole: match.taskRole };
 }

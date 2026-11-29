@@ -10,7 +10,6 @@ import {
 import { normalizePromptInputHeight, PROMPT_INPUT_MIN_HEIGHT } from "../promptInputHeight";
 import { WebviewStringKey } from "./viewContentStrings";
 import { CHAT_MESSAGE_LIMIT_DEFAULT, CHAT_MESSAGE_LIMIT_MIN, CHAT_MESSAGE_LIMIT_MAX, LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT } from "../chatMessageLimit";
-import { DEPARTMENT_MAX_EMPLOYEES_DEFAULT, DEPARTMENT_MAX_LEADERS_DEFAULT } from "../departmentSettings";
 
 type WebviewHtmlStrings = Record<WebviewStringKey, string>;
 
@@ -47,7 +46,6 @@ function renderInteractiveModeSelect(
             <option value="coding">${i18n.interactiveModeCoding}</option>
             <option value="loop">${i18n.interactiveModeLoop}</option>
             <option value="loop_plus" title="${i18n.interactiveModeLoopPlusHint}">${i18n.interactiveModeLoopPlus}</option>
-            <option value="department">${i18n.interactiveModeDepartment}</option>
           </select>`;
 }
 
@@ -76,18 +74,6 @@ function renderLoopPlusFrontendRouteRow(i18n: WebviewHtmlStrings, ids: {
                 ${renderLoopSubtaskCliSelect(i18n, ids.cli, i18n.loopPlusFrontendCliSelectAria)}
                 <select id="${ids.model}" class="model-select" aria-label="${i18n.loopPlusFrontendModelSelectAria}"${describedBy} title="${i18n.loopPlusFrontendModelSelectAria}"></select>
                 <select id="${ids.thinking}" class="thinking-select" aria-label="${i18n.loopPlusFrontendThinkingModeAria}" title="${i18n.loopPlusFrontendThinkingModeAria}"></select>
-              </div>`;
-}
-
-function renderDepartmentRoleRow(i18n: WebviewHtmlStrings, role: "leader" | "employee", label: string): string {
-  const prefix = `department-${role}`;
-  return `<div class="open-code-model-row loop-subtask-route-row department-role-row" data-department-role="${role}">
-                <label class="open-code-model-label" for="${prefix}-cli">${label}</label>
-                <select id="${prefix}-cli" class="cli-select loop-subtask-cli-select" aria-label="${label} ${i18n.departmentRoleCliLabel}"></select>
-                <select id="${prefix}-model" class="model-select" aria-label="${label} ${i18n.departmentRoleModelLabel}"></select>
-                <select id="${prefix}-thinking" class="thinking-select" aria-label="${label} ${i18n.departmentRoleThinkingLabel}"></select>
-                <select id="${prefix}-variant" class="thinking-select" aria-label="${label} ${i18n.departmentRoleThinkingLabel}" hidden></select>
-                <button id="${prefix}-retry" type="button" class="secondary" aria-label="重试${label}配置" hidden>重试</button>
               </div>`;
 }
 
@@ -271,15 +257,6 @@ ${webviewStyles}    </style>
         </div>
         <input id="attachmentInput" class="hidden-input" type="file" multiple />
         <div class="input-footer">
-          <div id="departmentRoleConfiguration" class="open-code-model-group" hidden>
-            <div class="open-code-model-row loop-subtask-route-row department-role-row">
-              <span class="open-code-model-label">${i18n.departmentDirectorLabel}</span>
-              <div id="departmentDirectorControls" class="department-director-controls"></div>
-            </div>
-            ${renderDepartmentRoleRow(i18n, "leader", i18n.departmentLeaderLabel)}
-            ${renderDepartmentRoleRow(i18n, "employee", i18n.departmentEmployeeLabel)}
-            <span id="departmentRoleMessage" class="open-code-model-issue" role="status" aria-live="polite"></span>
-          </div>
           <div class="input-model-row">
             <div id="codexLoopModelGroup" class="open-code-model-group codex-loop-model-group" style="display: none;">
               <div class="open-code-model-row codex-loop-model-row">
@@ -459,7 +436,6 @@ ${renderChatModal({
               <button id="historySessionModeVibe" class="help-tab" type="button" role="tab" aria-selected="false" data-history-mode="vibe">Vibe</button>
               <button id="historySessionModeLoop" class="help-tab" type="button" role="tab" aria-selected="false" data-history-mode="loop">Loop</button>
               <button id="historySessionModeLoopPlus" class="help-tab" type="button" role="tab" aria-selected="false" data-history-mode="loop-plus">Loop+</button>
-              <button id="historySessionModeDepartment" class="help-tab" type="button" role="tab" aria-selected="false" data-history-mode="department">产研部</button>
             </div>
             <div id="sessionList" class="session-list"></div>
           </div>
@@ -676,7 +652,7 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
               </section>
               <section id="taskModesCard" class="tool-settings-card">
                 <div class="tool-settings-label">${i18n.toolSettingsModesLabel}</div>
-                ${[["loopEnabled", i18n.toolSettingsLoopEnabled], ["loopPlusEnabled", i18n.toolSettingsLoopPlusEnabled], ["departmentEnabled", i18n.toolSettingsDepartmentEnabled]].map(([key, label]) => `                <div class="tool-settings-row">
+                ${[["loopEnabled", i18n.toolSettingsLoopEnabled], ["loopPlusEnabled", i18n.toolSettingsLoopPlusEnabled]].map(([key, label]) => `                <div class="tool-settings-row">
                   <label class="tool-settings-label" for="${key}">${label}</label>
                   <label class="debug-toggle"><input type="checkbox" id="${key}" aria-label="${label}" /></label>
                 </div>`).join("\n")}
@@ -767,19 +743,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                 </div>
                 <div id="hideInstructionBubblesNote" class="tool-settings-note">${i18n.toolSettingsHideInstructionBubblesNote}</div>
               </section>
-              <section class="tool-settings-card" data-mode-requirement="department">
-                <div class="tool-settings-row">
-                  <label class="tool-settings-label" for="departmentMaxLeaders">${i18n.departmentMaxLeadersLabel}</label>
-                  <input type="number" id="departmentMaxLeaders" class="tool-settings-number" min="1" step="1" value="${DEPARTMENT_MAX_LEADERS_DEFAULT}" aria-describedby="departmentMaxLeadersNote" />
-                </div>
-                <div id="departmentMaxLeadersNote" class="tool-settings-note">${i18n.departmentMaxLeadersNote}</div>
-              </section>
-              <section class="tool-settings-card" data-mode-requirement="department">
-                <div class="tool-settings-row">
-                  <label class="tool-settings-label" for="departmentMaxEmployees">${i18n.departmentMaxEmployeesLabel}</label>
-                  <input type="number" id="departmentMaxEmployees" class="tool-settings-number" min="1" step="1" value="${DEPARTMENT_MAX_EMPLOYEES_DEFAULT}" aria-describedby="departmentMaxEmployeesNote" />
-                </div>
-                <div id="departmentMaxEmployeesNote" class="tool-settings-note">${i18n.departmentMaxEmployeesNote}</div>
               </section>
               <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
                 <div class="tool-settings-row">
@@ -814,14 +777,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                 </div>
                 <div id="workspaceLoopPlusDecisionSubtaskMaxNote" class="tool-settings-note">${i18n.toolSettingsWorkspaceLoopPlusDecisionSubtaskMaxNote}</div>
               </section>
-              ${[["workspaceDepartmentMaxLeaders", i18n.departmentMaxLeadersLabel, DEPARTMENT_MAX_LEADERS_DEFAULT], ["workspaceDepartmentMaxEmployees", i18n.departmentMaxEmployeesLabel, DEPARTMENT_MAX_EMPLOYEES_DEFAULT]].map(([key, label, fallback]) => `<section class="tool-settings-card" data-mode-requirement="department">
-                <div class="tool-settings-row">
-                  <label class="tool-settings-label" for="${key}">${label}</label>
-                  <input type="number" id="${key}" class="tool-settings-number" min="1" step="1" placeholder="全局：${fallback}" disabled aria-describedby="${key}Note ${key}Status" />
-                </div>
-                <div id="${key}Note" class="tool-settings-note">${i18n.workspaceDepartmentCapacityNote}${key === "workspaceDepartmentMaxEmployees" ? ` ${i18n.departmentMaxEmployeesNote}` : ""}</div>
-                <div id="${key}Status" class="tool-settings-note" role="status" aria-live="polite"></div>
-              </section>`).join("\n")}
 
               <section class="tool-settings-card">
                 <div class="tool-settings-row">

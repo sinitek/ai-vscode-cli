@@ -3,13 +3,12 @@ import assert = require("node:assert/strict");
 import fs = require("node:fs");
 import path = require("node:path");
 import vm = require("node:vm");
+import { hasRetiredDepartmentIdentity } from "../../retiredDepartmentIdentity";
 import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { askLoopMainModelSession } from "../../loopMainQuestion";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
-import { leaderExecutionScopeKey } from "../../extensionHost/departmentleaderexecutionledger";
-import { normalizeDepartmentMetadata, usesDepartmentOwner } from "../../department";
 import { resolveCompletedLoopSubtaskTabBinding, usesCompletedLoopSubtaskTabCleanup } from "../../extensionHost/loopSubtaskTabs";
 import type { PromptRunInput } from "../../promptRunTypes";
 import type { ChatMessage } from "../../webview/types";
@@ -69,43 +68,6 @@ function withRealCompletedLoopSubtaskTabBinding<T extends object>(source: string
   return { ...sandbox, resolveCompletedLoopSubtaskTabBinding: real };
 }
 
-function productionPrepareDepartmentInvocation(deps: {
-  readLoopTaskRecord: () => unknown;
-  activeWorkspaceKey: string;
-  resolvePromptRunTarget: (tabId: string | null) => { tabId: string; cli: string; sessionId: string } | null;
-}) {
-  const source = readSource("src", "extension.ts");
-  const javascript = ts.transpileModule(
-    `async function prepareDepartmentInvocation(input, tabId) ${functionBody(source, "prepareDepartmentInvocation")}\nprepareDepartmentInvocation;`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
-  ).outputText;
-  return vm.runInNewContext(javascript, {
-    readLoopTaskRecord: deps.readLoopTaskRecord,
-    activeWorkspaceKey: deps.activeWorkspaceKey,
-    normalizeDepartmentMetadata,
-    prepareDepartmentRoutes: async () => {
-      throw new Error("产品故障: Loop+ 部门占用不应进入全量路由核验");
-    },
-    resolvePromptRunTarget: deps.resolvePromptRunTarget,
-  }) as (input: PromptRunInput, tabId: string | null) => Promise<PromptRunInput>;
-}
-
-const departmentLoopPlusLeader = {
-  version: 1 as const,
-  rootTaskId: "task",
-  parentTaskId: null,
-  leaderSubtaskId: null,
-  role: "leader" as const,
-  executionMode: "loop-plus" as const,
-  moduleTitle: "部门",
-  routes: {
-    director: { cli: "codex" as const, model: "fixture-model", thinkingMode: "off" as const },
-    leader: { cli: "codex" as const, model: "fixture-model", thinkingMode: "off" as const },
-    employee: { cli: "codex" as const, model: "fixture-model", thinkingMode: "off" as const },
-  },
-  limits: { maxLeaders: 1, maxEmployees: 1 },
-};
-
 test("production main watchdog checks the open original tab and its native thread", () => {
   const source = readSource("src", "extension.ts");
   const activation = functionBody(source, "activate");
@@ -153,16 +115,16 @@ function productionLoopMainEntries() {
   const questionPort = ports.properties.find((property) => property.name?.getText(file) === "askMainModel");
   assert.ok(questionPort && ts.isPropertyAssignment(questionPort));
   return ts.transpileModule(`
-    async function runPromptWithDepartmentAdmission(input, options = {}) ${functionBody(source, "runPromptWithDepartmentAdmission")}
+    function assertPromptTargetAvailable(tabId, taskId) ${functionBody(source, "assertPromptTargetAvailable")}
+    async function runPromptQueued(input, options = {}) ${functionBody(source, "runPromptQueued")}
     async function runPrompt(input, options = {}) ${functionBody(source, "runPrompt")}
-    async function runDepartmentLeaderPrompt(input, options) ${functionBody(source, "runDepartmentLeaderPrompt")}
-    ({ ask: ${questionPort.initializer.getText(file)}, runPrompt, runDepartmentLeaderPrompt });
+    ({ ask: ${questionPort.initializer.getText(file)}, runPrompt });
   `, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
 }
 
-for (const department of [undefined, departmentLoopPlusLeader] as const) test(`production ask uses Tab occupancy and shared FIFO (${department ? "department Loop+" : "ordinary Loop+"})`, async () => {
+test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async () => {
   const task = { id: "task", cli: "codex", status: "running", sessionId: "original-session", schedulingMode: "event_driven",
-    workspaceKey: "workspace", taskStoreFile: "/fixture/tasks.json", supplementalRequirements: ["待处理补充需求"], department };
+    workspaceKey: "workspace", taskStoreFile: "/fixture/tasks.json", supplementalRequirements: ["待处理补充需求"] };
   const target = { tabId: "main-tab", cli: task.cli, sessionId: task.sessionId };
   let latestTask = task;
   const events: string[] = [];
@@ -177,10 +139,8 @@ for (const department of [undefined, departmentLoopPlusLeader] as const) test(`p
   const queue = createLoopMainQuestionQueue({ pollIntervalMs: 1 });
   const extensionSource = readSource("src", "extension.ts");
   const runtime = vm.runInNewContext(productionLoopMainEntries(), withRealCompletedLoopSubtaskTabBinding(extensionSource, {
-    usesDepartmentOwner,
+    hasRetiredDepartmentIdentity,
     usesCompletedLoopSubtaskTabCleanup,
-    departmentProcessPreparation: null,
-    departmentCodexPreparation: null,
     isExtensionDeactivating: false,
     activeWorkspaceKey: task.workspaceKey,
     readLoopTaskRecord: () => { taskReads += 1; return latestTask; },
@@ -201,14 +161,9 @@ for (const department of [undefined, departmentLoopPlusLeader] as const) test(`p
     getConversationTabSessionIdForCli: () => target.sessionId,
     loadSessionMessages: () => messages,
     getActiveConversationTabId: () => target.tabId,
+    isRetiredDepartmentContinuation: () => false,
+    isRetiredDepartmentTaskId: () => false,
     createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_phase: string, work: () => unknown) => work() }),
-    prepareDepartmentInvocation: productionPrepareDepartmentInvocation({
-      readLoopTaskRecord: () => latestTask,
-      activeWorkspaceKey: task.workspaceKey,
-      resolvePromptRunTarget: (tabId) => tabId === target.tabId
-        ? { tabId: target.tabId, cli: target.cli, sessionId: target.sessionId }
-        : null,
-    }),
     runPromptNow: async (input: { displayPrompt: string; loopAsk?: boolean }) => {
       events.push(input.displayPrompt);
       if (input.loopAsk) {
@@ -305,172 +260,6 @@ for (const department of [undefined, departmentLoopPlusLeader] as const) test(`p
   assert.equal(events.at(-1), "终态子任务");
 });
 
-function gate() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => { release = resolve; });
-  return { promise, release };
-}
-
-for (const cli of ["codex", "opencode"] as const) {
-  test(`production ${cli} leader and ask share FIFO through preparation and consumer cleanup`, async () => {
-    const task = { id: "leader", status: "running", cli, workspaceKey: "fixture", taskStoreFile: "/fixture/tasks.json",
-      sessionId: "local_leader-session", executionSession: { cli, sessionId: "native-leader", configId: null },
-      department: { role: "leader", routes: { leader: { cli, model: "fixture-model" } } } };
-    const tab = { id: "leader-tab" };
-    const target = { tabId: tab.id, cli, sessionId: task.sessionId };
-    const scope = { rootTaskId: "director", workspace: task.workspaceKey, leaderTaskId: task.id, moduleId: "module", generation: 1 };
-    const events: string[] = [];
-    const messages: ChatMessage[] = [];
-    const interactiveRunsByTabId = new Map<string, { runId: string; stop: () => void }>();
-    const parallelRunsByTabId = new Map<string, { runId: string; stop: () => void }>();
-    const runs = cli === "codex" ? interactiveRunsByTabId : parallelRunsByTabId;
-    const prep = gate(), consumer = gate();
-    let answerGate = gate();
-    let invocationId = 0;
-    const native = async (taskId: string, _id: string, prompt: string) => {
-      assert.equal(taskId, task.id);
-      events.push(`owner:${prompt}`);
-    };
-    const consume = async (input: PromptRunInput, runOptions: { registerQuestionRun?: (id: string) => void }) => {
-      if (!input.loopAsk) return consumer.promise;
-      const questionGate = answerGate;
-      runs.set(tab.id, { runId: input.displayPrompt, stop: () => { events.push(`stop:${input.displayPrompt}`); questionGate.release(); } });
-      runOptions.registerQuestionRun?.(input.displayPrompt);
-      await questionGate.promise;
-      runs.delete(tab.id);
-      messages.push({ id: input.displayPrompt, role: "assistant", content: "已回答", createdAt: 1 });
-    };
-    const runtime = vm.runInNewContext(productionLoopMainEntries(), withRealCompletedLoopSubtaskTabBinding(readSource("src", "extension.ts"), {
-      usesDepartmentOwner,
-      AbortController,
-      isExtensionDeactivating: false,
-      activeWorkspaceKey: task.workspaceKey,
-      readLoopTaskRecord: () => task,
-      resolvePromptRunTarget: () => ({ ...target }),
-      resolveLoopMainPromptTarget: () => ({ ...target }),
-      resolveConversationTabLoopContext: () => ({ taskRole: "main", loopTaskId: task.id }),
-      getConversationTabById: () => tab,
-      getConversationTabSessionIdForCli: () => target.sessionId,
-      getActiveConversationTabId: () => tab.id,
-      createMessageId: () => `question-${++invocationId}`,
-      loadSessionMessages: () => messages,
-      isTabRunActive: () => runs.has(tab.id),
-      loopMainQuestionQueue: createLoopMainQuestionQueue({ pollIntervalMs: 1 }),
-      promptRunHandoff: new PromptRunHandoff(),
-      askLoopMainModelSession,
-      usesDepartmentInteractiveRuntime: () => false,
-      leaderExecutionScopeKey,
-      getDepartmentExecutionProducer: () => ({ scope: () => ({ ...scope }), track: async (_taskId: string, work: () => Promise<void>) => work() }),
-      configApplyQueue: { waitForIdle: async () => { events.push("prepare"); await prep.promise; return true; } },
-      prepareDepartmentInvocation: async (input: PromptRunInput) => ({ ...input, model: "fixture-model", thinkingModeOverride: "off" }),
-      normalizeThinkingWorkspaceFiles: () => [],
-      getThinkingWorkspaceFiles: () => [],
-      getCliCommand: () => cli,
-      getMacTaskShell: () => "bash",
-      resolveWorkspaceCwd: () => "/fixture",
-      buildDepartmentProcessArgs: () => [],
-      splitConfiguredCliCommand: () => [cli],
-      DEPARTMENT_CONFIG_PATHS: { [cli]: { config: "/fixture/config" } },
-      getDepartmentExecutionResources: () => ({ beginConsumer: () => ({ target, finish: () => events.push("cleanup") }) }),
-      runPromptInteractive: async (input: PromptRunInput, _target: unknown, options: {
-        departmentCodexRun: (prompt: string, handlers: object) => Promise<void>; registerQuestionRun?: (id: string) => void;
-      }) => {
-        await options.departmentCodexRun(input.modelPrompt, {});
-        await consume(input, options);
-      },
-      runPromptParallel: async (input: PromptRunInput, _target: unknown, options: {
-        departmentProcessStream: (cli: string, prompt: string, handlers: object, settings: object) => unknown;
-        registerQuestionRun?: (id: string) => void;
-      }) => {
-        await options.departmentProcessStream(cli, input.modelPrompt, {}, { model: "fixture-model", openCodeConfigContent: "{}", environment: {} });
-        await consume(input, options);
-      },
-      createDepartmentLeaderNativeSessionValidator: () => undefined,
-      getDepartmentLeaderProductionHost: () => ({ run: native, runOpenCode: native }),
-      path,
-      process: { env: {} },
-      interactiveRunsByTabId,
-      parallelRunsByTabId,
-      stopParallelRunForTab: (tabId: string) => parallelRunsByTabId.get(tabId)?.stop(),
-      getPrimaryRunTabId: () => null,
-      runPromptNow: async () => assert.fail("department asks must not use ordinary prompt execution"),
-      t: (key: string, values?: { question?: string }) => values?.question ?? key,
-    })) as {
-      ask: (record: typeof task, question: string, hooks?: { signal?: AbortSignal }) => ReturnType<typeof askLoopMainModelSession>;
-      runDepartmentLeaderPrompt: (input: PromptRunInput, options: { targetTabId: string; invocationId: string; signal?: AbortSignal; isAborted: () => boolean }) => Promise<void>;
-    };
-    const startLeader = (signal?: AbortSignal) => runtime.runDepartmentLeaderPrompt({ displayPrompt: "leader", modelPrompt: "leader",
-      contextTags: [], taskRole: "main", loopTaskId: task.id },
-      { targetTabId: tab.id, invocationId: "invocation", signal, isAborted: () => false });
-    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-    const leader = startLeader();
-    const cancelledQuestion = new AbortController();
-    const cancelled = runtime.ask(task, "cancelled", { signal: cancelledQuestion.signal });
-    const queuedQuestion = runtime.ask(task, "after leader");
-    assert.deepEqual(events, ["prepare"]);
-    cancelledQuestion.abort();
-    assert.equal((await cancelled).status, "stopped");
-    prep.release();
-    await tick();
-    assert.deepEqual(events, ["prepare", "owner:leader"]);
-    consumer.release();
-    await leader;
-    await tick();
-    assert.deepEqual(events, ["prepare", "owner:leader", "cleanup", "prepare", "owner:after leader"]);
-    answerGate.release();
-    assert.equal((await queuedQuestion).status, "ready");
-    await tick();
-
-    events.length = 0;
-    answerGate = gate();
-    const questionAbort = new AbortController();
-    const first = runtime.ask(task, "before leader", { signal: questionAbort.signal });
-    await tick();
-    const queuedAbort = new AbortController();
-    const cancelledLeader = startLeader(queuedAbort.signal);
-    const laterLeader = startLeader();
-    assert.deepEqual(events, ["prepare", "owner:before leader"]);
-    queuedAbort.abort();
-    await cancelledLeader;
-    assert.deepEqual(events, ["prepare", "owner:before leader"]);
-    questionAbort.abort();
-    assert.equal((await first).status, "stopped");
-    await laterLeader;
-    assert.deepEqual(events, ["prepare", "owner:before leader", "stop:before leader", "cleanup", "prepare", "owner:leader", "cleanup"]);
-
-    events.length = 0;
-    answerGate = gate();
-    const staleAbort = new AbortController();
-    const active = runtime.ask(task, "original question", { signal: staleAbort.signal });
-    await tick();
-    const staleLeader = startLeader();
-    target.sessionId = "replacement-session";
-    runs.set(tab.id, { runId: "replacement", stop: () => events.push("unexpected stop") });
-    staleAbort.abort();
-    assert.deepEqual(events, ["prepare", "owner:original question"]);
-    answerGate.release();
-    assert.equal((await active).status, "stopped");
-    await assert.rejects(staleLeader, /会话已变化/u);
-    assert.deepEqual(events, ["prepare", "owner:original question", "cleanup"]);
-
-    target.sessionId = task.sessionId;
-    answerGate = gate();
-    const beforeReplacement = runtime.ask(task, "before generation change");
-    await tick();
-    const staleGeneration = startLeader();
-    scope.generation += 1;
-    answerGate.release();
-    await beforeReplacement;
-    await assert.rejects(staleGeneration, /归属或会话已变化/u);
-    assert.deepEqual(events, ["prepare", "owner:original question", "cleanup", "prepare", "owner:before generation change", "cleanup"]);
-    const eventCount = events.length;
-    task.status = "stopped";
-    assert.equal((await runtime.ask(task, "stopped leader")).status, "error");
-    assert.equal(events.length, eventCount);
-  });
-}
-
 test("calls Loop+ before classic initialization and the round loop", () => {
   const extensionSource = readSource("src", "extension.ts");
   const orchestration = functionBody(extensionSource, "runLoopPromptOrchestration");
@@ -504,8 +293,6 @@ test("calls Loop+ before classic initialization and the round loop", () => {
   const preempt = functionBody(extensionSource, "preemptActivePromptRun");
   assert.equal(preempt.includes("cancelLoopPlusInvocation("), true);
   assert.equal(preempt.indexOf("cancelLoopPlusInvocation(") < preempt.indexOf("stopRunForTab("), true);
-  const promptEntry = functionBody(extensionSource, "runPromptWithDepartmentAdmission");
-  assert.equal(promptEntry.includes("loopMainQuestionQueue.runMain("), true);
   const promptRun = functionBody(extensionSource, "runPromptNow");
   assert.equal(promptRun.includes("preemptActivePromptRun("), true);
   assert.equal(promptRun.includes("stopRunForTab("), false);

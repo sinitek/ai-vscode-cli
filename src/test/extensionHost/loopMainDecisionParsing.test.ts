@@ -59,20 +59,6 @@ test("classic blocked decisions preserve diagnostic gaps and render complete str
   assert.equal(host.parseLoopMainDecision(JSON.stringify({ status: "waiting", finalSummary: "等待组长汇报" }))?.status, "waiting");
 });
 
-test("classic decision accepts an explicit, bounded director recovery on waiting only", () => {
-  const host = createRuntimeHost();
-  const directorLeaderRecovery = { leaderTaskId: "loop-1", generation: 2, instructions: "核对证据后重新执行验证。" };
-  const parse = (value: unknown, status = "waiting") => host.parseLoopMainDecision(JSON.stringify({ status, directorLeaderRecovery: value }));
-  assert.deepEqual(parse(directorLeaderRecovery)?.directorLeaderRecovery, directorLeaderRecovery);
-  for (const invalid of [null, { ...directorLeaderRecovery, generation: 0 }, { ...directorLeaderRecovery, generation: 1.5 },
-    { ...directorLeaderRecovery, leaderTaskId: " " }, { ...directorLeaderRecovery, instructions: " " },
-    { ...directorLeaderRecovery, instructions: "字".repeat(4001) }]) {
-    assert.equal(parse(invalid)?.directorLeaderRecoveryIssue, "invalid-format");
-    assert.equal(parse(invalid)?.directorLeaderRecovery, undefined);
-  }
-  assert.equal(parse(directorLeaderRecovery, "blocked")?.directorLeaderRecovery, undefined);
-});
-
 test("classic Loop main prompt reflects only the configured per-dispatch limit", async () => {
   let maximum = 10;
   const prompts: string[] = [];
@@ -122,14 +108,22 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     assert.match(prompts[2], /必读 loop\/main.md/);
     assert.match(prompts[2], /1–1 个自包含子任务/);
     assert.doesNotMatch(prompts[2], /loop-plus\/review/);
-    await host.runClassicLoopMainDecision({ ...options, task: { ...task, department: { role: "director" } as LoopTaskRecord["department"] } });
-    assert.match(prompts[3], /必读 department\/director.md/);
-    assert.match(prompts[3], /directorLeaderRecovery/);
-    assert.match(prompts[3], /每位组长独立验收其中一项，本轮最多 1 项/u);
-    assert.match(prompts[3], /本组的交付范围、通过条件及应回报的证据/u);
-    assert.match(prompts[3], /按需 examples\/coordination.md/);
-    assert.doesNotMatch(prompts[3], /loop-plus\/review.md|账号组长/);
   } finally { configurePromptRuleIndex(install, "full"); }
+});
+
+test("classic Loop rejects a historical department task before invoking its model", async () => {
+  let promptCalls = 0;
+  const host = createLoopOrchestrationHost({
+    runPrompt: async () => { promptCalls++; },
+  });
+  const task = Object.assign(createNeedsReviewTask(), { department: { role: "director" } });
+  await assert.rejects(host.runClassicLoopMainDecision({
+    input: { displayPrompt: "继续", modelPrompt: "继续", contextTags: [] },
+    target: { tabId: "legacy", cli: "codex", sessionId: null },
+    task,
+    round: 1,
+  }), /历史部门任务不能作为普通 Loop 执行/u);
+  assert.equal(promptCalls, 0);
 });
 
 test("classic Loop uses the configured dispatch limit instead of a fixed six-task cap", () => {
@@ -177,27 +171,27 @@ test("parses classic Loop progress without requiring acceptance and rejects inva
   }))?.progressPercent, 100);
 });
 
-test("parses valid module progress weights and rejects malformed weights", () => {
+test("classic Loop ignores retired department fields without affecting normal decisions", () => {
   const host = createRuntimeHost();
   const subtask = { title: "模块", prompt: "完成模块目标并向主任务汇报实际结果。".repeat(8) };
-  for (const progressWeightPercent of [1, 20, 100]) {
-    const parsed = host.parseLoopMainDecision(JSON.stringify({ status: "continue", subtasks: [{
-      ...subtask, progressWeightPercent,
-    }] }));
-    assert.equal(parsed?.subtasks?.[0].progressWeightPercent, progressWeightPercent);
+  const dispatch = { status: "continue", progressPercent: 42, subtasks: [subtask] };
+  const parsedDispatch = host.parseLoopMainDecision(JSON.stringify(dispatch));
+  assert.equal(parsedDispatch?.status, "continue");
+  for (const progressWeightPercent of [20, "invalid"]) {
+    assert.deepEqual(host.parseLoopMainDecision(JSON.stringify({
+      ...dispatch,
+      subtasks: [{ ...subtask, progressWeightPercent }],
+      directorProgressWeights: "invalid",
+    })), parsedDispatch);
   }
-  for (const progressWeightPercent of [null, "20", 0, -1, 20.5, 101]) {
-    assert.equal(host.parseLoopMainDecision(JSON.stringify({ status: "continue", subtasks: [{
-      ...subtask, progressWeightPercent,
-    }] })), null);
-  }
-  const updates = [{ moduleId: "existing", progressWeightPercent: 20 }];
+  const waiting = { status: "waiting", finalSummary: "等待子任务汇报" };
+  const parsedWaiting = host.parseLoopMainDecision(JSON.stringify(waiting));
+  assert.equal(parsedWaiting?.status, "waiting");
   assert.deepEqual(host.parseLoopMainDecision(JSON.stringify({
-    status: "continue", subtasks: [subtask], directorProgressWeights: updates,
-  }))?.directorProgressWeights, updates);
-  assert.equal(host.parseLoopMainDecision(JSON.stringify({
-    status: "continue", subtasks: [subtask], directorProgressWeights: [...updates, ...updates],
-  })), null);
+    ...waiting,
+    directorCollaborations: [{ id: "collaboration", action: "deliver" }],
+    directorLeaderRecovery: { leaderTaskId: "leader", generation: 1, instructions: "继续执行" },
+  })), parsedWaiting);
 });
 
 

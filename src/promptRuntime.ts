@@ -139,7 +139,7 @@ export const CODEX_HUMAN_INTERACTION_PROMPT_INSTRUCTION = HUMAN_INTERACTION_PROM
 
 export const RUNTIME_HISTORY_PROMPT_INSTRUCTION = [
   `携宁 CLI 的本地运行数据目录是 \`${formatHomeDisplayPath(SINITEK_RUNTIME_DIR_NAME)}\`。`,
-  "其中有任务记录（`loop-tasks/`，含 Loop、Loop+ 和产研部）、任务沟通与群聊记录（`loop-communications/`）、会话与消息（`sessions/`、`messages/`）、提示词历史（`prompt-history/`）和日志（`logs/`）。",
+  "其中有任务记录（`loop-tasks/`，含 Loop 和 Loop+）、任务沟通与群聊记录（`loop-communications/`）、会话与消息（`sessions/`、`messages/`）、提示词历史（`prompt-history/`）和日志（`logs/`）。",
   "仅在当前任务需要时，按工作区、任务 ID 或会话 ID 定向只读查阅。当前轮次以任务明确指定的文件为准。",
 ].join("\n");
 

@@ -27,7 +27,6 @@ import {
 } from "./loopLegacyMigration";
 import { normalizeLoopMainAiFailureCount } from "./loopMainFailure";
 import {
-  normalizeLoopPlusAcceptancePlanSnapshot,
   normalizeLoopPlusAcceptancePlanSnapshotForStorage,
   type LoopPlusAcceptancePlanSnapshot,
 } from "./loopPlusAcceptancePlan";
@@ -41,8 +40,6 @@ import { readLoopSubtaskModeField, type LoopSubtaskMode } from "./loopPlusSubtas
 import { parseCliNameField } from "./subtaskCliRoute";
 import { INVALID_SUBTASK_CLI_ROUTE } from "./subtaskCliRoute";
 import { normalizeLoopSubtaskSession, readLoopContinuationSource, type LoopSubtaskSession } from "./loopSubtaskSession";
-import { readDepartmentMetadataField, type DepartmentMetadata } from "./department";
-import { identifier } from "./runtime/departmentexecutionidentity";
 
 const DATA_DIR = path.join(os.homedir(), ".sinitek_cli");
 const WORKSPACE_KEY_FALLBACK = "no-workspace";
@@ -61,8 +58,8 @@ const LOOP_SKILL_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const loopTaskStoreFileCache = new Map<string, string>();
 const CONTROLLED_ROOT_MARKER = ".department-source.json";
 
-function canonicalExistingRoot(rootPath: string): string {
-  return fs.realpathSync(path.resolve(rootPath));
+function canonicalRouteFile(file: string): string {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
 }
 
 function isControlledLoopTaskStorePath(filePath: string): boolean {
@@ -88,25 +85,6 @@ function isControlledLoopTaskStorePath(filePath: string): boolean {
     cursor = parent;
   }
   return false;
-}
-
-/** Internal source boundary registration. Roots stay protected until explicit unregister. */
-export function registerDepartmentOwnedLoopTaskStoreRoot(rootPath: string, sourceId: string): { dispose(): void } {
-  const root = canonicalExistingRoot(rootPath);
-  const markerPath = path.join(root, CONTROLLED_ROOT_MARKER);
-  const marker = JSON.stringify({ version: 1, sourceId });
-  try { fs.writeFileSync(markerPath, marker, { flag: "wx", mode: 0o600 }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    let existing: unknown;
-    try {
-      if (!fs.lstatSync(markerPath).isFile()) throw new Error("Invalid department source marker type");
-      existing = JSON.parse(fs.readFileSync(markerPath, "utf8"));
-    } catch { throw new Error("Invalid department source marker"); }
-    if (!existing || typeof existing !== "object" || (existing as { version?: unknown }).version !== 1
-      || (existing as { sourceId?: unknown }).sourceId !== sourceId) throw new Error("Department source marker identity mismatch");
-  }
-  return { dispose: () => undefined };
 }
 
 export type LoopTaskRole = "main" | "subtask";
@@ -208,17 +186,8 @@ export type LoopSubtaskDecision = {
   skillIds?: string[];
 };
 
-export const DEPARTMENT_LEADER_RECOVERY_INSTRUCTIONS_MAX_LENGTH = 4000;
-
-export type DepartmentLeaderRecovery = { leaderTaskId: string; generation: number; instructions: string };
-
 export type LoopMainDecision = {
   status: "completed" | "continue" | "waiting" | "blocked" | "clarify";
-  directorCollaborations?: Array<{ id: string; action: "deliver" | "dismiss" }>;
-  directorCollaborationIssue?: "invalid-format";
-  directorLeaderRecovery?: DepartmentLeaderRecovery;
-  directorLeaderRecoveryIssue?: "invalid-format";
-  directorProgressWeights?: Array<{ moduleId: string; progressWeightPercent: number }>;
   progressPercent?: number;
   answerConclusion?: string;
   finalSummary?: string;
@@ -261,11 +230,8 @@ export type LoopTaskRecord = {
   schedulingMode?: LoopSchedulingMode;
   loopPlus?: unknown;
   loopPlusAttemptCompletionReceipts?: LoopPlusAttemptCompletionReceipt[];
-  /** Department data is optional for legacy tasks; invalid data is explicit so execution can refuse it. */
-  department?: DepartmentMetadata;
+  department?: unknown;
   departmentInvalid?: boolean;
-  /** Host delivery receipts committed together with the Loop+ user-message queue. */
-  departmentDeliveries?: Record<string, string>;
   loopPlusMainPhase?: LoopPlusMainPhase;
   loopPlusProgressPercent?: number;
   loopPlusNextStepPlan?: LoopPlusNextStepPlan;
@@ -291,8 +257,6 @@ export type LoopTaskRecord = {
   mainCommunicationFile: string;
   sessionId?: string | null;
   /** Native main execution binding; sessionId above remains the local tab/store key. */
-  executionSession?: LoopSubtaskSession;
-  executionSessionInvalid?: boolean;
   activeSubtaskId?: string | null;
   activeSubtaskIds?: string[];
   subTasks: LoopSubtaskRecord[];
@@ -439,70 +403,8 @@ type LoopTaskUpdateOptions = {
   expectedOrdinaryRun?: OrdinaryLoopTaskVersion;
   throwOnIdentityLock?: boolean;
 };
-
-/** Trusted host-only routing. A handled failure NEVER delegates to ordinary discovery. */
-export type LoopTaskHostRequest =
-  | { type: "read"; taskId: string }
-  | { type: "update"; taskId: string; patch: Partial<LoopTaskRecord>; options: LoopTaskUpdateOptions }
-  | { type: "append"; taskId: string; round: LoopRoundRecord }
-  | { type: "rebind"; taskId: string; cli?: CliName; sessionId: string | null }
-  | { type: "readFile" | "deleteFile"; filePath: string }
-  | { type: "retention" };
-export type LoopTaskHostResult =
-  | { handled: false }
-  | { handled: true; ok: false; unavailableReason?: LoopTaskReadUnavailableReason }
-  | { handled: true; ok: true; record?: LoopTaskRecord; store?: LoopTaskStore };
-type HostRoute = {
-  root: string; ids: Set<string>; active: boolean;
-  route(request: LoopTaskHostRequest): LoopTaskHostResult;
-};
-const hostRoutes: HostRoute[] = [];
-function insideRoute(root: string, file: string): boolean {
-  const relative = path.relative(root, path.resolve(file));
-  return relative === "" || relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
-/** Initialized identities must come from a complete controlled source, never model/UI fields.
- * Disposal retains identity/root tombstones. Re-registering an inactive root preserves them. */
-export function registerLoopTaskStoreHostRouter(input: {
-  root: string; knownTaskIds: readonly string[];
-  route(request: LoopTaskHostRequest): LoopTaskHostResult;
-}): { rememberTask(taskId: string): void; dispose(): void } {
-  const root = canonicalExistingRoot(input.root);
-  const previous = hostRoutes.find((entry) => entry.root === root);
-  if (hostRoutes.some((entry) => entry.active && (insideRoute(entry.root, root) || insideRoute(root, entry.root)))) {
-    throw new Error("Loop task host router overlaps an active source");
-  }
-  const ids = new Set([...(previous?.ids ?? []), ...input.knownTaskIds]);
-  if (hostRoutes.some((entry) => entry.root !== root && [...ids].some((id) => entry.ids.has(id)))) {
-    throw new Error("Loop task host router identity conflict");
-  }
-  const entry: HostRoute = { root, ids, active: true, route: input.route };
-  if (previous) hostRoutes.splice(hostRoutes.indexOf(previous), 1);
-  hostRoutes.push(entry);
-  return {
-    rememberTask: (id) => {
-      if (!entry.active || entry.ids.has(id) || hostRoutes.some((other) => other !== entry && other.ids.has(id))) throw new Error("Loop task host identity conflict");
-      entry.ids.add(id);
-    },
-    dispose: () => { entry.active = false; },
-  };
-}
-function canonicalRouteFile(file: string): string {
-  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
-}
 function logLoopTaskUpdateRejected(stage: string, reason: string): void {
   void logError("loop-task-store-update-rejected", { stage, reason, pid: process.pid }).catch(() => undefined);
-}
-
-function logLoopTaskRouteRejected(request: LoopTaskHostRequest, reason: string): void {
-  const taskId = "taskId" in request && /^[a-zA-Z0-9_-]{1,128}$/.test(request.taskId) ? request.taskId : undefined;
-  void logError("loop-task-owner-route-rejected", {
-    operation: request.type,
-    reason,
-    ...(reason === "identity-lock-present" ? { requesterPid: process.pid, ...describeLoopTaskIdentityLock() } : {}),
-    ...(taskId ? { taskId } : {}),
-    pid: process.pid,
-  }).catch(() => undefined);
 }
 
 export class OrdinaryUpdateIdentityLockBusy extends Error {
@@ -513,32 +415,6 @@ export class OrdinaryUpdateIdentityLockBusy extends Error {
 
 export class OrdinaryUpdateVersionChanged extends Error {}
 
-function routeHostRequest(request: LoopTaskHostRequest): LoopTaskHostResult {
-  if ("filePath" in request) request = { ...request, filePath: canonicalRouteFile(request.filePath) };
-  if (request.type === "retention") throw new Error("Retention must visit each source");
-  const entry = hostRoutes.find((route) => "taskId" in request ? route.ids.has(request.taskId) : insideRoute(route.root, request.filePath));
-  const reject = (reason: string): LoopTaskHostResult => {
-    if (request.type === "update") logLoopTaskUpdateRejected("host-route", reason);
-    logLoopTaskRouteRejected(request, reason);
-    return { handled: true, ok: false, unavailableReason: loopTaskReadUnavailableReason(reason) };
-  };
-  if (!entry) {
-    if ("taskId" in request) {
-      const ownership = inspectLoopTaskIdentityOwnership(request.taskId);
-      if (request.type === "update" && ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy("host-route");
-      if (ownership !== "ordinary") return reject(ownership);
-    }
-    return { handled: false };
-  }
-  if (request.type === "update" && request.options.expectedOrdinaryRun) return reject("department-owned");
-  if (!entry.active) return reject("owner-route-inactive");
-  try {
-    const result = entry.route(request);
-    if (request.type === "update" && (!result.handled || !result.ok || !result.record)) return reject("owner-update-unconfirmed");
-    if (!result.handled) return reject("owner-route-unhandled");
-    return result.ok ? result : reject("owner-operation-unconfirmed");
-  } catch { return reject("owner-route-threw"); }
-}
 
 export type LoopCommunicationPaths = {
   dir: string;
@@ -657,16 +533,16 @@ function migrateLegacyLoopStorage(scan: LoopTaskCandidateScan = {}, options: Loo
     scan,
   );
   considerFlatLoopTaskCandidate(LEGACY_LOOP_STORAGE_PATHS.taskStoreFlatFile, legacyFiles, scan, options);
+  if (options.skipLegacyMigration) return legacyFiles;
   // Partial legacy discovery must not migrate, clean empty directories, or otherwise change storage.
   if (scan.unavailableReason) return Array.from(new Set(legacyFiles));
   try {
     for (const file of legacyFiles) {
-      if (isControlledLoopTaskStorePath(file) || hostRoutes.some((entry) => insideRoute(entry.root, file))) return Array.from(new Set(legacyFiles));
+      if (isControlledLoopTaskStorePath(canonicalRouteFile(file))) return Array.from(new Set(legacyFiles));
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!Array.isArray(parsed?.tasks) || parsed.tasks.some((task: LoopTaskRecord) => !task || task.department !== undefined || task.departmentInvalid
-        || hostRoutes.some((entry) => entry.ids.has(task.id))
         || !canMigrateOrdinaryLoopTaskIdentity(task.id, file)
-        || (typeof task.taskStoreFile === "string" && (isControlledLoopTaskStorePath(task.taskStoreFile) || hostRoutes.some((entry) => insideRoute(entry.root, task.taskStoreFile))))
+        || (typeof task.taskStoreFile === "string" && isControlledLoopTaskStorePath(task.taskStoreFile))
         || isControlledLoopTaskStorePath(buildLoopTaskStoreFile(task.cli, task.workspaceKey, task.sessionId ?? null, task.id)))) {
         return Array.from(new Set(legacyFiles));
       }
@@ -882,6 +758,7 @@ function removeEmptyDirectories(rootDir: string): void {
 export type LoopTaskStoreReadOptions = {
   throwOnError?: boolean;
   onUnavailable?: (reason: LoopTaskReadUnavailableReason) => void;
+  skipLegacyMigration?: boolean;
 };
 
 function rememberLatestCandidate(taskId: string, files: readonly string[], options: LoopTaskStoreReadOptions, onUnavailable?: (reason: string) => void): string | null {
@@ -1051,12 +928,6 @@ export function readLoopTaskRecord(taskId: string, options: LoopTaskStoreReadOpt
     if (!record) options.onUnavailable?.(unavailable ?? "unknown");
     return record;
   };
-  const routed = routeHostRequest({ type: "read", taskId });
-  if (routed.handled) {
-    if (routed.ok && routed.record) return routed.record;
-    note(routed.ok ? "unknown" : routed.unavailableReason);
-    return finish(null);
-  }
   const storeFile = resolveLoopTaskStoreFileForTask(taskId, options, note);
   if (!storeFile) return finish(null);
   const read = readLoopTaskStoreResult(storeFile, false, false, false, options.throwOnError);
@@ -1076,11 +947,9 @@ export function readLoopTaskRecord(taskId: string, options: LoopTaskStoreReadOpt
 /** Ordinary group-chat fallback at an already known physical source. Never discovers stores
  * and never grants department authority when the ownership source is unavailable. */
 export function readKnownOrdinaryLoopTaskRecord(taskId: string, source?: Pick<LoopTaskRecord, "workspaceKey" | "cli" | "sessionId">, displayOnly = false): LoopTaskRecord | null {
-  if (hostRoutes.some((entry) => entry.ids.has(taskId))) return null;
   const knownFile = loopTaskStoreFileCache.get(taskId) ?? (source && buildLoopTaskStoreFile(source.cli, source.workspaceKey, source.sessionId ?? null, taskId));
   const captured = readKnownOrdinaryLoopTaskIdentity(taskId, knownFile, (file) => {
-    const physicalFile = canonicalRouteFile(file);
-    if (hostRoutes.some((entry) => insideRoute(entry.root, physicalFile)) || isControlledLoopTaskStorePath(physicalFile)) return null;
+    if (isControlledLoopTaskStorePath(canonicalRouteFile(file))) return null;
     return { file, raw: fs.readFileSync(file, "utf8") };
   }, displayOnly);
   if (!captured) return null;
@@ -1121,8 +990,12 @@ function updateLoopTaskRecordOnce(
   patch: Partial<LoopTaskRecord>,
   options: LoopTaskUpdateOptions
 ): LoopTaskRecord | null {
-  const routed = routeHostRequest({ type: "update", taskId, patch, options });
-  if (routed.handled) return routed.ok ? routed.record ?? null : null;
+  const ownership = inspectLoopTaskIdentityOwnership(taskId);
+  if (ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy("host-route");
+  if (ownership !== "ordinary") {
+    logLoopTaskUpdateRejected("host-route", ownership);
+    return null;
+  }
   const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true },
     (reason) => {
       if (reason === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy("store-resolution");
@@ -1145,8 +1018,9 @@ function updateLoopTaskRecordOnce(
     return null;
   }
   const existing = store.tasks[index];
+  if (existing.department !== undefined || existing.departmentInvalid) return null;
   const expected = options.expectedOrdinaryRun;
-  if (expected && (existing.status !== (expected.retainedStatus ?? "running") || existing.department || existing.departmentInvalid
+  if (expected && (existing.status !== (expected.retainedStatus ?? "running")
     || (expected.retainedStatus && patch.status !== undefined && patch.status !== expected.retainedStatus)
     || existing.updatedAt !== expected.updatedAt || storeFile !== expected.taskStoreFile)) return null;
   // An ordinary published record cannot be promoted into a trusted department record.
@@ -1201,15 +1075,8 @@ function updateLoopTaskRecordOnce(
   return next;
 }
 
-/** Shared ordinary/owned update semantics; persistence and identity checks belong to the caller. */
+/** Shared update semantics; persistence and identity checks belong to the caller. */
 export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partial<LoopTaskRecord>, options: { allowCompletedToRunning?: boolean } = {}): LoopTaskRecord {
-  if (Object.prototype.hasOwnProperty.call(patch, "executionSession")) {
-    const native = normalizeDepartmentMainExecutionSession(patch.executionSession, existing.cli, existing.department, existing.sessionId);
-    if (!native || (existing.executionSession && ["cli", "sessionId", "configId"].some((key) =>
-      native[key as keyof LoopSubtaskSession] !== existing.executionSession![key as keyof LoopSubtaskSession]))) {
-      throw new Error("部门组长原生会话绑定无效或不可替换");
-    }
-  }
   const nextStatus = existing.status === "completed" && patch.status === "running" && options.allowCompletedToRunning !== true
     ? existing.status
     : patch.status ?? existing.status;
@@ -1244,27 +1111,7 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
       return task;
     });
   }
-  if (patch.department !== undefined) {
-    const departmentField = readDepartmentMetadataField(patch.department);
-    if (departmentField.invalid) next.departmentInvalid = true;
-    else delete next.departmentInvalid;
-  }
   return next;
-}
-
-/** Native identity is separate from the local tab key, and belongs to the
- * frozen leader route. This contract is shared by cold reads and writes. */
-function normalizeDepartmentMainExecutionSession(value: unknown, cli: CliName, department: DepartmentMetadata | undefined,
-  localSession: string | null | undefined): LoopSubtaskSession | undefined {
-  const native = normalizeLoopSubtaskSession(value);
-  if (!native || !value || typeof value !== "object" || Array.isArray(value)
-    || Object.keys(value).length !== 3 || !["cli", "sessionId", "configId"].every((k) => Object.prototype.hasOwnProperty.call(value, k))
-    || !CLI_LIST.includes(cli) || native.cli !== cli || department?.role !== "leader" || department.routes.leader.cli !== cli
-    || cli === "opencode" && !/^ses_[A-Za-z0-9]+$/.test(native.sessionId)
-    || !native.configId || native.configId !== department.routes.leader.configId
-    || !identifier(native.sessionId) || native.sessionId === localSession
-    || native.sessionId !== (value as LoopSubtaskSession).sessionId || native.configId !== (value as LoopSubtaskSession).configId) return undefined;
-  return native;
 }
 
 /** Shared round replacement key: round + role + subtaskId. */
@@ -1295,8 +1142,6 @@ export function ensureLoopTaskMaxRoundsAtLeast(
 
 /** Confirmed append port for hosts that must observe persistence failure. */
 export function tryAppendLoopRound(taskId: string, round: LoopRoundRecord): boolean {
-  const routed = routeHostRequest({ type: "append", taskId, round });
-  if (routed.handled) return routed.ok;
   const storeFile = resolveLoopTaskStoreFileForTask(taskId);
   if (!storeFile) return false;
   const read = readLoopTaskStoreResult(storeFile, true, true);
@@ -1312,11 +1157,6 @@ export function tryAppendLoopRound(taskId: string, round: LoopRoundRecord): bool
 
 /** Strict commit entry point; only a genuinely missing task is a no-op. */
 export function appendLoopRound(taskId: string, round: LoopRoundRecord): void {
-  const routed = routeHostRequest({ type: "append", taskId, round });
-  if (routed.handled) {
-    if (!routed.ok) throw new Error("Loop round append was not confirmed");
-    return;
-  }
   const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true });
   if (!storeFile) return;
   const read = readLoopTaskStoreResult(storeFile, true, true, false, true);
@@ -1331,8 +1171,6 @@ export function appendLoopRound(taskId: string, round: LoopRoundRecord): void {
 }
 
 export function bindLoopTaskToSession(taskId: string, sessionId: string): LoopTaskRecord | null {
-  const routed = routeHostRequest({ type: "rebind", taskId, sessionId });
-  if (routed.handled) return routed.ok ? routed.record ?? null : null;
   const normalizedSessionId = sessionId.trim();
   if (!normalizedSessionId) {
     return null;
@@ -1357,8 +1195,6 @@ export function bindLoopTaskToRuntimeTarget(
   cli: CliName,
   sessionId: string | null,
 ): LoopTaskRecord | null {
-  const routed = routeHostRequest({ type: "rebind", taskId, cli, sessionId });
-  if (routed.handled) return routed.ok ? routed.record ?? null : null;
   const task = readLoopTaskRecord(taskId, { throwOnError: true });
   if (!task) {
     return null;
@@ -1503,13 +1339,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     }
     : undefined;
   const loopSubtaskMode = readLoopSubtaskModeField((raw as { loopSubtaskMode?: unknown }).loopSubtaskMode);
-  const departmentField = readDepartmentMetadataField(
-    (raw as { department?: unknown }).department,
-    raw.departmentInvalid === true,
-  );
-  const loopPlusAcceptancePlan = departmentField.metadata && rawAcceptancePlan !== undefined
-    ? normalizeLoopPlusAcceptancePlanSnapshot(rawAcceptancePlan)
-    : normalizeLoopPlusAcceptancePlanSnapshotForStorage(rawAcceptancePlan);
+  const loopPlusAcceptancePlan = normalizeLoopPlusAcceptancePlanSnapshotForStorage(rawAcceptancePlan);
   return {
     id: raw.id,
     cli,
@@ -1520,10 +1350,8 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     ...(schedulingMode ? { schedulingMode } : {}),
     ...(loopPlus !== undefined ? { loopPlus } : {}),
     ...(completionReceipts.length ? { loopPlusAttemptCompletionReceipts: completionReceipts } : {}),
-    ...(departmentField.metadata ? { department: departmentField.metadata } : {}),
-    ...(departmentField.invalid ? { departmentInvalid: true } : {}),
-    ...(raw.departmentDeliveries && typeof raw.departmentDeliveries === "object" && !Array.isArray(raw.departmentDeliveries)
-      ? { departmentDeliveries: Object.fromEntries(Object.entries(raw.departmentDeliveries).filter(([id, body]) => id.trim() && typeof body === "string" && body.trim())) } : {}),
+    ...(raw.department !== undefined ? { department: raw.department } : {}),
+    ...(raw.departmentInvalid === true ? { departmentInvalid: true } : {}),
     ...(loopPlusMainPhase ? { loopPlusMainPhase } : {}),
     ...(loopPlusProgressPercent !== undefined ? { loopPlusProgressPercent } : {}),
     ...(loopPlusNextStepPlan ? { loopPlusNextStepPlan } : {}),
@@ -1546,11 +1374,6 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     communicationDir: typeof raw.communicationDir === "string" ? raw.communicationDir : getLoopCommunicationPaths(raw.id).dir,
     mainCommunicationFile: typeof raw.mainCommunicationFile === "string" ? raw.mainCommunicationFile : getLoopCommunicationPaths(raw.id).mainFile,
     sessionId,
-    ...(raw.executionSession === undefined ? {} : (() => {
-      const native = normalizeDepartmentMainExecutionSession(raw.executionSession, cli, departmentField.metadata, sessionId);
-      return native
-        ? { executionSession: native } : { executionSessionInvalid: true };
-    })()),
     activeSubtaskId: typeof raw.activeSubtaskId === "string" ? raw.activeSubtaskId : null,
     activeSubtaskIds: Array.isArray((raw as { activeSubtaskIds?: unknown }).activeSubtaskIds)
       ? (raw as { activeSubtaskIds: unknown[] }).activeSubtaskIds
@@ -1932,13 +1755,7 @@ function reportLoopTaskStoreReadFailure(filePath: string): void {
 }
 
 export function readLoopTaskStoreResult(filePath: string, requireExisting = false, requireComplete = false, preserveExpired = false, throwOnError = false): LoopTaskStoreReadResult {
-  const routed = routeHostRequest({ type: "readFile", filePath });
-  if (routed.handled) {
-    if (routed.ok && routed.store) return { ok: true, store: routed.store };
-    return { ok: false, unavailableReason: routed.ok ? "unknown" : loopTaskReadUnavailableReason(routed.unavailableReason) };
-  }
   try {
-    // Unregistered/aliased controlled files have no ordinary read authority.
     if (isControlledLoopTaskStorePath(canonicalRouteFile(filePath))) return { ok: false, unavailableReason: "controlled-root" };
     let raw: string;
     try { raw = fs.readFileSync(filePath, "utf8"); }
@@ -1980,14 +1797,14 @@ function commitLoopTaskStore(filePath: string, store: LoopTaskStore,
   try {
     if (!store || !Array.isArray(store.tasks)) throw new Error("Invalid Loop task store");
     stage = "root-check";
-    if (hostRoutes.some((entry) => insideRoute(entry.root, filePath)) || isControlledLoopTaskStorePath(filePath)) {
+    if (isControlledLoopTaskStorePath(filePath)) {
       reason = "controlled-root";
-      throw new Error("Controlled Loop task roots require owner transactions");
+      throw new Error("Retired Loop task roots are read-only");
     }
     // Check the caller's IDs before retention/normalization can erase an expired record.
     stage = "identity-check";
     for (const task of store.tasks) {
-      const ownership = hostRoutes.some((entry) => entry.ids.has(task.id)) ? "department-owned" : inspectLoopTaskIdentityOwnership(task.id);
+      const ownership = inspectLoopTaskIdentityOwnership(task.id);
       if (ownership === "ordinary") continue;
       if (updateSource && ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy(stage);
       reason = ownership;
@@ -2049,7 +1866,7 @@ function assertLoopTaskUpdateFileVersion(file: string, expected: string | null):
 
 // Byte mutation only: callers must hold the identity writer gate until publication.
 function assertWritableLoopTaskFile(filePath: string): void {
-  if (hostRoutes.some((entry) => insideRoute(entry.root, filePath)) || isControlledLoopTaskStorePath(filePath)) throw new Error("Controlled Loop task roots require owner transactions");
+  if (isControlledLoopTaskStorePath(filePath)) throw new Error("Retired Loop task roots are read-only");
   try {
     if (!fs.lstatSync(filePath).isFile()) throw new Error("Loop task store target must be a regular file");
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -2083,10 +1900,8 @@ export function tryWriteLoopTaskStore(filePath: string, store: LoopTaskStore): b
 
 /** Confirmed deletion, shared by migration and retention. Failure never publishes an empty file. */
 export function deleteLoopTaskStoreFile(filePath: string): boolean {
-  const routed = routeHostRequest({ type: "deleteFile", filePath });
-  if (routed.handled) return routed.ok;
   try {
-    if (hostRoutes.some((entry) => insideRoute(entry.root, filePath)) || isControlledLoopTaskStorePath(filePath)) throw new Error("Controlled Loop task roots require owner transactions");
+    assertWritableLoopTaskFile(filePath);
     if (!commitLoopTaskIdentities(new Map([[filePath, []]]), () => {
       try { fs.unlinkSync(filePath); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -2103,27 +1918,22 @@ export function deleteLoopTaskStoreFile(filePath: string): boolean {
 }
 
 export function cleanupLoopTaskStoreRetention(): void {
-  for (const entry of hostRoutes) {
-    if (entry.active) { try { entry.route({ type: "retention" }); } catch { /* A failed source stays protected. */ } }
-  }
   try {
     const filePaths = listLoopTaskStoreFiles();
     filePaths.forEach((filePath) => {
-      if (hostRoutes.some((entry) => insideRoute(entry.root, filePath))) return;
       try {
         let retained: LoopTaskStore | undefined;
         const committed = retainOrdinaryLoopTaskIdentities(filePath, (destinations, ownedTaskIds) => {
           // Complete validation precedes expiry or stale-copy filtering; unknown identity
           // aborts the whole file before this callback, never becoming an empty task list.
           const read = readLoopTaskStoreResult(filePath, true, true, true);
-          if (!read.ok || read.store.tasks.some((task) => ownedTaskIds.has(task.id)
-            || hostRoutes.some((entry) => entry.ids.has(task.id)))) return null;
+          if (!read.ok || read.store.tasks.some((task) => ownedTaskIds.has(task.id))) return null;
           retained = normalizeLoopTaskStoreForStorage({ tasks: read.store.tasks.filter((task) => {
             const destination = destinations.get(task.id);
             return !destination || isSameLoopTaskStoreFile(destination, filePath);
           }) }, { sourceFile: filePath });
           return { tasks: retained.tasks, write: () => {
-            if (isControlledLoopTaskStorePath(filePath)) throw new Error("Controlled Loop task roots require owner transactions");
+            if (isControlledLoopTaskStorePath(filePath)) throw new Error("Retired Loop task roots are read-only");
             if (retained!.tasks.length) writeLoopTaskStoreBytes(filePath, JSON.stringify(retained, null, 2));
             else fs.unlinkSync(filePath);
             return true;
@@ -2201,7 +2011,7 @@ export function cleanupLoopCommunicationRetention(): void {
         }
         const taskId = entry.name;
         // The ordinary retention scanner cannot prove deletion in an unavailable owned source.
-        if (retainedTaskIds.has(taskId) || ownedTaskIds.has(taskId) || hostRoutes.some((entry) => entry.ids.has(taskId))) {
+        if (retainedTaskIds.has(taskId) || ownedTaskIds.has(taskId)) {
           return;
         }
         const dirPath = path.join(LOOP_COMMUNICATION_DIR, taskId);

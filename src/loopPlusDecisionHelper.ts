@@ -76,13 +76,13 @@ const TASK_TYPE_TEXT = "taskType 必须是 backend、frontend 或 general。gene
 const CONTROLS_TEXT = "对开放任务填写 close 或 reprompt。中断时用 reprompt 沿原 ID 续派，或用 close 与本轮新 ID 的接替任务共同提交。有后继依赖原 ID 时优先续派。控制项和本轮新任务使用各自的 ID。";
 
 const STATUS_FIELDS: Record<LoopPlusDecisionStatus, readonly string[]> = {
-  dispatch: ["subtasks", "nextStepPlan", "controls", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "nextStepPlan", "controls", "progressPercent", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  wait: ["nextStepPlan", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  steer: ["controls", "nextStepPlan", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  blocked: ["blocker", "finalSummary", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  clarify: ["clarification", "finalSummary", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
-  completed: ["directCompletion", "answerConclusion", "finalSummary", "acceptance", "requirementCoverage", "acceptancePlanResults", "reportEventIds", "departmentCollaborations", "estimatedRemainingRounds"],
+  dispatch: ["subtasks", "nextStepPlan", "controls", "reportEventIds", "estimatedRemainingRounds"],
+  accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "remainingGoalAssessment", "nextStepPlan", "controls", "progressPercent", "reportEventIds", "estimatedRemainingRounds"],
+  wait: ["nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
+  steer: ["controls", "nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
+  blocked: ["blocker", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
+  clarify: ["clarification", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
+  completed: ["directCompletion", "answerConclusion", "finalSummary", "acceptance", "requirementCoverage", "acceptancePlanResults", "reportEventIds", "estimatedRemainingRounds"],
 };
 
 type Issue = { path: string; message: string; fix: string };
@@ -606,9 +606,6 @@ function buildFromFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
     decision = { status, ...(fields.nextStepPlan !== undefined ? { nextStepPlan: fields.nextStepPlan } : {}) };
   }
   applyReports(context, status, fields, decision);
-  if (fields.departmentCollaborations !== undefined) {
-    decision.departmentCollaborations = fields.departmentCollaborations;
-  }
   const estimatedRemainingRounds = readEstimatedRemainingRounds(fields);
   if (estimatedRemainingRounds !== undefined) decision.estimatedRemainingRounds = estimatedRemainingRounds;
   return decision;
@@ -749,9 +746,6 @@ export async function runLoopPlusDecisionHelper(io: RunIo = {}): Promise<number>
     if (!parsed.decision || (parsed.decision.status === "blocked" && !parsed.decision.blocker)) {
       const reason = parsed.decision?.blockerIssue ?? parsed.rejectionReason ?? "协议校验失败。";
       fail(REASON.rejected, [issue(rejectionField(status, parsed), reason, "按原因中的字段修正 fields 后重新调用 build。")]);
-    }
-    if (parsed.decision.departmentCollaborationIssue) {
-      fail(REASON.rejected, [issue("fields.departmentCollaborations", "协作请求没有通过共享协议校验。", "每项填写互不重复的非空 id、targetLeaderTaskId 和 body，或省略该字段。")]);
     }
     if (parsed.decision.status === "blocked" && !parsed.decision.blocker?.constraintSource) {
       fail(REASON.rejected, [issue("fields.blocker.constraintSource", "缺少阻塞依据。", "引用适用要求、项目规则、权限拒绝或实际技术限制。若能自行推进，请改用继续型决策。")]);

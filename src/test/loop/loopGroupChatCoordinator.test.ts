@@ -12,7 +12,6 @@ import {
 } from "../../promptHistoryStore";
 
 installVscodeMock();
-require("../../extensionHost/departmentGroupChatProjection");
 
 const { buildLoopGroupChatPanelState, createLoopGroupChatPanelCoordinator } = require("../../panelDiagnostics") as typeof import("../../panelDiagnostics");
 import type { LoopTaskRecord } from "../../loopTaskStore";
@@ -198,6 +197,34 @@ test("a cold Loop+ editor and a simultaneous task tab open share one panel and r
   assert.equal(deps.panelsByTaskId.size, 0);
   assert.equal(dispatches.length, 1);
   assert.deepEqual(warnings, []);
+});
+
+test("普通群聊刷新在准备后只读取一次权威记录并沿用它初始化记录文件", async () => {
+  const { task, deps, coordinator } = createContinuationRecoveryHarness();
+  const events: string[] = [];
+  deps.readDisplaySnapshot = () => { events.push("snapshot"); return task; };
+  deps.prepareModelSwitchOptions = async () => { events.push("prepare"); };
+  deps.readTaskRecord = () => { events.push("record"); return task; };
+  deps.writeTextFileEnsuringDir = () => { events.push("transcript"); return true; };
+  await coordinator.refresh(task.id);
+  assert.deepEqual(events, ["snapshot", "prepare", "record", "transcript"]);
+});
+
+test("仅有快照或已退役的记录刷新时不写群聊文件和中断的提问线程", async () => {
+  for (const retired of [false, true]) {
+    const harness = createContinuationRecoveryHarness();
+    const { task, deps, coordinator } = harness;
+    const writes: string[] = [];
+    if (retired) task.departmentInvalid = true;
+    deps.readTaskRecord = () => retired ? task : null;
+    deps.readDisplaySnapshot = () => task;
+    deps.readAskThread = () => ({ version: 1, messages: [], running: true, dialogOpen: false, updatedAt: 1 });
+    deps.writeAskThread = () => { writes.push("ask"); };
+    deps.writeTextFileEnsuringDir = () => { writes.push("transcript"); return true; };
+    await coordinator.refresh(task.id);
+    assert.equal(harness.refreshes, 1);
+    assert.deepEqual(writes, []);
+  }
 });
 
 test("锁竞争时群聊用原绑定恢复并刷新已提交快照，继续仍须读到权威记录", async () => {
@@ -1116,48 +1143,6 @@ test("continuation stages identify an open loop wait, a rejected restore, and a 
   assert.equal(JSON.stringify(logs).includes("SECRET_PROMPT"), false);
   assert.equal(JSON.stringify(logs).includes("continue bad id"), false);
 
-  const route = { cli: "codex" as const };
-  const limits = { maxLeaders: 1, maxEmployees: 1 };
-  const routes = { director: route, leader: route, employee: route };
-  const leader = createContinuationRecoveryHarness();
-  remember(leader);
-  const root = createStoppedTask();
-  root.id = "root-1";
-  root.subTasks = [{ id: "module-1", title: "module", status: "running" }];
-  root.department = { version: 1, role: "director", rootTaskId: root.id, parentTaskId: null, leaderSubtaskId: null, moduleTitle: "root", routes, limits };
-  leader.task.id = "leader-1";
-  leader.task.department = { version: 1, role: "leader", rootTaskId: root.id, parentTaskId: root.id, leaderSubtaskId: "module-1", moduleTitle: "module", routes, limits };
-  const panel = leader.deps.panelsByTaskId.get("task-1");
-  leader.deps.panelsByTaskId.set(leader.task.id, panel as never);
-  leader.deps.readTaskRecord = (taskId) => taskId === root.id ? root : taskId === leader.task.id ? leader.task : null;
-  leader.deps.continueDepartmentLeader = async () => { throw new Error("SYNTHETIC_SECRET_STACK"); };
-  await leader.coordinator.handleMessage(leader.task.id, { type: "loopGroupChatChat:continueTask", requestId: "continue-leader-1", prompt: "SECRET_PROMPT" });
-  const leaderEnd = stages("continue-leader-1").find((item) => item.payload.stage === "leader_continue" && item.payload.boundary === "end");
-  assert.equal(leaderEnd?.payload.path, "leader");
-  assert.equal(leaderEnd?.payload.result, "failed");
-  assert.equal(leaderEnd?.payload.reason, "unexpected_failure");
-  assert.equal(JSON.stringify(logs).includes("SYNTHETIC_SECRET_STACK"), false);
-  assert.equal(leader.warnings.includes("SYNTHETIC_SECRET_STACK"), true);
-
-  const director = createContinuationRecoveryHarness();
-  remember(director);
-  director.task.department = { version: 1, role: "director", rootTaskId: director.task.id, parentTaskId: null, leaderSubtaskId: null, moduleTitle: "root", routes, limits };
-  director.deps.readDepartmentOrganizationControlState = () => ({ needsCleanup: false });
-  let releaseDirector!: () => void;
-  const directorGate = new Promise<void>((resolve) => { releaseDirector = resolve; });
-  director.deps.departmentOrganizationControl = { continue: async (_root, _prompt, requestId) => {
-    assert.equal(requestId, "continue-director-1");
-    await directorGate;
-  }, stop: async () => undefined, complete: async () => undefined };
-  const directorRequest = director.coordinator.handleMessage(director.task.id, {
-    type: "loopGroupChatChat:continueTask", requestId: "continue-director-1", prompt: "SECRET_PROMPT",
-  });
-  await delay(0);
-  assert.deepEqual(stages("continue-director-1").filter((item) => item.payload.stage === "director_continue").map((item) => item.payload.boundary), ["start"]);
-  releaseDirector();
-  await directorRequest;
-  assert.equal(stages("continue-director-1").find((item) => item.payload.stage === "director_continue" && item.payload.boundary === "end")?.payload.result, "ok");
-  assert.equal(stages("continue-director-1").some((item) => item.payload.stage === "settled_refresh" && item.payload.boundary === "end" && item.payload.path === "director"), true);
 });
 
 test("a resolved runLoopPrompt that leaves the task interrupted or needing review is not a successful handoff", async () => {

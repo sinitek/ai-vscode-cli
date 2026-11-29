@@ -37,7 +37,7 @@ import {
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
 import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import { DEPARTMENT_LEADER_RECOVERY_INSTRUCTIONS_MAX_LENGTH, getLoopTaskStoreSessionFile, normalizeLoopProgressPercent, normalizeLoopSubtaskProgressWeightPercent, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { getLoopTaskStoreSessionFile, normalizeLoopProgressPercent, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
 import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
@@ -48,6 +48,7 @@ import { readLoopContinuationSource } from "../loopSubtaskSession";
 import { resolveLoopConversationTabContextFromMessages } from "../loopConversationPresentation";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
 import { readLoopBlockedDecisionFields } from "../loopBlocker";
+import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 
 export type LoopPlusPromptRoleBinding = {
   model?: string;
@@ -319,8 +320,6 @@ export async function withLoopPlusExecutionRoot<TRoot extends { dispose: () => v
 
 export type PromptRunRuntimeHostDeps = {
   decisionSubtaskMax?: () => number;
-  /** Trusted organizational ownership check; local absence cannot stop an organization. */
-  isDepartmentOrganizationTask?: (task: LoopTaskRecord) => boolean;
   getActiveWorkspaceKey: () => string;
   getConversationTabById: (tabId: string) => ConversationTabRecord | null;
   getConversationTabs: () => ConversationTabRecord[];
@@ -420,7 +419,7 @@ function findResumableLoopTaskForTarget(target: PromptRunTarget): LoopTaskRecord
 
   const recentTaskIds = collectRecentLoopTaskIdsForTarget(target);
   recentTaskIds.forEach((taskId) => {
-    appendCandidate(readLoopTaskRecord(taskId), { allowMissingTaskSessionId: true });
+    appendCandidate(readLoopTaskRecord(taskId, { skipLegacyMigration: true }), { allowMissingTaskSessionId: true });
   });
 
   const targetSessionId = resolveLoopTaskSessionId(target);
@@ -437,11 +436,11 @@ function findResumableLoopTaskForTarget(target: PromptRunTarget): LoopTaskRecord
   }
 
   const resumable = candidates
-    .filter((task) => isLoopTaskPromptResumeCandidate(task, {
+    .filter((task) => !hasRetiredDepartmentIdentity(task) && isLoopTaskPromptResumeCandidate(task, {
       hasCompleteCompletionMessages: hasCompleteLoopCompletionMessagesForTask(target, task.id),
     }))
     .sort((left, right) => right.updatedAt - left.updatedAt);
-  return resumable[0] ?? null;
+  return resumable[0] ?? candidates.find(hasRetiredDepartmentIdentity) ?? null;
 }
 
 function getLoopMessagesForTarget(target: PromptRunTarget): ChatMessage[] {
@@ -502,31 +501,8 @@ function parseLoopMainDecision(content: string | null): LoopMainDecision | null 
   }
   for (const jsonText of extractJsonObjectTexts(content)) {
     try {
-      const parsed = JSON.parse(jsonText);
-      const decision = normalizeLoopMainDecision(parsed);
+      const decision = normalizeLoopMainDecision(JSON.parse(jsonText));
       if (decision) {
-        const actions: unknown = parsed.directorCollaborations;
-        if (actions !== undefined) {
-          if (Array.isArray(actions) && actions.every((action) => action
-            && typeof action.id === "string" && action.id.trim()
-            && (action.action === "deliver" || action.action === "dismiss"))
-            && new Set(actions.map((action) => action.id)).size === actions.length) {
-            decision.directorCollaborations = actions.map(({ id, action }) => ({ id, action }));
-          } else {
-            decision.directorCollaborationIssue = "invalid-format";
-          }
-        }
-        if (parsed.directorLeaderRecovery !== undefined) {
-          const recovery = parsed.directorLeaderRecovery;
-          const leaderTaskId = typeof recovery?.leaderTaskId === "string" ? recovery.leaderTaskId.trim() : "";
-          const instructions = typeof recovery?.instructions === "string" ? recovery.instructions.trim() : "";
-          if (decision.status === "waiting" && leaderTaskId && Number.isSafeInteger(recovery.generation) && recovery.generation > 0
-            && instructions && instructions.length <= DEPARTMENT_LEADER_RECOVERY_INSTRUCTIONS_MAX_LENGTH) {
-            decision.directorLeaderRecovery = { leaderTaskId, generation: recovery.generation, instructions };
-          } else {
-            decision.directorLeaderRecoveryIssue = "invalid-format";
-          }
-        }
         return decision;
       }
     } catch {
@@ -616,12 +592,9 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
   if (!subtasks || subtasks.length === 0) {
     return null;
   }
-  const directorProgressWeights = normalizeDirectorProgressWeights(raw.directorProgressWeights);
-  if (directorProgressWeights === null) return null;
   const acceptance = normalizeLoopAcceptance((raw as { acceptance?: unknown }).acceptance);
   return {
     status: "continue",
-    ...(directorProgressWeights ? { directorProgressWeights } : {}),
     ...(progressPercent !== undefined ? { progressPercent } : {}),
     ...(acceptance ? { acceptance } : {}),
     subtask: subtasks[0],
@@ -631,21 +604,6 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
       : undefined,
     estimatedRemainingRounds,
   };
-}
-
-function normalizeDirectorProgressWeights(value: unknown): LoopMainDecision["directorProgressWeights"] | null {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value)) return null;
-  const weights: NonNullable<LoopMainDecision["directorProgressWeights"]> = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    const moduleId = typeof item?.moduleId === "string" ? item.moduleId.trim() : "";
-    const progressWeightPercent = normalizeLoopSubtaskProgressWeightPercent(item?.progressWeightPercent);
-    if (!moduleId || seen.has(moduleId) || progressWeightPercent === undefined) return null;
-    seen.add(moduleId);
-    weights.push({ moduleId, progressWeightPercent });
-  }
-  return weights;
 }
 
 function normalizeLoopSubtaskDecisions(raw: Partial<LoopMainDecision>): LoopSubtaskDecision[] | null {
@@ -684,7 +642,6 @@ function normalizeSingleLoopSubtaskDecision(value: unknown): LoopSubtaskDecision
     writeFiles?: unknown;
     skillIds?: unknown;
     continueFromSubtaskId?: unknown;
-    progressWeightPercent?: unknown;
   };
   const title = typeof subtask.title === "string" ? subtask.title.trim() : "";
   const prompt = typeof subtask.prompt === "string" ? subtask.prompt.trim() : "";
@@ -701,10 +658,6 @@ function normalizeSingleLoopSubtaskDecision(value: unknown): LoopSubtaskDecision
   if (continueFromSubtaskId === null) {
     return null;
   }
-  const progressWeightPercent = normalizeLoopSubtaskProgressWeightPercent(subtask.progressWeightPercent);
-  if (Object.prototype.hasOwnProperty.call(subtask, "progressWeightPercent") && progressWeightPercent === undefined) {
-    return null;
-  }
   const writeFiles = normalizeLoopWriteFiles(subtask.writeFiles);
   const skillIds = Array.isArray(subtask.skillIds)
     ? subtask.skillIds
@@ -716,7 +669,6 @@ function normalizeSingleLoopSubtaskDecision(value: unknown): LoopSubtaskDecision
     id,
     title,
     prompt,
-    ...(progressWeightPercent !== undefined ? { progressWeightPercent } : {}),
     conflictGroup,
     writeFiles: writeFiles.length > 0 ? writeFiles : undefined,
     ...(skillIds.length > 0 ? { skillIds } : {}),
@@ -1185,7 +1137,6 @@ function markLoopTaskStoppedAfterRuntimeEnded(taskId: string): LoopTaskRecord | 
   if (!task || task.status !== "running") {
     return task;
   }
-  if (deps.isDepartmentOrganizationTask?.(task)) return task;
   // Losing host ownership is not a user stop. In particular, do not clear the
   // active IDs or stop the persisted Loop+ scheduler before results can return.
   const record = updateLoopTaskRecord(taskId, {
@@ -1259,7 +1210,7 @@ function resolveLoopMainPromptTarget(
   }
 
   let sessionId = task.sessionId;
-  if (!sessionId && options.createIfMissing && !task.department && !task.departmentInvalid) {
+  if (!sessionId && options.createIfMissing) {
     if (task.workspaceKey !== activeWorkspaceKey) return null;
     const runs = readTaskStore().runs;
     for (let index = runs.length - 1; index >= 0; index -= 1) {
@@ -1278,7 +1229,6 @@ function resolveLoopMainPromptTarget(
   const newTab: ConversationTabRecord = {
     id: createConversationTabId(),
     ...(!sessionId ? { pendingLoopMainTaskId: task.id } : {}),
-    ...(task.department?.role === "director" ? { manualCloseOnly: true } : {}),
     cli: task.cli,
     sessionId: sessionId ?? null,
     sessionIdByCli: sanitizeConversationTabSessionIdMap(undefined, task.cli, sessionId ?? null),

@@ -1,7 +1,4 @@
-import { DEPARTMENT_EMPLOYEE_ALLOCATION_SCRIPT, renderDepartmentEmployeeAllocationDialog, renderDepartmentEmployeeAllocationRows, renderDepartmentEmployeeAllocationSummary } from "./departmentEmployeeAllocation";
 import * as vscode from "vscode";
-import { buildDepartmentChildBridge, DEPARTMENT_GROUP_CHAT_MODAL_SCRIPT, renderDepartmentGroupChatModal } from "./departmentGroupChatModal";
-import { DEPARTMENT_GROUP_CHAT_TASK_MESSAGE_TYPES } from "./loopGroupChatPanelTypes";
 import { renderAcceptancePlanDialogs } from "./acceptancePlanDialog";
 import { VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN } from "./viewContentScript/acceptancePlan";
 import { getWebviewStrings } from "./viewContentStrings";
@@ -19,7 +16,6 @@ import { getMarkdownStyles } from "./viewContentStyles/markdown";
 import { orchestratorClarificationDialogScript, renderOrchestratorClarificationDialog } from "./orchestratorClarificationDialog";
 import { createEmptyLoopAskThread, type LoopAskThread } from "../loopAskThread";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "../loopGroupChatBinding";
-import { formatDepartmentLeaderLabel, formatDepartmentMemberTitle, getDepartmentLeaderCode, type DepartmentRole } from "../department";
 import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
 import { buildLoopGroupChatAcceptanceAnchors, stripLoopGroupChatAcceptanceMetadata } from "../loopGroupChatAcceptance";
@@ -31,9 +27,7 @@ import {
   getStrings,
   type LoopGroupChatPanelStrings,
 } from "./loopGroupChatPanelRenderer";
-import { pendingDepartmentStopLabel } from "./loopGroupChatPanelTypes";
 import type {
-  DepartmentGroupChatModalTarget,
   LoopCommunicationFilePreviewMessage,
   LoopGroupChatPanelActiveSpeaker,
   LoopGroupChatPanelMessage,
@@ -56,9 +50,6 @@ async function writeGroupChatClipboard(text: unknown): Promise<void> {
 }
 
 export type {
-  DepartmentGroupChatProjection,
-  DepartmentGroupChatModalTarget,
-  DepartmentGroupChatTaskMessage,
   LoopCommunicationFilePreviewMessage,
   LoopGroupChatPanelActiveSpeaker,
   LoopGroupChatPanelMessage,
@@ -89,15 +80,6 @@ export class LoopGroupChatPanel {
   private resolveLoadingReady: ((ready: boolean) => void) | undefined;
   private readonly bubbleWindow: LoopGroupChatBubbleWindow = { start: 0 };
   private documentNonce = getNonce();
-  private departmentModal: {
-    target: DepartmentGroupChatModalTarget;
-    state?: LoopGroupChatPanelState;
-    thread: LoopAskThread;
-    generation: number;
-    ready: boolean;
-    bubbleWindow: LoopGroupChatBubbleWindow;
-  } | undefined;
-  private readonly departmentBubbleWindows = new Map<string, LoopGroupChatBubbleWindow>();
   private readonly imageHost = new ChatImageHost(() => this.panel?.webview);
 
   public constructor(
@@ -116,30 +98,6 @@ export class LoopGroupChatPanel {
       const panel = this.panel;
       this.panel.webview.onDidReceiveMessage(async (message: LoopGroupChatPanelMessage) => {
         if (this.panel !== panel) return;
-        if (message?.type === "loopGroupChatChat:departmentModal") {
-          if (typeof message.taskId !== "string" || !message.taskId.trim() || typeof message.instanceId !== "string" || !message.instanceId || this.state?.department?.role !== "director") return;
-          if (message.action === "close") {
-            if (!this.matchesDepartmentModal(message)) return;
-            this.departmentModal = undefined;
-          } else if (message.action === "load" || message.action === "retry") {
-            const bubbleWindow = this.departmentBubbleWindows.get(message.taskId) ?? { start: 0 };
-            this.departmentBubbleWindows.set(message.taskId, bubbleWindow);
-            this.departmentModal = { target: { taskId: message.taskId, instanceId: message.instanceId }, thread: createEmptyLoopAskThread(), generation: 0, ready: false, bubbleWindow };
-          } else return;
-          this.handlers.onMessage(message);
-          return;
-        }
-        if (message?.type === "loopGroupChatChat:departmentTaskMessage") {
-          if (!this.matchesDepartmentModal(message) || !message.message || !DEPARTMENT_GROUP_CHAT_TASK_MESSAGE_TYPES.has(message.message.type)) return;
-          if (message.message.type === "loopGroupChatChat:copyText") return writeGroupChatClipboard(message.message.text);
-          if (message.message.type === "loopGroupChatChat:domReady") {
-            this.departmentModal!.ready = true;
-            this.publishDepartmentModalState();
-            return;
-          }
-          this.handlers.onMessage(message);
-          return;
-        }
         if (message?.type === "loopGroupChatChat:copyText") return writeGroupChatClipboard(message.text);
         if (message?.type === "loopGroupChatChat:loadingReady") {
           this.resolveLoadingReady?.(true);
@@ -170,8 +128,6 @@ export class LoopGroupChatPanel {
         this.htmlInstalled = false;
         this.renderGeneration = 0;
         this.bubbleWindow.start = 0;
-        this.departmentModal = undefined;
-        this.departmentBubbleWindows.clear();
         this.handlers.onDispose?.();
       });
     } else {
@@ -201,15 +157,9 @@ export class LoopGroupChatPanel {
 
   public update(state: LoopGroupChatPanelState): void {
     if (this.state?.task.id !== state.task.id) {
-      this.closeDepartmentModal();
-      this.departmentBubbleWindows.clear();
       this.bubbleWindow.start = 0;
     }
     this.state = state;
-    if (this.departmentModal?.state && !this.departmentModal.state.acceptancePlanReadOnly) {
-      this.departmentModal.state = { ...this.departmentModal.state, acceptancePlan: state.acceptancePlan };
-      this.publishDepartmentModalState();
-    }
     if (!this.panel) {
       return;
     }
@@ -251,73 +201,6 @@ export class LoopGroupChatPanel {
     void this.panel.webview.postMessage(
       buildLoopGroupChatPanelContentPatch(this.state, this.renderGeneration, this.bubbleWindow),
     );
-  }
-
-  public getDepartmentModalTarget(): DepartmentGroupChatModalTarget | undefined {
-    return this.departmentModal ? { ...this.departmentModal.target } : undefined;
-  }
-
-  private matchesDepartmentModal(target: DepartmentGroupChatModalTarget): boolean {
-    return this.departmentModal?.target.taskId === target.taskId && this.departmentModal.target.instanceId === target.instanceId;
-  }
-
-  /** Caller must authorize same-department membership before injecting any task state. */
-  public setDepartmentModalState(target: DepartmentGroupChatModalTarget, state: LoopGroupChatPanelState, thread?: LoopAskThread): boolean {
-    target = { taskId: target.taskId, instanceId: target.instanceId };
-    if (!this.panel || !this.matchesDepartmentModal(target) || state.task.id !== target.taskId || state.department?.role !== "leader") return false;
-    const modal = this.departmentModal!;
-    const initial = !modal.state;
-    modal.state = { ...state, acceptancePlan: state.acceptancePlanReadOnly ? state.acceptancePlan : this.state?.acceptancePlan };
-    if (thread) modal.thread = thread;
-    modal.generation += 1;
-    if (initial) {
-      this.post({ type: "loopGroupChatChat:departmentModalContent", ...target, title: buildLoopGroupChatPanelTitle(state, getStrings()),
-        html: buildLoopGroupChatPanelHtml(this.panel.webview, modal.state, modal.thread, modal.generation, modal.bubbleWindow, { nonce: this.documentNonce, embedded: target }) });
-    } else if (modal.ready) this.publishDepartmentModalState();
-    return true;
-  }
-
-  private publishDepartmentModalState(): void {
-    const modal = this.departmentModal;
-    if (!modal?.state || !modal.ready) return;
-    this.post({ type: "loopGroupChatChat:departmentModalContent", ...modal.target, title: buildLoopGroupChatPanelTitle(modal.state, getStrings()) });
-    this.postDepartmentModalMessage(modal.target, buildLoopGroupChatPanelContentPatch(modal.state, modal.generation, modal.bubbleWindow));
-    this.publishDepartmentModalAskThread(modal.target, modal.thread);
-  }
-
-  public setDepartmentModalError(target: DepartmentGroupChatModalTarget, error: string): boolean {
-    target = { taskId: target.taskId, instanceId: target.instanceId };
-    if (!this.matchesDepartmentModal(target)) return false;
-    this.departmentModal!.state = undefined;
-    this.departmentModal!.ready = false;
-    this.post({ type: "loopGroupChatChat:departmentModalContent", ...target, error });
-    return true;
-  }
-
-  /** Bound host responses, e.g. model/continue settlements and chatImageResolved. */
-  public postDepartmentModalMessage(target: DepartmentGroupChatModalTarget, message: { type: string; [key: string]: unknown }): boolean {
-    target = { taskId: target.taskId, instanceId: target.instanceId };
-    if (!this.matchesDepartmentModal(target)) return false;
-    this.post({ type: "loopGroupChatChat:departmentModalMessage", ...target, message });
-    return true;
-  }
-
-  public publishDepartmentModalAskThread(target: DepartmentGroupChatModalTarget, thread: LoopAskThread): boolean {
-    if (!this.matchesDepartmentModal(target)) return false;
-    this.departmentModal!.thread = thread;
-    return this.postDepartmentModalMessage(target, { type: "loopGroupChatChat:askThread", thread });
-  }
-
-  public postDepartmentModalCommunicationFilePreview(target: DepartmentGroupChatModalTarget, message: LoopCommunicationFilePreviewMessage): boolean {
-    return this.postDepartmentModalMessage(target, message);
-  }
-
-  public closeDepartmentModal(target?: DepartmentGroupChatModalTarget): boolean {
-    if (!this.departmentModal || (target && !this.matchesDepartmentModal(target))) return false;
-    const binding = this.departmentModal.target;
-    this.departmentModal = undefined;
-    this.post({ type: "loopGroupChatChat:departmentModalClose", ...binding });
-    return true;
   }
 
   public setAskThread(thread: LoopAskThread): void {
@@ -407,11 +290,9 @@ export type LoopGroupChatPanelContentPatch = {
   subtitleText: string;
   actionsHtml: string;
   continueAction: { html: string; canContinue: boolean };
-  departmentHistoryNoticeHtml: string;
   taskPanelHtml: string;
   rosterPanelHtml: string;
   statusBarHtml: string;
-  employeeAllocationHtml: string;
   timelineHtml: string;
   clarificationHtml: string;
   clarificationInteractionId: string;
@@ -441,11 +322,9 @@ export function buildLoopGroupChatPanelContentPatch(
     subtitleText: buildLoopGroupChatPanelSubtitle(state),
     actionsHtml: renderPanelActions(state, strings),
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
-    departmentHistoryNoticeHtml: renderDepartmentHistoryNotice(state),
     taskPanelHtml: renderTaskPanel(state, strings),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
     statusBarHtml: renderStatusBar(state, strings, roster),
-    employeeAllocationHtml: renderDepartmentEmployeeAllocationRows(state.department, escapeAttribute),
     timelineHtml: renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors.bySegmentIndex),
     clarificationHtml: renderOrchestratorClarificationDialog(
       state.clarification,
@@ -463,18 +342,18 @@ export function buildLoopGroupChatPanelHtml(
   askThread: LoopAskThread = createEmptyLoopAskThread(),
   generation = 0,
   bubbleWindow?: LoopGroupChatBubbleWindow,
-  options: { nonce?: string; embedded?: DepartmentGroupChatModalTarget; binding?: LoopGroupChatBinding } = {},
+  options: { nonce?: string; binding?: LoopGroupChatBinding } = {},
 ): string {
   const nonce = options.nonce ?? getNonce();
   const strings = getStrings();
   const patch = buildLoopGroupChatPanelContentPatch(state, generation, bubbleWindow);
-  const heading = state.department ? patch.tabTitle : patch.headingText;
+  const heading = patch.headingText;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none';${state.department?.role === "director" ? " frame-src 'self';" : ""} img-src ${webview.cspSource} https: http: data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: http: data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>${escapeHtml(heading)}</title>
     <style>
@@ -484,20 +363,19 @@ ${ACCEPTANCE_REVIEW_TABLE_STYLES}
       .message-text.markdown-body, .ask-chat-bubble.markdown-body { white-space: normal; --radius-md: var(--radius); }
     </style>
   </head>
-  <body${state.department ? ' class="department-chat-page"' : ""} data-task-id="${escapeAttribute(state.task.id)}" data-department-history-read-only="${state.task.departmentHistoryReadOnly ? "true" : "false"}">
+  <body data-task-id="${escapeAttribute(state.task.id)}">
     ${renderGroupChatLoading()}
     <div class="shell">
       <header class="topbar">
         <div class="title">
-          <h1 id="panelHeading"${state.department ? ` title="${escapeAttribute(patch.headingText)}"` : ""}>${escapeHtml(patch.headingText)}</h1>
-          <p id="panelSubtitle"${state.department ? ` title="${escapeAttribute(patch.subtitleText)}"` : ""}>${escapeHtml(patch.subtitleText)}</p>
+          <h1 id="panelHeading">${escapeHtml(patch.headingText)}</h1>
+          <p id="panelSubtitle">${escapeHtml(patch.subtitleText)}</p>
         </div>
         <div class="actions" id="panelActions">
           <div class="action-slot" id="taskActionsSlot">${patch.actionsHtml}</div>
           <div class="action-slot" id="continueActionSlot">${patch.continueAction.html}</div>
         </div>
       </header>
-      <div id="departmentHistoryNoticeSlot">${patch.departmentHistoryNoticeHtml}</div>
 ${renderPanelDialog({
         backdropId: "continueDialogBackdrop",
         backdropAttributes: [["aria-hidden", "true"]],
@@ -536,7 +414,7 @@ ${renderPanelDialog({
           label: strings.askAnswerClose,
           className: "icon-button ask-chat-close",
         },
-        afterHeaderHtml: `<div id="askChatMessages" class="ask-chat-log" aria-live="polite"></div><form id="askChatForm" class="ask-chat-composer"><label class="dialog-label" for="askChatInput">${escapeHtml(strings.askPromptLabel)}</label><textarea id="askChatInput" class="dialog-textarea" spellcheck="true" placeholder="${escapeAttribute(strings.askChatPlaceholder)}"></textarea><div class="ask-chat-actions"><span id="askChatBusy" class="ask-chat-busy" role="status"${state.mainModelBusy && !askThread.running ? "" : " hidden"}>${escapeHtml(strings.askChatBusy)}</span><button id="askChatAbort" class="icon-button stop-button" type="button" title="${escapeAttribute(strings.askChatAbort)}" aria-label="${escapeAttribute(strings.askChatAbort)}"${askThread.running ? "" : " hidden"}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg></button><button id="askChatSend" class="icon-button send-icon-button" type="${options.embedded ? "button" : "submit"}" title="${escapeAttribute(strings.askChatSend)}" aria-label="${escapeAttribute(strings.askChatSend)}"${state.mainModelBusy && !askThread.running ? ' aria-describedby="askChatBusy"' : ""}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13" /><path d="M22 2L15 22L11 13L2 9L22 2Z" /></svg></button></div></form>`,
+        afterHeaderHtml: `<div id="askChatMessages" class="ask-chat-log" aria-live="polite"></div><form id="askChatForm" class="ask-chat-composer"><label class="dialog-label" for="askChatInput">${escapeHtml(strings.askPromptLabel)}</label><textarea id="askChatInput" class="dialog-textarea" spellcheck="true" placeholder="${escapeAttribute(strings.askChatPlaceholder)}"></textarea><div class="ask-chat-actions"><span id="askChatBusy" class="ask-chat-busy" role="status"${state.mainModelBusy && !askThread.running ? "" : " hidden"}>${escapeHtml(strings.askChatBusy)}</span><button id="askChatAbort" class="icon-button stop-button" type="button" title="${escapeAttribute(strings.askChatAbort)}" aria-label="${escapeAttribute(strings.askChatAbort)}"${askThread.running ? "" : " hidden"}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg></button><button id="askChatSend" class="icon-button send-icon-button" type="submit" title="${escapeAttribute(strings.askChatSend)}" aria-label="${escapeAttribute(strings.askChatSend)}"${state.mainModelBusy && !askThread.running ? ' aria-describedby="askChatBusy"' : ""}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13" /><path d="M22 2L15 22L11 13L2 9L22 2Z" /></svg></button></div></form>`,
       })}
       <div id="clarificationSlot">${patch.clarificationHtml}</div>
       ${hasGroupAcceptancePlan(state) ? renderGroupAcceptancePlanDialogs() : ""}
@@ -572,18 +450,14 @@ ${renderPanelDialog({
 	          </div>
 	        </main>
 	      </div>
-      ${state.department ? "" : `<footer id="statusBarSlot" class="chat-status-bar" role="group" aria-label="子任务状态汇总">${patch.statusBarHtml}</footer>`}
+      <footer id="statusBarSlot" class="chat-status-bar" role="group" aria-label="子任务状态汇总">${patch.statusBarHtml}</footer>
 	    </div>
-	    ${state.department?.role === "director" ? renderDepartmentGroupChatModal() : ""}
-    ${state.department?.role === "director" ? renderDepartmentEmployeeAllocationDialog(patch.employeeAllocationHtml) : ""}
-    ${options.embedded ? `<script nonce="${nonce}">${neutralizeInlineScriptEndTags(buildDepartmentChildBridge(options.embedded))}</script>` : ""}
     <script nonce="${nonce}">${neutralizeInlineScriptEndTags(getMarkedScript())}</script>
 	    <script nonce="${nonce}">${neutralizeInlineScriptEndTags(getJsonFormatterScript())}</script>
 	    <script nonce="${nonce}">
 	      const vscode = acquireVsCodeApi();
           ${persistPanelBindingScript(options.binding)}
           const escapeHtml = askEscape;
-${DEPARTMENT_EMPLOYEE_ALLOCATION_SCRIPT}
 ${neutralizeInlineScriptEndTags(CHAT_MARKDOWN_SCRIPT)}
 ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const chatMarkdownSources = new WeakMap();
@@ -614,7 +488,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      document.addEventListener("selectionchange", () => {
 	        for (const [slot, html] of [...deferredChatCopySlots]) replaceHtml(slot, html);
 	      });
-      document.querySelectorAll("#taskActionsSlot, #continueActionSlot, #departmentHistoryNoticeSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #statusBarSlot, #departmentAllocationSlot").forEach((slot) => {
+      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #statusBarSlot").forEach((slot) => {
 	        renderedSlotHtml.set(slot, { initial: slot.innerHTML });
 	      });
 	      const continueDialogBackdrop = document.getElementById("continueDialogBackdrop");
@@ -840,7 +714,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogInput.value = typeof preservedPrompt === "string" ? preservedPrompt : "${escapeJsString(strings.continuePromptDefault)}";
 	        continueDialogBackdrop.classList.add("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "false");
-	        window.__departmentDialogOpened && window.__departmentDialogOpened(continueDialogBackdrop, dialogOpener);
 	        continueDialogConfirm && (continueDialogConfirm.dataset.mode = "continue");
 	        saveDialogState();
 	        requestRefresh();
@@ -858,9 +731,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogMode = undefined;
 	        continueDialogBackdrop.classList.remove("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "true");
-	        const lifecycleManaged = typeof window.__departmentDialogClosed === "function";
-	        if (lifecycleManaged) window.__departmentDialogClosed(continueDialogBackdrop);
-	        else if (continueDialogOpener?.isConnected) continueDialogOpener.focus({ preventScroll: true });
+	        if (continueDialogOpener?.isConnected) continueDialogOpener.focus({ preventScroll: true });
 	        continueDialogOpener = null;
 	        setContinueDialogError("");
 	        clearDialogState();
@@ -949,7 +820,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogInput.value = typeof preservedPrompt === "string" ? preservedPrompt : "${escapeJsString(strings.supplementPromptDefault)}";
 	        continueDialogBackdrop.classList.add("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "false");
-	        window.__departmentDialogOpened && window.__departmentDialogOpened(continueDialogBackdrop, dialogOpener);
 	        continueDialogConfirm && (continueDialogConfirm.dataset.mode = "supplement");
 	        saveDialogState();
 	        if (focusInput) {
@@ -1183,7 +1053,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        askDialogOpener = dialogOpener;
 	        showAskDialog();
 	        if (focusInput && askChatBackdrop) {
-	          window.__departmentDialogOpened && window.__departmentDialogOpened(askChatBackdrop, dialogOpener);
 	        }
 	        saveAskDialogState();
 	        vscode.postMessage({ type: "loopGroupChatChat:openAskDialog" });
@@ -1192,9 +1061,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 
 	      function closeAskDialog() {
 	        hideAskDialog();
-	        const lifecycleManaged = typeof window.__departmentDialogClosed === "function";
-	        if (lifecycleManaged) window.__departmentDialogClosed(askChatBackdrop);
-	        else if (askDialogOpener?.isConnected) askDialogOpener.focus({ preventScroll: true });
+	        if (askDialogOpener?.isConnected) askDialogOpener.focus({ preventScroll: true });
 	        askDialogOpener = null;
 	        saveAskDialogState();
 	        vscode.postMessage({ type: "loopGroupChatChat:closeAskDialog" });
@@ -1220,7 +1087,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 
 	      function restoreAskDialogState() {
 	        const stored = getStoredAskDialogState();
-            ${options.embedded ? 'if (typeof stored.draft === "string" && askChatInput) askChatInput.value = stored.draft;' : ""}
 	        if (!stored || stored.open !== true && stored.open !== false) {
 	          return;
 	        }
@@ -1324,7 +1190,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        showCommunicationFilePreview(filePath, cachedHtml, cachedHtml ? "" : "${escapeJsString(strings.communicationFileLoading)}");
 	        if (focusClose !== false) {
 	          communicationPreviewOpener = document.activeElement;
-	          window.__departmentDialogOpened && window.__departmentDialogOpened(filePreviewBackdrop, communicationPreviewOpener);
 	        }
 	        rememberCommunicationFilePreview(filePath, requestId, cachedHtml);
 	        vscode.postMessage({ type: "loopGroupChatChat:openCommunicationFile", requestId: requestId, path: filePath });
@@ -1339,9 +1204,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          filePreviewBackdrop.classList.remove("visible");
 	          filePreviewBackdrop.setAttribute("aria-hidden", "true");
 	        }
-	        const lifecycleManaged = typeof window.__departmentDialogClosed === "function";
-	        if (lifecycleManaged) window.__departmentDialogClosed(filePreviewBackdrop);
-	        else if (communicationPreviewOpener?.isConnected) communicationPreviewOpener.focus({ preventScroll: true });
+	        if (communicationPreviewOpener?.isConnected) communicationPreviewOpener.focus({ preventScroll: true });
 	        communicationPreviewOpener = null;
 	        if (filePreviewError) {
 	          filePreviewError.textContent = "";
@@ -1448,16 +1311,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 
 	      function replaceRosterHtml(html) {
         const slot = document.getElementById("rosterPanelSlot");
-        const focused = document.activeElement;
-        const focusKey = slot && focused && slot.contains(focused)
-          ? focused.getAttribute("data-department-nav-key") : null;
         const sidebarTop = sidebarElement ? sidebarElement.scrollTop : 0;
         replaceHtml(slot, html);
-        if (focusKey && slot) {
-          const replacement = Array.from(slot.querySelectorAll("[data-department-nav-key]"))
-            .find((element) => element.getAttribute("data-department-nav-key") === focusKey && !element.disabled);
-          if (replacement) replacement.focus({ preventScroll: true });
-        }
         if (sidebarElement) sidebarElement.scrollTop = sidebarTop;
       }
 
@@ -1510,10 +1365,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          continueAction = message.continueAction;
 	          syncContinueAction();
 	        }
-	        replaceHtml(document.getElementById("departmentHistoryNoticeSlot"), message.departmentHistoryNoticeHtml);
 	        replaceHtml(document.getElementById("taskPanelSlot"), message.taskPanelHtml);
 	        replaceRosterHtml(message.rosterPanelHtml);
-          departmentEmployeeAllocation?.sync((slot) => replaceHtml(slot, message.employeeAllocationHtml));
 	        const shouldStick = isNearBottom();
 	        const previousTop = mainElement ? mainElement.scrollTop : 0;
 	        replaceHtml(document.getElementById("statusBarSlot"), message.statusBarHtml);
@@ -1550,19 +1403,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
 	        if (target.disabled) return;
         const action = target.getAttribute("data-action");
-        if (action === "allocateEmployees") {
-          departmentEmployeeAllocation?.open();
-          return;
-        }
-        if (action === "openDepartmentTask") {
-          const taskId = target.getAttribute("data-department-task-id");
-          if (taskId && taskId.trim()) {
-            saveScrollState();
-            if (departmentModal) departmentModal.open(taskId, target.getAttribute("data-department-title"), target);
-            else vscode.postMessage({ type: "loopGroupChatChat:openDepartmentTask", taskId });
-          }
-          return;
-        }
         if (action === "refresh") {
           requestRefresh();
           return;
@@ -1631,7 +1471,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          if (!liveStopButton || liveStopButton.disabled) return;
 	          saveScrollState();
 	          liveStopButton.disabled = true;
-	          ${state.department?.role === "director" ? 'liveStopButton.textContent = "正在停止…";' : ""}
+	          liveStopButton.textContent = "正在停止…";
 	          vscode.postMessage({ type: "loopGroupChatChat:stopTask" });
 	          return;
 	        }
@@ -1648,9 +1488,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
 	      });
 	      window.addEventListener("message", (event) => {
-            ${options.embedded ? "" : "if (!isLoopGroupChatHostMessage(event)) return;"}
+            if (!event.data || typeof event.data.type !== "string") return;
 	        const message = event.data;
-        if (departmentEmployeeAllocation?.settled(message)) return;
 	        if (message && (message.type === "loopGroupChatChat:continueTaskStarted" || message.type === "loopGroupChatChat:continueTaskSettled")) {
 	          applyContinueTaskSettled(message);
 	          return;
@@ -1778,7 +1617,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          vscode.postMessage({ type: "loopGroupChatChat:abortMainModelQuestion" });
 	        });
 	      }
-          ${options.embedded ? `if (askChatSend) askChatSend.addEventListener("click", (event) => { event.preventDefault(); submitAskChat(); });` : ""}
 	      if (askChatForm) {
 	        askChatForm.addEventListener("submit", (event) => {
 	          event.preventDefault();
@@ -1850,25 +1688,13 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 ${orchestratorClarificationDialogScript()}
 ${LOOP_MODEL_SWITCH_SCRIPT}
 ${hasGroupAcceptancePlan(state) ? renderGroupAcceptancePlanScript(state) : ""}
-${DEPARTMENT_GROUP_CHAT_MODAL_SCRIPT.replace("PARENT_TASK_ID", embedJson(state.task.id))}
 	    </script>
   </body>
 </html>`;
 }
 
 function hasGroupAcceptancePlan(state: LoopGroupChatPanelState): boolean {
-  return state.acceptancePlanReadOnly ? false : state.department ? state.department.role === "director" : Boolean(state.loopPlus);
-}
-
-const DEPARTMENT_EXECUTION_INTERRUPTED = "本宿主执行已中断";
-const DEPARTMENT_EXECUTION_UNVERIFIED = "执行状态待核实";
-
-function renderDepartmentHistoryNotice(state: LoopGroupChatPanelState): string {
-  const executionStatus = state.task.departmentExecutionUnverified ? DEPARTMENT_EXECUTION_UNVERIFIED
-    : state.task.departmentExecutionInterrupted ? DEPARTMENT_EXECUTION_INTERRUPTED : "";
-  if (!state.task.departmentHistoryReadOnly) return executionStatus
-    ? `<section class="panel"><div class="notice" role="status">${executionStatus}。</div></section>` : "";
-  return `<section class="panel"><div class="notice" role="status">该任务来自其他受控任务源，当前仅只读查看，不会接管或自动恢复。${executionStatus ? ` ${executionStatus}。` : ""}</div></section>`;
+  return Boolean(state.loopPlus);
 }
 
 function renderPanelActions(
@@ -1878,10 +1704,9 @@ function renderPanelActions(
   const progressPercent = state.task.progressPercent ?? 0;
   const progressBand = Math.min(4, Math.floor(progressPercent / 20));
   return [
-    state.department?.role === "leader" ? '<button class="button" type="button" data-action="refresh">刷新</button>' : "",
     `<div class="progress-controls"><span class="task-progress" data-progress-band="${progressBand}" role="progressbar" aria-label="总体进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPercent}">${progressPercent}%</span>`,
     state.task.canStop
-      ? `<button class="button danger" type="button" data-action="stopTask" title="${escapeAttribute(state.department?.role === "director" ? strings.stopDepartmentTitle : strings.stopTaskTitle)}"${state.task.departmentStopState === "stopping" ? " disabled" : ""}>${escapeHtml(state.task.departmentStopState === "stopping" ? strings.stoppingTask : state.task.departmentStopState === "unconfirmed" ? "重试中止" : strings.stopTask)}</button>`
+      ? `<button class="button danger" type="button" data-action="stopTask" title="${escapeAttribute(strings.stopTaskTitle)}">${escapeHtml(strings.stopTask)}</button>`
       : "",
     "</div>",
     state.task.canSupplement
@@ -1890,24 +1715,20 @@ function renderPanelActions(
     state.task.canSupplement
       ? `<button class="button" type="button" data-action="askMainModel" title="${escapeAttribute(strings.askMainModelTitle)}">${escapeHtml(strings.askMainModel)}</button>`
       : "",
-    state.department?.role === "director" && !state.task.departmentHistoryReadOnly ? '<button class="button" type="button" data-action="allocateEmployees" aria-haspopup="dialog" aria-controls="departmentAllocationDialog">分配员工</button>' : "",
-    !state.task.departmentHistoryReadOnly && hasGroupAcceptancePlan(state) && state.task.status !== "completed"
-      ? `<button class="button" type="button" data-action="acceptancePlan" title="${escapeAttribute(strings.acceptancePlanTitle)}">${escapeHtml(state.department?.role === "director" ? "统一验收方案" : strings.acceptancePlan)}</button>`
+    hasGroupAcceptancePlan(state) && state.task.status !== "completed"
+      ? `<button class="button" type="button" data-action="acceptancePlan" title="${escapeAttribute(strings.acceptancePlanTitle)}">${escapeHtml(strings.acceptancePlan)}</button>`
       : "",
-    !state.task.departmentHistoryReadOnly && state.task.status !== "completed"
+    state.task.status !== "completed"
       ? '<button class="button" type="button" data-action="switchModels" title="切换当前任务的主、子模型">切模型</button>'
       : "",
   ].join("");
 }
 
 function renderContinueAction(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
-  const continueBlocked = state.department?.role === "director" && !state.task.canContinue
-    && state.task.status !== "completed" && state.task.departmentStopState === "unconfirmed";
   return [
-    state.task.canContinue || continueBlocked
-      ? `<button class="button primary" type="button" data-action="continueTask" title="${escapeAttribute(strings.continueTaskTitle)}"${continueBlocked ? ' disabled aria-describedby="departmentContinueBlocked"' : ""}>${escapeHtml(strings.continueTask)}<span class="continue-loading typing-dots" role="status" aria-label="${escapeAttribute(strings.continueTaskStarting)}" hidden><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span></span></button>`
+    state.task.canContinue
+      ? `<button class="button primary" type="button" data-action="continueTask" title="${escapeAttribute(strings.continueTaskTitle)}">${escapeHtml(strings.continueTask)}<span class="continue-loading typing-dots" role="status" aria-label="${escapeAttribute(strings.continueTaskStarting)}" hidden><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span></span></button>`
       : "",
-    continueBlocked ? `<span id="departmentContinueBlocked" role="status">${state.task.departmentExecutionInterrupted ? `${DEPARTMENT_EXECUTION_INTERRUPTED}。` : ""}整组中止尚未确认，暂不能继续</span>` : "",
   ].join("");
 }
 
@@ -1915,31 +1736,7 @@ function renderTaskPanel(
   state: LoopGroupChatPanelState,
   strings: LoopGroupChatPanelStrings,
 ): string {
-  return `${state.department?.role === "director" ? renderDirectorTaskPanel(state, strings) : ""}
-  ${state.department?.role === "leader" ? `<section class="panel"><h2>继承产研部统一验收方案</h2><div class="member-name" title="${escapeAttribute(state.acceptancePlan?.name ?? "尚未同步统一验收方案")}">${escapeHtml(state.acceptancePlan?.name ?? "尚未同步统一验收方案")}</div></section>` : ""}
-  ${renderLoopPlusPanels(state, strings)}`.trim();
-}
-
-function renderDirectorTaskPanel(
-  state: LoopGroupChatPanelState,
-  strings: LoopGroupChatPanelStrings,
-): string {
-  const currentRound = state.loopPlus
-    ? ""
-    : renderMetaRow(strings.currentRound, String(state.task.currentRound));
-  const pendingStop = !state.task.departmentHistoryReadOnly && pendingDepartmentStopLabel(state.task.departmentStopState);
-  const status = pendingStop || (state.task.departmentExecutionUnverified ? DEPARTMENT_EXECUTION_UNVERIFIED
-    : state.task.departmentExecutionInterrupted ? DEPARTMENT_EXECUTION_INTERRUPTED
-    : state.task.status === "stopped" ? "已中止" : state.task.status);
-  return `<section class="panel">
-    <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
-    <div class="meta-grid">
-      ${renderMetaRow(strings.status, status)}
-      ${renderMetaRow(strings.cli, state.task.cli)}
-      ${currentRound}
-      ${renderMetaRow(strings.updatedAt, formatTimestamp(state.task.updatedAt))}
-    </div>
-  </section>`;
+  return renderLoopPlusPanels(state, strings);
 }
 
 function renderLoopPlusPanels(
@@ -1950,15 +1747,13 @@ function renderLoopPlusPanels(
   if (!projection) {
     return "";
   }
-  const interruption = state.task.departmentExecutionInterrupted ? DEPARTMENT_EXECUTION_INTERRUPTED : "";
   if (!projection.ok) {
     return `<section class="panel" data-loop-plus-mode="event_driven" data-loop-plus-status="invalid" data-loop-plus-phase="invalid">
       <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
-      ${interruption ? `<div class="notice">${escapeHtml(interruption)}</div>` : ""}
       <div class="notice" data-loop-plus-error="${escapeAttribute(projection.error)}">${escapeHtml(formatTemplate(strings.loopPlusInvalid, { reason: projection.error }))}</div>
     </section>`;
   }
-  const activity = interruption || loopPlusActivityText(state, projection, strings);
+  const activity = loopPlusActivityText(state, projection, strings);
   return `<section class="panel" data-loop-plus-mode="event_driven" data-loop-plus-status="${escapeAttribute(projection.activity)}" data-loop-plus-phase="${escapeAttribute(projection.phase)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
@@ -1966,7 +1761,7 @@ function renderLoopPlusPanels(
   </section>`;
 }
 
-function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings, departmentLeaderTitle?: string): string {
+function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings): string {
   const items: Array<[keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
     ["running", strings.loopPlusStatusRunning],
     ["repairing", "修复中"],
@@ -1982,8 +1777,7 @@ function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | un
     const tone = count === 0 ? "empty" : statusTone;
     return `<span class="loop-plus-status-tag"${tone ? ` data-loop-plus-tone="${tone}"` : ""} data-loop-plus-count="${field}">${escapeHtml(label)} ${count}</span>`;
   }).join("");
-  const groupLabel = departmentLeaderTitle ? `${departmentLeaderTitle}任务状态汇总` : "任务状态汇总";
-  return `<div class="loop-plus-status-summary${departmentLeaderTitle ? " department-status-summary" : ""}" role="group" aria-label="${escapeAttribute(groupLabel)}">${tags}</div>`;
+  return `<div class="loop-plus-status-summary" role="group" aria-label="任务状态汇总">${tags}</div>`;
 }
 
 function loopPlusActivityText(
@@ -2083,7 +1877,7 @@ function renderParticipantStatus(
   const { status } = participant;
   const subtaskId = participant.subtaskId ?? participant.id;
   const projection = state.loopPlus;
-  const isSubtask = participant.role === "subtask" || participant.role === "employee";
+  const isSubtask = participant.role === "subtask";
   const reviewItem = isSubtask && projection?.ok
     ? projection.currentReview?.subtaskId === subtaskId
       ? projection.currentReview
@@ -2138,10 +1932,6 @@ function formatParticipantStatus(
       return strings.loopPlusStatusWaiting;
     case "stopped":
       return strings.loopPlusStatusStopped;
-    case "runtime_interrupted":
-      return DEPARTMENT_EXECUTION_INTERRUPTED;
-    case "runtime_unverified":
-      return DEPARTMENT_EXECUTION_UNVERIFIED;
     case "waiting_continuation":
       return strings.loopPlusStatusAwaitingContinuation;
     case "completed":
@@ -2179,7 +1969,7 @@ function renderStatusBar(
   strings: LoopGroupChatPanelStrings,
   roster: readonly LoopGroupChatPanelParticipant[],
 ): string {
-  if (state.department || state.error || state.loopPlus?.ok === false) {
+  if (state.error || state.loopPlus?.ok === false) {
     return "";
   }
   const counts = new Map<string, number>();
@@ -2208,7 +1998,6 @@ function renderRosterPanel(
   roster: readonly LoopGroupChatPanelParticipant[],
   acceptanceAnchors: ReadonlyMap<string, string>,
 ): string {
-  if (state.department) return renderDepartmentRosterPanel(state, strings, acceptanceAnchors);
   if (state.rounds.length === 0) {
     return "";
   }
@@ -2235,7 +2024,7 @@ function renderRosterPanel(
       : anchor
       ? `<button class="member member-acceptance-link" type="button" data-action="jumpToAcceptance" data-acceptance-target="${escapeAttribute(anchor)}" title="定位到最近一次验收结果" aria-label="${escapeAttribute(participant.title)}：查看最近一次验收结果">`
       : '<div class="member">';
-    const cancelButton = participant.role === "subtask" && ["running", "blocked", "waiting_continuation", "error", "failed"].includes(participant.status) && !state.department && !state.loopPlus
+    const cancelButton = participant.role === "subtask" && ["running", "blocked", "waiting_continuation", "error", "failed"].includes(participant.status) && !state.loopPlus
       ? `<button class="button" type="button" data-action="cancelSubtask" data-subtask-id="${escapeAttribute(participant.id)}" title="取消子任务" aria-label="取消${escapeAttribute(participant.title)}">取消</button>` : "";
     return `<div class="roster-member-row">${openTag}
     <span class="avatar">${escapeHtml(getAvatarLabel(participant.title, participant.id))}</span>
@@ -2249,65 +2038,6 @@ function renderRosterPanel(
   return `<section class="panel">
     <h2>${escapeHtml(strings.participants)}</h2>
     <div class="roster">${participants}</div>
-  </section>`;
-}
-
-/** Navigation availability comes from an actual task ID, never a module title or CLI session. */
-function renderDepartmentNavigation(taskId: string | undefined, label: string, key: string, title = ""): string {
-  const available = Boolean(taskId?.trim());
-  const description = available ? label : `${label}：群聊尚未创建`;
-  return `<button class="button department-navigation" type="button" data-action="openDepartmentTask" data-department-nav-key="${escapeAttribute(key)}" data-department-title="${escapeAttribute(title)}" data-department-task-id="${escapeAttribute(available ? taskId! : "")}" title="${escapeAttribute(description)}" aria-label="${escapeAttribute(description)}"${available ? "" : " disabled"}>${escapeHtml(label)}</button>${available ? "" : '<div class="member-meta">群聊尚未创建</div>'}`;
-}
-
-function renderDepartmentRosterPanel(
-  state: LoopGroupChatPanelState,
-  strings: LoopGroupChatPanelStrings,
-  acceptanceAnchors: ReadonlyMap<string, string>,
-): string {
-  const department = state.department!;
-  const member = (participant: LoopGroupChatPanelParticipant, role: DepartmentRole, leaderCode = "", navigation = "", anchor?: string, progressPercent?: number): string => {
-    const label = formatDepartmentMemberTitle(role, participant.title, leaderCode);
-    const avatarLabel = { director: "总", leader: "组", employee: "员" }[role];
-    const progress = progressPercent === undefined ? "" : `&nbsp;<span class="department-leader-progress">${escapeHtml(String(progressPercent))}%</span>`;
-    const content = `<span class="avatar">${avatarLabel}</span><div>
-      <div class="member-name" title="${escapeAttribute(label)}">${escapeHtml(label)}</div>
-      <div class="member-meta">${renderParticipantStatus(state, participant, strings)}${progress}</div>
-      ${renderMemberLastStarted(memberLastStartedAt(participant), strings)}${navigation}</div>`;
-    return anchor
-      ? `<button class="member member-acceptance-link" type="button" data-action="jumpToAcceptance" data-acceptance-target="${escapeAttribute(anchor)}" title="定位到最近一次验收结果" aria-label="${escapeAttribute(label)}：查看最近一次验收结果">${content}</button>`
-      : `<div class="member">${content}</div>`;
-  };
-  const visibleLeaders = department.role === "leader"
-    ? department.leaders.filter((leader) => Boolean(state.task.id) && leader.taskId === state.task.id)
-    : [...department.leaders].reverse();
-  const leaders = visibleLeaders.map((leader) => {
-    const leaderCode = getDepartmentLeaderCode(leader.leaderNumber, department.maxLeaders);
-    const leaderChatTitle = formatDepartmentLeaderLabel(leaderCode);
-    const navigation = department.role === "director"
-      ? renderDepartmentNavigation(leader.taskId, "打开组长群聊", `leader:${leader.taskId || leader.participant.id}`, leaderChatTitle)
-      : "";
-    const allocationSummary = department.role === "leader" ? renderDepartmentEmployeeAllocationSummary(department, leader.taskId, escapeHtml) : "";
-    const employees = [...leader.employees].reverse().map((employee) => `<li>${member(employee, "employee", "", "",
-      department.role === "leader" && state.loopPlus ? acceptanceAnchors.get(employee.subtaskId ?? employee.id) : undefined)}</li>`).join("");
-    const progressPercent = department.role === "director" && leader.taskId ? leader.progressPercent : undefined;
-    return `<li class="department-group" data-department-leader-task-id="${escapeAttribute(leader.taskId)}">
-      <div class="department-group-header">
-        ${member(leader.participant, "leader", leaderCode, navigation + allocationSummary, undefined, progressPercent)}
-      </div>
-      ${department.role === "director" ? renderLoopPlusStatusSummary(leader.statusSummary, strings, leaderChatTitle)
-        : `<ul class="department-employees" aria-label="${escapeAttribute(`${leaderChatTitle} · ${leader.participant.title}的员工`)}">${employees || '<li class="member-meta department-empty">尚未分配员工</li>'}</ul>`}
-    </li>`;
-  }).join("");
-  const departmentTree = department.role === "director"
-    ? `<li>${member(department.director, "director")}
-      <ul class="department-leaders" aria-label="组长">${leaders || '<li class="member-meta department-empty">尚未分配组长</li>'}</ul>
-    </li>`
-    : leaders || '<li class="member-meta department-empty">尚未分配组长</li>';
-  return `<section class="panel department-roster" aria-label="部门成员">
-    <h2>${escapeHtml(strings.participants)}</h2>
-    ${department.role === "leader" ? renderDepartmentNavigation(department.rootTaskId, "返回总监群聊", `director:${department.rootTaskId}`) : ""}
-    <p class="member-meta department-occupancy">组长 ${escapeHtml(department.activeLeaders === null ? "未知" : String(department.activeLeaders))}/${escapeHtml(String(department.maxLeaders))} · 员工 ${escapeHtml(department.activeEmployees === null ? "未知" : String(department.activeEmployees))}/${escapeHtml(String(department.maxEmployees))}（全部门共享）</p>
-    <ul class="roster department-tree">${departmentTree}</ul>
   </section>`;
 }
 

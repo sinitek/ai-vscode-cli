@@ -50,9 +50,7 @@ export const LOOP_MODEL_SWITCH_SCRIPT = `
           if (pending) return;
           backdrop.classList.remove("visible");
           backdrop.setAttribute("aria-hidden", "true");
-          const lifecycleManaged = typeof window.__departmentDialogClosed === "function";
-          if (lifecycleManaged) window.__departmentDialogClosed(backdrop, restoreFocus);
-          if (restoreFocus && !lifecycleManaged) {
+          if (restoreFocus) {
             if (opener && opener.isConnected) opener.focus();
             else document.querySelector('[data-action="switchModels"]')?.focus();
           }
@@ -77,7 +75,6 @@ export const LOOP_MODEL_SWITCH_SCRIPT = `
           updateError();
           backdrop.classList.add("visible");
           backdrop.setAttribute("aria-hidden", "false");
-          window.__departmentDialogOpened && window.__departmentDialogOpened(backdrop, opener);
           document.querySelector("#modelSwitchFields select")?.focus();
           vscode.postMessage({ type: "loopGroupChatChat:refresh" });
         });

@@ -40,7 +40,7 @@
 
 ## 影响面
 
-- 代码目录：`src/departmentcapacity.ts`、`src/shared/`、`src/extensionHost/`、`src/toolSettings.ts`、`src/workspaceSettingsStore.ts`、`src/cli/`
+- 代码目录：当时的产研部容量模块（历史源码见 `git show 6e97dd0bcce3`）、`src/shared/`、`src/extensionHost/`、`src/toolSettings.ts`、`src/workspaceSettingsStore.ts`、`src/cli/`
 - 文档目录：`.ch/docs/exec-plans/`
 - 配置与脚本：无
 

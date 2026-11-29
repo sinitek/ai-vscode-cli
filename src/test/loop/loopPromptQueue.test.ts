@@ -183,7 +183,6 @@ test("forwards queued prompt history skip flag when dispatching", () => {
           prompt: payload.prompt,
           contextOptions: payload.contextOptions || {},
           skipPromptHistory: payload.skipPromptHistory === true,
-          departmentConfigurationScope: payload.departmentConfigurationScope,
         }
       : null,
     () => "tab-loop",
@@ -211,7 +210,6 @@ test("forwards queued prompt history skip flag when dispatching", () => {
 
   assert.equal(dispatchPrompt({
     prompt: "queued task", contextOptions: {}, skipPromptHistory: true,
-    departmentConfigurationScope: "workspace-scope",
   }), true);
   assert.deepEqual(posted, [{
     type: "sendPrompt",
@@ -223,7 +221,6 @@ test("forwards queued prompt history skip flag when dispatching", () => {
     model: undefined,
     preserveActiveTab: false,
     skipPromptHistory: true,
-    departmentConfigurationScope: "workspace-scope",
     requestId: "message-1",
   }]);
   assert.equal(runtimeState.promptSubmission?.prompt, "queued task");
@@ -232,7 +229,7 @@ test("forwards queued prompt history skip flag when dispatching", () => {
 test("prevents the conflict overlay from bypassing a running Loop main tab", () => {
   const functionSource = extractFunctionSource(VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS, "pauseAndSendConflictPrompt");
   for (const loopRunning of [true, false]) {
-    const payload = { prompt: "pending task", departmentConfigurationScope: "workspace-scope", skipPromptHistory: true };
+    const payload = { prompt: "pending task", skipPromptHistory: true };
     const queued: unknown[] = [];
     const dispatched: unknown[] = [];
     const elements = { promptInput: { value: "pending task" } };
@@ -297,7 +294,7 @@ test("auto-continues only a Loop queue that transitions from running to complete
   assert.deepEqual(getNewlyCompletedLoopTabIds(previous, next), ["completed-task"]);
   assert.match(
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "applyState"),
-    /applyPanelState\(panelState\)[\s\S]*syncDepartmentConfigurationState\(panelState\)[\s\S]*newlyCompletedLoopTabIds\.forEach[\s\S]*flushPendingPromptQueue\(tabId\)/,
+    /applyPanelState\(panelState\)[\s\S]*newlyCompletedLoopTabIds\.forEach[\s\S]*flushPendingPromptQueue\(tabId\)/,
   );
 });
 

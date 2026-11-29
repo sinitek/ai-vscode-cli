@@ -1,5 +1,4 @@
 import * as fs from "fs";
-import { normalizeWorkspaceDepartmentCapacity } from "./departmentSettings";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "util";
@@ -19,7 +18,6 @@ import {
   normalizeLoopPlusAcceptancePlans,
   type LoopPlusAcceptancePlan,
 } from "./loopPlusAcceptancePlan";
-import { normalizeDepartmentRolePreference, type DepartmentConfiguredRoleRoute } from "./departmentConfiguration";
 import { withFileLockSync } from "./shared/fileLock";
 
 export type ConversationTabRecordForWorkspaceSettings = {
@@ -54,17 +52,12 @@ export type WorkspaceSettings = {
   loopMaxRounds?: number;
   /** 当前工作区的 Loop/Loop+ 派发上限；缺省时继承全局。 */
   loopPlusDecisionSubtaskMax?: number;
-  /** 工作区产研部人数覆盖；缺省逐项继承全局。 */
-  departmentMaxLeaders?: number;
-  departmentMaxEmployees?: number;
   activeConfigIdByCli?: Partial<Record<CliName, string>>;
   conversationTabs?: ConversationTabsStateForWorkspaceSettings;
   /** Loop+ 验收方案模板；“系统默认”是内置基线，不存于此字段。 */
   loopPlusAcceptancePlans?: LoopPlusAcceptancePlan[];
   /** 最近一次选中的验收方案 ID；“系统默认”以固定 ID 表示。 */
   loopPlusAcceptancePlanSelection?: string;
-  /** 产研部角色路由偏好，按总监 CLI 档案作用域隔离。 */
-  departmentRoleRoutesByDirectorConfig?: Record<string, Partial<{ leader: DepartmentConfiguredRoleRoute; employee: DepartmentConfiguredRoleRoute }>>;
 };
 
 export type WorkspaceSettingsStoreLogger = (event: string, payload?: unknown) => void;
@@ -129,10 +122,7 @@ function readWorkspaceSettings(filePath: string, options: WorkspaceSettingsStore
           normalized[cli] = "loop_plus";
           return;
         }
-        if (mode === "department") {
-          normalized[cli] = "department";
-          return;
-        }
+        if (mode === "department") return;
         if (options.isInteractiveMode(mode) || isLegacyLoopInteractiveMode(mode)) {
           normalized[cli] = isLegacyLoopInteractiveMode(mode)
             ? "loop"
@@ -155,10 +145,6 @@ function readWorkspaceSettings(filePath: string, options: WorkspaceSettingsStore
     const workspaceMemoryEnabled = (parsed as WorkspaceSettings).workspaceMemoryEnabled;
     if (typeof workspaceMemoryEnabled === "boolean") {
       result.workspaceMemoryEnabled = workspaceMemoryEnabled;
-    }
-    for (const key of ["departmentMaxLeaders", "departmentMaxEmployees"] as const) {
-      const value = normalizeWorkspaceDepartmentCapacity((parsed as WorkspaceSettings)[key]);
-      if (value !== undefined) result[key] = value;
     }
     const activeConfigIdByCli = (parsed as WorkspaceSettings).activeConfigIdByCli;
     const loopPlusDecisionSubtaskMax = normalizeWorkspaceLoopPlusDecisionSubtaskMax(
@@ -198,18 +184,6 @@ function readWorkspaceSettings(filePath: string, options: WorkspaceSettingsStore
       }
     }
     normalizeAcceptancePlanSettings(result, parsed as Record<string, unknown>);
-    const rawDepartmentRoutes = (parsed as Record<string, unknown>).departmentRoleRoutesByDirectorConfig;
-    if (rawDepartmentRoutes && typeof rawDepartmentRoutes === "object" && !Array.isArray(rawDepartmentRoutes)) {
-      const normalized: NonNullable<WorkspaceSettings["departmentRoleRoutesByDirectorConfig"]> = {};
-      for (const [scope, routes] of Object.entries(rawDepartmentRoutes as Record<string, unknown>)) {
-        if (!scope.trim() || !routes || typeof routes !== "object" || Array.isArray(routes)) continue;
-        const value = routes as Record<string, unknown>;
-        const leader = normalizeDepartmentRolePreference(value.leader);
-        const employee = normalizeDepartmentRolePreference(value.employee);
-        if (leader || employee) normalized[scope] = { ...(leader ? { leader } : {}), ...(employee ? { employee } : {}) };
-      }
-      if (Object.keys(normalized).length) result.departmentRoleRoutesByDirectorConfig = normalized;
-    }
     return result;
   } catch (error) {
     options.logError?.("workspace-settings-read-error", { error: String(error) });

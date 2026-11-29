@@ -412,7 +412,6 @@ function browserScript(): string {
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "activateRenderedConversation"],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "handleMessageRenderFailure"],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "renderMessages"],
-    [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getDepartmentConversationTabPresentation"],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "showConversationMessagesLoading"],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "clearConversationMessagesLoading"],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "handleMessageRenderFailure"],

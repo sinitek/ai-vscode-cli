@@ -93,7 +93,7 @@ function createModeControl(): ModeControl {
     style: { display: "" },
     disabled: false,
     value: "",
-    options: ["coding", "loop", "loop_plus", "department"].map((value) => ({ value, hidden: false })),
+    options: ["coding", "loop", "loop_plus"].map((value) => ({ value, hidden: false })),
     parentElement: { style: { display: "" } },
     addEventListener(type, listener) {
       if (type === "change") {
@@ -125,7 +125,7 @@ test("renders Loop+ in both interactive mode selects without extra Loop mode cho
     assert.match(select, /value="loop_plus"/);
     assert.match(select, /value="loop_plus" title="单个子任务执行结束后立即验收，其它完成进入队列。"/u);
     assert.doesNotMatch(select, /value="graph"/);
-    assert.deepEqual(Array.from(select.matchAll(/<option value="([^"]+)"/g), (match) => match[1]), ["coding", "loop", "loop_plus", "department"]);
+    assert.deepEqual(Array.from(select.matchAll(/<option value="([^"]+)"/g), (match) => match[1]), ["coding", "loop", "loop_plus"]);
     assert.ok(select.indexOf('value="loop"') < select.indexOf('value="loop_plus"'));
     assert.match(select, />Loop\+</);
   }
@@ -321,7 +321,6 @@ test("switches classic and Loop+ main tabs from loopSchedulingMode without cross
       "var lastAutoInteractiveModeTabKey = \"\";",
       "function syncConversationTabRunningFlowWatch() {}",
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
-      extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getDepartmentConversationTabPresentation"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getExplicitInteractiveModeForTab"),
       "function getConversationRuntimeState() { return null; }",
       "var pendingConversationCreate = null; function isCreatingConversationTab() { return false; }",
@@ -427,7 +426,6 @@ test("restores each main tab mode from its summary after a fresh page load", () 
         "var lastAutoInteractiveModeTabKey = \"\";",
         "function syncConversationTabRunningFlowWatch() {}",
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
-        extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getDepartmentConversationTabPresentation"),
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getExplicitInteractiveModeForTab"),
         "function getConversationRuntimeState() { return null; }",
         "var pendingConversationCreate = null; function isCreatingConversationTab() { return false; }",

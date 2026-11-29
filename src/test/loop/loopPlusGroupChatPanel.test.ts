@@ -181,7 +181,6 @@ test("群聊刷新回传当前任务验收方案，也显式回传清空后的�
   const plan = { id: "release", name: "交付", checks: ["other" as const], otherText: "核对窗口", systemDefault: false };
   assert.deepEqual(buildLoopGroupChatPanelContentPatch({ ...state, acceptancePlan: plan }, 2).taskAcceptancePlan, plan);
   assert.equal(buildLoopGroupChatPanelContentPatch(state, 3).taskAcceptancePlan, null);
-  assert.ok(!("taskAcceptancePlan" in buildLoopGroupChatPanelContentPatch({ ...state, acceptancePlanReadOnly: true }, 3)));
 });
 
 function countValue(page: string, name: string): string {

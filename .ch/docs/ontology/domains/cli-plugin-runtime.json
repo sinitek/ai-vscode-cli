@@ -61,7 +61,7 @@
       "id": "plugin.task_mode_availability",
       "name": "任务模式可用性开关",
       "kind": "capability",
-      "description": "全局模式可用性设置以严格布尔值控制用户新建 Loop、Loop+、产研部任务；缺失或非法值回退开、开、关。常规设置卡片提供三项开关；产研部容量配置仅在产研部开启时显示，Loop/Loop+ 共用配置在至少一个模式开启时显示。关闭模式只隐藏相关配置，不清除已保存值。宿主在面板新任务和定时任务入口校验并在配置异步屏障后复核；现有任务续接及可信组长 Loop+ 内部派发不由开关中断。round-332 定向测试覆盖持久化、关闭拒绝、异步开关变化与定时入口；隔离 Chromium 设置面板 smoke 通过，部门会话 smoke 因既有角色 Tab fixture 文案断言不匹配而未通过。未证明完整 VS Code 真实 CLI 派发链。",
+      "description": "全局模式可用性设置以严格布尔值控制用户新建 Loop、Loop+ 任务；缺失或非法值均回退为开启。常规设置卡片提供两项开关；Loop/Loop+ 共用配置在至少一个模式开启时显示。关闭模式只隐藏相关配置，不清除已保存值。宿主在面板新任务和定时任务入口校验并在配置异步屏障后复核；现有任务续接不由开关中断。round-332 定向测试覆盖持久化、关闭拒绝、异步开关变化与定时入口；隔离 Chromium 设置面板 smoke 通过。未证明完整 VS Code 真实 CLI 派发链。",
       "status": "active",
       "implementation_paths": [
         "src/modeAvailability.ts",
@@ -85,9 +85,6 @@
         },
         {
           "path": "src/test/webview/modeavailability.test.ts"
-        },
-        {
-          "path": "scripts/department_workspace_capacity_settings_smoke.cjs"
         }
       ]
     },
@@ -277,7 +274,7 @@
       "id": "plugin.conversation_task_summary",
       "name": "对话 Tab AI 任务摘要",
       "kind": "value_object",
-      "description": "Vibe、普通 Loop/Loop+ 主任务和产研部总监使用任务或会话 AI 摘要。每次新提交异步归纳，最多 30 个 Unicode 码点，同次提交只尝试一次，失败保留上次有效摘要。Loop/Loop+ 子任务（含产研部组长派发的子任务）投影群聊成员的编号和完整标题。产研部组长沿用成员面板的字母编号及完整模块标题。展示均通过可选 ConversationTabSummary.taskSummary 投影到标签浮层。",
+      "description": "Vibe、Loop/Loop+ 主任务使用任务或会话 AI 摘要。每次新提交异步归纳，最多 30 个 Unicode 码点，同次提交只尝试一次，失败保留上次有效摘要。Loop/Loop+ 子任务投影群聊成员的编号和完整标题。展示均通过可选 ConversationTabSummary.taskSummary 投影到标签浮层。",
       "status": "active",
       "aliases": [
         "Tab 任务摘要",
@@ -550,528 +547,6 @@
           "anchor": "saveScheduledTaskAttachments"
         }
       ]
-    },
-    {
-      "id": "plugin.department_task",
-      "name": "产研部组织任务",
-      "description": "开发中三层组织：总监经典 Loop 仅派发/协调及依据汇报完成，不验收代码；真实 Loop+ 组长保留统一根方案和全部验收，员工可跨 CLI。中央 composition/组织容量 host/adapter/生产来源 store 已装配。新建时按工作区、全局和默认值逐项采用参考额度，默认 4 名组长及 16 名员工。模型按目标决定派发数量，宿主按实际身份登记占用并确认清理。组长按普通 Loop+ 完成结果结算，总监依据目标和汇报作出经典 Loop 完成决策。已接受 round-350 macOS 安装版 EH/真实 Codex 0.167.2 binary 新建（四原 receipt、自然清理、容量归还后再派发），round-366 Codex 公开 stop→continue（六原 receipt、三代 CLOSED、总监后续派发/最终汇报），round-369/372 Codex 总监/员工＋OpenCode 1.19.5 组长明确/默认模型混合公开新建。均为本机确定性 provider/精确快照，非所有 CLI/平台或远程模型质量保证。round-353/359/362/364 及首次默认模型失败保持历史。round-375 已接受三角色全 OpenCode 默认模型公开新建 EH，范围是两模块、四原 Owner 完整凭证、两个精确 CLOSED、容量归还后第二实际派发及总监汇报；不证明跨代续接、冷恢复、全部 CLI/平台或远程模型质量。冷宿主缺原 producer provenance/完整聚合时仍不接管 running leader。round-376 managed-main 工具交互是单独的 headless one-shot 证据，不构成 Department Owner/容量证明。未覆盖整树控制、冷恢复、必要平台、最终 Git 同步合理合并及合并后全量回归仍开放；已有主题/窄屏证据按未变范围复用，不新增付费模型质量或无限平台门禁。",
-      "status": "active",
-      "kind": "aggregate",
-      "aliases": [
-        "产研部",
-        "department",
-        "总监",
-        "组长",
-        "员工"
-      ],
-      "implementation_paths": [
-        "src/department.ts",
-        "src/extensionHost/departmentorchestration.ts",
-        "src/extensionHost/departmentruntimestate.ts",
-        "src/departmentConfiguration.ts",
-        "src/extensionHost/departmentexecutionproducer.ts",
-        "src/extensionHost/departmentleaderproductionhost.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleadercodexbootstrap.ts"
-        },
-        {
-          "path": "src/runtime/departmentleadercodexowner.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-native-owner.md"
-        },
-        {
-          "path": "src/extensionHost/departmentemployeeexecutionadmission.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-employee-execution-admission.md"
-        },
-        {
-          "path": "src/department.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": "src/extensionHost/departmentConversationTabs.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-conversation-verification.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_leader_execution_set",
-      "name": "组长代次执行集合",
-      "kind": "ledger",
-      "description": "精确 rootTaskId/workspace/leaderTaskId/moduleId/generation 的持久责任全集。真实新代生产 producer 在首次 scheduler pump 前 Ledger.open；组长协调与既有两条员工链在 builder/原生准备前登记责任，完整 binding 与引用原子保存。旧记录、未知准备、已有绑定或历史代次不自动收养。关闭持久化不可逆 closure；封闭集合不证明每项清理，null/unknown 留责，session/tab 不可观察不归还容量。",
-      "status": "active",
-      "aliases": [
-        "leaderExecutionSets",
-        "执行集合",
-        "DepartmentLeaderExecutionSet"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentleaderexecutionledger.ts",
-        "src/extensionHost/departmentruntimestore.ts",
-        "src/extensionHost/departmentexecutionproducer.ts",
-        "src/extensionHost/departmentleaderproductionhost.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_execution_responsibility",
-      "name": "原生准备前执行责任",
-      "kind": "value_object",
-      "description": "固定 registrationId、组长或员工 subtask/attempt、原 selection 和 requirements；先落盘再准备。组织 binding 目标将员工 attemptId 加入 Owner executionSlot+generation 以分别保留同 subtask 不同 attempt；组长仍每 scope/generation 一个目标，同精确 attempt 只能幂等绑定一个原身份。bindLeaderExecution 将 binding 与责任引用一次原子持久化后才允许启动。未绑定、准备失败或 unsupported 责任保留 executionId:null/unknown，不删除、不伪造 subtask/generation。Owner slot、identity v1、receipt index 和同 Owner 同代启动栅栏不变。 两条员工生产准备链通过不可序列化的可信宿主能力复用 Ledger.admit：builder/原生准备前登记固定策略，首次 session 持久化后通过 admit.bind 原子提交并精确回读，commit/最终同步复核和一次性 grant 仍在同次准入内。无能力在 builder 前拒绝，不回退 bindExecution；同 subtask 不同 attempt 分别留责。 OpenCode 员工根创建返回后先保存原 assert/dispose 能力，再首次 realpath/assert；核验异常沿原 dispose，清理失败保留根/配置租约/责任容量。round-372 新增4项接受，非完整整组或全角色EH证明。",
-      "status": "active",
-      "aliases": [
-        "DepartmentExecutionResponsibility",
-        "责任项",
-        "registrationId"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentleaderexecutionledger.ts",
-        "src/extensionHost/departmentruntimestore.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentemployeeexecutionadmission.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-employee-execution-admission.md"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionidentity.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutionledger.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/runtime/departmentopencodesessionpreparation.ts"
-        },
-        {
-          "path": "src/runtime/departmentprocessownerworker.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentopencodesessionpreparation.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_execution_producer",
-      "name": "可信宿主执行准入 producer",
-      "kind": "capability",
-      "description": "真实新根 CREATE 内存凭据、精确 root/workspace/leader/module/generation 与容量/成员落盘授权首次 scheduler pump 前 Ledger.open；同一 producer 注入原生多轮组长与 Codex/OpenCode 员工 Ledger.admit，builder/原生准备前登记责任，binding/引用原子保存。withAdmission 保留准备/绑定/最终 grant，关闭同步撤销 canLaunch 并封闭原 Owner，排空原 native/准备责任后持久不可逆 closure；isCurrent 仅用于最终回验，旧代/未知/冷恢复不收养。completed/idle/空集合/Promise 或 tracker/token 不证明 drain/receipt/CLOSED/容量。原 client 精确观察完整集合并最终冷读成功后，组织层先持久移除租约再 release，失败/未知保留占用。已接受 round-350 macOS 安装版 EH/真实 Codex 0.167.2 binary 新建（四原 receipt、自然清理、容量归还后再派发），round-366 Codex 公开 stop→continue（六原 receipt、三代 CLOSED、总监后续派发/最终汇报），round-369/372 Codex 总监/员工＋OpenCode 1.19.5 组长明确/默认模型混合公开新建。均为本机确定性 provider/精确快照，非所有 CLI/平台或远程模型质量保证。round-353/359/362/364 及首次默认模型失败保持历史。round-375 已接受三角色全 OpenCode 默认模型公开新建及其凭证/集合/容量再派发场景；不覆盖 OpenCode 跨代续接、冷恢复或必要平台。冷宿主缺原 producer provenance/完整聚合时仍不接管 running leader。未覆盖整树控制、冷恢复、必要平台、最终 Git 同步合理合并及合并后全量回归仍开放；已有主题/窄屏证据按未变范围复用，不新增付费模型质量或无限平台门禁。",
-      "status": "active",
-      "aliases": [
-        "DepartmentLeaderExecutionProducer",
-        "producer",
-        "准入栅栏"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentleaderexecutionledger.ts",
-        "src/extensionHost/departmentexecutionproducer.ts",
-        "src/extensionHost/departmentleaderproductionhost.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "scripts/verify_department_full_eh_integration.js"
-        },
-        {
-          "path": "scripts/fixtures/department_full_eh_scenario.js"
-        },
-        {
-          "path": "scripts/fixtures/opencode_local_provider_server.js"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-full-eh-integration.md"
-        },
-        {
-          "path": "src/runtime/departmentopencodesessionpreparation.ts"
-        },
-        {
-          "path": "src/runtime/departmentleaderprocessownerworker.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleadercodexbootstrap.ts"
-        },
-        {
-          "path": "src/runtime/departmentleadercodexowner.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-native-owner.md"
-        },
-        {
-          "path": "src/extensionHost/departmentemployeeexecutionadmission.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-employee-execution-admission.md"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/test/extensionHost/fixtures/departmentleaderexecutionfixture.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_execution_closure",
-      "name": "可信执行集合封闭事实",
-      "kind": "value_object",
-      "description": "真实 producer 栅栏/drain 后持久化 version/scope/producerId/admissionFence，封闭不可逆，同一 closure 可重试；封闭后迟到登记/绑定均拒绝。封闭本身不证明每项已绑定或已清理，持久失败不成功。低层 store 仅是单 EH 可信内部端口，不能对 UI/模型开放为直接封闭权限。",
-      "status": "active",
-      "aliases": [
-        "DepartmentLeaderProducerClosure",
-        "closure",
-        "admissionFence"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentleaderexecutionledger.ts",
-        "src/extensionHost/departmentruntimestore.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutionledger.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_generation_authority",
-      "name": "跨进程组长代次协调原语",
-      "kind": "capability",
-      "description": "独立认证 IPC 服务绑定 root/workspace/leader/module/generation/original producerId，以 expected claim 串行更新 ticket、seal 和 claim；原 producer proof 仅在原进程持有。生产 Ledger 准备前登记完整责任，每轮绑定原不可变 binding，Owner grant 前由 authority 原子 consume，取消后保留在途授权。authority 失败仍封闭本地并尝试原 native 收尾及等待 pending，不形成 closure/容量释放；合法无身份 unknown 可读但不可 release。round-426 真实子进程 IPC 与免费 Node CLI 验证两 CLI 员工/组长多轮、原 required receipts 后 release、容量移除和 worker 正常退出；不是安装版 CLI/EH 或跨宿主接管证据。round-424 failed 保留，原 binding 前结论已按 invoke 后错误位置修正。冷 target、完整跨宿主接管及第二 EH 仍开放；缺失/不可达继续 fail closed。 round-428 新增原生命周期预注册恢复端口，原 authority 直接核验并私有保留原 Owner 完整 required receipt；独占冷控制先 seal，准备 unknown 不可释放。生产冷预检复核完整身份、selection、计划、责任和独立本地/native session，再关联原会话 target；原 CLOSED 与持久容量移除后确认原服务退役，才可由新 producer 显式继续。限定真实子进程/生产仓储组件覆盖不等于第二 EH；round-428 冷继续仅 Codex 的限制为历史快照。round-436 原生命周期在 binding 后、consume 前登记精确 OpenCode canonical root；原服务核验完整 receipts、stopped 与目录退役后，随 closed 响应交接一次性来源，保持独立 native/local session。持久 CLOSED、容量移除及原服务退役先于后继。修复同一原 client 并发凭证等待/端点退役竞态；冷恢复仅存紧凑身份，限制未决控制并在成功交接后精确回收。独立恢复方的真实子进程/免费 CLI 组件不等于安装版 CLI 或第二 EH；未知资源、旧能力缺失、端点丢失及写失败仍拒绝。",
-      "status": "active",
-      "aliases": [
-        "DepartmentGenerationAuthority",
-        "generation authority",
-        "代次协调 claim"
-      ],
-      "implementation_paths": [
-        "src/runtime/departmentgenerationauthority.ts",
-        "src/runtime/departmentgenerationauthorityclient.ts",
-        "src/runtime/departmentgenerationauthorityworker.ts",
-        "src/extensionHost/departmentexecutionproducer.ts",
-        "src/extensionHost/departmentleaderexecutionledger.ts",
-        "src/extensionHost/departmentemployeeexecutionadmission.ts",
-        "src/extensionHost/departmentcodexpreparation.ts",
-        "src/extensionHost/departmentprocesspreparation.ts",
-        "src/extensionHost/departmentleaderproductionhost.ts",
-        "src/extension.ts",
-        "src/extensionHost/departmentcoldgenerationrecovery.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentcoldgenerationrecovery.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentcoldgenerationrecovery.test.ts"
-        },
-        {
-          "path": "src/runtime/departmentgenerationauthority.ts"
-        },
-        {
-          "path": "src/runtime/departmentgenerationauthorityclient.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentgenerationauthority.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-generation-authority.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-cold-start-verification.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_owner_cleanup_aggregation",
-      "name": "全部原 Owner 凭证聚合",
-      "kind": "capability",
-      "description": "仅当前代、持久封闭、含组长且逐项精确 binding 的完整集合可观察；先核 selection，再串行复用原 client/requirements，成功后 cold reread 集合、代次、身份、策略及 closure fingerprint。缺失、错误、取消或变化不成功；不启动替代 Owner、不从磁盘 cleaned 补成功、不直接释放资源/容量。原 socket 严格取得的私有完成观察可在原 Owner 退出后使用，没观察且失联仍 unknown；组织层仅完整聚合后持久移除组长租约再 release。协议 v1 finalizing 严格仅 status/identity/claimGeneration、无 receipt：原 Server 仍持精确 entry/handle、terminal/drain 已核验且正在原 cleanup，并与持久 live identity/revision/claim/requirements 一致。原 client 仅对 live/finalizing 串行沿用 250ms→5s 退避；unknown/conflict/失联/坏证据立即拒绝。finalizing 不缓存成功、不释放容量、不 spawn、不递增 handoff claim；close 拒绝并保留锁。员工 done 仍需原完整 required receipt 与原 stopped。round-372 最终 Owner/facade 27 项与未变 client/verifier 17 项为分批有效结果，不是一次44项运行或最新全角色 EH。已接受 round-350 macOS 安装版 EH/真实 Codex 0.167.2 binary 新建（四原 receipt、自然清理、容量归还后再派发），round-366 Codex 公开 stop→continue（六原 receipt、三代 CLOSED、总监后续派发/最终汇报），round-369/372 Codex 总监/员工＋OpenCode 1.19.5 组长明确/默认模型混合公开新建。均为本机确定性 provider/精确快照，非所有 CLI/平台或远程模型质量保证。round-353/359/362/364 及首次默认模型失败保持历史。round-375 已接受三角色全 OpenCode 默认模型公开新建中的完整原 Owner receipt、两个 CLOSED 全集、容量持久归还后再派发及总监汇报；此新建快照不证明跨代续接、冷恢复或必要平台。冷宿主缺原 producer provenance/完整聚合时仍不接管 running leader。未覆盖整树控制、冷恢复、必要平台、最终 Git 同步合理合并及合并后全量回归仍开放；已有主题/窄屏证据按未变范围复用，不新增付费模型质量或无限平台门禁。",
-      "status": "active",
-      "aliases": [
-        "DepartmentLeaderExecutionCleanup",
-        "全部 Owner receipts",
-        "清理聚合"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentleaderexecutioncleanup.ts",
-        "src/runtime/departmentexecutionownerclient.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "scripts/verify_department_full_eh_integration.js"
-        },
-        {
-          "path": "scripts/fixtures/department_full_eh_scenario.js"
-        },
-        {
-          "path": "scripts/fixtures/opencode_local_provider_server.js"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-full-eh-integration.md"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutioncleanup.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-13-feature-department-mode.md"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionowner.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-execution-owner.md"
-        },
-        {
-          "path": "src/test/extensionHost/departmentprocessfinalizingobservation.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_cold_execution_observation",
-      "name": "部门冷宿主执行只读观察",
-      "kind": "capability",
-      "description": "新 Extension Host 仅能依据权威任务、完整精确 employee binding、固定 CLI/session/selection 和原 Owner endpoint 对既有 Codex/OpenCode 员工作只读观察；观察不重放、不重新授权或单独释放容量，未知、冲突、配置漂移及 Owner 不可达均保留占用并阻塞。running leader 在缺少原 producer generation provenance 与完整 Owner aggregate 时由 recoverRoot 明确拒绝并保留容量，不能从 CLOSED set 或磁盘 receipt 重建 producer。受控 Node Owner fixture 不是真实 EH 冷启动或组长跨宿主恢复证据。",
-      "status": "active",
-      "aliases": [
-        "DepartmentExecutionRecovery",
-        "冷宿主执行观察",
-        "cold recovery"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentexecutionrecovery.ts",
-        "src/extensionHost/departmentorchestration.ts",
-        "src/extension.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentexecutionrecovery.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentexecutionrecovery.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimeintegration.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-tree-control-verification.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_ownership_index",
-      "name": "部门文件贡献归属索引",
-      "description": "extension.getDepartmentOwnershipIndex 实际创建 production task store，经 Controller/Repository、identity catalog 和普通 store router；物理重复身份与模块歧义保留，唯一来源重读/同步事务后完整重建/关闭屏障才可授权。公共 update/append/rebind/delete/retention 受控，未支持 import/restore/legacy 写前拒绝；持久 catalog 墓碑及共享 writer gate 保护跨进程部门身份/通信。round-100 接口/屏障、round-103 自动激活正常退出、round-351 真实存储协作/删除及后继 runtime 回归已接受；round-101/102 分批存储执行事实复用但整项失败历史保留。不能用旧 lifecycle host 拒绝推断当前未装配，不能以一次 create 证明所有 writer；未知外部写者交接、损坏显式恢复及真实冷宿主仍无完整接受证据。",
-      "status": "active",
-      "kind": "ledger",
-      "aliases": [
-        "DepartmentOwnershipIndex",
-        "归属索引",
-        "来源租约"
-      ],
-      "implementation_paths": [
-        "src/extensionHost/departmentOwnedSourceController.ts",
-        "src/extensionHost/departmentOwnershipIndex.ts",
-        "src/loopTaskStore.ts",
-        "src/extensionHost/departmentGroupChatProjection.ts"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentOwnershipIndex.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentProductionTaskStore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentOwnedSourceController.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentOwnedTaskRepository.ts"
-        },
-        {
-          "path": "src/loopTaskIdentityCatalog.ts"
-        },
-        {
-          "path": "src/loopTaskStore.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentProductionTaskStore.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-owned-source.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-owned-task-repository.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
     }
   ],
   "relations": [
@@ -1288,204 +763,47 @@
           "anchor": "saveScheduledTaskAttachments"
         }
       ]
-    },
-    {
-      "id": "plugin.department_tracks_leader_execution_set",
-      "name": "组织按组长代次持有执行集合",
-      "description": "集合存于组织运行文件，精确约束 root/workspace/leader/module/generation，不改父任务调度状态。",
-      "status": "active",
-      "from": "plugin.department_task",
-      "type": "contains",
-      "to": "plugin.department_leader_execution_set",
-      "cardinality": "1:N",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_execution_set_contains_responsibility",
-      "name": "执行集合保留全部协调及员工责任",
-      "description": "从首次准备前逐项登记组长协调执行和该代全部员工 attempt，未绑定和失败责任仍保留，不能只收最后一轮。",
-      "status": "active",
-      "from": "plugin.department_leader_execution_set",
-      "type": "contains",
-      "to": "plugin.department_execution_responsibility",
-      "cardinality": "1:N",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_producer_produces_closure",
-      "name": "可信 producer 产出准入封闭事实",
-      "description": "生产专用宿主同步封闭全部新准入/最终 grant，封闭原生协调 Owner 并真实排空 retained 原始准备及消费者责任后，才返回同 scope closure；Ledger 仍最终 cold 回验身份。不是 completed/idle/计数归零或普通 Promise 的替代证明。",
-      "status": "active",
-      "from": "plugin.department_execution_producer",
-      "type": "produces",
-      "to": "plugin.department_execution_closure",
-      "cardinality": "1:N",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_closure_scopes_execution_set",
-      "name": "封闭事实约束精确不可重开集合",
-      "description": "封闭绑定原 scope 和 producer，持久化后不可逆，不能更换成员、身份、策略或重开。",
-      "status": "active",
-      "from": "plugin.department_execution_closure",
-      "type": "scopes",
-      "to": "plugin.department_leader_execution_set",
-      "cardinality": "1:1",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_aggregation_observes_execution_set",
-      "name": "聚合观察完整集合全部原 Owner",
-      "description": "逐项精确身份和策略串行观察，全部凭证成功后冷重读同代集合及 fingerprint；结果没有资源或容量释放权限。",
-      "status": "active",
-      "from": "plugin.department_owner_cleanup_aggregation",
-      "type": "observes",
-      "to": "plugin.department_leader_execution_set",
-      "cardinality": "N:1",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutioncleanup.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_aggregation_requires_closure",
-      "name": "全部凭证聚合要求可信持久封闭",
-      "description": "未持久封闭、缺组长、任一责任未绑定时不能聚合成功；封闭不替代每项真实 Owner 清理凭证。",
-      "status": "active",
-      "from": "plugin.department_owner_cleanup_aggregation",
-      "type": "depends_on",
-      "to": "plugin.department_execution_closure",
-      "cardinality": "N:1",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_uses_loop_task",
-      "name": "产研部复用独立 Loop 任务",
-      "description": "组织 host 将根和真实 event_driven 组长分开归属，复用已有 Loop+ 执行与验收；生产根控制装配仍待验收。",
-      "status": "active",
-      "from": "plugin.department_task",
-      "type": "uses",
-      "to": "plugin.loop_task",
-      "cardinality": "1:N",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.department_panel_depends_on_ownership",
-      "name": "部门群聊依赖可信归属查询",
-      "description": "记录驱动的展示与弹窗授权依赖完整模块索引及当前记录重读；浏览器 taskId/实例或旧投影不授予权限，索引不可用时拒绝部门加载。",
-      "status": "active",
-      "from": "plugin.chat_panel",
-      "type": "depends_on",
-      "to": "plugin.department_ownership_index",
-      "cardinality": "N:1",
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentGroupChatProjection.ts"
-        },
-        {
-          "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
-        }
-      ]
     }
   ],
   "rules": [
     {
       "id": "plugin.rule.prompt_rule_index",
       "name": "插件按任务角色和冻结状态提供规则索引",
-      "description": "Vibe、经典 Loop、Loop+ 及产研部从加载的插件安装根使用有版本的规则清单。宿主给出角色、当轮硬约束、必读和条件条目，模型按任务证据补读。支持受限环境内联、整版回退及普通执行单次补发，Loop+ 的冻结动作、验收、调度和部门授权仍由原契约核验。",
+      "description": "Vibe、经典 Loop 和 Loop+从加载的插件安装根使用有版本的规则清单。宿主给出角色、当轮硬约束、必读和条件条目，模型按任务证据补读。支持受限环境内联、整版回退及普通执行单次补发，Loop+ 的冻结动作、验收、调度仍由原契约核验。",
       "status": "active",
-      "applies_to": ["plugin.local_cli", "plugin.loop_task", "plugin.department_task"],
+      "applies_to": [
+        "plugin.local_cli",
+        "plugin.loop_task"
+      ],
       "source_refs": [
-        { "path": "src/promptRuleIndex.ts", "anchor": "configurePromptRuleIndex" },
-        { "path": "media/prompt-rules/manifest.json" },
-        { "path": "src/extensionHost/loopPlusPromptBuilders.ts", "anchor": "indexedMainRules" },
-        { "path": "src/test/extensionHost/promptRuleIndex.test.ts" },
-        { "path": ".ch/docs/design-docs/prompt-rule-index.md" }
+        {
+          "path": "src/promptRuleIndex.ts",
+          "anchor": "configurePromptRuleIndex"
+        },
+        {
+          "path": "media/prompt-rules/manifest.json"
+        },
+        {
+          "path": "src/extensionHost/loopPlusPromptBuilders.ts",
+          "anchor": "indexedMainRules"
+        },
+        {
+          "path": "src/test/extensionHost/promptRuleIndex.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/prompt-rule-index.md"
+        }
       ]
     },
     {
       "id": "plugin.rule.runtime_history_prompt_guidance",
       "name": "执行提示指引模型按需查阅本地记录",
-      "description": "Vibe、Loop、Loop+ 和产研部共用执行提示中的本地运行目录说明。模型仅在当前任务需要时，按工作区、任务 ID 或会话 ID 定向只读查阅相关记录，当前轮次以任务指定的文件为准。",
+      "description": "Vibe、Loop 和 Loop+共用执行提示中的本地运行目录说明。模型仅在当前任务需要时，按工作区、任务 ID 或会话 ID 定向只读查阅相关记录，当前轮次以任务指定的文件为准。",
       "status": "active",
       "applies_to": [
         "plugin.local_cli",
         "plugin.cli_session",
-        "plugin.loop_task",
-        "plugin.department_task"
+        "plugin.loop_task"
       ],
       "source_refs": [
         {
@@ -1614,7 +932,7 @@
     {
       "id": "plugin.rule.explicit_conversation_mode_selection",
       "name": "当前 Tab 显式执行模式优先于历史任务推断",
-      "description": "页面存续期间，每个 Tab 按当前 CLI 保存显式模式选择。同 CLI 的迟到面板快照和返回 Tab 的自动推断均不能覆盖用户选择。未手动选择的 Tab 继续按历史主任务恢复 Loop 或 Loop+，CLI 改变时不使用其它 CLI 的选择，关闭 Tab 清理。发送到当前 Tab 不重新激活。已完成 Loop、Loop+ 或产研部会话切到 Vibe 后复用原会话走普通执行，首条请求按当前用户消息之前的会话历史向模型补充 Vibe 独立执行说明并结束旧 JSON 编排协议。沿用现有持久化格式。",
+      "description": "页面存续期间，每个 Tab 按当前 CLI 保存显式模式选择。同 CLI 的迟到面板快照和返回 Tab 的自动推断均不能覆盖用户选择。未手动选择的 Tab 继续按历史主任务恢复 Loop 或 Loop+，CLI 改变时不使用其它 CLI 的选择，关闭 Tab 清理。发送到当前 Tab 不重新激活。已完成的 Loop 或 Loop+ 会话切到 Vibe 后复用原会话走普通执行，首条请求按当前用户消息之前的会话历史向模型补充 Vibe 独立执行说明并结束旧 JSON 编排协议。沿用现有持久化格式。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -2001,7 +1319,7 @@
     {
       "id": "plugin.rule.loop_plus_decision_helper_prompt",
       "name": "Loop+ 主模型优先用决策生成器并在工具不可用时回退",
-      "description": "主模型与复用同一主提示的产研部组长优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务、协议纠正和复用同一提示的产研部组长；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试，成功后原样提交 stdout。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。",
+      "description": "主模型优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务和协议纠正；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试，成功后原样提交 stdout。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -2181,7 +1499,7 @@
     {
       "id": "plugin.rule.history_session_subtask_filter",
       "name": "历史会话按执行模式筛选",
-      "description": "历史记录的历史会话页按全部、Vibe、Loop、Loop+、产研部筛选，并与关键词搜索叠加。模式使用同 CLI 的可信任务会话绑定识别；经典任务按非 event_driven 归为 Loop，event_driven 归为 Loop+。Loop 和 Loop+ 标签只展示主任务，产研部只展示 department.role=director 的根任务；全部保留 Vibe 和各模式主任务，隐藏子任务及产研部组长、员工等内部任务。无可信任务绑定的旧记录保守归入 Vibe，不从标题猜测。标签切换弹窗页签及重开时保留，重新初始化默认全部。Loop+ reviewer 内部协议不作为会话标题；旧记录先从同 CLI 对应任务 rootPrompt 或绑定子任务提示词恢复，否则从同会话消息跳过协议提示、loopAsk 和空白用户消息后恢复首条有效用户提示，持久化补齐 firstPrompt；保留自定义标签，无可用来源时不暴露协议文本。原始消息不变，协议提示不进入首提示或角色缓存。子任务按 executionSession 绑定标记，即使消息 taskRole=main 也识别为子任务。",
+      "description": "历史记录的历史会话页按全部、Vibe、Loop、Loop+ 筛选，并与关键词搜索叠加。模式使用同 CLI 的可信任务会话绑定识别；经典任务按非 event_driven 归为 Loop，event_driven 归为 Loop+。Loop 和 Loop+ 标签只展示主任务；全部保留 Vibe 和各模式主任务，隐藏子任务。无可信任务绑定的旧记录保守归入 Vibe，不从标题猜测。标签切换弹窗页签及重开时保留，重新初始化默认全部。Loop+ reviewer 内部协议不作为会话标题；旧记录先从同 CLI 对应任务 rootPrompt 或绑定子任务提示词恢复，否则从同会话消息跳过协议提示、loopAsk 和空白用户消息后恢复首条有效用户提示，持久化补齐 firstPrompt；保留自定义标签，无可用来源时不暴露协议文本。原始消息不变，协议提示不进入首提示或角色缓存。子任务按 executionSession 绑定标记，即使消息 taskRole=main 也识别为子任务。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -2260,7 +1578,7 @@
     {
       "id": "plugin.rule.tab_task_summary_first_submit",
       "name": "任务摘要随新提交异步更新",
-      "description": "Vibe、普通 Loop/Loop+ 主任务和产研部总监在执行前捕获新的用户提交。产研部新任务须完成可信注册和会话绑定，续接需求须成功保存。共同 runPrompt 在读取配置后通过现有七种 CLI runner 独立异步更新摘要。同次提交内部调度与重试只尝试一次，缺少主任务快照时使用 rootPrompt。并发 2、总容量 32、活动调用超时 20 秒。失败、超时或溢出保留上次有效摘要。空白 Tab、hover、刷新和仅恢复旧历史不触发。普通子任务及产研部组长、员工使用成员标题。",
+      "description": "Vibe、Loop/Loop+ 主任务在执行前捕获新的用户提交。共同 runPrompt 在读取配置后通过现有七种 CLI runner 独立异步更新摘要。同次提交内部调度与重试只尝试一次，缺少主任务快照时使用 rootPrompt。并发 2、总容量 32、活动调用超时 20 秒。失败、超时或溢出保留上次有效摘要。空白 Tab、hover、刷新和仅恢复旧历史不触发。Loop/Loop+ 子任务使用成员标题。",
       "status": "active",
       "applies_to": [
         "plugin.conversation_task_summary",
@@ -2335,7 +1653,7 @@
     {
       "id": "plugin.rule.loop_tab_member_title_tooltip",
       "name": "Loop 标签提示复用群聊成员标题",
-      "description": "Loop/Loop+ 子任务 Tab 悬停提示显示群聊成员的子任务编号和完整标题。编号取同一任务 subTasks 顺序。新派发 Tab 可使用运行时携带的父任务和子任务身份。历史 Tab 优先按当前消息身份定位，无消息身份时可由同 CLI 和 session 的 executionSession 绑定恢复。产研部组长派发的子任务复用 Loop+ Tab 路径，群聊成员也使用同一子任务标题格式。产研部组长匹配可信任务和会话时沿用群聊成员的完整模块标题。组长字母由模块顺序按组长上限循环映射，上限为 4 时只使用 A 至 D。普通主任务和产研部总监展示归纳后的 AI 摘要。",
+      "description": "Loop/Loop+ 子任务 Tab 悬停提示显示群聊成员的子任务编号和完整标题。编号取同一任务 subTasks 顺序。新派发 Tab 可使用运行时携带的父任务和子任务身份。历史 Tab 优先按当前消息身份定位，无消息身份时可由同 CLI 和 session 的 executionSession 绑定恢复。Loop/Loop+ 主任务展示归纳后的 AI 摘要。",
       "status": "active",
       "applies_to": [
         "plugin.conversation_task_summary",
@@ -2346,10 +1664,6 @@
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
           "anchor": "AI 对话 Tab 任务摘要"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md",
-          "anchor": "getLoopSubtaskDisplayTitle"
         },
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
@@ -2504,17 +1818,35 @@
     {
       "id": "plugin.rule.loop_subtask_cli_failure_report",
       "name": "Loop 子任务 CLI 错误随失败结果上报",
-      "applies_to": ["plugin.loop_task", "plugin.cli_session"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.cli_session"
+      ],
       "status": "active",
       "description": "经典 Loop 与 Loop+ 以当前调用错误或同次运行终态的 failureDetail 为诊断，不从助手部分输出或旧调用推断。宿主遮蔽可识别凭证、约束长度，将实际错误写入子任务汇报和阻塞摘要；未捕获详情时明确未知。经典 Loop 重试耗尽后保留最后一次失败，等待巡检和显式续跑契约不变。Loop+ 继续使用失败验收事件；已确认失败但未被替代、关闭或取消验收的最新 attempt 可为后续阻塞提供证据，不扩充当前冻结批次。诊断不改变验收、清理、容量及完成门禁。",
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-plus-scheduling.md", "anchor": "子任务执行错误上报" },
-        { "path": "src/extensionHost/loopOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusRuntimeAdapter.ts" },
-        { "path": "src/promptRunState.ts" },
-        { "path": "src/test/extensionHost/loopWaitWatchdog.test.ts" },
-        { "path": "src/test/extensionHost/loopPlusRuntimeIntegration.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md",
+          "anchor": "子任务执行错误上报"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
+        },
+        {
+          "path": "src/promptRunState.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopWaitWatchdog.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusRuntimeIntegration.test.ts"
+        }
       ]
     },
     {
@@ -2594,7 +1926,7 @@
         "plugin.cli_session"
       ],
       "status": "active",
-      "description": "Loop+ 适配器提供可选 acquireAttemptExecution(request, signal) 内部端口，backend/frontend/general 子任务均经过准入，主审不消耗租约。等待准入不建 Tab 或执行目录、不持有 session 锁；null 停止，异常形成可观察失败。取消停止等待，迟到租约释放且不启动执行。获准后复用原 session、execution-root、PromptRunInput 和结果归属路径；CLI Promise 及目录清理结束后才释放一次，释放异常保留原错误。已由部门组织 host 安装共享额度/实时余额端口，普通任务 undefined 委托原准入、null 明确拒绝；组织的生产中央注册/恢复仍待验收，不改变嵌套入口校验。父记录明确返回 identity-lock-present 时保留派发并异步等待，等待可取消。普通 Loop+ 保存与 attemptId 绑定的启动预留，获准后按父记录版本认领，重启可恢复 waiting 的派发。其余 readTask 返回空时拒绝原因为 task-record-unavailable，并只附带同一次 readLoopTaskRecord 的白名单 readFailure；不能区分则为 unknown。task-not-found 只表示这一次候选发现已经完成并确认缺失。候选目录的非 ENOENT，或候选存储无法读取且身份/迁移契约不能无歧义确认权威记录时，readFailure 为 candidate-scan-unavailable、store-read-rejected 或其他白名单安全类别，不得报成 task-not-found，也不得返回可能过期的副本。已提交的 ordinary move 目标仍成功且不记拒绝。旧任务目录扫描遇到非 ENOENT 时，这次发现记为不完整，并在迁移、空目录清理或其它存储变更之前停止。不保留最后一次错误，不凭相邻 identity-lock-present 日志或时间猜测，不为分类再读盘或扫描日志。成功读取不记拒绝，拒绝不启动。日志只有固定分类，不含路径、原文、异常正文或私有数据。群聊展示读取已提交快照，派发核验最新归属。",
+      "description": "Loop+ 适配器提供可选 acquireAttemptExecution(request, signal) 内部端口，backend/frontend/general 子任务均经过准入，主审不消耗租约。等待准入不建 Tab 或执行目录、不持有 session 锁；null 停止，异常形成可观察失败。取消停止等待，迟到租约释放且不启动执行。获准后复用原 session、execution-root、PromptRunInput 和结果归属路径；CLI Promise 及目录清理结束后才释放一次，释放异常保留原错误。未注入端口时沿用原准入，不改变嵌套入口校验。父记录明确返回 identity-lock-present 时保留派发并异步等待，等待可取消。普通 Loop+ 保存与 attemptId 绑定的启动预留，获准后按父记录版本认领，重启可恢复 waiting 的派发。其余 readTask 返回空时拒绝原因为 task-record-unavailable，并只附带同一次 readLoopTaskRecord 的白名单 readFailure；不能区分则为 unknown。task-not-found 只表示这一次候选发现已经完成并确认缺失。候选目录的非 ENOENT，或候选存储无法读取且身份/迁移契约不能无歧义确认权威记录时，readFailure 为 candidate-scan-unavailable、store-read-rejected 或其他白名单安全类别，不得报成 task-not-found，也不得返回可能过期的副本。已提交的 ordinary move 目标仍成功且不记拒绝。旧任务目录扫描遇到非 ENOENT 时，这次发现记为不完整，并在迁移、空目录清理或其它存储变更之前停止。不保留最后一次错误，不凭相邻 identity-lock-present 日志或时间猜测，不为分类再读盘或扫描日志。成功读取不记拒绝，拒绝不启动。日志只有固定分类，不含路径、原文、异常正文或私有数据。群聊展示读取已提交快照，派发核验最新归属。",
       "source_refs": [
         {
           "path": "src/loopPlusLaunchReservation.ts"
@@ -2616,16 +1948,7 @@
           "path": "src/extension.ts"
         },
         {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentlifecyclediagnostics.ts"
-        },
-        {
           "path": "src/test/loop/loopTaskStorePersistence.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentorchestration.test.ts"
         }
       ]
     },
@@ -3510,12 +2833,26 @@
       "name": "模型管理入口按对话角色的 CLI 和配置复用",
       "description": "Codex 和 Kimi Code 在 Vibe、Loop、Loop+ 对话模型下拉复用同一管理弹窗。主模型和各子任务角色按自身 CLI 及配置管理模型；打开弹窗不改变模型选择，也不切换面板 CLI。不支持管理的 CLI 保持原有模型下拉。",
       "status": "active",
-      "aliases": ["模型下拉管理", "子模型管理"],
-      "applies_to": ["plugin.chat_panel", "plugin.local_cli", "plugin.config_profile"],
+      "aliases": [
+        "模型下拉管理",
+        "子模型管理"
+      ],
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.local_cli",
+        "plugin.config_profile"
+      ],
       "source_refs": [
-        { "path": "src/webview/viewContentScript/modelManager.ts" },
-        { "path": "src/test/webview/clipagescriptruntimecoverage.test.ts" },
-        { "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md", "anchor": "3.7 模型、思考模式与规则" }
+        {
+          "path": "src/webview/viewContentScript/modelManager.ts"
+        },
+        {
+          "path": "src/test/webview/clipagescriptruntimecoverage.test.ts"
+        },
+        {
+          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
+          "anchor": "3.7 模型、思考模式与规则"
+        }
       ]
     },
     {
@@ -4726,41 +4063,6 @@
       ]
     },
     {
-      "id": "plugin.rule.department_lifecycle_diagnostics",
-      "name": "产研部生命周期诊断和日志保留",
-      "description": "工具设置中的调试日志默认开启；错误日志始终记录，关闭调试后普通诊断与性能日志停止记录。产研部以根任务 ID 串联冷启动投影、恢复核验、整组中止、组长会话晋升和续接结果；冷投影在宿主内合并重复记录，成功阶段诊断受调试开关控制，未确认和持久化失败仍可查询。诊断只投影允许字段和固定原因码，日志只用于观察，不作为执行、回执或容量依据。插件管理的日志及轮转文件以清理时共享工具设置中的历史保留天数为限，启动和定时清理复用公共 logger。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.history_retention_settings"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentlifecyclediagnostics.ts"
-        },
-        {
-          "path": "src/logger.ts"
-        },
-        {
-          "path": "src/toolSettings.ts"
-        },
-        {
-          "path": "src/cli/config.ts"
-        },
-        {
-          "path": "package.json"
-        },
-        {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.9 稳定性与可运维性"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-cold-start-verification.md",
-          "anchor": "日常排障日志"
-        }
-      ]
-    },
-    {
       "id": "plugin.rule.config_source_editor_validation",
       "name": "配置源码着色与保存格式校验",
       "description": "配置中心源码模式使用本地 CodeMirror 对 JSON 和 TOML 提供语法着色；Claude、DSH、ZCode 使用严格 JSON，OpenCode 源码支持 JSONC 注释和尾逗号、可视化仍限严格 JSON，Codex、Grok、Kimi Code 使用 TOML，Codex auth.json 使用 JSON。保存前 Webview 与扩展宿主统一校验格式，非法内容通过“配置保存失败”弹窗告知文件、格式和解析位置，不覆盖档案或运行配置；OpenCode 模型读取、运行 overlay、Skills 合并和档案复制同步解析 JSONC，既有 CLI 字段校验继续生效。",
@@ -5173,7 +4475,7 @@
     {
       "id": "plugin.rule.loop_continuation_recovery",
       "name": "Loop 续跑复用就绪原档案并明确收尾请求",
-      "description": "Loop 与 Loop+ 续跑在启动准备阶段读取当前共享档案，不持有跨窗口互斥锁或执行租约，不因档案已切换或旧快照拒绝。显式应用、原生配置写入与读回校验保留各自既有规则。重启后，群聊按工作区和完整任务 ID 恢复，继续执行定位原任务主标签。缺少绑定时由用户从当前工作区明确选择。已有绑定但暂不可读时只按原完整 ID 重试。恢复页面后由用户显式执行。普通交互式主任务取得原生会话即持久绑定，首条回复前中断也可重建原会话标签。旧任务会话字段缺失时可交叉核对主执行记录与主消息。缺失的组长标签经原会话、主消息及部门权限核验后重建。续跑提前拒绝、恢复失败和启动异常都发送 continueTaskSettled 回执。群聊进度刷新保留可继续按钮的节点和焦点，按最新可用状态同步按钮。待收尾请求可在刷新时按原 requestId 补收宿主回执。前端防止弹窗关闭后的重复确认，宿主按任务去重正在处理的续跑请求。",
+      "description": "Loop 与 Loop+ 续跑在启动准备阶段读取当前共享档案，不持有跨窗口互斥锁或执行租约，不因档案已切换或旧快照拒绝。显式应用、原生配置写入与读回校验保留各自既有规则。重启后，群聊按工作区和完整任务 ID 恢复，继续执行定位原任务主标签。缺少绑定时由用户从当前工作区明确选择。已有绑定但暂不可读时只按原完整 ID 重试。恢复页面后由用户显式执行。普通交互式主任务取得原生会话即持久绑定，首条回复前中断也可重建原会话标签。旧任务会话字段缺失时可交叉核对主执行记录与主消息。续跑提前拒绝、恢复失败和启动异常都发送 continueTaskSettled 回执。群聊进度刷新保留可继续按钮的节点和焦点，按最新可用状态同步按钮。待收尾请求可在刷新时按原 requestId 补收宿主回执。前端防止弹窗关闭后的重复确认，宿主按任务去重正在处理的续跑请求。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5200,10 +4502,6 @@
         {
           "path": "src/loopTaskIdentityLockRecovery.ts",
           "anchor": "recoverExitedLoopTaskLock"
-        },
-        {
-          "path": "src/extensionHost/departmentLeaderSessionPromotion.ts",
-          "anchor": "canRestoreGroupChatLeaderTab"
         },
         {
           "path": ".ch/docs/design-docs/loop-crash-recovery.md"
@@ -5447,7 +4745,7 @@
     {
       "id": "plugin.rule.loop_subtask_interruption_isolated",
       "name": "Loop 子任务中断与父任务状态隔离",
-      "description": "单个子任务停止或失败时只保留该子任务为待续跑状态，父任务等待 activeSubtaskIds 清空；同一批次按 1 秒间隔错峰启动，任务中断期间尚未启动的子任务标记为 skipped。正常完成回调在全部活动子任务成功后唤醒主任务复核。当前宿主每分钟巡检真实执行所有权，等待调度兜底仍每 5 分钟：经典 Loop 取消失联批次调用、保留未完成 blocked 子任务和原等待控制器，并将父任务标记为 stopped + runtimeInterrupted，使群聊“继续”可以续跑；Loop+ 取消失联调用，将有对应任务记录的开放 attempt 置为 blocked 并保留原身份，不立即生成失败验收事件，巡检确认失联后将原 attempt 交回原主任务核对汇报与产物，由其决定验收或沿原身份继续；退出本身不代表成功，迟到回报不能覆盖新 attempt。无法关联任务记录的残留预留仍作为失败事件处理，不推断成功。准备、来源/会话锁、压缩、隐藏重试与收尾保持活动，调用开始后 5 分钟内保留启动交接宽限，活动兄弟和手动续跑阻止误恢复；迟到回调不重复回报。主动停止、暂停、完成、澄清和失败上限不自动复活，冷宿主任务仍须显式恢复。用户从 Loop 群聊或主任务 Tab 停止整个任务时，父任务和活动子任务统一进入 stopped。中止请求绑定点击时的 tabId；经典 Loop 主标签停止先覆盖全部同父任务运行，内部抢占仍只取消当前模型调用。Loop+ 先关闭内存调度门并取消主、子调用，再持久化停止状态，不等待面板刷新。普通 Loop/Loop+ 宿主意外退出的运行核对另以 runtimeInterrupted 标记，保留活动子任务 ID 与 Loop+ 原快照，失去进程的 running 子任务转为 blocked。Loop+ 群聊按钮同时检查主模型忙闲与开放 attempt：父任务仍 running 且有非中断活动子任务时隐藏普通“继续执行”并保留“中止”；仅在没有活动 attempt 且存在 blocked 子任务时允许显式续跑。投影和宿主受理共用此门禁，保证两按钮互斥并拒绝过期消息；切模型保留独立的主模型路由更新路径。产研部仍为 running 的总监在冷宿主只读投影中仅于可信根有效且当前宿主明确没有部门控制器/续接登记时显示本宿主执行中断；正常等待控制器、未知活动状态不误报。原资源占用未核验时保留整组中止对账入口，并继续关闭续接，读取不写任务或释放占用。恢复控制器纳入运行所有权，重复回报不重复启动或验收；主动停止、已完成任务、失败限制和非法快照仍拒绝自动复活。产研部整组中止关闭派发并并行停止总监 Loop、组长 Loop+ 与活动员工。一个成员已阻塞或正单独收尾时，其它成员仍立即收到中止。宿主合并同根并发请求，负责清理原执行和保存停止状态。继续执行时核对可信根、工作区、物理记录和待清理执行。停止任务已持久化且无待清理执行时可直接继续，无需额外核验按钮。读取不启动执行或释放占用，非法身份及跨 workspace 不获得此组织控制。若 Loop+ 冷态恢复仅因组长会话或计划无法验证而失败，后续显式中止仍须独立核对可信任务身份和全部停止回执；只有停止快照及空容量写入读回、根任务最终确认中止后，才解除恢复核验失败栅栏。持久化、身份、容量或活动执行失败仍保持阻断。",
+      "description": "单个子任务停止或失败时只保留该子任务为待续跑状态，父任务等待 activeSubtaskIds 清空；同一批次按 1 秒间隔错峰启动，任务中断期间尚未启动的子任务标记为 skipped。正常完成回调在全部活动子任务成功后唤醒主任务复核。当前宿主通过一个共用的 3 分钟巡检时钟核对真实执行所有权和等待状态，不另设 5 分钟巡检；经典 Loop 取消失联批次调用、保留未完成 blocked 子任务和原等待控制器，并将父任务标记为 stopped + runtimeInterrupted，使群聊“继续”可以续跑；普通 Loop+ 显式继续或巡检确认失联后，宿主优先恢复唯一匹配的完成回执，将其余结果以原 attempt 的 unconfirmed 事件交主任务核对报告和产物。缺少成员元数据的历史开放项同样可验收，主任务决定通过或沿原逻辑 ID 返工。waiting 预留按原流程启动。准备、来源/会话锁、压缩、隐藏重试与收尾保持活动，调用开始后的 5 分钟仅作为启动交接宽限，活动兄弟和手动续跑阻止误恢复；迟到回调不重复回报。Loop+ 主任务意外退出恢复和协议纠错不设累计次数上限；自动重试在群聊显示序号和原因。主动停止、暂停、完成、澄清、身份不匹配或权威状态无法确认时仍不得自动复活，经典 Loop 继续按自身失败策略处理，冷宿主任务仍须显式恢复。用户从 Loop 群聊或主任务 Tab 停止整个任务时，父任务和活动子任务统一进入 stopped。中止请求绑定点击时的 tabId；经典 Loop 主标签停止先覆盖全部同父任务运行，内部抢占仍只取消当前模型调用。Loop+ 先关闭内存调度门并取消主、子调用，再持久化停止状态，不等待面板刷新。普通 Loop/Loop+ 宿主意外退出的运行核对另以 runtimeInterrupted 标记，保留活动子任务 ID 与 Loop+ 原快照，失去进程的 running 子任务转为 blocked。Loop+ 群聊按钮同时检查主模型忙闲与开放 attempt：父任务仍 running 且有非中断活动子任务时隐藏普通“继续执行”并保留“中止”；宿主确认既无控制器也无活动子调用时，群聊允许从遗留 running 或 blocked 记录继续验收。投影和宿主受理共用此门禁，保证两按钮互斥并拒绝过期消息；切模型保留独立的主模型路由更新路径。恢复控制器纳入运行所有权，重复回报不重复启动或验收；主动停止、已完成任务和非法快照仍拒绝自动复活；经典 Loop 仍按其原失败限制处理。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -5466,13 +4764,7 @@
           "path": "src/test/extensionHost/loopCrashRecovery.test.ts"
         },
         {
-          "path": "src/extensionHost/departmentGroupChatProjection.ts"
-        },
-        {
           "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
         },
         {
           "path": "src/extensionHost/promptRunRuntime.ts"
@@ -5497,20 +4789,36 @@
     {
       "id": "plugin.rule.loop_plus_main_unexpected_exit_recovery",
       "name": "Loop+ 主任务意外退出同宿主续跑",
-      "description": "当前宿主每分钟检查普通 Codex Loop+ 主任务已发送且以 CodexUnexpectedTurnExitError 结束的回合。重发前复核当前工作区、原任务仍 running、原主 Tab 仍打开且匹配原会话和原线程。未知退出、子任务、部门归属任务、跨宿主遗留回合、阻塞、暂停、澄清、完成或用户中止均无资格。首次退出不计数，已准入的自动续跑再次明确意外退出才累加持久化 loopPlusMainRecoveryFailureCount。前两次按分钟重试，连续第三次将计数与 needs-review 同次提交并停止自动续跑。任一子任务验收提交为 reviewed/passed，或无需验收的成功报告确认为 reported 时，计数随快照清零。显式继续和宿主重建均保留计数，不继承旧宿主的巡检资格。AI 面板与群聊中止先撤销续跑资格再取消执行，分别持久化 userStopSource 为 ai-panel、group-chat；写入失败也不重新放行本宿主。独立的五分钟失联巡检和启动交接宽限不变。",
+      "description": "当前宿主以一个共用的 3 分钟巡检时钟检查普通 Codex Loop+ 主任务已发送且以 CodexUnexpectedTurnExitError 结束的回合，不另设独立的五分钟失联巡检。重发前复核当前工作区、原任务仍 running、原主 Tab 仍打开且匹配原会话和原线程。未知退出、子任务、跨宿主遗留回合、阻塞、暂停、澄清、完成、用户中止或权威状态无法确认均无资格。累计意外退出恢复没有次数上限，旧版 loopPlusMainRecoveryFailureCount 不作为门槛；5 分钟启动交接宽限仍保留，但不是巡检周期。已准入的续跑再次明确意外退出时由后续三分钟巡检继续检查。主任务执行失败或协议错误后先重试一次，连续失败时每个共享巡检周期至多再试一次。每次实际重试时群聊显示序号与脱敏原因。任一子任务验收提交为 reviewed/passed，或无需验收的成功报告确认为 reported 时，可清理旧计数。显式继续和宿主重建不继承旧宿主的巡检资格。AI 面板与群聊中止先撤销续跑资格再取消执行，分别持久化 userStopSource 为 ai-panel、group-chat；写入失败也不重新放行本宿主。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
       ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-crash-recovery.md" },
-        { "path": "src/extension.ts" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/loopWaitWatchdog.ts" },
-        { "path": "src/extensionHost/promptInteractiveRuntime.ts" },
-        { "path": "src/extensionHost/promptRunRuntime.ts" },
-        { "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts" },
-        { "path": "src/loopTaskStore.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-crash-recovery.md"
+        },
+        {
+          "path": "src/extension.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/loopWaitWatchdog.ts"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts"
+        },
+        {
+          "path": "src/extensionHost/promptRunRuntime.ts"
+        },
+        {
+          "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
+        },
+        {
+          "path": "src/loopTaskStore.ts"
+        }
       ]
     },
     {
@@ -5518,12 +4826,23 @@
       "name": "Loop+ 完成回复在同宿主继续提交",
       "description": "普通 Loop+ 验证冻结批次和完成门禁后，以原任务的文件、版本和调度事实一次提交验收与终态。任务身份目录在提交前被占用时，同一消费者保留原回复，短时退避后由分钟巡检继续保存。停止撤销本次提交，待处理工作或验收方案变化时重新决策。完成通知以持久化确认为准。",
       "status": "active",
-      "applies_to": ["plugin.loop_task"],
+      "applies_to": [
+        "plugin.loop_task"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-plus-scheduling.md", "anchor": "完成回复遇到任务存储锁" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/loopTaskStore.ts" },
-        { "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md",
+          "anchor": "完成回复遇到任务存储锁"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/loopTaskStore.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts"
+        }
       ]
     },
     {
@@ -5531,14 +4850,30 @@
       "name": "普通 Loop+ 子任务回报的同宿主重试",
       "description": "父记录读取、成功回执或回报事件在提交前明确遇到身份锁或版本竞争时，宿主保留原 attempt 结果，按退避和分钟巡检重新核验身份与开放预留。确认写入后才发送群聊通知、清理成功标签及派发后继，沟通报告只追加一次。已持久化的本地停止或暂停状态继续生效，外部停止或来源变化阻止旧提交。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.extension_host"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-plus-scheduling.md", "anchor": "子任务回报遇到存储竞争" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusDiagnostics.ts" },
-        { "path": "src/loopTaskStore.ts" },
-        { "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts" },
-        { "path": "scripts/loop_plus_protocol_regression_smoke.cjs" }
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md",
+          "anchor": "子任务回报遇到存储竞争"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusDiagnostics.ts"
+        },
+        {
+          "path": "src/loopTaskStore.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts"
+        },
+        {
+          "path": "scripts/loop_plus_protocol_regression_smoke.cjs"
+        }
       ]
     },
     {
@@ -5546,14 +4881,31 @@
       "name": "普通 Loop+ 的验收提交与暂停续跑",
       "description": "验收步骤使用已确认的父记录版本提交。明确的身份锁竞争交给原消费者退避和分钟巡检，重新核验来源、方案与调度快照后续写当前步骤。父任务暂停时结束本次续跑请求，活跃子任务的清理仍单独跟踪。群聊可重新续跑，主 Tab 按父运行与待发请求准入，整个任务的活动仍参与关页保护。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.extension_host", "plugin.chat_panel"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host",
+        "plugin.chat_panel"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-plus-scheduling.md", "anchor": "验收写入和暂停续跑" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusRuntimeAdapter.ts" },
-        { "path": "src/extensionHost/sessionTabs.ts" },
-        { "path": "src/webview/viewContentScript/messageRendering.ts" },
-        { "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md",
+          "anchor": "验收写入和暂停续跑"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
+        },
+        {
+          "path": "src/extensionHost/sessionTabs.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/messageRendering.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusHandoffContracts.test.ts"
+        }
       ]
     },
     {
@@ -5561,26 +4913,43 @@
       "name": "Loop+ 空闲主任务的分钟验收与补充需求",
       "description": "分钟巡检检查本宿主持有且等待中的普通 Loop+ 的运行、修复、验收三项活动。均为零时按权威快照和版本将巡检补充需求与消息队列同次提交，再唤醒原主任务。中断的开放 attempt 由主任务主动处置。controls.reprompt 沿原 ID 续派，相容会话优先复用，缺少绑定时新开会话。新 ID 接替时关闭与派发同次保存，有后继依赖原 ID 时沿原 ID 续派。活动同级及冻结验收按各自身份推进，提交控制前复核中断状态。任务停止、暂停、澄清、阻塞复核、失败上限和已有主调用按各自门禁处理。历史任务通过显式恢复取得本宿主控制器。",
       "status": "active",
-      "applies_to": ["plugin.loop_task"],
+      "applies_to": [
+        "plugin.loop_task"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-crash-recovery.md", "anchor": "宿主仍存活时的等待巡检" },
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "Loop / Loop+ 等待巡检" },
-        { "path": "src/loopPlusDecisionContract.ts" },
-        { "path": "media/prompt-rules/loop-plus/controls.md" },
-        { "path": "src/extension.ts" },
-        { "path": "src/loopWaitWatchdog.ts" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-crash-recovery.md",
+          "anchor": "宿主仍存活时的等待巡检"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Loop / Loop+ 等待巡检"
+        },
+        {
+          "path": "src/loopPlusDecisionContract.ts"
+        },
+        {
+          "path": "media/prompt-rules/loop-plus/controls.md"
+        },
+        {
+          "path": "src/extension.ts"
+        },
+        {
+          "path": "src/loopWaitWatchdog.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        }
       ]
     },
     {
       "id": "plugin.rule.classic_loop_live_dispatch_and_child_cancel",
       "name": "经典 Loop 运行中增派与组长群聊中止",
-      "description": "经典 Loop 子任务批次运行期间，补充需求持久化后唤醒同一串行主循环；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。群聊可取消单个活动子任务，宿主先取消目标 CLI 并等待真实运行退出，再标记 skipped；迟到完成回调不得覆盖 skipped，取消不影响兄弟任务或 Loop+ roster。产研部总监补充需求唤醒总监专属协调器；活动组长冲突时延后重新判断，不覆盖已登记模块。通过总监成员面板进入组长群聊后，从组长群聊发起中止，宿主按当前组长任务处理。",
+      "description": "经典 Loop 子任务批次运行期间，补充需求持久化后唤醒同一串行主循环；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。群聊可取消单个活动子任务，宿主先取消目标 CLI 并等待真实运行退出，再标记 skipped；迟到完成回调不得覆盖 skipped，取消不影响兄弟任务或 Loop+ roster。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
-        "plugin.chat_panel",
-        "plugin.department_task"
+        "plugin.chat_panel"
       ],
       "source_refs": [
         {
@@ -5588,12 +4957,6 @@
         },
         {
           "path": "src/extensionHost/loopTaskStateMachine.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
         },
         {
           "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
@@ -5755,7 +5118,7 @@
     {
       "id": "plugin.rule.loop_main_tab_opens_group_chat",
       "name": "点击 Loop 主任务 Tab 打开群聊",
-      "description": "用户点击 AI 对话面板中的普通 Loop / Loop+ 主任务 Tab 或产研部总监 Tab 时，自动打开对应群聊。标签已选中时，再次点击或按 Enter / Space 同样打开。产研部组长依据宿主角色投影只切换会话，点击和键盘激活均不打开群聊，查看组长群聊可从总监群聊成员列表进入。子任务 Tab、普通会话 Tab 和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。打开请求优先于普通聊天重绘。首次先显示加载动画，经 loadingReady 首帧握手后才准备模型选项和构建内容，Markdown 分批挂载完成后发送 domReady。已有页面立即 reveal，连续打开合并，关闭释放等待并丢弃迟到结果，加载失败可重试。每次群聊状态构建仅读取一次同路径 transcript，刷新重新读取。",
+      "description": "用户点击 AI 对话面板中的Loop / Loop+ 主任务 Tab 时，自动打开对应群聊。标签已选中时，再次点击或按 Enter / Space 同样打开。子任务 Tab、普通会话 Tab 和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。打开请求优先于普通聊天重绘。首次先显示加载动画，经 loadingReady 首帧握手后才准备模型选项和构建内容，Markdown 分批挂载完成后发送 domReady。已有页面立即 reveal，连续打开合并，关闭释放等待并丢弃迟到结果，加载失败可重试。每次群聊状态构建仅读取一次同路径 transcript，刷新重新读取。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6207,7 +5570,7 @@
     {
       "id": "plugin.rule.loop_plus_overall_progress",
       "name": "Loop+ 主任务总体进度由验收判断",
-      "description": "Loop+ 主模型在每次验收批次成功提交时给出 0–99 的总体进度整数，基于已验收证据、原始和补充需求及剩余工作判断，不按子任务数量或验收次数计算；补充需求可使进度重新校准。未提交或被拒绝的验收不得更新进度。新任务从 0% 开始，暂停、停止和续跑保留当前值；仅最终完成门禁成功并持久化后设为 100%。Loop 与 Loop+ 群聊副标题只显示任务 ID，左侧主任务标题和中止按钮左侧均显示百分比，标题栏按五档主题色背景区分进度。总监群聊成员面板在已创建的组长状态右侧同步展示该组长的总体进度，无需打开组长群聊。",
+      "description": "Loop+ 主模型在每次验收批次成功提交时给出 0–99 的总体进度整数，基于已验收证据、原始和补充需求及剩余工作判断，不按子任务数量或验收次数计算；补充需求可使进度重新校准。未提交或被拒绝的验收不得更新进度。新任务从 0% 开始，暂停、停止和续跑保留当前值；仅最终完成门禁成功并持久化后设为 100%。Loop 与 Loop+ 群聊副标题只显示任务 ID，左侧主任务标题和中止按钮左侧均显示百分比，标题栏按五档主题色背景区分进度。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6232,12 +5595,6 @@
         },
         {
           "path": "src/panelStateBuilder.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentGroupChatProjection.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md"
         }
       ]
     },
@@ -6321,18 +5678,37 @@
     {
       "id": "plugin.rule.loop_plus_group_chat_status_summary",
       "name": "Loop+ 群聊汇总主任务和子任务状态",
-      "description": "普通 Loop+ 群聊和产研部总监群聊的组长行共用组长群聊的汇总口径与八种主题标签：运行中、修复中、验收中、待验收、待启动、验收失败、已阻塞、已完成。每名成员只按最新展示状态计一次；仅验收中计数排除主任务，活跃验收中的子任务照常计数。acceptance_failed 独立计入验收失败，不计入已完成；验收成功和免验收完成仍计入已完成。失败验收必须关联修复或明确无需修复结案，未处置失败不确认；修复沿用原逻辑子任务 ID。只有失败验收后新派发、当前真实运行且未中断的返工显示并计入修复中；同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计、中断运行和普通首次执行不计入修复中。完成后等待复验显示并计入待验收，进入活动复验批次后显示并计入验收中；第二轮起成员在修复执行、等待复验及活动复验时保留 xN 后缀；复验通过显示验收成功，复验失败回到验收失败。无需修复结案显示验收成功，但保留失败验收记录且不放行成功依赖或父任务完成门禁。验收失败位于已阻塞左侧，两者正值沿用主题红色，零值沿用深灰背景。主任务分解归入运行中，等待验收归入待验收；needs-review 暂停在阻塞复核为 reviewed 且保存了宿主生成的熔断说明时归入已阻塞。子任务展示为 blocked 时计入已阻塞，开放执行中断后显示等待续跑。此口径不改变经典 Loop、独立底栏、验收判定、调度或权限。",
+      "description": "Loop+ 群聊使用八种主题标签：运行中、修复中、验收中、待验收、待启动、验收失败、已阻塞、已完成。每名成员只按最新展示状态计一次；仅验收中计数排除主任务，活跃验收中的子任务照常计数。acceptance_failed 独立计入验收失败，不计入已完成；验收成功和免验收完成仍计入已完成。失败验收必须关联修复或明确无需修复结案，未处置失败不确认；修复沿用原逻辑子任务 ID。只有失败验收后新派发、当前真实运行且未中断的返工显示并计入修复中；同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计、中断运行和普通首次执行不计入修复中。完成后等待复验显示并计入待验收，进入活动复验批次后显示并计入验收中；第二轮起成员在修复执行、等待复验及活动复验时保留 xN 后缀；复验通过显示验收成功，复验失败回到验收失败。无需修复结案显示验收成功，但保留失败验收记录且不放行成功依赖或父任务完成门禁。验收失败位于已阻塞左侧，两者正值沿用主题红色，零值沿用深灰背景。主任务分解归入运行中，等待验收归入待验收；needs-review 暂停在阻塞复核为 reviewed 且保存了宿主生成的熔断说明时归入已阻塞。子任务展示为 blocked 时计入已阻塞，开放执行中断后显示等待续跑。此口径不改变经典 Loop、独立底栏、验收判定、调度或权限。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.chat_panel"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.chat_panel"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "Loop+ 群聊状态标签" },
-        { "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md", "anchor": "Loop+ 状态标签" },
-        { "path": "src/loopSubtaskActivity.ts", "anchor": "projectLiveLoopSubtasks" },
-        { "path": "src/loopGroupChatPanelState.ts" },
-        { "path": "src/loopPlusStatusSummary.ts" },
-        { "path": "src/extensionHost/departmentGroupChatProjection.ts" },
-        { "path": "src/webview/loopGroupChatPanel.ts" },
-        { "path": "src/test/loop/loopPlusGroupChatPanel.test.ts" }
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Loop+ 群聊状态标签"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
+          "anchor": "Loop+ 状态标签"
+        },
+        {
+          "path": "src/loopSubtaskActivity.ts",
+          "anchor": "projectLiveLoopSubtasks"
+        },
+        {
+          "path": "src/loopGroupChatPanelState.ts"
+        },
+        {
+          "path": "src/loopPlusStatusSummary.ts"
+        },
+        {
+          "path": "src/webview/loopGroupChatPanel.ts"
+        },
+        {
+          "path": "src/test/loop/loopPlusGroupChatPanel.test.ts"
+        }
       ]
     },
     {
@@ -6394,27 +5770,47 @@
     {
       "id": "plugin.rule.loop_recoverable_blocker_plan_clarification",
       "name": "Loop 各模式处理可恢复方案与真实澄清",
-      "description": "经典 Loop 和产研部总监可用澄清表单展示 1 至 3 项恢复方案，配置超时可选择尚未尝试的首选方案。Loop+ 及组长将模型提出的操作和验证方法持久化在本次复核中，直接交还主任务选择并执行。选项首次出现在复核回复时追加一次执行决策，重复提议进入既有协议纠正预算。员工将证据和方案上报组长。授权内操作仍须实际验证，额外授权须明确取得。普通澄清超时只记录无人作答，Loop+ 在表单额度用尽时根据已有信息重新决策。",
+      "description": "经典 Loop可用澄清表单展示 1 至 3 项恢复方案，配置超时可选择尚未尝试的首选方案。Loop+将模型提出的操作和验证方法持久化在本次复核中，直接交还主任务选择并执行。选项首次出现在复核回复时追加一次执行决策，重复提议基于最新快照继续协议纠正，不因累计拒绝次数暂停。授权内操作仍须实际验证，额外授权须明确取得。普通澄清超时只记录无人作答，Loop+ 在表单额度用尽时根据已有信息重新决策。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.department_task", "plugin.extension_host"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host"
+      ],
       "source_refs": [
-        { "path": "src/loopBlocker.ts" },
-        { "path": "src/loopBlockerRecovery.ts" },
-        { "path": "src/orchestratorClarification.ts" },
-        { "path": "src/extensionHost/loopOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/departmentprompts.ts" },
-        { "path": "src/test/loop/loopBlocker.test.ts" },
-        { "path": "src/test/extensionHost/loopPlusOrchestration.test.ts" },
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "Loop / Loop+ 可恢复熔断方案澄清" },
-        { "path": ".ch/docs/design-docs/loop-plus-scheduling.md" },
-        { "path": ".ch/docs/design-docs/department-mode.md", "anchor": "防阻塞与真实授权" }
+        {
+          "path": "src/loopBlocker.ts"
+        },
+        {
+          "path": "src/loopBlockerRecovery.ts"
+        },
+        {
+          "path": "src/orchestratorClarification.ts"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/test/loop/loopBlocker.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusOrchestration.test.ts"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Loop / Loop+ 可恢复熔断方案澄清"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md"
+        }
       ]
     },
     {
       "id": "plugin.rule.loop_plus_layered_completion_messages",
       "name": "Loop+ 分层表达调用、子任务与父任务完成",
-      "description": "Loop+ 主任务单次调用结束只表示本轮调度结束，子任务调用结束表示等待主任务验收；二者都不代表父任务整体完成。仅父任务完成状态持久化成功后显示整体完成并触发完成提醒。普通对话与经典 Loop 文案保持兼容。任务 write 正常返回即原子替换提交成功，I/O 失败抛错，update 缺失任务 null 同样阻止交接。展示刷新同步异常和异步拒绝独立记录，不撤销提交。最终失败保留控制器和 completionPatch，同宿主恢复仅补交最终结果，不重复通知；子任务回报失败保留事件与标签，不放行成功压缩或关页。dispatch/控制替换先提交再启动或关闭旧 attempt；用户停止先取消。宿主经原有任务更新端口保存成功回执，部门任务服从 Owner 事务。双提交失败后重建只恢复已持久化且仍匹配原运行 attempt 的回执，正常进入验收或报告确认，不重启 attempt 或重放通知、关页及压缩；无可信回执则保留 blocked 开放 attempt，不从 CLI 文本或沟通文件推断结果。存储改绑先比较规范化路径及文件系统身份，不按平台盲目统一大小写；同文件别名只写已知来源而不清理，真正迁移先提交目标再清源，清理失败仍返回真实提交结果。默认只读容错不代表可提交：update/append/bind 的来源、合并目标和当前目录冷查找严格读取，只有 ENOENT 算缺失，其余 I/O 原样抛出，无法可靠归一化的数据在写入和清理前拒绝；其它候选损坏也可保守阻止冷提交。legacy/retention 在维护边界包含错误并保留原文件。legacy 仅在来源 updatedAt 严格较新时覆盖已有目标，相等保留目标；结合 update/append 时间戳不回退及迁移目标严格较新，防止旧来源覆盖 completed、摘要和轮次。同步接口、JSON、completed 防回退、绑定及 retention 不变；详细恢复及保障边界见设计。",
+      "description": "Loop+ 主任务单次调用结束只表示本轮调度结束，子任务调用结束表示等待主任务验收；二者都不代表父任务整体完成。仅父任务完成状态持久化成功后显示整体完成并触发完成提醒。普通对话与经典 Loop 文案保持兼容。任务 write 正常返回即原子替换提交成功，I/O 失败抛错，update 缺失任务 null 同样阻止交接。展示刷新同步异常和异步拒绝独立记录，不撤销提交。最终失败保留控制器和 completionPatch，同宿主恢复仅补交最终结果，不重复通知；子任务回报失败保留事件与标签，不放行成功压缩或关页。dispatch/控制替换先提交再启动或关闭旧 attempt；用户停止先取消。宿主经原有任务更新端口保存成功回执。双提交失败后重建只恢复已持久化且仍匹配原运行 attempt 的回执，正常进入验收或报告确认，不重启 attempt 或重放通知、关页及压缩；无可信回执则保留 blocked 开放 attempt，不从 CLI 文本或沟通文件推断结果。存储改绑先比较规范化路径及文件系统身份，不按平台盲目统一大小写；同文件别名只写已知来源而不清理，真正迁移先提交目标再清源，清理失败仍返回真实提交结果。默认只读容错不代表可提交：update/append/bind 的来源、合并目标和当前目录冷查找严格读取，只有 ENOENT 算缺失，其余 I/O 原样抛出，无法可靠归一化的数据在写入和清理前拒绝；其它候选损坏也可保守阻止冷提交。legacy/retention 在维护边界包含错误并保留原文件。legacy 仅在来源 updatedAt 严格较新时覆盖已有目标，相等保留目标；结合 update/append 时间戳不回退及迁移目标严格较新，防止旧来源覆盖 completed、摘要和轮次。同步接口、JSON、completed 防回退、绑定及 retention 不变；详细恢复及保障边界见设计。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6525,18 +5921,30 @@
         "plugin.extension_host"
       ],
       "source_refs": [
-        { "path": "src/loopPlusScheduler.ts" },
-        { "path": "src/extensionHost/loopPlusDecisionStrategies.ts" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/extensionHost/loopPlusPromptBuilders.ts" },
-        { "path": "src/test/loop/loopPlusSchedulerDependencies.test.ts" },
-        { "path": "src/test/extensionHost/loopPlusOrchestration.test.ts" }
+        {
+          "path": "src/loopPlusScheduler.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusDecisionStrategies.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusPromptBuilders.ts"
+        },
+        {
+          "path": "src/test/loop/loopPlusSchedulerDependencies.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusOrchestration.test.ts"
+        }
       ]
     },
     {
       "id": "plugin.rule.loop_plus_optional_acceptance",
       "name": "Loop+ 按交付结果决定子任务是否完整验收",
-      "description": "Loop+ 子任务提示统一要求按原任务及设计约束自检交付、契约、边界和改动范围，执行适用的最小相关检查及产物启动，并如实报告证据、失败和未覆盖项。产研部员工使用同一套提示，自检结果供主任务独立验收使用。主任务在派发子任务或 reprompt 新 attempt 时逐项决定 requiresAcceptance，缺省需要完整验收，不继承旧 attempt 的免验收。主任务可直接使用执行证据且无需独立判断交付质量时可设 false，包括：证据充分的纯报告、意图明确且可直接核对的局部低风险改动、范围与目标明确且已授权的常规 Git 提交或推送。独立 Git 交付走 backend 路由，等待前置改动就绪，核对范围和目标并报告提交 SHA 与适用的推送结果，不扩大授权、不替代提交内容验收、不包含强推或改写历史。需判断交付质量、失败归因、含糊报告、安全/契约/集成风险及明确独立复核仍需验收；不按任务类型、改动大小或模型能力单独决定。简单请求是否由主任务直办是另一项判断：目标明确、局部低风险且可直接核对、无测试、构建、委派或独立验证要求时直办，不派微任务绕过验收。免验收成功 attempt 进入可恢复 FIFO 报告队列、唤醒主任务并显示“无需验收”；主任务确认报告前仍阻止整体完成，不记验收通过或次数。失败和停止沿用原验收流程。",
+      "description": "Loop+ 子任务提示统一要求按原任务及设计约束自检交付、契约、边界和改动范围，执行适用的最小相关检查及产物启动，并如实报告证据、失败和未覆盖项。自检结果供主任务独立验收使用。主任务在派发子任务或 reprompt 新 attempt 时逐项决定 requiresAcceptance，缺省需要完整验收，不继承旧 attempt 的免验收。主任务可直接使用执行证据且无需独立判断交付质量时可设 false，包括：证据充分的纯报告、意图明确且可直接核对的局部低风险改动、范围与目标明确且已授权的常规 Git 提交或推送。独立 Git 交付走 backend 路由，等待前置改动就绪，核对范围和目标并报告提交 SHA 与适用的推送结果，不扩大授权、不替代提交内容验收、不包含强推或改写历史。需判断交付质量、失败归因、含糊报告、安全/契约/集成风险及明确独立复核仍需验收；不按任务类型、改动大小或模型能力单独决定。简单请求是否由主任务直办是另一项判断：目标明确、局部低风险且可直接核对、无测试、构建、委派或独立验证要求时直办，不派微任务绕过验收。免验收成功 attempt 进入可恢复 FIFO 报告队列、唤醒主任务并显示“无需验收”；主任务确认报告前仍阻止整体完成，不记验收通过或次数。失败和停止沿用原验收流程。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6904,7 +6312,7 @@
     {
       "id": "plugin.rule.loop_execution_root_safe_cleanup",
       "name": "Loop 临时执行根仅按登记身份非递归拆链",
-      "description": "Loop+ 隔离子任务的根通过链接写回真实工作区，不能递归删除。一般执行根登记链接身份；清理前校验根和链接，只拆除已登记链接并删除空根，未知内容和身份变化保留现场。普通 Loop+ 子任务的本次运行消息缓冲含可关联最终助手回复且 CLI 调用正常结束时，完成状态按成功展示，不等待会话消息持久化；执行根清理失败单独记录，不覆盖成功执行结果。Department Owner 必需资源清理门禁不变。Grok ACP 的 session/load 同时依赖 sessionId 与 cwd；稳定根标识随原生子任务会话绑定，同子任务重试和 continueFromSubtaskId 后继复用，链接仍每 attempt 刷新。Windows 跨卷时执行根放在工作区隐藏同卷目录，否则使用插件数据目录。兼容 1.9.x 旧绑定时，仅当 Grok 原生索引对 sessionId 唯一指向受支持的旧版临时根，且原根缺失或为空，才恢复该 cwd 并将其持久化；找不到、歧义或根含未知内容时，可带明确上下文提示创建新会话继续当前子任务，只有精确匹配的无根旧 Grok 绑定允许由 Department Owner 更新。旧 Grok 会话文件保留不删除；已有根标识会话恢复失败仍停止，不静默降级。",
+      "description": "Loop+ 隔离子任务的根通过链接写回真实工作区，不能递归删除。一般执行根登记链接身份；清理前校验根和链接，只拆除已登记链接并删除空根，未知内容和身份变化保留现场。普通 Loop+ 子任务的本次运行消息缓冲含可关联最终助手回复且 CLI 调用正常结束时，完成状态按成功展示，不等待会话消息持久化；执行根清理失败单独记录，不覆盖成功执行结果。Grok ACP 的 session/load 同时依赖 sessionId 与 cwd；稳定根标识随原生子任务会话绑定，同子任务重试和 continueFromSubtaskId 后继复用，链接仍每 attempt 刷新。Windows 跨卷时执行根放在工作区隐藏同卷目录，否则使用插件数据目录。兼容 1.9.x 旧绑定时，仅当 Grok 原生索引对 sessionId 唯一指向受支持的旧版临时根，且原根缺失或为空，才恢复该 cwd 并将其持久化；找不到、歧义或根含未知内容时，可带明确上下文提示创建新会话继续当前子任务。旧 Grok 会话文件保留不删除；已有根标识会话恢复失败仍停止，不静默降级。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -7041,7 +6449,7 @@
     {
       "id": "plugin.rule.loop_main_compact_overlaps_dispatch",
       "name": "Loop 主任务压缩与子任务派发并行",
-      "description": "Loop 与 Loop+ 主任务成功结束并触发执行后自动压缩时，压缩与独立会话的子任务派发并行；自动压缩作为本轮收尾进入主标签页队列，随后执行该页的提问和主调用。普通 Loop / Loop+ 群聊续跑遇到压缩时保留一次点击，压缩结束后重新核对任务、工作区和会话再续跑；显式中止取消等待。自动执行或显式续跑的子任务成功交接持久化后，先清理完成时捕获且身份仍匹配的旧 Tab，不等同会话前序压缩；随后在独立运行状态中后台压缩，按会话串行。产研部 Loop+ 组长所辖员工使用同一交接关页规则，专属 Owner 路径按原 Owner 回执关页。原 Tab 或新 Tab 续接同一子会话时等待压缩，主任务与独立会话不等待后台压缩。回报或完成事件提交失败保留 Tab，不放行成功压缩。defer 快照保存 loopAttemptId，notify 仅消费身份完全相等的 pending，无身份通知只兼容无身份旧 pending；不匹配或重复通知不消费 pending，也不触发其回调。过期 attempt 不能放行新 attempt 的压缩或标签清理。Loop+ 完成回报提交后若宿主关页异常，可在保留 attempt、会话、工作区和活动运行守卫的前提下有界重试一次；仍失败则保留标签并记录关闭诊断。CLI 终态提示不代表报告已提交或标签已关闭。压缩按启动时读取的当前配置运行，配置档案切换、失败、超时或跳过不撤销已提交结果。成功且超过五分钟的触发条件与普通对话策略不变；三分钟只限制压缩，不限制关页。",
+      "description": "Loop 与 Loop+ 主任务成功结束并触发执行后自动压缩时，压缩与独立会话的子任务派发并行；自动压缩作为本轮收尾进入主标签页队列，随后执行该页的提问和主调用。普通 Loop / Loop+ 群聊续跑遇到压缩时保留一次点击，压缩结束后重新核对任务、工作区和会话再续跑；显式中止取消等待。自动执行或显式续跑的子任务成功交接持久化后，先清理完成时捕获且身份仍匹配的旧 Tab，不等同会话前序压缩；随后在独立运行状态中后台压缩，按会话串行。原 Tab 或新 Tab 续接同一子会话时等待压缩，主任务与独立会话不等待后台压缩。回报或完成事件提交失败保留 Tab，不放行成功压缩。defer 快照保存 loopAttemptId，notify 仅消费身份完全相等的 pending，无身份通知只兼容无身份旧 pending；不匹配或重复通知不消费 pending，也不触发其回调。过期 attempt 不能放行新 attempt 的压缩或标签清理。Loop+ 完成回报提交后若宿主关页异常，可在保留 attempt、会话、工作区和活动运行守卫的前提下有界重试一次；仍失败则保留标签并记录关闭诊断。CLI 终态提示不代表报告已提交或标签已关闭。压缩按启动时读取的当前配置运行，配置档案切换、失败、超时或跳过不撤销已提交结果。成功且超过五分钟的触发条件与普通对话策略不变；三分钟只限制压缩，不限制关页。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -7764,554 +7172,12 @@
       ]
     },
     {
-      "id": "plugin.rule.department_identity_and_frozen_plan",
-      "name": "部门身份独立且统一继承根验收方案",
-      "description": "可选 version 1 department 元信息缺失兼容旧记录，无效标记拒绝部门动作。根/组长任务与 session 独立，组长须为同 workspace/root/module 的真实 event_driven Loop+；根保存统一验收快照，组长创建/恢复必须一致且运行时不能独立覆盖。总监不做代码/测试验收；模板编辑不改变快照，根层运行时统一变更尚未支持为现行保证。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.loop_task",
-        "plugin.cli_session"
-      ],
-      "source_refs": [
-        {
-          "path": "src/department.ts"
-        },
-        {
-          "path": "src/loopTaskStore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusOrchestration.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_shared_capacity",
-      "name": "部门参考额度与真实占用",
-      "description": "新根保存工作区、全局或默认参考额度。默认参考 4 名组长和 16 名员工，分组默认按配置向上取整均分。零余额、未知余额或超过参考额度时由模型决定派发。可信宿主按根、组长及 attempt 身份跟踪实际占用，等待清理确认后释放。旧快照和历史超额标记可恢复。逐组参考额度以 CAS 保存，下一次实际派发记录应用值，读取时不初始化。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentSettings.ts"
-        },
-        {
-          "path": "src/departmentcapacity.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/test/departmentcapacity.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimeintegration.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-loopplus-regression-contracts.md"
-        },
-        {
-          "path": "src/departmentemployeeallocation.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentemployeeallocationhost.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentproductionwiring.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-employee-allocation.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_execution_authority",
-      "name": "保留占用与新执行授权分离",
-      "description": "现行裁决（2026-11-18）：以下轮次为历史证据，涉及配置执行租约、共享选择 ready/configId/revision 拒绝的行为已归档。现行启动和清理核对固化角色档案及可信 Owner、原会话、账本、代次和 receipt，保留未知或未排空的容量。 组长每次决策重读参考余额，缺失/非法为未知，不能以零或默认额度代替未知值，快照不预留。组织准入在等待前后核对当前关联、running、代次、组长租约及真实 attempt；blocked 拒绝新准入并返回 null 余额，迟到新租约归还但既有占用保留。恢复/停止观察必须证明执行和清理，拒绝不清池、不隐式 continue；owner receipt 索引迁移须先验证全部历史记录，损坏、同代身份冲突或未清理旧代次保持 unknown，只有完整迁移可由新 owner 重试；生产存活观察端口仍待中央验收。Runner 新增 process/stdio/overlay 与 Codex reader/thread 的分项观察：主动 reader.close、child error 和共享 reader 活动不能升级为完整清理，Owner live 等待采用上限 5s 的逐步退避。Codex runner 提供执行前注册的 typed observation handle，以不可变 token 关联实际 connection/listener、消息游标及 operation/abort/dispose 代次；turn 身份只由原始 start 请求响应绑定一次，终态先到有界暂存，业务 settled 或取消后仍对账，普通通知不能改绑。冲突或来源不足保持 unobservable；最多 16 项注册，满额拒绝，不淘汰未知历史。未明终态阻塞后续执行，已发送执行不可观察则永久拒绝 runner 重入；abort/dispose 唤醒排队并移除监听，不制造原生事实。cleanup 幂等并封口，复用唯一 thread owner、pending request、未完成异步 handler、子线程、活动操作与 lease 的 release 门禁；共享 reader 或协议不能证明执行范围静默时仍为 unobservable，不构成独立 Owner、完整 receipt 或容量恢复。已有无凭据选择投影、append-only bound identity 存储与生产员工只读恢复消费者；缺绑定或 owner 不可达保持 unknown。生产组长缺少整组清理证明时 blocked 并保留租约，不能用 EH Map/idle 解锁。Codex exit 清空 loadedThreads 不等于原生卸载，必须等真实 close。round 117 补充已原生绑定的 OpenCode 员工 process 窄范围生产调用：可信固定 Node worker 自持现有配置执行租约、核对 ready/configId/revision、原生 export 核验 session；EH 作为任务/组织唯一写者先保存并回读 executionSession、首次 bindExecution 并回读后才 commit/start。公开 IPC 仍仅严格 identity。round 121 将可信 adapter AbortSignal/待启动 stream.kill 接入准备，builder/prepared/commit ACK 后及 worker launch-request 到达时重读有意义的 root/leader/workspace/module/generation/attempt/容量/session 和精确持久 binding，不以自身 updatedAt 变化误拒。同步最终复核与一次性私有 grant 发出为取消/启动线性化点；此前取消或撤权禁止任务 prompt，迟到 ACK 不复活；此后执行仍独立于 EH，断连不取消，未送达则 unknown，不删绑定、不重发。准备只读探针仍须实际 close/drain 后释放租约，取消不证明清理。已有绑定只读观察不替代重跑；有界输出绑定身份和序号并沿用解析/会话端口；Owner 模式不发起自动压缩，自定义思考工作区文件尚未迁入 Owner 准备时拒绝，禁止 EH 改写原工作区。round-117/121 当时真实 root/links/overlay 由 Owner 收尾，runner/session 与 tab 尚不可观察，不生成 cleaned、不释放容量；这是该阶段限制，当前限定资源/整组观察范围见独立 launcher 和全部原 Owner 聚合规则。round 122 已将 CodexOwnedExecution 专属事实接入可信 Owner launcher 的受控组合，详见独立 launcher 规则；这不改变上述共享观察的不可观察限制，也不代表生产 bootstrap 或首次生产绑定。执行集合与全部 Owner 凭证聚合基础库已验收，详见独立集合/聚合规则；生产 Codex 组长与既有员工准备链已装配 producer/原子绑定；其余入口及非 Codex 容量凭证消费仍缺，未覆盖路径 observeLeaderCleanup 仍拒绝。round-228 补齐已装配 Codex 员工/组长资源释放接线，细节见独立 Codex launcher 规则；已有员工消费者可凭原完整 receipt 归还该员工租约。其余角色及 OpenCode 资源释放、非 Codex 生产整组清理/容量消费、全树 stop/continue 及冷恢复仍待验收，Codex 分项事实不授予组长/整组容量释放。 round-231 当前增量：extension 已装配仅同宿主新建且全部覆盖的 Codex 组长/Codex 员工生产整组观察；真实 producer 封闭全部准入/grant、排空并持久 closure，复用各原 client 经原 socket 严格验证后私有保存的不可注入完成观察；逐项核对当前 selection/完整 binding，最终冷重读原集合后持久移除租约，再释放原组长名额。无原观察且 socket 不可达仍 unknown，禁止磁盘 cleaned 补成功。成功组回收有界引用，失败/未知保留占用；OpenCode/其它角色、全树控制、冷恢复和最终根集成继续门禁。 round-237：OpenCode 员工 process 的私有首次准备允许 session-only unbound→bound；Ledger 责任先登记，固定 worker 持原配置租约，以自己创建的认证 loopback server 无 prompt POST/GET 创建并核验一次原生 ID，真实关闭排空后由既有 builder 生成精确最终 session argv。EH 唯一写者保存并回读 session、原子 binding/责任引用并回读，之后才 commit 和同步复核授权/配置的一次 grant。双向私有序号/token/身份及快照防漂移；原生准备和首次 ID 的无凭据持久记录阻止失联替代重跑，失败保留未知容量/责任及历史。已有 binding 仅观察。无模型本机协议和免费 worker 夹具不证明模型/完整 EH/UI；OpenCode runner/session/tab required/unobservable、整组观察 null、容量/全树控制/冷恢复门禁不变。 round-239：OpenCode employee process 新增原 Owner 资源释放与混合 CLI employee 集合观察；任一 runner close/drain、root/links、temp/config lease、tab capability 或完整集合证据缺失/失败仍保留责任和容量。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.cli_session"
-      ],
-      "source_refs": [
-        {
-          "path": "src/runtime/departmentprocessownerworker.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentprocessbootstrap.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentprocesspreparation.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-process-production-bootstrap.md"
-        },
-        {
-          "path": "src/test/runtime/departmentprocessbootstrap.test.ts"
-        },
-        {
-          "path": "scripts/verify_department_process_owner_host.js"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionrecovery.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionidentity.ts"
-        },
-        {
-          "path": "src/cli/processLifecycle.ts"
-        },
-        {
-          "path": "src/cli/commandRunner.ts"
-        },
-        {
-          "path": "src/cli/opencoderuntimeconfig.ts"
-        },
-        {
-          "path": "src/interactive/codexAppServerNdjson.ts"
-        },
-        {
-          "path": "src/interactive/codexAppServerPool.ts"
-        },
-        {
-          "path": "src/interactive/codexRunner.ts"
-        },
-        {
-          "path": "src/test/interactive/codexExecutionEvidence.test.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-execution-owner.md"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusOrchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusPromptBuilders.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionreceiptstore.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimeintegration.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-codex-execution-launcher.md"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        },
-        {
-          "path": "src/runtime/departmentopencodesessionpreparation.ts"
-        },
-        {
-          "path": "src/runtime/departmentprocesspreparationcontract.ts"
-        },
-        {
-          "path": "src/config/sharedRuntimeConfig.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentopencodesessionpreparation.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_execution_responsibility_registration",
-      "name": "首次准备前登记全部责任并保留未知身份",
-      "description": "可信生产新代由唯一 CREATE 来源凭据与权威组织/容量事实 open，在首次 builder/原生准备前登记组长和同代员工 attempt。原生 session 唯一写者精确回读及原子 binding/责任引用后，原 Owner 确认并最终同步 canLaunch 复核才授权一次任务。isCurrent 在封闭阶段仅供身份回验，不能绕过启动栅栏。失败、取消、unsupported、迟到准备继续保留 null/原 binding；不同 attempt 独立保存。原 identity v1/slot/receipt 不变，不以 completed/idle/空 Map/普通 Promise 制造 closure。已装配原生组长 Owner 与既有 Codex/OpenCode 员工准备链；原 runner/session/tab 资源桥、原 Owner receipt 及限定集合观察/容量消费各有独立门禁，不将未覆盖入口、真实 OpenCode 整树或冷恢复写为通过。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_leader_execution_set",
-        "plugin.department_execution_responsibility",
-        "plugin.department_execution_producer"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionidentity.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutionledger.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_execution_set_persistence",
-      "name": "执行集合不可逆与原存储成本边界",
-      "description": "封闭不可逆，迟到登记/绑定拒绝；旧 controller 省略 leaderExecutionSets 保留集合，通用 write 不能创建、删除、重开或改写成员/身份/策略/closure。已跟踪代次拒绝旧 bindExecution 追加未登记身份，既有重复绑定仍幂等。缺失/旧/坏记录与持久失败不能补空或成功；沿用单 EH 同步写者、临时文件 fsync+rename，操作复用一次验证/线性索引，controller 当前/候选各一次，不新增两两比较或 Owner 扫描，不声称跨进程 CAS 或目录项掉电持久性。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_leader_execution_set",
-        "plugin.department_execution_closure"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderexecutionledger.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutionledger.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_all_owner_cleanup_aggregation",
-      "name": "全部原 Owner 凭证及最终冷重读才完成聚合",
-      "description": "仅当前代已持久封闭、含组长且逐项精确绑定的全集可验证 selection，串行复用原 OwnerClient.waitForCleanup/原 requirements；全部完整 receipt 后最终冷读代次/身份/策略/closure fingerprint，才由组织层先持久移除 lease 再 release。失败、未知、取消或变化保留占用；不替代 Owner、不读磁盘 cleaned、不直接停止/释放。基础库106项分批证据及 round-234 有界阶段索引/可移除订阅仍有效，不新增 launch 授权。协议 v1 finalizing 严格仅 status/identity/claimGeneration、无 receipt：原 Server 仍持精确 entry/handle、terminal/drain 已核验且正在原 cleanup，并与持久 live identity/revision/claim/requirements 一致。原 client 仅对 live/finalizing 串行沿用 250ms→5s 退避；unknown/conflict/失联/坏证据立即拒绝。finalizing 不缓存成功、不释放容量、不 spawn、不递增 handoff claim；close 拒绝并保留锁。员工 done 仍需原完整 required receipt 与原 stopped。round-372 最终 Owner/facade 27 项与未变 client/verifier 17 项为分批有效结果，不是一次44项运行或最新全角色 EH。tracker/token 仅表示活跃编排责任，封闭不等于 cleaned。已接受 round-350 macOS 安装版 EH/真实 Codex 0.167.2 binary 新建（四原 receipt、自然清理、容量归还后再派发），round-366 Codex 公开 stop→continue（六原 receipt、三代 CLOSED、总监后续派发/最终汇报），round-369/372 Codex 总监/员工＋OpenCode 1.19.5 组长明确/默认模型混合公开新建。均为本机确定性 provider/精确快照，非所有 CLI/平台或远程模型质量保证。round-353/359/362/364 及首次默认模型失败保持历史。round-375 三角色全 OpenCode 默认模型公开新建已按限定场景接受；跨代旧 session directory 不匹配仍拒绝，冷宿主缺原 producer provenance/完整聚合不接管 running leader。未覆盖整树控制、冷恢复、必要平台、最终 Git 同步合理合并及合并后全量回归仍开放；已有主题/窄屏证据按未变范围复用，不新增付费模型质量或无限平台门禁。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_owner_cleanup_aggregation",
-        "plugin.department_leader_execution_set",
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentleaderexecutioncleanup.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestore.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderexecutioncleanup.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-execution-owner.md"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-full-eh-integration.md"
-        },
-        {
-          "path": "src/runtime/departmentexecutionowner.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentprocessfinalizingobservation.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_codex_owner_launcher",
-      "name": "Codex 专属可信 Owner launcher 保留精确绑定和逐项清理门禁",
-      "description": "复用 CodexOwnedExecution 和 TrustedExecutionLauncher；requirements 在 resolver 前占位并取得一次可信快照，最多 256 项含失败注册不淘汰，launch 只消费注册并复用首次 Promise/原执行。新建须 unbound/new，resume 须精确 bound thread；原生 prepare 后先确认同一冻结 thread/connection/token 的可信持久化，再等待 Owner bindSession，之后才发唯一 turn/start。Owner signal 不随 EH/socket 断连取消，不新增公开执行权限。kind=both；processTerminal/turnTerminal/streams/runner 恒必需，Owner streams 同时要求物理 streams 与 executionDrain confirmed，源实际结束/消费确认后逐项释放 runner/root/links/temp/tab 的真实附加责任。未创建才 not-applicable，缺能力/非法返回或失败不生成 cleaned。隔离标准 build、33 项组合及 4 项 Owner 定向回归通过；普通 Node Owner 在启动 client 退出后继续持有原执行。原 launcher 基线为模拟 NDJSON 和测试资源；后续生产 bootstrap/首次原子绑定由独立专题覆盖。round-228 已将专属执行实际 close、自然 pipe/readLoop、原 thread/execution lease 和消费者排空事实接入已装配 Codex 员工及多轮组长 runner/session 附加释放，保留可恢复历史。extension 在真实创建时登记不可序列化精确 tab 能力，原固定 worker 通过严格私有 token/identity/阶段/序号请求一次释放，宿主等原交互消费者结算、核对原 binding/代次/对象/session 并实际关闭回读，再由原 Owner 按原 required 策略生成 receipt。挂起、拒绝、失联、错误确认不成功；资源表有界、未知不淘汰、成功释放登记槽位，重复能力不能关闭后继资源。免费模拟 CLI 与安装版 EH 实际 tab 端口验证不证明真实 Codex EOF/模型或完整 UI。共享观察 drain 仍不可观察，不能以专属能力关闭共享 peer；Codex 生产启动/准入及唯一 producer/真实 Loop+ 已有窄范围接线证据，OpenCode/其它角色资源释放和非 Codex 生产整组清理仍未完成，未覆盖路径 observeLeaderCleanup 继续拒绝，容量恢复/全树控制/冷恢复仍为根门禁。 round-231 当前增量：extension 已装配仅同宿主新建且全部覆盖的 Codex 组长/Codex 员工生产整组观察；真实 producer 封闭全部准入/grant、排空并持久 closure，复用各原 client 经原 socket 严格验证后私有保存的不可注入完成观察；逐项核对当前 selection/完整 binding，最终冷重读原集合后持久移除租约，再释放原组长名额。无原观察且 socket 不可达仍 unknown，禁止磁盘 cleaned 补成功。成功组回收有界引用，失败/未知保留占用；OpenCode/其它角色、全树控制、冷恢复和最终根集成继续门禁。 冷恢复 Tab 仅由原恢复协调器完整身份及原 authority 凭证核验后签发一次性 WeakMap 能力，绑定本 EH 精确对象/workspace/CLI/本地 session；登记不授权启动，原容量持久归还、authority 退役和 retirement 交接前禁用消费者。伪造/过期/重复能力、活动/替换 Tab、会话漂移及冲突/失败消费者拒绝，未知责任不驱逐。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.local_cli",
-        "plugin.cli_session"
-      ],
-      "source_refs": [
-        {
-          "path": "src/runtime/departmentcodexexecutionlauncher.ts"
-        },
-        {
-          "path": "src/interactive/codexOwnedExecution.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionowner.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionidentity.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionreceiptstore.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentcodexexecutionlauncher.test.ts"
-        },
-        {
-          "path": "src/test/runtime/fixtures/departmentcodexownerworker.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-codex-execution-launcher.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-codex-owned-execution.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-execution-owner.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-execution-cleanup.md"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionresources.ts"
-        },
-        {
-          "path": "src/runtime/departmentcodexownerworker.ts"
-        },
-        {
-          "path": "src/runtime/departmentleadercodexowner.ts"
-        },
-        {
-          "path": "src/extensionHost/sessionTabs.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentcodexresourcerelease.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentcodextabrelease.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-codex-production-bootstrap.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-native-owner.md"
-        },
-        {
-          "path": "src/extensionHost/departmentproductioncleanup.ts"
-        },
-        {
-          "path": "src/runtime/departmentexecutionownerclient.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentgroupcapacity.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_collaboration_completion",
-      "name": "运行中 JSON 协作与部门完成",
-      "description": "组织 host 保存来源/目标/正文/stable ID 与 pending/awaiting-director，可信总监端口批准后向同部门真实运行 Loop+ 提交补充需求；不可用目标及失败可观察，显式 dismiss 留痕。departmentDeliveries 随目标队列保存，同 ID 同文幂等、冲突拒绝，delivered 只代表入队。组长可在正常 Loop+ 决策附带 departmentCollaborations，总监从同一选中的经典 Loop JSON 读取 directorCollaborations。格式或投递错误单独记录。组长按普通 Loop+ 的持久完成状态结算，总监按目标和汇报决定业务完成。自动完成核对活动执行、待清理责任、持久化、澄清和当前用户补充需求，人工确认继续核对组长汇报及协作处置；总监生产控制、协调及完成确认入口已在中央 composition 装配，round-350 真实 Codex binary/确定性 Responses 新建 EH 只覆盖其限定流程，不扩大总监职责或完整恢复验收。 历史验收修复证据与清理独立。仅成功提交当前 failed review 后按 reviews[].subtaskIds 派发并持久回读的新子任务保存宿主 repairSource（源 subtask/attempt/finish event），会话 continueFrom 不证明替代。保留失败历史，精确源当前 attempt 的全部后继最新 reviewed/completed/passed 才可结算；关系缺失/伪造/重复/循环、源新失败、无关失败或未通过后继继续拒绝。task/scheduler 终态、非空通过最终需求覆盖和无开放工作门禁同时成立；多级有界解析，普通同子任务新 attempt 不建边。此规则不授权清理、容量释放或冷恢复。 新建/显式续接各代组长由统一 track 收尾幂等通知真实状态并唤醒总监；blocked 不代表完成或容量释放。总监 run 包含错误收尾与 ownership 释放，显式继续持有自身责任等待旧 run 完成，再复核请求/stopRevision/归属并移交；旧代迟到结果不完成或停止新代，模型调用期间 wake revision 不丢失，同根仅一个循环。首次本地占位 session 原生绑定须模型返回、持久任务、真实 tab 一致；已绑定变化拒绝。 round-366 macOS 安装版 VS Code/Codex 公开 stop-continue 在免费本机 Responses 下完整通过：后继组长结算唤醒总监，六原 Owner 完整 receipt、三代集合 CLOSED、持久容量移除后下一模块实际执行及总监最终汇报；不外推冷恢复、真实 OpenCode、其它平台、真实模型质量或合并后全量回归。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.loop_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/loopPlusCompletion.ts"
-        },
-        {
-          "path": "src/loopTaskStore.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentcompletion.test.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimestate.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusOrchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_report_only_settlement",
-      "name": "已确认的免验收汇报计入组长交付结算",
-      "description": "组长任务终结时，免验收子任务与最新 attempt 均明确免验收，执行成功且汇报已确认（reported），可计入组长完成。修复链仍需正式验收，组长保留最终需求覆盖门禁。已标失败且无活跃执行和容量占用的旧记录，在既有组织身份与恢复门禁通过后可重新校验交付结算。Owner 清理和容量释放使用独立凭证。",
-      "status": "active",
-      "applies_to": ["plugin.department_task", "plugin.loop_task"],
-      "source_refs": [
-        { "path": "src/loopPlusCompletion.ts" },
-        { "path": "src/extensionHost/departmentorchestration.ts" },
-        { "path": "src/test/extensionHost/departmentcompletion.test.ts" },
-        { "path": ".ch/docs/design-docs/department-mode.md" }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_modal_authorization",
-      "name": "部门弹窗绑定与执行生命周期分离",
-      "description": "总监页内组长弹窗复用完整 Loop+ 操作和根只读方案；动作及 await 后副作用/回包重核真实记录、唯一模块归属、workspace 和当前 taskId/instanceId。普通内容更新与 modal 共用精确同源 VS Code shell 的 active-frame 归属判定；opaque child 仍须精确 source、null origin、channel、task/instance 和 allow-scripts sandbox，宿主授权不放宽。关闭仅释放展示/提问/资源订阅，不停止已提交执行，恢复原入口焦点及阅读位置；根控制缺失拒绝，不回落普通任务。tab 原名/编号/重命名及持久化保持，仅装饰 👴🏻/👨🏻/👶🏻，完整身份在 tooltip。隔离 macOS 深色真实 EH 已验证精确组长历史 srcdoc/适用操作栏、单次 load/close 无 stop、120→120、可见 275px/完整 tooltip/无溢出及正常退出无残留/owner marker；失败中间运行仍属失败，未证明运行态操作栏、跨主题 EH、模型或冷恢复。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentGroupChatProjection.ts"
-        },
-        {
-          "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
-        },
-        {
-          "path": "src/webview/departmentGroupChatModal.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md"
-        },
-        {
-          "path": "src/webview/loopGroupChatPanel.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentConversationTabs.ts"
-        },
-        {
-          "path": "scripts/verify_department_conversation_host.js"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-conversation-verification.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_ownership_source",
-      "name": "部门归属按文件贡献及可信来源授权",
-      "description": "文件贡献增量替换，物理重复身份与同模块多任务保留歧义；授权须唯一 ID 且从唯一物理来源重读。new/rebuilding/invalid/disposed 拒绝，失败/未知变更或来源租约撤销使完整性失效，仅显式完整 rebuild 恢复。外部写入公开前同步撤销 isCurrent；异步 watcher、恒真租约、UI 修订或全库扫描回退均不满足生产合同。中央 activate 已使用专用 department-tasks-v1 owner/controller/repository，完整总监与组长首次 owner 创建，readRevision 缓存和同步 commitSync 均实际连接；普通/部门身份目录经共享 wx writer gate 在同步闭包返回前共同发布。目录持久保留已删除部门 ID 的原文件墓碑；未取得来源的宿主也在普通发现和写入前拒绝这些身份，过期输入不能绕过此边界。受控 reader 保留完整过期记录用于关系校验，公开路由仍隐藏过期任务，retention 不孤立有效组长。新宿主仅在确认历史 department-tasks-v1 的独占 claim 冲突后，才尝试其它已登记空来源或创建独立空来源；追加必须在共享 wx writer gate 下证明空目录与非重叠。新来源不接管旧 marker、任务或身份。有效但 ready=false 的目录仅在全部已登记来源根均已消失时可受限重建，并保留旧 roots、owned 墓碑与普通迁移记录；未知 marker/锁、损坏 catalog、仍存在的旧来源或未完成事务继续拒绝。归属读取遇到共享事务锁最多等待 100ms 并重读复核；持续锁、未提交、损坏或超时仍拒绝。启动、写锁竞争或用户显式重试时，只有新格式锁能证明同机原 PID 已退出且二次核对同一代次才可回收。旧锁及未知归属保留。close 证明的是已撤销且排空的存储写者，不代表 runner 结束。普通通信 GC 在共享 writer gate 内依据持久部门身份及删除墓碑保留 artifact；catalog 缺失、锁定、损坏或未发布则整次删除拒绝，无 source 的另一宿主也不能删除。仓储以一次当前批量查询校验全部缓存贡献，不逐条重读 catalog，重复贡献及 readRevision 撤销继续生效。早期 macOS 隔离 Extension Host 已观察激活、source/owner marker、ready catalog 及 deactivation owner 释放；该次独立主进程未自行退出，历史 smoke 保持失败。后续 round 103 激活及 round 121 生产历史会话/精确组长弹窗场景各有正常退出证据，后者无残留或 owner marker，不反推真实执行或冷恢复通过。round-351 另接受真实 production source/仓储协作、删除/事务失败与后继 runtime 回归；公共受控writer有具体覆盖，不泛称未装配。旧版或直接外部写者的协调交接、损坏身份目录显式恢复和冷宿主仍无完整接受证据；当前未支持路径写前拒绝。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_ownership_index",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentProductionTaskStore.ts"
-        },
-        {
-          "path": "src/loopTaskIdentityCatalog.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-owned-task-repository.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-conversation-verification.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        },
-        {
-          "path": "src/test/extensionHost/departmentProductionTaskStore.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_owner_write_lock_retry",
-      "name": "部门 Owner 写入仅重试确认的共享身份锁争用",
-      "description": "部门 Owner 写入共享任务身份 transaction.lock 时，仅对独占打开返回 EEXIST 的提交前争用使用最多 100ms 等待和三次重试；成功取得 gate 后重新读取当前身份目录，再执行一次 Owner 闭包。持续争用返回未提交并保留未知锁；catalog 损坏/未就绪、Owner 拒绝、实际写入失败或发布确认失败不重试并继续 fail closed。日志只记录 Owner 路由 task ID/操作/固定原因类别及锁重试次数/耗时，不记录任务正文、会话或文件路径。该策略不恢复历史已封闭 Owner，也不证明未知外部 writer 或真实冷恢复通过。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_ownership_index",
-        "plugin.loop_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/loopTaskIdentityCatalog.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentOwnedTaskRepository.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-owned-task-repository.md"
-        },
-        {
-          "path": ".ch/docs/runbooks/PITFALLS.md"
-        },
-        {
-          "path": "src/test/extensionHost/departmentProductionTaskStore.test.ts"
-        }
-      ]
-    },
-    {
       "id": "plugin.rule.loop_store_confirmed_contributions",
       "name": "任务存储确认后发布贡献并保留迁移目标权威",
-      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot，不提升 owned。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁、目录不可用、受控身份拒绝或 owner 路由未确认时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容，不授权部门通信 GC。普通原子确认及后续维护失败不能套用 owned 多文件事务，owned 未确认仍 ready=false；保留受控根、marker、tombstone、未知身份拒绝、owner 交易、普通不可提升、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程/崩溃、冷恢复或全部平台已通过。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。",
+      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁或目录不可用时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容。保留未知身份拒绝、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程/崩溃、冷恢复或全部平台已通过。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。",
       "status": "active",
       "applies_to": [
-        "plugin.loop_task",
-        "plugin.department_ownership_index"
+        "plugin.loop_task"
       ],
       "source_refs": [
         {
@@ -8319,9 +7185,6 @@
         },
         {
           "path": "src/loopTaskIdentityCatalog.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
         },
         {
           "path": "src/test/loop/loopTaskStorePersistence.test.ts"
@@ -8334,364 +7197,6 @@
         },
         {
           "path": "src/test/loop/loopTaskStore.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentOwnershipIndex.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_configuration_scope",
-      "name": "部门配置作用域及新根保存屏障",
-      "description": "部门工作区作用域包含工作区键和代次。候选和表单保存继续核对请求 ID、选择上下文、确切档案和有效模型，偏好按工作区和总监档案隔离，持久化成功后发布。新根准备等待进程内配置应用与角色表单保存，检查工作区、目标会话、模式可用性及实际读取的角色档案。档案和模型在任务创建时固化，后续由原 Owner 与代次约束。既有部门补充独立于新建草稿。2026-11-17 lp5/lp8 的表单竞态证据继续有效，早期新根使用共享配置选择修订拒绝启动的行为已由 2026-11-18 去锁计划取代。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.config_profile",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentConfiguration.ts"
-        },
-        {
-          "path": "src/settingMessageHandlers/preferences.ts"
-        },
-        {
-          "path": "src/sessionMessageActions.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/webview/viewContentScript/departmentConfiguration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "角色与模型配置"
-        },
-        {
-          "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-17-bugfix-department-model-form.md"
-        },
-        {
-          "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-18-refactor-remove-cross-window-config-locks.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_execution_cli_admission",
-      "name": "部门执行角色复用全部 CLI 能力",
-      "description": "产研部总监、组长和员工共用 CLI_LIST 的全部七种 CLI，沿用 Loop/Loop+ 的配置和执行能力，不另设角色白名单。提示词完整传递，不设置部门长度上限或截断；Codex/OpenCode 组长精确 invocation 数据帧与员工准备消息的提示词不套用控制/配置大小预算。Codex/OpenCode 保留专用 Owner，其余五种复用原交互 runner 并接入同一责任账本、代次 authority、真实 native session 绑定及清理观察。新建交互员工 Tab 可先建立仅用于 UI/消息定位的本地 session 键；CLI 握手返回的 native session 仍独立绑定，已有会话续接不重绑。组长本地键与 executionSession 分离；非 Codex/OpenCode 组长续接只接受当前交互 Owner 的精确账本 binding 或 producer 已核验的代次续接证明，首次未绑定代次显式新建，缺失/冲突/关闭代次拒绝；普通对话和员工的本地历史只读校验不变。员工等待原 runner/输出排空、adapter 资源清理后归还容量。员工提示要求临时构建及测试产物存放在当前工作目录之外，隔离目录中未登记的内容保留现场。已启用 CLI、有效档案、模型及原代身份继续核验；未知 Owner 和旧任务不自动改写。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.config_profile",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentprompts.ts"
-        },
-        {
-          "path": "src/loopSubtaskExecutionRoot.ts"
-        },
-        {
-          "path": "src/runtime/departmentleaderinvocation.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentleaderinvocation.test.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentinteractiveruntime.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentinteractiveruntime.test.ts"
-        },
-        {
-          "path": "src/department.ts"
-        },
-        {
-          "path": "src/departmentConfiguration.ts"
-        },
-        {
-          "path": "src/settingMessageHandlers/preferences.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
-        },
-        {
-          "path": "src/webview/viewContentScript/departmentConfiguration.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "执行角色 CLI 能力准入（2026-11-17）"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "角色与模型配置"
-        },
-        {
-          "path": "src/test/core/departmentconfiguration.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimecomposition.test.ts"
-        },
-        {
-          "path": "src/test/webview/departmentconfigurationwebview.test.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_role_model_authority",
-      "name": "部门模型能力按确切档案与角色读取",
-      "description": "现行裁决（2026-11-18）：新根按准备期间可信读取的有效档案和角色模型固化，原 Owner 继续按其绑定身份运行。以下配置表单候选与审批的历史记录保留，跨窗口选择 revision 不再充当任务启动门禁。 2026-11-17 表单修复产品已接受（见归档 bugfix 计划，生成 Webview 桥接验证不等于真实 EH/CLI）：总监在当前 CLI 直接操作主模型/力度并与启动读取一致；组长/员工仅 CLI、模型、力度三控件，OpenCode variant/effort 共用力度槽。后续表单不再提供沿用档案力度/默认变体选项，无能力时隐藏力度；用户选择时保存实际显示的有效力度。模式设置先发、面板模型/力度/模式归一化后再请求部门候选，首次加载无需切换角色CLI；底部状态及重试保留。内部 configId 继续保存/冻结，同 CLI 取总监当前档案，跨 CLI 取目标 CLI 已确认激活档案；无明确身份拒绝，不选首档、不激活，不将旧显式异档案作为隐藏选择。通用精确档案 reader 保持只读指定 configId 语义，当前绑定限制仅在表单/保存/新根边界；运行/恢复/Owner 及旧根冻结不热迁移。以下保留既有默认模型及历史接受边界：Claude off 仍按 CLI 规范化过滤。Department UI/持久偏好 model:null 保留所选 CLI 默认语义；新根可信宿主将总监/组长/员工三角色 OpenCode 默认解析成同 CLI/configId 的具体有效模型，显式及 Codex 默认不变。确切档案默认/模型/variant/力度校验，档案内容读取标记及共享选择修订在 await 前后复核，工作区/目标/会话/模型偏好/heartbeat/保存屏障漂移拒绝；读取标记不是执行权限且不进入 root。固化 root 不随默认变化重解析，selection/argv/overlay/原 Owner 精确核对同模型，不能回写旧任务或接管未知 Owner。缺失/非法默认、错档案、不适用变体/力度拒绝，不激活配置或泄漏正文凭据。round-372 默认模型 Codex 总监/OpenCode 组长/Codex 员工公开新建 EH 两模块/四原 receipt/CLOSED/持久容量归还后实际再派发及最终汇报通过；round-375 已接受三角色全 OpenCode 默认模型公开新建 EH；round-372 的混合 EH 使用较早 Owner 快照，不证明最新 finalizing Owner。 26项分批定向与默认模型混合公开EH分别有效；该EH用较早Owner快照，不验证最新finalizing或全部角色。员工根能力/Owner观察另按独立接受报告核对，不再记为并行待验收。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.config_profile"
-      ],
-      "source_refs": [
-        {
-          "path": "src/test/extensionHost/departmentopencodedefaultmodel.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-full-eh-integration.md"
-        },
-        {
-          "path": "src/extensionHost/departmentConfigurationHost.ts"
-        },
-        {
-          "path": "src/extensionHost/modelSettings.ts"
-        },
-        {
-          "path": "src/departmentConfiguration.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentConfigurationHost.test.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-acceptance-coverage.md"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "角色与模型配置"
-        },
-        {
-          "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-17-bugfix-department-model-form.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_leader_original_environment",
-      "name": "组长原代继承环境只在首次创建时捕获",
-      "description": "OpenCode组长可信生产入口按精确scope与generation保留首次继承EH环境，返回副本，最多128项；失败未知准备不驱逐，正常完整清理后release删除。后续轮次仍经原Ledger、ticket、expected claim及Owner最终consume。显式environment/envOverrides、launch、selection与native session冲突继续拒绝，不能以快照缓存一次授权。复合拒绝只输出类别，不输出启动内容或私有凭据。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleaderproductionhost.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentleaderproductionhost.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-production-execution-wiring.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_generation_stop_control",
-      "name": "原代次回包和并行中止",
-      "description": "代次协调协议 v2 单条请求上限为 64 KiB，含完整票据与原 OpenCode 来源的响应上限为 16 MiB，超限返回固定错误码。冷中止核对组织身份并保存总监停止状态，按各组原代次身份并行取消总监和原执行。首次请求或轮询通信失败、已有控制冲突或退出未确认时，对复核后的精确绑定原 Owner 转发中止。单张未绑定票据或个别 Owner 失联时仍向其它原 Owner 发出中止。按代次记录固定失败分类和转发结果，群聊汇总未确认原因。全部原代次清理证据齐全后才登记恢复 Tab 并结算组织中止。清理证据缺失时保留原占用并禁止继续。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_generation_authority",
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/runtime/departmentgenerationauthority.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentcoldgenerationrecovery.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-generation-authority.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_group_chat_stop_state",
-      "name": "总监群聊状态与原执行清理反馈",
-      "description": "总监群聊按整组执行退出进度显示中止状态。停止请求在途时关闭派发并禁用中止按钮，等待总监、组长及其活动员工退出。原执行退出或保存未确认时可重试中止，继续执行保持禁用。全部确认且容量归还后显示已中止，按原有门槛开放继续。带 runtimeInterrupted 的历史运行记录沿用已中止文案。宿主重启后，太阳标签、组长标签、定时巡检和两级群聊按可信来源及当前执行登记判断运行，总监控制器及续接登记也计作活动。历史来源已释放或核实本机原进程已退出时显示本宿主执行已中断。旧版标记、其他宿主或无法核实的来源仅只读显示执行状态待核实。显式任务 ID 缺失不回退到其它活动任务，群聊 Markdown 状态行同步内存投影。此只读投影不改任务或调度状态，不确认整组停止、原执行退出或资源释放，不授权自动恢复。历史员工执行占位不计作运行，待验收不计作主动验收。Loop+ 冷态显式中止必须确认总监取消、根与模块停止状态、全部组长父调度及停止快照/容量读回；任何失败保留原容量与停止栅栏。显式继续恢复经唯一身份/模块/会话核验的原组长任务，不重复创建同模块组长；已完成组长按完成快照核验，不依赖旧聊天标签。Loop+ 组长的会话晋升同步更新部门任务仓储。显式继续时可用最近组长 main 回合及原生转录修复旧本地会话绑定，目标占用冲突或写入读回失败时保持中止。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
-          "anchor": "产研部冷启动展示"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md"
-        },
-        {
-          "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentHistoricalTaskStore.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentExecutionObservation.ts"
-        },
-        {
-          "path": "src/conversationTabRunningFlow.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentLeaderSessionPromotion.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimecomposition.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentHistoricalTaskStore.test.ts"
-        },
-        {
-          "path": "src/webview/loopGroupChatPanel.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_cold_worker_exit_evidence",
-      "name": "冷恢复业务凭证与真实worker退出分别核验",
-      "description": "冷恢复harness保持完整原required receipts、CLOSED及持久容量移除门禁，并独立核验原authority与后继Owner/authority的真实退出事件。macOS限定观察通过实际fork初始化身份与PID绑定独立kqueue NOTE_EXITSTATUS，跨越首EH退出，要求code0且无signal；endpoint移除、retired响应、PID缺席、EH退出或清理凭证均不代替此事件。被动观察不改变业务IPC、ref、授权或清理顺序，不向业务进程发信号，也不创建receipt；其它平台不外推。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "scripts/verify_department_full_eh_integration.js"
-        },
-        {
-          "path": "scripts/fixtures/department_worker_exit_observer.js"
-        },
-        {
-          "path": "scripts/fixtures/department_worker_exit_observer.py"
-        },
-        {
-          "path": "src/test/extensionHost/fixtures/departmentcoldrecoveryehhost.ts"
-        },
-        {
-          "path": ".ch/docs/runbooks/department-cold-recovery-eh-verification.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_workspace_capacity",
-      "name": "工作区人数逐项覆盖及新根快照边界",
-      "description": "性能指导仅放在全局/工作区员工最多人数说明，面板及模式开关不展示黄色警告。工具设置－工作区使用 optional departmentMaxLeaders/departmentMaxEmployees；空输入删除单项覆盖，逐项按有效工作区值、有效全局值、默认参考 4 名组长及 16 名员工的顺序取用。公共归一化只接受数字或非空数字字符串，正数向下取整后须为safe integer；损坏读取不产生默认覆盖，非空非法保存中文拒绝。PanelState保留原全局字段并增加workspace前缀number/null投影。保存复制最新设置，校验宿主scope/requestId，经完整临时文件替换成功后更新内存；失败保留已保存值，迟到消息不写入或显示到新工作区。生产modelSettings读取实际工作区有效值；只用于新根配置快照，已建任务及其恢复沿用启动时保存的参考额度，不迁移活跃组织或释放未知租约。浏览器fixture与host测试不等于真实EH/CLI或最终全量回归。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentSettings.ts"
-        },
-        {
-          "path": "src/workspaceSettingsStore.ts"
-        },
-        {
-          "path": "src/extensionHost/modelSettings.ts"
-        },
-        {
-          "path": "src/settingMessageHandlers/preferences.ts"
-        },
-        {
-          "path": "src/panelStateBuilder.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentWorkspaceCapacitySettings.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentConfigurationHost.test.ts"
-        },
-        {
-          "path": "scripts/department_workspace_capacity_settings_smoke.cjs"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_tab_manual_close",
-      "name": "总监主会话标签仅由用户关闭",
-      "description": "☀️ 总监标签的关闭保护随工作区标签持久化，失败、停止、待复核及完成后均保留。重复会话接管在停止原运行前检查保护。用户通过可用的关闭按钮关闭标签。🌛 组长成功结算并持久化后，宿主按本代执行标签、工作区和最终主会话绑定关页，暂停、失败或待复核时保留标签和会话。",
-      "status": "active",
-      "applies_to": ["plugin.department_task", "plugin.chat_panel"],
-      "source_refs": [
-        { "path": "src/extensionHost/sessionTabs.ts" },
-        { "path": "src/test/session/sessionTabCliSwitch.test.ts" },
-        { "path": "src/extensionHost/departmentorchestration.ts" },
-        { "path": ".ch/docs/design-docs/department-mode.md" }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_auto_open_group_chat",
-      "name": "产研部启动后打开总监群聊",
-      "description": "新建总监根仅在可信组织注册及真实会话绑定成功后，用已绑定 taskId 请求现有记录驱动群聊协调器；打开异步且错误只记日志，不阻断总监执行。配置准备、组织注册或会话绑定失败不展示。Loop+ 适配器根据宿主任务记录跳过部门组长在启动、继续和澄清时的独立群聊自动打开；组长从总监群聊内的弹窗入口打开，澄清请求仍可处理。可信部门组长聊天气泡隐藏打开 Loop 群聊，历史与实时消息一致，不修改持久消息；普通 Loop/Loop+ 的自动打开和原入口保留。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extension.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimecomposition.test.ts"
-        },
-        {
-          "path": "src/extensionHost/loopPlusRuntimeAdapter.ts"
-        },
-        {
-          "path": "src/test/extensionHost/loopPlusRuntimeIntegration.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "界面规格"
-        },
-        {
-          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "启动后自动打开总监群聊"
         }
       ]
     },
@@ -8738,7 +7243,7 @@
       "id": "plugin.rule.loop_plus_latest_attempt_fifo_and_parent_budget",
       "name": "Loop+ 最新尝试准入与父任务派发预算",
       "kind": "business_rule",
-      "description": "兼容 v1 依赖快照，并以前置任务的最新 attempt 决定后继准入。普通 Loop+ 的前置执行成功即可放行，完整验收和免验收报告确认继续参与父任务完成判断。产研部仍要求前置验收通过或确认免验收报告。完整决策先登记并持久化，再提升当前合格的待派发项，保存启动预留后启动。新验收批次按依赖选序并冻结，报告按 FIFO 确认。重新派发前置后，待派后继按最新尝试判断，独立工作可填槽。派发与重派次数按父任务统计，重试、恢复及队列提升不重复计数。",
+      "description": "兼容 v1 依赖快照，并以前置任务的最新 attempt 决定后继准入。前置任务的最新 attempt 须执行成功（outcome=completed）且未关闭；准入不等完整验收或免验收报告确认，两者仍参与父任务完成判断。完整决策先登记并持久化，再提升当前合格的待派发项，保存启动预留后启动。新验收批次按依赖选序并冻结，报告按 FIFO 确认。重新派发前置后，待派后继按最新尝试判断，独立工作可填槽。派发与重派次数按父任务统计，重试、恢复及队列提升不重复计数。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -8911,289 +7416,17 @@
       ]
     },
     {
-      "id": "plugin.rule.department_roster_visibility",
-      "name": "部门群聊成员按可信当前任务限定可见范围",
-      "description": "总监群聊显示总监和全部组长，不显示员工明细。每个组长行展示对应组长群聊的 Loop+ 任务状态汇总，包含组长主任务和本组子任务。员工明细仅在对应组长群聊查看，且始终显示，无展开/收起功能。逐组额度配置仅在顶部工具栏的分配员工弹窗内提供，不在成员面板内展示编辑，不提供恢复均分按钮。弹窗仅有右下角统一保存并关闭按钮和右上角复用通用 SVG 的关闭按钮；多个变更按组串行写入并等待宿主持久回执，全部成功后关闭，失败保留未完成草稿供重试且不回滚已确认项；关闭或 Escape 丢弃未保存草稿。组长群聊仅将宿主可信当前 state.task.id 与 department.leaders[].taskId 精确匹配，显示本人及本组员工，不显示总监或其它组；本组额度只读。未匹配时显示空状态，不回退其它组；本组无员工保留空组提示。组长行不重复显示打开本人群聊入口，员工状态及验收定位、返回总监群聊导航保留。主题、头像尺寸、间距及 hover/focus/disabled、窄屏抽屉沿用现有组件。此显示过滤不建立授权，宿主仍独立核验真实记录、唯一归属、workspace 和 taskId/instanceId 及 await 后副作用/回包。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "群聊成员可见范围（2026-11-18）"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md",
-          "anchor": "分配员工弹窗"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": "src/webview/loopGroupChatPanel.ts"
-        },
-        {
-          "path": "src/test/loop/departmentGroupChatPanel.test.ts"
-        },
-        {
-          "path": "scripts/department_group_chat_smoke.cjs"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_group_chat_title",
-      "name": "部门群聊短标题",
-      "description": "总监群聊标题为产研部群聊。组长群聊按可信总监记录中关联模块的位置从 1 编号，页头、Webview 标签页与组长弹窗使用同一短标题。缺失或尚未创建的群聊不影响其它组长的编号。总监群聊副标题只显示当前任务 ID，与 Loop+ 群聊一致。组长群聊副标题显示模块名与任务 ID。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.chat_panel"
-      ],
-      "source_refs": [
-        {
-          "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md"
-        },
-        {
-          "path": "src/extensionHost/departmentGroupChatProjection.ts"
-        },
-        {
-          "path": "src/webview/loopGroupChatPanelRenderer.ts"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_codex_leader_callback_fragments",
-      "name": "Codex组长流数据回调有界分片与完整消费确认",
-      "description": "仅白名单流数据回调超出64KiB时可在原继承私有IPC分片；物理帧上限不变，JSON args单项8MiB、未完成及未确认累计16MiB、32个逻辑槽、每片24KiB原始字节、每回调最多342片。原token/identity/全局sequence/当前invocation先认证，再核对片序、数量、长度、摘要、base64及UTF-8/JSON完整性；按初始到达顺序调用原消费者，完成消费后仅对首片序号ACK一次。小回调沿原路径，onRequest、日志及控制回调不豁免，onRequest不加入通知barrier。坏片/缺片/超限/序列化或断连不升级终态或清理；回调失败诊断只记录白名单名称、逻辑序号和固定原因分类，未知异常统一记为unknown，不记录回调参数、异常正文或凭据；单次grant、原Owner receipt及容量门禁不变。此为本轮源码合同，安装版EH长输出待集成验收；历史前三组ACK失败首因未证实。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/runtime/departmentleadercodexcontract.ts"
-        },
-        {
-          "path": "src/runtime/departmentleadercodexownerworker.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentleadercodexbootstrap.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentleadercallbackprotocol.test.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentleadercodexowner.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-leader-native-owner.md"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_balanced_round_dispatch",
-      "name": "产研部总监均衡分轮派工",
-      "kind": "business_rule",
-      "description": "总监按业务模块或可独立交付的场景划分同一需求。每项交付归一位组长负责实现、验收和返工。就绪且写入相容的模块在单次派发上限内同轮启动，组长人数和余额仅作参考。各组按统一根方案独立并行验收并汇报证据，总监核对目标覆盖并补派新就绪项。只剩一项或真实强耦合时由一组完成。跨组集成缺口归一位组长补验。宿主检查申报的写入和互斥资源，同批冲突在登记前交总监重排。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.loop_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentprompts.ts"
-        },
-        {
-          "path": "media/prompt-rules/department/director.md"
-        },
-        {
-          "path": "media/prompt-rules/department/leader.md"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extensionHost/loopOrchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentproductioncomposition.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "总监均衡分轮派工"
-        },
-        {
-          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "总监均衡分轮派工"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_prefer_compliant_continuation",
-      "name": "产研部优先合规替代与继续推进",
-      "description": "总监 Loop 与组长、员工 Loop+ 共用防阻塞提示。授权内可逆低风险事项默认继续；素材授权不明时优先选许可明确且适用的替代并记录来源。真实授权边界不变。先安全修复或推进独立工作，必交目标无合规替代且无工作可推进才按原流程报告阻塞，不改变状态机、重试与验收。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.loop_task"
-      ],
-      "source_refs": [
-        {
-          "path": "src/departmentprompts.ts",
-          "anchor": "buildDepartmentRolePrompt"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md",
-          "anchor": "防阻塞与真实授权"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_wait_vs_blocked",
-      "name": "产研部总监区分等待汇报与真实阻塞",
-      "kind": "business_rule",
-      "description": "总监沿用经典 Loop 决策格式，协调回合由部门事件触发，轮次用于记录。任一组长阻塞结算立即唤醒总监，跳过阻塞汇报到达前发出的在途回合决策，串行复核新状态。总监可在 waiting 附带 directorLeaderRecovery，宿主核对同一部门归属、任务 ID、当前代次、needs-review、原会话、清理与容量后，以新代次把恢复步骤交给原 Loop+。显式停止、未确认清理、失败上限及待确认澄清关闭自动续接。只需等待活跃组长时使用 waiting。无运行组长且存在失败汇报时，同一批失败代次允许一次自动复核，随后没有可执行决策则暂停待审。真实整体阻塞仍走澄清或暂停。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.loop_task",
-        "plugin.extension_host"
-      ],
-      "source_refs": [
-        {
-          "path": "src/extensionHost/loopOrchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/promptRunRuntime.ts"
-        },
-        {
-          "path": "src/extensionHost/loopTaskStateMachine.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentruntimecomposition.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentorchestration.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentlifecyclediagnostics.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentruntimecomposition.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/loopMainDecisionParsing.test.ts"
-        },
-        {
-          "path": "src/test/extensionHost/departmentlifecyclediagnostics.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-mode.md"
-        },
-        {
-          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "产研部总监等待汇报与真实阻塞分流"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_director_decision_progress",
-      "name": "产研部总进度按组长权重实时投影",
-      "kind": "business_rule",
-      "description": "总监派发的新组长模块提供 1–100 整数 progressWeightPercent。增派时可按已登记模块 ID 提交 directorProgressWeights，与本轮派工一并保存，调整后的总权重不超过 100。全部模块都有有效权重时，群聊按可信组长总体进度计算 Σ(模块权重 × 组长进度)/100。权重代表整体目标的绝对份额，缺少可信组长进度的模块贡献 0。历史模块缺权重时沿用已保存的 loopProgressPercent。组长记录更新后重建已打开的总监群聊投影，组织完成门禁通过后固定显示 100%。",
-      "status": "active",
-      "applies_to": ["plugin.department_task", "plugin.chat_panel", "plugin.extension_host"],
-      "source_refs": [
-        { "path": "src/extensionHost/loopOrchestration.ts" },
-        { "path": "src/extensionHost/departmentorchestration.ts" },
-        { "path": "src/extensionHost/departmentruntimecomposition.ts" },
-        { "path": "src/extensionHost/departmentGroupChatProjection.ts" },
-        { "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts" },
-        { "path": "src/extensionHost/loopTaskStateMachine.ts" },
-        { "path": "src/extensionHost/promptRunRuntime.ts" },
-        { "path": "src/loopTaskStore.ts" },
-        { "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md" },
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "总监群聊按组长权重实时计算总体进度" },
-        { "path": "src/test/extensionHost/departmentproductioncomposition.test.ts" },
-        { "path": "src/test/loop/departmentGroupChatHost.test.ts" },
-        { "path": "src/test/extensionHost/loopMainDecisionParsing.test.ts" },
-        { "path": "src/test/extensionHost/loopTaskStateMachine.test.ts" },
-        { "path": "src/test/loop/loopTaskStoreCoreCoverage.test.ts" }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_codex_employee_callback_delivery",
-      "name": "产研部 Codex 员工回调分片与消费确认",
-      "kind": "business_rule",
-      "description": "固定员工 Owner 以原 executionId 绑定唯一调用，复用组长私有回调分帧协议。工具输出兼容字段可能使原生小帧映射为大回调；按 UTF-8 字节和同时在途预算分片，宿主校验原 token、identity、连续序号、回调关联、长度与摘要，重组后按序只消费一次并确认首片。原通知消费者结算前不继续读取通知，独立请求不计入该读取门禁；缺片或未确认消费不构成终态排空和清理证据，不改变执行授权、重试或容量释放规则。",
-      "status": "active",
-      "applies_to": [
-        "plugin.department_task",
-        "plugin.extension_host",
-        "plugin.local_cli"
-      ],
-      "source_refs": [
-        {
-          "path": "src/runtime/departmentcodexownerworker.ts"
-        },
-        {
-          "path": "src/extensionHost/departmentcodexbootstrap.ts"
-        },
-        {
-          "path": "src/runtime/departmentleadercodexcontract.ts"
-        },
-        {
-          "path": "src/test/runtime/departmentcodexbootstrap.test.ts"
-        },
-        {
-          "path": ".ch/docs/design-docs/department-codex-production-bootstrap.md",
-          "anchor": "消费和资源事实"
-        }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_leader_group_chat_session",
-      "name": "组长群聊沿用组织执行会话",
-      "description": "组长群聊提问与调度回合同用按 Tab 排队的执行入口。新 Loop+ 组长在同一普通会话中处理提问；历史 Owner 组长仍核对原会话和代次并跳过普通压缩。群聊继续向当前组长调度器提交需求，已正常停止的组长经总监组织入口继续。",
-      "status": "active",
-      "applies_to": ["plugin.department_task", "plugin.chat_panel"],
-      "source_refs": [
-        { "path": "src/extension.ts" },
-        { "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts" },
-        { "path": "src/extensionHost/promptInteractiveRuntime.ts" },
-        { "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md" }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_loop_plus_execution",
-      "name": "新产研部组长和员工复用普通 Loop+",
-      "description": "新根固化 executionMode=loop-plus，组长继承且与根一致。主回合、员工执行、停止、失败复核、会话续接和正常验收归普通 Loop+；组织只做编排、占用统计和汇报，不用独立 Owner 账本、清理回执或员工额度准入。员工以真实工作区为执行目录，Grok 和 DSH 沿用原会话目录。历史无标记任务继续遵循 Owner 规则，不迁移或自动重跑。",
-      "status": "active",
-      "applies_to": ["plugin.department_task", "plugin.extension_host"],
-      "source_refs": [
-        { "path": "src/department.ts" },
-        { "path": "src/extension.ts" },
-        { "path": "src/extensionHost/departmentorchestration.ts" },
-        { "path": "src/extensionHost/loopPlusRuntimeAdapter.ts" },
-        { "path": ".ch/docs/design-docs/department-mode.md" }
-      ]
-    },
-    {
       "id": "plugin.rule.group_chat_bubble_clipboard",
       "name": "群聊气泡经宿主复制纯文本",
       "description": "群聊正文支持整条原文复制和选区复制，提问气泡仅支持选区复制，编辑框不拦截。组长弹窗不放宽沙箱；转发经过现有 frame、通道和 task/instance 校验，宿主仅接收有界非空文本。",
       "status": "active",
-      "applies_to": ["plugin.chat_panel"],
+      "applies_to": [
+        "plugin.chat_panel"
+      ],
       "source_refs": [
-        { "path": "src/webview/loopGroupChatPanel.ts" },
-        { "path": "src/webview/departmentGroupChatModal.ts" },
-        { "path": ".ch/docs/design-docs/department-group-chat-ui-contract.md" }
+        {
+          "path": "src/webview/loopGroupChatPanel.ts"
+        }
       ]
     },
     {
@@ -9202,33 +7435,19 @@
       "kind": "business_rule",
       "description": "冷宿主停止对账仅对同任务中唯一匹配的开放 subtaskId/attemptId 成功回执结算；陈旧、重复、歧义、跨任务或不匹配回执不改变原失败/停止结果。停止门禁保留，验收事件进入原 reviewQueue，免验收报告进入原 reportQueue FIFO；成功结算与回执清除同次持久化，提交失败不得先消费回执。停止对账不启动或准入 CLI，pending 仅在明确续跑后按原规则处理。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.extension_host"],
-      "source_refs": [
-        { "path": "src/extensionHost/loopPlusOrchestration.ts" },
-        { "path": "src/test/extensionHost/loopPlusOrchestration.test.ts" },
-        { "path": ".ch/docs/design-docs/loop-crash-recovery.md" }
-      ]
-    },
-    {
-      "id": "plugin.rule.department_producer_observation_diagnostics",
-      "name": "组长 producer 观察拒绝使用固定原因日志",
-      "kind": "business_rule",
-      "description": "producer 观察拒绝记录固定 reason，启动校验拒绝记录固定 phase 与 reason，均关联 rootTaskId、leaderTaskId 和 generation。组长 bootstrap 会话持久化或绑定失败附加 sessionBindingStep。已封闭执行的回执依赖原持久身份与原客户端，活动 Tab 可以已释放。日志用于定位，不提供接管、自动重跑或清理授权。",
-      "status": "active",
       "applies_to": [
-        "plugin.department_task",
+        "plugin.loop_task",
         "plugin.extension_host"
       ],
       "source_refs": [
         {
-          "path": "src/extensionHost/departmentexecutionproducer.ts"
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
         },
         {
-          "path": "src/test/extensionHost/departmentinteractiveruntime.test.ts"
+          "path": "src/test/extensionHost/loopPlusOrchestration.test.ts"
         },
         {
-          "path": ".ch/docs/runbooks/local-development.md",
-          "anchor": "产研部 Codex 组长回调故障"
+          "path": ".ch/docs/design-docs/loop-crash-recovery.md"
         }
       ]
     }

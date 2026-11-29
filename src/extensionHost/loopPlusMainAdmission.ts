@@ -16,15 +16,13 @@ function readParent(readTask: ReadTask, taskId: string): LoopTaskRecord {
   throw loopPlusMainFailure("LOOP_PLUS_PARENT_UNAVAILABLE");
 }
 
-/** Shared with employee admission so a transient identity lock does not allocate a second backoff budget. */
 export const loopPlusIdentityRetryDelaysMs = [50, 100, 200, 400, 800, 1600, 2400, 2400, 2400];
 
 export function sameLoopPlusMainParent(original: LoopTaskRecord, current: LoopTaskRecord): boolean {
   return original.id === current.id && original.taskStoreFile === current.taskStoreFile
     && original.workspaceKey === current.workspaceKey && original.cli === current.cli
     && (!original.sessionId || original.sessionId === current.sessionId)
-    && original.schedulingMode === current.schedulingMode && original.departmentInvalid === current.departmentInvalid
-    && JSON.stringify(original.department) === JSON.stringify(current.department);
+    && original.schedulingMode === current.schedulingMode;
 }
 
 export async function withLoopPlusMainAdmission(

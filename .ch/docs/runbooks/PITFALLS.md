@@ -1,25 +1,14 @@
 # 避坑指南索引
 
-## 部门启动竞态夹具与诊断错误码
+## Loop+ 子任务已交付仍显示中断或运行中
 
-- 测试组长 Owner 在就绪前关闭时，延迟原始 IPC 准备消息，然后放行真实 Worker。跨窗口配置锁已移除，持锁无法控制就绪顺序。回归见 `src/test/extensionHost/departmentleaderprocessbootstrap.test.ts`。
-- 同样符合错误码格式的文本也可能含有敏感信息。生命周期日志只保留已登记的确切错误码。回归见 `src/test/extensionHost/departmentlifecyclediagnostics.test.ts` 和 `src/test/extensionHost/departmentproductioncleanupperformance.test.ts`。
+- 按任务、子任务和 attempt 核对调度快照、活动执行、启动预留和完成回执。`claimed` 只证明曾认领。当前沟通文件若指向空模板，可在同一任务的沟通目录查找原轮次报告，结合交付摘要和产物验收。
+- 恢复回归要检查每次发布给面板的状态。控制器先登记，验收队列、活动 ID 与继续消息在同一更新中保存，再启动主任务。覆盖写盘失败后重试、迟到回调及连续刷新，确认原交付只验收一次。[Loop+ 恢复设计](../design-docs/loop-crash-recovery.md)
 
-## 部门员工已交接但标签仍保留
+## Loop+ 子任务完成已提交但标签仍保留
 
-- 先核对员工 attempt 的完成事件是否已持久化，再核对执行时绑定的标签身份。普通产研部 Loop+ 员工的完成关页与普通 Loop+ 共用资格判断。独立 Owner 模式按原执行回执关页。
-- 宿主回归要读取持久化标签列表，确认完成的员工标签已移除且总监标签仍在。只检查群聊终态或任务验收结果会漏掉标签残留。端到端入口见[产研部冷启动验证](department-cold-start-verification.md#当前-loop-宿主回归)。
-
-## 开发构建清空 dist 会中断新员工准备
-
-- 开发宿主会按磁盘路径启动员工 Worker。源码仓构建先删 `dist/` 时，已在内存运行的宿主可能正常接收组长决定，却在员工绑定前报 `department-codex-owner-channel-unobservable`。先核对准备记录是否仍未绑定，再对照构建时间和 Worker 文件，区分会话启动后的 IPC 大回调失联。
-- 开发构建保留现有产物，类型检查通过后才写输出。需要清理旧文件或打包时，先退出使用该目录的宿主，或使用独立构建副本。对照验证见 [员工 Worker 构建修复](../exec-plans/completed/2026-11/2026-11-19-bugfix-employee-worker-build-gap.md)。
-
-## 部门组长在原生调用前报 leader-invocation-invalid
-
-提示词包含 Loop+ 协议、上下文和用户需求，序列化后的 UTF-8 大小可能轻易超过 48 KiB；英文字符数不能代替字节数。旧部门 Codex/OpenCode invocation 有额外 48 KiB 限制，私有 IPC 还有 64 KiB 限制，触发后会表现为 `DEPARTMENT_NATIVE_UNKNOWN` 并停止调度，不能据此判断模型服务故障。
-
-现行合同不设置部门提示词长度上限、不截断，宿主与 worker 同步验证精确 invocation 数据帧；员工准备预算也排除提示词。排查时同时核对两端构建，不能只去掉入参校验后让下一层传输继续拒绝。回归见 `departmentleaderinvocation.test.ts`、`departmentleadercodexowner.test.ts` 和 `departmentleaderproductionhost.test.ts`；真实 CLI/公开入口证据边界应单独记录。不要通过删锁或改用户任务状态绕过失败。
+- 核对完成事件是否已持久化，以及当前标签仍否对应完成时捕获的任务、子任务、attempt 和会话。若标签已换绑，不关闭新标签。
+- 宿主回归分别断言完成事件和标签是否实际移除；只检查群聊终态或验收结论会漏掉关页问题。诊断见[子任务完成但标签仍保留](loop-plus-stop-diagnosis.md#子任务完成但标签仍保留)。
 
 ## 暂停通知先于真实任务和配置租约收尾
 
@@ -30,11 +19,6 @@
 这个文件用于记录仍有行动价值的真实踩坑。starter 默认不预置条目，也不为空内容预建模块分片。
 
 历史复盘（已修复、已废弃、仅历史版本有效）先放在 [PITFALLS_HISTORY.md](./PITFALLS_HISTORY.md)。
-
-## 组长会话的本地键用于定位对话
-
-- 现象：组长的回合已经成功，通用自动压缩或群聊提问仍报 `interactive-session-resume-blocked` 和 `missing-remote-id`。
-- 排查：先核对同一组长任务是否有 `executionSession`。本地 Tab 键用于定位消息，原生会话受部门 Owner 与代次管理。调度回合和提问共用原 Owner，组长跳过通用自动压缩。
 
 ## Loop+ 成功提交不能与展示刷新共用失败契约
 
@@ -261,10 +245,7 @@
 
 ## 角色表单模式切换须先失效再完整同步
 
-- 现象与依据：本次表单 lp6 发现本地离开/返回部门、宿主 panel 尚未回传时旧候选/保存可被接收；lp7 修复令牌后又漏掉完整模型同步，Codex 转 Loop 仍显示普通单模型、Loop 组隐藏禁用。lp8 先失效再调用完整同步后接受，见[归档计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-model-form.md)。
-- 规避：本地模式变更先递增代次并撤销在途候选/保存，再走已有 `syncModelSelectorByInteractiveMode`，不能以局部部门 render 替代或等待下一条 panel；回归必须实际触发 change 且不回传 panel，检查模式专属控件显隐/disabled、节点身份及迟到回执。跨 CLI 快照加载沿[既有规则](#子模型配置加载不能依赖先访问目标-cli)，不重复实现。
-- 后续初始化竞态：如果 change 先渲染发候选、后发模式设置，真实宿主会在候选异步读取期间递增选择修订，首次模型下拉因候选过期一直禁用；切换角色 CLI 才恢复。必须先发送模式设置，再失效令牌/完整同步；批量 panel 应等模型、力度和模式归一化设置全部发出后再请求部门候选。回归将同批 Webview 消息按发送顺序交给真实宿主处理器并发执行，不能逐条 await 或仅手工回填成功候选，否则会掩盖竞态；见[后续修复计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-form-initialization.md)。
-- 夹具握手：lp9 的群聊权限回归只等待 setImmediate，无法保证 setTimeout(0) 的加载握手先完成；应 await 既有 h.domReady 再注入操作，不改权限断言或以最后一条异步消息猜就绪。首次 293 项失败及修复后整文件 37 项通过按原时点保留；生成 Webview/Node 夹具不证明真实 EH/CLI。
+- 群聊宿主在收到 `loopGroupChatChat:domReady` 后才发布待推送状态。夹具应等待或显式发送当前代次的握手，再注入群聊操作；不能用 `setImmediate` 推断 Webview 已就绪。Node 夹具不证明真实扩展宿主或 CLI 行为。
 
 ## 子模型配置加载不能依赖先访问目标 CLI
 
@@ -886,10 +867,8 @@
 
 ## Grok Loop+ 续接必须保留原工作目录
 
-- 现象：Grok 员工首轮成功，续跑可能报 `department-interactive-session-conflict`。同一 session ID 在新 cwd 下会触发 `session/load` 的 `Path not found.`；普通启动回退新建后，部门 Owner 正确拒绝替换原绑定。
-- 排查：先核对同一子任务两轮的原生会话和执行目录。不要关闭 Owner 冲突校验，也不要把恢复失败按新会话成功处理。
-- 规避：Loop+ 将不透明执行目录标识随 Grok 会话持久化，跨轮次与跨子任务续接复用该根。升级兼容先在 Grok 原生索引内找唯一匹配的旧版临时根；只有受支持生成路径、会话元数据和根状态都能核实时，才沿原 cwd 恢复并持久化该 cwd。找不到、匹配不唯一或根包含未知内容时，用明确标注的新会话继续当前子任务，仅在 Owner 校验原 Grok 会话绑定仍一致后更新绑定；不删除 Grok 历史。已有根标识会话的严格恢复失败仍停止，不降级新会话。
-- 证据：`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`；[真实 Grok 探针和回归记录](../exec-plans/completed/2026-11/2026-11-19-bugfix-grok-loop-session-cwd.md#验证结果)。
+- 同一原生会话在不同 cwd 下可能无法 `session/load`。先核对同一子任务两轮的原生会话和实际执行目录；不要把新会话当成旧会话续接成功。
+- Loop+ 在同一子任务跨轮续跑或跨子任务复用会话时沿用已保存的 Grok 执行根。缺少根信息的旧会话，仅当能核实唯一旧临时根时才沿原 cwd 恢复，否则用明确标注的新会话继续，不删除 Grok 历史。已有根信息的严格续接失败不降级新会话。
 
 ## Windows 不能把 ~/.codex 当作真实路径
 
@@ -966,8 +945,6 @@
 - 目录用 junction，顶层文件优先 `fs.linkSync`；跨盘把临时根放到工作区 `.sinitek-loop-tmp`。
 - 链接失败再回退文件 symlink，仍失败则返回可读错误。
 - Loop 临时根必须先按登记身份撤销链接，再非递归删除空目录；不得调用通用的递归 `removePathBestEffort`。Windows junction 使用非递归 `rmdirSync`，文件硬链接和其他符号链接使用 `unlinkSync`。未知内容或身份变化保留现场并记录 `loop-subtask-execution-root-cleanup-skipped`。OpenCode overlay 仍使用原有 best-effort 清理；占用中的路径不得抛出到任务结果。
-- 员工即使已输出结论，在隔离工作目录内留下构建目录仍会让非递归删除返回 `ENOTEMPTY`。排查时将员工 CLI 会话记录的实际 cwd 与原 Owner 的 `cleanup-failed` 记录对照，并只读检查剩余内容。员工提示要求将临时产物放在当前工作目录之外，需验收的证据保存在任务约定的位置。
-- 空工作区真实复跑发现，临时链接根只能转发已有顶层项，相对路径新建的源码会留在临时根。若出现 `ENOTEMPTY` 且验收找不到源码，比较真实工作区和员工 cwd 的顶层文件。新产研部 Loop+ 员工直接以工作区为 cwd，Grok 和 DSH 仍沿用各自的续接目录。
 - 不假设所有 Node/Electron 版本的递归删除都会把 junction 当成不可遍历链接。清理测试必须在销毁源夹具之前断言真实源目录、文件内容和本轮修改仍存在，并覆盖根替换、链接替换、并发根和启动中途失败。
 - 旧版遗留临时根可能仍含指向真实项目的 junction，不要直接递归删除 `.sinitek-loop-tmp`。本次修复不自动迁移或清扫旧残留，也不提供文件恢复功能。
 
@@ -1151,10 +1128,6 @@ rm -r "$result_directory"
 - `src/extensionHost/modelSettings.ts`
 - `src/test/session/sessionMessageActions.test.ts`
 - `src/test/webview/opencodedualmodelwebview.test.ts`
-
-## 产研部 Codex 员工工具输出超过单帧会伪装成通道失联
-
-遇到 `department-codex-owner-channel-unobservable` 时，先只读核对原 Owner 是否已绑定以及原生会话是否有 `task_started`，不要把该错误直接归因于 worker 启动失败。去掉正文后对齐工具完成时间与报错时间，按兼容转换后的 UTF-8 字节测量：约 50 KiB 的 `aggregatedOutput` 加上 `aggregated_output` 后即可超过 64 KiB。员工与组长应复用同一有界分片和消费确认协议；不要仅放大帧限、截断工具输出或用新 Owner 重放旧 attempt。完整清理仍需要原 Owner 的凭证。
 
 ## Codex app-server 残留进程会把 spawn 失败放大成 EAGAIN
 
@@ -3074,49 +3047,10 @@ rm -r "$result_directory"
 - 标签切换和关闭回退先发送目标消息，再等待配置恢复；长历史和连续指令组都须分批，不能为维持折叠组把整个指令长串塞入一批。
 - 回归入口：`src/test/extensionHost/loopPlusRuntimeWiring.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`、`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/webview/clipagescriptruntimecoverage.test.ts`。页面验收复用 `chromium-playwright-smoke` skill：`.agents/skills/chromium-playwright-smoke/SKILL.md`。
 
-## 部门旧宿主持有来源时不要清理 owner marker
-
-- 现象：新 Extension Host 启动产研部任务时提示“部门受控任务来源无法取得独占所有权或尚需恢复，拒绝启动”。多个窗口共享 `department-tasks-v1`；另一个有效宿主持有 owner marker 时，该根不能同时再被新宿主 claim。
-- 处理：走 `createDepartmentProductionTaskStoreForHost`。确认仅为独占 claim 冲突后，新宿主改用另一登记的空来源，或创建独立空目录并在共享 writer gate 下追加目录。保留旧来源、任务、marker、身份和墓碑，不按 PID/时间删锁、不尝试接管或重放旧任务。
-- 边界：未知 owner、损坏/锁定 catalog、非空或重叠来源、未完成事务仍拒绝。仅当未发布 catalog 结构有效且全部旧登记来源根已消失时，才允许新空来源恢复完整身份目录并保留墓碑。
-- 验证：`node --test dist/test/extensionHost/departmentHostTaskStore.test.js dist/test/extensionHost/departmentProductionTaskStore.test.js dist/test/loop/loopTaskIdentityCatalog.test.js dist/test/extensionHost/departmentOwnedTaskSource.test.js dist/test/extensionHost/departmentOwnedSourceController.test.js dist/test/extensionHost/departmentOwnedTaskRepository.test.js`；隔离 HOME 子进程覆盖旧 owner 存活及已退出情况。
-
-## 部门角色必须复用 Loop / Loop+ 的全部 CLI 能力
-
-- 现象：组长启动报 `department-producer-role-or-task-invalid`，尤其是组长或员工选择 Grok/Claude 等 CLI 时。
-- 根因：产研新增层另设 Codex/OpenCode 白名单，未接入现有交互 runner；只放开配置仍会在主任务 native session 校验和代次 authority 绑定时失败。
-- 修复：共用 `CLI_LIST`，其余五种通过 `departmentinteractiveruntime.ts` 接入原 ledger、authority 和 Owner；不重造 CLI 协议。ACP 在握手后、prompt 前绑定；Claude 使用原生 `--session-id` UUID，在 SDK 启动前绑定。本地 `local_` 键不得冒充 native ID。
-- 清理：捕获真实 runner，并等待原 child `close` 或 Claude SDK iterator 排空；DSH/Kimi 重复清理观察不能取消仍在等待的信号升级。使用 adapter 资源管理的部门员工也要等原 Owner 观察成功，再清理目录/Tab 和归还名额。
-- 验证：`departmentinteractiveruntime.test.ts` 覆盖全部通用组长、多轮、混合员工、停止、失败及真实免费 Grok ACP 子进程；配置/Webview 覆盖七种可选，Claude 回归检查 UUID 授权先于 SDK 启动。验证不修改用户旧任务或 Owner/容量文件；当前安装版须另行加载源码构建结果。
-- 记录：本方案取代早先只允许两种 CLI 的临时处理，见[修复计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-all-cli-execution.md)。
-
-## 组长完成但总监汇报组织状态失败
-
-- 排查时对读组长任务的 `status`、最新子任务尝试的 `disposition`、最终需求覆盖、组织成员状态和容量占用。成功且已确认的免验收汇报在调度器中使用 `reported`，正式验收使用 `reviewed`。
-- 完成判定应覆盖两种合法终态。保持修复链的正式验收要求，并独立核对 Owner 清理和容量。旧误判由通过核验的组织恢复修正，历史总监消息继续作为原始记录。
-
-## 员工清理观察拒绝在下一轮表现为组长无可执行代次
-
-- 在同一根与组长代次下关联 `department-employee-capacity` 的 `retained/evidence-rejected` 和随后组长 `leader-member-not-running` 事件。`DEPARTMENT_NATIVE_UNKNOWN / department-producer-no-live-generation` 是后果，不一定是本次组长调用的 CLI 故障。
-- Owner 状态 `cleanup-failed` 且无回执只证明清理未确认，不能据此推断哪条清理事实失败或伪造旧任务已可继续。现在新组织复用普通 Loop+；对旧任务保留原记录，不通过补回执或自动重跑解除阻塞。
-
-## 部门 Owner 共享身份锁短暂争用会使 Loop 任务不可读
-
-- 现象：产研部 Loop 轮次追加失败，随后群聊操作提示“未找到 Loop 任务”；总监或组长任务/容量快照仍显示 `running`，但 Owner 路由已不可用。
-- 根因与边界：普通更新原先对共享 `transaction.lock` 有界重试，部门 Owner 写入在抢锁 `EEXIST` 时立即失败；Owner 仓储会 fail closed，因此瞬时争用可让后续受控读取全部返回空。本次历史日志没有记录第一次 owner commit 的内部失败原因，故不能断言 2026-11-25 的具体追加失败一定由锁争用触发。
-- 修复：Owner 仅对确认的共享锁 `EEXIST` 等待最多 100ms、最多重试三次；持续锁、损坏 catalog、实际写入失败或发布未确认仍拒绝。不会按 PID、mtime 或年龄清锁，也不会自动恢复已经封闭的历史 Owner。
-- 排查：按同一 task ID 和时间关联 `loop-main-round-run-error`、`loop-task-owner-route-rejected`、`department-task-route-rejected`、`loop-task-owner-write-contention-resolved` / `loop-task-owner-write-contention-rejected`、`department-capacity-persist-failed` 与 `department-lifecycle-persistence-failed`。新日志仅包含操作、固定原因类别、重试次数和耗时；不含任务正文、会话或路径。
-- 停机时先停止并等待部门执行器排空，再撤销 Owner 路由。排空无法确认时保留 owner marker，并检查 `department-shutdown-drain-unconfirmed` / `department-owner-close-blocked`；不要把 Owner 关闭当作执行器已结束的证明。
-- 处置：先确认群聊读取失败是“真实不存在”还是 Owner 路由拒绝；再核对 task record、部门 runtime snapshot 与实际执行器/Owner receipt。不要仅凭持久 `running` 状态重派发、释放容量或手工把旧任务改成终态。
-- 回归：`node --test dist/test/extensionHost/departmentProductionTaskStore.test.js` 覆盖短锁释放后成功与未知持续锁下拒绝并保留锁。
-
 ## 普通 Loop+ 验收后暂停且无法继续
 
 按任务和同一时间窗核对 `loop-plus-consumer-failed`、普通存储拒绝原因及目标任务的 `seenAttempts`。若已出现 `reviewed / failed / repairRequired`，验收结论已落盘，待办是同一逻辑子任务的返工。单独的 `identity-lock-present` 日志无法识别持锁方或哪一步写入受阻。
 
 `loop-plus-acceptance-commit-busy` 表示当前消费者仍在等待身份锁。短时退避结束后由分钟巡检唤醒。父任务真正暂停时，群聊和主 Tab 可续跑，运行中的子任务继续独立收尾。针对验收、返工、停止以及快照变化的隔离回归见 `src/test/extensionHost/loopPlusHandoffContracts.test.ts`。
 
-## 产研部重启后太阳标签仍在运行
-
-- 在旧版本中，新宿主重新打开默认来源后，标签能直接读到旧 `running`，读取组长标签还可能触发普通 Loop 的中断写回。只测试已释放的独立历史目录会漏掉这条路径。
-- 使用 `node scripts/verify_department_conversation_host.js --restart-owned` 检查打开群聊前的首屏，再打开总监群聊和组长弹窗。`--restart-abrupt` 让持有默认来源的进程带标记退出。两项都核对显示结果以及任务文件和沟通文件的哈希。
+`loop-plus-acceptance-commit-busy` 表示当前消费者仍在等待身份锁。短时退避结束后由分钟巡检唤醒。父任务真正暂停时，群聊和主 Tab 可续跑，运行中的子任务继续独立收尾。针对验收、返工、停止以及快照变化的隔离回归见 `src/test/extensionHost/loopPlusHandoffContracts.test.ts`。

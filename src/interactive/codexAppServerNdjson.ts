@@ -1,6 +1,6 @@
 import type { Readable } from "stream";
 import { StringDecoder } from "string_decoder";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import type { CleanupResult } from "../cli/executionCleanup";
 
 const UNICODE_LINE_SEPARATOR = /[\u2028\u2029]/g;
 

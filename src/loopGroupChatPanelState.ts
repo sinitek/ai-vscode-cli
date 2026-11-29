@@ -15,10 +15,8 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
   mainModelRunning?: boolean;
   localExecutionInactive?: boolean;
-  executionUnverified?: boolean;
   readOnlyTranscript?: boolean;
   taskStatusLabel?: string;
-  pendingOrganizationStop?: boolean;
   buildLoopCompletedConclusionAndSummaryMarkdown: (task: LoopTaskRecord) => string;
   t: (key: any, params?: any) => string;
 };
@@ -39,7 +37,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
   };
   const runningTaskIds = deps.collectRunningLoopTaskIds();
   const controlState = resolveLoopTaskRunControlState(task, runningTaskIds);
-  const loopPlus = deps.executionUnverified ? null : projectLoopPlusPanel(
+  const loopPlus = projectLoopPlusPanel(
     task,
     deps.getActiveReviewEventIds?.(task.id) ?? [],
     deps.mainModelRunning === true,
@@ -68,7 +66,6 @@ export function buildLoopGroupChatPanelStateWithDeps(
       canSupplement: controlState.canSupplement,
       canContinue: controlState.canContinue,
       canStop: controlState.canStop,
-      ...(deps.executionUnverified ? { departmentExecutionUnverified: true } : {}),
     },
     rounds,
     chatMarkdown,
@@ -83,11 +80,6 @@ function buildLoopCombinedGroupChatMarkdown(
   deps: LoopGroupChatPanelStateBuilderDeps,
 ): string {
   const content = rounds[0]?.chatFile ? deps.readTextFileIfNonEmpty(rounds[0].chatFile) : null;
-  if (deps.pendingOrganizationStop) {
-    const statusLine = `- 任务状态：${deps.taskStatusLabel}`;
-    return content && /^- 任务状态：.*$/mu.test(content)
-      ? content.replace(/^- 任务状态：.*$/mu, statusLine) : `${content ?? ""}\n## 当前状态\n${statusLine}\n`;
-  }
   return content
     ? appendLoopGroupChatFinalStatusMarkdown(content, task, deps.taskStatusLabel ?? task.status)
     : renderLoopGroupChatFinalStatusMarkdown(task, deps.taskStatusLabel ?? task.status);
@@ -96,7 +88,7 @@ function buildLoopCombinedGroupChatMarkdown(
 function renderLoopGroupChatFinalStatusMarkdown(task: LoopTaskRecord, statusLabel: string): string {
   const finalStatusSection = buildLoopGroupChatFinalStatusSection(task);
   if (!finalStatusSection) {
-    return statusLabel === "执行状态待核实" ? `## 当前状态\n- 任务状态：${statusLabel}\n` : "";
+    return "";
   }
   return `## ${finalStatusSection.heading}\n${finalStatusSection.body}\n`;
 }
@@ -242,9 +234,9 @@ function buildLoopMainSubChatPanelRound(
     };
   }
   const activeSubtaskIds = deps.getActiveLoopSubtaskIds(task);
-  const mainRunning = !deps.executionUnverified && task.status === "running" && activeSubtaskIds.length === 0;
+  const mainRunning = task.status === "running" && activeSubtaskIds.length === 0;
   const mainTitle = `${getLoopMainSubChatMainTitle()} ${resolveLoopPanelProgressPercent(task)}%`;
-  const mainStatus = deps.executionUnverified ? "runtime_unverified" : mainRunning ? "running" : task.status;
+  const mainStatus = mainRunning ? "running" : task.status;
   const mainParticipant: LoopGroupChatPanelRound["participants"][number] = {
     id: "main",
     title: mainTitle,
@@ -256,7 +248,6 @@ function buildLoopMainSubChatPanelRound(
     lastStartedAt: resolveLoopMemberLastStartedAt(task, "main", mainStatus, task.updatedAt),
   };
   const classicSubtaskStatus = (subtask: LoopTaskRecord["subTasks"][number]): string => {
-    if (deps.executionUnverified) return subtask.status === "running" ? "runtime_unverified" : subtask.status;
     const interrupted = (subtask.status === "running" && deps.localExecutionInactive)
       || (subtask.status === "blocked" && activeSubtaskIds.includes(subtask.id));
     return interrupted ? "waiting_continuation" : subtask.status;
@@ -283,9 +274,9 @@ function buildLoopMainSubChatPanelRound(
     kind: "execution",
     label,
     loopRound: Math.max(1, task.currentRound || 1),
-    status: deps.executionUnverified ? "runtime_unverified" : task.status,
+    status: task.status,
     chatFile,
-    activeSpeaker: deps.executionUnverified || deps.localExecutionInactive ? undefined : buildLoopMainSubChatActiveSpeaker(task, deps),
+    activeSpeaker: deps.localExecutionInactive ? undefined : buildLoopMainSubChatActiveSpeaker(task, deps),
     startedAt: task.createdAt,
     completedAt: task.status === "completed" ? task.updatedAt : undefined,
     participants: [mainParticipant, ...subtaskParticipants],

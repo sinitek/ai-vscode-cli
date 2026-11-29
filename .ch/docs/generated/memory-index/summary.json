@@ -1,19 +1,17 @@
 {
   "active_plans": [
     {
-      "modified_at": "2026-11-25T08:06:35+00:00",
+      "modified_at": "2026-11-29T16:05:45+00:00",
       "path": ".ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md",
       "privacy_stripped_count": 0,
-      "read_tokens": 6173,
+      "read_tokens": 6164,
       "references": [
         "../../../../.agents/skills/vscode-extension-host-smoke/SKILL.md",
         ".ch/docs/TESTING.md",
         ".ch/docs/design-docs/cli-process-runtime.md",
         ".ch/docs/product-specs/FEATURE_INVENTORY.md",
         ".ch/docs/references/cli-runtime-reference.md",
-        "scripts/department_workspace_capacity_settings_smoke.cjs",
         "scripts/loop_plus_acceptance_navigation_smoke.cjs",
-        "scripts/verify_codex_owned_native_drain.js --live",
         "scripts/verify_zcode_runner_lifecycle.js --live",
         "src/cli/cliProcessRuntime.ts",
         "src/cli/cliRunArgStrategies.ts",
@@ -52,6 +50,15 @@
       ],
       "summary": "日期：2026-11-25 类型：bugfix 关联计划：`.ch/docs/exec-plans/completed/2026-11/2026-11-25-feature-loop-plus-subtask-acceptance-standards.md`（共同背景为 Loop+ 决策与交付可靠性；本计划区分拒绝类别并留存安全诊断，不更改独立验收责任） 状态：in-progress",
       "title": "Loop+ 主决策 JSON 格式诊断"
+    },
+    {
+      "modified_at": "2026-11-28T13:33:16+00:00",
+      "path": ".ch/docs/exec-plans/active/2026-11-28-bugfix-loop-subtask-minute-watchdog.md",
+      "privacy_stripped_count": 0,
+      "read_tokens": 170,
+      "references": [],
+      "summary": "日期：2026-11-28 类型：bugfix 状态：in-progress 负责人：Codex 关联计划：`../completed/2026-11/2026-11-28-bugfix-loop-subtask-resume-chat-status.md`（复用运行身份和群聊状态投影）",
+      "title": "每分钟核对子任务失联并交回主任务"
     }
   ],
   "claim_count": 129,
@@ -1880,7 +1887,7 @@
       "text": "被隐私标签包裹的内容会被脚本剥离；不要在摘要、事实或来源字段中重新写入敏感内容。"
     }
   ],
-  "generated_at": "2026-11-27T05:26:19+00:00",
+  "generated_at": "2026-11-29T16:05:45+00:00",
   "generator": "memory-indexer",
   "lessons": [],
   "memory_docs": [
@@ -1952,12 +1959,13 @@
       ],
       "last_verified_at": "2026-10-24",
       "memory_type": "event_memory",
-      "modified_at": "2026-11-27T03:08:31+00:00",
+      "modified_at": "2026-11-29T16:05:45+00:00",
       "path": ".ch/docs/memory/EVENT_MEMORY.md",
       "privacy_stripped_count": 0,
       "pyramid_level": "L2 event_memory",
       "read_tokens": 18,
       "references": [
+        "../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁",
         ".ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑",
         ".ch/docs/design-docs/loop-subtask-session-reuse.md",
         ".ch/docs/design-docs/vscode-cli-extension-runtime.md#Tab-运行状态与配置协调",
@@ -1965,18 +1973,7 @@
         ".ch/docs/exec-plans/completed/2026-10/2026-10-27-feature-kimi-config-simplification.md#2026-10-27-思考声明回归修复",
         ".ch/docs/exec-plans/completed/2026-10/2026-10-27-feature-kimi-model-management.md#当前结论",
         ".ch/docs/exec-plans/completed/2026-11/2026-11-04-docs-human-interaction-desktop-attention.md#验收与结果",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-19-bugfix-employee-worker-build-gap.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-20-bugfix-department-report-settlement.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-generation-response-size.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-leader-receipt-observation.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-leader-session-continuation.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-single-stop.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-stop-partial-drain.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-bugfix-department-stop-unconfirmed-feedback.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-21-feature-department-advisory-capacity.md",
         ".ch/docs/exec-plans/completed/2026-11/2026-11-23-bugfix-grok-loop-legacy-resume.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-27-bugfix-department-director-event-wakeup.md",
-        ".ch/docs/exec-plans/completed/2026-11/2026-11-27-bugfix-department-leader-blocker-recovery.md",
         ".ch/docs/runbooks/PITFALLS.md",
         ".ch/docs/runbooks/PITFALLS.md#loop-假完成必须核对轮次与会话所有权",
         ".ch/docs/runbooks/PITFALLS.md#macos-通知命令成功不等于实际展示",
@@ -2157,46 +2154,8 @@
     "L4 procedural_experience": 1,
     "operational_hot_zone": 4
   },
-  "observation_count": 4,
+  "observation_count": 5,
   "observations": [
-    {
-      "concepts": [
-        "open-loop",
-        "decision"
-      ],
-      "content_hash": "8f3107f15f76b52dc181023d06d38199c79338fd95730fc6b124770fcc241dc9",
-      "facts": [
-        "日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收",
-        "Modified at: 2026-11-25T08:06:35+00:00"
-      ],
-      "files": [
-        "../../../../.agents/skills/vscode-extension-host-smoke/SKILL.md",
-        ".ch/docs/TESTING.md",
-        ".ch/docs/design-docs/cli-process-runtime.md",
-        ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-        ".ch/docs/references/cli-runtime-reference.md",
-        "scripts/department_workspace_capacity_settings_smoke.cjs",
-        "scripts/loop_plus_acceptance_navigation_smoke.cjs",
-        "scripts/verify_codex_owned_native_drain.js --live",
-        "scripts/verify_zcode_runner_lifecycle.js --live",
-        "src/cli/cliProcessRuntime.ts",
-        "src/cli/cliRunArgStrategies.ts",
-        "src/cli/processArgv.ts"
-      ],
-      "id": "mem-8f3107f15f",
-      "modified_at": "2026-11-25T08:06:35+00:00",
-      "narrative": "日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收",
-      "private_stripped": false,
-      "read_tokens": 78,
-      "source_anchor": "CLI 跨平台运行时策略收敛",
-      "source_kind": "active_plan",
-      "source_path": ".ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md",
-      "source_title": "CLI 跨平台运行时策略收敛",
-      "subtitle": "Active execution plan",
-      "title": "CLI 跨平台运行时策略收敛",
-      "topic": "plan",
-      "type": "plan"
-    },
     {
       "concepts": [
         "open-loop",
@@ -2234,6 +2193,70 @@
       "source_title": "Loop+ 主决策 JSON 格式诊断",
       "subtitle": "Active execution plan",
       "title": "Loop+ 主决策 JSON 格式诊断",
+      "topic": "plan",
+      "type": "plan"
+    },
+    {
+      "concepts": [
+        "open-loop",
+        "problem-solution",
+        "pattern"
+      ],
+      "content_hash": "f818d24ca08f0f5de451fc23921017859503f69c30525efef9e58f455cd5098d",
+      "facts": [
+        "日期：2026-11-28 类型：bugfix 状态：in-progress 负责人：Codex 关联计划：`../completed/2026-11/2026-11-28-bugfix-loop-subtask-resume-chat-status.md`（复用运行身份和群聊状态投影）",
+        "Modified at: 2026-11-28T13:33:16+00:00"
+      ],
+      "files": [],
+      "id": "mem-f818d24ca0",
+      "modified_at": "2026-11-28T13:33:16+00:00",
+      "narrative": "日期：2026-11-28 类型：bugfix 状态：in-progress 负责人：Codex 关联计划：`../completed/2026-11/2026-11-28-bugfix-loop-subtask-resume-chat-status.md`（复用运行身份和群聊状态投影）",
+      "private_stripped": false,
+      "read_tokens": 92,
+      "source_anchor": "每分钟核对子任务失联并交回主任务",
+      "source_kind": "active_plan",
+      "source_path": ".ch/docs/exec-plans/active/2026-11-28-bugfix-loop-subtask-minute-watchdog.md",
+      "source_title": "每分钟核对子任务失联并交回主任务",
+      "subtitle": "Active execution plan",
+      "title": "每分钟核对子任务失联并交回主任务",
+      "topic": "plan",
+      "type": "plan"
+    },
+    {
+      "concepts": [
+        "open-loop",
+        "decision"
+      ],
+      "content_hash": "8f3107f15f76b52dc181023d06d38199c79338fd95730fc6b124770fcc241dc9",
+      "facts": [
+        "日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收",
+        "Modified at: 2026-11-29T16:05:45+00:00"
+      ],
+      "files": [
+        "../../../../.agents/skills/vscode-extension-host-smoke/SKILL.md",
+        ".ch/docs/TESTING.md",
+        ".ch/docs/design-docs/cli-process-runtime.md",
+        ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+        ".ch/docs/references/cli-runtime-reference.md",
+        "scripts/loop_plus_acceptance_navigation_smoke.cjs",
+        "scripts/verify_zcode_runner_lifecycle.js --live",
+        "src/cli/cliProcessRuntime.ts",
+        "src/cli/cliRunArgStrategies.ts",
+        "src/cli/processArgv.ts",
+        "src/cli/processTermination.ts",
+        "src/extension.ts"
+      ],
+      "id": "mem-8f3107f15f",
+      "modified_at": "2026-11-29T16:05:45+00:00",
+      "narrative": "日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收",
+      "private_stripped": false,
+      "read_tokens": 78,
+      "source_anchor": "CLI 跨平台运行时策略收敛",
+      "source_kind": "active_plan",
+      "source_path": ".ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md",
+      "source_title": "CLI 跨平台运行时策略收敛",
+      "subtitle": "Active execution plan",
+      "title": "CLI 跨平台运行时策略收敛",
       "topic": "plan",
       "type": "plan"
     },
@@ -2296,7 +2319,7 @@
     }
   ],
   "open_loops": {
-    "active_plan_count": 2,
+    "active_plan_count": 3,
     "active_risks": [],
     "pending_items": []
   },
@@ -2324,12 +2347,13 @@
       "read_tokens": 46
     },
     "plan": {
-      "count": 2,
+      "count": 3,
       "ids": [
-        "mem-8f3107f15f",
-        "mem-707183a27e"
+        "mem-707183a27e",
+        "mem-f818d24ca0",
+        "mem-8f3107f15f"
       ],
-      "read_tokens": 195
+      "read_tokens": 287
     },
     "rule": {
       "count": 1,
@@ -2339,6 +2363,6 @@
       "read_tokens": 39
     }
   },
-  "total_read_tokens": 280,
+  "total_read_tokens": 372,
   "version": "0.2.0"
 }

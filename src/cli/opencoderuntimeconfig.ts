@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { randomBytes } from "crypto";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import type { CleanupResult } from "./executionCleanup";
 import { parseJsonObjectText } from "../shared/jsonObject";
 import {
   applyOpenCodeRuntimeModelOverlay,

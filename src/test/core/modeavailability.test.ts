@@ -6,20 +6,19 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { assertModeAvailable, resolveModeAvailability } from "../../modeAvailability";
 
-test("task modes default on except department and accept only booleans", () => {
-  assert.deepEqual(resolveModeAvailability({}), { loopEnabled: true, loopPlusEnabled: true, departmentEnabled: false });
-  assert.deepEqual(resolveModeAvailability({ loopEnabled: "false" as never, loopPlusEnabled: 0 as never, departmentEnabled: "true" as never }), {
-    loopEnabled: true, loopPlusEnabled: true, departmentEnabled: false,
+test("Loop modes default on and accept only booleans", () => {
+  assert.deepEqual(resolveModeAvailability({}), { loopEnabled: true, loopPlusEnabled: true });
+  assert.deepEqual(resolveModeAvailability({ loopEnabled: "false" as never, loopPlusEnabled: 0 as never }), {
+    loopEnabled: true, loopPlusEnabled: true,
   });
-  assert.deepEqual(resolveModeAvailability({ loopEnabled: false, loopPlusEnabled: false, departmentEnabled: true }), {
-    loopEnabled: false, loopPlusEnabled: false, departmentEnabled: true,
+  assert.deepEqual(resolveModeAvailability({ loopEnabled: false, loopPlusEnabled: false }), {
+    loopEnabled: false, loopPlusEnabled: false,
   });
 });
 
 test("closed modes throw an explicit refusal while coding and enabled modes pass", () => {
   assert.doesNotThrow(() => assertModeAvailable("coding", {}));
   assert.doesNotThrow(() => assertModeAvailable("loop", {}));
-  assert.throws(() => assertModeAvailable("department", {}), /产研部已在工具设置中关闭/);
   assert.throws(() => assertModeAvailable("loop_plus", { loopPlusEnabled: false }), /Loop\+已在工具设置中关闭/);
 });
 
@@ -37,8 +36,8 @@ test("mode switches persist globally without coercing invalid values", () => {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(filePath, JSON.stringify({ loopEnabled: "false", loopPlusEnabled: false, departmentEnabled: "true" }));
       assert.deepEqual(settings.readToolSettings(), { loopPlusEnabled: false });
-      settings.writeToolSettings({ ...settings.readToolSettings(), loopEnabled: true, departmentEnabled: false });
-      assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), { loopPlusEnabled: false, loopEnabled: true, departmentEnabled: false });
+      settings.writeToolSettings({ ...settings.readToolSettings(), loopEnabled: true });
+      assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), { loopPlusEnabled: false, loopEnabled: true });
     `;
     const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr || result.stdout);

@@ -33,7 +33,7 @@
 - `node scripts/verify_prompt_rule_index.cjs` 固定输入对照，首次决策 `Rules` 从 31,426 降至 2,055 字符，纯报告从 31,426 降至 365，单项验收从 32,986 降至 2,485。混合验收、冻结顺序、选中专项原文、全撤销及读失败补发各有回归断言。
 - `node scripts/verify_prompt_rule_index.cjs --live` 对照同一合成需求和虚报的交付。两个输入版本独立检查产物并按原逻辑 ID 返工。精简正文后一次配对的累计输入为完整 218,944、索引 166,865，工具调用分别为 7、12。更早配对的累计输入方向相反。详细耗时、缓存与测量口径见[设计与实测](../../../design-docs/prompt-rule-index.md)。
 - `python3 -m unittest discover -s scripts/tests -p 'test_export_vscode_extension.py'` 通过 22 项。隔离 staging 中 `vsce package` 生成 1.10.6 通用包。1,368 项归档条目通过成品审计，解包到中文含空格的路径成功加载全部规则。真实 CLI 从解包目录的助手按 FIFO 提交两条报告回执。
-- `node scripts/verify_department_host_activation.js` 在隔离的 macOS Extension Host 激活当前插件，退出时进程和 Owner 标记已清理。
+- 当时的宿主激活探针（脚本可用 `git show 65b3eec9:scripts/verify_department_host_activation.js` 核对） 在隔离的 macOS Extension Host 激活当时的插件版本，退出时进程和 Owner 标记已清理。
 - `python3 .agents/skills/ontology/scripts/search_ontology.py --validate` 和 `python3 -m unittest discover -s .agents/skills/ontology/tests -p 'test_*.py'` 通过。功能入口已写入 `FEATURE_INVENTORY.md`，业务规则登记为 `plugin.rule.prompt_rule_index`。
 
 ## 范围与证据

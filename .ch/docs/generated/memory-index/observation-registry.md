@@ -2,27 +2,6 @@
 
 这是 generated-only 的轻量 observation registry。它把热区、开放事项、风险、经验和 active plans 转成可按 ID 召回的结构化条目。
 
-## mem-8f3107f15f - CLI 跨平台运行时策略收敛
-
-- Type: `plan`
-- Topic: `plan`
-- Read: ~78 tokens
-- Source: `.ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md`
-- Source kind: `active_plan`
-- Content hash: `8f3107f15f76b52dc181023d06d38199c79338fd95730fc6b124770fcc241dc9`
-- Concepts: `open-loop`, `decision`
-- Files: `../../../../.agents/skills/vscode-extension-host-smoke/SKILL.md`, `.ch/docs/TESTING.md`, `.ch/docs/design-docs/cli-process-runtime.md`, `.ch/docs/product-specs/FEATURE_INVENTORY.md`, `.ch/docs/references/cli-runtime-reference.md`, `scripts/department_workspace_capacity_settings_smoke.cjs`, `scripts/loop_plus_acceptance_navigation_smoke.cjs`, `scripts/verify_codex_owned_native_drain.js --live`, `scripts/verify_zcode_runner_lifecycle.js --live`, `src/cli/cliProcessRuntime.ts`, `src/cli/cliRunArgStrategies.ts`, `src/cli/processArgv.ts`
-
-Subtitle: Active execution plan
-
-Facts:
-- 日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收
-- Modified at: 2026-11-25T08:06:35+00:00
-
-Narrative:
-
-日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收
-
 ## mem-707183a27e - Loop+ 主决策 JSON 格式诊断
 
 - Type: `plan`
@@ -43,6 +22,47 @@ Facts:
 Narrative:
 
 日期：2026-11-25 类型：bugfix 关联计划：`.ch/docs/exec-plans/completed/2026-11/2026-11-25-feature-loop-plus-subtask-acceptance-standards.md`（共同背景为 Loop+ 决策与交付可靠性；本计划区分拒绝类别并留存安全诊断，不更改独立验收责任） 状态：in-progress
+
+## mem-f818d24ca0 - 每分钟核对子任务失联并交回主任务
+
+- Type: `plan`
+- Topic: `plan`
+- Read: ~92 tokens
+- Source: `.ch/docs/exec-plans/active/2026-11-28-bugfix-loop-subtask-minute-watchdog.md`
+- Source kind: `active_plan`
+- Content hash: `f818d24ca08f0f5de451fc23921017859503f69c30525efef9e58f455cd5098d`
+- Concepts: `open-loop`, `problem-solution`, `pattern`
+
+Subtitle: Active execution plan
+
+Facts:
+- 日期：2026-11-28 类型：bugfix 状态：in-progress 负责人：Codex 关联计划：`../completed/2026-11/2026-11-28-bugfix-loop-subtask-resume-chat-status.md`（复用运行身份和群聊状态投影）
+- Modified at: 2026-11-28T13:33:16+00:00
+
+Narrative:
+
+日期：2026-11-28 类型：bugfix 状态：in-progress 负责人：Codex 关联计划：`../completed/2026-11/2026-11-28-bugfix-loop-subtask-resume-chat-status.md`（复用运行身份和群聊状态投影）
+
+## mem-8f3107f15f - CLI 跨平台运行时策略收敛
+
+- Type: `plan`
+- Topic: `plan`
+- Read: ~78 tokens
+- Source: `.ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md`
+- Source kind: `active_plan`
+- Content hash: `8f3107f15f76b52dc181023d06d38199c79338fd95730fc6b124770fcc241dc9`
+- Concepts: `open-loop`, `decision`
+- Files: `../../../../.agents/skills/vscode-extension-host-smoke/SKILL.md`, `.ch/docs/TESTING.md`, `.ch/docs/design-docs/cli-process-runtime.md`, `.ch/docs/product-specs/FEATURE_INVENTORY.md`, `.ch/docs/references/cli-runtime-reference.md`, `scripts/loop_plus_acceptance_navigation_smoke.cjs`, `scripts/verify_zcode_runner_lifecycle.js --live`, `src/cli/cliProcessRuntime.ts`, `src/cli/cliRunArgStrategies.ts`, `src/cli/processArgv.ts`, `src/cli/processTermination.ts`, `src/extension.ts`
+
+Subtitle: Active execution plan
+
+Facts:
+- 日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收
+- Modified at: 2026-11-29T16:05:45+00:00
+
+Narrative:
+
+日期：2026-11-24 类型：refactor 关联计划：无 状态：in-progress 负责人：协作 owner： claimed_at： claim_ttl： handoff_to：主任务 CLI 运行时策略收敛实现与验收
 
 ## mem-431f2548e1 - 热区记忆面
 

@@ -3,7 +3,7 @@
 - 日期：2026-11-22
 - 类型：bugfix
 - 状态：completed
-- 关联计划：[产研部复用普通 Loop+ 执行](2026-11-22-refactor-department-loopplus-execution.md)（同一用户反馈）
+- 关联计划：同一用户反馈还涉及已退役的产研部复用普通 Loop+ 执行计划，原文见 `git show a54b2f5690a7`
 
 ## 目标、范围与验收
 
@@ -12,4 +12,4 @@
 ## 验证结果
 
 - Chromium 以宽窄窗口和深浅主题跑通正文按钮、提问按钮、选中后按键复制、刷新等待选区、输入框原生行为及失效弹窗载荷过滤，四个组合均无浏览器错误。
-- 主工作区通过 `npm run build`，使用 `DEPARTMENT_UI_DIST=dist DEPARTMENT_UI_CLIPBOARD_ONLY=1 node scripts/department_group_chat_smoke.cjs` 复跑上述四个 Chromium 组合。Webview 单测覆盖原 Markdown 保留、消息更新及排队提示。
+- 主工作区通过 `npm run build`，当时以剪贴板专用模式复跑上述四个 Chromium 组合，已退役的探针见 `git show dce81c1c4fce`。Webview 单测覆盖原 Markdown 保留、消息更新及排队提示。

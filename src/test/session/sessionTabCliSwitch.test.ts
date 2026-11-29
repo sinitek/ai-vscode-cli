@@ -13,7 +13,6 @@ import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
 import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopSubtaskRecord, LoopTaskRecord } from "../../loopTaskStore";
 import type { TaskRunRecord } from "../../promptRunState";
-import type { DepartmentMetadata } from "../../department";
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { installVscodeMock } from "../vscodeMock";
 
@@ -27,7 +26,6 @@ function createHost(initial: {
   onRestore?: (tabId: string) => Promise<void>;
   runningTabIds?: ReadonlySet<string>;
   lockedTabIds?: ReadonlySet<string>;
-  departmentTask?: LoopTaskRecord;
   onPostPanelState?: () => Promise<void>;
   onSubtaskTabCreated?: (tabId: string) => void;
 }) {
@@ -63,7 +61,7 @@ function createHost(initial: {
     setWorkspaceInteractiveModeForCli: (cli, mode) => { modes[cli] = mode; return true; },
     resolveAutoInteractiveModeForConversationTab: (tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding",
     collectRunningLoopTaskIds: () => new Set(),
-    readLoopTaskRunState: () => ({ isRunning: false, status: initial.departmentTask?.status ?? "running" }),
+    readLoopTaskRunState: () => ({ isRunning: false, status: "running" }),
     getLoopTaskSchedulingMode: () => "event_driven",
     resolveConversationTabLoopContext: contextFor,
     buildSessionLabelFromPrompt: () => null,
@@ -71,8 +69,6 @@ function createHost(initial: {
   const sessionStore = createCliRecord((): SessionStore[CliName] => ({ currentId: null, sessions: [] }));
   const host = createExtensionSessionTabsHost({
     readOrdinaryConversationTabTaskRecord: () => null,
-    readDepartmentTaskRecord: (taskId) => initial.departmentTask?.id === taskId ? initial.departmentTask : null,
-    readDepartmentLeaderTaskIds: () => null,
     onSubtaskTabCreated: initial.onSubtaskTabCreated,
 
     getSessionTabsController: () => controller,
@@ -347,18 +343,13 @@ test("classic completion uses the production snapshot to clean current and eligi
   assert.deepEqual(state.tabs, [locked, running, rebound, newerBinding, newer]);
 });
 
-for (const mode of ["ordinary", "department-loop-plus", "department-owner"] as const) {
+for (const mode of ["ordinary"] as const) {
 test(`completed snapshot checks persisted idle tabs after reload in ${mode}`, async () => {
   const context = { taskId: "task", subtaskId: "A", round: 2, attemptId: "current" };
   const older: ConversationTabRecord = { id: "persisted-old", cli: "codex", sessionId: "old-session", sessionIdByCli: { codex: "old-session" }, createdAt: 1 };
   const target: ConversationTabRecord = { id: "current-sub", cli: "codex", sessionId: "current-session", sessionIdByCli: { codex: "current-session" }, createdAt: 1 };
   const state: ConversationTabsState = { activeTabId: target.id, tabs: [older, target] };
   const env = createHost({ state, currentCli: "codex", modes: {} });
-  const department: DepartmentMetadata | undefined = mode === "ordinary" ? undefined : {
-    version: 1, role: "leader", rootTaskId: "root", parentTaskId: "root", leaderSubtaskId: "module", moduleTitle: "模块",
-    routes: { director: {}, leader: {}, employee: {} }, limits: { maxLeaders: 1, maxEmployees: 1 },
-    ...(mode === "department-loop-plus" ? { executionMode: "loop-plus" } : {}),
-  };
   const cleanup = createCompletedLoopSubtaskTabCleanup({
     getWorkspaceKey: () => "workspace", getTabs: () => state.tabs, isTabRunActive: () => false,
     closeTab: env.host.closeCompletedSubtaskTabAndRefreshPanel,
@@ -377,7 +368,7 @@ test(`completed snapshot checks persisted idle tabs after reload in ${mode}`, as
         loopSubtaskId: "A", loopRound: 2, loopAttemptId: "current",
       }],
       readTask: () => ({
-        workspaceKey: "workspace", department, schedulingMode: "event_driven", loopPlus: {
+        workspaceKey: "workspace",  schedulingMode: "event_driven", loopPlus: {
           version: 1, maxConcurrency: 1, phase: "idle", parentStopped: false, completed: false, seq: 0,
           wakeSeq: 0, wakePending: false, userMessageQueue: [], running: [], pending: [], reportQueue: [],
           reviewQueue: [], currentReview: null,
@@ -394,11 +385,6 @@ test(`completed snapshot checks persisted idle tabs after reload in ${mode}`, as
   cleanup.bindPrompt(target, context)?.(target.sessionId);
   const close = cleanup.prepareClose(target.id, context);
   await close();
-  if (mode === "department-owner") {
-    assert.deepEqual(env.disposedTabIds, [target.id]);
-    assert.deepEqual(state.tabs, [older]);
-    return;
-  }
   assert.deepEqual(env.disposedTabIds, [older.id, target.id]);
   assert.equal(state.tabs.some((tab) => tab === older || tab === target), false);
   assert.equal(state.tabs.length, 1);
@@ -755,84 +741,6 @@ test("Loop 主任务 Tab 关闭日志记录任务身份、拒绝原因与实际�
   assert.equal(ordinary.essentialLogs[0].payload.loopTaskId, null);
 });
 
-test("历史总监标签在终态和待复核时保留，迟到清理不能关闭，用户仍可手动关闭", async () => {
-  for (const status of ["error", "needs-review", "stopped", "completed"] as const) {
-    const root: LoopTaskRecord = {
-      id: "task-1", cli: "codex", workspaceKey: "workspace", sessionId: "root", taskStoreFile: "tasks.json",
-      rootPrompt: "总监任务", status, createdAt: 1, updatedAt: 1, maxRounds: 3, currentRound: 1,
-      communicationDir: "group", mainCommunicationFile: "main.md", subTasks: [], rounds: [],
-      completionRoundSummaries: [], completionRequirementCoverage: [], department: {
-        version: 1, role: "director", rootTaskId: "task-1", parentTaskId: null, leaderSubtaskId: null, moduleTitle: "部门",
-        limits: { maxLeaders: 1, maxEmployees: 1 }, routes: { director: {}, leader: {}, employee: {} },
-      },
-    };
-    const director: ConversationTabRecord = { id: "main-tab", cli: "codex", sessionId: "root", sessionIdByCli: { codex: "root" }, createdAt: 1 };
-    const employee: ConversationTabRecord = { ...director, id: "sub-tab", sessionId: "worker", sessionIdByCli: { codex: "worker" } };
-    const env = createHost({ state: { activeTabId: director.id, tabs: [director, employee] }, currentCli: "codex", modes: {}, departmentTask: root });
-    await assert.rejects(env.host.closeConversationTabAndRefreshPanel(director.id), /手动关闭/);
-    assert.equal(env.host.buildConversationTabsState().tabs[0].departmentPresentation?.role, "director");
-    assert.equal(director.manualCloseOnly, true);
-    env.host.initializeConversationTabsFromWorkspaceSettings();
-    const restored = env.host.getConversationTabById(director.id)!;
-    assert.equal(restored.manualCloseOnly, true);
-    await assert.rejects(env.host.closeOwnedConversationTabAndRefreshPanel(restored), /手动关闭/);
-    await assert.rejects(env.host.closeCompletedSubtaskTabAndRefreshPanel(restored), /手动关闭/);
-    assert.deepEqual(env.closedTabs, []);
-    assert.deepEqual(env.disposedTabIds, []);
-    await env.host.resetConversationTabSession();
-    assert.ok(env.host.getConversationTabById(director.id));
-    await env.host.closeCompletedSubtaskTabAndRefreshPanel(env.host.getConversationTabById(employee.id)!);
-    await env.host.closeConversationTabByUser(director.id);
-    assert.deepEqual(env.closedTabs.map(({tabId}) => tabId), [employee.id, director.id]);
-    assert.equal(env.essentialLogs.at(-1)?.payload.closeTarget, "user");
-  }
-});
-
-test("组长完成时按原标签和最终会话关页，最后一个标签替换为空会话", async () => {
-  const task: LoopTaskRecord = {
-    id: "task-1", cli: "codex", workspaceKey: "workspace", sessionId: "native-leader", taskStoreFile: "tasks.json",
-    rootPrompt: "组长任务", status: "completed", createdAt: 1, updatedAt: 2, maxRounds: 3, currentRound: 1,
-    communicationDir: "group", mainCommunicationFile: "main.md", subTasks: [], rounds: [], completionRoundSummaries: [],
-    completionRequirementCoverage: [], department: { version: 1, role: "leader", rootTaskId: "director", parentTaskId: "director",
-      leaderSubtaskId: "module", moduleTitle: "模块", limits: { maxLeaders: 1, maxEmployees: 1 }, routes: { director: {}, leader: {}, employee: {} } },
-  };
-  const tab: ConversationTabRecord = { id: "main-leader", cli: "codex", sessionId: task.sessionId!, sessionIdByCli: { codex: task.sessionId! }, createdAt: 1 };
-  const sibling = { ...tab, id: "main-sibling", sessionId: "sibling", sessionIdByCli: { codex: "sibling" } };
-  const reopened = { ...tab, id: "main-reopened" };
-  const state = { activeTabId: sibling.id, tabs: [tab, sibling, reopened] };
-  const runningTabIds = new Set([tab.id]);
-  const env = createHost({ state, currentCli: "codex", modes: {}, runningTabIds });
-  await assert.rejects(env.host.closeCompletedLeaderTab(tab.id, task), /正在运行/);
-  runningTabIds.clear();
-  for (const mismatch of [{ workspaceKey: "other" }, { id: "other-task" }, { sessionId: "another-session" }, { cli: "claude" as const }]) {
-    await env.host.closeCompletedLeaderTab(tab.id, { ...task, ...mismatch });
-  }
-  assert.deepEqual(env.closedTabs, []);
-  await env.host.closeCompletedLeaderTab(tab.id, task);
-  await env.host.closeCompletedLeaderTab(tab.id, task);
-  assert.deepEqual(state.tabs.map((item) => item.id), [sibling.id, reopened.id]);
-  assert.equal(state.activeTabId, sibling.id);
-  assert.deepEqual(env.closedTabs, [{ tabId: tab.id, activeTabId: sibling.id }]);
-
-  const last = createHost({ state: { activeTabId: tab.id, tabs: [tab] }, currentCli: "codex", modes: {} });
-  await last.host.closeCompletedLeaderTab(tab.id, task);
-  assert.equal(last.host.getConversationTabById(tab.id), null);
-  assert.equal(last.host.getActiveConversationTab()?.sessionId, null);
-  assert.notEqual(last.host.getActiveConversationTabId(), tab.id);
-});
-
-test("重复会话接管在停止总监运行前拒绝，即使此时无法从转录读取角色", async () => {
-  const director: ConversationTabRecord = { id: "director", cli: "codex", sessionId: "native", sessionIdByCli: { codex: "native" }, createdAt: 1, manualCloseOnly: true };
-  const duplicate = { ...director, id: "duplicate", manualCloseOnly: undefined };
-  const tabs = [director, duplicate];
-  const env = createHost({ state: { activeTabId: duplicate.id, tabs }, currentCli: "codex", modes: {} });
-  await assert.rejects(takeOverSessionTab({ tabId: duplicate.id, cli: duplicate.cli, sessionId: duplicate.sessionId }, {
-    getTabs: () => tabs, getWorkspaceKey: () => "workspace", getActiveRuns: () => [], isTabRunActive: () => true,
-    stopTab: () => assert.fail("不应停止总监"), closeTab: env.host.closeConversationTabAndRefreshPanel,
-    requiresManualClose: env.host.requiresManualClose,
-  }), /返回该标签继续/);
-  assert.deepEqual(env.closedTabs, []);
-});
 
 test("repeated and consecutive background closes do not refresh the active conversation", async () => {
   const state: ConversationTabsState = {

@@ -100,7 +100,7 @@ export function isLoopBlockerSummary(summary: string | undefined): boolean {
   return [LOOP_BLOCKER_SUMMARY_HEADER, LOOP_PLUS_BLOCKER_SUMMARY_HEADER].some((header) => summary?.startsWith(`${header}\n`));
 }
 
-/** 事件驱动诊断摘要在结论标题后原样保留 cause，直到下一诊断小节；供总监投递完整原因。 */
+/** 事件驱动诊断摘要在结论标题后原样保留 cause，直到下一诊断小节。 */
 export function readDeliveredLoopBlockerCause(summary: string | undefined): string | undefined {
   const header = `${LOOP_PLUS_BLOCKER_SUMMARY_HEADER}\n`;
   if (!summary?.startsWith(header)) return undefined;

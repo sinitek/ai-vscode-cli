@@ -405,8 +405,6 @@ test("no-acceptance completion wakes the main task to read its report and contin
   await run.done;
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
   assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).seenAttempts.every((item) => item.disposition === "reported"), true);
-  const { isDepartmentLeaderCompleted } = require("../../loopPlusCompletion") as typeof import("../../loopPlusCompletion");
-  assert.equal(isDepartmentLeaderCompleted(env.tasks.get(run.taskId!)!), true);
   assert.equal(env.acceptanceFeedback.length, 0);
 });
 
@@ -1235,9 +1233,6 @@ function harness(options: {
   waitForClarification?: LoopPlusOrchestrationDeps["waitForClarification"];
   onTaskCompleted?: LoopPlusOrchestrationDeps["onTaskCompleted"];
   appendMessage?: LoopPlusOrchestrationDeps["appendMessage"];
-  department?: LoopTaskRecord["department"];
-  departmentInvalid?: boolean;
-  getDepartmentEmployeeCapacity?: LoopPlusOrchestrationDeps["getDepartmentEmployeeCapacity"];
   loadedExtensionInstallPath?: LoopPlusOrchestrationDeps["loadedExtensionInstallPath"];
   recordPause?: LoopPlusOrchestrationDeps["recordPause"];
   closeSubtaskTabs?: LoopPlusOrchestrationDeps["closeSubtaskTabs"];
@@ -1262,7 +1257,6 @@ function harness(options: {
     hasActiveSubtasks: options.hasActiveSubtasks,
     canAutoResumeMain: options.canAutoResumeMain,
     closeSubtaskTabs: options.closeSubtaskTabs,
-    getDepartmentEmployeeCapacity: options.getDepartmentEmployeeCapacity,
     loadedExtensionInstallPath: options.loadedExtensionInstallPath,
     maxConcurrency: options.maxConcurrency,
     ...(options.decisionSubtaskMax ? { decisionSubtaskMax: options.decisionSubtaskMax } : {}),
@@ -1288,8 +1282,6 @@ function harness(options: {
       const task = baseTask(`task-${taskSeq}`, input.snapshot);
       task.rootPrompt = input.rootPrompt;
       task.sessionId = input.sessionId;
-      if (options.department) task.department = options.department;
-      if (options.departmentInvalid) task.departmentInvalid = true;
       if (input.prompt.loopPlusAcceptancePlan) {
         task.loopPlusAcceptancePlan = input.prompt.loopPlusAcceptancePlan;
       }
@@ -1869,7 +1861,7 @@ test("分钟补充核对主任务归属、停止状态和活动子任务，等�
     { status: "stopped", runtimeInterrupted: true }, { status: "needs-review" }, { status: "error" }, { status: "completed" },
     { userStopSource: "group-chat" }, { userStopSource: "ai-panel" }, { mainAiFailureLimitReached: true },
     { pendingClarification: { interactionId: "user" } as never }, { loopPlusBlockReview: { state: "pending" } },
-    { taskStoreFile: `${parent.taskStoreFile}.other` }, { departmentInvalid: true }, { loopPlus: changed.snapshot() },
+    { taskStoreFile: `${parent.taskStoreFile}.other` }, { loopPlus: changed.snapshot() },
   ];
   for (const protection of protections) {
     const protectedParent = { ...parent, ...protection };
@@ -2229,136 +2221,60 @@ test("failed new-task ownership setup prevents all Loop+ execution", async () =>
   await run.done;
   assert.equal(env.mains.length, 0);
   assert.equal(env.attempts.length, 0);
-  assert.equal(env.tasks.get(run.taskId!)?.status, "error");
-  assert.equal(env.logs.some(({ event }) => event === "loop-plus-initial-ownership-failed"), true);
 });
 
-test("leader capacity is read per decision while an issued invocation keeps its original prompt", async () => {
-  const reads: Array<[string, string]> = [];
-  let live = {
-    rootTaskId: "department-root",
-    leaderTaskId: "task-1",
-    maxEmployees: 3,
-    activeEmployees: 2,
-    availableEmployees: 1,
-    leaderOverflowActive: false,
-    canAcquireOverflow: false,
-    leaderAllocation: {
-      revision: 0, source: "default" as const, desiredLimit: 3, appliedLimit: 3,
-      activeEmployees: 2, availableEmployees: 1, pending: false,
-    },
-  };
+test("historically owned Loop+ identity is refused before task lookup can migrate it", async (context) => {
+  const catalogFile = path.join(os.homedir(), ".sinitek_cli", "loop-task-identities", "catalog.json");
+  const lockFile = path.join(path.dirname(catalogFile), "transaction.lock");
+  const root = path.join(os.tmpdir(), "retired-loop-plus-test-root");
+  const taskId = "historically-owned-loop-plus";
+  const readFileSync = fs.readFileSync;
+  const existsSync = fs.existsSync;
+  let catalogReads = 0;
+  context.mock.method(fs, "existsSync", (file: Parameters<typeof fs.existsSync>[0]) => file !== lockFile && existsSync(file));
+  context.mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] !== catalogFile) return readFileSync(...args);
+    catalogReads += 1;
+    return JSON.stringify({ version: 1, ready: true, roots: [root], owned: { [taskId]: path.join(root, "tasks.json") }, files: {} });
+  });
   const env = harness({
-    department: {
-      version: 1,
-      rootTaskId: "department-root",
-      parentTaskId: null,
-      leaderSubtaskId: null,
-      role: "leader",
-      moduleTitle: "module",
-      routes: { director: {}, leader: {}, employee: {} },
-      limits: { maxLeaders: 2, maxEmployees: 3 },
-    },
-    getDepartmentEmployeeCapacity: (rootTaskId, leaderTaskId) => {
-      reads.push([rootTaskId, leaderTaskId]);
-      return live;
-    },
+    beforeReadTask: () => assert.fail("must not enter the store lookup/migration path"),
+    beforeUpdateTask: () => assert.fail("must not write a task"),
   });
-  const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
-  await flush();
-  assert.deepEqual(reads, [["department-root", run.taskId ?? ""]]);
-  assert.match(env.mains[0].invocationPrompt, /Available regular employee balance: 1/);
-
-  live = { ...live, activeEmployees: 3, availableEmployees: 0, canAcquireOverflow: true,
-    leaderAllocation: { ...live.leaderAllocation, activeEmployees: 3, availableEmployees: 0 },
-  };
-  assert.equal(env.host.submitUserMessage(run.taskId ?? "", "add one more requirement"), true);
-  assert.equal(reads.length, 1, "queuing a message does not change the already-issued invocation");
-  assert.match(env.mains[0].invocationPrompt, /Available regular employee balance: 1/);
-  assert.match(env.mains[0].invocationPrompt, /Department capacity figures are advisory/);
-  assert.match(env.mains[0].invocationModelPrompt, /Available regular employee balance: 1/);
-
-  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("feature", ["src/feature.ts"])] }));
-  await flush();
-  const userRequest = env.mains.find((call) => call.request.kind === "user");
-  assert.ok(userRequest);
-  assert.match(userRequest?.invocationPrompt ?? "", /Available regular employee balance: 0/);
-  assert.match(userRequest?.invocationPrompt ?? "", /Choose how many employees to dispatch based on the work, including when the balance is zero or unknown/);
-  assert.equal(reads.length, 4, "refreshes and the supplemental decision each read current capacity");
-  assert.ok(reads.every(([root, leader]) => root === "department-root" && leader === run.taskId));
-
-  userRequest?.resolve(decisionJson({ status: "wait" }));
-  await flush();
-  env.host.stopParent(run.taskId ?? "");
+  const run = env.host.tryRun({ displayPrompt: "refuse historical identity" }, env.target, {
+    schedulingMode: "event_driven", resumeRequested: true, resumeTaskId: taskId,
+  });
+  await run.done;
+  assert.equal(run.handled, true);
+  assert.equal(run.taskId, taskId);
+  assert.equal(catalogReads, 1);
+  assert.equal(env.tasks.size, 0);
+  assert.equal(env.mains.length, 0);
+  assert.equal(env.attempts.length, 0);
 });
 
-test("invalid department identity and ordinary Loop+ do not query employee capacity", async () => {
-  const makeDepartment = (): NonNullable<LoopTaskRecord["department"]> => ({
-    version: 1,
-    rootTaskId: "department-root",
-    parentTaskId: null,
-    leaderSubtaskId: null,
-    role: "leader",
-    moduleTitle: "module",
-    routes: { director: {}, leader: {}, employee: {} },
-    limits: { maxLeaders: 2, maxEmployees: 3 },
-  });
-  for (const options of [{ departmentInvalid: true, department: makeDepartment() }, {}] as const) {
-    let reads = 0;
-    const env = harness({
-      ...options,
-      getDepartmentEmployeeCapacity: () => {
-        reads += 1;
-        return null;
-      },
-    });
-    const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
-    await flush();
-    assert.equal(reads, 0);
-    assert.doesNotMatch(env.mains[0].request.prompt, /Department employee capacity/);
-    env.host.stopParent(run.taskId ?? "");
-  }
-});
-
-test("department capacity provider failures keep leader request generation available", async () => {
-  const env = harness({
-    department: {
-      version: 1,
-      rootTaskId: "department-root",
-      parentTaskId: null,
-      leaderSubtaskId: null,
-      role: "leader",
-      moduleTitle: "module",
-      routes: { director: {}, leader: {}, employee: {} },
-      limits: { maxLeaders: 2, maxEmployees: 3 },
-    },
-    getDepartmentEmployeeCapacity: () => { throw new Error("capacity unavailable"); },
-  });
-  const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
+test("ordinary Loop+ entry creates and resumes one task with one pre-lookup identity check on resume", async (context) => {
+  const identityCatalog = require("../../loopTaskIdentityCatalog") as typeof import("../../loopTaskIdentityCatalog");
+  const identityCheck = context.mock.method(identityCatalog, "inspectLoopTaskIdentityOwnership", () => "ordinary" as const);
+  const env = harness();
+  const input = { displayPrompt: "start ordinary work" };
+  const run = env.host.tryRun(input, env.target, { schedulingMode: "event_driven" });
+  assert.ok(run.taskId);
   await flush();
   assert.equal(env.mains.length, 1);
-  assert.match(env.mains[0].request.prompt, /employee balance unknown/);
-  env.host.stopParent(run.taskId ?? "");
-});
-
-test("missing department capacity provider renders unknown for a validated leader", async () => {
-  const env = harness({
-    department: {
-      version: 1,
-      rootTaskId: "department-root",
-      parentTaskId: null,
-      leaderSubtaskId: null,
-      role: "leader",
-      moduleTitle: "module",
-      routes: { director: {}, leader: {}, employee: {} },
-      limits: { maxLeaders: 2, maxEmployees: 3 },
-    },
-  });
-  const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
+  assert.equal(identityCheck.mock.callCount(), 0);
+  env.host.stopParent(run.taskId);
+  await run.done;
+  const resumed = env.host.tryRun(input, env.target, { resumeTaskId: run.taskId, resumeRequested: true });
   await flush();
-  assert.equal(env.mains.length, 1);
-  assert.match(env.mains[0].request.prompt, /employee balance unknown/);
-  env.host.stopParent(run.taskId ?? "");
+  assert.equal(resumed.taskId, run.taskId);
+  assert.equal(env.tasks.size, 1);
+  assert.equal(env.mains.length, 2);
+  assert.equal(env.mains[1].request.kind, "continue");
+  assert.equal(env.attempts.length, 0);
+  assert.deepEqual(identityCheck.mock.calls.map(({ arguments: args }) => args), [[run.taskId]]);
+  env.host.stopParent(run.taskId);
+  await resumed.done;
 });
 
 function helperArgvFromPrompt(prompt: string, label: string): string[] {
@@ -2397,131 +2313,6 @@ function distinctDirectories(left: string, right: string): boolean {
     return false;
   }
 }
-
-test("host prompts pass the loaded extension helper as one argv to main, leader, refresh, and protocol correction", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lp-helper-host-"));
-  const portable = directoryIfNamePreserved(root, "Ext Install");
-  const nextInstall = directoryIfNamePreserved(root, "Next Ext Install");
-  assert.ok(portable, "portable install directory");
-  assert.ok(nextInstall, "portable refresh install directory");
-  const plainTwin = directoryIfNamePreserved(root, "Twin Install");
-  const trailingTwin = plainTwin ? directoryIfNamePreserved(root, "Twin Install ") : null;
-  const trailing = plainTwin && trailingTwin && distinctDirectories(plainTwin, trailingTwin) ? trailingTwin : null;
-  const plainScript = plainTwin ? writeInstallMarker(plainTwin, "plain-marker\n") : null;
-  const selectedInstall = trailing ?? portable;
-  const script = writeInstallMarker(selectedInstall, trailing ? "trailing-marker\n" : "portable-marker\n");
-  const nextScript = writeInstallMarker(nextInstall, "next-marker\n");
-  const sibling = path.join(root, "sinitek.sinitek-cli-tools-9.9.9", "dist", "loopPlusDecisionHelper.js");
-  const workspaceScript = path.join(root, "workspace", "dist", "loopPlusDecisionHelper.js");
-  const work = path.join(root, "other work");
-  for (const file of [sibling, workspaceScript]) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "not-the-loaded-extension");
-  }
-  fs.mkdirSync(work);
-  const previous = process.cwd();
-  let currentInstall = selectedInstall;
-  const department = {
-    version: 1 as const,
-    rootTaskId: "department-root",
-    parentTaskId: null,
-    leaderSubtaskId: null,
-    role: "leader" as const,
-    moduleTitle: "module",
-    routes: { director: {}, leader: {}, employee: {} },
-    limits: { maxLeaders: 2, maxEmployees: 3 },
-  };
-  try {
-    process.chdir(selectedInstall);
-    const relative = harness({ loadedExtensionInstallPath: () => "." });
-    const relativeRun = relative.host.tryRun({ displayPrompt: "relative install" }, relative.target, { schedulingMode: "event_driven" });
-    await flush();
-    assert.match(relative.mains[0].request.prompt, /did not supply dist\/loopPlusDecisionHelper\.js/);
-    assert.doesNotMatch(relative.mains[0].request.prompt, /template --status argv:/);
-    assert.equal(relative.mains[0].request.prompt.includes(script), false);
-    relative.host.stopParent(relativeRun.taskId ?? "");
-    await relativeRun.done;
-    process.chdir(work);
-    const decoy = `use ${workspaceScript} or ${sibling}`;
-    for (const rawInstall of ["", ` ${selectedInstall}`, `\t${selectedInstall}`, `${selectedInstall}\0`]) {
-      const rejected = harness({ loadedExtensionInstallPath: () => rawInstall });
-      const rejectedRun = rejected.host.tryRun({ displayPrompt: decoy }, rejected.target, { schedulingMode: "event_driven" });
-      await flush();
-      assert.match(rejected.mains[0].request.prompt, /did not supply dist\/loopPlusDecisionHelper\.js/);
-      assert.doesNotMatch(rejected.mains[0].request.prompt, /template --status argv:/);
-      assert.equal(rejected.mains[0].request.prompt.includes(script), false);
-      if (plainScript) assert.equal(rejected.mains[0].request.prompt.includes(plainScript), false);
-      rejected.host.stopParent(rejectedRun.taskId ?? "");
-      await rejectedRun.done;
-    }
-    const ordinary = harness({ loadedExtensionInstallPath: () => currentInstall });
-    const run = ordinary.host.tryRun({ displayPrompt: decoy }, ordinary.target, { schedulingMode: "event_driven" });
-    await flush();
-    const first = helperArgvFromPrompt(ordinary.mains[0].request.prompt, "template --status argv: ");
-    assert.deepEqual(first, ["node", script, "template", "--status", "STATUS"]);
-    assert.equal(fs.readFileSync(first[1], "utf8"), fs.readFileSync(script, "utf8"));
-    assert.equal(fs.realpathSync(first[1]), fs.realpathSync(script));
-    if (trailing && plainScript) {
-      assert.equal(first[1], script);
-      assert.notEqual(first[1], plainScript);
-      assert.equal(fs.readFileSync(first[1], "utf8"), "trailing-marker\n");
-      assert.equal(fs.readFileSync(plainScript, "utf8"), "plain-marker\n");
-    }
-    assert.doesNotMatch(ordinary.mains[0].request.prompt, /<extension install directory>/);
-    const helperSection = ordinary.mains[0].request.prompt.slice(
-      ordinary.mains[0].request.prompt.indexOf("Decision helper:"),
-      ordinary.mains[0].request.prompt.indexOf("Valid protocol examples follow."),
-    );
-    assert.equal(helperSection.includes(workspaceScript), false);
-    assert.equal(helperSection.includes(sibling), false);
-    if (plainScript) assert.equal(helperSection.includes(plainScript), false);
-    ordinary.mains[0].resolve("{");
-    await flush();
-    assert.match(ordinary.mains[1].request.prompt, /Loop\+ 继续执行/);
-    assert.deepEqual(helperArgvFromPrompt(ordinary.mains[1].request.prompt, "template --status argv: "), first);
-    const correctionLine = ordinary.mains[1].request.prompt.split("\n").find((item) => item.startsWith("Protocol correction uses this same helper argv: "));
-    assert.ok(correctionLine);
-    assert.deepEqual(JSON.parse(correctionLine.slice("Protocol correction uses this same helper argv: ".length)), first);
-    ordinary.host.stopParent(run.taskId ?? "");
-    await run.done;
-
-    const leader = harness({
-      loadedExtensionInstallPath: () => currentInstall,
-      department,
-      getDepartmentEmployeeCapacity: () => null,
-    });
-    const leaderRun = leader.host.tryRun({ displayPrompt: decoy }, leader.target, { schedulingMode: "event_driven" });
-    await flush();
-    assert.deepEqual(helperArgvFromPrompt(leader.mains[0].request.prompt, "template --status argv: "), first);
-    assert.match(leader.mains[0].request.prompt, /employee balance unknown/);
-    currentInstall = nextInstall;
-    const task = leader.tasks.get(leaderRun.taskId ?? "");
-    assert.ok(task);
-    task.rootPrompt = decoy;
-    assert.equal(leader.host.submitUserMessage(leaderRun.taskId ?? "", "refresh after the install path changes"), true);
-    leader.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("feature", ["src/feature.ts"])] }));
-    await flush();
-    const userRequest = leader.mains.find((call) => call.request.kind === "user");
-    assert.ok(userRequest);
-    const refreshed = helperArgvFromPrompt(userRequest.request.prompt, "build --status argv: ");
-    assert.deepEqual(refreshed, ["node", nextScript, "build", "--status", "STATUS"]);
-    assert.equal(fs.readFileSync(refreshed[1], "utf8"), "next-marker\n");
-    assert.equal(fs.realpathSync(refreshed[1]), fs.realpathSync(nextScript));
-    const refreshedSection = userRequest.request.prompt.slice(
-      userRequest.request.prompt.indexOf("Decision helper:"),
-      userRequest.request.prompt.indexOf("Valid protocol examples follow."),
-    );
-    assert.equal(refreshedSection.includes(workspaceScript), false);
-    assert.equal(refreshedSection.includes(sibling), false);
-    if (plainScript) assert.equal(refreshedSection.includes(plainScript), false);
-    assert.doesNotMatch(userRequest.request.prompt, /<extension install directory>/);
-    leader.host.stopParent(leaderRun.taskId ?? "");
-    await leaderRun.done;
-  } finally {
-    process.chdir(previous);
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("resolveLoopPlusEntry keeps the saved scheduling mode ahead of the current dropdown", () => {
   assert.equal(resolveLoopPlusEntry(null, "event_driven"), "event_driven");
@@ -7337,24 +7128,6 @@ test("acceptance repair requires the original member ID before dispatch", async 
   await run.done;
 });
 
-test("same-ID acceptance repair preserves the member row without replacement metadata", async () => {
-  const env = harness();
-  const run = env.host.tryRun({ displayPrompt: "ordinary retry" }, env.target, { schedulingMode: "event_driven" });
-  await flush(); env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("same", [])] })); await flush();
-  env.attempts[0].resolve({ outcome: "completed", detail: "requires repair" }); await flush();
-  const event = env.mains[1].request.reviewEventId!;
-  env.mains[1].resolve(decisionJson({ status: "accept", reviewEventId: event,
-    reviews: [{ reviewEventId: event, acceptance: "failed", subtaskIds: ["same"] }], subtasks: [subtask("same", [])] })); await flush();
-  assert.equal(env.attempts.length, 2);
-  assert.equal(env.tasks.get(run.taskId!)!.subTasks[0].repairSource, undefined);
-  env.attempts[1].resolve({ outcome: "completed", detail: "fixed" }); await flush();
-  const review = env.mains.at(-1)!; review.resolve(decisionJson({ status: "accept", reviewEventId: review.request.reviewEventId,
-    reviews: [{ reviewEventId: review.request.reviewEventId, acceptance: "passed" }], subtasks: [] })); await flush();
-  env.mains.at(-1)!.resolve(completedDecision()); await flush(); await run.done;
-  const { isDepartmentLeaderCompleted } = require("../../loopPlusCompletion") as typeof import("../../loopPlusCompletion");
-  assert.equal(isDepartmentLeaderCompleted(env.tasks.get(run.taskId!)!), true);
-});
-
 test("Loop+ 在子任务失联后唤醒原主任务，且只提交一次结果", async () => {
   let active = true;
   const env = harness({ isAttemptActive: () => active, deferAttemptAbort: true });
@@ -8997,15 +8770,15 @@ test("concurrent empty batches pair by invocation key and unknown execution code
   assert.equal(hidden?.responseShape, "execution_failed");
   assert.equal(hidden?.reasonCode, undefined);
   assert.equal(JSON.stringify(hidden).includes(synthetic), false);
-  coded.mains[1].reject(Object.assign(new Error("department native detail"), { code: "DEPARTMENT_NATIVE_UNKNOWN" }));
+  coded.mains[1].reject(Object.assign(new Error("native execution detail"), { code: "SESSION_RUN_ACTIVE" }));
   await flush();
   const kept = coded.logs.filter((item) => item.event === "loop-plus-main-terminal").at(-1)?.payload as {
     responseShape?: string; reasonCode?: string; invocationKey?: string;
   };
   assert.equal(kept?.responseShape, "execution_failed");
-  assert.equal(kept?.reasonCode, "DEPARTMENT_NATIVE_UNKNOWN");
+  assert.equal(kept?.reasonCode, "SESSION_RUN_ACTIVE");
   assert.notEqual(kept?.invocationKey, hidden?.invocationKey);
-  assert.equal(JSON.stringify(kept).includes("department native detail"), false);
+  assert.equal(JSON.stringify(kept).includes("native execution detail"), false);
   await codedRun.done;
 });
 

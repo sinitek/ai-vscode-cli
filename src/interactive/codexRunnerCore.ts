@@ -65,7 +65,7 @@ import {
   type CodexAppServerNotificationSource,
 } from "./codexAppServerPoolCore";
 import { containsFinalAnswerTextMarker, FINAL_ANSWER_TEXT_MARKER } from "../finalAnswerProtocol";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import type { CleanupResult } from "../cli/executionCleanup";
 
 const CODEX_FINAL_MESSAGE_COMPLETION_GRACE_MS = 1_000;
 

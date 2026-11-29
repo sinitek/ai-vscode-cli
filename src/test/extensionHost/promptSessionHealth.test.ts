@@ -17,7 +17,7 @@ import type { LoopTaskModelRouting } from "../../loopTaskStore";
 import type { PromptRunExecutionOptions } from "../../extensionHost/promptExecutionShared";
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
-import { normalizeDepartmentMetadata, usesDepartmentOwner } from "../../department";
+import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../../retiredDepartmentIdentity";
 import { createCompletedLoopSubtaskTabCleanup, resolveCompletedLoopSubtaskTabBinding } from "../../extensionHost/loopSubtaskTabs";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { ChatMessage } from "../../webview/types";
@@ -53,20 +53,20 @@ function realCompletedLoopSubtaskTabBinding() {
 }
 const runPromptDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === "runPrompt");
-const admissionDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(statement) && statement.name?.text === "runPromptWithDepartmentAdmission");
-const prepareDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
-  ts.isFunctionDeclaration(statement) && statement.name?.text === "prepareDepartmentInvocation");
+const runPromptQueuedDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === "runPromptQueued");
 const runPromptNowDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === "runPromptNow");
 assert.ok(runPromptDeclaration);
+assert.ok(runPromptQueuedDeclaration);
 assert.ok(runPromptNowDeclaration);
+const admissionDeclaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === "assertPromptTargetAvailable");
 assert.ok(admissionDeclaration);
-assert.ok(prepareDeclaration);
 const runPromptScript = ts.transpileModule([
-  runPromptDeclaration.getText(sourceFile),
   admissionDeclaration.getText(sourceFile),
-  prepareDeclaration.getText(sourceFile),
+  runPromptDeclaration.getText(sourceFile),
+  runPromptQueuedDeclaration.getText(sourceFile),
   runPromptNowDeclaration.getText(sourceFile),
 ].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
@@ -91,6 +91,7 @@ function createHarness(options: {
   loopModelRouting?: LoopTaskModelRouting;
   sessionMessages?: ChatMessage[];
   taskRecord?: object | null;
+  retiredTaskId?: string;
 }) {
   const tab: ConversationTabRecord = { id: "target-tab", cli: options.cli, sessionId: "previous-session",
     sessionIdByCli: { [options.cli]: "previous-session" }, createdAt: 1 };
@@ -125,14 +126,12 @@ function createHarness(options: {
   };
   const runPrompt = vm.runInNewContext(`${runPromptScript}\nrunPrompt;`, {
     AbortController,
+    RETIRED_DEPARTMENT_TASK_MESSAGE,
+    hasRetiredDepartmentIdentity,
+    isRetiredDepartmentContinuation: () => false,
+    isRetiredDepartmentTaskId: (taskId: string) => taskId === options.retiredTaskId,
     isExtensionDeactivating: false,
-    // Ordinary and department prompts both execute the real admission wrapper.
     // The completed-tab binding is the product import, not a constant stub.
-    departmentProcessPreparation: null,
-    departmentCodexPreparation: null,
-    departmentOwnerResources: () => null,
-    usesDepartmentOwner,
-    normalizeDepartmentMetadata,
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",
     completedLoopSubtaskTabs,
@@ -262,6 +261,13 @@ function createHarness(options: {
     completedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     selectConfig: (configId: string) => { activeConfigId = configId; } };
 }
+
+test("rejects a retired task before preparing a session or dispatching a runner", async () => {
+  const harness = createHarness({ cli: "codex", runtime: "one-shot", health: "normal", retiredTaskId: "retired" });
+  await assert.rejects(harness.runPrompt({ displayPrompt: "继续", modelPrompt: "继续", contextTags: [], loopTaskId: "retired" }),
+    { message: RETIRED_DEPARTMENT_TASK_MESSAGE });
+  assert.deepEqual(harness.events, []);
+});
 
 test("dispatches a Vibe mode transition in the model prompt for every runtime reusing an orchestrated session", async () => {
   const input = { displayPrompt: "继续完成", modelPrompt: "继续完成并检查附加上下文", contextTags: [], preloadedUserMessageId: "current" };
@@ -521,22 +527,7 @@ test("the current config dispatches across every CLI runtime", async () => {
   }
 });
 
-function departmentMetadata(role: "leader" | "employee", executionMode?: "loop-plus") {
-  const route = { cli: "codex" as const, model: "fixture-model", thinkingMode: "off" as const };
-  return {
-    version: 1 as const,
-    rootTaskId: "parent-loop",
-    parentTaskId: null,
-    leaderSubtaskId: null,
-    role,
-    ...(executionMode ? { executionMode } : {}),
-    moduleTitle: "部门",
-    routes: { director: route, leader: route, employee: route },
-    limits: { maxLeaders: 1, maxEmployees: 1 },
-  };
-}
-
-test("completed subtask tab binding follows ordinary, department, provisional, and invalid records", async () => {
+test("completed subtask tab binding follows ordinary, provisional, and invalid records", async () => {
   const prompt: PromptRunInput = {
     displayPrompt: "执行子任务", modelPrompt: "执行子任务", contextTags: [],
     taskRole: "subtask", loopTaskId: "parent-loop", loopSubtaskId: "child", loopRound: 2, loopAttemptId: "attempt-1",
@@ -548,38 +539,19 @@ test("completed subtask tab binding follows ordinary, department, provisional, a
     taskRecord: object | null;
     input: PromptRunInput;
     binding: { context: unknown; provisional: boolean };
-    error?: RegExp;
   }> = [
     { name: "ordinary", taskRecord: ordinary, input: prompt, binding: { context, provisional: false } },
-    { name: "department-loop-plus", taskRecord: { ...ordinary, department: departmentMetadata("leader", "loop-plus") }, input: prompt, binding: { context, provisional: false } },
-    { name: "department-employee", taskRecord: { ...ordinary, department: departmentMetadata("employee", "loop-plus") }, input: prompt, binding: { context: null, provisional: false } },
     { name: "missing-record", taskRecord: null, input: prompt, binding: { context, provisional: true } },
     { name: "workspace-mismatch", taskRecord: { ...ordinary, workspaceKey: "other-workspace" }, input: prompt, binding: { context: null, provisional: false } },
     { name: "main-role", taskRecord: ordinary, input: { ...prompt, taskRole: "main" }, binding: { context: null, provisional: false } },
     { name: "missing-round", taskRecord: ordinary, input: { ...prompt, loopRound: 0 }, binding: { context: null, provisional: false } },
-    { name: "department-invalid", taskRecord: { ...ordinary, departmentInvalid: true }, input: prompt, binding: { context: null, provisional: false }, error: /部门执行归属无效/u },
   ];
   const seen: string[] = [];
   for (const item of cases) {
     const harness = createHarness({ cli: "codex", health: "normal", runtime: "interactive", taskRecord: item.taskRecord });
     assert.equal(harness.completedLoopSubtaskTabBinding, resolveCompletedLoopSubtaskTabBinding, "夹具故障: 终态标签必须接入真实 resolveCompletedLoopSubtaskTabBinding");
-    const run = harness.runPrompt(item.input);
-    if (item.error) {
-      await assert.rejects(run, (error: unknown) => {
-        const message = error instanceof Error
-          ? error.message
-          : error && typeof error === "object" && "message" in error
-            ? String((error as { message: unknown }).message)
-            : String(error);
-        assert.equal(/is not defined/u.test(message), false, `夹具故障: ${message}`);
-        assert.match(message, item.error ?? /$^/u, item.name);
-        return true;
-      });
-      assert.equal(harness.dispatched.length, 0, item.name);
-    } else {
-      await run;
-      assert.equal(harness.dispatched.length, 1, item.name);
-    }
+    await harness.runPrompt(item.input);
+    assert.equal(harness.dispatched.length, 1, item.name);
     assert.deepEqual(harness.terminalBindings, [item.binding], item.name);
     seen.push(JSON.stringify(item.binding));
   }

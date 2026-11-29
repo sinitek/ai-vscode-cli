@@ -2131,7 +2131,6 @@ function captureLoggerErrors(t: test.TestContext): Array<{ event: string; data: 
 function assertCommandNotFoundDiagnostic(
   diagnosticLogs: Array<{ event: string; data: unknown }>,
   expected: {
-    departmentRun: boolean;
     loopTaskId: string | null;
     tabId: string;
     sessionId: string;
@@ -2142,7 +2141,6 @@ function assertCommandNotFoundDiagnostic(
   const data = commandFailure?.data as Record<string, unknown> | undefined;
   assert.ok(data);
   assert.equal(data.reason, "command-not-found");
-  assert.equal(data.departmentRun, expected.departmentRun);
   assert.equal(data.loopTaskId, expected.loopTaskId);
   assert.equal(data.cli, "codex");
   assert.equal(data.tabId, expected.tabId);
@@ -2185,45 +2183,10 @@ test("interactive runtime host logs command-not-found diagnostics before surfaci
   assert.ok(messages.some((message) => message.role === "system" && message.content.includes("command not found")));
   assert.ok(harness.persistedMessages.some((item) => item.sessionId === "session-error"));
   assertCommandNotFoundDiagnostic(diagnosticLogs, {
-    departmentRun: false,
     loopTaskId: null,
     tabId: "tab-error",
     sessionId: "session-error",
     promptText: "fail interactive",
-  });
-});
-
-test("command-not-found diagnostics identify department execution", async (t) => {
-  const diagnosticLogs = captureLoggerErrors(t);
-  const harness = createInteractiveRuntimeHarness();
-
-  await assert.rejects(harness.host.runPromptInteractive(
-    createPromptInput({
-      displayPrompt: "department secret brief",
-      modelPrompt: "department secret brief",
-      taskRole: "main",
-      loopTaskId: "leader-task",
-    }),
-    createTarget({ tabId: "department-tab", sessionId: "local_department" }),
-    { departmentCodexRun: async () => { throw new Error("Codex app-server 异常退出（code 127）：codex: command not found"); } },
-  ), /command not found/);
-
-  const messages = harness.messagesBySession.get("local_department") ?? [];
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "error"]);
-  assert.equal(harness.runStatusEvents.at(-1)?.tabId, "department-tab");
-  assert.deepEqual(harness.taskRecords.map((record) => record.status), ["error"]);
-  assert.equal(harness.taskRecords.at(-1)?.loopTaskId, "leader-task");
-  assert.equal(harness.taskRecords.at(-1)?.sessionId, "local_department");
-  assert.deepEqual(harness.memoryPersistStatuses, ["error"]);
-  assert.equal(harness.activeRunsByTabId.size, 0);
-  assert.ok(messages.some((message) => message.role === "system" && message.content.includes("command not found")));
-  assert.ok(harness.persistedMessages.some((item) => item.sessionId === "local_department"));
-  assertCommandNotFoundDiagnostic(diagnosticLogs, {
-    departmentRun: true,
-    loopTaskId: "leader-task",
-    tabId: "department-tab",
-    sessionId: "local_department",
-    promptText: "department secret brief",
   });
 });
 
@@ -2298,64 +2261,6 @@ test("host-pinned CLI default and Claude off do not inherit a different visible 
   assert.equal(claude.persistedMessages.at(-1)?.messages.find((message) => message.role === "user")?.executionProfile?.thinkingMode, "off");
 });
 
-test("department Codex uses the injected interactive Owner port and existing session message path without a local runner", async () => {
-  const harness = createInteractiveRuntimeHarness(); let calls = 0;
-  await harness.host.runPromptInteractive(createPromptInput(), createTarget(), {
-    departmentCodexRun: async (_prompt, handlers) => {
-      calls++;
-      await handlers.onThreadId("native-owned-thread");
-      await handlers.onAssistantDelta("[final_answer] Owner answer", { codexFinalAnswer: true });
-      await handlers.onTaskListUpdate([{ text: "owned work", done: true }]);
-    },
-  });
-  assert.equal(calls, 1); assert.equal(harness.codexRunnerCreateCalls, 0);
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "end"]);
-  assert.ok(harness.persistedMessages.some((record) => record.messages.some((m) => m.content.includes("Owner answer"))));
-  assert.equal(harness.mappingUpserts[0].mappedId, "native-owned-thread");
-});
-
-test("department native main keeps its local task session while mapping two rounds to the original thread", async (t) => {
-  const diagnosticLogs: Array<{ event: string; data: unknown }> = [];
-  t.mock.method(logger, "logEssential", (event: string, data?: unknown) => {
-    diagnosticLogs.push({ event, data });
-    return Promise.resolve();
-  });
-  let resumeChecks = 0;
-  let compactions = 0;
-  const harness = createInteractiveRuntimeHarness({ autoCompactAfterRun: true, runtimeDeps: {
-    resolveInteractiveSessionForResume: async () => { resumeChecks++; return undefined; },
-    maybeAutoCompactContextAfterPromptSuccess: async () => { compactions++; },
-  } }); let calls = 0;
-  const input = createPromptInput({ taskRole: "main", loopTaskId: "leader-task", loopRound: 1 });
-  const target = createTarget({ sessionId: "local_leader" });
-  for (let round = 0; round < 2; round++) {
-    await harness.host.runPromptInteractive(input, target, {
-      departmentCodexRun: async (_prompt, handlers) => {
-        calls++; await handlers.onThreadId("native-owned-thread");
-        await handlers.onAssistantDelta("[final_answer] Native coordination answer", { codexFinalAnswer: true });
-      },
-    });
-  }
-  assert.equal(calls, 2); assert.equal(harness.codexRunnerCreateCalls, 0);
-  assert.equal(resumeChecks, 0, "a local transcript key must reach the trusted native preparation port");
-  assert.equal(compactions, 0, "department rounds must not open a shared runner for compaction");
-  assert.deepEqual(harness.adoptedSessions, []); assert.deepEqual(harness.migratedSessions, []);
-  assert.deepEqual(harness.mappingUpserts.map(({ sessionId, mappedId }) => [sessionId, mappedId]),
-    [["local_leader", "native-owned-thread"], ["local_leader", "native-owned-thread"]]);
-  assert.ok(harness.taskRecords.every((record) => record.sessionId === "local_leader"));
-  assert.ok(harness.persistedMessages.every((record) => record.sessionId === "local_leader"));
-  const mappingAttempts = diagnosticLogs.filter((entry) => entry.event === "department-session-mapping-attempted");
-  assert.equal(mappingAttempts.length, 2);
-  assert.deepEqual(mappingAttempts.map(({ data }) => {
-    const fields = data as Record<string, unknown>;
-    return { cli: fields.cli, tabId: fields.tabId, loopTaskId: fields.loopTaskId,
-      sessionId: fields.sessionId, mappedSessionId: fields.mappedSessionId };
-  }), [
-    { cli: "codex", tabId: "tab-1", loopTaskId: "leader-task", sessionId: "local_leader", mappedSessionId: "native-owned-thread" },
-    { cli: "codex", tabId: "tab-1", loopTaskId: "leader-task", sessionId: "local_leader", mappedSessionId: "native-owned-thread" },
-  ]);
-});
-
 test("ordinary local-only Codex history still requires the shared resume check", async () => {
   let resumeChecks = 0;
   const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
@@ -2370,18 +2275,6 @@ test("ordinary local-only Codex history still requires the shared resume check",
   assert.deepEqual(harness.taskRecords, []);
 });
 
-test("department Codex errors do not enter the general hidden retry path", async (t) => {
-  const retries = observeHiddenRetries(t);
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: productionConclusionDeps }); let calls = 0;
-  await assert.rejects(harness.host.runPromptInteractive(createDepartmentEmployeeInput(), createTarget(), {
-    departmentCodexRun: async () => { calls++; throw new Error("connection reset by peer"); },
-  }), /connection reset by peer/);
-  assert.equal(calls, 1); assert.equal(harness.codexRunnerCreateCalls, 0);
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "error"]);
-  assertNoHiddenRetries(retries, harness);
-  assert.ok(harness.messagesBySession.get("session-1")?.some((m) => m.content === "connection reset by peer"));
-});
-
 // Match the production Loop policy: a native completed turn needs no explicit
 // final marker. Use real translations and the shared completion formatter.
 const productionConclusionDeps: Partial<PromptInteractiveRuntimeDeps> = {
@@ -2394,10 +2287,6 @@ const productionConclusionDeps: Partial<PromptInteractiveRuntimeDeps> = {
     completedWithDuration: (duration) => translate("run.completedWithDuration", { duration }),
   }),
 };
-
-function createDepartmentEmployeeInput(): PromptRunInput {
-  return createPromptInput({ taskRole: "subtask", loopTaskId: "leader-task", loopSubtaskId: "employee", loopRound: 1 });
-}
 
 function observeHiddenRetries(t: test.TestContext) {
   const retry = require("../../promptRetry") as typeof import("../../promptRetry");
@@ -2418,61 +2307,6 @@ function assertNoHiddenRetries(retries: ReturnType<typeof observeHiddenRetries>,
   assert.equal(messages.some((m) => /自动继续|自动重试|替换 Owner/.test(m.content)), false);
 }
 
-for (const output of ["empty", "thinking"] as const) test(`department Codex ${output} without a conclusion settles once without retry costs`, async (t) => {
-  const retries = observeHiddenRetries(t);
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: productionConclusionDeps });
-  let calls = 0;
-  await harness.host.runPromptInteractive(createDepartmentEmployeeInput(), createTarget(), {
-    departmentCodexRun: async (_prompt, handlers) => {
-      calls++;
-      await handlers.onThreadId("native-owned-thread");
-      if (output === "thinking") await handlers.onTrace("仍在分析员工任务", "thinking");
-      // No conclusion or primary turn completion; this port is freely callable.
-    },
-  });
-  assert.equal(calls, 1);
-  assert.equal(harness.codexRunnerCreateCalls, 0);
-  assertNoHiddenRetries(retries, harness);
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "error"]);
-  assert.deepEqual(harness.taskRecords.map((record) => record.status), ["error"]);
-  assert.equal(harness.activeRunsByTabId.size, 0);
-  const messages = harness.persistedMessages.at(-1)!.messages;
-  assert.ok(messages.some((m) => m.role === "system" && m.content === translate("run.missingFinalConclusion")));
-  assert.ok(messages.some((m) => m.role === "system" && m.content.startsWith("任务失败")));
-  assert.equal(messages.some((m) => m.codexFinalAnswer || m.role === "assistant" && m.kind !== "thinking" && m.content.trim()), false);
-  assert.equal(harness.humanInteractionRequests.length, 0);
-});
-
-test("department Codex primary completion preserves the Loop success policy without a final bubble", async (t) => {
-  const retries = observeHiddenRetries(t);
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: productionConclusionDeps }); let calls = 0;
-  await harness.host.runPromptInteractive(createDepartmentEmployeeInput(), createTarget(), {
-    departmentCodexRun: async (_prompt, handlers) => {
-      calls++;
-      await handlers.onTurnCompleted?.({ threadId: "native-owned-thread", turnId: "turn", status: "completed" });
-    },
-  });
-  assert.equal(calls, 1); assert.equal(harness.codexRunnerCreateCalls, 0);
-  assertNoHiddenRetries(retries, harness);
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "end"]);
-  assert.deepEqual(harness.taskRecords.map((record) => record.status), ["end"]);
-  assert.equal(harness.messagesBySession.get("session-1")?.some((m) => m.codexFinalAnswer), false);
-});
-
-test("department Codex single invocation does not relax an explicit final requirement", async (t) => {
-  const retries = observeHiddenRetries(t);
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: { ...productionConclusionDeps, shouldRequireExplicitFinalAnswerForRun: () => true } }); let calls = 0;
-  await harness.host.runPromptInteractive(createDepartmentEmployeeInput(), createTarget(), {
-    departmentCodexRun: async (_prompt, handlers) => {
-      calls++;
-      await handlers.onTurnCompleted?.({ threadId: "native-owned-thread", turnId: "turn", status: "completed" });
-    },
-  });
-  assert.equal(calls, 1); assert.equal(harness.codexRunnerCreateCalls, 0);
-  assertNoHiddenRetries(retries, harness);
-  assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "error"]);
-});
-
 for (const loop of [false, true]) test(`ordinary ${loop ? "Loop employee" : "interactive"} missing conclusion still queues and starts a retry`, async (t) => {
   const retries = observeHiddenRetries(t);
   let calls = 0;
@@ -2480,7 +2314,7 @@ for (const loop of [false, true]) test(`ordinary ${loop ? "Loop employee" : "int
     calls++;
     if (calls === 2) await handlers.onAssistantDelta("[final_answer] 完成", { codexFinalAnswer: true });
   } });
-  await harness.host.runPromptInteractive(loop ? createDepartmentEmployeeInput() : createPromptInput(), createTarget());
+  await harness.host.runPromptInteractive(loop ? createPromptInput({ taskRole: "subtask", loopTaskId: "loop-task" }) : createPromptInput(), createTarget());
   assert.equal(calls, 2);
   assert.equal(retries.wait.mock.callCount(), 1);
   assert.equal(retries.queued.mock.callCount(), 1);
@@ -2489,68 +2323,4 @@ for (const loop of [false, true]) test(`ordinary ${loop ? "Loop employee" : "int
   assert.ok(messages.some((m) => m.content.includes("自动继续")));
   assert.ok(messages.some((m) => m.content.includes("次自动重试")));
   assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "end"]);
-});
-
-for (const role of ["main", "subtask"] as const) test(`department interactive ${role} keeps native and local session responsibilities separate`, async () => {
-  const harness = createInteractiveRuntimeHarness();
-  const input = createPromptInput({ taskRole: role, loopTaskId: "leader-task", ...(role === "subtask" ? { loopSubtaskId: "employee" } : {}) });
-  await harness.host.runPromptInteractive(input, createTarget({ cli: "claude", sessionId: "local_department" }), {
-    departmentInteractiveRunner: () => async () => {},
-  });
-  if (role === "main") {
-    assert.deepEqual(harness.adoptedSessions, []);
-    assert.equal(harness.mappingUpserts.at(-1)?.sessionId, "local_department");
-    assert.equal(harness.taskRecords.at(-1)?.sessionId, "local_department");
-  } else {
-    assert.equal(harness.adoptedSessions.at(-1)?.sessionId, "claude-session-default");
-    assert.equal(harness.taskRecords.at(-1)?.sessionId, "claude-session-default");
-  }
-  assert.equal(harness.mappingUpserts.at(-1)?.mappedId, "claude-session-default");
-  assert.equal(harness.runStatusEvents.at(-1)?.status, "end");
-});
-
-test("department leader uses its proven native session without the ordinary metaStore resume mapping", async () => {
-  let resumeChecks = 0;
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
-    resolveInteractiveSessionForResume: async () => { resumeChecks++; return undefined; },
-  } });
-  await harness.host.runPromptInteractive(
-    createPromptInput({ taskRole: "main", loopTaskId: "leader-task" }),
-    createTarget({ cli: "claude", sessionId: "local_leader" }),
-    {
-      departmentInteractiveRunner: () => async () => {},
-      departmentLeaderSession: { localSessionId: "local_leader", nativeSessionId: "native-ledger-session" },
-    },
-  );
-  assert.equal(resumeChecks, 0);
-  assert.deepEqual(harness.claudeMappedSessionIds, ["native-ledger-session"]);
-  assert.equal(harness.runStatusEvents.at(-1)?.status, "end");
-});
-
-test("department leader's first unbound turn bypasses local-history resume while employees do not", async () => {
-  let resumeChecks = 0;
-  const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
-    resolveInteractiveSessionForResume: async () => { resumeChecks++; return undefined; },
-  } });
-  await harness.host.runPromptInteractive(
-    createPromptInput({ taskRole: "main", loopTaskId: "leader-task" }),
-    createTarget({ cli: "claude", sessionId: "local_leader" }),
-    {
-      departmentInteractiveRunner: () => async () => {},
-      departmentLeaderSession: { localSessionId: "local_leader", nativeSessionId: null },
-    },
-  );
-  assert.equal(resumeChecks, 0);
-  assert.deepEqual(harness.claudeMappedSessionIds, [null]);
-
-  const employee = createInteractiveRuntimeHarness({ runtimeDeps: {
-    resolveInteractiveSessionForResume: async () => { resumeChecks++; return undefined; },
-  } });
-  await employee.host.runPromptInteractive(
-    createPromptInput({ taskRole: "subtask", loopTaskId: "leader-task", loopSubtaskId: "employee" }),
-    createTarget({ cli: "claude", sessionId: "local_employee" }),
-    { departmentInteractiveRunner: () => async () => {} },
-  );
-  assert.equal(resumeChecks, 1);
-  assert.equal(employee.claudeRunnerCreateCalls, 0);
 });

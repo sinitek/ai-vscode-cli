@@ -1,5 +1,5 @@
 import type { RunProcess } from "../cli/commandRunner";
-import { inlineSingleSendRules, promptRuleSupplement } from "../promptRuleIndex";
+import { promptRuleSupplement } from "../promptRuleIndex";
 import { runOpenCodeManagedPrompt } from "../cli/openCodeManagedPrompt";
 import { buildConversationExecutionProfile } from "../conversationTabConfiguration";
 import type { OpenCodeSubagentMonitor } from "../cli/openCodeSubagentMonitor";
@@ -333,13 +333,12 @@ export async function runOpenCodePromptTemplate(
   const runtimeModel = runtimePreparation.effectiveModel;
   const thinkingMode = input.thinkingModeOverride ?? ports.getEffectiveThinkingMode(runCli, runtimeModel);
   // Owner production preparation rejects configured workspace files until it can apply them in its own root.
-  if (!executionOptions.departmentProcessStream) ports.applyThinkingWorkspaceFiles(runCli, thinkingMode, cwd);
-  const shouldAutoCompactAfterRun = !executionOptions.departmentProcessStream && ports.shouldAutoCompactContextAfterRunForTarget(target);
+  ports.applyThinkingWorkspaceFiles(runCli, thinkingMode, cwd);
+  const shouldAutoCompactAfterRun = ports.shouldAutoCompactContextAfterRunForTarget(target);
   ports.preparePendingLabel(runCli, target.tabId, prompt);
   const includeFinalAnswerInstruction = !input.loopTaskId;
   const humanInteractionEnabled = !input.loopTaskId && ports.readGlobalHumanInteractionEnabled();
-  const rulePrompt = executionOptions.departmentProcessStream && input.taskRole === "subtask"
-    ? inlineSingleSendRules(modelPrompt) : modelPrompt;
+  const rulePrompt = modelPrompt;
   const thinkingPrompt = ports.buildThinkingPrompt(runCli, thinkingMode, rulePrompt, {
     includeFinalAnswerInstruction,
     includeHumanInteractionInstruction: humanInteractionEnabled,
@@ -395,7 +394,7 @@ export async function runOpenCodePromptTemplate(
 
   // An Owner invocation has one final grant. Its consumer must never replay it,
   // even when a host evaluator classifies the failure as retryable.
-  const maxHiddenRetries = executionOptions.departmentProcessStream ? 0 : ports.maxHiddenRetries;
+  const maxHiddenRetries = ports.maxHiddenRetries;
   let hiddenRetryCount = 0;
   const isLoopMainRun = Boolean(input.loopTaskId && input.taskRole === "main");
   let freshSessionRecoveryPending = false;
@@ -451,10 +450,7 @@ export async function runOpenCodePromptTemplate(
     const runtimeSessionId = isFreshSessionRecoveryAttempt
       ? null
       : ports.resolveCliSessionIdForResume(runCli, ports.getSessionId());
-    // The independent Owner must not depend on an EH-owned monitoring server.
-    const subagentRuntime: PreparedOpenCodeSubagentRuntime = executionOptions.departmentProcessStream
-      ? { connection: null, endpointSource: "unavailable", error: null, dispose: () => undefined }
-      : await ports.prepareOpenCodeSubagentRuntime({
+    const subagentRuntime: PreparedOpenCodeSubagentRuntime = await ports.prepareOpenCodeSubagentRuntime({
       cwd,
       runId: ports.getRunId(),
       runtime: runtimePreparation,
@@ -525,7 +521,7 @@ export async function runOpenCodePromptTemplate(
           cwd,
         });
       }
-      const supplement = !ruleSupplementSent && !executionOptions.departmentProcessStream
+      const supplement = !ruleSupplementSent
         && promptRuleSupplement(attemptPrompt, openCodeOutput.finalText ?? "");
       if (supplement) {
         ruleSupplementSent = true;
@@ -740,7 +736,7 @@ async function runOpenCodePromptAttemptStream(options: {
     settleAttempt = settle;
     watchdog.arm();
     const managed = options.subagentRuntime.endpointSource === "managed-server"
-      && options.subagentRuntime.connection && !executionOptions.departmentProcessStream && options.useManagedPrompt;
+      && options.subagentRuntime.connection && options.useManagedPrompt;
     let managedArgs: readonly string[];
     try { managedArgs = managed ? ports.getManagedPromptArgs?.(runtimePreparation, executionOptions) ?? [] : []; }
     catch (error) { settle({ type: "error", error: error instanceof Error ? error : new Error(String(error)) }); return; }

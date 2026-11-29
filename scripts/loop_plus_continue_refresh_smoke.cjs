@@ -128,7 +128,7 @@ test("同一群聊页面随子任务续跑、再次中断和待验收更新成�
   const record = { ...task, status: "running", schedulingMode: "event_driven", workspaceKey: "smoke", createdAt: 1,
     subTasks: ["repair", "plain"].map(id => ({ id, title: id, status: "blocked" })), rounds: [], communicationDir: "" };
   const live = [];
-  const deps = { getLiveSubtaskRuns: () => live, collectRunningTaskIds: () => new Set([record.id]), getActiveSubtaskIds: () => [],
+  const deps = { readTaskRecord: () => record, getLiveSubtaskRuns: () => live, collectRunningTaskIds: () => new Set([record.id]), getActiveSubtaskIds: () => [],
     resolveMainPromptTarget: () => null, readTextFileIfNonEmpty: () => "## 群聊\n", fileExists: () => true,
     getSelectedCliModel: () => null, getActiveConfigIdForCli: () => null, t: key => key };
   const project = () => buildLoopGroupChatPanelState({ ...record, loopPlus: scheduler.snapshot() }, deps);

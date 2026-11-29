@@ -7,7 +7,6 @@ import {
 } from "../cli/types";
 import { ConfigPlatform } from "../config/types";
 import type { LoopTaskStatus } from "../loopTaskStore";
-import type { DepartmentExecutionActivity } from "../department";
 import type { HumanInteractionSubmissionStatus } from "../humanInteraction";
 import type { DshReasoningOption } from "../cli/dshConfigModels";
 import type { HumanInteractionHistoryRecord } from "../humanInteractionHistory";
@@ -66,15 +65,6 @@ export type PanelMessage =
   | { type: "refreshPromptHistory" }
   | { type: "updateSetting"; key: string; value: unknown }
   | {
-      type: "updateDepartmentRolePreference";
-      scope?: string;
-      role: "leader" | "employee";
-      directorConfigId: string;
-      requestId: string;
-      preference: import("../departmentConfiguration").DepartmentConfiguredRoleRoute;
-    }
-  | { type: "requestDepartmentRoleCandidates"; scope?: string; role: "leader" | "employee"; requestId: string; cli: CliName; configId: string | null }
-  | {
       type: "humanInteractionResponse";
       interactionId: string;
       tabId?: string;
@@ -89,7 +79,6 @@ export type PanelMessage =
   | { type: "repairCliCommand"; cli: CliName }
   | {
       type: "sendPrompt";
-      departmentConfigurationScope?: string;
       requestId?: string;
       pauseBeforeSend?: boolean;
       prompt: string;
@@ -281,7 +270,7 @@ export type SessionSummary = {
   openConversationTabId: string | null;
   firstPrompt?: string;
   taskRole?: "main" | "subtask" | null;
-  historyMode?: "vibe" | "loop" | "loop-plus" | "department" | "internal";
+  historyMode?: "vibe" | "loop" | "loop-plus" | "internal";
   historyTaskRole?: "main" | "subtask" | null;
 };
 
@@ -297,21 +286,11 @@ export type ConversationTabSummary = {
   loopTaskId?: string;
   loopTaskRunning?: boolean;
   loopMainRunActive?: boolean;
-  departmentExecutionActivity?: DepartmentExecutionActivity;
   loopSubtaskRunning?: boolean;
   loopSubtaskId?: string;
   loopTaskStatus?: LoopTaskStatus;
   loopSchedulingMode?: "classic" | "event_driven";
   loopMainTabCloseLocked?: boolean;
-  /** Host-projected display hint only; it does not establish organization permissions. */
-  readonly departmentPresentation?: DepartmentConversationTabPresentation;
-};
-
-export type DepartmentConversationTabPresentation = {
-  readonly role: "director" | "leader";
-  readonly rootTaskId: string;
-  readonly taskId: string;
-  readonly moduleTitle: string;
 };
 
 export type PromptHistoryItem = {
@@ -413,7 +392,6 @@ export type PanelState = {
   humanInteractionEnabled: boolean;
   loopEnabled?: boolean;
   loopPlusEnabled?: boolean;
-  departmentEnabled?: boolean;
   humanInteractionNotifications?: boolean;
   taskCompletionNotifications?: boolean;
   humanInteractionWindowAttention?: boolean;
@@ -428,14 +406,6 @@ export type PanelState = {
   newTaskInteractiveMode: import("../toolSettings").NewTaskInteractiveMode;
   loopPlusDecisionSubtaskMax: number;
   workspaceLoopPlusDecisionSubtaskMax?: number | null;
-  departmentMaxLeaders?: number;
-  departmentMaxEmployees?: number;
-  workspaceDepartmentMaxLeaders?: number | null;
-  workspaceDepartmentMaxEmployees?: number | null;
-  departmentConfigurationScope?: string;
-  departmentConfigurationIssue?: string | null;
-  departmentRolePreferences?: Partial<import("../departmentConfiguration").DepartmentRolePreferences>;
-  departmentDirector?: import("../departmentConfiguration").DepartmentConfiguredRoleRoute;
   debug: boolean;
   isMac: boolean;
   macTaskShell: MacTaskShell;

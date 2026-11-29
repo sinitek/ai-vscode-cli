@@ -1,5 +1,5 @@
 ---
-title: Vibe、Loop、Loop+ 与产研部的提示词规则索引
+title: Vibe、Loop 与 Loop+ 的提示词规则索引
 status: implemented
 date: 2026-11-28
 ---
@@ -13,9 +13,8 @@ date: 2026-11-28
 | 入口 | 可复用的边界 |
 | --- | --- |
 | [Vibe 和 CLI 包装](../../../src/promptRuntime.ts) | `buildThinkingPrompt` 已按 CLI、输出和人机交互开关组装提示。索引由该层接入普通对话，Loop 决策沿原入口使用各自的输出协议。 |
-| [经典 Loop](../../../src/extensionHost/loopOrchestration.ts) | 主任务和子任务分别构造输入。产研部总监已有独立分支和提示长度上限。 |
+| [经典 Loop](../../../src/extensionHost/loopOrchestration.ts) | 主任务和子任务分别构造输入，继续使用各自的协议与提示长度约束。 |
 | [Loop+](../../../src/extensionHost/loopPlusPromptBuilders.ts) | 主决策和执行尝试分别构造输入。可从[本轮决策契约](../../../src/loopPlusDecisionContract.ts)派生状态、空槽与完成资格。现有决策助手负责生成和校验协议 JSON。 |
-| [产研部角色](../../../src/departmentprompts.ts) | 总监从经典 Loop 接入。索引模式由 Loop+ 构造器选取组长或员工规则，`full` 模式由适配器使用原角色前缀。角色和容量来自宿主。 |
 | [安装路径](../../../src/extension.ts) 与 [VSIX 导出审计](../../../scripts/export_vscode_extension.py) | 已加载扩展提供 `extensionPath` 给 Loop+ 助手。对规则资源采用相同的安装来源，在成品 VSIX 中逐项核对文件。`.vscodeignore` 已排除 `docs/`、`.ch/`、`src/`。 |
 
 ### 安装版读取实测
@@ -34,7 +33,7 @@ date: 2026-11-28
 
 ## 规则文件如何归类
 
-随包交付以下 29 份规则。每项描述适用场景和操作要求。多个角色共享的规则使用同一个文件。
+随包交付以下 23 份规则。每项描述适用场景和操作要求。多个角色共享的规则使用同一个文件。
 
 ```text
 media/prompt-rules/
@@ -44,9 +43,8 @@ media/prompt-rules/
   loop/         main.md  dispatch.md  worker.md  blocked.md
   loop-plus/    dispatch.md  review.md  repair.md  dependencies.md
                 report.md  controls.md  closeout.md  blocked.md  attempt.md
-  department/   director.md  leader.md  employee.md  collaboration.md  continuity.md
   topics/       ui-handoff.md  git-delivery.md  asset-license.md  summary-svg.md
-  examples/     mixed-review.md  coordination.md
+  examples/     mixed-review.md
 ```
 
 `manifest.json` 声明稳定 `id`、读取时机 `when` 和可选依赖 `needs`。安装相对路径为 `<id>.md`。构建为清单和全部正文计算 SHA-256 并记录在 `dist/prompt-rule-version.json`。加载时匹配摘要，校验实际路径、唯一 ID、非空正文和依赖关系。每轮索引按角色和宿主状态选取、补入依赖并去重，标出「必读」或「按需」。成品审计逐项对比包内正文与构建来源。
@@ -58,11 +56,10 @@ media/prompt-rules/
 | Vibe | 当前 CLI 的输出约定、必要的任务列表格式、已启用的人机交互入口 | 遇到实质性用户决策读表单细则。选择用图解释结果时读 SVG 细则。 |
 | 经典 Loop | 主任务拿轮次协议与当轮派发条件，子任务拿自己的任务、交付与汇报规则 | 拆分、后续轮次、收尾按角色和阶段展开。经典 Loop 的 `continue` 和子提示长度约束限于适用入口。 |
 | Loop+ | 主任务拿当前许可动作及冻结范围，执行子任务拿自己的目标、边界、交接条件 | 验收、返工、依赖、控制各自有入口。`split` 或 `fullstack` 只展开本次路线。 |
-| 产研部 | 总监用经典 Loop 的协调协议并按汇报判断业务结果。组长用 Loop+ 主规则并继承根验收方案。员工用 Loop+ 执行规则并向组长汇报 | 分配工作时看参考额度，跨组请求时看协调规则。总监的授权限定在协调和汇报，独立验收归组长。 |
 
 `topics/` 适合放 UI 状态与主题交接、Git 授权交付、素材许可证、总结画图等长说明。宿主知道用户选了专项验收时，直接提供该项要求和用户原文。AI 在分析或读代码后才发现涉及界面交互时，也能通过当前角色的专题索引找到 UI 交接要求。索引按语义写触发条件，任务标题中是否出现 “UI” 或 “Git” 不决定读取资格。
 
-`departmentCollaborations` 的填法归入产研部协调规则。总监按真实组长 ID 和可用名额协调，跨组业务例子单独放在 `examples/coordination.md`。普通 Loop+ 主审只收到本任务的调度协议。
+经典 Loop 的澄清、恢复和熔断仍使用 `loop/blocked.md`；Loop+ 的阻塞使用 `loop-plus/blocked.md`。混合验收示例由 Loop+ 按冻结批次选取。
 
 ## 每轮如何发送和读取
 
@@ -125,4 +122,4 @@ media/prompt-rules/
 
 第二组中缓存输入分别为 179,160 和 144,896。中间曾有一次判断正确但缺少返工文件的读取证据，随后在验收条款写明发现漏项时必须先查 `loop-plus/repair.md`，并改以工具成功输出的正文核对读取。最后对独立直办例外的措辞调整让首轮与验收轮各增加一个字符，已计入字符表。当前样本支持对发送长度及这两个执行场景的结论。所有模型、平台和模式的端到端成功率、耗时中位数与 P95 仍需更多配对样本。
 
-构建、903 项相关 Node 回归、22 项打包工具测试、9 项 ontology 测试及隔离的 macOS Extension Host 激活通过。最终通用 VSIX 内的 29 份规则及版本摘要逐一通过审计，解包到含中文与空格的目录后成功加载。详细命令和交付范围见[实施记录](../exec-plans/completed/2026-11/2026-11-28-feature-prompt-rule-index.md)。
+构建、903 项相关 Node 回归、22 项打包工具测试、9 项 ontology 测试及隔离的 macOS Extension Host 激活通过。当时的通用 VSIX 内的 29 份规则及版本摘要逐一通过审计，解包到含中文与空格的目录后成功加载。详细命令和交付范围见[实施记录](../exec-plans/completed/2026-11/2026-11-28-feature-prompt-rule-index.md)。

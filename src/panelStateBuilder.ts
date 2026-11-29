@@ -61,8 +61,6 @@ import {
 } from "./loopPlusDecision";
 import { normalizeCliEnabledByName, resolveHumanInteractionTimeoutMinutes, resolveNewTaskInteractiveMode } from "./toolSettings";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "./chatMessageLimit";
-import { normalizeDepartmentMaxEmployees, normalizeDepartmentMaxLeaders, normalizeWorkspaceDepartmentCapacity } from "./departmentSettings";
-import { resolveModeAvailability } from "./modeAvailability";
 import type { NotificationSettings } from "./toolSettings";
 
 type PanelConfiguration = Pick<vscode.WorkspaceConfiguration, "get">;
@@ -87,7 +85,6 @@ export type PanelStateBuilderDeps = {
   getGlobalHumanInteractionEnabled: () => boolean;
   getGlobalLoopEnabled?: () => boolean;
   getGlobalLoopPlusEnabled?: () => boolean;
-  getGlobalDepartmentEnabled?: () => boolean;
   getCliEnabledByName?: () => PanelState["cliEnabledByName"];
   getGlobalHumanInteractionTimeoutMinutes?: () => number;
   getGlobalHistoryRetentionDays?: () => number;
@@ -96,11 +93,6 @@ export type PanelStateBuilderDeps = {
   getGlobalHideInstructionBubbles?: () => boolean;
   getNewTaskInteractiveMode?: () => PanelState["newTaskInteractiveMode"];
   getGlobalLoopPlusDecisionSubtaskMax?: () => number;
-  getDepartmentConfigurationScope?: () => string;
-  getDepartmentConfigurationIssue?: () => string | null;
-  getDepartmentDirector?: () => import("./departmentConfiguration").DepartmentConfiguredRoleRoute | undefined;
-  getGlobalDepartmentMaxLeaders?: () => number;
-  getGlobalDepartmentMaxEmployees?: () => number;
   getDebugLogging: typeof getDebugLogging;
   getMacTaskShell: typeof getMacTaskShell;
   getEffectiveThinkingMode: (cli: CliName, model: string | null) => PanelState["thinkingMode"];
@@ -210,7 +202,8 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     codeGraphInstalling: deps.codeGraphInstalling === true,
     autoCompactContextAfterRun: deps.getGlobalAutoCompactContextAfterRun(),
     humanInteractionEnabled: deps.getGlobalHumanInteractionEnabled(),
-    ...resolveModeAvailability({ loopEnabled: deps.getGlobalLoopEnabled?.(), loopPlusEnabled: deps.getGlobalLoopPlusEnabled?.(), departmentEnabled: deps.getGlobalDepartmentEnabled?.() }),
+    loopEnabled: deps.getGlobalLoopEnabled?.() !== false,
+    loopPlusEnabled: deps.getGlobalLoopPlusEnabled?.() !== false,
     ...notifications,
     cliEnabledByName: normalizeCliEnabledByName(deps.getCliEnabledByName?.()) ?? {},
     humanInteractionTimeoutMinutes: resolveHumanInteractionTimeoutMinutes(
@@ -227,20 +220,6 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     workspaceLoopPlusDecisionSubtaskMax: normalizeWorkspaceLoopPlusDecisionSubtaskMax(
       deps.workspaceSettings.loopPlusDecisionSubtaskMax,
     ) ?? null,
-    departmentMaxLeaders: normalizeDepartmentMaxLeaders(deps.getGlobalDepartmentMaxLeaders?.()),
-    departmentMaxEmployees: normalizeDepartmentMaxEmployees(deps.getGlobalDepartmentMaxEmployees?.()),
-    workspaceDepartmentMaxLeaders: normalizeWorkspaceDepartmentCapacity(deps.workspaceSettings.departmentMaxLeaders) ?? null,
-    workspaceDepartmentMaxEmployees: normalizeWorkspaceDepartmentCapacity(deps.workspaceSettings.departmentMaxEmployees) ?? null,
-    departmentRolePreferences: deps.workspaceSettings.departmentRoleRoutesByDirectorConfig?.[modelConfigId ?? ""],
-    departmentConfigurationScope: deps.getDepartmentConfigurationScope?.(),
-    departmentConfigurationIssue: deps.getDepartmentConfigurationIssue?.(),
-    departmentDirector: deps.getDepartmentDirector?.() ?? {
-      cli: deps.currentCli,
-      configId: modelConfigId,
-      model: selectedModel,
-      thinkingMode: deps.currentCli === "opencode" ? null : deps.getEffectiveThinkingMode(deps.currentCli, selectedModel),
-      openCodeVariant: deps.currentCli === "opencode" ? deps.openCodeThinking.selectedVariant : null,
-    },
     debug: deps.getDebugLogging(),
     isMac: deps.processPlatform === "darwin",
     macTaskShell: deps.getMacTaskShell() as MacTaskShell,
@@ -620,7 +599,7 @@ export function buildVibeModeTransitionPrompt(
   return [
     modelPrompt,
     "当前执行模式是 Vibe。请亲自完成本次任务的所有步骤，不要派发子任务或委派给其他代理。",
-    "历史会话中的 Loop、Loop+ 或产研部角色和编排指令已结束。不要返回旧模式的派发、决策或验收 JSON，直接向用户交付本次任务的结果。",
+    "历史会话中的 Loop 或 Loop+ 编排指令已结束。不要返回旧模式的派发、决策或验收 JSON，直接向用户交付本次任务的结果。",
   ].join("\n\n");
 }
 

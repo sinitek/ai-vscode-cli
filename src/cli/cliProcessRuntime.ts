@@ -3,7 +3,7 @@ import { createCliProcessPolicy } from "./cliProcessPolicy";
 import { buildShellCommandLine } from "./processArgv";
 import { observeChildProcessLifecycle, type ProcessLifecycleEvidence } from "./processLifecycle";
 import { createProcessTerminationController } from "./processTermination";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import type { CleanupResult } from "./executionCleanup";
 
 export type CliProcessRuntimeOverlay = {
   envOverrides: Record<string, string>;

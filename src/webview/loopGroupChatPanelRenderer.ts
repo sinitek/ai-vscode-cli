@@ -1,4 +1,3 @@
-import { formatDepartmentLeaderLabel, getDepartmentLeaderCode } from "../department";
 import type { LoopGroupChatPanelState } from "./loopGroupChatPanelTypes";
 
 const STRINGS = {
@@ -58,7 +57,6 @@ const STRINGS = {
     continueCancel: "取消",
     stopTask: "中止",
     stopTaskTitle: "中止当前 Loop 任务",
-    stopDepartmentTitle: "中止产研部整组任务",
     stoppingTask: "正在停止…",
     task: "任务",
     status: "状态",
@@ -151,11 +149,7 @@ export function getStrings(): LoopGroupChatPanelStrings {
   return STRINGS;
 }
 
-export function buildLoopGroupChatPanelTitle(
-  state: LoopGroupChatPanelState,
-  strings: LoopGroupChatPanelStrings,
-): string {
-  if (state.department) return buildLoopGroupChatPanelHeading(state, strings);
+export function buildLoopGroupChatPanelTitle(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   const title = state.loopPlus ? strings.titleLoopPlus : strings.title;
   const taskId = state.task.id.trim();
   if (!taskId) {
@@ -167,12 +161,9 @@ export function buildLoopGroupChatPanelTitle(
 
 /** Shared by the initial HTML and every content patch. */
 export function buildLoopGroupChatPanelHeading(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
-  if (!state.department) return state.loopPlus ? strings.titleLoopPlus : strings.title;
-  if (state.department.role === "director") return "产研部群聊";
-  const leader = state.department.leaders.find((item) => item.taskId && item.taskId === state.task.id);
-  return formatDepartmentLeaderLabel(leader && getDepartmentLeaderCode(leader.leaderNumber, state.department.maxLeaders));
+  return state.loopPlus ? strings.titleLoopPlus : strings.title;
 }
 
 export function buildLoopGroupChatPanelSubtitle(state: LoopGroupChatPanelState): string {
-  return state.department?.role === "leader" ? `${state.department.title} · ${state.task.id}` : state.task.id;
+  return state.task.id;
 }

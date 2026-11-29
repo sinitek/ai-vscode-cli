@@ -1,5 +1,5 @@
 import type { ChildProcess } from "child_process";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import type { CleanupResult } from "./executionCleanup";
 
 export type ProcessLifecycleEvidence = {
   processTerminal: CleanupResult;

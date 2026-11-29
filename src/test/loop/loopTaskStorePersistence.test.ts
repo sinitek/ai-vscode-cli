@@ -1167,26 +1167,6 @@ test("per-call read failures do not share causes across interleaved reads", () =
     assert.equal(outerReason, 'identity-lock-present');
     fs.unlinkSync(lock);
 
-    const root = path.join(process.env.HOME, 'opaque-root');
-    fs.mkdirSync(root);
-    const registration = store.registerLoopTaskStoreHostRouter({
-      root,
-      knownTaskIds: ['opaque', 'throwing'],
-      route(request) {
-        if (request.type === 'read' && request.taskId === 'throwing') throw new Error('SYNTHETIC_SECRET /tmp/private prompt');
-        if (request.type === 'read' && request.taskId === 'opaque') return { handled: true, ok: true };
-        return { handled: false };
-      },
-    });
-    let opaque;
-    let thrown;
-    assert.equal(store.readLoopTaskRecord('opaque', { onUnavailable(reason) { opaque = reason; } }), null);
-    assert.equal(store.readLoopTaskRecord('throwing', { onUnavailable(reason) { thrown = reason; } }), null);
-    registration.dispose();
-    assert.equal(opaque, 'unknown');
-    assert.equal(thrown, 'owner-route-threw');
-    assert.equal(String(thrown).includes('SYNTHETIC'), false);
-    assert.equal(String(opaque).includes('identity-lock'), false);
   `);
 });
 

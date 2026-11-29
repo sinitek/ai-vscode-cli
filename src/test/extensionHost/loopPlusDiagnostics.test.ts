@@ -539,9 +539,9 @@ test("terminal and rejection summaries keep the correlation contract and drop re
   };
   assert.equal(summarizeLoopPlusMainTerminal({
     ...terminalBase,
-    reasonCode: "DEPARTMENT_NATIVE_UNKNOWN",
+    reasonCode: "SESSION_RUN_ACTIVE",
     error: secret,
-  })?.reasonCode, "DEPARTMENT_NATIVE_UNKNOWN");
+  })?.reasonCode, "SESSION_RUN_ACTIVE");
   const syntheticCode = "PROMPT_SECRET_BODY";
   const syntheticReason = summarizeLoopPlusMainTerminal({
     ...terminalBase,
@@ -593,7 +593,7 @@ test("empty terminal diagnostics stay on disk without the response body when deb
         phase: 'main_terminal', requestPhase: 'continue', batchKey: 'abc123def456',
         batchEvidence: 'frozen_id_sequence', invocationKey: '222222222222', attempt: 4,
         responseShape: 'execution_failed', charCount: 0, elapsedMs: 9,
-        reasonCode: 'DEPARTMENT_NATIVE_UNKNOWN', error: secret,
+        reasonCode: 'SESSION_RUN_ACTIVE', error: secret,
       });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-protocol-rejection', {
         reasonCode: 'format.EmptyResponse', protocolFailureCount: 2, recoveryStage: 'continuation_requested',
@@ -613,7 +613,7 @@ test("empty terminal diagnostics stay on disk without the response body when deb
       if (lines.includes('"responseShape":"text"')) {
         throw new Error('non-empty terminal was persisted while debug logging is off\\n' + lines);
       }
-      if (!lines.includes('"reasonCode":"DEPARTMENT_NATIVE_UNKNOWN"') || lines.includes('PROMPT_SECRET_BODY')) {
+      if (!lines.includes('"reasonCode":"SESSION_RUN_ACTIVE"') || lines.includes('PROMPT_SECRET_BODY')) {
         throw new Error('terminal reason code filter did not keep the fixed code\\n' + lines);
       }
       if (lines.includes(secret) || lines.includes('msg_terminal_secret') || lines.includes('/tmp/terminal-secret')

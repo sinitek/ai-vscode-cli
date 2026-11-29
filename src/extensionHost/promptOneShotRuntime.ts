@@ -519,11 +519,6 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     const syncDetectedSessionTargetFromBuffer = (buffer: string, stream: "stdout" | "stderr"): void => {
       const detectedSessionId = extractSessionId(runCli, buffer);
       const previousSessionId = activeSessionId;
-      if (executionOptions.departmentProcessStream && executionOptions.departmentLeaderNativeSession
-        && input.taskRole === "main" && input.loopTaskId) {
-        if (detectedSessionId) executionOptions.departmentLeaderNativeSession(detectedSessionId);
-        return;
-      }
       captureSessionFromBuffer(runCli, buffer);
       if (!detectedSessionId || detectedSessionId === previousSessionId) {
         return;
@@ -926,11 +921,11 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         });
         return attemptSubagentMonitor;
       },
-      runCliStream: executionOptions.departmentProcessStream ?? runCliStream,
+      runCliStream: runCliStream,
       buildProcessLabel,
       appendBoundedUtf8Text,
       maxRawOutputBytes: AI_TASK_RAW_OUTPUT_MAX_BYTES,
-      maxHiddenRetries: executionOptions.departmentProcessStream || input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
+      maxHiddenRetries: input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
       onStdoutChunk: (chunk, stream) => {
         const activity = openCodeActivityTracker.updateStdout(chunk);
         if (activity.hasAssistantAnswer) {

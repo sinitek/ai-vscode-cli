@@ -12,14 +12,10 @@ import { retryLoopSubtaskTabClose } from "./loopSubtaskTabs";
 import type { ChatMessage } from "../webview/types";
 import type { LoopTaskRole, TaskRunRecord, TaskRunStatus } from "../promptRunState";
 import type { LoopTaskRecord, LoopTaskStoreReadOptions } from "../loopTaskStore";
+import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 import { loopPlusMainFailure } from "../loopMainFailure";
 import { withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
 import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import { buildDepartmentRolePrompt } from "../departmentprompts";
-import { activePromptRuleDelivery } from "../promptRuleIndex";
-import type { DepartmentMetadata } from "../department";
-import type { DepartmentEmployeeCapacity } from "../departmentcapacity";
-import { isDepartmentExecutionCli, normalizeDepartmentMetadata, usesDepartmentOwner } from "../department";
 import type { LoopPlusFinalAssistantHandoff, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { FirstLoopMainExecution } from "./promptRunHandoff";
 import type { ConfigLockResumeRequest } from "./loopGroupChatPanelCoordinator";
@@ -63,16 +59,10 @@ export type LoopPlusInvocationQuery = {
   attemptId?: string;
 };
 
-export type LoopPlusAttemptExecutionLease = {
-  release(): void;
-  /** Quarantine retained occupancy when execution termination or required cleanup cannot be proved. */
-  cleanupFailed?(error: unknown): void;
-};
+export type LoopPlusAttemptExecutionLease = { release(): void };
 
 export type LoopPlusRuntimeAdapterDeps = {
   createPerformanceTrace?: typeof createPerformanceTrace;
-  /** Live, read-only department balance supplied by the trusted host. */
-  getDepartmentEmployeeCapacity?: (rootTaskId: string, leaderTaskId: string) => DepartmentEmployeeCapacity | null;
   /**
    * 所有子任务角色的执行准入，主审不调用。必须响应 signal 取消等待。
    * 租约由适配器在执行和目录清理结束后释放；null 表示未获准并停止。
@@ -95,7 +85,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
   /** Host-only authority check immediately before a user Loop+ root is created. */
   assertNewTaskModeAvailable: () => void;
-  createTask: (input: Parameters<LoopPlusOrchestrationDeps["createTask"]>[0] & { departmentMetadata?: DepartmentMetadata }) => LoopTaskRecord;
+  createTask: LoopPlusOrchestrationDeps["createTask"];
   updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitOrdinaryRun?: LoopPlusOrchestrationDeps["commitOrdinaryRun"];
   readMainRecoveryTask?: LoopPlusOrchestrationDeps["readMainRecoveryTask"];
@@ -123,12 +113,6 @@ export type LoopPlusRuntimeAdapterDeps = {
     onStarted?: () => void;
     firstMainExecution?: FirstLoopMainExecution;
   }) => Promise<void>;
-  /** Trusted production transport; department leaders never fall back to EH runners. */
-  runDepartmentMain?: (input: PromptRunInput, options: { targetTabId: string; invocationId: string;
-    isAborted: () => boolean; signal?: AbortSignal; onStarted?: () => void }) => Promise<void>;
-  /** Called when the actual scheduler relinquishes this coordination lifecycle,
-   * before idle waits. Must synchronously fence admission before its first await. */
-  closeDepartmentCoordinator?: (taskId: string) => Promise<void>;
   getMessages: (target: LoopPlusPromptTarget) => ChatMessage[];
   readRuns: () => TaskRunRecord[];
   /** 本次宿主终态的直接发布；共享历史可能被其它窗口覆盖，不能作为唯一实时事实源。 */
@@ -145,15 +129,7 @@ export type LoopPlusRuntimeAdapterDeps = {
     dispose: () => void | LoopSubtaskCleanupResult | Promise<void | LoopSubtaskCleanupResult>;
   } | null;
   findLegacyGrokExecutionCwd?: (sessionId: string) => Promise<string | null>;
-  /** Trusted runner observation bound to this invocation, installed before execution.
-   * done must prove actual termination (including runner cleanup), never task-end records or runPrompt settlement.
-   * Missing observation quarantines department occupancy; ordinary Loop+ retains its legacy behavior.
-   */
-  /** True only when the trusted Owner owns root/links/tab; EH must not clean them again. */
-  ownsDepartmentAttemptResources?: (request: LoopPlusAttemptRequest) => boolean;
-  observeAttemptTermination?: (request: LoopPlusAttemptRequest, target: LoopPlusPromptTarget) => { done: Promise<void> } | null;
   createSubtaskTarget: (cli: LoopPlusPromptTarget["cli"], options?: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string }) => LoopPlusPromptTarget;
-  recordDepartmentSubtaskTarget?: (target: LoopPlusPromptTarget) => void;
   onSubtaskPreparationFailed?: (tabId: string, status: "stopped" | "error") => void;
   closeSubtaskTab: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
@@ -172,7 +148,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   normalizeContinuePrompt: (prompt: string) => string | null;
   appendRefusal: (
     target: LoopPlusPromptTarget,
-    kind: "nested" | "original-unavailable" | "incompatible",
+    kind: "nested" | "original-unavailable" | "incompatible" | "retired-task",
   ) => void;
 };
 
@@ -183,12 +159,6 @@ export type LoopPlusRuntimeAdapter = {
   hasTaskExecution: (taskId: string) => boolean;
   observeTask?: (taskId: string) => { done: Promise<void> } | null;
   observeAttempt?: (taskId: string, subtaskId: string, attemptId: string) => { done: Promise<void> } | null;
-  setDepartmentCollaborationHandler?: (handler: (taskId: string, message: unknown) => { ok: boolean; reason?: string }) => void;
-  setDepartmentExecutionAdmission?: (handler: (
-    request: LoopPlusAttemptRequest,
-    signal: AbortSignal,
-  ) => Promise<LoopPlusAttemptExecutionLease | null | undefined>) => void;
-  setDepartmentEmployeeCapacityReader?: (reader: NonNullable<LoopPlusRuntimeAdapterDeps["getDepartmentEmployeeCapacity"]>) => void;
   runEventDriven: (
     input: PromptRunInput,
     options: LoopPlusAdapterRunOptions,
@@ -202,7 +172,6 @@ export type LoopPlusRuntimeAdapter = {
 
 type LoopPlusAdapterRunOptions = LoopPlusRunOptions & {
   targetTabId?: string | null;
-  departmentMetadata?: DepartmentMetadata;
   onResumeSupplementCommitted?: (done: Promise<void>) => void;
 };
 
@@ -287,19 +256,10 @@ export function selectLoopPlusContinuationDetail(
 
 export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): LoopPlusRuntimeAdapter {
   const now = deps.now ?? (() => Date.now());
-  let departmentExecutionAdmission: ((request: LoopPlusAttemptRequest, signal: AbortSignal) => Promise<LoopPlusAttemptExecutionLease | null | undefined>) | undefined;
   const livePrompts = new Map<string, PromptRunInput>();
   const lifecycles = new Map<string, Promise<void>>();
-  let departmentCollaboration: ((taskId: string, message: unknown) => { ok: boolean; reason?: string }) | undefined;
   const executions = new Map<string, Set<Promise<unknown>>>();
   const attemptHandles = new Map<string, { subtaskId: string; handle: LoopPlusAttemptHandle; done: Promise<void> }>();
-  const cleanupFailures = new Map<string, unknown>();
-  let creatingDepartment: DepartmentMetadata | undefined;
-  let departmentCapacityReader = deps.getDepartmentEmployeeCapacity;
-  let departmentOwnership: ((taskId: string, target: LoopPlusPromptTarget) => void | Promise<void>) | undefined;
-  let departmentTarget: LoopPlusPromptTarget | undefined;
-  let departmentOwnershipReady: Promise<void> | undefined;
-  let departmentOwnershipTaskId: string | undefined;
   let hostInstance: ReturnType<typeof createLoopPlusOrchestrationHost> | null = null;
 
   function trackExecution(taskId: string, promise: Promise<unknown>): void {
@@ -312,7 +272,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
 
   async function waitForTaskIdle(taskId: string): Promise<void> {
     while (executions.get(taskId)?.size) await Promise.allSettled([...executions.get(taskId)!]);
-    if (cleanupFailures.has(taskId)) throw cleanupFailures.get(taskId);
   }
 
   function rememberLivePrompt(taskId: string, input: PromptRunInput): void {
@@ -373,8 +332,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     });
     const promptInput: PromptRunInput = {
       displayPrompt,
-      modelPrompt: task?.department?.role === "leader" && activePromptRuleDelivery() === "full"
-        ? `${buildDepartmentRolePrompt(role === "main" ? "leader" : "employee")}\n\n${modelPrompt}` : modelPrompt,
+      modelPrompt,
       contextTags: [],
       model: binding.model,
       loopMainModel: binding.loopMainModel,
@@ -516,17 +474,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let removePreparationAbort: (() => void) | undefined;
     try {
       const task = mainParent ?? deps.readTask(promptInput.loopTaskId ?? "");
-      if (options.firstMainExecution && (!task || task.department || task.departmentInvalid)) {
+      if (options.firstMainExecution && (!task || hasRetiredDepartmentIdentity(task))) {
         throw new Error("原 Loop+ 执行归属已变化，任务未启动。");
       }
       if (options.firstMainExecution) {
-        await deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId });
-      } else if (role === "main" && (usesDepartmentOwner(task?.department) || task?.departmentInvalid)) {
-        if (!task) throw new Error("部门执行任务不存在。");
-        if (!deps.runDepartmentMain || !isDepartmentExecutionCli(task.cli)) throw new Error("部门组长原生 Owner 路径未支持，拒绝普通执行回退。");
-        await deps.runDepartmentMain(promptInput, { ...options, targetTabId: target.tabId, invocationId: randomUUID() });
-      } else if (task?.department?.executionMode === "loop-plus"
-        || (role === "subtask" && (usesDepartmentOwner(task?.department) || task?.departmentInvalid))) {
         await deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId });
       } else if (options.signal) {
         const signal = options.signal;
@@ -563,11 +514,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       deps.log?.("loop-plus-invocation-diagnostic", {
         stage: "execution", code: diagnosticCode,
       });
-      if (role === "main" && !options.firstMainExecution && usesDepartmentOwner(mainParent?.department)) {
-        const unknown = new Error(error instanceof Error ? error.message : String(error)) as Error & { code: string; cause: unknown };
-        unknown.code = "DEPARTMENT_NATIVE_UNKNOWN"; unknown.cause = error;
-        return { thrown: true, error: unknown, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved };
-      }
       return { thrown: true, error, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved };
     } finally {
       delete promptInput.loopPlusFinalAssistantHandoff;
@@ -582,16 +528,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     const firstMainExecution = request.firstMainExecution;
     let aborted = false;
     let cancelled = false;
-    let departmentMain = false;
     const controller = new AbortController();
     let invocationStarted = false;
     let runnerActive = false;
     let interruptedNativeSessionId: string | undefined;
     if (firstMainExecution) firstMainExecution.claimed = true;
     const invocation = withLoopPlusMainAdmission(request.taskId, deps.readTask, controller.signal, async (task, admission) => {
-      departmentMain = usesDepartmentOwner(task.department);
       if ((!firstMainExecution && task.status !== "running") || task.workspaceKey !== deps.activeWorkspaceKey()
-        || task.cli !== request.target.cli || (!departmentMain && !deps.isTaskCompatible(task, request.target))) {
+        || task.cli !== request.target.cli || !deps.isTaskCompatible(task, request.target)) {
         throw loopPlusMainFailure("LOOP_PLUS_PARENT_UNAVAILABLE");
       }
       const promptInput = promptForRole(
@@ -602,12 +546,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         request.target.cli,
         undefined, undefined, undefined, task,
       );
-      if (!departmentMain && !task.departmentInvalid && !firstMainExecution) {
+      if (!firstMainExecution) {
         promptInput.loopPlusMainAdmission = admission;
       }
       const observedMain = !firstMainExecution && promptInput.taskRole === "main" && !promptInput.loopSubtaskId
         && task?.schedulingMode === "event_driven"
-        && !task.department && !task.departmentInvalid && request.target.cli === "codex";
+        && request.target.cli === "codex";
       if (request.canSendAutoResumedMain && (!observedMain || !request.interruptedNativeSessionId)) return null;
       if (observedMain) {
         const canSend = request.canSendAutoResumedMain;
@@ -634,7 +578,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       const execution = await runInvocation(promptInput, request.target, "main", {
         isAborted: () => aborted,
         firstMainExecution,
-        ...(task.department || firstMainExecution || request.canSendAutoResumedMain ? { signal: controller.signal } : {}),
+        ...(firstMainExecution || request.canSendAutoResumedMain ? { signal: controller.signal } : {}),
         onStarted: () => {
           invocationStarted = true;
           runnerActive = true;
@@ -694,7 +638,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         }
         aborted = true;
         controller.abort();
-        if (runnerActive && !departmentMain) {
+        if (runnerActive) {
           deps.cancelInvocation(request.target.tabId);
         }
       },
@@ -715,21 +659,16 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       ? continuation.sessionId ? continuation.grokExecutionRootId ?? randomUUID() : randomUUID()
       : undefined;
     let grokExecutionCwd = continuation.grokExecutionCwd;
-    const sourceSessionSnapshot = JSON.stringify(task?.subTasks.find((v) => v.id === continuation.sourceSubtaskId)?.executionSession ?? null);
     const trace = deps.createPerformanceTrace?.("loop_plus", request.targetCli, "subtask");
     const finishAttempt = trace?.start("attempt");
-    let subtaskTarget = departmentExecutionAdmission || deps.acquireAttemptExecution || request.claimExecution ? null : createTarget();
+    let subtaskTarget = deps.acquireAttemptExecution || request.claimExecution ? null : createTarget();
     deps.log?.("loop-subtask-session-selection", { taskId: request.taskId, subtaskId: request.subtaskId, sourceSubtaskId: continuation.sourceSubtaskId, reused: Boolean(continuation.sessionId), reason: continuation.reason });
     let aborted = false;
     const controller = new AbortController();
     let invocationStarted = false;
     let closeTabAfterAbort = false;
     const lostInvocationAbort = new AbortController();
-    const departmentLoopPlus = task?.department?.executionMode === "loop-plus";
     let settled = false;
-    let departmentLease = false;
-    let departmentAdmissionDenied = false;
-    const ownerResources = task?.department?.executionMode !== "loop-plus" && deps.ownsDepartmentAttemptResources?.(request) === true;
     let cleanupFailure: unknown;
     let cleanupFailed = false;
     let resolveCleaned!: () => void;
@@ -745,7 +684,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let preparedClose: (() => Promise<void>) | undefined;
     let preparedCompletedClose: (() => Promise<void>) | undefined;
     const closeTab = (reason: "completed" | "main-abort"): Promise<void> => {
-      if (!subtaskTarget || ownerResources) {
+      if (!subtaskTarget) {
         return Promise.resolve();
       }
       if (!tabClosePromise) {
@@ -766,12 +705,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       let lease: LoopPlusAttemptExecutionLease | null | undefined;
       let result: LoopPlusAttemptResult = { outcome: "stopped", detail: "stopped" };
       try {
-        const admissionConfigured = Boolean(departmentExecutionAdmission || deps.acquireAttemptExecution);
+        const admissionConfigured = Boolean(deps.acquireAttemptExecution);
         const acquire = () => admissionConfigured ? acquireExecution() : Promise.resolve(null);
         lease = trace && admissionConfigured
           ? await trace.measure("attempt-admission", acquire, (value) => value === null ? (aborted ? "stopped" : "denied") : "returned")
           : await acquire();
-        if (!aborted && (!(departmentExecutionAdmission || deps.acquireAttemptExecution) || lease !== null)) {
+        if (!aborted && (!deps.acquireAttemptExecution || lease !== null)) {
           if (request.claimExecution && !await request.claimExecution(controller.signal)) {
             return { outcome: "stopped", detail: "启动预留待核对", reservationUnconfirmed: true };
           }
@@ -789,15 +728,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             try {
               preparedCompletedClose = deps.prepareSubtaskTabClose?.(subtaskTarget.tabId, {
                 completed: true,
-                ...(!departmentLease ? { expected: request } : {}),
+                expected: request,
               });
             }
             catch (error) { preparedCompletedClose = async () => { throw error; }; }
           }
-        } else if (!aborted && departmentAdmissionDenied) {
-          // Explicit refusal is terminal for this unstarted attempt. A generic stopped result
-          // means resumable interruption to the orchestration host and would retain running.
-          result = { outcome: "failed", detail: "部门执行准入被拒绝，子任务未启动" };
         }
       } catch (error) {
         result = aborted ? { outcome: "stopped", detail: "stopped" } : { outcome: "failed", detail: errorDetail(error) };
@@ -807,35 +742,21 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           deps.onSubtaskPreparationFailed?.(subtaskTarget.tabId, aborted ? "stopped" : "error");
         }
         try {
-          // Department tabs are required resources even when the business result failed/stopped.
-          if (!cleanupFailed && (departmentLease || closeTabAfterAbort)) {
+          if (!cleanupFailed && closeTabAfterAbort) {
             await closeTab(closeTabAfterAbort ? "main-abort" : "completed");
           }
         } catch (error) { failCleanup(error); }
         if (cleanupFailed) {
-          if (departmentLease) {
-            result = { outcome: "failed",
-              detail: [result.detail, `执行清理未核验：${errorDetail(cleanupFailure)}`].filter(Boolean).join("\n") };
-          }
-          if (departmentLease) {
-            cleanupFailures.set(request.taskId, cleanupFailure);
-            try { lease?.cleanupFailed?.(cleanupFailure); } catch (error) { observeLateFailure("loop-attempt-cleanup-quarantine-failed", error); }
-          }
           rejectCleaned(cleanupFailure);
         } else {
           try { lease?.release(); resolveCleaned(); }
           catch (error) {
-            if (departmentLease) {
-              cleanupFailures.set(request.taskId, error);
-              try { lease?.cleanupFailed?.(error); } catch { /* retain the original observation failure */ }
-            }
             rejectCleaned(error);
             result = { outcome: "failed", detail: [result.detail, `执行准入租约释放失败：${errorDetail(error)}`].filter(Boolean).join("\n") };
           }
 
         }
-        // Legacy leases retain their old release behavior; department leases require all proofs above.
-        if (cleanupFailed && !departmentLease) {
+        if (cleanupFailed) {
           let releaseDetail: string | undefined;
           try { lease?.release(); } catch (error) {
             observeLateFailure("loop-attempt-lease-release-failed", error);
@@ -854,7 +775,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     void promise.then((value) => finishAttempt?.(value.outcome), () => finishAttempt?.("threw"));
     const handle: LoopPlusAttemptHandle = {
       promise,
-      isActive: () => !settled && (departmentLoopPlus || departmentLease || invocationStartedAt === null || now() - invocationStartedAt < LOOP_WAIT_WATCHDOG_TICK_MS
+      isActive: () => !settled && (invocationStartedAt === null || now() - invocationStartedAt < LOOP_WAIT_WATCHDOG_TICK_MS
         || invocationFinished || (!subtaskTarget || deps.isInvocationActive?.(subtaskTarget.tabId)) !== false),
       readLostOutcome: () => {
         const evidence = readInvocationEvidence?.();
@@ -865,14 +786,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       },
       onCompleted: async () => {
         try { await closeTab("completed"); }
-        catch (error) {
-          // Ordinary transcript cleanup is best effort after the report;
-          // Department cleanup already failed closed before release.
-          if (departmentLease) throw error;
-        }
+        catch { /* Ordinary transcript cleanup is best effort after the report. */ }
       },
       abort: (options) => {
-        if (!departmentLoopPlus && !departmentLease && invocationStarted && !invocationFinished && subtaskTarget && deps.isInvocationActive?.(subtaskTarget.tabId) === false) {
+        if (invocationStarted && !invocationFinished && subtaskTarget && deps.isInvocationActive?.(subtaskTarget.tabId) === false) {
           lostInvocationAbort.abort();
         }
         closeTabAfterAbort ||= options?.closeTab === true;
@@ -908,7 +825,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         loopTaskId: request.taskId,
         loopSubtaskId: request.subtaskId,
       });
-      if (usesDepartmentOwner(task?.department)) deps.recordDepartmentSubtaskTarget?.(target);
       return target;
     }
 
@@ -931,14 +847,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     }
 
     function acquireExecution(): Promise<LoopPlusAttemptExecutionLease | null | undefined> {
-      const acquisition = departmentExecutionAdmission
-        ? departmentExecutionAdmission(request, controller.signal).then((acquired) => {
-          departmentAdmissionDenied = acquired === null;
-          departmentLease = task?.department?.executionMode !== "loop-plus" && acquired !== null && acquired !== undefined;
-          return acquired !== undefined ? acquired
-            : controller.signal.aborted ? null : deps.acquireAttemptExecution ? deps.acquireAttemptExecution(request, controller.signal) : undefined;
-        })
-        : deps.acquireAttemptExecution ? deps.acquireAttemptExecution(request, controller.signal) : Promise.resolve(null);
+      const acquisition = deps.acquireAttemptExecution ? deps.acquireAttemptExecution(request, controller.signal) : Promise.resolve(null);
       return new Promise((resolve, reject) => {
         const onAbort = (): void => { resolve(null); };
         controller.signal.addEventListener("abort", onAbort, { once: true });
@@ -967,32 +876,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       });
     }
 
-    function continuationSourceChanged(): boolean {
-      if (!usesDepartmentOwner(task?.department) || request.targetCli !== "codex"
-        || continuation.sourceSubtaskId === request.subtaskId) return false;
-      const latest = deps.readTask(request.taskId);
-      return !latest || latest.status !== "running"
-        || latest.subTasks.find((v) => v.id === request.subtaskId)?.continueFromSubtaskId !== request.continueFromSubtaskId
-        || JSON.stringify(latest.subTasks.find((v) => v.id === continuation.sourceSubtaskId)?.executionSession ?? null) !== sourceSessionSnapshot;
-    }
-
     function persistSession(sessionId = subtaskTarget ? deps.resolveSessionId(subtaskTarget) : null): void {
-      if (usesDepartmentOwner(task?.department) && request.targetCli === "grok") return;
       const latest = deps.readTask(request.taskId);
       if (!sessionId || !latest) {
         return;
       }
       const recorded = latest.subTasks.find((item) => item.id === request.subtaskId)?.executionSession;
-      // The native Owner coordinator is the sole Department Codex binding writer.
-      // A tab target is only a transcript key and must never replace that record.
-      if (usesDepartmentOwner(task?.department) && request.targetCli === "codex") {
-        if (!recorded || recorded.cli !== "codex" || recorded.configId !== configId
-          || recorded.sessionId !== sessionId || (continuation.sessionId && recorded.sessionId !== continuation.sessionId)) {
-          const error = new Error("department-codex-session-writeback-conflict");
-          failCleanup(error); throw error;
-        }
-        return;
-      }
       const recordedConfigId = recorded?.cli === request.targetCli && recorded.sessionId === sessionId ? recorded.configId : configId;
       deps.updateTask(latest.id, { subTasks: bindLoopSubtaskSession(latest.subTasks, request.subtaskId, {
         cli: request.targetCli, sessionId, configId: recordedConfigId,
@@ -1021,25 +910,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           });
         }
       }
-      if (usesDepartmentOwner(task?.department) && request.targetCli === "codex") {
-        const current = deps.readTask(request.taskId);
-        const selected = resolveLoopSubtaskSession(current ?? { subTasks: [] },
-          { id: request.subtaskId, continueFromSubtaskId: request.continueFromSubtaskId }, request.targetCli, configId);
-        if (!current || current.status !== "running" || JSON.stringify(selected) !== JSON.stringify(continuation)
-          || JSON.stringify(current.subTasks.find((v) => v.id === continuation.sourceSubtaskId)?.executionSession ?? null) !== sourceSessionSnapshot) {
-          throw new Error("department-codex-continuation-source-changed");
-        }
-      }
-      let termination: Promise<{ ok: true } | { ok: false; error: unknown }> | null = null;
-      let invocationIssued = false;
-      let runnerStarted = false;
       let executionFailure: unknown;
-      const useWorkspaceCwd = task?.department?.executionMode === "loop-plus" && request.targetCli !== "grok" && request.targetCli !== "dsh";
       const rootResult = await withLoopPlusExecutionRoot(
         () => {
-          if (ownerResources) return { cwd: undefined, dispose: () => ({ ok: true as const, retainedDirectory: false }) };
           let root: ReturnType<LoopPlusRuntimeAdapterDeps["createExecutionRoot"]>;
-          try { root = deps.createExecutionRoot(grokExecutionRootId, useWorkspaceCwd, grokExecutionCwd); }
+          try { root = deps.createExecutionRoot(grokExecutionRootId, false, grokExecutionCwd); }
           catch (error) {
             if ((error as { cleanupResult?: LoopSubtaskCleanupResult })?.cleanupResult?.ok === false) failCleanup(error);
             throw error;
@@ -1049,14 +924,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             isolateProjectInstructions: root?.isolateProjectInstructions ?? Boolean(root),
             dispose: async () => {
               try {
-                if (departmentLease && invocationIssued && !(aborted && !runnerStarted)) {
-                  if (!termination) throw new Error("执行终止缺少可信 runner 观察，保留执行现场与容量");
-                  const ended = await termination;
-                  if (!ended.ok) throw ended.error;
-                }
                 const disposed = await root?.dispose();
                 if (disposed?.ok === false) throw new Error(disposed.reason);
-                if (departmentLease && root && !disposed) throw new Error("执行目录清理未返回可核验结果");
                 return disposed;
               } catch (error) { failCleanup(error); throw error; }
             },
@@ -1101,17 +970,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
               }
             }
             try {
-              if (departmentLease) {
-                const observation = deps.observeAttemptTermination?.(request, target);
-                termination = observation ? observation.done.then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error })) : null;
-              }
-              invocationIssued = true;
               const execution = await runInvocation(promptInput, target, "subtask", {
-                isAborted: () => aborted || continuationSourceChanged(),
+                isAborted: () => aborted,
                 signal: controller.signal,
-                lostInvocationSignal: departmentLease ? undefined : lostInvocationAbort.signal,
+                lostInvocationSignal: lostInvocationAbort.signal,
                 onObserve: (read) => { readInvocationEvidence = read; },
-                onStarted: () => { invocationStarted = true; runnerStarted = true; invocationStartedAt = now(); },
+                onStarted: () => { invocationStarted = true; invocationStartedAt = now(); },
               });
               if (execution.thrown) executionFailure = execution.error;
               return execution;
@@ -1121,20 +985,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           } catch (error) { executionFailure = error; throw error; }
         },
       ).catch((error: unknown) => ({ ok: false as const, error }));
-      const readOwnerTermination = (): Promise<{ ok: true } | { ok: false; error: unknown }> | null => termination;
-      const ownerTermination = readOwnerTermination();
-      if (departmentLease && invocationIssued && ownerTermination) {
-        const ended = await ownerTermination;
-        if (!ended.ok) {
-          failCleanup(ended.error);
-          const detail = executionFailure === undefined ? undefined : describeLoopSubtaskError(getErrorInfo(executionFailure));
-          return { outcome: "failed", detail: detail ?? errorDetail(ended.error) };
-        }
-      }
-      if (ownerResources && departmentLease && invocationIssued && !ownerTermination) {
-        const error = new Error("Owner 执行缺少完整清理观察"); failCleanup(error);
-        return { outcome: "failed", detail: error.message };
-      }
       const rootCleanupError = "cleanupError" in rootResult ? rootResult.cleanupError : undefined;
       if (rootCleanupError !== undefined) {
         failCleanup(rootCleanupError);
@@ -1210,20 +1060,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         readTask: deps.readTask,
         readMainRecoveryTask: deps.readMainRecoveryTask,
         canAutoResumeMain: deps.canAutoResumeMain,
-        submitDepartmentCollaboration: (taskId, message) => departmentCollaboration?.(taskId, message) ?? { ok: false, reason: "部门协作入口未安装。" },
-        getDepartmentEmployeeCapacity: (rootTaskId, leaderTaskId) => departmentCapacityReader?.(rootTaskId, leaderTaskId) ?? null,
         createTask: (input) => {
-          if (!creatingDepartment) deps.assertNewTaskModeAvailable();
-          const task = deps.createTask({ ...input, ...(creatingDepartment ? { departmentMetadata: structuredClone(creatingDepartment) } : {}) });
-          // The host must atomically persist a complete owned record; never promote a
-          // previously published ordinary task by adding metadata afterward.
-          if (creatingDepartment && (task.departmentInvalid || JSON.stringify(normalizeDepartmentMetadata(task.department)) !== JSON.stringify(creatingDepartment))) {
-            throw new Error("部门完整记录未由受控创建端口持久化");
-          }
-          if (creatingDepartment && departmentTarget && departmentOwnership) {
-            departmentOwnershipTaskId = task.id;
-            departmentOwnershipReady = Promise.resolve(departmentOwnership(task.id, departmentTarget));
-          }
+          deps.assertNewTaskModeAvailable();
+          const task = deps.createTask(input);
           rememberRunInput(task.id, input.prompt);
           return deps.readTask(task.id) ?? task;
         },
@@ -1275,17 +1114,15 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       : null;
     const resumeRequested = options.resumeRequested === true;
     const preserveLoopOrigin = options.preserveLoopOrigin === true;
-    const requestedDepartment = options.departmentMetadata === undefined
-      ? undefined
-      : normalizeDepartmentMetadata(options.departmentMetadata);
-    if (options.departmentMetadata !== undefined
-      && (!requestedDepartment || requestedDepartment.role !== "leader" || requestedDepartment.parentTaskId === null)) {
-      return false;
-    }
-    let existing = resumeTaskId ? deps.readTask(resumeTaskId) : null;
+    let existing = resumeTaskId ? deps.readTask(resumeTaskId, { skipLegacyMigration: true }) : null;
     const recovery = options.configLockRecovery;
+    if (hasRetiredDepartmentIdentity(existing)) {
+      if (recovery) throw new Error(recovery.unavailableMessage);
+      deps.appendRefusal(target, "retired-task");
+      return true;
+    }
     const originalConfigId = existing?.originProfile?.configId;
-    if (recovery && (!existing || !resumeRequested || !preserveLoopOrigin || options.departmentMetadata !== undefined
+    if (recovery && (!existing || !resumeRequested || !preserveLoopOrigin
       || existing.schedulingMode !== "event_driven" || target.cli !== "codex" || !originalConfigId
       || !recovery.isTargetCurrent())) {
       throw new Error(recovery.unavailableMessage);
@@ -1322,14 +1159,13 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       ? new FirstLoopMainExecution(target, originalConfigId, recovery.isTargetCurrent, recovery.unavailableMessage, recovery.codexConfigEvidence)
       : undefined;
     let result: ReturnType<ReturnType<typeof host>["tryRun"]>;
-    try {
     if (recovery && firstMainExecution) {
       const verify = (preparing?: FirstLoopMainExecution) => {
         const original = recovery.readTask();
-        if (!original || original.id !== resumeTaskId || original.workspaceKey !== deps.activeWorkspaceKey()
+        if (!original || hasRetiredDepartmentIdentity(original) || original.id !== resumeTaskId || original.workspaceKey !== deps.activeWorkspaceKey()
           || original.cli !== target.cli || !targetSessionId || original.sessionId !== targetSessionId
           || original.originProfile?.configId !== firstMainExecution.configId || !recovery.isTargetCurrent()
-          || (executions.get(original.id)?.size ?? 0) > (preparing ? 1 : 0) || cleanupFailures.has(original.id)
+          || (executions.get(original.id)?.size ?? 0) > (preparing ? 1 : 0)
           || !host().canAdmitConfigLockResume(original, preparing)) throw new Error(recovery.unavailableMessage);
         return original;
       };
@@ -1350,9 +1186,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       rememberLivePrompt(existing.id, input);
       existing = saveContinueInstruction(existing, input);
     }
-    creatingDepartment = requestedDepartment ?? undefined;
-    departmentOwnership = onTaskOwnershipAcquired;
-    departmentTarget = target;
     result = host().tryRun({
       displayPrompt: input.displayPrompt,
       modelPrompt: input.modelPrompt,
@@ -1381,15 +1214,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       firstMainExecution,
       schedulingMode: options.schedulingMode,
       sessionId: targetSessionId,
-      ...(requestedDepartment && onTaskOwnershipAcquired ? { beforeInitialPump: async (taskId: string) => {
-        if (departmentOwnershipTaskId !== taskId || !departmentOwnershipReady) throw new Error("department-owner-setup-not-registered");
-        await departmentOwnershipReady;
-      } } : {}),
     });
-    } finally {
-      creatingDepartment = undefined; departmentOwnership = undefined; departmentTarget = undefined;
-      departmentOwnershipReady = undefined; departmentOwnershipTaskId = undefined;
-    }
     if (options.onResumeSupplementCommitted && (!result.resumeSupplementCommitted || result.taskId !== resumeTaskId)) {
       throw new Error("leader-supplement-delivery-failed");
     }
@@ -1402,34 +1227,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         return true;
       }
     }
-    if (!resumeTaskId && options.departmentMetadata && result.taskId) {
-      const current = deps.readTask(result.taskId);
-      if (!current || current.departmentInvalid === true || current.workspaceKey !== deps.activeWorkspaceKey()) {
-        host().stopParent(result.taskId);
-        return true;
-      }
-      if (JSON.stringify(normalizeDepartmentMetadata(current.department)) !== JSON.stringify(requestedDepartment)) {
-        host().stopParent(result.taskId);
-        return true;
-      }
-    }
     if (result.taskId) {
       rememberLivePrompt(result.taskId, input);
-      if (!requestedDepartment) onTaskOwnershipAcquired?.(result.taskId, target);
+      onTaskOwnershipAcquired?.(result.taskId, target);
       revealStandaloneGroupChat(result.taskId);
     }
     if (result.handled) {
       const id = result.taskId;
-      const department = usesDepartmentOwner(requestedDepartment ?? existing?.department);
-      const fence = async () => {
-        if (id && department) {
-          if (!deps.closeDepartmentCoordinator) throw new Error("部门协调代次缺少生产封闭端口。");
-          await deps.closeDepartmentCoordinator(id);
-        }
-      };
-      const lifecycle = result.done.then(async () => { await fence(); if (id) await waitForTaskIdle(id); }, async (error) => {
-        await fence(); throw error;
-      });
+      const lifecycle = result.done.then(async () => { if (id) await waitForTaskIdle(id); });
       if (id) lifecycles.set(id, lifecycle);
       const releaseObservation = () => {
         if (id && lifecycles.get(id) === lifecycle) lifecycles.delete(id);
@@ -1465,11 +1270,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       const item = attemptHandles.get(JSON.stringify([taskId, attemptId]));
       return item?.subtaskId === subtaskId ? { done: item.done } : null;
     },
-    setDepartmentCollaborationHandler: (handler) => { departmentCollaboration = handler; },
     waitForTaskIdle,
-    hasTaskExecution: (taskId) => Boolean(executions.get(taskId)?.size) || cleanupFailures.has(taskId),
-    setDepartmentExecutionAdmission: (handler) => { departmentExecutionAdmission = handler; },
-    setDepartmentEmployeeCapacityReader: (reader) => { departmentCapacityReader = reader; },
+    hasTaskExecution: (taskId) => Boolean(executions.get(taskId)?.size),
     runEventDriven,
     runMain,
     startAttempt,

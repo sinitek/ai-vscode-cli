@@ -3,11 +3,10 @@ import { performance } from "perf_hooks";
 import type { CliName } from "./cli/types";
 import { writePerformanceLog } from "./logger";
 
-export type PerformanceMode = "vibe" | "loop" | "loop_plus" | "department";
-type PerformanceRole = "main" | "subtask" | "director" | "leader" | "employee";
+export type PerformanceMode = "vibe" | "loop" | "loop_plus";
+type PerformanceRole = "main" | "subtask";
 type PerformancePhase = "invocation" | "config-queue" | "runner-dispatch" | "runner" | "main-decision" | "subtask-batch"
-  | "main-turn" | "attempt" | "attempt-admission" | "attempt-execution" | "attempt-cleanup"
-  | "route-validation" | "organization-start" | "organization-continue" | "organization-stop" | "leader-admission";
+  | "main-turn" | "attempt" | "attempt-admission" | "attempt-execution" | "attempt-cleanup";
 type PerformanceOutcome = "returned" | "threw" | "denied" | "completed" | "failed" | "stopped";
 
 export type PerformanceEntry = {

@@ -4,6 +4,7 @@ import { schedulingModeForInteractiveMode } from "./extensionHost/modelSettings"
 import { logError, logInfo } from "./logger";
 import { assertModeAvailable, resolveModeAvailability } from "./modeAvailability";
 import { normalizeLoopPlusAcceptancePlanSnapshot } from "./loopPlusAcceptancePlan";
+import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
 import { routeSettingMessage } from "./settingMessageRouter";
 import { PanelMessage } from "./webview/types";
 import {
@@ -294,8 +295,27 @@ async function executeSendPromptMessage(
   const requestedTabId = typeof message.tabId === "string" && message.tabId
     ? message.tabId
     : null;
-  const preserveActiveTab = Boolean(message.preserveActiveTab && requestedTabId);
   const requestedTab = requestedTabId ? deps.getConversationTabById(requestedTabId) : null;
+  const targetTab = requestedTab ?? deps.getActiveConversationTab();
+  const promptTargetTabId = targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId();
+  const currentCli = deps.getCurrentCli();
+  const targetCli = targetTab?.cli ?? (deps.isCliName(message.cli ?? "") ? message.cli : currentCli) ?? currentCli;
+  const requestedMode = requestedInteractiveMode ?? deps.getWorkspaceSettings().interactiveModeByCli?.[targetCli] ?? "coding";
+  const rejectRetiredTask = (): void => {
+    deps.showWebviewError("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
+  };
+  if (message.interactiveMode === "department" || requestedMode === "department" || deps.isRetiredDepartmentTab?.(promptTargetTabId)) {
+    rejectRetiredTask();
+    return;
+  }
+  const loopResumeCandidate = (requestedMode === "loop" || requestedMode === "loop_plus")
+    ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId)
+    : null;
+  if (hasRetiredDepartmentIdentity(loopResumeCandidate)) {
+    rejectRetiredTask();
+    return;
+  }
+  const preserveActiveTab = Boolean(message.preserveActiveTab && requestedTabId);
 
   if (message.pauseBeforeSend && requestedTabId && !requestedTab) {
     deps.showWebviewError("暂停并发送失败", "目标会话已关闭，补充任务未发送，输入已保留。");
@@ -313,11 +333,6 @@ async function executeSendPromptMessage(
     }
   }
 
-  const targetTab = requestedTab ?? deps.getActiveConversationTab();
-  const currentCli = deps.getCurrentCli();
-  const targetCli = targetTab?.cli
-    ?? (deps.isCliName(message.cli ?? "") ? message.cli : currentCli)
-    ?? currentCli;
   const cliEnabledSettings = deps.readStoredToolSettings?.() ?? {};
   const cliExplicitlyDisabled = (cli: string | null | undefined): boolean => (
     typeof cli === "string" && cliEnabledSettings.cliEnabledByName?.[cli as CliName] === false
@@ -327,77 +342,16 @@ async function executeSendPromptMessage(
     return;
   }
 
-  const departmentMode = deps.isDepartmentContinuation?.(targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId()) === true
-    || requestedInteractiveMode === "department"
-    || (!requestedInteractiveMode && deps.getWorkspaceSettings().interactiveModeByCli?.[targetCli] === "department");
-  const requestedMode = requestedInteractiveMode ?? deps.getWorkspaceSettings().interactiveModeByCli?.[targetCli] ?? "coding";
   const modeSettings = deps.readStoredToolSettings?.() ?? {};
   const modeAvailability = resolveModeAvailability(modeSettings);
-  const promptTargetIdForMode = targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId();
-  const existingLoopContext = deps.resolveLoopSubtaskConversationContext(targetCli, promptTargetIdForMode);
-  const loopResumeCandidate = (requestedMode === "loop" || requestedMode === "loop_plus")
-    ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetIdForMode)
-    : null;
+  const existingLoopContext = deps.resolveLoopSubtaskConversationContext(targetCli, promptTargetTabId);
   const isExistingLoopContinuation = Boolean(existingLoopContext || loopResumeCandidate);
   if (!isExistingLoopContinuation && (requestedMode === "loop" && !modeAvailability.loopEnabled
-    || requestedMode === "loop_plus" && !modeAvailability.loopPlusEnabled
-    || requestedMode === "department" && !modeAvailability.departmentEnabled && !deps.isDepartmentContinuation?.(promptTargetIdForMode))) {
-    const label = requestedMode === "loop" ? "Loop" : requestedMode === "loop_plus" ? "Loop+" : "产研部";
+    || requestedMode === "loop_plus" && !modeAvailability.loopPlusEnabled)) {
+    const label = requestedMode === "loop" ? "Loop" : "Loop+";
     deps.showWebviewError?.("任务模式不可用", `${label}已在工具设置中关闭，未发送任务。`);
     return;
   }
-  if (departmentMode) {
-    const scope = deps.getDepartmentConfigurationScope?.();
-    const targetId = targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId();
-    const readTarget = () => targetId ? deps.getConversationTabById(targetId) : deps.getActiveConversationTab();
-    const targetIdentity = JSON.stringify(readTarget());
-    const continuation = deps.isDepartmentContinuation?.(targetId) === true;
-    const assertCurrent = (): void => {
-      if (!continuation) assertModeAvailable("department", deps.readStoredToolSettings?.());
-      if ((!continuation && scope !== message.departmentConfigurationScope) || scope !== deps.getDepartmentConfigurationScope?.() || targetIdentity !== JSON.stringify(readTarget())
-        || (!preserveActiveTab && deps.getActiveConversationTabId() !== targetId)) {
-        throw new Error("工作区、目标会话或模式已变化，请在当前会话重新发送。");
-      }
-      const issue = !continuation && deps.getDepartmentConfigurationIssue?.();
-      if (issue) throw new Error(issue);
-    };
-    const contextBuild = deps.buildPromptWithAutoContext(trimmed, message.contextOptions);
-    const modelPrompt = deps.maybeInjectLongTermMemoryForPrompt(
-      trimmed,
-      contextBuild.modelPrompt,
-      contextBuild.contextTags,
-    );
-    const startRequest = {
-      assertCurrent,
-      displayPrompt: trimmed,
-      modelPrompt,
-      contextTags: contextBuild.contextTags,
-      targetTabId: targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId(),
-      cli: targetCli,
-      ...(typeof message.loopPlusAcceptancePlan?.id === "string" ? { acceptancePlanSelectionId: message.loopPlusAcceptancePlan.id } : {}),
-    };
-    if (!continuation && (!deps.startDepartmentPrompt || !deps.resolveDepartmentPromptConfiguration)) {
-      deps.showWebviewError("产研部配置", "产研部组织启动入口尚未接入；当前设置不会退化为普通 Loop 或编码任务。");
-      return;
-    }
-    try {
-      assertCurrent();
-      if (continuation) {
-        if (!deps.continueDepartmentPrompt) throw new Error("产研部补充需求入口尚未接入，请稍后重试。");
-        await deps.continueDepartmentPrompt(startRequest);
-        return;
-      }
-      if (deps.waitForConfigApply && !await deps.waitForConfigApply(targetCli)) throw new Error("配置应用失败，产研部任务未启动。");
-      assertCurrent();
-      const departmentConfiguration = await deps.resolveDepartmentPromptConfiguration!(startRequest);
-      assertCurrent();
-      await deps.startDepartmentPrompt!({ ...startRequest, departmentConfiguration });
-    } catch (error) {
-      deps.showWebviewError("产研部任务未启动", error instanceof Error ? error.message : "产研部任务启动失败，请检查配置后重试。");
-    }
-    return;
-  }
-
   if (!preserveActiveTab && deps.getCurrentCli() !== targetCli) {
     deps.setCurrentCliValue(targetCli);
     deps.updateStatusBar();
@@ -406,7 +360,6 @@ async function executeSendPromptMessage(
     deps.saveWorkspaceSettings(workspaceSettings);
   }
 
-  const promptTargetTabId = targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId();
   if (message.pauseBeforeSend) {
     try {
       if (!promptTargetTabId || !deps.pausePromptForTab) throw new Error("当前无法确认任务已完全暂停，补充任务未发送，输入已保留。");
@@ -579,13 +532,6 @@ async function executeSendPromptMessage(
       promptInput.loopAttemptId = loopSubtaskContext.attemptId;
     }
   }
-  const loopResumeTask = shouldRunLoop
-    ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId)
-    : null;
-  const loopResumeRequested = shouldRunLoop && (
-    Boolean(loopResumeTask)
-    || deps.isLoopResumePrompt(trimmed)
-  );
   const previousSubtaskRunEndedAt = loopSubtaskContext
     ? (deps.getLatestLoopRoundRunRecord(
         loopSubtaskContext.taskId,
@@ -600,9 +546,6 @@ async function executeSendPromptMessage(
       cli: targetCli,
       tabId: promptTargetTabId,
     });
-  }
-  if (message.skipPromptHistory !== true) {
-    deps.recordPromptHistory(trimmed, targetCli);
   }
   const refreshPanel = () => {
     const reportRefreshFailure = (error: unknown) => {
@@ -619,6 +562,16 @@ async function executeSendPromptMessage(
   } else if (shouldRunLoop) {
     await deps.postPanelState();
   }
+  if (deps.isRetiredDepartmentTab?.(promptTargetTabId)) {
+    rejectRetiredTask();
+    return;
+  }
+  const loopResumeTask = shouldRunLoop ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId) : null;
+  if (hasRetiredDepartmentIdentity(loopResumeTask)) {
+    rejectRetiredTask();
+    return;
+  }
+  const loopResumeRequested = shouldRunLoop && (Boolean(loopResumeTask) || deps.isLoopResumePrompt(trimmed));
   // Refresh can outlive the earlier checks; authorize new work from current settings
   // before preloading or dispatching, without waiting for the Loop+ UI projection.
   if (!isExistingLoopContinuation) {
@@ -628,6 +581,9 @@ async function executeSendPromptMessage(
       deps.showWebviewError("任务模式不可用", error instanceof Error ? error.message : String(error));
       return;
     }
+  }
+  if (message.skipPromptHistory !== true) {
+    deps.recordPromptHistory(trimmed, targetCli);
   }
   const promptRunTarget = deps.resolvePromptRunTarget(promptTargetTabId);
   const preparedPromptInput = promptRunTarget

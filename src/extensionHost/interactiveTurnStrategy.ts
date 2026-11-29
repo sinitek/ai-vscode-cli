@@ -38,10 +38,6 @@ export type InteractiveAssistantChunkOptions = {
 };
 
 export type InteractiveTurnAttemptPort = {
-  readonly departmentInteractiveRunner?: import("./promptExecutionShared").PromptRunExecutionOptions["departmentInteractiveRunner"];
-  readonly departmentLeaderSession?: import("./promptExecutionShared").PromptRunExecutionOptions["departmentLeaderSession"];
-  readonly departmentCodexRun?: import("./promptExecutionShared").PromptRunExecutionOptions["departmentCodexRun"];
-  readonly cancelDepartmentCodexPreparation?: () => void;
   readonly originalCodexThreadTurn?: import("../interactive/codexRunner").OriginalCodexThreadTurn;
   readonly loopPlusMain?: CodexStreamHandlers["loopPlusMain"];
   readonly cli: InteractiveTurnCli;
@@ -122,7 +118,6 @@ export type InteractiveTurnAttemptPort = {
 };
 
 export function resolveInteractiveTurnMappedSessionId(port: InteractiveTurnAttemptPort): string | null {
-  if (port.departmentLeaderSession !== undefined) return port.departmentLeaderSession.nativeSessionId;
   return port.uiSessionId ? port.resolveInteractiveMappedId(port.cli, port.uiSessionId) : null;
 }
 

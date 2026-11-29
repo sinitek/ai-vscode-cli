@@ -3,15 +3,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         document.documentElement.style.setProperty("--app-height", window.innerHeight + "px");
       }
 
-      \${NORMALIZE_DEPARTMENT_CAPACITY}
-
-      function syncDepartmentCapacityPanelState(panelState) {
-        if (document.activeElement !== elements.departmentMaxLeaders) state.departmentMaxLeaders = normalizeDepartmentCapacity(panelState.departmentMaxLeaders, \${DEPARTMENT_MAX_LEADERS_DEFAULT});
-        if (document.activeElement !== elements.departmentMaxEmployees) state.departmentMaxEmployees = normalizeDepartmentCapacity(panelState.departmentMaxEmployees, \${DEPARTMENT_MAX_EMPLOYEES_DEFAULT});
-        if (elements.departmentMaxLeaders && document.activeElement !== elements.departmentMaxLeaders) elements.departmentMaxLeaders.value = String(state.departmentMaxLeaders);
-        if (elements.departmentMaxEmployees && document.activeElement !== elements.departmentMaxEmployees) elements.departmentMaxEmployees.value = String(state.departmentMaxEmployees);
-      }
-
       function settingValueFromPanel(key, elementKey, value) {
         const input = elements[elementKey];
         return input && document.activeElement === input ? state[key] : value;
@@ -480,16 +471,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
       }
 
       function applyState(panelState) {
-        // Model/thinking/mode normalization may post context-changing settings.
-        // Publish the role projection only after those messages have been sent.
-        departmentRoleUi.syncingPanelState = true;
-        let newlyCompletedLoopTabIds;
-        try {
-          newlyCompletedLoopTabIds = applyPanelState(panelState);
-        } finally {
-          departmentRoleUi.syncingPanelState = false;
-        }
-        syncDepartmentConfigurationState(panelState);
+        const newlyCompletedLoopTabIds = applyPanelState(panelState);
         newlyCompletedLoopTabIds.forEach((tabId) => {
           flushPendingPromptQueue(tabId);
         });
@@ -657,8 +639,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         state.humanInteractionEnabled = settingValueFromPanel("humanInteractionEnabled", "humanInteractionEnabled", panelState.humanInteractionEnabled !== false);
         state.loopEnabled = settingValueFromPanel("loopEnabled", "loopEnabled", panelState.loopEnabled !== false);
         state.loopPlusEnabled = settingValueFromPanel("loopPlusEnabled", "loopPlusEnabled", panelState.loopPlusEnabled !== false);
-        state.departmentEnabled = settingValueFromPanel("departmentEnabled", "departmentEnabled", panelState.departmentEnabled === true);
-        ["loopEnabled", "loopPlusEnabled", "departmentEnabled"].forEach((key) => {
+        ["loopEnabled", "loopPlusEnabled"].forEach((key) => {
           if (elements[key]) {
             if (document.activeElement !== elements[key]) elements[key].checked = state[key];
             elements[key].disabled = false;
@@ -682,8 +663,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         ));
         state.workspaceLoopPlusDecisionSubtaskMax = settingValueFromPanel("workspaceLoopPlusDecisionSubtaskMax", "workspaceLoopPlusDecisionSubtaskMax", panelState.workspaceLoopPlusDecisionSubtaskMax == null
           ? null : normalizeLoopPlusDecisionSubtaskMax(panelState.workspaceLoopPlusDecisionSubtaskMax));
-        syncDepartmentCapacityPanelState(panelState);
-        syncWorkspaceDepartmentCapacityPanelState(panelState);
         if (!state.autoAddEditorContextTags) {
           state.promptContext.autoIncludeArmed = true;
           state.promptContext.includeCurrentFile = false;
@@ -1079,7 +1058,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         }
         const supported = Boolean(state.interactive && state.interactive.supported);
         const visible = supported || state.currentCli === "opencode";
-        const enabled = { loop: state.loopEnabled !== false, loop_plus: state.loopPlusEnabled !== false, department: state.departmentEnabled === true };
+        const enabled = { loop: state.loopEnabled !== false, loop_plus: state.loopPlusEnabled !== false };
         Array.from(elements.interactiveModeSelect.options).forEach((option) => {
           if (option.value in enabled) option.hidden = !enabled[option.value];
         });

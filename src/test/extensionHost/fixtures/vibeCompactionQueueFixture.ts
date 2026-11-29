@@ -109,7 +109,7 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
     isExtensionDeactivating: false, activeWorkspaceKey: "workspace", getConversationTabSessionIdForCli: () => sessionId,
     isPrimaryRunActive: () => false, getGlobalAutoCompactContextAfterRun: () => true, logInfo: noop,
     logError: (_event: string, details: { error: string }) => failNative(new Error(details.error)), errorToMessage: String,
-    departmentTaskForTab: noop, usesDepartmentOwner: () => false, primaryPromptRunController: controller,
+    primaryPromptRunController: controller,
     getActiveConversationTabId: () => tabId, isInteractiveSupported: () => true, getCurrentSessionId: () => sessionId,
     resolveInteractiveSessionForResume: async () => sessionId, resolveWorkspaceCwd: () => process.cwd(),
     getActiveConfigIdForCli: () => null, getSelectedCliModel: () => null, getEffectiveThinkingMode: () => "medium",

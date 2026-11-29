@@ -764,7 +764,7 @@ test("Loop+ records main-turn and attempt lifecycle performance stages", async (
 
 test("Loop+ passes a returned CLI failure into review and preserves it in the confirmed blocker", async () => {
   const fixture = createLoopPlusRuntimeFixture();
-  const failure = "department-interactive-session-conflict";
+  const failure = "interactive-session-conflict";
   const incompleteOutput = "PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR";
   let taskId = "";
   try {
@@ -776,7 +776,7 @@ test("Loop+ passes a returned CLI failure into review and preserves it in the co
       fixture.publish(input, tabId, { status: "error", content: incompleteOutput, failureDetail: `${failure}: token=synthetic-fixture-value` });
     });
     fixture.queueMain((input, tabId) => {
-      assert.match(input.modelPrompt, /outcome=failed detail=department-interactive-session-conflict/);
+      assert.match(input.modelPrompt, /outcome=failed detail=interactive-session-conflict/);
       assert.doesNotMatch(input.modelPrompt, /PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR|synthetic-fixture-value/);
       fixture.publish(input, tabId, { status: "end", content: decision({
         status: "accept", reviewEventId: currentEventId(input.displayPrompt), subtasks: [],
@@ -788,17 +788,17 @@ test("Loop+ passes a returned CLI failure into review and preserves it in the co
       fixture.queueMain((input, tabId) => {
         assert.equal(input.modelPrompt.includes("Bounded blocked review"), boundedReview);
         assert.match(input.modelPrompt, /Unresolved subtask execution failures recorded by the host/);
-        assert.match(input.modelPrompt, /department-interactive-session-conflict/);
+        assert.match(input.modelPrompt, /interactive-session-conflict/);
         fixture.publish(input, tabId, { status: "end", content: decision({ status: "blocked", finalSummary: "需要人工恢复" }) });
       });
     }
     await fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
     const task = fixture.readTask(taskId);
     assert.equal(task?.status, "needs-review");
-    assert.match(task?.finalSummary ?? "", /A：department-interactive-session-conflict: token=\[redacted\]/);
+    assert.match(task?.finalSummary ?? "", /A：interactive-session-conflict: token=\[redacted\]/);
     assert.doesNotMatch(task?.finalSummary ?? "", /synthetic-fixture-value|PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR/);
     const report = fs.readFileSync(task?.subTasks[0]?.communicationFile ?? "", "utf8");
-    assert.match(report, /department-interactive-session-conflict: token=\[redacted\]/);
+    assert.match(report, /interactive-session-conflict: token=\[redacted\]/);
     assert.doesNotMatch(report, /synthetic-fixture-value|PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR/);
     assert.equal(fixture.attemptCalls.length, 1);
   } finally {
@@ -1692,8 +1692,7 @@ test("adapter appends main-task completion messages only after Loop+ is persiste
   }
 });
 
-for (const departmentMode of [false, true]) {
-  test(`${departmentMode ? "department leader skips" : "ordinary Loop+ requests"} standalone group chat on start, clarification and resume`, async () => {
+test("ordinary Loop+ requests standalone group chat on start, clarification and resume", async () => {
     const revealed: string[] = [];
     const clarificationScopes: string[] = [];
     const fixture = createLoopPlusRuntimeFixture({
@@ -1704,27 +1703,17 @@ for (const departmentMode of [false, true]) {
       },
     });
     const input = { ...prompt("完成任务"), loopPlusAcceptancePlan: buildSystemLoopPlusAcceptancePlanSnapshot() };
-    const departmentMetadata = departmentMode ? {
-      version: 1 as const,
-      rootTaskId: "department-root",
-      parentTaskId: "department-root",
-      leaderSubtaskId: "accounts",
-      role: "leader" as const,
-      moduleTitle: "账号模块",
-      routes: { director: { cli: "codex" as const }, leader: { cli: "codex" as const }, employee: { cli: "codex" as const } },
-      limits: { maxLeaders: 2, maxEmployees: 20 },
-    } : undefined;
     try {
       fixture.queueMain((request, tabId) => fixture.publish(request, tabId, { status: "end", content: decision({
         status: "clarify",
         clarification: { formFields: [{ id: "scope", label: "范围", type: "text" }] },
       }) }));
-      assert.equal(await fixture.adapter.runEventDriven(input, { schedulingMode: "event_driven", departmentMetadata }, fixture.target), true);
+      assert.equal(await fixture.adapter.runEventDriven(input, { schedulingMode: "event_driven" }, fixture.target), true);
       const [taskId] = fixture.createdTaskIds;
       assert.ok(taskId);
       assert.deepEqual(clarificationScopes, [loopClarificationScope(taskId)]);
       assert.equal(fixture.readTask(taskId)?.status, "needs-review");
-      assert.deepEqual(revealed, departmentMode ? [] : [taskId, taskId]);
+      assert.deepEqual(revealed, [taskId, taskId]);
 
       fixture.queueMain((request, tabId) => fixture.publish(request, tabId, { status: "end", content: decision({
         status: "completed", directCompletion: true, answerConclusion: "已完成", finalSummary: "任务完成",
@@ -1732,30 +1721,14 @@ for (const departmentMode of [false, true]) {
       assert.equal(await fixture.adapter.runEventDriven(input, { resumeTaskId: taskId, resumeRequested: true,
         preserveLoopOrigin: true }, fixture.target), true);
       assert.equal(fixture.readTask(taskId)?.status, "completed");
-      assert.deepEqual(revealed, departmentMode ? [] : [taskId, taskId, taskId]);
+      assert.deepEqual(revealed, [taskId, taskId, taskId]);
     } finally {
       fixture.dispose();
     }
   });
-}
-
-for (const { mode, department, requiresAcceptance } of [
-  { mode: "ordinary execution completion", department: false, requiresAcceptance: true },
-  { mode: "department acceptance", department: true, requiresAcceptance: true },
-  { mode: "department report acknowledgement", department: true, requiresAcceptance: false },
-] as const) {
-  test(`first Loop+ dispatch releases the successor after ${mode}`, async () => {
+test("first Loop+ dispatch releases the successor after ordinary acceptance", async () => {
+    const requiresAcceptance = true;
     const fixture = createLoopPlusRuntimeFixture({ maxConcurrency: 2 });
-    const departmentMetadata = department ? {
-      version: 1 as const,
-      rootTaskId: "department-root",
-      parentTaskId: "department-root",
-      leaderSubtaskId: "accounts",
-      role: "leader" as const,
-      moduleTitle: "accounts",
-      routes: { director: { cli: "codex" as const }, leader: { cli: "codex" as const }, employee: { cli: "codex" as const } },
-      limits: { maxLeaders: 2, maxEmployees: 20 },
-    } : undefined;
     let running: Promise<boolean> | undefined;
     try {
       fixture.queueMain((input, tabId) => fixture.publish(input, tabId, {
@@ -1774,52 +1747,29 @@ for (const { mode, department, requiresAcceptance } of [
       });
       running = fixture.adapter.runEventDriven({
         ...prompt(), loopPlusAcceptancePlan: buildSystemLoopPlusAcceptancePlanSnapshot(),
-      }, { schedulingMode: "event_driven", departmentMetadata }, fixture.target);
+      }, { schedulingMode: "event_driven" }, fixture.target);
       await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("prerequisite"), "first prerequisite launched");
       const { modelPrompt } = fixture.peekParked("prerequisite")!.input;
       assert.match(modelPrompt, /^Loop\+ subtask self-check before reporting$/m);
       assert.match(modelPrompt, /actually start it through its normal entry point/);
       assert.doesNotMatch(fixture.mainCalls[0].modelPrompt, /^Loop\+ subtask self-check before reporting$/m);
-      if (department) {
-        assert.match(modelPrompt, /^你是产研部员工/);
-      } else {
-        assert.doesNotMatch(modelPrompt, /^你是产研部员工/);
-      }
       const [taskId] = fixture.createdTaskIds;
       const snapshot = () => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
       assert.deepEqual(snapshot().pending.map((item) => item.subtaskId), ["successor"]);
       fixture.finishParked("prerequisite", { status: "end", content: "prerequisite complete" });
       await waitForLoopPlus(() => fixture.mainCalls.length === 2, "first review or report main decision held open");
-      if (department) {
-        assert.deepEqual(snapshot().pending.map((item) => item.subtaskId), ["successor"]);
-        assert.equal(fixture.parkedSubtaskIds().includes("successor"), false);
-        const before = snapshot();
-        assert.equal((requiresAcceptance ? before.currentReview : before.reportQueue?.[0])?.subtaskId, "prerequisite");
-        fixture.releaseHeldMain();
-      }
       await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("successor"), "successor launched");
       const after = snapshot();
-      const prerequisite = after.seenAttempts.find((item) => item.subtaskId === "prerequisite");
-      if (!department) {
-        assert.equal(after.currentReview?.subtaskId, "prerequisite", "ordinary execution did not wait for acceptance");
-      } else if (requiresAcceptance) {
-        assert.equal(prerequisite?.disposition, "reviewed");
-        assert.equal(prerequisite?.acceptance, "passed");
-      } else {
-        assert.equal(prerequisite?.disposition, "reported");
-        assert.equal(prerequisite?.requiresAcceptance, false);
-      }
-      const gate = department ? /latest attempt completes and passes acceptance/ : /Acceptance or report acknowledgement is not required for execution admission/;
-      assert.match(fixture.mainCalls[0].modelPrompt, gate);
-      assert.match(fixture.peekParked("successor")!.input.modelPrompt, gate);
+      assert.equal(after.currentReview?.subtaskId, "prerequisite", "ordinary execution waits for acceptance");
+      assert.match(fixture.mainCalls[0].modelPrompt, /Acceptance or report acknowledgement is not required for execution admission/);
+      assert.match(fixture.peekParked("successor")!.input.modelPrompt, /Acceptance or report acknowledgement is not required for execution admission/);
     } finally {
       fixture.adapter.host().stopParent(fixture.createdTaskIds[0] ?? "");
       fixture.releaseHeldMain();
       await running;
       fixture.dispose();
     }
-  });
-}
+});
 
 test("Loop+ routes an end without a final reply to failure review and keeps its successor pending", { timeout: 5000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture({
@@ -1898,77 +1848,6 @@ test("Loop+ routes an end without a final reply to failure review and keeps its 
     } finally {
       fixture.dispose();
     }
-  }
-});
-
-test("leader model invocation keeps its captured department balance snapshot", async () => {
-  const fixture = createLoopPlusRuntimeFixture({
-    taskPersistence: createMemoryTaskPersistence(),
-    assertNewTaskModeAvailable: () => { throw new Error("trusted department leader dispatch must bypass user Loop+ mode gate"); },
-  });
-  const reads: Array<[string, string]> = [];
-  const departmentMetadata = {
-    version: 1 as const,
-    rootTaskId: "department-root",
-    parentTaskId: "department-root",
-    leaderSubtaskId: null,
-    role: "leader" as const,
-    moduleTitle: "accounts",
-    routes: { director: { cli: "codex" as const }, leader: { cli: "codex" as const }, employee: { cli: "codex" as const } },
-    limits: { maxLeaders: 2, maxEmployees: 20 },
-  };
-  let available = true;
-  const snapshot = {
-    rootTaskId: "department-root",
-    leaderTaskId: "leader-task",
-    maxEmployees: 4,
-    activeEmployees: 1,
-    availableEmployees: 3,
-    leaderOverflowActive: false,
-    canAcquireOverflow: false,
-  };
-  let taskId = "";
-  try {
-    fixture.adapter.setDepartmentEmployeeCapacityReader?.((rootTaskId, leaderTaskId) => {
-      reads.push([rootTaskId, leaderTaskId]);
-      return available ? { ...snapshot, leaderTaskId } : null;
-    });
-    fixture.queueMain(async (input, tabId) => {
-      taskId = input.loopTaskId ?? "";
-      assert.match(input.displayPrompt, /Regular employee total: 4/);
-      assert.match(input.displayPrompt, /Available regular employee balance: 3/);
-      await fixture.holdMain();
-      fixture.publish(input, tabId, { status: "end", content: decision({ status: "wait" }) });
-    });
-    fixture.queueMain((input, tabId) => {
-      assert.match(input.displayPrompt, /employee balance unknown/);
-      assert.doesNotMatch(input.displayPrompt, /Available regular employee balance: (?:0|20)/);
-      fixture.publish(input, tabId, { status: "end", content: decision({
-        status: "completed",
-        directCompletion: true,
-        answerConclusion: "余额未知时仍完成普通主决策",
-        finalSummary: "本次组长决策未伪造员工余额",
-      }) });
-    });
-    const running = fixture.adapter.runEventDriven({
-      ...prompt("按要求完成部门工作"),
-      loopPlusAcceptancePlan: buildSystemLoopPlusAcceptancePlanSnapshot(),
-    }, { schedulingMode: "event_driven", departmentMetadata }, fixture.target);
-    await waitForLoopPlus(() => fixture.mainCalls.length === 1 && taskId !== "", "initial leader decision issued");
-    const issuedPrompt = fixture.mainCalls[0].displayPrompt;
-    available = false;
-    fixture.releaseHeldMain();
-    const handled = await running;
-    assert.equal(handled, true);
-    assert.equal(fixture.mainCalls.length, 2);
-    assert.equal(fixture.mainCalls[0].displayPrompt, issuedPrompt, "an issued model prompt is a fixed snapshot");
-    assert.match(issuedPrompt, /Available regular employee balance: 3/);
-    assert.match(fixture.mainCalls[1].displayPrompt, /employee balance unknown/);
-    assert.ok(reads.length >= 2, "initial and closeout decisions each read the provider");
-    assert.ok(reads.every(([root, leader]) => root === "department-root" && leader === taskId));
-    assert.equal(fixture.readTask(taskId)?.department?.role, "leader");
-  } finally {
-    fixture.dispose();
   }
 });
 
@@ -3911,29 +3790,6 @@ test("main control closes an already interrupted attempt tab", async () => {
   }
 });
 
-for (const conflict of [false, true]) test(`Department Codex writeback ${conflict ? "rejects stale target without overwriting Owner" : "preserves confirmed continuation binding"}`, async () => {
-  const fixture = createLoopPlusRuntimeFixture({ configId: "profile", ownsDepartmentAttemptResources: () => true });
-  let quarantines = 0, releases = 0;
-  try {
-    fixture.saveTask({ id: "leader", cli: "codex", status: "running", workspaceKey: "workspace", subTasks: [
-      { id: "source", title: "source", status: "completed", executionSession: { cli: "codex", configId: "profile", sessionId: "original" } },
-      { id: "next", title: "next", status: "running", continueFromSubtaskId: "source" },
-    ], department: { role: "leader" } } as LoopTaskRecord);
-    fixture.adapter.setDepartmentExecutionAdmission!(async () => ({ release() { releases++; }, cleanupFailed() { quarantines++; } }));
-    fixture.setAttemptAction((input, tabId) => {
-      const task = fixture.readTask("leader")!;
-      fixture.saveTask({ ...task, subTasks: task.subTasks.map((s) => s.id === "next" ? { ...s,
-        executionSession: { cli: "codex", configId: "profile", sessionId: conflict ? "owner-native" : "original" } } : s) });
-      fixture.publish(input, tabId, { status: "end", content: "done" });
-    });
-    const handle = fixture.adapter.startAttempt({ taskId: "leader", subtaskId: "next", attemptId: "attempt",
-      continueFromSubtaskId: "source", targetCli: "codex", title: "next", prompt: "next", modelPrompt: "next", writeFiles: [], round: 1 });
-    const result = await handle.promise;
-    assert.equal(result.outcome, conflict ? "failed" : "completed");
-    assert.equal(fixture.readTask("leader")!.subTasks[1].executionSession!.sessionId, conflict ? "owner-native" : "original");
-    assert.equal(quarantines, conflict ? 1 : 0); assert.equal(releases, conflict ? 0 : 1);
-  } finally { fixture.dispose(); }
-});
 
 test("本机子进程异常退出且完成 Promise 丢失时，分钟巡检交回原主任务", { timeout: 5000 }, async (t) => {
   let now = 1000;
@@ -4003,4 +3859,38 @@ test("本机子进程异常退出且完成 Promise 丢失时，分钟巡检交�
     fixture.dispose();
   }
 
+});
+
+test("retired Loop+ history is refused without task mutation, creation, or runner admission", async () => {
+  const fixture = createLoopPlusRuntimeFixture();
+  seedMainParent(fixture, "retired-department-task");
+  const before = fixture.readTask("retired-department-task")!;
+  const department = {
+    version: 1 as const,
+    rootTaskId: before.id,
+    parentTaskId: null,
+    leaderSubtaskId: null,
+    role: "director" as const,
+    moduleTitle: "legacy",
+    routes: { director: { cli: "codex" as const }, leader: {}, employee: {} },
+    limits: { maxLeaders: 1, maxEmployees: 0 },
+  };
+  fixture.saveTask({ ...before, department });
+  const retired = fixture.readTask(before.id)!;
+  try {
+    assert.equal(await fixture.adapter.runEventDriven(prompt("不可续跑"), {
+      resumeTaskId: before.id,
+      resumeRequested: true,
+      preserveLoopOrigin: true,
+      schedulingMode: "event_driven",
+    }, fixture.target), true);
+    assert.deepEqual(fixture.refusals, ["retired-task"]);
+    assert.deepEqual(fixture.createdTaskIds, []);
+    assert.deepEqual(fixture.mainCalls, []);
+    assert.deepEqual(fixture.attemptCalls, []);
+    assert.deepEqual(fixture.hostMessages, []);
+    assert.deepEqual(fixture.readTask(before.id), retired);
+  } finally {
+    fixture.dispose();
+  }
 });

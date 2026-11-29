@@ -19,13 +19,12 @@ type RestoredCleanupEvidence = {
   reservedSessions: ReadonlySet<string>;
 };
 
-export function usesCompletedLoopSubtaskTabCleanup(task: Pick<LoopTaskRecord, "department" | "departmentInvalid">): boolean {
-  return !task.departmentInvalid && (!task.department
-    || (task.department.role === "leader" && task.department.executionMode === "loop-plus"));
+export function usesCompletedLoopSubtaskTabCleanup(_task: Pick<LoopTaskRecord, "workspaceKey">): boolean {
+  return true;
 }
 
 export function resolveCompletedLoopSubtaskTabBinding(
-  task: Pick<LoopTaskRecord, "id" | "workspaceKey" | "department" | "departmentInvalid"> | null,
+  task: Pick<LoopTaskRecord, "id" | "workspaceKey"> | null,
   workspaceKey: string,
   input: {
     taskRole?: string;
@@ -79,7 +78,7 @@ export function createCompletedLoopSubtaskTabCleanup(deps: {
     readMessages: (cli: ConversationTabRecord["cli"], sessionId: string, workspace: string) => readonly ChatMessage[];
     readRuns: () => readonly TaskRunRecord[];
     readRunsRevision?: () => string;
-    readTask: (taskId: string) => Pick<LoopTaskRecord, "workspaceKey" | "department" | "departmentInvalid" | "schedulingMode" | "loopPlus" | "subTasks"> | null;
+    readTask: (taskId: string) => Pick<LoopTaskRecord, "workspaceKey" | "schedulingMode" | "loopPlus" | "subTasks"> | null;
   };
 }) {
   type Binding = {

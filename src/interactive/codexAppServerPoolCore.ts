@@ -15,7 +15,8 @@ import {
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { requestChildShutdown } from "./codexRunnerProcessCore";
 import { observeChildProcessLifecycle, type ProcessLifecycleEvidence } from "../cli/processLifecycle";
-import type { CleanupResult } from "../runtime/departmentexecutionidentity";
+import { appendBoundedUtf8Text } from "../boundedText";
+import type { CleanupResult } from "../cli/executionCleanup";
 import {
   CODEX_THREAD_BUSY,
   CODEX_THREAD_HANDOFF_FAILED,

@@ -30,7 +30,8 @@ export async function claimOrdinaryLaunch(expected: LoopTaskRecord, subtaskId: s
     let busy = false;
     const parent = read(expected.id, { onUnavailable: reason => { busy = reason === "identity-lock-present"; } });
     if (parent) {
-      if (!sameLoopPlusMainParent(expected, parent) || parent.department || parent.departmentInvalid || parent.status !== "running"
+      const retiredRecord = "department" in parent || "departmentInvalid" in parent;
+      if (retiredRecord || !sameLoopPlusMainParent(expected, parent) || parent.status !== "running"
         || parent.runtimeInterrupted || parent.userStopSource || parent.pendingClarification || parent.loopPlusBlockReview || !parent.loopPlus) return false;
       const snapshot = createLoopPlusScheduler({ snapshot: parent.loopPlus }).snapshot();
       if (snapshot.parentStopped || snapshot.completed || !snapshot.running.some(item => item.attemptId === attemptId && item.subtaskId === subtaskId)) return false;

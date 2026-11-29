@@ -283,7 +283,6 @@ export const VIEW_CONTENT_SCRIPT_HISTORY_PANELS = `      function buildHistorySe
           ["vibe", elements.historySessionModeVibe],
           ["loop", elements.historySessionModeLoop],
           ["loop-plus", elements.historySessionModeLoopPlus],
-          ["department", elements.historySessionModeDepartment],
         ].forEach(([mode, button]) => {
           if (!button) return;
           const selected = mode === selectedMode;

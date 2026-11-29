@@ -13,7 +13,7 @@
     {"id":"loop/main","when":"经典 Loop 主任务按汇报推进、处理待确认事项或收尾"},
     {"id":"loop/dispatch","when":"经典 Loop 返回 continue，选择并发、补派或续接来源"},
     {"id":"loop/worker","when":"经典 Loop 子任务执行、复用验证或报告待确认事项"},
-    {"id":"loop/blocked","when":"经典 Loop 或总监需澄清、恢复或熔断"},
+    {"id":"loop/blocked","when":"经典 Loop 主任务需澄清、恢复或熔断"},
     {"id":"loop-plus/dispatch","when":"决定派发、回填空槽和编写子任务指令时","needs":["common/handoff"]},
     {"id":"loop-plus/review","when":"检查冻结交付并提交逐项验收","needs":["common/evidence"]},
     {"id":"loop-plus/repair","when":"发现漏项、失败、停止或待返工的逻辑 ID 时"},
@@ -23,12 +23,6 @@
     {"id":"loop-plus/closeout","when":"判断完整验收收尾或简式直办条件时"},
     {"id":"loop-plus/blocked","when":"需要用户授权、没有可推进工作或宿主复核阻塞时"},
     {"id":"loop-plus/attempt","when":"执行 Loop+ 子任务并据实写本次报告"},
-    {"id":"department/director","when":"履行产研部总监职责时"},
-    {"id":"department/leader","when":"履行产研部组长职责时"},
-    {"id":"department/employee","when":"履行产研部员工职责时"},
-    {"id":"department/continuity","when":"发现环境、授权、依赖或资源缺口时"},
-    {"id":"department/collaboration","when":"向另一组提出请求或总监处置跨组消息时"},
-    {"id":"examples/coordination","when":"需要跨组拆分或协调示例时"},
     {"id":"examples/mixed-review","when":"同批结论不同，需核对返工与独立任务归属时"}
   ]
 }

@@ -31,22 +31,6 @@ test("classifies classic Loop and event-driven Loop+ main and subtask sessions",
   assert.deepEqual(classifyHistorySession(tasks, "codex", "plus-sub"), { mode: "vibe", taskRole: null });
 });
 
-test("classifies only a department director root as department and hides department workers", () => {
-  const department = { role: "director", rootTaskId: "director", parentTaskId: null, leaderSubtaskId: null, executionMode: "loop-plus" };
-  const tasks = [
-    task({ id: "director", sessionId: "director-session", department }),
-    task({ id: "leader", sessionId: "leader-session", department: { ...department, role: "leader" } }),
-    task({ id: "worker-owner", sessionId: null, department, subTasks: [{ id: "worker", executionSession: { cli: "codex", sessionId: "worker-session" } }] }),
-    task({ id: "invalid-root", sessionId: "invalid-root-session", department }),
-  ];
-
-  assert.deepEqual(classifyHistorySession(tasks, "codex", "director-session"), { mode: "department", taskRole: "main" });
-  assert.deepEqual(classifyHistorySession(tasks, "codex", "leader-session"), { mode: "internal", taskRole: "main" });
-  assert.deepEqual(classifyHistorySession(tasks, "codex", "worker-session"), { mode: "internal", taskRole: "subtask" });
-  assert.deepEqual(classifyHistorySession(tasks, "codex", "invalid-root-session"), { mode: "internal", taskRole: "main" });
-  assert.deepEqual(classifyHistorySession(tasks, "claude", "director-session"), { mode: "vibe", taskRole: null });
-});
-
 test("classifies conflicting task bindings as internal instead of guessing", () => {
   const tasks = [
     task({ id: "first", sessionId: "shared" }),

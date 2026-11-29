@@ -5,13 +5,13 @@
 ## 当前概览
 
 - 热区/规则文档：9
-- 活跃计划：2
+- 活跃计划：3
 - Pending items：0
 - Active risks：0
 - Lessons：0
-- Observation entries：4
+- Observation entries：5
 - Claim entries：129
-- Estimated read cost：~280 tokens
+- Estimated read cost：~372 tokens
 - Fresh docs：0
 - Stale docs：2
 - Starter docs：7

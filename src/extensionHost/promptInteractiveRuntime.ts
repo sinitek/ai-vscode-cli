@@ -45,7 +45,7 @@ import {
 } from "../promptRetry";
 import { buildUserChatMessage } from "../panelStateBuilder";
 import { buildHiddenRetryPrompt, buildThinkingPrompt } from "../promptRuntime";
-import { inlineSingleSendRules, promptRuleSupplement } from "../promptRuleIndex";
+import { promptRuleSupplement } from "../promptRuleIndex";
 import {
   appendMessageToStore,
   type LoopTaskRole,
@@ -213,7 +213,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const recovery = loopPlusMainRuntime?.recovery;
     if (recovery && (target.cli !== "codex" || !target.sessionId || target.tabId !== recovery.target.tabId
       || target.cli !== recovery.target.cli || target.sessionId !== recovery.target.sessionId
-      || prepareOriginalSession || executionOptions.departmentCodexRun || executionOptions.departmentInteractiveRunner)) return;
+      || prepareOriginalSession)) return;
     const contextTags = Array.isArray(input.contextTags)
       ? input.contextTags.filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)
       : [];
@@ -271,21 +271,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const thinkingMode = input.thinkingModeOverride ?? getEffectiveThinkingMode(cli, selectedModel);
     const executionProfile = buildConversationExecutionProfile(activeConfigId, selectedModel, thinkingMode);
     const interactiveMode = getWorkspaceInteractiveMode(cli);
-    if (!executionOptions.departmentCodexRun) applyThinkingWorkspaceFiles(cli, thinkingMode, cwd);
+    applyThinkingWorkspaceFiles(cli, thinkingMode, cwd);
 
     const tabId = target.tabId;
-    const departmentRun = Boolean(executionOptions.departmentCodexRun || executionOptions.departmentInteractiveRunner);
-    const shouldAutoCompactAfterRun = !(departmentRun && input.taskRole === "main")
-      && shouldAutoCompactContextAfterRunForTarget(target);
-    // The trusted Owner prepares/resumes and durably binds its native thread.
-    // Its local transcript key is not a shared-runner resume credential.
-    const hasDepartmentLeaderSession = executionOptions.departmentLeaderSession !== undefined;
-    if (hasDepartmentLeaderSession && (!executionOptions.departmentInteractiveRunner || input.taskRole !== "main"
-      || executionOptions.departmentLeaderSession?.localSessionId !== target.sessionId)) {
-      throw new Error("部门组长原生会话证明与当前本地会话不匹配。");
-    }
-    const resolvedSessionId = recovery || executionOptions.requireOriginalSession || hasDepartmentLeaderSession
-      || (cli === "codex" && executionOptions.departmentCodexRun)
+    const shouldAutoCompactAfterRun = shouldAutoCompactContextAfterRunForTarget(target);
+    const resolvedSessionId = recovery || executionOptions.requireOriginalSession
       ? target.sessionId
       : await resolveInteractiveSessionForResume(cli, target.sessionId, tabId);
     if (resolvedSessionId === undefined) {
@@ -353,13 +343,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       includeFinalAnswerInstruction,
       includeHumanInteractionInstruction: humanInteractionEnabledForVibeRun,
     });
-    let thinkingPrompt = buildTurnPrompt(departmentRun && input.taskRole === "subtask" ? inlineSingleSendRules(modelPrompt) : modelPrompt);
+    let thinkingPrompt = buildTurnPrompt(modelPrompt);
     const readOriginalThread = () => uiSessionId
       ? resolveInteractiveMappedId(cli, uiSessionId) ?? (isLocalSessionId(uiSessionId) ? null : uiSessionId)
       : null;
     if (recovery && readOriginalThread() !== recovery.nativeSessionId) return;
     const originalThreadId = prepareOriginalSession ? readOriginalThread() : null;
-    if (prepareOriginalSession && (cli !== "codex" || !originalThreadId || executionOptions.departmentCodexRun)) {
+    if (prepareOriginalSession && (cli !== "codex" || !originalThreadId)) {
       throw new Error("无法确认原 Codex 线程，任务未启动。");
     }
 
@@ -1086,22 +1076,6 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       newId: string,
       options: { freezePrevious?: string | null; codexSelection?: CodexRunSelection | null } = {}
     ): void => {
-      // The department main task owns a stable local tab key. Its native
-      // thread has already passed the dedicated durable executionSession
-      // gates; a display callback may map it, but must not rebind that key.
-      if (departmentRun && input.taskRole === "main" && input.loopTaskId) {
-        if (!uiSessionId) throw new Error("部门组长缺少本地会话关联。");
-        void logEssential("department-session-mapping-attempted", {
-          cli,
-          tabId,
-          runId,
-          loopTaskId: input.loopTaskId,
-          sessionId: uiSessionId,
-          mappedSessionId: newId,
-        }).catch(() => undefined);
-        upsertInteractiveMapping(cli, uiSessionId, newId, { codexSelection: options.codexSelection });
-        return;
-      }
       const localSessionIdToPromote = !uiSessionId
         ? (getConversationTabById(tabId)?.sessionId ?? null)
         : (isLocalSessionId(uiSessionId) ? uiSessionId : null);
@@ -1115,7 +1089,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         if (localSessionIdToPromote && localSessionIdToPromote !== newId) {
           migrateLocalSessionToTargetSession(cli, localSessionIdToPromote, newId);
         }
-        if (input.taskRole === "main" && input.loopTaskId && !departmentRun && !isLocalSessionId(newId)
+        if (input.taskRole === "main" && input.loopTaskId && !isLocalSessionId(newId)
           && deps.getWorkspaceKey?.() === preparingWorkspace && getConversationTabById(tabId) === preparingTab) {
           deps.bindOrdinaryLoopMainSession?.(input.loopTaskId, cli, localSessionIdToPromote, newId);
         }
@@ -1181,9 +1155,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       })) {
         return { action: "ok" };
       }
-      // The department Owner port consumes a single execution. Missing output
-      // must settle as an error before queuing or waiting for another attempt.
-      if (executionOptions.departmentCodexRun || recovery) {
+      if (recovery) {
         return { action: "error", message: t("run.missingFinalConclusion") };
       }
       const missingConclusionMessage = t("run.missingFinalConclusionRetryReason");
@@ -1323,7 +1295,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     } : undefined;
 
     const settleInteractiveAttempt = async (cli: "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode"): Promise<"continue" | "return"> => {
-      const supplement = !ruleSupplementSent && !departmentRun && !recovery && !prepareOriginalSession && isCurrentRunActive()
+      const supplement = !ruleSupplementSent && !recovery && !prepareOriginalSession && isCurrentRunActive()
         && promptRuleSupplement(interactiveInput, latestAssistantMessage?.content ?? "");
       if (supplement) {
         ruleSupplementSent = true;
@@ -1547,12 +1519,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           handleStructuredHumanInteractionRequest,
           canHandleStructuredHumanInteractionRequest,
           resolveInteractiveMappedId,
-          departmentLeaderSession: executionOptions.departmentLeaderSession,
-          departmentCodexRun: executionOptions.departmentCodexRun,
-          departmentInteractiveRunner: executionOptions.departmentInteractiveRunner,
           originalCodexThreadTurn: runRegistered ? undefined : prepareOriginalTurn,
-          loopPlusMain: loopPlusMainRuntime && !departmentRun ? { recovery: recoveryTurn } : undefined,
-          cancelDepartmentCodexPreparation: executionOptions.cancelDepartmentCodexPreparation,
+          loopPlusMain: loopPlusMainRuntime ? { recovery: recoveryTurn } : undefined,
           resolveCodexInteractiveSelection,
           getConversationTabById,
           createMessageId,
@@ -1572,7 +1540,6 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
             runId,
             sessionId: uiSessionId,
             loopTaskId: input.loopTaskId ?? null,
-            departmentRun,
             reason: "command-not-found",
           }).catch(() => undefined);
         }
@@ -1630,7 +1597,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
         const canContinueCurrentConversation = Boolean(uiSessionId);
         hiddenRetryCount = resetHiddenRetryCountOnRecoveredReply(hiddenRetryCount, attemptHadNormalReply);
-        const shouldRetry = !executionOptions.departmentCodexRun && !recovery && canContinueCurrentConversation
+        const shouldRetry = !recovery && canContinueCurrentConversation
           && !input.cliCommandRepairAttempted
           && hiddenRetryCount < HIDDEN_RETRY_MAX_RETRIES
           && isHiddenRetryEligibleErrorInfo(info);

@@ -781,7 +781,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       var lastAutoInteractiveModeTabKey = "";
 
       function normalizeInteractiveMode(value) {
-        if (value === "loop" || value === "loop_plus" || value === "department") {
+        if (value === "loop" || value === "loop_plus") {
           return value;
         }
         return "coding";
@@ -849,10 +849,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
 
       function normalizeMessageActions(message) {
         const actions = Array.isArray(message && message.actions) ? message.actions : [];
-        const department = getDepartmentConversationTabPresentation(getConversationTabSummary(getActiveConversationTabId()));
-        return actions
-          .map((action) => normalizeMessageAction(action))
-          .filter((action) => action && !(department && department.role === "leader" && action.type === "openLoopGroupChat"));
+        return actions.map((action) => normalizeMessageAction(action)).filter(Boolean);
       }
 
       function handleMessageAction(action) {
@@ -898,7 +895,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           metadata: JSON.stringify({ ...message, content: undefined }),
           context: JSON.stringify([
             getMessageConversationKey(),
-            getDepartmentConversationTabPresentation(getConversationTabSummary(getActiveConversationTabId()))?.role,
             state.onlyShowFinalResults,
             index,
             streaming === true || isAssistantMarkdownRenderPending(message),
@@ -1542,7 +1538,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         if (!meta || meta.taskRole !== "main" || !meta.loopTaskId) {
           return false;
         }
-        if (tab.departmentExecutionActivity && tab.departmentExecutionActivity !== "active") return false;
         if (tab && tab.loopTaskRunning === true) {
           return true;
         }
@@ -1575,9 +1570,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         if (!meta || meta.taskRole !== "main" || !meta.loopTaskId) {
           return false;
         }
-        if (getDepartmentConversationTabPresentation(tab)?.role === "leader") {
-          return false;
-        }
         vscode.postMessage({ type: "openLoopGroupChat", taskId: meta.loopTaskId });
         return true;
       }
@@ -1593,10 +1585,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function formatConversationTabLabel(tab, baseLabel) {
-        const department = getDepartmentConversationTabPresentation(tab);
-        if (department) {
-          return (department.role === "director" ? "☀️ " : "🌛 ") + baseLabel;
-        }
         const meta = getLoopMetaForTabSummary(tab);
         if (meta) {
           if (meta.taskRole === "main") {
@@ -1609,26 +1597,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         return baseLabel;
       }
 
-      function getDepartmentConversationTabPresentation(tab) {
-        const value = tab && tab.departmentPresentation;
-        if (!value || (value.role !== "director" && value.role !== "leader")
-          || typeof value.rootTaskId !== "string" || !value.rootTaskId.trim()
-          || typeof value.taskId !== "string" || !value.taskId.trim()
-          || typeof value.moduleTitle !== "string" || !value.moduleTitle.trim()) {
-          return null;
-        }
-        if (value.taskId !== tab.loopTaskId || tab.loopTaskRole !== "main"
-          || (value.role === "director" && value.taskId !== value.rootTaskId)) {
-          return null;
-        }
-        return value;
-      }
-
       function resolveAutoInteractiveModeForTab(tab) {
-        const department = getDepartmentConversationTabPresentation(tab);
-        if (department) {
-          return department.role === "director" ? "department" : "loop_plus";
-        }
         const selectedMode = getExplicitInteractiveModeForTab(tab);
         if (selectedMode) {
           return selectedMode;
@@ -1659,16 +1628,11 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         const schedulingMode = tab && typeof tab.loopSchedulingMode === "string"
           ? tab.loopSchedulingMode.trim()
           : "";
-        const department = getDepartmentConversationTabPresentation(tab);
         return [
           tab.id,
           meta && meta.taskRole ? meta.taskRole : "",
           meta && meta.loopTaskId ? meta.loopTaskId : "",
           schedulingMode === "event_driven" ? "event_driven" : "classic",
-          department ? department.role : "",
-          department ? department.rootTaskId : "",
-          department ? department.taskId : "",
-          department ? department.moduleTitle : "",
         ].join("|");
       }
 
@@ -1687,8 +1651,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         const meta = typeof getLoopMetaForTabSummary === "function"
           ? getLoopMetaForTabSummary(activeTab)
           : null;
-        if (!(getDepartmentConversationTabPresentation(activeTab)
-          || meta && (meta.taskRole === "main" || meta.taskRole === "subtask"))) {
+        if (!meta || (meta.taskRole !== "main" && meta.taskRole !== "subtask")) {
           return false;
         }
         if (typeof applyAutoInteractiveModeForTab !== "function") {
@@ -1731,7 +1694,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         if (!tab) {
           return false;
         }
-        if (tab.departmentExecutionActivity && tab.departmentExecutionActivity !== "active") return false;
         if (
           typeof runningFlowStoppedTabIds !== "undefined"
           && runningFlowStoppedTabIds
@@ -1930,7 +1892,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
 
       function syncConversationControlsForActiveTab() {
         elements.sendPrompt.disabled = isCreatingConversationTab(getActiveConversationTabId());
-        if (typeof syncDepartmentSendReadiness === "function") syncDepartmentSendReadiness();
         updateQueueIndicator();
         updateRunPromptButton();
         updateRunStreamButton();
@@ -2451,15 +2412,10 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
 
           const tabBaseLabel = groupIndex > 1 ? (cliLabel + String(groupIndex)) : cliLabel;
           const labelText = formatConversationTabLabel(tab, tabBaseLabel);
-          const department = getDepartmentConversationTabPresentation(tab);
           tabItem.setAttribute("aria-label", labelText);
           const label = document.createElement("span");
           label.className = "conversation-tab-label";
-          if (department) {
-            label.textContent = labelText;
-          } else {
-            label.textContent = labelText;
-          }
+          label.textContent = labelText;
           tabItem.appendChild(label);
 
           if (tabs.length > 1) {

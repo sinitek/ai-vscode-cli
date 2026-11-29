@@ -6,7 +6,25 @@ const os = require("node:os");
 const http = require("node:http");
 const cp = require("node:child_process");
 const crypto = require("node:crypto");
-const { isolatedEnvironment } = require("./verify_opencode_owned_native_drain");
+function isolatedEnvironment(root, inherited = process.env) {
+  const env = {};
+  for (const key of ["PATH", "PATHEXT", "SystemRoot", "WINDIR", "ComSpec", "SYSTEMDRIVE"])
+    if (inherited[key]) env[key] = inherited[key];
+  Object.assign(env, { HOME: path.join(root, "home"), USERPROFILE: path.join(root, "home"),
+    XDG_CONFIG_HOME: path.join(root, "config"), XDG_DATA_HOME: path.join(root, "data"),
+    XDG_CACHE_HOME: path.join(root, "cache"), XDG_STATE_HOME: path.join(root, "state"),
+    APPDATA: path.join(root, "config"), LOCALAPPDATA: path.join(root, "data"),
+    TMPDIR: path.join(root, "tmp"), TMP: path.join(root, "tmp"), TEMP: path.join(root, "tmp"),
+    OPENCODE_CONFIG_DIR: path.join(root, "opencode-config"), OPENCODE_TEST_HOME: path.join(root, "home"),
+    CODEX_HOME: path.join(root, "unused-codex-home"),
+    OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_DISABLE_EXTERNAL_SKILLS: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_DISABLE_AUTOCOMPACT: "1", OPENCODE_PURE: "1",
+    HTTP_PROXY: "http://127.0.0.1:9", HTTPS_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9",
+    http_proxy: "http://127.0.0.1:9", https_proxy: "http://127.0.0.1:9", all_proxy: "http://127.0.0.1:9",
+    NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1", LANG: "en_US.UTF-8", NO_COLOR: "1" });
+  return env;
+}
 const sha = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 function parseArgs(args) {
   const out = {}, keys = { "--product": "product", "--report": "report", "--binary": "binary" };

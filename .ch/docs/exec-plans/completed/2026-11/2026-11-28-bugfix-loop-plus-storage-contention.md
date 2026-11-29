@@ -28,6 +28,6 @@
 ## 验收记录
 
 - `npm run build` 通过。两组 `node --test` 共 17 个相关文件、738 项通过，覆盖任务存储、部门准入、调度、群聊及真实 Node 子进程竞争。旧宿主退出后，两个新进程竞争同一预留，只有一个认领成功。运行时适配器另外验证了新派发从 `waiting` 到唯一 CLI 调用的完整路径。
-- `node --test scripts/loop_plus_continue_refresh_smoke.cjs` 在 headless Chromium 中 5 项通过，覆盖等待提示、刷新和继续交互。`node scripts/verify_department_host_activation.js` 在隔离 HOME 和工作区启动实际 VS Code，确认当前构建激活、归属目录就绪、正常退出。
+- `node --test scripts/loop_plus_continue_refresh_smoke.cjs` 在 headless Chromium 中 5 项通过，覆盖等待提示、刷新和继续交互。当时的宿主激活探针（脚本可用 `git show 65b3eec9:scripts/verify_department_host_activation.js` 核对） 在隔离 HOME 和工作区启动实际 VS Code，确认当时的构建激活、归属目录就绪、正常退出。
 - `python3 .agents/skills/ontology/scripts/search_ontology.py --validate` 通过，对应 Python 单元测试 9 项通过。功能清单、调度设计、准入规则和排查手册均已同步。
 - 本次验证使用合成任务和隔离宿主。实际业务父任务的再次执行需由加载此构建的原工作区宿主发起。

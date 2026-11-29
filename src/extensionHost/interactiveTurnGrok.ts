@@ -15,7 +15,7 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const resumeSessionId = isLoopPlusGrokAttempt
         ? port.grokLoopResumeSessionId ?? null
         : resolveGrokResumeSessionId(uiSessionIdAtStart, mappedSessionId);
-      const requireResume = (isLoopPlusGrokAttempt || port.departmentLeaderSession !== undefined) && resumeSessionId !== null;
+      const requireResume = isLoopPlusGrokAttempt && resumeSessionId !== null;
       port.observedGrokFinalAnswer = false;
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateGrokRunner({
@@ -38,10 +38,6 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
             localSessionId: null,
           });
 
-      const bindDepartmentSession = port.departmentInteractiveRunner?.(runner, () => {
-        port.interactiveRunnerManager.detachRunner("grok", port.uiSessionId, runner);
-        return runner.disposeAndWait();
-      });
 
       let flushingGrokStop = false;
       const canEmitGrokPresentation = (): boolean => {
@@ -62,7 +58,6 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         if (requireResume && started.acpSessionId !== resumeSessionId) {
           throw new Error("Grok 未恢复原子任务会话，已停止本轮执行。");
         }
-        await bindDepartmentSession?.(started.acpSessionId);
         port.updateSessionForNewRun(started.acpSessionId);
         const uiSessionId = port.uiSessionId;
         if (previousSessionId && previousSessionId !== uiSessionId) {

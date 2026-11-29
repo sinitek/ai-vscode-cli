@@ -57,36 +57,6 @@ test("scheduled tasks dispatch with the current CLI profiles and models instead 
   }
 });
 
-test("department schedules reject creation and execution before attachments, tabs or prompt side effects", async () => {
-  const source = fs.readFileSync(path.join(process.cwd(), "src", "extension.ts"), "utf8");
-  const file = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.ES2020, true);
-  const functionScript = (name: string): string => {
-    const declaration = file.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
-    assert.ok(declaration);
-    return ts.transpileModule(declaration.getText(file), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  };
-  for (const explicit of [true, false]) {
-    let effects = 0;
-    const create = vm.runInNewContext(functionScript("schedulePromptTask") + "\nschedulePromptTask;", {
-      currentCli: "codex", isCliName: () => true, isInteractiveMode: (mode: unknown) => mode === "department",
-      normalizeVisibleInteractiveMode: (mode: unknown) => mode, getWorkspaceInteractiveMode: () => "department",
-      readScheduledTasks: () => { effects++; return { tasks: [] }; },
-      saveScheduledTaskAttachments: async () => { effects++; return {}; }, t: (key: string) => key,
-    }) as (input: Record<string, unknown>) => Promise<{ error?: string }>;
-    const created = await create({ prompt: "目标", scheduledAt: Date.now() + 60_000, ...(explicit ? { interactiveMode: "department" } : {}) });
-    assert.match(created.error ?? "", /产研部定时任务入口尚未接入/); assert.equal(effects, 0);
-    const execute = vm.runInNewContext(functionScript("executeScheduledTask") + "\nexecuteScheduledTask;", {
-      activeWorkspaceKey: "workspace", getWorkspaceInteractiveMode: () => "department",
-      readToolSettings: () => ({ departmentEnabled: true }), assertModeAvailable,
-      resolveScheduledTaskExecutionConfigForTask: (task: { interactiveMode?: string }, fallback: string) => ({ interactiveMode: task.interactiveMode ?? fallback }),
-      ensureScheduledTaskTargetTab: () => { effects++; return "tab"; },
-      configApplyQueue: { waitForIdle: async () => { effects++; return true; } },
-    }) as (task: Record<string, unknown>) => Promise<void>;
-    await assert.rejects(execute({ cli: "codex", workspaceKey: "workspace", ...(explicit ? { interactiveMode: "department" } : {}) }), /产研部定时任务入口尚未接入/);
-    assert.equal(effects, 0);
-  }
-});
-
 test("scheduled execution rejects disabled modes and rechecks after asynchronous config wait", async () => {
   const source = fs.readFileSync(path.join(process.cwd(), "src", "extension.ts"), "utf8");
   const file = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.ES2020, true);
@@ -95,8 +65,8 @@ test("scheduled execution rejects disabled modes and rechecks after asynchronous
   ));
   assert.ok(declaration);
   const script = ts.transpileModule(declaration.getText(file), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  for (const mode of ["loop", "loop_plus", "department"]) {
-    let settings = { loopEnabled: false, loopPlusEnabled: false, departmentEnabled: false };
+  for (const mode of ["loop", "loop_plus"]) {
+    let settings = { loopEnabled: false, loopPlusEnabled: false };
     let effects = 0;
     const execute = vm.runInNewContext(`${script}\nexecuteScheduledTask;`, {
       Error,
@@ -109,7 +79,7 @@ test("scheduled execution rejects disabled modes and rechecks after asynchronous
     assert.equal(effects, 0);
   }
 
-  let settings = { loopEnabled: true, loopPlusEnabled: true, departmentEnabled: false };
+  let settings = { loopEnabled: true, loopPlusEnabled: true };
   let effects = 0;
   const execute = vm.runInNewContext(`${script}\nexecuteScheduledTask;`, {
     Error,

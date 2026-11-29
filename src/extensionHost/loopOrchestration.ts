@@ -1,5 +1,4 @@
 import * as fs from "fs";
-import { buildDepartmentRolePrompt } from "../departmentprompts";
 import { renderPromptRuleIndex } from "../promptRuleIndex";
 import * as path from "path";
 import type { CliName, ThinkingMode } from "../cli/types";
@@ -32,8 +31,6 @@ import { setTimeout as delay } from "node:timers/promises";
 export const LOOP_SUBTASK_LAUNCH_INTERVAL_MS = 1000;
 export const LOOP_SUBTASK_RETRY_MAX_RETRIES = 5;
 export const LOOP_SUBTASK_RETRY_DELAY_MS = 60 * 1000;
-const DIRECTOR_MODEL_PROMPT_LIMIT = 24999;
-const DIRECTOR_CONTEXT_MIN_BUDGET = 1024;
 
 export function getLoopSubtaskLaunchDelayMs(
   lastLaunchAt: number | null,
@@ -155,20 +152,27 @@ type LoopOrchestrationRequiredHostDeps =
     t: (key: I18nKey, params?: Record<string, string | number | boolean>) => string;
   };
 
-export type ClassicLoopDecisionResult =
+type ClassicLoopDecisionResult =
     | { status: "interrupted"; task: LoopTaskRecord; runStatus: "error" | "stopped" }
     | { status: "needs-review"; task: LoopTaskRecord; decision?: LoopMainDecision | null }
     | { status: "completed"; task: LoopTaskRecord; decision: LoopMainDecision }
-    | { status: "pending-requirements"; task: LoopTaskRecord; directorDispatchIssue?: string }
+    | { status: "pending-requirements"; task: LoopTaskRecord }
     | { status: "waiting"; task: LoopTaskRecord; decision: LoopMainDecision }
     | { status: "awaiting-input"; task: LoopTaskRecord; decision: LoopMainDecision }
     | { status: "continue"; task: LoopTaskRecord; decision: LoopMainDecision; subtasks: LoopSubtaskRecord[] };
-export type DepartmentDirectorDecisionRequest = {
-  task: LoopTaskRecord; decision: LoopMainDecision; requirements: string[];
-};
-export type LoopOrchestrationHostDeps = Partial<LoopOrchestrationRequiredHostDeps> & {
-  handleDepartmentDecision?: (request: DepartmentDirectorDecisionRequest) => ClassicLoopDecisionResult | Promise<ClassicLoopDecisionResult>;
-};
+export type LoopOrchestrationHostDeps = Partial<LoopOrchestrationRequiredHostDeps>;
+
+function isHistoricalDepartmentTask(task: unknown): boolean {
+  return typeof task === "object" && task !== null
+    && (("department" in task && task.department !== undefined)
+      || ("departmentInvalid" in task && task.departmentInvalid === true));
+}
+
+function assertClassicLoopTask(task: LoopTaskRecord | null): void {
+  if (isHistoricalDepartmentTask(task)) {
+    throw new Error("历史部门任务不能作为普通 Loop 执行。");
+  }
+}
 
 export async function resolveLoopTaskAtCreationBoundary<T>(options: {
   candidateId?: string | null;
@@ -291,12 +295,12 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     target: PromptRunTarget;
     task: LoopTaskRecord;
     round: number;
-    renderDirectorContext?: (maxLength: number) => string;
-    hasNewLeaderBlocker?: () => boolean;
     /** 同一轮诊断补充至多一次；不增加子任务轮次或放宽完成门禁。 */
     blockedDiagnostic?: { summary?: string; issue?: string };
   }): Promise<LoopMainDecisionRunResult> {
     const { input, target, task, round } = options;
+    assertClassicLoopTask(task);
+    assertClassicLoopTask(readLoopTaskRecord(task.id));
     const requirementsAtStart = [...(task.supplementalRequirements ?? [])];
     let mainStatus: TaskRunStatus;
     try {
@@ -314,8 +318,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           task,
           round,
           input.loopContinuePrompt,
-          options.renderDirectorContext,
-        ), ...(options.blockedDiagnostic && task.department?.role !== "director" ? [
+        ), ...(options.blockedDiagnostic ? [
           "熔断诊断补充（本轮仅一次）：上一份 blocked 缺少完整诊断，尚未结束整体任务。",
           options.blockedDiagnostic.issue ?? "必须补齐 blocker 对象。",
           "先判断能否在现有授权内安全修复或派发独立剩余工作；可推进就返回 continue，确需用户决策用 clarify。仍需熔断则按协议补齐 blocker，不编造证据或重复失败操作。",
@@ -339,10 +342,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     }
 
     const latestAfterRun = readLoopTaskRecord(task.id) ?? task;
+    assertClassicLoopTask(latestAfterRun);
     if (latestAfterRun.status !== "running") return { status: "interrupted", task: latestAfterRun, runStatus: "stopped" };
-    if (task.department?.role === "director" && options.hasNewLeaderBlocker?.()) {
-      return { status: "pending-requirements", task: latestAfterRun };
-    }
     const mainContent = getLastLoopAssistantContent(target, task.id, round, "main");
     let decision = parseLoopMainDecision(mainContent);
     if (!decision) {
@@ -363,7 +364,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       return { status: "needs-review", task: failedRecord };
     }
 
-    if (task.department?.role !== "director" && decision.status === "blocked" && !decision.blocker) {
+    if (decision.status === "blocked" && !decision.blocker) {
       if (!options.blockedDiagnostic) {
         deps.removeLoopMainDecisionMessage?.(target, task.id, round);
         return runClassicLoopMainDecision({
@@ -388,19 +389,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       }
     }
 
-    if (task.department !== undefined || task.departmentInvalid) {
-      if (task.departmentInvalid || task.department?.role !== "director" || !deps.handleDepartmentDecision) {
-        throw new Error("部门总监组织入口不可用，任务不会退化为普通 Loop。");
-      }
-      const current = readLoopTaskRecord(task.id) ?? task;
-      decision = prepareBlockerRecoveryDecision(current, decision);
-      const result = await deps.handleDepartmentDecision({ task: current, decision, requirements: requirementsAtStart });
-      if (result.task.status !== current.status || result.task.loopProgressPercent !== current.loopProgressPercent
-        || decision.status === "continue") {
-        refreshOpenLoopGroupChatPanelForTask(task.id);
-      }
-      return result;
-    }
     const activeIds = new Set(getActiveLoopSubtaskIds(latestAfterRun));
     const active = latestAfterRun.subTasks.filter((item) => (activeIds.has(item.id) && item.status === "running")
       || subtaskRuns.has(subtaskKey(task.id, item.id)) || subtaskCancellations.has(subtaskKey(task.id, item.id)));
@@ -678,6 +666,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   async function runLoopSubtasksBatchWithRetry(
     options: LoopSubtaskBatchOptions
   ): Promise<LoopSubtaskRunResult[]> {
+    assertClassicLoopTask(options.task);
+    assertClassicLoopTask(readLoopTaskRecord(options.task.id));
     if (!deps.isTabRunActive || options.subtasks.length === 0) {
       return executeLoopSubtasksBatchWithRetry(options);
     }
@@ -723,6 +713,10 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     for (const waiting of [...waitingBatches.values()]) {
       try {
         const task = readLoopTaskRecord(waiting.taskId);
+        if (isHistoricalDepartmentTask(task)) {
+          waiting.recover(false);
+          continue;
+        }
         if (task?.status === "stopped" && task.runtimeInterrupted === true) continue;
         if (!task || task.status !== "running"
           || isLoopMainAiFailureLimitReached(task)) {
@@ -753,10 +747,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           lost.set(subtask.id, { completed: result?.status === "end", failure: result?.failureDetail });
         }
         const batchIds = new Set(waiting.subtasks.map((item) => item.id));
-        const ordinary = !task.department && !task.departmentInvalid;
-        if (active && (!ordinary || lost.size === 0)) continue;
-        const recoverMain = ordinary && (waiting.watchdogRecovered || lost.size > 0
-          || task.subTasks.some(item => batchIds.has(item.id) && item.status === "blocked" && item.executionFailure));
+        if (active && lost.size === 0) continue;
+        const recoverMain = waiting.watchdogRecovered || lost.size > 0
+          || task.subTasks.some(item => batchIds.has(item.id) && item.status === "blocked" && item.executionFailure);
         const affectedIds = active ? new Set(lost.keys()) : batchIds;
         const detail = recoverMain
           ? "定时检查发现子任务失联。请检查已有报告与产物，确认是否可以验收，或从原子任务继续未完成工作。"
@@ -797,7 +790,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   function resumeWaitingBatch(taskId: string): boolean {
     const waiting = [...waitingBatches.values()].filter((batch) => batch.taskId === taskId);
     const task = readLoopTaskRecord(taskId);
-    if (!waiting.length || !task || task.status !== "running" || task.pendingClarification
+    if (!waiting.length || !task || isHistoricalDepartmentTask(task) || task.status !== "running" || task.pendingClarification
       || isLoopMainAiFailureLimitReached(task) || getActiveLoopSubtaskIds(task).length > 0
       || !waiting.every((batch) => batch.subtasks.every((subtask) => task.subTasks.some((item) => item.id === subtask.id && (item.status === "completed" || item.status === "skipped"))))) return false;
     waiting.forEach((batch) => batch.recover(true));
@@ -808,7 +801,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const task = readLoopTaskRecord(taskId);
     const subtask = task?.subTasks.find((item) => item.id === subtaskId);
     const key = subtaskKey(taskId, subtaskId);
-    if (!task || task.status !== "running" || task.department || task.departmentInvalid || task.schedulingMode === "event_driven"
+    if (!task || task.status !== "running" || isHistoricalDepartmentTask(task) || task.schedulingMode === "event_driven"
       || !subtask || !["running", "blocked"].includes(subtask.status)
       || !getActiveLoopSubtaskIds(task).includes(subtaskId)) return false;
     const controller = subtaskCancellations.get(key);
@@ -1000,6 +993,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   async function runLoopSubtaskWithRetry(options: LoopSubtaskRetryOptions): Promise<TaskRunStatus> {
+    assertClassicLoopTask(options.task);
+    const latestTask = readLoopTaskRecord(options.task.id);
+    assertClassicLoopTask(latestTask);
     const key = subtaskKey(options.task.id, options.subtask.id);
     const existing = subtaskRuns.get(key);
     if (existing) return existing;
@@ -1277,6 +1273,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
 
   async function runLoopRound(options: LoopRoundRunOptions): Promise<TaskRunStatus> {
     const { input, target, task, round, role, displayPrompt, modelPrompt, subtaskId } = options;
+    assertClassicLoopTask(task);
+    assertClassicLoopTask(readLoopTaskRecord(task.id));
     if (isLoopTaskExecutionInterrupted(task.id)) {
       return "stopped";
     }
@@ -1406,41 +1404,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     task: LoopTaskRecord,
     round: number,
     continuePrompt?: string,
-    renderDirectorContext?: (maxLength: number) => string,
   ): string {
     const subtaskMax = resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.());
-    if (task.department?.role === "director") {
-      const directorIndex = renderPromptRuleIndex("产研部总监", ["department/director"],
-        ["department/collaboration", "department/continuity", "loop/blocked", "topics/asset-license", "examples/coordination"]);
-      const instructions = [
-        directorIndex ?? buildDepartmentRolePrompt("director"),
-        `任务 ID：${task.id.slice(0, 200)}；轮次：${round}`,
-        `当前总体进度：${task.loopProgressPercent ?? 0}%`,
-        `使用经典 Loop JSON 决策。你的协调回合由部门事件触发。continue 的 subtasks 只列本轮要启动的模块。把本轮可并行的模块放进同一个 subtasks 数组，每位组长独立验收其中一项，本轮最多 ${subtaskMax} 项。只有一个合适模块时只填一项。`,
-        `每项提供稳定的 id、title 和自包含的 prompt。prompt 至少 ${LOOP_SUBTASK_PROMPT_MIN_LENGTH} 个字符，写清本组的交付范围、通过条件及应回报的证据。同一交付和验收项只指定一位负责组长。writeFiles 列本组预计修改的文件或目录，共享只读资料可省略。争用同一资源时用相同的 conflictGroup 标记。progressWeightPercent 是占原始整体目标的绝对份额，取 1–100 的整数。`,
-        "本轮新模块权重与已登记模块权重合计不得超过 100，不对权重重新归一化。剩余权重留给后续工作。范围改变或需要补派时，可在 continue 决策附带 directorProgressWeights:[{\"moduleId\":\"已登记模块ID\",\"progressWeightPercent\":40}] 调整已有模块权重。只列需要调整或补填权重的已登记模块，subtasks 仍只列新模块。",
-        "每次返回 JSON 都提供 progressPercent，作为无模块权重历史任务的兼容估算。根据全部需求、已收到的组长汇报和剩余工作估算，首次拆分从 0 开始。未完成时为 0–99 的整数，只有整体完成时使用 100；有模块权重时总监群聊按可信组长进度实时计算加权总进度。",
-        '派发时返回一个 JSON 对象，填写 status="continue"、progressPercent、estimatedRemainingRounds 和 subtasks。若多项工作目前只能派一组，可用 parallelReason 说明依赖或实际冲突。',
-        '仍有组长处于 starting/running 且只需等待其汇报时，返回 {"status":"waiting","progressPercent":40,"finalSummary":"等待组长汇报"}，其中百分比按实际工作估算。waiting 不派发新任务，组长结算会唤醒总监。blocked 仅用于确有证据表明当前无法推进的故障，并必须提供完整 blocker。',
-        '即使其它组长仍在运行，也优先分析已阻塞组长的真实汇报。有合规恢复方案且 directorRecoveryAvailable 为 true 时，用 waiting 附带 directorLeaderRecovery:{"leaderTaskId":"真实组长任务ID","generation":1,"instructions":"阻塞原因、恢复步骤、验证方法"}，以可信上下文的实际代次为准。宿主会尝试续跑原组长。也可继续协调其它可推进目标。只有整体目标确实无法推进时才报告 blocked。',
-        '确有用户疑问使用标准 clarify 表单。',
-        directorIndex ? "决定 blocked 前读取 loop/blocked.md，提交带实际证据的完整 blocker。" : LOOP_BLOCKED_SUMMARY_INSTRUCTION,
-        '协调可在正常决策附带 directorCollaborations:[{"id":"稳定消息ID","action":"deliver"或"dismiss"}]；由你决定投递或处置，不能自动转发。',
-        '整体目标已经满足时返回 {"status":"completed","progressPercent":100,"estimatedRemainingRounds":0,"answerConclusion":"按汇报回答","finalSummary":"整体结论"}。根据原始目标与组长汇报判断业务完成情况，并在结论中交代遗留事项。',
-        "组长汇报、协作和补充会及时唤醒你，无需等待所有组长结束。不得检查代码或验收。",
-      ].join("\n");
-      const requirements = ["原始目标：", rootPrompt, continuePrompt ?? "", ...buildLoopSupplementalRequirementsLines(task)].join("\n");
-      const contextReserve = renderDirectorContext ? DIRECTOR_CONTEXT_MIN_BUDGET + 1 : 0;
-      const requirementsBudget = DIRECTOR_MODEL_PROMPT_LIMIT - instructions.length - 1 - contextReserve;
-      const notice = "\n原始目标或补充需求因长度限制未全部展开；未展开不代表已满足。";
-      const boundedRequirements = requirements.length <= requirementsBudget ? requirements
-        : requirements.slice(0, requirementsBudget - notice.length) + notice;
-      const base = `${instructions}\n${boundedRequirements}`;
-      const modelPrompt = renderDirectorContext
-        ? `${base}\n${renderDirectorContext(DIRECTOR_MODEL_PROMPT_LIMIT - base.length - 1)}` : base;
-      if (modelPrompt.length > DIRECTOR_MODEL_PROMPT_LIMIT) throw new Error("总监提示超过长度限制，协调已暂停。");
-      return modelPrompt;
-    }
     const taskId = task.id;
     const taskFile = task.taskStoreFile;
     const communication = getLoopCommunicationPaths(taskId);

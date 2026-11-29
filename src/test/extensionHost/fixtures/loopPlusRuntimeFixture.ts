@@ -5,7 +5,6 @@ import vm = require("vm");
 import ts = require("typescript");
 import type { ChatMessage } from "../../../webview/types";
 import type { PromptRunInput } from "../../../promptRunTypes";
-import { prepareDepartmentTaskRecord } from "../../../extensionHost/departmentOwnedTaskRepository";
 import type { LoopTaskRecord } from "../../../loopTaskStore";
 import type { TaskRunRecord, TaskRunStatus } from "../../../promptRunState";
 import type { LoopPlusPromptTarget } from "../../../extensionHost/loopPlusOrchestration";
@@ -120,18 +119,13 @@ export function createLoopPlusRuntimeFixture(options: {
   resolveThinkingMode?: LoopPlusRuntimeAdapterDeps["resolveThinkingMode"];
   executionRootFactory?: LoopPlusRuntimeAdapterDeps["createExecutionRoot"];
   findLegacyGrokExecutionCwd?: LoopPlusRuntimeAdapterDeps["findLegacyGrokExecutionCwd"];
-  observeAttemptTermination?: LoopPlusRuntimeAdapterDeps["observeAttemptTermination"] | false;
-  ownsDepartmentAttemptResources?: LoopPlusRuntimeAdapterDeps["ownsDepartmentAttemptResources"];
   acquireAttemptExecution?: LoopPlusRuntimeAdapterDeps["acquireAttemptExecution"];
   prepareConfigLockResume?: () => Promise<void>;
   runConfigLockResume?: (execution: FirstLoopMainExecution, notifyStarted: () => void, signal?: AbortSignal) => Promise<void>;
   beforePromptStart?: (input: PromptRunInput) => Promise<void>;
   runPromptOverride?: LoopPlusRuntimeAdapterDeps["runPrompt"];
-  runDepartmentMain?: LoopPlusRuntimeAdapterDeps["runDepartmentMain"];
-  closeDepartmentCoordinator?: LoopPlusRuntimeAdapterDeps["closeDepartmentCoordinator"];
   assertNewTaskModeAvailable?: LoopPlusRuntimeAdapterDeps["assertNewTaskModeAvailable"];
   onSubtaskTargetCreated?: (target: LoopPlusPromptTarget) => void;
-  recordDepartmentSubtaskTarget?: LoopPlusRuntimeAdapterDeps["recordDepartmentSubtaskTarget"];
   readRuns?: LoopPlusRuntimeAdapterDeps["readRuns"];
   observeRunCompletions?: boolean;
   taskPersistence?: LoopPlusTaskPersistence;
@@ -173,8 +167,6 @@ export function createLoopPlusRuntimeFixture(options: {
   const logs: LoopPlusRuntimeFixture["logs"] = [];
   const mainQueue: MainAction[] = [];
   const parked = new Map<string, ParkedAttempt>();
-  const terminationObservers = new Map<string, { done: Promise<void>; finish(): void }>();
-  const terminationKey = (taskId: string, subtaskId: string, tabId: string) => JSON.stringify([taskId, subtaskId, tabId]);
   let sequence = 0;
   let rootSequence = 0;
   let attemptAction: AttemptAction | null = null;
@@ -338,18 +330,10 @@ export function createLoopPlusRuntimeFixture(options: {
       executionCwds.push(input.executionCwd);
       if (input.taskRole === "subtask") {
         attemptCalls.push(input);
-        // This fixture is the bottom runner: its action/park owns all simulated execution resources.
-        // Business TaskRunRecord publication deliberately does not settle termination.
-        try {
-          if (attemptAction) { await attemptAction(input, tabId); return; }
-          await new Promise<void>((resolve) => {
-            parked.set(input.loopSubtaskId ?? input.displayPrompt, { input, tabId, done: resolve });
-          });
-        } finally {
-          const key = terminationKey(input.loopTaskId!, input.loopSubtaskId!, tabId);
-          terminationObservers.get(key)?.finish();
-          terminationObservers.delete(key);
-        }
+        if (attemptAction) { await attemptAction(input, tabId); return; }
+        await new Promise<void>((resolve) => {
+          parked.set(input.loopSubtaskId ?? input.displayPrompt, { input, tabId, done: resolve });
+        });
         return;
       }
       mainCalls.push(input);
@@ -374,7 +358,7 @@ export function createLoopPlusRuntimeFixture(options: {
     delay: async () => undefined,
     readTask,
     assertNewTaskModeAvailable: options.assertNewTaskModeAvailable ?? (() => undefined),
-    createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt, departmentMetadata }) => {
+    createTask: ({ cli, rootPrompt, sessionId, snapshot }) => {
       taskSequence += 1;
       const taskId = `${path.basename(rootDir)}-${taskSequence}`;
       createdTaskIds.push(taskId);
@@ -405,10 +389,9 @@ export function createLoopPlusRuntimeFixture(options: {
         completionRoundSummaries: [],
         completionRequirementCoverage: [],
       };
-      const complete = departmentMetadata ? prepareDepartmentTaskRecord(task, departmentMetadata, prompt.loopPlusAcceptancePlan!) : task;
-      if (taskPersistence) return taskPersistence.create(complete);
-      saveTask(complete);
-      return readTask(taskId) ?? complete;
+      if (taskPersistence) return taskPersistence.create(task);
+      saveTask(task);
+      return readTask(taskId) ?? task;
     },
     commitOrdinaryRun: options.commitOrdinaryRun,
     updateTask: createLoopPlusPersistedTaskRefresher({
@@ -461,14 +444,6 @@ export function createLoopPlusRuntimeFixture(options: {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.appendFileSync(filePath, content, "utf8");
     },
-    ownsDepartmentAttemptResources: options.ownsDepartmentAttemptResources,
-    observeAttemptTermination: options.observeAttemptTermination === false ? undefined : options.observeAttemptTermination ?? ((request, target) => {
-      let finish!: () => void;
-      const done = new Promise<void>((resolve) => { finish = resolve; });
-      const observation = { done, finish };
-      terminationObservers.set(terminationKey(request.taskId, request.subtaskId, target.tabId), observation);
-      return observation;
-    }),
     runPrompt: async (input, promptOptions) => {
       if (!promptOptions?.firstMainExecution) return fixturePrompt(input, promptOptions);
       if (options.prepareConfigLockResume) await options.prepareConfigLockResume();
@@ -483,11 +458,6 @@ export function createLoopPlusRuntimeFixture(options: {
         await fixturePrompt(input, promptOptions);
       }
     },
-    // Legacy scheduling tests simulate the transport explicitly. Production
-    // wiring tests override these with the actual producer/native host.
-    runDepartmentMain: options.runDepartmentMain ?? ((input, opts) => fixturePrompt(input, opts)),
-    closeDepartmentCoordinator: options.closeDepartmentCoordinator ?? (async () => undefined),
-
     getMessages: (promptTarget) => bucket(promptTarget.tabId),
     readRuns: options.readRuns ?? (() => runs),
     subscribeRunCompletion: options.observeRunCompletions === false ? undefined : (listener) => {
@@ -526,7 +496,6 @@ export function createLoopPlusRuntimeFixture(options: {
       options.onSubtaskTargetCreated?.(created);
       return created;
     },
-    recordDepartmentSubtaskTarget: options.recordDepartmentSubtaskTarget,
     onSubtaskPreparationFailed: options.onSubtaskPreparationFailed,
     closeSubtaskTab: async (tabId) => {
       closeSubtaskTabAttempts.push(tabId);

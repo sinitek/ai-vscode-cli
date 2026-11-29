@@ -177,11 +177,7 @@ function createHarness(tabs: Tab[] = [
     },
   };
   vm.createContext(sandbox);
-  const helperStart = source.indexOf("      function getDepartmentConversationTabPresentation(");
-  const helperEnd = source.indexOf("      function resolveAutoInteractiveModeForTab(", helperStart);
-  assert.ok(helperStart >= 0 && helperEnd > helperStart && tabsStart > helperEnd);
   vm.runInContext(source.slice(busyStart, busyEnd)
-    + source.slice(helperStart, helperEnd)
     + source.slice(tabsStart), sandbox);
   const render = () => vm.runInContext("renderConversationTabs()", sandbox);
   render();

@@ -1,6 +1,5 @@
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT } from "../chatMessageLimit";
 import { formatHomeDisplayPath } from "../shared/userHomePaths";
-import { DEPARTMENT_MAX_EMPLOYEES_DEFAULT } from "../departmentSettings";
 
 const SINITEK_RUNTIME_HINT = formatHomeDisplayPath(".sinitek_cli");
 
@@ -45,19 +44,6 @@ export const WEBVIEW_STRINGS = {
     interactiveModeLoop: "Loop",
     interactiveModeLoopPlus: "Loop+",
     interactiveModeLoopPlusHint: "单个子任务执行结束后立即验收，其它完成进入队列。",
-    interactiveModeDepartment: "产研部",
-    departmentDirectorLabel: "总监",
-    departmentLeaderLabel: "组长",
-    departmentEmployeeLabel: "员工",
-    departmentRoleCliLabel: "CLI",
-    departmentRoleConfigLabel: "档案",
-    departmentRoleModelLabel: "模型",
-    departmentRoleThinkingLabel: "思考力度",
-    departmentRoleVariantLabel: "OpenCode 变体",
-    departmentRoleDefaultModel: "CLI 默认模型",
-    departmentRoleNoConfigs: "当前 CLI 没有可用档案。",
-    departmentRoleNoModels: "当前档案没有可用模型。",
-    departmentRoleSaveError: "产研部角色配置保存失败，请检查档案后重试。",
     openLoopGroupChatAction: "打开 Loop 群聊",
     openLoopGroupChatActionTitle: "打开当前 Loop 任务的群聊页面",
     openCurrentLoopGroupChatLabel: "打开群聊",
@@ -294,7 +280,6 @@ export const WEBVIEW_STRINGS = {
     toolSettingsModesLabel: "任务模式",
     toolSettingsLoopEnabled: "开启 Loop",
     toolSettingsLoopPlusEnabled: "开启 Loop+",
-    toolSettingsDepartmentEnabled: "开启产研部 beta",
     taskModesSaveError: "任务模式设置保存失败，请重试。",
     toolSettingsCliEnabledToggleTitle: "启用该 CLI",
     toolSettingsDebugLabel: "调试日志",
@@ -333,13 +318,6 @@ export const WEBVIEW_STRINGS = {
     promptInputHeightSaveError: "输入框高度保存失败，重新打开面板时将使用上次保存的高度。",
     toolSettingsNewTaskInteractiveModeSaveError: "默认任务模式保存失败，请重试。",
     toolSettingsNewTaskInteractiveModeLabel: "新建或重置任务的默认模式",
-    departmentMaxLeadersLabel: "产研部组长并发参考人数",
-    departmentMaxLeadersNote: "向总监提供并发预算和当前占用，派发数量由 AI 决定。",
-    departmentMaxEmployeesLabel: "产研部员工并发参考人数",
-    departmentMaxEmployeesNote: `全产研部共享的员工并发预算，默认 ${DEPARTMENT_MAX_EMPLOYEES_DEFAULT} 人。派发数量由 AI 根据任务决定。`,
-    workspaceDepartmentCapacityNote: "工作区配置优先；留空继承全局。新部门启动时生效，不调整已有运行任务。",
-    departmentMaxLeadersSaveError: "产研部组长人数设置保存失败，请重试。",
-    departmentMaxEmployeesSaveError: "产研部员工人数设置保存失败，请重试。",
     toolSettingsLoopPlusDecisionSubtaskMaxLabel: "Loop/Loop+ 单次派发上限",
     toolSettingsLoopPlusDecisionSubtaskMaxTitle:
       "全局设置。限制 Loop 每批、Loop+ 一次 dispatch 或 accept 最多派发的子任务数，并作为 Loop+ 的并发上限。默认 6，范围 1–20。工作区设置优先于全局。实际数量取决于可拆分任务和写入冲突，不强制派满；调低上限不会中断已运行的子任务。",
@@ -465,7 +443,6 @@ export const WEBVIEW_STRINGS = {
 | **Vibe** | 直接执行目标 CLI 任务。 |
 | **Loop** | 主模型作为项目经理分发任务，调度多个子模型共同完成任务。 |
 | **Loop+** | 主模型除分发任务外，还作为组长进行功能验收；发现缺陷时，会再次发起整改。 |
-| **产研部** | ☀️ 总监用 Loop 拆分目标、协调各组并汇总结果；🌛 组长用 Loop+ 分派员工、验收成果并安排整改；⭐️ 员工执行具体任务。先在“工具设置 → 常规配置”开启产研部，再选择“产研部”模式，配置各角色的 CLI、模型和力度后发送目标。各角色支持全部 CLI，可混合搭配；在总监群聊查看各组进度。 |
 
 [《携宁 CLI 助手 - 教程》：点击进入详细教程](https://www.yuque.com/hunjfang/ul749m/pkxei0ie9gc8bmim?singleDoc#)`,
     noConfigOption: "暂无配置",

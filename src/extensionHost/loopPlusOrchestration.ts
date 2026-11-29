@@ -77,7 +77,8 @@ import type { CliName, ThinkingMode } from "../cli/types";
 import { formatSubtaskRouteSummary, resolveLoopPlusRoleExecution } from "../subtaskCliRoute";
 import { resolveStoredLoopSubtaskMode, type LoopSubtaskMode } from "../loopPlusSubtaskMode";
 import type { LoopPlusTaskType } from "../loopTaskStore";
-import { normalizeDepartmentMetadata } from "../department";
+import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
+import { inspectLoopTaskIdentityOwnership } from "../loopTaskIdentityCatalog";
 import { readHumanInteractionTimeoutMs } from "../toolSettings";
 import {
   normalizeLoopPlusProgressPercent,
@@ -100,7 +101,6 @@ import {
   buildLoopPlusSubtaskModelPrompt,
   loopPlusDecisionHelperArgv,
   resolveLoopPlusDecisionHelperScriptPath,
-  type LoopPlusDepartmentEmployeeCapacitySnapshot,
 } from "./loopPlusPromptBuilders";
 import type { LoopPlusSubtaskChatNotice } from "./loopPlusSubtaskChat";
 import {
@@ -252,7 +252,6 @@ export type LoopPlusAttemptHandle = {
 };
 
 export type LoopPlusOrchestrationDeps = {
-  submitDepartmentCollaboration?: (taskId: string, message: unknown) => { ok: boolean; reason?: string };
   maxConcurrency?: number;
   launchDelayMs?: (lastLaunchAt: number | null, now: number) => number;
   decisionSubtaskMax?: () => number;
@@ -263,11 +262,6 @@ export type LoopPlusOrchestrationDeps = {
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
   /** Install directory of the extension that loaded this host. Not a workspace, task path, or scanned install. */
   loadedExtensionInstallPath?: () => string | null | undefined;
-  /** Read-only live capacity snapshot. Called afresh for each leader main prompt build. */
-  getDepartmentEmployeeCapacity?: (
-    rootTaskId: string,
-    leaderTaskId: string,
-  ) => LoopPlusDepartmentEmployeeCapacitySnapshot | null;
   createTask: (input: {
     cli: LoopPlusPromptTarget["cli"];
     rootPrompt: string;
@@ -495,7 +489,15 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function tryRun(input: LoopPlusRunInput, target: LoopPlusPromptTarget, options: LoopPlusRunOptions = {}): LoopPlusRunResult {
     const resumeTaskId = normalizeId(options.resumeTaskId);
-    const existing = resumeTaskId ? deps.readTask(resumeTaskId) : null;
+    if (resumeTaskId && inspectLoopTaskIdentityOwnership(resumeTaskId) === "department-owned") {
+      deps.log?.("loop-plus-retired-task-refused", { taskId: resumeTaskId });
+      return { handled: true, taskId: resumeTaskId, done: Promise.resolve() };
+    }
+    const existing = resumeTaskId ? deps.readTask(resumeTaskId, { skipLegacyMigration: true }) : null;
+    if (existing && hasRetiredDepartmentIdentity(existing)) {
+      deps.log?.("loop-plus-retired-task-refused", { taskId: existing.id });
+      return { handled: true, taskId: null, done: Promise.resolve() };
+    }
     if (resolveLoopPlusEntry(existing, options.schedulingMode) !== "event_driven") {
       return { handled: false, taskId: null, done: Promise.resolve() };
     }
@@ -1915,24 +1917,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function createDecisionPort(runtime: ParentRuntime, step: MainStep, decision: LoopPlusDecision, store: DecisionTaskStore = deps): LoopPlusDecisionStrategyPort {
     const controlPlans = new WeakMap<LoopPlusDecisionControlPlan, ControlPlan>();
-    let collaborationSubmitted = false;
-    const submitCollaboration = () => {
-      if (collaborationSubmitted) return;
-      collaborationSubmitted = true;
-      if (!decision.departmentCollaborations?.length && !decision.departmentCollaborationIssue) return;
-      const task = deps.readTask(runtime.taskId);
-      if (task?.departmentInvalid || task?.department?.role !== "leader") return;
-      const logRejected = (reason: string) => deps.log?.("department-leader-collaboration-rejected", { taskId: runtime.taskId, reason });
-      if (decision.departmentCollaborationIssue) logRejected(decision.departmentCollaborationIssue);
-      for (const message of decision.departmentCollaborations ?? []) {
-        try {
-          const result = deps.submitDepartmentCollaboration?.(runtime.taskId, message);
-          if (!result?.ok) logRejected(result?.reason ?? "unavailable");
-        } catch {
-          logRejected("submission-failed");
-        }
-      }
-    };
     return {
       queueView() {
         const snapshot = runtime.scheduler.snapshot();
@@ -1964,13 +1948,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         return protocolMiss(runtime, held, reason, diagnostic?.rejectionKind ?? "validation", undefined, undefined, diagnostic, step.allowDispatchBeforeReview === true, decisionStatus);
       },
       markDecisionAccepted() {
-        submitCollaboration();
         clearProtocolFailure(runtime);
         runtime.decomposing = false;
         resetMainFailure(runtime, store);
       },
       clearProtocolFailure() {
-        submitCollaboration();
         clearProtocolFailure(runtime);
       },
       acknowledgeUserMessages(count: number) {
@@ -2429,14 +2411,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
   }
 
-  // 部门组长的 blocked 把真实 cause 交给总监。缺少 constraintSource 不能再自动重试模型。
-  function departmentLeaderDeliversBlocker(task: LoopTaskRecord | null | undefined, decision: LoopPlusDecision): boolean {
-    return task?.departmentInvalid !== true
-      && normalizeDepartmentMetadata(task?.department)?.role === "leader"
-      && Boolean(decision.blocker?.cause)
-      && !(decision.blocker?.recoveryOptions?.length);
-  }
-
   function applyDecision(
     runtime: ParentRuntime,
     step: MainStep,
@@ -2558,7 +2532,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         port.noteWaiting(live.length);
         return "wait";
       }
-      if ((!decision.blocker?.constraintSource && !departmentLeaderDeliversBlocker(task, decision)) || reviewRecoveryOptions?.length) {
+      if (!decision.blocker?.constraintSource || reviewRecoveryOptions?.length) {
         return port.protocolMiss(Boolean(held), decision.blockerIssue, loopPlusProtocolBranchDiagnostic("validation.blocked.invalid_blocker"));
       }
     }
@@ -3650,7 +3624,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         prompt: decision.prompt,
         modelPrompt: buildLoopPlusSubtaskModelPrompt({
           subtask: decision,
-          departmentEmployee: !confirmed.departmentInvalid && confirmed.department?.role === "leader",
           communicationFile: communicationFile ?? "",
           executionRole,
           loopSubtaskMode: subtaskExecution.mode,
@@ -3730,16 +3703,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     decision: { taskType?: LoopPlusTaskType; writeFiles?: string[]; codingDelivery?: boolean },
   ) {
     const task = deps.readTask(runtime.taskId);
-    const department = task?.departmentInvalid ? null : normalizeDepartmentMetadata(task?.department);
-    if (task?.departmentInvalid || (task?.department !== undefined && department?.role !== "leader")) {
-      return { role: "backend" as const, cli: runtime.cli, configId: null, crossCli: false, unavailableReason: "Invalid department execution identity" };
-    }
-    if (department?.role === "leader") {
-      // Every employee, including analysis/general work, uses the frozen employee route.
-      return resolveLoopPlusRoleExecution({ mainCli: runtime.cli, taskType: "backend", loopSubtaskMode: "fullstack",
-        mainRoute: task?.modelRouting?.main, fullstackRoute: department.routes.employee,
-        originProfile: task?.originProfile, prompt: runtime.prompt });
-    }
+    if (hasRetiredDepartmentIdentity(task)) return { role: "backend" as const, cli: runtime.cli, configId: null, crossCli: false, unavailableReason: "该历史任务的模式已退役。" };
     return resolveLoopPlusRoleExecution({
       mainCli: runtime.cli,
       taskType: decision.taskType,
@@ -4233,31 +4197,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const task = prepared ?? resolveParentContext(runtime, "parent-context", step).record;
     const routing = describeLoopPlusRouting(task);
-    const department = task?.departmentInvalid === true
-      ? null
-      : normalizeDepartmentMetadata(task?.department);
-    const departmentEmployeeCapacity = department?.role === "leader"
-      ? {
-          rootTaskId: department.rootTaskId,
-          leaderTaskId: task?.id ?? runtime.taskId,
-          maxEmployees: department.limits.maxEmployees,
-          snapshot: (() => {
-            try {
-              return deps.getDepartmentEmployeeCapacity?.(department.rootTaskId, task?.id ?? runtime.taskId) ?? null;
-            } catch (error) {
-              try {
-                deps.log?.("loop-plus-department-capacity-read-failed", {
-                  taskId: runtime.taskId,
-                  error: errorText(error),
-                });
-              } catch {
-                // Capacity read failures must not break prompt generation.
-              }
-              return null;
-            }
-          })(),
-        }
-      : undefined;
     const frozenReportIds = new Set(step.reportEventIds);
     const view = runtime.scheduler.wait().view;
     const interrupted = view.running.filter(record => isInterruptedReservation(runtime, record));
@@ -4303,7 +4242,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       progressPercent: normalizeLoopPlusProgressPercent(task?.loopPlusProgressPercent) ?? 0,
       ...(routing.mode ? { loopSubtaskMode: routing.mode } : {}),
       routingSummary: routing.summary,
-      ...(departmentEmployeeCapacity ? { departmentEmployeeCapacity } : {}),
       ...(task?.loopPlusBlockReview?.state === "pending"
         ? { blockedReviewSummary: task.loopPlusBlockReview.summary ?? "" }
         : {}),
@@ -4864,7 +4802,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function applyAcceptancePlan(taskId: string, value: unknown): { ok: true; plan?: LoopPlusAcceptancePlanSnapshot } | { ok: false; error: string } {
     const task = deps.readTask(taskId);
     if (task?.department !== undefined || task?.departmentInvalid) {
-      return { ok: false, error: "产研部成员继承根任务固化验收方案，运行中不能单独修改。" };
+      return { ok: false, error: "该历史任务的模式已退役，不能修改验收方案。" };
     }
     if (!task || resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven") {
       return { ok: false, error: "只有 Loop+ 任务可以修改验收方案。" };
@@ -4902,23 +4840,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return plan ? { ok: true, plan } : { ok: true };
   }
 
-  function submitUserMessage(taskId: string, text: string, deliveryId?: string): boolean {
+  function submitUserMessage(taskId: string, text: string): boolean {
     const normalized = normalizeId(taskId);
     const trimmed = typeof text === "string" ? text.trim() : "";
     if (!normalized || !trimmed) {
       return false;
     }
-    if (deliveryId !== undefined) {
-      if (!normalizeId(deliveryId)) return false;
-      const task = deps.readTask(normalized);
-      const receipt = task?.departmentDeliveries?.[deliveryId];
-      if (receipt !== undefined) return receipt === trimmed;
-    }
     const runtime = runtimes.get(normalized);
     if (!runtime) {
-      return enqueueStoredUserMessage(normalized, trimmed, deliveryId);
+      return enqueueStoredUserMessage(normalized, trimmed);
     }
-    return enqueueLiveUserMessage(runtime, trimmed, deliveryId);
+    return enqueueLiveUserMessage(runtime, trimmed);
   }
 
   function submitIdleSupplement(runtime: ParentRuntime, task: LoopTaskRecord, snapshot: LoopPlusSchedulerSnapshot): void {
@@ -4947,7 +4879,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     deps.log?.("loop-plus-idle-supplement", { taskId: task.id, interruptedCount: snapshot.running.length });
   }
 
-  function enqueueLiveUserMessage(runtime: ParentRuntime, text: string, deliveryId?: string): boolean {
+  function enqueueLiveUserMessage(runtime: ParentRuntime, text: string, supplementalRequirement?: string): boolean {
     if (runtime.released || runtime.stopRequested || runtime.stopping) {
       return false;
     }
@@ -4962,7 +4894,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return deliverLiveUserMessage(runtime, text, next => {
       try {
         return updateTask(runtime.taskId, { status: "running", loopPlus: next, loopPlusBlockReview: undefined,
-          ...(deliveryId ? { departmentDeliveries: { ...task?.departmentDeliveries, [deliveryId]: text } } : {}), updatedAt: now() });
+          updatedAt: now() });
       } catch (error) {
         blockSupplementCommit(runtime);
         throw error;
@@ -5006,7 +4938,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     });
   }
 
-  function enqueueStoredUserMessage(taskId: string, text: string, deliveryId?: string): boolean {
+  function enqueueStoredUserMessage(taskId: string, text: string): boolean {
     const task = deps.readTask(taskId);
     if (!task || resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven" || task.loopPlus == null) {
       return false;
@@ -5031,7 +4963,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       schedulingMode: "event_driven",
       loopPlus: scheduler.snapshot(),
       loopPlusBlockReview: undefined,
-      ...(deliveryId ? { departmentDeliveries: { ...task.departmentDeliveries, [deliveryId]: text } } : {}),
       updatedAt: now(),
     });
     return !!updated;

@@ -322,46 +322,18 @@ test("extension delegates Loop, parallel, one-shot, and interactive prompt runti
   assert.match(autoRepairExecuteSource, /execute: async \(attemptInput, attemptTarget\) => \{/);
   assert.match(
     autoRepairExecuteSource,
-    /if \(shouldUseInteractive\) \{\s*await runPromptInteractive\(currentAttemptInput, attemptTarget, \{ \.\.\.executionOptions, departmentCodexRun, cancelDepartmentCodexPreparation: abortCodexPreparation \}\);/,
+    /if \(shouldUseInteractive\) \{\s*await runPromptInteractive\(currentAttemptInput, attemptTarget, executionOptions\);/,
   );
   assert.match(
     autoRepairExecuteSource,
-    /\} else if \(resolvePromptExecutionMode\(attemptTarget\.cli, hasOtherTabRun\(attemptTarget\.tabId\)\) === "parallel"\) \{\s*await runPromptParallel\(currentAttemptInput, attemptTarget, \{ \.\.\.executionOptions, departmentProcessStream: ownerStream \}\);/,
+    /\} else if \(resolvePromptExecutionMode\(attemptTarget\.cli, hasOtherTabRun\(attemptTarget\.tabId\)\) === "parallel"\) \{\s*await runPromptParallel\(currentAttemptInput, attemptTarget, executionOptions\);/,
   );
   assert.match(
     autoRepairExecuteSource,
-    /\} else \{\s*await runPromptOneShot\(currentAttemptInput, attemptTarget, \{ \.\.\.executionOptions, departmentProcessStream: ownerStream \}\);/,
+    /\} else \{\s*await runPromptOneShot\(currentAttemptInput, attemptTarget, executionOptions\);/,
   );
   assert.doesNotMatch(autoRepairExecuteSource, /promptInput, target, executionOptions/);
   assert.doesNotMatch(extensionSource, /async function runPromptInteractive\(/);
-});
-
-test("department OpenCode leader entry uses its tab-isolated parallel consumer and original capability", () => {
-  const extensionSource = readSource("src", "extension.ts");
-  assert.match(extensionSource, /const \{ runPromptParallel, stopParallelRunForTab \} = createPromptParallelRuntimeHost\(\{/);
-  const leader = findFunctionByName(parseTypeScript("extension.ts", extensionSource), "runDepartmentLeaderPrompt")!.getText();
-  const openCodeLeader = leader.slice(leader.indexOf('if (leaderCli === "opencode")'), leader.indexOf('if (!mode ||'));
-  assert.match(openCodeLeader, /await runPromptParallel\(fixed, target,/);
-  assert.doesNotMatch(openCodeLeader, /runPromptOneShot\(/);
-  assert.match(extensionSource, /import \{ createDepartmentLeaderNativeSessionValidator \} from "\.\/extensionHost\/departmentleadernativesessionvalidation"/);
-  assert.match(openCodeLeader, /departmentLeaderNativeSession: createDepartmentLeaderNativeSessionValidator\(\{/);
-  assert.match(openCodeLeader, /localSessionId: target\.sessionId, configId: expected\.configId,/);
-  assert.match(openCodeLeader, /readExecutionSession: \(\) => readLoopTaskRecord\(taskId\)\?\.executionSession,\s*\}\)/);
-  assert.doesNotMatch(openCodeLeader, /upsertInteractiveMapping/);
-  const validatorSource = readSource("src", "extensionHost", "departmentleadernativesessionvalidation.ts");
-  assert.doesNotMatch(validatorSource, /upsertInteractiveMapping|metaStore|sessionLifecycle/);
-  assert.match(openCodeLeader, /finally \{ tabConsumer\.finish\(consumed\); \}/);
-});
-
-test("new interactive department employee initializes only its local session before runner preparation", () => {
-  const extensionSource = readSource("src", "extension.ts");
-  const run = requireFunction(parseTypeScript("extension.ts", extensionSource), "runDepartmentInteractivePrompt", "extension.ts").getText();
-  assert.match(run, /if \(!fixed\.loopTaskId \|\| !target \|\| !expected\)/);
-  assert.doesNotMatch(run, /!target\?\.sessionId/);
-  assert.match(run, /fixed\.taskRole === "subtask" && !target\.sessionId/);
-  assert.match(run, /ensureLocalSession\(target\.cli, target\.tabId, true\)/);
-  assert.match(run, /initialized\?\.cli === target\.cli && initialized\.sessionId/);
-  assert.match(run, /rejectUnstarted\(input\.loopTaskId, input\.loopAttemptId, failure\)/);
 });
 
 test("scheduled tasks resolve their interactive mode from the selected task config", () => {
@@ -742,116 +714,7 @@ test("conversation tab summaries carry the persisted Loop scheduling mode", () =
     "buildConversationTabsState",
     "session tabs host",
   ).getText();
-  assert.match(buildTabsStateSource, /const readTaskRecord = \(taskId: string\): LoopTaskRecord \| null => \{[\s\S]*deps\.readDepartmentTaskRecord\(taskId\)/);
-  assert.match(buildTabsStateSource, /let task = summary\.loopTaskId \? readTaskRecord\(summary\.loopTaskId\) : null;/);
-  assert.match(buildTabsStateSource, /if \(!task && summary\.loopTaskId\) \{[\s\S]*deps\.readOrdinaryConversationTabTaskRecord\(summary\.loopTaskId\)/);
+  assert.match(buildTabsStateSource, /\bdeps\.readOrdinaryConversationTabTaskRecord\(summary\.loopTaskId\)/);
   assert.match(buildTabsStateSource, /attachConversationTabLoopSchedulingMode\([\s\S]*summary,[\s\S]*task\?\.schedulingMode/);
   assert.equal(buildTabsStateSource.includes("readLoopTaskRecord(summary.loopTaskId)"), false);
-});
-
-test("trusted Department Owner tasks register only native employee tabs before loop context projection", async () => {
-  const source = readSource("src", "extension.ts");
-  const parsed = parseTypeScript("extension.ts", source);
-  let initializer: ts.Expression | undefined;
-  const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAssignment(node) && node.name.getText(parsed) === "recordDepartmentSubtaskTarget") initializer = node.initializer;
-    ts.forEachChild(node, visit);
-  };
-  visit(requireFunction(parsed, "getLoopPlusRuntimeAdapter", "extension.ts"));
-  assert.ok(initializer);
-  const { createDepartmentExecutionResources } = require("../../extensionHost/departmentexecutionresources") as typeof import("../../extensionHost/departmentexecutionresources");
-  const javascript = ts.transpileModule(`(${initializer.getText(parsed)})`, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
-
-  for (const scenario of [
-    { cli: "codex", ownerMode: true, ownsTab: true },
-    { cli: "opencode", ownerMode: true, ownsTab: true },
-    { cli: "codex", ownerMode: false, ownsTab: false },
-    { cli: "claude", ownerMode: true, ownsTab: false },
-  ] as const) {
-    const { cli, ownerMode, ownsTab } = scenario;
-    const effects: string[] = [];
-    const tabs = new Map<string, { id: string; cli: string; sessionId: string | null }>();
-    const resources = createDepartmentExecutionResources({
-      workspace: () => "workspace",
-      readTab: (tabId) => tabs.get(tabId) ?? null,
-      isActive: () => false,
-      owns: () => false,
-      close: async () => { assert.fail("recording creation cannot authorize close"); },
-    });
-    const register = vm.runInNewContext(javascript, {
-      getDepartmentExecutionResources: () => resources,
-      resolveConversationTabLoopContext: () => { assert.fail("fresh target has no projected context yet"); },
-    }) as (target: LoopPlusPromptTarget) => void;
-    const fixture = createLoopPlusRuntimeFixture({
-      onSubtaskTargetCreated: (target) => {
-        effects.push("create-tab");
-        tabs.set(target.tabId, { id: target.tabId, cli: target.cli, sessionId: target.sessionId });
-      },
-      recordDepartmentSubtaskTarget: (target) => {
-        effects.push("register-target");
-        register(target);
-      },
-    });
-    try {
-      const taskId = "department-leader";
-      fixture.saveTask({
-        id: taskId,
-        cli: "codex",
-        workspaceKey: "workspace",
-        taskStoreFile: fixture.storeFile,
-        rootPrompt: "Department leader",
-        schedulingMode: "event_driven",
-        status: "running",
-        createdAt: 1,
-        updatedAt: 1,
-        maxRounds: 2,
-        currentRound: 1,
-        communicationDir: fixture.rootDir,
-        mainCommunicationFile: path.join(fixture.rootDir, "main.md"),
-        sessionId: null,
-        activeSubtaskId: null,
-        subTasks: [],
-        rounds: [],
-        completionRoundSummaries: [],
-        completionRequirementCoverage: [],
-        department: {
-          version: 1,
-          rootTaskId: "department-root",
-          parentTaskId: "department-root",
-          leaderSubtaskId: "module",
-          role: "leader",
-          ...(!ownerMode ? { executionMode: "loop-plus" as const } : {}),
-          moduleTitle: "Module",
-          routes: { director: { cli: "codex" }, leader: { cli: "codex" }, employee: { cli } },
-          limits: { maxLeaders: 1, maxEmployees: 1 },
-        },
-      });
-      fixture.setAttemptAction((input, tabId) => {
-        effects.push("first-prompt");
-        if (ownsTab) {
-          const consumer = resources.beginConsumer(tabId);
-          assert.deepEqual(consumer.target, { kind: "department-created-tab" });
-          consumer.finish();
-        } else {
-          assert.throws(() => resources.beginConsumer(tabId), /not-owned/);
-        }
-        fixture.publish(input, tabId, { status: "end", content: "result" });
-      });
-      const result = await fixture.adapter.startAttempt({
-        taskId,
-        subtaskId: "employee",
-        attemptId: "employee-1",
-        title: "Employee",
-        prompt: "Employee task",
-        modelPrompt: "Employee task",
-        writeFiles: [],
-        round: 1,
-        targetCli: cli,
-      }).promise;
-      assert.deepEqual(result, { outcome: "completed", detail: "result" }, `${cli}, Owner mode: ${ownerMode}`);
-      assert.deepEqual(effects, ["create-tab", ...(ownerMode ? ["register-target"] : []), "first-prompt"]);
-    } finally {
-      fixture.dispose();
-    }
-  }
 });

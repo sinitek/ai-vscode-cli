@@ -490,53 +490,30 @@ test("ignores duplicate supplement confirmation after the dialog closes", () => 
   assert.equal(harness.messages.length, 1);
 });
 
-test("synchronizes dialog lifecycle and restores only a live user-action opener", () => {
-  const harness = createSupplementDialogHarness();
-  const opener = { isConnected: true };
-  const lifecycle: unknown[] = [];
-  harness.context.document.activeElement = opener;
-  harness.context.window.__departmentDialogOpened = (backdrop: unknown, target: unknown) => lifecycle.push(["open", backdrop, target]);
-  harness.context.window.__departmentDialogClosed = (backdrop: unknown) => lifecycle.push(["close", backdrop]);
-
-  harness.openSupplementDialog("键盘入口");
-  harness.submitSupplementDialog();
-  assert.equal(lifecycle.length, 2);
-  assert.equal((lifecycle[0] as unknown[])[0], "open");
-  assert.equal((lifecycle[0] as unknown[])[2], opener);
-  assert.equal((lifecycle[1] as unknown[])[0], "close");
-
-  harness.openSupplementDialog("恢复态", false);
-  assert.equal((lifecycle[2] as unknown[])[2], null, "restored dialogs do not register a focus target");
-  harness.closeContinueDialog();
-  assert.equal(lifecycle[3] instanceof Array && lifecycle[3][0], "close");
-});
-
-test("ask, file preview and model switch dialogs use the shared synchronous focus lifecycle", () => {
+test("ask, file preview and model switch dialogs restore focus without department lifecycle hooks", () => {
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
   const openAsk = html.slice(html.indexOf("function openAskDialog"), html.indexOf("function submitAskChat"));
   assert.match(openAsk, /const dialogOpener = focusInput \? document\.activeElement : null/u);
-  assert.match(openAsk, /showAskDialog\(\);[\s\S]*__departmentDialogOpened && window\.__departmentDialogOpened\(askChatBackdrop, dialogOpener\)/u);
-  assert.match(openAsk, /hideAskDialog\(\);[\s\S]*if \(lifecycleManaged\) window\.__departmentDialogClosed\(askChatBackdrop\)/u);
-  assert.match(openAsk, /else if \(askDialogOpener\?\.isConnected\) askDialogOpener\.focus\(\{ preventScroll: true \}\)/u,
-    "ordinary Loop panels restore the ask opener when no department bridge exists");
+  assert.match(openAsk, /showAskDialog\(\);[\s\S]*askChatInput\.focus\(\)/u);
+  assert.match(openAsk, /hideAskDialog\(\);[\s\S]*askDialogOpener\?\.isConnected\) askDialogOpener\.focus\(\{ preventScroll: true \}\)/u);
+  assert.doesNotMatch(openAsk, /department|lifecycleManaged/u);
   const restoreAsk = html.slice(html.indexOf("function restoreAskDialogState"), html.indexOf("function restoreDialogState"));
   assert.match(restoreAsk, /showAskDialog\(\)/u);
-  assert.doesNotMatch(restoreAsk, /__departmentDialogOpened|\.focus\(/u,
+  assert.doesNotMatch(restoreAsk, /department|\.focus\(/u,
     "restored ask state does not register an opener or take focus");
 
   const preview = html.slice(html.indexOf("function openCommunicationFilePreview"), html.indexOf("function applyCommunicationFilePreview"));
-  assert.match(preview, /focusClose !== false\)[\s\S]*communicationPreviewOpener = document\.activeElement;[\s\S]*__departmentDialogOpened && window\.__departmentDialogOpened\(filePreviewBackdrop, communicationPreviewOpener\)/u);
+  assert.match(preview, /focusClose !== false\)[\s\S]*communicationPreviewOpener = document\.activeElement/u);
   assert.match(preview, /function restoreCommunicationFilePreview\(\)[\s\S]*openCommunicationFilePreview\(stored\.path, false\)/u,
     "restoring a stored preview does not register or focus an opener");
-  assert.match(preview, /setAttribute\("aria-hidden", "true"\);[\s\S]*if \(lifecycleManaged\) window\.__departmentDialogClosed\(filePreviewBackdrop\)/u);
-  assert.match(preview, /else if \(communicationPreviewOpener\?\.isConnected\) communicationPreviewOpener\.focus\(\{ preventScroll: true \}\)/u);
+  assert.match(preview, /setAttribute\("aria-hidden", "true"\);[\s\S]*communicationPreviewOpener\?\.isConnected\) communicationPreviewOpener\.focus\(\{ preventScroll: true \}\)/u);
+  assert.doesNotMatch(preview, /department|lifecycleManaged/u);
 
   const modelScript = html.slice(html.indexOf("function close(restoreFocus = true)"), html.indexOf("function updateError()"));
-  assert.match(modelScript, /__departmentDialogClosed\(backdrop, restoreFocus\)/u);
-  assert.match(modelScript, /if \(restoreFocus && !lifecycleManaged\)[\s\S]*opener\.focus\(\)/u,
-    "ordinary Loop panels retain model dialog focus restoration without the department bridge");
+  assert.match(modelScript, /if \(restoreFocus\)[\s\S]*if \(opener && opener\.isConnected\) opener\.focus\(\)/u);
+  assert.doesNotMatch(modelScript, /department|lifecycleManaged/u);
   assert.match(html, /if \(message\.ok\) close\(false\)/u, "an asynchronous settled reply closes without restoring focus");
-  assert.match(html, /__departmentDialogOpened && window\.__departmentDialogOpened\(backdrop, opener\)/u);
+  assert.doesNotMatch(html, /departmentDialog|departmentGroupChat/u);
 });
 
 test("keeps empty supplement input editable and does not submit a continue dialog as a supplement", () => {
@@ -841,21 +818,6 @@ function createState(overrides: any = {}) {
     ...overrides,
   };
 }
-
-test("department history read-only notice stays outside the collapsible sidebar", () => {
-  const state = createState({
-    task: { ...createState().task, departmentHistoryReadOnly: true, departmentExecutionUnverified: true },
-  });
-  const patch = buildLoopGroupChatPanelContentPatch(state, 1);
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
-  assert.match(html, /<body data-task-id="task-123456789abcdef" data-department-history-read-only="true">/u);
-  assert.match(patch.departmentHistoryNoticeHtml, /role="status">该任务来自其他受控任务源，当前仅只读查看，不会接管或自动恢复。 执行状态待核实。/u);
-  assert.match(buildLoopGroupChatPanelContentPatch({ ...state, task: { ...state.task, departmentExecutionUnverified: false, departmentExecutionInterrupted: true } }, 2).departmentHistoryNoticeHtml, /本宿主执行已中断/u);
-  assert.doesNotMatch(patch.taskPanelHtml, /只读查看/u);
-  assert.ok(html.indexOf('id="departmentHistoryNoticeSlot"') < html.indexOf('<div class="layout">'));
-  assert.match(html, /<div id="departmentHistoryNoticeSlot"><section class="panel"><div class="notice" role="status">/u);
-  assert.equal(buildLoopGroupChatPanelContentPatch(createState(), 2).departmentHistoryNoticeHtml, "");
-});
 
 test("loading shell waits for the first paint handshake and reveals existing content immediately", async () => {
   const harness = createPanelHarness();
@@ -1697,7 +1659,6 @@ test("live busy patches and an active question still allow consecutive queued su
     document: { getElementById: () => null },
     replaceHtml: () => undefined,
     replaceRosterHtml: () => undefined,
-    departmentEmployeeAllocation: null,
     isNearBottom: () => true,
     applyClarificationPatch: () => undefined,
     replaceContinueModelChoice: () => undefined,

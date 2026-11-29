@@ -228,7 +228,7 @@ export function createSessionTabsController(deps: {
   resolveAutoInteractiveModeForConversationTab: (tab: ConversationTabRecord | null) => InteractiveMode;
   collectRunningLoopTaskIds: () => Set<string>;
   readLoopTaskRunState: (taskId: string, runningTaskIds: ReadonlySet<string>) => {
-    isRunning: boolean; status: LoopTaskStatus | null; departmentExecutionActivity?: ConversationTabSummary["departmentExecutionActivity"];
+    isRunning: boolean; status: LoopTaskStatus | null;
   };
   getLoopTaskSchedulingMode?: (taskId: string) => unknown;
   resolveConversationTabLoopContext: (tab: ConversationTabRecord) => LoopConversationTabContext;
@@ -592,7 +592,6 @@ export function createSessionTabsController(deps: {
           loopSubtaskId: loopContext.taskRole === "subtask" ? tab.loopSubtaskId : undefined,
           loopTaskRunning,
           loopTaskStatus: taskState?.status ?? undefined,
-          ...(taskState?.departmentExecutionActivity ? { departmentExecutionActivity: taskState.departmentExecutionActivity } : {}),
           loopMainTabCloseLocked,
         };
         if (typeof loopTaskId !== "string" || !deps.getLoopTaskSchedulingMode) {

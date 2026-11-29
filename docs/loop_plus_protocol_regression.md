@@ -16,7 +16,7 @@ node scripts/loop_plus_protocol_regression_smoke.cjs
 
 确定性夹具在普通 Node 进程中安装与扩展宿主测试相同的 `vscode` 替身，然后调用生产适配器。它覆盖协议状态，但不是 Extension Host 进程。
 
-`success-baseline-extension-host` 复用部门激活烟测的启动方式：隔离的 `HOME`、`user-data` 和 `extensions`，加上 `--extensionDevelopmentPath` 与 `--extensionTestsPath`。测试入口先确认当前产品已由 `onStartupFinished` 激活，再执行与成功基线相同的合成输入。用户数据和本次临时目录都放在 `/tmp` 下的本次私有根。清理只向本次创建的 VS Code 进程组发送信号。进程组退出且没有残留进程时，脚本删除该私有根；仍有残留时保留目录供定位。
+`success-baseline-extension-host` 使用隔离宿主：隔离的 `HOME`、`user-data` 和 `extensions`，加上 `--extensionDevelopmentPath` 与 `--extensionTestsPath`。测试入口先确认当前产品已由 `onStartupFinished` 激活，再执行与成功基线相同的合成输入。用户数据和本次临时目录都放在 `/tmp` 下的本次私有根。清理只向本次创建的 VS Code 进程组发送信号。进程组退出且没有残留进程时，脚本删除该私有根；仍有残留时保留目录供定位。
 
 最终候选的完整宿主验收不由本入口承担。关页身份由 lp495（`round-495-loopplus-noaccept-tab-identity-20261127`）负责。本入口只记录关页尝试次数，不把关页结果当作失败。
 

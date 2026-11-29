@@ -26,8 +26,6 @@ export type PromptRunInput = {
       canSend: () => boolean;
     };
   };
-  /** Host-validated root configuration snapshot, captured once by the department start boundary. */
-  departmentConfiguration?: import("./departmentConfiguration").DepartmentConfigurationState;
   displayPrompt: string;
   modelPrompt: string;
   contextTags: string[];

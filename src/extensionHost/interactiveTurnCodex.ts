@@ -41,13 +41,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         });
       }
       const runnerWasManaged = Boolean(uiSessionIdAtStart && !originalThreadTurn);
-      let ownedThreadId: string | null = null;
-      const runner = port.departmentCodexRun ? {
-        runStreamed: port.departmentCodexRun,
-        stopAndRebuild: () => port.cancelDepartmentCodexPreparation?.(),
-        getThreadId: () => ownedThreadId,
-        dispose: () => undefined,
-      } : runnerWasManaged && uiSessionIdAtStart
+      const runner = runnerWasManaged && uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateCodexRunner({
             sessionId: uiSessionIdAtStart,
             configFingerprint: port.configFingerprint,
@@ -159,7 +153,6 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
           onRequest: port.handleStructuredHumanInteractionRequest,
           requestUserInputEnabled: port.canHandleStructuredHumanInteractionRequest(),
           onThreadId: (threadId) => {
-            ownedThreadId = threadId;
             if (!port.isCurrentRunActive()) {
               return;
             }
@@ -179,7 +172,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
               originalSessionId: port.originalSessionId,
               tabId: port.tabId,
             });
-            if (uiSessionId && !port.departmentCodexRun) {
+            if (uiSessionId) {
               port.interactiveRunnerManager.setRunner("codex", uiSessionId, runner as CodexInteractiveRunner, port.thinkingMode, port.interactiveMode, nextSelection.model, {
                 configId: nextSelection.configId,
                 command: port.command,
@@ -191,11 +184,10 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             port.syncInteractiveRunEntry();
           },
         };
-        if (port.departmentCodexRun) await port.departmentCodexRun(port.attemptPrompt, handlers);
-        else await (runner as CodexInteractiveRunner).runStreamed(port.attemptPrompt, handlers, undefined, originalThreadTurn);
+        await (runner as CodexInteractiveRunner).runStreamed(port.attemptPrompt, handlers, undefined, originalThreadTurn);
         return await port.settleInteractiveAttempt("codex");
       } finally {
-        if (!port.departmentCodexRun && !runnerWasManaged) {
+        if (!runnerWasManaged) {
           const localRunner = runner as CodexInteractiveRunner;
           const threadId = localRunner.getThreadId();
           if (originalThreadTurn || !threadId || !port.interactiveRunnerManager.hasCodexRunner(threadId, localRunner)) {

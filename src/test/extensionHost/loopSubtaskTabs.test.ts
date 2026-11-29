@@ -70,7 +70,7 @@ function tab(id: string, sessionId: string | null = id): ConversationTabRecord {
   return { id, cli: "codex", sessionId, sessionIdByCli: sessionId ? { codex: sessionId } : {}, createdAt: 1 };
 }
 
-function cleanupHarness(options: { readTask?: () => Pick<LoopTaskRecord, "workspaceKey" | "department" | "departmentInvalid" | "schedulingMode" | "loopPlus" | "subTasks"> | null } = {}) {
+function cleanupHarness(options: { readTask?: () => Pick<LoopTaskRecord, "workspaceKey" | "schedulingMode" | "loopPlus" | "subTasks"> | null } = {}) {
   const tabs: ConversationTabRecord[] = [];
   const active = new Set<string>();
   let workspace = "workspace";
@@ -100,9 +100,6 @@ test("binds a provisional subtask identity when the task record cannot be read",
   assert.deepEqual(resolveCompletedLoopSubtaskTabBinding({
     id: "task", workspaceKey: "workspace",
   }, "workspace", input), { context, provisional: false });
-  assert.equal(resolveCompletedLoopSubtaskTabBinding({
-    id: "task", workspaceKey: "workspace", departmentInvalid: true,
-  }, "workspace", input), null);
   assert.equal(resolveCompletedLoopSubtaskTabBinding({
     id: "task", workspaceKey: "other",
   }, "workspace", input), null);
@@ -168,7 +165,7 @@ test("ends safely when the tab was closed manually, rebound, or occupied by a ne
 });
 
 test("retries a no-acceptance close across settle, release, and a temporarily unreadable task", async () => {
-  let task: Pick<LoopTaskRecord, "workspaceKey" | "departmentInvalid" | "schedulingMode" | "subTasks"> | null = null;
+  let task: Pick<LoopTaskRecord, "workspaceKey" | "schedulingMode" | "subTasks"> | null = null;
   let reads = 0;
   const harness = cleanupHarness({ readTask: () => { reads += 1; return task; } });
   const item = tab("no-accept", "session");
@@ -205,12 +202,6 @@ test("does not close when a provisional task stays unreadable or is ineligible",
   assert.equal(reads, 2);
   assert.deepEqual(unreadable.closed, []);
 
-  const ineligible = cleanupHarness({ readTask: () => ({ workspaceKey: "workspace", departmentInvalid: true, subTasks: [] }) });
-  const other = tab("employee", "session");
-  ineligible.tabs.push(other);
-  ineligible.cleanup.bindPrompt(other, context, { provisional: true })?.(other.sessionId);
-  await assert.rejects(ineligible.cleanup.prepareClose(other.id, context)(), /reason=cleanup-ineligible phase=close[\s\S]*taskReadable=1 cleanupAllowed=0/);
-  assert.deepEqual(ineligible.closed, []);
 });
 
 test("reports a session mismatch without closing and survives a close that does not take effect", async () => {
@@ -376,7 +367,7 @@ test("retains an evidence-less provisional tab ahead of a qualified target", asy
 });
 
 test("does not close the next provisional candidate when eligibility becomes unverifiable during the previous close", async () => {
-  let task: Pick<LoopTaskRecord, "workspaceKey" | "department" | "departmentInvalid" | "schedulingMode" | "loopPlus" | "subTasks"> | null = {
+  let task: Pick<LoopTaskRecord, "workspaceKey" | "schedulingMode" | "loopPlus" | "subTasks"> | null = {
     workspaceKey: "workspace", schedulingMode: "event_driven", subTasks: [],
   };
   const older = tab("older-readable", "old-session");

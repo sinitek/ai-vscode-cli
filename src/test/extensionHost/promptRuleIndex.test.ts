@@ -41,7 +41,8 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
     assert.ok(rules(indexed).length < budget);
     assert.ok(indexed.length < full.length / 3);
     assert.match(indexed, /用户补充原文/);
-    assert.doesNotMatch(indexed, /departmentCollaborations|LOOP_PLUS_PROTOCOL_EXAMPLE/);
+    assert.doesNotMatch(indexed, /LOOP_PLUS_PROTOCOL_EXAMPLE/);
+    assert.doesNotMatch(indexed, /(?:department\/|examples\/coordination\.md)/);
     if (input.reportOnly) {
       assert.deepEqual(helpers(indexed).statuses, ["wait"]);
       assert.deepEqual(helpers(indexed).reportEventIds, ["r2", "r1"]);
@@ -109,23 +110,33 @@ test("两种主提示与决策助手将中断项交给主任务处置，满槽�
   }
 });
 
-test("Vibe 使用启用的协议，产研部组长和员工各取本角色条款", () => {
-  configurePromptRuleIndex(root, "indexed");
+test("Vibe 和 Loop+ 执行保留普通规则，不选择已移除的部门规则", () => {
+  assert.equal(configurePromptRuleIndex(root, "indexed"), true);
   const chat = buildThinkingPrompt("codex", "off", "如何运行？", { includeHumanInteractionInstruction: true });
   assert.match(chat, /vibe\/interaction.md/);
   assert.match(chat, /Tasklist:/);
   assert.match(chat, /\[final_answer\]/);
   const bare = buildThinkingPrompt("claude", "off", "test", { includeTaskListInstruction: false });
   assert.doesNotMatch(bare, /vibe\/interaction|vibe\/progress/);
-  const leader = buildLoopPlusMainModelPrompt(context({ departmentEmployeeCapacity: { rootTaskId: "root", leaderTaskId: "lead", maxEmployees: 1 } }));
-  assert.match(leader, /必读 department\/leader.md/);
-  assert.match(leader, /departmentCollaborations/);
-  assert.match(leader, /employee balance unknown/);
-  const employee = buildLoopPlusSubtaskModelPrompt({ subtask: { id: "reader", taskType: "general", title: "调查", prompt: "核对交付" }, executionRole: "backend", departmentEmployee: true, communicationFile: "report.md" });
-  assert.match(employee, /必读 department\/employee.md/);
-  assert.match(employee, /\(read only\)/);
-  assert.doesNotMatch(employee, /departmentCollaborations|topics\/git-delivery.md|loop-plus\/review.md/);
-  const wrapped = buildThinkingPrompt("codex", "off", employee, { includeFinalAnswerInstruction: false });
+
+  const main = buildLoopPlusMainModelPrompt(context());
+  assert.match(main, /按需 loop-plus\/dispatch\.md/);
+  assert.doesNotMatch(main, /department\/|examples\/coordination\.md/);
+
+  const subtask = { title: "调查", prompt: "核对交付" };
+  const communicationFile = "report.md";
+  const worker = buildLoopPlusSubtaskModelPrompt({ subtask, communicationFile, loopSubtaskMode: "fullstack" });
+  assert.match(worker, /必读 loop-plus\/attempt\.md/);
+  assert.match(worker, /fullstack sub-model/);
+  assert.match(worker, /按需 topics\/git-delivery\.md/);
+  assert.match(worker, /按需 topics\/ui-handoff\.md/);
+  assert.doesNotMatch(worker, /department\/|examples\/coordination\.md/);
+
+  const reader = buildLoopPlusSubtaskModelPrompt({ subtask: { ...subtask, taskType: "general" }, communicationFile });
+  assert.match(reader, /必读 loop-plus\/attempt\.md/);
+  assert.match(reader, /\(read only\)/);
+  assert.doesNotMatch(reader, /department\/|examples\/coordination\.md|topics\/git-delivery\.md|topics\/ui-handoff\.md/);
+  const wrapped = buildThinkingPrompt("codex", "off", reader, { includeFinalAnswerInstruction: false });
   assert.equal(wrapped.match(/规则索引 /g)?.length, 1);
 });
 

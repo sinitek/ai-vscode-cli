@@ -72,7 +72,7 @@ export async function takeOverSessionTab(
       throw Object.assign(new Error("原会话运行与标签 CLI 绑定不一致，无法安全接管。"), { code: "SESSION_RUN_ACTIVE" });
     }
     if (currentTab && deps.requiresManualClose?.(currentTab)) {
-      throw Object.assign(new Error("此会话由产研部总监标签使用，请返回该标签继续。"), { code: "SESSION_RUN_ACTIVE" });
+      throw Object.assign(new Error("原会话标签受保护，不能自动接管。"), { code: "SESSION_RUN_ACTIVE" });
     }
     deps.stopTab(tabId);
     if (deps.isTabRunActive(tabId)) {

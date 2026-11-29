@@ -328,7 +328,6 @@ test("lays out OpenCode selectors as two full-width model rows", () => {
   assert.match(openCodeRowRule, /grid-template-columns:\s*minmax\(52px, auto\) minmax\(92px, 1fr\) calc\(70px \* 1\.15\);/);
   assert.match(openCodeLabelRule, /color:\s*var\(--vscode-descriptionForeground\);/);
   assert.match(openCodeLabelRule, /white-space:\s*nowrap;/);
-  assert.match(extractCssRule(INPUT_CONTROLS_STYLES, ".department-role-row .open-code-model-label"), /white-space:\s*normal;/);
   assert.match(openCodeModelRule, /width:\s*100%;/);
   assert.match(openCodeModelRule, /min-width:\s*0;/);
   assert.match(openCodeThinkingRule, /width:\s*calc\(70px \* 1\.15\);/);

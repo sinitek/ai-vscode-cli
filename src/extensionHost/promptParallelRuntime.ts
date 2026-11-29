@@ -308,13 +308,6 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       return messageTarget;
     };
 
-    const preserveLeaderSession = (buffer: string): boolean => {
-      if (!executionOptions.departmentProcessStream || !executionOptions.departmentLeaderNativeSession
-        || input.taskRole !== "main" || !input.loopTaskId) return false;
-      const detectedSessionId = extractSessionId(runCli, buffer);
-      if (detectedSessionId) executionOptions.departmentLeaderNativeSession(detectedSessionId);
-      return true;
-    };
 
     const syncParallelRun = (runProcess: RunProcess): void => {
       const currentMessageTarget = resolveParallelMessageTarget();
@@ -801,14 +794,13 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         });
         return attemptSubagentMonitor;
       },
-      runCliStream: executionOptions.departmentProcessStream ?? runCliStream,
+      runCliStream: runCliStream,
       buildProcessLabel,
       appendBoundedUtf8Text,
       maxRawOutputBytes: AI_TASK_RAW_OUTPUT_MAX_BYTES,
-      maxHiddenRetries: executionOptions.departmentProcessStream || input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
+      maxHiddenRetries: input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
       onStdoutChunk: (chunk, stream) => {
         stream.sessionBuffer = updateSessionBuffer(stream.sessionBuffer, chunk);
-        preserveLeaderSession(stream.sessionBuffer);
         attemptSubagentMonitor?.setParentSessionId(extractSessionId(runCli, stream.sessionBuffer));
         sendPanelMessage({ type: "rawStreamDelta", content: chunk, stream: "stdout", tabId: target.tabId });
         const streamResult = consumeOpenCodeTabStreamChunk(
@@ -827,7 +819,6 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       },
       onStderrChunk: (chunk, stream) => {
         stream.sessionBuffer = updateSessionBuffer(stream.sessionBuffer, chunk);
-        preserveLeaderSession(stream.sessionBuffer);
         sendPanelMessage({ type: "rawStreamDelta", content: chunk, stream: "stderr", tabId: target.tabId });
       },
       onAttemptProcessStarted: (runProcess, runtimeSessionId) => {
@@ -850,7 +841,6 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       },
       adoptSession: (adoption) => {
         // A native ID proves the Owner binding, not a replacement transcript key.
-        if (preserveLeaderSession(adoption.sessionBuffer)) return;
         const detectedSessionId = extractSessionId(runCli, adoption.sessionBuffer)
           ?? extractSessionId(runCli, `${adoption.rawStdout}\n${adoption.rawStderr}`);
         if (

@@ -106,23 +106,6 @@ test("projects a cross-CLI Loop+ child using the child's execution binding", () 
   assert.equal(session.historyTaskRole, "subtask");
 });
 
-test("projects department director and leader sessions without treating leaders as main tasks", () => {
-  for (const [role, sessionId, expected] of [
-    ["director", "director-session", "department"],
-    ["leader", "leader-session", "internal"],
-  ] as const) {
-    const session = projectSession({
-      sessionId,
-      loopTasks: [{
-        id: role === "director" ? "director" : "leader", cli: "codex", sessionId, rootPrompt: "任务", subTasks: [],
-        department: { role, rootTaskId: "director", parentTaskId: role === "director" ? null : "director", leaderSubtaskId: role === "director" ? null : "module" },
-      }],
-    });
-    assert.equal(session.historyMode, expected);
-    assert.equal(session.historyTaskRole, "main");
-  }
-});
-
 for (const missingFirstPrompt of [false, true]) {
   test(`recovers the first visible user prompt after internal messages (missing cache: ${missingFirstPrompt})`, () => {
     const messages: ChatMessage[] = [

@@ -2,15 +2,9 @@ import * as fs from "fs";
 import type { CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
-import type { DepartmentCapacitySnapshot } from "../departmentcapacity";
-import { observeDepartmentExecution, type DepartmentExecutionObservation, type DepartmentTaskSourceState } from "./departmentExecutionObservation";
-import { assertDepartmentOrganizationContinuation, buildDepartmentGroupChatProjection, normalizeDepartmentEmployeeAllocation, departmentMetadata, resolveDepartmentRoot, authorizeDepartmentLeader, type DepartmentLeaderOwnershipReader } from "./departmentGroupChatProjection";
-import { DEPARTMENT_GROUP_CHAT_TASK_MESSAGE_TYPES, pendingDepartmentStopLabel, type DepartmentGroupChatModalTarget, type DepartmentEmployeeAllocationProjection, type DepartmentEmployeeLimitRequest, type DepartmentOrganizationStopState } from "../webview/loopGroupChatPanelTypes";
 import * as path from "path";
-import { ChatImageHost, isChatImageMessage } from "../webview/chatImageHost";
-import { isChatLinkMessage, openChatLink } from "../webview/chatLinkHost";
-import { normalizeChatImageSource } from "../webview/chatImagePreview";
-import { normalizeChatLinkSource, resolveChatLocalLink } from "../webview/chatLink";
+import type { ChatImageMessage } from "../webview/chatImageHost";
+import type { ChatLinkMessage } from "../webview/chatLinkHost";
 import type * as vscode from "vscode";
 import type { CliName, ThinkingMode } from "../cli/types";
 import {
@@ -51,7 +45,6 @@ import {
   buildLoopGroupChatMessageAction,
 } from "../panelStateBuilder";
 import { buildLoopGroupChatPanelStateWithDeps } from "../loopGroupChatPanelState";
-import { departmentLifecycleDiagnostic } from "./departmentlifecyclediagnostics";
 import {
   collectLoopCommunicationPreviewRoots,
   readLoopCommunicationFilePreview,
@@ -59,7 +52,24 @@ import {
 import { readLoopPlusInterruptionSource } from "../loopPlusInterruptionSource";
 import { readLoopGroupChatBinding, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { resolveLoopSchedulingMode, type LoopTaskOriginProfile, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../retiredDepartmentIdentity";
 import { normalizeLoopSubtaskId } from "../loopConversationPresentation";
+
+
+type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
+  | ChatImageMessage | ChatLinkMessage
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" }
+>;
+
+type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
+  taskId: string,
+  message: Extract<LoopGroupChatCommandMessage, { type: Type }>,
+  sourcePanel?: LoopGroupChatPanel,
+) => void | Promise<void>;
+
+type LoopGroupChatCommands = {
+  [Type in LoopGroupChatCommandMessage["type"]]: LoopGroupChatCommand<Type>;
+};
 
 type LoopPromptRunInput = {
   displayPrompt: string;
@@ -106,29 +116,7 @@ type LoopPromptTarget = {
   cli: CliName;
 };
 
-export type DepartmentOrganizationControl = {
-  /** Central composition owns subtree lifecycle; this port never falls back to a single-task run. */
-  continue(root: LoopTaskRecord, prompt?: string, requestId?: string): Promise<void>;
-  stop(root: LoopTaskRecord): Promise<void>;
-  complete(root: LoopTaskRecord): Promise<void>;
-};
-
-/** Integration installs a durable CAS writer. This seam never writes a task or starts work. */
-export type DepartmentEmployeeAllocationWritePort = (root: LoopTaskRecord, request: DepartmentEmployeeLimitRequest) => Promise<
-  { ok: true; allocation: DepartmentEmployeeAllocationProjection } | { ok: false; error: string }>;
-
 type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
-  readDepartmentEmployeeAllocation?: (rootTaskId: string) => DepartmentEmployeeAllocationProjection | null;
-  updateDepartmentEmployeeLimit?: DepartmentEmployeeAllocationWritePort;
-  readDepartmentCapacity?: (rootTaskId: string) => DepartmentCapacitySnapshot | null;
-  readDepartmentLeaderTaskIds?: DepartmentLeaderOwnershipReader;
-  departmentOrganizationControl?: DepartmentOrganizationControl;
-  continueDepartmentLeader?: (task: LoopTaskRecord, prompt: string, assertCurrent: () => void, requestId?: string) => Promise<void>;
-  /** Validates the fresh root against the trusted source and active workspace. */
-  readDepartmentOrganizationControlState?(task: LoopTaskRecord): { needsCleanup: boolean; stopState?: DepartmentOrganizationStopState } | null;
-  hasLocalDepartmentDirectorActivity?(rootTaskId: string): boolean;
-  getDepartmentTaskSourceState?(task: LoopTaskRecord): DepartmentTaskSourceState;
-  observeDepartmentColdProjection?(rootTaskId: string, interrupted: boolean): void;
   prepareModelSwitchOptions?: (task: LoopTaskRecord) => Promise<void>;
   getExtensionUri: () => vscode.Uri;
   getMessageLimit?: () => number;
@@ -242,60 +230,13 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
 export function buildLoopGroupChatPanelState(
   task: LoopTaskRecord,
   deps: LoopGroupChatPanelDeps,
+  source: "record" | "snapshot" = "snapshot",
 ): LoopGroupChatPanelState {
-  const departmentRoot = resolveDepartmentRoot(task, deps);
-  const isDirector = departmentRoot?.id === task.id;
-  const rootControl = departmentRoot && deps.readDepartmentOrganizationControlState?.(departmentRoot);
-  const organization = isDirector ? rootControl ?? undefined : undefined;
   const runningTaskIds = deps.collectRunningTaskIds();
-  const observations = new Map<string, DepartmentExecutionObservation>();
-  const execution = (record: LoopTaskRecord) => {
-    if (!departmentRoot) return undefined;
-    if (!observations.has(record.id)) {
-      observations.set(record.id, observeDepartmentExecution(record, runningTaskIds,
-        deps.getDepartmentTaskSourceState ?? (() => rootControl ? "owned" : "unverified"), deps.hasLocalDepartmentDirectorActivity));
-    }
-    return observations.get(record.id);
-  };
-  const isLocalExecutionInactive = (record: LoopTaskRecord) => execution(record)?.activity === "inactive";
-  const observation = execution(task);
-  const executionUnverified = observation?.activity === "unverified" && task.status === "running";
-  const departmentHistoryReadOnly = observation !== undefined && observation.source !== "owned";
-  const locallyInactive = isLocalExecutionInactive(task);
-  const interruptedInHost = locallyInactive && task.status === "running";
-  const showInterruption = interruptedInHost || (locallyInactive && task.status === "stopped" && task.runtimeInterrupted === true && !task.userStopSource);
-  if (isDirector && observation) {
-    deps.observeDepartmentColdProjection?.(task.id, interruptedInHost);
-  }
-  const projectSubtasks = (record: LoopTaskRecord) => {
-    const activity = execution(record)?.activity;
-    return activity === "inactive" || activity === "unverified" ? record : projectLiveLoopSubtasks(record, deps.getLiveSubtaskRuns?.(record.id));
-  };
-  const liveTask = projectSubtasks(task);
-  const displayTask = interruptedInHost ? { ...task, status: "stopped" as const }
-    : isDirector ? projectInterruptedDirector(task) : liveTask;
-  const stopState = displayTask.status === "completed" ? undefined : organization?.stopState
-    ?? (organization?.needsCleanup && displayTask.status !== "running" ? "unconfirmed" : undefined);
-  const pendingStopLabel = !departmentHistoryReadOnly ? pendingDepartmentStopLabel(stopState) : undefined;
-  const isMainModelRunning = (record: LoopTaskRecord): boolean => {
-    const target = deps.resolveMainPromptTarget(record, { createIfMissing: false });
-    return Boolean(target && deps.isTabRunActive(target.tabId));
-  };
-  const mainModelBusy = !locallyInactive && !executionUnverified && isMainModelRunning(task);
-  const department = buildDepartmentGroupChatProjection(task, {
-    readTaskRecord: deps.readTaskRecord, readLeaderTaskIds: deps.readDepartmentLeaderTaskIds, readCapacity: deps.readDepartmentCapacity,
-    readEmployeeAllocation: deps.readDepartmentEmployeeAllocation,
-    employeeAllocationWritable: !departmentHistoryReadOnly && typeof deps.updateDepartmentEmployeeLimit === "function",
-    getActiveReviewEventIds: deps.getActiveReviewEventIds,
-    projectSubtasks,
-    isLocalExecutionInactive,
-    isExecutionUnverified: (record) => execution(record)?.activity === "unverified",
-    ...(isDirector ? { isMainModelRunning } : {}),
-  });
-  const panelTask = department?.role === "director" && department.overallProgressPercent !== undefined
-    ? { ...displayTask, loopProgressPercent: department.overallProgressPercent }
-    : displayTask;
-  const state = buildLoopGroupChatPanelStateWithDeps(panelTask, {
+  const displayTask = projectLiveLoopSubtasks(task, deps.getLiveSubtaskRuns?.(task.id));
+  const target = deps.resolveMainPromptTarget(task, { createIfMissing: false });
+  const mainModelBusy = Boolean(target && deps.isTabRunActive(target.tabId));
+  const state = buildLoopGroupChatPanelStateWithDeps(displayTask, {
     collectRunningLoopTaskIds: () => runningTaskIds,
     readTextFileIfNonEmpty: deps.readTextFileIfNonEmpty,
     fileExists: deps.fileExists,
@@ -303,11 +244,8 @@ export function buildLoopGroupChatPanelState(
     getActiveLoopSubtaskIds: deps.getActiveSubtaskIds,
     getActiveReviewEventIds: deps.getActiveReviewEventIds ?? (() => []),
     mainModelRunning: mainModelBusy,
-    localExecutionInactive: locallyInactive,
-    executionUnverified,
-    readOnlyTranscript: departmentHistoryReadOnly || locallyInactive,
-    taskStatusLabel: pendingStopLabel ?? (executionUnverified ? "执行状态待核实" : showInterruption ? "本宿主执行已中断" : taskStatusLabel(displayTask.status)),
-    pendingOrganizationStop: Boolean(pendingStopLabel),
+    readOnlyTranscript: source === "snapshot" || hasRetiredDepartmentIdentity(task),
+    taskStatusLabel: taskStatusLabel(displayTask.status),
     buildLoopCompletedConclusionAndSummaryMarkdown: deps.buildCompletedConclusionAndSummaryMarkdown,
     t: deps.t,
   });
@@ -324,21 +262,11 @@ export function buildLoopGroupChatPanelState(
     ...state,
     task: {
       ...state.task,
-      canContinue: !departmentHistoryReadOnly && !interruptedInHost && canContinueLoopTaskWithDeps(displayTask, deps, organization, liveTask !== task),
-      canSupplement: !departmentHistoryReadOnly && state.task.canSupplement,
-      canStop: !departmentHistoryReadOnly && state.task.canStop,
+      canContinue: canContinueLoopTaskWithDeps(displayTask, deps, displayTask !== task),
       ...(task.status === "running" && resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
         ? { canStop: mainModelBusy || loopPlusActiveSubtasks } : {}),
-      ...(showInterruption ? { departmentExecutionInterrupted: true } : {}),
-      ...(executionUnverified ? { departmentExecutionUnverified: true } : {}),
-      ...(departmentHistoryReadOnly ? { departmentHistoryReadOnly: true } : {}),
-      ...(departmentRoot ? {
-        departmentStopState: stopState,
-        canStop: !departmentHistoryReadOnly && (Boolean(pendingStopLabel) || displayTask.status === "running" || interruptedInHost),
-      } : {}),
     },
     ...acceptancePlanState,
-    ...(departmentRoot ? { ...(department ? { department } : {}), acceptancePlan: departmentRoot?.loopPlusAcceptancePlan ?? null, acceptancePlans: [], acceptancePlanReadOnly: true } : {}),
     messageLimit: deps.getMessageLimit?.(),
     mainModelBusy,
     modelSwitch: buildLoopModelSwitchState(task, deps),
@@ -401,16 +329,9 @@ function canStopLoopTaskWithRunningTaskIds(
   return resolveLoopTaskRunControlState(task, runningTaskIds).canStop;
 }
 
-function projectInterruptedDirector(task: LoopTaskRecord): LoopTaskRecord {
-  return task.status === "running" && task.runtimeInterrupted ? { ...task, status: "stopped" } : task;
-}
-
 function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps,
-  organization = deps.readDepartmentOrganizationControlState?.(task),
   resumingSubtask = projectLiveLoopSubtasks(task, deps.getLiveSubtaskRuns?.(task.id)) !== task): boolean {
   if (resumingSubtask) return false;
-  if (organization?.needsCleanup || organization?.stopState === "stopping" || organization?.stopState === "unconfirmed") return false;
-  if (departmentMetadata(task)?.role === "director") task = projectInterruptedDirector(task);
   if (isLoopMainAiFailureLimitReached(task)) return canResumeLoopPlusConfigLockPause(task, deps);
   if (resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
     && task.status === "running" && hasLoopPlusRunningSubtasks(task, "active")) return false;
@@ -422,8 +343,7 @@ function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPa
     return false;
   }
   const target = deps.resolveMainPromptTarget(task, { createIfMissing: false });
-  return !(target && deps.isTabRunActive(target.tabId)) || Boolean(!task.department && !task.departmentInvalid
-    && target && deps.getMainCompaction?.(target.tabId));
+  return !(target && deps.isTabRunActive(target.tabId)) || Boolean(target && deps.getMainCompaction?.(target.tabId));
 }
 
 function hasLoopPlusRunningSubtasks(task: LoopTaskRecord, kind: "active" | "interrupted"): boolean {
@@ -443,11 +363,10 @@ function canResumeLoopPlusConfigLockPause(task: LoopTaskRecord, deps: LoopGroupC
   const configId = task.originProfile?.configId;
   const mainRoute = task.modelRouting?.main;
   if (task.cli !== "codex" || task.schedulingMode !== "event_driven" || task.status !== "needs-review"
-    || task.department || task.departmentInvalid || task.pendingClarification || task.executionSessionInvalid
+    || task.department || task.departmentInvalid || task.pendingClarification
     || task.loopSubtaskModeInvalid || !task.sessionId || !configId || !mainRoute
     || (mainRoute.cli && mainRoute.cli !== task.cli) || (mainRoute.configId && mainRoute.configId !== configId)
-    || (task.executionSession && (task.executionSession.cli !== task.cli || task.executionSession.configId !== configId))
-    || !isLoopMainAiFailureLimitReached(task) || !isLoopMainStartupConfigLockTimeout(task)
+    || !isLoopMainStartupConfigLockTimeout(task)
     || !deps.restoreOriginalLoopRuntime || deps.collectRunningTaskIds().has(task.id)
     || !deps.isConfigLockResumeSessionAvailable?.(task, restoredTabId) || !task.loopPlus) return false;
   try {
@@ -461,7 +380,7 @@ function canResumeLoopPlusConfigLockPause(task: LoopTaskRecord, deps: LoopGroupC
 function configLockResumeIdentity(task: LoopTaskRecord) {
   return {
     id: task.id, workspaceKey: task.workspaceKey, taskStoreFile: task.taskStoreFile, createdAt: task.createdAt,
-    cli: task.cli, sessionId: task.sessionId, executionSession: task.executionSession, originProfile: task.originProfile,
+    cli: task.cli, sessionId: task.sessionId, originProfile: task.originProfile,
     modelRouting: task.modelRouting, loopSubtaskMode: task.loopSubtaskMode, mainAiFailureCount: task.mainAiFailureCount,
     loopPlus: task.loopPlus,
     mainAiLastFailureAt: task.mainAiLastFailureAt, mainAiLastFailureCode: task.mainAiLastFailureCode,
@@ -470,25 +389,11 @@ function configLockResumeIdentity(task: LoopTaskRecord) {
 }
 
 export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatPanelDeps) {
-  const interruptedDepartmentProjections = new Set<string>();
-  type ModalBinding = DepartmentGroupChatModalTarget & { rootTaskId: string; panel: LoopGroupChatPanel; images?: ChatImageHost };
-  const bindings = new Map<string, ModalBinding>();
-  const requestScope = new AsyncLocalStorage<ModalBinding>();
-  // Page requests share one root fence, independent of view close/reopen.
-  const organizationStops = new Map<string, { identity: string; state: DepartmentOrganizationStopState }>();
-  const stopIdentity = (task: LoopTaskRecord) => JSON.stringify([task.id, task.workspaceKey, task.taskStoreFile, task.cli, task.sessionId, task.department]);
-  const validBinding = (binding: ModalBinding): boolean => {
-    const target = binding.panel.getDepartmentModalTarget();
-    if (bindings.get(binding.rootTaskId) !== binding || originalDeps.panelsByTaskId.get(binding.rootTaskId) !== binding.panel
-      || target?.taskId !== binding.taskId || target.instanceId !== binding.instanceId) return false;
-    const root = originalDeps.readTaskRecord(binding.rootTaskId), leader = originalDeps.readTaskRecord(binding.taskId);
-    return Boolean(root && root.id === binding.rootTaskId && leader && leader.id === binding.taskId
-      && authorizeDepartmentLeader(root, leader, originalDeps, originalDeps.readDepartmentLeaderTaskIds));
-  };
-  const scopeValid = (): boolean => !requestScope.getStore() || validBinding(requestScope.getStore()!);
-  const obsoleteRequest = new Error("组长群聊请求已失效");
-  // Existing action implementations keep their validation. Guard their side-effect ports
-  // again after every await, without registering the director panel under a leader ID.
+  type PanelRequest = { taskId: string; panel: LoopGroupChatPanel };
+  const requestScope = new AsyncLocalStorage<PanelRequest>();
+  const scopeValid = (scope = requestScope.getStore()): boolean => !scope
+    || originalDeps.panelsByTaskId.get(scope.taskId) === scope.panel;
+  const obsoleteRequest = new Error("群聊请求已失效");
   const guardedPorts = new Set<keyof LoopGroupChatPanelDeps>([
     "updateTaskRecord", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "runLoopPrompt",
     "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "restoreOriginalLoopRuntime",
@@ -496,55 +401,18 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   ]);
   const deps = new Proxy(originalDeps, {
     get(target, key: keyof LoopGroupChatPanelDeps) {
-      if (key === "observeDepartmentColdProjection") return (rootTaskId: string, interrupted: boolean) => {
-        if (!interrupted) { interruptedDepartmentProjections.delete(rootTaskId); return; }
-        if (interruptedDepartmentProjections.has(rootTaskId)) return;
-        if (interruptedDepartmentProjections.size >= 256) {
-          const oldest = interruptedDepartmentProjections.values().next();
-          if (!oldest.done) interruptedDepartmentProjections.delete(oldest.value);
-        }
-        interruptedDepartmentProjections.add(rootTaskId);
-        departmentLifecycleDiagnostic("department-cold-projection", { rootTaskId, stage: "projection",
-          result: "confirmed", reason: "evidence-missing" });
-      };
       const value = target[key];
-      if (key === "readDepartmentOrganizationControlState") return (task: LoopTaskRecord) => {
-        const trusted = target.readDepartmentOrganizationControlState?.(task);
-        if (target.readDepartmentOrganizationControlState && !trusted) return trusted;
-        const local = organizationStops.get(task.id);
-        if (!local || local.identity !== stopIdentity(task) || !resolveDepartmentRoot(task, target)) return trusted;
-        // Production owns the lifetime of settled receipts. The page fence only
-        // supplies immediate, in-flight feedback while the request is dispatched.
-        if (local.state !== "stopping" && trusted && "stopState" in trusted) return trusted;
-        if (local.state === "confirmed" && task.status === "running" && !task.runtimeInterrupted && trusted?.stopState === undefined) {
-          organizationStops.delete(task.id);
-          return trusted;
-        }
-        const result = trusted?.stopState === "stopping" ? "stopping"
-          : local.state === "stopping" ? "stopping" : trusted?.stopState ?? local.state;
-        const stopState = result === "confirmed" && trusted?.needsCleanup !== false ? "unconfirmed" : result;
-        return { needsCleanup: trusted?.needsCleanup !== false, stopState };
-      };
       if (typeof value !== "function" || !guardedPorts.has(key)) return value;
       return (...args: unknown[]) => {
         if (!scopeValid()) throw obsoleteRequest;
-        // A delayed ordinary/leader continuation must not become a director single-task run.
-        if (key === "runLoopPrompt") {
-          const taskId = (args[1] as LoopPromptRunOptions).resumeTaskId;
-          const current = taskId ? target.readTaskRecord(taskId) : null;
-          if (current?.department || current?.departmentInvalid) {
-            const root = resolveDepartmentRoot(current, target);
-            if (!root || root.id === current.id) throw new Error("部门任务关联已变化，拒绝单任务恢复，请从产研部继续。");
-          }
-        }
         return (value as (...input: unknown[]) => unknown)(...args);
       };
     },
   });
-  type ContinuePath = "loop" | "loop_plus" | "leader" | "director";
-  type ContinueStage = "wait_main_compaction" | "reveal_panel" | "restore_original_runtime" | "switch_tab" | "run_loop_prompt" | "refresh" | "settled_refresh" | "director_continue" | "leader_continue";
+  type ContinuePath = "loop" | "loop_plus";
+  type ContinueStage = "wait_main_compaction" | "reveal_panel" | "restore_original_runtime" | "switch_tab" | "run_loop_prompt" | "refresh" | "settled_refresh";
   const continueLogKeys = new Set(["taskId", "requestId", "reason", "path", "cli", "source", "status", "schedulingMode", "runningTask", "taskStatus", "canContinue", "isRunning", "canResumeIdle", "failureLimited", "configLockRecovery", "panelMatchesTask", "errorName", "stage", "boundary", "result", "elapsedMs"]);
-  const continueReasons = new Set(["none", "task_missing", "task_record_unavailable", "continuation_already_active", "active_subtasks", "failure_limit", "control_state", "original_runtime_unavailable", "restored_tab_active", "resume_routing_unavailable", "main_prompt_target_unavailable", "main_tab_active", "model_unavailable", "department_link_invalid", "department_control_unavailable", "leader_continue_unavailable", "obsolete_request", "unexpected_failure", "task_interrupted"]);
+  const continueReasons = new Set(["none", "task_missing", "task_record_unavailable", "retired_task_mode", "continuation_already_active", "active_subtasks", "failure_limit", "control_state", "original_runtime_unavailable", "restored_tab_active", "resume_routing_unavailable", "main_prompt_target_unavailable", "main_tab_active", "model_unavailable", "obsolete_request", "unexpected_failure", "task_interrupted"]);
   const continueResults = new Set(["ok", "rejected", "failed"]);
   const continueErrorNames = new Set(["Error", "TypeError", "RangeError", "AbortError"]);
   const safeContinueId = (value: unknown): string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : "invalid-id";
@@ -563,10 +431,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
   const continueFailureReason = (error: unknown): string => {
     if (error === obsoleteRequest) return "obsolete_request";
-    const message = error instanceof Error ? error.message : "";
-    if (message === "部门任务关联无效，无法继续。" || message === "部门续接归属已变化。") return "department_link_invalid";
-    if (message === "部门组织控制尚未接入，无法继续产研部。") return "department_control_unavailable";
-    if (message === "组长继续入口不可用，请从总监继续产研部。" || message === "组长执行会话当前不可用，请从总监继续产研部。" || message === "组长当前不可接收补充需求，请先由总监继续组织。") return "leader_continue_unavailable";
     return "unexpected_failure";
   };
   const continueTrace = (taskId: string, requestId: string | undefined, pathName: ContinuePath) => {
@@ -602,25 +466,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return { result: "failed", reason: "unexpected_failure" };
     }
   };
-  const readContinuableDirector = (root: LoopTaskRecord): LoopTaskRecord => {
-    const current = deps.readTaskRecord(root.id);
-    if (!current || stopIdentity(current) !== stopIdentity(root) || resolveDepartmentRoot(current, deps)?.id !== root.id) {
-      throw new Error("部门续接归属已变化。");
-    }
-    assertDepartmentOrganizationContinuation(current, deps.readDepartmentOrganizationControlState?.(current));
-    return current;
-  };
-  const continueDirector = async (root: LoopTaskRecord, prompt?: string, requestId?: string): Promise<void> => {
-    const current = readContinuableDirector(root);
-    const receipt = organizationStops.get(current.id);
-    await deps.departmentOrganizationControl!.continue(current, prompt, requestId);
-    if (receipt?.state === "confirmed" && organizationStops.get(current.id) === receipt) organizationStops.delete(current.id);
-  };
-
   const openingPanels = new WeakMap<LoopGroupChatPanel, Promise<void>>();
   const askThreads = new Map<string, LoopAskThread>();
   const askRuns = new Map<string, {
-    owner?: ModalBinding;
+    owner?: LoopGroupChatPanel;
     controller: AbortController;
     pendingTurnIds: Set<string>;
     startedTurnId?: string;
@@ -634,7 +483,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     thread: LoopAskThread,
     mode: "remember" | "publish" | "render",
   ): void => {
-    if (!scopeValid()) return;
+    if (!scopeValid() || hasRetiredDepartmentIdentity(task)) return;
     const run = askRuns.get(task.id);
     thread = {
       ...thread,
@@ -648,12 +497,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     };
 
     askThreads.set(task.id, thread);
-    for (const binding of bindings.values()) {
-      if (binding.taskId === task.id && validBinding(binding) && (!requestScope.getStore() || requestScope.getStore() === binding)) {
-        binding.panel.publishDepartmentModalAskThread(binding, thread);
-        if (mode === "render") binding.panel.setDepartmentModalState(binding, buildLoopGroupChatPanelState(deps.readTaskRecord(task.id) ?? task, deps), thread);
-      }
-    }
     try {
       deps.writeAskThread?.(task, thread);
     } catch {
@@ -663,7 +506,8 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (!panel) {
       return;
     }
-    panel.update(buildLoopGroupChatPanelState(deps.readTaskRecord(task.id) ?? task, deps));
+    const current = deps.readTaskRecord(task.id);
+    panel.update(buildLoopGroupChatPanelState(current ?? task, deps, current ? "record" : "snapshot"));
     panel.setAskThread(thread);
     if (mode === "publish") {
       panel.publishAskThread();
@@ -674,7 +518,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
   };
 
-  const ensureAskThread = (task: LoopTaskRecord): LoopAskThread => {
+  const ensureAskThread = (task: LoopTaskRecord, readOnly = false): LoopAskThread => {
     const cached = askThreads.get(task.id);
     if (cached) {
       return cached;
@@ -686,6 +530,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         now: Date.now(),
         noticeId: `ask-stopped-${task.id}`,
       });
+      if (readOnly || hasRetiredDepartmentIdentity(task)) return loaded;
       askThreads.set(task.id, loaded);
       try {
         deps.writeAskThread?.(task, loaded);
@@ -703,67 +548,45 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const task = deps.readDisplaySnapshot?.(taskId, binding) ?? deps.readTaskRecord(taskId, binding);
     return task?.id === taskId && (!binding || task.workspaceKey === binding.workspaceKey) ? task : null;
   };
-  const refresh = async (taskId: string, { refreshDirector = false, refreshModals = true } = {}): Promise<void> => {
+  const renderRecord = (taskId: string, panel: LoopGroupChatPanel, workspaceKey?: string): boolean => {
+    const binding = panel.binding;
+    const record = deps.readTaskRecord(taskId, binding);
+    const task = record ?? deps.readDisplaySnapshot?.(taskId, binding);
+    if (!task || task.id !== taskId || (binding && task.workspaceKey !== binding.workspaceKey)
+      || (workspaceKey && task.workspaceKey !== workspaceKey)) return false;
+    panel.setAskThread(ensureAskThread(task, !record));
+    const state = buildLoopGroupChatPanelState(task, deps, record ? "record" : "snapshot");
+    if (waitingCompactionTabs.has(task.id)) state.task = { ...state.task, canContinue: false, canStop: true };
+    panel.update(state);
+    return true;
+  };
+  const refresh = async (taskId: string): Promise<void> => {
     if (!scopeValid()) return;
     const normalizedTaskId = deps.normalizeTaskId(taskId);
     if (!normalizedTaskId) {
       return;
     }
     const panel = deps.panelsByTaskId.get(normalizedTaskId);
-    const task = displayRecord(normalizedTaskId);
-    if (!task || task.id !== normalizedTaskId) return;
-    const root = task.department || task.departmentInvalid ? resolveDepartmentRoot(task, deps) : null;
-    if ((task.department || task.departmentInvalid) && !root) {
-      const known = panel?.getState();
-      if (known) panel?.update({ ...known, error: "部门任务关联无效，请刷新任务记录后重试。",
-        task: { ...known.task, canContinue: false, canStop: false, canSupplement: false } });
-      for (const binding of [...bindings.values()]) {
-        if (binding.taskId === task.id || binding.rootTaskId === task.id) {
-          binding.panel.setDepartmentModalError(binding, "组长群聊关联已失效，请关闭后重试。");
-          releaseBinding(binding);
-        }
-      }
-      return;
-    }
-    const subscribers = refreshModals
-      ? [...bindings.values()].filter((binding) => binding.taskId === task.id || binding.rootTaskId === task.id)
-      : [];
-    const refreshDirectorPanel = refreshDirector && root && root.id !== task.id && deps.panelsByTaskId.has(root.id);
-    if (!panel && !subscribers.length && !refreshDirectorPanel) return;
-    if (refreshDirectorPanel) void refresh(root.id, { refreshModals: false }).catch(warnRefreshFailure);
-    if (panel && openingPanels.has(panel)) return;
+    if (!panel || openingPanels.has(panel)) return;
     try {
-      await deps.prepareModelSwitchOptions?.(task);
+      if (deps.prepareModelSwitchOptions) {
+        const task = displayRecord(normalizedTaskId);
+        if (!task) return;
+        await deps.prepareModelSwitchOptions(task);
+      }
     } catch (error) {
-      panel?.showLoadingError(error);
+      if (deps.panelsByTaskId.get(normalizedTaskId) !== panel || !scopeValid()) return;
+      panel.showLoadingError(error);
       if (panel?.getState()) deps.showWarningMessage(String(error));
       return;
     }
-    if (!scopeValid()) return;
-    const current = displayRecord(task.id);
-    if (!current || current.id !== task.id) return;
-    if ((current.department || current.departmentInvalid) && !resolveDepartmentRoot(current, deps)) { await refresh(current.id); return; }
-    if (panel && deps.panelsByTaskId.get(task.id) === panel) {
-      panel.setAskThread(ensureAskThread(current));
-      const state = buildLoopGroupChatPanelState(current, deps);
-      if (waitingCompactionTabs.has(current.id)) state.task = { ...state.task, canContinue: false, canStop: true };
-      panel.update(state);
-    }
-    for (const binding of subscribers) {
-      if (bindings.get(binding.rootTaskId) !== binding || (requestScope.getStore() && requestScope.getStore() !== binding)) continue;
-      if (!validBinding(binding)) {
-        binding.panel.setDepartmentModalError(binding, "组长群聊关联已失效，请关闭后重试。");
-        releaseBinding(binding);
-        continue;
-      }
-      const leader = deps.readTaskRecord(binding.taskId)!;
-      binding.panel.setDepartmentModalState(binding, buildLoopGroupChatPanelState(leader, deps), ensureAskThread(leader));
-    }
+    if (scopeValid() && deps.panelsByTaskId.get(normalizedTaskId) === panel) renderRecord(normalizedTaskId, panel);
   };
 
   type ContinuationOptions = {
     resumeIdle?: boolean;
     resumeSubtasks?: boolean;
+    resumeStoredUserMessages?: boolean;
     panel?: LoopGroupChatPanel;
     requestId?: string;
     onTaskStarted?: () => void;
@@ -794,30 +617,14 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       schedulingMode: task.schedulingMode,
       runningTask: deps.collectRunningTaskIds().has(task.id),
     });
-    const root = task.department || task.departmentInvalid ? resolveDepartmentRoot(task, deps) : null;
-    const pathName: ContinuePath = task.department || task.departmentInvalid
-      ? root?.id === task.id ? "director" : "leader"
-      : resolveLoopSchedulingMode(task.schedulingMode) === "event_driven" ? "loop_plus" : "loop";
-    options.notePath?.(pathName);
-    const trace = continueTrace(task.id, options.requestId, pathName);
-    if (task.department || task.departmentInvalid) {
-      if (!root) throw new Error("部门任务关联无效，无法继续。");
-      if (root.id === task.id) {
-        if (!deps.departmentOrganizationControl) throw new Error("部门组织控制尚未接入，无法继续产研部。");
-        await trace("director_continue", () => continueDirector(root, typeof prompt === "string" ? prompt : undefined, options.requestId));
-        return;
-      }
-      if (!deps.continueDepartmentLeader) throw new Error("组长继续入口不可用，请从总监继续产研部。");
-      const assertCurrent = () => {
-        if (!scopeValid()) throw obsoleteRequest;
-        const current = deps.readTaskRecord(task.id);
-        if (!current || resolveDepartmentRoot(current, deps)?.id !== root.id) throw obsoleteRequest;
-      };
-      assertCurrent();
-      await trace("leader_continue", () => deps.continueDepartmentLeader!(task, deps.normalizeSupplementalRequirement(prompt) ?? "继续组长任务", assertCurrent, options.requestId));
-      options.onTaskStarted?.();
+    if (hasRetiredDepartmentIdentity(task)) {
+      logContinue("loop-group-chat-continue-rejected", { taskId: task.id, requestId: options.requestId, reason: "retired_task_mode" });
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
       return;
     }
+    const pathName: ContinuePath = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven" ? "loop_plus" : "loop";
+    options.notePath?.(pathName);
+    const trace = continueTrace(task.id, options.requestId, pathName);
     const runningTaskIds = deps.collectRunningTaskIds();
     const controlState = resolveLoopTaskRunControlState(task, runningTaskIds);
     const availabilityTarget = deps.resolveMainPromptTarget(task, { createIfMissing: false });
@@ -893,6 +700,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return latest;
     };
     await trace("reveal_panel", () => deps.revealPanelView());
+    if (!configLockRecovery && hasRetiredDepartmentIdentity(deps.readTaskRecord(task.id, binding))) {
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
+    }
     const resumePrompt = normalizeLoopContinuePrompt(prompt, deps);
     const resumeSubtasks = (): boolean => {
       if (options.resumeSubtasks === false) return false;
@@ -933,6 +744,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         return;
       }
       const resumeTask = configLockRecovery ? readRecoveryTask(restoredTarget.tabId) : task;
+      if (!configLockRecovery && hasRetiredDepartmentIdentity(deps.readTaskRecord(task.id, binding))) {
+        deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+        return;
+      }
       if (!resumeTask?.originProfile || !resumeTask.modelRouting || (configLockRecovery && restoredTarget.cli !== resumeTask.cli)) {
         logContinue("loop-group-chat-continue-rejected", { taskId: task.id, requestId: options.requestId, reason: "resume_routing_unavailable" });
         deps.showWarningMessage(deps.t("loopGroupChatChat.originalRuntimeUnavailable"));
@@ -981,6 +796,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
 
     await trace("switch_tab", () => deps.switchVisibleConversationTabForLoop(target.tabId));
+    if (hasRetiredDepartmentIdentity(deps.readTaskRecord(task.id, binding))) {
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
+    }
     const queuedAfterSwitch = continueAfterCompaction(target);
     if (queuedAfterSwitch) return queuedAfterSwitch;
     if (deps.isTabRunActive(target.tabId)) {
@@ -1093,14 +912,12 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       if (!task) {
         throw new Error(deps.t("loopGroupChatChat.taskMissing", { taskId }));
       }
-      if ((task.department || task.departmentInvalid) && !resolveDepartmentRoot(task, deps)) throw new Error("部门任务关联无效，无法切换模型。");
       await deps.prepareModelSwitchOptions?.(task);
       if (!scopeValid()) return;
       task = deps.readTaskRecord(taskId);
       if (!task) {
         throw new Error(deps.t("loopGroupChatChat.taskMissing", { taskId }));
       }
-      if ((task.department || task.departmentInvalid) && !resolveDepartmentRoot(task, deps)) throw new Error("部门任务关联无效，无法切换模型。");
       const result = resolveLoopModelSwitch(task, buildLoopModelSwitchState(task, deps), models, thinkingModes);
       if (!result.ok) {
         throw new Error(result.error);
@@ -1114,14 +931,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         throw new Error("模型保存失败，请刷新后重试。");
       }
       await refresh(taskId);
-      if (departmentMetadata(updated)?.role === "director") {
-        postToPanel(taskId, { type: "loopGroupChatChat:switchModelsSettled", ok: true });
-        return;
-      }
       const owner = requestScope.getStore();
       const resumeMain = () => {
         if (owner) {
-          if (validBinding(owner)) requestScope.run(owner, () => { void continueTask(taskId, undefined, undefined, { resumeIdle: true, resumeSubtasks: false }); });
+          if (scopeValid(owner)) requestScope.run(owner, () => { void continueTask(taskId, undefined, undefined, { resumeIdle: true, resumeSubtasks: false }); });
         } else void continueTask(taskId, undefined, undefined, { resumeIdle: true, resumeSubtasks: false });
       };
       const handled = deps.resumeLoopSubtasks?.(taskId, resumeMain);
@@ -1152,6 +965,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return;
     }
 
+    if (hasRetiredDepartmentIdentity(task)) {
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
+    }
     const supplementalRequirement = deps.normalizeSupplementalRequirement(prompt);
     if (!supplementalRequirement) {
       deps.showInformationMessage(deps.t("loopGroupChatChat.continueUnavailable"));
@@ -1195,6 +1012,11 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       deps.showWarningMessage(error);
       return;
     }
+    if (hasRetiredDepartmentIdentity(task)) {
+      rejectSubmission(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
+    }
     const question = deps.normalizeSupplementalRequirement(prompt);
     const current = ensureAskThread(task);
     if (!question || !deps.askMainModel) {
@@ -1203,7 +1025,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         rejectSubmission(error);
         return;
       }
-      if (!deps.panelsByTaskId.get(task.id) && !requestScope.getStore()) {
+      if (!deps.panelsByTaskId.get(task.id)) {
         deps.showInformationMessage(error);
         return;
       }
@@ -1216,22 +1038,16 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
     const turnId = requestId ?? `ask-${Date.now().toString(36)}-${askSerial += 1}`;
     const existingRun = askRuns.get(task.id);
-    if (existingRun && existingRun.owner !== requestScope.getStore()) {
-      const error = "该组长已有其他窗口提问正在处理，请稍后重试。";
-      rejectSubmission(error);
-      if (!requestId) deps.showInformationMessage(error);
-      return;
-    }
     if (current.messages.some((message) => message.id === turnId)) {
       syncAskThread(task, current, "publish");
       return;
     }
-    const run = existingRun ?? { owner: requestScope.getStore(), controller: new AbortController(), pendingTurnIds: new Set<string>() };
+    const run = existingRun ?? { owner: requestScope.getStore()?.panel, controller: new AbortController(), pendingTurnIds: new Set<string>() };
     run.pendingTurnIds.add(turnId);
     askRuns.set(task.id, run);
     syncAskThread(task, beginLoopAskTurn(current, question, Date.now(), turnId), "publish");
 
-    const isAborted = () => askRuns.get(task.id) !== run || Boolean(run.owner && !validBinding(run.owner));
+    const isAborted = () => askRuns.get(task.id) !== run || (run.owner !== undefined && deps.panelsByTaskId.get(task.id) !== run.owner);
     let result: LoopMainModelAnswerResult;
     try {
       result = await deps.askMainModel(task, question, {
@@ -1240,9 +1056,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         onStarted: () => {
           if (isAborted() || !run.pendingTurnIds.delete(turnId)) return;
           run.startedTurnId = turnId;
-          const publish = () => syncAskThread(task, ensureAskThread(task), "publish");
-          if (run.owner) requestScope.run(run.owner, publish);
-          else requestScope.exit(publish);
+          syncAskThread(task, ensureAskThread(task), "publish");
         },
       });
     } catch (error) {
@@ -1284,47 +1098,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return;
     }
 
-    if (task.department || task.departmentInvalid) {
-      const root = resolveDepartmentRoot(task, deps);
-      if (!root) throw new Error("部门任务关联无效，无法停止。");
-      if (root.id === task.id) {
-        if (!deps.departmentOrganizationControl) throw new Error("部门组织控制尚未接入，无法停止产研部。");
-        const trusted = originalDeps.readDepartmentOrganizationControlState?.(root);
-        if (originalDeps.readDepartmentOrganizationControlState && !trusted) return;
-        const identity = stopIdentity(root);
-        const previous = organizationStops.get(root.id);
-        if ((previous?.identity === identity && previous.state === "stopping")
-          || trusted?.stopState === "stopping") return;
-        const state = buildLoopGroupChatPanelState(root, deps);
-        if (!state.task.canStop) { await refresh(root.id); return; }
-        const request = { identity, state: "stopping" as DepartmentOrganizationStopState };
-        organizationStops.set(root.id, request);
-        const refreshStop = async () => {
-          try {
-            const current = deps.readTaskRecord(root.id);
-            if (!current || stopIdentity(current) !== identity || !resolveDepartmentRoot(current, deps)) return;
-            if (originalDeps.readDepartmentOrganizationControlState && !originalDeps.readDepartmentOrganizationControlState(current)) return;
-            await refresh(root.id);
-          } catch { deps.showWarningMessage("群聊刷新失败，请重试。"); }
-        };
-        // Publish immediately; refresh failure never changes the stop outcome.
-        const startedRefresh = refreshStop();
-        try {
-          const current = deps.readTaskRecord(root.id);
-          if (!current || stopIdentity(current) !== identity || !resolveDepartmentRoot(current, deps)
-            || (originalDeps.readDepartmentOrganizationControlState && !originalDeps.readDepartmentOrganizationControlState(current))) throw new Error("部门停止归属已变化。");
-          await deps.departmentOrganizationControl.stop(current);
-          if (organizationStops.get(root.id) === request) request.state = "confirmed";
-        } catch (error) {
-          if (organizationStops.get(root.id) === request) request.state = "unconfirmed";
-          throw error;
-        } finally {
-          await startedRefresh;
-          await refreshStop();
-        }
-        return;
-      }
-    }
     if (!canStopLoopTaskWithRunningTaskIds(task, deps.collectRunningTaskIds())) {
       await refresh(normalizedTaskId);
       deps.showInformationMessage(waitingTab ? "已取消排队中的主任务续跑。" : deps.t("loopGroupChatChat.stopUnavailable"));
@@ -1357,31 +1130,25 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       deps.showWarningMessage(deps.t("loopGroupChatChat.clarificationUnavailable"));
       return;
     }
-    if ((task.department || task.departmentInvalid) && !resolveDepartmentRoot(task, deps)) {
-      throw new Error("部门任务关联无效，无法提交澄清。");
+    if (hasRetiredDepartmentIdentity(task)) {
+      deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+      return;
     }
-    const departmentAtSubmit = departmentMetadata(task);
     const normalized = normalizeClarificationSubmission(request, values);
     if (!normalized.ok) {
       deps.showWarningMessage(clarificationIssueMessage(normalized.issue));
       await refresh(task.id);
       return;
     }
-    let deliverToWaiter = true;
-    if (departmentAtSubmit?.role === "director") {
-      try { readContinuableDirector(task); } catch { deliverToWaiter = false; }
+    const delivered = submitOrchestratorClarification(loopClarificationScope(task.id), safeInteractionId, normalized.values);
+    if (delivered.ok) {
+      await refresh(task.id);
+      return;
     }
-    if (deliverToWaiter) {
-      const delivered = submitOrchestratorClarification(loopClarificationScope(task.id), safeInteractionId, normalized.values);
-      if (delivered.ok) {
-        await refresh(task.id);
-        return;
-      }
-      if (delivered.reason === "invalid" && delivered.issue) {
-        deps.showWarningMessage(clarificationIssueMessage(delivered.issue));
-        await refresh(task.id);
-        return;
-      }
+    if (delivered.reason === "invalid" && delivered.issue) {
+      deps.showWarningMessage(clarificationIssueMessage(delivered.issue));
+      await refresh(task.id);
+      return;
     }
     const answer = formatOrchestratorClarificationAnswer({
       interactionId: safeInteractionId,
@@ -1389,12 +1156,11 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       values: normalized.values,
     }, request.formFields);
     const nextRequirements = deps.appendSupplementalRequirement(task.supplementalRequirements, answer);
-    const saved = deps.updateTaskRecord(task.id, {
+    deps.updateTaskRecord(task.id, {
       supplementalRequirements: nextRequirements,
       pendingClarification: undefined,
       updatedAt: Date.now(),
     });
-    if (departmentAtSubmit && (!saved || saved.id !== task.id)) throw new Error("部门澄清保存失败，无法继续产研部，请重试。");
     deps.appendSupplementalRequirementToCommunication(task, answer);
     try {
       const chatFile = buildLoopMainSubChatTranscriptFile(task.communicationDir);
@@ -1402,19 +1168,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       fs.appendFileSync(chatFile, `\n## 用户补充澄清\n${answer}\n`, "utf8");
     } catch {
       // The supplemental requirement is already persisted for the next main turn.
-    }
-    if (departmentAtSubmit) {
-      // Answers are persisted first. Resume only from a fresh, still-related record.
-      const current = deps.readTaskRecord(task.id);
-      const root = current && current.id === task.id ? resolveDepartmentRoot(current, deps) : null;
-      if (!root || departmentMetadata(current!)?.role !== departmentAtSubmit.role
-        || root.id !== departmentAtSubmit.rootTaskId) throw new Error("部门任务关联无效，无法恢复澄清。");
-      if (root.id === task.id) {
-        if (!deps.departmentOrganizationControl) throw new Error("部门组织控制尚未接入，澄清已保存，无法继续产研部。");
-        await continueDirector(root);
-        await refresh(root.id);
-        return;
-      }
     }
     const target = deps.resolveMainPromptTarget(task, { createIfMissing: true });
     if (!target || deps.isTabRunActive(target.tabId)) {
@@ -1449,9 +1202,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       deps.showWarningMessage(deps.t("loopGroupChatChat.clarificationUnavailable"));
       return;
     }
-    if ((task.department || task.departmentInvalid) && !resolveDepartmentRoot(task, deps)) {
-      throw new Error("部门任务关联无效，无法拒绝澄清。");
-    }
     if (rejectOrchestratorClarification(loopClarificationScope(task.id), safeInteractionId)) {
       await refresh(task.id);
       return;
@@ -1466,77 +1216,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     });
     await refresh(task.id);
     deps.showInformationMessage(deps.t("loopGroupChatChat.clarificationRejected"));
-  };
-
-  const allocationRequests = new Map<string, { panel: LoopGroupChatPanel; requestId: string }>();
-  const allocationRequestIds = new WeakMap<LoopGroupChatPanel, Set<string>>();
-  const updateDepartmentEmployeeLimit = async (taskId: string, request: DepartmentEmployeeLimitRequest): Promise<void> => {
-    // This message is deliberately absent from both iframe forwarding allowlists.
-    if (requestScope.getStore()) return;
-    const panel = deps.panelsByTaskId.get(taskId);
-    if (!panel || typeof request.requestId !== "string" || !request.requestId.trim() || request.requestId.length > 160) return;
-    const reply = (result: object) => panel.post({ type: "loopGroupChatChat:departmentEmployeeLimitSettled",
-      rootTaskId: taskId, leaderTaskId: request.leaderTaskId, requestId: request.requestId, ...result });
-    const authorize = () => {
-      const root = deps.readTaskRecord(taskId), leader = typeof request.leaderTaskId === "string" ? deps.readTaskRecord(request.leaderTaskId) : null;
-      const state = panel.getState();
-      if (deps.panelsByTaskId.get(taskId) !== panel || state?.task.id !== taskId || state.department?.role !== "director"
-        || state.department.rootTaskId !== taskId || !root || root.id !== taskId || !root.workspaceKey
-        || resolveDepartmentRoot(root, deps)?.id !== taskId || departmentMetadata(root)?.role !== "director"
-        || !leader || leader.id !== request.leaderTaskId
-        || !authorizeDepartmentLeader(root, leader, deps, deps.readDepartmentLeaderTaskIds)) return null;
-      return root;
-    };
-    const root = authorize();
-    if (!root) { reply({ ok: false, error: "仅当前产研部总监可调整本部门有效组长额度。" }); return; }
-    const workspaceKey = root.workspaceKey;
-    const key = JSON.stringify([taskId, request.leaderTaskId]);
-    const seen = allocationRequestIds.get(panel) ?? new Set<string>();
-    // Another group's save can advance the shared revision while this writer is awaiting.
-    // A duplicate must not settle the original request early with a stale-version error.
-    if (allocationRequests.get(key)?.panel === panel || seen.has(request.requestId)) return;
-    if (!deps.updateDepartmentEmployeeLimit || !deps.readDepartmentEmployeeAllocation) {
-      reply({ ok: false, error: "额度服务不可用，暂不可编辑。" }); return;
-    }
-    const projection = buildLoopGroupChatPanelState(root, deps).department;
-    const snapshot = projection?.employeeAllocation;
-    if (!snapshot || !snapshot.leaders.some((row) => row.leaderTaskId === request.leaderTaskId)) {
-      reply({ ok: false, error: "员工额度未知，请刷新后重试。" }); return;
-    }
-    if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0
-      || request.expectedRevision >= Number.MAX_SAFE_INTEGER || request.expectedRevision !== snapshot.revision
-      || (request.employeeLimit !== null && (!Number.isSafeInteger(request.employeeLimit)
-        || request.employeeLimit < 0 || request.employeeLimit > projection!.maxEmployees))) {
-      reply({ ok: false, error: "额度或版本无效，请刷新后输入有效整数重试。" }); return;
-    }
-    allocationRequestIds.set(panel, seen);
-    seen.add(request.requestId);
-    const token = { panel, requestId: request.requestId };
-    allocationRequests.set(key, token);
-    const current = () => allocationRequests.get(key) === token && authorize()?.workspaceKey === workspaceKey;
-    try {
-      // Copy exact validated fields; extra browser properties cannot become authority.
-      const result = await deps.updateDepartmentEmployeeLimit(root, { requestId: request.requestId, leaderTaskId: request.leaderTaskId,
-        employeeLimit: request.employeeLimit, expectedRevision: request.expectedRevision });
-      if (!current()) return;
-      if (!result.ok) { reply({ ok: false, error: result.error || "保存失败，请重试。" }); return; }
-      const latest = buildLoopGroupChatPanelState(deps.readTaskRecord(taskId)!, deps);
-      const department = latest.department;
-      const confirmed = department && normalizeDepartmentEmployeeAllocation(result.allocation, taskId,
-        department.leaders.map((leader) => leader.taskId), department.maxEmployees);
-      const row = confirmed?.leaders.find((item) => item.leaderTaskId === request.leaderTaskId);
-      if (!confirmed || !row || confirmed.revision < request.expectedRevision
-        || (department?.employeeAllocation && department.employeeAllocation.revision > confirmed.revision)
-        || (request.employeeLimit === null ? row.source !== "default" : row.source !== "manual" || row.desiredLimit !== request.employeeLimit)) {
-        reply({ ok: false, error: "宿主确认额度或版本无效，请刷新后重试。" }); return;
-      }
-      if (!current()) return;
-      // Install only a durable host confirmation, never an optimistic browser value.
-      panel.update({ ...latest, department: { ...department!, employeeAllocation: confirmed } });
-      reply({ ok: true, revision: confirmed.revision, desiredLimit: row.desiredLimit });
-    } catch (error) {
-      if (current()) reply({ ok: false, error: error instanceof Error ? error.message : "保存失败，请重试。" });
-    } finally { if (allocationRequests.get(key) === token) allocationRequests.delete(key); }
   };
 
   const openSubtaskConversation = async (taskId: string, requestedSubtaskId: unknown): Promise<void> => {
@@ -1565,112 +1244,28 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (!message || typeof message.type !== "string") {
       return;
     }
-    const currentTask = deps.readTaskRecord(taskId);
-    const historyAccess = currentTask && departmentMetadata(currentTask)
-      ? (() => { try { return deps.getDepartmentTaskSourceState?.(currentTask) ?? "owned"; } catch { return "unverified"; } })()
-      : "owned";
-    const readOnlyMessages = new Set([
-      "loopGroupChatChat:refresh", "loopGroupChatChat:openDepartmentTask", "loopGroupChatChat:departmentModal",
-      "loopGroupChatChat:openCommunicationFile", "loopGroupChatChat:domReady", "loopGroupChatChat:loadingReady",
-      "loopGroupChatChat:copyText",
-    ]);
-    if (historyAccess !== "owned" && !readOnlyMessages.has(message.type)) return;
-    if (message.type === "loopGroupChatChat:updateDepartmentEmployeeLimit") {
-      await updateDepartmentEmployeeLimit(taskId, message); return;
-    }
-    if (message.type === "loopGroupChatChat:departmentModal") {
-      const panel = deps.panelsByTaskId.get(taskId);
-      if (!panel || typeof message.taskId !== "string" || typeof message.instanceId !== "string" || !message.instanceId || message.instanceId.length > 160) return;
-      const previous = bindings.get(taskId);
-      if (message.action === "close") {
-        if (previous?.taskId === message.taskId && previous.instanceId === message.instanceId) releaseBinding(previous);
-        return;
-      }
-      if (message.action !== "load" && message.action !== "retry") return;
-      if (previous) releaseBinding(previous);
-      const binding: ModalBinding = { rootTaskId: taskId, taskId: message.taskId, instanceId: message.instanceId, panel };
-      bindings.set(taskId, binding);
-      if (!validBinding(binding)) {
-        bindings.delete(taskId);
-        panel.setDepartmentModalError(binding, "无法打开组长群聊：任务不属于当前产研部或关联无效。");
-        return;
-      }
-      await requestScope.run(binding, async () => {
-        try { await refresh(binding.taskId); }
-        catch { if (validBinding(binding)) panel.setDepartmentModalError(binding, "组长群聊加载失败，请重试。"); }
-      });
-      return;
-    }
-    if (message.type === "loopGroupChatChat:departmentTaskMessage") {
-      const binding = bindings.get(taskId);
-      if (!binding || binding.taskId !== message.taskId || binding.instanceId !== message.instanceId || !validBinding(binding)
-        || !message.message || !DEPARTMENT_GROUP_CHAT_TASK_MESSAGE_TYPES.has(message.message.type)) return;
-      // Nested taskId, rootTaskId and instanceId are never consulted by action handlers.
-      await requestScope.run(binding, async () => {
-        try { await handleMessage(binding.taskId, message.message); }
-        catch (error) { if (error !== obsoleteRequest && validBinding(binding)) deps.showWarningMessage(error instanceof Error ? error.message : String(error)); }
-      });
-      return;
-    }
-    if (message.type === "loopGroupChatChat:openDepartmentTask") {
-      // Browser already opened the in-page container. Only a bound validated load may populate it.
-      const binding = bindings.get(taskId);
-      if (binding && message.taskId === binding.taskId && validBinding(binding)) return;
-      // A standalone leader's return button reveals its verified director page.
-      const task = deps.readTaskRecord(taskId);
-      const root = task && resolveDepartmentRoot(task, deps);
-      if (task && root && root.id !== task.id && message.taskId === root.id) await open(root.id);
-      return;
-    }
-    if (requestScope.getStore() && (isChatImageMessage(message) || isChatLinkMessage(message))) {
-      const task = deps.readTaskRecord(taskId);
-      if (!task || !scopeValid()) return;
-      const source = isChatImageMessage(message) ? normalizeChatImageSource(message.source) : normalizeChatLinkSource(message.source);
-      if (!source) return;
-      if (!/^https?:|^data:/i.test(source)) {
-        // Local media/link access uses the same task-scoped roots and canonical
-        // path containment as communication previews, including symlink checks.
-        let allowed = false;
-        try {
-          const file = fs.realpathSync(resolveChatLocalLink(source, task.communicationDir).path);
-          allowed = collectLoopCommunicationPreviewRoots(task).some((root) => {
-            try {
-              const relative = path.relative(fs.realpathSync(root), file);
-              return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-            } catch { return false; }
-          });
-        } catch { /* Missing/invalid local resource is refused. */ }
-        if (!allowed) {
-          postToPanel(taskId, { type: "chatImageResolved", source: message.source, error: "文件不在当前组长的许可目录内。" });
-          return;
-        }
-      }
-      const binding = requestScope.getStore()!;
-      const isCurrent = () => validBinding(binding);
-      const responseWebview: Pick<vscode.Webview, "postMessage"> = { postMessage: (response: unknown) => {
-        if (!isCurrent()) return Promise.resolve(false);
-        binding.panel.postDepartmentModalMessage(binding, response as { type: string; [key: string]: unknown });
-        return Promise.resolve(true);
-      } };
-      const context = { isCurrent, get baseDirectory() { return deps.readTaskRecord(binding.taskId)?.communicationDir ?? task.communicationDir; } };
-      const images = binding.images ??= new ChatImageHost(() => isCurrent() ? responseWebview : undefined, context);
-      if (isChatImageMessage(message)) await images.handleMessage(message);
-      else await openChatLink(message.source, (value) => images.handleMessage({ type: "previewChatImage", source: value }), context);
-      return;
-    }
-    const record = deps.readTaskRecord(taskId);
-    if (record?.department || record?.departmentInvalid) {
-      if (!resolveDepartmentRoot(record, deps)) {
-        deps.showWarningMessage("部门任务关联无效，操作已拒绝。");
-        return;
-      }
-      if (["saveLoopPlusAcceptancePlan", "selectLoopPlusAcceptancePlan", "deleteLoopPlusAcceptancePlan", "loopGroupChatChat:updateAcceptancePlan"].includes(message.type)) {
-        postToPanel(taskId, { type: "loopGroupChatChat:acceptancePlanUpdated", error: "运行中的产研部统一验收方案只读，组长不可覆盖。" });
-        deps.showWarningMessage("产研部统一验收方案只读，不能从群聊覆盖。");
-        return;
-      }
-    }
-    if (message.type === "loopGroupChatChat:refresh") {
+    if (sourcePanel && (deps.panelsByTaskId.get(taskId) !== sourcePanel
+      || (sourcePanel.binding && sourcePanel.binding.taskId !== taskId))) return;
+    if (sourcePanel && message.type !== "loopGroupChatChat:refresh" && message.type !== "loopGroupChatChat:openCommunicationFile"
+      && !deps.readTaskRecord(taskId, sourcePanel?.binding)) return;
+    const type = message.type;
+    if (!Object.prototype.hasOwnProperty.call(commands, type)) return;
+    const command = commands[type as LoopGroupChatCommandMessage["type"]] as LoopGroupChatCommand;
+    if (sourcePanel) await requestScope.run({ taskId, panel: sourcePanel }, () => command(taskId, message as LoopGroupChatCommandMessage, sourcePanel));
+    else await command(taskId, message as LoopGroupChatCommandMessage);
+  };
+
+  const updateAskDialog = (taskId: string, open: boolean): void | Promise<void> => {
+    const normalizedTaskId = deps.normalizeTaskId(taskId)
+      ?? deps.normalizeTaskId(deps.panelsByTaskId.get(taskId)?.getState()?.task.id);
+    const task = normalizedTaskId ? deps.readTaskRecord(normalizedTaskId) : null;
+    if (!task) return;
+    syncAskThread(task, setLoopAskDialogOpen(ensureAskThread(task), open, Date.now()), "remember");
+    return open ? refresh(task.id) : undefined;
+  };
+
+  const commands: LoopGroupChatCommands = {
+    "loopGroupChatChat:refresh": async (taskId, message) => {
       await refresh(taskId);
       const requestId = message.continueRequestId;
       if (typeof requestId === "string" && requestId.length > 0 && requestId.length <= 160) {
@@ -1681,52 +1276,39 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           });
         }
       }
-      return;
-    }
-    if (message.type === "loopGroupChatChat:openSubtaskConversation") {
-      await openSubtaskConversation(taskId, message.subtaskId);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:cancelSubtask") {
+    },
+    "loopGroupChatChat:openSubtaskConversation": (taskId, message) => openSubtaskConversation(taskId, message.subtaskId),
+    "loopGroupChatChat:cancelSubtask": async (taskId, message) => {
       const task = deps.readTaskRecord(taskId);
       const subtaskId = typeof message.subtaskId === "string" ? message.subtaskId : "";
-      if (!task || task.department || task.departmentInvalid || task.schedulingMode === "event_driven"
+      if (!task || task.schedulingMode === "event_driven"
         || !(deps.getActiveSubtaskIds?.(task) ?? []).includes(subtaskId)
         || !task.subTasks.some((item) => item.id === subtaskId && ["running", "blocked"].includes(item.status))) return;
       if (!await deps.cancelClassicSubtask?.(taskId, subtaskId)) {
         deps.showInformationMessage("该子任务当前无法取消，请刷新群聊后重试。");
       }
       await refresh(taskId);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:continueTask") {
+    },
+    "loopGroupChatChat:continueTask": (taskId, message, sourcePanel) => {
       logContinue("loop-group-chat-continue-received", { taskId, requestId: message.requestId, panelMatchesTask: deps.panelsByTaskId.get(taskId) === sourcePanel });
-      const panel = !requestScope.getStore() && deps.panelsByTaskId.get(taskId) === sourcePanel ? sourcePanel : undefined;
-      await continueTask(taskId, message.prompt, undefined, {
+      const panel = deps.panelsByTaskId.get(taskId) === sourcePanel ? sourcePanel : undefined;
+      return continueTask(taskId, message.prompt, undefined, {
         panel: panel?.getState()?.task.id === taskId ? panel : undefined,
         requestId: message.requestId,
       });
-      return;
-    }
-    if (message.type === "loopGroupChatChat:switchModels") {
-      await switchModels(taskId, message.models, message.thinkingModes);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:supplementTask") {
-      await supplementTask(taskId, message.prompt);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:askMainModel") {
+    },
+    "loopGroupChatChat:switchModels": (taskId, message) => switchModels(taskId, message.models, message.thinkingModes),
+    "loopGroupChatChat:supplementTask": (taskId, message) => supplementTask(taskId, message.prompt),
+    "loopGroupChatChat:askMainModel": (taskId, message) => {
       const requestId = typeof message.requestId === "string" && /^ask-client-[a-z0-9-]{1,80}$/u.test(message.requestId)
         ? message.requestId : undefined;
-      await askMainModel(taskId, message.prompt, requestId);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:abortMainModelQuestion") {
+      return askMainModel(taskId, message.prompt, requestId);
+    },
+    "loopGroupChatChat:abortMainModelQuestion": (taskId) => {
       const normalizedTaskId = deps.normalizeTaskId(taskId)
         ?? deps.normalizeTaskId(deps.panelsByTaskId.get(taskId)?.getState()?.task.id);
       const run = normalizedTaskId ? askRuns.get(normalizedTaskId) : undefined;
-      if (!normalizedTaskId || !run || run.owner !== requestScope.getStore()) return;
+      if (!normalizedTaskId || !run) return;
       askRuns.delete(normalizedTaskId);
       run.controller.abort();
       const task = deps.readTaskRecord(normalizedTaskId);
@@ -1737,81 +1319,23 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           noticeId: `ask-stopped-${askSerial += 1}`,
         }), "render");
       }
-      return;
-    }
-    if (
-      message.type === "loopGroupChatChat:openAskDialog"
-      || message.type === "loopGroupChatChat:closeAskDialog"
-      || message.type === "loopGroupChatChat:dismissMainModelAnswer"
-    ) {
-      const normalizedTaskId = deps.normalizeTaskId(taskId)
-        ?? deps.normalizeTaskId(deps.panelsByTaskId.get(taskId)?.getState()?.task.id);
-      const task = normalizedTaskId ? deps.readTaskRecord(normalizedTaskId) : null;
-      if (!task) {
-        return;
-      }
-      syncAskThread(task, setLoopAskDialogOpen(
-        ensureAskThread(task),
-        message.type === "loopGroupChatChat:openAskDialog",
-        Date.now(),
-      ), "remember");
-      if (message.type === "loopGroupChatChat:openAskDialog") {
-        await refresh(task.id);
-      }
-      return;
-    }
-    if (message.type === "loopGroupChatChat:stopTask") {
-      await stopTask(taskId);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:submitClarification") {
-      await submitClarification(taskId, message.interactionId, message.values);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:rejectClarification") {
-      await rejectClarification(taskId, message.interactionId);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:openCommunicationFile") {
-      openCommunicationFile(taskId, message.requestId, message.path);
-      return;
-    }
-    if (
-      message.type === "saveLoopPlusAcceptancePlan"
-      || message.type === "selectLoopPlusAcceptancePlan"
-      || message.type === "deleteLoopPlusAcceptancePlan"
-    ) {
-      await saveAcceptancePlanMessage(taskId, message);
-      return;
-    }
-    if (message.type === "loopGroupChatChat:updateAcceptancePlan") {
-      await updateAcceptancePlan(taskId, message.plan);
-    }
+    },
+    "loopGroupChatChat:openAskDialog": (taskId) => updateAskDialog(taskId, true),
+    "loopGroupChatChat:closeAskDialog": (taskId) => updateAskDialog(taskId, false),
+    "loopGroupChatChat:dismissMainModelAnswer": (taskId) => updateAskDialog(taskId, false),
+    "loopGroupChatChat:stopTask": (taskId) => stopTask(taskId),
+    "loopGroupChatChat:submitClarification": (taskId, message) => submitClarification(taskId, message.interactionId, message.values),
+    "loopGroupChatChat:rejectClarification": (taskId, message) => rejectClarification(taskId, message.interactionId),
+    "loopGroupChatChat:openCommunicationFile": (taskId, message) => openCommunicationFile(taskId, message.requestId, message.path),
+    saveLoopPlusAcceptancePlan: (taskId, message) => saveAcceptancePlanMessage(taskId, message),
+    selectLoopPlusAcceptancePlan: (taskId, message) => saveAcceptancePlanMessage(taskId, message),
+    deleteLoopPlusAcceptancePlan: (taskId, message) => saveAcceptancePlanMessage(taskId, message),
+    "loopGroupChatChat:updateAcceptancePlan": (taskId, message) => updateAcceptancePlan(taskId, message.plan),
   };
 
   const postToPanel = (taskId: string, message: unknown): void => {
     if (!scopeValid()) return;
-    const scoped = requestScope.getStore();
-    if (scoped) {
-      if (scoped.taskId === taskId) scoped.panel.postDepartmentModalMessage(scoped, message as { type: string; [key: string]: unknown });
-      return;
-    }
     deps.panelsByTaskId.get(taskId)?.post(message);
-    for (const binding of bindings.values()) {
-      if (binding.taskId === taskId && validBinding(binding)) binding.panel.postDepartmentModalMessage(binding, message as { type: string; [key: string]: unknown });
-    }
-  };
-
-  const releaseBinding = (binding: ModalBinding): void => {
-    if (bindings.get(binding.rootTaskId) !== binding) return;
-    bindings.delete(binding.rootTaskId);
-    binding.images?.dispose();
-    binding.images = undefined;
-    // Cancel this display's pending question subscription; never stop the task.
-    const run = askRuns.get(binding.taskId);
-    if (run?.owner === binding) askRuns.delete(binding.taskId);
-    const thread = askThreads.get(binding.taskId);
-    if (run?.owner === binding && thread?.running) askThreads.set(binding.taskId, settleLoopAskTurn(thread, { now: Date.now(), noticeId: `modal-closed-${askSerial += 1}` }));
   };
 
   const saveAcceptancePlanMessage = async (
@@ -1886,12 +1410,11 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   const openCommunicationFile = (taskId: string, requestId: unknown, requestedPath: unknown): void => {
     const normalizedTaskId = deps.normalizeTaskId(taskId);
     const panel = normalizedTaskId ? deps.panelsByTaskId.get(normalizedTaskId) : undefined;
-    const binding = requestScope.getStore();
     const safeRequestId = typeof requestId === "string" ? requestId.trim() : "";
-    if ((!panel && !binding) || !scopeValid() || !normalizedTaskId || !safeRequestId || safeRequestId.length > 80) {
+    if (!panel || !scopeValid() || !normalizedTaskId || !safeRequestId || safeRequestId.length > 80) {
       return;
     }
-    const task = deps.readTaskRecord(normalizedTaskId);
+    const task = displayRecord(normalizedTaskId);
     const preview = task
       ? readLoopCommunicationFilePreview(requestedPath, collectLoopCommunicationPreviewRoots(task))
       : { ok: false as const, path: typeof requestedPath === "string" ? requestedPath : "", error: "missing" as const };
@@ -1934,11 +1457,6 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
 
   const present = async (task: LoopTaskRecord, focus: boolean, restoredPanel?: vscode.WebviewPanel): Promise<void> => {
-    if ((task.department || task.departmentInvalid) && !resolveDepartmentRoot(task, deps)) {
-      deps.showWarningMessage("部门任务关联无效，无法打开群聊。");
-      restoredPanel?.dispose();
-      return;
-    }
     let panel = deps.panelsByTaskId.get(task.id);
     if (panel && restoredPanel) {
       const wasActive = restoredPanel.active;
@@ -1955,9 +1473,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           void handleMessage(taskId, message, panel).catch((error) => { if (error !== obsoleteRequest) deps.showWarningMessage(error instanceof Error ? error.message : String(error)); });
         },
         onDispose: () => {
-          for (const [key, token] of allocationRequests) if (token.panel === panel) allocationRequests.delete(key);
-          const binding = bindings.get(taskId);
-          if (binding && binding.panel === panel) releaseBinding(binding);
+          const run = askRuns.get(taskId);
+          if (run?.owner && run.owner === panel) {
+            askRuns.delete(taskId);
+            run.controller.abort();
+            const thread = askThreads.get(taskId);
+            if (thread?.running) askThreads.set(taskId, settleLoopAskTurn(thread, { now: Date.now(), noticeId: `panel-closed-${askSerial += 1}` }));
+          }
           const currentPanel = deps.panelsByTaskId.get(taskId);
           if (currentPanel === panel) {
             deps.panelsByTaskId.delete(taskId);
@@ -1980,14 +1502,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       try {
         await deps.prepareModelSwitchOptions?.(task);
         if (deps.panelsByTaskId.get(task.id) !== targetPanel) return;
-        const latestTask = displayRecord(task.id);
-        if (!latestTask || latestTask.id !== task.id || latestTask.workspaceKey !== task.workspaceKey
-          || ((latestTask.department || latestTask.departmentInvalid) && !resolveDepartmentRoot(latestTask, deps))) {
+        if (!renderRecord(task.id, targetPanel, task.workspaceKey)) {
           targetPanel.showLoadingError("无法读取原任务，请从原任务标签重新打开群聊。");
-          return;
         }
-        targetPanel.setAskThread(ensureAskThread(latestTask));
-        targetPanel.update(buildLoopGroupChatPanelState(latestTask, deps));
       } catch (error) {
         if (deps.panelsByTaskId.get(task.id) === targetPanel) {
           targetPanel.showLoadingError(error);
@@ -2016,8 +1533,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return snapshot?.id === binding.taskId && snapshot.workspaceKey === binding.workspaceKey ? snapshot : null;
     }
     if (task.id !== binding.taskId || task.workspaceKey !== binding.workspaceKey) return null;
-    if (!task.department && !task.departmentInvalid
-      && deps.reconcileInterruptedTask && isLoopTaskRunOrphaned(task, deps.collectRunningTaskIds())) {
+    if (!hasRetiredDepartmentIdentity(task) && deps.reconcileInterruptedTask && isLoopTaskRunOrphaned(task, deps.collectRunningTaskIds())) {
       task = deps.reconcileInterruptedTask(task.id);
     }
     return task?.id === binding.taskId && task.workspaceKey === binding.workspaceKey ? task : null;
@@ -2075,34 +1591,21 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
 
   const refreshOpenPanelForTask = (taskId: string): void => {
-    if (!deps.panelsByTaskId.has(taskId) && ![...bindings.values()].some((binding) => binding.taskId === taskId || binding.rootTaskId === taskId)
-      && ![...deps.panelsByTaskId.values()].some((panel) => panel.getState()?.department?.role === "director")) return;
-    void refresh(taskId, { refreshDirector: true }).catch(warnRefreshFailure);
+    if (!deps.panelsByTaskId.has(taskId)) return;
+    void refresh(taskId).catch(warnRefreshFailure);
   };
 
   const refreshOpenPanels = (): void => {
-    const taskIds = new Set(deps.panelsByTaskId.keys());
-    for (const binding of bindings.values()) taskIds.add(binding.taskId);
-    for (const taskId of taskIds) void refresh(taskId).catch(warnRefreshFailure);
+    for (const taskId of deps.panelsByTaskId.keys()) void refresh(taskId).catch(warnRefreshFailure);
   };
 
   const buildMessageAction = (taskId: string, round?: number): ChatMessageAction => {
     return buildLoopGroupChatMessageAction(taskId);
   };
 
-  const completeDepartment = async (rootTaskId: string): Promise<void> => {
-    const task = deps.readTaskRecord(rootTaskId);
-    const root = task && resolveDepartmentRoot(task, deps);
-    if (!root || root.id !== rootTaskId) throw new Error("部门根任务关联无效，无法完成。");
-    if (!deps.departmentOrganizationControl) throw new Error("部门组织控制尚未接入，无法完成产研部。");
-    await deps.departmentOrganizationControl.complete(root);
-    await refresh(root.id);
-  };
-
   return {
     open,
     restore,
-    completeDepartment,
     handleMessage,
 
     continueTask,

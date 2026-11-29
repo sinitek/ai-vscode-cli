@@ -88,8 +88,6 @@ export type LoopPlusAcceptReview = {
 
 export type LoopPlusDecision = {
   status: LoopPlusDecisionStatus;
-  departmentCollaborations?: Array<{ id: string; targetLeaderTaskId: string; body: string }>;
-  departmentCollaborationIssue?: "invalid-format";
   nextStepPlan?: LoopPlusNextStepPlan;
   progressPercent?: number;
   directCompletion?: true;
@@ -408,12 +406,7 @@ function normalizeDecision(
     ...(nextStepPlan ? { nextStepPlan } : {}),
     ...(reportEventIds !== undefined ? { reportEventIds } : {}),
   };
-  if (value.departmentCollaborations === undefined) return normalized;
-  const messages = value.departmentCollaborations;
-  if (!Array.isArray(messages) || messages.some((item) => !item || typeof item !== "object"
-    || ["id", "targetLeaderTaskId", "body"].some((key) => typeof item[key] !== "string" || !item[key].trim()))
-    || new Set(messages.map((item) => item.id)).size !== messages.length) return { ...normalized, departmentCollaborationIssue: "invalid-format" };
-  return { ...normalized, departmentCollaborations: messages.map(({ id, targetLeaderTaskId, body }) => ({ id, targetLeaderTaskId, body })) };
+  return normalized;
 }
 
 function normalizeDispatchDecision(

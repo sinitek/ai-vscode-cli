@@ -380,7 +380,6 @@ test("只渲染固定中文静态页面文案", () => {
     "historySessionModeVibe",
     "historySessionModeLoop",
     "historySessionModeLoopPlus",
-    "historySessionModeDepartment",
   ].map((id) => html.indexOf(`id="${id}"`));
   assert.deepEqual(historyModeTabs, [...historyModeTabs].sort((left, right) => left - right));
   assertIncludesAll(html, [
@@ -395,8 +394,6 @@ test("只渲染固定中文静态页面文案", () => {
     'id="historySessionModeVibe"',
     'id="historySessionModeLoop"',
     'id="historySessionModeLoopPlus"',
-    'id="historySessionModeDepartment"',
-    "产研部",
     "工具设置",
     "规则配置",
     "直接执行目标 CLI 任务。",

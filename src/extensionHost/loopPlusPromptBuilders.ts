@@ -67,38 +67,10 @@ export type LoopPlusMainPromptContext = {
    * The builder does not search the workspace, task text, or other installs.
    */
   decisionHelperScriptPath?: string | null;
-  /** Validated department leader scope and the latest host-provided read-only capacity snapshot. */
-  departmentEmployeeCapacity?: {
-    rootTaskId: string;
-    leaderTaskId: string;
-    maxEmployees: number;
-    snapshot?: LoopPlusDepartmentEmployeeCapacitySnapshot | null;
-  };
-};
-
-/** Minimal structural contract shared with the department capacity pool. */
-export type LoopPlusDepartmentEmployeeCapacitySnapshot = {
-  rootTaskId: string;
-  leaderTaskId: string;
-  maxEmployees: number;
-  activeEmployees: number;
-  availableEmployees: number;
-  leaderOverflowActive: boolean;
-  canAcquireOverflow: boolean;
-  leaderAllocation?: {
-    revision: number;
-    source: "default" | "manual";
-    desiredLimit: number;
-    appliedLimit: number | null;
-    activeEmployees: number;
-    availableEmployees: number;
-    pending: boolean;
-  };
 };
 
 export type LoopPlusSubtaskPromptContext = {
   subtask: LoopSubtaskDecision;
-  departmentEmployee?: boolean;
   communicationFile: string;
   executionRole?: "backend" | "frontend" | "general";
   loopSubtaskMode?: LoopSubtaskMode;
@@ -134,87 +106,6 @@ function formatExecution(record: LoopPlusExecutionRecord): string {
 
 function formatReview(item: LoopPlusReviewItem, label: string): string {
   return `- ${label} eventId=${item.eventId} subtask=${item.subtaskId} attempt=${item.attemptId} outcome=${item.outcome} detail=${item.detail ?? ""}`;
-}
-
-function departmentEmployeeCapacityLines(
-  context: LoopPlusMainPromptContext["departmentEmployeeCapacity"],
-): string[] {
-  if (!context) return [];
-  const advisory = "Department capacity figures are advisory. Choose how many employees to dispatch based on the work, including when the balance is zero or unknown.";
-  const unknownGlobal = [
-    "Department-wide employee capacity: employee balance unknown (the latest host snapshot is unavailable or invalid).",
-    advisory,
-  ];
-  const unknownLeader = "This leader group's employee allocation: unknown (the host did not provide a valid allocation snapshot).";
-  try {
-    const snapshot = context.snapshot;
-    if (!snapshot || typeof snapshot !== "object") return [...unknownGlobal, unknownLeader];
-
-    const rootMatches = snapshot.rootTaskId === context.rootTaskId;
-    const leaderMatches = snapshot.leaderTaskId === context.leaderTaskId;
-    const globalValid = rootMatches
-      && leaderMatches
-      && Number.isSafeInteger(snapshot.maxEmployees) && snapshot.maxEmployees >= 0
-      && Number.isSafeInteger(snapshot.activeEmployees) && snapshot.activeEmployees >= 0
-      && Number.isSafeInteger(snapshot.availableEmployees) && snapshot.availableEmployees >= 0
-      && snapshot.availableEmployees === Math.max(0, snapshot.maxEmployees - snapshot.activeEmployees)
-      && typeof snapshot.leaderOverflowActive === "boolean"
-      && typeof snapshot.canAcquireOverflow === "boolean"
-      && (!snapshot.leaderOverflowActive || snapshot.activeEmployees > 0)
-      && snapshot.canAcquireOverflow === (snapshot.availableEmployees === 0 && !snapshot.leaderOverflowActive);
-    if (!globalValid) return [...unknownGlobal, unknownLeader];
-
-    const lines = [
-      "Department employee capacity (latest decision-time snapshot):",
-      `- Regular employee total: ${snapshot.maxEmployees}`,
-      `- Active employees in this department across all leaders, including overflow employees: ${snapshot.activeEmployees}`,
-      `- Available regular employee balance: ${snapshot.availableEmployees}`,
-      `- This leader group already has an overflow employee: ${snapshot.leaderOverflowActive ? "yes" : "no"}`,
-      `- Department-wide regular employee balance is zero: ${snapshot.availableEmployees === 0 ? "yes" : "no"}`,
-      "- Regular employee capacity is shared by all leaders within this department; departments with different root task ids have separate balances. Every active employee in this department, including overflow employees, counts as occupied.",
-      "- The director model does not consume employee capacity.",
-      `- ${advisory}`,
-      "- Local concurrency, file conflicts, pause, cancellation, and acceptance gates remain in force.",
-    ];
-
-    try {
-      const allocation = snapshot.leaderAllocation;
-      const validAllocation = allocation
-        && typeof allocation === "object"
-        && Number.isSafeInteger(allocation.revision) && allocation.revision >= 0
-        && (allocation.source === "default" || allocation.source === "manual")
-        && Number.isSafeInteger(allocation.desiredLimit) && allocation.desiredLimit >= 0
-        && (allocation.appliedLimit === null
-          || (Number.isSafeInteger(allocation.appliedLimit) && allocation.appliedLimit >= 0))
-        && Number.isSafeInteger(allocation.activeEmployees) && allocation.activeEmployees >= 0
-        && allocation.activeEmployees <= snapshot.activeEmployees
-        && (!snapshot.leaderOverflowActive || allocation.activeEmployees > 0)
-        && Number.isSafeInteger(allocation.availableEmployees) && allocation.availableEmployees >= 0
-        && allocation.availableEmployees === Math.min(
-          snapshot.availableEmployees,
-          Math.max(0, allocation.desiredLimit - allocation.activeEmployees),
-        )
-        && typeof allocation.pending === "boolean";
-      if (!validAllocation) return [...lines, unknownLeader];
-      lines.push(
-        "This leader group's employee allocation (advisory):",
-        `- Allocation source: ${allocation.source}`,
-        `- Desired regular employee limit for this group: ${allocation.desiredLimit}`,
-        `- Applied group limit: ${allocation.appliedLimit === null ? "not yet applied" : allocation.appliedLimit}`,
-        `- Active employees in this leader group, including overflow employees: ${allocation.activeEmployees}`,
-        `- Regular employee balance available to this leader's next dispatch: ${allocation.availableEmployees}`,
-        `- Host allocation revision: ${allocation.revision}`,
-        `- Host reports this allocation pending: ${allocation.pending ? "yes" : "no"}`,
-        "- Pending status comes from the host allocation snapshot; do not infer it from department-wide capacity changes.",
-        "- The desired value is the latest reference for planning. Applied records the reference at the latest real dispatch attempt.",
-      );
-    } catch {
-      lines.push(unknownLeader);
-    }
-    return lines;
-  } catch {
-    return [...unknownGlobal, unknownLeader];
-  }
 }
 
 function liveReviewEventId(currentEventId: string | null): string | null {
@@ -288,7 +179,7 @@ function decisionContractForPrompt(
     view: context.view,
     requiredRepairIds: context.requiredRepairIds,
     pendingUserMessages: context.pendingUserMessages ?? [],
-    interruptedSubtaskIds: context.departmentEmployeeCapacity ? undefined : context.interruptedSubtaskIds,
+    interruptedSubtaskIds: context.interruptedSubtaskIds,
     maxConcurrency: context.maxConcurrency,
   });
 }
@@ -596,7 +487,7 @@ function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext,
     ];
   return [
     "Decision helper:",
-    "Prefer the decision helper over hand-written protocol JSON. Department leaders reuse this same helper and this same frozen context.",
+    "Prefer the decision helper over hand-written protocol JSON.",
     "The helper and the host call parseLoopPlusDecisionForFrozenInput for the same frozen input and parse options. Do not copy those JSON checks into the reply.",
     ...invocation,
     "Pass one UTF-8 JSON object on stdin. Set context to the frozen context below and fields to the filled facts. template may send an empty fields object. build fields carry the conclusion basis the template lists.",
@@ -604,7 +495,6 @@ function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext,
     "If build exits nonzero, stdout is empty and stderr names the field to correct. Change that field and run build again. A field error is not a reason to hand-write the decision.",
     "When build exits 0, return that stdout unchanged as the only decision JSON. Do not wrap it, reorder it, or append another object. The host rechecks the latest runtime state and submits. Do not write scheduling state yourself.",
     "Hand-write one decision only when this CLI cannot execute tools at all. Use the tool permission and capability this CLI already has. Do not request another permission and do not switch CLIs. Protocol examples below are the fallback shape for that case only.",
-    "Department leaders that need another leader put departmentCollaborations in fields. The helper copies that array into the decision before the shared parser. Do not append it after stdout.",
     "LOOP_PLUS_DECISION_HELPER_CONTEXT",
     "```json",
     JSON.stringify(helperContext, null, 2),
@@ -613,8 +503,7 @@ function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext,
 }
 
 function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext): string | null {
-  const leader = Boolean(context.departmentEmployeeCapacity);
-  const role = leader ? "产研部组长" : "Loop+ 主审";
+  const role = "Loop+ 主审";
   if (context.reportOnly) {
     const index = renderPromptRuleIndex(`${role} · 纯报告`, [], ["loop-plus/report"], context.inlineRules);
     return index && [index, "只读本轮 FIFO 前缀中各 attempt 的报告，评估对剩余工作的影响。即使无运行项也仅返回 wait 和原序全部 reportEventIds。回执只表示已读。原冻结验收批次保留到后续决策。"].join("\n");
@@ -626,10 +515,6 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
   const needsRepair = Boolean(context.requiredRepairIds?.length || batch.some(({ item }) => item.outcome !== "completed"));
   const required: string[] = [];
   const conditional: string[] = ["common/direct", "loop-plus/blocked"];
-  if (leader) {
-    required.push("department/leader");
-    conditional.push("department/continuity", "department/collaboration", "topics/asset-license");
-  }
   if (reviewing) required.push("loop-plus/review");
   if (needsRepair) required.push("loop-plus/repair");
   else if (reviewing) conditional.push("loop-plus/repair");
@@ -648,7 +533,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
     `只返回一个决策 JSON。许可动作 ${helper.statuses.join(" / ")}。宿主负责调度、写记录与最终门禁。先读当前 attempt 报告、主沟通文件、最新任务记录。以需求、已完成交付和当前有效证据判断进度，历史任务列表仅供参考。`,
     "主任务做计划与普通调查。符合直办条件的独立小事可直接处理，简式完成仍需宿主许可。其余实现、验证及有实质风险的事项派发。独立可交付的工作按写入边界并行，扣除已占槽位与即将启动的 pending。只派返工或留有空槽，在主沟通文件记录原因。每个新会话收到自包含的目标、范围、设计约束与验证方法。",
     `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
-    `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? leader)} 只看最新 attempt，验收选序由宿主另行决定。`,
+    `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
     "读取快照中的全部新消息和报告。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
     ...(reviewing ? [
       "按冻结顺序独立检查每项真实交付。自报完成或测试通过仍需对照全部需求。非全撤销时，每个有效事件执行六项基线及所有已选专项；适用但未核实的检查标 false。失败或停止仅可判失败或有据撤销。全撤销省略 acceptance 和 acceptancePlanResults。",
@@ -660,7 +545,6 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
     ] : []),
     "本轮不打印历史 Tasklist，不调用待办或计划工具。需要在后续主决策处理不同目标时，可在继续调度的动作中附 nextStepPlan.objective 和可选 acceptanceCriteria。clarify、blocked、completed 省略该字段。",
     ...(canComplete ? [`允许简式收尾 ${helper.allowDirectCompletion ? "是" : "否"}。先逐项覆盖原始及补充需求并通过全部门禁。普通 completed 必须给 answerConclusion、finalSummary、全部通过的基线/专项和 requirementCoverage。`] : []),
-    ...(leader ? ["组长独立验收本组交付，继承根验收方案；部门和本组额度为参考，余额零或未知仍由任务需要决定。跨组协调在正常决策的 fields 提交 departmentCollaborations。"] : []),
   ].join("\n");
 }
 
@@ -710,7 +594,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
   const interrupted = context.view.running.filter(record => interruptedIds.has(record.subtaskId));
   const interruptionLines = interrupted.length ? [
     `中断待处置 ${JSON.stringify(interrupted.map(({ subtaskId, attemptId }) => ({ subtaskId, attemptId })))}`,
-    context.departmentEmployeeCapacity ? "组长可按原逻辑 ID 用 controls.reprompt 续派中断的成员，结果进入本组验收。" : INTERRUPTED_WORK_INSTRUCTION,
+    INTERRUPTED_WORK_INSTRUCTION,
   ] : [];
   const pending = context.view.pending.length > 0
     ? context.view.pending.map(formatExecution).join("\n")
@@ -719,8 +603,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ? queue.map((item, index) => formatReview(item, `queued#${index + 1}`)).join("\n")
     : "(none)";
   const blockers = context.view.blockers.length > 0 ? context.view.blockers.join(", ") : "(none)";
-  const departmentCapacityLines = departmentEmployeeCapacityLines(context.departmentEmployeeCapacity);
-  const requireAcceptedDependencies = context.requireAcceptedDependencies ?? Boolean(context.departmentEmployeeCapacity);
+  const requireAcceptedDependencies = context.requireAcceptedDependencies ?? false;
   const batchText = batchIds.length > 0
     ? batchIds.map((eventId, index) => `${index + 1}. ${eventId}`).join("\n")
     : "(none)";
@@ -763,7 +646,6 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
         ...(context.recoveryOptions?.length ? [`在现有授权内选择并验证恢复方案 ${JSON.stringify(context.recoveryOptions)}。若都不可行，在 blocker.attempts 记录依据。`] : []),
         ...(context.routingSummary ? [context.routingSummary] : []),
         ...(context.nextStepPlan ? [`前轮计划 ${JSON.stringify(context.nextStepPlan)}，以本轮指令与宿主门禁为准。`] : []),
-        ...departmentCapacityLines,
       ]),
       "Rules:", indexed,
       ...(!context.reportOnly ? [
@@ -879,7 +761,6 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     "- " + LOOP_MAIN_STALE_TASK_LIST_RULE_EN,
     "- " + LOOP_DIRECT_EXECUTION_RULE_EN,
     `Direct completion available: ${context.allowDirectCompletion === true ? "yes" : "no"}`,
-    ...departmentCapacityLines,
     "- Eligible independent trivial work may be executed directly in every decision, even when Direct completion available is no. That flag controls only the simplified final response, not permission to handle trivial supplemental work. Preserve the existing dispatch, wait, and accept rules for other work.",
     "- Only when Direct completion available is yes, the trivial-work rule is satisfied, and all original and supplemental requirements are finished, return {\"status\":\"completed\",\"directCompletion\":true,\"answerConclusion\":\"实际结果\",\"finalSummary\":\"实际操作与结果\"}. Omit subtasks, review ids, reviews, acceptance, requirementCoverage, and acceptancePlanResults. No extra independent acceptance or fabricated evidence is needed. Earlier reviewed work does not prohibit this path. Never use it to skip unreviewed events, failed or unfinished requirements, or user/project verification requirements. Otherwise use the normal completion protocol below.",
     "- dispatch starts 1 to " + subtaskMax + " new self-contained subtasks and confirms no acceptance events; acknowledge supplied reports with reportEventIds. Do not send dispatch while the acceptance batch is open, except for the explicit one-time dispatch-first check above. Do not include reviewEventId or reviewEventIds.",
@@ -1017,10 +898,9 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
         ? "Execution role: frontend. Implement the requested UI or client code with the frontend sub-model configuration. Do not switch to another role."
         : "Execution role: backend. Implement the requested code with the backend sub-model configuration. Do not switch to another role.";
   const readOnly = role === "general" || context.subtask.taskType === "general";
-  const index = renderPromptRuleIndex(context.departmentEmployee ? "产研部员工" : "Loop+ 执行子任务",
-    ["loop-plus/attempt", ...(context.departmentEmployee ? ["department/employee"] : [])],
-    [...(readOnly ? [] : ["topics/git-delivery", "topics/ui-handoff"]),
-      ...(context.departmentEmployee ? ["department/continuity", "topics/asset-license"] : [])]);
+  const index = renderPromptRuleIndex("Loop+ 执行子任务",
+    ["loop-plus/attempt"],
+    [...(readOnly ? [] : ["topics/git-delivery", "topics/ui-handoff"])]);
   if (index) return [
     `${LOOP_PLUS_SUBTASK_PROTOCOL_PROMPT_PREFIX} Complete only this attempt and write its report.`,
     readOnly ? "Execution role: general. 仅调查和汇报证据，需改动时交主任务派发编码。" : roleLine, index,

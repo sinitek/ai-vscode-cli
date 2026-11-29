@@ -8,175 +8,24 @@
 
 ## 按任务读取提示词规则（2026-11-28）
 
-Vibe、经典 Loop、Loop+ 与产研部共用随插件安装的规则库。模型收到本轮任务、角色、执行边界及相关文件索引，可以根据检查产物时发现的新情况补读。Loop+ 直接发送冻结批次、可用动作和已选验收标准，由现有决策助手及宿主核验。部门协调只在对应角色出现。
+Vibe、经典 Loop 和 Loop+ 共用随插件安装的规则库。模型收到本轮任务、角色、执行边界及相关文件索引，可以根据检查产物时发现的新情况补读。Loop+ 直接发送冻结批次、可用动作和已选验收标准，由现有决策助手及宿主核验。
 
 在 VS Code 设置中选择 `sinitek-cli-tools.promptRuleDelivery` 并重载窗口。默认 `indexed` 在本地按需读取，远程窗口自动用 `inline` 附本轮正文。也可手动选 `inline` 或用 `full` 恢复原完整提示词。包内规则缺失或版本校验失败时自动使用 `full`。普通执行遇到规则读取失败可补发一次，一次授权的员工首发拿到正文。详见[规则目录和验证记录](../design-docs/prompt-rule-index.md)。
 
 ## 当前契约（2026-11-18）
 
-配置跨窗口不使用文件锁、执行租约或共享选择快照拒绝启动；保留原子替换、同进程按 CLI 应用队列、必要读回和 runner 配置指纹隔离，写入竞争按最后完成者生效。旧条目中描述共享提交锁、租约及启动快照挡板的段落仅作历史证据，不代表现行实现。产研部仍以固定角色路线、有效档案及 Owner 身份/代次/账本/准入/排空/清理归还约束执行，不以配置选择状态代替这些授权。
+配置跨窗口不使用文件锁、执行租约或共享选择快照拒绝启动；保留原子替换、同进程按 CLI 应用队列、必要读回和 runner 配置指纹隔离，写入竞争按最后完成者生效。旧条目中描述共享提交锁、租约及启动快照挡板的段落仅作历史证据，不代表现行实现。
 
 Loop+ 决策兼容 v1 依赖快照，只有每项最新前置 attempt 满足准入且完整决策登记后才提升；先保存预留再启动，验收冻结、报告 FIFO，快照保留 attempts 供调度与恢复使用，不设父任务累计派发/重派上限。ce34ecae 免验收规则保持有效。新建和重置采用工具设置的默认模式，非法或缺省回退 Vibe，修改默认值不改变当前任务；输入框从上沿拖动，默认/最小三行，窄视图仅临时限高，确认结束后保存、取消恢复原值并保留草稿与选区。
 
 ### 工具设置按模式显示相关配置（2026-11-24）
 
-工具设置 → 常规配置中的产研部开关显示为“开启产研部 beta”。工具设置的模式开关控制相关配置项的可见性：产研部关闭时隐藏全局及工作区的组长、员工并发参考人数；Loop 与 Loop+ 均关闭时隐藏新任务默认模式、群聊气泡上限及单次派发上限。Loop/Loop+ 共用配置在任一模式开启时显示。切换开关只隐藏配置，不清除已保存的全局或工作区设置；重新开启对应模式后恢复显示。
+工具设置的模式开关控制相关配置项的可见性：Loop 与 Loop+ 均关闭时隐藏新任务默认模式、群聊气泡上限及单次派发上限。Loop/Loop+ 共用配置在任一模式开启时显示。切换开关只隐藏配置，不清除已保存的全局或工作区设置；重新开启对应模式后恢复显示。
 
 ### Webview 弹窗关闭入口
 
 AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操作的 SVG 关闭控件。沟通文件预览等弹窗通过该控件关闭，页脚仅保留提交、确认、保存等操作。关闭沿用各弹窗的取消逻辑，沟通文件预览关闭后恢复入口焦点。VS Code 原生弹窗由宿主控制。
 
-## 产研部三层协作模式
-
-- 总监群聊的“中止”关闭本部门派发并通知各组。群聊等待总监、所有组长及活动员工退出，确认占用归还并保存结果后才显示“已中止”。退出或保存待确认时可“重试中止”，继续执行保持禁用。冷启动后，宿主核对任务归属，并行中止已核实的组长，并保留尚待确认的占用。
-
-### 总监均衡分轮派工
-
-总监按业务模块或可独立交付的场景拆分同一需求，并在派单中写清通过条件和证据。每块的实现、验收及返工都归同一位组长。多个组长可以同时验收各自员工的交付，先验完的组立即汇报。总监根据各组结论核对原始及补充需求的覆盖情况。跨组集成有缺口时，由一位组长补验具体缺口。
-
-就绪且范围相容的模块在单次派发上限内同轮启动。组长人数和余额供分工参考。局部修复由一组完成，有真实依赖的工作分轮推进。同批申报的写入范围或互斥资源重叠时，宿主在启动前将具体冲突交给总监重排。
-
-### 总监群聊分配员工
-
-产研部群聊（总监视图）自动刷新，顶部工具栏移除“刷新”按钮。“分配员工”紧接在“我要提问”右侧，点击后打开弹窗。各组的员工上限和额度状态集中在弹窗内，不在左侧成员面板显示，也不提供“恢复均分”按钮。用户只需点击右下角“保存并关闭”一次，多个变更按组串行提交并等待宿主确认；全部成功后关闭，失败时保留未完成草稿以便重试，已确认项不回滚。右上角 SVG 图标负责关闭，关闭或按 Escape 不提交草稿。成功的逐组额度于该组下次派发生效，不改变部门共享总额或打断当前员工执行。组长群聊仍仅查看本组额度，不能编辑。详见[群聊接口合同](../design-docs/department-group-chat-ui-contract.md#分配员工弹窗)。
-
-### 总监中止后的继续执行（2026-11-21）
-
-用户点击一次中止，宿主负责停止整组并保存状态。停止进行中、清理失败或仍有待清理执行时，可保存澄清回答，执行继续保持暂停。总监已停止时移除中止按钮，原执行退出待确认时保留禁用的“继续执行”并说明原因。组织已持久化停止且无待清理执行时，重开后可直接继续。群聊和组织入口共用恢复检查。详见[产研部群聊交互契约](../design-docs/department-group-chat-ui-contract.md)。
-
-Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回、各组长父调度停止以及停止快照/容量持久化。任一失败保留原容量和停止门禁。显式继续恢复经身份/模块/会话核验的原组长任务，不为同一模块派生重复组长；已完成组长不依赖旧聊天标签确认其完成状态。
-
-旧版 Loop+ 组长仍绑定本地占位会话时，「继续执行」可通过最近组长回合和匹配的聊天历史恢复原生会话绑定。核验通过后沿用原任务和验收记录。冲突或写入失败时保持中止。
-
-产研部的冷启动投影、恢复核验、中止、组长会话重绑和续接结果写入插件诊断日志。成功阶段由默认开启的调试日志控制；未确认和持久化失败作为错误日志记录，关闭调试后仍可查询。日志用根任务 ID 串联各阶段，并按工具设置中的「历史保留天数」自动清理。
-
-产研部重启后，太阳标签、组长标签、群聊和标签定时刷新共用当前宿主的执行状态。重新取得默认任务目录后，缺少本地执行的标签从首屏起即为闲置，群聊显示“本宿主执行已中断”。旧员工任务保留待续接记录，仍持有本地控制器的总监继续显示运行。整组清理和显式继续沿用原有核验流程。
-
-### 群聊短标题（2026-11-19）
-
-总监群聊标题显示“产研部群聊”，组长群聊按总监任务中的模块顺序显示“组长A”“组长B”等。组长上限为 4 时，多轮派工循环使用 A、B、C、D。成员栏在组长名称中显示字母编号，组长群聊中的子任务沿用 Loop+ 的“子任务 N：标题”。页头、Webview 标签页和组长弹窗使用同一短标题，组长和子任务的对话标签悬停提示使用成员栏的完整标题。成员栏的总监行只显示角色图标和“总监”。总监群聊副标题只显示当前任务 ID，与 Loop+ 群聊一致。组长群聊副标题显示完整模块名与任务 ID。见[群聊接口合同](../design-docs/department-group-chat-ui-contract.md)。
-
-### 总监成员面板显示组长进度（2026-11-19）
-
-总监群聊移除“统一验收方案（只读）”面板。统一方案的快照名称在组长群聊的“继承产研部统一验收方案”面板展示。
-
-总监群聊成员面板在各组长的状态文案右侧显示与组长群聊一致的总体进度，如“运行中 25%”。进度随组长记录更新，无需打开组长弹窗；未创建群聊的组长不显示百分比。
-
-总监群聊各组长行直接展示对应组长群聊的 Loop+ 任务状态汇总。计数组长主任务及本组子任务，仅“验收中”不计主任务；八种标签的顺序、字色、状态背景和零值样式沿用本清单的[Loop+ 群聊状态标签](#loop-群聊状态标签)。汇总随执行更新，员工明细在对应组长群聊中查看。两个面板均不提供员工列表展开或收起功能。
-
-### 总监群聊按组长权重实时计算总体进度（2026-11-21）
-
-总监派工时为新组长模块指定其占整体目标的权重。范围变化时，总监可在增派的同一次决策中调整已登记模块的权重，调整后的总权重最多为 100%。组长进度以其权重折算，随记录更新实时计入总体进度。模块占整体 20% 且已完成 50% 时，整体增加 10 个百分点。历史模块缺少权重时，沿用总监上次保存的总体进度。整体完成后显示 100%。详见[群聊接口合同](../design-docs/department-group-chat-ui-contract.md)。
-
-### 群聊成员可见范围（2026-11-18）
-
-总监群聊显示总监及全部组长，每组展示组长主任务和本组子任务的状态数量标签。员工明细仅在组长群聊查看。组长群聊只按宿主可信当前 `state.task.id` 精确匹配 `department.leaders[].taskId`，显示本人及本组员工；未匹配时显示空状态，不回退或泄露其它组。组长行不再重复提供打开本人群聊入口；员工状态、验收定位和返回总监群聊导航保留。本组无员工沿用空组提示，主题、头像尺寸、间距、hover/focus/disabled 与窄屏抽屉保持。成员面板不再提供员工列表折叠功能。
-
-事实来源：[成员 renderer](../../../src/webview/loopGroupChatPanel.ts)、[部门渲染测试](../../../src/test/loop/departmentGroupChatPanel.test.ts)及[群聊 smoke](../../../scripts/department_group_chat_smoke.cjs)。此为显示范围修复；宿主记录/归属、workspace、taskId/instanceId 与动作授权仍按[群聊接口合同](../design-docs/department-group-chat-ui-contract.md)核验，不以浏览器过滤替代授权。
-
-### 完整提示词与组长聊天入口（2026-11-17）
-
-产研部完整传递 Loop / Loop+ 提示词，不额外设置长度上限，也不截断。Codex/OpenCode 的组长 invocation 和员工准备消息均将提示词与控制、配置消息的大小校验分开；宿主和原 worker 同步使用同一合同，沿用原 CLI runner。
-
-部门组长聊天气泡隐藏“打开 Loop 群聊”，历史恢复与实时消息一致；组长群聊仍从总监页的组长入口打开。普通 Loop/Loop+ 和总监的聊天入口保留，显示规则以宿主确认的部门角色为准，不修改历史消息或依赖会话名称。
-
-标准构建、211 项运行时、219 项界面及 39 项验证脚本回归通过；生成 Webview 的深浅双视口浏览器检查通过。隔离真实 VS Code/Codex CLI 配合本机确定性 provider 的简单任务已完成总监派发、两组组长/员工执行、事件验收、最终汇报与容量归还，不外推全部 CLI 线上模型或其它平台。交付包与完整证据见[修复计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-leader-prompt-invocation.md)。
-
-### 执行角色 CLI 准入（2026-11-17）
-
-产研部三角色支持 Loop / Loop+ 已支持的全部七种 CLI：Codex、Claude、OpenCode、Grok、DSH、Kimi Code、ZCode。角色下拉、保存、配置解析和生产准入复用 `CLI_LIST`，只沿用 CLI 启用状态、有效档案及已有模型能力校验。总监走经典 Loop，组长与员工走 Loop+；Codex/OpenCode 保留专用执行，其他五种复用原交互 runner，并纳入同一责任账本、真实会话绑定、停止和清理观察。
-
-员工执行提示明确要求在当前工作目录之外存放构建副本、缓存和临时测试日志，验收证据保存到任务约定的持久位置。隔离工作目录遗留未登记内容时保留现场，清理未经核验时保留执行名额。
-
-不再因角色使用 Grok 等 CLI 触发 `department-producer-role-or-task-invalid`。组长的本地会话键与真实 CLI 会话分开保存；员工停止后等待原 runner/输出排空及 adapter 资源清理，再归还名额。最终标准构建及 343 项相关回归通过，包含五种通用组长逐项停止后继续及混合员工；免费本机子进程/Owner socket 验证和生成页面 Chromium smoke 覆盖源码；未安装插件、未调用七种线上模型，也不将 macOS 测试外推为 Windows/Linux 验收。旧失败任务与未知所有权数据不自动改写。详见[修复计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-all-cli-execution.md)。
-
-### 启动后自动打开总监群聊（2026-11-17）
-
-新建产研部任务在总监身份、组织注册和真实会话绑定全部确认后，自动打开对应总监群聊。展示走现有记录驱动协调器，不等待页面加载完成再启动总监；展示失败只记日志，不中断已启动的组织任务。配置准备、组织注册或会话绑定失败时不打开群聊。产研部组长在启动、继续或等待澄清时都不会自动打开独立的 VS Code 群聊页；在总监群聊内点击组长入口即可打开对应弹窗并处理澄清。普通 Loop+ 群聊仍自动打开。总监自动打开的实现和验证记录见[修复计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-auto-open-group-chat.md)。
-
-### 后续修复：表单精简与首次候选加载（2026-11-17）
-
-组长、员工与 Loop+ 子模型一行保持相同选择层级，仅显示 CLI、模型及模型支持的具体力度，不再提供沿用档案力度/默认变体选项；用户选择时按实际显示力度保存，OpenCode 使用 variant 槽。去掉角色行右侧的过期说明，加载/失败状态和重试仍由底部提示及按角色按钮承担。性能警告移入全局/工作区“产研部员工最多人数”说明，面板和模式开关不再显示黄色警告。
-
-总监、组长、员工配置整体位于多行输入框下方、发送操作栏之前，与 Loop+ 主子模型同在 `input-footer`；顶部 CLI/档案/模式栏保持在输入框上方。此为布局修正，不改变角色配置、初始化或保存契约，ontology 无语义变更。
-
-布局修正验证：`npm run build` 及四个相关 Webview 文件共 25 项回归通过；`DEPARTMENT_ROLE_FORM_EVIDENCE=/tmp/department-form-below-input-20261117 node scripts/department_role_model_form_smoke.cjs` 通过，严格错误为空，1280 深色及 280 浅色均断言输入框、角色配置、发送栏的实际坐标顺序，截图已核对，无横向溢出。验证范围仍为生成页面及消息桥。
-
-修复首次模型下拉无反应：模式设置先于候选请求发送，面板批量初始化完成模型/力度/模式归一化后再请求角色候选。保持宿主身份、修订、scope/requestId 与 ABA 保护，不靠重试或切换 CLI 绕过。相关 Node 回归和生成页面 Chromium 桥接覆盖直接恢复产研部、编码切入、已有面板切入并自动修正力度；验证限定为生成 Webview 与真实宿主消息处理器，不外推已安装扩展或真实 CLI。执行与失败记录见[后续 bugfix 计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-form-initialization.md)。
-
-### 已接受修复：角色模型表单（2026-11-17）
-
-状态：`completed`（产品修复及最新主干合并已接受，最终记录仍待独立文档主审，未发布），见[本次 bugfix 计划](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-model-form.md)及[现行角色配置契约](../design-docs/department-mode.md#角色与模型配置)。总监在当前 CLI 分组直接选择模型/思考力度；组长、员工各只选择 CLI、模型、力度，OpenCode variant/effort 共用力度槽，无独立档案下拉。保留顶部当前 CLI/档案/模式栏及原主题布局。
-
-内部精确 `configId` 继续保存及冻结：同 CLI 绑定总监当前档案，跨 CLI 绑定目标 CLI 已确认激活档案；无身份明确提示，不选首档、不激活档案。候选/保存/新根 await 前后复核绑定、scope/requestId 及相关修订，旧显式异档案偏好不得隐藏沿用；偏好按工作区/总监档案隔离，保存成功才发布内存。通用精确档案 reader 和既有运行/恢复/Owner 合同保持，旧根不热迁移，总监选择须与启动实际读取一致。
-
-本项替代旧规格中“组长/员工可独立选择配置档案”的表单要求。父主审 lp5/lp8 已接受宿主 revision/ABA 防护与 UI 最终交互；总监主选择消息/存储与实际启动读取一致，角色实际载荷经生产 validator 和隔离 WorkspaceSettings 保存核对。复用宿主 build/89 项、UI build/11 项及生成生产 Webview 桥接 smoke（严格错误 []、1280 深色/280 浅色截图已主审），不称真实 EH/CLI。模式切换先失效令牌再完整同步模型控件，同 panel 先应用模型状态、四节点恢复和目标 revision/迟到回执保护保持。lp9 最新主干合并已接受，实际 HEAD `1e1c0d3e`，最终 build 通过；首次七文件 293 项一项夹具时序失败，等待 h.domReady 后重建并通过该文件 37 项，其余未变六文件 256 项复用，去重 293，非最终重跑全套。原未提交内容/权限已恢复，stash/备份保留，无推送或发布；命令、首次失败与未覆盖范围见归档计划。下方既有已接受范围与失败历史保持，旧 5469 项全量、冷恢复及主题/窄屏证据不覆盖本次新交互。
-
-### 收尾状态（Round723，截止 lp722 已独立接受）
-
-现有 feature 的实现与既定交付范围已完成，[原计划](../exec-plans/completed/2026-11/2026-11-13-feature-department-mode.md)为 `completed` 并按 2026-11 归档；最终主任务接受由主审决定，未发布。lp721 正常合入、lp722 原目录交接均已通过：原目录占用交付分支，交接输入 f787/tree4777，master ref 未改且切换前 clean，整合树 detached f787；228 原 untracked 受限归档、106 tracked 精确恢复、334 完整回滚映射。index 封口 exit1 及后续三个稳定窗口/1151 条仅 106 stat-cache 变化、零 stage 语义变化和 actor 未知均保留，详见[收尾覆盖](../runbooks/department-acceptance-coverage.md#收尾结论round723截止-lp722-已独立接受)。
-
-复用 lp715 一次标准 build 和官方 397 文件/5472 项（5469 通过、0 失败/取消、3 门控跳过、自然 exit0），复用 lp719 唯一 180 秒 mixed 冷恢复 exit0，沿原 receipts/CLOSED/容量/authority/公开 continue 与 stop/OpenCode session/move-readback/直接 worker 观察边界；总监最终业务汇报用其已有历史接受证据，不从冷场景外推。原生 Windows/Linux 缺目标条件、三 DSH live 门控及模型/崩溃/外部 writer/所有后代限制不变；ignored dist 未更新或验证匹配，不重复运行验证。下方 Round721 和更早正文保留为历史快照，当前不再待交接；完整 22 项映射未变。
-
-### 现行参考额度与协作
-
-产研部总监沿用经典 Loop，组长沿用普通 Loop+。新建根任务逐项采用工作区、全局或默认参考值，默认建议 4 名组长及 16 名员工。人数、分组额度和余额仅供模型参考，零余额或余额未知时也由模型决定派发数量。宿主记录实际占用，按执行身份确认清理后释放。
-
-组长可在有效的派发、验收等决策中附带 JSON 协作请求。总监用经典 Loop JSON 决定投递或关闭请求，并依据原始目标和组长汇报判断整体完成。普通 Loop+ 的已完成结果用于组长结算，执行清理由宿主独立确认。
-
-### 群聊成员名称
-
-产研部总监群聊和组长群聊的成员名称不再加 ☀️、🌛、⭐️ 前缀，悬停提示和员工验收定位的无障碍名称同步。保留“总／组／员”圆形头像、成员角色名称和组长及员工标题；会话标签页图标及普通 Loop/Loop+ 不变。初始渲染和实时刷新一致，见[群聊展示接口](../design-docs/department-group-chat-ui-contract.md)。下方历史图标验收保留当时的结果。
-
-### 历史状态（Round721；保留原文）
-
-- **当前接受状态（Round721，截止已接受lp719/lp720）**：lp718原目录保全及lp717三文档已接受，lp720已将c651三文档与2db保全材料正常统一；本轮正常合入完整0817→6313→1fe10c6冷恢复来源。下方lp715索引及全部22项映射作为历史保留，当前开放项以本段及[覆盖表](../runbooks/department-acceptance-coverage.md)为准；根feature继续active / in_progress，不归档。
-- **指定最终组合已接受**：lp719完整产品闭包及唯一180秒mixed cold-recovery exit0，保留lp716装配失败；原完整receipts/CLOSED后持久容量移除、原authority自然退役，仅公开continue生成唯一后继，OpenCode原native session及move/readback保持，最终公开stop收尾。直接worker退出观察不外推全部后代或总监最终业务汇报，详见[冷恢复记录](../runbooks/department-cold-start-verification.md)。新共享store/catalog与真实mixed冷链的特定缺口已关闭。
-- **复用与剩余交付**：生产仍对应lp715实际测试输入c66439cb/tree4fa24544；复用一次build及官方397文件/5472项中5469通过、0失败/取消、3门控跳过、自然exit0，lp707/717/718按未变范围复用。本轮不跑运行验证。原目录安全切准确最终接受分支及干净交接仍开放；保全接受不授予清理许可，ignored/.tmp、私有备份和其它树保护。Windows/Linux、三DSH live门控、付费模型、任意崩溃/外部writer限制不因本场景消失；原失败、受控中断、manifest勘误和强制卫生/自然退出区别保留，最终根接受仍由主审判断。
-
-### 截至lp715的接受快照（lp717来源，保留原文）
-
-- **当前接受状态（2026-11-16，lp715；round-718事实同步）**：仍为开发中/active，不归档根feature。原始目标及**全部22项补充**见[逐项覆盖表](../runbooks/department-acceptance-coverage.md)。下列旧轮次条目的“待做”仅保留当时范围，由本条及覆盖表给出当前结论。最终角色图标为部门☀️/🌛/⭐️、普通Loop/Loop+主🌛/子⭐️，成员树总/组/员及tab原名保持；早期人形图标只是历史要求。
-- **已接受后继**：lp693语义合并、lp694工作区人数、lp695主干/人数合理合并；lp697真实UI保存workspace2/6且global4/20保持、新根冻结2/6、额度3→0→3下一attempt生效、原四完整receipts/CLOSED/容量归还；lp698全Codex第二EH、lp699混合第二EH及精确旧根公开stop/原authority正常退出均已有有效结果。工作区人数逐项优先全局，只作用于新根冻结快照，旧根/恢复不热迁移。旧主题/窄屏/真实历史弹窗按未变范围复用，不再笼统称这些未运行。
-- **合理合并后官方全量已完成**：lp705冷夹具、lp707严格存储及lp709合同、lp712/713/714三修复已实际统一，测试输入 `c66439cbf5c5f2dc12a84c40f9fb8a7f29af2e3b` / tree `4fa24544d9396d91fa6c516d6cad24d19eafa35a` 一次标准build与官方397文件/5472项自然exit0，5469通过、0失败/取消、3环境门控跳过。仅五文档后继形成已接受 `0817f4519f3d5aa481af9ea64e848019da480b0e` / tree `b4d9054ad26fe49cd0d3c495c7fdb89463ebd850`。不是分批测试加总；Round698/711原失败、受控中断、manifest勘误和Owner历史超时首次停点未知保留。
-- **仍开放**：0817新共享存储提交主体与既有mixed真实冷链的最小组合补验有独立所有者，本条不消费其未审结果；原master既存脏内容保全/分类、最终安全切准确接受HEAD的交付分支与干净交接仍开放。Windows/Linux缺真实目标条件，三项DSH live/loopback门控未启用，各按其条件保留；macOS免费确定性provider结果不证明付费模型质量、任意平台/模型或崩溃/外部writer矩阵。最终根接受仍由主审判断，详见[原计划](../exec-plans/completed/2026-11/2026-11-13-feature-department-mode.md)。
-
-- round-694 工作区人数覆盖：工具设置－工作区的可选派发上限卡之后、长期记忆卡之前增加组长/员工两张同构卡，沿用原主题及响应布局。两项分别以 optional `departmentMaxLeaders`/`departmentMaxEmployees` 持久化；空值删除该项覆盖。有效值逐项按合法工作区值→合法全局值→4/20解析，数字字符串及正数取整复用公共规则，不安全/非正/布尔/空白读取继承，非空非法保存中文拒绝，无任意新增上限。原面板全局字段保持，新 `workspaceDepartmentMaxLeaders`/`workspaceDepartmentMaxEmployees` 为 number/null。scope/requestId隔离迟到保存/回执；保存复制最新设置，完整临时文件替换成功后才发布内存，失败保留已存配置并可重试。真实生产 `resolveDepartmentPromptConfiguration` 接入有效值，新根快照及后续原准入沿用该人数；本设置不热迁移已有根、不取消运行或释放未知租约。标准build、定向测试与生成Webview的Chromium fixture验证结果见现行计划本轮记录；不是最终真实EH/CLI或全量回归结论，历史失败和其它开放门禁全部保留。
-
-- round-676主干累计整合交接：来源、55条完整冷恢复实体差异路径、closure和冲突决策见[整合来源清单](../integration/department-mainline-integration/sources.json)。当前分支组合标准build通过，本轮未运行单测、CLI、EH或浏览器。组长/成员人数的工作区覆盖优先于全局配置在该整合时点尚未实现或验证（后续见round-694）；真实UI-EH/CLI组合、必要异平台、冷恢复剩余门禁和分支全量回归继续开放。根feature仍active/in_progress。
-
-- 当前显示补充合同（round-675，覆盖旧图标要求）：部门总监☀️、组长🌛、员工⭐️；普通Loop/Loop+主任务🌛、子任务⭐️。沿用部门展示优先及既有main/subtask和模式判断，不按会话名称推断；无角色普通会话不加图标。原Tab名称（如Codex2）、tooltip完整层级、身份/模式及持久会话数据不迁移。部门成员树圆形头像仍固定总/组/员，28px/12px/8px gap/4px行内边距和主题、布局、各状态/导航/关闭归焦保持不变。以下旧条目及旧emoji执行证据保留原时点事实，由本条覆盖其显示要求，不追认为新emoji通过。e0ec组合已审成果继续复用，原报告后附配置操作超时outcome=failed同样保留；本后继只做新字符的标准build、既有定向测试和1440深色/280浅色显示fixture检查，标准build通过，定向14个不同用例以未变11项+夹具修复后3项覆盖，两入口双视口通过（browserErrors=[]）；原14项首轮2失败及Tabs夹具首轮超时保留，实际结果见[角色会话说明](../runbooks/department-conversation-verification.md#round-675新角色图标显示后继)。不为图标重跑真实CLI、额度EH或冷恢复；根feature仍active/in_progress，统一产品/冷恢复合入、必要异平台、实现测试完成后的远端同步合理合并与最终合并树全量回归继续开放。
-
-- 已审额度/提示/UI-EH与角色头像局部组合（round-443，2026-11-16）：根 feature 仍为 **active / in_progress**，不是最终统一产品。保留 round-436 下述生产合同及 da47 线性历史同步修复，已纳入 e613 提示与84518c专属薄harness；不再属于“提示后继尚未合入”的旧快照。84518c标准build与新增13项（5+5+3分组）通过，run4只读复核充分证明真实总监Webview请求/匹配settled、desired/revision持久保存、下次真实新attempt应用0并在全局有余额时按本组拒绝、恢复默认后再准入，以及四份原required receipts、完整CLOSED、容量归还和四worker自然退出。原run1–4命令仍failed，修正完整driver未第五次运行；run1/2清理未知，不能用run4为早期失败清理背书。本组合标准build通过，仅补来源检查，不宣称新EH通过。详见[独立来源与证据边界](../integration/department-reviewed-allocation-avatar/README.md)。
-
-- 部门成员树角色头像补充要求（round-441已审，本候选纳入）：总监固定“总”、组长固定“组”、员工固定“员”，仅由renderDepartmentRosterPanel的明确层级角色决定；总监页与组长弹窗初始HTML/contentPatch一致，空标题、同名及待创建组长不依赖标题首字或participant.role。保留总监→组长→员工嵌套、标题左侧28px圆形、12px居中字、8px gap、4px行内边距和badge主题变量；默认/hover/focus/disabled/loading/error/空状态、组长打开、员工验收定位与返回归焦沿用原结构。普通Loop/Loop+头像、消息头像、Tab原名及👴🏻👨🏻👶🏻不变。来源标准build、3项渲染和1440深色/280浅色有界浏览器通过（browserErrors=[]），仅为显示fixture证据；详见[角色头像验证手册](../runbooks/department-member-role-avatar-verification.md)。冷恢复及第二EH后继未合入，最终额度/提示/头像/冷恢复统一产品、必要平台、远端同步合理合并和最终合并树全量回归仍开放。
-
-- 逐组员工额度生产接线候选（round-436）：默认按配置 `maxLeaders` 向上取整均分（20/4 为 5），总监手动/恢复默认经当前身份及同步持久 CAS 保存 desired；下一次真实新 attempt 先持久应用，即使随后因占用拒绝。实际 held leases 含 overflow 同时受本组/部门余额约束，仅全局零余额保留每组一次未释放 overflow。额度不是预留，保存/降低不取消员工或释放原责任。旧 controller 不覆盖额度，读端不初始化，extension 已安装既有总监端口及 Loop+ 容量 reader。独立实体标准 build、9 个不同新增 store/host/composition/生产生命周期用例通过；免费模拟 CLI 证据不等于真实 EH/UI 或最终组合。11 条已审 UI 字节保持；未合入返修冷恢复及提示 Git 后继，第二 EH、平台及最终同步/合并/全量回归仍开放。详见[逐组额度设计](../design-docs/department-employee-allocation.md)。
-
-- 模式可用性设置：全局 `settings.json` 提供 `loopEnabled` / `loopPlusEnabled` / `departmentEnabled`，仅接受布尔值，缺失或非法分别按开/开/关解析。常规设置卡片提供三个开关及产研部性能警告；宿主对新建面板任务与定时任务拒绝已关闭模式，等待配置后复核。已有 Loop/部门续接与可信组长 Loop+ producer 不受开关影响。round-332 的设置面板 Chromium smoke（1280px/280px、默认值、键盘切换、保存禁用、警告与溢出）通过；部门会话 smoke 未通过，因现有角色 Tab fixture 文案不匹配（实际 `👴🏻 Codex`，fixture 期望组织总览名称）。未证明完整 VS Code 真实 CLI 派发链。
-
-- Round 234 准入收口：同一部门余额为零且该组已有未释放超额时，不同新 attempt 在权威池同一同步授予边界明确拒绝，不留新 waiter；adapter 将明确部门拒绝作为未启动的 failed finish 送入 Loop+ 验收，不创建执行 root/tab/worker。原 held/pending 身份幂等、冲突拒绝、普通等待 API、取消及迟到复核保持；原超额尚在但余额回正时可取得常规名额，既有超额标记不提前归还。实体副本标准 build、新容量 5 项、等待兼容 9 项及定向宿主 9 项通过；宿主具名场景使用隔离受控存储和真实 pool/host/adapter，底层执行仍是确定性夹具，不代表真实原生资源、生产全树停止恢复、冷恢复、其它 CLI 或跨平台根验收。契约与命令见[部门 Loop+ 回归契约](../design-docs/department-loopplus-regression-contracts.md)。
-
-- 状态：**开发中**（2026-11-14 事实同步）。总监→真实 Loop+ 组长→员工；默认同时 4 名组长、全部门共享常规 20 名员工，零余额每组最多一个未释放超额。组织/容量、实时提示、角色配置门禁、根统一验收继承、总监中转协作、组长弹窗完整操作栏与生产归属索引已有独立模块。隔离 VS Code Extension Host 已由生产任务/会话存储恢复总监、两个同名模块组长、员工及普通会话，验证真实面板投影、完整 tooltip、模式和基本键盘切换。原会话名、编号、重命名及持久化值保持不变，仅前置 👴🏻/👨🏻/👶🏻 装饰。
-
-- 真实弹窗与窄面：round-121 修复 VS Code shell 至所属 `active-frame` 的精确同源来源识别，普通内容更新与 modal 内容共用判定；opaque child 的 source/origin/channel/task/instance 校验及宿主归属授权未放宽。隔离标准 build、同次产物 87 项回归及 macOS 深色真实 EH 通过：精确组长 sandbox srcdoc、该 completed 历史状态适用的完整操作栏（不适用操作仍隐藏）、单次 load/close 且无 stop/cancel、原入口焦点及非零阅读位置 120→120、完整可见实际 275px Webview 的 tooltip/无溢出；正常 exit 0，无残留进程或 owner marker。证据 `/tmp/sinitek-dept-conversation-J6j2qa/report.json`；主模型复看截图及新增只读 UI 静态扫描无发现，本轮文档同步不重跑。round-117 与 round-121 中间失败及强制回收仍属失败；旧深浅主题/窄屏浏览器夹具保持原边界，不代表跨主题真实 EH 或运行态工具栏。验证入口见[产研部会话验证手册](../runbooks/department-conversation-verification.md)，设计见[部门模式](../design-docs/department-mode.md)。
-
-- 独立进程 Owner：**开发中**（2026-11-14）。仅既有 process 策略的 OpenCode 员工 attempt（首次原生会话及已有原生绑定） 接通可信准备、worker 自持配置执行租约、生产仓储确认 executionSession、首次 bindExecution 后才 launch，以及有界输出回到既有解析/会话端口。准备/commit 后及 start 在途的私有 grant 前复核授权与持久绑定，adapter AbortSignal 或待启动 stream.kill 可在任务记录不变时撤销准备；grant 发出是启动/取消线性化点，迟到 ACK 不复活。重入只观察原绑定，已授权后 EH 断开不取消原执行；暂拒自定义思考工作区文件，Owner 模式不发起自动压缩。round-239 后该 process 员工路径已接真实 child close/drain、配置租约/overlay 与原 EH tab 消费者关闭回读；精确原 receipt 可进入混合员工集合观察，缺能力/失败仍 unknown 并保留占用。OpenCode leader 的首次准备及 tab-isolated parallel consumer 已另行接线，但完整真实 OpenCode 生产树、整组容量及冷恢复仍待验收。范围和验证限制见[进程启动设计](../design-docs/department-process-production-bootstrap.md)。 round-237：Ledger 责任先落盘；固定 worker 持原配置租约，以自有认证 loopback server 的无 prompt POST/GET 创建/核验唯一原生 ID，真实关闭排空后可信 builder 重建 argv，EH 两次持久回读后才一次 grant。准备/首次 ID 记录保留以拒绝失联替代重跑；新增协议夹具不等于真实模型/EH/UI 验收。本机 OpenCode 1.19.5 无模型创建/核验协议已核对。
-
-- Codex 可信 Owner launcher：round-122 复用 `CodexOwnedExecution` 与 `TrustedExecutionLauncher`，实现可信一次快照、最多 256 项不淘汰注册、新建/精确 resume、可信持久确认与 Owner 绑定双层门闩；`kind=both`，streams 同时要求物理排空和 executionDrain，实际附加资源逐项释放，失败/缺能力保持未知。隔离标准 build、33 项新增组合与 4 项 Owner 定向回归通过；受控普通 Node Owner 在启动 client 退出后仍持有原执行。这是模拟 NDJSON 与测试资源组合，尚非生产 bootstrap、首次生产绑定、真实 Codex EOF 或生产 session/tab 释放证明；共享观察仍不能据此取得专属排空能力。详见[Codex launcher 专题](../design-docs/department-codex-execution-launcher.md)及[Owner 主设计](../design-docs/department-execution-owner.md)。
-
-- 组长执行集合与清理聚合基础库已验收：按 root/workspace/leader/module/generation 精确登记组长协调执行及该代全部员工 attempt 责任，首次原生准备前落盘；组织 binding 目标包含精确员工 attemptId，使同一 subtask 的多个 attempt 分别保留完整 immutable binding；同 attempt 身份/策略替换仍拒绝。Owner slot fencing、identity v1 与 receipt index 不变，也不授权同 Owner 同代重复启动。未绑定、准备失败、unsupported 或责任不明仍保留 null/unknown，不伪造身份。可信 producer 须关闭全部准入及迟到启动授权并排空在途责任，再持久封闭；库本身不提供默认 producer，生产专用装配另见下条；completed、idle、空 Map 或普通 Promise 不证明完整。仅当前代、含组长且逐项精确绑定的已封闭完整集合可验证 selection、串行等待原 Owner 凭证，并在结束后 cold reread 身份、策略及 closure fingerprint；同 subtask 的旧 attempt 仍 live/unknown 也阻止成功。缺失、错误、unknown/conflict、取消或变化均不成功，不启动替代 Owner、不直接读磁盘 cleaned、不释放资源/容量。基础测试使用真实临时 Store 与独立普通 Node Owner 分别验证完整 attempt 聚合及旧 attempt live 阻塞；该基础库证据的 producer 仍是受控测试能力。详见[执行集合专题](../design-docs/department-leader-execution-cleanup.md)和[Owner 合同](../design-docs/department-execution-owner.md)。
-
-- 员工生产准入接线（开发中）：OpenCode/Codex 两条准备链已通过可信宿主注入能力复用 `Ledger.admit`，在配置 builder/原生准备前固定 selection 与 requirements 并登记责任；首次 session 持久化后通过 admit.bind 原子写入完整 binding/责任引用并精确回读，commit/最终复核及一次性 grant 均在同次准入内。缺能力在 builder 前拒绝，不回退旧绑定；失败和取消留责、同 subtask 多 attempt 独立保留。固定免费 Node/CLI 与测试 producer 只证明注入接线，详见[员工准入专题](../design-docs/department-employee-execution-admission.md)。
-- Codex 组长原生 Owner 端口（开发中）：可信宿主在 Ledger.admit 准备前登记组长责任，原生 session 持久化/原子 binding/原 Owner 绑定后逐轮一次性 grant；同一代次和 thread 上串行组合多个不可变 CodexOwnedExecution，完整物理及消费者排空后才准入下一轮。重复调用幂等、冲突/未知不重放，显式封闭阻止迟到授权；已授权调用跨启动宿主退出存活。该端口已由真实生产 producer/Loop+ runMain 装配；Codex 资源释放见下条，无能力仍 required/unobservable，不生成 cleaned；详见[组长原生 Owner 专题](../design-docs/department-leader-native-owner.md)。
-- Codex 组长大型工具输出（2026-11-18，源码已于 2026-11-27 归档）：白名单流数据回调在原私有 IPC 上有界分片，完整还原给原通知/事件消费者后只确认一次；物理帧仍为 64 KiB，逻辑 args 最大 8 MiB、累计未确认最多 16 MiB、每回调最多 342 片和 32 项窗口。超限、坏片、缺片或断连保持 unknown，不截断输出；原请求、grant、原 Owner receipt 和容量门禁保持。固定 worker/宿主协议回归的结果见[修复计划](../exec-plans/completed/2026-11/2026-11-18-bugfix-department-codex-large-callback.md)，安装版 EH 长输出仍需父任务集成验证；前三组历史 ACK 失败不因此被确认为同一首因。
-- 生产 producer / Loop+ 装配（开发中）：extension 真实 CREATE 凭据及组长容量/成员落盘后、scheduler 首次 pump 前开启精确执行集合；同一 producer 注入原生组长多轮端口和两条员工 admission。真实 main 使用原交互消费者/运行记录和固定独立 Owner，首次原生 thread 保存到独立 executionSession，原子 binding/原 Owner 确认后授权；后续只 resume 原 thread。真实 scheduler 停止新增调用、stop 或 EH 退出先同步封闭所有最终 grant，再等原 native drain 和原始准备/消费者责任。关闭身份回验与启动权限分离，取消/迟到准备不能复活，原生错误一次暂停不自动重放。生产 producer、仓储、组合入口、scheduler/adapter、临时 Store 和免费模拟 CLI 的隔离集成证据不等于真实模型或 EH/UI 验收；OpenCode 首次 session 已补独立准备与持久绑定，已有 binding 仍只观察；员工 process 资源桥与 leader parallel consumer 已接线，未知或缺能力的 required 项保持 unobservable，不生成 cleaned 或归还容量。Codex 资源释放与组长整组容量消费分别见后两条。详见[生产接线专题](../design-docs/department-production-execution-wiring.md)。
-- Codex 生产资源释放（开发中，round-228）：已装配员工及同 thread 多轮组长复用专属执行的真实 close、自然 pipe/readLoop、原 thread/execution lease 和消费者排空事实确认 runner/session 附加释放，保留可恢复历史。extension 在真实目标创建时登记精确不可序列化 tab 能力；原固定 worker 私有请求绑定完整身份/代次/序号，宿主等原交互消费结算，核对原 binding/对象/session 后调用实际 tab 关闭并回读，由原 Owner 按原 required 策略生成 receipt。挂起责任、失败、身份变化、EH 断连及错误确认不成功，未知不淘汰、不重放；公开 IPC 不扩权。受控生产组合及隔离安装版 EH 实际 tab 端口证据不代表真实 Codex 模型或完整 UI。已有员工 receipt 消费者仅可归还该员工租约，不新增组长/整组容量消费。详见[员工启动专题](../design-docs/department-codex-production-bootstrap.md)和[组长原生 Owner 专题](../design-docs/department-leader-native-owner.md)。
-- Codex 生产整组容量消费（开发中，round-231）：extension 实际装配唯一 producer 的封闭集合聚合；原 client 仅经原 socket 严格校验的完成观察可跨该 Owner 退出复用，禁止磁盘凭证补成功。正常结束及 stop 均先封闭最终 grant/排空责任、逐项核对全部原 receipt 和当前选择、最终冷重读，再持久移除租约并释放原组长容量。成功组回收有界宿主引用，未知/失败/缺历史责任/取消不提前归还。round-231 原始验收限定 Codex 组长/Codex 员工、同宿主从首次准备完整覆盖的新代；后续已接 Codex 组长的 Codex/OpenCode 混合员工观察及受控 OpenCode leader host，仍按原 client、完整 binding/closure 与最终冷读门禁，不等于真实 OpenCode 整树容量验收。旧代/未覆盖身份仍拒绝。详见[整组清理专题](../design-docs/department-leader-execution-cleanup.md)。
-- 根级门禁不变：生产 producer、Codex 组长真实 Loop+、既有员工 preparation 及受限整组清理路径已有受控集成证据。round-357 关闭 `continueDepartmentPrompt` 路由准备首个 await 前的停止撤销窗口；20 个 composition 用例分批通过。round-359 后继 session/Owner binding 冲突的公开 stop→continue 失败作为历史保留；round-366 后续公开 EH 已完整通过 Codex 续接、六原 Owner receipt、三代 CLOSED、容量持久归还、总监再派发及最终汇报。round-375 另通过三角色全 OpenCode 默认模型公开新建场景。round-400 后续 OpenCode 连续公开执行实际到达两次 stop/continue、A→B→C、8 Owner/4 CLOSED、C 验收、第二模块与总监汇报；但原 driver report 仍 failed，3 项修正后只读离线审计通过不是新的整次 EH 通过，并发 observer 最终源码与该 EH 快照不同。Codex 与 OpenCode 的这些限定证据均不证明冷恢复、所有平台或合并后全量回归。[整树控制说明](../design-docs/department-production-tree-control-verification.md)和[根 feature 计划](../exec-plans/completed/2026-11/2026-11-13-feature-department-mode.md)。
-
-- 2026-11-15 当前主审范围：生产来源已由 extension 的 createDepartmentProductionTaskStore 装配 Controller/Repository、identity catalog 与普通 store router；受控写入、保留/删除、墓碑保护及跨进程通信保留有分批执行事实。round-101/102 整项失败历史保留，round-100 接口/关闭屏障、round-103 正常激活退出及 round-351 真实存储协作/删除和 authority 后继 runtime 回归已接受。未支持的 import/restore/legacy 或外部写者须写前拒绝/撤销，不将旧 lifecycle host 拒绝当作生产未装配；未知来源交接、损坏恢复与真实冷宿主仍需精确验证。round-350 真实 Codex 0.167.2/安装版 EH 新建、round-366 Codex 公开 stop→continue、round-369 混合新建、round-372 默认模型混合新建及 round-375 三角色全 OpenCode 默认模型公开新建分别按其限定快照通过；均使用本机确定性 provider，不扩大为所有 CLI/平台。round-376 managed-main 工具交互是 headless 生产 one-shot host 与安装版 OpenCode 的独立证据，不是新公开 EH 或 Department Owner/容量证明。原 Owner finalizing/员工根能力的接受范围见 round-372 条目；各需求覆盖、历史失败后继和剩余门禁见[逐项覆盖表](../runbooks/department-acceptance-coverage.md)。
-- 冷宿主执行恢复（仍为 fail-closed 边界）：可信 `DepartmentExecutionRecovery` 可按完整持久 binding、原 Owner socket 与固定 selection 对 Codex/OpenCode employee 作只读观察；unknown、配置变化或 Owner 不可达保持容量并阻塞，不重放。round-410 已接受只读持久 leader identity reader 与唯一 macOS 全 Codex cold 安全拒绝场景：公开 stop 精确命中 `live-leader-unverifiable`，完整四阶段身份/责任/保留容量对照通过且无新 grant/request；原 endpoint unknown/unreachable、employee 仍 live、责任仍 open 并保留容量。该证据不授权恢复接管、Owner 清理、CLOSED 或容量释放。round-405 `invalid-recovery` 与 round-408 `unverified-leader-session-or-plan` 及其缺失对照仍是各自历史结果；它们不被合并或改写。详见[冷恢复边界](../design-docs/department-production-tree-control-verification.md#round-326冷宿主恢复边界)。
 ## Loop+ 提交与派发交接契约
 
 - 状态：`active`（2026-11-16，源码修复、公共契约及 macOS 约定范围已验收；见[已归档修复计划](../exec-plans/completed/2026-11/2026-11-16-bugfix-loop-handoff-contracts.md)）。任务写入正常返回即原子提交成功，写入/rename 失败抛错，缺失更新 null 同样拒绝交接。展示刷新异常不撤销提交。
@@ -200,16 +49,16 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 ## 同一会话切换到 Vibe
 
-- 复用 Loop、Loop+ 或产研部会话执行首个 Vibe 任务时，宿主提醒模型亲自完成任务、停止派发子任务，并直接交付结果。提示词要求退出旧模式的 JSON 编排协议。用户消息仍显示原始输入，连续 Vibe 任务按普通提示词执行。
+- 复用 Loop 或 Loop+ 会话执行首个 Vibe 任务时，宿主提醒模型亲自完成任务、停止派发子任务，并直接交付结果。提示词要求退出旧模式的 JSON 编排协议。用户消息仍显示原始输入，连续 Vibe 任务按普通提示词执行。
 - 实现见 `src/extension.ts` 和 `src/panelStateBuilder.ts`。宿主回归覆盖交互、并行及单次执行，以及原会话被替换的情况。
 
 ## 按需查阅本地运行记录
 
-- Vibe、Loop、Loop+ 和产研部的执行提示会告知模型本地运行目录 `~/.sinitek_cli/`，包括历史任务、沟通与群聊、会话消息、提示词历史和日志。仅在当前任务需要时定向只读查阅。实现见 `src/promptRuntime.ts`。
+- Vibe、Loop 和 Loop+ 的执行提示会告知模型本地运行目录 `~/.sinitek_cli/`，包括历史任务、沟通与群聊、会话消息、提示词历史和日志。仅在当前任务需要时定向只读查阅。实现见 `src/promptRuntime.ts`。
 
 ## Loop+ 子任务按需完整验收
 
-- 主任务在派发或 reprompt 新 attempt 时逐项设置 `requiresAcceptance`。每个新 attempt 缺省需要完整验收，`reprompt` 省略标记不继承旧免验收；显式 `false` 仅跳过独立交付审查。只有本轮出现可关联的最终助手回复且 CLI 调用正常结束才算子任务成功，并进入可恢复报告 FIFO；CLI 虽正常结束但没有最终回复时显示“任务中断，等待主任务重新派发。”，保留标签且不进入验收。最终回复从该次运行的 CLI 会话消息读取；普通 Loop+ 执行成功后，执行根清理异常保留独立诊断，不覆盖成功结果，部门 Owner 清理门禁不变。成功结果显示“无需验收”或“等待主任务验收”，提交报告后自动关闭该子任务标签；宿主关页异常在身份守卫不变的前提下有界重试一次，仍失败则保留标签并记录诊断。终态提示不代表报告提交或关页完成；主任务读取报告后确认准确的 FIFO 前缀并继续调度。报告未确认阻止父任务完成，不产生验收通过记录或验收次数；失败/停止仍走原验收。
+- 主任务在派发或 reprompt 新 attempt 时逐项设置 `requiresAcceptance`。每个新 attempt 缺省需要完整验收，`reprompt` 省略标记不继承旧免验收；显式 `false` 仅跳过独立交付审查。只有本轮出现可关联的最终助手回复且 CLI 调用正常结束才算子任务成功，并进入可恢复报告 FIFO；CLI 虽正常结束但没有最终回复时显示“任务中断，等待主任务重新派发。”，保留标签且不进入验收。最终回复从该次运行的 CLI 会话消息读取；普通 Loop+ 执行成功后，执行根清理异常保留独立诊断，不覆盖成功结果。成功结果显示“无需验收”或“等待主任务验收”，提交报告后自动关闭该子任务标签；宿主关页异常在身份守卫不变的前提下有界重试一次，仍失败则保留标签并记录诊断。终态提示不代表报告提交或关页完成；主任务读取报告后确认准确的 FIFO 前缀并继续调度。报告未确认阻止父任务完成，不产生验收通过记录或验收次数；失败/停止仍走原验收。
 - 判断是否免验收看结果能否直接作为报告消费、是否仍需交付质量/契约/风险/集成判断及用户或项目是否要求独立复核。可免验收例子包括有明确命令、范围、结果和未覆盖项的 bounded 测试/构建执行、带来源的只读盘点、机械报告生成、隔离诊断；需验收例子包括需要判断的代码/测试/文档/配置交付、失败归因、含糊汇报、跨任务或安全/契约风险、明确要求的复核。任务类型和复杂度都不能单独决定。简单任务直办另行判断：整项请求明确、局部低风险、结果可直接核对且无测试/构建/委派/独立验证要求时由主任务直办，不派微任务绕过验收。
 - 实现：`src/loopPlusScheduler.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopSubtaskTabs.ts`、`src/extensionHost/loopPlusDiagnostics.ts`、`src/loopPlusPromptBuilders.ts`、`src/loopGroupChatPanelState.ts`；回归覆盖派发解析、调度/恢复、报告确认门禁、身份守卫下的关页重试和默认日志诊断。详细规则见[Loop+ 子任务调度](../design-docs/loop-plus-scheduling.md#子任务是否需要完整验收)。
 
@@ -220,11 +69,11 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 ## Loop / Loop+ 等待巡检
 
 - 普通 Loop+ 主任务等待时，若运行中、修复中、验收中均为零，分钟巡检向当前宿主持有的任务提交一条系统补充需求。补充记录与主任务消息同次保存，群聊沟通中可查看。“已中断，等待续跑”由主任务处置。主任务可沿原任务续用相容会话，缺少可复用绑定时开新会话。需要新子任务接替时，将关闭旧任务和派出接替者一起提交。有后继依赖原任务时沿原 ID 续派。主任务根据接续交付验收或确认报告，满足全部条件后结案。用户中止、暂停和等待澄清遵循原恢复门禁。
-- 状态：`active`（源码实现）。扩展宿主每分钟检查空闲的 Loop+ 主任务；对已入队且符合验收条件的结果补唤醒，不等其它子任务执行完，不绕过依赖，也不抢占已有主调用。
-- 扩展宿主每分钟按本宿主执行身份巡检经典 Loop 与 Loop+ 子任务失联，并刷新已打开的群聊面板；旧有等待调度兜底仍为 5 分钟。失联后唤醒原主任务检查已有汇报和产物，由其决定验收还是沿原身份继续，不把进程退出推断为成功。
-- 经典 Loop 按成员处理失联并保留活动同级和批次门禁；批次就绪后唤醒原主循环。Loop+ 将可关联的开放 attempt 送回原验收队列，主任务可基于证据验收或继续原 attempt；真实 `failed` / `stopped` 仍按原规则处理。不能关联原任务记录的残留预留仍按失败验收处理；迟到回调不重复回报。主动停止、启动交接宽限、准备、隐藏重试与收尾不视为失联，宿主重启前任务仍须显式恢复。
-- 经典 Loop 允许在已有批次运行时接收补充需求并唤醒同一主循环；只有经写入范围、冲突组与连续来源检查无冲突的新子任务才增量并行派发。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。产研部总监复用串行唤醒，活动组长冲突时延后重判。要停止单个组长任务，从总监成员面板打开对应的组长群聊并点击“中止”。
-- 准备启动、会话/来源锁、压缩、隐藏重试和收尾仍算活动；调用刚开始的交接宽限、运行中的兄弟或手动续跑子任务会阻止失联回收，不阻止已就绪的验收。主任务停止、暂停、完成、等待澄清或达到连续失败上限时不自动复活；关闭宿主后仍须按原流程显式恢复。
+- 状态：`active`（源码实现）。扩展宿主每三分钟检查空闲的 Loop+ 主任务；对已入队且符合验收条件的结果补唤醒，不等其它子任务执行完，不绕过依赖，也不抢占已有主调用。
+- 扩展宿主以一个共享的 3 分钟巡检时钟检查经典 Loop、Loop+ 子任务失联及 Loop+ 主任务恢复，并刷新已打开的群聊面板；没有独立的 5 分钟巡检兜底。失联后唤醒原主任务检查已有汇报和产物，由其决定验收还是沿原身份继续，不把进程退出推断为成功。
+- 经典 Loop 按成员处理失联并保留活动同级和批次门禁，批次就绪后唤醒原主循环。普通 Loop+ 将失联的开放 attempt 交回原验收队列。主任务按已有报告和产物验收，可通过或沿原逻辑 ID 安排返工。用户停止父任务时仍单独对账，已停止的结果保留停止语义。启动准备、隐藏重试、收尾和活动同级保留原执行身份。
+- 经典 Loop 允许在已有批次运行时接收补充需求并唤醒同一主循环；只有经写入范围、冲突组与连续来源检查无冲突的新子任务才增量并行派发。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。
+- 准备启动、会话/来源锁、压缩、隐藏重试和收尾仍算活动；调用刚开始的交接宽限、运行中的兄弟或手动续跑子任务会阻止失联回收，不阻止已就绪的验收。主任务停止、暂停、完成或等待澄清时不自动复活；Loop+ 恢复不受累计失败次数限制，经典 Loop 仍遵守连续失败上限。关闭宿主后仍须按原流程显式恢复。
 - 实现：`src/loopWaitWatchdog.ts`、`src/extension.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`。回归：巡检时钟、两种模式等待/失联/续跑/迟到回调，以及本机子进程异常退出隔离集成测试。
 
 ## Loop+ 遗留运行状态的显式继续
@@ -239,7 +88,7 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 - 状态为 `active`（源码实现；前置尝试检查不等于最终验收）。`1.10.4` 是旧方案；工作树 `package.json` 的 `1.10.5` 是当前未提交、未发布的候选。主任务独立验收、macOS 全量回归和隔离 Extension Development Host 集成验证仍待完成；Git 提交推送须在验收后审定交付范围、分支和远端。[在途计划](../exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)
 - 主模型获得由冻结批次和调度状态派生的决策示例。开放批次优先按序 `accept`，仅报告回合按 FIFO 前缀用 `wait` 精确回执，宿主显式开窗时可预检并一次派发全部可立即启动的独立新任务。宿主持有队列和预检权威，保留冻结顺序、真实验收归属、失败返工及全局完成门禁。
-- 主模型和复用同一主提示的产研部组长优先调用扩展安装目录中的 `dist/loopPlusDecisionHelper.js`。先 `template --status`，再 `build --status`；标准输入是一份 UTF-8 JSON，含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId、subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务、协议纠正和复用同一提示的产研部组长；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试，成功后原样提交 stdout。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限。生成器与宿主通过 `parseLoopPlusDecisionForFrozenInput` 使用同一冻结解析选项，提示层不复制 JSON 检查规则。宿主按最新运行状态复核后再提交。
+- 主模型优先调用扩展安装目录中的 `dist/loopPlusDecisionHelper.js`。先 `template --status`，再 `build --status`；标准输入是一份 UTF-8 JSON，含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId、subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务及协议纠正轮次；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试，成功后原样提交 stdout。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限。生成器与宿主通过 `parseLoopPlusDecisionForFrozenInput` 使用同一冻结解析选项，提示层不复制 JSON 检查规则。宿主按最新运行状态复核后再提交。
 - 拒绝分为 `format`、`validation`、`state`。诊断提供受控原因码、适用字段路径或候选对象行列；解析与续跑提示仅推荐合法且兼容的 `backend`、`frontend`、`general`。失败返工逐项对应实际失败 review；独立剩余工作归属 `independentSubtaskIds`。脱敏日志只记录受控诊断及恢复状态，不记录回复正文、prompt、自由文本拒绝理由、凭据或本地路径。
 - 同一批派发中，未结清逻辑 ID 的首个有效候选记为 `active_subtask` 并占用本批 ID，其后相同逻辑 ID 记为 `duplicate_subtask`。同批其它新 ID 仍可接受，已接受 attempt 不重放。`invalid_spec`、`duplicate_attempt`、`parent_stopped`、`completed` 和依赖拒绝保持原分类；停止或完成后的相同 ID 不改记为重复。`loop-plus-dispatch-rejected` 只保留 `rejectedCount` 与白名单 `reasonCounts`。`state.dispatch.rejected` 的协议拒绝另保留 `decisionStatus`（`dispatch` 或 `accept`）和 `collisionCounts`（这两项的 0–99 整数）。继续提示只追加受控来源和这两项计数。这两条持久摘要不含子任务 ID、attempt ID、任务 ID、prompt、路径或自由文本。`loop-plus-dispatched` 仍可记录被拒绝项身份。决策解析继续拒绝同一决策中的重复 ID。详见[派发碰撞分类与脱敏摘要](../design-docs/loop-plus-scheduling.md#派发碰撞分类与脱敏摘要)。
 - 初次协议拒绝计为第 1 次失败，不占自动续跑名额；原主任务会话最多自动请求三次新决策，第四次连续拒绝进入 `needs-review`，保留最新受控原因、未确认结果和调度预留，不宣告完成。自动续跑不清零计数、不提升子任务、不消费报告，并保留冻结队列。完整接受有效决策或用户显式继续获准（可附补充说明）后重置预算；手动请求不占自动名额。部分接受保留已提交结果和计数；旧暂停记录可回退安全通用提示。停止、runner 确认取消、释放或完成后不再发起自动续跑。两类安全日志字段见[调度设计](../design-docs/loop-plus-scheduling.md#协议失败后的自动续跑)。
@@ -316,14 +165,13 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 - 状态：`active`（2026-11-11）。经典 Loop 群聊的主任务、子任务成员状态统一显示中文：运行中、待启动、已完成、已跳过、已阻塞、待复核、执行失败、已停止；首次渲染与实时刷新保持一致。
 - 复用 Loop+ 的 VS Code 主题语义色：运行中为蓝色，已完成为绿色，待启动、已阻塞、待复核及执行失败为橙色，已停止、已跳过使用主题次要文字色；不硬编码色值。Loop+ 的“已收口”“验收中”“验收成功”“验收失败”等文案保留。
 - 仅调整状态展示，不改变任务状态、调度、验收或权限语义，无需更新 ontology。实现：`src/webview/loopGroupChatPanel.ts`、`src/webview/loopGroupChatPanelRenderer.ts`、`src/webview/loopGroupChatPanelStyles.ts`；回归：`src/test/loop/loopGroupChatPanel.test.ts`、`src/test/loop/loopPlusGroupChatPanel.test.ts`。
-- 普通 Loop+ 群聊的「待启动」后显示当前未满足的直接依赖，例如「待启动 依赖[子任务 2、子任务 5]」。编号与成员列表一致，依赖满足后刷新即移除；仅因并发或写入冲突排队时不显示依赖。经典 Loop 和产研部群聊不变。依赖判断复用[调度快照](../design-docs/loop-plus-scheduling.md#阻塞观测与恢复)，不改变调度。
+- 普通 Loop+ 群聊的「待启动」后显示当前未满足的直接依赖，例如「待启动 依赖[子任务 2、子任务 5]」。编号与成员列表一致，依赖满足后刷新即移除；仅因并发或写入冲突排队时不显示依赖。经典 Loop 群聊不变。依赖判断复用[调度快照](../design-docs/loop-plus-scheduling.md#阻塞观测与恢复)，不改变调度。
 - 普通 Loop+ 的待启动子任务在所有直接前置的最新尝试执行成功后自动参与调度。有可用并发名额且无写入冲突时立即启动。验收或免验收报告确认继续按原流程处理。详见[前置满足条件](../design-docs/loop-plus-scheduling.md#前置满足条件)。
 
 ## Loop / Loop+ 总体进度
 
 - 状态：`active`（2026-11-08）。主模型在每次验收成功提交后评估总体完成度，任务记录保存 0–99 的模型判断值；补充需求可使进度重新校准。未成功提交的验收不更新进度，最终完成门禁成功后置为 100%，停止、暂停和续跑保留原值。
 - 经典 Loop（2026-11-09）在一个批次全部结束、准备下一批次的有效主任务决策中返回 `progressPercent`，根据全部需求、子任务汇报与剩余工作判断 0–99% 总体进度，不按子任务数或批次数推算，不增加主模型验收。首次拆分从 0% 开始，最终完成设为 100%，停止、暂停和续跑保留 `loopProgressPercent`；与 Loop+ 的 `loopPlusProgressPercent` 独立保存。
-- 产研部总监根据全部需求、收到的组长汇报与剩余工作，在每次有效决策 JSON 中估算 `progressPercent`。等待其余组长时也可更新。宿主保存到 `loopProgressPercent` 后刷新总监群聊工具栏。旧输出缺失字段时沿用上次值，组织完成门禁通过后显示 100%。
 - 两种模式的群聊副标题只显示任务 ID；左侧主任务成员标题显示“主任务 N%”，标题栏中止按钮左侧也展示较大字号进度。五档背景配色对应 [0,20)、[20,40)、[40,60)、[60,80)、[80,100]，使用 VS Code 主题语义色，窄屏保留进度与中止按钮相邻。缺失或非法历史值按 0% 展示，未完成记录最多显示 99%。
 - 实现：`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/loopTaskStore.ts`、`src/panelStateBuilder.ts`、`src/webview/loopGroupChatPanel.ts`；回归：Loop+ 决策、编排、任务状态投影和群聊面板测试。
 
@@ -345,7 +193,7 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 - 普通 Loop / Loop+ 群聊底部常驻 25px 状态栏，不遮挡聊天记录或窄屏成员抽屉。计数随群聊刷新更新，按子任务最新成员状态去重，不计入主任务。
 - 经典 Loop 显示「运行中」「待启动」「已完成」。Loop+ 显示「运行中」「待验收」「验收中」「已验收」；暂停的验收归入「待验收」，验收通过或失败均归入「已验收」，撤销与免验收不计入。
-- 无有效快照时不显示误导性的零值；产研部群聊维持原样。不改变调度、验收流程或持久化规则。
+- 无有效快照时不显示误导性的零值；不改变调度、验收流程或持久化规则。
 
 ## Loop / Loop+ 切模型弹窗
 
@@ -369,7 +217,6 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 ## AI 对话 Tab 任务摘要
 
-- 产研部总监 Tab 与 Vibe 共用异步 AI 摘要。新建任务和用户提交的续接需求均使用原始需求，历史会话展示已保存的摘要。组长 Tab 悬停显示「组长A · 报表模块」这样的成员标题。产研部子任务完全复用 Loop+ 的 Tab 标签和悬停提示，例如「子任务 1：导出接口」，不显示姓名。
 - 2026-11-11：Vibe 与 Loop/Loop+ 主任务保留以下 AI 摘要行为，主任务悬停展示归纳后的任务摘要，不固定显示“主任务”；只有子任务直接投影群聊成员完整标题“子任务 N：标题”（如“子任务 517：恢复SpreadJS本体源码构建与前端接入路线”），编号与群聊一致，不套用 AI 摘要的 30 码点上限。按当前 Tab 的任务/子任务元信息定位，历史消息缺元信息时可由同 CLI 的持久化执行 session 绑定恢复；缺少对应子任务时不展示旧 AI 摘要。只有子任务跳过 AI 摘要生成；主任务沿用用户提交快照、内部轮次去重及任务根需求回退，不改变现有悬停时长、浮层交互和 Tab 布局。
 - 状态：`active`（2026-11-07）；用户：多会话并行的 AI 对话使用者；运行时与浮层已实现并经主审。现有提示词截取标签保留，不冒充 AI 摘要。
 - 每次新的用户可见任务提交都在 Loop 改写前捕获需求，在共同 `runPrompt` 取得实际配置执行租约后异步归纳并更新 Tab 摘要，不等完成、不阻塞任务；已有摘要或历史会话继续执行也可更新。可选 `ConversationTabSummary.taskSummary` 为最多 30 个 Unicode 码点的中文纯文本，提示要求简体中文。同一任务的内部调度/重试、空白 Tab、hover、刷新和仅恢复旧历史不重复生成；并发 2、总容量 32、活动调用超时 20 秒，失败/超时/溢出保留上次有效摘要（从未成功则缺失），同次提交不重试，不用原提示截断伪造。
@@ -414,7 +261,7 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 ## 群聊成员面板排序
 
-- Loop、Loop+ 和产研部群聊的成员面板始终把本群主任务放在首位，下方子成员按加入顺序倒排，最新的在最上面。产研部总监视图倒排组长，组长视图倒排本组员工。
+- Loop 和 Loop+ 群聊的成员面板始终把本群主任务放在首位，下方子成员按加入顺序倒排，最新的在最上面。
 
 ## Loop / Loop+ 运行中成员打开对话
 
@@ -471,14 +318,13 @@ Loop+ 冷态中止还必须确认总监取消、根及模块停止状态读回�
 
 - 自动派发或人工续接的子任务成功后，先持久化完成汇报或验收事件，再清理完成时捕获且身份仍匹配的旧 Tab，不等同会话的前序压缩；随后按原条件在后台压缩子会话。压缩按会话串行，同会话续接等待压缩，主任务验收和独立子任务不等待后台压缩。
 - 压缩失败或跳过不影响关页；回报或完成事件提交失败则保留 Tab，不放行成功压缩。清理使用完成时标签快照，保护新增、换绑、替代及运行中标签。关闭未生效时记录失败，会话及聊天历史继续保留。冷恢复仅用已持久化且身份匹配的回执恢复调度，不重放通知、关页或压缩。
-- 产研部普通 Loop+ 员工沿用这套自动关页规则。每位组长成功结算并保存结果后，自动关闭本次执行的 🌛 会话标签。暂停、失败或待复核的组长保留标签，☀️ 总监标签由用户手动关闭。组长群聊和交付记录可继续查看。历史专属 Owner 执行按原 Owner 清理回执结算。
 - 实现：`src/loopSubtaskAutoCompact.ts`、`src/loopSubtaskLifecycle.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopSubtaskTabs.ts`；回归覆盖顺序、压缩失败、回报失败、会话串行和标签保护，纳入 `npm run verify:loop-plus`。
 
 ## Loop / Loop+ 中断后继续执行
 
 - Loop+ 主任务因宿主中断而记录为 `stopped` + `runtimeInterrupted`、且调度快照为空闲时，群聊仍显示任务已暂停且未完成，不显示为空闲；用户通过「继续执行」显式恢复，宿主重开不自动运行。
 - 子任务停止或失败时仍保留 Tab；重新执行并成功完成后，自动清理同一父任务、同一子任务的当前及更早闲置 Tab，不删除 CLI 会话和聊天记录，不关闭运行中或更新的替代 Tab。Loop+ 主模型 `close` / `reprompt` 可以升级此前停止请求；恢复后缺少旧 attempt 句柄时仍清理对应旧 Tab。实现：`src/extensionHost/loopSubtaskTabs.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopPlusOrchestration.ts`；回归：`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。
-- 普通 Loop / Loop+ 续跑在准备时读取配置，并使用原生会话绑定及 runner 指纹匹配会话。部门续跑核验原任务固化的角色档案及持久代次身份。历史的配置锁超时续跑方案见已归档计划。
+- 普通 Loop / Loop+ 续跑在准备时读取配置，并使用原生会话绑定及 runner 指纹匹配会话。历史的配置锁超时续跑方案见已归档计划。
 - 续跑提前拒绝、原配置恢复失败和启动异常后，宿主发送明确收尾回执并刷新实际任务状态；“继续执行”可再次弹窗，不依赖相同 HTML 补丁重建按钮。同一请求确认只提交一次，同一任务准备续跑时拒绝重复启动。
 - 实现：`src/config/sharedRuntimeConfig.ts`、`src/config/configService.ts`、`src/extension.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/webview/loopGroupChatPanel.ts`；回归：`src/test/config/sharedRuntimeConfig.test.ts`、`src/test/config/configService.test.ts`、`src/test/loop/loopGroupChatCoordinator.test.ts`、`src/test/loop/loopGroupChatPanel.test.ts`、`src/test/extensionHost/extensionHostExtractionContracts.test.ts`。
 
@@ -535,7 +381,7 @@ Loop+ 主、子调用直接捕获本次宿主的真实完成记录；即使共�
 
 工具设置当前 UI 采用“常规配置”“AI任务配置”“工作区”“通知设置”“自动修复”五个 Tab；历史保留天数和 CLI 工具开关归入“常规配置”，人工交互、人工交互超时、执行后自动压缩上下文、Loop 参数及 Loop/Loop+ 单次派发上限归入“AI任务配置”，CLI `spawn ENOENT` 归入“自动修复”；插件初始化会对尚未解析的裸命令自动执行一次同样的修复。
 
-AI 对话面板的“使用说明”弹窗展示模式说明，将 Markdown 内容独立、同步解析为“模式 / 使用说明”两列表格，原始 HTML 转义为文本，链接仅保留 HTTP(S)；介绍 Vibe、Loop、Loop+、产研部的任务执行方式。产研部说明包含 ☀️ 总监（Loop）协调汇总、🌛 组长（Loop+）派发验收、⭐️ 员工具体执行，以及常规配置中的开启入口、模式与角色配置、全部 CLI 混合搭配和总监群聊进度入口。表格复用聊天 Markdown 的主题边框、表头和斑马行，说明自动换行，弹窗随内容高度自适应；表格下方提供《携宁 CLI 助手 - 教程》链接，点击进入语雀详细教程。不再展示“安装”页签、CLI 安装命令及环境变量清理说明。其他安装入口不受影响。实现见 `src/webview/viewContentHtml.ts`、`src/webview/viewContentStrings.ts`、`src/webview/viewContentStyles/overlaysModals.ts`；回归见 `src/test/webview/loopPlusModeHelp.test.ts`、`src/test/webview/cliPageStaticRenderCoverage.test.ts`。
+AI 对话面板的“使用说明”弹窗展示模式说明，将 Markdown 内容独立、同步解析为“模式 / 使用说明”两列表格，原始 HTML 转义为文本，链接仅保留 HTTP(S)；介绍 Vibe、Loop 和 Loop+ 的任务执行方式。表格复用聊天 Markdown 的主题边框、表头和斑马行，说明自动换行，弹窗随内容高度自适应；表格下方提供《携宁 CLI 助手 - 教程》链接，点击进入语雀详细教程。不再展示“安装”页签、CLI 安装命令及环境变量清理说明。其他安装入口不受影响。实现见 `src/webview/viewContentHtml.ts`、`src/webview/viewContentStrings.ts`、`src/webview/viewContentStyles/overlaysModals.ts`；回归见 `src/test/webview/loopPlusModeHelp.test.ts`、`src/test/webview/cliPageStaticRenderCoverage.test.ts`。
 
 AI 对话消息区在内容更新前距离底部不超过 75px 时自动置底；超过 75px 时保留当前阅读位置，可通过“回到底部”按钮恢复跟随。聊天搜索结果锚定时不自动置底。执行流面板保留独立的 50px 自动跟随阈值。
 
@@ -581,7 +427,7 @@ Loop+ 主模型每次落地验收时，必须为每个完成事件、固定六�
 
 配置跨窗口可读取目标原生配置路径旁的原子提交记录。记录保存档案 ID、版本及摘要。显式应用成功后发布版本。心跳只读取已提交的选择。面板和排队请求使用准备时读到的配置。首次迁移识别已匹配原生文件的档案。保存当前档案与按需应用沿用服务内按 CLI 串行，跨窗口由最后完成写入生效。
 
-任务启动与修复重试沿用进程内配置应用等待、必要读回及各 CLI 的启动验证。runner 和 Codex 共享池按启动档案、配置及认证指纹隔离连接。部门任务额外校验固化角色档案及其原会话和 Owner 身份。配置锁、共享执行租约与所见选择快照拒绝已于 2026-11-18 移除。实现见 `src/config/sharedRuntimeConfig.ts`、`src/config/configService.ts`、`src/sessionMessageActions.ts` 和 `src/extension.ts`。
+任务启动与修复重试沿用进程内配置应用等待、必要读回及各 CLI 的启动验证。runner 和 Codex 共享池按启动档案、配置及认证指纹隔离连接。配置锁、共享执行租约与所见选择快照拒绝已于 2026-11-18 移除。实现见 `src/config/sharedRuntimeConfig.ts`、`src/config/configService.ts`、`src/sessionMessageActions.ts` 和 `src/extension.ts`。
 
 AI 对话面板读取 Codex 当前 `config.toml` 的根级 `model` 作为配置默认模型：有值时替代空值“默认”项，并与 `~/.sinitek_cli/models.json` 中的用户管理模型按大小写不敏感规则去重；用户显式选择优先，配置缺失或读取失败时保持旧行为。实现见 `src/cli/codexConfigModel.ts`、`src/extensionHost/cliModelSelectionStrategies.ts`、`src/extensionHost/modelSettings.ts`、`src/webview/viewContentScript/modelManager.ts`；回归见 `src/test/cli/codexConfigModel.test.ts`、`src/test/extensionHost/cliModelSelectionStrategies.test.ts`、`src/test/webview/grokmodelselection.test.ts`。
 
@@ -629,9 +475,7 @@ Loop+ 拆分模式兼容已保存前端模型或档案、但省略同 CLI 身份
 
 模型选择写入不受永久 `executionLocked` 限制；该锁仍只保护 CLI 切换旁路。回归见 `src/test/session/conversationTabModelSelection.test.ts`。
 
-点击普通 Loop / Loop+ 主任务标签或产研部总监标签会打开对应群聊。标签已经选中时，再次点击或按 Enter / Space 同样打开。产研部组长标签只切换 AI 对话会话，重复点击或按 Enter / Space 不打开群聊。从总监群聊的成员列表可进入组长群聊。子任务标签、普通会话标签和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。实现见 `src/webview/viewContentScript/messageRendering.ts`，回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`。
-
-产研部 ☀️ 总监标签在任务失败、待复核、停止和完成后继续保留，用户可在关闭按钮可用时手动关闭。工作区重载保留此保护，员工标签仍在成功交接后回收。回归见 `src/test/session/sessionTabCliSwitch.test.ts`。
+点击普通 Loop / Loop+ 主任务标签会打开对应群聊。标签已经选中时，再次点击或按 Enter / Space 同样打开。子任务标签、普通会话标签和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。实现见 `src/webview/viewContentScript/messageRendering.ts`，回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`。
 
 打开群聊时优先切换页面：首次打开先显示“正在加载群聊…”及动画，首帧绘制后再准备模型选项、读取群聊并构建内容；大量 Markdown 分批挂载，完成后收起加载提示。已打开的群聊立即显示已有内容，连续点击合并加载，关闭页面后丢弃迟到结果。加载失败显示原因并可重试。主任务入口同步标签状态时省去普通聊天的即时重复重绘；每次群聊状态构建对同一 transcript 仅读取一次，下次刷新重新读取。实现与验证边界见 `.ch/docs/design-docs/loop-group-chat-state-boundaries.md`。
 
@@ -772,7 +616,7 @@ ZCode 配置页默认使用 JSON：首次打开、切换档案和导入范例均
 
 ## 当前清单
 
-历史会话模式筛选：“历史记录 → 历史会话”按“全部、Vibe、Loop、Loop+、产研部”标签筛选，并可与关键词搜索叠加。分类按同 CLI 的可信会话/任务绑定确定：Loop/Loop+ 标签仅显示各自主任务，产研部标签仅显示总监根任务；全部保留 Vibe 和各模式主任务，隐藏 Loop/Loop+ 子任务及产研部组长、员工等内部任务。未绑定的旧记录保守归入 Vibe，不按标题猜测；模式选择在弹窗内切换页签和重开时保留，重新初始化默认“全部”。Loop+ reviewer 内部协议提示不作为会话标题；旧记录优先从同 CLI 的任务 `rootPrompt` / 子任务提示词恢复，否则读取同会话消息，跳过内部协议、“我要提问”和空白用户消息，恢复首条有效用户提示并持久化补齐 `firstPrompt` 与空/未命名/协议标签；保留自定义标题，无法恢复时隐藏协议并回退到“未命名会话”。协议提示不进入首提示或角色缓存。角色缓存按 CLI/主子任务身份和消息数量校验，能识别同一消息数组原位追加。实现见 `src/historySessionMode.ts`、`src/extensionHost/sessionTabs.ts`、`src/webview/viewContentHtml.ts`、`src/webview/viewContentScript/historyPanels.ts`、`src/webview/viewContentScript/settingsAndOverlays.ts`、`src/test/session/historySessionMode.test.ts`、`src/test/session/historySessionProjection.test.ts`、`src/test/webview/clipagescriptruntimecoverage.test.ts`；验证：`npm run build` 及本计划记录的定向单测。
+历史会话模式筛选：“历史记录 → 历史会话”按“全部、Vibe、Loop、Loop+”标签筛选，并可与关键词搜索叠加。分类按同 CLI 的可信会话/任务绑定确定：Loop/Loop+ 标签仅显示各自主任务；全部保留 Vibe 和各模式主任务，隐藏 Loop/Loop+ 子任务。未绑定的旧记录保守归入 Vibe，不按标题猜测；模式选择在弹窗内切换页签和重开时保留，重新初始化默认“全部”。Loop+ reviewer 内部协议提示不作为会话标题；旧记录优先从同 CLI 的任务 `rootPrompt` / 子任务提示词恢复，否则读取同会话消息，跳过内部协议、“我要提问”和空白用户消息，恢复首条有效用户提示并持久化补齐 `firstPrompt` 与空/未命名/协议标签；保留自定义标题，无法恢复时隐藏协议并回退到“未命名会话”。协议提示不进入首提示或角色缓存。角色缓存按 CLI/主子任务身份和消息数量校验，能识别同一消息数组原位追加。实现见 `src/historySessionMode.ts`、`src/extensionHost/sessionTabs.ts`、`src/webview/viewContentHtml.ts`、`src/webview/viewContentScript/historyPanels.ts`、`src/webview/viewContentScript/settingsAndOverlays.ts`、`src/test/session/historySessionMode.test.ts`、`src/test/session/historySessionProjection.test.ts`、`src/test/webview/clipagescriptruntimecoverage.test.ts`；验证：`npm run build` 及本计划记录的定向单测。
 
 Claude Loop 子任务使用 `bypassPermissions` 执行；Claude 交互请求显式启用 `TaskCreate`、`TaskUpdate`、`TaskList`、`TaskGet`、`TaskStop`，不依赖默认模型是否开放任务跟踪工具；隔离项目指令时仅屏蔽 `project/local` settings，不屏蔽用户级 MCP 与工具配置。`allowedTools` 表示免审规则和任务工具 opt-in，不是完整工具白名单；实际工具是否可用还取决于 CLI 暴露、服务连接与网络。实现与回归见 `src/interactive/claudeRunner.ts`、`src/interactive/claudeTaskList.ts`、`src/test/interactive/claudeRunner.test.ts`。
 
@@ -832,7 +676,7 @@ Kimi Code ACP 收到 `session/prompt` provider 错误时保留服务端消息；
 | AI 对话 / Grok | 语义回放与工具调用摘要 | active | 终端用户 | `.ch/docs/references/cli-runtime-reference.md#Grok Build`、`.ch/docs/runbooks/grok-model-config.md#语义回放与工具气泡` | `src/interactive/grokToolCallStream.ts`、`src/interactive/grokReplayStream.ts`、`src/interactive/grokRunner.ts`、`src/extensionHost/promptInteractiveRuntime.ts` | `npm run build`；Grok 协议、聚合、回放、runner、宿主及 Webview 回归；隔离真实 Grok 与 Chromium 验证 | 按会话/回合/toolCallId 聚合工具，回放通常仅开始和结束，聊天按同 ID 更新一个摘要；空进度、描述性结果和重复状态不追加。已知 UTF-8 输出无损解码、等价字段及重复文本内容去重，保留差异、错误、截断与非文本。原生/todo 计划更新任务列表；过滤通知仍更新独立活动时间。停止先排空未完成调用，拒绝迟到记录；缺 ID 与未知结构保守保留。历史存档不改写，JSONL 导出沿用语义记录。 |
 | AI 对话 / Grok | 原生任务计划与 todo 增量同步 | active | 终端用户 | `.ch/docs/runbooks/grok-model-config.md#任务列表来源与排查`、`.ch/docs/references/cli-runtime-reference.md#Grok Build` | `src/promptRuntime.ts`、`src/interactive/grokAppServerProtocol.ts`、`src/interactive/grokToolCallStream.ts`、`src/interactive/grokReplayStream.ts`、既有 `taskListUpdate` 和任务浮层 | `npm run build`；Grok 协议/工具/回放/runner 与 prompt、宿主、任务浮层相关回归 151/151；隔离真实 Grok 1.0.62 + 本地 API；生产 Webview Chromium 桌面/窄屏交互 | 标准 ACP `session/update` 的 `plan.entries` 为完整任务列表，成功 `TodosUpdated.todos` 同样是完整结果。识别原生工具元数据与 TodoWrite variant；缺少完整成功输出时才按 ID 与默认 merge 合并，替换/空列表清空。失败或取消保留错误，重复终态、异会话和跨回合隔离，原生/派生计划去重。普通多步任务提示引导原生 todo_write，描述默认中文；单步可省略。复用原浮层、主题和文案，运行中全完成仍显示，结束/停止清空，Tab 独立，Loop/Loop+ 主任务隐藏。模型实际调用工具后才有原生计划，无额外查询 RPC 依赖。 |
 | AI 对话 / CLI | 官方 Grok Build ACP | active | 终端用户 | `.ch/docs/references/cli-runtime-reference.md` | `src/cli/types.ts`、`src/interactive/grokRunner.ts`、`src/interactive/manager.ts`、`src/extensionhost/promptInteractiveRuntime.ts`、`src/interactive/grokAppServerProtocol.ts`、`src/config/grokConfig.ts`、`src/cli/config.ts`、`src/webview/viewContent.ts`、`src/webview/configView.ts`、`media/config/assets/config-app-ui.js`、`media/config/assets/config-app-store.js` | `npm run build`；`node --test dist/test/cli/modelArgs.test.js dist/test/cli/grokCliEnum.test.js dist/test/cli/grokmodelselection.test.js dist/test/interactive/grokRunner.test.js dist/test/webview/grokmodelselection.test.js` | grok 追加为第 4 个 CLI，不改变 Codex、Claude、OpenCode 的顺序和 OpenCode id。宿主复用已有 GrokInteractiveRunner。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`，模型用 `--model`，思考可选到 max/ultra 且 ultra 下发为 max，回放走 rawStreamDelta。默认模型已有 api_key 或可用 env_key 时跳过 authenticate。ACP session id 接管 local_ 会话并可续聊；end_turn 且已有正文时正常结束。长驻 NDJSON JSON-RPC，不套用其他 CLI 的危险绕过参数。三类 session/update 进入现有正文、思考和工具气泡。`session/new` 与 `session/load` 带 `_meta.yoloMode: true`，且不向宿主声明 terminal/fs 能力，命令由 grok 自己执行。配置页在 OpenCode 后追加 Grok 卡片。文本模式编辑完整 config.toml，空文本和非法 TOML 不覆盖上一份有效内容；可视化只映射已文档化字段，其中包括可留空的 `api_key`，并复用 Codex 行、问号 tooltip 和主题语义色。空、加载、解析错误、无效时禁用保存。不新做布局。 |
-| Loop+ / Grok 子任务 | 跨 attempt、多跳续接及旧版本兼容恢复 Grok 会话 | active | Loop+ 用户 | `.ch/docs/references/cli-runtime-reference.md#Grok Build`、`.ch/docs/design-docs/department-mode.md`、`.ch/docs/design-docs/loop-subtask-session-reuse.md` | `src/loopSubtaskExecutionRoot.ts`、`src/legacyGrokLoopSession.ts`、`src/loopSubtaskSession.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/interactiveTurnGrok.ts`、`src/extensionHost/departmentinteractiveruntime.ts` | `npm run build`；Grok 旧路径发现、Loop+ 续跑及部门 Owner 回归 | Grok `session/load` 需要匹配原 cwd。唯一且安全匹配 1.9.x 旧根时恢复原会话并持久化 cwd；找不到或旧根不可安全复用时，以明确提示的新会话继续同一子任务，仅替换精确匹配的遗留绑定并保留旧会话数据。已有根标识会话恢复失败仍严格停止；普通 Vibe 与其他 CLI 不变。 |
+| Loop+ / Grok 子任务 | 跨 attempt、多跳续接及旧版本兼容恢复 Grok 会话 | active | Loop+ 用户 | `.ch/docs/references/cli-runtime-reference.md#Grok Build`、`.ch/docs/design-docs/loop-subtask-session-reuse.md` | `src/loopSubtaskExecutionRoot.ts`、`src/legacyGrokLoopSession.ts`、`src/loopSubtaskSession.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/interactiveTurnGrok.ts` | `npm run build`；Grok 旧路径发现、Loop+ 续跑回归 | Grok `session/load` 需要匹配原 cwd。唯一且安全匹配 1.9.x 旧根时恢复原会话并持久化 cwd；找不到或旧根不可安全复用时，以明确提示的新会话继续同一子任务，仅替换精确匹配的遗留绑定并保留旧会话数据。已有根标识会话恢复失败仍严格停止；普通 Vibe 与其他 CLI 不变。 |
 | AI 对话 / CLI | 官方 Kimi Code ACP | active | 终端用户 | `.ch/docs/references/cli-runtime-reference.md`、`.ch/docs/references/kimi-code-official-reference.md`、`.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md#Kimi Code`、`.ch/docs/runbooks/kimi-code-config.md`、`docs/kimi-code-guide.md` | `src/cli/types.ts`、`src/interactive/kimiAppServerProtocol.ts`、`src/interactive/kimiRunner.ts`、`src/interactive/manager.ts`、`src/interactive/runnerLifecycleStrategies.ts`、`src/extensionHost/interactiveTurnKimi.ts`、`src/extensionHost/kimiInteractiveLaunch.ts`、`src/extensionHost/promptInteractiveRuntime.ts`、`src/extensionHost/modelSettings.ts`、`src/config/kimiCodeConfig.ts`、`src/cli/config.ts`、`src/cli/installer.ts`、`src/webview/viewContentHtml.ts`、`src/webview/configView.ts`、`media/config/assets/config-app-ui.js`、`media/config/assets/config-app-store.js` | `npm run build`；`node --test dist/test/interactive/kimiAppServerProtocol.test.js dist/test/interactive/kimiRunner.test.js dist/test/extensionHost/kimiInteractiveLaunch.test.js dist/test/extensionHost/kimiCodeModelSelection.test.js dist/test/config/kimiCodeConfig.test.js dist/test/config/kimiCodeConfigPage.test.js dist/test/config/kimiCodeDocContract.test.js dist/test/extensionHost/kimiInteractiveHostWire.test.js dist/test/webview/clipagescriptruntimecoverage.test.js dist/test/cli/grokCliEnum.test.js dist/test/cli/cliRunArgStrategies.test.js` | kimi-code 追加为第 6 个 CLI（`codex`、`claude`、`opencode`、`grok`、`dsh`、`kimi-code`），不改变前五项顺序。官方包 `@moonshot-ai/kimi-code`（bin `kimi`，Node >= 22.19.0）。安装有两条官方入口：脚本 `curl -fsSL https://code.kimi.com/kimi-code/install.sh \| bash`（Windows `irm https://code.kimi.com/kimi-code/install.ps1 \| iex`，官方推荐、无需预装 Node）与 npm `npm install -g @moonshot-ai/kimi-code`；插件自身的安装/修复只走可回滚的 `npm install -g @moonshot-ai/kimi-code@latest`（本机实测 2.3.2），不执行管道脚本。版本检查 `kimi --version`，配置自检 `kimi doctor config`。启动为 `kimi acp`，`args.kimi-code` 只允许 `--region mainland-cn|global`，其余参数直接拒绝，不猜测。新档案默认模型 `kimi-k3.1-pro`，已有配置不迁移别名，凭据只来自 `~/.kimi-code/config.toml`（`api_key` / provider `env` / `api_key_env`），宿主不注入密钥并剥离其它 CLI 的 `*_API_KEY`。免审批是真实能力，但官方 `--auto` / `--yolo` 与 `-p/--prompt` 互斥，插件一次性任务走 `-p`，因此只能写 `default_permission_mode = "auto"`（默认新范例即 `auto`），启动命令只发 `kimi`。思考值只下发 ACP `thinking` 选项真实广告过的值，`ultra` 不重写为 `max`，广告里没有就报错；广告集合由模型表 `capabilities` / `support_efforts` 决定，env-only 通道只有 `off\|on`，无 `capabilities` 时不下发该选项。默认配置与范例生成 `capabilities = ["thinking"]` 和完整五档 `support_efforts`，所有保存自动补缺失字段且不覆盖已有值，可视化只展示常用字段；此前显式声明配置的隔离 `KIMI_CODE_HOME` 实测广告六值并完成一轮 `session/prompt`（`stopReason: end_turn`）。Webview 已消费 `kimiThinkingOptions` / `kimiModeUpdate`（按 `tabId` 隔离、过滤非法值、只从广告集合选当前值，只有 `off\|on` 时禁用下拉），`contextWindowSource` 为独立的 `kimi-config-window`，悬停文案说明窗口取自配置的 `max_context_size`。主/子模型复用插件通用角色选择，候选只取当前配置声明的模型；子任务未单独选择时先回落到普通对话所选模型、再回落到 `default_model`，与 Grok 一致；Loop 子任务用子模型。Kimi 自身 `config.toml` 没有子模型字段。`session/resume` 只在持有 `session_` 前缀 id 时使用，失败时除非 `requireResume` 否则回落 `session/new`；不发送 `session/load`、`session/fork`、`session/delete`。权限请求自动选广告中的 `allow_once`；`plan` 模式映射真实只读 `plan`，不伪造其它能力。上下文窗口展示取每轮结束的 `usage_update.size`，即配置声明的 `max_context_size`，不是估算值；标为 `contextWindowSource: "kimi-config-window"`，与 DSH 的 `adapter-fallback` 区分。Kimi Code 无 ACP 独立 `session/compact` RPC，但 2.5.2 已广告 `compact` 原生命令；`compactSession()` 经原会话 `session/prompt` 发送纯文本 `/compact`，先监听后发送，要求同操作开始、完成通知和正常 prompt 结果，普通回答、异会话、停止、失败、取消、退出或超时不成功；恢复失败不新建空会话，并加入既有全局执行后自动压缩。usage 缺失不显示为 0。配置中心和 Skills 目标显示 `KimiCode`，配置页在 DSH 后追加 KimiCode 卡片；主 CLI 下拉和子模型 CLI 分组显示 `KimiCode`，对话 Tab 显示 `Kimi`；真实 `kimi acp` + `subcoco/kimi-k3.1-pro` 已实跑写文件并通过。图形 Extension Host 点击验收未做。 |
 | AI 对话 / CLI | ZCode Protocol | active | 终端用户 | `.ch/docs/references/cli-runtime-reference.md`、`docs/zcode-guide.md` | `src/interactive/zcodeAppServerProtocol.ts`、`src/interactive/zcodeRunner.ts`、`src/interactive/zcodeTrace.ts`、`src/extensionHost/interactiveTurnZcode.ts`、`src/config/zcodeConfig.ts`、`media/config/assets/config-app-ui.js` | `npm run build`；`node --test dist/test/interactive/zcodeAppServerProtocol.test.js dist/test/interactive/zcodeRunner.test.js dist/test/interactive/zcodeTrace.test.js dist/test/config/zcodeConfig.test.js dist/test/webview/traceToolTitleLocalization.test.js dist/test/webview/clipagescriptruntimecoverage.test.js` | zcode 追加为第 7 个 CLI。协议是 ZCode Protocol 1，启动 `zcode app-server --stdio --mode yolo`，不是 ACP。思考偏好仅在模型 advertised 后覆写，不发送未支持的 medium，不自动降级 max。仅完整初始化的健康 runner 可复用，重复启动复用同一进程与原生会话，进程重建可恢复会话；发送前注册回合监听，连续任务的快速正文和终态不丢失。上下文用量读取 projection。`session/compact` 是原生压缩。安装命令与一键安装相同，为 `npm install -g zcode-app-cli@latest`；配置页「安装」只复制该命令，不执行安装。已有桌面应用附带的 `zcode` 命令仍可使用。GLM 范例使用 openai-responses，已有配置协议不自动改写，范例模型 ID 为 `glm-5.3-flash`，Base URL 为 `http://127.0.0.1:33391/v1`；默认推理档位通过 `defaultModelSelection.options.reasoningLevel` 指定 high，能力覆写不必填写，保留两个必需空规则数组与 group。旧两种 GLM 引用缺少档位时兼容 max，示例密钥为 your_apikey。配置页默认 JSON，复用公共卡片标题与可视化/JSON 标签、右侧保存动作和配置范例抽屉中的一键导入；公共参数整宽置顶，下方为左侧模型列表、右侧模型 ID，模型删除使用列表行确认操作。高级字段往返保留。`model.streaming` 与 `tool.updated` 按 `toolCallId` 更新同一条 Codex-compatible 工具气泡。 |
 | AI 对话 / Loop / Loop+ | 独立切模型与停止任务续跑 | active | 终端用户 | `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md` | `src/loopModelSwitch.ts`、`src/extensionHost/loopModelSwitchResume.ts`、`src/webview/loopModelSwitchDialog.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts` | `npm run build`；`node --test dist/test/loop/loopModelSwitch.test.js dist/test/extensionHost/loopModelSwitchResume.test.js dist/test/loop/loopGroupChatCoordinator.test.js`；headless Chromium 消息桥验证 | 按绑定 CLI 当前配置分别选择角色模型与思考力度；Loop+ 全栈和前后端分离均支持，力度随模型能力更新。整体校验并保存任务角色力度，不改全局偏好；提交不打断当前调用，后续执行、重试、复核读取新路由与力度。停止主子执行自动续跑，运行中同级不重启。“继续执行”在原配置恢复成功后也自动恢复中断子任务，保持已保存模型、配置及力度，保留继续说明；经典 Loop 等子任务收尾后继续主任务，Loop+ 复用原 attempt。刷新保留有效模型、力度与焦点 |
@@ -955,9 +799,9 @@ Loop+ 群聊读取主任务 Tab 的实际运行态。主模型调用或提问回
 
 ## Loop+ 群聊状态标签
 
-Loop 与 Loop+ 侧栏的状态面板统一显示为“任务状态”，包括调度快照异常时。普通 Loop、普通 Loop+ 和产研部组长群聊不再显示独立的“任务”卡片。群聊页头、成员信息及原有底部状态栏不变；组长的中断提示保留在“任务状态”中，总监群聊保留原任务状态信息。
+Loop 与 Loop+ 侧栏的状态面板统一显示为“任务状态”，包括调度快照异常时。普通 Loop、普通 Loop+ 不再显示独立的“任务”卡片。群聊页头、成员信息及原有底部状态栏不变。
 
-普通 Loop+ 群聊、产研部组长群聊及总监群聊的组长行共用八种主题标签，依次为“运行中”“修复中”“验收中”“待验收”“待启动”“验收失败”“已阻塞”“已完成”。标签统一使用主题字色，计数为 0 时沿用深灰背景。非零时，运行中、修复中和验收中用默认主色，待验收和待启动用橙色，验收失败和已阻塞用主题红色，已完成用绿色。
+普通 Loop+ 群聊八种主题标签，依次为“运行中”“修复中”“验收中”“待验收”“待启动”“验收失败”“已阻塞”“已完成”。标签统一使用主题字色，计数为 0 时沿用深灰背景。非零时，运行中、修复中和验收中用默认主色，待验收和待启动用橙色，验收失败和已阻塞用主题红色，已完成用绿色。
 
 每名成员只按最新展示状态计一次，不累计历史轮次或尝试。仅“验收中”计数排除主任务，当前正在验收的子任务仍照常计数，主任务自身的活动状态文案不变。主任务分解或实际执行计入运行中，等待验收和完成也计入对应标签；阻塞复核后暂停且保存了宿主生成的熔断说明时计入已阻塞。子任务以成员展示状态“已阻塞”为准，开放执行已中断的子任务显示“等待续跑”。
 
@@ -971,7 +815,7 @@ Loop 与 Loop+ 侧栏的状态面板统一显示为“任务状态”，包括�
 
 任务可继续时，点击群聊“继续执行”立即打开说明框。后台进度刷新保留正在进行的点击、输入焦点和说明草稿。确认后按钮立即禁用并显示三点加载，启动后结束加载。请求收尾后，按钮按宿主最新状态恢复可用性。切回群聊时，刷新可补回错过的回执。
 
-VS Code 重启后，群聊按原工作区和完整任务 ID 恢复，等用户点击「继续执行」才续跑。原主标签仍在时复用它，标签丢失时按原 CLI 会话重建。普通 Loop 和 Loop+ 的交互式主调用在取得原生会话 ID 时即记录绑定，即使在首条助手回复前中断，原消息仍可用于确认归属。旧记录缺少会话字段时可用同一主任务的执行记录和消息交叉核对。产研部组长还须通过部门归属校验。
+VS Code 重启后，群聊按原工作区和完整任务 ID 恢复，等用户点击「继续执行」才续跑。原主标签仍在时复用它，标签丢失时按原 CLI 会话重建。普通 Loop 和 Loop+ 的交互式主调用在取得原生会话 ID 时即记录绑定，即使在首条助手回复前中断，原消息仍可用于确认归属。旧记录缺少会话字段时可用同一主任务的执行记录和消息交叉核对。
 
 群聊编辑器没有保存任务绑定时，可从当前工作区按完整任务 ID 明确选择，即使只有一个候选也需要选择。已有绑定但暂时读不到任务时，「重试原任务」只重读该任务。确认本机持锁进程已退出后可回收对应代次的事务锁，旧版空锁、来源未知或未提交的任务目录继续保留保护。
 
@@ -989,7 +833,7 @@ VS Code 重启后，群聊按原工作区和完整任务 ID 恢复，等用户�
 
 2026-11-11 弹窗优化：忙碌提示位于终止按钮左侧，仅在主模型忙碌且当前未提交运行中的提问时显示；提交后的排队、派发过渡和回答过程不触发该提示，避免点击发送后文字闪现。提问队列与终止行为不变。
 
-Loop / Loop+ 的“向主模型提问”弹窗在主模型忙碌时显示“主模型正在处理，你的问题会放入队列。”，发送按钮及 Ctrl/⌘+Enter 仍可提交。每条已提交问题立即写入提问历史并进入主任务 Tab 的共享互斥队列，与实际主模型调用先入队先执行。部门组长的 Codex 和 OpenCode 原生 Owner 调用在配置准备前入队，持有该位置直至调用及其消费者收尾。后来发起的验收、补充需求处理和收口调用依序排队，待处理的验收事件不预占会话。提问不改变任务补充要求，不进入 Loop+ 用户消息或验收事件队列，也不自行唤醒主任务。等待期间在对应用户气泡下方显示排队动画与文字，真正回答时才显示回答等待动画，仍可继续输入下一问。中止只取消本弹窗的待答问题和实际在答的请求，正在执行的主任务继续运行。单次回答失败不丢失后续问题，不同主任务 Tab 的队列独立。关闭或刷新弹窗保留历史和草稿，宿主重启后未完成提问沿用停止恢复规则，不自动重放。用户 Markdown 气泡样式及滚动策略保持不变。
+Loop / Loop+ 的“向主模型提问”弹窗在主模型忙碌时显示“主模型正在处理，你的问题会放入队列。”，发送按钮及 Ctrl/⌘+Enter 仍可提交。每条已提交问题立即写入提问历史并进入主任务 Tab 的共享互斥队列，与实际主模型调用先入队先执行。后来发起的验收、补充需求处理和收口调用依序排队，待处理的验收事件不预占会话。提问不改变任务补充要求，不进入 Loop+ 用户消息或验收事件队列，也不自行唤醒主任务。等待期间在对应用户气泡下方显示排队动画与文字，真正回答时才显示回答等待动画，仍可继续输入下一问。中止只取消本弹窗的待答问题和实际在答的请求，正在执行的主任务继续运行。单次回答失败不丢失后续问题，不同主任务 Tab 的队列独立。关闭或刷新弹窗保留历史和草稿，宿主重启后未完成提问沿用停止恢复规则，不自动重放。用户 Markdown 气泡样式及滚动策略保持不变。
 
 实现：`src/loopMainQuestionQueue.ts`、`src/loopMainQuestion.ts`、`src/loopAskThread.ts`、`src/extension.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/webview/loopGroupChatPanel.ts`；验证：`npm run build`；`node --test dist/test/loop/loopMainQuestionQueue.test.js dist/test/loop/loopGroupChatPanel.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopMainQuestion.test.js dist/test/loop/loopAskThread.test.js dist/test/extensionHost/loopPlusOrchestration.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js`；headless Chromium 验证忙碌提示、连续提交与排队/回答状态切换。
 
@@ -1013,89 +857,6 @@ Loop+ 持久化首次全局 `blocked` 的复核状态，检查全部未完成要
 
 实现：`src/loopBlockedSummary.ts`、`src/panelStateBuilder.ts`、`src/loopPlusPause.ts`、`src/loopFinalSummary.ts`、两种模式的主模型提示构建器与编排入口；回归：`src/test/loop/loopBlockedSummary.test.ts`、`src/test/loop/loopPlusPause.test.ts` 及相关提示、状态机、编排测试。
 
-## 2026-11-14 产研部执行清理证明
-
-部门员工执行的业务结果与清理完成是独立事实。只有可信 runner 终止观察成功、隔离执行目录清理有明确成功结果且必需的 Tab 收尾成功后，员工和超额容量才释放；任何观察缺失、清理拒绝或持久化失败都保留占用并阻塞该组长的新派发。隔离目录身份变化、未知内容与链接清理失败继续保留现场，不递归强删。普通 Loop/Loop+ 的无部门清理兼容既有行为。此条仅记录清理边界，不代表产研部生产入口或跨进程恢复已完成。
-
-Round 105 增加真实 runner 的部分事实端口：CLI handle 可观察 child close、全部自有 stdio 排空及 OpenCode overlay 明确清理结果；child error 不提前清理仍可能在使用的 overlay。Codex NDJSON 自然消费排空与主动 close 分开，pool 可核对自有 thread 卸载且保留其它 listener；共享 reader 仍活动时不伪造完整排空。Owner 客户端 live 观察按 250ms 起逐次倍增、上限 5s 的串行节奏等待，取消不代表执行结束。后续 round-117 已补受限 OpenCode 员工生产 launcher 与持久绑定，round-122 已补 Codex 专属可信 launcher 的受控组合；后者的生产 bootstrap/首次绑定尚未验收，完整生产资源 receipt、整组聚合、容量消费及跨 Extension Host 冷恢复仍未完成，不能混同共享观察与专属执行能力。事实来源：`src/cli/processLifecycle.ts`、`src/cli/commandRunner.ts`、`src/cli/opencoderuntimeconfig.ts`、`src/interactive/codexAppServerNdjson.ts`、`src/interactive/codexAppServerPool.ts`、`src/runtime/departmentcodexexecutionlauncher.ts`、[Owner 主设计](../design-docs/department-execution-owner.md)。
-
-## 2026-11-14 产研部受控来源生产装配
-
-Round 106 提供 append-only 完整执行绑定存储与无凭据角色选择投影，生产员工恢复只读消费者按 exact binding 查询原 Owner；缺绑定、配置版本冲突或不可达保持未知，不启动替代执行。组长生产门禁缺整组清理证明时保留租约并阻塞，不能因业务结束、idle 或停止请求释放。Codex pool 修复 exit 清空 loadedThreads 被误当原生卸载的竞态，此路径等待真实 close。首次绑定已在 round-117 受限 OpenCode 员工路径接通；round-122 Codex launcher 的双层门闩仅经受控组合验证，尚非生产首次绑定。后续执行集合/receipt 聚合基础库已验收，生产接线、完整生产 turn/root/tab 清理及恢复仍未完成。固定 Node fixture 不作为真实 CLI/冷重启通过。事实来源：`src/extensionHost/departmentexecutionrecovery.ts`、`src/extensionHost/departmentruntimestore.ts`、`src/extensionHost/departmentorchestration.ts`、`src/extension.ts`、[Owner 主设计](../design-docs/department-execution-owner.md)。
-
-产研部仍为**开发中**。中央 activate 已装配专用 owner 来源与 repository，总监/真实 Loop+ 组长的完整固化记录一次事务首次落盘；员工仍复用 attempt。公共修改、append、会话 rebind、删除及保留期走 owner 路由，普通 writer 在写前拒绝受控根和已登记部门 ID。普通/部门身份目录与 owner 索引同步发布；受控完整读取保留过期记录用于关系校验，公开读取隐藏过期项，清理不能孤立有效组长。关闭撤销实际同步写者入口并等待 controller/barrier；未知 marker/锁、事务错误或未核验外部变更保持拒绝，不按 PID 或时间接管。组合单测不替代真实 VS Code/CLI、跨版本写者协调和冷重启；身份目录生产恢复管理入口及运行中执行 owner 交接仍待集成。未修改界面。
-
-## 2026-11-17 产研部新任务来源独占冲突修复
-
-当另一个宿主持有历史 `department-tasks-v1` 来源时，新宿主不再因同一 owner marker 永久拒绝所有新任务：只在确认是独占 claim 冲突后，使用另一已登记空来源或创建独立空来源，并在共享 writer gate 下追加身份目录。旧来源任务、marker、ID 与删除墓碑不变，普通来源的重复 ID 仍拒绝。未知 owner/锁、损坏 catalog、非空或重叠来源和未完成事务继续 fail closed；仅结构有效、所有已登记根都已消失的未发布 catalog 可受限重建，并保留旧身份墓碑。
-
-`npm run build` 通过；6 个来源/仓储/身份目录测试文件共 64 项通过，包含隔离 `HOME` 下的真实 Node 子进程验证（旧 owner 存活与已退出、新来源创建/持久读写、旧 marker 和任务不变）。ontology 校验与 9 项 ontology 单测通过。一次额外宽范围 production wiring/composition 测试中，部分既有员工构建/总监交付等待超时；其 fixture 使用显式固定来源，不调用新的 host 来源选择工厂，基线未在本次确认，因此不作为修复通过证据，也未扩展修复。`npm run validate:whitespace` 被仓库未修改的 `AGENTS.md:8` 尾随空格拦截；`git diff --check` 通过。真实 VS Code Extension Host、真实 CLI、冷启动和 Windows/Linux 尚未覆盖。详见[执行记录](../exec-plans/completed/2026-11/2026-11-17-bugfix-department-source-admission.md)。
-
-## 2026-11-14 OpenCode 员工 Owner 资源释放与组容量观察
-
-round 239 将既有 OpenCode employee process Owner 的资源释放接入原 lifecycle：runner 只在真实 child close 与 stdout/stderr 排空后释放 worker 配置执行租约；temp 只合并核心 overlay 与其它临时资源，保留首个失败。原 EH tab capability 通过身份绑定的私有事件等待原消费者完成、核对对象仍由该 attempt 持有、实际关闭并回读消失。原生 OpenCode session 和历史保留。生产 process preparation 保存原 OwnerClient；已有 group aggregator 允许 Codex 组长集合包含 Codex/OpenCode 员工 binding，并对完整封闭集合逐项验证原 receipt、selection/binding 和最终冷读，容量持久移除成功后才由原 orchestration 释放占用。任一能力缺失、失败、断连或持久化失败仍保持 unknown 并占用额度。新增检查覆盖生产 process bootstrap 的真实受控 child close/drain、正确绑定/输出、缺失 tab 回执不生成 cleaned，以及 tab host 等待 consumer 并回读关闭；但没有覆盖 OpenCode 全资源成功释放到混合组容量归还的完整生产 EH/CLI 场景，Linux/Windows 也尚未验收，功能保持开发中。事实来源：`src/runtime/departmentprocessownerworker.ts`、`src/extensionHost/departmentprocessbootstrap.ts`、`src/extensionHost/departmentprocesspreparation.ts`、`src/extensionHost/departmentexecutionresources.ts`、`src/extensionHost/departmentproductioncleanup.ts`、`src/extensionHost/departmentorchestration.ts`。
-
-Round 102 存储保留修复：普通通信清理在共享 writer gate 中读取持久部门身份（含删除墓碑），无 source 的另一宿主也保留其通信；catalog 缺失、锁定、损坏或未提交时跳过删除。ready catalog 旁的普通过期孤立通信继续按保留期清理。仓储改一次当前批量身份核验，保留重复贡献、来源代次撤销与冲突拒绝。当时 macOS / VS Code 1.144.0 隔离 Extension Host 已实测自动 `onStartupFinished` 激活、专用 marker/ready catalog 指向隔离 HOME，deactivation 释放 owner；该历史运行独立主进程未自行退出，完整 smoke 仍记失败。后续 round-103 激活及 round-121 会话/弹窗场景已有各自正常退出证据，不追改旧失败；round-121 展示范围见本文件首节与验证 runbook。整体仍开发中，真实 CLI、跨平台、冷重启和未知写者交接未通过。
-
-## 2026-11-15 产研部关闭期间的原代回调与继续证明
-
-已获 grant 的 Codex 组长原代回调在 closing 期间仅凭同代只读 observation scope 和原 Leader 对象完成原消费者 ack；新授权、构建及 session binding 仍遵守强 `canLaunch` 门禁。旧 generation 被 successor 取代后，原 observation scope 拒绝且不能取得新消费者。完整 Owner 清理、CLOSED 集合、持久容量归还及身份核验成功后，可继续任务持有一次性内存 proof；打开 successor 消费 proof，completed 任务立即不保留 proof。未知/失败责任不会被驱逐。真实 EH/Codex、冷恢复及 Windows/Linux 仍未由固定协议生产 fixture 覆盖。实现与回归：`src/extensionHost/departmentleaderproductionhost.ts`、`src/extensionHost/departmentexecutionproducer.ts`、`src/test/extensionHost/departmenttreecontrolintegration.test.ts`、`src/test/extensionHost/departmentgroupcapacity.test.ts`。
-
-## 2026-11-15 OpenCode 组长生产 Owner 首次绑定
-
-组长 OpenCode 的进程型生产入口现已沿既有 Loop+ leader stream 接入固定 generation Owner。可信 host 在 Ledger 登记责任后取得固化配置 revision，在本次隔离的认证 loopback server 上无任务 prompt 创建并核验原生 `ses_`，将精确 session 写入 task 并回读，再完成 Store 原子 binding 与读回，之后才由原 Owner 获取逐轮 grant。重复轮次复用同一个 Owner/session；输出回到既有 OpenCode 按 tab 隔离的 parallel parser/consumer，任务 tab 使用稳定本地 identity 映射原生 session；并行组长各自持有输出、进程与完成状态，单独停止不覆盖其它组长（round-351 受控交错输出/取消回归，非真实 CLI/EH 证据）。取消、权威变化、持久化冲突和 Owner 观察未知继续 fail closed，不创建替代 Owner。
-
-新增生产 host 集成使用真实 producer、受控任务仓储唯一写者、Ledger、原子 Store、配置租约、Node worker/子进程，以及受控免费 CLI session server 和 tab host，验证首次责任/session/binding 持久读回先于 run、同 session 多轮、取消/撤权/配置冲突拒绝、失联及 tab 失败保留责任、停止后原输出排空与禁止后续授权。组清理只消费原 bootstrap 的 receipt＋stopped 双确认，完整 CLOSED 集合/原 client/policy/最终冷读通过才完成聚合；容量持久移除及归还仍沿原 orchestration，不由本 host 提前归还。新增测试覆盖上述原凭证聚合，不证明完整 OpenCode 组长调度树容量归还。原生历史和绑定均保留，失败准备不得换 Owner 重试。既有 Loop+ runDepartmentMain 注入端口已准入 OpenCode，定向组件测试覆盖同 session 双轮及 adapter abort→原生准备取消；adapter/scheduler 契约及共享夹具不变。生产入口暂拒绝配置命令前缀参数和自定义思考工作区文件。未覆盖真实 OpenCode 二进制/模型、完整 VS Code EH、冷重启和 Windows/Linux；功能仍为开发中，不能据此宣称根任务生产验收完成。事实来源：`src/extensionHost/departmentleaderproductionhost.ts`、`src/extensionHost/departmentexecutionproducer.ts`、`src/runtime/departmentopencodesessionpreparation.ts`、`src/runtime/departmentleaderprocessownerworker.ts`、`src/test/extensionHost/departmentleaderproductionhost.test.ts`。
-
-
-## 2026-11-15 产研部显式修复交付结算（round-364）
-
-组长组织完成现在区分会话续用与已验收需求修复。只有生产 host 成功提交当前 failed review 并派发其明确关联的新子任务，才保存精确源 subtask/attempt/finish event 的 `repairSource`；仅 `continueFromSubtaskId` 不足以替代失败交付。历史 failed/stopped 保留，全部精确修复链最新 reviewed/completed/passed、非空通过的最终需求覆盖及 scheduler/开放工作门禁共同决定组织成员完成。错误、缺失、重复、循环、来源新失败和后继未通过仍拒绝。普通同子任务重试与无失败完成兼容。该判断不替代完整原 Owner receipt、CLOSED 集合或真实容量持久归还。
-
-事实来源：`src/loopPlusCompletion.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/loopTaskStore.ts` 及 [产研部公开 EH runbook](../runbooks/department-full-eh-integration.md)。本轮实际验证与剩余门禁以该 runbook 的 round-364 记录及指定 attempt 报告为准；未改变 UI。
-
-
-## 2026-11-15 产研部续接协调生命周期（round-366）
-
-新建和显式继续的组长统一按真实代次结算通知总监，通知幂等且保留 blocked/未知状态；停止后的迟到结果不能复活组织。继续持有独立请求责任，等待旧总监循环及其 ownership 释放后再移交给新循环，模型调用期间的 wake 不丢失，同根无并行总监循环。首次真实会话绑定三方读回一致才接受，已绑定会话变化继续拒绝。清理与容量门禁、repairSource 及历史失败语义不变，未改 UI；真实 stop-continue 结果见[专属 runbook](../runbooks/department-full-eh-integration.md)。OpenCode 原会话跨代续接/冷恢复、必要平台及 Git 合并后全量回归仍独立开放。
-
-## 2026-11-15 OpenCode 组长限定混合公开验证（round-369）
-
-产研部仍为**开发中**。round-369 时 OpenCode 组长以每代唯一 canonical 隔离根核对准备/原生 session 的 directory，原宿主持 root capability，完整原 receipt/stopped 才能进入整组聚合；当时旧 session 跨代目录不匹配和冷恢复会拒绝。round-378 后已另有一次受控同宿主移动及公开 stop→continue 场景执行证据。round-382 已接受连续续接 A→B→C 链与自身重试来源识别修复（实体标准 build、26 个不同定向用例、代码合同主审）；没有连续公开 EH，详见本条 round-382 续接修复记录。已接受 OpenCode 1.19.5 同 Owner/session 双轮自然排空证据，范围原为受控 tab/native CLI。
-
-本轮新增公开验证器 `--leader-cli opencode`，仅验证 Codex 总监 → OpenCode 组长 → Codex 员工的新建组合；Codex 默认新建和 stop-continue 行为保留。macOS 安装版 VS Code/Codex/OpenCode、免费 loopback 双协议下，真实工具设置/角色明确模型/根统一方案/发送、两模块事件验收、四原 Owner 完整 required receipt、两个 CLOSED 全集、持久容量归还后合法下一模块实际执行与总监最终汇报已通过。默认 OpenCode 模型 null 的首份失败仍保留，未放宽选择/清理门禁。证据与版本见[专属 runbook](../runbooks/department-full-eh-integration.md#opencode-组长的限定混合公开场景round-369)。默认模型接线已由 round-372 限定修复；round-375 后继已接受三角色全 OpenCode 默认模型公开新建，两模块/四原 Owner/两 CLOSED/容量归还后再派发/总监汇报均在其报告限定场景成立。跨代/冷恢复、必要平台及 Git 同步合理合并/合并后全量回归仍开放；未改产品 UI 外观。
-
-
-## 2026-11-15 产研部 OpenCode 默认模型执行快照（round-372）
-
-持久偏好及面板的 `model:null` 继续表示所选 CLI 档案的默认；仅新根可信宿主解析将三角色 OpenCode 默认固化为同 CLI/configId 的具体有效模型，显式模型及 Codex 默认不变。候选按确切档案校验模型、变体和力度，并以不含配置正文的读取修订标记核对两次读取；每次 OpenCode 档案读取前后核对共享选择修订，等待后复核工作区/目标 tab/会话、模型选择、heartbeat 与保存屏障。内容、配置修订、偏好或作用域漂移拒绝，不将新的默认静默用于已解析请求。执行快照进入 root 后不再跟随配置默认变化；selection、argv/overlay、binding 和原 Owner 清理继续核对具体相同模型，不重写旧任务、不认领未知 Owner。缺失/非法默认、错档案及不适用变体/力度仍拒绝。读取修订不进入执行快照，也不授予执行或清理权限。
-
-真实公开默认模型限定组合（Codex 总监/OpenCode 组长/Codex 员工）已通过：UI 保存偏好仍 null；新根、组长、原 Owner 均固化 `isolated/native-drain`；两模块事件验收、统一方案、四原 client 完整 required receipt、两个 CLOSED 全集、容量持久归还后实际再派发及总监最终汇报成立。OpenCode 总监/员工默认有直接宿主接线回归；截至 round-372 尚未验证全角色 EH，该缺口由 round-375 三角色全 OpenCode 默认模型公开新建场景后继关闭。round-372 的 OpenCode 员工 root capability 修复及共享 Owner `finalizing` 只读观察均已由主审接受：根能力先于 realpath/assert 捕获且异常沿原 dispose 收尾，清理失败保留根/配置租约/责任容量；`finalizing` 协议 v1 严格为 status/identity/claimGeneration、无 receipt，仅原 Owner 在 terminal/drain 已核验且原 cleanup 进行中、内存与持久 live identity/revision/claim/requirements 一致时可返回。原 client 沿用 live/finalizing 退避，unknown/conflict/失联/坏证据拒绝；该状态不缓存、不释放、不 spawn、不推进 handoff claim，close 保留锁；员工 done 仍需完整 receipt 与 stopped。证据为 Owner/facade 27 项及未变 client/verifier 17 项分批结果，不是一次 44 项运行。历史 round-369 首次默认路径失败与 round-366/369 已验收事实保留。OpenCode 员工真实原生目录/排空/完整 receipt＋stopped 已有 round-369 独立证据；round-372 根能力捕获、finalizing 与默认模型修复均已接受。新全角色公开 EH 尚待主审是 round-372 时点的历史状态，现由 round-375 限定新建场景关闭；跨代目录交接、冷恢复、必要平台及最终 Git 同步合理合并/合并后全量回归仍开放。已有 round-121 真实弹窗/275px/焦点和非零滚动恢复、动态主题及 round-338 深浅主题 tab 证据按未变范围复用，不笼统重开主题/窄屏门禁；远程付费模型质量不是额外用户要求。详见[运行手册](../runbooks/department-full-eh-integration.md#opencode-默认模型公开路径修复round-372)和[执行 Owner 设计](../design-docs/department-execution-owner.md)。
-
-部门根/员工 capability capture 的接受证据见父任务 `department-employee-root-capability-capture-repair` 报告；它只证明首次真实目录核验前保留原 assert/dispose 能力及失败时沿原 disposer 处理，不证明整组容量或全角色目录生命周期。
-
-## 2026-11-15 产研部 OpenCode 全角色默认新建与 managed-main 交互（round-375/376）
-
-round-375 最终标准构建、137 个不同用例和三角色全 OpenCode 默认模型公开新建 EH 的具体执行结果已由后继主审接受：两模块事件验收、四原 Owner 完整 required receipt、员工 stopped、两个精确 CLOSED 全集、首次 grant 前持久身份与 binding 回读、容量持久归还后第二次实际派发及总监最终汇报均通过。round-375 整项 attempt 当时的 failed 结论保留；具体最终 EH 事实不把此前失败改写为通过。模型响应来自本机确定性 Responses fixture，不证明远程模型质量、跨代续接或跨平台。
-
-round-376 最终实体标准构建与 72 个不同用例通过；安装版 OpenCode 1.19.5 的 headless 生产 one-shot host、preparer/template/helper/monitor 完成真实工具交互。沿用原 `--auto` 语义，仅对精确当前请求及经核验子会话的 ask 回复 once；保留显式 deny，拒绝 question/plan。真实关联父活动可解除启动 60 秒限制；没有活动仍超时，总预算 120 秒。agent 双写法正确传递并核验，model/variant 优先级不变，API 无法表达的参数明确拒绝；事件/关联表有界，最终答复来自原同步响应完整核验，没有 DB 历史拼接或决策重放。配置 attach、非 main 与独立 Owner stream 未被此分支替换。该证据不是新公开 EH 或 Department Owner/容量证明，详见 round-376 子任务报告及[逐项覆盖表](../runbooks/department-acceptance-coverage.md)。
-
-## 2026-11-15 产研部 OpenCode 原会话公开续接（round-378）
-
-真实 macOS 安装版 VS Code EH 与 OpenCode 1.19.5 的全角色默认模型 stop→continue 场景，其最终执行报告通过：原组长/员工 `ses_ID` 保持，新代采用独立 Owner/root；六份原 Owner 完整 required receipt、员工 stopped、三个精确 CLOSED、首次 grant 前任务/binding 持久回读、容量持久归还后实际第二派发及总监最终汇报均成立。原 session move API 返回 204 后 GET 冷读同 ID/新 canonical directory；跨组长代次检查完整组闭包，同代员工检查精确原 attempt。免费隔离本机 provider 不证明远程模型质量或跨平台。
-
-round-378 整项交付未通过主审的历史保留：永久 reservation 阻断 A→B→C，且新 attempt 会误判当前 open 为最新移动来源。round-382 后继修复已接受，覆盖最多 256 项精确来源/目标链头，逐次核对完整 identity、原 client、binding/selection、canonical directory、required receipt、stopped 和持久员工容量移除；未知目标、竞争、迟到能力及来源变化拒绝。自身恢复只排除当前精确 running/open target；leader 跨代仍须整组 CLOSED 与容量归还，同代员工不增整组屏障。证据限隔离实体 build 与 26 个不同定向用例，未运行连续公开 EH。round-382 冷启动 EH 在公开 UI 发送前因 Playwright 缺失失败，没有任务、binding、Owner 或第二 EH 观察；冷宿主 running leader provenance/完整聚合、必要平台和最终合并回归仍开放。
-
-## 2026-11-16 OpenCode 连续公开执行与 observer 冷场景边界（round-400）
-
-`department-successive-full-eh-integration` 的 macOS 安装版 OpenCode 1.19.5 同宿主执行实际完成两次公开 stop/continue、A→B→C、8 个唯一原 Owner、4 个精确 CLOSED、C 验收、第二模块与总监最终汇报；原完整 driver 机器报告仍是 `failed`，末端聚合器误用员工专属 IPC 字段核验组长。按原报告、协议、receipt 与只读 native DB 作出的修正后离线 mixed/successive/native 审计 3 项通过，不能冒充当前完整 driver 单次 `passed`。EH 运行快照也早于并发 passive observer 最终源码，不能将两份代码闭包合并为同次已验证。
-
-`department-passive-ack-observer-repair` 最终隔离 build 与10/10定向 IPC 测试通过，证明 test fixture 保留原 fork/send receiver、返回与 callback，真正 grant 才读回，普通 callback ACK 跳过，观察诊断失败时原 send 仍只调用一次。round-400 cold EH 仅到员工 binding、原 Owner live、首 EH 正常退出及退出后 binding/容量保持；第二 EH target discovery 超时并强制回收。round-403 cold 整体仍 failed。round-405 生产 API observer 使用真实 root 面板关联，实体标准 build 与11个不同定向用例通过，唯一 cold 确认公开 stop 消息送达，warning 为 `invalid-recovery`。round-408 冷 stop 先经原 `prepareRoutes`、异步后重核身份的修复经实体标准 build 与33个不同定向 composition 用例通过；唯一 cold 再确认 stop 送达，但 warning 为 `unverified-leader-session-or-plan`，不是目标 `live-leader-unverifiable`，整体仍 failed。CDP confirmed 后第二 EH 自行 exit 1、`forcedTeardown=false`，实际覆盖 `settleColdPublicControl` 失败等待分支；完整 afterControl、四阶段身份和无新 grant/request 对照仍缺，不能合并不同快照称冷恢复通过。源码/只读诊断指向 `inspectLeaderSession` 冷 tab/session 关联边界，未直接观察实际私有 tab 分支；身份修复待审是 round-408 执行时点的历史状态，round-410 后继修复已接受。round-405 的强制回收和当时 driver 未运行均为历史事实，不被覆盖或改写为通过。
-
-部门仍为开发中。round-400 successive EH 原机器报告及整体主审 failed 的历史保留；三项修正后只读审计不构成新 EH pass，且执行快照与 observer 最终源码不同。round-403 CDP 清理失败传播/迟到 detach 门禁已接受，仅证明 harness 自有资源门禁。round-405/408 的 cold warning、缺失对照、第二 EH 强制回收/自然失败退出及整体 failed 均按各自时点保留，不回写为通过。round-410 后继只读身份修复已主审接受：精确 `live-leader-unverifiable`、完整四阶段身份/责任/容量与无新 grant/request 对照成立，双 EH 自然退出；仅证明安全拒绝，不证明恢复接管、Owner 清理或容量归还。macOS owner-core 58/58 仍只覆盖原固定入口，后代追踪和整树关闭未确认；必要平台、未覆盖来源/角色、可恢复接管及最终 Git 合理合并/合并树全量回归仍开放。各批构建、用例与执行快照不累计为全量通过。
-
-部门原始及全部 22 项补充要求的逐项实现入口、已接受报告、有效验证范围和剩余门禁见[部门逐项验收覆盖](../runbooks/department-acceptance-coverage.md)。该表不替代功能状态，本条仍为开发中。
-
 ## Loop 主会话压缩期间继续执行
 
 普通 Loop 和 Loop+ 的主任务自动压缩在原标签页排队。压缩期间在群聊点一次“继续执行”，会看到排队提示。压缩结束后，宿主核对任务和会话，再处理这次续跑。重复点击只执行一次，点击“中止”会取消等待。独立子任务可同时运行。相关回归覆盖 `loopMainQuestionQueue.test.ts` 和 `loopGroupChatCoordinator.test.ts`。
@@ -1110,47 +871,15 @@ Loop+ 主任务可在有效继续型 JSON 决策中自愿返回 `nextStepPlan`�
 
 最终 `blocked` 增加可校验的 `blocker` 诊断：具体卡点与原因、未完成要求、证据、已尝试处理、必要操作的责任方和验证方式，以及明确恢复条件；确实无法完成时说明限制和替代方案。缺软件等环境问题需说明具体依赖、版本和实际运行环境，不能只说“环境不支持”。优先安全自主修复或推进独立工作，需用户决策用澄清表单。
 
-Loop、Loop+ 与产研部共用中文熔断摘要的展示结构。Loop+ 开头说明受阻的具体交付，列出实际限制及来源。“继续前需要解决的事项”只写必须由谁做什么，恢复条件另列。
+Loop 与 Loop+ 共用中文熔断摘要的展示结构。Loop+ 开头说明受阻的具体交付，列出实际限制及来源。“继续前需要解决的事项”只写必须由谁做什么，恢复条件另列。
 
 经典 Loop 缺少诊断时同轮补充一次。Loop+ 在剩余工作复核后按已有协议纠正预算补全诊断，耗尽时保留最新协议原因和冻结验收事件。实现见 `src/loopBlocker.ts`、`src/loopBlockedSummary.ts` 及两种模式的决策编排。回归见 `src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts` 和 `src/test/extensionHost/loopPlusOrchestration.test.ts`。
 
 业务 `blocked` 在主聊天、群聊摘要和暂停记录中统一显示为“熔断”。Loop+ 说明哪个交付因何受阻，已尝试哪些办法，以及仍需满足的恢复条件。主模型调用失败和调度协议错误分别显示执行和协议诊断，历史摘要仍可阅读。
 
-## 2026-11-23 产研部低风险事项默认继续
-
-产研部总监（Loop）、组长与员工（Loop+）遇到形式性确认、素材授权不明等可解决问题时，优先采用现有授权内的低风险默认方案、替换为许可明确且符合用途的免费图片或自制素材，并继续不受影响的工作。实际提权、受限访问等仍需真实授权；必交目标无合规替代且无独立工作可推进时，才按既有流程报告熔断。普通 Loop / Loop+、宿主权限、重试和验收门槛不变。见[产研部防阻塞设计](../design-docs/department-mode.md#防阻塞与真实授权)。
-
 ## 2026-11-23 Loop / Loop+ 可恢复熔断方案澄清
 
-经典 Loop 和产研部总监可通过澄清表单给出 1–3 个带验证方法的恢复方案，超时按配置采用尚未选择的首选方案。Loop+（含产研部组长）把授权内的恢复方案直接交还主任务执行并验证，员工通过组长上报。需要用户决定范围或明确授权时可单独发起澄清。普通澄清超时只记录无人作答，次数用尽后仍按已有要求重新决策。实际授权和正式验收各自核验。
-
-## 2026-11-19 产研部总监等待汇报与真实阻塞分流
-
-总监沿用经典 Loop 的决策格式，按部门事件触发协调，达到经典 Loop 轮次上限后仍会继续处理汇报。组长阻塞结算后立即唤醒总监，即使其它组长仍在运行。在途回合返回后，宿主跳过基于旧汇报的决策并串行重读最新状态。总监可推进独立工作，也可在 `waiting` 决策中向同一个组长下发可验证的恢复步骤。宿主核对部门归属、组长代次、原会话和清理状态后，以新代次续跑原 Loop+，沿用原验收方案。没有运行组长且缺少可执行指令时，总监对同一批失败代次自动复核一次。复核后仍无法推进则暂停待审。确有整体阻塞时走澄清或暂停流程。
-
-非 Codex/OpenCode 的交互式员工由原 Loop+ runner 执行。新员工 Tab 尚无 transcript session 时，宿主先为该 Tab 创建本地会话键，再准备 runner；CLI 握手回传的 native session 仍单独绑定到账本。未启动的 attempt 返回原始失败并记录安全阶段、attempt 和错误码，未知清理仍保留容量。
-
-组长确认免验收子任务的成功汇报后，该子任务计入组长完成。总监在组长结算后收到该组已完成的状态，并继续协调其余运行中的组。已释放占用的旧误判记录可在通过现有组织恢复核验后校正。
-
-## 2026-11-19 产研部 Codex 员工大工具输出
-
-Codex 员工的工具输出走原 Owner 私有通道的有界分片传输；兼容转换后超过单帧限制的合法工具事件仍完整、按序交付，不因单帧超限中断子任务。真正超出回调预算、通道丢失或未确认消费仍按原门禁保留责任和容量，不自动重跑。见[生产启动设计](../design-docs/department-codex-production-bootstrap.md#消费和资源事实)及 `src/test/runtime/departmentcodexbootstrap.test.ts`。
-
-## 2026-11-20 产研部交互式组长会话续接
-
-非 Codex/OpenCode 组长继续执行时，原生会话由当前代次的交互 Owner binding 或 producer 已核验的代次续接证明提供，不再要求 session-meta 映射必须存在。首次未绑定代次显式新建原生会话；账本、任务会话、Owner 或代次证明不匹配时拒绝启动。普通对话与员工仍执行原本地历史续接检查，不把仅供查看的临时历史扩展为可续接会话。
-
-## 2026-11-21 产研部组长群聊会话继续
-
-运行中的组长在原生会话里处理群聊提问和补充任务。提问与组长调度回合排队执行，群聊“继续”把补充任务交给当前组长调度器。已停止的组长由总监继续产研部时按原会话恢复。组长回合跳过通用自动压缩，手动压缩会显示组长会话由产研部管理。
-
-## 2026-11-20 产研部跨宿主任务目录短竞争
-
-共享任务身份目录正在被受支持宿主同步提交时，权威身份读取最多等待 100ms 后重新读取目录并复核锁，避免短时事务竞争被误判成根任务或组长任务不可用。持续锁定、未知写者、未发布/损坏目录和读取错误仍严格拒绝，不清锁、不接管、不重试任务，也不改变 Owner、回调或容量清理门禁。回归覆盖实际部门任务路由在短锁释放后读回及超时保留拒绝。
-
-## 2026-11-21 产研部派发参考额度及原 Owner 回执
-
-组长人数、部门员工人数及分组额度只供模型派发参考。零余额或未知时，模型自行决定数量。群聊显示员工参考额度与上次派发参考，实际占用继续按原 Owner 的执行及清理记录结算。Codex 组长封闭执行后从原客户端按持久绑定读取清理回执。producer 启动拒绝和会话绑定失败提供固定细分日志。
+经典 Loop 可通过澄清表单给出 1–3 个带验证方法的恢复方案，超时按配置采用尚未选择的首选方案。Loop+ 把授权内的恢复方案直接交还主任务执行并验证。需要用户决定范围或明确授权时可单独发起澄清。普通澄清超时只记录无人作答，次数用尽后仍按已有要求重新决策。实际授权和正式验收各自核验。
 
 ## 2026-11-22 Loop+ 主任务意外退出续跑
 
@@ -1158,30 +887,12 @@ Codex 员工的工具输出走原 Owner 私有通道的有界分片传输；兼�
 
 普通 Loop+ 收到可结案的 `completed` 回复时，最后一批验收和整个任务一起保存。任务身份目录被占用时，当前宿主保留原结论，先短暂退避，随后由分钟巡检继续保存。锁释放后自动完成，群聊只收到一次完成通知。等待期间仍尊重用户中止和补充需求。详见[完成回复遇到任务存储锁](../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁)。
 
-普通 Loop+ 验收和派发返工时遇到短暂身份锁，会保留已提交的结论并从被锁挡住的步骤继续。主任务暂停后，即使其它子任务还在收尾，也可以从群聊点击“继续执行”，或在原主任务 Tab 发送“继续”。已有子任务继续受关页保护，主调用执行中或发送正在等待确认时仍有并发保护。详见[验收写入和暂停续跑](../design-docs/loop-plus-scheduling.md#验收写入和暂停续跑)。
+普通 Loop+ 验收和派发返工时遇到短暂身份锁，会保留已提交的结论并在核对持久化调度快照后从被锁挡住的步骤继续，不重放已提交派发。消费者失败会记录脱敏的决策阶段与快照诊断；暂停写入持续退避重试，直至确认持久化或发现父任务身份/快照已变化。主任务暂停后，即使其它子任务还在收尾，也可以从群聊点击“继续执行”，或在原主任务 Tab 发送“继续”。已有子任务继续受关页保护，主调用执行中或发送正在等待确认时仍有并发保护。详见[验收写入和暂停续跑](../design-docs/loop-plus-scheduling.md#验收写入和暂停续跑)。
 
-当前宿主每分钟检查普通 Codex Loop+ 主任务已发送回合的明确意外退出。任务仍在运行、原主 Tab 仍打开且原任务、会话和线程身份匹配时，才用原回合上下文续跑。已关闭原 Tab、手动中止、阻塞、暂停、等待澄清、完成或退出原因未知时不会续跑；不会自动恢复子任务，也不会在宿主重启后补跑旧回合。既有 5 分钟失联巡检和启动交接宽限不变。
+当前宿主通过共享的 3 分钟巡检时钟检查普通 Codex Loop+ 主任务已发送回合的明确意外退出，主任务恢复没有累计次数上限。对于可重试的 CLI 错误或协议错误，先立即重试一次。连续失败时，每个共享巡检周期最多再试一次，等待期间用户可以停止任务。每次实际重试都会在群聊显示序号和脱敏原因。任务仍在运行、原主 Tab 仍打开且原任务、会话和线程身份匹配时，才用原回合上下文续跑。已关闭原 Tab、手动中止、阻塞、暂停、等待澄清、完成、退出原因未知或权威状态无法确认时不会续跑；不会自动恢复子任务，也不会在宿主重启后补跑旧回合。5 分钟启动交接宽限保留，但不是巡检周期。
 
-首次意外退出不计数；前两次自动续跑意外失败后等下一次分钟巡检，连续第三次则将主任务暂停为 `needs-review` 并停止自动续跑。任一子任务的验收通过结果或无需验收的成功报告确认落盘时，持久失败计数清零。AI 面板与群聊中止均立即撤销续跑资格，并分别持久记录来源 `ai-panel`、`group-chat`。见[恢复规则](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
+主模型协议纠错与主任务意外退出恢复均不设累计次数上限；旧版 `loopPlusMainRecoveryFailureCount` 不作为门槛，验收通过或无需验收的成功报告确认时可清除旧值。AI 面板与群聊中止、身份或权威状态无法确认、未知退出原因仍撤销或拒绝续跑资格，并分别持久记录中止来源 `ai-panel`、`group-chat`。见[恢复规则](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
-## 2026-11-22 产研部复用普通 Loop+ 与群聊复制
+## 2026-11-22 群聊消息复制
 
-新产研部的组长和员工直接复用普通 Loop+ 执行、会话、失败复核、停止与验收，不再经过独立 Owner 代次和清理回执门禁；员工占用用于统计，不作为派发许可。总监仍负责协调和汇总。历史 Owner 任务不迁移、不自动重跑。群聊正文（含组长群聊）支持选区复制和整条复制，提问气泡仅支持选区复制，嵌入弹窗的沙箱不变。
-
-新产研部员工以真实工作区为执行目录，支持直接新建顶层交付文件。Grok 和 DSH 继续使用各自的会话目录。
-
-见[产研部模式](../design-docs/department-mode.md)与[群聊展示接口](../design-docs/department-group-chat-ui-contract.md)。
-
-总监群聊冷启动时，可信运行中的根只有在当前宿主明确缺少总监控制器和续接登记时，才只读显示“本宿主执行已中断”。正常等待不误报，资源仍待核验时保留整组中止对账入口并关闭续接；该投影不写任务状态、不清理执行、不自动重放。
-
-重启后组长标签与群聊按显式任务 ID 从身份目录恢复已登记的历史部门任务。原来源已释放，或可确认记录的本机宿主进程已退出时，群聊显示“本宿主执行已中断”。其他窗口持有来源、旧版标记缺少进程信息或无法核实时，界面只读显示“执行状态待核实”。执行结论固定显示在页头下方，历史任务、来源标记和沟通文件按只读方式访问。
-
-## 2026-11-21 产研部整组中止
-
-总监群聊和总监标签页的“中止”会停止整组任务，包括总监 Loop、组长 Loop+ 和活动员工。宿主关闭派发后同时通知组长停止，负责原执行清理与保存结果。群聊取消“核验停止”操作，已停止且清理完成的组织重开后可以直接继续。
-
-重开群聊时，宿主同时发起总监和已通过身份预检的各组中止。单组的代次协调端点断开时，其它可达组仍会收到中止请求。原代次长回包可完整接收。原清理尚无凭证时，群聊保留整组中止未确认和原占用。
-
-原代次首次中止或随后查询遇到连接异常、重复控制或退出未确认时，宿主根据持久绑定向原执行转发中止。群聊显示这次未确认的具体类别。`department-cold-member-stop` 按原代次记录转发结果；成功结果受调试日志开关控制，未确认结果始终记录。
-
-Loop+ 产研部冷启动时，即使常规恢复因组长会话身份或计划无法验证而失败，显式中止仍可走停止专用核验。只有根、工作区、组长任务、计划与调度快照匹配，所有组长父调度和活动 attempt 均确认停止，且停止快照及空容量写入读回成功、根任务最终读回确认中止后，才清除本宿主的恢复核验失败栅栏并允许用户显式续接。持久化、身份、容量或执行清理失败仍保留原占用并拒绝派发。
+群聊正文支持选区复制和整条复制，提问气泡仅支持选区复制，嵌入弹窗的沙箱不变。

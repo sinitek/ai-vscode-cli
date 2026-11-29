@@ -10,7 +10,6 @@ import {
   buildLoopPlusMainModelPrompt,
   buildLoopPlusSubtaskModelPrompt,
   resolveLoopPlusDecisionHelperScriptPath,
-  type LoopPlusDepartmentEmployeeCapacitySnapshot,
   type LoopPlusMainPromptContext,
 } from "../../extensionHost/loopPlusPromptBuilders";
 import { isHiddenLoopPlusProtocolPrompt } from "../../loopPlusProtocolPrompt";
@@ -54,378 +53,6 @@ test("all Loop+ modes and main prompt kinds reuse reported execution without rep
     }
   }
 });
-
-test("department leaders receive a validated live employee balance for every main prompt kind", () => {
-  const snapshot = {
-    rootTaskId: "root-task",
-    leaderTaskId: "leader-task",
-    maxEmployees: 4,
-    activeEmployees: 3,
-    availableEmployees: 1,
-    leaderOverflowActive: false,
-    canAcquireOverflow: false,
-    leaderAllocation: {
-      revision: 1,
-      source: "default" as const,
-      desiredLimit: 2,
-      appliedLimit: 2,
-      activeEmployees: 1,
-      availableEmployees: 1,
-      pending: false,
-    },
-  };
-  for (const kind of ["initial", "review", "closeout", "continue", "user"] as const) {
-    const prompt = buildLoopPlusMainModelPrompt(mainContext({
-      kind,
-      departmentEmployeeCapacity: {
-        rootTaskId: "root-task",
-        leaderTaskId: "leader-task",
-        maxEmployees: 4,
-        snapshot,
-      },
-    }));
-    assert.match(prompt, /Regular employee total: 4/);
-    assert.match(prompt, /Active employees in this department across all leaders, including overflow employees: 3/);
-    assert.match(prompt, /Available regular employee balance: 1/);
-    assert.match(prompt, /This leader group already has an overflow employee: no/);
-    assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now/);
-    assert.match(prompt, /shared by all leaders within this department/);
-    assert.match(prompt, /departments with different root task ids have separate balances/);
-    assert.doesNotMatch(prompt, /across all departments/);
-    assert.match(prompt, /Department capacity figures are advisory/);
-  }
-});
-
-test("leader allocation prompt reports trusted default and manual limits without implying reservation", () => {
-  const global = {
-    rootTaskId: "root-task",
-    leaderTaskId: "leader-task",
-    maxEmployees: 20,
-    activeEmployees: 10,
-    availableEmployees: 10,
-    leaderOverflowActive: false,
-    canAcquireOverflow: false,
-  };
-  const promptFor = (leaderAllocation: unknown) => buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 20,
-      snapshot: { ...global, leaderAllocation } as LoopPlusDepartmentEmployeeCapacitySnapshot,
-    },
-  }));
-
-  const defaultPrompt = promptFor({
-    revision: 7,
-    source: "default" as const,
-    desiredLimit: 5,
-    appliedLimit: null,
-    activeEmployees: 4,
-    availableEmployees: 1,
-    pending: false,
-  });
-  assert.match(defaultPrompt, /Allocation source: default/);
-  assert.match(defaultPrompt, /Desired regular employee limit for this group: 5/);
-  assert.match(defaultPrompt, /Applied group limit: not yet applied/);
-  assert.match(defaultPrompt, /Active employees in this leader group, including overflow employees: 4/);
-  assert.match(defaultPrompt, /Regular employee balance available to this leader's next dispatch: 1/);
-  assert.match(defaultPrompt, /Host allocation revision: 7/);
-  assert.match(defaultPrompt, /Host reports this allocation pending: no/);
-  assert.match(defaultPrompt, /Pending status comes from the host allocation snapshot/);
-
-  const pendingManualPrompt = promptFor({
-    revision: 8,
-    source: "manual",
-    desiredLimit: 3,
-    appliedLimit: 5,
-    activeEmployees: 4,
-    availableEmployees: 0,
-    pending: true,
-  });
-  assert.match(pendingManualPrompt, /Allocation source: manual/);
-  assert.match(pendingManualPrompt, /Applied group limit: 5/);
-  assert.match(pendingManualPrompt, /Host reports this allocation pending: yes/);
-  assert.match(pendingManualPrompt, /The desired value is the latest reference for planning/);
-  assert.match(pendingManualPrompt, /Applied records the reference at the latest real dispatch attempt/);
-  assert.match(pendingManualPrompt, /Available regular employee balance: 10/);
-  assert.match(pendingManualPrompt, /Choose how many employees to dispatch based on the work/);
-});
-
-test("unknown group allocation preserves valid global balance and never invents a default", () => {
-  const global = {
-    rootTaskId: "root-task",
-    leaderTaskId: "leader-task",
-    maxEmployees: 4,
-    activeEmployees: 1,
-    availableEmployees: 3,
-    leaderOverflowActive: false,
-    canAcquireOverflow: false,
-  };
-  const promptFor = (snapshot: unknown) => buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 4,
-      snapshot: snapshot as LoopPlusDepartmentEmployeeCapacitySnapshot | null | undefined,
-    },
-  }));
-  const validAllocation = {
-    revision: 1,
-    source: "default",
-    desiredLimit: 1,
-    appliedLimit: 1,
-    activeEmployees: 0,
-    availableEmployees: 1,
-    pending: false,
-  };
-  const invalidSnapshots: unknown[] = [
-    { ...global },
-    { ...global, leaderAllocation: { ...validAllocation, revision: -1 } },
-    { ...global, leaderAllocation: { ...validAllocation, source: "computed" } },
-    { ...global, leaderAllocation: { ...validAllocation, desiredLimit: 1.5 } },
-    { ...global, leaderAllocation: { ...validAllocation, appliedLimit: "1" } },
-    { ...global, leaderAllocation: { ...validAllocation, activeEmployees: -1 } },
-    { ...global, leaderAllocation: { ...validAllocation, availableEmployees: 0 } },
-    { ...global, leaderAllocation: { ...validAllocation, pending: "false" } },
-    Object.defineProperty({ ...global }, "leaderAllocation", { get: () => { throw new Error("allocation read failed"); } }),
-  ];
-  for (const snapshot of invalidSnapshots) {
-    const prompt = promptFor(snapshot);
-    assert.match(prompt, /Available regular employee balance: 3/);
-    assert.match(prompt, /This leader group's employee allocation: unknown/);
-    assert.doesNotMatch(prompt, /Desired regular employee limit for this group/);
-    assert.doesNotMatch(prompt, /can use an overflow exception/);
-  }
-
-  const invalidGlobal = promptFor({
-    ...global,
-    maxEmployees: 5,
-    leaderAllocation: validAllocation,
-  });
-  assert.match(invalidGlobal, /Department-wide employee capacity: employee balance unknown/);
-  assert.match(invalidGlobal, /This leader group's employee allocation: unknown/);
-  assert.doesNotMatch(invalidGlobal, /Available regular employee balance: 3/);
-
-  for (const identityMismatch of [
-    { ...global, rootTaskId: "other-root", leaderAllocation: validAllocation },
-    { ...global, leaderTaskId: "other-leader", leaderAllocation: validAllocation },
-  ]) {
-    const prompt = promptFor(identityMismatch);
-    assert.match(prompt, /Department-wide employee capacity: employee balance unknown/);
-    assert.match(prompt, /This leader group's employee allocation: unknown/);
-    assert.doesNotMatch(prompt, /Available regular employee balance: 3/);
-  }
-});
-
-test("group-local exhaustion is advisory while department balance remains", () => {
-  const prompt = buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 4,
-      snapshot: {
-        rootTaskId: "root-task",
-        leaderTaskId: "leader-task",
-        maxEmployees: 4,
-        activeEmployees: 2,
-        availableEmployees: 2,
-        leaderOverflowActive: false,
-        canAcquireOverflow: false,
-        leaderAllocation: {
-          revision: 2,
-          source: "manual",
-          desiredLimit: 1,
-          appliedLimit: 1,
-          activeEmployees: 1,
-          availableEmployees: 0,
-          pending: false,
-        },
-      },
-    },
-  }));
-  assert.match(prompt, /Available regular employee balance: 2/);
-  assert.match(prompt, /Regular employee balance available to this leader's next dispatch: 0/);
-  assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now/);
-  assert.match(prompt, /Department capacity figures are advisory/);
-});
-
-test("group allocation counts a legacy overflow as actual occupancy", () => {
-  const prompt = buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 1,
-      snapshot: {
-        rootTaskId: "root-task",
-        leaderTaskId: "leader-task",
-        maxEmployees: 1,
-        activeEmployees: 2,
-        availableEmployees: 0,
-        leaderOverflowActive: true,
-        canAcquireOverflow: false,
-        leaderAllocation: {
-          revision: 3,
-          source: "default",
-          desiredLimit: 1,
-          appliedLimit: 1,
-          activeEmployees: 2,
-          availableEmployees: 0,
-          pending: false,
-        },
-      },
-    },
-  }));
-  assert.match(prompt, /Available regular employee balance: 0/);
-  assert.match(prompt, /This leader group already has an overflow employee: yes/);
-  assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now/);
-  assert.match(prompt, /Active employees in this leader group, including overflow employees: 2/);
-  assert.match(prompt, /Regular employee balance available to this leader's next dispatch: 0/);
-});
-
-test("zero and unknown department balances both leave dispatch count to the model", () => {
-  const base = {
-    rootTaskId: "root-task",
-    leaderTaskId: "leader-task",
-    maxEmployees: 2,
-    activeEmployees: 2,
-    availableEmployees: 0,
-    leaderOverflowActive: false,
-    canAcquireOverflow: true,
-  };
-  const promptFor = (snapshot: unknown) => buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 2,
-      snapshot: snapshot as LoopPlusDepartmentEmployeeCapacitySnapshot | null | undefined,
-    },
-  }));
-  const open = promptFor({
-    ...base,
-    leaderAllocation: {
-      revision: 1,
-      source: "default",
-      desiredLimit: 2,
-      appliedLimit: 2,
-      activeEmployees: 0,
-      availableEmployees: 0,
-      pending: false,
-    },
-  });
-  assert.match(open, /Available regular employee balance: 0/);
-  assert.match(open, /Department-wide regular employee balance is zero: yes/);
-  assert.match(open, /Choose how many employees to dispatch based on the work, including when the balance is zero or unknown/);
-
-  const validAllocation = {
-    revision: 1,
-    source: "default" as const,
-    desiredLimit: 2,
-    appliedLimit: 2,
-    activeEmployees: 1,
-    availableEmployees: 0,
-    pending: false,
-  };
-  const unknownLeaderSnapshots: unknown[] = [
-    { ...base },
-    { ...base, leaderAllocation: { ...validAllocation, revision: -1 } },
-    { ...base, leaderAllocation: { ...validAllocation, desiredLimit: "2" } },
-    Object.defineProperty({ ...base }, "leaderAllocation", { get: () => { throw new Error("allocation getter failed"); } }),
-    { ...base, leaderAllocation: { ...validAllocation, activeEmployees: 3 } },
-    {
-      ...base,
-      leaderOverflowActive: true,
-      canAcquireOverflow: false,
-      leaderAllocation: { ...validAllocation, activeEmployees: 0 },
-    },
-  ];
-  for (const candidate of unknownLeaderSnapshots) {
-    const prompt = promptFor(candidate);
-    assert.match(prompt, /Available regular employee balance: 0/);
-    assert.match(prompt, /Department-wide regular employee balance is zero: yes/);
-    assert.match(prompt, /This leader group's employee allocation: unknown/);
-    assert.match(prompt, /Department capacity figures are advisory/);
-    assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now: yes/);
-    assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now: no/);
-  }
-
-  const unknownSnapshots: unknown[] = [
-    undefined,
-    null,
-    { ...base, rootTaskId: "other-root" },
-    { ...base, leaderTaskId: "other-leader" },
-    { ...base, maxEmployees: -1 },
-    { ...base, maxEmployees: 2.5 },
-    { ...base, maxEmployees: Number.MAX_SAFE_INTEGER + 1 },
-    { ...base, maxEmployees: 3 },
-    { ...base, activeEmployees: -1 },
-    { ...base, activeEmployees: 1.5 },
-    { ...base, activeEmployees: Number.MAX_SAFE_INTEGER + 1 },
-    { ...base, availableEmployees: -1 },
-    { ...base, availableEmployees: 0.5 },
-    { ...base, availableEmployees: Number.MAX_SAFE_INTEGER + 1 },
-    { ...base, availableEmployees: 1 },
-    { ...base, leaderOverflowActive: "no" },
-    { ...base, canAcquireOverflow: false },
-    { ...base, activeEmployees: 0, availableEmployees: 2, leaderOverflowActive: true, canAcquireOverflow: false },
-    Object.defineProperty({}, "rootTaskId", { get: () => { throw new Error("snapshot getter failed"); } }),
-  ];
-  for (const candidate of unknownSnapshots) {
-    const prompt = promptFor(candidate);
-    assert.match(prompt, /employee balance unknown/);
-    assert.match(prompt, /Choose how many employees to dispatch based on the work, including when the balance is zero or unknown/);
-    assert.doesNotMatch(prompt, /Available regular employee balance: 0/);
-    assert.doesNotMatch(prompt, /This leader may acquire an overflow employee now: yes/);
-  }
-
-  const atLimitWithOverflow = promptFor({
-    ...base,
-    leaderOverflowActive: true,
-    canAcquireOverflow: false,
-    leaderAllocation: { ...validAllocation, activeEmployees: 1 },
-  });
-  assert.match(atLimitWithOverflow, /Regular employee total: 2/);
-  assert.match(atLimitWithOverflow, /Available regular employee balance: 0/);
-  assert.match(atLimitWithOverflow, /This leader group already has an overflow employee: yes/);
-  assert.doesNotMatch(atLimitWithOverflow, /This leader may acquire an overflow employee now/);
-
-  const expandedCapacityWithOutstandingOverflow = promptFor({
-    ...base,
-    maxEmployees: 4,
-    activeEmployees: 3,
-    availableEmployees: 1,
-    leaderOverflowActive: true,
-    canAcquireOverflow: false,
-    leaderAllocation: { ...validAllocation, activeEmployees: 1, availableEmployees: 1 },
-  });
-  assert.match(expandedCapacityWithOutstandingOverflow, /Regular employee total: 4/);
-  assert.match(expandedCapacityWithOutstandingOverflow, /Available regular employee balance: 1/);
-  assert.match(expandedCapacityWithOutstandingOverflow, /This leader group already has an overflow employee: yes/);
-  assert.doesNotMatch(expandedCapacityWithOutstandingOverflow, /This leader may acquire an overflow employee now/);
-
-  const overflowPrompt = buildLoopPlusMainModelPrompt(mainContext({
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 2,
-      snapshot: {
-        ...base,
-        activeEmployees: 3,
-        leaderOverflowActive: true,
-        canAcquireOverflow: false,
-        leaderAllocation: { ...validAllocation, activeEmployees: 3 },
-      },
-    },
-  }));
-  assert.match(overflowPrompt, /This leader group already has an overflow employee: yes/);
-  assert.doesNotMatch(overflowPrompt, /This leader may acquire an overflow employee now/);
-});
-
-test("ordinary Loop+ prompt contract omits department capacity context", () => {
-  const prompt = buildLoopPlusMainModelPrompt(mainContext({ kind: "initial" }));
-  assert.doesNotMatch(prompt, /Department employee capacity/);
-  assert.doesNotMatch(prompt, /employee balance unknown/);
-});
-
 test("execution result reuse preserves event-level code review and every selected acceptance review", () => {
   for (const loopSubtaskMode of ["fullstack", "split"] as const) {
     for (const kind of ["initial", "review", "closeout", "continue", "user"] as const) {
@@ -1788,11 +1415,9 @@ test("dependency prompts expose latest attempts, success gates, repair semantics
   assert.match(childPrompt, /Session continuation is separate from dependencies/);
 });
 
-for (const { name, task, acceptanceRequired } of [
-  { name: "ordinary Loop+", task: {}, acceptanceRequired: false },
-  { name: "department Loop+", task: { department: { role: "leader" } }, acceptanceRequired: true },
-] as const) {
-  test(`${name} main and subtask prompts describe the configured dependency admission gate`, () => {
+test("ordinary Loop+ main and subtask prompts describe the dependency admission gate", () => {
+    const task = {};
+    const acceptanceRequired = false;
     const scheduler = createLoopPlusScheduler({
       maxConcurrency: 2,
       requireAcceptedDependencies: requiresLoopPlusAcceptedDependencies(task),
@@ -1815,8 +1440,7 @@ for (const { name, task, acceptanceRequired } of [
     assert.doesNotMatch(mainPrompt, /Cancelled prerequisites never release pending successors/);
     assert.match(subtaskPrompt, /Explicit prerequisite subtask ids \(dependsOn\): \["source"\]/);
     assert.match(subtaskPrompt, /Session continuation is separate from dependencies/);
-  });
-}
+});
 
 function helperContextFromPrompt(prompt: string): ReturnType<typeof buildLoopPlusDecisionHelperPromptContext> {
   const marker = "LOOP_PLUS_DECISION_HELPER_CONTEXT\n```json\n";
@@ -1835,7 +1459,7 @@ function decisionHelperSection(prompt: string): string {
   return prompt.slice(start, end);
 }
 
-test("main and department-leader prompts keep the frozen helper context and exclude late events", () => {
+test("Loop+ main prompts keep the frozen helper context and exclude late events", () => {
   const reports = ["report-z-first", "report-a-second"];
   const frozenReviews = [
     review("event-z", "sub-z"),
@@ -1895,17 +1519,7 @@ test("main and department-leader prompts keep the frozen helper context and excl
   assert.match(section, /tool permission and capability this CLI already has/);
   assert.match(section, /Do not copy those JSON checks/);
   assert.doesNotMatch(section, /须为数组/);
-  assert.match(section, /Department leaders reuse this same helper/);
   assert.match(section, /The host rechecks the latest runtime state and submits/);
-  const leaderPrompt = buildLoopPlusMainModelPrompt({
-    ...frozen,
-    departmentEmployeeCapacity: {
-      rootTaskId: "root-task",
-      leaderTaskId: "leader-task",
-      maxEmployees: 4,
-    },
-  });
-  assert.deepEqual(helperContextFromPrompt(leaderPrompt), embedded);
   const refreshed = buildLoopPlusMainModelPrompt({
     ...frozen,
     view: view({
@@ -1961,7 +1575,7 @@ function distinctDirectories(left: string, right: string): boolean {
   }
 }
 
-test("main and leader prompts share the loaded extension helper across a spaced path, another cwd, and refresh", () => {
+test("main Loop+ prompts share the loaded extension helper across a spaced path, another cwd, and refresh", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lp-helper-path-"));
   const portable = directoryIfNamePreserved(root, "Ext Install");
   assert.ok(portable, "portable install directory");
@@ -2028,34 +1642,25 @@ test("main and leader prompts share the loaded extension helper across a spaced 
       view: view({ currentReview: review("event-z", "sub-z"), reviewQueue: [review("event-late", "sub-late")] }),
     });
     const mainPrompt = buildLoopPlusMainModelPrompt(frozen);
-    const leaderPrompt = buildLoopPlusMainModelPrompt({
-      ...frozen,
-      departmentEmployeeCapacity: { rootTaskId: "root-task", leaderTaskId: "leader-task", maxEmployees: 4 },
-    });
     const mainArgv = labeledHelperArgv(mainPrompt, "template --status argv: ");
-    const leaderArgv = labeledHelperArgv(leaderPrompt, "template --status argv: ");
     assert.deepEqual(mainArgv, ["node", script, "template", "--status", "STATUS"]);
-    assert.deepEqual(leaderArgv, mainArgv);
     assert.deepEqual(labeledHelperArgv(mainPrompt, "build --status argv: "), ["node", script, "build", "--status", "STATUS"]);
     assert.equal(fs.readFileSync(mainArgv[1], "utf8"), fs.readFileSync(script, "utf8"));
     assert.equal(fs.realpathSync(mainArgv[1]), fs.realpathSync(script));
-    assert.equal(fs.realpathSync(leaderArgv[1]), fs.realpathSync(script));
     if (trailingScript && plainScript) {
       assert.equal(mainArgv[1], trailingScript);
       assert.notEqual(mainArgv[1], plainScript);
       assert.equal(fs.readFileSync(mainArgv[1], "utf8"), "trailing-marker\n");
     }
-    for (const prompt of [mainPrompt, leaderPrompt]) {
-      const section = decisionHelperSection(prompt);
-      assert.doesNotMatch(section, /<extension install directory>/);
-      assert.doesNotMatch(section, /<status>/);
-      assert.equal(section.includes(workspaceScript), false);
-      assert.equal(section.includes(sibling), false);
-      if (plainScript) assert.equal(section.includes(plainScript), false);
-      assert.match(section, /argv\[1\] is one parameter/);
-      assert.match(section, /Do not change this CLI's tool permission or capability/);
-      assert.ok(section.indexOf("template --status") < section.indexOf("build --status"));
-    }
+    const section = decisionHelperSection(mainPrompt);
+    assert.doesNotMatch(section, /<extension install directory>/);
+    assert.doesNotMatch(section, /<status>/);
+    assert.equal(section.includes(workspaceScript), false);
+    assert.equal(section.includes(sibling), false);
+    if (plainScript) assert.equal(section.includes(plainScript), false);
+    assert.match(section, /argv\[1\] is one parameter/);
+    assert.match(section, /Do not change this CLI's tool permission or capability/);
+    assert.ok(section.indexOf("template --status") < section.indexOf("build --status"));
     if (quotedScript) {
       const quotedPrompt = buildLoopPlusMainModelPrompt({ ...frozen, decisionHelperScriptPath: quotedScript });
       assert.equal(labeledHelperArgv(quotedPrompt, "template --status argv: ")[1], quotedScript);
@@ -2082,105 +1687,5 @@ test("main and leader prompts share the loaded extension helper across a spaced 
   } finally {
     process.chdir(previous);
     fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the macOS helper entry accepts one mixed batch after a field correction and rejects a bad collaboration", () => {
-  assert.equal(process.platform, "darwin");
-  const entry = path.join(__dirname, "../../loopPlusDecisionHelper.js");
-  assert.equal(fs.existsSync(entry), true);
-  const reports = ["report-z-first", "report-a-second"];
-  const frozenReviews = [
-    review("event-z", "sub-z"),
-    review("event-a", "sub-a"),
-    review("event-c", "sub-c"),
-    review("event-b", "sub-b"),
-  ];
-  const request = mainContext({
-    acceptanceEventIds: frozenReviews.map((item) => item.eventId),
-    reportEventIds: reports,
-    allowDirectCompletion: false,
-    acceptancePlan: {
-      id: "plan-security",
-      name: "安全审查",
-      checks: ["security"],
-      otherText: "",
-      systemDefault: false,
-    },
-    view: view({
-      currentReview: frozenReviews[0],
-      reviewQueue: [...frozenReviews.slice(1), review("event-late", "sub-late")],
-      visibleReviewCount: 5,
-    }),
-  });
-  const helperContext = buildLoopPlusDecisionHelperPromptContext(request);
-  assert.equal(helperContext.reviews.some((item) => item.eventId === "event-late"), false);
-  const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => ({
-    name,
-    passed: name !== "tests",
-    detail: "证据已核对",
-  }));
-  const fields = {
-    progressPercent: 23,
-    reportEventIds: reports,
-    acceptance: { passed: false, checks },
-    acceptancePlanResults: [{ key: "security", passed: true, reason: "未引入新的安全暴露" }],
-    reviews: [
-      { acceptance: "failed", reason: "定向测试失败", repair: { id: "wrong-id", title: "返工", prompt: "按失败断言修复", taskType: "backend" } },
-      { acceptance: "failed", reason: "失败但无需再改", noRepairReason: "需求已撤回，保留失败结论" },
-      { acceptance: "cancelled", reason: "该交付不再需要验收" },
-      { acceptance: "passed", reason: "实现与契约一致" },
-    ],
-    independentSubtasks: [{ id: "sub-new", title: "独立派发", prompt: "完成剩余交付并记录结果", taskType: "backend" }],
-    departmentCollaborations: [{ id: "collab-1", targetLeaderTaskId: "leader-other", body: "请配合字段" }],
-  };
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "lp516-decision-helper-"));
-  const invoke = (inputFields: unknown) => spawnSync(process.execPath, [entry, "build", "--status", "accept"], {
-    input: JSON.stringify({ context: helperContext, fields: inputFields }),
-    encoding: "utf8",
-    timeout: 20000,
-    env: { ...process.env, HOME: home, USERPROFILE: home },
-  });
-  try {
-    const rejected = invoke(fields);
-    assert.equal(rejected.status, 1, rejected.stderr);
-    assert.equal(rejected.stdout, "");
-    assert.match(rejected.stderr, /fields\.reviews\[0\]\.repair\.id/);
-    assert.match(rejected.stderr, /sub-z/);
-    const corrected = {
-      ...fields,
-      reviews: fields.reviews.map((item, index) => index === 0
-        ? { ...item, repair: { ...item.repair, id: "sub-z" } }
-        : item),
-    };
-    const accepted = invoke(corrected);
-    assert.equal(accepted.status, 0, accepted.stderr);
-    assert.equal(accepted.stderr, "");
-    assert.equal(accepted.stdout.trim().split("\n").length, 1);
-    const options = {
-      subtaskMax: helperContext.subtaskMax,
-      acceptancePlanKeys: helperContext.acceptancePlanKeys,
-      allowDirectCompletion: helperContext.allowDirectCompletion,
-      requireAcceptanceFeedback: helperContext.requireAcceptanceFeedback,
-      requireProgressPercent: helperContext.requireProgressPercent,
-    };
-    const decision = JSON.parse(accepted.stdout) as LoopPlusDecision;
-    const again = parseLoopPlusDecisionForFrozenInput(accepted.stdout, options);
-    assert.equal(again.rejectionReason, null);
-    assert.deepEqual(again.decision, decision);
-    assert.deepEqual(decision.reviewEventIds, helperContext.reviews.map((item) => item.eventId));
-    assert.equal(decision.reviewEventIds?.includes("event-late"), false);
-    assert.deepEqual(decision.reportEventIds, reports);
-    assert.deepEqual(decision.reviews?.map((item) => item.acceptance), ["failed", "failed", "cancelled", "passed"]);
-    assert.deepEqual(decision.departmentCollaborations, fields.departmentCollaborations);
-    const badCollaboration = invoke({
-      ...corrected,
-      departmentCollaborations: [{ id: "", targetLeaderTaskId: "leader-other", body: "缺 id" }],
-    });
-    assert.equal(badCollaboration.status, 1, badCollaboration.stderr);
-    assert.equal(badCollaboration.stdout, "");
-    assert.match(badCollaboration.stderr, /fields\.departmentCollaborations/);
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
   }
 });
