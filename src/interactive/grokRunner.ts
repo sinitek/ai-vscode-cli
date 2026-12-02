@@ -18,6 +18,7 @@ import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { GrokAcpClient, GrokAcpClientError } from "./grokAcpClient";
 import { isHumanInteractionRejectedErrorInfo } from "../humanInteraction";
 import { GROK_USER_QUESTION_METHOD, isGrokUserQuestionMethod, readGrokUserQuestionResponse } from "./grokUserQuestion";
+import { readGrokReviewProvider, type GrokReviewIdentity } from "./grokReviewProvider";
 import { GrokReplayStream } from "./grokReplayStream";
 import {
   buildGrokAuthenticateParams,
@@ -38,6 +39,8 @@ import {
   readGrokLoadSessionCapability,
   readGrokPromptStopReason,
   readGrokSessionId,
+  readGrokCurrentModel,
+  readGrokTurnResponseModel,
   readGrokStreamFailure,
   readGrokTokenUsageUpdate,
   readGrokResponseContextTokens,
@@ -141,6 +144,7 @@ export class GrokInteractiveRunner {
   private activeReplay: GrokReplayStream | null = null;
   private reasoningNotice: string | null = null;
   private stderrText = "";
+  private reviewIdentity?: GrokReviewIdentity;
   private readonly acpClient: GrokAcpClient;
 
   public constructor(private readonly options: GrokRunnerOptions) {
@@ -165,6 +169,11 @@ export class GrokInteractiveRunner {
     return !this.closed && !this.failed;
   }
 
+  public readReviewIdentity(nativeSessionId: string) {
+    return this.isReusable() && !this.activeHandlers && this.sessionId === nativeSessionId && this.reviewIdentity?.responseModel
+      ? this.reviewIdentity : undefined;
+  }
+
   public async start(options: { requireResume?: boolean } = {}): Promise<GrokSessionInfo> {
     if (this.sessionId && this.child && this.isReusable()) {
       return {
@@ -180,10 +189,8 @@ export class GrokInteractiveRunner {
     if (!command) {
       throw new Error(t("grok.emptyCommand"));
     }
-    const launchArgs = buildGrokAgentStdioArgs(
-      this.options.agentArgs ?? getGrokAgentArgs(),
-      this.options.model,
-    );
+    const agentArgs = this.options.agentArgs ?? getGrokAgentArgs();
+    const launchArgs = buildGrokAgentStdioArgs(agentArgs, this.options.model);
     if (this.options.textOnly) {
       launchArgs[launchArgs.indexOf("--permission-mode") + 1] = "dontAsk";
       launchArgs.splice(3, 0, "--deny", "*", "--disable-web-search", "--no-subagents");
@@ -206,6 +213,10 @@ export class GrokInteractiveRunner {
     if (this.closed) {
       throw new Error(t("grok.exited", { detail: "closed", stderr: "" }));
     }
+    const reviewModel = this.options.model;
+    const reviewProvider = !resolved.usesShell && !agentArgs.length && reviewModel
+      ? await readGrokReviewProvider(reviewModel, this.options.env) : undefined;
+    if (this.closed) throw new Error(t("grok.requestFailed"));
     const spawnImpl = this.options.spawnImpl ?? defaultGrokSpawn;
     let child: GrokChild;
     try {
@@ -249,7 +260,7 @@ export class GrokInteractiveRunner {
     this.reader = createCodexAppServerNdjsonReader(child.stdout);
     void this.readLoop();
     try {
-      return await this.handshake(options.requireResume === true);
+      return await this.handshake(options.requireResume === true, resolved.command, reviewProvider);
     } catch (error) {
       if (!this.closed) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -285,6 +296,13 @@ export class GrokInteractiveRunner {
       }
       const result = await this.request("session/prompt", buildGrokSessionPromptParams(this.sessionId, text));
       const stopReason = readGrokPromptStopReason({ result });
+      const identity = this.reviewIdentity;
+      if (identity && isGrokCompletedStopReason(stopReason)) {
+        const responseModel = readGrokTurnResponseModel(result, identity.mainSessionId, identity.wireModel);
+        if (responseModel !== undefined && responseModel !== identity.responseModel) {
+          this.reviewIdentity = Object.freeze({ ...identity, responseModel: responseModel ?? "" });
+        }
+      }
       handlers.onComplete?.({ stopReason });
       return { stopReason };
     } catch (error) {
@@ -359,7 +377,7 @@ export class GrokInteractiveRunner {
     this.fail(new Error(t("grok.exited", { detail: "disposed", stderr: "" })));
   }
 
-  private async handshake(requireResume = false): Promise<GrokSessionInfo> {
+  private async handshake(requireResume: boolean, executable: string, provider?: Awaited<ReturnType<typeof readGrokReviewProvider>>): Promise<GrokSessionInfo> {
     const initialized = await this.request("initialize", buildGrokInitializeParams());
     const env = this.options.env ?? process.env;
     const modelHasOwnCredential = await readGrokActiveModelHasOwnCredential(env, undefined, this.options.model);
@@ -413,6 +431,11 @@ export class GrokInteractiveRunner {
           allowed: option.allowed?.join(", ") ?? "",
         })
         : t("grok.reasoningUnavailable");
+    }
+    const nativeModel = readGrokCurrentModel(created);
+    if (provider && modelId && (resumed || nativeModel === modelId || nativeModel === provider.wireModel) && effort) {
+      this.reviewIdentity = Object.freeze({ executable, providerDigest: provider.digest, model: modelId,
+        wireModel: provider.wireModel, responseModel: provider.wireModel, effort, mainSessionId: acpSessionId });
     }
     return {
       acpSessionId,

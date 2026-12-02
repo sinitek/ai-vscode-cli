@@ -200,7 +200,7 @@ Loop+ 没有 batch barrier 或共享 round gate，宿主持有调度状态。有
 
 #### 新批次依赖优先选序
 
-共享 `LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4` 限制普通新批次的事件数；Codex 并行准入通过时新批次最多九项，最多三个 reviewer，每个最多三项。两种上限均独立于并发和单次派发容量；累计子任务派发不设总额度，不新增设置，不等待凑满。宿主仅在没有有效冻结批次、需要领取全新批次时显式调用 `scheduler.prepareReviewBatch(maxItems: number)`；不能在 finish、view、提示刷新、旧 claimNextReview 或 submitReviewBatch 中隐式调用或重排。
+共享 `LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4` 限制普通新批次的事件数；Codex 或 Grok 并行准入通过时新批次最多九项，最多三个 reviewer，每个最多三项。两种上限均独立于并发和单次派发容量；累计子任务派发不设总额度，不新增设置，不等待凑满。宿主仅在没有有效冻结批次、需要领取全新批次时显式调用 `scheduler.prepareReviewBatch(maxItems: number)`；不能在 finish、view、提示刷新、旧 claimNextReview 或 submitReviewBatch 中隐式调用或重排。
 
 内核 API 返回 `{ items: LoopPlusReviewItem[], dependencyBlocks: LoopPlusDependencyBlock[], view: LoopPlusSchedulerView }`，三者保持复制隔离。`maxItems` 必须为正安全整数，无效值在任何变更前抛 `RangeError`；停止/完成时不领取、不改状态。选择使用当前 `currentReview + reviewQueue` 中事件自身 seenAttempt 的 `dependsOn`，并按每个依赖逻辑 ID 的最新 attempt 判断前置状态；使用操作内索引处理稳定拓扑顺序，不深递归或逐事件重扫全部历史。
 
@@ -233,7 +233,7 @@ Loop+ 没有 batch barrier 或共享 round gate，宿主持有调度状态。有
 
 选序与接线的实际来源为 `src/loopPlusScheduler.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/loopPlusPanelProjection.ts`；回归入口为 `src/test/loop/loopPlusScheduler.test.ts`、`src/test/loop/loopPlusSchedulerDependencies.test.ts`、`src/test/loop/loopPlusDecision.test.ts`、`src/test/extensionHost/loopPlusPromptBuilders.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`、`src/test/extensionHost/loopPlusHandoffContracts.test.ts`。实现、选序边界和宿主提示时效均已主审；分组执行与最终 macOS 证据见[归档计划](../exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md)，不能将旧分组统计相加成一次统一测试。
 
-群聊「任务状态」区底部根据当前主模型的实际 CLI 和工具设置显示能力：当前仅 Codex reviewer adapter 已接入；其它 CLI 开启开关时明确提示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。Codex 主会话的已验证配置/账户绑定有效期仍为 30 秒；每次实际 `thread/fork` 前，在主会话现有连接上强制刷新 `config/read` 与 `account/read`，避免复用 30 秒窗口内的旧配置。仅当唯一活动用户层 Provider 和来源均匹配时，才用版本化 `config/value/write` 补齐缺失的 `wire_api="responses"`，并重新读取、复核任务/会话/路由；配置漂移、身份变化或刷新失败时不 fork，按原 FIFO 回退主任务。主 Tab 已登记自动压缩时，准入等待该 Tab 压缩结束，再核对原任务、会话、配置和账号；压缩取消、超时和身份变化均记录原因。宿主中断恢复且已有待审事件时，按需恢复原主会话，再核对已冻结的 FIFO 或领取未冻结的待审事件。其它子任务仍在运行可独立通过准入。并行审只读 `general` 子任务的冻结交付文本，或已完成 attempt 声明且获准的文件；若活动 attempt 写入审核文件、或其写入范围无法确认，则回退主任务。任务、会话、路由、材料漂移及并发写冲突均产生脱敏诊断，不记录材料正文或凭据。诊断用 `taskRef` 关联任务，用 `batch` 关联单次审核。活动文案根据宿主正在执行的并行验收阶段和当前批次的事件前缀显示「并行验收中」。阶段开始与结束由宿主触发刷新，主任务裁决时恢复「验收中」。持久化的冻结批次只记录调度顺序，实际并行活动由当前宿主投影。
+群聊「任务状态」区底部根据当前主模型的实际 CLI 和工具设置显示能力：当前 Codex 和 Grok 已接入；其它 CLI 开启开关时明确提示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。Grok 使用原主会话已确认的配置、模型和思考档，通过命令行从隔离种子原生分叉，供应商仅收到冻结材料，回执的模型名沿用主会话实际观察到的身份。Codex 主会话的已验证配置/账户绑定有效期仍为 30 秒；每次实际 `thread/fork` 前，在主会话现有连接上强制刷新 `config/read` 与 `account/read`，避免复用 30 秒窗口内的旧配置。仅当唯一活动用户层 Provider 和来源均匹配时，才用版本化 `config/value/write` 补齐缺失的 `wire_api="responses"`，并重新读取、复核任务/会话/路由；配置漂移、身份变化或刷新失败时不 fork，按原 FIFO 回退主任务。主 Tab 已登记自动压缩时，准入等待该 Tab 压缩结束，再核对原任务、会话、配置和账号；压缩取消、超时和身份变化均记录原因。宿主中断恢复且已有待审事件时，按需恢复原主会话，再核对已冻结的 FIFO 或领取未冻结的待审事件。其它子任务仍在运行可独立通过准入。并行审只读 `general` 子任务的冻结交付文本，或已完成 attempt 声明且获准的文件；若活动 attempt 写入审核文件、或其写入范围无法确认，则回退主任务。任务、会话、路由、材料漂移及并发写冲突均产生脱敏诊断，不记录材料正文或凭据。诊断用 `taskRef` 关联任务，用 `batch` 关联单次审核。活动文案根据宿主正在执行的并行验收阶段和当前批次的事件前缀显示「并行验收中」。阶段开始与结束由宿主触发刷新，主任务裁决时恢复「验收中」。持久化的冻结批次只记录调度顺序，实际并行活动由当前宿主投影。
 
 新冻结验收事件使用策略 V2。六项默认检查和每个已选附加审查都要求固定 criteria 与逐项证据。明确要求、核心正确性与调用契约、安全/隐私/授权、数据版本完整性、明确要求的验证、必要性能/可用性及 FIFO/恢复/回退均属高优先级；任一高优先级失败或未验证，事件失败并进入原返工流程。高优先级全部通过即事件通过，中低优先级失败只作为非阻断建议。已冻结 V1 事件恢复时继续使用原语义，不升级、不重排、不丢失返工义务。
 

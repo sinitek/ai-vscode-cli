@@ -2,7 +2,7 @@ import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindLoopPlusCloneReviewRuntime } from "../../extensionHost/loopplusclonereviewintegration";
 import type { CloneReviewOwner, LoopPlusOrchestrationCloneReview } from "../../extensionHost/loopPlusOrchestration";
-import type { VerifiedCodexReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
+import type { VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
 import { freezeCloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const route: CloneReviewRoute = Object.freeze({
@@ -29,9 +29,9 @@ function fixture() {
   let currentRoute = route;
   let opened = 0;
   let disposed = 0;
-  let openSession: VerifiedCodexReviewTransport["openVerifiedSession"];
+  let openSession: VerifiedCloneReviewTransport["openVerifiedSession"];
   let approval = { parentTaskId: owner.taskId, route, codeStateDigest: "a".repeat(64), snapshot };
-  const codex: VerifiedCodexReviewTransport = { openVerifiedSession: (...args) => openSession(...args) };
+  const transport: VerifiedCloneReviewTransport = { openVerifiedSession: (...args) => openSession(...args) };
   openSession = async (sessionRoute) => {
       opened += 1;
       return {
@@ -44,7 +44,7 @@ function fixture() {
     readGate: () => ({
       enabled: true, currentRoute, verified: { route: currentRoute, confinement: "frozen-input-only/no-writes" },
     }),
-    codex: { async openVerifiedSession(sessionRoute, signal) { return codex.openVerifiedSession(sessionRoute, signal); } },
+    transport: { async openVerifiedSession(sessionRoute, signal) { return transport.openVerifiedSession(sessionRoute, signal); } },
     readFrozenSnapshot: () => snapshot,
     isCurrent: () => true,
   };
@@ -54,11 +54,11 @@ function fixture() {
     readEffective: (candidate) => candidate.taskId === currentOwner.taskId
       && candidate.target.tabId === currentOwner.target.tabId && candidate.target.sessionId === currentOwner.target.sessionId
       ? { taskId: currentOwner.taskId, currentRoute, verified: { route: currentRoute, confinement: "frozen-input-only/no-writes" },
-        codex, readApprovedMaterial: () => approval }
+        transport, readApprovedMaterial: () => approval }
       : undefined,
   });
   return {
-    bound, review, snapshot, setOpenSession(value: VerifiedCodexReviewTransport["openVerifiedSession"]) { openSession = value; },
+    bound, review, snapshot, setOpenSession(value: VerifiedCloneReviewTransport["openVerifiedSession"]) { openSession = value; },
     disable() { enabled = false; },
     changeOwner(next: CloneReviewOwner) { currentOwner = next; },
     changeRoute(next: CloneReviewRoute) { currentRoute = next; },
@@ -75,7 +75,7 @@ test("composition gate binds default-enabled setting, live owner and verified ro
   });
   const controller = new AbortController();
   assert.deepEqual(env.bound.readFrozenSnapshot(request(), owner)?.materials, snapshot.materials);
-  const session = await env.bound.codex.openVerifiedSession(route, controller.signal, owner);
+  const session = await env.bound.transport.openVerifiedSession(route, controller.signal, owner);
   assert.equal(session?.sessionId, "reviewer-session");
   assert.deepEqual(env.counts(), { opened: 1, disposed: 0 });
 });
@@ -109,7 +109,7 @@ test("disabled, unsupported, mismatched and stale production gates fail closed",
   const controller = new AbortController();
   disabled.disable();
   assert.deepEqual(disabled.bound.readGate(owner), { enabled: false });
-  assert.equal(await disabled.bound.codex.openVerifiedSession(route, controller.signal, owner), undefined);
+  assert.equal(await disabled.bound.transport.openVerifiedSession(route, controller.signal, owner), undefined);
 
   const env = fixture();
   const unsupportedOwner: CloneReviewOwner = { taskId: "other", target: { tabId: "other-tab", cli: "claude", sessionId: "other" } };
@@ -119,20 +119,20 @@ test("disabled, unsupported, mismatched and stale production gates fail closed",
   env.changeOwner(owner);
   env.changeRoute({ ...route, model: "changed" });
   assert.equal(env.bound.readGate(owner).verified?.route.model, "changed");
-  assert.equal(await env.bound.codex.openVerifiedSession(route, controller.signal, owner), undefined);
+  assert.equal(await env.bound.transport.openVerifiedSession(route, controller.signal, owner), undefined);
   assert.deepEqual(env.counts(), { opened: 0, disposed: 0 });
 });
 
 test("a route change while opening disposes the late session", async () => {
   const env = fixture();
-  let resolve!: (session: Awaited<ReturnType<LoopPlusOrchestrationCloneReview["codex"]["openVerifiedSession"]>>) => void;
-  const opening = new Promise<Awaited<ReturnType<LoopPlusOrchestrationCloneReview["codex"]["openVerifiedSession"]>>>((done) => {
+  let resolve!: (session: Awaited<ReturnType<LoopPlusOrchestrationCloneReview["transport"]["openVerifiedSession"]>>) => void;
+  const opening = new Promise<Awaited<ReturnType<LoopPlusOrchestrationCloneReview["transport"]["openVerifiedSession"]>>>((done) => {
     resolve = done;
   });
   let disposed = false;
   env.setOpenSession(async () => opening);
   const controller = new AbortController();
-  const pending = env.bound.codex.openVerifiedSession(route, controller.signal, owner);
+  const pending = env.bound.transport.openVerifiedSession(route, controller.signal, owner);
   await new Promise<void>((resolve) => setImmediate(resolve));
   env.changeRoute({ ...route, configDigest: "2".repeat(64) });
   resolve({

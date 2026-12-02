@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CloneReviewDiagnostics, ReviewDiagnosticReason, ReviewDiagnosticSink } from "./loopplusclonereviewdiagnostics";
 import {
-  CLONE_REVIEW_EVENT_MAX, freezeCloneReviewRequest, isCloneReviewId, type CloneReviewBindingDiagnosticReason,
+  CLONE_REVIEW_EVENT_MAX, supportsLoopPlusCloneReview, freezeCloneReviewRequest, isCloneReviewId, type CloneReviewBindingDiagnosticReason,
   type CloneReviewReceipt, type CloneReviewRequest,
   type CloneReviewRoute, type FrozenCloneReviewRequest,
 } from "../loopplusclonereview";
-import { LoopPlusCloneReviewRunner, type VerifiedCodexReviewTransport } from "./loopplusclonereviewrunner";
+import { LoopPlusCloneReviewRunner, type VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import type { CloneReviewOwner, LoopPlusOrchestrationCloneReview } from "./loopPlusOrchestration";
 
 export type LoopPlusCloneReviewGate = Readonly<{
@@ -42,7 +42,7 @@ type IntegrationOptions = Readonly<{
   readGate: () => LoopPlusCloneReviewGate;
   isCurrent: (request: FrozenCloneReviewRequest) => boolean;
   mainBatchMaxItems: number;
-  codex?: VerifiedCodexReviewTransport;
+  transport?: VerifiedCloneReviewTransport;
   timeoutMs?: number;
 }>;
 
@@ -55,7 +55,7 @@ export type LoopPlusEffectiveCloneReview = Readonly<{
   taskId: string;
   currentRoute: CloneReviewRoute;
   verified: NonNullable<LoopPlusCloneReviewGate["verified"]>;
-  codex: VerifiedCodexReviewTransport;
+  transport: VerifiedCloneReviewTransport;
   observeVersion?: NonNullable<LoopPlusOrchestrationCloneReview["observeVersion"]>;
   readApprovedMaterial?: (request: Omit<CloneReviewRequest, "snapshot">, owner: CloneReviewOwner) => Readonly<{
     parentTaskId: string;
@@ -74,10 +74,6 @@ export type LoopPlusCloneReviewRuntimeInputs = Readonly<{
   readEffective: (owner: CloneReviewOwner) => LoopPlusEffectiveCloneReview | undefined;
   refreshRoute?: LoopPlusOrchestrationCloneReview["refreshRoute"];
 }>;
-
-export function supportsLoopPlusCloneReview(cli: CloneReviewOwner["target"]["cli"]): boolean {
-  return cli === "codex";
-}
 
 export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntimeInputs): LoopPlusOrchestrationCloneReview {
   function effective(owner: CloneReviewOwner) {
@@ -146,7 +142,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
       } catch {}
       return { enabled: true, unavailable: "unverified-route" };
     },
-    codex: {
+    transport: {
       async openVerifiedSession(route, signal, owner, reportDiagnostic) {
         if (inputs.readEnabled() !== true) { reportDiagnostic?.("disabled"); return undefined; }
         if (!supportsLoopPlusCloneReview(owner.target.cli)) { reportDiagnostic?.("unverified-cli"); return undefined; }
@@ -158,7 +154,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
         if (signal.aborted) return undefined;
         const evidence = bound(owner, route, signal);
         if (!evidence) { reportDiagnostic?.("unverified-route"); return undefined; }
-        const session = await evidence.codex.openVerifiedSession(route, signal, reportDiagnostic);
+        const session = await evidence.transport.openVerifiedSession(route, signal, reportDiagnostic);
         if (!bound(owner, route, signal)) {
           reportDiagnostic?.("stale");
           session?.dispose();
@@ -184,7 +180,7 @@ export class LoopPlusCloneReviewIntegration {
 
   public constructor(private readonly options: IntegrationOptions) {
     this.runner = new LoopPlusCloneReviewRunner({
-      codex: options.codex, diagnostics: options.diagnostics, timeoutMs: options.timeoutMs, isCurrent: (request) => this.isCurrent(request),
+      transport: options.transport, diagnostics: options.diagnostics, timeoutMs: options.timeoutMs, isCurrent: (request) => this.isCurrent(request),
       onReviewerStarted: options.onReviewerStarted, beforeSend: options.beforeSend,
     });
   }
@@ -213,7 +209,7 @@ export class LoopPlusCloneReviewIntegration {
     try {
       const result = await this.runner.run(request);
       if (result.kind !== "reviewed") {
-        return fallback(result.reason === "unverified-route" && this.options.codex ? "startup-failed" : result.reason);
+        return fallback(result.reason === "unverified-route" && this.options.transport ? "startup-failed" : result.reason);
       }
       const rejected = result.findings.find((finding) => finding.reason)?.reason;
       if (rejected) {
@@ -245,13 +241,13 @@ export class LoopPlusCloneReviewIntegration {
   private verifiedRoute(onDenied?: (reason: ReviewDiagnosticReason) => void): CloneReviewRoute | undefined {
     try {
       const { enabled, currentRoute, verified, unavailable } = this.options.readGate();
-      if (enabled === true && this.options.codex && currentRoute?.cli === "codex"
+      if (enabled === true && this.options.transport && currentRoute && supportsLoopPlusCloneReview(currentRoute.cli)
         && isCloneReviewId(currentRoute.model) && isCloneReviewId(currentRoute.mainSessionId)
         && /^[0-9a-f]{64}$/u.test(currentRoute.configDigest)
         && verified?.confinement === "frozen-input-only/no-writes" && sameRoute(currentRoute, verified.route)) {
         return currentRoute;
       }
-      onDenied?.(!enabled ? "disabled" : unavailable === "unverified-cli" || (currentRoute && currentRoute.cli !== "codex")
+      onDenied?.(!enabled ? "disabled" : unavailable === "unverified-cli" || (currentRoute && !supportsLoopPlusCloneReview(currentRoute.cli))
         ? "unverified-cli" : "unverified-route");
     } catch {
       onDenied?.("unverified-route");

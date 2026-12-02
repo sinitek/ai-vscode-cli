@@ -184,6 +184,11 @@ export class InteractiveRunnerManager {
     return entry?.cli === "codex" ? entry.runner : null;
   }
 
+  public getGrokReviewEntry(sessionId: string | null | undefined) {
+    const entry = this.getEntry("grok", sessionId ?? null);
+    return entry?.cli === "grok" ? entry : undefined;
+  }
+
   public hasGrokRunner(sessionId: string | null, runner: GrokInteractiveRunner): boolean {
     const entry = this.getEntry("grok", sessionId);
     return Boolean(entry && entry.cli === "grok" && entry.runner === runner);

@@ -17,6 +17,7 @@ import { loopPlusMainFailure } from "../loopMainFailure";
 import { hasRetiredLoopPlusIdentity, withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
 import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import type { LoopPlusFinalAssistantHandoff, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
+import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
 import { captureReviewOutputScope, type LoopPlusReviewScope } from "../loopPlusReviewScope";
 import { LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID } from "../loopPlusAcceptancePlan";
 import { FirstLoopMainExecution } from "./promptRunHandoff";
@@ -576,7 +577,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         && task?.schedulingMode === "event_driven"
         && request.target.cli === "codex";
       if (promptInput.taskRole === "main" && !promptInput.loopSubtaskId
-        && task?.schedulingMode === "event_driven" && request.target.cli === "codex") {
+        && task?.schedulingMode === "event_driven" && supportsLoopPlusCloneReview(request.target.cli)) {
         promptInput.loopPlusReviewBinding = true;
       }
       if (request.canSendAutoResumedMain && (!observedMain || !request.interruptedNativeSessionId)) return null;
@@ -831,10 +832,15 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       },
       readLostOutcome: () => {
         const evidence = readInvocationEvidence?.();
-        if (evidence?.run?.status === "stopped") return { outcome: "stopped", detail: "stopped" };
-        if (evidence?.run?.status === "end" && evidence.content?.trim()) return { outcome: "completed", detail: evidence.content };
-        if (evidence?.run?.failureDetail) return { outcome: "failed", detail: evidence.run.failureDetail };
-        return undefined;
+        const resolved = resolveLoopPlusAttemptOutcome({
+          terminationKnown: false,
+          runStatus: evidence?.run?.status,
+          hasFinalResponse: Boolean(evidence?.content?.trim()),
+          finalResponse: evidence?.content ?? null,
+          failureDetail: evidence?.run?.failureDetail,
+        });
+        if (resolved.outcome === "unconfirmed") return undefined;
+        return { outcome: resolved.outcome, detail: resolved.detail };
       },
       onCompleted: async () => {
         try { await closeTab("completed"); }

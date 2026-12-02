@@ -4,7 +4,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 require("../dist/test/vscodeMock").installVscodeMock();
 const { buildLoopGroupChatPanelHtml, buildLoopGroupChatPanelContentPatch } = require("../dist/webview/loopGroupChatPanel");
 const { buildLoopGroupChatPanelState } = require("../dist/extensionHost/loopGroupChatPanelCoordinator");
-const { supportsLoopPlusCloneReview } = require("../dist/extensionHost/loopplusclonereviewintegration");
+const { supportsLoopPlusCloneReview } = require("../dist/loopplusclonereview");
 const { createLoopPlusScheduler } = require("../dist/loopPlusScheduler");
 const { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } = require("../dist/loopPlusAcceptancePlan");
 const { getLoopPlusDefaultAcceptanceCriteria } = require("../dist/loopPlusAcceptancePolicy");
@@ -91,7 +91,7 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   const record = { ...task, status: "running", schedulingMode: "event_driven", workspaceKey: "smoke", createdAt: 1,
     subTasks: subtasks.map(({ subtaskId }) => ({ id: subtaskId, title: subtaskId, status: "completed" })),
     loopPlus: scheduler.snapshot(), rounds: [], communicationDir: "" };
-  let mainCli = "codex";
+  let mainCli = "grok";
   let enabled = true;
   let parallelReviewPhase;
   let activeReviewEventIds = [];
@@ -135,7 +135,7 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   const mainThinking = page.locator('[data-thinking-kind="main"][data-thinking-id="main"]');
   assert.equal(await mainMember.getByText("等待中", { exact: true }).isVisible(), true);
   assert.equal(await mainThinking.count(), 0);
-  assert.equal(await page.locator("#statusBarSlot .chat-status-reviewing").textContent(), "并行验收中 2");
+  assert.equal(await page.locator("#statusBarSlot, .chat-status-bar").count(), 0);
 
   parallelReviewPhase = "main-verdict";
   await update();

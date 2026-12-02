@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import {
   LoopPlusCloneReviewIntegration, type LoopPlusCloneReviewGate,
 } from "../../extensionHost/loopplusclonereviewintegration";
-import type { VerifiedCodexReviewSession } from "../../extensionHost/loopplusclonereviewrunner";
+import type { VerifiedCloneReviewSession } from "../../extensionHost/loopplusclonereviewrunner";
 import type { CloneReviewReceipt, CloneReviewRoute, FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const route: CloneReviewRoute = Object.freeze({
@@ -37,7 +37,7 @@ async function* validResponse(receipt: CloneReviewReceipt) {
 
 function harness(options: {
   timeoutMs?: number;
-  session?: (route: CloneReviewRoute, id: string) => Partial<VerifiedCodexReviewSession> | undefined;
+  session?: (route: CloneReviewRoute, id: string) => Partial<VerifiedCloneReviewSession> | undefined;
   respond?: (receipt: CloneReviewReceipt) => AsyncIterable<Uint8Array>;
 } = {}) {
   const state = {
@@ -47,7 +47,7 @@ function harness(options: {
   const integration = new LoopPlusCloneReviewIntegration({
     readGate: () => state.gate, mainBatchMaxItems: 4, timeoutMs: options.timeoutMs,
     isCurrent: (request) => state.isCurrent(request),
-    codex: { async openVerifiedSession(sessionRoute) {
+    transport: { async openVerifiedSession(sessionRoute) {
       const id = `reviewer-${++state.opened}`;
       const overrides = options.session ? options.session(sessionRoute, id) : {};
       if (!overrides) { return undefined; }

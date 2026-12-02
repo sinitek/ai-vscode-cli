@@ -29,6 +29,7 @@ import {
   type LoopSubtaskDecision,
 } from "./loopTaskStore";
 import { readLoopDecisionProgress } from "./loopProgressEstimate";
+import { classifyLoopPlusFailedExecutionAcceptance } from "./loopPlusScheduler";
 import {
   formatLoopPlusRepairGuidance,
   requiresLoopPlusRepairAnalysis,
@@ -606,10 +607,19 @@ function readEventEvidence(
       return false;
     }
     const allHighCriteriaPassed = !(checks?.some(check => !check.passed) || plan?.some(check => !check.passed));
+    const evidence = classifyLoopPlusFailedExecutionAcceptance({
+      stage: "decision_evidence",
+      policyVersion,
+      outcome: options?.frozenReviewOutcomes?.[index]?.outcome,
+      declaredAcceptance: review.acceptance,
+      checksAllPassed: allHighCriteriaPassed,
+      repairGuidance: review.repairGuidance,
+    });
+    if (evidence.effect !== "record") return false;
     if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
-      const outcome = options?.frozenReviewOutcomes?.[index]?.outcome;
-      review.acceptance = !allHighCriteriaPassed || outcome === "failed" || outcome === "stopped" ? "failed" : "passed";
-      if (review.acceptance === "passed") {
+      if (evidence.acceptance !== "passed" && evidence.acceptance !== "failed") return false;
+      review.acceptance = evidence.acceptance;
+      if (evidence.dropRepairGuidance) {
         delete review.repairGuidance;
       } else if (!review.repairGuidance) {
         options?.rejectReviewField?.(

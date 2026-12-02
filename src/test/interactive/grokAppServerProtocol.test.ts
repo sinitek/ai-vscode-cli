@@ -18,6 +18,7 @@ import {
   isGrokCompletedStopReason,
   readGrokPromptStopReason,
   readGrokSessionId,
+  readGrokTurnResponseModel,
   readGrokStreamFailure,
   readGrokCompactionEvent,
   readGrokTokenUsageUpdate,
@@ -491,4 +492,15 @@ test("uses native tool metadata and TodoWrite variants before generic ACP kinds"
     assert.match(firstTraceLine({ sessionUpdate: "tool_call_update", ...update }), /^tool result: (todo_write|TodoWrite|Todo)$/);
   }
   assert.equal(firstTraceLine({ sessionUpdate: "tool_call", kind: "execute", title: "run_terminal_command" }), "tool: run_terminal_command");
+});
+
+test("binds the response model to a single observed provider on the selected main session", () => {
+  const meta = { sessionId: "main", modelId: "wire", usage: { modelUsage: { "canonical-model": {} } } };
+  const read = (fields: object) => readGrokTurnResponseModel({ _meta: { ...meta, ...fields } }, "main", "wire");
+  assert.equal(read({}), "canonical-model");
+  assert.equal(read({ sessionId: "other" }), null);
+  assert.equal(read({ modelId: "switched" }), null);
+  assert.equal(read({ modelId: undefined }), undefined);
+  assert.equal(read({ usage: { modelUsage: { one: {}, two: {} } } }), null);
+  assert.equal(read({ usage: {} }), "wire");
 });

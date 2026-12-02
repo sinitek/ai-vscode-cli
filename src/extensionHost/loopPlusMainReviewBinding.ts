@@ -1,3 +1,4 @@
+import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import type { ConversationTabRecord } from "../sessionTabs";
 import type { CodexRunSelection } from "../interactive/codexThreadSelection";
@@ -51,7 +52,7 @@ export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: Rev
   const { tabId, sessionId } = target;
   const route = task.modelRouting?.main;
   if (!tabId || !sessionId || task.workspaceKey !== deps.workspaceKey || task.sessionId !== sessionId
-    || task.cli !== "codex" || target.cli !== task.cli || (route?.cli && route.cli !== target.cli)
+    || !supportsLoopPlusCloneReview(task.cli) || target.cli !== task.cli || (route?.cli && route.cli !== target.cli)
     || target.loopSubtaskId || (target.loopTaskId && target.loopTaskId !== task.id)) return undefined;
   const tab = deps.getTab(tabId);
   if (!tab || tab.cli !== target.cli || tab.sessionId !== sessionId) return undefined;
@@ -66,7 +67,7 @@ export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: Rev
 
 export function readLoopPlusMainReviewBinding(task: LoopTaskRecord, target: ReviewMainTarget, deps: MainReviewDependencies): CodexReviewBinding | undefined {
   const identity = readLoopPlusMainReviewIdentity(task, target, deps);
-  if (!identity) return undefined;
+  if (!identity || target.cli !== "codex") return undefined;
   const binding = deps.readBinding(identity.sessionId, identity.thread);
   return binding && binding.mainSessionId === identity.thread && binding.model === identity.model
     && (!task.originProfile?.mainThinkingMode || binding.thinking === task.originProfile.mainThinkingMode) ? binding : undefined;

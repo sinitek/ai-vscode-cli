@@ -1,5 +1,9 @@
 import type { CliName, ThinkingMode } from "./cli/types";
 
+export function supportsLoopPlusCloneReview(cli: CliName): boolean {
+  return cli === "codex" || cli === "grok";
+}
+
 export const CLONE_REVIEW_SESSION_MAX = 3;
 export const CLONE_REVIEW_EVENTS_PER_SESSION = 3;
 export const CLONE_REVIEW_EVENT_MAX = CLONE_REVIEW_SESSION_MAX * CLONE_REVIEW_EVENTS_PER_SESSION;

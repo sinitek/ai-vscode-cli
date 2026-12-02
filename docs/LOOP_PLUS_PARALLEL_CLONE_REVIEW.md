@@ -1,6 +1,6 @@
 # Loop+ 多 CLI 克隆审核技术方案
 
-> 2026-12-02 核对。macOS 的 Codex 适配器已接入原生 `thread/fork`。安装包已验证 `gpt-6.2-sol` / `low` 的真实供应商回执。其它 CLI 由主任务验收。
+> 2026-12-02 核对。macOS 的 Codex 适配器已接入原生 `thread/fork`。安装包已验证 `gpt-6.2-sol` / `low` 的真实供应商回执。Grok 1.0.97 已通过命令行原生分叉接入。
 
 ## 结论
 
@@ -9,7 +9,7 @@
 1. **原生会话分叉**：CLI 提供接口，把已有会话的对话历史分出一个新会话。它能较完整地继承上下文，但接口形状和可恢复方式因 CLI 而异。
 2. **宿主创建独立审核会话**：携宁用同一 CLI、配置档案和模型创建新会话，把冻结的验收材料作为审核输入。它不要求 CLI 提供 fork，是更通用的兼容路径。
 
-截至核对日，Codex、Claude Code、OpenCode、Grok Build 和 Kimi Code 都有可从 CLI 调用的原生会话分叉入口；ZCode 有面向 TUI 的检查点分叉；DSH profile 含进程内 subagent fork 工具，但不提供当前 Loop+ ACP runner 可调用的会话分叉。当前 Loop+ 仅接入 Codex reviewer adapter；其它 CLI 即使有原生 fork，也仍走主任务验收。CLI 原生能力、适配器协议/隔离证据、真实供应商回执和生产端到端接入是不同层次：不得用前者替代后者。宿主核对响应模型与冻结路由；不一致的回执会被拒收。
+截至核对日，Codex、Claude Code、OpenCode、Grok Build 和 Kimi Code 都有可从 CLI 调用的原生会话分叉入口；ZCode 有面向 TUI 的检查点分叉；DSH profile 含进程内 subagent fork 工具，但不提供当前 Loop+ ACP runner 可调用的会话分叉。当前 Loop+ 已接入 Codex 和 Grok。其它 CLI 的批次交由主任务验收。CLI 原生能力、适配器协议/隔离证据、真实供应商回执和生产端到端接入是不同层次：不得用前者替代后者。宿主核对响应模型与冻结路由；不一致的回执会被拒收。
 
 同一个模型复制多个会话不会让单个判断本身更快；并行的收益主要是同时审阅一个批次中的多个独立交付。对同一交付开多个 reviewer 可以增加复核意见，但会增加 token 成本，且同模型的错误相关性较高，不能把多数票当作正确性保证。
 
@@ -28,7 +28,7 @@
 | Codex | `codex-cli 0.172.0` | **支持**：App Server `thread/fork`，可从指定 thread/turn 分出新 thread，并可指定模型、sandbox 和 ephemeral 属性 | reviewer 使用隔离 `thread/start` 种子后调用 `thread/fork`；每次 fork 前在主会话连接重新读取 `config/read` 与 `account/read`，仅在版本化用户层配置确认后补写缺少的 `wire_api="responses"`，并复核任务、会话和路由 | macOS 已接入；已在隔离的已安装扩展中验证单项真实任务与九项恢复批次的三个真实 reviewer |
 | Claude Code | `2.1.311` | **支持**：`claude --resume <session-id> --fork-session`；也可对最近会话使用 `--continue --fork-session` | 当前 runner 管理 Claude 会话，但没有为 Loop+ 验收传入 `--fork-session` | 未接入 |
 | OpenCode | `1.19.5` | **支持**：`opencode run --session <id> --fork`，先分叉指定会话再处理新消息；可显式选 `--model` | 当前走 `opencode run` 路径，能传 session ID，但没有传 `--fork` | 未接入 |
-| Grok Build | `1.0.62` | **支持**：`--resume <id> --fork-session`；fork 标志适用于恢复/继续会话 | 插件交互路径启动 ACP `grok ... agent stdio`，当前用 `session/load` 或 `session/new`，不暴露 fork 入口 | 未接入 |
+| Grok Build | `1.0.97` | **支持**：`--resume <id> --fork-session`；fork 标志适用于恢复/继续会话 | 主任务通过 ACP 运行。宿主为每个 reviewer 创建隔离种子，用 `--resume <seed> --fork-session --session-id <reviewer>` 分叉并核对继承的历史 | 已接入，同批至多三个 reviewer，回执由主任务按冻结顺序裁决 |
 | DeepSeek Harness（DSH） | `0.2.2-rc.1` | **部分支持**：当前 ACP 不接受 `session/fork`；安装 profile 中有 `subagent-fork-in-process` / `subagent_fork`，这是 agent 内部子代理能力，不是宿主可指定父会话、稳定取回新会话 ID 的通用会话 fork | DSH ACP adapter 明确将 `session/fork` 列为禁止方法 | 不支持经当前宿主协议原生 fork；可评估 DSH 内部 subagent，但不等同于 Loop+ 可控 reviewer |
 | Kimi Code | `2.5.2` | **支持**：CLI 提供 `kimi fork [sessionId]`，分叉已有会话到新会话 | 当前接入使用 `kimi acp`；ACP adapter 明确禁止 `session/fork`，尚未实现 `kimi fork` 后识别新 ID 并恢复 | CLI 层可分叉，当前 ACP/Loop+ 未接入 |
 | ZCode | `zcode-app-cli 3.16.3-41`, runtime `0.17.0` | **部分支持**：TUI 有 `/fork`（`latest` 或 `checkpointId`），从 workspace checkpoint 分叉；本次未确认可由 app-server 稳定调用的等价 RPC | 插件使用 ZCode app-server；当前协议适配器没有已验证的 fork 操作 | TUI 有限原生能力；宿主侧未接入 |
@@ -37,9 +37,9 @@
 
 ## 实现边界与后续扩展
 
-### 当前实现：Codex 独立只读审核会话
+### 当前实现：Codex 与 Grok 的独立只读审核会话
 
-宿主在 Loop+ 冻结当前可审核批次后，为批次内彼此可独立审核的交付启动 reviewer 会话。共享调度与材料契约不绑定于单一 fork RPC；当前 Codex adapter 采用隔离种子加原生 `thread/fork`：
+宿主在 Loop+ 冻结当前可审核批次后，为批次内彼此可独立审核的交付启动 reviewer 会话。共享调度与材料契约不绑定于单一 fork RPC；Codex 使用隔离种子及原生 `thread/fork`。Grok 则从临时 HOME 中的种子会话调用命令行原生分叉，随后恢复已验证的新会话进行验收。Grok 1.0.97 的 ACP `session/fork` 返回 `Method not found`。验收子进程只持有本机中转凭据；会话初始化、标题和摘要由宿主本地应答。只有本批冻结材料会按主任务绑定的模型与思考档发给供应商。
 
 工具设置中的「并行验收」开关默认开启。群聊在能力提示中说明当前 CLI 是否接入并行验收；冻结材料后显示「准备并行验收」。首个原生 reviewer 成功启动时，任务活动、该批子任务和汇总显示「并行验收中」。收到回执后显示「核对并行验收回执」，核验报告交给主任务后显示「并行验收已回执，主审裁决中」。已准入的批次启动或核验失败时显示「已转普通验收」。Reviewer 提示也明确标识「Loop+ 并行验收（独立 reviewer）」。这些状态只提供运行反馈，不暴露冻结材料、诊断或回执正文，不授予 reviewer 提交验收的权限；最终裁决仍由主任务完成。
 
@@ -55,7 +55,7 @@
 
 ### 后续扩展：按 CLI 增加 fork adapter
 
-Codex adapter 已在统一 reviewer 接口后接入。其它 CLI 只有在插件当前执行模式可安全调用、能验证隔离与会话身份并覆盖恢复边界后，才可增加独立 adapter。fork 只用于复制对话上下文；审核提示仍需限定验收范围、只读权限、输出 schema 和禁止提交状态。原生 fork 不能替代审核输入冻结、结果关联或主任务最终裁决。合成协议测试不等同于真实 CLI 路由、供应商回执或端到端验收。
+Codex 和 Grok 共用 reviewer 调度接口。其它 CLI 只有在插件当前执行模式可安全调用、能验证隔离与会话身份并覆盖恢复边界后，才可增加独立 adapter。fork 只用于复制对话上下文；审核提示仍需限定验收范围、只读权限、输出 schema 和禁止提交状态。原生 fork 不能替代审核输入冻结、结果关联或主任务最终裁决。合成协议测试不等同于真实 CLI 路由、供应商回执或端到端验收。
 
 Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验证 fork 命令如何返回/发现子 session ID，以及新会话能否通过当前 ACP runner 按正确 `cwd` 恢复。ZCode TUI `/fork` 与 app-server 的关系也需通过官方接口或协议实测后再决定是否适配。DSH 的内部 subagent fork 则应作为另一类 runner 能力评估，不应伪装为 ACP 会话 fork。
 
@@ -83,7 +83,8 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 - ZCode app-server 启动/协议约束：`src/interactive/zcodeAppServerProtocol.ts`。
 - 当前路由沿用主 CLI、配置、模型和思考档位：`src/subtaskCliRoute.ts` 中的 `resolveGeneralAnalysisExecution`。
 - 当前 Loop+ 审核状态机与提交边界：`src/loopPlusScheduler.ts`、`src/extensionHost/loopPlusOrchestration.ts`。
-- Claude、Grok、Kimi 与 ZCode 的 fork 能力本次按本机对应 CLI `--help` 核对；DSH 内部 subagent 能力按 `dsh --profile acp --dump-config` 中加载的 profile 组件核对。它们的具体参数/协议行为仍需在实际实现时对目标版本做无付费模型调用的协议测试。
+- Claude、Kimi 与 ZCode 的 fork 能力本次按本机对应 CLI `--help` 核对；DSH 内部 subagent 能力按 `dsh --profile acp --dump-config` 中加载的 profile 组件核对。它们的具体参数/协议行为仍需在实际实现时对目标版本做无付费模型调用的协议测试。
+- Grok 的原生回归入口为 `src/test/extensionHost/loopPlusGrokReviewTransport.test.ts`。构建后将 `GROK_REVIEW_TEST_EXECUTABLE` 指向本机 Grok，运行 `node --test dist/test/extensionHost/loopPlusGrokReviewTransport.test.js`。本地供应商同时等到三个请求后才释放回执，并核对每路只有三项冻结输入。另在 macOS 的隔离扩展宿主使用 Grok 1.0.97 从群聊恢复九项待审交付，三个 reviewer 调用真实 Responses 供应商，主审使用固定答复验证 FIFO 提交与任务收口。
 - macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 验证原主会话在真实自动压缩完成后启动 reviewer。
 
 ## 本地诊断

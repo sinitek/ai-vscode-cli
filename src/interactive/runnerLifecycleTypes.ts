@@ -46,6 +46,7 @@ export type ClaudeRunnerEntry = {
 } & RunnerLifecycleFields;
 
 export type GrokRunnerEntry = {
+  configId?: string | null;
   cli: "grok";
   sessionId: string;
   runner: GrokInteractiveRunner;

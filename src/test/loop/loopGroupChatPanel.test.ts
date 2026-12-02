@@ -992,7 +992,7 @@ test("escapes unknown member statuses and omits an empty roster", () => {
   assert.equal(buildLoopGroupChatPanelContentPatch(createState({ rounds: [] }), 1).rosterPanelHtml, "");
 });
 
-test("summarizes classic Loop subtasks by latest roster state in the bottom bar", () => {
+test("omits the bottom status bar while preserving classic Loop roster updates", () => {
   const state = createState();
   const [round] = state.rounds;
   round.participants.push(
@@ -1001,24 +1001,21 @@ test("summarizes classic Loop subtasks by latest roster state in the bottom bar"
   );
   const patch = buildLoopGroupChatPanelContentPatch(state, 1);
   assert.equal(patch.taskPanelHtml, "");
-  const initial = patch.statusBarHtml;
-  assert.match(initial, /运行中<\/span> <strong>1<\/strong>/u);
-  assert.match(initial, /待启动<\/span> <strong>1<\/strong>/u);
-  assert.match(initial, /已完成<\/span> <strong>0<\/strong>/u);
-  assert.doesNotMatch(initial, /验收/u);
+  assert.equal("statusBarHtml" in patch, false);
+  assert.match(patch.rosterPanelHtml, /member-status-running/u);
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
   assert.doesNotMatch(html, /<h2>任务<\/h2>/u);
-  assert.ok(html.includes(`<footer id="statusBarSlot" class="chat-status-bar" role="group" aria-label="子任务状态汇总">${initial}</footer>`));
+  assert.doesNotMatch(html, /statusBarSlot|chat-status-bar|chat-status-item|子任务状态汇总/u);
 
   state.rounds.push({
     ...round,
     key: "execution-3",
     participants: [{ ...round.participants[1], status: "completed", updatedAt: 3 }],
   });
-  const updated = buildLoopGroupChatPanelContentPatch(state, 2).statusBarHtml;
-  assert.match(updated, /运行中<\/span> <strong>0<\/strong>/u);
-  assert.match(updated, /已完成<\/span> <strong>1<\/strong>/u);
-  assert.equal(buildLoopGroupChatPanelContentPatch({ ...state, error: "加载失败" }, 3).statusBarHtml, "");
+  const updated = buildLoopGroupChatPanelContentPatch(state, 2);
+  assert.match(updated.rosterPanelHtml, /member-name">子任务 1<\/div>\s*<div class="member-meta"><span class="member-status-passed">已完成<\/span>/u);
+  assert.match(updated.rosterPanelHtml, /member-status-passed/u);
+  assert.doesNotMatch(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, { ...state, error: "加载失败" }), /statusBarSlot|chat-status-bar/u);
 });
 
 function createLongChatState(count: number, overrides: any = {}) {

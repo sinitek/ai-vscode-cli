@@ -298,6 +298,7 @@ export const grokRunnerLifecycleStrategy: StrategyForCli<"grok"> = {
   },
   applySetMetadata(entry, input) {
     entry.sessionId = input.sessionId;
+    entry.configId = input.options.configId;
     entry.thinkingMode = input.thinkingMode;
     entry.interactiveMode = input.interactiveMode;
     entry.model = input.model;
@@ -315,6 +316,7 @@ export const grokRunnerLifecycleStrategy: StrategyForCli<"grok"> = {
     return {
       cli: "grok",
       sessionId: input.sessionId,
+      configId: input.options.configId,
       runner: input.runner,
       thinkingMode: input.thinkingMode,
       interactiveMode: input.interactiveMode,

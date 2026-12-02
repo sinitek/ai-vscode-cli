@@ -97,20 +97,7 @@ export function createLoopPlusPersistedTaskRefresher<TPatch>(deps: {
   };
 }
 
-export function resolveLoopPlusAttemptOutcome(input: {
-  aborted: boolean;
-  thrown: boolean;
-  runStatus: TaskRunStatus | null;
-  hasFinalResponse: boolean;
-}): "completed" | "failed" | "stopped" {
-  if (input.aborted || input.runStatus === "stopped") {
-    return "stopped";
-  }
-  if (input.thrown || input.runStatus === "error" || input.runStatus !== "end" || !input.hasFinalResponse) {
-    return "failed";
-  }
-  return "completed";
-}
+export { resolveLoopPlusAttemptOutcome } from "./loopPlusAttemptOutcome";
 
 export function shouldCloseLoopPlusParentGateBeforeAbort(input: {
   schedulingMode: unknown;

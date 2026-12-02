@@ -224,10 +224,12 @@ import {
   resolveLoopTaskAtCreationBoundary,
 } from "./extensionHost/loopOrchestration";
 import { createLoopPlusRuntimeAdapter, selectLoopPlusContinuationDetail } from "./extensionHost/loopPlusRuntimeAdapter";
+import { createGrokReviewTransport, grokReviewRoute } from "./extensionHost/loopPlusGrokReviewTransport";
+import { readGrokReviewProvider } from "./interactive/grokReviewProvider";
 import { codexReviewConfigDigest, createCodexReviewTransport, type CodexReviewBinding } from "./extensionHost/loopplusclonereviewcodextransport";
 import { createLoopPlusReviewMaterials } from "./extensionHost/loopPlusReviewMaterials";
 import { readLoopPlusMainReviewBinding, readLoopPlusMainReviewIdentity, waitForLoopPlusReviewCompaction, type ReviewMainTarget } from "./extensionHost/loopPlusMainReviewBinding";
-import { supportsLoopPlusCloneReview } from "./extensionHost/loopplusclonereviewintegration";
+import { supportsLoopPlusCloneReview } from "./loopplusclonereview";
 import type { CloneReviewBindingDiagnosticReason, CloneReviewRoute } from "./loopplusclonereview";
 import type { CloneReviewOwner } from "./extensionHost/loopPlusOrchestration";
 import type { LoopPlusPromptTarget } from "./extensionHost/loopPlusOrchestration";
@@ -4179,13 +4181,17 @@ function canAutoResumeLoopPlusMain(task: LoopTaskRecord, target: LoopPlusPromptT
   return thread === nativeSessionId;
 }
 
-function mainReviewDependencies(): Parameters<typeof readLoopPlusMainReviewBinding>[2] {
+function mainReviewDependencies(cli: ReviewMainTarget["cli"] = "codex"): Parameters<typeof readLoopPlusMainReviewBinding>[2] {
   return {
     workspaceKey: activeWorkspaceKey,
     getTab: (id) => getConversationTabById(id),
     tabContext: resolveConversationTabLoopContext,
-    selection: (session) => interactiveRunnerManager.getCodexRunnerSelection(session),
-    mappedThread: (session) => resolveInteractiveMappedId("codex", session),
+    selection: (session) => {
+      if (cli !== "grok") return interactiveRunnerManager.getCodexRunnerSelection(session);
+      const entry = interactiveRunnerManager.getGrokReviewEntry(session);
+      return entry ? { configId: entry.configId ?? null, model: entry.model } : null;
+    },
+    mappedThread: (session) => resolveInteractiveMappedId(cli, session),
     readBinding: (session, thread) => interactiveRunnerManager.getCodexRunner(session)?.readCloneReviewBinding(thread),
   };
 }
@@ -4197,11 +4203,19 @@ function currentMainReviewBinding(task: LoopTaskRecord, target: ReviewMainTarget
 const loopPlusReviewMaterials = createLoopPlusReviewMaterials({ readRuns: () => readTaskStore().runs, readMessages: loadSessionMessages });
 
 function currentCloneReviewRoute(task: LoopTaskRecord, target: ReviewMainTarget) {
+  if (target.cli === "grok") {
+    const main = readLoopPlusMainReviewIdentity(task, target, mainReviewDependencies("grok"));
+    const entry = interactiveRunnerManager.getGrokReviewEntry(target.sessionId);
+    const binding = main && entry?.runner.readReviewIdentity(main.thread);
+    if (!binding || !entry || binding.model !== main.model || entry.cwd !== resolveWorkspaceCwd()
+      || task.originProfile?.mainThinkingMode && entry.thinkingMode !== task.originProfile.mainThinkingMode) return undefined;
+    return { cli: "grok" as const, binding, route: grokReviewRoute(binding, entry.configId, entry.thinkingMode) };
+  }
   const binding = currentMainReviewBinding(task, target);
   if (!binding) return undefined;
   const route: CloneReviewRoute = Object.freeze({ cli: "codex", configDigest: codexReviewConfigDigest(binding),
     model: binding.model, thinking: binding.thinking, mainSessionId: binding.mainSessionId });
-  return { route, binding };
+  return { cli: "codex" as const, route, binding };
 }
 
 async function awaitCurrentCloneReviewBinding(
@@ -4262,6 +4276,32 @@ async function awaitCurrentCloneReviewBinding(
   return runner.readCloneReviewBinding(thread);
 }
 
+async function refreshMainReviewBinding(owner: CloneReviewOwner,
+  report?: (reason: CloneReviewBindingDiagnosticReason) => void, signal?: AbortSignal) {
+  if (owner.target.cli === "codex") return awaitCurrentCloneReviewBinding(owner, report, signal, { refresh: true });
+  if (owner.target.cli !== "grok") return undefined;
+  const wait = await waitForLoopPlusReviewCompaction(() => loopMainQuestionQueue.getCompaction(owner.target.tabId),
+    signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS);
+  if (wait) { report?.(wait); if (wait !== "compaction-finished") return undefined; }
+  const current = () => {
+    if (signal?.aborted || isExtensionDeactivating || readToolSettings().loopPlusCloneReviewEnabled === false) return undefined;
+    if (isTabRunActive(owner.target.tabId)) { report?.("main-tab-busy"); return undefined; }
+    const task = readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true });
+    if (!task || task.status !== "running" || task.runtimeInterrupted || task.userStopSource) {
+      report?.("task-inactive");
+      return undefined;
+    }
+    const verified = currentCloneReviewRoute(task, owner.target);
+    return verified?.cli === "grok" ? verified.binding : undefined;
+  };
+  const binding = current();
+  if (!binding || (await readGrokReviewProvider(binding.model))?.digest !== binding.providerDigest || current() !== binding) {
+    report?.("identity-mismatch");
+    return undefined;
+  }
+  return binding;
+}
+
 function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAdapter> {
   if (!loopPlusRuntimeAdapter) {
     loopPlusRuntimeAdapter = createLoopPlusRuntimeAdapter({
@@ -4276,7 +4316,7 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
         if (target.sessionId && target.sessionId !== session) return;
         const liveRoute = currentCloneReviewRoute(task, resolved);
         if (liveRoute && loopPlusReviewMaterials.sameGrant(task, target.tabId, root, liveRoute.route, scope)) return;
-        const binding = await awaitCurrentCloneReviewBinding({ taskId, target: { ...target, sessionId: session } }, undefined, signal, { refresh: true });
+        const binding = await refreshMainReviewBinding({ taskId, target: { ...target, sessionId: session } }, undefined, signal);
         if (!binding || signal.aborted || resolveWorkspaceCwd() !== root || readToolSettings().loopPlusCloneReviewEnabled === false) return;
         const latest = readLoopTaskRecord(taskId, { waitForIdentityLock: true });
         const latestTarget = latest && resolveLoopMainPromptTarget(latest, { createIfMissing: false });
@@ -4292,53 +4332,34 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       },
       revokeCloneReviewScope: loopPlusReviewMaterials.revoke,
       cloneReview: {
-        needsRecoveryBinding: (owner) => !owner.target.sessionId || !interactiveRunnerManager.getCodexRunner(owner.target.sessionId)
+        needsRecoveryBinding: (owner) => !owner.target.sessionId || !(owner.target.cli === "grok"
+          ? interactiveRunnerManager.getGrokReviewEntry(owner.target.sessionId) : interactiveRunnerManager.getCodexRunner(owner.target.sessionId))
           || !loopPlusReviewMaterials.hasPermit(owner.taskId),
         observeVersion: true,
         diagnosticSink: logEssential,
-        awaitRouteVerification: async (owner, reportDiagnostic, signal) => !!await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal, { refresh: true }),
+        awaitRouteVerification: async (owner, reportDiagnostic, signal) => !!await refreshMainReviewBinding(owner, reportDiagnostic, signal),
         readEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
         refreshRoute: async (owner, reportDiagnostic, signal) =>
-          !!await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal, { refresh: true }),
+          !!await refreshMainReviewBinding(owner, reportDiagnostic, signal),
         readEffective: (owner: CloneReviewOwner) => {
           const task = readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true });
-          const tab = getConversationTabById(owner.target.tabId);
           const workspaceRoot = resolveWorkspaceCwd();
           if (!task || task.status !== "running" || task.runtimeInterrupted || task.userStopSource
-            || !owner.target.sessionId
-            || !workspaceRoot || task.workspaceKey !== activeWorkspaceKey || task.sessionId !== owner.target.sessionId
-            || owner.target.cli !== "codex" || owner.target.loopTaskId && owner.target.loopTaskId !== owner.taskId
-            || !tab || tab !== getConversationTabById(owner.target.tabId) || tab.cli !== "codex"
-            || tab.sessionId !== owner.target.sessionId || isTabRunActive(owner.target.tabId)) return undefined;
-          const tabContext = resolveConversationTabLoopContext(tab);
-          if (tabContext.taskRole !== "main" || tabContext.loopTaskId !== task.id) return undefined;
-          const routeConfigId = task.modelRouting?.main.configId ?? task.originProfile?.configId;
-          const selection = interactiveRunnerManager.getCodexRunnerSelection(owner.target.sessionId);
-          const runner = interactiveRunnerManager.getCodexRunner(owner.target.sessionId);
-          if (!selection || !runner || (selection.configId ?? undefined) !== routeConfigId
-            || selection.model !== task.modelRouting?.main.model) return undefined;
-          const expectedThreadId = resolveInteractiveMappedId("codex", owner.target.sessionId) ?? owner.target.sessionId;
-          if (!expectedThreadId) return undefined;
-          const mainTarget: LoopPlusPromptTarget = {
-            cli: tab.cli,
-            loopTaskId: task.id,
-            loopSubtaskId: undefined,
-            tabId: owner.target.tabId,
-            sessionId: owner.target.sessionId,
-          };
-          const binding = currentMainReviewBinding(task, mainTarget);
-          if (!binding || readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true })?.updatedAt !== task.updatedAt) return undefined;
-          const route: CloneReviewRoute = Object.freeze({ cli: "codex", configDigest: codexReviewConfigDigest(binding),
-            model: binding.model, thinking: binding.thinking, mainSessionId: binding.mainSessionId });
-          const codex = createCodexReviewTransport(binding, {
+            || !workspaceRoot || isTabRunActive(owner.target.tabId) || !owner.target.sessionId) return undefined;
+          const mainTarget = owner.target;
+          const verified = currentCloneReviewRoute(task, mainTarget);
+          if (!verified || readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true })?.updatedAt !== task.updatedAt) return undefined;
+          const { route } = verified;
+          const runner = verified.cli === "codex" ? interactiveRunnerManager.getCodexRunner(owner.target.sessionId) : null;
+          const transport = verified.cli === "grok" ? createGrokReviewTransport(verified.binding, route) : createCodexReviewTransport(verified.binding, {
             beforeFork: async (signal, reportDiagnostic) => {
               const refreshed = await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal,
-                { binding, root: workspaceRoot, runner, refresh: true });
+                { binding: verified.binding, root: workspaceRoot, runner, refresh: true });
               return !signal.aborted && !!refreshed && refreshed.mainSessionId === route.mainSessionId && codexReviewConfigDigest(refreshed) === route.configDigest;
             },
           });
           return {
-            taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" as const }, codex,
+            taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" as const }, transport,
             observeVersion: async (request, currentOwner, reportDiagnostic) => {
               const latest = readLoopTaskRecord(task.id, { waitForIdentityLock: true });
               const root = resolveWorkspaceCwd();

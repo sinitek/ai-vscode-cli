@@ -246,7 +246,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
         const task = taskRecord(session);
         if (mode === "unsupported" || owner.taskId !== task.id || owner.target.tabId !== session.fixture.target.tabId
           || owner.target.sessionId !== route.mainSessionId) return undefined;
-        return { taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" }, codex: reviewTransport,
+        return { taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" }, transport: reviewTransport,
           readApprovedMaterial(input) {
             const queue = [task.loopPlus.currentReview, ...task.loopPlus.reviewQueue];
             const materials = input.events.map(({ eventId, attemptId }) => queue.some((item) => item?.eventId === eventId

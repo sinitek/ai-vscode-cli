@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { TextDecoder } from "node:util";
 import type { CloneReviewDiagnostics, ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import {
-  assignCloneReviewMaterials, CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest,
+  supportsLoopPlusCloneReview, assignCloneReviewMaterials, CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest,
   isCloneReviewId, parseCloneReviewReceipts, type CloneReviewEvent, type CloneReviewMaterial, type CloneReviewReceipt,
   type CloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest,
 } from "../loopplusclonereview";
@@ -17,7 +17,7 @@ export type CloneReviewResult =
   | Readonly<{ kind: "fallback"; reason: "missing-snapshot" | "invalid-request" | "stale" | "cancelled" | "duplicate" | "capacity" }>
   | Readonly<{ kind: "reviewed"; findings: readonly ReviewFinding[] }>;
 
-export interface VerifiedCodexReviewSession {
+export interface VerifiedCloneReviewSession {
   readonly sessionId: string;
   readonly route: CloneReviewRoute;
   readonly confinement: "frozen-input-only/no-writes";
@@ -27,9 +27,9 @@ export interface VerifiedCodexReviewSession {
   dispose(): void;
 }
 
-export interface VerifiedCodexReviewTransport {
+export interface VerifiedCloneReviewTransport {
   openVerifiedSession(route: CloneReviewRoute, signal: AbortSignal,
-    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void): Promise<VerifiedCodexReviewSession | undefined>;
+    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void): Promise<VerifiedCloneReviewSession | undefined>;
 }
 
 type RunOptions = Readonly<{
@@ -37,7 +37,7 @@ type RunOptions = Readonly<{
   onReviewerStarted?: () => void;
   beforeSend?: (request: FrozenCloneReviewRequest) => Promise<boolean>;
   isCurrent: (request: FrozenCloneReviewRequest) => boolean;
-  codex?: VerifiedCodexReviewTransport;
+  transport?: VerifiedCloneReviewTransport;
   timeoutMs?: number;
 }>;
 
@@ -53,7 +53,7 @@ type SessionResult = Readonly<{ sessionId?: string; receipts?: readonly CloneRev
 
 const RUN_RECORD_LIMIT = 256;
 
-function isBoundSession(session: VerifiedCodexReviewSession, route: CloneReviewRoute): boolean {
+function isBoundSession(session: VerifiedCloneReviewSession, route: CloneReviewRoute): boolean {
   return isCloneReviewId(session.sessionId) && session.sessionId !== route.mainSessionId
     && session.confinement === "frozen-input-only/no-writes" && session.lifecycle === "fresh-ephemeral"
     && session.approvals === "never" && session.route.cli === route.cli && session.route.configDigest === route.configDigest
@@ -74,18 +74,18 @@ function buildPrompt(request: FrozenCloneReviewRequest, materials: readonly Clon
 export class LoopPlusCloneReviewRunner {
   private readonly runs = new Map<string, ReviewRun>();
   private readonly timeoutMs: number;
-  private readonly openCodexSession?: VerifiedCodexReviewTransport["openVerifiedSession"];
+  private readonly openReviewSession?: VerifiedCloneReviewTransport["openVerifiedSession"];
   private readonly isCurrent: RunOptions["isCurrent"];
 
   public constructor(private readonly options: RunOptions) {
     this.timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs! > 0
       ? Math.min(options.timeoutMs!, CLONE_REVIEW_TIME_MAX_MS) : CLONE_REVIEW_TIME_MAX_MS;
-    this.openCodexSession = options.codex?.openVerifiedSession.bind(options.codex);
+    this.openReviewSession = options.transport?.openVerifiedSession.bind(options.transport);
     this.isCurrent = options.isCurrent;
   }
 
   public async run(input: CloneReviewRequest): Promise<CloneReviewResult> {
-    if (input.route.cli !== "codex") {
+    if (!supportsLoopPlusCloneReview(input.route.cli)) {
       return { kind: "unsupported", cli: input.route.cli, reason: "unverified-cli" };
     }
     if (!input.snapshot) {
@@ -108,7 +108,7 @@ export class LoopPlusCloneReviewRunner {
       previous.abort.abort();
       return { kind: "fallback", reason: "duplicate" };
     }
-    if (!this.openCodexSession) {
+    if (!this.openReviewSession) {
       return { kind: "unsupported", cli: request.route.cli, reason: "unverified-route" };
     }
     for (const [id, run] of this.runs) {
@@ -199,7 +199,7 @@ export class LoopPlusCloneReviewRunner {
     const signal = run.abort.signal;
     return new Promise((resolve) => {
       let settled = false;
-      let session: VerifiedCodexReviewSession | undefined;
+      let session: VerifiedCloneReviewSession | undefined;
       const stop = (): boolean => {
         const active = session;
         session = undefined;
@@ -229,7 +229,7 @@ export class LoopPlusCloneReviewRunner {
           if (admission) { return finish({ reason: admission }); }
           this.options.diagnostics?.record("start", "opening", request.events.length, slot);
           try {
-            session = await this.openCodexSession!(request.route, signal,
+            session = await this.openReviewSession!(request.route, signal,
               reason => this.options.diagnostics?.record("transport", reason, request.events.length, slot));
           } catch {
             return finish({ reason: cannotContinue() ?? "unverified-session" });

@@ -32,8 +32,24 @@ import { isNonRetryableCodexThreadError } from "../interactive/codexThreadErrors
 import type { LoopAcceptanceCheck } from "../loopCompletionFields";
 import { appendLoopGroupChatAcceptanceTime } from "../loopGroupChatAcceptance";
 import {
-  deriveLoopPlusAcceptanceItemPassed,
-} from "../loopPlusAcceptancePolicy";
+  buildLoopPlusFinishEventId,
+  classifyLoopPlusFailedExecutionAcceptance,
+  createLoopPlusScheduler,
+  markLoopPlusTestsCheckFailed,
+  previewCloneReviewItems,
+  type LoopPlusDependencyBlock,
+  type LoopPlusControlCommand,
+  type LoopPlusControlResult,
+  type LoopPlusExecutionOutcome,
+  type LoopPlusExecutionRecord,
+  type LoopPlusFinishResult,
+  type LoopPlusScheduler,
+  type LoopPlusSchedulerOptions,
+  type LoopPlusSchedulerSnapshot,
+  type LoopPlusSeenAttempt,
+  type LoopPlusReviewItem,
+  type LoopPlusReviewVerdict,
+} from "../loopPlusScheduler";
 import {
   buildLoopPlusAcceptanceFeedbackSection,
   buildLoopPlusLegacyRepairReport,
@@ -69,21 +85,6 @@ import {
   waitForOrchestratorClarification,
 } from "../orchestratorClarification";
 import type { HumanInteractionHistoryRecorder } from "../humanInteraction";
-import {
-  buildLoopPlusFinishEventId,
-  createLoopPlusScheduler,
-  previewCloneReviewItems,
-  type LoopPlusDependencyBlock,
-  type LoopPlusControlCommand,
-  type LoopPlusControlResult,
-  type LoopPlusExecutionOutcome,
-  type LoopPlusExecutionRecord,
-  type LoopPlusFinishResult,
-  type LoopPlusScheduler,
-  type LoopPlusSchedulerOptions,
-  type LoopPlusSchedulerSnapshot,
-  type LoopPlusSeenAttempt,
-} from "../loopPlusScheduler";
 import type { CliName, ThinkingMode } from "../cli/types";
 import { formatSubtaskRouteSummary, resolveLoopPlusRoleExecution } from "../subtaskCliRoute";
 import { resolveStoredLoopSubtaskMode, type LoopSubtaskMode } from "../loopPlusSubtaskMode";
@@ -107,6 +108,7 @@ import {
   type LoopTaskStoreReadOptions,
   type LoopTaskStatus,
 } from "../loopTaskStore";
+import { resolveLoopPlusAttemptOutcome } from "./loopPlusAttemptOutcome";
 import { hasRetiredLoopPlusIdentity, sameLoopPlusMainParent } from "./loopPlusMainAdmission";
 import {
   buildLoopPlusIdleSupplement,
@@ -118,13 +120,13 @@ import {
   type LoopPlusMainPromptContext,
   type LoopPlusVerifiedCloneReviewEvidence,
 } from "./loopPlusPromptBuilders";
-import { CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
+import { supportsLoopPlusCloneReview, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import {
   LoopPlusCloneReviewIntegration,
   type LoopPlusCloneReviewGate,
   type LoopPlusFrozenCloneReviewBatch,
 } from "./loopplusclonereviewintegration";
-import type { VerifiedCodexReviewTransport } from "./loopplusclonereviewrunner";
+import type { VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import { CloneReviewDiagnostics, type ReviewDiagnosticReason, type ReviewDiagnosticSink } from "./loopplusclonereviewdiagnostics";
 import type { LoopPlusSubtaskChatNotice } from "./loopPlusSubtaskChat";
 import {
@@ -143,8 +145,6 @@ import {
   type LoopPlusDecisionOutcome,
   type LoopPlusDecisionStrategyPort,
 } from "./loopPlusDecisionStrategies";
-
-import type { LoopPlusReviewItem } from "../loopPlusScheduler";
 
 const LOOP_PLUS_ATTEMPT_ROUND = 1;
 const LAUNCH_PERSIST_ATTEMPTS = 3;
@@ -289,9 +289,9 @@ export type LoopPlusOrchestrationCloneReview = Readonly<{
     reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => Promise<boolean>;
   refreshRoute?: (owner: CloneReviewOwner, reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void, signal?: AbortSignal) => Promise<boolean>;
   readGate: (owner: CloneReviewOwner) => LoopPlusCloneReviewGate;
-  codex: { openVerifiedSession: (route: CloneReviewRoute, signal: AbortSignal, owner: CloneReviewOwner,
+  transport: { openVerifiedSession: (route: CloneReviewRoute, signal: AbortSignal, owner: CloneReviewOwner,
     reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) =>
-    ReturnType<VerifiedCodexReviewTransport["openVerifiedSession"]> };
+    ReturnType<VerifiedCloneReviewTransport["openVerifiedSession"]> };
   readFrozenSnapshot: (request: Omit<FrozenCloneReviewRequest, "snapshot">, owner: CloneReviewOwner) =>
     FrozenCloneReviewRequest["snapshot"] | undefined;
   isCurrent: (request: FrozenCloneReviewRequest, owner: CloneReviewOwner, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => boolean;
@@ -1083,6 +1083,25 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
   }
 
+  function resolveWatchedAttemptOutcome(
+    task: LoopTaskRecord,
+    subtaskId: string,
+    attemptId: string,
+    readLostOutcome: InFlightAttempt["readLostOutcome"],
+  ) {
+    const matches = task.loopPlusAttemptCompletionReceipts?.filter((receipt) => receipt.attemptId === attemptId) ?? [];
+    const receipt = matches.length === 1 && matches[0].subtaskId === subtaskId ? matches[0] : null;
+    if (readLostOutcome) {
+      const observed = readLostOutcome();
+      return resolveLoopPlusAttemptOutcome({
+        terminationKnown: false,
+        receipt,
+        lostReadback: observed ? { outcome: observed.outcome, detail: observed.detail } : null,
+      });
+    }
+    return resolveLoopPlusAttemptOutcome({ terminationKnown: false, receipt });
+  }
+
   function checkWaitingTasks(recoverIdle = true): void {
     for (const runtime of watchdogRuntimes()) {
       try {
@@ -1118,17 +1137,14 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         try {
           for (const record of lost) {
             if (runtime.autoPaused || runtime.stopRequested || runtime.released) break;
-            const receipts = task.loopPlusAttemptCompletionReceipts?.filter(receipt => receipt.attemptId === record.attemptId);
-            const receipt = receipts?.length === 1 && receipts[0].subtaskId === record.subtaskId ? receipts[0] : undefined;
-            const observed = runtime.attempts.get(record.attemptId)?.readLostOutcome?.();
+            const attempt = runtime.attempts.get(record.attemptId);
+            const resolved = resolveWatchedAttemptOutcome(task, record.subtaskId, record.attemptId, attempt?.readLostOutcome);
             discardLostAttempt(runtime, record);
             safeApplyFinish(runtime, {
               subtaskId: record.subtaskId,
               attemptId: record.attemptId,
-              ...(receipt ? { outcome: "completed", detail: receipt.detail } : observed ?? {
-                outcome: "unconfirmed",
-                detail: UNCONFIRMED_ATTEMPT_RESULT,
-              }),
+              outcome: resolved.outcome,
+              detail: resolved.outcome === "unconfirmed" ? UNCONFIRMED_ATTEMPT_RESULT : resolved.detail,
             });
           }
         } finally {
@@ -1167,11 +1183,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         if (task.userStopSource || before.parentStopped) unstarted.add(attemptId);
         continue;
       }
-      const receipts = task.loopPlusAttemptCompletionReceipts?.filter(receipt => receipt.attemptId === attemptId);
-      const receipt = receipts?.length === 1 && receipts[0].subtaskId === subtaskId ? receipts[0] : undefined;
-      const evidence = receipt ? { outcome: "completed" as const, detail: receipt.detail } : handle?.readLostOutcome?.();
-      const finish: AttemptFinish = { subtaskId, attemptId, outcome: evidence?.outcome ?? "unconfirmed",
-        detail: evidence?.detail ?? [UNCONFIRMED_ATTEMPT_RESULT, subtask?.summary].filter(Boolean).join("\n\n") };
+      const evidence = resolveWatchedAttemptOutcome(task, subtaskId, attemptId, handle?.readLostOutcome);
+      const finish: AttemptFinish = { subtaskId, attemptId, outcome: evidence.outcome,
+        detail: evidence.detail ?? [UNCONFIRMED_ATTEMPT_RESULT, subtask?.summary].filter(Boolean).join("\n\n") };
       if (scheduler.finish({ ...finish, orphaned: true }).applied) resolved.set(subtaskId, finish);
     }
     const parked = new Set(scheduler.releaseUnstarted([...unstarted], { reconcileStopped: true }).released.map(item => item.subtaskId));
@@ -1535,8 +1549,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   function restoreCompletionReceipts(runtime: ParentRuntime, task: LoopTaskRecord): boolean {
-    return replayCompletionReceipts(runtime.scheduler, task, (receipt, result) => {
-      setFinishMetadata(runtime, { ...receipt, outcome: "completed" });
+    return replayCompletionReceipts(runtime.scheduler, task, (receipt, result, outcome) => {
+      setFinishMetadata(runtime, { ...receipt, outcome });
       releaseUnstartedReservations(runtime, result.started);
       if (result.eventId) runtime.recoveredReviewEventIds.add(result.eventId);
     });
@@ -1582,7 +1596,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function replayCompletionReceipts(
     scheduler: LoopPlusScheduler,
     task: LoopTaskRecord,
-    onRestored: (receipt: LoopPlusAttemptCompletionReceipt, result: LoopPlusFinishResult) => void = () => undefined,
+    onRestored: (
+      receipt: LoopPlusAttemptCompletionReceipt,
+      result: LoopPlusFinishResult,
+      outcome: "completed",
+    ) => void = () => undefined,
   ): boolean {
     const receipts = task.loopPlusAttemptCompletionReceipts;
     if (!receipts?.length || task.status === "completed") return false;
@@ -1594,9 +1612,16 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     let restored = false;
     for (const receipt of uniqueReceipts.values()) {
       if (!receipt || running.get(receipt.attemptId) !== receipt.subtaskId) continue;
-      const result = scheduler.finish({ ...receipt, outcome: "completed" });
+      const resolved = resolveLoopPlusAttemptOutcome({ terminationKnown: false, receipt });
+      if (resolved.outcome !== "completed") continue;
+      const result = scheduler.finish({
+        subtaskId: receipt.subtaskId,
+        attemptId: receipt.attemptId,
+        outcome: resolved.outcome,
+        detail: resolved.detail,
+      });
       if (!result.applied) continue;
-      onRestored(receipt, result);
+      onRestored(receipt, result, resolved.outcome);
       restored = true;
     }
     return restored;
@@ -2577,7 +2602,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function canRestoreReviewBinding(runtime: ParentRuntime): boolean {
     const capability = deps.cloneReview;
-    if (!runtime.ordinary || !capability || runtime.target.cli !== "codex") return false;
+    if (!runtime.ordinary || !capability || !supportsLoopPlusCloneReview(runtime.target.cli)) return false;
     const items = previewCloneReviewItems(runtime.scheduler.snapshot());
     return items.length > 0 && items.every(item => item.outcome === "completed")
       && capability.readGate({ taskId: runtime.taskId, target: runtime.target }).enabled;
@@ -2680,7 +2705,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       onReviewerStarted: () => setReviewPhase("running"),
       readGate: () => capability.readGate(owner), isCurrent, mainBatchMaxItems: LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
       beforeSend: capability.observeVersion && observe,
-      codex: { openVerifiedSession: (route, signal, report) => capability.codex.openVerifiedSession(route, signal, owner, report) }, timeoutMs,
+      transport: { openVerifiedSession: (route, signal, report) => capability.transport.openVerifiedSession(route, signal, owner, report) }, timeoutMs,
     });
     let routeRefreshFailed = false;
     const initialGate = capability.readGate(owner);
@@ -3182,15 +3207,25 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           const verdicts = Array.isArray(versionedAcceptance) ? versionedAcceptance.map(verdict => {
             const source = before.seenAttempts.find(item =>
               buildLoopPlusFinishEventId(item.subtaskId, item.attemptId) === verdict.eventId);
-            const failedOutcome = source?.outcome === "failed" || source?.outcome === "stopped";
             const reviewItem = frozenItems
               .find(item => item?.eventId === verdict.eventId);
             const eventDetail = reviewItem?.detail?.trim() || source?.outcome || "执行未完成";
-            const report = personalReviewSection(runtime, failedOutcome && verdict.acceptance !== "cancelled"
-              ? { ...decision, reviews: decision.reviews?.map(review => review.reviewEventId === verdict.eventId
-                ? { ...review, acceptance: "failed", reason: review.reason ?? eventDetail,
-                  checks: review.checks?.map(check => markLoopPlusTestsCheckFailed(check, eventDetail)),
-                  repairGuidance: review.repairGuidance ?? "检查本任务实际产物，完成尚未交付的部分并运行针对性复验。" } : review) }
+            const review = decision.reviews?.find(item => item.reviewEventId === verdict.eventId);
+            const coerced = classifyLoopPlusFailedExecutionAcceptance({
+              stage: "submit_review",
+              outcome: source?.outcome,
+              declaredAcceptance: verdict.acceptance,
+              repairGuidance: verdict.repairGuidance,
+              reportRepairGuidance: review?.repairGuidance,
+              reason: verdict.reason,
+              reviewReason: review?.reason,
+              eventDetail,
+            });
+            const report = personalReviewSection(runtime, coerced.effect === "coerce_verdict"
+              ? { ...decision, reviews: decision.reviews?.map(item => item.reviewEventId === verdict.eventId
+                ? { ...item, acceptance: "failed" as const, reason: coerced.reportReason,
+                  checks: item.checks?.map(check => markLoopPlusTestsCheckFailed(check, coerced.testsCheckDetail)),
+                  repairGuidance: coerced.reportRepairGuidance } : item) }
               : decision, task, verdict.eventId);
             if (report) {
               try {
@@ -3215,13 +3250,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
                   expectedAcceptancePlanKeys,
                 } : {}),
               } : {}),
-              ...(failedOutcome && verdict.acceptance !== "cancelled" ? {
+              ...(coerced.effect === "coerce_verdict" ? {
                 acceptance: "failed" as const,
                 repairRequired: true as const,
-                reason: verdict.reason ?? `${eventDetail}，必须修复并复验。`,
+                reason: coerced.reason,
                 ...(verdict.checks ? { checks: verdict.checks.map((check: LoopAcceptanceCheck) =>
-                  markLoopPlusTestsCheckFailed(check, eventDetail)) } : {}),
-                repairGuidance: verdict.repairGuidance ?? "检查本任务实际产物，完成尚未交付的部分并运行针对性复验。",
+                  markLoopPlusTestsCheckFailed(check, coerced.testsCheckDetail)) } : {}),
+                repairGuidance: coerced.verdictRepairGuidance,
               } : {}),
               ...(report ? { reviewReport: report.body } : {}),
             };
@@ -3403,12 +3438,20 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const snapshot = runtime.scheduler.snapshot();
       const frozenEvents = [snapshot.currentReview, ...snapshot.reviewQueue];
       const expectedAcceptancePlanKeys = listLoopPlusAcceptancePlanFeedbackItems(deps.readTask(runtime.taskId)?.loopPlusAcceptancePlan).map(item => item.key);
-      const verdicts = step.eventIds.map((eventId) => {
+      const verdicts: LoopPlusReviewVerdict[] = [];
+      for (const eventId of step.eventIds) {
         const frozenItem = frozenEvents.find((event) => event?.eventId === eventId);
+        const completion = classifyLoopPlusFailedExecutionAcceptance({
+          stage: "ready_completion",
+          policyVersion: frozenItem?.acceptancePolicyVersion,
+          outcome: frozenItem?.outcome,
+          declaredAcceptance: "passed",
+        });
+        if (completion.effect !== "record") return null;
         const acceptancePlanResults = decision.acceptancePlanResults ?? [];
-        return {
+        verdicts.push({
           eventId,
-          acceptance: "passed" as const,
+          acceptance: completion.acceptance,
           ...(frozenItem?.acceptancePolicyVersion !== undefined
             ? { acceptancePolicyVersion: frozenItem.acceptancePolicyVersion }
             : {}),
@@ -3418,8 +3461,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             expectedAcceptancePlanKeys,
           } : decision.acceptancePlanResults ? { acceptancePlanResults: decision.acceptancePlanResults } : {}),
           ...(decision.acceptance?.checks ? { checks: decision.acceptance.checks } : {}),
-        };
-      });
+        });
+      }
       if (!staged.submitReviewBatch(step.eventIds, verdicts).ok) return null;
     }
     if (step.reportEventIds.length && !staged.acknowledgeReports(step.reportEventIds)) return null;
@@ -3706,14 +3749,20 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         });
       }
     }
-    if (step.kind === "review" && (decision.status === "accept" || decision.status === "completed")) {
-      const failedEvents = [snapshot.currentReview, ...snapshot.reviewQueue].filter((event) => event
-        && step.eventIds.includes(event.eventId) && (event.outcome === "failed" || event.outcome === "stopped"));
-      if (failedEvents.some((event) => decision.status === "completed"
-        || decision.reviews?.find((review) => review.reviewEventId === event?.eventId)?.acceptance === "passed")) {
-        return protocolMiss(runtime, Boolean(held), undefined, "state", undefined, undefined,
-          loopPlusProtocolBranchDiagnostic("state.review_batch.failed_cannot_pass"), step.allowDispatchBeforeReview === true);
-      }
+    const failedPass = classifyLoopPlusFailedExecutionAcceptance({
+      stage: "apply_decision",
+      stepKind: step.kind,
+      decisionStatus: decision.status,
+      events: [snapshot.currentReview, ...snapshot.reviewQueue].flatMap((event) => event && step.eventIds.includes(event.eventId)
+        ? [{
+            outcome: event.outcome,
+            reviewAcceptance: decision.reviews?.find((review) => review.reviewEventId === event.eventId)?.acceptance,
+          }]
+        : []),
+    });
+    if (failedPass.effect === "reject_decision") {
+      return protocolMiss(runtime, Boolean(held), undefined, "state", undefined, undefined,
+        loopPlusProtocolBranchDiagnostic(failedPass.reasonCode), step.allowDispatchBeforeReview === true);
     }
     if (step.allowDispatchBeforeReview && decision.status === "dispatch") {
       return applyDispatchBeforeReview(runtime, step, decision);
@@ -6638,22 +6687,6 @@ function invalidSnapshotReason(task: LoopTaskRecord): string | null {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function markLoopPlusTestsCheckFailed(check: LoopAcceptanceCheck, detail: string): LoopAcceptanceCheck {
-  if (check.name !== "tests") return check;
-  let failedHighCriterion = false;
-  const criteria = check.criteria?.map((criterion) => {
-    if (criterion.priority !== "high" || failedHighCriterion) return criterion;
-    failedHighCriterion = true;
-    return { ...criterion, passed: false, detail };
-  });
-  return {
-    ...check,
-    passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : false,
-    detail,
-    ...(criteria ? { criteria } : {}),
-  };
 }
 
 function createLifecycle(): Lifecycle {

@@ -1,6 +1,7 @@
 import { resolveLoopSchedulingMode, type LoopTaskRecord } from "./loopTaskStore";
-import { createLoopPlusScheduler, type LoopPlusExecutionOutcome, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
+import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
 import { getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
+import { resolveLoopPlusTerminalRoster } from "./loopPlusDisplayPhase";
 import type { LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
 
 export function projectLoopPlusPanel(
@@ -118,6 +119,15 @@ export function projectLoopPlusPanel(
       ...(repairRoundsBySubtask.size ? { repairRoundsBySubtask: Object.fromEntries(repairRoundsBySubtask) } : {}),
       seenAttempts: snapshot.seenAttempts.map((item) => {
         const recordedStatus = task.subTasks?.find((subtask) => subtask.id === item.subtaskId)?.status;
+        const acceptance = resolveLoopPlusTerminalRoster([{
+          attemptId: item.attemptId,
+          disposition: item.disposition,
+          outcome: item.outcome,
+          source: "raw",
+          rawAcceptance: item.acceptance,
+          noRepairReason: item.noRepairReason,
+          requiresAcceptance: item.requiresAcceptance,
+        }], recordedStatus).acceptanceByAttemptId.get(item.attemptId);
         return {
           subtaskId: item.subtaskId,
           attemptId: item.attemptId,
@@ -128,9 +138,7 @@ export function projectLoopPlusPanel(
           ...(item.replacesAttemptId ? { replacesAttemptId: item.replacesAttemptId } : {}),
           ...(item.acceptance ? { recordedAcceptance: item.acceptance } : {}),
           ...(item.outcome ? { outcome: item.outcome } : {}),
-          ...(item.disposition === "reviewed"
-            ? { acceptance: loopPlusReviewedAcceptance(item.outcome, recordedStatus, item.acceptance) }
-            : {}),
+          ...(item.disposition === "reviewed" && acceptance ? { acceptance } : {}),
         };
       }),
     };
@@ -192,24 +200,6 @@ function isLoopPlusDecomposing(
 
 function isLoopPlusDisplayPaused(status: string): boolean {
   return status === "needs-review" || status === "error";
-}
-
-function loopPlusReviewedAcceptance(
-  outcome: LoopPlusExecutionOutcome | undefined,
-  recordedStatus: string | undefined,
-  recordedAcceptance?: "passed" | "failed" | "cancelled",
-): "passed" | "failed" | "cancelled" {
-  if (recordedAcceptance === "cancelled") return "cancelled";
-  if (recordedAcceptance === "failed" || outcome === "failed" || outcome === "stopped") {
-    return "failed";
-  }
-  if (recordedAcceptance === "passed" || outcome === "completed") {
-    return "passed";
-  }
-  if (recordedStatus === "blocked") {
-    return "failed";
-  }
-  return "passed";
 }
 
 function copyLoopPlusReviewItem(item: LoopPlusReviewItem): Extract<LoopPlusPanelProjection, { ok: true }>["reviewQueue"][number] {

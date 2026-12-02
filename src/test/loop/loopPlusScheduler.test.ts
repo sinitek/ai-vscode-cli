@@ -4,7 +4,10 @@ import assert = require("node:assert/strict");
 import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
 import {
   buildLoopPlusFinishEventId,
+  classifyLoopPlusFailedExecutionAcceptance,
   createLoopPlusScheduler,
+  LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
+  markLoopPlusTestsCheckFailed,
   type LoopPlusExecutionRecord,
   type LoopPlusScheduler,
   type LoopPlusSchedulerHostContract,
@@ -1969,4 +1972,175 @@ test("reprompt records the replaced attempt and still loads a snapshot without t
       /seenAttempts\[\d+\]\.replacesAttemptId/,
     );
   }
+});
+
+test("failed or stopped execution keeps reject, coerce, invalid submission, and persisted acceptance apart", () => {
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "apply_decision",
+    stepKind: "review",
+    decisionStatus: "completed",
+    events: [{ outcome: "failed" }],
+  }), { effect: "reject_decision", reasonCode: "state.review_batch.failed_cannot_pass" });
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "apply_decision",
+    stepKind: "review",
+    decisionStatus: "accept",
+    events: [{ outcome: "stopped", reviewAcceptance: "passed" }],
+  }).effect, "reject_decision");
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "apply_decision",
+    stepKind: "review",
+    decisionStatus: "accept",
+    events: [{ outcome: "failed", reviewAcceptance: "failed" }],
+  }).effect, "unchanged");
+
+  const missingGuidance = classifyLoopPlusFailedExecutionAcceptance({
+    stage: "submit_review",
+    outcome: "stopped",
+    declaredAcceptance: "failed",
+    eventDetail: "lost-process",
+    reviewReason: "报告原因",
+  });
+  assert.equal(missingGuidance.effect, "coerce_verdict");
+  if (missingGuidance.effect !== "coerce_verdict") return;
+  assert.equal(missingGuidance.verdictRepairGuidance, LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE);
+  assert.equal(missingGuidance.reportRepairGuidance, "检查本任务实际产物，完成尚未交付的部分并运行针对性复验。");
+  assert.equal(missingGuidance.reason, "lost-process，必须修复并复验。");
+  assert.equal(missingGuidance.reportReason, "报告原因");
+  assert.equal(missingGuidance.markTestsCheckFailed, true);
+  assert.equal(missingGuidance.repairRequired, true);
+  const keptGuidance = classifyLoopPlusFailedExecutionAcceptance({
+    stage: "submit_review",
+    outcome: "failed",
+    declaredAcceptance: "passed",
+    repairGuidance: "已有修复句",
+    reportRepairGuidance: "报告修复句",
+    reason: "已有原因",
+    eventDetail: "detail",
+  });
+  assert.equal(keptGuidance.effect, "coerce_verdict");
+  if (keptGuidance.effect !== "coerce_verdict") return;
+  assert.equal(keptGuidance.verdictRepairGuidance, "已有修复句");
+  assert.equal(keptGuidance.reportRepairGuidance, "报告修复句");
+  assert.equal(keptGuidance.reason, "已有原因");
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "submit_review",
+    outcome: "failed",
+    declaredAcceptance: "cancelled",
+    eventDetail: "detail",
+  }).effect, "unchanged");
+
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "scheduler_submission",
+    policyVersion: 2,
+    bareBatchAcceptance: true,
+    declaredAcceptance: "passed",
+  }).effect, "invalid_submission");
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "scheduler_submission",
+    policyVersion: 2,
+    outcome: "failed",
+    declaredAcceptance: "passed",
+    checksAllPassed: true,
+  }).effect, "invalid_submission");
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "scheduler_submission",
+    policyVersion: 1,
+    bareBatchAcceptance: true,
+    declaredAcceptance: "passed",
+    outcome: "failed",
+  }), {
+    effect: "record",
+    acceptance: "passed",
+    promoteUnconfirmedToCompleted: false,
+    dropRepairGuidance: false,
+    repairRequired: false,
+  });
+
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "persist",
+    policyVersion: 2,
+    checksAllPassed: false,
+    declaredAcceptance: "passed",
+    outcome: "stopped",
+  }), {
+    effect: "record",
+    acceptance: "failed",
+    promoteUnconfirmedToCompleted: false,
+    dropRepairGuidance: false,
+    repairRequired: true,
+  });
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "persist",
+    declaredAcceptance: "passed",
+    outcome: "unconfirmed",
+  }), {
+    effect: "record",
+    acceptance: "passed",
+    promoteUnconfirmedToCompleted: true,
+    dropRepairGuidance: false,
+    repairRequired: false,
+  });
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "decision_evidence",
+    policyVersion: 2,
+    outcome: "failed",
+    declaredAcceptance: "passed",
+    checksAllPassed: true,
+  }), {
+    effect: "record",
+    acceptance: "failed",
+    promoteUnconfirmedToCompleted: false,
+    dropRepairGuidance: false,
+    repairRequired: false,
+  });
+  assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "decision_evidence",
+    policyVersion: 1,
+    outcome: "failed",
+    declaredAcceptance: "passed",
+    checksAllPassed: true,
+  }), {
+    effect: "record",
+    acceptance: "passed",
+    promoteUnconfirmedToCompleted: false,
+    dropRepairGuidance: false,
+    repairRequired: false,
+  });
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "ready_completion",
+    outcome: "stopped",
+    declaredAcceptance: "passed",
+  }).effect, "reject_decision");
+  assert.equal(classifyLoopPlusFailedExecutionAcceptance({
+    stage: "ready_completion",
+    outcome: "completed",
+    declaredAcceptance: "passed",
+  }).effect, "record");
+
+  const tests = markLoopPlusTestsCheckFailed({ name: "tests", passed: true, detail: "ok", criteria: [{
+    id: "explicit_verification", priority: "high", passed: true, detail: "ok",
+  }] }, "lost-process");
+  const contracts = markLoopPlusTestsCheckFailed({ name: "contracts", passed: true, detail: "ok" }, "lost-process");
+  assert.equal(tests.passed, false);
+  assert.equal(tests.detail, "lost-process");
+  assert.equal(tests.criteria?.[0]?.passed, false);
+  assert.equal(contracts.passed, true);
+  assert.equal(contracts.detail, "ok");
+
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([spec("open")]);
+  scheduler.finish({ subtaskId: "open", attemptId: "open-1", outcome: "unconfirmed" });
+  const eventId = scheduler.prepareReviewBatch(1).items[0]!.eventId;
+  assert.equal(scheduler.submitReviewBatch([eventId], [{
+    eventId,
+    acceptance: "passed",
+    acceptancePolicyVersion: 2,
+    checks: v2PassingChecks(),
+    acceptancePlanResults: [],
+    expectedAcceptancePlanKeys: [],
+  }]).ok, true);
+  assert.equal(scheduler.snapshot().seenAttempts[0]?.acceptance, "passed");
+  assert.equal(scheduler.snapshot().seenAttempts[0]?.outcome, "completed");
+  assert.equal(scheduler.complete().ok, true);
 });

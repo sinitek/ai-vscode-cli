@@ -201,7 +201,7 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
       assert.equal(read(), result);
       if (binding) {
         const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => read() === result, beforeSend: () => observe(),
-          codex: createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async ({ model, effort, prompt }) => {
+          transport: createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async ({ model, effort, prompt }) => {
             assert.doesNotMatch(prompt, /SAMPLE_|\.mjs|never evaluate|local-fixture/u);
             const { materials, ...identity } = JSON.parse(prompt.split("\n").at(-1)!);
             assert.equal(materials.length, 1);

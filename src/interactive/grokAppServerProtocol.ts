@@ -321,6 +321,21 @@ export function readGrokLoadSessionCapability(result: unknown): boolean {
   return capabilities?.loadSession === true;
 }
 
+/** The request model may be an alias. Only accept a provider name observed for this main turn. */
+export function readGrokTurnResponseModel(result: unknown, sessionId: string, wireModel: string): string | null | undefined {
+  const meta = asRecord(asRecord(result)?._meta);
+  if (meta?.sessionId && meta.sessionId !== sessionId) return null;
+  if (!meta?.modelId) return undefined; // Local ACP commands such as /compact may have no model usage.
+  if (meta.sessionId !== sessionId || meta.modelId !== wireModel) return null;
+  const models = Object.keys(asRecord(asRecord(meta.usage)?.modelUsage) ?? {});
+  if (!models.length) return wireModel;
+  return models.length === 1 && models[0].length > 0 && models[0].length <= 256 ? models[0] : null;
+}
+
+export function readGrokCurrentModel(result: unknown): unknown {
+  return asRecord(asRecord(result)?.models)?.currentModelId;
+}
+
 export function readGrokSessionId(result: unknown): string {
   const record = asRecord(result);
   const direct = record?.sessionId;

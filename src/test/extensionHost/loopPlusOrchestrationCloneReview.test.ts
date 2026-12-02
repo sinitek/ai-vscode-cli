@@ -9,7 +9,7 @@ import {
 } from "../../extensionHost/loopPlusOrchestration";
 import { buildLoopPlusMainModelPrompt } from "../../extensionHost/loopPlusPromptBuilders";
 import { LoopPlusCloneReviewIntegration, type LoopPlusCloneReviewGate } from "../../extensionHost/loopplusclonereviewintegration";
-import type { VerifiedCodexReviewSession, VerifiedCodexReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
+import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
 import type { CloneReviewMaterial, CloneReviewRoute } from "../../loopplusclonereview";
 import type { ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
@@ -22,12 +22,12 @@ const route: CloneReviewRoute = {
 
 function integration(enabled: boolean, sessions = true) {
   const opened: string[] = [];
-  const codex: VerifiedCodexReviewTransport = {
+  const transport: VerifiedCloneReviewTransport = {
     async openVerifiedSession(currentRoute, signal) {
       if (!sessions || signal.aborted) return undefined;
       const sessionId = `review-${opened.length + 1}`;
       opened.push(sessionId);
-      const session: VerifiedCodexReviewSession = {
+      const session: VerifiedCloneReviewSession = {
         sessionId, route: currentRoute, confinement: "frozen-input-only/no-writes",
         lifecycle: "fresh-ephemeral", approvals: "never",
         async *finalResponse(prompt) {
@@ -44,7 +44,7 @@ function integration(enabled: boolean, sessions = true) {
   };
   const gate: LoopPlusCloneReviewGate = { enabled, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" } };
   const value = new LoopPlusCloneReviewIntegration({
-    readGate: () => gate, isCurrent: () => true, mainBatchMaxItems: 4, codex, timeoutMs: 1_000,
+    readGate: () => gate, isCurrent: () => true, mainBatchMaxItems: 4, transport, timeoutMs: 1_000,
   });
   return { value, opened };
 }
@@ -156,7 +156,7 @@ function acceptance(request: LoopPlusMainRequest): string {
 
 async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-material" | "startup-failed" | "failure" | "route-drift" | "timeout" | "mixed-attempts" | "active-sibling" = "verified",
   options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion"> & {
-    recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
+    cli?: "codex" | "grok"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
   } = {}) {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   const completedSubtaskIds = ["beta", "alpha", "delta", "gamma", "epsilon"];
@@ -180,7 +180,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     scheduler.dispatch([{ subtaskId: "still-running", attemptId: "still-running-attempt", title: "Still running", writeFiles: [] }]);
   }
   let record: LoopTaskRecord = {
-    id: "clone-review-parent-67", cli: "codex", workspaceKey: "workspace", taskStoreFile: "task.json",
+    id: "clone-review-parent-67", cli: options.cli ?? "codex", workspaceKey: "workspace", taskStoreFile: "task.json",
     rootPrompt: "Review the delivered work", schedulingMode: "event_driven", loopPlus: scheduler.snapshot(),
     status: "running", createdAt: 1, updatedAt: 1, maxRounds: 20, currentRound: 0, communicationDir: "reports",
     mainCommunicationFile: "reports/main.md", sessionId: "main-session", activeSubtaskId: null, activeSubtaskIds: [],
@@ -203,7 +203,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   const reviewers: Array<{ signal: AbortSignal; disposed: boolean }> = [];
   const parallelReviewChanges: boolean[] = [];
   const responses = deferred<void>();
-  let activeRoute = route;
+  let activeRoute = { ...route, cli: record.cli };
   let completedResponses = 0;
   const host = createLoopPlusOrchestrationHost({
     maxConcurrency: 2, launchDelayMs: () => 0,
@@ -245,7 +245,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
         && request.snapshot.id === "snapshot" && frozen.at(-1)?.reviewRunId === request.reviewRunId,
-      codex: {
+      transport: {
         async openVerifiedSession(currentRoute, signal, _owner, reportDiagnostic) {
           if (mode === "startup-failed") { reportDiagnostic?.("thread-fork-binding-check"); return undefined; }
           const review = { signal, disposed: false };
@@ -296,45 +296,47 @@ function checkRequest(request: LoopPlusMainRequest, events: readonly string[], r
   assert.match(request.modelPrompt, /FROZEN_MESSAGE_67/);
 }
 
-test("host uses the open slot check before cloning and re-asks for actual acceptance", async (context) => {
-  const env = await hostFixture();
-  context.after(env.stop);
-  const events = env.eventIds;
-  const first = env.mainCalls[0];
-  checkRequest(first.request, events, env.reportEventId);
-  assert.match(first.request.modelPrompt, dispatchWindow);
-  assert.doesNotMatch(first.request.modelPrompt, evidenceLine);
-  assert.deepEqual(env.frozen[0].events.map(({ eventId }) => eventId), events);
-  first.respond(acceptance(first.request));
-  await until(() => env.reviewers.length === 3, "three reviewer sessions");
-  assert.equal(env.mainCalls.length, 1);
-  assert.equal(env.attempts.length, 0);
-  assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), events);
-  assert.deepEqual(env.frozen[0].events.map(({ eventId }) => eventId), events);
-  assert.deepEqual(env.state().userMessageQueue, ["FROZEN_MESSAGE_67"]);
-  assert.deepEqual(env.state().reportQueue?.map(({ eventId }) => eventId), [env.reportEventId]);
-  env.responses.resolve();
-  await until(() => env.mainCalls.length === 2, "acceptance turn");
-  const review = env.mainCalls[1];
-  checkRequest(review.request, events, env.reportEventId);
-  assert.doesNotMatch(review.request.modelPrompt, dispatchWindow);
-  assert.doesNotMatch(review.request.prompt, evidenceLine);
-  const evidence = review.request.modelPrompt.match(evidenceLine);
-  assert.ok(evidence);
-  assert.deepEqual(JSON.parse(evidence[1]).map(({ eventId }: { eventId: string }) => eventId), events);
-  assert.match(review.request.modelPrompt, /make the final verdict for each frozen event in order/);
-  assert.doesNotMatch(JSON.stringify(env.notices), /LOOP_PLUS_CLONE_REVIEW_EVIDENCE|criterion-/);
-  assert.equal(env.state().seenAttempts.some(({ disposition }) => disposition === "reviewed"), false);
-  review.respond("not a valid decision");
-  await until(() => env.mainCalls.length === 3, "same-batch repair turn");
-  checkRequest(env.mainCalls[2].request, events, env.reportEventId);
-  assert.match(env.mainCalls[2].request.modelPrompt, evidenceLine);
-  assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["reports-read"]);
-  assert.equal(env.frozen.length, 1);
-  assert.equal(env.reviewers.length, 3);
-  env.mainCalls[2].respond(acceptance(env.mainCalls[2].request));
-  await until(() => env.state().seenAttempts.filter(({ disposition }) => disposition === "reviewed").length === events.length, "main verdict committed");
-});
+for (const cli of ["codex", "grok"] as const) {
+  test(`${cli} checks open slots, runs three reviewers and commits only the main acceptance`, async (context) => {
+    const env = await hostFixture("verified", { cli });
+    context.after(env.stop);
+    const events = env.eventIds;
+    const first = env.mainCalls[0];
+    checkRequest(first.request, events, env.reportEventId);
+    assert.match(first.request.modelPrompt, dispatchWindow);
+    assert.doesNotMatch(first.request.modelPrompt, evidenceLine);
+    assert.deepEqual(env.frozen[0].events.map(({ eventId }) => eventId), events);
+    first.respond(acceptance(first.request));
+    await until(() => env.reviewers.length === 3, "three reviewer sessions");
+    assert.equal(env.mainCalls.length, 1);
+    assert.equal(env.attempts.length, 0);
+    assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), events);
+    assert.deepEqual(env.frozen[0].events.map(({ eventId }) => eventId), events);
+    assert.deepEqual(env.state().userMessageQueue, ["FROZEN_MESSAGE_67"]);
+    assert.deepEqual(env.state().reportQueue?.map(({ eventId }) => eventId), [env.reportEventId]);
+    env.responses.resolve();
+    await until(() => env.mainCalls.length === 2, "acceptance turn");
+    const review = env.mainCalls[1];
+    checkRequest(review.request, events, env.reportEventId);
+    assert.doesNotMatch(review.request.modelPrompt, dispatchWindow);
+    assert.doesNotMatch(review.request.prompt, evidenceLine);
+    const evidence = review.request.modelPrompt.match(evidenceLine);
+    assert.ok(evidence);
+    assert.deepEqual(JSON.parse(evidence[1]).map(({ eventId }: { eventId: string }) => eventId), events);
+    assert.match(review.request.modelPrompt, /make the final verdict for each frozen event in order/);
+    assert.doesNotMatch(JSON.stringify(env.notices), /LOOP_PLUS_CLONE_REVIEW_EVIDENCE|criterion-/);
+    assert.equal(env.state().seenAttempts.some(({ disposition }) => disposition === "reviewed"), false);
+    review.respond("not a valid decision");
+    await until(() => env.mainCalls.length === 3, "same-batch repair turn");
+    checkRequest(env.mainCalls[2].request, events, env.reportEventId);
+    assert.match(env.mainCalls[2].request.modelPrompt, evidenceLine);
+    assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["reports-read"]);
+    assert.equal(env.frozen.length, 1);
+    assert.equal(env.reviewers.length, 3);
+    env.mainCalls[2].respond(acceptance(env.mainCalls[2].request));
+    await until(() => env.state().seenAttempts.filter(({ disposition }) => disposition === "reviewed").length === events.length, "main verdict committed");
+  });
+}
 
 test("parallel reviewers start while an unrelated read-only subtask remains active", async (context) => {
   const env = await hostFixture("active-sibling");

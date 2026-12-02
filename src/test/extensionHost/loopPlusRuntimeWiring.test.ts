@@ -247,6 +247,50 @@ test("does not treat a locally stopped subtask tab as completed and closes only 
   }), false);
 });
 
+test("locks final reply, empty end, lost readback, and a written completion receipt", () => {
+  assert.equal(resolveLoopPlusAttemptOutcome({
+    aborted: false,
+    thrown: false,
+    runStatus: "end",
+    hasFinalResponse: true,
+  }), "completed");
+  assert.equal(resolveLoopPlusAttemptOutcome({
+    aborted: false,
+    thrown: false,
+    runStatus: "end",
+    hasFinalResponse: false,
+  }), "failed");
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+    runStatus: "end",
+    hasFinalResponse: false,
+    finalResponse: "  ",
+  }), { outcome: "unconfirmed", detail: null });
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+  }), { outcome: "unconfirmed", detail: null });
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+    runStatus: "end",
+    hasFinalResponse: true,
+    finalResponse: "现场最终回复",
+  }), { outcome: "completed", detail: "现场最终回复" });
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+    receipt: { detail: "已写入的完成回执" },
+    lostReadback: { outcome: "failed", detail: "丢失回读失败" },
+  }), { outcome: "completed", detail: "已写入的完成回执" });
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+    runStatus: "error",
+    failureDetail: "CLI 执行失败",
+  }), { outcome: "failed", detail: "CLI 执行失败" });
+  assert.deepEqual(resolveLoopPlusAttemptOutcome({
+    terminationKnown: false,
+    lostReadback: null,
+  }), { outcome: "unconfirmed", detail: null });
+});
+
 test("keeps resume bindings, compatibility, and supplemental continue instructions", () => {
   assert.equal(shouldBindLoopPlusResumeTarget({
     resumeRequested: true,

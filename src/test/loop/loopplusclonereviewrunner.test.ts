@@ -5,7 +5,7 @@ import { CLI_LIST } from "../../cli/types";
 import { CloneReviewDiagnostics, type ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
 import { CLONE_REVIEW_OUTPUT_MAX_BYTES, type CloneReviewRequest, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
-  LoopPlusCloneReviewRunner, type CloneReviewResult, type VerifiedCodexReviewSession,
+  LoopPlusCloneReviewRunner, type CloneReviewResult, type VerifiedCloneReviewSession,
 } from "../../extensionHost/loopplusclonereviewrunner";
 
 function input(count = 1, controller = new AbortController()): CloneReviewRequest {
@@ -29,7 +29,7 @@ function receivePrompt(prompt: string) {
     checks: [{ criterionId: "c", verdict: "pass", evidenceIds: ["log"] }] }));
 }
 
-function session(route: CloneReviewRoute, sessionId: string, overrides: Partial<VerifiedCodexReviewSession> = {}): VerifiedCodexReviewSession {
+function session(route: CloneReviewRoute, sessionId: string, overrides: Partial<VerifiedCloneReviewSession> = {}): VerifiedCloneReviewSession {
   return { route, sessionId, confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral", approvals: "never",
     async *finalResponse(prompt) { yield Buffer.from(JSON.stringify(receivePrompt(prompt))); }, dispose() {}, ...overrides };
 }
@@ -44,13 +44,13 @@ test("unproven CLI or route and missing snapshot are denied before transferring 
   let prompted = 0;
   let disposed = 0;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-    codex: { async openVerifiedSession(route) {
+    transport: { async openVerifiedSession(route) {
       opened++;
       return session(route, "independent", { route: { ...route, thinking: "off" }, dispose() { disposed++; },
         async *finalResponse() { prompted++; } });
     } },
   });
-  for (const cli of CLI_LIST.filter((candidate) => candidate !== "codex")) {
+  for (const cli of CLI_LIST.filter((candidate) => candidate !== "codex" && candidate !== "grok")) {
     assert.deepEqual(await runner.run({ ...input(), route: { ...input().route, cli } }),
       { kind: "unsupported", cli, reason: "unverified-cli" });
   }
@@ -67,7 +67,7 @@ test("rejects a shared main session or mismatched config, model, or confinement 
   for (const mismatch of ["sessionId", "config", "model", "confinement", "lifecycle", "approvals"]) {
     let prompted = false;
     const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-      codex: { async openVerifiedSession(route) {
+      transport: { async openVerifiedSession(route) {
         return { ...session({ ...route, configDigest: mismatch === "config" ? "2".repeat(64) : route.configDigest,
           model: mismatch === "model" ? "other" : route.model }, mismatch === "sessionId" ? route.mainSessionId : "independent",
         { async *finalResponse() { prompted = true; } }), ...(mismatch === "confinement" || mismatch === "lifecycle"
@@ -87,7 +87,7 @@ test("balances up to nine events across three sessions and returns FIFO findings
     const received: string[][] = [];
     const finished: string[] = [];
     const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-      codex: { async openVerifiedSession(route) {
+      transport: { async openVerifiedSession(route) {
         return session(route, `reviewer-${++opened}`, { dispose() { disposed++; }, async *finalResponse(prompt) {
           assert.match(prompt, /Loop\+ 并行验收/u);
           const receipts = receivePrompt(prompt);
@@ -123,7 +123,7 @@ test("balances up to nine events across three sessions and returns FIFO findings
 test("rejects a ten-event clone request before opening any session", async () => {
   let opened = 0;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-    codex: { async openVerifiedSession(route) { opened++; return session(route, "reviewer"); } },
+    transport: { async openVerifiedSession(route) { opened++; return session(route, "reviewer"); } },
   });
   assert.deepEqual(await runner.run(input(10)), { kind: "fallback", reason: "invalid-request" });
   assert.equal(opened, 0);
@@ -132,7 +132,7 @@ test("rejects a ten-event clone request before opening any session", async () =>
 test("isolates missing or cross-assigned receipts from a successful reviewer", async () => {
   let opened = 0;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-    codex: { async openVerifiedSession(route) {
+    transport: { async openVerifiedSession(route) {
       const index = opened++;
       return session(route, `reviewer-${index}`, { async *finalResponse(prompt) {
         const receipts = receivePrompt(prompt);
@@ -150,7 +150,7 @@ test("isolates missing or cross-assigned receipts from a successful reviewer", a
 test("rejects duplicate reviewer sessions without discarding a distinct reviewer", async () => {
   let opened = 0;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-    codex: { async openVerifiedSession(route) {
+    transport: { async openVerifiedSession(route) {
       const index = opened++;
       return session(route, index === 0 ? "first" : "reused");
     } },
@@ -164,7 +164,7 @@ test("rejects duplicate reviewer sessions without discarding a distinct reviewer
 test("fails closed on overflow or failed stream even after a complete-looking receipt", async () => {
   for (const overflow of [false, true]) {
     const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-      codex: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt) {
+      transport: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt) {
         yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
         if (overflow) { yield Buffer.alloc(CLONE_REVIEW_OUTPUT_MAX_BYTES); }
         else { throw new Error("private process output"); }
@@ -185,7 +185,7 @@ test("ignores late responses after cancellation and closes a session that opens 
   let disposed = 0;
   const wait = new Promise<void>((resolve) => { release = resolve; });
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, diagnostics: new CloneReviewDiagnostics(collect),
-    codex: { async openVerifiedSession(route) { return session(route, "reviewer", { dispose() { disposed++; },
+    transport: { async openVerifiedSession(route) { return session(route, "reviewer", { dispose() { disposed++; },
       async *finalResponse(prompt) { await wait; yield Buffer.from(JSON.stringify(receivePrompt(prompt))); } }); } },
   });
   const pending = runner.run(input(1, controller));
@@ -198,7 +198,7 @@ test("ignores late responses after cancellation and closes a session that opens 
   let releaseOpen = () => {};
   const opening = new Promise<void>((resolve) => { releaseOpen = resolve; });
   const timedRunner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, timeoutMs: 15, diagnostics: new CloneReviewDiagnostics(collect),
-    codex: { async openVerifiedSession(route) { await opening; return session(route, "late", { dispose() { disposed++; } }); } },
+    transport: { async openVerifiedSession(route) { await opening; return session(route, "late", { dispose() { disposed++; } }); } },
   });
   assert.equal(findings(await timedRunner.run(input()))[0].reason, "timeout");
   releaseOpen();
@@ -217,7 +217,7 @@ test("diagnostic receivers cannot change review results or retain private input 
       return new Promise<void>(() => {});
     }, "PRIVATE_SENTINEL_parent");
     let index = 0;
-    const runner = new LoopPlusCloneReviewRunner({ diagnostics, isCurrent: () => true, codex: {
+    const runner = new LoopPlusCloneReviewRunner({ diagnostics, isCurrent: () => true, transport: {
       async openVerifiedSession(route) {
         if (mode === "startup-failed") throw new Error("PRIVATE_SENTINEL_stderr");
         return session(route, `PRIVATE_SENTINEL_session_${++index}`, { async *finalResponse(prompt) {
@@ -275,7 +275,7 @@ test("binding and material diagnostics retain distinct sanitized reasons", async
 test("cannot adopt expired or superseded runs, and duplicate admission invalidates an in-flight run", async () => {
   let current = true;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => current,
-    codex: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt) {
+    transport: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt) {
       current = false;
       yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
     } }); } },
@@ -283,7 +283,7 @@ test("cannot adopt expired or superseded runs, and duplicate admission invalidat
   assert.deepEqual(await runner.run({ ...input(), expiresAt: Date.now() - 1 }), { kind: "fallback", reason: "stale" });
   assert.equal(findings(await runner.run(input()))[0].reason, "stale");
   const duplicateRunner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
-    codex: { async openVerifiedSession(route) { return session(route, "reviewer"); } },
+    transport: { async openVerifiedSession(route) { return session(route, "reviewer"); } },
   });
   const request = input();
   const pending = duplicateRunner.run(request);

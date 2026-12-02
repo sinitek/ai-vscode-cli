@@ -1,3 +1,4 @@
+import { readBounded, responseText, type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -8,14 +9,13 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { TextDecoder } from "node:util";
-import { CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_TIME_MAX_MS, isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
-import type { VerifiedCodexReviewSession, VerifiedCodexReviewTransport } from "./loopplusclonereviewrunner";
+import { CLONE_REVIEW_TIME_MAX_MS, isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
+import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
 
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
 const PROMPT_LIMIT = 2 * 1024 * 1024;
 const WIRE_LIMIT = 4 * 1024 * 1024;
-const UPSTREAM_LIMIT = 128 * 1024;
 const STARTUP_LIMIT_MS = 8_000;
 const LOOPBACK = "127.0.0.1";
 const BOOTSTRAP_PROMPT = "Initialize an empty Loop+ reviewer fork. Do not access files or tools; acknowledge with the fixed bootstrap response.";
@@ -73,110 +73,6 @@ function record(value: unknown): Record<string, unknown> {
 
 function requireMatch(ok: unknown, reason = "Unverified Codex review protocol"): asserts ok {
   if (!ok) { throw new Error(reason); }
-}
-
-async function readBounded(stream: AsyncIterable<Uint8Array>, max: number): Promise<string> {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of stream) {
-    length += chunk.byteLength;
-    requireMatch(length <= max);
-    chunks.push(Buffer.from(chunk));
-  }
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length));
-}
-
-async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>): Promise<Record<string, unknown>> {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let length = 0;
-  let pending = "";
-  let endedWithCR = false;
-  for await (const chunk of chunks) {
-    length += chunk.byteLength;
-    requireMatch(length <= WIRE_LIMIT);
-    const decoded = decoder.decode(chunk, { stream: true });
-    if (!decoded) continue;
-    const text = endedWithCR && decoded.startsWith("\n") ? decoded.slice(1) : decoded;
-    endedWithCR = decoded.endsWith("\r");
-    const frames = (pending + text.replace(/\r\n?/gu, "\n")).split("\n\n");
-    pending = frames.pop()!;
-    requireMatch(Buffer.byteLength(pending) <= UPSTREAM_LIMIT);
-    for (const frame of frames) {
-      requireMatch(Buffer.byteLength(frame) <= UPSTREAM_LIMIT);
-      const data = frame.split("\n").filter(line => line.startsWith("data:"))
-        .map(line => line.slice(5).replace(/^ /u, "")).join("\n");
-      if (!data) continue;
-      const event = record(JSON.parse(data));
-      requireMatch(event.type !== "error" && event.type !== "response.failed" && event.type !== "response.incomplete");
-      if (event.type === "response.completed") return record(event.response);
-    }
-  }
-  throw new Error("Provider stream closed before response.completed");
-}
-
-type SyntheticUpstream = (request: Readonly<{ model: string; effort: string; prompt: string; signal: AbortSignal }>) => Promise<Readonly<{ model: string; effort: string; text: string }>>;
-
-async function responseText(binding: CodexReviewBinding, prompt: string, effort: string, signal: AbortSignal,
-  syntheticUpstream?: SyntheticUpstream, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void): Promise<string> {
-  if (syntheticUpstream) {
-    const response = await syntheticUpstream({ model: binding.model, effort, prompt, signal });
-    if (response.model !== binding.model) reportDiagnostic?.("provider-model-mismatch");
-    requireMatch(response.model === binding.model && response.effort === effort
-      && Buffer.byteLength(response.text) > 0 && Buffer.byteLength(response.text) <= CLONE_REVIEW_OUTPUT_MAX_BYTES);
-    return response.text;
-  }
-  const response = await fetch(binding.responseUrl ?? RESPONSE_URL, {
-    method: "POST", redirect: "error", signal,
-    headers: {
-      Authorization: `Bearer ${binding.apiKey}`, "Content-Type": "application/json",
-      ...(binding.project ? { "OpenAI-Project": binding.project } : {}),
-      ...(binding.organization ? { "OpenAI-Organization": binding.organization } : {}),
-    },
-    body: JSON.stringify({ model: binding.model,
-      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }],
-      tools: [], tool_choice: "none", store: false, stream: true,
-      reasoning: { effort }, max_output_tokens: 8_192, ...(binding.serviceTier ? { service_tier: binding.serviceTier } : {}) }),
-  }).catch(error => {
-    if (!signal.aborted) reportDiagnostic?.("provider-network-failed");
-    throw error;
-  });
-  if (!response.ok || !response.body) {
-    const httpReasons: Partial<Record<number, ReviewDiagnosticReason>> = {
-      400: "provider-bad-request", 401: "provider-auth-rejected", 403: "provider-auth-rejected",
-      404: "provider-endpoint-missing", 422: "provider-bad-request", 429: "provider-rate-limited",
-    };
-    reportDiagnostic?.(httpReasons[response.status] ?? (response.status >= 500 ? "provider-server-error" : "provider-request-failed"));
-    await response.body?.cancel();
-    throw new Error("Model response unavailable");
-  }
-  const reader = response.body.getReader();
-  async function* chunks(): AsyncIterable<Uint8Array> {
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) { return; }
-        yield next.value;
-      }
-    } finally { await reader.cancel(); }
-  }
-  const mediaType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  const result = mediaType === "text/event-stream" ? await readCompletedResponseEvent(chunks())
-    : record(JSON.parse(await readBounded(chunks(), UPSTREAM_LIMIT)));
-  if (result.model !== binding.model) reportDiagnostic?.("provider-model-mismatch");
-  requireMatch(result.model === binding.model && result.status === "completed" && Array.isArray(result.output));
-  requireMatch(!binding.serviceTier || result.service_tier === binding.serviceTier);
-  const output = result.output.map(record);
-  requireMatch(output.every(item => item.type === "reasoning" || item.type === "message"));
-  const messages = output.filter(item => item.type === "message");
-  requireMatch(messages.length === 1 && messages[0].role === "assistant" && messages[0].status === "completed"
-    && Array.isArray(messages[0].content));
-  const text = messages[0].content.map((part: unknown) => {
-    const item = record(part);
-    requireMatch(item.type === "output_text" && typeof item.text === "string");
-    return item.text;
-  }).join("");
-  requireMatch(Buffer.byteLength(text) > 0 && Buffer.byteLength(text) <= CLONE_REVIEW_OUTPUT_MAX_BYTES);
-  return text;
 }
 
 function modelEvents(model: string, text: string): string {
@@ -259,7 +155,7 @@ export async function hashCodexReviewExecutable(executable: string, signal?: Abo
 
 export function createCodexReviewTransport(input: CodexReviewBinding,
   options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
-    onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCodexReviewTransport {
+    onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
   const binding = Object.freeze({ ...input });
   return {
     async openVerifiedSession(route, signal, reportDiagnostic) {

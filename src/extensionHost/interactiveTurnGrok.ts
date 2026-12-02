@@ -65,6 +65,7 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }
         if (uiSessionId) {
           port.interactiveRunnerManager.setRunner("grok", uiSessionId, runner, port.thinkingMode, port.interactiveMode, port.selectedModel, {
+            configId: port.activeConfigId,
             configFingerprint: port.configFingerprint,
             command: port.commandForRunner,
             args: port.grokAgentArgs,

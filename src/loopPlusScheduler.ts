@@ -2179,6 +2179,203 @@ function copySeen(record: LoopPlusSeenAttempt): LoopPlusSeenAttempt {
   };
 }
 
+/** 执行失败或停止时，缺省填入的返工句。调用方不得改写这句原文。 */
+export const LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE =
+  "检查本任务实际产物，完成尚未交付的部分并运行针对性复验。";
+
+export type LoopPlusFailedExecutionAcceptanceEffect =
+  | { effect: "reject_decision"; reasonCode: "state.review_batch.failed_cannot_pass" }
+  | {
+      effect: "coerce_verdict";
+      acceptance: "failed";
+      repairRequired: true;
+      verdictRepairGuidance: string;
+      reportRepairGuidance: string;
+      reason: string;
+      reportReason: string;
+      testsCheckDetail: string;
+      markTestsCheckFailed: true;
+    }
+  | { effect: "invalid_submission" }
+  | {
+      effect: "record";
+      acceptance: LoopPlusReviewAcceptance;
+      /** 为 true 时，只有 recordReviewedAcceptance 把 unconfirmed 写成 completed。 */
+      promoteUnconfirmedToCompleted: boolean;
+      dropRepairGuidance: boolean;
+      repairRequired: boolean;
+    }
+  | { effect: "unchanged" };
+
+export type LoopPlusFailedExecutionAcceptanceInput = {
+  stage:
+    | "decision_evidence"
+    | "apply_decision"
+    | "submit_review"
+    | "ready_completion"
+    | "scheduler_submission"
+    | "persist";
+  policyVersion?: LoopPlusAcceptancePolicyVersion;
+  outcome?: LoopPlusExecutionOutcome;
+  declaredAcceptance?: LoopPlusReviewAcceptance;
+  bareBatchAcceptance?: boolean;
+  checksAllPassed?: boolean;
+  repairGuidance?: string;
+  reportRepairGuidance?: string;
+  decisionStatus?: string;
+  stepKind?: string;
+  events?: readonly { outcome?: LoopPlusExecutionOutcome; reviewAcceptance?: LoopPlusReviewAcceptance }[];
+  reason?: string;
+  reviewReason?: string;
+  eventDetail?: string;
+};
+
+function outcomeBlocksAcceptancePass(outcome: string | undefined): boolean {
+  return outcome === "failed" || outcome === "stopped";
+}
+
+function currentAcceptancePolicy(version: LoopPlusAcceptancePolicyVersion | undefined): boolean {
+  return version === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION;
+}
+
+function recordedAcceptance(
+  acceptance: LoopPlusReviewAcceptance,
+  options: { promoteUnconfirmedToCompleted?: boolean; dropRepairGuidance?: boolean; repairRequired?: boolean } = {},
+): LoopPlusFailedExecutionAcceptanceEffect {
+  return {
+    effect: "record",
+    acceptance,
+    promoteUnconfirmedToCompleted: options.promoteUnconfirmedToCompleted === true,
+    dropRepairGuidance: options.dropRepairGuidance === true,
+    repairRequired: options.repairRequired === true,
+  };
+}
+
+/**
+ * 失败或停止的执行能不能记成验收通过。
+ * 协议拒绝、提交改写、调度拒绝和落盘各自返回，不能并成一种后果。
+ */
+export function classifyLoopPlusFailedExecutionAcceptance(
+  input: LoopPlusFailedExecutionAcceptanceInput,
+): LoopPlusFailedExecutionAcceptanceEffect {
+  switch (input.stage) {
+    case "decision_evidence":
+      return classifyDecisionEvidence(input);
+    case "apply_decision":
+      return classifyApplyDecision(input);
+    case "submit_review":
+      return classifySubmitReview(input);
+    case "ready_completion":
+      return classifyReadyCompletion(input);
+    case "scheduler_submission":
+      return classifySchedulerSubmission(input);
+    case "persist":
+      return classifyPersist(input);
+    default:
+      return { effect: "unchanged" };
+  }
+}
+
+function classifyDecisionEvidence(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  const declared = input.declaredAcceptance ?? "passed";
+  if (!currentAcceptancePolicy(input.policyVersion) || declared === "cancelled") return recordedAcceptance(declared);
+  const acceptance = input.checksAllPassed && !outcomeBlocksAcceptancePass(input.outcome) ? "passed" : "failed";
+  return recordedAcceptance(acceptance, { dropRepairGuidance: acceptance === "passed" });
+}
+
+function classifyApplyDecision(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  if (input.stepKind !== "review" || input.decisionStatus !== "accept" && input.decisionStatus !== "completed") {
+    return { effect: "unchanged" };
+  }
+  const blocked = (input.events ?? []).some((event) => outcomeBlocksAcceptancePass(event.outcome)
+    && (input.decisionStatus === "completed" || event.reviewAcceptance === "passed"));
+  return blocked
+    ? { effect: "reject_decision", reasonCode: "state.review_batch.failed_cannot_pass" }
+    : { effect: "unchanged" };
+}
+
+function classifySubmitReview(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  if (!outcomeBlocksAcceptancePass(input.outcome) || input.declaredAcceptance === "cancelled") {
+    return { effect: "unchanged" };
+  }
+  const detail = input.eventDetail ?? "";
+  return {
+    effect: "coerce_verdict",
+    acceptance: "failed",
+    repairRequired: true,
+    verdictRepairGuidance: input.repairGuidance ?? LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
+    reportRepairGuidance: input.reportRepairGuidance ?? LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
+    reason: input.reason ?? `${detail}，必须修复并复验。`,
+    reportReason: input.reviewReason ?? detail,
+    testsCheckDetail: detail,
+    markTestsCheckFailed: true,
+  };
+}
+
+function classifyReadyCompletion(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  if (outcomeBlocksAcceptancePass(input.outcome)) {
+    return { effect: "reject_decision", reasonCode: "state.review_batch.failed_cannot_pass" };
+  }
+  return recordedAcceptance("passed", { promoteUnconfirmedToCompleted: input.outcome === "unconfirmed" });
+}
+
+function classifySchedulerSubmission(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  const current = currentAcceptancePolicy(input.policyVersion);
+  if (input.bareBatchAcceptance) {
+    if (current) return { effect: "invalid_submission" };
+    const acceptance = input.declaredAcceptance === "failed" ? "failed" : "passed";
+    return recordedAcceptance(acceptance, { repairRequired: acceptance === "failed" });
+  }
+  const declared = input.declaredAcceptance;
+  if (declared !== "passed" && declared !== "failed" && declared !== "cancelled") {
+    return { effect: "invalid_submission" };
+  }
+  const acceptance = declared === "cancelled"
+    ? "cancelled"
+    : current
+      ? outcomeBlocksAcceptancePass(input.outcome) || !input.checksAllPassed ? "failed" : "passed"
+      : declared;
+  if (current && acceptance === "failed" && !input.repairGuidance) return { effect: "invalid_submission" };
+  return recordedAcceptance(acceptance, { dropRepairGuidance: acceptance === "passed" });
+}
+
+function classifyPersist(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
+  const declared = input.declaredAcceptance;
+  if (declared === "cancelled") return recordedAcceptance("cancelled");
+  if (declared !== "passed" && declared !== "failed") return { effect: "unchanged" };
+  const acceptance = declared === "failed" || outcomeBlocksAcceptancePass(input.outcome) ? "failed" : "passed";
+  return recordedAcceptance(acceptance, {
+    promoteUnconfirmedToCompleted: acceptance === "passed" && input.outcome === "unconfirmed",
+    repairRequired: acceptance === "failed",
+  });
+}
+
+export function markLoopPlusTestsCheckFailed(check: {
+  name: string;
+  passed: boolean;
+  detail?: string;
+  criteria?: LoopPlusAcceptanceCriterionResult[];
+}, detail: string): {
+  name: string;
+  passed: boolean;
+  detail?: string;
+  criteria?: LoopPlusAcceptanceCriterionResult[];
+} {
+  if (check.name !== "tests") return check;
+  let failedHighCriterion = false;
+  const criteria = check.criteria?.map((criterion) => {
+    if (criterion.priority !== "high" || failedHighCriterion) return criterion;
+    failedHighCriterion = true;
+    return { ...criterion, passed: false, detail };
+  });
+  return {
+    ...check,
+    passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : false,
+    detail,
+    ...(criteria ? { criteria } : {}),
+  };
+}
+
 function acceptanceByEvent(
   events: readonly LoopPlusReviewItem[],
   acceptance: LoopPlusReviewAcceptance | readonly LoopPlusReviewVerdict[] | undefined,
@@ -2189,11 +2386,17 @@ function acceptanceByEvent(
   }
   const eventIds = events.map(({ eventId }) => eventId);
   if (acceptance === "passed" || acceptance === "failed") {
-    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) return null;
+    const recorded = classifyLoopPlusFailedExecutionAcceptance({
+      stage: "scheduler_submission",
+      policyVersion,
+      bareBatchAcceptance: true,
+      declaredAcceptance: acceptance,
+    });
+    if (recorded.effect !== "record") return null;
     return new Map(eventIds.map((eventId) => [eventId, {
       eventId,
-      acceptance,
-      ...(acceptance === "failed" ? { repairRequired: true as const } : {}),
+      acceptance: recorded.acceptance,
+      ...(recorded.repairRequired ? { repairRequired: true as const } : {}),
     }]));
   }
   if (!Array.isArray(acceptance) || acceptance.length !== eventIds.length) {
@@ -2228,11 +2431,6 @@ function acceptanceByEvent(
       && verdict.acceptanceEvidenceVersion !== event.acceptanceEvidenceVersion) return null;
     const acceptanceEvidenceVersion = event.acceptanceEvidenceVersion;
     const allChecksPassed = Boolean(checks?.every((check) => check.passed) && (planResults ?? []).every((item) => item.passed));
-    const outcomeFailed = event.outcome === "failed" || event.outcome === "stopped";
-    const effectiveAcceptance = verdict.acceptance === "cancelled" ? "cancelled"
-      : policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
-        ? outcomeFailed || !allChecksPassed ? "failed" : "passed"
-        : verdict.acceptance;
     if (verdict.checks !== undefined && !checks || verdict.acceptancePlanResults !== undefined && !planResults
       || verdict.expectedAcceptancePlanKeys !== undefined && !expectedAcceptancePlanKeys
       || verdict.acceptance === "cancelled" && (checks || planResults || expectedAcceptancePlanKeys)
@@ -2242,15 +2440,23 @@ function acceptanceByEvent(
         && policyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
       || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && verdict.acceptance !== "cancelled"
         && (!checks || checks.length !== LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
-          || !LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => checks.some((check) => check.name === name)))
-      || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && effectiveAcceptance === "failed" && !verdict.repairGuidance) return null;
+          || !LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => checks.some((check) => check.name === name)))) return null;
+    const recorded = classifyLoopPlusFailedExecutionAcceptance({
+      stage: "scheduler_submission",
+      policyVersion,
+      outcome: event.outcome,
+      declaredAcceptance: verdict.acceptance,
+      checksAllPassed: allChecksPassed,
+      repairGuidance: verdict.repairGuidance,
+    });
+    if (recorded.effect !== "record") return null;
     const normalizedVerdict: LoopPlusReviewVerdict = {
       ...verdict,
       ...(acceptanceEvidenceVersion ? { acceptanceEvidenceVersion } : {}),
       ...(expectedAcceptancePlanKeys !== undefined ? { expectedAcceptancePlanKeys } : {}),
-      acceptance: effectiveAcceptance,
+      acceptance: recorded.acceptance,
     };
-    if (effectiveAcceptance === "passed") {
+    if (recorded.dropRepairGuidance) {
       delete normalizedVerdict.repairGuidance;
       delete normalizedVerdict.repairRequired;
     }
@@ -2273,19 +2479,21 @@ function recordReviewedAcceptance(
   if (verdict.acceptancePlanResults) seen.acceptancePlanResults = verdict.acceptancePlanResults.map(item => ({ ...item, ...(item.criteria ? { criteria: item.criteria.map(criterion => ({ ...criterion })) } : {}) }));
   if (verdict.expectedAcceptancePlanKeys !== undefined) seen.expectedAcceptancePlanKeys = verdict.expectedAcceptancePlanKeys.slice();
   if (verdict.repairGuidance) seen.repairGuidance = verdict.repairGuidance.trim();
-  if (acceptance === "cancelled") {
-    seen.acceptance = acceptance;
+  const recorded = classifyLoopPlusFailedExecutionAcceptance({
+    stage: "persist",
+    outcome: seen.outcome,
+    declaredAcceptance: acceptance,
+  });
+  if (recorded.effect !== "record") return;
+  if (recorded.acceptance === "cancelled") {
+    seen.acceptance = "cancelled";
     seen.acceptanceReason = verdict.reason!.trim();
     return;
   }
-  if (acceptance !== "passed" && acceptance !== "failed") {
-    return;
-  }
-  const outcomeFailed = seen.outcome === "failed" || seen.outcome === "stopped";
-  seen.acceptance = acceptance === "failed" || outcomeFailed ? "failed" : "passed";
-  if (seen.outcome === "unconfirmed" && seen.acceptance === "passed") seen.outcome = "completed";
+  seen.acceptance = recorded.acceptance;
+  if (recorded.promoteUnconfirmedToCompleted) seen.outcome = "completed";
   if (verdict.noRepairReason) seen.noRepairReason = verdict.noRepairReason.trim();
-  if (seen.acceptance === "failed") seen.repairRequired = true;
+  if (recorded.repairRequired) seen.repairRequired = true;
 }
 
 function readSeenAcceptance(value: unknown, field: string): LoopPlusReviewAcceptance | undefined {

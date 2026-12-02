@@ -1,8 +1,8 @@
 import { buildLoopGroupChatFinalStatusSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, LOOP_MAIN_SUB_CHAT_ROUND_KEY, latestLoopGroupChatSubtaskStartedAt, resolveLoopTaskRunControlState } from "./loopGroupChat";
 import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
-import { isLoopBlockerSummary } from "./loopBlocker";
 import { normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
 import { type LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
+import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
 import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
 import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview/loopGroupChatPanelTypes";
 
@@ -204,7 +204,8 @@ function buildLoopMainSubChatPanelRound(
   if (loopPlus) {
     const progressPercent = resolveLoopPanelProgressPercent(task, loopPlus);
     const mainTitle = `${getLoopMainSubChatMainTitle()} ${progressPercent}%`;
-    const mainStatus = resolveLoopPlusMainMemberStatus(task, loopPlus, deps.mainModelRunning);
+    const display = resolveLoopPlusDisplayPhase({ projection: loopPlus, task, mainModelRunning: deps.mainModelRunning });
+    const mainStatus = display.mainStatus;
     return {
       key: LOOP_MAIN_SUB_CHAT_ROUND_KEY,
       kind: "execution",
@@ -226,15 +227,14 @@ function buildLoopMainSubChatPanelRound(
           lastStartedAt: resolveLoopMemberLastStartedAt(task, "main", mainStatus, task.updatedAt),
         },
         ...task.subTasks.map((subtask, index) => {
-          const status = resolveLoopPlusSubtaskMemberStatus(loopPlus, subtask.id, subtask.status);
+          const status = display.subtaskStatus(subtask.id, subtask.status);
           return {
             id: subtask.id,
             title: getLoopSubtaskDisplayTitle(index, subtask),
             role: "subtask",
             status,
             sessionId: null,
-            summary: loopPlus.ok && loopPlus.running.some(item => item.subtaskId === subtask.id && item.waitingForStorage)
-              ? "等待任务存储确认启动" : subtask.summary,
+            summary: display.subtaskWaitingForStorage(subtask.id) ? "等待任务存储确认启动" : subtask.summary,
             updatedAt: subtask.updatedAt,
             lastStartedAt: resolveLoopMemberLastStartedAt(task, "subtask", status, subtask.updatedAt, subtask.id, joinedAtBySubtaskId.get(subtask.id)),
           };
@@ -336,11 +336,7 @@ function buildLoopMainSubChatActiveSpeaker(
 }
 
 export function resolveLoopPlusMainMemberStatus(task: LoopTaskRecord, projection: LoopPlusPanelProjection, mainModelRunning = false): string {
-  if (!projection.ok) return "invalid";
-  if (projection.activity === "reviewing" && projection.parallelReviewPhase === "running") return mainModelRunning ? "running" : "waiting";
-  const blocked = projection.activity === "paused" && task.status === "needs-review"
-    && (task.loopPlusBlockerKind === "admin_required" || (task.loopPlusBlockReview?.state === "reviewed" && isLoopBlockerSummary(task.finalSummary)));
-  return blocked ? "blocked" : projection.activity;
+  return resolveLoopPlusDisplayPhase({ projection, task, mainModelRunning }).mainStatus;
 }
 
 export function resolveLoopPlusSubtaskMemberStatus(
@@ -348,54 +344,7 @@ export function resolveLoopPlusSubtaskMemberStatus(
   subtaskId: string,
   recordedStatus: string,
 ): string {
-  if (!projection.ok) {
-    return "invalid";
-  }
-  const review = projection.currentReview?.subtaskId === subtaskId
-    ? projection.currentReview
-    : projection.reviewQueue.find((item) => item.subtaskId === subtaskId);
-  if (review) {
-    if (projection.activity === "reviewing" && projection.activeReviewEventIds?.includes(review.eventId)) {
-      return "reviewing";
-    }
-    return "queued_review";
-  }
-  const running = projection.running.find((item) => item.subtaskId === subtaskId);
-  if (running) {
-    if (running.waitingForStorage) return "pending";
-    return running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
-  }
-  const pending = projection.pending.find((item) => item.subtaskId === subtaskId);
-  if (pending) {
-    return "pending";
-  }
-  const attemptsForSubtask = projection.seenAttempts.filter((item) => item.subtaskId === subtaskId);
-  const latestAttempt = attemptsForSubtask[attemptsForSubtask.length - 1];
-  if (latestAttempt?.disposition === "closed") {
-    return "closed";
-  }
-  if (latestAttempt?.acceptance === "cancelled") return "acceptance_cancelled";
-  if (latestAttempt?.acceptance === "failed" && latestAttempt.noRepairReason) return "acceptance_passed";
-  if (latestAttempt?.requiresAcceptance === false
-    && latestAttempt.outcome === "completed"
-    && (latestAttempt.disposition === "finished" || latestAttempt.disposition === "reported")) {
-    return "no_acceptance";
-  }
-  const reviewed = attemptsForSubtask.filter((item) => item.disposition === "reviewed");
-  const latestReviewed = reviewed[reviewed.length - 1];
-  if (latestReviewed) {
-    return latestReviewed.acceptance === "failed" ? "acceptance_failed" : "acceptance_passed";
-  }
-  if (recordedStatus === "completed") {
-    return "execution_completed";
-  }
-  if (recordedStatus === "blocked") {
-    return "blocked";
-  }
-  if (recordedStatus === "skipped") {
-    return "stopped";
-  }
-  return "not_in_snapshot";
+  return resolveLoopPlusDisplayPhase({ projection }).subtaskStatus(subtaskId, recordedStatus);
 }
 
 export function ensureLoopMainSubChatTranscriptWithDeps(

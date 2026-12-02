@@ -1,0 +1,203 @@
+import { spawn } from "cross-spawn";
+import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
+import { mapThinkingModeToGrokEffort } from "../cli/types";
+import { serializeGrokToml } from "../config/grokToml";
+import { requestChildShutdown } from "../interactive/codexRunnerProcess";
+import { readGrokReviewProvider, type GrokReviewIdentity } from "../interactive/grokReviewProvider";
+import type { CloneReviewRoute } from "../loopplusclonereview";
+import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
+import type { VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
+import { readBounded, grokResponseText } from "./loopPlusReviewProvider";
+
+const WIRE_LIMIT = 4 * 1024 * 1024;
+
+export function grokReviewRoute(identity: GrokReviewIdentity, configId: string | null | undefined,
+  thinking: CloneReviewRoute["thinking"]): CloneReviewRoute {
+  const configDigest = createHash("sha256").update(JSON.stringify([
+    configId ?? null, identity.providerDigest, identity.executable, identity.responseModel, identity.effort,
+  ])).digest("hex");
+  return { cli: "grok", configDigest, mainSessionId: identity.mainSessionId, model: identity.model, thinking };
+}
+
+// The CLI also requests session titles and summaries. Answer those locally. Only an
+// exact user turn in the expected seed/fork history may claim the single provider call.
+function query(prompt: string) { return `<user_query>\n${prompt}\n</user_query>`; }
+
+function streamText(model: string, answer: string) {
+  const base = { id: randomUUID(), created: Math.floor(Date.now() / 1000), object: "chat.completion.chunk", model };
+  const chunks = [{ delta: { role: "assistant", content: answer }, finish_reason: null }, { delta: {}, finish_reason: "stop" }];
+  return chunks.map(choice => "data: " + JSON.stringify({ ...base, choices: [{ index: 0, ...choice }] }) + "\n\n").join("") + "data: [DONE]\n\n";
+}
+
+function reviewerEnvironment(root: string, cwd: string): NodeJS.ProcessEnv {
+  const home = join(root, "home");
+  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, GROK_HOME: join(home, ".grok"), PWD: cwd,
+    XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_DATA_HOME: home, APPDATA: home, LOCALAPPDATA: home,
+    TMPDIR: root, TEMP: root, TMP: root, NO_PROXY: "127.0.0.1" };
+  for (const key of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "LANG"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
+type GrokReviewProcess = { identity: GrokReviewIdentity; cwd: string; env: NodeJS.ProcessEnv; systemPrompt: string; signal: AbortSignal };
+
+async function nativeTurn(process: GrokReviewProcess, args: string[], session: string, prompt: string): Promise<string> {
+  const { identity: { executable, model, wireModel, effort }, cwd, env, systemPrompt, signal } = process;
+  signal.throwIfAborted();
+  const flags = ["--no-auto-update", "--no-memory", "--permission-mode", "dontAsk", "--deny", "*", "--no-subagents",
+    "--disable-web-search", "--system-prompt-override", systemPrompt, "--model", model, "--reasoning-effort", effort, "--output-format", "stream-json", ...args, "-p"];
+  const child = spawn(executable, flags, createCliProcessPolicy().spawnOptions(executable, { cwd, baseEnvironment: env }));
+  const closed = once(child, "close");
+  const stop = () => requestChildShutdown(child, "terminate");
+  signal.addEventListener("abort", stop, { once: true });
+  child.stderr?.resume();
+  child.stdin!.on("error", stop);
+  child.stdin!.end(prompt);
+  try {
+    const [stdout, [code]] = await Promise.all([readBounded(child.stdout!, WIRE_LIMIT), closed]);
+    signal.throwIfAborted();
+    const frames = stdout.trim().split(/\r?\n/u).map(line => JSON.parse(line));
+    const init = frames[0];
+    const result = frames[frames.length - 1];
+    if (code !== 0 || frames.some(frame => frame.session_id !== session) || init?.type !== "system" || init.subtype !== "init"
+      || init.cwd !== cwd || (init.model !== model && init.model !== wireModel) || result?.type !== "result"
+      || result.subtype !== "success" || result.is_error !== false || typeof result.result !== "string") {
+      throw new Error("Grok 未确认验收会话或回执。");
+    }
+    return result.result;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    if (child.exitCode === null && child.signalCode === null) stop();
+    await closed.catch(() => undefined);
+  }
+}
+
+export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute): VerifiedCloneReviewTransport {
+  return {
+    async openVerifiedSession(route, signal, report) {
+      if (signal.aborted || route.cli !== "grok" || route.configDigest !== expected.configDigest || route.model !== identity.model
+        || route.thinking !== expected.thinking || mapThinkingModeToGrokEffort(route.thinking) !== identity.effort
+        || route.mainSessionId !== identity.mainSessionId) return undefined;
+      const provider = await readGrokReviewProvider(route.model);
+      if (!provider || provider.digest !== identity.providerDigest) { report?.("identity-changed"); return undefined; }
+
+      const root = await mkdtemp(join(await realpath(tmpdir()), "loopplus-grok-review-"));
+      const cwd = join(root, "workspace");
+      const env = reviewerEnvironment(root, cwd);
+      const seed = randomUUID();
+      const sessionId = randomUUID();
+      const seedPrompt = `Initialize empty Loop+ seed ${seed}.`;
+      const forkPrompt = `Confirm independent Loop+ reviewer ${sessionId}.`;
+      const token = randomUUID();
+      const systemPrompt = `Review frozen Loop+ evidence in isolation. Reviewer ${sessionId}.`;
+      const lifetime = new AbortController();
+      const closed = lifetime.signal;
+      const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
+      let turn: { prompt: string; history: string[]; review: boolean; claimed: boolean; answer?: string } | undefined;
+      const server = createServer(async (request, response) => {
+        let failure: ReviewDiagnosticReason = "relay-input-invalid";
+        try {
+          if (closed.aborted || request.method !== "POST" || request.url !== "/v1/chat/completions"
+            || request.headers.authorization !== `Bearer ${token}`) { response.writeHead(403).end(); return; }
+          const body = JSON.parse(await readBounded(request, WIRE_LIMIT));
+          const active = turn;
+          const users = Array.isArray(body.messages) ? body.messages.filter((m: {role?: string}) => m?.role === "user") : [];
+          let answer = "OK";
+          const reviewSystem = Array.isArray(body.messages) && body.messages.some((m: { role?: string; content?: string }) =>
+            m?.role === "system" && typeof m.content === "string" && m.content.includes(systemPrompt));
+          // Grok may rebuild the system prompt when resuming a native fork. Its
+          // inherited nonce is also an unambiguous discriminator from title requests.
+          const hasHistory = active && active.history.length > 0
+            && active.history.every(text => users.some((m: { content?: string }) => m.content === query(text)));
+          if (active && (hasHistory || !active.history.length && reviewSystem) && users[users.length - 1]?.content === query(active.prompt)) {
+            if (active.claimed || body.model !== provider.wireModel || body.reasoning_effort !== identity.effort) {
+              throw new Error("Grok 验收分叉历史或模型绑定不匹配。");
+            }
+            active.claimed = true;
+            if (active.review) {
+              failure = "provider-response-invalid";
+              answer = await grokResponseText(provider, identity.responseModel, active.prompt, identity.effort, closed,
+                reason => { failure = reason; });
+            }
+            active.answer = answer;
+          }
+          response.writeHead(200, { "Content-Type": "text/event-stream" }).end(streamText(provider.wireModel, answer));
+        } catch {
+          if (!closed.aborted) report?.(failure);
+          response.writeHead(400).end();
+          lifetime.abort();
+        }
+      });
+      server.on("error", () => lifetime.abort());
+      const abort = () => lifetime.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      let running: Promise<string> | undefined;
+      let disposed = false;
+      const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        signal.removeEventListener("abort", abort);
+        lifetime.abort();
+        server.close();
+        server.closeAllConnections();
+        void Promise.resolve(running).catch(() => undefined).then(() => rm(root, { recursive: true, force: true, maxRetries: 3 })).catch(() => report?.("failed"));
+      };
+      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean) => {
+        turn = { prompt, history, review, claimed: false };
+        running = nativeTurn(process, args, id, prompt);
+        const result = await running;
+        if (!turn.claimed || result !== turn.answer) throw new Error("Grok 验收回执与当前分叉不匹配。");
+        turn = undefined;
+        return result;
+      };
+      let stage: TransportStep = "prepare-scratch";
+      try {
+        if (signal.aborted) throw new Error("cancelled");
+        await mkdir(cwd);
+        await mkdir(env.GROK_HOME!, { recursive: true, mode: 0o700 });
+        stage = "listen-relay";
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening", { signal: closed });
+        const port = (server.address() as AddressInfo).port;
+        const config = serializeGrokToml({ models: { default: route.model }, model: { [route.model]: {
+          model: provider.wireModel, api_backend: "chat_completions", api_key: token, base_url: `http://127.0.0.1:${port}/v1`,
+          reasoning_efforts: [{ value: identity.effort, label: identity.effort }] } } });
+        if (!config.ok) throw new Error("Grok 验收临时配置无效。");
+        await writeFile(join(env.GROK_HOME!, "config.toml"), config.content, { mode: 0o600 });
+        stage = "thread-seed-start";
+        await run(["--session-id", seed], seed, seedPrompt, [], false);
+        stage = "thread-fork";
+        await run(["--resume", seed, "--fork-session", "--session-id", sessionId], sessionId, forkPrompt, [seedPrompt], false);
+        let used = false;
+        return { sessionId, route, lifecycle: "fresh-ephemeral", confinement: "frozen-input-only/no-writes", approvals: "never", dispose,
+          async *finalResponse(prompt, turnSignal) {
+            if (used || closed.aborted || turnSignal.aborted) throw new Error("Grok 验收会话已失效。");
+            used = true;
+            turnSignal.addEventListener("abort", abort, { once: true });
+            try {
+              if ((await readGrokReviewProvider(route.model))?.digest !== provider.digest) {
+                report?.("identity-changed");
+                throw new Error("主任务的 Grok 验收配置已变化。");
+              }
+              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true));
+            } finally {
+              turnSignal.removeEventListener("abort", abort);
+              dispose();
+            }
+          } };
+      } catch {
+        if (!closed.aborted) report?.(stage);
+        dispose();
+        return undefined;
+      }
+    },
+  };
+}

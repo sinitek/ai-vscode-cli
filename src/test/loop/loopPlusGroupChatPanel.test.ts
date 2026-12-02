@@ -411,8 +411,10 @@ test("renders only the frozen review prefix as active while counting the full FI
   assert.equal(countValue(twoItemBatch, "reviewing"), "2");
   assert.equal((twoItemBatch.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 1);
   const patch = buildLoopGroupChatPanelContentPatch(twoItemState, 2);
-  assert.match(patch.statusBarHtml, /待验收<\/span> <strong>1<\/strong>/u);
-  assert.match(patch.statusBarHtml, /验收中<\/span> <strong>2<\/strong>/u);
+  assert.equal(countValue(patch.taskPanelHtml, "queue"), "1");
+  assert.equal(countValue(patch.taskPanelHtml, "reviewing"), "2");
+  assert.equal("statusBarHtml" in patch, false);
+  assert.doesNotMatch(twoItemBatch, /statusBarSlot|chat-status-bar|chat-status-item|子任务状态汇总/u);
 });
 
 test("renders waiting, a non-empty queue with zero running work, and a damaged snapshot", () => {
@@ -461,7 +463,8 @@ test("renders waiting, a non-empty queue with zero running work, and a damaged s
   assert.match(damaged, /快照缺失或损坏/u);
   assert.match(damaged, /不能把该任务显示成空队列或已完成/u);
   assert.doesNotMatch(damaged, /data-loop-plus-count=|已全部收口|member-status-reviewing">验收中|验收中（/u);
-  assert.equal(buildLoopGroupChatPanelContentPatch(build({ version: 1 }), 1).statusBarHtml, "");
+  assert.equal("statusBarHtml" in buildLoopGroupChatPanelContentPatch(build({ version: 1 }), 1), false);
+  assert.doesNotMatch(damaged, /statusBarSlot|chat-status-bar/u);
 });
 
 test("renders the Loop+ status tags and keeps continuation waiting out of active counts", () => {
@@ -828,12 +831,12 @@ test("reports whether the parallel-review status reached the group-chat Webview"
     receiveMessage?.({ type: "loopGroupChatChat:domReady", generation: 1 });
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(deliveries, ["html-installed", "waiting-dom-ready", "content-patch-sent"]);
-    const contentPatch = postedMessages.find((message): message is { type: string; statusBarHtml: string } => (
+    const contentPatch = postedMessages.find((message): message is { type: string; taskPanelHtml: string } => (
       typeof message === "object" && message !== null
       && (message as { type?: unknown }).type === "loopGroupChatChat:contentPatch"
     ));
     assert.ok(contentPatch, "Webview should receive a content patch after DOM readiness");
-    assert.match(contentPatch.statusBarHtml, /并行验收中<\/span>\s*<strong>1<\/strong>/u);
+    assert.match(contentPatch.taskPanelHtml, /data-loop-plus-count="reviewing">并行验收中 1<\/span>/u);
   } finally {
     vscode.window.createWebviewPanel = previousCreate;
   }
@@ -1009,7 +1012,7 @@ test("shows acceptance passed or failed instead of reviewed attempts", () => {
   assertLoopPlusDetailCardsHidden(passedPage);
   assert.match(passedPage, /子任务 1：Alpha/u);
   assert.match(passedPage, /<span class="member-status-passed">验收成功<\/span>/u);
-  assert.match(passedPage, /已验收<\/span> <strong>1<\/strong>/u);
+  assert.equal(countValue(passedPage, "completed"), "1");
   assert.doesNotMatch(passedPage, /子任务 1：Alpha · 验收成功/u);
   assert.doesNotMatch(passedPage, /尝试|已验收尝试/u);
 
@@ -1029,7 +1032,7 @@ test("shows acceptance passed or failed instead of reviewed attempts", () => {
   assertLoopPlusDetailCardsHidden(failedPage);
   assert.match(failedPage, /子任务 2：Bravo/u);
   assert.match(failedPage, /<span class="member-status-failed">验收失败<\/span>/u);
-  assert.match(failedPage, /已验收<\/span> <strong>1<\/strong>/u);
+  assert.equal(countValue(failedPage, "acceptance_failed"), "1");
   assert.doesNotMatch(failedPage, /子任务 2：Bravo · 验收失败/u);
   assert.doesNotMatch(failedPage, /验收成功|尝试/u);
 
@@ -1085,7 +1088,7 @@ test("shows no-acceptance status as soon as a marked successful attempt finishes
     subTasks: [{ id: "report-only", title: "测试报告", status: "completed", updatedAt: 21 }],
   }));
   assert.match(page, /<span class="member-status-inactive">无需验收<\/span>/u);
-  assert.match(page, /已验收<\/span> <strong>0<\/strong>/u);
+  assert.equal(countValue(page, "completed"), "1");
   assert.doesNotMatch(page, /验收成功/u);
 });
 
@@ -1317,7 +1320,7 @@ test("群聊显示验收已撤销和已关闭，并可定位撤销原因", () =>
   const state = buildWithChat(scheduler.snapshot(), {}, `# Loop chat\n\n## ${section.heading}\n\n${section.body}\n`);
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
   assert.match(html, /验收已撤销/u);
-  assert.match(html, /已验收<\/span> <strong>0<\/strong>/u);
+  assert.doesNotMatch(html, /statusBarSlot|chat-status-bar/u);
   assert.match(html, /已关闭/u);
   assert.match(html, /用户取消旧需求/u);
   assert.match(html, /data-action="jumpToAcceptance"/u);

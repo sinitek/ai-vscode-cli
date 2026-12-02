@@ -26,6 +26,7 @@ import {
   stripLoopGroupChatAcceptanceMetadata,
   type LoopGroupChatAcceptanceAnchors,
 } from "../loopGroupChatAcceptance";
+import { resolveLoopPlusDisplayPhase, type LoopPlusActivityCopy } from "../loopPlusDisplayPhase";
 import { summarizeLoopPlusMembers, type LoopPlusStatusSummary } from "../loopPlusStatusSummary";
 import {
   buildLoopGroupChatPanelTitle,
@@ -326,7 +327,6 @@ export type LoopGroupChatPanelContentPatch = {
   continueAction: { html: string; canContinue: boolean };
   taskPanelHtml: string;
   rosterPanelHtml: string;
-  statusBarHtml: string;
   timelineHtml: string;
   clarificationHtml: string;
   clarificationInteractionId: string;
@@ -359,7 +359,6 @@ export function buildLoopGroupChatPanelContentPatch(
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
     taskPanelHtml: renderTaskPanel(state, strings),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
-    statusBarHtml: renderStatusBar(state, strings, roster),
     timelineHtml: renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors),
     clarificationHtml: renderOrchestratorClarificationDialog(
       state.clarification,
@@ -487,7 +486,6 @@ ${renderPanelDialog({
 	          </div>
 	        </main>
 	      </div>
-      <footer id="statusBarSlot" class="chat-status-bar" role="group" aria-label="子任务状态汇总">${patch.statusBarHtml}</footer>
 	    </div>
     <script nonce="${nonce}">${neutralizeInlineScriptEndTags(getMarkedScript())}</script>
 	    <script nonce="${nonce}">${neutralizeInlineScriptEndTags(getJsonFormatterScript())}</script>
@@ -525,7 +523,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      document.addEventListener("selectionchange", () => {
 	        for (const [slot, html] of [...deferredChatCopySlots]) replaceHtml(slot, html);
 	      });
-      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #statusBarSlot").forEach((slot) => {
+      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot").forEach((slot) => {
 	        renderedSlotHtml.set(slot, { initial: slot.innerHTML });
 	      });
 	      const clarificationSlot = document.getElementById("clarificationSlot");
@@ -1426,7 +1424,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        replaceRosterHtml(message.rosterPanelHtml);
 	        const shouldStick = isNearBottom();
 	        const previousTop = mainElement ? mainElement.scrollTop : 0;
-	        replaceHtml(document.getElementById("statusBarSlot"), message.statusBarHtml);
 	        replaceHtml(document.getElementById("timelineSlot"), message.timelineHtml);
 	        if (mainElement) {
 	          mainElement.scrollTop = shouldStick ? mainElement.scrollHeight : previousTop;
@@ -1833,7 +1830,7 @@ function renderLoopPlusPanels(
 }
 
 function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
-  switch (state.loopPlus?.ok && state.loopPlus.parallelReviewPhase) {
+  switch (loopPlusActivityCopy(state)?.parallelReviewPhase) {
     case "preparing": return "准备并行验收";
     case "running": return strings.loopPlusStatusParallelReviewing;
     case "verifying": return "核对并行验收回执";
@@ -1862,17 +1859,27 @@ function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | un
   return `<div class="loop-plus-status-summary" role="group" aria-label="任务状态汇总">${tags}</div>`;
 }
 
+function loopPlusActivityCopy(state: LoopGroupChatPanelState): LoopPlusActivityCopy | undefined {
+  const projection = state.loopPlus;
+  if (!projection) return undefined;
+  return resolveLoopPlusDisplayPhase({
+    projection,
+    task: { status: state.task.status, userStopSource: state.task.userStopSource },
+  }).activityCopy;
+}
+
 function loopPlusActivityText(
   state: LoopGroupChatPanelState,
   projection: Extract<LoopPlusPanelProjection, { ok: true }>,
   strings: LoopGroupChatPanelStrings,
 ): string {
-  if (projection.activity === "waiting" && projection.running.some(item => item.waitingForStorage)) return "等待任务存储确认启动";
+  const copy = loopPlusActivityCopy(state);
+  if (copy?.waitingForStorage) return "等待任务存储确认启动";
   switch (projection.activity) {
     case "running":
       return strings.loopPlusActivityRunning;
     case "waiting":
-      return projection.running.some((item) => item.interrupted)
+      return copy?.awaitingContinuation
         ? strings.loopPlusActivityAwaitingContinuation
         : strings.loopPlusActivityWaiting;
     case "review_pending":
@@ -1885,7 +1892,7 @@ function loopPlusActivityText(
           .join("、"),
       });
     case "stopped":
-      return state.task.userStopSource ? strings.loopPlusActivityStopped : strings.loopPlusActivityTaskPaused;
+      return copy?.pauseReason === "user-stop" ? strings.loopPlusActivityStopped : strings.loopPlusActivityTaskPaused;
     case "completed":
       return strings.loopPlusActivityCompleted;
     case "idle":
@@ -1893,8 +1900,8 @@ function loopPlusActivityText(
     case "decomposing":
       return strings.loopPlusActivityDecomposing;
     case "paused":
-      if (state.task.userStopSource) return strings.loopPlusActivityStopped;
-      return state.task.status === "error"
+      if (copy?.pauseReason === "user-stop") return strings.loopPlusActivityStopped;
+      return copy?.pauseReason === "error"
         ? strings.loopPlusActivityPaused
         : strings.loopPlusActivityTaskPaused;
   }
@@ -2050,34 +2057,6 @@ function formatParticipantStatus(
   }
 }
 
-function renderStatusBar(
-  state: LoopGroupChatPanelState,
-  strings: LoopGroupChatPanelStrings,
-  roster: readonly LoopGroupChatPanelParticipant[],
-): string {
-  if (state.error || state.loopPlus?.ok === false) {
-    return "";
-  }
-  const counts = new Map<string, number>();
-  for (const participant of roster) {
-    if (participant.role === "subtask") {
-      counts.set(participant.status, (counts.get(participant.status) ?? 0) + 1);
-    }
-  }
-  const count = (status: string) => counts.get(status) ?? 0;
-  const renderItem = (kind: string, label: string, total: number) =>
-    `<span class="chat-status-item chat-status-${kind}"><span>${escapeHtml(label)}</span> <strong>${total}</strong></span>`;
-  const running = renderItem("running", strings.loopPlusStatusRunning, count("running"));
-  return state.loopPlus
-    ? running
-      + renderItem("pending", strings.loopPlusStatusQueued, count("queued_review") + count("held_review"))
-      + renderItem("reviewing", loopPlusReviewStatusLabel(state, strings), count("reviewing"))
-      + renderItem("completed", "已验收", count("acceptance_passed") + count("acceptance_failed"))
-    : running
-      + renderItem("pending", strings.loopPlusStatusPending, count("pending"))
-      + renderItem("completed", strings.participantStatusCompleted, count("completed"));
-}
-
 function renderRosterPanel(
   state: LoopGroupChatPanelState,
   strings: LoopGroupChatPanelStrings,
@@ -2090,8 +2069,8 @@ function renderRosterPanel(
   const blockingLabelsBySubtask = new Map(state.loopPlus?.ok
     ? state.loopPlus.pending.map((item) => [item.subtaskId, item.blockingDependencyLabels] as const)
     : []);
-  const activeRepairIds = new Set(state.loopPlus?.ok
-    ? state.loopPlus.running.filter((item) => item.repairing && !item.interrupted).map((item) => item.subtaskId)
+  const activeRepairIds = new Set(state.loopPlus
+    ? resolveLoopPlusDisplayPhase({ projection: state.loopPlus }).openRepairSubtaskIds
     : []);
   const orderedRoster = [
     ...roster.filter((participant) => participant.role !== "subtask"),
@@ -2287,11 +2266,9 @@ function getLoopPlusRuntimeSpeakers(state: LoopGroupChatPanelState): RuntimeThin
   if (!projection?.ok || projection.activity === "completed") {
     return [];
   }
+  const copy = loopPlusActivityCopy(state);
   const speakers: RuntimeThinkingSpeaker[] = [];
-  for (const item of projection.running) {
-    if (item.interrupted) {
-      continue;
-    }
+  for (const item of copy?.thinkingRunning ?? []) {
     const id = item.subtaskId.trim();
     if (!id) {
       continue;
@@ -2305,7 +2282,7 @@ function getLoopPlusRuntimeSpeakers(state: LoopGroupChatPanelState): RuntimeThin
     });
   }
   const main = loopPlusMainParticipant(state);
-  const mainStatus = main?.status ?? (projection.parallelReviewPhase === "running" ? "waiting" : projection.activity);
+  const mainStatus = main?.status ?? copy?.thinkingMainFallback;
   if (mainStatus === "running" || mainStatus === "reviewing" || mainStatus === "decomposing") {
     speakers.push({
       kind: "main",
