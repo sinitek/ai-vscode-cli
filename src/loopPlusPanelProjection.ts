@@ -32,7 +32,7 @@ export function projectLoopPlusPanel(
         repairRoundByAttempt.set(attempt.attemptId, inheritedRound);
       } else if (!attempt.replacesAttemptId) {
         const previous = latestAttempts.get(attempt.subtaskId);
-        if (previous?.disposition === "reviewed" && previous.acceptance === "failed") {
+        if (previous?.disposition === "reviewed" && previous.acceptance === "failed" && !previous.noRepairReason) {
           const repairRound = (repairRoundsBySubtask.get(attempt.subtaskId) ?? 0) + 1;
           repairRoundsBySubtask.set(attempt.subtaskId, repairRound);
           repairRoundByAttempt.set(attempt.attemptId, repairRound);
@@ -72,13 +72,14 @@ export function projectLoopPlusPanel(
     }
     const running = view.running.map((item) => {
       const reservation = task.subTasks?.find(subtask => subtask.id === item.subtaskId)?.launchReservation;
+      const waitingForStorage = reservation?.attemptId === item.attemptId && reservation.state === "waiting";
       const interrupted = localExecutionInactive
         || task.subTasks?.some((subtask) => subtask.id === item.subtaskId && subtask.status === "blocked") === true;
       return {
         ...copyLoopPlusExecutionItem(item),
-        ...(reservation?.attemptId === item.attemptId && reservation.state === "waiting" ? { waitingForStorage: true } : {}),
+        ...(waitingForStorage ? { waitingForStorage: true } : {}),
         ...(interrupted ? { interrupted: true } : {}),
-        ...(!interrupted && repairRoundByAttempt.has(item.attemptId) ? { repairing: true } : {}),
+        ...(!interrupted && !waitingForStorage && repairRoundByAttempt.has(item.attemptId) ? { repairing: true } : {}),
       };
     });
     const blockingLabelsByAttempt = new Map<string, string[]>();
@@ -112,8 +113,8 @@ export function projectLoopPlusPanel(
           ...(blockingDependencyLabels ? { blockingDependencyLabels } : {}),
         };
       }),
-      runningCount: running.filter((item) => !item.interrupted).length,
-      pendingCount: view.pending.length,
+      runningCount: running.filter(item => !item.interrupted && !item.waitingForStorage).length,
+      pendingCount: view.pending.length + running.filter(item => item.waitingForStorage).length,
       ...(repairRoundsBySubtask.size ? { repairRoundsBySubtask: Object.fromEntries(repairRoundsBySubtask) } : {}),
       seenAttempts: snapshot.seenAttempts.map((item) => {
         const recordedStatus = task.subTasks?.find((subtask) => subtask.id === item.subtaskId)?.status;
@@ -124,6 +125,8 @@ export function projectLoopPlusPanel(
           disposition: item.disposition,
           ...(item.acceptanceReason ? { acceptanceReason: item.acceptanceReason } : {}),
           ...(item.noRepairReason ? { noRepairReason: item.noRepairReason } : {}),
+          ...(item.replacesAttemptId ? { replacesAttemptId: item.replacesAttemptId } : {}),
+          ...(item.acceptance ? { recordedAcceptance: item.acceptance } : {}),
           ...(item.outcome ? { outcome: item.outcome } : {}),
           ...(item.disposition === "reviewed"
             ? { acceptance: loopPlusReviewedAcceptance(item.outcome, recordedStatus, item.acceptance) }

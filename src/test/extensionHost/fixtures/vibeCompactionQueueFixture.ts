@@ -38,7 +38,9 @@ const hostScript = ts.transpileModule(declarations("extension.ts", fs.readFileSy
 
 const queueScript = [
   declarations("runStreamAndQueue.js", VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE, ["canQueuePrompt", "flushPendingPromptQueue", "continueQueuedPrompts"]),
-  declarations("messageRendering.js", VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, ["isTabRunning", "isConversationTabRunning", "isConversationTabBusy"]),
+  declarations("messageRendering.js", VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, [
+    "isTabRunning", "isConversationTabRunning", "isConversationTabBusy", "getTabRunStartedAt", "syncRunningStateForActiveTab",
+  ]),
   declarations("coreRuntimeState.js", VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE, ["normalizeRunActivity", "buildQueuePausedStatusText"]),
   VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH,
   "({ continueQueuedPrompts, flushPendingPromptQueue });",
@@ -59,6 +61,7 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
   const dispatched: string[] = [];
   const toasts: string[] = [];
   const statuses: RunStatusEvent[] = [];
+  const runningUpdates: Array<{ running: boolean; startedAt: number; preserveRunArtifacts: boolean }> = [];
   const noop = () => undefined;
   let onMessage: (event: { data: RunStatusEvent & { type: "runStatus" } }) => void = () => assert.fail("missing webview listener");
   const queue = vm.runInNewContext(queueScript, {
@@ -71,9 +74,12 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
     getLoopMetaForTabSummary: () => null, isLoopMainTab: () => false, isLoopMainTabCloseLocked: () => false,
     normalizeInteractiveMode: (mode: string) => mode,
     shouldHandleTabScopedEvent: () => true, isRuntimeStateForActiveTab: (id: string) => id === tabId,
-    runningTabStartedAtById: {}, assistantRedirects: {}, getTabRunStartedAt: () => 0,
+    runningTabStartedAtById: {}, assistantRedirects: {},
     setTabErrored: noop, resetRunRawStream: noop, updateCurrentRunPrompt: noop, resetTaskListForRunStart: noop,
-    settlePromptSubmission: noop, closeTaskListForRunCompletion: noop, updateRunningState: noop,
+    settlePromptSubmission: noop, closeTaskListForRunCompletion: noop,
+    updateRunningState: (running: boolean, options: { startedAt: number; preserveRunArtifacts: boolean }) => {
+      runningUpdates.push({ running, ...options });
+    },
     syncConversationControlsForActiveTab: noop, syncPendingPromptQueueState: noop, updateQueueIndicator: noop,
     closeQueueOverlay: noop, syncQueueOverlay: noop,
     t: (key: string) => key, showToast: (message: string) => toasts.push(message),
@@ -155,6 +161,8 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
           assertModelCompleted();
           assert.equal(runtimeState.activeRunActivity, "contextCompaction");
           assert.deepEqual(statuses.map((event) => event.status), ["start", "start"]);
+          assert.deepEqual(runningUpdates.map((update) => update.running), [true, true]);
+          assert.ok(runningUpdates.every((update) => update.startedAt > 0 && update.preserveRunArtifacts));
           assert.equal(queue.flushPendingPromptQueue(tabId), false);
           assert.deepEqual(dispatched, []);
           assert.deepEqual(pendingPromptQueue.map((payload) => payload.prompt), ["first", "second"]);
@@ -171,6 +179,8 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
       await new Promise<void>((resolve) => setImmediate(resolve));
       assertModelCompleted();
       assert.deepEqual(statuses.map((event) => event.status), outcome === "skipped" ? ["start", "end"] : ["start", "start", outcome]);
+      assert.deepEqual(runningUpdates.map((update) => update.running), outcome === "skipped" ? [true, false] : [true, true, false]);
+      assert.deepEqual(runningUpdates.at(-1), { running: false, startedAt: 0, preserveRunArtifacts: true });
       assert.equal(runtimeState.lastRunStatus, outcome === "stopped" ? "stopped" : "end");
       assert.equal(compactWrites, outcome === "end" ? 1 : 0);
       assert.equal(nativeStops, outcome === "stopped" ? 1 : 0);

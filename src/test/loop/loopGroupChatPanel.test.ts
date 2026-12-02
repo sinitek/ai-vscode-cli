@@ -2,7 +2,8 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as vm from "node:vm";
 
-import { buildLoopPlusFinishEventId } from "../../loopPlusScheduler";
+import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -819,6 +820,18 @@ function createState(overrides: any = {}) {
   };
 }
 
+test("shows a user-facing main-review fallback for unsupported Loop+ CLIs", () => {
+  const projection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
+  });
+  assert.ok(projection);
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any,
+    createState({ loopPlus: { ...projection, parallelReviewUnsupported: true } }));
+
+  assert.match(html, /data-loop-plus-field="parallel-review-capability">当前 CLI 暂不支持并行验收，仍由主任务照常验收。<\/div>/u);
+  assert.doesNotMatch(html, /data-loop-plus-field="parallel-review-capability">支持并行验收<\/div>/u);
+});
+
 test("loading shell waits for the first paint handshake and reveals existing content immediately", async () => {
   const harness = createPanelHarness();
   const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, { onMessage: () => undefined });
@@ -1128,6 +1141,7 @@ test("renders five progress bands beside stop and keeps subtitles limited to the
     for (const progressPercent of [0, 19, 20, 39, 40, 59, 60, 79, 80, 99, 100]) {
       const state = createState({ loopPlus });
       state.task.progressPercent = progressPercent;
+      state.task.canContinue = false;
       state.task.canStop = true;
       const band = Math.min(4, Math.floor(progressPercent / 20));
       const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
@@ -1135,14 +1149,26 @@ test("renders five progress bands beside stop and keeps subtitles limited to the
       assert.equal(patch.subtitleText, state.task.id);
       assert.ok(html.includes(`<p id="panelSubtitle">${state.task.id}</p>`));
       const badge = `data-progress-band="${band}" role="progressbar" aria-label="总体进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPercent}">${progressPercent}%</span>`;
-      assert.ok(patch.actionsHtml.includes(badge));
-      assert.ok(html.includes(patch.actionsHtml));
-      assert.match(patch.actionsHtml, /class="progress-controls"><span[^>]+>\d+%<\/span><button[^>]+data-action="stopTask"[^>]*>中止<\/button><\/div>/u);
+      assert.ok(patch.progressControlsHtml.includes(badge));
+      assert.ok(html.includes(patch.progressControlsHtml));
+      assert.match(patch.progressControlsHtml, /class="progress-controls"><span[^>]+>\d+%<\/span><button[^>]+data-action="stopTask"[^>]*>中止<\/button><\/div>/u);
+      assert.equal(patch.actionsHtml, buildLoopGroupChatPanelContentPatch({ ...state, task: { ...state.task, progressPercent: 5 } }, 101).actionsHtml);
     }
   }
   const state = createState();
-  assert.match(buildLoopGroupChatPanelContentPatch(state, 0).actionsHtml, /aria-valuenow="0">0%/u);
-  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 0).actionsHtml, /data-action="stopTask"/u);
+  assert.match(buildLoopGroupChatPanelContentPatch(state, 0).progressControlsHtml, /aria-valuenow="0">0%/u);
+  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 0).progressControlsHtml, /data-action="stopTask"/u);
+});
+
+test("hides stop whenever the group chat offers continuation", () => {
+  const state = createState();
+  state.task.canContinue = true;
+  state.task.canStop = true;
+
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+
+  assert.match(html, /data-action="continueTask"/u);
+  assert.doesNotMatch(html, /data-action="stopTask"/u);
 });
 
 test("shows Loop-style execution animation for Loop+ runtime work without reusing a classic active speaker", () => {
@@ -1289,7 +1315,7 @@ test("keeps a paused Loop+ review from looking active while a running subtask st
     assert.doesNotMatch(page, /data-thinking-kind="main"|Main task 思考中|member-status-reviewing">验收中|验收中（/u);
     assert.match(page, /<button[^>]*data-action="continueTask"/u);
     assert.doesNotMatch(page, /<button[^>]*data-action="stopTask"/u);
-    assert.match(page, /任务已暂停，尚未完成；点击继续执行可恢复。/u);
+    assert.match(page, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
     assert.match(page, /任务已暂停，未完成/u);
   }
 });
@@ -1302,7 +1328,7 @@ test("renders actual Loop+ main-model activity beside a running subtask", () => 
         ok: true,
         schedulingMode: "event_driven",
         activity: "running",
-        phase: "waiting",
+        phase: "running",
         wakePending: false,
         currentReview: null,
         reviewQueue: [],
@@ -1322,7 +1348,7 @@ test("renders actual Loop+ main-model activity beside a running subtask", () => 
         status: "running",
         startedAt: Date.now(),
         participants: [
-          { id: "main", title: "主任务", role: "main", status: "waiting" },
+          { id: "main", title: "主任务", role: "main", status: "running" },
           { id: "D", title: "Delta", role: "subtask", status: "running" },
         ],
       }],
@@ -1390,7 +1416,7 @@ test("renders communication file paths as preview links and posts markdown previ
   }]);
 });
 
-test("renders the main-task clarification form in the group chat and pauses auto refresh", () => {
+test("renders the main-task clarification form for the group chat", () => {
   const clarification = {
     interactionId: "clarify-loop",
     title: "需要确认需求",

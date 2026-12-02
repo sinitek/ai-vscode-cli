@@ -144,7 +144,7 @@ test("updates classic progress only after a finished batch and reserves 100 for 
   assert.equal(decide(task, decision).patch.loopProgressPercent, undefined);
   task.rounds = [{ round: 1, role: "subtask", subtaskId: "sub-a", status: "end", startedAt: 1, endedAt: 2 }];
   assert.equal(decide(task, decision).patch.loopProgressPercent, 42);
-  assert.equal(decide({ ...task, loopProgressPercent: 42 }, { ...decision, progressPercent: 25 }).patch.loopProgressPercent, 25);
+  assert.equal(decide({ ...task, loopProgressPercent: 42 }, { ...decision, progressPercent: 25 }).patch.loopProgressPercent, undefined);
   assert.equal(decide(task, { ...decision, progressPercent: undefined }).patch.loopProgressPercent, undefined);
   assert.equal(decide(task, { ...decision, progressPercent: 100 }).patch.loopProgressPercent, undefined);
   assert.equal(decide(task, { ...decision, subtasks: [] }).patch.loopProgressPercent, undefined);
@@ -155,6 +155,62 @@ test("updates classic progress only after a finished batch and reserves 100 for 
     assert.equal(transitionLoopTaskStop("classic", { task: paused, now: NOW }).patch.loopProgressPercent, undefined);
     assert.equal(decide(paused, { ...decision, progressPercent: undefined }).patch.loopProgressPercent, undefined);
   }
+});
+
+test("classic progress credits fresh reported deliveries and recalibrates an expanded scope once", () => {
+  const task = createTask({ loopProgressPercent: 53, supplementalRequirements: ["追加联调"], loopProgressRequirementCount: 0 });
+  const decision: LoopMainDecision = { status: "continue", progressPercent: 82, subtasks: [{ title: "继续实施", prompt: "完成剩余工作" }] };
+  const report = { round: 2, subtaskId: "a", role: "subtask" as const, status: "end" as const, startedAt: 4, endedAt: 5 };
+  task.rounds = [{ ...report, round: 1, endedAt: 3 }, { ...report, status: "error" }];
+  const apply = (overrides: Partial<LoopMainDecision> = {}) => {
+    const patch = decide(task, { ...decision, ...overrides }).patch;
+    Object.assign(task, clone(patch));
+    return task.loopProgressPercent;
+  };
+  assert.equal(apply(), 53, "旧批次成功不能抵消最新批次执行失败");
+  task.rounds.push({ ...report, round: 3, endedAt: 6 });
+  assert.equal(apply({ batchDelivery: "none" }), 53, "CLI 正常退出但汇报只有返工");
+  task.rounds.push({ ...report, round: 4, endedAt: 7 }, { ...report, subtaskId: "b", round: 4, endedAt: 7, status: "stopped" });
+  assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 53);
+  assert.equal(task.loopProgressRequirementCount, 0);
+  assert.equal(apply(), 53, "同一汇报不能重复推进");
+  task.rounds.push({ ...report, round: 5, endedAt: 8 });
+  assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 45);
+  assert.equal(task.loopProgressRequirementCount, 1);
+  task.supplementalRequirements!.push("继续", " 追加联调 ");
+  task.rounds.push({ ...report, round: 6, endedAt: 9 });
+  assert.equal(apply({ progressPercent: 42 }), 45);
+  task.rounds.push({ ...report, round: 7, endedAt: 10 });
+  assert.equal(apply({ batchDelivery: "partial", progressPercent: 61 }), 61);
+});
+
+test("classic Loop consumes a settled report even when the main decision omits an estimate", () => {
+  const success = { round: 2, role: "subtask" as const, subtaskId: "a", status: "end" as const, startedAt: 3, endedAt: 4 };
+  const task = createTask({ loopProgressPercent: 53, loopProgressReportAt: 2, rounds: [success] });
+  const dispatch: LoopMainDecision = { status: "continue", subtasks: [{ title: "下一批", prompt: "完成后续工作" }] };
+  const inFlight = transitionLoopMainDecision({ task, decision: dispatch, now: NOW, settledRounds: [] });
+  assert.equal(inFlight.patch.loopProgressReportAt, undefined);
+  const settled = decide(task, dispatch);
+  assert.equal(settled.patch.loopProgressReportAt, 4);
+  assert.equal(settled.patch.loopProgressPercent, undefined);
+  const failed = { ...success, round: 3, subtaskId: "b", status: "error" as const, startedAt: 5, endedAt: 6 };
+  const next = { ...task, ...clone(settled.patch), rounds: [success, failed] };
+  const result = decide(next, { ...dispatch, progressPercent: 85 });
+  assert.equal(result.patch.loopProgressReportAt, 6);
+  assert.equal(result.patch.loopProgressPercent, undefined);
+});
+
+test("classic Loop resumes legacy overlapping batches without reusing an older success that ended later", () => {
+  const older = { round: 1, role: "subtask" as const, subtaskId: "a", status: "end" as const, startedAt: 1, endedAt: 5 };
+  const latest = { ...older, round: 2, subtaskId: "b", status: "error" as const, startedAt: 2, endedAt: 4 };
+  const task = createTask({ loopProgressPercent: 48, rounds: [latest, older] });
+  const decision: LoopMainDecision = { status: "continue", progressPercent: 82, subtasks: [{ title: "返工", prompt: "修复本批缺口" }] };
+  const first = decide(task, decision);
+  assert.equal(first.patch.loopProgressPercent, undefined);
+  assert.equal(first.patch.loopProgressReportAt, 5);
+  const replay = decide({ ...task, ...clone(first.patch) }, decision);
+  assert.equal(replay.patch.loopProgressPercent, undefined);
+  assert.equal(replay.patch.loopProgressReportAt, undefined);
 });
 
 test("classic Loop continues dispatching after any number of previous subtasks", () => {
@@ -235,7 +291,7 @@ function decide(task: LoopTaskRecord, decision: LoopMainDecision, now = NOW) {
 function stop(
   schedulingMode: LoopSchedulingMode | undefined,
   task: LoopTaskRecord,
-  options: { finalSummary?: string; subtaskSummary?: string; } = {},
+  options: { finalSummary?: string; subtaskSummary?: string; userStopSource?: LoopTaskRecord["userStopSource"] } = {},
 ) {
   const before = clone(task);
   const result = withoutFilesystemSideEffects(() => transitionLoopTaskStop(schedulingMode, {
@@ -685,7 +741,7 @@ test("records scheduler phase and interruption reason only when the snapshot pha
     source: "subtask",
     failureMessage: "child failed",
   });
-  const stopped = stop("event_driven", running, { finalSummary: "用户已停止" });
+  const stopped = stop("event_driven", running, { finalSummary: "用户已停止", userStopSource: "group-chat" });
   const classicBackground = interrupt("classic", {
     task: createTask({ loopPlus: snapshot }),
     status: "error",
@@ -702,7 +758,7 @@ test("records scheduler phase and interruption reason only when the snapshot pha
   assert.deepEqual(background.patch.loopPlusInterruption, { phase: "reviewing", reason: "background-subtask-failure" });
   assert.deepEqual(stopped.patch.loopPlusInterruption, { phase: "reviewing", reason: "user-stop" });
   assert.deepEqual(classicBackground.patch.loopPlusInterruption, { phase: "reviewing", reason: "background-subtask-failure" });
-  assert.deepEqual(classicStop.patch.loopPlusInterruption, { phase: "reviewing", reason: "user-stop" });
+  assert.deepEqual(classicStop.patch.loopPlusInterruption, { phase: "reviewing", reason: "runtime-interrupted" });
   assert.equal(Object.prototype.hasOwnProperty.call(unphased.patch, "loopPlusInterruption"), false);
 });
 

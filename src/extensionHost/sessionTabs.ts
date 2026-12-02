@@ -151,7 +151,7 @@ function buildSessionState(cli: CliName): { currentSessionId: string | null; ses
         openConversationTabId,
         firstPrompt,
         taskRole,
-        historyMode: historyClassification.mode,
+        historyMode: historyClassification.mode === "internal" ? undefined : historyClassification.mode,
         historyTaskRole: historyClassification.taskRole,
       });
     });
@@ -234,7 +234,7 @@ function buildConversationTabsState(): {
         : [];
       return attachConversationTabLoopMemberTitle(summary.loopTaskRole === "subtask"
         ? { ...withSchedulingMode, loopSubtaskRunning: isTabRunActive(summary.id) }
-        : summary.loopTaskRole === "main" && task?.schedulingMode === "event_driven" && !task.department && !task.departmentInvalid
+        : summary.loopTaskRole === "main" && task?.schedulingMode === "event_driven"
           ? { ...withSchedulingMode, loopTaskStatus: task.status, loopMainRunActive: isTabRunActive(summary.id) }
           : withSchedulingMode, task, messages);
     }),
@@ -538,12 +538,12 @@ async function resetConversationTabSession(): Promise<void> {
   });
 }
 
-function captureSessionFromBuffer(cli: CliName, buffer: string): void {
+function captureSessionFromBuffer(cli: CliName, buffer: string, draftSessionId?: string): void {
   const sessionId = extractSessionId(cli, buffer);
   if (!sessionId) {
     return;
   }
-  adoptDetectedSessionId(cli, sessionId, deps.getActiveTabIdForRun(), deps.getActiveSessionId());
+  adoptDetectedSessionId(cli, sessionId, deps.getActiveTabIdForRun(), deps.getActiveSessionId() ?? draftSessionId ?? null);
 }
 
 function adoptDetectedSessionId(

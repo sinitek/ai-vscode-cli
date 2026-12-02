@@ -291,6 +291,12 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
           repeating-linear-gradient(0deg, var(--vscode-focusBorder, var(--vscode-textLink-foreground)) 0 8px, transparent 8px 14px) right top / 2px 200% repeat-y;
         animation: conversationTabRunningFlow 900ms linear infinite;
       }
+      .conversation-tab.completed {
+        background-color: var(
+          --vscode-diffEditor-insertedTextBackground,
+          color-mix(in srgb, var(--vscode-charts-green, var(--vscode-terminal-ansiGreen)) 20%, transparent)
+        );
+      }
       .conversation-tab.errored {
         border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
         box-shadow: 0 0 0 1px var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));

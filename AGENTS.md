@@ -4,7 +4,9 @@
 
 根级 `AGENTS.md` 只保留稳定规则与导航；详细事实知识放进 `.ch/docs/`、`.agents/skills/` 或更近的局部 `AGENTS.md`。
 
-项目发布：就是修改 package.json 版本号，再执行 scripts/publish_vscode_extension.py，前提是模拟运行时没有任何本插件的报错。
+## 开发事项
+- 项目发布：就是修改 package.json 版本号，再执行 scripts/publish_vscode_extension.py，前提是模拟运行时没有任何本插件的报错。
+- 修复 bug 不允许打补丁方式，要排查根因合理修复，并确保不影响到其他功能。
 
 ## 仓库使命与首次进入
 - 任何时候都不要执行 scripts/publish_vscode_extension.py

@@ -388,6 +388,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let activeThinkingItemId: string | undefined;
     let assistantMessageIndex: number | null = null;
     let completionSent = false;
+    let nativeSubtaskDelivery = false;
     let interactiveInput = thinkingPrompt;
     let rawStdout = "";
     let rawStderr = "";
@@ -895,6 +896,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         prompt,
         startedAt,
         endedAt,
+        ...(status === "end" && nativeSubtaskDelivery ? { loopPlusNativeFinal: true as const } : {}),
         durationMs: Math.max(0, endedAt - startedAt),
         status,
         ...(status === "error" && input.taskRole === "subtask" && failure ? { failureDetail: normalizeLoopSubtaskFailure(failure) } : {}),
@@ -1091,7 +1093,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         }
         if (input.taskRole === "main" && input.loopTaskId && !isLocalSessionId(newId)
           && deps.getWorkspaceKey?.() === preparingWorkspace && getConversationTabById(tabId) === preparingTab) {
-          deps.bindOrdinaryLoopMainSession?.(input.loopTaskId, cli, localSessionIdToPromote, newId);
+          const originalDraft = !uiSessionId ? executionOptions.loopMainDraftSessionId : undefined;
+          if (originalDraft && originalDraft !== localSessionIdToPromote) {
+            migrateLocalSessionToTargetSession(cli, originalDraft, newId);
+          }
+          deps.bindOrdinaryLoopMainSession?.(input.loopTaskId, cli, originalDraft ?? localSessionIdToPromote ?? null, newId);
         }
         uiSessionId = newId;
         refreshMessageTargetFromSession();
@@ -1250,7 +1256,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         originalTurnStartRejected = true;
         executionOptions.onOriginalTurnStartRejected?.();
       },
-      preparePrompt: () => {
+      preparePrompt: async () => {
         const verifySession = () => {
           if (isPreparationAborted() || readOriginalThread() !== originalThreadId || !isExecutionConfigCurrent()) {
             throw new Error("原会话、标签或配置已变化，任务未启动。");
@@ -1258,7 +1264,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           assertSessionAvailable();
         };
         verifySession();
-        const prepared = prepareOriginalSession.prepare();
+        const prepared = await prepareOriginalSession.prepare();
         const preparedModelPrompt = prepared.modelPrompt || prepared.displayPrompt;
         const preparedThinkingPrompt = buildTurnPrompt(preparedModelPrompt);
         return {
@@ -1319,6 +1325,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       }
       const observedNativeFinal = observedCodexFinalAnswer || observedClaudeFinalAnswer || observedGrokFinalAnswer
         || observedDshFinalAnswer || observedKimiFinalAnswer || observedZcodeFinalAnswer;
+      if (input.taskRole === "subtask" && input.loopTaskId && input.loopSubtaskId && input.loopAttemptId
+        && observedNativeFinal && isCurrentRunActive() && observedFinalAssistantMessage?.content.trim() && observedFinalAssistantMessage === latestAssistantMessage) {
+        nativeSubtaskDelivery = true;
+        input.loopPlusNativeSubtaskFinalObserved?.();
+      }
       if (input.taskRole === "main" && input.loopTaskId && !input.loopAsk && observedNativeFinal
         && isCurrentRunActive()) {
         input.loopPlusNativeFinalObserved?.();
@@ -1521,6 +1532,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           resolveInteractiveMappedId,
           originalCodexThreadTurn: runRegistered ? undefined : prepareOriginalTurn,
           loopPlusMain: loopPlusMainRuntime ? { recovery: recoveryTurn } : undefined,
+          loopPlusReviewBinding: input.loopPlusReviewBinding,
           resolveCodexInteractiveSelection,
           getConversationTabById,
           createMessageId,

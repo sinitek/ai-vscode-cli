@@ -2,6 +2,8 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusDefaultAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
 
 const event = (id: string, attempt = `${id}-1`) => buildLoopPlusFinishEventId(id, attempt);
 const task = (subtaskId: string, attemptId = `${subtaskId}-1`, dependsOn?: string[], requiresAcceptance?: boolean) => ({
@@ -11,6 +13,53 @@ const task = (subtaskId: string, attemptId = `${subtaskId}-1`, dependsOn?: strin
   ...(dependsOn ? { dependsOn } : {}),
   ...(requiresAcceptance !== undefined ? { requiresAcceptance } : {}),
 });
+
+type RequestedReview = {
+  eventId: string;
+  acceptance: "passed" | "failed" | "cancelled";
+  reason?: string;
+  repairRequired?: true;
+};
+
+function submit(
+  scheduler: ReturnType<typeof createLoopPlusScheduler>,
+  eventIds: readonly string[],
+  requested: "passed" | "failed" | readonly RequestedReview[] = "passed",
+) {
+  const reviews: readonly RequestedReview[] = typeof requested === "string"
+    ? eventIds.map((eventId) => ({ eventId, acceptance: requested as RequestedReview["acceptance"] }))
+    : requested;
+  const snapshot = scheduler.snapshot();
+  const queue = [snapshot.currentReview, ...snapshot.reviewQueue].filter((item) => item !== null);
+  const verdicts = reviews.map((review) => {
+    if (review.acceptance === "cancelled") {
+      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 2 as const };
+    }
+    const event = queue.find((item) => item.eventId === review.eventId);
+    const failedExecution = event?.outcome === "failed" || event?.outcome === "stopped";
+    const failedCriterion = review.acceptance === "failed" && !failedExecution ? "required_delivery" : undefined;
+    const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+      const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map(({ id, priority }) => ({
+        id,
+        priority,
+        passed: id !== failedCriterion,
+        detail: `已核对 ${id} 条件证据。`,
+      }));
+      return { name, passed: deriveLoopPlusAcceptanceItemPassed(criteria), detail: "高优先级条件已核对。", criteria };
+    });
+    const effectiveFailure = failedExecution || failedCriterion !== undefined;
+    return {
+      ...review,
+      acceptancePolicyVersion: 2 as const,
+      acceptanceEvidenceVersion: 1 as const,
+      checks,
+      acceptancePlanResults: [],
+      expectedAcceptancePlanKeys: [],
+      ...(effectiveFailure ? { repairGuidance: "修复未通过的高优先级条件并复验。" } : {}),
+    };
+  });
+  return scheduler.submitReviewBatch(eventIds, verdicts);
+}
 
 test("accepts forward references in a batch and keeps dependency-blocked work pending while independent work fills capacity", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
@@ -70,16 +119,16 @@ test("department admission still requires successful review or explicit report a
   assert.deepEqual(restored.promotePending().started.map((item) => item.subtaskId), ["next"]);
   assert.equal(restored.snapshot().reportQueue?.length, 1);
   assert.equal(restored.snapshot().currentReview?.subtaskId, "reviewed");
-  scheduler.submitReviewBatch([event("reviewed")], "passed");
+  submit(scheduler, [event("reviewed")]);
   assert.equal(scheduler.acknowledgeReports([event("reported")]), true);
   assert.equal(scheduler.promotePending().started.some((item) => item.subtaskId === "next"), true);
 
   scheduler.finish({ subtaskId: "next", attemptId: "next-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("next")], "passed");
+  submit(scheduler, [event("next")]);
   const repair = scheduler.dispatch([task("reviewed", "reviewed-2")]);
   assert.deepEqual(repair.started.map((item) => item.subtaskId), ["reviewed"]);
   scheduler.finish({ subtaskId: "reviewed", attemptId: "reviewed-2", outcome: "failed" });
-  scheduler.submitReviewBatch([event("reviewed", "reviewed-2")], "failed");
+  submit(scheduler, [event("reviewed", "reviewed-2")], "failed");
   scheduler.dispatch([task("after-failure", "after-failure-1", ["reviewed"])]);
   assert.equal(scheduler.getDependencyBlocks().some((item) => item.subtaskId === "after-failure" && item.reason === "failed"), true);
 });
@@ -88,7 +137,7 @@ test("ordinary admission uses execution outcomes even after an acceptance verdic
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   scheduler.dispatch([task("source")]);
   scheduler.finish({ subtaskId: "source", attemptId: "source-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("source")], "failed");
+  submit(scheduler, [event("source")], "failed");
   assert.deepEqual(scheduler.dispatch([task("successor", "successor-1", ["source"])]).started.map((item) => item.subtaskId), ["successor"]);
   scheduler.dispatch([task("source", "source-2")]);
   scheduler.finish({ subtaskId: "source", attemptId: "source-2", outcome: "stopped" });
@@ -115,7 +164,7 @@ test("failed review repair obligation survives rejected same-ID attempts and cle
   scheduler.dispatch([task("A")]);
   scheduler.finish({ subtaskId: "A", attemptId: "A-1", outcome: "completed" });
   const failedEvent = event("A", "A-1");
-  assert.equal(scheduler.submitReviewBatch([failedEvent], [{ eventId: failedEvent, acceptance: "failed", repairRequired: true }]).ok, true);
+  assert.equal(submit(scheduler, [failedEvent], [{ eventId: failedEvent, acceptance: "failed", repairRequired: true }]).ok, true);
   const failedSnapshot = scheduler.snapshot();
   assert.equal(failedSnapshot.seenAttempts[0].repairRequired, true);
   assert.equal(scheduler.complete().ok, false);
@@ -178,7 +227,7 @@ test("orders a completed dependent behind the newest reprompted prerequisite", (
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   scheduler.dispatch([task("base"), task("child", "child-1", ["base"])]);
   scheduler.finish({ subtaskId: "base", attemptId: "base-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("base")], "passed");
+  submit(scheduler, [event("base")]);
   scheduler.promotePending();
 
   scheduler.dispatch([task("base", "base-2")]);
@@ -198,11 +247,11 @@ test("orders transitive chain reviews before each dependent's newest attempt", (
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
   scheduler.dispatch([task("root")]);
   scheduler.finish({ subtaskId: "root", attemptId: "root-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("root")], "passed");
+  submit(scheduler, [event("root")]);
   scheduler.promotePending();
   scheduler.dispatch([task("middle", "middle-1", ["root"])]);
   scheduler.finish({ subtaskId: "middle", attemptId: "middle-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("middle")], "passed");
+  submit(scheduler, [event("middle")]);
   scheduler.promotePending();
   scheduler.dispatch([task("leaf", "leaf-1", ["middle"])]);
   scheduler.dispatch([task("middle", "middle-2", ["root"])]);
@@ -237,7 +286,7 @@ test("blocks only dependents of open or unacknowledged report prerequisites", ()
   const reportPending = scheduler.prepareReviewBatch(4);
   assert.deepEqual(reportPending.items.map((item) => item.subtaskId), ["independent"]);
   assert.deepEqual(reportPending.dependencyBlocks.map((block) => [block.subtaskId, block.reason]), [["child", "report_pending"]]);
-  scheduler.submitReviewBatch([event("independent")], "passed");
+  submit(scheduler, [event("independent")]);
   const blockedSeq = scheduler.snapshot().seq;
   const blockedOnly = scheduler.prepareReviewBatch(4);
   assert.deepEqual(blockedOnly.items, []);
@@ -251,7 +300,7 @@ test("uses stable arrival order among ready events and preserves unselected even
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
   scheduler.dispatch([task("root")]);
   scheduler.finish({ subtaskId: "root", attemptId: "root-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("root")], "passed");
+  submit(scheduler, [event("root")]);
   scheduler.dispatch([
     task("left", "left-1", ["root"]),
     task("right", "right-1", ["root"]),
@@ -278,7 +327,7 @@ test("does not let a dependent pass a prerequisite excluded by the four item cap
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 7 });
   scheduler.dispatch([task("base"), task("child", "child-1", ["base"])]);
   scheduler.finish({ subtaskId: "base", attemptId: "base-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("base")], "passed");
+  submit(scheduler, [event("base")]);
   scheduler.promotePending();
   scheduler.dispatch([task("base", "base-2"), task("i1"), task("i2"), task("i3"), task("i4")]);
   scheduler.finish({ subtaskId: "child", attemptId: "child-1", outcome: "completed" });
@@ -292,7 +341,7 @@ test("does not let a dependent pass a prerequisite excluded by the four item cap
   assert.deepEqual(first.dependencyBlocks.map((block) => [block.subtaskId, block.dependencyId, block.reason]), [
     ["child", "base", "review_pending"],
   ]);
-  scheduler.submitReviewBatch(first.items.map((item) => item.eventId), "passed");
+  submit(scheduler, first.items.map((item) => item.eventId));
   const second = scheduler.prepareReviewBatch(4);
   assert.deepEqual(second.items.map((item) => item.attemptId), ["base-2", "child-1"]);
 });
@@ -301,7 +350,7 @@ test("orders a re-opened diamond by latest prerequisite attempts", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
   scheduler.dispatch([task("root")]);
   scheduler.finish({ subtaskId: "root", attemptId: "root-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("root")], "passed");
+  submit(scheduler, [event("root")]);
   scheduler.promotePending();
   scheduler.dispatch([
     task("left", "left-1", ["root"]),
@@ -309,7 +358,7 @@ test("orders a re-opened diamond by latest prerequisite attempts", () => {
   ]);
   scheduler.finish({ subtaskId: "left", attemptId: "left-1", outcome: "completed" });
   scheduler.finish({ subtaskId: "right", attemptId: "right-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("left"), event("right")], [
+  submit(scheduler, [event("left"), event("right")], [
     { eventId: event("left"), acceptance: "passed" },
     { eventId: event("right"), acceptance: "passed" },
   ]);
@@ -325,7 +374,18 @@ test("orders a re-opened diamond by latest prerequisite attempts", () => {
   scheduler.finish({ subtaskId: "tip", attemptId: "tip-1", outcome: "completed" });
   scheduler.finish({ subtaskId: "root", attemptId: "root-2", outcome: "completed" });
 
-  const prepared = scheduler.prepareReviewBatch(4);
+  const expectedClonePrefix = ["root-2", "left-2", "right-2", "tip-1"];
+  const clone = createLoopPlusScheduler({ snapshot: scheduler.snapshot() }).prepareReviewBatch(4, (items) => {
+    assert.deepEqual(items.map(({ attemptId }) => attemptId), expectedClonePrefix);
+    return true;
+  });
+  assert.deepEqual(clone.items.map(({ attemptId }) => attemptId), expectedClonePrefix);
+  assert.deepEqual(clone.dependencyBlocks, []);
+
+  const prepared = scheduler.prepareReviewBatch(4, (items) => {
+    assert.deepEqual(items.map(({ attemptId }) => attemptId), expectedClonePrefix);
+    return false;
+  });
   assert.deepEqual(prepared.items.map((item) => item.attemptId), ["root-2", "left-2", "right-2", "tip-1"]);
   assert.deepEqual(prepared.dependencyBlocks, []);
 });
@@ -334,7 +394,7 @@ test("accepts a selected failed prerequisite before its completed dependent with
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   scheduler.dispatch([task("base")]);
   scheduler.finish({ subtaskId: "base", attemptId: "base-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("base")], "passed");
+  submit(scheduler, [event("base")]);
   scheduler.promotePending();
   scheduler.dispatch([task("child", "child-1", ["base"])]);
   scheduler.dispatch([task("base", "base-2")]);
@@ -347,7 +407,7 @@ test("accepts a selected failed prerequisite before its completed dependent with
   assert.equal(prepared.items[0]?.outcome, "failed");
   assert.deepEqual(prepared.view.pending.map((item) => item.attemptId), ["future-1"]);
   assert.deepEqual(prepared.view.dependencyBlocks?.map((block) => block.reason), ["failed"]);
-  assert.equal(scheduler.submitReviewBatch([event("base", "base-2"), event("child")], [
+  assert.equal(submit(scheduler, [event("base", "base-2"), event("child")], [
     { eventId: event("base", "base-2"), acceptance: "failed" },
     { eventId: event("child"), acceptance: "passed" },
   ]).ok, true);
@@ -371,7 +431,7 @@ test("keeps arrival order for unrelated reviews, caps the batch, and is inert wh
   assert.deepEqual(first.view.reviewQueue.map((item) => item.subtaskId), ["b", "c", "d"]);
   scheduler.finish({ subtaskId: "e", attemptId: "e-1", outcome: "completed" });
   const submittedIds = first.items.map((item) => item.eventId);
-  assert.equal(scheduler.submitReviewBatch(submittedIds, "passed").ok, true);
+  assert.equal(submit(scheduler, submittedIds).ok, true);
   assert.deepEqual(scheduler.snapshot().reviewQueue.map((item) => item.subtaskId), ["e"]);
 
   scheduler.stopParent();
@@ -406,7 +466,7 @@ test("reports the real failed prerequisite reason when capacity defers its revie
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 6 });
   scheduler.dispatch([task("base"), task("child", "child-1", ["base"])]);
   scheduler.finish({ subtaskId: "base", attemptId: "base-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("base")], "passed");
+  submit(scheduler, [event("base")]);
   scheduler.promotePending();
 
   scheduler.dispatch([task("base", "base-2"), task("i1"), task("i2"), task("i3"), task("i4")]);
@@ -423,7 +483,7 @@ test("reports the real failed prerequisite reason when capacity defers its revie
   ]);
   assert.deepEqual(first.view.reviewQueue.map((item) => item.attemptId), ["i2-1", "i3-1", "i4-1", "child-1", "base-2"]);
 
-  assert.equal(scheduler.submitReviewBatch(first.items.map((item) => item.eventId), "passed").ok, true);
+  assert.equal(submit(scheduler, first.items.map((item) => item.eventId)).ok, true);
   assert.deepEqual(scheduler.prepareReviewBatch(4).items.map((item) => item.attemptId), ["base-2", "child-1"]);
 });
 
@@ -452,10 +512,10 @@ test("keeps transitive dependent reviews blocked behind an open latest root whil
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
   scheduler.dispatch([task("root"), task("middle", "middle-1", ["root"])]);
   scheduler.finish({ subtaskId: "root", attemptId: "root-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("root")], "passed");
+  submit(scheduler, [event("root")]);
   scheduler.promotePending();
   scheduler.finish({ subtaskId: "middle", attemptId: "middle-1", outcome: "completed" });
-  scheduler.submitReviewBatch([event("middle")], "passed");
+  submit(scheduler, [event("middle")]);
   scheduler.promotePending();
 
   scheduler.dispatch([task("leaf", "leaf-1", ["middle"])]);

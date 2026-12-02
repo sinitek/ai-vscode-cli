@@ -6,6 +6,7 @@ import { mapThinkingModeToGrokEffort } from "../cli/types";
 import { readGrokActiveModelHasOwnCredential } from "../config/grokConfig";
 import { ensureGrokReasoningConfig } from "../config/grokReasoningConfig";
 import { t } from "../i18n";
+import { appendBoundedUtf8Text } from "../boundedText";
 import {
   createCodexAppServerNdjsonReader,
   serializeCodexAppServerMessage,
@@ -47,6 +48,8 @@ import {
   type GrokCompactionEvent,
   type GrokTokenUsageUpdate,
 } from "./grokAppServerProtocol";
+
+const GROK_STDERR_MAX_BYTES = 8 * 1024;
 
 export type GrokChild = {
   stdin: {
@@ -137,7 +140,7 @@ export class GrokInteractiveRunner {
   private streamFailure: string | null = null;
   private activeReplay: GrokReplayStream | null = null;
   private reasoningNotice: string | null = null;
-  private readonly stderrChunks: Buffer[] = [];
+  private stderrText = "";
   private readonly acpClient: GrokAcpClient;
 
   public constructor(private readonly options: GrokRunnerOptions) {
@@ -221,7 +224,11 @@ export class GrokInteractiveRunner {
     this.child = child;
     this.childClose = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.stderr?.on("data", (chunk: Buffer | string) => {
-      this.stderrChunks.push(Buffer.from(chunk));
+      this.stderrText = appendBoundedUtf8Text(
+        this.stderrText,
+        typeof chunk === "string" ? chunk : chunk.toString("utf8"),
+        GROK_STDERR_MAX_BYTES,
+      ).text;
     });
     child.once("error", (error) => {
       this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -230,7 +237,7 @@ export class GrokInteractiveRunner {
       if (!this.closed) {
         this.fail(new Error(t("grok.exited", {
           detail: String(child.exitCode ?? child.signalCode ?? "closed"),
-          stderr: Buffer.concat(this.stderrChunks).toString("utf8").trim(),
+          stderr: this.stderrText.trim(),
         })));
       }
     });

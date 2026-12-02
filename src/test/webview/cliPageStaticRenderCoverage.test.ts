@@ -71,7 +71,16 @@ test("dispatch limit settings explain their shared Loop and Loop+ scope", () => 
   assert.match(workspacePanel, /留空则使用全局设置；设置后优先于全局，仅对当前工作区生效/);
 });
 
-test("chat message limit reuses the AI task settings card between compact and Loop settings", () => {
+test("Loop+ clone review setting is labeled, explained, keyboard-operable, and theme-aware", () => {
+  const html = buildHtml();
+  assert.match(html, /<label class="tool-settings-label" for="loopPlusCloneReviewEnabled">并行验收<\/label>/);
+  assert.match(html, /<input type="checkbox" id="loopPlusCloneReviewEnabled" checked aria-describedby="loopPlusCloneReviewNote"/);
+  assert.match(html, /id="loopPlusCloneReviewNote"[^>]*>仅在支持并行验收的 CLI 中生效。关闭或当前 CLI 不支持时，仍由主任务照常验收。<\/div>/);
+  assert.match(INPUT_CONTROLS_STYLES, /#loopPlusCloneReviewEnabled:focus-visible[\s\S]*var\(--vscode-focusBorder\)/);
+  assert.doesNotMatch(html, /department|产研部/);
+});
+
+test("chat message limit reuses the AI task settings card after auto compact", () => {
   const html = buildHtml();
   const start = html.indexOf('id="chatMessageLimit"');
   assert.ok(start > html.indexOf('id="autoCompactContextAfterRun"'));
@@ -89,7 +98,7 @@ test("group chat limit reuses the AI task settings card with its own accessible 
   const html = buildHtml();
   const start = html.indexOf('id="loopGroupChatMessageLimit"');
   assert.equal(countOccurrences(html, 'id="loopGroupChatMessageLimit"'), 1);
-  assert.ok(start > html.indexOf('id="chatMessageLimit"'));
+  assert.ok(start < html.indexOf('id="chatMessageLimit"'));
   assert.ok(start > html.indexOf('id="toolSettingsAiTaskPanel"'));
   assert.ok(start < html.indexOf('id="toolSettingsWorkspacePanel"'));
   assert.match(html, /<label class="tool-settings-label" for="loopGroupChatMessageLimit">Loop \/ Loop\+ 群聊气泡上限<\/label>/u);

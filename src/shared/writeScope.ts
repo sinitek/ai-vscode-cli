@@ -1,4 +1,8 @@
 export function normalizeWriteFiles(value: unknown): string[] {
+  return Array.from(new Set(normalizeDeclaredWriteFiles(value).map(file => file.toLowerCase())));
+}
+
+export function normalizeDeclaredWriteFiles(value: unknown): string[] {
   if (!Array.isArray(value)) {
     return [];
   }
@@ -36,8 +40,7 @@ function normalizeWriteFilePath(value: unknown): string | null {
     .replace(/\/+/g, "/")
     .replace(/^\.\//, "")
     .replace(/\/\.\//g, "/")
-    .replace(/\/$/, "")
-    .toLowerCase();
+    .replace(/\/$/, "");
   return normalized || null;
 }
 

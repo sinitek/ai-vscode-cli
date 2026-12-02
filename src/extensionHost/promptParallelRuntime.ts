@@ -865,7 +865,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
             current.messageTarget = messageTarget;
           }
         } else if ((!sessionId || isLocalSessionId(sessionId)) && detectedSessionId) {
-          adoptDetectedSessionId(runCli, detectedSessionId, target.tabId, sessionId);
+          adoptDetectedSessionId(runCli, detectedSessionId, target.tabId, sessionId ?? executionOptions.loopMainDraftSessionId ?? null);
           sessionId = detectedSessionId;
           messageTarget = loadSessionMessages(runCli, detectedSessionId);
         }

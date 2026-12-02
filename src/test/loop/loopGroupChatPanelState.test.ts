@@ -70,6 +70,22 @@ test("direct Loop+ projection reads a scheduler copy without mutating the snapsh
   assert.equal(JSON.stringify(source), before);
 });
 
+test("ordinary stopped task refreshes transcript status and preserves its final summary", () => {
+  const source = task(undefined);
+  source.status = "stopped";
+  source.finalSummary = "用户请求停止，已保留当前进度。";
+  const { deps } = dependencies(true, "# transcript\n\n- 任务状态：running\n");
+
+  const state = buildLoopGroupChatPanelStateWithDeps(source, {
+    ...deps,
+    taskStatusLabel: "已停止",
+  });
+
+  assert.match(state.chatMarkdown, /- 任务状态：已停止/u);
+  assert.match(state.chatMarkdown, /## 任务中断/u);
+  assert.match(state.chatMarkdown, /用户请求停止，已保留当前进度/u);
+});
+
 test("main activity stays visible beside a running child attempt", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const dispatched = scheduler.dispatch([{
@@ -87,6 +103,19 @@ test("main activity stays visible beside a running child attempt", () => {
   assert.equal(state.loopPlus?.runningCount, 1);
   assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "main")?.status, "running");
   assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "child")?.status, "running");
+});
+
+test("projects the explicit ordinary-review fallback when a CLI lacks parallel-review support", () => {
+  const snapshot = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const source = task(snapshot);
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, { ...deps, parallelReviewUnsupported: true });
+
+  assert.equal(state.loopPlus?.ok, true);
+  if (state.loopPlus?.ok) {
+    assert.equal(state.loopPlus.parallelReviewUnsupported, true);
+    assert.equal(state.loopPlus.parallelReviewSupported, undefined);
+  }
 });
 
 test("direct Loop+ projection preserves invalid snapshot and classic shapes", () => {

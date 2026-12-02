@@ -14,7 +14,7 @@ import { resolveStoredLoopSubtaskMode } from "../loopPlusSubtaskMode";
 import type { ChatMessage, ChatMessageAction } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { t } from "../i18n";
-import { logError, logInfo } from "../logger";
+import { logError, logInfo, logLoopPlusRecoveryDiagnostic } from "../logger";
 import { LoopPlusUpdateUnconfirmedError } from "./loopPlusDiagnostics";
 import { normalizeLoopWriteFiles } from "../loopParallel";
 import { buildNextLoopMainAiFailureState } from "../loopMainFailure";
@@ -29,6 +29,7 @@ import {
   upsertLoopTransitionSubtask,
 } from "./loopTaskStateMachine";
 import { resolveLoopAnswerConclusion } from "../loopGroupChat";
+import { LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY, readLoopPlusInterruptionPhase } from "../loopPlusInterruptionSource";
 import {
   normalizeLoopAcceptanceChecks,
   normalizeLoopEstimatedRemainingRounds,
@@ -37,7 +38,8 @@ import {
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
 import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import { getLoopTaskStoreSessionFile, normalizeLoopProgressPercent, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { readLoopDecisionProgress } from "../loopProgressEstimate";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
 import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
@@ -518,11 +520,16 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
     return null;
   }
   const raw = value as Partial<LoopMainDecision>;
-  const progressPercent = normalizeLoopProgressPercent(raw.progressPercent);
-  if (Object.prototype.hasOwnProperty.call(raw, "progressPercent")
-    && (progressPercent === undefined || (progressPercent === 100 && raw.status !== "completed"))) {
+  const progressPercent = readLoopDecisionProgress(raw);
+  const batchDelivery = raw.batchDelivery;
+  if (progressPercent === null || (batchDelivery !== undefined
+    && batchDelivery !== "none" && batchDelivery !== "partial" && batchDelivery !== "all")) {
     return null;
   }
+  const progress = {
+    ...(progressPercent !== undefined ? { progressPercent } : {}),
+    ...(batchDelivery !== undefined ? { batchDelivery } : {}),
+  };
   const estimatedRemainingRounds = normalizeLoopEstimatedRemainingRounds(
     (raw as { estimatedRemainingRounds?: unknown }).estimatedRemainingRounds
   );
@@ -547,13 +554,13 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
       ...(roundSummaries ? { roundSummaries } : {}),
       ...(acceptance ? { acceptance } : {}),
       estimatedRemainingRounds: 0,
-      ...(progressPercent !== undefined ? { progressPercent } : {}),
+      ...progress,
     };
   }
   if (raw.status === "blocked") {
     return {
       status: "blocked",
-      ...(progressPercent !== undefined ? { progressPercent } : {}),
+      ...progress,
       ...readLoopBlockedDecisionFields(raw),
       estimatedRemainingRounds,
     };
@@ -564,7 +571,7 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
       : undefined;
     return {
       status: "waiting",
-      ...(progressPercent !== undefined ? { progressPercent } : {}),
+      ...progress,
       ...(finalSummary ? { finalSummary } : {}),
       estimatedRemainingRounds,
     };
@@ -579,7 +586,7 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
       : undefined;
     return {
       status: "clarify",
-      ...(progressPercent !== undefined ? { progressPercent } : {}),
+      ...progress,
       clarification,
       ...(finalSummary ? { finalSummary } : {}),
       estimatedRemainingRounds,
@@ -595,7 +602,7 @@ function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
   const acceptance = normalizeLoopAcceptance((raw as { acceptance?: unknown }).acceptance);
   return {
     status: "continue",
-    ...(progressPercent !== undefined ? { progressPercent } : {}),
+    ...progress,
     ...(acceptance ? { acceptance } : {}),
     subtask: subtasks[0],
     subtasks,
@@ -696,6 +703,7 @@ function normalizeLoopAcceptance(value: unknown): LoopAcceptance | null {
 function applyLoopMainDecision(
   taskId: string,
   decision: LoopMainDecision,
+  settledRounds?: LoopTaskRecord["rounds"],
 ): { status: "completed" | "continue" | "blocked" | "clarify"; task: LoopTaskRecord; subtasks?: LoopSubtaskRecord[] } {
   const existing = readLoopTaskRecord(taskId);
   if (!existing) {
@@ -704,6 +712,7 @@ function applyLoopMainDecision(
   const transition = transitionLoopMainDecision({
     task: existing,
     decision,
+    settledRounds,
     now: Date.now(),
   });
   const task = updateLoopTaskRecord(taskId, transition.patch);
@@ -1052,7 +1061,10 @@ function markLoopTaskInterrupted(
     if (transition.idempotent) {
       return;
     }
-    const record = updateLoopTaskRecord(taskId, transition.patch) ?? latest;
+    const record = updateLoopTaskRecord(taskId, {
+      ...transition.patch,
+      loopPlusInterruptedAt: latest.loopPlusInterruptedAt ?? Date.now(),
+    }) ?? latest;
     if (transition.appendNeedsReviewMessage) {
       appendSystemMessageForLoop(target, buildLoopTaskNeedsReviewText(record));
     }
@@ -1102,6 +1114,7 @@ function markLoopTaskStopped(
   }
   const transition = transitionLoopTaskStop(task.schedulingMode, {
     task,
+    userStopSource: options.userStopSource,
     now: Date.now(),
     finalSummary: options.finalSummary,
     subtaskSummary: options.subtaskSummary,
@@ -1132,27 +1145,44 @@ function markLoopTaskStoppedByUser(taskId: string, source: LoopTaskUserStopSourc
   });
 }
 
-function markLoopTaskStoppedAfterRuntimeEnded(taskId: string): LoopTaskRecord | null {
-  const task = readLoopTaskRecord(taskId);
+function markLoopTaskStoppedAfterRuntimeEnded(task: LoopTaskRecord | null, ownership?: {
+  source: "group-chat" | "tab-state"; alreadyOwned: boolean;
+}): LoopTaskRecord | null {
   if (!task || task.status !== "running") {
     return task;
   }
+  const taskId = task.id;
   // Losing host ownership is not a user stop. In particular, do not clear the
   // active IDs or stop the persisted Loop+ scheduler before results can return.
+  const loopPlus = task.schedulingMode === "event_driven";
+  const phase = readLoopPlusInterruptionPhase((task.loopPlus as { phase?: unknown } | undefined)?.phase);
   const record = updateLoopTaskRecord(taskId, {
     status: "stopped",
     runtimeInterrupted: true,
+    ...(loopPlus ? { finalSummary: LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY, loopPlusInterruptedAt: task.loopPlusInterruptedAt ?? task.updatedAt } : {}),
+    ...(loopPlus && phase ? { loopPlusInterruption: { phase, reason: "runtime-interrupted" as const } } : {}),
     subTasks: task.subTasks.map((subtask) => subtask.status === "running"
       ? { ...subtask, status: "blocked", updatedAt: Date.now() }
       : subtask),
     updatedAt: Date.now(),
-  });
+  }, loopPlus ? { expectedOrdinaryRun: { taskStoreFile: task.taskStoreFile, updatedAt: task.updatedAt } } : {});
   if (record) {
     void logInfo("loop-task-runtime-state-reconciled", {
       taskId,
       previousStatus: "running",
       nextStatus: record.status,
+      reason: "runtime-owner-missing",
+      ...(loopPlus ? { ...ownership, pid: process.pid, phase, previousUpdatedAt: task.updatedAt,
+        interruptedAt: record.loopPlusInterruptedAt, activeSubtaskCount: task.activeSubtaskIds?.length ?? 0 } : {}),
     });
+    if (loopPlus) {
+      void logLoopPlusRecoveryDiagnostic("loop-plus-runtime-reconciled", {
+        taskId, pid: process.pid, previousStatus: "running", nextStatus: record.status,
+        reason: "runtime-owner-missing", source: ownership?.source,
+        alreadyOwned: ownership?.alreadyOwned, phase, previousUpdatedAt: task.updatedAt,
+        interruptedAt: record.loopPlusInterruptedAt, activeSubtaskCount: task.activeSubtaskIds?.length ?? 0,
+      }).catch(() => undefined);
+    }
   }
   return record;
 }

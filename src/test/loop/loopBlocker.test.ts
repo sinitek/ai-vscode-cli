@@ -63,6 +63,25 @@ test("拒绝空诊断、错误类型、空白证据和没有验证方式的动�
   assert.match(legacy.blockerIssue ?? "", /缺少 blocker/);
 });
 
+test("管理员介入阻塞仅限 Loop+，必须有依据且不能给出自助恢复选项", () => {
+  const blocker = {
+    ...LOOP_BLOCKER_EXAMPLE,
+    kind: "admin_required",
+    cause: "当前账号缺少发布权限，任务无法安全继续。",
+    constraintSource: "发布权限由 Loop+ 管理员管理，主任务和子任务均不能自行授予。",
+    nextSteps: [{ owner: "Loop+ 管理员", action: "为当前账号授予发布权限。", verification: "用当前账号确认发布权限已生效。" }],
+    resumeCondition: "管理员完成授权并核实权限生效。",
+  };
+  const parsed = parseLoopPlusDecision(JSON.stringify({ status: "blocked", blocker }));
+  assert.equal(parsed?.blocker?.kind, "admin_required");
+  assert.match(parsed?.finalSummary ?? "", /请 Loop\+ 管理员完成上述事项/);
+  assert.equal(readLoopBlocker(blocker).blocker, undefined);
+  assert.equal(readLoopBlocker({ ...blocker, constraintSource: " " }, "event_driven").blocker, undefined);
+  assert.equal(readLoopBlocker({ ...blocker, recoveryOptions: [
+    { label: "自行处理", action: "切换到已有工具。", verification: "确认工具可用。" },
+  ] }, "event_driven").blocker, undefined);
+});
+
 test("无法完成需要证据和替代方案，不给出无效续跑承诺", () => {
   const impossible = {
     ...LOOP_BLOCKER_EXAMPLE, kind: "impossible",

@@ -237,7 +237,6 @@ const MESSAGES = {
     "skill.global.invalidName": "技能名称无效。",
     "skill.global.notFound": "未找到技能：{name}",
     "skill.global.samePlatform": "不能把技能复制到同一个 CLI。",
-    "skill.global.targetExists": "目标 CLI 已有同名技能：{name}",
     "skill.global.deleteFailed": "删除技能失败：{error}",
     "skill.global.copyFailed": "复制技能失败：{error}",
     "skill.market.invalidQuery": "搜索关键词无效。",

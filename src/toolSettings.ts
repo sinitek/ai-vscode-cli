@@ -46,6 +46,7 @@ export type ToolSettingsState = Partial<NotificationSettings> & {
   newTaskInteractiveMode?: NewTaskInteractiveMode;
   loopEnabled?: boolean;
   loopPlusEnabled?: boolean;
+  loopPlusCloneReviewEnabled?: boolean;
   loopPlusDecisionSubtaskMax?: number;
   humanInteractionTimeoutMinutes?: number;
   chatMessageLimit?: number;
@@ -92,12 +93,19 @@ export type ResolveLongTermMemoryEnabledInput = LongTermMemorySettingsInput & {
   workspaceSettings?: LongTermMemorySettingsInput | null;
 };
 
+export function resolveLoopPlusCloneReviewEnabled(value: unknown): boolean {
+  return value !== false;
+}
+
 export function normalizeToolSettings(value: unknown): ToolSettingsState {
   const normalized: ToolSettingsState = {};
   if (!value || typeof value !== "object") {
     return normalized;
   }
   const record = migrateLegacyLoopJson(value).value as Record<string, unknown>;
+  if (typeof record.loopPlusCloneReviewEnabled === "boolean") {
+    normalized.loopPlusCloneReviewEnabled = record.loopPlusCloneReviewEnabled;
+  }
   for (const key of NOTIFICATION_SETTING_KEYS) {
     if (typeof record[key] === "boolean") normalized[key] = record[key];
   }
@@ -314,7 +322,7 @@ export function reloadToolSettings(): ToolSettingsState {
   try {
     cachedToolSettings = readToolSettingsFromDisk();
   } catch {
-    cachedToolSettings = {};
+    cachedToolSettings = normalizeToolSettings(undefined);
   }
   return { ...cachedToolSettings };
 }
@@ -323,7 +331,7 @@ export function readToolSettingsFromDisk(): ToolSettingsState {
   try {
     return normalizeToolSettings(JSON.parse(fs.readFileSync(TOOL_SETTINGS_FILE, "utf8")));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return normalizeToolSettings(undefined);
     throw error;
   }
 }

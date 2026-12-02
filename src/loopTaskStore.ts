@@ -2,7 +2,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { randomBytes } from "crypto";
-import { describeLoopTaskIdentityLock } from "./loopTaskIdentityCatalog";
 import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
 import {
@@ -35,7 +34,7 @@ import { readLoopPlusDependsOn } from "./loopPlusDependencies";
 import { normalizeLoopWriteFiles } from "./loopParallel";
 import { parseOrchestratorClarification, type OrchestratorClarification } from "./orchestratorClarification";
 import { sanitizePathSegment } from "./shared/pathSegments";
-import { readLoopPlusInterruptionSource, type LoopPlusInterruptionSource } from "./loopPlusInterruptionSource";
+import { isLoopPlusWakeEnabled, readLoopPlusInterruptionSource, type LoopPlusInterruptionSource } from "./loopPlusInterruptionSource";
 import { readLoopSubtaskModeField, type LoopSubtaskMode } from "./loopPlusSubtaskMode";
 import { parseCliNameField } from "./subtaskCliRoute";
 import { INVALID_SUBTASK_CLI_ROUTE } from "./subtaskCliRoute";
@@ -189,6 +188,7 @@ export type LoopSubtaskDecision = {
 export type LoopMainDecision = {
   status: "completed" | "continue" | "waiting" | "blocked" | "clarify";
   progressPercent?: number;
+  batchDelivery?: "none" | "partial" | "all";
   answerConclusion?: string;
   finalSummary?: string;
   blocker?: LoopBlocker;
@@ -236,7 +236,12 @@ export type LoopTaskRecord = {
   loopPlusProgressPercent?: number;
   loopPlusNextStepPlan?: LoopPlusNextStepPlan;
   loopProgressPercent?: number;
+  /** Number of supplemental requirements covered by the last progress baseline. */
+  loopProgressRequirementCount?: number;
+  /** Latest classic subtask report already considered by a progress decision. */
+  loopProgressReportAt?: number;
   loopPlusBlockReview?: { state: "pending" | "reviewed"; summary?: string; recoveryOptions?: LoopBlocker["recoveryOptions"] };
+  loopPlusBlockerKind?: "admin_required";
   loopPlusMainRecoveryFailureCount?: number;
   /** 启动时确认的验收方案快照；缺失时主模型提示词回落到固定基线检查项。 */
   loopPlusAcceptancePlan?: LoopPlusAcceptancePlanSnapshot;
@@ -247,6 +252,7 @@ export type LoopTaskRecord = {
   status: LoopTaskStatus;
   /** 宿主已失去运行所有权，保留子任务关联以供手动续跑回报。用户主动停止时清除。 */
   runtimeInterrupted?: boolean;
+  loopPlusInterruptedAt?: number;
   loopPlusInterruption?: LoopPlusInterruptionSource;
   userStopSource?: LoopTaskUserStopSource;
   createdAt: number;
@@ -375,11 +381,6 @@ export function buildLoopSessionIdsByCli(
 const loopTaskReadUnavailableReasons = [
   "identity-lock-present",
   "identity-catalog-unavailable",
-  "department-owned",
-  "owner-route-inactive",
-  "owner-route-unhandled",
-  "owner-operation-unconfirmed",
-  "owner-route-threw",
   "committed-move-target-unavailable",
   "task-not-found",
   "candidate-scan-unavailable",
@@ -396,6 +397,7 @@ export function loopTaskReadUnavailableReason(reason: unknown): LoopTaskReadUnav
 
 export type OrdinaryLoopTaskVersion = Pick<LoopTaskRecord, "taskStoreFile" | "updatedAt"> & {
   retainedStatus?: Extract<LoopTaskStatus, "stopped" | "error" | "needs-review">;
+  wakeFrom?: LoopTaskStatus;
 };
 
 type LoopTaskUpdateOptions = {
@@ -413,8 +415,9 @@ export class OrdinaryUpdateIdentityLockBusy extends Error {
   }
 }
 
-export class OrdinaryUpdateVersionChanged extends Error {}
+class OrdinaryIdentityNotWritable extends Error {}
 
+export class OrdinaryUpdateVersionChanged extends Error {}
 
 export type LoopCommunicationPaths = {
   dir: string;
@@ -525,6 +528,11 @@ export function listLoopTaskStoreFiles(options: LoopTaskStoreReadOptions = {}): 
   return discoverLoopTaskStoreFiles(options).files;
 }
 
+export function hasPersistedRunningAttempts(task: LoopTaskRecord): boolean {
+  const running = (task.loopPlus as { running?: unknown } | undefined)?.running;
+  return Array.isArray(running) && running.length > 0;
+}
+
 function migrateLegacyLoopStorage(scan: LoopTaskCandidateScan = {}, options: LoopTaskStoreReadOptions = {}): string[] {
   const legacyFiles = collectLoopTaskStoreFilesFromDir(
     LEGACY_LOOP_STORAGE_PATHS.taskStoreDir,
@@ -563,6 +571,7 @@ function migrateLegacyLoopTaskStoreFile(filePath: string): void {
     if (!parsed || !Array.isArray(parsed.tasks)) {
       throw new Error("legacy Loop task store format invalid");
     }
+    if (parsed.tasks.some((task: Partial<LoopTaskRecord>) => task?.department !== undefined || task?.departmentInvalid)) return;
     const migratedJson = migrateLegacyLoopJson(parsed, DATA_DIR).value as LoopTaskStore;
     const migratedStore = ensureLoopTaskStore(migratedJson, { sourceFile: filePath, throwOnError: true });
     for (const task of migratedStore.tasks) {
@@ -759,6 +768,7 @@ export type LoopTaskStoreReadOptions = {
   throwOnError?: boolean;
   onUnavailable?: (reason: LoopTaskReadUnavailableReason) => void;
   skipLegacyMigration?: boolean;
+  waitForIdentityLock?: boolean;
 };
 
 function rememberLatestCandidate(taskId: string, files: readonly string[], options: LoopTaskStoreReadOptions, onUnavailable?: (reason: string) => void): string | null {
@@ -922,30 +932,42 @@ function updateLoopSubtaskCommunicationFile(taskId: string, subtaskId: string, f
 }
 
 export function readLoopTaskRecord(taskId: string, options: LoopTaskStoreReadOptions = {}): LoopTaskRecord | null {
-  let unavailable: LoopTaskReadUnavailableReason | undefined;
-  const note = (reason: unknown) => { unavailable = loopTaskReadUnavailableReason(reason); };
-  const finish = (record: LoopTaskRecord | null): LoopTaskRecord | null => {
-    if (!record) options.onUnavailable?.(unavailable ?? "unknown");
-    return record;
-  };
+  const deadline = options.waitForIdentityLock ? performance.now() + LOOP_TASK_IDENTITY_UPDATE_WAIT_MS : 0;
+  for (let attempt = 0; ; attempt++) {
+    const read: { reason: LoopTaskReadUnavailableReason } = { reason: "unknown" };
+    const task = readLoopTaskRecordOnce(taskId, options, reason => { read.reason = loopTaskReadUnavailableReason(reason); });
+    if (task) return task;
+    if (!options.waitForIdentityLock || read.reason !== "identity-lock-present" || attempt >= LOOP_TASK_IDENTITY_UPDATE_RETRIES
+      || !waitForLoopTaskIdentityUpdateRetry(deadline)) {
+      options.onUnavailable?.(read.reason);
+      return null;
+    }
+  }
+}
+
+function readLoopTaskRecordOnce(taskId: string, options: LoopTaskStoreReadOptions, note: (reason: unknown) => void): LoopTaskRecord | null {
   const storeFile = resolveLoopTaskStoreFileForTask(taskId, options, note);
-  if (!storeFile) return finish(null);
+  if (!storeFile) return null;
   const read = readLoopTaskStoreResult(storeFile, false, false, false, options.throwOnError);
   if (!read.ok) {
     note(read.unavailableReason ?? "store-read-rejected");
-    return finish(null);
+    return null;
   }
   const task = read.store.tasks.find((item) => item.id === taskId) ?? null;
   if (!task) {
     note("task-not-found");
-    return finish(null);
+    return null;
   }
   if (task.taskStoreFile !== storeFile) return { ...task, taskStoreFile: storeFile };
+  const ownership = inspectLoopTaskIdentityOwnership(taskId);
+  if (ownership !== "ordinary") {
+    note(ownership === "identity-lock-present" ? ownership : "identity-catalog-unavailable");
+    return null;
+  }
   return task;
 }
 
-/** Ordinary group-chat fallback at an already known physical source. Never discovers stores
- * and never grants department authority when the ownership source is unavailable. */
+/** Ordinary group-chat fallback at an already known physical source. Never discovers stores. */
 export function readKnownOrdinaryLoopTaskRecord(taskId: string, source?: Pick<LoopTaskRecord, "workspaceKey" | "cli" | "sessionId">, displayOnly = false): LoopTaskRecord | null {
   const knownFile = loopTaskStoreFileCache.get(taskId) ?? (source && buildLoopTaskStoreFile(source.cli, source.workspaceKey, source.sessionId ?? null, taskId));
   const captured = readKnownOrdinaryLoopTaskIdentity(taskId, knownFile, (file) => {
@@ -956,7 +978,7 @@ export function readKnownOrdinaryLoopTaskRecord(taskId: string, source?: Pick<Lo
   try {
     const matches = parseLoopTaskStoreBytes(captured.file, captured.raw, false, true).tasks.filter((task) => task.id === taskId);
     const task = matches.length === 1 ? matches[0] : null;
-    if (!task || task.department !== undefined || task.departmentInvalid || (source && task.workspaceKey !== source.workspaceKey)) return null;
+    if (!task || (source && task.workspaceKey !== source.workspaceKey)) return null;
     if (source && !displayOnly) loopTaskStoreFileCache.set(taskId, captured.file);
     return { ...task, taskStoreFile: captured.file };
   } catch {
@@ -975,6 +997,10 @@ export function updateLoopTaskRecord(
     try {
       return updateLoopTaskRecordOnce(taskId, patch, options);
     } catch (error) {
+      if (error instanceof OrdinaryIdentityNotWritable) {
+        logLoopTaskUpdateRejected("identity-check", "controlled-task-identity");
+        return null;
+      }
       if (!(error instanceof OrdinaryUpdateIdentityLockBusy)) throw error;
       deadline ??= performance.now() + LOOP_TASK_IDENTITY_UPDATE_WAIT_MS;
       if (retries < LOOP_TASK_IDENTITY_UPDATE_RETRIES && waitForLoopTaskIdentityUpdateRetry(deadline)) continue;
@@ -1020,12 +1046,12 @@ function updateLoopTaskRecordOnce(
   const existing = store.tasks[index];
   if (existing.department !== undefined || existing.departmentInvalid) return null;
   const expected = options.expectedOrdinaryRun;
-  if (expected && (existing.status !== (expected.retainedStatus ?? "running")
+  if (expected && (existing.status !== (expected.wakeFrom ?? expected.retainedStatus ?? "running")
+    || (expected.wakeFrom && (!isLoopPlusWakeEnabled(existing) || patch.status !== "running"))
     || (expected.retainedStatus && patch.status !== undefined && patch.status !== expected.retainedStatus)
     || existing.updatedAt !== expected.updatedAt || storeFile !== expected.taskStoreFile)) return null;
-  // An ordinary published record cannot be promoted into a trusted department record.
-  if (!existing.department && !existing.departmentInvalid && (patch.department !== undefined || patch.departmentInvalid)) {
-    logLoopTaskUpdateRejected("patch-validation", "department-promotion-rejected");
+  if ("department" in patch || "departmentInvalid" in patch || "departmentDeliveries" in patch || "executionSession" in patch || "executionSessionInvalid" in patch) {
+    logLoopTaskUpdateRejected("patch-validation", "retired-task-rejected");
     return null;
   }
   const next = mergeLoopTaskRecordPatch(existing, patch, options);
@@ -1100,6 +1126,15 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
       : existing.completionRequirementCoverage,
     updatedAt: Math.max(existing.updatedAt, patch.updatedAt ?? Date.now()),
   };
+  if (next.schedulingMode === "event_driven") {
+    if (nextStatus === "completed" || (nextStatus === "running" && existing.status !== "running"
+      && !next.runtimeInterrupted && patch.loopPlusInterruptedAt === undefined)) {
+      delete next.loopPlusInterruptedAt;
+    } else if (nextStatus !== "running") {
+      next.loopPlusInterruptedAt = existing.loopPlusInterruptedAt ?? patch.loopPlusInterruptedAt
+        ?? (existing.status === "running" ? patch.updatedAt ?? Date.now() : undefined);
+    }
+  }
   if (patch.subTasks && existing.loopPlus) {
     const previous = new Map(existing.subTasks.map(task => [task.id, task.launchReservation]));
     next.subTasks = next.subTasks.map(task => {
@@ -1273,6 +1308,9 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
   const createdAt = typeof raw.createdAt === "number" ? raw.createdAt : Date.now();
   const updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : createdAt;
   const status = normalizeLoopTaskStatus(raw.status);
+  const userStopSource = raw.userStopSource === "ai-panel" || raw.userStopSource === "group-chat" ? raw.userStopSource
+    : status === "stopped" && raw.finalSummary === "用户已从 AI 面板 中止任务。" ? "ai-panel"
+    : status === "stopped" && raw.finalSummary === "用户已从 Loop 群聊 中止任务。" ? "group-chat" : undefined;
   const loopPlusInterruption = readLoopPlusInterruptionSource(
     (raw as { loopPlusInterruption?: unknown }).loopPlusInterruption,
   );
@@ -1314,6 +1352,9 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
   const originProfile = normalizeLoopTaskOriginProfile((raw as { originProfile?: unknown }).originProfile);
   const taskKind = normalizeLoopTaskKind((raw as { taskKind?: unknown }).taskKind);
   const schedulingMode = normalizeStoredLoopSchedulingMode((raw as { schedulingMode?: unknown }).schedulingMode);
+  let loopPlusInterruptedAt = raw.loopPlusInterruptedAt;
+  if (loopPlusInterruptedAt !== undefined && !Number.isFinite(loopPlusInterruptedAt)) loopPlusInterruptedAt = 0;
+  if (loopPlusInterruptedAt === undefined && status === "running" && !Number.isFinite(raw.updatedAt)) loopPlusInterruptedAt = 0;
   const loopPlus = preserveLoopPlusSnapshot((raw as { loopPlus?: unknown }).loopPlus);
   const completionReceipts = schedulingMode === "event_driven" && status !== "completed"
     ? normalizeLoopPlusAttemptCompletionReceipts(raw.loopPlusAttemptCompletionReceipts) : [];
@@ -1356,7 +1397,12 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     ...(loopPlusProgressPercent !== undefined ? { loopPlusProgressPercent } : {}),
     ...(loopPlusNextStepPlan ? { loopPlusNextStepPlan } : {}),
     ...(loopProgressPercent !== undefined ? { loopProgressPercent } : {}),
+    ...(typeof raw.loopProgressRequirementCount === "number" && Number.isSafeInteger(raw.loopProgressRequirementCount)
+      && raw.loopProgressRequirementCount >= 0 ? { loopProgressRequirementCount: raw.loopProgressRequirementCount } : {}),
+    ...(typeof raw.loopProgressReportAt === "number" && Number.isSafeInteger(raw.loopProgressReportAt)
+      && raw.loopProgressReportAt >= 0 ? { loopProgressReportAt: raw.loopProgressReportAt } : {}),
     ...(loopPlusBlockReview ? { loopPlusBlockReview } : {}),
+    ...(schedulingMode === "event_driven" && raw.loopPlusBlockerKind === "admin_required" ? { loopPlusBlockerKind: raw.loopPlusBlockerKind } : {}),
     ...(raw.loopPlusMainRecoveryFailureCount !== undefined ? {
       loopPlusMainRecoveryFailureCount: normalizeLoopMainAiFailureCount(raw.loopPlusMainRecoveryFailureCount),
     } : {}),
@@ -1366,7 +1412,8 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     status,
     ...(loopPlusInterruption ? { loopPlusInterruption } : {}),
     ...(raw.runtimeInterrupted === true ? { runtimeInterrupted: true } : {}),
-    ...(raw.userStopSource === "ai-panel" || raw.userStopSource === "group-chat" ? { userStopSource: raw.userStopSource } : {}),
+    ...(schedulingMode === "event_driven" && loopPlusInterruptedAt !== undefined ? { loopPlusInterruptedAt } : {}),
+    ...(userStopSource ? { userStopSource } : {}),
     createdAt,
     updatedAt,
     ...(legacyMaxRounds !== null ? { maxRounds: legacyMaxRounds } : {}),
@@ -1741,8 +1788,10 @@ function isSameLoopTaskStoreFile(left: string, right: string): boolean {
 export type LoopTaskStoreReadResult = { ok: true; store: LoopTaskStore } | { ok: false; unavailableReason?: LoopTaskReadUnavailableReason };
 /** A missing file is empty only for ordinary create/read; rebuild requires every discovered file. */
 function parseLoopTaskStoreBytes(filePath: string, raw: string, preserveExpired: boolean, strict: boolean): LoopTaskStore {
+  const source = JSON.parse(raw) as { tasks?: unknown } | null;
+  if (!Array.isArray(source?.tasks)) throw new Error("Invalid Loop task store");
   const retainLegacyStoragePaths = isLegacyLoopTaskStorePath(filePath, DATA_DIR) && fs.existsSync(LEGACY_LOOP_STORAGE_PATHS.communicationDir);
-  const parsed = migrateLegacyLoopJson(JSON.parse(raw), retainLegacyStoragePaths ? undefined : DATA_DIR).value;
+  const parsed = migrateLegacyLoopJson(source, retainLegacyStoragePaths ? undefined : DATA_DIR).value;
   if (!parsed || !Array.isArray(parsed.tasks)) throw new Error("Invalid Loop task store");
   return normalizeLoopTaskStoreForStorage({ tasks: parsed.tasks as LoopTaskRecord[] }, {
     sourceFile: filePath, preserveExpired, throwOnError: strict,
@@ -1808,7 +1857,7 @@ function commitLoopTaskStore(filePath: string, store: LoopTaskStore,
       if (ownership === "ordinary") continue;
       if (updateSource && ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy(stage);
       reason = ownership;
-      throw new Error("Controlled task identities require owner transactions");
+      throw new OrdinaryIdentityNotWritable("Controlled task identities require owner transactions");
     }
     stage = "normalize";
     const retainLegacyStoragePaths = isLegacyLoopTaskStorePath(filePath, DATA_DIR)

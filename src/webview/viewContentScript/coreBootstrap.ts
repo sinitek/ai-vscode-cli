@@ -359,6 +359,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         interactiveModeSelect: document.getElementById("interactiveModeSelect"),
         loopEnabled: document.getElementById("loopEnabled"),
         loopPlusEnabled: document.getElementById("loopPlusEnabled"),
+        loopPlusCloneReviewEnabled: document.getElementById("loopPlusCloneReviewEnabled"),
         promptInput: document.getElementById("promptInput"),
         promptInputResize: document.getElementById("promptInputResize"),
         promptContextTags: document.getElementById("promptContextTags"),

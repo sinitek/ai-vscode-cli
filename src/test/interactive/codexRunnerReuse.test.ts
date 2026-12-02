@@ -267,6 +267,42 @@ test("Codex runner reuses one app-server connection and loaded thread", async ()
   }
 });
 
+test("Loop+ compaction reuses the reviewed executable and detects a retargeted launcher", { skip: process.platform !== "darwin" }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-compact-binding-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const command = path.join(dir, "codex");
+  await fs.symlink(process.execPath, command);
+  const methods: string[] = [];
+  const launches: unknown[] = [];
+  t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(executable => {
+    launches.push(executable);
+    const child = createFakeChild(62720 + launches.length);
+    attachPersistentServer(child, methods);
+    return child;
+  }));
+  const { CodexInteractiveRunner } = loadCodexRunner();
+  const runner = new CodexInteractiveRunner({ command, args: [], thinkingMode: "low", interactiveMode: "coding",
+    model: "gpt-6.2-sol", threadId: "original-thread", env: { CODEX_HOME: dir, CODEX_HOME_DIR: dir } });
+  try {
+    await runner.runStreamed("restore the main session", { onAssistantDelta() {}, onTrace() {}, onTaskListUpdate() {},
+      onThreadId() {}, loopPlusReviewBinding: true });
+    assert.equal((await runner.compactThread()).threadId, "original-thread");
+    assert.deepEqual(launches, [await fs.realpath(process.execPath)]);
+    assert.equal(methods.filter(method => method === "thread/resume").length, 1);
+    assert.ok(methods.includes("thread/compact/start"));
+
+    await fs.unlink(command);
+    await fs.symlink("/bin/echo", command);
+    await runner.compactThread();
+    assert.deepEqual(launches, [await fs.realpath(process.execPath), await fs.realpath("/bin/echo")]);
+    const reasons: string[] = [];
+    assert.equal(await runner.refreshCloneReviewBindingForReview("original-thread", reason => reasons.push(reason)), false);
+    assert.ok(reasons.includes("identity-changed"));
+  } finally {
+    runner.dispose();
+  }
+});
+
 test("configuration migration hands off only the target thread and compaction preserves identity", async () => {
   const originalSpawn = crossSpawn.spawn;
   const originalKill = process.kill;

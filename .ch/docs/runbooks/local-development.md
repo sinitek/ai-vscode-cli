@@ -214,17 +214,23 @@ node scripts/count_effective_loc.js --json
 3. 按 `F5` 启动 Extension Development Host
 4. 在新的开发主机窗口中验证侧边栏、命令和 Webview 行为
 
+macOS 自动化模拟宿主（含 VSIX 安装后的首次打开和重启）使用临时 HOME，并将 `scripts/fixtures/vscode_smoke_args.cjs` 的 `smokeSecretStorageArgs()` 展开到 VS Code 应用参数中。`--use-inmemory-secretstorage` 隔离扩展密钥，`--use-mock-keychain` 隔离 Chromium 的钥匙串访问。若出现「重设」和系统密码窗口，可按启动时段核对 macOS 统一日志中的 `loginKC:queryCreate`、`loginKC:showPasswordUI`，以及 Code 进程的 `KClogin` 事件。修正测试入口后用两个全新临时 HOME 连续验证。
+
 性能排查查看 `~/.sinitek_cli/logs/sinitek-cli.performance.*.log`。调试日志默认开启时会记录执行模式、阶段、结果和耗时，可通过 Trace ID 关联同次调用；关闭调试后不写性能日志。错误日志不受该开关影响。日志按 `historyRetentionDays` 自动清理。
 
 ### 本地临时会话无法续接
 
-在 `~/.sinitek_cli/logs/sinitek-cli.*.log` 中搜索以下事件，按时间和 `tabId` 或会话 ID 串联。错误事件无需开启调试日志；成功映射和会话迁移事件仅在调试开启时记录。
+在 `~/.sinitek_cli/logs/sinitek-cli.*.log` 中搜索以下事件，按时间和 `tabId` 或会话 ID 串联。错误事件无需开启调试日志，成功的会话迁移仅在调试开启时记录。
 
 - `interactive-cli-command-start-failed` 的 `reason=command-not-found` 表示 CLI 命令未找到。
 - `interactive-session-resume-blocked` 的 `reason=missing-remote-id` 表示本地历史缺少可续接的原生会话 ID。不要手工补写映射绕过拒绝。
 - `session-local-promoted` 记录本地会话、目标会话、迁移来源和受影响的 `updatedTabIds`，用于核对任务与标签是否仍对应预期会话。
 
 ### Loop+ 持久化中断诊断
+
+按原任务 ID 及同一子任务的 `attemptId` 查 `loop-plus-acceptance-withheld`（验收提交被拒及原因）、`loop-plus-finish-checkpointed`（完成回执已保存）、`loop-plus-orphan-queued-for-review`（失联成员已入待验收）和 `loop-plus-main-woken`（从持久快照恢复主任务）。用 `userStopSource` 区分用户手动中止，查看冻结批次、同级回执和运行 Tab 确认验收进度。宿主巡检只处理 AI 助手面板中仍打开且首次中断不超过一小时的主任务 Tab；重复自动续跑沿用首次中断时间，关闭的标签不重新创建，超时及旧数据无可靠中断时间时只能显式继续。可用 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=group-watchdog-crash` 在隔离的 VS Code 宿主中复验：两个原 attempt 进入验收、未选中的原主标签恢复一次、已关闭主标签任务不变及群聊中止来源正确。
+
+排查中断卡时，先按卡片更新时间定位 `loop-task-runtime-state-reconciled`，再按逻辑子任务查其后各次派发与验收。旧版 `loop-task-owner-route-rejected` 中的 `pid` 指发起读取的进程。锁持有者需用同次锁的 `holderPid` 或持锁记录确认。
 
 在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 搜索 `loop-plus-persist-failed`、`loop-task-store-update-rejected` 和 `loop-task-store-write-error`；这些错误日志不依赖调试开关。调试开启时还会记录 Loop+ 决策协议、派发、等待、验收和恢复阶段。Loop+ 事件记录 `stage`、固定 `reason`、调度 phase/seq 及运行、待派发、待验收计数；更新和写入拒绝记录阶段、身份拒绝分类、进程 PID 和存储文件名。候选发现失败只记录固定 `reason`，不记录错误正文、路径或私有标识。事件不记录原始异常堆栈、会话 ID 或提示词；部分经过校验的任务/attempt ID 用于关联同一故障链。
 

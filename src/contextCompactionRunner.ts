@@ -642,6 +642,19 @@ export function isAutoContextCompactionCli(cli: string): cli is ContextCompactio
   return isAutomaticContextCompactionCandidate(cli);
 }
 
+async function withActiveCompactionRunner<TResult>(
+  manager: ContextCompactionRunnerManager,
+  { cli, sessionId }: Pick<ContextCompactionPreparedRun, "cli" | "sessionId">,
+  operation: () => Promise<TResult>
+): Promise<TResult> {
+  manager.beginActiveRun(cli, sessionId);
+  try {
+    return await operation();
+  } finally {
+    manager.endActiveRun(cli, sessionId);
+  }
+}
+
 async function executeGrokContextCompaction(
   deps: ContextCompactionRunDeps,
   run: ContextCompactionPreparedRun,
@@ -664,8 +677,7 @@ async function executeGrokContextCompaction(
     localSessionId: resumeSessionId,
   });
   hooks.setStopCurrentTurn(() => runner.dispose());
-  deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-  try {
+  await withActiveCompactionRunner(deps.interactiveRunnerManager, run, async () => {
     const result = await hooks.withCompactionTimeout(runner.compactSession());
     if (!result.compacted || result.sessionId !== resumeSessionId) {
       throw new Error(t("compact.grokNativeUnconfirmed"));
@@ -679,9 +691,7 @@ async function executeGrokContextCompaction(
       tokensBefore: result.tokensBefore,
       tokensAfter: result.tokensAfter,
     });
-  } finally {
-    deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-  }
+  });
   return true;
 }
 
@@ -715,8 +725,7 @@ async function executeCodexContextCompaction(
     configId: codexSelection.configId,
   });
   hooks.setStopCurrentTurn(() => runner.stopAndRebuild());
-  deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-  try {
+  await withActiveCompactionRunner(deps.interactiveRunnerManager, run, async () => {
     const result = await hooks.withCompactionTimeout(runner.compactThread());
     deps.upsertInteractiveMapping(run.cli, run.sessionId, result.threadId, {
       freezePrevious: mappedThreadId,
@@ -736,9 +745,7 @@ async function executeCodexContextCompaction(
       cwd: run.cwd,
       ...(configFingerprint === undefined ? {} : { configFingerprint }),
     });
-  } finally {
-    deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-  }
+  });
   return true;
 }
 
@@ -763,14 +770,9 @@ async function executeClaudeContextCompaction(
   hooks.setStopCurrentTurn(() => runner.stopAndRebuild());
 
   const runClaudeSummaryCompactionFallback = async (): Promise<void> => {
-    const summaryResult = await (async () => {
-      deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-      try {
-        return await hooks.withCompactionTimeout(runner.runForText(buildCompactionPrompt(t)));
-      } finally {
-        deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-      }
-    })();
+    const summaryResult = await withActiveCompactionRunner(deps.interactiveRunnerManager, run, () =>
+      hooks.withCompactionTimeout(runner.runForText(buildCompactionPrompt(t)))
+    );
     const compactionSummary = summaryResult.text.trim() ? summaryResult.text.trim() : null;
     const previousSessionId = summaryResult.sessionId ?? runner.getSessionId() ?? mappedSessionId;
     if (!compactionSummary || !previousSessionId) {
@@ -801,9 +803,8 @@ async function executeClaudeContextCompaction(
     });
 
     hooks.setStopCurrentTurn(() => runner.stopAndRebuild());
-    deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-    try {
-      await hooks.withCompactionTimeout(runner.runStreamed(bootstrap, {
+    await withActiveCompactionRunner(deps.interactiveRunnerManager, run, () =>
+      hooks.withCompactionTimeout(runner.runStreamed(bootstrap, {
         onAssistantDelta: () => {},
         onTrace: () => {},
         onEvent: (event) => {
@@ -826,20 +827,15 @@ async function executeClaudeContextCompaction(
           });
           deps.interactiveRunnerManager.setRunner("claude", run.sessionId, runner, run.thinkingMode, run.interactiveMode, run.selectedModel);
         },
-      }));
-    } finally {
-      deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-    }
+      }))
+    );
   };
 
   let nativeResult: Awaited<ReturnType<typeof runner.compactSession>> | null = null;
   try {
-    deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-    try {
-      nativeResult = await hooks.withCompactionTimeout(runner.compactSession());
-    } finally {
-      deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-    }
+    nativeResult = await withActiveCompactionRunner(deps.interactiveRunnerManager, run, () =>
+      hooks.withCompactionTimeout(runner.compactSession())
+    );
   } catch (error) {
     if (!isClaudeNativeCompactUnsupportedError(error)) {
       throw error;
@@ -1001,38 +997,38 @@ async function executeKimiContextCompaction(
     localSessionId: mappedSessionId,
     env: launch.env,
   });
-  deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-  try {
-    const result = await hooks.withCompactionTimeout(runner.compactSession({
-      onTokenUsageUpdate: (usage) => {
-        if (!canPublishUsage()) return;
-        deps.sendPanelMessage({
-          type: "contextTokenUsage",
-          tabId: run.tabId ?? undefined,
-          tokensInContextWindow: usage.tokensInContextWindow,
-          modelContextWindow: usage.modelContextWindow,
-          contextWindowSource: "kimi-config-window",
-        });
-      },
-    }, {
-      model: launch.modelAlias,
-      thinkingValue: launch.thinkingValue,
-      modeId: launch.modeId,
-    }));
-    if (cancelled || deps.getActiveRunId() !== runId) return false;
-    if (!result.compacted || result.sessionId !== mappedSessionId) {
-      runner.dispose();
-      throw new Error("Kimi Code 压缩未保留原 ACP 会话。");
+  return withActiveCompactionRunner(deps.interactiveRunnerManager, run, async () => {
+    try {
+      const result = await hooks.withCompactionTimeout(runner.compactSession({
+        onTokenUsageUpdate: (usage) => {
+          if (!canPublishUsage()) return;
+          deps.sendPanelMessage({
+            type: "contextTokenUsage",
+            tabId: run.tabId ?? undefined,
+            tokensInContextWindow: usage.tokensInContextWindow,
+            modelContextWindow: usage.modelContextWindow,
+            contextWindowSource: "kimi-config-window",
+          });
+        },
+      }, {
+        model: launch.modelAlias,
+        thinkingValue: launch.thinkingValue,
+        modeId: launch.modeId,
+      }));
+      if (cancelled || deps.getActiveRunId() !== runId) return false;
+      if (!result.compacted || result.sessionId !== mappedSessionId) {
+        runner.dispose();
+        throw new Error("Kimi Code 压缩未保留原 ACP 会话。");
+      }
+      if (originalTabState && !canPublishUsage()) return false;
+      deps.upsertInteractiveMapping(run.cli, run.sessionId, mappedSessionId);
+      deps.appendSystemMessage(`Kimi Code 当前会话上下文压缩已完成：${mappedSessionId}`);
+      completed = true;
+      return true;
+    } finally {
+      if (!completed) cancelled = true;
     }
-    if (originalTabState && !canPublishUsage()) return false;
-    deps.upsertInteractiveMapping(run.cli, run.sessionId, mappedSessionId);
-    deps.appendSystemMessage(`Kimi Code 当前会话上下文压缩已完成：${mappedSessionId}`);
-    completed = true;
-    return true;
-  } finally {
-    if (!completed) cancelled = true;
-    deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-  }
+  });
 }
 
 async function executeZcodeContextCompaction(
@@ -1064,8 +1060,7 @@ async function executeZcodeContextCompaction(
     cancelWait(false);
     runner.cancelTurn();
   });
-  deps.interactiveRunnerManager.beginActiveRun(run.cli, run.sessionId);
-  try {
+  return withActiveCompactionRunner(deps.interactiveRunnerManager, run, async () => {
     const ready = await hooks.withCompactionTimeout(Promise.race([
       deps.interactiveRunnerManager.waitForPendingDisposal("zcode", run.sessionId).then(() => true),
       stoppedWhileWaiting,
@@ -1097,10 +1092,8 @@ async function executeZcodeContextCompaction(
       state: result.state,
       tokensInContextWindow: result.usage?.tokensInContextWindow ?? null,
     });
-  } finally {
-    deps.interactiveRunnerManager.endActiveRun(run.cli, run.sessionId);
-  }
-  return true;
+    return true;
+  });
 }
 
 function resolveContextCompactionStrategy(cli: CliName): ContextCompactionStrategy | undefined {

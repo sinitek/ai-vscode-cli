@@ -9,13 +9,14 @@ import type { PromptRunInput } from "../promptRunTypes";
 import type { PreparedLoopMainExecution } from "./promptRunHandoff";
 
 export type PromptRunExecutionOptions = {
+  loopMainDraftSessionId?: string;
   registerQuestionRun?: (runId: string) => void;
   requireOriginalSession?: boolean;
   prepareOriginalSession?: {
     configId: string;
     codexConfigEvidence: CodexRuntimeConfigEvidence;
     isConfigCurrent: () => boolean;
-    prepare: () => PreparedLoopMainExecution;
+    prepare: () => PreparedLoopMainExecution | Promise<PreparedLoopMainExecution>;
   };
   onOriginalTurnStartRejected?: () => void;
   originalSessionPreparationSignal?: AbortSignal;

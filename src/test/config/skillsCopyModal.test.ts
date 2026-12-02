@@ -130,7 +130,7 @@ test("partial failures retain failed selections and retry never recopies success
   let failGrok = true;
   const harness = createHarness(async (_item, platform) => {
     calls.push(platform);
-    if (platform === "grok" && failGrok) throw new Error("同名技能已存在");
+    if (platform === "grok" && failGrok) throw new Error("目标目录不可写");
   });
   harness.select("OpenCode");
   harness.select("Grok");
@@ -142,7 +142,7 @@ test("partial failures retain failed selections and retry never recopies success
   assert.equal(harness.option("Grok").props.disabled, false);
   assert.equal(harness.option("Grok").props.checked, true);
   const error = descendants(harness.render()).find((node) => node.props.role === "alert");
-  assert.equal(error?.props.children, "Grok：同名技能已存在");
+  assert.equal(error?.props.children, "Grok：目标目录不可写");
   assert.deepEqual(harness.messages, ["已复制 example-skill 到 OpenCode、Codex"]);
   failGrok = false;
   await harness.render().props.onOk();

@@ -62,3 +62,25 @@ test("disabled debug suppresses non-errors and performance logs but preserves er
     fs.rmSync(result.home, { recursive: true, force: true });
   }
 });
+
+test("Loop+ recovery diagnostics persist with debug logging disabled and keep only approved fields", () => {
+  const result = runLoggerScenario(`
+    logger.setDebugLogging(false);
+    await logger.logLoopPlusRecoveryDiagnostic("loop-plus-main-recovery-deferred", {
+      taskId: "task-1", reason: "owner-busy", ownerPid: 123, lockAgeMs: 456,
+      sessionId: "must-not-be-written", rootPrompt: "must-not-be-written",
+    });
+    await logger.logLoopPlusRecoveryDiagnostic("unapproved-event", { taskId: "task-2" });
+  `);
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    const logsDir = path.join(result.home, ".sinitek_cli", "logs");
+    const generalLog = fs.readFileSync(path.join(logsDir, fs.readdirSync(logsDir).find((name) => name.startsWith("sinitek-cli.") && !name.includes("performance"))!), "utf8");
+    assert.match(generalLog, /loop-plus-main-recovery-deferred/);
+    assert.match(generalLog, /"taskId":"task-1"/);
+    assert.match(generalLog, /"ownerPid":123/);
+    assert.doesNotMatch(generalLog, /must-not-be-written|unapproved-event|sessionId|rootPrompt/);
+  } finally {
+    fs.rmSync(result.home, { recursive: true, force: true });
+  }
+});

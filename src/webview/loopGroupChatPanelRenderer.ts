@@ -1,4 +1,5 @@
 import type { LoopGroupChatPanelState } from "./loopGroupChatPanelTypes";
+import { LOOP_PLUS_AUTO_RECOVERY_HINT } from "../loopPlusInterruptionSource";
 
 const STRINGS = {
     title: "Loop 群聊",
@@ -98,15 +99,15 @@ const STRINGS = {
     loopPlusWakeNo: "否",
     loopPlusActivityWaiting: "等待执行结束。主任务没有在生成。",
     loopPlusActivityRunning: "主任务正在处理。",
-    loopPlusActivityAwaitingContinuation: "部分子任务已中断，等待在子任务对话中续跑并通知验收。其他子任务可继续执行和验收。",
+    loopPlusActivityAwaitingContinuation: "部分子任务已中断。五分钟巡检会把失去执行 Tab 的子任务交给主任务验收。",
     loopPlusActivityReviewPending: "已有子任务排队等待验收，当前验收尚未开始。任务不能视为已完成。",
-    loopPlusActivityReviewing: "验收中（{subtask}）。当前验收不表示其它执行已经结束。",
-    loopPlusActivityStopped: "已停止。当前项和队列仍保留，但不会自动验收。",
+    loopPlusActivityReviewing: "{status}（{subtask}）。当前验收不表示其它执行已经结束。",
+    loopPlusActivityStopped: "用户已中止主任务。待验收项已保留，点击继续执行后恢复验收。",
     loopPlusActivityCompleted: "Loop+ 已全部收口。",
     loopPlusActivityIdle: "没有运行、待启动或待验收项。任务尚未标记完成。",
     loopPlusActivityDecomposing: "主任务正在分解子任务。",
-    loopPlusActivityPaused: "自动验收已暂停，需要继续后才会恢复。",
-    loopPlusActivityTaskPaused: "任务已暂停，尚未完成；点击继续执行可恢复。",
+    loopPlusActivityPaused: `上次执行遇到错误。${LOOP_PLUS_AUTO_RECOVERY_HINT}`,
+    loopPlusActivityTaskPaused: `任务已暂停。${LOOP_PLUS_AUTO_RECOVERY_HINT}也可手动继续。`,
     loopPlusInvalid: "Loop+ 快照缺失或损坏（{reason}）。不能把该任务显示成空队列或已完成。",
     participantStatusCompleted: "已完成",
     participantStatusFailed: "执行失败",
@@ -116,6 +117,9 @@ const STRINGS = {
     loopPlusStatusRunning: "运行中",
     loopPlusStatusPending: "待启动",
     loopPlusStatusReviewing: "验收中",
+    loopPlusStatusParallelReviewing: "并行验收中",
+    loopPlusParallelReviewSupported: "支持并行验收",
+    loopPlusParallelReviewUnsupported: "当前 CLI 暂不支持并行验收，仍由主任务照常验收。",
     loopPlusStatusQueued: "待验收",
     loopPlusAcceptancePassed: "验收成功",
     loopPlusAcceptanceFailed: "验收失败",
@@ -152,14 +156,9 @@ export function getStrings(): LoopGroupChatPanelStrings {
 export function buildLoopGroupChatPanelTitle(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   const title = state.loopPlus ? strings.titleLoopPlus : strings.title;
   const taskId = state.task.id.trim();
-  if (!taskId) {
-    return title;
-  }
-  const shortTaskId = taskId.length > 12 ? taskId.slice(0, 12) : taskId;
-  return `${title}: ${shortTaskId}`;
+  return taskId ? `${title}: ${taskId.length > 12 ? taskId.slice(0, 12) : taskId}` : title;
 }
 
-/** Shared by the initial HTML and every content patch. */
 export function buildLoopGroupChatPanelHeading(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   return state.loopPlus ? strings.titleLoopPlus : strings.title;
 }

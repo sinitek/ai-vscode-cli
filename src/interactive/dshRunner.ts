@@ -9,6 +9,7 @@ import {
 import { killProcessTree } from "./codexRunnerProcess";
 import { resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
+import { createProcessTerminationController } from "../cli/processTermination";
 import {
   acceptDshIncrementalText,
   assertAdvertisedDshModel,
@@ -39,7 +40,6 @@ import {
   formatDshRpcError,
   isDshResumableSessionId,
   parseDshJsonRpcLine,
-  planDshProcessTreeStop,
   projectDshToolUpdate,
   readDshConfigOption,
   readDshConfigOptions,
@@ -77,7 +77,7 @@ export type DshChild = {
   exitCode: number | null;
   signalCode: NodeJS.Signals | null;
   kill: (signal?: NodeJS.Signals) => boolean;
-  once: (event: "error" | "close", listener: (...args: unknown[]) => void) => unknown;
+  once(event: "error" | "close" | "exit" | "spawn", listener: (...args: unknown[]) => void): unknown;
   on?: (event: "error" | "close", listener: (...args: unknown[]) => void) => unknown;
 };
 
@@ -156,6 +156,7 @@ export class DshInteractiveRunner {
   private child: DshChild | null = null;
   private reader: CodexAppServerNdjsonReader | null = null;
   private childClose: Promise<void> = Promise.resolve();
+  private termination: ReturnType<typeof createProcessTerminationController> | null = null;
   private readonly pending = new Map<string, PendingRequest>();
   private nextId = 1;
   private sessionId: string | null = null;
@@ -163,7 +164,6 @@ export class DshInteractiveRunner {
   private lastResumed = false;
   private closed = false;
   private failed: Error | null = null;
-  private shutdownStarted = false;
   private promptInFlight = false;
   private turnCancelled = false;
   private turnEpoch = 0;
@@ -177,7 +177,6 @@ export class DshInteractiveRunner {
   private lastTaskListSignature = "";
   private readonly retiredMessageIds = new Set<string>();
   private readonly retiredToolCallIds = new Set<string>();
-  private readonly shutdownTimers: NodeJS.Timeout[] = [];
   private stderrTextBuffer = "";
   private childEnv: NodeJS.ProcessEnv = {};
 
@@ -390,10 +389,7 @@ export class DshInteractiveRunner {
   }
 
   public dispose(): void {
-    if (this.closed) {
-      this.stopTimers();
-      return;
-    }
+    if (this.closed) return;
     this.writeShutdownAttempts();
     this.fail(new DshProtocolError("DSH runner disposed", "disposed"));
   }
@@ -423,6 +419,13 @@ export class DshInteractiveRunner {
       throw spawnError;
     }
     this.child = child;
+    const killTree = this.options.killTreeImpl ?? ((target, signal) =>
+      killProcessTree(target as ChildProcess, signal, { platform }));
+    this.termination = createProcessTerminationController(child, {
+      platform,
+      graceMs: this.options.shutdownGraceMs ?? DSH_SHUTDOWN_GRACE_MS,
+      requestStop: (signal) => killTree(child, signal),
+    });
     this.childClose = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.stderr?.on("data", (chunk: Buffer | string) => {
       this.appendStderr(chunk);
@@ -432,7 +435,6 @@ export class DshInteractiveRunner {
       this.fail(processError);
     });
     child.once("close", () => {
-      this.stopTimers();
       if (!this.closed) {
         const detail = String(child.exitCode ?? child.signalCode ?? "closed");
         const stderr = this.stderrText();
@@ -812,81 +814,24 @@ export class DshInteractiveRunner {
   }
 
   private fail(error: Error): void {
-    if (this.closed) {
-      this.stopTimers();
-      return;
-    }
+    if (this.closed) return;
     this.failed = this.failed ?? error;
     this.closed = true;
     this.turnCancelled = true;
     this.turnOpen = false;
     this.activeHandlers = null;
     this.promptInFlight = false;
-    this.stopTimers();
     this.reader?.close();
     for (const pending of this.pending.values()) {
       pending.reject(this.failed);
     }
     this.pending.clear();
-    this.shutdownChild();
-  }
-
-  private shutdownChild(): void {
-    const child = this.child;
-    if (!child || this.shutdownStarted) {
-      return;
-    }
-    this.shutdownStarted = true;
-    try {
-      if (child.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
-        child.stdin.end();
-      }
-    } catch {
-      // Signal escalation still runs when stdin is already closed.
-    }
-    const platform = this.options.platform ?? process.platform;
-    const killTree = this.options.killTreeImpl ?? ((target, signal) => killProcessTree(target as ChildProcess, signal, { platform, processGroup: platform !== "win32" }));
-    if (isChildSettled(child)) {
-      return;
-    }
-    const initial = planDshProcessTreeStop(platform, child.pid ?? 0, "initial");
-    if (!initial) {
-      return;
-    }
-    if (initial.kind === "taskkill") {
-      killTree(child, "SIGKILL");
-      return;
-    }
-    killTree(child, initial.signal);
-    if (isChildSettled(child)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (!isChildSettled(child)) {
-        const escalate = planDshProcessTreeStop(platform, child.pid ?? 0, "escalate");
-        if (escalate?.kind === "signal") {
-          killTree(child, escalate.signal);
-        }
-      }
-    }, this.options.shutdownGraceMs ?? DSH_SHUTDOWN_GRACE_MS);
-    timer.unref?.();
-    this.shutdownTimers.push(timer);
-  }
-
-  private stopTimers(): void {
-    for (const timer of this.shutdownTimers) {
-      clearTimeout(timer);
-    }
-    this.shutdownTimers.length = 0;
+    this.termination?.shutdown();
   }
 }
 
 function requestKey(id: unknown): string {
   return typeof id === "number" ? `#n:${id}` : `#s:${String(id)}`;
-}
-
-function isChildSettled(child: DshChild): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
 }
 
 function defaultDshSpawn(

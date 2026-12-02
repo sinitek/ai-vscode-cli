@@ -61,6 +61,7 @@ export type LoopSubtaskCleanupResult =
 
 export type LoopSubtaskExecutionRoot = {
   cwd: string;
+  workspaceCwd: string;
   dispose: () => LoopSubtaskCleanupResult;
   /** Recheck the original physical directory before using a retained capability. */
   assertCurrent: () => void;
@@ -116,6 +117,7 @@ export function createLoopSubtaskExecutionRoot(
 
   return {
     cwd,
+    workspaceCwd: workspaceRoot,
     assertCurrent: () => {
       assertExecutionRootIdentity(cwd, rootIdentity);
       for (const entry of linkedEntries) {

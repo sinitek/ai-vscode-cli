@@ -1,7 +1,14 @@
+import {
+  getLoopPlusDefaultAcceptanceCriteria,
+  normalizeLoopPlusAcceptanceCriterionResults,
+  type LoopPlusAcceptanceCriterionResult,
+} from "./loopPlusAcceptancePolicy";
+
 export type LoopAcceptanceCheck = {
   name: string;
   passed: boolean;
   detail?: string;
+  criteria?: LoopPlusAcceptanceCriterionResult[];
 };
 
 export type LoopRoundSummary = {
@@ -65,12 +72,17 @@ export function normalizeLoopAcceptanceChecks(value: unknown): LoopAcceptanceChe
       if (!item || typeof item !== "object") {
         return null;
       }
-      const check = item as { name?: unknown; passed?: unknown; detail?: unknown };
+      const check = item as { name?: unknown; passed?: unknown; detail?: unknown; criteria?: unknown };
       const name = typeof check.name === "string" && check.name.trim() ? check.name.trim() : "acceptance";
+      const criteria = check.criteria === undefined
+        ? undefined
+        : normalizeLoopPlusAcceptanceCriterionResults(check.criteria, getLoopPlusDefaultAcceptanceCriteria(name));
+      if (check.criteria !== undefined && !criteria) return null;
       return {
         name,
         passed: check.passed === true,
         detail: typeof check.detail === "string" ? check.detail : undefined,
+        ...(criteria ? { criteria } : {}),
       };
     })
     .filter((item): item is LoopAcceptanceCheck => item !== null);

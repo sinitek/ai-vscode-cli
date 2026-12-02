@@ -243,7 +243,7 @@
 - 长期规避：在导出流程中将介绍图登记为标准 `Microsoft.VisualStudio.Services.Screenshots.1` 可寻址资产，只修改 VSIX 内 README 为该版本的 Gallery `assetbyname` HTTPS 地址；不改仓库 README，不依赖额外图床。新增本地图必须更新 `README_IMAGE_ASSETS`，遗漏登记或缺图阻止导出。
 - 验证方式：运行导出和发布脚本单测，再真实导出检查 README、`extension.vsixmanifest` 与 JPEG 字节；维护者升级版本并发布后，匿名请求新版本图片 URL，确认 HTTP 200、图片类型和实际市场展示。本地 ZIP 验证不等于已部署生效。
 
-## 角色表单模式切换须先失效再完整同步
+## 群聊测试须等待加载握手
 
 - 群聊宿主在收到 `loopGroupChatChat:domReady` 后才发布待推送状态。夹具应等待或显式发送当前代次的握手，再注入群聊操作；不能用 `setImmediate` 推断 Webview 已就绪。Node 夹具不证明真实扩展宿主或 CLI 行为。
 
@@ -350,23 +350,23 @@
 ### 关联资料
 - `src/config/lobehubSkillMarket.ts`
 
-## LobeHub Skills 市场安装会替换同名目录
+## 全局 Skills 安装和复制会替换同名目录
 
 - 状态：有效
 - 首次发现：2026-10-17
-- 适用范围：配置页 Skills 市场下载安装
+- 适用范围：配置页 Skills 市场、本地 ZIP 导入和跨 CLI 复制
 
 ### 现象
 - 再次安装同名技能后，目标 CLI 全局目录里的旧技能内容消失。
 - 如果把同名路径做成指向外部目录的符号链接，错误地递归删除会连带删除链接目标。
 
 ### 根因
-- 市场安装按产品要求先删除已有同名目录，再写入新技能。
-- `fs.rm` 直接作用于符号链接时，可能跟随链接删除目标；安装前必须先 `lstat`，链接只 `unlink`。
+- 安装和跨 CLI 复制都按完整目录替换，旧目录独有的文件随替换移除。
+- 源技能和目标技能可能通过符号链接共享同一个实际目录。再次复制时可直接返回成功，避免生成循环链接。
 
 ### 长期规避
-- 只在 `installCliSkillDirectory` 中替换同名技能。CLI 之间的 `copyCliSkill` 仍然拒绝覆盖。
-- 删除已有目标时，符号链接只删除链接本身，不删除链接指向的外部目录或文件。
+- `installCliSkillDirectory` 和 `copyCliSkill` 共用替换流程：先完整复制到同卷临时目录，再移走旧条目并放入新目录。新目录放入失败时尝试恢复旧条目，恢复失败时保留备份用于排查。
+- 移走目标符号链接时移动的是链接本身，链接指向的内容保留原样。
 
 ### 验证方式
 - `npm run build`
@@ -389,15 +389,18 @@
 
 ### 根因
 - 已打开面板每次 `update()` 都重写 `webview.html`。文档重载会重建弹窗 DOM；即使随后用 `getState()` 恢复，连续刷新或输入法组字仍可能把草稿写成空字符串。
+- 使用局部更新后也可能重现类似现象。新澄清表单曾直接盖住正在编辑的弹窗，单看 `activeElement` 仍是原输入框。进度与操作按钮共用更新区域时，一次更新还会移除鼠标已按下的按钮。每次更新重建模型选择框会打断原生选择操作。
 
 ### 长期规避
 - 首次打开才写入 HTML。之后用 `loopGroupChatChat:contentPatch` 只替换顶栏、侧栏、时间线和模型选择。
 - 不要在补丁里改补充需求、继续执行或我要提问的输入框。同一 `interactionId` 的澄清表单保持原 DOM。
 - 整页重载仍要在写入默认空文案之前恢复已保存草稿。
+- 独立更新进度控件。宿主快照只更新有变化的模型配置。待展示的澄清按 `interactionId` 跟随最新状态，在已有弹窗全部关闭后挂载。
 
 ### 验证方式
 - `npm run build`
 - `node --test dist/test/loop/loopGroupChatPanel.test.js dist/test/loop/loopGroupChatCoordinator.test.js`
+- `node --test scripts/loop_plus_continue_refresh_smoke.cjs` 使用 Playwright Chromium。验证后台气泡到达、原输入节点和选区保留，并用 `elementFromPoint` 检查用户仍能点到输入框。
 
 ### 关联资料
 - `src/webview/loopGroupChatPanel.ts`
@@ -516,7 +519,7 @@
 - 只要还有 Tab 处于流水状态，Webview 每 60 秒请求宿主复核。
 - 宿主确认任务已结束且没有新的无关运行后，清掉本地流水标记；没有任何流水后停止这轮检测。
 - 不要在任务仍是 `running` / `pending`，或当前 Tab 正在执行不带该任务 ID 的新提示时清掉流水。
-- 主任务没有直接 CLI 进程不等于已停止。等待子任务或下一轮期间，复用宿主的活动任务归属恢复主任务标签；不要用父任务归属点亮空闲子任务，也不要让旧停止标记切断仍有活动投影的主任务复核。
+- 如果后台主标签在单轮结束后熄灭、点开又亮，按顺序重放父任务校准、该标签的 `runStatus:end` 和一次任务记录暂不可读的校准。等待期间核对 `loopTaskRunning`、活动主任务绑定和停止按钮。`runningTabStartedAtById` 只记录 CLI 轮次。真实父任务终态与空闲子任务分别验证。
 
 ### 验证方式
 - `node --test dist/test/session/conversationTabRunningFlow.test.js dist/test/session/conversationTabLock.test.js`
@@ -1023,7 +1026,7 @@ rm -r "$result_directory"
 
 - 真实 Extension Development Host 已验证 `ms-settings:notifications` 打开、首次引导持久化、原生状态查询及通知调用无报错；用户另行确认关闭免打扰后实际看到了横幅。
 - 浏览器验证覆盖 Windows 关闭/查询失败状态、窄面板、Mac 首次授权和 Linux 隐藏授权按钮；这些验证不能替代 Windows 原生展示确认。
-- 完整验收记录：[Windows 通知状态与首次设置引导](../exec-plans/completed/2026-11/2026-11-05-docs-windows-notification-settings.md)。
+- 完整验收记录：[Windows 通知状态与首次设置引导](../exec-plans/completed/2026-11/2026-11-05-feature-windows-notification-settings.md)。
 
 ## DSH 关闭后恢复不能按 Tab ID 选择隔离目录
 
@@ -3051,6 +3054,6 @@ rm -r "$result_directory"
 
 按任务和同一时间窗核对 `loop-plus-consumer-failed`、普通存储拒绝原因及目标任务的 `seenAttempts`。若已出现 `reviewed / failed / repairRequired`，验收结论已落盘，待办是同一逻辑子任务的返工。单独的 `identity-lock-present` 日志无法识别持锁方或哪一步写入受阻。
 
-`loop-plus-acceptance-commit-busy` 表示当前消费者仍在等待身份锁。短时退避结束后由分钟巡检唤醒。父任务真正暂停时，群聊和主 Tab 可续跑，运行中的子任务继续独立收尾。针对验收、返工、停止以及快照变化的隔离回归见 `src/test/extensionHost/loopPlusHandoffContracts.test.ts`。
+`loop-plus-consumer-failed` 新诊断包含 `decisionKind`、`stage`、固定原因类别和调度快照计数，不包含异常正文。若随后出现 `loop-plus-pause-commit-retry` 且 `reason=identity-lock-present`，暂停状态仍在等待身份锁释放；宿主按递增退避持续重试，最长间隔 30 秒，只有持久化确认后才发送暂停通知。不要手工清锁或改写任务文件。若 `result=superseded`，表示父任务身份或调度快照已经变化，先核对最新任务记录及其它执行宿主，不要把旧暂停意图覆盖到新状态。若出现 `loop-plus-consumer-commit-retry`，则是消费者在确认快照后续接已提交队列，按同任务 ID 关联阶段与重试结果，不要重复派发。
 
 `loop-plus-acceptance-commit-busy` 表示当前消费者仍在等待身份锁。短时退避结束后由分钟巡检唤醒。父任务真正暂停时，群聊和主 Tab 可续跑，运行中的子任务继续独立收尾。针对验收、返工、停止以及快照变化的隔离回归见 `src/test/extensionHost/loopPlusHandoffContracts.test.ts`。

@@ -3,7 +3,7 @@
 - 日期：2026-11-28
 - 类型：bugfix
 - 状态：completed
-- 关联计划 `../../active/2026-11-28-bugfix-loop-subtask-minute-watchdog.md` 负责子任务失联核实。本计划处理已经确认中断或没有在途执行的父调度。
+- 关联计划 `2026-11-28-bugfix-loop-subtask-minute-watchdog.md` 负责子任务失联核实。本计划处理已经确认中断或没有在途执行的父调度。
 
 ## 目标与验收
 

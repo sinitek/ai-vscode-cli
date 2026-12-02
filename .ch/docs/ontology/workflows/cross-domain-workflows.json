@@ -52,6 +52,13 @@
         },
         {
           "order": 3,
+          "actor": "plugin.extension_host",
+          "action": "在正确分层内实现并连接 CLI、Webview 或会话改动",
+          "object": "plugin.chat_panel",
+          "result": "plugin.cli_session"
+        },
+        {
+          "order": 4,
           "actor": "harness.memory",
           "action": "记录验证、文档同步和是否需要上提长期记忆",
           "object": "harness.execution_plan",

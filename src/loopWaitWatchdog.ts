@@ -1,16 +1,11 @@
-import { performance } from "node:perf_hooks";
-
 export const LOOP_WAIT_WATCHDOG_INTERVAL_MS = 5 * 60 * 1000;
-export const LOOP_WAIT_WATCHDOG_TICK_MS = 60 * 1000;
 
 /** 每个宿主共用一个巡检时钟；单个任务检查失败不影响其它检查。 */
 export function startLoopWaitWatchdog(
-  waitChecks: readonly (() => void)[],
+  checks: readonly (() => void)[],
   onError: (error: unknown) => void,
-  minuteChecks: readonly (() => void)[] = [],
 ): () => void {
   let disposed = false;
-  let lastWaitCheckAt = performance.now();
   const runCheck = (check: () => void): void => {
     if (disposed) return;
     try {
@@ -20,12 +15,8 @@ export function startLoopWaitWatchdog(
     }
   };
   const timer = setInterval(() => {
-    for (const check of minuteChecks) runCheck(check);
-    const now = performance.now();
-    if (now - lastWaitCheckAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS) return;
-    lastWaitCheckAt = now;
-    for (const check of waitChecks) runCheck(check);
-  }, LOOP_WAIT_WATCHDOG_TICK_MS);
+    for (const check of checks) runCheck(check);
+  }, LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   timer.unref();
   return () => {
     disposed = true;

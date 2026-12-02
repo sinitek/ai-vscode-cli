@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
 import { renderPromptRuleIndex } from "../promptRuleIndex";
 import * as path from "path";
 import type { CliName, ThinkingMode } from "../cli/types";
@@ -20,7 +21,7 @@ import { buildLoopBlockerDiagnosticFailure, LOOP_BLOCKER_EXAMPLE } from "../loop
 import { buildLoopBlockerRecoveryClarification } from "../loopBlockerRecovery";
 import { ORCHESTRATOR_CLARIFICATION_LIMIT } from "../orchestratorClarification";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
-import { LOOP_WAIT_WATCHDOG_TICK_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isLoopMainAiFailureLimitReached } from "../loopMainFailure";
 import { appendLoopSubtaskFailureEvidence, describeLoopSubtaskError, getLoopSubtaskFailureLines } from "../loopSubtaskFailure";
 import { getErrorInfo } from "../promptRetry";
@@ -179,6 +180,7 @@ export async function resolveLoopTaskAtCreationBoundary<T>(options: {
   prepareRunner: () => Promise<void>;
   readTask: (taskId: string) => T | null;
   isReusableContinuation: (task: T) => boolean;
+  isMissingCandidateFallbackAllowed?: (candidateId: string) => boolean;
   allowFallbackCreation: boolean;
   assertNewTaskAvailable: () => void;
   createTask: () => T;
@@ -186,6 +188,13 @@ export async function resolveLoopTaskAtCreationBoundary<T>(options: {
 }): Promise<{ task: T | null; created: boolean }> {
   await options.prepareRunner();
   const candidate = options.candidateId ? options.readTask(options.candidateId) : null;
+  if (isHistoricalDepartmentTask(candidate)) {
+    return { task: null, created: false };
+  }
+  if (!candidate && options.candidateId && options.isMissingCandidateFallbackAllowed
+    && !options.isMissingCandidateFallbackAllowed(options.candidateId)) {
+    return { task: null, created: false };
+  }
   if (candidate && options.isReusableContinuation(candidate)) {
     return { task: candidate, created: false };
   }
@@ -302,6 +311,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     assertClassicLoopTask(task);
     assertClassicLoopTask(readLoopTaskRecord(task.id));
     const requirementsAtStart = [...(task.supplementalRequirements ?? [])];
+    const batchInFlight = task.subTasks.some(item => item.status === "running")
+      || [...waitingBatches.values()].some(batch => batch.taskId === task.id);
+    const settledRounds = batchInFlight ? [] : [...task.rounds];
     let mainStatus: TaskRunStatus;
     try {
       mainStatus = await runLoopRound({
@@ -408,7 +420,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       const paused = updateLoopTaskRecord(task.id, { status: "needs-review", finalSummary: "当前没有可等待的活动子任务，请复核后继续。" });
       return { status: "needs-review", task: paused ?? latestAfterRun, decision };
     }
-    return applyLoopMainDecisionForRun(task.id, prepareBlockerRecoveryDecision(latestAfterRun, decision));
+    return applyLoopMainDecisionForRun(task.id, prepareBlockerRecoveryDecision(latestAfterRun, decision),
+      active.length || hasWaitingBatch ? [] : settledRounds);
   }
 
   function prepareBlockerRecoveryDecision(task: LoopTaskRecord, decision: LoopMainDecision): LoopMainDecision {
@@ -425,6 +438,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   function applyLoopMainDecisionForRun(
     taskId: string,
     decision: LoopMainDecision,
+    settledRounds: LoopTaskRecord["rounds"],
   ): LoopMainDecisionRunResult {
     updateLoopTaskRecord(taskId, {
       ...buildResetLoopMainAiFailureState(),
@@ -434,7 +448,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       decision = { ...decision, finalSummary: appendLoopSubtaskFailureEvidence(decision.finalSummary,
         getLoopSubtaskFailureLines(readLoopTaskRecord(taskId)?.subTasks ?? [])) };
     }
-    const decisionResult = applyLoopMainDecision(taskId, decision);
+    const decisionResult = applyLoopMainDecision(taskId, decision, settledRounds);
     if (decisionResult.status === "completed") {
       return { status: "completed", task: decisionResult.task, decision };
     }
@@ -736,7 +750,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           }
           const execution = subtaskExecutions.get(subtaskKey(task.id, subtask.id));
           if (!execution) continue;
-          if (execution.startedAt === null || Date.now() - execution.startedAt < LOOP_WAIT_WATCHDOG_TICK_MS
+          if (execution.startedAt === null || Date.now() - execution.startedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
             || !execution.tabId || isInvocationActive?.(execution.tabId) !== false) {
             active = true;
             continue;
@@ -999,7 +1013,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const key = subtaskKey(options.task.id, options.subtask.id);
     const existing = subtaskRuns.get(key);
     if (existing) return existing;
-    if (readLoopTaskRecord(options.task.id)?.subTasks.find((item) => item.id === options.subtask.id)?.status === "skipped") return "stopped";
+    if (latestTask?.subTasks.find((item) => item.id === options.subtask.id)?.status === "skipped") return "stopped";
     const cancellation = new AbortController();
     subtaskCancellations.set(key, cancellation);
     const signal = options.signal ? AbortSignal.any([options.signal, cancellation.signal]) : cancellation.signal;
@@ -1399,6 +1413,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     ].filter(Boolean).join("\n");
   }
 
+  const classicProgressInstruction = LOOP_PROGRESS_ESTIMATE_INSTRUCTION
+    + " 按本批子任务汇报另填 batchDelivery：全部有有效交付填 all，部分有交付填 partial，全无交付、仅失败或仍需返工填 none。";
+
   function buildLoopMainModelPrompt(
     rootPrompt: string,
     task: LoopTaskRecord,
@@ -1419,7 +1436,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       "以当前任务记录与子任务汇报判断完成。定时巡检交回失联子任务时，先核对已有报告与产物，确认验收或派发续接。常规回合依照子任务汇报推进。简单且符合条件的小事可直办。优先并发可独立推进的工作。已有验证仅补缺口；用户或项目明确要求的独立验证必须有对应汇报。",
       "历史任务列表已过期，省略 Tasklist、todo 与计划工具，只输出本轮决策。",
       `只回一个 JSON。status=continue 时给 1–${subtaskMax} 个自包含子任务，提供 title 和至少 ${LOOP_SUBTASK_PROMPT_MIN_LENGTH} 个字符的 prompt。按协议更新任务记录和主沟通文件。blocked 给完整 blocker，clarify 给 clarification.formFields。`,
-      "每次给非负整数 estimatedRemainingRounds、整数 progressPercent；首次拆分进度为 0。completed 给进度 100、剩余 0、answerConclusion 和 finalSummary，其余进度 0–99。",
+      `每次给非负整数 estimatedRemainingRounds。批次结束后未完成时，${classicProgressInstruction} 首次拆分保持 0。completed 给进度 100、剩余 0、answerConclusion 和 finalSummary。`,
       ...getLoopSubtaskFailureLines(task.subTasks), ...buildLoopSupplementalRequirementsLines(task),
       ...(normalizedContinuePrompt ? ["本次继续指令：", normalizedContinuePrompt] : []), "原始目标：", rootPrompt,
     ].join("\n");
@@ -1464,7 +1481,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       "13. 除符合条件的简单任务直办外，主任务负责拆分、派发、协调和根据汇报判断进度。子任务遵循项目既有规则自主完成工作，不额外强制实施步骤、设计流程或测试流程。",
       "14. 简单任务直办完成后可直接返回 completed，estimatedRemainingRounds=0，如实说明操作结果，不虚构子任务或验收结论；其它实现工作返回 JSON 后由程序启动子任务。",
       "15. 输出必须是一个 JSON 对象，不要包裹 markdown，不要输出额外解释。",
-      "16. 总体进度 progressPercent 根据原始目标、全部补充需求、已结束批次的子任务汇报和剩余工作判断，不按子任务数量或批次数计算，也不为估算进度执行验收。首次拆分保持 0；只在一个批次全部结束、准备下一批次的主任务决策时重新估算，补充需求可使进度重新校准。未完成时为 0–99 的整数，仅 completed 为 100。",
+      `16. 仅在批次全部结束后按汇报重估，不为估进度增加验收。${classicProgressInstruction}`,
       "",
       "JSON 协议：",
       '{"status":"completed","progressPercent":100,"estimatedRemainingRounds":0,"answerConclusion":"根据子任务汇报直接回答用户原始问题","finalSummary":"根据全部子任务汇报归纳完成内容与交付结果"}',
@@ -1478,13 +1495,13 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           { id: "stable-id-b", title: "子任务B标题", writeFiles: ["docs/b.md"], prompt: "背景与目标：完成 B。遵循项目既有规则，自主选择实施方式并汇报完成情况。" },
         ].slice(0, subtaskMax),
       }),
-      '{"status":"continue","progressPercent":75,"estimatedRemainingRounds":1,"subtasks":[{"id":"required-tests","title":"执行用户或项目规则要求的测试","prompt":"用户要求或项目规则要求任务完成后运行相关测试。请作为独立测试子任务按该要求执行，并汇报结果、失败或阻塞；不要扩大到未要求的检查。"}]}'] : []),
+      '{"status":"continue","batchDelivery":"all","progressEstimate":{"delivered":3,"implementation":0,"verification":2,"rework":1},"estimatedRemainingRounds":1,"subtasks":[{"id":"required-tests","title":"执行用户或项目规则要求的测试","prompt":"用户要求或项目规则要求任务完成后运行相关测试。请作为独立测试子任务按该要求执行，并汇报结果、失败或阻塞；不要扩大到未要求的检查。"}]}'] : []),
       JSON.stringify({ status: "blocked", blocker: LOOP_BLOCKER_EXAMPLE, finalSummary: LOOP_BLOCKED_SUMMARY_EXAMPLE }),
       '{"status":"clarify","estimatedRemainingRounds":2,"finalSummary":"需要用户确认范围后再拆分","clarification":{"title":"需要确认需求","instruction":"以下选择会改变后续拆分，请补充后继续。","submitLabel":"提交","cancelLabel":"拒绝","formFields":[{"id":"scope","label":"本次范围","type":"radio","required":true,"options":[{"label":"只改接口","value":"api"},{"label":"接口和调用方一起改","value":"api-and-callers"}]}]}}',
       "",
       "字段要求：",
       "- status 只能是 completed、continue、blocked、clarify。",
-      "- 每次返回都提供 progressPercent；未完成时必须是 0–99 的整数，completed 时为 100。不要直接修改任务记录中的进度字段，由宿主在有效决策提交时保存。",
+      "- 首次拆分进度为 0。批次全部结束且整体任务仍在进行时，给出 batchDelivery 和 progressEstimate。进度字段仅由宿主写入，completed 时为 100。",
       "- 每次返回都必须提供 estimatedRemainingRounds；含义是从当前决策之后预计还需要多少个主任务进度判断轮/子任务批次才能 completed，必须是非负整数。",
       "- status=completed 时提供 estimatedRemainingRounds=0、answerConclusion 和 finalSummary；不要求 acceptance、requirementCoverage 或 roundSummaries，不进行主模型验收。",
       "- answerConclusion 用于直接回答用户原始问题，应尽量简短明确；finalSummary 用于整体完成说明和交付总结。",

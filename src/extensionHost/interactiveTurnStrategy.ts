@@ -40,6 +40,7 @@ export type InteractiveAssistantChunkOptions = {
 export type InteractiveTurnAttemptPort = {
   readonly originalCodexThreadTurn?: import("../interactive/codexRunner").OriginalCodexThreadTurn;
   readonly loopPlusMain?: CodexStreamHandlers["loopPlusMain"];
+  readonly loopPlusReviewBinding?: CodexStreamHandlers["loopPlusReviewBinding"];
   readonly cli: InteractiveTurnCli;
   readonly tabId: string;
   readonly runId: string;

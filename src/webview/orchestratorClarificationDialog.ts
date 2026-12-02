@@ -42,7 +42,7 @@ export function renderOrchestratorClarificationDialog(
 
 export function orchestratorClarificationDialogScript(): string {
   return `${humanInteractionOtherChoiceScript()}
-      function bindOrchestratorClarificationDialog(options) {
+      function bindOrchestratorClarificationDialog() {
         const backdrop = document.getElementById("clarificationDialogBackdrop");
         const form = document.getElementById("clarificationDialogForm");
         if (!backdrop || !form) {
@@ -161,12 +161,10 @@ export function orchestratorClarificationDialogScript(): string {
           });
         }
         const first = form.querySelector("[data-clarify-field]");
-        const shouldFocus = !options || options.focus !== false;
-        if (shouldFocus && first && typeof first.focus === "function") {
+        if (first && typeof first.focus === "function") {
           first.focus();
         }
       }
-      bindOrchestratorClarificationDialog();
 `;
 }
 

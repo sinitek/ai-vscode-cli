@@ -163,6 +163,19 @@ test("parses classic Loop progress without requiring acceptance and rejects inva
     assert.equal(host.parseLoopMainDecision(JSON.stringify({ ...decision, progressPercent })), null);
   }
   assert.equal(host.parseLoopMainDecision(JSON.stringify(decision))?.progressPercent, undefined);
+  const estimate = { delivered: 3, implementation: 0, verification: 2, rework: 3 };
+  const parseEstimate = (progressEstimate: unknown) => host.parseLoopMainDecision(JSON.stringify({ ...decision, progressPercent: 95, progressEstimate }));
+  for (const batchDelivery of ["none", "partial", "all"]) {
+    assert.equal(host.parseLoopMainDecision(JSON.stringify({ ...decision, batchDelivery, progressEstimate: estimate }))?.batchDelivery, batchDelivery);
+  }
+  assert.equal(host.parseLoopMainDecision(JSON.stringify({ ...decision, batchDelivery: true, progressEstimate: estimate })), null);
+  assert.equal(parseEstimate(estimate)?.progressPercent, 37);
+  assert.equal(parseEstimate({ ...estimate, implementation: 2 })?.progressPercent, 30);
+  assert.equal(parseEstimate({ ...estimate, delivered: 0 })?.progressPercent, 0);
+  assert.equal(parseEstimate({ ...estimate, verification: 0, rework: 0 })?.progressPercent, 99);
+  for (const invalid of [null, [], {}, { ...estimate, extra: 1 }, { ...estimate, rework: -1 }, { ...estimate, delivered: 0.1 }, { ...estimate, verification: "2" }, { ...estimate, delivered: Number.MAX_SAFE_INTEGER }, { delivered: 0, implementation: 0, verification: 0, rework: 0 }]) {
+    assert.equal(parseEstimate(invalid), null);
+  }
   assert.equal(host.parseLoopMainDecision(JSON.stringify({
     status: "blocked", progressPercent: 55, finalSummary: "等待外部依赖",
   }))?.progressPercent, 55);

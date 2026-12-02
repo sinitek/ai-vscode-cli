@@ -75,7 +75,6 @@ export interface LoopPlusDecisionStrategyPort {
   persistSnapshot(): void;
   applyNextStepPlan(plan: LoopPlusNextStepPlan | undefined): void;
   persistEstimatedRounds(decision: LoopPlusDecision): void;
-  persistProgressPercent(decision: LoopPlusDecision): void;
   noteWaiting(runningCount: number): void;
   pauseForReview(message: string, summary?: string): void;
   armCloseout(): void;
@@ -138,13 +137,14 @@ export function loopPlusAcceptVerdicts(
       return null;
     }
     if (review.acceptance === "cancelled" && !review.reason?.trim()) return null;
-    if (review.acceptance === "failed" && (!review.subtaskIds?.length && !review.noRepairReason?.trim())) return null;
     verdicts.push({
       eventId,
       acceptance: review.acceptance,
-      ...(review.acceptance === "cancelled" ? { reason: review.reason } : {}),
-      ...(review.noRepairReason ? { noRepairReason: review.noRepairReason } : {}),
-      ...(review.acceptance === "failed" && review.subtaskIds?.length ? { repairRequired: true } : {}),
+      ...(review.reason ? { reason: review.reason } : {}),
+      ...(review.checks ? { checks: review.checks } : {}),
+      ...(review.acceptancePlanResults ? { acceptancePlanResults: review.acceptancePlanResults } : {}),
+      ...(review.repairGuidance ? { repairGuidance: review.repairGuidance } : {}),
+      ...(review.acceptance === "failed" ? { repairRequired: true } : {}),
     });
   }
   return verdicts;
@@ -313,7 +313,6 @@ export function* loopPlusAcceptanceSteps(
   }
   if (!(yield* commitAcceptanceStep(() => acknowledgeDecisionReports(port, decision)))) return port.protocolMiss(true);
   port.acknowledgeUserMessages(step.userMessageCount);
-  yield () => port.persistProgressPercent(decision);
   port.recordAcceptancePlanFeedback?.(decision);
   const dispatched = yield* commitAcceptanceStep(() => port.dispatchSubtasks(decision.subtasks ?? [], controlPlan));
   if (dispatched.controlFailure) return port.protocolMiss(false, dispatched.controlFailure);

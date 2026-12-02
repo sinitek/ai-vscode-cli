@@ -12,7 +12,7 @@ import {
 } from "../../extensionHost/loopPlusDiagnostics";
 
 test("interruption source keeps only a known phase and reason", () => {
-  assert.equal(classifyLoopPlusInterruption({ status: "stopped" }), "user-stop");
+  assert.equal(classifyLoopPlusInterruption({ status: "stopped" }), "runtime-interrupted");
   assert.equal(classifyLoopPlusInterruption({ status: "error", userStopSource: "group-chat" }), "user-stop");
   assert.equal(classifyLoopPlusInterruption({ status: "error", persistenceFailure: true, userStopSource: "ai-panel" }), "persistence-failure");
   assert.equal(classifyLoopPlusInterruption({ status: "error", backgroundSubtaskFailure: true }), "background-subtask-failure");
@@ -370,7 +370,7 @@ test("protocol rejection summaries stay on disk when debug logging is off and om
       });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-protocol-recovery', {
         taskId, sessionId, prompt, error: rawError, result: 'recovered',
-        protocolFailureCount: 1, attemptState: 'first', automaticRetryLimit: 3,
+        protocolFailureCount: 1, attemptState: 'first',
       });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-dispatch-rejected', {
         rejectedCount: 1, reasonCounts: { invalid_dependencies: 1 },

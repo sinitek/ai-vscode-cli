@@ -56,7 +56,7 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 - 同一 CLI + session 在启动时自动归属当前目标 Tab：公共执行入口先停止其它占用任务并关闭重复 Tab（含空闲旧 Tab），交互宿主在异步配置/会话准备前后再次接管，非交互执行也在启动前复核。实际运行绑定与标签绑定同时参与检查；不同 CLI 或会话保持并行，不删除会话历史。同 Tab 的交互重入仍拒绝；停止或关闭未完成则不启动替代调用，保留 `SESSION_RUN_ACTIVE` 门禁。此接管不替代 Codex 底层 HOME + thread 写锁交接。
 - 接管期间复核工作区、目标标签对象与会话绑定；已取消、换绑或被关闭目标的准备流程不能迟到启动。停止旧任务后重新加载消息，保留旧轮停止记录和新轮输入。回归见 `src/test/extensionHost/sessionTabOwnership.test.ts`、`src/test/extensionHost/promptInteractiveRuntime.test.ts` 和 `src/test/session/sessionTabCliSwitch.test.ts`。
-- 运行收尾及 Codex 的迟到 thread/taskList 回调只操作所属 runId；旧调用不得重绑新会话或覆盖新状态。宿主发布完整面板状态后立即校准运行态，并响应 Webview 每分钟的复核。运行中的 Loop / Loop+ 主任务按宿主当前运行归属校准，即使在等待子任务或下一轮、该 Tab 暂无 CLI 进程，也能在后台恢复运行显示；子任务仍按本 Tab 执行校准。仍有宿主运行投影的主任务不因旧停止标记而退出复核，不靠点击标签或历史摘要判断终态。
+- 运行收尾及 Codex 的迟到 thread/taskList 回调只操作所属 runId。宿主发布完整面板状态后立即校准运行态，并响应 Webview 每分钟的复核。校准按标签和任务身份分别传递主任务运行状态和该标签的 CLI 轮次状态。普通 Loop+ 优先按工作区、标签、CLI 和会话匹配活动主任务，其余沿用现有标签上下文。单轮收尾只清理该轮计时，前台控件与后台标签共同读取主任务运行状态。子任务依据自身执行恢复，迟到的旧任务校准会在标签换绑后被忽略。
 - 轮询响应回传该次请求的 `requestedAt`，避免过期停止结果清除后来启动的运行；完整面板状态随后的宿主主动校准不继承旧轮询时间戳，可以立即清理真实终态。
 - 历史完成摘要只能从最近用户消息之后恢复；新用户消息立即清空旧摘要，真实活跃信号恢复时清除历史完成状态。正常完成仍由 Loop+ adapter 自动关闭子任务 Tab；失败或中断保留诊断，同会话被新 Tab 接管时关闭旧 Tab，诊断仍保存在会话历史，不通过关页伪装成功。回归见 `src/test/extensionHost/promptInteractiveRuntime.test.ts`、`src/test/webview/tabRunStatus.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`。
 - 手动关闭先由 Webview 隐藏标签并屏蔽仍包含该标签的旧快照。宿主接受后发送轻量 `conversationTabClosed`，运行态缓存此时才回收；若拒绝则通过 `conversationTabCloseRejected` 恢复标签。手动关闭把 runner 清理延后到独立事件循环回合，释放时复查引用；自动关闭、所有权接管和重置仍沿用原收尾语义。后台关闭不重选当前会话、不重放正文；活动关闭立即切到回退标签，仍由配置恢复和全量状态校准。运行锁、最后标签保护与磁盘会话保留不变。
@@ -66,6 +66,7 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 - 重置会话先创建新标签再关闭旧标签，不能套用普通关闭的轻量确认：客户端尚无新标签，提前确认会暂时选中邻居并破坏待提交配置的保留判断。重置显式禁用提前确认，并在新标签仍活动时发布完整状态和空会话消息。回归见 `src/test/session/sessionTabCliSwitch.test.ts`、`src/test/webview/conversationTabClose.test.ts`。
 
 - Tab 展示先判断 `isConversationTabRunning`，再判断错误标记。运行中的 trace/system 错误可能来自可恢复工具失败，不直接判定任务终止；终态仍由宿主 `runStatus` 驱动。保留错误气泡和原有成功、重试、输出恢复逻辑。
+- Loop 和 Loop+ 的非运行中主任务 Tab 从宿主快照的 `loopTaskStatus` 读取整体状态。`completed` 显示主题绿色背景，`needs-review` 复用现有红色边框，两个状态都有屏幕阅读器描述。回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`。
 - Webview 每 Tab 的 `lastRunStatus` 仅保存在内存，宿主 `runStatus` 事件更新后，消息推断不得覆盖明确的成功终态 `end`，自动重试排队提示同样遵守此保护。新用户消息、新运行和会话重置释放上一轮成功保护；明确的 `error` 始终可标记失败，未收到成功终态的空闲错误仍可展示。关闭/工作区切换复用运行态回收，不新增持久化字段；回归见 `src/test/webview/tabRunStatus.test.ts`。
 - `SharedRuntimeConfig` 仅以原子快照同步当前档案选择，不提供跨窗口互斥锁或执行租约。各窗口独立执行操作，最后完成的共享选择写入生效；任务按启动准备时读取到的当前配置运行。
 - 回归覆盖无锁并发读写、剩余配置校验、陈旧档案快照不再进入派发、会话交接及压缩按当前配置运行。
@@ -86,6 +87,10 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 仓储的 `ConfiguredModelReadPort` 从 ConfigService 的真实返回签名提炼 `content` / `configContent`，只暴露当前配置、DSH 档案和 Grok 原生 TOML 三个读取能力。`configService` 只作 type-only 引用；运行时读取函数和非等待式错误报告函数由宿主注入。不传全量宿主 deps，不引入配置单例、VS Code、Webview 或 extension 组合根。保存、路径规范化、互斥/租约、配置应用与凭据处理仍属于既有服务。
 
 宿主保留 `loadedConfigStates`、`activeWorkspaceKey`、`resolveConfigModelId`、`getActiveConfigIdForCli` 和 `syncFromDeps` / `syncToDeps` / `wrap`。选择策略持有的 getter 每次读取仓储的最新值，不能在创建策略时捕获快照。原公开方法和签名不变；Grok/DSH/Kimi 显式缓存入口以及 Kimi 编辑后的解析都写入这一仓储。
+
+## 手工管理模型的档案引用
+
+`modelSettings` 将模型改名和删除交给 `modelSelectionStore`，再保存返回的 store。两种操作共用档案内的引用更新，涵盖普通对话选择、经典主子角色标记和选择、旧前端槽、Loop+ 前端与全栈显式模型及各角色按模型保存的思考力度。改名按大小写不敏感的模型名匹配，删除移除命中的引用。显式默认空串、全栈 seed 标记及其他档案独立保留。CLI 共享思考力度在改名时可补到尚无记录的新名，原名和已有新名值继续供其他档案使用。
 
 ## 刷新契约
 

@@ -632,6 +632,11 @@ ${DIALOG_SHELL_STYLES}
         flex-wrap: wrap;
         gap: 6px;
       }
+      .loop-plus-review-capability {
+        margin-top: 8px;
+        color: var(--vscode-descriptionForeground);
+        font-size: 11px;
+      }
       .loop-plus-status-tag {
         border-radius: 3px;
         padding: 1px 6px;
@@ -799,6 +804,23 @@ ${DIALOG_SHELL_STYLES}
         color: var(--vscode-descriptionForeground);
         font-size: 11px;
         white-space: nowrap;
+      }
+      .acceptance-disclosure-summary {
+        cursor: pointer;
+        list-style-position: inside;
+        padding: 8px 10px;
+        overflow-wrap: anywhere;
+      }
+      .acceptance-disclosure-summary:hover {
+        background: var(--vscode-list-hoverBackground);
+      }
+      .acceptance-disclosure-summary:focus-visible {
+        outline: 2px solid var(--vscode-focusBorder);
+        outline-offset: -2px;
+      }
+      .acceptance-disclosure-summary .member-status-passed {
+        margin-inline: 2px 4px;
+        font-weight: 600;
       }
 	      .message-text {
 	        min-width: 0;

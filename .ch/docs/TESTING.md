@@ -19,6 +19,7 @@
 - 统一入口的必要回归还覆盖主子模型路由与切换续跑、验收协议及其修复提示、验收方案与反馈、新批次依赖优先选序/四项上限、冻结前缀提交和最终完成门禁、运行时停止接线、宿主崩溃恢复和子任务完成关页。存储及交接/完成门禁显式必跑 `loopTaskStore.test`、`loopTaskStoreCoreCoverage.test`、`loopTaskStorePersistence.test`、`loopPlusHandoffContracts.test` 和 `loopPlusAcceptanceCompletionGate.test` 的编译后 `.js` 文件；任一缺失立即失败，不得改成可选。报告 `checks[name=regression].evidence.files` 记录实际执行的相对路径清单；这些是自动化回归证据，不能代替真实模型验收。
 - 暂停/旧 CLI 回归已纳入上述统一入口：不可重试会话错误一次暂停、普通错误五次门槛、旧记录原因重建及事件驱动轮次展示；确认支持即时卸载时验证共享池，否则验证专属 owner 隔离及原进程实际退出。不得用终端另一 Codex 版本的通过结果覆盖插件默认路径失败。临时 HOME 的多个 app-server 依次完成首次初始化，避免 SQLite 初始化竞争被误认为产品交接缺陷。
 - 依赖真实 CLI、用户配置、日志、Webview 或 Extension Development Host 状态的问题，单元测试之外还要补充最小本机真实验证，并记录命令、关键输出和结论。
+- 普通 Loop+ 定向检查（先构建）：`node scripts/loop_plus_protocol_regression_smoke.cjs --fixture-only` 验证派发及续跑协议；`node --test scripts/loop_plus_continue_refresh_smoke.cjs` 使用 Playwright/Chromium 验证群聊刷新、续跑按钮和宽窄屏状态标签。这两项都是合成输入；后者渲染真实生成的 HTML，但不启动扩展宿主。macOS 的隔离真实扩展宿主入口用同一协议脚本显式指定 `--scenario=group-continue-restart` 或 `--scenario=group-continue-crash`，模型仍由本地替身提供。
 - Loop+ 双模型真实门禁：`npm run build && node scripts/verify_loop_model_routing.js --live`。该命令使用真实 Codex runner 调用 `gpt-6.1-sol` / high 与 `gpt-6.1-terra` / low，会产生模型费用，使用系统临时工作区和隔离任务存储；只有完整派发、子任务执行、验收收口、session 参数及产物都通过才成功。429 等上游错误必须保持失败，不能用参数正确替代完整真实验收；此脚本不发布扩展。
 
 ## 最近一次 Loop+/Codex 原生源码验证

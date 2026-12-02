@@ -189,7 +189,7 @@ test("retries a no-acceptance close across settle, release, and a temporarily un
   assert.deepEqual(harness.closed, ["no-accept"]);
 });
 
-test("does not close when a provisional task stays unreadable or is ineligible", async () => {
+test("does not close when a provisional task stays unreadable", async () => {
   let reads = 0;
   const unreadable = cleanupHarness({ readTask: () => { reads += 1; return null; } });
   const item = tab("locked", "session");

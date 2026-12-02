@@ -1,7 +1,7 @@
-import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { randomUUID } from "crypto";
+import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
-import { LOOP_WAIT_WATCHDOG_TICK_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { describeLoopSubtaskError } from "../loopSubtaskFailure";
 import { getErrorInfo } from "../promptRetry";
 import type { ThinkingMode } from "../cli/types";
@@ -14,13 +14,16 @@ import type { LoopTaskRole, TaskRunRecord, TaskRunStatus } from "../promptRunSta
 import type { LoopTaskRecord, LoopTaskStoreReadOptions } from "../loopTaskStore";
 import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 import { loopPlusMainFailure } from "../loopMainFailure";
-import { withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
+import { hasRetiredLoopPlusIdentity, withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
 import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import type { LoopPlusFinalAssistantHandoff, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
+import { captureReviewOutputScope, type LoopPlusReviewScope } from "../loopPlusReviewScope";
+import { LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID } from "../loopPlusAcceptancePlan";
 import { FirstLoopMainExecution } from "./promptRunHandoff";
 import type { ConfigLockResumeRequest } from "./loopGroupChatPanelCoordinator";
 import { CodexUnexpectedTurnExitError } from "../interactive/codexRunner";
 import { logError } from "../logger";
+import { bindLoopPlusCloneReviewRuntime, type LoopPlusCloneReviewRuntimeInputs } from "./loopplusclonereviewintegration";
 import {
   createLoopPlusOrchestrationHost,
   type LoopPlusAttemptHandle,
@@ -62,6 +65,10 @@ export type LoopPlusInvocationQuery = {
 export type LoopPlusAttemptExecutionLease = { release(): void };
 
 export type LoopPlusRuntimeAdapterDeps = {
+  cloneReview?: LoopPlusCloneReviewRuntimeInputs;
+  issueCloneReviewScope?: (taskId: string, target: LoopPlusPromptTarget, scope: LoopPlusReviewScope, signal: AbortSignal) => Promise<void>;
+  observeNativeCloneReviewCompletion?: (request: LoopPlusAttemptRequest, run: TaskRunRecord) => void;
+  revokeCloneReviewScope?: (taskId: string) => void;
   createPerformanceTrace?: typeof createPerformanceTrace;
   /**
    * 所有子任务角色的执行准入，主审不调用。必须响应 signal 取消等待。
@@ -89,6 +96,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitOrdinaryRun?: LoopPlusOrchestrationDeps["commitOrdinaryRun"];
   readMainRecoveryTask?: LoopPlusOrchestrationDeps["readMainRecoveryTask"];
+  durableWake?: LoopPlusOrchestrationDeps["durableWake"];
   canAutoResumeMain?: LoopPlusOrchestrationDeps["canAutoResumeMain"];
   commitConfigLockResume?: LoopPlusRuntimeAdapterDeps["updateTask"];
   appendHostMessage: LoopPlusOrchestrationDeps["appendMessage"];
@@ -97,12 +105,15 @@ export type LoopPlusRuntimeAdapterDeps = {
   onMainActivityChange?: (taskId: string) => void;
   onTaskCompleted?: LoopPlusOrchestrationDeps["onTaskCompleted"];
   appendSubtaskChat?: LoopPlusOrchestrationDeps["appendSubtaskChat"];
+  writeReviewReport?: LoopPlusOrchestrationDeps["writeReviewReport"];
   appendAcceptancePlanChat?: LoopPlusOrchestrationDeps["appendAcceptancePlanChat"];
+  appendMainRetryChat?: LoopPlusOrchestrationDeps["appendMainRetryChat"];
   appendSupplementalRequirementToCommunication?: LoopPlusOrchestrationDeps["appendSupplementalRequirementToCommunication"];
   recordPause?: LoopPlusOrchestrationDeps["recordPause"];
   prepareCommunication?: LoopPlusOrchestrationDeps["prepareCommunication"];
   appendAttemptReport: (filePath: string, content: string) => void;
   log?: LoopPlusOrchestrationDeps["log"];
+  logRecoveryDiagnostic?: LoopPlusOrchestrationDeps["logRecoveryDiagnostic"];
   revealClarification?: (taskId: string) => void;
   recordInteractionHistory?: LoopPlusOrchestrationDeps["recordInteractionHistory"];
   waitForClarification?: LoopPlusOrchestrationDeps["waitForClarification"];
@@ -125,6 +136,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   ) => ThinkingMode | undefined;
   createExecutionRoot: (grokExecutionRootId?: string, useWorkspaceCwd?: boolean, grokExecutionCwd?: string) => {
     cwd?: string;
+    workspaceCwd?: string;
     isolateProjectInstructions?: boolean;
     dispose: () => void | LoopSubtaskCleanupResult | Promise<void | LoopSubtaskCleanupResult>;
   } | null;
@@ -184,6 +196,7 @@ type AttemptExecution = {
   target: LoopPlusPromptTarget;
   finalHandoff: LoopPlusFinalAssistantHandoff | null;
   nativeFinalObserved: boolean;
+  nativeSubtaskFinalObserved: boolean;
 };
 
 export function selectLoopPlusInvocationRun(
@@ -299,6 +312,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       loopSubtaskFullstackModel: prompt.loopSubtaskFullstackModel,
       loopSubtaskFullstackThinkingMode: prompt.loopSubtaskFullstackThinkingMode,
       loopSubtaskMode: prompt.loopSubtaskMode,
+      loopPlusReviewScope: prompt.loopPlusReviewScope,
     });
   }
 
@@ -309,6 +323,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     const task = deps.readTask(taskId);
     if (task?.status === "completed") {
       livePrompts.delete(taskId);
+      deps.revokeCloneReviewScope?.(taskId);
     }
   }
 
@@ -455,9 +470,15 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let completedRun: TaskRunRecord | null = null;
     let finalHandoff: LoopPlusFinalAssistantHandoff | null = null;
     let nativeFinalObserved = false;
+    let nativeSubtaskFinalObserved = false;
     promptInput.loopPlusNativeFinalObserved = () => {
       if (!options.isAborted()) nativeFinalObserved = true;
     };
+    if (role === "subtask") {
+      promptInput.loopPlusNativeSubtaskFinalObserved = () => {
+        if (!options.isAborted()) nativeSubtaskFinalObserved = true;
+      };
+    }
     if (role === "main" && promptInput.taskRole === "main" && promptInput.loopTaskId && !promptInput.loopAsk) {
       promptInput.loopPlusFinalAssistantHandoff = (value) => {
         if (options.isAborted() || value.taskId !== query.taskId || value.round !== query.round
@@ -478,7 +499,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         throw new Error("原 Loop+ 执行归属已变化，任务未启动。");
       }
       if (options.firstMainExecution) {
-        await deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId });
+        await waitForLoopInvocation(deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId }), options.lostInvocationSignal);
       } else if (options.signal) {
         const signal = options.signal;
         signal.throwIfAborted();
@@ -502,9 +523,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           }).then(resolve, reject);
         }), options.lostInvocationSignal);
       } else {
-        await deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId });
+        await waitForLoopInvocation(deps.runPrompt(promptInput, { ...options, targetTabId: target.tabId }), options.lostInvocationSignal);
       }
-      return { thrown: false, error: null, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved };
+      return { thrown: false, error: null, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved, nativeSubtaskFinalObserved };
     } catch (error) {
       const errorCode = error && typeof error === "object" && "code" in error
         ? String((error as { code?: unknown }).code ?? "") : "";
@@ -514,10 +535,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       deps.log?.("loop-plus-invocation-diagnostic", {
         stage: "execution", code: diagnosticCode,
       });
-      return { thrown: true, error, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved };
+      return { thrown: true, error, completedRun, boundary, promptInput, target, finalHandoff, nativeFinalObserved, nativeSubtaskFinalObserved };
     } finally {
       delete promptInput.loopPlusFinalAssistantHandoff;
       delete promptInput.loopPlusNativeFinalObserved;
+      delete promptInput.loopPlusNativeSubtaskFinalObserved;
       removePreparationAbort?.();
       unsubscribe?.();
     }
@@ -531,6 +553,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     const controller = new AbortController();
     let invocationStarted = false;
     let runnerActive = false;
+    const lostInvocation = new AbortController();
     let interruptedNativeSessionId: string | undefined;
     if (firstMainExecution) firstMainExecution.claimed = true;
     const invocation = withLoopPlusMainAdmission(request.taskId, deps.readTask, controller.signal, async (task, admission) => {
@@ -552,6 +575,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       const observedMain = !firstMainExecution && promptInput.taskRole === "main" && !promptInput.loopSubtaskId
         && task?.schedulingMode === "event_driven"
         && request.target.cli === "codex";
+      if (promptInput.taskRole === "main" && !promptInput.loopSubtaskId
+        && task?.schedulingMode === "event_driven" && request.target.cli === "codex") {
+        promptInput.loopPlusReviewBinding = true;
+      }
       if (request.canSendAutoResumedMain && (!observedMain || !request.interruptedNativeSessionId)) return null;
       if (observedMain) {
         const canSend = request.canSendAutoResumedMain;
@@ -563,8 +590,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       }
       if (firstMainExecution?.prepareMain) {
         const prepare = firstMainExecution.prepareMain;
-        firstMainExecution.prepareMain = (task) => {
-          const prepared = prepare(task);
+        firstMainExecution.prepareMain = async (task) => {
+          const prepared = await prepare(task);
           return {
             ...prepared,
             afterSend: () => {
@@ -576,7 +603,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         };
       }
       const execution = await runInvocation(promptInput, request.target, "main", {
-        isAborted: () => aborted,
+        isAborted: () => aborted || lostInvocation.signal.aborted,
+        lostInvocationSignal: lostInvocation.signal,
         firstMainExecution,
         ...(firstMainExecution || request.canSendAutoResumedMain ? { signal: controller.signal } : {}),
         onStarted: () => {
@@ -596,6 +624,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           if (aborted || cancelled) {
             return null;
           }
+          if (lostInvocation.signal.aborted && execution.error === lostInvocation.signal.reason
+            && invocation.run?.status === "end" && invocation.content) return invocation.content;
           throw execution.error;
         }
         if (aborted || cancelled || interruptedNativeSessionId) return null;
@@ -603,6 +633,17 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           ? "LOOP_PLUS_RUN_UNCONFIRMED" : "LOOP_PLUS_RUN_NOT_STARTED");
         if (invocation.run.status === "error") throw new Error(invocation.run.failureDetail || "本次主任务的 CLI 执行失败。");
         if (invocation.content === null) throw loopPlusMainFailure("LOOP_PLUS_FINAL_UNCONFIRMED");
+        if (promptInput.loopPlusReviewBinding && execution.nativeFinalObserved && execution.completedRun === invocation.run) {
+          const plan = task.loopPlusAcceptancePlan;
+          const planId = plan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID;
+          const checks = plan?.checks ?? [];
+          const original = livePrompts.get(task.id)?.loopPlusReviewScope;
+          const scope = original?.planId === planId && original.checks.length === checks.length
+            && original.checks.every((value, index) => checks[index] === value)
+            ? original : captureReviewOutputScope(task.rootPrompt, checks, planId);
+          if (scope) await deps.issueCloneReviewScope?.(task.id, request.target, scope, controller.signal);
+        }
+        if (controller.signal.aborted) return null;
         return invocation.content;
       } finally {
         runnerActive = false;
@@ -629,6 +670,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     return {
       promise,
       hasStarted: () => invocationStarted,
+      reconcileInactiveRunner: () => {
+        if (aborted || lostInvocation.signal.aborted || !runnerActive || (firstMainExecution && !firstMainExecution.admitted)) return;
+        if (deps.isInvocationActive?.(request.target.tabId) === false) {
+          lostInvocation.abort(new Error("五分钟巡检确认主任务 Tab 已结束，结束通知尚未送达。"));
+        }
+      },
       wasCancelled: () => aborted || cancelled,
       wasUnexpectedlyInterrupted: () => !aborted && interruptedNativeSessionId !== undefined,
       getInterruptedNativeSessionId: () => aborted ? undefined : interruptedNativeSessionId,
@@ -639,7 +686,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         aborted = true;
         controller.abort();
         if (runnerActive) {
-          deps.cancelInvocation(request.target.tabId);
+          if (deps.isInvocationActive?.(request.target.tabId) === false) lostInvocation.abort();
+          else deps.cancelInvocation(request.target.tabId);
         }
       },
     };
@@ -666,6 +714,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let aborted = false;
     const controller = new AbortController();
     let invocationStarted = false;
+    let invocationStartedAt: number | null = null;
     let closeTabAfterAbort = false;
     const lostInvocationAbort = new AbortController();
     let settled = false;
@@ -678,7 +727,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     void cleaned.catch(() => undefined);
     function failCleanup(error: unknown): void { cleanupFailed = true; cleanupFailure = error; }
     let invocationFinished = false;
-    let invocationStartedAt: number | null = null;
     let readInvocationEvidence: (() => ReturnType<typeof readInvocation>) | undefined;
     let tabClosePromise: Promise<void> | null = null;
     let preparedClose: (() => Promise<void>) | undefined;
@@ -775,8 +823,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     void promise.then((value) => finishAttempt?.(value.outcome), () => finishAttempt?.("threw"));
     const handle: LoopPlusAttemptHandle = {
       promise,
-      isActive: () => !settled && (invocationStartedAt === null || now() - invocationStartedAt < LOOP_WAIT_WATCHDOG_TICK_MS
-        || invocationFinished || (!subtaskTarget || deps.isInvocationActive?.(subtaskTarget.tabId)) !== false),
+      isActive: () => {
+        if (settled) return false;
+        if (!invocationStarted || invocationFinished || !subtaskTarget) return true;
+        if (deps.isInvocationActive?.(subtaskTarget.tabId) !== false) return true;
+        return invocationStartedAt === null || now() < invocationStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+      },
       readLostOutcome: () => {
         const evidence = readInvocationEvidence?.();
         if (evidence?.run?.status === "stopped") return { outcome: "stopped", detail: "stopped" };
@@ -921,6 +973,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           }
           return {
             cwd: root?.cwd,
+            workspaceCwd: root?.workspaceCwd,
             isolateProjectInstructions: root?.isolateProjectInstructions ?? Boolean(root),
             dispose: async () => {
               try {
@@ -933,11 +986,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         },
         async (executionRoot): Promise<AttemptExecution> => {
           try {
+            const resumedSessionId = request.targetCli === "grok" ? grokResumeSessionId : continuation.sessionId;
             const promptInput = promptForRole(
               request.taskId,
               "subtask",
               request.prompt,
-              request.modelPrompt,
+              (resumedSessionId ? undefined : request.freshSessionModelPrompt) ?? request.modelPrompt,
               request.targetCli,
               request.execution?.role,
               request.execution,
@@ -953,6 +1007,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             promptInput.loopSubtaskId = request.subtaskId;
             const root = executionRoot;
             promptInput.executionCwd = root?.cwd;
+            if (request.writeFiles.length && root?.workspaceCwd && root.workspaceCwd !== root.cwd) {
+              promptInput.modelPrompt += `\n本轮 writeFiles 的交付根目录是 ${JSON.stringify(root.workspaceCwd)}。请以该目录为基准创建、修改和验证声明的文件。CLI 的临时启动目录仅映射了启动时已有的条目。`;
+            }
             promptInput.isolateProjectInstructions = root && "isolateProjectInstructions" in root
               ? root.isolateProjectInstructions
               : Boolean(root);
@@ -975,7 +1032,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
                 signal: controller.signal,
                 lostInvocationSignal: lostInvocationAbort.signal,
                 onObserve: (read) => { readInvocationEvidence = read; },
-                onStarted: () => { invocationStarted = true; invocationStartedAt = now(); },
+                onStarted: () => {
+                  invocationStarted = true;
+                  invocationStartedAt ??= now();
+                },
               });
               if (execution.thrown) executionFailure = execution.error;
               return execution;
@@ -1019,6 +1079,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         hasFinalResponse: Boolean(invocation.content?.trim()),
       });
       if (outcome === "completed") {
+        if (rootResult.value.nativeSubtaskFinalObserved && rootResult.value.completedRun
+          && invocation.run === rootResult.value.completedRun) {
+          deps.observeNativeCloneReviewCompletion?.(request, rootResult.value.completedRun);
+        }
         return { outcome, detail: invocation.content };
       }
       if (outcome === "stopped") {
@@ -1041,7 +1105,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
 
   function revealStandaloneGroupChat(taskId: string): void {
     const task = deps.readTask(taskId);
-    if (task && task.department === undefined && !task.departmentInvalid) {
+    if (task && !hasRetiredLoopPlusIdentity(task)) {
       deps.revealClarification?.(taskId);
     }
   }
@@ -1049,6 +1113,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
   function host(): ReturnType<typeof createLoopPlusOrchestrationHost> {
     if (!hostInstance) {
       hostInstance = createLoopPlusOrchestrationHost({
+        cloneReview: deps.cloneReview && bindLoopPlusCloneReviewRuntime(deps.cloneReview),
+        onParallelReviewActivityChange: deps.onMainActivityChange,
         maxConcurrency: deps.maxConcurrency,
         launchDelayMs: deps.launchDelayMs,
         loadedExtensionInstallPath: deps.loadedExtensionInstallPath,
@@ -1058,7 +1124,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         hasActiveSubtasks: deps.hasActiveSubtasks,
         hasActiveSubtask: deps.hasActiveSubtask,
         readTask: deps.readTask,
+        activeWorkspaceKey: deps.activeWorkspaceKey,
         readMainRecoveryTask: deps.readMainRecoveryTask,
+        durableWake: deps.durableWake,
         canAutoResumeMain: deps.canAutoResumeMain,
         createTask: (input) => {
           deps.assertNewTaskModeAvailable();
@@ -1074,7 +1142,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         appendCompletionMessages: deps.appendCompletionMessages,
         onTaskCompleted: deps.onTaskCompleted,
         appendSubtaskChat: deps.appendSubtaskChat,
+        writeReviewReport: deps.writeReviewReport,
         appendAcceptancePlanChat: deps.appendAcceptancePlanChat,
+        appendMainRetryChat: deps.appendMainRetryChat,
         appendSupplementalRequirementToCommunication: deps.appendSupplementalRequirementToCommunication,
         recordPause: deps.recordPause,
         runMain,
@@ -1095,6 +1165,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           ].join("\n"));
         },
         log: deps.log,
+        logRecoveryDiagnostic: deps.logRecoveryDiagnostic,
         revealClarification: revealStandaloneGroupChat,
         recordInteractionHistory: deps.recordInteractionHistory,
         waitForClarification: deps.waitForClarification,
@@ -1122,6 +1193,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       return true;
     }
     const originalConfigId = existing?.originProfile?.configId;
+    if (existing && hasRetiredLoopPlusIdentity(existing)) {
+      if (recovery) throw new Error(recovery.unavailableMessage);
+      deps.appendRefusal(target, "original-unavailable");
+      return true;
+    }
     if (recovery && (!existing || !resumeRequested || !preserveLoopOrigin
       || existing.schedulingMode !== "event_driven" || target.cli !== "codex" || !originalConfigId
       || !recovery.isTargetCurrent())) {
@@ -1142,7 +1218,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       sameWorkspace: existing.workspaceKey === deps.activeWorkspaceKey(),
       runtimeTargetDiffers: existing.cli !== target.cli || existing.sessionId !== targetSessionId,
     })) {
-      existing = deps.bindResumeTarget(existing.id, target.cli, targetSessionId) ?? existing;
+      const taskId = existing.id;
+      if (deps.durableWake && !deps.durableWake.acquire(taskId)) throw new Error("另一个扩展窗口正在调度此 Loop+ 主任务。");
+      try { existing = deps.bindResumeTarget(taskId, target.cli, targetSessionId) ?? existing; }
+      finally { if (!host().hasController(taskId)) deps.durableWake?.release(taskId); }
     }
     const refusal = loopPlusResumeRefusal({
       hasExistingTask: Boolean(existing),
@@ -1174,17 +1253,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       firstMainExecution.resumeRequirements = (task) => continueRequirements(task, input);
     }
     if (existing && resumeRequested && !firstMainExecution) {
-      if (!preserveLoopOrigin) {
-        const configId = deps.getActiveConfigIdForCli?.(target.cli);
-        const modelRouting = loopModelRoutingFromPromptInput(input, { mainCli: target.cli });
-        existing = deps.updateTask(existing.id, {
-          modelRouting: modelRouting ?? undefined,
-          ...(configId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...existing.originProfile, configId }, input) } : {}),
-          updatedAt: now(),
-        }) ?? existing;
-      }
       rememberLivePrompt(existing.id, input);
-      existing = saveContinueInstruction(existing, input);
     }
     result = host().tryRun({
       displayPrompt: input.displayPrompt,
@@ -1208,7 +1277,19 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       loopSubtaskMode: input.loopSubtaskMode,
     }, target, {
       resumeTaskId,
+      resumeCandidate: options.resumeCandidate,
       resumeRequested,
+      resumeMetadata: task => {
+        const supplementalRequirements = continueRequirements(task, input);
+        const patch = supplementalRequirements ? { supplementalRequirements } : {};
+        if (preserveLoopOrigin) return patch;
+        const configId = deps.getActiveConfigIdForCli?.(target.cli);
+        return {
+          ...patch,
+          modelRouting: loopModelRoutingFromPromptInput(input, { mainCli: target.cli }) ?? undefined,
+          ...(configId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...task.originProfile, configId }, input) } : {}),
+        };
+      },
       ...(typeof options.resumeUserMessage === "string" ? { resumeUserMessage: options.resumeUserMessage } : {}),
       preserveLoopOrigin,
       firstMainExecution,
@@ -1254,13 +1335,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       input.loopContinuePrompt ?? deps.normalizeContinuePrompt(input.displayPrompt || input.modelPrompt),
       deps.hiddenContinuePrompt(),
     );
-  }
-
-  function saveContinueInstruction(task: LoopTaskRecord, input: PromptRunInput): LoopTaskRecord {
-    const mergedRequirements = continueRequirements(task, input);
-    return mergedRequirements ? deps.updateTask(task.id, {
-      supplementalRequirements: mergedRequirements, updatedAt: now(),
-    }) ?? task : task;
   }
 
   return {

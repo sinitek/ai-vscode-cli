@@ -645,6 +645,9 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
             elements[key].disabled = false;
           }
         });
+        if (elements.loopPlusCloneReviewEnabled) {
+          elements.loopPlusCloneReviewEnabled.checked = panelState.loopPlusCloneReviewEnabled !== false;
+        }
         state.humanInteractionNotifications = settingValueFromPanel("humanInteractionNotifications", "humanInteractionNotifications", panelState.humanInteractionNotifications !== false);
         state.taskCompletionNotifications = settingValueFromPanel("taskCompletionNotifications", "taskCompletionNotifications", panelState.taskCompletionNotifications !== false);
         state.humanInteractionWindowAttention = settingValueFromPanel("humanInteractionWindowAttention", "humanInteractionWindowAttention", panelState.humanInteractionWindowAttention !== false);

@@ -4,6 +4,7 @@ import { schedulingModeForInteractiveMode } from "./extensionHost/modelSettings"
 import { logError, logInfo } from "./logger";
 import { assertModeAvailable, resolveModeAvailability } from "./modeAvailability";
 import { normalizeLoopPlusAcceptancePlanSnapshot } from "./loopPlusAcceptancePlan";
+import { captureReviewOutputScope } from "./loopPlusReviewScope";
 import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
 import { routeSettingMessage } from "./settingMessageRouter";
 import { PanelMessage } from "./webview/types";
@@ -304,13 +305,16 @@ async function executeSendPromptMessage(
   const rejectRetiredTask = (): void => {
     deps.showWebviewError("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
   };
-  if (message.interactiveMode === "department" || requestedMode === "department" || deps.isRetiredDepartmentTab?.(promptTargetTabId)) {
+  if (message.interactiveMode === "department" || requestedMode === "department" || "departmentConfigurationScope" in message || deps.isRetiredDepartmentTab?.(promptTargetTabId)) {
     rejectRetiredTask();
     return;
   }
-  const loopResumeCandidate = (requestedMode === "loop" || requestedMode === "loop_plus")
-    ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId)
+  const adminResumeTask = targetTab && (!requestedTabId || requestedTab)
+    ? deps.resolveAdminBlockedLoopPlusTask?.(targetTab.id) ?? null
     : null;
+  const loopResumeCandidate = adminResumeTask ?? ((requestedMode === "loop" || requestedMode === "loop_plus")
+    ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId)
+    : null);
   if (hasRetiredDepartmentIdentity(loopResumeCandidate)) {
     rejectRetiredTask();
     return;
@@ -374,8 +378,8 @@ async function executeSendPromptMessage(
   const isLoopSubtaskContinuation = Boolean(loopSubtaskContext);
   const effectiveInteractiveMode = isLoopSubtaskContinuation && requestedLoopFamily
     ? "coding"
-    : requestedInteractiveMode;
-  const requiresSubtaskRoute = requestedSubtaskRouteMode || isLoopSubtaskContinuation;
+    : adminResumeTask && !isLoopSubtaskContinuation ? "loop_plus" : requestedInteractiveMode;
+  const requiresSubtaskRoute = requestedSubtaskRouteMode || isLoopSubtaskContinuation || effectiveInteractiveMode === "loop_plus";
   const parsedSubtaskCli = requiresSubtaskRoute
     ? parseCliNameField(message.loopSubtaskCli)
     : { ok: true as const };
@@ -518,10 +522,12 @@ async function executeSendPromptMessage(
   if (promptModels.loopSubtaskMode) {
     promptInput.loopSubtaskMode = promptModels.loopSubtaskMode;
   }
-  if (loopPlusSchedulingMode === "event_driven" && message.loopPlusAcceptancePlan) {
-    promptInput.loopPlusAcceptancePlan = normalizeLoopPlusAcceptancePlanSnapshot(
+  if (loopPlusSchedulingMode === "event_driven") {
+    const acceptancePlan = normalizeLoopPlusAcceptancePlanSnapshot(
       message.loopPlusAcceptancePlan,
     );
+    promptInput.loopPlusAcceptancePlan = acceptancePlan;
+    promptInput.loopPlusReviewScope = captureReviewOutputScope(trimmed, acceptancePlan.checks, acceptancePlan.id);
   }
   if (loopSubtaskContext) {
     promptInput.taskRole = "subtask";
@@ -566,7 +572,14 @@ async function executeSendPromptMessage(
     rejectRetiredTask();
     return;
   }
-  const loopResumeTask = shouldRunLoop ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId) : null;
+  const currentAdminResumeTask = adminResumeTask && shouldRunLoop && promptTargetTabId
+    ? deps.resolveAdminBlockedLoopPlusTask?.(promptTargetTabId) ?? null
+    : null;
+  if (adminResumeTask && currentAdminResumeTask?.id !== adminResumeTask.id) {
+    deps.showWebviewError("无法继续 Loop+", "主会话或任务阻塞状态已变化，请刷新后重试。");
+    return;
+  }
+  const loopResumeTask = currentAdminResumeTask ?? (shouldRunLoop ? deps.resolveLoopResumeTaskFromPrompt(trimmed, promptTargetTabId) : null);
   if (hasRetiredDepartmentIdentity(loopResumeTask)) {
     rejectRetiredTask();
     return;
@@ -574,7 +587,7 @@ async function executeSendPromptMessage(
   const loopResumeRequested = shouldRunLoop && (Boolean(loopResumeTask) || deps.isLoopResumePrompt(trimmed));
   // Refresh can outlive the earlier checks; authorize new work from current settings
   // before preloading or dispatching, without waiting for the Loop+ UI projection.
-  if (!isExistingLoopContinuation) {
+  if (!existingLoopContext && !loopResumeTask) {
     try {
       assertModeAvailable(requestedMode, deps.readStoredToolSettings?.());
     } catch (error) {
@@ -594,6 +607,7 @@ async function executeSendPromptMessage(
     await deps.runLoopPrompt(preparedPromptInput, {
       targetTabId: promptTargetTabId,
       resumeTaskId: loopResumeTask?.id ?? null,
+      ...(currentAdminResumeTask ? { resumeUserMessage: trimmed } : loopResumeTask ? { resumeCandidate: loopResumeTask } : {}),
       resumeRequested: loopResumeRequested,
       ...(loopPlusSchedulingMode ? { schedulingMode: loopPlusSchedulingMode } : {}),
     });

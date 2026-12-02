@@ -27,7 +27,15 @@ test.after(() => {
 });
 
 import { installVscodeMock } from "../vscodeMock";
-import { buildLoopPlusAcceptanceFeedbackSection } from "../../loopPlusAcceptancePlan";
+import {
+  buildLoopPlusAcceptanceFeedbackSection,
+  LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
+} from "../../loopPlusAcceptancePlan";
+import {
+  deriveLoopPlusAcceptanceItemPassed,
+  getLoopPlusDefaultAcceptanceCriteria,
+  LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+} from "../../loopPlusAcceptancePolicy";
 import { buildLoopBlockerSummary, LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 
 installVscodeMock();
@@ -36,6 +44,7 @@ const {
   buildLoopGroupChatPanelStateWithDeps,
 } = require("../../panelStateBuilder") as typeof import("../../panelStateBuilder");
 const {
+  LoopGroupChatPanel,
   buildLoopGroupChatPanelHtml,
   buildLoopGroupChatPanelContentPatch,
 } = require("../../webview/loopGroupChatPanel") as typeof import("../../webview/loopGroupChatPanel");
@@ -72,6 +81,57 @@ function dispatchAndFinish(
     ...(detail ? { detail } : {}),
   });
   assert.equal(finished.applied, true, subtaskId);
+}
+
+function submitV2Review(
+  scheduler: LoopPlusScheduler,
+  eventId: string,
+  acceptance: "passed" | "failed" | "cancelled",
+  options: { reason?: string; repairGuidance?: string } = {},
+): ReturnType<LoopPlusScheduler["submitReviewBatch"]> {
+  const review = scheduler.snapshot().currentReview;
+  assert.equal(review?.eventId, eventId);
+  assert.equal(review?.acceptancePolicyVersion, LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2);
+  if (acceptance === "cancelled") {
+    return scheduler.submitReviewBatch([eventId], [{
+      eventId,
+      acceptance,
+      acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+      reason: options.reason ?? "用户取消旧需求",
+    }]);
+  }
+  let failedHighCriterionAssigned = false;
+  const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((definition) => {
+      const passed = acceptance !== "failed" || definition.priority !== "high" || failedHighCriterionAssigned;
+      if (acceptance === "failed" && definition.priority === "high" && !failedHighCriterionAssigned) {
+        failedHighCriterionAssigned = true;
+      }
+      return {
+        id: definition.id,
+        priority: definition.priority,
+        passed,
+        detail: `已核对${definition.label}的测试证据`,
+      };
+    });
+    return {
+      name,
+      passed: deriveLoopPlusAcceptanceItemPassed(criteria),
+      detail: "已核对该检查项的证据",
+      criteria,
+    };
+  });
+  return scheduler.submitReviewBatch([eventId], [{
+    eventId,
+    acceptance,
+    acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+    acceptanceEvidenceVersion: review.acceptanceEvidenceVersion,
+    checks,
+    acceptancePlanResults: [],
+    expectedAcceptancePlanKeys: [],
+    ...(options.reason ? { reason: options.reason } : {}),
+    ...(acceptance === "failed" ? { repairGuidance: options.repairGuidance ?? "修复失败的高优先级条件并复验。" } : {}),
+  }]);
 }
 
 function task(loopPlus: unknown, overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
@@ -120,6 +180,7 @@ function buildWithChat(
   frozenEventIds?: readonly string[],
   runningTaskIds: readonly string[] = ["loop-plus-visible-task"],
   mainModelRunning = false,
+  parallelReviewActive = false,
 ): PanelState {
   let snapshot = loopPlus;
   let activeReviewEventIds = frozenEventIds ? [...frozenEventIds] : [];
@@ -150,6 +211,7 @@ function buildWithChat(
     getActiveLoopSubtaskIds: () => [],
     mainModelRunning,
     getActiveReviewEventIds: () => (overrides.status ?? "running") === "running" ? activeReviewEventIds.slice() : [],
+    parallelReviewPhase: parallelReviewActive ? "running" : undefined,
     buildLoopCompletedConclusionAndSummaryMarkdown: () => "done",
     t: (key: string) => key,
   });
@@ -180,6 +242,7 @@ test("群聊刷新回传当前任务验收方案，也显式回传清空后的�
   const state = build(createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot());
   const plan = { id: "release", name: "交付", checks: ["other" as const], otherText: "核对窗口", systemDefault: false };
   assert.deepEqual(buildLoopGroupChatPanelContentPatch({ ...state, acceptancePlan: plan }, 2).taskAcceptancePlan, plan);
+  assert.equal(buildLoopGroupChatPanelContentPatch({ ...state, acceptancePlan: plan, acceptancePlanReadOnly: true }, 3).taskAcceptancePlan, plan);
   assert.equal(buildLoopGroupChatPanelContentPatch(state, 3).taskAcceptancePlan, null);
 });
 
@@ -255,7 +318,7 @@ test("renders the Loop+ queue and parallel execution", () => {
     assert.doesNotMatch(page, /<p id="panelSubtitle">[^<]*事件驱动逐项验收/u);
     assert.match(page, /验收中（子任务 1：Alpha）。/u);
     assert.equal((page.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 2);
-    assert.equal((page.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 2);
+    assert.equal((page.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 2);
     assert.match(page, /\.member-status-reviewing,[^}]*--vscode-charts-blue/u);
     assert.doesNotMatch(page, /尝试|已验收尝试/u);
     assert.match(page, /待验收/u);
@@ -269,7 +332,7 @@ test("renders the Loop+ queue and parallel execution", () => {
 test("shows only unmet dependencies on pending members and refreshes the labels after execution", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   dispatchAndFinish(scheduler, "B", "b-1");
-  assert.equal(scheduler.submitReviewBatch([buildLoopPlusFinishEventId("B", "b-1")], "passed").ok, true);
+  assert.equal(submitV2Review(scheduler, buildLoopPlusFinishEventId("B", "b-1"), "passed").ok, true);
   assert.equal(scheduler.dispatch([spec("A", "a-1"), spec("C", "c-1")]).started.length, 2);
   assert.equal(scheduler.dispatch([{ ...spec("E", "e-1"), dependsOn: ["C", "B", "A"] }]).started.length, 0);
 
@@ -286,7 +349,7 @@ test("shows only unmet dependencies on pending members and refreshes the labels 
   assert.equal(memberStatus(rosterOnRefresh()), '<span class="member-status-running">运行中</span>');
 });
 
-test("shows continue instead of stop when the host no longer owns the Loop+ run", () => {
+test("keeps continue and stop mutually exclusive when the host no longer owns the Loop+ run", () => {
   const snapshot = parallelSnapshot();
   const page = html(buildWithChat(snapshot, {}, "# chat\n", undefined, []));
   assert.doesNotMatch(page, /<button[^>]*data-action="stopTask"/u);
@@ -311,7 +374,7 @@ test("renders a single review in blue and includes new batch members without mar
   assert.equal(JSON.stringify(snapshot), before);
   assert.match(batch, /验收中（子任务 1：Alpha）。/u);
   assert.equal((batch.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 2);
-  assert.equal((batch.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 1);
+  assert.equal((batch.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 1);
   assert.equal(state.rounds[0]?.participants.find((item) => item.id === "D")?.status, "running");
 });
 
@@ -331,7 +394,7 @@ test("renders only the frozen review prefix as active while counting the full FI
   assert.match(page, /验收中（子任务 1：Alpha）。/u);
   assert.doesNotMatch(page, /正在验收/u);
   assert.doesNotMatch(page, /验收中（子任务 [23]：/u);
-  assert.equal((page.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 2);
+  assert.equal((page.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 2);
   assert.equal((page.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 2);
   assert.equal(countValue(page, "queue"), "2");
   assert.equal(countValue(page, "queue"), "2");
@@ -346,7 +409,7 @@ test("renders only the frozen review prefix as active while counting the full FI
   assert.doesNotMatch(twoItemBatch, /验收中（子任务 3：Charlie/u);
   assert.equal((twoItemBatch.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 3);
   assert.equal(countValue(twoItemBatch, "reviewing"), "2");
-  assert.equal((twoItemBatch.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 1);
+  assert.equal((twoItemBatch.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 1);
   const patch = buildLoopGroupChatPanelContentPatch(twoItemState, 2);
   assert.match(patch.statusBarHtml, /待验收<\/span> <strong>1<\/strong>/u);
   assert.match(patch.statusBarHtml, /验收中<\/span> <strong>2<\/strong>/u);
@@ -473,7 +536,7 @@ test("shows an in-place failed-acceptance repair without creating another member
   dispatchAndFinish(scheduler, "A", "a-1");
   const review = scheduler.snapshot().currentReview;
   assert.ok(review);
-  assert.equal(scheduler.submitReviewBatch([review.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(scheduler, review.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("A", "a-2", "Alpha repair")]).started.length, 1);
   const state = build(scheduler.snapshot(), {
     subTasks: [{ id: "A", title: "Alpha", status: "running", updatedAt: 22 }],
@@ -490,6 +553,18 @@ test("shows an in-place failed-acceptance repair without creating another member
   assert.equal(countValue(page, "running"), "0");
   assert.match(page, /data-action="openSubtaskConversation" data-subtask-id="A"/u);
   assert.match(page, /\.member-status-repairing[\s\S]*--vscode-editorWarning-foreground/u);
+  const waiting = build(scheduler.snapshot(), {
+    subTasks: [{ id: "A", title: "Alpha", status: "running", updatedAt: 22, launchReservation: { attemptId: "a-2", state: "waiting" } }],
+  });
+  assert.equal(waiting.rounds[0].participants.find(item => item.id === "A")?.status, "pending");
+  assert.ok(waiting.loopPlus?.ok && waiting.loopPlus.runningCount === 0 && waiting.loopPlus.pendingCount === 1);
+  assert.equal(countValue(html(waiting), "repairing"), "0");
+  const orphan = scheduler.finish({ subtaskId: "A", attemptId: "a-2", outcome: "unconfirmed", orphaned: true });
+  assert.equal(orphan.applied, true);
+  const queued = build(scheduler.snapshot(), { status: "stopped", subTasks: [{ id: "A", title: "Alpha", status: "blocked", updatedAt: 23 }] });
+  assert.equal(queued.rounds[0].participants.find(item => item.id === "A")?.status, "queued_review");
+  assert.ok(queued.loopPlus?.ok && queued.loopPlus.visibleReviewCount === 1);
+  assert.match(html(queued), /子任务 1：Alpha<\/div>\s*<div class="member-meta">(?:<span class="member-status-pending">)?待验收/u);
 });
 
 test("shows active repair reviews and resolves each failed state", () => {
@@ -497,7 +572,7 @@ test("shows active repair reviews and resolves each failed state", () => {
   dispatchAndFinish(queuedScheduler, "A", "a-1");
   const failedReview = queuedScheduler.snapshot().currentReview;
   assert.ok(failedReview);
-  assert.equal(queuedScheduler.submitReviewBatch([failedReview.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(queuedScheduler, failedReview.eventId, "failed").ok, true);
   assert.equal(queuedScheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   queuedScheduler.dispatch([spec("A", "a-2")]);
   assert.equal(queuedScheduler.snapshot().pending.length, 1);
@@ -510,30 +585,39 @@ test("shows active repair reviews and resolves each failed state", () => {
   dispatchAndFinish(completedScheduler, "A", "a-1");
   const current = completedScheduler.snapshot().currentReview;
   assert.ok(current);
+  const beforeLegacyNoRepair = completedScheduler.snapshot();
   assert.equal(completedScheduler.submitReviewBatch([current.eventId], [{
     eventId: current.eventId,
     acceptance: "failed",
     noRepairReason: "替代目标已经交付",
-  }]).ok, true);
+  }]).ok, false);
+  assert.equal(completedScheduler.snapshot().currentReview?.eventId, current.eventId);
+  assert.equal(completedScheduler.snapshot().seenAttempts.at(-1)?.acceptance, undefined);
+  assert.equal(completedScheduler.snapshot().seenAttempts.at(-1)?.noRepairReason, undefined);
+  assert.deepEqual(completedScheduler.snapshot(), beforeLegacyNoRepair);
+  assert.equal(submitV2Review(completedScheduler, current.eventId, "failed", {
+    reason: "替代目标尚未完成",
+    repairGuidance: "继续同一子任务，补齐交付并复验。",
+  }).ok, true);
   const completedPage = html(build(completedScheduler.snapshot()));
-  assert.match(completedPage, /<span class="member-status-passed">验收成功<\/span>/u);
-  assert.equal(countValue(completedPage, "completed"), "1");
-  assert.equal(countValue(completedPage, "acceptance_failed"), "0");
+  assert.match(completedPage, /<span class="member-status-failed">验收失败<\/span>/u);
+  assert.equal(countValue(completedPage, "completed"), "0");
+  assert.equal(countValue(completedPage, "acceptance_failed"), "1");
   assert.equal(completedScheduler.snapshot().seenAttempts.at(-1)?.acceptance, "failed");
-  assert.equal(completedScheduler.snapshot().seenAttempts.at(-1)?.noRepairReason, "替代目标已经交付");
+  assert.equal(completedScheduler.snapshot().seenAttempts.at(-1)?.repairGuidance, "继续同一子任务，补齐交付并复验。");
 
   const successfulRepairScheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(successfulRepairScheduler, "A", "a-1");
   const initialSuccessRepairReview = successfulRepairScheduler.snapshot().currentReview;
   assert.ok(initialSuccessRepairReview);
-  assert.equal(successfulRepairScheduler.submitReviewBatch([initialSuccessRepairReview.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(successfulRepairScheduler, initialSuccessRepairReview.eventId, "failed").ok, true);
   assert.equal(successfulRepairScheduler.dispatch([spec("A", "a-2", "Alpha repair")]).started.length, 1);
   successfulRepairScheduler.finish({ subtaskId: "A", attemptId: "a-2", outcome: "completed", detail: "修复完成" });
   const successfulRepairReview = successfulRepairScheduler.snapshot().currentReview;
   assert.ok(successfulRepairReview);
   const revalidatingPage = html(build(successfulRepairScheduler.snapshot()));
   assert.equal((revalidatingPage.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 2);
-  assert.equal(successfulRepairScheduler.submitReviewBatch([successfulRepairReview.eventId], "passed").ok, true);
+  assert.equal(submitV2Review(successfulRepairScheduler, successfulRepairReview.eventId, "passed").ok, true);
   const successfulRepairPage = html(build(successfulRepairScheduler.snapshot()));
   assert.match(successfulRepairPage, /<span class="member-status-passed">验收成功<\/span>/u);
   assert.equal(countValue(successfulRepairPage, "repairing"), "0");
@@ -544,14 +628,14 @@ test("shows active repair reviews and resolves each failed state", () => {
   dispatchAndFinish(failedRepairScheduler, "A", "a-1");
   const initialReview = failedRepairScheduler.snapshot().currentReview;
   assert.ok(initialReview);
-  assert.equal(failedRepairScheduler.submitReviewBatch([initialReview.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(failedRepairScheduler, initialReview.eventId, "failed").ok, true);
   assert.equal(failedRepairScheduler.dispatch([spec("A", "a-2", "Alpha repair")]).started.length, 1);
   failedRepairScheduler.finish({ subtaskId: "A", attemptId: "a-2", outcome: "failed", detail: "repair failed" });
   const repairReview = failedRepairScheduler.snapshot().currentReview;
   assert.ok(repairReview);
   const awaitingRepairReview = html(build(failedRepairScheduler.snapshot()));
   assert.equal((awaitingRepairReview.match(/<span class="member-status-reviewing">验收中<\/span>/gu) ?? []).length, 2);
-  assert.equal(failedRepairScheduler.submitReviewBatch([repairReview.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(failedRepairScheduler, repairReview.eventId, "failed").ok, true);
   const failedRepairPage = html(build(failedRepairScheduler.snapshot()));
   assert.match(failedRepairPage, /<span class="member-status-failed">验收失败<\/span>/u);
   assert.equal(countValue(failedRepairPage, "acceptance_failed"), "1");
@@ -564,7 +648,7 @@ test("moves a repeated repair into the review count only for its active batch", 
     const review = scheduler.snapshot().currentReview;
     assert.equal(review?.subtaskId, "A");
     assert.ok(review);
-    assert.equal(scheduler.submitReviewBatch([review.eventId], "failed").ok, true);
+    assert.equal(submitV2Review(scheduler, review.eventId, "failed").ok, true);
   };
   const assertRepairLabel = (label: string) => {
     const state = build(scheduler.snapshot());
@@ -578,7 +662,7 @@ test("moves a repeated repair into the review count only for its active batch", 
     const state = build(scheduler.snapshot());
     assert.equal(state.rounds[0].participants.find((participant) => participant.id === "A")?.status, "queued_review");
     const patch = buildLoopGroupChatPanelContentPatch(state, 1);
-    assert.match(patch.rosterPanelHtml, new RegExp(`class="member-meta">${label}<\\/div>`, "u"));
+    assert.match(patch.rosterPanelHtml, new RegExp(`class="member-meta">(?:<span class="member-status-pending">)?${label}(?:<\\/span>)?<\\/div>`, "u"));
     assert.match(patch.taskPanelHtml, /data-loop-plus-count="queue">待验收 1<\/span>/u);
     assert.match(patch.taskPanelHtml, /data-loop-plus-count="repairing">修复中 0<\/span>/u);
   };
@@ -613,7 +697,7 @@ test("moves a repeated repair into the review count only for its active batch", 
   assert.match(patch.taskPanelHtml, /data-loop-plus-count="reviewing">验收中 2<\/span>/u);
   assert.match(patch.taskPanelHtml, /data-loop-plus-count="repairing">修复中 0<\/span>/u);
 
-  assert.equal(scheduler.submitReviewBatch([snapshot.currentReview.eventId], "passed").ok, true);
+  assert.equal(submitV2Review(scheduler, snapshot.currentReview.eventId, "passed").ok, true);
   assert.equal(scheduler.claimNextReview().item?.eventId, snapshot.reviewQueue[0].eventId);
   rejectCurrentReview();
 
@@ -627,7 +711,7 @@ test("moves a repeated repair into the review count only for its active batch", 
   const thirdRepairQueuedState = build(thirdRepairQueued, {}, [thirdRepairQueued.currentReview!.eventId]);
   assert.equal(thirdRepairQueuedState.rounds[0].participants.find((participant) => participant.id === "A")?.status, "queued_review");
   const thirdRepairQueuedPatch = buildLoopGroupChatPanelContentPatch(thirdRepairQueuedState, 3);
-  assert.match(thirdRepairQueuedPatch.rosterPanelHtml, /class="member-meta">待验收 x3<\/div>/u);
+  assert.match(thirdRepairQueuedPatch.rosterPanelHtml, /class="member-meta">(?:<span class="member-status-pending">)?待验收 x3(?:<\/span>)?<\/div>/u);
   assert.match(thirdRepairQueuedPatch.taskPanelHtml, /data-loop-plus-count="queue">待验收 1<\/span>/u);
   assert.match(thirdRepairQueuedPatch.taskPanelHtml, /data-loop-plus-count="repairing">修复中 0<\/span>/u);
 });
@@ -637,11 +721,11 @@ test("renders stopped and resumed Loop+ snapshots in the group chat", () => {
   dispatchAndFinish(scheduler, "A", "a-1");
   dispatchAndFinish(scheduler, "B", "b-1");
   assert.equal(scheduler.stopParent().reason, "stopped");
-  const stoppedPage = html(build(scheduler.snapshot(), { status: "stopped" }));
+  const stoppedPage = html(build(scheduler.snapshot(), { status: "stopped", userStopSource: "group-chat" }));
   assert.match(stoppedPage, /data-loop-plus-status="stopped"/u);
-  assert.match(stoppedPage, /不会自动验收/u);
+  assert.match(stoppedPage, /用户已中止主任务。待验收项已保留/u);
   assertLoopPlusDetailCardsHidden(stoppedPage);
-  assert.equal((stoppedPage.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 2);
+  assert.equal((stoppedPage.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 2);
   assert.doesNotMatch(stoppedPage, /验收已暂停|member-status-reviewing">验收中|验收中（|思考中/u);
   assert.match(stoppedPage, /<button[^>]*data-action="continueTask"/u);
   assert.doesNotMatch(stoppedPage, /<button[^>]*data-action="stopTask"/u);
@@ -654,7 +738,7 @@ test("renders stopped and resumed Loop+ snapshots in the group chat", () => {
   assert.doesNotMatch(loopPlusPanel(resumedPage), /data-loop-plus-field="(?:mode|phase|wake)"/u);
   assertLoopPlusDetailCardsHidden(resumedPage);
   assert.match(resumedPage, /已有子任务排队等待验收，当前验收尚未开始。任务不能视为已完成。/u);
-  assert.equal((resumedPage.match(/<div class="member-meta">待验收<\/div>/gu) ?? []).length, 3);
+  assert.equal((resumedPage.match(/<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 3);
   assert.doesNotMatch(resumedPage, /member-status-reviewing">验收中|验收中（|已全部收口|思考中/u);
 });
 
@@ -682,6 +766,79 @@ test("shows the Loop+ main reviewer animation in the shared group chat", () => {
   assert.doesNotMatch(page, /<p id="panelSubtitle">[^<]*事件驱动逐项验收/u);
 });
 
+test("shows parallel acceptance in the active Loop+ review status and summary", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "B", "b-1");
+  const state = buildWithChat(scheduler.snapshot(), { status: "running" }, "# Loop+ 群聊\n", undefined, [], false, true);
+  const page = html(state);
+
+  assert.equal(state.loopPlus?.ok && state.loopPlus.parallelReviewPhase, "running");
+  assert.match(page, /data-loop-plus-field="activity"[^]*?并行验收中/u);
+  assert.match(page, /data-loop-plus-count="reviewing">并行验收中 1/u);
+  assert.match(page, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta"><span class="member-status-reviewing">并行验收中<\/span><\/div>/u);
+});
+
+test("the roster distinguishes preparation, confirmed reports and an actual fallback", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "B", "b-1");
+  const state = buildWithChat(scheduler.snapshot(), { status: "running" }, "# Loop+ 群聊\n");
+  assert.ok(state.loopPlus?.ok);
+  for (const [phase, label] of [
+    ["preparing", "准备并行验收"], ["verifying", "核对并行验收回执"],
+    ["main-verdict", "并行验收已回执，主审裁决中"], ["fallback", "已转普通验收"],
+  ] as const) {
+    state.loopPlus.parallelReviewPhase = phase;
+    const page = html(state);
+    assert.ok(page.includes(`data-loop-plus-count="reviewing">${label} 1`));
+    assert.ok(page.includes(`class="member-status-reviewing">${label}</span>`));
+  }
+});
+
+test("reports whether the parallel-review status reached the group-chat Webview", async () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "B", "b-1");
+  const state = buildWithChat(scheduler.snapshot(), { status: "running" }, "# Loop+ 群聊\n", undefined, [], false, true);
+  const vscode = require("vscode") as typeof import("vscode");
+  const previousCreate = vscode.window.createWebviewPanel;
+  const deliveries: string[] = [];
+  let receiveMessage: ((message: unknown) => void) | undefined;
+  const postedMessages: unknown[] = [];
+  vscode.window.createWebviewPanel = (() => ({
+    title: "",
+    webview: {
+      cspSource: "self",
+      html: "",
+      postMessage: async (message: unknown) => { postedMessages.push(message); return true; },
+      onDidReceiveMessage: (listener: (message: unknown) => void) => {
+        receiveMessage = listener;
+        return { dispose: () => undefined };
+      },
+    },
+    reveal: () => undefined,
+    onDidDispose: () => ({ dispose: () => undefined }),
+  })) as unknown as typeof vscode.window.createWebviewPanel;
+  try {
+    const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, {
+      onMessage: () => undefined,
+      onLoopPlusReviewPanelUpdate: (_state, delivery) => deliveries.push(delivery),
+    });
+    panel.show(state);
+    panel.update(state);
+    assert.deepEqual(deliveries, ["html-installed", "waiting-dom-ready"]);
+    receiveMessage?.({ type: "loopGroupChatChat:domReady", generation: 1 });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(deliveries, ["html-installed", "waiting-dom-ready", "content-patch-sent"]);
+    const contentPatch = postedMessages.find((message): message is { type: string; statusBarHtml: string } => (
+      typeof message === "object" && message !== null
+      && (message as { type?: unknown }).type === "loopGroupChatChat:contentPatch"
+    ));
+    assert.ok(contentPatch, "Webview should receive a content patch after DOM readiness");
+    assert.match(contentPatch.statusBarHtml, /并行验收中<\/span>\s*<strong>1<\/strong>/u);
+  } finally {
+    vscode.window.createWebviewPanel = previousCreate;
+  }
+});
+
 test("renders a paused Loop+ review separately from active review and restores it after continue", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(scheduler, "A", "a-1", "report-A");
@@ -701,14 +858,14 @@ test("renders a paused Loop+ review separately from active review and restores i
   const heldPage = html(held);
   assert.match(heldPage, /data-loop-plus-status="paused"/u);
   assert.match(heldPage, /data-loop-plus-phase="reviewing"/u);
-  assert.match(heldPage, /任务已暂停，尚未完成；点击继续执行可恢复。/u);
+  assert.match(heldPage, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
   const erroredPage = html(build(snapshot, { status: "error" }));
   assert.match(erroredPage, /data-loop-plus-status="paused"/u);
   assert.match(erroredPage, /data-loop-plus-phase="reviewing"/u);
-  assert.match(erroredPage, /自动验收已暂停，需要继续后才会恢复。/u);
+  assert.match(erroredPage, /上次执行遇到错误。五分钟巡检/u);
   for (const page of [heldPage, erroredPage]) {
-    assert.match(page, /<div class="member-name">子任务 1：Alpha<\/div>\s*<div class="member-meta">待验收<\/div>/u);
-    assert.match(page, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta">待验收<\/div>/u);
+  assert.match(page, /<div class="member-name">子任务 1：Alpha<\/div>\s*<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/u);
+  assert.match(page, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/u);
     assert.doesNotMatch(page, /<div class="member-meta">验收已暂停<\/div>|member-status-reviewing">验收中|验收中（/u);
   }
   assert.equal(countValue(heldPage, "queue"), "2");
@@ -729,7 +886,7 @@ test("renders a paused Loop+ review separately from active review and restores i
   assert.match(resumedPage, /data-loop-plus-phase="reviewing"/u);
   assert.match(resumedPage, /验收中（子任务 1：Alpha）。/u);
   assert.match(resumedPage, /<div class="member-name">子任务 1：Alpha<\/div>\s*<div class="member-meta"><span class="member-status-reviewing">验收中<\/span><\/div>/u);
-  assert.match(resumedPage, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta">待验收<\/div>/u);
+  assert.match(resumedPage, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta">(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/u);
   assert.doesNotMatch(resumedPage, /尝试|已验收尝试/u);
   assertLoopPlusDetailCardsHidden(resumedPage);
   assert.match(resumedPage, /子任务 4：Delta 思考中/u);
@@ -750,7 +907,7 @@ test("renders a paused Loop+ review separately from active review and restores i
   assert.equal(JSON.stringify(queueSnapshot), queueBefore);
   assert.match(queuedPage, /data-loop-plus-status="paused"/u);
   assert.match(queuedPage, /data-loop-plus-phase="review_ready"/u);
-  assert.match(queuedPage, /自动验收已暂停，需要继续后才会恢复/u);
+  assert.match(queuedPage, /上次执行遇到错误。五分钟巡检/u);
   assert.equal(countValue(queuedPage, "queue"), "1");
   assert.equal(countValue(queuedPage, "reviewing"), "0");
   assertLoopPlusDetailCardsHidden(queuedPage);
@@ -801,7 +958,7 @@ test("renders an interrupted idle Loop+ task as paused with explicit continuatio
   const page = html(state);
   assert.match(page, /data-loop-plus-status="paused"/u);
   assert.match(page, /data-loop-plus-phase="idle"/u);
-  assert.match(page, /任务已暂停，尚未完成；点击继续执行可恢复。/u);
+  assert.match(page, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
   assert.match(page, /<button[^>]*data-action="continueTask"/u);
   assert.doesNotMatch(page, /<button[^>]*data-action="stopTask"/u);
 });
@@ -834,11 +991,12 @@ test("renders short default and optional acceptance reasons in the group chat bu
   assert.ok(section);
   const page = html(buildWithChat(scheduler.snapshot(), {}, `# Loop+ chat\n\n## ${section.heading}\n\n${section.body}\n`));
   assert.match(page, /\| 审查内容 \| 审查结果 \|/u);
-  assert.match(page, /\*\*子任务：修复空值分支\*\*[\s\S]*\*\*整体验收结果：❌ 未通过\*\*[\s\S]*\| 审查内容/u);
+  assert.match(page, /\*\*修复空值分支\*\*[\s\S]*\*\*整体验收结果：❌ 未通过\*\*[\s\S]*\| 审查内容/u);
+  assert.doesNotMatch(page, /\*\*子任务：修复空值分支\*\*/u);
   assert.doesNotMatch(page, /\| 验收事件|\| 整体验收结果/u);
   assert.match(page, /\| 验证与运行 \| ❌ 测试验证未通过：新增断言失败，需要修复空值分支/u);
-  assert.match(page, /\| 安全审查 \| ✅ 输入边界已校验，日志不含令牌 \|/u);
-  assert.match(page, /\*\*附加审查\*\*/u);
+  assert.match(page, /\| 附加审查：安全审查 \| ✅ 输入边界已校验，日志不含令牌 \|/u);
+  assert.doesNotMatch(page, /\*\*附加审查\*\*/u);
 });
 
 test("shows acceptance passed or failed instead of reviewed attempts", () => {
@@ -936,7 +1094,7 @@ test("shows a completed attempt as acceptance failed when the review starts a re
   dispatchAndFinish(scheduler, "A", "a-1");
   const current = scheduler.snapshot().currentReview;
   assert.ok(current);
-  assert.equal(scheduler.submitReviewBatch([current.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(scheduler, current.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   const page = html(build(scheduler.snapshot()));
   assert.match(page, /<span class="member-status-failed">验收失败<\/span>/u);
@@ -1128,7 +1286,7 @@ test("interrupted open subtasks wait for continuation without thinking bubbles o
   assert.equal(state.loopPlus.visibleReviewCount, 0);
   const rendered = html(state);
   assert.match(rendered, /已中断，等待续跑/);
-  assert.match(rendered, /等待在子任务对话中续跑并通知验收/);
+  assert.match(rendered, /五分钟巡检会把失去执行 Tab 的子任务交给主任务验收/);
   assert.doesNotMatch(rendered, /data-thinking-id=/);
   assert.doesNotMatch(rendered, /data-loop-plus-count="reviewed"/u);
   assert.equal(countValue(rendered, "running"), "0");
@@ -1149,7 +1307,7 @@ test("群聊显示验收已撤销和已关闭，并可定位撤销原因", () =>
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(scheduler, "A", "a-1");
   const eventId = scheduler.snapshot().currentReview!.eventId;
-  scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "cancelled", reason: "用户取消旧需求" }]);
+  assert.equal(submitV2Review(scheduler, eventId, "cancelled").ok, true);
   scheduler.dispatch([spec("B", "b-1")]);
   scheduler.applyControls([{ subtaskId: "B", action: "close" }]);
   const section = buildLoopPlusAcceptanceFeedbackSection({
@@ -1175,7 +1333,7 @@ test("counts a reprompted repair only while that replacement is running", () => 
   dispatchAndFinish(scheduler, "A", "a-1");
   const failed = scheduler.snapshot().currentReview;
   assert.ok(failed);
-  assert.equal(scheduler.submitReviewBatch([failed.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(scheduler, failed.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   assert.equal(scheduler.dispatch([spec("A", "a-2")]).started.length, 0);
   assert.equal(scheduler.applyControls([{
@@ -1200,12 +1358,12 @@ test("counts a reprompted repair only while that replacement is running", () => 
   const bravo = scheduler.snapshot().currentReview;
   assert.equal(bravo?.attemptId, "b-1");
   assert.ok(bravo);
-  assert.equal(scheduler.submitReviewBatch([bravo.eventId], "passed").ok, true);
+  assert.equal(submitV2Review(scheduler, bravo.eventId, "passed").ok, true);
   assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "a-3", outcome: "completed" }).applied, true);
   const held = scheduler.snapshot().currentReview;
   assert.equal(held?.attemptId, "a-3");
   assert.ok(held);
-  assert.equal(scheduler.submitReviewBatch([held.eventId], "failed").ok, true);
+  assert.equal(submitV2Review(scheduler, held.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("A", "a-4")]).started.length, 1);
   assert.equal(scheduler.applyControls([{
     subtaskId: "A",

@@ -1,5 +1,5 @@
 import type { RunProcess } from "./cli/commandRunner";
-import { LOOP_WAIT_WATCHDOG_TICK_MS } from "./loopWaitWatchdog";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS } from "./loopWaitWatchdog";
 
 const terminatedProcesses = new WeakSet<RunProcess>();
 const consumedResults = new WeakSet<RunProcess>();
@@ -21,5 +21,5 @@ export function recordLoopSubtaskProcessResult(process: RunProcess): void {
 export function isLoopSubtaskProcessLost(process: RunProcess): boolean {
   const endedAt = terminatedAt.get(process);
   return terminatedProcesses.has(process) && !consumedResults.has(process)
-    && endedAt !== undefined && Date.now() - endedAt >= LOOP_WAIT_WATCHDOG_TICK_MS;
+    && endedAt !== undefined && Date.now() - endedAt >= LOOP_WAIT_WATCHDOG_INTERVAL_MS;
 }

@@ -1,4 +1,7 @@
 import { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
+import { resolveCodexReviewProvider } from "./codexReviewProvider";
+import { isAbsolute } from "node:path";
+import { realpath } from "node:fs/promises";
 import { t } from "../i18n";
 import { freezeCodexRuntimePorts, type CodexRuntimePorts } from "./codexRuntimePorts";
 import {
@@ -31,9 +34,12 @@ import {
   buildCodexWorkspaceTrustConfigOverride,
   ensureCodexProjectTrusted,
   resolveCodexModelProvider,
+  resolveCodexConfigPath,
   resolveCodexProjectPath,
 } from "./codexRuntimeConfig";
 import { assertCodexRuntimeConfigEvidence, type CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
+import { codexReviewNativeEffort, hashCodexReviewExecutable, type CodexReviewBinding } from "../extensionHost/loopplusclonereviewcodextransport";
+import type { CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import {
   buildCodexAppServerArgs,
   buildCodexAppServerInitializeParams,
@@ -132,6 +138,7 @@ export type CodexStreamHandlers = {
   loopPlusMain?: {
     recovery?: { threadId: string; canSend: () => boolean; afterSend: () => void };
   };
+  loopPlusReviewBinding?: true;
   onAssistantDelta: (chunk: string, meta?: CodexAssistantDeltaMeta) => void;
   onSubagentUpdate?: (update: CodexSubagentUpdate) => void;
   onTrace: (content: string, kind?: CodexTraceKind, meta?: CodexTraceMeta) => void;
@@ -148,7 +155,8 @@ export type OriginalCodexThreadTurn = {
   threadId: string;
   codexConfigEvidence: CodexRuntimeConfigEvidence;
   signal?: AbortSignal;
-  preparePrompt: () => { prompt: string; commit: () => void; afterSend: () => void };
+  preparePrompt: () => { prompt: string; commit: () => void; afterSend: () => void }
+    | Promise<{ prompt: string; commit: () => void; afterSend: () => void }>;
   onStartRejected?: () => void;
 };
 
@@ -159,6 +167,9 @@ export class CodexUnexpectedTurnExitError extends Error {
 }
 
 const ORIGINAL_THREAD_PREPARATION_TIMEOUT_MS = 75_000;
+const CLONE_REVIEW_PROBE_TIMEOUT_MS = 10_000;
+type CloneReviewRefreshGuard = Readonly<{ current: () => boolean; expectedProvider?: CodexReviewBinding }>;
+const CLONE_REVIEW_BINDING_MAX_AGE_MS = 30_000;
 
 type CodexCompactionResult = {
   compacted: boolean;
@@ -281,6 +292,15 @@ export class CodexInteractiveRunner {
   private executionObservationBlocked = false;
   private operationCancellation = new AbortController();
   private readonly supersededTurnIds = new Set<string>();
+  private cloneReviewContext?: Readonly<{
+    connection: CodexAppServerConnection; cwd: string; configFile: string; env: NodeJS.ProcessEnv;
+    command: string; executable: string; usesShell: boolean; connectionProvider: string; threadId: string; model: string; thinking: ThinkingMode;
+    nativeEffort: string; accountRevision: number;
+  }>;
+  private cloneReviewProbe?: AbortController;
+  private cloneReviewBinding?: CodexReviewBinding;
+  private cloneReviewBindingExpiresAt = 0;
+  private cloneReviewRefreshPromise?: Promise<boolean>;
   private readonly executionObservations = new Map<number, CodexExecutionObservation>();
   private readonly observationWaiters = new Set<() => void>();
   private readonly notificationHandlers: ReadonlyMap<string, CodexNotificationHandler>;
@@ -471,10 +491,136 @@ export class CodexInteractiveRunner {
     }
   }
 
+  public readCloneReviewBinding(expectedThreadId: string): CodexReviewBinding | undefined {
+    const context = this.cloneReviewContext;
+    return context && this.isCloneReviewContextCurrent(context, expectedThreadId) ? this.cloneReviewBinding : undefined;
+  }
+
+  public refreshCloneReviewBindingForReview(
+    expectedThreadId: string,
+    reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void,
+    guard?: CloneReviewRefreshGuard,
+  ): Promise<boolean> {
+    const context = this.cloneReviewContext;
+    if (!context || context.threadId !== expectedThreadId || (guard && !guard.current())) {
+      reportDiagnostic?.("identity-changed");
+      return Promise.resolve(false);
+    }
+    if (!guard && this.isCloneReviewContextCurrent(context, expectedThreadId)) return Promise.resolve(true);
+    if (!this.isCloneReviewContextLive(context, expectedThreadId)) {
+      reportDiagnostic?.("identity-changed");
+      return Promise.resolve(false);
+    }
+    const previousBinding = this.cloneReviewBinding;
+    const previousExpiry = this.cloneReviewBindingExpiresAt;
+    if (this.cloneReviewBinding && Date.now() >= this.cloneReviewBindingExpiresAt) {
+      reportDiagnostic?.("binding-expired");
+    }
+    return this.refreshCloneReviewBinding(context, guard, reportDiagnostic).then((refreshed) => {
+      if (!this.isCloneReviewContextLive(context, expectedThreadId) || (guard && !guard.current())) {
+        reportDiagnostic?.("identity-changed");
+        return false;
+      }
+      if (!refreshed) {
+        reportDiagnostic?.("binding-refresh-failed");
+        if (previousBinding && this.cloneReviewBinding === previousBinding && (guard || Date.now() >= previousExpiry)) {
+          this.cloneReviewBinding = undefined;
+          this.cloneReviewBindingExpiresAt = 0;
+        }
+      }
+      return refreshed && this.isCloneReviewContextCurrent(context, expectedThreadId);
+    });
+  }
+
+  private isCloneReviewContextCurrent(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, expectedThreadId: string): boolean {
+    return this.cloneReviewContext === context && !this.disposed && this.connection === context.connection
+      && context.connection.isAlive() && context.threadId === expectedThreadId
+      && this.options.threadId === expectedThreadId && this.options.command === context.command
+      && this.options.model === context.model && this.options.thinkingMode === context.thinking
+      && context.connection.ownsLoadedThread(this.listenerId, expectedThreadId)
+      && context.connection.getReviewAccountRevision() === context.accountRevision
+      && Date.now() < this.cloneReviewBindingExpiresAt
+      && this.runtime.isLoopPlusCloneReviewEnabled?.() !== false;
+  }
+
+  private isCloneReviewContextLive(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, expectedThreadId: string): boolean {
+    return this.cloneReviewContext === context && !this.disposed && this.connection === context.connection
+      && context.connection.isAlive() && context.threadId === expectedThreadId
+      && this.options.threadId === expectedThreadId && this.options.command === context.command
+      && this.options.model === context.model && this.options.thinkingMode === context.thinking
+      && context.connection.ownsLoadedThread(this.listenerId, expectedThreadId)
+      && context.connection.getReviewAccountRevision() === context.accountRevision
+      && this.runtime.isLoopPlusCloneReviewEnabled?.() !== false;
+  }
+
+  private revokeCloneReviewBinding(): void {
+    this.cloneReviewProbe?.abort();
+    this.cloneReviewProbe = undefined;
+    this.cloneReviewContext = undefined;
+    this.cloneReviewBinding = undefined;
+    this.cloneReviewBindingExpiresAt = 0;
+    this.cloneReviewRefreshPromise = undefined;
+  }
+
+  private refreshCloneReviewBinding(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, guard?: CloneReviewRefreshGuard,
+    reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void): Promise<boolean> {
+    if (!guard && this.isCloneReviewContextCurrent(context, context.threadId)) return Promise.resolve(true);
+    if (!this.isCloneReviewContextLive(context, context.threadId) || (guard && !guard.current())) {
+      reportDiagnostic?.("identity-changed");
+      return Promise.resolve(false);
+    }
+    if (this.cloneReviewRefreshPromise) return guard
+      ? this.cloneReviewRefreshPromise.then(() => this.refreshCloneReviewBinding(context, guard, reportDiagnostic)) : this.cloneReviewRefreshPromise;
+    const refresh = this.performCloneReviewBindingRefresh(context, guard, reportDiagnostic).finally(() => {
+      if (this.cloneReviewRefreshPromise === refresh) this.cloneReviewRefreshPromise = undefined;
+    });
+    this.cloneReviewRefreshPromise = refresh;
+    return refresh;
+  }
+
+  private async performCloneReviewBindingRefresh(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, guard?: CloneReviewRefreshGuard,
+    reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void): Promise<boolean> {
+    if (!this.isCloneReviewContextLive(context, context.threadId) || process.platform !== "darwin" || context.usesShell
+      || !isAbsolute(context.executable) || !context.model || context.nativeEffort !== codexReviewNativeEffort(context.thinking)) {
+      reportDiagnostic?.("launch-unverified");
+      return false;
+    }
+    const probe = new AbortController();
+    this.cloneReviewProbe = probe;
+    const timer = setTimeout(() => probe.abort(), CLONE_REVIEW_PROBE_TIMEOUT_MS);
+    const current = () => this.isCloneReviewContextLive(context, context.threadId) && (!guard || guard.current());
+    let failure: CloneReviewBindingDiagnosticReason = "provider-unavailable";
+    try {
+      const provider = await resolveCodexReviewProvider({ providerId: context.connectionProvider, configFile: context.configFile,
+        cwd: context.cwd, env: context.env, mayFill: !!guard, expectedProvider: guard?.expectedProvider, signal: probe.signal, current,
+        rpc: (method, params) => context.connection.requestReviewEvidence(this.listenerId, method, params, probe.signal) });
+      if (!provider) {
+        reportDiagnostic?.(current() ? "provider-unavailable" : "identity-changed");
+        return false;
+      }
+      failure = "launch-unverified";
+      const executableSha256 = await hashCodexReviewExecutable(context.executable, probe.signal);
+      if (probe.signal.aborted || !current()) return false;
+      this.cloneReviewBinding = Object.freeze({ provider: "openai-api-key", ...provider,
+        executable: context.executable, executableSha256, model: context.model,
+        thinking: context.thinking, mainSessionId: context.threadId });
+      this.cloneReviewBindingExpiresAt = Date.now() + CLONE_REVIEW_BINDING_MAX_AGE_MS;
+      return true;
+    } catch {
+      reportDiagnostic?.(probe.signal.aborted ? "binding-refresh-failed" : current() ? failure : "identity-changed");
+      return false;
+    } finally {
+      clearTimeout(timer);
+      probe.abort();
+      if (this.cloneReviewProbe === probe) this.cloneReviewProbe = undefined;
+    }
+  }
+
   public rebuild(): void {
   }
 
   public stopAndRebuild(): void {
+    this.revokeCloneReviewBinding();
     this.captureSupersededTurns();
     this.abortGeneration += 1;
     this.operationCancellation.abort();
@@ -512,6 +658,7 @@ export class CodexInteractiveRunner {
   }
 
   public dispose(): void {
+    this.revokeCloneReviewBinding();
     this.disposed = true;
     this.disposeGeneration += 1;
     this.operationCancellation.abort();
@@ -716,6 +863,7 @@ export class CodexInteractiveRunner {
     executionObservation?: CodexExecutionObservation,
     originalThreadTurn?: OriginalCodexThreadTurn,
   ): Promise<void> {
+    this.revokeCloneReviewBinding();
     if (originalThreadTurn && (this.ownedMode || !originalThreadTurn.threadId || this.options.threadId !== originalThreadTurn.threadId)) {
       throw new Error("Codex 原线程身份不一致，任务未启动。");
     }
@@ -758,6 +906,21 @@ export class CodexInteractiveRunner {
         else await loading;
         if (executionObservation) executionObservation.threadId = String(this.options.threadId || "").trim() || undefined;
         checkActive();
+        const rememberCloneReviewContext = (threadId: string) => {
+          if ((!handlers.loopPlusMain && !handlers.loopPlusReviewBinding) || this.ownedMode || !threadId) return;
+          const context = Object.freeze({ connection: opened.connection, cwd: opened.threadOptions.workingDirectory ?? "",
+            configFile: resolveCodexConfigPath(opened.codexHomeDir), env: opened.env, command: this.options.command,
+            executable: opened.spawnCommand.command, usesShell: opened.spawnCommand.usesShell,
+            connectionProvider: opened.threadOptions.modelProvider ?? "", threadId,
+            model: opened.threadOptions.model ?? "", thinking: this.options.thinkingMode,
+            nativeEffort: opened.threadOptions.modelReasoningEffort ?? "",
+            accountRevision: opened.connection.getReviewAccountRevision() });
+          this.cloneReviewContext = context;
+          this.runtime.logInfo("codex-clone-review-binding-context", {
+            reason: "recorded", usesShell: context.usesShell, executableAbsolute: isAbsolute(context.executable),
+          });
+          void this.refreshCloneReviewBinding(context).catch(() => undefined);
+        };
         if (executionObservation) {
           executionObservation.requestSequence = opened.connection.getNotificationSequence();
           executionObservation.requestSent = true;
@@ -772,7 +935,7 @@ export class CodexInteractiveRunner {
           if (this.options.threadId !== originalThreadTurn.threadId || !opened.connection.hasLoadedThread(originalThreadTurn.threadId)) {
             throw new Error("Codex 原线程身份不一致，任务未启动。");
           }
-          const prepared = originalThreadTurn.preparePrompt();
+          const prepared = await originalThreadTurn.preparePrompt();
           const params = buildCodexTurnStartParams(originalThreadTurn.threadId, prepared.prompt, opened.imagePaths, opened.threadOptions);
           turnStartPromise = opened.connection.startPreparedTurn<Record<string, unknown>>(this.listenerId, params, () => {
             checkActive();
@@ -783,6 +946,7 @@ export class CodexInteractiveRunner {
             throw error;
           });
           prepared.afterSend();
+          rememberCloneReviewContext(originalThreadTurn.threadId);
         } else if (handlers.loopPlusMain && !this.ownedMode && this.options.threadId) {
           const threadId = this.options.threadId;
           const recovery = handlers.loopPlusMain.recovery;
@@ -803,6 +967,7 @@ export class CodexInteractiveRunner {
             },
           );
           if (operation.loopPlusSentTurn) recovery?.afterSend();
+          if (operation.loopPlusSentTurn) rememberCloneReviewContext(threadId);
         } else {
           if (handlers.loopPlusMain?.recovery) throw createAbortError();
           turnStartPromise = opened.connection.request<Record<string, unknown>>(
@@ -810,6 +975,10 @@ export class CodexInteractiveRunner {
             "turn/start",
             buildCodexTurnStartParams(this.options.threadId, prompt, opened.imagePaths, opened.threadOptions),
           );
+          if (handlers.loopPlusReviewBinding) {
+            const threadId = this.options.threadId;
+            if (threadId) rememberCloneReviewContext(threadId);
+          }
         }
         // This handler survives business settlement and belongs to the actual
         // request/operation closure, never to whichever operation is active later.
@@ -872,6 +1041,8 @@ export class CodexInteractiveRunner {
     threadOptions: ReturnType<typeof buildCodexThreadOptions>;
     imagePaths: string[];
     codexHomeDir: string;
+    env: NodeJS.ProcessEnv;
+    spawnCommand: ReturnType<typeof resolveSpawnCommand>;
   }> {
     const threadOptions = buildCodexThreadOptions(
       this.options.args,
@@ -943,6 +1114,13 @@ export class CodexInteractiveRunner {
     // A login shell's eventual executable identity is unknown: keep compatible args.
     let shareConnection = false;
     if (!spawnCommand.usesShell) {
+      const reviewBoundThread = handlers?.loopPlusMain || handlers?.loopPlusReviewBinding || (reuseLoadedThread && this.cloneReviewContext);
+      if (process.platform === "darwin" && reviewBoundThread && isAbsolute(spawnCommand.command)) {
+        // A main turn and its compaction must key the connection on the same executable.
+        // Resolve again so retargeting a launcher invalidates the previous binding.
+        spawnCommand.command = await realpath(spawnCommand.command);
+        checkActive();
+      }
       const capability = await resolveCodexThreadUnloadCapability({
         command: spawnCommand.command, cwd, env: childEnvResult.env,
       }, this.runtime);
@@ -1044,7 +1222,8 @@ export class CodexInteractiveRunner {
       });
       throw normalized;
     }
-    return { connection, threadOptions, imagePaths, codexHomeDir: childEnvResult.codexHomeDir };
+    return { connection, threadOptions, imagePaths, codexHomeDir: childEnvResult.codexHomeDir,
+      env: childEnvResult.env, spawnCommand };
   }
 
   private async ensureThreadLoaded(

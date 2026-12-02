@@ -108,7 +108,25 @@ test("stale workspace snapshots preserve settings saved by another host", () => 
   }
 });
 
-
+test("workspace reads ignore retired department values and clone review without rewriting", (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "workspace-retired-settings-"));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, "workspace.json");
+  const original = JSON.stringify({
+    interactiveModeByCli: { codex: "department", claude: "loop_plus" },
+    departmentMaxLeaders: 3,
+    departmentMaxEmployees: 12,
+    departmentRoleRoutesByDirectorConfig: { director: { leader: { cli: "codex" } } },
+    loopPlusCloneReviewEnabled: false,
+    workspaceMemoryEnabled: true,
+  });
+  fs.writeFileSync(filePath, original);
+  assert.deepEqual(loadWorkspaceSettings(createOptions(directory)), {
+    interactiveModeByCli: { claude: "loop_plus" },
+    workspaceMemoryEnabled: true,
+  });
+  assert.equal(fs.readFileSync(filePath, "utf8"), original);
+});
 
 test("workspace dispatch limit overrides global values and invalid overrides inherit", () => {
   for (const [workspace, global, expected] of [

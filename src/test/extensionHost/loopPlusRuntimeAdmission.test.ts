@@ -42,7 +42,6 @@ test("attempts without a capacity gate do not log admission denial", async (cont
   assert.ok(entries.some((entry) => entry.phase === "attempt-execution"));
   assert.equal(entries.some((entry) => entry.phase === "attempt-admission" && entry.outcome === "denied"), false);
 });
-
 test("admission wait creates no tab/root/CLI, owns no session lock and does not block main events", async (t) => {
   const pending = new Map<string, ReturnType<typeof deferred<LoopPlusAttemptExecutionLease | null>>>();
   const signals: AbortSignal[] = [];

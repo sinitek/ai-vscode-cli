@@ -849,6 +849,65 @@ export function setCliModelLoopRoleInStore(
   return { store: ensureCliModelStore(nextStore), updated: true };
 }
 
+type ConfigModelChange = { previousKey: string; replacement: string | null };
+
+function updateModelSelection<Key extends string>(
+  selections: Partial<Record<Key, string>> | undefined,
+  key: Key,
+  { previousKey, replacement }: ConfigModelChange
+): void {
+  if (!selections || selections[key]?.toLowerCase() !== previousKey) {
+    return;
+  }
+  if (replacement === null) {
+    delete selections[key];
+  } else {
+    selections[key] = replacement;
+  }
+}
+
+function updateModelKey<Value>(
+  byModel: Record<string, Value> | undefined,
+  { previousKey, replacement }: ConfigModelChange,
+  preferredKey?: string
+): void {
+  if (!byModel) {
+    return;
+  }
+  const matchingKeys = Object.keys(byModel).filter((key) => key.toLowerCase() === previousKey);
+  if (matchingKeys.length === 0) {
+    return;
+  }
+  const sourceKey = matchingKeys.find((key) => key === preferredKey) ?? matchingKeys[0];
+  const value = byModel[sourceKey];
+  for (const key of matchingKeys) {
+    delete byModel[key];
+  }
+  if (replacement !== null) {
+    byModel[replacement] = value;
+  }
+}
+
+function updateConfigModelReferences(store: CliModelStore, configId: string, change: ConfigModelChange): void {
+  const explicit = store.loopRoleExplicitModelByConfigId[configId];
+  const legacyFrontend = store.selectedLoopFrontendModelByConfigId[configId];
+  // Independent role readers use the selected model's exact spelling for thinking.
+  updateModelKey(store.selectedLoopFrontendThinkingByConfigId[configId], change, explicit?.frontend ?? legacyFrontend);
+  updateModelKey(store.selectedLoopFullstackThinkingByConfigId[configId], change, explicit?.fullstack);
+
+  updateModelSelection(store.selectedByConfigId, configId, change);
+  updateModelSelection(store.selectedLoopFrontendModelByConfigId, configId, change);
+  updateModelKey(store.loopRolesByConfigId[configId], change);
+
+  for (const role of ["main", "subtask"] as const) {
+    updateModelSelection(store.selectedLoopByConfigId[configId], role, change);
+    updateModelKey(store.loopThinkingByConfigId[configId]?.[role], change);
+  }
+  for (const role of ["frontend", "fullstack"] as const) {
+    updateModelSelection(explicit, role, change);
+  }
+}
+
 export function renameCliModelInStore(
   store: CliModelStore,
   cli: CliName,
@@ -865,85 +924,21 @@ export function renameCliModelInStore(
   const nextKey = nextNormalized.toLowerCase();
   const nextStore = ensureCliModelStore(store);
   const currentOptions = nextStore.optionsByConfigId[configId] ?? [];
-  const duplicateExists = currentOptions.some((modelName) => {
-    const normalized = normalizeCliModelName(modelName);
-    if (!normalized) {
-      return false;
-    }
-    const currentKey = normalized.toLowerCase();
-    return currentKey === nextKey && currentKey !== previousKey;
-  });
-  if (duplicateExists) {
+  if (previousKey !== nextKey && currentOptions.some((model) => model.toLowerCase() === nextKey)) {
     return { store: nextStore, renamedModel: null };
   }
 
-  const renamedOptions = currentOptions.map((modelName) => {
-    const normalized = normalizeCliModelName(modelName);
-    return normalized && normalized.toLowerCase() === previousKey ? nextNormalized : modelName;
-  });
-  nextStore.optionsByConfigId[configId] = mergeUniqueModelNames(renamedOptions);
+  nextStore.optionsByConfigId[configId] = mergeUniqueModelNames(currentOptions.map((model) =>
+    model.toLowerCase() === previousKey ? nextNormalized : model
+  ));
+  updateConfigModelReferences(nextStore, configId, { previousKey, replacement: nextNormalized });
 
-  if (normalizeCliModelName(nextStore.selectedByConfigId[configId])?.toLowerCase() === previousKey) {
-    nextStore.selectedByConfigId[configId] = nextNormalized;
-  }
-
-  const cliThinking = nextStore.thinkingByCliAndModel?.[cli];
-  if (cliThinking) {
-    const matchedThinkingKey = Object.keys(cliThinking).find((key) => key.toLowerCase() === previousKey);
-    if (matchedThinkingKey) {
-      const nextThinking = { ...cliThinking };
-      nextThinking[nextNormalized] = nextThinking[matchedThinkingKey];
-      nextStore.thinkingByCliAndModel[cli] = nextThinking;
-    }
-  }
-
-  if (supportsLoopRoleModelStorage(cli)) {
-    const rolesByModel = nextStore.loopRolesByConfigId[configId];
-    if (rolesByModel) {
-      const matchedRoleKey = Object.keys(rolesByModel).find((key) => key.toLowerCase() === previousKey);
-      if (matchedRoleKey) {
-        const nextRolesByModel = { ...rolesByModel };
-        nextRolesByModel[nextNormalized] = normalizeLoopModelRoleFlags(nextRolesByModel[matchedRoleKey]);
-        delete nextRolesByModel[matchedRoleKey];
-        nextStore.loopRolesByConfigId[configId] = nextRolesByModel;
-      }
-    }
-    const selectedByRole = nextStore.selectedLoopByConfigId[configId];
-    if (selectedByRole) {
-      const nextSelectedByRole: Partial<Record<LoopTaskRoleForModelSelection, string>> = { ...selectedByRole };
-      let changed = false;
-      (["main", "subtask"] as LoopTaskRoleForModelSelection[]).forEach((role) => {
-        const roleModel = normalizeCliModelName(nextSelectedByRole[role]);
-        if (roleModel && roleModel.toLowerCase() === previousKey) {
-          nextSelectedByRole[role] = nextNormalized;
-          changed = true;
-        }
-      });
-      if (changed) {
-        nextStore.selectedLoopByConfigId[configId] = nextSelectedByRole;
-      }
-    }
-    const loopThinkingByRole = nextStore.loopThinkingByConfigId[configId];
-    if (loopThinkingByRole) {
-      const nextLoopThinkingByRole: Partial<Record<LoopTaskRoleForModelSelection, Record<string, ThinkingMode>>> = {
-        ...loopThinkingByRole,
-      };
-      let changed = false;
-      (["main", "subtask"] as LoopTaskRoleForModelSelection[]).forEach((role) => {
-        const thinkingByModel = nextLoopThinkingByRole[role];
-        const matchedThinkingKey = findCaseInsensitiveRecordKey(thinkingByModel, previousNormalized);
-        if (!thinkingByModel || !matchedThinkingKey) {
-          return;
-        }
-        const nextThinkingByModel = { ...thinkingByModel };
-        nextThinkingByModel[nextNormalized] = nextThinkingByModel[matchedThinkingKey];
-        delete nextThinkingByModel[matchedThinkingKey];
-        nextLoopThinkingByRole[role] = nextThinkingByModel;
-        changed = true;
-      });
-      if (changed) {
-        nextStore.loopThinkingByConfigId[configId] = nextLoopThinkingByRole;
-      }
+  // Other profiles may still use either model name on this CLI.
+  const cliThinking = nextStore.thinkingByCliAndModel[cli];
+  if (cliThinking && cliThinking[nextNormalized] === undefined) {
+    const matchedKey = findCaseInsensitiveRecordKey(cliThinking, previousNormalized);
+    if (matchedKey) {
+      cliThinking[nextNormalized] = cliThinking[matchedKey];
     }
   }
 
@@ -960,79 +955,11 @@ export function deleteCliModelFromStore(
   if (!normalized || !configId || !supportsConfigScopedCliModel(cli)) {
     return ensureCliModelStore(store);
   }
-  const targetKey = normalized.toLowerCase();
+  const previousKey = normalized.toLowerCase();
   const nextStore = ensureCliModelStore(store);
   const currentOptions = nextStore.optionsByConfigId[configId] ?? [];
-  nextStore.optionsByConfigId[configId] = currentOptions.filter((modelName) => {
-    const currentNormalized = normalizeCliModelName(modelName);
-    return !(currentNormalized && currentNormalized.toLowerCase() === targetKey);
-  });
-
-  if (normalizeCliModelName(nextStore.selectedByConfigId[configId])?.toLowerCase() === targetKey) {
-    delete nextStore.selectedByConfigId[configId];
-  }
-
-  if (!supportsLoopRoleModelStorage(cli)) {
-    return ensureCliModelStore(nextStore);
-  }
-
-  const rolesByModel = nextStore.loopRolesByConfigId[configId];
-  if (rolesByModel) {
-    const nextRolesByModel = { ...rolesByModel };
-    Object.keys(nextRolesByModel).forEach((key) => {
-      if (key.toLowerCase() === targetKey) {
-        delete nextRolesByModel[key];
-      }
-    });
-    if (Object.keys(nextRolesByModel).length > 0) {
-      nextStore.loopRolesByConfigId[configId] = nextRolesByModel;
-    } else {
-      delete nextStore.loopRolesByConfigId[configId];
-    }
-  }
-  const selectedByRole = nextStore.selectedLoopByConfigId[configId];
-  if (selectedByRole) {
-    const nextSelectedByRole: Partial<Record<LoopTaskRoleForModelSelection, string>> = { ...selectedByRole };
-    (["main", "subtask"] as LoopTaskRoleForModelSelection[]).forEach((role) => {
-      const roleModel = normalizeCliModelName(nextSelectedByRole[role]);
-      if (roleModel && roleModel.toLowerCase() === targetKey) {
-        delete nextSelectedByRole[role];
-      }
-    });
-    if (Object.keys(nextSelectedByRole).length > 0) {
-      nextStore.selectedLoopByConfigId[configId] = nextSelectedByRole;
-    } else {
-      delete nextStore.selectedLoopByConfigId[configId];
-    }
-  }
-  const loopThinkingByRole = nextStore.loopThinkingByConfigId[configId];
-  if (loopThinkingByRole) {
-    const nextLoopThinkingByRole: Partial<Record<LoopTaskRoleForModelSelection, Record<string, ThinkingMode>>> = {
-      ...loopThinkingByRole,
-    };
-    (["main", "subtask"] as LoopTaskRoleForModelSelection[]).forEach((role) => {
-      const thinkingByModel = nextLoopThinkingByRole[role];
-      if (!thinkingByModel) {
-        return;
-      }
-      const nextThinkingByModel = { ...thinkingByModel };
-      Object.keys(nextThinkingByModel).forEach((key) => {
-        if (key.toLowerCase() === targetKey) {
-          delete nextThinkingByModel[key];
-        }
-      });
-      if (Object.keys(nextThinkingByModel).length > 0) {
-        nextLoopThinkingByRole[role] = nextThinkingByModel;
-      } else {
-        delete nextLoopThinkingByRole[role];
-      }
-    });
-    if (Object.keys(nextLoopThinkingByRole).length > 0) {
-      nextStore.loopThinkingByConfigId[configId] = nextLoopThinkingByRole;
-    } else {
-      delete nextStore.loopThinkingByConfigId[configId];
-    }
-  }
+  nextStore.optionsByConfigId[configId] = currentOptions.filter((option) => option.toLowerCase() !== previousKey);
+  updateConfigModelReferences(nextStore, configId, { previousKey, replacement: null });
 
   return ensureCliModelStore(nextStore);
 }

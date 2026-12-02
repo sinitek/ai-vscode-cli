@@ -39,6 +39,7 @@ import { assertModeAvailable } from "../../modeAvailability";
 import { loopClarificationScope } from "../../orchestratorClarification";
 import * as logger from "../../logger";
 import { createPerformanceTrace, type PerformanceEntry } from "../../performanceLog";
+import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
 
 function createDeferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -210,7 +211,12 @@ for (const state of ["waiting", "claimed", "legacy"] as const) {
       } else {
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(fixture.attemptCalls.length, 0);
-        assert.match(records.read(taskId)?.subTasks[0].executionFailure ?? "", /无法确认/);
+        const task = records.read(taskId)!;
+        const snapshot = createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot();
+        assert.deepEqual(snapshot.running, []);
+        assert.deepEqual(task.activeSubtaskIds, []);
+        assert.equal(snapshot.currentReview?.outcome, "unconfirmed");
+        assert.equal(snapshot.currentReview?.attemptId, attemptId);
       }
     } finally {
       host.stopParent(taskId);
@@ -264,9 +270,10 @@ test("父任务停止能结束来源会话等待，保留停止事件且不启�
 test("子任务尚无 CLI 且启动准备未返回时，停止后仍能继续主任务，迟到准备不会再启动", { timeout: 3000 }, async () => {
   let release!: () => void;
   let preparing = false;
+  let preparationCount = 0;
   const hold = new Promise<void>((resolve) => { release = resolve; });
   const fixture = createLoopPlusRuntimeFixture({ beforeRun: async (input) => {
-    if (input.taskRole === "subtask") { preparing = true; await hold; }
+    if (input.taskRole === "subtask" && preparationCount++ === 0) { preparing = true; await hold; }
   } });
   try {
     fixture.queueMain(async (input, tabId) => {
@@ -285,19 +292,30 @@ test("子任务尚无 CLI 且启动准备未返回时，停止后仍能继续主
       fixture.publish(input, tabId, {
         status: "end", content: decision({ status: "accept", reviewEventId: currentEventId(input.displayPrompt), subtasks: [],
           reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", reason: "启动准备已取消",
-            noRepairReason: "该停止 attempt 无代码产出需要修复" }] }),
+            repairGuidance: "重新启动同一子任务并复验交付。" }] }),
       });
     });
-    fixture.queueMain(async (input, tabId) => {
-      fixture.publish(input, tabId, { status: "end", content: decision({ status: "blocked", finalSummary: "未启动的交付仍需主任务后续处理" }) });
-    });
+    fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "返工已完成" }));
+    for (const boundedReview of [false, true]) {
+      fixture.queueMain(async (input, tabId) => {
+        assert.equal(input.modelPrompt.includes("Bounded blocked review"), boundedReview);
+        fixture.publish(input, tabId, { status: "end", content: decision({ status: "blocked", finalSummary: "未启动的交付仍需主任务后续处理" }) });
+      });
+    }
     await fixture.adapter.runEventDriven(prompt("继续"), { resumeTaskId: taskId, resumeRequested: true }, fixture.target);
     assert.equal(fixture.readTask(taskId)?.status, "needs-review");
     assert.equal(fixture.hostMessages.includes("loop-plus-resume-blocked"), false);
-    assert.equal(fixture.attemptCalls.length, 0);
+    assert.equal(fixture.attemptCalls.length, 1);
+    const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
+    const stopped = snapshot.seenAttempts.find((item) => item.outcome === "stopped");
+    const repaired = snapshot.seenAttempts.find((item) => item.repairOfAttemptId === stopped?.attemptId);
+    assert.ok(stopped);
+    assert.equal(stopped.acceptance, "failed");
+    assert.equal(repaired?.subtaskId, stopped.subtaskId);
+    assert.equal(repaired?.outcome, "completed");
     release();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(fixture.attemptCalls.length, 0);
+    assert.equal(fixture.attemptCalls.length, 1);
     assert.equal(fixture.completionSubscriptionCount(), 0);
   } finally {
     release();
@@ -397,6 +415,84 @@ test("冷启动后子任务完成重建编排并经真实适配器验收至父�
   }
 });
 
+
+async function verifyColdInterruptedReview(storedStatus: "running" | "stopped" | "error"): Promise<void> {
+  const taskId = "cold-interrupted-acceptance";
+  const publications: Array<{ registered: boolean; owned: boolean; active: LoopTaskRecord["activeSubtaskIds"] }> = [];
+  const fixture = createLoopPlusRuntimeFixture({
+    taskPersistenceFactory: (rootDir) => {
+      const file = path.join(rootDir, "recovery-tasks.json");
+      const save = (task: LoopTaskRecord): void => fs.writeFileSync(file, JSON.stringify(task));
+      return {
+        create: (task) => { save(task); return task; },
+        read: (id) => {
+          if (!fs.existsSync(file)) return null;
+          const task = JSON.parse(fs.readFileSync(file, "utf8")) as LoopTaskRecord;
+          return task.id === id ? task : null;
+        },
+        save,
+        remove: () => fs.rmSync(file, { force: true }),
+      };
+    },
+    onTaskSurfaceRefresh: (id) => {
+      const task = fixture.readTask(id);
+      if (task?.status === "running") {
+        publications.push({ registered: fixture.adapter.host().hasController(id), owned: fixture.adapter.host().collectRunningTaskIds().includes(id), active: task.activeSubtaskIds });
+      }
+    },
+  });
+  try {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 6 });
+    scheduler.dispatch(["A", "B"].map(id => ({ subtaskId: id, attemptId: `${id}-1`, writeFiles: [`${id}.ts`] })));
+    seedMainParent(fixture, taskId);
+    const files = ["A", "B"].map(id => path.join(fixture.rootDir, `${id}-original.md`));
+    files.forEach(file => fs.writeFileSync(file, "原始完整交付及验收证据\n"));
+    fixture.saveTask({ ...fixture.readTask(taskId)!, loopPlus: scheduler.snapshot(),
+      status: storedStatus, runtimeInterrupted: storedStatus === "stopped", activeSubtaskIds: ["A", "B"], activeSubtaskId: "A",
+      subTasks: ["A", "B"].map((id, index) => ({ id, title: id, status: index ? "running" : "blocked",
+        communicationFile: files[index], summary: `${id} 已完成，等待验收` })) });
+    fixture.queueMain(async (input, tabId) => {
+      const task = fixture.readTask(taskId)!;
+      const snapshot = createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot();
+      assert.deepEqual(snapshot.running, []);
+      assert.deepEqual(task.activeSubtaskIds, []);
+      assert.deepEqual(snapshot.userMessageQueue, ["继续验收"]);
+      assert.deepEqual(task.supplementalRequirements, ["继续验收"]);
+      const events = [snapshot.currentReview!, ...snapshot.reviewQueue];
+      assert.deepEqual(events.map(event => [event.subtaskId, event.outcome]), [["A", "unconfirmed"], ["B", "unconfirmed"]]);
+      assert.match(input.displayPrompt, /已有报告和产物/);
+      assert.match(input.displayPrompt, /按子任务 ID 查找原轮次报告/);
+      files.forEach(file => assert.equal(fs.readFileSync(file, "utf8"), "原始完整交付及验收证据\n"));
+      const projection = projectLoopPlusPanel(task, events.map(event => event.eventId));
+      assert.ok(projection?.ok);
+      assert.equal(projection.runningCount, 0);
+      fixture.publish(input, tabId, { status: "end", content: decision({ status: "accept",
+        reviewEventIds: events.map(event => event.eventId), answerConclusion: "原交付验收通过", finalSummary: "完整验收通过",
+        acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() }, requirementCoverage: [{ name: "scope", passed: true }] }) });
+    });
+    fixture.queueMain((input, tabId) => {
+      assert.match(input.displayPrompt, /^Prompt kind: closeout$/m);
+      fixture.publish(input, tabId, { status: "end", content: completedDecision() });
+    });
+    await fixture.adapter.runEventDriven(prompt("继续验收"), { resumeTaskId: taskId, resumeRequested: true, resumeUserMessage: "继续验收" }, fixture.target);
+    const completed = fixture.readTask(taskId)!;
+    assert.equal(completed.status, "completed");
+    assert.ok(publications.length > 0);
+    for (const publication of publications) assert.deepEqual(publication, { registered: true, owned: true, active: [] });
+    assert.ok(completed.subTasks.every(task => task.status === "completed"));
+    assert.deepEqual(completed.subTasks.map(task => task.communicationFile), files);
+    assert.equal(fixture.mainCalls.length, 2);
+    assert.equal(fixture.attemptCalls.length, 0);
+    assert.equal(fixture.adapter.host().hasController(taskId), false);
+    assert.deepEqual(fixture.adapter.host().collectRunningTaskIds(), []);
+  } finally {
+    fixture.dispose();
+  }
+}
+
+for (const storedStatus of ["running", "stopped", "error"] as const) {
+  test(`磁盘中的中断和虚假运行任务从 ${storedStatus} 继续后保留报告，经主任务验收完成`, () => verifyColdInterruptedReview(storedStatus));
+}
 
 function currentEventId(promptText: string): string {
   const match = promptText.match(/Current review eventId: (\S+)/);
@@ -617,6 +713,7 @@ test("运行打开后锁触发的 stopped 回执保留为待核对执行，不�
     await fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
     const task = records.read(fixture.createdTaskIds[0])!;
     assert.equal(task.mainAiLastFailureCode, "LOOP_PLUS_RUN_UNCONFIRMED");
+    assert.equal(task.loopPlusBlockerKind, "admin_required");
     assert.equal(task.status, "needs-review");
     assert.equal(fixture.mainCalls.length, 1);
     assert.equal(fixture.hostMessages.includes("loop-plus-stopped"), false);
@@ -626,6 +723,7 @@ test("运行打开后锁触发的 stopped 回执保留为待核对执行，不�
 for (const stage of ["before-start", "opened", "error", "missing-final"] as const) {
   test(`主调用 ${stage} 按运行证据结算并保留冻结验收`, async () => {
     let dispatched = false;
+    const errorReviewIds: string[] = [];
     const fixture = createLoopPlusRuntimeFixture({ runPromptOverride: async (input, options) => {
       const tab = options!.targetTabId!;
       if (input.taskRole === "subtask") {
@@ -636,21 +734,41 @@ for (const stage of ["before-start", "opened", "error", "missing-final"] as cons
       } else {
         if (stage === "opened") input.loopPlusMainAdmission!.onRunOpened();
         else if (stage !== "before-start") options!.onStarted?.();
-        if (stage === "error") fixture.publish(input, tab, { status: "error", failureDetail: "CLI 执行失败" });
+        if (stage === "error") {
+          const eventId = currentEventId(input.displayPrompt);
+          errorReviewIds.push(eventId);
+          fixture.publish(input, tab, errorReviewIds.length <= 6
+            ? { status: "error", failureDetail: "CLI 执行失败" }
+            : { status: "end", content: completedDecision(eventId) });
+        }
         if (stage === "missing-final") fixture.publish(input, tab, { status: "end" });
       }
     } });
     try {
-      await fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+      const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+      if (stage === "error") {
+        for (let attempt = 2; attempt <= 6; attempt += 1) {
+          await waitForLoopPlus(() => errorReviewIds.length === attempt, `冻结验收调用 ${attempt}`);
+          await new Promise<void>(resolve => setImmediate(resolve));
+          fixture.adapter.host().checkWaitingMainTasks();
+        }
+      }
+      await running;
       const task = fixture.readTask(fixture.createdTaskIds[0])!;
       const snapshot = task.loopPlus as LoopPlusSchedulerSnapshot;
+      assert.equal(snapshot.seenAttempts.length, 1);
+      assert.equal(fixture.logs.some((entry) => entry.event === "loop-plus-protocol-miss"), false);
+      if (stage === "error") {
+        assert.equal(errorReviewIds.length, 7);
+        assert.equal(new Set(errorReviewIds).size, 1);
+        assert.equal(task.status, "completed");
+        assert.equal(fixture.completionMessages.length, 1);
+        return;
+      }
       assert.equal(task.status, "needs-review");
       assert.equal(snapshot.currentReview?.subtaskId, "deliver");
-      assert.equal(snapshot.seenAttempts.length, 1);
       assert.equal(fixture.completionMessages.length, 0);
-      assert.equal(fixture.logs.some((entry) => entry.event === "loop-plus-protocol-miss"), false);
-      if (stage === "error") assert.match(task.finalSummary!, /CLI 执行失败/);
-      else assert.equal(task.mainAiLastFailureCode, { "before-start": "LOOP_PLUS_RUN_NOT_STARTED",
+      assert.equal(task.mainAiLastFailureCode, { "before-start": "LOOP_PLUS_RUN_NOT_STARTED",
         "opened": "LOOP_PLUS_RUN_UNCONFIRMED", "missing-final": "LOOP_PLUS_FINAL_UNCONFIRMED" }[stage]);
     } finally { fixture.dispose(); }
   });
@@ -762,47 +880,61 @@ test("Loop+ records main-turn and attempt lifecycle performance stages", async (
   }
 });
 
-test("Loop+ passes a returned CLI failure into review and preserves it in the confirmed blocker", async () => {
+test("Loop+ automatically retries a failed CLI attempt on its original ID and keeps diagnostics redacted", { timeout: 8000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture();
   const failure = "interactive-session-conflict";
   const incompleteOutput = "PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR";
   let taskId = "";
+  let running: Promise<boolean> | undefined;
   try {
     fixture.queueMain((input, tabId) => {
       taskId = input.loopTaskId ?? "";
       fixture.publish(input, tabId, { status: "end", content: decision({ status: "dispatch", subtasks: [subtask("A", "src/a.ts")] }) });
     });
     fixture.setAttemptAction((input, tabId) => {
-      fixture.publish(input, tabId, { status: "error", content: incompleteOutput, failureDetail: `${failure}: token=synthetic-fixture-value` });
+      fixture.publish(input, tabId, fixture.attemptCalls.length === 1
+        ? { status: "error", content: incompleteOutput, failureDetail: `${failure}: token=synthetic-fixture-value` }
+        : { status: "end", content: "在恢复 CLI 会话后完成返工" });
     });
     fixture.queueMain((input, tabId) => {
       assert.match(input.modelPrompt, /outcome=failed detail=interactive-session-conflict/);
       assert.doesNotMatch(input.modelPrompt, /PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR|synthetic-fixture-value/);
+      fixture.setAttemptAction(null);
       fixture.publish(input, tabId, { status: "end", content: decision({
         status: "accept", reviewEventId: currentEventId(input.displayPrompt), subtasks: [],
-        reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", subtaskIds: [],
-          noRepairReason: "需要用户恢复外部会话，当前无代码修复" }],
+        reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed",
+          reason: "CLI 会话冲突导致首次执行失败。", repairGuidance: "恢复外部会话后重试并复验交付。" }],
       }) });
     });
-    for (const boundedReview of [false, true]) {
-      fixture.queueMain((input, tabId) => {
-        assert.equal(input.modelPrompt.includes("Bounded blocked review"), boundedReview);
-        assert.match(input.modelPrompt, /Unresolved subtask execution failures recorded by the host/);
-        assert.match(input.modelPrompt, /interactive-session-conflict/);
-        fixture.publish(input, tabId, { status: "end", content: decision({ status: "blocked", finalSummary: "需要人工恢复" }) });
-      });
-    }
-    await fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("A"), "same-ID automatic repair is persisted and started");
     const task = fixture.readTask(taskId);
-    assert.equal(task?.status, "needs-review");
-    assert.match(task?.finalSummary ?? "", /A：interactive-session-conflict: token=\[redacted\]/);
-    assert.doesNotMatch(task?.finalSummary ?? "", /synthetic-fixture-value|PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR/);
-    const report = fs.readFileSync(task?.subTasks[0]?.communicationFile ?? "", "utf8");
-    assert.match(report, /interactive-session-conflict: token=\[redacted\]/);
+    assert.equal(fixture.attemptCalls.length, 2);
+    const snapshot = createLoopPlusScheduler({ snapshot: task?.loopPlus }).snapshot();
+    const failedAttempts = snapshot.seenAttempts.filter((item) => item.subtaskId === "A" && item.outcome === "failed");
+    assert.equal(failedAttempts.length, 1);
+    assert.equal(failedAttempts[0].acceptance, "failed");
+    const repairInput = fixture.attemptCalls[1];
+    assert.equal(repairInput.loopSubtaskId, fixture.attemptCalls[0].loopSubtaskId);
+    assert.notEqual(repairInput.loopAttemptId, fixture.attemptCalls[0].loopAttemptId);
+    assert.equal(snapshot.running.find((item) => item.subtaskId === "A")?.attemptId, repairInput.loopAttemptId);
+    const repairAttempt = snapshot.seenAttempts.find((item) => item.repairOfAttemptId === failedAttempts[0].attemptId);
+    assert.equal(repairAttempt?.subtaskId, "A");
+    assert.equal(repairAttempt?.attemptId, repairInput.loopAttemptId);
+    fixture.adapter.host().stopParent(taskId);
+    fixture.releaseParkedIfPresent("A");
+    await running;
+    const stoppedTask = fixture.readTask(taskId);
+    const stoppedSnapshot = createLoopPlusScheduler({ snapshot: stoppedTask?.loopPlus }).snapshot();
+    const stoppedAttempt = stoppedSnapshot.seenAttempts.find((item) => item.repairOfAttemptId === failedAttempts[0].attemptId);
+    assert.equal(stoppedAttempt?.outcome, "stopped");
+    const report = fs.readFileSync(stoppedTask?.subTasks[0]?.communicationFile ?? "", "utf8");
     assert.doesNotMatch(report, /synthetic-fixture-value|PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR/);
-    assert.equal(fixture.attemptCalls.length, 1);
   } finally {
+    if (taskId) fixture.adapter.host().stopParent(taskId);
+    fixture.releaseParkedIfPresent("A");
     fixture.dispose();
+    if (running) await running;
   }
 });
 
@@ -886,6 +1018,33 @@ test("completion subscription and history scan both reject a run owned by anothe
   }
 });
 
+for (const hasCompatibleSession of [true, false]) test(`legacy repair ${hasCompatibleSession ? "reuses" : "recreates"} context for ${hasCompatibleSession ? "a compatible" : "a missing"} session`, async () => {
+  const fixture = createLoopPlusRuntimeFixture();
+  try {
+    seedMainParent(fixture, "task-main");
+    const parent = fixture.readTask("task-main");
+    assert.ok(parent);
+    parent.subTasks = [{
+      id: "A", title: "A", status: "blocked", continueFromSubtaskId: "A",
+      ...(hasCompatibleSession ? { executionSession: { cli: "codex", sessionId: "source-session", configId: null } } : {}),
+    }];
+    fixture.saveTask(parent);
+    fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "修复完成" }));
+    const handle = fixture.adapter.startAttempt({
+      taskId: "task-main", subtaskId: "A", attemptId: "legacy-repair", title: "A",
+      prompt: "修复原子任务并保留本轮报告", modelPrompt: "仅个人审查报告",
+      freshSessionModelPrompt: "原子任务目标和仅个人审查报告", writeFiles: ["src/a.ts"],
+      continueFromSubtaskId: "A", round: 1, targetCli: "codex",
+    });
+    assert.equal((await handle.promise).outcome, "completed");
+    const input = fixture.attemptCalls[0];
+    assert.ok(input.modelPrompt.includes(hasCompatibleSession ? "仅个人审查报告" : "原子任务目标和仅个人审查报告"));
+    assert.equal(fixture.createdSubtaskTargets[0].sessionId, hasCompatibleSession ? "source-session" : null);
+  } finally {
+    fixture.dispose();
+  }
+});
+
 test("并行调用的完成事件不能替代本次缺失的结果，结束后释放各自订阅", async () => {
   const fixture = createLoopPlusRuntimeFixture({ readRuns: () => [] });
   try {
@@ -957,6 +1116,27 @@ test("未提供完成事件端口的适配器继续读取历史记录", async ()
     assert.deepEqual(result, { outcome: "completed", detail: "兼容历史读取" });
     assert.equal(fixture.closedSubtaskTabs.length, 1);
     assert.equal(fixture.completionSubscriptionCount(), 0);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+test("file-writing attempts receive the actual delivery root while Codex starts in the isolated cwd", async () => {
+  const fixture = createLoopPlusRuntimeFixture({ executionRootFactory: () => createLoopSubtaskExecutionRoot(workspace) });
+  const workspace = path.join(fixture.rootDir, "delivery workspace");
+  try {
+    fs.mkdirSync(workspace);
+    fixture.setAttemptAction((input, tabId) => {
+      assert.notEqual(input.executionCwd, workspace);
+      assert.equal(input.isolateProjectInstructions, true);
+      assert.ok(input.modelPrompt.includes(JSON.stringify(workspace)));
+      fixture.publish(input, tabId, { status: "end", content: "已核对交付位置" });
+    });
+    const attempt = fixture.adapter.startAttempt({
+      taskId: "task-main", subtaskId: "A", attemptId: "attempt-A", title: "根目录交付", round: 1,
+      prompt: "新增文件", modelPrompt: "新增文件", writeFiles: ["Sample.java"], targetCli: "codex",
+    });
+    assert.equal((await attempt.promise).outcome, "completed");
   } finally {
     fixture.dispose();
   }
@@ -1259,9 +1439,10 @@ for (const preserveLoopOrigin of [true, false]) {
       fixture.queueMain((input, tabId) => {
         assert.equal(input.model, preserveLoopOrigin ? "stored-main" : "main-model");
         assert.equal(input.loopMainThinkingMode, preserveLoopOrigin ? "xhigh" : "low");
-        fixture.publish(input, tabId, { status: "end", content: decision({ status: "wait", subtasks: [] }) });
+        fixture.publish(input, tabId, { status: "end", content: completedDecision() });
       });
       await fixture.adapter.runEventDriven(prompt(), { resumeTaskId: task.id, resumeRequested: true, preserveLoopOrigin }, fixture.target);
+      assert.equal(fixture.readTask(task.id)?.status, "completed");
       assert.equal(fixture.readTask(task.id)?.modelRouting?.main.model, preserveLoopOrigin ? "stored-main" : "main-model");
       assert.equal(fixture.readTask(task.id)?.modelRouting?.subtask.model, preserveLoopOrigin ? "stored-child" : "sub-model");
       assert.equal(fixture.readTask(task.id)?.originProfile?.mainThinkingMode, preserveLoopOrigin ? "xhigh" : "low");
@@ -1275,6 +1456,7 @@ for (const preserveLoopOrigin of [true, false]) {
 test("rechecks host Loop+ authority after a stale resume candidate disappears during runner wait", async () => {
   for (const enabled of [false, true]) {
     let modeEnabled = true;
+    let capturedCandidate: LoopTaskRecord | null = null;
     const fixture = createLoopPlusRuntimeFixture({
       taskPersistence: createMemoryTaskPersistence(),
       assertNewTaskModeAvailable: () => assertModeAvailable("loop_plus", { loopPlusEnabled: modeEnabled }),
@@ -1282,13 +1464,14 @@ test("rechecks host Loop+ authority after a stale resume candidate disappears du
     try {
       const candidate: LoopTaskRecord = {
         id: "resume-candidate", cli: "codex", workspaceKey: "workspace", taskStoreFile: fixture.storeFile,
+        sessionId: fixture.target.sessionId,
         rootPrompt: "原任务", schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 2 }).snapshot(),
         status: "stopped", createdAt: Date.now(), updatedAt: Date.now(), maxRounds: 20, currentRound: 0,
         communicationDir: path.join(fixture.rootDir, "comm"), mainCommunicationFile: path.join(fixture.rootDir, "main.md"),
         subTasks: [], rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
       };
       fixture.saveTask(candidate);
-      const capturedCandidate = fixture.readTask(candidate.id);
+      capturedCandidate = fixture.readTask(candidate.id);
       assert.equal(capturedCandidate?.id, candidate.id);
       if (enabled) {
         fixture.queueMain((input, tabId) => {
@@ -1302,6 +1485,7 @@ test("rechecks host Loop+ authority after a stale resume candidate disappears du
         modeEnabled = enabled;
         return fixture.adapter.runEventDriven(prompt("继续已失效候选"), {
           resumeTaskId: capturedCandidate!.id,
+          resumeCandidate: capturedCandidate,
           resumeRequested: true,
           schedulingMode: "event_driven",
         }, fixture.target);
@@ -1318,6 +1502,52 @@ test("rechecks host Loop+ authority after a stale resume candidate disappears du
         assert.equal(fixture.attemptCalls.length, 0);
         assert.equal(fixture.rootsCreated.length, 0);
       }
+    } finally {
+      fixture.dispose();
+    }
+  }
+});
+
+test("stale Loop+ fallback rejects unknown, retired, incompatible, preserved and unreadable candidates", async () => {
+  for (const kind of ["unknown", "retired", "workspace", "cli", "session", "preserved", "config-lock", "read-failure", "identity-lock"] as const) {
+    const persistence = createMemoryTaskPersistence();
+    const fixture = createLoopPlusRuntimeFixture({
+      taskPersistence: kind === "read-failure" || kind === "identity-lock" ? { ...persistence,
+        read: (_taskId, options) => { options?.onUnavailable?.(kind === "identity-lock" ? "identity-lock-present" : "store-read-rejected"); return null; },
+      } : persistence,
+      assertNewTaskModeAvailable: () => undefined,
+    });
+    try {
+      const candidate: LoopTaskRecord = {
+        id: `candidate-${kind}`, cli: kind === "cli" ? "claude" : "codex",
+        workspaceKey: kind === "workspace" ? "different-workspace" : "workspace", sessionId: fixture.target.sessionId,
+        taskStoreFile: fixture.storeFile, rootPrompt: "原任务", schedulingMode: "event_driven",
+        loopPlus: createLoopPlusScheduler({ maxConcurrency: 2 }).snapshot(), status: "stopped",
+        createdAt: Date.now(), updatedAt: Date.now(), maxRounds: 20, currentRound: 0,
+        communicationDir: path.join(fixture.rootDir, "comm"), mainCommunicationFile: path.join(fixture.rootDir, "main.md"),
+        subTasks: [], rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
+      };
+      const retiredCandidate = kind === "retired" ? { ...candidate, department: {} } as LoopTaskRecord : candidate;
+      const configLockCandidate = kind === "config-lock" ? { ...candidate,
+        mainAiLastFailureCode: RUNTIME_CONFIG_LOCK_TIMEOUT, mainAiLastFailureMessage: RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE,
+      } : candidate;
+      const resumeCandidate = kind === "unknown" || kind === "read-failure" || kind === "identity-lock"
+        ? undefined : kind === "retired" ? retiredCandidate : configLockCandidate;
+      if (kind !== "read-failure" && kind !== "unknown") {
+        fixture.saveTask(candidate);
+        fixture.removeTask(candidate.id);
+      }
+      const handled = await fixture.adapter.runEventDriven(prompt("继续"), {
+        resumeTaskId: candidate.id,
+        ...(resumeCandidate ? { resumeCandidate } : {}),
+        resumeRequested: true,
+        ...(kind === "preserved" ? { preserveLoopOrigin: true } : {}),
+        schedulingMode: "event_driven",
+      }, kind === "session" ? { ...fixture.target, sessionId: "different-session" } : fixture.target);
+      assert.equal(handled, true, kind);
+      assert.deepEqual(fixture.createdTaskIds, [], kind);
+      assert.equal(fixture.mainCalls.length, 0, kind);
+      assert.equal(fixture.attemptCalls.length, 0, kind);
     } finally {
       fixture.dispose();
     }
@@ -1565,8 +1795,7 @@ test("adapter accept without new work does not call the main AI while another at
           status: "accept",
           reviewEventId: currentEventId(input.displayPrompt),
           subtasks: [],
-          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", reason: "父任务停止导致子任务结束",
-            noRepairReason: "执行环境需用户确认，当前不派代码修复" }],
+          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "passed" }],
         }),
       });
     });
@@ -1829,7 +2058,9 @@ test("Loop+ routes an end without a final reply to failure review and keeps its 
     assert.equal(persisted.disposition, "finished");
     assert.equal(persisted.requiresAcceptance, false);
     const eventId = buildLoopPlusFinishEventId("prerequisite", attemptId);
-    assert.deepEqual(after.currentReview, { eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure });
+    assert.deepEqual(after.currentReview, {
+      eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: 2,
+    });
     assert.equal(currentEventId(fixture.mainCalls[1].displayPrompt), eventId);
     assert.match(fixture.mainCalls[1].modelPrompt, /outcome=failed detail=任务中断，等待主任务重新派发。/);
     assert.equal(task.subTasks.find((item) => item.id === "prerequisite")?.status, "blocked");
@@ -1890,7 +2121,7 @@ test("applying a plan during review and closeout restarts only those turns and c
   } finally { fixture.dispose(); }
 });
 
-test("adapter stop keeps resume state, blocks continue while cancellation is live, then reviews explicitly", async () => {
+test("adapter stop keeps resume state, blocks continue while cancellation is live, then reviews explicitly", { timeout: 8000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture({ taskPersistence: createMemoryTaskPersistence() });
   let taskId = "";
   let first: Promise<boolean> | null = null;
@@ -1943,6 +2174,7 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
     } | undefined;
     assert.deepEqual(stoppedSnapshot?.running, []);
     assert.equal(stoppedSnapshot?.seenAttempts?.some((item) => item.subtaskId === "A" && item.outcome === "stopped"), true);
+    fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "停止后的返工已完成" }));
     fixture.queueMain(async (input, tabId) => {
       assert.equal(input.displayPrompt.includes("Prompt kind: review"), true);
       assert.equal(input.displayPrompt.includes("subtask=A"), true);
@@ -1953,7 +2185,20 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
           reviewEventId: currentEventId(input.displayPrompt),
           subtasks: [],
           reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", reason: "父任务停止导致子任务结束",
-            noRepairReason: "执行环境需用户确认，当前不派代码修复" }],
+            repairGuidance: "在主任务恢复后重新执行同一子任务并复验。" }],
+        }),
+      });
+    });
+    fixture.queueMain(async (input, tabId) => {
+      assert.equal(input.displayPrompt.includes("Prompt kind: review"), true);
+      assert.equal(input.displayPrompt.includes("subtask=A"), true);
+      fixture.publish(input, tabId, {
+        status: "end",
+        content: decision({
+          status: "accept",
+          reviewEventId: currentEventId(input.displayPrompt),
+          subtasks: [],
+          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "passed" }],
         }),
       });
     });
@@ -1979,16 +2224,25 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
       resumeTaskId: taskId,
       resumeRequested: true,
     }, fixture.target);
-    assert.equal(fixture.mainCalls.length, 4);
-    assert.equal(fixture.attemptCalls.length, 1);
+    assert.equal(fixture.mainCalls.length, 5);
+    assert.equal(fixture.attemptCalls.length, 2);
     assert.equal(fixture.parkedSubtaskIds().includes("A"), false);
     const resumed = fixture.readTask(taskId);
-    const resumedSnapshot = resumed?.loopPlus as { running?: unknown[]; pending?: unknown[]; reviewQueue?: unknown[] } | undefined;
+    const resumedSnapshot = resumed?.loopPlus as { running?: unknown[]; pending?: unknown[]; reviewQueue?: unknown[]; seenAttempts?: Array<{
+      subtaskId: string; attemptId: string; outcome?: string; acceptance?: string; repairOfAttemptId?: string;
+    }> } | undefined;
     assert.equal(resumed?.status, "needs-review");
     assert.equal(resumed?.schedulingMode, "event_driven");
     assert.equal(resumedSnapshot?.running?.length, 0);
     assert.equal(resumedSnapshot?.pending?.length, 0);
     assert.equal(resumedSnapshot?.reviewQueue?.length, 0);
+    const stoppedAttempt = resumedSnapshot?.seenAttempts?.find((item) => item.subtaskId === "A" && item.outcome === "stopped");
+    const repairAttempt = resumedSnapshot?.seenAttempts?.find((item) => item.repairOfAttemptId === stoppedAttempt?.attemptId);
+    assert.ok(stoppedAttempt);
+    assert.equal(stoppedAttempt.acceptance, "failed");
+    assert.equal(repairAttempt?.subtaskId, "A");
+    assert.equal(repairAttempt?.outcome, "completed");
+    assert.equal(repairAttempt?.acceptance, "passed");
     const savedAttempt = (resumed?.loopPlus as { seenAttempts?: Array<{
       subtaskId: string; attemptId: string; disposition: string; outcome?: string; acceptance?: string;
     }> } | undefined)
@@ -2081,9 +2335,11 @@ test("adapter rejects corrupt snapshots, clears live prompts after completion, a
       mainCommunicationFile: path.join(fixture.rootDir, "comm", "paused", "main.md"),
       updatedAt: Date.now(),
     });
-    fixture.queueMain(async (input, tabId) => {
-      fixture.publish(input, tabId, { status: "end", content: decision({ status: "wait", subtasks: [] }) });
-    });
+    for (const reason of ["缺少外部接口约定", "已复核，仍需用户提供接口约定"]) {
+      fixture.queueMain((input, tabId) => fixture.publish(input, tabId, {
+        status: "end", content: decision({ status: "blocked", finalSummary: reason }),
+      }));
+    }
     await fixture.adapter.runEventDriven(prompt("hold for resume"), {
       resumeTaskId: "paused",
       resumeRequested: true,
@@ -3145,60 +3401,77 @@ test("adapter manual stop waits for continuation notification before review", as
   }
 });
 
-test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保留验收顺序", { timeout: 5000 }, async () => {
+test("群聊按钮从历史配置锁 needs-review 快照续跑原 Loop+ 并保留验收顺序", { timeout: 5000 }, async () => {
   const configId = "original-config";
-  const firstReview = createDeferred();
-  let failures = 0;
-  let injectHistoricalFailure = false;
   let duringPreparation: (() => Promise<void>) | undefined;
   let admissionAttempts = 0;
-  const fixture = createLoopPlusRuntimeFixture({ configId, prepareConfigLockResume: async () => {
+  let resumeCommits = 0;
+  const persistence = createMemoryTaskPersistence();
+  const fixture = createLoopPlusRuntimeFixture({ configId, taskPersistence: persistence, prepareConfigLockResume: async () => {
     admissionAttempts += 1;
     await duringPreparation?.();
-  }, beforePromptStart: async (input) => {
-    if (input.taskRole !== "main" || !injectHistoricalFailure || failures >= LOOP_MAIN_AI_FAILURE_LIMIT) return;
-    await firstReview.promise;
-    failures += 1;
-    throw Object.assign(new Error(RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE), { code: RUNTIME_CONFIG_LOCK_TIMEOUT });
+  }, commitConfigLockResume: (id, patch) => {
+    const current = persistence.read(id);
+    if (!current || current.status !== "needs-review" || current.mainAiFailureCount !== LOOP_MAIN_AI_FAILURE_LIMIT
+      || current.mainAiLastFailureCode !== RUNTIME_CONFIG_LOCK_TIMEOUT) return null;
+    resumeCommits += 1;
+    const updated = { ...current, ...patch, updatedAt: current.updatedAt + 1 };
+    persistence.save(updated);
+    return updated;
   } });
   const reviewStarted = createDeferred();
   const runReview = createDeferred();
-  const finishNextReview = createDeferred();
+  const finishCloseout = createDeferred();
   let restoreBarrier: { entered: ReturnType<typeof createDeferred<void>>; release: ReturnType<typeof createDeferred<void>> } | undefined;
   const runs: Promise<unknown>[] = [];
-  let taskId = "";
+  const taskId = "historical-config-lock-resume";
   try {
-    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, {
-      status: "end", content: decision({ status: "dispatch", subtasks: [subtask("A", "a.ts"), subtask("B", "b.ts"), subtask("C", "c.ts"),
-        { ...subtask("successor", "successor.ts"), dependsOn: ["A"] }] }),
-    }));
-    runs.push(fixture.adapter.runEventDriven(prompt("Verify A, B and C, then deliver the successor to A"), { schedulingMode: "event_driven" }, fixture.target));
-    await waitForLoopPlus(() => fixture.parkedSubtaskIds().length === 3, "original child runners");
-    taskId = fixture.createdTaskIds[0];
-    const original = fixture.readTask(taskId)!;
-    fixture.saveTask({ ...original, originProfile: { configId, mainThinkingMode: "low" }, loopSubtaskMode: "fullstack",
-      modelRouting: { main: { cli: "codex", model: "main-model" }, subtask: { model: "sub-model" }, subtaskFullstack: { model: "sub-model" } } });
-    injectHistoricalFailure = true;
-    const snapshot = () => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
-    for (const child of ["A", "B", "C"]) {
-      fixture.finishParked(child, { status: "end", content: `finished ${child}` });
-      await waitForLoopPlus(() => !snapshot().running.some((attempt) => attempt.subtaskId === child), `${child} finish persisted`);
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
+    const specifications = [
+      { subtaskId: "A", attemptId: "attempt-A", requiresAcceptance: true },
+      { subtaskId: "B", attemptId: "attempt-B", requiresAcceptance: true },
+      { subtaskId: "C", attemptId: "attempt-C", requiresAcceptance: true },
+      { subtaskId: "successor", attemptId: "attempt-successor", dependsOn: ["A"], requiresAcceptance: true },
+    ];
+    scheduler.dispatch(specifications);
+    while (scheduler.snapshot().running.length) {
+      const attempt = scheduler.snapshot().running[0];
+      assert.equal(scheduler.finish({ subtaskId: attempt.subtaskId, attemptId: attempt.attemptId, outcome: "completed" }).applied, true);
     }
-    await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("successor"), "successor starts with A still awaiting review");
-    fixture.finishParked("successor", { status: "end", content: "finished successor" });
-    await waitForLoopPlus(() => !snapshot().running.length, "successor finish persisted");
-    firstReview.resolve();
-    await runs[0];
-    const paused = fixture.readTask(taskId)!;
-    const pausedSnapshot = snapshot();
-    assert.equal(failures, LOOP_MAIN_AI_FAILURE_LIMIT);
-    assert.equal(fixture.mainCalls.length, 1);
+    const pausedSnapshot = scheduler.snapshot();
+    assert.deepEqual(pausedSnapshot.running, []);
+    assert.deepEqual(pausedSnapshot.pending, []);
+    const now = Date.now();
+    const paused: LoopTaskRecord = {
+      id: taskId, cli: "codex", workspaceKey: "workspace", taskStoreFile: fixture.storeFile,
+      rootPrompt: "Verify A, B and C, then deliver the successor to A", schedulingMode: "event_driven",
+      loopPlus: pausedSnapshot, status: "needs-review", createdAt: now, updatedAt: now,
+      maxRounds: 20, currentRound: 1, communicationDir: path.join(fixture.rootDir, "comm", taskId),
+      mainCommunicationFile: path.join(fixture.rootDir, "comm", taskId, "main.md"),
+      subTasks: specifications.map(specification => ({ id: specification.subtaskId, title: specification.subtaskId,
+        status: "completed", summary: `finished ${specification.subtaskId}`, updatedAt: now })),
+      rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [], sessionId: fixture.target.sessionId,
+      originProfile: { configId, mainThinkingMode: "low" }, loopSubtaskMode: "fullstack",
+      modelRouting: { main: { cli: "codex", model: "main-model" }, subtask: { model: "sub-model" },
+        subtaskFullstack: { model: "sub-model" } },
+      mainAiFailureCount: LOOP_MAIN_AI_FAILURE_LIMIT, mainAiFailureLimitReached: true,
+      mainAiLastFailureAt: now, mainAiLastFailureCode: RUNTIME_CONFIG_LOCK_TIMEOUT,
+      mainAiLastFailureMessage: RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE,
+    };
+    const restoredPause = normalizeLoopTaskRecord(JSON.parse(JSON.stringify(paused)));
+    assert.ok(restoredPause);
+    fixture.saveTask(restoredPause);
+    const snapshot = () => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
+    assert.equal(restoredPause?.mainAiFailureCount, LOOP_MAIN_AI_FAILURE_LIMIT);
+    assert.equal(restoredPause?.mainAiLastFailureCode, RUNTIME_CONFIG_LOCK_TIMEOUT);
     assert.equal(paused.status, "needs-review");
     assert.equal(paused.mainAiFailureCount, LOOP_MAIN_AI_FAILURE_LIMIT);
     assert.equal(paused.mainAiLastFailureCode, RUNTIME_CONFIG_LOCK_TIMEOUT);
-    assert.equal(normalizeLoopTaskRecord(JSON.parse(JSON.stringify(paused)))?.mainAiLastFailureCode, RUNTIME_CONFIG_LOCK_TIMEOUT);
     assert.equal(pausedSnapshot.currentReview?.subtaskId, "A");
     assert.deepEqual(pausedSnapshot.reviewQueue.map((review) => review.subtaskId), ["B", "C", "successor"]);
+    assert.ok(pausedSnapshot.currentReview);
+    const frozenReviews = [pausedSnapshot.currentReview, ...pausedSnapshot.reviewQueue];
+    const frozenReviewIds = frozenReviews.map((review) => review.eventId);
     assert.equal(pausedSnapshot.version, 1);
     assert.deepEqual(pausedSnapshot.pending, []);
 
@@ -3212,6 +3485,7 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
     let applySettlement: ((message: { canContinue: boolean }) => void) | undefined;
     let state: ReturnType<typeof buildLoopGroupChatPanelState>;
     const panel = {
+      binding: { taskId, workspaceKey: "workspace", cli: fixture.target.cli, sessionId: fixture.target.sessionId },
       getState: () => state, setAskThread: () => undefined,
       update: (latest: typeof state) => { state = latest; },
       post: (message: { type: string; canContinue: boolean }) => {
@@ -3273,13 +3547,13 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
     state = buildLoopGroupChatPanelState(paused, deps);
     const message = { type: "loopGroupChatChat:continueTask", prompt: "继续原任务" } as const;
     assert.equal(state.task.canContinue, true);
-    assert.equal(state.task.canSupplement, false);
+    assert.equal(state.task.canSupplement, true);
     assert.equal(isLoopTaskPromptResumeCandidate(paused, { hasCompleteCompletionMessages: false }), false);
     await coordinator.continueTask(taskId, "普通入口不能解锁");
     await coordinator.handleMessage(taskId, message);
     fixture.adapter.host().checkWaitingTasks();
     assert.equal(restores, 0);
-    assert.equal(fixture.mainCalls.length, 1);
+    assert.equal(fixture.mainCalls.length, 0);
 
     const stopped = createLoopPlusScheduler({ snapshot: paused.loopPlus });
     stopped.stopParent();
@@ -3288,7 +3562,7 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
     assert.equal(buildLoopGroupChatPanelState({ ...paused, mainAiLastFailureCode: undefined,
       mainAiLastFailureMessage: RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE }, deps).task.canContinue, true);
     for (const patch of [
-      { status: "completed" }, { status: "stopped" }, { cli: "opencode" }, { departmentInvalid: true },
+      { status: "completed" }, { status: "stopped" }, { cli: "opencode" },
       { workspaceKey: "other" }, { sessionId: null }, { originProfile: { configId: "" } },
       { loopPlus: undefined }, { loopPlus: {} }, { loopPlus: stopped.snapshot() }, { loopPlus: reserved.snapshot() },
       { pendingClarification: { interactionId: "required", title: "澄清", instruction: "等待回答", formFields: [], submitLabel: "提交", cancelLabel: "取消" } },
@@ -3309,8 +3583,6 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
     assert.equal(restores, 0);
     busy = false;
     state = buildLoopGroupChatPanelState(paused, deps);
-
-    injectHistoricalFailure = false;
 
     for (const changed of ["target", "record"]) {
       restoreBarrier = { entered: createDeferred(), release: createDeferred() };
@@ -3353,8 +3625,8 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
       await refused;
       assert.equal(warnings.length, warningCount + 1);
       assert.deepEqual(fixture.readTask(taskId), before);
-      assert.equal(fixture.mainCalls.length, 1);
-      assert.equal(fixture.attemptCalls.length, 4);
+      assert.equal(fixture.mainCalls.length, 0);
+      assert.equal(fixture.attemptCalls.length, 0);
       busy = false;
       targetSession = fixture.target.sessionId;
     }
@@ -3388,7 +3660,6 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
       vscode: { postMessage: (payload: typeof message) => { runs.push(coordinator.handleMessage(taskId, payload, panel)); } },
     }) as { openContinueDialog: () => void; submitContinueDialog: () => void; applyContinueTaskSettled: typeof applySettlement };
     applySettlement = actions.applyContinueTaskSettled;
-    const predecessorEventId = pausedSnapshot.currentReview!.eventId;
     fixture.queueMain(async (input, tabId) => {
       assert.equal(input.loopTaskId, taskId);
       assert.equal(tabId, fixture.target.tabId);
@@ -3397,11 +3668,15 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
       assert.equal(currentEventId(input.displayPrompt), pausedSnapshot.currentReview?.eventId);
       reviewStarted.resolve();
       await runReview.promise;
-      fixture.publish(input, tabId, { status: "end", content: decision({ status: "accept", reviewEventIds: [predecessorEventId],
-        reviews: [{ reviewEventId: predecessorEventId, acceptance: "passed", reason: "Synthetic result verified" }],
-        acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() } }) });
+      fixture.publish(input, tabId, { status: "end", content: decision({ status: "accept", reviewEventIds: frozenReviewIds,
+        reviews: frozenReviewIds.map((reviewEventId) => ({ reviewEventId, acceptance: "passed", reason: "Synthetic result verified" })),
+        acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
+        remainingGoalAssessment: { requirements: [], noRemainingReason: "No other unfinished requirements remain." } }) });
     });
-    fixture.queueMain(async () => finishNextReview.promise);
+    fixture.queueMain(async (input, tabId) => {
+      await finishCloseout.promise;
+      fixture.publish(input, tabId, { status: "end", content: completedDecision() });
+    });
     actions.openContinueDialog();
     actions.submitContinueDialog();
     actions.submitContinueDialog();
@@ -3414,30 +3689,44 @@ test("群聊按钮在五次启动前配置锁超时后只续跑原 Loop+ 并保�
     })]);
     assert.equal(submissions, rejectedSubmissions + 1);
     assert.equal(admissionAttempts, rejectedAdmissions + 1);
-    assert.equal(fixture.mainCalls.length, 2);
-    assert.deepEqual(fixture.createdTaskIds, [taskId]);
+    assert.equal(fixture.mainCalls.length, 1);
+    const reviewPrompt = fixture.mainCalls[0].displayPrompt;
+    assert.match(reviewPrompt, /^Prompt kind: review$/m);
+    assert.match(reviewPrompt, /^Acceptance batch count: 4$/m);
+    assert.match(reviewPrompt, /^Maximum acceptance batch size: 4$/m);
+    const frozenBatch = reviewPrompt.match(/^Acceptance batch, frozen host-selected order\.[^\n]*\n([\s\S]*?)\nReview queue count:/m);
+    assert.deepEqual(frozenBatch?.[1].split("\n"), frozenReviewIds.map((eventId, index) => `${index + 1}. ${eventId}`));
+    assert.equal(resumeCommits, 1);
+    assert.deepEqual(fixture.createdTaskIds, []);
     assert.deepEqual(fixture.readTask(taskId)?.modelRouting, paused.modelRouting);
     assert.deepEqual(snapshot().currentReview, pausedSnapshot.currentReview);
     assert.deepEqual(snapshot().reviewQueue, pausedSnapshot.reviewQueue);
     assert.deepEqual(snapshot().pending, []);
-    try {
-      runReview.resolve();
-      await waitForLoopPlus(() => snapshot().currentReview?.subtaskId === "B", "next review starts after accepting A");
-      const advanced = snapshot();
-      assert.deepEqual(advanced.seenAttempts.filter((item) => item.disposition === "reviewed").map((item) => item.subtaskId), ["A"]);
-      assert.deepEqual([advanced.currentReview, ...advanced.reviewQueue].filter(Boolean), pausedSnapshot.reviewQueue);
-      assert.deepEqual(fixture.attemptCalls.map((input) => input.loopSubtaskId), ["A", "B", "C", "successor"]);
-    } finally {
-      fixture.adapter.host().stopParent(taskId);
-      finishNextReview.resolve();
-    }
+    runReview.resolve();
+    await waitForLoopPlus(() => fixture.mainCalls.length >= 2, "closeout request after accepting the full frozen batch");
+    assert.equal(fixture.mainCalls.length, 2);
+    const closeout = fixture.mainCalls[1];
+    assert.equal(closeout.loopTaskId, taskId);
+    assert.equal(closeout.displayPrompt.match(/^Prompt kind: (\S+)$/m)?.[1], "continue");
+    assert.match(closeout.displayPrompt, /^Acceptance batch count: 0$/m);
+    assert.match(closeout.displayPrompt, /^Snapshot says completion is allowed: yes$/m);
+    const advanced = snapshot();
+    assert.equal(advanced.currentReview, null);
+    assert.deepEqual(advanced.reviewQueue, []);
+    assert.deepEqual(advanced.reportQueue ?? [], pausedSnapshot.reportQueue ?? []);
+    assert.deepEqual(advanced.userMessageQueue, []);
+    assert.deepEqual(advanced.seenAttempts.map(({ subtaskId, disposition, acceptance }) => [subtaskId, disposition, acceptance]),
+      frozenReviews.map(({ subtaskId }) => [subtaskId, "reviewed", "passed"]));
+    assert.deepEqual(fixture.attemptCalls, []);
+    finishCloseout.resolve();
     await resumed;
+    assert.equal(fixture.readTask(taskId)?.status, "completed");
+    assert.equal(resumeCommits, 1);
   } finally {
-    firstReview.resolve();
     restoreBarrier?.release.resolve();
     fixture.adapter.host().stopParent(taskId);
     runReview.resolve();
-    finishNextReview.resolve();
+    finishCloseout.resolve();
     await Promise.allSettled(runs);
     fixture.dispose();
   }
@@ -3491,7 +3780,11 @@ test("普通 Loop+ 暂停时交还续跑请求，读盘暂不可用仍持续观�
     fixture.finishParked("A", { status: "end", content: "A 已交付" });
     assert.equal(await first, true);
     assert.equal(refusedCommits, 1);
-    assert.equal(records.read(taskId)?.status, "error");
+    const paused = records.read(taskId)!;
+    assert.equal(paused.status, "error");
+    assert.equal(paused.loopPlusProgressPercent, 0);
+    const snapshot = createLoopPlusScheduler({ snapshot: paused.loopPlus }).snapshot();
+    assert.equal(snapshot.seenAttempts.find(item => item.attemptId === "lp1-A")?.disposition, "finished");
     assert.equal(drained, false);
     assert.deepEqual(fixture.parkedSubtaskIds(), ["B"]);
     hidePaused = false;
@@ -3790,16 +4083,93 @@ test("main control closes an already interrupted attempt tab", async () => {
   }
 });
 
+test("主任务执行 Tab 退出且结束通知丢失时，共享巡检释放原调用并唤醒一次", { timeout: 5000 }, async context => {
+  context.mock.timers.enable({ apis: ["setInterval"] } as never);
+  let active = true;
+  let releaseLate!: () => void;
+  const lost = new Promise<void>(resolve => { releaseLate = resolve; });
+  const fixture = createLoopPlusRuntimeFixture({ isInvocationActive: () => active });
+  try {
+    fixture.queueMain(async () => { await lost; });
+    fixture.queueMain(async () => { active = true; await fixture.holdMain(); });
+    const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await waitForLoopPlus(() => fixture.mainCalls.length === 1, "原主调用已启动");
+    const host = fixture.adapter.host();
+    const { startLoopWaitWatchdog } = await import("../../loopWaitWatchdog");
+    context.after(startLoopWaitWatchdog([host.checkWaitingTasks], error => { throw error; }));
+    host.checkWaitingTasks();
+    active = false;
+    context.mock.timers.tick(299_999);
+    assert.equal(fixture.mainCalls.length, 1);
+    context.mock.timers.tick(1);
+    await waitForLoopPlus(() => fixture.mainCalls.length === 2, "失联主调用由原任务接续");
+    releaseLate();
+    host.checkWaitingTasks();
+    assert.equal(fixture.mainCalls.length, 2);
+    host.stopParent(fixture.mainCalls[0].loopTaskId!, "group-chat");
+    await running;
+  } finally {
+    releaseLate();
+    fixture.dispose();
+  }
+});
 
-test("本机子进程异常退出且完成 Promise 丢失时，分钟巡检交回原主任务", { timeout: 5000 }, async (t) => {
-  let now = 1000;
-  t.mock.method(Date, "now", () => now);
+test("runner 交接后延迟登记 process owner 时保留 attempt，正常启动后不误判超时", { timeout: 5000 }, async () => {
+  let active = false;
+  let now = Date.now();
+  const attemptEntered = createDeferred();
+  const releaseAttempt = createDeferred();
+  const fixture = createLoopPlusRuntimeFixture({ isInvocationActive: () => active, now: () => now });
+  try {
+    fixture.setAttemptAction(async (input, tabId) => {
+      attemptEntered.resolve();
+      await releaseAttempt.promise;
+      fixture.publish(input, tabId, { status: "end", content: "交付已完成" });
+    });
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+      content: decision({ status: "dispatch", subtasks: [subtask("handoff-gap", "src/handoff.ts")] }) }));
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+      content: completedDecision(currentEventId(input.displayPrompt)) }));
+    const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await attemptEntered.promise;
+    const taskId = fixture.mainCalls[0].loopTaskId!;
+    const host = fixture.adapter.host();
+    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+
+    host.checkWaitingTasks();
+    assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
+    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
+    host.checkWaitingTasks();
+    assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
+
+    active = true;
+    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS * 2;
+    host.checkWaitingTasks();
+    assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
+
+    releaseAttempt.resolve();
+    await running;
+    const finalSnapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
+    assert.equal(finalSnapshot.running.length, 0);
+    assert.equal(finalSnapshot.seenAttempts.some(item => item.outcome === "unconfirmed"), false);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
+  } finally {
+    releaseAttempt.resolve();
+    fixture.dispose();
+  }
+});
+
+test("本机子进程异常退出且完成 Promise 丢失时，五分钟巡检交回原主任务", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] } as never);
   const { spawn } = require("node:child_process") as typeof import("node:child_process");
   let active = true;
+  let now = Date.now();
   let exited = false;
   let releaseLate!: () => void;
   const late = new Promise<void>((resolve) => { releaseLate = resolve; });
-  const fixture = createLoopPlusRuntimeFixture({ isInvocationActive: () => active });
+  const fixture = createLoopPlusRuntimeFixture({ isInvocationActive: () => active, now: () => now });
   let child: ReturnType<typeof spawn> | undefined;
   try {
     fixture.setAttemptAction(async () => {
@@ -3829,13 +4199,15 @@ test("本机子进程异常退出且完成 Promise 丢失时，分钟巡检交�
       }
     });
     const taskId = fixture.mainCalls[0].loopTaskId!;
+    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS, startLoopWaitWatchdog } = await import("../../loopWaitWatchdog");
+    t.after(startLoopWaitWatchdog([fixture.adapter.host().checkWaitingTasks], error => { throw error; }));
+    assert.equal(fixture.mainCalls.length, 1);
+    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
     fixture.adapter.host().checkWaitingTasks();
     assert.equal(fixture.mainCalls.length, 1);
-    now += 59_999;
-    fixture.adapter.host().checkWaitingTasks();
-    assert.equal(fixture.mainCalls.length, 1);
-    now++;
-    fixture.adapter.host().checkWaitingTasks();
+    assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
+    now += 1;
+    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
     await waitForLoopPlus(() => fixture.rootsDisposed.length === 1, "失联调用释放执行根");
     await waitForLoopPlus(() => fixture.mainCalls.length === 2, "原主任务验收失联子任务");
     const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
@@ -3844,12 +4216,15 @@ test("本机子进程异常退出且完成 Promise 丢失时，分钟巡检交�
     assert.equal(fixture.readTask(taskId)?.subTasks[0]?.status, "blocked");
     assert.equal(fixture.mainCalls.length, 2);
     assert.equal(fixture.completionSubscriptionCount(), 1);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 1);
     await withLoopSubtaskSession("codex", null, async () => undefined, { taskId, subtaskId: "crashed" });
     const communicationFile = fixture.readTask(taskId)!.subTasks[0].communicationFile!;
     assert.match(fs.readFileSync(communicationFile, "utf8"), /outcome: unconfirmed/);
     releaseLate();
     await new Promise((resolve) => setImmediate(resolve));
+    fixture.adapter.host().checkWaitingTasks();
     assert.equal(fixture.mainCalls.length, 2);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 1);
     assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().currentReview?.outcome, "unconfirmed");
     fixture.adapter.host().stopParent(taskId);
     await running;

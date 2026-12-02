@@ -9,9 +9,13 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
     async runAttempt(port: InteractiveTurnAttemptPort) {
       const uiSessionIdAtStart = port.uiSessionId;
+      const currentTab = port.getConversationTabById(port.tabId);
+      const tabSessionId = currentTab?.cli === port.cli && typeof currentTab.sessionId === "string"
+        && currentTab.sessionId.trim() ? currentTab.sessionId : null;
+      const sessionIdAtStart = tabSessionId ?? uiSessionIdAtStart;
       const originalThreadTurn = port.originalCodexThreadTurn;
-      const mappedThreadId = uiSessionIdAtStart
-        ? port.resolveInteractiveMappedId(port.cli, uiSessionIdAtStart)
+      const mappedThreadId = sessionIdAtStart
+        ? port.resolveInteractiveMappedId(port.cli, sessionIdAtStart)
         : null;
       const nextSelection = normalizeCodexRunSelection({
         configId: port.activeConfigId,
@@ -21,9 +25,9 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         threadId: originalThreadTurn.threadId, freezePrevious: null, startedFreshForSelectionChange: false,
       } : decideCodexThreadForSelection({
         mappedThreadId,
-        previousSelection: uiSessionIdAtStart
-          ? port.interactiveRunnerManager.getCodexRunnerSelection(uiSessionIdAtStart)
-            ?? port.resolveCodexInteractiveSelection(uiSessionIdAtStart)
+        previousSelection: sessionIdAtStart
+          ? port.interactiveRunnerManager.getCodexRunnerSelection(sessionIdAtStart)
+            ?? port.resolveCodexInteractiveSelection(sessionIdAtStart)
           : null,
         nextSelection,
       });
@@ -32,7 +36,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
       if (threadDecision.startedFreshForSelectionChange) {
         void port.logInfo("runPrompt-interactive-codex-selection-new-thread", {
           cli: port.cli,
-          sessionId: uiSessionIdAtStart,
+          sessionId: sessionIdAtStart,
           configFingerprint: port.configFingerprint,
           previousThreadId: mappedThreadId,
           configId: nextSelection.configId,
@@ -40,10 +44,13 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
           tabId: port.tabId,
         });
       }
-      const runnerWasManaged = Boolean(uiSessionIdAtStart && !originalThreadTurn);
-      const runner = runnerWasManaged && uiSessionIdAtStart
+      // A recovered ordinary Loop+ main turn is still the owner of the native
+      // thread used for review binding. Keep its runner registered after the
+      // turn so the idle admission refresh can verify that same connection.
+      const runnerWasManaged = Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
+      const runner = runnerWasManaged && sessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateCodexRunner({
-            sessionId: uiSessionIdAtStart,
+            sessionId: sessionIdAtStart,
             configFingerprint: port.configFingerprint,
             threadId: threadDecision.threadId,
             command: port.command,
@@ -70,6 +77,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         port.syncInteractiveRunEntry(port.stopFn);
         const handlers: CodexStreamHandlers = {
           loopPlusMain: port.loopPlusMain,
+          loopPlusReviewBinding: port.loopPlusReviewBinding,
           onAssistantDelta: (chunk, meta) => {
             if (!port.isCurrentRunActive()) {
               return;
@@ -161,7 +169,9 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
               freezePrevious: threadDecision.freezePrevious,
               codexSelection: nextSelection,
             });
-            const uiSessionId = port.uiSessionId;
+            const currentTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;
+            const uiSessionId = typeof currentTabSessionId === "string" && currentTabSessionId.trim()
+              ? currentTabSessionId : port.uiSessionId;
             void port.logInfo("runPrompt-interactive-codex-thread", {
               cli: port.cli,
               sessionId: uiSessionId,
@@ -190,7 +200,11 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         if (!runnerWasManaged) {
           const localRunner = runner as CodexInteractiveRunner;
           const threadId = localRunner.getThreadId();
-          if (originalThreadTurn || !threadId || !port.interactiveRunnerManager.hasCodexRunner(threadId, localRunner)) {
+          const currentTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;
+          const registeredSessionId = typeof currentTabSessionId === "string" && currentTabSessionId.trim()
+            ? currentTabSessionId : port.uiSessionId;
+          if (originalThreadTurn || !threadId || !registeredSessionId
+            || !port.interactiveRunnerManager.hasCodexRunner(registeredSessionId, localRunner)) {
             localRunner.dispose();
           }
         }

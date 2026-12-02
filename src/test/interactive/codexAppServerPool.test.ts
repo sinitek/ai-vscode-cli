@@ -75,6 +75,32 @@ test("does not hide a connection liveness failure", () => {
   ]), /liveness failed/);
 });
 
+test("bounds app-server stderr retained for a failed connection", { timeout: 10000 }, async () => {
+  const source = `const readline=require('readline');readline.createInterface({input:process.stdin}).on('line',line=>{
+    const message=JSON.parse(line);
+    if(message.method==='initialize')process.stdout.write(JSON.stringify({id:message.id,result:{}})+'\\n');
+    else if(message.method==='initialized'){}
+    else process.stderr.write('EARLY-ERROR '+'x'.repeat(200000)+'诊断尾部',()=>process.exit(1));
+  });`;
+  let closeInfo: { stderr: string } | undefined;
+  const connection = acquireCodexAppServer({ key: `stderr-bound-${Date.now()}`, command: process.execPath,
+    args: ["-e", source], env: process.env, codexHomeDir: "synthetic-codex-home", initializeParams: {} }, {
+    id: "stderr-owner", isActive: () => false, handleNotification: () => {},
+    handleServerRequest: () => null, onClosed: (info) => { closeInfo = info; },
+  });
+  try {
+    await connection.whenReady();
+    await assert.rejects(connection.request("stderr-owner", "fixture/fail", {}));
+    await connection.observeProcessTermination();
+    assert.ok(closeInfo);
+    assert.ok(Buffer.byteLength(closeInfo.stderr, "utf8") <= 8 * 1024);
+    assert.equal(closeInfo.stderr.endsWith("诊断尾部"), true);
+    assert.equal(closeInfo.stderr.includes("EARLY-ERROR"), false);
+  } finally {
+    connection.release("stderr-owner");
+  }
+});
+
 for (const releaseSupported of [true, false]) {
   test(`owned thread release preserves another real process owner (native release=${releaseSupported})`, { timeout: 10000 }, async () => {
     // Fixed protocol fixture; no model, credentials or user configuration.

@@ -5,13 +5,13 @@ import {
   CODEX_THREAD_WRITER_CONFLICT,
 } from "./interactive/codexThreadErrors";
 import {
-  LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
   LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS,
   type LoopPlusDecisionParseResult,
   type LoopPlusDecisionValidationDiagnostic,
   type LoopPlusReviewFieldDiagnostic,
 } from "./loopPlusDecision";
 import { LOOP_PLUS_MAIN_FAILURE_CODES, RUNTIME_CONFIG_LOCK_TIMEOUT } from "./loopMainFailure";
+import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
 
 /** 冻结验收事件与报告前缀的关联键。只由已有 ID 序列派生，不进入上下文契约。 */
 export function loopPlusFrozenBatchKey(reviewEventIds: readonly string[], reportEventIds: readonly string[] = []): string {
@@ -127,11 +127,14 @@ const VALIDATION_HINTS = {
 } satisfies Record<LoopPlusDecisionValidationDiagnostic["code"], string>;
 
 const BRANCH_DIAGNOSTICS = {
+  "validation.accept.remaining_goal_missing": ["每次 accept 必须提交 remainingGoalAssessment。逐项评估本批及其返工之外的未完成原始和补充需求，有空槽且可执行时同时派发。requirements 每项填写 requirement、disposition、reason 和适用的 subtaskIds；没有额外需求时填空清单和 noRemainingReason。", "accept.remainingGoalAssessment"],
+  "validation.accept.remaining_goal_invalid": ["修正 remainingGoalAssessment。requirements 每项填 requirement、reason 和 disposition。dispatch 仅引用本次 independentSubtaskIds 并覆盖全部独立派发；covered 引用已有任务；blocked 写具体阻碍并省略 subtaskIds。空清单须填 noRemainingReason，且不能有独立派发。", "accept.remainingGoalAssessment"],
+  "state.accept.remaining_goal_uncovered": ["remainingGoalAssessment 中 covered 须引用仍运行、排队或等待处理交付的已有子任务，不能引用本轮关闭或本批已验收的任务。按最新快照改为有效覆盖、独立派发或说明具体阻碍。", "accept.remainingGoalAssessment"],
   "validation.invalid_decision": ["请按当前决策形状核对 status、必要字段及跨字段关联。"],
   "validation.status.invalid": ["请从当前提示允许的 status 中选择一个，并返回该状态对应的完整字段。", "status"],
   "validation.accept.invalid_reviews": ["每项须保留真实 passed、failed 或 cancelled 结论及适用原因，并与声明的事件逐项对应。", "accept.reviews"],
   "validation.accept.unlinked_subtasks": ["accept.subtasks 中与验收事件有关的任务须只关联至对应 reviews[i].subtaskIds；独立的剩余目标工作须列入 independentSubtaskIds。每个新增任务 ID 必须按合约恰好归属一处，不得把独立工作挂到失败项。", "subtasks"],
-  "validation.accept.failed_repair_missing": ["针对每个实际失败的 reviews[i] 分别处理：仅当该项确需修复时，才在该项 subtaskIds 关联快照中的原逻辑 ID，并在 subtasks 恰好派发一项同 ID 返工；若该项无需修复，则不关联返工并填写非空 noRepairReason。独立的剩余目标工作使用 independentSubtaskIds，不要挂到失败项。"],
+  "validation.accept.failed_repair_missing": ["失败验收由宿主按该事件的个人审查报告自动续接原会话。reviews[i] 必须填写精炼 repairGuidance，归纳失败项、修改建议和复验方式；不要创建返工子任务或填写 noRepairReason。独立剩余工作使用 independentSubtaskIds。"],
   "validation.steer.controls_required": ["steer 必须提供实际的控制操作。", "steer.controls"],
   "validation.blocked.invalid_blocker": ["优先执行或派发授权内的可行方案。方案均不可行时把理由写入 attempts 并省略 recoveryOptions，补齐 blocker.constraintSource（具体要求、项目规则、权限拒绝或技术事实）、证据、影响和恢复条件。", "blocked.blocker"],
   "state.review_batch_open.dispatch_forbidden": ["当前有开放验收批次，不能 dispatch；请用 accept 确认整批并在同一决策中派发后续任务。"],
@@ -139,7 +142,7 @@ const BRANCH_DIAGNOSTICS = {
   "state.review_batch_open.steer_forbidden": ["先按当前验收形状确认整批；后续控制只能使用当前形状允许的 controls。"],
   "state.review_batch.mismatch": ["确认的事件必须与当前冻结验收批次数量及顺序一致；没有验收批次时不要声明验收事件。", "reviewEventId / reviewEventIds"],
   "state.review_batch.unavailable": ["按最新快照重新核对当前未确认的批次，不要确认已消费的事件。"],
-  "state.review_batch.failed_cannot_pass": ["执行失败或停止的事件不能验收通过；请用 accept 标记失败并派修或说明无需修复，仅在交付不再需要时才撤销验收。", "reviews"],
+  "state.review_batch.failed_cannot_pass": ["执行失败或停止的事件不能验收通过；用 accept 标记 failed 并提供 repairGuidance，宿主会自动续接原会话。仅在交付确已不再需要时使用 cancelled 并说明理由。", "reviews"],
   "state.report_batch.mismatch": ["按快照所列顺序确认本次提示冻结的全部报告；没有待确认报告时省略该字段或返回空数组。", "reportEventIds"],
   "state.report_batch.wait_required": ["请用 wait 和当前 reportEventIds 仅确认本次报告；原验收批次在报告消费后恢复。", "reportEventIds"],
   "state.clarification.limit_reached": ["本任务的澄清次数已用尽。请按已有需求和授权继续可行工作。剩余目标确实无法推进时，用 blocked 说明限制的来源、已尝试的方法和恢复条件。", "clarification"],
@@ -152,7 +155,7 @@ const BRANCH_DIAGNOSTICS = {
   "state.wait.interrupted_work": ["主任务须处置“已中断，等待续跑”的子任务。请用 controls.reprompt 沿原 ID 继续，或在派发接替任务时用 controls.close 关闭原预留。后继仍依赖原 ID 时保留原 ID。确需外部输入时说明阻塞。"],
   "state.wait.dependency_blocked": ["当前全部 pending 被依赖阻塞。请用原逻辑 ID 重派失败或关闭的前置，或调整尚未运行后继的 dependsOn；无安全工作时使用既有 blocked 规则。"],
   "state.wait.review_dependency_blocked": ["当前待审事件被验收依赖阻塞且无活跃执行。按最新 attempt 修复前置或调整尚未运行后继的依赖，保留未确认事件及真实验收结论。"],
-  "state.completion.repair_required": ["尚欠返工。按快照用原逻辑 ID dispatch 新 attempt 并再次验收；不要重复确认原事件。"],
+  "state.completion.repair_required": ["宿主仍在自动安排尚欠的同 ID 返工；不要手动派发或确认旧事件。继续处理当前可推进事项，返工完成后再验收。"],
   "state.repair.source_unavailable": ["修复必须关联当前批次或欠返工记录中的原子任务；不能用其它 ID 替代缺失的原任务。"],
   "state.repair.linkage_conflict": ["每个失败交付只能关联一项修复，沿用原子任务 ID，不得覆盖其它已有任务或在同一决策中重复派发。", "subtasks"],
 } as const;
@@ -161,7 +164,7 @@ export type LoopPlusProtocolBranchCode = keyof typeof BRANCH_DIAGNOSTICS;
 
 const REVIEW_ITEM_BRANCH_FIELDS: Partial<Record<LoopPlusProtocolBranchCode, ReadonlySet<string>>> = {
   "validation.accept.invalid_reviews": new Set(LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS),
-  "validation.accept.failed_repair_missing": new Set(["subtaskIds"]),
+  "validation.accept.failed_repair_missing": new Set(["repairGuidance"]),
 };
 
 export type LoopPlusProtocolDiagnostic = {
@@ -194,6 +197,10 @@ export function loopPlusProtocolParseDiagnostic(parsed: LoopPlusDecisionParseRes
     const reviewDiagnostic = reviewProtocolDiagnostic(parsed.reviewFieldDiagnostic);
     if (reviewDiagnostic) return reviewDiagnostic;
     const reason = parsed.rejectionReason ?? "";
+    if (reason.includes("remainingGoalAssessment")) {
+      return loopPlusProtocolBranchDiagnostic(reason.includes("缺失")
+        ? "validation.accept.remaining_goal_missing" : "validation.accept.remaining_goal_invalid");
+    }
     if (reason.includes("status 缺失或无效")) return loopPlusProtocolBranchDiagnostic("validation.status.invalid");
     if (reason.includes("completed 确认的事件必须") || reason.includes("accept 必须使用 reviewEventId")) {
       return loopPlusProtocolBranchDiagnostic("state.review_batch.mismatch");
@@ -269,7 +276,7 @@ function controlledReviewFieldPath(reasonCode: string, fieldPath: string | undef
   if (!allowed || !match) return undefined;
   const index = Number(match[1]);
   const field = match[2];
-  if (!Number.isSafeInteger(index) || index < 0 || index >= LOOP_PLUS_ACCEPTANCE_BATCH_MAX || !allowed.has(field)) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= CLONE_REVIEW_EVENT_MAX || !allowed.has(field)) {
     return undefined;
   }
   return `accept.reviews[${index}].${field}`;

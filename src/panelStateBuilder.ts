@@ -59,7 +59,7 @@ import {
   LOOP_PLUS_DECISION_SUBTASK_MAX,
   resolveLoopPlusDecisionSubtaskMax,
 } from "./loopPlusDecision";
-import { normalizeCliEnabledByName, resolveHumanInteractionTimeoutMinutes, resolveNewTaskInteractiveMode } from "./toolSettings";
+import { normalizeCliEnabledByName, resolveHumanInteractionTimeoutMinutes, resolveLoopPlusCloneReviewEnabled, resolveNewTaskInteractiveMode } from "./toolSettings";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "./chatMessageLimit";
 import type { NotificationSettings } from "./toolSettings";
 
@@ -85,6 +85,7 @@ export type PanelStateBuilderDeps = {
   getGlobalHumanInteractionEnabled: () => boolean;
   getGlobalLoopEnabled?: () => boolean;
   getGlobalLoopPlusEnabled?: () => boolean;
+  getGlobalLoopPlusCloneReviewEnabled?: () => boolean;
   getCliEnabledByName?: () => PanelState["cliEnabledByName"];
   getGlobalHumanInteractionTimeoutMinutes?: () => number;
   getGlobalHistoryRetentionDays?: () => number;
@@ -204,6 +205,7 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     humanInteractionEnabled: deps.getGlobalHumanInteractionEnabled(),
     loopEnabled: deps.getGlobalLoopEnabled?.() !== false,
     loopPlusEnabled: deps.getGlobalLoopPlusEnabled?.() !== false,
+    loopPlusCloneReviewEnabled: resolveLoopPlusCloneReviewEnabled(deps.getGlobalLoopPlusCloneReviewEnabled?.()),
     ...notifications,
     cliEnabledByName: normalizeCliEnabledByName(deps.getCliEnabledByName?.()) ?? {},
     humanInteractionTimeoutMinutes: resolveHumanInteractionTimeoutMinutes(

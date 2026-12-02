@@ -184,12 +184,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             applyTraceSegment(data);
           }
           if (data.type === "runningConversationTabsReconciled") {
-            if (typeof startConversationTabRunningFlow === "function") {
-              startConversationTabRunningFlow(data.startTabIds);
-            }
-            if (typeof stopConversationTabRunningFlow === "function") {
-              stopConversationTabRunningFlow(data.stopTabIds, data.requestedAt);
-            }
+            applyConversationTabRunningFlows(data.tabs, data.requestedAt);
           }
           if (data.type === "runStatus") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;
@@ -277,12 +272,8 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             }
 
             const activeTabId = getActiveConversationTabId();
-            const isRunningOnActiveTab = isTabRunning(activeTabId);
-            updateRunningState(isRunningOnActiveTab, {
-              preserveRunArtifacts: true,
-              startedAt: isRunningOnActiveTab ? getTabRunStartedAt(activeTabId) : 0,
-            });
-            if (data.status !== "start" && !isRunningOnActiveTab && typeof flushAssistantDeltaMarkdownRenders === "function") {
+            syncRunningStateForActiveTab();
+            if (data.status !== "start" && !isTabRunning(activeTabId) && typeof flushAssistantDeltaMarkdownRenders === "function") {
               flushAssistantDeltaMarkdownRenders();
             }
             if (data.status === "start") {

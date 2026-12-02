@@ -7,7 +7,7 @@ import {
 } from "./loopPlusProtocolDiagnostics";
 
 export const LOOP_PLUS_PROTOCOL_PAUSE_HEADING = "### 调度协议校验失败";
-export const LOOP_PLUS_PROTOCOL_AUTOMATIC_RETRY_LIMIT = 3;
+export const LOOP_PLUS_PARENT_AUTHORITY_WITHHOLD_LIMIT = 3;
 const PROTOCOL_REASON_HEADING = "### 具体原因";
 const PROTOCOL_CODE_HEADING = "### 协议原因码";
 const PROTOCOL_RESUME_HEADING = "### 恢复条件";
@@ -90,7 +90,7 @@ export function buildLoopPlusProtocolPauseSummary(
   return [
     LOOP_PLUS_PROTOCOL_PAUSE_HEADING,
     outcome === "continuation-rejected"
-      ? `任务尚未完成。已自动继续执行 ${LOOP_PLUS_PROTOCOL_AUTOMATIC_RETRY_LIMIT} 次，主模型决策仍未通过校验。`
+      ? "任务尚未完成。主模型决策仍未通过校验；当前验收队列与调度状态已保留。"
       : "任务尚未完成。主模型决策未通过协议或调度状态校验。",
     "",
     PROTOCOL_REASON_HEADING,

@@ -2,22 +2,41 @@ import type { LoopGroupChatSegment } from "./loopGroupChat";
 import { buildLoopPlusFinishEventId, type LoopPlusSeenAttempt } from "./loopPlusScheduler";
 
 const ACCEPTANCE_METADATA_PATTERN = /<!-- loop-plus-acceptance:([^\n]*?) -->/gu;
+const ACCEPTANCE_TIME_PATTERN = /(?:^|\n)<!-- loop-plus-acceptance-at:([^\n]*?) -->$/u;
+const ACCEPTANCE_PASSED_VERDICT = "**整体验收结果：✅ 通过**";
 
 export function buildLoopGroupChatAcceptanceMetadata(eventIds: readonly string[]): string {
   return `<!-- loop-plus-acceptance:${encodeURIComponent(JSON.stringify(eventIds))} -->`;
 }
 
+export function appendLoopGroupChatAcceptanceTime(body: string, timestamp: number): string {
+  return `${body}\n\n<!-- loop-plus-acceptance-at:${new Date(timestamp).toISOString()} -->`;
+}
+
+export function readLoopGroupChatAcceptanceTime(body: string): string | null {
+  const time = body.match(ACCEPTANCE_TIME_PATTERN)?.[1];
+  if (!time) return null;
+  const timestamp = Date.parse(time);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === time ? time : null;
+}
+
 export function stripLoopGroupChatAcceptanceMetadata(body: string): string {
-  return body.replace(ACCEPTANCE_METADATA_PATTERN, "").trim();
+  return body.replace(ACCEPTANCE_TIME_PATTERN, "").replace(ACCEPTANCE_METADATA_PATTERN, "").trim();
 }
 
 function readAcceptanceEventIds(body: string): string[] | null {
   const metadata = Array.from(body.matchAll(ACCEPTANCE_METADATA_PATTERN));
   if (metadata.length === 0) return null;
+  const eventIds: string[] = [];
   try {
-    const eventIds: unknown = JSON.parse(decodeURIComponent(metadata[0][1]));
-    return Array.isArray(eventIds) && eventIds.every((eventId) => typeof eventId === "string" && eventId.length > 0)
-      ? eventIds : [];
+    for (const [, encoded] of metadata) {
+      const parsed: unknown = JSON.parse(decodeURIComponent(encoded));
+      if (!Array.isArray(parsed) || !parsed.every((eventId) => typeof eventId === "string" && eventId.length > 0)) {
+        return [];
+      }
+      eventIds.push(...parsed);
+    }
+    return eventIds;
   } catch {
     return [];
   }
@@ -26,7 +45,52 @@ function readAcceptanceEventIds(body: string): string[] | null {
 export type LoopGroupChatAcceptanceAnchors = {
   byParticipantId: Map<string, string>;
   bySegmentIndex: Map<number, string>;
+  bySegmentEntryIndex: Map<number, Map<number, string>>;
 };
+
+type AcceptanceEntry = {
+  title: string;
+  body: string;
+};
+
+export function splitLoopGroupChatAcceptanceEntries(body: string): { preamble: string; entries: AcceptanceEntry[] } {
+  const headings = Array.from(body.matchAll(/^\*\*子任务：(.+)\*\*[ \t]*$/gmu));
+  const preamble = body.slice(0, headings[0]?.index ?? body.length);
+  const entries = headings.map((heading, index) => {
+    const start = heading.index ?? 0;
+    const end = headings[index + 1]?.index ?? body.length;
+    return { title: heading[1].trim(), body: body.slice(start, end).replace(/^\*\*子任务：/u, "**") };
+  });
+  return { preamble, entries };
+}
+
+export function getLoopGroupChatPassedAcceptanceTitles(
+  preamble: string,
+  entries: readonly AcceptanceEntry[],
+  fallbackTitles: readonly string[] = [],
+): string[] {
+  const verdict = entries.length > 1
+    ? preamble.trim()
+    : entries.length === 1
+      ? entries[0].body.split("\n").slice(1).find((line) => line.trim())?.trim()
+      : preamble.split("\n").find((line) => line.trim().startsWith("**整体验收结果："))?.trim();
+  if (verdict !== ACCEPTANCE_PASSED_VERDICT) return [];
+  const titles = fallbackTitles.length > 0 ? fallbackTitles : entries.map((entry) => (
+    entry.title === "主任务验收" ? "" : entry.title
+  ));
+  return titles.map((title) => unescapeAcceptanceTitle(title.trim())).filter(Boolean);
+}
+
+function unescapeAcceptanceTitle(title: string): string {
+  return title.replace(/\\([\\`*_[\]<>|#])/gu, "$1");
+}
+
+function legacyEntryTitles(entry: AcceptanceEntry): string[] {
+  return unescapeAcceptanceTitle(entry.title)
+    .split("、")
+    .map((title) => title.trim())
+    .filter(Boolean);
+}
 
 export function buildLoopGroupChatAcceptanceAnchors(
   segments: readonly LoopGroupChatSegment[],
@@ -35,6 +99,7 @@ export function buildLoopGroupChatAcceptanceAnchors(
 ): LoopGroupChatAcceptanceAnchors {
   const byParticipantId = new Map<string, string>();
   const bySegmentIndex = new Map<number, string>();
+  const bySegmentEntryIndex = new Map<number, Map<number, string>>();
   const reviewedEvents = new Map<string, string>();
   for (const attempt of attempts ?? []) {
     if (attempt.disposition === "reviewed") {
@@ -45,34 +110,57 @@ export function buildLoopGroupChatAcceptanceAnchors(
     ...participant,
     title: participant.title.replace(/^子任务\s+\d+[：:]\s*/u, "").replace(/\s+/gu, " ").trim(),
   }));
-  const matchedSegments = new Map<string, number>();
+  const matchedEntries = new Map<string, { segmentIndex: number; entryIndex: number }>();
   segments.forEach((segment, index) => {
     if (segment.kind !== "main-turn" || segment.heading !== "验收结果") return;
-    const eventIds = readAcceptanceEventIds(segment.body);
-    if (!eventIds) return;
-    for (const participant of participants) {
-      const eventId = reviewedEvents.get(participant.id);
-      if (eventId && eventIds.includes(eventId)) matchedSegments.set(participant.id, index);
+    const { entries } = splitLoopGroupChatAcceptanceEntries(segment.body);
+    const hasMetadata = readAcceptanceEventIds(segment.body) !== null;
+    if (hasMetadata) {
+      const entryBodies = entries.length > 0 ? entries.map((entry) => entry.body) : [segment.body];
+      entryBodies.forEach((body, entryIndex) => {
+        const eventIds = readAcceptanceEventIds(body) ?? [];
+        for (const participant of participants) {
+          const eventId = reviewedEvents.get(participant.id);
+          if (eventId && eventIds.includes(eventId)) matchedEntries.set(participant.id, { segmentIndex: index, entryIndex });
+        }
+      });
+      return;
     }
-  });
-  titles.forEach((participant) => {
-    if (matchedSegments.has(participant.id) || !reviewedEvents.has(participant.id) || !participant.title) return;
-    if (titles.some((other) => other.id !== participant.id && other.title === participant.title)) return;
-    for (let index = segments.length - 1; index >= 0; index -= 1) {
-      const segment = segments[index];
-      if (segment.kind !== "main-turn" || segment.heading !== "验收结果" || readAcceptanceEventIds(segment.body) !== null) continue;
-      const titleLine = segment.body.match(/^\*\*子任务：(.+)\*\*\s*$/mu)?.[1];
-      const legacyTitles = titleLine?.replace(/\\([\\`*_[\]<>|#])/gu, "$1").split("、");
-      if (legacyTitles?.includes(participant.title)) {
-        matchedSegments.set(participant.id, index);
-        break;
+    entries.forEach((entry, entryIndex) => {
+      const entryTitles = legacyEntryTitles(entry);
+      for (const participant of titles) {
+        if (!reviewedEvents.has(participant.id) || !participant.title) continue;
+        if (titles.some((other) => other.id !== participant.id && other.title === participant.title)) continue;
+        if (entryTitles.includes(participant.title)) {
+          matchedEntries.set(participant.id, { segmentIndex: index, entryIndex });
+        }
       }
-    }
+    });
   });
-  matchedSegments.forEach((index, participantId) => {
-    const anchor = `loop-plus-acceptance-${index}`;
-    byParticipantId.set(participantId, anchor);
-    bySegmentIndex.set(index, anchor);
+
+  const matchedBySegment = new Map<number, Map<number, string[]>>();
+  matchedEntries.forEach(({ segmentIndex, entryIndex }, participantId) => {
+    const segmentEntries = matchedBySegment.get(segmentIndex) ?? new Map<number, string[]>();
+    const participantIds = segmentEntries.get(entryIndex) ?? [];
+    participantIds.push(participantId);
+    segmentEntries.set(entryIndex, participantIds);
+    matchedBySegment.set(segmentIndex, segmentEntries);
   });
-  return { byParticipantId, bySegmentIndex };
+  matchedBySegment.forEach((entries, segmentIndex) => {
+    const hasMultipleEntries = splitLoopGroupChatAcceptanceEntries(segments[segmentIndex].body).entries.length > 1;
+    entries.forEach((participantIds, entryIndex) => {
+      const anchor = hasMultipleEntries
+        ? `loop-plus-acceptance-${segmentIndex}-item-${entryIndex}`
+        : `loop-plus-acceptance-${segmentIndex}`;
+      for (const participantId of participantIds) byParticipantId.set(participantId, anchor);
+      if (hasMultipleEntries) {
+        const segmentAnchors = bySegmentEntryIndex.get(segmentIndex) ?? new Map<number, string>();
+        segmentAnchors.set(entryIndex, anchor);
+        bySegmentEntryIndex.set(segmentIndex, segmentAnchors);
+      } else {
+        bySegmentIndex.set(segmentIndex, anchor);
+      }
+    });
+  });
+  return { byParticipantId, bySegmentIndex, bySegmentEntryIndex };
 }

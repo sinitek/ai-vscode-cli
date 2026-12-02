@@ -2,7 +2,12 @@ import assert = require("node:assert/strict");
 import test = require("node:test");
 import * as vm from "node:vm";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../../loopGroupChat";
-import { buildLoopGroupChatAcceptanceAnchors, buildLoopGroupChatAcceptanceMetadata, stripLoopGroupChatAcceptanceMetadata } from "../../loopGroupChatAcceptance";
+import {
+  appendLoopGroupChatAcceptanceTime,
+  buildLoopGroupChatAcceptanceAnchors,
+  buildLoopGroupChatAcceptanceMetadata,
+  stripLoopGroupChatAcceptanceMetadata,
+} from "../../loopGroupChatAcceptance";
 import { buildLoopPlusAcceptanceFeedbackSection } from "../../loopPlusAcceptancePlan";
 import { buildLoopPlusFinishEventId, type LoopPlusSeenAttempt } from "../../loopPlusScheduler";
 import type { LoopGroupChatPanelState } from "../../webview/loopGroupChatPanelTypes";
@@ -17,18 +22,26 @@ function reviewed(subtaskId: string, attemptId: string, acceptance: "passed" | "
   return { subtaskId, attemptId, disposition: "reviewed", outcome: "completed", acceptance };
 }
 
-function feedback(attempts: readonly LoopPlusSeenAttempt[], titles: string[]): LoopGroupChatSegment {
+function feedbackSegments(attempts: readonly LoopPlusSeenAttempt[], titles: string[]): LoopGroupChatSegment[] {
   const section = buildLoopPlusAcceptanceFeedbackSection({
     subtaskTitles: titles,
-    checks: loopPlusAcceptanceChecksFixture({ contracts: { passed: attempts.every((attempt) => attempt.acceptance !== "failed") } }),
     reviews: attempts.map((attempt) => ({
       eventId: buildLoopPlusFinishEventId(attempt.subtaskId, attempt.attemptId),
       acceptance: attempt.acceptance ?? "passed",
       reason: attempt.acceptance === "failed" ? "契约断言失败" : "回归与交付审查通过",
+      checks: loopPlusAcceptanceChecksFixture({
+        contracts: { passed: attempt.acceptance !== "failed", detail: attempt.acceptance === "failed" ? "契约断言失败" : "契约核对通过" },
+      }),
     })),
   });
   assert.ok(section);
-  return parseLoopGroupChatTranscript(`## ${section.heading}\n\n${section.body}\n`).segments[0];
+  const segments = parseLoopGroupChatTranscript(`## ${section.heading}\n\n${section.body}\n`).segments;
+  assert.ok(segments.length > 0);
+  return segments;
+}
+
+function feedback(attempts: readonly LoopPlusSeenAttempt[], titles: string[]): LoopGroupChatSegment {
+  return feedbackSegments(attempts, titles)[0];
 }
 
 function stateWithFeedback(attempts: LoopPlusSeenAttempt[], segments: LoopGroupChatSegment[]): LoopGroupChatPanelState {
@@ -52,19 +65,79 @@ for (const acceptance of ["passed", "failed"] as const) {
     const patch = buildLoopGroupChatPanelContentPatch(stateWithFeedback([attempt], [segment]), 1);
     assert.match(patch.rosterPanelHtml, /<button class="member member-acceptance-link"[^>]+data-acceptance-target="loop-plus-acceptance-0"/u);
     assert.match(patch.timelineHtml, /class="message main-turn with-avatar acceptance-result acceptance-anchor" id="loop-plus-acceptance-0" tabindex="-1"/u);
-    assert.doesNotMatch(patch.timelineHtml, /loop-plus-acceptance:|attempt:%|成员--/u);
+    assert.doesNotMatch(patch.timelineHtml, /loop-plus-acceptance:|attempt:%/u);
     assert.match(patch.timelineHtml, acceptance === "passed" ? /回归与交付审查通过/u : /契约断言失败/u);
   });
 }
 
-test("batch reviews share one anchor even with duplicate titles and mixed results", () => {
+test("batch review feedback keeps distinct exact-event anchors with duplicate titles", () => {
   const attempts = [reviewed("A", "a-1"), reviewed("B", "b-1", "failed")];
-  const anchors = buildLoopGroupChatAcceptanceAnchors([feedback(attempts, ["同名", "同名"])], [
+  const segments = feedbackSegments(attempts, ["同名", "同名"]);
+  const anchors = buildLoopGroupChatAcceptanceAnchors(segments, [
     { id: "A", title: "子任务 1：同名" }, { id: "B", title: "子任务 2：同名" },
   ], attempts);
-  assert.equal(anchors.byParticipantId.get("A"), anchors.byParticipantId.get("B"));
+  assert.notEqual(anchors.byParticipantId.get("A"), anchors.byParticipantId.get("B"));
   assert.equal(anchors.byParticipantId.size, 2);
-  assert.equal(anchors.bySegmentIndex.size, 1);
+  assert.deepEqual([...anchors.bySegmentEntryIndex.get(0)!.values()], [anchors.byParticipantId.get("A"), anchors.byParticipantId.get("B")]);
+  const patch = buildLoopGroupChatPanelContentPatch(stateWithFeedback(attempts, segments), 1);
+  assert.match(patch.rosterPanelHtml, new RegExp(`data-acceptance-target="${anchors.byParticipantId.get("A")}"`, "u"));
+  assert.match(patch.rosterPanelHtml, new RegExp(`data-acceptance-target="${anchors.byParticipantId.get("B")}"`, "u"));
+  assert.match(patch.timelineHtml, new RegExp(`id="${anchors.byParticipantId.get("A")}" tabindex="-1"`, "u"));
+  assert.match(patch.timelineHtml, new RegExp(`id="${anchors.byParticipantId.get("B")}" tabindex="-1"`, "u"));
+  assert.equal((patch.timelineHtml.match(/data-markdown-source="\*\*同名\*\*/gu) ?? []).length, 2);
+  assert.doesNotMatch(patch.timelineHtml, /\*\*子任务：/u);
+  assert.doesNotMatch(patch.timelineHtml, /<details class="acceptance-disclosure"/u);
+});
+
+test("folds single and batch feedback with a passing overall verdict and lists the subtask titles", () => {
+  const attempts = [reviewed("A", "a-1"), reviewed("B", "b-1")];
+  const single = feedback([attempts[0]], ["前端 *检查*"]);
+  const batch = feedback(attempts, ["前端 *检查*", "后端 <边界>"]);
+  const state = stateWithFeedback(attempts, [single, batch]);
+  for (const html of [
+    buildLoopGroupChatPanelHtml({ cspSource: "self" } as never, state),
+    buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml,
+  ]) {
+    assert.equal((html.match(/<details class="acceptance-disclosure" data-acceptance-disclosure="\d+">/gu) ?? []).length, 2);
+    assert.match(html, /验收通过<\/span> 前端 \*检查\*<\/summary>/u);
+    assert.match(html, /验收通过<\/span> 1：任务A、2：任务B<\/summary>/u);
+    assert.match(html, /id="loop-plus-acceptance-1-item-1" tabindex="-1"/u);
+    assert.match(html, /\| 审查内容 \| 审查结果 \|/u);
+  }
+});
+
+test("keeps feedback expanded for failure, cancellation, missing verdict or classic Loop", () => {
+  const success = reviewed("A", "a-1");
+  const failed = reviewed("A", "a-2", "failed");
+  const cancelled = { ...reviewed("A", "a-3"), acceptance: "cancelled" as const };
+  const passed = feedback([success], ["任务A"]);
+  const missing = { ...passed, body: passed.body.replace("**整体验收结果：✅ 通过**", "") };
+  const state = stateWithFeedback([success, failed, cancelled], [
+    feedback([failed], ["任务A"]), feedback([cancelled], ["任务A"]), missing,
+  ]);
+  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 1).timelineHtml, /<details class="acceptance-disclosure"/u);
+  const classic = { ...stateWithFeedback([success], [passed]), loopPlus: undefined };
+  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(classic, 1).timelineHtml, /<details class="acceptance-disclosure"/u);
+});
+
+test("only valid stored acceptance times appear in the header on open and refresh", () => {
+  const attempt = reviewed("A", "a-1");
+  const segment = feedback([attempt], ["任务A"]);
+  const at = new Date(2026, 11, 1, 0, 3, 5);
+  const state = stateWithFeedback([attempt], [
+    { ...segment, body: appendLoopGroupChatAcceptanceTime(segment.body, at.getTime()) },
+    segment,
+    { ...segment, body: `${segment.body}\n\n<!-- loop-plus-acceptance-at:2026-02-30T08:00:00.000Z -->` },
+  ]);
+  const expected = `<time class="tag" datetime="${at.toISOString()}">2026-12-01 00:03:05</time>`;
+  for (const html of [
+    buildLoopGroupChatPanelHtml({ cspSource: "self" } as never, state),
+    buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml,
+  ]) {
+    assert.deepEqual(html.match(/<time class="tag"[^>]*>[^<]+<\/time>/gu), [expected]);
+    assert.match(html, /<header class="bubble-header">\s*<span class="speaker">主任务<\/span>\s*<time/u);
+    assert.doesNotMatch(html, /loop-plus-acceptance-at:|\*\*子任务：/u);
+  }
 });
 
 test("a retried member points only to the latest reviewed attempt", () => {
@@ -92,11 +165,14 @@ test("legacy feedback uses the latest unique exact title and unescapes markdown"
 
 test("legacy batch feedback links each uniquely named reviewed member", () => {
   const attempts = [reviewed("A", "a-1"), reviewed("B", "b-1", "failed")];
-  const segment = feedback(attempts, ["前端", "后端"]);
-  segment.body = stripLoopGroupChatAcceptanceMetadata(segment.body);
-  const anchors = buildLoopGroupChatAcceptanceAnchors([segment], [{ id: "A", title: "子任务 1：前端" }, { id: "B", title: "子任务 2：后端" }], attempts);
+  const segments = feedbackSegments(attempts, ["前端", "后端"]).map((segment) => ({
+    ...segment,
+    body: stripLoopGroupChatAcceptanceMetadata(segment.body),
+  }));
+  const anchors = buildLoopGroupChatAcceptanceAnchors(segments, [{ id: "A", title: "子任务 1：前端" }, { id: "B", title: "子任务 2：后端" }], attempts);
   assert.equal(anchors.byParticipantId.size, 2);
-  assert.equal(anchors.bySegmentIndex.size, 1);
+  assert.notEqual(anchors.byParticipantId.get("A"), anchors.byParticipantId.get("B"));
+  assert.equal(anchors.bySegmentEntryIndex.get(0)?.size, 2);
 });
 
 test("a stored six-row conclusion keeps its original evidence and member link", () => {
@@ -108,6 +184,9 @@ test("a stored six-row conclusion keeps its original evidence and member link", 
   const patch = buildLoopGroupChatPanelContentPatch(stateWithFeedback([reviewed("A", "a-1")], stored), 1);
   for (const row of originalRows) assert.ok(patch.timelineHtml.includes(row));
   assert.match(patch.rosterPanelHtml, /data-acceptance-target="loop-plus-acceptance-0"/u);
+  assert.match(patch.timelineHtml, /data-markdown-source="\*\*任务A\*\*/u);
+  assert.match(patch.timelineHtml, /验收通过<\/span> 1：任务A<\/summary>/u);
+  assert.doesNotMatch(patch.timelineHtml, /<time class="tag"|\*\*子任务：/u);
 });
 
 test("malformed metadata, unreviewed members and non-feedback text never produce anchors", () => {
@@ -158,7 +237,16 @@ test("the member action focuses and scrolls its target, closes the drawer and ho
   assert.ok(start > 0);
   for (const reducedMotion of [true, false]) {
     const events: unknown[] = [];
-    const anchor = { focus: (options: unknown) => events.push(["focus", options]), scrollIntoView: (options: unknown) => events.push(["scroll", options]) };
+    const disclosure = { open: false };
+    const anchor = {
+      closest: () => reducedMotion ? disclosure : null,
+      querySelector: () => reducedMotion ? null : disclosure,
+      focus: (options: unknown) => {
+        assert.equal(disclosure.open, true);
+        events.push(["focus", options]);
+      },
+      scrollIntoView: (options: unknown) => events.push(["scroll", options]),
+    };
     const context = {
       action: "jumpToAcceptance", target: { getAttribute: () => "target" },
       document: { getElementById: () => anchor }, mainElement: { contains: () => true },

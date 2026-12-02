@@ -10,7 +10,7 @@ export type PreparedLoopMainExecution = Pick<PromptRunInput, "displayPrompt" | "
 export class FirstLoopMainExecution {
   claimed = false;
   admitted = false;
-  prepareMain?: (task: LoopTaskRecord) => PreparedLoopMainExecution;
+  prepareMain?: (task: LoopTaskRecord) => PreparedLoopMainExecution | Promise<PreparedLoopMainExecution>;
   readResumeTask?: () => LoopTaskRecord;
   resumeRequirements?: (task: LoopTaskRecord) => LoopTaskRecord["supplementalRequirements"] | null;
   startRejected = false;
@@ -27,14 +27,15 @@ export class FirstLoopMainExecution {
     readonly codexConfigEvidence: CodexRuntimeConfigEvidence,
   ) {}
 
-  prepare(): PreparedLoopMainExecution {
+  async prepare(): Promise<PreparedLoopMainExecution> {
     const verify = () => {
       if (!this.claimed || this.admitted || !this.readResumeTask || !this.isTargetCurrent()) throw new Error(this.unavailableMessage);
       return this.readResumeTask();
     };
     const task = verify();
     if (!this.prepareMain) throw new Error(this.unavailableMessage);
-    const prepared = this.prepareMain(task);
+    const prepared = await this.prepareMain(task);
+    verify();
     return {
       ...prepared,
       commit: () => {

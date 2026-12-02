@@ -17,6 +17,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { smokeSecretStorageArgs } = require("./fixtures/vscode_smoke_args.cjs");
 
 const product = path.resolve(__dirname, "..");
 const dist = process.env.LOOP_PLUS_PROTOCOL_REGRESSION_DIST
@@ -44,8 +45,8 @@ const SCENARIOS = [
     id: "multi-failure-line-correlation",
     lane: "deterministic-fixture",
     timeoutMs: 15000,
-    input: "锚点验收后，left 与 right 组成冻结批次。先两行 failed 都不关联；再只关联 left；最后两行分别只关联自己的原逻辑 ID，并各派发一项同 ID 返工。",
-    expected: "前两次拒绝的原因码都是 validation.accept.failed_repair_missing，冻结顺序不变，不新增 attempt。第三次后只新增 left 与 right 的新 attempt。",
+    input: "锚点验收后，left 与 right 组成冻结批次。两行均有失败证据，先都省略 repairGuidance，再依次补上 left 和 right 的指导。",
+    expected: "前两次分别定位第 0、1 行缺失的 repairGuidance，冻结顺序及 attempt 数不变。第三次提交后宿主为 left 和 right 各启动一次同 ID 返工。",
     failure: "超时、任一次部分提交、冻结顺序变化、返工 ID 或 attempt 数不符。",
   },
   {
@@ -81,12 +82,12 @@ const SCENARIOS = [
     failure: "超时、活动验收被替换或清空、late 进入原冻结编号，或 source 不再是当前验收。",
   },
   {
-    id: "resume-idempotent",
+    id: "protocol-unbounded-recovery",
     lane: "deterministic-fixture",
     timeoutMs: 15000,
-    input: "连续四次空回复使任务进入 needs-review。随后对同一任务调用三次 resumeRequested 续跑，后两次发生在第一次续跑的主回合仍被挂起时。",
-    expected: "仍是原任务和原会话。第一次续跑只增加一个主回合。挂起期间的重复续跑不再增加主回合或子任务。",
-    failure: "超时、新建任务、重复主回合、出现子任务，或续跑绑定了另一个会话。",
+    input: "Loop+ 主任务连续五次空回复，超过旧的四次纠错阈值；每次都自动进入下一主调用。第六次主调用仍挂起时重复请求续跑三次，再停止任务并返回空回复。",
+    expected: "五次纠错都在同一任务和会话中继续，未进入 needs-review；挂起期间重复续跑不重复启动主调用，用户停止后当前空回复不触发第七次主调用。",
+    failure: "超时、纠错次数仍受旧阈值限制、任务或会话身份变化、出现子任务、重复启动主调用，或停止后再次调用主任务。",
   },
   {
     id: "completion-gate",
@@ -99,8 +100,8 @@ const SCENARIOS = [
   {
     id: "idle-supplement-extension-host",
     lane: "extension-host",
-    timeoutMs: 150000,
-    input: "在隔离的扩展宿主运行普通 Loop+，最后一个子任务中断后等待真实分钟巡检。",
+    timeoutMs: 390000,
+    input: "在隔离的扩展宿主运行普通 Loop+，最后一个子任务中断后等待真实五分钟巡检。",
     expected: "主任务收到已保存的补充需求，按原逻辑 ID 续派一次，收到新报告后验收完成。",
     failure: "漏发或重复唤醒、续派身份变化、验收未完成或宿主异常退出。",
   },
@@ -111,6 +112,14 @@ const SCENARIOS = [
     input: "用隔离 HOME、user-data 和 extensions 启动已安装的 VS Code，--extensionTestsPath 指向本次生成的测试入口。入口确认产品由 onStartupFinished 激活后，执行与成功基线相同的合成输入。",
     expected: "子任务回报首次写事件遇锁，重试后只有一份执行报告。主任务准入遇锁四次，末次验收的完成写入也遇锁一次。宿主重试后进度达到 100，退出码为 0。",
     failure: "超时、退出码非 0、激活路径或 HOME 不符，或宿主内成功基线断言失败。",
+  },
+  {
+    id: "clone-review-extension-host",
+    lane: "extension-host",
+    timeoutMs: 90000,
+    input: "在隔离 Extension Development Host 中运行并行审核合成链：同一冻结批次三项交付、三个独立 reviewer、三份回执、主任务按原序复核提交。",
+    expected: "确认开关、资格、fork 绑定检查、材料缺失/漂移/未支持回退、三份回执和主任务 FIFO 裁决；不得连接真实供应商。",
+    failure: "超时、扩展未激活、未启动三个 reviewer、回执数量/顺序错误、材料漂移未拒绝或回退行为不符。",
   },
   {
     id: "group-continue-panel",
@@ -152,6 +161,12 @@ const SCENARIOS = [
     expected: "原任务恢复为可继续状态。点击后只向原 CLI 会话发出一次续跑。",
     failure: "原进程归属或退出未确认、其它进程仍存活、任务或会话变化、自动启动或重复派发。",
   },
+  {
+    id: "group-watchdog-crash", lane: "group-continue-host", timeoutMs: 450000,
+    input: "隔离宿主在主调用期间退出，同一工作区保留普通执行和返工各一项，重开后等待共享巡检。",
+    expected: "首个五分钟巡检将两个原 attempt 交给原主会话验收，唤醒一次，群聊中止后记录用户停止来源。",
+    failure: "自动续跑次数、原会话、巡检时间或中止记录不符。",
+  },
 ];
 
 const FIXTURE_RUNNERS = {
@@ -162,7 +177,7 @@ const FIXTURE_RUNNERS = {
   "accept-committed-partial-dispatch-reject": acceptCommittedPartialDispatchReject,
   "consecutive-correction-progress": consecutiveCorrectionProgress,
   "late-event-frozen-batch": lateEventFrozenBatch,
-  "resume-idempotent": resumeIdempotent,
+  "protocol-unbounded-recovery": protocolUnboundedRecovery,
   "completion-gate": completionGate,
 };
 
@@ -223,7 +238,7 @@ function createSession(options) {
     fixture: fx,
     running: undefined,
     resumePromises: [],
-    arm(label) {
+    arm(label, timeoutMs) {
       let turn;
       fx.queueMain(async (input, tabId) => {
         const held = fx.holdMain();
@@ -240,7 +255,7 @@ function createSession(options) {
         };
         await held;
       });
-      return () => waitUntil(() => Boolean(turn), label).then(() => turn);
+      return () => waitUntil(() => Boolean(turn), label, timeoutMs).then(() => turn);
     },
     start(prompt = "SYNTHETIC_PROTOCOL_ROOT") {
       this.running = fx.adapter.runEventDriven({
@@ -271,8 +286,8 @@ function createSession(options) {
   return session;
 }
 
-async function waitUntil(predicate, label) {
-  const budgetAt = Date.now() + 8000;
+async function waitUntil(predicate, label, timeoutMs = 8000) {
+  const budgetAt = Date.now() + timeoutMs;
   let last = new Error(`timed out: ${label}`);
   while (Date.now() < budgetAt) {
     if (predicate()) return;
@@ -413,42 +428,38 @@ async function multiFailureLineCorrelation(session) {
   const frozen = [left.eventId, right.eventId];
   assert.deepEqual(activeReviews(session), frozen);
   const missingBoth = session.arm("correlation missing both");
-  batch.reply({
+  const failedBatch = {
     status: "accept",
     reviewEventIds: frozen,
-    progressPercent: 30,
-    reviews: frozen.map((reviewEventId) => ({ reviewEventId, acceptance: "failed", reason: "证据未覆盖失败项" })),
-  });
+    progressEstimate: { delivered: 1, implementation: 0, verification: 1, rework: 2 },
+    remainingGoalAssessment: { requirements: [], noRemainingReason: "其余需求已由锚点交付覆盖。" },
+    reviews: frozen.map(reviewEventId => ({
+      reviewEventId, acceptance: "failed", reason: "交付报告缺少复验结果",
+      checks: loadRuntime().loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "报告中缺少该交付的复验结果" } }),
+      acceptancePlanResults: [],
+    })),
+  };
+  // Send the wire JSON directly. The shared fixture fills missing repairGuidance.
+  batch.reply(undefined, JSON.stringify(failedBatch));
   const second = await missingBoth();
   assert.equal(protocolMisses(session).at(-1)?.reasonCode, "validation.accept.failed_repair_missing");
+  assert.equal(protocolMisses(session).at(-1)?.fieldPath, "accept.reviews[0].repairGuidance");
   assert.deepEqual(activeReviews(session), frozen);
   assert.equal(session.fixture.attemptCalls.length, 3);
   const missingRight = session.arm("correlation missing right");
-  second.reply({
-    status: "accept",
-    reviewEventIds: frozen,
-    progressPercent: 30,
-    reviews: [
-      { reviewEventId: left.eventId, acceptance: "failed", reason: "left 需要返工", subtaskIds: ["left"] },
-      { reviewEventId: right.eventId, acceptance: "failed", reason: "right 尚未关联" },
-    ],
-    subtasks: [child("left")],
-  });
+  failedBatch.reviews[0].repairGuidance = "重新运行 left 的回归检查并记录结果。";
+  second.reply(undefined, JSON.stringify(failedBatch));
+  await waitUntil(() => protocolMisses(session).length === 2, "第二行缺少返工指导");
+  session.fixture.adapter.host().checkWaitingMainTasks();
   const third = await missingRight();
   assert.equal(protocolMisses(session).at(-1)?.reasonCode, "validation.accept.failed_repair_missing");
+  assert.equal(protocolMisses(session).at(-1)?.fieldPath, "accept.reviews[1].repairGuidance");
   assert.deepEqual(activeReviews(session), frozen);
   assert.equal(session.fixture.attemptCalls.length, 3);
-  third.reply({
-    status: "accept",
-    reviewEventIds: frozen,
-    progressPercent: 35,
-    reviews: [
-      { reviewEventId: left.eventId, acceptance: "failed", reason: "left 需要返工", subtaskIds: ["left"] },
-      { reviewEventId: right.eventId, acceptance: "failed", reason: "right 需要返工", subtaskIds: ["right"] },
-    ],
-    subtasks: [child("left"), child("right")],
-  });
+  failedBatch.reviews[1].repairGuidance = "重新运行 right 的回归检查并记录结果。";
+  third.reply(undefined, JSON.stringify(failedBatch));
   await waitParked(session, ["left", "right"]);
+  assert.equal(protocolMisses(session).length, 2);
   assert.equal(session.fixture.attemptCalls.length, 5);
   assert.notEqual(session.fixture.peekParked("left").input.loopAttemptId, left.attemptId);
   assert.notEqual(session.fixture.peekParked("right").input.loopAttemptId, right.attemptId);
@@ -530,7 +541,7 @@ async function consecutiveCorrectionProgress(session) {
     reviews: [{ reviewEventId: alpha.eventId, acceptance: "passed", reason: "alpha 证据符合要求" }],
   });
   const alphaRetryTurn = await alphaRetry();
-  assert.match(alphaRetryTurn.input.modelPrompt, /progressPercent/);
+  assert.match(alphaRetryTurn.input.modelPrompt, /progressEstimate/);
   assert.equal(taskRecord(session).loopPlusProgressPercent, 0);
   alphaRetryTurn.reply({
     status: "accept",
@@ -593,38 +604,52 @@ async function lateEventFrozenBatch(session) {
   assert.equal(snapshotOf(session).currentReview?.eventId, source.eventId);
 }
 
-async function resumeIdempotent(session) {
-  for (let index = 0; index < 4; index += 1) {
-    session.fixture.queueMain(async (input, tabId) => {
-      session.fixture.publish(input, tabId, { status: "end", content: "" });
-    });
-  }
-  const held = session.arm("resume hold");
+async function protocolUnboundedRecovery(session) {
+  const initial = session.arm("recovery initial");
   session.start();
-  await waitUntil(() => {
-    const id = session.fixture.createdTaskIds[0];
-    const record = id ? session.fixture.readTask(id) : null;
-    return record?.status === "needs-review" && session.fixture.mainCalls.length === 4;
-  }, "protocol pause");
+  let turn = await initial();
   const originalId = taskRecord(session).id;
-  session.resume();
-  const turn = await held();
-  assert.equal(session.fixture.mainCalls.length, 5);
-  assert.equal(session.fixture.createdTaskIds.length, 1);
-  assert.equal(taskRecord(session).id, originalId);
-  assert.equal(taskRecord(session).sessionId, session.fixture.target.sessionId);
+  for (let correctionNumber = 1; correctionNumber <= 5; correctionNumber += 1) {
+    const retry = session.arm(`recovery correction ${correctionNumber}`);
+    assert.equal(turn.input.loopTaskId, originalId);
+    assert.equal(turn.tabId, session.fixture.target.tabId);
+    turn.reply(undefined, "");
+    if (correctionNumber > 1) {
+      await waitUntil(() => protocolMisses(session).length === correctionNumber, "连续协议失败进入巡检等待");
+      session.fixture.adapter.host().checkWaitingMainTasks();
+    }
+    turn = await retry();
+    assert.equal(session.fixture.mainCalls.length, correctionNumber + 1);
+    assert.equal(session.fixture.createdTaskIds.length, 1);
+    assert.equal(taskRecord(session).id, originalId);
+    assert.equal(taskRecord(session).sessionId, session.fixture.target.sessionId);
+    assert.equal(taskRecord(session).status, "running");
+    assert.equal(protocolMisses(session).length, correctionNumber);
+    assert.equal(session.fixture.attemptCalls.length, 0);
+  }
   assert.equal(turn.input.loopTaskId, originalId);
   assert.equal(turn.tabId, session.fixture.target.tabId);
   session.resume();
   session.resume();
-  const until = Date.now() + 300;
-  while (Date.now() < until) {
-    assert.equal(session.fixture.mainCalls.length, 5);
+  session.resume();
+  const duplicateResumeHoldUntil = Date.now() + 300;
+  while (Date.now() < duplicateResumeHoldUntil) {
+    assert.equal(session.fixture.mainCalls.length, 6);
     assert.equal(session.fixture.attemptCalls.length, 0);
-    assert.equal(session.fixture.createdTaskIds[0], originalId);
+    assert.equal(taskRecord(session).id, originalId);
     await new Promise((resolve) => setImmediate(resolve));
   }
-  assert.equal(taskRecord(session).status, "running");
+  session.fixture.adapter.host().stopParent(originalId);
+  await waitUntil(() => taskRecord(session).status === "stopped", "user stop during recovery");
+  turn.reply(undefined, "");
+  await Promise.all(session.resumePromises.map((promise) => promise.catch(() => undefined)));
+  await session.running;
+  assert.equal(session.fixture.mainCalls.length, 6);
+  assert.equal(session.fixture.createdTaskIds.length, 1);
+  assert.equal(taskRecord(session).id, originalId);
+  assert.equal(taskRecord(session).sessionId, session.fixture.target.sessionId);
+  assert.equal(taskRecord(session).status, "stopped");
+  assert.equal(session.fixture.attemptCalls.length, 0);
 }
 
 async function completionGate(session) {
@@ -766,7 +791,7 @@ function processesFor(token, pid) {
   });
 }
 
-async function launchExtensionHost(scenario) {
+async function launchExtensionHost(scenario, smoke = { script: __filename }) {
   const started = Date.now();
   console.log(`[loop-plus-protocol-regression] START scenario=${scenario.id} lane=${scenario.lane} timeoutMs=${scenario.timeoutMs}`);
   const token = `sinitek-lp-protocol-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
@@ -847,17 +872,26 @@ exports.run = async () => {
       LOCALAPPDATA: path.join(home, "AppData/Local"),
       CODEX_HOME: path.join(home, ".codex"),
       LOOP_PLUS_PROTOCOL_REGRESSION_INSIDE_HOST: "1",
-      LOOP_PLUS_PROTOCOL_SMOKE: __filename,
+      LOOP_PLUS_PROTOCOL_SMOKE: smoke.script,
+      ...(smoke.codexExecutable ? { CODEX_REVIEW_TEST_EXECUTABLE: smoke.codexExecutable } : {}),
       LOOP_PLUS_PROTOCOL_RESULT: path.join(root, "scenario-result.json"),
+      ...(process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE
+        ? { LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE: process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE } : {}),
       LOOP_PLUS_PROTOCOL_EXTENSION_ID: `${manifest.publisher}.${manifest.name}`,
       LOOP_PLUS_PROTOCOL_ACTIVATION_BUDGET_MS: "60000",
       LOOP_PLUS_PROTOCOL_PRODUCT: product,
       LOOP_PLUS_PROTOCOL_HOME: home,
       LOOP_PLUS_PROTOCOL_REGRESSION_DIST: dist,
     });
-    const args = ["--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust", "--use-inmemory-secretstorage",
+    const args = ["--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust", ...smokeSecretStorageArgs(),
       `--user-data-dir=${path.join(root, "user-data")}`, `--extensions-dir=${path.join(root, "extensions")}`,
       `--extensionDevelopmentPath=${product}`, `--extensionTestsPath=${testEntry}`, path.join(root, "workspace")];
+    if (smoke.codexExecutable && scenario.id === "clone-review-extension-host") {
+      const { freePort, debugAllowOrigin } = require("./fixtures/loop_plus_group_continue_ui.cjs");
+      const port = await freePort();
+      args.unshift(`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--remote-allow-origins=${debugAllowOrigin(port)}`);
+      env.LOOP_PLUS_REVIEW_UI_PORT = String(port);
+    }
     const output = fs.openSync(path.join(root, "vscode.log"), "w");
     child = cp.spawn(code, args, { env, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", output, output] });
     fs.closeSync(output);
@@ -945,8 +979,9 @@ async function launchGroupContinueHost(scenario) {
     report = await runGroupContinueHost({
       product,
       reloadWindow: scenario.id === "group-continue-reload",
-      restartApplication: ["group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash"].includes(scenario.id),
-      crashApplication: scenario.id === "group-continue-crash",
+      restartApplication: ["group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      crashApplication: ["group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      automaticWake: scenario.id === "group-watchdog-crash",
       dropMainTab: scenario.id === "group-continue-restart-missing-main",
       timeoutMs: scenario.timeoutMs,
       evidenceDir: path.join(product, ".tmp/loop-plus-protocol-regression"),
@@ -989,12 +1024,14 @@ async function verifyIdleSupplement(session) {
   let dispose;
   try {
     await new Promise((resolve, reject) => {
-      dispose = startLoopWaitWatchdog([host.checkWaitingTasks], reject, [() => {
-        host.checkWaitingTasks(false);
-        host.checkInterruptedMainTasks();
-        host.checkWaitingMainTasks();
-        resolve();
-      }]);
+      dispose = startLoopWaitWatchdog([
+        host.checkWaitingTasks,
+        host.checkInterruptedMainTasks,
+        () => {
+          host.checkWaitingMainTasks();
+          resolve();
+        },
+      ], reject);
     });
   } finally { dispose?.(); }
   const turn = await supplement();
@@ -1121,6 +1158,13 @@ async function main() {
   const results = [];
   for (const scenario of chosen) {
     if (scenario.lane === "group-continue-host") results.push(await launchGroupContinueHost(scenario));
+    else if (scenario.id === "clone-review-extension-host") {
+      results.push(await launchExtensionHost(scenario, {
+        ...require("./loop_plus_clone_review_smoke.cjs"),
+        script: path.join(__dirname, "loop_plus_clone_review_smoke.cjs"),
+        codexExecutable: cp.spawnSync("which", ["codex"], { encoding: "utf8" }).stdout.trim(),
+      }));
+    }
     else if (scenario.lane === "extension-host") results.push(await launchExtensionHost(scenario));
     else {
       const result = await runFixtureScenario(scenario);
@@ -1145,7 +1189,8 @@ async function main() {
   if (!summary.ok) process.exitCode = 1;
 }
 
-module.exports = { SCENARIOS, runExtensionHostScenario };
+module.exports = { SCENARIOS, runExtensionHostScenario, launchExtensionHost,
+  createSession, child, waitParked, finishDelivery, waitUntil, snapshotOf, activeReviews, taskRecord, settle };
 
 if (require.main === module) {
   main().catch((error) => {

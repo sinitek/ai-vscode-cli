@@ -189,10 +189,11 @@ async function runVerification(options, runtime = {}) {
     const tests = (runtime.regressionTests || regressionTests)();
     assert.ok(tests.length > 0, "没有发现回归测试");
     log(`必要回归：${tests.length} 个测试文件（含主子交接、验收协议与完成门禁）；详细清单写入报告。`);
+    const regressionEnv = { ...process.env, CODEX_REVIEW_TEST_EXECUTABLE: resolved.command };
     await check("regression", process.execPath, ["--test", "--test-reporter=tap", ...tests], (result) => ({
       ...verifyRegressionResult(result),
       files: tests.map((filename) => path.relative(repoRoot, filename).split(path.sep).join("/")),
-    }));
+    }), regressionEnv);
     report.coverage.regression = true;
     const env = { ...process.env, CODEX_COMMAND: resolved.command, SINITEK_CODEX_HANDOFF_MODULE_ROOT: path.join(repoRoot, "dist") };
     for (let run = 1; run <= options.runs; run += 1) {

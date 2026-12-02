@@ -1233,6 +1233,44 @@ test("opens the Loop group chat when the main task tab is clicked", () => {
   assert.deepEqual(posted.slice(beforeMain).filter((message) => message.type === "webviewError"), []);
 });
 
+test("主任务 Tab 根据整体任务状态展示完成背景和阻断边框", () => {
+  const { document, window } = createRuntimeHarness();
+  const mainTabs = [
+    { id: "classic", loopSchedulingMode: "classic" },
+    { id: "plus", loopSchedulingMode: "event_driven" },
+  ];
+  const labels = ["🌛 Codex", "🌛 Codex2"];
+  const render = (status: string, activeTabId: string) => {
+    const tabs = mainTabs.map((tab) => ({ ...tab, cli: "codex", loopTaskRole: "main", loopTaskId: tab.id,
+      loopTaskStatus: status, loopTaskRunning: status === "running" }));
+    window.dispatchMessage({ type: "state", payload: createPanelState({ conversationTabs: { activeTabId, tabs: [
+      ...tabs,
+      { id: "child", cli: "codex", loopTaskRole: "subtask", loopTaskId: "classic", loopTaskStatus: status },
+      { id: "vibe", cli: "claude" },
+    ] } }) });
+  };
+
+  for (const [status, tabClass, description] of [
+    ["completed", "completed", WEBVIEW_STRINGS.conversationTabTaskCompleted],
+    ["needs-review", "errored", WEBVIEW_STRINGS.conversationTabTaskBlocked],
+    ["running", "running", null],
+    ["stopped", null, null],
+  ] as const) {
+    render(status, status === "completed" ? "vibe" : "classic");
+    const statusClasses = ["running", "completed", "errored"];
+    for (const label of labels) {
+      const tab = conversationTabByLabel(document, label);
+      assert.ok(tab, label);
+      assert.deepEqual(statusClasses.filter((name) => tab.classList.contains(name)), tabClass ? [tabClass] : [], label);
+      assert.equal(tab.getAttribute("aria-description"), description, label);
+    }
+    for (const label of ["⭐️ Codex3", "Claude"]) {
+      const tab = conversationTabByLabel(document, label);
+      assert.ok(tab, label);
+      assert.equal(statusClasses.some((name) => tab.classList.contains(name)), false, label);
+    }
+  }
+});
 
 test("shows the workspace harness toggle as checked and disabled when .ch already exists", () => {
   const { document, window } = createRuntimeHarness();
@@ -5840,8 +5878,7 @@ test("routes window message handler branches without a real webview", () => {
     "closeTaskListForRunCompletion",
     "buildQueuePausedStatusText",
     "runningTabStartedAtById",
-    "getTabRunStartedAt",
-    "updateRunningState",
+    "syncRunningStateForActiveTab",
     "assistantRedirects",
     "createMessageId",
     "isDuplicateSystemStatusMessage",
@@ -5893,7 +5930,6 @@ test("routes window message handler branches without a real webview", () => {
     () => calls.push("closeTask"),
     () => "paused",
     {},
-    () => 123,
     () => calls.push("running"),
     { old: "id" },
     () => false,

@@ -920,16 +920,69 @@ test("DSH runner strips foreign credentials when env is omitted and rejects a se
   }
 });
 
-test("department disposal observes real close and repeated observation preserves signal escalation", async () => {
+for (const reentry of ["repeated dispose", "late child error"] as const) {
+  test(`DSH preserves one POSIX escalation after ${reentry} and waits for close`, async () => {
+    const fake = new FakeDsh();
+    const signals: Array<NodeJS.Signals | number> = [];
+    const { runner } = createRunner(fake, {
+      platform: "linux",
+      shutdownGraceMs: 10,
+      killTreeImpl: (child, signal) => {
+        assert.equal(child, fake);
+        signals.push(signal);
+        return signal !== "SIGTERM";
+      },
+    });
+    await runner.start();
+    runner.dispose();
+    if (reentry === "repeated dispose") runner.dispose();
+    else fake.emit("error", new Error("late IPC error"));
+
+    let waitersFinished = 0;
+    const first = runner.disposeAndWait().then(() => { waitersFinished += 1; });
+    const second = runner.disposeAndWait().then(() => { waitersFinished += 1; });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    assert.equal(waitersFinished, 0);
+
+    fake.signalCode = "SIGKILL";
+    fake.emit("exit", null, "SIGKILL");
+    await Promise.resolve();
+    assert.equal(waitersFinished, 0);
+    fake.emit("close", null, "SIGKILL");
+    await Promise.all([first, second]);
+    runner.dispose();
+    assert.equal(waitersFinished, 2);
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  });
+}
+
+test("DSH stops signalling on early exit and keeps waiting for close", async () => {
   const fake = new FakeDsh();
-  const created = createRunner(fake, { shutdownGraceMs: 10 });
-  await created.runner.start();
+  const { runner, signals } = createRunner(fake, { platform: "linux", shutdownGraceMs: 10 });
+  await runner.start();
   let closed = false;
-  const first = created.runner.disposeAndWait().then(() => { closed = true; });
-  const second = created.runner.disposeAndWait();
-  await new Promise(resolve => setTimeout(resolve, 25));
+  const waiting = runner.disposeAndWait().then(() => { closed = true; });
+  fake.emit("exit", 0, null);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(signals, ["SIGTERM"]);
   assert.equal(closed, false);
-  assert.ok(created.signals.includes("SIGKILL"));
-  fake.exitCode = 0; fake.emit("close", 0, null);
-  await Promise.all([first, second]); assert.equal(closed, true);
+  fake.emit("close", 0, null);
+  await waiting;
+  assert.equal(closed, true);
+});
+
+test("DSH requests Windows termination once across repeated disposal and waiters", async () => {
+  const fake = new FakeDsh();
+  const { runner, signals } = createRunner(fake, { platform: "win32", shutdownGraceMs: 10 });
+  await runner.start();
+  const first = runner.disposeAndWait();
+  runner.dispose();
+  const second = runner.disposeAndWait();
+  fake.emit("error", new Error("late IPC error"));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(signals, ["SIGKILL"]);
+  fake.emit("close", null, "SIGKILL");
+  await Promise.all([first, second]);
+  assert.deepEqual(signals, ["SIGKILL"]);
 });

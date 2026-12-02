@@ -370,6 +370,27 @@ test("routes AI-dialogue OpenCode sendPrompt payload through coding runPrompt", 
   assert.equal(calls.preloaded[0].target.cli, "opencode");
 });
 
+test("rejects retired mode and configuration-scope payloads without dispatch", async () => {
+  const cases: Array<Extract<PanelMessage, { type: "sendPrompt" }>> = [
+    { type: "sendPrompt", prompt: "legacy mode", interactiveMode: "department" as InteractiveMode },
+    { type: "sendPrompt", prompt: "legacy configuration", departmentConfigurationScope: "workspace:1" } as Extract<PanelMessage, { type: "sendPrompt" }>,
+  ];
+  for (const message of cases) {
+    const { deps, calls } = createSendPromptHarness();
+    await handlePanelMessageWithDeps(message, deps);
+    assert.equal(calls.runPrompt.length + calls.runLoopPrompt.length, 0);
+    assert.equal(calls.preloaded.length, 0);
+    assert.match(calls.webviewErrors[0] ?? "", /已退役/);
+  }
+
+  const { deps, calls, state } = createSendPromptHarness();
+  state.workspaceSettings.interactiveModeByCli = { opencode: "department" as InteractiveMode };
+  await handlePanelMessageWithDeps({ type: "sendPrompt", prompt: "legacy saved mode" }, deps);
+  assert.equal(calls.runPrompt.length + calls.runLoopPrompt.length, 0);
+  assert.equal(calls.preloaded.length, 0);
+  assert.match(calls.webviewErrors[0] ?? "", /已退役/);
+});
+
 test("ignores stale cross-CLI subtask routing in Vibe mode", async () => {
   const { deps, calls } = createSendPromptHarness();
   await handlePanelMessageWithDeps({
@@ -455,6 +476,31 @@ test("waits for pending config apply before sending a prompt", async () => {
   assert.deepEqual(calls.configApplyWaits, ["opencode"]);
   assert.equal(calls.runPrompt.length, 1);
   assert.deepEqual(calls.runPrompt[0].options, { targetTabId: "tab-opencode-smoke", performanceMode: "vibe" });
+});
+
+test("rechecks a Loop+ resume candidate after config apply before allowing new-root fallback", async () => {
+  const { deps, calls, state } = createSendPromptHarness();
+  const configApplyReady = createDeferred<boolean>();
+  state.waitForConfigApply = async () => configApplyReady.promise;
+  let candidateReads = 0;
+  deps.resolveLoopResumeTaskFromPrompt = () => {
+    candidateReads += 1;
+    return candidateReads === 1 ? ({ id: "stale-loop-plus" } as NonNullable<ReturnType<PanelMessageHandlerDeps["resolveLoopResumeTaskFromPrompt"]>>) : null;
+  };
+  deps.isLoopResumePrompt = () => true;
+  let loopPlusEnabled = true;
+  deps.readStoredToolSettings = () => ({ loopPlusEnabled });
+
+  const sending = handlePanelMessageWithDeps({ type: "sendPrompt", requestId: "stale-loop-plus",
+    prompt: "继续 Loop+", interactiveMode: "loop_plus", tabId: "tab-opencode-smoke", cli: "opencode" }, deps);
+  loopPlusEnabled = false;
+  configApplyReady.resolve(true);
+  await sending;
+
+  assert.equal(candidateReads, 2);
+  assert.equal(calls.preloaded.length, 0);
+  assert.equal(calls.runLoopPrompt.length, 0);
+  assert.match(calls.webviewErrors.at(-1) ?? "", /Loop\+已在工具设置中关闭/);
 });
 
 test("Loop+ starts without waiting for the full panel refresh and settles its submission", async () => {
@@ -1533,6 +1579,31 @@ test("routes a new Loop+ send through runLoopPrompt as event_driven without a lo
   assert.equal(calls.runLoopPrompt[0].input.loopSubtaskModel, "provider/general-model");
 });
 
+test("resumes only the bound administrator-blocked main task from a multiline send", async () => {
+  const prompt = "授权已经完成。\n请验证并继续执行。";
+  const message = { type: "sendPrompt", tabId: "tab-opencode-smoke", interactiveMode: "coding", prompt } as const;
+  const task = { id: "admin-task", schedulingMode: "event_driven", loopPlusBlockerKind: "admin_required" } as NonNullable<ReturnType<NonNullable<PanelMessageHandlerDeps["resolveAdminBlockedLoopPlusTask"]>>>;
+  const { deps, calls } = createSendPromptHarness();
+  deps.resolveAdminBlockedLoopPlusTask = tabId => tabId === message.tabId ? task : null;
+  await handlePanelMessageWithDeps(message, deps);
+  assert.equal(calls.runPrompt.length, 0);
+  assert.deepEqual(calls.runLoopPrompt.map(run => run.options), [{
+    targetTabId: message.tabId, resumeTaskId: task.id, resumeRequested: true, resumeUserMessage: prompt, schedulingMode: "event_driven",
+  }]);
+
+  const stale = createSendPromptHarness();
+  let reads = 0;
+  stale.deps.resolveAdminBlockedLoopPlusTask = () => ++reads === 1 ? task : null;
+  await handlePanelMessageWithDeps(message, stale.deps);
+  assert.equal(stale.calls.runLoopPrompt.length + stale.calls.runPrompt.length, 0);
+  assert.match(stale.calls.webviewErrors.join("\n"), /状态已变化/);
+
+  const other = createSendPromptHarness();
+  other.deps.resolveAdminBlockedLoopPlusTask = () => { throw new Error("closed tab must not resume the active task"); };
+  await handlePanelMessageWithDeps({ ...message, tabId: "closed-tab" }, other.deps);
+  assert.equal(other.calls.runLoopPrompt.length, 0);
+});
+
 test("rechecks Loop and Loop+ availability after the last dispatch prerequisite await", async () => {
   for (const interactiveMode of ["loop", "loop_plus"] as const) {
     const h = createSendPromptHarness();
@@ -1710,6 +1781,53 @@ test("forwards the confirmed acceptance plan snapshot into the Loop+ run input",
     checks: ["security", "other"],
     otherText: "确认审计日志不写入密钥",
     systemDefault: false,
+  });
+});
+
+test("forwards a safe acceptance-output review scope with the confirmed plan", async () => {
+  const { deps, calls } = createSendPromptHarness("codex");
+  await handlePanelMessageWithDeps({
+    type: "sendPrompt",
+    prompt: "Run Loop+ and inspect docs/acceptance.md",
+    interactiveMode: "loop_plus",
+    contextOptions: { includeCurrentFile: false, includeSelection: false },
+    tabId: "tab-opencode-smoke",
+    cli: "codex",
+    loopPlusAcceptancePlan: {
+      id: "plan-scope",
+      name: "验收",
+      checks: ["security"],
+      otherText: "",
+      systemDefault: false,
+    },
+  }, deps);
+
+  assert.deepEqual(calls.runLoopPrompt[0].input.loopPlusReviewScope, {
+    output: "acceptance-check-results",
+    planId: "plan-scope",
+    checks: ["security"],
+    previewFiles: [{ path: "docs/acceptance.md", check: "preview-heading" }],
+  });
+});
+
+test("captures the built-in Loop+ acceptance scope when the user selects no extra checks", async () => {
+  const { deps, calls } = createSendPromptHarness("codex");
+  await handlePanelMessageWithDeps({
+    type: "sendPrompt",
+    prompt: "用 Java 和 Python 分别实现冒泡排序",
+    interactiveMode: "loop_plus",
+    contextOptions: { includeCurrentFile: false, includeSelection: false },
+    tabId: "tab-opencode-smoke",
+    cli: "codex",
+  }, deps);
+
+  const input = calls.runLoopPrompt[0].input;
+  assert.equal(input.loopPlusAcceptancePlan?.systemDefault, true);
+  assert.deepEqual(input.loopPlusReviewScope, {
+    output: "acceptance-check-results",
+    planId: "system_default",
+    checks: [],
+    previewFiles: [],
   });
 });
 

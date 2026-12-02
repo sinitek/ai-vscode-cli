@@ -35,6 +35,8 @@ function harness() {
   };
   const sandbox = {
     hasPendingPromptQueue: false,
+    queueMicrotask,
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
     primaryPromptRunController,
     taskRunCompletionEmitter: { fire: (record: TaskRunRecord) => { runCompletionEvents.push(record); } },
     humanInteractionAttention: { taskCompleted: async (eventId: string) => { completions.push(eventId); } },

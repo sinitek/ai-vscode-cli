@@ -13,6 +13,19 @@ export type ProcessTerminationPorts = {
   clearTimer: (timer: NodeJS.Timeout) => void;
 };
 
+type ProcessTerminationChild = Pick<ChildProcess, "pid" | "exitCode" | "signalCode"> & {
+  stdin: { end(): unknown; destroyed?: boolean; writableEnded?: boolean } | null;
+  kill(signal?: Signal): boolean;
+  once(event: "spawn" | "exit" | "close", listener: () => void): unknown;
+  on?(event: "error", listener: () => void): unknown;
+  removeListener?(event: "spawn" | "error" | "exit", listener: () => void): unknown;
+};
+
+type ProcessTerminationOptions = Partial<ProcessTerminationPorts> & {
+  graceMs?: number;
+  requestStop?: (signal: Signal) => boolean;
+};
+
 const defaultPorts: ProcessTerminationPorts = {
   platform: process.platform,
   signalProcess: (pid, signal) => { process.kill(pid, signal); },
@@ -25,6 +38,10 @@ const defaultPorts: ProcessTerminationPorts = {
   clearTimer: (timer) => clearTimeout(timer),
 };
 
+function isValidProcessId(pid: number | undefined): pid is number {
+  return typeof pid === "number" && Number.isInteger(pid) && pid > 0;
+}
+
 function taskkillArguments(pid: number): ["/PID", string, "/T", "/F"] {
   return ["/PID", String(pid), "/T", "/F"];
 }
@@ -33,7 +50,7 @@ export function planProcessTreeStop(platform: NodeJS.Platform, pid: number, phas
   | { kind: "taskkill"; args: ["/PID", string, "/T", "/F"] }
   | { kind: "signal"; signal: "SIGTERM" | "SIGKILL" }
   | null {
-  if (!pid) return null;
+  if (!isValidProcessId(pid)) return null;
   if (platform === "win32") return phase === "initial" ? { kind: "taskkill", args: taskkillArguments(pid) } : null;
   return { kind: "signal", signal: phase === "initial" ? "SIGTERM" : "SIGKILL" };
 }
@@ -52,14 +69,14 @@ export function requestProcessTreeStop(child: ChildProcess, signal: Signal, opti
 }
 
 function dispatchProcessTreeStop(
-  child: ChildProcess,
+  child: Pick<ProcessTerminationChild, "pid" | "kill">,
   signal: Signal,
   ports: ProcessTerminationPorts,
   options: ProcessStopOptions,
   canSignal: () => boolean,
 ): boolean {
   const pid = child.pid;
-  if (!pid || !canSignal()) return false;
+  if (!isValidProcessId(pid) || !canSignal()) return false;
   const signalChild = (): boolean => {
     if (!canSignal() || child.pid !== pid) return false;
     try { return child.kill(signal); }
@@ -87,11 +104,13 @@ function dispatchProcessTreeStop(
  * never a PID registry. This port requests stops; it supplies no drain evidence.
  */
 export function createProcessTerminationController(
-  child: ChildProcess,
-  ports: ProcessTerminationPorts = { ...defaultPorts, platform: process.platform },
-): { kill: (signal?: Signal) => boolean } {
+  child: ProcessTerminationChild,
+  { graceMs = KILL_GRACE_MS, platform = process.platform, requestStop, ...overrides }: ProcessTerminationOptions = {},
+): { kill: (signal?: Signal) => boolean; shutdown: () => void } {
+  const ports = { ...defaultPorts, ...overrides, platform };
   let terminal = false;
   let spawned = false;
+  let shutdownRequested = false;
   let termRequested = false;
   let forceRequested = false;
   let timer: NodeJS.Timeout | null = null;
@@ -110,42 +129,60 @@ export function createProcessTerminationController(
     if (!spawned && child.pid === undefined) stopSignalling();
   };
   child.once("spawn", onSpawn);
-  child.on("error", onError);
+  child.on?.("error", onError);
   // An exited leader can lose its PID before inherited stdio closes. Never
   // target that old group while waiting for drain; descendants remain unknown.
   child.once("exit", stopSignalling);
   child.once("close", () => {
     stopSignalling();
-    child.removeListener("spawn", onSpawn);
-    child.removeListener("error", onError);
-    child.removeListener("exit", stopSignalling);
+    child.removeListener?.("spawn", onSpawn);
+    child.removeListener?.("error", onError);
+    child.removeListener?.("exit", stopSignalling);
   });
 
-  const send = (signal: Signal): boolean => dispatchProcessTreeStop(child, signal, ports, {}, () => !terminal);
+  const canSignal = (): boolean =>
+    !terminal && isValidProcessId(child.pid) && child.exitCode == null && child.signalCode == null;
+  const send = (signal: Signal): boolean => {
+    if (!requestStop) return dispatchProcessTreeStop(child, signal, ports, {}, canSignal);
+    return canSignal() && requestStop(signal);
+  };
+
+  const kill = (signal: Signal = "SIGTERM"): boolean => {
+    if (!canSignal()) return false;
+    if (platform === "win32" || signal === "SIGKILL" || signal === 9) {
+      cancelEscalation();
+      if (forceRequested) return true;
+      forceRequested = true;
+      return send(signal);
+    }
+    if (signal !== "SIGTERM") return send(signal);
+    if (termRequested || forceRequested) return true;
+    termRequested = true;
+    const requested = send(signal);
+    if (canSignal() && !forceRequested) {
+      timer = ports.setTimer(() => {
+        timer = null;
+        if (!canSignal() || forceRequested) return;
+        forceRequested = true;
+        send("SIGKILL");
+      }, graceMs);
+      timer.unref();
+    }
+    return requested;
+  };
 
   return {
-    kill: (signal = "SIGTERM") => {
-      if (terminal || !child.pid) return false;
-      if (ports.platform === "win32" || signal === "SIGKILL" || signal === 9) {
-        cancelEscalation();
-        if (forceRequested) return true;
-        forceRequested = true;
-        return send(signal);
+    kill,
+    shutdown: () => {
+      if (shutdownRequested) return;
+      shutdownRequested = true;
+      try {
+        const stdin = child.stdin;
+        if (stdin && !stdin.destroyed && !stdin.writableEnded) stdin.end();
+      } catch {
+        // Proceed with signal dispatch if stdin cannot be ended.
       }
-      if (signal !== "SIGTERM") return send(signal);
-      if (termRequested || forceRequested) return true;
-      termRequested = true;
-      const requested = send(signal);
-      if (!terminal && !forceRequested) {
-        timer = ports.setTimer(() => {
-          timer = null;
-          if (terminal || forceRequested) return;
-          forceRequested = true;
-          send("SIGKILL");
-        }, KILL_GRACE_MS);
-        timer.unref();
-      }
-      return requested;
+      kill(platform === "win32" ? "SIGKILL" : "SIGTERM");
     },
   };
 }

@@ -1,0 +1,103 @@
+# Loop+ 多 CLI 克隆审核技术方案
+
+> 2026-12-02 核对。macOS 的 Codex 适配器已接入原生 `thread/fork`。安装包已验证 `gpt-6.2-sol` / `low` 的真实供应商回执。其它 CLI 由主任务验收。
+
+## 结论
+
+克隆审核**不局限于 Codex**。这里需要区分两种能力：
+
+1. **原生会话分叉**：CLI 提供接口，把已有会话的对话历史分出一个新会话。它能较完整地继承上下文，但接口形状和可恢复方式因 CLI 而异。
+2. **宿主创建独立审核会话**：携宁用同一 CLI、配置档案和模型创建新会话，把冻结的验收材料作为审核输入。它不要求 CLI 提供 fork，是更通用的兼容路径。
+
+截至核对日，Codex、Claude Code、OpenCode、Grok Build 和 Kimi Code 都有可从 CLI 调用的原生会话分叉入口；ZCode 有面向 TUI 的检查点分叉；DSH profile 含进程内 subagent fork 工具，但不提供当前 Loop+ ACP runner 可调用的会话分叉。当前 Loop+ 仅接入 Codex reviewer adapter；其它 CLI 即使有原生 fork，也仍走主任务验收。CLI 原生能力、适配器协议/隔离证据、真实供应商回执和生产端到端接入是不同层次：不得用前者替代后者。宿主核对响应模型与冻结路由；不一致的回执会被拒收。
+
+同一个模型复制多个会话不会让单个判断本身更快；并行的收益主要是同时审阅一个批次中的多个独立交付。对同一交付开多个 reviewer 可以增加复核意见，但会增加 token 成本，且同模型的错误相关性较高，不能把多数票当作正确性保证。
+
+## 并行验收与分级门槛
+
+并行 reviewer 只独立收集冻结材料的审查证据；主任务仍按冻结 FIFO 逐事件核对并提交最终裁决。新冻结事件使用策略 V2，六项基础检查及所有已选附加审查都包含固定高优先级和中低优先级 criteria。明确需求、核心契约、安全与授权、数据/版本完整性、必要验证、必要可用性及 FIFO/恢复/回退为高优先级；任一高优先级失败或缺少证据时该事件失败并返工。高优先级全部通过则通过；中低优先级失败只提供改进建议，不阻断。V1 既有冻结批次仍依原序、原规则恢复和提交，不因升级重解释。
+
+分级策略仅影响主任务接受证据后的最终判定门槛，不使 reviewer 自行提交调度状态，也不把 reviewer 回执视为最终验收。criteria 必须完整且逐项有证据；缺项、错序、重复或篡改优先级均拒绝。高优先级未核实不能通过。
+
+## 能力矩阵
+
+本机版本是核对时的快照，不是最低支持版本。CLI 原生入口、插件当前所用协议，以及 Loop+ 是否已调度 reviewer 是三个独立状态。
+
+| CLI | 核对版本 | 原生会话/上下文分叉 | 当前携宁接入边界 | Loop+ 克隆审核现状 |
+| --- | --- | --- | --- | --- |
+| Codex | `codex-cli 0.172.0` | **支持**：App Server `thread/fork`，可从指定 thread/turn 分出新 thread，并可指定模型、sandbox 和 ephemeral 属性 | reviewer 使用隔离 `thread/start` 种子后调用 `thread/fork`；每次 fork 前在主会话连接重新读取 `config/read` 与 `account/read`，仅在版本化用户层配置确认后补写缺少的 `wire_api="responses"`，并复核任务、会话和路由 | macOS 已接入；已在隔离的已安装扩展中验证单项真实任务与九项恢复批次的三个真实 reviewer |
+| Claude Code | `2.1.311` | **支持**：`claude --resume <session-id> --fork-session`；也可对最近会话使用 `--continue --fork-session` | 当前 runner 管理 Claude 会话，但没有为 Loop+ 验收传入 `--fork-session` | 未接入 |
+| OpenCode | `1.19.5` | **支持**：`opencode run --session <id> --fork`，先分叉指定会话再处理新消息；可显式选 `--model` | 当前走 `opencode run` 路径，能传 session ID，但没有传 `--fork` | 未接入 |
+| Grok Build | `1.0.62` | **支持**：`--resume <id> --fork-session`；fork 标志适用于恢复/继续会话 | 插件交互路径启动 ACP `grok ... agent stdio`，当前用 `session/load` 或 `session/new`，不暴露 fork 入口 | 未接入 |
+| DeepSeek Harness（DSH） | `0.2.2-rc.1` | **部分支持**：当前 ACP 不接受 `session/fork`；安装 profile 中有 `subagent-fork-in-process` / `subagent_fork`，这是 agent 内部子代理能力，不是宿主可指定父会话、稳定取回新会话 ID 的通用会话 fork | DSH ACP adapter 明确将 `session/fork` 列为禁止方法 | 不支持经当前宿主协议原生 fork；可评估 DSH 内部 subagent，但不等同于 Loop+ 可控 reviewer |
+| Kimi Code | `2.5.2` | **支持**：CLI 提供 `kimi fork [sessionId]`，分叉已有会话到新会话 | 当前接入使用 `kimi acp`；ACP adapter 明确禁止 `session/fork`，尚未实现 `kimi fork` 后识别新 ID 并恢复 | CLI 层可分叉，当前 ACP/Loop+ 未接入 |
+| ZCode | `zcode-app-cli 3.16.3-41`, runtime `0.17.0` | **部分支持**：TUI 有 `/fork`（`latest` 或 `checkpointId`），从 workspace checkpoint 分叉；本次未确认可由 app-server 稳定调用的等价 RPC | 插件使用 ZCode app-server；当前协议适配器没有已验证的 fork 操作 | TUI 有限原生能力；宿主侧未接入 |
+
+“未接入”不表示技术上不能并行启动新任务，而是指携宁当前没有把该 CLI 的克隆 reviewer 作为 Loop+ 验收执行者，也没有对应的隔离适配、聚合和恢复逻辑。CLI 是否能独立创建会话，不能单独证明整个验收流程已经支持并行。
+
+## 实现边界与后续扩展
+
+### 当前实现：Codex 独立只读审核会话
+
+宿主在 Loop+ 冻结当前可审核批次后，为批次内彼此可独立审核的交付启动 reviewer 会话。共享调度与材料契约不绑定于单一 fork RPC；当前 Codex adapter 采用隔离种子加原生 `thread/fork`：
+
+工具设置中的「并行验收」开关默认开启。群聊在能力提示中说明当前 CLI 是否接入并行验收；冻结材料后显示「准备并行验收」。首个原生 reviewer 成功启动时，任务活动、该批子任务和汇总显示「并行验收中」。收到回执后显示「核对并行验收回执」，核验报告交给主任务后显示「并行验收已回执，主审裁决中」。已准入的批次启动或核验失败时显示「已转普通验收」。Reviewer 提示也明确标识「Loop+ 并行验收（独立 reviewer）」。这些状态只提供运行反馈，不暴露冻结材料、诊断或回执正文，不授予 reviewer 提交验收的权限；最终裁决仍由主任务完成。
+
+1. 为每次审核生成不可混淆的 `reviewRunId`，并绑定 `parentTaskId`、`eventId`、`attemptId`、目标 CLI、配置档案快照和模型身份。
+2. 冻结审核输入：验收标准、交付说明、相关 diff/文件、已有测试结果和本轮要求。审核者只读同一冻结快照；不能仅依赖共享工作区路径，因为其他子任务可能仍在写入。
+3. 默认沿用主任务的 CLI、配置档案、模型和思考档位，创建不同 session ID 的独立会话。支持的路由必须来自普通主 Tab 的活动配置绑定；不能用全局默认档案替代任务路由。
+4. 路由、材料和冻结事件核实后，新并行批次最多九项，按冻结顺序均分给至多三个 reviewer，每个至多三项。只有已完成交付、没有其它执行、排队任务、待确认报告和新消息时，先启动 reviewer，再把回执和派发机会一并交给主任务。单项只占一个槽位。普通新批次最多四项。其它子任务可继续执行；其写入范围与待审文件冲突或未知时，由主任务处理。冷启动恢复时先按需接回原主会话，再核对冻结前缀或领取已有待审项。同一主 Tab 正在自动压缩时，宿主等待压缩结束并重新核对会话、配置和账号。macOS 上主会话与压缩都以解析后的 Codex 可执行文件路径识别连接。准入与 reviewer 执行各有独立的 120 秒预算，主模型处理其它派发所用的时间不计入 reviewer 执行预算。真实身份变化、取消、超时、缺料仍会触发普通验收。已冻结的事件按原数目和次序提交，晚到事件留给下一批。
+
+5. Reviewer 只返回结构化证据，不得直接修改 Loop+ 调度状态或提交验收。结果至少包含 `reviewRunId`、`eventId`、`attemptId`、验收标准逐项结论、证据位置、测试命令/结果及 `passed` / `failed` / `inconclusive` 结论。
+6. 宿主按 ID 校验结果并处理超时、取消、重复和迟到结果；随后把各 reviewer 结果交回主任务。主任务核对报告并逐项作最终判断，只有宿主在身份和批次校验通过后才提交现有验收批次。
+
+若多个 reviewer 审核同一个事件，推荐规则为：任一 reviewer 报告有证据的失败或任一必要检查为 `inconclusive`，就不能自动判为通过；交由主模型复核或要求补证。不能用“多数通过”越过现有验收门槛。
+
+### 后续扩展：按 CLI 增加 fork adapter
+
+Codex adapter 已在统一 reviewer 接口后接入。其它 CLI 只有在插件当前执行模式可安全调用、能验证隔离与会话身份并覆盖恢复边界后，才可增加独立 adapter。fork 只用于复制对话上下文；审核提示仍需限定验收范围、只读权限、输出 schema 和禁止提交状态。原生 fork 不能替代审核输入冻结、结果关联或主任务最终裁决。合成协议测试不等同于真实 CLI 路由、供应商回执或端到端验收。
+
+Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验证 fork 命令如何返回/发现子 session ID，以及新会话能否通过当前 ACP runner 按正确 `cwd` 恢复。ZCode TUI `/fork` 与 app-server 的关系也需通过官方接口或协议实测后再决定是否适配。DSH 的内部 subagent fork 则应作为另一类 runner 能力评估，不应伪装为 ACP 会话 fork。
+
+## 安全与一致性约束
+
+- **冻结输入**：每批审核绑定一致的代码状态和验收材料。可用只读快照/隔离工作区；若不能隔离，应等待会影响该批结果的写入任务结束。审核过程中新增的交付进入后续批次。
+- **强制只读**：提示词不是权限边界。为 reviewer 配置工具白名单/写入拒绝、只读 sandbox 或受限 agent；测试命令可能产生文件时，应使用隔离目录或由宿主提供已生成的测试结果。OpenCode 的 `--auto`、Grok 的 `--always-approve` 等自动批准模式不能直接复用于 reviewer。
+- **模型身份**：同一主 CLI + 配置 + 模型是实现“主模型克隆”的优先方式。跨 CLI 通常意味着不同模型、系统提示、工具权限或采样设置，属于多模型评审，不应标记为同模型克隆。
+- **权限隔离**：clone 与主会话分配独立 session/thread ID，不能共享可写会话租约；reviewer 不得拥有验收提交、任务派发或改写结果的工具。
+- **结果防串线**：持久化 `reviewRunId` / `attemptId` 并校验父任务与事件版本。父任务停止、重试生成新 attempt 或批次变更后，旧结果作废，不能被新 attempt 采纳。
+- **恢复与停止**：父任务取消、CLI 崩溃、部分 reviewer 超时或重载恢复时，保留已完成证据；未完成审核可按策略重试，但重试必须绑定原冻结输入或明确建立新审核批次。
+- **成本与限流**：为并发 reviewer 设置上限、总 token/调用预算和超时；优先并行审不同事件，避免对所有事件无差别复制多份模型调用。
+
+## 与当前 Loop+ 调度的关系
+
+`LoopPlusScheduler` 用 `currentReview` 和有序 `reviewQueue` 管理待审项，用 `submitReviewBatch` 提交裁决。恢复后的冻结前缀重新准入，已有普通主审请求和晚到事件遵守原顺序。Reviewer 各自持有只读会话，主会话串行处理最终裁决。恢复时，宿主用匹配最新 attempt 的原生终态凭证重建材料许可；文件交付沿原工作区和声明的路径大小写读取，原记录或材料无法验证时保留回退原因。
+
+## 核对依据与待验证项
+
+- 携宁支持 CLI 清单：`src/cli/types.ts`。
+- 当前 CLI 生命周期与 ACP 恢复边界：`.ch/docs/references/cli-runtime-reference.md`。
+- Codex 当前只启动/恢复 thread 的路径：`src/interactive/codexRunnerCore.ts`；Codex `thread/fork` 能力按本机 `codex app-server` schema 核对。
+- OpenCode session 参数构造：`src/cli/openCodeRunArgs.ts`；`opencode run --help` 显示 `--fork` 需结合 `--session` / `--continue` 使用。
+- DSH 与 Kimi ACP 协议边界：`src/interactive/dshAppServerProtocol.ts`、`src/interactive/kimiAppServerProtocol.ts`；Kimi 当前会话调用清单也见 `docs/cli-reference.md`。
+- ZCode app-server 启动/协议约束：`src/interactive/zcodeAppServerProtocol.ts`。
+- 当前路由沿用主 CLI、配置、模型和思考档位：`src/subtaskCliRoute.ts` 中的 `resolveGeneralAnalysisExecution`。
+- 当前 Loop+ 审核状态机与提交边界：`src/loopPlusScheduler.ts`、`src/extensionHost/loopPlusOrchestration.ts`。
+- Claude、Grok、Kimi 与 ZCode 的 fork 能力本次按本机对应 CLI `--help` 核对；DSH 内部 subagent 能力按 `dsh --profile acp --dump-config` 中加载的 profile 组件核对。它们的具体参数/协议行为仍需在实际实现时对目标版本做无付费模型调用的协议测试。
+- macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 验证原主会话在真实自动压缩完成后启动 reviewer。
+
+## 本地诊断
+
+在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及当天的分段文件中搜索 `loop-plus-clone-review-`。这些 INFO 事件复用宿主日志开关（默认开启）、大小轮转和历史保留期。按 `taskRef` 筛选任务，再按 `batch` 筛选单次批次。`taskRef` 是任务 ID 的 SHA-256 前 16 位，不记录原始任务 ID。`batch` 是宿主新生成的随机 UUID，独立于账号和审核协议 ID。`count` 是批次实际项数（并行 1–9，普通新批 1–4），`slot` 为 0 表示批次，为 1–3 表示 reviewer 序号，`slotItems` 记录该 reviewer 的启动和回执各含几项，`elapsedMs` 为从选择该批起经过的毫秒数。每个槽位的同一阶段最多记录一次。主提示刷新时可先读到报告，再因复查失效记录一次回退。
+
+| 事件后缀 | 原因码和检查依据 |
+| --- | --- |
+| `admission` | `eligible` 表示路由、最新完结 attempt 及材料通过冻结检查。`disabled` 表示设置关闭，`unverified-cli` 表示 CLI 不支持，`unverified-route` 表示宿主未确认当前路由或隔离能力。`main-tab-busy`、`runner-unavailable`、`task-inactive` 和 `identity-mismatch` 细分准入复核失败。`missing-snapshot` 表示读不到获准快照，`invalid-request` 表示冻结请求未通过结构检查。 |
+| `freeze` | `frozen` 表示宿主已保存本批有序前缀，并行批最多九项。`active-write-conflict` 表示活动 attempt 与本批已授权读取路径冲突或其写入范围不明，`missing-readonly-delivery` 表示只读 `general` attempt 没有可冻结的交付文本。`material-drift`、`material-limit`、`material-read-failed` 和 `material-conflict` 分别表示授权版本变化、材料超过限制、材料读取失败和验收方案冲突。日志只保存原因码，不包含路径、正文或异常消息。 |
+| `start` | `opening` 表示开始尝试建立该槽位的隔离会话。`reviewer-started` 表示已取得隔离会话并开始消费审核响应流。 |
+| `receipt` | `verified` 表示通过回执核验。`startup-failed` 表示尝试打开隔离会话后未取得有效绑定。`invalid-receipt` 表示编码、结构、身份绑定或检查项核验失败。`duplicate` 表示重复绑定的回执或复用的会话。`output-limit` 表示输出超过字节上限。 |
+| `late` | `late` 表示实际在取消、截止或会话结算后观察到响应数据。仅触发计时器不会产生此记录。 |
+| `main` | `reports-read` 表示宿主读取已核验报告以构造主任务模型输入，最终裁决由主任务提交。`route-refresh-failed` 表示普通主 Tab 的绑定刷新失败，保留实际原因而不覆盖成笼统路由错误。回退记录使用实际失败原因。`stale` 表示最新 attempt、所有权、冻结前缀、路由或材料复查失效。`timeout` 表示达到时限，`cancelled` 表示取消信号，`capacity` 表示运行记录容量已满，`failed` 表示其它执行异常。 |
+| `panel` | `activity-active` / `activity-inactive` 表示编排层并行验收活动标志切换。`loop-plus-clone-review-panel-state` 记录面板投影出的 `activity`、`parallelReviewPhase`、`parallelReviewActive`、活动事件数量及 `html-installed`、`waiting-dom-ready`、`content-patch-sent`、`content-patch-failed` 或 `content-patch-stale`。`taskRef` 和 `reviewRef` 都是短哈希，不记录任务 ID 或事件 ID。 |
+
+同一 `batch` 内，三个槽位的 `reviewer-started` 在第一份回执之前出现、每槽 `slotItems=3`、三份 `verified` 及主审 `reports-read`，共同证明九项实际走过并行验收。最终逐项结论查任务记录。仅看到能力提示或 `opening` 无法判断回执是否有效。用 `parallelReviewPhase=main-verdict` 查主审收到有效报告的显示阶段，用同批 `main.reason` 查实际回退原因。日志仅记录本地诊断字段，避免记录材料正文、凭据和账号。

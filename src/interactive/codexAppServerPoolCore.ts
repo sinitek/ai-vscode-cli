@@ -27,6 +27,7 @@ import {
 } from "./codexThreadErrors";
 
 const CODEX_APP_SERVER_PROCESS_LABEL = "sinitek-ai-vscode-cli-codex-app-server";
+const CODEX_APP_SERVER_STDERR_MAX_BYTES = 8 * 1024;
 
 export type CodexAppServerConnectionSpec = {
   key: string;
@@ -189,6 +190,7 @@ export class CodexAppServerConnection {
   public readonly key: string;
   private readonly listeners = new Map<string, CodexAppServerListener>();
   private readonly threadOwners = new Map<string, string>();
+  private reviewAccountRevision = 0;
   private readonly loadedThreads = new Set<string>();
   private readonly threadLoadGenerations = new Map<string, number>();
   private nextThreadLoadGeneration = 1;
@@ -210,7 +212,7 @@ export class CodexAppServerConnection {
   private readyPromise: Promise<void>;
   private readyResolve: (() => void) | null = null;
   private readyReject: ((error: Error) => void) | null = null;
-  private stderrChunks: Buffer[] = [];
+  private stderrText = "";
   private spawnError: Error | null = null;
   private exitCode: number | null = null;
   private exitSignal: NodeJS.Signals | null = null;
@@ -621,6 +623,22 @@ export class CodexAppServerConnection {
     return this.requestInternal<T>(ownerId, "turn/start", params, false, undefined, commit, onSent);
   }
 
+  public requestReviewEvidence<T>(ownerId: string, method: "config/read" | "account/read" | "config/value/write" | "getAuthStatus",
+    params: Record<string, unknown>, signal: AbortSignal): Promise<T> {
+    if (this.ownedSealed || !this.isAlive() || !this.listeners.has(ownerId)) {
+      return Promise.reject(new Error("Codex review evidence connection unavailable"));
+    }
+    return this.requestInternal<T>(ownerId, method, params, false, undefined, undefined, undefined, signal);
+  }
+
+  public getReviewAccountRevision(): number {
+    return this.reviewAccountRevision;
+  }
+
+  public ownsLoadedThread(ownerId: string, threadId: string): boolean {
+    return this.hasLoadedThread(threadId) && this.threadOwners.get(threadId) === ownerId;
+  }
+
   public notify(method: string, params?: Record<string, unknown>): void {
     if (this.ownedSealed && method !== "initialized") throw new Error("Owned Codex connection is sealed");
     const message: Record<string, unknown> = { jsonrpc: "2.0", method };
@@ -661,7 +679,7 @@ export class CodexAppServerConnection {
     }
     const error = this.spawnError ?? new Error(t("codex.appServerExited", {
       detail: this.exitSignal ? `signal ${this.exitSignal}` : `code ${this.exitCode ?? 1}`,
-      stderr: Buffer.concat(this.stderrChunks).toString("utf8") || "-",
+      stderr: this.stderrText || "-",
     }));
     for (const pending of this.pending.values()) {
       if (pending.loadingThreadId && !this.processExited) {
@@ -682,7 +700,7 @@ export class CodexAppServerConnection {
       naturalExit: this.naturalCloseFinalizing && !this.spawnError && (this.exitCode !== null || this.exitSignal !== null),
       code: this.exitCode,
       signal: this.exitSignal,
-      stderr: Buffer.concat(this.stderrChunks).toString("utf8"),
+      stderr: this.stderrText,
       spawnError: this.spawnError,
     };
     for (const listener of Array.from(this.listeners.values())) {
@@ -730,7 +748,7 @@ export class CodexAppServerConnection {
     this.processLifecycle = observeChildProcessLifecycle(child);
     void this.runtime.logInfo("codex-app-server-started", { connectionId: this.id, pid: child.pid ?? null });
     child.stderr?.on("data", (chunk: Buffer) => {
-      this.stderrChunks.push(Buffer.from(chunk));
+      this.stderrText = appendBoundedUtf8Text(this.stderrText, chunk.toString("utf8"), CODEX_APP_SERVER_STDERR_MAX_BYTES).text;
     });
     child.once("error", (error) => {
       this.spawnError = error;
@@ -852,6 +870,9 @@ export class CodexAppServerConnection {
     }
     if (!method) {
       return;
+    }
+    if (method === "account/updated" || method === "account/login/completed") {
+      this.reviewAccountRevision++;
     }
     if (method === "serverRequest/resolved") {
       const params = message.params as Record<string, unknown> | undefined;
@@ -1102,12 +1123,14 @@ export class CodexAppServerConnection {
     expectedThreadId?: string,
     commit?: () => void,
     onSent?: () => void,
+    signal?: AbortSignal,
   ): Promise<T> {
     const id = this.nextRequestId++;
     const message = { jsonrpc: "2.0", id, method, params };
     const prepared = commit ? serializeCodexAppServerMessage(message) : undefined;
     commit?.();
     return new Promise<T>((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
       if (this.closed || !this.child) {
         reject(this.spawnError ?? new Error(t("codex.appServerStdinUnavailable")));
         return;
@@ -1115,22 +1138,29 @@ export class CodexAppServerConnection {
       if (method === "thread/resume") {
         this.threadLoadGenerations.set(String(params.threadId || "").trim(), this.nextThreadLoadGeneration++);
       }
+      const cancel = () => {
+        this.pending.delete(id);
+        rejectRequest(signal?.reason);
+      };
+      const cleanup = () => signal?.removeEventListener("abort", cancel);
+      const rejectRequest = (error: unknown) => { cleanup(); reject(error); };
       this.pending.set(id, {
         ownerId,
         method,
         loadingThreadId: method === "thread/resume" ? String(params.threadId || "").trim() : undefined,
         claimThreadFromResult,
         expectedThreadId,
-        resolve: (value) => resolve(value as T),
-        reject,
+        resolve: (value) => { cleanup(); resolve(value as T); },
+        reject: rejectRequest,
       });
+      signal?.addEventListener("abort", cancel, { once: true });
       try {
         if (prepared === undefined) this.send(message);
         else this.sendSerialized(prepared);
         onSent?.();
       } catch (error) {
         this.pending.delete(id);
-        reject(error instanceof Error ? error : new Error(String(error)));
+        rejectRequest(error instanceof Error ? error : new Error(String(error)));
       }
     });
   }

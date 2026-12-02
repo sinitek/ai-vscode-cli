@@ -65,8 +65,10 @@ export type LoopPlusPanelSeenAttempt = {
   disposition: "open" | "finished" | "reviewed" | "reported" | "closed";
   outcome?: "completed" | "failed" | "stopped" | "unconfirmed";
   acceptance?: "passed" | "failed" | "cancelled";
+  recordedAcceptance?: "passed" | "failed" | "cancelled";
   acceptanceReason?: string;
   noRepairReason?: string;
+  replacesAttemptId?: string;
 };
 
 export type LoopPlusPanelActivity =
@@ -99,6 +101,9 @@ export type LoopPlusPanelProjection = {
   currentReview: LoopPlusPanelReviewItem | null;
   reviewQueue: LoopPlusPanelReviewItem[];
   activeReviewEventIds?: string[];
+  parallelReviewPhase?: import("../loopplusclonereview").CloneReviewPhase;
+  parallelReviewSupported?: true;
+  parallelReviewUnsupported?: true;
   currentReviewCount: number;
   reviewQueueCount: number;
   visibleReviewCount: number;
@@ -127,6 +132,7 @@ export type LoopGroupChatPanelState = {
     status: string;
     rootPrompt: string;
     progressPercent?: number;
+    userStopSource?: import("../loopTaskStore").LoopTaskUserStopSource;
     taskStoreFile: string;
     mainCommunicationFile: string;
     currentRound: number;

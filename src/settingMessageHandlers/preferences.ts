@@ -56,6 +56,12 @@ export const preferenceSettingCommands: readonly SettingCommand<PreferenceSettin
     const saved = deps.updateStoredToolSettings({ [message.key]: message.value });
     if (!saved) deps.showWebviewError(WEBVIEW_STRINGS.toolSettingsTitle, WEBVIEW_STRINGS.taskModesSaveError);
   }),
+  command("loopPlusCloneReviewEnabled", (message, deps) => {
+    if (typeof message.value !== "boolean") return;
+    if (!deps.updateStoredToolSettings({ loopPlusCloneReviewEnabled: message.value })) {
+      deps.showWebviewError(WEBVIEW_STRINGS.toolSettingsTitle, WEBVIEW_STRINGS.toolSettingsLoopPlusCloneReviewSaveError);
+    }
+  }),
   command("newTaskInteractiveMode", (message, deps) => {
     const mode = resolveNewTaskInteractiveMode(message.value);
     if (message.value === mode && !deps.updateStoredToolSettings({ newTaskInteractiveMode: mode })) {

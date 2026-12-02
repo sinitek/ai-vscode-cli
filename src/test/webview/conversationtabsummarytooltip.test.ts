@@ -177,6 +177,9 @@ function createHarness(tabs: Tab[] = [
     },
   };
   vm.createContext(sandbox);
+  const helperStart = source.indexOf("      function getLoopMetaForTabSummary(");
+  const helperEnd = source.indexOf("      function getConversationTabPageCount(", helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart && tabsStart === helperEnd);
   vm.runInContext(source.slice(busyStart, busyEnd)
     + source.slice(tabsStart), sandbox);
   const render = () => vm.runInContext("renderConversationTabs()", sandbox);

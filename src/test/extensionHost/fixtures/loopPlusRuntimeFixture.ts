@@ -12,6 +12,7 @@ import type { LoopPlusSchedulerSnapshot } from "../../../loopPlusScheduler";
 import type { LoopPlusRuntimeAdapter, LoopPlusRuntimeAdapterDeps } from "../../../extensionHost/loopPlusRuntimeAdapter";
 import type { FirstLoopMainExecution } from "../../../extensionHost/promptRunHandoff";
 import { createLoopMainQuestionQueue } from "../../../loopMainQuestionQueue";
+import { isLoopPlusWakeEnabled } from "../../../loopPlusInterruptionSource";
 
 type PublishOptions = {
   status?: TaskRunStatus | null;
@@ -112,6 +113,8 @@ export async function waitForLoopPlus(predicate: () => boolean, label: string): 
 
 export function createLoopPlusRuntimeFixture(options: {
   cli?: LoopPlusPromptTarget["cli"];
+  cloneReview?: LoopPlusRuntimeAdapterDeps["cloneReview"];
+  appendSubtaskChat?: LoopPlusRuntimeAdapterDeps["appendSubtaskChat"];
   createPerformanceTrace?: LoopPlusRuntimeAdapterDeps["createPerformanceTrace"];
   maxConcurrency?: number;
   decisionSubtaskMax?: () => number;
@@ -130,6 +133,7 @@ export function createLoopPlusRuntimeFixture(options: {
   observeRunCompletions?: boolean;
   taskPersistence?: LoopPlusTaskPersistence;
   commitOrdinaryRun?: LoopPlusRuntimeAdapterDeps["commitOrdinaryRun"];
+  commitConfigLockResume?: LoopPlusRuntimeAdapterDeps["commitConfigLockResume"];
   taskPersistenceFactory?: (rootDir: string) => LoopPlusTaskPersistence;
   beforeRun?: (input: PromptRunInput) => Promise<void>;
   onSubtaskPreparationFailed?: LoopPlusRuntimeAdapterDeps["onSubtaskPreparationFailed"];
@@ -137,6 +141,7 @@ export function createLoopPlusRuntimeFixture(options: {
   /** Same seam as the extension's persisted-task surface refresh. Existing callers omit it. */
   onTaskSurfaceRefresh?: (taskId: string) => void;
   isInvocationActive?: LoopPlusRuntimeAdapterDeps["isInvocationActive"];
+  now?: LoopPlusRuntimeAdapterDeps["now"];
   revealClarification?: LoopPlusRuntimeAdapterDeps["revealClarification"];
   waitForClarification?: LoopPlusRuntimeAdapterDeps["waitForClarification"];
   /** Defaults to the ordinary fixture workspace. Production records use their real key. */
@@ -211,8 +216,18 @@ export function createLoopPlusRuntimeFixture(options: {
   }
 
   function readTask(taskId: string, readOptions?: import("../../../loopTaskStore").LoopTaskStoreReadOptions): LoopTaskRecord | null {
-    if (removedTaskIds.has(taskId)) return null;
-    return taskPersistence ? taskPersistence.read(taskId, readOptions) : taskRecords.get(taskId) ?? null;
+    if (removedTaskIds.has(taskId)) {
+      readOptions?.onUnavailable?.("task-not-found");
+      return null;
+    }
+    let unavailableReported = false;
+    const optionsWithUnavailable = readOptions ? { ...readOptions, onUnavailable: (reason: import("../../../loopTaskStore").LoopTaskReadUnavailableReason) => {
+      unavailableReported = true;
+      readOptions.onUnavailable?.(reason);
+    } } : undefined;
+    const task = taskPersistence ? taskPersistence.read(taskId, optionsWithUnavailable) : taskRecords.get(taskId) ?? null;
+    if (!task && !unavailableReported) readOptions?.onUnavailable?.("task-not-found");
+    return task;
   }
 
   function saveTask(task: LoopTaskRecord): void {
@@ -344,8 +359,11 @@ export function createLoopPlusRuntimeFixture(options: {
       await action(input, tabId);
     };
   const adapter: LoopPlusRuntimeAdapter = createLoopPlusRuntimeAdapter({
+    cloneReview: options.cloneReview,
+    appendSubtaskChat: options.appendSubtaskChat,
     createPerformanceTrace: options.createPerformanceTrace,
     acquireAttemptExecution: options.acquireAttemptExecution,
+    now: options.now,
     log: (event, detail) => { logs.push({ event, detail }); },
     isInvocationActive: options.isInvocationActive,
     onMainActivityChange: options.onMainActivityChange,
@@ -358,7 +376,7 @@ export function createLoopPlusRuntimeFixture(options: {
     delay: async () => undefined,
     readTask,
     assertNewTaskModeAvailable: options.assertNewTaskModeAvailable ?? (() => undefined),
-    createTask: ({ cli, rootPrompt, sessionId, snapshot }) => {
+    createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt }) => {
       taskSequence += 1;
       const taskId = `${path.basename(rootDir)}-${taskSequence}`;
       createdTaskIds.push(taskId);
@@ -373,6 +391,7 @@ export function createLoopPlusRuntimeFixture(options: {
         rootPrompt,
         schedulingMode: "event_driven",
         loopPlus: snapshot,
+        ...(prompt.loopPlusAcceptancePlan ? { loopPlusAcceptancePlan: prompt.loopPlusAcceptancePlan } : {}),
         status: "running",
         createdAt: now,
         updatedAt: now,
@@ -394,6 +413,7 @@ export function createLoopPlusRuntimeFixture(options: {
       return readTask(taskId) ?? task;
     },
     commitOrdinaryRun: options.commitOrdinaryRun,
+    commitConfigLockResume: options.commitConfigLockResume,
     updateTask: createLoopPlusPersistedTaskRefresher({
       updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => {
         if (taskPersistence?.update) return taskPersistence.update(taskId, patch);
@@ -452,7 +472,7 @@ export function createLoopPlusRuntimeFixture(options: {
         await options.runConfigLockResume(promptOptions.firstMainExecution, () => promptOptions.onStarted?.(), promptOptions.signal);
         await fixturePrompt(input, { ...promptOptions, onStarted: undefined });
       } else {
-        const prepared = promptOptions.firstMainExecution.prepare();
+        const prepared = await promptOptions.firstMainExecution.prepare();
         prepared.commit();
         prepared.afterSend();
         await fixturePrompt(input, promptOptions);
@@ -476,6 +496,7 @@ export function createLoopPlusRuntimeFixture(options: {
       const root = options.executionRootFactory?.(grokExecutionRootId, useWorkspaceCwd, grokExecutionCwd);
       return {
         cwd: root?.cwd ?? path.join(rootDir, `root-${rootId}`),
+        workspaceCwd: root?.workspaceCwd,
         isolateProjectInstructions: root?.isolateProjectInstructions,
         dispose: async () => {
           const result = root ? await root.dispose() : { ok: true as const, retainedDirectory: false };
@@ -780,6 +801,7 @@ export function createLoopPlusExtensionStopHarness(options: {
     "stopRunForTab",
     "stopLoopPlusParent",
     "resolveLoopPlusParentStopContext",
+    "resolveConversationTabRunContext",
     "preemptActivePromptRun",
     "stopLoopRunsForTask",
     "resolvePrimaryLoopTaskId",
@@ -871,6 +893,7 @@ export function createLoopPlusExtensionStopHarness(options: {
     },
   }).outputText;
   const sandbox = {
+    isLoopPlusWakeEnabled,
     shouldCloseLoopPlusParentGateBeforeAbort,
     loopMainQuestionQueue: createLoopMainQuestionQueue(),
     normalizeLoopTaskId,

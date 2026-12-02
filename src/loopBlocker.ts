@@ -1,6 +1,6 @@
 /** 主模型报告的诊断；字段完整不代表宿主已验证其真实性。 */
 export type LoopBlocker = {
-  kind: "recoverable" | "impossible";
+  kind: "recoverable" | "impossible" | "admin_required";
   cause: string;
   constraintSource?: string;
   affectedRequirements: string[];
@@ -28,14 +28,17 @@ function textList(value: unknown): string[] | null {
     ? value.map((item) => (item as string).trim()) : null;
 }
 
-export function readLoopBlocker(value: unknown): { blocker?: LoopBlocker; issue?: string } {
+export function readLoopBlocker(value: unknown, mode: "classic" | "event_driven" = "classic"): { blocker?: LoopBlocker; issue?: string } {
   const raw = record(value);
   if (!raw) {
     return { issue: "blocked 缺少 blocker 诊断对象，不能只提供一句 finalSummary。" };
   }
   const issues: string[] = [];
   const kind = raw.kind;
-  if (kind !== "recoverable" && kind !== "impossible") issues.push("kind 必须是 recoverable 或 impossible");
+  const adminRequired = mode === "event_driven" && kind === "admin_required";
+  if (kind !== "recoverable" && kind !== "impossible" && !adminRequired) issues.push(mode === "event_driven"
+    ? "kind 必须是 recoverable、impossible 或 admin_required" : "kind 必须是 recoverable 或 impossible");
+  const canResume = kind === "recoverable" || adminRequired;
   const cause = text(raw.cause);
   if (!cause) issues.push("cause 必须解释具体卡点及为什么不能继续");
   const affectedRequirements = textList(raw.affectedRequirements);
@@ -45,7 +48,7 @@ export function readLoopBlocker(value: unknown): { blocker?: LoopBlocker; issue?
   const attempts = textList(raw.attempts);
   if (!attempts) issues.push("attempts 必须列出已尝试动作与结果，未尝试须说明原因");
   const nextSteps: LoopBlocker["nextSteps"] = [];
-  if (!Array.isArray(raw.nextSteps) || (kind === "recoverable" && raw.nextSteps.length === 0)) {
+  if (!Array.isArray(raw.nextSteps) || (canResume && raw.nextSteps.length === 0)) {
     issues.push("nextSteps 必须列出继续前必须解决的事项");
   } else {
     for (const value of raw.nextSteps) {
@@ -64,7 +67,9 @@ export function readLoopBlocker(value: unknown): { blocker?: LoopBlocker; issue?
   const alternatives = text(raw.alternatives);
   const recoveryOptions = kind === "recoverable" ? readLoopBlockerRecoveryOptions(raw.recoveryOptions) : undefined;
   const constraintSource = text(raw.constraintSource);
-  if (kind === "recoverable" && !resumeCondition) issues.push("resumeCondition 必须说明什么结果满足后可继续");
+  if (canResume && !resumeCondition) issues.push("resumeCondition 必须说明什么结果满足后可继续");
+  if (adminRequired && !constraintSource) issues.push("constraintSource 必须说明为何只能由 Loop+ 管理员解除阻塞");
+  if (adminRequired && raw.recoveryOptions !== undefined) issues.push("admin_required 不能同时提供可自行执行的 recoveryOptions");
   if (kind === "impossible" && !alternatives) issues.push("alternatives 必须说明可行替代方案或无可行路径的依据");
   if (issues.length > 0) return { issue: `blocker 诊断不完整：${issues.join("；")}。` };
   return {
@@ -129,9 +134,10 @@ export function buildLoopBlockerSummary(blocker: LoopBlocker, mode: "classic" | 
       "", "### 继续前需要解决的事项",
       ...(requiredActions.length === 1 ? requiredActions : requiredActions.map((action, index) => `${index + 1}. ${action}`)),
     ] : []),
-    ...(blocker.kind === "recoverable" ? [
+    ...(blocker.kind !== "impossible" ? [
       "", "### 恢复条件", blocker.resumeCondition!,
-      "条件满足后，在群聊点击“继续执行”或提交补充需求，主模型将重新判断并续跑未完成事项；仅点击继续不会解决触发熔断的问题。",
+      blocker.kind === "admin_required" ? "请 Loop+ 管理员完成上述事项并核对恢复条件，再点击“继续执行”、提交“补充需求”，或在原主会话的多行输入框执行。"
+        : "条件满足后，在群聊点击“继续执行”或提交补充需求，主模型将重新判断并续跑未完成事项；仅点击继续不会解决触发熔断的问题。",
     ] : ["", "### 可行替代方案", blocker.alternatives!]),
   ].join("\n");
 }
@@ -139,7 +145,7 @@ export function buildLoopBlockerSummary(blocker: LoopBlocker, mode: "classic" | 
 export function readLoopBlockedDecisionFields(raw: { blocker?: unknown; finalSummary?: unknown }, mode: "classic" | "event_driven" = "classic"): {
   blocker?: LoopBlocker; blockerIssue?: string; finalSummary?: string;
 } {
-  const { blocker, issue } = readLoopBlocker(raw.blocker);
+  const { blocker, issue } = readLoopBlocker(raw.blocker, mode);
   return blocker
     ? { blocker, finalSummary: buildLoopBlockerSummary(blocker, mode) }
     : { blockerIssue: issue, finalSummary: text(raw.finalSummary) };

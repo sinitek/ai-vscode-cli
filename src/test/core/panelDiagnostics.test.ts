@@ -81,6 +81,7 @@ test("keeps interrupted Loop task states resumable from the main tab", () => {
   assert.equal(isLoopTaskResumable({ ...baseTask, status: "running" }), true);
   assert.equal(isLoopTaskResumable({ ...baseTask, status: "completed" }), false);
   assert.equal(isLoopTaskResumable({ ...baseTask, status: "error", mainAiFailureLimitReached: true }), false);
+  assert.equal(isLoopTaskResumable({ ...baseTask, schedulingMode: "event_driven", status: "error", mainAiFailureLimitReached: true }), true);
 });
 
 test("does not resume a completed Loop+ task just because classic completion bubbles are missing", () => {
@@ -92,6 +93,7 @@ test("does not resume a completed Loop+ task just because classic completion bub
 
   assert.equal(isLoopTaskPromptResumeCandidate(baseTask, { hasCompleteCompletionMessages: false }), false);
   assert.equal(isLoopTaskPromptResumeCandidate(baseTask, { hasCompleteCompletionMessages: true }), false);
+  assert.equal(isLoopTaskPromptResumeCandidate({ ...baseTask, schedulingMode: "event_driven", mainAiFailureLimitReached: true }, { hasCompleteCompletionMessages: false }), true);
   assert.equal(isLoopTaskPromptResumeCandidate(
     { ...baseTask, status: "needs-review" },
     { hasCompleteCompletionMessages: false },

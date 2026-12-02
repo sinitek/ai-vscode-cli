@@ -1,5 +1,7 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { installVscodeMock } from "../vscodeMock";
 import { CLI_LIST } from "../../cli/types";
@@ -7,19 +9,39 @@ import { CLI_LIST } from "../../cli/types";
 installVscodeMock();
 
 import { buildLoopPlusMainModelPrompt, buildLoopPlusSubtaskModelPrompt } from "../../extensionHost/loopPlusPromptBuilders";
+import { resolveCurrentLoopModelPair } from "../../continueModelChoice";
 import {
   readLoopSubtaskModeField,
   resolveStoredLoopSubtaskMode,
 } from "../../loopPlusSubtaskMode";
 import { normalizeLoopTaskModelRouting, normalizeLoopTaskRecord } from "../../loopTaskStore";
 import {
+  createEmptyModelSelectionStoreState,
+  deleteCliModelFromStore,
   ensureCliModelStore,
+  getLoopRoleExplicitModelFromStore,
+  getSelectedCliModelFromStore,
+  getSelectedLoopCliModelFromStore,
+  getSelectedLoopFrontendCliFromStore,
+  getSelectedLoopFrontendModelFromStore,
+  getSelectedLoopFrontendThinkingFromStore,
+  getSelectedLoopFullstackCliFromStore,
+  getSelectedLoopFullstackThinkingFromStore,
+  loadModelStore,
   loopFullstackRoleNeedsSeed,
   markLoopFullstackRoleSeededInStore,
+  renameCliModelInStore,
+  selectCliLoopModelInStore,
+  selectCliModelInStore,
+  selectLoopFrontendModelInStore,
   selectLoopFullstackCliInStore,
   selectLoopSubtaskModeInStore,
   setLoopRoleExplicitModelInStore,
+  setSelectedLoopFrontendThinkingInStore,
+  setSelectedLoopFullstackThinkingInStore,
+  writeModelStore,
 } from "../../modelSelectionStore";
+import { isThinkingMode } from "../../promptRunState";
 import { resolveLoopPlusRoleExecution } from "../../subtaskCliRoute";
 
 const baseTask = {
@@ -344,6 +366,107 @@ test("role settings survive mode toggles and seed only once", () => {
     subtaskFrontend: { model: "frontend" },
     subtaskFullstack: { cli: "not-a-cli", model: "stolen" },
   })?.subtaskFullstack?.fallback, "invalid-subtask-cli");
+});
+
+function createManagedLoopPlusModels() {
+  let store = selectCliModelInStore(ensureCliModelStore(), "codex", "Fallback", "profile");
+  store = selectCliModelInStore(store, "codex", "Local-Model", "profile");
+  store = selectCliLoopModelInStore(store, "codex", "subtask", "Fallback", "profile");
+  store = markLoopFullstackRoleSeededInStore(store, "profile");
+  for (const configId of ["profile", "other-profile"]) {
+    store = setLoopRoleExplicitModelInStore(store, configId, "frontend", "local-model");
+    store = setLoopRoleExplicitModelInStore(store, configId, "fullstack", "LOCAL-MODEL");
+    store = setSelectedLoopFrontendThinkingInStore(store, configId, "Local-Model", "low");
+    store = setSelectedLoopFullstackThinkingInStore(store, configId, "Local-Model", "medium");
+    store = setSelectedLoopFrontendThinkingInStore(store, configId, "local-model", "high");
+    store = setSelectedLoopFullstackThinkingInStore(store, configId, "LOCAL-MODEL", "xhigh");
+  }
+  return store;
+}
+
+test("renaming a managed model persists both Loop+ role selections and thinking modes", (t) => {
+  const store = createManagedLoopPlusModels();
+  const renamed = renameCliModelInStore(store, "codex", "LOCAL-model", "Renamed", "profile");
+  assert.equal(renamed.renamedModel, "Renamed");
+
+  const tempRoot = resolve(".tmp");
+  mkdirSync(tempRoot, { recursive: true });
+  const directory = mkdtempSync(join(tempRoot, "loop-plus-models-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options: import("../../modelSelectionStore").ModelSelectionStoreOptions = {
+    modelStoreFile: join(directory, "models.json"),
+    defaultModelStoreKey: "__default__",
+    isThinkingMode,
+    normalizeThinkingModeForCli: (_cli, mode) => mode,
+  };
+  const writer = createEmptyModelSelectionStoreState();
+  writeModelStore(writer, renamed.store, options);
+  assert.equal(writer.lastWriteError, null);
+  const reader = createEmptyModelSelectionStoreState();
+  const reloaded = loadModelStore(reader, options);
+  assert.equal(reader.lastReadError, null);
+  const pair = resolveCurrentLoopModelPair({
+    cli: "codex",
+    configId: "profile",
+    getSelectedCliModel: (cli, configId) => getSelectedCliModelFromStore(reloaded, cli, configId ?? null),
+    getSelectedLoopCliModel: (cli, role, configId) => getSelectedLoopCliModelFromStore(reloaded, cli, role, configId ?? null),
+    getSelectedLoopFrontendCli: (configId) => getSelectedLoopFrontendCliFromStore(reloaded, configId),
+    getSelectedLoopFullstackCli: (configId) => getSelectedLoopFullstackCliFromStore(reloaded, configId),
+    getLoopRoleExplicitModel: (configId, role) => getLoopRoleExplicitModelFromStore(reloaded, configId, role),
+  });
+  assert.equal(pair.frontend, "Renamed");
+  assert.equal(pair.fullstack, "Renamed");
+  assert.equal(pair.subtask, "Fallback");
+  assert.equal(getSelectedLoopFrontendModelFromStore(reloaded, "profile"), "Renamed");
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(reloaded, "profile", pair.frontend), "high");
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(reloaded, "profile", pair.fullstack), "xhigh");
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(reloaded, "profile", "local-model"), null);
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(reloaded, "profile", "LOCAL-MODEL"), null);
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(reloaded, "profile", "Local-Model"), null);
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(reloaded, "profile", "Local-Model"), null);
+  assert.deepEqual(reloaded.loopRoleExplicitModelByConfigId["other-profile"], store.loopRoleExplicitModelByConfigId["other-profile"]);
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(reloaded, "other-profile", "local-model"), "high");
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(reloaded, "other-profile", "LOCAL-MODEL"), "xhigh");
+  assert.equal(loopFullstackRoleNeedsSeed(reloaded, "profile"), false);
+});
+
+test("deleting a managed model clears both Loop+ role references and their per-model thinking", () => {
+  let store = createManagedLoopPlusModels();
+  store = setSelectedLoopFrontendThinkingInStore(store, "profile", null, "low");
+  store = setSelectedLoopFullstackThinkingInStore(store, "profile", "Fallback", "medium");
+  const updated = deleteCliModelFromStore(store, "codex", "local-MODEL", "profile");
+
+  for (const role of ["frontend", "fullstack"] as const) {
+    assert.deepEqual(getLoopRoleExplicitModelFromStore(updated, "profile", role), { configured: false, model: "" });
+    assert.deepEqual(getLoopRoleExplicitModelFromStore(updated, "other-profile", role), getLoopRoleExplicitModelFromStore(store, "other-profile", role));
+  }
+  assert.equal(getSelectedLoopFrontendModelFromStore(updated, "profile"), null);
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(updated, "profile", "local-model"), null);
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(updated, "profile", null), "low");
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(updated, "profile", "LOCAL-MODEL"), null);
+  assert.equal(getSelectedLoopFullstackThinkingFromStore(updated, "profile", "Fallback"), "medium");
+  assert.equal(getSelectedLoopCliModelFromStore(updated, "codex", "subtask", "profile"), "Fallback");
+  assert.equal(loopFullstackRoleNeedsSeed(updated, "profile"), false);
+});
+
+test("older frontend selections follow managed model changes and keep explicit CLI defaults distinct", () => {
+  let store = selectCliModelInStore(ensureCliModelStore(), "codex", "Old-Model", "legacy");
+  store = selectLoopFrontendModelInStore(store, "legacy", "old-model");
+  store = setSelectedLoopFrontendThinkingInStore(store, "legacy", "Old-Model", "medium");
+  store = setLoopRoleExplicitModelInStore(store, "legacy", "fullstack", "");
+  store = setSelectedLoopFullstackThinkingInStore(store, "legacy", null, "high");
+
+  const renamed = renameCliModelInStore(store, "codex", "OLD-MODEL", "New-Model", "legacy").store;
+  assert.equal(getSelectedLoopFrontendModelFromStore(renamed, "legacy"), "New-Model");
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(renamed, "legacy", "New-Model"), "medium");
+  const deleted = deleteCliModelFromStore(renamed, "codex", "new-model", "legacy");
+  assert.equal(getSelectedLoopFrontendModelFromStore(deleted, "legacy"), null);
+  assert.equal(getSelectedLoopFrontendThinkingFromStore(deleted, "legacy", "New-Model"), null);
+  for (const result of [renamed, deleted]) {
+    assert.deepEqual(getLoopRoleExplicitModelFromStore(result, "legacy", "frontend"), { configured: false, model: "" });
+    assert.deepEqual(getLoopRoleExplicitModelFromStore(result, "legacy", "fullstack"), { configured: true, model: "" });
+    assert.equal(getSelectedLoopFullstackThinkingFromStore(result, "legacy", null), "high");
+  }
 });
 
 test("prompts state the active mode and the launch binding uses that route", () => {

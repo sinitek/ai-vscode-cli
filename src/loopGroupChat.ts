@@ -1,6 +1,14 @@
+import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
+
 export const LOOP_MAIN_SUB_CHAT_TRANSCRIPT_FILENAME = "group-chat.md";
 
 export const LOOP_MAIN_SUB_CHAT_ROUND_KEY = "main-sub";
+
+const LOOP_MAIN_RETRY_HEADING = /^主任务重试第 [1-9]\d* 次$/u;
+
+export function buildLoopMainRetryChatSection(attempt: number, reason: string): { heading: string; body: string } {
+  return { heading: `主任务重试第 ${attempt} 次`, body: `重试原因：${reason.replace(/\s+/gu, " ").trim()}` };
+}
 
 export {
   buildLoopAnswerConclusionMarkdown,
@@ -61,7 +69,7 @@ export function isLoopTaskRunOrphaned(
 }
 
 export function resolveLoopTaskRunControlState(
-  task: { id: string; status: string; schedulingMode?: string | null; mainAiFailureLimitReached?: boolean | null },
+  task: { id: string; status: string; schedulingMode?: string | null; mainAiFailureLimitReached?: boolean | null; userStopSource?: string | null },
   runningTaskIds: ReadonlySet<string>,
 ): LoopTaskRunControlState {
   const hasRunningProcess = runningTaskIds.has(task.id);
@@ -69,12 +77,12 @@ export function resolveLoopTaskRunControlState(
   const isInterrupted = task.status === "needs-review" || task.status === "error" || task.status === "stopped";
   const isLoopPlus = task.schedulingMode === "event_driven";
   const isRunning = !isInterrupted && (hasRunningProcess || (!isLoopPlus && !isCompleted && task.status === "running"));
-  const blockedByFailureLimit = Boolean(task.mainAiFailureLimitReached);
+  const blockedByFailureLimit = !isLoopPlus && Boolean(task.mainAiFailureLimitReached);
   return {
     isRunning,
     canSupplement: isRunning || (!isCompleted && !blockedByFailureLimit),
     canContinue: !isCompleted && !isRunning && !blockedByFailureLimit,
-    canStop: isRunning,
+    canStop: isRunning || isLoopPlusWakeEnabled(task),
   };
 }
 
@@ -355,7 +363,7 @@ function classifyLoopGroupChatSection(heading: string, body: string): LoopGroupC
   if (heading === "群聊规则") {
     return { kind: "rules", heading, body };
   }
-  if (heading === "任务事件") {
+  if (heading === "任务事件" || LOOP_MAIN_RETRY_HEADING.test(heading)) {
     return { kind: "task-event", heading, body };
   }
   if (heading === "验收结果" || heading === "主任务暂停") {
@@ -401,8 +409,10 @@ function classifyLoopGroupChatSection(heading: string, body: string): LoopGroupC
 
 function isLoopGroupChatBoundaryHeading(heading: string): boolean {
   return heading === "群聊规则"
+    || heading === "当前部门状态"
     || heading === "主任务暂停"
     || heading === "任务事件"
+    || LOOP_MAIN_RETRY_HEADING.test(heading)
     || heading === "补充需求"
     || heading === "任务成功完成"
     || heading === "任务中断"

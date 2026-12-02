@@ -2,7 +2,7 @@
 
 /*
  * 可复用的 Loop+ 群聊续跑页面操作。
- * 确定性 resume-idempotent 直接调用 resume，不经过 Webview。
+ * 确定性 protocol-unbounded-recovery 核对主任务纠错与停止门禁，不经过 Webview。
  * 本夹具把当前候选复制到独立目录，在隔离的 macOS Extension Development Host 里
  * 打开合成可继续任务的真实群聊页，点击继续执行，并在同一次请求仍活跃时重复操作。
  * CLI 是只说 stdio JSON-RPC 的本地替身，不访问网络，也不是真实模型。
@@ -15,6 +15,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { smokeSecretStorageArgs } = require("./vscode_smoke_args.cjs");
 
 const CONTINUE_MARKER = "SYNTHETIC_GROUP_CONTINUE_PANEL";
 const ROOT_PROMPT = "合成可继续的 Loop+ 任务。请只返回决策 JSON。不要访问网络。";
@@ -155,8 +156,12 @@ function assessGroupContinuePass(input) {
   const repeat = input.repeat || {};
   if (input.sampleFailed === true) problems.push("process sample failed");
   if (input.ledgerMissing === true || input.ledgerCorrupt === true) problems.push("continue ledger is missing or corrupt");
-  if (repeat.before?.disabled !== true) problems.push("repeat click left the continue button enabled");
-  if (repeat.openedAfterRepeat !== false || repeat.dialogStillOpen !== false) problems.push("repeat click reopened the continue dialog");
+  if (input.automaticWake) {
+    if (!(input.automaticWake.elapsedMs >= 300000) || input.automaticWake.stopSource !== "group-chat") problems.push("watchdog interval or manual stop not confirmed");
+  } else {
+    if (repeat.before?.disabled !== true) problems.push("repeat click left the continue button enabled");
+    if (repeat.openedAfterRepeat !== false || repeat.dialogStillOpen !== false) problems.push("repeat click reopened the continue dialog");
+  }
   if (input.continueCalls !== 1) problems.push(`main continue calls across stub processes were ${input.continueCalls}`);
   if (input.checkExit !== false) {
     const exit = input.exit || {};
@@ -284,6 +289,7 @@ function listTasks(home) {
           cli: task.cli,
           sessionId: task.sessionId,
           mainAiFailureCount: task.mainAiFailureCount ?? 0,
+          userStopSource: task.userStopSource,
           mainAiFailureLimitReached: task.mainAiFailureLimitReached === true,
           summary: typeof task.finalSummary === "string" ? task.finalSummary.slice(0, 180) : "",
           rootPrompt: typeof task.rootPrompt === "string" ? task.rootPrompt.slice(0, 180) : "",
@@ -293,6 +299,38 @@ function listTasks(home) {
     }
   }
   return tasks;
+}
+
+function seedWatchdogAttempts(candidate, home, task) {
+  const { createLoopPlusScheduler } = require(path.join(candidate, "dist", "loopPlusScheduler.js"));
+  const file = path.join(home, ".sinitek_cli", task.file);
+  const store = readJson(file);
+  const parent = store.tasks.find(item => item.id === task.id);
+  assert.equal(parent.subTasks.length, 0);
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([{ subtaskId: "repair", attemptId: "repair-1" }]);
+  scheduler.finish({ subtaskId: "repair", attemptId: "repair-1", outcome: "completed" });
+  assert.equal(scheduler.submitReviewBatch([scheduler.snapshot().currentReview.eventId], "failed").ok, true);
+  const { started } = scheduler.dispatch([
+    { subtaskId: "repair", attemptId: "repair-2", writeFiles: ["repair.txt"] },
+    { subtaskId: "normal", attemptId: "normal-1", writeFiles: ["normal.txt"] },
+  ]);
+  assert.equal(started.length, 2);
+  parent.updatedAt = Math.max(Date.now(), parent.updatedAt + 1);
+  parent.loopPlus = scheduler.snapshot();
+  parent.activeSubtaskIds = started.map(item => item.subtaskId);
+  parent.activeSubtaskId = started[0].subtaskId;
+  parent.subTasks = started.map(item => ({ id: item.subtaskId, title: item.subtaskId, status: "running", updatedAt: parent.updatedAt,
+    summary: "隔离模拟交付", writeFiles: item.writeFiles, launchReservation: { attemptId: item.attemptId, state: "claimed" } }));
+  fs.writeFileSync(file, JSON.stringify(store));
+  const closedSession = `${task.sessionId}-closed`;
+  const closedFile = path.join(path.dirname(path.dirname(file)), closedSession, path.basename(file));
+  const closedParent = { ...parent, id: `${task.id}-closed`, status: "stopped", runtimeInterrupted: true,
+    loopPlusInterruptedAt: parent.updatedAt, sessionId: closedSession, taskStoreFile: closedFile };
+  fs.mkdirSync(path.dirname(closedFile), { recursive: true });
+  const contents = JSON.stringify({ tasks: [closedParent] });
+  fs.writeFileSync(closedFile, contents);
+  return { closedFile, closedSession, contents, closedParent };
 }
 
 function taskMessageIds(home, task, sessionId) {
@@ -411,7 +449,7 @@ function handle(message) {
     if (!sessionId || message.params.sessionId !== sessionId) throw new Error("prompt targeted an unopened session");
     const text = promptText(message.params);
     const decision = text.includes("You are the Loop+") || text.includes("上一次决策被拒绝") || text.includes("Loop+ 继续执行");
-    if (text.includes(marker)) {
+    if (text.includes(marker) || (decision && fs.existsSync(path.join(root, "await-watchdog")))) {
       if (fs.existsSync(releaseFile)) {
         publish("continue", "echo");
         reply(id, message.params, "SYNTHETIC_INVALID_DECISION");
@@ -450,7 +488,7 @@ setInterval(() => {
 `;
 }
 
-function testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication }) {
+function testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication, automaticWake, traceStartup = false }) {
   return `"use strict";
 const fs = require("node:fs");
 const os = require("node:os");
@@ -458,6 +496,10 @@ const path = require("node:path");
 const vscode = require("vscode");
 exports.run = async () => {
   const root = ${JSON.stringify(root)};
+  const startup = stage => {
+    if (${Boolean(traceStartup)}) fs.writeFileSync(path.join(root, "driver-stage.json"), JSON.stringify({ stage, pid: process.pid }));
+  };
+  startup("awaiting-automatic-activation");
   const expectedHome = fs.realpathSync(${JSON.stringify(home)});
   const candidate = fs.realpathSync(${JSON.stringify(candidate)});
   if (fs.realpathSync(os.homedir()) !== expectedHome) throw new Error("Extension Host HOME is not isolated");
@@ -469,19 +511,22 @@ exports.run = async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   if (!extension || !extension.isActive) throw new Error("Product was not automatically activated");
+  startup("product-active");
   if (fs.realpathSync(extension.extensionPath) !== candidate) throw new Error("Activated extensionPath is not the independent candidate copy");
   const workspaceFile = ${JSON.stringify(path.join(root, "workspace", "unrelated.txt"))};
   const restored = fs.existsSync(path.join(root, "reload-started"));
   if (!restored) {
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(workspaceFile));
+    startup("opening-editor");
     await vscode.window.showTextDocument(doc, { preview: false });
+    startup("opening-panel");
     await vscode.commands.executeCommand("sinitek-cli-tools.openPanel");
   }
   const crashTaskFile = path.join(root, "crash-task.json");
   if (restored && fs.existsSync(crashTaskFile)) {
     await vscode.commands.executeCommand("sinitek-cli-tools.openPanel");
     const taskId = JSON.parse(fs.readFileSync(crashTaskFile, "utf8")).taskId;
-    await vscode.commands.executeCommand("sinitek-cli-tools.openLoopGroupChat", taskId);
+    if (!${Boolean(automaticWake)}) await vscode.commands.executeCommand("sinitek-cli-tools.openLoopGroupChat", taskId);
   }
   const writeFocus = () => {
     const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => ({
@@ -492,7 +537,7 @@ exports.run = async () => {
   };
   writeFocus();
   const timer = setInterval(writeFocus, 200);
-  let opened = restored;
+  let opened = restored && !${Boolean(automaticWake)};
   fs.writeFileSync(path.join(root, "host-ready.json"), JSON.stringify({
     vscode: vscode.version, extensionId: extension.id, extensionPath: extension.extensionPath, isActive: extension.isActive, home: expectedHome, pid: process.pid,
   }));
@@ -667,8 +712,14 @@ function openLoopbackDebugSocket(port, requestPath) {
           length = buffer.readUInt16BE(2);
           offset = 4;
         } else if (lengthByte === 127) {
-          fail(new Error("CDP frame is too large"));
-          return;
+          if (buffer.length < 10) return;
+          const bytes = buffer.readBigUInt64BE(2);
+          if (bytes > 16n * 1024n * 1024n) {
+            fail(new Error("CDP frame is too large"));
+            return;
+          }
+          length = Number(bytes);
+          offset = 10;
         }
         if (buffer.length < offset + length) return;
         const payload = buffer.slice(offset, offset + length);
@@ -785,6 +836,44 @@ async function bindFrame(browser, session) {
   };
 }
 
+async function bindGroupEditor(browser, port, extensionId, taskId, previousTargetId) {
+  const deadline = Date.now() + 30000;
+  const bindings = new Map();
+  const observed = new Map();
+  let selected;
+  try {
+    while (Date.now() < deadline) {
+      const targets = (await listTargets(port)).filter(item => item.type === "iframe" && item.id !== previousTargetId
+        && item.url.includes(extensionId) && !item.url.includes("purpose=webviewView"));
+      for (const target of targets) {
+        try {
+          let binding = bindings.get(target.id);
+          if (!binding) {
+            const session = await attach(browser, target);
+            binding = { target, session };
+            bindings.set(target.id, binding);
+          }
+          binding.evaluate ??= await bindFrame(browser, binding.session);
+          const page = await binding.evaluate(`({ taskId: document.body?.dataset.taskId, title: document.title, visibility: document.visibilityState,
+            actions: !!document.getElementById("panelActions"), loading: document.getElementById("groupChatLoadingText")?.textContent })`);
+          observed.set(target.id, page);
+          if (page?.taskId === taskId && page.actions) {
+            selected = binding;
+            return binding;
+          }
+        } catch (error) {
+          observed.set(target.id, String(error.message || error));
+        }
+      }
+      await pause(150);
+    }
+    throw new Error(`Group chat ${taskId} did not render in ${JSON.stringify([...observed.values()])}`);
+  } finally {
+    await Promise.allSettled([...bindings.values()].filter(binding => binding !== selected)
+      .map(binding => browser.send("Target.detachFromTarget", { sessionId: binding.session.sessionId })));
+  }
+}
+
 function pageErrors(session) {
   const details = session.events()
     .filter((event) => cdpEventIsError(event))
@@ -849,7 +938,7 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake }) {
   const readyDeadline = Date.now() + 70000;
   while (Date.now() < readyDeadline && !fs.existsSync(path.join(root, "host-ready.json"))) {
     if (report.exit) throw new Error(`VS Code exited before ready: ${JSON.stringify(report.exit)}`);
@@ -889,38 +978,37 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     report.acceptancePlan = await confirmAcceptancePlan(panelEvaluate);
     const task = await waitUntil(async () => {
       const found = listTasks(home).find((item) => item.schedulingMode === "event_driven" && item.rootPrompt.includes("合成可继续"));
+      if (automaticWake && (!found?.sessionId || !readFixtureLedger(root).setupSessions.includes(found.sessionId))) return null;
       return found || null;
     }, "synthetic Loop+ task", 30000);
     report.task = task;
-    const openedFromPanel = await panelEvaluate(`(() => {
-      const button = document.querySelector("#openCurrentLoopGroupChat");
-      const visible = Boolean(button && button.style.display !== "none" && !button.disabled);
-      if (visible) button.click();
-      return { visible, label: button ? (button.getAttribute("aria-label") || button.textContent || "") : "" };
-    })()`);
-    report.groupChatButton = openedFromPanel;
-    if (!openedFromPanel.visible) {
-      fs.writeFileSync(path.join(root, "open-group.json"), JSON.stringify({ taskId: task.id }));
-      await waitUntil(async () => fs.existsSync(path.join(root, "group-opened.json")), "group chat command", 15000);
-      report.groupOpen = readJson(path.join(root, "group-opened.json"));
+    let groupSession, groupEvaluate, groupTargetId;
+    if (!automaticWake) {
+      report.groupChatButton = await panelEvaluate(`(() => {
+        const button = document.querySelector("#openCurrentLoopGroupChat");
+        const visible = Boolean(button && button.style.display !== "none" && !button.disabled);
+        if (visible) button.click();
+        return { visible, label: button ? (button.getAttribute("aria-label") || button.textContent || "") : "" };
+      })()`);
+      if (!report.groupChatButton.visible) {
+        fs.writeFileSync(path.join(root, "open-group.json"), JSON.stringify({ taskId: task.id }));
+        await waitUntil(() => fs.existsSync(path.join(root, "group-opened.json")), "group chat command", 15000);
+        report.groupOpen = readJson(path.join(root, "group-opened.json"));
+      }
+      const group = await bindGroupEditor(browser, port, extensionId, task.id);
+      groupSession = group.session;
+      groupEvaluate = group.evaluate;
+      groupTargetId = group.target.id;
+      await waitUntil(() => groupEvaluate(`Boolean(document.querySelector('[data-action="stopTask"]:not(:disabled)'))`), "running task stop button", 20000);
+      report.beforeContinue = await groupEvaluate(`(() => ({
+        taskId: document.body?.getAttribute("data-task-id") || "",
+        continueDisabled: document.querySelector('[data-action="continueTask"]')?.disabled ?? null,
+        hasContinue: Boolean(document.querySelector('[data-action="continueTask"]')),
+        hasStop: Boolean(document.querySelector('[data-action="stopTask"]')),
+        statusText: (document.querySelector("#panelSubtitle")?.textContent || "").slice(0, 160),
+      }))()`);
+      assert.equal(report.beforeContinue.hasContinue, false);
     }
-    const isGroupEditor = (item) => item.type === "iframe" && item.url.includes(extensionId) && !item.url.includes("purpose=webviewView");
-    const groupTarget = await waitForTarget(port, isGroupEditor, 20000);
-    let groupSession = await attach(browser, groupTarget);
-    let groupEvaluate = await bindFrame(browser, groupSession);
-    await waitUntil(async () => groupEvaluate(`(() => {
-      const loading = document.querySelector("#groupChatLoading");
-      return Boolean(loading && loading.hidden) || Boolean(document.querySelector("#panelActions"));
-    })()`), "group chat rendered", 20000);
-    await waitUntil(async () => groupEvaluate(`Boolean(document.querySelector('[data-action="stopTask"]:not(:disabled)'))`), "running task stop button", 20000);
-    report.beforeContinue = await groupEvaluate(`(() => ({
-      taskId: document.body?.getAttribute("data-task-id") || "",
-      continueDisabled: document.querySelector('[data-action="continueTask"]')?.disabled ?? null,
-      hasContinue: Boolean(document.querySelector('[data-action="continueTask"]')),
-      hasStop: Boolean(document.querySelector('[data-action="stopTask"]')),
-      statusText: (document.querySelector("#panelSubtitle")?.textContent || "").slice(0, 160),
-    }))()`);
-    assert.equal(report.beforeContinue.hasContinue, false);
     if (restoreEditor && (!relaunch || dropMainTab || crashApplication)) {
       await waitUntil(() => readFixtureLedger(root).setupSessions?.length, "original main CLI session", 20000);
     }
@@ -946,6 +1034,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       return Boolean(button && !button.disabled);
     })()`), "enabled continue button", 20000);
     let restartSettingsFile;
+    let closedControl;
     if (restoreEditor) {
       const settingsDir = path.join(home, ".sinitek_cli", "workspace-settings");
       restartSettingsFile = path.join(settingsDir, fs.readdirSync(settingsDir).find((name) => name.endsWith(".json")));
@@ -970,6 +1059,12 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       if (relaunch) {
         browser.close();
         await relaunch(() => {
+          if (automaticWake) {
+            const stored = listTasks(home).find(item => item.id === task.id);
+            assert.ok(stored, "isolated parent must survive the crashed host");
+            closedControl = seedWatchdogAttempts(candidate, home, stored);
+            fs.writeFileSync(path.join(root, "await-watchdog"), String(Date.now()));
+          }
           if (!dropMainTab) return;
           const settings = readJson(restartSettingsFile);
           settings.conversationTabs.tabs = settings.conversationTabs.tabs.filter((tab) => tab.id !== mainTabId);
@@ -984,14 +1079,47 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
         return next && next.pid !== activation.pid && next;
       }, "new extension host for the same workspace", 40000);
       assert.equal(after.extensionPath, activation.extensionPath);
-      const revived = await waitForTarget(port, (item) => item.id !== groupTarget.id && isGroupEditor(item), 25000);
-      groupSession = await attach(browser, revived);
-      groupEvaluate = await bindFrame(browser, groupSession);
-      await waitUntil(() => groupEvaluate(`document.body?.dataset.taskId === ${JSON.stringify(task.id)} && !!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "restored original group chat", 20000);
+      if (!automaticWake) {
+        const revived = await bindGroupEditor(browser, port, extensionId, task.id, groupTargetId);
+        groupSession = revived.session;
+        groupEvaluate = revived.evaluate;
+        await waitUntil(() => groupEvaluate(`!!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "restored original group chat", 20000);
+        await groupEvaluate('document.body.dataset.restartSmoke = "restored"');
+      }
       assert.equal(readFixtureLedger(root).continueCalls, 0);
-      await groupEvaluate('document.body.dataset.restartSmoke = "restored"');
       assert.equal(readJson(restartSettingsFile).conversationTabs.activeTabId, otherTabId);
       report.restart = { mainTabId, sessionId, originalMessageIds, setupSessions, otherTabId, beforePid: activation.pid, afterPid: after.pid };
+    }
+    if (automaticWake) {
+      const startedAt = Number(fs.readFileSync(path.join(root, "await-watchdog"), "utf8"));
+      await waitUntil(() => readFixtureLedger(root).continueCalls === 1, "automatic main invocation", 335000);
+      const elapsedMs = Date.now() - startedAt;
+      assert.deepEqual(readJson(closedControl.closedFile).tasks[0], closedControl.closedParent, "closed parent was modified by the watchdog");
+      assert.ok(!readJson(restartSettingsFile).conversationTabs.tabs.some(tab => tab.sessionId === closedControl.closedSession), "watchdog recreated the closed main tab");
+      const current = listTasks(home).find(item => item.id === task.id);
+      assert.equal(current.status, "running");
+      assert.deepEqual(readFixtureLedger(root).continueSessions, [report.task.sessionId]);
+      const parent = readJson(path.join(home, ".sinitek_cli", current.file)).tasks.find(item => item.id === task.id);
+      const reviews = [parent.loopPlus.currentReview, ...parent.loopPlus.reviewQueue].filter(Boolean);
+      assert.deepEqual(reviews.map(item => [item.attemptId, item.outcome]), [["repair-2", "unconfirmed"], ["normal-1", "unconfirmed"]]);
+      assert.deepEqual(parent.activeSubtaskIds, []);
+      assert.ok(parent.subTasks.every(item => item.summary === "隔离模拟交付"));
+      assert.ok(report.restart.originalMessageIds.every(id => taskMessageIds(home, task, current.sessionId).includes(id)));
+      report.automaticWake = { elapsedMs, orphanReviews: reviews.map(item => item.attemptId) };
+      fs.writeFileSync(path.join(root, "open-group.json"), JSON.stringify({ taskId: task.id }));
+      const recovered = await bindGroupEditor(browser, port, extensionId, task.id);
+      groupSession = recovered.session;
+      groupEvaluate = recovered.evaluate;
+      await waitUntil(() => groupEvaluate(`(() => { const button = document.querySelector('[data-action="stopTask"]:not(:disabled)'); if (!button) return false; button.click(); return true; })()`), "stop recovered task", 15000);
+      const stopped = await waitUntil(() => listTasks(home).find(item => item.id === task.id && item.status === "stopped" && item.userStopSource === "group-chat"), "manual stop of recovered main", 15000);
+      fs.writeFileSync(path.join(root, "release-continue"), "release\n");
+      const settled = await waitForLedgerWriters(root);
+      assert.ok(settled.ok, settled.reason);
+      report.mainCalls = { final: readFixtureLedger(root) };
+      report.automaticWake.stopSource = stopped.userStopSource;
+      report.assertions = { ...report.automaticWake, mainContinueCalls: report.mainCalls.final.continueCalls, sessionRestored: true };
+      assert.deepEqual(pageErrors(groupSession), []);
+      return;
     }
     const identity = await groupEvaluate(`(() => ({
       taskId: document.body?.getAttribute("data-task-id") || "",
@@ -1379,7 +1507,7 @@ async function runGroupContinueHost(options) {
   }, null, 2));
   const port = await freePort();
   const testEntry = path.join(root, "extension-host-test.js");
-  const entrySource = testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication: options.restartApplication });
+  const entrySource = testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication: options.restartApplication, automaticWake: options.automaticWake });
   if (restoreEditor) {
     const driver = path.join(extensions, "fixture.loop-reload-driver-1.0.0");
     fs.mkdirSync(driver, { recursive: true });
@@ -1405,7 +1533,8 @@ async function runGroupContinueHost(options) {
   });
   const args = [
     "--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry",
-    "--disable-workspace-trust", "--use-inmemory-secretstorage", "--log=trace", "--enable-logging=stderr",
+    "--disable-workspace-trust", ...smokeSecretStorageArgs(), "--log=trace", "--enable-logging=stderr",
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
     `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--remote-allow-origins=${debugAllowOrigin(port)}`,
     `--user-data-dir=${userData}`, `--extensions-dir=${extensions}`,
     `--extensionDevelopmentPath=${candidate}`, ...(restoreEditor ? [] : [`--extensionTestsPath=${testEntry}`]), workspace,
@@ -1461,7 +1590,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake });
     report.ok = true;
   } catch (error) {
     report.ok = false;
@@ -1486,6 +1615,7 @@ async function runGroupContinueHost(options) {
       report.pluginError = report.hostNotes.pluginErrors;
     }
     const exitGate = assessGroupContinuePass({
+      automaticWake: report.automaticWake,
       repeat: report.repeat,
       continueCalls: report.mainCalls?.final?.continueCalls,
       ledgerMissing: report.mainCalls?.final?.missing === true,
@@ -1503,7 +1633,7 @@ async function runGroupContinueHost(options) {
     const evidenceDir = options.evidenceDir || path.join(product, ".tmp/loop-plus-protocol-regression");
     fs.mkdirSync(evidenceDir, { recursive: true });
     const portable = { ...report, root: retain ? "<retained>" : "removed" };
-    const scenario = options.crashApplication ? "group-continue-crash" : options.dropMainTab ? "group-continue-restart-missing-main" : options.restartApplication ? "group-continue-restart" : options.reloadWindow ? "group-continue-reload" : "group-continue";
+    const scenario = options.automaticWake ? "group-watchdog-crash" : options.crashApplication ? "group-continue-crash" : options.dropMainTab ? "group-continue-restart-missing-main" : options.restartApplication ? "group-continue-restart" : options.reloadWindow ? "group-continue-reload" : "group-continue";
     fs.writeFileSync(path.join(evidenceDir, `${scenario}-last.json`), `${JSON.stringify(portable, null, 2)}\n`);
     if (!retain) fs.rmSync(root, { recursive: true, force: true });
     report.rootRemoved = !fs.existsSync(root);
@@ -1512,6 +1642,7 @@ async function runGroupContinueHost(options) {
 }
 
 module.exports = {
+  freePort, debugAllowOrigin, connect, bindGroupEditor, waitForTarget, attach, testEntrySource, bindFrame, confirmAcceptancePlan,
   CONTINUE_MARKER,
   ROOT_PROMPT,
   aggregateFixtureLedger,

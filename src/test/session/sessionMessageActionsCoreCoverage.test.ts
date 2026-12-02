@@ -121,7 +121,7 @@ type PromptCalls = {
   runPrompt: Array<{ input: PromptRunInputForPanel; targetTabId: string | null | undefined }>;
   runLoopPrompt: Array<{
     input: PromptRunInputForPanel;
-    options: { targetTabId?: string | null; resumeTaskId?: string | null; resumeRequested?: boolean };
+    options: { targetTabId?: string | null; resumeTaskId?: string | null; resumeCandidate?: LoopTaskRecord; resumeRequested?: boolean };
   }>;
   wakeMain: Array<{
     context: LoopSubtaskConversationContextForPanel;
@@ -619,6 +619,7 @@ test("routes Loop prompts with explicit mode and resume metadata without replaci
     options: {
       targetTabId: "loop-tab",
       resumeTaskId: "resumed-task",
+      resumeCandidate: { id: "resumed-task" } as LoopTaskRecord,
       resumeRequested: true,
     },
   }]);
@@ -652,6 +653,7 @@ test("continues an interrupted Loop main task from ordinary main tab input", asy
   assert.deepEqual(calls.runLoopPrompt[0]?.options, {
     targetTabId: "loop-main-tab",
     resumeTaskId: "interrupted-task",
+    resumeCandidate: { id: "interrupted-task" },
     resumeRequested: true,
   });
 });
@@ -672,7 +674,7 @@ test("主对话发送继续时将原主 Tab 和暂停任务一起交给 Loop+ �
   await handleSendPromptMessage({ type: "sendPrompt", requestId: "resume-plus", prompt: "继续",
     tabId: mainTab, interactiveMode: "loop_plus" }, deps);
   assert.deepEqual(calls.runLoopPrompt.map(call => call.options), [
-    { targetTabId: mainTab, resumeTaskId: "paused-plus", resumeRequested: true, schedulingMode: "event_driven" },
+    { targetTabId: mainTab, resumeTaskId: "paused-plus", resumeCandidate: { id: "paused-plus", status: "error", schedulingMode: "event_driven" }, resumeRequested: true, schedulingMode: "event_driven" },
   ]);
   assert.equal(calls.runPrompt.length, 0);
   assert.deepEqual(settlements, [{ type: "promptSubmissionSettled", requestId: "resume-plus", tabId: mainTab }]);
@@ -873,6 +875,40 @@ test("treats prototype names, near misses, and retired setting keys as side-effe
     assert.equal(state.workspaceSettings, originalSettings, key);
     assert.deepEqual(state.workspaceSettings, {}, key);
   }
+});
+
+test("reports clone review save failures and refreshes the host-authoritative preference", async () => {
+  const { deps, calls } = createSettingHarness();
+  const errors: Array<[string, string]> = [];
+  let persistedValue = true;
+  let attempts = 0;
+  deps.updateStoredToolSettings = (patch) => {
+    calls.toolSettings.push(patch);
+    attempts += 1;
+    if (attempts === 1) return false;
+    persistedValue = patch.loopPlusCloneReviewEnabled === true;
+    return true;
+  };
+  deps.showWebviewError = (title, message) => errors.push([title, String(message)]);
+
+  await handleUpdateSettingMessage({
+    type: "updateSetting",
+    key: "loopPlusCloneReviewEnabled",
+    value: false,
+  }, deps);
+
+  assert.deepEqual(calls.toolSettings, [{ loopPlusCloneReviewEnabled: false }]);
+  assert.deepEqual(errors, [[
+    "工具设置",
+    "并行验收设置保存失败，已恢复上次保存的值，请重试。",
+  ]]);
+  await handleUpdateSettingMessage({
+    type: "updateSetting",
+    key: "loopPlusCloneReviewEnabled",
+    value: true,
+  }, deps);
+  assert.equal(persistedValue, true);
+  assert.equal(calls.postPanelState, 2);
 });
 
 test("refreshes role object payloads even when invalid but ignores all non-object payloads", async () => {

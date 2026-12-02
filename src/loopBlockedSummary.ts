@@ -10,7 +10,8 @@ function blockerSummaryInstruction(mode: "classic" | "event_driven"): string {
       ? "当前结论说明子任务多次尝试仍无法解决问题，触发熔断，整体任务尚未完成；再说明问题能否恢复，或有事实依据表明按当前要求无法完成。信息不足就明确不能判断，不把暂时缺权限、资料或环境说成永远不可能，不编造尝试次数或结果。"
       : "当前结论用一句话说明哪个交付遇到了什么实际限制。最终阻塞的 blocker.constraintSource 须引用原始或补充需求、适用的项目规则、实际权限拒绝或可复核的技术事实，并解释为什么该限制对目标本身仍然成立。先前计划、子任务自行要求的凭据或澄清超时本身不能证明这一点。",
     "原因逐项对应未完成的用户要求，说明卡在哪一步、为什么无法继续和已知证据；涉及错误码时先用人话解释含义，再保留必要的原始证据。不要编造检查结果。",
-    "blocked 必须包含 blocker 诊断对象：kind=recoverable 或 impossible；cause 为具体卡点及因果解释；affectedRequirements、evidence、attempts 都是非空字符串数组，分别列未完成要求、实际证据、已尝试动作与结果。没有尝试须说明原因，证据不足须明确未知，不能声称已验证。宿主根据该对象统一生成 finalSummary，不能只写一句话或只提供 Markdown。",
+    `blocked 必须包含 blocker 诊断对象：kind=${mode === "classic" ? "recoverable 或 impossible" : "recoverable、impossible 或 admin_required"}；cause 为具体卡点及因果解释；affectedRequirements、evidence、attempts 都是非空字符串数组，分别列未完成要求、实际证据、已尝试动作与结果。没有尝试须说明原因，证据不足须明确未知，不能声称已验证。宿主根据该对象统一生成 finalSummary，不能只写一句话或只提供 Markdown。`,
+    ...(mode === "event_driven" ? ["只有剩余工作必须由 Loop+ 管理员介入才能推进时才用 admin_required。用 constraintSource 说明为什么主任务无法自行处理，在 nextSteps 写明管理员要做什么、如何验证，并填写 resumeCondition；不要提供 recoveryOptions。普通用户选择用 clarify，临时错误或可自行修复的事项不属于管理员阻塞。宿主最终确认该类型后，巡检不会自动继续。"] : []),
     "blocker.nextSteps 只列不做就无法继续的事项，一条能说清就只写一条。每项必须有 owner（谁处理）、action（用一句话直说要做什么）、verification（简短确认方法）。recoverable 至少一项，并用 resumeCondition 简短说明达到什么结果即可继续；impossible 必须用 alternatives 说明可行替代方案、需调整的约束或无可行路径的依据，nextSteps 可为空。",
     "在判定熔断前，先根据已有证据判断能否在现有授权内安全修复、使用项目已有工具或推进独立剩余工作。能自行处理的继续执行或派发修复子任务；确需用户选择、授权或补充需求时优先 clarify。不得因单个检查失败就结束整体任务，也不得降低验收要求、绕过权限或无限重试。",
     ...(mode === "classic" ? ["经典 Loop 根据子任务报告判断，缺证据先续接来源子任务补说明，不要求主模型自行验收。"] : []),

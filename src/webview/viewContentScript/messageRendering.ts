@@ -1694,6 +1694,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         if (!tab) {
           return false;
         }
+        if (tab.loopTaskRole === "main" && tab.loopTaskRunning === true) return true;
         if (
           typeof runningFlowStoppedTabIds !== "undefined"
           && runningFlowStoppedTabIds
@@ -1705,10 +1706,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         return Boolean(
           isTabRunning(tab.id)
           || (tab.loopTaskRole === "subtask" && tab.loopSubtaskRunning === true)
-          || (
-            isLoopMainTab(tab)
-            && (tab.loopTaskRunning === true || tab.loopTaskStatus === "running")
-          )
+          || (tab.loopTaskRunning === undefined && isLoopMainTab(tab) && tab.loopTaskStatus === "running")
         );
       }
 
@@ -1770,51 +1768,26 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         });
       }
 
-      function startConversationTabRunningFlow(tabIds) {
-        const ids = Array.isArray(tabIds) ? tabIds : [];
-        let changed = false;
-        ids.forEach((tabId) => {
-          if (!tabId || typeof tabId !== "string" || !getConversationTabSummary(tabId)) {
-            return;
+      function applyConversationTabRunningFlows(flows, requestedAt = 0) {
+        if (!Array.isArray(flows)) return;
+        for (const flow of flows) {
+          const tab = getConversationTabSummary(flow.tabId);
+          if (!tab || (tab.loopTaskId ?? null) !== flow.loopTaskId || (tab.loopTaskRole ?? null) !== flow.taskRole) continue;
+          const startedAt = getTabRunStartedAt(tab.id);
+          if (flow.turn === "stop" && requestedAt > 0 && startedAt > requestedAt) continue;
+          if (typeof flow.mainTaskRunning === "boolean") tab.loopTaskRunning = flow.mainTaskRunning;
+          if (flow.mainTaskRunning || flow.turn === "start") runningFlowStoppedTabIds.delete(tab.id);
+          if (flow.turn === "start" && !isTabRunning(tab.id)) {
+            runningTabStartedAtById[tab.id] = Date.now();
+            const runtimeState = getConversationRuntimeState(tab.id);
+            runtimeState.lastRunStatus = "start";
+            runtimeState.lastRunStatusMessage = "";
+          } else if (flow.turn === "stop") {
+            delete runningTabStartedAtById[tab.id];
+            if (!flow.mainTaskRunning) runningFlowStoppedTabIds.add(tab.id);
           }
-          if (runningFlowStoppedTabIds.delete(tabId)) {
-            changed = true;
-          }
-          if (typeof runningTabStartedAtById[tabId] !== "number") {
-            runningTabStartedAtById[tabId] = Date.now();
-            const runtimeState = getConversationRuntimeState(tabId);
-            if (runtimeState) {
-              runtimeState.lastRunStatus = "start";
-              runtimeState.lastRunStatusMessage = "";
-            }
-            changed = true;
-          }
-        });
-        if (!changed) {
-          syncConversationTabRunningFlowWatch();
-          return;
         }
-        renderConversationTabs();
         syncRunningStateForActiveTab();
-        syncConversationTabRunningFlowWatch();
-      }
-
-      function stopConversationTabRunningFlow(tabIds, requestedAt = 0) {
-        const ids = Array.isArray(tabIds) ? tabIds : [];
-        ids.forEach((tabId) => {
-          if (!tabId || typeof tabId !== "string") {
-            return;
-          }
-          const startedAt = runningTabStartedAtById[tabId];
-          if (requestedAt > 0 && typeof startedAt === "number" && startedAt > requestedAt) {
-            return;
-          }
-          delete runningTabStartedAtById[tabId];
-          runningFlowStoppedTabIds.add(tabId);
-        });
-        renderConversationTabs();
-        syncRunningStateForActiveTab();
-        syncConversationTabRunningFlowWatch();
       }
 
       function isConversationTabBusy(tabId) {
@@ -2398,8 +2371,15 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           if (isActive) {
             tabItem.classList.add("active");
           }
+          const mainTaskStatus = tab.loopTaskRole === "main" ? tab.loopTaskStatus : undefined;
           if (isConversationTabRunning(tab)) {
             tabItem.classList.add("running");
+          } else if (mainTaskStatus === "completed") {
+            tabItem.classList.add("completed");
+            tabItem.setAttribute("aria-description", t("conversationTabTaskCompleted"));
+          } else if (mainTaskStatus === "needs-review") {
+            tabItem.classList.add("errored");
+            tabItem.setAttribute("aria-description", t("conversationTabTaskBlocked"));
           } else if (isTabErrored(tab.id)) {
             tabItem.classList.add("errored");
           }

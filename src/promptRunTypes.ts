@@ -17,7 +17,10 @@ export type LoopPlusFinalAssistantHandoff = {
 export type PromptRunInput = {
   loopPlusMainAdmission?: { isParentInactive: () => boolean; onRunOpened: () => void };
   loopPlusNativeFinalObserved?: () => void;
+  loopPlusNativeSubtaskFinalObserved?: () => void;
   loopPlusFinalAssistantHandoff?: (handoff: LoopPlusFinalAssistantHandoff) => void;
+  loopPlusReviewScope?: import("./loopPlusReviewScope").LoopPlusReviewScope;
+  loopPlusReviewBinding?: true;
   loopPlusMainRuntime?: {
     onUnexpectedExit: (nativeSessionId: string) => void;
     recovery?: {

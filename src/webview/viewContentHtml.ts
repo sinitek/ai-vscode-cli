@@ -650,6 +650,8 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                   </label>
                 </div>`).join("\n")}
               </section>
+            </div>
+            <div id="toolSettingsAiTaskPanel" class="tool-settings-panel" role="tabpanel" aria-labelledby="toolSettingsAiTaskTab">
               <section id="taskModesCard" class="tool-settings-card">
                 <div class="tool-settings-label">${i18n.toolSettingsModesLabel}</div>
                 ${[["loopEnabled", i18n.toolSettingsLoopEnabled], ["loopPlusEnabled", i18n.toolSettingsLoopPlusEnabled]].map(([key, label]) => `                <div class="tool-settings-row">
@@ -657,8 +659,13 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                   <label class="debug-toggle"><input type="checkbox" id="${key}" aria-label="${label}" /></label>
                 </div>`).join("\n")}
               </section>
-            </div>
-            <div id="toolSettingsAiTaskPanel" class="tool-settings-panel" role="tabpanel" aria-labelledby="toolSettingsAiTaskTab">
+              <section class="tool-settings-card">
+                <div class="tool-settings-row">
+                  <label class="tool-settings-label" for="loopPlusCloneReviewEnabled">${i18n.toolSettingsLoopPlusCloneReviewLabel}</label>
+                  <input type="checkbox" id="loopPlusCloneReviewEnabled" checked aria-describedby="loopPlusCloneReviewNote" />
+                </div>
+                <div id="loopPlusCloneReviewNote" class="tool-settings-note">${i18n.toolSettingsLoopPlusCloneReviewNote}</div>
+              </section>
               <section class="tool-settings-card tool-settings-row" data-mode-requirement="loop-or-loop-plus">
                 <label class="tool-settings-label" for="newTaskInteractiveMode">${i18n.toolSettingsNewTaskInteractiveModeLabel}</label>
                 <select id="newTaskInteractiveMode" class="thinking-select">
@@ -666,6 +673,37 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                   <option value="loop">${i18n.interactiveModeLoop}</option>
                   <option value="loop_plus">${i18n.interactiveModeLoopPlus}</option>
                 </select>
+              </section>
+              <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
+                <div class="tool-settings-row">
+                  <label class="tool-settings-label" for="loopGroupChatMessageLimit">${i18n.toolSettingsLoopGroupChatMessageLimitLabel}</label>
+                  <input
+                    type="number"
+                    id="loopGroupChatMessageLimit"
+                    class="tool-settings-number"
+                    min="${CHAT_MESSAGE_LIMIT_MIN}"
+                    max="${CHAT_MESSAGE_LIMIT_MAX}"
+                    step="1"
+                    value="${LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT}"
+                    aria-describedby="loopGroupChatMessageLimitNote"
+                  />
+                </div>
+                <div id="loopGroupChatMessageLimitNote" class="tool-settings-note">${i18n.toolSettingsLoopGroupChatMessageLimitNote}</div>
+              </section>
+              <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
+                <div class="tool-settings-row">
+                  <div class="tool-settings-label">${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}</div>
+                  <input
+                    type="number"
+                    id="loopPlusDecisionSubtaskMax"
+                    class="tool-settings-number"
+                    min="${LOOP_PLUS_DECISION_SUBTASK_MIN}"
+                    max="${LOOP_PLUS_DECISION_SUBTASK_LIMIT}"
+                    step="1"
+                    title="${i18n.toolSettingsLoopPlusDecisionSubtaskMaxTitle}"
+                    aria-label="${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}"
+                  />
+                </div>
               </section>
               <section class="tool-settings-card">
                 <div class="tool-settings-row">
@@ -717,22 +755,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                 </div>
                 <div id="chatMessageLimitNote" class="tool-settings-note">${i18n.toolSettingsChatMessageLimitNote}</div>
               </section>
-              <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
-                <div class="tool-settings-row">
-                  <label class="tool-settings-label" for="loopGroupChatMessageLimit">${i18n.toolSettingsLoopGroupChatMessageLimitLabel}</label>
-                  <input
-                    type="number"
-                    id="loopGroupChatMessageLimit"
-                    class="tool-settings-number"
-                    min="${CHAT_MESSAGE_LIMIT_MIN}"
-                    max="${CHAT_MESSAGE_LIMIT_MAX}"
-                    step="1"
-                    value="${LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT}"
-                    aria-describedby="loopGroupChatMessageLimitNote"
-                  />
-                </div>
-                <div id="loopGroupChatMessageLimitNote" class="tool-settings-note">${i18n.toolSettingsLoopGroupChatMessageLimitNote}</div>
-              </section>
               <section class="tool-settings-card">
                 <div class="tool-settings-row">
                   <div class="tool-settings-label">${i18n.toolSettingsHideInstructionBubblesLabel}</div>
@@ -742,22 +764,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                   </label>
                 </div>
                 <div id="hideInstructionBubblesNote" class="tool-settings-note">${i18n.toolSettingsHideInstructionBubblesNote}</div>
-              </section>
-              </section>
-              <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
-                <div class="tool-settings-row">
-                  <div class="tool-settings-label">${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}</div>
-                  <input
-                    type="number"
-                    id="loopPlusDecisionSubtaskMax"
-                    class="tool-settings-number"
-                    min="${LOOP_PLUS_DECISION_SUBTASK_MIN}"
-                    max="${LOOP_PLUS_DECISION_SUBTASK_LIMIT}"
-                    step="1"
-                    title="${i18n.toolSettingsLoopPlusDecisionSubtaskMaxTitle}"
-                    aria-label="${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}"
-                  />
-                </div>
               </section>
             </div>
             <div id="toolSettingsWorkspacePanel" class="tool-settings-panel" role="tabpanel" aria-labelledby="toolSettingsWorkspaceTab">

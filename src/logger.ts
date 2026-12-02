@@ -12,6 +12,22 @@ const logWriteQueues = new Map<string, Promise<void>>();
 
 const ENV_REDACT_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH)/i;
 const MAX_LOG_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+const LOOP_PLUS_RECOVERY_EVENTS = new Set([
+  "loop-plus-host-lifecycle",
+  "loop-plus-host-ownership",
+  "loop-plus-main-recovery-patrol",
+  "loop-plus-main-recovery-deferred",
+  "loop-plus-main-recovery-started",
+  "loop-plus-runtime-reconciled",
+]);
+const LOOP_PLUS_RECOVERY_FIELDS = new Set([
+  "action", "version", "pid", "taskId", "change", "stage", "reason", "recoveryWindow", "taskStatus",
+  "runtimeInterrupted", "hasRuntime", "runtimeActivity", "ownerClaimed", "ownerPid", "lockAgeMs", "tabActivity",
+  "candidateCount", "activeCount", "errorType", "phase", "interruptedAt", "manualStop", "idMatches",
+  "workspaceMatches", "eventDriven", "identityRetired", "cliMatches", "sessionMatches", "targetIsMain",
+  "tabsScanned", "excludedSubtaskTabs", "missingTaskIdentity", "roleMismatch", "staleTaskBinding",
+  "source", "previousStatus", "nextStatus", "alreadyOwned", "activeSubtaskCount", "previousUpdatedAt",
+]);
 
 export async function initLogger(): Promise<void> {
   const logsDir = resolveLogsDir();
@@ -66,6 +82,16 @@ export async function logError(message: string, data?: unknown): Promise<void> {
 
 export async function logEssential(message: string, data?: unknown): Promise<void> {
   await logInfo(message, data);
+}
+
+export async function logLoopPlusRecoveryDiagnostic(event: string, data: Record<string, unknown>): Promise<void> {
+  if (!LOOP_PLUS_RECOVERY_EVENTS.has(event)) return;
+  const fields = Object.fromEntries(Object.entries(data).filter(([key, value]) => {
+    if (!LOOP_PLUS_RECOVERY_FIELDS.has(key)) return false;
+    if (typeof value === "string") return value.length <= (key === "taskId" ? 256 : 128);
+    return typeof value === "number" || typeof value === "boolean";
+  }));
+  await appendLog("INFO", event, fields, true);
 }
 
 export async function writePerformanceLog(entry: PerformanceEntry): Promise<void> {
@@ -253,12 +279,13 @@ export async function logCliInteractiveOutput(
 async function appendLog(
   level: "DEBUG" | "INFO" | "ERROR",
   message: string,
-  data?: unknown
+  data?: unknown,
+  persistWhenDebugDisabled = false
 ): Promise<void> {
   if (!logsDirPath) {
     return;
   }
-  if (!debugLoggingEnabled && level !== "ERROR") {
+  if (!debugLoggingEnabled && level !== "ERROR" && !persistWhenDebugDisabled) {
     return;
   }
   const time = new Date().toISOString();

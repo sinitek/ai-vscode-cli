@@ -164,6 +164,22 @@ test("spawn failure without a PID never dispatches or schedules escalation", () 
   assert.equal(f.child.listenerCount("error"), 0);
 });
 
+for (const platform of ["linux", "win32"] as const) {
+  test(`invalid PIDs cause no stop dispatch or escalation timer on ${platform}`, () => {
+    for (const pid of [-7, 2.5]) {
+      const f = fixture(platform, pid);
+      f.controller.shutdown();
+      assert.equal(f.controller.kill(), false);
+      assert.equal(f.controller.kill("SIGKILL"), false);
+      f.advance(5000);
+      assert.deepEqual(f.groupSignals, []);
+      assert.deepEqual(f.childSignals, []);
+      assert.deepEqual(f.taskkills, []);
+      assert.equal(f.created, 0);
+    }
+  });
+}
+
 test("a post-spawn error does not suppress the one necessary escalation", () => {
   const f = fixture();
   f.child.emit("spawn");

@@ -16,6 +16,7 @@ import {
   resolveGlobalHumanInteractionEnabled,
   resolveHumanInteractionTimeoutMinutes,
   resolveLongTermMemoryEnabled,
+  resolveLoopPlusCloneReviewEnabled,
   resolveNewTaskInteractiveMode,
   resolveNextEnabledCli,
   resolveNotificationSettings,
@@ -44,6 +45,38 @@ test("group chat message limit is independent and safely normalizes global setti
       chatMessageLimit: 500, loopGroupChatMessageLimit: expected, debug: true,
     });
   }
+});
+
+test("Loop+ clone review defaults on and keeps only explicitly stored booleans", () => {
+  assert.equal(resolveLoopPlusCloneReviewEnabled(normalizeToolSettings({}).loopPlusCloneReviewEnabled), true);
+  for (const value of [undefined, null, "false", 0, {}]) {
+    assert.equal(resolveLoopPlusCloneReviewEnabled(normalizeToolSettings({ loopPlusCloneReviewEnabled: value }).loopPlusCloneReviewEnabled), true);
+  }
+  for (const value of [false, true]) {
+    assert.deepEqual(normalizeToolSettings({ loopPlusCloneReviewEnabled: value, debug: true }), {
+      loopPlusCloneReviewEnabled: value, debug: true,
+    });
+  }
+});
+
+test("Loop+ clone review is persisted globally and restored by a fresh read", (context) => {
+  const temporaryHome = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-clone-review-settings-"));
+  context.after(() => fs.rmSync(temporaryHome, { recursive: true, force: true }));
+  const script = `
+    const assert = require("node:assert/strict");
+    const fs = require("node:fs");
+    require("node:os").homedir = () => ${JSON.stringify(temporaryHome)};
+    const settingsPath = ${JSON.stringify(path.resolve(__dirname, "../../toolSettings.js"))};
+    for (const enabled of [false, true]) {
+      const settings = require(settingsPath);
+      settings.updateToolSettings({ loopPlusCloneReviewEnabled: enabled });
+      assert.equal(JSON.parse(fs.readFileSync(settings.getToolSettingsFilePath(), "utf8")).loopPlusCloneReviewEnabled, enabled);
+      delete require.cache[require.resolve(settingsPath)];
+      assert.equal(require(settingsPath).readToolSettings().loopPlusCloneReviewEnabled, enabled);
+    }
+  `;
+  const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
 test("instruction bubble visibility accepts only booleans and keeps old settings compatible", () => {

@@ -28,6 +28,7 @@ export const LOOP_MODEL_SWITCH_SCRIPT = `
         const backdrop = document.getElementById("modelSwitchBackdrop");
         const confirm = document.getElementById("modelSwitchConfirm");
         const error = document.getElementById("modelSwitchError");
+        let lastFieldsSource = document.getElementById("modelSwitchFields").outerHTML;
         let pending = false;
         let generation = PANEL_GENERATION;
         let opener = null;
@@ -125,12 +126,16 @@ export const LOOP_MODEL_SWITCH_SCRIPT = `
           if (message?.type !== "loopGroupChatChat:contentPatch" || typeof message.modelSwitchHtml !== "string") return;
           if (typeof message.generation !== "number" || message.generation < generation) return;
           generation = message.generation;
+          if (lastFieldsSource === message.modelSwitchHtml) return;
           const current = document.getElementById("modelSwitchFields");
           const holder = document.createElement("div");
           holder.innerHTML = message.modelSwitchHtml;
           const next = holder.firstElementChild;
           if (!current || !next) return;
-          const focusedId = document.activeElement?.id;
+          const unchanged = next.outerHTML === lastFieldsSource;
+          lastFieldsSource = message.modelSwitchHtml;
+          if (unchanged) return;
+          const focusedId = current.contains(document.activeElement) ? document.activeElement.id : null;
           if (backdrop.classList.contains("visible")) {
             current.querySelectorAll("[data-model-role]").forEach((select) => {
               const replacement = next.querySelector('[data-model-role="' + select.dataset.modelRole + '"]');
@@ -144,7 +149,7 @@ export const LOOP_MODEL_SWITCH_SCRIPT = `
           }
           current.replaceWith(next);
           updateError();
-          if (focusedId) document.getElementById(focusedId)?.focus();
+          if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
         });
       })();
 `;

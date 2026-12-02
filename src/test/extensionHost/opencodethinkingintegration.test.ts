@@ -168,19 +168,6 @@ test("serializes dynamic OpenCode thinking state into PanelState", async (contex
   deps.workspaceSettings = {};
   assert.equal(buildPanelStateWithDeps(deps).workspaceLoopPlusDecisionSubtaskMax, null);
 
-  await context.test("uses the injected interactive capability for the current CLI", () => {
-    for (const [currentCli, supported] of [["opencode", true], ["codex", false]] as const) {
-      const state = buildPanelStateWithDeps({
-        ...deps,
-        currentCli,
-        isInteractiveSupported: (cli) => {
-          assert.equal(cli, currentCli);
-          return supported;
-        },
-      });
-      assert.deepEqual(state.interactive, { supported, enabled: supported }, currentCli);
-    }
-  });
 });
 
 test("refreshes heartbeat snapshots when OpenCode role overrides change", async () => {

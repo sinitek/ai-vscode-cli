@@ -2,16 +2,19 @@ import { setTimeout as delay } from "timers/promises";
 import type { LoopTaskRecord, LoopTaskStoreReadOptions } from "../loopTaskStore";
 import type { PromptRunInput } from "../promptRunTypes";
 import { loopPlusMainFailure } from "../loopMainFailure";
+import { hasRetiredDepartmentIdentity as hasRetiredLoopPlusIdentity } from "../retiredDepartmentIdentity";
 
 type ReadTask = (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
 type MainAdmission = NonNullable<PromptRunInput["loopPlusMainAdmission"]> & { hasOpened: () => boolean };
 
 class IdentityLockPresent extends Error {}
 
+export { hasRetiredLoopPlusIdentity };
+
 function readParent(readTask: ReadTask, taskId: string): LoopTaskRecord {
   let busy = false;
   const task = readTask(taskId, { onUnavailable: (reason) => { busy = reason === "identity-lock-present"; } });
-  if (task?.id === taskId) return task;
+  if (task?.id === taskId && !hasRetiredLoopPlusIdentity(task)) return task;
   if (busy) throw new IdentityLockPresent();
   throw loopPlusMainFailure("LOOP_PLUS_PARENT_UNAVAILABLE");
 }
@@ -19,7 +22,8 @@ function readParent(readTask: ReadTask, taskId: string): LoopTaskRecord {
 export const loopPlusIdentityRetryDelaysMs = [50, 100, 200, 400, 800, 1600, 2400, 2400, 2400];
 
 export function sameLoopPlusMainParent(original: LoopTaskRecord, current: LoopTaskRecord): boolean {
-  return original.id === current.id && original.taskStoreFile === current.taskStoreFile
+  return !hasRetiredLoopPlusIdentity(original) && !hasRetiredLoopPlusIdentity(current)
+    && original.id === current.id && original.taskStoreFile === current.taskStoreFile
     && original.workspaceKey === current.workspaceKey && original.cli === current.cli
     && (!original.sessionId || original.sessionId === current.sessionId)
     && original.schedulingMode === current.schedulingMode;
@@ -44,7 +48,7 @@ export async function withLoopPlusMainAdmission(
         if (signal.aborted || refusal) return true;
         try {
           const current = readParent(readTask, taskId);
-          if (!sameLoopPlusMainParent(parent, current) || current.status !== "running") throw loopPlusMainFailure("LOOP_PLUS_PARENT_UNAVAILABLE");
+          if (!sameLoopPlusMainParent(parent, current) || current.status !== "running" || current.userStopSource) throw loopPlusMainFailure("LOOP_PLUS_PARENT_UNAVAILABLE");
           return false;
         } catch (error) {
           refusal = error;

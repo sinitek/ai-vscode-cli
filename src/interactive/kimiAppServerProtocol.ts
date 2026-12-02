@@ -740,7 +740,6 @@ export function planKimiProcessTreeStop(
   pid: number,
   stage: "initial" | "escalate" = "initial",
 ): KimiProcessStopStep | null {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
   return planProcessTreeStop(platform, pid, stage);
 }
 

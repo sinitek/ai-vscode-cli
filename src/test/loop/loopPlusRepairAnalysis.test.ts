@@ -1,0 +1,88 @@
+import test = require("node:test");
+import assert = require("node:assert/strict");
+import {
+  collectLoopPlusReviewHistory,
+  requiresLoopPlusRepairAnalysis,
+} from "../../loopPlusRepairAnalysis";
+import { parseLoopPlusDecisionWithFeedback } from "../../loopPlusDecision";
+import type { LoopPlusReviewItem, LoopPlusSeenAttempt } from "../../loopPlusScheduler";
+import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+
+function failedAttempt(subtaskId: string, attemptId: string): LoopPlusSeenAttempt {
+  return {
+    subtaskId, attemptId, disposition: "reviewed", outcome: "completed", acceptance: "failed",
+    acceptanceReason: `${attemptId} 的失败原因`, repairGuidance: `${attemptId} 的修复方向`,
+  };
+}
+
+function currentReview(subtaskId: string, attemptId: string): LoopPlusReviewItem {
+  return { eventId: `event-${attemptId}`, subtaskId, attemptId, outcome: "completed", detail: "本轮待验收" };
+}
+
+test("repeated failure history counts committed failures for the same subtask only", () => {
+  assert.equal(requiresLoopPlusRepairAnalysis(3), false);
+  assert.equal(requiresLoopPlusRepairAnalysis(4), true);
+  const attempts = [
+    failedAttempt("same", "first"),
+    failedAttempt("other", "unrelated"),
+    failedAttempt("same", "second"),
+    failedAttempt("same", "third"),
+    failedAttempt("same", "fourth"),
+    { ...failedAttempt("same", "current"), disposition: "finished" as const },
+  ];
+  const [history] = collectLoopPlusReviewHistory([currentReview("same", "current")], attempts);
+  assert.equal(history.priorAcceptanceFailures, 4);
+  assert.deepEqual(history.recentFailures?.map(item => item.attemptId), ["second", "third", "fourth"]);
+
+  const belowThreshold = collectLoopPlusReviewHistory(
+    [currentReview("same", "next")],
+    [attempts[0], attempts[1], attempts[2], attempts[3], { ...failedAttempt("same", "next"), disposition: "finished" }],
+  );
+  assert.equal(belowThreshold[0].priorAcceptanceFailures, undefined);
+  assert.equal(belowThreshold[0].attemptId, "next");
+});
+
+test("a fifth failed acceptance requires and delivers specific repair analysis", () => {
+  const eventId = "event-fifth";
+  const history = [{
+    eventId, subtaskId: "same", attemptId: "fifth",
+    priorAcceptanceFailures: 4,
+    recentFailures: [{ attemptId: "fourth", reason: "遗漏了空结果分支", guidance: "增加返回值空值判断" }],
+  }];
+  const base = {
+    status: "accept",
+    reviewEventId: eventId,
+    reviews: [{
+      reviewEventId: eventId,
+      acceptance: "failed",
+      reason: "空结果仍触发异常",
+      repairGuidance: "先检查空结果分支并增加对应处理，再运行空结果回归用例。",
+      checks: loopPlusAcceptanceChecksFixture(),
+    }],
+  };
+  const options = {
+    requireAcceptanceFeedback: true,
+    frozenReviewEventIds: [eventId],
+    frozenReviewSubtasks: [{ eventId, subtaskId: "same" }],
+    frozenReviewHistory: history,
+  };
+  const missing = parseLoopPlusDecisionWithFeedback(JSON.stringify(base), options);
+  assert.equal(missing.decision, null);
+  assert.match(missing.rejectionReason ?? "", /至少四次正式验收失败/u);
+
+  const detailed = parseLoopPlusDecisionWithFeedback(JSON.stringify({
+    ...base,
+    reviews: [{
+      ...base.reviews[0],
+      repairAnalysis: {
+        requirementGap: "需求要求空结果返回空数组；实际在 map 调用处抛出 TypeError，最近回归已复现。",
+        failedApproach: "上轮只加了入口判空，内部转换仍接收 null；核对调用链可确认转换函数缺少空值归一化。",
+        verification: "运行 npm test -- empty-result；空数组输入应返回 []，非空输入结果保持不变。",
+      },
+    }],
+  }), options);
+  assert.equal(detailed.decision?.reviews?.[0]?.acceptance, "failed");
+  assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /需求理解与证据/u);
+  assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /此前修复方向与根因/u);
+  assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /复验方法与预期结果/u);
+});

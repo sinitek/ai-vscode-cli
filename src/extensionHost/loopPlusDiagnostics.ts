@@ -26,6 +26,11 @@ export type {
 } from "../loopPlusInterruptionSource";
 
 const ESSENTIAL_LOOP_PLUS_RUNTIME_EVENTS = new Set([
+  "loop-plus-acceptance-withheld",
+  "loop-plus-finish-checkpointed",
+  "loop-plus-main-woken",
+  "loop-plus-orphan-queued-for-review",
+  "loop-plus-main-wake-deferred",
   "loop-plus-finish-ignored",
   "loop-plus-finish-failed",
   "loop-plus-report-failed",
@@ -63,7 +68,7 @@ export type LoopPlusDispatchRejectionSummary = {
 };
 
 export class LoopPlusUpdateUnconfirmedError extends Error {
-  constructor(taskId: string) {
+  constructor(taskId: string, readonly stage = "task-update") {
     super(`Loop+ task update did not commit: ${taskId}`);
   }
 }

@@ -2,6 +2,7 @@ import assert = require("node:assert/strict");
 import fs = require("fs");
 import path = require("path");
 import test = require("node:test");
+import ts = require("typescript");
 import { shouldUseClassicLoopProjectInstructions } from "../../extensionHost/promptExecutionShared";
 
 test("classic and legacy Loop subtasks load project instructions on initial execution and continuation", () => {
@@ -25,15 +26,26 @@ test("Loop+, unknown tasks and non-subtasks retain their execution policy", () =
 
 test("production Loop hosts share the dispatch setting without a separate fixed concurrency cap", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
-  const constructors = [
-    "const promptRunRuntimeHost = createPromptRunRuntimeHost(",
-    "loopOrchestrationHost = createLoopOrchestrationHost(",
-    "loopPlusRuntimeAdapter = createLoopPlusRuntimeAdapter(",
-  ];
-  for (const constructor of constructors) {
-    const wiring = source.split(constructor)[1]?.split("});")[0] ?? "";
-    assert.match(wiring, /decisionSubtaskMax:\s*\(\)\s*=>\s*getEffectiveLoopPlusDecisionSubtaskMax\(\)/u);
-    assert.doesNotMatch(wiring, /maxConcurrency:\s*(?:6\b|LOOP_PARALLEL_SUBTASK_MAX\b)/u);
+  const sourceFile = ts.createSourceFile("src/extension.ts", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const constructors = new Set([
+    "createPromptRunRuntimeHost",
+    "createLoopOrchestrationHost",
+    "createLoopPlusRuntimeAdapter",
+  ]);
+  const wiring = new Map<string, string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && constructors.has(node.expression.text)) {
+      const argument = node.arguments[0];
+      assert.ok(argument && ts.isObjectLiteralExpression(argument), `${node.expression.text} must receive a wiring object`);
+      wiring.set(node.expression.text, argument.getText(sourceFile));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  assert.deepEqual([...wiring.keys()].sort(), [...constructors].sort());
+  for (const [name, input] of wiring) {
+    assert.match(input, /decisionSubtaskMax:\s*\(\)\s*=>\s*getEffectiveLoopPlusDecisionSubtaskMax\(\)/u, name);
+    assert.doesNotMatch(input, /maxConcurrency:\s*(?:6\b|LOOP_PARALLEL_SUBTASK_MAX\b)/u, name);
   }
 });
 

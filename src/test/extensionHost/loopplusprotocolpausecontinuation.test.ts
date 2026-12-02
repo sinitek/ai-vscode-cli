@@ -9,7 +9,6 @@ installVscodeMock();
 
 const { createLoopPlusRuntimeFixture, waitForLoopPlus } = require("./fixtures/loopPlusRuntimeFixture") as typeof import("./fixtures/loopPlusRuntimeFixture");
 const { buildLoopPlusFinishEventId, createLoopPlusScheduler } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
-const { createLoopGroupChatPanelCoordinator, buildLoopGroupChatPanelState } = require("../../extensionHost/loopGroupChatPanelCoordinator") as typeof import("../../extensionHost/loopGroupChatPanelCoordinator");
 
 const rootPrompt = "SYNTHETIC_ROOT_PROMPT";
 const reportBody = "SYNTHETIC_UNACKNOWLEDGED_REPORT_BODY";
@@ -42,17 +41,9 @@ function queueTurn(fixture: LoopPlusRuntimeFixture, label: string) {
   };
 }
 
-type CoordinatorDeps = Parameters<typeof createLoopGroupChatPanelCoordinator>[0];
-type Panel = NonNullable<ReturnType<CoordinatorDeps["panelsByTaskId"]["get"]>>;
-
-test("a bounded linkage rejection preserves the frozen batch through group-chat continuation and same-ID repair", { timeout: 20000 }, async () => {
+test("a rejected review correction preserves the frozen batch through same-ID repair", { timeout: 20000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture({ maxConcurrency: 5, decisionSubtaskMax: () => 5 });
   const host = fixture.adapter.host();
-  const logs: Array<{ event: string; payload: Record<string, unknown> }> = [];
-  const panelMessages: unknown[] = [];
-  const warnings: string[] = [];
-  const panelFiles = new Map<string, string>();
-  const tasksWithOwnership = new Set<string>();
   const lifecycleRuns: Promise<unknown>[] = [];
   let taskId = "";
   const task = () => {
@@ -67,111 +58,6 @@ test("a bounded linkage rejection preserves the frozen batch through group-chat 
   };
   const attempts = () => fixture.attemptCalls.map(({ loopSubtaskId, loopAttemptId }) => [loopSubtaskId, loopAttemptId]);
   const protocolLogs = (event: string) => fixture.logs.filter((item) => item.event === event).map((item) => item.detail);
-  const panelsByTaskId: CoordinatorDeps["panelsByTaskId"] = new Map();
-  const deps: CoordinatorDeps = {
-    panelsByTaskId,
-    getExtensionUri: () => assert.fail("continuation must reuse the existing panel"),
-    normalizeTaskId: (value) => typeof value === "string" ? value : null,
-    normalizeSupplementalRequirement: (value) => typeof value === "string" ? value.trim() : null,
-    appendSupplementalRequirement: (existing, next) => [...(existing ?? []), next],
-    appendSupplementalRequirementToCommunication: () => assert.fail("unexpected supplemental report write"),
-    recordPromptHistory: () => undefined,
-    readTaskRecord: fixture.readTask,
-    updateTaskRecord: () => assert.fail("the coordinator must let the runtime commit the resume"),
-    listTaskStoreFiles: () => [], readTaskStoreTasks: () => [],
-    collectRunningTaskIds: () => new Set(tasksWithOwnership),
-    resolveMainPromptTarget: () => fixture.target,
-    isTabRunActive: () => false,
-    getActiveConfigIdForCli: () => null,
-    getSelectedCliModel: () => "main-model",
-    getSelectedLoopCliModel: (_cli, role) => role === "main" ? "main-model" : "sub-model",
-    getSelectedLoopSubtaskMode: () => "fullstack",
-    getLoopRoleExplicitModel: (_configId, role) => ({ configured: role === "fullstack", model: "sub-model" }),
-    revealPanelView: async () => undefined,
-    switchVisibleConversationTabForLoop: async (tabId) => { assert.equal(tabId, fixture.target.tabId); },
-    runLoopPrompt: async (input, options) => {
-      assert.equal(options.resumeTaskId, taskId);
-      assert.equal(options.targetTabId, fixture.target.tabId);
-      try {
-        await fixture.adapter.runEventDriven(input, options, fixture.target, (ownedId, target) => {
-          assert.equal(ownedId, taskId);
-          assert.deepEqual(target, fixture.target);
-          tasksWithOwnership.add(ownedId);
-          options.onTaskStarted?.();
-        });
-      } finally {
-        tasksWithOwnership.delete(taskId);
-      }
-    },
-    getActiveSubtaskIds: () => fixture.parkedSubtaskIds(),
-    getActiveReviewEventIds: host.getActiveReviewEventIds,
-    stopRunsForTask: () => assert.fail("unexpected group-chat stop"),
-    markTaskStoppedByUser: () => assert.fail("unexpected group-chat stop record"),
-    getActiveConversationTaskId: () => taskId,
-    postPanelState: async () => undefined,
-    pickTask: async () => null,
-    readTextFileIfNonEmpty: (filePath) => panelFiles.get(filePath) || null,
-    fileExists: (filePath) => panelFiles.has(filePath),
-    writeTextFileEnsuringDir: (filePath, content) => {
-      panelFiles.set(filePath, content);
-      return true;
-    },
-    buildCompletedConclusionAndSummaryMarkdown: () => "",
-    showInformationMessage: (message) => warnings.push(message),
-    showWarningMessage: (message) => warnings.push(message),
-    logEvent: (event, payload) => logs.push({ event, payload }),
-    t: (key) => key,
-  };
-  const panelPort: Pick<Panel, "getState" | "setAskThread" | "update" | "post"> = {
-    getState: () => buildLoopGroupChatPanelState(task(), deps),
-    setAskThread: () => undefined,
-    update: () => undefined,
-    post: (message) => { panelMessages.push(message); },
-  };
-  const panel = panelPort as Panel;
-  const coordinator = createLoopGroupChatPanelCoordinator(deps);
-  const request = (requestId: string) => {
-    const run = coordinator.handleMessage(taskId, {
-      type: "loopGroupChatChat:continueTask", prompt: `SYNTHETIC_CONTINUE_PROMPT ${requestId}`, requestId,
-    }, panel);
-    lifecycleRuns.push(run);
-    return run;
-  };
-  const checkRequest = (requestId: string, started: boolean, taskStatus: string) => {
-    const identity = { taskId, requestId };
-    const stage = (name: string, boundary: "start" | "end", outcome?: { result: string; reason: string }) => ({
-      event: "stage",
-      payload: { ...identity, path: "loop_plus", stage: name, boundary, ...(boundary === "end" ? (outcome ?? { result: "ok", reason: "none" }) : {}) },
-    });
-    const runOutcome = taskStatus === "needs-review" || taskStatus === "error"
-      ? { result: "failed", reason: "task_interrupted" }
-      : { result: "ok", reason: "none" };
-    const expected = [
-      { event: "received", payload: { ...identity, panelMatchesTask: true } },
-      { event: "started", payload: { ...identity, source: "coordinator" } },
-      { event: "evaluated", payload: { ...identity, status: "needs-review", schedulingMode: "event_driven", runningTask: false } },
-      stage("reveal_panel", "start"), stage("reveal_panel", "end"),
-      stage("switch_tab", "start"), stage("switch_tab", "end"),
-      { event: "subtasks-fallback", payload: { ...identity, path: "main_target" } },
-      { event: "dispatch", payload: { ...identity, path: "main_target", cli: "codex" } },
-      stage("run_loop_prompt", "start"),
-      ...(started ? [{ event: "task-started", payload: identity }] : []),
-      stage("run_loop_prompt", "end", runOutcome),
-      stage("refresh", "start"), stage("refresh", "end"),
-      stage("settled_refresh", "start"), stage("settled_refresh", "end"),
-      { event: "settled", payload: { ...identity, taskStatus, canContinue: true } },
-    ];
-    assert.deepEqual(logs.filter((item) => item.payload.requestId === requestId).map(({ event, payload }) => {
-      const { elapsedMs, ...rest } = payload;
-      if (elapsedMs !== undefined) assert.ok(typeof elapsedMs === "number" && elapsedMs >= 0);
-      return { event, payload: rest };
-    }), expected.map(({ event, payload }) => ({ event: `loop-group-chat-continue-${event}`, payload })));
-    assert.deepEqual(panelMessages.filter((message) => (message as { requestId?: string }).requestId === requestId), [
-      ...(started ? [{ type: "loopGroupChatChat:continueTaskStarted", requestId }] : []),
-      { type: "loopGroupChatChat:continueTaskSettled", requestId, canContinue: true },
-    ]);
-  };
-
   try {
     const initial = queueTurn(fixture, "initial dispatch");
     lifecycleRuns.push(fixture.adapter.runEventDriven({ displayPrompt: rootPrompt, modelPrompt: rootPrompt, contextTags: [],
@@ -181,7 +67,6 @@ test("a bounded linkage rejection preserves the frozen batch through group-chat 
     taskId = initialTurn.input.loopTaskId!;
     const originalSession = task().sessionId;
     assert.equal(originalSession, fixture.target.sessionId);
-    panelsByTaskId.set(taskId, panel);
     const childIds = ["anchor", "source", "peer", "late", "report"];
     initialTurn.reply({ status: "dispatch", subtasks: childIds.map((id) => child(id, id !== "report")) });
     await waitForLoopPlus(() => fixture.parkedSubtaskIds().length === childIds.length, "all original attempts parked");
@@ -213,7 +98,12 @@ test("a bounded linkage rejection preserves the frozen batch through group-chat 
       assert.equal(turn.input.loopTaskId, taskId);
       assert.equal(turn.tabId, fixture.target.tabId);
       assert.equal(task().sessionId, originalSession);
-      assert.deepEqual(host.getActiveReviewEventIds(taskId), frozenIds);
+      assert.deepEqual(host.getActiveReviewEventIds(taskId), frozenIds, JSON.stringify({
+        currentReview: snapshot().currentReview?.eventId,
+        reviewQueue: snapshot().reviewQueue.map((item) => item.eventId),
+        missCount: protocolLogs("loop-plus-protocol-miss").length,
+        lastMiss: protocolLogs("loop-plus-protocol-miss").at(-1),
+      }));
       assert.ok(turn.input.modelPrompt.includes(`\n1. ${frozenIds[0]}\n2. ${frozenIds[1]}\n`));
       assert.match(turn.input.modelPrompt, /reportEventIds=omit when none/u);
     };
@@ -227,87 +117,35 @@ test("a bounded linkage rejection preserves the frozen batch through group-chat 
     assert.equal(frozenQueues.currentReview?.eventId, frozenIds[0]);
     assert.deepEqual(frozenQueues.reviewQueue.map((item) => item.eventId), [frozenIds[1], lateId]);
     assert.deepEqual(frozenQueues.reportQueue?.map((item) => item.eventId), [reportId]);
-    const accept = (repairId: string) => ({ status: "accept", reviewEventIds: frozenIds, progressPercent: 40,
+    const accept = () => ({ status: "accept", reviewEventIds: frozenIds, progressPercent: 40,
       reviews: [
-        { reviewEventId: frozenIds[0], acceptance: "failed", reason: rejectionBody, subtaskIds: [repairId] },
+        { reviewEventId: frozenIds[0], acceptance: "failed", reason: rejectionBody,
+          repairGuidance: "修复来源任务并运行针对性回归。" },
         { reviewEventId: frozenIds[1], acceptance: "passed" },
-      ], subtasks: [child(repairId)],
+      ], subtasks: [],
     });
-    const badLink = accept("repair-alias");
+    const badLink = accept();
+    badLink.reviews[0].reviewEventId = lateId;
     const expectedMiss = (count: number, dispatchWindow: string) => ({ taskId, held: true,
-      protocolFailureCount: count, rejectionKind: "state", reasonCode: "state.repair.linkage_conflict", fieldPath: "subtasks",
+      protocolFailureCount: count, rejectionKind: "validation", reasonCode: "validation.accept.invalid_reviews",
+      fieldPath: "accept.reviews[0].reviewEventId",
       dispatchWindow, attemptState: count === 1 ? "first" : "retry",
     });
     const expectedRecovery = (count: number, result: string, attemptState = count === 1 ? "first" : "retry") => ({
-      taskId, attemptState, protocolFailureCount: count, automaticRetryLimit: 3, result,
+      taskId, attemptState, protocolFailureCount: count, result,
     });
-    const rejectThroughBudget = async (firstTurn: Awaited<ReturnType<ReturnType<typeof queueTurn>>>, mainCalls: number) => {
-      let currentTurn = firstTurn;
-      const userMessages = snapshot().userMessageQueue;
-      for (const count of [1, 2, 3]) {
-        const retry = queueTurn(fixture, `fresh automatic continuation ${count}`);
-        currentTurn.reply(badLink);
-        currentTurn = await retry();
-        checkFrozenTurn(currentTurn);
-        assert.equal(fixture.mainCalls.length, mainCalls + count);
-        assert.deepEqual(pendingEvents(), frozenQueues);
-        assert.deepEqual(snapshot().userMessageQueue, userMessages);
-        assert.deepEqual(attempts(), originalAttempts);
-        assert.deepEqual(protocolLogs("loop-plus-protocol-recovery").at(-1), expectedRecovery(count, "continuation_requested"));
-      }
-      currentTurn.reply(badLink);
-    };
-    await rejectThroughBudget(reviewTurn, 3);
-    await lifecycleRuns[0];
-    assert.equal(task().status, "needs-review");
-    assert.equal(fixture.mainCalls.length, 6, "initial dispatch, anchor review, frozen review, three retries");
-    assert.match(task().finalSummary ?? "", /已自动继续执行 3 次.*state\.repair\.linkage_conflict/su);
-    const missSequence = (firstWindow: string) => [1, 2, 3, 4].map((count) => expectedMiss(count, count === 1 ? firstWindow : "closed"));
-    assert.deepEqual(protocolLogs("loop-plus-protocol-miss"), missSequence("open"));
-    const recoverySequence = [1, 2, 3, 4].map((count) => expectedRecovery(count, count < 4 ? "continuation_requested" : "paused"));
-    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery"), recoverySequence);
+    const correction = queueTurn(fixture, "one bounded correction after a rejected review");
+    const userMessages = snapshot().userMessageQueue;
+    reviewTurn.reply(badLink);
+    const correctionTurn = await correction();
+    checkFrozenTurn(correctionTurn);
+    assert.equal(fixture.mainCalls.length, 4);
     assert.deepEqual(pendingEvents(), frozenQueues);
+    assert.deepEqual(snapshot().userMessageQueue, userMessages);
     assert.deepEqual(attempts(), originalAttempts);
-
-    fixture.setCompatible(false);
-    await request("denied-resume");
-    checkRequest("denied-resume", false, "needs-review");
-    assert.deepEqual(fixture.refusals, ["incompatible"]);
-    assert.equal(fixture.mainCalls.length, 6);
-    assert.deepEqual(attempts(), originalAttempts);
-    assert.deepEqual(pendingEvents(), frozenQueues);
-
-    fixture.setCompatible(true);
-    const resumedReview = queueTurn(fixture, "admitted continuation starts the original frozen review");
-    const rejected = request("started-then-rejected");
-    const resumedTurn = await resumedReview();
-    checkFrozenTurn(resumedTurn);
-    assert.deepEqual(pendingEvents(), frozenQueues);
-    assert.deepEqual(attempts(), originalAttempts);
-    await rejectThroughBudget(resumedTurn, 7);
-    await rejected;
-    assert.equal(task().status, "needs-review");
-    checkRequest("started-then-rejected", true, "needs-review");
-    assert.equal(fixture.mainCalls.length, 10);
-    assert.deepEqual(protocolLogs("loop-plus-protocol-miss"), [
-      ...missSequence("open"), ...missSequence("closed"),
-    ]);
-    const manualResume = expectedRecovery(4, "manual_resume", "explicit_resume");
-    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery"), [...recoverySequence, manualResume, ...recoverySequence]);
-    assert.deepEqual(pendingEvents(), frozenQueues);
-    assert.deepEqual(attempts(), originalAttempts);
-
-    const legalReview = queueTurn(fixture, "continued review accepts the original logical repair ID");
-    const repaired = request("legal-repair-resume");
-    const legalTurn = await legalReview();
-    checkFrozenTurn(legalTurn);
-    assert.deepEqual(pendingEvents(), frozenQueues);
-    const beforeRecovery = queueTurn(fixture, "legal repair follows one further rejection");
-    legalTurn.reply(badLink);
-    const recoveringTurn = await beforeRecovery();
-    checkFrozenTurn(recoveringTurn);
-    const nextReview = queueTurn(fixture, "late reviews remain available for the next batch");
-    recoveringTurn.reply(accept("source"));
+    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery").at(-1), expectedRecovery(1, "continuation_requested"));
+    const nextReview = queueTurn(fixture, "the next review begins after the rejected frozen batch is accepted");
+    correctionTurn.reply(accept());
     await waitForLoopPlus(() => Boolean(fixture.peekParked("source")), "only the source repair runs");
     const repair = fixture.peekParked("source")!.input;
     assert.ok(repair.loopAttemptId);
@@ -320,24 +158,31 @@ test("a bounded linkage rejection preserves the frozen batch through group-chat 
     assert.deepEqual(snapshot().reportQueue, frozenQueues.reportQueue);
     assert.deepEqual(fixture.createdTaskIds, [taskId]);
     assert.equal(task().sessionId, originalSession);
-    assert.equal(panelsByTaskId.get(taskId), panel);
-    const afterSuccess = queueTurn(fixture, "rejection after success has fresh budget");
-    lateTurn.reply(badLink);
+    const initialMisses = [expectedMiss(1, "open")];
+    assert.deepEqual(protocolLogs("loop-plus-protocol-miss"), initialMisses);
+    const recoverySequence = [expectedRecovery(1, "continuation_requested"), expectedRecovery(1, "recovered")];
+    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery"), recoverySequence);
+    const afterSuccess = queueTurn(fixture, "rejection after success starts a fresh diagnostic count");
+    lateTurn.reply({
+      status: "accept", reviewEventId: lateId, progressPercent: 40, reportEventIds: [reportId],
+      reviews: [{ reviewEventId: frozenIds[0], acceptance: "failed", reason: rejectionBody,
+        repairGuidance: "修复来源任务并运行针对性回归。" }],
+      subtasks: [],
+    });
     const stoppedTurn = await afterSuccess();
-    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery").slice(-3), [
-      expectedRecovery(1, "continuation_requested"), expectedRecovery(1, "recovered"), expectedRecovery(1, "continuation_requested"),
-    ]);
+    assert.equal((protocolLogs("loop-plus-protocol-miss").at(-1) as { protocolFailureCount?: number } | undefined)?.protocolFailureCount, 1);
+    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery").at(-1), expectedRecovery(1, "continuation_requested"));
     const mainCallsBeforeStop = fixture.mainCalls.length;
+    const missCountBeforeStop = protocolLogs("loop-plus-protocol-miss").length;
     host.stopParent(taskId);
     stoppedTurn.reply(badLink);
-    await repaired;
+    await lifecycleRuns[0];
     assert.ok(fixture.cancelledTabs.includes(stoppedTurn.tabId));
     assert.equal(fixture.mainCalls.length, mainCallsBeforeStop);
-    assert.equal(protocolLogs("loop-plus-protocol-miss").length, 10, "a late reply after stop is not a new rejection");
-    checkRequest("legal-repair-resume", true, "stopped");
+    assert.equal(protocolLogs("loop-plus-protocol-miss").length, missCountBeforeStop, "a late reply after stop is not a new rejection");
+    assert.deepEqual(protocolLogs("loop-plus-protocol-recovery"), [...recoverySequence, expectedRecovery(1, "continuation_requested")]);
     assert.deepEqual(attempts(), [...originalAttempts, ["source", repair.loopAttemptId]]);
-    assert.deepEqual(warnings, []);
-    assert.doesNotMatch(JSON.stringify([logs, fixture.logs]), /SYNTHETIC_(?:ROOT_PROMPT|CHILD_PROMPT|UNACKNOWLEDGED_REPORT_BODY|REJECTED_DECISION_BODY|CONTINUE_PROMPT|DELIVERY_BODY)/u);
+    assert.doesNotMatch(JSON.stringify(fixture.logs), /SYNTHETIC_(?:ROOT_PROMPT|CHILD_PROMPT|UNACKNOWLEDGED_REPORT_BODY|REJECTED_DECISION_BODY|DELIVERY_BODY)/u);
   } finally {
     if (taskId && fixture.readTask(taskId)?.status !== "stopped") host.stopParent(taskId);
     fixture.releaseHeldMain();

@@ -11,6 +11,7 @@ const playwrightPath = process.env.PLAYWRIGHT_MODULE || "/tmp/zq-playwright-smok
 const { chromium } = require(playwrightPath);
 require(path.join(compiled, "test/vscodeMock.js")).installVscodeMock();
 const { buildLoopGroupChatPanelHtml, buildLoopGroupChatPanelContentPatch } = require(path.join(compiled, "webview/loopGroupChatPanel.js"));
+const { appendLoopGroupChatAcceptanceTime } = require(path.join(compiled, "loopGroupChatAcceptance.js"));
 const { buildLoopPlusAcceptanceFeedbackSection, LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } = require(path.join(compiled, "loopPlusAcceptancePlan.js"));
 const { buildLoopPlusFinishEventId } = require(path.join(compiled, "loopPlusScheduler.js"));
 
@@ -22,8 +23,10 @@ const retryHistoryCount = 30;
 const memberA = { id: "member-a", lastStartedAt: Date.UTC(2026, 10, 20, 8) };
 const memberB = { id: "member-b", lastStartedAt: Date.UTC(2026, 10, 20, 9) };
 const initialA = { member: memberA, attemptId: "a-1", acceptance: "failed", marker: "甲的初验：契约检查失败" };
-const initialB = { member: memberB, attemptId: "b-1", acceptance: "passed", marker: "乙的初验：交付符合契约", withSecurity: true };
-const retryA = { member: memberA, attemptId: "a-2", acceptance: "passed", marker: "甲的复验：修复后边界通过" };
+const initialB = { member: memberB, attemptId: "b-1", acceptance: "passed", marker: "乙的初验：交付符合契约", withSecurity: true,
+  timestamp: new Date(2026, 10, 20, 9, 4, 5), displayTime: "2026-11-20 09:04:05" };
+const retryA = { member: memberA, attemptId: "a-2", acceptance: "passed", marker: "甲的复验：修复后边界通过",
+  timestamp: new Date(2026, 10, 20, 10, 6, 7), displayTime: "2026-11-20 10:06:07" };
 const theme = {
   "font-family": "Arial, sans-serif", "font-size": "13px", "editor-background": "#ffffff", "editor-foreground": "#202020",
   foreground: "#202020", descriptionForeground: "#555555", "sideBar-background": "#f3f3f3", "widget-border": "#aaaaaa",
@@ -35,7 +38,7 @@ const theme = {
   errorForeground: "#a31515", "icon-foreground": "#202020",
 };
 
-function feedback({ member, attemptId, acceptance, marker, withSecurity }) {
+function feedback({ member, attemptId, acceptance, marker, withSecurity, timestamp }) {
   const section = buildLoopPlusAcceptanceFeedbackSection({
     subtaskTitles: [title],
     reviews: [{ eventId: buildLoopPlusFinishEventId(member.id, attemptId), acceptance, reason: marker }],
@@ -48,7 +51,8 @@ function feedback({ member, attemptId, acceptance, marker, withSecurity }) {
     } : {}),
   });
   assert.ok(section, `feedback for ${attemptId}`);
-  return `## ${section.heading}\n\n${section.body}\n\n`;
+  const body = timestamp ? appendLoopGroupChatAcceptanceTime(section.body, timestamp.getTime()) : section.body;
+  return `## ${section.heading}\n\n${body}\n\n`;
 }
 
 function history(label, count) {
@@ -70,7 +74,10 @@ function state(reviews, chatMarkdown) {
       })) },
     rounds: [{ key: "main-sub", loopRound: 1, status: "completed", startedAt: 1, participants: [
       { id: "main", title: "主任务", role: "main", status: "completed" },
-      ...[memberA, memberB].map((member) => ({ ...member, title, role: "subtask", status: `acceptance_${latest.get(member.id).acceptance}` })),
+      ...[memberA, memberB].map((member, index) => ({
+        ...member, title: "子任务 " + (index + 1) + "：" + title, role: "subtask",
+        status: "acceptance_" + latest.get(member.id).acceptance,
+      })),
     ] }],
     messageLimit,
     chatMarkdown,
@@ -144,6 +151,24 @@ async function main() {
     const toggle = page.locator("#sidebarToggle");
     const buttons = drawer.locator('button[data-action="jumpToAcceptance"]');
     const screenshot = (name) => page.screenshot({ path: path.join(output, `${name}.png`) });
+    const assertAcceptanceHeader = async (anchor, { timestamp, displayTime }) => {
+      assert.equal((await anchor.locator(".message-text strong").first().textContent())?.trim(), title);
+      assert.doesNotMatch(await anchor.innerText(), /子任务：|loop-plus-acceptance-at:/u);
+      const time = anchor.locator(".bubble-header time");
+      if (!timestamp) {
+        assert.equal(await time.count(), 0);
+        return;
+      }
+      assert.equal(await time.innerText(), displayTime);
+      assert.equal(await time.getAttribute("datetime"), timestamp.toISOString());
+      const fits = await time.evaluate((element) => {
+        const header = element.parentElement.getBoundingClientRect();
+        const speaker = element.previousElementSibling.getBoundingClientRect();
+        const time = element.getBoundingClientRect();
+        return speaker.right <= time.left && header.right - time.right >= 0 && header.right - time.right <= 12;
+      });
+      assert.ok(fits, "timestamp fits at the right edge without overlapping the speaker");
+    };
     const assertDrawer = async (open) => {
       assert.equal(await toggle.getAttribute("aria-expanded"), String(open));
       assert.equal(await drawer.getAttribute("aria-hidden"), String(!open));
@@ -151,7 +176,7 @@ async function main() {
       assert.equal(await page.locator("#sidebarBackdrop").isVisible(), open);
       assert.equal(await page.locator(".layout").evaluate((element) => element.classList.contains("sidebar-open")), open);
     };
-    const assertTrimmed = async (name, missing, retained, expected) => {
+    const assertTrimmed = async (name, missing, retained, expected, expanded = []) => {
       const count = await timeline.locator("article.message").count();
       const text = await timeline.innerText();
       result.phases.push({ name, count, missing: missing.filter((marker) => !text.includes(marker)), anchors: await anchors.count() });
@@ -160,16 +185,31 @@ async function main() {
       assert.ok(text.includes(retained), `${name}: latest ordinary message remains`);
       assert.equal(await anchors.count(), expected.length, `${name}: exact anchor count`);
       assert.equal(await buttons.count(), expected.length, `${name}: exact button count`);
-      assert.deepEqual(await buttons.locator(".member-name").allTextContents(), expected.map(() => title));
-      for (const { marker, acceptance, withSecurity } of expected) {
+      assert.deepEqual((await buttons.locator(".member-name").allTextContents()).sort(),
+        expected.map((review) => "子任务 " + (review.member.id === memberA.id ? 1 : 2) + "：" + title).sort());
+      for (const review of expected) {
+        const { marker, acceptance, withSecurity } = review;
         const anchor = anchors.filter({ hasText: marker });
         assert.equal(await anchor.count(), 1, `${name}: preserved ${marker}`);
-        const tables = anchor.locator("table");
-        assert.equal(await tables.count(), withSecurity ? 2 : 1);
-        const rows = tables.first().locator("tbody tr");
-        assert.deepEqual(await rows.locator("td:first-child").allTextContents(), ["交付与范围", "契约与回归", "验证与运行"]);
-        assert.match(await rows.nth(1).locator("td").last().innerText(), acceptance === "failed" ? /^❌ 契约一致性未通过/u : /^✅/u);
-        if (withSecurity) assert.deepEqual(await tables.nth(1).locator("tbody td").allTextContents(), ["安全审查", "✅ 输入边界已校验"]);
+        await assertAcceptanceHeader(anchor, review);
+        const disclosure = anchor.locator("details[data-acceptance-disclosure]");
+        if (acceptance === "passed") {
+          assert.equal(await disclosure.count(), 1, `${name}: passed feedback has a disclosure`);
+          assert.equal(await disclosure.evaluate((element) => element.open), expanded.includes(marker),
+            `${name}: passed feedback disclosure state`);
+          assert.ok((await disclosure.locator("summary").innerText()).includes(title));
+          assert.equal(await disclosure.locator("table").isVisible(), expanded.includes(marker));
+        } else {
+          assert.equal(await disclosure.count(), 0, `${name}: failed feedback stays expanded`);
+        }
+        const table = anchor.locator("table");
+        assert.equal(await table.count(), 1);
+        const rows = table.locator("tbody tr");
+        assert.deepEqual(await rows.locator("td:first-child").allTextContents(), [
+          "交付与范围", "契约与回归", "验证与运行", ...(withSecurity ? ["附加审查：安全审查"] : []),
+        ]);
+        assert.match(await rows.nth(1).locator("td").last().textContent(), acceptance === "failed" ? /^❌ 契约一致性未通过/u : /^✅/u);
+        if (withSecurity) assert.equal(await rows.last().locator("td").last().textContent(), "✅ 输入边界已校验");
       }
     };
     const inspectAnchor = (anchor) => anchor.evaluate((element) => {
@@ -205,6 +245,10 @@ async function main() {
       if (mustScroll) assert.equal(before.overlap.height, 0, `${name}: target starts outside visible timeline`);
       await button.click();
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (review.acceptance === "passed") {
+        const disclosure = anchor.locator("details[data-acceptance-disclosure]");
+        assert.equal(await disclosure.evaluate((element) => element.open), true, `${name}: member navigation expands passed feedback`);
+      }
       const after = check.after = await inspectAnchor(anchor);
       assert.equal(after.focused, true, `${name}: native focus is on the acceptance article`);
       assert.equal(after.tabIndex, -1, `${name}: anchor is programmatically focusable`);
@@ -213,10 +257,30 @@ async function main() {
       await assertDrawer(false);
     };
 
+    const assertDisclosureInteraction = async (review) => {
+      const anchor = anchors.filter({ hasText: review.marker });
+      const disclosure = anchor.locator("details[data-acceptance-disclosure]");
+      const summary = disclosure.locator("summary");
+      await disclosure.evaluate((element) => { element.open = false; });
+      await summary.click();
+      assert.equal(await disclosure.evaluate((element) => element.open), true, "clicking the summary expands the passed feedback");
+      assert.equal(await disclosure.locator("table").isVisible(), true);
+      await summary.click();
+      assert.equal(await disclosure.evaluate((element) => element.open), false, "clicking the summary again collapses the passed feedback");
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await disclosure.evaluate((element) => element.open), true, "keyboard activation expands the passed feedback");
+      await page.keyboard.press("Enter");
+      assert.equal(await disclosure.evaluate((element) => element.open), false, "keyboard activation collapses the passed feedback");
+    };
+
     await assertDrawer(false);
     await assertTrimmed("initial", ["初验历史消息-1。"], `初验历史消息-${initialHistoryCount}。`, [initialA, initialB]);
+    await timeline.locator("details[data-acceptance-disclosure]").first().scrollIntoViewIfNeeded();
+    await screenshot("initial-collapsed");
+    await assertDisclosureInteraction(initialB);
     await toggle.click();
-    await jump(initialA, "initial-a", { mustScroll: true });
+    await jump(initialA, "initial-a", { mustScroll: true, scrollToBottom: true });
     await screenshot("initial-a-focused");
     await toggle.click();
     await jump(initialB, "initial-b");
@@ -229,13 +293,20 @@ async function main() {
     assert.ok(await page.evaluate(() => window.fixtureOriginalMain === document.querySelector("main")), "contentPatch keeps the same document and main container");
     await assertDrawer(true);
     await assertTrimmed("retry", [initialA.marker, `初验历史消息-${initialHistoryCount}。`, "复验历史消息-1。"],
-      `复验历史消息-${retryHistoryCount}。`, [initialB, retryA]);
+      `复验历史消息-${retryHistoryCount}。`, [initialB, retryA], [initialB.marker]);
+    assert.equal(await anchors.filter({ hasText: initialB.marker }).locator("details").evaluate((element) => element.open), true,
+      "contentPatch preserves the expanded state of an existing passed feedback");
     await screenshot("retry-drawer-open");
     await jump(retryA, "retry-a");
     await screenshot("retry-a-focused");
     await toggle.click();
     await jump(initialB, "retry-b", { mustScroll: true, scrollToBottom: true });
     await screenshot("retry-b-focused");
+    await page.setViewportSize({ width: 1080, height: 760 });
+    const wideAnchor = anchors.filter({ hasText: retryA.marker });
+    await wideAnchor.scrollIntoViewIfNeeded();
+    await assertAcceptanceHeader(wideAnchor, retryA);
+    await screenshot("retry-a-wide");
 
     result.hostMessages = await page.evaluate(() => window.fixtureHostMessages);
     const isBackgroundRefresh = ({ message, event }) => message.type === "loopGroupChatChat:refresh" && (event === null || event === "visibilitychange");
@@ -257,7 +328,7 @@ async function main() {
     await browser?.close();
     if (server) await new Promise((resolve) => server.close(resolve));
   }
-  console.log(`PASS 280px Loop+ acceptance navigation: ${result.jumps.length} jumps, no browser errors; ${output}`);
+  console.log(`PASS 280px / 1080px Loop+ acceptance display and navigation: ${result.jumps.length} jumps, no browser errors; ${output}`);
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

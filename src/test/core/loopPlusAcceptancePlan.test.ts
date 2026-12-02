@@ -66,12 +66,16 @@ test("check normalization preserves legacy selections and follows the six-check 
   });
   assert.deepEqual(legacySnapshot.checks, ["security", "ui_aesthetics"]);
   assert.deepEqual(listLoopPlusAcceptancePlanFeedbackItems(legacySnapshot).map(({ key }) => key), ["security", "ui_aesthetics"]);
-  const legacyFeedback = buildLoopPlusAcceptancePlanFeedbackSection(legacySnapshot, [
-    { key: "security", passed: true, reason: "旧安全结论" },
-    { key: "ui_aesthetics", passed: true, reason: "旧体验结论" },
-  ]);
+  const legacyFeedback = buildLoopPlusAcceptanceFeedbackSection({
+    snapshot: legacySnapshot,
+    checks: loopPlusAcceptanceChecksFixture(),
+    planResults: [
+      { key: "security", passed: true, reason: "旧安全结论" },
+      { key: "ui_aesthetics", passed: true, reason: "旧体验结论" },
+    ],
+  });
   assert.ok(legacyFeedback);
-  assert.ok(legacyFeedback.body.indexOf("| 安全审查 |") < legacyFeedback.body.indexOf("| 用户体验审查 |"));
+  assert.ok(legacyFeedback.body.indexOf("| 附加审查：安全审查 |") < legacyFeedback.body.indexOf("| 附加审查：用户体验审查 |"));
   assert.deepEqual(normalizeLoopPlusAcceptancePlanChecks(["baseline", "unknown"]), []);
   assert.deepEqual(
     normalizeLoopPlusAcceptancePlanChecks({ maintainability: true, security: false, performance: true }),
@@ -380,24 +384,29 @@ test("acceptance feedback lists every selected item only when each verdict is pr
     systemDefault: false,
   };
   assert.deepEqual(listLoopPlusAcceptancePlanFeedbackItems(snapshot).map(({ key }) => key), ["security", "other"]);
-  assert.equal(buildLoopPlusAcceptancePlanFeedbackSection(snapshot, null), null);
-  assert.equal(buildLoopPlusAcceptancePlanFeedbackSection(snapshot, [
-    { key: "security", passed: true },
-  ]), null);
-  assert.equal(buildLoopPlusAcceptancePlanFeedbackSection(
-    buildSystemLoopPlusAcceptancePlanSnapshot(),
-    [{ key: "security", passed: true }],
-  ), null);
+  const checks = loopPlusAcceptanceChecksFixture();
+  assert.equal(buildLoopPlusAcceptanceFeedbackSection({ snapshot, checks }), null);
+  assert.equal(buildLoopPlusAcceptanceFeedbackSection({
+    snapshot, checks, planResults: [{ key: "security", passed: true, reason: "仅提供了一项" }],
+  }), null);
+  assert.equal(buildLoopPlusAcceptanceFeedbackSection({
+    snapshot: buildSystemLoopPlusAcceptancePlanSnapshot(), checks,
+    planResults: [{ key: "security", passed: true, reason: "未选中的审查" }],
+  }), null);
 
-  const section = buildLoopPlusAcceptancePlanFeedbackSection(snapshot, [
-    { key: "security", passed: false, reason: "错误日志仍输出明文令牌" },
-    { key: "other", passed: true, reason: "审计日志已脱敏，未写入密钥" },
-  ]);
+  const section = buildLoopPlusAcceptanceFeedbackSection({
+    snapshot,
+    checks,
+    planResults: [
+      { key: "security", passed: false, reason: "错误日志仍输出明文令牌" },
+      { key: "other", passed: true, reason: "审计日志已脱敏，未写入密钥" },
+    ],
+  });
   assert.equal(section?.heading, "验收结果");
   assert.match(section?.body ?? "", /\| 审查内容 \| 审查结果 \|/);
-  assert.match(section?.body ?? "", /\| 安全审查 \| ❌ 错误日志仍输出明文令牌 \|/);
-  assert.match(section?.body ?? "", /\| 其它 \| ✅ 审计日志已脱敏，未写入密钥 \|/);
-  assert.ok((section?.body ?? "").indexOf("| 安全审查 |") < (section?.body ?? "").indexOf("| 其它 |"));
+  assert.match(section?.body ?? "", /\| 附加审查：安全审查 \| ❌ 错误日志仍输出明文令牌 \|/);
+  assert.match(section?.body ?? "", /\| 附加审查：其它 \| ✅ 审计日志已脱敏，未写入密钥 \|/);
+  assert.ok((section?.body ?? "").indexOf("| 附加审查：安全审查 |") < (section?.body ?? "").indexOf("| 附加审查：其它 |"));
   assert.doesNotMatch(section?.body ?? "", /审查内容：/);
   assert.doesNotMatch(section?.body ?? "", /代码可维护性审查/);
   assert.doesNotMatch(section?.body ?? "", /^- /mu);
@@ -418,15 +427,18 @@ test("legacy ui_aesthetics selection requests evidence and limits exceptions to 
   assert.match(prompt, /evidence-backed conclusion for the selected ui_aesthetics result/);
   assert.match(prompt, /Explicitly identify any aspects not covered and why; do not treat an exception or missing evidence as verification/);
   assert.match(prompt, /For all remaining cases include a result for every selected key: ui_aesthetics\./);
-  assert.match(buildLoopPlusAcceptancePlanFeedbackSection(snapshot, [
-    { key: "ui_aesthetics", passed: true, reason: "沿用旧键并有对应检查证据" },
-  ])?.body ?? "", /用户体验审查/);
+  assert.match(buildLoopPlusAcceptanceFeedbackSection({
+    snapshot,
+    checks: loopPlusAcceptanceChecksFixture(),
+    planResults: [{ key: "ui_aesthetics", passed: true, reason: "沿用旧键并有对应检查证据" }],
+  })?.body ?? "", /用户体验审查/);
 });
 
 test("acceptance feedback includes full default and per-event evidence", () => {
   const section = buildLoopPlusAcceptanceFeedbackSection({
     subtaskTitles: ["修复空输入处理"],
-    reviews: [{ eventId: "event-a", acceptance: "failed", reason: "测试断言失败，需先修复" }],
+    reviews: [{ eventId: "event-a", acceptance: "failed", reason: "测试断言失败，需先修复",
+      repairGuidance: "补齐空输入分支，并重跑相关回归测试。" }],
     checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "测试断言失败" } }),
     snapshot: {
       id: "plan-a",
@@ -441,13 +453,15 @@ test("acceptance feedback includes full default and per-event evidence", () => {
   assert.match(section?.body ?? "", /^\*\*子任务：修复空输入处理\*\*\n\n\*\*整体验收结果：❌ 未通过\*\*\n\n❌ 测试断言失败，需先修复\n\n\| 审查内容/u);
   assert.doesNotMatch(section?.body ?? "", /验收事件|\| 整体验收结果/u);
   assert.match(section?.body ?? "", /\| 验证与运行 \| ❌ 测试验证未通过：测试断言失败 \/ 产物可运行性通过：/u);
-  assert.match(section?.body ?? "", /\*\*附加审查\*\*\n\n\| 审查内容/u);
-  assert.match(section?.body ?? "", /\| 安全审查 \| ✅ 未发现输入信任边界问题 \|/);
+  assert.match(section?.body ?? "", /\| 附加审查：安全审查 \| ✅ 未发现输入信任边界问题 \|/);
+  assert.equal((section?.body.match(/\| 审查内容 \|/gu) ?? []).length, 1);
+  assert.match(section?.body ?? "", /补齐空输入分支，并重跑相关回归测试/u);
   const reasons = [...(section?.body.matchAll(/\| [✅❌] ([^|\n]+) \|$/gmu) ?? [])].map((match) => match[1].trim());
   assert.equal(reasons.length, 4);
   const longReason = "证据说明".repeat(30);
   const longSection = buildLoopPlusAcceptanceFeedbackSection({
     snapshot: { id: "plan-a", name: "加严", checks: ["performance", "security"], otherText: "", systemDefault: false },
+    checks: loopPlusAcceptanceChecksFixture(),
     planResults: [
       { key: "performance", passed: true, reason: longReason },
       { key: "security", passed: false, reason: "安全边界仍有风险" },
@@ -461,17 +475,20 @@ test("acceptance feedback includes full default and per-event evidence", () => {
   }), null);
 });
 
-test("acceptance feedback explains when a failed delivery is completed without repair", () => {
+test("acceptance feedback always presents failed work as automatic repair with scoped guidance", () => {
   const section = buildLoopPlusAcceptanceFeedbackSection({
     checks: loopPlusAcceptanceChecksFixture(),
     reviews: [{
       eventId: "event-a",
       acceptance: "failed",
       reason: "旧路径未交付",
-      noRepairReason: "后续目标已覆盖旧路径",
+      repairGuidance: "完成旧路径交付并运行对应回归测试。",
     }],
   });
-  assert.match(section?.body ?? "", /❌ 旧路径未交付（无需修复：后续目标已覆盖旧路径）/u);
+  assert.match(section?.body ?? "", /❌ 旧路径未交付/u);
+  assert.match(section?.body ?? "", /修复建议与复验/u);
+  assert.match(section?.body ?? "", /完成旧路径交付并运行对应回归测试/u);
+  assert.doesNotMatch(section?.body ?? "", /无需修复/u);
 });
 
 test("acceptance feedback preserves the chosen reason language without translation", () => {
@@ -483,24 +500,42 @@ test("acceptance feedback preserves the chosen reason language without translati
   assert.match(section?.body ?? "", /\| 验证与运行 \| ❌ 测试验证未通过：Empty-input assertion fails\./u);
 });
 
-test("acceptance feedback identifies a batch above one shared table and escapes task titles", () => {
+test("acceptance feedback keeps one evidence table per subtask and escapes task titles", () => {
+  const frontChecks = loopPlusAcceptanceChecksFixture();
+  const backChecks = loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "后端契约断言失败" } });
+  const snapshot: LoopPlusAcceptancePlanSnapshot = { id: "security", name: "安全", checks: ["security"], otherText: "", systemDefault: false };
   const section = buildLoopPlusAcceptanceFeedbackSection({
+    snapshot,
     subtaskTitles: ["前端 *表单*\n## 结果", "后端 | API <script>"],
     reviews: [
-      { eventId: "front", acceptance: "passed", reason: "表单回归通过" },
-      { eventId: "back", acceptance: "failed", reason: "契约断言失败" },
+      { eventId: "front", acceptance: "passed", reason: "表单回归通过", checks: frontChecks,
+        planResults: [{ key: "security", passed: true, reason: "前端输入已校验" }] },
+      { eventId: "back", acceptance: "failed", reason: "契约断言失败", repairGuidance: "修复接口契约并重跑后端回归。", checks: backChecks,
+        planResults: [{ key: "security", passed: false, reason: "后端日志仍暴露令牌" }] },
     ],
-    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "后端契约断言失败" } }),
   });
   assert.ok(section);
-  const [summary, table] = section.body.split("| 审查内容");
-  assert.ok(summary.includes("前端 \\*表单\\* \\#\\# 结果"));
-  assert.ok(summary.includes("后端 \\| API \\<script\\>"));
-  assert.match(summary, /整体验收结果：❌ 未通过/u);
-  assert.match(summary, /✅ 表单回归通过/u);
-  assert.match(summary, /❌ 契约断言失败/u);
-  assert.doesNotMatch(table, /子任务|验收事件|整体验收结果/u);
-  assert.equal((section.body.match(/\| 审查内容/gu) ?? []).length, 1);
+  assert.ok(section.body.includes(String.raw`子任务：前端 \*表单\* \#\# 结果`));
+  assert.ok(section.body.includes(String.raw`子任务：后端 \| API \<script\>`));
+  assert.match(section.body, /整体验收结果：❌ 未通过/u);
+  assert.match(section.body, /✅ 表单回归通过/u);
+  assert.match(section.body, /❌ 契约断言失败/u);
+  assert.match(section.body, /修复接口契约并重跑后端回归/u);
+  assert.equal((section.body.match(/\| 审查内容 \|/gu) ?? []).length, 2);
+  assert.equal((section.body.match(/\| 附加审查：安全审查 \|/gu) ?? []).length, 2);
+  assert.match(section.body, /后端契约断言失败/u);
+  assert.match(section.body, /前端输入已校验/u);
+  assert.match(section.body, /后端日志仍暴露令牌/u);
+  assert.equal(buildLoopPlusAcceptanceFeedbackSection({
+    snapshot,
+    checks: frontChecks,
+    planResults: [{ key: "security", passed: true, reason: "不得作为批次共享证据" }],
+    reviews: [
+      { eventId: "front", acceptance: "passed", reason: "前端通过", checks: frontChecks,
+        planResults: [{ key: "security", passed: true, reason: "前端自己的证据" }] },
+      { eventId: "back", acceptance: "failed", reason: "后端失败", repairGuidance: "修复后端并复验" },
+    ],
+  }), null);
 });
 
 test("task-only acceptance derives the overall result from default and optional checks", () => {
@@ -611,7 +646,7 @@ test("撤销反馈展示原因，不把撤销当作失败或通过", () => {
   const mixed = buildLoopPlusAcceptanceFeedbackSection({
     subtaskTitles: ["旧交付", "新交付"],
     checks: loopPlusAcceptanceChecksFixture(),
-    reviews: [cancelled, { eventId: "keep", acceptance: "passed", reason: "测试通过" }],
+    reviews: [cancelled, { eventId: "keep", acceptance: "passed", reason: "测试通过", checks: loopPlusAcceptanceChecksFixture() }],
   });
   assert.ok(mixed);
   assert.match(mixed.body, /部分验收已撤销，其余通过/u);

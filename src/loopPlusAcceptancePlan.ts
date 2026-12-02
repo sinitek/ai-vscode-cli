@@ -8,6 +8,7 @@
  */
 
 import { buildLoopGroupChatAcceptanceMetadata } from "./loopGroupChatAcceptance";
+import type { LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
 
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID = "system_default";
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_NAME = "系统默认";
@@ -28,17 +29,17 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
   {
     label: "交付与范围",
     checks: ["dispatched work", "unauthorized changes"],
-    guidance: "Check the diff against all requested work. Every out-of-scope edit must be necessary.",
+    guidance: "Inspect the actual delivery against this subtask's assigned requirements, not the whole parent goal. Missing work or unauthorized edits fail. Necessary supporting edits are not scope violations.",
   },
   {
     label: "契约与回归",
     checks: ["contracts", "omissions and regressions"],
-    guidance: "Trace affected callers across interface, data and file boundaries. Check compatibility, omissions, regressions and edge cases.",
+    guidance: "Check affected callers and relevant edge cases. A broken contract or regression blocks acceptance; a style preference, speculative risk or unrelated pre-existing issue alone does not.",
   },
   {
     label: "验证与运行",
     checks: ["tests", "artifacts"],
-    guidance: "Use actual test and startup results. Test source alone proves no run. A passing test or build does not prove startup.",
+    guidance: "Use the smallest check that demonstrates the requested behavior, plus all user/project-required checks. Require actual startup evidence when startup is required or affected. A docs-only edit needs no launch just because the project runs; a changed entry point does. A passing test or build does not prove startup.",
   },
 ] as const satisfies ReadonlyArray<{ label: string; checks: readonly [DefaultCheckName, DefaultCheckName]; guidance: string }>;
 
@@ -531,19 +532,24 @@ export type LoopPlusAcceptancePlanFeedbackResult = {
   key: string;
   passed: boolean;
   reason?: string;
+  criteria?: readonly LoopPlusAcceptanceCriterionResult[];
 };
 
 export type LoopPlusAcceptanceFeedbackReview = {
   eventId: string;
   acceptance: "passed" | "failed" | "cancelled";
   reason?: string;
+  repairGuidance?: string;
   noRepairReason?: string;
+  checks?: readonly LoopPlusAcceptanceFeedbackCheck[];
+  planResults?: readonly LoopPlusAcceptancePlanFeedbackResult[];
 };
 
 export type LoopPlusAcceptanceFeedbackCheck = {
   name: string;
   passed: boolean;
   detail?: string;
+  criteria?: readonly LoopPlusAcceptanceCriterionResult[];
 };
 
 export type LoopPlusAcceptanceFeedbackInput = {
@@ -558,6 +564,16 @@ type AcceptanceFeedbackRow = {
   content: string;
   passed: boolean;
   reason: string;
+  recommendation?: boolean;
+};
+
+type AcceptanceFeedbackEntry = {
+  title?: string;
+  acceptance?: LoopPlusAcceptanceFeedbackReview["acceptance"];
+  reason?: string;
+  rows: AcceptanceFeedbackRow[];
+  repairGuidance?: string;
+  eventId: string;
 };
 
 function groupDefaultAcceptanceFeedback(checks: readonly LoopPlusAcceptanceFeedbackCheck[]): AcceptanceFeedbackRow[] | null {
@@ -601,65 +617,89 @@ export function buildLoopPlusAcceptanceFeedbackSection(
 ): { heading: string; body: string } | null {
   const reviews = input.reviews ?? [];
   const allCancelled = reviews.length > 0 && reviews.every((review) => review.acceptance === "cancelled");
-  const defaultRows = allCancelled || (input.checks === undefined && reviews.length === 0)
-    ? [] : groupDefaultAcceptanceFeedback(input.checks ?? []);
-  if (!defaultRows) return null;
-  const additionalRows: AcceptanceFeedbackRow[] = [];
-  const summaries: string[] = [];
-  for (const [index, review] of reviews.entries()) {
-    const reason = normalizeFeedbackReason(review.reason);
-    if (!reason) {
-      return null;
-    }
-    const title = reviews.length > 1
-      ? `${escapeMarkdownFeedbackText(input.subtaskTitles?.[index] ?? `子任务 ${index + 1}`)}：`
-      : "";
-    const noRepairReason = review.acceptance === "failed" ? normalizeFeedbackReason(review.noRepairReason) : null;
-    summaries.push(`${title}${review.acceptance === "cancelled" ? "验收已撤销：" : review.acceptance === "passed" ? "✅" : "❌"} ${escapeMarkdownFeedbackText(reason)}${noRepairReason ? `（无需修复：${escapeMarkdownFeedbackText(noRepairReason)}）` : ""}`);
-  }
-  const items = allCancelled ? [] : listLoopPlusAcceptancePlanFeedbackItems(input.snapshot);
-  if (!allCancelled && (input.planResults?.length ?? 0) !== items.length) {
-    return null;
-  }
-  if (items.length > 0) {
-    const results = new Map((input.planResults ?? []).map((result) => [result.key, result]));
-    if (results.size !== items.length) {
-      return null;
-    }
+  const rowsFor = (
+    checks: readonly LoopPlusAcceptanceFeedbackCheck[] | undefined,
+    planResults: readonly LoopPlusAcceptancePlanFeedbackResult[] | undefined,
+    cancelled: boolean,
+  ): AcceptanceFeedbackRow[] | null => {
+    if (cancelled) return [];
+    const defaultRows = groupDefaultAcceptanceFeedback(checks ?? []);
+    if (!defaultRows) return null;
+    const items = listLoopPlusAcceptancePlanFeedbackItems(input.snapshot);
+    if ((planResults?.length ?? 0) !== items.length) return null;
+    const results = new Map((planResults ?? []).map((result) => [result.key, result]));
+    if (results.size !== items.length) return null;
+    const additionalRows: AcceptanceFeedbackRow[] = [];
     for (const item of items) {
       const result = results.get(item.key);
-      if (!result || typeof result.passed !== "boolean") {
-        return null;
+      const reason = normalizeFeedbackReason(result?.reason);
+      if (!result || typeof result.passed !== "boolean" || !reason) return null;
+      additionalRows.push({ content: `附加审查：${item.label}`, passed: result.passed, reason });
+      for (const criterion of result.criteria ?? []) {
+        if (!criterion.passed && criterion.priority !== "high") {
+          additionalRows.push({ content: `建议（不阻断）：${item.label} / ${criterion.id}`, passed: false, recommendation: true,
+            reason: `${criterion.detail}（该条件为${criterion.priority}优先级建议，不影响验收结论。）` });
+        }
       }
-      const reason = normalizeFeedbackReason(result.reason);
-      if (!reason) {
-        return null;
-      }
-      additionalRows.push({ content: item.label, passed: result.passed, reason });
     }
+    const suggestions = (checks ?? []).flatMap((check) => (check.criteria ?? [])
+      .filter((criterion) => !criterion.passed && criterion.priority !== "high")
+      .map((criterion) => ({ content: `建议（不阻断）：${DEFAULT_ACCEPTANCE_CHECK_LABELS[check.name as DefaultCheckName] ?? check.name} / ${criterion.id}`,
+        passed: false, recommendation: true, reason: `${criterion.detail}（该条件为${criterion.priority}优先级建议，不影响验收结论。）` })));
+    return [...defaultRows, ...additionalRows, ...suggestions];
+  };
+  let entries: AcceptanceFeedbackEntry[] | null;
+  if (reviews.length > 0) {
+    const mappedEntries = reviews.map((review, index): AcceptanceFeedbackEntry | null => {
+      const reason = normalizeFeedbackReason(review.reason);
+      if (!reason) return null;
+      const checks = review.checks ?? (reviews.length === 1 ? input.checks : undefined);
+      const planResults = review.planResults ?? (reviews.length === 1 ? input.planResults : undefined);
+      const rows = rowsFor(checks, planResults, review.acceptance === "cancelled");
+      if (!rows) return null;
+      const title = reviews.length > 1
+        ? escapeMarkdownFeedbackText(input.subtaskTitles?.[index] ?? `子任务 ${index + 1}`)
+        : null;
+      const noRepairReason = review.acceptance === "failed" ? normalizeFeedbackReason(review.noRepairReason) : null;
+      return {
+        ...(title ? { title } : {}),
+        acceptance: review.acceptance,
+        reason: `${review.acceptance === "cancelled" ? "验收已撤销：" : review.acceptance === "passed" ? "✅" : "❌"} ${escapeMarkdownFeedbackText(reason)}${noRepairReason ? `（历史无需修复：${escapeMarkdownFeedbackText(noRepairReason)}）` : ""}`,
+        rows,
+        ...(review.repairGuidance ? { repairGuidance: escapeMarkdownFeedbackText(review.repairGuidance) } : {}),
+        eventId: review.eventId,
+      };
+    });
+    if (mappedEntries.some((entry) => entry === null)) return null;
+    entries = mappedEntries.filter((entry): entry is AcceptanceFeedbackEntry => entry !== null);
+  } else {
+    const rows = rowsFor(input.checks, input.planResults, false);
+    entries = rows ? [{ rows, eventId: "" }] : null;
   }
-  if (defaultRows.length === 0 && additionalRows.length === 0 && summaries.length === 0) {
+  if (!entries?.length) {
     return null;
   }
   const titles = (input.subtaskTitles ?? []).map(escapeMarkdownFeedbackText).filter(Boolean);
-  const passed = [...defaultRows, ...additionalRows].every((row) => row.passed) && reviews.every((review) => review.acceptance !== "failed");
+  const passed = entries.every((entry) => entry.rows.every((row) => row.recommendation || row.passed)
+    && entry.acceptance !== "failed");
   const result = allCancelled ? "验收已撤销"
     : reviews.some((review) => review.acceptance === "cancelled")
       ? `部分验收已撤销，其余${passed ? "通过" : "未通过"}`
       : passed ? "✅ 通过" : "❌ 未通过";
   const sections = [
-    titles.length > 0 ? `**子任务：${titles.join("、")}**` : "**主任务验收**",
-    `**整体验收结果：${result}**`,
-    ...summaries,
+    ...(reviews.length > 1 ? [`**整体验收结果：${result}**`] : []),
+    ...entries.flatMap((entry) => [
+      entry.title ? `**子任务：${entry.title}**` : titles.length > 0
+        ? `**子任务：${titles.join("、")}**` : "**主任务验收**",
+      ...(reviews.length <= 1 ? [`**整体验收结果：${result}**`] : []),
+      ...(entry.reason ? [entry.reason] : []),
+      ...(entry.rows.length > 0 ? [renderAcceptanceFeedbackTable(entry.rows)] : []),
+      ...(entry.repairGuidance ? [`**修复建议与复验：** ${entry.repairGuidance}`] : []),
+      ...(entry.eventId ? [buildLoopGroupChatAcceptanceMetadata([entry.eventId])] : []),
+    ]),
   ];
-  if (defaultRows.length > 0) {
-    sections.push(renderAcceptanceFeedbackTable(defaultRows));
-  }
-  if (additionalRows.length > 0) {
-    sections.push("**附加审查**", renderAcceptanceFeedbackTable(additionalRows));
-  }
-  if (reviews.length > 0) {
-    sections.push(buildLoopGroupChatAcceptanceMetadata(reviews.map((review) => review.eventId)));
+  if (reviews.length === 0 && sections.every((section) => !section.trim())) {
+    return null;
   }
   return {
     heading: "验收结果",
@@ -671,13 +711,48 @@ function escapeMarkdownFeedbackText(value: string): string {
   return value.replace(/\s+/gu, " ").trim().replace(/([\\`*_[\]<>|#])/gu, "\\$1");
 }
 
+export function buildLoopPlusLegacyRepairReport(input: {
+  title: string;
+  eventId: string;
+  reason?: string;
+  checks?: readonly LoopPlusAcceptanceFeedbackCheck[];
+  planResults?: readonly LoopPlusAcceptancePlanFeedbackResult[];
+  repairGuidance?: string;
+  snapshot?: LoopPlusAcceptancePlanSnapshot | null;
+}): string {
+  const rows: AcceptanceFeedbackRow[] = [];
+  const reason = normalizeFeedbackReason(input.reason);
+  if (reason) rows.push({ content: "本子任务未通过的原因", passed: false, reason });
+  for (const check of input.checks ?? []) {
+    const label = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.find(name => name === check.name);
+    rows.push({ content: label ? DEFAULT_ACCEPTANCE_CHECK_LABELS[label] : normalizeFeedbackReason(check.name) ?? "基础检查",
+      passed: check.passed, reason: normalizeFeedbackReason(check.detail) ?? "旧记录未保存检查详情。" });
+  }
+  const labels = new Map<string, string>(listLoopPlusAcceptancePlanFeedbackItems(input.snapshot).map(item => [item.key, item.label]));
+  for (const result of input.planResults ?? []) {
+    rows.push({ content: `附加审查：${normalizeFeedbackReason(labels.get(result.key) ?? result.key) ?? "未命名"}`,
+      passed: result.passed, reason: normalizeFeedbackReason(result.reason) ?? "旧记录未保存检查详情。" });
+  }
+  if (!rows.length) rows.push({ content: "个人验收", passed: false, reason: "旧记录只保留未通过结论，没有保存可归属本事件的失败详情。" });
+  const guidance = normalizeFeedbackReason(input.repairGuidance)
+    ?? "核对本子任务目标和当前产物，修复能确认的未达标项并针对性复验。若仍缺少定位信息，在本次交付报告中说明，不猜测或修改其他子任务。";
+  return [
+    `**子任务：${escapeMarkdownFeedbackText(input.title)}**`,
+    "**整体验收结果：❌ 未通过（旧记录补建）**",
+    "下表仅列出可归属本次执行的记录，不代表全部检查。",
+    renderAcceptanceFeedbackTable(rows),
+    `**修复建议与复验：** ${escapeMarkdownFeedbackText(guidance)}`,
+    buildLoopGroupChatAcceptanceMetadata([input.eventId]),
+  ].join("\n\n");
+}
+
 function renderAcceptanceFeedbackTable(rows: readonly AcceptanceFeedbackRow[]): string {
   const lines = [
     "| 审查内容 | 审查结果 |",
     "| --- | --- |",
   ];
   for (const row of rows) {
-    const result = `${row.passed ? "✅" : "❌"} ${row.reason}`;
+    const result = row.recommendation ? `💡 建议（未通过，不阻断）：${row.reason}` : `${row.passed ? "✅" : "❌"} ${row.reason}`;
     lines.push(`| ${escapeMarkdownTableCell(row.content)} | ${escapeMarkdownTableCell(result)} |`);
   }
   return lines.join("\n");

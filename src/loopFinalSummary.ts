@@ -2,6 +2,7 @@ import { resolveLoopNeedsReviewSummary } from "./loopBlockedSummary";
 import type { LoopMainAiFailureState } from "./loopMainFailure";
 import { createLoopPlusScheduler } from "./loopPlusScheduler";
 import { normalizeLoopSubtaskFailure } from "./loopSubtaskFailure";
+import { isLoopPlusWakeEnabled, LOOP_PLUS_AUTO_RECOVERY_HINT, LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY } from "./loopPlusInterruptionSource";
 
 export type LoopGroupChatFinalStatusSection = {
   heading: "任务成功完成" | "任务中断";
@@ -51,6 +52,9 @@ export function buildLoopGroupChatFinalStatusSection(task: {
   currentRound?: number | null;
   updatedAt?: number | null;
   loopPlus?: unknown;
+  runtimeInterrupted?: boolean;
+  loopPlusBlockerKind?: "admin_required";
+  userStopSource?: string;
   finalSummary?: string | null;
   answerConclusion?: string | null;
   estimatedRemainingRounds?: number | null;
@@ -72,7 +76,9 @@ export function buildLoopGroupChatFinalStatusSection(task: {
     };
   }
   if (status === "needs-review" || status === "error" || status === "stopped") {
+    const runtimeStopped = status === "stopped" && task.runtimeInterrupted && isLoopPlusWakeEnabled(task);
     const summary = status === "needs-review" ? resolveLoopNeedsReviewSummary(task)
+      : runtimeStopped ? LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY
       : normalizeLoopGroupChatFinalSummary(task.finalSummary, getDefaultLoopInterruptedSummary(status));
     const attempts = status === "error" && task.schedulingMode === "event_driven" && task.loopPlus ? latestLaunchFailures(task.loopPlus) : "";
     return {
@@ -80,7 +86,9 @@ export function buildLoopGroupChatFinalStatusSection(task: {
       terminalStatus: "interrupted",
       body: buildLoopGroupChatFinalStatusBody(
         task,
-        status === "needs-review" ? "任务已暂停，整体任务尚未完成。" : "任务已中断，需要人工复核或继续。",
+        task.loopPlusBlockerKind === "admin_required" ? "等待 Loop+ 管理员介入，五分钟巡检不会自动继续。处理完成后请手动继续。"
+          : isLoopPlusWakeEnabled(task) ? `${LOOP_PLUS_AUTO_RECOVERY_HINT}也可手动继续。`
+          : status === "needs-review" ? "任务已暂停，整体任务尚未完成。" : "任务已中断，需要人工复核或继续。",
         status === "needs-review" ? "### 暂停说明" : "### 中断说明",
         attempts || summary,
         attempts && task.finalSummary ? [{ heading: "### 上次保存的中断说明", body: summary }] : [],

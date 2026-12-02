@@ -419,7 +419,8 @@ test("continues normal sessions without disposing their runners", async () => {
     const harness = createHarness({ cli, health: "normal", runtime: cli === "opencode" ? "one-shot" : "interactive" });
     await harness.runPrompt({ displayPrompt: "继续", modelPrompt: "继续", contextTags: [] });
     assert.equal(harness.dispatched[0].target.sessionId, "previous-session");
-    assert.equal(harness.events.includes("dispose-old-runner"), false);
+    assert.deepEqual(harness.events.filter((event) => ["health-check", "dispose-old-runner", "dispatch"].includes(event)),
+      ["health-check", "dispatch"]);
   }
 });
 
@@ -468,6 +469,8 @@ test("the unified entry repairs ENOENT and uses a fresh session across all execu
     assert.equal(harness.dispatched[1].input.cliCommandRepairAttempted, true);
     assert.equal(harness.dispatched[1].input.thinkingModeOverride, "high");
     assert.equal(harness.events.filter((event) => event === "persist-command").length, 1);
+    assert.deepEqual(harness.events.filter((event) => event === "dispatch" || event === "dispose-old-runner"),
+      ["dispatch", "dispose-old-runner", "dispatch"]);
   }
 });
 

@@ -15,6 +15,7 @@ import { withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { buildStructuredSvgSummaryPromptInstruction } from "../../finalAnswerProtocol";
 import { LOOP_BLOCKED_SUMMARY_EXAMPLE, LOOP_BLOCKED_SUMMARY_INSTRUCTION } from "../../loopBlockedSummary";
 import { LOOP_DIRECT_EXECUTION_RULE_ZH } from "../../loopDirectExecutionPolicy";
+import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../../loopProgressEstimate";
 import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
 import { buildResetLoopMainAiFailureState } from "../../loopMainFailure";
 
@@ -235,11 +236,10 @@ test("classic Loop reuses reported verification, delegates only gaps or explicit
     assert.doesNotMatch(prompt, /\[final_answer\]/u);
     assert.match(prompt, /相信子任务汇报的结果/u);
     assert.match(prompt, /当前总体进度：0%/u);
-    assert.match(prompt, /总体进度 progressPercent 根据原始目标、全部补充需求、已结束批次的子任务汇报和剩余工作判断/u);
-    assert.match(prompt, /只在一个批次全部结束、准备下一批次的主任务决策时重新估算/u);
-    assert.match(prompt, /不为估算进度执行验收/u);
-    assert.match(prompt, /主任务不验收子任务产物，不检查代码、文档或实现细节/u);
-    assert.match(prompt, /不运行或重复运行测试、构建、启动和其它验证/u);
+    assert.ok(prompt.includes(LOOP_PROGRESS_ESTIMATE_INSTRUCTION));
+    assert.match(prompt, /仅在批次全部结束后按汇报重估，不为估进度增加验收/u);
+    assert.match(prompt, /子任务已明确汇报通过且覆盖当前改动的验证，直接采信并复用，不再另派重复验证任务/u);
+    assert.match(prompt, /用户明确要求或项目既有规则要求的验证必须完成/u);
     assert.match(prompt, /子任务已明确汇报通过且覆盖当前改动的验证，直接采信并复用，不再另派重复验证任务/u);
     assert.match(prompt, /两者都未要求时默认不做/u);
     assert.match(prompt, /部分覆盖时只补缺失或失败项，后续改动使原结果失效时只补受影响项，不无理由重跑整套验证/u);
@@ -509,7 +509,7 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
   const completed: LoopMainDecision = { status: "completed", finalSummary: "All three results accounted for." };
   const decisions: LoopMainDecision[] = [
     { status: "continue", subtasks: [subtask("a"), subtask("b")] },
-    { status: "continue", subtasks: [subtask("c")] },
+    { status: "continue", progressPercent: 85, batchDelivery: "all", subtasks: [subtask("c")] },
     completed,
     completed,
   ];
@@ -645,6 +645,7 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
     await checkpoint(observation.wait(revision), "wake the main decision for C");
     const second = dispatch(2, await decide(2));
     await checkpoint(gamma.started.promise, "start C before A exits");
+    assert.equal(stored.loopProgressPercent ?? 0, 0);
     assertActive(["a", "c"]);
     assert.deepEqual(stored.subTasks.find((item) => item.id === "a"), alphaRecord);
     assert.ok(runningTabs.has("worker-a"));

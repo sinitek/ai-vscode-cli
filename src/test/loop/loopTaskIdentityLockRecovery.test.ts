@@ -6,10 +6,34 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { configureLoopTaskLockHost, recordLoopTaskLockOwner, recoverExitedLoopTaskLock } from "../../loopTaskIdentityLockRecovery";
+import { createLoopPlusHostOwnership } from "../../loopPlusHostOwnership";
 
 const execute = promisify(execFile);
 const catalogModule = JSON.stringify(require.resolve("../../loopTaskIdentityCatalog"));
 const lockModule = JSON.stringify(require.resolve("../../loopTaskIdentityLockRecovery"));
+
+test("Loop+ 巡检仅接管已退出的宿主，同一任务跨会话只能由一个窗口领取", context => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-host-owner-"));
+  context.after(() => { configureLoopTaskLockHost(undefined); fs.rmSync(fixture, { recursive: true, force: true }); });
+  configureLoopTaskLockHost("fixture-machine");
+  const ownerModule = JSON.stringify(require.resolve("../../loopPlusHostOwnership"));
+  const crash = spawnSync(process.execPath, ["-e", `require(${lockModule}).configureLoopTaskLockHost("fixture-machine");
+    const owner = require(${ownerModule}).createLoopPlusHostOwnership(process.argv[1]); process.exit(owner.acquire("parent") ? 9 : 1);`, fixture]);
+  assert.equal(crash.status, 9);
+  const first = createLoopPlusHostOwnership(fixture);
+  const second = createLoopPlusHostOwnership(fixture);
+  assert.equal(first.acquire("parent"), true);
+  assert.equal(first.hasForeignClaim("parent"), false);
+  assert.equal(second.hasForeignClaim("parent"), true);
+  assert.equal(second.acquire("parent"), false);
+  second.release("parent");
+  assert.equal(second.acquire("parent"), false);
+  first.dispose();
+  assert.equal(second.hasForeignClaim("parent"), false);
+  assert.equal(second.acquire("parent"), true);
+  second.dispose();
+  assert.deepEqual(fs.readdirSync(fixture), []);
+});
 
 test("持锁进程崩溃，多个宿主只回收一次，已提交任务能继续读取", async (context) => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "group-chat-lock-"));

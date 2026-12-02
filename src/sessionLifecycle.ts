@@ -192,7 +192,9 @@ export function createSessionLifecycleController(deps: {
   repairSupersededLocalSession: (cli: CliName, sessionId: string, options?: SessionPromotionOptions) => string;
   repairSupersededLocalSessions: (options?: SessionPromotionOptions) => void;
   persistActiveMessages: () => void;
-  prepareSessionForPromptRun: (cli: CliName, sessionId: string | null, tabId: string, options?: { forceNewSession?: boolean; loopMainTaskId?: string }) => string | null;
+  prepareSessionForPromptRun: (cli: CliName, sessionId: string | null, tabId: string, options?: {
+    forceNewSession?: boolean; loopMainTaskId?: string; onLoopMainDraft?: (sessionId: string) => void;
+  }) => string | null;
   replaceConversationTabSessionReferences: (cli: CliName, fromSessionId: string, toSessionId: string) => void;
   resolveCodexInteractiveSelection: (sessionId: string) => CodexRunSelection | null;
   resolveInteractiveMappedId: (cli: CliName, sessionId: string) => string | null;
@@ -903,10 +905,12 @@ export function createSessionLifecycleController(deps: {
       if (!tab || getConversationTabSessionIdForCli(tab, cli) !== sessionId) {
         return null;
       }
-      if (!options.forceNewSession && options.loopMainTaskId && !tab.loopSubtaskId
-        && (!isLocalSessionId(sessionId) || getMappedThreadId(deps.readSessionMetaStore(), cli, sessionId))) {
+      if (!options.forceNewSession && options.loopMainTaskId && !tab.loopSubtaskId) {
         const context = resolveLoopConversationTabContextFromMessages(messages);
-        if (context.taskRole === "main" && context.loopTaskId === options.loopMainTaskId) return sessionId;
+        if (context.taskRole === "main" && context.loopTaskId === options.loopMainTaskId) {
+          if (!isLocalSessionId(sessionId) || getMappedThreadId(deps.readSessionMetaStore(), cli, sessionId)) return sessionId;
+          options.onLoopMainDraft?.(sessionId);
+        }
       }
       saveMessages(cli, sessionId, messages);
       setConversationTabSessionIdForCli(tab, cli, null);

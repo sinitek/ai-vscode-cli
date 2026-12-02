@@ -45,14 +45,15 @@ test("failed accept repair diagnostic handles each review and preserves independ
   }));
   const diagnostic = loopPlusProtocolParseDiagnostic(parsed);
   assert.equal(diagnostic.reasonCode, "validation.accept.failed_repair_missing");
-  assert.equal(diagnostic.fieldPath, "accept.reviews[0].subtaskIds");
+  assert.equal(diagnostic.fieldPath, "accept.reviews[0].repairGuidance");
   const hint = loopPlusProtocolDiagnosticHint(diagnostic);
-  assert.match(hint, /每个实际失败的 reviews\[i\]/);
+  assert.match(hint, /reviews\[i\] 必须填写精炼 repairGuidance/);
   assert.doesNotMatch(hint, /reviews\[0\]/);
-  assert.match(hint, /快照中的原逻辑 ID/);
-  assert.match(hint, /恰好派发一项同 ID 返工/);
+  assert.match(hint, /个人审查报告自动续接原会话/);
+  assert.match(hint, /归纳失败项、修改建议和复验方式/);
+  assert.match(hint, /不要创建返工子任务/);
   assert.match(hint, /noRepairReason/);
-  assert.match(hint, /独立的剩余目标工作使用 independentSubtaskIds/);
+  assert.match(hint, /独立剩余工作使用 independentSubtaskIds/);
   assert.doesNotMatch(hint, /review-event|private/);
 });
 
@@ -82,12 +83,12 @@ test("unlinked accept diagnostic distinguishes event work from independent remai
   assert.match(hint, /不得把独立工作挂到失败项/);
 });
 
-test("accept keeps independent remaining work separate from failed-review repair ownership", () => {
+test("accept keeps independent remaining work separate from host-owned failed-review repair", () => {
   const independentSubtask = { id: "independent", title: "独立目标", prompt: "推进无关剩余目标", taskType: "general" };
   const accepted = parseLoopPlusDecisionWithFeedback(JSON.stringify({
     status: "accept",
     reviewEventId: "review",
-    reviews: [{ reviewEventId: "review", acceptance: "failed", noRepairReason: "该项无需返工" }],
+    reviews: [{ reviewEventId: "review", acceptance: "failed", repairGuidance: "修复失败项并重跑针对性验证。" }],
     subtasks: [independentSubtask],
     independentSubtaskIds: ["independent"],
   }));
@@ -96,7 +97,7 @@ test("accept keeps independent remaining work separate from failed-review repair
   const unlinked = parseLoopPlusDecisionWithFeedback(JSON.stringify({
     status: "accept",
     reviewEventId: "review",
-    reviews: [{ reviewEventId: "review", acceptance: "failed", noRepairReason: "该项无需返工" }],
+    reviews: [{ reviewEventId: "review", acceptance: "failed", repairGuidance: "修复失败项并重跑针对性验证。" }],
     subtasks: [independentSubtask],
   }));
   assert.equal(loopPlusProtocolParseDiagnostic(unlinked).reasonCode, "validation.accept.unlinked_subtasks");
@@ -117,7 +118,7 @@ test("restores the reason from a persisted pause without replaying stale recover
   const controlled = buildLoopPlusProtocolPauseSummary("安全摘要", "continuation-rejected", loopPlusProtocolBranchDiagnostic("state.completion.repair_required"));
   const recovery = readLoopPlusProtocolRecoveryFromSummary(controlled);
   assert.equal(recovery?.diagnostic.reasonCode, "state.completion.repair_required");
-  assert.match(recovery?.hint ?? "", /尚欠返工/);
+  assert.match(recovery?.hint ?? "", /尚欠的同 ID 返工/);
   assert.equal(readLoopPlusProtocolRecoveryFromSummary(`### 调度协议校验失败\n旧暂停\n\n### 具体原因\n${reason}`)?.diagnostic.reasonCode, "validation.invalid_decision");
   const historical = `### 调度协议校验失败\n已自动请求纠正 2 次\n\n### 具体原因\n${reason}\n\n### 恢复条件\n历史提示`;
   assert.equal(readLoopPlusProtocolFailureFromSummary(historical), reason);
@@ -130,7 +131,7 @@ test("second-item review fields survive recovery and the next correction prompt"
     reviewEventIds: ["event-alpha", "event-beta"],
     reviews: [
       { reviewEventId: "event-alpha", acceptance: "passed" },
-      { reviewEventId: "event-beta-secret", acceptance: "failed", reason: "模型原文" },
+      { reviewEventId: "event-beta-secret", acceptance: "failed", reason: "模型原文", repairGuidance: "按失败检查修复并重跑对应验证。" },
     ],
   }));
   const orderDiagnostic = loopPlusProtocolParseDiagnostic(misordered);
@@ -158,19 +159,20 @@ test("second-item review fields survive recovery and the next correction prompt"
   }));
   const missingDiagnostic = loopPlusProtocolParseDiagnostic(missing);
   assert.equal(missingDiagnostic.reasonCode, "validation.accept.failed_repair_missing");
-  assert.equal(missingDiagnostic.fieldPath, "accept.reviews[1].subtaskIds");
+  assert.equal(missingDiagnostic.fieldPath, "accept.reviews[1].repairGuidance");
   const missingHint = loopPlusProtocolDiagnosticHint(missingDiagnostic);
-  assert.match(missingHint, /每个实际失败的 reviews\[i\]/);
-  assert.match(missingHint, /恰好派发一项同 ID 返工/);
+  assert.match(missingHint, /reviews\[i\] 必须填写精炼 repairGuidance/);
+  assert.match(missingHint, /个人审查报告自动续接原会话/);
+  assert.match(missingHint, /精炼 repairGuidance/);
   assert.match(missingHint, /noRepairReason/);
   assert.doesNotMatch(missingHint, /reviews\[1\]/);
   const missingRecovery = readLoopPlusProtocolRecoveryFromSummary(
     buildLoopPlusProtocolPauseSummary("安全摘要", undefined, missingDiagnostic),
   );
-  assert.equal(missingRecovery?.diagnostic.fieldPath, "accept.reviews[1].subtaskIds");
+  assert.equal(missingRecovery?.diagnostic.fieldPath, "accept.reviews[1].repairGuidance");
   const missingPrompt = buildLoopPlusProtocolContinuationPrompt("raw model text", missingRecovery ?? undefined);
-  assert.match(missingPrompt, /受控字段：accept\.reviews\[1\]\.subtaskIds/);
-  assert.match(missingPrompt, /同 ID 返工/);
+  assert.match(missingPrompt, /受控字段：accept\.reviews\[1\]\.repairGuidance/);
+  assert.match(missingPrompt, /个人审查报告自动续接原会话/);
   assert.match(missingPrompt, /noRepairReason/);
   assert.doesNotMatch(missingPrompt, /raw model text|event-beta/);
 });

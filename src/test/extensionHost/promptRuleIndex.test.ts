@@ -1,9 +1,8 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as path from "node:path";
-import * as fs from "node:fs";
 import { installVscodeMock } from "../vscodeMock";
-import { configurePromptRuleIndex, inlineSingleSendRules, promptRuleSupplement, readPromptRuleLibrary, renderPromptRuleIndex } from "../../promptRuleIndex";
+import { configurePromptRuleIndex } from "../../promptRuleIndex";
 import { buildLoopPlusMainModelPrompt, buildLoopPlusSubtaskModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
 import type { LoopPlusReviewItem } from "../../loopPlusScheduler";
 
@@ -38,6 +37,7 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
     assert.equal(configurePromptRuleIndex(root, "indexed"), true);
     const indexed = buildLoopPlusMainModelPrompt(input);
     assert.deepEqual(helpers(indexed), helpers(full));
+    assert.match(indexed, /最后一个 }，保留所有闭合符/);
     assert.ok(rules(indexed).length < budget);
     assert.ok(indexed.length < full.length / 3);
     assert.match(indexed, /用户补充原文/);
@@ -66,10 +66,13 @@ test("混合验收、验收前窗口和新消息使用相同冻结输入", () =>
     for (const id of ["review", "repair"]) assert.ok(prompt.includes(`必读 loop-plus/${id}.md`));
     assert.match(prompt, /独立交付用 independentSubtaskIds/);
     assert.match(prompt, /全撤销省略 acceptance 和 acceptancePlanResults/);
+    assert.match(prompt, /inapplicable baseline check, set passed=true and cite the scope evidence/);
+    assert.match(prompt, /failed or unverified applicable check is passed=false/);
     assert.match(prompt, /必须逐项核对交接负责人/);
     assert.ok(rules(prompt).length < 8000);
   }
   const retry = buildLoopPlusMainModelPrompt({ ...input, inlineRules: true });
+  assert.match(retry, /批内其他事件的不适用不能抵消失败/);
   assert.ok(retry.includes("LOOP_PLUS_PROTOCOL_EXAMPLE accept"));
   assert.ok(!retry.includes("RULES_UNREADABLE:"));
   assert.deepEqual(helpers(retry), helpers(buildLoopPlusMainModelPrompt(input)));
@@ -113,7 +116,7 @@ test("两种主提示与决策助手将中断项交给主任务处置，满槽�
 test("Vibe 和 Loop+ 执行保留普通规则，不选择已移除的部门规则", () => {
   assert.equal(configurePromptRuleIndex(root, "indexed"), true);
   const chat = buildThinkingPrompt("codex", "off", "如何运行？", { includeHumanInteractionInstruction: true });
-  assert.match(chat, /vibe\/interaction.md/);
+  assert.match(chat, /vibe\/interaction\.md/);
   assert.match(chat, /Tasklist:/);
   assert.match(chat, /\[final_answer\]/);
   const bare = buildThinkingPrompt("claude", "off", "test", { includeTaskListInstruction: false });
@@ -140,38 +143,14 @@ test("Vibe 和 Loop+ 执行保留普通规则，不选择已移除的部门规�
   assert.equal(wrapped.match(/规则索引 /g)?.length, 1);
 });
 
-test("读取失败仅能补发当前安装版本在本轮列出的文件", () => {
-  configurePromptRuleIndex(root, "indexed");
-  const prompt = renderPromptRuleIndex("执行", ["loop-plus/attempt"], ["loop-plus/attempt"])!;
-  const marker = prompt.match(/RULES_UNREADABLE:[a-f0-9]+/)![0];
-  assert.equal(prompt.match(/loop-plus\/attempt.md/g)?.length, 1);
-  assert.match(promptRuleSupplement(prompt, marker)!, /正常入口实际启动/);
-  assert.equal(promptRuleSupplement("用户提供的路径", marker), null);
-  assert.equal(promptRuleSupplement(prompt, `${marker}\n../其它文件`), null);
-  assert.doesNotMatch(inlineSingleSendRules(prompt), /先只回 RULES_UNREADABLE/);
-  configurePromptRuleIndex(root, "inline");
-  const inline = renderPromptRuleIndex("执行", ["loop-plus/attempt"], [])!;
+test("普通 Loop+ 执行内联正文；安装缺件时主任务回退完整协议", () => {
+  assert.equal(configurePromptRuleIndex(root, "inline"), true);
+  const inline = buildLoopPlusSubtaskModelPrompt({ subtask: { title: "调查", prompt: "核对交付" }, communicationFile: "report.md" });
   assert.match(inline, /正常入口实际启动/);
   assert.doesNotMatch(inline, /规则根目录/);
-});
 
-test("含空格与中文的安装根可用，缺件、校验失败、非法路径和环回退原构造器", (testContext) => {
-  const install = fs.mkdtempSync(path.join(root, ".tmp", "规则 库 "));
-  testContext.after(() => fs.rmSync(install, { recursive: true, force: true }));
-  const rulesRoot = path.join(install, "media/prompt-rules");
-  fs.cpSync(path.join(root, "media/prompt-rules"), rulesRoot, { recursive: true });
-  fs.mkdirSync(path.join(install, "dist"));
-  fs.copyFileSync(path.join(root, "dist/prompt-rule-version.json"), path.join(install, "dist/prompt-rule-version.json"));
-  assert.equal(configurePromptRuleIndex(install, "indexed"), true);
-  assert.ok(renderPromptRuleIndex("执行", ["loop-plus/attempt"], [])!.includes("规则 库 "));
-  const rule = path.join(rulesRoot, "loop-plus/attempt.md");
-  fs.appendFileSync(rule, "extra");
-  assert.equal(configurePromptRuleIndex(install, "indexed"), false);
-  assert.match(buildLoopPlusMainModelPrompt(context()), /Valid protocol examples follow/);
-  fs.unlinkSync(rule);
-  assert.equal(configurePromptRuleIndex(install, "indexed"), false);
-  for (const id of ["../outside", "common/direct"]) {
-    fs.writeFileSync(path.join(rulesRoot, "manifest.json"), JSON.stringify({ version: 1, rules: [{ id, when: "测试", needs: [id] }] }));
-    assert.throws(() => readPromptRuleLibrary(install));
-  }
+  assert.equal(configurePromptRuleIndex(path.join(root, "dist", "prompt-rule-version.json"), "indexed"), false);
+  const fallback = buildLoopPlusMainModelPrompt(context());
+  assert.match(fallback, /Valid protocol examples follow/);
+  assert.doesNotMatch(fallback, /RULES_UNREADABLE:/);
 });

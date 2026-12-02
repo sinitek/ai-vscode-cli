@@ -18,7 +18,14 @@ import { createEmptyLoopAskThread, type LoopAskThread } from "../loopAskThread";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
-import { buildLoopGroupChatAcceptanceAnchors, stripLoopGroupChatAcceptanceMetadata } from "../loopGroupChatAcceptance";
+import {
+  buildLoopGroupChatAcceptanceAnchors,
+  getLoopGroupChatPassedAcceptanceTitles,
+  readLoopGroupChatAcceptanceTime,
+  splitLoopGroupChatAcceptanceEntries,
+  stripLoopGroupChatAcceptanceMetadata,
+  type LoopGroupChatAcceptanceAnchors,
+} from "../loopGroupChatAcceptance";
 import { summarizeLoopPlusMembers, type LoopPlusStatusSummary } from "../loopPlusStatusSummary";
 import {
   buildLoopGroupChatPanelTitle,
@@ -67,7 +74,15 @@ export type {
 type LoopGroupChatPanelHandlers = {
   onMessage: (message: LoopGroupChatPanelMessage) => void;
   onDispose?: () => void;
+  onLoopPlusReviewPanelUpdate?: (
+    state: LoopGroupChatPanelState,
+    delivery: "html-installed" | "waiting-dom-ready" | "content-patch-sent" | "content-patch-failed" | "content-patch-stale",
+  ) => void;
 };
+
+function isLoopPlusReviewingState(state: LoopGroupChatPanelState | undefined): boolean {
+  return state?.loopPlus?.ok === true && state.loopPlus.phase === "reviewing";
+}
 
 export class LoopGroupChatPanel {
   private panel: vscode.WebviewPanel | undefined;
@@ -156,6 +171,7 @@ export class LoopGroupChatPanel {
   }
 
   public update(state: LoopGroupChatPanelState): void {
+    const previousState = this.state;
     if (this.state?.task.id !== state.task.id) {
       this.bubbleWindow.start = 0;
     }
@@ -175,12 +191,16 @@ export class LoopGroupChatPanel {
         { nonce: this.documentNonce, binding: this.binding },
       );
       this.htmlInstalled = true;
+      if (isLoopPlusReviewingState(state)) this.handlers.onLoopPlusReviewPanelUpdate?.(state, "html-installed");
       return;
     }
     if (!this.domReady) {
+      if (isLoopPlusReviewingState(state) || isLoopPlusReviewingState(previousState)) {
+        this.handlers.onLoopPlusReviewPanelUpdate?.(state, "waiting-dom-ready");
+      }
       return;
     }
-    this.postContentPatch();
+    this.postContentPatch(previousState);
   }
 
   private handleDomReady(generation: number): void {
@@ -194,13 +214,26 @@ export class LoopGroupChatPanel {
     this.publishAskThread();
   }
 
-  private postContentPatch(): void {
+  private postContentPatch(previousState?: LoopGroupChatPanelState): void {
     if (!this.panel || !this.state) {
       return;
     }
-    void this.panel.webview.postMessage(
-      buildLoopGroupChatPanelContentPatch(this.state, this.renderGeneration, this.bubbleWindow),
-    );
+    const panel = this.panel;
+    const state = this.state;
+    const report = (delivered: boolean) => {
+      if (!isLoopPlusReviewingState(state) && !isLoopPlusReviewingState(previousState)) return;
+      const delivery = this.state !== state || this.panel !== panel
+        ? "content-patch-stale"
+        : delivered ? "content-patch-sent" : "content-patch-failed";
+      this.handlers.onLoopPlusReviewPanelUpdate?.(state, delivery);
+    };
+    try {
+      void panel.webview.postMessage(
+        buildLoopGroupChatPanelContentPatch(state, this.renderGeneration, this.bubbleWindow),
+      ).then(report, () => report(false));
+    } catch {
+      report(false);
+    }
   }
 
   public setAskThread(thread: LoopAskThread): void {
@@ -288,6 +321,7 @@ export type LoopGroupChatPanelContentPatch = {
   headingText: string;
   tabTitle: string;
   subtitleText: string;
+  progressControlsHtml: string;
   actionsHtml: string;
   continueAction: { html: string; canContinue: boolean };
   taskPanelHtml: string;
@@ -320,12 +354,13 @@ export function buildLoopGroupChatPanelContentPatch(
     headingText: buildLoopGroupChatPanelHeading(state, strings),
     tabTitle: buildLoopGroupChatPanelTitle(state, strings),
     subtitleText: buildLoopGroupChatPanelSubtitle(state),
+    progressControlsHtml: renderProgressControls(state, strings),
     actionsHtml: renderPanelActions(state, strings),
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
     taskPanelHtml: renderTaskPanel(state, strings),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
     statusBarHtml: renderStatusBar(state, strings, roster),
-    timelineHtml: renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors.bySegmentIndex),
+    timelineHtml: renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors),
     clarificationHtml: renderOrchestratorClarificationDialog(
       state.clarification,
       { requiredTemplate: strings.clarificationRequired },
@@ -372,6 +407,7 @@ ${ACCEPTANCE_REVIEW_TABLE_STYLES}
           <p id="panelSubtitle">${escapeHtml(patch.subtitleText)}</p>
         </div>
         <div class="actions" id="panelActions">
+          <div class="action-slot" id="progressControlsSlot">${patch.progressControlsHtml}</div>
           <div class="action-slot" id="taskActionsSlot">${patch.actionsHtml}</div>
           <div class="action-slot" id="continueActionSlot">${patch.continueAction.html}</div>
         </div>
@@ -416,7 +452,8 @@ ${renderPanelDialog({
         },
         afterHeaderHtml: `<div id="askChatMessages" class="ask-chat-log" aria-live="polite"></div><form id="askChatForm" class="ask-chat-composer"><label class="dialog-label" for="askChatInput">${escapeHtml(strings.askPromptLabel)}</label><textarea id="askChatInput" class="dialog-textarea" spellcheck="true" placeholder="${escapeAttribute(strings.askChatPlaceholder)}"></textarea><div class="ask-chat-actions"><span id="askChatBusy" class="ask-chat-busy" role="status"${state.mainModelBusy && !askThread.running ? "" : " hidden"}>${escapeHtml(strings.askChatBusy)}</span><button id="askChatAbort" class="icon-button stop-button" type="button" title="${escapeAttribute(strings.askChatAbort)}" aria-label="${escapeAttribute(strings.askChatAbort)}"${askThread.running ? "" : " hidden"}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2" /></svg></button><button id="askChatSend" class="icon-button send-icon-button" type="submit" title="${escapeAttribute(strings.askChatSend)}" aria-label="${escapeAttribute(strings.askChatSend)}"${state.mainModelBusy && !askThread.running ? ' aria-describedby="askChatBusy"' : ""}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13" /><path d="M22 2L15 22L11 13L2 9L22 2Z" /></svg></button></div></form>`,
       })}
-      <div id="clarificationSlot">${patch.clarificationHtml}</div>
+      <div id="clarificationSlot"></div>
+      <template id="pendingClarification">${patch.clarificationHtml}</template>
       ${hasGroupAcceptancePlan(state) ? renderGroupAcceptancePlanDialogs() : ""}
       ${renderPanelDialog({
         backdropId: "filePreviewBackdrop",
@@ -491,6 +528,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
       document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #statusBarSlot").forEach((slot) => {
 	        renderedSlotHtml.set(slot, { initial: slot.innerHTML });
 	      });
+	      const clarificationSlot = document.getElementById("clarificationSlot");
+	      const pendingClarification = document.getElementById("pendingClarification");
 	      const continueDialogBackdrop = document.getElementById("continueDialogBackdrop");
 	      const continueDialogInput = document.getElementById("continueDialogInput");
 	      const continueDialogError = document.getElementById("continueDialogError");
@@ -749,7 +788,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      }
 
 	      function syncContinueAction(requestAllowsContinue = true) {
-	        if (!continueRequestPending || continueAction.html) {
+	        if (!continueRequestPending || continueAction.html || actionButton("stopTask")) {
 	          replaceHtml(continueActionSlot, continueAction.html);
 	        }
 	        const button = actionButton("continueTask");
@@ -1247,7 +1286,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      }
 
 	      function shouldAutoRefresh() {
-	        return document.visibilityState === "visible" && !document.getElementById("clarificationDialogBackdrop");
+	        return document.visibilityState === "visible";
 	      }
 
 	      function captureNestedScrollState(slot) {
@@ -1303,7 +1342,22 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          }
 	        }
 	        const positions = captureNestedScrollState(slot);
+	        const disclosures = new Map();
+	        if (slot.id === "timelineSlot") {
+	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure]")) {
+	            const focused = details.firstElementChild === document.activeElement;
+	            if (details.open || focused) disclosures.set(details.dataset.acceptanceDisclosure, { open: details.open, focused });
+	          }
+	        }
 	        slot.innerHTML = html;
+	        if (disclosures.size) {
+	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure]")) {
+	            const state = disclosures.get(details.dataset.acceptanceDisclosure);
+	            if (!state) continue;
+	            details.open = state.open;
+	            if (state.focused) details.firstElementChild.focus({ preventScroll: true });
+	          }
+	        }
             mountGroupChatMarkdown(slot);
 	        restoreNestedScrollState(slot, positions);
 	        renderedSlotHtml.set(slot, { source: html });
@@ -1316,24 +1370,26 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
         if (sidebarElement) sidebarElement.scrollTop = sidebarTop;
       }
 
+      function showPendingClarification() {
+        if (!pendingClarification.content.firstElementChild) return;
+        if (document.querySelector(".dialog-backdrop.visible, .overlay.visible, dialog[open]")) return;
+        clarificationSlot.replaceChildren(pendingClarification.content);
+        bindOrchestratorClarificationDialog();
+      }
+
       function applyClarificationPatch(html, interactionId) {
-	        const slot = document.getElementById("clarificationSlot");
-	        if (!slot || typeof html !== "string") {
-	          return;
-	        }
-	        const existing = slot.querySelector("#clarificationDialogBackdrop");
-	        const existingId = existing ? existing.getAttribute("data-interaction-id") || "" : "";
-	        const nextId = interactionId || "";
-	        if (existing && existingId && existingId === nextId) {
-	          return;
-	        }
-	        slot.innerHTML = html;
-	        if (typeof bindOrchestratorClarificationDialog === "function") {
-	          bindOrchestratorClarificationDialog({
-	            focus: !continueDialogOpen && !askDialogOpen && !communicationPreviewOpen,
-	          });
-	        }
-	      }
+        if (typeof html !== "string") return;
+        const current = clarificationSlot.firstElementChild || pendingClarification.content.firstElementChild;
+        if ((current?.dataset.interactionId || "") === (interactionId || "")) return;
+        clarificationSlot.replaceChildren();
+        pendingClarification.innerHTML = html;
+        showPendingClarification();
+      }
+
+      const dialogVisibilityObserver = new MutationObserver(showPendingClarification);
+      document.querySelectorAll(".dialog-backdrop, .overlay, dialog").forEach((dialog) => {
+        dialogVisibilityObserver.observe(dialog, { attributes: true, attributeFilter: ["class", "open"] });
+      });
 
 	      function applyContentPatch(message) {
 	        if (!message || message.type !== "loopGroupChatChat:contentPatch") {
@@ -1360,6 +1416,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
               subtitle.title = message.subtitleText;
 	        }
 	        if (typeof message.tabTitle === "string") document.title = message.tabTitle;
+	        replaceHtml(document.getElementById("progressControlsSlot"), message.progressControlsHtml);
 	        replaceHtml(document.getElementById("taskActionsSlot"), message.actionsHtml);
 	        if (message.continueAction) {
 	          continueAction = message.continueAction;
@@ -1423,6 +1480,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          const anchor = document.getElementById(target.getAttribute("data-acceptance-target"));
 	          if (!anchor || !mainElement || !mainElement.contains(anchor)) return;
 	          setSidebarOpen(false);
+	          const disclosure = anchor.closest("details[data-acceptance-disclosure]") || anchor.querySelector("details[data-acceptance-disclosure]");
+	          if (disclosure) disclosure.open = true;
 	          anchor.focus({ preventScroll: true });
 	          anchor.scrollIntoView({
 	            behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
@@ -1487,8 +1546,12 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          return;
 	        }
 	      });
+	      function isLoopGroupChatHostMessage(event) {
+	        return Boolean(event && event.data && typeof event.data === "object" && !Array.isArray(event.data)
+	          && typeof event.data.type === "string");
+	      }
 	      window.addEventListener("message", (event) => {
-            if (!event.data || typeof event.data.type !== "string") return;
+            if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
 	        if (message && (message.type === "loopGroupChatChat:continueTaskStarted" || message.type === "loopGroupChatChat:continueTaskSettled")) {
 	          applyContinueTaskSettled(message);
@@ -1677,6 +1740,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        document.getElementById("groupChatLoading").hidden = true;
 	        restoreScrollState();
 	        restoreCommunicationFilePreview();
+	        showPendingClarification();
 	        window.requestAnimationFrame(() => updateScrollToBottomButton());
 	        startAutoRefresh();
 	        vscode.postMessage({ type: "loopGroupChatChat:domReady", generation: PANEL_GENERATION });
@@ -1697,7 +1761,7 @@ function hasGroupAcceptancePlan(state: LoopGroupChatPanelState): boolean {
   return Boolean(state.loopPlus);
 }
 
-function renderPanelActions(
+function renderProgressControls(
   state: LoopGroupChatPanelState,
   strings: LoopGroupChatPanelStrings,
 ): string {
@@ -1705,10 +1769,15 @@ function renderPanelActions(
   const progressBand = Math.min(4, Math.floor(progressPercent / 20));
   return [
     `<div class="progress-controls"><span class="task-progress" data-progress-band="${progressBand}" role="progressbar" aria-label="总体进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPercent}">${progressPercent}%</span>`,
-    state.task.canStop
+    state.task.canStop && !state.task.canContinue
       ? `<button class="button danger" type="button" data-action="stopTask" title="${escapeAttribute(strings.stopTaskTitle)}">${escapeHtml(strings.stopTask)}</button>`
       : "",
     "</div>",
+  ].join("");
+}
+
+function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
+  return [
     state.task.canSupplement
       ? `<button class="button" type="button" data-action="supplementTask" title="${escapeAttribute(strings.supplementTaskTitle)}">${escapeHtml(strings.supplementTask)}</button>`
       : "",
@@ -1757,15 +1826,28 @@ function renderLoopPlusPanels(
   return `<section class="panel" data-loop-plus-mode="event_driven" data-loop-plus-status="${escapeAttribute(projection.activity)}" data-loop-plus-phase="${escapeAttribute(projection.phase)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
-    ${renderLoopPlusStatusSummary(summarizeLoopPlusMembers(state.rounds.flatMap((round) => round.participants)), strings)}
+    ${renderLoopPlusStatusSummary(summarizeLoopPlusMembers(state.rounds.flatMap((round) => round.participants)), strings, loopPlusReviewStatusLabel(state, strings))}
+    ${projection.parallelReviewSupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewSupported)}</div>` : ""}
+    ${projection.parallelReviewUnsupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewUnsupported)}</div>` : ""}
   </section>`;
 }
 
-function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings): string {
+function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
+  switch (state.loopPlus?.ok && state.loopPlus.parallelReviewPhase) {
+    case "preparing": return "准备并行验收";
+    case "running": return strings.loopPlusStatusParallelReviewing;
+    case "verifying": return "核对并行验收回执";
+    case "main-verdict": return "并行验收已回执，主审裁决中";
+    case "fallback": return "已转普通验收";
+    default: return strings.loopPlusStatusReviewing;
+  }
+}
+
+function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings, reviewLabel: string): string {
   const items: Array<[keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
     ["running", strings.loopPlusStatusRunning],
     ["repairing", "修复中"],
-    ["reviewing", "验收中"],
+    ["reviewing", reviewLabel],
     ["queue", strings.loopPlusStatusQueued, "pending"],
     ["pending", strings.loopPlusStatusPending, "pending"],
     ["acceptance_failed", "验收失败", "blocked"],
@@ -1797,12 +1879,13 @@ function loopPlusActivityText(
       return strings.loopPlusActivityReviewPending;
     case "reviewing":
       return formatTemplate(strings.loopPlusActivityReviewing, {
+        status: loopPlusReviewStatusLabel(state, strings),
         subtask: getActiveLoopPlusReviews(projection)
           .map((item) => loopPlusSubtaskLabel(state, item.subtaskId))
           .join("、"),
       });
     case "stopped":
-      return strings.loopPlusActivityStopped;
+      return state.task.userStopSource ? strings.loopPlusActivityStopped : strings.loopPlusActivityTaskPaused;
     case "completed":
       return strings.loopPlusActivityCompleted;
     case "idle":
@@ -1810,6 +1893,7 @@ function loopPlusActivityText(
     case "decomposing":
       return strings.loopPlusActivityDecomposing;
     case "paused":
+      if (state.task.userStopSource) return strings.loopPlusActivityStopped;
       return state.task.status === "error"
         ? strings.loopPlusActivityPaused
         : strings.loopPlusActivityTaskPaused;
@@ -1855,12 +1939,14 @@ function participantStatusClass(status: string): string {
     case "pending":
     case "blocked":
     case "needs-review":
+    case "queued_review":
       return "member-status-pending";
     case "error":
     case "failed":
     case "acceptance_failed":
       return "member-status-failed";
     case "stopped":
+    case "held_review":
     case "skipped":
     case "waiting_continuation":
       return "member-status-inactive";
@@ -1912,7 +1998,7 @@ function formatParticipantStatus(
     case "pending":
       return strings.loopPlusStatusPending;
     case "reviewing":
-      return strings.loopPlusStatusReviewing;
+      return loopPlusReviewStatusLabel(state, strings);
     case "queued_review":
       return strings.loopPlusStatusQueued;
     case "reviewed":
@@ -1985,7 +2071,7 @@ function renderStatusBar(
   return state.loopPlus
     ? running
       + renderItem("pending", strings.loopPlusStatusQueued, count("queued_review") + count("held_review"))
-      + renderItem("reviewing", "验收中", count("reviewing"))
+      + renderItem("reviewing", loopPlusReviewStatusLabel(state, strings), count("reviewing"))
       + renderItem("completed", "已验收", count("acceptance_passed") + count("acceptance_failed"))
     : running
       + renderItem("pending", strings.loopPlusStatusPending, count("pending"))
@@ -2086,7 +2172,11 @@ function renderTimeline(
   segments: LoopGroupChatSegment[],
   strings: LoopGroupChatPanelStrings,
   bubbleWindow?: LoopGroupChatBubbleWindow,
-  acceptanceAnchors: ReadonlyMap<number, string> = new Map(),
+  acceptanceAnchors: LoopGroupChatAcceptanceAnchors = {
+    byParticipantId: new Map(),
+    bySegmentIndex: new Map(),
+    bySegmentEntryIndex: new Map(),
+  },
 ): string {
   const initialPromptBubble = renderInitialTaskPromptBubble(state.task.rootPrompt, strings);
   if (state.error) {
@@ -2099,6 +2189,25 @@ function renderTimeline(
     ? [{ render: () => initialPromptBubble, preserve: true }]
     : [];
   const thinkingBubbles: typeof bubbles = getThinkingSpeakers(state).map((speaker) => ({ render: () => renderThinkingBubble(speaker, strings) }));
+  const acceptanceTitlesByAnchor = new Map<string, string[]>();
+  if (state.loopPlus) {
+    const participantsById = new Map<string, LoopGroupChatPanelParticipant>();
+    for (let index = state.rounds.length - 1; index >= 0; index -= 1) {
+      for (const participant of state.rounds[index].participants) {
+        if (participant.role === "subtask" && !participantsById.has(participant.id)) {
+          participantsById.set(participant.id, participant);
+        }
+      }
+    }
+    for (const [participantId, anchor] of acceptanceAnchors.byParticipantId) {
+      const participant = participantsById.get(participantId);
+      const title = participant?.title.replace(/^子任务\s+(\d+)[：:]\s*/u, "$1：").trim() ?? "";
+      if (!title) continue;
+      const titles = acceptanceTitlesByAnchor.get(anchor) ?? [];
+      titles.push(title);
+      acceptanceTitlesByAnchor.set(anchor, titles);
+    }
+  }
   if (!state.chatMarkdown.trim() || segments.length === 0) {
     const retained = selectLoopGroupChatBubbles(
       [...bubbles, ...thinkingBubbles],
@@ -2109,8 +2218,13 @@ function renderTimeline(
     return `<div class="timeline"><div class="notice">${escapeHtml(strings.noTranscript)}</div>${retained.map((bubble) => bubble.render()).join("")}</div>`;
   }
   const timelineBubbles = bubbles.concat(segments.map((segment, index) => ({
-    render: () => renderSegment(segment, strings, acceptanceAnchors.get(index)),
-    preserve: segment.kind === "user-message" || acceptanceAnchors.has(index),
+    render: () => renderSegment(
+      segment, strings, acceptanceAnchors.bySegmentIndex.get(index), acceptanceAnchors.bySegmentEntryIndex.get(index),
+      state.loopPlus ? index : undefined, acceptanceTitlesByAnchor,
+    ),
+    preserve: segment.kind === "user-message"
+      || acceptanceAnchors.bySegmentIndex.has(index)
+      || (acceptanceAnchors.bySegmentEntryIndex.get(index)?.size ?? 0) > 0,
   })), thinkingBubbles);
   const retained = selectLoopGroupChatBubbles(timelineBubbles, state.messageLimit, bubbleWindow, (bubble) => bubble.preserve === true);
   return `<div class="timeline">${retained.map((bubble) => bubble.render()).join("")}</div>`;
@@ -2190,11 +2304,13 @@ function getLoopPlusRuntimeSpeakers(state: LoopGroupChatPanelState): RuntimeThin
       ...(attemptId ? { attemptId } : {}),
     });
   }
-  if (projection.activity === "running" || projection.activity === "reviewing" || projection.activity === "decomposing") {
+  const main = loopPlusMainParticipant(state);
+  const mainStatus = main?.status ?? (projection.parallelReviewPhase === "running" ? "waiting" : projection.activity);
+  if (mainStatus === "running" || mainStatus === "reviewing" || mainStatus === "decomposing") {
     speakers.push({
       kind: "main",
       id: "main",
-      title: loopPlusMainTitle(state),
+      title: main?.title.trim() || "主任务",
     });
   }
   return speakers;
@@ -2212,17 +2328,14 @@ function loopPlusRunningTitle(
   return snapshotTitle || label || item.subtaskId;
 }
 
-function loopPlusMainTitle(state: LoopGroupChatPanelState): string {
+function loopPlusMainParticipant(state: LoopGroupChatPanelState) {
   for (let index = state.rounds.length - 1; index >= 0; index -= 1) {
     const main = state.rounds[index]?.participants.find((participant) => (
       participant.role === "main" || participant.id === "main"
     ));
-    const title = main?.title.trim();
-    if (title) {
-      return title;
-    }
+    if (main) return main;
   }
-  return "主任务";
+  return undefined;
 }
 
 function getActiveSpeaker(state: LoopGroupChatPanelState): LoopGroupChatPanelActiveSpeaker | null {
@@ -2270,6 +2383,9 @@ function renderSegment(
   segment: LoopGroupChatSegment,
   strings: LoopGroupChatPanelStrings,
   acceptanceAnchor?: string,
+  acceptanceEntryAnchors?: ReadonlyMap<number, string>,
+  disclosureIndex?: number,
+  acceptanceTitlesByAnchor?: ReadonlyMap<string, readonly string[]>,
 ): string {
   const speaker = getSegmentSpeaker(segment, strings);
   const hasAvatar = segment.kind === "main-turn"
@@ -2281,17 +2397,59 @@ function renderSegment(
     : "";
   const layoutClass = hasAvatar ? "with-avatar" : "no-avatar";
   const acceptanceResult = segment.heading === "验收结果";
+  const acceptanceTime = acceptanceResult ? readLoopGroupChatAcceptanceTime(segment.body) : null;
+  const timeTag = acceptanceTime
+    ? `<time class="tag" datetime="${escapeAttribute(acceptanceTime)}">${formatAcceptanceTime(acceptanceTime)}</time>`
+    : "";
   const anchorAttributes = acceptanceAnchor ? ` id="${escapeAttribute(acceptanceAnchor)}" tabindex="-1"` : "";
-  const body = acceptanceResult ? stripLoopGroupChatAcceptanceMetadata(segment.body) : segment.body;
+  const body = acceptanceResult
+    ? renderAcceptanceFeedbackBody(segment.body, strings, acceptanceEntryAnchors, acceptanceAnchor, disclosureIndex, acceptanceTitlesByAnchor)
+    : renderMessageBody(segment.body, strings);
   return `<article class="message ${escapeAttribute(segment.kind)} ${layoutClass}${acceptanceResult ? " acceptance-result" : ""}${acceptanceAnchor ? " acceptance-anchor" : ""}"${anchorAttributes}>
     ${avatar}
     <section class="bubble">
       <header class="bubble-header">
         <span class="speaker">${escapeHtml(speaker)}</span>
+        ${timeTag}
       </header>
-      ${renderMessageBody(body, strings)}
+      ${body}
     </section>
   </article>`;
+}
+
+function renderAcceptanceFeedbackBody(
+  body: string,
+  strings: LoopGroupChatPanelStrings,
+  entryAnchors?: ReadonlyMap<number, string>,
+  acceptanceAnchor?: string,
+  disclosureIndex?: number,
+  acceptanceTitlesByAnchor?: ReadonlyMap<string, readonly string[]>,
+): string {
+  const { preamble, entries } = splitLoopGroupChatAcceptanceEntries(stripLoopGroupChatAcceptanceMetadata(body));
+  const content = entryAnchors?.size
+    ? (preamble.trim() ? renderMessageBody(preamble, strings) : "") + entries.map((entry, index) => {
+        const section = renderMessageBody(entry.body, strings);
+        const anchor = entryAnchors.get(index);
+        return anchor
+          ? `<div class="acceptance-entry-anchor" id="${escapeAttribute(anchor)}" tabindex="-1">${section}</div>`
+          : section;
+      }).join("")
+    : renderMessageBody(preamble + entries.map((entry) => entry.body).join(""), strings);
+  if (disclosureIndex === undefined) return content;
+  const titles = getLoopGroupChatPassedAcceptanceTitles(
+    preamble,
+    entries,
+    entryAnchors?.size
+      ? Array.from(entryAnchors.entries()).flatMap(([index, anchor]) => (
+          acceptanceTitlesByAnchor?.get(anchor) ?? [entries[index]?.title ?? ""]
+        ))
+      : acceptanceTitlesByAnchor?.get(acceptanceAnchor ?? "") ?? [],
+  );
+  if (titles.length === 0) return content;
+  return `<details class="acceptance-disclosure" data-acceptance-disclosure="${disclosureIndex}">
+    <summary class="acceptance-disclosure-summary"><span class="member-status-passed">验收通过</span> ${escapeHtml(titles.join("、"))}</summary>
+    ${content}
+  </details>`;
 }
 
 function getSegmentSpeaker(segment: LoopGroupChatSegment, strings: LoopGroupChatPanelStrings): string {
@@ -2338,6 +2496,10 @@ function formatTimestamp(value: number | undefined): string {
     return "";
   }
   return new Date(value).toLocaleString("zh-CN");
+}
+
+function formatAcceptanceTime(value: string): string {
+  return new Date(value).toLocaleString("sv-SE", { hourCycle: "h23" });
 }
 
 function formatTemplate(template: string, params: Record<string, string | number>): string {

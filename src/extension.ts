@@ -2,6 +2,8 @@ import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
 import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
+import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
+import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
 import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
 import type { LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
@@ -17,6 +19,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { createHash } from "crypto";
+import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { PromptRunHandoff, type FirstLoopMainExecution } from "./extensionHost/promptRunHandoff";
 import {
   cleanupHumanInteractionHistory,
@@ -64,7 +67,7 @@ import { t } from "./i18n";
 import { CliBridgeViewProvider } from "./webview/viewProvider";
 import { buildWorkspacePathItems, removeScheduledTaskAttachments, saveScheduledTaskAttachments, startTempCleanup } from "./webview/panelFileActions";
 import { ChatMessage, ChatMessageAction, PanelMessage, PanelState, ScheduledTaskRecord } from "./webview/types";
-import { initLogger, logDebug, logEssential, logError, logInfo, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
+import { initLogger, logDebug, logEssential, logError, logInfo, logLoopPlusRecoveryDiagnostic, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
 import { createPerformanceTrace, type PerformanceTrace } from "./performanceLog";
 import { showErrorWithActions } from "./errorDisplay";
 import { appendBoundedUtf8Text } from "./boundedText";
@@ -123,11 +126,10 @@ import {
   resolveOpenCodeHomeDir,
   resolveZcodeGlobalRulesPath,
 } from "./shared/userHomePaths";
-import { buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, resolveLoopAnswerConclusion, isLoopTaskRunOrphaned, resolveLoopTaskRunControlState } from "./loopGroupChat";
+import { buildLoopMainRetryChatSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, resolveLoopAnswerConclusion, isLoopTaskRunOrphaned, resolveLoopTaskRunControlState } from "./loopGroupChat";
 import {
+  projectConversationTabRunningFlow,
   readConversationTabRunningFlowLoopPlus,
-  selectActiveConversationTabRunningFlowIds,
-  selectStaleConversationTabRunningFlowIds,
   type ConversationTabRunningFlowCheck,
 } from "./conversationTabRunningFlow";
 import {
@@ -222,6 +224,12 @@ import {
   resolveLoopTaskAtCreationBoundary,
 } from "./extensionHost/loopOrchestration";
 import { createLoopPlusRuntimeAdapter, selectLoopPlusContinuationDetail } from "./extensionHost/loopPlusRuntimeAdapter";
+import { codexReviewConfigDigest, createCodexReviewTransport, type CodexReviewBinding } from "./extensionHost/loopplusclonereviewcodextransport";
+import { createLoopPlusReviewMaterials } from "./extensionHost/loopPlusReviewMaterials";
+import { readLoopPlusMainReviewBinding, readLoopPlusMainReviewIdentity, waitForLoopPlusReviewCompaction, type ReviewMainTarget } from "./extensionHost/loopPlusMainReviewBinding";
+import { supportsLoopPlusCloneReview } from "./extensionHost/loopplusclonereviewintegration";
+import type { CloneReviewBindingDiagnosticReason, CloneReviewRoute } from "./loopplusclonereview";
+import type { CloneReviewOwner } from "./extensionHost/loopPlusOrchestration";
 import type { LoopPlusPromptTarget } from "./extensionHost/loopPlusOrchestration";
 import { logLoopPlusRuntimeEvent } from "./extensionHost/loopPlusDiagnostics";
 import {
@@ -339,6 +347,10 @@ const AI_TASK_RAW_OUTPUT_MAX_BYTES = 8 * 1024 * 1024;
 const LOCAL_SESSION_PREFIX = "local_";
 const CONVERSATION_TAB_PREFIX = "tab_";
 const DATA_DIR = path.join(os.homedir(), ".sinitek_cli");
+let lastEmptyLoopPlusPatrolDiagnosticAt = 0;
+const loopPlusHostOwnership = createLoopPlusHostOwnership(path.join(DATA_DIR, "loop-main-owners"), (taskId, change) => {
+  void logLoopPlusRecoveryDiagnostic("loop-plus-host-ownership", { taskId, change, pid: process.pid }).catch(() => undefined);
+});
 const SESSION_DIR = path.join(DATA_DIR, "sessions");
 const MESSAGE_DIR_ROOT = path.join(DATA_DIR, "messages");
 const WORKSPACE_SETTINGS_DIR = path.join(DATA_DIR, "workspace-settings");
@@ -499,7 +511,7 @@ function initializeSessionControllers(loggerReady: Promise<void>): void {
     collectRunningLoopTaskIds,
     readLoopTaskRunState,
     getLoopTaskSchedulingMode: (taskId) => readLoopTaskRecord(taskId)?.schedulingMode,
-    resolveConversationTabLoopContext,
+    resolveConversationTabLoopContext: resolveConversationTabRunContext,
     buildSessionLabelFromPrompt,
   });
   sessionLifecycleController = createSessionLifecycleController({
@@ -605,6 +617,9 @@ function initializeSessionControllers(loggerReady: Promise<void>): void {
 export function activate(context: vscode.ExtensionContext): void {
   initializeLoopTaskLockRecovery(vscode.env?.machineId);
   const loggerReady = initLogger();
+  void loggerReady.then(() => logLoopPlusRecoveryDiagnostic("loop-plus-host-lifecycle", {
+    action: "activate", pid: process.pid, version: context.extension.packageJSON.version,
+  })).catch(() => undefined);
   isExtensionDeactivating = false;
   extensionContext = context;
   extensionUri = context.extensionUri;
@@ -649,16 +664,15 @@ export function activate(context: vscode.ExtensionContext): void {
   startTempCleanup(context);
   startHistoryArtifactRetentionCleanup(context);
   context.subscriptions.push(new vscode.Disposable(startLoopWaitWatchdog([
-    () => { if (!isExtensionDeactivating) loopPlusRuntimeAdapter?.host().checkWaitingTasks(); },
-  ], (error) => {
-    void logError("loop-wait-watchdog-failed", { error: errorToMessage(error) });
-  }, [
     () => { if (!isExtensionDeactivating) loopOrchestrationHost?.checkWaitingTasks(); },
-    () => { if (!isExtensionDeactivating) loopPlusRuntimeAdapter?.host().checkWaitingTasks(false); },
+    () => { if (!isExtensionDeactivating) loopPlusRuntimeAdapter?.host().checkWaitingTasks(); },
     () => { if (!isExtensionDeactivating) loopPlusRuntimeAdapter?.host().checkInterruptedMainTasks(); },
     () => { if (!isExtensionDeactivating) loopPlusRuntimeAdapter?.host().checkWaitingMainTasks(); },
+    () => { if (!isExtensionDeactivating) getLoopPlusOrchestrationHost().checkDurableMainTasks(); },
     () => { if (!isExtensionDeactivating) loopGroupChatChatPanelCoordinator.refreshOpenPanels(); },
-  ])));
+  ], (error) => {
+    void logError("loop-wait-watchdog-failed", { error: errorToMessage(error) });
+  })));
   startConfigHeartbeat(context);
   void refreshCliInstallStatuses();
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -743,6 +757,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 export async function deactivate(): Promise<void> {
   isExtensionDeactivating = true;
+  void logLoopPlusRecoveryDiagnostic("loop-plus-host-lifecycle", { action: "deactivate", pid: process.pid }).catch(() => undefined);
   conversationTaskSummaries.dispose();
   void humanInteractionAttention?.dispose();
   humanInteractionAttention = undefined;
@@ -750,6 +765,8 @@ export async function deactivate(): Promise<void> {
   scheduledTaskScheduler?.stop();
   scheduledTaskScheduler = null;
   stopAllRuns();
+  loopPlusRuntimeAdapter?.host().dispose();
+  loopPlusHostOwnership.dispose();
 }
 function stopAllRuns(): void {
   isExtensionDeactivating = true;
@@ -1261,6 +1278,7 @@ async function handlePanelMessage(message: PanelMessage): Promise<void> {
     runPrompt,
     maybeWakeLoopMainAfterSubtaskContinuation,
     resolveLoopResumeTaskFromPrompt,
+    resolveAdminBlockedLoopPlusTask,
     isLoopResumePrompt,
     stopRunForTab,
     schedulePromptTask,
@@ -1387,6 +1405,7 @@ function buildPanelStateFromConfigState(
     getGlobalNotificationSettings: () => resolveNotificationSettings(readToolSettings()),
     getGlobalLoopEnabled: () => readToolSettings().loopEnabled !== false,
     getGlobalLoopPlusEnabled: () => readToolSettings().loopPlusEnabled !== false,
+    getGlobalLoopPlusCloneReviewEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
     getGlobalHumanInteractionTimeoutMinutes,
     getGlobalHistoryRetentionDays: getHistoryRetentionDays,
     getGlobalChatMessageLimit: () => normalizeChatMessageLimit(readToolSettings().chatMessageLimit),
@@ -1817,7 +1836,7 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
   adoptSessionId,
   bindOrdinaryLoopMainSession: (taskId, cli, previousSessionId, sessionId) => {
     const task = readLoopTaskRecord(taskId);
-    if (!task || task.department || task.departmentInvalid || task.status !== "running" || task.workspaceKey !== activeWorkspaceKey
+    if (!task || task.status !== "running" || task.workspaceKey !== activeWorkspaceKey
       || task.cli !== cli || (task.sessionId && (task.sessionId !== previousSessionId || !isLocalSessionId(task.sessionId)))) return;
     const bound = updateLoopTaskRecord(taskId, { sessionId, taskStoreFile: buildLoopTaskStoreFile(cli, task.workspaceKey, sessionId, taskId) }, { expectedOrdinaryRun: task });
     if (!bound || bound.sessionId !== sessionId) throw new Error("主任务会话未能保存，请从原任务群聊重试。");
@@ -2093,7 +2112,7 @@ function updateStoredToolSettings(patch: Partial<ToolSettingsState>): boolean {
     ].includes(key))) {
       humanInteractionAttention?.refreshPreferences();
     }
-    if ("loopGroupChatMessageLimit" in patch) {
+    if ("loopGroupChatMessageLimit" in patch || "loopPlusCloneReviewEnabled" in patch) {
       for (const taskId of loopGroupChatChatPanelsByTaskId.keys()) {
         refreshOpenLoopGroupChatPanelForTask(taskId);
       }
@@ -3038,7 +3057,8 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     const task = readKnownOrdinaryLoopTaskRecord(taskId, binding, true);
     return task?.workspaceKey === activeWorkspaceKey ? task : null;
   },
-  reconcileInterruptedTask: markLoopTaskStoppedAfterRuntimeEnded,
+  reconcileInterruptedTask: task => reconcileUnownedLoopTask(task, "group-chat"),
+  hasForeignLoopPlusClaim: loopPlusHostOwnership.hasForeignClaim,
   recordPromptHistory,
 
   updateTaskRecord: updateLoopTaskRecord,
@@ -3051,6 +3071,9 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   getActiveSubtaskIds: getActiveLoopSubtaskIds,
   getLiveSubtaskRuns: getLiveLoopSubtaskRuns,
   getActiveReviewEventIds: (taskId) => loopPlusRuntimeAdapter?.host().getActiveReviewEventIds(taskId) ?? [],
+  getParallelReviewPhase: (taskId) => loopPlusRuntimeAdapter?.host().getParallelReviewPhase(taskId),
+  supportsParallelReview: supportsLoopPlusCloneReview,
+  parallelReviewEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
   buildCompletedConclusionAndSummaryMarkdown: buildLoopCompletedConclusionAndSummaryMarkdown,
   resolveMainPromptTarget: resolveLoopMainPromptTarget,
   resolveSubtaskConversationTabId: (task, subtaskId) => findRunningLoopSubtaskConversationTabId(
@@ -3134,9 +3157,10 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   },
   resumeLoopSubtasks: (taskId, resumeMain) => loopModelSwitchResumeCoordinator.resume(taskId, resumeMain),
   runLoopPrompt,
-  stopRunsForTask: stopLoopRunsForTask,
+  stopRunsForTask: (id) => stopLoopRunsForTask(id, "group-chat"),
   markTaskStoppedByUser: markLoopTaskStoppedByUser,
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
+  submitLoopPlusSupplement: (taskId, text) => getLoopPlusOrchestrationHost().submitSupplementalRequirement(taskId, text),
   cancelClassicSubtask: (taskId, subtaskId) => requireLoopOrchestrationHost().cancelClassicSubtask(taskId, subtaskId),
   wakeClassicLoop: (taskId) => requireLoopOrchestrationHost().wakeClassicLoop(taskId),
   readLoopPlusAcceptancePlans: () => buildLoopPlusAcceptancePlansPanelValue(workspaceSettings),
@@ -3307,9 +3331,9 @@ function listLoopGroupChatTasks(): LoopTaskRecord[] {
   return loopGroupChatChatPanelCoordinator.listGroupChatTasks();
 }
 
-function stopLoopRunsForTask(taskId: string): void {
+function stopLoopRunsForTask(taskId: string, source?: LoopTaskUserStopSource): void {
   if (loopPlusRuntimeAdapter?.host().hasController(taskId) || readLoopTaskRecord(taskId)?.schedulingMode === "event_driven") {
-    stopLoopPlusParent(taskId);
+    stopLoopPlusParent(taskId, source);
   }
   const runningTaskIds = collectRunningLoopTaskIds();
   if (!runningTaskIds.has(taskId)) {
@@ -3432,14 +3456,16 @@ function hasAnyTaskRunning(): boolean {
     || promptAutoRepairController.hasRepairingRuns();
 }
 
+function tabRunActivity(tabId: string | null) {
+  if (!tabId) return null;
+  if (parallelRunsByTabId.has(tabId)) return "parallel";
+  if (interactiveRunsByTabId.has(tabId)) return "interactive";
+  if (promptAutoRepairController.isRepairing(tabId)) return "repair";
+  return getPrimaryRunTabId() === tabId ? "primary" : null;
+}
+
 function isTabRunActive(tabId: string | null): boolean {
-  if (!tabId) {
-    return false;
-  }
-  if (parallelRunsByTabId.has(tabId) || interactiveRunsByTabId.has(tabId) || promptAutoRepairController.isRepairing(tabId)) {
-    return true;
-  }
-  return getPrimaryRunTabId() === tabId;
+  return tabRunActivity(tabId) !== null;
 }
 
 function isLoopSubtaskTabRunActive(tabId: string): boolean {
@@ -3543,6 +3569,13 @@ function resolveConversationTabLoopContext(tab: ConversationTabRecord): LoopConv
   return resolveConversationTabLoopContextForCli(tab, tab.cli);
 }
 
+function resolveConversationTabRunContext(tab: ConversationTabRecord): LoopConversationTabContext {
+  const loopTaskId = loopPlusRuntimeAdapter?.host().findRunningOrdinaryMainTaskId(activeWorkspaceKey, {
+    tabId: tab.id, cli: tab.cli, sessionId: getConversationTabSessionIdForCli(tab, tab.cli), loopSubtaskId: tab.loopSubtaskId,
+  });
+  return loopTaskId ? { taskRole: "main", loopTaskId } : resolveConversationTabLoopContext(tab);
+}
+
 function collectRunningLoopTaskIds(): Set<string> {
   const runningTaskIds = new Set<string>();
   const addTaskId = (value: unknown): void => {
@@ -3578,6 +3611,22 @@ function collectRunningLoopTaskIds(): Set<string> {
   return runningTaskIds;
 }
 
+function reconcileUnownedLoopTask(task: LoopTaskRecord, source: "group-chat" | "tab-state"): LoopTaskRecord | null {
+  if (task.status !== "running") return task;
+  if (task.schedulingMode !== "event_driven") return markLoopTaskStoppedAfterRuntimeEnded(task);
+  if (loopPlusHostOwnership.owns(task.id)) return markLoopTaskStoppedAfterRuntimeEnded(task, { source, alreadyOwned: true });
+  if (!loopPlusHostOwnership.acquire(task.id)) {
+    const owner = loopPlusHostOwnership.describe(task.id);
+    void logLoopPlusRecoveryDiagnostic("loop-plus-host-ownership", {
+      taskId: task.id, change: "claim-rejected", pid: process.pid,
+      ownerPid: owner.holderPid, lockAgeMs: owner.lockAgeMs,
+    }).catch(() => undefined);
+    return task;
+  }
+  try { return markLoopTaskStoppedAfterRuntimeEnded(task, { source, alreadyOwned: false }); }
+  finally { loopPlusHostOwnership.release(task.id); }
+}
+
 function readLoopTaskRunState(
   taskId: string,
   runningTaskIds: ReadonlySet<string> = collectRunningLoopTaskIds(),
@@ -3587,8 +3636,8 @@ function readLoopTaskRunState(
     return { isRunning: runningTaskIds.has(taskId), status: null };
   }
   if (isLoopTaskRunOrphaned(task, runningTaskIds)) {
-    const reconciled = markLoopTaskStoppedAfterRuntimeEnded(taskId);
-    return { isRunning: false, status: reconciled?.status ?? null };
+    const reconciled = reconcileUnownedLoopTask(task, "tab-state");
+    return { isRunning: reconciled?.status === "running", status: reconciled?.status ?? null };
   }
   return { isRunning: resolveLoopTaskRunControlState(task, runningTaskIds).isRunning, status: task.status };
 }
@@ -3614,11 +3663,12 @@ function readActiveRunForConversationTabFlow(tabId: string): { loopTaskId?: stri
 function reconcileRunningConversationTabs(requestedAt?: number): void {
   const runningTaskIds = collectRunningLoopTaskIds();
   const checks: ConversationTabRunningFlowCheck[] = ensureConversationTabs().tabs.map((tab) => {
-    const { taskRole, loopTaskId: taskId } = resolveConversationTabLoopContext(tab);
+    const { taskRole, loopTaskId: taskId } = resolveConversationTabRunContext(tab);
     const task = taskId ? readLoopTaskRecord(taskId) : null;
     return {
       tabId: tab.id,
       taskRole,
+      loopTaskId: taskId,
       hasLoopTaskOwner: Boolean(taskId && runningTaskIds.has(taskId)),
       task: task
         ? {
@@ -3633,8 +3683,7 @@ function reconcileRunningConversationTabs(requestedAt?: number): void {
   sendPanelMessage({
     type: "runningConversationTabsReconciled",
     requestedAt,
-    startTabIds: selectActiveConversationTabRunningFlowIds(checks),
-    stopTabIds: selectStaleConversationTabRunningFlowIds(checks),
+    tabs: checks.map(projectConversationTabRunningFlow),
   });
 }
 
@@ -3734,7 +3783,7 @@ function isLoopMainTabCloseLocked(tabId: string | null): boolean {
   if (!tab) {
     return false;
   }
-  const context = resolveConversationTabLoopContext(tab);
+  const context = resolveConversationTabRunContext(tab);
   if (context.taskRole !== "main" || !context.loopTaskId) {
     return false;
   }
@@ -3835,6 +3884,18 @@ function resolveLoopResumeTaskFromPrompt(
     return null;
   }
   return findResumableLoopTaskForTarget(target);
+}
+
+function resolveAdminBlockedLoopPlusTask(tabId: string): LoopTaskRecord | null {
+  const tab = getConversationTabById(tabId);
+  const target = resolvePromptRunTarget(tabId);
+  if (!tab || !target || tab.loopSubtaskId || tab.cli !== target.cli
+    || tab.sessionIdByCli?.[tab.cli] !== target.sessionId) return null;
+  const context = resolveConversationTabLoopContext(tab);
+  if (context.taskRole !== "main" || !context.loopTaskId) return null;
+  const task = readLoopTaskRecord(context.loopTaskId, { skipLegacyMigration: true });
+  return task?.schedulingMode === "event_driven" && task.loopPlusBlockerKind === "admin_required"
+    && task.status === "needs-review" && isLoopTaskCompatibleWithTarget(task, target) ? task : null;
 }
 
 function sendRunStatusForTab(
@@ -3984,14 +4045,14 @@ function stopRunForTab(tabId: string | null, source: LoopTaskUserStopSource | nu
     schedulingMode: parentStop.schedulingMode,
     taskRole: parentStop.taskRole,
     gateAlreadyClosing: loopPlusParentGateDepth > 0,
-  }) && (parentStop.running || parentStop.hasController);
+  }) && (parentStop.running || parentStop.hasController || (source && parentStop.canSuppressWake));
   const loopTaskId = parentStop?.taskRole === "main" && (closeParentGate || parentStop.running) ? parentStop.taskId : null;
   try {
-    if (closeParentGate) stopLoopPlusParent(parentStop.taskId);
+    if (closeParentGate) stopLoopPlusParent(parentStop.taskId, source ?? undefined);
     const wasRepairing = promptAutoRepairController.isRepairing(tabId);
     promptAutoRepairController.cancel(tabId);
     if (wasRepairing) sendRunStatusForTab(tabId, "stopped");
-    if (loopTaskId && !closeParentGate) stopLoopRunsForTask(loopTaskId);
+    if (loopTaskId && !closeParentGate) stopLoopRunsForTask(loopTaskId, source ?? undefined);
     else stopLoopPlusInvocationRunner(tabId);
   } finally {
     if (loopTaskId) {
@@ -4099,7 +4160,9 @@ function persistLoopPlusTaskUpdate(taskId: string, patch: Partial<LoopTaskRecord
     return postPanelState();
   };
   return createLoopPlusPersistedTaskRefresher<Partial<LoopTaskRecord>>({
-    updateTask: (id, nextPatch) => updateLoopTaskRecord(id, nextPatch, { expectedOrdinaryRun, throwOnIdentityLock: !!expectedOrdinaryRun }),
+    updateTask: (id, nextPatch) => updateLoopTaskRecord(id, nextPatch, {
+      expectedOrdinaryRun, throwOnIdentityLock: !!expectedOrdinaryRun,
+    }),
     refreshTaskSurfaces: (id) => deferRefresh ? Promise.resolve().then(() => refresh(id)) : refresh(id),
   })(taskId, patch);
 }
@@ -4116,10 +4179,181 @@ function canAutoResumeLoopPlusMain(task: LoopTaskRecord, target: LoopPlusPromptT
   return thread === nativeSessionId;
 }
 
+function mainReviewDependencies(): Parameters<typeof readLoopPlusMainReviewBinding>[2] {
+  return {
+    workspaceKey: activeWorkspaceKey,
+    getTab: (id) => getConversationTabById(id),
+    tabContext: resolveConversationTabLoopContext,
+    selection: (session) => interactiveRunnerManager.getCodexRunnerSelection(session),
+    mappedThread: (session) => resolveInteractiveMappedId("codex", session),
+    readBinding: (session, thread) => interactiveRunnerManager.getCodexRunner(session)?.readCloneReviewBinding(thread),
+  };
+}
+
+function currentMainReviewBinding(task: LoopTaskRecord, target: ReviewMainTarget) {
+  return readLoopPlusMainReviewBinding(task, target, mainReviewDependencies());
+}
+
+const loopPlusReviewMaterials = createLoopPlusReviewMaterials({ readRuns: () => readTaskStore().runs, readMessages: loadSessionMessages });
+
+function currentCloneReviewRoute(task: LoopTaskRecord, target: ReviewMainTarget) {
+  const binding = currentMainReviewBinding(task, target);
+  if (!binding) return undefined;
+  const route: CloneReviewRoute = Object.freeze({ cli: "codex", configDigest: codexReviewConfigDigest(binding),
+    model: binding.model, thinking: binding.thinking, mainSessionId: binding.mainSessionId });
+  return { route, binding };
+}
+
+async function awaitCurrentCloneReviewBinding(
+  owner: CloneReviewOwner,
+  reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void,
+  signal?: AbortSignal,
+  expected?: { binding?: CodexReviewBinding; root?: string; runner?: ReturnType<typeof interactiveRunnerManager.getCodexRunner>; refresh?: boolean },
+) {
+  const session = owner.target.sessionId;
+  if (!session) {
+    reportDiagnostic?.("session-unavailable");
+    return undefined;
+  }
+  const thread = resolveInteractiveMappedId("codex", session) ?? session;
+  const runner = interactiveRunnerManager.getCodexRunner(session);
+  const root = expected?.root ?? resolveWorkspaceCwd();
+  const tab = getConversationTabById(owner.target.tabId);
+  const result = await waitForLoopPlusReviewCompaction(() => loopMainQuestionQueue.getCompaction(owner.target.tabId),
+    signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS);
+  if (result) {
+    reportDiagnostic?.(result);
+    if (result !== "compaction-finished") return undefined;
+  }
+  const current = () => {
+    if (signal?.aborted || !root || resolveWorkspaceCwd() !== root || isExtensionDeactivating
+      || readToolSettings().loopPlusCloneReviewEnabled === false) return false;
+    if (isTabRunActive(owner.target.tabId)) {
+      reportDiagnostic?.("main-tab-busy");
+      return false;
+    }
+    if (interactiveRunnerManager.getCodexRunner(session) !== runner) {
+      reportDiagnostic?.("runner-unavailable");
+      return false;
+    }
+    const task = readLoopTaskRecord(owner.taskId, {
+      waitForIdentityLock: true,
+      onUnavailable: reason => reportDiagnostic?.(reason === "identity-lock-present" ? reason : "task-read-unavailable"),
+    });
+    if (!task) return false;
+    if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) {
+      reportDiagnostic?.("task-inactive");
+      return false;
+    }
+    const identity = readLoopPlusMainReviewIdentity(task, owner.target, mainReviewDependencies());
+    const valid = !!tab && tab === getConversationTabById(owner.target.tabId) && identity?.thread === thread && (!expected?.runner || expected.runner === runner)
+      && (!expected?.binding || expected.binding.mainSessionId === thread && identity.model === expected.binding.model
+        && (!task.originProfile?.mainThinkingMode || task.originProfile.mainThinkingMode === expected.binding.thinking));
+    if (!valid) reportDiagnostic?.("identity-mismatch");
+    return valid;
+  };
+  const guard = expected?.refresh || expected?.binding ? { current, expectedProvider: expected.binding } : undefined;
+  if (!runner) {
+    reportDiagnostic?.("runner-unavailable");
+    return undefined;
+  }
+  if (!current() || guard && !await runner.refreshCloneReviewBindingForReview(thread, reportDiagnostic, guard)) return undefined;
+  if (!current()) return undefined;
+  return runner.readCloneReviewBinding(thread);
+}
+
 function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAdapter> {
   if (!loopPlusRuntimeAdapter) {
     loopPlusRuntimeAdapter = createLoopPlusRuntimeAdapter({
       createPerformanceTrace,
+      issueCloneReviewScope: async (taskId, target, scope, signal) => {
+        const task = readLoopTaskRecord(taskId, { waitForIdentityLock: true });
+        const resolved = task && resolveLoopMainPromptTarget(task, { createIfMissing: false });
+        const root = resolveWorkspaceCwd();
+        const session = resolved?.sessionId;
+        if (!task || !resolved || resolved.tabId !== target.tabId || !session || !root || signal.aborted
+          || readToolSettings().loopPlusCloneReviewEnabled === false) return;
+        if (target.sessionId && target.sessionId !== session) return;
+        const liveRoute = currentCloneReviewRoute(task, resolved);
+        if (liveRoute && loopPlusReviewMaterials.sameGrant(task, target.tabId, root, liveRoute.route, scope)) return;
+        const binding = await awaitCurrentCloneReviewBinding({ taskId, target: { ...target, sessionId: session } }, undefined, signal, { refresh: true });
+        if (!binding || signal.aborted || resolveWorkspaceCwd() !== root || readToolSettings().loopPlusCloneReviewEnabled === false) return;
+        const latest = readLoopTaskRecord(taskId, { waitForIdentityLock: true });
+        const latestTarget = latest && resolveLoopMainPromptTarget(latest, { createIfMissing: false });
+        if (!latest || latest.status !== "running" || latest.runtimeInterrupted || latest.userStopSource
+          || latest.workspaceKey !== task.workspaceKey || latest.sessionId !== session || !latestTarget || latestTarget.tabId !== target.tabId) return;
+        const verified = currentCloneReviewRoute(latest, latestTarget);
+        if (!verified || verified.binding !== binding || signal.aborted) return;
+        await loopPlusReviewMaterials.issue(latest, target.tabId, root, verified.route, scope, signal);
+      },
+      observeNativeCloneReviewCompletion: (request, run) => {
+        const task = readLoopTaskRecord(request.taskId, { waitForIdentityLock: true });
+        if (task) loopPlusReviewMaterials.observeCompletion(request, run, task);
+      },
+      revokeCloneReviewScope: loopPlusReviewMaterials.revoke,
+      cloneReview: {
+        needsRecoveryBinding: (owner) => !owner.target.sessionId || !interactiveRunnerManager.getCodexRunner(owner.target.sessionId)
+          || !loopPlusReviewMaterials.hasPermit(owner.taskId),
+        observeVersion: true,
+        diagnosticSink: logEssential,
+        awaitRouteVerification: async (owner, reportDiagnostic, signal) => !!await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal, { refresh: true }),
+        readEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
+        refreshRoute: async (owner, reportDiagnostic, signal) =>
+          !!await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal, { refresh: true }),
+        readEffective: (owner: CloneReviewOwner) => {
+          const task = readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true });
+          const tab = getConversationTabById(owner.target.tabId);
+          const workspaceRoot = resolveWorkspaceCwd();
+          if (!task || task.status !== "running" || task.runtimeInterrupted || task.userStopSource
+            || !owner.target.sessionId
+            || !workspaceRoot || task.workspaceKey !== activeWorkspaceKey || task.sessionId !== owner.target.sessionId
+            || owner.target.cli !== "codex" || owner.target.loopTaskId && owner.target.loopTaskId !== owner.taskId
+            || !tab || tab !== getConversationTabById(owner.target.tabId) || tab.cli !== "codex"
+            || tab.sessionId !== owner.target.sessionId || isTabRunActive(owner.target.tabId)) return undefined;
+          const tabContext = resolveConversationTabLoopContext(tab);
+          if (tabContext.taskRole !== "main" || tabContext.loopTaskId !== task.id) return undefined;
+          const routeConfigId = task.modelRouting?.main.configId ?? task.originProfile?.configId;
+          const selection = interactiveRunnerManager.getCodexRunnerSelection(owner.target.sessionId);
+          const runner = interactiveRunnerManager.getCodexRunner(owner.target.sessionId);
+          if (!selection || !runner || (selection.configId ?? undefined) !== routeConfigId
+            || selection.model !== task.modelRouting?.main.model) return undefined;
+          const expectedThreadId = resolveInteractiveMappedId("codex", owner.target.sessionId) ?? owner.target.sessionId;
+          if (!expectedThreadId) return undefined;
+          const mainTarget: LoopPlusPromptTarget = {
+            cli: tab.cli,
+            loopTaskId: task.id,
+            loopSubtaskId: undefined,
+            tabId: owner.target.tabId,
+            sessionId: owner.target.sessionId,
+          };
+          const binding = currentMainReviewBinding(task, mainTarget);
+          if (!binding || readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true })?.updatedAt !== task.updatedAt) return undefined;
+          const route: CloneReviewRoute = Object.freeze({ cli: "codex", configDigest: codexReviewConfigDigest(binding),
+            model: binding.model, thinking: binding.thinking, mainSessionId: binding.mainSessionId });
+          const codex = createCodexReviewTransport(binding, {
+            beforeFork: async (signal, reportDiagnostic) => {
+              const refreshed = await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal,
+                { binding, root: workspaceRoot, runner, refresh: true });
+              return !signal.aborted && !!refreshed && refreshed.mainSessionId === route.mainSessionId && codexReviewConfigDigest(refreshed) === route.configDigest;
+            },
+          });
+          return {
+            taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" as const }, codex,
+            observeVersion: async (request, currentOwner, reportDiagnostic) => {
+              const latest = readLoopTaskRecord(task.id, { waitForIdentityLock: true });
+              const root = resolveWorkspaceCwd();
+              return !!latest && !!root && loopPlusReviewMaterials.observeVersion(request,
+                { taskId: currentOwner.taskId, target: mainTarget }, latest, root, reportDiagnostic);
+            },
+            readApprovedMaterial: (request, currentOwner) => {
+              const latest = readLoopTaskRecord(task.id, { waitForIdentityLock: true });
+              const root = resolveWorkspaceCwd();
+              return latest && root ? loopPlusReviewMaterials.readApprovedMaterial(request,
+                { taskId: currentOwner.taskId, target: mainTarget }, latest, root) : undefined;
+            },
+          };
+        },
+      },
       isInvocationActive: isLoopSubtaskTabRunActive,
       hasActiveSubtasks: hasActiveLoopSubtasks,
       hasActiveSubtask: hasActiveLoopSubtask,
@@ -4130,6 +4364,38 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       launchDelayMs: (lastLaunchAt) => getLoopSubtaskLaunchDelayMs(lastLaunchAt),
       readTask: readLoopTaskRecord,
       readMainRecoveryTask: readKnownOrdinaryLoopTaskRecord,
+      durableWake: {
+        openMainTabs: () => {
+          const targets = new Map<string, LoopPlusPromptTarget>();
+          const scan = { tabsScanned: 0, excludedSubtaskTabs: 0, missingTaskIdentity: 0, roleMismatch: 0, staleTaskBinding: 0 };
+          const tabs = ensureConversationTabs().tabs;
+          scan.tabsScanned = tabs.length;
+          for (const tab of tabs) {
+            if (tab.loopSubtaskId) { scan.excludedSubtaskTabs++; continue; }
+            const context = resolveConversationTabRunContext(tab);
+            if (context.taskRole !== "main") { scan.roleMismatch++; continue; }
+            if (!context.loopTaskId) { scan.missingTaskIdentity++; continue; }
+            if (tab.loopTaskId && tab.loopTaskId !== context.loopTaskId) { scan.staleTaskBinding++; continue; }
+            targets.set(context.loopTaskId, { tabId: tab.id, cli: tab.cli, sessionId: getConversationTabSessionIdForCli(tab, tab.cli) });
+          }
+          const now = Date.now();
+          if (targets.size === 0 && now - lastEmptyLoopPlusPatrolDiagnosticAt >= 15 * 60 * 1000) {
+            lastEmptyLoopPlusPatrolDiagnosticAt = now;
+            void logLoopPlusRecoveryDiagnostic("loop-plus-main-recovery-patrol", {
+              pid: process.pid, reason: "no-open-main-tabs", candidateCount: 0, ...scan,
+            }).catch(() => undefined);
+          }
+          return targets;
+        },
+        isTabBusy: isTabRunActive,
+        tabActivity: tabRunActivity,
+        owns: loopPlusHostOwnership.owns,
+        describeOwner: loopPlusHostOwnership.describe,
+        acquire: loopPlusHostOwnership.acquire,
+        release: loopPlusHostOwnership.release,
+        commit: (expected, patch) => persistLoopPlusTaskUpdate(expected.id, patch, true,
+          { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, wakeFrom: expected.status }),
+      },
       canAutoResumeMain: canAutoResumeLoopPlusMain,
       createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt }) => {
         let task = createLoopTaskRecord(cli, rootPrompt, { sessionId });
@@ -4206,15 +4472,13 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       appendSubtaskChat: (target, notice) => {
         appendLoopPlusSubtaskChat(target, notice);
       },
-      appendAcceptancePlanChat: (taskId, section) => {
-        const task = readLoopTaskRecord(taskId);
-        if (!task) {
-          return;
-        }
-        const chatFile = ensureLoopMainSubChatTranscript(task);
-        appendTextFileEnsuringDir(chatFile, `\n## ${section.heading}\n${section.body.trim()}\n`);
-        refreshOpenLoopGroupChatPanelForTask(task.id);
+      writeReviewReport: (taskId, eventId, body) => {
+        const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", `${createHash("sha256").update(eventId).digest("hex")}.md`);
+        writeFileAtomicallySync(file, body);
+        return file;
       },
+      appendAcceptancePlanChat: appendLoopGroupChatSection,
+      appendMainRetryChat: (taskId, attempt, reason) => appendLoopGroupChatSection(taskId, buildLoopMainRetryChatSection(attempt, reason)),
       appendSupplementalRequirementToCommunication: appendLoopSupplementalRequirementToCommunication,
       recordPause: (task, message) => {
         recordLoopPlusPause(task, message);
@@ -4226,6 +4490,9 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       },
       log: (event, payload) => {
         logLoopPlusRuntimeEvent(event, payload);
+      },
+      logRecoveryDiagnostic: (event, payload) => {
+        void logLoopPlusRecoveryDiagnostic(event, payload).catch(() => undefined);
       },
       revealClarification: (taskId) => { void openLoopGroupChatPanel(taskId, { focus: true }); },
       removeClarificationResponse: (target, taskId, response) => {
@@ -4310,10 +4577,10 @@ function createAcceptancePlanSettingsHost() {
   };
 }
 
-function stopLoopPlusParent(taskId: string): void {
+function stopLoopPlusParent(taskId: string, source?: LoopTaskUserStopSource): void {
   loopPlusParentGateDepth += 1;
   try {
-    getLoopPlusOrchestrationHost().stopParent(taskId);
+    getLoopPlusOrchestrationHost().stopParent(taskId, source);
   } finally {
     loopPlusParentGateDepth -= 1;
   }
@@ -4325,12 +4592,13 @@ function resolveLoopPlusParentStopContext(tabId: string): {
   schedulingMode: unknown;
   running: boolean;
   hasController: boolean;
+  canSuppressWake: boolean;
 } | null {
   const tab = getConversationTabById(tabId);
   if (!tab) {
     return null;
   }
-  const context = resolveConversationTabLoopContext(tab);
+  const context = resolveConversationTabRunContext(tab);
   if ((context.taskRole !== "main" && context.taskRole !== "subtask") || !context.loopTaskId) {
     return null;
   }
@@ -4341,6 +4609,7 @@ function resolveLoopPlusParentStopContext(tabId: string): {
     taskRole: context.taskRole,
     schedulingMode: hasController ? "event_driven" : task?.schedulingMode,
     running: task?.status === "running",
+    canSuppressWake: !!task && isLoopPlusWakeEnabled(task),
     hasController,
   };
 }
@@ -4399,6 +4668,14 @@ async function closeLoopPlusSubtaskTab(
     });
   });
   logLoopPlusRuntimeEvent("loop-plus-subtask-tab-auto-closed", { ...event, tabId, closeAttempt });
+}
+
+function appendLoopGroupChatSection(taskId: string, section: { heading: string; body: string }): void {
+  const task = readLoopTaskRecord(taskId);
+  if (!task) return;
+  const chatFile = ensureLoopMainSubChatTranscript(task);
+  appendTextFileEnsuringDir(chatFile, `\n## ${section.heading}\n${section.body.trim()}\n`);
+  refreshOpenLoopGroupChatPanelForTask(task.id);
 }
 
 function appendLoopPlusSubtaskChat(
@@ -4461,6 +4738,7 @@ function loopPlusHostMessage(message: string, taskId: string): string {
 }
 
 type LoopPromptOptions = { targetTabId?: string | null; resumeTaskId?: string | null; resumeRequested?: boolean;
+  resumeCandidate?: LoopTaskRecord | null;
   resumeUserMessage?: string; preserveLoopOrigin?: boolean; schedulingMode?: "classic" | "event_driven";
   configLockRecovery?: ConfigLockResumeRequest; onTaskStarted?: () => void };
 
@@ -4517,7 +4795,7 @@ async function runLoopPrompt(
     if (ownership.taskId && loopOrchestrationOwnership.getCount(ownership.taskId) === 0) {
       const task = readLoopTaskRecord(ownership.taskId);
       if (task?.schedulingMode === "event_driven" && task.cli === "codex" && task.status === "needs-review"
-        && !task.department && !task.departmentInvalid && isLoopTaskBlockedByMainAiFailureLimit(task)
+        && isLoopTaskBlockedByMainAiFailureLimit(task)
         && isLoopMainStartupConfigLockTimeout(task)) refreshOpenLoopGroupChatPanelForTask(task.id);
     }
     await postPanelState();
@@ -4597,12 +4875,27 @@ async function runLoopPromptOrchestration(
 
   let task: LoopTaskRecord | null = null;
   let round = 1;
+  let resumeReadUnavailableReason: string | undefined;
 
   if (resumeTaskId) {
-    let existingTask = readLoopTaskRecord(resumeTaskId, { skipLegacyMigration: true });
+    let existingTask = readLoopTaskRecord(resumeTaskId, {
+      skipLegacyMigration: true,
+      onUnavailable: (reason) => { resumeReadUnavailableReason = reason; },
+    });
     if (hasRetiredDepartmentIdentity(existingTask)) {
       void showErrorWithActions("任务模式不可用", RETIRED_DEPARTMENT_TASK_MESSAGE);
       return;
+    }
+    if (!existingTask) {
+      const ownership = inspectLoopTaskIdentityOwnership(resumeTaskId);
+      if (ownership !== "ordinary" || (resumeReadUnavailableReason && resumeReadUnavailableReason !== "task-not-found")) {
+        appendSystemMessageForLoop(target, t("loopGroupChatChat.originalRuntimeUnavailable"));
+        void logInfo("loop-task-resume-identity-rejected", {
+          taskId: resumeTaskId,
+          reason: ownership === "ordinary" ? resumeReadUnavailableReason : ownership,
+        });
+        return;
+      }
     }
     if (existingTask && isLoopTaskBlockedByMainAiFailureLimit(existingTask)) {
       appendSystemMessageForLoop(target, buildLoopTaskNeedsReviewText(existingTask));
@@ -4678,13 +4971,15 @@ async function runLoopPromptOrchestration(
   }
 
   const loopTaskEntry = await resolveLoopTaskAtCreationBoundary<LoopTaskRecord>({
-    candidateId: task?.id ?? null,
+    candidateId: task?.id ?? resumeTaskId,
     prepareRunner: async () => {
       if (!await configApplyQueue.waitForIdle(target.cli)) {
         throw new Error("配置应用失败，循环任务未启动。");
       }
     },
-    readTask: (taskId) => readLoopTaskRecord(taskId),
+    readTask: (taskId) => readLoopTaskRecord(taskId, {
+      onUnavailable: (reason) => { resumeReadUnavailableReason = reason; },
+    }),
     isReusableContinuation: (candidate) => (
       isLoopTaskCompatibleWithTarget(candidate, target, { allowMissingTaskSessionId: true })
       && !isLoopTaskBlockedByMainAiFailureLimit(candidate)
@@ -4692,6 +4987,10 @@ async function runLoopPromptOrchestration(
         || (candidate.status === "completed" && !hasCompleteLoopCompletionMessagesForTask(target, candidate.id)))
     ),
     allowFallbackCreation: !preserveLoopOrigin,
+    isMissingCandidateFallbackAllowed: (taskId) => {
+      const ownership = inspectLoopTaskIdentityOwnership(taskId);
+      return ownership === "ordinary" && (!resumeReadUnavailableReason || resumeReadUnavailableReason === "task-not-found");
+    },
     assertNewTaskAvailable: () => assertModeAvailable(
       options.schedulingMode === "event_driven" ? "loop_plus" : "loop",
       readToolSettings(),
@@ -5371,8 +5670,10 @@ async function runPromptNow(
   const previousSessionId = getConversationTabSessionIdForCli(currentTab, target.cli);
   const currentSummaryTask = Boolean(summarySubmission && activeWorkspaceKey === summarySubmission.workspace
     && currentTab === summarySubmissionTab);
+  let loopMainDraftSessionId: string | undefined;
   if (!requiresOriginalTarget) target.sessionId = sessionLifecycleController.prepareSessionForPromptRun(target.cli, previousSessionId, target.tabId, {
     loopMainTaskId: input.taskRole === "main" ? input.loopTaskId : undefined,
+    onLoopMainDraft: (sessionId) => { loopMainDraftSessionId = sessionId; },
   });
   preparingSessionId = getConversationTabSessionIdForCli(currentTab, target.cli);
 
@@ -5432,6 +5733,7 @@ async function runPromptNow(
   const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
   try {
     const executionOptions = {
+      loopMainDraftSessionId,
       registerQuestionRun: options.registerQuestionRun,
       requireOriginalSession: requiresOriginalTarget,
       isAborted: () => firstMainExecution?.admitted
@@ -5545,14 +5847,14 @@ async function runPromptNow(
                 configId: firstMainExecution.configId,
                 codexConfigEvidence: firstMainExecution.codexConfigEvidence,
                 isConfigCurrent: () => firstMainExecution.isTargetCurrent(),
-                prepare: () => {
+                prepare: async () => {
                   const verifyNotAborted = () => {
                     if (isPreparationAborted()) {
                       throw new Error(firstMainExecution.unavailableMessage);
                     }
                   };
                   verifyNotAborted();
-                  const prepared = firstMainExecution.prepare();
+                  const prepared = await firstMainExecution.prepare();
                   return {
                     ...prepared,
                     commit: () => { verifyNotAborted(); prepared.commit(); },

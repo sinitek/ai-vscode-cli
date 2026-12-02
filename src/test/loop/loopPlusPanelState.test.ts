@@ -36,11 +36,61 @@ const {
 const {
   createLoopPlusScheduler,
 } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
+const {
+  LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
+} = require("../../loopPlusAcceptancePlan") as typeof import("../../loopPlusAcceptancePlan");
+const {
+  getLoopPlusDefaultAcceptanceCriteria,
+  LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+} = require("../../loopPlusAcceptancePolicy") as typeof import("../../loopPlusAcceptancePolicy");
 
 type LoopPlusScheduler = ReturnType<typeof createLoopPlusScheduler>;
 type LoopPlusSchedulerSnapshot = ReturnType<LoopPlusScheduler["snapshot"]>;
 type LoopTaskRecord = import("../../loopTaskStore").LoopTaskRecord;
 let activeReviewIds: string[] = [];
+
+function submitAcceptance(scheduler: LoopPlusScheduler, eventId: string, acceptance: "passed" | "failed" | "cancelled") {
+  const snapshot = scheduler.snapshot();
+  const review = [snapshot.currentReview, ...snapshot.reviewQueue].find((item) => item?.eventId === eventId);
+  assert.ok(review);
+  const version = review.acceptancePolicyVersion ?? LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION;
+  if (acceptance === "cancelled") {
+    return scheduler.submitReviewBatch([eventId], [{
+      eventId,
+      acceptance,
+      reason: "需求变更，不再交付",
+      acceptancePolicyVersion: version,
+    }]);
+  }
+  const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({
+      id: criterion.id,
+      priority: criterion.priority,
+      passed: criterion.priority === "high" && (acceptance !== "failed" || criterion.id !== "required_delivery"),
+      detail: `evidence for ${criterion.id}`,
+    }));
+    return {
+      name,
+      passed: criteria.filter((criterion) => criterion.priority === "high").every((criterion) => criterion.passed),
+      detail: "panel projection test evidence",
+      criteria,
+    };
+  });
+  const failed = acceptance === "failed" || review.outcome === "failed" || review.outcome === "stopped";
+  return scheduler.submitReviewBatch([eventId], [{
+    eventId,
+    acceptance,
+    acceptancePolicyVersion: version,
+    acceptanceEvidenceVersion: review.acceptanceEvidenceVersion,
+    checks,
+    acceptancePlanResults: [],
+    expectedAcceptancePlanKeys: [],
+    ...(failed ? {
+      reason: "Acceptance evidence requires repair.",
+      repairGuidance: "Repair the failed high-priority criterion and rerun its verification.",
+    } : {}),
+  }]);
+}
 
 function spec(subtaskId: string, attemptId: string, title?: string) {
   return {
@@ -222,14 +272,14 @@ test("keeps snapshot projection read-only while host ownership controls stop and
   for (const state of [orphan, wrongOwner]) {
     assert.equal(state.loopPlus?.ok, true);
     assert.equal(state.loopPlus?.ok && state.loopPlus.runningCount, 1);
-    assert.equal(state.task.canStop, false);
+    assert.equal(state.task.canStop, true);
     assert.equal(state.task.canContinue, true);
   }
   const limited = buildLoopGroupChatPanelStateWithDeps(task(snapshot, {
     mainAiFailureLimitReached: true,
   }), deps(writes, []));
-  assert.equal(limited.task.canContinue, false);
-  assert.equal(limited.task.canSupplement, false);
+  assert.equal(limited.task.canContinue, true);
+  assert.equal(limited.task.canSupplement, true);
   assert.equal(JSON.stringify(snapshot), before);
   assert.equal(writes.count, 0);
 });
@@ -545,7 +595,7 @@ test("shows needs-review and error as a display pause without hiding the kernel 
   assert.equal(held.rounds[0]?.participants.find((item) => item.id === "D")?.status, "running");
   assert.equal(held.rounds[0]?.participants.find((item) => item.id === "E")?.status, "pending");
   assert.equal(held.task.canContinue, true);
-  assert.equal(held.task.canStop, false);
+  assert.equal(held.task.canStop, true);
 
   const errored = buildLoopGroupChatPanelStateWithDeps(task(heldSnapshot, { status: "error" }), deps(writes));
   assert.equal(errored.task.status, "error");
@@ -726,7 +776,7 @@ test("projects a completed repair accept as acceptance_failed", () => {
   assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "a-1", outcome: "completed" }).applied, true);
   const current = scheduler.snapshot().currentReview;
   assert.ok(current);
-  assert.equal(scheduler.submitReviewBatch([current.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, current.eventId, "failed").ok, true);
   const state = buildLoopGroupChatPanelStateWithDeps(task(scheduler.snapshot()), deps());
   assert.equal(state.loopPlus?.ok, true);
   if (!state.loopPlus?.ok) {
@@ -741,7 +791,7 @@ test("projects a completed repair accept as acceptance_failed", () => {
   assert.equal(passed.finish({ subtaskId: "A", attemptId: "a-2", outcome: "completed" }).applied, true);
   const passedCurrent = passed.snapshot().currentReview;
   assert.ok(passedCurrent);
-  assert.equal(passed.submitReviewBatch([passedCurrent.eventId], "passed").ok, true);
+  assert.equal(submitAcceptance(passed, passedCurrent.eventId, "passed").ok, true);
   const passedState = buildLoopGroupChatPanelStateWithDeps(task(passed.snapshot()), deps());
   assert.equal(passedState.loopPlus?.ok, true);
   if (!passedState.loopPlus?.ok) {
@@ -775,7 +825,7 @@ test("撤销验收在恢复后仍显示独立状态和撤销原因", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(scheduler, "A", "a-1");
   const eventId = scheduler.snapshot().currentReview!.eventId;
-  assert.equal(scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "cancelled", reason: "需求变更，不再交付" }]).ok, true);
+  assert.equal(submitAcceptance(scheduler, eventId, "cancelled").ok, true);
   const restored = JSON.parse(JSON.stringify(scheduler.snapshot()));
   const state = buildLoopGroupChatPanelStateWithDeps(task(restored), deps());
   assert.equal(state.loopPlus?.ok, true);
@@ -807,7 +857,7 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   dispatchAndFinish(scheduler, "A", "a-1");
   const firstReview = scheduler.snapshot().currentReview;
   assert.ok(firstReview);
-  assert.equal(scheduler.submitReviewBatch([firstReview.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, firstReview.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   assert.equal(scheduler.dispatch([spec("A", "a-2")]).started.length, 0);
   assert.equal(scheduler.dispatch([spec("C", "c-1")]).started.length, 0);
@@ -860,10 +910,10 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   const ahead = scheduler.snapshot().currentReview;
   assert.equal(ahead?.subtaskId, "B");
   assert.ok(ahead);
-  assert.equal(scheduler.submitReviewBatch([ahead.eventId], "passed").ok, true);
+  assert.equal(submitAcceptance(scheduler, ahead.eventId, "passed").ok, true);
   const claimed = scheduler.claimNextReview();
   assert.equal(claimed.item?.attemptId, "a-2");
-  assert.equal(scheduler.submitReviewBatch([claimed.item!.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, claimed.item!.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("A", "a-3")]).started.length, 0);
   const stillQueued = project();
   assert.equal(stillQueued.projection.pending.find((item) => item.attemptId === "a-3")?.repairing, undefined);
@@ -875,11 +925,11 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   const charlie = scheduler.snapshot().currentReview;
   assert.equal(charlie?.attemptId, "c-1");
   assert.ok(charlie);
-  assert.equal(scheduler.submitReviewBatch([charlie.eventId], "passed").ok, true);
+  assert.equal(submitAcceptance(scheduler, charlie.eventId, "passed").ok, true);
   assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "a-3", outcome: "failed" }).applied, true);
   const second = scheduler.claimNextReview();
   assert.equal(second.item?.attemptId, "a-3");
-  assert.equal(scheduler.submitReviewBatch([second.item!.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, second.item!.eventId, "failed").ok, true);
   const historical = project();
   assert.equal(historical.projection.running.some((item) => item.repairing), false);
   assert.equal(historical.projection.pending.some((item) => item.repairing), false);
@@ -918,7 +968,7 @@ test("keeps a reprompted repair in the same round and ignores ordinary or closed
   dispatchAndFinish(scheduler, "A", "a-1");
   const failed = scheduler.snapshot().currentReview;
   assert.ok(failed);
-  assert.equal(scheduler.submitReviewBatch([failed.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, failed.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   assert.equal(scheduler.dispatch([spec("A", "a-2")]).started.length, 0);
   assert.equal(reprompt("A", "a-3").ok, true);
@@ -955,10 +1005,10 @@ test("keeps a reprompted repair in the same round and ignores ordinary or closed
   const ahead = scheduler.snapshot().currentReview;
   assert.equal(ahead?.attemptId, "b-1");
   assert.ok(ahead);
-  assert.equal(scheduler.submitReviewBatch([ahead.eventId], "passed").ok, true);
+  assert.equal(submitAcceptance(scheduler, ahead.eventId, "passed").ok, true);
   const claimed = scheduler.claimNextReview();
   assert.equal(claimed.item?.attemptId, "a-3");
-  assert.equal(scheduler.submitReviewBatch([claimed.item!.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, claimed.item!.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("A", "a-4")]).started.length, 1);
   assert.equal(reprompt("A", "a-5").ok, true);
   assert.equal(scheduler.snapshot().running[0]?.attemptId, "a-5");
@@ -993,7 +1043,7 @@ test("keeps a reprompted repair in the same round and ignores ordinary or closed
   dispatchAndFinish(closed, "A", "a-1");
   const closedReview = closed.snapshot().currentReview;
   assert.ok(closedReview);
-  assert.equal(closed.submitReviewBatch([closedReview.eventId], "failed").ok, true);
+  assert.equal(submitAcceptance(closed, closedReview.eventId, "failed").ok, true);
   assert.equal(closed.dispatch([spec("A", "a-2")]).started.length, 1);
   assert.equal(closed.applyControls([{ subtaskId: "A", action: "close" }]).ok, true);
   assert.equal(closed.dispatch([spec("A", "a-4")]).started.length, 1);

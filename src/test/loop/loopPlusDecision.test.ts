@@ -31,17 +31,20 @@ test("four-event confirmations retain caller order and independent verdicts with
     reviewEventId,
     acceptance: index === 0 ? "failed" : "passed",
     reason: index === 0 ? "前置用例失败" : "本项交付已独立核对",
-    ...(index === 0 ? { noRepairReason: "旧前置已被独立交付取代" } : {}),
+    ...(index === 0 ? { repairGuidance: "修正前置校验并重跑对应回归用例。" } : {}),
+    checks: loopPlusAcceptanceChecksFixture().map((check) => ({ ...check,
+      ...(index === 0 && check.name === "tests" ? { passed: false, detail: "前置用例失败" } : {}),
+    })),
   }));
   const candidate = {
     status: "accept", progressPercent: 50, reviewEventIds: eventIds, reviews,
-    acceptance: { passed: false, checks: loopPlusAcceptanceChecksFixture() },
+    remainingGoalAssessment: { requirements: [], noRemainingReason: "本批返工之外无其它未完成需求。" },
   };
   const parsed = normalizeLoopPlusDecision(candidate, { requireAcceptanceFeedback: true, requireProgressPercent: true });
   assert.deepEqual(parsed?.reviewEventIds, eventIds);
   assert.deepEqual(parsed?.reviews?.map((item) => item.acceptance), ["failed", "passed", "passed", "passed"]);
   assert.equal(parsed?.reviewEventId, undefined);
-  assert.deepEqual(normalizeLoopPlusDecision({ ...completedFields(), reviewEventIds: eventIds })?.reviewEventIds, eventIds);
+  assert.equal(normalizeLoopPlusDecision({ ...completedFields(), reviewEventIds: eventIds }), null);
   for (const extra of [
     { reviewEventId: eventIds[0] },
     { reviewEventIds: [...eventIds, eventIds[0]] },
@@ -50,6 +53,17 @@ test("four-event confirmations retain caller order and independent verdicts with
   ]) {
     assert.equal(normalizeLoopPlusDecision({ ...candidate, ...extra }), null);
   }
+  const unfrozenExtraEvent = {
+    ...candidate,
+    reviewEventIds: [...eventIds, "event-independent"],
+    reviews: [...reviews, {
+      reviewEventId: "event-independent",
+      acceptance: "passed",
+      reason: "新增事件有独立通过证据",
+      checks: loopPlusAcceptanceChecksFixture(),
+    }],
+  };
+  assert.ok(normalizeLoopPlusDecision(unfrozenExtraEvent, { requireAcceptanceFeedback: true, requireProgressPercent: true }));
   // The parser validates protocol shape; the host matches the frozen batch's size and order.
   const extraEventId = "host-must-reject-unfrozen-event";
   assert.ok(normalizeLoopPlusDecision({
@@ -346,17 +360,22 @@ test("accepts zero-subtask review and explicit wait without confirming the curre
   const withResults = parseLoopPlusDecision(JSON.stringify({
     status: "accept",
     reviewEventId: "loop-plus-finish:子任务:a:b",
-    reviews: [{ reviewEventId: "loop-plus-finish:子任务:a:b", acceptance: "failed", noRepairReason: "目标已由新的补充需求取代" }],
-    subtasks: [],
-    acceptancePlanResults: [
+    reviews: [{ reviewEventId: "loop-plus-finish:子任务:a:b", acceptance: "failed", repairGuidance: "依据失败项修复原任务并重跑针对性验证。", acceptancePlanResults: [
       { key: "security", passed: false },
       { key: "other", passed: true },
-    ],
+    ] }],
+    subtasks: [],
   }));
-  assert.deepEqual(withResults?.acceptancePlanResults, [
+  assert.deepEqual(withResults?.reviews?.[0]?.acceptancePlanResults, [
     { key: "security", passed: false },
     { key: "other", passed: true },
   ]);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({
+    status: "accept",
+    reviewEventId: "loop-plus-finish:子任务:a:b",
+    reviews: [{ reviewEventId: "loop-plus-finish:子任务:a:b", acceptance: "failed", noRepairReason: "目标已由新的补充需求取代" }],
+    subtasks: [],
+  })), null);
   const ignored = parseLoopPlusDecision(JSON.stringify({
     status: "accept",
     reviewEventId: "loop-plus-finish:子任务:a:b",
@@ -377,23 +396,21 @@ test("accepts zero-subtask review and explicit wait without confirming the curre
 });
 
 
-test("accept records each review verdict and the subtasks that review launches", () => {
-  const repair = subtask("repair-beta");
+test("accept records per-event evidence and keeps failed-event repair host-owned", () => {
   const followUp = subtask("follow-up-alpha");
   const accepted = parseLoopPlusDecision(JSON.stringify({
     status: "accept",
     reviewEventIds: ["event-alpha", "event-beta"],
     reviews: [
       { reviewEventId: "event-alpha", acceptance: "passed", subtaskIds: ["follow-up-alpha"] },
-      { reviewEventId: "event-beta", acceptance: "failed", subtaskIds: ["repair-beta"] },
+      { reviewEventId: "event-beta", acceptance: "failed", reason: "构建失败", repairGuidance: "修正构建配置并复跑构建。" },
     ],
-    subtasks: [repair, followUp],
+    subtasks: [followUp],
   }));
-  assert.deepEqual(accepted?.reviews, [
-    { reviewEventId: "event-alpha", acceptance: "passed", subtaskIds: ["follow-up-alpha"] },
-    { reviewEventId: "event-beta", acceptance: "failed", subtaskIds: ["repair-beta"] },
-  ]);
-  assert.deepEqual(accepted?.subtasks?.map((item) => item.id), ["repair-beta", "follow-up-alpha"]);
+  assert.equal(accepted?.reviews?.[1].acceptance, "failed");
+  assert.equal(accepted?.reviews?.[1].repairGuidance, "修正构建配置并复跑构建。");
+  assert.equal(accepted?.reviews?.[1].subtaskIds, undefined);
+  assert.deepEqual(accepted?.subtasks?.map((item) => item.id), ["follow-up-alpha"]);
 
   const rejected = [
     {
@@ -437,58 +454,50 @@ test("accept records each review verdict and the subtasks that review launches",
   });
 });
 
-test("failed acceptance requires one linked repair or an explicit no-repair completion reason", () => {
+test("failed acceptance requires concise repair guidance and cannot opt out of automatic repair", () => {
   const base = {
     status: "accept",
     reviewEventId: "event-alpha",
-    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", reason: "目标交付未达标" }],
+    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", reason: "目标交付未达标", repairGuidance: "修正输入校验并重跑回归测试。" }],
     subtasks: [],
   };
-  assert.equal(normalizeLoopPlusDecision(base), null);
-  const completed = normalizeLoopPlusDecision({
+  const accepted = normalizeLoopPlusDecision(base);
+  assert.equal(accepted?.reviews?.[0].acceptance, "failed");
+  assert.equal(accepted?.reviews?.[0].subtaskIds, undefined);
+  assert.equal(normalizeLoopPlusDecision({
     ...base,
     reviews: [{ ...base.reviews[0], noRepairReason: "原需求已由后续目标覆盖" }],
-  });
-  assert.deepEqual(completed?.reviews, [{
-    reviewEventId: "event-alpha",
-    acceptance: "failed",
-    reason: "目标交付未达标",
-    noRepairReason: "原需求已由后续目标覆盖",
-  }]);
+  }), null);
   assert.equal(normalizeLoopPlusDecision({
     ...base,
     reviews: [{ ...base.reviews[0], noRepairReason: "字".repeat(51) }],
-  })?.reviews?.[0]?.noRepairReason, "字".repeat(51));
+  }), null);
   assert.equal(normalizeLoopPlusDecision({
     ...base,
-    reviews: [{ ...base.reviews[0], noRepairReason: "不派修", subtaskIds: ["repair"] }],
+    reviews: [{ ...base.reviews[0], subtaskIds: ["repair"] }],
     subtasks: [subtask("repair")],
   }), null);
+  assert.equal(normalizeLoopPlusDecision({ ...base, reviews: [{ ...base.reviews[0], repairGuidance: undefined }] }), null);
   assert.equal(normalizeLoopPlusDecision({
     ...base,
     independentSubtaskIds: ["independent"],
     subtasks: [subtask("independent")],
-  }), null);
-  assert.ok(normalizeLoopPlusDecision({
-    ...base,
-    reviews: [{ ...base.reviews[0], subtaskIds: ["repair"] }],
-    subtasks: [subtask("repair")],
-  }));
+  })?.independentSubtaskIds?.includes("independent"), true);
 });
 
 test("accept combines event repairs with explicitly independent remaining-goal work", () => {
   const candidate = {
     status: "accept", reviewEventId: "event-alpha", progressPercent: 45,
-    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", reason: "校验分支有遗漏", subtaskIds: ["repair"] }],
-    subtasks: [subtask("repair"), subtask("independent-feature"), subtask("independent-docs")],
+    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", reason: "校验分支有遗漏",
+      repairGuidance: "补齐校验分支并运行对应回归用例。", checks: loopPlusAcceptanceChecksFixture() }],
+    subtasks: [subtask("independent-feature"), subtask("independent-docs")],
     independentSubtaskIds: ["independent-feature", "independent-docs"],
-    acceptance: { passed: false, checks: loopPlusAcceptanceChecksFixture().map((check) => ({ ...check, passed: false })) },
   };
   const accepted = normalizeLoopPlusDecision(candidate, { requireAcceptanceFeedback: true, requireProgressPercent: true });
   assert.equal(accepted?.status, "accept");
   assert.deepEqual(accepted?.independentSubtaskIds, ["independent-feature", "independent-docs"]);
-  assert.deepEqual(accepted?.reviews, candidate.reviews);
-  assert.deepEqual(accepted?.subtasks?.map((item) => item.id), ["repair", "independent-feature", "independent-docs"]);
+  assert.equal(accepted?.reviews?.[0].repairGuidance, candidate.reviews[0].repairGuidance);
+  assert.deepEqual(accepted?.subtasks?.map((item) => item.id), ["independent-feature", "independent-docs"]);
 
   const withoutRepair = normalizeLoopPlusDecision({
     ...candidate,
@@ -506,11 +515,78 @@ test("accept combines event repairs with explicitly independent remaining-goal w
   assert.equal(empty?.independentSubtaskIds, undefined);
 });
 
+test("accept requires a complete remaining-goal assessment when the host enables the gate", () => {
+  const candidate = {
+    status: "accept",
+    reviewEventId: "event-alpha",
+    reviews: [{ reviewEventId: "event-alpha", acceptance: "passed" }],
+    subtasks: [subtask("independent-delivery")],
+    independentSubtaskIds: ["independent-delivery"],
+  };
+  const options = { requireRemainingGoalAssessment: true };
+  const dispatch = {
+    ...candidate,
+    remainingGoalAssessment: {
+      requirements: [{
+        requirement: "尚未完成的接口交付",
+        disposition: "dispatch",
+        reason: "当前有可用容量，且该交付不依赖本批返工。",
+        subtaskIds: ["independent-delivery"],
+      }],
+    },
+  };
+  assert.deepEqual(normalizeLoopPlusDecision(dispatch, options)?.remainingGoalAssessment, dispatch.remainingGoalAssessment);
+  assert.ok(normalizeLoopPlusDecision({
+    ...candidate,
+    subtasks: [],
+    independentSubtaskIds: [],
+    remainingGoalAssessment: {
+      requirements: [{ requirement: "另一项未完成需求", disposition: "covered", reason: "已有任务继续推进", subtaskIds: ["existing-task"] }],
+    },
+  }, options));
+  assert.ok(normalizeLoopPlusDecision({
+    ...candidate,
+    subtasks: [],
+    independentSubtaskIds: [],
+    remainingGoalAssessment: {
+      requirements: [{ requirement: "等待权限开放后才能验证", disposition: "blocked", reason: "当前环境拒绝访问测试凭据。" }],
+    },
+  }, options));
+  assert.ok(normalizeLoopPlusDecision({
+    ...candidate,
+    subtasks: [],
+    independentSubtaskIds: [],
+    remainingGoalAssessment: { requirements: [], noRemainingReason: "本批及返工之外没有其它未完成需求。" },
+  }, options));
+
+  const missing = parseLoopPlusDecisionWithFeedback(JSON.stringify(candidate), options);
+  assert.equal(missing.decision, null);
+  assert.match(missing.rejectionReason ?? "", /remainingGoalAssessment/);
+  assert.equal(loopPlusProtocolParseDiagnostic(missing).reasonCode, "validation.accept.remaining_goal_missing");
+  for (const assessment of [
+    { requirements: [] },
+    { requirements: [{ requirement: "需继续", disposition: "dispatch", reason: "并行推进" }] },
+    { requirements: [{ requirement: "需继续", disposition: "dispatch", reason: "并行推进", subtaskIds: ["unknown"] }] },
+    { requirements: [{ requirement: "需继续", disposition: "covered", reason: "由新任务代办", subtaskIds: ["independent-delivery"] }] },
+    { requirements: [{ requirement: "需继续", disposition: "blocked", reason: "受阻", subtaskIds: ["existing-task"] }] },
+    { requirements: [{ requirement: "需继续", disposition: "covered", reason: "已有任务", subtaskIds: [] }] },
+  ]) {
+    const rejected = parseLoopPlusDecisionWithFeedback(JSON.stringify({ ...candidate, remainingGoalAssessment: assessment }), options);
+    assert.equal(rejected.decision, null, JSON.stringify(assessment));
+    assert.equal(loopPlusProtocolParseDiagnostic(rejected).reasonCode, "validation.accept.remaining_goal_invalid");
+  }
+  assert.equal(normalizeLoopPlusDecision({
+    status: "wait",
+    remainingGoalAssessment: { requirements: [], noRemainingReason: "无额外需求。" },
+  }, options), null);
+  assert.ok(normalizeLoopPlusDecision(candidate), "generic legacy parser callers remain optional unless they enable the gate");
+});
+
 test("independent accept tasks still require unique complete ownership and share the decision limit", () => {
   const candidate = {
     status: "accept", reviewEventId: "event-alpha",
-    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", subtaskIds: ["repair"] }],
-    subtasks: [subtask("repair"), subtask("delivery")],
+    reviews: [{ reviewEventId: "event-alpha", acceptance: "failed", repairGuidance: "修复失败项并重跑对应验证。" }],
+    subtasks: [subtask("delivery")],
     independentSubtaskIds: ["delivery"],
   };
   for (const independentSubtaskIds of [null, "delivery", [""], [1], ["delivery", "delivery"], ["unknown"], ["repair", "delivery"], []]) {
@@ -518,8 +594,15 @@ test("independent accept tasks still require unique complete ownership and share
     assert.equal(rejected.decision, null, JSON.stringify(independentSubtaskIds));
     assert.match(rejected.rejectionReason ?? "", /independentSubtaskIds/);
   }
-  assert.equal(normalizeLoopPlusDecision(candidate, { subtaskMax: 1 }), null);
+  assert.equal(normalizeLoopPlusDecision(candidate, { subtaskMax: 1 })?.status, "accept");
   assert.equal(normalizeLoopPlusDecision(candidate, { subtaskMax: 2 })?.status, "accept");
+  const twoIndependent = {
+    ...candidate,
+    subtasks: [subtask("delivery"), subtask("second-delivery")],
+    independentSubtaskIds: ["delivery", "second-delivery"],
+  };
+  assert.equal(normalizeLoopPlusDecision(twoIndependent, { subtaskMax: 1 }), null);
+  assert.equal(normalizeLoopPlusDecision(twoIndependent, { subtaskMax: 2 })?.status, "accept");
   for (const value of [{ status: "wait" }, { status: "dispatch", subtasks: [subtask("delivery")] }, completedFields()]) {
     assert.ok(normalizeLoopPlusDecision(value));
     assert.equal(normalizeLoopPlusDecision({ ...value, independentSubtaskIds: [] }), null);
@@ -531,7 +614,7 @@ test("protocol feedback identifies orphan, unknown and duplicate follow-up links
     status: "accept", reviewEventIds: ["event-alpha", "event-beta"],
     reviews: [
       { reviewEventId: "event-alpha", acceptance: "passed", subtaskIds: ["repair"] },
-      { reviewEventId: "event-beta", acceptance: "failed", subtaskIds: ["repair", "unknown"] },
+      { reviewEventId: "event-beta", acceptance: "passed", subtaskIds: ["repair", "unknown"] },
     ],
     subtasks: [subtask("repair"), subtask("independent-research")],
   };
@@ -842,7 +925,7 @@ test("strict feedback rejects missing reasons but preserves long evidence for ev
 test("strict feedback requires each default check once but accepts a different order", () => {
   const base = {
     status: "accept", reviewEventId: "event-a",
-    reviews: [{ reviewEventId: "event-a", acceptance: "failed", reason: "回归断言失败", noRepairReason: "旧交付已被取代" }],
+    reviews: [{ reviewEventId: "event-a", acceptance: "failed", reason: "回归断言失败", repairGuidance: "修复回归断言并重跑目标用例。" }],
   };
   const checks = loopPlusAcceptanceChecksFixture();
   const options = { requireAcceptanceFeedback: true };
@@ -855,24 +938,53 @@ test("strict feedback requires each default check once but accepts a different o
   assert.equal(parsed?.acceptance?.checks.find((check) => check.name === "tests")?.passed, false);
 });
 
+test("V2 rejects missing baseline checks even when legacy strict feedback is disabled", () => {
+  const result = parseLoopPlusDecisionWithFeedback(JSON.stringify({
+    status: "accept",
+    reviewEventIds: ["event-v2"],
+    reviews: [{ reviewEventId: "event-v2", acceptance: "passed", reason: "验收完成" }],
+  }), {
+    requireAcceptanceFeedback: false,
+    acceptancePolicyVersion: 2,
+  });
+  assert.equal(result.decision, null);
+  assert.match(result.rejectionReason ?? "", /reviews\[0\]\.checks/);
+});
+
 test("strict feedback requires all selected plan results and accepts concise failure reasons", () => {
-  const base = withLoopPlusAcceptReviews({ status: "accept", reviewEventId: "event-a" });
+  const base = {
+    status: "accept",
+    reviewEventId: "event-a",
+    reviews: [{ reviewEventId: "event-a", acceptance: "failed", reason: "附加审查发现问题",
+      repairGuidance: "修复日志脱敏并重跑安全审查。", checks: loopPlusAcceptanceChecksFixture() }],
+  };
   const options = { requireAcceptanceFeedback: true, acceptancePlanKeys: ["security", "performance"] };
   const results = [
     { key: "security", passed: false, reason: "错误日志仍输出令牌" },
     { key: "performance", passed: true, reason: "未增加重复请求" },
   ];
+  const withPlanResults = (acceptancePlanResults: typeof results | undefined) => ({
+    ...base,
+    reviews: base.reviews.map((review) => ({
+      ...review,
+      ...(acceptancePlanResults === undefined ? {} : { acceptancePlanResults }),
+    })),
+  });
   for (const acceptancePlanResults of [undefined, [], results.slice(1), [results[0], results[0]]]) {
-    assert.equal(normalizeLoopPlusDecision({ ...base, acceptancePlanResults }, options), null);
+    assert.equal(normalizeLoopPlusDecision(withPlanResults(acceptancePlanResults), options), null);
   }
-  assert.equal(normalizeLoopPlusDecision({ ...base, acceptancePlanResults: results }, options)?.acceptancePlanResults?.[0]?.reason, "错误日志仍输出令牌");
+  const withSelectedResults = normalizeLoopPlusDecision(withPlanResults(results), options);
+  assert.equal(withSelectedResults?.reviews?.[0]?.acceptancePlanResults?.[0]?.reason, "错误日志仍输出令牌");
   const shuffled = [results[1], { key: "other", passed: true, reason: "未勾选" }, results[0]];
-  assert.deepEqual(normalizeLoopPlusDecision({ ...base, acceptancePlanResults: shuffled }, options)?.acceptancePlanResults, results.slice().reverse());
-  const noSelected = normalizeLoopPlusDecision({ ...base, acceptancePlanResults: results }, {
+  assert.deepEqual(normalizeLoopPlusDecision(withPlanResults(shuffled), options)?.reviews?.[0]?.acceptancePlanResults, results.slice().reverse());
+  const noSelected = normalizeLoopPlusDecision({
+    ...base,
+    reviews: base.reviews.map((review) => ({ ...review, acceptance: "passed", repairGuidance: undefined })),
+  }, {
     requireAcceptanceFeedback: true, acceptancePlanKeys: [],
   });
   assert.equal(noSelected?.status, "accept");
-  assert.equal(noSelected?.acceptancePlanResults, undefined);
+  assert.equal(noSelected?.reviews?.[0]?.acceptancePlanResults, undefined);
 });
 
 test("production acceptance requires an integer overall progress below completion", () => {
@@ -892,6 +1004,15 @@ test("production acceptance requires an integer overall progress below completio
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 0 }), { requireProgressPercent: true })?.progressPercent, 0);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 99 }), { requireProgressPercent: true })?.progressPercent, 99);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 100 })), null);
+  const progressEstimate = { delivered: 3, implementation: 0, verification: 2, rework: 3 };
+  delete base.progressPercent;
+  const estimateOnly = parseLoopPlusDecision(JSON.stringify({ ...base, progressEstimate }), { requireProgressPercent: true });
+  assert.equal(estimateOnly?.progressPercent, 37);
+  assert.ok(estimateOnly && !("progressEstimate" in estimateOnly));
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 95, progressEstimate: { delivered: 3 } })), null);
+  for (const invalid of [null, {}, { ...progressEstimate, extra: 1 }, { ...progressEstimate, rework: -1 }, { ...progressEstimate, implementation: 0.5 }, { delivered: 0, implementation: 0, verification: 0, rework: 0 }]) {
+    assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressEstimate: invalid }), { requireProgressPercent: true }), null);
+  }
 });
 
 test("completed feedback requires non-empty default reasons without truncating long evidence", () => {
@@ -915,17 +1036,19 @@ test("completed feedback requires non-empty default reasons without truncating l
   }, options)?.acceptance?.checks[0]?.detail, longDetail);
 });
 
-test("normal completion requires startup evidence independently of passing tests", () => {
+test("baseline completion accepts documented non-applicability but not missing applicable startup evidence", () => {
   const options = { requireAcceptanceFeedback: true };
-  const verifyStartup = (passed: boolean) => normalizeLoopPlusDecision({
+  const verifyStartup = (passed: boolean, detail: string) => normalizeLoopPlusDecision({
     ...completedFields(),
     acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture({
       tests: { passed: true, detail: "导出单测通过" },
-      artifacts: { passed, detail: passed ? "启动记录显示服务就绪" : "本次启动尚未验证" },
+      artifacts: { passed, detail },
     }) },
   }, options);
-  assert.equal(verifyStartup(false), null);
-  assert.equal(verifyStartup(true)?.status, "completed");
+  assert.equal(verifyStartup(true, "不适用：差异只修正 README 的导出示例，未改运行入口，无启动要求")?.status, "completed");
+  assert.equal(verifyStartup(true, ""), null);
+  assert.equal(verifyStartup(false, "本次修改启动入口，仅运行导出单测，未验证实际启动"), null);
+  assert.equal(verifyStartup(true, "启动记录显示服务已就绪")?.status, "completed");
 });
 
 test("feedback fixtures never overwrite an existing failed check", () => {
@@ -1080,8 +1203,7 @@ test("parses blocked and completed without requiring estimated rounds", () => {
     ...completedFields(),
     reviewEventIds: [" event-1 ", "event-2"],
   }));
-  assert.deepEqual(batch?.reviewEventIds, ["event-1", "event-2"]);
-  assert.equal(batch?.reviewEventId, undefined);
+  assert.equal(batch, null);
 });
 
 test("rejects illegal completed decisions instead of dropping failed evidence", () => {
@@ -1355,13 +1477,10 @@ test("撤销验收要求原因，全撤销不要求检查，混合批次保留�
     assert.equal(normalizeLoopPlusDecision({ ...cancelled, reviews: [{ ...cancelled.reviews[0], reason }] }), null);
   }
   const mixed = { ...cancelled, reviewEventId: undefined, reviewEventIds: ["obsolete", "needed"],
-    reviews: [...cancelled.reviews, { reviewEventId: "needed", acceptance: "passed", reason: "定向测试通过" }] };
+    reviews: [...cancelled.reviews, { reviewEventId: "needed", acceptance: "passed", reason: "定向测试通过",
+      checks: loopPlusAcceptanceChecksFixture(), acceptancePlanResults: [{ key: "security", passed: true, reason: "权限检查通过" }] }] };
   delete mixed.reviewEventId;
-  assert.equal(normalizeLoopPlusDecision(mixed, options), null);
-  const parsed = normalizeLoopPlusDecision({ ...mixed,
-    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
-    acceptancePlanResults: [{ key: "security", passed: true, reason: "权限检查通过" }],
-  }, options);
+  const parsed = normalizeLoopPlusDecision(mixed, options);
   assert.deepEqual(parsed?.reviews?.map((review) => review.acceptance), ["cancelled", "passed"]);
   const close = normalizeLoopPlusDecision({ status: "steer", controls: [{ id: "obsolete", action: "close", reason: "范围调整" }] });
   assert.equal(close?.controls?.[0].reason, "范围调整");
@@ -1369,7 +1488,6 @@ test("撤销验收要求原因，全撤销不要求检查，混合批次保留�
 });
 
 test("review diagnostics name the second item and keep legal mixed batches", () => {
-  const repair = subtask("repair-beta");
   const follow = subtask("follow-up-alpha");
   const independent = subtask("independent-goal");
   const mixed = parseLoopPlusDecisionWithFeedback(JSON.stringify({
@@ -1377,16 +1495,16 @@ test("review diagnostics name the second item and keep legal mixed batches", () 
     reviewEventIds: ["event-alpha", "event-beta"],
     reviews: [
       { reviewEventId: "event-alpha", acceptance: "passed", subtaskIds: ["follow-up-alpha"] },
-      { reviewEventId: "event-beta", acceptance: "failed", reason: "第二项构建失败", subtaskIds: ["repair-beta"] },
+      { reviewEventId: "event-beta", acceptance: "failed", reason: "第二项构建失败", repairGuidance: "修正构建配置并重跑构建。" },
     ],
-    subtasks: [repair, follow, independent],
+    subtasks: [follow, independent],
     independentSubtaskIds: ["independent-goal"],
   }));
   assert.equal(mixed.decision?.status, "accept");
   assert.equal(mixed.reviewFieldDiagnostic, undefined);
   assert.equal(mixed.validationDiagnostic, undefined);
   assert.deepEqual(mixed.decision?.reviews?.map((review) => review.acceptance), ["passed", "failed"]);
-  assert.deepEqual(mixed.decision?.reviews?.[1].subtaskIds, ["repair-beta"]);
+  assert.equal(mixed.decision?.reviews?.[1].subtaskIds, undefined);
   assert.deepEqual(mixed.decision?.independentSubtaskIds, ["independent-goal"]);
 
   const sameId = parseLoopPlusDecisionWithFeedback(JSON.stringify({
@@ -1394,14 +1512,14 @@ test("review diagnostics name the second item and keep legal mixed batches", () 
     reviewEventIds: ["event-cancel", "event-fail"],
     reviews: [
       { reviewEventId: "event-cancel", acceptance: "cancelled", reason: "该项需求已取消" },
-      { reviewEventId: "event-fail", acceptance: "failed", subtaskIds: ["event-fail"] },
+      { reviewEventId: "event-fail", acceptance: "failed", repairGuidance: "修正本项失败并重跑针对性验证。" },
     ],
-    subtasks: [subtask("event-fail")],
+    subtasks: [],
   }));
   assert.equal(sameId.decision?.reviews?.[0].acceptance, "cancelled");
   assert.equal(sameId.decision?.reviews?.[1].acceptance, "failed");
-  assert.deepEqual(sameId.decision?.reviews?.[1].subtaskIds, ["event-fail"]);
-  assert.deepEqual(sameId.decision?.subtasks?.map((item) => item.id), ["event-fail"]);
+  assert.equal(sameId.decision?.reviews?.[1].subtaskIds, undefined);
+  assert.equal(sameId.decision?.subtasks, undefined);
   assert.equal(sameId.reviewFieldDiagnostic, undefined);
 
   const swapped = parseLoopPlusDecisionWithFeedback(JSON.stringify({
@@ -1426,8 +1544,8 @@ test("review diagnostics name the second item and keep legal mixed batches", () 
     ],
   }));
   assert.equal(missing.decision, null);
-  assert.deepEqual(missing.reviewFieldDiagnostic, { code: "FailedRepairMissing", index: 1, field: "subtaskIds" });
-  assert.match(missing.rejectionReason ?? "", /验收失败必须关联修复子任务/);
+  assert.deepEqual(missing.reviewFieldDiagnostic, { code: "FailedRepairMissing", index: 1, field: "repairGuidance" });
+  assert.match(missing.rejectionReason ?? "", /如何修改、如何复验/);
   assert.doesNotMatch(JSON.stringify(missing.reviewFieldDiagnostic), /event-beta|第二项|failed/);
 
   const badField = parseLoopPlusDecisionWithFeedback(JSON.stringify({
@@ -1468,18 +1586,6 @@ test("frozen review diagnostics name only rows captured for this request", () =>
   assert.doesNotMatch(expanded.rejectionReason ?? "", /reviews\[1\]/);
   assert.match(expanded.rejectionReason ?? "", /accept\.reviews/);
 
-  const unclear = parseLoopPlusDecisionForFrozenInput(JSON.stringify({
-    status: "accept",
-    reviewEventIds: ["event-alpha", "event-other"],
-    reviews: [
-      { reviewEventId: "event-alpha", acceptance: "passed", reason: "第一项符合要求" },
-      { reviewEventId: "event-other", acceptance: "failed" },
-    ],
-  }), { frozenReviewEventIds: ["event-alpha", "event-beta"] });
-  assert.deepEqual(unclear.reviewFieldDiagnostic, { code: "FailedRepairMissing", field: "subtaskIds" });
-  assert.doesNotMatch(JSON.stringify(unclear.reviewFieldDiagnostic), /reviews\[1\]|event-other/);
-  assert.doesNotMatch(unclear.rejectionReason ?? "", /reviews\[1\]/);
-
   const accurate = parseLoopPlusDecisionForFrozenInput(JSON.stringify({
     status: "accept",
     reviewEventIds: ["event-alpha", "event-beta"],
@@ -1496,10 +1602,9 @@ test("frozen review diagnostics name only rows captured for this request", () =>
     reviewEventIds: ["event-alpha", "event-beta"],
     reviews: [
       { reviewEventId: "event-alpha", acceptance: "cancelled", reason: "该项需求已取消" },
-      { reviewEventId: "event-beta", acceptance: "passed", reason: "定向测试通过" },
+      { reviewEventId: "event-beta", acceptance: "passed", reason: "定向测试通过", checks: loopPlusAcceptanceChecksFixture(),
+        acceptancePlanResults: [{ key: "security", passed: true, reason: "权限检查通过" }] },
     ],
-    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
-    acceptancePlanResults: [{ key: "security", passed: true, reason: "权限检查通过" }],
   }), {
     frozenReviewEventIds: ["event-alpha", "event-beta"],
     requireAcceptanceFeedback: true,
@@ -1511,10 +1616,9 @@ test("frozen review diagnostics name only rows captured for this request", () =>
   const sameId = parseLoopPlusDecisionForFrozenInput(JSON.stringify({
     status: "accept",
     reviewEventIds: ["event-fail"],
-    reviews: [{ reviewEventId: "event-fail", acceptance: "failed", subtaskIds: ["event-fail"] }],
+    reviews: [{ reviewEventId: "event-fail", acceptance: "failed", repairGuidance: "修复同 ID 任务失败并运行针对性验证。", subtaskIds: ["event-fail"] }],
     subtasks: [subtask("event-fail")],
   }), { frozenReviewEventIds: ["event-fail"] });
-  assert.equal(sameId.decision?.reviews?.[0].acceptance, "failed");
-  assert.deepEqual(sameId.decision?.subtasks?.map((item) => item.id), ["event-fail"]);
-  assert.equal(sameId.reviewFieldDiagnostic, undefined);
+  assert.equal(sameId.decision, null);
+  assert.deepEqual(sameId.reviewFieldDiagnostic, { code: "InvalidReviewItem", index: 0, field: "subtaskIds" });
 });

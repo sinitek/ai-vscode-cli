@@ -57,8 +57,8 @@ node scripts/loop_plus_protocol_regression_smoke.cjs
 ### multi-failure-line-correlation
 
 - 覆盖：确定性夹具
-- 输入：锚点验收后，`left` 与 `right` 组成冻结批次。先两行 `failed` 都不关联；再只关联 `left`；最后两行分别只关联自己的原逻辑 ID，并各派发一项同 ID 返工。
-- 预期：前两次拒绝的原因码都是 `validation.accept.failed_repair_missing`，冻结顺序不变，不新增 attempt。第三次后只新增 `left` 与 `right` 的新 attempt。
+- 锚点验收后，`left` 与 `right` 组成冻结批次。两行均提供失败证据，先都省略 `repairGuidance`，再依次补上 `left` 和 `right` 的指导。
+- 前两次提交应返回 `validation.accept.failed_repair_missing`，分别指出第 0、1 行的字段，保留冻结顺序和原 attempt 数。第三次提交后，宿主为 `left` 和 `right` 各启动一次同 ID 返工。
 - 失败判据：超时、任一次部分提交、冻结顺序变化、返工 ID 或 attempt 数不符。
 
 ### preflight-rejection
@@ -89,12 +89,12 @@ node scripts/loop_plus_protocol_regression_smoke.cjs
 - 预期：活动验收仍只有 `source`。`late` 只出现在 `reviewQueue`。已发出的提示编号清单不含 `late`。
 - 失败判据：超时、活动验收被替换或清空、`late` 进入原冻结编号，或 `source` 不再是当前验收。
 
-### resume-idempotent
+### protocol-unbounded-recovery
 
 - 覆盖：确定性夹具
-- 输入：连续四次空回复使任务进入 `needs-review`。随后对同一任务调用三次 `resumeRequested` 续跑，后两次发生在第一次续跑的主回合仍被挂起时。
-- 预期：仍是原任务和原会话。第一次续跑只增加一个主回合。挂起期间的重复续跑不再增加主回合或子任务。
-- 失败判据：超时、新建任务、重复主回合、出现子任务，或续跑绑定了另一个会话。
+- 输入：Loop+ 主任务连续五次空回复，超过旧的四次纠错阈值；每次都自动进入下一主调用。第六次主调用仍挂起时重复请求续跑三次，再停止任务并返回空回复。
+- 预期：五次纠错都在同一任务和会话中继续，群聊逐次记录重试序号与原因，未进入 `needs-review`；挂起期间重复续跑不重复启动主调用，用户停止后当前空回复不触发第七次主调用。
+- 失败判据：超时、纠错次数仍受旧阈值限制、任务或会话身份变化、出现子任务、重复启动主调用，或停止后再次调用主任务。
 
 ### completion-gate
 

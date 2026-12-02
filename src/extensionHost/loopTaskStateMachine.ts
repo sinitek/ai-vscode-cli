@@ -12,7 +12,7 @@ import {
   type LoopMainAiFailureState,
 } from "../loopMainFailure";
 import { ORCHESTRATOR_CLARIFICATION_LIMIT } from "../orchestratorClarification";
-import { normalizeLoopProgressPercent, normalizeLoopSubtaskProgressWeightPercent } from "../loopTaskStore";
+import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
 import type {
   LoopMainDecision,
   LoopSchedulingMode,
@@ -28,6 +28,8 @@ export type LoopMainDecisionTransitionStatus = "completed" | "continue" | "block
 export type LoopMainDecisionContext = {
   task: LoopTaskRecord;
   decision: LoopMainDecision;
+  /** Rounds visible when the prompt was built. An open batch supplies no reports. */
+  settledRounds?: LoopTaskRecord["rounds"];
   now: number;
 };
 
@@ -40,6 +42,7 @@ export type LoopMainDecisionTransition = {
 
 export type LoopStopContext = {
   task: LoopTaskRecord;
+  userStopSource?: LoopTaskRecord["userStopSource"];
   now: number;
   finalSummary?: string;
   subtaskSummary?: string;
@@ -350,7 +353,7 @@ function applyClassicLoopStop(context: LoopStopContext): LoopStopTransition {
       pendingClarification: undefined,
       subTasks: activity.subTasks,
       ...(context.finalSummary ? { finalSummary: context.finalSummary } : {}),
-      ...loopPlusInterruptionPatch(context.task, classifyLoopPlusInterruption({ status: "stopped" })),
+      ...loopPlusInterruptionPatch(context.task, classifyLoopPlusInterruption({ status: "stopped", userStopSource: context.userStopSource })),
       updatedAt: context.now,
     },
   };
@@ -371,7 +374,7 @@ function applyEventDrivenLoopStop(context: LoopStopContext): LoopStopTransition 
       schedulingMode: "event_driven",
       pendingClarification: undefined,
       ...(context.finalSummary ? { finalSummary: context.finalSummary } : {}),
-      ...loopPlusInterruptionPatch(context.task, classifyLoopPlusInterruption({ status: "stopped" })),
+      ...loopPlusInterruptionPatch(context.task, classifyLoopPlusInterruption({ status: "stopped", userStopSource: context.userStopSource })),
       updatedAt: context.now,
     },
   };
@@ -479,17 +482,33 @@ function resolveLoopMainDecisionStrategy(status: LoopMainDecision["status"]): Lo
   }
 }
 
+function classicBatchProgress({ task, decision, settledRounds }: LoopMainDecisionContext): Partial<LoopTaskRecord> {
+  const mainTurn = settledRounds === undefined ? task.rounds.find((run) => run.role === "main" && run.round === task.currentRound) : undefined;
+  const visible = (settledRounds ?? task.rounds).filter((run) => run.role === "subtask" && (!mainTurn || run.endedAt <= mainTurn.startedAt));
+  const lastReportAt = task.loopProgressReportAt;
+  const latestRound = visible.reduce((last, run) => Math.max(last, run.round), 0);
+  const batch = visible.filter((run) => lastReportAt === undefined ? run.round === latestRound : run.endedAt > lastReportAt);
+  if (!batch.length) return {};
+  const skipped = new Set(task.subTasks.filter((item) => item.status === "skipped").map((item) => item.id));
+  const succeeded = batch.filter((run) => run.status === "end" && !(run.subtaskId && skipped.has(run.subtaskId)));
+  let delivery = classifyLoopBatchDelivery(succeeded.length, batch.length);
+  if (decision.batchDelivery === "none" || decision.acceptance?.passed === false) delivery = "none";
+  else if (delivery === "all" && decision.batchDelivery === "partial") delivery = "partial";
+  return {
+    ...buildLoopBatchProgressPatch(task, "loopProgressPercent", decision.progressPercent, delivery, countLoopProgressRequirements(task.supplementalRequirements)),
+    loopProgressReportAt: visible.reduce((last, run) => Math.max(last, run.endedAt), 0),
+  };
+}
+
 export function transitionLoopMainDecision(context: LoopMainDecisionContext): LoopMainDecisionTransition {
   const transition = resolveLoopMainDecisionStrategy(context.decision.status)(context);
   if (context.task.schedulingMode === "event_driven" || !transition.appendDecisionMessages) {
     return transition;
   }
-  const progressPercent = normalizeLoopProgressPercent(context.decision.progressPercent);
   if (transition.status === "completed") {
     transition.patch.loopProgressPercent = 100;
-  } else if (progressPercent !== undefined && progressPercent < 100
-    && context.task.rounds.some((round) => round.role === "subtask")) {
-    transition.patch.loopProgressPercent = progressPercent;
+  } else {
+    Object.assign(transition.patch, classicBatchProgress(context));
   }
   return transition;
 }

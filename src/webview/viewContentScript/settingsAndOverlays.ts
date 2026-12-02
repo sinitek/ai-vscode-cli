@@ -563,6 +563,11 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           vscode.postMessage({ type: "updateSetting", key, value: input.checked });
         });
       });
+      if (elements.loopPlusCloneReviewEnabled) {
+        elements.loopPlusCloneReviewEnabled.addEventListener("change", () => {
+          vscode.postMessage({ type: "updateSetting", key: "loopPlusCloneReviewEnabled", value: elements.loopPlusCloneReviewEnabled.checked });
+        });
+      }
       if (elements.macTaskShell) {
         elements.macTaskShell.addEventListener("change", (event) => {
           const nextValue = event.target.value === "bash" ? "bash" : "zsh";

@@ -39,6 +39,8 @@ export type TaskRunDraft = {
 };
 
 export type TaskRunRecord = TaskRunDraft & {
+  /** The native final assistant response was observed on this exact subtask invocation. */
+  loopPlusNativeFinal?: true;
   endedAt: number;
   durationMs: number;
   status: TaskRunStatus;
@@ -230,6 +232,7 @@ export function normalizeTaskRunRecord(record: unknown, deps: Pick<TaskStoreDeps
     prompt: raw.prompt,
     startedAt: raw.startedAt,
     endedAt: raw.endedAt,
+    ...(raw.loopPlusNativeFinal === true && raw.status === "end" && raw.taskRole === "subtask" && raw.loopAttemptId ? { loopPlusNativeFinal: true as const } : {}),
     durationMs: raw.durationMs,
     status: raw.status,
     ...(raw.status === "error" && typeof raw.failureDetail === "string"

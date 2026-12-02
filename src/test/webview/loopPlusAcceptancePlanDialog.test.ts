@@ -263,6 +263,8 @@ function createHarness(options: {
     },
     getActiveConversationTabId: () => activeTabId,
     getConversationTabSummary: (tabId: string) => tabs.find((tab) => tab.id === tabId) ?? null,
+    isLoopMainTab: (tab: Record<string, unknown> | null) => tab?.loopTaskRole === "main"
+      && typeof tab.loopTaskId === "string" && tab.loopTaskId.trim().length > 0,
     isLoopMainConversationTabRunning: (tabId: string) => runningLoopTabs.has(tabId),
     isConversationTabBusy: (tabId: string) => busyTabs.has(tabId),
     resolveDispatchInteractiveMode: (explicit: string | undefined) => explicit || state.interactiveMode,
@@ -812,6 +814,9 @@ function createSendPromptSandbox(options: { required?: boolean; running?: boolea
     state: { interactiveMode: "loop_plus" },
     buildPromptPayload: (prompt: string) => ({ prompt, contextOptions: {} }),
     getActiveConversationTabId: () => "tab-1",
+    getConversationTabSummary: () => options.running ? { loopTaskRole: "main", loopTaskId: "task-1" } : null,
+    isLoopMainTab: (tab: Record<string, unknown> | null) => tab?.loopTaskRole === "main"
+      && typeof tab.loopTaskId === "string" && tab.loopTaskId.trim().length > 0,
     pendingConversationCreate: options.creating ? { tab: { id: "tab-1" } } : null,
     isAcceptancePlanRequiredForPayload: () => options.required !== false,
     openAcceptancePlanDialog: (payload: Record<string, any>, tabId: string) => {

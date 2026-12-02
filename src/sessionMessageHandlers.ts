@@ -7,7 +7,6 @@ import { type CliEnabledByName, type ToolSettingsState } from "./toolSettings";
 import { type LoopTaskRecord } from "./loopTaskStore";
 import { createPanelMessageRouter } from "./sessionMessageRouter";
 import { createPanelMessageHandlerRegistry } from "./panelMessageHandlers";
-import { routeSettingMessage } from "./settingMessageRouter";
 import { type ConfigApplyResult } from "./config/configApplyQueue";
 import { type ConfigManagerPanel } from "./webview/configPanel";
 import type { KimiCodeConfigModels, KimiCodeModelListChange } from "./config/kimiCodeConfig";
@@ -35,6 +34,7 @@ export type PromptRunInputForPanel = {
   loopSubtaskMode?: import("./loopPlusSubtaskMode").LoopSubtaskMode;
   loopContinuePrompt?: string;
   loopPlusAcceptancePlan?: import("./loopPlusAcceptancePlan").LoopPlusAcceptancePlanSnapshot;
+  loopPlusReviewScope?: import("./loopPlusReviewScope").LoopPlusReviewScope;
   imagePaths?: string[];
   taskRole?: "main" | "subtask";
   loopTaskId?: string;
@@ -195,7 +195,7 @@ export type PanelMessageHandlerDeps = {
   recordPromptHistory: (prompt: string, cli: CliName) => void;
   resolvePromptRunTarget: (tabId: string | null) => PromptRunTargetForPanel | null;
   preloadUserMessageForPrompt: (input: PromptRunInputForPanel, target: PromptRunTargetForPanel, options?: { messageId?: string }) => PromptRunInputForPanel;
-  runLoopPrompt: (input: PromptRunInputForPanel, options: { targetTabId?: string | null; resumeTaskId?: string | null; resumeRequested?: boolean; schedulingMode?: "classic" | "event_driven" }) => Promise<void>;
+  runLoopPrompt: (input: PromptRunInputForPanel, options: { targetTabId?: string | null; resumeTaskId?: string | null; resumeCandidate?: LoopTaskRecord | null; resumeRequested?: boolean; resumeUserMessage?: string; schedulingMode?: "classic" | "event_driven" }) => Promise<void>;
   runPrompt: (input: PromptRunInputForPanel, options?: { targetTabId?: string | null; performanceMode?: "vibe" | "loop" | "loop_plus" }) => Promise<void>;
   isRetiredDepartmentTab?: (tabId: string | null) => boolean;
   maybeWakeLoopMainAfterSubtaskContinuation: (
@@ -213,6 +213,7 @@ export type PanelMessageHandlerDeps = {
     }
   ) => Promise<void>;
   resolveLoopResumeTaskFromPrompt: (prompt: string, tabId: string | null) => LoopTaskRecord | null;
+  resolveAdminBlockedLoopPlusTask?: (tabId: string) => LoopTaskRecord | null;
   isLoopResumePrompt: (prompt: string) => boolean;
   stopRunForTab: (tabId: string | null) => void;
   schedulePromptTask?: (

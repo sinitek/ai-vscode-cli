@@ -35,6 +35,7 @@ function hasUnconsumedUserMessage(input: LoopPlusDecisionContractInput): boolean
 }
 
 function isCompletionEligible(input: LoopPlusDecisionContractInput): boolean {
+  if (input.acceptanceEventIds.length > 1) return false;
   if (input.view.phase === "stopped" || input.view.phase === "completed") return false;
   if (input.view.running.length > 0 || input.view.pending.length > 0) return false;
   if (input.requiredRepairIds?.length || input.view.blockers.includes("repair_required")) return false;
@@ -55,6 +56,11 @@ export function deriveLoopPlusDecisionContract(
 
   const statuses: LoopPlusDecisionStatus[] = [];
   if (input.acceptanceEventIds.length > 0) {
+    const visible = new Set([input.view.currentReview, ...input.view.reviewQueue].map(item => item?.eventId));
+    if (new Set(input.acceptanceEventIds).size !== input.acceptanceEventIds.length
+      || input.acceptanceEventIds.some(id => !visible.has(id))) {
+      return { statuses: ["blocked", "clarify"], completionEligible: false, availableSlots };
+    }
     statuses.push("accept");
     if (input.allowDispatchBeforeReview && availableSlots > 0) statuses.push("dispatch");
   } else {

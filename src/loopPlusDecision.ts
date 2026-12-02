@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { printParseErrorCode, visit } from "jsonc-parser";
 import { readLoopBlockedDecisionFields, type LoopBlocker } from "./loopBlocker";
 import { normalizeLoopWriteFiles } from "./loopParallel";
+import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
 import { readLoopPlusDependsOn } from "./loopPlusDependencies";
 import { readLoopContinuationSource } from "./loopSubtaskSession";
 import { normalizeJsonObjectText } from "./shared/jsonObject";
@@ -11,19 +12,34 @@ import { parseOrchestratorClarification, type OrchestratorClarification } from "
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
 export { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
 import {
+  deriveLoopPlusAcceptanceItemPassed,
+  getLoopPlusAdditionalAcceptanceCriteria,
+  getLoopPlusDefaultAcceptanceCriteria,
+  normalizeLoopPlusAcceptanceCriterionResults,
+  LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+  type LoopPlusAcceptancePolicyVersion,
+  type LoopPlusAcceptanceCriterionResult,
+} from "./loopPlusAcceptancePolicy";
+import {
   LOOP_PLUS_TASK_TYPES,
-  normalizeLoopPlusProgressPercent,
   readLoopPlusTaskTypeField,
   type LoopAcceptance,
   type LoopAcceptanceCheck,
   type LoopPlusTaskType,
   type LoopSubtaskDecision,
 } from "./loopTaskStore";
+import { readLoopDecisionProgress } from "./loopProgressEstimate";
+import {
+  formatLoopPlusRepairGuidance,
+  requiresLoopPlusRepairAnalysis,
+  type LoopPlusRepairAnalysis,
+  type LoopPlusReviewHistory,
+} from "./loopPlusRepairAnalysis";
 
 export const LOOP_PLUS_DECISION_SUBTASK_MAX = 6;
 export const LOOP_PLUS_DECISION_SUBTASK_MIN = 1;
 export const LOOP_PLUS_DECISION_SUBTASK_LIMIT = 20;
-/** 宿主每次冻结的验收事件上限，与运行并发和单次派发上限独立。 */
+/** 普通主审新批次上限。已冻结的并行批次按原序完整接回。 */
 export const LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4;
 /** 验收项诊断只使用这些字段名，不接受模型原文或业务 ID。 */
 export const LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS = [
@@ -32,6 +48,7 @@ export const LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS = [
   "reason",
   "subtaskIds",
   "noRepairReason",
+  "repairGuidance",
 ] as const;
 export type LoopPlusReviewDiagnosticField = (typeof LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS)[number];
 export type LoopPlusReviewFieldDiagnostic = {
@@ -82,8 +99,22 @@ export type LoopPlusAcceptReview = {
   reviewEventId: string;
   acceptance: "passed" | "failed" | "cancelled";
   reason?: string;
+  repairGuidance?: string;
+  repairAnalysis?: LoopPlusRepairAnalysis;
   noRepairReason?: string;
   subtaskIds?: string[];
+  checks?: LoopAcceptanceCheck[];
+  acceptancePlanResults?: LoopPlusAcceptancePlanResult[];
+};
+
+export type LoopPlusRemainingGoalAssessment = {
+  requirements: Array<{
+    requirement: string;
+    disposition: "dispatch" | "covered" | "blocked";
+    reason: string;
+    subtaskIds?: string[];
+  }>;
+  noRemainingReason?: string;
 };
 
 export type LoopPlusDecision = {
@@ -97,6 +128,7 @@ export type LoopPlusDecision = {
   subtasks?: LoopSubtaskDecision[];
   /** accept 中独立推进剩余目标、不归属本批验收事件的新任务 ID。 */
   independentSubtaskIds?: string[];
+  remainingGoalAssessment?: LoopPlusRemainingGoalAssessment;
   controls?: LoopPlusControlDecision[];
   answerConclusion?: string;
   finalSummary?: string;
@@ -117,6 +149,7 @@ export type LoopPlusAcceptancePlanResult = {
   key: string;
   passed: boolean;
   reason?: string;
+  criteria?: LoopPlusAcceptanceCriterionResult[];
 };
 
 export type LoopPlusDecisionOptions = {
@@ -124,9 +157,20 @@ export type LoopPlusDecisionOptions = {
   allowDirectCompletion?: boolean;
   acceptancePlanKeys?: readonly string[];
   requireAcceptanceFeedback?: boolean;
+  acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
+  frozenReviewOutcomes?: readonly LoopPlusFrozenReviewOutcome[];
   requireProgressPercent?: boolean;
+  requireRemainingGoalAssessment?: boolean;
   /** 本请求捕获的冻结验收事件。省略表示调用方未提供冻结依据，沿用回复声明的批次。 */
   frozenReviewEventIds?: readonly string[];
+  /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
+  frozenReviewSubtasks?: readonly { eventId: string; subtaskId: string }[];
+  frozenReviewHistory?: readonly LoopPlusReviewHistory[];
+};
+
+export type LoopPlusFrozenReviewOutcome = {
+  eventId: string;
+  outcome: "completed" | "failed" | "stopped" | "unconfirmed";
 };
 
 type LoopPlusDecisionValidationOptions = LoopPlusDecisionOptions & {
@@ -226,9 +270,15 @@ export type LoopPlusFrozenParseInput = {
   allowDirectCompletion?: boolean;
   acceptancePlanKeys?: readonly string[];
   requireAcceptanceFeedback?: boolean;
+  acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
+  frozenReviewOutcomes?: readonly LoopPlusFrozenReviewOutcome[];
   requireProgressPercent?: boolean;
+  requireRemainingGoalAssessment?: boolean;
   /** 本请求捕获的冻结验收事件。生成器与宿主都从这里传入，迟到事件不在其中。 */
   frozenReviewEventIds?: readonly string[];
+  /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
+  frozenReviewSubtasks?: readonly { eventId: string; subtaskId: string }[];
+  frozenReviewHistory?: readonly LoopPlusReviewHistory[];
 };
 
 export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): LoopPlusDecisionOptions {
@@ -237,8 +287,15 @@ export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): Loo
     ...(input.allowDirectCompletion === undefined ? {} : { allowDirectCompletion: input.allowDirectCompletion }),
     ...(input.acceptancePlanKeys === undefined ? {} : { acceptancePlanKeys: input.acceptancePlanKeys }),
     ...(input.requireAcceptanceFeedback === undefined ? {} : { requireAcceptanceFeedback: input.requireAcceptanceFeedback }),
+    ...(input.acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion: input.acceptancePolicyVersion }),
+    ...(input.frozenReviewOutcomes === undefined ? {} : { frozenReviewOutcomes: input.frozenReviewOutcomes.map((item) => ({ ...item })) }),
     ...(input.requireProgressPercent === undefined ? {} : { requireProgressPercent: input.requireProgressPercent }),
+    ...(input.requireRemainingGoalAssessment === undefined ? {} : { requireRemainingGoalAssessment: input.requireRemainingGoalAssessment }),
     ...(input.frozenReviewEventIds === undefined ? {} : { frozenReviewEventIds: [...input.frozenReviewEventIds] }),
+    ...(input.frozenReviewSubtasks === undefined ? {} : { frozenReviewSubtasks: input.frozenReviewSubtasks.map((item) => ({ ...item })) }),
+    ...(input.frozenReviewHistory === undefined ? {} : { frozenReviewHistory: input.frozenReviewHistory.map((item) => ({
+      ...item, ...(item.recentFailures ? { recentFailures: item.recentFailures.map(failure => ({ ...failure })) } : {}),
+    })) }),
   };
 }
 
@@ -376,6 +433,10 @@ function normalizeDecision(
     options?.reject?.("independentSubtaskIds 只用于 accept 中独立推进剩余目标的子任务。");
     return null;
   }
+  if (hasOwn(value, "remainingGoalAssessment") && value.status !== "accept") {
+    options?.reject?.("remainingGoalAssessment 只用于 accept，每次验收须评估本批及其返工之外的未完成原始和补充需求。");
+    return null;
+  }
   if (hasOwn(value, "directCompletion") && (value.status !== "completed" || value.directCompletion !== true)) {
     options?.reject?.("directCompletion 仅可在宿主允许直接完成时与 completed 一起设为 true，否则请省略。");
     return null;
@@ -439,12 +500,9 @@ function normalizeAcceptDecision(
   subtaskMax: number,
   options?: LoopPlusDecisionValidationOptions,
 ): LoopPlusDecision | null {
-  const progressPercent = normalizeLoopPlusProgressPercent(raw.progressPercent);
-  if (
-    (hasOwn(raw, "progressPercent") && (progressPercent === undefined || progressPercent === 100))
-    || (options?.requireProgressPercent === true && progressPercent === undefined)
-  ) {
-    options?.reject?.("accept.progressPercent 必须是 0 到 99 的整数，不能缺失或填写 100。");
+  const progressPercent = readLoopDecisionProgress(raw);
+  if (progressPercent === null || (options?.requireProgressPercent === true && progressPercent === undefined)) {
+    options?.reject?.("accept.progressEstimate 应填写四项非负整数工作量且总量大于零；旧字段 progressPercent 仅支持 0 到 99 的整数。");
     return null;
   }
   const reviewEvents = readReviewConfirmation(raw, true);
@@ -474,25 +532,36 @@ function normalizeAcceptDecision(
     subtasks,
     independentSubtaskIds,
     requireAcceptanceFeedback,
+    options?.acceptancePolicyVersion ?? 1,
     options?.rejectReviewField,
     options?.frozenReviewEventIds,
   );
   if (!reviews) {
     return null;
   }
-  const allCancelled = reviews.every((review) => review.acceptance === "cancelled");
-  const acceptancePlanResults = readAcceptancePlanResults(raw.acceptancePlanResults, requireAcceptanceFeedback, options?.acceptancePlanKeys);
-  if (!allCancelled && !matchesAcceptancePlanKeys(acceptancePlanResults, options?.acceptancePlanKeys)) {
-    options?.reject?.(`acceptancePlanResults 必须按 key 覆盖每个已选项：${options?.acceptancePlanKeys?.join(", ") ?? "当前验收方案"}，并说明证据或限制。`);
+  const frozenSubtaskByEventId = new Map(
+    (options?.frozenReviewSubtasks ?? []).map(({ eventId, subtaskId }) => [eventId, subtaskId]),
+  );
+  const failedSubtaskIds = new Set(reviews
+    .filter((review) => review.acceptance === "failed")
+    .map((review) => frozenSubtaskByEventId.get(review.reviewEventId))
+    .filter((subtaskId): subtaskId is string => Boolean(subtaskId)));
+  if (controls.some((control) => failedSubtaskIds.has(control.id))) {
+    options?.reject?.("accept.controls 与失败验收项的自动返工冲突；不要同时控制同一子任务 ID。请保留自动返工，或将已撤销需求标记为 cancelled。");
     return null;
   }
-  const acceptance = hasOwn(raw, "acceptance")
-    ? normalizeAcceptance(raw.acceptance, requireAcceptanceFeedback)
+  if (!readEventEvidence(raw, reviews, options)) return null;
+  const singleReview = reviews.length === 1 && reviews[0].acceptance !== "cancelled";
+  const acceptance = singleReview && hasOwn(raw, "acceptance")
+    ? normalizeAcceptance(raw.acceptance, requireAcceptanceFeedback, options?.acceptancePolicyVersion ?? 1)
     : undefined;
-  if (requireAcceptanceFeedback && !allCancelled && (!acceptance || !hasDefaultAcceptanceChecks(acceptance))) {
-    options?.reject?.(`accept.acceptance 必须包含六项默认检查：${LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.join(", ")}；每项提供 passed 和证据 detail，失败项可以保留并派发修复。`);
+  if ((hasOwn(raw, "acceptance") && (!acceptance || reviews.length > 1))
+    || (reviews.length > 1 && hasOwn(raw, "acceptancePlanResults"))) {
+    options?.reject?.("accept 的基础检查与附加结果应分别填写在本次对应的 reviews 行。");
     return null;
   }
+  const remainingGoalAssessment = readRemainingGoalAssessment(raw, independentSubtaskIds, options);
+  if (remainingGoalAssessment === null) return null;
   return withEstimatedRemainingRounds({
     status: "accept",
     ...(progressPercent !== undefined ? { progressPercent } : {}),
@@ -500,10 +569,82 @@ function normalizeAcceptDecision(
     reviews,
     ...(subtasks.length > 0 ? { subtasks } : {}),
     ...(independentSubtaskIds.length > 0 ? { independentSubtaskIds } : {}),
+    ...(remainingGoalAssessment ? { remainingGoalAssessment } : {}),
     ...(controls.length > 0 ? { controls } : {}),
-    ...(!allCancelled && acceptance ? { acceptance } : {}),
-    ...(!allCancelled && acceptancePlanResults ? { acceptancePlanResults } : {}),
+    ...(acceptance ? { acceptance } : {}),
+    ...(singleReview && raw.acceptancePlanResults && reviews[0].acceptancePlanResults ? { acceptancePlanResults: reviews[0].acceptancePlanResults } : {}),
   }, estimatedRemainingRounds);
+}
+
+function readEventEvidence(
+  raw: Record<string, unknown>, reviews: LoopPlusAcceptReview[], options?: LoopPlusDecisionValidationOptions,
+): boolean {
+  const strict = options?.requireAcceptanceFeedback === true;
+  if (options?.frozenReviewOutcomes && (options.frozenReviewOutcomes.length !== reviews.length
+    || options.frozenReviewOutcomes.some((item, index) => item.eventId !== reviews[index]?.reviewEventId
+      || !["completed", "failed", "stopped", "unconfirmed"].includes(item.outcome)))) {
+    options?.reject?.("宿主冻结验收结果必须与 reviews 逐项同序且 outcome 有效。");
+    return false;
+  }
+  for (const [index, review] of reviews.entries()) {
+    if (review.acceptance === "cancelled") continue;
+    const row = Array.isArray(raw.reviews) ? raw.reviews[index] : undefined;
+    if (!isRecord(row)) return false;
+    const singleLegacy = reviews.length === 1 && !hasOwn(row, "checks") && !hasOwn(row, "acceptancePlanResults");
+    const rawChecks = singleLegacy && isRecord(raw.acceptance) ? raw.acceptance.checks : row.checks;
+    const rawPlan = singleLegacy ? raw.acceptancePlanResults : row.acceptancePlanResults;
+    const policyVersion = options?.acceptancePolicyVersion ?? 1;
+    const checks = normalizeAcceptanceChecks(rawChecks, strict, policyVersion);
+    const plan = readAcceptancePlanResults(rawPlan, strict, options?.acceptancePlanKeys, policyVersion);
+    if ((strict || rawChecks !== undefined || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION)
+      && (!checks || !hasDefaultAcceptanceChecks({ passed: true, checks }))) {
+      options?.reject?.(`reviews[${index}].checks 必须单独提供六项默认检查（${LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.join(", ")}），每项写本子任务的 passed 和证据 detail。`);
+      return false;
+    }
+    if (!matchesAcceptancePlanKeys(plan, options?.acceptancePlanKeys)) {
+      options?.reject?.(`reviews[${index}].acceptancePlanResults 必须按 key 覆盖每个已选项：${options?.acceptancePlanKeys?.join(", ")}，填写本子任务的证据或限制。`);
+      return false;
+    }
+    const allHighCriteriaPassed = !(checks?.some(check => !check.passed) || plan?.some(check => !check.passed));
+    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+      const outcome = options?.frozenReviewOutcomes?.[index]?.outcome;
+      review.acceptance = !allHighCriteriaPassed || outcome === "failed" || outcome === "stopped" ? "failed" : "passed";
+      if (review.acceptance === "passed") {
+        delete review.repairGuidance;
+      } else if (!review.repairGuidance) {
+        options?.rejectReviewField?.(
+          "失败时请归纳本子任务如何修改、如何复验。",
+          reviewRowFieldDiagnostic(index, reviews.map((item) => item.reviewEventId), options?.frozenReviewEventIds,
+            "FailedRepairMissing", "repairGuidance"),
+        );
+        return false;
+      }
+      if (review.acceptance === "failed" && (review.subtaskIds?.length ?? 0) > 0) {
+        options?.reject?.(`reviews[${index}] 的失败验收由宿主自动返工，不能关联新子任务。`);
+        return false;
+      }
+    } else if (review.acceptance === "passed" && !allHighCriteriaPassed) {
+      options?.reject?.(`reviews[${index}] 存在未通过的审查项，不能判为 passed。`);
+      return false;
+    }
+    const priorFailures = options?.frozenReviewHistory
+      ?.find(item => item.eventId === review.reviewEventId)?.priorAcceptanceFailures ?? 0;
+    if (review.acceptance === "failed" && requiresLoopPlusRepairAnalysis(priorFailures) && !review.repairAnalysis) {
+      options?.rejectReviewField?.(
+        "同一子任务此前已有至少四次正式验收失败；须结合历次审查和实际产物填写 repairAnalysis，并给出可执行修复与复验。",
+        reviewRowFieldDiagnostic(index, reviews.map((item) => item.reviewEventId), options?.frozenReviewEventIds,
+          "FailedRepairMissing", "repairGuidance"),
+      );
+      return false;
+    }
+    if (review.acceptance === "failed" && review.repairAnalysis) {
+      const detailedGuidance = formatLoopPlusRepairGuidance(review);
+      if (detailedGuidance) review.repairGuidance = detailedGuidance;
+    }
+    if (checks) review.checks = checks;
+    if (plan) review.acceptancePlanResults = plan;
+  }
+  return true;
 }
 
 function normalizeWaitDecision(
@@ -600,6 +741,10 @@ function normalizeCompletedDecision(
   if (!reviewEvents) {
     return null;
   }
+  if ((reviewEvents.reviewEventIds?.length ?? 0) > 1) {
+    options?.reject?.("冻结子任务须用 accept 逐项验收并生成个人审查报告，再 completed。");
+    return null;
+  }
   const subtasks = readSubtasks(raw, subtaskMax);
   if (!subtasks || subtasks.length > 0) {
     options?.reject?.("completed 不能包含待派发子任务；请先通过 accept 或 dispatch 派发未完成工作。");
@@ -631,9 +776,12 @@ function normalizeCompletedDecision(
     }, estimatedRemainingRounds);
   }
   const requireAcceptanceFeedback = options?.requireAcceptanceFeedback === true;
-  const acceptance = normalizeAcceptance(raw.acceptance, requireAcceptanceFeedback);
+  const policyVersion = options?.acceptancePolicyVersion ?? 1;
+  const acceptance = normalizeAcceptance(raw.acceptance, requireAcceptanceFeedback, policyVersion);
   const requirementCoverage = normalizeAcceptanceChecks(raw.requirementCoverage);
-  const acceptancePlanResults = readAcceptancePlanResults(raw.acceptancePlanResults, requireAcceptanceFeedback, options?.acceptancePlanKeys);
+  const acceptancePlanResults = readAcceptancePlanResults(
+    raw.acceptancePlanResults, requireAcceptanceFeedback, options?.acceptancePlanKeys, policyVersion,
+  );
   if (
     !answerConclusion
     || !finalSummary
@@ -672,6 +820,7 @@ function readAcceptancePlanResults(
   value: unknown,
   requireReason: boolean,
   expectedKeys?: readonly string[],
+  policyVersion: LoopPlusAcceptancePolicyVersion = 1,
 ): LoopPlusAcceptancePlanResult[] | null {
   if (!Array.isArray(value) || value.length === 0) {
     return null;
@@ -681,6 +830,7 @@ function readAcceptancePlanResults(
   for (const item of value) {
     const key = isRecord(item) ? readOptionalText(item.key) : undefined;
     if (expectedKeys && (!key || !expectedKeys.includes(key))) {
+      if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) return null;
       continue;
     }
     if (!key || !isRecord(item) || typeof item.passed !== "boolean" || seen.has(key)) {
@@ -690,11 +840,16 @@ function readAcceptancePlanResults(
     if (requireReason && !reason) {
       return null;
     }
+    const criteria = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
+      ? normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusAdditionalAcceptanceCriteria(key))
+      : undefined;
+    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria) return null;
     seen.add(key);
     results.push({
       key,
-      passed: item.passed,
+      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : item.passed,
       ...(reason ? { reason } : {}),
+      ...(criteria ? { criteria } : {}),
     });
   }
   return results.length > 0 ? results : null;
@@ -948,23 +1103,33 @@ function normalizeSkillIds(value: unknown): string[] {
     .filter(Boolean);
 }
 
-function normalizeAcceptance(value: unknown, requireReason = false): LoopAcceptance | null {
+function normalizeAcceptance(
+  value: unknown,
+  requireReason = false,
+  policyVersion: LoopPlusAcceptancePolicyVersion = 1,
+): LoopAcceptance | null {
   if (!isRecord(value)) {
     return null;
   }
-  const checks = normalizeAcceptanceChecks(value.checks, requireReason);
+  const checks = normalizeAcceptanceChecks(value.checks, requireReason, policyVersion);
   if (!checks) {
     return null;
   }
   const summary = readOptionalText(value.summary);
   return {
-    passed: value.passed === true,
+    passed: policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
+      ? checks.every((check) => check.passed)
+      : value.passed === true,
     ...(summary ? { summary } : {}),
     checks,
   };
 }
 
-function normalizeAcceptanceChecks(value: unknown, requireReason = false): LoopAcceptanceCheck[] | null {
+function normalizeAcceptanceChecks(
+  value: unknown,
+  requireReason = false,
+  policyVersion: LoopPlusAcceptancePolicyVersion = 1,
+): LoopAcceptanceCheck[] | null {
   if (!Array.isArray(value)) {
     return null;
   }
@@ -981,10 +1146,15 @@ function normalizeAcceptanceChecks(value: unknown, requireReason = false): LoopA
     if (requireReason && !detail) {
       return null;
     }
+    const criteria = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
+      ? normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusDefaultAcceptanceCriteria(name))
+      : undefined;
+    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria) return null;
     checks.push({
       name,
-      passed: item.passed,
+      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : item.passed,
       ...(detail ? { detail } : {}),
+      ...(criteria ? { criteria } : {}),
     });
   }
   return checks;
@@ -1025,6 +1195,7 @@ function readAcceptReviews(
   subtasks: readonly LoopSubtaskDecision[],
   independentSubtaskIds: readonly string[],
   requireReason = false,
+  policyVersion: LoopPlusAcceptancePolicyVersion = 1,
   reject?: (reason: string, diagnostic?: LoopPlusReviewFieldDiagnostic) => void,
   frozenEventIds?: readonly string[],
 ): LoopPlusAcceptReview[] | null {
@@ -1073,13 +1244,27 @@ function readAcceptReviews(
       rejectReview(index, "subtaskIds", "InvalidReviewItem", "必须是由非空字符串组成且没有重复 ID 的数组。", true);
       return null;
     }
-    const noRepairReason = readOptionalText(item.noRepairReason);
-    if (hasOwn(item, "noRepairReason") && (item.acceptance !== "failed" || !noRepairReason || subtaskIds.length > 0)) {
-      rejectReview(index, "noRepairReason", "InvalidReviewItem", "仅用于不派修的失败项，须填写结案原因。", true);
+    if (hasOwn(item, "noRepairReason")) {
+      rejectReview(index, "noRepairReason", "InvalidReviewItem", "失败自动返工；需求已撤销请使用 cancelled 并写明理由。", true);
       return null;
     }
-    if (item.acceptance === "failed" && subtaskIds.length === 0 && !noRepairReason) {
-      rejectReview(index, "subtaskIds", "FailedRepairMissing", "验收失败必须关联修复子任务，或填写 noRepairReason；未处置的失败不能确认。", false);
+    if (item.acceptance === "failed" && subtaskIds.length > 0
+      && policyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+      rejectReview(index, "subtaskIds", "InvalidReviewItem", "失败项由宿主自动续接原会话返工，不要创建修复子任务。", true);
+      return null;
+    }
+    const repairGuidance = readOptionalText(item.repairGuidance);
+    const repairAnalysis = readRepairAnalysis(item.repairAnalysis);
+    if (item.repairAnalysis !== undefined && !repairAnalysis) {
+      rejectReview(index, "repairGuidance", "InvalidReviewItem", "repairAnalysis 必须分别填写需求差异、此前修复方向及根因、复验方法与预期结果。", true);
+      return null;
+    }
+    const allowsDerivedPriorityVerdict = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION;
+    if ((item.repairGuidance !== undefined && (!repairGuidance
+      || item.acceptance === "cancelled"
+      || item.acceptance !== "failed" && !allowsDerivedPriorityVerdict))
+      || (item.acceptance === "failed" && !repairGuidance && !allowsDerivedPriorityVerdict)) {
+      rejectReview(index, "repairGuidance", "FailedRepairMissing", "失败时请归纳本子任务如何修改、如何复验。", true);
       return null;
     }
     linkedIds.push(...subtaskIds);
@@ -1087,7 +1272,8 @@ function readAcceptReviews(
       reviewEventId,
       acceptance: item.acceptance,
       ...(reason ? { reason } : {}),
-      ...(noRepairReason ? { noRepairReason } : {}),
+      ...(repairGuidance ? { repairGuidance } : {}),
+      ...(repairAnalysis ? { repairAnalysis } : {}),
       ...(subtaskIds.length > 0 ? { subtaskIds } : {}),
     });
   }
@@ -1137,7 +1323,7 @@ function reviewFieldAllowed(
   field: LoopPlusReviewDiagnosticField,
 ): boolean {
   if (code === "EventOrderMismatch" && field !== "reviewEventId") return false;
-  if (code === "FailedRepairMissing" && field !== "subtaskIds") return false;
+  if (code === "FailedRepairMissing" && field !== "repairGuidance") return false;
   if (code === "InvalidReviewItem" && field === "reviewEventId") return false;
   return LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS.includes(field);
 }
@@ -1150,7 +1336,7 @@ function hostReviewFieldDiagnostic(
 ): LoopPlusReviewFieldDiagnostic | undefined {
   if (!reviewFieldAllowed(code, field)) return undefined;
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(batchLength)
-    || index < 0 || index >= batchLength || index >= LOOP_PLUS_ACCEPTANCE_BATCH_MAX) {
+    || index < 0 || index >= batchLength || index >= CLONE_REVIEW_EVENT_MAX) {
     return undefined;
   }
   return { code, index, field };
@@ -1178,6 +1364,55 @@ function readAcceptSubtaskIds(
     ids.push(id);
   }
   return ids;
+}
+
+function readRemainingGoalAssessment(
+  raw: Record<string, unknown>,
+  independentSubtaskIds: readonly string[],
+  options?: LoopPlusDecisionValidationOptions,
+): LoopPlusRemainingGoalAssessment | null | undefined {
+  if (!hasOwn(raw, "remainingGoalAssessment")) {
+    if (!options?.requireRemainingGoalAssessment) return undefined;
+    options.reject?.("accept.remainingGoalAssessment 缺失，每次验收须评估本批及其返工之外的未完成原始和补充需求。");
+    return null;
+  }
+  const assessment = raw.remainingGoalAssessment;
+  const invalid = (): null => {
+    options?.reject?.("accept.remainingGoalAssessment 无效。requirements 每项须含非空 requirement、reason 和 disposition。dispatch 引用本次 independentSubtaskIds 并覆盖全部独立派发；covered 引用已有子任务；blocked 说明具体阻碍并省略 subtaskIds。空清单须填 noRemainingReason。");
+    return null;
+  };
+  if (!isRecord(assessment) || !Array.isArray(assessment.requirements)) return invalid();
+  const noRemainingReason = readOptionalText(assessment.noRemainingReason);
+  if (assessment.requirements.length === 0) {
+    if (!noRemainingReason || independentSubtaskIds.length > 0) return invalid();
+    return { requirements: [], noRemainingReason };
+  }
+  if (hasOwn(assessment, "noRemainingReason")) return invalid();
+  const requirements: LoopPlusRemainingGoalAssessment["requirements"] = [];
+  const dispatched = new Set<string>();
+  for (const item of assessment.requirements) {
+    if (!isRecord(item)) return invalid();
+    const requirement = readOptionalText(item.requirement);
+    const reason = readOptionalText(item.reason);
+    const disposition = item.disposition;
+    if (!requirement || !reason || (disposition !== "dispatch" && disposition !== "covered" && disposition !== "blocked")) return invalid();
+    const subtaskIds = readAcceptSubtaskIds(item);
+    if (!subtaskIds) return invalid();
+    if (disposition === "blocked") {
+      if (hasOwn(item, "subtaskIds")) return invalid();
+    } else {
+      if (subtaskIds.length === 0) return invalid();
+      if (disposition === "dispatch") {
+        if (subtaskIds.some(id => !independentSubtaskIds.includes(id))) return invalid();
+        subtaskIds.forEach(id => dispatched.add(id));
+      } else if (subtaskIds.some(id => independentSubtaskIds.includes(id))) {
+        return invalid();
+      }
+    }
+    requirements.push({ requirement, disposition, reason, ...(subtaskIds.length ? { subtaskIds } : {}) });
+  }
+  if (!sameIdSet([...dispatched], independentSubtaskIds)) return invalid();
+  return { requirements };
 }
 
 function sameIdSet(left: readonly string[], right: readonly string[]): boolean {
@@ -1211,6 +1446,16 @@ function readOptionalText(value: unknown): string | undefined {
   }
   const normalized = value.trim();
   return normalized || undefined;
+}
+
+function readRepairAnalysis(value: unknown): LoopPlusRepairAnalysis | undefined {
+  if (!isRecord(value)) return undefined;
+  const requirementGap = readOptionalText(value.requirementGap);
+  const failedApproach = readOptionalText(value.failedApproach);
+  const verification = readOptionalText(value.verification);
+  return requirementGap && failedApproach && verification
+    ? { requirementGap, failedApproach, verification }
+    : undefined;
 }
 
 function normalizeEstimatedRemainingRounds(value: unknown): number | undefined {

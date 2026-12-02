@@ -3,7 +3,6 @@ import assert = require("node:assert/strict");
 import fs = require("node:fs");
 import os = require("node:os");
 import path = require("node:path");
-import { performance } from "node:perf_hooks";
 import type { TestContext } from "node:test";
 import { createLoopOrchestrationHost, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
 import type { TaskRunRecord } from "../../promptRunState";
@@ -25,115 +24,86 @@ function failOnWatchdogError(error: unknown): never {
 function mockWatchdogClock(t: TestContext) {
   // 当前 @types/node 仍描述旧版参数；运行时使用 Node 24 的对象接口。
   t.mock.timers.enable({ apis: ["setInterval"] } as never);
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
   return {
     tick: (elapsedMs: number, timerMs = elapsedMs): void => {
-      now += elapsedMs;
       t.mock.timers.tick(timerMs);
     },
   };
 }
 
-test("Loop+ 主任务每 60 秒巡检，旧等待每 300 秒巡检，释放后均停止", (t) => {
+test("全部 Loop/Loop+ 巡检共用五分钟周期，释放后均停止", (t) => {
   const clock = mockWatchdogClock(t);
-  const counts = { main: 0, classic: 0, plusWait: 0 };
+  const counts = { main: 0, classic: 0, plus: 0 };
   const stop = startLoopWaitWatchdog([
+    () => { counts.main++; },
     () => { counts.classic++; },
-    () => { counts.plusWait++; },
-  ], failOnWatchdogError, [() => { counts.main++; }]);
-  assert.deepEqual(counts, { main: 0, classic: 0, plusWait: 0 });
-  clock.tick(59_999);
-  assert.deepEqual(counts, { main: 0, classic: 0, plusWait: 0 });
+    () => { counts.plus++; },
+  ], failOnWatchdogError);
+  assert.deepEqual(counts, { main: 0, classic: 0, plus: 0 });
+  clock.tick(299_999);
+  assert.deepEqual(counts, { main: 0, classic: 0, plus: 0 });
   clock.tick(1);
-  assert.deepEqual(counts, { main: 1, classic: 0, plusWait: 0 });
-  for (let minute = 0; minute < 3; minute++) clock.tick(60_000);
-  clock.tick(59_999);
-  assert.deepEqual(counts, { main: 4, classic: 0, plusWait: 0 });
-  clock.tick(1);
-  assert.deepEqual(counts, { main: 5, classic: 1, plusWait: 1 });
-  for (let minute = 0; minute < 5; minute++) clock.tick(60_000);
-  assert.deepEqual(counts, { main: 10, classic: 2, plusWait: 2 });
+  assert.deepEqual(counts, { main: 1, classic: 1, plus: 1 });
+  for (let minute = 0; minute < 4; minute++) clock.tick(300_000);
+  assert.deepEqual(counts, { main: 5, classic: 5, plus: 5 });
   stop();
   clock.tick(300_000);
-  assert.deepEqual(counts, { main: 10, classic: 2, plusWait: 2 });
+  assert.deepEqual(counts, { main: 5, classic: 5, plus: 5 });
 });
 
-test("长时间漏拍后首次回调只巡检一次旧等待，并从恢复时重新计时", (t) => {
+test("长时间漏拍后只补一次全量巡检，并恢复五分钟周期", (t) => {
   const clock = mockWatchdogClock(t);
-  let main = 0;
-  let wait = 0;
+  const counts = { main: 0, wait: 0 };
   const stop = startLoopWaitWatchdog([
-    () => { wait++; },
-  ], failOnWatchdogError, [() => { main++; }]);
+    () => { counts.main++; },
+    () => { counts.wait++; },
+  ], failOnWatchdogError);
   t.after(stop);
-  clock.tick(60_000);
-  assert.deepEqual([main, wait], [1, 0]);
-  clock.tick(1_020_500, 60_000);
-  assert.deepEqual([main, wait], [2, 1]);
+  clock.tick(300_000);
+  assert.deepEqual(counts, { main: 1, wait: 1 });
+  clock.tick(1_020_500, 300_000);
+  assert.deepEqual(counts, { main: 2, wait: 2 });
   for (let minute = 0; minute < 4; minute++) {
-    clock.tick(60_000);
-    assert.deepEqual([main, wait], [3 + minute, 1]);
+    clock.tick(300_000);
+    assert.deepEqual(counts, { main: 3 + minute, wait: 3 + minute });
   }
-  clock.tick(59_999);
-  assert.deepEqual([main, wait], [6, 1]);
+  clock.tick(299_999);
+  assert.deepEqual(counts, { main: 6, wait: 6 });
   clock.tick(1);
-  assert.deepEqual([main, wait], [7, 2]);
+  assert.deepEqual(counts, { main: 7, wait: 7 });
 });
 
-test("主任务和旧等待巡检的异常分别上报，其它检查继续执行", (t) => {
+test("每项巡检的异常分别上报，其它检查继续执行", (t) => {
   const clock = mockWatchdogClock(t);
   const mainError = new Error("主任务巡检失败");
   const classicError = new Error("经典 Loop 巡检失败");
   const errors: unknown[] = [];
   let main = 0;
   let reviews = 0;
-  let plusWait = 0;
-  const stop = startLoopWaitWatchdog([
-    () => { throw classicError; },
-    () => { plusWait++; },
-  ], (error) => { errors.push(error); }, [() => {
+  let plus = 0;
+  const stop = startLoopWaitWatchdog([() => {
     if (++main === 5) throw mainError;
-  }, () => { reviews++; }]);
+  }, () => { throw classicError; }, () => { plus++; }, () => { reviews++; }], (error) => { errors.push(error); });
   t.after(stop);
-  for (let minute = 0; minute < 5; minute++) clock.tick(60_000);
-  assert.equal(errors.length, 2);
+  for (let minute = 0; minute < 5; minute++) clock.tick(300_000);
+  assert.equal(errors.length, 6);
   assert.ok(errors.includes(mainError));
   assert.ok(errors.includes(classicError));
   assert.equal(reviews, 5);
-  assert.equal(plusWait, 1);
-  clock.tick(60_000);
-  assert.equal(main, 6);
-  assert.equal(errors.length, 2);
-  assert.equal(plusWait, 1);
-});
-
-test("两参数调用仍只在 300 秒边界执行旧等待巡检", (t) => {
-  const clock = mockWatchdogClock(t);
-  const calls: string[] = [];
-  const stop = startLoopWaitWatchdog([
-    () => { calls.push("classic"); },
-    () => { calls.push("plusWait"); },
-  ], failOnWatchdogError);
-  clock.tick(60_000);
-  assert.deepEqual(calls, []);
-  for (let minute = 0; minute < 3; minute++) clock.tick(60_000);
-  clock.tick(59_999);
-  assert.deepEqual(calls, []);
-  clock.tick(1);
-  assert.deepEqual(calls, ["classic", "plusWait"]);
-  stop();
+  assert.equal(plus, 5);
   clock.tick(300_000);
-  assert.deepEqual(calls, ["classic", "plusWait"]);
+  assert.equal(main, 6);
+  assert.equal(errors.length, 7);
+  assert.equal(plus, 6);
 });
 
-test("宿主只注册一个 60 秒 interval 并调用 unref", (t) => {
+test("宿主只注册一个五分钟 interval 并调用 unref", (t) => {
   const interval = t.mock.method(globalThis, "setInterval");
-  const stop = startLoopWaitWatchdog([], failOnWatchdogError, [assert.fail]);
+  const stop = startLoopWaitWatchdog([assert.fail], failOnWatchdogError);
   try {
     assert.equal(interval.mock.callCount(), 1);
     const [call] = interval.mock.calls;
-    assert.equal(call.arguments[1], 60_000);
+    assert.equal(call.arguments[1], 300_000);
     assert.equal(call.result?.hasRef(), false);
   } finally {
     stop();
@@ -144,13 +114,15 @@ test("同一拍释放看门狗后不执行余下的检查", (t) => {
   const clock = mockWatchdogClock(t);
   let main = 0;
   let reviews = 0;
-  const stop = startLoopWaitWatchdog([assert.fail], failOnWatchdogError, [() => {
+  let tail = 0;
+  const stop = startLoopWaitWatchdog([() => {
     if (++main === 5) stop();
-  }, () => { reviews++; }]);
-  for (let minute = 0; minute < 5; minute++) clock.tick(60_000);
+  }, () => { reviews++; }, () => { tail++; }], failOnWatchdogError);
+  for (let minute = 0; minute < 5; minute++) clock.tick(300_000);
   clock.tick(300_000);
   assert.equal(main, 5);
   assert.equal(reviews, 4);
+  assert.equal(tail, 4);
 });
 
 test("失联等待可取消并消费迟到的拒绝结果", async () => {
@@ -176,7 +148,9 @@ test("进程退出须等待一轮巡检，已消费退出的 OpenCode 重试不�
     temp: { status: "not-applicable", reason: "none" } });
   await flush();
   assert.equal(isLoopSubtaskProcessLost(process), false);
-  now += 60_000;
+  now += 299_999;
+  assert.equal(isLoopSubtaskProcessLost(process), false);
+  now += 1;
   assert.equal(isLoopSubtaskProcessLost(process), true);
   recordLoopSubtaskProcessResult(process);
   assert.equal(isLoopSubtaskProcessLost(process), false);
@@ -309,7 +283,7 @@ test("经典 Loop 在分钟边界解除失联等待并唤醒原主任务", async
   env.active.clear();
   env.host.checkWaitingTasks(); // 启动瞬间没有 runner 的短暂交接也不能误判。
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
-  now += 59_999;
+  now += 299_999;
   env.host.checkWaitingTasks();
   assert.equal(env.calls[0].isAborted(), false);
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
@@ -350,7 +324,7 @@ test("经典 Loop 只回收同批失联子任务并保留仍运行的兄弟", as
   assert.equal(env.calls.length, 2);
   env.calls.forEach((call) => call.start());
   env.active.add("child-1");
-  now += 60_000;
+  now += 300_000;
   env.host.checkWaitingTasks();
   assert.equal(env.calls[0].isAborted(), true);
   assert.equal(env.calls[1].isAborted(), false);

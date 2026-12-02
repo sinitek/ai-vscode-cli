@@ -115,13 +115,20 @@ test("round-trips classic Loop progress separately from Loop+ and discards malfo
   const filePath = path.join(directory, "loop-tasks.json");
   try {
     for (const progressPercent of [0, 42, 99, 100]) {
-      const task = createTask({ loopProgressPercent: progressPercent, loopPlusProgressPercent: 23 });
+      const task = createTask({ loopProgressPercent: progressPercent, loopPlusProgressPercent: 23, loopProgressRequirementCount: 2, loopProgressReportAt: 125 });
       task.subTasks[0].progressWeightPercent = 20;
       loopTaskStore.writeLoopTaskStore(filePath, { tasks: [task] });
       const stored = readPersistedTask(filePath, task.id);
       assert.equal(stored.loopProgressPercent, progressPercent);
       assert.equal(stored.loopPlusProgressPercent, 23);
+      assert.equal(stored.loopProgressRequirementCount, 2);
+      assert.equal(stored.loopProgressReportAt, 125);
       assert.equal(stored.subTasks[0].progressWeightPercent, 20);
+    }
+    for (const value of [undefined, null, "0", -1, 0.5]) {
+      const record = loopTaskStore.normalizeLoopTaskRecord({ ...createTask(), loopProgressRequirementCount: value, loopProgressReportAt: value });
+      assert.equal(record?.loopProgressRequirementCount, undefined);
+      assert.equal(record?.loopProgressReportAt, undefined);
     }
     for (const value of [undefined, null, "42", -1, 42.5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.equal(loopTaskStore.normalizeLoopProgressPercent(value), undefined);

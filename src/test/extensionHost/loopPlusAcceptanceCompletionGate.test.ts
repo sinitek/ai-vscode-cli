@@ -11,10 +11,16 @@ import {
   type LoopPlusOrchestrationDeps,
   type LoopPlusPromptTarget,
 } from "../../extensionHost/loopPlusOrchestration";
-import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+import { withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { buildLoopPlusFinishEventId, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import {
+  getLoopPlusAdditionalAcceptanceCriteria,
+  getLoopPlusDefaultAcceptanceCriteria,
+  LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+} from "../../loopPlusAcceptancePolicy";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -50,14 +56,41 @@ function taskRecord(id: string, snapshot: LoopTaskRecord["loopPlus"], withPlan =
   };
 }
 
+function v2AcceptanceChecks(failedCriterionId?: string) {
+  return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({
+      id: criterion.id,
+      priority: criterion.priority,
+      passed: criterion.priority === "high" && criterion.id !== failedCriterionId,
+      detail: `evidence for ${criterion.id}`,
+    }));
+    return {
+      name,
+      passed: criteria.filter((criterion) => criterion.priority === "high").every((criterion) => criterion.passed),
+      detail: "high-priority evidence checked",
+      criteria,
+    };
+  });
+}
+
+function v2AcceptancePlanResult(passed: boolean, reason: string) {
+  const criteria = getLoopPlusAdditionalAcceptanceCriteria("security").map((criterion) => ({
+    id: criterion.id,
+    priority: criterion.priority,
+    passed: criterion.priority === "high" ? passed : false,
+    detail: criterion.priority === "high" && passed ? "security evidence passed" : reason,
+  }));
+  return { key: "security", passed, reason, criteria };
+}
+
 function acceptance(passed: boolean, reason: string) {
   return {
     status: "completed",
     answerConclusion: "Feature complete",
     finalSummary: "Feature and repair complete",
-    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
+    acceptance: { passed: true, checks: v2AcceptanceChecks() },
     requirementCoverage: [{ name: "requested behavior", passed: true, detail: "implemented" }],
-    acceptancePlanResults: [{ key: "security", passed, reason }],
+    acceptancePlanResults: [v2AcceptancePlanResult(passed, reason)],
   };
 }
 
@@ -127,19 +160,22 @@ test("failed supplemental completion is corrected, repaired, and remains behind 
   assert.equal(mains[2].request.reviewEventId, firstReview.request.reviewEventId);
   assert.equal((tasks.get(id)?.loopPlus as LoopPlusSchedulerSnapshot | undefined)?.currentReview?.eventId, firstReview.request.reviewEventId);
 
-  mains[2].gate.resolve(JSON.stringify({
+  mains[2].gate.resolve(JSON.stringify(withLoopPlusAcceptReviews({
     status: "accept",
     progressPercent: 23,
     reviewEventId: firstReview.request.reviewEventId,
     reviews: [{ reviewEventId: firstReview.request.reviewEventId, acceptance: "failed", reason: "security check failed", subtaskIds: ["feature"] }],
-    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
-    acceptancePlanResults: [{ key: "security", passed: false, reason: "security check failed" }],
+    acceptance: { passed: true, checks: v2AcceptanceChecks() },
+    acceptancePlanResults: [v2AcceptancePlanResult(false, "security check failed")],
     subtasks: [{
       id: "feature", title: "Repair security issue", prompt: "Fix the failed security check and verify it with sufficient context in the intended environment.",
       writeFiles: ["src/feature.ts"],
     }],
-  }));
+  })));
   await flush();
+  const reviewedAttempt = (tasks.get(id)?.loopPlus as LoopPlusSchedulerSnapshot | undefined)?.seenAttempts
+    .find((item) => item.attemptId === attempts[0].request.attemptId);
+  assert.equal(reviewedAttempt?.acceptancePolicyVersion, LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION);
   assert.equal(attempts.length, 2);
   assert.equal(attempts[1].request.subtaskId, "feature");
   assert.notEqual(attempts[1].request.attemptId, attempts[0].request.attemptId);
@@ -211,6 +247,9 @@ for (const outcome of ["failed", "stopped"] as const) {
       running = fixture.adapter.runEventDriven({
         displayPrompt: prompt, modelPrompt: prompt, contextTags: [],
         loopMainModel: "main-model", loopSubtaskModel: "sub-model",
+        loopPlusAcceptancePlan: {
+          id: "selected", name: "Security", checks: ["security"], otherText: "", systemDefault: false,
+        },
       }, { schedulingMode: "event_driven" }, fixture.target);
 
       await waitForLoopPlus(() => fixture.peekParked(subtaskId) !== null, "subtask invocation parked");
@@ -247,9 +286,17 @@ for (const outcome of ["failed", "stopped"] as const) {
         ), true);
       }
       const frozenDetail = outcome === "stopped" ? "lost-process" : failureDetail;
-      const assertFrozenReview = (mainIndex: number, correction: boolean) => {
+      const assertFrozenReview = (mainIndex: number, correction: false | "validation.accept.failed_repair_missing" | "state.review_batch.failed_cannot_pass") => {
         const snapshot = readRunningSnapshot();
-        assert.deepEqual(snapshot.currentReview, { eventId: reviewEventId, subtaskId, attemptId, outcome, detail: frozenDetail });
+        assert.deepEqual(snapshot.currentReview, {
+          eventId: reviewEventId,
+          subtaskId,
+          attemptId,
+          outcome,
+          detail: frozenDetail,
+          acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+          acceptanceEvidenceVersion: 1,
+        });
         assert.deepEqual(snapshot.running, []);
         assert.deepEqual(snapshot.reviewQueue, []);
         assert.deepEqual(snapshot.reportQueue ?? [], []);
@@ -261,7 +308,9 @@ for (const outcome of ["failed", "stopped"] as const) {
         assert.equal(input.displayPrompt.match(/Current review eventId: (\S+)/)?.[1], reviewEventId);
         assert.equal(input.displayPrompt.includes(`outcome=${outcome} detail=${frozenDetail}`), true);
         if (correction) {
-          assert.match(input.displayPrompt, /Loop\+ 继续执行[\s\S]*原因码：state\.review_batch\.failed_cannot_pass/);
+          assert.equal(input.displayPrompt.match(/原因码：([^\s]+)/u)?.[1], correction);
+        }
+        if (correction === "state.review_batch.failed_cannot_pass") {
           assert.match(input.displayPrompt, /执行失败或停止的事件不能验收通过/);
         } else {
           assert.equal(input.displayPrompt.includes("state.review_batch.failed_cannot_pass"), false);
@@ -269,11 +318,17 @@ for (const outcome of ["failed", "stopped"] as const) {
         return input;
       };
       const reply = (input: (typeof fixture.mainCalls)[number], response: object) => {
-        fixture.publish(input, fixture.target.tabId, { status: "end", content: JSON.stringify(response) });
+        fixture.publish(input, fixture.target.tabId, { status: "end", content: JSON.stringify(withLoopPlusAcceptReviews(response)) });
         fixture.releaseHeldMain();
       };
-      const { acceptancePlanResults: _unused, ...completion } = acceptance(true, "note verified");
-      const accept = { status: "accept", reviewEventId, progressPercent: 25, acceptance: completion.acceptance };
+      const completion = acceptance(true, "note verified");
+      const accept = {
+        status: "accept",
+        reviewEventId,
+        progressPercent: 25,
+        acceptance: completion.acceptance,
+        acceptancePlanResults: completion.acceptancePlanResults,
+      };
 
       await waitForLoopPlus(() => fixture.mainCalls.length === 2, "initial review requested on the original main tab");
       if (outcome === "failed") {
@@ -284,37 +339,46 @@ for (const outcome of ["failed", "stopped"] as const) {
         reviews: [{ reviewEventId, acceptance: "passed", reason: "claimed the note was written" }],
       });
       await waitForLoopPlus(() => fixture.mainCalls.length === 3, "passed accept corrected in place");
-      reply(assertFrozenReview(2, true), { ...completion, reviewEventId });
+      reply(assertFrozenReview(2, "validation.accept.failed_repair_missing"), { ...completion, reviewEventId });
+      await flush();
+      fixture.adapter.host().checkWaitingMainTasks();
       await waitForLoopPlus(() => fixture.mainCalls.length === 4, "completed corrected without pausing");
       assert.equal(fixture.readTask(taskId)?.status, "running");
       assert.equal(fixture.readTask(taskId)?.finalSummary, undefined);
       assert.equal(fixture.logs.some((entry) => entry.event === "loop-plus-protocol-recovery"
         && (entry.detail as { result?: string }).result === "paused"), false);
       const reason = "the execution did not write the note";
-      const noRepairReason = "record the failure without retrying this attempt";
-      reply(assertFrozenReview(3, true), {
+      const failedChecks = v2AcceptanceChecks("required_delivery");
+      reply(assertFrozenReview(3, "state.review_batch.failed_cannot_pass"), {
         ...accept,
-        reviews: [{ reviewEventId, acceptance: "failed", reason, noRepairReason }],
+        reviews: [{ reviewEventId, acceptance: "failed", reason, repairGuidance: "Repair the failed check and rerun it.",
+          checks: failedChecks }],
         acceptance: {
           passed: false,
-          checks: loopPlusAcceptanceChecksFixture().map((check, index) => index === 0
-            ? { ...check, passed: false, detail: reason } : check),
+          checks: failedChecks,
         },
       });
 
-      await waitForLoopPlus(() => fixture.mainCalls.length === 5, "failed review consumed once and closeout held");
-      const reviewed = readRunningSnapshot();
-      assert.equal(reviewed.currentReview, null);
-      assert.deepEqual(reviewed.reviewQueue, []);
-      assert.deepEqual(reviewed.reportQueue ?? [], []);
-      const attempt = reviewed.seenAttempts.find((item) => item.attemptId === attemptId);
-      assert.equal(attempt?.outcome, outcome);
-      assert.equal(attempt.disposition, "reviewed");
-      assert.equal(attempt.acceptance, "failed");
-      assert.equal(attempt.noRepairReason, noRepairReason);
-      assert.deepEqual(fixture.attemptCalls.map((input) => input.loopAttemptId), [attemptId]);
-      assert.match(fixture.mainCalls[4].displayPrompt, /Prompt kind: closeout/);
-      assert.match(fixture.mainCalls[4].displayPrompt, /Current review eventId: \(none\)/);
+      await flush();
+      await waitForLoopPlus(() => {
+        const repair = fixture.peekParked(subtaskId)?.input.loopAttemptId;
+        return fixture.attemptCalls.length === 2 && Boolean(repair && repair !== attemptId);
+      }, "failed review starts exactly one host-owned repair");
+      const repaired = fixture.readTask(taskId)?.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+      assert.ok(repaired);
+      assert.equal(fixture.logs.some(({ event }) => event === "loop-plus-consumer-failed"), false);
+      const original = repaired.seenAttempts.find((item) => item.attemptId === attemptId);
+      assert.equal(original?.outcome, outcome);
+      assert.equal(original?.disposition, "reviewed");
+      assert.equal(original?.acceptance, "failed");
+      assert.equal(original?.acceptanceEvidenceVersion, 1);
+      assert.deepEqual(original?.expectedAcceptancePlanKeys, ["security"]);
+      assert.deepEqual(original?.acceptancePlanResults?.map((result) => result.key), ["security"]);
+      const repairId = fixture.peekParked(subtaskId)?.input.loopAttemptId;
+      assert.ok(repairId);
+      assert.notEqual(repairId, attemptId);
+      assert.equal(repaired.seenAttempts.find((item) => item.attemptId === repairId)?.repairOfAttemptId, attemptId);
+      assert.deepEqual(fixture.attemptCalls.map((input) => input.loopAttemptId), [attemptId, repairId]);
       assert.equal(fixture.createdTaskIds.length, 1);
       fixture.adapter.host().stopParent(taskId);
       fixture.releaseHeldMain();
@@ -322,7 +386,7 @@ for (const outcome of ["failed", "stopped"] as const) {
       assert.equal(fixture.readTask(taskId)?.status, "stopped");
       assert.equal(fixture.hostMessages.includes("loop-plus-completed"), false);
       assert.deepEqual(fixture.completionMessages, []);
-      assert.deepEqual(fixture.attemptCalls.map((input) => input.loopAttemptId), [attemptId]);
+      assert.deepEqual(fixture.attemptCalls.map((input) => input.loopAttemptId), [attemptId, repairId]);
       await waitForLoopPlus(() => fixture.completionSubscriptionCount() === 0, "held completion calls released");
     } finally {
       fixture.adapter.host().stopParent(taskId || fixture.createdTaskIds[0] || "");

@@ -179,6 +179,11 @@ export class InteractiveRunnerManager {
     return (runnerLifecycleStrategies.codex as CodexStrategyWithSelection).readSelection(entry);
   }
 
+  public getCodexRunner(sessionId: string | null): CodexInteractiveRunner | null {
+    const entry = this.getEntry("codex", sessionId);
+    return entry?.cli === "codex" ? entry.runner : null;
+  }
+
   public hasGrokRunner(sessionId: string | null, runner: GrokInteractiveRunner): boolean {
     const entry = this.getEntry("grok", sessionId);
     return Boolean(entry && entry.cli === "grok" && entry.runner === runner);

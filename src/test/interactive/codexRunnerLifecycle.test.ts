@@ -7,6 +7,7 @@ import * as path from "path";
 import { PassThrough } from "stream";
 import { installVscodeMock } from "../vscodeMock";
 import { blockRealProcessSignals, fakeCodexSpawn } from "./codexProcessFixture";
+import { readCodexRuntimeConfigReadback } from "../../config/codexRuntimeConfigIdentity";
 import type { CodexAppServerListener } from "../../interactive/codexAppServerPoolCore";
 import type { CodexAssistantDeltaMeta } from "../../interactive/codexRunnerRuntime";
 
@@ -1075,6 +1076,258 @@ test("Codex app-server same-key replacement lets the exited connection drain", {
     previous.release(oldListener.id);
     replacement?.release(newListener.id);
   }
+});
+
+test("Codex review evidence probe cancellation removes pending state and ignores late replies", async (t) => {
+  const child = createFakeChild();
+  let probeId: number | undefined;
+  child.stdin.on("data", (chunk: Buffer | string) => {
+    const message = JSON.parse(String(chunk)) as { id: number; method: string };
+    if (message.method === "initialize") child.stdout.write(`${JSON.stringify({ id: message.id, result: {} })}\n`);
+    if (message.method === "config/read") probeId = message.id;
+  });
+  t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(() => child));
+  const { acquireCodexAppServer } = require("../../interactive/codexAppServerPool") as typeof import("../../interactive/codexAppServerPool");
+  const listener = {
+    id: "clone-review-probe", isActive: () => true, handleServerRequest: () => null,
+    handleNotification: () => undefined, onClosed: () => undefined,
+  };
+  const connection = acquireCodexAppServer({
+    key: "clone-review-probe", command: process.execPath, args: [], env: {}, codexHomeDir: os.tmpdir(), initializeParams: {},
+  }, listener);
+  const controller = new AbortController();
+  try {
+    await connection.whenReady();
+    const pending = connection.requestReviewEvidence(listener.id, "config/read", { includeLayers: false }, controller.signal);
+    await waitForCondition(() => probeId !== undefined);
+    controller.abort(new Error("probe timeout"));
+    await assert.rejects(pending, /probe timeout/u);
+    assert.equal((connection as unknown as { pending: Map<number, unknown> }).pending.size, 0);
+    child.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: probeId, result: { config: {} } })}\n`);
+    assert.equal((connection as unknown as { pending: Map<number, unknown> }).pending.size, 0);
+  } finally {
+    connection.release(listener.id);
+    connection.shutdown("terminate");
+  }
+});
+
+test("unanswered Codex review config and account probes do not block the accepted main turn", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-unanswered-probe-"));
+  fs.writeFileSync(path.join(tempDir, "config.toml"), 'model_provider = "local-gateway"\nmodel = "gpt-5.6"\n');
+  const child = createFakeChild();
+  let input = "";
+  const methods: string[] = [];
+  child.stdin.on("data", (chunk: Buffer | string) => {
+    input += String(chunk);
+    const lines = input.split(/\r?\n/u);
+    input = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const message = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> };
+      if (message.method === "initialize") {
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: {} })}\n`);
+      } else if (message.method === "thread/resume") {
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: { thread: { id: message.params?.threadId } } })}\n`);
+      } else if (message.method === "turn/start") {
+        methods.push("turn/start");
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: { turn: { id: "accepted-turn" } } })}\n`);
+        child.stdout.write(`${JSON.stringify({ method: "turn/completed", params: {
+          threadId: message.params?.threadId, turn: { id: "accepted-turn", status: "completed" },
+        } })}\n`);
+      } else if (message.method === "config/read" || message.method === "account/read") {
+        methods.push(message.method);
+      }
+    }
+  });
+  t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(() => child));
+  const { CodexInteractiveRunner } = loadCodexRunner();
+  const runner = new CodexInteractiveRunner({
+    command: process.execPath, args: [], thinkingMode: "medium", interactiveMode: "coding", model: "gpt-5.6",
+    threadId: "parent-thread", env: { HOME: tempDir, USERPROFILE: tempDir, CODEX_HOME: tempDir, CODEX_HOME_DIR: tempDir },
+  });
+  try {
+    const startedAt = Date.now();
+    await runner.runStreamed("ordinary Loop+ turn", { ...createHandlers(), loopPlusMain: {} });
+    assert.ok(Date.now() - startedAt < 1_000, "main turn finishes before the probe timeout");
+    await waitForCondition(() => methods.includes("config/read") && methods.includes("account/read"));
+    assert.ok(methods.indexOf("turn/start") < methods.indexOf("config/read"));
+    assert.ok(methods.indexOf("turn/start") < methods.indexOf("account/read"));
+  } finally {
+    runner.dispose();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("recovered Loop+ main turns retain review binding context on the original native thread", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-loop-plus-recovery-review-"));
+  fs.writeFileSync(path.join(tempDir, "config.toml"), 'model_provider = "local-gateway"\nmodel = "gpt-5.6"\n');
+  const evidence = (await readCodexRuntimeConfigReadback(tempDir, tempDir)).evidence;
+  const child = createFakeChild();
+  let input = "";
+  child.stdin.on("data", (chunk: Buffer | string) => {
+    input += String(chunk);
+    const lines = input.split(/\r?\n/u);
+    input = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const message = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> };
+      if (message.method === "initialize") {
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: {} })}\n`);
+      } else if (message.method === "thread/resume") {
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: { thread: { id: message.params?.threadId } } })}\n`);
+      } else if (message.method === "turn/start") {
+        child.stdout.write(`${JSON.stringify({ id: message.id, result: { turn: { id: "recovered-turn" } } })}\n`);
+        child.stdout.write(`${JSON.stringify({ method: "turn/completed", params: {
+          threadId: message.params?.threadId, turn: { id: "recovered-turn", status: "completed" },
+        } })}\n`);
+      }
+    }
+  });
+  t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(() => child));
+  const { CodexInteractiveRunner } = loadCodexRunner();
+  const runner = new CodexInteractiveRunner({
+    command: process.execPath, args: [], cwd: tempDir, thinkingMode: "medium", interactiveMode: "coding", model: "gpt-5.6",
+    threadId: "parent-thread", env: { HOME: tempDir, USERPROFILE: tempDir, CODEX_HOME: tempDir, CODEX_HOME_DIR: tempDir },
+  });
+  try {
+    await runner.runStreamed("recover ordinary Loop+ main", {
+      ...createHandlers(), loopPlusMain: { recovery: { threadId: "parent-thread", canSend: () => true, afterSend: () => undefined } },
+    }, undefined, {
+      threadId: "parent-thread", codexConfigEvidence: evidence,
+      preparePrompt: () => ({ prompt: "resume original Loop+ main", commit: () => undefined, afterSend: () => undefined }),
+    });
+    const context = (runner as unknown as { cloneReviewContext?: { threadId: string; connection: unknown } }).cloneReviewContext;
+    assert.equal(context?.threadId, "parent-thread");
+    assert.ok(context?.connection, "the review binding must retain the runner connection that resumed the original thread");
+  } finally {
+    runner.dispose();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Codex review binding reuses a fresh identity and discards expired credentials after refresh failure", async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-binding-expiry-"));
+  const configFile = path.join(tempDir, "config.toml");
+  fs.writeFileSync(configFile, "model_provider = \"local-gateway\"\n");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const reviewBinding = { provider: "openai-api-key" };
+  let accountRevision = 7;
+  const requestedMethods: string[] = [];
+  const connection = {
+    isAlive: () => true,
+    ownsLoadedThread: () => true,
+    getReviewAccountRevision: () => accountRevision,
+    release: () => undefined,
+    requestReviewEvidence: async (_listenerId: string, method: string) => {
+      requestedMethods.push(method);
+      throw new Error("redacted test probe failure");
+    },
+  };
+  const { CodexInteractiveRunner } = loadCodexRunner();
+  const runner = new CodexInteractiveRunner({
+    command: process.execPath, args: [], thinkingMode: "medium", interactiveMode: "coding", model: "gpt-5.6",
+    threadId: "review-parent-thread",
+  });
+  const internals = runner as unknown as {
+    connection: typeof connection | null;
+    cloneReviewContext?: unknown;
+    cloneReviewBinding?: object;
+    cloneReviewBindingExpiresAt: number;
+  };
+  const context = Object.freeze({
+    connection, cwd: os.tmpdir(), configFile, env: {}, command: process.execPath, executable: process.execPath,
+    usesShell: false, connectionProvider: "openai",
+    threadId: "review-parent-thread", model: "gpt-5.6", thinking: "medium", nativeEffort: "medium", accountRevision,
+  });
+  internals.connection = connection;
+  internals.cloneReviewContext = context;
+  internals.cloneReviewBinding = reviewBinding;
+  internals.cloneReviewBindingExpiresAt = now + 30_000;
+  const reported: unknown[] = [];
+  const recordDiagnostic = (reason: unknown) => { reported[reported.length] = reason; };
+  try {
+    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), true);
+    assert.deepEqual(requestedMethods, []);
+    assert.equal(runner.readCloneReviewBinding(context.threadId), reviewBinding);
+    assert.deepEqual(reported, []);
+
+    now += 30_000;
+    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), false);
+    assert.deepEqual(reported, ["binding-expired", "provider-unavailable", "binding-refresh-failed"]);
+    assert.equal(internals.cloneReviewBinding, undefined, "failed refresh must discard expired credentials");
+    assert.equal(runner.readCloneReviewBinding(context.threadId), undefined, "expired credentials must remain unusable");
+    assert.deepEqual(requestedMethods, process.platform === "darwin" ? ["config/read", "account/read"] : []);
+
+    accountRevision += 1;
+    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), false);
+    assert.equal(reported.at(-1), "identity-changed");
+  } finally {
+    runner.dispose();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Codex Loop+ binds the launched npm symlink target after delayed App Server evidence", { skip: process.platform !== "darwin" }, async (t) => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-binding-delayed-rpc-"));
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const launcher = path.join(tempDir, "codex");
+  const executable = fs.realpathSync(process.execPath);
+  fs.symlinkSync(executable, launcher);
+  const configFile = path.join(tempDir, "config.toml");
+  const providerId = "main-provider";
+  const apiKey = "test-key";
+  const provider = {
+    name: "test-provider", base_url: "https://api.example.test/v1", wire_api: "responses",
+    env_key: "CODEX_REVIEW_TEST_KEY", requires_openai_auth: true,
+  };
+  fs.writeFileSync(configFile, [
+    `model_provider = "${providerId}"`,
+    "",
+    `[model_providers.${providerId}]`,
+    `name = "${provider.name}"`,
+    `base_url = "${provider.base_url}"`,
+    `wire_api = "${provider.wire_api}"`,
+    `env_key = "${provider.env_key}"`,
+    "requires_openai_auth = true",
+    "",
+  ].join("\n"));
+  const source = { type: "user", file: fs.realpathSync(configFile), profile: null };
+  const config = { model_provider: providerId, model_providers: { [providerId]: provider } };
+  const requestedMethods: string[] = [];
+  const child = createFakeChild();
+  attachTurnStatusAppServer(child, "completed", [], true, { onInterrupt: () => undefined });
+  const launches: unknown[] = [];
+  t.mock.method(crossSpawn, "spawn", fakeCodexSpawn((command) => {
+    launches.push(command);
+    return child;
+  }));
+  t.mock.method(require("../../interactive/codexAppServerPoolCore").CodexAppServerConnection.prototype,
+    "requestReviewEvidence", async (_listenerId: string, method: string) => {
+      requestedMethods.push(method);
+      await new Promise((resolve) => setTimeout(resolve, 1_700));
+      if (method === "config/read") return {
+        config,
+        origins: Object.fromEntries(["model_provider", `model_providers.${providerId}`,
+          `model_providers.${providerId}.base_url`].map((key) => [key, { name: source }])),
+        layers: [{ name: source, version: "v1", config }],
+      };
+      if (method === "account/read") return { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+      throw new Error(`Unexpected App Server evidence RPC: ${method}`);
+    });
+  const { CodexInteractiveRunner } = loadCodexRunner();
+  const runner = new CodexInteractiveRunner({
+    command: launcher, args: [], cwd: tempDir, thinkingMode: "low", interactiveMode: "loop_plus", model: "gpt-6.2-sol",
+    threadId: "parent-thread", env: { HOME: tempDir, CODEX_HOME: tempDir, CODEX_HOME_DIR: tempDir, CODEX_REVIEW_TEST_KEY: apiKey },
+  });
+  t.after(() => runner.dispose());
+  await runner.runStreamed("ordinary Loop+ main", { ...createHandlers(), loopPlusMain: {} });
+  assert.deepEqual(launches, [executable]);
+  assert.equal(await runner.refreshCloneReviewBindingForReview("parent-thread"), true);
+  assert.deepEqual(requestedMethods.sort(), ["account/read", "config/read"]);
+  const binding = runner.readCloneReviewBinding("parent-thread");
+  assert.equal(binding?.providerId, providerId);
+  assert.equal(binding.executable, executable);
 });
 
 test("Codex runner immediate stop cannot be lost while awaiting readiness", async () => {

@@ -17,6 +17,7 @@ const { buildLoopGroupChatPanelState, createLoopGroupChatPanelCoordinator } = re
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { loopPlusReviewVerdictFixture } from "../loopPlusAcceptFixture";
 import { setTimeout as delay } from "node:timers/promises";
 
 function createStoppedTask(): LoopTaskRecord {
@@ -118,6 +119,48 @@ function createCompactionContinuationHarness() {
   const click = (requestId: string) => harness.coordinator.handleMessage(harness.task.id, { type: "loopGroupChatChat:continueTask", requestId });
   return { harness, queue, finish, waiting, click };
 }
+
+test("group chat commands route acceptance plan payloads and keep their action-specific replies", async () => {
+  const { task, deps, messages, coordinator } = createContinuationRecoveryHarness();
+  const calls: Array<[string, unknown]> = [];
+  const refused = { ok: false as const, error: "方案不可用" };
+  deps.saveLoopPlusAcceptancePlan = (input) => { calls.push(["save", input]); return refused; };
+  deps.selectLoopPlusAcceptancePlan = (id) => { calls.push(["select", id]); return refused; };
+  deps.deleteLoopPlusAcceptancePlan = (id) => { calls.push(["delete", id]); return refused; };
+  deps.applyLoopPlusAcceptancePlan = (id, plan) => { calls.push([id, plan]); return refused; };
+
+  const template = { planId: "template-id", name: "测试方案", checks: {}, otherText: "审查说明", select: true };
+  const snapshot = { name: "任务快照" };
+  await coordinator.handleMessage(task.id, { type: "saveLoopPlusAcceptancePlan", ...template });
+  await coordinator.handleMessage(task.id, { type: "selectLoopPlusAcceptancePlan", planId: template.planId });
+  await coordinator.handleMessage(task.id, { type: "deleteLoopPlusAcceptancePlan", planId: template.planId });
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:updateAcceptancePlan", plan: snapshot });
+
+  assert.deepEqual(calls, [["save", template], ["select", template.planId], ["delete", template.planId], [task.id, snapshot]]);
+  assert.deepEqual(messages, [
+    { type: "loopPlusAcceptancePlanSaved", error: refused.error },
+    { type: "loopPlusAcceptancePlanSelected", error: refused.error },
+    { type: "loopPlusAcceptancePlanSaved", error: refused.error },
+    { type: "loopGroupChatChat:acceptancePlanUpdated", error: refused.error },
+  ]);
+
+  const failure = new Error("selection failed");
+  deps.selectLoopPlusAcceptancePlan = () => { throw failure; };
+  await assert.rejects(coordinator.handleMessage(task.id, { type: "selectLoopPlusAcceptancePlan" }), failure);
+});
+
+test("group chat commands ignore unknown, malformed and inherited table keys", async () => {
+  const env = createContinuationRecoveryHarness();
+  for (const message of [null, {}, { type: 1 }, ...[
+    "loopGroupChatChat:unknown", "constructor", "__proto__", "toString", "hasOwnProperty",
+  ].map((type) => ({ type }))]) {
+    await env.coordinator.handleMessage(env.task.id, message as never);
+  }
+  assert.equal(env.runs, 0);
+  assert.equal(env.refreshes, 0);
+  assert.deepEqual(env.messages, []);
+  assert.deepEqual(env.warnings, []);
+});
 
 test("one group chat continuation survives main compaction and duplicate clicks dispatch once", async () => {
   for (const restore of [true, false]) {
@@ -340,7 +383,7 @@ test("restoring an ordinary editor reconciles only its lost runtime before accep
     task.status = "running";
     deps.collectRunningTaskIds = () => new Set(live ? [task.id] : []);
     const reconciled: string[] = [];
-    deps.reconcileInterruptedTask = (id) => { reconciled.push(id); task.status = "stopped"; task.runtimeInterrupted = true; return task; };
+    deps.reconcileInterruptedTask = (observed) => { reconciled.push(observed.id); task.status = "stopped"; task.runtimeInterrupted = true; return task; };
     const { editor, native, send } = createRestoredEditor();
     coordinator.restore(native, { loopGroupChat: { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: null } }, task.workspaceKey);
     send({ type: "loopGroupChatChat:loadingReady" });
@@ -353,6 +396,7 @@ test("restoring an ordinary editor reconciles only its lost runtime before accep
 
 test("group chat stop closes execution before recording its user stop source", async () => {
   const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
   env.task.status = "running";
   const effects: unknown[] = [];
   env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
@@ -363,6 +407,17 @@ test("group chat stop closes execution before recording its user stop source", a
   };
   await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:stopTask" });
   assert.deepEqual(effects, [["cancel", env.task.id], ["persist", env.task.id, "group-chat"]]);
+});
+
+test("group chat rejects a stale stop request when continuation is available", async () => {
+  const env = createContinuationRecoveryHarness();
+  let stops = 0;
+  env.deps.stopRunsForTask = () => { stops += 1; };
+  env.deps.markTaskStoppedByUser = () => { stops += 1; return env.task; };
+
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:stopTask" });
+
+  assert.equal(stops, 0);
 });
 
 test("saving a Loop+ group chat template applies the stored template to the current task", async () => {
@@ -498,6 +553,7 @@ for (const running of [true, false]) {
   test(`switching task models ${running ? "does not interrupt running calls" : "automatically continues paused work"}`, async () => {
     const env = createContinuationRecoveryHarness();
     env.task.status = running ? "running" : "stopped";
+    env.deps.isTabRunActive = () => running;
     let resumed = 0;
     env.deps.updateTaskRecord = (_taskId, patch) => Object.assign(env.task, patch);
     env.deps.collectRunningTaskIds = () => new Set(running ? [env.task.id] : []);
@@ -517,7 +573,7 @@ for (const running of [true, false]) {
       assert.equal(prompts[0].loopMainThinkingMode, "xhigh");
       assert.equal(prompts[0].loopSubtaskFullstackThinkingMode, "max");
     }
-    assert.equal(resumed, 1);
+    assert.equal(resumed, 0);
     assert.deepEqual(env.warnings, []);
     assert.ok(env.messages.some((message) => message.type === "loopGroupChatChat:switchModelsSettled"));
   });
@@ -555,24 +611,23 @@ for (const savedProfile of [true, false]) {
   });
 }
 
-test("Loop+ 继续恢复中断子任务并保留继续消息，不直接重启主任务", async () => {
+test("Loop+ 继续在主任务恢复时一次提交消息与待验收结果", async () => {
   const env = createContinuationRecoveryHarness();
   env.task.status = "running";
   env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
-  const messages: string[] = [];
-  let resumed = 0;
-  env.deps.resumeLoopSubtasks = () => { resumed += 1; return true; };
-  env.deps.notifyLoopPlusUserMessage = (_taskId, text) => { messages.push(text); };
+  const messages: Array<string | undefined> = [];
+  env.deps.resumeLoopSubtasks = () => assert.fail("继续应走父任务恢复");
+  env.deps.notifyLoopPlusUserMessage = () => assert.fail("继续消息必须随恢复队列一起提交");
+  env.deps.runLoopPrompt = async (_input, options) => { messages.push(options.resumeUserMessage); };
   const before = JSON.stringify(env.task);
   await env.coordinator.continueTask(env.task.id, "继续完成剩余子任务");
-  assert.equal(resumed, 1);
-  assert.equal(env.runs, 0);
   assert.deepEqual(messages, ["继续完成剩余子任务"]);
+  assert.deepEqual(env.warnings, []);
   assert.equal(JSON.stringify(env.task), before);
   assert.ok(env.messages.some((message) => message.type === "loopGroupChatChat:continueTaskSettled"));
 });
 
-for (const reason of ["completed", "busy", "failure-limit", "restore-failed"] as const) {
+for (const reason of ["completed", "busy", "classic-failure-limit", "restore-failed"] as const) {
   test(`继续执行在 ${reason} 时不启动子任务`, async () => {
     const env = createContinuationRecoveryHarness();
     let resumed = 0;
@@ -583,7 +638,10 @@ for (const reason of ["completed", "busy", "failure-limit", "restore-failed"] as
       env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
       env.deps.isTabRunActive = () => true;
     }
-    if (reason === "failure-limit") env.task.mainAiFailureLimitReached = true;
+    if (reason === "classic-failure-limit") {
+      env.task.schedulingMode = "classic";
+      env.task.mainAiFailureLimitReached = true;
+    }
     if (reason === "restore-failed") {
       env.deps.restoreOriginalLoopRuntime = async () => ({ ok: false, message: "配置已失效" });
     }
@@ -596,6 +654,7 @@ for (const reason of ["completed", "busy", "failure-limit", "restore-failed"] as
 
 test("子任务恢复异常后继续按钮收尾并允许重试", async () => {
   const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
   env.deps.resumeLoopSubtasks = () => { throw new Error("子任务恢复失败"); };
   await env.coordinator.continueTask(env.task.id, "继续执行");
   assert.deepEqual(env.warnings, ["子任务恢复失败"]);
@@ -775,7 +834,7 @@ test("Loop+ 面板只在主模型空闲时显示继续入口，即使后台控�
   assert.equal(inactive.loopPlus?.activity, "idle");
 });
 
-test("Loop+ 继续与中止按钮互斥，活动子任务结束后才恢复 blocked 子任务", async () => {
+test("Loop+ 活动子任务执行时只显示中止，全部中断后显示继续", async () => {
   const env = createContinuationRecoveryHarness();
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   scheduler.dispatch([
@@ -811,13 +870,45 @@ test("Loop+ 继续与中止按钮互斥，活动子任务结束后才恢复 bloc
   assert.equal(interrupted.task.canContinue, true);
 });
 
+test("其他窗口仍持有 Loop+ 时，本窗口没有执行 Tab 不代表任务中断", () => {
+  const env = createContinuationRecoveryHarness();
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ subtaskId: "worker", attemptId: "attempt-1" }]);
+  Object.assign(env.task, { status: "running", loopPlus: scheduler.snapshot(), activeSubtaskIds: ["worker"],
+    subTasks: [{ id: "worker", title: "正在执行", status: "running" }] });
+  env.deps.collectRunningTaskIds = () => new Set();
+  env.deps.getLiveSubtaskRuns = () => [];
+  env.deps.hasForeignLoopPlusClaim = () => true;
+  assert.equal(buildLoopGroupChatPanelState(env.task, env.deps).task.status, "running");
+});
+
+test("普通 Loop+ 无控制器且无实际子任务时，遗留运行状态允许群聊继续验收", async () => {
+  const env = createContinuationRecoveryHarness();
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([{ subtaskId: "A", attemptId: "a1" }, { subtaskId: "B", attemptId: "b1" }]);
+  Object.assign(env.task, { status: "running", loopPlus: scheduler.snapshot(), activeSubtaskIds: ["A", "B"],
+    subTasks: [{ id: "A", title: "已交付", status: "blocked" }, { id: "B", title: "遗留运行", status: "running" }] });
+  const original = structuredClone(env.task);
+  env.deps.collectRunningTaskIds = () => new Set();
+  env.deps.getLiveSubtaskRuns = () => [];
+  const state = buildLoopGroupChatPanelState(env.task, env.deps);
+  assert.ok(state.loopPlus?.ok);
+  assert.equal(state.loopPlus.runningCount, 0);
+  assert.equal(state.task.canContinue, true);
+  assert.equal(state.task.canStop, false);
+  assert.deepEqual(env.task, original);
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:continueTask", prompt: "验收原交付" });
+  assert.equal(env.runs, 1);
+  assert.deepEqual(env.warnings, []);
+});
+
 test("Loop+ 子任务对话续跑期间群聊立即切换状态，兄弟和旧尝试保持中断", async () => {
   const env = createContinuationRecoveryHarness();
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   scheduler.dispatch([{ subtaskId: "A", attemptId: "a1" }]);
   scheduler.finish({ subtaskId: "A", attemptId: "a1", outcome: "completed" });
   const failed = scheduler.snapshot().currentReview!;
-  scheduler.submitReviewBatch([failed.eventId], "failed");
+  scheduler.submitReviewBatch([failed.eventId], [loopPlusReviewVerdictFixture(failed.eventId, "failed", "需要返工")]);
   scheduler.dispatch([{ subtaskId: "A", attemptId: "a2" }, { subtaskId: "B", attemptId: "b1" }]);
   env.task.status = "running";
   env.task.loopPlus = scheduler.snapshot();
@@ -960,11 +1051,13 @@ test("切模型在没有可恢复子任务时会把继续消息交给主任务�
 
 test("model switch waits for resumed children before starting their parent", async () => {
   const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
   env.deps.updateTaskRecord = (_taskId, patch) => Object.assign(env.task, patch);
   env.deps.getLoopModelSwitchOptions = () => [{ value: "new-model", label: "新模型" }];
   let resumeMain = () => undefined as void;
   env.deps.resumeLoopSubtasks = (_taskId, resume) => { resumeMain = resume; return true; };
-  await env.coordinator.switchModels(env.task.id, { main: "new-model", fullstack: "new-model" });
+  await env.coordinator.switchModels(env.task.id, { main: "new-model", subtask: "new-model" });
+  assert.deepEqual(env.warnings, []);
   assert.equal(env.runs, 0);
   env.task.status = "running";
   resumeMain();
@@ -1064,9 +1157,10 @@ test("missing and already-running tasks still acknowledge continuation requests"
   assert.equal(running.runs, 0);
 });
 
-test("continues a persisted-running Loop+ task when its host owns an idle controller", async () => {
+test("continues a persisted-running Loop+ task despite a legacy failure-limit marker", async () => {
   const orphaned = createContinuationRecoveryHarness();
   orphaned.task.status = "running";
+  orphaned.task.mainAiFailureLimitReached = true;
   orphaned.deps.collectRunningTaskIds = () => new Set();
   await orphaned.coordinator.continueTask(orphaned.task.id, "继续执行");
   assert.equal(orphaned.runs, 1);
@@ -1098,7 +1192,7 @@ test("duplicate continuation requests cannot start a task twice while original r
   assert.equal(harness.messages.length, 1);
 });
 
-test("continuation stages identify an open loop wait, a rejected restore, and a failed leader handoff", async () => {
+test("continuation stages identify an open loop wait and a rejected restore", async () => {
   const logs: Array<{ event: string; payload: Record<string, unknown> }> = [];
   const remember = (env: ReturnType<typeof createContinuationRecoveryHarness>) => {
     env.deps.logEvent = (event, payload) => logs.push({ event, payload });
@@ -1689,8 +1783,10 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
       showInformationMessage: () => undefined,
       showWarningMessage: () => undefined,
       pickTask: async () => task,
-      notifyLoopPlusUserMessage: (_taskId, text) => {
+      submitLoopPlusSupplement: (_taskId, text) => {
         notices.push(text);
+        task.supplementalRequirements = [...(task.supplementalRequirements ?? []), text];
+        return "live";
       },
       t: ((key: string) => key) as CoordinatorDeps["t"],
     };
@@ -1743,6 +1839,91 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
   } finally {
     vscode.window.createWebviewPanel = previousCreate;
   }
+});
+
+test("resumes a stored Loop+ supplement on an administrator blocker without adding a duplicate continue message", async () => {
+  const harness = createContinuationRecoveryHarness();
+  const task = harness.task;
+  task.status = "needs-review";
+  task.schedulingMode = "event_driven";
+  task.loopPlusBlockerKind = "admin_required";
+  task.mainAiFailureLimitReached = true;
+  task.loopPlus = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const communication: string[] = [];
+  const history: string[] = [];
+  let runOptions: Parameters<typeof harness.deps.runLoopPrompt>[1] | undefined;
+  harness.deps.normalizeSupplementalRequirement = value => typeof value === "string" && value.trim() ? value.trim() : null;
+  harness.deps.appendSupplementalRequirementToCommunication = (_task, requirement) => { communication.push(requirement); };
+  harness.deps.recordPromptHistory = prompt => { history.push(prompt); };
+  harness.deps.submitLoopPlusSupplement = (_taskId, requirement) => {
+    const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
+    assert.equal(scheduler.enqueueUserMessage(requirement).queued, true);
+    task.loopPlus = scheduler.snapshot();
+    task.supplementalRequirements = [...(task.supplementalRequirements ?? []), requirement];
+    return "stored";
+  };
+  harness.deps.runLoopPrompt = async (_input, options) => { runOptions = options; };
+
+  await harness.coordinator.handleMessage(task.id, {
+    type: "loopGroupChatChat:supplementTask",
+    prompt: "补充后立即恢复主任务",
+  } as never);
+  for (let index = 0; index < 10; index += 1) await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual((task.loopPlus as { userMessageQueue: string[] }).userMessageQueue, ["补充后立即恢复主任务"]);
+  assert.deepEqual(task.supplementalRequirements, ["补充后立即恢复主任务"]);
+  assert.deepEqual(communication, ["补充后立即恢复主任务"]);
+  assert.deepEqual(history, ["补充后立即恢复主任务"]);
+  assert.equal(task.loopPlusBlockerKind, "admin_required");
+  assert.equal(runOptions?.resumeTaskId, task.id);
+  assert.equal(runOptions?.resumeRequested, true);
+  assert.equal(runOptions?.resumeUserMessage, undefined);
+});
+
+test("does not record or resume a rejected Loop+ supplement", async () => {
+  const harness = createContinuationRecoveryHarness();
+  harness.task.schedulingMode = "event_driven";
+  harness.task.loopPlus = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const communication: string[] = [];
+  const history: string[] = [];
+  harness.deps.appendSupplementalRequirementToCommunication = (_task, requirement) => { communication.push(requirement); };
+  harness.deps.recordPromptHistory = prompt => { history.push(prompt); };
+  harness.deps.submitLoopPlusSupplement = () => "rejected";
+
+  await harness.coordinator.handleMessage(harness.task.id, {
+    type: "loopGroupChatChat:supplementTask",
+    prompt: "不能提交的补充",
+  } as never);
+
+  assert.deepEqual(communication, []);
+  assert.deepEqual(history, []);
+  assert.equal(harness.runs, 0);
+  assert.deepEqual(harness.task.supplementalRequirements, []);
+});
+
+test("keeps a stored Loop+ supplement queued when the real main Tab is busy", async () => {
+  const harness = createContinuationRecoveryHarness();
+  harness.task.status = "needs-review";
+  harness.task.loopPlusBlockerKind = "admin_required";
+  harness.task.mainAiFailureLimitReached = true;
+  harness.task.loopPlus = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  harness.deps.normalizeSupplementalRequirement = value => typeof value === "string" && value.trim() ? value.trim() : null;
+  harness.deps.isTabRunActive = () => true;
+  harness.deps.submitLoopPlusSupplement = (_taskId, requirement) => {
+    const scheduler = createLoopPlusScheduler({ snapshot: harness.task.loopPlus });
+    assert.equal(scheduler.enqueueUserMessage(requirement).queued, true);
+    harness.task.loopPlus = scheduler.snapshot();
+    harness.task.supplementalRequirements = [...(harness.task.supplementalRequirements ?? []), requirement];
+    return "stored";
+  };
+
+  await harness.coordinator.handleMessage(harness.task.id, {
+    type: "loopGroupChatChat:supplementTask",
+    prompt: "主会话忙时仍保存需求",
+  } as never);
+
+  assert.deepEqual((harness.task.loopPlus as { userMessageQueue: string[] }).userMessageQueue, ["主会话忙时仍保存需求"]);
+  assert.equal(harness.runs, 0);
 });
 
 

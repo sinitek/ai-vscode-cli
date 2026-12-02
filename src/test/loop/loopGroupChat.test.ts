@@ -67,7 +67,7 @@ test("offers explicit resume for a Loop+ task whose persisted running status has
   );
 
   assert.equal(orphaned.canContinue, true);
-  assert.equal(orphaned.canStop, false);
+  assert.equal(orphaned.canStop, true);
   assert.equal(active.canContinue, false);
   assert.equal(active.canStop, true);
 });
@@ -143,6 +143,13 @@ test("blocks loop continue when main AI failure limit has already been reached",
     ),
     { isRunning: false, canSupplement: false, canContinue: false, canStop: false },
   );
+  assert.deepEqual(
+    resolveLoopTaskRunControlState(
+      { id: "task-1", status: "needs-review", schedulingMode: "event_driven", mainAiFailureLimitReached: true },
+      new Set(),
+    ),
+    { isRunning: false, canSupplement: true, canContinue: true, canStop: true },
+  );
 });
 
 test("builds terminal loop group chat status sections", () => {
@@ -176,6 +183,19 @@ test("builds terminal loop group chat status sections", () => {
   assert.match(interrupted?.body ?? "", /用户已中止任务/u);
 
   assert.equal(buildLoopGroupChatFinalStatusSection({ id: "task-3", status: "running" }), null);
+});
+
+test("宿主失联的 Loop+ 群聊显示本次中断原因，保留主动停止和业务暂停的说明", () => {
+  const previous = "上次派发因读取父任务记录失败而熔断。";
+  const task = { id: "parent", status: "stopped", schedulingMode: "event_driven" as const, runtimeInterrupted: true, finalSummary: previous };
+  const body = buildLoopGroupChatFinalStatusSection(task)?.body ?? "";
+  assert.match(body, /扩展宿主未检测到主任务调度器/);
+  assert.doesNotMatch(body, /上次派发/);
+  const manual = buildLoopGroupChatFinalStatusSection({ ...task, userStopSource: "group-chat", finalSummary: "用户已中止任务。" });
+  assert.match(manual?.body ?? "", /用户已中止任务/);
+  assert.doesNotMatch(manual?.body ?? "", /自动唤醒/);
+  assert.ok(buildLoopGroupChatFinalStatusSection({ ...task, runtimeInterrupted: false })?.body.includes(previous));
+  assert.ok(buildLoopGroupChatFinalStatusSection({ ...task, schedulingMode: "classic" })?.body.includes(previous));
 });
 
 test("群聊中断说明优先展示当前失败的派发及宿主详情，再列出历史摘要", () => {
@@ -399,6 +419,24 @@ test("parses main-sub group chat transcript into role-oriented segments", () => 
   const joined = parsed.segments.find((segment) => segment.kind === "subtask-joined");
   assert.equal(joined?.actorTitle, "子任务 1");
   assert.equal(joined?.actorId, "implement-ui");
+});
+
+test("parses main retry notices as visible system events", () => {
+  const parsed = parseLoopGroupChatTranscript([
+    "# Loop+ 群聊记录",
+    "",
+    "## 群聊规则",
+    "先核对当前任务状态。",
+    "",
+    "## 主任务重试第 3 次",
+    "重试原因：主任务调用意外退出，正在原会话续跑。",
+  ].join("\n"));
+
+  assert.deepEqual(parsed.segments.map(({ kind, heading, body }) => [kind, heading, body]), [
+    ["preamble", "Loop+ 群聊记录", "# Loop+ 群聊记录"],
+    ["rules", "群聊规则", "先核对当前任务状态。"],
+    ["task-event", "主任务重试第 3 次", "重试原因：主任务调用意外退出，正在原会话续跑。"],
+  ]);
 });
 
 test("formats completed main-sub subtask chat turn as the final reply", () => {

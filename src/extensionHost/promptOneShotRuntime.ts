@@ -95,7 +95,7 @@ type PromptOneShotRuntimeHostDeps = {
   buildOpenCodeMissingFinalConclusionMessage: (output: OpenCodeRunOutput) => string;
   buildSubagentProgressLabels: () => SubagentProgressLabels;
   buildUserChatMessage: (input: PromptRunInput, createdAt: number, messageId: string) => ChatMessage;
-  captureSessionFromBuffer: (cli: CliName, buffer: string) => void;
+  captureSessionFromBuffer: (cli: CliName, buffer: string, draftSessionId?: string) => void;
   cancelHumanInteractionForTab: (tabId: string, statusText?: string) => void;
   clearActiveRun: () => void;
   createDisabledOpenCodeSubagentMonitor: () => OpenCodeSubagentMonitor;
@@ -519,7 +519,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     const syncDetectedSessionTargetFromBuffer = (buffer: string, stream: "stdout" | "stderr"): void => {
       const detectedSessionId = extractSessionId(runCli, buffer);
       const previousSessionId = activeSessionId;
-      captureSessionFromBuffer(runCli, buffer);
+      captureSessionFromBuffer(runCli, buffer, executionOptions.loopMainDraftSessionId);
       if (!detectedSessionId || detectedSessionId === previousSessionId) {
         return;
       }

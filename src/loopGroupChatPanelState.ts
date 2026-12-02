@@ -13,6 +13,9 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   writeTextFileEnsuringDir: (filePath: string, content: string) => boolean;
   getActiveLoopSubtaskIds: (task: LoopTaskRecord) => string[];
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
+  parallelReviewPhase?: import("./loopplusclonereview").CloneReviewPhase;
+  parallelReviewSupported?: boolean;
+  parallelReviewUnsupported?: boolean;
   mainModelRunning?: boolean;
   localExecutionInactive?: boolean;
   readOnlyTranscript?: boolean;
@@ -43,6 +46,11 @@ export function buildLoopGroupChatPanelStateWithDeps(
     deps.mainModelRunning === true,
     deps.localExecutionInactive,
   );
+  if (loopPlus?.ok) {
+    if (deps.parallelReviewSupported) loopPlus.parallelReviewSupported = true;
+    if (deps.parallelReviewUnsupported) loopPlus.parallelReviewUnsupported = true;
+    if (loopPlus.activity === "reviewing" && deps.parallelReviewPhase) loopPlus.parallelReviewPhase = deps.parallelReviewPhase;
+  }
   const rounds = buildLoopMainSubChatPanelRounds(task, snapshotDeps, loopPlus);
   const chatMarkdown = buildLoopCombinedGroupChatMarkdown(task, rounds, snapshotDeps);
   const missingChatFiles = rounds
@@ -59,6 +67,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
       status: task.status,
       rootPrompt: task.rootPrompt,
       progressPercent: resolveLoopPanelProgressPercent(task, loopPlus),
+      ...(task.userStopSource ? { userStopSource: task.userStopSource } : {}),
       taskStoreFile: task.taskStoreFile,
       mainCommunicationFile: task.mainCommunicationFile,
       currentRound: task.currentRound,
@@ -195,7 +204,7 @@ function buildLoopMainSubChatPanelRound(
   if (loopPlus) {
     const progressPercent = resolveLoopPanelProgressPercent(task, loopPlus);
     const mainTitle = `${getLoopMainSubChatMainTitle()} ${progressPercent}%`;
-    const mainStatus = resolveLoopPlusMainMemberStatus(task, loopPlus);
+    const mainStatus = resolveLoopPlusMainMemberStatus(task, loopPlus, deps.mainModelRunning);
     return {
       key: LOOP_MAIN_SUB_CHAT_ROUND_KEY,
       kind: "execution",
@@ -326,10 +335,11 @@ function buildLoopMainSubChatActiveSpeaker(
   return undefined;
 }
 
-export function resolveLoopPlusMainMemberStatus(task: LoopTaskRecord, projection: LoopPlusPanelProjection): string {
+export function resolveLoopPlusMainMemberStatus(task: LoopTaskRecord, projection: LoopPlusPanelProjection, mainModelRunning = false): string {
   if (!projection.ok) return "invalid";
+  if (projection.activity === "reviewing" && projection.parallelReviewPhase === "running") return mainModelRunning ? "running" : "waiting";
   const blocked = projection.activity === "paused" && task.status === "needs-review"
-    && task.loopPlusBlockReview?.state === "reviewed" && isLoopBlockerSummary(task.finalSummary);
+    && (task.loopPlusBlockerKind === "admin_required" || (task.loopPlusBlockReview?.state === "reviewed" && isLoopBlockerSummary(task.finalSummary)));
   return blocked ? "blocked" : projection.activity;
 }
 
@@ -352,6 +362,7 @@ export function resolveLoopPlusSubtaskMemberStatus(
   }
   const running = projection.running.find((item) => item.subtaskId === subtaskId);
   if (running) {
+    if (running.waitingForStorage) return "pending";
     return running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
   }
   const pending = projection.pending.find((item) => item.subtaskId === subtaskId);

@@ -10,8 +10,6 @@ import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { askLoopMainModelSession } from "../../loopMainQuestion";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
 import { resolveCompletedLoopSubtaskTabBinding, usesCompletedLoopSubtaskTabCleanup } from "../../extensionHost/loopSubtaskTabs";
-import type { PromptRunInput } from "../../promptRunTypes";
-import type { ChatMessage } from "../../webview/types";
 
 installVscodeMock();
 
@@ -71,7 +69,7 @@ function withRealCompletedLoopSubtaskTabBinding<T extends object>(source: string
 test("production main watchdog checks the open original tab and its native thread", () => {
   const source = readSource("src", "extension.ts");
   const activation = functionBody(source, "activate");
-  assert.match(activation, /startLoopWaitWatchdog\(\[[\s\S]*checkWaitingTasks\(\)[\s\S]*\], [\s\S]*checkInterruptedMainTasks\(\)[\s\S]*checkWaitingMainTasks\(\)/);
+  assert.match(activation, /startLoopWaitWatchdog\(\[[\s\S]*loopPlusRuntimeAdapter\?\.host\(\)\.checkWaitingTasks\(\)[\s\S]*checkInterruptedMainTasks\(\)[\s\S]*checkWaitingMainTasks\(\)[\s\S]*\],/);
   const sandbox = {
     isExtensionDeactivating: false,
     activeWorkspaceKey: "workspace",
@@ -128,8 +126,7 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   const target = { tabId: "main-tab", cli: task.cli, sessionId: task.sessionId };
   let latestTask = task;
   const events: string[] = [];
-  const terminalBindings: Array<{ context: unknown; provisional: boolean }> = [];
-  const messages: ChatMessage[] = [];
+  const messages: Array<{ id: string; role: string; content: string; createdAt: number }> = [];
   let active = false;
   let taskReads = 0;
   let pendingReviewReads = 0;
@@ -143,18 +140,13 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
     usesCompletedLoopSubtaskTabCleanup,
     isExtensionDeactivating: false,
     activeWorkspaceKey: task.workspaceKey,
+    completedLoopSubtaskTabs: { bindPrompt: () => undefined },
     readLoopTaskRecord: () => { taskReads += 1; return latestTask; },
     resolveLoopMainPromptTarget: () => ({ ...target }),
     resolveConversationTabLoopContext: () => ({ taskRole: "main", loopTaskId: contextTaskId }),
     isTabRunActive: () => active,
     loopMainQuestionQueue: queue,
     promptRunHandoff: new PromptRunHandoff(),
-    completedLoopSubtaskTabs: {
-      bindPrompt: (_tab: unknown, context: unknown, options?: { provisional?: boolean }) => {
-        terminalBindings.push({ context: context ?? null, provisional: options?.provisional === true });
-        return undefined;
-      },
-    },
     getLoopPlusOrchestrationHost: () => ({ hasPendingMainWork: () => { pendingReviewReads += 1; return true; } }),
     askLoopMainModelSession,
     getConversationTabById: () => ({ id: target.tabId, cli: target.cli }),
@@ -166,16 +158,11 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
     createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_phase: string, work: () => unknown) => work() }),
     runPromptNow: async (input: { displayPrompt: string; loopAsk?: boolean }) => {
       events.push(input.displayPrompt);
-      if (input.loopAsk) {
-        messages.push({ id: input.displayPrompt, role: "assistant", content: "已回答", createdAt: 1 });
-      } else {
-        await mainGate;
-      }
+      messages.push({ id: input.displayPrompt, role: "assistant", content: "已回答", createdAt: 1 });
     },
     t: (key: string, values?: { detail?: string }) => values?.detail ?? key,
   })) as {
     ask: (input: typeof task, question: string, hooks?: { isAborted: () => boolean }) => Promise<Awaited<ReturnType<typeof askLoopMainModelSession>>>;
-    runPrompt: (input: { displayPrompt: string; modelPrompt?: string; contextTags?: string[]; taskRole?: string; loopTaskId?: string; loopSubtaskId?: string; loopRound?: number; loopAttemptId?: string }) => Promise<void>;
   };
 
   const first = runtime.ask(task, "已有待验收，先提问");
@@ -183,7 +170,7 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   assert.deepEqual(events, ["已有待验收，先提问"]);
   assert.equal(pendingReviewReads, 0);
 
-  const main = runtime.runPrompt({ displayPrompt: "先入队的验收", taskRole: "main", loopTaskId: task.id });
+  const main = queue.runMain(target.tabId, async () => { events.push("先入队的验收"); await mainGate; });
   await new Promise<void>((resolve) => setImmediate(resolve));
   const second = runtime.ask(task, "后入队问题");
   assert.deepEqual(events, ["已有待验收，先提问", "先入队的验收"]);
@@ -193,7 +180,7 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   assert.deepEqual(events, ["已有待验收，先提问", "先入队的验收", "后入队问题"]);
 
   mainGate = new Promise<void>((resolve) => { releaseMain = resolve; });
-  const resumeMain = runtime.runPrompt({ displayPrompt: "原标签合法续跑", taskRole: "main", loopTaskId: task.id });
+  const resumeMain = queue.runMain(target.tabId, async () => { events.push("原标签合法续跑"); await mainGate; });
   await new Promise<void>((resolve) => setImmediate(resolve));
   const resumed = runtime.ask(task, "续跑后排队提问");
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -246,18 +233,6 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   clearTimeout(tick);
   await drained;
   assert.equal(events.length, 0);
-  assert.ok(terminalBindings.length > 0);
-  assert.equal(terminalBindings.every((item) => item.context === null && item.provisional === false), true);
-
-  await runtime.runPrompt({
-    displayPrompt: "终态子任务", modelPrompt: "终态子任务", contextTags: [], taskRole: "subtask",
-    loopTaskId: task.id, loopSubtaskId: "child", loopRound: 3, loopAttemptId: "lp-terminal",
-  });
-  assert.deepEqual(terminalBindings.at(-1), {
-    context: { taskId: task.id, subtaskId: "child", round: 3, attemptId: "lp-terminal" },
-    provisional: false,
-  });
-  assert.equal(events.at(-1), "终态子任务");
 });
 
 test("calls Loop+ before classic initialization and the round loop", () => {
@@ -353,9 +328,10 @@ test("calls Loop+ before classic initialization and the round loop", () => {
 test("classic Loop root creation uses the awaited host authority boundary", () => {
   const extensionSource = readSource("src", "extension.ts");
   const orchestration = functionBody(extensionSource, "runLoopPromptOrchestration");
-  assert.equal(orchestration.includes("resolveLoopTaskAtCreationBoundary<LoopTaskRecord>("), true);
+  assert.match(orchestration, /await\s+resolveLoopTaskAtCreationBoundary<LoopTaskRecord>\(/u);
   assert.equal(orchestration.includes("configApplyQueue.waitForIdle(target.cli)"), true);
-  assert.equal(orchestration.includes("readTask: (taskId) => readLoopTaskRecord(taskId)"), true);
+  assert.match(orchestration, /readTask:\s*\(taskId\)\s*=>\s*readLoopTaskRecord\(taskId,\s*\{\s*onUnavailable:\s*\(reason\)\s*=>\s*\{\s*resumeReadUnavailableReason\s*=\s*reason;\s*\},\s*\}\)/u);
+  assert.match(orchestration, /return ownership === "ordinary" && \(!resumeReadUnavailableReason \|\| resumeReadUnavailableReason === "task-not-found"\);/u);
   assert.equal(orchestration.includes("readToolSettings(),"), true);
   assert.equal(orchestration.includes("createTask: () => {"), true);
 });

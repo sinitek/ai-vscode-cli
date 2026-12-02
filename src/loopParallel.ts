@@ -1,5 +1,6 @@
 import {
   normalizeConflictGroup,
+  normalizeDeclaredWriteFiles,
   normalizeWriteFiles,
   writeFilePathsOverlap,
 } from "./shared/writeScope";
@@ -27,7 +28,7 @@ export type LoopSubtaskExecutionPlan<T extends LoopParallelCandidate> = {
 };
 
 export function normalizeLoopWriteFiles(value: unknown): string[] {
-  return normalizeWriteFiles(value);
+  return normalizeDeclaredWriteFiles(value);
 }
 
 export function findLoopLiveDispatchConflict(

@@ -3,6 +3,7 @@ import { ConversationTabSummary, ChatMessage } from "./webview/types";
 import { resolveLoopSchedulingMode, type LoopSchedulingMode, type LoopTaskStatus } from "./loopTaskStore";
 import { type SessionStore } from "./sessionStore";
 import { normalizeConversationTaskSummary } from "./conversationTaskSummary";
+import { isConversationTabMainTaskRunning } from "./conversationTabRunningFlow";
 import { type ConversationTabRecordForWorkspaceSettings, type WorkspaceSettings } from "./workspaceSettingsStore";
 
 export type ConversationTabRecord = {
@@ -590,7 +591,8 @@ export function createSessionTabsController(deps: {
           loopTaskRole: loopContext.taskRole ?? undefined,
           loopTaskId: loopTaskId ?? undefined,
           loopSubtaskId: loopContext.taskRole === "subtask" ? tab.loopSubtaskId : undefined,
-          loopTaskRunning,
+          loopTaskRunning: loopContext.taskRole === "main"
+            ? isConversationTabMainTaskRunning(taskState?.status ?? null, loopTaskRunning) : loopTaskRunning,
           loopTaskStatus: taskState?.status ?? undefined,
           loopMainTabCloseLocked,
         };

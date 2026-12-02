@@ -6,10 +6,8 @@ import path = require("path");
 import {
   CONVERSATION_TAB_RUNNING_FLOW_CHECK_INTERVAL_MS,
   isLoopTaskFinishedForRunningFlow,
+  projectConversationTabRunningFlow,
   readConversationTabRunningFlowLoopPlus,
-  selectActiveConversationTabRunningFlowIds,
-  selectStaleConversationTabRunningFlowIds,
-  shouldStartConversationTabRunningFlow,
   shouldClearConversationTabRunningFlow,
   type ConversationTabRunningFlowTask,
 } from "../../conversationTabRunningFlow";
@@ -90,45 +88,25 @@ test("keeps the tab flow while Loop+ work or a new run is still active", () => {
 
 test("selects only active Loop runs for flow recovery", () => {
   const completed = finishedLoopPlusTask();
-  assert.equal(shouldStartConversationTabRunningFlow({
+  assert.equal(projectConversationTabRunningFlow({
     tabId: "missing-flow",
     task: { id: "loop-task", status: "running" },
     activeRun: { loopTaskId: "loop-task" },
-  }), true);
-  assert.equal(shouldStartConversationTabRunningFlow({
+  }).turn, "start");
+  assert.equal(projectConversationTabRunningFlow({
     tabId: "completed",
     task: completed,
     activeRun: { loopTaskId: "loop-task" },
-  }), false);
-  assert.equal(shouldStartConversationTabRunningFlow({
+  }).turn, "stop");
+  assert.equal(projectConversationTabRunningFlow({
     tabId: "ordinary-run",
     task: null,
     activeRun: { loopTaskId: null },
-  }), false);
-  assert.deepEqual(selectActiveConversationTabRunningFlowIds([
-    {
-      tabId: "missing-flow",
-      task: { id: "loop-task", status: "running" },
-      activeRun: { loopTaskId: "loop-task" },
-    },
-    {
-      tabId: "completed",
-      task: completed,
-      activeRun: { loopTaskId: "loop-task" },
-    },
-    {
-      tabId: "new-loop-run",
-      task: completed,
-      activeRun: { loopTaskId: "new-loop-task" },
-    },
-    {
-      tabId: "ordinary-run",
-      task: null,
-      activeRun: { loopTaskId: null },
-    },
-  ]), ["missing-flow", "new-loop-run"]);
+  }).turn, "keep");
+  assert.equal(projectConversationTabRunningFlow({
+    tabId: "new-loop-run", task: completed, activeRun: { loopTaskId: "new-loop-task" },
+  }).turn, "start");
 });
-
 
 test("a main tab needs current Loop ownership to recover without an active CLI turn", () => {
   const check = {
@@ -137,11 +115,14 @@ test("a main tab needs current Loop ownership to recover without an active CLI t
     taskRole: "main" as const,
     activeRun: null,
   };
-  assert.equal(shouldStartConversationTabRunningFlow(check), false);
-  assert.equal(shouldStartConversationTabRunningFlow({ ...check, hasLoopTaskOwner: true }), true);
+  assert.equal(projectConversationTabRunningFlow(check).mainTaskRunning, false);
+  const owned = { ...check, loopTaskId: check.task.id, hasLoopTaskOwner: true };
+  assert.equal(projectConversationTabRunningFlow(owned).mainTaskRunning, true);
+  assert.equal(projectConversationTabRunningFlow({ ...owned, task: null }).mainTaskRunning, true);
+  assert.equal(projectConversationTabRunningFlow({ ...owned, taskRole: "subtask" }).mainTaskRunning, undefined);
   for (const status of ["completed", "stopped", "error", "needs-review"]) {
     const finished = { ...check, task: { ...check.task, status }, hasLoopTaskOwner: true };
-    assert.equal(shouldStartConversationTabRunningFlow(finished), false, status);
+    assert.equal(projectConversationTabRunningFlow(finished).mainTaskRunning, false, status);
     assert.equal(shouldClearConversationTabRunningFlow(finished), true, status);
   }
 });
@@ -161,12 +142,12 @@ test("selects only stale tabs and ignores malformed Loop+ snapshots", () => {
     reviewQueue: [],
     userMessageQueue: [],
   });
-  assert.deepEqual(selectStaleConversationTabRunningFlowIds([
+  assert.deepEqual([
     { tabId: "done", task: finishedLoopPlusTask(), activeRun: null },
     { tabId: "busy", task: { id: "busy-task", status: "running" }, activeRun: null },
     { tabId: "fresh-prompt", task: null, activeRun: { loopTaskId: null } },
     { tabId: "idle", task: null, activeRun: null },
-  ]), ["done", "idle"]);
+  ].filter(shouldClearConversationTabRunningFlow).map(check => check.tabId), ["done", "idle"]);
 });
 
 test("webview starts a one-minute flow check and stops it after the task is finished", () => {
@@ -180,15 +161,14 @@ test("webview starts a one-minute flow check and stops it after the task is fini
     /if \(conversationTabRunningFlowTimer\) \{\s*clearInterval\(conversationTabRunningFlowTimer\);\s*conversationTabRunningFlowTimer = null;/,
   );
   assert.match(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, /function hasConversationTabRunningFlowWatchTarget\(\)/);
-  assert.match(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, /function startConversationTabRunningFlow\(tabIds\)/);
   assert.match(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, /function renderConversationTabs\(\) \{\s*syncConversationTabRunningFlowWatch\(\);/);
   assert.match(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, /releaseRunningFlowStopForActiveTasks\(\)/);
   assert.match(VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH, /data\.type === "runningConversationTabsReconciled"/);
-  assert.match(VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH, /startConversationTabRunningFlow\(data\.startTabIds\)/);
+  assert.match(VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH, /applyConversationTabRunningFlows\(data\.tabs, data\.requestedAt\)/);
   assert.match(VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH, /runningFlowStoppedTabIds\.delete\(targetTabId\)/);
   assert.match(extensionSource, /reconcileRunningConversationTabs,/);
   assert.match(extensionSource, /type: "runningConversationTabsReconciled"/);
-  assert.match(extensionSource, /startTabIds: selectActiveConversationTabRunningFlowIds\(checks\)/);
+  assert.match(extensionSource, /tabs: checks\.map\(projectConversationTabRunningFlow\)/);
   assert.match(diagnosticsHandlerSource, /reconcileRunningConversationTabs/);
   assert.match(diagnosticsHandlerSource, /deps\.reconcileRunningConversationTabs\?\.\(Number\.isSafeInteger\(requestedAt\)/);
 });

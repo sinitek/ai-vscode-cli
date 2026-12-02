@@ -44,6 +44,7 @@ function extractFunctionSource(script: string, name: string): string {
 }
 
 function createSendPromptHarness(options: {
+  loopMainTab?: boolean;
   loopMainRunning?: boolean;
   tabBusy?: boolean;
   requiresAcceptancePlan?: boolean;
@@ -61,6 +62,8 @@ function createSendPromptHarness(options: {
     "elements",
     "buildPromptPayload",
     "getActiveConversationTabId",
+    "getConversationTabSummary",
+    "isLoopMainTab",
     "isLoopMainConversationTabRunning",
     "queuePromptForLater",
     "resetPromptContextForNextPrompt",
@@ -76,6 +79,8 @@ function createSendPromptHarness(options: {
     elements,
     (prompt: string) => ({ prompt }),
     () => "tab-1",
+    () => ({ id: "tab-1" }),
+    () => options.loopMainTab === true,
     () => options.loopMainRunning === true,
     (payload: unknown) => queued.push(payload),
     () => { resetCount += 1; },
@@ -102,7 +107,7 @@ function createSendPromptHarness(options: {
 }
 
 test("rejects a new prompt while the Loop main tab is still running and preserves input", () => {
-  const harness = createSendPromptHarness({ loopMainRunning: true, tabBusy: true });
+  const harness = createSendPromptHarness({ loopMainTab: true, loopMainRunning: true, tabBusy: true });
 
   harness.sendPrompt();
 

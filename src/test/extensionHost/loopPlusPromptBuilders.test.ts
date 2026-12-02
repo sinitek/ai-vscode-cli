@@ -18,6 +18,7 @@ import { LOOP_PLUS_BLOCKED_SUMMARY_INSTRUCTION } from "../../loopBlockedSummary"
 import { buildLoopBlockerSummary, LOOP_PLUS_BLOCKER_EXAMPLE } from "../../loopBlocker";
 import { buildStructuredSvgSummaryPromptInstruction, SVG_SUMMARY_PROMPT_INSTRUCTION } from "../../finalAnswerProtocol";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, type LoopPlusAcceptancePlanSnapshot } from "../../loopPlusAcceptancePlan";
+import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
 import {
   LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
   LOOP_PLUS_DECISION_SUBTASK_MAX,
@@ -96,6 +97,33 @@ test("execution result reuse preserves event-level code review and every selecte
       assert.ok(completed.requirementCoverage?.length);
     }
   }
+});
+
+test("repeated acceptance failures expose same-event history and the required repair analysis", () => {
+  const current = review("event-repair-fifth", "subtask-repair");
+  const history = [{
+    eventId: current.eventId,
+    subtaskId: current.subtaskId,
+    attemptId: current.attemptId,
+    priorAcceptanceFailures: 4,
+    recentFailures: [{ attemptId: "repair-fourth", reason: "入口仍漏掉 null", guidance: "补入口判空" }],
+  }];
+  const context = mainContext({
+    currentEventId: current.eventId,
+    acceptanceEventIds: [current.eventId],
+    reviewHistory: history,
+    view: view({ currentReview: current, visibleReviewCount: 1 }),
+  });
+  const prompt = buildLoopPlusMainModelPrompt(context);
+  assert.match(prompt, /需求理解与证据/);
+  assert.match(prompt, /此前修复方向与根因/);
+  assert.match(prompt, /具体修复步骤/);
+  assert.match(prompt, /复验方法与预期结果/);
+  assert.match(prompt, /"priorAcceptanceFailures":4/);
+  assert.match(prompt, /"attemptId":"repair-fourth"/);
+  const helperContext = buildLoopPlusDecisionHelperPromptContext(context);
+  assert.deepEqual(helperContext.reviewHistory, history);
+  assert.equal(helperContext.reviews[0]?.eventId, current.eventId);
 });
 
 test("unselected UX review is omitted even when the user requests a distinctive style", () => {
@@ -213,7 +241,7 @@ test("all main prompt modes preserve four frozen ids through refresh and late pr
         assert.match(prompt, /then acknowledge the exact list/);
         assert.doesNotMatch(prompt, /FIFO review queue|Acceptance batch, oldest first|review queue, oldest first/);
         const examples = extractProtocolExamples(prompt);
-        assert.equal(examples.has("completed"), !latePrerequisite);
+        assert.equal(examples.has("completed"), false);
         assert.equal(examples.has("dispatch"), false);
         assert.equal(examples.has("wait"), false);
         assert.equal(examples.has("steer"), false);
@@ -436,12 +464,13 @@ test("report-only handoff and outstanding repair prompt remain explicit and scop
   assert.match(reportPrompt, /report-1/);
   assert.match(reportPrompt, /original frozen acceptance batch resumes/);
   const repairPrompt = buildLoopPlusMainModelPrompt(mainContext({ requiredRepairIds: ["source"] }));
-  assert.match(repairPrompt, /Outstanding required repairs/);
-  assert.match(repairPrompt, /same subtasks\[\]\.id/);
+  assert.match(repairPrompt, /Host-owned repair obligations/);
+  assert.match(repairPrompt, /automatically creates same-id attempts/);
+  assert.match(repairPrompt, /Do not dispatch, reprompt, close, or otherwise decide these repairs/);
 });
 
 function linkageSection(prompt: string): string {
-  const start = prompt.indexOf("Frozen review linkage from this snapshot, in frozen order.");
+  const start = prompt.indexOf("Frozen review mapping, in order:");
   const end = prompt.indexOf("Valid protocol examples follow.");
   assert.ok(start >= 0 && end > start);
   return prompt.slice(start, end);
@@ -453,16 +482,18 @@ function frozenReviewItems(section: string): Array<{
   originalLogicalSubtaskId: string;
   outcome: string;
 }> {
-  return section.split("\n").flatMap((line) => {
-    const prefix = "Frozen review item: ";
-    if (!line.startsWith(prefix)) return [];
-    return [JSON.parse(line.slice(prefix.length)) as {
-      reviewIndex: number;
-      eventId: string;
-      originalLogicalSubtaskId: string;
-      outcome: string;
-    }];
-  });
+  const line = section.split("\n").find((item) => item.startsWith("Frozen review mapping, in order: "));
+  if (!line) return [];
+  return (JSON.parse(line.slice("Frozen review mapping, in order: ".length)) as Array<{
+    eventId: string;
+    subtaskId: string;
+    outcome: string;
+  }>).map((item, reviewIndex) => ({
+    reviewIndex,
+    eventId: item.eventId,
+    originalLogicalSubtaskId: item.subtaskId,
+    outcome: item.outcome,
+  }));
 }
 
 function escapeRegExp(value: string): string {
@@ -545,15 +576,11 @@ test("all acceptance examples satisfy strict feedback for default and custom pla
   for (const acceptancePlan of plans) {
     for (const eventIds of [[], ["event-a"], ["event-a", "event-b"]]) {
       const prompt = buildLoopPlusMainModelPrompt(mainContext({ acceptancePlan, acceptanceEventIds: eventIds,
-        view: view({ currentReview: eventIds.length ? review(eventIds[0], "source-first") : null,
+        view: view({ currentReview: eventIds.length ? { ...review(eventIds[0], "source-first"), outcome: "failed" as const } : null,
           reviewQueue: eventIds.slice(1).map((id) => review(id, "source-last")), visibleReviewCount: eventIds.length }),
       }));
       const examples = extractProtocolExamples(prompt);
-      for (const status of ["accept", "completed"]) {
-        if (status === "accept" && eventIds.length === 0) {
-          assert.equal(examples.has("accept"), false);
-          continue;
-        }
+      for (const status of eventIds.length > 0 ? ["accept"] : ["completed"]) {
         const parsed = parseLoopPlusDecision(examples.get(status), {
           requireAcceptanceFeedback: true,
           acceptancePlanKeys: acceptancePlan ? ["security", "other"] : [],
@@ -562,8 +589,9 @@ test("all acceptance examples satisfy strict feedback for default and custom pla
       }
       if (eventIds.length > 1) {
         const accepted = parseExample(examples, "accept");
-        assert.equal(accepted.acceptance?.passed, false);
-        assert.equal(accepted.acceptance?.checks.find((check) => check.name === "tests")?.passed, false);
+        assert.equal(accepted.reviews?.length, eventIds.length);
+        assert.equal(accepted.reviews?.every((item) => item.checks?.length === 6), true);
+        assert.equal(accepted.reviews?.some((item) => item.checks?.some((check) => check.name === "tests" && !check.passed)), true);
       }
     }
   }
@@ -585,7 +613,7 @@ test("Loop+ suggests optional SVG in the main finalSummary without changing subt
 });
 
 test("generated protocol examples satisfy the current parser and live event id", () => {
-  const current = review("event-live-42", "sub-current");
+  const current = { ...review("event-live-42", "sub-current"), outcome: "failed" as const };
   const queued = review("event-queued-7", "sub-queued");
   const prompt = buildLoopPlusMainModelPrompt(mainContext({
     currentEventId: "event-live-42",
@@ -607,7 +635,7 @@ test("generated protocol examples satisfy the current parser and live event id",
   })));
   const finalExamples = extractProtocolExamples(buildLoopPlusMainModelPrompt(mainContext({
     currentEventId: current.eventId,
-    view: view({ currentReview: current, visibleReviewCount: 1 }),
+    view: view({ currentReview: { ...current, outcome: "completed" }, visibleReviewCount: 1 }),
   })));
 
   const dispatch = parseExample(liveExamples, "dispatch");
@@ -632,10 +660,11 @@ test("generated protocol examples satisfy the current parser and live event id",
 
   const accept = parseExample(examples, "accept");
   assert.equal(accept.reviewEventId, "event-live-42");
-  assert.deepEqual(accept.reviews, [{
-    reviewEventId: "event-live-42", acceptance: "failed", reason: "用例失败，需先修复断言", subtaskIds: ["sub-current"],
-  }]);
-  assert.ok(accept.acceptance);
+  assert.equal(accept.reviews?.[0]?.acceptance, "failed");
+  assert.equal(accept.reviews?.[0]?.repairGuidance, "读取本事件报告，修复失败检查指出的问题并执行对应复验。");
+  assert.equal(accept.reviews?.[0]?.subtaskIds, undefined);
+  assert.equal(accept.reviews?.[0]?.checks?.length, 6);
+  assert.equal(accept.acceptance, undefined);
   assert.ok(!accept.subtasks || accept.subtasks.length <= LOOP_PLUS_DECISION_SUBTASK_MAX);
 
   const waiting = parseExample(liveExamples, "wait");
@@ -665,7 +694,8 @@ test("generated protocol examples satisfy the current parser and live event id",
   assert.equal(clarify.clarification?.formFields[0]?.type, "radio");
 
   const completed = parseExample(finalExamples, "completed");
-  assert.equal(completed.reviewEventId, "event-live-42");
+  assert.equal(Object.prototype.hasOwnProperty.call(completed, "reviewEventId"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(completed, "reviewEventIds"), false);
   assert.ok(completed.answerConclusion && completed.answerConclusion.trim());
   assert.ok(completed.finalSummary && completed.finalSummary.trim());
   assert.equal(completed.acceptance?.passed, true);
@@ -958,12 +988,13 @@ test("every main mode and decision kind plans remaining-goal delivery alongside 
     for (const kind of ["initial", "review", "closeout", "continue", "user"] as const) {
       const prompt = buildLoopPlusMainModelPrompt(mainContext({ kind, loopSubtaskMode }));
       assert.match(prompt, /Every accept is also a remaining-goal planning decision/);
+      assert.match(prompt, /Every accept must include remainingGoalAssessment/);
       assert.match(prompt, /re-read all unfinished root and supplemental requirements/);
       assert.match(prompt, /dispatch ready independent deliverables alongside necessary repairs in the same accept/);
       assert.match(prompt, /A failed check or a repair in progress is not a global barrier/);
       assert.match(prompt, /Before dispatching only a repair or leaving usable slots idle, record the concrete reason/);
-      assert.match(prompt, /Every accept\.subtasks id must appear exactly once across reviews\[\*\]\.subtaskIds and independentSubtaskIds/);
-      assert.match(prompt, /Never attach independent work to a failed review just to satisfy linkage/);
+      assert.match(prompt, /New tasks in accept are only passed-event follow-ups or independent remaining-goal deliveries/);
+      assert.match(prompt, /Host-generated failed-event repairs do not appear in the model-authored subtasks list/);
       assert.match(prompt, /independentSubtaskIds do not inherit a failed event's session/);
       assert.match(prompt, /Maximum acceptance batch size: 4/);
       assert.match(prompt, /Review at most 4 subtasks per decision, exactly the frozen acceptance batch/);
@@ -983,25 +1014,26 @@ test("single and batched accept examples combine a focused repair with independe
     for (const capacity of [1, 2, 3, 6]) {
       const prompt = buildLoopPlusMainModelPrompt(mainContext({
         acceptanceEventIds: eventIds, subtaskMax: capacity, maxConcurrency: capacity,
-        view: view({ currentReview: review(eventIds[0], "example-source-first"),
+        view: view({ currentReview: { ...review(eventIds[0], "example-source-first"), outcome: "failed" as const },
           reviewQueue: eventIds.slice(1).map((id) => review(id, "example-source-last")), visibleReviewCount: eventIds.length }),
       }));
       const json = extractProtocolExamples(prompt).get("accept");
       const decision = parseLoopPlusDecision(json, { subtaskMax: capacity, requireAcceptanceFeedback: true, requireProgressPercent: true });
       assert.ok(decision);
       assert.equal(decision.subtasks?.length, Math.min(2, capacity));
-      const repairs = decision.reviews?.filter((item) => item.acceptance === "failed").flatMap((item) => item.subtaskIds ?? []);
-      assert.deepEqual(repairs, [eventIds.length === 1 ? "example-source-first" : "example-source-last"]);
-      assert.match(decision.subtasks![0].prompt, /Repair the failed check/);
-      assert.deepEqual(decision.independentSubtaskIds ?? [], decision.subtasks!.slice(1).map((item) => item.id));
+      const failedReviews = decision.reviews?.filter((item) => item.acceptance === "failed") ?? [];
+      assert.equal(failedReviews.length, 1);
+      assert.equal(failedReviews[0].repairGuidance, "读取本事件报告，修复失败检查指出的问题并执行对应复验。");
+      assert.equal(failedReviews[0].subtaskIds, undefined);
+      assert.deepEqual(decision.independentSubtaskIds ?? [], decision.subtasks!.map((item) => item.id));
       assert.equal(new Set(decision.subtasks?.map((item) => item.conflictGroup)).size, decision.subtasks!.length);
-      assert.equal(decision.acceptance?.passed, false);
+      assert.equal(failedReviews[0].checks?.find((check) => check.name === "tests")?.passed, false);
       assert.match(prompt, /judge real events from evidence/);
     }
   }
 });
 
-test("frozen review linkage lists every batch item and keeps failed or stopped rules", () => {
+test("frozen review mapping gives failed events to host-owned, same-id repairs", () => {
   const batch = [
     review("event-pass", "sub-pass"),
     { ...review("event-fail-a", "sub-fail-a"), outcome: "failed" as const },
@@ -1018,10 +1050,11 @@ test("frozen review linkage lists every batch item and keeps failed or stopped r
     }),
   }));
   const section = linkageSection(prompt);
-  assert.match(section, /This prompt does not choose the verdict/);
-  assert.match(section, /Do not infer a failed review's link from subtasks order/);
-  assert.match(section, /that fill is not the verdict for this snapshot/);
-  assert.match(section, /outcome is failed or stopped is an acceptance failure/);
+  assert.match(section, /A failed or stopped outcome cannot pass/);
+  assert.match(section, /Judge each event from its own report and artifacts/);
+  assert.match(section, /the host automatically creates the same-ID repair attempt from that event's individual report/);
+  assert.match(section, /Do not create a repair task or include noRepairReason/);
+  assert.doesNotMatch(section, /needs no repair/);
   assert.deepEqual(frozenReviewItems(section), batch.map((item, reviewIndex) => ({
     reviewIndex,
     eventId: item.eventId,
@@ -1029,31 +1062,8 @@ test("frozen review linkage lists every batch item and keeps failed or stopped r
     outcome: item.outcome,
   })));
   for (const [batchIndex, item] of batch.entries()) {
-    const repairLine = section.split("\n").find((line) => line.startsWith(`If reviews[${batchIndex}] acceptance is failed and this event needs repair:`));
-    const noRepairLine = section.split("\n").find((line) => line.startsWith(`If reviews[${batchIndex}] acceptance is failed and this event needs no repair:`));
-    assert.ok(repairLine && noRepairLine);
-    assert.ok(repairLine.includes(JSON.stringify({
-      reviewEventId: item.eventId,
-      acceptance: "failed",
-      reason: "<evidence-backed reason>",
-      subtaskIds: [item.subtaskId],
-    })));
-    assert.match(repairLine, new RegExp(`exactly one subtasks entry whose id is ${escapeRegExp(JSON.stringify(item.subtaskId))}`));
-    assert.match(repairLine, /only this original logical subtask id/);
-    assert.equal(repairLine.includes("independentSubtaskIds"), false);
-    assert.ok(noRepairLine.includes(JSON.stringify({
-      reviewEventId: item.eventId,
-      acceptance: "failed",
-      reason: "<evidence-backed reason>",
-      noRepairReason: "<non-empty evidence-backed reason that no repair is needed>",
-    })));
-    assert.match(noRepairLine, /Omit subtaskIds/);
-    assert.equal(noRepairLine.includes('"subtaskIds"'), false);
+    assert.ok(section.includes(JSON.stringify({ eventId: item.eventId, subtaskId: item.subtaskId, outcome: item.outcome })));
   }
-  assert.match(section, /Independent remaining-goal work is associated only through accept\.independentSubtaskIds/);
-  assert.match(section, /appears exactly once across reviews\[\*\]\.subtaskIds and independentSubtaskIds/);
-  assert.match(section, /Do not put a repair id in independentSubtaskIds/);
-  assert.match(section, /Do not put an independent id in a failed review's subtaskIds/);
   assert.equal(parseLoopPlusDecision(extractProtocolExamples(prompt).get("accept"))?.status, "accept");
 });
 
@@ -1070,28 +1080,15 @@ test("completed executions still offer mixed failed dispositions, and empty or l
   }));
   const section = linkageSection(prompt);
   assert.doesNotMatch(section, /outcome is failed or stopped is an acceptance failure/);
+  assert.match(section, /the host automatically creates the same-ID repair attempt/);
+  assert.doesNotMatch(section, /needs no repair/);
   assert.deepEqual(frozenReviewItems(section), [
     { reviewIndex: 0, eventId: doneA.eventId, originalLogicalSubtaskId: doneA.subtaskId, outcome: "completed" },
     { reviewIndex: 1, eventId: doneB.eventId, originalLogicalSubtaskId: doneB.subtaskId, outcome: "completed" },
   ]);
   assert.equal(section.includes("event-late"), false);
   assert.equal(section.includes("sub-late"), false);
-  for (const [batchIndex, item] of [doneA, doneB].entries()) {
-    assert.ok(section.includes(`If reviews[${batchIndex}] acceptance is failed and this event needs repair: ${JSON.stringify({
-      reviewEventId: item.eventId,
-      acceptance: "failed",
-      reason: "<evidence-backed reason>",
-      subtaskIds: [item.subtaskId],
-    })}`));
-    assert.ok(section.includes(`If reviews[${batchIndex}] acceptance is failed and this event needs no repair: ${JSON.stringify({
-      reviewEventId: item.eventId,
-      acceptance: "failed",
-      reason: "<evidence-backed reason>",
-      noRepairReason: "<non-empty evidence-backed reason that no repair is needed>",
-    })}`));
-    assert.ok(section.includes(`whose id is ${JSON.stringify(item.subtaskId)}`));
-  }
-  assert.match(section, /appears exactly once/);
+  assert.match(section, /Do not create a repair task or include noRepairReason/);
 
   const empty = buildLoopPlusMainModelPrompt(mainContext({
     acceptanceEventIds: [],
@@ -1105,33 +1102,26 @@ test("completed executions still offer mixed failed dispositions, and empty or l
   assert.match(empty, /eventId=event-late subtask=sub-late/);
 });
 
-test("failed reviews without repair linkage stay rejected, including duplicate independent ids", () => {
+test("failed reviews require guidance and cannot link model-authored repair subtasks", () => {
   const reviewEventIds = ["event-pass", "event-fail-a", "event-mid", "event-fail-b"];
-  const subtask = (id: string) => ({ id, title: id, prompt: `Repair or deliver ${id}`, taskType: "backend" as const });
-  const passed = (reviewEventId: string) => ({ reviewEventId, acceptance: "passed" as const, reason: "证据通过" });
+  const subtask = (id: string) => ({ id, title: id, prompt: `Repair or deliver ${id}`, taskType: "backend" as const, conflictGroup: id, writeFiles: [`src/${id}.ts`] });
+  const passed = (reviewEventId: string) => ({ reviewEventId, acceptance: "passed" as const, reason: "证据通过", checks: loopPlusAcceptanceChecksFixture() });
+  const failed = (reviewEventId: string, reason: string, repairGuidance: string) => ({
+    reviewEventId, acceptance: "failed" as const, reason, repairGuidance,
+    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: reason } }),
+  });
   const base = {
     status: "accept" as const,
     progressPercent: 74,
     reviewEventIds,
-    acceptance: {
-      passed: false,
-      checks: [
-        { name: "dispatched work", passed: true, detail: "已交付" },
-        { name: "contracts", passed: true, detail: "契约保持" },
-        { name: "tests", passed: false, detail: "失败项仍未关联返工" },
-        { name: "artifacts", passed: true, detail: "无新产物" },
-        { name: "unauthorized changes", passed: true, detail: "无无关改动" },
-        { name: "omissions and regressions", passed: false, detail: "两处失败未处置" },
-      ],
-    },
   };
   const unlinked = {
     ...base,
     reviews: [
       passed("event-pass"),
-      { reviewEventId: "event-fail-a", acceptance: "failed" as const, reason: "编译失败" },
+      failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"),
       passed("event-mid"),
-      { reviewEventId: "event-fail-b", acceptance: "failed" as const, reason: "终态缺失" },
+      failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"),
     ],
     subtasks: [subtask("sub-fail-a"), subtask("sub-fail-b"), subtask("sub-independent")],
     independentSubtaskIds: ["sub-independent"],
@@ -1142,15 +1132,15 @@ test("failed reviews without repair linkage stay rejected, including duplicate i
     ...base,
     reviews: [
       passed("event-pass"),
-      { reviewEventId: "event-fail-a", acceptance: "failed", reason: "编译失败", subtaskIds: ["sub-fail-a"] },
+      failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"),
       passed("event-mid"),
-      { reviewEventId: "event-fail-b", acceptance: "failed", reason: "终态缺失", subtaskIds: ["sub-fail-b"] },
+      failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"),
     ],
-    subtasks: [subtask("sub-fail-a"), subtask("sub-fail-b"), subtask("sub-independent")],
+    subtasks: [subtask("sub-independent")],
     independentSubtaskIds: ["sub-independent"],
   }), { requireAcceptanceFeedback: true, requireProgressPercent: true });
-  assert.deepEqual(eachRepair?.reviews?.map((item) => item.subtaskIds ?? item.noRepairReason), [
-    undefined, ["sub-fail-a"], undefined, ["sub-fail-b"],
+  assert.deepEqual(eachRepair?.reviews?.map((item) => item.repairGuidance), [
+    undefined, "修复编译错误并重跑构建。", undefined, "补齐终态处理并运行对应回归。",
   ]);
   assert.deepEqual(eachRepair?.independentSubtaskIds, ["sub-independent"]);
 
@@ -1158,24 +1148,35 @@ test("failed reviews without repair linkage stay rejected, including duplicate i
     ...base,
     reviews: [
       passed("event-pass"),
-      { reviewEventId: "event-fail-a", acceptance: "failed", reason: "编译失败", noRepairReason: "该失败已由后续独立交付覆盖" },
+      { ...failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"), noRepairReason: "该失败已由后续独立交付覆盖" },
       passed("event-mid"),
-      { reviewEventId: "event-fail-b", acceptance: "failed", reason: "终态缺失", subtaskIds: ["sub-fail-b"] },
+      failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"),
     ],
-    subtasks: [subtask("sub-fail-b"), subtask("sub-independent")],
+    subtasks: [subtask("sub-independent")],
     independentSubtaskIds: ["sub-independent"],
   }), { requireAcceptanceFeedback: true, requireProgressPercent: true });
-  assert.equal(noRepair?.reviews?.[1].noRepairReason, "该失败已由后续独立交付覆盖");
-  assert.equal(noRepair?.reviews?.[1].subtaskIds, undefined);
-  assert.deepEqual(noRepair?.independentSubtaskIds, ["sub-independent"]);
+  assert.equal(noRepair, null);
+
+  const modelAuthoredRepair = parseLoopPlusDecision(JSON.stringify({
+    ...base,
+    reviews: [
+      passed("event-pass"),
+      { ...failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"), subtaskIds: ["sub-fail-a"] },
+      passed("event-mid"),
+      failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"),
+    ],
+    subtasks: [subtask("sub-fail-a"), subtask("sub-independent")],
+    independentSubtaskIds: ["sub-independent"],
+  }), { requireAcceptanceFeedback: true, requireProgressPercent: true });
+  assert.equal(modelAuthoredRepair, null);
 
   const duplicated = parseLoopPlusDecision(JSON.stringify({
     ...unlinked,
     reviews: [
       passed("event-pass"),
-      { reviewEventId: "event-fail-a", acceptance: "failed", reason: "编译失败", subtaskIds: ["sub-fail-a"] },
+      failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"),
       passed("event-mid"),
-      { reviewEventId: "event-fail-b", acceptance: "failed", reason: "终态缺失", noRepairReason: "不再返工" },
+      { ...failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"), noRepairReason: "不再返工" },
     ],
     subtasks: [subtask("sub-fail-a"), subtask("sub-independent")],
     independentSubtaskIds: ["sub-fail-a", "sub-independent"],
@@ -1186,9 +1187,9 @@ test("failed reviews without repair linkage stay rejected, including duplicate i
     ...base,
     reviews: [
       passed("event-pass"),
-      { reviewEventId: "event-fail-a", acceptance: "failed", reason: "编译失败", noRepairReason: "不返工", subtaskIds: ["sub-fail-a"] },
+      { ...failed("event-fail-a", "编译失败", "修复编译错误并重跑构建。"), noRepairReason: "不返工", subtaskIds: ["sub-fail-a"] },
       passed("event-mid"),
-      { reviewEventId: "event-fail-b", acceptance: "failed", reason: "终态缺失", subtaskIds: ["sub-fail-b"] },
+      { ...failed("event-fail-b", "终态缺失", "补齐终态处理并运行对应回归。"), subtaskIds: ["sub-fail-b"] },
     ],
     subtasks: [subtask("sub-fail-a"), subtask("sub-fail-b")],
   }), { requireAcceptanceFeedback: true, requireProgressPercent: true });
@@ -1202,7 +1203,7 @@ test("a multi-event acceptance batch is confirmed in order and includes the user
     pendingUserMessages: ["cover the queued failure"],
     view: view({
       currentReview: review("event-live-42", "sub-current"),
-      reviewQueue: [review("event-queued-7", "sub-queued")],
+      reviewQueue: [{ ...review("event-queued-7", "sub-queued"), outcome: "failed" as const }],
       visibleReviewCount: 2,
     }),
   }));
@@ -1217,10 +1218,16 @@ test("a multi-event acceptance batch is confirmed in order and includes the user
   assert.equal(Object.prototype.hasOwnProperty.call(accept, "reviewEventId"), false);
   const parsed = parseLoopPlusDecision(JSON.stringify(accept));
   assert.deepEqual(parsed?.reviewEventIds, ["event-live-42", "event-queued-7"]);
-  assert.deepEqual(parsed?.reviews, [
-    { reviewEventId: "event-live-42", acceptance: "passed", reason: "实现符合需求且验证证据通过" },
-    { reviewEventId: "event-queued-7", acceptance: "failed", reason: "用例失败，需先修复断言", subtaskIds: ["sub-queued"] },
+  assert.deepEqual(parsed?.reviews?.map((item) => ({
+    reviewEventId: item.reviewEventId,
+    acceptance: item.acceptance,
+    reason: item.reason,
+    repairGuidance: item.repairGuidance,
+  })), [
+    { reviewEventId: "event-live-42", acceptance: "passed", reason: "实现符合需求且验证证据通过", repairGuidance: undefined },
+    { reviewEventId: "event-queued-7", acceptance: "failed", reason: "执行未完成，需按失败检查修复", repairGuidance: "读取本事件报告，修复失败检查指出的问题并执行对应复验。" },
   ]);
+  assert.equal(parsed?.reviews?.every((item) => item.checks?.length === 6), true);
   assert.equal(parseLoopPlusDecision(JSON.stringify({
     ...accept,
     reviewEventId: "event-live-42",
@@ -1331,16 +1338,16 @@ test("reviews three evidence pairs but submits six distinct checks", () => {
       visibleReviewCount: 1,
     }),
   }));
-  assert.match(prompt, /For each non-cancelled event, review these three pairs\. Read shared evidence once/);
-  assert.match(prompt, /dispatched work \+ unauthorized changes: .*diff against all requested work.*out-of-scope edit/);
-  assert.match(prompt, /contracts \+ omissions and regressions: .*affected callers.*omissions, regressions and edge cases/);
-  assert.match(prompt, /tests \+ artifacts: .*actual test and startup results.*A passing test or build does not prove startup/);
+    assert.match(prompt, /For each non-cancelled event, review these three pairs\. Read shared evidence once/);
+  assert.match(prompt, /dispatched work \+ unauthorized changes: .*subtask's assigned requirements.*Missing work or unauthorized edits fail/);
+  assert.match(prompt, /contracts \+ omissions and regressions: .*affected callers.*broken contract or regression blocks acceptance.*style preference/);
+  assert.match(prompt, /tests \+ artifacts: .*all user\/project-required checks.*docs-only edit needs no launch.*changed entry point does/);
   assert.match(prompt, /accept\.reviews is required/);
   assert.match(prompt, /Do not mark a successful event failed because another event fails or launches a subtask/);
-  assert.match(prompt, /Return blocked, confirming nothing, only when no safe independent work or live dependency can advance the goal/);
-  const completed = parseExample(extractProtocolExamples(prompt), "completed");
-  assert.deepEqual(completed.acceptance?.checks.map((check) => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
-  assert.equal(completed.acceptance?.checks.every((check) => check.passed === true), true);
+  assert.match(prompt, /Return blocked only when the evidence shows why the remaining goal cannot advance/);
+  const accepted = parseExample(extractProtocolExamples(prompt), "accept");
+  assert.deepEqual(accepted.reviews?.[0]?.checks?.map((check) => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
+  assert.equal(accepted.reviews?.[0]?.checks?.every((check) => check.passed === true), true);
 });
 
 test("injects the confirmed acceptance plan into every main prompt kind without touching the fixed checklist", () => {
@@ -1372,8 +1379,9 @@ test("injects the confirmed acceptance plan into every main prompt kind without 
     fixedChecklistNames.forEach((name) => {
       assert.match(prompt, new RegExp(name));
     });
-    assert.match(prompt, /all six named checks, each with its own passed and brief evidence-backed detail/);
-    assert.match(prompt, /Explain genuine non-applicability\. Mark applicable but unverified checks false/);
+    assert.match(prompt, /all six named checks and its own evidence-backed detail/);
+    assert.match(prompt, /genuinely inapplicable baseline check, set passed=true and cite the scope evidence/);
+    assert.match(prompt, /failed or unverified applicable check is passed=false/);
     assert.match(prompt, /Do not implement or repair that dispatched work yourself/);
   }
 });
@@ -1495,7 +1503,11 @@ test("Loop+ main prompts keep the frozen helper context and exclude late events"
   const embedded = helperContextFromPrompt(prompt);
   assert.deepEqual(embedded, buildLoopPlusDecisionHelperPromptContext(frozen));
   assert.equal(embedded.v, 1);
-  assert.deepEqual(embedded.reviews, frozenReviews.map((item) => ({ eventId: item.eventId, subtaskId: item.subtaskId })));
+  assert.deepEqual(embedded.reviews, frozenReviews.map((item) => ({
+    eventId: item.eventId,
+    subtaskId: item.subtaskId,
+    outcome: item.outcome,
+  })));
   assert.equal(embedded.reviews.some((item) => item.eventId === late.eventId), false);
   assert.deepEqual(embedded.reportEventIds, reports);
   assert.equal(embedded.reportEventIds.includes("report-late"), false);
@@ -1515,6 +1527,8 @@ test("Loop+ main prompts keep the frozen helper context and exclude late events"
   assert.match(section, /Do not add late events/);
   assert.match(section, /stderr names the field to correct/);
   assert.match(section, /return that stdout unchanged/);
+  assert.match(section, /through the final closing brace/);
+  assert.match(section, /tool display is truncated/);
   assert.match(section, /cannot execute tools at all/);
   assert.match(section, /tool permission and capability this CLI already has/);
   assert.match(section, /Do not copy those JSON checks/);

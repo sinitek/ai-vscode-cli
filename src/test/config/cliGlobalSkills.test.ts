@@ -169,27 +169,62 @@ test.describe("cli global skills", { concurrency: false }, () => {
     });
   });
 
-  test("copies a skill and rejects an existing target without touching the source", async () => {
+  test("replaces an existing skill directory without touching the source or other skills", async () => {
     await withTempHome(async (homeDir) => {
       const sourceRoot = path.join(homeDir, ".grok", "skills");
       const targetRoot = path.join(homeDir, ".codex", "skills");
-      await writeSkill(sourceRoot, "shared", "from grok");
-      await writeSkill(targetRoot, "shared", "keep target");
-      await assert.rejects(() => copyCliSkill("grok", "shared", "codex"), {
-        message: t("skill.global.targetExists", { name: "shared" }),
-      });
-      assert.equal(await fs.promises.readFile(path.join(targetRoot, "shared", "marker.txt"), "utf8"), "shared-marker");
-      assert.equal(fs.existsSync(path.join(sourceRoot, "shared", "SKILL.md")), true);
+      const source = await writeSkill(sourceRoot, "shared", "from grok");
+      const target = await writeSkill(targetRoot, "shared", "old target");
+      const sibling = await writeSkill(targetRoot, "unrelated", "keep this");
+      const sourceContent = await fs.promises.readFile(path.join(source, "SKILL.md"), "utf8");
+      await fs.promises.writeFile(path.join(target, "old-only.txt"), "old content");
 
-      await fs.promises.rm(path.join(targetRoot, "shared"), { recursive: true });
       const copied = await copyCliSkill("grok", "shared", "codex");
       assert.deepEqual(copied.skills.map((skill) => skill.name), ["shared"]);
       assert.equal(copied.directory, sourceRoot);
-      assert.equal(await fs.promises.readFile(path.join(targetRoot, "shared", "marker.txt"), "utf8"), "shared-marker");
-      assert.equal(fs.existsSync(path.join(sourceRoot, "shared", "SKILL.md")), true);
+      assert.equal(await fs.promises.readFile(path.join(target, "SKILL.md"), "utf8"), sourceContent);
+      assert.equal(await fs.promises.readFile(path.join(target, "marker.txt"), "utf8"), "shared-marker");
+      assert.equal(await fs.promises.readFile(path.join(source, "SKILL.md"), "utf8"), sourceContent);
+      assert.equal(await fs.promises.readFile(path.join(sibling, "marker.txt"), "utf8"), "unrelated-marker");
+      assert.equal(fs.existsSync(path.join(target, "old-only.txt")), false);
+      assert.deepEqual((await fs.promises.readdir(targetRoot)).sort(), ["shared", "unrelated"]);
       await assert.rejects(() => copyCliSkill("grok", "shared", "grok"), {
         message: t("skill.global.samePlatform"),
       });
+    });
+  });
+
+  test("replaces a target symlink while keeping its external skill", async () => {
+    await withTempHome(async (homeDir) => {
+      const source = await writeSkill(path.join(homeDir, ".grok", "skills"), "shared", "new skill");
+      const external = await writeSkill(homeDir, "external-skill", "external skill");
+      const targetRoot = await openCliSkillsDirectory("codex");
+      const target = path.join(targetRoot, "shared");
+      await fs.promises.symlink(external, target, process.platform === "win32" ? "junction" : "dir");
+
+      await copyCliSkill("grok", "shared", "codex");
+
+      assert.equal((await fs.promises.lstat(target)).isDirectory(), true);
+      assert.equal(
+        await fs.promises.readFile(path.join(target, "SKILL.md"), "utf8"),
+        await fs.promises.readFile(path.join(source, "SKILL.md"), "utf8"),
+      );
+      assert.match(await fs.promises.readFile(path.join(external, "SKILL.md"), "utf8"), /external skill/);
+      assert.deepEqual(await fs.promises.readdir(targetRoot), ["shared"]);
+    });
+  });
+
+  test("keeps a skill reachable when the source already links to the target", async () => {
+    await withTempHome(async (homeDir) => {
+      const target = await writeSkill(path.join(homeDir, ".codex", "skills"), "shared", "shared skill");
+      const sourceRoot = await openCliSkillsDirectory("grok");
+      const source = path.join(sourceRoot, "shared");
+      await fs.promises.symlink(target, source, process.platform === "win32" ? "junction" : "dir");
+
+      const copied = await copyCliSkill("grok", "shared", "codex");
+
+      assert.equal(copied.skills[0]?.description, "shared skill");
+      assert.equal((await fs.promises.lstat(target)).isDirectory(), true);
     });
   });
 
@@ -283,9 +318,7 @@ test.describe("cli global skills", { concurrency: false }, () => {
       assert.equal(listed.displayDirectory, root);
       assert.deepEqual(listed.skills.map((skill) => skill.name), ["portable"]);
       assert.equal(await fs.promises.readFile(path.join(root, "portable", "marker.txt"), "utf8"), "portable-marker");
-      await assert.rejects(() => copyCliSkill("claude", "portable", "opencode"), {
-        message: t("skill.global.targetExists", { name: "portable" }),
-      });
+      await copyCliSkill("claude", "portable", "opencode");
       assert.equal(await fs.promises.readFile(path.join(root, "portable", "marker.txt"), "utf8"), "portable-marker");
 
       const copied = await copyCliSkill("opencode", "portable", "codex");
@@ -445,14 +478,14 @@ test.describe("cli global skills", { concurrency: false }, () => {
         assert.equal(await installCliSkillDirectory("dsh", "demo", path.join(replacement, "demo")), "installed");
         assert.equal(fs.existsSync(path.join(root, "demo", "old-note.txt")), false);
         assert.match(await fs.promises.readFile(path.join(root, "demo", "SKILL.md"), "utf8"), /replaced/);
-        assert.equal(fs.existsSync(path.join(root, ".demo.sinitek-replacing")), false);
+        assert.deepEqual(await fs.promises.readdir(root), ["demo"]);
       } finally {
         await fs.promises.rm(replacement, { recursive: true, force: true });
       }
     });
   });
 
-  test("rolls back a failed DSH skill replacement and does not leak secrets", async () => {
+  test("keeps the installed skill when copying or installing its replacement fails and redacts secrets", async () => {
     if (process.platform === "win32") {
       return;
     }
@@ -465,11 +498,11 @@ test.describe("cli global skills", { concurrency: false }, () => {
       await fs.promises.writeFile(path.join(root, "demo", "marker.txt"), "original-marker", "utf8");
       // Unix socket paths have a small byte limit; macOS os.tmpdir() can exceed it.
       const source = await fs.promises.mkdtemp(path.join("/tmp", "sinitek-dsh-skill-fail-"));
+      process.env.GROK_HOME = source;
       const socketName = `blocked-${secret}.sock`;
       const server = net.createServer();
       try {
-        const sourceSkill = path.join(source, "demo");
-        await writeSkill(sourceSkill, "nested", "ignored");
+        const sourceSkill = await writeSkill(path.join(source, "skills"), "demo");
         await fs.promises.writeFile(
           path.join(sourceSkill, "SKILL.md"),
           `---\ndescription: next\n---\n${secret}\n`,
@@ -480,15 +513,20 @@ test.describe("cli global skills", { concurrency: false }, () => {
           server.listen(path.join(sourceSkill, socketName), () => resolve());
         });
         assert.equal((await fs.promises.lstat(path.join(sourceSkill, socketName))).isSocket(), true);
-        await assert.rejects(
+        for (const replace of [
           () => installCliSkillDirectory("dsh", "demo", sourceSkill),
-          (error: Error) => {
+          () => copyCliSkill("grok", "demo", "dsh"),
+        ]) {
+          await assert.rejects(replace, (error: Error) => {
             assert.match(error.message, /socket/i);
             assert.equal(error.message.includes(secret), false);
             assert.match(error.message, /\[redacted\]/);
             return true;
-          },
-        );
+          });
+          assert.match(await fs.promises.readFile(path.join(root, "demo", "SKILL.md"), "utf8"), /original/);
+          assert.equal(await fs.promises.readFile(path.join(root, "demo", "marker.txt"), "utf8"), "original-marker");
+          assert.deepEqual(await fs.promises.readdir(root), ["demo"]);
+        }
       } finally {
         try {
           await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -498,10 +536,7 @@ test.describe("cli global skills", { concurrency: false }, () => {
       }
       assert.equal(server.listening, false);
       assert.equal(fs.existsSync(source), false);
-      assert.match(await fs.promises.readFile(path.join(root, "demo", "SKILL.md"), "utf8"), /original/);
-      assert.equal(await fs.promises.readFile(path.join(root, "demo", "marker.txt"), "utf8"), "original-marker");
       assert.equal(fs.existsSync(path.join(root, "demo", socketName)), false);
-      assert.equal(fs.existsSync(path.join(root, ".demo.sinitek-replacing")), false);
       assert.equal(fs.existsSync(path.join(homeDir, ".claude", "skills")), false);
       assert.equal(fs.existsSync(path.join(homeDir, ".codex", "skills")), false);
       assert.equal(fs.existsSync(path.join(homeDir, ".grok", "skills")), false);

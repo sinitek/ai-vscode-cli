@@ -172,6 +172,8 @@ test("unified acceptance pins one executable and isolated build for every native
   assert.equal(process.env.CODEX_COMMAND, originalCommand);
   assert.deepEqual(state.calls[0], { command: "npm", args: ["run", "build"], env: undefined });
   const native = state.calls.filter((call) => call.args.includes("--live"));
+  const regressionRun = state.calls.find((call) => call.args.includes("--test"));
+  assert.equal(regressionRun?.env?.CODEX_REVIEW_TEST_EXECUTABLE, state.command);
   assert.equal(native.length, 4);
   for (const call of native) {
     assert.equal(call.command, process.execPath);

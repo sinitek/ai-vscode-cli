@@ -1055,16 +1055,95 @@ test("Kimi dispose stops the child tree and blocks further prompts", async () =>
   assert.ok(fake.signalCode === null || signals.length >= 0);
 });
 
-test("department disposal waits for close and retains shutdown escalation across repeated observations", async () => {
+for (const reentry of ["repeated dispose", "late child error"] as const) {
+  test(`Kimi preserves one POSIX escalation after ${reentry} and waits for close`, async () => {
+    const fake = new FakeKimi();
+    const signals: Array<NodeJS.Signals | number> = [];
+    const { runner } = createRunner(fake, {
+      command: process.execPath,
+      platform: "linux",
+      shutdownGraceMs: 10,
+      killTreeImpl: (child, signal) => {
+        assert.equal(child, fake);
+        signals.push(signal);
+        return signal !== "SIGTERM";
+      },
+    });
+    await runner.start();
+    runner.dispose();
+    if (reentry === "repeated dispose") runner.dispose();
+    else fake.emit("error", new Error("late IPC error"));
+
+    let waitersFinished = 0;
+    const first = runner.disposeAndWait().then(() => { waitersFinished += 1; });
+    const second = runner.disposeAndWait().then(() => { waitersFinished += 1; });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    assert.equal(waitersFinished, 0);
+
+    fake.signalCode = "SIGKILL";
+    fake.emit("exit", null, "SIGKILL");
+    await Promise.resolve();
+    assert.equal(waitersFinished, 0);
+    fake.emit("close", null, "SIGKILL");
+    await Promise.all([first, second]);
+    runner.dispose();
+    assert.equal(waitersFinished, 2);
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  });
+}
+
+test("Kimi stops signalling on early exit and keeps waiting for close", async () => {
   const fake = new FakeKimi();
-  const created = createRunner(fake, { shutdownGraceMs: 10 });
-  await created.runner.start();
+  const { runner, signals } = createRunner(fake, {
+    command: process.execPath, platform: "linux", shutdownGraceMs: 10,
+  });
+  await runner.start();
   let closed = false;
-  const first = created.runner.disposeAndWait().then(() => { closed = true; });
-  const second = created.runner.disposeAndWait();
-  await new Promise(resolve => setTimeout(resolve, 25));
+  const waiting = runner.disposeAndWait().then(() => { closed = true; });
+  fake.emit("exit", 0, null);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(signals, ["SIGTERM"]);
   assert.equal(closed, false);
-  assert.ok(created.signals.includes("SIGKILL"));
-  fake.exitCode = 0; fake.emit("close", 0, null);
-  await Promise.all([first, second]); assert.equal(closed, true);
+  fake.emit("close", 0, null);
+  await waiting;
+  assert.equal(closed, true);
+});
+
+for (const pid of [-7, 2.5]) {
+  test(`Kimi skips signal requests for invalid PID ${pid} and waits for close`, async () => {
+    const fake = new FakeKimi();
+    fake.pid = pid;
+    const { runner, signals } = createRunner(fake, {
+      command: process.execPath, platform: "linux", shutdownGraceMs: 10,
+    });
+    await runner.start();
+    let closed = false;
+    const waiting = runner.disposeAndWait().then(() => { closed = true; });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(fake.stdin.writableEnded, true);
+    assert.equal(closed, false);
+    fake.emit("close", 0, null);
+    await waiting;
+
+    assert.equal(closed, true);
+    assert.deepEqual(signals, []);
+  });
+}
+
+test("Kimi requests Windows termination once across repeated disposal and waiters", async () => {
+  const fake = new FakeKimi();
+  const { runner, signals } = createRunner(fake, {
+    command: process.execPath, platform: "win32", shutdownGraceMs: 10,
+  });
+  await runner.start();
+  const first = runner.disposeAndWait();
+  runner.dispose();
+  const second = runner.disposeAndWait();
+  fake.emit("error", new Error("late IPC error"));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.deepEqual(signals, ["SIGKILL"]);
+  fake.emit("close", null, "SIGKILL");
+  await Promise.all([first, second]);
+  assert.deepEqual(signals, ["SIGKILL"]);
 });

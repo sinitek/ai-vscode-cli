@@ -9,6 +9,7 @@ import vm = require("node:vm");
 import { installVscodeMock } from "../vscodeMock";
 import { createLoopOrchestrationHost } from "../../extensionHost/loopOrchestration";
 import { createConfigApplyQueue } from "../../config/configApplyQueue";
+import { isLoopPlusWakeEnabled } from "../../loopPlusInterruptionSource";
 
 installVscodeMock();
 import {
@@ -19,11 +20,9 @@ import {
 import { createPromptParallelRuntimeHost } from "../../extensionHost/promptParallelRuntime";
 import { shouldCloseLoopPlusParentGateBeforeAbort } from "../../extensionHost/promptRunRuntime";
 import type { OpenCodeRuntimePreparation } from "../../extensionHost/promptExecutionShared";
-import type { LoopPlusPromptTarget } from "../../extensionHost/loopPlusOrchestration";
 import type { LoopTaskUserStopSource } from "../../loopTaskStore";
 import { attachConversationTabLoopSchedulingMode } from "../../sessionTabs";
 import type { ConversationTabSummary } from "../../webview/types";
-import { createLoopPlusRuntimeFixture } from "./fixtures/loopPlusRuntimeFixture";
 
 function readSource(...relativePath: string[]): string {
   return fs.readFileSync(path.join(process.cwd(), ...relativePath), "utf8");
@@ -297,7 +296,6 @@ test("original Loop runtime restoration reuses ready main and cross-CLI subtask 
   assert.equal(await runtime.applyConfigById("codex", "explicit-config"), "applied");
   assert.deepEqual(calls[2], { cli: "codex", configId: "explicit-config" });
 });
-
 test("extension delegates Loop, parallel, one-shot, and interactive prompt runtime wiring to extensionHost hosts", () => {
   const extensionSource = readSource("src", "extension.ts");
 
@@ -315,7 +313,7 @@ test("extension delegates Loop, parallel, one-shot, and interactive prompt runti
   assert.match(extensionSource, /function runLoopSubtasksBatchWithRetry\([\s\S]*requireLoopOrchestrationHost\(\)\.runLoopSubtasksBatchWithRetry/);
   const autoRepairStart = extensionSource.indexOf("await promptAutoRepairController.run(promptInput, target, {");
   assert.notEqual(autoRepairStart, -1);
-  const executeEnd = extensionSource.indexOf("isTargetCurrent:", autoRepairStart);
+  const executeEnd = extensionSource.indexOf("\n      isTargetCurrent:", autoRepairStart);
   assert.ok(executeEnd > autoRepairStart);
   const autoRepairExecuteSource = extensionSource.slice(autoRepairStart, executeEnd);
   assert.match(autoRepairExecuteSource, /await promptAutoRepairController\.run\(promptInput, target, \{/);
@@ -358,24 +356,28 @@ test("scheduled tasks resolve their interactive mode from the selected task conf
 
 test("keeps a persisted running Loop main task stoppable without a direct runner", () => {
   const parsed = parseTypeScript("extension.ts", readSource("src", "extension.ts"));
-  const stopFunctions = ["stopRunForTab", "resolveLoopPlusParentStopContext", "stopLoopPlusParent", "stopLoopPlusInvocationRunner"];
+  const stopFunctions = ["stopRunForTab", "resolveLoopPlusParentStopContext", "resolveConversationTabRunContext", "stopLoopPlusParent", "stopLoopPlusInvocationRunner"];
   const javascript = ts.transpileModule([
     ...stopFunctions.map((name) => requireFunction(parsed, name, "extension.ts").getText(parsed)),
     "stopRunForTab;",
   ].join("\n"), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
-  const tab = { id: "main-tab" };
+  const tab = { id: "main-tab", cli: "codex", sessionId: "main-session" };
   const taskId = "persisted-main";
 
   for (const schedulingMode of ["event_driven", "classic"] as const) {
     const effects: string[] = [];
     const stop = vm.runInNewContext(javascript, {
+      isLoopPlusWakeEnabled,
       getConversationTabById: (tabId: string) => tabId === tab.id ? tab : null,
+      activeWorkspaceKey: "workspace",
+      getConversationTabSessionIdForCli: () => tab.sessionId,
       resolveConversationTabLoopContext: (target: typeof tab) => {
         assert.equal(target, tab);
         return { taskRole: "main", loopTaskId: taskId };
       },
       readLoopTaskRecord: (id: string) => id === taskId ? { status: "running", schedulingMode } : null,
       loopPlusRuntimeAdapter: null,
+      loopMainQuestionQueue: { cancelCompaction: () => undefined },
       loopPlusParentGateDepth: 0,
       shouldCloseLoopPlusParentGateBeforeAbort,
       getLoopPlusOrchestrationHost: () => ({ stopParent: (id: string) => effects.push(`close-parent:${id}`) }),

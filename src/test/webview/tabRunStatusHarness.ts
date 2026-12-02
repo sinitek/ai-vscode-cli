@@ -88,7 +88,7 @@ export function createRunStatusHarness() {
       "isErrorMessage", "syncTabErrorFromMessage", "isTabRunning", "isConversationTabRunning", "setTabErrored", "isTabErrored",
       "isHiddenRetryQueuedMessage", "isHiddenRetryStartedMessage", "getTabRunStartedAt", "shouldHandleTabScopedEvent",
       "normalizeLoopTaskRole", "normalizeLoopTaskId", "getLoopMetaForTabSummary", "isLoopMainTab",
-      "startConversationTabRunningFlow", "stopConversationTabRunningFlow", "syncRunningStateForActiveTab",
+      "applyConversationTabRunningFlows", "syncRunningStateForActiveTab",
     ]],
     [VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI, [
       "updateRunningState", "updateRunWait", "syncPromptSubmissionWait", "settlePromptSubmission",
@@ -131,7 +131,7 @@ export function createRunStatusHarness() {
     activate: (tabId: string) => {
       activeTabId = tabId;
       sandbox.state.conversationTabs.activeTabId = tabId;
-      vm.runInContext("updateRunningState(isTabRunning(getActiveConversationTabId()), { preserveRunArtifacts: true })", context);
+      vm.runInContext("syncRunningStateForActiveTab()", context);
     },
     reset: (tabId: string) => vm.runInContext(`resetConversationRuntimeState(${JSON.stringify(tabId)})`, context),
     prune: (tabIds: string[]) => vm.runInContext(`pruneConversationRuntimeStates(${JSON.stringify(tabIds)})`, context),

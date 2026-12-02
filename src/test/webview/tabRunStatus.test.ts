@@ -1,8 +1,7 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  selectActiveConversationTabRunningFlowIds,
-  selectStaleConversationTabRunningFlowIds,
+  projectConversationTabRunningFlow,
   type ConversationTabRunningFlowCheck,
 } from "../../conversationTabRunningFlow";
 import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
@@ -33,8 +32,11 @@ test("a new user message clears an earlier completion summary immediately", () =
 
 test("host reconciliation restores a live subtask without retaining a historical completion", () => {
   const harness = createRunStatusHarness();
+  harness.setTabSummary("background", { loopTaskId: "parent", loopTaskRole: "subtask" });
   harness.hydrate("background", [{ role: "system", content: "任务已完成，执行 00:10" }]);
-  harness.send({ type: "runningConversationTabsReconciled", startTabIds: ["background"], stopTabIds: [] });
+  harness.send({ type: "runningConversationTabsReconciled", tabs: [projectConversationTabRunningFlow({
+    tabId: "background", loopTaskId: "parent", taskRole: "subtask", task: null, activeRun: { loopTaskId: "parent" },
+  })] });
   assert.equal(harness.tabState("background").running, true);
   assert.equal(harness.runtime("background").lastRunStatus, "start");
   assert.equal(harness.runtime("background").lastRunStatusMessage, "");
@@ -44,15 +46,14 @@ test("host reconciliation restores a background main tab between CLI turns witho
   const harness = createRunStatusHarness();
   const task = { id: "loop-task", status: "running" };
   const checks: ConversationTabRunningFlowCheck[] = [
-    { tabId: "background", task, taskRole: "main", hasLoopTaskOwner: true, activeRun: null },
+    { tabId: "background", loopTaskId: task.id, task, taskRole: "main", hasLoopTaskOwner: true, activeRun: null },
     { tabId: "idle-subtask", task, taskRole: "subtask", hasLoopTaskOwner: true, activeRun: null },
   ];
   harness.setTabSummary("background", { loopTaskId: task.id, loopTaskRole: "main", loopTaskStatus: "stopped" });
   harness.setTabSummary("idle-subtask", { loopTaskId: task.id, loopTaskRole: "subtask" });
   const reconcile = () => harness.send({
     type: "runningConversationTabsReconciled",
-    startTabIds: selectActiveConversationTabRunningFlowIds(checks),
-    stopTabIds: selectStaleConversationTabRunningFlowIds(checks),
+    tabs: checks.map(projectConversationTabRunningFlow),
   });
 
   task.status = "stopped";
@@ -64,18 +65,59 @@ test("host reconciliation restores a background main tab between CLI turns witho
   assert.equal(harness.tabState("active").running, false);
   assert.equal(harness.tabState("idle-subtask").running, false);
 
+  harness.run("background", "start");
+  harness.run("background", "end");
+  assert.equal(harness.tabState("background").running, true);
+  checks[0].task = null;
+  reconcile();
+  assert.equal(harness.tabState("background").running, true);
+  assert.equal(harness.runtime("background").lastRunStatus, "end");
+  assert.equal(harness.elements.stopRun.disabled, true);
+  harness.activate("background");
+  harness.run("background", "start");
+  harness.run("background", "end");
+  assert.equal(harness.elements.stopRun.disabled, false);
+
+  checks[0].task = task;
   task.status = "completed";
   reconcile();
   assert.equal(harness.tabState("background").running, false);
+  assert.equal(harness.elements.stopRun.disabled, true);
 });
 
 test("a delayed poll cannot stop a newer run but a fresh host push can", () => {
   const harness = createRunStatusHarness();
   harness.send({ type: "runStatus", tabId: "background", status: "start", startedAt: 200 });
-  const stop = { type: "runningConversationTabsReconciled", startTabIds: [], stopTabIds: ["background"] };
+  const stop = { type: "runningConversationTabsReconciled", tabs: [projectConversationTabRunningFlow({
+    tabId: "background", task: null, activeRun: null,
+  })] };
   harness.send({ ...stop, requestedAt: 100 });
   assert.equal(harness.tabState("background").running, true);
   harness.send(stop);
+  assert.equal(harness.tabState("background").running, false);
+});
+
+test("a late parent projection cannot restart a tab rebound to a different task", () => {
+  const harness = createRunStatusHarness();
+  harness.setTabSummary("background", { loopTaskRole: "main", loopTaskId: "new", loopTaskRunning: false });
+  harness.send({ type: "runningConversationTabsReconciled", tabs: [projectConversationTabRunningFlow({
+    tabId: "background", loopTaskId: "old", taskRole: "main", hasLoopTaskOwner: true,
+    task: null, activeRun: { loopTaskId: "old" },
+  })] });
+  assert.equal(harness.tabState("background").running, false);
+});
+
+test("a fresh main snapshot wins over an earlier idle check and missing message metadata", () => {
+  const harness = createRunStatusHarness();
+  const binding = { loopTaskId: "parent", loopTaskRole: "main" };
+  harness.setTabSummary("background", { ...binding, loopTaskRunning: false });
+  harness.send({ type: "runningConversationTabsReconciled", tabs: [projectConversationTabRunningFlow({
+    tabId: "background", loopTaskId: binding.loopTaskId, taskRole: "main", task: null, activeRun: null,
+  })] });
+  harness.context.loopMetaByTabId.background = null;
+  harness.setTabSummary("background", { ...binding, loopTaskRunning: true });
+  assert.equal(harness.tabState("background").running, true);
+  harness.setTabSummary("background", { ...binding, loopTaskRunning: false, loopTaskStatus: "running" });
   assert.equal(harness.tabState("background").running, false);
 });
 

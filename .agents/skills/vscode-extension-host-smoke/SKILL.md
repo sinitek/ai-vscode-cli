@@ -24,6 +24,8 @@ Launch the installed app binary (not the `code` shell shim) in a new process gro
 --extensionTestsPath=<temporary-test-entry> <temporary-workspace>
 ```
 
+On macOS also pass `--use-mock-keychain` to the app binary on **every launch**, including installed VSIX scenarios and restarts. For Node runners, spread `smokeSecretStorageArgs()` from `scripts/fixtures/vscode_smoke_args.cjs` into the app arguments. It supplies in-memory VS Code SecretStorage and, on macOS, Chromium's mock keychain. With a fresh HOME, a native login keychain request can otherwise open the macOS reset and password dialogs. Verify changes by repeating the previously affected launch with two fresh profiles and checking the system log for `loginKC:queryCreate` and `loginKC:showPasswordUI` during the runs.
+
 The test entry must use the real `vscode` API, assert the isolated HOME/workspace, wait for the extension ID and confirm `isActive` and `extensionPath` before checking `vscode.commands.getCommands(true)` and executing the intended entry command. For the chat panel, execute `sinitek-cli-tools.openPanel`; then inspect the workbench DevTools target from this same process and assert the expected visible panel element, not just command completion. Poll only this run's test marker, DevTools endpoint, and logs with a bounded timeout. Record the process ID and correlate it with the Extension Host PID in the isolated host logs. For an example of isolated automatic activation and cleanup, see `launchExtensionHost` in `scripts/loop_plus_protocol_regression_smoke.cjs`; use a separate visible-element assertion for the chat panel.
 
 ### Isolation evidence
@@ -79,7 +81,7 @@ The host exited 0. Its process group was already empty, so no signal was sent. R
 
 ## Verified Loop+ group continue
 
-On November 27, 2026, the same macOS 15.6.1 arm64 host, installed VS Code 1.144.0, and Node 24.22.2 covered one Loop+ group-chat continue from the real workbench. Reuse the no-acceptance tab-close evidence above and the deterministic protocol scenarios; do not rerun them only to restate them. `resume-idempotent` still calls resume directly and does not operate the Webview.
+On November 27, 2026, the same macOS 15.6.1 arm64 host, installed VS Code 1.144.0, and Node 24.22.2 covered one Loop+ group-chat continue from the real workbench. Reuse the no-acceptance tab-close evidence above and the deterministic protocol scenarios; do not rerun them only to restate them. `protocol-unbounded-recovery` checks five automatic protocol corrections and the stop gate; it does not operate the Webview.
 
 Reproduce with an interactive macOS GUI session:
 

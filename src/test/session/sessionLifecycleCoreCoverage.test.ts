@@ -543,6 +543,27 @@ test("主任务中断在首条助手回复前时，只有原主任务能保留�
   } finally { harness.cleanup(); }
 });
 
+test("首轮系统消息转草稿时只交接本标签所属主任务的临时会话", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const tab = harness.state.tabs[0];
+    const sources: string[] = [];
+    for (const taskId of ["other-leader", "original-leader"]) {
+      const sessionId = `local_${taskId}`;
+      tab.sessionId = sessionId;
+      tab.sessionIdByCli = { [tab.cli]: sessionId };
+      harness.state.store[tab.cli] = { currentId: sessionId, sessions: [createRecord(sessionId)] };
+      harness.controller.saveSessionMessages(tab.cli, sessionId, [{ ...createMessage("seed", "system", "组长任务已启动"),
+        taskRole: "main", loopTaskId: "original-leader" }]);
+      assert.equal(harness.controller.prepareSessionForPromptRun(tab.cli, sessionId, tab.id, {
+        loopMainTaskId: taskId, onLoopMainDraft: (source) => sources.push(source),
+      }), null);
+      assert.equal(tab.sessionId, null);
+    }
+    assert.deepEqual(sources, ["local_original-leader"]);
+  } finally { harness.cleanup(); }
+});
+
 test("automatic command repair forces a fresh session even when previous history is healthy", () => {
   const harness = createLifecycleHarness();
   try {

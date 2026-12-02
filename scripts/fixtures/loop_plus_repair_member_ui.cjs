@@ -17,6 +17,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { smokeSecretStorageArgs } = require("./vscode_smoke_args.cjs");
 
 const repo = path.resolve(__dirname, "../..");
 const playwrightModule = process.env.PLAYWRIGHT_MODULE || "/tmp/zq-playwright-smoke/node_modules/playwright";
@@ -644,7 +645,7 @@ exports.run = async () => {
       LOOP_PLUS_REPAIR_MEMBER_READY: path.join(root, "host-ready.json"),
       LOOP_PLUS_REPAIR_MEMBER_RESULT: path.join(root, "scenario-result.json"),
     });
-    const args = ["--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust", "--use-inmemory-secretstorage",
+    const args = ["--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust", ...smokeSecretStorageArgs(),
       `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", "--remote-allow-origins=*",
       `--user-data-dir=${path.join(root, "user-data")}`, `--extensions-dir=${path.join(root, "extensions")}`,
       `--extensionDevelopmentPath=${product}`, `--extensionTestsPath=${testEntry}`, path.join(root, "workspace")];

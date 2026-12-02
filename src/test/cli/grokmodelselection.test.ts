@@ -19,6 +19,8 @@ const {
   getOpenCodeRoleModelFromStore,
   getSelectedCliModelFromStore,
   getSelectedLoopCliModelFromStore,
+  getSelectedLoopFrontendThinkingFromStore,
+  getSelectedLoopFullstackThinkingFromStore,
   getSelectedLoopThinkingModeFromStore,
   moveCliModelInStore,
   renameCliModelInStore,
@@ -26,6 +28,8 @@ const {
   selectCliModelInStore,
   setCliModelLoopRoleInStore,
   setOpenCodeRoleModelInStore,
+  setSelectedLoopFrontendThinkingInStore,
+  setSelectedLoopFullstackThinkingInStore,
   setSelectedLoopThinkingModeInStore,
 } = require("../../modelSelectionStore") as typeof import("../../modelSelectionStore");
 const {
@@ -180,6 +184,48 @@ test("stores Grok loop role models per config and keeps Codex, OpenCode, and Cla
   assert.equal(state.loopOptionsByCli?.opencode, undefined);
   assert.equal(state.selectedLoopByCli?.claude, undefined);
   assert.equal(state.loopOptionsByCli?.claude, undefined);
+});
+
+test("same-name and case-only model renames keep role settings and reject conflicts without side effects", () => {
+  const profile = "grok-config";
+  let store = ensureCliModelStore({ thinkingByCliAndModel: { grok: { "Grok-Model": "medium", Taken: "low" } } });
+  store = selectCliModelInStore(store, "grok", "Taken", profile);
+  store = selectCliModelInStore(store, "grok", "Grok-Model", profile);
+  store = selectCliLoopModelInStore(store, "grok", "main", "Grok-Model", profile);
+  store = setCliModelLoopRoleInStore(store, "grok", "Grok-Model", "subtask", false, profile).store;
+  store = setSelectedLoopThinkingModeInStore(store, "grok", "main", "Grok-Model", "off", profile);
+  store = setSelectedLoopFrontendThinkingInStore(store, profile, "Grok-Model", "low");
+  store = setSelectedLoopFullstackThinkingInStore(store, profile, "Grok-Model", "high");
+  store = selectCliModelInStore(store, "grok", "Grok-Model", "other-grok-config");
+  store = selectCliModelInStore(store, "grok", "Taken", "other-grok-config");
+
+  const snapshot = structuredClone(store);
+  const conflict = renameCliModelInStore(store, "grok", "grok-model", "taken", profile);
+  assert.equal(conflict.renamedModel, null);
+  assert.deepEqual(conflict.store, snapshot);
+  assert.deepEqual(store, snapshot);
+
+  for (const nextName of ["Grok-Model", "GROK-MODEL"]) {
+    const renamed = renameCliModelInStore(store, "grok", "grok-model", nextName, profile);
+    assert.equal(renamed.renamedModel, nextName);
+    assert.equal(getSelectedCliModelFromStore(renamed.store, "grok", profile), nextName);
+    assert.equal(getSelectedLoopCliModelFromStore(renamed.store, "grok", "main", profile), nextName);
+    assert.deepEqual(getCliModelLoopRoleFlagsFromStore(renamed.store, "grok", nextName, profile), { main: true, subtask: false });
+    assert.equal(getSelectedLoopThinkingModeFromStore(renamed.store, "grok", "main", nextName, profile), "off");
+    assert.equal(getSelectedLoopFrontendThinkingFromStore(renamed.store, profile, nextName), "low");
+    assert.equal(getSelectedLoopFullstackThinkingFromStore(renamed.store, profile, nextName), "high");
+    assert.equal(renamed.store.thinkingByCliAndModel.grok?.[nextName], "medium");
+    store = renamed.store;
+  }
+  const deleted = deleteCliModelFromStore(store, "grok", "grok-model", profile);
+  assert.deepEqual(deleted.thinkingByCliAndModel, store.thinkingByCliAndModel);
+  assert.equal(deleted.thinkingByCliAndModel.grok?.["Grok-Model"], "medium");
+  assert.deepEqual(getManagedModelOptionsForCliFromStore(deleted, "grok", "other-grok-config"), ["Grok-Model", "Taken"]);
+
+  const renamedToShared = renameCliModelInStore(deleted, "grok", "taken", "Grok-Model", profile);
+  assert.equal(renamedToShared.renamedModel, "Grok-Model");
+  assert.deepEqual(renamedToShared.store.thinkingByCliAndModel, deleted.thinkingByCliAndModel);
+  assert.equal(getSelectedCliModelFromStore(renamedToShared.store, "grok", "other-grok-config"), "Taken");
 });
 
 function createPromptDeps(cli: CliName) {

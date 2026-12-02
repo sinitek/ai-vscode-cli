@@ -343,6 +343,30 @@ function createTarget(overrides: Partial<PromptRunTarget> = {}): PromptRunTarget
   };
 }
 
+for (const activeDraft of [null, "local_display-draft"] as const) {
+  test(`首轮在原生 ID 到达时同时接回原主任务和标签草稿 ${activeDraft ?? "空"}`, async (context) => {
+    const source = "local_leader-seed";
+    const { CodexInteractiveRunner } = require("../../interactive/codexRunner") as typeof import("../../interactive/codexRunner");
+    context.mock.method(CodexInteractiveRunner.prototype, "runStreamed", async (_prompt: string, handlers: CodexStreamHandlers) => {
+      if (activeDraft) harness.tabs.get("tab-1")!.sessionId = activeDraft;
+      handlers.onThreadId("thread-default");
+      handlers.onAssistantDelta("[final_answer] 完成", { codexFinalAnswer: true });
+    });
+    const target = createTarget({ sessionId: null });
+    const bound: unknown[][] = [];
+    const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
+      resolveInteractiveSessionForResume: async (_cli, sessionId) => { assert.equal(sessionId, null); return sessionId; },
+      bindOrdinaryLoopMainSession: (...args) => { bound.push(args); },
+    } });
+    await harness.host.runPromptInteractive(createPromptInput({ taskRole: "main", loopTaskId: "original" }), target, {
+      loopMainDraftSessionId: source,
+    });
+    const expectedSources = activeDraft ? [activeDraft, source] : [source];
+    assert.deepEqual(harness.migratedSessions, expectedSources.map(localSessionId => ({ cli: target.cli, localSessionId, targetSessionId: "thread-default" })));
+    assert.deepEqual(bound, [["original", target.cli, source, "thread-default"]]);
+  });
+}
+
 test("Loop+ completion text receives the current subtask reply before messages are flushed", async () => {
   const reply = "[final_answer] 本轮子任务已执行完成";
   const harness = createInteractiveRuntimeHarness({
@@ -366,7 +390,6 @@ test("Loop+ completion text receives the current subtask reply before messages a
   }), createTarget());
   assert.ok(harness.persistedMessages.at(-1)?.messages.some((message) => message.content === "子任务执行结束，等待主任务验收。"));
 });
-
 test("交互子任务开始时群聊可读到当前 attempt，停止后移除运行证据", async () => {
   const entered = createDeferred();
   const finish = createDeferred();
@@ -394,7 +417,6 @@ test("交互子任务开始时群聊可读到当前 attempt，停止后移除运
   }
   assert.deepEqual(harness.taskRecords.map(record => record.status), ["stopped"]);
 });
-
 test("a second tab stops and closes the previous same-session owner before continuing with a new cwd", async () => {
   const started = createDeferred();
   const finish = createDeferred();
@@ -794,7 +816,7 @@ test("original Codex turn rejects a different local profile before fingerprint c
       _handlers: CodexStreamHandlers, _observer: unknown, original: OriginalCodexThreadTurn) => {
       assert.equal(original.threadId, "original-thread");
       assert.equal(original.codexConfigEvidence, originalCodexEvidence);
-      const prepared = original.preparePrompt();
+      const prepared = await original.preparePrompt();
       configId = "other-profile";
       prepared.commit();
       sent.push(prepared.prompt);
@@ -833,7 +855,7 @@ test("original Codex turn sends the committed prompt even when start notificatio
   let notificationReached = false;
   context.mock.method(CodexInteractiveRunner.prototype, "runStreamed", async (_prompt: string, handlers: CodexStreamHandlers,
     _observer: unknown, original: OriginalCodexThreadTurn) => {
-    const prepared = original.preparePrompt();
+    const prepared = await original.preparePrompt();
     prepared.commit();
     sent.push(prepared.prompt);
     prepared.afterSend();
@@ -1437,7 +1459,6 @@ test("interactive runtime host enables Codex default-mode user input for Vibe ru
 
   assert.deepEqual(harness.runStatusEvents.map((event) => event.status), ["start", "end"]);
 });
-
 test("interactive runtime host keeps Codex user input disabled when the global form is off", async () => {
   const harness = createInteractiveRuntimeHarness({
     humanInteractionEnabled: false,

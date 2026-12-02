@@ -243,6 +243,31 @@ test("runs Grok ACP over stdio without treating prompt completion as text", asyn
   assert.deepEqual(fake.signals, ["SIGTERM", "SIGKILL"]);
 });
 
+test("bounds Grok stderr retained for a failed interactive run", async () => {
+  const fake = new FakeGrok();
+  const runner = new GrokInteractiveRunner({
+    cwd: process.cwd(),
+    command: process.execPath,
+    env: { ...process.env, XAI_API_KEY: "set", GROK_HOME: await emptyGrokHome() },
+    model: "grok-4",
+    spawnImpl: () => fake as unknown as GrokChild,
+  });
+  await runner.start();
+  fake.promptResponse = () => undefined;
+  const pendingPrompt = runner.prompt("wait for process failure");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  fake.stderr.write(`EARLY-ERROR ${"x".repeat(200_000)}诊断尾部`);
+  fake.exitCode = 1;
+  fake.emit("close", 1, null);
+  await assert.rejects(pendingPrompt, (error: Error) => {
+    assert.ok(Buffer.byteLength(error.message, "utf8") < 9 * 1024);
+    assert.equal(error.message.endsWith("诊断尾部"), true);
+    assert.equal(error.message.includes("EARLY-ERROR"), false);
+    return true;
+  });
+  runner.dispose();
+});
+
 
 async function emptyGrokHome(): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), "grok-empty-"));

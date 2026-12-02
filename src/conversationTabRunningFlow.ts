@@ -22,11 +22,16 @@ export type ConversationTabRunningFlowRun = {
 
 export type ConversationTabRunningFlowCheck = {
   tabId: string;
+  loopTaskId?: string | null;
   task: ConversationTabRunningFlowTask | null;
   taskRole?: "main" | "subtask" | null;
   hasLoopTaskOwner?: boolean;
   activeRun: ConversationTabRunningFlowRun | null;
 };
+
+export function isConversationTabMainTaskRunning(status: string | null, hasOwner: boolean): boolean {
+  return hasOwner && (status === null || status === "running");
+}
 
 const FINISHED_LOOP_TASK_STATUSES = new Set(["completed", "stopped", "error", "needs-review"]);
 
@@ -96,36 +101,15 @@ export function shouldClearConversationTabRunningFlow(
   return runTaskId === check.task.id;
 }
 
-function hasActiveLoopTaskRun(check: ConversationTabRunningFlowCheck): boolean {
-  const loopTaskId = typeof check.activeRun?.loopTaskId === "string"
-    ? check.activeRun.loopTaskId.trim()
-    : "";
-  return loopTaskId.length > 0;
-}
-
-export function shouldStartConversationTabRunningFlow(
-  check: ConversationTabRunningFlowCheck,
-): boolean {
-  if (!check.tabId.trim()) {
-    return false;
+export function projectConversationTabRunningFlow(check: ConversationTabRunningFlowCheck) {
+  const loopTaskId = check.loopTaskId ?? check.task?.id ?? null;
+  const mainTaskRunning = check.taskRole === "main" && loopTaskId
+    ? isConversationTabMainTaskRunning(check.task?.status ?? null, check.hasLoopTaskOwner === true) : undefined;
+  let turn: "start" | "stop" | "keep" = "keep";
+  if (shouldClearConversationTabRunningFlow(check) || (mainTaskRunning !== undefined && !check.activeRun)) {
+    turn = "stop";
+  } else if (check.activeRun?.loopTaskId?.trim()) {
+    turn = "start";
   }
-  const hasOwner = check.hasLoopTaskOwner === true;
-  return (check.taskRole === "main" && check.task?.status === "running" && hasOwner)
-    || (hasActiveLoopTaskRun(check) && !shouldClearConversationTabRunningFlow(check));
-}
-
-export function selectActiveConversationTabRunningFlowIds(
-  checks: readonly ConversationTabRunningFlowCheck[],
-): string[] {
-  return checks
-    .filter((check) => shouldStartConversationTabRunningFlow(check))
-    .map((check) => check.tabId);
-}
-
-export function selectStaleConversationTabRunningFlowIds(
-  checks: readonly ConversationTabRunningFlowCheck[],
-): string[] {
-  return checks
-    .filter((check) => shouldClearConversationTabRunningFlow(check))
-    .map((check) => check.tabId);
+  return { tabId: check.tabId, loopTaskId, taskRole: check.taskRole ?? null, mainTaskRunning, turn };
 }

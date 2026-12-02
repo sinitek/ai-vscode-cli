@@ -70,7 +70,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     resolveConversationTabLoopContext: (tab) => ({ taskRole: tab.id === "main" ? "main" : "subtask", loopTaskId: id }),
     resolveLoopTaskSessionId: (target) => target.sessionId, isLoopTaskBlockedByMainAiFailureLimit: () => false,
     appendLoopMainSubChatSubtaskFinished: (_task, child) => { reports.push(child.id); },
-    closeConversationTabAndRefreshPanel: async () => { if (reconcileOnClose) host.markLoopTaskStoppedAfterRuntimeEnded(id); },
+    closeConversationTabAndRefreshPanel: async () => { if (reconcileOnClose) host.markLoopTaskStoppedAfterRuntimeEnded(store.readLoopTaskRecord(id)); },
   });
   host = createHost();
   return {
@@ -86,7 +86,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
 
 test("disk recovery preserves classic child links and wakes the parent after both manual continuations", async () => {
   const env = harness();
-  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.id);
+  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.read());
   assert.equal(env.read().runtimeInterrupted, true);
   assert.deepEqual(env.read().activeSubtaskIds, ["alpha", "beta"]);
   assert.deepEqual(env.read().subTasks.map((child) => child.status), ["blocked", "blocked"]);
@@ -103,6 +103,17 @@ test("disk recovery preserves classic child links and wakes the parent after bot
   assert.deepEqual(env.reports, ["alpha", "beta"]);
   env.releaseWake();
   await finished;
+});
+test("Loop+ 对账只允许停止观察到的版本，父记录不可读或已更新时保留运行态", () => {
+  const env = harness("event_driven");
+  const observed = env.read();
+  const changed = store.updateLoopTaskRecord(env.id, { loopPlusProgressPercent: 70 });
+  assert.ok(changed && changed.updatedAt > observed.updatedAt);
+  assert.equal(env.host.markLoopTaskStoppedAfterRuntimeEnded(null), null);
+  assert.equal(env.host.markLoopTaskStoppedAfterRuntimeEnded(observed), null);
+  assert.equal(env.read().status, "running");
+  assert.equal(env.read().runtimeInterrupted, undefined);
+  assert.equal(env.read().loopPlusProgressPercent, 70);
 });
 
 test("classic completion survives the close-tab refresh gap and concurrent duplicate notifications", async () => {
@@ -121,7 +132,7 @@ test("classic completion survives the close-tab refresh gap and concurrent dupli
 
 test("a manual child completion does not revive an explicitly stopped classic parent", async () => {
   const env = harness();
-  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.id);
+  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.read());
   assert.equal(env.read().userStopSource, undefined);
   env.host.markLoopTaskStoppedByUser(env.id, "group-chat");
   assert.equal(env.read().runtimeInterrupted, undefined);
@@ -162,7 +173,7 @@ function plusHost(env: ReturnType<typeof harness>) {
 
 test("Loop+ reconstructs from disk on child completion, reports once and preserves its interrupted sibling", async () => {
   const env = harness("event_driven");
-  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.id);
+  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.read());
   const plus = plusHost(env);
   assert.equal(plus.host.notifySubtaskContinuation(env.id, "alpha", "completed", "恢复后的真实结果", plus.recovery), true);
   await new Promise((resolve) => setImmediate(resolve));
@@ -184,22 +195,24 @@ test("Loop+ can receive a cold completion before panel state reconciliation", ()
   assert.equal(env.read().subTasks.find((child) => child.id === "alpha")?.status, "completed");
 });
 
-test("explicit Loop+ parent continuation retains cold reservations instead of fabricating stopped results", () => {
+test("explicit Loop+ parent continuation queues cold reservations for main acceptance", () => {
   const env = harness("event_driven");
   const plus = plusHost(env);
   plus.host.tryRun(plus.recovery.input, plus.recovery.target, { resumeTaskId: env.id, resumeRequested: true });
-  assert.deepEqual(createLoopPlusScheduler({ snapshot: env.read().loopPlus }).snapshot().running.map((item) => item.subtaskId), ["alpha", "beta"]);
+  const snapshot = createLoopPlusScheduler({ snapshot: env.read().loopPlus }).snapshot();
+  assert.deepEqual(snapshot.running, []);
+  assert.deepEqual([snapshot.currentReview, ...snapshot.reviewQueue].filter(Boolean).map(item => item?.subtaskId), ["alpha", "beta"]);
+  assert.equal(snapshot.currentReview?.outcome, "unconfirmed");
   assert.deepEqual(plus.reports, []);
   assert.deepEqual(env.read().subTasks.map((child) => child.status), ["blocked", "blocked"]);
 });
 
 test("cold Loop+ notifications refuse explicit stops, completed parents, invalid snapshots and closed attempts", () => {
-  for (const scenario of ["stopped", "completed", "invalid", "closed", "failure-limit"] as const) {
+  for (const scenario of ["stopped", "completed", "invalid", "closed"] as const) {
     const env = harness("event_driven");
     if (scenario === "stopped") env.host.markLoopTaskStoppedByUser(env.id, "group-chat");
     if (scenario === "completed") store.updateLoopTaskRecord(env.id, { status: "completed" });
     if (scenario === "invalid") store.updateLoopTaskRecord(env.id, { loopPlus: { version: "invalid" } });
-    if (scenario === "failure-limit") store.updateLoopTaskRecord(env.id, { mainAiFailureLimitReached: true });
     if (scenario === "closed") {
       const scheduler = createLoopPlusScheduler({ snapshot: env.read().loopPlus });
       scheduler.finish({ subtaskId: "alpha", attemptId: "alpha-1", outcome: "completed" });
@@ -210,6 +223,16 @@ test("cold Loop+ notifications refuse explicit stops, completed parents, invalid
     assert.deepEqual(plus.reports, []);
     assert.deepEqual(plus.mains, []);
   }
+});
+
+test("cold Loop+ notifications ignore a legacy main failure-limit marker", async () => {
+  const env = harness("event_driven");
+  store.updateLoopTaskRecord(env.id, { mainAiFailureLimitReached: true });
+  const plus = plusHost(env);
+  assert.equal(plus.host.notifySubtaskContinuation(env.id, "alpha", "completed", "已完成", plus.recovery), true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(plus.reports, ["alpha-1"]);
+  assert.equal(plus.mains.length, 1);
 });
 
 test("a real host process killed after dispatch leaves recoverable Loop+ completion and sibling state", { timeout: 10_000 }, async () => {
@@ -245,7 +268,7 @@ test("a real host process killed after dispatch leaves recoverable Loop+ complet
     worker.kill("SIGKILL");
     await exited;
     const restored = env.createHost();
-    restored.markLoopTaskStoppedAfterRuntimeEnded(env.id);
+    restored.markLoopTaskStoppedAfterRuntimeEnded(env.read());
     const plus = plusHost(env);
     assert.equal(plus.host.notifySubtaskContinuation(env.id, "alpha", "completed", "强制退出后继续完成", plus.recovery), true);
     assert.equal(env.read().subTasks.find((child) => child.id === "alpha")?.status, "completed");

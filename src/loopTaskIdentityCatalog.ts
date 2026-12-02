@@ -23,9 +23,9 @@ export const LOOP_TASK_IDENTITY_UPDATE_RETRIES = 3;
 const readLockWaitMs = LOOP_TASK_IDENTITY_UPDATE_WAIT_MS;
 const lockPollMs = 5;
 const inside = (root: string, file: string) => file === root || file.startsWith(`${root}${path.sep}`);
-type IdentityCatalogUnavailable = "identity-lock-present" | "identity-catalog-unavailable";
+export type IdentityCatalogUnavailable = "identity-lock-present" | "identity-catalog-unavailable";
 
-function isLoopTaskIdentityLockContention(error: unknown): boolean {
+export function isLoopTaskIdentityLockContention(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   const ioError = error as NodeJS.ErrnoException;
   return ioError.code === "EEXIST" && ioError.syscall === "open" && ioError.path === lockFile;
@@ -184,7 +184,7 @@ export function initializeLoopTaskIdentityCatalog(
   });
 }
 
-export type LoopTaskIdentityLocations = { available: false } | {
+export type LoopTaskIdentityLocations = { available: false; reason?: IdentityCatalogUnavailable } | {
   available: true;
   locations: ReadonlyMap<string, readonly string[]>;
 };
@@ -195,9 +195,17 @@ export type LoopTaskIdentityLocations = { available: false } | {
  */
 export function locateLoopTaskIdentities(taskIds: readonly string[]): LoopTaskIdentityLocations {
   try {
-    if (!waitForTransactionLock()) return { available: false };
-    const snapshot = read();
-    if (!snapshot) return { available: false };
+    const deadline = performance.now() + readLockWaitMs;
+    let snapshot: Snapshot | null;
+    for (;;) {
+      if (!waitForTransactionLock(deadline)) return { available: false, reason: "identity-lock-present" };
+      const before = fs.statSync(catalogFile, { bigint: true });
+      snapshot = read(true);
+      const after = fs.statSync(catalogFile, { bigint: true });
+      if (!fs.existsSync(lockFile) && sameCatalogPublication(before, after)) break;
+      if (performance.now() >= deadline) return { available: false };
+    }
+    if (!snapshot?.ready) return { available: false };
     const locations = new Map<string, string[]>(taskIds.map((id) => [id, []]));
     for (const [file, ids] of Object.entries(snapshot.files)) {
       for (const id of ids) locations.get(id)?.push(file);
@@ -205,11 +213,16 @@ export function locateLoopTaskIdentities(taskIds: readonly string[]): LoopTaskId
     for (const [id, files] of locations) {
       if (!files.length && Object.prototype.hasOwnProperty.call(snapshot.owned, id)) files.push(snapshot.owned[id]);
     }
-    return waitForTransactionLock() ? { available: true, locations } : { available: false };
+    return { available: true, locations };
   } catch { return { available: false }; }
 }
 
-export function locateLoopTaskIdentity(taskId: string): { available: false } | { available: true; files: string[] } {
+function sameCatalogPublication(before: fs.BigIntStats, after: fs.BigIntStats): boolean {
+  return before.dev === after.dev && before.ino === after.ino && before.size === after.size
+    && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+
+export function locateLoopTaskIdentity(taskId: string): { available: false; reason?: IdentityCatalogUnavailable } | { available: true; files: string[] } {
   const result = locateLoopTaskIdentities([taskId]);
   return result.available ? { available: true, files: [...result.locations.get(taskId)!] } : result;
 }
@@ -481,8 +494,7 @@ export function readKnownOrdinaryLoopTaskIdentity<T>(
         if (!snapshot) return null;
         const captured = capture(snapshot);
         const after = fs.statSync(catalogFile, { bigint: true });
-        return before.ino !== 0n && before.dev === after.dev && before.ino === after.ino
-          && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs ? captured : null;
+        return before.ino !== 0n && sameCatalogPublication(before, after) ? captured : null;
       } finally { fs.closeSync(fd); }
     }
     return locked(() => capture(read()));

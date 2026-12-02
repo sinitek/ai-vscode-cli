@@ -2,33 +2,46 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 
 import { deriveLoopPlusDecisionContract, type LoopPlusDecisionContractInput } from "../../loopPlusDecisionContract";
-import { parseLoopPlusDecision, type LoopPlusDecision } from "../../loopPlusDecision";
+import { parseLoopPlusDecision, parseLoopPlusDecisionForFrozenInput, type LoopPlusDecision } from "../../loopPlusDecision";
+import { loopPlusHelperParserOptions } from "../../loopPlusDecisionHelper";
 import { createLoopPlusScheduler, type LoopPlusScheduler, type LoopPlusSubtaskSpec } from "../../loopPlusScheduler";
-import { buildLoopPlusMainModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
+import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+import { buildLoopPlusDecisionHelperPromptContext, buildLoopPlusMainModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
 import { loopPlusDecisionStrategyFor, type LoopPlusDecisionStrategyPort } from "../../extensionHost/loopPlusDecisionStrategies";
 
 function spec(subtaskId: string, requiresAcceptance = true, dependsOn: string[] = []): LoopPlusSubtaskSpec {
   return { subtaskId, attemptId: `${subtaskId}-1`, requiresAcceptance, dependsOn, writeFiles: [`src/${subtaskId}.ts`] };
 }
 
+function failedV2AcceptanceChecks() {
+  return loopPlusAcceptanceChecksFixture({ contracts: { passed: false } });
+}
+
+type TestDecisionInput = LoopPlusDecisionContractInput & Pick<LoopPlusMainPromptContext, "acceptancePolicyVersion">;
+
 function inputFor(
   scheduler: LoopPlusScheduler,
-  overrides: Partial<LoopPlusDecisionContractInput> = {},
-): LoopPlusDecisionContractInput {
+  overrides: Partial<TestDecisionInput> = {},
+): TestDecisionInput {
+  const view = scheduler.wait().view;
+  const snapshot = scheduler.snapshot();
+  const acceptancePolicyVersion = snapshot.currentReview?.acceptancePolicyVersion
+    ?? snapshot.reviewQueue.find((item) => item.acceptancePolicyVersion !== undefined)?.acceptancePolicyVersion;
   return {
-    view: scheduler.wait().view,
+    view,
     maxConcurrency: scheduler.snapshot().maxConcurrency,
     acceptanceEventIds: [],
     reportEventIds: [],
+    ...(acceptancePolicyVersion !== undefined ? { acceptancePolicyVersion } : {}),
     ...overrides,
   };
 }
 
 function examplesFor(
-  input: LoopPlusDecisionContractInput,
+  input: TestDecisionInput,
   overrides: Partial<LoopPlusMainPromptContext> = {},
 ): Map<string, LoopPlusDecision> {
-  const prompt = buildLoopPlusMainModelPrompt({
+  const context: LoopPlusMainPromptContext = {
     taskId: "contract-task",
     rootPrompt: "Implement the requested change and verify each requirement.",
     taskStoreFile: ".tmp/task.json",
@@ -38,11 +51,13 @@ function examplesFor(
     supplementalRequirements: [],
     ...input,
     ...overrides,
-  });
+  };
+  const prompt = buildLoopPlusMainModelPrompt(context);
+  const options = loopPlusHelperParserOptions(buildLoopPlusDecisionHelperPromptContext(context));
   const examples = new Map<string, LoopPlusDecision>();
   for (const match of prompt.matchAll(/LOOP_PLUS_PROTOCOL_EXAMPLE ([a-z]+)\n```json\n([\s\S]*?)\n```/g)) {
-    const decision = parseLoopPlusDecision(match[2]);
-    assert.ok(decision, `parser rejected ${match[1]}`);
+    const { decision, rejectionReason } = parseLoopPlusDecisionForFrozenInput(match[2], options);
+    assert.ok(decision, `parser rejected ${match[1]}: ${rejectionReason}`);
     assert.equal(decision.status, match[1]);
     examples.set(match[1], decision);
   }
@@ -52,6 +67,7 @@ function examplesFor(
 
 function strategyHarness(scheduler: LoopPlusScheduler) {
   const misses: string[] = [];
+  const diagnostics: string[] = [];
   let finished = false;
   const port: LoopPlusDecisionStrategyPort = {
     queueView() {
@@ -73,6 +89,7 @@ function strategyHarness(scheduler: LoopPlusScheduler) {
     },
     protocolMiss(_held, _reason, diagnostic) {
       misses.push(diagnostic?.reasonCode ?? "protocol");
+      diagnostics.push(JSON.stringify(diagnostic ?? { reasonCode: "protocol" }));
       return "stop";
     },
     markDecisionAccepted() {},
@@ -93,14 +110,32 @@ function strategyHarness(scheduler: LoopPlusScheduler) {
         dependsOn: item.dependsOn,
       })));
     },
-    submitReviewBatch(ids, verdicts) { return scheduler.submitReviewBatch(ids, verdicts); },
+    submitReviewBatch(ids, verdicts) {
+      if (!Array.isArray(verdicts)) return scheduler.submitReviewBatch(ids, verdicts);
+      const snapshot = scheduler.snapshot();
+      const frozenItems = [snapshot.currentReview, ...snapshot.reviewQueue];
+      const versionedVerdicts = verdicts.map((verdict) => {
+        const frozen = frozenItems.find((item) => item?.eventId === verdict.eventId);
+        return {
+          ...verdict,
+          ...(frozen?.acceptancePolicyVersion !== undefined ? { acceptancePolicyVersion: frozen.acceptancePolicyVersion } : {}),
+          ...(frozen?.acceptanceEvidenceVersion === 1 ? {
+            acceptanceEvidenceVersion: 1 as const,
+            acceptancePlanResults: verdict.acceptancePlanResults ?? [],
+            expectedAcceptancePlanKeys: [],
+          } : {}),
+        };
+      });
+      const result = scheduler.submitReviewBatch(ids, versionedVerdicts);
+      if (!result.ok) diagnostics.push(JSON.stringify({ stage: "scheduler-submit", result }));
+      return result;
+    },
     requeueCurrentReview() { scheduler.requeueCurrentReview(); },
     promoteDecisionWork() { scheduler.promotePending(); },
     persistRunning() {},
     persistSnapshot() {},
     applyNextStepPlan() {},
     persistEstimatedRounds() {},
-    persistProgressPercent() {},
     noteWaiting() {},
     pauseForReview() {},
     armCloseout() {},
@@ -109,6 +144,7 @@ function strategyHarness(scheduler: LoopPlusScheduler) {
   };
   return {
     misses,
+    diagnostics,
     finished: () => finished,
     apply(decision: LoopPlusDecision, input: LoopPlusDecisionContractInput) {
       return loopPlusDecisionStrategyFor(decision.status)(port, {
@@ -126,7 +162,9 @@ for (const batchSize of [1, 4]) {
     const scheduler = createLoopPlusScheduler({ maxConcurrency: 6 });
     const tasks = Array.from({ length: batchSize }, (_, index) => spec(`batch-${index}`));
     scheduler.dispatch(tasks);
-    for (const task of tasks) scheduler.finish({ ...task, outcome: "completed" });
+    for (const [index, task] of tasks.entries()) {
+      scheduler.finish({ ...task, outcome: index === tasks.length - 1 ? "failed" : "completed" });
+    }
     const acceptanceEventIds = scheduler.prepareReviewBatch(4).items.map((item) => item.eventId);
     const before = scheduler.snapshot();
     for (const allowDispatchBeforeReview of [false, true]) {
@@ -137,10 +175,17 @@ for (const batchSize of [1, 4]) {
       assert.equal(examples.has("wait"), false);
       assert.equal(examples.has("steer"), false);
       const accept = examples.get("accept")!;
+      assert.equal(input.acceptancePolicyVersion, 2);
+      assert.ok(accept.reviews?.[0]?.checks?.[0]?.criteria);
       assert.deepEqual(accept.reviewEventIds ?? [accept.reviewEventId], acceptanceEventIds);
       assert.deepEqual(accept.reviews?.map((item) => item.reviewEventId), acceptanceEventIds);
+      const failedReviews = accept.reviews?.filter((item) => item.acceptance === "failed") ?? [];
+      assert.equal(failedReviews.length, 1);
+      assert.ok(failedReviews[0].repairGuidance);
+      assert.equal(failedReviews[0].subtaskIds, undefined);
       const repairs = accept.reviews?.flatMap((item) => item.subtaskIds ?? []) ?? [];
-      assert.deepEqual(repairs, [tasks.at(-1)!.subtaskId]);
+      assert.deepEqual(repairs, []);
+      assert.equal(accept.subtasks?.some((item) => item.id === tasks.at(-1)!.subtaskId), false);
       assert.deepEqual(new Set([...repairs, ...(accept.independentSubtaskIds ?? [])]), new Set(accept.subtasks?.map((item) => item.id)));
       if (allowDispatchBeforeReview) {
         const dispatch = examples.get("dispatch")!;
@@ -151,13 +196,20 @@ for (const batchSize of [1, 4]) {
       assert.deepEqual(scheduler.snapshot(), before);
     }
     const input = inputFor(scheduler, { acceptanceEventIds });
-    const completed = examplesFor(input).get("completed")!;
-    assert.ok(completed);
+    const afterFrozenReview = examplesFor(input);
+    assert.equal(afterFrozenReview.has("completed"), false);
     assert.equal(input.view.canComplete, false);
     const host = strategyHarness(scheduler);
-    host.apply(completed, input);
+    assert.equal(host.apply(afterFrozenReview.get("accept")!, input), "wait", host.diagnostics.join("; "));
+    const requiredRepairIds = scheduler.snapshot().seenAttempts
+      .filter((attempt) => attempt.repairRequired)
+      .map((attempt) => attempt.subtaskId);
+    assert.deepEqual(requiredRepairIds, [tasks.at(-1)!.subtaskId]);
+    const afterReview = inputFor(scheduler, { acceptanceEventIds, requiredRepairIds });
+    assert.equal(examplesFor(afterReview).has("completed"), false);
+    assert.equal(scheduler.complete().ok, false);
     assert.deepEqual(host.misses, []);
-    assert.equal(host.finished(), true);
+    assert.equal(host.finished(), false);
   });
 }
 
@@ -166,7 +218,11 @@ test("a full interrupted reservation offers a valid replacement dispatch and a s
   scheduler.dispatch([spec("prior")]);
   scheduler.finish({ ...spec("prior"), outcome: "completed" });
   const batch = scheduler.prepareReviewBatch(1);
-  scheduler.submitReviewBatch(batch.items.map(item => item.eventId), "passed");
+  const ids = batch.items.map(item => item.eventId);
+  assert.equal(scheduler.submitReviewBatch(ids, batch.items.map(item => ({
+    eventId: item.eventId, acceptance: "passed", reason: "前置交付已核验", checks: loopPlusAcceptanceChecksFixture(),
+    acceptancePlanResults: [], expectedAcceptancePlanKeys: [], acceptancePolicyVersion: item.acceptancePolicyVersion,
+  }))).ok, true);
   scheduler.dispatch([{ ...spec("old"), dependsOn: ["prior"] }]);
   const input = inputFor(scheduler, { interruptedSubtaskIds: ["old"] });
   const examples = examplesFor(input);
@@ -222,7 +278,18 @@ test("deferred runnable reservations can advance while failed dependencies requi
   scheduler.dispatch([source]);
   scheduler.finish({ ...source, outcome: "failed" });
   const batch = scheduler.prepareReviewBatch(4).items;
-  scheduler.submitReviewBatch(batch.map((item) => item.eventId), "failed");
+  assert.equal(scheduler.submitReviewBatch(batch.map((item) => item.eventId), batch.map((item) => ({
+    eventId: item.eventId,
+    acceptance: "failed" as const,
+    reason: "required delivery evidence is missing",
+    repairGuidance: "补齐交付证据并运行针对性复验。",
+    repairRequired: true as const,
+    acceptancePolicyVersion: item.acceptancePolicyVersion,
+    acceptanceEvidenceVersion: item.acceptanceEvidenceVersion,
+    checks: failedV2AcceptanceChecks(),
+    acceptancePlanResults: [],
+    expectedAcceptancePlanKeys: [],
+  }))).ok, true);
   scheduler.dispatch([spec("dependent", true, ["source"])]);
   const input = inputFor(scheduler);
   assert.equal(input.view.dependencyBlocks?.[0].reason, "failed");
@@ -253,18 +320,23 @@ test("a frozen report can close out after consumption but cannot turn failed-dep
   assert.deepEqual(host.misses, []);
 });
 
-test("required repair IDs survive an otherwise empty view and appear in the dispatch shape", () => {
+test("required repair IDs block completion without becoming model-dispatched subtasks", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   const source = spec("repair-source");
   scheduler.dispatch([source]);
   scheduler.finish({ ...source, outcome: "completed" });
   const ids = scheduler.prepareReviewBatch(4).items.map((item) => item.eventId);
-  scheduler.submitReviewBatch(ids, [{ eventId: ids[0], acceptance: "failed", reason: "Regression failed", repairRequired: true }]);
+  const review = scheduler.snapshot().currentReview!;
+  assert.equal(scheduler.submitReviewBatch(ids, [{ eventId: ids[0], acceptance: "failed", reason: "Regression failed", repairGuidance: "修复契约回归并重新验证。", repairRequired: true,
+    acceptancePolicyVersion: review.acceptancePolicyVersion,
+    ...(review.acceptanceEvidenceVersion === 1 ? { acceptanceEvidenceVersion: 1 as const, checks: failedV2AcceptanceChecks(),
+      acceptancePlanResults: [], expectedAcceptancePlanKeys: [] } : {}) }]).ok, true);
   const input = inputFor(scheduler, { requiredRepairIds: [source.subtaskId] });
   const examples = examplesFor(input);
+  assert.deepEqual(input.requiredRepairIds, [source.subtaskId]);
   assert.equal(examples.has("completed"), false);
   assert.equal(examples.has("wait"), false);
-  assert.equal(examples.get("dispatch")?.subtasks?.[0].id, source.subtaskId);
+  assert.equal(examples.get("dispatch")?.subtasks?.some((item) => item.id === source.subtaskId), false);
   const clean = examplesFor(inputFor(createLoopPlusScheduler({ maxConcurrency: 2 }))).get("completed")!;
   const host = strategyHarness(scheduler);
   host.apply(clean, input);
@@ -273,7 +345,7 @@ test("required repair IDs survive an otherwise empty view and appear in the disp
 });
 
 for (const late of ["review", "report", "message"] as const) {
-  test(`completion consumes the frozen prefixes and leaves a late ${late} pending`, () => {
+  test(`acceptance consumes only the frozen prefixes and leaves a late ${late} pending`, () => {
     const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
     const reviewed = spec("reviewed");
     const report = spec("report", false);
@@ -284,8 +356,8 @@ for (const late of ["review", "report", "message"] as const) {
     const reportEventIds = scheduler.wait().view.reportQueue!.map((item) => item.eventId);
     scheduler.enqueueUserMessage("frozen message");
     const frozenInput = inputFor(scheduler, { acceptanceEventIds, reportEventIds, pendingUserMessages: ["frozen message"] });
-    const completed = examplesFor(frozenInput).get("completed")!;
-    assert.ok(completed);
+    const accepted = examplesFor(frozenInput).get("accept")!;
+    assert.ok(accepted);
     if (late === "message") {
       scheduler.enqueueUserMessage("late message");
     } else {
@@ -296,8 +368,12 @@ for (const late of ["review", "report", "message"] as const) {
     const latest = inputFor(scheduler, frozenInput);
     latest.view = scheduler.wait().view;
     assert.equal(examplesFor(latest).has("completed"), false);
+    const completion = examplesFor(inputFor(createLoopPlusScheduler({ maxConcurrency: 4 }))).get("completed")!;
+    const rejectedCompletion = strategyHarness(scheduler);
+    assert.equal(rejectedCompletion.apply(completion, frozenInput), "stop");
+    assert.deepEqual(rejectedCompletion.misses, ["state.review_batch.mismatch"]);
     const host = strategyHarness(scheduler);
-    assert.equal(host.apply(completed, frozenInput), "continue");
+    assert.equal(host.apply(accepted, frozenInput), late === "message" ? "wait" : "continue", host.diagnostics.join("; "));
     assert.equal(host.finished(), false);
     assert.equal(scheduler.snapshot().completed, false);
     if (late === "message") assert.deepEqual(scheduler.wait().view.userMessageQueue, ["late message"]);
@@ -312,7 +388,7 @@ test("unconsumed messages, unknown events, failed outcomes and terminal parents 
   scheduler.enqueueUserMessage("new scope");
   assert.equal(examplesFor(inputFor(scheduler)).has("completed"), false);
   assert.equal(examplesFor(inputFor(scheduler, { pendingUserMessages: ["new scope"] })).has("completed"), true);
-  assert.equal(examplesFor(inputFor(scheduler, { acceptanceEventIds: ["unknown"], pendingUserMessages: ["new scope"] })).has("completed"), false);
+  assert.deepEqual([...examplesFor(inputFor(scheduler, { acceptanceEventIds: ["unknown"], pendingUserMessages: ["new scope"] })).keys()], ["blocked", "clarify"]);
   for (const outcome of ["failed", "stopped"] as const) {
     const failed = createLoopPlusScheduler({ maxConcurrency: 2 });
     const task = spec(outcome);

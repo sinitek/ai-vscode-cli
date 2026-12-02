@@ -1,4 +1,4 @@
-import { isLoopMainAiFailureLimitReached } from "./loopMainFailure";
+import { isLoopMainAiFailureLimitReached, isLoopMainStartupConfigLockTimeout } from "./loopMainFailure";
 import { resolveLoopSchedulingMode, type LoopTaskRecord } from "./loopTaskStore";
 import type { ChatMessage } from "./webview/types";
 
@@ -68,9 +68,11 @@ export function collectRecentLoopTaskIdsFromMessages(messages: readonly ChatMess
 }
 
 export function isLoopTaskResumable(
-  task: Pick<LoopTaskRecord, "status" | "mainAiFailureLimitReached">,
+  task: Pick<LoopTaskRecord, "status" | "schedulingMode" | "mainAiFailureLimitReached">,
 ): boolean {
-  return !isLoopMainAiFailureLimitReached(task)
+  const allowsEventDrivenFailureResume = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
+    && task.status !== "stopped";
+  return (allowsEventDrivenFailureResume || !isLoopMainAiFailureLimitReached(task))
     && (
       task.status === "needs-review"
       || task.status === "error"
@@ -80,15 +82,19 @@ export function isLoopTaskResumable(
 }
 
 export function isLoopTaskPromptResumeCandidate(
-  task: Pick<LoopTaskRecord, "status" | "schedulingMode" | "mainAiFailureLimitReached">,
+  task: Pick<LoopTaskRecord, "status" | "schedulingMode" | "mainAiFailureLimitReached" | "mainAiLastFailureCode" | "mainAiLastFailureMessage">,
   options: { hasCompleteCompletionMessages: boolean },
 ): boolean {
+  if (task.status === "needs-review" && isLoopMainStartupConfigLockTimeout(task)) {
+    return false;
+  }
   if (isLoopTaskResumable(task)) {
     return true;
   }
   return task.status === "completed"
-    && resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven"
-    && !options.hasCompleteCompletionMessages;
+    && !options.hasCompleteCompletionMessages
+    && (resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven"
+      || isLoopMainAiFailureLimitReached(task));
 }
 
 export function isLoopTaskSessionCompatible(

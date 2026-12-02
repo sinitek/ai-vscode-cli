@@ -390,6 +390,15 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
       .debug-toggle input {
         margin: 0;
       }
+      #loopPlusCloneReviewEnabled {
+        flex: none;
+        margin: 0;
+        cursor: pointer;
+      }
+      #loopPlusCloneReviewEnabled:focus-visible {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: 2px;
+      }
 
       .fixed-width-button {
         width: 60px;

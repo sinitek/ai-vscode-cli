@@ -24,7 +24,7 @@ import {
   type LoopPlusDecisionStrategyPort,
 } from "../../extensionHost/loopPlusDecisionStrategies";
 
-import { withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
+import { loopPlusAcceptanceChecksFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 
 const subtask: LoopSubtaskDecision = {
   id: "child-1",
@@ -193,9 +193,6 @@ function createPort(options: {
     },
     persistEstimatedRounds(value) {
       record("persistEstimatedRounds", [value.estimatedRemainingRounds]);
-    },
-    persistProgressPercent(value) {
-      record("persistProgressPercent", [value.progressPercent]);
     },
     noteWaiting(runningCount) {
       record("noteWaiting", [runningCount]);
@@ -551,7 +548,7 @@ test("accept rejects a batch whose reviews do not label every event", () => {
   ), "continue");
   assert.deepEqual(
     passedWithSubtask.calls.find((call) => call.name === "submitReviewBatch")?.args,
-    [["evt-1"], [{ eventId: "evt-1", acceptance: "passed" }]],
+    [["evt-1"], [{ eventId: "evt-1", acceptance: "passed", reason: "实现与证据均符合要求", checks: loopPlusAcceptanceChecksFixture() }]],
   );
   assert.equal(passedWithSubtask.calls.some((call) => call.name === "dispatchSubtasks"), true);
 });
@@ -567,7 +564,7 @@ test("accept marks a follow-up batch failed and commits controls only after subm
     decisionStep({ kind: "review", eventId: "evt-1", eventIds: ["evt-1"], userMessageCount: 3 }),
     decision("accept", {
       reviewEventId: "evt-1",
-      reviews: [{ reviewEventId: "evt-1", acceptance: "failed", noRepairReason: "已确认无需返工" }],
+      reviews: [{ reviewEventId: "evt-1", acceptance: "failed", repairGuidance: "修复失败检查并运行针对性复验。" }],
       subtasks: [subtask],
       controls: [closeControl],
       estimatedRemainingRounds: 2,
@@ -579,7 +576,6 @@ test("accept marks a follow-up batch failed and commits controls only after subm
     "previewControls",
     "submitReviewBatch",
     "acknowledgeUserMessages",
-    "persistProgressPercent",
     "dispatchSubtasks",
     "persistEstimatedRounds",
     "markDecisionAccepted",
@@ -587,8 +583,13 @@ test("accept marks a follow-up batch failed and commits controls only after subm
     "waitForInFlightWork",
     "queueView",
   ]);
-  assert.deepEqual(calls.find((call) => call.name === "submitReviewBatch")?.args, [["evt-1"], [{ eventId: "evt-1", acceptance: "failed", noRepairReason: "已确认无需返工" }]]);
-  assert.deepEqual(calls.find((call) => call.name === "persistProgressPercent")?.args, [23]);
+  assert.deepEqual(calls.find((call) => call.name === "submitReviewBatch")?.args, [["evt-1"], [{
+    eventId: "evt-1", acceptance: "failed", reason: "实现与证据均符合要求",
+    repairGuidance: "修复失败检查并运行针对性复验。", repairRequired: true,
+    checks: loopPlusAcceptanceChecksFixture({
+      "dispatched work": { passed: false, detail: "测试夹具记录了未满足的高优先级派发交付。" },
+    }),
+  }]]);
   assert.deepEqual(calls.find((call) => call.name === "persistEstimatedRounds")?.args, [2]);
   assert.deepEqual(calls.find((call) => call.name === "dispatchSubtasks")?.args, [[subtask], plan]);
   assert.equal(names(calls).includes("applyControls"), false);
@@ -619,7 +620,9 @@ test("accept waits on the scheduler view and arms closeout only when that view i
   });
   assert.equal(registry.accept(busy.port, step, accepted), "wait");
   assert.deepEqual(names(busy.calls).slice(-3), ["waitForInFlightWork", "queueView", "persistRunning"]);
-  assert.deepEqual(busy.calls.find((call) => call.name === "submitReviewBatch")?.args, [["evt-1"], [{ eventId: "evt-1", acceptance: "passed" }]]);
+  assert.deepEqual(busy.calls.find((call) => call.name === "submitReviewBatch")?.args, [["evt-1"], [{
+    eventId: "evt-1", acceptance: "passed", reason: "实现与证据均符合要求", checks: loopPlusAcceptanceChecksFixture(),
+  }]]);
   assert.equal(names(busy.calls).includes("armCloseout"), false);
 
   const idle = createPort({
@@ -898,7 +901,7 @@ test("dependency-only wait is a protocol miss before resetting retries; a valid 
   assert.equal(names(blocked.calls).includes("noteWaiting"), false);
   const accepted = createPort({ views: [view({ pendingCount: 1 })], inFlight: [{ runningCount: 0, pendingCount: 1, dependencyBlocks }] });
   assert.equal(registry.accept(accepted.port, decisionStep({ kind: "review", eventIds: ["failed-event"] }), decision("accept", {
-    reviewEventId: "failed-event", reviews: [{ reviewEventId: "failed-event", acceptance: "failed", reason: "failed validation", noRepairReason: "验证发现无需重新执行交付" }],
+    reviewEventId: "failed-event", reviews: [{ reviewEventId: "failed-event", acceptance: "failed", reason: "failed validation", repairGuidance: "Fix the failed validation and rerun the targeted check." }],
   })), "continue");
   assert.equal(names(accepted.calls).includes("protocolMiss"), false);
   assert.equal(names(accepted.calls).includes("persistRunning"), false);

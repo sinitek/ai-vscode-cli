@@ -93,11 +93,40 @@ test("batch identity lookup reads one current catalog and preserves duplicates, 
     assert.equal(reads,1);assert.equal(result.available,true);
     assert.deepEqual([...result.locations], [['duplicate',[ownedFile,ownedFile]],['shared',[ownedFile,other]],['retired',[ownedFile]],['ordinary',[other]],['unknown',[]],['__proto__',[]]]);
     fs.writeFileSync(path.join(directory,'transaction.lock'),'unknown');
-    assert.deepEqual(catalog.locateLoopTaskIdentities(['ordinary']),{available:false});
+    assert.deepEqual(catalog.locateLoopTaskIdentities(['ordinary']),{available:false,reason:'identity-lock-present'});
     assert.equal(reads,1,'locked catalog is not read');fs.unlinkSync(path.join(directory,'transaction.lock'));
     fs.writeFileSync(file,'broken');assert.deepEqual(catalog.locateLoopTaskIdentities(['ordinary']),{available:false});
     fs.unlinkSync(file);assert.deepEqual(catalog.locateLoopTaskIdentities(['ordinary']),{available:false});
   `], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+  try { assert.equal(child.status, 0, child.stdout + child.stderr); }
+  finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("identity lookup reads the newly published locations when the catalog changes during a read", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "identity-publication-read-"));
+  const child = spawnSync(process.execPath, ["-e", `
+    const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
+    const catalog = require(${JSON.stringify(require.resolve("../../loopTaskIdentityCatalog"))});
+    const directory = path.join(process.env.HOME, '.sinitek_cli', 'loop-task-identities');
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, 'catalog.json');
+    const owned = path.join(process.env.HOME, 'owned'), original = path.join(owned, 'original.json'), current = path.join(owned, 'current.json');
+    const snapshot = (ready, location) => JSON.stringify({ version: 1, ready, roots: [owned], owned: { director: location }, files: { [location]: ['director'] } });
+    const read = fs.readFileSync;
+    for (const ready of [false, true]) {
+      fs.writeFileSync(file, snapshot(ready, original));
+      fs.readFileSync = (name, ...args) => {
+        const bytes = read(name, ...args);
+        if (name === file) {
+          fs.readFileSync = read;
+          fs.writeFileSync(file + '.stage', snapshot(true, current));
+          fs.renameSync(file + '.stage', file);
+        }
+        return bytes;
+      };
+      assert.deepEqual(catalog.locateLoopTaskIdentity('director'), { available: true, files: [current] });
+    }
+  `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
   try { assert.equal(child.status, 0, child.stdout + child.stderr); }
   finally { fs.rmSync(home, { recursive: true, force: true }); }
 });

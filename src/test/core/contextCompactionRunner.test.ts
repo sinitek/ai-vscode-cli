@@ -697,7 +697,10 @@ for (const silent of [false, true]) {
     deps.getCurrentCli = () => "zcode";
     deps.getCliCommand = () => "zcode";
     deps.resolveInteractiveMappedId = () => "sess_zcode";
-    deps.sendPanelMessage = (message) => { messages.push(message); };
+    deps.interactiveRunnerManager.beginActiveRun = (cli, sessionId) => { events.push(`begin:${cli}:${sessionId}`); };
+    deps.interactiveRunnerManager.endActiveRun = (cli, sessionId) => { events.push(`end:${cli}:${sessionId}`); };
+    deps.upsertInteractiveMapping = (cli, sessionId, mappedId) => { events.push(`map:${cli}:${sessionId}:${mappedId}`); };
+    deps.sendPanelMessage = (message) => { events.push("panel"); messages.push(message); };
     deps.interactiveRunnerManager.getOrCreateZcodeRunner = (options) => {
       assert.equal(options.localSessionId, "sess_zcode");
       return {
@@ -712,11 +715,14 @@ for (const silent of [false, true]) {
     };
     const compacting = runContextCompactionWithDeps(deps, { silent });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(events, ["resume", "compact"]);
+    assert.deepEqual(events, ["begin:zcode:session-1", "resume", "compact"]);
     assert.equal(calls.appendSystemMessage, 0);
     assert.equal(calls.sendRunStatuses.some((status) => status.status === "end"), false);
     finishCompaction();
     assert.equal(await compacting, true);
+    assert.deepEqual(events, [
+      "begin:zcode:session-1", "resume", "compact", "map:zcode:session-1:sess_zcode", "panel", "end:zcode:session-1",
+    ]);
     assert.equal(calls.appendSystemMessage, 1);
     assert.deepEqual(messages, [{
       type: "contextTokenUsage", tabId: "tab-1", tokensInContextWindow: 7733,
@@ -834,12 +840,12 @@ function createStrategySelectionDeps(options: StrategySelectionOptions = {}) {
       getOrCreateCodexRunner: (runnerOptions) => {
         calls.codexRunnerOptions.push(runnerOptions);
         return {
-          compactThread: async () => {
+          compactThread: () => {
             calls.events.push("compact-thread");
             if (options.compactThread) {
               return options.compactThread();
             }
-            return { compacted: true, threadId: "thread-after-compact" };
+            return Promise.resolve({ compacted: true, threadId: "thread-after-compact" });
           },
           stopAndRebuild: () => {},
         } as never;
@@ -1057,6 +1063,7 @@ for (const isolated of [false, true]) {
     base.prepareKimiInteractiveLaunch = async () => ({ agentArgs: [], env: {}, modeId: "yolo", modelAlias: null, thinkingValue: null });
     base.interactiveRunnerManager.getOrCreateKimiCodeRunner = () => ({
       compactSession: (received: typeof handlers) => {
+        calls.events.push("kimi-compact-session");
         handlers = received;
         return new Promise((resolve) => { finish = resolve; });
       },
@@ -1069,9 +1076,11 @@ for (const isolated of [false, true]) {
     }) : base;
     const compacting = runContextCompactionWithDeps(deps);
     await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls.events, ["begin:kimi-code:session-1", "kimi-compact-session"]);
     tabState.sessionId = "replacement-session";
     finish({ compacted: true, sessionId: "session_kimi" });
     assert.equal(await compacting, false);
+    assert.deepEqual(calls.events, ["begin:kimi-code:session-1", "kimi-compact-session", "end:kimi-code:session-1"]);
     tabState.sessionId = "session-1";
     handlers.onTokenUsageUpdate?.({ tokensInContextWindow: 1, modelContextWindow: 262144 });
     assert.equal(base.resolveInteractiveMappedId("kimi-code", "session-1"), "session_kimi");
@@ -1223,6 +1232,46 @@ test("context compaction strategy registry selects Claude native compaction", as
   assert.deepEqual(calls.appendCompletionStatuses, ["end"]);
 });
 
+test("Claude fallback releases native compact and summary before entering the new session", async (t) => {
+  const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+  const { ClaudeInteractiveRunner } = require("../../interactive/claudeRunner") as typeof import("../../interactive/claudeRunner");
+  const { deps, calls } = createStrategySelectionDeps({
+    cli: "claude",
+    compactSession: async () => { throw new Error("unknown slash command /compact"); },
+  });
+  const getOriginalRunner = deps.interactiveRunnerManager.getOrCreateClaudeRunner;
+  deps.interactiveRunnerManager.getOrCreateClaudeRunner = (options) => {
+    const runner = getOriginalRunner(options);
+    runner.runForText = async () => {
+      calls.events.push("summarize");
+      return { sessionId: "mapped-1", text: "test summary" };
+    };
+    runner.dispose = () => { calls.events.push("dispose-original"); };
+    return runner;
+  };
+  t.mock.method(ClaudeInteractiveRunner.prototype, "runStreamed", async function (
+    this: InstanceType<typeof ClaudeInteractiveRunner>,
+    prompt: string,
+    handlers: Parameters<InstanceType<typeof ClaudeInteractiveRunner>["runStreamed"]>[1]
+  ) {
+    calls.events.push("bootstrap");
+    assert.equal(this.getSessionId(), null);
+    assert.match(prompt, /test summary/);
+    handlers.onSessionId?.("claude-after-fallback");
+  });
+  deps.appendTraceMessage = (content) => { calls.events.push(`trace:${content}`); };
+
+  assert.equal(await runContextCompactionWithDeps(deps), true);
+  assert.deepEqual(calls.events, [
+    "begin:claude:session-1", "compact-session", "end:claude:session-1",
+    "begin:claude:session-1", "summarize", "end:claude:session-1", "dispose-original",
+    "begin:claude:session-1", "bootstrap", "map:claude:session-1:claude-after-fallback", "trace:test summary",
+    "set-runner:claude:session-1", "end:claude:session-1",
+  ]);
+  assert.deepEqual(calls.mappings[0]?.options, { freezePrevious: "mapped-1" });
+  assert.deepEqual(calls.appendCompletionStatuses, ["end"]);
+});
+
 test("Codex strategy returns false when the mapped thread is missing", async () => {
   const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
   const { deps, calls } = createStrategySelectionDeps({ cli: "codex", mappedId: null });
@@ -1318,36 +1367,51 @@ test("context compaction does not select a strategy without a recoverable sessio
   assert.equal(calls.clearActiveRun, 0);
 });
 
-test("Codex strategy failure keeps orchestration error handling", async () => {
+for (const failure of ["synchronous throw", "asynchronous rejection"] as const) {
+  test(`Codex strategy releases the runner before reporting a ${failure}`, async () => {
+    const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+    const failCompaction = () => { throw new Error("codex compact failed"); };
+    const { deps, calls } = createStrategySelectionDeps({
+      cli: "codex",
+      compactThread: failure === "synchronous throw" ? failCompaction : async () => failCompaction(),
+    });
+    const appendSystemMessage = deps.appendSystemMessage;
+    deps.appendSystemMessage = (content) => {
+      calls.events.push("message");
+      appendSystemMessage(content);
+    };
+
+    assert.equal(await runContextCompactionWithDeps(deps), false);
+    assert.deepEqual(calls.events, ["begin:codex:session-1", "compact-thread", "end:codex:session-1", "message"]);
+    assert.deepEqual(calls.mappings, []);
+    assert.deepEqual(calls.setRunnerCalls, []);
+    assert.deepEqual(calls.systemMessages, ["上下文压缩失败（执行异常），未进行会话切换。"]);
+    assert.deepEqual(calls.sendRunStatuses, [
+      { status: "start", activity: "contextCompaction" },
+      { status: "error", activity: undefined },
+    ]);
+    assert.deepEqual(calls.appendCompletionStatuses, ["error"]);
+    assert.equal(calls.clearActiveRun, 1);
+  });
+}
+
+test("Codex registration failure reaches orchestration without compacting or releasing", async (t) => {
   const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
-  const { deps, calls } = createStrategySelectionDeps({
-    cli: "codex",
-    compactThread: async () => {
-      throw new Error("codex compact failed");
-    },
-  });
+  const logger = require("../../logger") as typeof import("../../logger");
+  const { deps, calls } = createStrategySelectionDeps({ cli: "codex" });
+  const beginActiveRun = deps.interactiveRunnerManager.beginActiveRun;
+  const errorLog = t.mock.method(logger, "logError", async () => {});
+  deps.interactiveRunnerManager.beginActiveRun = (cli, sessionId) => {
+    beginActiveRun(cli, sessionId);
+    throw new Error("registration failed");
+  };
 
-  const compacted = await runContextCompactionWithDeps(deps, {
-    cli: "codex",
-    tabId: "tab-1",
-    sessionId: "session-1",
-  });
-
-  assert.equal(compacted, false);
-  assert.deepEqual(calls.events, [
-    "begin:codex:session-1",
-    "compact-thread",
-    "end:codex:session-1",
-  ]);
-  assert.deepEqual(calls.mappings, []);
-  assert.deepEqual(calls.setRunnerCalls, []);
-  assert.deepEqual(calls.systemMessages, ["上下文压缩失败（执行异常），未进行会话切换。"]);
-  assert.deepEqual(calls.sendRunStatuses, [
-    { status: "start", activity: "contextCompaction" },
-    { status: "error", activity: undefined },
-  ]);
-  assert.deepEqual(calls.appendCompletionStatuses, ["error"]);
-  assert.equal(calls.clearActiveRun, 1);
+  assert.equal(await runContextCompactionWithDeps(deps), false);
+  assert.deepEqual(calls.events, ["begin:codex:session-1"]);
+  assert.equal(errorLog.mock.callCount(), 1);
+  assert.equal(errorLog.mock.calls[0]?.arguments[0], "context-compact-command-failed");
+  assert.equal((errorLog.mock.calls[0]?.arguments[1] as { error: string })?.error, "registration failed");
+  assert.equal(calls.sendRunStatuses.at(-1)?.status, "error");
 });
 
 test("OpenCode strategy selection still runs native compact without runner fallback", async () => {
@@ -1438,10 +1502,18 @@ test("automatic Grok compaction times out, disposes its runner and ignores late 
     cli: "grok",
     grokCompactSession: () => new Promise((resolve) => { complete = resolve; }),
   });
+  const getGrokRunner = deps.interactiveRunnerManager.getOrCreateGrokRunner;
+  deps.interactiveRunnerManager.getOrCreateGrokRunner = (options) => {
+    const runner = getGrokRunner(options);
+    const dispose = runner.dispose.bind(runner);
+    runner.dispose = () => { calls.events.push("dispose-grok"); dispose(); };
+    return runner;
+  };
   assert.equal(await runContextCompactionWithDeps(deps, { silent: true, timeoutMs: 10 }), false);
   complete({ compacted: true, sessionId: "mapped-1", tokensBefore: 8000, tokensAfter: 2000 });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.grokDisposed, 1);
+  assert.deepEqual(calls.events, ["begin:grok:session-1", "grok-compact-session", "dispose-grok", "end:grok:session-1"]);
   assert.deepEqual(calls.mappings, []);
   assert.deepEqual(calls.systemMessages, []);
   assert.deepEqual(calls.appendCompletionStatuses, []);

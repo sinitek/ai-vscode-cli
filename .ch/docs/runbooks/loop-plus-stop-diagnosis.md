@@ -8,7 +8,7 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 在 `loop-plus-launch-persist` 中按父任务 `taskId` 和 `attemptId` 匹配当次派发。`stage=launch-read` 且 `reason=identity-lock-present` 表示读取父记录时遇到共享归属目录的事务锁，不代表任务已删除。保留锁文件，让宿主重新核验归属。
 
-`retained` 表示原派发仍在等待。普通 Loop+ 的 `launchReservation.state` 为 `waiting` 时，重新加载该父任务后，巡检可以接手同一次派发。`claimed` 或旧记录缺少预留时，先按最新派发的回执和产物核对执行情况。群聊能打开已保存的进度时，执行操作仍需宿主重新确认父任务归属。
+普通 Loop+ 的 `launchReservation.state` 为 `waiting` 时，重新加载该父任务后，巡检可以接手同一次派发。`claimed` 或旧记录缺少预留时，先按最新派发的回执和产物核对执行情况。群聊能打开已保存的进度时，执行操作仍需宿主重新确认父任务归属。
 
 ## 必须区分的状态
 
@@ -23,6 +23,12 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 当前调用链为 `applyBlockedDecision` → `loopPlusBlockReview=pending` → 带 `Bounded blocked review` 的一次主任务复核。若复核发现安全、独立的工作，继续派发并清除该复核状态；否则 `pauseForReview` → 编排宿主 `pause`，设置 `autoPaused`，持久化 `needs-review`、阻塞摘要与已复核状态，通知用户并记录到主任务沟通文件和群聊 transcript。该状态跨宿主重建保留；没有新的用户补充、派发或验收进展时，不会重复复核或自动发起相同阻塞调用。
 
+## 管理员介入型阻塞
+
+若摘要明确提示等待 Loop+ 管理员，任务记录含 `loopPlusBlockerKind=admin_required`。五分钟巡检和宿主重建不会自动重新调用主任务；它仍可整理已知子任务结果，但不会据此绕过阻塞。管理员完成摘要列出的操作并核对恢复条件后，可以点击群聊“继续执行”、提交“补充需求”，或在 AI 对话面板的原主会话多行输入框中执行。宿主仅在恢复状态写入成功后清除标记；群聊补充若暂不能恢复仍保持待处理。若原因是 `LOOP_PLUS_RUN_UNCONFIRMED`，先人工核对原主调用是否已结束及其结果，再使用任一入口继续，避免重复发送不确定的调用。
+
+该标记只适用于事件驱动 Loop+。普通 `recoverable` 阻塞沿现有复核和续跑流程处理；经典 Loop 不识别该类型。可用 `src/test/extensionHost/loopPlusOrchestration.test.ts` 的“管理员介入阻塞需经主任务复核，巡检不续跑，手动恢复可处理已保存的补充需求”及“多行指令与管理员阻塞恢复同次提交”回归核对巡检隔离、补充排队、恢复消息和写入失败时标记保留。
+
 ## 熔断说明不完整或环境缺依赖
 
 业务 `blocked` 气泡统一显示“熔断”，说明子任务多次尝试仍无法解决问题，整体任务尚未完成。核对子任务报告是否有新证据、部分修复或可行的下一步，再核对主模型记录的原因、已尝试动作和恢复条件。主模型调用失败与协议错误各有独立说明，历史记录中的“受阻”“阻塞”原文仍可用于排查。
@@ -33,9 +39,23 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 回归：`src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。旧任务只保存 `finalSummary`，仍可展示；新决策的 `blocker` 不完整会被要求补齐。
 
+## Loop+ 五分钟巡检没有恢复主任务
+
+从 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 按父任务 `taskId` 和时间顺序核对以下事件。这组恢复诊断即使关闭调试日志也会记录；相同任务、阶段和原因在 15 分钟内限频。
+
+- `loop-plus-host-lifecycle` 的 `action=activate` / `deactivate` 及 `pid` 用于判断扩展宿主是否重启或退出。
+- `loop-plus-main-recovery-patrol` 的 `reason=no-open-main-tabs` 表示该次巡检没有找到主任务标签。`tabsScanned`、`excludedSubtaskTabs`、`missingTaskIdentity`、`roleMismatch` 和 `staleTaskBinding` 说明标签扫描结果。`reason=target-scan-failed` 表示枚举或解析标签时抛出异常。
+- `loop-plus-main-recovery-deferred` 按 `taskId`、`stage` 和 `reason` 区分任务读取失败、候选身份/工作区不匹配、中断时间缺失或超期、未启用自动恢复、运行时占用、owner 竞争、快照无效、目标 Tab 忙及恢复提交异常。异常只记录类型，不记录正文。
+- `owner-busy` 可结合 `ownerClaimed`、`ownerPid` 和 `lockAgeMs` 判断另一宿主是否持有 owner 锁；锁日志不包含锁标记或 token。`loop-plus-host-ownership` 的 `change` 记录领取、释放、回收退出宿主以及领取被拒绝。
+- `loop-plus-main-recovery-started` 表示恢复状态已提交并开始重建运行时，不证明 CLI 已启动或已返回。随后应继续核对主调用、run 终态和协议诊断。`loop-plus-runtime-reconciled` 记录运行态缺少宿主归属时的停止重整及其来源。
+
+缺少某个事件只能说明该检查点没有留下对应记录。需要结合宿主生命周期、任务记录和随后主调用事件判断巡检是否运行到目标分支；不要只凭“未见 started”推断 CLI 根因。
+
 ## 只读取证顺序
 
 先确认故障实例实际加载的扩展版本、CLI、父任务和主会话，按时间对齐调用、暂停前快照和群聊通知（日志时间的 `Z` 表示 UTC）。从任务记录关联到沟通文件，不猜 attempt 文件名。只读核对本地证据；记录时只取受控诊断字段和脱敏关联信息，不抄录提示、回复、用户正文、凭据或私有路径。
+
+排查生成器重试时，先在同一主会话核对 `build` 的退出码和 stderr 字段，再对照同轮最终助手消息与宿主的 `loop-plus-protocol-rejection`。若 `build` 成功，可在内存中比较完整 stdout 与最终消息的 JSON 语法及长度。相同 `batchKey` 可跨重试复用，须结合会话、时间和冻结批次确认对应调用。生成器的填表兼容规则见[调度设计](../design-docs/loop-plus-scheduling.md#状态感知决策形状)。
 
 1. **确认本轮是否采集到最终助手文本。** 查同一主调用是否启动、是否有匹配的 run 及其终态，再用本地会话记录和可用的 CLI 原生终态证据核对本轮助手消息。`runMain` 经 `readInvocation` 按调用开始时的边界、任务和角色匹配 run；选择最终消息时排除旧消息、重复 ID、时间窗外或不匹配的消息和空白正文。没有匹配 run、run 未正常结束或没有可选消息时，适配器可能返回 `null`；启动记录不等于结束。`format.EmptyResponse` 只说明解析器收到 `null`、空值或空白输入。没有同轮采集证据时，将“模型是否实际给出空回复”记为未知；不能用相邻回合的正文补证。当前协议日志没有逐调用的 run 匹配、助手消息选中结果或文本长度分桶。
 2. **区分候选格式和字段校验。** 在 `loop-plus-protocol-miss` 查看 `rejectionKind`、`reasonCode` 和可选 `fieldPath`。`format.ObjectNotFound` 表示未找到对象起始符；有候选时按格式原因码查截断、引号、分隔符等。解析器兼容 JSONC 注释和有效值后的尾逗号；解析诊断可附候选内从 1 开始的行列，但 `formatDiagnostic` 和位置不是该日志字段。`validation` 则检查当前状态要求的字段、子任务形状/数量、分类及声明、验收中每项新增工作是否恰好归属一处。例：`validation.subtasks.InvalidSubtaskCount` 看适用字段和当轮契约；`validation.accept.unlinked_subtasks` 区分 `reviews[].subtaskIds` 与 `independentSubtaskIds`。`validation.invalid_decision` 是通用回退码，不能据此判定具体字段。
@@ -59,6 +79,7 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 - VS Code 崩溃后不能只凭持久化 running / activeSubtaskIds 认定还有进程。新运行核对保留子任务关联并记 `runtimeInterrupted=true`；手动继续原子任务，成功结果会重建 Loop+ 完成回报并通知主任务验收，其余失联子任务仍需继续。不要删除快照、修改 attempt ID 或伪造完成。旧版 stopped 记录若没有中断标记，需显式继续父任务；不得把用户主动停止猜成崩溃。实现与验收边界见 [恢复设计](../design-docs/loop-crash-recovery.md)。
 
 - 子任务全部执行结束且 `phase=reviewing`，不代表验收决策已被接收。读取原主模型 JSON，用 `parseLoopPlusDecisionWithFeedback` 按运行时选项只读回放，核对 `reviewEventId(s)`、`reviews` 和 `subtasks`；新任务须恰好归属一个 `reviews[].subtaskIds` 或 `independentSubtaskIds`。事件相关任务可关联通过项并保留真实结论，独立剩余交付使用独立列表。只派修复时检查沟通文件中的剩余目标、空槽及依赖说明，避免把局部验收缺口当全局屏障。不要直接改持久化任务或替主模型伪造通过。
+- 旧版本 `state.accept.remaining_goal_uncovered` 表示宿主曾将剩余目标中的过期 `covered` 引用作为整批错误。对照引用是否属于同一决策通过事件的 `reviews[].subtaskIds` 后续任务，或已从实时队列移除。当前实现认可同轮通过项创建的后续任务；对真正过期的单条引用，将需求写回 `nextStepPlan` 重新评估，并继续提交有效验收与派发。新日志 `loop-plus-coverage-reference-recovered` 的 `count` 仅表示待复核条数，不含任务标识。
 - 协议暂停后，先依据受控原因码补齐缺失条件，再使用群聊继续入口按当前快照重新判断；旧摘要没有可识别原因码时走通用安全提示。不要回灌原回复，也不需要重做仍有效的业务审阅和测试。
 - `mainAiFailureCount=5` 不等于模型服务连续报错。先核对 `mainAiLastFailureMessage`：若为 CODEX_THREAD_HANDOFF_FAILED / waiting_close，失败可能发生在发起模型请求之前。0.145.0 原生默认卸载为 30 分钟，旧共享策略的 75 秒交接等待不能收敛；原生会话 metadata 的创建版本只证明创建时版本，历史启动版本仍应与实际可执行路径证据区分。
 - 兼容策略仅共享已确认支持即时卸载的版本，其余连接按 runner 归属专用；恢复前等待原进程实际退出，不强杀共享或外部 writer。Loop+ 对不可重试的会话错误第一次就暂停，保留当前验收与队列；其它错误最多连续五次。群聊、主聊天、暂停文件展示相同原因，旧空摘要从失败字段重建。
@@ -97,6 +118,12 @@ macOS 上的 `--scenario=group-continue-crash` 在本地模拟 CLI 正处理首�
 当前版本已移除跨窗口配置锁、任务执行租约及启动时面板快照校验。若仍看到“等待其他窗口配置操作超时”，通常运行的是尚未重载的新版本之前的扩展宿主；检查实际加载的扩展版本并重载窗口。新版本不再产生 `RUNTIME_CONFIG_LOCK_TIMEOUT`，配置并发写入按最后完成者生效。
 
 ## 验证与事实来源
+
+### 停止结算与显式继续
+
+父任务写为 `stopped` 不代表旧 runner 已交还执行权。旧执行未结算时，继续请求须被拒绝，不得创建替代任务或启动重叠执行。确认原 runner 与 lifecycle 实际结算后，再显式继续同一父任务；若持久快照中有待验收的停止 attempt，按原 attempt 与 finish event 身份进入验收。
+
+[`loopPlusRuntimeIntegration.test.ts`](../../../src/test/extensionHost/loopPlusRuntimeIntegration.test.ts) 的 `adapter stop keeps resume state, blocks continue while cancellation is live, then reviews explicitly` 先保持 runner 未结算，核对拒绝且不建新任务；再放行原 runner，等待 adapter 空闲，核对续跑处理同一停止事件。失败后的放行用于夹具回收，不算正常执行成功。此用例使用内存持久化端口，不证明磁盘序列化、冷恢复或真实 CLI 的资源清理。
 
 ### 首次主决策终态交接
 

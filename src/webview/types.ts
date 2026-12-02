@@ -392,6 +392,7 @@ export type PanelState = {
   humanInteractionEnabled: boolean;
   loopEnabled?: boolean;
   loopPlusEnabled?: boolean;
+  loopPlusCloneReviewEnabled?: boolean;
   humanInteractionNotifications?: boolean;
   taskCompletionNotifications?: boolean;
   humanInteractionWindowAttention?: boolean;

@@ -240,28 +240,23 @@ export async function copyCliSkill(
   const skillName = assertSkillName(name);
   const sourcePath = await requireListedSkill(sourceDirectory, skillName);
   const targetDirectory = path.resolve(resolveCliGlobalSkillsDirectory(destinationPlatform));
-  await fs.mkdir(targetDirectory, { recursive: true });
   const targetPath = path.resolve(targetDirectory, skillName);
   assertInsideDirectory(targetDirectory, targetPath);
   try {
-    await fs.lstat(targetPath);
+    await fs.mkdir(targetDirectory, { recursive: true });
+    const existingPath = await fs.realpath(targetPath).catch((error: unknown) => {
+      if (!isEnoent(error)) {
+        throw error;
+      }
+      return undefined;
+    });
+    if (existingPath === undefined || path.relative(await fs.realpath(sourcePath), existingPath) !== "") {
+      await replaceSkillDirectory(sourcePath, targetPath);
+    }
   } catch (error) {
-    if (!isEnoent(error)) {
-      throw new Error(t("skill.global.copyFailed", { error: errorMessage(error) }));
-    }
-    try {
-      await fs.cp(sourcePath, targetPath, {
-        recursive: true,
-        dereference: false,
-        errorOnExist: true,
-        force: false,
-      });
-    } catch (copyError) {
-      throw new Error(t("skill.global.copyFailed", { error: errorMessage(copyError) }));
-    }
-    return getCliSkillsList(sourcePlatform);
+    throw new Error(t("skill.global.copyFailed", { error: errorMessage(error) }));
   }
-  throw new Error(t("skill.global.targetExists", { name: skillName }));
+  return getCliSkillsList(sourcePlatform);
 }
 
 async function assertNoSymlinks(directory: string): Promise<void> {
@@ -276,55 +271,44 @@ async function assertNoSymlinks(directory: string): Promise<void> {
   }
 }
 
-async function discardPath(targetPath: string): Promise<void> {
-  let stat;
-  try {
-    stat = await fs.lstat(targetPath);
-  } catch (error) {
-    if (isEnoent(error)) {
-      return;
-    }
-    throw error;
-  }
-  if (stat.isSymbolicLink()) {
-    await fs.unlink(targetPath);
-    return;
-  }
-  await fs.rm(targetPath, { recursive: true, force: false });
-}
-
 async function replaceSkillDirectory(sourcePath: string, targetPath: string): Promise<void> {
-  const backupPath = path.join(path.dirname(targetPath), `.${path.basename(targetPath)}.sinitek-replacing`);
-  await discardPath(backupPath);
-  let moved = false;
+  const stagingDirectory = await fs.mkdtemp(path.join(path.dirname(targetPath), ".sinitek-replacing-"));
+  const replacementPath = path.join(stagingDirectory, "replacement");
+  const backupPath = path.join(stagingDirectory, "previous");
+  let keepBackup = false;
   try {
-    await fs.rename(targetPath, backupPath);
-    moved = true;
-  } catch (error) {
-    if (!isEnoent(error)) {
-      throw error;
-    }
-  }
-  try {
-    await fs.cp(sourcePath, targetPath, {
+    await fs.cp(sourcePath, replacementPath, {
       recursive: true,
       dereference: false,
       errorOnExist: true,
       force: false,
     });
-  } catch (error) {
-    await discardPath(targetPath);
-    if (moved) {
-      try {
-        await fs.rename(backupPath, targetPath);
-      } catch (restoreError) {
-        throw new Error(`${errorMessage(error)}; ${errorMessage(restoreError)}`);
+    let moved = false;
+    try {
+      await fs.rename(targetPath, backupPath);
+      moved = true;
+    } catch (error) {
+      if (!isEnoent(error)) {
+        throw error;
       }
     }
-    throw error;
-  }
-  if (moved) {
-    await discardPath(backupPath);
+    try {
+      await fs.rename(replacementPath, targetPath);
+    } catch (error) {
+      if (moved) {
+        try {
+          await fs.rename(backupPath, targetPath);
+        } catch (restoreError) {
+          keepBackup = true;
+          throw new Error(`${errorMessage(error)}; ${errorMessage(restoreError)}`);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    if (!keepBackup) {
+      await fs.rm(stagingDirectory, { recursive: true, force: true });
+    }
   }
 }
 

@@ -54,6 +54,68 @@ function coldStore(): StoreModule {
   return require(storeModulePath) as StoreModule;
 }
 
+test("Loop+ 巡检提交拒绝过期版本和已手动中止的任务", () => {
+  const task = { ...createTask(), schedulingMode: "event_driven" as const, status: "error" as const };
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  const wake = (expected: LoopTaskRecord) => store.updateLoopTaskRecord(task.id, { status: "running" }, {
+    expectedOrdinaryRun: { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, wakeFrom: expected.status },
+  });
+  const failed = store.readLoopTaskRecord(task.id)!;
+  const interrupted = store.updateLoopTaskRecord(task.id, { status: "stopped", runtimeInterrupted: true })!;
+  assert.equal(wake(failed), null);
+  assert.equal(wake(interrupted)?.status, "running");
+  const stopped = store.updateLoopTaskRecord(task.id, { status: "stopped", userStopSource: "ai-panel" })!;
+  assert.equal(wake(stopped), null);
+});
+
+test("中断时间跨重载保留；写入新回执不刷新时间，显式继续后下次中断重新计时", () => {
+  const original = { ...createTask(), schedulingMode: "event_driven" as const, updatedAt: Date.now() - 7_200_000 };
+  store.writeLoopTaskStore(original.taskStoreFile, { tasks: [original] });
+  const stopped = store.updateLoopTaskRecord(original.id, { status: "stopped", runtimeInterrupted: true, loopPlusInterruptedAt: original.updatedAt })!;
+  assert.equal(stopped.loopPlusInterruptedAt, original.updatedAt);
+  store.updateLoopTaskRecord(original.id, { finalSummary: "保留后到的回执" });
+  assert.equal(coldStore().readLoopTaskRecord(original.id)?.loopPlusInterruptedAt, original.updatedAt);
+  const autoResumed = store.updateLoopTaskRecord(original.id, {
+    status: "running", runtimeInterrupted: undefined, loopPlusInterruptedAt: original.updatedAt,
+  })!;
+  assert.equal(autoResumed.loopPlusInterruptedAt, original.updatedAt);
+  assert.equal(store.updateLoopTaskRecord(original.id, { finalSummary: "自动续跑中保持原期限" })?.loopPlusInterruptedAt, original.updatedAt);
+  assert.equal(store.updateLoopTaskRecord(original.id, {
+    status: "running", runtimeInterrupted: undefined, loopPlusInterruptedAt: undefined,
+  })?.loopPlusInterruptedAt, undefined);
+  assert.ok(store.updateLoopTaskRecord(original.id, { status: "error" })!.loopPlusInterruptedAt! > original.updatedAt);
+});
+
+test("Loop+ 管理员介入阻塞类型跨冷重载保留，并能在显式继续时清除", () => {
+  const task: LoopTaskRecord = {
+    ...createTask(),
+    schedulingMode: "event_driven",
+    status: "needs-review",
+    loopPlusBlockerKind: "admin_required",
+  };
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+
+  const restartedStore = coldStore();
+  assert.equal(restartedStore.readLoopTaskRecord(task.id)?.loopPlusBlockerKind, "admin_required");
+  const resumed = restartedStore.updateLoopTaskRecord(task.id, {
+    status: "running",
+    loopPlusBlockerKind: undefined,
+  });
+  assert.equal(resumed?.loopPlusBlockerKind, undefined);
+  assert.equal(coldStore().readLoopTaskRecord(task.id)?.loopPlusBlockerKind, undefined);
+});
+
+test("冷恢复不会把旧记录缺失的活动时间归一化为新的中断", () => {
+  const task = { ...createTask(), schedulingMode: "event_driven" as const };
+  const { createdAt, updatedAt, ...legacy } = task;
+  const normalized = store.normalizeLoopTaskRecord(legacy)!;
+  assert.equal(normalized.loopPlusInterruptedAt, 0);
+  store.writeLoopTaskStore(normalized.taskStoreFile, { tasks: [normalized] });
+  assert.equal(coldStore().readLoopTaskRecord(task.id)?.loopPlusInterruptedAt, 0);
+  assert.equal(store.normalizeLoopTaskRecord({ ...legacy, createdAt })?.loopPlusInterruptedAt, 0);
+  assert.equal(store.normalizeLoopTaskRecord({ ...legacy, loopPlusInterruptedAt: updatedAt })?.loopPlusInterruptedAt, updatedAt);
+});
+
 function assertNoTempFiles(filePath: string): void {
   assert.deepEqual(fs.readdirSync(path.dirname(filePath)).filter((name) => name.endsWith(".tmp") || name.endsWith(".stage")), []);
 }
@@ -128,6 +190,34 @@ test("延迟暂停提交核对源文件、版本与运行状态", () => {
   const stopped = store.updateLoopTaskRecord(task.id, { status: "stopped" })!;
   assert.equal(store.updateLoopTaskRecord(task.id, patch, { expectedOrdinaryRun: stopped }), null);
   assert.equal(store.readLoopTaskRecord(task.id)?.status, "stopped");
+});
+
+test("review reads retry a transient identity lock and observe a concurrent stop before admission", t => {
+  const task = createTask();
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  const lock = path.join(testHome, ".sinitek_cli", "loop-task-identities", "transaction.lock");
+  const reasons: string[] = [];
+  fs.writeFileSync(lock, "writer", { flag: "wx" });
+  try {
+    assert.equal(store.readLoopTaskRecord(task.id, { onUnavailable: reason => reasons.push(reason) }), null);
+    const wait = t.mock.method(Atomics, "wait", () => {
+      fs.unlinkSync(lock);
+      assert.ok(store.updateLoopTaskRecord(task.id, { status: "stopped" }));
+      return "ok";
+    });
+    const options = { waitForIdentityLock: true, onUnavailable: (reason: string) => reasons.push(reason) };
+    const latest = store.readLoopTaskRecord(task.id, options);
+    assert.equal(wait.mock.callCount(), 1);
+    assert.equal(latest?.status, "stopped");
+    assert.deepEqual(reasons, ["identity-lock-present"]);
+    wait.mock.restore();
+    fs.writeFileSync(lock, "still held", { flag: "wx" });
+    assert.equal(store.readLoopTaskRecord(task.id, options), null);
+    assert.equal(reasons.at(-1), "identity-lock-present");
+    assert.equal(fs.readFileSync(lock, "utf8"), "still held");
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
 });
 
 for (const withSibling of [false, true]) {
@@ -1107,7 +1197,9 @@ test("撤销验收及原因经过实际文件存储和冷加载后保留", () =>
   scheduler.dispatch([{ subtaskId: "obsolete", attemptId: "old-1" }]);
   scheduler.finish({ subtaskId: "obsolete", attemptId: "old-1", outcome: "completed" });
   const eventId = scheduler.prepareReviewBatch(4).items[0].eventId;
-  assert.equal(scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "cancelled", reason: "用户取消旧需求" }]).ok, true);
+  assert.equal(scheduler.submitReviewBatch([eventId], [{
+    eventId, acceptance: "cancelled", acceptancePolicyVersion: 2, reason: "用户取消旧需求",
+  }]).ok, true);
   const task = { ...createTask(), schedulingMode: "event_driven" as const, loopPlus: scheduler.snapshot() };
   store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
   const loaded = coldStore().readLoopTaskStore(task.taskStoreFile).tasks[0];
@@ -1505,4 +1597,32 @@ test("a cold read returns a target committed during discovery without parsing an
       assert.equal(text.includes(secret), false, secret);
     }
   `);
+});
+
+test("reads retired history without updating it or migrating its legacy source", () => {
+  const logger = require("../../logger");
+  const originalLogError = logger.logError;
+  logger.logError = () => Promise.resolve();
+  try {
+  const record = createTask();
+  const currentBytes = JSON.stringify({ tasks: [{ ...record, department: { role: "director" } }] });
+  store.writeLoopTaskStore(record.taskStoreFile, { tasks: [record] });
+  fs.mkdirSync(path.dirname(record.taskStoreFile), { recursive: true });
+  fs.writeFileSync(record.taskStoreFile, currentBytes, "utf8");
+  assert.equal(store.readLoopTaskStoreResult(record.taskStoreFile).ok, true);
+  assert.equal(store.updateLoopTaskRecord(record.id, { status: "running" }), null);
+  assert.equal(fs.readFileSync(record.taskStoreFile, "utf8"), currentBytes);
+
+  const legacy = require("../../loopLegacyMigration");
+  const legacyFile = legacy.getLegacyLoopStoragePaths(path.join(testHome, ".sinitek_cli")).taskStoreFlatFile;
+  const legacyBytes = JSON.stringify({ tasks: [{ ...record, id: `${record.id}-legacy`, taskStoreFile: legacyFile, departmentInvalid: true }] });
+  const legacyTarget = store.buildLoopTaskStoreFile(record.cli, record.workspaceKey, record.sessionId ?? null, `${record.id}-legacy`);
+  fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+  fs.writeFileSync(legacyFile, legacyBytes, "utf8");
+  assert.equal(store.listLoopTaskStoreFiles().includes(legacyFile), true);
+  assert.equal(fs.readFileSync(legacyFile, "utf8"), legacyBytes);
+  assert.equal(fs.existsSync(legacyTarget), false);
+  } finally {
+    logger.logError = originalLogError;
+  }
 });

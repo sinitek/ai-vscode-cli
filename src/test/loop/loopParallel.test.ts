@@ -68,9 +68,11 @@ test("serializes subtasks that share a conflict group", () => {
   assert.equal(plan.conflicts[0]?.reason, "conflictGroup");
 });
 
-test("normalizes write file metadata for stable conflict checks", () => {
+test("retains declared path spelling for review and compares write conflicts case-insensitively", () => {
   assert.deepEqual(
-    normalizeLoopWriteFiles([" ./SRC/Extension.ts ", "src//extension.ts", "", 123]),
-    ["src/extension.ts"],
+    normalizeLoopWriteFiles([" ./SRC/Extension.ts ", "SRC//Extension.ts", "BubbleSort.java", "", 123]),
+    ["SRC/Extension.ts", "BubbleSort.java"],
   );
+  assert.ok(findLoopLiveDispatchConflict([{ id: "first", writeFiles: ["SRC/Extension.ts"] }],
+    [{ id: "next", writeFiles: ["src/extension.ts"] }]));
 });

@@ -3,8 +3,8 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { createHash } from "crypto";
 import { getCliCommand, getThinkingMode } from "../cli/config";
+import { createCodeGraphInstallController } from "./codeGraphInstallController";
 import { inspectCodeGraphStatus } from "../cli/codegraphStatus";
-import { getCodeGraphInstallCommand, getCodeGraphInstallSteps, type CodeGraphInstallStep } from "../cli/installer";
 import { resolveOpenCodeModelForConfig } from "../cli/modelArgs";
 import { CLI_LIST, LOOP_PLUS_INTERACTIVE_MODE, type CliName, type InteractiveMode, type OpenCodeThinkingMessageKey, type OpenCodeThinkingState, type ThinkingMode } from "../cli/types";
 import { normalizeOpenCodeModelRole, parseOpenCodeConfigModels, toOpenCodeConfigFieldRole, validateOpenCodeModelOverride, type OpenCodeCanonicalModelRole, type OpenCodeModelRoleInput, type ParsedOpenCodeConfigModels } from "../cli/opencodeconfigmodels";
@@ -81,13 +81,7 @@ const LEGACY_PROMPT_HISTORY_FILE = path.join(DATA_DIR, "prompt-history.json");
 const DEFAULT_MODEL_STORE_KEY = "__default__";
 const WORKSPACE_KEY_FALLBACK = "no-workspace";
 const PROMPT_HISTORY_LIMIT = 200;
-const CODEGRAPH_INSTALL_TERMINAL_NAME = "CodeGraph Install";
-const CODEGRAPH_INSTALL_POLL_MS = 2000;
-const CODEGRAPH_INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 const ARCHITECTURE_INITIALIZATION_DISPLAY_PROMPT = "初始化当前工作区 ARCHITECTURE.md";
-let codeGraphInstalling = false;
-let codeGraphInstallPollTimer: ReturnType<typeof setInterval> | null = null;
-let codeGraphInstallPollStartedAt = 0;
 const configuredModels = new ConfiguredModelRepository({
   getCurrentConfig: (cli) => configService.getCurrentConfig(cli),
   getConfigById: (cli, configId) => configService.getConfigById(cli, configId),
@@ -478,7 +472,11 @@ function resolveLoopTaskSessionId(target: PromptRunTarget): string | null {
   });
 }
 
-function isLoopTaskBlockedByMainAiFailureLimit(task: Pick<LoopTaskRecord, "mainAiFailureCount" | "mainAiFailureLimitReached">): boolean {
+function isLoopTaskBlockedByMainAiFailureLimit(
+  task: Pick<LoopTaskRecord, "mainAiFailureCount" | "mainAiFailureLimitReached">
+    & Partial<Pick<LoopTaskRecord, "schedulingMode">>,
+): boolean {
+  if (task.schedulingMode === "event_driven") return false;
   return isLoopTaskBlockedByMainAiFailureLimitWithLimit(task, LOOP_MAIN_AI_FAILURE_LIMIT);
 }
 
@@ -649,164 +647,19 @@ async function confirmAndInitializeWorkspaceHarness(): Promise<boolean> {
   return true;
 }
 
-function inspectActiveCodeGraphStatus() {
-  return inspectCodeGraphStatus({
-    workspaceRoot: resolveWorkspaceCwd() ?? null,
-  });
-}
-
-function isCodeGraphInstalling(): boolean {
-  return codeGraphInstalling;
-}
-
-function stopCodeGraphInstallCompletionWatch(): void {
-  if (codeGraphInstallPollTimer) {
-    clearInterval(codeGraphInstallPollTimer);
-    codeGraphInstallPollTimer = null;
-  }
-  codeGraphInstallPollStartedAt = 0;
-}
-
-function isCodeGraphInstallComplete(status = inspectActiveCodeGraphStatus()): boolean {
-  if (status.ready) {
-    return true;
-  }
-  return !resolveWorkspaceCwd() && status.cliInstalled && status.mcpConfigured;
-}
-
-async function refreshCodeGraphInstallWatch(): Promise<void> {
-  const status = inspectActiveCodeGraphStatus();
-  if (isCodeGraphInstallComplete(status)) {
-    const becameReady = status.ready;
-    stopCodeGraphInstallCompletionWatch();
-    codeGraphInstalling = false;
-    if (becameReady) {
-      void vscode.window.showInformationMessage(t("codegraph.installReady"));
-    }
-    await postPanelState();
-    return;
-  }
-  if (codeGraphInstallPollStartedAt > 0 && Date.now() - codeGraphInstallPollStartedAt >= CODEGRAPH_INSTALL_TIMEOUT_MS) {
-    stopCodeGraphInstallCompletionWatch();
-    codeGraphInstalling = false;
-    void vscode.window.showWarningMessage(t("codegraph.installTimeout"));
-    await postPanelState();
-  }
-}
-
-function startCodeGraphInstallCompletionWatch(): void {
-  stopCodeGraphInstallCompletionWatch();
-  codeGraphInstalling = true;
-  codeGraphInstallPollStartedAt = Date.now();
-  codeGraphInstallPollTimer = setInterval(() => {
-    void refreshCodeGraphInstallWatch();
-  }, CODEGRAPH_INSTALL_POLL_MS);
-  void postPanelState();
-  void refreshCodeGraphInstallWatch();
-}
-
-function createCodeGraphTerminal(name: string, cwd: string): vscode.Terminal {
-  const terminalOptions: vscode.TerminalOptions = {
-    name,
-    cwd,
-  };
-  if (process.platform === "win32") {
-    terminalOptions.shellPath = process.env.ComSpec || "cmd.exe";
-  }
-  return vscode.window.createTerminal(terminalOptions);
-}
-
-function describeCodeGraphInstallPrompt(
-  steps: CodeGraphInstallStep[],
-  workspaceRoot: string | undefined,
-  command: string,
-): { actionLabel: string; confirmMessage: string } {
-  const hasInit = steps.includes("initWorkspace");
-  const hasInstall = steps.includes("installCli");
-  const hasRegister = steps.includes("registerMcp");
-  if (hasInstall && hasInit) {
-    return {
-      actionLabel: t("codegraph.installAction"),
-      confirmMessage: t("codegraph.installConfirm", { workspace: workspaceRoot ?? "", command }),
-    };
-  }
-  if (hasInstall) {
-    return {
-      actionLabel: t("codegraph.installAction"),
-      confirmMessage: t("codegraph.installConfirmNoWorkspace", { command }),
-    };
-  }
-  if (hasRegister && hasInit) {
-    return {
-      actionLabel: t("codegraph.registerAction"),
-      confirmMessage: t("codegraph.registerAndInitConfirm", { workspace: workspaceRoot ?? "", command }),
-    };
-  }
-  if (hasRegister) {
-    return {
-      actionLabel: t("codegraph.registerAction"),
-      confirmMessage: t("codegraph.registerConfirm", { command }),
-    };
-  }
-  return {
-    actionLabel: t("codegraph.initAction"),
-    confirmMessage: t("codegraph.initConfirm", { workspace: workspaceRoot ?? "", command }),
-  };
-}
-
-async function installCodeGraphForWorkspace(): Promise<void> {
-  if (codeGraphInstalling) {
-    return;
-  }
-  const status = inspectActiveCodeGraphStatus();
-  if (status.ready) {
-    await postPanelState();
-    return;
-  }
-  const workspaceRoot = resolveWorkspaceCwd();
-  const initializeWorkspace = Boolean(workspaceRoot) && !status.workspaceIndexed;
-  const commandOptions = {
-    cliInstalled: status.cliInstalled,
-    mcpConfigured: status.mcpConfigured,
-    initializeWorkspace,
-  };
-  const steps = getCodeGraphInstallSteps(commandOptions);
-  const installCommand = getCodeGraphInstallCommand(commandOptions);
-  if (!installCommand) {
-    void vscode.window.showInformationMessage(t("codegraph.installNeedsWorkspace"));
-    await postPanelState();
-    return;
-  }
-  const { actionLabel: confirmLabel, confirmMessage } = describeCodeGraphInstallPrompt(steps, workspaceRoot, installCommand);
-  const selection = await vscode.window.showWarningMessage(
-    confirmMessage,
-    { modal: true },
-    confirmLabel,
-  );
-  if (selection !== confirmLabel) {
-    return;
-  }
-
-  const terminal = createCodeGraphTerminal(
-    CODEGRAPH_INSTALL_TERMINAL_NAME,
-    workspaceRoot ?? os.homedir(),
-  );
-  terminal.show();
-  terminal.sendText(installCommand);
-  startCodeGraphInstallCompletionWatch();
-  void logInfo("codegraph-install-triggered", {
-    workspace: workspaceRoot ?? null,
-    command: installCommand,
-    initializeWorkspace,
-    cliInstalled: status.cliInstalled,
-    mcpConfigured: status.mcpConfigured,
-    steps,
-    platform: process.platform,
-  });
-  void vscode.window.showInformationMessage(
-    t("codegraph.installStarted", { command: installCommand }),
-  );
-}
+const codeGraphInstallController = createCodeGraphInstallController({
+  resolveWorkspaceCwd,
+  inspectStatus: (workspaceRoot) => inspectCodeGraphStatus({ workspaceRoot }),
+  showWarningMessage: async (message, options, ...items) => await vscode.window.showWarningMessage(message, options, ...items),
+  showInformationMessage: (message) => vscode.window.showInformationMessage(message),
+  createTerminal: (options) => vscode.window.createTerminal(options),
+  postPanelState,
+  translate: (key, values) => t(`codegraph.${key}`, values),
+  logInstall: (payload) => { void logInfo("codegraph-install-triggered", payload); },
+});
+const installCodeGraphForWorkspace = codeGraphInstallController.install;
+const isCodeGraphInstalling = codeGraphInstallController.isInstalling;
+const createCodeGraphTerminal = codeGraphInstallController.createTerminal;
 
 function buildArchitectureInitializationModelPrompt(workspaceRoot: string): string {
   return [
