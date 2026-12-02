@@ -1,10 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, lstat, realpath, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual, promisify, TextDecoder } from "node:util";
+import { isDeepStrictEqual, TextDecoder } from "node:util";
 import {
   LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS,
   LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS,
@@ -14,10 +13,10 @@ import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeReviewPath, 
 import { normalizeLoopWriteFiles } from "../loopParallel";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import { previewCloneReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
-import { assignCloneReviewMaterials, CLONE_REVIEW_EVENT_MAX, type CloneReviewMaterial, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
+import { assignCloneReviewMaterials, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_TIME_MAX_MS, type CloneReviewMaterial, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import type { TaskRunRecord } from "../promptRunState";
 import { renderLoopCommunicationMarkdown } from "../loopCommunicationFilePreview";
-import { checkPublicModule, committedText, publicModulePaths } from "./loopPlusPublicModuleCheck";
+import { checkPublicModule, committedText, publicModulePaths, readReviewGit, ReviewGitReadError } from "./loopPlusPublicModuleCheck";
 import type { ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import type { CloneReviewOwner, LoopPlusAttemptRequest } from "./loopPlusOrchestration";
 import type { LoopPlusEffectiveCloneReview } from "./loopplusclonereviewintegration";
@@ -40,17 +39,20 @@ type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; scope: readon
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
 
-async function head(root: string): Promise<string> {
-  const { stdout } = await promisify(execFile)("git", ["-C", root, "rev-parse", "--show-toplevel", "HEAD"], {
-    encoding: "utf8", timeout: 750, maxBuffer: 8192, env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
-    windowsHide: true,
-  });
-  const result = stdout.trimEnd().split(/\r?\n/u);
-  if (result.length !== 2 || await realpath(result[0]) !== root || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(result[1])) throw new Error("invalid review base");
+function materialReadSignal(owner?: AbortSignal, expiresAt?: number): AbortSignal {
+  const remaining = expiresAt === undefined ? CLONE_REVIEW_TIME_MAX_MS : Math.max(0, Math.min(CLONE_REVIEW_TIME_MAX_MS, expiresAt - Date.now()));
+  const deadline = AbortSignal.timeout(remaining);
+  return owner ? AbortSignal.any([owner, deadline]) : deadline;
+}
+
+async function head(root: string, signal: AbortSignal): Promise<string> {
+  const stdout = await readReviewGit(root, ["rev-parse", "--show-toplevel", "HEAD"], 8192, signal);
+  const result = stdout.toString("utf8").trimEnd().split(/\r?\n/u);
+  if (result.length !== 2 || await realpath(result[0]) !== root || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(result[1])) throw new ReviewGitReadError("invalid review base");
   return result[1];
 }
 
-async function workspaceVersion(root: string): Promise<string> {
+async function workspaceVersion(root: string, signal: AbortSignal): Promise<string> {
   try {
     await stat(join(root, ".git"));
   } catch (error) {
@@ -59,7 +61,7 @@ async function workspaceVersion(root: string): Promise<string> {
     if (!directory.isDirectory() || await realpath(root) !== root) throw new Error("invalid review root");
     return `directory:${directoryId(directory)}`;
   }
-  return head(root);
+  return head(root, signal);
 }
 
 function safeDeclaredFile(path: string): boolean {
@@ -143,7 +145,7 @@ type RecoveryHistory = {
 
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
   const permits = new Map<string, Permit>();
-  const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>; current: () => Promise<boolean>;
+  const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>; current: (signal: AbortSignal) => Promise<boolean>;
     planId: string; deliveryDigests: readonly string[]; probes: number }>();
   const attempted = new WeakSet<AbortSignal>();
 
@@ -189,8 +191,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       for (const path of paths) scopedFiles.set(path.toLowerCase(), { path, check: "public-esm" });
       scope = [...scopedFiles.values()];
       if (scope.length > MAX_FILES) return;
-      const base = await head(root);
-      const manifest = await committedText(root, base, "package.json");
+      const readSignal = materialReadSignal(signal);
+      const base = await head(root, readSignal);
+      const manifest = await committedText(root, base, "package.json", readSignal);
       if (manifest !== observed.buffer.toString("utf8") || !await observed.stillCurrent() || signal?.aborted || permits.get(task.id) !== permit) return;
       permits.set(task.id, { ...permit, contract: { base, manifest }, scope });
     } catch { return; }
@@ -310,6 +313,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     if (!request.events.length || request.events.length > CLONE_REVIEW_EVENT_MAX) return reject("invalid-request");
     const permit = boundPermit(request, owner, task, root, reportDiagnostic, !attempted.has(request.signal));
     if (!permit) return false;
+    const readSignal = materialReadSignal(request.signal, request.expiresAt);
     try {
       const plan = task.loopPlusAcceptancePlan;
       const planId = digest(plan ?? null);
@@ -349,7 +353,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       if (cached) {
         const currentDeliveryDigests = deliveries.map(delivery => digest(delivery!.detail ?? null));
         if (++cached.probes <= 7 && isDeepStrictEqual(currentDeliveryDigests, cached.deliveryDigests)
-          && readApprovedMaterial(request, owner, task, root) && await cached.current()) return true;
+          && readApprovedMaterial(request, owner, task, root) && await cached.current(readSignal)) return true;
         frozen.delete(request.signal);
         return reject(cached.probes > 7 ? "material-probe-limit" : "material-drift");
       }
@@ -357,7 +361,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       attempted.add(request.signal);
       const groups = deliveries.map(delivery => delivery!.files);
       if (await realpath(root) !== root) return reject("material-drift");
-      const base = await workspaceVersion(root);
+      const base = await workspaceVersion(root, readSignal);
       const paths = groups.flat().map(item => item.path.toLowerCase());
       if (new Set(paths).size !== paths.length || groups.some(group => group.length > MAX_FILES)) return reject("material-limit");
       const needsContract = groups.some(group => group.some(item => item.check === "public-esm"));
@@ -377,8 +381,8 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       if (groupBudgets.some(budget => budget.remaining < 0)) return reject("material-limit");
       const codeStateDigest = digest([randomBytes(24).toString("hex"), base, permit.scope,
         observed.map(file => [file.allowed.path, sha(file.buffer)]), deliveries.map(delivery => delivery!.detail ?? null)]);
-      const current = async () => {
-        if (await workspaceVersion(root) !== base || !(await Promise.all(observed.map(file => file.stillCurrent()))).every(Boolean)
+      const current = async (signal: AbortSignal) => {
+        if (await workspaceVersion(root, signal) !== base || !(await Promise.all(observed.map(file => file.stillCurrent()))).every(Boolean)
           || boundPermit(request, owner, task, root) !== permit) return false;
         const live = task.loopPlus as LoopPlusSchedulerSnapshot;
         const details = new Map([live.currentReview, ...live.reviewQueue].flatMap(item => item ? [[item.eventId, item.detail] as const] : []));
@@ -404,7 +408,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
               const input = file.buffer;
               const id = `check-${fileIndex + 1}`;
               if (file.allowed.check === "public-esm") {
-                const before = await committedText(root, base, file.allowed.path);
+                const before = await committedText(root, base, file.allowed.path, readSignal);
                 groupBudgets[index].remaining -= Buffer.byteLength(before);
                 if (!isolated || groupBudgets[index].remaining < 0) return reject("material-limit");
                 if (before === input.toString("utf8")) return reject("material-drift");
@@ -431,7 +435,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
           }
           materials.push({ event, criteria, evidence });
         }
-        if (!await current()) return reject("material-drift");
+        if (!await current(readSignal)) return reject("material-drift");
         const approval = { parentTaskId: task.id, route: request.route, codeStateDigest, snapshot: { id: codeStateDigest, materials } };
         frozen.set(request.signal, { request, approval, current, planId, permit,
           deliveryDigests: Object.freeze(deliveries.map(delivery => digest(delivery!.detail ?? null))), probes: 2 });
@@ -439,8 +443,12 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       } finally {
         if (isolated) await rm(isolated, { recursive: true, force: true });
       }
-    } catch {
+    } catch (error) {
       frozen.delete(request.signal);
+      if (request.signal.aborted) return reject("cancelled");
+      if (readSignal.aborted) return reject("timeout");
+      if (error instanceof ReviewGitReadError) return reject("material-git-read-failed");
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return reject("material-path-missing");
       return reject("material-read-failed");
     }
   }

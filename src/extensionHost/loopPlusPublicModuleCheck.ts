@@ -1,12 +1,25 @@
 import { execFile } from "node:child_process";
+import { devNull } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeReviewPath } from "../loopPlusReviewScope";
 
-export async function committedText(root: string, base: string, path: string): Promise<string> {
-  const { stdout } = await promisify(execFile)("git", ["--no-replace-objects", "-C", root, "cat-file", "blob", `${base}:${path}`], {
-    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }, timeout: 750, maxBuffer: LOOP_PLUS_REVIEW_MAX_FILE_BYTES, encoding: "buffer", windowsHide: true,
-  });
+export class ReviewGitReadError extends Error {}
+
+export async function readReviewGit(root: string, args: string[], maxBuffer: number, signal: AbortSignal): Promise<Buffer> {
+  try {
+    const { stdout } = await promisify(execFile)("git", ["--no-replace-objects", "-C", root, ...args], {
+      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+      signal, maxBuffer, encoding: "buffer", windowsHide: true,
+    });
+    return stdout;
+  } catch {
+    throw new ReviewGitReadError("Cannot read review baseline");
+  }
+}
+
+export async function committedText(root: string, base: string, path: string, signal: AbortSignal): Promise<string> {
+  const stdout = await readReviewGit(root, ["cat-file", "blob", `${base}:${path}`], LOOP_PLUS_REVIEW_MAX_FILE_BYTES, signal);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(stdout);
   if (!isLoopPlusReviewText(text)) throw new Error("unsupported baseline");
   return text;

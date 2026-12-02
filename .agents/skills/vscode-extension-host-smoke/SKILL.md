@@ -13,11 +13,11 @@ On November 24, 2026, this repository was verified on macOS 15.6.1 (arm64) with 
 
 To reproduce, first read `.ch/docs/TESTING.md` and `.ch/docs/runbooks/local-development.md`, check `node --version` (the verified host runner used Node 24.22.2 and built-in `WebSocket`), and ensure an installed VS Code executable and an interactive macOS GUI session are available. Build only if the source has changed since the last build. Prepare a fresh directory under the repository's ignored `.tmp/`, with separate temporary HOME, user-data, extensions, workspace, a short temporary directory for `TMPDIR`, an Extension Host test entry, and log file. Use a genuinely short path such as `/tmp/<unique-name>` for `TMPDIR` on macOS to avoid Unix-socket path limits; the repository-local temporary path used in the verified run was too long and triggered the warning above. Disable CLI integrations in temporary settings and point configured CLI commands at a harmless executable; never submit a prompt or launch a real CLI for an activation/UI smoke.
 
-Launch the installed app binary (not the `code` shell shim) in a new process group, with an allowlisted environment and these arguments, substituting absolute paths:
+Launch the installed macOS app binary in a new process group with an allowlisted environment and these arguments, substituting absolute paths:
 
 ```text
 --new-window --skip-welcome --skip-release-notes --disable-updates --disable-telemetry
---disable-workspace-trust --use-inmemory-secretstorage --log=trace
+--disable-workspace-trust --use-inmemory-secretstorage --use-mock-keychain --log=trace
 --remote-debugging-port=0 --remote-debugging-address=127.0.0.1
 --user-data-dir=<temporary-user-data> --extensions-dir=<temporary-extensions>
 --extensionDevelopmentPath=<absolute-repository-root>
@@ -25,6 +25,17 @@ Launch the installed app binary (not the `code` shell shim) in a new process gro
 ```
 
 On macOS also pass `--use-mock-keychain` to the app binary on **every launch**, including installed VSIX scenarios and restarts. For Node runners, spread `smokeSecretStorageArgs()` from `scripts/fixtures/vscode_smoke_args.cjs` into the app arguments. It supplies in-memory VS Code SecretStorage and, on macOS, Chromium's mock keychain. With a fresh HOME, a native login keychain request can otherwise open the macOS reset and password dialogs. Verify changes by repeating the previously affected launch with two fresh profiles and checking the system log for `loginKC:queryCreate` and `loginKC:showPasswordUI` during the runs.
+
+One-off probes with only a test driver need the same launcher arguments. A shell inherited from a VS Code extension can also carry `ELECTRON_RUN_AS_NODE=1`, which makes the app reject workbench flags as Node options. Construct argv and the child environment together, including on retries. For a Node driver launched from the repository root:
+
+```js
+const { smokeSecretStorageArgs } = require(require("node:path").resolve("scripts/fixtures/vscode_smoke_args.cjs"));
+const args = [...smokeSecretStorageArgs(), ...workbenchArgs];
+const env = { HOME: temporaryHome, USERPROFILE: temporaryHome, TMPDIR: shortTempDir, PATH: process.env.PATH };
+const host = require("node:child_process").spawn(appBinary, args, { env });
+```
+
+Use a synthetic value for a SecretStorage store/get/delete assertion in the isolated host. A reset dialog belongs to the test launch. Dismiss it and correct the launcher before retrying. The user’s login keychain and model API keys require no changes.
 
 The test entry must use the real `vscode` API, assert the isolated HOME/workspace, wait for the extension ID and confirm `isActive` and `extensionPath` before checking `vscode.commands.getCommands(true)` and executing the intended entry command. For the chat panel, execute `sinitek-cli-tools.openPanel`; then inspect the workbench DevTools target from this same process and assert the expected visible panel element, not just command completion. Poll only this run's test marker, DevTools endpoint, and logs with a bounded timeout. Record the process ID and correlate it with the Extension Host PID in the isolated host logs. For an example of isolated automatic activation and cleanup, see `launchExtensionHost` in `scripts/loop_plus_protocol_regression_smoke.cjs`; use a separate visible-element assertion for the chat panel.
 

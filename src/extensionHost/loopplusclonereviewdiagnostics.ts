@@ -18,7 +18,8 @@ const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "e
   "relay-input-invalid", "provider-request-failed", "provider-network-failed", "provider-bad-request",
   "provider-endpoint-missing", "provider-server-error", "provider-auth-rejected", "provider-rate-limited",
   "provider-response-invalid", "provider-model-mismatch", ...transportSteps,
-  "activity-active", "activity-inactive", "material-drift", "material-limit", "material-probe-limit", "material-read-failed", "material-conflict"] as const;
+  "activity-active", "activity-inactive", "material-drift", "material-limit", "material-probe-limit", "material-read-failed",
+  "material-git-read-failed", "material-path-missing", "material-conflict"] as const;
 
 export type ReviewDiagnosticReason = typeof reasons[number];
 type Stage = typeof stages[number];

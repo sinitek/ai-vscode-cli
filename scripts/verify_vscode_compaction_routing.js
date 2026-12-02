@@ -6,6 +6,7 @@ const path = require("node:path");
 const net = require("node:net");
 const cp = require("node:child_process");
 const assert = require("node:assert/strict");
+const { smokeSecretStorageArgs } = require("./fixtures/vscode_smoke_args.cjs");
 const product = path.resolve(__dirname, "..");
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn, label, timeout = 45000) {
@@ -112,7 +113,7 @@ exports.deactivate=()=>loaded.exports.deactivate();\n`);
     APPDATA: path.join(root, "home/AppData/Roaming"), LOCALAPPDATA: path.join(root, "home/AppData/Local"),
     CODEX_HOME: path.join(root, "home/.codex"), CODEX_HOME_DIR: path.join(root, "home/.codex"),
     SINITEK_NATIVE_ROOT: root, SINITEK_NATIVE_PRODUCT: product });
-  const args = ["--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust",
+  const args = [...smokeSecretStorageArgs(), "--new-window", "--skip-welcome", "--skip-release-notes", "--disable-updates", "--disable-telemetry", "--disable-workspace-trust",
     `--user-data-dir=${path.join(root, "user-data")}`, `--extensions-dir=${path.join(root, "extensions")}`,
     `--extensionDevelopmentPath=${path.join(root, "development")}`, `--extensionTestsPath=${path.join(root, "compiled/completioncompactionrouting.js")}`,
     `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", path.join(root, "workspace")];

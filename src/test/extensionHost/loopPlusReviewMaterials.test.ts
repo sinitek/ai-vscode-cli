@@ -25,6 +25,55 @@ test("local preview scope follows selected output and ordinary user paths", () =
   }
 });
 
+test("fresh Grok file delivery waits for Git within the batch deadline and cancels a pending read", { skip: process.platform === "win32" }, async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-grok-git-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", root]);
+  execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "baseline"]);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), '#!/bin/sh\nsleep 1\nPATH="${PATH#*:}" exec git "$@"\n', { mode: 0o700 });
+  const oldPath = process.env.PATH!;
+  process.env.PATH = bin + ":" + oldPath;
+  t.after(() => { process.env.PATH = oldPath; });
+
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const task = { id: "parent", cli: "grok", status: "running", workspaceKey: "workspace", sessionId: "main",
+    subTasks: [], loopPlus: scheduler.snapshot(),
+    loopPlusAcceptancePlan: { id: "plan", name: "加强方案", checks: ["maintainability", "performance", "ui_aesthetics"], otherText: "", systemDefault: false },
+  } as unknown as LoopTaskRecord;
+  const route: CloneReviewRoute = { cli: "grok", mainSessionId: "main", model: "grok", thinking: "low", configDigest: "a".repeat(64) };
+  const owner = { taskId: task.id, target: { cli: "grok" as const, tabId: "tab", sessionId: "main" } };
+  const service = createLoopPlusReviewMaterials();
+  await service.issue(task, "tab", root, route, captureReviewOutputScope("编写冒泡排序", task.loopPlusAcceptancePlan!.checks, "plan")!);
+  const subtaskId = "sort", attemptId = "lp1-sort", writeFiles = ["tmp/bubble_sort.py"];
+  scheduler.dispatch([{ subtaskId, attemptId, writeFiles }]);
+  task.loopPlus = scheduler.snapshot();
+  task.subTasks.push({ id: subtaskId, title: "排序", status: "completed", taskType: "backend", writeFiles });
+  mkdirSync(join(root, "tmp"));
+  writeFileSync(join(root, writeFiles[0]), "def sort(items): return sorted(items)\n");
+  service.observeCompletion({ taskId: task.id, subtaskId, attemptId, writeFiles, targetCli: "grok", round: 1, title: "", prompt: "", modelPrompt: "" },
+    { id: "run", cli: "grok", status: "end", taskRole: "subtask", loopTaskId: task.id, loopSubtaskId: subtaskId, loopAttemptId: attemptId,
+      loopRound: 1, sessionId: "child", startedAt: 1, endedAt: 2, durationMs: 1, prompt: "" }, task);
+  scheduler.finish({ subtaskId, attemptId, outcome: "completed" });
+  task.loopPlus = scheduler.snapshot();
+  const input = { parentTaskId: task.id, reviewRunId: "review", events: [{ subtaskId, attemptId, eventId: buildLoopPlusFinishEventId(subtaskId, attemptId) }],
+    route, expiresAt: Date.now() + 20_000, signal: new AbortController().signal };
+  const reasons: string[] = [];
+  const observe = (request: typeof input) => service.observeVersion(request, owner, task, root, reason => reasons.push(reason));
+  assert.equal(await observe(input), true, reasons.join(", "));
+  assert.match(service.readApprovedMaterial(input, owner, task, root)!.snapshot.materials[0].evidence[1].text, /tmp\/bubble_sort\.py/u);
+  const stop = new AbortController();
+  const cancelled = observe({ ...input, signal: stop.signal });
+  setTimeout(() => stop.abort(), 50);
+  assert.equal(await cancelled, false);
+  assert.equal(await observe({ ...input, expiresAt: Date.now() + 100, signal: new AbortController().signal }), false);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 128\n");
+  assert.equal(await observe(input), false);
+  assert.equal(service.readApprovedMaterial(input, owner, task, root), undefined);
+  assert.deepEqual(reasons, ["cancelled", "timeout", "material-git-read-failed"]);
+});
+
 test("cold recovery freezes nine confirmed deliveries including temporary paths, large files and legacy sessions", async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-recover-materials-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -171,6 +220,7 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
       assert.equal(await observe({ ...request, route: { ...route, configDigest: "2".repeat(64) } }), false);
       const observed = await observe();
       if (mode === "old-attempt") assert.equal(denialReasons.at(-1), "completion-unobserved");
+      if (mode === "missing") assert.equal(denialReasons.at(-1), "material-path-missing");
       assert.equal(observed, mode === "verified" || mode === "modules" || mode === "no-plan" || mode === "active-disjoint",
         JSON.stringify({ mode, denialReasons, snapshot: task.loopPlus }));
       if (mode === "active-conflict" || mode === "active-unknown-scope") assert.ok(denialReasons.includes("active-write-conflict"));
