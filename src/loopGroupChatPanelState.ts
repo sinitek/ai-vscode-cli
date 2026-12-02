@@ -13,6 +13,7 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   writeTextFileEnsuringDir: (filePath: string, content: string) => boolean;
   getActiveLoopSubtaskIds: (task: LoopTaskRecord) => string[];
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
+  parallelReviewProgress?: import("./loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("./loopplusclonereview").CloneReviewPhase;
   parallelReviewSupported?: boolean;
   parallelReviewUnsupported?: boolean;
@@ -45,11 +46,12 @@ export function buildLoopGroupChatPanelStateWithDeps(
     deps.getActiveReviewEventIds?.(task.id) ?? [],
     deps.mainModelRunning === true,
     deps.localExecutionInactive,
+    deps.parallelReviewPhase,
   );
   if (loopPlus?.ok) {
+    if (loopPlus.parallelReviewPhase && deps.parallelReviewProgress) loopPlus.parallelReviewProgress = deps.parallelReviewProgress;
     if (deps.parallelReviewSupported) loopPlus.parallelReviewSupported = true;
     if (deps.parallelReviewUnsupported) loopPlus.parallelReviewUnsupported = true;
-    if (loopPlus.activity === "reviewing" && deps.parallelReviewPhase) loopPlus.parallelReviewPhase = deps.parallelReviewPhase;
   }
   const rounds = buildLoopMainSubChatPanelRounds(task, snapshotDeps, loopPlus);
   const chatMarkdown = buildLoopCombinedGroupChatMarkdown(task, rounds, snapshotDeps);

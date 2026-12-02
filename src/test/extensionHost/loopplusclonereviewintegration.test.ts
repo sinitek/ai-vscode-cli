@@ -174,7 +174,7 @@ for (const failure of ["cancel", "timeout", "attempt replaced"] as const) {
   });
 }
 
-test("a wrong identity, duplicate receipt or partial checks forfeits evidence for the whole batch", async () => {
+test("a wrong identity, duplicate receipt or partial checks forfeits only the affected slot", async () => {
   for (const mismatch of [
     { parentTaskId: "other" }, { reviewRunId: "other" }, { snapshotId: "other" }, { eventId: "later-id" },
     { subtaskId: "other" }, { attemptId: "old" }, { checks: [] }, { duplicate: true },
@@ -185,7 +185,8 @@ test("a wrong identity, duplicate receipt or partial checks forfeits evidence fo
     } });
     const input = frozenBatch(2);
     const result = await integration.reviewFrozenBatch({ ...input, plan: integration.planNewBatch() });
-    assert.deepEqual(result, { kind: "main", batch: input.batch }, JSON.stringify(mismatch));
+    assert.equal(result.kind, "evidence", JSON.stringify(mismatch));
+    assert.deepEqual(result.evidence.map(item => item.eventId), ["later-id"]);
   }
 });
 

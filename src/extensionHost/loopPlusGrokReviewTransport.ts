@@ -101,7 +101,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const lifetime = new AbortController();
       const closed = lifetime.signal;
       const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
-      let turn: { prompt: string; history: string[]; review: boolean; claimed: boolean; answer?: string } | undefined;
+      let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean; answer?: string } | undefined;
       const server = createServer(async (request, response) => {
         let failure: ReviewDiagnosticReason = "relay-input-invalid";
         try {
@@ -125,7 +125,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
             if (active.review) {
               failure = "provider-response-invalid";
               answer = await grokResponseText(provider, identity.responseModel, active.prompt, identity.effort, closed,
-                reason => { failure = reason; });
+                reason => { failure = reason; }, active.reportCount);
             }
             active.answer = answer;
           }
@@ -150,8 +150,8 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         server.closeAllConnections();
         void Promise.resolve(running).catch(() => undefined).then(() => rm(root, { recursive: true, force: true, maxRetries: 3 })).catch(() => report?.("failed"));
       };
-      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean) => {
-        turn = { prompt, history, review, claimed: false };
+      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean, reportCount = 1) => {
+        turn = { prompt, history, review, reportCount, claimed: false };
         running = nativeTurn(process, args, id, prompt);
         const result = await running;
         if (!turn.claimed || result !== turn.answer) throw new Error("Grok 验收回执与当前分叉不匹配。");
@@ -178,7 +178,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         await run(["--resume", seed, "--fork-session", "--session-id", sessionId], sessionId, forkPrompt, [seedPrompt], false);
         let used = false;
         return { sessionId, route, lifecycle: "fresh-ephemeral", confinement: "frozen-input-only/no-writes", approvals: "never", dispose,
-          async *finalResponse(prompt, turnSignal) {
+          async *finalResponse(prompt, turnSignal, reportCount) {
             if (used || closed.aborted || turnSignal.aborted) throw new Error("Grok 验收会话已失效。");
             used = true;
             turnSignal.addEventListener("abort", abort, { once: true });
@@ -187,7 +187,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
                 report?.("identity-changed");
                 throw new Error("主任务的 Grok 验收配置已变化。");
               }
-              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true));
+              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true, reportCount));
             } finally {
               turnSignal.removeEventListener("abort", abort);
               dispose();

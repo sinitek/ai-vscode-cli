@@ -131,6 +131,7 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode") {
     sendRawStreamDelta: noop, updateProcessTitle: noop, appendTraceMessage: noop, appendAssistantChunk: noop,
     configService: {}, prepareOpenCodeRuntime: async () => ({}),
     interactiveRunnerManager: {
+      getCodexRunnerSelection: () => null,
       beginActiveRun: noop, endActiveRun: noop, setRunner: noop,
       getOrCreateCodexRunner: () => ({
         compactThread: async () => { enterNative(); await nativeResult; return { threadId: "codex-thread", compacted: true }; },

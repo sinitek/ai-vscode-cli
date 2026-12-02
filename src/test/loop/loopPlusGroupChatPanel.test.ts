@@ -815,6 +815,20 @@ test("the roster distinguishes preparation, confirmed reports and an actual fall
   }
 });
 
+test("the active roster shows session counts and the reason for a material fallback", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "B", "b-1");
+  const state = buildWithChat(scheduler.snapshot(), { status: "running" }, "# Loop+ 群聊\n", undefined, [], false, true);
+  assert.ok(state.loopPlus?.ok);
+  state.loopPlus.parallelReviewProgress = { deliveries: 1, started: 0, slots: 1, startedEventIds: [], fallback: [] };
+  assert.match(html(state), /1 项交付，0\/1 个验收会话已启动/u);
+  const id = state.loopPlus.activeReviewEventIds![0];
+  state.loopPlus.parallelReviewPhase = "fallback";
+  state.loopPlus.parallelReviewProgress = { deliveries: 1, started: 0, slots: 0, startedEventIds: [],
+    fallback: [{ eventIds: [id], reason: "material-declaration-invalid" }] };
+  assert.match(html(state), /1 项转主审（交付路径超出可验收范围，material-declaration-invalid）/u);
+});
+
 test("reports whether the parallel-review status reached the group-chat Webview", async () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(scheduler, "B", "b-1");

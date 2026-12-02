@@ -155,8 +155,9 @@ const BRANCH_DIAGNOSTICS = {
   "state.wait.interrupted_work": ["主任务须处置“已中断，等待续跑”的子任务。请用 controls.reprompt 沿原 ID 继续，或在派发接替任务时用 controls.close 关闭原预留。后继仍依赖原 ID 时保留原 ID。确需外部输入时说明阻塞。"],
   "state.wait.dependency_blocked": ["当前全部 pending 被依赖阻塞。请用原逻辑 ID 重派失败或关闭的前置，或调整尚未运行后继的 dependsOn；无安全工作时使用既有 blocked 规则。"],
   "state.wait.review_dependency_blocked": ["当前待审事件被验收依赖阻塞且无活跃执行。按最新 attempt 修复前置或调整尚未运行后继的依赖，保留未确认事件及真实验收结论。"],
-  "state.completion.repair_required": ["宿主仍在自动安排尚欠的同 ID 返工；不要手动派发或确认旧事件。继续处理当前可推进事项，返工完成后再验收。"],
+  "state.completion.repair_required": ["仍有返工义务。宿主负责自动返工。有空额时可从本轮等待返修清单选择原 ID，填入 repairSubtaskIds。返修交付后继续验收。"],
   "state.repair.source_unavailable": ["修复必须关联当前批次或欠返工记录中的原子任务；不能用其它 ID 替代缺失的原任务。"],
+  "validation.repair.selection_invalid": ["用最新 context.waitingRepairs 中的可用名额和原 ID 重填 repairSubtaskIds。可在 dispatch 或 accept 选取，与同轮新任务和本批自动返修合计计数。验收前补派窗口仅接收独立新任务。", "repairSubtaskIds"],
   "state.repair.linkage_conflict": ["每个失败交付只能关联一项修复，沿用原子任务 ID，不得覆盖其它已有任务或在同一决策中重复派发。", "subtasks"],
 } as const;
 
@@ -197,6 +198,7 @@ export function loopPlusProtocolParseDiagnostic(parsed: LoopPlusDecisionParseRes
     const reviewDiagnostic = reviewProtocolDiagnostic(parsed.reviewFieldDiagnostic);
     if (reviewDiagnostic) return reviewDiagnostic;
     const reason = parsed.rejectionReason ?? "";
+    if (reason.includes("repairSubtaskIds")) return loopPlusProtocolBranchDiagnostic("validation.repair.selection_invalid");
     if (reason.includes("remainingGoalAssessment")) {
       return loopPlusProtocolBranchDiagnostic(reason.includes("缺失")
         ? "validation.accept.remaining_goal_missing" : "validation.accept.remaining_goal_invalid");

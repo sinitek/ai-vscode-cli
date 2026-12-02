@@ -18,14 +18,26 @@ export function supportsLoopPlusCloneReview(cli: CliName): boolean {
 export const CLONE_REVIEW_SESSION_MAX = 3;
 export const CLONE_REVIEW_EVENTS_PER_SESSION = 3;
 export const CLONE_REVIEW_EVENT_MAX = CLONE_REVIEW_SESSION_MAX * CLONE_REVIEW_EVENTS_PER_SESSION;
-export const CLONE_REVIEW_OUTPUT_MAX_BYTES = 16 * 1024;
+// A slot can return three complete, graded personal reports.
+export const CLONE_REVIEW_OUTPUT_MAX_BYTES = 96 * 1024;
 export const CLONE_REVIEW_TIME_MAX_MS = 120_000;
 const MATERIAL_MAX_BYTES = 192 * 1024;
 const MAX_CRITERIA = 24;
 const MAX_EVIDENCE = 48;
-const MAX_FINDING_LENGTH = 160;
 
 export type CloneReviewPhase = "preparing" | "running" | "verifying" | "main-verdict" | "fallback";
+
+export type CloneReviewProgress = Readonly<{
+  deliveries: number;
+  slots: number;
+  started: number;
+  startedEventIds: readonly string[];
+  fallback: readonly { eventIds: readonly string[]; reason: import("./extensionHost/loopplusclonereviewdiagnostics").ReviewDiagnosticReason }[];
+}>;
+
+export function isCloneReviewInProgress(phase?: CloneReviewPhase): boolean {
+  return phase === "preparing" || phase === "running" || phase === "verifying";
+}
 
 export type CloneReviewRoute = Readonly<{
   cli: CliName;
@@ -49,6 +61,8 @@ export type CloneReviewSource = Readonly<{
 
 export type CloneReviewMaterial = Readonly<{
   event: CloneReviewEvent;
+  reportPolicyVersion?: 1 | 2;
+  priorAcceptanceFailures?: number;
   criteria: readonly Readonly<{ id: string; text: string }>[];
   evidence: readonly (CloneReviewSource & Readonly<{ text: string }>)[];
 }>;
@@ -56,7 +70,8 @@ export type CloneReviewMaterial = Readonly<{
 export type CloneReviewRequest = Readonly<{
   parentTaskId: string;
   reviewRunId: string;
-  expiresAt: number;
+  /** A null deadline binds a Codex batch to its owning cancellation signal. */
+  expiresAt: number | null;
   route: CloneReviewRoute;
   events: readonly CloneReviewEvent[];
   snapshot?: Readonly<{ id: string; materials: readonly CloneReviewMaterial[] }>;
@@ -69,9 +84,11 @@ export type FrozenCloneReviewRequest = Omit<CloneReviewRequest, "snapshot"> & {
 
 export type CloneReviewVerdict = "pass" | "fail" | "inconclusive";
 
-export type CloneReviewBindingDiagnosticReason = "binding-expired" | "binding-refresh-failed" | "identity-changed"
+export type CloneReviewBindingDiagnosticReason = "binding-refresh-failed" | "binding-refreshed"
+  | "binding-refresh-timeout" | "binding-refresh-cancelled" | "identity-changed"
   | "launch-unverified" | "provider-unavailable" | "main-tab-busy" | "session-unavailable"
-  | "runner-unavailable" | "task-inactive" | "task-read-unavailable" | "identity-lock-present" | "identity-mismatch"
+  | "runner-unavailable" | "runner-replaced" | "binding-context-missing" | "thread-mismatch"
+  | "task-inactive" | "task-read-unavailable" | "identity-lock-present" | "identity-mismatch"
   | "compaction-finished" | "compaction-cancelled" | "compaction-timeout";
 
 export type CloneReviewReceipt = CloneReviewEvent & Readonly<{
@@ -79,6 +96,7 @@ export type CloneReviewReceipt = CloneReviewEvent & Readonly<{
   reviewRunId: string;
   snapshotId: string;
   verdict: CloneReviewVerdict;
+  report?: LoopPlusAcceptReview;
   checks: readonly Readonly<{
     criterionId: string;
     verdict: CloneReviewVerdict;
@@ -91,29 +109,6 @@ export type CloneReviewReceipt = CloneReviewEvent & Readonly<{
 export type CloneReviewRating = Readonly<{
   passed: boolean; evidenceId: string; finding: string; ids: readonly string[];
 }>;
-
-function parseRatings(raw: unknown, groupId: string, evidenceIds: readonly string[], verdict: CloneReviewVerdict) {
-  const definitions = cloneReviewDefinitions(groupId);
-  if (!Array.isArray(raw) || !definitions.length || raw.length > definitions.length) return;
-  const assessed = new Map<string, boolean>();
-  const ratings: CloneReviewRating[] = [];
-  for (const entry of raw) {
-    if (!Array.isArray(entry) || entry.length !== 4) return;
-    const [result, evidenceId, finding, ids] = entry;
-    if ((result !== "pass" && result !== "fail") || !evidenceIds.includes(evidenceId) || evidenceId === "version"
-      || typeof finding !== "string" || finding.length > MAX_FINDING_LENGTH || !isLoopPlusReviewText(finding)
-      || !Array.isArray(ids) || !ids.length || ids.length > definitions.length) return;
-    for (const id of ids) {
-      if (assessed.has(id) || !definitions.some(def => def.id === id)) return;
-      assessed.set(id, result === "pass");
-    }
-    ratings.push(Object.freeze({ passed: result === "pass", evidenceId, finding: finding.trim(), ids: Object.freeze([...ids]) }));
-  }
-  const high = definitions.filter(def => def.priority === "high");
-  const derived = high.some(({ id }) => assessed.get(id) === false) ? "fail"
-    : high.every(({ id }) => assessed.get(id) === true) ? "pass" : "inconclusive";
-  return derived === verdict ? Object.freeze(ratings) : undefined;
-}
 
 /** Convert only evidenced V2 outcomes. Omitted observations stay explicitly unverified in the personal report. */
 export function reviewFromCloneReceipt(
@@ -156,14 +151,14 @@ export function isCloneReviewId(value: unknown): value is string {
   return typeof value === "string" && /^[^\s\u0000-\u001f\u007f]{1,256}$/u.test(value);
 }
 
-function sameEvent(left: CloneReviewEvent, right: CloneReviewEvent): boolean {
+export function sameCloneReviewEvent(left: CloneReviewEvent, right: CloneReviewEvent): boolean {
   return left.eventId === right.eventId && left.subtaskId === right.subtaskId && left.attemptId === right.attemptId;
 }
 
 export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenCloneReviewRequest | undefined {
   const { parentTaskId, reviewRunId, expiresAt, route, events, snapshot, signal } = request;
   if (!snapshot || !isCloneReviewId(snapshot.id) || !isCloneReviewId(parentTaskId) || !isCloneReviewId(reviewRunId)
-    || !Number.isSafeInteger(expiresAt) || !isCloneReviewId(route.model) || !isCloneReviewId(route.mainSessionId)
+    || (expiresAt === null ? route.cli !== "codex" : !Number.isSafeInteger(expiresAt)) || !isCloneReviewId(route.model) || !isCloneReviewId(route.mainSessionId)
     || !/^[0-9a-f]{64}$/u.test(route.configDigest)
     || !["off", "on", "low", "medium", "high", "xhigh", "ultra", "max"].includes(route.thinking)
     || events.length < 1 || events.length > CLONE_REVIEW_EVENT_MAX || snapshot.materials.length !== events.length
@@ -184,7 +179,9 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
     };
     for (const material of group) {
       const index = materials.length;
-      if (!sameEvent(material.event, frozenEvents[index])
+      if (material.reportPolicyVersion !== undefined && ![1, 2].includes(material.reportPolicyVersion)
+        || material.priorAcceptanceFailures !== undefined && (!Number.isSafeInteger(material.priorAcceptanceFailures) || material.priorAcceptanceFailures < 0)
+        || !sameCloneReviewEvent(material.event, frozenEvents[index])
         || !material.criteria.length || material.criteria.length > MAX_CRITERIA
         || !material.evidence.length || material.evidence.length > MAX_EVIDENCE
         || new Set(material.criteria.map(({ id }) => id)).size !== material.criteria.length
@@ -197,6 +194,8 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
       }
       materials.push(Object.freeze({
         event: frozenEvents[index],
+        ...(material.reportPolicyVersion ? { reportPolicyVersion: material.reportPolicyVersion } : {}),
+        ...(material.priorAcceptanceFailures ? { priorAcceptanceFailures: material.priorAcceptanceFailures } : {}),
         criteria: Object.freeze(material.criteria.map(({ id, text }) => Object.freeze({ id, text }))),
         evidence: Object.freeze(material.evidence.map(({ id, kind, text, file }) => Object.freeze({
           id, kind, text, ...(file ? { file: Object.freeze({ path: file.path, check: file.check }) } : {}),
@@ -226,70 +225,5 @@ export function assignCloneReviewMaterials<T>(materials: readonly T[]): readonly
   return Object.freeze(assignments);
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
-
-function isVerdict(value: unknown): value is CloneReviewVerdict {
-  return value === "pass" || value === "fail" || value === "inconclusive";
-}
-
-export function parseCloneReviewReceipts(
-  request: FrozenCloneReviewRequest, materials: readonly CloneReviewMaterial[], output: string,
-  onDuplicate?: () => void,
-): readonly CloneReviewReceipt[] | undefined {
-  if (Buffer.byteLength(output) > CLONE_REVIEW_OUTPUT_MAX_BYTES) {
-    return undefined;
-  }
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(output);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(decoded) || decoded.length !== materials.length) {
-    if (onDuplicate && Array.isArray(decoded) && materials.some(({ event }) => decoded.filter((entry) =>
-      entry?.eventId === event.eventId && entry.attemptId === event.attemptId && entry.subtaskId === event.subtaskId
-      && entry.parentTaskId === request.parentTaskId && entry.reviewRunId === request.reviewRunId
-      && entry.snapshotId === request.snapshot.id).length > 1)) onDuplicate();
-    return undefined;
-  }
-  const receipts: CloneReviewReceipt[] = [];
-  for (const [index, rawReceipt] of decoded.entries()) {
-    const receipt = record(rawReceipt);
-    const { event, criteria, evidence } = materials[index];
-    if (!receipt || receipt.parentTaskId !== request.parentTaskId || receipt.reviewRunId !== request.reviewRunId
-      || receipt.snapshotId !== request.snapshot.id || receipt.eventId !== event.eventId
-      || receipt.subtaskId !== event.subtaskId || receipt.attemptId !== event.attemptId
-      || !Array.isArray(receipt.checks) || receipt.checks.length !== criteria.length) {
-      return undefined;
-    }
-    const evidenceIds = new Set(evidence.map(({ id }) => id));
-    const checks: CloneReviewReceipt["checks"][number][] = [];
-    for (const [checkIndex, rawCheck] of receipt.checks.entries()) {
-      const check = record(rawCheck);
-      if (!check || check.criterionId !== criteria[checkIndex].id || !isVerdict(check.verdict)
-        || !Array.isArray(check.evidenceIds) || check.evidenceIds.length > evidenceIds.size
-        || new Set(check.evidenceIds).size !== check.evidenceIds.length
-        || !check.evidenceIds.every((id) => evidenceIds.has(id))
-        || (check.verdict !== "inconclusive" && check.evidenceIds.length === 0)) {
-        return undefined;
-      }
-      const finding = typeof check.finding === "string" && check.finding.length <= MAX_FINDING_LENGTH
-        && isLoopPlusReviewText(check.finding) ? check.finding.trim() : undefined;
-      const ratings = check.ratings === undefined ? undefined
-        : parseRatings(check.ratings, criteria[checkIndex].id, check.evidenceIds as string[], check.verdict);
-      if (check.ratings !== undefined && !ratings) return undefined;
-      checks.push(Object.freeze({ ...(ratings ? { ratings } : {}), criterionId: criteria[checkIndex].id, verdict: check.verdict,
-        evidenceIds: Object.freeze([...check.evidenceIds] as string[]), ...(finding ? { finding } : {}) }));
-    }
-    const verdict = checks.some((check) => check.verdict === "fail") ? "fail"
-      : checks.every((check) => check.verdict === "pass") ? "pass" : "inconclusive";
-    if (receipt.verdict !== verdict) {
-      return undefined;
-    }
-    receipts.push(Object.freeze({ ...event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId,
-      snapshotId: request.snapshot.id, verdict, checks: Object.freeze(checks) }));
-  }
-  return Object.freeze(receipts);
-}
+export const receiptValidationReasons = ["receipt-json", "receipt-count", "receipt-identity", "receipt-checks",
+  "receipt-evidence", "receipt-ratings", "receipt-verdict", "receipt-report"] as const;

@@ -16,7 +16,8 @@ import type { ReviewDiagnosticSink } from "../../extensionHost/loopplusclonerevi
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
-import { withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
+import { loopPlusAcceptanceChecksFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
+import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
 
 const route: CloneReviewRoute = {
   cli: "codex", configDigest: "a".repeat(64), model: "review-model", thinking: "high", mainSessionId: "main-session",
@@ -159,6 +160,8 @@ function acceptance(request: LoopPlusMainRequest): string {
 
 async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-material" | "startup-failed" | "failure" | "route-drift" | "timeout" | "mixed-attempts" | "active-sibling" = "verified",
   options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "timeoutMs"> & {
+    brokenSlot?: string;
+    finalReports?: boolean;
     policyVerdict?: (event: CloneReviewMaterial["event"]) => CloneReviewVerdict;
     decisionSubtaskMax?: () => number;
     saved?: LoopTaskRecord;
@@ -271,7 +274,10 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
         verified: mode === "unsupported" ? undefined : { route: activeRoute, confinement: "frozen-input-only/no-writes" } }),
       readFrozenSnapshot(input) {
         frozen.push(input);
-        return mode === "missing-material" ? undefined : snapshot(input, !!options.policyVerdict);
+        if (mode === "missing-material") return undefined;
+        const frozenInput = snapshot(input, !!options.policyVerdict);
+        return options.finalReports ? { ...frozenInput, materials: frozenInput.materials.map(material => ({ ...material,
+          reportPolicyVersion: 2, priorAcceptanceFailures: material.event.subtaskId === options.priorFailuresFor ? 4 : 0 })) } : frozenInput;
       },
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
@@ -291,6 +297,20 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
               };
               await responses.promise;
               completedResponses += 1;
+              if (materials.some(({ event }) => event.subtaskId === options.brokenSlot)) { yield Buffer.from("[]"); return; }
+              if (options.finalReports) {
+                assert.match(prompt, /最终个人验收报告/u);
+                yield Buffer.from(JSON.stringify(materials.map(({ event, priorAcceptanceFailures }) => {
+                  const failed = options.policyVerdict?.(event) === "fail";
+                  const reason = failed ? "冻结交付缺少可复验的契约结果" : "交付满足本项派发与全部必要检查";
+                  return { ...event, ...binding, report: { reviewEventId: event.eventId, acceptance: failed ? "failed" : "passed", reason,
+                    checks: loopPlusAcceptanceChecksFixture(failed ? { contracts: { passed: false, detail: reason } } : {}),
+                    acceptancePlanResults: [], ...(failed ? { repairGuidance: "补上契约用例并交付复验结果。" } : {}),
+                    ...(failed && priorAcceptanceFailures ? { repairAnalysis: { requirementGap: "四次交付均缺少目标字段。",
+                      failedApproach: "先前只调整了提示文案。", verification: "执行契约用例并核对字段。" } } : {}) } };
+                })));
+                return;
+              }
               if (options.policyVerdict) {
                 yield Buffer.from(JSON.stringify(materials.map(({ event, criteria, evidence }) => {
                   const verdict = options.policyVerdict!(event);
@@ -321,7 +341,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   const run = host.tryRun({ displayPrompt: record.rootPrompt }, { tabId: "main", cli: record.cli, sessionId: record.sessionId ?? null },
     { resumeTaskId: taskId });
   assert.equal(run.taskId, taskId);
-  await until(() => mainCalls.length > 0 || (options.recovered || options.deliveriesOnly) === true && reviewers.length === 3, "main request or recovered reviewers");
+  await until(() => mainCalls.length > 0 || (options.recovered || options.deliveriesOnly || options.finalReports) === true && reviewers.length === 3, "main request or recovered reviewers");
   return {
     host, taskId, run, mainCalls, attempts, notices, frozen, reviewers, responses, eventIds, reportEventId, parallelReviewChanges,
     diagnosticRecords, verdictWrites,
@@ -524,13 +544,12 @@ test("the main watchdog restores the native session before parallel review of an
 
 test("admission preserves the binding cause and the actual main batch count", async (context) => {
   const env = await hostFixture("verified", { refreshRoute: async (_owner, report) => {
-    report?.("binding-expired");
     report?.("provider-unavailable");
     return false;
   } });
   context.after(env.stop);
   assert.deepEqual(env.diagnosticRecords.map(r => [r.reason, r.count]), [
-    ["binding-expired", 4], ["provider-unavailable", 4], ["provider-unavailable", 4], ["provider-unavailable", 4],
+    ["provider-unavailable", 4], ["provider-unavailable", 4], ["provider-unavailable", 4],
   ]);
 });
 
@@ -565,15 +584,25 @@ test("missing authorized materials selects four main-review events before freezi
     event === "loop-plus-clone-review-freeze" && reason === "material-missing"), "material-missing diagnostic");
 });
 
-test("a mixed batch with a stopped latest attempt goes to the main reviewer in its original order", async (context) => {
-  const env = await hostFixture("mixed-attempts");
+test("a mixed frozen batch restores the Codex runner before reviewing independent deliveries", async (context) => {
+  let admissions = 0;
+  const env = await hostFixture("mixed-attempts", { recovered: true, refreshRoute: async (_owner, report) => {
+    if (++admissions > 1) return true;
+    report?.("runner-unavailable");
+    return false;
+  } });
   context.after(env.stop);
+  assert.equal(env.mainCalls[0].request.kind, "continue");
   assert.equal(env.reviewers.length, 0);
-  assert.equal(env.host.getParallelReviewPhase(env.taskId), undefined);
-  assert.equal(env.frozen.length, 0);
-  assert.deepEqual(env.mainCalls[0].request.reviewEventIds, env.eventIds.slice(0, 4));
-  assert.equal(env.state().seenAttempts.find(({ subtaskId }) => subtaskId === "alpha")?.outcome, "stopped");
-  assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["attempt-not-completed"]);
+  env.mainCalls[0].respond("已就绪");
+  await until(() => env.reviewers.length === 3, "native reviewers after reconnect");
+  const eligible = env.eventIds.filter(id => id !== buildLoopPlusFinishEventId("alpha", "alpha-attempt"));
+  assert.deepEqual(env.frozen[0].events.map(event => event.eventId), eligible);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 2, "mixed batch handed back in FIFO order");
+  const review = env.mainCalls[1].request;
+  assert.deepEqual(review.reviewEventIds, env.eventIds);
+  assert.deepEqual(JSON.parse(review.modelPrompt.match(evidenceLine)![1]).map((row: { eventId: string }) => row.eventId), eligible);
 });
 
 test("host falls back to the original five-item batch when clone receipts fail validation", async (context) => {
@@ -605,7 +634,7 @@ test("failed reviewer startup never publishes parallel review activity", async (
   assert.equal(env.host.getParallelReviewPhase(env.taskId), "fallback");
   assert.deepEqual(env.parallelReviewChanges, []);
   const main = env.diagnosticRecords.find(r => r.event.endsWith("-main"));
-  assert.equal(main?.reason, "startup-failed");
+  assert.equal(main?.reason, "thread-fork-binding-check");
   const transport = env.diagnosticRecords.filter(r => r.event.endsWith("-transport"));
   assert.deepEqual(transport.map(r => r.slot).sort(), [1, 2, 3]);
   assert.ok(transport.every(r => r.batch === main.batch && r.count === env.eventIds.length && r.reason === "thread-fork-binding-check"));
@@ -758,22 +787,57 @@ test("Grok confirms parallel failures once, starts two original repairs and rest
   t.after(restored.stop);
   await until(() => restored.attempts.length === 2, "only the original automatic reservations recovered");
   const dispatch = restored.mainCalls[0];
-  assert.match(dispatch.request.modelPrompt, /等待返修.*delta.*gamma.*epsilon/u);
+  assert.match(dispatch.request.modelPrompt, /等待返修.*delta.*gamma.*epsilon.*本轮可用名额 2/u);
   assert.doesNotMatch(dispatch.request.modelPrompt, /宿主正在自动履行返工义务.*delta/u);
-  const repair = (id: string) => ({ id, title: "返修", taskType: "backend", prompt: "按个人报告修复并复验。" });
-  dispatch.respond(JSON.stringify({ status: "dispatch", progressPercent: 30, reportEventIds: dispatch.request.reportEventIds,
-    subtasks: waiting.map(repair) }));
-  await until(() => restored.mainCalls.length === 2, "over-capacity dispatch rejected");
+  const buildRepair = (request: LoopPlusMainRequest, ids: string[]) => withDecisionHelperHome(home => {
+    const context = helperContextFromPrompt(request.modelPrompt);
+    const result = invokeDecisionHelper(home, ["build", "--status", "dispatch"], {
+      context, fields: { repairSubtaskIds: ids, reportEventIds: context.reportEventIds },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  });
+  const twoRepairs = buildRepair(dispatch.request, waiting.slice(0, 2));
+  limit = 3; // Two selections fit the offered snapshot, but only one fits at commit.
+  dispatch.respond(twoRepairs);
+  await until(() => restored.mainCalls.length === 2, "lowered live limit rejects both selections");
   assert.equal(restored.attempts.length, 2);
   assert.deepEqual(restored.state().seenAttempts.filter(row => row.repairDispatch === "main").map(row => row.subtaskId), waiting);
-  restored.mainCalls[1].respond(JSON.stringify({ status: "dispatch", progressPercent: 30, reportEventIds: dispatch.request.reportEventIds,
-    subtasks: [repair("gamma")] }));
+  const retry = restored.mainCalls[1];
+  assert.match(retry.request.modelPrompt, /等待返修.*本轮可用名额 1/u);
+  retry.respond(buildRepair(retry.request, ["gamma"]));
   await until(() => restored.attempts.length === 3, "main-selected repair");
   const selected = restored.attempts[2].request;
   assert.equal(selected.subtaskId, "gamma");
   assert.deepEqual(selected.writeFiles, ["src/gamma.ts"]);
   assert.deepEqual(restored.state().seenAttempts.filter(row => row.repairDispatch === "main").map(row => row.subtaskId), ["delta", "epsilon"]);
   assert.ok(createLoopPlusScheduler({ snapshot: restored.state() }).getCompletionBlockers().includes("repair_required"));
+});
+
+test("Grok main accepts a current event and dispatches an earlier waiting repair with a new independent task", async t => {
+  let limit = 1;
+  const env = await hostFixture("verified", { cli: "grok", deliveriesOnly: true, decisionSubtaskMax: () => limit,
+    policyVerdict: event => event.attemptId.endsWith("-attempt") ? "fail" : "inconclusive" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.attempts.length === 1, "one automatic repair");
+  limit = 3;
+  env.attempts[0].finish({ outcome: "completed", detail: "修复产物交付，等待主审。" });
+  await until(() => Boolean(env.mainCalls[0]?.request.reviewEventId), "frozen repair verdict");
+  const current = env.mainCalls[0];
+  const reviewEventId = current.request.reviewEventId!;
+  current.respond(JSON.stringify(withLoopPlusAcceptReviews({
+    status: "accept", reviewEventId, progressPercent: 25, reportEventIds: current.request.reportEventIds,
+    reviews: [{ reviewEventId, acceptance: "failed", reason: "缺少边界处理", repairGuidance: "补充边界处理并复验" }],
+    repairSubtaskIds: ["epsilon"], independentSubtaskIds: ["docs"],
+    subtasks: [{ id: "docs", taskType: "backend", title: "文档", prompt: "同步说明", writeFiles: ["docs/help.md"] }],
+  })));
+  await until(() => env.attempts.length === 4, "current repair, selected repair and independent work");
+  assert.deepEqual(env.attempts.slice(1).map(row => row.request.subtaskId).sort(), ["beta", "docs", "epsilon"]);
+  const selected = env.attempts.find(row => row.request.subtaskId === "epsilon")!.request;
+  assert.deepEqual(selected.writeFiles, ["src/epsilon.ts"]);
+  assert.equal(env.state().seenAttempts.find(row => row.attemptId === selected.attemptId)?.repairOfAttemptId, "epsilon-attempt");
+  assert.equal(env.state().seenAttempts.filter(row => row.repairDispatch === "main").length, 3);
 });
 
 test("a live limit change takes effect on receipt and a freed slot waits for the main task to choose a repair", async (t) => {
@@ -799,6 +863,18 @@ test("a live limit change takes effect on receipt and a freed slot waits for the
   await until(() => env.attempts.length === 2, "selected repair occupies the freed slot");
   assert.equal(env.attempts[1].request.subtaskId, "epsilon");
   assert.equal(env.state().seenAttempts.filter(item => item.repairDispatch === "main").length, 3);
+});
+
+test("a broken two-delivery slot leaves only those two for main review after sibling receipts settle", async t => {
+  const env = await hostFixture("verified", { deliveriesOnly: true, policyVerdict: () => "pass", brokenSlot: "beta" });
+  t.after(env.stop);
+  const progress = env.host.getParallelReviewProgress(env.taskId)!;
+  assert.deepEqual([progress.deliveries, progress.started, progress.slots], [5, 3, 3]);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 1, "partial slot settlement");
+  assert.deepEqual(env.mainCalls[0].request.reviewEventIds, env.eventIds.slice(0, 2));
+  assert.equal(env.state().seenAttempts.filter(row => row.acceptance === "passed").length, 3);
+  assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, [{ eventIds: env.eventIds.slice(0, 2), reason: "invalid-receipt" }]);
 });
 
 test("a mixed batch settles supported results and only asks the main model about the unresolved event", async (t) => {
@@ -833,4 +909,55 @@ test("after four prior failures the next blocking receipt goes to main for root-
   assert.match(env.mainCalls[0].request.modelPrompt, /repairAnalysis/);
   assert.equal(env.attempts.length, 0);
   assert.equal(env.state().seenAttempts.find(row => row.attemptId === "beta-attempt")?.acceptance, undefined);
+});
+
+test("parallel personal reports are committed before the first main decision and survive restart", async t => {
+  const env = await hostFixture("verified", { finalReports: true, policyVerdict: () => "pass" });
+  t.after(env.stop);
+  assert.equal(env.mainCalls.length, 0);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 1, "main notified after commit");
+  const checkNotice = (request: LoopPlusMainRequest) => {
+    assert.deepEqual(request.reviewEventIds ?? [], []);
+    assert.doesNotMatch(request.modelPrompt, evidenceLine);
+    const notice = request.modelPrompt.match(/并行验收已完成[^\n]+\n([^\n]+)/u);
+    assert.ok(notice);
+    assert.deepEqual(JSON.parse(notice[1]).map((row: { attemptId: string; acceptance: string }) => [row.attemptId, row.acceptance]),
+      ["beta", "alpha", "delta", "gamma", "epsilon"].map(id => [id + "-attempt", "passed"]));
+  };
+  checkNotice(env.mainCalls[0].request);
+  const reports = env.state().seenAttempts.filter(row => row.parallelReviewed);
+  assert.equal(reports.length, 5);
+  assert.ok(reports.every(row => row.disposition === "reviewed" && row.checks?.length === 6 && row.reviewReport?.includes("交付满足本项派发")));
+  const resumed = await hostFixture("verified", { finalReports: true, policyVerdict: () => "pass", saved: env.record() });
+  t.after(resumed.stop);
+  checkNotice(resumed.mainCalls[0].request);
+  assert.equal(resumed.reviewers.length, 0);
+});
+
+test("only a slot without a formal report goes to ordinary review, siblings are notification-only", async t => {
+  const env = await hostFixture("verified", { finalReports: true, deliveriesOnly: true, policyVerdict: () => "pass", brokenSlot: "beta" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 1, "ordinary review for failed slot");
+  const request = env.mainCalls[0].request;
+  assert.deepEqual(request.reviewEventIds, env.eventIds.slice(0, 2));
+  assert.doesNotMatch(request.modelPrompt, evidenceLine);
+  const notice = JSON.parse(request.modelPrompt.match(/并行验收已完成[^\n]+\n([^\n]+)/u)![1]);
+  assert.deepEqual(notice.map((row: { subtaskId: string }) => row.subtaskId), ["delta", "gamma", "epsilon"]);
+  assert.equal(env.state().seenAttempts.filter(row => row.parallelReviewed).length, 3);
+});
+
+test("a reviewer can issue a fifth failed report with analysis and launch the original repair without a main verdict", async t => {
+  const env = await hostFixture("verified", { finalReports: true, priorFailuresFor: "beta", policyVerdict: event => event.subtaskId === "beta" ? "fail" : "pass" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.attempts.length === 1, "repair after fifth failure");
+  assert.equal(env.attempts[0].request.subtaskId, "beta");
+  const failed = env.state().seenAttempts.find(row => row.attemptId === "beta-attempt");
+  assert.equal(failed?.parallelReviewed, true);
+  assert.equal(failed.acceptance, "failed");
+  assert.match(failed.reviewReport!, /四次交付均缺少目标字段/u);
+  assert.match(failed.repairGuidance!, /执行契约用例并核对字段/u);
+  assert.ok(env.mainCalls.every(call => !call.request.reviewEventIds?.length));
 });

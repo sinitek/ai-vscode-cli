@@ -52,7 +52,7 @@ import {
 import { readLoopPlusInterruptionSource } from "../loopPlusInterruptionSource";
 import { readLoopGroupChatBinding, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { resolveLoopSchedulingMode, type LoopTaskOriginProfile, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
-import type { CloneReviewPhase } from "../loopplusclonereview";
+import { isCloneReviewInProgress, type CloneReviewPhase } from "../loopplusclonereview";
 import type { LoopPlusSupplementSubmission } from "./loopPlusOrchestration";
 import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../retiredDepartmentIdentity";
 import { normalizeLoopSubtaskId } from "../loopConversationPresentation";
@@ -144,6 +144,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   getActiveSubtaskIds: (task: LoopTaskRecord) => string[];
   getLiveSubtaskRuns?: (taskId: string) => readonly LiveLoopSubtaskRun[];
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
+  getParallelReviewProgress?: (taskId: string) => import("../loopplusclonereview").CloneReviewProgress | undefined;
   getParallelReviewPhase?: (taskId: string) => CloneReviewPhase | undefined;
   supportsParallelReview?: (cli: CliName) => boolean;
   parallelReviewEnabled?: () => boolean;
@@ -256,6 +257,7 @@ export function buildLoopGroupChatPanelState(
     writeTextFileEnsuringDir: deps.writeTextFileEnsuringDir,
     getActiveLoopSubtaskIds: deps.getActiveSubtaskIds,
     getActiveReviewEventIds: deps.getActiveReviewEventIds ?? (() => []),
+    parallelReviewProgress: deps.getParallelReviewProgress?.(task.id),
     parallelReviewPhase: deps.getParallelReviewPhase?.(task.id),
     parallelReviewSupported: parallelReviewEnabled && supportsParallelReview === true,
     parallelReviewUnsupported: parallelReviewEnabled && !retiredIdentity
@@ -374,7 +376,7 @@ function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPa
   const runningTaskIds = deps.collectRunningTaskIds();
   task = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
   if (resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
-    && task.status === "running" && hasLoopPlusRunningSubtasks(task, "active")) return false;
+    && task.status === "running" && (hasLoopPlusRunningSubtasks(task, "active") || isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id)))) return false;
   if (resolveLoopTaskRunControlState(task, runningTaskIds).canContinue) {
     return true;
   }
@@ -684,12 +686,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       && (isLoopPlus || (options.resumeIdle && !runningTaskIds.has(task.id)))
       && (options.resumeSubtasks === false || !hasActiveSubtasks)
       && (!availabilityTarget || !deps.isTabRunActive(availabilityTarget.tabId) || Boolean(deps.getMainCompaction?.(availabilityTarget.tabId)));
-    if (activeSubtasksBlockContinuation || (requiresConfigLockRecovery && !configLockRecovery)
+    const reviewInProgress = isLoopPlus && task.status === "running" && isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id));
+    if (reviewInProgress || activeSubtasksBlockContinuation || (requiresConfigLockRecovery && !configLockRecovery)
       || (failureLimited ? !configLockRecovery : !controlState.canContinue && !canResumeIdle)) {
       logContinue("loop-group-chat-continue-rejected", {
         taskId: task.id,
         requestId: options.requestId,
-        reason: activeSubtasksBlockContinuation ? "active_subtasks" : failureLimited ? "failure_limit" : "control_state",
+        reason: reviewInProgress ? "parallel_review" : activeSubtasksBlockContinuation ? "active_subtasks" : failureLimited ? "failure_limit" : "control_state",
         taskStatus: task.status,
         isRunning: controlState.isRunning,
         canContinue: controlState.canContinue,
@@ -1560,7 +1563,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           const activity = projection?.activity ?? "invalid";
           const parallelReviewPhase = projection?.parallelReviewPhase;
           const parallelReviewActive = parallelReviewPhase === "running";
-          const signature = JSON.stringify([reviewRef, activity, parallelReviewPhase, delivery]);
+          const signature = JSON.stringify([reviewRef, activity, parallelReviewPhase, projection?.parallelReviewProgress?.started, delivery]);
           if (lastParallelReviewPanelDiagnostics.get(taskId) === signature) return;
           if (lastParallelReviewPanelDiagnostics.size >= 128) {
             const oldestTaskId = lastParallelReviewPanelDiagnostics.keys().next().value;
@@ -1572,6 +1575,8 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
             ...(reviewRef ? { reviewRef } : {}),
             activity,
             parallelReviewActive,
+            startedSlots: projection?.parallelReviewProgress?.started,
+            plannedSlots: projection?.parallelReviewProgress?.slots,
             parallelReviewPhase,
             activeReviewEventCount: projection?.activeReviewEventIds?.length ?? 0,
             delivery,

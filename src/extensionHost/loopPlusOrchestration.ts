@@ -1,3 +1,4 @@
+import type { BindingReporter, BindingTiming } from "../interactive/codexReviewBindingTrace";
 import { createHash, randomUUID } from "crypto";
 import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
 import { isLoopPlusWakeEnabled, isRecentLoopPlusInterruption, LOOP_PLUS_AUTO_RECOVERY_HINT } from "../loopPlusInterruptionSource";
@@ -17,7 +18,7 @@ import { applyLoopModelRoutingToPrompt } from "../loopModelSwitch";
 import { appendLoopSubtaskFailureEvidence, getLoopSubtaskFailureLines, normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import { getLoopSubtaskDisplayTitle } from "../loopConversationPresentation";
 import { buildLoopSubtaskExecutionPlan } from "../loopParallel";
-import type { CloneReviewBindingDiagnosticReason, CloneReviewPhase, CloneReviewRoute } from "../loopplusclonereview";
+import type { CloneReviewBindingDiagnosticReason, CloneReviewPhase, CloneReviewProgress, CloneReviewRoute } from "../loopplusclonereview";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import type { LoopPlusReviewScope } from "../loopPlusReviewScope";
 import {
@@ -37,6 +38,7 @@ import {
   createLoopPlusScheduler,
   markLoopPlusTestsCheckFailed,
   previewCloneReviewItems,
+  selectParallelReviewItems,
   type LoopPlusDependencyBlock,
   type LoopPlusControlCommand,
   type LoopPlusControlResult,
@@ -56,7 +58,7 @@ import {
   listLoopPlusAcceptancePlanFeedbackItems,
 } from "../loopPlusAcceptancePlan";
 import { collectLoopPlusReviewHistory, requiresLoopPlusRepairAnalysis } from "../loopPlusRepairAnalysis";
-import { LOOP_PLUS_ACCEPTANCE_BATCH_MAX, parseLoopPlusDecisionForFrozenInput, resolveLoopPlusDecisionSubtaskMax, type LoopPlusControlDecision, type LoopPlusDecision, type LoopPlusDecisionFormatDiagnostic, type LoopPlusDecisionParseResult, type LoopPlusDecisionRejectionKind } from "../loopPlusDecision";
+import { LOOP_PLUS_ACCEPTANCE_BATCH_MAX, loopPlusWaitingRepairDispatchIssue, parseLoopPlusDecisionForFrozenInput, resolveLoopPlusDecisionSubtaskMax, type LoopPlusControlDecision, type LoopPlusDecision, type LoopPlusDecisionFormatDiagnostic, type LoopPlusDecisionParseResult, type LoopPlusDecisionRejectionKind, type LoopPlusWaitingRepairs } from "../loopPlusDecision";
 import type { LoopPlusNextStepPlan } from "../loopPlusNextStepPlan";
 import {
   buildLoopPlusProtocolContinuationPrompt,
@@ -120,7 +122,7 @@ import {
   type LoopPlusMainPromptContext,
   type LoopPlusVerifiedCloneReviewEvidence,
 } from "./loopPlusPromptBuilders";
-import { reviewFromCloneReceipt, supportsLoopPlusCloneReview, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
+import { reviewFromCloneReceipt, sameCloneReviewEvent, supportsLoopPlusCloneReview, CLONE_REVIEW_SESSION_MAX, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import {
   LoopPlusCloneReviewIntegration,
   type LoopPlusCloneReviewGate,
@@ -285,15 +287,15 @@ export type CloneReviewOwner = Readonly<{ taskId: string; target: Readonly<LoopP
 export type LoopPlusOrchestrationCloneReview = Readonly<{
   diagnosticSink?: ReviewDiagnosticSink;
   needsRecoveryBinding?: (owner: CloneReviewOwner) => boolean;
-  awaitRouteVerification?: (owner: CloneReviewOwner, reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void, signal?: AbortSignal) => Promise<boolean | void>;
+  awaitRouteVerification?: (owner: CloneReviewOwner, reportDiagnostic?: BindingReporter, signal?: AbortSignal) => Promise<boolean | void>;
   observeVersion?: (request: Omit<FrozenCloneReviewRequest, "snapshot">, owner: CloneReviewOwner,
     reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => Promise<boolean>;
-  refreshRoute?: (owner: CloneReviewOwner, reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void, signal?: AbortSignal) => Promise<boolean>;
-  readGate: (owner: CloneReviewOwner) => LoopPlusCloneReviewGate;
+  refreshRoute?: (owner: CloneReviewOwner, reportDiagnostic?: BindingReporter, signal?: AbortSignal) => Promise<boolean>;
+  readGate: (owner: CloneReviewOwner, report?: (reason: ReviewDiagnosticReason) => void) => LoopPlusCloneReviewGate;
   transport: { openVerifiedSession: (route: CloneReviewRoute, signal: AbortSignal, owner: CloneReviewOwner,
-    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) =>
+    reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>) =>
     ReturnType<VerifiedCloneReviewTransport["openVerifiedSession"]> };
-  readFrozenSnapshot: (request: Omit<FrozenCloneReviewRequest, "snapshot">, owner: CloneReviewOwner) =>
+  readFrozenSnapshot: (request: Omit<FrozenCloneReviewRequest, "snapshot">, owner: CloneReviewOwner, report?: (reason: ReviewDiagnosticReason) => void) =>
     FrozenCloneReviewRequest["snapshot"] | undefined;
   isCurrent: (request: FrozenCloneReviewRequest, owner: CloneReviewOwner, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => boolean;
   timeoutMs?: number;
@@ -405,6 +407,7 @@ type FinishDelivery = {
 };
 
 type MainStep = {
+  parallelReviewResults?: LoopPlusMainPromptContext["parallelReviewResults"];
   kind: LoopPlusMainKind;
   progressRequirementCount?: number;
   interruptedAttempts?: ReadonlyMap<string, string>;
@@ -423,17 +426,21 @@ type MainStep = {
   reviewSelection?: { scheduler: LoopPlusScheduler; seq: number };
   visibleReviewCount?: number;
   offeredStatuses?: readonly LoopPlusDecision["status"][];
+  waitingRepairs?: LoopPlusWaitingRepairs;
   cloneReview?: CloneReviewBatch;
+  reviewProgress?: () => CloneReviewProgress | undefined;
   refreshReview?: boolean;
   retriedAdmission?: boolean;
   restoreReviewBinding?: boolean;
 };
 
 type CloneReviewBatch = {
+  finalReports: boolean;
   batch: Readonly<LoopPlusFrozenCloneReviewBatch>;
   abort: AbortController;
   start: () => Promise<void>;
   expiredBeforeStart?: boolean;
+  restoreBindingBeforeStart?: boolean;
   pending?: Promise<void>;
   confirmReports?: () => Promise<void>;
   phase: () => CloneReviewPhase;
@@ -458,6 +465,7 @@ type Lifecycle = {
 };
 
 type ParentRuntime = {
+  notifiedParallelAttempts?: Set<string>;
   taskId: string;
   ordinary: boolean;
   cli: LoopPlusPromptTarget["cli"];
@@ -501,6 +509,8 @@ type ParentRuntime = {
   /** 宿主重建前已经存在的事件按冻结批次恢复，不重新开放派发优先机会。 */
   recoveredReviewEventIds: Set<string>;
   checkRecoveryBinding: boolean;
+  /** A missing Codex main context may wake the main thread once per queue head. */
+  bindingRecoveryEventId?: string;
   launching: Set<string>;
   /** Running reservations whose pending park could not be persisted. */
   unstartedLaunchRecovery: Set<string>;
@@ -630,6 +640,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   const decisionSubtaskMax = () => resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.());
   const maxConcurrency = () => deps.maxConcurrency ?? decisionSubtaskMax();
   const parallelRepairLimit = () => Math.min(deps.maxConcurrency ?? Infinity, decisionSubtaskMax());
+
+  function waitingRepairsFor(snapshot: LoopPlusSchedulerSnapshot): LoopPlusWaitingRepairs | undefined {
+    const obligations = snapshot.seenAttempts.filter(item => item.repairRequired);
+    const ids = obligations.filter(item => item.repairDispatch === "main").map(item => item.subtaskId);
+    if (!ids.length) return;
+    const reserved = obligations.length - ids.length;
+    return {
+      ids,
+      availableSlots: Math.max(0, parallelRepairLimit() - snapshot.running.length - snapshot.pending.length - reserved),
+    };
+  }
 
   function logRecoveryDiagnostic(event: string, payload: Record<string, unknown>, key: string): void {
     const at = now();
@@ -2328,8 +2349,14 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         if (runtime.released || runtime.stopRequested || runtime.autoPaused || generation !== runtime.mainGeneration
           || runtime.scheduler.snapshot().parentStopped || runtime.scheduler.snapshot().completed) return;
         if (acceptancePlanEpoch !== runtime.acceptancePlanEpoch || !heldBatchIntact(runtime.scheduler.snapshot(), step)) continue;
-        if (clone.confirmReports && step.acceptancePolicyVersion === 2 && settleCloneReceipts(runtime, step, clone.readEvidence())) continue;
-        if (clone.expiredBeforeStart && !step.retriedAdmission) {
+        if (clone.restoreBindingBeforeStart) {
+          clone.restoreBindingBeforeStart = false;
+          clone.pending = undefined;
+          step = reviewBindingStep();
+          runtime.consumerDecisionKind = step.kind;
+        } else if (clone.confirmReports && (clone.finalReports || step.acceptancePolicyVersion === 2) && settleCloneReceipts(runtime, step, clone.readEvidence())) {
+          continue;
+        } else if (clone.expiredBeforeStart && !step.retriedAdmission) {
           cancelCloneReview(runtime);
           runtime.reviewStep = { ...step, cloneReview: undefined, refreshReview: true, retriedAdmission: true };
           continue;
@@ -2532,6 +2559,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         runtime.checkRecoveryBinding = false;
         continue;
       }
+      if (content && step.parallelReviewResults?.length) {
+        runtime.notifiedParallelAttempts ??= new Set();
+        for (const row of step.parallelReviewResults) runtime.notifiedParallelAttempts.add(row.attemptId);
+      }
       const parent = resolveParentContext(runtime, "decision-validation", step);
       const guardedParent = deps.commitOrdinaryRun && originalParent ? originalParent : null;
       const acceptancePlanKeys = listLoopPlusAcceptancePlanFeedbackItems(parent.record?.loopPlusAcceptancePlan)
@@ -2540,6 +2571,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       runtime.scheduler.updateMaxConcurrency(maxConcurrency());
       const parsed = parseLoopPlusDecisionForFrozenInput(content, {
         subtaskMax: decisionSubtaskMax(),
+        waitingRepairs: step.waitingRepairs,
         acceptancePlanKeys,
         requireAcceptanceFeedback: true,
         acceptancePolicyVersion: step.acceptancePolicyVersion,
@@ -2618,8 +2650,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function canRestoreReviewBinding(runtime: ParentRuntime): boolean {
     const capability = deps.cloneReview;
     if (!runtime.ordinary || !capability || !supportsLoopPlusCloneReview(runtime.target.cli)) return false;
-    const items = previewCloneReviewItems(runtime.scheduler.snapshot());
-    return items.length > 0 && items.every(item => item.outcome === "completed")
+    const snapshot = runtime.scheduler.snapshot();
+    return selectParallelReviewItems(previewCloneReviewItems(snapshot), snapshot.seenAttempts).length > 0
       && capability.readGate({ taskId: runtime.taskId, target: runtime.target }).enabled;
   }
 
@@ -2627,7 +2659,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return { ...plainStep("continue"), restoreReviewBinding: true };
   }
 
-  async function createCloneReviewSelection(runtime: ParentRuntime, capability: LoopPlusOrchestrationCloneReview, abort: AbortController) {
+  async function createCloneReviewSelection(runtime: ParentRuntime, capability: LoopPlusOrchestrationCloneReview,
+    abort: AbortController, before: LoopPlusSchedulerSnapshot) {
+    const candidates = previewCloneReviewItems(before);
+    const reviewerItems = selectParallelReviewItems(candidates, before.seenAttempts);
     const diagnostics = new CloneReviewDiagnostics(capability.diagnosticSink, runtime.taskId);
     let reason: ReviewDiagnosticReason = "stale";
     const setReason = (next: ReviewDiagnosticReason) => { reason = next; };
@@ -2641,25 +2676,49 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const owner = Object.freeze({ taskId: runtime.taskId, target: Object.freeze({ ...runtime.target }) });
     const timeoutMs = typeof capability.timeoutMs === "number" && Number.isFinite(capability.timeoutMs)
-      ? Math.max(1, Math.min(capability.timeoutMs, CLONE_REVIEW_TIME_MAX_MS)) : CLONE_REVIEW_TIME_MAX_MS;
+      ? Math.max(1, Math.min(capability.timeoutMs, CLONE_REVIEW_TIME_MAX_MS)) : owner.target.cli === "codex" ? Infinity : CLONE_REVIEW_TIME_MAX_MS;
     const generation = runtime.mainGeneration;
     const planEpoch = runtime.acceptancePlanEpoch;
     const parent = runtime.verifiedParentContext;
     let clone: CloneReviewBatch | undefined;
     let phase: CloneReviewPhase = "preparing";
-    const admissionBindingReasons = new Set<CloneReviewBindingDiagnosticReason>();
-    const verifyBinding = async (check: NonNullable<LoopPlusOrchestrationCloneReview["awaitRouteVerification"]>, requireTrue = false) => {
+    let startedSlots = 0;
+    const startedEventIds: string[] = [];
+    const slotFailures: CloneReviewProgress["fallback"][number][] = [];
+    const progress = (items: readonly string[]): CloneReviewProgress | undefined => {
+      if (!clone && (!canRefreshRoute || requiresMain)) return;
+      const allFellBack = !clone || phase === "fallback" || abort.signal.aborted;
+      const fallback = [...slotFailures];
+      if (allFellBack) {
+        const covered = new Set(slotFailures.flatMap(slot => slot.eventIds));
+        const remaining = items.filter(id => !covered.has(id));
+        if (remaining.length) fallback.push({ eventIds: remaining, reason });
+      }
+      return { deliveries: clone?.batch.events.length ?? items.length, slots: clone ? Math.min(CLONE_REVIEW_SESSION_MAX, reviewerItems.length) : 0,
+        started: startedSlots, startedEventIds: [...startedEventIds], fallback };
+    };
+    const admissionBindingReasons = new Map<CloneReviewBindingDiagnosticReason, BindingTiming | undefined>();
+    const requestBindingRecovery = () => {
+      const head = candidates[0]?.eventId;
+      if (owner.target.cli !== "codex" || !head || runtime.bindingRecoveryEventId === head || abort.signal.aborted
+        || (reason !== "runner-unavailable" && reason !== "binding-context-missing")) return false;
+      runtime.bindingRecoveryEventId = head;
+      diagnostics.record("binding", "binding-recovery-requested", reviewerItems.length);
+      return true;
+    };
+    const verifyBinding = async (check: NonNullable<LoopPlusOrchestrationCloneReview["awaitRouteVerification"]>, phase: "admission" | "start" | "confirm") => {
       let cause: CloneReviewBindingDiagnosticReason | undefined;
-      const report = (code: CloneReviewBindingDiagnosticReason) => {
-        if (clone) diagnostics.record("binding", code, clone.batch.events.length);
-        else admissionBindingReasons.add(code);
-        // An expired binding can still refresh successfully. The runner may emit a generic failure after its specific cause.
-        if (code === "binding-expired" || code === "compaction-finished") return;
+      const report: BindingReporter = (code, timing) => {
+        const detail = timing && { ...timing, phase };
+        if (clone) diagnostics.record("binding", code, clone.batch.events.length, 0, undefined, detail);
+        else admissionBindingReasons.set(code, detail);
+        // The runner may emit a generic failure after its specific cause.
+        if (code === "compaction-finished" || code === "binding-refreshed") return;
         if (!cause || (code !== "binding-refresh-failed" && code !== "identity-changed")) cause = code;
       };
       try {
         const result = await check(owner, report, abort.signal);
-        if (requireTrue ? result === true : result !== false) return true;
+        if (phase === "admission" ? result === true : result !== false) return true;
       } catch {}
       setReason(cause ?? "route-refresh-failed");
       return false;
@@ -2672,37 +2731,35 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       phase = next;
       try { deps.onParallelReviewActivityChange?.(owner.taskId); } catch {}
     };
-    const hasLatestAttempts = (snapshot: LoopPlusSchedulerSnapshot, events: LoopPlusFrozenCloneReviewBatch["events"]) => {
-      const latest = new Map(snapshot.seenAttempts.map((attempt) => [attempt.subtaskId, attempt]));
-      return events.every(({ subtaskId, attemptId }) => {
-        const attempt = latest.get(subtaskId);
-        return attempt?.attemptId === attemptId && attempt.disposition === "finished" && attempt.outcome === "completed";
-      });
+    const matchesSelection = (items: readonly LoopPlusReviewItem[], snapshot: LoopPlusSchedulerSnapshot) => {
+      if (items.length !== candidates.length || !items.every((item, i) => sameCloneReviewEvent(item, candidates[i])
+        && item.outcome === candidates[i].outcome)) return false;
+      const selected = selectParallelReviewItems(items, snapshot.seenAttempts);
+      return selected.length === reviewerItems.length && selected.every((item, i) => sameCloneReviewEvent(item, reviewerItems[i]));
     };
     const hasFrozenPrefix = (snapshot: LoopPlusSchedulerSnapshot) => {
-      const live = [snapshot.currentReview, ...snapshot.reviewQueue];
-      return !snapshot.parentStopped && !snapshot.completed && !!clone
-        && clone.batch.events.length === snapshot.frozenCloneReviewEventIds?.length
-        && hasLatestAttempts(snapshot, clone.batch.events)
-        && clone.batch.events.every((event, index) => {
-        const item = live[index];
-        return snapshot.frozenCloneReviewEventIds?.[index] === event.eventId && item?.eventId === event.eventId
-          && item.subtaskId === event.subtaskId && item.attemptId === event.attemptId;
-      });
+      const ids = snapshot.frozenCloneReviewEventIds;
+      return !snapshot.parentStopped && !snapshot.completed && !!snapshot.currentReview && ids?.length === candidates.length
+        && candidates.every((item, i) => item.eventId === ids[i])
+        && matchesSelection([snapshot.currentReview, ...snapshot.reviewQueue.slice(0, candidates.length - 1)], snapshot);
     };
     const isOwnerCurrent = (): boolean => {
       if (!parent || abort.signal.aborted || runtime.stopRequested || runtime.released || runtime.autoPaused
         || runtime.mainGeneration !== generation || runtime.acceptancePlanEpoch !== planEpoch
         || runtimes.get(owner.taskId) !== runtime || runtime.reviewStep?.cloneReview !== clone
         || !isDeepStrictEqual(owner.target, runtime.target) || !hasFrozenPrefix(runtime.scheduler.snapshot())) return false;
-      const task = deps.readTask(owner.taskId, { waitForIdentityLock: true });
-      return !!task?.loopPlus && sameLoopPlusMainParent(parent, task) && task.status === "running"
-        && !task.runtimeInterrupted && !task.userStopSource
-        && hasFrozenPrefix(task.loopPlus as LoopPlusSchedulerSnapshot);
+      let readFailure: ReviewDiagnosticReason = "task-read-unavailable";
+      const task = deps.readTask(owner.taskId, { waitForIdentityLock: true,
+        onUnavailable: code => { if (code === "identity-lock-present") readFailure = code; } });
+      if (!task) { setReason(readFailure); return false; }
+      if (!sameLoopPlusMainParent(parent, task)) { setReason("identity-mismatch"); return false; }
+      if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) { setReason("task-inactive"); return false; }
+      if (!task.loopPlus || !hasFrozenPrefix(task.loopPlus as LoopPlusSchedulerSnapshot)) { setReason("batch-changed"); return false; }
+      return true;
     };
     const isCurrent = (request: FrozenCloneReviewRequest) => isOwnerCurrent() && capability.isCurrent(request, owner, setReason) === true;
     type MaterialRequest = Omit<FrozenCloneReviewRequest, "snapshot">;
-    const observe = async (input: MaterialRequest) => {
+    const observe = async (input: MaterialRequest, report?: (reason: ReviewDiagnosticReason) => void) => {
       if (!capability.observeVersion) return true;
       const { parentTaskId, reviewRunId, events, route, expiresAt, signal } = input;
       let cause: ReviewDiagnosticReason = "material-missing";
@@ -2713,79 +2770,82 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         })) return true;
       } catch { cause = "material-read-failed"; }
       diagnostics.record("freeze", cause, events.length);
+      report?.(cause);
       setReason(cause);
       return false;
     };
     const integration = new LoopPlusCloneReviewIntegration({
-      diagnostics, onFallback: code => { if (code !== "stale" || reason === "stale") setReason(code); },
-      onReviewerStarted: () => setReviewPhase("running"),
-      readGate: () => capability.readGate(owner), isCurrent, mainBatchMaxItems: LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
+      diagnostics, onFallback: code => {
+        if (reason === "stale") setReason(slotFailures[0]?.reason ?? code);
+      },
+      onSlotFallback: (eventIds, reason) => { slotFailures.push({ eventIds, reason }); },
+      onReviewerStarted: eventIds => {
+        startedSlots++;
+        startedEventIds.push(...eventIds);
+        if (phase === "running") deps.onParallelReviewActivityChange?.(owner.taskId);
+        else setReviewPhase("running");
+      },
+      readGate: report => capability.readGate(owner, report), isCurrent, mainBatchMaxItems: LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
       beforeSend: capability.observeVersion && observe,
       transport: { openVerifiedSession: (route, signal, report) => capability.transport.openVerifiedSession(route, signal, owner, report) }, timeoutMs,
     });
     let routeRefreshFailed = false;
     const initialGate = capability.readGate(owner);
     const canRefreshRoute = initialGate.enabled === true && initialGate.unavailable !== "unverified-cli";
-    if (capability.refreshRoute && canRefreshRoute) routeRefreshFailed = !await verifyBinding(capability.refreshRoute, true);
-    const plan = routeRefreshFailed
+    const requiresMain = canRefreshRoute && !reviewerItems.length;
+    if (requiresMain) setReason("requires-main-review");
+    else if (capability.refreshRoute && canRefreshRoute) routeRefreshFailed = !await verifyBinding(capability.refreshRoute, "admission");
+    const plan = requiresMain || routeRefreshFailed
       ? { kind: "main" as const, maxItems: LOOP_PLUS_ACCEPTANCE_BATCH_MAX }
       : integration.planNewBatch(setReason);
-    const recordSelection = (count: number) => {
-      for (const code of admissionBindingReasons) diagnostics.record("binding", code, count);
+    const recordSelection = (items: readonly LoopPlusReviewItem[]) => {
+      const count = clone?.batch.events.length ?? items.length;
+      if (canRefreshRoute && !requiresMain && reviewerItems.length < candidates.length) {
+        const deferred = items.length - selectParallelReviewItems(items, before.seenAttempts).length;
+        if (deferred > 0) diagnostics.record("admission", "requires-main-review", deferred);
+      }
+      for (const [code, detail] of admissionBindingReasons) diagnostics.record("binding", code, count, 0, undefined, detail);
       diagnostics.record("admission", clone ? "eligible" : reason, count);
       diagnostics.record(clone ? "freeze" : "main", clone ? "frozen" : reason, count);
     };
-    const makeInput = (items: readonly LoopPlusReviewItem[]): MaterialRequest | undefined => plan.kind === "clone"
-      ? Object.freeze({ parentTaskId: owner.taskId, reviewRunId: randomUUID(),
-        events: Object.freeze(items.map(({ eventId, subtaskId, attemptId }) => Object.freeze({ eventId, subtaskId, attemptId }))),
+    const prepare = async (): Promise<MaterialRequest | undefined> => {
+      if (plan.kind !== "clone") return;
+      const input = Object.freeze({ parentTaskId: owner.taskId, reviewRunId: randomUUID(),
+        events: Object.freeze(reviewerItems.map(({ eventId, subtaskId, attemptId }) => Object.freeze({ eventId, subtaskId, attemptId }))),
         // The immutable material grant covers admission followed by reviewer execution.
-        signal: abort.signal, expiresAt: Date.now() + timeoutMs + timeoutMs, route: plan.route,
-      })
-      : undefined;
-    let prepared: MaterialRequest | undefined;
-    const prepare = async (items: readonly LoopPlusReviewItem[]) => {
-      prepared = undefined;
-      const input = makeInput(items);
-      if (!input) return;
-      if (!hasLatestAttempts(runtime.scheduler.snapshot(), input.events)) {
-        setReason("attempt-not-completed");
-        return;
-      }
+        signal: abort.signal, expiresAt: Number.isFinite(timeoutMs) ? Date.now() + 2 * timeoutMs : null, route: plan.route,
+      });
       if (!await observe(input)) return;
       const latest = runtime.scheduler.snapshot();
-      const prefix = previewCloneReviewItems(latest);
       const task = deps.readTask(owner.taskId, { waitForIdentityLock: true });
       if (!parent || runtime.released || runtime.autoPaused || runtime.stopRequested || abort.signal.aborted
         || runtime.mainGeneration !== generation || runtime.acceptancePlanEpoch !== planEpoch
         || runtimes.get(owner.taskId) !== runtime || !isDeepStrictEqual(owner.target, runtime.target)
-        || !input.events.every((event, index) => prefix[index]?.eventId === event.eventId
-          && prefix[index].subtaskId === event.subtaskId && prefix[index].attemptId === event.attemptId)
+        || !matchesSelection(previewCloneReviewItems(latest).slice(0, candidates.length), latest)
         || !task?.loopPlus || !sameLoopPlusMainParent(parent, task) || task.status !== "running"
         || task.runtimeInterrupted || task.userStopSource) {
         setReason("batch-changed");
         return;
       }
-      prepared = input;
+      return input;
     };
+    const input = await prepare();
     const qualify = (items: readonly LoopPlusReviewItem[]): boolean => {
       if (plan.kind !== "clone") return false;
       try {
-        const input = capability.observeVersion ? prepared : makeInput(items);
         if (!input || !isDeepStrictEqual(owner.target, runtime.target) || generation !== runtime.mainGeneration
-          || planEpoch !== runtime.acceptancePlanEpoch || items.length !== input.events.length
-          || !items.every((item, index) => item.eventId === input.events[index].eventId
-            && item.attemptId === input.events[index].attemptId && item.subtaskId === input.events[index].subtaskId)
-          || !hasLatestAttempts(runtime.scheduler.snapshot(), input.events)) {
-          if (input) reason = hasLatestAttempts(runtime.scheduler.snapshot(), input.events) ? "batch-changed" : "attempt-not-completed";
+          || planEpoch !== runtime.acceptancePlanEpoch || !matchesSelection(items, runtime.scheduler.snapshot())) {
+          if (input) reason = "batch-changed";
           return false;
         }
         const { signal, expiresAt } = input;
-        const startBy = expiresAt - timeoutMs;
+        const startBy = expiresAt === null ? Infinity : expiresAt - timeoutMs;
         const batch = { parentTaskId: input.parentTaskId, reviewRunId: input.reviewRunId, events: input.events };
-        const snapshot = capability.readFrozenSnapshot(input, owner);
+        let snapshotReason: ReviewDiagnosticReason = "material-missing";
+        const snapshot = capability.readFrozenSnapshot(input, owner, code => { snapshotReason = code; });
         if (!snapshot) {
-          diagnostics.record("freeze", "material-missing", input.events.length);
-          setReason("material-missing");
+          diagnostics.record("freeze", snapshotReason, input.events.length);
+          setReason(snapshotReason);
           return false;
         }
         const request = freezeCloneReviewRequest({ ...input, snapshot });
@@ -2809,14 +2869,22 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           return signal.aborted ? "cancelled" : reason;
         };
         clone = {
-          batch, abort,
+          batch, abort, finalReports: request.snapshot.materials.every(item => !!item.reportPolicyVersion),
           phase: () => signal.aborted ? "fallback" : phase,
           async start() {
             started = true;
             if (signal.aborted) return;
             // The main model's dispatch window and its queued compaction may outlast admission.
             // Recheck the saved prefix once under a fresh snapshot before opening any reviewers.
-            if (capability.awaitRouteVerification && !await verifyBinding(capability.awaitRouteVerification)) return;
+            if (capability.awaitRouteVerification && !await verifyBinding(capability.awaitRouteVerification, "start")) {
+              this.restoreBindingBeforeStart = requestBindingRecovery();
+              return;
+            }
+            // The restored turn must still authorize this exact frozen route.
+            if (!isDeepStrictEqual(plan.route, capability.readGate(owner).currentRoute)) {
+              setReason("route-changed");
+              return;
+            }
             if (signal.aborted) return;
             const startedAt = Date.now();
             if (startedAt >= startBy) {
@@ -2825,7 +2893,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               return;
             }
             deadline = startedAt + timeoutMs;
-            const timer = setTimeout(() => abort.abort("clone-review-deadline"), timeoutMs);
+            const timer = Number.isFinite(timeoutMs) ? setTimeout(() => abort.abort("clone-review-deadline"), timeoutMs) : undefined;
             let onAbort: (() => void) | undefined;
             const cancelled = new Promise<void>((resolve) => {
               onAbort = resolve;
@@ -2844,7 +2912,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
                     .filter(({ id }) => cited.has(id))
                     .map(({ id, kind, file }) => ({ id, kind, ...(file ? { file } : {}) }));
                   return { eventId: receipt.eventId, attemptId: receipt.attemptId,
-                    recommendation: receipt.verdict, checks: receipt.checks, sources };
+                    recommendation: receipt.verdict, checks: receipt.checks, sources, report: receipt.report };
                 }) };
               })]);
             } catch {
@@ -2864,9 +2932,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               abort.abort("clone-review-deadline");
               return;
             }
-            const timer = setTimeout(() => abort.abort("clone-review-deadline"), remaining);
+            const timer = Number.isFinite(remaining) ? setTimeout(() => abort.abort("clone-review-deadline"), remaining) : undefined;
             try {
-              const bindingRefreshed = !capability.awaitRouteVerification || await verifyBinding(capability.awaitRouteVerification);
+              const bindingRefreshed = !capability.awaitRouteVerification || await verifyBinding(capability.awaitRouteVerification, "confirm");
               if (bindingRefreshed === false || !isCurrent(received.request) || !await observe(input)) {
                 received = undefined;
                 abort.abort(fallbackAbort);
@@ -2891,7 +2959,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               const current = integration.planNewBatch(setReason);
               if (current.kind === "clone" && isDeepStrictEqual(plan.route, current.route)
                 && Date.now() < deadline && isCurrent(received.request)) {
-                diagnostics.record("main", "reports-read", count);
+                diagnostics.record("main", "reports-read", received.evidence.length);
                 setReviewPhase("main-verdict");
                 return received.evidence;
               }
@@ -2912,7 +2980,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         return false;
       }
     };
-    return { prepare, qualify: plan.kind === "clone" ? qualify : undefined, readBatch: () => clone, recordSelection };
+    const restoreBinding = routeRefreshFailed && requestBindingRecovery();
+    if (restoreBinding) {
+      for (const [code, detail] of admissionBindingReasons) diagnostics.record("binding", code, reviewerItems.length, 0, undefined, detail);
+    }
+    return { progress, candidateCount: candidates.length, qualify: plan.kind === "clone" ? qualify : undefined, readBatch: () => clone, recordSelection, restoreBinding };
   }
 
   function getActiveReviewEventIds(taskId: string): readonly string[] {
@@ -2931,7 +3003,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function getParallelReviewPhase(taskId: string): CloneReviewPhase | undefined {
     const clone = runtimes.get(taskId)?.reviewStep?.cloneReview;
-    return clone && getActiveReviewEventIds(taskId).length ? clone.phase() : undefined;
+    if (clone) return getActiveReviewEventIds(taskId).length ? clone.phase() : undefined;
+    return getParallelReviewProgress(taskId)?.fallback.length ? "fallback" : undefined;
+  }
+
+  function getParallelReviewProgress(taskId: string) {
+    const step = runtimes.get(taskId)?.reviewStep;
+    return step?.reviewProgress && getActiveReviewEventIds(taskId).length ? step.reviewProgress() : undefined;
   }
 
   async function planStep(runtime: ParentRuntime, preparingTask?: LoopTaskRecord): Promise<MainStep | null> {
@@ -2965,8 +3043,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       runtime.forcePrompt = false;
       return plain("user", current.userMessageQueue.length);
     }
-    if (runtime.forcePrompt || runtime.protocolFailureReason
-      || (current.running.length < parallelRepairLimit() && current.seenAttempts.some(item => item.repairDispatch === "main"))) {
+    if (runtime.forcePrompt || runtime.protocolFailureReason || (waitingRepairsFor(current)?.availableSlots ?? 0) > 0) {
       runtime.forcePrompt = false;
       return plain("continue");
     }
@@ -2991,6 +3068,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   async function planReview(runtime: ParentRuntime, persistClaim: boolean): Promise<{ step: MainStep | null; dependencyBlocks: LoopPlusDependencyBlock[]; superseded?: true }> {
     let before = runtime.scheduler.snapshot();
     const previousStep = runtime.reviewStep;
+    if (runtime.checkRecoveryBinding || !persistClaim) runtime.bindingRecoveryEventId = undefined;
     if ((runtime.checkRecoveryBinding || !persistClaim) && canRestoreReviewBinding(runtime)
       && (!persistClaim || deps.cloneReview?.needsRecoveryBinding?.({ taskId: runtime.taskId, target: runtime.target }))) {
       runtime.checkRecoveryBinding = false;
@@ -3009,16 +3087,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       }
       const capability = persistClaim && runtime.ordinary && deps.cloneReview;
       if (capability) runtime.reviewAdmission = admission = new AbortController();
-      const cloneSelection = capability && admission ? await createCloneReviewSelection(runtime, capability, admission) : undefined;
-      let candidateCount: number | undefined;
-      if (cloneSelection?.qualify) {
-        const candidate = previewCloneReviewItems(runtime.scheduler.snapshot());
-        candidateCount = candidate.length;
-        if (candidate.length) await cloneSelection.prepare(candidate);
-      }
+      const cloneSelection = capability && admission ? await createCloneReviewSelection(runtime, capability, admission, before) : undefined;
       if (admission?.signal.aborted) return { step: null, dependencyBlocks: [], superseded: true };
       if (runtime.released || runtime.stopRequested || runtime.autoPaused || runtime.scheduler.snapshot().parentStopped
         || runtime.scheduler.snapshot().completed) return { step: null, dependencyBlocks: [] };
+      if (cloneSelection?.restoreBinding) return { step: reviewBindingStep(), dependencyBlocks: [] };
       before = runtime.scheduler.snapshot();
       if (previousStep && !previousStep.refreshReview && heldBatchIntact(before, previousStep)) {
         if (!before.currentReview) {
@@ -3027,7 +3100,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         }
         return { step: previousStep, dependencyBlocks: [] };
       }
-      const prepared = runtime.scheduler.prepareReviewBatch(LOOP_PLUS_ACCEPTANCE_BATCH_MAX, cloneSelection?.qualify, true, candidateCount);
+      const prepared = runtime.scheduler.prepareReviewBatch(LOOP_PLUS_ACCEPTANCE_BATCH_MAX, cloneSelection?.qualify, true, cloneSelection?.candidateCount);
       runtime.reviewStep = prepared.items.length > 0 ? {
         kind: "review",
         eventId: prepared.items[0].eventId,
@@ -3046,11 +3119,15 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         runtime.reviewStep.reportEventIds = previousStep.reportEventIds;
         runtime.reviewStep.retriedAdmission = previousStep.retriedAdmission;
       }
-      if (runtime.reviewStep) runtime.reviewStep.cloneReview = cloneSelection?.readBatch();
+      if (runtime.reviewStep && cloneSelection) {
+        const ids = runtime.reviewStep.eventIds;
+        runtime.reviewStep.cloneReview = cloneSelection.readBatch();
+        runtime.reviewStep.reviewProgress = () => cloneSelection.progress(ids);
+      }
       // Publish the frozen prefix together with its review method to the panel.
       if (persistClaim) persist(runtime);
-      cloneSelection?.recordSelection(prepared.items.length);
-      const allowDispatchBeforeReview = !previousStep && !before.frozenCloneReviewEventIds
+      cloneSelection?.recordSelection(prepared.items);
+      const allowDispatchBeforeReview = !runtime.reviewStep?.cloneReview?.finalReports && !previousStep && !before.frozenCloneReviewEventIds
         && before.running.length < maxConcurrency()
         && !runtime.protocolFailureReason && !deps.readTask(runtime.taskId)?.loopPlusBlockReview
         && prepared.items.every((item) => !runtime.recoveredReviewEventIds.has(item.eventId));
@@ -3099,8 +3176,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     for (const receipt of evidence) {
       const attempt = attempts.get(receipt.attemptId);
       if (!attempt || attempt.dependsOn?.some(id => unresolved.has(id))) continue;
-      const review = reviewFromCloneReceipt(receipt, keys, receipt.sources);
-      if (!review || review.acceptance === "failed" && requiresLoopPlusRepairAnalysis(
+      const review = receipt.report ?? reviewFromCloneReceipt(receipt, keys, receipt.sources);
+      if (!review || review.acceptance === "failed" && !review.repairAnalysis && requiresLoopPlusRepairAnalysis(
         step.reviewHistory?.find(row => row.eventId === receipt.eventId)?.priorAcceptanceFailures)) continue;
       reviews.push(review);
       unresolved.delete(attempt.subtaskId);
@@ -3118,7 +3195,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const remaining = committed.frozenCloneReviewEventIds;
     if (remaining?.length) {
       // The reviewed deliveries may immediately start writing again. Hand the surviving prefix to ordinary review.
-      runtime.reviewStep = { ...step, eventId: remaining[0], eventIds: remaining, allowDispatchBeforeReview: false,
+      const progress = step.reviewProgress?.();
+      const fallback = progress?.fallback.flatMap(slot => {
+        const eventIds = slot.eventIds.filter(id => remaining.includes(id));
+        return eventIds.length ? [{ ...slot, eventIds }] : [];
+      });
+      runtime.reviewStep = { ...step, parallelReviewResults: undefined, reviewProgress: progress && fallback?.length ? () => ({ ...progress, fallback }) : undefined, eventId: remaining[0], eventIds: remaining, allowDispatchBeforeReview: false,
         cloneReview: undefined, reviewBeforeDispatch: false, reviewSelection: undefined,
         reviewSubtasks: step.reviewSubtasks?.filter(row => remaining.includes(row.eventId)),
         reviewHistory: step.reviewHistory?.filter(row => remaining.includes(row.eventId)),
@@ -3775,6 +3857,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         .filter(control => control.action === "close")
         .map(control => control.id));
       const activeIds = new Set([
+        ...(decision.repairSubtaskIds ?? []),
         ...snapshot.running.map(item => item.subtaskId),
         ...snapshot.pending.map(item => item.subtaskId),
         ...(snapshot.reportQueue ?? []).map(item => item.subtaskId),
@@ -3957,7 +4040,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   function rejectRepairDecision(runtime: ParentRuntime, step: MainStep, repairDecision: string): LoopPlusDecisionOutcome {
-    const reasonCode: LoopPlusProtocolBranchCode = repairDecision.includes("缺少原任务记录")
+    const reasonCode: LoopPlusProtocolBranchCode = repairDecision.includes("repairSubtaskIds") ? "validation.repair.selection_invalid"
+      : repairDecision.includes("缺少原任务记录")
       ? "state.repair.source_unavailable"
       : repairDecision.includes("只能关联") || repairDecision.includes("重复派发")
         ? "state.repair.linkage_conflict"
@@ -3978,14 +4062,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     store: DecisionTaskStore = deps,
   ): LoopPlusDecision | string {
     if (decision.status !== "accept" && decision.status !== "dispatch") return decision;
-    const events = [snapshot.currentReview, ...snapshot.reviewQueue];
-    const requested = new Set(decision.subtasks?.map(item => item.id));
-    const waiting = new Set(snapshot.seenAttempts.filter(item => item.repairDispatch === "main").map(item => item.subtaskId));
+    const events = snapshot.currentReview ? [snapshot.currentReview, ...snapshot.reviewQueue] : snapshot.reviewQueue;
+    const waitingRepairs = waitingRepairsFor(snapshot);
+    const repairIssue = loopPlusWaitingRepairDispatchIssue(decision, waitingRepairs,
+      events.filter(event => decision.reviews?.some(row => row.reviewEventId === event.eventId)), Boolean(snapshot.currentReview));
+    if (repairIssue) return repairIssue;
+    const waiting = new Set(waitingRepairs?.ids);
+    const requested = new Set([...(decision.repairSubtaskIds ?? []), ...(decision.subtasks ?? []).map(item => item.id)]);
     const reserved = snapshot.seenAttempts.filter(item => item.repairDispatch === "parallel");
     if (reserved.some(item => requested.has(item.subtaskId))) return "宿主已为该返修预留名额，请勿重复派发。";
-    const requestedWaiting = [...waiting].some(id => requested.has(id));
-    const repairIds = new Set(snapshot.seenAttempts.filter(item => item.repairRequired
-      && (!item.repairDispatch || waiting.has(item.subtaskId) && requested.has(item.subtaskId))).map(item => item.subtaskId));
+    const repairIds = new Set(snapshot.seenAttempts.filter(item => item.repairRequired && !item.repairDispatch).map(item => item.subtaskId));
+    for (const id of requested) if (id && waiting.has(id)) repairIds.add(id);
     for (const review of decision.reviews ?? []) {
       if (review.acceptance !== "failed") continue;
       const event = events.find(item => item?.eventId === review.reviewEventId);
@@ -4003,9 +4090,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const repairs = originalRepairSubtasks(repairIds, store.readTask(runtime.taskId));
     if (typeof repairs === "string") return repairs;
     const subtasks = [...repairs, ...(decision.subtasks ?? []).filter(item => !repairIds.has(item.id ?? ""))];
-    if (requestedWaiting && subtasks.length + reserved.length > parallelRepairLimit() - snapshot.running.length) {
-      return "等待返修与本轮其它派发合计超过当前空槽或单次派发上限。请减少本轮派发数。";
-    }
     return { ...decision, subtasks };
   }
 
@@ -5668,13 +5752,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const routing = describeLoopPlusRouting(task);
     const frozenReportIds = new Set(step.reportEventIds);
     const view = runtime.scheduler.wait().view;
+    const snapshot = runtime.scheduler.snapshot();
     const interrupted = view.running.filter(record => isInterruptedReservation(runtime, record));
     if (runtime.currentMainStep !== step) {
+      step.waitingRepairs = step.reportOnly ? undefined : waitingRepairsFor(snapshot);
       step.progressRequirementCount = task ? countLoopProgressRequirements(task.supplementalRequirements) : undefined;
       step.visibleReviewCount = view.visibleReviewCount;
       step.interruptedAttempts = runtime.ordinary ? new Map(interrupted.map(record => [record.subtaskId, record.attemptId])) : undefined;
     }
     const helperScriptPath = loadedDecisionHelperScriptPath();
+    step.parallelReviewResults ??= snapshot.seenAttempts.flatMap(row => row.parallelReviewed && (row.acceptance === "passed" || row.acceptance === "failed")
+      && !runtime.notifiedParallelAttempts?.has(row.attemptId)
+      ? [{ subtaskId: row.subtaskId, attemptId: row.attemptId, acceptance: row.acceptance }] : []);
     const promptContext: LoopPlusMainPromptContext = {
       taskId: runtime.taskId,
       rootPrompt: task?.rootPrompt ?? runtime.prompt.displayPrompt,
@@ -5700,16 +5789,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       reviewHistory: step.reviewHistory,
       reportEventIds: step.reportEventIds,
       reportOnly: step.reportOnly,
-      requiredRepairIds: runtime.scheduler.snapshot().seenAttempts.filter(item => item.repairRequired && item.repairDispatch !== "main").map(item => item.subtaskId),
-      waitingRepairIds: runtime.scheduler.snapshot().seenAttempts.filter(item => item.repairDispatch === "main").map(item => item.subtaskId),
-      reportQueue: (runtime.scheduler.snapshot().reportQueue ?? [])
+      requiredRepairIds: snapshot.seenAttempts.filter(item => item.repairRequired && item.repairDispatch !== "main").map(item => item.subtaskId),
+      waitingRepairs: step.waitingRepairs,
+      reportQueue: (snapshot.reportQueue ?? [])
         .filter((item) => frozenReportIds.has(item.eventId)),
+      parallelReviewResults: step.parallelReviewResults,
       priorSubtaskFailures: getLoopPlusFailureLines(runtime, step, false),
       interruptedSubtaskIds: interrupted.map(record => record.subtaskId),
       pendingUserMessages: step.userMessageCount > 0
-        ? runtime.scheduler.snapshot().userMessageQueue.slice(0, step.userMessageCount)
+        ? snapshot.userMessageQueue.slice(0, step.userMessageCount)
         : [],
-      maxConcurrency: runtime.scheduler.snapshot().maxConcurrency,
+      maxConcurrency: snapshot.maxConcurrency,
       subtaskMax: decisionSubtaskMax(),
       nextStepPlan: task?.loopPlusNextStepPlan,
       progressPercent: normalizeLoopPlusProgressPercent(task?.loopPlusProgressPercent) ?? 0,
@@ -5727,7 +5817,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const correction = runtime.protocolFailureReason
       ? `\n\n${buildLoopPlusProtocolContinuationPrompt(runtime.protocolFailureReason, runtime.protocolRecovery ?? undefined)}\n${protocolCorrectionHelperLine(helperScriptPath)}` : "";
     const prompt = buildLoopPlusMainModelPrompt(promptContext) + correction;
-    const verifiedCloneReviewEvidence = includeCloneEvidence ? step.cloneReview?.readEvidence() : undefined;
+    const verifiedCloneReviewEvidence = includeCloneEvidence && !step.cloneReview?.finalReports ? step.cloneReview?.readEvidence() : undefined;
     return {
       taskId: runtime.taskId,
       kind: step.kind,
@@ -6747,6 +6837,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     findRunningOrdinaryMainTaskId,
     getActiveReviewEventIds,
     getParallelReviewPhase,
+    getParallelReviewProgress,
     reportAttempt,
     submitUserMessage,
     submitSupplementalRequirement,

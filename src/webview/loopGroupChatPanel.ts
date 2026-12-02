@@ -1824,9 +1824,28 @@ function renderLoopPlusPanels(
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
     ${renderLoopPlusStatusSummary(summarizeLoopPlusMembers(state.rounds.flatMap((round) => round.participants)), strings, loopPlusReviewStatusLabel(state, strings))}
+    ${projection.parallelReviewProgress ? renderParallelReviewProgress(projection.parallelReviewProgress) : ""}
     ${projection.parallelReviewSupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewSupported)}</div>` : ""}
     ${projection.parallelReviewUnsupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewUnsupported)}</div>` : ""}
   </section>`;
+}
+
+function renderParallelReviewProgress(progress: NonNullable<Extract<LoopPlusPanelProjection, { ok: true }>["parallelReviewProgress"]>) {
+  const reasons: Partial<Record<typeof progress.fallback[number]["reason"], string>> = {
+    "material-declaration-invalid": "交付路径超出可验收范围", "material-conflict": "交付声明与授权不一致",
+    "material-path-missing": "找不到声明的交付路径", "material-read-failed": "无法读取交付材料",
+    "completion-unobserved": "缺少本次执行的完成凭据", "active-write-conflict": "交付路径仍可能被写入",
+    "invalid-receipt": "回执未通过校验", "material-drift": "冻结后交付材料发生变化",
+    "unverified-route": "主会话配置尚未核实", "timeout": "操作超时", "provider-response-invalid": "供应商响应无效",
+    "provider-stream-ended": "供应商响应流提前结束", "provider-stream-interrupted": "读取供应商响应时连接中断",
+    "provider-stream-failed": "供应商返回失败状态", "provider-incomplete": "供应商返回未完成状态",
+    "material-missing": "冻结材料不可用", "batch-changed": "待验收批次发生变化",
+  };
+  const lines = progress.slots ? [`${progress.deliveries} 项交付，${progress.started}/${progress.slots} 个验收会话已启动`] : [];
+  for (const slot of progress.fallback) {
+    lines.push(`${slot.eventIds.length} 项转主审（${reasons[slot.reason] ?? "并行验收未完成"}，${slot.reason}）`);
+  }
+  return `<div class="loop-plus-review-capability" data-loop-plus-field="review-progress">${escapeHtml(lines.join("；"))}</div>`;
 }
 
 function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
@@ -1986,7 +2005,13 @@ function renderParticipantStatus(
         ? reviewItem?.repairRound ?? 0
         : 0;
   const suffix = repairRound > 1 ? ` x${repairRound}` : "";
-  const label = escapeHtml(`${formatParticipantStatus(state, status, strings)}${suffix}`);
+  const progress = projection?.ok ? projection.parallelReviewProgress : undefined;
+  let text = formatParticipantStatus(state, status, strings);
+  if (status === "reviewing" && reviewItem && progress) {
+    if (progress.fallback.some(slot => slot.eventIds.includes(reviewItem.eventId))) text = "已转普通验收";
+    else if (projection?.ok && projection.parallelReviewPhase === "running" && !progress.startedEventIds.includes(reviewItem.eventId)) text = "准备并行验收";
+  }
+  const label = escapeHtml(`${text}${suffix}`);
   const statusClass = participantStatusClass(status);
   if (!statusClass) {
     return label;

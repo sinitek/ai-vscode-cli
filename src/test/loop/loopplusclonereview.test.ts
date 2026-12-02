@@ -1,9 +1,11 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  assignCloneReviewMaterials, cloneReviewDefinitions, freezeCloneReviewRequest, parseCloneReviewReceipts,
+  assignCloneReviewMaterials, cloneReviewDefinitions, freezeCloneReviewRequest,
   reviewFromCloneReceipt, type CloneReviewRequest,
 } from "../../loopplusclonereview";
+import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
+import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 
 function input(count = 3) {
@@ -114,4 +116,32 @@ test("verified policy ratings bind each criterion to its own frozen evidence and
   ]) {
     assert.equal(parse([{ ...first, ratings }, ...checks.slice(1)]), undefined);
   }
+});
+
+test("formal receipts use the ordinary V1/V2 personal report, frozen criteria and repeated-failure rules", () => {
+  const request = freezeCloneReviewRequest(input(1))!;
+  const material = request.snapshot.materials[0];
+  const event = material.event;
+  const parse = (report: unknown, version: 1 | 2 = 2, prior = 0, selected = false) => parseCloneReviewReceipts(request,
+    [{ ...material, reportPolicyVersion: version, priorAcceptanceFailures: prior,
+      criteria: selected ? [...material.criteria, { id: "maintainability", text: "检查可维护性" }] : material.criteria }],
+    JSON.stringify([{ ...event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot.id, report }]))?.[0].report;
+  const checks = loopPlusAcceptanceChecksFixture();
+  const pass = { reviewEventId: event.eventId, acceptance: "passed", reason: "交付与说明均已核对", checks, acceptancePlanResults: [] };
+  const fail = { ...pass, acceptance: "failed", checks: loopPlusAcceptanceChecksFixture({ contracts: { passed: false, detail: "缺少必要的接口验证记录。" } }),
+    repairGuidance: "补齐接口验证并交付复验记录。" };
+  assert.equal(parse(pass)?.acceptance, "passed");
+  assert.equal(parse({ ...pass, acceptancePlanResults: undefined })?.acceptance, "passed");
+  assert.equal(parse(fail)?.acceptance, "failed");
+  const v1Checks = checks.map(({ criteria, ...check }) => check);
+  assert.equal(parse({ ...pass, checks: v1Checks }, 1)?.acceptance, "passed");
+  for (const invalid of [{ ...pass, checks: v1Checks }, { ...pass, reviewEventId: "other" }, { ...pass, reason: "invalid\u0000detail" },
+    { ...pass, subtaskIds: ["other"] }, { ...fail, acceptance: "passed" }, { ...fail, repairGuidance: undefined },
+    { ...pass, checks: checks.slice(1) }, { verdict: "inconclusive", checks: [] }]) assert.equal(parse(invalid), undefined);
+  assert.equal(parse(fail, 2, 4), undefined);
+  assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 2, 4)?.acceptance, "failed");
+  assert.equal(parse(pass, 2, 0, true), undefined);
+  const criterion = { key: "maintainability", passed: true, reason: "维护成本已核对",
+    criteria: cloneReviewDefinitions("maintainability").map(({ id, priority }) => ({ id, priority, passed: true, detail: "已核对本项交付" })) };
+  assert.equal(parse({ ...pass, acceptancePlanResults: [criterion] }, 2, 0, true)?.acceptancePlanResults?.[0].key, criterion.key);
 });

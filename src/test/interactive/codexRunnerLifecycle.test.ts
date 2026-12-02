@@ -8,6 +8,7 @@ import { PassThrough } from "stream";
 import { installVscodeMock } from "../vscodeMock";
 import { blockRealProcessSignals, fakeCodexSpawn } from "./codexProcessFixture";
 import { readCodexRuntimeConfigReadback } from "../../config/codexRuntimeConfigIdentity";
+import { CodexReviewBindingTrace } from "../../interactive/codexReviewBindingTrace";
 import type { CodexAppServerListener } from "../../interactive/codexAppServerPoolCore";
 import type { CodexAssistantDeltaMeta } from "../../interactive/codexRunnerRuntime";
 
@@ -1205,7 +1206,7 @@ test("recovered Loop+ main turns retain review binding context on the original n
   }
 });
 
-test("Codex review binding reuses a fresh identity and discards expired credentials after refresh failure", async (t) => {
+test("Codex review binding retains a live identity across elapsed time and revokes it on a failed forced check", async (t) => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-review-binding-expiry-"));
   const configFile = path.join(tempDir, "config.toml");
   fs.writeFileSync(configFile, "model_provider = \"local-gateway\"\n");
@@ -1233,7 +1234,6 @@ test("Codex review binding reuses a fresh identity and discards expired credenti
     connection: typeof connection | null;
     cloneReviewContext?: unknown;
     cloneReviewBinding?: object;
-    cloneReviewBindingExpiresAt: number;
   };
   const context = Object.freeze({
     connection, cwd: os.tmpdir(), configFile, env: {}, command: process.execPath, executable: process.execPath,
@@ -1243,7 +1243,6 @@ test("Codex review binding reuses a fresh identity and discards expired credenti
   internals.connection = connection;
   internals.cloneReviewContext = context;
   internals.cloneReviewBinding = reviewBinding;
-  internals.cloneReviewBindingExpiresAt = now + 30_000;
   const reported: unknown[] = [];
   const recordDiagnostic = (reason: unknown) => { reported[reported.length] = reason; };
   try {
@@ -1252,11 +1251,16 @@ test("Codex review binding reuses a fresh identity and discards expired credenti
     assert.equal(runner.readCloneReviewBinding(context.threadId), reviewBinding);
     assert.deepEqual(reported, []);
 
-    now += 30_000;
-    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), false);
-    assert.deepEqual(reported, ["binding-expired", "provider-unavailable", "binding-refresh-failed"]);
-    assert.equal(internals.cloneReviewBinding, undefined, "failed refresh must discard expired credentials");
-    assert.equal(runner.readCloneReviewBinding(context.threadId), undefined, "expired credentials must remain unusable");
+    now += 24 * 60 * 60_000;
+    assert.equal(runner.readCloneReviewBinding(context.threadId), reviewBinding);
+    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), true);
+    assert.deepEqual(requestedMethods, []);
+    accountRevision++;
+    assert.equal(runner.readCloneReviewBinding(context.threadId), undefined);
+    accountRevision--;
+    assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic, { current: () => true }), false);
+    assert.equal(reported.at(-1), "binding-refresh-failed");
+    assert.equal(runner.readCloneReviewBinding(context.threadId), undefined);
     assert.deepEqual(requestedMethods, process.platform === "darwin" ? ["config/read", "account/read"] : []);
 
     accountRevision += 1;
@@ -1298,6 +1302,7 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   const child = createFakeChild();
   attachTurnStatusAppServer(child, "completed", [], true, { onInterrupt: () => undefined });
   const launches: unknown[] = [];
+  let onEvidence = (_method: string) => new Promise<void>(resolve => setTimeout(resolve, 1_700));
   t.mock.method(crossSpawn, "spawn", fakeCodexSpawn((command) => {
     launches.push(command);
     return child;
@@ -1305,7 +1310,7 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   t.mock.method(require("../../interactive/codexAppServerPoolCore").CodexAppServerConnection.prototype,
     "requestReviewEvidence", async (_listenerId: string, method: string) => {
       requestedMethods.push(method);
-      await new Promise((resolve) => setTimeout(resolve, 1_700));
+      await onEvidence(method);
       if (method === "config/read") return {
         config,
         origins: Object.fromEntries(["model_provider", `model_providers.${providerId}`,
@@ -1328,6 +1333,40 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   const binding = runner.readCloneReviewBinding("parent-thread");
   assert.equal(binding?.providerId, providerId);
   assert.equal(binding.executable, executable);
+
+  Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+  for (const outcome of ["success", "timeout", "cancel"] as const) {
+    const controller = new AbortController();
+    const trace = new CodexReviewBindingTrace();
+    const reported: string[] = [];
+    let entered!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    onEvidence = async method => { if (method === "account/read") { entered(); await held; } };
+    const pending = runner.refreshCloneReviewBindingForReview("parent-thread", reason => reported.push(reason),
+      { current: () => !controller.signal.aborted, expectedProvider: binding, trace, signal: controller.signal });
+    await waiting;
+    await new Promise<void>(resolve => setImmediate(resolve)); // Let the independent config/read reply settle.
+    t.mock.timers.tick(10_500);
+    if (outcome === "success") {
+      release();
+      assert.equal(await pending, true, "a single refresh can cross the old 10 second limit");
+      continue;
+    }
+    if (outcome === "timeout") t.mock.timers.tick(19_500);
+    else controller.abort();
+    assert.equal(await pending, false);
+    assert.ok(reported.includes(outcome === "timeout" ? "binding-refresh-timeout" : "binding-refresh-cancelled"));
+    const detail = trace.snapshot();
+    assert.equal(detail.probeBudgetMs, 30_000);
+    assert.deepEqual(detail.pendingAtAbort, ["probe", "account/read"]);
+    assert.equal(detail.steps["account/read"].calls, 1);
+    assert.doesNotMatch(JSON.stringify(detail), /main-provider|test-key|config\.toml/u);
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(runner.readCloneReviewBinding("parent-thread"), undefined, "a late account reply cannot publish a binding");
+  }
 });
 
 test("Codex runner immediate stop cannot be lost while awaiting readiness", async () => {

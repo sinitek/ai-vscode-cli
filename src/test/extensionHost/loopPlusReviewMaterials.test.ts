@@ -14,6 +14,8 @@ import type { CloneReviewMaterial, CloneReviewRoute } from "../../looppluscloner
 import { createCodexReviewTransport, codexReviewConfigDigest } from "../../extensionHost/loopplusclonereviewcodextransport";
 import { LoopPlusCloneReviewRunner } from "../../extensionHost/loopplusclonereviewrunner";
 import type { TaskRunRecord } from "../../promptRunState";
+import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+import { getLoopPlusAdditionalAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
 import type { ChatMessage } from "../../webview/types";
 
 test("local preview scope follows selected output and ordinary user paths", () => {
@@ -124,7 +126,7 @@ test("cold recovery freezes nine confirmed deliveries including temporary paths,
   const events = Array.from({ length: 9 }, (_, i) => {
     const subtaskId = "delivery-" + i, attemptId = subtaskId + "-1", sessionId = "child-" + i;
     const detail = "已提交本项调查或文件交付 " + i;
-    const writeFiles = i === 0 ? [] : i === 1 ? [".tmp/present", ".tmp/removed"] : Array.from({ length: i === 2 ? 8 : 3 }, (_, n) => {
+    const writeFiles = i === 0 ? [] : i === 1 ? [join(root, ".tmp/present"), join(root, ".tmp/removed"), join(root, ".tmp")] : Array.from({ length: i === 2 ? 8 : 3 }, (_, n) => {
       const filename = `code-${i}-${n}.ts`;
       writeFileSync(join(root, filename), "fixture-private-content".repeat(n === 0 ? 2000 : 1));
       return filename;
@@ -144,7 +146,7 @@ test("cold recovery freezes nine confirmed deliveries including temporary paths,
   task.loopPlus = scheduler.snapshot();
   const owner = { taskId: task.id, target: { tabId: "main", cli: "codex" as const, sessionId: task.sessionId! } };
   const route: CloneReviewRoute = { cli: "codex", mainSessionId: "main-session", configDigest: "a".repeat(64), model: "gpt-6.2-sol", thinking: "low" };
-  const input = { parentTaskId: task.id, reviewRunId: "recover", route, events, signal: new AbortController().signal, expiresAt: Date.now() + 8000 };
+  const input = { parentTaskId: task.id, reviewRunId: "recover", route, events, signal: new AbortController().signal, expiresAt: null };
   const scope = captureReviewOutputScope("核对交付", [], "system_default")!;
   let storeReads = 0;
   const service = createLoopPlusReviewMaterials({
@@ -169,12 +171,17 @@ test("cold recovery freezes nine confirmed deliveries including temporary paths,
   storeReads = 0;
   assert.equal(await observe(), true);
   assert.equal(storeReads, 1);
+  const nextDay = Date.now() + 24 * 60 * 60_000;
+  t.mock.method(Date, "now", () => nextDay);
+  assert.equal(await observe(), true, "an active frozen batch can revalidate its materials after the idle permit would expire");
   const frozen = service.readApprovedMaterial(input, owner, task, root)!;
   assert.deepEqual(frozen.snapshot.materials.map(item => item.event), events);
   assert.match(frozen.snapshot.materials[1].evidence[1].text, /目录存在/u);
   assert.match(frozen.snapshot.materials[1].evidence[2].text, /不存在/u);
   assert.match(frozen.snapshot.materials[2].evidence[1].text, /文件存在/u);
   assert.doesNotMatch(JSON.stringify(frozen.snapshot), /fixture-private-content/u);
+  writeFileSync(join(root, ".tmp", "unrelated.tmp"), "concurrent temporary output");
+  assert.equal(await observe(), true, "a directory presence check tracks its identity, independent of its children");
   mkdirSync(join(root, ".tmp/removed"));
   assert.equal(await observe(), false);
   assert.equal(service.readApprovedMaterial(input, owner, task, root), undefined);
@@ -243,7 +250,7 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
       });
       task.loopPlus = scheduler.snapshot();
       if (mode === "active-conflict" || mode === "active-disjoint" || mode === "active-unknown-scope") {
-        const activeFile = mode === "active-conflict" ? "alpha.md" : mode === "active-disjoint" ? "outside.md" : undefined;
+        const activeFile = mode === "active-conflict" ? join(root, "alpha.md") : mode === "active-disjoint" ? "outside.md" : undefined;
         task.loopPlus = { ...scheduler.snapshot(), running: [{ subtaskId: "ongoing-writer", attemptId: "ongoing-writer-attempt",
           requiresAcceptance: true, title: "Concurrent writer", conflictGroup: null, writeFiles: activeFile ? [activeFile] : [], state: "running" }] };
       }
@@ -296,16 +303,21 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
             assert.ok(material.evidence[0].text.includes(result.codeStateDigest));
             const check = material.evidence.find(item => item.text.includes("导出名兼容性"));
             assert.ok(check);
-            const outcome = check.text.includes("失败") ? "fail" : "pass";
-            const checks = material.criteria.map(item => item.id === "public-contract-1" ? { criterionId: item.id, verdict: outcome, evidenceIds: [check.id] }
-              : { criterionId: item.id, verdict: "inconclusive", evidenceIds: [] });
-            return { model, effort, text: JSON.stringify([{ ...identity, ...material.event, checks, verdict: outcome === "fail" ? "fail" : "inconclusive" }]) };
+            const passed = !check.text.includes("失败");
+            const checks = loopPlusAcceptanceChecksFixture({ contracts: { passed, detail: check.text } });
+            const report = { reviewEventId: material.event.eventId, acceptance: passed ? "passed" : "failed", reason: check.text,
+              checks, acceptancePlanResults: [{ key: "ui_aesthetics", passed: true, reason: "该模块仅提供程序接口。",
+                criteria: getLoopPlusAdditionalAcceptanceCriteria("ui_aesthetics").map(criterion => ({
+                  id: criterion.id, priority: criterion.priority, passed: true, detail: "无用户界面，范围不适用。",
+                })) }],
+              ...(!passed ? { repairGuidance: "恢复公共导出，再核对使用方。" } : {}) };
+            return { model, effort, text: JSON.stringify([{ ...identity, ...material.event, report }]) };
           } }) });
         const reports = await runner.run({ ...request, snapshot: result.snapshot });
         assert.equal(reports.kind, "reviewed");
         if (reports.kind !== "reviewed") throw new Error("missing code review");
         assert.equal(new Set(reports.findings.map(item => item.sessionId)).size, 3);
-        assert.deepEqual(reports.findings.map(item => item.checks.at(-1)?.verdict), ["pass", "fail", "pass"]);
+        assert.deepEqual(reports.findings.map(item => item.report?.acceptance), ["passed", "failed", "passed"]);
       }
       const plan = task.loopPlusAcceptancePlan;
       task.loopPlusAcceptancePlan = plan ? undefined : { id: "ui", name: "体验", checks: ["ui_aesthetics"], otherText: "", systemDefault: false };
@@ -342,7 +354,7 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
 test("freezes checks for files declared after the grant in a plain workspace", { skip: process.platform === "win32" }, async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-declared-files-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const writeFiles = ["Sample.java", ".gitignore"];
+  const writeFiles = [join(root, "Sample.java"), join(root, ".gitignore"), join(root, ".tmp")];
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const task = { id: "parent", cli: "codex", status: "running", workspaceKey: "workspace",
     sessionId: "main-session", loopPlus: scheduler.snapshot() } as LoopTaskRecord;
@@ -357,27 +369,41 @@ test("freezes checks for files declared after the grant in a plain workspace", {
     loopSubtaskId: event.subtaskId, loopAttemptId: event.attemptId, loopRound: 1, prompt: "", startedAt: 1, endedAt: 2, durationMs: 1 } as const;
   scheduler.dispatch([{ ...event, writeFiles }]);
   const running = scheduler.snapshot();
-  scheduler.finish({ ...event, outcome: "completed" });
+  const content = "class PrivateFixture {}";
+  const checksum = createHash("sha256").update(content).digest("hex");
+  scheduler.finish({ ...event, outcome: "completed", detail: `javac Sample.java: exit 0\n${checksum}  Sample.java\n${checksum}  .gitignore` });
   const finished = scheduler.snapshot();
   const input = { parentTaskId: task.id, reviewRunId: "review", route, events: [event], expiresAt: Date.now() + 10_000,
     signal: new AbortController().signal };
-  const record = (paths: string[]) => {
+  const record = (paths: string[], requestPaths = writeFiles) => {
     task.loopPlus = running;
     task.subTasks = [{ id: event.subtaskId, writeFiles: paths }] as LoopTaskRecord["subTasks"];
-    service.observeCompletion(attempt, run, task);
+    service.observeCompletion({ ...attempt, writeFiles: requestPaths }, run, task);
     task.loopPlus = finished;
   };
   record(["Other.java"]);
   const reasons: string[] = [];
   assert.equal(await service.observeVersion(input, owner, task, root, reason => reasons.push(reason)), false);
-  assert.deepEqual(reasons, ["completion-unobserved"]);
-  record(writeFiles);
-  writeFileSync(join(root, "Sample.java"), "class PrivateFixture {}");
+  assert.deepEqual(reasons, ["material-conflict"]);
+  for (const unsafe of [root + "/../other/file", join(root, "..", "outside.txt"), root, "D:/foreign/file.txt", ".env"]) {
+    record([unsafe], [unsafe]);
+    assert.equal(await service.observeVersion(input, owner, task, root, reason => reasons.push(reason)), false);
+    assert.equal(reasons.at(-1), "material-declaration-invalid", unsafe);
+  }
+  record(["Sample.java", ".gitignore", ".tmp"]);
+  mkdirSync(join(root, ".tmp"));
+  writeFileSync(join(root, "Sample.java"), content);
   writeFileSync(join(root, ".gitignore"), "local-output\n");
   assert.equal(await service.observeVersion(input, owner, task, root), true);
   const evidence = service.readApprovedMaterial(input, owner, task, root)!.snapshot.materials[0].evidence;
-  assert.deepEqual(evidence.slice(1).map(item => item.kind), ["test", "test"]);
+  task.subTasks[0].prompt = "修改后的派发目标";
+  assert.equal(service.readApprovedMaterial(input, owner, task, root, reason => reasons.push(reason)), undefined);
+  assert.equal(reasons.at(-1), "material-drift");
+  delete (task.subTasks[0] as Partial<typeof task.subTasks[0]>).prompt;
+  assert.deepEqual(evidence.slice(1).map(item => item.kind), ["test", "test", "test", "delivery"]);
   assert.match(evidence[1].text, /Sample\.java.*UTF-8/u);
+  assert.match(evidence[1].text, /校验和一致/u);
+  assert.doesNotMatch(evidence[2].text, /校验和一致/u);
   assert.match(evidence[2].text, /\.gitignore.*UTF-8/u);
   assert.doesNotMatch(JSON.stringify(evidence), /PrivateFixture|local-output/u);
   writeFileSync(join(root, "Sample.java"), "class Changed {}");

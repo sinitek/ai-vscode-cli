@@ -23,7 +23,7 @@ function request() {
     signal: new AbortController().signal };
 }
 
-function fixture() {
+function fixture(refreshRoute = async () => true) {
   let enabled = true;
   let currentOwner = owner;
   let currentRoute = route;
@@ -50,7 +50,7 @@ function fixture() {
   };
   const bound = bindLoopPlusCloneReviewRuntime({
     readEnabled: () => enabled,
-    refreshRoute: async () => true,
+    refreshRoute,
     readEffective: (candidate) => candidate.taskId === currentOwner.taskId
       && candidate.target.tabId === currentOwner.target.tabId && candidate.target.sessionId === currentOwner.target.sessionId
       ? { taskId: currentOwner.taskId, currentRoute, verified: { route: currentRoute, confinement: "frozen-input-only/no-writes" },
@@ -78,6 +78,21 @@ test("composition gate binds default-enabled setting, live owner and verified ro
   const session = await env.bound.transport.openVerifiedSession(route, controller.signal, owner);
   assert.equal(session?.sessionId, "reviewer-session");
   assert.deepEqual(env.counts(), { opened: 1, disposed: 0 });
+});
+
+test("opening a Codex slot defers its refresh to the native fork while Grok refreshes before open", async () => {
+  let refreshes = 0;
+  const env = fixture(async () => { refreshes++; return false; });
+  const signal = new AbortController().signal;
+  assert.ok(await env.bound.transport.openVerifiedSession(route, signal, owner));
+  assert.equal(refreshes, 0);
+  const grok: CloneReviewOwner = { ...owner, target: { ...owner.target, cli: "grok" } };
+  const grokRoute = { ...route, cli: "grok" as const };
+  env.changeOwner(grok);
+  env.changeRoute(grokRoute);
+  assert.equal(await env.bound.transport.openVerifiedSession(grokRoute, signal, grok), undefined);
+  assert.equal(refreshes, 1);
+  assert.equal(env.counts().opened, 1);
 });
 
 test("checks current approved content, code state and route without admitting source", () => {

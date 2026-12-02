@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, lstat, realpath, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { isDeepStrictEqual, TextDecoder } from "node:util";
 import {
   LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS,
@@ -10,9 +10,9 @@ import {
   LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID,
 } from "../loopPlusAcceptancePlan";
 import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeDeclaredReviewPath, type LocalReviewFile, type LoopPlusReviewScope } from "../loopPlusReviewScope";
-import { normalizeLoopWriteFiles } from "../loopParallel";
 import type { LoopTaskRecord } from "../loopTaskStore";
-import { previewCloneReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
+import { collectLoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
+import { previewCloneReviewItems, selectParallelReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
 import { assignCloneReviewMaterials, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_TIME_MAX_MS, type CloneReviewMaterial, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import type { TaskRunRecord } from "../promptRunState";
 import { renderLoopCommunicationMarkdown } from "../loopCommunicationFilePreview";
@@ -36,13 +36,13 @@ const directoryId = ({ dev, ino, mode }: Awaited<ReturnType<typeof stat>>) => [d
 type Owner = Readonly<{ taskId: string; workspace: string; tab: string; session: string; root: string; route: CloneReviewRoute }>;
 type PackageContract = Readonly<{ base: string; manifest: string }>;
 type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; scope: readonly LocalReviewFile[]; contract?: PackageContract; planId: string; expiresAt: number;
-  completed: Map<string, { attemptId: string; items: readonly LocalReviewFile[]; readOnlyDelivery: boolean }> }>;
+  completed: Map<string, { attemptId: string; materialError?: ReviewDiagnosticReason; items: readonly LocalReviewFile[]; readOnlyDelivery: boolean }> }>;
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
 type ReportDiagnostic = (reason: ReviewDiagnosticReason) => void;
 
-function materialReadSignal(owner?: AbortSignal, expiresAt?: number): AbortSignal {
-  const remaining = expiresAt === undefined ? CLONE_REVIEW_TIME_MAX_MS : Math.max(0, Math.min(CLONE_REVIEW_TIME_MAX_MS, expiresAt - Date.now()));
+function materialReadSignal(owner?: AbortSignal, expiresAt?: number | null): AbortSignal {
+  const remaining = expiresAt == null ? CLONE_REVIEW_TIME_MAX_MS : Math.max(0, Math.min(CLONE_REVIEW_TIME_MAX_MS, expiresAt - Date.now()));
   const deadline = AbortSignal.timeout(remaining);
   return owner ? AbortSignal.any([owner, deadline]) : deadline;
 }
@@ -76,8 +76,38 @@ async function workspaceHead(root: string, signal: AbortSignal, report?: ReportD
   }
 }
 
+// Canonicalize the declaration before applying the material allowlist. Never resolve
+// a parent traversal, even if the resulting path would appear to be inside the root.
+function relativeDeclaration(root: string, value: string): string | undefined {
+  if (typeof value !== "string") return;
+  const path = value.replace(/\\/gu, "/");
+  if (!path || path.split("/").includes("..") || path.startsWith("//?/") || path.startsWith("//./")) return;
+  if (isAbsolute(path)) {
+    const local = relative(root, path);
+    if (!local || local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return;
+    return local.split(sep).join("/");
+  }
+  if (win32.parse(path).root) return;
+  return path.replace(/^\.\//u, "").replace(/\/$/u, "");
+}
+
+function declaredMaterials(root: string, declarations: readonly string[]): string[] | undefined {
+  if (declarations.length > MAX_FILES) return;
+  const paths: string[] = [];
+  for (const value of declarations) {
+    const path = relativeDeclaration(root, value);
+    if (!path || !safeDeclaredReviewPath(path) || paths.includes(path)) return;
+    paths.push(path);
+  }
+  return paths;
+}
+
+function isTemporaryPath(path: string) {
+  return path === ".tmp" || path.startsWith(".tmp/");
+}
+
 function localFileCheck(path: string): LocalReviewFile {
-  return { path, check: path.startsWith(".tmp/") ? "path-state" : "text-file" };
+  return { path, check: isTemporaryPath(path) ? "path-state" : "text-file" };
 }
 
 // A declared temporary path may be a directory, a binary artifact or the target of a cleanup.
@@ -96,7 +126,7 @@ async function temporaryPathState(root: string, relative: string) {
     if (entry.isSymbolicLink() || (!entry.isDirectory() && !(index === parts.length - 1 && entry.isFile() && entry.nlink === 1n))) {
       throw new Error("invalid temporary delivery");
     }
-    ids.push(index === parts.length - 1 ? statId(entry) : directoryId(entry));
+    ids.push(entry.isDirectory() ? directoryId(entry) : statId(entry));
     if (index === parts.length - 1) return { ids, state: entry.isDirectory() ? "目录存在" : "文件存在" };
   }
   throw new Error("invalid temporary path");
@@ -155,8 +185,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
   const permits = new Map<string, Permit>();
   const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
     current: (signal: AbortSignal, report?: ReportDiagnostic) => Promise<boolean>;
-    planId: string; deliveryDigests: readonly string[]; probes: number }>();
+    planId: string; deliveryDigests: readonly (string | undefined)[]; probes: number }>();
   const attempted = new WeakSet<AbortSignal>();
+  const activeBatches = new WeakMap<Permit, AbortSignal>();
 
   function sameGrant(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope) {
     const permit = permits.get(task.id);
@@ -176,10 +207,11 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     for (const { id, writeFiles } of task.subTasks ?? []) {
       const disposition = latest.get(id)?.disposition;
       if (disposition && disposition !== "open" && disposition !== "finished") continue;
-      for (const path of writeFiles ?? []) {
+      for (const value of writeFiles ?? []) {
+        const path = relativeDeclaration(root, value);
         if (scopedFiles.size >= MAX_FILES) break;
-        if (safeDeclaredReviewPath(path) && !scopedFiles.has(path.toLowerCase())) {
-          scopedFiles.set(path.toLowerCase(), path === ".gitignore" || path.startsWith(".tmp/") ? localFileCheck(path) : { path, check: "delivery-source" });
+        if (path && safeDeclaredReviewPath(path) && !scopedFiles.has(path.toLowerCase())) {
+          scopedFiles.set(path.toLowerCase(), path === ".gitignore" || isTemporaryPath(path) ? localFileCheck(path) : { path, check: "delivery-source" });
         }
       }
     }
@@ -187,7 +219,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     let scope = [...scopedFiles.values()];
     try {
       if (permits.size >= MAX_PERMITS) {
-        for (const [id, permit] of permits) if (permit.expiresAt <= Date.now()) permits.delete(id);
+        for (const [id, permit] of permits) if (permit.expiresAt <= Date.now() && activeBatches.get(permit)?.aborted !== false) permits.delete(id);
       }
       if (permits.size >= MAX_PERMITS) return;
       const owner = Object.freeze({ taskId: task.id, workspace: task.workspaceKey, tab, session: task.sessionId, root, route });
@@ -225,22 +257,21 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     for (const [id, completion] of permit.completed) if (!outstanding.has(completion.attemptId)) permit.completed.delete(id);
     permit.completed.delete(request.subtaskId);
     const readOnlyDelivery = request.execution?.role === "general" && request.writeFiles.length === 0;
-    if (request.writeFiles.length > MAX_FILES || !request.writeFiles.length && !readOnlyDelivery) return;
+    const root = permit.owner.root;
+    const paths = declaredMaterials(root, request.writeFiles);
     const declared = task.subTasks?.find(subtask => subtask.id === request.subtaskId)?.writeFiles;
-    const normalized = normalizeLoopWriteFiles(request.writeFiles);
-    const recordedPathsMatch = declared?.length === request.writeFiles.length && normalized.length === declared.length
-      && request.writeFiles.every(safeDeclaredReviewPath) && declared.every(safeDeclaredReviewPath)
-      && isDeepStrictEqual(active.writeFiles, normalized) && isDeepStrictEqual(normalizeLoopWriteFiles(declared), normalized);
+    const recordedPathsMatch = !!paths && !!declared && isDeepStrictEqual(declaredMaterials(root, declared), paths)
+      && isDeepStrictEqual(declaredMaterials(root, active.writeFiles), paths);
     const items: LocalReviewFile[] = [];
-    for (const path of recordedPathsMatch ? declared : request.writeFiles) {
+    let materialError: ReviewDiagnosticReason | undefined;
+    if (!paths || !paths.length && !readOnlyDelivery) materialError = "material-declaration-invalid";
+    for (const path of paths ?? []) {
       const permitted = permit.scope.find(item => item.path === path);
       if (permitted) items.push(permitted);
-      else if (recordedPathsMatch) {
-        // Dispatch can follow the initial grant. Only a local check result is in scope for these files.
-        items.push(localFileCheck(path));
-      } else return;
+      else if (recordedPathsMatch) items.push(localFileCheck(path));
+      else materialError = "material-conflict";
     }
-    permit.completed.set(request.subtaskId, { attemptId: request.attemptId, items, readOnlyDelivery });
+    permit.completed.set(request.subtaskId, { attemptId: request.attemptId, items, readOnlyDelivery, materialError });
   }
 
   function restoreCompletion(permit: Permit, task: LoopTaskRecord, event: Request["events"][number],
@@ -261,13 +292,13 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
         && message.loopTaskId === task.id && message.loopSubtaskId === event.subtaskId && message.loopAttemptId === event.attemptId
         && message.loopRound === run.loopRound && message.createdAt !== undefined && message.createdAt >= run.startedAt
         && message.createdAt <= run.endedAt && message.content.trim() === detail.trim()))) return;
-    const paths = subtask.writeFiles ?? [];
-    const readOnlyDelivery = subtask.taskType === "general" && paths.length === 0;
-    if ((!paths.length && !readOnlyDelivery) || paths.length > MAX_FILES || !paths.every(safeDeclaredReviewPath)) return;
-    const items = paths.map(path => permit.grant.previewFiles.find(item => item.path === path)
+    const paths = declaredMaterials(permit.owner.root, subtask.writeFiles ?? []);
+    const readOnlyDelivery = subtask.taskType === "general" && paths?.length === 0;
+    const materialError = !paths || !paths.length && !readOnlyDelivery ? "material-declaration-invalid" : undefined;
+    const items = (paths ?? []).map(path => permit.grant.previewFiles.find(item => item.path === path)
       ?? permit.scope.find(item => item.path === path && item.check === "public-esm")
       ?? localFileCheck(path));
-    permit.completed.set(event.subtaskId, { attemptId: event.attemptId, items, readOnlyDelivery });
+    permit.completed.set(event.subtaskId, { attemptId: event.attemptId, items, readOnlyDelivery, materialError });
   }
 
   function boundPermit(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string,
@@ -276,42 +307,76 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     const permit = permits.get(task.id);
     const snapshot = task.loopPlus as LoopPlusSchedulerSnapshot | undefined;
     if (!permit) return reject("permit-missing");
-    if (permit.expiresAt <= Date.now() && !renewForNewBatch) return reject("permit-expired");
+    if (permit.expiresAt <= Date.now() && !renewForNewBatch && activeBatches.get(permit) !== request.signal) return reject("permit-expired");
     if (request.signal.aborted) return reject("cancelled");
-    if (request.expiresAt <= Date.now()) return reject("timeout");
+    if ((request.expiresAt ?? Infinity) <= Date.now()) return reject("timeout");
     if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) return reject("task-inactive");
     if (!snapshot) return reject("missing-snapshot");
     if (digest(task.loopPlusAcceptancePlan ?? null) !== permit.planId) return reject("material-conflict");
     if (request.parentTaskId !== owner.taskId || owner.taskId !== task.id || owner.target.cli !== request.route.cli
       || !isDeepStrictEqual(permit.owner, { taskId: task.id, workspace: task.workspaceKey, tab: owner.target.tabId,
         session: owner.target.sessionId, root, route: request.route }) || task.sessionId !== permit.owner.session) return reject("identity-mismatch");
-    const pending = previewCloneReviewItems(snapshot);
-    const latestBySubtask = new Map(snapshot.seenAttempts.map(attempt => [attempt.subtaskId, attempt]));
+    const pending = selectParallelReviewItems(previewCloneReviewItems(snapshot), snapshot.seenAttempts);
     let runs: readonly TaskRunRecord[] | undefined;
     for (const [index, event] of request.events.entries()) {
       const live = pending[index];
-      const latest = latestBySubtask.get(event.subtaskId);
-      if (live?.eventId !== event.eventId || live.subtaskId !== event.subtaskId || live.attemptId !== event.attemptId
-        || latest?.attemptId !== event.attemptId) return reject("batch-changed");
-      if (live.outcome !== "completed" || latest.disposition !== "finished" || latest.outcome !== "completed") return reject("attempt-not-completed");
+      if (live?.eventId !== event.eventId || live.subtaskId !== event.subtaskId || live.attemptId !== event.attemptId) return reject("batch-changed");
       if (renewForNewBatch && history && permit.completed.get(event.subtaskId)?.attemptId !== event.attemptId) {
         restoreCompletion(permit, task, event, live.detail, runs ??= history.readRuns());
       }
-      if (permit.completed.get(event.subtaskId)?.attemptId !== event.attemptId) return reject("completion-unobserved");
+      const completion = permit.completed.get(event.subtaskId);
+      if (completion?.attemptId !== event.attemptId) return reject("completion-unobserved");
+      if (completion.materialError) return reject(completion.materialError);
     }
     // Admission has freshly verified this route. Renew only the existing authority for a new batch.
-    if (renewForNewBatch && permit.expiresAt < request.expiresAt) {
+    if (renewForNewBatch && permit.expiresAt < (request.expiresAt ?? Infinity)) {
       const renewed = { ...permit, expiresAt: Date.now() + PERMIT_MAX_AGE_MS };
+      if (request.expiresAt === null) activeBatches.set(renewed, request.signal);
       permits.set(task.id, renewed);
       return renewed;
     }
     return permit;
   }
 
-  function readApprovedMaterial(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string): Approval {
+  function reviewDeliveries(request: Request, task: LoopTaskRecord, permit: Permit) {
+    const scheduler = task.loopPlus as LoopPlusSchedulerSnapshot;
+    const pending = new Map([scheduler.currentReview, ...scheduler.reviewQueue].flatMap(item => item ? [[item.eventId, item] as const] : []));
+    const requested = request.events.flatMap(({ eventId }) => {
+      const item = pending.get(eventId);
+      return item ? [item] : [];
+    });
+    const historyByEvent = new Map(collectLoopPlusReviewHistory(requested, scheduler.seenAttempts, Infinity)
+      .map(row => [row.eventId, row]));
+    return request.events.map((event) => {
+      const item = pending.get(event.eventId);
+      const completion = permit.completed.get(event.subtaskId);
+      if (item?.attemptId !== event.attemptId || completion?.attemptId !== event.attemptId) return undefined;
+      const detail = item.detail?.trim() || undefined;
+      if (!completion.items.length && (!completion.readOnlyDelivery || !detail)) return undefined;
+      const subtask = task.subTasks?.find(row => row.id === event.subtaskId);
+      const history = historyByEvent.get(event.eventId);
+      const dispatch = subtask?.prompt || subtask?.title;
+      const brief = [task.rootPrompt && `父任务目标：${task.rootPrompt}`, dispatch && `本项派发：${dispatch}`,
+        ...(task.supplementalRequirements ?? []).map(text => `补充要求：${text}`)].filter(Boolean).join("\n");
+      const previous = history?.recentFailures?.map(failure =>
+        [failure.attemptId, failure.reason, failure.guidance].filter(Boolean).join("\n")).join("\n\n");
+      return { files: completion.items, detail, brief, previous, policyVersion: item.acceptancePolicyVersion ?? 1 as const,
+        priorFailures: history?.priorAcceptanceFailures };
+    });
+  }
+
+  function readApprovedMaterial(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string, report?: ReportDiagnostic): Approval {
+    const permit = boundPermit(request, owner, task, root, report);
+    if (!permit) return;
     const cached = frozen.get(request.signal);
-    return cached && cached.permit === boundPermit(request, owner, task, root) && cached.planId === digest(task.loopPlusAcceptancePlan ?? null)
-      && isDeepStrictEqual(cached.request, request) ? cached.approval : undefined;
+    if (!cached) { report?.("material-missing"); return; }
+    if (cached.permit !== permit || cached.planId !== digest(task.loopPlusAcceptancePlan ?? null)
+      || !isDeepStrictEqual(cached.request, request)) { report?.("material-conflict"); return; }
+    if (!isDeepStrictEqual(reviewDeliveries(request, task, permit).map(row => row && digest(row)), cached.deliveryDigests)) {
+      report?.("material-drift");
+      return;
+    }
+    return cached.approval;
   }
 
   async function observeVersion(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string,
@@ -329,16 +394,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       const plan = task.loopPlusAcceptancePlan;
       const planId = digest(plan ?? null);
       const scheduler = task.loopPlus as LoopPlusSchedulerSnapshot;
-      const pending = new Map([scheduler.currentReview, ...scheduler.reviewQueue].flatMap(item => item ? [[item.eventId, item] as const] : []));
-      const deliveries = request.events.map((event) => {
-        const item = pending.get(event.eventId);
-        const completion = permit.completed.get(event.subtaskId);
-        if (item?.eventId !== event.eventId || !completion || completion.attemptId !== event.attemptId) return undefined;
-        if (completion.items.length) return { files: completion.items, detail: undefined as string | undefined };
-        const detail = item.detail;
-        return completion.readOnlyDelivery && detail && Buffer.byteLength(detail) <= LOOP_PLUS_REVIEW_MAX_FILE_BYTES
-          && isLoopPlusReviewText(detail) ? { files: [], detail } : undefined;
-      });
+      const deliveries = reviewDeliveries(request, task, permit);
+      if (deliveries.some(row => row && [row.brief, row.detail, row.previous].some(text => text
+        && (Buffer.byteLength(text) > LOOP_PLUS_REVIEW_MAX_FILE_BYTES || !isLoopPlusReviewText(text))))) return reject("material-conflict");
       if (deliveries.some(delivery => !delivery)) {
         return reject("missing-readonly-delivery");
       }
@@ -348,7 +406,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       if (requiresPackageContract) selectedPaths.add("package.json");
       if (selectedPaths.size) {
         for (const running of scheduler.running) {
-          const declared = new Set(running.writeFiles.map(path => path.replace(/\\/gu, "/").toLowerCase()));
+          const local = running.writeFiles.map(path => relativeDeclaration(root, path));
+          if (local.some(path => !path)) return reject("active-write-conflict");
+          const declared = new Set(local.map(path => path!.toLowerCase()));
           const subtask = task.subTasks?.find(candidate => candidate.id === running.subtaskId);
           if (!declared.size) {
             if (subtask?.taskType !== "general") {
@@ -362,14 +422,13 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       }
       const cached = frozen.get(request.signal);
       if (cached) {
-        const currentDeliveryDigests = deliveries.map(delivery => digest(delivery!.detail ?? null));
-        if (++cached.probes <= 7 && isDeepStrictEqual(currentDeliveryDigests, cached.deliveryDigests)
-          && readApprovedMaterial(request, owner, task, root) && await cached.current(readSignal, reportDiagnostic)) return true;
+        if (++cached.probes <= 7 && readApprovedMaterial(request, owner, task, root) && await cached.current(readSignal, reportDiagnostic)) return true;
         frozen.delete(request.signal);
         return reject(cached.probes > 7 ? "material-probe-limit" : "material-drift");
       }
       if (attempted.has(request.signal)) return reject("duplicate");
       attempted.add(request.signal);
+      const deliveryDigests = deliveries.map(row => row && digest(row));
       const directory = await workspaceIdentity(root);
       const base = await workspaceHead(root, readSignal, reportDiagnostic);
       const groups = deliveries.map(delivery => delivery!.files.map(file =>
@@ -392,7 +451,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       });
       if (groupBudgets.some(budget => budget.remaining < 0)) return reject("material-limit");
       const codeStateDigest = digest([randomBytes(24).toString("hex"), directory, base, permit.scope,
-        observed.map(file => [file.allowed.path, sha(file.buffer)]), deliveries.map(delivery => delivery!.detail ?? null)]);
+        observed.map(file => [file.allowed.path, sha(file.buffer)]), deliveryDigests]);
       const current = async (signal: AbortSignal, report?: ReportDiagnostic) => {
         if (base) {
           const liveBase = await workspaceHead(root, signal, report, needsContract);
@@ -401,9 +460,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
         signal.throwIfAborted();
         if (await workspaceIdentity(root) !== directory || !(await Promise.all(observed.map(file => file.stillCurrent()))).every(Boolean)
           || boundPermit(request, owner, task, root) !== permit) return false;
-        const live = task.loopPlus as LoopPlusSchedulerSnapshot;
-        const details = new Map([live.currentReview, ...live.reviewQueue].flatMap(item => item ? [[item.eventId, item.detail] as const] : []));
-        return request.events.every((event, index) => deliveries[index]!.detail === undefined || details.get(event.eventId) === deliveries[index]!.detail);
+        return isDeepStrictEqual(reviewDeliveries(request, task, permit).map(row => row && digest(row)), deliveryDigests);
       };
       const baseline = LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS.flatMap(group => group.checks.map(id => ({ id: id.replace(/ /gu, "-"), text: group.guidance })));
       const selected = plan ? LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS
@@ -414,13 +471,11 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       try {
         const materials = [];
         for (const [index, event] of request.events.entries()) {
+          const delivery = deliveries[index]!;
           const criteria: { id: string; text: string }[] = [...baseline, ...selected];
           const evidence: CloneReviewMaterial["evidence"][number][] = [
-            { id: "version", kind: "test", text: `共同版本 ${codeStateDigest}。子任务原生执行已成功完成。历史检查未证明在此版本执行，不能计为通过。` },
+            { id: "version", kind: "test", text: `共同版本 ${codeStateDigest}。子任务原生执行已成功完成。核对执行回执里的检查范围、命令、退出码、实际输出及已测试的文件版本。历史检查未证明覆盖当前交付时保留缺口。` },
           ];
-          if (deliveries[index]!.detail) {
-            evidence.push({ id: "delivery-report", kind: "delivery" as const, text: deliveries[index]!.detail! });
-          }
           for (const [fileIndex, file] of inputs[index].entries()) {
               const input = file.buffer;
               const source = { id: `check-${fileIndex + 1}` };
@@ -440,9 +495,14 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
               if (file.allowed.check === "delivery-source") {
                 evidence.push({ ...source, file: file.allowed, kind: "delivery", text: `已声明交付文件 ${file.allowed.path} 的冻结内容\n${input.toString("utf8")}` });
               } else if (file.allowed.check === "path-state") {
-                evidence.push({ ...source, kind: "test", text: `本机核对了本项声明的第 ${fileIndex + 1} 个路径，状态为「${input.toString("utf8")}」。内容、归属和功能仍需主审验证。` });
+                evidence.push({ ...source, kind: "test", text: `本机核对了本项声明的第 ${fileIndex + 1} 个路径，状态为「${input.toString("utf8")}」。此项仅证明路径状态。` });
               } else if (file.allowed.check === "text-file") {
-                evidence.push({ ...source, file: file.allowed, kind: "test", text: `已核实派发声明中的文件 ${file.allowed.path} 为非空 UTF-8 文本，共 ${input.length} 字节。功能和运行结果待主任务核对。` });
+                const checksumLine = sha(input) + "  " + file.allowed.path;
+                const matched = delivery.detail?.split(/\r?\n/u).some(line => line.trim() === checksumLine);
+                const versionEvidence = matched
+                  ? "宿主逐字节计算的 SHA-256 与本次执行回执为该路径提交的校验和一致。结合回执中的命令、实际输出和测试范围判断覆盖。"
+                  : "此项仅证明文件存在及文本大小。";
+                evidence.push({ ...source, file: file.allowed, kind: "test", text: `已核实派发声明中的文件 ${file.allowed.path} 为非空 UTF-8 文本，共 ${input.length} 字节。${versionEvidence}` });
               } else {
                 const html = renderLoopCommunicationMarkdown(input.toString("utf8"));
                 const headings = [...html.matchAll(/<h1>([\s\S]*?)<\/h1>/gu)];
@@ -450,12 +510,15 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
                 evidence.push({ ...source, kind: "test", text: `Markdown 预览唯一非空一级标题：${passed ? "通过" : "失败"}。其余体验与交付要求待核对。` });
               }
           }
-          materials.push({ event, criteria, evidence });
+          if (delivery.detail) evidence.push({ id: "delivery-report", kind: "delivery", text: delivery.detail });
+          if (delivery.brief) evidence.push({ id: "dispatch", kind: "delivery", text: delivery.brief });
+          if (delivery.previous) evidence.push({ id: "prior-reviews", kind: "delivery", text: delivery.previous });
+          materials.push({ event, criteria, evidence, reportPolicyVersion: delivery.policyVersion, priorAcceptanceFailures: delivery.priorFailures });
         }
         if (!await current(readSignal, reportDiagnostic)) return reject("material-drift");
         const approval = { parentTaskId: task.id, route: request.route, codeStateDigest, snapshot: { id: codeStateDigest, materials } };
         frozen.set(request.signal, { request, approval, current, planId, permit,
-          deliveryDigests: Object.freeze(deliveries.map(delivery => digest(delivery!.detail ?? null))), probes: 2 });
+          deliveryDigests: Object.freeze(deliveryDigests), probes: 2 });
         return true;
       } finally {
         if (isolated) await rm(isolated, { recursive: true, force: true });

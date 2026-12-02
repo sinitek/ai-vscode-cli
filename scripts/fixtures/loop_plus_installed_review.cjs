@@ -11,12 +11,11 @@ const path = require("node:path");
 const { smokeSecretStorageArgs } = require("./vscode_smoke_args.cjs");
 const { setTimeout: pause } = require("node:timers/promises");
 const { promisify } = require("node:util");
-const { Readable } = require("node:stream");
-const { pipeline } = require("node:stream/promises");
-const { freePort, debugAllowOrigin, connect, bindGroupEditor, waitForTarget, attach, testEntrySource } = require("./loop_plus_group_continue_ui.cjs");
+const { once } = require("node:events");
+const { freePort, debugAllowOrigin, connect, bindFrame, bindGroupEditor, waitForTarget, attach, testEntrySource, confirmAcceptancePlan, listTasks } = require("./loop_plus_group_continue_ui.cjs");
 
 const command = promisify(execFile);
-const model = "gpt-6.2-sol";
+const model = process.env.CODEX_REVIEW_TEST_MODEL || "gpt-6.2-sol";
 const cli = "codex";
 const extensionId = "sinitek.sinitek-cli-tools";
 const profileId = "installed-review-fixture";
@@ -55,7 +54,7 @@ function events(reply, selectedModel, tier) {
 
 const frame = event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n";
 
-function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake) {
+function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch) {
   const { createLoopPlusScheduler } = require(path.join(candidate, "dist/loopPlusScheduler"));
   const now = Date.now();
   const id = "msg_" + now + "_installed_review";
@@ -64,10 +63,10 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
   const taskFile = path.join(data, "loop-tasks", key, cli, sessionId, "loop-tasks.json");
   const comm = path.join(data, "loop-communications", id);
   const route = { cli, model, configId: profileId };
-  const rootPrompt = "在临时工作区验收九项独立交付，验证中断恢复后的并行验收。";
+  const rootPrompt = `在临时工作区验收 ${count} 项独立交付，验证中断恢复后的并行验收。`;
   const parent = { id, cli, workspaceKey: key, taskStoreFile: taskFile, sessionId, rootPrompt, status: "stopped",
     ...(automaticWake ? { runtimeInterrupted: true, loopPlusInterruptedAt: now } : { userStopSource: "group-chat" }),
-    schedulingMode: "event_driven", createdAt: now, updatedAt: now, currentRound: 9,
+    schedulingMode: "event_driven", createdAt: now, updatedAt: now, currentRound: count,
     originProfile: { configId: profileId, mainThinkingMode: "low", subtaskThinkingMode: "low", subtaskFullstackThinkingMode: "low" },
     loopSubtaskMode: "fullstack", modelRouting: { main: route, subtask: route, subtaskFullstack: route },
     loopPlusAcceptancePlan: { id: "system_default", name: "系统默认", checks: [] },
@@ -76,14 +75,18 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
   write(parent.mainCommunicationFile, rootPrompt);
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
   const runs = [];
-  for (let index = 1; index <= 9; index++) {
+  for (let index = 1; index <= count; index++) {
     const subtaskId = "delivery-" + index;
     const attemptId = "attempt-" + index;
     const childSession = randomUUID();
-    const title = "测试交付 " + index;
+    const title = missingEvidence ? "验证输出契约并提交测试命令、退出码和实际输出" : "测试交付 " + index;
     const detail = "已交付独立的测试记录 " + index;
     const file = "result-" + index + ".txt";
-    const files = [file];
+    const files = count === 1 ? [file, ".tmp", ".gitignore"].map(value => path.join(workspace, value)) : [file];
+    if (count === 1) {
+      fs.mkdirSync(path.join(workspace, ".tmp"), { recursive: true });
+      write(path.join(workspace, ".gitignore"), ".tmp/\n");
+    }
     write(path.join(workspace, file), detail);
     const communicationFile = path.join(comm, "subtasks", subtaskId + ".md");
     write(communicationFile, detail);
@@ -91,14 +94,19 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
     const child = { id: subtaskId, title, prompt: title, taskType: "backend", summary: detail, status: "completed", writeFiles: files,
       executionSession: { cli, sessionId: childSession, configId: null }, updatedAt: now, communicationFile };
     parent.subTasks.push(child);
+    assert.equal(scheduler.dispatch([{ subtaskId, attemptId, writeFiles: files }]).started.length, 1);
+    if (mixed && index === 1) {
+      scheduler.finish({ subtaskId, attemptId, outcome: "unconfirmed", detail: "执行回执待主审核实" });
+      continue;
+    }
     runs.push({ ...common, id: randomUUID(), cli, sessionId: childSession, status: "end", prompt: title, startedAt: now - 20,
       endedAt: now, durationMs: 20, ...(index % 2 ? {} : { loopPlusNativeFinal: true }) });
     write(path.join(data, "messages", key, cli, childSession + ".json"), { messages: [
       { ...common, id: randomUUID(), role: "assistant", createdAt: now - 10, codexFinalAnswer: true, content: detail }] });
-    assert.equal(scheduler.dispatch([{ subtaskId, attemptId, writeFiles: files }]).started.length, 1);
     scheduler.finish({ subtaskId, attemptId, outcome: "completed", detail });
+    if (recoverNextBatch && index === 1) scheduler.prepareReviewBatch(1, undefined, true);
   }
-  if (frozen) scheduler.prepareReviewBatch(4, () => true);
+  if (frozen && !recoverNextBatch) scheduler.prepareReviewBatch(4, () => true);
   scheduler.stopParent();
   parent.loopPlus = scheduler.snapshot();
   write(taskFile, { tasks: [parent] });
@@ -109,17 +117,31 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
     ...parent.subTasks.map(child => ({ id: child.executionSession.sessionId, label: child.title, firstPrompt: child.title, createdAt: now, lastUsedAt: now }))] } });
   write(path.join(data, "messages", key, cli, sessionId + ".json"), { messages: [
     { id, role: "user", taskRole: "main", loopTaskId: id, content: rootPrompt, createdAt: now }] });
-  write(path.join(data, "workspace-settings", key + ".json"), { currentCli: cli, thinkingMode: "low", interactiveModeByCli: { codex: "loop_plus" }, activeConfigIdByCli: { codex: profileId },
-    conversationTabs: { activeTabId: tabId, tabs: [{ id: tabId, cli, sessionId, ...(automaticWake ? { loopTaskId: id } : {}), sessionIdByCli: { codex: sessionId }, createdAt: now }] } });
-  return { parent, taskFile, expected: parent.subTasks.map(child => child.id) };
+  const settingsFile = path.join(data, "workspace-settings", key + ".json");
+  const tabs = [{ id: tabId, cli, sessionId, ...(automaticWake ? { loopTaskId: id } : {}), sessionIdByCli: { codex: sessionId }, createdAt: now }];
+  if (count === 4) tabs.push({ id: "unrelated-tab", cli, createdAt: now });
+  write(settingsFile, { currentCli: cli, thinkingMode: "low", interactiveModeByCli: { codex: "loop_plus" }, activeConfigIdByCli: { codex: profileId },
+    conversationTabs: { activeTabId: tabId, tabs } });
+  return { parent, taskFile, settingsFile, expected: parent.subTasks.map(child => child.id) };
 }
 
 async function run() {
   const [archive, destination] = process.argv.slice(2, 4).map(value => path.resolve(value));
-  const live = process.argv.includes("--live-review");
+  const freshLive = process.argv.includes("--fresh-live");
+  const recoverNextBatch = process.argv.includes("--recover-next-batch");
+  const live = freshLive || process.argv.includes("--live-review");
+  const observationMs = live ? 600_000 : 45_000;
   const compactBeforeReview = process.argv.includes("--compact-before-review");
   const frozen = !process.argv.includes("--queued");
   const automaticWake = process.argv.includes("--watchdog");
+  const closeAndContinue = process.argv.includes("--close-and-continue");
+  const mixed = process.argv.includes("--mixed");
+  const brokenSlot = process.argv.includes("--broken-slot");
+  const missingEvidence = process.argv.includes("--missing-evidence");
+  const receiptDelayMs = process.argv.includes("--slow-receipts") ? 125_000 : 0;
+  const count = recoverNextBatch ? 2 : missingEvidence || process.argv.includes("--single") ? 1 : closeAndContinue || mixed || brokenSlot ? 4 : 9;
+  const slotSizes = recoverNextBatch || count === 1 ? [1] : mixed ? [1, 1, 1] : count === 4 ? [2, 1, 1] : [3, 3, 3];
+  const parallelCount = recoverNextBatch ? 1 : mixed ? count - 1 : count;
   const patrolDelayMs = automaticWake ? 315000 : 0;
   // Cross the production five-minute threshold on the restored main turn.
   const restoreDelayMs = compactBeforeReview ? 301000 : 0;
@@ -130,7 +152,7 @@ async function run() {
   for (const dir of [workspace, home, userData, extensions, codexDir, path.join(root, "tmp"), destination]) fs.mkdirSync(dir, { recursive: true });
   const env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", SHELL: "/bin/zsh", USER: process.env.USER,
     HOME: home, USERPROFILE: home, TMPDIR: path.join(root, "tmp"), CODEX_HOME: codexDir };
-  const state = { phases: [], groups: [], mainRead: [], errors: [] };
+  const state = { phases: [], groups: [], mainRead: [], notified: [], errors: [] };
   let upstream;
   if (live) {
     const codexHome = process.env.CODEX_HOME || path.join(require("node:os").homedir(), ".codex");
@@ -146,18 +168,68 @@ async function run() {
   const hold = new Promise(resolve => { releaseReview = resolve; });
   const { loopPlusAcceptanceChecksFixture } = require(path.join(product, "dist/test/loopPlusAcceptFixture"));
   const checks = loopPlusAcceptanceChecksFixture();
+  async function forwardLiveResponse(raw, response) {
+    const controller = new AbortController();
+    response.once("close", () => controller.abort());
+    try {
+      const result = await fetch(upstream.url, { method: "POST", redirect: "error", headers: {
+        "Content-Type": "application/json", Authorization: "Bearer " + upstream.key, Accept: "text/event-stream" },
+        body: raw, signal: controller.signal });
+      assert.equal(result.status, 200, "configured Responses provider HTTP status");
+      response.writeHead(result.status, { "Content-Type": result.headers.get("Content-Type") });
+      // Record only stream shape and sizes. Model and provider payloads stay out of the fixture ledger.
+      const trace = { bytes: 0, maxFrameBytes: 0, frames: 0 };
+      (state.providerResponses ??= []).push(trace);
+      let pending = "";
+      const decoder = new TextDecoder();
+      for await (const chunk of result.body) {
+        trace.bytes += chunk.byteLength;
+        const frames = (pending + decoder.decode(chunk, { stream: true })).split(/\r?\n\r?\n/u);
+        pending = frames.pop();
+        for (const frame of frames) {
+          trace.frames++;
+          trace.maxFrameBytes = Math.max(trace.maxFrameBytes, Buffer.byteLength(frame));
+          const data = frame.split(/\r?\n/u).filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+          if (!data || data === "[DONE]") continue;
+          let event;
+          try { event = JSON.parse(data); } catch { trace.invalidJson = true; continue; }
+          trace.lastEvent = event.type;
+          if (event.type === "response.completed" || event.type === "response.incomplete") {
+            trace.terminal = event.type;
+            trace.output = event.response?.output?.map(item => ({ type: item.type, role: item.role, phase: item.phase,
+              parts: item.content?.map(part => [part.type, Buffer.byteLength(part.text ?? "")]) }));
+          }
+        }
+        if (!response.write(chunk)) await once(response, "drain", { signal: controller.signal });
+      }
+      response.end();
+    } catch (error) {
+      if (!response.destroyed || !controller.signal.aborted) throw error;
+    }
+  }
   const server = createServer(async (request, response) => {
     try {
       if (request.url !== "/v1/responses" && request.url !== "/v1/responses/compact") { response.writeHead(404).end(); return; }
       let raw = "";
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
+      if (freshLive) {
+        const input = Array.isArray(body.input) ? body.input : [];
+        const latest = input.filter(item => item.role === "user").at(-1)?.content;
+        const prompt = Array.isArray(latest) ? latest.map(part => part.text).join("\n") : latest;
+        if (prompt?.startsWith("你正在执行 Loop+ 并行验收")) {
+          state.phases.push("reviewer");
+          await hold;
+        }
+        await forwardLiveResponse(raw, response);
+        return;
+      }
       assert.equal(body.model, model);
       if (compactBeforeReview && request.url === "/v1/responses/compact") {
         state.phases.push("native-compact");
         await pause(1200);
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ output: [
-          { type: "message", role: "assistant", content: [{ type: "output_text", text: "九项交付等待按原序验收。" }] },
+          { type: "message", role: "assistant", content: [{ type: "output_text", text: `${count} 项交付等待按原序验收。` }] },
         ] }));
         return;
       }
@@ -167,46 +239,50 @@ async function run() {
       if (prompt.startsWith("你正在执行 Loop+ 并行验收")) {
         assert.equal(body.reasoning.effort, "low");
         const { parentTaskId, reviewRunId, snapshotId, materials } = JSON.parse(prompt.split("\n").at(-1));
+        assert.equal(body.max_output_tokens, 8192 * materials.length);
+        if (missingEvidence && materials.some(material => material.event.attemptId !== "attempt-1")) {
+          // This scenario ends at the first verdict and its notification. Hold subsequent repair reviews until the isolated host closes.
+          await new Promise(resolve => response.once("close", resolve));
+          return;
+        }
         state.groups.push(materials.map(material => material.event.subtaskId));
         state.phases.push("reviewer");
         await hold;
-        if (upstream) {
-          const result = await fetch(upstream.url, { method: "POST", redirect: "error", headers: {
-            "Content-Type": "application/json", Authorization: "Bearer " + upstream.key, Accept: "text/event-stream" },
-            body: raw, signal: AbortSignal.timeout(105000) });
-          assert.equal(result.status, 200, "configured Responses provider HTTP status");
-          response.writeHead(result.status, { "Content-Type": result.headers.get("Content-Type") });
-          try {
-            await pipeline(Readable.fromWeb(result.body), response);
-          } catch (error) {
-            // The native reviewer closes this stream as soon as it reads response.completed.
-            if (error.code !== "ERR_STREAM_PREMATURE_CLOSE" || !response.destroyed) throw error;
-          }
+        if (response.destroyed) return;
+        if ((brokenSlot || recoverNextBatch) && materials.some(item => item.event.subtaskId === (recoverNextBatch ? "delivery-1" : "delivery-3"))) {
+          response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events("[]", model, body.service_tier).map(frame).join(""));
           return;
         }
-        reply = JSON.stringify(materials.map(({ event, criteria }) => ({ parentTaskId, reviewRunId, snapshotId, ...event,
-          verdict: "inconclusive", checks: criteria.map(({ id }) => ({ criterionId: id, verdict: "inconclusive", evidenceIds: [] })) })));
+        if (upstream) {
+          await forwardLiveResponse(raw, response);
+          return;
+        }
+        reply = JSON.stringify(materials.map(({ event }) => ({ parentTaskId, reviewRunId, snapshotId, ...event,
+          report: missingEvidence ? { reviewEventId: event.eventId, acceptance: "failed", reason: "缺少规定的测试输出。",
+            repairGuidance: "运行契约测试并提交命令、退出码和实际输出。", acceptancePlanResults: [],
+            checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "冻结交付未包含测试输出。" } }) }
+            : { reviewEventId: event.eventId, acceptance: "passed", reason: "并行审查确认本项交付。", checks, acceptancePlanResults: [] } })));
       } else if (prompt.includes("请只回复「已就绪」")) {
         assert.equal(body.reasoning.effort, "low");
+        if (!state.phases.includes("restore-main")) delayMs = restoreDelayMs;
         state.phases.push("restore-main");
-        delayMs = restoreDelayMs;
         reply = "已就绪";
       } else if (prompt.includes("LOOP_PLUS_DECISION_HELPER_CONTEXT")) {
         assert.equal(body.reasoning.effort, "low");
         const context = JSON.parse(prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([^\n]+)/u)[1]);
+        const settled = prompt.match(/并行验收已完成，个人验收报告与结论已保存。[^\n]*\n([^\n]+)/u);
+        if (settled) state.notified.push(JSON.parse(settled[1]));
         if (context.reviews.length) {
           const ids = context.reviews.map(review => review.eventId);
-          if (prompt.includes("LOOP_PLUS_CLONE_REVIEW_EVIDENCE ")) {
-            state.mainRead.push(JSON.parse(prompt.match(/LOOP_PLUS_CLONE_REVIEW_EVIDENCE ([^\n]+)/u)[1]).map(item => item.eventId));
-            state.phases.push("reports-read");
-          } else state.phases.push("main-review-window");
-          reply = JSON.stringify({ status: "accept", reviewEventIds: ids, progressPercent: 99,
+          state.mainRead.push(ids);
+          state.phases.push("ordinary-review");
+          reply = JSON.stringify({ status: "accept", reviewEventIds: ids, progressEstimate: { delivered: ids.length, implementation: 0, verification: 1, rework: 0 },
             reviews: ids.map(reviewEventId => ({ reviewEventId, acceptance: "passed", reason: "隔离测试数据已核对", checks })),
             remainingGoalAssessment: { requirements: [], noRemainingReason: "全部测试交付已覆盖。" } });
         } else if (context.statuses.includes("completed")) {
           state.phases.push("closeout");
-          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: "九项测试记录已提交",
-            acceptance: { passed: true, checks }, requirementCoverage: [{ name: "九项测试交付", passed: true, detail: "逐项验收记录已提交" }] });
+          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: `${count} 项测试记录已提交`,
+            acceptance: { passed: true, checks }, requirementCoverage: [{ name: `${count} 项测试交付`, passed: true, detail: "逐项验收记录已提交" }] });
         } else {
           state.phases.push("main-" + context.statuses.join("-"));
           reply = JSON.stringify({ status: "wait" });
@@ -215,7 +291,7 @@ async function run() {
         state.phases.push("seed");
         reply = "测试会话已就绪。";
       }
-      const output = events(reply, model, body.service_tier);
+      const output = events(reply, prompt.startsWith("你正在执行 Loop+ 并行验收") ? "canonical-fixture-model" : model, body.service_tier);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       if (delayMs) {
         response.write(output.splice(0, 2).map(frame).join(""));
@@ -235,10 +311,10 @@ async function run() {
     }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const note = { root, packageSha256: hash(fs.readFileSync(archive)), upstream: live ? "configured Responses provider (reviewers); synthetic main" : "isolated loopback Responses fixture", state };
+  const note = { root, packageSha256: hash(fs.readFileSync(archive)), upstream: freshLive ? "configured Responses provider for all roles" : live ? "configured Responses provider (reviewers); synthetic main" : "isolated loopback Responses fixture", state };
   let app, browser, task;
   try {
-    write(path.join(codexDir, "config.toml"), 'model = "' + model + '"\nmodel_reasoning_effort = "low"\nmodel_provider = "isolated"\n[model_providers.isolated]\nname = "isolated"\nrequires_openai_auth = true\nbase_url = "http://127.0.0.1:' + server.address().port + '/v1"\n');
+    write(path.join(codexDir, "config.toml"), 'model = ' + JSON.stringify(model) + '\nmodel_reasoning_effort = "low"\nmodel_provider = "isolated"\n[model_providers.isolated]\nname = "isolated"\nrequires_openai_auth = true\nbase_url = "http://127.0.0.1:' + server.address().port + '/v1"\n');
     write(path.join(codexDir, "auth.json"), { OPENAI_API_KEY: "local-test-only" });
     const configContent = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8");
     write(path.join(codexDir, "__config", profileId + ".json"), { id: profileId, name: "隔离恢复测试", platform: cli,
@@ -248,6 +324,7 @@ async function run() {
     write(path.join(userData, "User/settings.json"), { "window.restoreWindows": "none", "extensions.autoCheckUpdates": false,
       "extensions.autoUpdate": false, "update.mode": "none", "telemetry.telemetryLevel": "off", "security.workspace.trust.enabled": false,
       "window.confirmBeforeClose": "never", "workbench.startupEditor": "none", "sinitek-cli-tools.autoOpenPanel": false,
+      ...(closeAndContinue ? { "sinitek-cli-tools.debug": false } : {}),
       "sinitek-cli-tools.commands.codex": native, "sinitek-cli-tools.args.codex": [], "sinitek-cli-tools.thinkingModeCodex": "low" });
     await command(codeCli, ["--user-data-dir", userData, "--extensions-dir", extensions, "--install-extension", archive, "--force"], { env, timeout: 60000 });
     const candidate = path.join(extensions, fs.readdirSync(extensions).find(dir => dir.startsWith(extensionId + "-")));
@@ -255,19 +332,26 @@ async function run() {
       const archived = await command("unzip", ["-p", archive, "extension/dist/" + file], { encoding: "buffer" });
       assert.equal(hash(fs.readFileSync(path.join(candidate, "dist", file))), hash(archived.stdout));
     }
-    const seed = command(native, ["exec", "--json", "--skip-git-repo-check", "-m", model, "建立隔离的恢复测试原会话。"], { cwd: workspace, env, timeout: 45000 });
-    seed.child.stdin.end();
-    const seeded = await seed;
-    const nativeSession = seeded.stdout.trim().split("\n").map(line => JSON.parse(line)).find(record => record.type === "thread.started")?.thread_id;
-    assert.ok(nativeSession);
-    task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake);
-    note.recovered = frozen ? "frozen-prefix" : "pending-reviews";
+    let nativeSession;
+    if (freshLive) {
+      const workspaceKey = "workspace_" + hash(workspace).slice(0, 12);
+      write(path.join(home, ".sinitek_cli/workspace-settings", workspaceKey + ".json"), { currentCli: cli, thinkingMode: "low",
+        interactiveModeByCli: { codex: "loop_plus" }, activeConfigIdByCli: { codex: profileId } });
+    } else {
+      const seed = command(native, ["exec", "--json", "--skip-git-repo-check", "-m", model, "建立隔离的恢复测试原会话。"], { cwd: workspace, env, timeout: 45000 });
+      seed.child.stdin.end();
+      const seeded = await seed;
+      nativeSession = seeded.stdout.trim().split("\n").map(line => JSON.parse(line)).find(record => record.type === "thread.started")?.thread_id;
+      assert.ok(nativeSession);
+      task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch);
+      note.recovered = frozen ? "frozen-prefix" : "pending-reviews";
+    }
     write(path.join(workspace, "unrelated.txt"), "isolated workspace\n");
     const driver = path.join(root, "driver");
     write(path.join(driver, "package.json"), { name: "review-driver", publisher: "fixture", version: "1.0.0", engines: { vscode: "^1.104.0" } });
     const entry = path.join(root, "driver.cjs");
-    write(entry, testEntrySource({ root, home, candidate, extensionId, timeoutMs: 180000 + restoreDelayMs + patrolDelayMs, traceStartup: true }));
-    write(path.join(root, "open-group.json"), { taskId: task.parent.id });
+    write(entry, testEntrySource({ root, home, candidate, extensionId, timeoutMs: 180000 + observationMs + restoreDelayMs + patrolDelayMs + receiptDelayMs, traceStartup: true }));
+    if (!freshLive) write(path.join(root, "open-group.json"), { taskId: task.parent.id });
     const port = await freePort();
     const fd = fs.openSync(path.join(root, "vscode.log"), "w");
     try {
@@ -284,29 +368,133 @@ async function run() {
     assert.equal(note.activation.extensionPath, candidate);
     browser = await connect(port);
     const page = await attach(browser, await waitForTarget(port, target => target.type === "page" && target.url.includes("workbench"), 10000));
-    const group = await bindGroupEditor(browser, port, extensionId, task.parent.id);
-    if (!automaticWake) {
-      assert.equal(await group.evaluate('(() => { const b = document.querySelector(\'[data-action="continueTask"]\'); if (!b || b.disabled) return false; b.click(); const c = document.querySelector("#continueDialogConfirm"); if (!c || c.disabled) return false; c.click(); return true; })()'), true);
+    if (freshLive) {
+      const panel = await waitForTarget(port, item => item.type === "iframe" && item.url.includes(extensionId) && item.url.includes("purpose=webviewView"), 30000);
+      const evaluate = await bindFrame(browser, await attach(browser, panel));
+      await until("Codex Loop+ composer", () => evaluate(`(() => {
+        const mode = document.querySelector("#interactiveModeSelect");
+        if (document.querySelector("#currentCli")?.value !== "codex" || !mode) return false;
+        if (mode.value !== "loop_plus") { mode.value = "loop_plus"; mode.dispatchEvent(new Event("change", { bubbles: true })); }
+        const fullstack = document.querySelector("#loopPlusFullstackToggle");
+        if (fullstack && !fullstack.checked) fullstack.click();
+        return mode.value === "loop_plus";
+      })()`));
+      const prompt = "请派发一个需要验收的子任务，在当前工作区创建 answer.txt，内容为 42 加一个换行。执行 node -e 测试文件内容完全等于 '42\\n'，交付中列出实际测试命令、退出码和输出。完成验收后结束任务。";
+      await evaluate(`(() => { const box = document.querySelector("#promptInput"); box.value = ${JSON.stringify(prompt)};
+        box.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("#sendPrompt").click(); })()`);
+      await confirmAcceptancePlan(evaluate);
+      const created = await until("new Loop+ task from the composer", () => listTasks(home).find(row => row.rootPrompt === prompt));
+      assert.equal(created.schedulingMode, "event_driven");
+      write(path.join(root, "open-group.json"), { taskId: created.id });
+      const group = await bindGroupEditor(browser, port, extensionId, created.id);
+      await until("live reviewer", () => state.phases.includes("reviewer"), observationMs);
+      note.panel = await until("visible parallel review", () => group.evaluate(`Array.from(document.querySelectorAll(".roster-member-row"))
+        .some(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收中"))`));
+      releaseReview();
+      const completed = await until("live task completed", () => listTasks(home).find(row => row.id === created.id && row.status === "completed"), observationMs);
+      const attempts = read(path.join(home, ".sinitek_cli", completed.file)).tasks.find(row => row.id === created.id).loopPlus.seenAttempts;
+      const logsDir = path.join(home, ".sinitek_cli/logs");
+      const taskRef = hash(created.id).slice(0, 16);
+      const diagnostics = fs.readdirSync(logsDir).filter(name => /^sinitek-cli\.[0-9-]+\.log$/u.test(name))
+        .flatMap(name => fs.readFileSync(path.join(logsDir, name), "utf8").split("\n"))
+        .filter(line => line.includes(taskRef) && line.includes("] loop-plus-clone-review-"));
+      assert.ok(diagnostics.some(line => line.includes("] loop-plus-clone-review-settled |")));
+      assert.ok(!diagnostics.some(line => line.includes('"parallelReviewPhase":"fallback"')));
+      write(path.join(destination, "installed-continue.log"), diagnostics.join("\n") + "\n");
+      assert.ok(attempts.length && attempts.every(row => row.parallelReviewed && row.reviewReport && row.checks.length === 6));
+      assert.ok(attempts.some(row => row.acceptance === "passed"));
+      assert.deepEqual(state.errors, []);
+      assert.equal(fs.readFileSync(path.join(workspace, "answer.txt"), "utf8"), "42\n");
+      Object.assign(note, { reviewed: attempts.length, verdicts: attempts.map(row => row.acceptance), passed: true });
+      return;
     }
+    const group = await bindGroupEditor(browser, port, extensionId, task.parent.id);
+    const clickContinue = () => until("enabled group Continue", () => group.evaluate('(() => { const b = document.querySelector(\'[data-action="continueTask"]\'); if (!b || b.disabled) return false; b.click(); const c = document.querySelector("#continueDialogConfirm"); if (!c || c.disabled) return false; c.click(); return true; })()'));
+    if (!automaticWake) await clickContinue();
     note.clickedContinue = !automaticWake;
-    await until("three native reviewer requests", () => state.groups.length === 3 || state.errors.length && assert.fail(state.errors[0]), 45000 + restoreDelayMs + patrolDelayMs);
-    const roster = await until("parallel activity on all nine member rows", async () => {
-      const view = await group.evaluate('({ count: document.querySelector(\'[data-loop-plus-count="reviewing"]\')?.innerText, members: Array.from(document.querySelectorAll(".roster-member-row")).filter(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收中")).map(row => row.querySelector(".member-name").innerText) })');
-      return view.members.length === 9 && view;
+    await until("native reviewer requests", () => state.groups.length === slotSizes.length || state.errors.length && assert.fail(state.errors[0]), 45000 + restoreDelayMs + patrolDelayMs);
+    if (closeAndContinue) {
+      await until("enabled Stop on running batch", () => group.evaluate('(() => { const stop = document.querySelector(\'[data-action="stopTask"]:not(:disabled)\'); stop?.click(); return !!stop; })()'), 20000);
+      await until("active task stopped with its frozen batch", () => {
+        const saved = read(task.taskFile).tasks[0];
+        return saved.status === "stopped" && saved.loopPlus.frozenCloneReviewEventIds?.length === count;
+      });
+      const panel = await waitForTarget(port, item => item.type === "iframe" && item.url.includes(extensionId) && item.url.includes("purpose=webviewView"), 15000);
+      const panelEvaluate = await bindFrame(browser, await attach(browser, panel));
+      assert.equal(read(task.settingsFile).conversationTabs.activeTabId, "main-tab");
+      await until("close stopped main conversation", () => panelEvaluate('(() => { const b = document.querySelector(".conversation-tab.active .conversation-tab-close:not(:disabled)"); b?.click(); return !!b; })()'));
+      await until("main tab removed from workspace", () => !read(task.settingsFile).conversationTabs.tabs.some(tab => tab.sessionId === nativeSession));
+      note.closedActiveSession = true;
+      await clickContinue();
+      await until("three new native reviewer requests after closing", () => state.groups.length === 2 * slotSizes.length || state.errors.length && assert.fail(state.errors[0]), 45000);
+    }
+    const roster = await until("parallel activity on all frozen member rows", async () => {
+      const view = await group.evaluate('({ sessions: document.querySelector(\'[data-loop-plus-field="review-progress"]\')?.innerText, count: document.querySelector(\'[data-loop-plus-count="reviewing"]\')?.innerText, members: Array.from(document.querySelectorAll(".roster-member-row")).filter(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收中")).map(row => row.querySelector(".member-name").innerText) })');
+      return view.members.length === parallelCount && view.sessions?.includes(slotSizes.length + "/" + slotSizes.length) && view;
     });
-    assert.match(roster.count, /并行验收中\s*9/u);
+    assert.match(roster.count, new RegExp("并行验收中\\s*" + parallelCount, "u"));
+    assert.match(roster.sessions, new RegExp(parallelCount + " 项交付"));
     note.roster = roster;
     const { data } = await browser.send("Page.captureScreenshot", { format: "png" }, page.sessionId);
     fs.writeFileSync(path.join(destination, "installed-continue.png"), Buffer.from(data, "base64"));
+    if (receiptDelayMs) {
+      const started = performance.now();
+      await pause(receiptDelayMs);
+      note.receiptWaitMs = Math.round(performance.now() - started);
+      assert.equal(state.mainRead.length, 0);
+    }
     releaseReview();
-    await until("committed FIFO and closeout", () => read(task.taskFile).tasks[0]?.status === "completed", live ? 115000 : 45000);
+    if (missingEvidence) {
+      const [row] = await until("independent failure persisted and delivered to the main session", () => {
+        if (state.errors.length || state.mainRead.length) assert.fail("Parallel reviewer did not deliver a valid report: " + JSON.stringify(state.errors));
+        const saved = read(task.taskFile).tasks[0].loopPlus.seenAttempts;
+        return state.notified.length && saved;
+      }, observationMs);
+      assert.deepEqual(state.mainRead, []);
+      assert.equal(row.attemptId, "attempt-1");
+      assert.equal(row.parallelReviewed, true);
+      assert.equal(row.acceptance, "failed");
+      assert.equal(row.checks.length, 6);
+      assert.ok(row.checks.some(check => check.criteria.some(criterion => criterion.priority === "high" && !criterion.passed)));
+      assert.ok(row.reviewReport && row.repairGuidance);
+      assert.deepEqual(state.notified[0], [{ subtaskId: row.subtaskId, attemptId: row.attemptId, acceptance: "failed" }]);
+      assert.deepEqual(state.errors, []);
+      Object.assign(note, { reviewed: 1, verdict: row.acceptance, checks: row.checks.length, passed: true });
+      return;
+    }
+    await until("committed FIFO and closeout", () => read(task.taskFile).tasks[0]?.status === "completed", observationMs);
     const snapshot = read(task.taskFile).tasks[0].loopPlus;
     assert.deepEqual(snapshot.seenAttempts.map(record => [record.subtaskId, record.disposition, record.acceptance]),
       task.expected.map(id => [id, "reviewed", "passed"]));
-    assert.deepEqual(state.groups.slice().sort(), [task.expected.slice(0, 3), task.expected.slice(3, 6), task.expected.slice(6)].sort());
-    assert.equal(state.mainRead.length, 1);
+    if (recoverNextBatch) {
+      const [first, second] = snapshot.seenAttempts;
+      assert.deepEqual(state.groups, [["delivery-1"], ["delivery-2"]]);
+      assert.deepEqual(state.mainRead, [[task.parent.loopPlus.currentReview.eventId]]);
+      assert.ok(!first.parallelReviewed && first.reviewReport);
+      assert.ok(second.parallelReviewed && second.reviewReport && second.checks.length === 6);
+      assert.deepEqual(state.notified.flat(), [{ subtaskId: second.subtaskId, attemptId: second.attemptId, acceptance: "passed" }]);
+      assert.ok(state.phases.indexOf("ordinary-review") < state.phases.lastIndexOf("reviewer"));
+      assert.deepEqual(state.errors, []);
+      Object.assign(note, { ordinary: first.subtaskId, parallelNextBatch: second.subtaskId, passed: true });
+      return;
+    }
+    const eligible = task.expected.slice(mixed ? 1 : 0);
+    let offset = 0;
+    const expectedGroups = slotSizes.map(size => {
+      const group = eligible.slice(offset, offset + size);
+      offset += size;
+      return group;
+    });
+    assert.deepEqual(state.groups.slice(-slotSizes.length).sort(), [...expectedGroups].sort());
+
     const initial = task.parent.loopPlus;
-    assert.deepEqual(state.mainRead[0], [initial.currentReview, ...initial.reviewQueue].filter(Boolean).map(item => item.eventId));
+    const failedSlot = brokenSlot ? expectedGroups.findIndex(group => group.includes("delivery-3")) : -1;
+    const verified = expectedGroups.filter((_, index) => index !== failedSlot).flat();
+    const ordinary = [initial.currentReview, ...initial.reviewQueue].filter(item => item && !verified.includes(item.subtaskId));
+    assert.deepEqual(state.mainRead, ordinary.length ? [ordinary.map(item => item.eventId)] : []);
+    assert.deepEqual(state.notified.flat().map(item => item.subtaskId), verified);
+    assert.ok(snapshot.seenAttempts.filter(row => verified.includes(row.subtaskId)).every(row =>
+      row.parallelReviewed && row.reviewReport && row.checks?.length === 6));
     assert.ok(state.phases.includes("restore-main"));
     assert.deepEqual(state.errors, []);
     const logsDir = path.join(home, ".sinitek_cli/logs");
@@ -321,12 +509,27 @@ async function run() {
       write(path.join(destination, "watchdog.log"), wake + "\n");
     }
     const handoffs = lines.filter(line => line.includes("] loop-plus-clone-review-main |")).map(dataFor);
-    assert.equal(handoffs.length, 1);
-    assert.equal(handoffs[0].reason, "reports-read");
-    const batch = handoffs[0].batch;
+    const completed = handoffs.filter(row => row.reason === "reports-read");
+    assert.equal(completed.length, 1);
+    if (!closeAndContinue) assert.equal(handoffs.length, 1);
+    const batch = completed[0].batch;
     const successful = lines.filter(line => dataFor(line).batch === batch);
-    for (const reason of ["reviewer-started", "verified"]) assert.deepEqual(successful.map(dataFor).filter(row => row.reason === reason)
-      .map(row => [row.slot, row.slotItems, row.count]).sort(), [[1, 3, 9], [2, 3, 9], [3, 3, 9]]);
+    for (const reason of ["reviewer-started", "verified", "invalid-receipt"]) {
+      const slots = slotSizes.map((size, i) => [i + 1, size, parallelCount]).filter(([slot]) =>
+        reason === "reviewer-started" || (reason === "verified") === (slot !== failedSlot + 1));
+      assert.deepEqual(successful.map(dataFor).filter(row => row.reason === reason).map(row => [row.slot, row.slotItems, row.count]).sort(), slots);
+    }
+    assert.equal(completed[0].count, verified.length);
+    if (brokenSlot) assert.ok(successful.map(dataFor).some(row => row.slot === failedSlot + 1 && row.reason === "receipt-count"));
+    const timings = successful.map(dataFor).filter(row => row.bindingTiming?.phase === "fork");
+    assert.deepEqual(timings.map(row => row.slot).sort(), slotSizes.map((_, i) => i + 1));
+    for (const { reason, bindingTiming } of timings) {
+      assert.equal(reason, "binding-refreshed");
+      assert.equal(bindingTiming.probeBudgetMs, 30_000);
+      for (const step of ["task-read", "tab-context", "config/read", "account/read", "config-source", "executable-hash"]) {
+        assert.ok(bindingTiming.steps[step]?.calls >= 1, step);
+      }
+    }
     const reasons = successful.map(line => dataFor(line).reason);
     assert.ok(reasons.lastIndexOf("reviewer-started") < reasons.indexOf("verified"));
     assert.ok(reasons.lastIndexOf("verified") < reasons.indexOf("reports-read"));

@@ -1,11 +1,16 @@
 import { TextDecoder } from "node:util";
 import type { GrokReviewProvider } from "../interactive/grokReviewProvider";
-import { CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../loopplusclonereview";
+import { CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../loopplusclonereview";
 import type { ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
 const WIRE_LIMIT = 4 * 1024 * 1024;
-const UPSTREAM_LIMIT = 128 * 1024;
+// Allow JSON escaping and response metadata around the bounded report text.
+const UPSTREAM_LIMIT = 2 * CLONE_REVIEW_OUTPUT_MAX_BYTES + 32 * 1024;
+
+function reviewOutputTokens(reportCount: number): number {
+  return 8_192 * Math.min(CLONE_REVIEW_EVENTS_PER_SESSION, Math.max(1, reportCount));
+}
 
 type ResponsesReviewProvider = Readonly<{ model: string; responseModel?: string; apiKey: string; responseUrl?: string;
   project?: string; organization?: string; serviceTier?: string }>;
@@ -30,7 +35,9 @@ export async function readBounded(stream: AsyncIterable<Uint8Array>, max: number
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length));
 }
 
-async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>): Promise<Record<string, unknown>> {
+type ReportProviderReason = (reason: ReviewDiagnosticReason) => void;
+
+async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>, report?: ReportProviderReason): Promise<Record<string, unknown>> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let length = 0;
   let pending = "";
@@ -50,22 +57,29 @@ async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>): Pr
       const data = frame.split("\n").filter(line => line.startsWith("data:"))
         .map(line => line.slice(5).replace(/^ /u, "")).join("\n");
       if (!data) continue;
+      if (data.trim() === "[DONE]") {
+        report?.("provider-stream-ended");
+        throw new Error("Stream ended before response.completed");
+      }
       const event = record(JSON.parse(data));
-      requireMatch(event.type !== "error" && event.type !== "response.failed" && event.type !== "response.incomplete");
+      if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {
+        report?.(event.type === "response.incomplete" ? "provider-incomplete" : "provider-stream-failed");
+        throw new Error("Provider did not complete the review response");
+      }
       if (event.type === "response.completed") return record(event.response);
     }
   }
+  report?.("provider-stream-ended");
   throw new Error("Provider stream closed before response.completed");
 }
 
 export type SyntheticUpstream = (request: Readonly<{ model: string; effort: string; prompt: string; signal: AbortSignal }>) => Promise<Readonly<{ model: string; effort: string; text: string }>>;
 
 export async function responseText(binding: ResponsesReviewProvider, prompt: string, effort: string, signal: AbortSignal,
-  syntheticUpstream?: SyntheticUpstream, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void): Promise<string> {
+  syntheticUpstream?: SyntheticUpstream, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void, reportCount = 1): Promise<string> {
   if (syntheticUpstream) {
     const response = await syntheticUpstream({ model: binding.model, effort, prompt, signal });
-    if (response.model !== binding.model) reportDiagnostic?.("provider-model-mismatch");
-    requireMatch(response.model === binding.model && response.effort === effort
+    requireMatch(response.effort === effort
       && Buffer.byteLength(response.text) > 0 && Buffer.byteLength(response.text) <= CLONE_REVIEW_OUTPUT_MAX_BYTES);
     return response.text;
   }
@@ -79,7 +93,7 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
     body: JSON.stringify({ model: binding.model,
       input: [{ type: "message", role: "user", content: [{ type: "input_text", text: prompt }] }],
       tools: [], tool_choice: "none", store: false, stream: true,
-      reasoning: { effort }, max_output_tokens: 8_192, ...(binding.serviceTier ? { service_tier: binding.serviceTier } : {}) }),
+      reasoning: { effort }, max_output_tokens: reviewOutputTokens(reportCount), ...(binding.serviceTier ? { service_tier: binding.serviceTier } : {}) }),
   }).catch(error => {
     if (!signal.aborted) reportDiagnostic?.("provider-network-failed");
     throw error;
@@ -97,17 +111,27 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
   async function* chunks(): AsyncIterable<Uint8Array> {
     try {
       for (;;) {
-        const next = await reader.read();
+        const next = await reader.read().catch(error => {
+          if (!signal.aborted) reportDiagnostic?.("provider-stream-interrupted");
+          throw error;
+        });
         if (next.done) { return; }
         yield next.value;
       }
     } finally { await reader.cancel(); }
   }
   const mediaType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
-  const result = mediaType === "text/event-stream" ? await readCompletedResponseEvent(chunks())
+  const result = mediaType === "text/event-stream" ? await readCompletedResponseEvent(chunks(), reportDiagnostic)
     : record(JSON.parse(await readBounded(chunks(), UPSTREAM_LIMIT)));
-  if (result.model !== (binding.responseModel ?? binding.model)) reportDiagnostic?.("provider-model-mismatch");
-  requireMatch(result.model === (binding.responseModel ?? binding.model) && result.status === "completed" && Array.isArray(result.output));
+  if (binding.responseModel !== undefined && result.model !== binding.responseModel) {
+    reportDiagnostic?.("provider-model-mismatch");
+    throw new Error("Unexpected response model");
+  }
+  if (result.status === "incomplete" || result.status === "failed") {
+    reportDiagnostic?.(result.status === "incomplete" ? "provider-incomplete" : "provider-stream-failed");
+    throw new Error("Provider did not complete the review response");
+  }
+  requireMatch(result.status === "completed" && Array.isArray(result.output));
   requireMatch(!binding.serviceTier || result.service_tier === binding.serviceTier);
   const output = result.output.map(record);
   requireMatch(output.every(item => item.type === "reasoning" || item.type === "message"));
@@ -125,15 +149,15 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
 
 /** Only the host-built frozen prompt crosses the provider boundary. */
 export async function grokResponseText(provider: GrokReviewProvider,
-  responseModel: string, prompt: string, effort: string, signal: AbortSignal, report?: (reason: ReviewDiagnosticReason) => void): Promise<string> {
+  responseModel: string, prompt: string, effort: string, signal: AbortSignal, report?: (reason: ReviewDiagnosticReason) => void, reportCount = 1): Promise<string> {
   if (provider.backend === "responses") {
     return responseText({ apiKey: provider.apiKey, model: provider.wireModel, responseModel, responseUrl: provider.url },
-      prompt, effort, signal, undefined, report);
+      prompt, effort, signal, undefined, report, reportCount);
   }
   const anthropic = provider.backend === "messages";
   const messages = [{ role: "user", content: prompt }];
   const body = anthropic
-    ? { model: provider.wireModel, messages, max_tokens: 8192, ...(effort === "none" ? { thinking: { type: "disabled" } } :
+    ? { model: provider.wireModel, messages, max_tokens: reviewOutputTokens(reportCount), ...(effort === "none" ? { thinking: { type: "disabled" } } :
       { thinking: { type: "adaptive", display: "summarized" }, output_config: { effort } }) }
     : { model: provider.wireModel, messages, reasoning_effort: effort, stream: false };
   const headers: Record<string, string> = anthropic

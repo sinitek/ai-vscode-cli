@@ -1,9 +1,8 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
-import { spawnSync } from "node:child_process";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { decisionHelperEntry as entry, invokeDecisionHelper as invoke, withDecisionHelperHome as withHome } from "../loopPlusDecisionHelperFixture";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 import {
   deriveLoopPlusAcceptanceItemPassed,
@@ -14,32 +13,11 @@ import { buildLoopBlockerSummary, type LoopBlocker } from "../../loopBlocker";
 import { sameLoopPlusReportIds } from "../../extensionHost/loopPlusDecisionStrategies";
 import { loopPlusFrozenBatchKey } from "../../loopPlusProtocolDiagnostics";
 
-const entry = path.join(__dirname, "../../loopPlusDecisionHelper.js");
 const secretPrompt = "SECRET_PROMPT_BODY_do_not_log";
 const secretPath = "/tmp/session/do-not-log-path";
 const reports = ["report-z-first", "report-a-second"];
 
 type Json = Record<string, unknown>;
-
-function withHome(run: (home: string) => void): void {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-decision-helper-"));
-  fs.mkdirSync(path.join(home, ".sinitek_cli"), { recursive: true });
-  fs.writeFileSync(path.join(home, ".sinitek_cli", "settings.json"), JSON.stringify({ historyRetentionDays: 1 }));
-  try {
-    run(home);
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-  }
-}
-
-function invoke(home: string, args: string[], input: unknown) {
-  return spawnSync(process.execPath, [entry, ...args], {
-    input: typeof input === "string" ? input : JSON.stringify(input),
-    encoding: "utf8",
-    timeout: 20000,
-    env: { ...process.env, HOME: home, USERPROFILE: home },
-  });
-}
 
 function context(overrides: Json = {}): Json {
   return {
@@ -101,6 +79,7 @@ function hostOptions(snapshot: Json): Json {
   const reviews = snapshot.reviews as Array<{ eventId: string; subtaskId: string }>;
   return {
     subtaskMax: snapshot.subtaskMax,
+    waitingRepairs: snapshot.waitingRepairs,
     allowDirectCompletion: snapshot.allowDirectCompletion,
     acceptancePlanKeys: snapshot.acceptancePlanKeys,
     requireAcceptanceFeedback: snapshot.requireAcceptanceFeedback,
@@ -110,6 +89,79 @@ function hostOptions(snapshot: Json): Json {
     frozenReviewSubtasks: reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
   };
 }
+
+test("packaged helper selects waiting repairs by original ID and shares slots with new tasks", () => {
+  withHome(home => {
+    const waitingRepairs = { ids: Array.from({ length: 80 }, (_, i) => `prior-${i}`), availableSlots: 2 };
+    const snapshot = context({ waitingRepairs, reportEventIds: [] });
+    const selected = { repairSubtaskIds: ["prior-79"] };
+    const newTask = { id: "new", title: "新增交付", prompt: "核对交付", taskType: "general" };
+    const run = (command: string, fields: Json, inputs = snapshot) =>
+      invoke(home, [command, "--status", "dispatch"], envelope(inputs, fields));
+    const template = run("template", {});
+    assert.equal(template.status, 0, template.stderr);
+    const listed = JSON.parse(template.stdout).fields as Array<{ path: string; required: boolean }>;
+    assert.ok(listed.some(field => field.path === "repairSubtaskIds"));
+    assert.equal(listed.find(field => field.path === "subtasks")?.required, false);
+    const only = run("build", selected);
+    assert.equal(only.status, 0, only.stderr);
+    assert.deepEqual(reparse(only.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected });
+    const mixed = run("build", { ...selected, subtasks: [newTask] });
+    assert.equal(mixed.status, 0, mixed.stderr);
+    assert.deepEqual(reparse(mixed.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected, subtasks: [newTask] });
+
+    for (const fields of [
+      { repairSubtaskIds: ["unknown"] }, { repairSubtaskIds: ["prior-0", "prior-0"] },
+      { repairSubtaskIds: ["prior-0", "prior-79"], subtasks: [newTask] },
+      { ...selected, subtasks: [{ ...newTask, id: "prior-79" }] },
+      { ...selected, controls: [{ id: "prior-79", action: "close" }] },
+    ]) {
+      const invalid = run("build", fields);
+      assert.equal(invalid.status, 1);
+      assert.equal(invalid.stdout, "");
+      assert.match(invalid.stderr, /fields\.repairSubtaskIds/u);
+    }
+    for (const overrides of [
+      { waitingRepairs: undefined },
+      { waitingRepairs: { ...waitingRepairs, availableSlots: 0 } },
+      { reviews: [{ eventId: "frozen", subtaskId: "current" }] },
+    ]) {
+      const inputs = { ...snapshot, ...overrides };
+      const unavailable = run("template", {}, inputs);
+      assert.equal(unavailable.status, 0, unavailable.stderr);
+      assert.equal(JSON.parse(unavailable.stdout).fields.some((f: Json) => f.path === "repairSubtaskIds"), false);
+      assert.match(run("build", selected, inputs).stderr, /fields\.repairSubtaskIds/u);
+    }
+  });
+});
+
+test("accept can select an earlier waiting repair alongside a current failure and independent dispatch", () => {
+  withHome(home => {
+    const waitingRepairs = { ids: ["earlier"], availableSlots: 3 };
+    const snapshot = context({ waitingRepairs, requireRemainingGoalAssessment: true,
+      reviews: [{ eventId: "current-event", subtaskId: "current" }] });
+    const fields = {
+      repairSubtaskIds: ["earlier"], progressPercent: 30, reportEventIds: reports,
+      reviews: [{ acceptance: "failed", reason: "定向测试失败", checks: checks(false), repairGuidance: "修复后重跑定向测试" }],
+      independentSubtasks: [{ id: "docs", title: "补充文档", prompt: "补充使用说明", taskType: "backend" }],
+      remainingGoalAssessment: { requirements: [{ requirement: "补充说明", reason: "文档可独立完成", disposition: "dispatch", subtaskIds: ["docs"] }] },
+    };
+    const run = (command: string, inputs: Json, facts: Json) => invoke(home, [command, "--status", "accept"], envelope(inputs, facts));
+    const template = run("template", snapshot, {});
+    assert.equal(template.status, 0, template.stderr);
+    assert.ok(JSON.parse(template.stdout).fields.some((field: Json) => field.path === "repairSubtaskIds"));
+    const valid = run("build", snapshot, fields);
+    assert.equal(valid.status, 0, valid.stderr);
+    const decision = reparse(valid.stdout, hostOptions(snapshot));
+    assert.deepEqual(decision.repairSubtaskIds, ["earlier"]);
+    assert.deepEqual(decision.independentSubtaskIds, ["docs"]);
+    assert.deepEqual(decision.subtasks, fields.independentSubtasks);
+    assert.deepEqual(decision.remainingGoalAssessment, fields.remainingGoalAssessment);
+    assert.deepEqual(decision.reportEventIds, reports);
+    assert.match(run("build", { ...snapshot, waitingRepairs: { ...waitingRepairs, availableSlots: 2 } }, fields).stderr, /fields\.repairSubtaskIds/u);
+    assert.match(run("build", snapshot, { ...fields, repairSubtaskIds: ["current"] }).stderr, /fields\.repairSubtaskIds/u);
+  });
+});
 
 function recoverableBlocker(): LoopBlocker {
   return {

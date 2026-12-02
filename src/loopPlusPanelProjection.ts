@@ -1,5 +1,6 @@
 import { resolveLoopSchedulingMode, type LoopTaskRecord } from "./loopTaskStore";
-import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
+import { createLoopPlusScheduler, selectParallelReviewItems, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
+import { isCloneReviewInProgress, type CloneReviewPhase } from "./loopplusclonereview";
 import { getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
 import { resolveLoopPlusTerminalRoster } from "./loopPlusDisplayPhase";
 import type { LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
@@ -11,6 +12,7 @@ export function projectLoopPlusPanel(
   activeReviewEventIds: readonly string[] = [],
   mainModelRunning = false,
   localExecutionInactive = false,
+  parallelReviewPhase?: CloneReviewPhase,
 ): LoopPlusPanelProjection | null {
   if (resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven") {
     return null;
@@ -58,7 +60,9 @@ export function projectLoopPlusPanel(
     const queuedIds = [currentReview?.eventId, ...reviewQueue.map((item) => item.eventId)].filter((id): id is string => Boolean(id));
     const activeBatchMatches = !localExecutionInactive && activeReviewEventIds.length > 0
       && activeReviewEventIds.every((id, index) => queuedIds[index] === id);
-    const activeIds = activeBatchMatches ? [...activeReviewEventIds] : [];
+    const activeIds = activeBatchMatches && isCloneReviewInProgress(parallelReviewPhase) && view.currentReview
+      ? selectParallelReviewItems([view.currentReview, ...view.reviewQueue.slice(0, activeReviewEventIds.length - 1)], snapshot.seenAttempts).map(item => item.eventId)
+      : activeBatchMatches ? [...activeReviewEventIds] : [];
     const runtimeInterrupted = task.status === "stopped"
       && task.runtimeInterrupted === true
       && !snapshot.completed
@@ -103,6 +107,7 @@ export function projectLoopPlusPanel(
       currentReview,
       reviewQueue,
       activeReviewEventIds: activeIds,
+      ...(activity === "reviewing" && parallelReviewPhase ? { parallelReviewPhase } : {}),
       currentReviewCount,
       reviewQueueCount,
       visibleReviewCount: view.visibleReviewCount,

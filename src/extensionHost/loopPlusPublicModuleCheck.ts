@@ -68,6 +68,6 @@ export async function checkPublicModule(isolated: string, slot: string) {
   const result = /^(default|named|both) (pass|fail)\n$/u.exec(stdout);
   if (!result) throw new Error("missing same-version export check");
   const kind = result[1] === "both" ? "默认及命名" : result[1] === "named" ? "命名" : "默认";
-  return { criterion: `核对本项公共模块的${kind}导出名对基线消费者的兼容性。需求明确允许的破坏性变更由主审裁决。`,
+  return { criterion: `核对本项公共模块的${kind}导出名对基线消费者的兼容性。按本项派发要求判断是否允许破坏性变更。`,
     evidence: `Node ES 模块链接检查（${kind}导出名兼容性）：${result[2] === "pass" ? "通过" : "失败"}。运行时语义另验。` };
 }

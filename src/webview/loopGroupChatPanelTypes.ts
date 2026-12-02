@@ -102,6 +102,7 @@ export type LoopPlusPanelProjection = {
   currentReview: LoopPlusPanelReviewItem | null;
   reviewQueue: LoopPlusPanelReviewItem[];
   activeReviewEventIds?: string[];
+  parallelReviewProgress?: import("../loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("../loopplusclonereview").CloneReviewPhase;
   parallelReviewSupported?: true;
   parallelReviewUnsupported?: true;

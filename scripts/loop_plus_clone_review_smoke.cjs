@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const { createServer } = require("node:http");
@@ -240,6 +241,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   let bindingLost = false;
   const makeSession = () => createSession({
     maxConcurrency: checkQuota ? undefined : 10, decisionSubtaskMax: () => dispatchLimit,
+    loadedExtensionInstallPath: () => process.env.LOOP_PLUS_PROTOCOL_PRODUCT,
     onMainActivityChange: () => panel?.update(),
     appendSubtaskChat: (_target, notice) => { groupChat.push(notice); },
     cloneReview: {
@@ -334,7 +336,17 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       const main = await next();
       assert.match(main.input.modelPrompt, /等待返修/u);
       assert.deepEqual(waiting(), queued.slice(2));
-      main.reply({ status: "dispatch", subtasks: [child(selected)] });
+      const prompt = main.input.modelPrompt;
+      const context = JSON.parse(prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([\s\S]*?)\s*`{3}/u)[1]);
+      assert.deepEqual(context.waitingRepairs, { ids: waiting(), availableSlots: 1 });
+      const script = path.join(process.env.LOOP_PLUS_PROTOCOL_PRODUCT, "dist", "loopPlusDecisionHelper.js");
+      assert.ok(prompt.includes(JSON.stringify(["node", script, "template", "--status", "STATUS"])));
+      const helper = (command, fields) => execFileSync("node", [script, command, "--status", "dispatch"], {
+        encoding: "utf8", input: JSON.stringify({ context, fields }), timeout: 20000,
+      });
+      assert.ok(JSON.parse(helper("template", {})).fields.some(field => field.path === "repairSubtaskIds"));
+      const output = helper("build", { repairSubtaskIds: [selected], reportEventIds: context.reportEventIds });
+      main.reply(undefined, output);
       await inspect(queued.slice(2, -1), 3);
       assert.ok(snapshotOf(session).running.some(item => item.subtaskId === selected && item.attemptId !== attempts.get(expected.at(-1))));
       return { mode, fifo: expected.length, automatic: 2, waitingBeforeDispatch: 3, waitingAfterDispatch: 2 };
@@ -413,8 +425,8 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     expected.map(eventId => [attempts.get(eventId), "passed", "reviewed"]));
     const dir = path.join(os.homedir(), ".sinitek_cli", "logs");
     const mainReason = { success: "reports-read", disabled: "disabled", unsupported: "unverified-route",
-      "missing-material": "material-missing", "code-drift": "material-drift", "fork-denied": "startup-failed",
-      "provider-rejected": "failed", "identity-lock-present": "identity-lock-present" }[mode];
+      "missing-material": "material-missing", "code-drift": "material-drift", "fork-denied": "thread-fork-binding-check",
+      "provider-rejected": "provider-bad-request", "identity-lock-present": "identity-lock-present" }[mode];
     await waitUntil(() => diagnostics.some(({ event }) => event === "loop-plus-clone-review-main"), `${mode} diagnostic main handoff`);
     const mainDiagnostics = diagnostics.filter(({ event }) => event === "loop-plus-clone-review-main");
     const mainDiagnostic = mainDiagnostics.find(({ fields }) => fields.reason === mainReason && fields.count === expected.length);
@@ -447,7 +459,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       assert.equal(countEvents("start", "reviewer-started"), slots);
       assert.equal(countEvents("panel", "activity-active"), 1);
       assert.equal(countEvents("panel", "activity-inactive"), 1);
-      const receiptReason = { "code-drift": "stale", "provider-rejected": "failed", success: "verified" }[mode];
+      const receiptReason = { "code-drift": "stale", "provider-rejected": "provider-bad-request", success: "verified" }[mode];
       assert.equal(countEvents("receipt", receiptReason), slots);
       assert.equal(countEvents("main", mainReason), 1);
       const transportFailures = records.filter(({ stage }) => stage === "transport");
@@ -481,7 +493,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     }
     const taskRef = digest(taskRecord(session).id).slice(0, 16);
     for (const { stage, fields } of records) {
-      const hasSize = stage === "receipt" || fields.reason === "reviewer-started";
+      const hasSize = stage === "receipt" || stage === "transport" || fields.reason === "reviewer-started";
       assert.deepEqual(Object.keys(fields).sort(), ["batch", "count", "elapsedMs", "reason", "slot", ...(hasSize ? ["slotItems"] : []), "taskRef"]);
       if (hasSize) assert.equal(fields.slotItems, Math.floor(expected.length / slots) + Number(fields.slot <= expected.length % slots));
       assert.match(fields.batch, /^[\da-f-]{36}$/u);

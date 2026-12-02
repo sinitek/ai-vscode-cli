@@ -28,6 +28,7 @@ import {
   type LoopPlusDecisionParseResult,
   type LoopPlusDecisionStatus,
   type LoopPlusFrozenReviewOutcome,
+  type LoopPlusWaitingRepairs,
 } from "./loopPlusDecision";
 import { sameLoopPlusReportIds } from "./extensionHost/loopPlusDecisionStrategies";
 import { randomBytes } from "crypto";
@@ -79,6 +80,7 @@ export type LoopPlusDecisionHelperContext = {
   reviewHistory?: readonly LoopPlusReviewHistory[];
   reportEventIds: string[];
   subtaskMax: number;
+  waitingRepairs?: LoopPlusWaitingRepairs;
   acceptancePlanKeys: string[];
   allowDirectCompletion: boolean;
   requireAcceptanceFeedback?: boolean;
@@ -97,8 +99,8 @@ const TASK_TYPE_TEXT = "taskType 必须是 backend、frontend 或 general。gene
 const CONTROLS_TEXT = "对开放任务填写 close 或 reprompt。中断时用 reprompt 沿原 ID 续派，或用 close 与本轮新 ID 的接替任务共同提交。有后继依赖原 ID 时优先续派。控制项和本轮新任务使用各自的 ID。";
 
 const STATUS_FIELDS: Record<LoopPlusDecisionStatus, readonly string[]> = {
-  dispatch: ["subtasks", "nextStepPlan", "controls", "reportEventIds", "estimatedRemainingRounds"],
-  accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "subtasks", "independentSubtaskIds", "remainingGoalAssessment", "nextStepPlan", "controls", "progressEstimate", "progressPercent", "reportEventIds", "estimatedRemainingRounds"],
+  dispatch: ["subtasks", "repairSubtaskIds", "nextStepPlan", "controls", "reportEventIds", "estimatedRemainingRounds"],
+  accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "subtasks", "independentSubtaskIds", "repairSubtaskIds", "remainingGoalAssessment", "nextStepPlan", "controls", "progressEstimate", "progressPercent", "reportEventIds", "estimatedRemainingRounds"],
   wait: ["nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
   steer: ["controls", "nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
   blocked: ["blocker", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
@@ -143,10 +145,12 @@ function depthOf(value: unknown, depth = 0): number {
   return children.reduce((max, child) => Math.max(max, depthOf(child, depth + 1)), depth);
 }
 
-function collectionTooLarge(value: unknown): boolean {
+function collectionTooLarge(value: unknown, waitingIds: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const children = Array.isArray(value) ? value : Object.values(value);
-  return children.length > MAX_COLLECTION_ITEMS || children.some(collectionTooLarge);
+  // 等待队列可以跨批累计。仅这份只读 ID 清单受总字节上限约束，派发字段仍受集合上限约束。
+  if (value === waitingIds && Array.isArray(value) && value.every(id => typeof id === "string")) return false;
+  return children.length > MAX_COLLECTION_ITEMS || children.some(child => collectionTooLarge(child, waitingIds));
 }
 
 function text(value: unknown): string | undefined {
@@ -234,6 +238,16 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
     || value.subtaskMax > LOOP_PLUS_DECISION_SUBTASK_LIMIT) {
     fail(REASON.shape, [issue("context.subtaskMax", "超出单次派发数量范围。", `填写 ${LOOP_PLUS_DECISION_SUBTASK_MIN} 到 ${LOOP_PLUS_DECISION_SUBTASK_LIMIT} 的整数。`)]);
   }
+  let waitingRepairs: LoopPlusWaitingRepairs | undefined;
+  if (value.waitingRepairs !== undefined) {
+    const offer = value.waitingRepairs;
+    if (!isRecord(offer) || typeof offer.availableSlots !== "number" || !Number.isInteger(offer.availableSlots)
+      || offer.availableSlots < 0 || offer.availableSlots > value.subtaskMax) {
+      fail(REASON.shape, [issue("context.waitingRepairs.availableSlots", "返修可用名额无效。", "使用宿主提供的 0 到 subtaskMax 之间的整数。")]);
+    }
+    waitingRepairs = { ids: readStringList(offer.ids, "context.waitingRepairs.ids", { allowEmpty: true, unique: true }),
+      availableSlots: offer.availableSlots };
+  }
   const acceptancePlanKeys = readStringList(value.acceptancePlanKeys, "context.acceptancePlanKeys", { allowEmpty: true, unique: true });
   if (typeof value.allowDirectCompletion !== "boolean") {
     fail(REASON.shape, [issue("context.allowDirectCompletion", "必须是布尔值。", "按宿主是否开放直接完成填写 true 或 false。")]);
@@ -254,6 +268,7 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
     ...(reviewHistory === undefined ? {} : { reviewHistory }),
     reportEventIds,
     subtaskMax: value.subtaskMax,
+    ...(waitingRepairs ? { waitingRepairs } : {}),
     acceptancePlanKeys,
     allowDirectCompletion: value.allowDirectCompletion,
     ...(requireAcceptanceFeedback === undefined ? {} : { requireAcceptanceFeedback }),
@@ -274,6 +289,7 @@ function readOptionalBoolean(value: unknown, path: string): boolean | undefined 
 export function loopPlusHelperParserOptions(context: LoopPlusDecisionHelperContext): LoopPlusDecisionOptions {
   return loopPlusFrozenParseOptions({
     subtaskMax: context.subtaskMax,
+    waitingRepairs: context.waitingRepairs,
     allowDirectCompletion: context.allowDirectCompletion,
     acceptancePlanKeys: context.acceptancePlanKeys,
     requireAcceptanceFeedback: context.requireAcceptanceFeedback,
@@ -308,6 +324,12 @@ function reportFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDe
 
 function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDecisionStatus): FieldSpec[] {
   const reports = reportFields(context, status);
+  const offer = context.waitingRepairs;
+  const repairFields: FieldSpec[] = offer?.ids.length && offer.availableSlots > 0
+    && (status === "accept" || (status === "dispatch" && !context.reviews.length)) ? [{
+    path: "repairSubtaskIds", required: false,
+    description: `从 context.waitingRepairs.ids 选择要返修的原 ID 数组。只填 ID。与本轮新任务和本批失败的自动返修共用 ${offer.availableSlots} 个名额。宿主恢复原任务和个人报告。`,
+  }] : [];
   if (status === "accept") {
     const priorityPolicy = context.acceptancePolicyVersion === 2;
     return [
@@ -337,6 +359,7 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
           : `仅当事件 ${review.eventId} 为 passed 时填写相关后续任务数组。每项使用新的 id、title、prompt 和 taskType。${TASK_TYPE_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。` },
       ]),
       { path: "independentSubtasks", required: false, description: `只放与本批事件和 followUps 都无关的新任务，每项含 id、title、prompt 和 taskType。${TASK_TYPE_TEXT}` },
+      ...repairFields,
       { path: "remainingGoalAssessment", required: context.requireRemainingGoalAssessment === true, description: "逐项评估本批及其返工之外的未完成原始和补充需求。每项填 requirement、disposition、reason。dispatch 用 subtaskIds 引用并覆盖全部 independentSubtasks。covered 填写实际覆盖该需求的有效任务 ID，也可以引用本批通过项的 followUps。blocked 说明具体阻碍并省略 subtaskIds。没有额外未完成需求时填写空 requirements 和非空 noRemainingReason。有空槽且有可执行需求时本轮派发。" },
       { path: "controls", required: false, description: CONTROLS_TEXT },
       { path: "nextStepPlan", required: false, description: "可选，含 objective 和非空 acceptanceCriteria 数组。" },
@@ -346,7 +369,8 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
   }
   if (status === "dispatch") {
     return [
-      { path: "subtasks", required: true, description: `填写 1 到 ${context.subtaskMax} 个新任务，每项含 id、title、prompt 和 taskType。${TASK_TYPE_TEXT}` },
+      { path: "subtasks", required: repairFields.length === 0, description: `填写 1 到 ${context.subtaskMax} 个新任务，每项含 id、title、prompt 和 taskType。${TASK_TYPE_TEXT}${repairFields.length ? "只派等待返修时省略 subtasks，填写 repairSubtaskIds。" : ""}` },
+      ...repairFields,
       { path: "controls", required: false, description: CONTROLS_TEXT },
       { path: "nextStepPlan", required: false, description: "可选，含 objective。" },
       compatibilityField(),
@@ -411,6 +435,7 @@ function acceptFieldsDraft(context: LoopPlusDecisionHelperContext): Record<strin
     } : {};
   return {
     ...(context.requireProgressPercent ? { progressEstimate: { delivered: null, implementation: null, verification: null, rework: null } } : {}),
+    ...(context.waitingRepairs?.ids.length && context.waitingRepairs.availableSlots > 0 ? { repairSubtaskIds: [] } : {}),
     reviews: context.reviews.map((review) => ({
       reviewEventId: review.eventId,
       acceptance: null,
@@ -863,6 +888,7 @@ function buildFromFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
   } else {
     decision = { status, ...(fields.nextStepPlan !== undefined ? { nextStepPlan: fields.nextStepPlan } : {}) };
   }
+  if (fields.repairSubtaskIds !== undefined) decision.repairSubtaskIds = fields.repairSubtaskIds;
   applyReports(context, status, fields, decision);
   const estimatedRemainingRounds = readEstimatedRemainingRounds(fields);
   if (estimatedRemainingRounds !== undefined) decision.estimatedRemainingRounds = estimatedRemainingRounds;
@@ -883,6 +909,7 @@ function rejectionField(status: LoopPlusDecisionStatus, parsed: LoopPlusDecision
     return review.index === undefined ? `fields.reviews.${field}` : `fields.reviews[${review.index}].${field}`;
   }
   const reason = parsed.rejectionReason ?? "";
+  if (reason.includes("repairSubtaskIds")) return "fields.repairSubtaskIds";
   const evidencePath = /^(reviews\[\d+\]\.(?:checks|acceptancePlanResults))\s/u.exec(reason);
   if (evidencePath) return `fields.${evidencePath[1]}`;
   if (reason.includes("controls") || (status === "steer" && reason.includes("协议校验失败"))) return "fields.controls";
@@ -923,7 +950,9 @@ function parseEnvelope(raw: string, observation: HelperObservation): { context: 
     // 单层表单包装与 fields 本身等价，按解包后的实际字段计算嵌套上限。
     parsed.fields = parsed.fields.decision;
   }
-  if (depthOf(parsed) > MAX_NESTING_DEPTH || collectionTooLarge(parsed)) {
+  const waitingOffers = isRecord(parsed.context) ? parsed.context.waitingRepairs : undefined;
+  const waitingIds = isRecord(waitingOffers) ? waitingOffers.ids : undefined;
+  if (depthOf(parsed) > MAX_NESTING_DEPTH || collectionTooLarge(parsed, waitingIds)) {
     observation.inputShape = "too_large";
     fail(REASON.size, [issue("stdin", "对象嵌套或集合过大。", `嵌套不超过 ${MAX_NESTING_DEPTH} 层，每层集合不超过 ${MAX_COLLECTION_ITEMS} 项。`)]);
   }

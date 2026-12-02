@@ -9,7 +9,7 @@ export function safeReviewPath(path: string): boolean {
 }
 
 export function safeDeclaredReviewPath(path: string): boolean {
-  return path === ".gitignore" || safeReviewPath(path) || (path.startsWith(".tmp/") && safeReviewPath(path.slice(5)));
+  return path === ".tmp" || path === ".gitignore" || safeReviewPath(path) || (path.startsWith(".tmp/") && safeReviewPath(path.slice(5)));
 }
 
 export function captureReviewOutputScope(prompt: string, checks: readonly string[] | undefined, planId: string): LoopPlusReviewScope | undefined {

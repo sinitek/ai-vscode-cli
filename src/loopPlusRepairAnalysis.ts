@@ -28,7 +28,7 @@ export function requiresLoopPlusRepairAnalysis(priorAcceptanceFailures = 0): boo
 
 // The current verdict is still open. Three prior failures make this the first possible fourth failure.
 export function collectLoopPlusReviewHistory(
-  events: readonly LoopPlusReviewItem[], attempts: readonly LoopPlusSeenAttempt[],
+  events: readonly LoopPlusReviewItem[], attempts: readonly LoopPlusSeenAttempt[], recentLimit = 3,
 ): LoopPlusReviewHistory[] {
   return events.map(({ eventId, subtaskId, attemptId }) => {
     let count = 0;
@@ -40,7 +40,7 @@ export function collectLoopPlusReviewHistory(
       if (attempt.acceptance === "failed") {
         count++;
         recent.push({ attemptId: attempt.attemptId, reason: attempt.acceptanceReason, guidance: attempt.repairGuidance });
-        if (recent.length > 3) recent.shift();
+        if (recent.length > recentLimit) recent.shift();
       }
     }
     return requiresLoopPlusRepairAnalysis(count)

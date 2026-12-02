@@ -4,6 +4,7 @@ import * as os from "os";
 import { getHistoryRetentionCutoff } from "./historyRetention";
 import { DEBUG_LOGGING_DEFAULT, normalizeHistoryRetentionDays, readToolSettingsFromDisk } from "./toolSettings";
 import type { PerformanceEntry } from "./performanceLog";
+import type { ReviewDiagnosticSink } from "./extensionHost/loopplusclonereviewdiagnostics";
 
 let logsDirPath: string | undefined;
 let debugLoggingEnabled = DEBUG_LOGGING_DEFAULT;
@@ -83,6 +84,9 @@ export async function logError(message: string, data?: unknown): Promise<void> {
 export async function logEssential(message: string, data?: unknown): Promise<void> {
   await logInfo(message, data);
 }
+
+/** CloneReviewDiagnostics constructs these bounded, redacted fields at the source. */
+export const logLoopPlusCloneReviewDiagnostic: ReviewDiagnosticSink = (event, fields) => appendLog("INFO", event, fields, true);
 
 export async function logLoopPlusRecoveryDiagnostic(event: string, data: Record<string, unknown>): Promise<void> {
   if (!LOOP_PLUS_RECOVERY_EVENTS.has(event)) return;

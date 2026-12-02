@@ -118,7 +118,7 @@ test("restores the reason from a persisted pause without replaying stale recover
   const controlled = buildLoopPlusProtocolPauseSummary("安全摘要", "continuation-rejected", loopPlusProtocolBranchDiagnostic("state.completion.repair_required"));
   const recovery = readLoopPlusProtocolRecoveryFromSummary(controlled);
   assert.equal(recovery?.diagnostic.reasonCode, "state.completion.repair_required");
-  assert.match(recovery?.hint ?? "", /尚欠的同 ID 返工/);
+  assert.match(recovery?.hint ?? "", /等待返修清单选择原 ID.*repairSubtaskIds/u);
   assert.equal(readLoopPlusProtocolRecoveryFromSummary(`### 调度协议校验失败\n旧暂停\n\n### 具体原因\n${reason}`)?.diagnostic.reasonCode, "validation.invalid_decision");
   const historical = `### 调度协议校验失败\n已自动请求纠正 2 次\n\n### 具体原因\n${reason}\n\n### 恢复条件\n历史提示`;
   assert.equal(readLoopPlusProtocolFailureFromSummary(historical), reason);

@@ -1,5 +1,7 @@
 import { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
 import { resolveCodexReviewProvider } from "./codexReviewProvider";
+import { CODEX_REVIEW_BINDING_TIMEOUT_MS, CodexReviewBindingTrace } from "./codexReviewBindingTrace";
+import { waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import { t } from "../i18n";
@@ -167,9 +169,9 @@ export class CodexUnexpectedTurnExitError extends Error {
 }
 
 const ORIGINAL_THREAD_PREPARATION_TIMEOUT_MS = 75_000;
-const CLONE_REVIEW_PROBE_TIMEOUT_MS = 10_000;
-type CloneReviewRefreshGuard = Readonly<{ current: () => boolean; expectedProvider?: CodexReviewBinding }>;
-const CLONE_REVIEW_BINDING_MAX_AGE_MS = 30_000;
+type CloneReviewRefreshGuard = Readonly<{
+  current: () => boolean; expectedProvider?: CodexReviewBinding; signal?: AbortSignal; trace?: CodexReviewBindingTrace;
+}>;
 
 type CodexCompactionResult = {
   compacted: boolean;
@@ -299,7 +301,6 @@ export class CodexInteractiveRunner {
   }>;
   private cloneReviewProbe?: AbortController;
   private cloneReviewBinding?: CodexReviewBinding;
-  private cloneReviewBindingExpiresAt = 0;
   private cloneReviewRefreshPromise?: Promise<boolean>;
   private readonly executionObservations = new Map<number, CodexExecutionObservation>();
   private readonly observationWaiters = new Set<() => void>();
@@ -496,26 +497,32 @@ export class CodexInteractiveRunner {
     return context && this.isCloneReviewContextCurrent(context, expectedThreadId) ? this.cloneReviewBinding : undefined;
   }
 
+  public cloneReviewContextFailure(thread: string): "binding-context-missing" | "thread-mismatch" | "identity-changed" | undefined {
+    const context = this.cloneReviewContext;
+    if (this.options.threadId !== thread || (context && context.threadId !== thread)) return "thread-mismatch";
+    if (!context) return "binding-context-missing";
+    if (!this.isCloneReviewContextLive(context, thread)) return "identity-changed";
+    return undefined;
+  }
+
+  public readCloneReviewTurnSelection(thread: string) {
+    const context = this.cloneReviewContext;
+    return context && this.isCloneReviewContextLive(context, thread) ? { model: context.model, thinkingMode: context.thinking } : undefined;
+  }
+
   public refreshCloneReviewBindingForReview(
     expectedThreadId: string,
     reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void,
     guard?: CloneReviewRefreshGuard,
   ): Promise<boolean> {
     const context = this.cloneReviewContext;
-    if (!context || context.threadId !== expectedThreadId || (guard && !guard.current())) {
-      reportDiagnostic?.("identity-changed");
+    const failure = guard && !guard.current() ? "identity-changed" : this.cloneReviewContextFailure(expectedThreadId);
+    if (failure || !context) {
+      reportDiagnostic?.(failure ?? "identity-changed");
       return Promise.resolve(false);
     }
     if (!guard && this.isCloneReviewContextCurrent(context, expectedThreadId)) return Promise.resolve(true);
-    if (!this.isCloneReviewContextLive(context, expectedThreadId)) {
-      reportDiagnostic?.("identity-changed");
-      return Promise.resolve(false);
-    }
     const previousBinding = this.cloneReviewBinding;
-    const previousExpiry = this.cloneReviewBindingExpiresAt;
-    if (this.cloneReviewBinding && Date.now() >= this.cloneReviewBindingExpiresAt) {
-      reportDiagnostic?.("binding-expired");
-    }
     return this.refreshCloneReviewBinding(context, guard, reportDiagnostic).then((refreshed) => {
       if (!this.isCloneReviewContextLive(context, expectedThreadId) || (guard && !guard.current())) {
         reportDiagnostic?.("identity-changed");
@@ -523,9 +530,8 @@ export class CodexInteractiveRunner {
       }
       if (!refreshed) {
         reportDiagnostic?.("binding-refresh-failed");
-        if (previousBinding && this.cloneReviewBinding === previousBinding && (guard || Date.now() >= previousExpiry)) {
+        if (previousBinding && this.cloneReviewBinding === previousBinding) {
           this.cloneReviewBinding = undefined;
-          this.cloneReviewBindingExpiresAt = 0;
         }
       }
       return refreshed && this.isCloneReviewContextCurrent(context, expectedThreadId);
@@ -533,14 +539,7 @@ export class CodexInteractiveRunner {
   }
 
   private isCloneReviewContextCurrent(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, expectedThreadId: string): boolean {
-    return this.cloneReviewContext === context && !this.disposed && this.connection === context.connection
-      && context.connection.isAlive() && context.threadId === expectedThreadId
-      && this.options.threadId === expectedThreadId && this.options.command === context.command
-      && this.options.model === context.model && this.options.thinkingMode === context.thinking
-      && context.connection.ownsLoadedThread(this.listenerId, expectedThreadId)
-      && context.connection.getReviewAccountRevision() === context.accountRevision
-      && Date.now() < this.cloneReviewBindingExpiresAt
-      && this.runtime.isLoopPlusCloneReviewEnabled?.() !== false;
+    return !!this.cloneReviewBinding && this.isCloneReviewContextLive(context, expectedThreadId);
   }
 
   private isCloneReviewContextLive(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, expectedThreadId: string): boolean {
@@ -558,19 +557,28 @@ export class CodexInteractiveRunner {
     this.cloneReviewProbe = undefined;
     this.cloneReviewContext = undefined;
     this.cloneReviewBinding = undefined;
-    this.cloneReviewBindingExpiresAt = 0;
     this.cloneReviewRefreshPromise = undefined;
   }
 
-  private refreshCloneReviewBinding(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, guard?: CloneReviewRefreshGuard,
+  private async refreshCloneReviewBinding(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, guard?: CloneReviewRefreshGuard,
     reportDiagnostic?: (reason: CloneReviewBindingDiagnosticReason) => void): Promise<boolean> {
-    if (!guard && this.isCloneReviewContextCurrent(context, context.threadId)) return Promise.resolve(true);
-    if (!this.isCloneReviewContextLive(context, context.threadId) || (guard && !guard.current())) {
-      reportDiagnostic?.("identity-changed");
-      return Promise.resolve(false);
+    if (!guard && this.isCloneReviewContextCurrent(context, context.threadId)) return true;
+    // A guarded caller needs its own current evidence, even if the preceding refresh succeeded.
+    if (this.cloneReviewRefreshPromise) {
+      if (!guard) return this.cloneReviewRefreshPromise;
+      const end = guard.trace?.start("queue");
+      try {
+        while (this.cloneReviewRefreshPromise) await waitForLoopInvocation(this.cloneReviewRefreshPromise, guard.signal);
+      } catch (error) {
+        if (!guard.signal?.aborted) throw error;
+        reportDiagnostic?.("binding-refresh-cancelled");
+        return false;
+      } finally { end?.(); }
     }
-    if (this.cloneReviewRefreshPromise) return guard
-      ? this.cloneReviewRefreshPromise.then(() => this.refreshCloneReviewBinding(context, guard, reportDiagnostic)) : this.cloneReviewRefreshPromise;
+    if (!this.isCloneReviewContextLive(context, context.threadId) || guard?.signal?.aborted || (guard && !guard.current())) {
+      reportDiagnostic?.("identity-changed");
+      return false;
+    }
     const refresh = this.performCloneReviewBindingRefresh(context, guard, reportDiagnostic).finally(() => {
       if (this.cloneReviewRefreshPromise === refresh) this.cloneReviewRefreshPromise = undefined;
     });
@@ -587,29 +595,44 @@ export class CodexInteractiveRunner {
     }
     const probe = new AbortController();
     this.cloneReviewProbe = probe;
-    const timer = setTimeout(() => probe.abort(), CLONE_REVIEW_PROBE_TIMEOUT_MS);
-    const current = () => this.isCloneReviewContextLive(context, context.threadId) && (!guard || guard.current());
+    const signal = guard?.signal ? AbortSignal.any([probe.signal, guard.signal]) : probe.signal;
+    const trace = guard?.trace ?? new CodexReviewBindingTrace();
+    const endProbe = trace.start("probe");
+    const interrupted = () => trace.interrupted();
+    signal.addEventListener("abort", interrupted, { once: true });
+    const deadline = performance.now() + CODEX_REVIEW_BINDING_TIMEOUT_MS;
+    const timeout = () => probe.abort("binding-refresh-timeout");
+    const timer = setTimeout(timeout, CODEX_REVIEW_BINDING_TIMEOUT_MS);
+    const current = () => {
+      const live = !signal.aborted && this.isCloneReviewContextLive(context, context.threadId) && (!guard || guard.current());
+      // Synchronous task-store reads can occupy the host past the timer's due time.
+      if (performance.now() >= deadline) timeout();
+      return live && !signal.aborted;
+    };
     let failure: CloneReviewBindingDiagnosticReason = "provider-unavailable";
     try {
-      const provider = await resolveCodexReviewProvider({ providerId: context.connectionProvider, configFile: context.configFile,
-        cwd: context.cwd, env: context.env, mayFill: !!guard, expectedProvider: guard?.expectedProvider, signal: probe.signal, current,
-        rpc: (method, params) => context.connection.requestReviewEvidence(this.listenerId, method, params, probe.signal) });
+      const provider = await waitForLoopInvocation(resolveCodexReviewProvider({ providerId: context.connectionProvider, configFile: context.configFile,
+        cwd: context.cwd, env: context.env, mayFill: !!guard, expectedProvider: guard?.expectedProvider, signal, trace, current,
+        rpc: (method, params) => context.connection.requestReviewEvidence(this.listenerId, method, params, signal) }), signal);
+      signal.throwIfAborted();
       if (!provider) {
         reportDiagnostic?.(current() ? "provider-unavailable" : "identity-changed");
         return false;
       }
       failure = "launch-unverified";
-      const executableSha256 = await hashCodexReviewExecutable(context.executable, probe.signal);
-      if (probe.signal.aborted || !current()) return false;
+      const executableSha256 = await waitForLoopInvocation(trace.measure("executable-hash", () => hashCodexReviewExecutable(context.executable, signal)), signal);
+      if (!current()) return false;
       this.cloneReviewBinding = Object.freeze({ provider: "openai-api-key", ...provider,
         executable: context.executable, executableSha256, model: context.model,
         thinking: context.thinking, mainSessionId: context.threadId });
-      this.cloneReviewBindingExpiresAt = Date.now() + CLONE_REVIEW_BINDING_MAX_AGE_MS;
       return true;
     } catch {
-      reportDiagnostic?.(probe.signal.aborted ? "binding-refresh-failed" : current() ? failure : "identity-changed");
+      if (!signal.aborted) reportDiagnostic?.(current() ? failure : "identity-changed");
       return false;
     } finally {
+      if (signal.aborted) reportDiagnostic?.(signal.reason === "binding-refresh-timeout" ? "binding-refresh-timeout" : "binding-refresh-cancelled");
+      signal.removeEventListener("abort", interrupted);
+      endProbe();
       clearTimeout(timer);
       probe.abort();
       if (this.cloneReviewProbe === probe) this.cloneReviewProbe = undefined;
@@ -704,13 +727,13 @@ export class CodexInteractiveRunner {
     return { threadId: this.getThreadId(), text: chunks.join("") };
   }
 
-  public async compactThread(): Promise<CodexCompactionResult> {
+  public async compactThread(options?: Pick<CodexStreamHandlers, "loopPlusReviewBinding">): Promise<CodexCompactionResult> {
     if (this.ownedMode) throw new Error("Owned execution cannot compact");
     const abortGeneration = this.abortGeneration;
     const disposeGeneration = this.disposeGeneration;
     return this.enqueue(async () => {
       this.throwIfSuperseded(abortGeneration, disposeGeneration);
-      return this.compactThreadOnce(abortGeneration, disposeGeneration);
+      return this.compactThreadOnce(abortGeneration, disposeGeneration, options);
     });
   }
 
@@ -816,12 +839,14 @@ export class CodexInteractiveRunner {
   private async compactThreadOnce(
     abortGeneration: number,
     disposeGeneration: number,
+    options?: Pick<CodexStreamHandlers, "loopPlusReviewBinding">,
   ): Promise<CodexCompactionResult> {
     const existingThreadId = String(this.options.threadId || "").trim();
     if (!existingThreadId) {
       throw new Error("Codex thread not established");
     }
     const handlers: CodexStreamHandlers = {
+      loopPlusReviewBinding: options?.loopPlusReviewBinding,
       onAssistantDelta: () => {},
       onTrace: () => {},
       onTaskListUpdate: () => {},

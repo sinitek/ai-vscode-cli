@@ -89,7 +89,7 @@ actualCodexProtocol("sends only the frozen prompt as a Responses input message o
   const requests: unknown[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, options: RequestInit) => {
     requests.push(JSON.parse(String(options.body)));
-    return Response.json({ model: binding.model, status: "completed", output: [
+    return Response.json({ model: "provider-canonical-model", status: "completed", output: [
       { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "fixture result" }] },
     ] });
   });
@@ -107,7 +107,7 @@ actualCodexProtocol("sends only the frozen prompt as a Responses input message o
 
 actualCodexProtocol("reads the completed Responses event across split UTF-8 and CRLF before closing the stream", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
-  const result = { model: binding.model, status: "completed", output: [{
+  const result = { status: "completed", output: [{
     type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "验收意见" }],
   }] };
   const stream = Buffer.from([
@@ -129,14 +129,14 @@ actualCodexProtocol("reads the completed Responses event across split UTF-8 and 
   assert.equal(cancelled, true);
 });
 
-actualCodexProtocol("rejects interrupted, failed and model-mismatched Responses streams", { timeout: 30_000 }, async t => {
+actualCodexProtocol("rejects interrupted, failed and empty Responses streams", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
   const completed = { type: "response.completed", response: { model: "other-model", status: "completed", output: [] } };
   const cases = [
-    { events: [{ type: "response.output_text.delta", delta: "partial" }], reason: "provider-response-invalid" },
-    { events: [{ type: "response.failed" }, completed], reason: "provider-response-invalid" },
-    { events: [{ type: "response.incomplete" }, completed], reason: "provider-response-invalid" },
-    { events: [completed], reason: "provider-model-mismatch" },
+    { events: [{ type: "response.output_text.delta", delta: "partial" }], reason: "provider-stream-ended" },
+    { events: [{ type: "response.failed" }, completed], reason: "provider-stream-failed" },
+    { events: [{ type: "response.incomplete" }, completed], reason: "provider-incomplete" },
+    { events: [completed], reason: "provider-response-invalid" },
   ];
   let body = "";
   t.mock.method(globalThis, "fetch", async () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
@@ -183,7 +183,12 @@ actualCodexProtocol("checks the current binding independently before each native
   const { binding, route } = await setup();
   const checks: boolean[] = [];
   const transport = createCodexReviewTransport(binding, {
-    beforeFork: async signal => { checks.push(signal.aborted); return !signal.aborted; },
+    beforeFork: async signal => {
+      checks.push(signal.aborted);
+      // The main binding check has its own 30 second budget after seed startup.
+      await new Promise(resolve => setTimeout(resolve, 10_500));
+      return !signal.aborted;
+    },
     syntheticUpstream: async request => ({ model: request.model, effort: request.effort, text: '[{"verdict":"inconclusive","checks":[]}]' }),
   });
   const sessions = await Promise.all(Array.from({ length: 3 }, () => transport.openVerifiedSession(route, new AbortController().signal)));

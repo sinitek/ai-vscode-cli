@@ -1643,6 +1643,7 @@ async function runGroupContinueHost(options) {
 
 module.exports = {
   freePort, debugAllowOrigin, connect, bindGroupEditor, waitForTarget, attach, testEntrySource, bindFrame, confirmAcceptancePlan,
+  listTasks,
   CONTINUE_MARKER,
   ROOT_PROMPT,
   aggregateFixtureLedger,

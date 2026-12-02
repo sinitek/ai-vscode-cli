@@ -7,6 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { resolveCodexReviewProvider } from "../../interactive/codexReviewProvider";
+import { CodexReviewBindingTrace } from "../../interactive/codexReviewBindingTrace";
 
 const providerId = "main-provider";
 const codexExecutable = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
@@ -49,11 +50,19 @@ async function fixture(overrides: { wireApi?: string; writeStatus?: string; mism
 test("fills only missing Responses protocol using a versioned user-file write before yielding auth in memory", async () => {
   const data = await fixture();
   try {
-    const binding = await resolveCodexReviewProvider({ providerId, configFile: data.configFile, cwd: tmpdir(), env: {}, mayFill: true,
+    const trace = new CodexReviewBindingTrace();
+    const binding = await resolveCodexReviewProvider({ providerId, configFile: data.configFile, cwd: tmpdir(), env: {}, mayFill: true, trace,
       signal: new AbortController().signal, current: () => true, rpc: data.rpc });
     assert.equal(binding?.responseUrl, "https://api.example.test/v1/responses");
     assert.equal(binding?.apiKey, "memory-only-key");
     assert.equal(data.writes.length, 1);
+    const detail = trace.snapshot();
+    assert.equal(detail.steps["config/read"].calls, 2);
+    assert.equal(detail.steps["account/read"].calls, 1);
+    assert.equal(detail.steps["config/value/write"].calls, 1);
+    assert.equal(detail.steps.getAuthStatus.calls, 2);
+    assert.equal(detail.steps["config-source"].calls, 2);
+    assert.doesNotMatch(JSON.stringify(detail), /memory-only-key|https|config\.toml|main-provider/u);
     assert.deepEqual(data.writes[0], { keyPath: "model_providers.main-provider.wire_api", value: "responses", mergeStrategy: "upsert",
       filePath: data.canonicalConfigFile, expectedVersion: "v1" });
   } finally { await data.dispose(); }

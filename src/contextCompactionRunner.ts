@@ -517,6 +517,7 @@ export type ContextCompactionRunDeps = {
   resolveWorkspaceCwd: () => string | undefined;
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   getSelectedCliModel: (cli: CliName, configId?: string | null) => string | null;
+  readCodexReviewTurnSelection?: (session: string, configId: string | null) => { model: string; thinkingMode: ThinkingMode } | undefined;
   getEffectiveThinkingMode: (cli: CliName, model: string | null) => ThinkingMode;
   getWorkspaceInteractiveMode: (cli: CliName) => InteractiveMode;
   applyThinkingWorkspaceFiles: (cli: CliName, thinkingMode: ThinkingMode, cwd?: string) => void;
@@ -612,6 +613,7 @@ type ContextCompactionPreparedRun = {
   activeConfigId: string | null;
   selectedModel: string | null;
   thinkingMode: ThinkingMode;
+  compactReviewThread: boolean;
   interactiveMode: InteractiveMode;
   args: string[];
   command: string;
@@ -726,7 +728,7 @@ async function executeCodexContextCompaction(
   });
   hooks.setStopCurrentTurn(() => runner.stopAndRebuild());
   await withActiveCompactionRunner(deps.interactiveRunnerManager, run, async () => {
-    const result = await hooks.withCompactionTimeout(runner.compactThread());
+    const result = await hooks.withCompactionTimeout(runner.compactThread(run.compactReviewThread ? { loopPlusReviewBinding: true } : undefined));
     deps.upsertInteractiveMapping(run.cli, run.sessionId, result.threadId, {
       freezePrevious: mappedThreadId,
       codexSelection,
@@ -1140,8 +1142,9 @@ export async function runContextCompactionWithDeps(
 
   const cwd = deps.resolveWorkspaceCwd();
   const activeConfigId = deps.getActiveConfigIdForCli(cli);
-  const selectedModel = deps.getSelectedCliModel(cli, activeConfigId);
-  const thinkingMode = deps.getEffectiveThinkingMode(cli, selectedModel);
+  const reviewTurn = cli === "codex" && options.silent ? deps.readCodexReviewTurnSelection?.(sessionId, activeConfigId) : undefined;
+  const selectedModel = reviewTurn?.model ?? deps.getSelectedCliModel(cli, activeConfigId);
+  const thinkingMode = reviewTurn?.thinkingMode ?? deps.getEffectiveThinkingMode(cli, selectedModel);
   const interactiveMode = deps.getWorkspaceInteractiveMode(cli);
   deps.applyThinkingWorkspaceFiles(cli, thinkingMode, cwd);
 
@@ -1245,6 +1248,7 @@ export async function runContextCompactionWithDeps(
         activeConfigId,
         selectedModel,
         thinkingMode,
+        compactReviewThread: !!reviewTurn,
         interactiveMode,
         args,
         command,

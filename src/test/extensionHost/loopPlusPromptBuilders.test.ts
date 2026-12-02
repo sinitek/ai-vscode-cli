@@ -1,6 +1,7 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import { spawnSync } from "node:child_process";
+import { helperContextFromPrompt } from "../loopPlusDecisionHelperFixture";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -70,7 +71,7 @@ test("execution result reuse preserves event-level code review and every selecte
         currentEventId: "event-review",
         view: view({ currentReview: review("event-review", "sub-reviewed"), visibleReviewCount: 1 }),
       }));
-      assert.match(prompt, /Independently inspect each delivered artifact and apply the checklist and selected reviews below/);
+      assert.match(prompt, /For the frozen reviewEventIds only, independently inspect each delivered artifact and apply the checklist and selected reviews below/);
       assert.match(prompt, /Passing tests or a done claim alone is not acceptance/);
       assert.match(prompt, /A passing unit suite does not establish untested integration behavior/);
       assert.match(prompt, /Do not implement or repair that dispatched work yourself/);
@@ -308,7 +309,7 @@ test("dependency-first review rules preserve independent progress, real verdicts
 test("a newly frozen review offers one independent dispatch before acceptance", () => {
   const prompt = buildLoopPlusMainModelPrompt(mainContext({
     allowDispatchBeforeReview: true,
-    waitingRepairIds: ["prior-failure"],
+    waitingRepairs: { ids: ["prior-failure"], availableSlots: 1 },
     currentEventId: "event-ready",
     acceptanceEventIds: ["event-ready"],
     view: view({ currentReview: review("event-ready", "finished-delivery"), visibleReviewCount: 1 }),
@@ -458,7 +459,7 @@ function mainContext(overrides: Partial<LoopPlusMainPromptContext> = {}): LoopPl
 test("report-only handoff and outstanding repair prompt remain explicit and scoped", () => {
   const reportPrompt = buildLoopPlusMainModelPrompt(mainContext({
     kind: "continue", reportOnly: true,
-    waitingRepairIds: ["prior-failure"],
+    waitingRepairs: { ids: ["prior-failure"], availableSlots: 1 },
     reportEventIds: ["report-1"],
     reportQueue: [{ eventId: "report-1", subtaskId: "report", attemptId: "report-1", outcome: "completed", detail: "evidence" }],
     acceptanceEventIds: [],
@@ -467,11 +468,15 @@ test("report-only handoff and outstanding repair prompt remain explicit and scop
   assert.match(reportPrompt, /report-1/);
   assert.match(reportPrompt, /original frozen acceptance batch resumes/);
   assert.doesNotMatch(reportPrompt, /prior-failure/);
-  const repairPrompt = buildLoopPlusMainModelPrompt(mainContext({ requiredRepairIds: ["source"], waitingRepairIds: ["prior-failure"] }));
+  const repairPrompt = buildLoopPlusMainModelPrompt(mainContext({ requiredRepairIds: ["source"], waitingRepairs: { ids: ["prior-failure"], availableSlots: 1 } }));
   assert.match(repairPrompt, /等待返修.*prior-failure.*所选原 ID/u);
+  assert.deepEqual(helperContextFromPrompt(repairPrompt).waitingRepairs, { ids: ["prior-failure"], availableSlots: 1 });
   assert.match(repairPrompt, /Host-owned repair obligations/);
   assert.match(repairPrompt, /automatically creates same-id attempts/);
   assert.match(repairPrompt, /Do not dispatch, reprompt, close, or otherwise decide these repairs/);
+  const full = buildLoopPlusMainModelPrompt(mainContext({ waitingRepairs: { ids: ["prior-failure"], availableSlots: 0 } }));
+  assert.match(full, /等待返修.*prior-failure.*本轮可用名额 0.*继续等待返修/u);
+  assert.doesNotMatch(full, /用 repairSubtaskIds 填写所选原 ID|dispatch may select earlier waiting repairs/u);
 });
 
 function linkageSection(prompt: string): string {
@@ -1454,16 +1459,6 @@ test("ordinary Loop+ main and subtask prompts describe the dependency admission 
     assert.match(subtaskPrompt, /Explicit prerequisite subtask ids \(dependsOn\): \["source"\]/);
     assert.match(subtaskPrompt, /Session continuation is separate from dependencies/);
 });
-
-function helperContextFromPrompt(prompt: string): ReturnType<typeof buildLoopPlusDecisionHelperPromptContext> {
-  const marker = "LOOP_PLUS_DECISION_HELPER_CONTEXT\n```json\n";
-  const start = prompt.indexOf(marker);
-  assert.ok(start >= 0, "missing decision helper context");
-  const jsonStart = start + marker.length;
-  const jsonEnd = prompt.indexOf("\n```", jsonStart);
-  assert.ok(jsonEnd > jsonStart);
-  return JSON.parse(prompt.slice(jsonStart, jsonEnd)) as ReturnType<typeof buildLoopPlusDecisionHelperPromptContext>;
-}
 
 function decisionHelperSection(prompt: string): string {
   const start = prompt.indexOf("Decision helper:");

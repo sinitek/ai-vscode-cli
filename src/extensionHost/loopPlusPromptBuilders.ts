@@ -5,6 +5,7 @@ import {
   LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
   resolveLoopPlusDecisionSubtaskMax,
   type LoopPlusDecision,
+  type LoopPlusWaitingRepairs,
 } from "../loopPlusDecision";
 import {
   LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
@@ -41,6 +42,7 @@ import { activePromptRuleDelivery, renderPromptRuleIndex } from "../promptRuleIn
 export type LoopPlusVerifiedCloneReviewEvidence = Pick<CloneReviewReceipt, "eventId" | "attemptId" | "checks"> & {
   readonly recommendation: CloneReviewReceipt["verdict"];
   readonly sources: readonly CloneReviewSource[];
+  readonly report?: CloneReviewReceipt["report"];
 };
 
 export type LoopPlusMainPromptContext = {
@@ -60,12 +62,13 @@ export type LoopPlusMainPromptContext = {
   reviewHistory?: readonly LoopPlusReviewHistory[];
   acceptancePolicyVersion?: import("../loopPlusAcceptancePolicy").LoopPlusAcceptancePolicyVersion;
   /** Only supply after the host validates parent, review run, and frozen snapshot identity. Report content remains untrusted. */
+  parallelReviewResults?: readonly { subtaskId: string; attemptId: string; acceptance: "passed" | "failed" }[];
   verifiedCloneReviewEvidence?: readonly LoopPlusVerifiedCloneReviewEvidence[];
   reportEventIds?: readonly string[];
   reportOnly?: boolean;
   inlineRules?: boolean;
   requiredRepairIds?: readonly string[];
-  waitingRepairIds?: readonly string[];
+  waitingRepairs?: LoopPlusWaitingRepairs;
   reportQueue?: readonly LoopPlusReviewItem[];
   priorSubtaskFailures?: readonly string[];
   interruptedSubtaskIds?: readonly string[];
@@ -205,6 +208,9 @@ export function buildLoopPlusDecisionHelperPromptContext(
     reviewHistory: context.reviewHistory ?? [],
     reportEventIds: [...reportEventIds],
     subtaskMax,
+    ...(!context.reportOnly && context.waitingRepairs ? { waitingRepairs: {
+      ids: context.waitingRepairs.ids, availableSlots: Math.min(context.waitingRepairs.availableSlots, subtaskMax),
+    } } : {}),
     acceptancePlanKeys: listLoopPlusAcceptancePlanFeedbackItems(context.acceptancePlan).map((item) => item.key),
     allowDirectCompletion: context.allowDirectCompletion === true,
     requireAcceptanceFeedback: true,
@@ -571,7 +577,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
   const reviewing = helper.reviews.length > 0;
   const canDispatch = helper.statuses.includes("dispatch");
   const canComplete = helper.statuses.includes("completed");
-  const needsRepair = Boolean(context.waitingRepairIds?.length || context.requiredRepairIds?.length || batch.some(({ item }) => item.outcome !== "completed"));
+  const needsRepair = Boolean(context.waitingRepairs?.ids.length || context.requiredRepairIds?.length || batch.some(({ item }) => item.outcome !== "completed"));
   const required: string[] = [];
   const conditional: string[] = ["common/direct", "loop-plus/blocked"];
   if (reviewing) required.push("loop-plus/review");
@@ -592,7 +598,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
     `只返回一个决策 JSON。许可动作 ${helper.statuses.join(" / ")}。宿主负责调度、写记录与最终门禁。以需求、已完成交付和当前有效证据判断进度，历史任务列表仅供参考。`,
     hasCloneEvidence
       ? "先看本轮冻结映射和并行回执，按需查 attempt 报告、主沟通文件和最新任务记录来补证或推进其它工作。"
-      : "先读当前 attempt 报告、主沟通文件和最新任务记录。",
+      : "按本轮待审或待确认的事件查阅 attempt 报告，结合主沟通文件和最新任务记录处理剩余工作。",
     "主任务做计划与普通调查。符合直办条件的独立小事可直接处理，简式完成仍需宿主许可。其余实现、验证及有实质风险的事项派发。独立可交付的工作按写入边界并行，扣除已占槽位与即将启动的 pending。只派返工或留有空槽，在主沟通文件记录原因。每个新会话收到自包含的目标、范围、设计约束与验证方法。",
     `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
@@ -629,16 +635,28 @@ export function buildLoopPlusIdleSupplement(interrupted: readonly { subtaskId: s
 }
 
 export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext): string {
-  const waitingRepairs = !context.reportOnly && context.waitingRepairIds?.length ? [
-    `等待返修的原子任务 ID：${JSON.stringify(context.waitingRepairIds)}。${context.allowDispatchBeforeReview ? "验收前的补派窗口只接收独立新任务。请在后续派发轮次选择返修。" : "有空槽时由你选择返修。"}在 subtasks 中填写所选原 ID 和 taskType，title 和 prompt 可简写为返修。宿主恢复原任务范围、个人报告和兼容会话。返修与新任务共用本轮派发名额。`,
-  ] : [];
   const helperContext = buildLoopPlusDecisionHelperPromptContext(context);
+  const offer = helperContext.waitingRepairs;
+  const canDispatchRepair = Boolean(offer?.ids.length && offer.availableSlots > 0);
+  const waitingRepairs = offer?.ids.length ? [
+    [
+      `等待返修的原子任务 ID：${JSON.stringify(offer.ids)}。本轮可用名额 ${offer.availableSlots}。`,
+      context.allowDispatchBeforeReview && canDispatchRepair ? "验收前的补派窗口只接收独立新任务。可在 accept 或后续派发轮次选择返修。" : "",
+      canDispatchRepair
+        ? "用 repairSubtaskIds 填写所选原 ID，可单独返修，也可同时派发新任务。宿主恢复原任务范围、个人报告和兼容会话。新任务、本批失败的自动返修和所选返修共用名额。"
+        : "这些任务继续等待返修，有可用名额时由你选择。",
+    ].join(""),
+  ] : [];
   const subtaskMax = helperContext.subtaskMax;
   const parallelCapacity = Math.min(subtaskMax, context.maxConcurrency);
   const availableSlots = Math.max(0, context.maxConcurrency - context.view.running.length);
   const current = context.view.currentReview;
   const queue = context.view.reviewQueue;
   const batchIds = acceptanceEventIds(context);
+  const settled = context.parallelReviewResults?.length ? [
+    "并行验收已完成，个人验收报告与结论已保存。直接采用下列结果，仅处理本轮剩余工作。",
+    JSON.stringify(context.parallelReviewResults),
+  ] : [];
   const cloneEvidence = cloneReviewEvidenceLines(context, batchIds);
   const hasCloneEvidence = cloneEvidence.length > 0;
   const reviewBatchMax = Math.max(LOOP_PLUS_ACCEPTANCE_BATCH_MAX, batchIds.length);
@@ -700,7 +718,8 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     return [
       LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
-      `主沟通文件 ${context.mainCommunicationFile}\n任务记录 ${context.taskStoreFile}。按记录中对应 subtask 和 attempt 的 communicationFile 读报告。`,
+      `主沟通文件 ${context.mainCommunicationFile}\n任务记录 ${context.taskStoreFile}。按本轮待确认或待验收列表中的 subtask 和 attempt 查阅对应 communicationFile。`,
+      ...settled,
       `本轮待确认报告 ${JSON.stringify(reportIds)}\n${reports}`,
       ...(context.reportOnly ? [] : [
         `冻结验收（按序） ${JSON.stringify(frozenMappedReviews(context, batchIds).map(({ item }) => ({ eventId: item.eventId, subtaskId: item.subtaskId, attemptId: item.attemptId, outcome: item.outcome, detail: item.detail })))}`,
@@ -740,13 +759,13 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     "Execution finishing is not review completion. The host owns scheduling state.",
     hasCloneEvidence
       ? "Start from the frozen batch and its parallel receipts. Consult the attempt reports, main communication file and latest task record as needed for evidence gaps or other work."
-      : "Before deciding, read these sources, in order: the current attempt report, the main communication file, and the latest task record.",
+      : "Read attempt reports for pending events and consult the main communication file and latest task record for remaining work.",
     "Reuse reported test, build, startup, and review results only while they cover unchanged deliverables; do not rerun or redispatch solely to reproduce them.",
     "Run or delegate checks only for uncovered, failed, invalidated, or explicitly required items; state existing evidence, the concrete gap, and the smallest scope.",
     "Clarify an unclear report: inspect its output or ask its source task first; do not demand raw logs or independent reproduction just to trust a clear execution report. Reuse valid completed independent checks too. A passing unit suite does not establish untested integration behavior.",
     hasCloneEvidence
       ? "Apply the checklist and selected reviews using adequate receipt evidence. Independently inspect delivered artifacts only where evidence or an explicit verification requirement calls for it."
-      : "Independently inspect each delivered artifact and apply the checklist and selected reviews below before acceptance. Passing tests or a done claim alone is not acceptance. Do not implement or repair that dispatched work yourself.",
+      : "For the frozen reviewEventIds only, independently inspect each delivered artifact and apply the checklist and selected reviews below before acceptance. Passing tests or a done claim alone is not acceptance. Do not implement or repair that dispatched work yourself.",
     "For every dispatched subtask, decide requiresAcceptance at dispatch time. Omission means true for compatibility and safety. Reassess every reprompt as a new attempt: omission resets to true instead of inheriting the previous attempt's exemption. Use false for the cases below when the main task can rely on the subtask's concrete execution evidence without independently judging a deliverable. Keep true if the result is unclear, needs quality or failure-triage judgment, affects a shared contract, carries material security, privacy, or integration risk, or the user or project requires independent review. Neither task type, diff size, nor model capability alone decides it. A test is not automatically exempt, and a document is not automatically exempt.",
     "Report-only work may skip full acceptance: a bounded test/build run with no unrelated edits that reports exact command, scope, result and uncovered cases; read-only fact collection with sources; mechanical report generation from named inputs; or isolated diagnostics with clear findings.",
     "Obviously simple, low-risk edits may skip full acceptance too. Use false when the exact intent and affected scope are clear, the edit is local and directly verifiable, and no material behavior, contract, security, or integration judgment remains. Examples include adding a fixed, non-sensitive diagnostic log with the existing logger or renaming a strictly local variable without changing behavior. The subtask must check the targeted diff, run any required checks, and report the exact changes and results. A one-line change to a shared default or a log that exposes sensitive data is not exempt.",
@@ -759,6 +778,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ...(context.requiredRepairIds?.length ? [
       `Host-owned repair obligations (logical IDs): ${JSON.stringify(context.requiredRepairIds)}. The host automatically creates same-id attempts from each task's own latest review report and continues the compatible original session. Do not dispatch, reprompt, close, or otherwise decide these repairs; completion remains blocked until the host admits them.`,
     ] : []),
+    ...settled,
     ...waitingRepairs,
     `Pending no-acceptance reports (oldest first):\n${reports}`,
     "At closeout or continuation, reuse unchanged accepted results; review new or changed requirements, affected deliverables, and unresolved cross-task integration. Keep final requirement coverage and all open-event completion gates; one event's result does not prove another.",
@@ -843,7 +863,9 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     `Direct completion available: ${context.allowDirectCompletion === true ? "yes" : "no"}`,
     "- Eligible independent trivial work may be executed directly in every decision, even when Direct completion available is no. That flag controls only the simplified final response, not permission to handle trivial supplemental work. Preserve the existing dispatch, wait, and accept rules for other work.",
     "- Only when Direct completion available is yes, the trivial-work rule is satisfied, and all original and supplemental requirements are finished, return {\"status\":\"completed\",\"directCompletion\":true,\"answerConclusion\":\"实际结果\",\"finalSummary\":\"实际操作与结果\"}. Omit subtasks, review ids, reviews, acceptance, requirementCoverage, and acceptancePlanResults. No extra independent acceptance or fabricated evidence is needed. Earlier reviewed work does not prohibit this path. Never use it to skip unreviewed events, failed or unfinished requirements, or user/project verification requirements. Otherwise use the normal completion protocol below.",
-    "- dispatch starts 1 to " + subtaskMax + " new self-contained subtasks and confirms no acceptance events; acknowledge supplied reports with reportEventIds. Do not send dispatch while the acceptance batch is open, except for the explicit one-time dispatch-first check above. Do not include reviewEventId or reviewEventIds.",
+    canDispatchRepair
+      ? "- dispatch may select earlier waiting repairs in repairSubtaskIds, start new work in subtasks, or combine both within the offered slots. Confirm the supplied reports with reportEventIds. An open batch permits only independent new work in the dispatch-first window."
+      : "- dispatch starts 1 to " + subtaskMax + " new self-contained subtasks and confirms no acceptance events; acknowledge supplied reports with reportEventIds. Do not send dispatch while the acceptance batch is open, except for the explicit one-time dispatch-first check above. Do not include reviewEventId or reviewEventIds.",
     "- Keep planning, decomposition, repository reasoning, and ordinary read-only thinking in this main decision by default. Do not dispatch general for a small or medium question, a single analysis track, ordinary inspection, making a plan, or explaining work. If the request is answer-only/read-only and needs no separate evidence report or parallel analysis, return completed directly with no subtasks.",
     "- Dispatch general subtasks only when the thinking workload is large enough to split into at least two independent analysis tracks, each needing substantial investigation, and parallel execution has a clear material benefit in wall-clock time or coverage. If so, dispatch at least two general subtasks together with distinct evidence scopes; general is read-only and never carries coding delivery.",
     "- For non-trivial coding or write-oriented work, including implementation, tests, docs, config, and scripts, prefer one dispatch containing multiple independent coding subtasks with separate deliverables, primary write ownership, and verification. Decompose by delivery boundary, not by model role: multiple backend, frontend, or fullstack subtasks can run together. Two roles do not mean a two-task limit.",
@@ -980,6 +1002,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
         ? "Execution role: frontend. Implement the requested UI or client code with the frontend sub-model configuration. Do not switch to another role."
         : "Execution role: backend. Implement the requested code with the backend sub-model configuration. Do not switch to another role.";
   const readOnly = role === "general" || context.subtask.taskType === "general";
+  const evidenceInstruction = "最终回复会作为本次验收材料。列出实际检查的命令、退出码、关键输出和适用范围。需要证明写入范围时，改动前记录相关基线并在交付时核对。验证文件交付时，对测试所用的最终文件计算 SHA-256，在回复中每个文件独占一行写“小写十六进制摘要  工作区相对路径”（两个空格、路径用 /）。测试后修改过的输入须重新核对。";
   const index = renderPromptRuleIndex("Loop+ 执行子任务",
     ["loop-plus/attempt"],
     [...(readOnly ? [] : ["topics/git-delivery", "topics/ui-handoff"])]);
@@ -991,6 +1014,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
     `dependsOn=${JSON.stringify(context.subtask.dependsOn ?? [])}. ${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? true)}`,
     readOnly ? "只做只读调查，除指定的本次报告外不写文件。" : "重读最新文件，保留并发修改。建议写入范围可按需扩展，在报告说明原因。界面实现遵循派发的设计。",
     "只写本次报告，调度和其它任务归宿主管理。记录实际修改、命令、结果与未验证项。遇到障碍时尝试授权范围内的替代并验证。",
+    evidenceInstruction,
     "Subtask instructions:", context.subtask.prompt,
   ].join("\n");
   return [
@@ -1010,6 +1034,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
       "For an ordinary Git delivery-only attempt, execute only the authorized commit or push. Verify the intended files or commits, branch, and push remote before writing. Do not edit the delivered files, include unrelated changes, bypass required hooks, force-push, or rewrite history. Stop and report an unexpected scope, destination, or failure; report the actual commit SHA and push result if applicable.",
     ]),
     "Do not modify scheduling state, active ids, the loopPlus snapshot, the task record, or another attempt report.",
+    evidenceInstruction,
     "Before finishing, record what changed, the verification commands, and their results in the attempt report file.",
     "Report each performed check's scope, command or action, result, and any untested or skipped areas. Mention changes made after a check that may invalidate its result. Do not rerun a still-valid covered check solely to create fresh evidence. Your execution results are reusable facts, not a replacement for the main model's acceptance review. Identify remaining review or integration concerns without claiming they were verified when they were not.",
     role === "frontend"

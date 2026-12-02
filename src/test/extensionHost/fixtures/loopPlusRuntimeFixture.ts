@@ -118,6 +118,7 @@ export function createLoopPlusRuntimeFixture(options: {
   createPerformanceTrace?: LoopPlusRuntimeAdapterDeps["createPerformanceTrace"];
   maxConcurrency?: number;
   decisionSubtaskMax?: () => number;
+  loadedExtensionInstallPath?: LoopPlusRuntimeAdapterDeps["loadedExtensionInstallPath"];
   configId?: string | null;
   resolveThinkingMode?: LoopPlusRuntimeAdapterDeps["resolveThinkingMode"];
   executionRootFactory?: LoopPlusRuntimeAdapterDeps["createExecutionRoot"];
@@ -372,6 +373,7 @@ export function createLoopPlusRuntimeFixture(options: {
     getActiveConfigIdForCli: () => options.configId ?? null,
     maxConcurrency: options.maxConcurrency,
     decisionSubtaskMax: options.decisionSubtaskMax,
+    loadedExtensionInstallPath: options.loadedExtensionInstallPath,
     launchDelayMs: () => 0,
     delay: async () => undefined,
     readTask,

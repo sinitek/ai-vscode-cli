@@ -127,6 +127,8 @@ export type LoopPlusDecision = {
   reviewEventIds?: string[];
   reviews?: LoopPlusAcceptReview[];
   subtasks?: LoopSubtaskDecision[];
+  /** 主任务显式选取此前等待返修的原逻辑 ID。工作定义由宿主恢复。 */
+  repairSubtaskIds?: string[];
   /** accept 中独立推进剩余目标、不归属本批验收事件的新任务 ID。 */
   independentSubtaskIds?: string[];
   remainingGoalAssessment?: LoopPlusRemainingGoalAssessment;
@@ -155,6 +157,7 @@ export type LoopPlusAcceptancePlanResult = {
 
 export type LoopPlusDecisionOptions = {
   subtaskMax?: number;
+  waitingRepairs?: LoopPlusWaitingRepairs;
   allowDirectCompletion?: boolean;
   acceptancePlanKeys?: readonly string[];
   requireAcceptanceFeedback?: boolean;
@@ -173,6 +176,8 @@ export type LoopPlusFrozenReviewOutcome = {
   eventId: string;
   outcome: "completed" | "failed" | "stopped" | "unconfirmed";
 };
+
+export type LoopPlusWaitingRepairs = { ids: readonly string[]; availableSlots: number };
 
 type LoopPlusDecisionValidationOptions = LoopPlusDecisionOptions & {
   reject?: (reason: string, diagnostic?: LoopPlusDecisionValidationDiagnostic) => void;
@@ -268,6 +273,7 @@ export function parseLoopPlusDecision(
 /** 同一次冻结输入上的解析选项。生成器与宿主都从这里进入协议校验。 */
 export type LoopPlusFrozenParseInput = {
   subtaskMax?: number;
+  waitingRepairs?: LoopPlusWaitingRepairs;
   allowDirectCompletion?: boolean;
   acceptancePlanKeys?: readonly string[];
   requireAcceptanceFeedback?: boolean;
@@ -285,6 +291,7 @@ export type LoopPlusFrozenParseInput = {
 export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): LoopPlusDecisionOptions {
   return {
     ...(input.subtaskMax === undefined ? {} : { subtaskMax: input.subtaskMax }),
+    ...(input.waitingRepairs ? { waitingRepairs: input.waitingRepairs } : {}),
     ...(input.allowDirectCompletion === undefined ? {} : { allowDirectCompletion: input.allowDirectCompletion }),
     ...(input.acceptancePlanKeys === undefined ? {} : { acceptancePlanKeys: input.acceptancePlanKeys }),
     ...(input.requireAcceptanceFeedback === undefined ? {} : { requireAcceptanceFeedback: input.requireAcceptanceFeedback }),
@@ -434,6 +441,11 @@ function normalizeDecision(
     options?.reject?.("independentSubtaskIds 只用于 accept 中独立推进剩余目标的子任务。");
     return null;
   }
+  const repairSubtaskIds = readAcceptSubtaskIds(value, "repairSubtaskIds");
+  if (!repairSubtaskIds || (hasOwn(value, "repairSubtaskIds") && value.status !== "dispatch" && value.status !== "accept")) {
+    options?.reject?.("repairSubtaskIds 只用于 dispatch 或 accept，须填写互不重复的非空原 ID 数组。");
+    return null;
+  }
   if (hasOwn(value, "remainingGoalAssessment") && value.status !== "accept") {
     options?.reject?.("remainingGoalAssessment 只用于 accept，每次验收须评估本批及其返工之外的未完成原始和补充需求。");
     return null;
@@ -458,6 +470,10 @@ function normalizeDecision(
   }
   const decision = LOOP_PLUS_DECISION_NORMALIZERS[status](value, estimatedRemainingRounds, subtaskMax, options);
   if (!decision) return null;
+  if (repairSubtaskIds.length + (decision.subtasks?.length ?? 0) > subtaskMax) {
+    options?.reject?.(`repairSubtaskIds 与 subtasks 合计超过单次派发上限 ${subtaskMax}。`);
+    return null;
+  }
   const reportEventIds = readOptionalReportEventIds(value);
   if (reportEventIds === null) {
     options?.reject?.("reportEventIds 须为数组，元素是按当前提示排列且不重复的非空事件 ID；没有待确认报告时可省略或返回空数组。");
@@ -465,10 +481,43 @@ function normalizeDecision(
   }
   const normalized: LoopPlusDecision = {
     ...decision,
+    ...(repairSubtaskIds.length ? { repairSubtaskIds } : {}),
     ...(nextStepPlan ? { nextStepPlan } : {}),
     ...(reportEventIds !== undefined ? { reportEventIds } : {}),
   };
+  const repairIssue = loopPlusWaitingRepairDispatchIssue(normalized, options?.waitingRepairs,
+    options?.frozenReviewSubtasks ?? [], Boolean(options?.frozenReviewEventIds?.length));
+  if (repairIssue) {
+    options?.reject?.(repairIssue);
+    return null;
+  }
   return normalized;
+}
+
+/** helper 使用本轮快照，宿主在派发前用最新名额与等待队列复核同一选择。 */
+export function loopPlusWaitingRepairDispatchIssue(
+  decision: LoopPlusDecision, waiting: LoopPlusWaitingRepairs | undefined,
+  reviewSubtasks: readonly { eventId: string; subtaskId: string }[], hasFrozenReview: boolean,
+): string | undefined {
+  const selected = decision.repairSubtaskIds ?? [];
+  if (selected.some(id => !waiting?.ids.includes(id))) return "repairSubtaskIds 只能选择本轮仍处于等待返修的原 ID。";
+  if (!waiting || (decision.status !== "dispatch" && decision.status !== "accept")) return;
+  const authored = decision.subtasks?.map(task => task.id) ?? [];
+  // 旧决策可以在 subtasks 中提供等待返修的完整任务对象。
+  const repairs = new Set([...selected, ...waiting.ids.filter(id => authored.includes(id))]);
+  if (!repairs.size) return;
+  if (decision.status === "dispatch" && hasFrozenReview) return "验收前的 dispatch 窗口只接收独立新任务。请在 accept 或后续 dispatch 中选择 repairSubtaskIds。";
+  if (selected.some(id => authored.includes(id)) || decision.controls?.some(item => repairs.has(item.id))
+    || decision.reviews?.some(review => review.subtaskIds?.some(id => repairs.has(id)))
+    || reviewSubtasks.some(item => repairs.has(item.subtaskId))) {
+    return "repairSubtaskIds 须单独选择此前等待返修的 ID。请核对重复派发、控制及本批验收任务。";
+  }
+  const failedEvents = new Set(decision.reviews?.filter(row => row.acceptance === "failed").map(row => row.reviewEventId));
+  const automatic = reviewSubtasks.filter(item => failedEvents.has(item.eventId)).map(item => item.subtaskId);
+  if (new Set([...authored, ...selected, ...automatic]).size > waiting.availableSlots) {
+    return `repairSubtaskIds 与本轮新任务、本批自动返修共用 ${waiting.availableSlots} 个可用名额。请减少本轮派发数。`;
+  }
+  return undefined;
 }
 
 function normalizeDispatchDecision(
@@ -490,7 +539,7 @@ function normalizeDispatchDecision(
   }
   return withEstimatedRemainingRounds({
     status: "dispatch",
-    subtasks,
+    ...(subtasks.length ? { subtasks } : {}),
     ...(controls.length > 0 ? { controls } : {}),
   }, estimatedRemainingRounds);
 }
@@ -575,6 +624,23 @@ function normalizeAcceptDecision(
     ...(acceptance ? { acceptance } : {}),
     ...(singleReview && raw.acceptancePlanResults && reviews[0].acceptancePlanResults ? { acceptancePlanResults: reviews[0].acceptancePlanResults } : {}),
   }, estimatedRemainingRounds);
+}
+
+/** Apply the ordinary per-event acceptance contract without granting a reviewer scheduling actions. */
+export function readLoopPlusPersonalReview(value: unknown, eventId: string, policyVersion: LoopPlusAcceptancePolicyVersion,
+  planKeys: readonly string[], priorAcceptanceFailures = 0): LoopPlusAcceptReview | undefined {
+  if (!isRecord(value) || (value.acceptance !== "passed" && value.acceptance !== "failed")
+    || value.reviewEventId !== eventId || value.subtaskIds !== undefined
+    || (value.acceptancePlanResults !== undefined || planKeys.length > 0)
+      && (!Array.isArray(value.acceptancePlanResults) || value.acceptancePlanResults.length !== planKeys.length)) return;
+  const raw = { reviews: [value] };
+  const reviews = readAcceptReviews(raw, [eventId], [], [], true, policyVersion);
+  if (!reviews || !readEventEvidence(raw, reviews, { requireAcceptanceFeedback: true, acceptancePolicyVersion: policyVersion,
+    acceptancePlanKeys: planKeys, frozenReviewOutcomes: [{ eventId, outcome: "completed" }] })) return;
+  const [report] = reviews;
+  if (report.acceptance !== value.acceptance || report.acceptance === "failed" && requiresLoopPlusRepairAnalysis(priorAcceptanceFailures)
+    && !report.repairAnalysis) return;
+  return report;
 }
 
 function readEventEvidence(
@@ -1006,7 +1072,7 @@ function readSubtasks(
   if (items.length > subtaskMax) {
     return rejectList("InvalidSubtaskCount", `请将子任务数量限制在 ${subtaskMax} 项以内。`);
   }
-  if (status === "dispatch" && items.length === 0) {
+  if (status === "dispatch" && items.length === 0 && !(Array.isArray(raw.repairSubtaskIds) && raw.repairSubtaskIds.length)) {
     return rejectList("InvalidSubtaskCount", `请返回 1 至 ${subtaskMax} 个子任务；新任务写入 subtasks，controls 只放针对运行中或排队任务的 close 或 reprompt；无开放验收批次且只需控制任务时请用 steer。`);
   }
   const subtasks: LoopSubtaskDecision[] = [];
@@ -1354,7 +1420,7 @@ function hostReviewFieldDiagnostic(
 
 function readAcceptSubtaskIds(
   value: Record<string, unknown>,
-  key: "subtaskIds" | "independentSubtaskIds" = "subtaskIds",
+  key: "subtaskIds" | "independentSubtaskIds" | "repairSubtaskIds" = "subtaskIds",
 ): string[] | null {
   if (!hasOwn(value, key)) {
     return [];

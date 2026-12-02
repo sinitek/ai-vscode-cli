@@ -235,6 +235,9 @@ test("diagnostic receivers cannot change review results or retain private input 
     const expectedReasons = mode === "startup-failed"
       ? ["opening", "opening", "opening", mode, mode, mode]
       : ["opening", "opening", "opening", "reviewer-started", "reviewer-started", "reviewer-started", mode, mode, mode];
+    if (mode === "invalid-receipt" || mode === "duplicate") {
+      expectedReasons.splice(6, 0, ...Array(3).fill(mode === "duplicate" ? "receipt-count" : "receipt-json"));
+    }
     assert.deepEqual(records.map(([, fields]) => fields.reason), expectedReasons);
     assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL|Frozen result|"configDigest"/u);
     assert.equal(new Set(records.map(([, fields]) => fields.batch)).size, 1);

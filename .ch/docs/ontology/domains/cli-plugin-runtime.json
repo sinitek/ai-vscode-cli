@@ -1319,7 +1319,7 @@
     {
       "id": "plugin.rule.loop_plus_decision_helper_prompt",
       "name": "Loop+ 主模型优先用决策生成器并在工具不可用时回退",
-      "description": "主模型优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务和协议纠正；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试。成功后逐字提交完整 stdout，并核对到最外层闭合花括号；工具展示截断时先取回完整输出。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。template accept 额外提供按冻结顺序生成的 fieldsDraft，仅预列检查结构和固定标识，不预填结论、通过值或证据；模型填好后作为 build 的 fields 提交。build 核对重复声明的状态和冻结身份，按固定名称还原本行验收证据和显式任务归属，保留派发顺序。缺证、引用冲突或缺少覆盖任务时返回字段位置。",
+      "description": "主模型优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务和协议纠正；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试。成功后逐字提交完整 stdout，并核对到最外层闭合花括号；工具展示截断时先取回完整输出。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。template accept 额外提供按冻结顺序生成的 fieldsDraft，仅预列检查结构和固定标识，不预填结论、通过值或证据；模型填好后作为 build 的 fields 提交。build 核对重复声明的状态和冻结身份，按固定名称还原本行验收证据和显式任务归属，保留派发顺序。缺证、引用冲突或缺少覆盖任务时返回字段位置。有等待返修时，context.waitingRepairs 提供原 ID 和可用名额。dispatch 或 accept 用 repairSubtaskIds 显式选取此前等待的任务，可单独派发或与新工作合并。本批失败由宿主自动返修。宿主在提交前复核最新名额与等待状态。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5807,7 +5807,7 @@
     {
       "id": "plugin.rule.loop_plus_clone_review_codex_binding",
       "name": "Codex 并行验收每次分叉前刷新配置与身份",
-      "description": "Loop+ 已接入 Codex 与 Grok。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；配置绑定继续遵守 30 秒有效期。同一主 Tab 自动压缩时先等待再复核；macOS 的主会话和压缩复用同一实际可执行文件路径。准入与 reviewer 执行独立计时。仅剩待审交付时先请求原生 reviewer，主任务收到已核验回执后仍可派发。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或材料版本变化均拒绝 fork 或采纳回执，并由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。冻结与复核时，Git 命令单次上限 12 秒，可重试错误最多再试两次。可选 HEAD 查询及重试最多等待 15 秒，无 Git 或无有效 HEAD 时普通交付使用目录身份及授权文件快照。没有基线时不生成公共模块兼容性证据；已冻结的兼容性证据继续要求 Git 基线。成功读到的 HEAD 或交付快照发生变化时拒绝旧证据。重试遵守批次时限和取消信号，回执复核在执行时限内完成。日志分别记录重试、基线不可用、必须的 Git 读取失败、交付路径缺失和超时。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主仅向供应商转发冻结材料，宿主核实回执后直接结算证据充分的 V2 事件，剩余冻结事件由主审处理。其它 CLI 回退主任务验收。",
+      "description": "Loop+ 已接入 Codex 与 Grok。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；已核验绑定随主连接和账户版本有效，单次刷新限时 30 秒，原生 fork 单独限时 60 秒。同一主 Tab 自动压缩时先等待再复核；macOS 的主会话和压缩复用同一实际可执行文件路径。Codex 以主任务当前配置模型发出请求，接受供应商响应中的规范名或缺失模型名。执行回执的路径及 SHA-256 与冻结文本文件匹配时，宿主提供版本核对结果，由 reviewer 判断实际测试覆盖。工作区内绝对声明与相对声明共用材料白名单，临时目录仅核对路径状态。完成凭据和材料拒绝各有独立原因。单槽失败保留兄弟槽位核验通过的回执；共同冻结输入失效或取消时撤销全批证据。混合批次只对可独立核验的最新完成项派 reviewer，未确认项保留在主审冻结前缀。并行正式报告批次先启动原生 reviewer。宿主校验报告与冻结材料后直接提交，主任务收到逐项结论通知并处理剩余工作。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或材料版本变化均拒绝 fork 或采纳回执，并由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。冻结与复核时，Git 命令单次上限 12 秒，可重试错误最多再试两次。可选 HEAD 查询及重试最多等待 15 秒，无 Git 或无有效 HEAD 时普通交付使用目录身份及授权文件快照。没有基线时不生成公共模块兼容性证据；已冻结的兼容性证据继续要求 Git 基线。成功读到的 HEAD 或交付快照发生变化时拒绝旧证据。材料读取与重试遵守操作级时限和任务取消信号。日志分别记录重试、基线不可用、必须的 Git 读取失败、交付路径缺失和超时。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主仅向供应商转发冻结材料，宿主按事件冻结策略 V1/V2 校验并提交普通规格的个人报告，仅剩余的待审事件由主审处理。其它 CLI 回退主任务验收。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5817,6 +5817,8 @@
       "source_refs": [
         { "path": "src/extensionHost/loopPlusMainReviewBinding.ts" },
         { "path": "src/extensionHost/loopPlusReviewMaterials.ts" },
+        { "path": "src/extensionHost/loopPlusReviewReceipts.ts", "anchor": "parseCloneReviewReceipts" },
+        { "path": "src/loopPlusDecision.ts", "anchor": "readLoopPlusPersonalReview" },
         { "path": "src/extensionHost/loopPlusGrokReviewTransport.ts", "anchor": "createGrokReviewTransport" },
         { "path": "scripts/fixtures/loop_plus_installed_review.cjs" },
         {
@@ -5861,12 +5863,12 @@
     {
       "id": "plugin.rule.loop_plus_parallel_review_status",
       "name": "Loop+ 群聊展示并行验收能力和活动",
-      "description": "开关开启且当前主模型使用已接入的 CLI 时，任务状态底部显示支持并行验收。活动批次实际运行并行 reviewer 时，任务、成员与验收汇总显示并行验收中。主任务执行验收或裁决时显示验收中。验收计数沿用现有口径。",
+      "description": "开关开启且当前主模型使用已接入的 CLI 时，任务状态底部显示支持并行验收。活动批次实际运行并行 reviewer 时，任务、成员与验收汇总显示并行验收中。主任务执行验收或裁决时显示验收中。面板分别显示交付项数和已启动/计划会话数，并显示回退项数与原因。",
       "status": "active",
       "applies_to": ["plugin.loop_task", "plugin.chat_panel"],
       "source_refs": [
         { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "Loop+ 群聊状态标签" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "isParallelReviewActive" },
+        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "getParallelReviewProgress" },
         { "path": "src/webview/loopGroupChatPanel.ts", "anchor": "renderLoopPlusPanels" }
       ]
     },
@@ -6073,7 +6075,7 @@
     {
       "id": "plugin.rule.loop_plus_failed_repair_and_late_reports",
       "name": "Loop+ 失败返工义务与后到报告交接",
-      "description": "失败验收与新建自动返工义务必须在同一次持久化快照提交；不能仅从旧快照的历史失败推断新义务。普通验收失败由宿主按原逻辑 ID 自动返工。并行验收的 V2 回执可由宿主直接提交，按生效的单次派发上限和实际容量扣除运行、排队和自动返修预留，超额任务保存为等待返修。释放名额、调高配置或重启后由主任务显式选择原 ID。每个返工 attempt 收到自己的个人审查报告；报告按冻结 eventId 单独保存，包含一张合并基础与附加检查的表、失败原因、修改建议和复验方式。兼容会话时自动续接原 session。旧版没有独立审查文件不阻塞：按该事件已保存证据重建个人报告；证据缺失则明确标注，不拆分或转交旧批次公共表。旧版已活动的同 ID 返工仅在子任务记录明确以 continueFromSubtaskId 续接自身时，按紧邻的应返工失败验收补交个人报告；最近失败的 noRepairReason 免返工记录不可回溯绕过，没有活动返工的历史失败不复活。没有兼容会话时保留原子任务指令与个人报告；不兼容或缺失绑定时不假定复用了旧 session。义务仅在原逻辑 ID 的新 attempt 通过准入并持久入队后清除；拒绝、写入失败及其它 ID 成功均不清除。主任务改派返工时沿 replacesAttemptId 确认返工来源，同时向新会话或续接会话交付本次改派指令与最近一次对应的个人报告。修复完成仍需重新验收，再次失败使用最新个人报告。同一逻辑子任务累计四次正式验收失败后，主任务后续每次验收须对照要求、既往个人报告和实际产物诊断理解偏差与失效修复方向；继续失败时将差异证据、失败根因、具体修复和精确复验方法写入该事件个人报告。失败历史按已提交 attempt 推导，不重复计数且不跨子任务合并。义务阻止父任务 completed；从中断恢复只处理显式义务和已明确排队的旧版同 ID 返工，不重扫历史失败。冻结验收请求期间后到的免验收报告先由独立无验收请求读取并仅确认该请求看到的 FIFO 前缀，再恢复原有序验收批次；晚到报告不得由此前请求提前确认。报告消费不绕过澄清、失败熔断或重试上限。",
+      "description": "失败验收与新建自动返工义务必须在同一次持久化快照提交；不能仅从旧快照的历史失败推断新义务。普通验收失败由宿主按原逻辑 ID 自动返工。并行 reviewer 对适用的必要证据缺失直接判失败，给出修改步骤和复验方法。宿主在已提交报告的 attempt 上持久化 parallelReviewed 并通知主任务，按生效的单次派发上限和实际容量扣除运行、排队和自动返修预留，超额任务保存为等待返修。释放名额、调高配置或重启后由主任务显式选择原 ID。每个返工 attempt 收到自己的个人审查报告；报告按冻结 eventId 单独保存，包含一张合并基础与附加检查的表、失败原因、修改建议和复验方式。兼容会话时自动续接原 session。旧版没有独立审查文件不阻塞：按该事件已保存证据重建个人报告；证据缺失则明确标注，不拆分或转交旧批次公共表。旧版已活动的同 ID 返工仅在子任务记录明确以 continueFromSubtaskId 续接自身时，按紧邻的应返工失败验收补交个人报告；最近失败的 noRepairReason 免返工记录不可回溯绕过，没有活动返工的历史失败不复活。没有兼容会话时保留原子任务指令与个人报告；不兼容或缺失绑定时不假定复用了旧 session。义务仅在原逻辑 ID 的新 attempt 通过准入并持久入队后清除；拒绝、写入失败及其它 ID 成功均不清除。主任务改派返工时沿 replacesAttemptId 确认返工来源，同时向新会话或续接会话交付本次改派指令与最近一次对应的个人报告。修复完成仍需重新验收，再次失败使用最新个人报告。同一逻辑子任务累计四次正式验收失败后，负责本轮的并行 reviewer 或普通主审须对照要求、既往验收记录和实际产物诊断理解偏差与失效修复方向；继续失败时将差异证据、失败根因、具体修复和精确复验方法写入该事件个人报告。失败历史按已提交 attempt 推导，不重复计数且不跨子任务合并。义务阻止父任务 completed；从中断恢复只处理显式义务和已明确排队的旧版同 ID 返工，不重扫历史失败。冻结验收请求期间后到的免验收报告先由独立无验收请求读取并仅确认该请求看到的 FIFO 前缀，再恢复原有序验收批次；晚到报告不得由此前请求提前确认。报告消费不绕过澄清、失败熔断或重试上限。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",

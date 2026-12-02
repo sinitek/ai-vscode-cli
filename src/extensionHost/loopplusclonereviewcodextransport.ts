@@ -9,14 +9,16 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { TextDecoder } from "node:util";
-import { CLONE_REVIEW_TIME_MAX_MS, isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
+import { isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
+import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
 const PROMPT_LIMIT = 2 * 1024 * 1024;
 const WIRE_LIMIT = 4 * 1024 * 1024;
-const STARTUP_LIMIT_MS = 8_000;
+const STARTUP_LIMIT_MS = 30_000;
+const FORK_TIMEOUT_MS = 60_000;
 const LOOPBACK = "127.0.0.1";
 const BOOTSTRAP_PROMPT = "Initialize an empty Loop+ reviewer fork. Do not access files or tools; acknowledge with the fixed bootstrap response.";
 const BOOTSTRAP_RESPONSE = "Empty reviewer fork seed initialized.";
@@ -154,7 +156,7 @@ export async function hashCodexReviewExecutable(executable: string, signal?: Abo
 }
 
 export function createCodexReviewTransport(input: CodexReviewBinding,
-  options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
+  options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
     onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
   const binding = Object.freeze({ ...input });
   return {
@@ -167,16 +169,18 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         || route.model !== binding.model || route.thinking !== binding.thinking
         || route.configDigest !== codexReviewConfigDigest(binding)) { reportDiagnostic?.("unverified-route"); return undefined; }
       const startup = within(signal, STARTUP_LIMIT_MS);
-      const lifetime = within(signal, CLONE_REVIEW_TIME_MAX_MS);
+      const lifetime = new AbortController();
+      let forkTimer: NodeJS.Timeout | undefined;
       let scratch: string | undefined;
       let child: ReturnType<typeof spawn> | undefined;
       const token = randomUUID();
       let prompt: string | undefined;
+      let reportCount = 1;
       let answer: string | undefined;
       let relayPhase: "closed" | "seed" | "review" = "closed";
       let stderr = "";
       let probeStage: TransportStep = "verify-executable";
-      const closed = lifetime.controller.signal;
+      const closed = AbortSignal.any([signal, lifetime.signal]);
       const server = createServer((request, response) => {
         void (async () => {
           let relayFailure: ReviewDiagnosticReason = "relay-input-invalid";
@@ -191,7 +195,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             requireMatch(!closed.aborted);
             relayFailure = "provider-response-invalid";
             answer = seed ? BOOTSTRAP_RESPONSE : await responseText(binding, input, effort, closed, options.syntheticUpstream,
-              reason => { relayFailure = reason; });
+              reason => { relayFailure = reason; }, reportCount);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));
@@ -202,16 +206,15 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
           }
         })();
       });
-      server.on("error", () => lifetime.controller.abort());
+      server.on("error", () => lifetime.abort());
       const removeScratch = () => scratch && void rm(scratch, { recursive: true, force: true }).catch(() => undefined);
       closed.addEventListener("abort", () => {
-        lifetime.dispose();
         server.close();
         server.closeAllConnections();
         if (child) { child.stdin?.destroy(); child.kill("SIGKILL"); }
         else { removeScratch(); }
       }, { once: true });
-      const failStartup = () => lifetime.controller.abort();
+      const failStartup = () => lifetime.abort();
       startup.controller.signal.addEventListener("abort", failStartup, { once: true });
       try {
         const executable = await verifiedExecutable(binding, closed);
@@ -338,15 +341,19 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
           && items.length === 2 && items[0].type === "userMessage" && content.length === 1 && content[0].type === "text"
           && content[0].text === BOOTSTRAP_PROMPT && items[1].type === "agentMessage" && items[1].text === BOOTSTRAP_RESPONSE,
           `Unexpected seed history (turns=${turns.length}, items=${items.length})`);
+        // Seed startup is bounded independently of the queued main-runner binding check.
+        startup.dispose();
         probeStage = "thread-fork-binding-check";
         requireMatch(!closed.aborted && await options.beforeFork(closed, reportDiagnostic), "Codex review binding changed before fork");
         requireMatch(!closed.aborted);
         probeStage = "thread-fork";
+        forkTimer = setTimeout(() => lifetime.abort("fork-timeout"), FORK_TIMEOUT_MS);
         send({ id: 4, method: "thread/fork", params: { threadId: seedId, lastTurnId: String(seedTurnId), excludeTurns: true, cwd: scratch,
           model: binding.model, modelProvider: provider,
           serviceTier: binding.serviceTier, approvalPolicy: "never", sandbox: "read-only", ephemeral: true,
           config: { model_reasoning_effort: effort } } });
         const forked = await reply(4);
+        clearTimeout(forkTimer);
         probeStage = "thread-fork-validate";
         const thread = record(forked.thread);
         const policy = record(forked.sandbox);
@@ -355,13 +362,12 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
           && thread.forkedFromId === seedId && thread.ephemeral === true && thread.path === null && thread.cwd === scratch && forked.cwd === scratch
           && forked.approvalPolicy === "never" && policy.type === "readOnly" && policy.networkAccess === false
           && Array.isArray(forked.instructionSources) && forked.instructionSources.length === 0
-          && forked.model === binding.model && forked.modelProvider === provider && forked.reasoningEffort === effort);
-        startup.dispose();
+          && forked.modelProvider === provider && forked.reasoningEffort === effort);
         let used = false;
         return {
           sessionId, route: Object.freeze({ ...route }), confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral",
           approvals: "never", dispose: failStartup,
-          async *finalResponse(inputPrompt, reviewSignal) {
+          async *finalResponse(inputPrompt, reviewSignal, count = 1) {
             let reviewStage: TransportStep = "review-turn-start";
             if (used || closed.aborted || reviewSignal.aborted || Buffer.byteLength(inputPrompt) > PROMPT_LIMIT) {
               if (!reviewSignal.aborted && !signal.aborted) reportDiagnostic?.(reviewStage);
@@ -371,6 +377,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             reviewSignal.addEventListener("abort", failStartup, { once: true });
             try {
               prompt = inputPrompt;
+              reportCount = count;
               relayPhase = "review";
               answer = undefined;
               send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],
@@ -415,13 +422,14 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       } catch (error) {
         if (!signal.aborted) {
           reportDiagnostic?.(probeStage);
-          if (startup.controller.signal.aborted) reportDiagnostic?.("timeout");
+          if (startup.controller.signal.aborted || closed.reason === "fork-timeout") reportDiagnostic?.("timeout");
         }
         options.onProbeError?.({ error, stderr, stage: probeStage });
         failStartup();
         if (!child) { removeScratch(); }
         return undefined;
       } finally {
+        clearTimeout(forkTimer);
         startup.dispose();
       }
     },
