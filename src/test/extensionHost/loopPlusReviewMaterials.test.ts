@@ -25,14 +25,25 @@ test("local preview scope follows selected output and ordinary user paths", () =
   }
 });
 
-test("fresh Grok file delivery waits for Git within the batch deadline and cancels a pending read", { skip: process.platform === "win32" }, async t => {
+test("Grok file delivery retries Git failures and tolerates a ten-second read within the batch deadline", { skip: process.platform === "win32" }, async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-grok-git-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
   execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "baseline"]);
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "git"), '#!/bin/sh\nsleep 1\nPATH="${PATH#*:}" exec git "$@"\n', { mode: 0o700 });
+  const shim = join(bin, "git");
+  const attempts = join(root, ".git", "review-attempts");
+  writeFileSync(shim, [
+    "#!/bin/sh",
+    'ledger="$3/.git/review-attempts"',
+    'printf "read\\n" >> "$ledger"',
+    'count=$(wc -l < "$ledger")',
+    '[ "$count" -lt 3 ] && exit 128',
+    '[ "$count" -eq 3 ] && sleep 10',
+    'PATH="${PATH#*:}" exec git "$@"',
+    "",
+  ].join("\n"), { mode: 0o700 });
   const oldPath = process.env.PATH!;
   process.env.PATH = bin + ":" + oldPath;
   t.after(() => { process.env.PATH = oldPath; });
@@ -63,15 +74,41 @@ test("fresh Grok file delivery waits for Git within the batch deadline and cance
   const observe = (request: typeof input) => service.observeVersion(request, owner, task, root, reason => reasons.push(reason));
   assert.equal(await observe(input), true, reasons.join(", "));
   assert.match(service.readApprovedMaterial(input, owner, task, root)!.snapshot.materials[0].evidence[1].text, /tmp\/bubble_sort\.py/u);
+  assert.deepEqual(reasons.splice(0), ["material-git-retry", "material-git-retry"]);
+  assert.equal(readFileSync(attempts, "utf8"), "read\n".repeat(4));
+
+  writeFileSync(shim, "#!/bin/sh\nexec sleep 10\n");
   const stop = new AbortController();
   const cancelled = observe({ ...input, signal: stop.signal });
   setTimeout(() => stop.abort(), 50);
   assert.equal(await cancelled, false);
-  assert.equal(await observe({ ...input, expiresAt: Date.now() + 100, signal: new AbortController().signal }), false);
-  writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 128\n");
-  assert.equal(await observe(input), false);
+
+  writeFileSync(shim, '#!/bin/sh\nprintf "failed\\n" >> "$3/.git/review-attempts"\nexit 128\n');
+  assert.equal(await observe({ ...input, expiresAt: Date.now() + 150, signal: new AbortController().signal }), false);
+  assert.deepEqual(reasons.splice(0), ["cancelled", "timeout"]);
+  assert.equal(readFileSync(attempts, "utf8"), "read\n".repeat(4) + "failed\n");
+
+  assert.equal(await observe(input), true, "an ordinary frozen delivery can be rechecked during a Git outage");
+  assert.ok(service.readApprovedMaterial(input, owner, task, root));
+  assert.deepEqual(reasons.splice(0), ["material-git-retry", "material-git-retry", "material-git-unavailable"]);
+  assert.equal(readFileSync(attempts, "utf8"), "read\n".repeat(4) + "failed\n".repeat(4));
+
+  const noGit = { ...input, signal: new AbortController().signal };
+  process.env.PATH = join(root, "missing-bin");
+  assert.equal(await observe(noGit), true, "missing Git executable still freezes an ordinary delivery");
+  assert.deepEqual(reasons.splice(0), ["material-git-unavailable"]);
+  assert.equal(await observe(noGit), true, "no subsequent Git call is required for this snapshot");
+  assert.deepEqual(reasons, []);
+  assert.ok(service.readApprovedMaterial(noGit, owner, task, root));
+
+  process.env.PATH = oldPath;
+  execFileSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "replacement"]);
+  assert.equal(await observe(input), false, "a successfully read, different HEAD invalidates the original snapshot");
   assert.equal(service.readApprovedMaterial(input, owner, task, root), undefined);
-  assert.deepEqual(reasons, ["cancelled", "timeout", "material-git-read-failed"]);
+  writeFileSync(join(root, writeFiles[0]), "changed after the directory-based freeze");
+  assert.equal(await observe(noGit), false, "directory-based verification still detects a changed delivery");
+  assert.equal(service.readApprovedMaterial(noGit, owner, task, root), undefined);
+  assert.deepEqual(reasons, ["material-drift", "material-drift"]);
 });
 
 test("cold recovery freezes nine confirmed deliveries including temporary paths, large files and legacy sessions", async t => {
@@ -279,7 +316,16 @@ for (const mode of ["verified", "missing", "old-attempt", "sensitive", "symlink"
       assert.equal(await observe(), false);
       assert.equal(read(), undefined);
       const next = { ...request, signal: new AbortController().signal };
-      if (modules) return assert.equal(await observe(next), false);
+      if (modules) {
+        assert.equal(await observe(next), false, "a known different HEAD invalidates the granted module baseline");
+        git("symbolic-ref", "HEAD", "refs/heads/unborn");
+        const withoutBase = { ...request, signal: new AbortController().signal };
+        assert.equal(await observe(withoutBase), true);
+        const materials = read(withoutBase)!.snapshot.materials;
+        assert.ok(materials.every(material => material.criteria.every(criterion => !criterion.id.startsWith("public-contract-"))));
+        assert.ok(materials.every(material => material.evidence[1].text.includes("非空 UTF-8 文本")));
+        return;
+      }
       assert.equal(await observe(next), true);
       assert.ok(read(next));
       writeFileSync(join(root, "alpha.md"), "modified");

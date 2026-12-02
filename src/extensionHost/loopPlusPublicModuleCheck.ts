@@ -1,25 +1,46 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { devNull } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeReviewPath } from "../loopPlusReviewScope";
 
-export class ReviewGitReadError extends Error {}
+const gitReadAttemptMs = 12_000;
+const gitReadRetryDelaysMs = [250, 750];
+const transientSpawnErrors = new Set(["EAGAIN", "EBUSY", "EINTR", "EMFILE", "ENFILE", "ETIMEDOUT"]);
 
-export async function readReviewGit(root: string, args: string[], maxBuffer: number, signal: AbortSignal): Promise<Buffer> {
-  try {
-    const { stdout } = await promisify(execFile)("git", ["--no-replace-objects", "-C", root, ...args], {
-      env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
-      signal, maxBuffer, encoding: "buffer", windowsHide: true,
-    });
-    return stdout;
-  } catch {
-    throw new ReviewGitReadError("Cannot read review baseline");
+export class ReviewGitReadError extends Error {
+  constructor(readonly timedOut = false) {
+    super("Cannot read review baseline");
   }
 }
 
-export async function committedText(root: string, base: string, path: string, signal: AbortSignal): Promise<string> {
-  const stdout = await readReviewGit(root, ["cat-file", "blob", `${base}:${path}`], LOOP_PLUS_REVIEW_MAX_FILE_BYTES, signal);
+export async function readReviewGit(root: string, args: string[], maxBuffer: number, signal: AbortSignal, onRetry?: () => void): Promise<Buffer> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      const { stdout } = await promisify(execFile)("git", ["--no-replace-objects", "-C", root, ...args], {
+        env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull },
+        signal, timeout: gitReadAttemptMs, killSignal: "SIGKILL", maxBuffer, encoding: "buffer", windowsHide: true,
+      });
+      signal.throwIfAborted();
+      return stdout;
+    } catch (error) {
+      signal.throwIfAborted();
+      const failure = error as ExecFileException;
+      const timedOut = failure.killed === true && failure.signal === "SIGKILL";
+      // Git shares exit codes between temporary read failures and permanent repository errors.
+      const retryable = timedOut || typeof failure.code === "number" || transientSpawnErrors.has(String(failure.code));
+      if (!retryable || attempt >= gitReadRetryDelaysMs.length) throw new ReviewGitReadError(timedOut);
+    }
+    await delay(gitReadRetryDelaysMs[attempt], undefined, { signal });
+    signal.throwIfAborted();
+    onRetry?.();
+  }
+}
+
+export async function committedText(root: string, base: string, path: string, signal: AbortSignal, onRetry?: () => void): Promise<string> {
+  const stdout = await readReviewGit(root, ["cat-file", "blob", `${base}:${path}`], LOOP_PLUS_REVIEW_MAX_FILE_BYTES, signal, onRetry);
   const text = new TextDecoder("utf-8", { fatal: true }).decode(stdout);
   if (!isLoopPlusReviewText(text)) throw new Error("unsupported baseline");
   return text;

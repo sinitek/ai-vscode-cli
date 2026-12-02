@@ -1,5 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
+import { setTimeout as delay } from "node:timers/promises";
 import {
   createLoopPlusOrchestrationHost,
   type LoopPlusAttemptRequest,
@@ -155,7 +156,7 @@ function acceptance(request: LoopPlusMainRequest): string {
 }
 
 async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-material" | "startup-failed" | "failure" | "route-drift" | "timeout" | "mixed-attempts" | "active-sibling" = "verified",
-  options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion"> & {
+  options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "timeoutMs"> & {
     cli?: "codex" | "grok"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
   } = {}) {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
@@ -630,6 +631,31 @@ test("a slow dispatch window leaves the full execution budget for the frozen rev
   assert.match(env.mainCalls[1].request.modelPrompt, evidenceLine);
   assert.deepEqual(env.mainCalls[1].request.reviewEventIds, env.eventIds);
   assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["reports-read"]);
+});
+
+test("the review deadline cancels material verification after reviewers return", async (context) => {
+  let bindings = 0;
+  const confirmed = deferred<AbortSignal>();
+  const env = await hostFixture("verified", {
+    timeoutMs: 250,
+    awaitRouteVerification: async () => { bindings += 1; return true; },
+    observeVersion: async ({ signal }) => {
+      if (bindings < 2) return true;
+      confirmed.resolve(signal);
+      await delay(10_000, undefined, { signal });
+      return true;
+    },
+  });
+  context.after(env.stop);
+  env.mainCalls[0].respond(acceptance(env.mainCalls[0].request));
+  env.responses.resolve();
+  const signal = await Promise.race([confirmed.promise, delay(1000).then(() => assert.fail("Missing receipt verification"))]);
+  for (let attempt = 0; attempt < 100 && !signal.aborted; attempt += 1) await delay(10);
+  assert.equal(signal.reason, "clone-review-deadline");
+  await until(() => env.mainCalls.length === 2, "main fallback after receipt verification times out");
+  checkRequest(env.mainCalls[1].request, env.eventIds, env.reportEventId);
+  assert.doesNotMatch(env.mainCalls[1].request.modelPrompt, evidenceLine);
+  assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["timeout"]);
 });
 
 test("host stop cancels all reviewers and rejects their late receipts", async (context) => {

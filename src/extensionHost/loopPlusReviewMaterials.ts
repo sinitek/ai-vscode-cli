@@ -25,6 +25,7 @@ const PERMIT_MAX_AGE_MS = 10 * 60_000;
 const MAX_PERMITS = 32;
 const MAX_FILES = 12;
 const MAX_REVIEWER_INPUT_BYTES = 96 * 1024;
+const OPTIONAL_GIT_READ_MS = 15_000;
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const digest = (value: unknown) => sha(JSON.stringify(value));
 const stat = (file: string) => lstat(file, { bigint: true });
@@ -38,6 +39,7 @@ type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; scope: readon
   completed: Map<string, { attemptId: string; items: readonly LocalReviewFile[]; readOnlyDelivery: boolean }> }>;
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
+type ReportDiagnostic = (reason: ReviewDiagnosticReason) => void;
 
 function materialReadSignal(owner?: AbortSignal, expiresAt?: number): AbortSignal {
   const remaining = expiresAt === undefined ? CLONE_REVIEW_TIME_MAX_MS : Math.max(0, Math.min(CLONE_REVIEW_TIME_MAX_MS, expiresAt - Date.now()));
@@ -45,23 +47,33 @@ function materialReadSignal(owner?: AbortSignal, expiresAt?: number): AbortSigna
   return owner ? AbortSignal.any([owner, deadline]) : deadline;
 }
 
-async function head(root: string, signal: AbortSignal): Promise<string> {
-  const stdout = await readReviewGit(root, ["rev-parse", "--show-toplevel", "HEAD"], 8192, signal);
-  const result = stdout.toString("utf8").trimEnd().split(/\r?\n/u);
-  if (result.length !== 2 || await realpath(result[0]) !== root || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(result[1])) throw new ReviewGitReadError("invalid review base");
-  return result[1];
+async function workspaceIdentity(root: string): Promise<string> {
+  const directory = await stat(root);
+  if (!directory.isDirectory() || await realpath(root) !== root) throw new Error("invalid review root");
+  return directoryId(directory);
 }
 
-async function workspaceVersion(root: string, signal: AbortSignal): Promise<string> {
+async function workspaceHead(root: string, signal: AbortSignal, report?: ReportDiagnostic, required = false): Promise<string | undefined> {
   try {
-    await stat(join(root, ".git"));
+    try {
+      await stat(join(root, ".git"));
+    } catch (error) {
+      if (!required && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw new ReviewGitReadError();
+    }
+    const readSignal = required ? signal : AbortSignal.any([signal, AbortSignal.timeout(OPTIONAL_GIT_READ_MS)]);
+    const stdout = await readReviewGit(root, ["rev-parse", "--show-toplevel", "HEAD"], 8192, readSignal, () => report?.("material-git-retry"));
+    const result = stdout.toString("utf8").trimEnd().split(/\r?\n/u);
+    if (result.length !== 2 || await realpath(result[0]) !== root || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(result[1])) {
+      throw new ReviewGitReadError();
+    }
+    return result[1];
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const directory = await stat(root);
-    if (!directory.isDirectory() || await realpath(root) !== root) throw new Error("invalid review root");
-    return `directory:${directoryId(directory)}`;
+    signal.throwIfAborted();
+    if (required) throw error;
+    report?.("material-git-unavailable");
+    return undefined;
   }
-  return head(root, signal);
 }
 
 function safeDeclaredFile(path: string): boolean {
@@ -145,7 +157,8 @@ type RecoveryHistory = {
 
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
   const permits = new Map<string, Permit>();
-  const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>; current: (signal: AbortSignal) => Promise<boolean>;
+  const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
+    current: (signal: AbortSignal, report?: ReportDiagnostic) => Promise<boolean>;
     planId: string; deliveryDigests: readonly string[]; probes: number }>();
   const attempted = new WeakSet<AbortSignal>();
 
@@ -192,7 +205,8 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       scope = [...scopedFiles.values()];
       if (scope.length > MAX_FILES) return;
       const readSignal = materialReadSignal(signal);
-      const base = await head(root, readSignal);
+      const base = await workspaceHead(root, readSignal);
+      if (!base) return;
       const manifest = await committedText(root, base, "package.json", readSignal);
       if (manifest !== observed.buffer.toString("utf8") || !await observed.stillCurrent() || signal?.aborted || permits.get(task.id) !== permit) return;
       permits.set(task.id, { ...permit, contract: { base, manifest }, scope });
@@ -305,7 +319,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
   }
 
   async function observeVersion(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string,
-    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void): Promise<boolean> {
+    reportDiagnostic?: ReportDiagnostic): Promise<boolean> {
     const reject = (reason: ReviewDiagnosticReason): false => {
       reportDiagnostic?.(reason);
       return false;
@@ -314,6 +328,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     const permit = boundPermit(request, owner, task, root, reportDiagnostic, !attempted.has(request.signal));
     if (!permit) return false;
     const readSignal = materialReadSignal(request.signal, request.expiresAt);
+    const onRetry = () => reportDiagnostic?.("material-git-retry");
     try {
       const plan = task.loopPlusAcceptancePlan;
       const planId = digest(plan ?? null);
@@ -353,15 +368,16 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       if (cached) {
         const currentDeliveryDigests = deliveries.map(delivery => digest(delivery!.detail ?? null));
         if (++cached.probes <= 7 && isDeepStrictEqual(currentDeliveryDigests, cached.deliveryDigests)
-          && readApprovedMaterial(request, owner, task, root) && await cached.current(readSignal)) return true;
+          && readApprovedMaterial(request, owner, task, root) && await cached.current(readSignal, reportDiagnostic)) return true;
         frozen.delete(request.signal);
         return reject(cached.probes > 7 ? "material-probe-limit" : "material-drift");
       }
       if (attempted.has(request.signal)) return reject("duplicate");
       attempted.add(request.signal);
-      const groups = deliveries.map(delivery => delivery!.files);
-      if (await realpath(root) !== root) return reject("material-drift");
-      const base = await workspaceVersion(root, readSignal);
+      const directory = await workspaceIdentity(root);
+      const base = await workspaceHead(root, readSignal, reportDiagnostic);
+      const groups = deliveries.map(delivery => delivery!.files.map(file =>
+        !base && file.check === "public-esm" ? localFileCheck(file.path) : file));
       const paths = groups.flat().map(item => item.path.toLowerCase());
       if (new Set(paths).size !== paths.length || groups.some(group => group.length > MAX_FILES)) return reject("material-limit");
       const needsContract = groups.some(group => group.some(item => item.check === "public-esm"));
@@ -379,10 +395,15 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
         return assignment.map(() => budget);
       });
       if (groupBudgets.some(budget => budget.remaining < 0)) return reject("material-limit");
-      const codeStateDigest = digest([randomBytes(24).toString("hex"), base, permit.scope,
+      const codeStateDigest = digest([randomBytes(24).toString("hex"), directory, base, permit.scope,
         observed.map(file => [file.allowed.path, sha(file.buffer)]), deliveries.map(delivery => delivery!.detail ?? null)]);
-      const current = async (signal: AbortSignal) => {
-        if (await workspaceVersion(root, signal) !== base || !(await Promise.all(observed.map(file => file.stillCurrent()))).every(Boolean)
+      const current = async (signal: AbortSignal, report?: ReportDiagnostic) => {
+        if (base) {
+          const liveBase = await workspaceHead(root, signal, report, needsContract);
+          if (liveBase !== undefined && liveBase !== base) return false;
+        }
+        signal.throwIfAborted();
+        if (await workspaceIdentity(root) !== directory || !(await Promise.all(observed.map(file => file.stillCurrent()))).every(Boolean)
           || boundPermit(request, owner, task, root) !== permit) return false;
         const live = task.loopPlus as LoopPlusSchedulerSnapshot;
         const details = new Map([live.currentReview, ...live.reviewQueue].flatMap(item => item ? [[item.eventId, item.detail] as const] : []));
@@ -407,8 +428,8 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
           for (const [fileIndex, file] of inputs[index].entries()) {
               const input = file.buffer;
               const id = `check-${fileIndex + 1}`;
-              if (file.allowed.check === "public-esm") {
-                const before = await committedText(root, base, file.allowed.path, readSignal);
+              if (file.allowed.check === "public-esm" && base) {
+                const before = await committedText(root, base, file.allowed.path, readSignal, onRetry);
                 groupBudgets[index].remaining -= Buffer.byteLength(before);
                 if (!isolated || groupBudgets[index].remaining < 0) return reject("material-limit");
                 if (before === input.toString("utf8")) return reject("material-drift");
@@ -435,7 +456,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
           }
           materials.push({ event, criteria, evidence });
         }
-        if (!await current(readSignal)) return reject("material-drift");
+        if (!await current(readSignal, reportDiagnostic)) return reject("material-drift");
         const approval = { parentTaskId: task.id, route: request.route, codeStateDigest, snapshot: { id: codeStateDigest, materials } };
         frozen.set(request.signal, { request, approval, current, planId, permit,
           deliveryDigests: Object.freeze(deliveries.map(delivery => digest(delivery!.detail ?? null))), probes: 2 });
@@ -447,7 +468,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       frozen.delete(request.signal);
       if (request.signal.aborted) return reject("cancelled");
       if (readSignal.aborted) return reject("timeout");
-      if (error instanceof ReviewGitReadError) return reject("material-git-read-failed");
+      if (error instanceof ReviewGitReadError) return reject(error.timedOut ? "timeout" : "material-git-read-failed");
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return reject("material-path-missing");
       return reject("material-read-failed");
     }

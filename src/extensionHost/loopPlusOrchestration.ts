@@ -2693,7 +2693,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       let cause: ReviewDiagnosticReason = "material-missing";
       try {
         if (await capability.observeVersion({ parentTaskId, reviewRunId, events, route, expiresAt, signal }, owner, code => {
-          cause = code;
+          if (code === "material-git-retry" || code === "material-git-unavailable") diagnostics.record("freeze", code, events.length);
+          else cause = code;
         })) return true;
       } catch { cause = "material-read-failed"; }
       diagnostics.record("freeze", cause, events.length);
@@ -2839,6 +2840,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           },
           confirmReports: capability.observeVersion && (async () => {
             if (!received) return;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              received = undefined;
+              abort.abort("clone-review-deadline");
+              return;
+            }
+            const timer = setTimeout(() => abort.abort("clone-review-deadline"), remaining);
             try {
               const bindingRefreshed = !capability.awaitRouteVerification || await verifyBinding(capability.awaitRouteVerification);
               if (bindingRefreshed === false || !isCurrent(received.request) || !await observe(input)) {
@@ -2849,6 +2857,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               received = undefined;
               reason = "failed";
               abort.abort(fallbackAbort);
+            } finally {
+              clearTimeout(timer);
             }
           }),
           readEvidence() {
