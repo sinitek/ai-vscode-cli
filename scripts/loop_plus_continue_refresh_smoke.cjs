@@ -224,6 +224,12 @@ for (const [width, colorScheme, badgeBackground, badgeForeground, errorForegroun
     await deliver(buildLoopGroupChatPanelContentPatch(project("acceptance_passed"), 3));
     await page.waitForFunction(() => document.querySelector('.loop-plus-status-tag[data-loop-plus-count="acceptance_failed"]')?.textContent === "验收失败 0");
     assert.equal(await background(failed), emptyBackground);
+    await deliver(buildLoopGroupChatPanelContentPatch(project("waiting_repair"), 4));
+    await page.waitForFunction(() => document.querySelector('[data-loop-plus-count="waiting_repair"]')?.textContent === "等待返修 1");
+    assert.equal(await page.locator(".member-status-pending").filter({ hasText: "等待返修" }).count(), 1);
+    await deliver(buildLoopGroupChatPanelContentPatch(project("repairing"), 5));
+    await page.waitForFunction(() => document.querySelector('[data-loop-plus-count="repairing"]')?.textContent === "修复中 1");
+    assert.equal(await summary.locator('[data-loop-plus-count="waiting_repair"]').textContent(), "等待返修 0");
     assert.equal(await page.locator("html").getAttribute("data-status-smoke"), "original");
   });
 }

@@ -25,6 +25,7 @@ function submit(
   scheduler: ReturnType<typeof createLoopPlusScheduler>,
   eventIds: readonly string[],
   requested: "passed" | "failed" | readonly RequestedReview[] = "passed",
+  verifiedBatch?: Parameters<typeof scheduler.submitReviewBatch>[2],
 ) {
   const reviews: readonly RequestedReview[] = typeof requested === "string"
     ? eventIds.map((eventId) => ({ eventId, acceptance: requested as RequestedReview["acceptance"] }))
@@ -58,8 +59,57 @@ function submit(
       ...(effectiveFailure ? { repairGuidance: "修复未通过的高优先级条件并复验。" } : {}),
     };
   });
-  return scheduler.submitReviewBatch(eventIds, verdicts);
+  return scheduler.submitReviewBatch(eventIds, verdicts, verifiedBatch);
 }
+
+test("verified failures share capacity with running, queued and already owed repairs", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  function finish(id: string) {
+    scheduler.dispatch([task(id)]);
+    scheduler.finish({ subtaskId: id, attemptId: id + "-1", outcome: "completed" });
+  }
+  finish("ordinary");
+  assert.ok(submit(scheduler, [event("ordinary")], [{ eventId: event("ordinary"), acceptance: "failed", repairRequired: true }]).ok);
+  for (const id of ["a", "b", "c"]) finish(id);
+  scheduler.requeueCurrentReview();
+  const ids = scheduler.prepareReviewBatch(4, () => true).items.map(item => item.eventId);
+  scheduler.dispatch([task("running"), task("queued")]);
+  const before = scheduler.snapshot();
+  assert.equal(before.running.length, 1);
+  assert.equal(before.pending.length, 1);
+  for (const [limit, automatic] of [[3, 0], [4, 1], [5, 2]]) {
+    const restored = createLoopPlusScheduler({ snapshot: before });
+    const failed = ids.map(eventId => ({ eventId, acceptance: "failed" as const, repairRequired: true as const }));
+    assert.ok(submit(restored, ids, failed, { eventIds: ids, repairLimit: limit }).ok);
+    const owners = () => restored.snapshot().seenAttempts.filter(item => item.repairDispatch).map(item => item.repairDispatch);
+    assert.deepEqual(owners(), ids.map((_, i) => i < automatic ? "parallel" : "main"));
+    assert.ok(submit(restored, ids, failed, { eventIds: ids, repairLimit: 20 }).ok);
+    assert.equal(restored.deferExcessParallelRepairs(20), false);
+    assert.deepEqual(owners(), ids.map((_, i) => i < automatic ? "parallel" : "main"));
+    assert.equal(restored.deferExcessParallelRepairs(2), automatic > 0);
+    assert.deepEqual(owners(), ["main", "main", "main"]);
+    assert.ok(restored.getCompletionBlockers().includes("repair_required"));
+  }
+});
+
+test("a verified subset cannot consume a dependent ahead of its unresolved prerequisite", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  scheduler.dispatch([task("base")]);
+  scheduler.finish({ subtaskId: "base", attemptId: "base-1", outcome: "completed" });
+  assert.ok(submit(scheduler, [event("base")]).ok);
+  scheduler.dispatch([task("child", "child-1", ["base"]), task("independent")]);
+  scheduler.dispatch([task("base", "base-2")]);
+  for (const [id, attemptId] of [["child", "child-1"], ["base", "base-2"], ["independent", "independent-1"]]) {
+    scheduler.finish({ subtaskId: id, attemptId, outcome: "completed" });
+  }
+  scheduler.requeueCurrentReview();
+  const ids = scheduler.prepareReviewBatch(4, () => true).items.map(item => item.eventId);
+  const batch = { eventIds: ids, repairLimit: 2 };
+  assert.equal(submit(scheduler, [event("child")], "passed", batch).ok, false);
+  assert.equal(submit(scheduler, [event("independent")], "passed", { ...batch, eventIds: ids.slice(1) }).ok, false);
+  assert.ok(submit(scheduler, [event("independent")], "passed", batch).ok);
+  assert.deepEqual(scheduler.snapshot().frozenCloneReviewEventIds, [event("base", "base-2"), event("child")]);
+});
 
 test("accepts forward references in a batch and keeps dependency-blocked work pending while independent work fills capacity", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });

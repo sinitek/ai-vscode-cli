@@ -139,6 +139,7 @@ function loopPlusSubtaskStatus(projection: LoopPlusPanelProjection, subtaskId: s
   const pending = projection.pending.find((item) => item.subtaskId === subtaskId);
   if (pending) return "pending";
   const attempts = projection.seenAttempts.filter((item) => item.subtaskId === subtaskId);
+  if (attempts.at(-1)?.waitingRepair) return "waiting_repair";
   return resolveLoopPlusTerminalRoster(attempts.map((item) => ({
     attemptId: item.attemptId,
     disposition: item.disposition,

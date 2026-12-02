@@ -86,15 +86,15 @@ async function startResponsesProvider(review, rejectRequest) {
     close: () => new Promise(resolve => server.close(resolve)) };
 }
 
-async function waitForPanelCount(panel, count) {
+async function waitForPanel(panel, matches, description) {
   const deadline = Date.now() + 10000;
   let seen;
   do {
     seen = await panel.read();
-    if (seen.members.length === count) return seen;
+    if (matches(seen)) return seen;
     await new Promise(resolve => setTimeout(resolve, 50));
   } while (Date.now() < deadline);
-  throw new Error("Group chat did not show " + count + " active reviewers: " + JSON.stringify(seen));
+  throw new Error("Group chat did not show " + description + ": " + JSON.stringify(seen));
 }
 
 async function openReviewPanel(session) {
@@ -130,6 +130,11 @@ async function openReviewPanel(session) {
           row.getBoundingClientRect().width > 0 && row.querySelector(".member-meta")?.innerText.includes("并行验收中")
         ).map(row => row.querySelector(".member-name").innerText),
         count: document.querySelector('[data-loop-plus-count="reviewing"]')?.innerText,
+        waiting: document.querySelector('[data-loop-plus-count="waiting_repair"]')?.innerText,
+        repairing: document.querySelector('[data-loop-plus-count="repairing"]')?.innerText,
+        waitingMembers: Array.from(document.querySelectorAll(".roster-member-row")).filter(row =>
+          row.querySelector(".member-status-pending")?.textContent === "等待返修"
+        ).map(row => row.querySelector(".member-name").innerText),
         activity: document.querySelector('[data-loop-plus-field="activity"]')?.innerText,
       })`),
       async screenshot(file) {
@@ -149,11 +154,13 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   const readEnabled = () => settings.readToolSettings().loopPlusCloneReviewEnabled !== false;
   assert.equal(readEnabled(), mode !== "disabled");
   if (mode !== "disabled") assert.equal(settings.readToolSettings().loopPlusCloneReviewEnabled, undefined);
-  const runsReviewer = mode === "success" || mode === "code-drift" || mode === "provider-rejected";
+  const checkQuota = mode === "repair-limit";
+  const runsReviewer = checkQuota || mode === "success" || mode === "code-drift" || mode === "provider-rejected";
   const eligible = runsReviewer || mode === "fork-denied";
   const slots = singleSlot ? 1 : 3;
   const fullBatch = !singleSlot && mode === "success";
-  const itemCount = singleSlot ? 1 : fullBatch ? 9 : 4;
+  const itemCount = singleSlot ? 1 : fullBatch ? 9 : checkQuota ? 5 : 4;
+  let dispatchLimit = 10;
   const approved = new Map();
   const diagnostics = [];
   const outbound = [];
@@ -174,7 +181,10 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     assert.equal(model, binding.model);
     assert.equal(effort, binding.thinking);
     assert.ok(materials.length > 0 && materials.length <= 3);
-    for (const material of materials) assert.deepEqual(material, approved.get(material.event.eventId));
+    for (const material of materials) {
+      const criteria = material.criteria.map(({ id, text }) => ({ id, text }));
+      assert.deepEqual({ ...material, criteria }, approved.get(material.event.eventId));
+    }
     assert.doesNotMatch(prompt, /SYNTHETIC_PROTOCOL_ROOT|SYNTHETIC_DELIVERY|\.md\b|\.ts\b/u);
     const assigned = materials.map(material => material.event.eventId);
     assignments.push(assigned);
@@ -183,11 +193,11 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     if (assignments.length === slots) {
       if (mode === "code-drift") codeStateDigest = digest("synthetic-code-state-changed");
       if (panel) {
-        const seen = await waitForPanelCount(panel, 9);
-        assert.equal(new Set(seen.members).size, 9, JSON.stringify(seen));
-        assert.match(seen.count, /并行验收中\s*9/u);
+        const seen = await waitForPanel(panel, state => state.members.length === itemCount, itemCount + " active reviewers");
+        assert.equal(new Set(seen.members).size, itemCount, JSON.stringify(seen));
+        assert.equal(seen.count, "并行验收中 " + itemCount);
         panelEvidence = seen;
-        if (process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE) {
+        if (!checkQuota && process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE) {
           await panel.screenshot(path.join(path.dirname(process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE), recover ? "recovered-parallel-review.png" : "parallel-review.png"));
         }
       }
@@ -200,7 +210,11 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       if (signal.aborted) cancel();
     });
     return { model, effort, text: JSON.stringify(materials.map(material => ({ parentTaskId, reviewRunId, snapshotId, ...material.event,
-      verdict: "fail", checks: [{ criterionId: "synthetic-check", verdict: "fail", evidenceIds: ["synthetic-test"] }],
+      verdict: "fail", checks: checkQuota ? material.criteria.map(({ id }) => id === "contracts"
+        ? { criterionId: id, verdict: "fail", evidenceIds: ["synthetic-test"],
+            ratings: [["fail", "synthetic-test", "返回值缺少约定字段", ["core_correctness_contracts"]]] }
+        : { criterionId: id, verdict: "inconclusive", evidenceIds: [] })
+        : [{ criterionId: "synthetic-check", verdict: "fail", evidenceIds: ["synthetic-test"] }],
     }))) };
   }
   const checkedReview = async (request) => {
@@ -225,10 +239,11 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   };
   let bindingLost = false;
   const makeSession = () => createSession({
-    maxConcurrency: 10, decisionSubtaskMax: () => 10,
+    maxConcurrency: checkQuota ? undefined : 10, decisionSubtaskMax: () => dispatchLimit,
     onMainActivityChange: () => panel?.update(),
     appendSubtaskChat: (_target, notice) => { groupChat.push(notice); },
     cloneReview: {
+      ...(checkQuota ? { observeVersion: true } : {}),
       diagnosticSink(event, fields) {
         diagnostics.push({ event, fields });
         return logger.logEssential(event, fields);
@@ -247,6 +262,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
         if (mode === "unsupported" || owner.taskId !== task.id || owner.target.tabId !== session.fixture.target.tabId
           || owner.target.sessionId !== route.mainSessionId) return undefined;
         return { taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" }, transport: reviewTransport,
+          ...(checkQuota ? { observeVersion: async () => true } : {}),
           readApprovedMaterial(input) {
             const queue = [task.loopPlus.currentReview, ...task.loopPlus.reviewQueue];
             const materials = input.events.map(({ eventId, attemptId }) => queue.some((item) => item?.eventId === eventId
@@ -276,12 +292,16 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     }
     const events = [];
     const attempts = new Map();
+    const criteria = checkQuota
+      ? require(path.join(process.env.LOOP_PLUS_PROTOCOL_REGRESSION_DIST, "loopPlusAcceptancePlan")).LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
+        .map(name => ({ id: name.replace(/ /gu, "-"), text: name }))
+      : [{ id: "synthetic-check", text: "The approved fixture test must pass." }];
     for (const subtaskId of queued) {
       const { eventId, attemptId } = finishDelivery(session, subtaskId);
       events.push(eventId);
       attempts.set(eventId, attemptId);
       if (eligible) approved.set(eventId, Object.freeze({ event: Object.freeze({ eventId, subtaskId, attemptId }),
-        criteria: Object.freeze([Object.freeze({ id: "synthetic-check", text: "The approved fixture test must pass." })]),
+        criteria: Object.freeze(criteria),
         evidence: Object.freeze([Object.freeze({ id: "synthetic-test", kind: "test", text: "Synthetic failed assertion." })]),
       }));
       if (anchorTurn) await waitUntil(() => snapshotOf(session).reviewQueue.some((item) => item.eventId === eventId), `${subtaskId} completion`);
@@ -289,13 +309,36 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     if (recover) {
       // Hold the pre-review dispatch window so we can restart after the FIFO is persisted.
       assert.ok(session.fixture.adapter.host().submitUserMessage(taskRecord(session).id, "核对这批交付后再继续。"));
-    } else if (fullBatch) {
+    } else if (fullBatch || checkQuota) {
       panel = await openReviewPanel(session);
     }
+    if (checkQuota) dispatchLimit = 2;
     if (anchorTurn) anchorTurn.reply({ status: "accept", reviewEventId: anchor.eventId, progressPercent: 10,
       reviews: [{ reviewEventId: anchor.eventId, acceptance: "passed", reason: "Synthetic anchor verified" }],
     });
     const expected = events;
+    if (checkQuota) {
+      const waiting = () => snapshotOf(session).seenAttempts.filter(item => item.repairDispatch === "main").map(item => item.subtaskId);
+      const inspect = async (expectedWaiting, expectedRunning) => {
+        await waitUntil(() => snapshotOf(session).running.length === expectedRunning && waiting().length === expectedWaiting.length,
+          "persisted repair allocation");
+        assert.deepEqual(waiting(), expectedWaiting);
+        panel.update();
+        await waitForPanel(panel, ui => ui.waiting === "等待返修 " + expectedWaiting.length && ui.repairing === "修复中 " + expectedRunning
+          && ui.waitingMembers.length === expectedWaiting.length, "the waiting and running repair counts");
+      };
+      await inspect(queued.slice(2), 2);
+      dispatchLimit = 3;
+      const selected = queued.at(-1);
+      assert.ok(session.fixture.adapter.host().submitUserMessage(taskRecord(session).id, "请继续安排等待返修的任务。"));
+      const main = await next();
+      assert.match(main.input.modelPrompt, /等待返修/u);
+      assert.deepEqual(waiting(), queued.slice(2));
+      main.reply({ status: "dispatch", subtasks: [child(selected)] });
+      await inspect(queued.slice(2, -1), 3);
+      assert.ok(snapshotOf(session).running.some(item => item.subtaskId === selected && item.attemptId !== attempts.get(expected.at(-1))));
+      return { mode, fifo: expected.length, automatic: 2, waitingBeforeDispatch: 3, waitingAfterDispatch: 2 };
+    }
     let reviewTurn = await next();
     if (eligible) {
       assert.deepEqual(activeReviews(session), expected);
@@ -334,7 +377,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     assert.equal(parallelPromptEvents.length, runsReviewer ? expected.length : 0);
     if (fullBatch) {
       assert.deepEqual(assignments.map(group => group.slice()).sort(), [expected.slice(0, 3), expected.slice(3, 6), expected.slice(6)].sort());
-      assert.equal((await waitForPanelCount(panel, 0)).members.length, 0);
+      await waitForPanel(panel, state => state.members.length === 0, "the end of parallel review");
     }
     assert.equal(reads === 0, mode === "disabled");
     const prompt = reviewTurn.input.modelPrompt;
@@ -350,9 +393,11 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     assert.equal(!!report, mode === "success");
     if (report) {
       assert.deepEqual(JSON.parse(report.slice(receiptMarker.length)), expected.map(eventId => ({
-        eventId, attemptId: attempts.get(eventId), recommendation: "fail", reason: "synthetic-check: fail", references: ["synthetic-test"],
+        eventId, attemptId: attempts.get(eventId), recommendation: "fail",
+        checks: [{ criterionId: "synthetic-check", verdict: "fail", evidenceIds: ["synthetic-test"] }],
+        sources: [{ id: "synthetic-test", kind: "test" }],
       })));
-      assert.match(reviewTurn.input.modelPrompt, /make the final verdict/u);
+      assert.match(reviewTurn.input.modelPrompt, /Submit the final verdict for each frozen event/u);
     }
     assert.doesNotMatch(JSON.stringify([groupChat, reviewTurn.input.displayPrompt,
       session.fixture.getMessages(session.fixture.target.tabId)]), /loop-plus-clone-review-|LOOP_PLUS_CLONE_REVIEW_EVIDENCE|synthetic-check|synthetic-test/u);
@@ -476,7 +521,7 @@ async function runExtensionHostScenario() {
     apiKey: "synthetic-key-not-a-real-credential", project: "synthetic-project", model: "gpt-test-synthetic",
     thinking: "high", mainSessionId: "session" };
   const cases = [];
-  for (const mode of ["success", "disabled", "unsupported", "missing-material", "code-drift", "fork-denied"]) {
+  for (const mode of ["success", "disabled", "unsupported", "missing-material", "code-drift", "fork-denied", "repair-limit"]) {
     cases.push(await exercise(mode, settings, binding, transport, logger));
   }
   cases.push(await exercise("success", settings, binding, transport, logger, false, true));

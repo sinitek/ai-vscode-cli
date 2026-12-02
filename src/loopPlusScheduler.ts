@@ -93,6 +93,8 @@ export type LoopPlusReviewVerdict = {
   repairRequired?: true;
 };
 
+type VerifiedCloneReviewBatch = { eventIds: readonly string[]; repairLimit: number };
+
 export type LoopPlusSeenAttempt = {
   subtaskId: string;
   attemptId: string;
@@ -111,6 +113,7 @@ export type LoopPlusSeenAttempt = {
   reviewReport?: string;
   repairOfAttemptId?: string;
   repairRequired?: true;
+  repairDispatch?: "parallel" | "main";
   dependsOn?: string[];
   /** Present only when reprompt created this attempt in place of that closed attempt. */
   replacesAttemptId?: string;
@@ -387,12 +390,14 @@ export type LoopPlusScheduler = {
     options?: { dryRun?: boolean; deferPromotion?: boolean },
   ) => LoopPlusControlResult;
   finish: (input: LoopPlusFinishInput) => LoopPlusFinishResult;
+  deferExcessParallelRepairs: (limit: number) => boolean;
   acknowledgeReports: (eventIds: readonly string[]) => boolean;
   claimNextReview: () => LoopPlusClaimResult;
   submitReview: (eventId: string) => LoopPlusSubmitReviewResult;
   submitReviewBatch: (
     eventIds: readonly string[],
     acceptance?: LoopPlusReviewAcceptance | readonly LoopPlusReviewVerdict[],
+    verifiedBatch?: VerifiedCloneReviewBatch,
   ) => LoopPlusSubmitReviewResult;
   prepareReviewBatch: (maxItems: number, qualifyClone?: (items: readonly LoopPlusReviewItem[]) => boolean, freezeForSubmission?: boolean, candidateCount?: number) => LoopPlusPrepareReviewBatchResult;
   wait: () => LoopPlusWaitResult;
@@ -593,6 +598,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       if (repair) {
         seenAttempts[seenAttempts.length - 1].repairOfAttemptId = repair.attemptId;
         delete repair.repairRequired;
+        delete repair.repairDispatch;
       }
     }
     const started = options?.deferPromotion ? [] : promote(latestAttempts);
@@ -673,6 +679,25 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     return finishResult("applied", true, eventId, item, wake, started);
   }
 
+  function markExcessParallelRepairs(limit: number, submittedIds: readonly string[] = []): boolean {
+    const obligations = seenAttempts.filter(item => item.repairRequired);
+    const parallel = obligations.filter(item => item.repairDispatch === "parallel");
+    if (!parallel.length) return false;
+    const slots = Math.max(0, limit - running.length - pending.length - obligations.filter(item => !item.repairDispatch).length);
+    if (slots >= parallel.length) return false;
+    // Previously reserved repairs come first. New failures share the remaining places in frozen review order.
+    const order = new Map(submittedIds.map((id, index) => [id, index]));
+    const rank = (item: LoopPlusSeenAttempt) => order.get(buildLoopPlusFinishEventId(item.subtaskId, item.attemptId)) ?? -1;
+    for (const item of parallel.sort((a, b) => rank(a) - rank(b)).slice(slots)) item.repairDispatch = "main";
+    return true;
+  }
+
+  function deferExcessParallelRepairs(limit: number): boolean {
+    if (!markExcessParallelRepairs(limit)) return false;
+    commit();
+    return true;
+  }
+
   function acknowledgeReports(eventIds: readonly string[]): boolean {
     if (parentStopped || completed || eventIds.length > reportQueue.length
       || !eventIds.every((id, index) => reportQueue[index].eventId === id)) return false;
@@ -716,6 +741,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
   function submitReviewBatch(
     eventIds: readonly string[],
     acceptance?: LoopPlusReviewAcceptance | readonly LoopPlusReviewVerdict[],
+    verifiedBatch?: VerifiedCloneReviewBatch,
   ): LoopPlusSubmitReviewResult {
     if (!Array.isArray(eventIds) || eventIds.length === 0) {
       return { ok: false, reason: "invalid_event", followUp: followUp(), view: view() };
@@ -744,25 +770,31 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       return { ok: false, reason: "parent_stopped", followUp: followUp(), view: view() };
     }
     const frozenPrefix = readFrozenCloneReviewPrefix(frozenCloneReviewEventIds, currentReview, reviewQueue);
-    if (frozenPrefix && (ids.length !== frozenPrefix.length || ids.some((id, index) => id !== frozenPrefix[index]))) {
-      return { ok: false, reason: "mismatch", followUp: followUp(), view: view() };
-    }
-    if (!currentReview || currentReview.eventId !== ids[0]) {
-      return {
-        ok: false,
-        reason: currentReview ? "mismatch" : "no_current",
-        followUp: followUp(),
-        view: view(),
-      };
-    }
-    const queued = ids.slice(1);
-    for (let index = 0; index < queued.length; index += 1) {
-      if (reviewQueue[index]?.eventId !== queued[index]) {
-        return { ok: false, reason: "mismatch", followUp: followUp(), view: view() };
+    const mismatch = (): LoopPlusSubmitReviewResult => ({ ok: false, reason: "mismatch", followUp: followUp(), view: view() });
+    if (!currentReview) return { ok: false, reason: "no_current", followUp: followUp(), view: view() };
+    const queue = [currentReview, ...reviewQueue];
+    let accepted: LoopPlusReviewItem[];
+    if (verifiedBatch) {
+      if (!frozenPrefix || !Array.isArray(acceptance) || !isPositiveInteger(verifiedBatch.repairLimit)
+        || verifiedBatch.eventIds.length !== frozenPrefix.length || !frozenPrefix.every((id, index) => id === verifiedBatch.eventIds[index])) return mismatch();
+      accepted = queue.slice(0, frozenPrefix.length).filter(item => seenIds.has(item.eventId));
+      const latest = knownLatestAttempts(seenAttempts);
+      const resolved = new Set<string>();
+      for (const event of accepted) {
+        const attempt = latest.get(event.subtaskId);
+        if (attempt?.attemptId !== event.attemptId || attempt.disposition !== "finished" || attempt.outcome !== "completed"
+          || attempt.dependsOn?.some(id => {
+            const dependency = latest.get(id);
+            return !resolved.has(id) && (!dependency || !isReviewDependencyProcessed(dependency));
+          })) return mismatch();
+        resolved.add(event.subtaskId);
       }
+    } else {
+      if (frozenPrefix && ids.length !== frozenPrefix.length) return mismatch();
+      accepted = queue.slice(0, ids.length);
     }
+    if (accepted.length !== ids.length || !accepted.every((item, index) => item.eventId === ids[index])) return mismatch();
     const batchPolicyVersion = currentReview.acceptancePolicyVersion ?? LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1;
-    const accepted = [currentReview, ...reviewQueue.slice(0, queued.length)];
     const verdicts = acceptanceByEvent(accepted, acceptance, batchPolicyVersion);
     if (verdicts === null) {
       return { ok: false, reason: "invalid_event", followUp: followUp(), view: view() };
@@ -772,11 +804,15 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       if (seen) {
         seen.disposition = "reviewed";
         recordReviewedAcceptance(seen, verdicts?.get(item.eventId));
+        if (verifiedBatch && seen.repairRequired) seen.repairDispatch = "parallel";
       }
     }
+    if (verifiedBatch) markExcessParallelRepairs(verifiedBatch.repairLimit, ids);
     currentReview = null;
-    reviewQueue = reviewQueue.slice(queued.length);
-    frozenCloneReviewEventIds = undefined;
+    reviewQueue = queue.filter(item => !seenIds.has(item.eventId));
+    const remainingFrozen = frozenPrefix?.filter(id => !seenIds.has(id));
+    frozenCloneReviewEventIds = remainingFrozen?.length ? remainingFrozen : undefined;
+    if (frozenCloneReviewEventIds) currentReview = reviewQueue.shift()!;
     wakePending = false;
     if (reportQueue.length > 0) latchWake();
     commit();
@@ -1342,6 +1378,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     ackUserMessages,
     releaseUnstarted,
     promotePending,
+    deferExcessParallelRepairs,
     acknowledgeReports,
     getCompletionBlockers: completionBlockers,
     getDependencyBlocks,
@@ -1659,6 +1696,8 @@ function readSeenAttempts(value: unknown): LoopPlusSeenAttempt[] {
     }
     if (item.repairRequired !== undefined && (item.repairRequired !== true || item.disposition !== "reviewed"
       || acceptance !== "failed" || noRepairReason)) invalidSnapshot(`seenAttempts[${index}].repairRequired`);
+    if (item.repairDispatch !== undefined && (item.repairRequired !== true
+      || (item.repairDispatch !== "main" && item.repairDispatch !== "parallel"))) invalidSnapshot(`seenAttempts[${index}].repairDispatch`);
     const reviewReport = item.reviewReport;
     if (reviewReport !== undefined && (!acceptance || typeof reviewReport !== "string" || !reviewReport.trim())) invalidSnapshot(`seenAttempts[${index}].reviewReport`);
     const repairOfAttemptId = item.repairOfAttemptId === undefined ? undefined : readRequiredId(item.repairOfAttemptId, `seenAttempts[${index}].repairOfAttemptId`);
@@ -1720,6 +1759,7 @@ function readSeenAttempts(value: unknown): LoopPlusSeenAttempt[] {
       ...(expectedAcceptancePlanKeys !== undefined ? { expectedAcceptancePlanKeys } : {}),
       ...(repairGuidance ? { repairGuidance } : {}),
       ...(item.repairRequired === true ? { repairRequired: true } : {}),
+      ...(item.repairDispatch ? { repairDispatch: item.repairDispatch } : {}),
       ...(dependsOn !== undefined ? { dependsOn } : {}),
       ...(replacesAttemptId ? { replacesAttemptId } : {}),
     };
@@ -2174,6 +2214,7 @@ function copySeen(record: LoopPlusSeenAttempt): LoopPlusSeenAttempt {
     ...(record.expectedAcceptancePlanKeys !== undefined ? { expectedAcceptancePlanKeys: record.expectedAcceptancePlanKeys.slice() } : {}),
     ...(record.repairGuidance ? { repairGuidance: record.repairGuidance } : {}),
     ...(record.repairRequired ? { repairRequired: true } : {}),
+    ...(record.repairDispatch ? { repairDispatch: record.repairDispatch } : {}),
     ...(record.dependsOn !== undefined ? { dependsOn: record.dependsOn.slice() } : {}),
     ...(record.replacesAttemptId ? { replacesAttemptId: record.replacesAttemptId } : {}),
   };

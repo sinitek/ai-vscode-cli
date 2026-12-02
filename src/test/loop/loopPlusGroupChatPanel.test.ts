@@ -297,7 +297,7 @@ test("renders the Loop+ queue and parallel execution", () => {
     assert.equal(countValue(page, "repairing"), "0");
     assert.equal(countValue(page, "pending"), "1");
     assert.deepEqual([...page.matchAll(/class="loop-plus-status-tag"[^>]*>([^<]+)<\/span>/gu)].map((match) => match[1]), [
-      "运行中 1", "修复中 0", "验收中 1", "待验收 2", "待启动 1", "验收失败 0", "已阻塞 0", "已完成 0",
+      "运行中 1", "修复中 0", "等待返修 0", "验收中 1", "待验收 2", "待启动 1", "验收失败 0", "已阻塞 0", "已完成 0",
     ]);
     assert.match(page, /class="meta-row loop-plus-activity"[^>]*><div class="meta-label">状态<\/div><div class="meta-value">/u);
     assert.doesNotMatch(loopPlusPanel(page), /data-loop-plus-count="visible"|data-loop-plus-field="(?:mode|phase|wake)"|<div class="meta-label">状态<\/div>[\s\S]*?<div class="meta-label">状态<\/div>/u);
@@ -486,7 +486,7 @@ test("renders the Loop+ status tags and keeps continuation waiting out of active
   ];
   const page = html(state);
   assert.deepEqual([...page.matchAll(/class="loop-plus-status-tag"[^>]*>([^<]+)<\/span>/gu)].map((match) => match[1]), [
-    "运行中 1", "修复中 0", "验收中 1", "待验收 0", "待启动 0", "验收失败 1", "已阻塞 1", "已完成 1",
+    "运行中 1", "修复中 0", "等待返修 0", "验收中 1", "待验收 0", "待启动 0", "验收失败 1", "已阻塞 1", "已完成 1",
   ]);
   assert.match(page, /class="member-status-pending">已阻塞<\/span>/u);
 
@@ -532,6 +532,24 @@ test("counts the paused main task together with a blocked subtask only after con
   ] satisfies Array<Partial<LoopTaskRecord>>) {
     assert.equal(countValue(html(build(snapshot, overrides)), "blocked"), "0");
   }
+});
+
+test("a deferred failed review shows the same member waiting for main dispatch after restoring the snapshot", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "A", "a-1");
+  const event = scheduler.snapshot().currentReview!;
+  assert.ok(submitV2Review(scheduler, event.eventId, "failed").ok);
+  const snapshot = scheduler.snapshot();
+  snapshot.seenAttempts[0].repairDispatch = "main";
+  const state = build(createLoopPlusScheduler({ snapshot }).snapshot(), {
+    subTasks: [{ id: "A", title: "Alpha", status: "blocked", updatedAt: 22 }],
+  });
+  assert.equal(state.rounds[0].participants.find(item => item.id === "A")?.status, "waiting_repair");
+  const page = html(state);
+  assert.match(page, /<span class="member-status-pending">等待返修<\/span>/u);
+  assert.equal(countValue(page, "waiting_repair"), "1");
+  assert.equal(countValue(page, "repairing"), "0");
+  assert.equal(countValue(page, "acceptance_failed"), "0");
 });
 
 test("shows an in-place failed-acceptance repair without creating another member", () => {

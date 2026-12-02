@@ -1,8 +1,10 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  assignCloneReviewMaterials, freezeCloneReviewRequest, parseCloneReviewReceipts, type CloneReviewRequest,
+  assignCloneReviewMaterials, cloneReviewDefinitions, freezeCloneReviewRequest, parseCloneReviewReceipts,
+  reviewFromCloneReceipt, type CloneReviewRequest,
 } from "../../loopplusclonereview";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 
 function input(count = 3) {
   const events = Array.from({ length: count }, (_, index) => ({ eventId: `event-${index + 1}`, subtaskId: `task-${index + 1}`, attemptId: "a1" }));
@@ -76,4 +78,40 @@ test("requires matching parent, run, snapshot, event, subtask and attempt; sanit
     assert.deepEqual(parse([{ ...valid, verdict, checks: [{ ...valid.checks[0], verdict }] }])?.[0].verdict, verdict);
   }
   assert.equal(parse([valid, valid]), undefined);
+});
+
+test("verified policy ratings bind each criterion to its own frozen evidence and preserve priority", () => {
+  const sample = input(1);
+  const material = sample.snapshot.materials[0];
+  material.criteria = [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, "maintainability"].map(text => ({ id: text.replace(/ /gu, "-"), text }));
+  const request = freezeCloneReviewRequest(sample)!;
+  const checks = material.criteria.map(({ id }) => {
+    const defs = cloneReviewDefinitions(id);
+    return { criterionId: id, verdict: "pass", evidenceIds: ["source"], ratings: [
+      ["pass", "source", "交付与要求相符", defs.filter(def => def.priority === "high").map(def => def.id)],
+      ["fail", "source", "发现可选改进", defs.filter(def => def.priority !== "high").map(def => def.id)],
+    ] };
+  });
+  const parse = (items: unknown[]) => parseCloneReviewReceipts(request, request.snapshot.materials, JSON.stringify([{
+    ...material.event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId,
+    snapshotId: request.snapshot.id, verdict: "pass", checks: items,
+  }]))?.[0];
+  const receipt = parse(checks);
+  assert.ok(receipt);
+  const review = reviewFromCloneReceipt(receipt, ["maintainability"], material.evidence);
+  assert.equal(review?.acceptance, "passed");
+  assert.equal(review?.acceptancePlanResults?.[0].criteria?.find(item => item.priority === "medium")?.passed, false);
+  assert.equal(review?.repairGuidance, undefined);
+  assert.equal(reviewFromCloneReceipt(receipt, ["maintainability"], []), undefined);
+  assert.equal(reviewFromCloneReceipt(receipt, ["maintainability"], [{ id: "source", kind: "test" }]), undefined);
+  const first = checks[0];
+  for (const ratings of [
+    [...first.ratings, first.ratings[0]],
+    [["pass", "source", "未经核实", ["unknown"]]],
+    [["pass", "other-event", "证据来自其它事件", first.ratings[0][3]]],
+    [["fail", "source", "高优先级要求失败", first.ratings[0][3]]],
+    [first.ratings[1]],
+  ]) {
+    assert.equal(parse([{ ...first, ratings }, ...checks.slice(1)]), undefined);
+  }
 });

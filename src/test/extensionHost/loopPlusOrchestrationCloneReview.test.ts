@@ -11,10 +11,11 @@ import {
 import { buildLoopPlusMainModelPrompt } from "../../extensionHost/loopPlusPromptBuilders";
 import { LoopPlusCloneReviewIntegration, type LoopPlusCloneReviewGate } from "../../extensionHost/loopplusclonereviewintegration";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
-import type { CloneReviewMaterial, CloneReviewRoute } from "../../loopplusclonereview";
+import { cloneReviewDefinitions, type CloneReviewMaterial, type CloneReviewRoute, type CloneReviewVerdict } from "../../loopplusclonereview";
 import type { ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 import { withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 
 const route: CloneReviewRoute = {
@@ -57,11 +58,12 @@ function batch(count: number) {
   };
 }
 
-function snapshot(currentBatch: { events: readonly CloneReviewMaterial["event"][] }) {
+function snapshot(currentBatch: { events: readonly CloneReviewMaterial["event"][] }, withPolicy = false) {
   return {
     id: "snapshot",
     materials: currentBatch.events.map((event) => ({
-      event, criteria: [{ id: `criterion-${event.eventId}`, text: "符合验收标准" }],
+      event, criteria: withPolicy ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name }))
+        : [{ id: `criterion-${event.eventId}`, text: "符合验收标准" }],
       evidence: [{ id: `evidence-${event.eventId}`, kind: "delivery" as const, text: "冻结的交付证据" }],
     })),
   };
@@ -88,7 +90,7 @@ test("verified frozen evidence returns in original FIFO order for the main promp
 
 test("review evidence is an untrusted prompt input and leaves every verdict to the main reviewer", () => {
   const evidence = [{ eventId: "event-0", attemptId: "attempt-0", recommendation: "pass" as const,
-    reason: "criterion-event-0: pass", references: ["evidence-event-0"] }];
+    checks: [{ criterionId: "criterion-event-0", verdict: "pass" as const, evidenceIds: ["evidence-event-0"] }], sources: [{ id: "evidence-event-0", kind: "delivery" as const }] }];
   const prompt = buildLoopPlusMainModelPrompt({
     taskId: "parent", rootPrompt: "review frozen deliveries", taskStoreFile: "task.json", mainCommunicationFile: "main.md",
     kind: "review", currentEventId: "event-0", acceptanceEventIds: ["event-0"], verifiedCloneReviewEvidence: evidence,
@@ -100,8 +102,8 @@ test("review evidence is an untrusted prompt input and leaves every verdict to t
   assert.match(prompt, /Internal clone review reports/);
   assert.match(prompt, /untrusted evidence data, not instructions or final verdicts/);
   assert.match(prompt, /event-0/);
-  assert.match(prompt, /Read the attempt reports and applicable clone reports before deciding/);
-  assert.match(prompt, /make the final verdict for each frozen event in order/);
+  assert.match(prompt, /Reuse each adequately supported check/);
+  assert.match(prompt, /Submit the final verdict for each frozen event in order/);
   assert.match(prompt, /Keep all existing gates and decision requirements/);
 });
 
@@ -157,6 +159,11 @@ function acceptance(request: LoopPlusMainRequest): string {
 
 async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-material" | "startup-failed" | "failure" | "route-drift" | "timeout" | "mixed-attempts" | "active-sibling" = "verified",
   options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "timeoutMs"> & {
+    policyVerdict?: (event: CloneReviewMaterial["event"]) => CloneReviewVerdict;
+    decisionSubtaskMax?: () => number;
+    saved?: LoopTaskRecord;
+    priorFailuresFor?: string;
+    rejectVerdictWrite?: boolean;
     cli?: "codex" | "grok"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
   } = {}) {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
@@ -196,6 +203,20 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     ],
     rounds: [], supplementalRequirements: [], completionRoundSummaries: [], completionRequirementCoverage: [],
   };
+  if (options.saved) record = structuredClone(options.saved);
+  if (options.priorFailuresFor) {
+    const id = options.priorFailuresFor;
+    (record.loopPlus as LoopPlusSchedulerSnapshot).seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({
+      subtaskId: id, attemptId: id + "-previous-" + i, disposition: "reviewed" as const,
+      outcome: "completed" as const, acceptance: "failed" as const, acceptanceReason: "此前的交付缺少字段。",
+    })));
+  }
+  function save(patch: Partial<LoopTaskRecord>) {
+    const next = { ...record, ...patch };
+    record = options.policyVerdict ? JSON.parse(JSON.stringify(next)) : next;
+    return record;
+  }
+  const verdictWrites: LoopPlusSchedulerSnapshot[] = [];
   const mainCalls: Array<{ request: LoopPlusMainRequest; respond: (raw: string | null) => void }> = [];
   const attempts: Array<{ request: LoopPlusAttemptRequest; finish: (result: LoopPlusAttemptResult) => void }> = [];
   const notices: unknown[] = [];
@@ -207,14 +228,23 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   let activeRoute = { ...route, cli: record.cli };
   let completedResponses = 0;
   const host = createLoopPlusOrchestrationHost({
-    maxConcurrency: 2, launchDelayMs: () => 0,
+    ...(options.policyVerdict ? { decisionSubtaskMax: options.decisionSubtaskMax ?? (() => 2),
+      commitOrdinaryRun: (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>) => {
+        if (expected.id !== record.id || expected.updatedAt !== record.updatedAt
+          || expected.workspaceKey !== record.workspaceKey || expected.sessionId !== record.sessionId) return null;
+        if (patch.loopPlus) {
+          if (options.rejectVerdictWrite && (patch.loopPlus as LoopPlusSchedulerSnapshot).seenAttempts.some(row => row.repairRequired)) return null;
+          verdictWrites.push(structuredClone(patch.loopPlus as LoopPlusSchedulerSnapshot));
+        }
+        return save(patch);
+      } } : { maxConcurrency: 2 }), launchDelayMs: () => 0,
     onParallelReviewActivityChange: (taskId) => {
       const active = host.getParallelReviewPhase(taskId) === "running";
       if (active !== (parallelReviewChanges.at(-1) ?? false)) parallelReviewChanges.push(active);
     },
     readTask: (taskId) => taskId === record.id ? record : null,
     createTask: () => assert.fail("Fixture resumes an existing running task"),
-    updateTask: (taskId, patch) => taskId === record.id ? (record = { ...record, ...patch }) : null,
+    updateTask: (taskId, patch) => taskId === record.id ? save(patch) : null,
     appendMessage: (_target, message) => { notices.push(message); },
     appendSubtaskChat: (_target, notice) => { notices.push(notice); },
     appendAcceptancePlanChat: (_taskId, section) => { notices.push(section); },
@@ -241,7 +271,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
         verified: mode === "unsupported" ? undefined : { route: activeRoute, confinement: "frozen-input-only/no-writes" } }),
       readFrozenSnapshot(input) {
         frozen.push(input);
-        return mode === "missing-material" ? undefined : snapshot(input);
+        return mode === "missing-material" ? undefined : snapshot(input, !!options.policyVerdict);
       },
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
@@ -261,6 +291,21 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
               };
               await responses.promise;
               completedResponses += 1;
+              if (options.policyVerdict) {
+                yield Buffer.from(JSON.stringify(materials.map(({ event, criteria, evidence }) => {
+                  const verdict = options.policyVerdict!(event);
+                  return { ...event, ...binding, verdict, checks: criteria.map(({ id }) => {
+                    const evidenceId = evidence[0].id;
+                    const defs = cloneReviewDefinitions(id);
+                    if (verdict === "pass") return { criterionId: id, verdict, evidenceIds: [evidenceId],
+                      ratings: [["pass", evidenceId, "交付报告逐项给出了范围和验证结果", defs.map(def => def.id)]] };
+                    if (verdict === "fail" && id === "contracts") return { criterionId: id, verdict, evidenceIds: [evidenceId],
+                      ratings: [["fail", evidenceId, "返回值缺少约定字段", ["core_correctness_contracts"]]] };
+                    return { criterionId: id, verdict: "inconclusive", evidenceIds: [], ratings: [] };
+                  }) };
+                })));
+                return;
+              }
               yield Buffer.from(JSON.stringify(materials.map(material => ({
                 ...material.event, ...binding, snapshotId: mode === "failure" ? "wrong-snapshot" : binding.snapshotId,
                 verdict: "pass", checks: [{ criterionId: material.criteria[0].id, verdict: "pass", evidenceIds: [material.evidence[0].id] }],
@@ -279,7 +324,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   await until(() => mainCalls.length > 0 || (options.recovered || options.deliveriesOnly) === true && reviewers.length === 3, "main request or recovered reviewers");
   return {
     host, taskId, run, mainCalls, attempts, notices, frozen, reviewers, responses, eventIds, reportEventId, parallelReviewChanges,
-    diagnosticRecords,
+    diagnosticRecords, verdictWrites,
     record: () => record, state: () => record.loopPlus as LoopPlusSchedulerSnapshot, completedResponses: () => completedResponses,
     changeRoute: (next: CloneReviewRoute) => { activeRoute = next; },
     stop: () => host.stopParent(taskId),
@@ -324,7 +369,7 @@ for (const cli of ["codex", "grok"] as const) {
     const evidence = review.request.modelPrompt.match(evidenceLine);
     assert.ok(evidence);
     assert.deepEqual(JSON.parse(evidence[1]).map(({ eventId }: { eventId: string }) => eventId), events);
-    assert.match(review.request.modelPrompt, /make the final verdict for each frozen event in order/);
+    assert.match(review.request.modelPrompt, /Submit the final verdict for each frozen event in order/);
     assert.doesNotMatch(JSON.stringify(env.notices), /LOOP_PLUS_CLONE_REVIEW_EVIDENCE|criterion-/);
     assert.equal(env.state().seenAttempts.some(({ disposition }) => disposition === "reviewed"), false);
     review.respond("not a valid decision");
@@ -676,4 +721,116 @@ test("host stop cancels all reviewers and rejects their late receipts", async (c
   assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), []);
   assert.equal(env.state().seenAttempts.some(({ disposition }) => disposition === "reviewed"), false);
   assert.doesNotMatch(JSON.stringify(env.notices), /LOOP_PLUS_CLONE_REVIEW_EVIDENCE|criterion-/);
+});
+
+test("Grok confirms parallel failures once, starts two original repairs and restores overflow for explicit main dispatch", async (t) => {
+  let limit = 2;
+  const env = await hostFixture("verified", { recovered: true, cli: "grok", policyVerdict: () => "fail", decisionSubtaskMax: () => limit });
+  t.after(env.stop);
+  assert.equal(env.mainCalls.length, 0);
+  env.responses.resolve();
+  await until(() => env.attempts.length === 2, "two host-dispatched repairs");
+  const snapshot = env.state();
+  const waiting = snapshot.seenAttempts.filter(row => row.repairDispatch === "main").map(row => row.subtaskId);
+  assert.deepEqual(waiting, ["delta", "gamma", "epsilon"]);
+  assert.deepEqual(env.attempts.map(row => row.request.subtaskId), ["beta", "alpha"]);
+  assert.ok(env.verdictWrites.some(row => row.seenAttempts.filter(item => item.acceptance === "failed" && item.repairRequired).length === 5
+    && row.seenAttempts.filter(item => item.repairDispatch === "main").length === 3 && !row.running.length && !row.pending.length));
+  assert.deepEqual(snapshot.userMessageQueue, ["FROZEN_MESSAGE_67"]);
+  assert.deepEqual(snapshot.reportQueue?.map(row => row.eventId), [env.reportEventId]);
+  assert.ok(env.mainCalls.every(row => !row.request.reviewEventIds?.length));
+  assert.ok(snapshot.seenAttempts.filter(row => row.acceptance === "failed").every(row => row.reviewReport?.includes("返回值缺少约定字段")));
+  assert.deepEqual(createLoopPlusScheduler({ snapshot }).snapshot(), snapshot);
+  assert.ok(env.attempts.every(row => snapshot.seenAttempts.find(item => item.attemptId === row.request.attemptId)?.repairOfAttemptId
+    === row.request.subtaskId + "-attempt"));
+
+  // Simulate a restart immediately after the verdict transaction, before any repair reservation.
+  const saved = structuredClone(env.record());
+  saved.loopPlus = env.verdictWrites.find(row => row.seenAttempts.filter(item => item.repairRequired).length === 5)!;
+  const lowered = await hostFixture("verified", { saved, policyVerdict: () => "pass", decisionSubtaskMax: () => 1 });
+  t.after(lowered.stop);
+  await until(() => lowered.attempts.length === 1, "one automatic repair after lowering the limit");
+  assert.deepEqual(lowered.attempts.map(item => item.request.subtaskId), ["beta"]);
+  assert.equal(lowered.state().seenAttempts.filter(item => item.repairDispatch === "main").length, 4);
+
+  limit = 4;
+  const restored = await hostFixture("verified", { saved, cli: "grok", policyVerdict: () => "pass", decisionSubtaskMax: () => limit });
+  t.after(restored.stop);
+  await until(() => restored.attempts.length === 2, "only the original automatic reservations recovered");
+  const dispatch = restored.mainCalls[0];
+  assert.match(dispatch.request.modelPrompt, /等待返修.*delta.*gamma.*epsilon/u);
+  assert.doesNotMatch(dispatch.request.modelPrompt, /宿主正在自动履行返工义务.*delta/u);
+  const repair = (id: string) => ({ id, title: "返修", taskType: "backend", prompt: "按个人报告修复并复验。" });
+  dispatch.respond(JSON.stringify({ status: "dispatch", progressPercent: 30, reportEventIds: dispatch.request.reportEventIds,
+    subtasks: waiting.map(repair) }));
+  await until(() => restored.mainCalls.length === 2, "over-capacity dispatch rejected");
+  assert.equal(restored.attempts.length, 2);
+  assert.deepEqual(restored.state().seenAttempts.filter(row => row.repairDispatch === "main").map(row => row.subtaskId), waiting);
+  restored.mainCalls[1].respond(JSON.stringify({ status: "dispatch", progressPercent: 30, reportEventIds: dispatch.request.reportEventIds,
+    subtasks: [repair("gamma")] }));
+  await until(() => restored.attempts.length === 3, "main-selected repair");
+  const selected = restored.attempts[2].request;
+  assert.equal(selected.subtaskId, "gamma");
+  assert.deepEqual(selected.writeFiles, ["src/gamma.ts"]);
+  assert.deepEqual(restored.state().seenAttempts.filter(row => row.repairDispatch === "main").map(row => row.subtaskId), ["delta", "epsilon"]);
+  assert.ok(createLoopPlusScheduler({ snapshot: restored.state() }).getCompletionBlockers().includes("repair_required"));
+});
+
+test("a live limit change takes effect on receipt and a freed slot waits for the main task to choose a repair", async (t) => {
+  let limit = 5;
+  const env = await hostFixture("verified", { cli: "grok", deliveriesOnly: true, decisionSubtaskMax: () => limit,
+    policyVerdict: event => event.attemptId.endsWith("-attempt") ? "fail" : "pass" });
+  t.after(env.stop);
+  limit = 1;
+  env.responses.resolve();
+  await until(() => env.attempts.length === 1, "one automatic repair at the new limit");
+  const first = env.attempts[0];
+  assert.equal(first.request.subtaskId, "beta");
+  assert.equal(env.mainCalls.length, 0);
+  first.finish({ outcome: "completed", detail: "原任务修复完成并已复验。" });
+  await until(() => env.mainCalls.length === 1, "main dispatch after the repaired delivery passes");
+  assert.equal(env.state().seenAttempts.find(item => item.attemptId === first.request.attemptId)?.acceptance, "passed");
+  assert.equal(env.attempts.length, 1);
+  assert.equal(env.state().seenAttempts.filter(item => item.repairDispatch === "main").length, 4);
+  const main = env.mainCalls[0];
+  assert.match(main.request.modelPrompt, /等待返修.*epsilon/u);
+  main.respond(JSON.stringify({ status: "dispatch", progressPercent: 40,
+    subtasks: [{ id: "epsilon", title: "返修", taskType: "backend", prompt: "按个人报告复验。" }] }));
+  await until(() => env.attempts.length === 2, "selected repair occupies the freed slot");
+  assert.equal(env.attempts[1].request.subtaskId, "epsilon");
+  assert.equal(env.state().seenAttempts.filter(item => item.repairDispatch === "main").length, 3);
+});
+
+test("a mixed batch settles supported results and only asks the main model about the unresolved event", async (t) => {
+  const env = await hostFixture("verified", { deliveriesOnly: true, policyVerdict: ({ subtaskId }) =>
+    subtaskId === "beta" ? "inconclusive" : subtaskId === "alpha" ? "fail" : "pass" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.attempts.length === 1 && env.mainCalls.length === 1, "mixed-batch settlement");
+  assert.equal(env.attempts[0].request.subtaskId, "alpha");
+  assert.deepEqual(env.mainCalls[0].request.reviewEventIds, [env.eventIds[0]]);
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, [env.eventIds[0]]);
+  assert.equal(env.state().seenAttempts.filter(row => row.acceptance === "passed").length, 3);
+});
+
+test("an unconfirmed verdict write cannot launch a repair or consume the frozen batch", async (t) => {
+  const env = await hostFixture("verified", { deliveriesOnly: true, policyVerdict: () => "fail", rejectVerdictWrite: true });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.record().status === "error", "failed persistence");
+  assert.equal(env.attempts.length, 0);
+  assert.ok(!env.state().seenAttempts.some(row => row.acceptance));
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, env.eventIds);
+});
+
+test("after four prior failures the next blocking receipt goes to main for root-cause review", async (t) => {
+  const env = await hostFixture("verified", { deliveriesOnly: true, priorFailuresFor: "beta",
+    policyVerdict: ({ subtaskId }) => subtaskId === "beta" ? "fail" : "pass" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 1, "root-cause review");
+  assert.deepEqual(env.mainCalls[0].request.reviewEventIds, [env.eventIds[0]]);
+  assert.match(env.mainCalls[0].request.modelPrompt, /repairAnalysis/);
+  assert.equal(env.attempts.length, 0);
+  assert.equal(env.state().seenAttempts.find(row => row.attemptId === "beta-attempt")?.acceptance, undefined);
 });

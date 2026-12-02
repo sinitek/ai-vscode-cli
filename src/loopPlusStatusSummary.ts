@@ -1,7 +1,7 @@
 import type { LoopGroupChatPanelParticipant } from "./webview/loopGroupChatPanelTypes";
 
 type StatusMember = Pick<LoopGroupChatPanelParticipant, "id" | "role" | "status">;
-export type LoopPlusStatusSummary = Record<"running" | "repairing" | "reviewing" | "queue" | "pending" | "acceptance_failed" | "blocked" | "completed", number>;
+export type LoopPlusStatusSummary = Record<"running" | "repairing" | "waiting_repair" | "reviewing" | "queue" | "pending" | "acceptance_failed" | "blocked" | "completed", number>;
 
 function summaryField(status: string): keyof LoopPlusStatusSummary | undefined {
   switch (status) {
@@ -13,6 +13,7 @@ function summaryField(status: string): keyof LoopPlusStatusSummary | undefined {
     case "no_acceptance": return "completed";
     case "running":
     case "repairing":
+    case "waiting_repair":
     case "reviewing":
     case "pending":
     case "acceptance_failed":
@@ -28,7 +29,7 @@ export function summarizeLoopPlusMembers(members: Iterable<StatusMember>): LoopP
     if (member.role === "main") latest.set("main", member);
     if (member.role === "subtask") latest.set(`subtask:${member.id}`, member);
   }
-  const counts: LoopPlusStatusSummary = { running: 0, repairing: 0, reviewing: 0, queue: 0, pending: 0, acceptance_failed: 0, blocked: 0, completed: 0 };
+  const counts: LoopPlusStatusSummary = { running: 0, repairing: 0, waiting_repair: 0, reviewing: 0, queue: 0, pending: 0, acceptance_failed: 0, blocked: 0, completed: 0 };
   for (const { role, status } of latest.values()) {
     if (role === "main" && status === "reviewing") continue;
     const field = summaryField(status);

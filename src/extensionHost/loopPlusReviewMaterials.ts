@@ -9,7 +9,7 @@ import {
   LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS,
   LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID,
 } from "../loopPlusAcceptancePlan";
-import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeReviewPath, type LocalReviewFile, type LoopPlusReviewScope } from "../loopPlusReviewScope";
+import { isLoopPlusReviewText, LOOP_PLUS_REVIEW_MAX_FILE_BYTES, safeDeclaredReviewPath, type LocalReviewFile, type LoopPlusReviewScope } from "../loopPlusReviewScope";
 import { normalizeLoopWriteFiles } from "../loopParallel";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import { previewCloneReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
@@ -74,10 +74,6 @@ async function workspaceHead(root: string, signal: AbortSignal, report?: ReportD
     report?.("material-git-unavailable");
     return undefined;
   }
-}
-
-function safeDeclaredFile(path: string): boolean {
-  return path === ".gitignore" || safeReviewPath(path) || (path.startsWith(".tmp/") && safeReviewPath(path.slice(5)));
 }
 
 function localFileCheck(path: string): LocalReviewFile {
@@ -182,7 +178,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
       if (disposition && disposition !== "open" && disposition !== "finished") continue;
       for (const path of writeFiles ?? []) {
         if (scopedFiles.size >= MAX_FILES) break;
-        if (safeDeclaredFile(path) && !scopedFiles.has(path.toLowerCase())) {
+        if (safeDeclaredReviewPath(path) && !scopedFiles.has(path.toLowerCase())) {
           scopedFiles.set(path.toLowerCase(), path === ".gitignore" || path.startsWith(".tmp/") ? localFileCheck(path) : { path, check: "delivery-source" });
         }
       }
@@ -233,7 +229,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
     const declared = task.subTasks?.find(subtask => subtask.id === request.subtaskId)?.writeFiles;
     const normalized = normalizeLoopWriteFiles(request.writeFiles);
     const recordedPathsMatch = declared?.length === request.writeFiles.length && normalized.length === declared.length
-      && request.writeFiles.every(safeDeclaredFile) && declared.every(safeDeclaredFile)
+      && request.writeFiles.every(safeDeclaredReviewPath) && declared.every(safeDeclaredReviewPath)
       && isDeepStrictEqual(active.writeFiles, normalized) && isDeepStrictEqual(normalizeLoopWriteFiles(declared), normalized);
     const items: LocalReviewFile[] = [];
     for (const path of recordedPathsMatch ? declared : request.writeFiles) {
@@ -267,7 +263,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
         && message.createdAt <= run.endedAt && message.content.trim() === detail.trim()))) return;
     const paths = subtask.writeFiles ?? [];
     const readOnlyDelivery = subtask.taskType === "general" && paths.length === 0;
-    if ((!paths.length && !readOnlyDelivery) || paths.length > MAX_FILES || !paths.every(safeDeclaredFile)) return;
+    if ((!paths.length && !readOnlyDelivery) || paths.length > MAX_FILES || !paths.every(safeDeclaredReviewPath)) return;
     const items = paths.map(path => permit.grant.previewFiles.find(item => item.path === path)
       ?? permit.scope.find(item => item.path === path && item.check === "public-esm")
       ?? localFileCheck(path));
@@ -427,7 +423,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
           }
           for (const [fileIndex, file] of inputs[index].entries()) {
               const input = file.buffer;
-              const id = `check-${fileIndex + 1}`;
+              const source = { id: `check-${fileIndex + 1}` };
               if (file.allowed.check === "public-esm" && base) {
                 const before = await committedText(root, base, file.allowed.path, readSignal, onRetry);
                 groupBudgets[index].remaining -= Buffer.byteLength(before);
@@ -438,20 +434,20 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory) {
                 await writeFile(join(isolated, `after-${slot}`), input, { flag: "wx", mode: 0o400 });
                 const checked = await checkPublicModule(isolated, slot);
                 criteria.push({ id: `public-contract-${fileIndex + 1}`, text: checked.criterion });
-                evidence.push({ id, kind: "test", text: checked.evidence });
+                evidence.push({ ...source, kind: "test", text: checked.evidence });
                 continue;
               }
               if (file.allowed.check === "delivery-source") {
-                evidence.push({ id, kind: "delivery", text: `已声明交付文件 ${file.allowed.path} 的冻结内容\n${input.toString("utf8")}` });
+                evidence.push({ ...source, file: file.allowed, kind: "delivery", text: `已声明交付文件 ${file.allowed.path} 的冻结内容\n${input.toString("utf8")}` });
               } else if (file.allowed.check === "path-state") {
-                evidence.push({ id, kind: "test", text: `本机核对了本项声明的第 ${fileIndex + 1} 个路径，状态为「${input.toString("utf8")}」。内容、归属和功能仍需主审验证。` });
+                evidence.push({ ...source, kind: "test", text: `本机核对了本项声明的第 ${fileIndex + 1} 个路径，状态为「${input.toString("utf8")}」。内容、归属和功能仍需主审验证。` });
               } else if (file.allowed.check === "text-file") {
-                evidence.push({ id, kind: "test", text: `已核实派发声明中的文件 ${file.allowed.path} 为非空 UTF-8 文本，共 ${input.length} 字节。功能和运行结果待主任务核对。` });
+                evidence.push({ ...source, file: file.allowed, kind: "test", text: `已核实派发声明中的文件 ${file.allowed.path} 为非空 UTF-8 文本，共 ${input.length} 字节。功能和运行结果待主任务核对。` });
               } else {
                 const html = renderLoopCommunicationMarkdown(input.toString("utf8"));
                 const headings = [...html.matchAll(/<h1>([\s\S]*?)<\/h1>/gu)];
                 const passed = headings.length === 1 && !!headings[0][1].replace(/<[^>]*>/gu, "").trim();
-                evidence.push({ id, kind: "test", text: `Markdown 预览唯一非空一级标题：${passed ? "通过" : "失败"}。其余体验与交付要求待核对。` });
+                evidence.push({ ...source, kind: "test", text: `Markdown 预览唯一非空一级标题：${passed ? "通过" : "失败"}。其余体验与交付要求待核对。` });
               }
           }
           materials.push({ event, criteria, evidence });

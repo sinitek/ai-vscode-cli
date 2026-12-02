@@ -133,6 +133,7 @@ export function projectLoopPlusPanel(
           attemptId: item.attemptId,
           ...(item.requiresAcceptance !== undefined ? { requiresAcceptance: item.requiresAcceptance } : {}),
           disposition: item.disposition,
+          ...(item.repairDispatch === "main" ? { waitingRepair: true as const } : {}),
           ...(item.acceptanceReason ? { acceptanceReason: item.acceptanceReason } : {}),
           ...(item.noRepairReason ? { noRepairReason: item.noRepairReason } : {}),
           ...(item.replacesAttemptId ? { replacesAttemptId: item.replacesAttemptId } : {}),

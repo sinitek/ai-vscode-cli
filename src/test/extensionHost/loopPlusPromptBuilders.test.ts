@@ -308,12 +308,14 @@ test("dependency-first review rules preserve independent progress, real verdicts
 test("a newly frozen review offers one independent dispatch before acceptance", () => {
   const prompt = buildLoopPlusMainModelPrompt(mainContext({
     allowDispatchBeforeReview: true,
+    waitingRepairIds: ["prior-failure"],
     currentEventId: "event-ready",
     acceptanceEventIds: ["event-ready"],
     view: view({ currentReview: review("event-ready", "finished-delivery"), visibleReviewCount: 1 }),
   }));
   assert.match(prompt, /One-time dispatch-first check for this newly frozen acceptance batch/);
   assert.match(prompt, /genuinely independent unfinished work that can start now/);
+  assert.match(prompt, /等待返修.*prior-failure.*后续派发轮次/u);
   assert.match(prompt, /include nextStepPlan for the automatic next main decision to review this unchanged frozen batch/);
   assert.match(prompt, /If no independent task can start immediately.*return accept now/);
   const dispatch = parseExample(extractProtocolExamples(prompt), "dispatch");
@@ -456,6 +458,7 @@ function mainContext(overrides: Partial<LoopPlusMainPromptContext> = {}): LoopPl
 test("report-only handoff and outstanding repair prompt remain explicit and scoped", () => {
   const reportPrompt = buildLoopPlusMainModelPrompt(mainContext({
     kind: "continue", reportOnly: true,
+    waitingRepairIds: ["prior-failure"],
     reportEventIds: ["report-1"],
     reportQueue: [{ eventId: "report-1", subtaskId: "report", attemptId: "report-1", outcome: "completed", detail: "evidence" }],
     acceptanceEventIds: [],
@@ -463,7 +466,9 @@ test("report-only handoff and outstanding repair prompt remain explicit and scop
   assert.match(reportPrompt, /Report-only handoff/);
   assert.match(reportPrompt, /report-1/);
   assert.match(reportPrompt, /original frozen acceptance batch resumes/);
-  const repairPrompt = buildLoopPlusMainModelPrompt(mainContext({ requiredRepairIds: ["source"] }));
+  assert.doesNotMatch(reportPrompt, /prior-failure/);
+  const repairPrompt = buildLoopPlusMainModelPrompt(mainContext({ requiredRepairIds: ["source"], waitingRepairIds: ["prior-failure"] }));
+  assert.match(repairPrompt, /等待返修.*prior-failure.*所选原 ID/u);
   assert.match(repairPrompt, /Host-owned repair obligations/);
   assert.match(repairPrompt, /automatically creates same-id attempts/);
   assert.match(repairPrompt, /Do not dispatch, reprompt, close, or otherwise decide these repairs/);

@@ -59,6 +59,7 @@ export type LoopPlusPanelReviewItem = {
 };
 
 export type LoopPlusPanelSeenAttempt = {
+  waitingRepair?: true;
   subtaskId: string;
   attemptId: string;
   requiresAcceptance?: boolean;

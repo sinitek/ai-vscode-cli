@@ -1844,6 +1844,7 @@ function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | un
   const items: Array<[keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
     ["running", strings.loopPlusStatusRunning],
     ["repairing", "修复中"],
+    ["waiting_repair", "等待返修", "pending"],
     ["reviewing", reviewLabel],
     ["queue", strings.loopPlusStatusQueued, "pending"],
     ["pending", strings.loopPlusStatusPending, "pending"],
@@ -1946,6 +1947,7 @@ function participantStatusClass(status: string): string {
     case "pending":
     case "blocked":
     case "needs-review":
+    case "waiting_repair":
     case "queued_review":
       return "member-status-pending";
     case "error":
@@ -2002,6 +2004,8 @@ function formatParticipantStatus(
       return strings.loopPlusStatusRunning;
     case "repairing":
       return "修复中";
+    case "waiting_repair":
+      return "等待返修";
     case "pending":
       return strings.loopPlusStatusPending;
     case "reviewing":

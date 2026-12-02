@@ -46,8 +46,14 @@ test("three native Grok forks send only their frozen inputs and return ordered r
       calls.push(materials.map((m: { event: { eventId: string } }) => m.event.eventId));
       if (calls.length === 3) allStarted();
       await barrier;
-      const receipts = materials.map((m: { event: object }) => ({ ...binding, ...m.event, verdict: "pass",
-        checks: [{ criterionId: "criterion", verdict: "pass", evidenceIds: ["proof"] }] }));
+      const receipts = materials.map((m: { event: { eventId: string }; criteria: { policy: { id: string; priority: string }[] }[] }) => {
+        const high = m.criteria[0].policy.filter(item => item.priority === "high").map(item => item.id);
+        assert.ok(high.includes("core_correctness_contracts"));
+        const failed = m.event.eventId === "event-0";
+        const verdict = failed ? "fail" : "pass";
+        return { ...binding, ...m.event, verdict, checks: [{ criterionId: "contracts", verdict, evidenceIds: ["proof"],
+          ratings: [[verdict, "proof", failed ? "返回结果缺少约定字段" : "核对返回契约和边界通过", failed ? ["core_correctness_contracts"] : high]] }] };
+      });
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(receipts) } }] }));
     } catch (error) { errors.push(error); res.writeHead(400).end(); }
@@ -78,14 +84,15 @@ test("three native Grok forks send only their frozen inputs and return ordered r
   }));
   const signal = AbortSignal.timeout(30_000);
   const result = await runner.run({ parentTaskId: "task", reviewRunId: "run", expiresAt: Date.now() + 30_000, signal, route,
-    events, snapshot: { id: "snapshot", materials: events.map(event => ({ event, criteria: [{ id: "criterion", text: "检查回执" }],
-      evidence: [{ id: "proof", kind: "test", text: "测试通过" }] })) } });
+    events, snapshot: { id: "snapshot", materials: events.map(event => ({ event, criteria: [{ id: "contracts", text: "检查返回契约" }],
+      evidence: [{ id: "proof", kind: "test", text: event.eventId === "event-0" ? "必填字段缺失" : "契约检查通过" }] })) } });
   assert.deepEqual(errors, []);
   assert.equal(sessionIds.size, 3);
   assert.equal(sessionIds.has(acpSessionId), false);
   assert.deepEqual(calls.map(group => group.length), [3, 3, 3]);
   assert.equal(result.kind, "reviewed");
-  assert.deepEqual(result.findings.map(f => [f.eventId, f.verdict]), events.map(e => [e.eventId, "pass"]));
+  assert.deepEqual(result.findings.map(f => [f.eventId, f.verdict]), events.map((e, index) => [e.eventId, index ? "pass" : "fail"]));
+  assert.deepEqual(result.findings[0].checks[0].ratings?.[0].ids, ["core_correctness_contracts"]);
   // Removing the authorized route is enough to invalidate a previously verified transport.
   await writeFile(file, "[models]\ndefault=\"new-route\"\n");
   assert.equal(await transport.openVerifiedSession(route, signal), undefined);

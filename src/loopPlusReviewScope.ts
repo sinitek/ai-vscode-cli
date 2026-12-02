@@ -8,6 +8,10 @@ export function safeReviewPath(path: string): boolean {
     && !/(?:^|[._-])(?:env|secrets?|credentials?|auth|logs?|node_modules|dist)(?:$|[._-])|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part));
 }
 
+export function safeDeclaredReviewPath(path: string): boolean {
+  return path === ".gitignore" || safeReviewPath(path) || (path.startsWith(".tmp/") && safeReviewPath(path.slice(5)));
+}
+
 export function captureReviewOutputScope(prompt: string, checks: readonly string[] | undefined, planId: string): LoopPlusReviewScope | undefined {
   if (!checks || checks.includes("other") || prompt.length > 16_384) return undefined;
   const paths = new Set<string>();
