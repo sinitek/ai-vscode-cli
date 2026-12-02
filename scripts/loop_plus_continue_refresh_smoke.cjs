@@ -139,8 +139,8 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
 
   parallelReviewPhase = "main-verdict";
   await update();
-  assert.equal(await reviewTag.textContent(), "并行验收已回执，主审裁决中 2");
-  assert.equal(await mainMember.getByText("并行验收已回执，主审裁决中", { exact: true }).isVisible(), true);
+  assert.equal(await reviewTag.textContent(), "验收回执确认 2");
+  assert.equal(await mainMember.getByText("验收回执确认", { exact: true }).isVisible(), true);
 
   parallelReviewPhase = "fallback";
   await update();

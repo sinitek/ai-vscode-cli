@@ -788,7 +788,7 @@ test("the roster distinguishes preparation, confirmed reports and an actual fall
   assert.ok(state.loopPlus?.ok);
   for (const [phase, label] of [
     ["preparing", "准备并行验收"], ["verifying", "核对并行验收回执"],
-    ["main-verdict", "并行验收已回执，主审裁决中"], ["fallback", "已转普通验收"],
+    ["main-verdict", "验收回执确认"], ["fallback", "已转普通验收"],
   ] as const) {
     state.loopPlus.parallelReviewPhase = phase;
     const page = html(state);

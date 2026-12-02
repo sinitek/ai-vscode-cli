@@ -1834,7 +1834,7 @@ function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: Loop
     case "preparing": return "准备并行验收";
     case "running": return strings.loopPlusStatusParallelReviewing;
     case "verifying": return "核对并行验收回执";
-    case "main-verdict": return "并行验收已回执，主审裁决中";
+    case "main-verdict": return "验收回执确认";
     case "fallback": return "已转普通验收";
     default: return strings.loopPlusStatusReviewing;
   }
