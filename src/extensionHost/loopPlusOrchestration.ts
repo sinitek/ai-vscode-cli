@@ -117,6 +117,7 @@ import {
   buildLoopPlusDecisionHelperPromptContext,
   buildLoopPlusMainModelPrompt,
   buildLoopPlusSubtaskModelPrompt,
+  loopPlusAttemptReportInstructions,
   loopPlusDecisionHelperArgv,
   resolveLoopPlusDecisionHelperScriptPath,
   type LoopPlusMainPromptContext,
@@ -5141,7 +5142,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         }
         repairPrompt = [path ? `继续本子任务，按个人审查报告修复并复验：${path}` : "继续本子任务，按以下个人审查报告修复并复验。",
           ...(executionRole === "general" ? ["保持只读，仅补充调查和证据。"] : []),
-          ...(communicationFile ? [`将修改和验证结果写入本次交付报告：${communicationFile}`] : []),
           ...(!path ? ["", body] : [])].join("\n");
       }
       const taskModelPrompt = buildLoopPlusSubtaskModelPrompt({
@@ -5151,8 +5151,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         loopSubtaskMode: subtaskExecution.mode,
         requireAcceptedDependencies: runtime.scheduler.requireAcceptedDependencies,
       });
-      const withReport = (instruction: string) => repairPrompt ? `${instruction}\n\n${repairPrompt}` : instruction;
-      const reportOnly = isReprompt ? undefined : repairPrompt;
+      const fullModelPrompt = repairPrompt ? `${taskModelPrompt}\n\n${repairPrompt}` : taskModelPrompt;
+      const repairHandoff = repairPrompt && `${repairPrompt}\n\n${loopPlusAttemptReportInstructions(communicationFile)}`;
+      const reportOnly = isReprompt ? undefined : repairHandoff;
       const request: LoopPlusAttemptRequest = {
         ...(guardedCommit ? { claimExecution: async (signal: AbortSignal) => {
           const claimed = await claimOrdinaryLaunch(confirmed, record.subtaskId, record.attemptId, signal, deps.readTask, guardedCommit);
@@ -5165,9 +5166,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         dependsOn: [...(decision.dependsOn ?? [])],
         attemptId: record.attemptId,
         title: decision.title,
-        prompt: reportOnly ?? withReport(decision.prompt),
-        modelPrompt: reportOnly ?? withReport(taskModelPrompt),
-        ...(reportOnly ? { freshSessionModelPrompt: withReport(taskModelPrompt) } : {}),
+        prompt: reportOnly ?? (repairHandoff ? `${decision.prompt}\n\n${repairHandoff}` : decision.prompt),
+        modelPrompt: reportOnly ?? fullModelPrompt,
+        ...(reportOnly ? { freshSessionModelPrompt: fullModelPrompt } : {}),
         writeFiles: record.writeFiles,
         conflictGroup: record.conflictGroup ?? undefined,
         communicationFile,

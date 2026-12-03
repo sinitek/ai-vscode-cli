@@ -145,6 +145,11 @@ test("Vibe 和 Loop+ 执行保留普通规则，不选择已移除的部门规�
   assert.doesNotMatch(worker, /department\/|examples\/coordination\.md/);
 
   const reader = buildLoopPlusSubtaskModelPrompt({ subtask: { ...subtask, taskType: "general" }, communicationFile });
+  for (const prompt of [worker, reader]) {
+    assert.match(prompt, /Attempt report file: report\.md/);
+    assert.match(prompt, /最终回复简述本次结论/);
+    assert.doesNotMatch(prompt, /sha-?256|十六进制摘要/iu);
+  }
   assert.match(reader, /必读 loop-plus\/attempt\.md/);
   assert.match(reader, /\(read only\)/);
   assert.doesNotMatch(reader, /department\/|examples\/coordination\.md|topics\/git-delivery\.md|topics\/ui-handoff\.md/);
@@ -156,6 +161,8 @@ test("普通 Loop+ 执行内联正文；安装缺件时主任务回退完整协�
   assert.equal(configurePromptRuleIndex(root, "inline"), true);
   const inline = buildLoopPlusSubtaskModelPrompt({ subtask: { title: "调查", prompt: "核对交付" }, communicationFile: "report.md" });
   assert.match(inline, /正常入口实际启动/);
+  assert.match(inline, /最终回复简述本次结论/);
+  assert.doesNotMatch(inline, /sha-?256|十六进制摘要/iu);
   assert.doesNotMatch(inline, /规则根目录/);
 
   assert.equal(configurePromptRuleIndex(path.join(root, "dist", "prompt-rule-version.json"), "indexed"), false);

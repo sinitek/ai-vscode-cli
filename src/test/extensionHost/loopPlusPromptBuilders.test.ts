@@ -350,10 +350,12 @@ test("Loop+ subtask prompts require applicable self-checks and evidence for main
       assert.match(prompt, /If applicable startup could not be verified, report it as unverified with the reason/);
       assert.match(prompt, /If this attempt changes files, review your own diff for unrelated changes/);
       assert.match(prompt, /Explain each necessary change outside the suggested scope with its path and reason in the attempt report/);
-      assert.match(prompt, /Report each performed check's scope, command or action, result, and any untested or skipped areas/);
+      assert.match(prompt, /验证范围、实际命令或操作、结果和未验证项/);
+      assert.match(prompt, /最终回复简述本次结论/);
+      assert.doesNotMatch(prompt, /sha-?256|十六进制摘要/iu);
       assert.match(prompt, /Mention changes made after a check that may invalidate its result/);
       assert.match(prompt, /Do not rerun a still-valid covered check solely to create fresh evidence/);
-      assert.match(prompt, /Your execution results are reusable facts, not a replacement for the main model's acceptance review/);
+      assert.match(prompt, /The main reviewer assesses the delivery using your results/);
     }
   }
 });
@@ -1256,7 +1258,7 @@ test("subtask prompt treats write scope as a suggestion and keeps the attempt re
     communicationFile: "ATTEMPT_REPORT_TOKEN",
   });
   assert.match(prompt, /independent Loop\+ execution attempt/);
-  assert.match(prompt, /Complete only this attempt and write its report/);
+  assert.match(prompt, /Complete only this attempt/);
   assert.match(prompt, /Suggested write scope: src\/authorized-scope\.ts/);
   assert.match(prompt, /not a hard limit/);
   assert.doesNotMatch(prompt, /Edit files only inside/);
@@ -1281,7 +1283,8 @@ test("subtask prompt treats write scope as a suggestion and keeps the attempt re
     },
     communicationFile: "",
   });
-  assert.match(emptyPaths, /Attempt report file: \n/);
+  assert.doesNotMatch(emptyPaths, /Attempt report file:/);
+  assert.match(emptyPaths, /未提供报告路径，请在最终回复中写明/);
   assert.equal(emptyPaths.includes("Task record file"), false);
   assert.match(emptyPaths, /Suggested write scope: \(not declared; edit the workspace files this attempt requires\)/);
   assert.doesNotMatch(emptyPaths, /\/Users\//);

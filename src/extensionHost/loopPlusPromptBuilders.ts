@@ -989,6 +989,15 @@ function loopPlusModeRuleLines(context: LoopPlusMainPromptContext): string[] {
   ];
 }
 
+export function loopPlusAttemptReportInstructions(communicationFile?: string): string {
+  const contents = "本次改动或调查发现、相关文件、验证范围、实际命令或操作、结果和未验证项";
+  if (!communicationFile) return `本轮未提供报告路径，请在最终回复中写明${contents}。`;
+  return [
+    `Attempt report file: ${communicationFile}`,
+    `在该报告写明${contents}。最终回复简述本次结论。如报告未能写入，在最终回复中说明原因并附上这些要点。`,
+  ].join("\n");
+}
+
 export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptContext): string {
   const files = context.subtask.writeFiles && context.subtask.writeFiles.length > 0
     ? context.subtask.writeFiles.join(", ")
@@ -1006,31 +1015,30 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
         ? "Execution role: frontend. Implement the requested UI or client code with the frontend sub-model configuration. Do not switch to another role."
         : "Execution role: backend. Implement the requested code with the backend sub-model configuration. Do not switch to another role.";
   const readOnly = role === "general" || context.subtask.taskType === "general";
-  const evidenceInstruction = "最终回复会作为本次验收材料。列出实际检查的命令、退出码、关键输出和适用范围。需要证明写入范围时，改动前记录相关基线并在交付时核对。验证文件交付时，对测试所用的最终文件计算 SHA-256，在回复中每个文件独占一行写“小写十六进制摘要  工作区相对路径”（两个空格、路径用 /）。测试后修改过的输入须重新核对。";
+  const report = loopPlusAttemptReportInstructions(context.communicationFile);
   const index = renderPromptRuleIndex("Loop+ 执行子任务",
     ["loop-plus/attempt"],
     [...(readOnly ? [] : ["topics/git-delivery", "topics/ui-handoff"])]);
   if (index) return [
-    `${LOOP_PLUS_SUBTASK_PROTOCOL_PROMPT_PREFIX} Complete only this attempt and write its report.`,
+    `${LOOP_PLUS_SUBTASK_PROTOCOL_PROMPT_PREFIX} Complete only this attempt.`,
     readOnly ? "Execution role: general. 仅调查和汇报证据，需改动时交主任务派发编码。" : roleLine, index,
-    `Attempt report file: ${context.communicationFile}`,
+    report,
     `Suggested write scope: ${readOnly ? "(read only)" : files}`,
     `dependsOn=${JSON.stringify(context.subtask.dependsOn ?? [])}. ${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? true)}`,
     readOnly ? "只做只读调查，除指定的本次报告外不写文件。" : "重读最新文件，保留并发修改。建议写入范围可按需扩展，在报告说明原因。界面实现遵循派发的设计。",
-    "只写本次报告，调度和其它任务归宿主管理。记录实际修改、命令、结果与未验证项。遇到障碍时尝试授权范围内的替代并验证。",
-    evidenceInstruction,
+    "调度和其它任务归宿主管理。遇到障碍时尝试授权范围内的替代并验证。",
     "Subtask instructions:", context.subtask.prompt,
   ].join("\n");
   return [
-    `${LOOP_PLUS_SUBTASK_PROTOCOL_PROMPT_PREFIX} Complete only this attempt and write its report.`,
-    `Attempt report file: ${context.communicationFile}`,
+    `${LOOP_PLUS_SUBTASK_PROTOCOL_PROMPT_PREFIX} Complete only this attempt.`,
+    report,
     roleLine,
     `Suggested write scope: ${role === "general" ? "(read only)" : files}`,
     "When an approach fails, try a safe in-scope alternative consistent with this assignment and verify its result. If you cannot proceed, report the specific constraint, its source and the alternatives considered to the main task.",
     `Explicit prerequisite subtask ids (dependsOn): ${JSON.stringify(context.subtask.dependsOn ?? [])}`,
     `The host admits this attempt only after ${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? true)} Session continuation is separate from dependencies. Report only this attempt; do not infer parent or successor completion.`,
     role === "general"
-      ? "This attempt is analysis only. A prompt instruction is not a sandbox; still do not edit files."
+      ? "This attempt is analysis only. The assigned attempt report is the only file you may write."
       : "The suggested write scope is a hint, not a hard limit. Edit other workspace files when completing this attempt requires them, and record those paths in the attempt report.",
     ...(role === "general" ? [] : [
       "Other subtasks may edit this workspace concurrently. Re-read the latest file before writing, preserve changes owned by others, and do not revert or overwrite their work. Reconcile small disjoint edits locally instead of stopping merely because another task changed the file.",
@@ -1038,9 +1046,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
       "For an ordinary Git delivery-only attempt, execute only the authorized commit or push. Verify the intended files or commits, branch, and push remote before writing. Do not edit the delivered files, include unrelated changes, bypass required hooks, force-push, or rewrite history. Stop and report an unexpected scope, destination, or failure; report the actual commit SHA and push result if applicable.",
     ]),
     "Do not modify scheduling state, active ids, the loopPlus snapshot, the task record, or another attempt report.",
-    evidenceInstruction,
-    "Before finishing, record what changed, the verification commands, and their results in the attempt report file.",
-    "Report each performed check's scope, command or action, result, and any untested or skipped areas. Mention changes made after a check that may invalidate its result. Do not rerun a still-valid covered check solely to create fresh evidence. Your execution results are reusable facts, not a replacement for the main model's acceptance review. Identify remaining review or integration concerns without claiming they were verified when they were not.",
+    "Mention changes made after a check that may invalidate its result. Do not rerun a still-valid covered check solely to create fresh evidence. The main reviewer assesses the delivery using your results.",
     role === "frontend"
       ? "If the subtask instructions include a UI design, implement that design. Do not redesign layout, color, or interaction."
       : "If the subtask instructions include a UI design, implement that design only when this attempt is the frontend coding task. Do not redesign layout, color, or interaction.",

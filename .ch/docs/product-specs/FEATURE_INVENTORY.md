@@ -70,6 +70,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ## Loop+ 子任务按需完整验收
 
+- 首次执行和返工都使用本次沟通报告交付改动、检查结果和未验证项。子任务最终回复简述结论；报告无法写入时改在回复中提供要点。文件交付无需计算 SHA-256。
 - 主任务在派发或 reprompt 新 attempt 时逐项设置 `requiresAcceptance`。每个新 attempt 缺省需要完整验收，`reprompt` 省略标记不继承旧免验收；显式 `false` 仅跳过独立交付审查。只有本轮出现可关联的最终助手回复且 CLI 调用正常结束才算子任务成功，并进入可恢复报告 FIFO；CLI 虽正常结束但没有最终回复时显示“任务中断，等待主任务重新派发。”，保留标签且不进入验收。最终回复从该次运行的 CLI 会话消息读取；普通 Loop+ 执行成功后，执行根清理异常保留独立诊断，不覆盖成功结果。成功结果显示“无需验收”或“等待主任务验收”，提交报告后自动关闭该子任务标签；宿主关页异常在身份守卫不变的前提下有界重试一次，仍失败则保留标签并记录诊断。终态提示不代表报告提交或关页完成；主任务读取报告后确认准确的 FIFO 前缀并继续调度。报告未确认阻止父任务完成，不产生验收通过记录或验收次数；失败/停止仍走原验收。
 - 判断是否免验收看结果能否直接作为报告消费、是否仍需交付质量/契约/风险/集成判断及用户或项目是否要求独立复核。可免验收例子包括有明确命令、范围、结果和未覆盖项的 bounded 测试/构建执行、带来源的只读盘点、机械报告生成、隔离诊断；需验收例子包括需要判断的代码/测试/文档/配置交付、失败归因、含糊汇报、跨任务或安全/契约风险、明确要求的复核。任务类型和复杂度都不能单独决定。简单任务直办另行判断：整项请求明确、局部低风险、结果可直接核对且无测试/构建/委派/独立验证要求时由主任务直办，不派微任务绕过验收。
 - 实现：`src/loopPlusScheduler.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopSubtaskTabs.ts`、`src/extensionHost/loopPlusDiagnostics.ts`、`src/loopPlusPromptBuilders.ts`、`src/loopGroupChatPanelState.ts`；回归覆盖派发解析、调度/恢复、报告确认门禁、身份守卫下的关页重试和默认日志诊断。详细规则见[Loop+ 子任务调度](../design-docs/loop-plus-scheduling.md#子任务是否需要完整验收)。

@@ -2,6 +2,7 @@ import { withLoopBlockerFixture } from "../loopBlockerFixture";
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import fs = require("fs");
+import { spawnSync } from "node:child_process";
 import path = require("path");
 import vm = require("node:vm");
 import { installVscodeMock } from "../vscodeMock";
@@ -1358,6 +1359,55 @@ test("Loop+ 汇报落盘失败时保留完成标签且取消压缩", { timeout: 
   } finally {
     fixture.dispose();
   }
+});
+
+test("Loop+ 按沟通报告验收：首次验证失败，原子任务返工通过，两次最终回复只给结论", { timeout: 8000 }, async () => {
+  const fixture = createLoopPlusRuntimeFixture();
+  const exitCodes: number[] = [];
+  const reportPaths: string[] = [];
+  try {
+    fs.writeFileSync(path.join(fixture.rootDir, "verify.cjs"),
+      "const value = require('node:fs').readFileSync('result.txt', 'utf8'); process.exit(value === '42' ? 0 : 7);");
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, {
+      status: "end", content: decision({ status: "dispatch", subtasks: [subtask("A", "result.txt")] }),
+    }));
+    fixture.setAttemptAction((input, tabId) => {
+      const reportPath = /^Attempt report file: (.+)$/mu.exec(input.modelPrompt)?.[1];
+      assert.ok(reportPath);
+      assert.match(input.modelPrompt, /最终回复简述本次结论/);
+      assert.doesNotMatch(input.modelPrompt, /sha-?256|十六进制摘要/iu);
+      fs.writeFileSync(path.join(fixture.rootDir, "result.txt"), reportPaths.length === 0 ? "41" : "42");
+      const result = spawnSync(process.execPath, ["verify.cjs"], { cwd: fixture.rootDir });
+      assert.ifError(result.error);
+      assert.notEqual(result.status, null);
+      fs.appendFileSync(reportPath, `\n验证 result.txt：node verify.cjs，退出码 ${result.status}。\n`);
+      reportPaths.push(reportPath);
+      fixture.publish(input, tabId, { status: "end", content: result.status === 0 ? "复验通过。" : "交付未通过验证。" });
+    });
+    for (let i = 0; i < 2; i++) {
+      fixture.queueMain((input, tabId) => {
+        const child = fixture.readTask(input.loopTaskId!)!.subTasks.find(item => item.id === "A")!;
+        const report = fs.readFileSync(child.communicationFile!, "utf8");
+        const evidence = /node verify\.cjs，退出码 (\d+)。/u.exec(report);
+        assert.ok(evidence);
+        assert.doesNotMatch(child.summary ?? "", /verify\.cjs|退出码/u);
+        const code = Number(evidence[1]);
+        exitCodes.push(code);
+        const reviewEventId = currentEventId(input.displayPrompt);
+        fixture.publish(input, tabId, { status: "end", content: decision({ status: "accept", reviewEventId,
+          reviews: [{ reviewEventId, acceptance: code === 0 ? "passed" : "failed", reason: evidence[0],
+            ...(code === 0 ? {} : { repairGuidance: "将 result.txt 修正为 42 并复验。" }) }],
+        }) });
+      });
+    }
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end", content: completedDecision() }));
+    await fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    const task = fixture.readTask(fixture.createdTaskIds[0])!;
+    assert.deepEqual(exitCodes, [7, 0]);
+    assert.equal(new Set(reportPaths).size, 2);
+    assert.deepEqual(createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot().seenAttempts.map(item => item.acceptance), ["failed", "passed"]);
+    assert.equal(task.status, "completed");
+  } finally { fixture.dispose(); }
 });
 
 function reportText(rootDir: string): string {
