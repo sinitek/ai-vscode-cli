@@ -572,14 +572,16 @@ test("an aborted Loop question does not start after asynchronous runtime prepara
       return "runtime-fingerprint";
     },
   } });
+  const stages: string[] = [];
   const pending = harness.host.runPromptInteractive(
-    createPromptInput({ loopAsk: true }), createTarget(), { isAborted: () => aborted },
+    createPromptInput({ loopAsk: true, onLoopPlusInteractiveStage: stage => stages.push(stage) }), createTarget(), { isAborted: () => aborted },
   );
   await preparing.promise;
   assert.equal(harness.activeRunsByTabId.size, 0);
   aborted = true;
   preparation.resolve();
   await pending;
+  assert.deepEqual(stages, ["take-over-target", "read-config"]);
   assert.deepEqual(harness.codexPrompts, []);
   assert.deepEqual(harness.runStatusEvents, []);
   assert.equal(harness.activeRunsByTabId.size, 0);

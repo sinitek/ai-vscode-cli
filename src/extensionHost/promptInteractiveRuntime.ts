@@ -237,6 +237,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     if (interactiveRunsByTabId.get(target.tabId)?.stopped === false) {
       throw Object.assign(new Error("当前标签仍有任务运行，请先停止原任务再重试。"), { code: "SESSION_RUN_ACTIVE" });
     }
+    input.onLoopPlusInteractiveStage?.("take-over-target");
     if (!recovery && !executionOptions.requireOriginalSession && deps.takeOverSessionForTab
       && !await deps.takeOverSessionForTab(target, isPreparationAborted)) {
       return;
@@ -257,6 +258,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     if (prepareOriginalSession && (cli !== "codex" || !prepareOriginalSession.codexConfigEvidence || !deps.readRuntimeConfigFingerprint)) {
       throw new Error("无法确认 Codex 原档案的运行配置，任务未启动。");
     }
+    input.onLoopPlusInteractiveStage?.("read-config");
     const configFingerprint = await deps.readRuntimeConfigFingerprint?.(cli, activeConfigId, cwd, prepareOriginalSession?.codexConfigEvidence);
     if (isPreparationAborted()) return;
     assertOriginalConfigCurrent();
@@ -264,6 +266,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       ? input.executionProfile.model
       : input.model || getSelectedCliModel(cli, activeConfigId);
 
+    input.onLoopPlusInteractiveStage?.("resolve-model");
     const selectedModel = launchStrategy.resolveModel
       ? await launchStrategy.resolveModel(requestedModel)
       : requestedModel;
@@ -275,6 +278,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
     const tabId = target.tabId;
     const shouldAutoCompactAfterRun = shouldAutoCompactContextAfterRunForTarget(target);
+    input.onLoopPlusInteractiveStage?.("resolve-session");
     const resolvedSessionId = recovery || executionOptions.requireOriginalSession
       ? target.sessionId
       : await resolveInteractiveSessionForResume(cli, target.sessionId, tabId);
@@ -296,6 +300,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       includeFinalAnswerInstruction,
     });
     const debugLogging = getDebugLogging();
+    input.onLoopPlusInteractiveStage?.("prepare-launch");
     const preparation = launchStrategy.prepare({
       requestedModel,
       selectedModel,
@@ -317,6 +322,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     if (tabOwner && !tabOwner.stopped) {
       throw Object.assign(new Error("当前标签仍有任务运行，请先停止原任务再重试。"), { code: "SESSION_RUN_ACTIVE" });
     }
+    input.onLoopPlusInteractiveStage?.("take-over-session");
     if (!recovery && !executionOptions.requireOriginalSession && deps.takeOverSessionForTab
       && !await deps.takeOverSessionForTab({ ...target, sessionId: uiSessionId }, isPreparationAborted)) {
       return;
@@ -324,6 +330,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     if (isPreparationAborted()) {
       return;
     }
+    input.onLoopPlusInteractiveStage?.("register-run");
     const assertSessionAvailable = (): void => {
       const sessionOwner = Array.from(interactiveRunsByTabId.values()).find((run) => !run.stopped
         && (run.tabId === tabId || (uiSessionId && run.cli === cli && run.sessionId === uiSessionId)));
@@ -1235,6 +1242,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         loopAttemptId: input.loopAttemptId,
       });
       runRegistered = true;
+      input.onLoopPlusInteractiveStage?.("run-registered");
       if (input.taskRole === "subtask" && input.loopTaskId) deps.onSubtaskRunStarted?.(input.loopTaskId);
       executionOptions.registerQuestionRun?.(runId);
     };

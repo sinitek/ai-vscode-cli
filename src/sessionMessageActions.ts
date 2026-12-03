@@ -527,7 +527,7 @@ async function executeSendPromptMessage(
       message.loopPlusAcceptancePlan,
     );
     promptInput.loopPlusAcceptancePlan = acceptancePlan;
-    promptInput.loopPlusReviewScope = captureReviewOutputScope(trimmed, acceptancePlan.checks, acceptancePlan.id);
+    promptInput.loopPlusReviewScope = captureReviewOutputScope(acceptancePlan.checks, acceptancePlan.id);
   }
   if (loopSubtaskContext) {
     promptInput.taskRole = "subtask";

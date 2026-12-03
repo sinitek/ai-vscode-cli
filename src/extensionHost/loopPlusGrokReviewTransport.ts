@@ -1,3 +1,4 @@
+import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader } from "./loopPlusReviewEvidence";
 import { spawn } from "cross-spawn";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -80,7 +81,7 @@ async function nativeTurn(process: GrokReviewProcess, args: string[], session: s
   }
 }
 
-export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute): VerifiedCloneReviewTransport {
+export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
   return {
     async openVerifiedSession(route, signal, report) {
       if (signal.aborted || route.cli !== "grok" || route.configDigest !== expected.configDigest || route.model !== identity.model
@@ -101,6 +102,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const lifetime = new AbortController();
       const closed = lifetime.signal;
       const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
+      let evidenceReader: EvidenceReader | undefined;
       let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean; answer?: string } | undefined;
       const server = createServer(async (request, response) => {
         let failure: ReviewDiagnosticReason = "relay-input-invalid";
@@ -124,8 +126,8 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
             active.claimed = true;
             if (active.review) {
               failure = "provider-response-invalid";
-              answer = await grokResponseText(provider, identity.responseModel, active.prompt, identity.effort, closed,
-                reason => { failure = reason; }, active.reportCount);
+              answer = await reviewWithEvidence(active.prompt, text => grokResponseText(provider, identity.responseModel, text, identity.effort, closed,
+                reason => { failure = reason; }, active.reportCount), evidenceReader);
             }
             active.answer = answer;
           }
@@ -178,9 +180,10 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         await run(["--resume", seed, "--fork-session", "--session-id", sessionId], sessionId, forkPrompt, [seedPrompt], false);
         let used = false;
         return { sessionId, route, lifecycle: "fresh-ephemeral", confinement: "frozen-input-only/no-writes", approvals: "never", dispose,
-          async *finalResponse(prompt, turnSignal, reportCount) {
+          async *finalResponse(prompt, turnSignal, reportCount, slot) {
             if (used || closed.aborted || turnSignal.aborted) throw new Error("Grok 验收会话已失效。");
             used = true;
+            evidenceReader = bindEvidenceReader(slot, readEvidence);
             turnSignal.addEventListener("abort", abort, { once: true });
             try {
               if ((await readGrokReviewProvider(route.model))?.digest !== provider.digest) {

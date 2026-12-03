@@ -4376,7 +4376,8 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
           if (!verified) { report?.("unverified-route"); return; }
           const { route } = verified;
           const runner = verified.cli === "codex" ? interactiveRunnerManager.getCodexRunner(owner.target.sessionId) : null;
-          const transport = verified.cli === "grok" ? createGrokReviewTransport(verified.binding, route) : createCodexReviewTransport(verified.binding, {
+          const transport = verified.cli === "grok" ? createGrokReviewTransport(verified.binding, route, loopPlusReviewMaterials.readEvidence) : createCodexReviewTransport(verified.binding, {
+            readEvidence: loopPlusReviewMaterials.readEvidence,
             beforeFork: async (signal, reportDiagnostic) => {
               const refreshed = await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal,
                 { binding: verified.binding, root: workspaceRoot, runner });
@@ -4402,6 +4403,7 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
         },
       },
       isInvocationActive: isLoopSubtaskTabRunActive,
+      getOpenTabCount: () => conversationTabStore.tabs.length,
       hasActiveSubtasks: hasActiveLoopSubtasks,
       hasActiveSubtask: hasActiveLoopSubtask,
       getActiveConfigIdForCli,

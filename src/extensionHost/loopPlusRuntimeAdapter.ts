@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { performance } from "perf_hooks";
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
 import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
@@ -16,7 +17,7 @@ import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 import { loopPlusMainFailure } from "../loopMainFailure";
 import { hasRetiredLoopPlusIdentity, withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
 import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import type { LoopPlusFinalAssistantHandoff, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
+import type { LoopPlusFinalAssistantHandoff, LoopPlusInteractiveStartupStage, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
 import { captureReviewOutputScope, type LoopPlusReviewScope } from "../loopPlusReviewScope";
 import { LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID } from "../loopPlusAcceptancePlan";
@@ -88,6 +89,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   delay?: LoopPlusOrchestrationDeps["delay"];
   now?: () => number;
   isInvocationActive?: (tabId: string) => boolean;
+  getOpenTabCount?: () => number;
   hasActiveSubtasks?: (taskId: string) => boolean;
   hasActiveSubtask?: LoopPlusOrchestrationDeps["hasActiveSubtask"];
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
@@ -641,7 +643,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           const original = livePrompts.get(task.id)?.loopPlusReviewScope;
           const scope = original?.planId === planId && original.checks.length === checks.length
             && original.checks.every((value, index) => checks[index] === value)
-            ? original : captureReviewOutputScope(task.rootPrompt, checks, planId);
+            ? original : captureReviewOutputScope(checks, planId);
           if (scope) await deps.issueCloneReviewScope?.(task.id, request.target, scope, controller.signal);
         }
         if (controller.signal.aborted) return null;
@@ -710,6 +712,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let grokExecutionCwd = continuation.grokExecutionCwd;
     const trace = deps.createPerformanceTrace?.("loop_plus", request.targetCli, "subtask");
     const finishAttempt = trace?.start("attempt");
+    const attemptStartedAt = performance.now();
+    const hostCpuAtStart = process.cpuUsage();
+    let stage: LoopPlusInteractiveStartupStage | "admission" | "session-lock" | "prepare-prompt" | "prompt-dispatch" | "runner-dispatch" = "admission";
+    let stageStartedAt = attemptStartedAt;
+    function markStage(next: typeof stage): void {
+      stage = next;
+      stageStartedAt = performance.now();
+    }
     let subtaskTarget = deps.acquireAttemptExecution || request.claimExecution ? null : createTarget();
     deps.log?.("loop-subtask-session-selection", { taskId: request.taskId, subtaskId: request.subtaskId, sourceSubtaskId: continuation.sourceSubtaskId, reused: Boolean(continuation.sessionId), reason: continuation.reason });
     let aborted = false;
@@ -765,6 +775,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           }
           if (controller.signal.aborted) return { outcome: "stopped", detail: "stopped" };
           subtaskTarget ??= createTarget();
+          markStage("session-lock");
           const execute = () => withLoopSubtaskSession(request.targetCli, continuation.sessionId, runStartedAttempt, {
             taskId: request.taskId, subtaskId: request.subtaskId, sourceSubtaskId: continuation.sourceSubtaskId, signal: controller.signal,
           });
@@ -830,6 +841,15 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         if (deps.isInvocationActive?.(subtaskTarget.tabId) !== false) return true;
         return invocationStartedAt === null || now() < invocationStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
       },
+      readLostDiagnostics: () => {
+        const time = performance.now();
+        const cpu = process.cpuUsage(hostCpuAtStart);
+        return {
+          tabId: subtaskTarget?.tabId, stage, attemptElapsedMs: Math.round(time - attemptStartedAt),
+          stageElapsedMs: Math.round(time - stageStartedAt),
+          hostCpuMs: Math.round((cpu.user + cpu.system) / 1000),
+        };
+      },
       readLostOutcome: () => {
         const evidence = readInvocationEvidence?.();
         const resolved = resolveLoopPlusAttemptOutcome({
@@ -882,6 +902,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         sessionId: continuation.sessionId,
         loopTaskId: request.taskId,
         loopSubtaskId: request.subtaskId,
+      });
+      deps.log?.("loop-plus-subtask-tab-bound", {
+        taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId,
+        tabId: target.tabId, cli: request.targetCli, pid: process.pid, openTabCount: deps.getOpenTabCount?.(),
       });
       return target;
     }
@@ -949,6 +973,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     }
 
     async function runStartedAttempt(): Promise<LoopPlusAttemptResult> {
+      markStage("prepare-prompt");
       const target = subtaskTarget;
       if (aborted || !target) {
         return { outcome: "stopped", detail: "stopped" };
@@ -1033,6 +1058,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
               }
             }
             try {
+              markStage("prompt-dispatch");
+              promptInput.onLoopPlusInteractiveStage = markStage;
               const execution = await runInvocation(promptInput, target, "subtask", {
                 isAborted: () => aborted,
                 signal: controller.signal,
@@ -1041,6 +1068,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
                 onStarted: () => {
                   invocationStarted = true;
                   invocationStartedAt ??= now();
+                  markStage("runner-dispatch");
                 },
               });
               if (execution.thrown) executionFailure = execution.error;
@@ -1127,6 +1155,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         decisionSubtaskMax: deps.decisionSubtaskMax,
         delay: deps.delay,
         now,
+        getOpenTabCount: deps.getOpenTabCount,
         hasActiveSubtasks: deps.hasActiveSubtasks,
         hasActiveSubtask: deps.hasActiveSubtask,
         readTask: deps.readTask,

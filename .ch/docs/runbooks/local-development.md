@@ -230,6 +230,10 @@ macOS 自动化模拟宿主（含 VSIX 安装后的首次打开和重启）使�
 
 按原任务 ID 及同一子任务的 `attemptId` 查 `loop-plus-acceptance-withheld`（验收提交被拒及原因）、`loop-plus-finish-checkpointed`（完成回执已保存）、`loop-plus-orphan-queued-for-review`（失联成员已入待验收）和 `loop-plus-main-woken`（从持久快照恢复主任务）。用 `userStopSource` 区分用户手动中止，查看冻结批次、同级回执和运行 Tab 确认验收进度。宿主巡检只处理 AI 助手面板中仍打开且首次中断不超过一小时的主任务 Tab；重复自动续跑沿用首次中断时间，关闭的标签不重新创建，超时及旧数据无可靠中断时间时只能显式继续。可用 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=group-watchdog-crash` 在隔离的 VS Code 宿主中复验：两个原 attempt 进入验收、未选中的原主标签恢复一次、已关闭主标签任务不变及群聊中止来源正确。
 
+排查子任务 Tab 积压时，在普通日志及同日分卷里按 `attemptId` 搜索。默认调试配置下，`loop-plus-subtask-tab-bound` 将本次派发和 `tabId` 关联，可用该标签核对 `runPrompt-interactive-start` 和 `conversation-tab-close`。巡检判定执行失联时写 `loop-plus-attempt-lost`，关闭调试日志后也会保留。按 `source` 和 `outcome` 查看巡检路径和执行结果，`closeRequested=false` 表示本次失联处置没有请求关页。后续关页仍按该标签的关闭记录核对。
+
+有本次执行句柄时，`stage` 和 `stageElapsedMs` 标出最后进入的阶段和停留毫秒数，例如配置读取（`read-config`）、会话解析（`resolve-session`）、会话接管（`take-over-session`）或交互运行已注册（`run-registered`）。`openTabCount` 为当前窗口的对话标签总数。按 `pid` 对照 `hostRssMiB` 以及本次执行期间的宿主 CPU 毫秒数 `hostCpuMs` 与经过时间 `attemptElapsedMs`；并行执行的采样区间可能重叠。宿主重建后若 `handleState=missing`，上一次执行的内存阶段和 CPU 耗时无法恢复。
+
 排查中断卡时，先按卡片更新时间定位 `loop-task-runtime-state-reconciled`，再按逻辑子任务查其后各次派发与验收。旧版 `loop-task-owner-route-rejected` 中的 `pid` 指发起读取的进程。锁持有者需用同次锁的 `holderPid` 或持锁记录确认。
 
 在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 搜索 `loop-plus-persist-failed`、`loop-task-store-update-rejected` 和 `loop-task-store-write-error`；这些错误日志不依赖调试开关。调试开启时还会记录 Loop+ 决策协议、派发、等待、验收和恢复阶段。Loop+ 事件记录 `stage`、固定 `reason`、调度 phase/seq 及运行、待派发、待验收计数；更新和写入拒绝记录阶段、身份拒绝分类、进程 PID 和存储文件名。候选发现失败只记录固定 `reason`，不记录错误正文、路径或私有标识。事件不记录原始异常堆栈、会话 ID 或提示词；部分经过校验的任务/attempt ID 用于关联同一故障链。

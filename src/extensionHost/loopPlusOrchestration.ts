@@ -275,6 +275,10 @@ export type LoopPlusAttemptAbortOptions = {
 export type LoopPlusAttemptHandle = {
   promise: Promise<LoopPlusAttemptResult>;
   abort: (options?: LoopPlusAttemptAbortOptions) => void;
+  readLostDiagnostics?: () => {
+    tabId?: string; stage: string; stageElapsedMs: number; attemptElapsedMs: number;
+    hostCpuMs: number;
+  };
   /** Called after the successful finish event has been committed, before optional compaction. */
   onCompleted?: () => Promise<void>;
   /** 准备和收尾仍算活动；已启动调用则以宿主执行所有权为准。 */
@@ -309,6 +313,7 @@ export type LoopPlusOrchestrationDeps = {
   decisionSubtaskMax?: () => number;
   delay?: (ms: number) => Promise<void>;
   now?: () => number;
+  getOpenTabCount?: () => number;
   hasActiveSubtasks?: (taskId: string) => boolean;
   hasActiveSubtask?: (taskId: string, subtaskId: string, attemptId: string) => boolean;
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
@@ -387,6 +392,7 @@ type InFlightAttempt = {
   attemptId: string;
   abort: (options?: LoopPlusAttemptAbortOptions) => void;
   settled: boolean;
+  readLostDiagnostics?: LoopPlusAttemptHandle["readLostDiagnostics"];
   isActive?: () => boolean;
   readLostOutcome?: () => LoopPlusAttemptResult | undefined;
 };
@@ -1174,7 +1180,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             if (runtime.autoPaused || runtime.stopRequested || runtime.released) break;
             const attempt = runtime.attempts.get(record.attemptId);
             const resolved = resolveWatchedAttemptOutcome(task, record.subtaskId, record.attemptId, attempt?.readLostOutcome);
-            discardLostAttempt(runtime, record);
+            discardLostAttempt(task.id, runtime, record, resolved.outcome, "waiting-watchdog");
             safeApplyFinish(runtime, {
               subtaskId: record.subtaskId,
               attemptId: record.attemptId,
@@ -1254,7 +1260,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       }
       const finish = resolved.get(record.subtaskId);
       if (!finish) continue;
-      if (runtime) discardLostAttempt(runtime, record);
+      discardLostAttempt(task.id, runtime, record, finish.outcome, "persisted-reconciliation");
       if (aligned) setFinishMetadata(runtime, finish);
       deps.log?.("loop-plus-orphan-queued-for-review", { taskId: task.id, subtaskId: record.subtaskId, attemptId: record.attemptId, outcome: finish.outcome });
     }
@@ -2044,14 +2050,21 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return true;
   }
 
-  function discardLostAttempt(runtime: ParentRuntime, record: LoopPlusExecutionRecord): void {
-    const attempt = runtime.attempts.get(record.attemptId);
+  function discardLostAttempt(taskId: string, runtime: ParentRuntime | undefined, record: LoopPlusExecutionRecord,
+    outcome: LoopPlusExecutionOutcome, source: "waiting-watchdog" | "persisted-reconciliation"): void {
+    const attempt = runtime?.attempts.get(record.attemptId);
+    deps.log?.("loop-plus-attempt-lost", {
+      taskId, subtaskId: record.subtaskId, attemptId: record.attemptId, outcome, source,
+      handleState: !attempt ? "missing" : attempt.settled ? "settled" : "inactive",
+      closeRequested: false, openTabCount: deps.getOpenTabCount?.(), pid: process.pid, hostRssMiB: Math.round(process.memoryUsage.rss() / 1048576),
+      ...attempt?.readLostDiagnostics?.(),
+    });
     if (!attempt || attempt.settled) return;
     attempt.settled = true;
     try {
       attempt.abort();
     } catch (error) {
-      deps.log?.("loop-plus-wait-watchdog-abort-failed", { taskId: runtime.taskId, attemptId: record.attemptId, error: errorText(error) });
+      deps.log?.("loop-plus-wait-watchdog-abort-failed", { taskId, attemptId: record.attemptId, error: errorText(error) });
     }
   }
 
@@ -5186,6 +5199,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         settled: false,
         isActive: handle.isActive,
         readLostOutcome: handle.readLostOutcome,
+        readLostDiagnostics: handle.readLostDiagnostics,
       };
       runtime.attempts.set(record.attemptId, inFlight);
       void handle.promise.then((result) => {

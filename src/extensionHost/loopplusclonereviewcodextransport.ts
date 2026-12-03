@@ -1,3 +1,4 @@
+import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader } from "./loopPlusReviewEvidence";
 import { readBounded, responseText, type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -157,7 +158,7 @@ export async function hashCodexReviewExecutable(executable: string, signal?: Abo
 
 export function createCodexReviewTransport(input: CodexReviewBinding,
   options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
-    onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
+    readEvidence?: BatchEvidenceReader; onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
   const binding = Object.freeze({ ...input });
   return {
     async openVerifiedSession(route, signal, reportDiagnostic) {
@@ -176,6 +177,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       const token = randomUUID();
       let prompt: string | undefined;
       let reportCount = 1;
+      let evidenceReader: EvidenceReader | undefined;
       let answer: string | undefined;
       let relayPhase: "closed" | "seed" | "review" = "closed";
       let stderr = "";
@@ -194,8 +196,8 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             verifyUserInput(record(JSON.parse(await readBounded(request, WIRE_LIMIT))), input, binding.model, seed ? "none" : effort, !seed);
             requireMatch(!closed.aborted);
             relayFailure = "provider-response-invalid";
-            answer = seed ? BOOTSTRAP_RESPONSE : await responseText(binding, input, effort, closed, options.syntheticUpstream,
-              reason => { relayFailure = reason; }, reportCount);
+            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, text => responseText(binding, text, effort, closed, options.syntheticUpstream,
+              reason => { relayFailure = reason; }, reportCount), evidenceReader);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));
@@ -367,7 +369,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         return {
           sessionId, route: Object.freeze({ ...route }), confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral",
           approvals: "never", dispose: failStartup,
-          async *finalResponse(inputPrompt, reviewSignal, count = 1) {
+          async *finalResponse(inputPrompt, reviewSignal, count = 1, slot) {
             let reviewStage: TransportStep = "review-turn-start";
             if (used || closed.aborted || reviewSignal.aborted || Buffer.byteLength(inputPrompt) > PROMPT_LIMIT) {
               if (!reviewSignal.aborted && !signal.aborted) reportDiagnostic?.(reviewStage);
@@ -378,6 +380,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             try {
               prompt = inputPrompt;
               reportCount = count;
+              evidenceReader = bindEvidenceReader(slot, options.readEvidence);
               relayPhase = "review";
               answer = undefined;
               send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],

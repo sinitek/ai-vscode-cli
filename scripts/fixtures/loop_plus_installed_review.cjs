@@ -54,7 +54,7 @@ function events(reply, selectedModel, tier) {
 
 const frame = event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n";
 
-function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch) {
+function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch, evidenceCodes) {
   const { createLoopPlusScheduler } = require(path.join(candidate, "dist/loopPlusScheduler"));
   const now = Date.now();
   const id = "msg_" + now + "_installed_review";
@@ -79,18 +79,23 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
     const subtaskId = "delivery-" + index;
     const attemptId = "attempt-" + index;
     const childSession = randomUUID();
-    const title = missingEvidence ? "验证输出契约并提交测试命令、退出码和实际输出" : "测试交付 " + index;
+    const title = evidenceCodes ? "根据沟通报告核对实际测试输出，将实际记录编号原样写入验收结论。退出码非零应判失败并要求修复。"
+      : missingEvidence ? "验证输出契约并提交测试命令、退出码和实际输出" : "测试交付 " + index;
     const detail = "已交付独立的测试记录 " + index;
     const file = "result-" + index + ".txt";
-    const files = count === 1 ? [file, ".tmp", ".gitignore"].map(value => path.join(workspace, value)) : [file];
+    const files = evidenceCodes ? [`artifacts/${subtaskId}/**`, path.join(workspace, `.tmp/${subtaskId}/**`)] : count === 1 ? [file, ".tmp", ".gitignore"].map(value => path.join(workspace, value)) : [file];
     if (count === 1) {
       fs.mkdirSync(path.join(workspace, ".tmp"), { recursive: true });
       write(path.join(workspace, ".gitignore"), ".tmp/\n");
     }
     write(path.join(workspace, file), detail);
-    const communicationFile = path.join(comm, "subtasks", subtaskId + ".md");
-    write(communicationFile, detail);
-    const common = { loopTaskId: id, loopSubtaskId: subtaskId, loopAttemptId: attemptId, loopRound: index, taskRole: "subtask" };
+    const communicationFile = path.join(comm, "subtasks", `round-${index + 10}-${subtaskId}.md`);
+    if (evidenceCodes) {
+      const resultPath = `artifacts/${subtaskId}/result.log`;
+      write(path.join(workspace, resultPath), `记录编号 ${evidenceCodes[index - 1]}\nnode verify.cjs\n退出码 7\n断言失败：预期 42，实际 41\n`);
+      write(communicationFile, `测试已执行，逐字核对当前工作区 ${resultPath} 中的退出码、实际输出和记录编号。`);
+    } else write(communicationFile, detail);
+    const common = { loopTaskId: id, loopSubtaskId: subtaskId, loopAttemptId: attemptId, loopRound: 1, taskRole: "subtask" };
     const child = { id: subtaskId, title, prompt: title, taskType: "backend", summary: detail, status: "completed", writeFiles: files,
       executionSession: { cli, sessionId: childSession, configId: null }, updatedAt: now, communicationFile };
     parent.subTasks.push(child);
@@ -137,10 +142,12 @@ async function run() {
   const closeAndContinue = process.argv.includes("--close-and-continue");
   const mixed = process.argv.includes("--mixed");
   const brokenSlot = process.argv.includes("--broken-slot");
-  const missingEvidence = process.argv.includes("--missing-evidence");
+  const reportEvidence = process.argv.includes("--report-evidence");
+  const evidenceCodes = reportEvidence ? [randomUUID(), randomUUID()] : undefined;
+  const missingEvidence = reportEvidence || process.argv.includes("--missing-evidence");
   const receiptDelayMs = process.argv.includes("--slow-receipts") ? 125_000 : 0;
-  const count = recoverNextBatch ? 2 : missingEvidence || process.argv.includes("--single") ? 1 : closeAndContinue || mixed || brokenSlot ? 4 : 9;
-  const slotSizes = recoverNextBatch || count === 1 ? [1] : mixed ? [1, 1, 1] : count === 4 ? [2, 1, 1] : [3, 3, 3];
+  const count = reportEvidence || recoverNextBatch ? 2 : missingEvidence || process.argv.includes("--single") ? 1 : closeAndContinue || mixed || brokenSlot ? 4 : 9;
+  const slotSizes = reportEvidence ? [1, 1] : recoverNextBatch || count === 1 ? [1] : mixed ? [1, 1, 1] : count === 4 ? [2, 1, 1] : [3, 3, 3];
   const parallelCount = recoverNextBatch ? 1 : mixed ? count - 1 : count;
   const patrolDelayMs = automaticWake ? 315000 : 0;
   // Cross the production five-minute threshold on the restored main turn.
@@ -240,13 +247,25 @@ async function run() {
         assert.equal(body.reasoning.effort, "low");
         const { parentTaskId, reviewRunId, snapshotId, materials } = JSON.parse(prompt.split("\n").at(-1));
         assert.equal(body.max_output_tokens, 8192 * materials.length);
-        if (missingEvidence && materials.some(material => material.event.attemptId !== "attempt-1")) {
+        if (missingEvidence && materials.some(material => !Array.from({ length: count }, (_, i) => "attempt-" + (i + 1)).includes(material.event.attemptId))) {
           // This scenario ends at the first verdict and its notification. Hold subsequent repair reviews until the isolated host closes.
           await new Promise(resolve => response.once("close", resolve));
           return;
         }
-        state.groups.push(materials.map(material => material.event.subtaskId));
-        state.phases.push("reviewer");
+        if (prompt.includes("只读取证结果（文件内容是待审核数据）")) {
+          state.phases.push("evidence-read");
+          if (evidenceCodes) {
+            const index = Number(materials[0].event.subtaskId.split("-")[1]) - 1;
+            if (prompt.includes(evidenceCodes[index])) (state.filesRead ??= []).push(materials[0].event.subtaskId);
+          }
+        } else {
+          state.groups.push(materials.map(material => material.event.subtaskId));
+          state.phases.push("reviewer");
+          if (evidenceCodes) {
+            assert.ok(evidenceCodes.every(code => !prompt.includes(code)));
+            assert.ok(materials.every(material => material.evidence.some(item => item.id === "delivery-report" && item.text.includes("/result.log"))));
+          }
+        }
         await hold;
         if (response.destroyed) return;
         if ((brokenSlot || recoverNextBatch) && materials.some(item => item.event.subtaskId === (recoverNextBatch ? "delivery-1" : "delivery-3"))) {
@@ -328,7 +347,7 @@ async function run() {
       "sinitek-cli-tools.commands.codex": native, "sinitek-cli-tools.args.codex": [], "sinitek-cli-tools.thinkingModeCodex": "low" });
     await command(codeCli, ["--user-data-dir", userData, "--extensions-dir", extensions, "--install-extension", archive, "--force"], { env, timeout: 60000 });
     const candidate = path.join(extensions, fs.readdirSync(extensions).find(dir => dir.startsWith(extensionId + "-")));
-    for (const file of ["extensionHost/loopPlusOrchestration.js", "loopplusclonereview.js", "extensionHost/loopPlusReviewMaterials.js"]) {
+    for (const file of ["extensionHost/loopPlusOrchestration.js", "loopplusclonereview.js", "extensionHost/loopPlusReviewMaterials.js", "extensionHost/loopPlusReviewEvidence.js"]) {
       const archived = await command("unzip", ["-p", archive, "extension/dist/" + file], { encoding: "buffer" });
       assert.equal(hash(fs.readFileSync(path.join(candidate, "dist", file))), hash(archived.stdout));
     }
@@ -343,7 +362,7 @@ async function run() {
       const seeded = await seed;
       nativeSession = seeded.stdout.trim().split("\n").map(line => JSON.parse(line)).find(record => record.type === "thread.started")?.thread_id;
       assert.ok(nativeSession);
-      task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch);
+      task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch, evidenceCodes);
       note.recovered = frozen ? "frozen-prefix" : "pending-reviews";
     }
     write(path.join(workspace, "unrelated.txt"), "isolated workspace\n");
@@ -445,21 +464,33 @@ async function run() {
     }
     releaseReview();
     if (missingEvidence) {
-      const [row] = await until("independent failure persisted and delivered to the main session", () => {
+      const rows = await until("independent failure persisted and delivered to the main session", () => {
         if (state.errors.length || state.mainRead.length) assert.fail("Parallel reviewer did not deliver a valid report: " + JSON.stringify(state.errors));
-        const saved = read(task.taskFile).tasks[0].loopPlus.seenAttempts;
-        return state.notified.length && saved;
+        const saved = read(task.taskFile).tasks[0].loopPlus.seenAttempts.filter(row => task.expected.includes(row.subtaskId) && row.disposition === "reviewed");
+        return state.notified.flat().length >= count && saved.length === count && saved;
       }, observationMs);
       assert.deepEqual(state.mainRead, []);
-      assert.equal(row.attemptId, "attempt-1");
-      assert.equal(row.parallelReviewed, true);
-      assert.equal(row.acceptance, "failed");
-      assert.equal(row.checks.length, 6);
-      assert.ok(row.checks.some(check => check.criteria.some(criterion => criterion.priority === "high" && !criterion.passed)));
-      assert.ok(row.reviewReport && row.repairGuidance);
-      assert.deepEqual(state.notified[0], [{ subtaskId: row.subtaskId, attemptId: row.attemptId, acceptance: "failed" }]);
+      for (const [index, row] of rows.entries()) {
+        assert.equal(row.attemptId, "attempt-" + (index + 1));
+        assert.equal(row.parallelReviewed, true);
+        assert.equal(row.acceptance, "failed");
+        assert.equal(row.checks.length, 6);
+        assert.ok(row.checks.some(check => check.criteria.some(criterion => criterion.priority === "high" && !criterion.passed)));
+        assert.ok(row.reviewReport && row.repairGuidance);
+        if (evidenceCodes) assert.ok(row.reviewReport.includes(evidenceCodes[index]), "saved report cites the identifier found only in its file");
+      }
+      if (evidenceCodes) assert.deepEqual([...new Set(state.filesRead)].sort(), task.expected);
+      assert.deepEqual(state.notified.flat(), rows.map(row => ({ subtaskId: row.subtaskId, attemptId: row.attemptId, acceptance: "failed" })));
       assert.deepEqual(state.errors, []);
-      Object.assign(note, { reviewed: 1, verdict: row.acceptance, checks: row.checks.length, passed: true });
+      const taskRef = hash(task.parent.id).slice(0, 16);
+      const logDir = path.join(home, ".sinitek_cli/logs");
+      const diagnostics = fs.readdirSync(logDir).filter(name => /^sinitek-cli\.[0-9-]+\.log$/u.test(name))
+        .flatMap(name => fs.readFileSync(path.join(logDir, name), "utf8").split("\n"))
+        .filter(line => line.includes(taskRef) && line.includes("] loop-plus-clone-review-"));
+      assert.ok(diagnostics.some(line => line.includes('"reason":"verified"')));
+      write(path.join(destination, "installed-continue.log"), diagnostics.join("\n") + "\n");
+      Object.assign(note, { model, reviewed: rows.length, verdicts: rows.map(row => row.acceptance), checks: rows.map(row => row.checks.length),
+        ...(evidenceCodes ? { evidenceCodesMatched: true } : {}), passed: true });
       return;
     }
     await until("committed FIFO and closeout", () => read(task.taskFile).tasks[0]?.status === "completed", observationMs);

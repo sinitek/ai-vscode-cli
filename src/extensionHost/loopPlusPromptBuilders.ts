@@ -567,6 +567,8 @@ function defaultAcceptancePromptLines(): string[] {
   ];
 }
 
+const REVIEW_BACKLOG_DISPATCH_RULE = "当可见待验收总数超过 20 个时，暂停派发新子任务，优先逐批验收。暂停期间即使有空槽，也跳过验收前派发和 accept 附带的新任务。对因此延后的需求，在 remainingGoalAssessment 中用 blocked 说明原因。把暂停和恢复记入主沟通文件，供后续轮次核对。只有待验收总数降到 5 个或更少时，才恢复正常派发。";
+
 function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext, hasCloneEvidence: boolean): string | null {
   const role = "Loop+ 主审";
   if (context.reportOnly) {
@@ -600,6 +602,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
       ? "先看本轮冻结映射和并行回执，按需查 attempt 报告、主沟通文件和最新任务记录来补证或推进其它工作。"
       : "按本轮待审或待确认的事件查阅 attempt 报告，结合主沟通文件和最新任务记录处理剩余工作。",
     "主任务做计划与普通调查。符合直办条件的独立小事可直接处理，简式完成仍需宿主许可。其余实现、验证及有实质风险的事项派发。独立可交付的工作按写入边界并行，扣除已占槽位与即将启动的 pending。只派返工或留有空槽，在主沟通文件记录原因。每个新会话收到自包含的目标、范围、设计约束与验证方法。",
+    REVIEW_BACKLOG_DISPATCH_RULE,
     `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
     "读取快照中的全部新消息和待确认的免验收报告。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
@@ -858,6 +861,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ] : []),
     "The Acceptance batch listed at request start is frozen and is the only batch to confirm in this decision, including protocol repair, retries, prompt refresh, and same-host recovery. Its event ids and order do not change when this prompt is refreshed. Read the latest task record before choosing a status: it may contain later finish events in the review queue, including late-arriving prerequisites, but those belong to the next batch. Never reorder or expand the frozen batch from the latest record. Never add them to or otherwise change the reviewEventId or reviewEventIds captured for this request. Later events do not abort this request or invalidate an otherwise valid answer. Only the captured New user messages prefix is consumed; later messages wait for the next decision. The host submits this batch first, then checks its latest state: later events or messages, running or pending work, and open continuations prevent parent completion even when you return completed. Your JSON does not mutate scheduling state.",
     "Rules:",
+    ...(!context.reportOnly ? [REVIEW_BACKLOG_DISPATCH_RULE] : []),
     "- " + LOOP_MAIN_STALE_TASK_LIST_RULE_EN,
     "- " + LOOP_DIRECT_EXECUTION_RULE_EN,
     `Direct completion available: ${context.allowDirectCompletion === true ? "yes" : "no"}`,

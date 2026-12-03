@@ -52,6 +52,15 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
   }
 });
 
+test("各提示模式的 Loop+ 主任务都能读到待验收积压时暂停和恢复新派发的规则", () => {
+  for (const mode of ["indexed", "inline", "full"] as const) {
+    configurePromptRuleIndex(root, mode);
+    const prompt = buildLoopPlusMainModelPrompt(context());
+    assert.match(rules(prompt), /待验收总数超过 20 个时，暂停派发新子任务/);
+    assert.match(rules(prompt), /降到 5 个或更少时，才恢复正常派发/);
+  }
+});
+
 test("混合验收、验收前窗口和新消息使用相同冻结输入", () => {
   const failed: LoopPlusReviewItem = { eventId: "event-b", attemptId: "attempt-two", subtaskId: "member-b", outcome: "failed", detail: "验证未通过" };
   const input = context({ kind: "review", currentEventId: review.eventId, acceptanceEventIds: [review.eventId, failed.eventId],

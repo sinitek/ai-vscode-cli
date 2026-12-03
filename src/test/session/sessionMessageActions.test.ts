@@ -1806,7 +1806,6 @@ test("forwards a safe acceptance-output review scope with the confirmed plan", a
     output: "acceptance-check-results",
     planId: "plan-scope",
     checks: ["security"],
-    previewFiles: [{ path: "docs/acceptance.md", check: "preview-heading" }],
   });
 });
 
@@ -1827,7 +1826,6 @@ test("captures the built-in Loop+ acceptance scope when the user selects no extr
     output: "acceptance-check-results",
     planId: "system_default",
     checks: [],
-    previewFiles: [],
   });
 });
 

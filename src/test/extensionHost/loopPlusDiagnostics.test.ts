@@ -44,6 +44,11 @@ test("Loop+ persistence errors are logged with debug disabled and do not leak th
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-completion-commit', { batchKey: '0123456789ab', result: 'waiting-for-watchdog',
         stage: 'host-route', attempt: 3, elapsedMs: 1500, taskId: 'msg_test', prompt: secret, response: secret });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-persist-failed', { taskId: 'msg_test', stage: 'finish-commit', reason: 'exception', error: secret });
+      diagnostics.logLoopPlusRuntimeEvent('loop-plus-attempt-lost', {
+        taskId: 'lost_task', subtaskId: 'child_a', attemptId: 'lost_attempt', tabId: 'lost_tab',
+        source: 'persisted-reconciliation', stage: 'resolve-session', openTabCount: 123, closeRequested: false,
+        prompt: secret, error: secret, content: secret, sessionId: secret,
+      });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-report-failed', { taskId: 'report_task', attemptId: 'attempt_test', error: secret });
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-subtask-tab-auto-close-error', {
         taskId: 'close_task', subtaskId: 'child_a', attemptId: 'attempt_a', tabId: 'tab_a', closeAttempt: 1,
@@ -70,6 +75,8 @@ test("Loop+ persistence errors are logged with debug disabled and do not leak th
         || !lines.includes('loop-plus-finish-contention') || !lines.includes('"stage":"receipt-write"')
         || !lines.includes('loop-plus-persist-failed') || !lines.includes('loop-plus-report-failed')
         || !lines.includes('loop-plus-subtask-tab-auto-close-error') || !lines.includes('close_task')
+        || !lines.includes('loop-plus-attempt-lost') || !lines.includes('lost_attempt') || !lines.includes('lost_tab')
+        || !lines.includes('"stage":"resolve-session"') || !lines.includes('"openTabCount":123')
         || !lines.includes('report_task') || !lines.includes('attempt_test')
         || lines.includes('loop-plus-subtask-tab-auto-closed') || lines.includes('loop-plus-invocation-diagnostic')
         || lines.includes('loop-plus-paused') || lines.includes('loop-plus-interruption-source')

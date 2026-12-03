@@ -1977,6 +1977,11 @@ test("durable wake queues orphaned running and repairing attempts once, even whe
     const events = [snapshot.currentReview, ...snapshot.reviewQueue].filter(item => item !== null);
     assert.deepEqual(events.map(item => [item.attemptId, item.outcome]), [["repair-2", "unconfirmed"], ["plain-1", "completed"]]);
     assert.ok(events[0].detail?.includes("已保留的子任务报告"));
+    const lost = env.logs.filter(item => item.event === "loop-plus-attempt-lost")
+      .map(item => item.payload as Record<string, unknown>);
+    assert.deepEqual(lost.map(item => [item.attemptId, item.outcome]), [["repair-2", "unconfirmed"], ["plain-1", "completed"]]);
+    assert.ok(lost.every(item => item.source === "persisted-reconciliation" && item.handleState === "missing"
+      && item.closeRequested === false && item.stage === undefined && item.tabId === undefined && item.hostCpuMs === undefined));
     const after = projectLoopPlusPanel(saved);
     assert.ok(after?.ok && after.running.every(item => !item.repairing) && after.visibleReviewCount === 2);
     assert.equal(saved.userStopSource, manuallyStopped ? "group-chat" : undefined);

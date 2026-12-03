@@ -273,6 +273,11 @@ export function logLoopPlusRuntimeEvent(event: string, payload?: unknown): void 
     const stage = stages.has(String(detail.stage)) ? detail.stage : "unknown";
     const code = codes.has(String(detail.code)) ? detail.code : "unknown";
     void logEssential(event, { stage, code, pid: process.pid }).catch(() => undefined);
+  } else if (event === "loop-plus-attempt-lost") {
+    const { taskId, subtaskId, attemptId, tabId, outcome, source, handleState, closeRequested,
+      stage, stageElapsedMs, attemptElapsedMs, openTabCount, hostCpuMs, hostRssMiB, pid } = (payload ?? {}) as Record<string, unknown>;
+    void logError(event, { taskId, subtaskId, attemptId, tabId, outcome, source, handleState, closeRequested,
+      stage, stageElapsedMs, attemptElapsedMs, openTabCount, hostCpuMs, hostRssMiB, pid }).catch(() => undefined);
   } else if (event === "loop-plus-dispatch-rejected") {
     const diagnostic = persistentLoopPlusDispatchRejection(payload);
     if (diagnostic) void logError(event, diagnostic).catch(() => undefined);

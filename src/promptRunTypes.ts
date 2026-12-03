@@ -14,7 +14,11 @@ export type LoopPlusFinalAssistantHandoff = {
   content: string;
 };
 
+export type LoopPlusInteractiveStartupStage = "take-over-target" | "read-config" | "resolve-model"
+  | "resolve-session" | "prepare-launch" | "take-over-session" | "register-run" | "run-registered";
+
 export type PromptRunInput = {
+  onLoopPlusInteractiveStage?: (stage: LoopPlusInteractiveStartupStage) => void;
   loopPlusMainAdmission?: { isParentInactive: () => boolean; onRunOpened: () => void };
   loopPlusNativeFinalObserved?: () => void;
   loopPlusNativeSubtaskFinalObserved?: () => void;
