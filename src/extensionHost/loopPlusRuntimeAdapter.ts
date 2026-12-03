@@ -714,6 +714,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     const trace = deps.createPerformanceTrace?.("loop_plus", request.targetCli, "subtask");
     const finishAttempt = trace?.start("attempt");
     const attemptStartedAt = performance.now();
+    const startupStartedAt = now();
     const hostCpuAtStart = process.cpuUsage();
     let stage: LoopPlusInteractiveStartupStage | "admission" | "session-lock" | "prepare-prompt" | "prompt-dispatch" | "runner-dispatch" = "admission";
     let stageStartedAt = attemptStartedAt;
@@ -727,10 +728,27 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     const controller = new AbortController();
     let invocationStarted = false;
     let invocationStartedAt: number | null = null;
+    let interactivePreparationDeadline: number | undefined;
+    let preparationExitStatus: "error" | "stopped" = "error";
     let closeTabAfterAbort = false;
     const lostInvocationAbort = new AbortController();
     let settled = false;
     let cleanupFailure: unknown;
+    let finishStartup!: () => void;
+    const startupFinished = new Promise<void>((resolve) => { finishStartup = resolve; });
+    let receivedReply = false;
+    function observeAssistantReply(text: string): void {
+      if (receivedReply || aborted || settled || !text.trim()) return;
+      receivedReply = true;
+      finishStartup();
+      try {
+        deps.log?.("loop-plus-subtask-first-reply", {
+          taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId, tabId: subtaskTarget?.tabId,
+        });
+      } catch {
+        // Logging must not interrupt the CLI's assistant-output callback.
+      }
+    }
     let cleanupFailed = false;
     let resolveCleaned!: () => void;
     let rejectCleaned!: (error: unknown) => void;
@@ -800,7 +818,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       } finally {
         const finishCleanup = trace?.start("attempt-cleanup");
         if (!invocationStarted && subtaskTarget) {
-          deps.onSubtaskPreparationFailed?.(subtaskTarget.tabId, aborted ? "stopped" : "error");
+          deps.onSubtaskPreparationFailed?.(subtaskTarget.tabId, preparationExitStatus);
         }
         try {
           if (!cleanupFailed && closeTabAfterAbort) {
@@ -833,12 +851,16 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       }
       return result;
     })();
+    void promise.then(finishStartup, finishStartup);
     void promise.then((value) => finishAttempt?.(value.outcome), () => finishAttempt?.("threw"));
     const handle: LoopPlusAttemptHandle = {
+      startupFinished,
       promise,
       isActive: () => {
         if (settled) return false;
-        if (!invocationStarted || invocationFinished || !subtaskTarget) return true;
+        if (!invocationFinished && interactivePreparationDeadline !== undefined) return now() < interactivePreparationDeadline;
+        if (!invocationStarted) return now() < startupStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+        if (invocationFinished || !subtaskTarget) return false;
         if (deps.isInvocationActive?.(subtaskTarget.tabId) !== false) return true;
         return invocationStartedAt === null || now() < invocationStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
       },
@@ -860,8 +882,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           finalResponse: evidence?.content ?? null,
           failureDetail: evidence?.run?.failureDetail,
         });
-        if (resolved.outcome === "unconfirmed") return undefined;
-        return { outcome: resolved.outcome, detail: resolved.detail };
+        if (resolved.outcome !== "unconfirmed") return { outcome: resolved.outcome, detail: resolved.detail };
+        if (!invocationStarted && !invocationFinished && interactivePreparationDeadline !== undefined) {
+          if (aborted && preparationExitStatus === "stopped") return { outcome: "stopped", detail: "stopped" };
+          if (now() >= interactivePreparationDeadline) {
+            return { outcome: "failed", detail: `子任务启动准备超时，阶段 ${stage} 已五分钟没有进展，执行者尚未登记。` };
+          }
+        }
+        return undefined;
       },
       onCompleted: async () => {
         try { await closeTab("completed"); }
@@ -881,8 +909,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         if (invocationStarted && !invocationFinished) {
           try { persistSession(); } catch (error) { failCleanup(error); }
         }
+        preparationExitStatus = options?.preparationFailed ? "error" : "stopped";
         aborted = true;
         controller.abort();
+        finishStartup();
         if (invocationStarted && !invocationFinished && subtaskTarget) {
           deps.cancelInvocation(subtaskTarget.tabId);
         }
@@ -1060,7 +1090,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             }
             try {
               markStage("prompt-dispatch");
-              promptInput.onLoopPlusInteractiveStage = markStage;
+              promptInput.onLoopPlusInteractiveStage = (next) => {
+                if (next === stage || aborted) return;
+                markStage(next);
+                interactivePreparationDeadline = next === "run-registered" ? undefined : now() + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+              };
+              promptInput.onLoopPlusAssistantReply = observeAssistantReply;
               const execution = await runInvocation(promptInput, target, "subtask", {
                 isAborted: () => aborted,
                 signal: controller.signal,
@@ -1104,6 +1139,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         rootResult.value.finalHandoff,
         rootResult.value.nativeFinalObserved,
       );
+      if (invocation.content?.trim()) observeAssistantReply(invocation.content);
       if (!aborted) {
         persistSession();
       }

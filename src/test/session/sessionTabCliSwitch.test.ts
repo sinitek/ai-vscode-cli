@@ -8,7 +8,7 @@ import { createCliRecord } from "../../cli/types";
 import { createExtensionSessionTabsHost } from "../../extensionHost/sessionTabs";
 import { createSessionTabsController, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft } from "../../sessionTabs";
 import type { SessionStore } from "../../sessionStore";
-import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
+import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
 import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
 import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopSubtaskRecord, LoopTaskRecord } from "../../loopTaskStore";
@@ -28,6 +28,8 @@ function createHost(initial: {
   lockedTabIds?: ReadonlySet<string>;
   onPostPanelState?: () => Promise<void>;
   onSubtaskTabCreated?: (tabId: string) => void;
+  isTabRunActive?: (tabId: string | null) => boolean;
+  startupTracker?: ReturnType<typeof createLoopSubtaskTabStartupTracker>;
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
@@ -42,6 +44,10 @@ function createHost(initial: {
   const disposedTabIds: string[] = [];
   const essentialLogs: Array<{ event: string; payload: Record<string, unknown> }> = [];
   const contextFor = (tab: ConversationTabRecord | null) => {
+    const startingSubtask = tab ? initial.startupTracker?.getIdentity(tab.id) : null;
+    if (startingSubtask && tab?.loopTaskId === startingSubtask.taskId && tab.loopSubtaskId === startingSubtask.subtaskId) {
+      return { taskRole: "subtask" as const, loopTaskId: startingSubtask.taskId };
+    }
     const role = tab?.id.includes("main") ? "main" as const : tab?.id.includes("sub") ? "subtask" as const : undefined;
     return { taskRole: role ?? null, loopTaskId: role ? "task-1" : null };
   };
@@ -100,7 +106,8 @@ function createHost(initial: {
     saveSessionMessages: () => undefined,
     buildSessionLabelFromPrompt: () => null,
     shouldUseFallbackSessionLabel: () => false,
-    isTabRunActive: (tabId) => Boolean(tabId && initial.runningTabIds?.has(tabId)),
+    isTabRunActive: (tabId) => initial.isTabRunActive?.(tabId)
+      ?? Boolean(tabId && initial.runningTabIds?.has(tabId)),
     isLoopMainTabCloseLocked: (tabId) => Boolean(tabId && initial.lockedTabIds?.has(tabId)),
     postPanelState: async () => {
       postedClis.push(currentCli);
@@ -136,30 +143,50 @@ test("Loop/Loop+ 派发新会话或续接会话时，首次刷新前子任务标
   for (const cli of ["codex", "claude"] as const) {
     for (const sessionId of [null, "existing-session"]) {
       const view = createRunStatusHarness();
+      const startup = createLoopSubtaskTabStartupTracker();
       let createdId: string | undefined;
       let checkedRefresh = false;
-      const env = createHost({
+      let env: ReturnType<typeof createHost> | undefined;
+      env = createHost({
         state: { activeTabId: "main-tab", tabs: [{ id: "main-tab", cli: "codex", sessionId: null, sessionIdByCli: {}, createdAt: 1 }] },
         currentCli: "codex", modes: {},
         onSubtaskTabCreated: (tabId) => {
           createdId = tabId;
+          startup.markStarting(tabId, { taskId: "task-1", subtaskId: "subtask-1" });
           view.send({ type: "runStatus", status: "start", tabId });
+          // A stale panel snapshot may arrive before the newly created tab snapshot.
+          view.applyConversationTabs([]);
         },
+        isTabRunActive: (tabId) => startup.isStarting(tabId),
+        startupTracker: startup,
         onPostPanelState: async () => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
           assert.ok(createdId);
+          const projectedTab = env?.host.buildConversationTabsState().tabs.find((tab) => tab.id === createdId);
+          assert.equal(projectedTab?.loopSubtaskRunning, true);
+          view.applyConversationTabs(projectedTab ? [projectedTab as unknown as Record<string, unknown>] : []);
           assert.equal(view.tabState(createdId).running, true);
+          assert.equal(view.isTabBusy(createdId), true);
           checkedRefresh = true;
         },
       });
-      const target = env.host.createLoopSubtaskRunTarget(cli, { sessionId });
+      const target = env!.host.createLoopSubtaskRunTarget(cli, {
+        sessionId, loopTaskId: "task-1", loopSubtaskId: "subtask-1",
+      });
       assert.equal(target.tabId, createdId);
       assert.equal(target.sessionId, sessionId);
-      assert.equal(view.tabState(target.tabId).running, true);
-      assert.equal(view.tabState("active").running, false);
-      await Promise.resolve();
-      assert.equal(checkedRefresh, true);
-      view.send({ type: "runStatus", status: "error", tabId: target.tabId });
       assert.equal(view.tabState(target.tabId).running, false);
+      assert.equal(view.tabState("active").running, false);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(checkedRefresh, true);
+      assert.equal(view.tabState(target.tabId).running, true);
+      assert.equal(startup.isStarting(target.tabId), true);
+      startup.clear(target.tabId);
+      view.send({ type: "runStatus", status: "error", tabId: target.tabId });
+      const settledTab = env.host.buildConversationTabsState().tabs.find((tab) => tab.id === target.tabId);
+      view.applyConversationTabs(settledTab ? [settledTab as unknown as Record<string, unknown>] : []);
+      assert.equal(view.tabState(target.tabId).running, false);
+      assert.equal(view.isTabBusy(target.tabId), false);
     }
   }
 });

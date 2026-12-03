@@ -275,6 +275,73 @@ test("binding and material diagnostics retain distinct sanitized reasons", async
   assert.doesNotMatch(JSON.stringify(records), /configDigest|apiKey|sessionId|prompt/u);
 });
 
+test("provider failure diagnostics reach the logged reviewer slot without response data", async () => {
+  const records: Parameters<ReviewDiagnosticSink>[] = [];
+  const diagnostics = new CloneReviewDiagnostics((...record) => { records.push(record); }, "parent");
+  const runner = new LoopPlusCloneReviewRunner({ diagnostics, isCurrent: () => true, transport: {
+    async openVerifiedSession(route, _signal, report) {
+      report?.("provider-json-invalid", undefined, {
+        protocol: "responses", phase: "parse", field: "response.body",
+        expected: "valid JSON", actual: "PRIVATE_SENTINEL_RESPONSE", providerCall: 1,
+      });
+      return session(route, "reviewer", { async *finalResponse() { throw new Error("PRIVATE_SENTINEL_EXCEPTION"); } });
+    },
+  } });
+
+  const result = await runner.run(input());
+  await setImmediate();
+
+  assert.equal(findings(result)[0].verdict, "inconclusive");
+  assert.ok(records.some(([event, fields]) => event === "loop-plus-clone-review-transport"
+    && fields.reason === "provider-json-invalid" && fields.slot === 1 && fields.slotItems === 1
+    && fields.providerDiagnostic?.providerCall === 1 && fields.providerDiagnostic?.field === "response.body"
+    && fields.providerDiagnostic?.actual === "redacted"), JSON.stringify(records));
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
+});
+
+test("provider diagnostics retain safe structural findings and redact free text", async () => {
+  const records: Parameters<ReviewDiagnosticSink>[] = [];
+  const diagnostics = new CloneReviewDiagnostics((...record) => { records.push(record); }, "parent");
+  diagnostics.record("transport", "provider-message-phase-invalid", 1, 1, 1, undefined, {
+    protocol: "responses", phase: "validate", field: "response.output[type=message].phase",
+    expected: "commentary followed by final answer", actual: "invalid phase sequence", messageCount: 2,
+    messagePhases: { commentary: 0, final_answer: 2, unmarked: 0, other: 0 }, providerCall: 1,
+  });
+  diagnostics.record("transport", "provider-content-invalid", 1, 1, 1, undefined, {
+    protocol: "messages", phase: "validate", field: "response.content[].type",
+    expected: "thinking, redacted_thinking or text", actual: "unsupported content type",
+    contentPartCount: 1, contentPartTypes: ["other:1"], providerCall: 2,
+  });
+  diagnostics.record("transport", "provider-incomplete", 1, 1, 1, undefined, {
+    protocol: "messages", phase: "validate", field: "response.stop_reason", expected: "end_turn",
+    actual: "max_tokens", providerCall: 3,
+  });
+  diagnostics.record("transport", "provider-json-invalid", 1, 1, 1, undefined, {
+    protocol: "responses", phase: "parse", field: "response.body", expected: "valid JSON",
+    actual: "PRIVATE_SENTINEL_RESPONSE", providerCall: 4,
+  });
+  diagnostics.record("transport", "provider-bad-request", 1, 1, 1, undefined, {
+    protocol: "responses-sse", phase: "stream", field: "event.type", expected: "response.completed", actual: "error",
+    errorBodyState: "parsed", providerErrorType: "invalid_request_error", providerErrorCode: "unsupported_parameter",
+    providerErrorParam: "service_tier", errorOrigin: "loopPlusReviewProvider.js:487", providerCall: 5,
+  });
+  await setImmediate();
+
+  assert.equal(records.length, 5);
+  assert.equal(records[0][1].providerDiagnostic?.expected, "commentary followed by final answer");
+  assert.equal(records[0][1].providerDiagnostic?.actual, "invalid phase sequence");
+  assert.deepEqual(records[0][1].providerDiagnostic?.messagePhases,
+    { commentary: 0, final_answer: 2, unmarked: 0, other: 0 });
+  assert.equal(records[1][1].providerDiagnostic?.actual, "unsupported content type");
+  assert.equal(records[2][1].providerDiagnostic?.actual, "max_tokens");
+  assert.equal(records[3][1].providerDiagnostic?.actual, "redacted");
+  assert.equal(records[4][1].providerDiagnostic?.providerErrorType, "invalid_request_error");
+  assert.equal(records[4][1].providerDiagnostic?.providerErrorCode, "unsupported_parameter");
+  assert.equal(records[4][1].providerDiagnostic?.providerErrorParam, "service_tier");
+  assert.equal(records[4][1].providerDiagnostic?.errorOrigin, "loopPlusReviewProvider.js:487");
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
+});
+
 test("cannot adopt expired or superseded runs, and duplicate admission invalidates an in-flight run", async () => {
   let current = true;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => current,

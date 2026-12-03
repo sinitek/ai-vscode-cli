@@ -1,7 +1,12 @@
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS } from "../loopPlusAcceptancePlan";
+import { readLoopPlusProtocolDiagnostic } from "../loopPlusProtocolDiagnostics";
+import type { LoopPlusDecisionFormatDiagnostic } from "../loopPlusJsonFormat";
 import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { BindingTiming } from "../interactive/codexReviewBindingTrace";
-import { receiptValidationReasons, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "../loopplusclonereview";
+import { incompleteReasons, isReviewErrorOrigin, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
+  reviewProviderReasonLabels, type ProviderResponseDiagnostic, type ReviewProviderReason } from "../loopPlusReviewProviderReasons";
+import { cloneReviewDefinitions, receiptValidationReasons, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "../loopplusclonereview";
 
 const stages = ["admission", "freeze", "binding", "transport", "start", "receipt", "late", "main", "panel"] as const;
 const transportSteps = ["verify-executable", "prepare-scratch", "listen-relay", "launch-process", "initialize", "thread-seed-start", "thread-seed-validate",
@@ -17,16 +22,17 @@ const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "e
   "identity-mismatch", "compaction-finished", "compaction-cancelled", "compaction-timeout", "launch-unverified", "provider-unavailable", "session-unavailable", "route-refresh-failed",
   "missing-readonly-delivery", "active-write-conflict", "reviewer-started", "attempt-not-completed", "batch-changed",
   "recovered-batch", "requires-main-review", "route-changed", "permit-missing", "permit-expired", "completion-unobserved", "unsupported-platform",
-  "relay-input-invalid", "provider-request-failed", "provider-network-failed", "provider-bad-request",
-  "provider-endpoint-missing", "provider-server-error", "provider-auth-rejected", "provider-rate-limited",
-  "provider-response-invalid", "provider-stream-ended", "provider-stream-interrupted", "provider-stream-failed", "provider-incomplete", "provider-model-mismatch", ...transportSteps,
+  "relay-input-invalid", "review-evidence-read-failed",
+  ...Object.keys(reviewProviderReasonLabels) as ReviewProviderReason[], ...transportSteps,
   "activity-active", "activity-inactive", "material-drift", "material-limit", "material-probe-limit", "material-read-failed",
-  "material-git-retry", "material-git-unavailable", "material-git-read-failed", "material-path-missing", "material-declaration-invalid", ...receiptValidationReasons, "material-conflict"] as const;
+  "material-git-retry", "material-git-unavailable", "material-git-read-failed", "material-path-missing", "material-declaration-invalid",
+  "receipt-repair-requested", "receipt-repair-succeeded", "receipt-repair-exhausted", ...receiptValidationReasons, "material-conflict"] as const;
 
 export type ReviewDiagnosticReason = typeof reasons[number];
 type Stage = typeof stages[number];
 type RecordFields = Readonly<{ batch: string; taskRef?: string; reason: ReviewDiagnosticReason; elapsedMs: number; count: number;
-  slot: number; slotItems?: number; bindingTiming?: BindingTiming }>;
+  slot: number; slotItems?: number; bindingTiming?: BindingTiming; providerDiagnostic?: ProviderResponseDiagnostic;
+  eventRef?: string; receiptField?: string; receiptFormat?: LoopPlusDecisionFormatDiagnostic; repairAttempt?: 0 | 1 }>;
 export type ReviewDiagnosticSink = (event: `loop-plus-clone-review-${Stage}`, fields: RecordFields) => void | Promise<void>;
 
 export function loopPlusReviewTaskRef(taskId: string): string {
@@ -49,17 +55,140 @@ export class CloneReviewDiagnostics {
 
   private readonly taskRef?: string;
 
-  record(stage: Stage, reason: ReviewDiagnosticReason, count: number, slot = 0, slotItems?: number, bindingTiming?: BindingTiming): void {
+  record(stage: Stage, reason: ReviewDiagnosticReason, count: number, slot = 0, slotItems?: number, bindingTiming?: BindingTiming,
+      providerDiagnostic?: ProviderResponseDiagnostic | Readonly<{ eventId: string; repairAttempt: 0 | 1; field?: string; format?: LoopPlusDecisionFormatDiagnostic }>): void {
     if (!this.sink || !stages.includes(stage) || !reasons.includes(reason) || !Number.isInteger(count)
       || count < 1 || count > CLONE_REVIEW_EVENT_MAX || !Number.isInteger(slot) || slot < 0 || slot > CLONE_REVIEW_SESSION_MAX
       || (slotItems !== undefined && (!slot || !Number.isInteger(slotItems) || slotItems < 1 || slotItems > CLONE_REVIEW_EVENTS_PER_SESSION))) return;
-    const key = `${stage}:${slot}:${reason}`;
+    const providerCall = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.providerCall : undefined;
+    const providerField = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.field : undefined;
+    const receipt = providerDiagnostic && "eventId" in providerDiagnostic ? providerDiagnostic : undefined;
+    const format = receipt?.format && readLoopPlusProtocolDiagnostic("format." + receipt.format.code, undefined, receipt.format.position);
+    const eventRef = receipt && loopPlusReviewTaskRef(receipt.eventId);
+    const key = `${stage}:${slot}:${reason}:${providerCall ?? ""}:${providerField ?? ""}`
+      + (receipt ? `:${eventRef}:${receipt.repairAttempt}` : "");
     if (!bindingTiming && this.seen.has(key)) return;
     this.seen.add(key);
     const fields = Object.freeze({ batch: this.batch, ...(this.taskRef ? { taskRef: this.taskRef } : {}), reason, count, slot,
       ...(slotItems === undefined ? {} : { slotItems }),
       ...(bindingTiming ? { bindingTiming } : {}),
+      ...(providerDiagnostic && "protocol" in providerDiagnostic ? { providerDiagnostic: sanitizeProviderDiagnostic(providerDiagnostic) } : {}),
+      ...(receipt ? { eventRef, repairAttempt: receipt.repairAttempt,
+        ...(format ? { receiptFormat: { code: format.reasonCode.slice("format.".length), position: format.position } } : {}),
+        ...(receipt.field && receiptFields.has(receipt.field) ? { receiptField: receipt.field } : {}) } : {}),
       elapsedMs: Math.min(2_147_483_647, Math.max(0, Math.round(performance.now() - this.started))) });
     void Promise.resolve().then(() => this.sink?.(`loop-plus-clone-review-${stage}`, fields)).catch(() => undefined);
   }
+}
+
+const receiptFields = new Set(["fields", "acceptance", "reason", "repairGuidance", "requirementGap", "failedApproach", "verification",
+  "eventId", "subtaskId", "attemptId", "parentTaskId", "reviewRunId", "snapshotId", "reviewEventId"]);
+for (const group of [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => name.replace(/ /gu, "-")), ...LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS]) {
+  receiptFields.add(group);
+  for (const version of [2, 3] as const) {
+    for (const { id } of cloneReviewDefinitions(group, version)) receiptFields.add(group + "/" + id);
+  }
+}
+
+const diagnosticProtocols = ["responses", "responses-sse", "chat-completions", "messages", "synthetic", "review-evidence", "codex-relay", "grok-relay"] as const;
+const diagnosticPhases = ["network", "http", "body", "parse", "stream", "validate", "evidence", "relay"] as const;
+const diagnosticFields = new Set([
+  "$", "fetch", "upstream", "readEvidence", "event", "event.data", "event.response", "event.type",
+  "relay.phase", "request", "request.authorization", "request.body", "request.method/path", "request.model",
+  "request.reasoning.effort", "request.reasoning_effort", "request.input", "request.input[]", "request.input[role=user]",
+  "request.input[role=user].content", "request.input[role=user].content[]", "request.input[role=user].content[].text",
+  "request.messages", "review.prompt", "review.response", "response.body", "response.status", "response.error", "response.effort",
+  "response.model", "response.service_tier", "response.event", "response.stream", "response.output", "response.output[].type",
+  "response.output[type=message]", "response.output[type=message].phase", "response.output[type=message].role",
+  "response.output[type=message].status", "response.output[type=message].content", "response.output[type=message].content[].type",
+  "response.output[type=message].content[].text",
+  "response.output_text", "response.role", "response.stop_reason", "response.content", "response.content[].type",
+  "response.content[type=text]", "response.choices", "response.choices[0]", "response.choices[0].finish_reason",
+  "response.choices[0].message", "response.choices[0].message.role", "response.choices[0].message.content",
+  "response.choices[0].message.refusal", "response.choices[0].message.tool_calls/function_call", "response.review_text", "response.text",
+]);
+const diagnosticExpectedValues = new Set([
+  "2xx", "readable response body", "valid UTF-8", "complete response body", "valid JSON", "stream remains readable",
+  "response.completed event", "object with a recognized event type", "response object", "matches configured main-session model",
+  "completed", "array", "exactly one assistant message", "exactly one final answer", "commentary followed by final answer",
+  "assistant message with completed status and content array", "JSON object", "array of message objects",
+  "reasoning or message", "output_text with text", "matches requested model", "matches requested effort",
+  "non-empty text", "matches main-session model", "assistant/end_turn/content array", "end_turn",
+  "thinking, redacted_thinking or text", "exactly one choice", "choice object", "stop", "assistant message object",
+  "absent", "string", "readable evidence response", "verified reviewer request", "one active request",
+  "POST /v1/responses", "active reviewer relay token", "frozen reviewer prompt", "valid JSON object",
+  "array of user messages", "matches verified model", "matches verified effort", "message objects", "content objects",
+  "at least one user message with content array", "exactly one frozen prompt",
+  "frozen prompt and approved host context only", "POST /v1/chat/completions",
+  "completed reviewer response", "response.completed", "complete UTF-8 sequence", "matches requested service tier", "review text",
+  "provider response", "assistant", "text",
+]);
+const diagnosticActualValues = new Set([
+  "missing", "null", "array", "object", "string", "number", "boolean", "invalid-json", "empty", "invalid-utf8",
+  "closed-without-completion", "done-marker", "incomplete", "failed", "unsupported output type", "refusal",
+  "unsupported content part", "unsupported content type", "final answer count mismatch", "invalid phase sequence",
+  "content_filter", "length", "max_tokens", "body-limit", "utf8-invalid", "present", "read-rejected", "request rejected",
+  "already claimed", "read-failed", "truncated-utf8", "limit-exceeded",
+  "unreadable", "timeout", "too-large", "parsed", "missing or invalid", "invalid item", "unexpected content",
+  "unexpected method or path", "missing or mismatched", "unclassified input failure", "closed", "mismatch",
+  "unclassified internal failure", "response.failed", "response.incomplete", "error", "queued", "in_progress", "cancelled",
+  "user", "developer", "system", "tool", "tool_use", "pause_turn", "stop_sequence", "other",
+]);
+
+function safeDiagnosticExpected(value: string): string {
+  return diagnosticExpectedValues.has(value) || /^at most \d+ bytes(?: of valid UTF-8)?$/u.test(value) ? value : "redacted";
+}
+
+function safeDiagnosticActual(value: string): string {
+  return diagnosticActualValues.has(value) || /^HTTP \d{3}$/u.test(value) || /^\d+ (?:messages|matches|choices)$/u.test(value)
+    || /^(?:reasoning|message|function_call|web_search_call|file_search_call|code_interpreter_call|computer_call|output_text|refusal|thinking|redacted_thinking|text|tool_use|server_tool_use|annotations|summary_text|other|type-missing|array|null|object|string|number|boolean):\d+$/u.test(value)
+    || /^mismatch \((?:missing|null|array|object|string|number|boolean)\)$/u.test(value)
+    || /^role=(?:assistant|missing|null|array|object|string|number|boolean),status=(?:missing|null|array|object|string|number|boolean),content=(?:missing|null|array|object|string|number|boolean)$/u.test(value)
+    ? value : "redacted";
+}
+
+function sanitizeProviderDiagnostic(value: ProviderResponseDiagnostic): ProviderResponseDiagnostic {
+  const safeCount = (candidate: number | undefined) => Number.isSafeInteger(candidate) && candidate! >= 0 && candidate! <= 16_777_216
+    ? candidate : undefined;
+  const safeTypes = (values: readonly string[] | undefined) => values?.slice(0, 12)
+    .map(safeDiagnosticActual).filter(value => value !== "redacted");
+  return Object.freeze({
+    protocol: diagnosticProtocols.includes(value.protocol) ? value.protocol : "codex-relay",
+    phase: diagnosticPhases.includes(value.phase) ? value.phase : "relay",
+    field: diagnosticFields.has(value.field) ? value.field : "redacted", expected: safeDiagnosticExpected(value.expected), actual: safeDiagnosticActual(value.actual),
+    ...(Number.isInteger(value.status) && value.status! >= 100 && value.status! <= 599 ? { status: value.status } : {}),
+    ...(value.contentType === "application/json" || value.contentType === "text/event-stream" || value.contentType === "text/html" || value.contentType === "text/plain" || value.contentType === "other"
+      || value.contentType === "missing" ? { contentType: value.contentType } : {}),
+    ...(safeCount(value.wireBytes) === undefined ? {} : { wireBytes: safeCount(value.wireBytes) }),
+    ...(safeCount(value.bodyBytes) === undefined ? {} : { bodyBytes: safeCount(value.bodyBytes) }),
+    ...(safeCount(value.textBytes) === undefined ? {} : { textBytes: safeCount(value.textBytes) }),
+    ...(safeCount(value.outputItemCount) === undefined ? {} : { outputItemCount: safeCount(value.outputItemCount) }),
+    ...(safeTypes(value.outputItemTypes) ? { outputItemTypes: safeTypes(value.outputItemTypes) } : {}),
+    ...(safeCount(value.messageCount) === undefined ? {} : { messageCount: safeCount(value.messageCount) }),
+    ...(value.messagePhases ? { messagePhases: {
+      commentary: safeCount(value.messagePhases.commentary) ?? 0,
+      final_answer: safeCount(value.messagePhases.final_answer) ?? 0,
+      unmarked: safeCount(value.messagePhases.unmarked) ?? 0,
+      other: safeCount(value.messagePhases.other) ?? 0,
+    } } : {}),
+    ...(safeCount(value.contentPartCount) === undefined ? {} : { contentPartCount: safeCount(value.contentPartCount) }),
+    ...(safeTypes(value.contentPartTypes) ? { contentPartTypes: safeTypes(value.contentPartTypes) } : {}),
+    ...(value.evidenceRoot === "workspace" || value.evidenceRoot === "communication" ? { evidenceRoot: value.evidenceRoot } : {}),
+    ...(typeof value.modelMatched === "boolean" ? { modelMatched: value.modelMatched } : {}),
+    ...(typeof value.serviceTierMatched === "boolean" ? { serviceTierMatched: value.serviceTierMatched } : {}),
+    ...(value.finishReason === "tool_calls" || value.finishReason === "function_call" || value.finishReason === "other"
+      ? { finishReason: value.finishReason } : {}),
+    ...(value.errorType === "Error" || value.errorType === "TypeError" || value.errorType === "SyntaxError" || value.errorType === "RangeError"
+      || value.errorType === "AbortError" || value.errorType === "unknown" ? { errorType: value.errorType } : {}),
+    ...(isReviewErrorOrigin(value.errorOrigin) ? { errorOrigin: value.errorOrigin } : {}),
+    ...(value.networkErrorCode && providerNetworkCodes.includes(value.networkErrorCode) ? { networkErrorCode: value.networkErrorCode } : {}),
+    ...(value.errorBodyState === "parsed" || value.errorBodyState === "empty" || value.errorBodyState === "invalid-json"
+      || value.errorBodyState === "invalid-utf8" || value.errorBodyState === "too-large" || value.errorBodyState === "unreadable"
+      || value.errorBodyState === "timeout" || value.errorBodyState === "missing" ? { errorBodyState: value.errorBodyState } : {}),
+    ...(value.providerErrorType && providerErrorTypes.includes(value.providerErrorType) ? { providerErrorType: value.providerErrorType } : {}),
+    ...(value.providerErrorCode && providerErrorCodes.includes(value.providerErrorCode) ? { providerErrorCode: value.providerErrorCode } : {}),
+    ...(value.providerErrorParam && providerErrorParams.includes(value.providerErrorParam) ? { providerErrorParam: value.providerErrorParam } : {}),
+    ...(value.incompleteReason && incompleteReasons.includes(value.incompleteReason) ? { incompleteReason: value.incompleteReason } : {}),
+    ...(safeCount(value.providerCall) === undefined ? {} : { providerCall: safeCount(value.providerCall) }),
+  });
 }

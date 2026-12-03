@@ -27,6 +27,7 @@ from vscode_extension_process import require_tool, run_process
 REQUIRED_ENTRIES = (
     "dist/extension.js",
     "dist/loopPlusDecisionHelper.js",
+    "dist/extensionHost/loopPlusReviewReceiptHelper.js",
     "dist/promptRuleIndex.js",
     "dist/prompt-rule-version.json",
     "media/prompt-rules/manifest.json",

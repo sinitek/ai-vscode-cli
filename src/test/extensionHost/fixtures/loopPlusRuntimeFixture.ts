@@ -62,6 +62,7 @@ export type LoopPlusRuntimeFixture = {
   setRootFailure: (message: string | null) => void;
   setSubtaskTab: (tabId: string | null) => void;
   setReportFailure: (message: string | null) => void;
+  releaseFirstReply: (subtaskId: string, text?: string) => void;
   setCancelInvocation: (cancel: ((tabId: string) => void) | null) => void;
   publish: (input: PromptRunInput, tabId: string, options?: PublishOptions) => void;
   getMessages: (tabId: string) => ChatMessage[];
@@ -133,6 +134,7 @@ export function createLoopPlusRuntimeFixture(options: {
   readRuns?: LoopPlusRuntimeAdapterDeps["readRuns"];
   observeRunCompletions?: boolean;
   taskPersistence?: LoopPlusTaskPersistence;
+  durableWake?: LoopPlusRuntimeAdapterDeps["durableWake"];
   commitOrdinaryRun?: LoopPlusRuntimeAdapterDeps["commitOrdinaryRun"];
   commitConfigLockResume?: LoopPlusRuntimeAdapterDeps["commitConfigLockResume"];
   taskPersistenceFactory?: (rootDir: string) => LoopPlusTaskPersistence;
@@ -147,6 +149,7 @@ export function createLoopPlusRuntimeFixture(options: {
   waitForClarification?: LoopPlusRuntimeAdapterDeps["waitForClarification"];
   /** Defaults to the ordinary fixture workspace. Production records use their real key. */
   activeWorkspaceKey?: () => string;
+  holdSubtaskFirstReply?: boolean;
 
 } = {}): LoopPlusRuntimeFixture {
   const { createLoopPlusRuntimeAdapter } = require("../../../extensionHost/loopPlusRuntimeAdapter") as typeof import("../../../extensionHost/loopPlusRuntimeAdapter");
@@ -165,6 +168,7 @@ export function createLoopPlusRuntimeFixture(options: {
   const refusals: string[] = [];
   const mainCalls: PromptRunInput[] = [];
   const attemptCalls: PromptRunInput[] = [];
+  const heldFirstReplies = new Map<string, (text: string) => void>();
   const createdTaskIds: string[] = [];
   const createdSubtaskTargets: LoopPlusPromptTarget[] = [];
   const executionCwds: Array<string | undefined> = [];
@@ -346,6 +350,10 @@ export function createLoopPlusRuntimeFixture(options: {
       executionCwds.push(input.executionCwd);
       if (input.taskRole === "subtask") {
         attemptCalls.push(input);
+        const subtaskId = input.loopSubtaskId ?? input.displayPrompt;
+        const publishFirstReply = (text: string) => input.onLoopPlusAssistantReply?.(text);
+        if (options.holdSubtaskFirstReply) heldFirstReplies.set(subtaskId, publishFirstReply);
+        else publishFirstReply("子任务已开始处理。");
         if (attemptAction) { await attemptAction(input, tabId); return; }
         await new Promise<void>((resolve) => {
           parked.set(input.loopSubtaskId ?? input.displayPrompt, { input, tabId, done: resolve });
@@ -414,6 +422,7 @@ export function createLoopPlusRuntimeFixture(options: {
       saveTask(task);
       return readTask(taskId) ?? task;
     },
+    durableWake: options.durableWake,
     commitOrdinaryRun: options.commitOrdinaryRun,
     commitConfigLockResume: options.commitConfigLockResume,
     updateTask: createLoopPlusPersistedTaskRefresher({
@@ -601,6 +610,12 @@ export function createLoopPlusRuntimeFixture(options: {
     },
     setReportFailure: (message) => {
       reportFailure = message;
+    },
+    releaseFirstReply: (subtaskId, text = "子任务已开始处理。") => {
+      const publishFirstReply = heldFirstReplies.get(subtaskId);
+      if (!publishFirstReply) throw new Error(`no held first reply for ${subtaskId}`);
+      publishFirstReply(text);
+      if (text.trim()) heldFirstReplies.delete(subtaskId);
     },
     setCancelInvocation: (cancel) => {
       cancelOverride = cancel;

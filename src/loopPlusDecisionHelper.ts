@@ -18,6 +18,8 @@ import {
   getLoopPlusAdditionalAcceptanceCriteria,
   getLoopPlusDefaultAcceptanceCriteria,
   normalizeLoopPlusAcceptanceCriterionResults,
+  usesLoopPlusAcceptanceCriteria,
+  isLoopPlusAcceptancePolicyVersion,
   type LoopPlusAcceptancePolicyVersion,
 } from "./loopPlusAcceptancePolicy";
 import {
@@ -257,10 +259,10 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
   }
   const requireAcceptanceFeedback = readOptionalBoolean(value.requireAcceptanceFeedback, "context.requireAcceptanceFeedback");
   const acceptancePolicyVersion = value.acceptancePolicyVersion === undefined ? undefined
-    : value.acceptancePolicyVersion === 1 || value.acceptancePolicyVersion === 2 ? value.acceptancePolicyVersion
-      : fail(REASON.shape, [issue("context.acceptancePolicyVersion", "验收策略版本无效。", "填写 1 或 2。")]);
-  if (acceptancePolicyVersion === 2 && reviews.some((review) => review.outcome === undefined)) {
-    fail(REASON.shape, [issue("context.reviews", "V2 冻结验收缺少执行结果。", "每个事件都填写宿主冻结的 completed、failed、stopped 或 unconfirmed outcome。")]);
+    : isLoopPlusAcceptancePolicyVersion(value.acceptancePolicyVersion) ? value.acceptancePolicyVersion
+      : fail(REASON.shape, [issue("context.acceptancePolicyVersion", "验收策略版本无效。", "填写 1、2 或 3。")]);
+  if (usesLoopPlusAcceptanceCriteria(acceptancePolicyVersion) && reviews.some((review) => review.outcome === undefined)) {
+    fail(REASON.shape, [issue("context.reviews", `V${acceptancePolicyVersion} 冻结验收缺少执行结果。`, "每个事件都填写宿主冻结的 completed、failed、stopped 或 unconfirmed outcome。")]);
   }
   const requireProgressPercent = readOptionalBoolean(value.requireProgressPercent, "context.requireProgressPercent");
   const requireRemainingGoalAssessment = readOptionalBoolean(value.requireRemainingGoalAssessment, "context.requireRemainingGoalAssessment");
@@ -334,7 +336,7 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
     description: `从 context.waitingRepairs.ids 选择要返修的原 ID 数组。只填 ID。与本轮新任务和本批失败的自动返修共用 ${offer.availableSlots} 个名额。宿主恢复原任务和个人报告。`,
   }] : [];
   if (status === "accept") {
-    const priorityPolicy = context.acceptancePolicyVersion === 2;
+    const priorityPolicy = usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion);
     return [
       { path: "progressEstimate", required: context.requireProgressPercent === true, description: LOOP_PROGRESS_ESTIMATE_INSTRUCTION },
       ...context.reviews.flatMap((review, index) => [
@@ -350,12 +352,12 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
             description: "若最终验收为 failed 则必填对象，含 requirementGap（需求与实际差异及证据）、failedApproach（此前修复方向与失败根因）、verification（具体复验命令或操作及预期结果）。" }]
           : []),
         ...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ path: `reviews[${index}].checks.${name}`, required: true,
-          description: context.acceptancePolicyVersion === 2
-            ? `填写 criteria 数组，固定 id/priority 不可变，每条含 passed 与实际证据 detail。仅 high 决定 passed；${getLoopPlusDefaultAcceptanceCriteria(name).map(item => `${item.id}[${item.priority}]`).join("、")}`
+          description: priorityPolicy
+            ? `填写 criteria 数组，固定 id/priority 不可变，每条含 passed 与实际证据 detail。仅 high 决定 passed；${getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion).map(item => `${item.id}[${item.priority}] ${item.guidance}`).join("、")}`
             : "填写本子任务自己的 passed 和证据 detail，不得复用其它子任务的结论。" })),
         ...context.acceptancePlanKeys.map(key => ({ path: `reviews[${index}].acceptancePlanResults.${key}`, required: true,
-          description: context.acceptancePolicyVersion === 2
-            ? `填写 criteria 数组，固定 id/priority 不可变，每条含 passed 与实际证据 detail。仅 high 决定 passed；${getLoopPlusAdditionalAcceptanceCriteria(key).map(item => `${item.id}[${item.priority}]`).join("、")}`
+          description: priorityPolicy
+            ? `填写 criteria 数组，固定 id/priority 不可变，每条含 passed 与实际证据 detail。仅 high 决定 passed；${getLoopPlusAdditionalAcceptanceCriteria(key, context.acceptancePolicyVersion).map(item => `${item.id}[${item.priority}] ${item.guidance}`).join("、")}`
             : "填写本子任务自己的 passed 和证据 reason。" })),
         { path: `reviews[${index}].followUps`, required: false, description: priorityPolicy
           ? `仅当事件 ${review.eventId} 的最终 verdict 为 passed 时填写相关后续任务数组；由冻结 outcome 和全部 high 条件计算，不能只看建议 verdict。每项使用新的 id、title、prompt 和 taskType。${TASK_TYPE_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。`
@@ -433,7 +435,7 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
 
 function acceptFieldsDraft(context: LoopPlusDecisionHelperContext): Record<string, unknown> {
   const criteriaDraft = (definitions: ReturnType<typeof getLoopPlusDefaultAcceptanceCriteria>) =>
-    context.acceptancePolicyVersion === 2 ? {
+    usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion) ? {
       criteria: definitions.map(({ id, priority }) => ({ id, priority, passed: null, detail: "" })),
     } : {};
   return {
@@ -447,11 +449,11 @@ function acceptFieldsDraft(context: LoopPlusDecisionHelperContext): Record<strin
         ? { repairAnalysis: { ...EMPTY_REPAIR_ANALYSIS } }
         : {}),
       checks: LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({
-        name, passed: null, detail: "", ...criteriaDraft(getLoopPlusDefaultAcceptanceCriteria(name)),
+        name, ...(context.acceptancePolicyVersion === 3 ? {} : { passed: null, detail: "" }), ...criteriaDraft(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion)),
       })),
       ...(context.acceptancePlanKeys.length ? {
         acceptancePlanResults: context.acceptancePlanKeys.map(key => ({
-          key, passed: null, reason: "", ...criteriaDraft(getLoopPlusAdditionalAcceptanceCriteria(key)),
+          key, ...(context.acceptancePolicyVersion === 3 ? {} : { passed: null, reason: "" }), ...criteriaDraft(getLoopPlusAdditionalAcceptanceCriteria(key, context.acceptancePolicyVersion)),
         })),
       } : {}),
     })),
@@ -651,7 +653,7 @@ function linkedTasks(authored: unknown, references: unknown, tasks: ReadonlyMap<
   ]));
 }
 
-function deriveV2ReviewAcceptance(
+function derivePriorityReviewAcceptance(
   context: LoopPlusDecisionHelperContext,
   index: number,
   review: Record<string, unknown>,
@@ -664,7 +666,7 @@ function deriveV2ReviewAcceptance(
     if (matching.length !== 1) return null;
     const criteria = normalizeLoopPlusAcceptanceCriterionResults(
       matching[0].criteria,
-      getLoopPlusDefaultAcceptanceCriteria(name),
+      getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion),
     );
     return criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : null;
   });
@@ -679,7 +681,7 @@ function deriveV2ReviewAcceptance(
     if (matching.length !== 1) return null;
     const criteria = normalizeLoopPlusAcceptanceCriterionResults(
       matching[0].criteria,
-      getLoopPlusAdditionalAcceptanceCriteria(key),
+      getLoopPlusAdditionalAcceptanceCriteria(key, context.acceptancePolicyVersion),
     );
     return criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : null;
   });
@@ -760,8 +762,8 @@ function buildAccept(context: LoopPlusDecisionHelperContext, fields: Record<stri
     }
     if (raw.checks !== undefined) review.checks = raw.checks;
     if (raw.acceptancePlanResults !== undefined) review.acceptancePlanResults = raw.acceptancePlanResults;
-    const priorityPolicy = context.acceptancePolicyVersion === 2;
-    const derivedAcceptance = priorityPolicy ? deriveV2ReviewAcceptance(context, index, raw) : raw.acceptance;
+    const priorityPolicy = usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion);
+    const derivedAcceptance = priorityPolicy ? derivePriorityReviewAcceptance(context, index, raw) : raw.acceptance;
     if (raw.repair !== undefined || raw.noRepairReason !== undefined) {
       fail(REASON.contradiction, [issue(path, "失败验收由宿主自动续接原会话返工。", "删除 repair 和 noRepairReason；按最终 verdict 提供 repairGuidance 或 followUps。")]);
     }

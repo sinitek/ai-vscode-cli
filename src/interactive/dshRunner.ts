@@ -10,6 +10,7 @@ import { killProcessTree } from "./codexRunnerProcess";
 import { resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { createProcessTerminationController } from "../cli/processTermination";
+import { AcpRequestBroker } from "./acpRequestBroker";
 import {
   acceptDshIncrementalText,
   assertAdvertisedDshModel,
@@ -146,19 +147,12 @@ export type DshConfigSnapshot = {
   reasoningOptions: string[];
 };
 
-type PendingRequest = {
-  method: string;
-  resolve: (value: unknown) => void;
-  reject: (error: Error) => void;
-};
-
 export class DshInteractiveRunner {
   private child: DshChild | null = null;
   private reader: CodexAppServerNdjsonReader | null = null;
   private childClose: Promise<void> = Promise.resolve();
   private termination: ReturnType<typeof createProcessTerminationController> | null = null;
-  private readonly pending = new Map<string, PendingRequest>();
-  private nextId = 1;
+  private readonly requestBroker = new AcpRequestBroker();
   private sessionId: string | null = null;
   private retainedLocalSessionId: string | null = null;
   private lastResumed = false;
@@ -572,16 +566,7 @@ export class DshInteractiveRunner {
 
   private handleMessage(message: DshJsonRpcMessage): void {
     if (message.id !== undefined && message.id !== null && (message.result !== undefined || message.error !== undefined)) {
-      const pending = this.pending.get(requestKey(message.id));
-      if (!pending) {
-        return;
-      }
-      this.pending.delete(requestKey(message.id));
-      if (message.error !== undefined) {
-        pending.reject(formatDshRpcError(message.error));
-        return;
-      }
-      pending.resolve(message.result);
+      this.requestBroker.consumeResponse(message, formatDshRpcError);
       return;
     }
     if (message.id !== undefined && message.id !== null && message.method) {
@@ -734,17 +719,8 @@ export class DshInteractiveRunner {
     if (this.failed || this.closed) {
       return Promise.reject(this.failed ?? new DshProtocolError("DSH runner is closed", "closed"));
     }
-    const id = this.nextId;
-    this.nextId += 1;
-    const key = requestKey(id);
-    return new Promise((resolve, reject) => {
-      this.pending.set(key, { method, resolve, reject });
-      try {
-        this.write({ jsonrpc: "2.0", id, method, params });
-      } catch (error) {
-        this.pending.delete(key);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      }
+    return this.requestBroker.request((id) => {
+      this.write({ jsonrpc: "2.0", id, method, params });
     });
   }
 
@@ -775,11 +751,10 @@ export class DshInteractiveRunner {
     try {
       this.write({
         jsonrpc: "2.0",
-        id: this.nextId,
+        id: this.requestBroker.allocateId(),
         method: "session/close",
         params: buildDshSessionCloseParams(this.sessionId),
       });
-      this.nextId += 1;
     } catch {
       // Closing stdin still proceeds after a failed close write.
     }
@@ -822,16 +797,9 @@ export class DshInteractiveRunner {
     this.activeHandlers = null;
     this.promptInFlight = false;
     this.reader?.close();
-    for (const pending of this.pending.values()) {
-      pending.reject(this.failed);
-    }
-    this.pending.clear();
+    this.requestBroker.rejectAll(this.failed);
     this.termination?.shutdown();
   }
-}
-
-function requestKey(id: unknown): string {
-  return typeof id === "number" ? `#n:${id}` : `#s:${String(id)}`;
 }
 
 function defaultDshSpawn(

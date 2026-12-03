@@ -280,6 +280,15 @@ test("rejects unsupported parallel runtime CLIs before starting a run", async ()
   assert.equal(harness.parallelRunsByTabId.has(TAB_ID), false);
 });
 
+test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
+  const replies: string[] = [];
+  const harness = createParallelRuntimeHarness();
+  await harness.host.runPromptParallel(createPromptInput({
+    onLoopPlusAssistantReply: (content) => replies.push(content),
+  }), createTarget());
+  assert.deepEqual(replies, ["[final_answer] done\n"]);
+});
+
 test("parallel runtime propagates the original ENOENT error for task-level automatic repair", async () => {
   const failure = Object.assign(new Error("spawn opencode ENOENT"), { code: "ENOENT" });
   const harness = createParallelRuntimeHarness({

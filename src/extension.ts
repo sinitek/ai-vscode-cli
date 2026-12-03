@@ -5,7 +5,7 @@ import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
-import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
+import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
 import type { LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
 import { createConversationTaskSummaryCoordinator, createConversationTaskSummarySubmissions } from "./conversationTaskSummary";
 import { captureConversationTaskSummaryExecution } from "./extensionHost/conversationTaskSummary";
@@ -254,7 +254,7 @@ import {
   saveLoopPlusAcceptancePlan,
   selectLoopPlusAcceptancePlan,
 } from "./extensionHost/loopPlusAcceptancePlanHost";
-import { handlePanelMessageWithDeps } from "./sessionMessageHandlers";
+import { createPanelMessageDispatcher, type PanelMessageDispatcher } from "./sessionMessageHandlers";
 import {
   buildScheduledTaskSummaries,
   createScheduledTaskRecord,
@@ -334,6 +334,7 @@ const sessionMessageCache = new Map<string, ChatMessage[]>();
 const sessionMessageLoadErrors = new Map<string, string>();
 const parallelRunsByTabId = new Map<string, ParallelTabRun>();
 const interactiveRunsByTabId = new Map<string, InteractiveTabRun>();
+const loopSubtaskTabStartupTracker = createLoopSubtaskTabStartupTracker();
 const conversationTabRunRevisions = new WeakMap<ConversationTabRecord, object>();
 const promptAutoRepairController = createPromptAutoRepairController();
 let isExtensionDeactivating = false;
@@ -681,10 +682,11 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBarItem.command = "sinitek-cli-tools.openPanel";
   updateStatusBar();
   statusBarItem.show();
+  const dispatchPanelMessage = createPanelMessageDispatcher();
   viewProvider = new CliBridgeViewProvider(extensionUri, {
     onResetRuntimeState: () => { hasPendingPromptQueue = false; },
     onMessage: async (message) => {
-      await handlePanelMessage(message);
+      await handlePanelMessage(message, dispatchPanelMessage);
     },
     onRequestHumanInteractionHistory: () => readHumanInteractionHistory(getHumanInteractionHistoryOptions()),
     onNotificationAuthorization: (request) => humanInteractionAttention!.notificationAuthorization(request),
@@ -1124,8 +1126,8 @@ async function executeScheduledTask(task: ScheduledTaskRecord): Promise<void> {
   }
 }
 
-async function handlePanelMessage(message: PanelMessage): Promise<void> {
-  await handlePanelMessageWithDeps(message, {
+async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: PanelMessageDispatcher): Promise<void> {
+  await dispatchPanelMessage(message, {
     updatePendingPromptQueueState: (hasPendingPrompts) => { hasPendingPromptQueue = hasPendingPrompts; },
     ensureWorkspaceSessionStore,
     postPanelState,
@@ -1679,7 +1681,13 @@ async function updateOpenCodeRoleModelForConfig(
 }
 const sessionTabsHost = createExtensionSessionTabsHost({
   readOrdinaryConversationTabTaskRecord: readKnownOrdinaryLoopTaskRecord,
-  onSubtaskTabCreated: (tabId) => sendRunStatusForTab(tabId, "start"),
+  onSubtaskTabCreated: (tabId) => {
+    const tab = getConversationTabById(tabId);
+    if (tab?.loopTaskId && tab.loopSubtaskId) {
+      loopSubtaskTabStartupTracker.markStarting(tabId, { taskId: tab.loopTaskId, subtaskId: tab.loopSubtaskId });
+    }
+    sendRunStatusForTab(tabId, "start");
+  },
   resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab),
   logEssential: (event, payload) => { void logEssential(event, payload).catch(() => undefined); },
 
@@ -3468,10 +3476,11 @@ function tabRunActivity(tabId: string | null) {
 }
 
 function isTabRunActive(tabId: string | null): boolean {
-  return tabRunActivity(tabId) !== null;
+  return loopSubtaskTabStartupTracker.isStarting(tabId) || tabRunActivity(tabId) !== null;
 }
 
 function isLoopSubtaskTabRunActive(tabId: string): boolean {
+  if (loopSubtaskTabStartupTracker.isStarting(tabId)) return true;
   if (promptAutoRepairController.isRepairing(tabId)) return true;
   const interactive = interactiveRunsByTabId.get(tabId);
   if (interactive) return !interactive.stopped && !interactive.terminal;
@@ -3559,6 +3568,11 @@ function resolveConversationTabLoopContext(tab: ConversationTabRecord): LoopConv
   const interactiveContext = resolveLoopConversationTabContextFromInteractiveRun(interactiveRunsByTabId.get(tab.id));
   if (interactiveContext.taskRole && interactiveContext.loopTaskId) {
     return interactiveContext;
+  }
+
+  const startingSubtask = loopSubtaskTabStartupTracker.getIdentity(tab.id);
+  if (startingSubtask && tab.loopTaskId === startingSubtask.taskId && tab.loopSubtaskId === startingSubtask.subtaskId) {
+    return { taskRole: "subtask", loopTaskId: startingSubtask.taskId };
   }
 
   const liveMessages = getLiveMessagesForTab(tab.id);
@@ -3914,6 +3928,7 @@ function sendRunStatusForTab(
     markConversationTabRunStarted(tabId);
     clearTaskListForRunStart(tabId);
   } else {
+    loopSubtaskTabStartupTracker.clear(tabId);
     latestOpenCodeTaskListByTabId.delete(tabId);
   }
   sendPanelMessage({
@@ -5614,6 +5629,7 @@ async function runPrompt(
   try {
     await invocation;
   } finally {
+    if (input.taskRole === "subtask") loopSubtaskTabStartupTracker.clear(tabId);
     if (settleBinding && settledSession !== undefined) settleBinding(settledSession);
   }
 }
@@ -5774,9 +5790,11 @@ async function runPromptNow(
       })()
     : null;
   const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
+  const notifyAtRegistration = shouldUseInteractive && input.taskRole === "subtask" && Boolean(input.loopAttemptId);
   try {
     const executionOptions = {
       loopMainDraftSessionId,
+      onRunRegistered: notifyAtRegistration ? options.onStarted : undefined,
       registerQuestionRun: options.registerQuestionRun,
       requireOriginalSession: requiresOriginalTarget,
       isAborted: () => firstMainExecution?.admitted
@@ -5856,7 +5874,7 @@ async function runPromptNow(
           if (executionOptions.isAborted()) {
             return;
           }
-          if (!firstMainExecution) options.onStarted?.();
+          if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
           if (summarySubmission) {
             conversationTaskSummaries.request({
               tabId: attemptTarget.tabId,

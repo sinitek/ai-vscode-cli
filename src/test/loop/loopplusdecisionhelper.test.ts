@@ -86,7 +86,7 @@ function checks(testsPassed = true) {
 
 function priorityChecks(failedCriterionId?: string) {
   return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map(({ id, priority }) => ({
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map(({ id, priority }) => ({
       id,
       priority,
       passed: id !== failedCriterionId,
@@ -457,7 +457,7 @@ test("a previously failing event can submit a passed draft while a repeat failur
   });
 });
 
-for (const version of [1, 2]) {
+for (const version of [1, 2, 3]) {
   test(`accept fieldsDraft round-trips real evidence under V${version} without defaulting verdicts`, () => {
     withHome(home => {
       const snapshot = context({
@@ -480,11 +480,16 @@ for (const version of [1, 2]) {
       row.acceptance = "passed";
       row.reason = "已核对本项交付";
       for (const result of [...row.checks, ...row.acceptancePlanResults]) {
-        assert.equal(result.passed, null);
-        result.passed = true;
-        if ("key" in result) result.reason = "已完成专项复核";
-        else result.detail = "已核对交付证据";
-        if (version === 2) {
+        if (version === 3) {
+          assert.equal(result.passed, undefined);
+          assert.equal(result.reason ?? result.detail, undefined);
+        } else {
+          assert.equal(result.passed, null);
+          result.passed = true;
+          if ("key" in result) result.reason = "已完成专项复核";
+          else result.detail = "已核对交付证据";
+        }
+        if (version >= 2) {
           assert.ok(result.criteria.length);
           for (const criterion of result.criteria) {
             assert.equal(criterion.passed, null);

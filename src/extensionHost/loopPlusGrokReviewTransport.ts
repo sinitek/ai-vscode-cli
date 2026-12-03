@@ -1,4 +1,4 @@
-import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader } from "./loopPlusReviewEvidence";
+import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
 import { spawn } from "cross-spawn";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -15,9 +15,21 @@ import { readGrokReviewProvider, type GrokReviewIdentity } from "../interactive/
 import type { CloneReviewRoute } from "../loopplusclonereview";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
 import type { VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
-import { readBounded, grokResponseText } from "./loopPlusReviewProvider";
+import { readBounded, grokResponseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic } from "./loopPlusReviewProvider";
+import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
 
 const WIRE_LIMIT = 4 * 1024 * 1024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function valueKind(value: unknown): string {
+  if (value === undefined) return "missing";
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value === "object" ? "object" : typeof value;
+}
 
 export function grokReviewRoute(identity: GrokReviewIdentity, configId: string | null | undefined,
   thinking: CloneReviewRoute["thinking"]): CloneReviewRoute {
@@ -103,37 +115,98 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const closed = lifetime.signal;
       const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
       let evidenceReader: EvidenceReader | undefined;
-      let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean; answer?: string } | undefined;
+      let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean;
+        slot?: EvidenceSlot; answer?: string } | undefined;
       const server = createServer(async (request, response) => {
         let failure: ReviewDiagnosticReason = "relay-input-invalid";
+        let failureDetail: ProviderResponseDiagnostic = {
+          protocol: "grok-relay", phase: "relay", field: "request", expected: "verified reviewer request", actual: "unclassified input failure",
+        };
+        let providerCall = 0;
         try {
-          if (closed.aborted || request.method !== "POST" || request.url !== "/v1/chat/completions"
-            || request.headers.authorization !== `Bearer ${token}`) { response.writeHead(403).end(); return; }
-          const body = JSON.parse(await readBounded(request, WIRE_LIMIT));
+          if (closed.aborted) return;
+          if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
+            failureDetail = { ...failureDetail, field: "request.method/path", expected: "POST /v1/chat/completions", actual: "unexpected method or path" };
+            response.writeHead(404).end();
+            report?.(failure, undefined, failureDetail);
+            return;
+          }
+          if (request.headers.authorization !== `Bearer ${token}`) {
+            failureDetail = { ...failureDetail, field: "request.authorization", expected: "active reviewer relay token", actual: "missing or mismatched" };
+            response.writeHead(403).end();
+            report?.(failure, undefined, failureDetail);
+            return;
+          }
+          let raw: string;
+          try {
+            raw = await readBounded(request, WIRE_LIMIT);
+          } catch (error) {
+            failureDetail = { ...failureDetail, field: "request.body",
+              expected: `at most ${WIRE_LIMIT} bytes of valid UTF-8`,
+              actual: error instanceof ReviewProviderReadError ? error.failure : "read-failed" };
+            throw error;
+          }
+          let body: unknown;
+          try {
+            body = JSON.parse(raw);
+          } catch {
+            failureDetail = { ...failureDetail, field: "request.body", expected: "valid JSON object", actual: "invalid-json" };
+            throw new Error("Invalid Grok relay JSON");
+          }
+          if (!isRecord(body)) {
+            failureDetail = { ...failureDetail, field: "request.body", expected: "JSON object", actual: valueKind(body) };
+            throw new Error("Invalid Grok relay object");
+          }
           const active = turn;
-          const users = Array.isArray(body.messages) ? body.messages.filter((m: {role?: string}) => m?.role === "user") : [];
+          if (!Array.isArray(body.messages) || !body.messages.every(isRecord)) {
+            failureDetail = { ...failureDetail, field: "request.messages", expected: "array of message objects", actual: valueKind(body.messages) };
+            throw new Error("Invalid Grok relay messages");
+          }
+          const users = body.messages.filter((m): m is Record<string, unknown> => m.role === "user");
           let answer = "OK";
           const reviewSystem = Array.isArray(body.messages) && body.messages.some((m: { role?: string; content?: string }) =>
             m?.role === "system" && typeof m.content === "string" && m.content.includes(systemPrompt));
           // Grok may rebuild the system prompt when resuming a native fork. Its
           // inherited nonce is also an unambiguous discriminator from title requests.
           const hasHistory = active && active.history.length > 0
-            && active.history.every(text => users.some((m: { content?: string }) => m.content === query(text)));
+            && active.history.every(text => users.some(m => m.content === query(text)));
           if (active && (hasHistory || !active.history.length && reviewSystem) && users[users.length - 1]?.content === query(active.prompt)) {
             if (active.claimed || body.model !== provider.wireModel || body.reasoning_effort !== identity.effort) {
+              if (active.claimed) failureDetail = { ...failureDetail, field: "request", expected: "one active request", actual: "already claimed" };
+              else if (body.model !== provider.wireModel) failureDetail = { ...failureDetail, field: "request.model", expected: "matches verified model", actual: "mismatch" };
+              else failureDetail = { ...failureDetail, field: "request.reasoning_effort", expected: "matches verified effort", actual: "mismatch" };
               throw new Error("Grok 验收分叉历史或模型绑定不匹配。");
             }
             active.claimed = true;
             if (active.review) {
-              failure = "provider-response-invalid";
-              answer = await reviewWithEvidence(active.prompt, text => grokResponseText(provider, identity.responseModel, text, identity.effort, closed,
-                reason => { failure = reason; }, active.reportCount), evidenceReader);
+              failure = "provider-unexpected-error";
+              failureDetail = { protocol: "grok-relay", phase: "relay", field: "review.response",
+                expected: "completed reviewer response", actual: "unclassified internal failure" };
+              const ask = (reviewPrompt: string, repairEventId?: string) => {
+                providerCall++;
+                const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
+                  failure = reason;
+                  failureDetail = Object.freeze({ ...detail, providerCall });
+                  if (repairEventId && !closed.aborted) report?.(reason, undefined, failureDetail);
+                };
+                return grokResponseText(provider, identity.responseModel, reviewPrompt, identity.effort, closed,
+                  reportProvider, repairEventId ? 1 : active.reportCount);
+              };
+              answer = await reviewWithEvidence(active.prompt, ask, evidenceReader, (reason, detail) => {
+                failure = reason;
+                failureDetail = Object.freeze({ ...detail, providerCall });
+              }, active.slot);
             }
             active.answer = answer;
           }
           response.writeHead(200, { "Content-Type": "text/event-stream" }).end(streamText(provider.wireModel, answer));
-        } catch {
-          if (!closed.aborted) report?.(failure);
+        } catch (error) {
+          if (!closed.aborted) {
+            if (failure === "provider-unexpected-error") {
+              failureDetail = { ...failureDetail, ...exceptionDiagnostic(error), providerCall };
+            }
+            report?.(failure, undefined, failureDetail);
+          }
           response.writeHead(400).end();
           lifetime.abort();
         }
@@ -152,8 +225,9 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         server.closeAllConnections();
         void Promise.resolve(running).catch(() => undefined).then(() => rm(root, { recursive: true, force: true, maxRetries: 3 })).catch(() => report?.("failed"));
       };
-      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean, reportCount = 1) => {
-        turn = { prompt, history, review, reportCount, claimed: false };
+      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean, reportCount = 1,
+        slot?: EvidenceSlot) => {
+        turn = { prompt, history, review, reportCount, claimed: false, slot };
         running = nativeTurn(process, args, id, prompt);
         const result = await running;
         if (!turn.claimed || result !== turn.answer) throw new Error("Grok 验收回执与当前分叉不匹配。");
@@ -190,7 +264,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
                 report?.("identity-changed");
                 throw new Error("主任务的 Grok 验收配置已变化。");
               }
-              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true, reportCount));
+              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true, reportCount, slot));
             } finally {
               turnSignal.removeEventListener("abort", abort);
               dispose();

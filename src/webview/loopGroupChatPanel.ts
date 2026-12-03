@@ -28,6 +28,7 @@ import {
 } from "../loopGroupChatAcceptance";
 import { resolveLoopPlusDisplayPhase, type LoopPlusActivityCopy } from "../loopPlusDisplayPhase";
 import { summarizeLoopPlusMembers, type LoopPlusStatusSummary } from "../loopPlusStatusSummary";
+import { reviewProviderReasonLabels } from "../loopPlusReviewProviderReasons";
 import {
   buildLoopGroupChatPanelTitle,
   buildLoopGroupChatPanelHeading,
@@ -1832,14 +1833,16 @@ function renderLoopPlusPanels(
 
 function renderParallelReviewProgress(progress: NonNullable<Extract<LoopPlusPanelProjection, { ok: true }>["parallelReviewProgress"]>) {
   const reasons: Partial<Record<typeof progress.fallback[number]["reason"], string>> = {
+    ...reviewProviderReasonLabels,
+    "review-evidence-read-failed": "读取验收证据时失败",
+    "relay-input-invalid": "reviewer 中转请求与冻结输入不符",
     "material-declaration-invalid": "交付路径超出可验收范围", "material-conflict": "交付声明与授权不一致",
     "material-path-missing": "找不到声明的交付路径", "material-read-failed": "无法读取交付材料",
     "completion-unobserved": "缺少本次执行的完成凭据", "active-write-conflict": "交付路径仍可能被写入",
     "invalid-receipt": "回执未通过校验", "material-drift": "冻结后交付材料发生变化",
-    "unverified-route": "主会话配置尚未核实", "timeout": "操作超时", "provider-response-invalid": "供应商响应无效",
-    "provider-stream-ended": "供应商响应流提前结束", "provider-stream-interrupted": "读取供应商响应时连接中断",
-    "provider-stream-failed": "供应商返回失败状态", "provider-incomplete": "供应商返回未完成状态",
+    "unverified-route": "主会话配置尚未核实", "timeout": "操作超时",
     "material-missing": "冻结材料不可用", "batch-changed": "待验收批次发生变化",
+    "receipt-repair-requested": "正在尝试修复单项验收回执", "receipt-repair-exhausted": "单项回执修复失败",
   };
   const lines = progress.slots ? [`${progress.deliveries} 项交付，${progress.started}/${progress.slots} 个验收会话已启动`] : [];
   for (const slot of progress.fallback) {

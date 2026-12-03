@@ -14,6 +14,7 @@ import {
   type LoopPlusMainPromptContext,
 } from "../../extensionHost/loopPlusPromptBuilders";
 import { isHiddenLoopPlusProtocolPrompt } from "../../loopPlusProtocolPrompt";
+import { configurePromptRuleIndex } from "../../promptRuleIndex";
 import { LOOP_DIRECT_EXECUTION_RULE_EN } from "../../loopDirectExecutionPolicy";
 import { LOOP_PLUS_BLOCKED_SUMMARY_INSTRUCTION } from "../../loopBlockedSummary";
 import { buildLoopBlockerSummary, LOOP_PLUS_BLOCKER_EXAMPLE } from "../../loopBlocker";
@@ -852,10 +853,10 @@ test("main prompt shows the current item, queue, visible count, work in flight, 
     supplementalRequirements: ["SUPPLEMENTAL_TOKEN"],
   }));
   assert.match(prompt, /Current review eventId: event-live-42/);
-  assert.match(prompt, /current eventId=event-live-42 subtask=sub-current/);
+  assert.match(prompt, /eventId=event-live-42 subtask=sub-current/);
   assert.match(prompt, /Review queue count: 1/);
-  assert.match(prompt, /Visible review count including the current item: 2/);
-  assert.match(prompt, /queued#1 eventId=event-queued-7 subtask=sub-queued/);
+  assert.match(prompt, /Review only the listed frozen events in this decision/);
+  assert.match(prompt, /Later review events \(scheduling only\):\n- eventId=event-queued-7 subtask=sub-queued/);
   assert.match(prompt, /Still running count: 1/);
   assert.match(prompt, /sub-running attempt=sub-running-attempt state=running/);
   assert.match(prompt, /Still pending count: 1/);
@@ -865,10 +866,41 @@ test("main prompt shows the current item, queue, visible count, work in flight, 
   assert.match(prompt, /Latest task record path \(record file\): TASK_RECORD_TOKEN/);
   assert.doesNotMatch(prompt, /^Record file:/m);
   assert.doesNotMatch(prompt, /^Main communication file:/m);
-  assert.match(prompt, /Current attempt report path: communicationFile of subtask sub-current/);
+  assert.match(prompt, /For each frozen event, use its subtask and attempt to locate its communicationFile/);
   assert.match(prompt, /ROOT_REQUEST_TOKEN/);
   assert.doesNotMatch(prompt, /\/Users\//);
   assert.doesNotMatch(prompt, /example-review-event-id/);
+});
+
+test("full and indexed main prompts show delivery details only for the ordered frozen events", t => {
+  const root = path.resolve(__dirname, "../../..");
+  t.after(() => { configurePromptRuleIndex(root, "full"); });
+  const first = review("e-3", "first");
+  const second = review("e-1", "second");
+  const late = review("e-2", "late");
+  const visible = [first, late, second];
+  for (const delivery of ["full", "indexed"] as const) {
+    configurePromptRuleIndex(root, delivery);
+    for (const ids of [[], [first.eventId], [second.eventId, first.eventId]]) {
+      const context = mainContext({ currentEventId: first.eventId, acceptanceEventIds: ids,
+        view: view({ currentReview: first, reviewQueue: [late, second], visibleReviewCount: 3 }) });
+      const prompt = buildLoopPlusMainModelPrompt(context);
+      const queued = visible.filter(item => !ids.includes(item.eventId));
+      assert.ok(prompt.includes(delivery === "indexed" ? `本轮只审 ${ids.length} 项` : `Acceptance batch count: ${ids.length}`));
+      assert.ok(prompt.includes(delivery === "indexed" ? `后续待审 ${queued.length} 项` : `Review queue count: ${queued.length}`));
+      assert.deepEqual(helperContextFromPrompt(prompt).reviews.map(item => item.eventId), ids);
+      for (const item of visible) {
+        assert.equal(prompt.includes(item.detail!), ids.includes(item.eventId));
+        assert.ok(prompt.includes(item.attemptId));
+      }
+      if (ids.length === 2) assert.ok(prompt.indexOf(second.detail!) < prompt.indexOf(first.detail!));
+
+      const handoff = buildLoopPlusMainModelPrompt({ ...context, reportOnly: true, reportEventIds: ["report-1"] });
+      assert.deepEqual(helperContextFromPrompt(handoff).reviews, []);
+      assert.deepEqual(helperContextFromPrompt(handoff).reportEventIds, ["report-1"]);
+      assert.ok(visible.every(item => !handoff.includes(item.detail!)));
+    }
+  }
 });
 
 test("omits a live event id when nothing is under review and still parses every example", () => {
@@ -883,10 +915,8 @@ test("omits a live event id when nothing is under review and still parses every 
     }),
   }));
   assert.match(prompt, /Current review eventId: \(none\)/);
-  assert.match(prompt, /Current review item: \(none\)/);
   assert.match(prompt, /Review queue count: 0/);
-  assert.match(prompt, /Visible review count including the current item: 0/);
-  assert.match(prompt, /Current attempt report path: \(no current item\)/);
+  assert.match(prompt, /Acceptance batch count: 0/);
   assert.match(prompt, /There is no frozen acceptance event/);
   const examples = extractProtocolExamples(prompt);
   assert.deepEqual([...examples.keys()], ["dispatch", "wait", "steer", "blocked", "clarify"]);

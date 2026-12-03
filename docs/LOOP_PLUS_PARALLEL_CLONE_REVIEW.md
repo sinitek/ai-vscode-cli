@@ -15,7 +15,7 @@
 
 ## 并行验收与分级门槛
 
-并行 reviewer 是其所分配事件的验收人。每个完成的 attempt 取得一份与普通验收同规格的个人报告，宿主按冻结顺序校验身份、材料版本、依赖和报告结构，提交结论。新冻结事件使用策略 V2，六项基础检查及所有已选附加审查都包含固定高优先级和中低优先级 criteria。明确需求、核心契约、安全与授权、数据/版本完整性、必要验证、必要可用性及 FIFO/恢复/回退为高优先级；任一高优先级失败或缺少证据时该事件失败并返工。高优先级全部通过则通过；中低优先级失败只提供改进建议，不阻断。V1 既有冻结批次仍依原序、原规则恢复和提交，不因升级重解释。
+并行 reviewer 是其所分配事件的验收人。每个完成的 attempt 取得一份与普通验收同规格的个人报告，宿主按冻结顺序校验身份、材料版本、依赖和报告结构，提交结论。新事件使用 V3，六项基线含九条互不重复的细则，每个已选专项再增加一条。reviewer 在对应细则写一次证据，宿主汇总组级结果。任一适用项缺证或失败，事件进入返工；确实不适用须说明范围依据。已有 V1 和 V2 冻结批次沿用原协议。
 
 每份报告覆盖六项基础检查和全部已选专项。适用的必要证据缺失时，reviewer 在报告中判失败并给出返工与复验指引。已有四次正式失败且本次仍失败时，同时提交需求差异、此前修复方向与复验预期。主任务只收到已提交 attempt 的通过或失败通知，继续调度依赖、返修和父任务收口。
 
@@ -50,10 +50,10 @@
 3. 默认沿用主任务的 CLI、配置档案、模型和思考档位，创建不同 session ID 的独立会话。支持的路由必须来自普通主 Tab 的活动配置绑定；不能用全局默认档案替代任务路由。
 4. 路由、材料和冻结事件核实后，新并行批次最多九项，按冻结顺序均分给至多三个 reviewer，每个至多三项。并行正式报告批次先启动 reviewer，宿主提交报告后按剩余工作唤醒主任务。单项只占一个槽位。普通新批次最多四项。其它子任务可继续执行；其写入范围与待审文件冲突或未知时，由主任务处理。冷启动恢复时先按需接回原主会话，再核对冻结前缀或领取已有待审项。同一主 Tab 正在自动压缩时，宿主等待压缩结束并重新核对会话、配置和账号。macOS 上主会话与压缩都以解析后的 Codex 可执行文件路径识别连接。Codex 的绑定随主连接身份有效，批次由用户停止、宿主释放或实际运行结果结束。隔离种子启动与每次绑定刷新各允许 30 秒，发出原生 `thread/fork` 后单独等待最多 60 秒。Grok 的准入和 reviewer 执行各有 120 秒预算。真实身份变化、取消、超时、缺料仍会触发普通验收。当前批次按冻结顺序核对，晚到事件留给下一批。
 
-5. Reviewer 返回按冻结事件排序的 JSON 数组。每行带 `parentTaskId`、`reviewRunId`、`snapshotId`、`eventId`、`subtaskId`、`attemptId` 和个人 `report`。报告使用普通验收的 `reviewEventId`、`acceptance`、`reason`、`checks`、`acceptancePlanResults`，失败时填写 `repairGuidance`，达到历史失败门槛时填写 `repairAnalysis`。状态写入由宿主执行。
-6. 各槽位独立核验回执。单槽启动失败或回执无效时，该槽位交付由主任务复核，其余独立事件的有效报告按冻结顺序提交。取消、主会话路由或共同冻结材料失效时，整批重新交主审。
+5. Reviewer 为每个事件填写一段 `buildReceipt <eventId>` 至 `endReceipt`。正式报告逐行填写结论与证据，原文中的引号和反斜杠可直接使用。宿主中继通过标准输入调用扩展自带的 `loopPlusReviewReceiptHelper.js`，由脚本绑定父任务、批次、快照、子任务和 attempt，按事件冻结的 V1/V2/V3 策略校验并生成 JSON。正式失败报告包含 `repairGuidance`，达到历史失败门槛时还包含 `repairAnalysis`。
+6. 回执缺失、重复、格式或字段错误时，中继只向该 reviewer 追加一次该事件的纠错请求，附上校验原因、字段模板和该事件已读取的证据。修复成功的回执可正常提交，再次失败的事件交给普通验收。同一 reviewer 和其他 reviewer 的有效报告按冻结顺序提交。旧式 JSON 中可独立解析且身份匹配的回执也逐项核验。
 
-同一冻结事件只分配给一个 reviewer。正式失败报告会触发返工。单槽异常时，普通验收接手该槽待审事件。
+每个冻结事件归属一个 reviewer。正式失败报告按返工流程处理。原生会话启动失败或供应商未交付可用回复时，主任务接手该会话的待审事件。取消、主会话路由或共同快照失效会撤销整批旧结果。
 
 ### 后续扩展：按 CLI 增加 fork adapter
 
@@ -89,11 +89,11 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 - 当前 Loop+ 审核状态机与提交边界：`src/loopPlusScheduler.ts`、`src/extensionHost/loopPlusOrchestration.ts`。
 - Claude、Kimi 与 ZCode 的 fork 能力本次按本机对应 CLI `--help` 核对；DSH 内部 subagent 能力按 `dsh --profile acp --dump-config` 中加载的 profile 组件核对。它们的具体参数/协议行为仍需在实际实现时对目标版本做无付费模型调用的协议测试。
 - Grok 的原生回归入口为 `src/test/extensionHost/loopPlusGrokReviewTransport.test.ts`。构建后将 `GROK_REVIEW_TEST_EXECUTABLE` 指向本机 Grok，运行 `node --test dist/test/extensionHost/loopPlusGrokReviewTransport.test.js`。本地供应商同时等到三个请求后才释放回执，并核对每路只有三项冻结输入。另在 macOS 的隔离扩展宿主使用 Grok 1.0.97 从群聊恢复九项待审交付，三个 reviewer 调用真实 Responses 供应商，主审使用固定答复验证 FIFO 提交与任务收口。
-- macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料，`CODEX_REVIEW_TEST_MODEL` 选择请求模型。`--single --queued` 覆盖绝对路径和临时目录的单项交付，`--broken-slot` 对四项中的一个槽注入无效回执。`--missing-evidence --queued` 要求交付测试命令、退出码和实际输出，但只提供文件状态；校验 reviewer 提交正式失败报告和返工指引，主任务只收到失败通知。`--queued --close-and-continue` 从群聊停任务、关主会话再继续，断言已保存全部报告且普通验收请求数为零。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 验证原主会话在真实自动压缩完成后启动 reviewer。
+- macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料，`CODEX_REVIEW_TEST_MODEL` 选择请求模型。`--single --queued` 覆盖绝对路径和临时目录的单项交付，`--broken-slot` 在双事件槽中让一项连续两次返回无效字段，核对普通验收只收到这一项，其余三项均保存正式报告。`--missing-evidence --queued` 要求交付测试命令、退出码和实际输出，但只提供文件状态；校验 reviewer 提交正式失败报告和返工指引，主任务只收到失败通知。`--queued --close-and-continue` 从群聊停任务、关主会话再继续，断言已保存全部报告且普通验收请求数为零。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 验证原主会话在真实自动压缩完成后启动 reviewer。
 
 ## 本地诊断
 
-在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及当天的分段文件中搜索 `loop-plus-clone-review-`。这些 INFO 事件复用宿主日志开关（默认开启）、大小轮转和历史保留期。按 `taskRef` 筛选任务，再按 `batch` 筛选单次批次。`taskRef` 是任务 ID 的 SHA-256 前 16 位，不记录原始任务 ID。`batch` 是宿主新生成的随机 UUID，独立于账号和审核协议 ID。`count` 是批次实际项数（并行 1–9，普通新批 1–4），`slot` 为 0 表示批次，为 1–3 表示 reviewer 序号，`slotItems` 记录该 reviewer 的启动和回执各含几项，`elapsedMs` 为从选择该批起经过的毫秒数。每个槽位的同一阶段最多记录一次。主提示刷新时可先读到报告，再因复查失效记录一次回退。
+在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及当天的分段文件中搜索 `loop-plus-clone-review-`。这些验收诊断在关闭 debug 后仍以 INFO 写入，沿用大小轮转和历史保留期。按 `taskRef` 筛选任务，再按 `batch` 筛选单次批次。`taskRef` 是任务 ID 的 SHA-256 前 16 位，不记录原始任务 ID。`batch` 是宿主新生成的随机 UUID，独立于账号和审核协议 ID。`count` 是批次实际项数（并行 1–9，普通新批 1–4），`slot` 为 0 表示批次，为 1–3 表示 reviewer 序号，`slotItems` 记录该 reviewer 的启动和回执各含几项，`elapsedMs` 为从选择该批起经过的毫秒数。普通槽位日志按阶段和原因去重，供应商诊断再区分调用序号和字段，回执诊断再区分事件与纠错次数。主提示刷新时可先读到报告，再因复查失效记录一次回退。
 
 | 事件后缀 | 原因码和检查依据 |
 | --- | --- |
@@ -102,6 +102,7 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 | `freeze` 的材料准入 | `completion-unobserved` 表示缺少匹配本次 attempt 的完成凭据。`material-declaration-invalid` 表示材料声明超出范围。工作区内绝对路径先转换成相对路径，再检查白名单；`.tmp` 和其下的临时路径只核对路径状态。 |
 | `start` | `opening` 表示开始尝试建立该槽位的隔离会话。`reviewer-started` 表示已取得隔离会话并开始消费审核响应流。 |
 | `receipt` | `verified` 表示通过回执核验。`startup-failed` 表示尝试打开隔离会话后未取得有效绑定。`invalid-receipt` 表示编码、结构、身份绑定或检查项核验失败。`receipt-json/count/identity/checks/evidence/ratings/verdict` 分别对应 JSON、项数、身份、检查、证据、分级或结论校验失败。正式个人报告字段、策略或返工诊断不合格时记录 `receipt-report`。`duplicate` 表示重复绑定的回执或复用的会话。`output-limit` 表示输出超过字节上限。 |
+| `receipt` 的单项纠错 | 用 `eventRef` 关联同一事件。首次错误为 `repairAttempt=0`，随后记录 `receipt-repair-requested`。纠错结果为 `repairAttempt=1` 和 `receipt-repair-succeeded` 或 `receipt-repair-exhausted`。字段错误可查看 `receiptField`，JSON 语法错误可查看 `receiptFormat.code` 及可定位的行列。脚本执行失败为 `receipt-helper-failed`，纠错请求供应商失败为 `receipt-repair-provider-failed`。 |
 | `transport` 的供应商响应 | `provider-stream-ended` 表示流在完成事件前结束，`provider-stream-interrupted` 表示读取连接中断。`provider-stream-failed` 和 `provider-incomplete` 分别表示上游明确返回失败和未完成状态。 |
 | `late` | `late` 表示实际在取消、截止或会话结算后观察到响应数据。仅触发计时器不会产生此记录。 |
 | `main` | `reports-read` 的 `count` 为宿主本次读取的有效回执项数。`route-refresh-failed` 表示普通主 Tab 的绑定刷新失败，保留实际原因而不覆盖成笼统路由错误。回退记录使用实际失败原因。`stale` 表示最新 attempt、所有权、冻结前缀、路由或材料复查失效。`timeout` 表示达到时限，`cancelled` 表示取消信号，`capacity` 表示运行记录容量已满，`failed` 表示其它执行异常。 |
@@ -113,6 +114,7 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 
 ```sh
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-live --fresh-live
+node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-event --broken-slot
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-recovery --recover-next-batch
 ```
 

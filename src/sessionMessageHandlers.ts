@@ -258,3 +258,18 @@ export async function handlePanelMessageWithDeps(message: PanelMessage, deps: Pa
     return;
   }
 }
+
+export type PanelMessageDispatcher = (message: PanelMessage, deps: PanelMessageHandlerDeps) => Promise<void>;
+
+/** Owns setting-message ordering for one long-lived panel while leaving other messages independent. */
+export function createPanelMessageDispatcher(): PanelMessageDispatcher {
+  let settingsTail: Promise<void> = Promise.resolve();
+  return (message, deps) => {
+    if (message.type !== "updateSetting" && message.type !== "refreshToolSettings") {
+      return handlePanelMessageWithDeps(message, deps);
+    }
+    const result = settingsTail.then(() => handlePanelMessageWithDeps(message, deps));
+    settingsTail = result.catch(() => undefined);
+    return result;
+  };
+}

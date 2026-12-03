@@ -88,7 +88,7 @@ test("verified policy ratings bind each criterion to its own frozen evidence and
   material.criteria = [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, "maintainability"].map(text => ({ id: text.replace(/ /gu, "-"), text }));
   const request = freezeCloneReviewRequest(sample)!;
   const checks = material.criteria.map(({ id }) => {
-    const defs = cloneReviewDefinitions(id);
+    const defs = cloneReviewDefinitions(id, 2);
     return { criterionId: id, verdict: "pass", evidenceIds: ["source"], ratings: [
       ["pass", "source", "交付与要求相符", defs.filter(def => def.priority === "high").map(def => def.id)],
       ["fail", "source", "发现可选改进", defs.filter(def => def.priority !== "high").map(def => def.id)],
@@ -118,11 +118,11 @@ test("verified policy ratings bind each criterion to its own frozen evidence and
   }
 });
 
-test("formal receipts use the ordinary V1/V2 personal report, frozen criteria and repeated-failure rules", () => {
+test("formal receipts use the ordinary V1/V2/V3 personal report, frozen criteria and repeated-failure rules", () => {
   const request = freezeCloneReviewRequest(input(1))!;
   const material = request.snapshot.materials[0];
   const event = material.event;
-  const parse = (report: unknown, version: 1 | 2 = 2, prior = 0, selected = false) => parseCloneReviewReceipts(request,
+  const parse = (report: unknown, version: 1 | 2 | 3 = 3, prior = 0, selected = false) => parseCloneReviewReceipts(request,
     [{ ...material, reportPolicyVersion: version, priorAcceptanceFailures: prior,
       criteria: selected ? [...material.criteria, { id: "maintainability", text: "检查可维护性" }] : material.criteria }],
     JSON.stringify([{ ...event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot.id, report }]))?.[0].report;
@@ -131,6 +131,10 @@ test("formal receipts use the ordinary V1/V2 personal report, frozen criteria an
   const fail = { ...pass, acceptance: "failed", checks: loopPlusAcceptanceChecksFixture({ contracts: { passed: false, detail: "缺少必要的接口验证记录。" } }),
     repairGuidance: "补齐接口验证并交付复验记录。" };
   assert.equal(parse(pass)?.acceptance, "passed");
+  assert.equal(parse(pass, 2), undefined);
+  const legacyChecks = checks.map(check => ({ ...check, criteria: cloneReviewDefinitions(check.name.replace(/ /gu, "-"), 2)
+    .map(({ id, priority }) => ({ id, priority, passed: true, detail: "旧批次证据" })) }));
+  assert.equal(parse({ ...pass, checks: legacyChecks }, 2)?.acceptance, "passed");
   assert.equal(parse({ ...pass, acceptancePlanResults: undefined })?.acceptance, "passed");
   assert.equal(parse(fail)?.acceptance, "failed");
   const v1Checks = checks.map(({ criteria, ...check }) => check);
@@ -138,10 +142,10 @@ test("formal receipts use the ordinary V1/V2 personal report, frozen criteria an
   for (const invalid of [{ ...pass, checks: v1Checks }, { ...pass, reviewEventId: "other" }, { ...pass, reason: "invalid\u0000detail" },
     { ...pass, subtaskIds: ["other"] }, { ...fail, acceptance: "passed" }, { ...fail, repairGuidance: undefined },
     { ...pass, checks: checks.slice(1) }, { verdict: "inconclusive", checks: [] }]) assert.equal(parse(invalid), undefined);
-  assert.equal(parse(fail, 2, 4), undefined);
-  assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 2, 4)?.acceptance, "failed");
-  assert.equal(parse(pass, 2, 0, true), undefined);
+  assert.equal(parse(fail, 3, 4), undefined);
+  assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 3, 4)?.acceptance, "failed");
+  assert.equal(parse(pass, 3, 0, true), undefined);
   const criterion = { key: "maintainability", passed: true, reason: "维护成本已核对",
     criteria: cloneReviewDefinitions("maintainability").map(({ id, priority }) => ({ id, priority, passed: true, detail: "已核对本项交付" })) };
-  assert.equal(parse({ ...pass, acceptancePlanResults: [criterion] }, 2, 0, true)?.acceptancePlanResults?.[0].key, criterion.key);
+  assert.equal(parse({ ...pass, acceptancePlanResults: [criterion] }, 3, 0, true)?.acceptancePlanResults?.[0].key, criterion.key);
 });

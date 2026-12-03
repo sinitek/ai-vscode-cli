@@ -20,7 +20,7 @@ export type LoopPlusReviewBatchPlan =
   | Readonly<{ kind: "main"; maxItems: number }>
   | Readonly<{ kind: "clone"; maxItems: typeof CLONE_REVIEW_EVENT_MAX; route: CloneReviewRoute }>;
 
-export type LoopPlusFrozenCloneReviewBatch = Pick<CloneReviewRequest, "parentTaskId" | "reviewRunId" | "events">;
+export type LoopPlusFrozenCloneReviewBatch = Pick<CloneReviewRequest, "parentTaskId" | "reviewRunId" | "events" | "acceptancePolicyVersion">;
 
 type FrozenBatchReview<TBatch> = Readonly<{
   batch: TBatch;
@@ -215,6 +215,7 @@ export class LoopPlusCloneReviewIntegration {
 
     const request = {
       parentTaskId: batch.parentTaskId, reviewRunId: batch.reviewRunId, events: batch.events,
+      ...(batch.acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion: batch.acceptancePolicyVersion }),
       route: plan.route, snapshot, expiresAt, signal,
     } satisfies FrozenCloneReviewRequest;
     try {

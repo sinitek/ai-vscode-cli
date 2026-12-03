@@ -417,6 +417,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           kind: action.kind,
           tabId: target.tabId,
         });
+        input.onLoopPlusAssistantReply?.(action.content);
       });
     };
 

@@ -561,6 +561,30 @@ test("a stopped Codex turn cannot register a late thread or task list over its r
   assert.equal(harness.runStatusEvents.length, eventCount);
 });
 
+test("交互子任务的启动通知可以查到本次登记的执行者", async () => {
+  const preparing = createDeferred();
+  const resume = createDeferred();
+  const registered: string[] = [];
+  const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
+    readRuntimeConfigFingerprint: async () => {
+      preparing.resolve();
+      await resume.promise;
+      return "runtime-fingerprint";
+    },
+  } });
+  const target = createTarget();
+  const pending = harness.host.runPromptInteractive(createPromptInput({
+    taskRole: "subtask", loopTaskId: "parent", loopSubtaskId: "worker", loopAttemptId: "lp1-worker",
+  }), target, { onRunRegistered: () => {
+    registered.push(harness.activeRunsByTabId.get(target.tabId)!.loopAttemptId!);
+  } });
+  await preparing.promise;
+  assert.deepEqual(registered, []);
+  resume.resolve();
+  await pending;
+  assert.deepEqual(registered, ["lp1-worker"]);
+});
+
 test("an aborted Loop question does not start after asynchronous runtime preparation", async () => {
   const preparation = createDeferred();
   const preparing = createDeferred();
@@ -711,6 +735,23 @@ test("interactive main reports only its completed final assistant as a Loop+ han
     attemptId: "attempt-bound",
     content: '{"status":"completed"}',
   });
+});
+
+test("interactive assistant bubbles signal Loop+ startup for normal and thinking output", async () => {
+  const replies: string[] = [];
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onAssistantDelta("先做分析。", { kind: "thinking" });
+      handlers.onAssistantDelta("已经开始处理。", { codexFinalAnswer: true });
+    },
+  });
+  await harness.host.runPromptInteractive(createPromptInput({
+    taskRole: "subtask",
+    loopTaskId: "task-output",
+    loopSubtaskId: "child-output",
+    onLoopPlusAssistantReply: (content) => replies.push(content),
+  }), createTarget());
+  assert.deepEqual(replies, ["先做分析。", "已经开始处理。"]);
 });
 
 test("Vibe responds to a failed rule read once within the current invocation", async (context) => {

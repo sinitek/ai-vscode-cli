@@ -261,6 +261,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
   let activeOpenCodeJsonlBuffer = "";
   let activeOpenCodeDisplayedFinalText: string | null = null;
   let activeOpenCodeRecordConsumer: ((record: unknown) => void) | undefined;
+  let activeLoopPlusAssistantReply: PromptRunInput["onLoopPlusAssistantReply"];
 
   const setActiveMessageTarget = (target: ChatMessage[] | null): void => {
     activeMessageTarget = target;
@@ -284,6 +285,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     activeOpenCodeJsonlBuffer = "";
     activeOpenCodeDisplayedFinalText = null;
     activeOpenCodeRecordConsumer = undefined;
+    activeLoopPlusAssistantReply = undefined;
     clearPrimaryActiveRun();
   };
 
@@ -293,6 +295,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     executionOptions: PromptRunExecutionOptions = {},
   ): Promise<void> {
     if (input.loopPlusMainRuntime?.recovery) return;
+    activeLoopPlusAssistantReply = input.onLoopPlusAssistantReply;
     const runCli = target.cli;
     const prompt = input.displayPrompt;
     const activeTabId = target.tabId;
@@ -1286,11 +1289,13 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         return;
       }
       appendAssistantChunk(event.content);
+      activeLoopPlusAssistantReply?.(event.content);
       activeOpenCodeDisplayedFinalText = `${activeOpenCodeDisplayedFinalText ?? ""}${event.content}`;
       return;
     }
     if (event.kind === "thinking") {
       appendTraceMessage(event.content, "thinking");
+      activeLoopPlusAssistantReply?.(event.content);
       return;
     }
     appendTraceMessage(event.content, "tool-use", {

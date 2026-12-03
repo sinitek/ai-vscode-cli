@@ -1,13 +1,18 @@
 import { cloneReviewDefinitions, CLONE_REVIEW_OUTPUT_MAX_BYTES, receiptValidationReasons,
   type FrozenCloneReviewRequest, type CloneReviewMaterial, type CloneReviewReceipt, type CloneReviewRating, type CloneReviewVerdict } from "../loopplusclonereview";
 import { readLoopPlusPersonalReview } from "../loopPlusDecision";
-import { getLoopPlusAdditionalAcceptanceCriteria } from "../loopPlusAcceptancePolicy";
+import { getLoopPlusAdditionalAcceptanceCriteria, type LoopPlusAcceptancePolicyVersion } from "../loopPlusAcceptancePolicy";
 import { isLoopPlusReviewText } from "../loopPlusReviewScope";
 
 const MAX_FINDING_LENGTH = 160;
 
-function parseRatings(raw: unknown, groupId: string, evidenceIds: readonly string[], verdict: CloneReviewVerdict) {
-  const definitions = cloneReviewDefinitions(groupId);
+export type ReceiptContext = Pick<FrozenCloneReviewRequest, "parentTaskId" | "reviewRunId" | "acceptancePolicyVersion"> & {
+  readonly snapshot: { readonly id: string };
+};
+
+function parseRatings(raw: unknown, groupId: string, evidenceIds: readonly string[], verdict: CloneReviewVerdict,
+  version: LoopPlusAcceptancePolicyVersion) {
+  const definitions = cloneReviewDefinitions(groupId, version);
   if (!Array.isArray(raw) || !definitions.length || raw.length > definitions.length) return;
   const assessed = new Map<string, boolean>();
   const ratings: CloneReviewRating[] = [];
@@ -38,7 +43,7 @@ function isVerdict(value: unknown): value is CloneReviewVerdict {
 }
 
 export function parseCloneReviewReceipts(
-  request: FrozenCloneReviewRequest, materials: readonly CloneReviewMaterial[], output: string,
+  request: ReceiptContext, materials: readonly CloneReviewMaterial[], output: string,
   onDuplicate?: () => void, onInvalid?: (reason: typeof receiptValidationReasons[number]) => void,
 ): readonly CloneReviewReceipt[] | undefined {
   if (Buffer.byteLength(output) > CLONE_REVIEW_OUTPUT_MAX_BYTES) {
@@ -68,7 +73,7 @@ export function parseCloneReviewReceipts(
     const material = materials[index];
     if (material.reportPolicyVersion) {
       const report = readLoopPlusPersonalReview(receipt.report, event.eventId, material.reportPolicyVersion,
-        material.criteria.filter(({ id }) => getLoopPlusAdditionalAcceptanceCriteria(id).length).map(({ id }) => id),
+        material.criteria.filter(({ id }) => getLoopPlusAdditionalAcceptanceCriteria(id, material.reportPolicyVersion).length).map(({ id }) => id),
         material.priorAcceptanceFailures);
       if (!report) return invalid("receipt-report");
       const narrative = [report.reason, report.repairGuidance, ...Object.values(report.repairAnalysis ?? {}),
@@ -94,7 +99,7 @@ export function parseCloneReviewReceipts(
       const finding = typeof check.finding === "string" && check.finding.length <= MAX_FINDING_LENGTH
         && isLoopPlusReviewText(check.finding) ? check.finding.trim() : undefined;
       const ratings = check.ratings === undefined ? undefined
-        : parseRatings(check.ratings, criteria[checkIndex].id, check.evidenceIds as string[], check.verdict);
+        : parseRatings(check.ratings, criteria[checkIndex].id, check.evidenceIds as string[], check.verdict, request.acceptancePolicyVersion ?? 2);
       if (check.ratings !== undefined && !ratings) return invalid("receipt-ratings");
       checks.push(Object.freeze({ ...(ratings ? { ratings } : {}), criterionId: criteria[checkIndex].id, verdict: check.verdict,
         evidenceIds: Object.freeze([...check.evidenceIds] as string[]), ...(finding ? { finding } : {}) }));

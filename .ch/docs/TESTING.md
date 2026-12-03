@@ -9,7 +9,8 @@
 - 单测发现范围核对：`node scripts/run_unit_tests.js --list` 只应输出 `dist/test/**/*.test.js`，不应包含 `src/test/**/*.ts`。
 - 最小相关单测：先 `npm run build`，再运行 `node --test dist/test/<相关测试>.js ...`。
 - Loop+/Codex 跨平台修复检测：macOS / Windows 均执行 `npm run verify:loop-plus`，或双击 `scripts/verify_loop_plus_fix.command` / `scripts/verify_loop_plus_fix.cmd`。自动构建、执行所有权/完成状态/Tab/交接回归、默认三轮真实 pool 交接和一次公共 runner 交接；仅使用临时 HOME 与本机模拟模型，不使用用户会话或产生真实模型费用。参数、报告与验收边界见[本地开发手册](runbooks/local-development.md#loopcodex-一键修复检测macos--windows)。单测跳过、缺证据、异常退出或资源清理未确认均失败；退出 0 仅表示当前平台源码与隔离运行时通过，不表示已安装扩展或其它平台完全修复。
-- 共享 `dist/` 在每个验证阶段由单一执行者负责构建；其它执行者不得同时清理、构建或运行依赖该输出的测试。入口自身回归可使用唯一临时副本，须保留 `scripts/` 与 `dist/test/` 相对结构。最终源码原生验证必须从实际仓库串行运行默认三轮 `python3 verify_mac.py`，由入口完成一次构建及必要回归，不另加预热 build；开始/结束记录源码、测试和脚本指纹，相关改动须按影响判定旧证据是否失效。Windows 必须在 Windows 本机对同一源码运行 `python verify_win.py` 并保留报告，macOS 或入口单测结果不能替代。
+- 共享 `dist/` 在每个验证阶段由单一执行者负责构建；其它执行者不得同时清理、构建或运行依赖该输出的测试。入口自身回归可使用唯一临时副本，须保留 `scripts/` 与 `dist/test/` 相对结构。最终源码原生验证必须从实际仓库串行运行默认三轮 `python3 verify_mac.py`，由入口完成一次构建及必要回归，不另加预热 build。Windows 必须在 Windows 本机对同一源码运行 `python verify_win.py` 并保留报告，macOS 或入口单测结果不能替代。
+- 验证记录保留实际命令、范围和结果即可，不要求保存或比对源码、测试及脚本的开始/结束指纹；正常并行修改不作为额外补跑的依据。
 - 构建会先清理 `dist/`；不要将构建（包括自带构建的测试命令）与读取 `dist/` 的测试并行执行，以免出现模块暂时缺失的 `ENOENT` 或 `MODULE_NOT_FOUND`。多个含构建的入口应串行执行。
 - 常用分组：`npm run test:core` 覆盖核心运行时，`npm run test:page` 覆盖 Webview / 配置页相关测试。
 - 严格覆盖率入口：`npm run test:core-coverage`、`npm run test:page-coverage` 对 statements、branches、functions、lines 均要求 100%；即使用例全部通过，覆盖率不足仍会返回失败。已确认的历史覆盖缺口见[技术债跟踪](exec-plans/tech-debt-tracker.md)，不得降低门槛或把覆盖率失败混写为行为回归。

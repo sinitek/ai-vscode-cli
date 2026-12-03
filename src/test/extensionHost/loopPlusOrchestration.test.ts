@@ -34,7 +34,6 @@ import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSched
 import { normalizeLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, type LoopSubtaskDecision, type LoopTaskRecord } from "../../loopTaskStore";
 import { loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
-import { getLoopPlusAdditionalAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
 import { loopSubtaskAutoCompactions, scheduleAutoCompactAfterPrompt } from "../../loopSubtaskAutoCompact";
 import { startLoopWaitWatchdog } from "../../loopWaitWatchdog";
 import { createRunStatusHarness } from "../webview/tabRunStatusHarness";
@@ -1390,7 +1389,8 @@ test("a late completion invalidates a blocked decision and preserves the frozen 
   await flush();
   const fresh = env.mains[3];
   assert.deepEqual(fresh.request.reviewEventIds, [eventId]);
-  assert.match(fresh.request.prompt, /Visible review count including the current item: 2/);
+  assert.match(fresh.request.prompt, /Review queue count: 1/);
+  assert.doesNotMatch(fresh.request.prompt, /b done during review/);
   assert.equal(env.messages.includes("loop-plus-blocked"), false);
   fresh.resolve(decisionJson({ status: "accept", reviewEventIds: fresh.request.reviewEventIds }));
   await flush();
@@ -1489,7 +1489,7 @@ function harness(options: {
   now?: () => number;
   deferMainAbort?: boolean;
   deferAttemptAbort?: boolean;
-  throwOnStart?: boolean;
+  throwOnStart?: boolean | ((request: LoopPlusAttemptRequest) => boolean);
   prepareCommunication?: LoopPlusOrchestrationDeps["prepareCommunication"];
   writeReviewReport?: LoopPlusOrchestrationDeps["writeReviewReport"];
   recordAttempt?: LoopPlusOrchestrationDeps["recordAttempt"];
@@ -1618,7 +1618,7 @@ function harness(options: {
       };
     },
     startAttempt: (request) => {
-      if (options.throwOnStart) {
+      if (typeof options.throwOnStart === "function" ? options.throwOnStart(request) : options.throwOnStart) {
         throw new Error("sync start adapter");
       }
       const gate = deferred<LoopPlusAttemptResult>();
@@ -3271,13 +3271,8 @@ test("accept feedback requires evidence but commits long and unordered selected 
     assert.doesNotMatch(feedback.body, /不属于验收方案/u);
     assert.match(feedback.body, /\| 审查内容 \| 审查结果 \|/);
     const feedbackRows = feedback.body.match(/^\| [^\n]+ \| [✅❌💡]/gmu) ?? [];
-    const baselineSuggestions = checks.reduce((total, check) => total
-      + (check.criteria?.filter((criterion) => !criterion.passed && criterion.priority !== "high").length ?? 0), 0);
-    const additionalSuggestions = decision.reviews[0].acceptancePlanResults.reduce((total, result) => total
-      + getLoopPlusAdditionalAcceptanceCriteria(result.key).filter((criterion) => criterion.priority !== "high").length, 0);
-    assert.equal(feedbackRows.length, Math.ceil(checks.length / 2) + decision.reviews[0].acceptancePlanResults.length
-      + baselineSuggestions + additionalSuggestions);
-    assert.ok(feedbackRows.some((row) => row.includes("建议（不阻断）")));
+    assert.equal(feedbackRows.length, 3 + decision.reviews[0].acceptancePlanResults.length);
+    assert.ok(feedbackRows.every(row => !row.includes("建议（不阻断）")));
     assert.ok(feedbackRows.some((row) => row.startsWith("| 附加审查：安全审查 |")));
     assert.ok(feedbackRows.some((row) => row.startsWith("| 附加审查：性能审查 |")));
     const metadata = feedback.body.match(/<!-- loop-plus-acceptance:([^\n]*?) -->/u);
@@ -5260,7 +5255,7 @@ for (const requiresAcceptance of [true, false]) {
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.status, "completed");
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.summary, detail);
     const finishEvent = { eventId, subtaskId: "done", attemptId, outcome: "completed", detail,
-      acceptancePolicyVersion: 2, ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
+      acceptancePolicyVersion: 3, ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
     assert.deepEqual(snapshot.reviewQueue ?? [], requiresAcceptance ? [finishEvent] : []);
     assert.deepEqual(snapshot.reportQueue ?? [], requiresAcceptance ? [] : [finishEvent]);
 
@@ -6288,6 +6283,24 @@ test("finishes a synchronously thrown attempt without hanging the controller", a
   assert.equal(env.reports[0].outcome, "failed");
   assert.equal(await isSettled(run.done), false);
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "running");
+});
+
+test("a synchronous attempt startup failure releases the first-reply gate for the next queued attempt", async () => {
+  const env = harness({
+    maxConcurrency: 2,
+    throwOnStart: (request) => request.subtaskId === "alpha",
+  });
+  const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  env.mains[0].resolve(decisionJson({
+    status: "dispatch",
+    subtasks: [subtask("alpha", ["src/alpha.ts"]), subtask("beta", ["src/beta.ts"])],
+  }));
+  await flush();
+  assert.deepEqual(env.reports.map((report) => [report.subtaskId, report.outcome]), [["alpha", "failed"]]);
+  assert.deepEqual(env.attempts.map((attempt) => attempt.request.subtaskId), ["beta"]);
+  env.host.dispose();
+  await run.done;
 });
 
 test("rejects continue while a cancelled attempt is still aborting, then reviews it on the next explicit continue", async () => {

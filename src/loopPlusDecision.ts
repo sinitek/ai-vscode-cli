@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
-import { printParseErrorCode, visit } from "jsonc-parser";
+import { diagnoseLoopPlusJsonFormat, type LoopPlusDecisionFormatDiagnostic } from "./loopPlusJsonFormat";
+export { diagnoseLoopPlusJsonFormat, type LoopPlusDecisionFormatDiagnostic } from "./loopPlusJsonFormat";
 import { readLoopBlockedDecisionFields, type LoopBlocker } from "./loopBlocker";
 import { normalizeLoopWriteFiles } from "./loopParallel";
 import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
@@ -16,8 +17,9 @@ import {
   getLoopPlusAdditionalAcceptanceCriteria,
   getLoopPlusDefaultAcceptanceCriteria,
   normalizeLoopPlusAcceptanceCriterionResults,
-  LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+  usesLoopPlusAcceptanceCriteria,
   type LoopPlusAcceptancePolicyVersion,
+  type LoopPlusAcceptanceCriterionDefinition,
   type LoopPlusAcceptanceCriterionResult,
 } from "./loopPlusAcceptancePolicy";
 import {
@@ -185,11 +187,6 @@ type LoopPlusDecisionValidationOptions = LoopPlusDecisionOptions & {
 };
 
 export type LoopPlusDecisionRejectionKind = "format" | "validation" | "state";
-
-export type LoopPlusDecisionFormatDiagnostic = {
-  code: string;
-  position?: { line: number; column: number };
-};
 
 type SubtaskListField = "subtasks" | "subtask";
 type SubtaskField = "id" | "title" | "prompt" | "continueFromSubtaskId" | "taskType"
@@ -397,20 +394,6 @@ export function parseLoopPlusDecisionWithFeedback(
     rejectionReason: "未找到可解析的 Loop+ 决策 JSON 对象：回复没有完整对象。请按当前快照返回完整对象。",
     formatDiagnostic: { code: "ObjectNotFound" },
   };
-}
-
-function diagnoseLoopPlusJsonFormat(text: string, fallbackCode: string): LoopPlusDecisionFormatDiagnostic {
-  let diagnostic: LoopPlusDecisionFormatDiagnostic | undefined;
-  try {
-    visit(text, {
-      onError(error, _offset, _length, line, column) {
-        diagnostic ??= { code: printParseErrorCode(error), position: { line: line + 1, column: column + 1 } };
-      },
-    }, { allowTrailingComma: true });
-  } catch {
-    return diagnostic ?? { code: fallbackCode };
-  }
-  return diagnostic ?? { code: fallbackCode };
 }
 
 function parseLoopPlusJsonObject(text: string): unknown {
@@ -665,9 +648,9 @@ function readEventEvidence(
     const policyVersion = options?.acceptancePolicyVersion ?? 1;
     const checks = normalizeAcceptanceChecks(rawChecks, strict, policyVersion);
     const plan = readAcceptancePlanResults(rawPlan, strict, options?.acceptancePlanKeys, policyVersion);
-    if ((strict || rawChecks !== undefined || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION)
+    if ((strict || rawChecks !== undefined || usesLoopPlusAcceptanceCriteria(policyVersion))
       && (!checks || !hasDefaultAcceptanceChecks({ passed: true, checks }))) {
-      options?.reject?.(`reviews[${index}].checks 必须单独提供六项默认检查（${LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.join(", ")}），每项写本子任务的 passed 和证据 detail。`);
+      options?.reject?.(`reviews[${index}].checks 必须单独提供六项默认检查（${LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.join(", ")}），${policyVersion === 3 ? "每条细则填写 passed 和证据 detail" : "每项写本子任务的 passed 和证据 detail"}。`);
       return false;
     }
     if (!matchesAcceptancePlanKeys(plan, options?.acceptancePlanKeys)) {
@@ -684,7 +667,7 @@ function readEventEvidence(
       repairGuidance: review.repairGuidance,
     });
     if (evidence.effect !== "record") return false;
-    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+    if (usesLoopPlusAcceptanceCriteria(policyVersion)) {
       if (evidence.acceptance !== "passed" && evidence.acceptance !== "failed") return false;
       review.acceptance = evidence.acceptance;
       if (evidence.dropRepairGuidance) {
@@ -894,6 +877,21 @@ function hasDefaultAcceptanceChecks(acceptance: LoopAcceptance): boolean {
     && LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => names.has(name));
 }
 
+/** V3 derives group summaries from the actual criterion evidence supplied by the reviewer. */
+function readReviewGroupEvidence(
+  item: Record<string, unknown>, explanation: unknown, requireReason: boolean,
+  policyVersion: LoopPlusAcceptancePolicyVersion, definitions: readonly LoopPlusAcceptanceCriterionDefinition[],
+) {
+  const criteria = usesLoopPlusAcceptanceCriteria(policyVersion)
+    ? normalizeLoopPlusAcceptanceCriterionResults(item.criteria, definitions) : undefined;
+  if (usesLoopPlusAcceptanceCriteria(policyVersion) && !criteria) return null;
+  if (typeof item.passed !== "boolean" && !(policyVersion === 3 && item.passed === undefined)) return null;
+  const detail = readOptionalText(explanation) ?? (policyVersion === 3 && criteria
+    ? [...new Set(criteria.map(criterion => criterion.detail))].join("；") : undefined);
+  if (requireReason && !detail) return null;
+  return { passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : item.passed === true, detail, criteria };
+}
+
 function readAcceptancePlanResults(
   value: unknown,
   requireReason: boolean,
@@ -908,24 +906,20 @@ function readAcceptancePlanResults(
   for (const item of value) {
     const key = isRecord(item) ? readOptionalText(item.key) : undefined;
     if (expectedKeys && (!key || !expectedKeys.includes(key))) {
-      if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) return null;
+      if (usesLoopPlusAcceptanceCriteria(policyVersion)) return null;
       continue;
     }
-    if (!key || !isRecord(item) || typeof item.passed !== "boolean" || seen.has(key)) {
+    if (!key || !isRecord(item) || seen.has(key)) {
       return null;
     }
-    const reason = readOptionalText(item.reason);
-    if (requireReason && !reason) {
-      return null;
-    }
-    const criteria = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
-      ? normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusAdditionalAcceptanceCriteria(key))
-      : undefined;
-    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria) return null;
+    const evidence = readReviewGroupEvidence(item, item.reason, requireReason, policyVersion,
+      getLoopPlusAdditionalAcceptanceCriteria(key, policyVersion));
+    if (!evidence) return null;
+    const { passed, detail: reason, criteria } = evidence;
     seen.add(key);
     results.push({
       key,
-      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : item.passed,
+      passed,
       ...(reason ? { reason } : {}),
       ...(criteria ? { criteria } : {}),
     });
@@ -1195,7 +1189,7 @@ function normalizeAcceptance(
   }
   const summary = readOptionalText(value.summary);
   return {
-    passed: policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
+    passed: usesLoopPlusAcceptanceCriteria(policyVersion)
       ? checks.every((check) => check.passed)
       : value.passed === true,
     ...(summary ? { summary } : {}),
@@ -1213,24 +1207,20 @@ function normalizeAcceptanceChecks(
   }
   const checks: LoopAcceptanceCheck[] = [];
   for (const item of value) {
-    if (!isRecord(item) || typeof item.passed !== "boolean") {
+    if (!isRecord(item)) {
       return null;
     }
     const name = readOptionalText(item.name);
     if (!name) {
       return null;
     }
-    const detail = readOptionalText(item.detail);
-    if (requireReason && !detail) {
-      return null;
-    }
-    const criteria = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
-      ? normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusDefaultAcceptanceCriteria(name))
-      : undefined;
-    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria) return null;
+    const evidence = readReviewGroupEvidence(item, item.detail, requireReason, policyVersion,
+      getLoopPlusDefaultAcceptanceCriteria(name, policyVersion));
+    if (!evidence) return null;
+    const { passed, detail, criteria } = evidence;
     checks.push({
       name,
-      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : item.passed,
+      passed,
       ...(detail ? { detail } : {}),
       ...(criteria ? { criteria } : {}),
     });
@@ -1327,7 +1317,7 @@ function readAcceptReviews(
       return null;
     }
     if (item.acceptance === "failed" && subtaskIds.length > 0
-      && policyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+      && !usesLoopPlusAcceptanceCriteria(policyVersion)) {
       rejectReview(index, "subtaskIds", "InvalidReviewItem", "失败项由宿主自动续接原会话返工，不要创建修复子任务。", true);
       return null;
     }
@@ -1337,7 +1327,7 @@ function readAcceptReviews(
       rejectReview(index, "repairGuidance", "InvalidReviewItem", "repairAnalysis 必须分别填写需求差异、此前修复方向及根因、复验方法与预期结果。", true);
       return null;
     }
-    const allowsDerivedPriorityVerdict = policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION;
+    const allowsDerivedPriorityVerdict = usesLoopPlusAcceptanceCriteria(policyVersion);
     if ((item.repairGuidance !== undefined && (!repairGuidance
       || item.acceptance === "cancelled"
       || item.acceptance !== "failed" && !allowsDerivedPriorityVerdict))

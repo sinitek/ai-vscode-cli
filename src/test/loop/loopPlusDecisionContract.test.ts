@@ -13,7 +13,7 @@ function spec(subtaskId: string, requiresAcceptance = true, dependsOn: string[] 
   return { subtaskId, attemptId: `${subtaskId}-1`, requiresAcceptance, dependsOn, writeFiles: [`src/${subtaskId}.ts`] };
 }
 
-function failedV2AcceptanceChecks() {
+function failedAcceptanceChecks() {
   return loopPlusAcceptanceChecksFixture({ contracts: { passed: false } });
 }
 
@@ -175,7 +175,7 @@ for (const batchSize of [1, 4]) {
       assert.equal(examples.has("wait"), false);
       assert.equal(examples.has("steer"), false);
       const accept = examples.get("accept")!;
-      assert.equal(input.acceptancePolicyVersion, 2);
+      assert.equal(input.acceptancePolicyVersion, 3);
       assert.ok(accept.reviews?.[0]?.checks?.[0]?.criteria);
       assert.deepEqual(accept.reviewEventIds ?? [accept.reviewEventId], acceptanceEventIds);
       assert.deepEqual(accept.reviews?.map((item) => item.reviewEventId), acceptanceEventIds);
@@ -286,7 +286,7 @@ test("deferred runnable reservations can advance while failed dependencies requi
     repairRequired: true as const,
     acceptancePolicyVersion: item.acceptancePolicyVersion,
     acceptanceEvidenceVersion: item.acceptanceEvidenceVersion,
-    checks: failedV2AcceptanceChecks(),
+    checks: failedAcceptanceChecks(),
     acceptancePlanResults: [],
     expectedAcceptancePlanKeys: [],
   }))).ok, true);
@@ -329,7 +329,7 @@ test("required repair IDs block completion without becoming model-dispatched sub
   const review = scheduler.snapshot().currentReview!;
   assert.equal(scheduler.submitReviewBatch(ids, [{ eventId: ids[0], acceptance: "failed", reason: "Regression failed", repairGuidance: "修复契约回归并重新验证。", repairRequired: true,
     acceptancePolicyVersion: review.acceptancePolicyVersion,
-    ...(review.acceptanceEvidenceVersion === 1 ? { acceptanceEvidenceVersion: 1 as const, checks: failedV2AcceptanceChecks(),
+    ...(review.acceptanceEvidenceVersion === 1 ? { acceptanceEvidenceVersion: 1 as const, checks: failedAcceptanceChecks(),
       acceptancePlanResults: [], expectedAcceptancePlanKeys: [] } : {}) }]).ok, true);
   const input = inputFor(scheduler, { requiredRepairIds: [source.subtaskId] });
   const examples = examplesFor(input);

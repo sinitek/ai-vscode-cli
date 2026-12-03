@@ -32,6 +32,7 @@ import { withLoopSubtaskSession } from "../../loopSubtaskSession";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { buildSystemLoopPlusAcceptancePlanSnapshot } from "../../loopPlusAcceptancePlan";
 import type { LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
+import type { PromptRunInput } from "../../promptRunTypes";
 import { normalizeLoopTaskRecord, type LoopTaskRecord } from "../../loopTaskStore";
 import { isLoopTaskPromptResumeCandidate } from "../../loopTaskMessagePolicy";
 import { LOOP_MAIN_AI_FAILURE_LIMIT } from "../../loopMainFailure";
@@ -2109,7 +2110,7 @@ test("Loop+ routes an end without a final reply to failure review and keeps its 
     assert.equal(persisted.requiresAcceptance, false);
     const eventId = buildLoopPlusFinishEventId("prerequisite", attemptId);
     assert.deepEqual(after.currentReview, {
-      eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: 2,
+      eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: 3,
     });
     assert.equal(currentEventId(fixture.mainCalls[1].displayPrompt), eventId);
     assert.match(fixture.mainCalls[1].modelPrompt, /outcome=failed detail=任务中断，等待主任务重新派发。/);
@@ -4164,6 +4165,98 @@ test("主任务执行 Tab 退出且结束通知丢失时，共享巡检释放原
   }
 });
 
+test("登记前的交互准备按实际进度巡检，停滞只报告一次启动失败", { timeout: 5000 }, async () => {
+  const { LOOP_WAIT_WATCHDOG_INTERVAL_MS: interval } = await import("../../loopWaitWatchdog");
+  const entered = createDeferred<PromptRunInput>();
+  const release = createDeferred();
+  const preparationStatuses: string[] = [];
+  const records = createMemoryTaskPersistence();
+  let now = Date.now();
+  const fixture = createLoopPlusRuntimeFixture({
+    now: () => now,
+    taskPersistence: records,
+    commitOrdinaryRun: records.commitOrdinaryRun,
+    durableWake: {
+      openMainTabs: () => new Map(fixture.createdTaskIds.map(id => [id, fixture.target])),
+      isTabBusy: () => false, acquire: () => true, release: () => undefined, commit: records.commitOrdinaryRun,
+    },
+    isInvocationActive: () => false,
+    onSubtaskPreparationFailed: (_tabId, status) => { preparationStatuses.push(status); },
+    beforeRun: async input => {
+      if (input.taskRole !== "subtask") return;
+      input.onLoopPlusInteractiveStage?.("read-config");
+      entered.resolve(input);
+      await release.promise;
+    },
+  });
+  try {
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+      content: decision({ status: "dispatch", subtasks: [subtask("preparing", "src/work.ts")] }) }));
+    fixture.queueMain(() => fixture.holdMain());
+    const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    const worker = await entered.promise;
+    const taskId = worker.loopTaskId!;
+    const host = fixture.adapter.host();
+    const snapshot = () => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
+    now += interval - 1;
+    worker.onLoopPlusInteractiveStage?.("resolve-model");
+    now += interval - 1;
+    host.checkWaitingTasks();
+    assert.equal(snapshot().running.length, 1);
+    worker.onLoopPlusInteractiveStage?.("resolve-model");
+    now++;
+    host.checkWaitingTasks();
+    const result = snapshot().seenAttempts.find(row => row.attemptId === worker.loopAttemptId);
+    assert.equal(result?.outcome, "failed");
+    assert.match(records.read(taskId)!.subTasks[0].executionFailure!, /resolve-model/);
+    assert.equal(fixture.logs.filter(item => item.event === "loop-plus-orphan-queued-for-review").length, 1);
+    host.checkWaitingMainTasks();
+    await waitForLoopPlus(() => fixture.mainCalls.length === 2, "主任务收到启动失败");
+    const review = snapshot().currentReview!;
+    assert.match(review.detail!, /启动准备超时/);
+    assert.match(review.detail!, /resolve-model/);
+    release.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    host.checkWaitingTasks();
+    assert.equal(fixture.attemptCalls.length, 0);
+    assert.deepEqual(preparationStatuses, ["error"]);
+    assert.equal(snapshot().currentReview!.eventId, review.eventId);
+    assert.equal(snapshot().reviewQueue.length, 0);
+    host.stopParent(taskId, "group-chat");
+    fixture.releaseHeldMain();
+    await running;
+  } finally {
+    release.resolve();
+    fixture.releaseHeldMain();
+    fixture.dispose();
+  }
+});
+
+test("登记前在超时边界主动中止，巡检保留停止结果", { timeout: 3000 }, async () => {
+  const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+  const entered = createDeferred();
+  const release = createDeferred();
+  let now = Date.now();
+  const fixture = createLoopPlusRuntimeFixture({ now: () => now, beforeRun: async input => {
+    input.onLoopPlusInteractiveStage?.("read-config");
+    entered.resolve();
+    await release.promise;
+  } });
+  try {
+    const attempt = fixture.adapter.startAttempt({ taskId: "parent", subtaskId: "worker", attemptId: "lp1-worker",
+      title: "worker", prompt: "执行", modelPrompt: "执行", writeFiles: [], round: 1, targetCli: "codex" });
+    await entered.promise;
+    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+    attempt.abort();
+    assert.equal(attempt.readLostOutcome?.()?.outcome, "stopped");
+    assert.equal((await attempt.promise).outcome, "stopped");
+    assert.equal(fixture.attemptCalls.length, 0);
+  } finally {
+    release.resolve();
+    fixture.dispose();
+  }
+});
+
 test("runner 交接后延迟登记 process owner 时保留 attempt，正常启动后不误判超时", { timeout: 5000 }, async () => {
   let active = false;
   let now = Date.now();
@@ -4207,6 +4300,57 @@ test("runner 交接后延迟登记 process owner 时保留 attempt，正常启�
     assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
   } finally {
     releaseAttempt.resolve();
+    fixture.dispose();
+  }
+});
+
+test("子任务卡在启动准备超过五分钟后由巡检回收并放行下一项", { timeout: 5000 }, async () => {
+  let now = Date.now();
+  let preparing = false;
+  let releasePreparation!: () => void;
+  const preparation = new Promise<void>((resolve) => { releasePreparation = resolve; });
+  const fixture = createLoopPlusRuntimeFixture({
+    now: () => now,
+    beforeRun: async (input) => {
+      if (input.taskRole === "subtask" && input.loopSubtaskId === "A") {
+        preparing = true;
+        await preparation;
+      }
+    },
+  });
+  try {
+    fixture.queueMain(async (input, tabId) => {
+      fixture.publish(input, tabId, { status: "end", content: decision({
+        status: "dispatch",
+        subtasks: [subtask("A", "src/a.ts"), subtask("B", "src/b.ts")],
+      }) });
+    });
+    fixture.queueMain(async (input, tabId) => {
+      fixture.publish(input, tabId, { status: "end", content: decision({ status: "wait" }) });
+    });
+    const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await waitForLoopPlus(() => preparing, "首个子任务停在启动准备");
+    const taskId = fixture.mainCalls[0].loopTaskId!;
+    const host = fixture.adapter.host();
+    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+
+    host.checkWaitingTasks();
+    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
+    host.checkWaitingTasks();
+    assert.equal(fixture.createdSubtaskTargets.length, 1);
+    assert.equal(fixture.attemptCalls.length, 0);
+
+    now += 1;
+    host.checkWaitingTasks();
+    await waitForLoopPlus(() => fixture.attemptCalls.length === 1, "巡检回收首项后启动下一项");
+    assert.equal(fixture.attemptCalls[0].loopSubtaskId, "B");
+    assert.equal(fixture.createdSubtaskTargets.length, 2);
+    assert.equal(fixture.logs.some((item) => item.event === "loop-plus-attempt-lost"), true);
+
+    host.stopParent(taskId);
+    await running;
+  } finally {
+    releasePreparation();
     fixture.dispose();
   }
 });

@@ -2,14 +2,36 @@ import * as assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { realpath } from "node:fs/promises";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
+import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import { isCloneReviewId, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
-  codexReviewConfigDigest, codexReviewExecutableLaunch, createCodexReviewTransport,
+  codexReviewConfigDigest, codexReviewExecutableLaunch, createCodexReviewTransport, readCodexReviewTurn,
   type CodexReviewBinding,
 } from "../../extensionHost/loopplusclonereviewcodextransport";
+import type { ProviderResponseDiagnostic } from "../../loopPlusReviewProviderReasons";
 
 const executable = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
 const actualCodexProtocol = executable ? test : test.skip;
+
+test("Codex notifications may precede the start reply but a different thread, turn or missing reply cannot confirm a receipt", async () => {
+  const threadId = "review-thread", turnId = "review-turn";
+  const reply = { id: 5, result: { turn: { id: turnId } } };
+  const input = { method: "item/completed", params: { threadId, turnId, item: { type: "userMessage" } } };
+  const output = { method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", text: "receipt" } } };
+  const done = { method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } };
+  async function* stream(frames: Record<string, unknown>[]) { yield* frames; }
+  const read = (...frames: Record<string, unknown>[]) => readCodexReviewTurn(stream(frames), new AbortController().signal, 5,
+    threadId, { output: () => "receipt" });
+  for (const frames of [[reply, input, output, done], [input, reply, output, done], [input, output, done, reply]]) {
+    assert.deepEqual(await read(...frames), { turnId, text: "receipt" });
+  }
+  await assert.rejects(read(input, output, done));
+  await assert.rejects(read(input, output, done, { id: 5, result: { turn: { id: "another-turn" } } }));
+  await assert.rejects(read(input, reply, { ...output, params: { ...output.params, threadId: "another-thread" } }, done));
+  await assert.rejects(read(reply, output, { ...done, params: { threadId, turn: { id: "another-turn", status: "completed" } } }));
+});
 
 test("Node CLI shim launches through the current Node executable when PATH is restricted", () => {
   const executablePath = "/opt/sinitek/bin/codex";
@@ -107,9 +129,10 @@ actualCodexProtocol("sends only the frozen prompt as a Responses input message o
 
 actualCodexProtocol("reads the completed Responses event across split UTF-8 and CRLF before closing the stream", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
-  const result = { status: "completed", output: [{
-    type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "验收意见" }],
-  }] };
+  const result = { status: "completed", output: [
+    { type: "message", role: "assistant", status: "completed", phase: "commentary", content: [{ type: "output_text", text: "正在验收" }] },
+    { type: "message", role: "assistant", status: "completed", phase: "final_answer", content: [{ type: "output_text", text: "验收意见" }] },
+  ] };
   const stream = Buffer.from([
     ": keepalive", "", 'data: {"type":"response.output_text.delta","delta":"partial"}', "",
     "event: response.completed", 'data: {"type":"response.completed",', "data: \"response\":" + JSON.stringify(result) + "}", "", "",
@@ -133,23 +156,25 @@ actualCodexProtocol("rejects interrupted, failed and empty Responses streams", {
   const { binding, route } = await setup("low");
   const completed = { type: "response.completed", response: { model: "other-model", status: "completed", output: [] } };
   const cases = [
-    { events: [{ type: "response.output_text.delta", delta: "partial" }], reason: "provider-stream-ended" },
-    { events: [{ type: "response.failed" }, completed], reason: "provider-stream-failed" },
-    { events: [{ type: "response.incomplete" }, completed], reason: "provider-incomplete" },
-    { events: [completed], reason: "provider-response-invalid" },
+    { events: [{ type: "response.output_text.delta", delta: "partial" }], reason: "provider-stream-ended", field: "response.stream" },
+    { events: [{ type: "response.failed" }, completed], reason: "provider-stream-failed", field: "event.type" },
+    { events: [{ type: "response.incomplete" }, completed], reason: "provider-incomplete", field: "event.type" },
+    { events: [completed], reason: "provider-message-count", field: "response.output[type=message]" },
   ];
   let body = "";
   t.mock.method(globalThis, "fetch", async () => new Response(body, { headers: { "Content-Type": "text/event-stream" } }));
-  for (const { events, reason } of cases) {
+  for (const { events, reason, field } of cases) {
     body = events.map(event => "data: " + JSON.stringify(event) + "\n\n").join("");
-    const reasons: string[] = [];
+    const diagnostics: Array<{ reason: string; detail?: ProviderResponseDiagnostic }> = [];
     const signal = new AbortController().signal;
     const session = await createCodexReviewTransport(binding, { beforeFork: async () => true })
-      .openVerifiedSession(route, signal, code => reasons.push(code));
+      .openVerifiedSession(route, signal, (reason, _timing, detail) => diagnostics.push({ reason, detail }));
     assert.ok(session);
     try {
       await assert.rejects(session.finalResponse("冻结材料", signal)[Symbol.asyncIterator]().next());
-      assert.equal(reasons[0], reason);
+      assert.equal(diagnostics[0].reason, reason);
+      assert.equal(diagnostics[0].detail?.field, field);
+      assert.equal(diagnostics[0].detail?.providerCall, 1);
     } finally {
       session.dispose();
     }
@@ -165,18 +190,83 @@ actualCodexProtocol("distinguishes transport failure from a provider rejecting t
   });
   for (const [status, reason] of [[400, "provider-bad-request"], [0, "provider-network-failed"]] as const) {
     responseStatus = status;
-    const reasons: string[] = [];
+    const diagnostics: Array<{ reason: string; detail?: ProviderResponseDiagnostic }> = [];
     const signal = new AbortController().signal;
     const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
-    const session = await transport.openVerifiedSession(route, signal, code => reasons.push(code));
+    const session = await transport.openVerifiedSession(route, signal, (code, _timing, detail) => diagnostics.push({ reason: code, detail }));
     assert.ok(session);
     try {
       await assert.rejects(session.finalResponse("Frozen example", signal)[Symbol.asyncIterator]().next());
-      assert.equal(reasons[0], reason);
+      assert.equal(diagnostics[0].reason, reason);
+      assert.equal(diagnostics[0].detail?.field, status === 400 ? "response.status" : "fetch");
+      if (status === 400) assert.equal(diagnostics[0].detail?.status, 400);
+      if (status === 0) assert.equal(diagnostics[0].detail?.networkErrorCode, "unknown");
     } finally {
       session.dispose();
     }
   }
+});
+
+actualCodexProtocol("keeps the cause of a second provider call after a native reviewer reads evidence", { timeout: 30_000 }, async t => {
+  const { binding, route } = await setup("low");
+  const signal = new AbortController().signal;
+  const event = { eventId: "event-1", subtaskId: "sub-1", attemptId: "attempt-1" };
+  const request = { route, events: [event], signal, expiresAt: null, parentTaskId: "parent", reviewRunId: "review",
+    snapshot: { id: "snapshot", materials: [{ event, criteria: [], evidence: [] }] } };
+  let calls = 0;
+  const evidenceRequest = { readEvidence: [{ eventId: event.eventId, root: "communication", path: "PRIVATE_SENTINEL_REPORT.md" }] };
+  t.mock.method(globalThis, "fetch", async () => {
+    if (++calls === 1) return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: JSON.stringify(evidenceRequest) }] }] });
+    const error = { type: "error", code: "unsupported_parameter", param: "service_tier", message: "PRIVATE_SENTINEL_MESSAGE" };
+    return new Response("data: " + JSON.stringify(error) + "\n\n", { headers: { "content-type": "text/event-stream" } });
+  });
+  let reads = 0;
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence: async () => {
+    reads++;
+    return "PRIVATE_SENTINEL_EVIDENCE";
+  } });
+  const records: Array<{ reason: string; detail?: ProviderResponseDiagnostic }> = [];
+  const session = await transport.openVerifiedSession(route, signal, (reason, _timing, detail) => records.push({ reason, detail }));
+  assert.ok(session);
+  t.after(() => session.dispose());
+  const slot = { request, eventIds: [event.eventId], current: () => true };
+  const reply = session.finalResponse("验收\n{}", signal, 1, slot);
+  await assert.rejects(reply[Symbol.asyncIterator]().next());
+  assert.equal(calls, 2);
+  assert.equal(reads, 1);
+  assert.equal(records[0].reason, "provider-bad-request");
+  assert.equal(records[0].detail?.providerCall, 2);
+  assert.equal(records[0].detail?.providerErrorCode, "unsupported_parameter");
+  assert.equal(records[0].detail?.providerErrorParam, "service_tier");
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
+});
+
+actualCodexProtocol("a native Codex reviewer generates two receipts through the script and corrects only the malformed one", { timeout: 30_000 }, async t => {
+  const { binding, route } = await setup("low");
+  const events = ["first", "second"].map(id => ({ eventId: id, subtaskId: "sub-" + id, attemptId: "attempt-" + id }));
+  const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name }));
+  const materials = events.map(event => ({ event, criteria, reportPolicyVersion: 1 as const,
+    evidence: [{ id: "source", kind: "delivery" as const, text: "已验证交付" }] }));
+  const request = { route, events, signal: new AbortController().signal, expiresAt: null, parentTaskId: "parent", reviewRunId: "run",
+    snapshot: { id: "snapshot", materials } };
+  const calls: string[][] = [];
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async input => {
+    const ids: string[] = JSON.parse(input.prompt.split("\n").at(-1)!).materials.map((row: { event: { eventId: string } }) => row.event.eventId);
+    calls.push(ids);
+    const valid = ["acceptance passed", 'reason 已核对含有 "引号" 的返回值', ...criteria.map(check => check.id + " pass 验证记录通过")];
+    const text = ids.map(id => ["buildReceipt " + id, ...(ids.length === 2 && id === "second" ? ["malformed"] : valid), "endReceipt"].join("\n")).join("\n");
+    return { model: input.model, effort: input.effort, text };
+  } });
+  const session = await transport.openVerifiedSession(route, request.signal);
+  assert.ok(session);
+  t.after(() => session.dispose());
+  const chunks = [];
+  for await (const bytes of session.finalResponse(buildCloneReviewPrompt(request, materials), request.signal, 2,
+    { request, eventIds: ["first", "second"], current: () => true })) chunks.push(Buffer.from(bytes));
+  assert.deepEqual(calls, [["first", "second"], ["second"]]);
+  const receipts = parseCloneReviewReceipts(request, materials, Buffer.concat(chunks).toString());
+  assert.deepEqual(receipts?.map(row => [row.eventId, row.report?.acceptance]), [["first", "passed"], ["second", "passed"]]);
 });
 
 actualCodexProtocol("checks the current binding independently before each native fork", { timeout: 30_000 }, async () => {

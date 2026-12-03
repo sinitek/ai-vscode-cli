@@ -43,7 +43,7 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
   },
 ] as const satisfies ReadonlyArray<{ label: string; checks: readonly [DefaultCheckName, DefaultCheckName]; guidance: string }>;
 
-const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
+export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
   "dispatched work": "实现完整性",
   contracts: "契约一致性",
   tests: "测试验证",

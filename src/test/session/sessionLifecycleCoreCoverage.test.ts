@@ -790,6 +790,79 @@ test("migrates a local session into its remote target without losing messages or
   }
 });
 
+test("repairs mapped local histories in one batch and migrates records into absent targets", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const pairs = [
+      ["local_batch_one", "native_batch_one"],
+      ["local_batch_two", "native_batch_two"],
+    ] as const;
+    for (const [localId, targetId] of pairs) {
+      harness.state.store.codex.sessions.push(createRecord(localId, `Local ${localId}`));
+      harness.controller.saveSessionMessages("codex", localId, [createMessage(`${localId}-message`, "user", localId)]);
+      harness.controller.upsertInteractiveMapping("codex", localId, targetId);
+    }
+
+    harness.controller.repairSupersededLocalSessions({ notifyPanel: false });
+
+    assert.deepEqual(
+      harness.state.store.codex.sessions.map((session) => session.id).filter((id) => id.startsWith("native_")),
+      pairs.map(([, targetId]) => targetId),
+    );
+    for (const [localId, targetId] of pairs) {
+      assert.equal(harness.state.store.codex.sessions.some((session) => session.id === localId), false);
+      assert.deepEqual(harness.controller.loadSessionMessages("codex", targetId).map((message) => message.id), [`${localId}-message`]);
+    }
+
+    const beforeNoop = harness.calls.persistedStores;
+    assert.equal(harness.controller.repairSupersededLocalSession("codex", "local_without_record", { notifyPanel: false }), "local_without_record");
+    harness.controller.migrateLocalSessionToTargetSession("codex", "local_without_record", "native_without_record", { notifyPanel: false });
+    assert.equal(harness.calls.persistedStores, beforeNoop);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("history repair keeps pruning provenance from the lifecycle repository", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const localId = "local_repair_pruned";
+    const targetId = "native_repair_pruned";
+    harness.state.store.claude.sessions.push(createRecord(localId), createRecord(targetId));
+    harness.state.tabs[0].cli = "claude";
+    harness.state.tabs[0].sessionId = localId;
+    harness.state.tabs[0].sessionIdByCli = { claude: localId };
+    harness.state.drafts.set("tab-1:claude", {
+      label: "Kept draft label",
+      firstPrompt: "Kept first prompt",
+      messages: [],
+    });
+    harness.controller.saveSessionMessages("claude", localId, [
+      createMessage("kept-message", "user", "Kept content"),
+      createMessage("remove-message", "assistant", "Removed content"),
+    ]);
+    harness.controller.pruneChatMessages({
+      type: "pruneChatMessages",
+      requestId: "repair-prune",
+      tabId: "tab-1",
+      cli: "claude",
+      sessionId: localId,
+      messages: [{ id: "remove-message", content: "Removed content" }],
+    });
+    harness.controller.upsertInteractiveMapping("claude", localId, targetId);
+
+    assert.equal(harness.controller.repairSupersededLocalSession("claude", localId, { notifyPanel: false }), targetId);
+
+    const targetFile = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "claude", `${targetId}.json`);
+    assert.equal(JSON.parse(fs.readFileSync(targetFile, "utf8")).retentionPruned, true);
+    assert.deepEqual(harness.controller.loadSessionMessages("claude", targetId).map((message) => message.id), ["kept-message"]);
+    assert.equal(harness.state.tabs[0].sessionId, targetId);
+    assert.equal(harness.state.drafts.get("tab-1:claude")?.label, "Kept draft label");
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("keeps interactive mappings CLI-specific and recovers from Claude transcript errors", () => {
   const harness = createLifecycleHarness();
   try {

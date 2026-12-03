@@ -3,7 +3,7 @@
 - 日期 2026-12-02
 - 类型 bugfix
 - 状态 completed
-- 关联计划 `.ch/docs/exec-plans/active/2026-11-29-feature-loop-plus-clone-review.md` 定义共享验收协议。
+- 关联计划 `.ch/docs/exec-plans/completed/2026-11/2026-11-29-feature-loop-plus-clone-review.md` 定义共享验收协议。
 
 ## 背景与范围
 

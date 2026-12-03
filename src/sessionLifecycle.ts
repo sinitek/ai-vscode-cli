@@ -11,13 +11,9 @@ import {
 } from "./interactive/metaStore";
 import type { CodexRunSelection } from "./interactive/codexThreadSelection";
 import { createSessionMessageRepository } from "./sessionMessageRepository";
+import { createSessionMigrationService } from "./sessionMigrationService";
 import { buildSessionMessagePruningPlan } from "./sessionMessagePruningPolicy";
-import {
-  findSupersedingSessionId,
-  isLocalSessionId,
-  mergeSessionMessages,
-  mergeSessionRecords,
-} from "./interactive/sessionHistoryRepair";
+import { isLocalSessionId } from "./interactive/sessionHistoryRepair";
 import {
   cleanupMessageStorage,
   cleanupWorkspaceMessageFiles,
@@ -528,6 +524,22 @@ export function createSessionLifecycleController(deps: {
     });
   };
 
+  const sessionMigration = createSessionMigrationService({
+    sessionStore: deps.sessionStore,
+    readSessionMetaStore: () => deps.readSessionMetaStore(),
+    loadMessages,
+    saveMessages,
+    messageRepository,
+    getCurrentSessionId: deps.getCurrentSessionId,
+    setCurrentSession: deps.setCurrentSession,
+    replaceTabSessionReferences,
+    replaceRuntimeSessionReferences,
+    deleteArtifacts,
+    persistSessionStore: deps.persistSessionStore,
+    postPanelState: deps.postPanelState,
+    logEssential: deps.logEssential,
+  });
+
   const attachPendingMessages = (cli: CliName, tabId: string, sessionId: string): void => {
     const draft = deps.getPendingSessionDraft(tabId, cli);
     const pending = draft.messages;
@@ -717,23 +729,7 @@ export function createSessionLifecycleController(deps: {
     },
     deleteSessionMessageArtifacts: deleteArtifacts,
     ensureLocalSession,
-    findSupersedingLocalSessionTarget: (cli, sessionId) => {
-      if (!isLocalSessionId(sessionId)) {
-        return null;
-      }
-      const meta = deps.readSessionMetaStore();
-      const mappedId = getMappedThreadId(meta, cli, sessionId);
-      if (mappedId && mappedId !== sessionId) {
-        return mappedId;
-      }
-      const localRecord = deps.sessionStore()[cli].sessions.find((session) => session.id === sessionId) ?? null;
-      if (!localRecord) {
-        return null;
-      }
-      return findSupersedingSessionId(localRecord, deps.sessionStore()[cli].sessions, {
-        getMessages: (candidateSessionId) => loadMessages(cli, candidateSessionId),
-      });
-    },
+    findSupersedingLocalSessionTarget: sessionMigration.findSupersedingLocalSessionTarget,
     loadSessionMessages: loadMessages,
     pruneChatMessages,
     loadSessionStore: () => {
@@ -775,79 +771,9 @@ export function createSessionLifecycleController(deps: {
         }
       }
     },
-    migrateLocalSessionToTargetSession: (cli, localSessionId, targetSessionId, options = {}) => {
-      if (!localSessionId || !targetSessionId || localSessionId === targetSessionId) {
-        return;
-      }
-      const store = deps.sessionStore();
-      const sessions = store[cli].sessions;
-      const localRecord = sessions.find((session) => session.id === localSessionId) ?? null;
-      const targetRecord = sessions.find((session) => session.id === targetSessionId) ?? null;
-      if (!localRecord && !targetRecord) {
-        return;
-      }
-
-      const localMessages = loadMessages(cli, localSessionId);
-      const targetMessages = loadMessages(cli, targetSessionId);
-      const mergedMessages = mergeSessionMessages(targetMessages, localMessages);
-      messageRepository.inheritPruning(mergedMessages, targetMessages, localMessages);
-      saveMessages(cli, targetSessionId, mergedMessages);
-
-      const targetIndex = sessions.findIndex((session) => session.id === targetSessionId);
-      if (localRecord && targetIndex >= 0 && targetRecord) {
-        sessions[targetIndex] = mergeSessionRecords(targetRecord, localRecord);
-      } else if (localRecord && targetIndex < 0) {
-        sessions.push({ ...localRecord, id: targetSessionId });
-      }
-
-      const removableLocalIndex = sessions.findIndex((session) => session.id === localSessionId);
-      if (removableLocalIndex >= 0) {
-        sessions.splice(removableLocalIndex, 1);
-      }
-
-      if (deps.getCurrentSessionId(cli) === localSessionId) {
-        deps.setCurrentSession(cli, targetSessionId, { syncConversationTab: false });
-      }
-
-      const updatedTabIds = replaceTabSessionReferences(cli, localSessionId, targetSessionId);
-      replaceRuntimeSessionReferences(cli, localSessionId, targetSessionId);
-      deleteArtifacts(cli, localSessionId);
-      deps.persistSessionStore(store);
-      if (options.notifyPanel !== false) {
-        void deps.postPanelState();
-      }
-      void Promise.resolve(deps.logEssential("session-local-promoted", {
-        cli,
-        localSessionId,
-        targetSessionId,
-        source: options.source ?? "session-adoption",
-        updatedTabIds,
-        mergedMessageCount: mergedMessages.length,
-      })).catch(() => undefined);
-    },
-    repairSupersededLocalSession: (cli, sessionId, options = {}) => {
-      const controller = createSessionLifecycleController(deps);
-      const targetSessionId = controller.findSupersedingLocalSessionTarget(cli, sessionId);
-      if (!targetSessionId || targetSessionId === sessionId) {
-        return sessionId;
-      }
-      controller.migrateLocalSessionToTargetSession(cli, sessionId, targetSessionId, {
-        ...options,
-        source: options.source ?? "history-repair",
-      });
-      return targetSessionId;
-    },
-    repairSupersededLocalSessions: (options = {}) => {
-      const controller = createSessionLifecycleController(deps);
-      CLI_LIST.forEach((cli) => {
-        const localSessionIds = deps.sessionStore()[cli].sessions
-          .map((session: SessionRecord) => session.id)
-          .filter((sessionId) => isLocalSessionId(sessionId));
-        localSessionIds.forEach((sessionId) => {
-          controller.repairSupersededLocalSession(cli, sessionId, options);
-        });
-      });
-    },
+    migrateLocalSessionToTargetSession: sessionMigration.migrateLocalSessionToTargetSession,
+    repairSupersededLocalSession: sessionMigration.repairSupersededLocalSession,
+    repairSupersededLocalSessions: (options) => sessionMigration.repairSupersededLocalSessions(CLI_LIST, options),
     persistActiveMessages: () => {
       const primary = deps.getPrimaryRunSessionState();
       if (!primary.cli || !primary.messageTarget) {

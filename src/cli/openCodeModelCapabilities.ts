@@ -1,5 +1,5 @@
 import type { CapturedCliOutput } from "./commandRunner";
-import { parseOpenCodeModelVariants } from "../config/configService";
+import { parseOpenCodeModelVariants } from "../config/openCodeConfigValidation";
 import { isPlainObject } from "../shared/jsonObject";
 import type { OpenCodeThinkingMessageKey } from "./types";
 import {

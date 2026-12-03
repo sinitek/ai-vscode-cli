@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS,
   LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS,
+  DEFAULT_ACCEPTANCE_CHECK_LABELS,
   LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID,
 } from "../loopPlusAcceptancePlan";
 import { isLoopPlusReviewText, type LoopPlusReviewScope } from "../loopPlusReviewScope";
@@ -214,7 +215,10 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     }
     const rows = reviewDeliveries(request, task, permit);
     const checks = task.loopPlusAcceptancePlan?.checks ?? [];
-    const criteria: { id: string; text: string }[] = LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS.flatMap(group => group.checks.map(id => ({ id: id.replace(/ /gu, "-"), text: group.guidance })));
+    const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS.flatMap(group => group.checks.map(name => ({
+      id: name.replace(/ /gu, "-"),
+      text: rows[0]?.policyVersion === 3 ? DEFAULT_ACCEPTANCE_CHECK_LABELS[name] : group.guidance,
+    })));
     for (const item of LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS.filter(def => checks.includes(def.key))) {
       criteria.push({ id: item.key, text: item.key === "other" ? reviewText(task.loopPlusAcceptancePlan!.otherText, 8192) : item.promptRule ?? item.label });
     }

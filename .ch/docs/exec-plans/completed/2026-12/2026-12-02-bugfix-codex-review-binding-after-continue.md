@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：[并行验收容量与长任务准入](2026-12-02-bugfix-loop-plus-review-capacity.md)提供已有恢复语义和真实宿主夹具。[并行验收回退诊断](../../active/2026-12-01-bugfix-loop-plus-review-fallback-logs.md)提供批次和槽位的诊断约定。
+- 关联计划：[并行验收容量与长任务准入](2026-12-02-bugfix-loop-plus-review-capacity.md)提供已有恢复语义和真实宿主夹具。[并行验收回退诊断](2026-12-01-bugfix-loop-plus-review-fallback-logs.md)提供批次和槽位的诊断约定。
 
 ## 缺陷与证据
 

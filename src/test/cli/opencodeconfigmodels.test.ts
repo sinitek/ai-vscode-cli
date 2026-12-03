@@ -1,5 +1,6 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
+import { parseEnvText, parseOpenCodeModelVariants, validateOpenCodeConfigForRun } from "../../config/openCodeConfigValidation";
 
 import {
   applyOpenCodeRuntimeModelOverlay,
@@ -288,5 +289,40 @@ test("keeps configured OpenCode task permissions unchanged when applying runtime
     assert.deepEqual(overlay.config, source);
     assert.notEqual(overlay.config, source);
     assert.deepEqual(source, snapshot);
+  }
+});
+
+
+test("OpenCode pure validation module stays isolated from configService", () => {
+  assert.equal(require.cache[require.resolve("../../config/configService")], undefined);
+  assert.deepEqual(parseEnvText("export TOKEN='value'"), { TOKEN: "value" });
+  assert.equal(typeof validateOpenCodeConfigForRun, "function");
+});
+
+test("OpenCode variant lookup reads configured variants for parsed candidates only", () => {
+  const content = JSON.stringify({
+    model: "gateway/chat",
+    provider: { gateway: { models: { chat: { variants: { low: {}, disabled: { disabled: true } } } } } },
+  });
+  assert.deepEqual(parseOpenCodeModelVariants(content, "gateway", "chat"), ["low"]);
+  assert.deepEqual(parseOpenCodeModelVariants(content, "gateway", "unknown"), []);
+  assert.deepEqual(parseOpenCodeModelVariants(undefined, "gateway", "chat"), []);
+});
+
+
+test("OpenCode preflight reads the process environment at call time by default", () => {
+  const config = JSON.stringify({
+    model: "gateway/chat",
+    provider: { gateway: { npm: "@ai-sdk/openai-compatible", options: { baseURL: "https://gateway.example/v1", apiKey: "{env:OPENCODE_CALL_TIME_TEST}" }, models: { chat: {} } } },
+  });
+  const original = process.env.OPENCODE_CALL_TIME_TEST;
+  try {
+    delete process.env.OPENCODE_CALL_TIME_TEST;
+    assert.deepEqual(validateOpenCodeConfigForRun(config, undefined).issues.map((issue) => issue.code), ["missing-env"]);
+    process.env.OPENCODE_CALL_TIME_TEST = "test-value";
+    assert.deepEqual(validateOpenCodeConfigForRun(config, undefined).issues, []);
+  } finally {
+    if (original === undefined) delete process.env.OPENCODE_CALL_TIME_TEST;
+    else process.env.OPENCODE_CALL_TIME_TEST = original;
   }
 });

@@ -192,9 +192,13 @@ Loop+ 在同一次存储提交中写入本次冻结事件的正式验收结果�
 
 主任务用 `controls.reprompt` 纠正正在运行或排队的子任务时，必须同时提供非空 `title` 和非空 `prompt`。新标题由主模型按纠正后的目标用简体中文描述，范围或目标改变时不得沿用旧标题；缺失、空白或非字符串标题会导致整份决策被拒绝并触发一次协议续跑，不会先停止旧执行。新标题沿原有调度、任务记录和群聊投影链路同步到新 attempt、成员名称和启动通知，子任务 ID 与会话连续性不变。`close` 仍不要求标题，历史消息不回写改名。
 
-Loop+ scheduler 为纯状态内核，维护 `running`、`pending`、验收队列和可恢复快照；extension host 只启动 scheduler 返回的 `started` 项。生产并发容量与经典 Loop 每批派发、Loop+ 单次决定的派发上限共用 `loopPlusDecisionSubtaskMax`（界面“Loop/Loop+ 单次派发上限”，默认 6、范围 1–20），不再固定为 6。该配置在“工作区”Tab 支持可选覆盖，工作区设置优先于全局，留空/清空时继承全局，最终回退默认 6。`getEffectiveLoopPlusDecisionSubtaskMax` 每次读取当前工作区，统一供经典 Loop 提示/解析与 Loop+ 生产适配器使用；面板状态分开发送全局值与可为空的工作区覆盖值，避免编辑全局时显示工作区生效值。新建或继续 Loop+ 任务时，当前宿主容量策略覆盖旧快照容量；仍先验证原快照，并保留全部调度状态。运行中在构造下一次主模型请求、提交主模型决策及处理子任务结束通知前同步当前容量，不需要停止或显式继续，也不打断当前模型调用。scheduler 的 `updateMaxConcurrency` 仅更新准入策略，不自行启动任务；仍由后续 `dispatch` / `finish` 等状态转换返回 `started`。调低配置不取消已有运行项：快照容量至少覆盖已有运行预留，实际准入仍使用降低后的配置，运行数低于新上限才回填 pending，避免展示容量的保护下限被永久当成准入容量。主提示展示实际快照容量。显式宿主并发限制仍优先。扩展宿主按每次实际启动间隔约 1 秒错峰，错峰队列不改变 scheduler 的准入状态。Loop/Loop+ 共用子任务标签入口在创建标签后、首次刷新页面前发送运行中状态，覆盖会话及配置准备；尚未实际启动的准备失败或取消分别清除为 error 或 stopped，已启动调用仍由运行时负责终态与后台压缩。
+Loop+ scheduler 为纯状态内核，维护 `running`、`pending`、验收队列和可恢复快照；extension host 只启动 scheduler 返回的 `started` 项。生产并发容量与经典 Loop 每批派发、Loop+ 单次决定的派发上限共用 `loopPlusDecisionSubtaskMax`（界面“Loop/Loop+ 单次派发上限”，默认 6、范围 1–20），不再固定为 6。该配置在“工作区”Tab 支持可选覆盖，工作区设置优先于全局，留空/清空时继承全局，最终回退默认 6。`getEffectiveLoopPlusDecisionSubtaskMax` 每次读取当前工作区，统一供经典 Loop 提示/解析与 Loop+ 生产适配器使用；面板状态分开发送全局值与可为空的工作区覆盖值，避免编辑全局时显示工作区生效值。新建或继续 Loop+ 任务时，当前宿主容量策略覆盖旧快照容量；仍先验证原快照，并保留全部调度状态。运行中在构造下一次主模型请求、提交主模型决策及处理子任务结束通知前同步当前容量，不需要停止或显式继续，也不打断当前模型调用。scheduler 的 `updateMaxConcurrency` 仅更新准入策略，不自行启动任务；仍由后续 `dispatch` / `finish` 等状态转换返回 `started`。调低配置不取消已有运行项：快照容量至少覆盖已有运行预留，实际准入仍使用降低后的配置，运行数低于新上限才回填 pending，避免展示容量的保护下限被永久当成准入容量。主提示展示实际快照容量。显式宿主并发限制仍优先。经典 Loop 按每次实际启动间隔约 1 秒错峰。Loop+ 在同一扩展宿主内跨父任务共享启动队列，逐个创建子任务 Tab 并启动 attempt；上一 attempt 出现首个非空 assistant 气泡（含 thinking），或失败、停止、结束时，才启动下一项。首泡前的已排队 attempt 不创建 Tab。首泡后 attempt 继续按 scheduler 准入的并发容量并行运行，队列不改变 scheduler 的容量和验收状态。首泡闸门与 attempt 生命周期绑定，返修、取消、中断、恢复和终态均沿原 attempt 身份处理，终止时释放闸门。巡检按最近一次交互准备阶段的推进时间计算五分钟期限。登记执行者前同一阶段停滞满五分钟，巡检取消准备，将失败及阶段交给原主任务验收并释放闸门。尚未报告交互阶段的启动沿用 attempt 的起始时间，已登记的调用按实际运行状态和回执核验。Loop/Loop+ 共用子任务标签入口在创建标签后、首次刷新页面前发送运行中状态，覆盖会话及配置准备；尚未实际启动的准备失败或取消分别清除为 error 或 stopped，已启动调用仍由运行时负责终态与后台压缩。
 
 ### 冻结验收批次与最终完成
+
+主审按宿主冻结的 eventId 顺序读取本轮交付详情。当前可见事件中属于后续批次的项只列调度标识和执行结果。纯报告请求只确认所给报告前缀。
+
+Codex 和 Grok 的 Responses 适配器对 JSON 与 SSE 完成事件执行相同校验。单条旧式消息可省略 phase 或传 null；显式阶段允许零到多条 commentary 和末尾唯一的 final_answer。所有消息均须是已完成的 assistant 文本，拒答、工具输出、阶段缺失混用或顺序冲突进入回退。只将选中的最终正文交给取证和回执校验。阶段诊断保存四类计数，未知阶段归为 other。
 
 改派返工时，宿主按同一子任务持久化的 `replacesAttemptId` 追溯返工来源，按 `repairOfAttemptId` 取得最近一次对应的冻结事件报告。连续改派期间没有新验收，沿用该报告并交付本次改派指令。复验失败后，下一次返工读取新事件。兼容旧快照时，仅在明确续接自身且前一项就是应返工的失败验收时补交报告。关闭后独立派发的工作使用自己的指令。
 
@@ -237,9 +241,22 @@ Loop+ 没有 batch barrier 或共享 round gate，宿主持有调度状态。有
 
 群聊「任务状态」区底部根据当前主模型的实际 CLI 和工具设置显示能力：当前 Codex 和 Grok 已接入；其它 CLI 开启开关时明确提示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。Grok 使用原主会话已确认的配置、模型和思考档，通过命令行从隔离种子原生分叉，供应商收到该槽位的初始材料和按需取得的只读文本，回执的模型名沿用主会话实际观察到的身份。Codex 的配置与账户绑定随原生主连接、线程和账户版本有效。每次实际 `thread/fork` 前，宿主在主连接上强制刷新 `config/read` 与 `account/read`。单次刷新允许 30 秒，原生 fork 单独计时 60 秒。批次可持续等待回执，直至完成、取消或校验失败。仅当唯一活动用户层 Provider 和来源均匹配时，才用版本化 `config/value/write` 补齐缺失的 `wire_api="responses"`，并重新读取、复核任务/会话/路由；配置漂移、身份变化或刷新失败时不 fork，按原 FIFO 回退主任务。主 Tab 已登记自动压缩时，准入等待该 Tab 压缩结束，再核对原任务、会话、配置和账号；压缩取消、超时和身份变化均记录原因。宿主中断恢复且已有待审事件时，按需恢复原主会话，再核对已冻结的 FIFO 或领取未冻结的待审事件。其它子任务仍在运行可独立通过准入。并行 reviewer 首轮收到最新已确认 attempt 的完成摘要及沟通文件相对路径，以 communication 请求读取报告。返工沿原事件路径读取已写好的个人审查报告。派发序号用于文件命名，原生执行记录的轮次可与派发序号不同。任务沟通目录中的报告直接读取，不做文件版本复查。宿主按事件记录实际使用的工作区证据。发送槽位材料和提交回执时，工作区证据元数据变化会触发安全复读，比对文件长度与冻结文本。大文件沿用 24 KiB 首尾节选预算。删除、链接、读取失败或证据变化时，只将使用它的事件交主审；其它独立回执按原有依赖门禁提交。任务、会话、路由或证据失效时记录脱敏诊断。诊断用 `taskRef` 关联任务，用 `batch` 关联单次审核。活动文案根据宿主正在执行的并行验收阶段和当前批次的事件前缀显示「并行验收中」。阶段开始与结束由宿主触发刷新，核验后的回执进入「验收回执确认」。持久化的冻结批次只记录调度顺序，实际并行活动由当前宿主投影。
 
-Codex reviewer 请求使用主任务配置的模型名，接受供应商回显的规范名。材料准入验证当前事件、attempt 和原生完成凭据。建议写入范围可含 `/**`。reviewer 可按本槽事件请求 `workspace` 或 `communication` 下的具体文本路径，宿主拒绝越界、链接和敏感文件。较长文件提供有标记的首尾节选，缺失文件作为逐项证据缺口。并行 reviewer 按冻结策略 V1/V2 出具与普通验收同规格的个人报告。宿主校验并原子提交结论、报告与返工义务，在已审 attempt 上持久化 `parallelReviewed`。后续主回合收到子任务、attempt 和结论的通知。单槽启动失败或报告无效时，普通验收只领取仍待审的事件。共同身份、路由或快照失效会使整个批次失效。
+Codex reviewer 请求使用主任务配置的模型名，接受供应商回显的规范名。材料准入验证当前事件、attempt 和原生完成凭据。建议写入范围可含 `/**`。reviewer 可按本槽事件请求 `workspace` 或 `communication` 下的具体文本路径，宿主拒绝越界、链接和敏感文件。较长文件提供有标记的首尾节选，缺失文件作为逐项证据缺口。并行 reviewer 按事件冻结的策略出具与普通验收同规格的个人报告。宿主校验并原子提交结论、报告与返工义务，在已审 attempt 上持久化 `parallelReviewed`。后续主回合收到子任务、attempt 和结论的通知。中继按冻结 eventId 从 reviewer 字段生成独立回执。校验失败时只带该项材料和已读证据纠正一次。仍失败的事件留给普通验收，同槽其他有效回执继续提交。原生会话启动失败时，该槽的待审事件交给主任务。共同身份、路由或快照失效会使整个批次失效。
 
-新冻结验收事件使用策略 V2。六项默认检查和每个已选附加审查都要求固定 criteria 与逐项证据。明确要求、核心正确性与调用契约、安全/隐私/授权、数据版本完整性、明确要求的验证、必要性能/可用性及 FIFO/恢复/回退均属高优先级；任一高优先级失败或未验证，事件失败并进入原返工流程。高优先级全部通过即事件通过，中低优先级失败只作为非阻断建议。已冻结 V1 事件恢复时继续使用原语义，不升级、不重排、不丢失返工义务。
+#### 验收细则归属
+
+V3 为每个事件保留六项基线，九条细则各有一个归属。
+
+| 检查 | 必填细则 |
+| --- | --- |
+| 实现完整性 | 需求与交付 |
+| 契约一致性 | 行为与调用契约、数据与版本完整性 |
+| 测试验证 | 必需测试与构建 |
+| 产物可运行性 | 运行证据（明确要求或影响启动、集成时） |
+| 改动合理性 | 改动范围、安全隐私与权限 |
+| 回归与边界检查 | 关键使用场景回归、执行顺序与恢复 |
+
+每个已选专项各增加一条专属审查。可维护性看模块职责和依赖，性能看热点和资源开销，体验看交互质量，安全做专项防御审查，其它按自定义内容执行。已有证据可引用。一般建议有发现时随相关说明附记。适用项必须有实际证据，不适用说明范围依据。宿主由细则生成组级结论和说明。适用细则缺证或失败，以及执行失败或停止，均无法验收通过。V1/V2 队列、冻结批次及已审报告继续使用原版本；一次冻结只领取同版本事件。
 
 Loop 与 Loop+ 共用群聊的 780px 窄屏断点：标题栏下方只保留聊天区，任务信息与成员通过左侧居中开关作为浮层展示，而非上下堆叠。浮层开关属于 Webview 本地展示状态，内容补丁不重置它；断点变化会收起浮层，宽屏侧栏恢复常驻。点击外部、开关或 Esc 可关闭，隐藏时使用 inert 与 aria-hidden 隔离键盘焦点，不改变任务状态与聊天滚动位置。
 
@@ -321,7 +338,7 @@ scheduler 的 `dispatch` 返回值把 pending 原因归为运行中 `writeFiles`
 
 普通主调用首次构造请求时记录可见验收数和当时提供的动作；持久化触发的提示刷新不能改写这份判断依据。若当时没有可见验收、现在已有开放验收，且返回的是当时允许的 `wait` 或 `dispatch`，在解析及冻结报告前缀校验通过后丢弃该动作，以 `loop-plus-main-decision-superseded` 记录并重新选步。此分支不确认报告、消息或验收，不派发，不增减协议失败计数。纯报告回合、原有开放验收窗口或不合法的响应不适用此分支。
 
-`template --status accept` 保留 `fields` 字段说明，另外返回可编辑的 `fieldsDraft`，供模型填好后作为 `build` 的 `fields` 输入。草稿按冻结顺序预列 V1 检查或 V2 分级条件，以及已选专项；不预设 verdict、通过值、工作量和证据。返工、独立派发等按实际需要填写，不因提供草稿而改变宿主校验。
+`template --status accept` 保留 `fields` 字段说明，另外返回可编辑的 `fieldsDraft`，供模型填好后作为 `build` 的 `fields` 输入。草稿按冻结顺序预列对应策略的检查和细则，以及已选专项；不预设 verdict、通过值、工作量和证据。返工、独立派发等按实际需要填写，不因提供草稿而改变宿主校验。
 
 `build` 接受直接填写的字段或仅包一层的 `fields.decision`。重复填写的状态须匹配参数，验收回执和每行身份须匹配冻结批次及顺序。逐事件的 `checks` 和 `acceptancePlanResults` 支持以固定名称或专项 key 为键的对象，值须包含同一事件的完整证据。单事件可复用旧格式的顶层证据。按协议提交 `subtasks` 时，验收行引用和独立任务引用须与完整定义一一对应，生成器保留提交的派发顺序。
 
@@ -362,9 +379,9 @@ scheduler 的 `dispatch` 返回值把 pending 原因归为运行中 `writeFiles`
 
 - `loop-plus-protocol-miss`：`taskId`、`held`、`protocolFailureCount`、`rejectionKind`、白名单 `reasonCode`、可选白名单 `fieldPath`、`dispatchWindow`、`attemptState`（`first` 或 `retry`）。`dispatchWindow` 取自本次 step 的宿主 `allowDispatchBeforeReview`，不是是否存在验收项。
 - `loop-plus-protocol-recovery`：`taskId`、`protocolFailureCount`、`attemptState`（`first`、`retry` 或 `explicit_resume`）、`result`（`continuation_requested`、`recovered` 或 `manual_resume`）。不再记录自动重试上限；`continuation_requested` 不是启动确认，`recovered` 不是父任务完成。历史日志中的旧字段仍可能存在。
-- 两类日志均不记录候选行列、prompt、模型回复、自由文本拒绝理由、凭据或本地路径。灰度和效果指标仍待验证；当前描述的是源码候选，不是发布结论。
+- 两类日志均不记录候选行列、prompt、模型回复、自由文本拒绝理由、凭据或本地路径。
 
-实现入口为 `src/loopPlusDecision.ts`、`src/loopPlusDecisionContract.ts`、`src/loopPlusProtocolDiagnostics.ts`、`src/loopPlusProtocolRepair.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusDecisionStrategies.ts`。前置定向检查、剩余源码差异和 macOS 验证状态见[在途计划](../exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)。
+实现入口为 `src/loopPlusDecision.ts`、`src/loopPlusDecisionContract.ts`、`src/loopPlusProtocolDiagnostics.ts`、`src/loopPlusProtocolRepair.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusDecisionStrategies.ts`。交付范围与历史验证记录见[归档计划](../exec-plans/completed/2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)。
 
 ## 派发碰撞分类与脱敏摘要
 
@@ -501,3 +518,11 @@ Loop+ 用单一字段 `loopSubtaskMode` 表示 `fullstack` 或 `split`。新任�
 撤销仅结算本次待验收交付，不满足依赖执行成功条件；后继继续阻塞并报告 closed 原因。主任务须按最新需求显式调整 pending 依赖、重派原 ID 或关闭已无必要的后继，不自动放行或级联取消。剩余交付和最终父任务完成继续遵守原门禁，晚到事件及消息保留给后续决策。
 
 运行中、排队中及人工中断的开放子任务继续用 `controls:[{id,action:"close",reason}]` 直接关闭。`reason` 可选以兼容旧协议；提供时须非空，不限字数，保存到子任务摘要和群聊关闭说明。宿主先持久化 closed 状态，再中断实际调用并关闭旧标签；不产生验收事件，迟到结果不能重开任务。群聊将其显示为「已关闭」。交付已结束并在验收队列中的任务使用 cancelled，不能用 close 绕过冻结批次。
+
+### 并行验收供应商失败诊断
+
+Codex 和 Grok 的并行 reviewer 在请求、响应读取、协议解析、验收文本校验或取证读取失败时，群聊显示对应的中文回退原因。历史记录中的 `provider-response-invalid` 显示为「供应商响应无效」。
+
+复现时，在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及其同日分段文件中查找 `loop-plus-clone-review-transport`。常规日志在关闭 debug 时也会写入。用 `taskRef`（任务 ID 的 SHA-256 十六进制前 16 位）定位任务，再用 `batch`、`slot` 和 `providerDiagnostic.providerCall` 定位同一个 reviewer 的某次供应商请求。首个带 `providerDiagnostic` 的失败事件给出 `reason`、协议、阶段、字段及期望和实际形态。后续的 `review-turn-response` 表示该轮 reviewer 已失败。
+
+HTTP 错误正文最多读取 16 KiB，限时 300 毫秒。HTTP、JSON 错误对象和 Responses 流式错误事件共用供应商错误字段白名单。例如 `providerErrorCode=unsupported_parameter` 和 `providerErrorParam=service_tier` 表示供应商拒绝该参数。Responses 未完成时保留 `incomplete_details.reason` 的受控值，可区分输出额度用尽和内容过滤。消息结构问题记录受控字段、消息阶段计数和输出项类型。取证读取抛错使用 `review-evidence-read-failed`，并附证据来源。内部异常按可用堆栈保留扩展模块文件名和行号。供应商自由文本、提示词、凭据和本机绝对路径均在日志边界过滤。

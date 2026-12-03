@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：`.ch/docs/exec-plans/active/2026-11-29-feature-loop-plus-clone-review.md`
+- 关联计划：`.ch/docs/exec-plans/completed/2026-11/2026-11-29-feature-loop-plus-clone-review.md`
 
 ## 背景与目标
 

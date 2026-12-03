@@ -82,7 +82,7 @@ moduleLoader._load = function mockedLoad(this: unknown, request: string, parent?
   return originalLoad.call(this, request, parent, isMain);
 };
 
-const { handlePanelMessageWithDeps } = require("../../sessionMessageHandlers") as typeof import("../../sessionMessageHandlers");
+const { createPanelMessageDispatcher, handlePanelMessageWithDeps } = require("../../sessionMessageHandlers") as typeof import("../../sessionMessageHandlers");
 const { isPanelMessageType } = require("../../sessionMessageRouter") as typeof import("../../sessionMessageRouter");
 moduleLoader._load = originalLoad;
 
@@ -431,6 +431,213 @@ test("refreshes global tool settings before posting the panel state on every req
   ]);
   assert.deepEqual(harness.calls.sessionMessages, []);
   assert.deepEqual(harness.calls.savedSettings, []);
+});
+
+test("serializes the production panel setting and refresh path across messages", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  harness.state.currentCli = "claude";
+  const order: string[] = [];
+  let releaseCliSwitch!: () => void;
+  const cliSwitch = new Promise<void>((resolve) => { releaseCliSwitch = resolve; });
+  harness.deps.setCurrentCli = async (cli) => {
+    order.push(`switch ${cli} started`);
+    await cliSwitch;
+    harness.state.currentCli = cli;
+    order.push(`switch ${cli} finished`);
+  };
+  harness.deps.updateStoredToolSettings = () => {
+    order.push("save disabled CLI");
+    return true;
+  };
+  harness.deps.readStoredToolSettings = () => ({ cliEnabledByName: { claude: false } });
+  harness.deps.retargetDisabledLoopSubtaskSelections = () => { order.push("retarget selections"); };
+  harness.deps.publishCliEnabled = () => { order.push("publish CLI state"); };
+  harness.deps.reloadStoredToolSettings = () => { order.push("refresh settings"); };
+  harness.deps.reloadWorkspaceSettings = () => { order.push("refresh workspace"); };
+  harness.deps.postPanelState = async () => { order.push("post refresh state"); };
+
+  const dispatch = createPanelMessageDispatcher();
+  const update = dispatch({ type: "updateSetting", key: "cliEnabled.claude", value: false }, { ...harness.deps });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const nextSetting = dispatch({ type: "updateSetting", key: "thinkingMode", value: "high" }, {
+    ...harness.deps,
+    getCurrentCli: () => { order.push("read next CLI"); return harness.state.currentCli; },
+    getWorkspaceSettings: () => { order.push("read next workspace"); return harness.state.workspaceSettings; },
+    setCliModelThinkingMode: () => { order.push("save next setting"); },
+  });
+  const refresh = dispatch({ type: "refreshToolSettings" }, { ...harness.deps });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(order, ["save disabled CLI", "switch codex started"], "the existing production dispatcher lets refresh overtake the pending CLI switch");
+  releaseCliSwitch();
+  await Promise.all([update, nextSetting, refresh]);
+  assert.deepEqual(order, [
+    "save disabled CLI", "switch codex started", "switch codex finished",
+    "retarget selections", "publish CLI state", "post refresh state",
+    "read next CLI", "read next workspace", "save next setting", "post refresh state",
+    "refresh settings", "refresh workspace", "post refresh state",
+  ]);
+});
+
+test("panel setting dispatch recovers after rejected and synchronously throwing actions", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  const dispatch = createPanelMessageDispatcher();
+  const failure = new Error("save failed");
+  let failSave = true;
+  harness.deps.updateStoredToolSettings = () => {
+    if (failSave) throw failure;
+    return true;
+  };
+
+  await assert.rejects(
+    dispatch({ type: "updateSetting", key: "humanInteractionEnabled", value: true }, harness.deps),
+    failure,
+  );
+  failSave = false;
+  await dispatch({ type: "updateSetting", key: "humanInteractionEnabled", value: true }, harness.deps);
+
+  let failRefresh = true;
+  harness.deps.reloadStoredToolSettings = () => {
+    if (failRefresh) {
+      failRefresh = false;
+      throw failure;
+    }
+  };
+  await assert.rejects(dispatch({ type: "refreshToolSettings" }, harness.deps), failure);
+  await dispatch({ type: "refreshToolSettings" }, harness.deps);
+  assert.equal(harness.calls.panelStates, 2);
+});
+
+test("a rejected CLI switch still rejects its caller and releases the next queued refresh", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  const dispatch = createPanelMessageDispatcher();
+  harness.state.currentCli = "claude";
+  let rejectSwitch!: (error: Error) => void;
+  const switchGate = new Promise<void>((_resolve, reject) => { rejectSwitch = reject; });
+  harness.deps.setCurrentCli = () => switchGate;
+  harness.deps.readStoredToolSettings = () => ({ cliEnabledByName: { claude: false } });
+  const order: string[] = [];
+  harness.deps.retargetDisabledLoopSubtaskSelections = () => { order.push("retarget"); };
+  harness.deps.publishCliEnabled = () => { order.push("publish"); };
+  harness.deps.reloadStoredToolSettings = () => { order.push("refresh"); };
+  const failure = new Error("CLI switch failed");
+  const rejected = assert.rejects(
+    dispatch({ type: "updateSetting", key: "cliEnabled.claude", value: false }, { ...harness.deps }),
+    (error: unknown) => error === failure,
+  );
+  const next = dispatch({ type: "refreshToolSettings" }, { ...harness.deps });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, []);
+  assert.equal(harness.calls.panelStates, 0);
+  rejectSwitch(failure);
+  await Promise.all([rejected, next]);
+  assert.deepEqual(order, ["refresh"]);
+  assert.equal(harness.calls.panelStates, 1);
+});
+
+test("panel setting dispatchers are independent and unrelated messages keep progressing", async (t) => {
+  const firstHarness = createHarness();
+  const secondHarness = createHarness();
+  t.after(firstHarness.restore);
+  t.after(secondHarness.restore);
+  const firstDispatcher = createPanelMessageDispatcher();
+  const secondDispatcher = createPanelMessageDispatcher();
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const order: string[] = [];
+  firstHarness.deps.reloadStoredToolSettings = () => {
+    order.push("first refresh read");
+  };
+  firstHarness.deps.postPanelState = async () => {
+    order.push("first refresh started");
+    await firstGate;
+    order.push("first refresh finished");
+  };
+  firstHarness.deps.reloadWorkspaceSettings = () => undefined;
+  secondHarness.deps.reloadStoredToolSettings = () => { order.push("second refresh"); };
+  secondHarness.deps.postPanelState = async () => { order.push("second state"); };
+  const pendingFirst = firstDispatcher({ type: "refreshToolSettings" }, firstHarness.deps);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const pendingSamePanel = firstDispatcher({ type: "refreshToolSettings" }, firstHarness.deps);
+  const otherPanel = secondDispatcher({ type: "refreshToolSettings" }, secondHarness.deps);
+  await firstDispatcher({ type: "stopRun" }, firstHarness.deps);
+  await otherPanel;
+  await firstDispatcher({ type: "requestState" }, { ...firstHarness.deps, postPanelState: async () => undefined });
+  let answered = false;
+  await firstDispatcher({ type: "humanInteractionResponse", interactionId: "independent-answer", status: "completed", values: {} }, {
+    ...firstHarness.deps, resolveHumanInteractionResponse: () => { answered = true; },
+  });
+  await firstDispatcher({ type: "sendPrompt", prompt: "", requestId: "independent-prompt" }, firstHarness.deps);
+  assert.deepEqual(order, ["first refresh read", "first refresh started", "second refresh", "second state"]);
+  assert.equal(firstHarness.calls.ensured, 5);
+  assert.deepEqual(firstHarness.calls.stoppedTabs, ["tab-codex"]);
+  assert.equal(firstHarness.calls.sessionMessages.length, 1);
+  assert.equal(answered, true);
+  assert.ok(firstHarness.calls.webviewMessages.some((message) => message.requestId === "independent-prompt"));
+  releaseFirst();
+  await Promise.all([pendingFirst, pendingSamePanel]);
+  assert.deepEqual(order, [
+    "first refresh read", "first refresh started", "second refresh", "second state", "first refresh finished",
+    "first refresh read", "first refresh started", "first refresh finished",
+  ]);
+});
+
+test("queued setting actions resolve the current CLI, workspace, and config when they start", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  const dispatch = createPanelMessageDispatcher();
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  harness.deps.postPanelState = async () => { await refreshGate; };
+  let activeConfig = "old-config";
+  harness.deps.getActiveConfigIdForCli = () => activeConfig;
+  harness.deps.getSelectedCliModel = (cli) => `${cli}:${activeConfig}`;
+  const thinking: unknown[][] = [];
+  harness.deps.setCliModelThinkingMode = (...args) => { thinking.push(args); };
+  const savedWorkspace: WorkspaceSettings = { workspaceMemoryEnabled: true };
+  harness.state.workspaceSettings = savedWorkspace;
+
+  const first = dispatch({ type: "refreshToolSettings" }, harness.deps);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const second = dispatch({ type: "updateSetting", key: "thinkingMode", value: "high" }, harness.deps);
+  const third = dispatch({ type: "updateSetting", key: "selectedModel.claude", value: "new-model" }, { ...harness.deps });
+  harness.state.currentCli = "claude";
+  activeConfig = "new-config";
+  const currentWorkspace: WorkspaceSettings = { workspaceMemoryEnabled: false };
+  harness.state.workspaceSettings = currentWorkspace;
+  releaseRefresh();
+  await Promise.all([first, second, third]);
+
+  assert.deepEqual(thinking, [["claude", "claude:new-config", "high"]]);
+  assert.deepEqual(savedWorkspace, { workspaceMemoryEnabled: true });
+  assert.deepEqual(currentWorkspace, { workspaceMemoryEnabled: false, thinkingMode: "high" });
+  assert.equal(harness.state.workspaceSettings, currentWorkspace);
+  assert.deepEqual(harness.calls.selectedModels, [{ cli: "claude", model: "new-model", configId: "new-config" }]);
+});
+
+test("the panel dispatcher preserves empty, unknown, invalid, and failed-save setting behavior", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  const dispatch = createPanelMessageDispatcher();
+  let saves = 0;
+  harness.deps.updateStoredToolSettings = () => { saves += 1; return false; };
+  harness.deps.setCurrentCli = async () => { assert.fail("a failed save cannot switch CLI"); };
+  harness.deps.retargetDisabledLoopSubtaskSelections = () => { assert.fail("a failed save cannot retarget"); };
+  harness.deps.publishCliEnabled = () => { assert.fail("a failed save cannot publish"); };
+  for (const key of ["", "unknownSetting", "__proto__"]) {
+    await dispatch({ type: "updateSetting", key, value: true }, { ...harness.deps });
+  }
+  assert.equal(harness.calls.panelStates, 0);
+  await dispatch({ type: "updateSetting", key: "cliEnabled.not-a-cli", value: true }, { ...harness.deps });
+  await dispatch({ type: "updateSetting", key: "cliEnabled.claude", value: "false" }, { ...harness.deps });
+  assert.equal(saves, 0);
+  assert.equal(harness.calls.panelStates, 2);
+  await dispatch({ type: "updateSetting", key: "cliEnabled.claude", value: false }, { ...harness.deps });
+  assert.equal(saves, 1);
+  assert.equal(harness.calls.panelStates, 3);
 });
 
 test("orchestrates state, runtime errors, CLI selection, and model changes", async (t) => {

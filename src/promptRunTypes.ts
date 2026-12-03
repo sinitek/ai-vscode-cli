@@ -19,6 +19,7 @@ export type LoopPlusInteractiveStartupStage = "take-over-target" | "read-config"
 
 export type PromptRunInput = {
   onLoopPlusInteractiveStage?: (stage: LoopPlusInteractiveStartupStage) => void;
+  onLoopPlusAssistantReply?: (text: string) => void;
   loopPlusMainAdmission?: { isParentInactive: () => boolean; onRunOpened: () => void };
   loopPlusNativeFinalObserved?: () => void;
   loopPlusNativeSubtaskFinalObserved?: () => void;

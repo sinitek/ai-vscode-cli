@@ -51,7 +51,7 @@ export function createRunStatusHarness() {
       "updateRunWaitTime", "updateRunStreamButton",
       "syncConversationTabRunningFlowWatch",
     ].map((name) => [name, noop])),
-    state: { isRunning: false, conversationTabs: { activeTabId: "active" } }, elements, runWaitStartAt: 0,
+    state: { isRunning: false, conversationTabs: { activeTabId: "active", tabs: [] as Array<Record<string, unknown>> } }, elements, runWaitStartAt: 0,
     startRunWaitTimer: (startedAt: number) => { sandbox.runWaitStartAt = startedAt; },
     appendMessage: (message: unknown) => { renderedMessages.push(message); },
     applyTraceSegment: (segment: unknown) => { renderedTraces.push(segment); },
@@ -72,6 +72,7 @@ export function createRunStatusHarness() {
     assistantRedirects: Object.create(null),
     getActiveConversationTabId: () => activeTabId,
     getConversationTabSummary: (tabId: string) => tabSummaries.get(tabId) ?? ({ id: tabId }),
+    isLoopMainTabCloseLocked: () => false,
     updateLoopMetaForTabFromMessage: () => false,
     t: (key: string) => key,
     reportWebviewFailure: (_label: string, error: unknown) => { throw error; },
@@ -86,6 +87,7 @@ export function createRunStatusHarness() {
     ]],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, [
       "isErrorMessage", "syncTabErrorFromMessage", "isTabRunning", "isConversationTabRunning", "setTabErrored", "isTabErrored",
+      "isConversationTabBusy",
       "isHiddenRetryQueuedMessage", "isHiddenRetryStartedMessage", "getTabRunStartedAt", "shouldHandleTabScopedEvent",
       "normalizeLoopTaskRole", "normalizeLoopTaskId", "getLoopMetaForTabSummary", "isLoopMainTab",
       "applyConversationTabRunningFlows", "syncRunningStateForActiveTab",
@@ -120,6 +122,10 @@ export function createRunStatusHarness() {
   return {
     context, erroredTabIds, send, run, message, tabState, elements, renderedMessages, renderedTraces,
     setTabSummary: (tabId: string, summary: Record<string, unknown>) => tabSummaries.set(tabId, { id: tabId, ...summary }),
+    isTabBusy: (tabId: string) => {
+      context.inspectTabId = tabId;
+      return vm.runInContext("isConversationTabBusy(inspectTabId)", context) as boolean;
+    },
     runtime: (tabId: string) => sandbox.conversationRuntimeByTabId[tabId] as {
       activeRunActivity: string; lastRunStatus: string; tokensInContextWindow: number | null; modelContextWindow: number | null;
       lastRunStatusMessage: string;
@@ -135,5 +141,16 @@ export function createRunStatusHarness() {
     },
     reset: (tabId: string) => vm.runInContext(`resetConversationRuntimeState(${JSON.stringify(tabId)})`, context),
     prune: (tabIds: string[]) => vm.runInContext(`pruneConversationRuntimeStates(${JSON.stringify(tabIds)})`, context),
+    applyConversationTabs: (tabs: Array<Record<string, unknown>>) => {
+      const firstTabId = tabs.find((tab) => typeof tab.id === "string")?.id;
+      sandbox.state.conversationTabs = {
+        activeTabId: typeof firstTabId === "string" ? firstTabId : "active",
+        tabs,
+      };
+      for (const tab of tabs) {
+        if (typeof tab.id === "string") tabSummaries.set(tab.id, { ...tab });
+      }
+      vm.runInContext("pruneConversationRuntimeStates(state.conversationTabs.tabs.map((tab) => tab.id))", context);
+    },
   };
 }

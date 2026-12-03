@@ -34,7 +34,7 @@ function submit(
   const queue = [snapshot.currentReview, ...snapshot.reviewQueue].filter((item) => item !== null);
   const verdicts = reviews.map((review) => {
     if (review.acceptance === "cancelled") {
-      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 2 as const };
+      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 3 as const };
     }
     const event = queue.find((item) => item.eventId === review.eventId);
     const failedExecution = event?.outcome === "failed" || event?.outcome === "stopped";
@@ -51,7 +51,7 @@ function submit(
     const effectiveFailure = failedExecution || failedCriterion !== undefined;
     return {
       ...review,
-      acceptancePolicyVersion: 2 as const,
+      acceptancePolicyVersion: 3 as const,
       acceptanceEvidenceVersion: 1 as const,
       checks,
       acceptancePlanResults: [],

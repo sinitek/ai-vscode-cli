@@ -1,5 +1,10 @@
 # 避坑指南索引
 
+## Loop+ 并行验收回执解析失败
+
+- 按任务的 `taskRef` 和本次 `batch` 查 `loop-plus-clone-review-transport` 与 `loop-plus-clone-review-receipt`。前者的 `provider-json-invalid` 指向供应商响应封装或 SSE 帧，查看 `providerDiagnostic.protocol`、`field` 和 `providerCall`。后者的 `receipt-json` 指向 reviewer 已返回的回执文本，查看 `receiptFormat.code` 和可定位的行列。字段校验失败查看 `receiptField`。
+- 同一 `eventRef` 应有一次 `receipt-repair-requested`，再查 `receipt-repair-succeeded` 或 `receipt-repair-exhausted`。对照同槽 `verified.slotItems`、主任务 `reports-read.count` 与各 attempt 的 `parallelReviewed` 可确认哪些报告已经提交。旧日志只记录 `receipt-json` 时，无法还原具体出错字符。[协议与安装包复验](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
+
 ## Loop+ 的 Git 读取失败与并行验收
 
 - 按同一验收批次关联 `freeze`、`reviewer-started`、`verified` 和 `reports-read`。新的 `material-git-retry` 与 `material-git-unavailable` 表示重试和改用目录快照。可用 HEAD 发生变化时仍会使同批旧证据失效。
@@ -7,6 +12,7 @@
 
 ## Loop+ 子任务已交付仍显示中断或运行中
 
+- 派发后只留下模板时，先比较同一任务的派发、巡检 PID、任务锁年龄和 `runtimeInterrupted`，再按 attempt 核对执行登记与完成回执。连续的同一宿主也可能曾在登记前超时。新版的 `loop-plus-attempt-lost` 记录最后阶段和耗时，可与“启动准备超时”的验收记录对照。
 - 按任务、子任务和 attempt 核对调度快照、活动执行、启动预留和完成回执。`claimed` 只证明曾认领。当前沟通文件若指向空模板，可在同一任务的沟通目录查找原轮次报告，结合交付摘要和产物验收。
 - 恢复回归要检查每次发布给面板的状态。控制器先登记，验收队列、活动 ID 与继续消息在同一更新中保存，再启动主任务。覆盖写盘失败后重试、迟到回调及连续刷新，确认原交付只验收一次。[Loop+ 恢复设计](../design-docs/loop-crash-recovery.md)
 

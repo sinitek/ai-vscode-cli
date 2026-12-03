@@ -12,6 +12,8 @@ import {
   getLoopPlusAdditionalAcceptanceCriteria,
   getLoopPlusDefaultAcceptanceCriteria,
   normalizeLoopPlusAcceptanceCriterionResults,
+  usesLoopPlusAcceptanceCriteria,
+  isLoopPlusAcceptancePolicyVersion,
   LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1,
   LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
   type LoopPlusAcceptanceCriterionResult,
@@ -786,6 +788,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     }
     if (accepted.length !== ids.length || !accepted.every((item, index) => item.eventId === ids[index])) return mismatch();
     const batchPolicyVersion = currentReview.acceptancePolicyVersion ?? LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1;
+    if (accepted.some(item => reviewPolicyVersion(item) !== batchPolicyVersion)) return mismatch();
     const verdicts = acceptanceByEvent(accepted, acceptance, batchPolicyVersion);
     if (verdicts === null) {
       return { ok: false, reason: "invalid_event", followUp: followUp(), view: view() };
@@ -1641,7 +1644,7 @@ function readReview(value: unknown, field: string): LoopPlusReviewItem {
   const acceptanceEvidenceVersion = value.acceptanceEvidenceVersion === undefined
     ? undefined
     : readAcceptanceEvidenceVersion(value.acceptanceEvidenceVersion, `${field}.acceptanceEvidenceVersion`);
-  if (acceptanceEvidenceVersion && acceptancePolicyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+  if (acceptanceEvidenceVersion && !usesLoopPlusAcceptanceCriteria(acceptancePolicyVersion)) {
     invalidSnapshot(`${field}.acceptanceEvidenceVersion`);
   }
   const parsedEventId = parseLoopPlusFinishEventId(eventId);
@@ -1718,7 +1721,7 @@ function readSeenAttempts(value: unknown): LoopPlusSeenAttempt[] {
       && !sameAcceptancePlanKeys(expectedAcceptancePlanKeys, acceptancePlanResults)) {
       invalidSnapshot(`seenAttempts[${index}].acceptancePlanResults`);
     }
-    if (acceptanceEvidenceVersion && acceptancePolicyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION) {
+    if (acceptanceEvidenceVersion && !usesLoopPlusAcceptanceCriteria(acceptancePolicyVersion)) {
       invalidSnapshot(`seenAttempts[${index}].acceptanceEvidenceVersion`);
     }
     if (acceptanceEvidenceVersion && acceptance !== "cancelled"
@@ -2288,10 +2291,6 @@ function outcomeBlocksAcceptancePass(outcome: string | undefined): boolean {
   return outcome === "failed" || outcome === "stopped";
 }
 
-function currentAcceptancePolicy(version: LoopPlusAcceptancePolicyVersion | undefined): boolean {
-  return version === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION;
-}
-
 function recordedAcceptance(
   acceptance: LoopPlusReviewAcceptance,
   options: { promoteUnconfirmedToCompleted?: boolean; dropRepairGuidance?: boolean; repairRequired?: boolean } = {},
@@ -2332,7 +2331,7 @@ export function classifyLoopPlusFailedExecutionAcceptance(
 
 function classifyDecisionEvidence(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
   const declared = input.declaredAcceptance ?? "passed";
-  if (!currentAcceptancePolicy(input.policyVersion) || declared === "cancelled") return recordedAcceptance(declared);
+  if (!usesLoopPlusAcceptanceCriteria(input.policyVersion) || declared === "cancelled") return recordedAcceptance(declared);
   const acceptance = input.checksAllPassed && !outcomeBlocksAcceptancePass(input.outcome) ? "passed" : "failed";
   return recordedAcceptance(acceptance, { dropRepairGuidance: acceptance === "passed" });
 }
@@ -2374,7 +2373,7 @@ function classifyReadyCompletion(input: LoopPlusFailedExecutionAcceptanceInput):
 }
 
 function classifySchedulerSubmission(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlusFailedExecutionAcceptanceEffect {
-  const current = currentAcceptancePolicy(input.policyVersion);
+  const current = usesLoopPlusAcceptanceCriteria(input.policyVersion);
   if (input.bareBatchAcceptance) {
     if (current) return { effect: "invalid_submission" };
     const acceptance = input.declaredAcceptance === "failed" ? "failed" : "passed";
@@ -2464,7 +2463,7 @@ function acceptanceByEvent(
     if (!verdict || verdict.eventId !== eventId) {
       return null;
     }
-    if (policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
+    if (usesLoopPlusAcceptanceCriteria(policyVersion)
       && verdict.acceptancePolicyVersion !== policyVersion) return null;
     if (verdict.acceptance !== "passed" && verdict.acceptance !== "failed" && verdict.acceptance !== "cancelled") {
       return null;
@@ -2475,7 +2474,7 @@ function acceptanceByEvent(
     if (verdict.repairRequired !== undefined && (verdict.repairRequired !== true || verdict.acceptance !== "failed")) return null;
     if (verdict.reviewReport !== undefined && (typeof verdict.reviewReport !== "string" || !verdict.reviewReport.trim())) return null;
     if (verdict.repairGuidance !== undefined && (!verdict.repairGuidance.trim()
-      || verdict.acceptance !== "failed" && policyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION)) return null;
+      || verdict.acceptance !== "failed" && !usesLoopPlusAcceptanceCriteria(policyVersion))) return null;
     const checks = readSnapshotAcceptanceChecks(verdict.checks, "review.checks", policyVersion);
     const planResults = readSnapshotAcceptancePlanResults(verdict.acceptancePlanResults, "review.acceptancePlanResults", policyVersion);
     const expectedAcceptancePlanKeys = readSnapshotAcceptancePlanKeys(
@@ -2491,8 +2490,8 @@ function acceptanceByEvent(
       || acceptanceEvidenceVersion && verdict.acceptance !== "cancelled"
         && (!expectedAcceptancePlanKeys || !planResults || !sameAcceptancePlanKeys(expectedAcceptancePlanKeys, planResults))
       || verdict.acceptance !== "failed" && verdict.repairGuidance
-        && policyVersion !== LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION
-      || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && verdict.acceptance !== "cancelled"
+        && !usesLoopPlusAcceptanceCriteria(policyVersion)
+      || usesLoopPlusAcceptanceCriteria(policyVersion) && verdict.acceptance !== "cancelled"
         && (!checks || checks.length !== LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
           || !LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => checks.some((check) => check.name === name)))) return null;
     const recorded = classifyLoopPlusFailedExecutionAcceptance({
@@ -2583,9 +2582,9 @@ function readSnapshotAcceptanceChecks(
     const name = item.name.trim();
     const criteria = item.criteria === undefined
       ? undefined
-      : normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusDefaultAcceptanceCriteria(name));
+      : normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusDefaultAcceptanceCriteria(name, policyVersion ?? 1));
     if (item.criteria !== undefined && !criteria
-      || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria
+      || usesLoopPlusAcceptanceCriteria(policyVersion) && !criteria
       || criteria && item.passed !== deriveLoopPlusAcceptanceItemPassed(criteria)) invalidSnapshot(field);
     return {
       name,
@@ -2611,9 +2610,9 @@ function readSnapshotAcceptancePlanResults(
     const key = item.key.trim();
     const criteria = item.criteria === undefined
       ? undefined
-      : normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusAdditionalAcceptanceCriteria(key));
+      : normalizeLoopPlusAcceptanceCriterionResults(item.criteria, getLoopPlusAdditionalAcceptanceCriteria(key, policyVersion ?? 1));
     if (item.criteria !== undefined && !criteria
-      || policyVersion === LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION && !criteria
+      || usesLoopPlusAcceptanceCriteria(policyVersion) && !criteria
       || criteria && item.passed !== deriveLoopPlusAcceptanceItemPassed(criteria)) invalidSnapshot(field);
     return {
       key,
@@ -2646,7 +2645,7 @@ function sameAcceptancePlanKeys(
 }
 
 function readAcceptancePolicyVersion(value: unknown, field: string): LoopPlusAcceptancePolicyVersion {
-  if (value === 1 || value === 2) return value;
+  if (isLoopPlusAcceptancePolicyVersion(value)) return value;
   invalidSnapshot(field);
 }
 

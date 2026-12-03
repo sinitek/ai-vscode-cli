@@ -84,3 +84,55 @@ test("Loop+ recovery diagnostics persist with debug logging disabled and keep on
     fs.rmSync(result.home, { recursive: true, force: true });
   }
 });
+
+test("Loop+ provider diagnosis persists its safe cause with debug logging disabled", () => {
+  const diagnosticsPath = path.resolve(__dirname, "../../extensionHost/loopplusclonereviewdiagnostics");
+  const providerPath = path.resolve(__dirname, "../../extensionHost/loopPlusReviewProvider");
+  const result = runLoggerScenario(`
+    logger.setDebugLogging(false);
+    const { CloneReviewDiagnostics } = require(${JSON.stringify(diagnosticsPath)});
+    const diagnostics = new CloneReviewDiagnostics(logger.logLoopPlusCloneReviewDiagnostic, "task-1");
+    diagnostics.record("transport", "provider-message-phase-invalid", 1, 1, 1, undefined, {
+      protocol: "responses", phase: "validate", field: "response.output[type=message].phase",
+      expected: "commentary followed by final answer", actual: "invalid phase sequence", providerCall: 1,
+    });
+    diagnostics.record("transport", "provider-json-invalid", 1, 1, 1, undefined, {
+      protocol: "responses", phase: "parse", field: "response.body", expected: "valid JSON",
+      actual: "PRIVATE_SENTINEL_RESPONSE", providerCall: 2, errorOrigin: "/PRIVATE_SENTINEL/loopPlusReviewProvider.js:1",
+    });
+    const { responseText } = require(${JSON.stringify(providerPath)});
+    const upstream = { type: "error", code: "unsupported_parameter", param: "service_tier", message: "PRIVATE_SENTINEL" };
+    globalThis.fetch = async () => new Response("data: " + JSON.stringify(upstream) + "\\n\\n",
+      { headers: { "content-type": "text/event-stream" } });
+    await require("node:assert/strict").rejects(responseText({ model: "fixture", apiKey: "PRIVATE_SENTINEL" },
+      "PRIVATE_SENTINEL", "low", new AbortController().signal, undefined, (reason, detail) =>
+        diagnostics.record("transport", reason, 3, 2, 1, undefined, { ...detail, providerCall: 2 })));
+    await new Promise((resolve) => setImmediate(resolve));
+  `);
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    const logsDir = path.join(result.home, ".sinitek_cli", "logs");
+    const generalLog = fs.readFileSync(path.join(logsDir, fs.readdirSync(logsDir).find((name) =>
+      name.startsWith("sinitek-cli.") && !name.includes("performance"))!), "utf8");
+    assert.match(generalLog, /loop-plus-clone-review-transport/);
+    assert.match(generalLog, /"reason":"provider-message-phase-invalid"/);
+    assert.match(generalLog, /"expected":"commentary followed by final answer"/);
+    assert.match(generalLog, /"actual":"invalid phase sequence"/);
+    assert.match(generalLog, /"reason":"provider-json-invalid"/);
+    const upstreamLine = generalLog.split("\n").find(line => line.includes('"reason":"provider-bad-request"'));
+    assert.ok(upstreamLine);
+    const entry = JSON.parse(upstreamLine.split(" | ")[1]);
+    assert.ok(entry.taskRef && entry.batch);
+    assert.equal(entry.count, 3);
+    assert.equal(entry.slot, 2);
+    assert.equal(entry.providerDiagnostic.providerCall, 2);
+    assert.equal(entry.providerDiagnostic.protocol, "responses-sse");
+    assert.equal(entry.providerDiagnostic.phase, "stream");
+    assert.equal(entry.providerDiagnostic.expected, "response.completed");
+    assert.equal(entry.providerDiagnostic.providerErrorParam, "service_tier");
+    assert.equal(entry.providerDiagnostic.providerErrorCode, "unsupported_parameter");
+    assert.doesNotMatch(generalLog, /PRIVATE_SENTINEL/u);
+  } finally {
+    fs.rmSync(result.home, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,5 @@
-import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader } from "./loopPlusReviewEvidence";
-import { readBounded, responseText, type SyntheticUpstream } from "./loopPlusReviewProvider";
+import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
+import { readBounded, responseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic, type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -13,6 +13,7 @@ import { TextDecoder } from "node:util";
 import { isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
+import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
 import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
@@ -78,6 +79,54 @@ function requireMatch(ok: unknown, reason = "Unverified Codex review protocol"):
   if (!ok) { throw new Error(reason); }
 }
 
+/** Notifications can precede the turn/start reply on stdio. Deliver output only after both agree. */
+export async function readCodexReviewTurn(frames: AsyncIterator<Record<string, unknown>>, signal: AbortSignal,
+  requestId: number, threadId: string, expected: { input?: string; output: () => string | undefined; onStarted?: () => void }) {
+  let turnId: string | undefined;
+  let acknowledged = false, completed = false, seedInputObserved = false;
+  let final: string | undefined;
+  function matchId(id: unknown) {
+    requireMatch(isCloneReviewId(id) && (turnId === undefined || id === turnId), "Codex review turn identity mismatch");
+    turnId = id;
+  }
+  while (!acknowledged || !completed) {
+    const frame = (await frames.next()).value;
+    requireMatch(frame && !signal.aborted);
+    if (frame.id !== undefined) {
+      requireMatch(frame.id === requestId && !acknowledged, "Unexpected Codex turn/start reply");
+      matchId(record(record(frame.result).turn).id);
+      acknowledged = true;
+      expected.onStarted?.();
+      continue;
+    }
+    if (frame.method !== "item/completed" && frame.method !== "turn/completed") continue;
+    const params = record(frame.params);
+    requireMatch(params.threadId === threadId && !completed, "Unexpected Codex review thread or completion");
+    if (frame.method === "turn/completed") {
+      const turn = record(params.turn);
+      matchId(turn.id);
+      requireMatch(turn.status === "completed" && (expected.input === undefined || seedInputObserved)
+        && final !== undefined && final === expected.output(), "Codex turn did not complete with the relayed reviewer response");
+      completed = true;
+    } else {
+      matchId(params.turnId);
+      const item = record(params.item);
+      if (item.type === "userMessage") {
+        if (expected.input !== undefined) {
+          const content = Array.isArray(item.content) ? item.content.map(record) : [];
+          requireMatch(!seedInputObserved && content.length === 1 && content[0].type === "text" && content[0].text === expected.input);
+          seedInputObserved = true;
+        }
+      } else {
+        requireMatch(item.type === "agentMessage" && typeof item.text === "string" && final === undefined);
+        final = item.text;
+      }
+    }
+  }
+  requireMatch(turnId !== undefined && final !== undefined);
+  return { turnId, text: final };
+}
+
 function modelEvents(model: string, text: string): string {
   const item = { type: "message", id: `msg_${randomUUID()}`, status: "completed", role: "assistant",
     content: [{ type: "output_text", text, annotations: [] }] };
@@ -93,17 +142,50 @@ function modelEvents(model: string, text: string): string {
 }
 
 function verifyUserInput(payload: Record<string, unknown>, prompt: string, model: string, effort: string, seeded: boolean): void {
-  requireMatch(payload.model === model && record(payload.reasoning).effort === effort && Array.isArray(payload.input),
-    "Unexpected relay model, effort or input");
-  const users = payload.input.map(record).filter(item => item.role === "user");
+  const reject = (field: string, expected: string, actual: string): never => {
+    throw new CodexRelayInputError(Object.freeze({
+      protocol: "codex-relay", phase: "relay", field, expected, actual,
+    }));
+  };
+  if (payload.model !== model) reject("request.model", "matches verified model", "mismatch");
+  if (!isRecord(payload.reasoning) || payload.reasoning.effort !== effort) {
+    reject("request.reasoning.effort", "matches verified effort", "mismatch");
+  }
+  const input = Array.isArray(payload.input) ? payload.input : reject("request.input", "array of user messages", "missing or invalid");
+  if (!input.every(isRecord)) reject("request.input[]", "message objects", "invalid item");
+  const users = input.filter((item): item is Record<string, unknown> => isRecord(item) && item.role === "user");
   const content = users.flatMap(user => Array.isArray(user.content) ? user.content : []);
-  const texts = content.map(record);
+  if (!content.every(isRecord)) reject("request.input[role=user].content[]", "content objects", "invalid item");
+  const texts = content as Record<string, unknown>[];
   const supplied = texts.filter(item => item.type === "input_text" && item.text === prompt);
   const hostContext = /^<environment_context>\s*<current_date>\d{4}-\d{2}-\d{2}<\/current_date>\s*<timezone>[^\s<]+<\/timezone>\s*<\/environment_context>$/u;
-  requireMatch(users.length > 0 && users.every(user => Array.isArray(user.content)) && supplied.length === 1
-    && texts.filter(item => item.text === BOOTSTRAP_PROMPT).length === 1
-    && texts.every(item => item.type === "input_text" && (item.text === prompt || (seeded && item.text === BOOTSTRAP_PROMPT) || item.text === "" || (typeof item.text === "string" && hostContext.test(item.text)))),
-  "Unexpected non-frozen context in Codex relay request");
+  const allowedText = (item: Record<string, unknown>) => item.type === "input_text"
+    && (item.text === prompt || (seeded && item.text === BOOTSTRAP_PROMPT) || item.text === ""
+      || (typeof item.text === "string" && hostContext.test(item.text)));
+  if (!users.length || !users.every(user => Array.isArray(user.content))) {
+    reject("request.input[role=user]", "at least one user message with content array", `${users.length} messages`);
+  }
+  if (supplied.length !== 1) reject("request.input[role=user].content", "exactly one frozen prompt", `${supplied.length} matches`);
+  if (texts.filter(item => item.text === BOOTSTRAP_PROMPT).length !== 1 || !texts.every(allowedText)) {
+    reject("request.input[role=user].content[].text", "frozen prompt and approved host context only", "unexpected content");
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function valueKind(value: unknown): string {
+  if (value === undefined) return "missing";
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value === "object" ? "object" : typeof value;
+}
+
+class CodexRelayInputError extends Error {
+  constructor(readonly providerDiagnostic: ProviderResponseDiagnostic) {
+    super("Invalid Codex reviewer relay input");
+  }
 }
 
 function within(signal: AbortSignal, milliseconds: number) {
@@ -178,6 +260,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       let prompt: string | undefined;
       let reportCount = 1;
       let evidenceReader: EvidenceReader | undefined;
+      let evidenceSlot: EvidenceSlot | undefined;
       let answer: string | undefined;
       let relayPhase: "closed" | "seed" | "review" = "closed";
       let stderr = "";
@@ -186,23 +269,80 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       const server = createServer((request, response) => {
         void (async () => {
           let relayFailure: ReviewDiagnosticReason = "relay-input-invalid";
+          let relayDetail: ProviderResponseDiagnostic = {
+            protocol: "codex-relay", phase: "relay", field: "request", expected: "verified reviewer request", actual: "unclassified input failure",
+          };
+          let providerCall = 0;
           try {
-            requireMatch(!closed.aborted && relayPhase !== "closed" && request.method === "POST"
-              && request.url === "/v1/responses" && request.headers.authorization === `Bearer ${token}`);
+            if (closed.aborted) throw new Error("Codex relay was cancelled");
+            if (relayPhase === "closed") {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "relay.phase",
+                expected: "one active request", actual: "closed" });
+            }
+            if (request.method !== "POST" || request.url !== "/v1/responses") {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.method/path",
+                expected: "POST /v1/responses", actual: "unexpected method or path" });
+            }
+            if (request.headers.authorization !== `Bearer ${token}`) {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.authorization",
+                expected: "active reviewer relay token", actual: "missing or mismatched" });
+            }
             const seed = relayPhase === "seed";
             relayPhase = "closed";
             const input = seed ? BOOTSTRAP_PROMPT : prompt;
-            requireMatch(input !== undefined);
-            verifyUserInput(record(JSON.parse(await readBounded(request, WIRE_LIMIT))), input, binding.model, seed ? "none" : effort, !seed);
+            if (input === undefined) {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "review.prompt",
+                expected: "frozen reviewer prompt", actual: "missing" });
+            }
+            let raw: string;
+            try {
+              raw = await readBounded(request, WIRE_LIMIT);
+            } catch (error) {
+              const reason = error instanceof ReviewProviderReadError ? error.failure : "read-failed";
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.body",
+                expected: `at most ${WIRE_LIMIT} bytes of valid UTF-8`, actual: reason });
+            }
+            let payload: unknown;
+            try {
+              payload = JSON.parse(raw);
+            } catch {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.body",
+                expected: "valid JSON object", actual: "invalid-json" });
+            }
+            if (!isRecord(payload)) {
+              throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.body",
+                expected: "JSON object", actual: valueKind(payload) });
+            }
+            verifyUserInput(payload, input, binding.model, seed ? "none" : effort, !seed);
             requireMatch(!closed.aborted);
-            relayFailure = "provider-response-invalid";
-            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, text => responseText(binding, text, effort, closed, options.syntheticUpstream,
-              reason => { relayFailure = reason; }, reportCount), evidenceReader);
+            relayFailure = "provider-unexpected-error";
+            relayDetail = { protocol: "codex-relay", phase: "relay", field: "review.response",
+              expected: "completed reviewer response", actual: "unclassified internal failure" };
+            const ask = (reviewPrompt: string, repairEventId?: string) => {
+              providerCall++;
+              const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
+                relayFailure = reason;
+                relayDetail = Object.freeze({ ...detail, providerCall });
+                if (repairEventId && !closed.aborted) reportDiagnostic?.(reason, undefined, relayDetail);
+              };
+              return responseText(binding, reviewPrompt, effort, closed, options.syntheticUpstream,
+                reportProvider, repairEventId ? 1 : reportCount);
+            };
+            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, ask, evidenceReader, (reason, detail) => {
+              relayFailure = reason;
+              relayDetail = Object.freeze({ ...detail, providerCall });
+            }, evidenceSlot);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));
           } catch (error) {
-            if (!closed.aborted && !signal.aborted) reportDiagnostic?.(relayFailure);
+            if (error instanceof CodexRelayInputError) {
+              relayFailure = "relay-input-invalid";
+              relayDetail = error.providerDiagnostic;
+            } else if (relayFailure === "provider-unexpected-error") {
+              relayDetail = { ...relayDetail, ...exceptionDiagnostic(error), providerCall };
+            }
+            if (!closed.aborted && !signal.aborted) reportDiagnostic?.(relayFailure, undefined, relayDetail);
             options.onRelayError?.(error);
             response.writeHead(400).end();
           }
@@ -302,37 +442,8 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         relayPhase = "seed";
         send({ id: 3, method: "turn/start", params: { threadId: seedId, input: [{ type: "text", text: BOOTSTRAP_PROMPT, text_elements: [] }],
           environments: [], approvalPolicy: "never", model: binding.model, effort: "none", serviceTier: binding.serviceTier } });
-        let seedTurnId: unknown;
-        let seedInputObserved = false;
-        let seedOutputObserved = false;
-        for (;;) {
-          const frame = (await frames.next()).value;
-          requireMatch(frame && !closed.aborted);
-          if (frame.id !== undefined) {
-            requireMatch(frame.id === 3 && seedTurnId === undefined);
-            seedTurnId = record(record(frame.result).turn).id;
-            requireMatch(isCloneReviewId(seedTurnId));
-          } else if (frame.method === "item/completed" || frame.method === "turn/completed") {
-            const params = record(frame.params);
-            requireMatch(params.threadId === seedId);
-            if (frame.method === "item/completed") {
-              const item = record(params.item);
-              if (item.type === "userMessage") {
-                const content = Array.isArray(item.content) ? item.content.map(record) : [];
-                seedInputObserved = content.length === 1 && content[0].type === "text" && content[0].text === BOOTSTRAP_PROMPT;
-              } else {
-                requireMatch(item.type === "agentMessage" && item.text === BOOTSTRAP_RESPONSE && !seedOutputObserved);
-                seedOutputObserved = true;
-              }
-            } else {
-              const turn = record(params.turn);
-              const seedError = turn.error && typeof turn.error === "object" ? record(turn.error) : undefined;
-              requireMatch(turn.id === seedTurnId && turn.status === "completed" && seedInputObserved && seedOutputObserved,
-                `incomplete sanitized fork seed (${String(turn.status)}, ${seedInputObserved}, ${seedOutputObserved}, ${String(seedError?.code)})`);
-              break;
-            }
-          }
-        }
+        const { turnId: seedTurnId } = await readCodexReviewTurn(frames, closed, 3, seedId,
+          { input: BOOTSTRAP_PROMPT, output: () => BOOTSTRAP_RESPONSE });
         probeStage = "thread-seed-history";
         send({ id: 6, method: "thread/turns/list", params: { threadId: seedId, limit: 2, itemsView: "full" } });
         const history = await reply(6);
@@ -380,39 +491,16 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             try {
               prompt = inputPrompt;
               reportCount = count;
+              evidenceSlot = slot;
               evidenceReader = bindEvidenceReader(slot, options.readEvidence);
               relayPhase = "review";
               answer = undefined;
               send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],
                 environments: [], approvalPolicy: "never", model: binding.model, effort, serviceTier: binding.serviceTier } });
-              let turnId: unknown;
-              let final: string | undefined;
-              for (;;) {
-                const frame = (await frames.next()).value;
-                requireMatch(frame && !closed.aborted);
-                if (frame.id !== undefined) {
-                  requireMatch(frame.id === 5 && turnId === undefined);
-                  turnId = record(record(frame.result).turn).id;
-                  requireMatch(isCloneReviewId(turnId));
-                  reviewStage = "review-turn-response";
-                } else if (frame.method === "item/completed" || frame.method === "turn/completed") {
-                  const params = record(frame.params);
-                  requireMatch(params.threadId === sessionId);
-                  if (frame.method === "item/completed") {
-                    const item = record(params.item);
-                    requireMatch(params.turnId === turnId && typeof turnId === "string");
-                    if (item.type === "userMessage") { continue; }
-                    requireMatch(item.type === "agentMessage" && typeof item.text === "string" && final === undefined);
-                    final = item.text;
-                  } else {
-                    const turn = record(params.turn);
-                    requireMatch(turn.id === turnId && turn.status === "completed" && final !== undefined && final === answer,
-                      "Codex turn did not complete with the relayed reviewer response");
-                    yield Buffer.from(final);
-                    return;
-                  }
-                }
-              }
+              const final = await readCodexReviewTurn(frames, closed, 5, sessionId, {
+                output: () => answer, onStarted: () => { reviewStage = "review-turn-response"; },
+              });
+              yield Buffer.from(final.text);
             } catch (error) {
               if (!reviewSignal.aborted && !signal.aborted) reportDiagnostic?.(reviewStage);
               throw error;

@@ -6,14 +6,14 @@
 
 宿主持有调度状态及事件身份；模型只根据宿主给出的当前视图提出动作。验收冻结顺序、真实验收证据、开放验收批次门禁、失败返工和最终完成门禁均须保留。各 CLI 原生会话、结构化输出和工具调用能力继续按各自适配契约处理；公共 Loop+ 层不可假定 CLI 间能力等价。
 
-本文区分当前工作树中已核对的行为与后续方案。`1.10.5` 是未提交、未发布的候选；源码核对及定向测试不是最终验收。验证边界见[在途计划](../.ch/docs/exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)。
+已交付的拒绝诊断、状态示例和协议纠正，以及相应验证边界见[归档计划](../.ch/docs/exec-plans/completed/2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)。
 
 ## 源码核实的现状
 
 - 解析入口为 `src/loopPlusDecision.ts` 的 `parseLoopPlusDecisionWithFeedback`：从代码块或解释文字中提取候选对象，再由 `parseLoopPlusJsonObject` 先尝试标准 JSON，失败后兼容 JSONC 注释和有效值后的尾逗号（参见 `src/shared/jsonObject.ts` 和 `.ch/docs/design-docs/loop-plus-scheduling.md`）。保留这些无损兼容，不猜测、补写或改写业务字段。解析后按 `status` 归一化；拒绝类别为 `format` 或 `validation`。格式诊断可带受控错误码及候选对象内行列，不包含原始回复。
 - `accept.subtasks` 和 `dispatch.subtasks` 的已定位字段错误已有受控原因码、字段及适用的数组索引；不能从历史泛化文案反推具体坏字段。已有的任务归属校验是另一条路径：它检查未关联、指向不存在任务或重复关联，不得为补齐关系伪造失败结论或继承无关修复会话。
 - 主提示在 `src/extensionHost/loopPlusPromptBuilders.ts` 构造，纳入当前验收/报告事件、任务视图、依赖、修复要求、可用额度及工作模式；`src/loopPlusDecisionContract.ts` 按宿主状态投影示例，不等于启用了各 CLI 的原生 schema。
-- 宿主将已映射的状态拒绝归为 `state`，与解析器的 `format`、`validation` 区分。`src/loopPlusProtocolRepair.ts` 将受控修正提示附在新请求上；`src/extensionHost/loopPlusOrchestration.ts` 管理连续拒绝预算和暂停。计数、停止边界及实际日志字段见[调度设计](../.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑)。
+- 宿主将已映射的状态拒绝归为 `state`，与解析器的 `format`、`validation` 区分。`src/loopPlusProtocolRepair.ts` 将受控修正提示附在新请求上；`src/extensionHost/loopPlusOrchestration.ts` 在每次协议纠正前重读调度快照，并管理拒绝计数和停止边界。计数、停止边界及实际日志字段见[调度设计](../.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑)。
 - 普通派发：`src/extensionHost/loopPlusDecisionStrategies.ts` 的 `applyDispatchDecision` 在 `hasCurrentReview` 时拒绝普通 `dispatch`；通常应以 `accept` 按冻结顺序确认整批，并在同一决策中附带适合的后续任务。
 - 一次性验收前窗口：宿主可在首次领取符合条件的新批次时为当前 step 明确设置 `allowDispatchBeforeReview`。`loopPlusOrchestration.ts` 的 `applyDecision` 此时将 `dispatch` 交给 `applyDispatchBeforeReview`，而不是普通派发策略。协议形状为 `dispatch` 加有效的 `nextStepPlan`，不带 `reviewEventId`、`reviewEventIds`、`reviews` 或 `controls`；`reportEventIds` 必须按当前 step 冻结的报告顺序原样确认，无报告时可省略或用空数组。这是输出契约：解析器会拒绝派发携带的验收 ID，但不会因多余的 `reviews` 单独拒绝；宿主拒绝的是归一化后实际存在的控制操作。
 - 窗口内也须符合单次派发上限、可用并发槽和轮次额度，且整份提案经预检均能立即启动。任务须使用新逻辑 ID，不续接已有子任务、不依赖待确认结果，与待验收交付无冲突；预检不通过不得部分派发或消费报告。成功时确认所给报告、保存计划，原冻结验收批次及顺序留给下一决策确认，不重开窗口。`src/loopPlusScheduler.ts` 仍持有实际队列与完成门禁；窗口既不确认验收，也不放宽完成条件。
@@ -114,7 +114,7 @@
 
 ### 阶段 4：带原因码的最小续跑和渐进启用
 
-当前候选在原主任务会话内最多自动请求三次新决策。初始拒绝计为第 1 次失败，不占三个自动请求名额；三次续跑均拒绝时，第 4 次连续拒绝进入 `needs-review`，不再请求下一次，也不是完成或用户停止。暂停保留未确认验收、FIFO 报告、待处理消息和既有调度预留。自动续跑不提升 pending、不重置计数；宿主接受有效决策或准入用户显式继续（有无补充说明均可）后重置。手动请求本身不是自动续跑；其返回的决策再被拒绝才开始新链。停止、已确认取消、释放或完成后不得发起新的协议续跑。
+早期方案在原主任务会话内最多自动请求三次新决策。初始拒绝计为第 1 次失败，不占三个自动请求名额；三次续跑均拒绝时，第 4 次连续拒绝进入 `needs-review`，不再请求下一次，也不是完成或用户停止。暂停保留未确认验收、FIFO 报告、待处理消息和既有调度预留。自动续跑不提升 pending、不重置计数；宿主接受有效决策或准入用户显式继续（有无补充说明均可）后重置。手动请求本身不是自动续跑；其返回的决策再被拒绝才开始新链。停止、已确认取消、释放或完成后不得发起新的协议续跑。现行实现的拒绝计数仅用于观测，每次按最新调度快照纠正，见[调度设计](../.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑)。
 
 新请求只在正常快照和当前可用形状上附加受控类别、原因码、适用字段/候选行列及修正提示，不回灌原始拒绝回复或自由文本理由。诊断日志不含 prompt、回复正文、凭据或本地路径；候选行列用于修正提示而非协议日志字段。续跑不自动 `accept`、`dispatch` 或 `complete`。
 
@@ -126,6 +126,6 @@
 
 ## 顺序、验收与未决问题
 
-阶段 0–2 和阶段 4 的候选交付及验证缺口见在途计划；阶段 3 仍需按 CLI 与平台逐一核实，阶段 4 灰度与观测指标尚未验证。每阶段以 parser、策略、调度器、提示契约和适配器的相关测试为最小回归，再扩大验证。功能清单和 Ontology 随调度契约同步，不替代运行证据。
+阶段 0–2 和阶段 4 的实际交付及验证范围见[归档计划](../.ch/docs/exec-plans/completed/2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md)。每阶段以 parser、策略、调度器、提示契约和适配器的相关测试为最小回归，再扩大验证。功能清单和 Ontology 随调度契约同步，不替代运行证据。
 
 需主审确认：原因码是否作为独立持久字段、prompt 契约 schema 的具体承载形式、各 CLI 当前支持矩阵及观测留存策略。历史首次发生于 1.9.x 的说法仍未证实；需取对应版本源码/提交和脱敏原始故障记录做时间线比对后才能归因。

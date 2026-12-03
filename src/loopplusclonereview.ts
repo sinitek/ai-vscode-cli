@@ -2,13 +2,13 @@ import type { CliName, ThinkingMode } from "./cli/types";
 import { isLoopPlusReviewText, safeDeclaredReviewPath, type LocalReviewFile } from "./loopPlusReviewScope";
 
 import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusAdditionalAcceptanceCriteria, getLoopPlusDefaultAcceptanceCriteria,
-  type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
+  isLoopPlusAcceptancePolicyVersion, type LoopPlusAcceptancePolicyVersion, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
 import type { LoopPlusAcceptReview } from "./loopPlusDecision";
 
-export function cloneReviewDefinitions(groupId: string) {
+export function cloneReviewDefinitions(groupId: string, version?: LoopPlusAcceptancePolicyVersion) {
   const name = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.find(name => name.replace(/ /gu, "-") === groupId);
-  return name ? getLoopPlusDefaultAcceptanceCriteria(name) : getLoopPlusAdditionalAcceptanceCriteria(groupId);
+  return name ? getLoopPlusDefaultAcceptanceCriteria(name, version) : getLoopPlusAdditionalAcceptanceCriteria(groupId, version);
 }
 
 export function supportsLoopPlusCloneReview(cli: CliName): boolean {
@@ -64,7 +64,7 @@ export type CloneReviewSource = Readonly<{
 
 export type CloneReviewMaterial = Readonly<{
   event: CloneReviewEvent;
-  reportPolicyVersion?: 1 | 2;
+  reportPolicyVersion?: LoopPlusAcceptancePolicyVersion;
   priorAcceptanceFailures?: number;
   criteria: readonly Readonly<{ id: string; text: string }>[];
   evidence: readonly (CloneReviewSource & Readonly<{ text: string }>)[];
@@ -73,6 +73,7 @@ export type CloneReviewMaterial = Readonly<{
 export type CloneReviewRequest = Readonly<{
   parentTaskId: string;
   reviewRunId: string;
+  acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   /** A null deadline binds a Codex batch to its owning cancellation signal. */
   expiresAt: number | null;
   route: CloneReviewRoute;
@@ -113,9 +114,10 @@ export type CloneReviewRating = Readonly<{
   passed: boolean; evidenceId: string; finding: string; ids: readonly string[];
 }>;
 
-/** Convert only evidenced V2 outcomes. Omitted observations stay explicitly unverified in the personal report. */
+/** Convert only evidenced outcomes. Omitted observations stay explicitly unverified in the personal report. */
 export function reviewFromCloneReceipt(
   receipt: Pick<CloneReviewReceipt, "eventId" | "checks">, selectedKeys: readonly string[], sources: readonly CloneReviewSource[],
+  version: LoopPlusAcceptancePolicyVersion = 2,
 ): LoopPlusAcceptReview | undefined {
   const groups = new Map(receipt.checks.map(check => [check.criterionId, check]));
   const checks: NonNullable<LoopPlusAcceptReview["checks"]> = [];
@@ -129,7 +131,7 @@ export function reviewFromCloneReceipt(
     if (!group) return;
     groups.delete(groupId);
     const criteria: LoopPlusAcceptanceCriterionResult[] = [];
-    for (const { id, priority } of cloneReviewDefinitions(groupId)) {
+    for (const { id, priority } of cloneReviewDefinitions(groupId, version)) {
       const rating = group.ratings?.find(item => item.ids.includes(id));
       const source = rating && sources.find(item => item.id === rating.evidenceId);
       const detail = rating && source ? `${rating.finding}（${source.file?.path ?? source.id}）` : "冻结材料未确认此项";
@@ -159,7 +161,8 @@ export function sameCloneReviewEvent(left: CloneReviewEvent, right: CloneReviewE
 }
 
 export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenCloneReviewRequest | undefined {
-  const { parentTaskId, reviewRunId, expiresAt, route, events, snapshot, signal } = request;
+  const { parentTaskId, reviewRunId, expiresAt, route, events, snapshot, signal, acceptancePolicyVersion } = request;
+  if (acceptancePolicyVersion !== undefined && !isLoopPlusAcceptancePolicyVersion(acceptancePolicyVersion)) return;
   if (!snapshot || !isCloneReviewId(snapshot.id) || !isCloneReviewId(parentTaskId) || !isCloneReviewId(reviewRunId)
     || (expiresAt === null ? route.cli !== "codex" : !Number.isSafeInteger(expiresAt)) || !isCloneReviewId(route.model) || !isCloneReviewId(route.mainSessionId)
     || !/^[0-9a-f]{64}$/u.test(route.configDigest)
@@ -182,7 +185,8 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
     };
     for (const material of group) {
       const index = materials.length;
-      if (material.reportPolicyVersion !== undefined && ![1, 2].includes(material.reportPolicyVersion)
+      if (material.reportPolicyVersion !== undefined && (!isLoopPlusAcceptancePolicyVersion(material.reportPolicyVersion)
+        || acceptancePolicyVersion !== undefined && acceptancePolicyVersion !== material.reportPolicyVersion)
         || material.priorAcceptanceFailures !== undefined && (!Number.isSafeInteger(material.priorAcceptanceFailures) || material.priorAcceptanceFailures < 0)
         || !sameCloneReviewEvent(material.event, frozenEvents[index])
         || !material.criteria.length || material.criteria.length > MAX_CRITERIA
@@ -208,6 +212,7 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
   }
   return Object.freeze({
     parentTaskId, reviewRunId, expiresAt, events: frozenEvents, signal,
+    ...(acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion }),
     route: Object.freeze({ cli: route.cli, configDigest: route.configDigest, model: route.model,
       thinking: route.thinking, mainSessionId: route.mainSessionId }),
     snapshot: Object.freeze({ id: snapshot.id, materials: Object.freeze(materials) }),
@@ -229,4 +234,6 @@ export function assignCloneReviewMaterials<T>(materials: readonly T[]): readonly
 }
 
 export const receiptValidationReasons = ["receipt-json", "receipt-count", "receipt-identity", "receipt-checks",
-  "receipt-evidence", "receipt-ratings", "receipt-verdict", "receipt-report"] as const;
+  "receipt-evidence", "receipt-ratings", "receipt-verdict", "receipt-report", "receipt-fields", "receipt-size",
+  "receipt-helper-failed", "receipt-repair-provider-failed"] as const;
+export type ReceiptValidationReason = typeof receiptValidationReasons[number];

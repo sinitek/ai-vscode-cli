@@ -123,7 +123,7 @@ $LASTEXITCODE
 
 不传 `--runs` 即默认三轮；若不用 `--report`，从终端读取系统临时目录下的报告位置。成功标准为退出码 `0`、JSON 的 `passed=true`，必要回归无失败/跳过/取消/TODO、`evidence.files` 包含上述五项、三轮 pool 与公共 runner 均通过，且进程退出、stdio 关闭与临时目录删除证据完整。请保留 `.json`、`.log`、`.runner.json` 三份文件；`fullyVerified` 仍须为 `false`，覆盖边界见前述 `notCovered`。若失败，保留失败报告交回排查，不换另一个 CLI 覆盖结果。未显式 `--codex` 时保留默认 CLI 解析；插件实际使用自定义路径时，使用上面的加引号路径方法。
 
-最终源码检测应从实际仓库串行运行 `python3 verify_mac.py`（默认三轮，可用 `--report` 指定全新报告路径），由入口自身执行一次标准构建和必要回归，无需预热 build。共享 `dist/` 在同一阶段必须指定单一构建/验证执行者，其它执行者使用唯一临时副本并保留脚本相对结构。开始及结束记录相关源码、测试与检测脚本指纹；如期间有变化，应明确受影响范围，不能沿用失效结果宣称最终通过。入口自身 Node/Python 回归只验证检测流程及失败边界，不能代替默认三轮平台入口，也不能代替 Windows 本机或真实扩展验收。
+最终源码检测应从实际仓库串行运行 `python3 verify_mac.py`（默认三轮，可用 `--report` 指定全新报告路径），由入口自身执行一次标准构建和必要回归，无需预热 build。共享 `dist/` 在同一阶段必须指定单一构建/验证执行者，其它执行者使用唯一临时副本并保留脚本相对结构。验证记录遵循[测试基线](../TESTING.md)，不额外采集或核对文件指纹，正常并行修改不作为额外补跑的依据。入口自身 Node/Python 回归只验证检测流程及失败边界，不能代替默认三轮平台入口，也不能代替 Windows 本机或真实扩展验收。
 
 旧 `verify_codex_thread_handoff.js` / `verify_codex_thread_handoff_acceptance.js` 仅保留 pool 专项诊断；`verify_codex_runner_unload.js` 为公共 runner 专项诊断。判断此次完整源码修复优先使用统一入口，不能只跑旧脚本。
 

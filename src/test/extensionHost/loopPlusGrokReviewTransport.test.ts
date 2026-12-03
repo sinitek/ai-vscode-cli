@@ -11,7 +11,7 @@ import { installVscodeMock } from "../vscodeMock";
 
 const executable = process.env.GROK_REVIEW_TEST_EXECUTABLE;
 
-test("three native Grok forks send only their frozen inputs and return ordered receipts", { skip: !executable, timeout: 60_000 }, async (t) => {
+test("three native Grok forks isolate a malformed receipt and preserve ordered ratings", { skip: !executable, timeout: 60_000 }, async (t) => {
   installVscodeMock();
   const { GrokInteractiveRunner } = await import("../../interactive/grokRunner");
   const { createGrokReviewTransport, grokReviewRoute } = await import("../../extensionHost/loopPlusGrokReviewTransport");
@@ -55,7 +55,11 @@ test("three native Grok forks send only their frozen inputs and return ordered r
           ratings: [[verdict, "proof", failed ? "返回结果缺少约定字段" : "核对返回契约和边界通过", failed ? ["core_correctness_contracts"] : high]] }] };
       });
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(receipts) } }] }));
+      const output = receipts.map((row: { eventId: string }) => {
+        const broken = row.eventId === "event-1" || (row.eventId === "event-4" && materials.length > 1);
+        return ["buildReceipt " + row.eventId, broken ? '{"unterminated' : JSON.stringify(row), "endReceipt"].join("\n");
+      }).join("\n");
+      res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: output } }] }));
     } catch (error) { errors.push(error); res.writeHead(400).end(); }
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -89,9 +93,11 @@ test("three native Grok forks send only their frozen inputs and return ordered r
   assert.deepEqual(errors, []);
   assert.equal(sessionIds.size, 3);
   assert.equal(sessionIds.has(acpSessionId), false);
-  assert.deepEqual(calls.map(group => group.length), [3, 3, 3]);
+  assert.deepEqual(calls.slice(0, 3).map(group => group.length), [3, 3, 3]);
+  assert.deepEqual(calls.slice(3).map(group => group.join(",")).sort(), ["event-1", "event-4"]);
   assert.equal(result.kind, "reviewed");
-  assert.deepEqual(result.findings.map(f => [f.eventId, f.verdict]), events.map((e, index) => [e.eventId, index ? "pass" : "fail"]));
+  assert.deepEqual(result.findings.map(f => [f.eventId, f.verdict]), events.map((e, index) => [e.eventId, index === 0 ? "fail" : index === 1 ? "inconclusive" : "pass"]));
+  assert.equal(result.findings[1].reason, "receipt-repair-exhausted");
   assert.deepEqual(result.findings[0].checks[0].ratings?.[0].ids, ["core_correctness_contracts"]);
   // Removing the authorized route is enough to invalidate a previously verified transport.
   await writeFile(file, "[models]\ndefault=\"new-route\"\n");

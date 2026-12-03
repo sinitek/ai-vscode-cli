@@ -39,7 +39,7 @@ function failedV2ReviewVerdict(eventId) {
   return {
     eventId,
     acceptance: "failed",
-    acceptancePolicyVersion: 2,
+    acceptancePolicyVersion: 3,
     acceptanceEvidenceVersion: 1,
     repairGuidance: "恢复测试中的交付缺口并复验。",
     checks,

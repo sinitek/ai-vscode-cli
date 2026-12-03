@@ -18,7 +18,7 @@ import type { PromptRunExecutionOptions } from "../../extensionHost/promptExecut
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
 import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../../retiredDepartmentIdentity";
-import { createCompletedLoopSubtaskTabCleanup, resolveCompletedLoopSubtaskTabBinding } from "../../extensionHost/loopSubtaskTabs";
+import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, resolveCompletedLoopSubtaskTabBinding } from "../../extensionHost/loopSubtaskTabs";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { ChatMessage } from "../../webview/types";
 import { installVscodeMock } from "../vscodeMock";
@@ -135,6 +135,7 @@ function createHarness(options: {
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",
     completedLoopSubtaskTabs,
+    loopSubtaskTabStartupTracker: createLoopSubtaskTabStartupTracker(),
     createPerformanceTrace: () => ({
       start: () => () => undefined,
       measure: (_phase: string, operation: () => unknown) => operation(),
@@ -300,6 +301,19 @@ test("preserves the original prompt for replacement sessions and Loop questions"
   const question = createHarness({ cli: "codex", health: "normal", runtime: "interactive", sessionMessages });
   await question.runPrompt({ ...input, loopAsk: true });
   assert.equal(question.dispatched[0]?.input.modelPrompt, input.modelPrompt);
+});
+
+test("Loop+ 交互子任务只在运行登记时通知编排器已启动", async () => {
+  const harness = createHarness({ cli: "codex", health: "normal", runtime: "interactive" });
+  let starts = 0;
+  await harness.runPrompt({
+    displayPrompt: "执行", modelPrompt: "执行", contextTags: [], taskRole: "subtask",
+    loopTaskId: "parent", loopSubtaskId: "worker", loopAttemptId: "lp1-worker", executionCwd: "/work",
+  }, { onStarted: () => { starts++; } });
+  assert.equal(harness.dispatched.length, 1);
+  assert.equal(starts, 0);
+  harness.dispatched[0].executionOptions.onRunRegistered?.();
+  assert.equal(starts, 1);
 });
 
 test("cancelling main work queued behind a question prevents a late CLI start", async () => {

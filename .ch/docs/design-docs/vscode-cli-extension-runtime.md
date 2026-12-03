@@ -20,6 +20,8 @@
 
 Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过缓存读取 `~/.sinitek_cli/settings.json` 与当前工作区对应的 `~/.sinitek_cli/workspace-settings/<workspaceKey>.json`，再通过现有 `PanelState` 回传。刷新不写回配置，工作区覆盖继续独立解析；全局配置保存以磁盘最新文档为基础合并字段，在跨进程锁内原子替换，避免不同 VS Code 窗口的旧缓存覆盖其他字段。工作区偏好更新同样在锁内重读并按字段合并；设置消息按到达顺序完成保存和状态回传。旧 VS Code 应用级通知开关仅在对应全局文件字段缺失时迁移一次。异步状态回包不改写当前聚焦中的设置输入。
 
+面板 provider 在生产组合根创建并持有一个 `createPanelMessageDispatcher` 实例，其单个 Promise tail 仅串行 `updateSetting` 与 `refreshToolSettings`，覆盖动作保存、CLI 切换及状态发布的完成顺序。原动作拒绝仍交回调用者，内部 tail 消费拒绝后继续处理下一项；不同面板实例互不等待，发送、停止、人工回答和状态请求仍独立推进。每条消息保留新建 deps/registry，排队动作启动时才通过 getter 读取当前 CLI、工作区与配置，不保存这些上下文快照。registry 不再维护第二条队列；两参数异步 `handlePanelMessageWithDeps` 保留为单次兼容入口，长期接收方使用显式 dispatcher。
+
 ## Webview 弹窗关闭控件
 
 `renderChatModal`、`renderPanelDialog` 和原生 `dialog` 使用的 `renderModalHeader` 都要求提供关闭控件的 ID 和读屏名称，由共享标题栏生成右上角按钮及 SVG。CLI 配置管理把同一 SVG 路径接入 Ant Design 的 `ConfigProvider` 和确认弹窗入口。只负责退出的操作由关闭控件统一承接，适用的 Escape、焦点恢复和正在提交时的关闭限制由各弹窗处理。
@@ -57,6 +59,7 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 - 同一 CLI + session 在启动时自动归属当前目标 Tab：公共执行入口先停止其它占用任务并关闭重复 Tab（含空闲旧 Tab），交互宿主在异步配置/会话准备前后再次接管，非交互执行也在启动前复核。实际运行绑定与标签绑定同时参与检查；不同 CLI 或会话保持并行，不删除会话历史。同 Tab 的交互重入仍拒绝；停止或关闭未完成则不启动替代调用，保留 `SESSION_RUN_ACTIVE` 门禁。此接管不替代 Codex 底层 HOME + thread 写锁交接。
 - 接管期间复核工作区、目标标签对象与会话绑定；已取消、换绑或被关闭目标的准备流程不能迟到启动。停止旧任务后重新加载消息，保留旧轮停止记录和新轮输入。回归见 `src/test/extensionHost/sessionTabOwnership.test.ts`、`src/test/extensionHost/promptInteractiveRuntime.test.ts` 和 `src/test/session/sessionTabCliSwitch.test.ts`。
 - 运行收尾及 Codex 的迟到 thread/taskList 回调只操作所属 runId。宿主发布完整面板状态后立即校准运行态，并响应 Webview 每分钟的复核。校准按标签和任务身份分别传递主任务运行状态和该标签的 CLI 轮次状态。普通 Loop+ 优先按工作区、标签、CLI 和会话匹配活动主任务，其余沿用现有标签上下文。单轮收尾只清理该轮计时，前台控件与后台标签共同读取主任务运行状态。子任务依据自身执行恢复，迟到的旧任务校准会在标签换绑后被忽略。
+- 新创建的 Loop / Loop+ 子任务标签在启动准备期间保留带父任务/子任务身份的临时运行归属。首次完整面板状态据此投影子任务角色、运行标签和关闭保护；终态消息或调用收尾清理临时归属，实际 runner 接手期间运行状态连续。
 - 轮询响应回传该次请求的 `requestedAt`，避免过期停止结果清除后来启动的运行；完整面板状态随后的宿主主动校准不继承旧轮询时间戳，可以立即清理真实终态。
 - 历史完成摘要只能从最近用户消息之后恢复；新用户消息立即清空旧摘要，真实活跃信号恢复时清除历史完成状态。正常完成仍由 Loop+ adapter 自动关闭子任务 Tab；失败或中断保留诊断，同会话被新 Tab 接管时关闭旧 Tab，诊断仍保存在会话历史，不通过关页伪装成功。回归见 `src/test/extensionHost/promptInteractiveRuntime.test.ts`、`src/test/webview/tabRunStatus.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`。
 - 手动关闭先由 Webview 隐藏标签并屏蔽仍包含该标签的旧快照。宿主接受后发送轻量 `conversationTabClosed`，运行态缓存此时才回收；若拒绝则通过 `conversationTabCloseRejected` 恢复标签。手动关闭把 runner 清理延后到独立事件循环回合，释放时复查引用；自动关闭、所有权接管和重置仍沿用原收尾语义。后台关闭不重选当前会话、不重放正文；活动关闭立即切到回退标签，仍由配置恢复和全量状态校准。运行锁、最后标签保护与磁盘会话保留不变。

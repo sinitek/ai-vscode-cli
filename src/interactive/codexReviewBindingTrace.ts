@@ -1,11 +1,13 @@
 import { performance } from "node:perf_hooks";
 import type { CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
+import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
 
 export const CODEX_REVIEW_BINDING_TIMEOUT_MS = 30_000;
 type Step = "compaction" | "queue" | "probe" | "task-identity" | "task-read" | "tab-context" | "config-path" | "config/read" | "account/read"
   | "config-source" | "getAuthStatus" | "config/value/write" | "provider-identity" | "executable-hash";
 export type BindingTiming = ReturnType<CodexReviewBindingTrace["snapshot"]> & { phase?: "admission" | "start" | "fork" | "confirm" };
-export type BindingReporter<R extends string = CloneReviewBindingDiagnosticReason> = (reason: R, timing?: BindingTiming) => void;
+export type BindingReporter<R extends string = CloneReviewBindingDiagnosticReason> =
+  (reason: R, timing?: BindingTiming, providerDiagnostic?: ProviderResponseDiagnostic) => void;
 
 /** Per refresh. RPCs can overlap and the task identity guard can run many times. */
 export class CodexReviewBindingTrace {

@@ -324,6 +324,43 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
   runner.dispose();
 });
 
+test("DSH adapter routes concurrent replies and leaves no pending request after write or process failure", async () => {
+  const fake = new FakeDsh();
+  const { runner } = createRunner(fake);
+  await runner.start();
+  const captured: Record<string, unknown>[] = [];
+  const mutableFake = fake as unknown as { respond: (message: Record<string, unknown>) => void };
+  const respond = mutableFake.respond.bind(fake);
+  mutableFake.respond = (message) => {
+    if (String(message.method ?? "").startsWith("test/")) captured.push(message);
+    else respond(message);
+  };
+  const requester = runner as unknown as { request(method: string, params: Record<string, unknown>): Promise<unknown> };
+  const first = requester.request("test/first", {});
+  const second = requester.request("test/second", {});
+  assert.deepEqual(captured.map((message) => message.id), [3, 4]);
+
+  fake.send({ jsonrpc: "2.0", id: 999, result: "unknown" });
+  fake.send({ jsonrpc: "2.0", id: captured[1].id, error: { code: -32000, message: "second failed" } });
+  fake.send({ jsonrpc: "2.0", id: captured[1].id, result: "duplicate" });
+  fake.send({ jsonrpc: "2.0", id: captured[0].id, result: "first result" });
+  assert.equal(await first, "first result");
+  await assert.rejects(second, /second failed/);
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+
+  const writeError = new Error("synchronous stdin write failure");
+  const originalWrite = fake.stdin.write.bind(fake.stdin);
+  (fake.stdin as unknown as { write: (...args: unknown[]) => boolean }).write = () => { throw writeError; };
+  await assert.rejects(requester.request("test/write-failure", {}), (error: unknown) => error === writeError);
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+  fake.stdin.write = originalWrite;
+
+  const pending = requester.request("test/pending", {});
+  fake.emit("close", 1, null);
+  await assert.rejects(pending, (error: unknown) => protocolCode(error) === "exited");
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+});
+
 test("DSH runner reassembles split frames and multiline chunks without splitting unicode separators", async () => {
   const fake = new FakeDsh();
   const { runner } = createRunner(fake);

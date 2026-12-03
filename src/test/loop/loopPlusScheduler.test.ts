@@ -60,7 +60,7 @@ function freezeQueuedReviewsAsV1(scheduler: LoopPlusScheduler): LoopPlusSchedule
 
 function v2PassingChecks() {
   return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({ ...criterion, passed: true,
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map((criterion) => ({ ...criterion, passed: true,
       detail: `verified ${criterion.id}` }));
     return { name, passed: true, detail: "all high-priority criteria verified", criteria };
   });
@@ -73,7 +73,7 @@ function v2PassingPlanResults(keys: readonly string[] = []) {
     key,
     passed: true,
     reason: `evidence for ${key}`,
-    criteria: getLoopPlusAdditionalAcceptanceCriteria(key).map((criterion) => ({
+    criteria: getLoopPlusAdditionalAcceptanceCriteria(key, 2).map((criterion) => ({
       ...criterion,
       passed: true,
       detail: `verified ${criterion.id}`,
@@ -83,7 +83,7 @@ function v2PassingPlanResults(keys: readonly string[] = []) {
 
 function schedulerWithMixedReviewPolicies(
   order: readonly string[],
-  versions: Readonly<Record<string, 1 | 2>>,
+  versions: Readonly<Record<string, 1 | 2 | 3>>,
   dependencies: Readonly<Record<string, readonly string[]>> = {},
 ): LoopPlusScheduler {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: order.length });
@@ -94,9 +94,7 @@ function schedulerWithMixedReviewPolicies(
   const snapshot = scheduler.snapshot();
   const queue = [snapshot.currentReview, ...snapshot.reviewQueue].filter((item) => item !== null);
   const bySubtask = new Map(queue.map((item) => {
-    const acceptancePolicyVersion = versions[item.subtaskId] === 1
-      ? LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1
-      : LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2;
+    const acceptancePolicyVersion = versions[item.subtaskId];
     const review = { ...item, acceptancePolicyVersion };
     if (acceptancePolicyVersion === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1) {
       delete review.acceptanceEvidenceVersion;
@@ -160,17 +158,15 @@ test("clone qualification freezes nine of ten FIFO items across restore and reje
   assert.equal(restored.submitReviewBatch(ids.slice(0, 2), "passed").ok, false);
   assert.deepEqual(restored.prepareReviewBatch(4).items.map(({ subtaskId }) => subtaskId), names.slice(0, 9));
   assert.equal(restored.submitReviewBatch(ids, ids.map(eventId => ({ eventId, acceptance: "passed",
-    acceptancePolicyVersion: 2, checks: loopPlusAcceptanceChecksFixture(), expectedAcceptancePlanKeys: [], acceptancePlanResults: [] }))).ok, true);
+    acceptancePolicyVersion: 3, checks: loopPlusAcceptanceChecksFixture(), expectedAcceptancePlanKeys: [], acceptancePlanResults: [] }))).ok, true);
   assert.deepEqual(restored.prepareReviewBatch(4).items.map(item => item.subtaskId), names.slice(9));
 });
 
 test("V2 frozen reviews persist high verdicts and failed suggestions independently across restore", () => {
-  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
-  scheduler.dispatch([spec("policy-v2")]);
-  scheduler.finish({ subtaskId: "policy-v2", attemptId: "policy-v2-1", outcome: "completed" });
+  const scheduler = schedulerWithMixedReviewPolicies(["policy-v2"], { "policy-v2": 2 });
   const batch = scheduler.prepareReviewBatch(1);
   const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map((criterion) => ({
       ...criterion,
       passed: criterion.id !== "extra_coverage",
       detail: `evidence for ${criterion.id}`,
@@ -201,9 +197,7 @@ test("V2 frozen reviews persist high verdicts and failed suggestions independent
 });
 
 test("V2 restore rejects missing selected acceptance keys while preserving empty plans and V1 records", () => {
-  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
-  scheduler.dispatch([spec("selected-reviews")]);
-  scheduler.finish({ subtaskId: "selected-reviews", attemptId: "selected-reviews-1", outcome: "completed" });
+  const scheduler = schedulerWithMixedReviewPolicies(["selected-reviews"], { "selected-reviews": 2 });
   const eventId = scheduler.prepareReviewBatch(1).items[0]!.eventId;
   assert.equal(scheduler.submitReviewBatch([eventId], [{
     eventId,
@@ -241,9 +235,7 @@ test("V2 restore rejects missing selected acceptance keys while preserving empty
     assert.throws(() => createLoopPlusScheduler({ snapshot }), /Invalid Loop\+ scheduler snapshot/, corruption.label);
   }
 
-  const noSelection = createLoopPlusScheduler({ maxConcurrency: 1 });
-  noSelection.dispatch([spec("no-selected-reviews")]);
-  noSelection.finish({ subtaskId: "no-selected-reviews", attemptId: "no-selected-reviews-1", outcome: "completed" });
+  const noSelection = schedulerWithMixedReviewPolicies(["no-selected-reviews"], { "no-selected-reviews": 2 });
   const emptyEventId = noSelection.prepareReviewBatch(1).items[0]!.eventId;
   assert.equal(noSelection.submitReviewBatch([emptyEventId], [{
     eventId: emptyEventId,
@@ -269,9 +261,9 @@ test("V2 restore rejects missing selected acceptance keys while preserving empty
   assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot: legacy }));
 });
 
-test("V2 scheduler derives verdicts from high criteria and preserves failed execution outcomes", () => {
+test("V3 scheduler derives verdicts from high criteria and preserves failed execution outcomes", () => {
   const makeChecks = (failedId?: string) => LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({ ...criterion,
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 3).map((criterion) => ({ ...criterion,
       passed: criterion.id !== failedId, detail: `verified ${criterion.id}` }));
     return { name, passed: criteria.filter((criterion) => criterion.priority === "high").every((criterion) => criterion.passed),
       detail: "high-priority evidence checked", criteria };
@@ -281,8 +273,8 @@ test("V2 scheduler derives verdicts from high criteria and preserves failed exec
     scheduler.dispatch([spec(`verdict-${outcome}`)]);
     scheduler.finish({ subtaskId: `verdict-${outcome}`, attemptId: `verdict-${outcome}-1`, outcome });
     const eventId = scheduler.prepareReviewBatch(1).items[0]!.eventId;
-    const result = scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "failed", acceptancePolicyVersion: 2,
-      repairGuidance: "检查真实执行结果并复验。", checks: makeChecks("extra_coverage"),
+    const result = scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "failed", acceptancePolicyVersion: 3,
+      repairGuidance: "检查真实执行结果并复验。", checks: makeChecks(),
       acceptancePlanResults: [], expectedAcceptancePlanKeys: [] }]);
     assert.equal(result.ok, true, outcome);
     const saved = scheduler.snapshot().seenAttempts[0];
@@ -293,7 +285,7 @@ test("V2 scheduler derives verdicts from high criteria and preserves failed exec
   highFailure.dispatch([spec("high-failure")]);
   highFailure.finish({ subtaskId: "high-failure", attemptId: "high-failure-1", outcome: "completed" });
   const eventId = highFailure.prepareReviewBatch(1).items[0]!.eventId;
-  assert.equal(highFailure.submitReviewBatch([eventId], [{ eventId, acceptance: "passed", acceptancePolicyVersion: 2,
+  assert.equal(highFailure.submitReviewBatch([eventId], [{ eventId, acceptance: "passed", acceptancePolicyVersion: 3,
     repairGuidance: "修复高优先级交付缺口并复验。", checks: makeChecks("required_delivery"),
     acceptancePlanResults: [], expectedAcceptancePlanKeys: [] }]).ok, true);
   assert.equal(highFailure.snapshot().seenAttempts[0]?.acceptance, "failed");
@@ -1903,9 +1895,9 @@ test("撤销验收持久保存原因、保持批次顺序且不放行依赖", ()
   }
   const reason = "最新确认的需求已不再包含这次交付。".repeat(5);
   const verdicts = [
-    { eventId: ids[0], acceptance: "cancelled" as const, acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2, reason },
-    { eventId: ids[1], acceptance: "passed" as const, acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
-      checks: v2PassingChecks(), acceptancePlanResults: [], expectedAcceptancePlanKeys: [] },
+    { eventId: ids[0], acceptance: "cancelled" as const, acceptancePolicyVersion: 3 as const, reason },
+    { eventId: ids[1], acceptance: "passed" as const, acceptancePolicyVersion: 3 as const,
+      checks: loopPlusAcceptanceChecksFixture(), acceptancePlanResults: [], expectedAcceptancePlanKeys: [] },
   ];
   assert.equal(scheduler.submitReviewBatch(ids, verdicts).ok, true);
   assert.equal(scheduler.wait().view.visibleReviewCount, 0);
@@ -2135,12 +2127,30 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
   assert.equal(scheduler.submitReviewBatch([eventId], [{
     eventId,
     acceptance: "passed",
-    acceptancePolicyVersion: 2,
-    checks: v2PassingChecks(),
+    acceptancePolicyVersion: 3,
+    checks: loopPlusAcceptanceChecksFixture(),
     acceptancePlanResults: [],
     expectedAcceptancePlanKeys: [],
   }]).ok, true);
   assert.equal(scheduler.snapshot().seenAttempts[0]?.acceptance, "passed");
   assert.equal(scheduler.snapshot().seenAttempts[0]?.outcome, "completed");
   assert.equal(scheduler.complete().ok, true);
+});
+
+
+test("restored V2 work and new V3 work submit independently with their original schemas", () => {
+  const scheduler = schedulerWithMixedReviewPolicies(["old", "new"], { old: 2, new: 3 });
+  const old = scheduler.prepareReviewBatch(4, undefined, true).items;
+  assert.deepEqual(old.map(item => item.subtaskId), ["old"]);
+  const resumed = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  const verdict = { eventId: old[0].eventId, acceptance: "passed" as const, acceptancePolicyVersion: 2 as const,
+    acceptancePlanResults: [], expectedAcceptancePlanKeys: [] };
+  assert.throws(() => resumed.submitReviewBatch([verdict.eventId], [{ ...verdict, checks: loopPlusAcceptanceChecksFixture() }]), /review.checks/u);
+  assert.equal(resumed.submitReviewBatch([verdict.eventId], [{ ...verdict, checks: v2PassingChecks() }]).ok, true);
+  const next = resumed.prepareReviewBatch(4).items[0];
+  assert.equal(next.acceptancePolicyVersion, 3);
+  assert.equal(resumed.submitReviewBatch([next.eventId], [{ ...verdict, eventId: next.eventId, acceptancePolicyVersion: 3,
+    checks: loopPlusAcceptanceChecksFixture() }]).ok, true);
+  const restored = createLoopPlusScheduler({ snapshot: resumed.snapshot() }).snapshot();
+  assert.deepEqual(restored.seenAttempts.map(item => item.checks?.flatMap(check => check.criteria ?? []).length), [47, 9]);
 });

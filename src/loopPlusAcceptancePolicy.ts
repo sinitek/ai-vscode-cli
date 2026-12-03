@@ -1,8 +1,9 @@
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1 = 1 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 = 2 as const;
-export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2;
+export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3 = 3 as const;
+export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3;
 
-export type LoopPlusAcceptancePolicyVersion = 1 | 2;
+export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3;
 export type LoopPlusAcceptancePriority = "high" | "medium" | "low";
 
 export type LoopPlusAcceptanceCriterionDefinition = {
@@ -19,7 +20,7 @@ export type LoopPlusAcceptanceCriterionResult = {
   detail: string;
 };
 
-const BASELINE_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCriterionDefinition[]>> = {
+const V2_BASELINE_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCriterionDefinition[]>> = {
   "dispatched work": [
     { id: "explicit_requirements", priority: "high", label: "用户与项目明确要求", guidance: "覆盖所有适用于本子任务的明确用户/项目要求；不得降为建议。" },
     { id: "required_delivery", priority: "high", label: "派发交付", guidance: "本子任务目标、范围及必要产物完整，缺失即失败。" },
@@ -81,7 +82,7 @@ const BASELINE_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCrit
   ],
 };
 
-const ADDITIONAL_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCriterionDefinition[]>> = {
+const V2_ADDITIONAL_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCriterionDefinition[]>> = {
   maintainability: [
     { id: "explicit_requirements", priority: "high", label: "明确维护约束", guidance: "满足用户/项目明确的结构、边界与可维护性要求；不得降级。" },
     { id: "safe_maintenance", priority: "high", label: "可安全维护性", guidance: "严重职责边界问题或无法安全维护的问题阻断；没有此类问题需给范围证据。" },
@@ -109,12 +110,59 @@ const ADDITIONAL_CRITERIA: Readonly<Record<string, readonly LoopPlusAcceptanceCr
   ],
 };
 
-export function getLoopPlusDefaultAcceptanceCriteria(name: string): readonly LoopPlusAcceptanceCriterionDefinition[] {
-  return BASELINE_CRITERIA[name] ?? [];
+// Each V3 criterion has one owner across the baseline and all optional reviews.
+type CriteriaTable = Readonly<Record<string, readonly LoopPlusAcceptanceCriterionDefinition[]>>;
+
+const BASELINE_CRITERIA: CriteriaTable = {
+  "dispatched work": [
+    { id: "required_delivery", priority: "high", label: "需求与交付", guidance: "对照本次派发及补充要求，确认承诺的功能、文件和产物齐全。专项要求由对应细则记录。" },
+  ],
+  contracts: [
+    { id: "core_correctness_contracts", priority: "high", label: "行为与调用契约", guidance: "核对改动后的输入、输出、错误行为及受影响调用方的兼容性。" },
+    { id: "data_version_integrity", priority: "high", label: "数据与版本完整性", guidance: "涉及持久化或格式变更时，核对数据完整、旧版本读取及迁移结果。" },
+  ],
+  tests: [
+    { id: "required_verification", priority: "high", label: "必需测试与构建", guidance: "记录明确要求或证明改动所需的测试、构建和检查的范围与实际结果。启动与真实 CLI 另归运行证据。" },
+  ],
+  artifacts: [
+    { id: "explicit_runtime_evidence", priority: "high", label: "运行证据", guidance: "明确要求实际运行或影响启动、集成路径时，核对目标宿主、CLI 或交付产物的实际运行结果。" },
+  ],
+  "unauthorized changes": [
+    { id: "explicit_scope", priority: "high", label: "改动范围", guidance: "核对实际差异是否限于派发范围和必要的配套修改。" },
+    { id: "security_privacy_authorization", priority: "high", label: "安全、隐私与权限", guidance: "核对敏感信息处理、信任边界和权限授予是否符合授权。" },
+  ],
+  "omissions and regressions": [
+    { id: "necessary_performance_usability", priority: "high", label: "关键使用场景回归", guidance: "检查受影响的既有场景和边界，关注实质性能退化或阻断用户完成操作的问题。" },
+    { id: "fifo_recovery_fallback", priority: "high", label: "执行顺序与恢复", guidance: "涉及队列或故障恢复时核对 FIFO、依赖顺序、重试、重启和回退路径。" },
+  ],
+};
+
+const ADDITIONAL_CRITERIA: CriteriaTable = {
+  maintainability: [{ id: "safe_maintenance", priority: "high", label: "维护成本", guidance: "核对模块职责、依赖和重复实现带来的维护风险。" }],
+  performance: [{ id: "resource_efficiency", priority: "high", label: "资源与热点分析", guidance: "按所选专项检查热点、规模增长和资源开销，给出对应分析或测量。" }],
+  ui_aesthetics: [{ id: "interaction_quality", priority: "high", label: "交互体验", guidance: "按所选体验要求检查布局、文案、反馈、键盘焦点及目标宽度下的操作。" }],
+  security: [{ id: "defensive_review", priority: "high", label: "专项防御性审查", guidance: "按所选安全要求深入审查受影响的输入、数据流及防护措施，只记录新增发现或引用已覆盖的证据。" }],
+  other: [{ id: "custom_requirement", priority: "high", label: "自定义审查", guidance: "核对用户填写的专项内容，已由其它细则覆盖的部分直接引用其结论。" }],
+};
+
+export function usesLoopPlusAcceptanceCriteria(version: unknown): version is 2 | 3 {
+  return version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3;
 }
 
-export function getLoopPlusAdditionalAcceptanceCriteria(key: string): readonly LoopPlusAcceptanceCriterionDefinition[] {
-  return ADDITIONAL_CRITERIA[key] ?? [];
+export function isLoopPlusAcceptancePolicyVersion(value: unknown): value is LoopPlusAcceptancePolicyVersion {
+  return value === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1 || usesLoopPlusAcceptanceCriteria(value);
+}
+
+export function getLoopPlusDefaultAcceptanceCriteria(
+  name: string, version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+): readonly LoopPlusAcceptanceCriterionDefinition[] {
+  return (version === 3 ? BASELINE_CRITERIA : V2_BASELINE_CRITERIA)[name] ?? [];
+}
+
+export function getLoopPlusAdditionalAcceptanceCriteria(
+  key: string, version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+): readonly LoopPlusAcceptanceCriterionDefinition[] {
+  return (version === 3 ? ADDITIONAL_CRITERIA : V2_ADDITIONAL_CRITERIA)[key] ?? [];
 }
 
 export function normalizeLoopPlusAcceptanceCriterionResults(
@@ -147,18 +195,22 @@ export function deriveLoopPlusAcceptanceItemPassed(criteria: readonly LoopPlusAc
 export function buildLoopPlusAcceptancePriorityPromptLines(
   defaultCheckNames: readonly string[],
   additionalCheckKeys: readonly string[],
+  version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ): string[] {
   const renderCriteria = (name: string, definitions: readonly LoopPlusAcceptanceCriterionDefinition[]): string =>
     `${name}: ${definitions.map(({ id, priority, label, guidance }) => `${id} [${priority}] ${label} — ${guidance}`).join("; ")}`;
   return [
-    "验收分级策略 V2：每个基线 checks 项和每个已选 acceptancePlanResults 项都必须提供 criteria 数组，逐项填写固定 id、priority、passed 与非空 detail；不得新增、遗漏、重复或改级。detail 必须给出实际证据；不适用需说明范围并给证据，适用但未验证必须 passed=false。",
-    "每项 passed 只由其全部 high 条件决定。任一 high 失败必须使该检查/附加项 passed=false，并使该事件 acceptance=failed；所有 high 通过即该项通过。medium/low 失败只展示为“建议（不阻断）”，不得使该项或事件失败。",
-    "用户或项目明确要求、核心契约、安全与授权、数据完整性、必要验证、恢复/FIFO 与明确要求的宿主启动/真实 CLI 证据始终是 high，不得重分类为建议。不要将缺少证据解释成通过。",
+    `验收分级策略 V${version}：每个基线 checks 项和每个已选 acceptancePlanResults 项都必须提供 criteria 数组，逐项填写固定 id、priority、passed 与非空 detail；不得新增、遗漏、重复或改级。detail 必须给出实际证据；不适用需说明范围并给证据，适用但未验证必须 passed=false。`,
+    ...(version === 3 ? [
+      "每条细则只在所属检查填写一次。任一细则失败即验收失败。组级结论与说明由宿主从细则汇总，同一事件的其它专项可引用已有证据。一般建议有发现时可附在说明中。",
+    ] : [
+      "每项 passed 只由其全部 high 条件决定。任一 high 失败必须使该检查/附加项及事件失败；medium/low 失败只作非阻断建议。",
+    ]),
     "六项基线 criteria：",
-    ...defaultCheckNames.map((name) => renderCriteria(name, getLoopPlusDefaultAcceptanceCriteria(name))),
+    ...defaultCheckNames.map((name) => renderCriteria(name, getLoopPlusDefaultAcceptanceCriteria(name, version))),
     ...(additionalCheckKeys.length ? [
       "所选附加审查 criteria：",
-      ...additionalCheckKeys.map((key) => renderCriteria(key, getLoopPlusAdditionalAcceptanceCriteria(key))),
+      ...additionalCheckKeys.map((key) => renderCriteria(key, getLoopPlusAdditionalAcceptanceCriteria(key, version))),
     ] : []),
     "在 reviews[i].checks 与 reviews[i].acceptancePlanResults 中原样输出以上 criteria 结构；不要只填写聚合 passed。",
   ];

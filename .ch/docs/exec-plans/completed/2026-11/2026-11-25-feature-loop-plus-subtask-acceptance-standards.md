@@ -2,7 +2,7 @@
 
 - 日期：2026-11-25
 - 类型：feature
-- 关联计划：`.ch/docs/exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md`（共同背景为 Loop+ 子任务与主决策交付质量；诊断计划只处理拒绝定位，不改变本计划的验收门禁）
+- 关联计划：`.ch/docs/exec-plans/completed/2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md`（共同背景为 Loop+ 子任务与主决策交付质量；诊断计划只处理拒绝定位，不改变本计划的验收门禁）
 - 状态：completed
 - 负责人：Codex / 人类 / 协作
 - owner：

@@ -10,6 +10,7 @@ import type { PreparedLoopMainExecution } from "./promptRunHandoff";
 
 export type PromptRunExecutionOptions = {
   loopMainDraftSessionId?: string;
+  onRunRegistered?: () => void;
   registerQuestionRun?: (runId: string) => void;
   requireOriginalSession?: boolean;
   prepareOriginalSession?: {

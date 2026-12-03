@@ -76,7 +76,9 @@ export function normalizeLoopAcceptanceChecks(value: unknown): LoopAcceptanceChe
       const name = typeof check.name === "string" && check.name.trim() ? check.name.trim() : "acceptance";
       const criteria = check.criteria === undefined
         ? undefined
-        : normalizeLoopPlusAcceptanceCriterionResults(check.criteria, getLoopPlusDefaultAcceptanceCriteria(name));
+        : normalizeLoopPlusAcceptanceCriterionResults(check.criteria, getLoopPlusDefaultAcceptanceCriteria(name))
+          // Historical completion summaries carry no policy version.
+          ?? normalizeLoopPlusAcceptanceCriterionResults(check.criteria, getLoopPlusDefaultAcceptanceCriteria(name, 2));
       if (check.criteria !== undefined && !criteria) return null;
       return {
         name,

@@ -9,10 +9,10 @@ import {
 } from "../../loopPlusAcceptancePolicy";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 import { normalizeLoopAcceptanceChecks } from "../../loopCompletionFields";
-import { normalizeLoopPlusDecision } from "../../loopPlusDecision";
+import { normalizeLoopPlusDecision, readLoopPlusPersonalReview } from "../../loopPlusDecision";
 import { buildLoopPlusAcceptanceFeedbackSection } from "../../loopPlusAcceptancePlan";
 
-const definitions = getLoopPlusDefaultAcceptanceCriteria("tests");
+const definitions = getLoopPlusDefaultAcceptanceCriteria("tests", 2);
 const valid = definitions.map(({ id, priority }) => ({ id, priority, passed: true, detail: "验证证据" }));
 
 const REQUIRED_HIGH_BY_BASELINE: Readonly<Record<string, readonly string[]>> = {
@@ -40,7 +40,7 @@ const REQUIRED_HIGH_BY_ADDITIONAL: Readonly<Record<string, readonly string[]>> =
 
 test("all built-in and enabled additional checks define required high criteria explicitly", () => {
   for (const name of LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES) {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name);
+    const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2);
     assert.ok(criteria.length > 0, name);
     assert.equal(new Set(criteria.map(({ id }) => id)).size, criteria.length, name);
     for (const id of REQUIRED_HIGH_BY_BASELINE[name] ?? []) {
@@ -48,7 +48,7 @@ test("all built-in and enabled additional checks define required high criteria e
     }
   }
   for (const [key, highIds] of Object.entries(REQUIRED_HIGH_BY_ADDITIONAL)) {
-    const criteria = getLoopPlusAdditionalAcceptanceCriteria(key);
+    const criteria = getLoopPlusAdditionalAcceptanceCriteria(key, 2);
     assert.ok(criteria.length > 0, key);
     assert.equal(new Set(criteria.map(({ id }) => id)).size, criteria.length, key);
     for (const id of highIds) assert.equal(criteria.find((criterion) => criterion.id === id)?.priority, "high", `${key}/${id}`);
@@ -56,7 +56,7 @@ test("all built-in and enabled additional checks define required high criteria e
   }
   const prompt = buildLoopPlusAcceptancePriorityPromptLines(
     LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
-    Object.keys(REQUIRED_HIGH_BY_ADDITIONAL),
+    Object.keys(REQUIRED_HIGH_BY_ADDITIONAL), 2,
   ).join("\n");
   assert.match(prompt, /security_privacy_authorization \[high\]/u);
   assert.match(prompt, /data_version_integrity \[high\]/u);
@@ -67,7 +67,7 @@ test("all built-in and enabled additional checks define required high criteria e
 
 test("every high criterion blocks when failed and incomplete or misgraded criteria are rejected", () => {
   for (const name of LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES) {
-    const checkCriteria = getLoopPlusDefaultAcceptanceCriteria(name);
+    const checkCriteria = getLoopPlusDefaultAcceptanceCriteria(name, 2);
     const allPassed = checkCriteria.map((criterion) => ({ ...criterion, passed: true, detail: "范围证据已核对" }));
     assert.equal(deriveLoopPlusAcceptanceItemPassed(allPassed), true, name);
     assert.equal(normalizeLoopPlusAcceptanceCriterionResults(allPassed, checkCriteria)?.length, checkCriteria.length, name);
@@ -100,7 +100,7 @@ test("completion normalization drops malformed criteria instead of silently acce
 });
 
 test("high criteria control the verdict while failed suggestions remain available", () => {
-  const criteria = getLoopPlusAdditionalAcceptanceCriteria("maintainability").map((definition) => ({
+  const criteria = getLoopPlusAdditionalAcceptanceCriteria("maintainability", 2).map((definition) => ({
     ...definition,
     passed: definition.priority === "high",
     detail: definition.priority === "high" ? "已核对安全维护边界" : "建议统一普通命名",
@@ -114,7 +114,7 @@ test("high criteria control the verdict while failed suggestions remain availabl
 test("V2 parser passes suggestion-only failures and blocks high failures; V1 remains strict-compatible", () => {
   const makeChecks = (failedId?: string) => ["dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions"]
     .map((name) => {
-      const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((definition) => ({
+      const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map((definition) => ({
         ...definition,
         passed: definition.id !== failedId,
         detail: `${definition.id} evidence`,
@@ -130,7 +130,7 @@ test("V2 parser passes suggestion-only failures and blocks high failures; V1 rem
   assert.equal(v2Passed?.acceptance?.passed, true);
   assert.equal(v2Passed?.reviews?.[0]?.checks?.find((check) => check.name === "tests")?.passed, true);
   assert.equal(v2Passed?.reviews?.[0]?.checks?.find((check) => check.name === "tests")?.criteria?.find((criterion) => criterion.id === "extra_coverage")?.passed, false);
-  const additionalCriteria = getLoopPlusAdditionalAcceptanceCriteria("maintainability").map((definition) => ({
+  const additionalCriteria = getLoopPlusAdditionalAcceptanceCriteria("maintainability", 2).map((definition) => ({
     ...definition,
     passed: definition.priority === "high",
     detail: definition.priority === "high" ? "高优先级证据通过" : "建议统一普通命名",
@@ -190,4 +190,44 @@ test("V2 parser passes suggestion-only failures and blocks high failures; V1 rem
     ...["dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions"].map((name) => ({ name, passed: true, detail: "V1 evidence" })),
   ] }] }, { acceptancePolicyVersion: 1 });
   assert.equal(v1?.reviews?.[0]?.checks?.[0]?.criteria, undefined);
+});
+
+
+test("V3 requires nine distinct baseline criteria and one distinct criterion per selected review", () => {
+  const baseline = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.flatMap(name => getLoopPlusDefaultAcceptanceCriteria(name, 3));
+  const extras = Object.keys(REQUIRED_HIGH_BY_ADDITIONAL).flatMap(key => getLoopPlusAdditionalAcceptanceCriteria(key, 3));
+  assert.deepEqual(baseline.map(row => row.id), [
+    "required_delivery", "core_correctness_contracts", "data_version_integrity", "required_verification",
+    "explicit_runtime_evidence", "explicit_scope", "security_privacy_authorization",
+    "necessary_performance_usability", "fifo_recovery_fallback",
+  ]);
+  assert.equal(extras.length, 5);
+  const all = [...baseline, ...extras];
+  assert.equal(new Set(all.map(row => row.id)).size, all.length);
+  assert.equal(new Set(all.map(row => row.label)).size, all.length);
+  assert.ok(all.every(row => row.priority === "high"));
+});
+
+test("compact personal reports derive group evidence once and reject missing, repeated or wrong-version criteria", () => {
+  const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ name,
+    criteria: getLoopPlusDefaultAcceptanceCriteria(name).map(({ id, priority }) => ({ id, priority, passed: true, detail: id + " 已核对" })),
+  }));
+  const report = { reviewEventId: "event", reason: "交付证据已核对", acceptance: "passed", checks };
+  const read = (rows: typeof checks) => readLoopPlusPersonalReview({ ...report, checks: rows }, "event", 3, []);
+  assert.equal(read(checks)?.checks?.[0].detail, checks[0].criteria[0].detail);
+  assert.equal(readLoopPlusPersonalReview(report, "event", 2, []), undefined);
+  assert.equal(read(checks.map((row, i) => i ? row : { ...row, criteria: [] })), undefined);
+  assert.equal(read(checks.map((row, i) => i ? row : { ...row, criteria: [...row.criteria, ...row.criteria] })), undefined);
+  for (const row of checks) {
+    for (const criterion of row.criteria) {
+      criterion.detail = " ";
+      assert.equal(read(checks), undefined, criterion.id);
+      criterion.detail = "检查未通过";
+      criterion.passed = false;
+      assert.equal(read(checks), undefined, criterion.id);
+      const failed = readLoopPlusPersonalReview({ ...report, acceptance: "failed", repairGuidance: "修复后复验" }, "event", 3, []);
+      assert.equal(failed?.checks?.find(check => check.name === row.name)?.passed, false);
+      criterion.passed = true;
+    }
+  }
 });

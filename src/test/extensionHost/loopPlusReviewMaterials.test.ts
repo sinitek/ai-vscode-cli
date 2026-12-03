@@ -5,11 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLoopPlusReviewMaterials } from "../../extensionHost/loopPlusReviewMaterials";
 import { bindEvidenceReader, readWorkspaceEvidence, reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
+import { receiptFieldsTemplate } from "../../extensionHost/loopPlusReviewReceiptFields";
+import { buildCloneReviewReceipt } from "../../extensionHost/loopPlusReviewReceiptHelper";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import type { LoopPlusAttemptRequest } from "../../extensionHost/loopPlusOrchestration";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import { captureReviewOutputScope } from "../../loopPlusReviewScope";
-import type { CloneReviewRoute } from "../../loopplusclonereview";
+import { cloneReviewDefinitions, type CloneReviewRoute, type FrozenCloneReviewRequest, type CloneReviewMaterial } from "../../loopplusclonereview";
 import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 
@@ -207,4 +211,149 @@ test("reviewer requests the communication report before following its workspace 
   }, async (_event, location) => location.root === "communication" ? "请核对 result.log" : "case-738: exit 7");
   assert.equal(prompts.length, 3);
   assert.equal(result, '[{"verdict":"failed"}]');
+});
+
+function reportMaterial(eventId: string, version: 1 | 2 | 3 = 3): CloneReviewMaterial {
+  return { event: { eventId, subtaskId: "sub-" + eventId, attemptId: "attempt-" + eventId }, reportPolicyVersion: version,
+    criteria: [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name })),
+      { id: "security", text: "专项证据" }], evidence: [{ id: "proof", kind: "test", text: "冻结结果" }] };
+}
+
+function reviewSlot(materials: CloneReviewMaterial[]) {
+  const events = materials.map(material => material.event);
+  const request: FrozenCloneReviewRequest = { parentTaskId: "parent", reviewRunId: "run", snapshot: { id: "snapshot", materials },
+    route: { cli: "codex", mainSessionId: "main", configDigest: "a".repeat(64), model: "model", thinking: "low" },
+    expiresAt: null, signal: new AbortController().signal, events };
+  return { request, eventIds: events.map(event => event.eventId), current: () => true };
+}
+
+const quotedEvidence = String.raw`接口返回 {"path":"C:\tmp\x"}，引号与反斜杠均已核对。`;
+
+function reportLines(material: CloneReviewMaterial, failed = false) {
+  const lines = ["acceptance " + (failed ? "failed" : "passed"), "reason " + quotedEvidence];
+  for (const { id } of material.criteria) {
+    const result = failed && id === "contracts" ? "fail" : "pass";
+    if (material.reportPolicyVersion !== 3) lines.push(`${id} ${result} ${quotedEvidence}`);
+    if (material.reportPolicyVersion !== 1) {
+      for (const criterion of cloneReviewDefinitions(id, material.reportPolicyVersion)) {
+        lines.push(`${id}/${criterion.id} ${result} ${quotedEvidence}`);
+      }
+    }
+  }
+  if (failed) lines.push("repairGuidance 修正缺失的返回字段并复验。");
+  return lines.join("\n");
+}
+
+const section = (id: string, fields: string) => ["buildReceipt " + id, fields, "endReceipt"].join("\n");
+
+test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 report through the ordinary validator", async () => {
+  for (const version of [1, 2, 3] as const) {
+    const material = { ...reportMaterial("event", version), priorAcceptanceFailures: 4 };
+    const slot = reviewSlot([material]);
+    const fields = reportLines(material);
+    assert.match(receiptFieldsTemplate(material), /buildReceipt event/u);
+    assert.equal(receiptFieldsTemplate(material).includes("security/"), version !== 1);
+    const output = await reviewWithEvidence("review", async () => section("event", fields), undefined, undefined, slot);
+    const receipt = parseCloneReviewReceipts(slot.request, [material], output)?.[0];
+    assert.equal(receipt?.verdict, "pass");
+    assert.deepEqual(receipt?.report?.checks?.map(check => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
+    assert.equal(receipt.report?.reason, quotedEvidence);
+    assert.equal(receipt.report.acceptancePlanResults?.[0].key, "security");
+    const rejected = buildCloneReviewReceipt(slot.request, material, reportLines(material, true));
+    assert.deepEqual(rejected, { reason: "receipt-fields", field: "requirementGap" });
+    const failedFields = reportLines(material, true) + "\nrequirementGap 缺少字段\nfailedApproach 只改文案\nverification 复验契约";
+    const failed = await reviewWithEvidence("review", async () => section("event", failedFields), undefined, undefined, slot);
+    const review = parseCloneReviewReceipts(slot.request, [material], failed)?.[0].report;
+    assert.equal(review?.acceptance, "failed");
+    assert.equal(review.repairGuidance?.match(/具体修复步骤/gu)?.length, 1);
+    for (const conflict of [{ reviewRunId: "other" }, { report: { reviewEventId: "other" } }]) {
+      assert.equal("reason" in buildCloneReviewReceipt(slot.request, material, JSON.stringify(conflict)), true);
+    }
+  }
+});
+
+test("a malformed middle submission is corrected exactly once with its own evidence and template", async () => {
+  const materials = ["first", "second", "third"].map(id => reportMaterial(id));
+  const slot = reviewSlot(materials);
+  const notes: Array<[string, string, number]> = [];
+  const calls: string[] = [];
+  const output = await reviewWithEvidence("审核\n{}", async (prompt, repair) => {
+    calls.push(prompt);
+    if (calls.length === 1) return JSON.stringify({ readEvidence: materials.map(({ event }) => ({
+      eventId: event.eventId, root: "communication", path: event.eventId + ".md" })) });
+    if (calls.length === 2) return [section("third", reportLines(materials[2])), section("second", '{"unterminated'),
+      section("first", reportLines(materials[0]))].join("\n");
+    assert.equal(repair, "second");
+    assert.match(prompt, /校验原因 receipt-json/u);
+    assert.match(prompt, /second-evidence/u);
+    assert.doesNotMatch(prompt, /first|third/u);
+    return section("second", reportLines(materials[1]));
+  }, async id => id + "-evidence", undefined, { ...slot,
+    onReceiptDiagnostic: (event, reason, attempt) => notes.push([event, reason, attempt]) });
+  assert.deepEqual(parseCloneReviewReceipts(slot.request, materials, output)?.map(r => [r.eventId, r.verdict]),
+    [["first", "pass"], ["second", "pass"], ["third", "pass"]]);
+  assert.deepEqual(notes, [["second", "receipt-json", 0], ["second", "receipt-repair-requested", 0], ["second", "receipt-repair-succeeded", 1]]);
+  assert.equal(calls.length, 3);
+});
+
+test("missing or duplicate submissions retain verified siblings in FIFO and cannot adopt a different attempt on repair", async () => {
+  const materials = ["first", "second", "third"].map(id => reportMaterial(id));
+  const slot = reviewSlot(materials);
+  const repairs: string[] = [];
+  const output = await reviewWithEvidence("审核", async (_prompt, id) => {
+    if (!id) return [section("third", reportLines(materials[2])), section("second", "bad"), section("second", "bad")].join("\n");
+    repairs.push(id);
+    if (id === "first") throw new Error("测试供应商无法完成纠正");
+    return JSON.stringify({ ...materials[1].event, attemptId: "wrong-attempt" });
+  }, undefined, undefined, slot);
+  assert.deepEqual(repairs, ["first", "second"]);
+  const rows = JSON.parse(output);
+  assert.deepEqual(rows.map((r: {eventId: string; verdict: string; reason?: string}) => [r.eventId, r.verdict, r.reason]), [
+    ["first", "inconclusive", "receipt-repair-exhausted"], ["second", "inconclusive", "receipt-repair-exhausted"], ["third", "pass", undefined],
+  ]);
+});
+
+test("a malformed legacy array recovers strictly valid sibling rows by ID and only repairs the broken row", async () => {
+  const materials = ["first", "second", "third"].map(id => reportMaterial(id));
+  const slot = reviewSlot(materials);
+  const rows = materials.map(material => {
+    const result = buildCloneReviewReceipt(slot.request, material, reportLines(material));
+    assert.ok("json" in result);
+    return result.json;
+  });
+  const repairs: string[] = [];
+  const output = await reviewWithEvidence("审核", async (prompt, id) => {
+    if (!id) return "[" + [rows[2], '{"eventId":"second","report":}', rows[0]].join(",") + "]";
+    repairs.push(id);
+    assert.match(prompt, /校验原因 receipt-json/u);
+    assert.doesNotMatch(prompt, /first|third/u);
+    return section(id, "acceptance invalid");
+  }, undefined, undefined, slot);
+  assert.deepEqual(repairs, ["second"]);
+  assert.deepEqual(JSON.parse(output).map((row: { eventId: string; verdict: string }) => [row.eventId, row.verdict]),
+    [["first", "pass"], ["second", "inconclusive"], ["third", "pass"]]);
+});
+
+test("a cancelled slot cannot continue a repair or return a late receipt", async () => {
+  const material = reportMaterial("stale");
+  let current = true, calls = 0;
+  await assert.rejects(reviewWithEvidence("review", async (_prompt, repair) => {
+    calls++;
+    if (repair) current = false;
+    return section("stale", repair ? reportLines(material) : "broken");
+  }, undefined, undefined, { ...reviewSlot([material]), current: () => current }), /验收已失效/u);
+  assert.equal(calls, 2);
+});
+
+test("reports a rejected evidence read with its root and safe exception type", async () => {
+  const answer = JSON.stringify({ readEvidence: [{ eventId: "PRIVATE_SENTINEL_EVENT", root: "communication", path: "PRIVATE_SENTINEL_PATH" }] });
+  const failure = new Error("PRIVATE_SENTINEL_TEXT");
+  const records: Array<{ reason: string; detail: import("../../loopPlusReviewProviderReasons").ProviderResponseDiagnostic }> = [];
+  await assert.rejects(reviewWithEvidence("验收\n{}", async () => answer, async () => { throw failure; },
+    (reason, detail) => records.push({ reason, detail })), error => error === failure);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].reason, "review-evidence-read-failed");
+  assert.equal(records[0].detail.evidenceRoot, "communication");
+  assert.equal(records[0].detail.errorType, "Error");
+  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
 });

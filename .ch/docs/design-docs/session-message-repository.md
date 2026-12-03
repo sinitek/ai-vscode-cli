@@ -42,7 +42,9 @@ Repository 不接受任意外部 Set/WeakSet，也不将集合暴露给 lifecycl
 
 生命周期的 `pruneChatMessages` 继续检查 Tab/CLI/session 精确匹配、id+content 快照、用户消息、应保护的最终答复、活动消息及运行引用。持久化失败立即回执错误，原 stored/live/primary/runtime 数组和活动索引不动。写成功后由 lifecycle 原地压缩全部目标数组、记录来源、更新缓存及活动索引，再回执。Repository 不接管授权或 UI。
 
-草稿绑定和本地会话迁移仍由 lifecycle 创建合并数组，显式调用 `inheritPruning`。保存时来源传播到会话键和规范化结果，磁盘标记由 sessionStore 原有 JSON 格式写入，重启读取后继续阻止 transcript 复活。没有额外序列化格式或裁剪业务规则副本。
+草稿绑定仍由 lifecycle 创建合并数组，并通过 repository 的 `inheritPruning` 保留草稿来源。local→target 会话迁移及 superseding-session 查找由 lifecycle 构造时只创建一次的 `SessionMigrationService` 执行；service 使用同一个 `SessionMessageRepository` 的 `inheritPruning`，不创建另一个 repository、controller 或缓存。每次迁移仍通过 repository 闭包在操作时读取当前 workspace，而不是在构造时固定 workspace。
+
+迁移事务顺序保持为：读取 local 与 target 消息 → `mergeSessionMessages(target, local)` → 从两个输入数组继承 pruning provenance → 保存合并后的 target 消息 → 合并 target/local session records（或把 local record 转为 target id）并移除 local record → 若当前 CLI session 指向 local 则更新当前 session → 替换 Tab session 引用 → 替换 runtime session 引用 → 删除 local 消息、缓存及映射等 artifacts → 持久化 session store → 按选项通知 panel → 发出 `session-local-promoted` essential log。service 只拥有迁移/repair 顺序，Tab 草稿绑定、生命周期 Facade 的其它职责和 repository 私有裁剪集合仍在各自原有边界内。保存时裁剪来源继续沿现有会话键和规范化结果传播，磁盘标记由 sessionStore 原有 JSON 格式写入，重启读取后继续阻止 transcript 复活；没有额外序列化格式或裁剪业务规则副本。
 
 ## 兼容性证据与限制
 

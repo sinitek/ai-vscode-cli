@@ -23,6 +23,26 @@ export function usesCompletedLoopSubtaskTabCleanup(_task: Pick<LoopTaskRecord, "
   return true;
 }
 
+export function createLoopSubtaskTabStartupTracker() {
+  const startingSubtasksByTabId = new Map<string, { taskId: string; subtaskId: string }>();
+  return {
+    markStarting(tabId: string, identity: { taskId: string; subtaskId: string }): void {
+      if (tabId.trim() && identity.taskId.trim() && identity.subtaskId.trim()) {
+        startingSubtasksByTabId.set(tabId, identity);
+      }
+    },
+    isStarting(tabId: string | null): boolean {
+      return typeof tabId === "string" && startingSubtasksByTabId.has(tabId);
+    },
+    getIdentity(tabId: string): { taskId: string; subtaskId: string } | null {
+      return startingSubtasksByTabId.get(tabId) ?? null;
+    },
+    clear(tabId: string | null): void {
+      if (typeof tabId === "string") startingSubtasksByTabId.delete(tabId);
+    },
+  };
+}
+
 export function resolveCompletedLoopSubtaskTabBinding(
   task: Pick<LoopTaskRecord, "id" | "workspaceKey"> | null,
   workspaceKey: string,

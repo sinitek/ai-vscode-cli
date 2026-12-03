@@ -8,6 +8,7 @@ import {
   type LoopPlusMainRequest,
   type LoopPlusOrchestrationCloneReview,
 } from "../../extensionHost/loopPlusOrchestration";
+import { reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import { buildLoopPlusMainModelPrompt } from "../../extensionHost/loopPlusPromptBuilders";
 import { LoopPlusCloneReviewIntegration, type LoopPlusCloneReviewGate } from "../../extensionHost/loopplusclonereviewintegration";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
@@ -162,6 +163,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "timeoutMs"> & {
     brokenSlot?: string;
     finalReports?: boolean;
+    malformedReportFor?: string;
     policyVerdict?: (event: CloneReviewMaterial["event"]) => CloneReviewVerdict;
     decisionSubtaskMax?: () => number;
     saved?: LoopTaskRecord;
@@ -228,6 +230,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   const reviewers: Array<{ signal: AbortSignal; disposed: boolean }> = [];
   const parallelReviewChanges: boolean[] = [];
   const responses = deferred<void>();
+  const mainRequested = deferred<void>();
   let activeRoute = { ...route, cli: record.cli };
   let completedResponses = 0;
   const host = createLoopPlusOrchestrationHost({
@@ -256,6 +259,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     runMain(request) {
       const response = deferred<string | null>();
       mainCalls.push({ request, respond: response.resolve });
+      mainRequested.resolve();
       const interrupted = options.interruptFirstMain && mainCalls.length === 1;
       return { promise: response.promise, abort: () => response.resolve(null), hasStarted: () => true,
         wasUnexpectedlyInterrupted: () => !!interrupted, getInterruptedNativeSessionId: () => route.mainSessionId };
@@ -277,7 +281,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
         if (mode === "missing-material") return undefined;
         const frozenInput = snapshot(input, !!options.policyVerdict);
         return options.finalReports ? { ...frozenInput, materials: frozenInput.materials.map(material => ({ ...material,
-          reportPolicyVersion: 2, priorAcceptanceFailures: material.event.subtaskId === options.priorFailuresFor ? 4 : 0 })) } : frozenInput;
+          reportPolicyVersion: 3, priorAcceptanceFailures: material.event.subtaskId === options.priorFailuresFor ? 4 : 0 })) } : frozenInput;
       },
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
@@ -290,7 +294,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
           return {
             sessionId: `clone-session-${reviewers.length}`, route: currentRoute, confinement: "frozen-input-only/no-writes",
             lifecycle: "fresh-ephemeral", approvals: "never",
-            async *finalResponse(prompt) {
+            async *finalResponse(prompt, _signal, _count, slot) {
               const input = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
               const { materials, ...binding } = input as {
                 materials: CloneReviewMaterial[]; parentTaskId: string; reviewRunId: string; snapshotId: string;
@@ -300,7 +304,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
               if (materials.some(({ event }) => event.subtaskId === options.brokenSlot)) { yield Buffer.from("[]"); return; }
               if (options.finalReports) {
                 assert.match(prompt, /最终个人验收报告/u);
-                yield Buffer.from(JSON.stringify(materials.map(({ event, priorAcceptanceFailures }) => {
+                const reports = materials.map(({ event, priorAcceptanceFailures }) => {
                   const failed = options.policyVerdict?.(event) === "fail";
                   const reason = failed ? "冻结交付缺少可复验的契约结果" : "交付满足本项派发与全部必要检查";
                   return { ...event, ...binding, report: { reviewEventId: event.eventId, acceptance: failed ? "failed" : "passed", reason,
@@ -308,7 +312,17 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
                     acceptancePlanResults: [], ...(failed ? { repairGuidance: "补上契约用例并交付复验结果。" } : {}),
                     ...(failed && priorAcceptanceFailures ? { repairAnalysis: { requirementGap: "四次交付均缺少目标字段。",
                       failedApproach: "先前只调整了提示文案。", verification: "执行契约用例并核对字段。" } } : {}) } };
-                })));
+                });
+                if (options.malformedReportFor) {
+                  const reply = await reviewWithEvidence(prompt, async (_prompt, repairEventId) => {
+                    if (repairEventId) return ["buildReceipt " + repairEventId, "acceptance failed", "endReceipt"].join("\n");
+                    return reports.map(row => ["buildReceipt " + row.eventId,
+                      row.subtaskId === options.malformedReportFor ? '{"broken"' : JSON.stringify(row), "endReceipt"].join("\n")).join("\n");
+                  }, undefined, undefined, slot);
+                  yield Buffer.from(reply);
+                } else {
+                  yield Buffer.from(JSON.stringify(reports));
+                }
                 return;
               }
               if (options.policyVerdict) {
@@ -344,7 +358,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   await until(() => mainCalls.length > 0 || (options.recovered || options.deliveriesOnly || options.finalReports) === true && reviewers.length === 3, "main request or recovered reviewers");
   return {
     host, taskId, run, mainCalls, attempts, notices, frozen, reviewers, responses, eventIds, reportEventId, parallelReviewChanges,
-    diagnosticRecords, verdictWrites,
+    diagnosticRecords, verdictWrites, mainRequested: mainRequested.promise,
     record: () => record, state: () => record.loopPlus as LoopPlusSchedulerSnapshot, completedResponses: () => completedResponses,
     changeRoute: (next: CloneReviewRoute) => { activeRoute = next; },
     stop: () => host.stopParent(taskId),
@@ -970,6 +984,25 @@ test("only a slot without a formal report goes to ordinary review, siblings are 
   const notice = JSON.parse(request.modelPrompt.match(/并行验收已完成[^\n]+\n([^\n]+)/u)![1]);
   assert.deepEqual(notice.map((row: { subtaskId: string }) => row.subtaskId), ["delta", "gamma", "epsilon"]);
   assert.equal(env.state().seenAttempts.filter(row => row.parallelReviewed).length, 3);
+});
+
+test("one exhausted receipt in a two-delivery slot hands only that attempt to ordinary review", { timeout: 10_000 }, async t => {
+  const env = await hostFixture("verified", { finalReports: true, deliveriesOnly: true, malformedReportFor: "alpha", policyVerdict: () => "pass" });
+  t.after(env.stop);
+  env.responses.resolve();
+  await env.mainRequested;
+  const [main] = env.mainCalls;
+  assert.deepEqual(main.request.reviewEventIds, [env.eventIds[1]]);
+  assert.deepEqual(env.state().seenAttempts.filter(row => row.parallelReviewed).map(row => row.subtaskId), ["beta", "delta", "gamma", "epsilon"]);
+  assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, [{ eventIds: [env.eventIds[1]], reason: "receipt-repair-exhausted" }]);
+  const details = env.diagnosticRecords.filter(entry => entry.eventRef);
+  assert.deepEqual(details.map(item => [item.reason, item.repairAttempt]), [
+    ["receipt-json", 0], ["receipt-repair-requested", 0], ["receipt-fields", 1], ["receipt-repair-exhausted", 1],
+  ]);
+  assert.equal(new Set(details.map(item => item.eventRef)).size, 1);
+  assert.ok(details[0].receiptFormat?.position?.column);
+  assert.equal(details[2].receiptField, "reason");
+  assert.doesNotMatch(JSON.stringify(details), /alpha|broken/u);
 });
 
 test("a reviewer can issue a fifth failed report with analysis and launch the original repair without a main verdict", async t => {

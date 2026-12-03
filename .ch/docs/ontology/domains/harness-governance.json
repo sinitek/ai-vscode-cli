@@ -1,7 +1,7 @@
 {
   "$schema": "../ontology.schema.json",
   "version": "1.0.0",
-  "as_of": "2026-10-02",
+  "as_of": "2026-12-03",
   "domain": {
     "id": "harness-governance",
     "name": "Harness 治理",
@@ -165,6 +165,18 @@
     }
   ],
   "rules": [
+    {
+      "id": "harness.rule.verification_without_file_fingerprints",
+      "name": "验证留证不要求文件指纹",
+      "description": "验证记录保留实际命令、范围和结果，不要求保存或比对源码、测试及脚本的开始/结束指纹；正常并行修改不作为额外补跑的依据。",
+      "aliases": ["结束指纹", "文件指纹", "验证留证", "并行修改"],
+      "status": "active",
+      "applies_to": ["harness.agent_rules"],
+      "source_refs": [
+        {"path": ".ch/docs/TESTING.md", "anchor": "当前定位"},
+        {"path": ".ch/docs/runbooks/local-development.md", "anchor": "Loop+/Codex 一键修复检测（macOS / Windows）"}
+      ]
+    },
     {
       "id": "harness.rule.tasklist_format",
       "name": "Tasklist 格式固定",

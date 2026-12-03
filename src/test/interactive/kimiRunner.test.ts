@@ -410,6 +410,43 @@ function assistantTextUpdate(text: string): Record<string, unknown> {
   };
 }
 
+test("Kimi adapter routes concurrent replies and leaves no pending request after write or process failure", async () => {
+  const fake = new FakeKimi();
+  const { runner } = createRunner(fake);
+  await runner.start();
+  const captured: Record<string, unknown>[] = [];
+  const mutableFake = fake as unknown as { respond: (message: Record<string, unknown>) => void };
+  const respond = mutableFake.respond.bind(fake);
+  mutableFake.respond = (message) => {
+    if (String(message.method ?? "").startsWith("test/")) captured.push(message);
+    else respond(message);
+  };
+  const requester = runner as unknown as { request(method: string, params: Record<string, unknown>): Promise<unknown> };
+  const first = requester.request("test/first", {});
+  const second = requester.request("test/second", {});
+  assert.deepEqual(captured.map((message) => message.id), [3, 4]);
+
+  fake.send({ jsonrpc: "2.0", id: 999, result: "unknown" });
+  fake.send({ jsonrpc: "2.0", id: captured[1].id, error: { code: -32000, message: "second failed" } });
+  fake.send({ jsonrpc: "2.0", id: captured[1].id, result: "duplicate" });
+  fake.send({ jsonrpc: "2.0", id: captured[0].id, result: "first result" });
+  assert.equal(await first, "first result");
+  await assert.rejects(second, /second failed/);
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+
+  const writeError = new Error("synchronous stdin write failure");
+  const originalWrite = fake.stdin.write.bind(fake.stdin);
+  (fake.stdin as unknown as { write: (...args: unknown[]) => boolean }).write = () => { throw writeError; };
+  await assert.rejects(requester.request("test/write-failure", {}), (error: unknown) => error === writeError);
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+  fake.stdin.write = originalWrite;
+
+  const pending = requester.request("test/pending", {});
+  fake.emit("close", 1, null);
+  await assert.rejects(pending, /exited/i);
+  assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
+});
+
 test("Kimi preserves UTF-8 split across NDJSON chunks with an adjacent notification", async (t) => {
   const fake = new FakeKimi();
   const first = "你好🌙";
@@ -842,7 +879,7 @@ for (const ending of ["cancel", "dispose", "exit", "error", "bad-stop", "timeout
     sendCompactionText(fake, "Compaction completed.");
     await tick();
     assert.equal(runner.isReusable(), false);
-    assert.equal((runner as unknown as { pending: Map<string, unknown> }).pending.size, 0);
+    assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
     assert.equal((runner as unknown as { compaction: unknown }).compaction, null);
   });
 }
@@ -893,7 +930,7 @@ test("Kimi cancellation during initialization or command discovery leaves no pen
     fake.advertiseCommands(SESSION_ID);
     await tick();
     assert.equal(fake.methods().includes("session/prompt"), false);
-    assert.equal((runner as unknown as { pending: Map<string, unknown> }).pending.size, 0);
+    assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
     assert.equal((runner as unknown as { compaction: unknown }).compaction, null);
   }
 });

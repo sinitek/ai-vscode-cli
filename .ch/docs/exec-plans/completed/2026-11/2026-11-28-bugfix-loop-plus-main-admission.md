@@ -3,7 +3,7 @@
 - 日期：2026-11-28
 - 类型：bugfix
 - 状态：completed
-- 关联计划：`.ch/docs/exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md` 跟踪决策解析和协议恢复。本计划处理主调用进入该协议之前的执行边界。
+- 关联计划：`.ch/docs/exec-plans/completed/2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md` 跟踪决策解析和协议恢复。本计划处理主调用进入该协议之前的执行边界。
 
 ## 背景与目标
 

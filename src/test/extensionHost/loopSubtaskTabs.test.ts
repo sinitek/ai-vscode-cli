@@ -1,8 +1,19 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { createCompletedLoopSubtaskTabCleanup, findRunningLoopSubtaskConversationTabId, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
+import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { LoopTaskRecord } from "../../loopTaskStore";
+
+test("tracks subtask tabs as busy until startup is handed off or terminated", () => {
+  const startup = createLoopSubtaskTabStartupTracker();
+  assert.equal(startup.isStarting("subtask-tab"), false);
+  startup.markStarting("subtask-tab", { taskId: "task", subtaskId: "subtask" });
+  assert.equal(startup.isStarting("subtask-tab"), true);
+  assert.deepEqual(startup.getIdentity("subtask-tab"), { taskId: "task", subtaskId: "subtask" });
+  assert.equal(startup.isStarting(null), false);
+  startup.clear("subtask-tab");
+  assert.equal(startup.isStarting("subtask-tab"), false);
+});
 
 test("finds the newest active tab by parent and subtask identity across CLIs", () => {
   const tabs: ConversationTabRecord[] = [

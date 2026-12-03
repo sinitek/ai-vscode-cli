@@ -3,7 +3,7 @@
 - 日期：2026-12-01
 - 类型：bugfix
 - 状态：completed
-- 关联计划：`../../active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md`（协议分类与诊断）
+- 关联计划：`../2026-11/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md`（协议分类与诊断）
 
 ## 目标与边界
 

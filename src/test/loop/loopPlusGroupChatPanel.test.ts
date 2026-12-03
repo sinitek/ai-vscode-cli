@@ -34,7 +34,7 @@ import {
 import {
   deriveLoopPlusAcceptanceItemPassed,
   getLoopPlusDefaultAcceptanceCriteria,
-  LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+  LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 } from "../../loopPlusAcceptancePolicy";
 import { buildLoopBlockerSummary, LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 
@@ -91,12 +91,12 @@ function submitV2Review(
 ): ReturnType<LoopPlusScheduler["submitReviewBatch"]> {
   const review = scheduler.snapshot().currentReview;
   assert.equal(review?.eventId, eventId);
-  assert.equal(review?.acceptancePolicyVersion, LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2);
+  assert.equal(review?.acceptancePolicyVersion, LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION);
   if (acceptance === "cancelled") {
     return scheduler.submitReviewBatch([eventId], [{
       eventId,
       acceptance,
-      acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+      acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
       reason: options.reason ?? "用户取消旧需求",
     }]);
   }
@@ -124,7 +124,7 @@ function submitV2Review(
   return scheduler.submitReviewBatch([eventId], [{
     eventId,
     acceptance,
-    acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+    acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
     acceptanceEvidenceVersion: review.acceptanceEvidenceVersion,
     checks,
     acceptancePlanResults: [],

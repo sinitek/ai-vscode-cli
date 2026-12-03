@@ -300,6 +300,7 @@ function createOneShotRuntimeHarness(options: {
 
 test("one-shot runtime host completes a successful OpenCode run", async () => {
   const harness = createOneShotRuntimeHarness();
+  const replies: string[] = [];
   const stdout = `${JSON.stringify({
     type: "text",
     sessionID: "ses_success",
@@ -311,7 +312,8 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
     handlers.onExit(0);
   }), async () => {
     await harness.host.runPromptOneShot(
-      { displayPrompt: "complete this", modelPrompt: "complete this", contextTags: ["ctx"] },
+      { displayPrompt: "complete this", modelPrompt: "complete this", contextTags: ["ctx"],
+        onLoopPlusAssistantReply: (content) => replies.push(content) },
       { tabId: "tab-1", cli: "opencode", sessionId: null },
     );
   });
@@ -325,6 +327,7 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
   const assistantMessage = harness.messages.find((message) => message.role === "assistant");
   assert.ok(assistantMessage);
   assert.equal(assistantMessage.content, "[final_answer] completed");
+  assert.deepEqual(replies, ["[final_answer] completed"]);
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
 });
 

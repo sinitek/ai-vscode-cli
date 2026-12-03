@@ -848,7 +848,7 @@ for (const changed of ["plan", "durable-batch", "version-at-write"] as const) {
       assert.ok(authoritative.submitReviewBatch(ids, ids.map((eventId) => ({
         eventId,
         acceptance: "passed" as const,
-        acceptancePolicyVersion: 2 as const,
+        acceptancePolicyVersion: 3 as const,
         acceptanceEvidenceVersion: 1 as const,
         checks: loopPlusAcceptanceChecksFixture(),
         acceptancePlanResults: [],

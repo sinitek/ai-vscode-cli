@@ -38,21 +38,42 @@ async function until(label, fn, ms = 30000) {
   }
   throw new Error("Timed out waiting for " + label);
 }
-function events(reply, selectedModel, tier) {
-  const item = { id: "msg_" + randomUUID(), type: "message", role: "assistant", phase: "final_answer", status: "completed",
-    content: [{ type: "output_text", text: reply, annotations: [] }] };
+function events(reply, selectedModel, tier, phases = ["final_answer"]) {
+  const output = phases.map((phase, index) => ({
+    id: "msg_" + randomUUID(), type: "message", role: "assistant", phase, status: "completed",
+    content: [{ type: "output_text", text: index === phases.length - 1 ? reply : "正在核对冻结材料。", annotations: [] }],
+  }));
   const response = { id: "resp_" + randomUUID(), object: "response", model: selectedModel, status: "completed",
-    ...(tier ? { service_tier: tier } : {}), output: [item], usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } };
+    ...(tier ? { service_tier: tier } : {}), output, usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } };
   return [
     { type: "response.created", response: { ...response, status: "in_progress", output: [] } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, content: [], status: "in_progress" } },
-    { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: reply },
-    { type: "response.output_item.done", output_index: 0, item },
+    ...output.flatMap((item, output_index) => [
+      { type: "response.output_item.added", output_index, item: { ...item, content: [], status: "in_progress" } },
+      { type: "response.output_text.delta", item_id: item.id, output_index, content_index: 0, delta: item.content[0].text },
+      { type: "response.output_item.done", output_index, item },
+    ]),
     { type: "response.completed", response },
   ];
 }
 
 const frame = event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n";
+
+function reviewFields(material, missingEvidence) {
+  const { event, criteria, reportPolicyVersion } = material;
+  const fields = ["buildReceipt " + event.eventId, "acceptance " + (missingEvidence ? "failed" : "passed"),
+    missingEvidence ? "reason 缺少规定的测试输出。" : 'reason 已核对提交记录中的 "通过" 标记。'];
+  for (const group of criteria) {
+    const fail = missingEvidence && group.id === "tests";
+    if (reportPolicyVersion !== 3) fields.push(group.id + (fail ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
+    if (reportPolicyVersion !== 1) {
+      for (const criterion of group.policy) {
+        fields.push(group.id + "/" + criterion.id + (fail && criterion.priority === "high" ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
+      }
+    }
+  }
+  if (missingEvidence) fields.push("repairGuidance 运行契约测试并提交命令、退出码和实际输出。");
+  return [...fields, "endReceipt"].join("\n");
+}
 
 function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, mixed, missingEvidence, recoverNextBatch, evidenceCodes) {
   const { createLoopPlusScheduler } = require(path.join(candidate, "dist/loopPlusScheduler"));
@@ -133,6 +154,7 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
 async function run() {
   const [archive, destination] = process.argv.slice(2, 4).map(value => path.resolve(value));
   const freshLive = process.argv.includes("--fresh-live");
+  const reviewPhases = process.argv.includes("--review-phases");
   const recoverNextBatch = process.argv.includes("--recover-next-batch");
   const live = freshLive || process.argv.includes("--live-review");
   const observationMs = live ? 600_000 : 45_000;
@@ -159,7 +181,7 @@ async function run() {
   for (const dir of [workspace, home, userData, extensions, codexDir, path.join(root, "tmp"), destination]) fs.mkdirSync(dir, { recursive: true });
   const env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", SHELL: "/bin/zsh", USER: process.env.USER,
     HOME: home, USERPROFILE: home, TMPDIR: path.join(root, "tmp"), CODEX_HOME: codexDir };
-  const state = { phases: [], groups: [], mainRead: [], notified: [], errors: [] };
+  const state = { phases: [], groups: [], repairs: [], mainRead: [], notified: [], errors: [] };
   let upstream;
   if (live) {
     const codexHome = process.env.CODEX_HOME || path.join(require("node:os").homedir(), ".codex");
@@ -225,7 +247,7 @@ async function run() {
         const latest = input.filter(item => item.role === "user").at(-1)?.content;
         const prompt = Array.isArray(latest) ? latest.map(part => part.text).join("\n") : latest;
         if (prompt?.startsWith("你正在执行 Loop+ 并行验收")) {
-          state.phases.push("reviewer");
+          state.phases.push(prompt.includes("仅纠正本事件一次") ? "receipt-repair" : "reviewer");
           await hold;
         }
         await forwardLiveResponse(raw, response);
@@ -243,9 +265,10 @@ async function run() {
       const prompt = body.input?.filter(part => part.role === "user").at(-1)?.content?.map(part => part.text).join("\n") || "";
       let reply;
       let delayMs = 0;
+      let phases;
       if (prompt.startsWith("你正在执行 Loop+ 并行验收")) {
         assert.equal(body.reasoning.effort, "low");
-        const { parentTaskId, reviewRunId, snapshotId, materials } = JSON.parse(prompt.split("\n").at(-1));
+        const { materials } = JSON.parse(prompt.split("\n").at(-1));
         assert.equal(body.max_output_tokens, 8192 * materials.length);
         if (missingEvidence && materials.some(material => !Array.from({ length: count }, (_, i) => "attempt-" + (i + 1)).includes(material.event.attemptId))) {
           // This scenario ends at the first verdict and its notification. Hold subsequent repair reviews until the isolated host closes.
@@ -256,7 +279,15 @@ async function run() {
         const evidenceOffset = prompt.indexOf(evidencePrefix);
         const hasReadResults = evidenceOffset >= 0;
         const readResults = hasReadResults ? JSON.parse(prompt.slice(evidenceOffset + evidencePrefix.length).split("\n")[0]) : [];
-        if (hasReadResults) {
+        const isCorrection = prompt.includes("仅纠正本事件一次");
+        if (isCorrection) {
+          assert.equal(materials.length, 1);
+          const { event } = materials[0];
+          const previousReads = JSON.parse(prompt.split("\n").find(line => line.startsWith("本事件已读取证据 ")).slice("本事件已读取证据 ".length));
+          assert.ok(previousReads.length && previousReads.every(row => row.eventId === event.eventId));
+          state.repairs.push(event.subtaskId);
+          state.phases.push("receipt-repair");
+        } else if (hasReadResults) {
           state.phases.push("evidence-read");
           if (evidenceCodes) {
             const report = readResults.find(item => item.root === "communication");
@@ -289,19 +320,21 @@ async function run() {
           response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events(reply, model, body.service_tier).map(frame).join(""));
           return;
         }
-        if ((brokenSlot || recoverNextBatch) && materials.some(item => item.event.subtaskId === (recoverNextBatch ? "delivery-1" : "delivery-3"))) {
-          response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events("[]", model, body.service_tier).map(frame).join(""));
-          return;
+        if (reviewPhases) {
+          phases = recoverNextBatch && materials[0].event.subtaskId === "delivery-1" ? ["commentary"] : ["commentary", "final_answer"];
         }
-        if (upstream) {
+        const injectInvalidReceipt = brokenSlot || recoverNextBatch && !reviewPhases;
+        if (upstream && !(injectInvalidReceipt && materials.some(item => item.event.subtaskId === "delivery-1"))) {
           await forwardLiveResponse(raw, response);
           return;
         }
-        reply = JSON.stringify(materials.map(({ event }) => ({ parentTaskId, reviewRunId, snapshotId, ...event,
-          report: missingEvidence ? { reviewEventId: event.eventId, acceptance: "failed", reason: "缺少规定的测试输出。",
-            repairGuidance: "运行契约测试并提交命令、退出码和实际输出。", acceptancePlanResults: [],
-            checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "冻结交付未包含测试输出。" } }) }
-            : { reviewEventId: event.eventId, acceptance: "passed", reason: "并行审查确认本项交付。", checks, acceptancePlanResults: [] } })));
+        reply = materials.map(material => {
+          if (injectInvalidReceipt && material.event.subtaskId === "delivery-1") {
+            // With four events, delivery-2 shares this reviewer and must still settle.
+            return ["buildReceipt " + material.event.eventId, "acceptance invalid", "endReceipt"].join("\n");
+          }
+          return reviewFields(material, missingEvidence);
+        }).join("\n");
       } else if (prompt.includes("请只回复「已就绪」")) {
         assert.equal(body.reasoning.effort, "low");
         if (!state.phases.includes("restore-main")) delayMs = restoreDelayMs;
@@ -314,6 +347,13 @@ async function run() {
         if (settled) state.notified.push(JSON.parse(settled[1]));
         if (context.reviews.length) {
           const ids = context.reviews.map(review => review.eventId);
+          if (reviewPhases && recoverNextBatch) {
+            assert.equal(ids.length, 1);
+            assert.match(prompt, /本轮只审 1 项/u);
+            assert.match(prompt, /后续待审 1 项/u);
+            assert.ok(prompt.includes("已交付独立的测试记录 1"));
+            assert.ok(!prompt.includes("已交付独立的测试记录 2"));
+          }
           state.mainRead.push(ids);
           state.phases.push("ordinary-review");
           reply = JSON.stringify({ status: "accept", reviewEventIds: ids, progressEstimate: { delivered: ids.length, implementation: 0, verification: 1, rework: 0 },
@@ -331,7 +371,7 @@ async function run() {
         state.phases.push("seed");
         reply = "测试会话已就绪。";
       }
-      const output = events(reply, prompt.startsWith("你正在执行 Loop+ 并行验收") ? "canonical-fixture-model" : model, body.service_tier);
+      const output = events(reply, prompt.startsWith("你正在执行 Loop+ 并行验收") ? "canonical-fixture-model" : model, body.service_tier, phases);
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       if (delayMs) {
         response.write(output.splice(0, 2).map(frame).join(""));
@@ -368,7 +408,8 @@ async function run() {
       "sinitek-cli-tools.commands.codex": native, "sinitek-cli-tools.args.codex": [], "sinitek-cli-tools.thinkingModeCodex": "low" });
     await command(codeCli, ["--user-data-dir", userData, "--extensions-dir", extensions, "--install-extension", archive, "--force"], { env, timeout: 60000 });
     const candidate = path.join(extensions, fs.readdirSync(extensions).find(dir => dir.startsWith(extensionId + "-")));
-    for (const file of ["extensionHost/loopPlusOrchestration.js", "loopplusclonereview.js", "extensionHost/loopPlusReviewMaterials.js", "extensionHost/loopPlusReviewEvidence.js"]) {
+    for (const file of ["extensionHost/loopPlusOrchestration.js", "extensionHost/loopPlusReviewProvider.js", "extensionHost/loopPlusPromptBuilders.js", "loopplusclonereview.js", "extensionHost/loopPlusReviewMaterials.js", "extensionHost/loopPlusReviewEvidence.js",
+      "extensionHost/loopPlusReviewReceiptHelper.js", "extensionHost/loopPlusReviewReceiptRelay.js", "extensionHost/loopplusclonereviewcodextransport.js"]) {
       const archived = await command("unzip", ["-p", archive, "extension/dist/" + file], { encoding: "buffer" });
       assert.equal(hash(fs.readFileSync(path.join(candidate, "dist", file))), hash(archived.stdout));
     }
@@ -521,12 +562,27 @@ async function run() {
     if (recoverNextBatch) {
       const [first, second] = snapshot.seenAttempts;
       assert.deepEqual(state.groups, [["delivery-1"], ["delivery-2"]]);
+      assert.deepEqual(state.repairs, reviewPhases ? [] : ["delivery-1"]);
       assert.deepEqual(state.mainRead, [[task.parent.loopPlus.currentReview.eventId]]);
       assert.ok(!first.parallelReviewed && first.reviewReport);
       assert.ok(second.parallelReviewed && second.reviewReport && second.checks.length === 6);
       assert.deepEqual(state.notified.flat(), [{ subtaskId: second.subtaskId, attemptId: second.attemptId, acceptance: "passed" }]);
       assert.ok(state.phases.indexOf("ordinary-review") < state.phases.lastIndexOf("reviewer"));
       assert.deepEqual(state.errors, []);
+      if (reviewPhases) {
+        const logsDir = path.join(home, ".sinitek_cli/logs");
+        const taskRef = hash(task.parent.id).slice(0, 16);
+        const diagnostics = fs.readdirSync(logsDir).filter(name => /^sinitek-cli\.\d.*\.log$/u.test(name))
+          .flatMap(name => fs.readFileSync(path.join(logsDir, name), "utf8").split("\n"))
+          .filter(line => line.includes(taskRef) && line.includes("] loop-plus-clone-review-"));
+        const rejected = diagnostics.filter(line => line.includes("] loop-plus-clone-review-transport |"))
+          .map(line => JSON.parse(line.slice(line.indexOf(" | ") + 3)))
+          .find(row => row.reason === "provider-message-count");
+        assert.deepEqual(rejected?.providerDiagnostic?.messagePhases, { commentary: 1, final_answer: 0, unmarked: 0, other: 0 });
+        write(path.join(destination, "installed-continue.log"), diagnostics.join("\n") + "\n");
+        note.messagePhases = rejected.providerDiagnostic.messagePhases;
+        note.parallelChecks = second.checks.length;
+      }
       Object.assign(note, { ordinary: first.subtaskId, parallelNextBatch: second.subtaskId, passed: true });
       return;
     }
@@ -540,13 +596,14 @@ async function run() {
     assert.deepEqual(state.groups.slice(-slotSizes.length).sort(), [...expectedGroups].sort());
 
     const initial = task.parent.loopPlus;
-    const failedSlot = brokenSlot ? expectedGroups.findIndex(group => group.includes("delivery-3")) : -1;
-    const verified = expectedGroups.filter((_, index) => index !== failedSlot).flat();
+    const badSubtask = brokenSlot ? "delivery-1" : undefined;
+    const verified = eligible.filter(id => id !== badSubtask);
     const ordinary = [initial.currentReview, ...initial.reviewQueue].filter(item => item && !verified.includes(item.subtaskId));
+    assert.deepEqual(state.repairs, brokenSlot ? [badSubtask] : []);
     assert.deepEqual(state.mainRead, ordinary.length ? [ordinary.map(item => item.eventId)] : []);
     assert.deepEqual(state.notified.flat().map(item => item.subtaskId), verified);
-    assert.ok(snapshot.seenAttempts.filter(row => verified.includes(row.subtaskId)).every(row =>
-      row.parallelReviewed && row.reviewReport && row.checks?.length === 6));
+    assert.deepEqual(snapshot.seenAttempts.filter(row => row.parallelReviewed).map(row => row.subtaskId), verified);
+    assert.ok(snapshot.seenAttempts.filter(row => verified.includes(row.subtaskId)).every(row => row.reviewReport && row.checks?.length === 6));
     assert.ok(state.phases.includes("restore-main"));
     assert.deepEqual(state.errors, []);
     const logsDir = path.join(home, ".sinitek_cli/logs");
@@ -566,13 +623,23 @@ async function run() {
     if (!closeAndContinue) assert.equal(handoffs.length, 1);
     const batch = completed[0].batch;
     const successful = lines.filter(line => dataFor(line).batch === batch);
-    for (const reason of ["reviewer-started", "verified", "invalid-receipt"]) {
-      const slots = slotSizes.map((size, i) => [i + 1, size, parallelCount]).filter(([slot]) =>
-        reason === "reviewer-started" || (reason === "verified") === (slot !== failedSlot + 1));
+    for (const reason of ["reviewer-started", "verified"]) {
+      const slots = expectedGroups.map((ids, i) => [i + 1, reason === "verified" ? ids.filter(id => id !== badSubtask).length : ids.length, parallelCount])
+        .filter(([, size]) => size);
       assert.deepEqual(successful.map(dataFor).filter(row => row.reason === reason).map(row => [row.slot, row.slotItems, row.count]).sort(), slots);
     }
     assert.equal(completed[0].count, verified.length);
-    if (brokenSlot) assert.ok(successful.map(dataFor).some(row => row.slot === failedSlot + 1 && row.reason === "receipt-count"));
+    if (brokenSlot) {
+      assert.equal(ordinary.length, 1);
+      const eventRef = hash(ordinary[0].eventId).slice(0, 16);
+      const receipt = successful.map(dataFor).filter(row => row.eventRef);
+      assert.ok(receipt.every(row => row.eventRef === eventRef && row.slot === 1 && row.slotItems === 1));
+      assert.deepEqual(receipt.map(row => [row.reason, row.repairAttempt, row.receiptField]), [
+        ["receipt-fields", 0, "acceptance"], ["receipt-repair-requested", 0, undefined],
+        ["receipt-fields", 1, "acceptance"], ["receipt-repair-exhausted", 1, undefined],
+      ]);
+      Object.assign(note, { ordinary: ordinary[0].subtaskId, parallelReviewed: verified, eventRef });
+    }
     const timings = successful.map(dataFor).filter(row => row.bindingTiming?.phase === "fork");
     assert.deepEqual(timings.map(row => row.slot).sort(), slotSizes.map((_, i) => i + 1));
     for (const { reason, bindingTiming } of timings) {

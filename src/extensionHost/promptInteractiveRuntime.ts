@@ -270,6 +270,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const selectedModel = launchStrategy.resolveModel
       ? await launchStrategy.resolveModel(requestedModel)
       : requestedModel;
+    if (isPreparationAborted()) return;
     const executionModel = deps.getModelDisplayName?.(cli, selectedModel) ?? selectedModel;
     const thinkingMode = input.thinkingModeOverride ?? getEffectiveThinkingMode(cli, selectedModel);
     const executionProfile = buildConversationExecutionProfile(activeConfigId, selectedModel, thinkingMode);
@@ -282,7 +283,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const resolvedSessionId = recovery || executionOptions.requireOriginalSession
       ? target.sessionId
       : await resolveInteractiveSessionForResume(cli, target.sessionId, tabId);
-    if (resolvedSessionId === undefined) {
+    if (resolvedSessionId === undefined || isPreparationAborted()) {
       return;
     }
     if (!prepareOriginalSession && !recovery) preparePendingLabel(cli, tabId, prompt);
@@ -784,6 +785,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         tabId,
         ...(marksCodexFinalAnswer ? { codexFinalAnswer: true } : {}),
       });
+      input.onLoopPlusAssistantReply?.(assistantChunk);
       syncInteractiveRunEntry();
       schedulePersistForInteractiveRun();
     };
@@ -1242,6 +1244,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         loopAttemptId: input.loopAttemptId,
       });
       runRegistered = true;
+      executionOptions.onRunRegistered?.();
       input.onLoopPlusInteractiveStage?.("run-registered");
       if (input.taskRole === "subtask" && input.loopTaskId) deps.onSubtaskRunStarted?.(input.loopTaskId);
       executionOptions.registerQuestionRun?.(runId);

@@ -4,9 +4,7 @@
 
 ## Active Plans
 
-- `.ch/docs/exec-plans/active/2026-11-24-refactor-cli-runtime-policy-convergence.md`：CLI 跨平台运行时策略收敛 (~6164 tokens)
-- `.ch/docs/exec-plans/active/2026-11-25-bugfix-loop-plus-decision-json-diagnostics.md`：Loop+ 主决策 JSON 格式诊断 (~1256 tokens)
-- `.ch/docs/exec-plans/active/2026-11-28-bugfix-loop-subtask-minute-watchdog.md`：每分钟核对子任务失联并交回主任务 (~170 tokens)
+- 当前无 active plan
 
 ## Pending Items
 

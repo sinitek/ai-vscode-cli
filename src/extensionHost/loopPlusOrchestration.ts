@@ -125,6 +125,7 @@ import {
   type LoopPlusMainPromptContext,
   type LoopPlusVerifiedCloneReviewEvidence,
 } from "./loopPlusPromptBuilders";
+import { usesLoopPlusAcceptanceCriteria } from "../loopPlusAcceptancePolicy";
 import { reviewFromCloneReceipt, sameCloneReviewEvent, supportsLoopPlusCloneReview, CLONE_REVIEW_SESSION_MAX, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import {
   LoopPlusCloneReviewIntegration,
@@ -276,9 +277,12 @@ export type LoopPlusAttemptResult = {
 
 export type LoopPlusAttemptAbortOptions = {
   closeTab?: boolean;
+  preparationFailed?: boolean;
 };
 
 export type LoopPlusAttemptHandle = {
+  /** Resolves on this attempt's first nonempty assistant bubble, cancellation or termination. */
+  startupFinished?: Promise<void>;
   promise: Promise<LoopPlusAttemptResult>;
   abort: (options?: LoopPlusAttemptAbortOptions) => void;
   readLostDiagnostics?: () => {
@@ -491,7 +495,6 @@ type ParentRuntime = {
   finishes: Map<string, FinishDelivery>;
   attemptSeq: number;
   lastLaunchAt: number | null;
-  launchChain: Promise<void>;
   consumer: Promise<void> | null;
   autoPaused: boolean;
   pendingPause?: PendingPause;
@@ -640,6 +643,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   const runtimes = new Map<string, ParentRuntime>();
+  // All Loop+ parents in this window create worker tabs through the same queue.
+  let launchChain = Promise.resolve();
+  let launchStartupGate = Promise.resolve();
   const manualStops = new Map<string, NonNullable<LoopTaskRecord["userStopSource"]>>();
   const publishingResumes = new Set<ParentRuntime>();
   const interruptedSubtaskResumeRequests = new Set<string>();
@@ -1722,7 +1728,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       finishes: new Map(),
       attemptSeq: nextAttemptSequence(scheduler.snapshot()),
       lastLaunchAt: null,
-      launchChain: Promise.resolve(),
       consumer: null,
       autoPaused: task.status === "needs-review" || task.status === "error",
       supplementCommitBlocked: false,
@@ -2069,7 +2074,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (!attempt || attempt.settled) return;
     attempt.settled = true;
     try {
-      attempt.abort();
+      attempt.abort({ preparationFailed: outcome === "failed" });
     } catch (error) {
       deps.log?.("loop-plus-wait-watchdog-abort-failed", { taskId, attemptId: record.attemptId, error: errorText(error) });
     }
@@ -2374,7 +2379,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           clone.pending = undefined;
           step = reviewBindingStep();
           runtime.consumerDecisionKind = step.kind;
-        } else if (clone.confirmReports && (clone.finalReports || step.acceptancePolicyVersion === 2) && settleCloneReceipts(runtime, step, clone.readEvidence())) {
+        } else if (clone.confirmReports && (clone.finalReports || usesLoopPlusAcceptanceCriteria(step.acceptancePolicyVersion)) && settleCloneReceipts(runtime, step, clone.readEvidence())) {
           continue;
         } else if (clone.expiredBeforeStart && !step.retriedAdmission) {
           cancelCloneReview(runtime);
@@ -2757,9 +2762,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     };
     const verifyBinding = async (check: NonNullable<LoopPlusOrchestrationCloneReview["awaitRouteVerification"]>, phase: "admission" | "start" | "confirm") => {
       let cause: CloneReviewBindingDiagnosticReason | undefined;
-      const report: BindingReporter = (code, timing) => {
+      const report: BindingReporter = (code, timing, providerDiagnostic) => {
         const detail = timing && { ...timing, phase };
-        if (clone) diagnostics.record("binding", code, clone.batch.events.length, 0, undefined, detail);
+        if (clone) diagnostics.record("binding", code, clone.batch.events.length, 0, undefined, detail, providerDiagnostic);
         else admissionBindingReasons.set(code, detail);
         // The runner may emit a generic failure after its specific cause.
         if (code === "compaction-finished" || code === "binding-refreshed") return;
@@ -2811,10 +2816,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const observe = async (input: MaterialRequest, report?: (reason: ReviewDiagnosticReason) => void,
       eventIds?: readonly string[]): Promise<CloneReviewMaterialVersion> => {
       if (!capability.observeVersion) return true;
-      const { parentTaskId, reviewRunId, events, route, expiresAt, signal } = input;
+      const { parentTaskId, reviewRunId, events, route, expiresAt, signal, acceptancePolicyVersion } = input;
       let cause: ReviewDiagnosticReason = "material-missing";
       try {
-        const version = await capability.observeVersion({ parentTaskId, reviewRunId, events, route, expiresAt, signal }, owner, code => {
+        const version = await capability.observeVersion({ parentTaskId, reviewRunId, events, route, expiresAt, signal, acceptancePolicyVersion }, owner, code => {
           if (code === "material-git-retry" || code === "material-git-unavailable") diagnostics.record("freeze", code, events.length);
           else cause = code;
         }, eventIds);
@@ -2862,6 +2867,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const prepare = async (): Promise<MaterialRequest | undefined> => {
       if (plan.kind !== "clone") return;
       const input = Object.freeze({ parentTaskId: owner.taskId, reviewRunId: randomUUID(),
+        acceptancePolicyVersion: reviewerItems[0]?.acceptancePolicyVersion ?? 1,
         events: Object.freeze(reviewerItems.map(({ eventId, subtaskId, attemptId }) => Object.freeze({ eventId, subtaskId, attemptId }))),
         // The immutable material grant covers admission followed by reviewer execution.
         signal: abort.signal, expiresAt: Number.isFinite(timeoutMs) ? Date.now() + 2 * timeoutMs : null, route: plan.route,
@@ -2891,7 +2897,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         }
         const { signal, expiresAt } = input;
         const startBy = expiresAt === null ? Infinity : expiresAt - timeoutMs;
-        const batch = { parentTaskId: input.parentTaskId, reviewRunId: input.reviewRunId, events: input.events };
+        const batch = { parentTaskId: input.parentTaskId, reviewRunId: input.reviewRunId, events: input.events,
+          acceptancePolicyVersion: input.acceptancePolicyVersion };
         let snapshotReason: ReviewDiagnosticReason = "material-missing";
         const snapshot = capability.readFrozenSnapshot(input, owner, code => { snapshotReason = code; });
         if (!snapshot) {
@@ -3241,7 +3248,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     for (const receipt of evidence) {
       const attempt = attempts.get(receipt.attemptId);
       if (!attempt || attempt.dependsOn?.some(id => unresolved.has(id))) continue;
-      const review = receipt.report ?? reviewFromCloneReceipt(receipt, keys, receipt.sources);
+      const review = receipt.report ?? reviewFromCloneReceipt(receipt, keys, receipt.sources, step.acceptancePolicyVersion);
       if (!review || review.acceptance === "failed" && !review.repairAnalysis && requiresLoopPlusRepairAnalysis(
         step.reviewHistory?.find(row => row.eventId === receipt.eventId)?.priorAcceptanceFailures)) continue;
       reviews.push(review);
@@ -4700,32 +4707,48 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function launchAll(runtime: ParentRuntime, records: readonly LoopPlusExecutionRecord[]): void {
     if (runtime.supplementCommitBlocked) return;
     records.forEach((record) => {
+      const previousStartup = launchStartupGate;
+      let releaseStartup!: () => void;
+      let startupReleased = false;
+      const startupGate = new Promise<void>((resolve) => { releaseStartup = resolve; });
+      launchStartupGate = startupGate;
+      const releaseStartupGate = (): void => {
+        if (startupReleased) return;
+        startupReleased = true;
+        releaseStartup();
+      };
       const epoch = nextLaunchEpoch(runtime, record.attemptId);
       runtime.launching.add(record.attemptId);
-      runtime.launchChain = runtime.launchChain.then(() => startQueuedAttempt(runtime, record, epoch)).catch((error: unknown) => {
-        if (runtime.launchEpoch.get(record.attemptId) !== epoch) {
-          return;
+      launchChain = launchChain.then(async () => {
+        await previousStartup;
+        try {
+          await startQueuedAttempt(runtime, record, epoch, releaseStartupGate);
+        } catch (error: unknown) {
+          releaseStartupGate();
+          if (runtime.launchEpoch.get(record.attemptId) !== epoch) {
+            return;
+          }
+          runtime.launching.delete(record.attemptId);
+          const detail = errorText(error);
+          deps.log?.("loop-plus-launch-failed", {
+            taskId: runtime.taskId,
+            attemptId: record.attemptId,
+            error: detail,
+          });
+          if (runtime.released || runtime.scheduler.snapshot().completed || runtime.attempts.has(record.attemptId)) {
+            return;
+          }
+          const stillRunning = runtime.scheduler.snapshot().running.some((item) => item.attemptId === record.attemptId);
+          if (!stillRunning) {
+            return;
+          }
+          safeApplyFinish(runtime, {
+            subtaskId: record.subtaskId,
+            attemptId: record.attemptId,
+            outcome: "failed",
+            detail,
+          });
         }
-        runtime.launching.delete(record.attemptId);
-        const detail = errorText(error);
-        deps.log?.("loop-plus-launch-failed", {
-          taskId: runtime.taskId,
-          attemptId: record.attemptId,
-          error: detail,
-        });
-        if (runtime.released || runtime.scheduler.snapshot().completed || runtime.attempts.has(record.attemptId)) {
-          return;
-        }
-        const stillRunning = runtime.scheduler.snapshot().running.some((item) => item.attemptId === record.attemptId);
-        if (!stillRunning) {
-          return;
-        }
-        safeApplyFinish(runtime, {
-          subtaskId: record.subtaskId,
-          attemptId: record.attemptId,
-          outcome: "failed",
-          detail,
-        });
       });
     });
   }
@@ -5071,7 +5094,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     runtime: ParentRuntime,
     record: LoopPlusExecutionRecord,
     epoch: number,
+    releaseStartupGate: () => void,
   ): Promise<void> {
+    let waitingForAssistantReply = false;
     try {
       const waitMs = launchDelayMs(runtime.lastLaunchAt, now());
       if (waitMs > 0) {
@@ -5254,6 +5279,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         readLostDiagnostics: handle.readLostDiagnostics,
       };
       runtime.attempts.set(record.attemptId, inFlight);
+      waitingForAssistantReply = Boolean(handle.startupFinished);
+      void (handle.startupFinished ?? Promise.resolve()).then(releaseStartupGate, releaseStartupGate);
       void handle.promise.then((result) => {
         if (inFlight.settled) {
           return;
@@ -5287,7 +5314,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           detail: error instanceof Error ? error.message : String(error),
         });
       });
+      // Drop the launching marker in finally as soon as the handle exists so
+      // the watchdog can reconcile it even while the next tab is waiting.
     } finally {
+      if (!waitingForAssistantReply) releaseStartupGate();
       if (runtime.launchEpoch.get(record.attemptId) === epoch) {
         runtime.launching.delete(record.attemptId);
       }
