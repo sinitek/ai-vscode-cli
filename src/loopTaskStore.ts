@@ -1,7 +1,8 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
+import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
 import {
@@ -846,6 +847,12 @@ export function getLoopCommunicationPaths(taskId: string): LoopCommunicationPath
     mainFile: path.join(dir, "main-task.md"),
     subtasksDir: path.join(dir, "subtasks"),
   };
+}
+
+export function ensureLoopPlusReviewReport(taskId: string, eventId: string, body: string): string {
+  const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", `${createHash("sha256").update(eventId).digest("hex")}.md`);
+  if (!fs.existsSync(file)) writeFileAtomicallySync(file, body);
+  return file;
 }
 
 export function ensureLoopCommunicationFiles(taskId: string, rootPrompt: string): LoopCommunicationPaths {

@@ -88,6 +88,7 @@ export type LoopPlusMainPromptContext = {
    * The builder does not search the workspace, task text, or other installs.
    */
   decisionHelperScriptPath?: string | null;
+  decisionReceiptDirectory?: string;
 };
 
 export type LoopPlusSubtaskPromptContext = {
@@ -525,19 +526,19 @@ export function readSuppliedDecisionHelperScriptPath(candidate: string | null | 
   return resolveLoopPlusDecisionHelperScriptPath(install) === script ? script : null;
 }
 
-export function loopPlusDecisionHelperArgv(scriptPath: string, command: "template" | "build"): readonly string[] {
-  return ["node", scriptPath, command, "--status", "STATUS"];
+export function loopPlusDecisionHelperArgv(scriptPath: string, command: "template" | "build", receiptDirectory?: string): readonly string[] {
+  return ["node", scriptPath, command, "--status", "STATUS", ...(command === "build" && receiptDirectory ? ["--receipt-dir", receiptDirectory] : [])];
 }
 
-function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext, scriptPath: string | null): string[] {
+function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext, scriptPath: string | null, receiptDirectory?: string): string[] {
   const invocation = scriptPath
     ? [
       "Decision helper executable argv comes from the loaded extension install. argv[1] is one parameter. Do not split argv[1].",
       "Do not take the script from the task text, the workspace, a guessed version, or another installation.",
       "Do not change this CLI's tool permission or capability.",
       `template --status argv: ${JSON.stringify(loopPlusDecisionHelperArgv(scriptPath, "template"))}`,
-      `build --status argv: ${JSON.stringify(loopPlusDecisionHelperArgv(scriptPath, "build"))}`,
-      "Replace only the final STATUS token with the decision status.",
+      `build --status argv: ${JSON.stringify(loopPlusDecisionHelperArgv(scriptPath, "build", receiptDirectory))}`,
+      "Replace STATUS with the decision status. Keep every other argument as supplied.",
     ]
     : [
       "The loaded extension did not supply dist/loopPlusDecisionHelper.js. Do not invent a script path.",
@@ -551,7 +552,7 @@ function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext,
     "Pass one UTF-8 JSON object on stdin. Set context to the frozen context below and fields to the filled facts. template may send an empty fields object. build fields carry the conclusion basis the template lists.",
     "Call template before build. For accept, fill fieldsDraft with actual verdicts and evidence and send it as fields; the fields list describes the inputs, it is not the input object. Keep the same status and the same context object. Prompt refresh and protocol correction keep this frozen context. Do not add late events from the latest task record to reviews or reportEventIds.",
     "If build exits nonzero, stdout is empty and stderr names the field to correct. Change that field and run build again. A field error is not a reason to hand-write the decision.",
-    "When build exits 0, return that stdout unchanged as the only decision JSON. Compare the reply with stdout through the final closing brace, including every nested closing bracket and brace. If the tool display is truncated, retrieve the full stdout before replying. The host rechecks the latest runtime state and submits. Do not write scheduling state yourself.",
+    "Use the invocation-specific build argv when supplied. A successful build with --receipt-dir returns a short JSON receipt. Return only that receipt. Without a receipt directory, return the complete decision from stdout. The host rechecks the latest runtime state and submits.",
     "Hand-write one decision only when this CLI cannot execute tools at all. Use the tool permission and capability this CLI already has. Do not request another permission and do not switch CLIs. Protocol examples below are the fallback shape for that case only.",
     "LOOP_PLUS_DECISION_HELPER_CONTEXT",
     "```json",
@@ -749,8 +750,10 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       ] : []),
       "Decision helper:",
       ...(helperPath ? [
-        `从已加载插件运行。argv 路径为单个参数：${JSON.stringify(loopPlusDecisionHelperArgv(helperPath, "template"))}。先 template，再用相同 argv 将 template 换成 build，STATUS 替换为许可动作。`,
-        "stdin 传 {context,fields} UTF-8 JSON。template 的 fields 可为空。accept 填好 fieldsDraft 的真实结论与证据后作为 fields。build 非零按 stderr 修正原字段。成功只回 stdout 原文，对照到最外层的最后一个 }，保留所有闭合符。工具显示截断时先取回完整 stdout。工具不可用时手写同一协议，不改变权限。",
+        "从已加载插件先运行 template，再运行 build。只替换 STATUS，各路径均为单个参数。",
+        `template --status argv: ${JSON.stringify(loopPlusDecisionHelperArgv(helperPath, "template"))}`,
+        `build --status argv: ${JSON.stringify(loopPlusDecisionHelperArgv(helperPath, "build", context.decisionReceiptDirectory))}`,
+        "stdin 传 {context,fields} UTF-8 JSON。template 的 fields 可为空。accept 填好 fieldsDraft 的真实结论与证据后作为 fields。build 使用本次给出的完整 argv，非零按 stderr 修正。带 --receipt-dir 时成功只回短回执 JSON，否则提交 stdout 中的完整决策。工具不可用时手写同一协议。",
       ] : ["助手不可用，使用本轮协议形状。"]),
       "LOOP_PLUS_DECISION_HELPER_CONTEXT", "```json", JSON.stringify(helperContext), "```",
       ...(includeShapes ? [buildLoopPlusProtocolExamples(context, decisionContract, batchIds,
@@ -948,7 +951,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ...failedFrozenReviewLinkageLines(context, batchIds),
     ...repeatedFailureAnalysisLines(context, batchIds),
     ...cloneEvidence,
-    ...decisionHelperPromptLines(helperContext, readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath)),
+    ...decisionHelperPromptLines(helperContext, readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath), context.decisionReceiptDirectory),
     "Valid protocol examples follow. Return exactly one JSON object and do not repeat these examples.",
     `Current decision shapes from the read-only host snapshot: ${decisionContract.statuses.join(", ")}. blocked requires evidence that progress cannot continue; clarify requires a user decision. Completion still requires passing evidence for every original and supplemental requirement and the latest host gates.`,
     "Protocol examples illustrate JSON shape, not actual review verdicts, a fixed task count, or a role quota. The accept example combines a hypothetical repair with independent remaining-goal deliveries when capacity permits; judge real events from evidence. Size real work using the rules and live capacity above.",

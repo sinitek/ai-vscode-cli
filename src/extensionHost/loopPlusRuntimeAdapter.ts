@@ -104,6 +104,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   commitConfigLockResume?: LoopPlusRuntimeAdapterDeps["updateTask"];
   appendHostMessage: LoopPlusOrchestrationDeps["appendMessage"];
   removeClarificationResponse?: LoopPlusOrchestrationDeps["removeClarificationResponse"];
+  replaceDecisionReceipt?: LoopPlusOrchestrationDeps["replaceDecisionReceipt"];
   appendCompletionMessages?: LoopPlusOrchestrationDeps["appendCompletionMessages"];
   onMainActivityChange?: (taskId: string) => void;
   onTaskCompleted?: LoopPlusOrchestrationDeps["onTaskCompleted"];
@@ -1174,6 +1175,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         commitConfigLockResume: deps.commitConfigLockResume,
         appendMessage: deps.appendHostMessage,
         removeClarificationResponse: deps.removeClarificationResponse,
+        replaceDecisionReceipt: deps.replaceDecisionReceipt,
         appendCompletionMessages: deps.appendCompletionMessages,
         onTaskCompleted: deps.onTaskCompleted,
         appendSubtaskChat: deps.appendSubtaskChat,

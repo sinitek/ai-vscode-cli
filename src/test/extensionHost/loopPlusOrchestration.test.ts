@@ -33,6 +33,7 @@ import type { LoopPlusSubtaskChatNotice } from "../../extensionHost/loopPlusSubt
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import { normalizeLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, type LoopSubtaskDecision, type LoopTaskRecord } from "../../loopTaskStore";
 import { loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
+import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
 import { getLoopPlusAdditionalAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
 import { loopSubtaskAutoCompactions, scheduleAutoCompactAfterPrompt } from "../../loopSubtaskAutoCompact";
 import { startLoopWaitWatchdog } from "../../loopWaitWatchdog";
@@ -1495,6 +1496,7 @@ function harness(options: {
   appendSubtaskChat?: LoopPlusOrchestrationDeps["appendSubtaskChat"];
   log?: LoopPlusOrchestrationDeps["log"];
   removeClarificationResponse?: LoopPlusOrchestrationDeps["removeClarificationResponse"];
+  replaceDecisionReceipt?: LoopPlusOrchestrationDeps["replaceDecisionReceipt"];
   beforeReadTask?: () => void;
   projectReadTask?: (task: LoopTaskRecord | null, taskId: string) => LoopTaskRecord | null;
   beforeUpdateTask?: (patch: Partial<LoopTaskRecord>) => void;
@@ -1576,6 +1578,7 @@ function harness(options: {
       messages.push(message);
     }),
     removeClarificationResponse: options.removeClarificationResponse,
+    replaceDecisionReceipt: options.replaceDecisionReceipt,
     runMain: (request) => {
       mainCalls += 1;
       if (options.adaptMain) {
@@ -3942,6 +3945,83 @@ function finishedReviewTask(id: string, count: number, previousRounds = 0): Loop
   task.subTasks = specs.map((spec) => ({ id: spec.subtaskId, title: spec.subtaskId, status: "completed", updatedAt: 1 }));
   return task;
 }
+
+test("a scoped helper receipt commits three failed reviews, three repairs and two independent tasks once", async (t) => {
+  const replacements: Array<{ reply: string; json: string }> = [];
+  const env = harness({
+    loadedExtensionInstallPath: () => path.resolve(__dirname, "../../.."),
+    replaceDecisionReceipt: (_target, _taskId, reply, json) => { replacements.push({ reply, json }); },
+  });
+  const task = finishedReviewTask("receipt-review-batch", 3);
+  env.tasks.set(task.id, task);
+  const run = env.host.tryRun({ displayPrompt: task.rootPrompt }, env.target, { resumeTaskId: task.id, schedulingMode: "event_driven" });
+  t.after(async () => { env.host.stopParent(task.id); await run.done; });
+  await flush();
+  const main = env.mains[0];
+  const directory = main.request.decisionReceiptDirectory!;
+  const context = helperContextFromPrompt(main.invocationModelPrompt);
+  const deliveries = ["independent-a", "independent-b"].map(id => ({ ...subtask(id, [id + ".ts"]), taskType: "backend" }));
+  const fields = JSON.parse(decisionJson({
+    status: "accept", reviewEventIds: context.reviews.map(row => row.eventId),
+    reviews: context.reviews.map(({ eventId }) => ({
+      reviewEventId: eventId, acceptance: "failed", reason: eventId + "缺少约定交付。".repeat(900),
+      repairGuidance: "补齐交付并逐项复验。",
+    })),
+    subtasks: deliveries, independentSubtaskIds: deliveries.map(row => row.id),
+  }));
+  const argv = JSON.parse(main.invocationModelPrompt.split("\nbuild --status argv: ")[1].split("\n")[0]) as string[];
+  assert.deepEqual(argv.slice(2), ["build", "--status", "STATUS", "--receipt-dir", directory]);
+  const receipt = withDecisionHelperHome(home => {
+    const output = invokeDecisionHelper(home, argv.slice(2).map(arg => arg === "STATUS" ? "accept" : arg), { context, fields });
+    assert.equal(output.status, 0, output.stderr);
+    return output.stdout;
+  });
+  assert.ok(receipt.length < 60);
+  assert.equal(env.attempts.length, 0);
+  main.resolve(receipt);
+  await flush();
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal(replacements.length, 1);
+  assert.equal(replacements[0].reply, receipt);
+  assert.deepEqual(JSON.parse(replacements[0].json).reviews.map((review: { reason: string }) => review.reason),
+    fields.reviews.map((review: { reason: string }) => review.reason));
+  const failed = snapshotOf(env.tasks.get(task.id)).seenAttempts.filter(row => row.acceptance === "failed");
+  assert.deepEqual(failed.map(row => row.subtaskId), context.reviews.map(row => row.subtaskId));
+  assert.deepEqual(env.attempts.map(({ request }) => request.subtaskId).sort(),
+    [...context.reviews.map(row => row.subtaskId), ...deliveries.map(row => row.id!)].sort());
+});
+
+test("a receipt from a rejected invocation cannot commit on retry, and cancellation discards a staged decision", async (t) => {
+  const env = harness({ loadedExtensionInstallPath: () => path.resolve(__dirname, "../../..") });
+  const run = env.host.tryRun({ displayPrompt: "处理当前任务" }, env.target, { schedulingMode: "event_driven" });
+  t.after(async () => { env.host.stopParent(run.taskId!); await run.done; });
+  await flush();
+  const build = (main: MainCall) => withDecisionHelperHome(home => {
+    const context = helperContextFromPrompt(main.invocationModelPrompt);
+    const output = invokeDecisionHelper(home, ["build", "--status", "completed", "--receipt-dir", main.request.decisionReceiptDirectory!],
+      { context, fields: JSON.parse(directCompletionDecision()) });
+    assert.equal(output.status, 0, output.stderr);
+    return output.stdout;
+  });
+  const first = env.mains[0];
+  const oldReceipt = build(first);
+  first.resolve("需要重新生成");
+  await flush();
+  const retry = env.mains[1];
+  assert.notEqual(first.request.decisionReceiptDirectory, retry.request.decisionReceiptDirectory);
+  assert.equal(fs.existsSync(first.request.decisionReceiptDirectory!), false);
+  retry.resolve(oldReceipt);
+  await tickMainWatchdog(env.host);
+  assert.equal(env.tasks.get(run.taskId!)?.status, "running");
+  const last = env.mains[2];
+  assert.match(last.request.prompt, /format\.DecisionReceiptUnavailable/);
+  build(last);
+  env.host.stopParent(run.taskId!);
+  await run.done;
+  await flush();
+  assert.equal(fs.existsSync(last.request.decisionReceiptDirectory!), false);
+  assert.equal(env.tasks.get(run.taskId!)?.status, "stopped");
+});
 
 test("Loop+ commits only progress earned by the frozen review and re-estimates only an observed scope expansion", async () => {
   const cases = [

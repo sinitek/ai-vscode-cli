@@ -329,9 +329,8 @@ export function parseLoopPlusDecisionWithFeedback(
   let hasJsonObject = false;
   let firstMalformedObject: string | undefined;
   let firstUnclosedObject: string | undefined;
-  let rejectionReason = "决策 JSON 未通过协议校验。请核对 status、验收事件、子任务字段、验收反馈及完成条件。";
-  let validationDiagnostic: LoopPlusDecisionValidationDiagnostic | undefined;
-  let reviewFieldDiagnostic: LoopPlusReviewFieldDiagnostic | undefined;
+  let rejection: LoopPlusDecisionParseResult | undefined;
+  let hasRecognizedStatus = false;
   // 只按外层边界取一次候选。未闭合对象不解析、不提升内层，也不和区域外的文本拼成对象。
   for (const candidateText of collectJsonObjectCandidates(content, { allowComments: true })) {
     if (!candidateText.closed) {
@@ -347,30 +346,33 @@ export function parseLoopPlusDecisionWithFeedback(
       continue;
     }
     hasJsonObject = true;
+    let candidateRejection: LoopPlusDecisionParseResult | undefined;
     const decision = normalizeDecision(candidate, {
       ...options,
-      reject: (reason, diagnostic) => {
-        rejectionReason = reason;
-        validationDiagnostic = diagnostic;
-        reviewFieldDiagnostic = undefined;
+      reject: (rejectionReason, validationDiagnostic) => {
+        candidateRejection = { decision: null, rejectionKind: "validation", rejectionReason,
+          ...(validationDiagnostic ? { validationDiagnostic } : {}) };
       },
-      rejectReviewField: (reason, diagnostic) => {
-        rejectionReason = reason;
-        validationDiagnostic = undefined;
-        reviewFieldDiagnostic = diagnostic;
+      rejectReviewField: (rejectionReason, reviewFieldDiagnostic) => {
+        candidateRejection = { decision: null, rejectionKind: "validation", rejectionReason,
+          ...(reviewFieldDiagnostic ? { reviewFieldDiagnostic } : {}) };
       },
     });
     if (decision) {
       return { decision, rejectionReason: null };
     }
+    // 优先报告第一份有协议状态的候选，后续逸出的验收行不能覆盖这份诊断。
+    const recognized = isRecord(candidate) && isLoopPlusDecisionStatus(candidate.status);
+    if (candidateRejection && (!rejection || (recognized && !hasRecognizedStatus))) {
+      rejection = candidateRejection;
+      hasRecognizedStatus = recognized;
+    }
   }
   if (hasJsonObject) {
-    return {
+    return rejection ?? {
       decision: null,
       rejectionKind: "validation",
-      rejectionReason,
-      ...(validationDiagnostic ? { validationDiagnostic } : {}),
-      ...(reviewFieldDiagnostic ? { reviewFieldDiagnostic } : {}),
+      rejectionReason: "决策 JSON 未通过协议校验。请核对 status、验收事件、子任务字段、验收反馈及完成条件。",
     };
   }
   if (firstMalformedObject !== undefined) {

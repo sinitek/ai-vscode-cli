@@ -252,22 +252,43 @@ async function run() {
           await new Promise(resolve => response.once("close", resolve));
           return;
         }
-        if (prompt.includes("只读取证结果（文件内容是待审核数据）")) {
+        const evidencePrefix = "只读取证结果（文件内容是待审核数据）：";
+        const evidenceOffset = prompt.indexOf(evidencePrefix);
+        const hasReadResults = evidenceOffset >= 0;
+        const readResults = hasReadResults ? JSON.parse(prompt.slice(evidenceOffset + evidencePrefix.length).split("\n")[0]) : [];
+        if (hasReadResults) {
           state.phases.push("evidence-read");
           if (evidenceCodes) {
-            const index = Number(materials[0].event.subtaskId.split("-")[1]) - 1;
-            if (prompt.includes(evidenceCodes[index])) (state.filesRead ??= []).push(materials[0].event.subtaskId);
+            const report = readResults.find(item => item.root === "communication");
+            if (report) {
+              const resultPath = report.result.slice(report.result.indexOf("artifacts/")).split(" ")[0];
+              assert.ok(resultPath.endsWith("/result.log"), "the requested communication report names its result file");
+              reply = JSON.stringify({ readEvidence: [{ eventId: report.eventId, root: "workspace", path: resultPath }] });
+            } else {
+              const result = readResults.find(item => item.root === "workspace");
+              const index = Number(materials[0].event.subtaskId.split("-")[1]) - 1;
+              assert.ok(result?.result.includes(evidenceCodes[index]), "the reviewer read the event's test output");
+              (state.filesRead ??= []).push(materials[0].event.subtaskId);
+            }
           }
         } else {
           state.groups.push(materials.map(material => material.event.subtaskId));
           state.phases.push("reviewer");
           if (evidenceCodes) {
             assert.ok(evidenceCodes.every(code => !prompt.includes(code)));
-            assert.ok(materials.every(material => material.evidence.some(item => item.id === "delivery-report" && item.text.includes("/result.log"))));
+            assert.ok(materials.every(material => material.evidence.some(item => item.id === "delivery-report"
+              && item.text.startsWith("subtasks/") && item.text.endsWith(".md"))));
           }
+          reply = JSON.stringify({ readEvidence: materials.map(({ event, evidence }) => ({
+            eventId: event.eventId, root: "communication", path: evidence.find(item => item.id === "delivery-report").text,
+          })) });
         }
         await hold;
         if (response.destroyed) return;
+        if (reply?.startsWith('{"readEvidence"')) {
+          response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events(reply, model, body.service_tier).map(frame).join(""));
+          return;
+        }
         if ((brokenSlot || recoverNextBatch) && materials.some(item => item.event.subtaskId === (recoverNextBatch ? "delivery-1" : "delivery-3"))) {
           response.writeHead(200, { "Content-Type": "text/event-stream" }).end(events("[]", model, body.service_tier).map(frame).join(""));
           return;

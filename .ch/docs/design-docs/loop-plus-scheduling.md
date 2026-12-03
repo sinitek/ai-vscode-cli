@@ -235,7 +235,7 @@ Loop+ 没有 batch barrier 或共享 round gate，宿主持有调度状态。有
 
 选序与接线的实际来源为 `src/loopPlusScheduler.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/loopPlusPanelProjection.ts`；回归入口为 `src/test/loop/loopPlusScheduler.test.ts`、`src/test/loop/loopPlusSchedulerDependencies.test.ts`、`src/test/loop/loopPlusDecision.test.ts`、`src/test/extensionHost/loopPlusPromptBuilders.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`、`src/test/extensionHost/loopPlusHandoffContracts.test.ts`。实现、选序边界和宿主提示时效均已主审；分组执行与最终 macOS 证据见[归档计划](../exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md)，不能将旧分组统计相加成一次统一测试。
 
-群聊「任务状态」区底部根据当前主模型的实际 CLI 和工具设置显示能力：当前 Codex 和 Grok 已接入；其它 CLI 开启开关时明确提示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。Grok 使用原主会话已确认的配置、模型和思考档，通过命令行从隔离种子原生分叉，供应商收到该槽位的初始材料和按需取得的只读文本，回执的模型名沿用主会话实际观察到的身份。Codex 的配置与账户绑定随原生主连接、线程和账户版本有效。每次实际 `thread/fork` 前，宿主在主连接上强制刷新 `config/read` 与 `account/read`。单次刷新允许 30 秒，原生 fork 单独计时 60 秒。批次可持续等待回执，直至完成、取消或校验失败。仅当唯一活动用户层 Provider 和来源均匹配时，才用版本化 `config/value/write` 补齐缺失的 `wire_api="responses"`，并重新读取、复核任务/会话/路由；配置漂移、身份变化或刷新失败时不 fork，按原 FIFO 回退主任务。主 Tab 已登记自动压缩时，准入等待该 Tab 压缩结束，再核对原任务、会话、配置和账号；压缩取消、超时和身份变化均记录原因。宿主中断恢复且已有待审事件时，按需恢复原主会话，再核对已冻结的 FIFO 或领取未冻结的待审事件。其它子任务仍在运行可独立通过准入。并行 reviewer 使用最新已确认 attempt 的完成摘要及子任务记录中的沟通文件。派发序号用于文件命名，原生执行记录的轮次可与派发序号不同。宿主按实际读取的版本复核文件，任务、会话、路由或证据版本变化时记录脱敏诊断。诊断用 `taskRef` 关联任务，用 `batch` 关联单次审核。活动文案根据宿主正在执行的并行验收阶段和当前批次的事件前缀显示「并行验收中」。阶段开始与结束由宿主触发刷新，核验后的回执进入「验收回执确认」。持久化的冻结批次只记录调度顺序，实际并行活动由当前宿主投影。
+群聊「任务状态」区底部根据当前主模型的实际 CLI 和工具设置显示能力：当前 Codex 和 Grok 已接入；其它 CLI 开启开关时明确提示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。Grok 使用原主会话已确认的配置、模型和思考档，通过命令行从隔离种子原生分叉，供应商收到该槽位的初始材料和按需取得的只读文本，回执的模型名沿用主会话实际观察到的身份。Codex 的配置与账户绑定随原生主连接、线程和账户版本有效。每次实际 `thread/fork` 前，宿主在主连接上强制刷新 `config/read` 与 `account/read`。单次刷新允许 30 秒，原生 fork 单独计时 60 秒。批次可持续等待回执，直至完成、取消或校验失败。仅当唯一活动用户层 Provider 和来源均匹配时，才用版本化 `config/value/write` 补齐缺失的 `wire_api="responses"`，并重新读取、复核任务/会话/路由；配置漂移、身份变化或刷新失败时不 fork，按原 FIFO 回退主任务。主 Tab 已登记自动压缩时，准入等待该 Tab 压缩结束，再核对原任务、会话、配置和账号；压缩取消、超时和身份变化均记录原因。宿主中断恢复且已有待审事件时，按需恢复原主会话，再核对已冻结的 FIFO 或领取未冻结的待审事件。其它子任务仍在运行可独立通过准入。并行 reviewer 首轮收到最新已确认 attempt 的完成摘要及沟通文件相对路径，以 communication 请求读取报告。返工沿原事件路径读取已写好的个人审查报告。派发序号用于文件命名，原生执行记录的轮次可与派发序号不同。任务沟通目录中的报告直接读取，不做文件版本复查。宿主按事件记录实际使用的工作区证据。发送槽位材料和提交回执时，工作区证据元数据变化会触发安全复读，比对文件长度与冻结文本。大文件沿用 24 KiB 首尾节选预算。删除、链接、读取失败或证据变化时，只将使用它的事件交主审；其它独立回执按原有依赖门禁提交。任务、会话、路由或证据失效时记录脱敏诊断。诊断用 `taskRef` 关联任务，用 `batch` 关联单次审核。活动文案根据宿主正在执行的并行验收阶段和当前批次的事件前缀显示「并行验收中」。阶段开始与结束由宿主触发刷新，核验后的回执进入「验收回执确认」。持久化的冻结批次只记录调度顺序，实际并行活动由当前宿主投影。
 
 Codex reviewer 请求使用主任务配置的模型名，接受供应商回显的规范名。材料准入验证当前事件、attempt 和原生完成凭据。建议写入范围可含 `/**`。reviewer 可按本槽事件请求 `workspace` 或 `communication` 下的具体文本路径，宿主拒绝越界、链接和敏感文件。较长文件提供有标记的首尾节选，缺失文件作为逐项证据缺口。并行 reviewer 按冻结策略 V1/V2 出具与普通验收同规格的个人报告。宿主校验并原子提交结论、报告与返工义务，在已审 attempt 上持久化 `parallelReviewed`。后续主回合收到子任务、attempt 和结论的通知。单槽启动失败或报告无效时，普通验收只领取仍待审的事件。共同身份、路由或快照失效会使整个批次失效。
 
@@ -329,9 +329,11 @@ scheduler 的 `dispatch` 返回值把 pending 原因归为运行中 `writeFiles`
 
 已有剩余需求时，生成器移除草稿中的空白 `noRemainingReason`，并省略 `blocked` 行的空引用数组。只引用同轮独立派发 ID 的需求标记为 `dispatch`，只引用本批通过项后续任务的需求标记为 `covered`。helper 可以据此对齐写反的标记，保留需求、理由、任务归属和引用顺序。`covered` 缺引用时一次列出相关行。
 
-反复失败后本次复验通过可保留空分析草稿，本次仍失败则须填写完整分析。详细返工时 stdout 分别传递操作步骤和分析，宿主读取时合成一次完整指导。
+反复失败后本次复验通过可保留空分析草稿，本次仍失败则须填写完整分析。详细返工时决策正文分别传递操作步骤和分析，宿主读取时合成一次完整指导。
 
-helper 成功后主模型逐字提交完整 stdout，并核对到最外层闭合花括号；工具展示截断时先取回完整输出。解析器保持严格，不补齐缺失闭合符。
+宿主为每次主调用创建私有临时目录，通过本轮模型提示的 `build --receipt-dir` 参数交给生成器。校验通过后，生成器原子写入完整决策，stdout 只返回含 `loopPlusDecisionRef` 的短 JSON。同轮可生成多个候选，最终回复选择其中一个。宿主核对本轮目录和正文摘要，沿用冻结批次解析与提交时的实时门禁，并把命中的回执消息还原为完整决策。调用结束时清理目录，重试使用新的目录。缺失、跨轮或内容不符的回执以 `format.DecisionReceiptUnavailable` 进入协议纠正。直接传完整 JSON 的工具和手写调用仍走原解析入口。
+
+手写 JSON 提前关闭验收数组时，诊断优先保留第一个含有效协议状态的对象所报的字段错误。批次声明与验收行数不一致时指出 `accept.reviews`。
 
 `deriveLoopPlusDecisionContract` 从本次 step 冻结的验收和报告 ID、调度视图、空槽、欠返工及消息前缀只读派生示例。`buildLoopPlusMainModelPrompt` 使用该投影选择 JSON 形状。解析器校验字段和归属，宿主在应用时复核当前批次、依赖、容量和预检结果，调度器持有实际队列和完成门禁。
 

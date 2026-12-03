@@ -1529,9 +1529,8 @@ test("Loop+ main prompts keep the frozen helper context and exclude late events"
   assert.match(section, /Prompt refresh and protocol correction keep this frozen context/);
   assert.match(section, /Do not add late events/);
   assert.match(section, /stderr names the field to correct/);
-  assert.match(section, /return that stdout unchanged/);
-  assert.match(section, /through the final closing brace/);
-  assert.match(section, /tool display is truncated/);
+  assert.match(section, /Return only that receipt/);
+  assert.match(section, /Without a receipt directory, return the complete decision from stdout/);
   assert.match(section, /cannot execute tools at all/);
   assert.match(section, /tool permission and capability this CLI already has/);
   assert.match(section, /Do not copy those JSON checks/);

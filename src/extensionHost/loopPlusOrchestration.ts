@@ -1,5 +1,7 @@
 import type { BindingReporter, BindingTiming } from "../interactive/codexReviewBindingTrace";
 import { createHash, randomUUID } from "crypto";
+import { rmSync } from "node:fs";
+import { createLoopPlusDecisionDirectory, readLoopPlusDecisionReceipt } from "../loopPlusDecisionReceipt";
 import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
 import { isLoopPlusWakeEnabled, isRecentLoopPlusInterruption, LOOP_PLUS_AUTO_RECOVERY_HINT } from "../loopPlusInterruptionSource";
 import { inspectLoopTaskIdentityOwnership } from "../loopTaskIdentityCatalog";
@@ -18,7 +20,7 @@ import { applyLoopModelRoutingToPrompt } from "../loopModelSwitch";
 import { appendLoopSubtaskFailureEvidence, getLoopSubtaskFailureLines, normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import { getLoopSubtaskDisplayTitle } from "../loopConversationPresentation";
 import { buildLoopSubtaskExecutionPlan } from "../loopParallel";
-import type { CloneReviewBindingDiagnosticReason, CloneReviewPhase, CloneReviewProgress, CloneReviewRoute } from "../loopplusclonereview";
+import type { CloneReviewBindingDiagnosticReason, CloneReviewMaterialVersion, CloneReviewPhase, CloneReviewProgress, CloneReviewRoute } from "../loopplusclonereview";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import type { LoopPlusReviewScope } from "../loopPlusReviewScope";
 import {
@@ -217,6 +219,9 @@ export type LoopPlusMainRequest = {
   kind: LoopPlusMainKind;
   prompt: string;
   modelPrompt: string;
+  /** Render the frozen prompt with this invocation's helper destination. Native recovery omits clone evidence. */
+  renderDecisionPrompt?: (directory: string, includeCloneEvidence: boolean) => string;
+  decisionReceiptDirectory?: string;
   reviewEventId: string | null;
   reviewEventIds?: string[];
   reportEventIds?: string[];
@@ -294,7 +299,7 @@ export type LoopPlusOrchestrationCloneReview = Readonly<{
   needsRecoveryBinding?: (owner: CloneReviewOwner) => boolean;
   awaitRouteVerification?: (owner: CloneReviewOwner, reportDiagnostic?: BindingReporter, signal?: AbortSignal) => Promise<boolean | void>;
   observeVersion?: (request: Omit<FrozenCloneReviewRequest, "snapshot">, owner: CloneReviewOwner,
-    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void) => Promise<boolean>;
+    reportDiagnostic?: (reason: ReviewDiagnosticReason) => void, eventIds?: readonly string[]) => Promise<CloneReviewMaterialVersion>;
   refreshRoute?: (owner: CloneReviewOwner, reportDiagnostic?: BindingReporter, signal?: AbortSignal) => Promise<boolean>;
   readGate: (owner: CloneReviewOwner, report?: (reason: ReviewDiagnosticReason) => void) => LoopPlusCloneReviewGate;
   transport: { openVerifiedSession: (route: CloneReviewRoute, signal: AbortSignal, owner: CloneReviewOwner,
@@ -333,6 +338,7 @@ export type LoopPlusOrchestrationDeps = {
   commitConfigLockResume?: LoopPlusOrchestrationDeps["updateTask"];
   appendMessage: (target: LoopPlusPromptTarget, message: string, taskId: string) => void;
   removeClarificationResponse?: (target: LoopPlusPromptTarget, taskId: string, response: string) => void;
+  replaceDecisionReceipt?: (target: LoopPlusPromptTarget, taskId: string, reply: string, decisionJson: string) => void;
   appendCompletionMessages?: (target: LoopPlusPromptTarget, task: LoopTaskRecord) => void;
   onTaskCompleted?: (taskId: string) => void;
   runMain: (request: LoopPlusMainRequest) => LoopPlusMainHandle;
@@ -2376,7 +2382,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           continue;
         }
       }
-      const request = recovering ? {
+      const request: LoopPlusMainRequest = recovering ? {
         ...(step?.restoreReviewBinding ? buildMainRequest(runtime, step) : recovering.acceptancePlanEpoch === acceptancePlanEpoch ? recovering.request : buildMainRequest(runtime, recovering.step, undefined, false)),
         target: { ...recovering.target },
       } : step ? buildMainRequest(runtime, step) : {
@@ -2385,6 +2391,19 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         reviewEventId: null, firstMainExecution: execution,
       };
       let originalParent = runtime.verifiedParentContext;
+      let receiptDirectory: string | undefined;
+      let invocationFinished = false;
+      const prepareDecisionSubmission = (outgoing: LoopPlusMainRequest) => {
+        if (!outgoing.renderDecisionPrompt || invocationFinished) return;
+        try {
+          receiptDirectory ??= createLoopPlusDecisionDirectory();
+        } catch {
+          deps.log?.("loop-plus-decision-receipt-unavailable", { stage: "create" });
+          return;
+        }
+        outgoing.decisionReceiptDirectory = receiptDirectory;
+        outgoing.modelPrompt = outgoing.renderDecisionPrompt(receiptDirectory, !recovering);
+      };
       if (execution) {
         execution.prepareMain = async (task) => {
           const draft = createResumeDraft(runtime, runtime.createScheduler({ snapshot: task.loopPlus, maxConcurrency: maxConcurrency() }));
@@ -2411,6 +2430,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           };
           const projectedTask = { ...task, ...patch };
           const preparedRequest = buildMainRequest(draft, preparedStep, projectedTask);
+          prepareDecisionSubmission(preparedRequest);
           const persistedPatch = buildPersistencePatch(draft, task, patch);
           return {
             displayPrompt: preparedRequest.prompt,
@@ -2433,6 +2453,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       }
       let handle: LoopPlusMainHandle | null = null;
       let content: string | null = null;
+      let receiptContent: string | null | undefined;
       let failed = false;
       let failureMessage = "";
       let failureInfo: ErrorInfo | undefined;
@@ -2462,11 +2483,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           if (retryReason) appendMainRetryNotice(runtime, retryReason);
           executionRetryReason = null;
         }
+        prepareDecisionSubmission(request);
         handle = deps.runMain(request);
         runtime.currentMainRequest = request;
         runtime.currentMainStep = step;
         runtime.currentMain = handle;
         content = await handle.promise;
+        receiptContent = readLoopPlusDecisionReceipt(receiptDirectory, content);
         if (content === null && acceptancePlanEpoch === runtime.acceptancePlanEpoch && !runtime.stopRequested && !runtime.released && !runtime.autoPaused
           && (!execution || execution.admitted) && !recovering && !handle.wasCancelled?.() && !wasMainInterrupted(handle)) {
           throw loopPlusMainFailure("LOOP_PLUS_RUN_UNCONFIRMED");
@@ -2476,6 +2499,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         failureInfo = getErrorInfo(error);
         failureMessage = failureInfo.message;
       } finally {
+        invocationFinished = true;
+        if (receiptDirectory) {
+          try { rmSync(receiptDirectory, { recursive: true, force: true }); }
+          catch { deps.log?.("loop-plus-decision-receipt-unavailable", { stage: "cleanup" }); }
+        }
         if (handle && runtime.currentMain === handle) {
           runtime.currentMain = null;
           runtime.currentMainRequest = null;
@@ -2520,7 +2548,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         const interrupted: InterruptedMain = {
           interruptedAt: recovering?.interruptedAt ?? task?.loopPlusInterruptedAt ?? now(),
           step, target: boundTarget, request: {
-            ...request, target: boundTarget, ...(step.cloneReview ? { modelPrompt: request.prompt } : {}),
+            ...request, target: boundTarget, modelPrompt: request.prompt, decisionReceiptDirectory: undefined,
           }, generation, acceptancePlanEpoch, sendAdmitted: false,
           nativeSessionId: handle?.getInterruptedNativeSessionId?.(),
         };
@@ -2583,7 +2611,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         .map((item) => item.key);
       // 用户可在主模型执行期间改设置，提交决策前同步准入容量。
       runtime.scheduler.updateMaxConcurrency(maxConcurrency());
-      const parsed = parseLoopPlusDecisionForFrozenInput(content, {
+      const parsed: LoopPlusDecisionParseResult = receiptContent === null ? {
+        decision: null, rejectionKind: "format", formatDiagnostic: { code: "DecisionReceiptUnavailable" },
+        rejectionReason: "本轮决策回执无效或对应正文不可用。请使用本次 build 命令重新生成回执。",
+      } : parseLoopPlusDecisionForFrozenInput(receiptContent ?? content, {
         subtaskMax: decisionSubtaskMax(),
         waitingRepairs: step.waitingRepairs,
         acceptancePlanKeys,
@@ -2604,6 +2635,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           return;
         }
         continue;
+      }
+      if (receiptContent && content) {
+        try { deps.replaceDecisionReceipt?.(runtime.target, runtime.taskId, content, receiptContent); }
+        catch { deps.log?.("loop-plus-decision-receipt-unavailable", { stage: "message-projection" }); }
       }
       runtime.consumerDecisionKind = step.kind;
       runtime.consumerFailureStage = "decision-application";
@@ -2773,15 +2808,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     };
     const isCurrent = (request: FrozenCloneReviewRequest) => isOwnerCurrent() && capability.isCurrent(request, owner, setReason) === true;
     type MaterialRequest = Omit<FrozenCloneReviewRequest, "snapshot">;
-    const observe = async (input: MaterialRequest, report?: (reason: ReviewDiagnosticReason) => void) => {
+    const observe = async (input: MaterialRequest, report?: (reason: ReviewDiagnosticReason) => void,
+      eventIds?: readonly string[]): Promise<CloneReviewMaterialVersion> => {
       if (!capability.observeVersion) return true;
       const { parentTaskId, reviewRunId, events, route, expiresAt, signal } = input;
       let cause: ReviewDiagnosticReason = "material-missing";
       try {
-        if (await capability.observeVersion({ parentTaskId, reviewRunId, events, route, expiresAt, signal }, owner, code => {
+        const version = await capability.observeVersion({ parentTaskId, reviewRunId, events, route, expiresAt, signal }, owner, code => {
           if (code === "material-git-retry" || code === "material-git-unavailable") diagnostics.record("freeze", code, events.length);
           else cause = code;
-        })) return true;
+        }, eventIds);
+        if (version) return version;
       } catch { cause = "material-read-failed"; }
       diagnostics.record("freeze", cause, events.length);
       report?.(cause);
@@ -2916,7 +2953,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             try {
               await Promise.race([cancelled, Promise.resolve().then(async () => {
                 if (signal.aborted || Date.now() >= deadline) return;
-                if (capability.observeVersion && !await observe(input)) return;
+                const version = await observe(input);
+                if (!version) return;
+                if (version !== true && version.staleEventIds.length === count) {
+                  setReason("material-drift");
+                  return;
+                }
                 if (!isCurrent(request)) return;
                 const result = await integration.reviewFrozenBatch({ batch, plan, snapshot: request.snapshot, expiresAt, signal });
                 if (result.kind !== "evidence" || !isCurrent(request)) return;
@@ -2949,7 +2991,16 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             const timer = Number.isFinite(remaining) ? setTimeout(() => abort.abort("clone-review-deadline"), remaining) : undefined;
             try {
               const bindingRefreshed = !capability.awaitRouteVerification || await verifyBinding(capability.awaitRouteVerification, "confirm");
-              if (bindingRefreshed === false || !isCurrent(received.request) || !await observe(input)) {
+              const version = bindingRefreshed && isCurrent(received.request)
+                && await observe(input, undefined, received.evidence.map(item => item.eventId));
+              if (version && version !== true) {
+                const stale = new Set(version.staleEventIds);
+                slotFailures.push({ eventIds: version.staleEventIds, reason: "material-drift" });
+                diagnostics.record("freeze", "material-drift", stale.size);
+                received.evidence = received.evidence.filter(item => !stale.has(item.eventId));
+                if (!received.evidence.length) setReason("material-drift");
+              }
+              if (!version || !received.evidence.length) {
                 received = undefined;
                 abort.abort(fallbackAbort);
               }
@@ -5831,14 +5882,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const correction = runtime.protocolFailureReason
       ? `\n\n${buildLoopPlusProtocolContinuationPrompt(runtime.protocolFailureReason, runtime.protocolRecovery ?? undefined)}\n${protocolCorrectionHelperLine(helperScriptPath)}` : "";
-    const prompt = buildLoopPlusMainModelPrompt(promptContext) + correction;
     const verifiedCloneReviewEvidence = includeCloneEvidence && !step.cloneReview?.finalReports ? step.cloneReview?.readEvidence() : undefined;
+    const renderPrompt = (directory?: string, withEvidence = false) => buildLoopPlusMainModelPrompt({
+      ...promptContext, decisionReceiptDirectory: directory,
+      ...(withEvidence && verifiedCloneReviewEvidence ? { verifiedCloneReviewEvidence } : {}),
+    }) + correction;
+    const prompt = renderPrompt();
     return {
       taskId: runtime.taskId,
       kind: step.kind,
       prompt,
-      modelPrompt: verifiedCloneReviewEvidence
-        ? buildLoopPlusMainModelPrompt({ ...promptContext, verifiedCloneReviewEvidence }) + correction : prompt,
+      modelPrompt: verifiedCloneReviewEvidence ? renderPrompt(undefined, true) : prompt,
+      ...(helperScriptPath ? { renderDecisionPrompt: renderPrompt } : {}),
       reviewEventId: step.eventId,
       reviewEventIds: step.eventIds.slice(),
       reportEventIds: step.reportEventIds.slice(),
@@ -5961,7 +6016,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const refreshed = buildMainRequest(runtime, step, undefined, !runtime.claimedMainRecovery);
     request.prompt = refreshed.prompt;
-    request.modelPrompt = refreshed.modelPrompt;
+    request.renderDecisionPrompt = refreshed.renderDecisionPrompt;
+    request.modelPrompt = request.decisionReceiptDirectory && refreshed.renderDecisionPrompt
+      ? refreshed.renderDecisionPrompt(request.decisionReceiptDirectory, !runtime.claimedMainRecovery) : refreshed.modelPrompt;
   }
 
   function statusFor(

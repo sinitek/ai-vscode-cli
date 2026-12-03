@@ -1389,19 +1389,22 @@ function removeLoopMainDecisionMessage(
   }
 }
 
-function removeLoopPlusClarificationResponse(
+function updateLoopPlusDecisionResponse(
   target: PromptRunTarget,
   taskId: string,
   response: string,
+  replacement?: string,
 ): void {
   const messages = getLoopMessagesForTarget(target);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (message.role === "assistant" && message.taskRole === "main"
+    if (message.role === "assistant" && message.taskRole === "main" && message.kind !== "thinking" && !message.subagentId
       && message.loopTaskId === taskId && message.content === response) {
-      messages.splice(index, 1);
+      if (replacement === undefined) messages.splice(index, 1);
+      else messages[index] = { ...message, content: replacement, merge: false };
       persistLoopMessagesForTarget(target, messages);
-      sendPanelMessage({ type: "removeMessage", id: message.id, tabId: target.tabId });
+      if (replacement === undefined) sendPanelMessage({ type: "removeMessage", id: message.id, tabId: target.tabId });
+      else sendPanelMessage({ type: "replaceMessage", message: messages[index], tabId: target.tabId });
       return;
     }
   }
@@ -1672,7 +1675,8 @@ return {
   getLoopTargetSessionId: wrap(getLoopTargetSessionId),
   persistLoopMessagesForTarget: wrap(persistLoopMessagesForTarget),
   removeLoopMainDecisionMessage: wrap(removeLoopMainDecisionMessage),
-  removeLoopPlusClarificationResponse: wrap(removeLoopPlusClarificationResponse),
+  updateLoopPlusDecisionResponse: wrap(updateLoopPlusDecisionResponse),
+  removeLoopPlusClarificationResponse: wrap(updateLoopPlusDecisionResponse),
   replaceLoopMainDecisionMessageWithMarkdown: wrap(replaceLoopMainDecisionMessageWithMarkdown),
   showLoopSubtaskDecisionMarkdown: wrap(showLoopSubtaskDecisionMarkdown),
   hasCompleteLoopCompletionMessagesForTask: wrap(hasCompleteLoopCompletionMessagesForTask),

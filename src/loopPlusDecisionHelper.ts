@@ -5,9 +5,11 @@
  * 不读写任务记录、调度状态或提交权。
  *
  * 接入约定：node dist/loopPlusDecisionHelper.js <template|build> --status <status>
+ * 宿主可在 build 后附加 --receipt-dir <本轮目录> 以接收已校验的决策正文。
  * 标准输入是一个 UTF-8 JSON 对象，含 context 与 fields。
  */
 import * as fs from "fs";
+import { writeLoopPlusDecisionReceipt } from "./loopPlusDecisionReceipt";
 import { isDeepStrictEqual } from "util";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "./loopProgressEstimate";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
@@ -62,6 +64,7 @@ const REASON = {
   contradiction: "input.contradiction",
   missing: "fields.missing",
   rejected: "decision.rejected",
+  receipt: "decision.receipt_write_failed",
 } as const;
 
 type ReasonCode = (typeof REASON)[keyof typeof REASON];
@@ -1023,8 +1026,9 @@ export async function runLoopPlusDecisionHelper(io: RunIo = {}): Promise<number>
     callKey,
     ...(observation.batchKey ? { batchKey: observation.batchKey } : {}),
   });
-  const [command, statusFlag, status = ""] = argv;
-  if (!COMMANDS.includes(command as HelperCommand) || statusFlag !== "--status" || argv.length !== 3) {
+  const [command, statusFlag, status = "", receiptFlag, receiptDirectory] = argv;
+  const withReceipt = command === "build" && argv.length === 5 && receiptFlag === "--receipt-dir" && !!receiptDirectory;
+  if (!COMMANDS.includes(command as HelperCommand) || statusFlag !== "--status" || (argv.length !== 3 && !withReceipt)) {
     const failure = new HelperError(REASON.usage, [issue("argv", "命令无效。", "使用 template --status <status> 或 build --status <status>，并从标准输入读取 JSON。")]);
     stderr(`${failure.message}\n`);
     await finish("usage", "", "error", failure.reason);
@@ -1059,7 +1063,15 @@ export async function runLoopPlusDecisionHelper(io: RunIo = {}): Promise<number>
         }
       }
     }
-    stdout(`${JSON.stringify(parsed.decision)}\n`);
+    let output = JSON.stringify(parsed.decision);
+    if (withReceipt) {
+      try {
+        output = writeLoopPlusDecisionReceipt(receiptDirectory, output);
+      } catch {
+        fail(REASON.receipt, [issue("--receipt-dir", "无法保存本轮决策。", "核对宿主本次给出的目录参数。若工具无写入权限，去掉该参数重新 build，并提交完整 stdout。")]);
+      }
+    }
+    stdout(`${output}\n`);
     await finish(command, status, "ok", REASON.ok);
     return 0;
   } catch (error) {

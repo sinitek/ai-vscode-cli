@@ -12,12 +12,54 @@ import { parseLoopPlusDecisionForFrozenInput, parseLoopPlusDecisionWithFeedback 
 import { buildLoopBlockerSummary, type LoopBlocker } from "../../loopBlocker";
 import { sameLoopPlusReportIds } from "../../extensionHost/loopPlusDecisionStrategies";
 import { loopPlusFrozenBatchKey } from "../../loopPlusProtocolDiagnostics";
+import { createLoopPlusDecisionDirectory, readLoopPlusDecisionReceipt } from "../../loopPlusDecisionReceipt";
 
 const secretPrompt = "SECRET_PROMPT_BODY_do_not_log";
 const secretPath = "/tmp/session/do-not-log-path";
 const reports = ["report-z-first", "report-a-second"];
 
 type Json = Record<string, unknown>;
+
+test("build receipts select the exact validated bytes from one invocation and reject altered files", (t) => {
+  const directory = createLoopPlusDecisionDirectory();
+  const other = createLoopPlusDecisionDirectory();
+  t.after(() => { for (const dir of [directory, other]) fs.rmSync(dir, { recursive: true, force: true }); });
+  withHome(home => {
+    const args = ["build", "--status", "dispatch"];
+    const input = (id: string) => envelope(context({ reviews: [], reportEventIds: [] }), {
+      subtasks: [{ id, title: id, taskType: "general", prompt: "核对已交付工作并记录依据。".repeat(1800) }],
+    });
+    const build = (id: string, dir: string) => invoke(home, [...args, "--receipt-dir", dir], input(id));
+    const first = build("first", directory);
+    assert.equal(first.status, 0, first.stderr);
+    const second = build("second", directory);
+    assert.equal(second.status, 0, second.stderr);
+    const original = invoke(home, args, input("first"));
+    assert.equal(original.status, 0, original.stderr);
+    assert.ok(original.stdout.length > 16000 && first.stdout.length < 60);
+    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), original.stdout.trimEnd());
+    assert.notEqual(readLoopPlusDecisionReceipt(directory, second.stdout), original.stdout.trimEnd());
+    assert.notEqual(build("first", other).stdout, first.stdout);
+    assert.equal(readLoopPlusDecisionReceipt(other, first.stdout), null);
+    assert.equal(readLoopPlusDecisionReceipt(directory, '{"loopPlusDecisionRef":"../other"}'), null);
+    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout + second.stdout), null);
+    assert.equal(readLoopPlusDecisionReceipt(directory, original.stdout), undefined);
+    const file = path.join(directory, JSON.parse(first.stdout).loopPlusDecisionRef + ".json");
+    fs.writeFileSync(file, '{"status":"wait"}');
+    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), null);
+    fs.unlinkSync(file);
+    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), null);
+    const failed = invoke(home, [...args, "--receipt-dir", directory], envelope(context(), { subtasks: "invalid" }));
+    assert.notEqual(failed.status, 0);
+    assert.equal(failed.stdout, "");
+    fs.rmSync(directory, { recursive: true });
+    const late = build("late", directory);
+    assert.notEqual(late.status, 0);
+    assert.match(late.stderr, /--receipt-dir/);
+    assert.equal(late.stdout, "");
+    assert.equal(fs.existsSync(directory), false);
+  });
+});
 
 function context(overrides: Json = {}): Json {
   return {

@@ -27,6 +27,9 @@ const MAX_EVIDENCE = 48;
 
 export type CloneReviewPhase = "preparing" | "running" | "verifying" | "main-verdict" | "fallback";
 
+/** False invalidates the batch binding. File drift belongs to the events that used the file. */
+export type CloneReviewMaterialVersion = boolean | Readonly<{ staleEventIds: readonly string[] }>;
+
 export type CloneReviewProgress = Readonly<{
   deliveries: number;
   slots: number;

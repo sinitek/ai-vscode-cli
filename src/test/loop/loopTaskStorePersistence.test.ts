@@ -33,6 +33,15 @@ test.after(() => {
 });
 
 test.beforeEach(() => fs.rmSync(path.join(testHome, ".sinitek_cli", "loop-task-identities"), { recursive: true, force: true }));
+test("repair handoff reuses the written review report for each event", () => {
+  const path = store.ensureLoopPlusReviewReport("handoff", "first", "第一次验收");
+  assert.equal(store.ensureLoopPlusReviewReport("handoff", "first", "重复交接"), path);
+  assert.equal(fs.readFileSync(path, "utf8"), "第一次验收");
+  const next = store.ensureLoopPlusReviewReport("handoff", "second", "返工后复验");
+  assert.notEqual(next, path);
+  assert.equal(fs.readFileSync(next, "utf8"), "返工后复验");
+});
+
 let sequence = 0;
 function createTask(): LoopTaskRecord {
   const id = `persistence-${++sequence}`;

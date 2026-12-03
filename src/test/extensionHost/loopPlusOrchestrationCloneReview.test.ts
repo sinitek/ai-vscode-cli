@@ -707,6 +707,30 @@ test("a slow dispatch window leaves the full execution budget for the frozen rev
   assert.deepEqual(env.diagnosticRecords.filter(r => r.event.endsWith("-main")).map(r => r.reason), ["reports-read"]);
 });
 
+test("file drift before send and after receipts sends just the two affected events to ordinary review", async t => {
+  const beforeSend = buildLoopPlusFinishEventId("beta", "beta-attempt");
+  const beforeCommit = buildLoopPlusFinishEventId("delta", "delta-attempt");
+  let confirming = false;
+  const env = await hostFixture("verified", {
+    finalReports: true, deliveriesOnly: true, policyVerdict: () => "pass",
+    observeVersion: async (_input, _owner, _report, ids) => {
+      const stale = confirming ? beforeCommit : beforeSend;
+      return ids?.includes(stale) ? { staleEventIds: [stale] } : true;
+    },
+  });
+  t.after(env.stop);
+  await until(() => env.host.getParallelReviewProgress(env.taskId)?.started === 3, "three reviewer prompts sent");
+  assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.startedEventIds.slice().sort(),
+    env.eventIds.filter(id => id !== beforeSend).sort());
+  confirming = true;
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 1, "ordinary review of changed evidence");
+  assert.deepEqual(env.mainCalls[0].request.reviewEventIds, [beforeSend, beforeCommit]);
+  assert.deepEqual(env.state().seenAttempts.filter(a => a.parallelReviewed).map(a => a.subtaskId), ["alpha", "gamma", "epsilon"]);
+  assert.ok(env.diagnosticRecords.some(r => r.reason === "material-drift" && r.event.endsWith("-receipt") && r.slotItems === 1));
+  assert.ok(env.diagnosticRecords.some(r => r.reason === "material-drift" && r.event.endsWith("-freeze") && r.count === 1));
+});
+
 test("the review deadline cancels material verification after reviewers return", async (context) => {
   let bindings = 0;
   const confirmed = deferred<AbortSignal>();

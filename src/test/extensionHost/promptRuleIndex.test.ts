@@ -37,7 +37,7 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
     assert.equal(configurePromptRuleIndex(root, "indexed"), true);
     const indexed = buildLoopPlusMainModelPrompt(input);
     assert.deepEqual(helpers(indexed), helpers(full));
-    assert.match(indexed, /最后一个 }，保留所有闭合符/);
+    assert.match(indexed, /成功只回短回执 JSON/);
     assert.ok(rules(indexed).length < budget);
     assert.ok(indexed.length < full.length / 3);
     assert.match(indexed, /用户补充原文/);

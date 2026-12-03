@@ -236,6 +236,21 @@ test("scans past malformed, unknown and rejected candidates and returns the firs
   assert.deepEqual(parseLoopPlusDecision(content), { status: "wait", estimatedRemainingRounds: 2 });
 });
 
+test("an early close in a three-review decision retains the batch error ahead of stray review fragments", () => {
+  const eventIds = ["first", "second", "third"];
+  const incomplete = JSON.stringify({
+    status: "accept", progressPercent: 10, reviewEventIds: eventIds,
+    reviews: [{ reviewEventId: "first", acceptance: "failed" }],
+  });
+  const fragments = `${incomplete},{"reviewEventId":"second"},{"reviewEventId":"third"}]}`;
+  const parsed = parseLoopPlusDecisionForFrozenInput(fragments, { frozenReviewEventIds: eventIds });
+  assert.equal(parsed.decision, null);
+  assert.match(parsed.rejectionReason ?? "", /逐项覆盖/);
+  assert.deepEqual(loopPlusProtocolParseDiagnostic(parsed), {
+    rejectionKind: "validation", reasonCode: "validation.accept.invalid_reviews", fieldPath: "accept.reviews",
+  });
+});
+
 test("parses a dispatch with one through six self-contained Chinese prompts", () => {
   const single = parseLoopPlusDecision(JSON.stringify({
     status: "dispatch",

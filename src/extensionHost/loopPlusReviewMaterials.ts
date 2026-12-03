@@ -10,10 +10,10 @@ import { isLoopPlusReviewText, type LoopPlusReviewScope } from "../loopPlusRevie
 import type { LoopTaskRecord } from "../loopTaskStore";
 import { collectLoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
 import { previewCloneReviewItems, selectParallelReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
-import { CLONE_REVIEW_EVENT_MAX, type CloneReviewMaterial, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
+import { CLONE_REVIEW_EVENT_MAX, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import type { TaskRunRecord } from "../promptRunState";
 import { getLoopCommunicationPaths } from "../loopTaskStore";
-import { readReviewText, reviewRelativePath, type EvidenceLocation } from "./loopPlusReviewEvidence";
+import { readCommunicationReport, readWorkspaceEvidence, reviewRelativePath, type EvidenceLocation } from "./loopPlusReviewEvidence";
 import type { ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import type { CloneReviewOwner, LoopPlusAttemptRequest } from "./loopPlusOrchestration";
 import type { LoopPlusEffectiveCloneReview } from "./loopplusclonereviewintegration";
@@ -27,6 +27,21 @@ type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; planId: strin
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
 type ReportDiagnostic = (reason: ReviewDiagnosticReason) => void;
+type EvidenceFiles = Map<string, { file: Awaited<ReturnType<typeof readWorkspaceEvidence>>; eventIds: Set<string> }>;
+
+async function readEventFile(files: EvidenceFiles, eventId: string, root: string, path: string) {
+  const key = join(root, path);
+  let entry = files.get(key);
+  if (!entry) {
+    const file = await readWorkspaceEvidence(root, path).catch(() => undefined);
+    if (!file) return;
+    // Concurrent reviewers reading the same path must all see the first pinned version.
+    entry = files.get(key) ?? { file, eventIds: new Set<string>() };
+    files.set(key, entry);
+  }
+  entry.eventIds.add(eventId);
+  return entry.file;
+}
 
 function reviewText(text: string, maxBytes: number): string {
   if (!isLoopPlusReviewText(text)) return "该项文本不可提供，请记录证据缺口。";
@@ -42,7 +57,7 @@ type RecoveryHistory = {
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communicationRoot = (id: string) => getLoopCommunicationPaths(id).dir) {
   const permits = new Map<string, Permit>();
   const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
-    inputs: string; reads: Map<string, Awaited<ReturnType<typeof readReviewText>>> }>();
+    inputs: string; reads: EvidenceFiles }>();
   const activeBatches = new WeakMap<Permit, AbortSignal>();
 
   function sameGrant(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope) {
@@ -166,11 +181,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       ].filter(Boolean).join("\n");
       const previous = history?.recentFailures?.map(failure =>
         [failure.attemptId, failure.reason, failure.guidance].filter(Boolean).join("\n")).join("\n\n");
-      const dir = communicationRoot(task.id);
-      // Loop+ uses a dispatch sequence in the filename. The native run's loopRound is independent.
-      const recorded = subtask?.communicationFile;
-      const reportPath = recorded && reviewRelativePath(dir, recorded);
-      return { reportPath, detail, brief, previous, policyVersion: item.acceptancePolicyVersion ?? 1 as const,
+      return { detail, brief, previous, policyVersion: item.acceptancePolicyVersion ?? 1 as const,
         priorFailures: history?.priorAcceptanceFailures };
     });
   }
@@ -187,16 +198,19 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
   }
 
   async function observeVersion(request: Request, owner: CloneReviewOwner, task: LoopTaskRecord, root: string,
-    report?: ReportDiagnostic): Promise<boolean> {
+    report?: ReportDiagnostic, eventIds: readonly string[] = request.events.map(event => event.eventId)): Promise<CloneReviewMaterialVersion> {
     if (!request.events.length || request.events.length > CLONE_REVIEW_EVENT_MAX) return false;
     const cached = frozen.get(request.signal);
     const permit = boundPermit(request, owner, task, root, report, !cached);
     if (!permit) return false;
     if (cached) {
-      if (readApprovedMaterial(request, owner, task, root, report)
-        && (await Promise.all([...cached.reads.values()].map(file => file.current()))).every(Boolean)) return true;
-      report?.("material-drift");
-      return false;
+      if (!readApprovedMaterial(request, owner, task, root, report)) return false;
+      const changed = await Promise.all([...cached.reads.values()].map(async entry => {
+        const users = eventIds.filter(id => entry.eventIds.has(id));
+        return users.length && !await entry.file.current() ? users : [];
+      }));
+      const stale = new Set(changed.flat());
+      return stale.size ? { staleEventIds: eventIds.filter(id => stale.has(id)) } : true;
     }
     const rows = reviewDeliveries(request, task, permit);
     const checks = task.loopPlusAcceptancePlan?.checks ?? [];
@@ -205,15 +219,15 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       criteria.push({ id: item.key, text: item.key === "other" ? reviewText(task.loopPlusAcceptancePlan!.otherText, 8192) : item.promptRule ?? item.label });
     }
     const materials: CloneReviewMaterial[] = [];
-    const reads = new Map<string, Awaited<ReturnType<typeof readReviewText>>>();
     for (const [i, row] of rows.entries()) {
       if (!row || request.signal.aborted) return false;
       const event = request.events[i];
-      const reportFile = row.reportPath ? await readReviewText(communicationRoot(task.id), row.reportPath).catch(() => undefined) : undefined;
-      if (row.reportPath && reportFile) reads.set(join(communicationRoot(task.id), row.reportPath), reportFile);
+      const recorded = task.subTasks?.find(subtask => subtask.id === event.subtaskId)?.communicationFile;
+      const reportPath = recorded && reviewRelativePath(communicationRoot(task.id), recorded);
       const evidence: CloneReviewMaterial["evidence"][number][] = [
         { id: "dispatch", kind: "delivery", text: row.brief || event.subtaskId },
-        { id: "delivery-report", kind: "delivery", text: `本轮沟通报告（communication）：${row.reportPath || "路径缺失或不可读"}\n${reportFile ? reviewText(reportFile.text, 24 * 1024) : "沟通文件不可读取。"}` },
+        reportPath ? { id: "delivery-report", kind: "delivery", text: reportPath }
+          : { id: "delivery-report-unavailable", kind: "delivery", text: "本次沟通报告路径缺失或不可用，请在本项验收中说明证据缺口。" },
       ];
       if (row.detail) evidence.push({ id: "execution-result", kind: "delivery", text: reviewText(row.detail, 8192) });
       if (row.previous) evidence.push({ id: "prior-reviews", kind: "delivery", text: reviewText(row.previous, 4096) });
@@ -222,7 +236,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (request.signal.aborted || permits.get(task.id) !== permit) return false;
     const id = digest([randomUUID(), materials]);
     const approval = { parentTaskId: task.id, route: request.route, codeStateDigest: id, snapshot: { id, materials } };
-    frozen.set(request.signal, { request, permit, approval, inputs: digest(rows), reads });
+    frozen.set(request.signal, { request, permit, approval, inputs: digest(rows), reads: new Map() });
     return true;
   }
 
@@ -235,14 +249,14 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     const root = location.root === "workspace" ? cached.permit.owner.root : communicationRoot(request.parentTaskId);
     const path = reviewRelativePath(root, location.path);
     if (!path) return "该路径不可读取。";
-    const key = join(root, path);
-    const existing = cached.reads.get(key);
-    const file = existing ?? await readReviewText(root, path).catch(() => undefined);
+    if (location.root === "communication") {
+      const report = await readCommunicationReport(root, path).catch(() => undefined);
+      return report ?? "文件缺失、超限或不可读取。";
+    }
+    const file = await readEventFile(cached.reads, eventId, root, path);
     if (!file) return "文件缺失、超限或不可读取。";
     if (request.signal.aborted || permits.get(request.parentTaskId) !== cached.permit) throw new Error("本轮验收已失效");
-    const pinned = cached.reads.get(key) ?? file;
-    cached.reads.set(key, pinned);
-    return pinned.text;
+    return file.text;
   }
 
   return { issue, readEvidence, sameGrant, hasPermit: (taskId: string) => permits.has(taskId), observeCompletion, observeVersion, readApprovedMaterial, revoke: (taskId: string) => permits.delete(taskId) };

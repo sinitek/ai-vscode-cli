@@ -129,10 +129,10 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
   };
 
   return {
-    observeVersion: inputs.observeVersion ? async (request, owner, reportDiagnostic) => {
+    observeVersion: inputs.observeVersion ? async (request, owner, reportDiagnostic, eventIds) => {
       const evidence = bound(owner, request.route, request.signal, reportDiagnostic);
-      if (!evidence || await evidence.observeVersion?.(request, owner, reportDiagnostic) !== true) return false;
-      return !!bound(owner, request.route, request.signal, reportDiagnostic);
+      const version = evidence && await evidence.observeVersion?.(request, owner, reportDiagnostic, eventIds);
+      return version && bound(owner, request.route, request.signal, reportDiagnostic) ? version : false;
     } : undefined,
     awaitRouteVerification: inputs.awaitRouteVerification,
     refreshRoute: async (owner: CloneReviewOwner, reportDiagnostic, signal) => {

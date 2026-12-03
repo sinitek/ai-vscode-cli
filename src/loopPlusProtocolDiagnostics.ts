@@ -89,6 +89,7 @@ export function classifyLoopPlusResponse(content: string | null | undefined): {
 }
 
 export const FORMAT_ERROR_HINTS: Readonly<Record<string, string>> = {
+  DecisionReceiptUnavailable: "请用本轮给出的完整 build 参数重新生成，并提交 stdout 中的短回执。",
   EmptyResponse: "请返回一个完整的决策 JSON 对象，不要返回空回复。",
   ObjectNotFound: "未找到可解析的 JSON 对象；请返回完整的决策对象。",
   InvalidObject: "请修正 JSON 语法并返回一个完整的对象。",
@@ -204,6 +205,7 @@ export function loopPlusProtocolParseDiagnostic(parsed: LoopPlusDecisionParseRes
         ? "validation.accept.remaining_goal_missing" : "validation.accept.remaining_goal_invalid");
     }
     if (reason.includes("status 缺失或无效")) return loopPlusProtocolBranchDiagnostic("validation.status.invalid");
+    if (reason.startsWith("accept.reviews 必须逐项覆盖")) return loopPlusProtocolBranchDiagnostic("validation.accept.invalid_reviews");
     if (reason.includes("completed 确认的事件必须") || reason.includes("accept 必须使用 reviewEventId")) {
       return loopPlusProtocolBranchDiagnostic("state.review_batch.mismatch");
     }
