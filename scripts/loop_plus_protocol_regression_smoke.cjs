@@ -54,8 +54,8 @@ const SCENARIOS = [
     lane: "deterministic-fixture",
     timeoutMs: 15000,
     input: "done 已进入首次验收且 busy 仍在运行。主回复 status=dispatch，nextStepPlan 指向原批次，子任务 overlap 写入 src/done.ts。",
-    expected: "原因码 state.dispatch_window.preflight_failed。done 仍是活动验收，overlap 未启动，busy 仍是原 attempt，任务保持 running。",
-    failure: "超时、验收被提交、overlap 启动、busy 被替换，或原因码不是预检失败。",
+    expected: "冻结验收拒绝提前派发，原因码 state.review_batch_open.dispatch_forbidden。纠正为 accept 后才启动 overlap。",
+    failure: "超时、验收被抢占、overlap 提前启动、busy 被替换或纠正后未派发。",
   },
   {
     id: "accept-committed-partial-dispatch-reject",
@@ -480,16 +480,23 @@ async function preflightRejection(session) {
   const correction = session.arm("preflight correction");
   reviewTurn.reply({
     status: "dispatch",
-    nextStepPlan: { objective: "先保持当前冻结验收，不在预检失败时提交" },
+    nextStepPlan: { objective: "验收后处理下一项" },
     subtasks: [child("overlap", ["src/done.ts"])],
   });
-  await correction();
-  assert.equal(protocolMisses(session).at(-1)?.reasonCode, "state.dispatch_window.preflight_failed");
+  const retry = await correction();
+  const miss = protocolMisses(session).at(-1);
+  assert.equal(miss?.reasonCode, "state.review_batch_open.dispatch_forbidden");
+  assert.equal(miss?.dispatchWindow, "closed");
   assert.deepEqual(activeReviews(session), [done.eventId]);
   assert.equal(snapshotOf(session).currentReview?.eventId, done.eventId);
   assert.equal(session.fixture.peekParked("overlap"), null);
   assert.equal(session.fixture.peekParked("busy").input.loopAttemptId, busyAttempt);
   assert.equal(taskRecord(session).status, "running");
+  retry.reply({ status: "accept", reviewEventId: done.eventId, progressPercent: 25,
+    reviews: [{ reviewEventId: done.eventId, acceptance: "passed", reason: "已检查交付" }],
+    independentSubtaskIds: ["overlap"], subtasks: [child("overlap", ["src/done.ts"])] });
+  await waitParked(session, ["overlap"]);
+  assert.equal(snapshotOf(session).seenAttempts.find(row => row.attemptId === done.attemptId)?.acceptance, "passed");
 }
 
 async function acceptCommittedPartialDispatchReject(session) {

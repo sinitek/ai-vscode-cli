@@ -20,7 +20,7 @@ import {
 import type { I18nKey } from "../i18n";
 import type { OpenCodeTabStreamAction } from "../openCodeTabStream";
 import type { CliAttemptResult } from "../promptRetry";
-import type { LoopTaskRole, TaskRunRecord, TaskRunStatus } from "../promptRunState";
+import { isVibeTaskRunRecord, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus } from "../promptRunState";
 import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import type { SubagentProgressLabels } from "../subagentProgress";
 import type { TraceMessageKind } from "../traceDisplay";
@@ -986,6 +986,8 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           role: "system",
           content: buildTaskRunCompletionText("end", taskRecord.durationMs, taskRecord, finalMessageTarget),
           createdAt: Date.now(),
+          ...(isVibeTaskRunRecord(taskRecord)
+            ? { vibeTaskCompleted: true as const } : {}),
         };
         appendMessageToStore(finalMessageTarget, completionMessage);
         sendPanelMessage({ type: "appendMessage", message: completionMessage, tabId: target.tabId });

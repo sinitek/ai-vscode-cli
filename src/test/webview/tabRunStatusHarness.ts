@@ -45,7 +45,7 @@ export function createRunStatusHarness() {
       "flushPendingPromptQueue", "syncConversationControlsForActiveTab",
       "updateAppHeight", "scheduleAppHeightUpdate", "renderConversationTabs", "updateRunPromptButton",
       "syncRunPromptOverlay", "pruneRenderedConversationViews", "syncActiveMessagesFromRuntime", "resetTaskListState",
-      "setMessagesForTab",
+      "setMessagesForTab", "postTabDiagnostic",
       "syncResetSessionAvailability", "syncLongTermMemoryWorkspaceControl", "syncCodeGraphWorkspaceControl",
       "syncInteractiveOptions", "stopRunWaitTimer", "closeRunPromptOverlay", "closeRunStreamOverlay",
       "updateRunWaitTime", "updateRunStreamButton",
@@ -83,7 +83,8 @@ export function createRunStatusHarness() {
       "createTaskListState", "createConversationRuntimeState", "resolveConversationRuntimeKey", "getConversationRuntimeState",
       "syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState", "normalizeRunActivity", "isRunStatusSummaryText",
       "getActiveConversationRuntimeState", "ensureRuntimeStateMessages", "ensureRuntimeTaskList", "isRuntimeStateForActiveTab",
-      "deriveLatestRunPromptFromMessages", "deriveLatestRunStatusMessageFromMessages", "hydrateRunArtifactsFromMessages",
+      "deriveLatestRunPromptFromMessages", "deriveLatestRunStatusMessageFromMessages", "deriveVibeTaskCompletionFromMessages",
+      "hydrateRunArtifactsFromMessages",
     ]],
     [VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, [
       "isErrorMessage", "syncTabErrorFromMessage", "isTabRunning", "isConversationTabRunning", "setTabErrored", "isTabErrored",
@@ -128,7 +129,7 @@ export function createRunStatusHarness() {
     },
     runtime: (tabId: string) => sandbox.conversationRuntimeByTabId[tabId] as {
       activeRunActivity: string; lastRunStatus: string; tokensInContextWindow: number | null; modelContextWindow: number | null;
-      lastRunStatusMessage: string;
+      lastRunStatusMessage: string; vibeTaskCompleted: boolean;
     },
     hydrate: (tabId: string, messages: Array<{ role: string; content: string }>) => {
       sandbox.hydrationMessages = messages;

@@ -1,5 +1,10 @@
 # 避坑指南索引
 
+## Loop+ 恢复后路由已核验，冻结仍报 `permit-missing`
+
+- `binding-refreshed` 表示主会话路由核验成功。查同一任务的 `loop-plus-clone-review-permit`，按 `permitRef` 串起原生主回合和准入批次。`permitStep=issue` 记录实际签发结果，`permitStep=binding` 提供该次探测的原因和耗时。旧日志只有 `permit-missing` 时，首次签发的失败条件无法事后还原。
+- 对同一队首，`permit-retry-requested` 后应有一次 `permitAttempt=1` 的签发结果。成功后查看同批的 `frozen`、各槽的 `reviewer-started` 和 `verified`。按 `eventRefs` 和 `requires-main-review` 的项数区分可并行交付与原应主审的交付。[安装包复验与诊断字段](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
+
 ## Loop+ 并行验收回执解析失败
 
 - 按任务的 `taskRef` 和本次 `batch` 查 `loop-plus-clone-review-transport` 与 `loop-plus-clone-review-receipt`。前者的 `provider-json-invalid` 指向供应商响应封装或 SSE 帧，查看 `providerDiagnostic.protocol`、`field` 和 `providerCall`。后者的 `receipt-json` 指向 reviewer 已返回的回执文本，查看 `receiptFormat.code` 和可定位的行列。字段校验失败查看 `receiptField`。

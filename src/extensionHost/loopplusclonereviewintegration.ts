@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { CloneReviewDiagnostics, ReviewDiagnosticReason, ReviewDiagnosticSink } from "./loopplusclonereviewdiagnostics";
 import {
@@ -39,7 +38,7 @@ type ReportReason = (reason: ReviewDiagnosticReason) => void;
 type IntegrationOptions = Readonly<{
   diagnostics?: CloneReviewDiagnostics;
   onFallback?: (reason: ReviewDiagnosticReason) => void;
-  onReviewerStarted?: (eventIds: readonly string[]) => void;
+  onReviewerStarted?: ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["onReviewerStarted"];
   onSlotFallback?: (eventIds: readonly string[], reason: ReviewDiagnosticReason) => void;
   beforeSend?: NonNullable<ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["beforeSend"]>;
   readGate: (report?: ReportReason) => LoopPlusCloneReviewGate;
@@ -50,7 +49,7 @@ type IntegrationOptions = Readonly<{
 }>;
 
 function sameRoute(left: CloneReviewRoute, right: CloneReviewRoute): boolean {
-  return left.cli === right.cli && left.configDigest === right.configDigest && left.model === right.model
+  return left.cli === right.cli && left.configId === right.configId && left.model === right.model
     && left.thinking === right.thinking && left.mainSessionId === right.mainSessionId;
 }
 
@@ -63,12 +62,12 @@ export type LoopPlusEffectiveCloneReview = Readonly<{
   readApprovedMaterial?: (request: Omit<CloneReviewRequest, "snapshot">, owner: CloneReviewOwner, report?: ReportReason) => Readonly<{
     parentTaskId: string;
     route: CloneReviewRoute;
-    codeStateDigest: string;
     snapshot: FrozenCloneReviewRequest["snapshot"];
   }> | undefined;
 }>;
 
 export type LoopPlusCloneReviewRuntimeInputs = Readonly<{
+  openReviewerTab?: LoopPlusOrchestrationCloneReview["openReviewerTab"];
   observeVersion?: boolean;
   diagnosticSink?: ReviewDiagnosticSink;
   awaitRouteVerification?: LoopPlusOrchestrationCloneReview["awaitRouteVerification"];
@@ -114,31 +113,28 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
       const approval = active.readApprovedMaterial?.(request, owner, capture);
       if (!approval) return reject(detail ?? "material-missing");
       if (approval.parentTaskId !== request.parentTaskId || !sameRoute(approval.route, request.route)) return reject("identity-mismatch");
-      if (!/^[0-9a-f]{64}$/u.test(approval.codeStateDigest)) return reject("invalid-request");
       const frozen = freezeCloneReviewRequest({ ...request, snapshot: approval.snapshot });
       if (!frozen || frozen.snapshot.materials.some(({ evidence }) => evidence.some(({ kind }) => kind === "source"))) return reject("invalid-request");
       if (Date.now() >= (request.expiresAt ?? Infinity)) return reject("timeout");
       if (!bound(owner, request.route, request.signal, capture)) return reject(detail ?? "route-changed");
-      const id = createHash("sha256").update(JSON.stringify([
-        frozen.parentTaskId, frozen.reviewRunId, frozen.route, approval.codeStateDigest, frozen.snapshot,
-      ])).digest("hex");
-      return Object.freeze({ id, materials: frozen.snapshot.materials });
+      return frozen.snapshot;
     } catch {
       return reject("material-read-failed");
     }
   };
 
   return {
+    openReviewerTab: inputs.openReviewerTab,
     observeVersion: inputs.observeVersion ? async (request, owner, reportDiagnostic, eventIds) => {
       const evidence = bound(owner, request.route, request.signal, reportDiagnostic);
       const version = evidence && await evidence.observeVersion?.(request, owner, reportDiagnostic, eventIds);
       return version && bound(owner, request.route, request.signal, reportDiagnostic) ? version : false;
     } : undefined,
     awaitRouteVerification: inputs.awaitRouteVerification,
-    refreshRoute: async (owner: CloneReviewOwner, reportDiagnostic, signal) => {
+    refreshRoute: async (owner: CloneReviewOwner, reportDiagnostic, signal, onVerified) => {
       try {
         return inputs.readEnabled() === true && supportsLoopPlusCloneReview(owner.target.cli)
-          && (!inputs.refreshRoute || await inputs.refreshRoute(owner, reportDiagnostic, signal) === true);
+          && (!inputs.refreshRoute || await inputs.refreshRoute(owner, reportDiagnostic, signal, onVerified) === true);
       } catch {
         return false;
       }
@@ -254,7 +250,7 @@ export class LoopPlusCloneReviewIntegration {
       const { enabled, currentRoute, verified, unavailable } = this.options.readGate(code => { cause ??= code; });
       if (enabled === true && this.options.transport && currentRoute && supportsLoopPlusCloneReview(currentRoute.cli)
         && isCloneReviewId(currentRoute.model) && isCloneReviewId(currentRoute.mainSessionId)
-        && /^[0-9a-f]{64}$/u.test(currentRoute.configDigest)
+        && isCloneReviewId(currentRoute.configId)
         && verified?.confinement === "frozen-input-only/no-writes" && sameRoute(currentRoute, verified.route)) {
         return currentRoute;
       }

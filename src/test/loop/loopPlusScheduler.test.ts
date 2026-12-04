@@ -138,18 +138,16 @@ test("refreshes restored concurrency from host policy without losing queued work
   assert.throws(() => createLoopPlusScheduler({ snapshot: invalid, maxConcurrency: 10 }), /Invalid Loop\+ scheduler snapshot/);
 });
 
-test("clone qualification freezes nine of ten FIFO items across restore and rejects partial acceptance", () => {
+test("a nine-item freeze preserves nine of ten FIFO items across restore and rejects partial acceptance", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
   const names = Array.from({ length: 10 }, (_, i) => `delivery-${i}`);
   for (const name of names) {
     scheduler.dispatch([spec(name)]);
     assert.equal(scheduler.finish({ subtaskId: name, attemptId: `${name}-1`, outcome: "completed" }).applied, true);
   }
-  let approved = false;
-  const ordinary = scheduler.prepareReviewBatch(4, () => approved);
+  const ordinary = scheduler.prepareReviewBatch(4);
   assert.deepEqual(ordinary.items.map(({ subtaskId }) => subtaskId), names.slice(0, 4));
-  approved = true;
-  const frozen = scheduler.prepareReviewBatch(4, () => approved);
+  const frozen = scheduler.prepareReviewBatch(9, true);
   assert.deepEqual(frozen.items.map(({ subtaskId }) => subtaskId), names.slice(0, 9));
   assert.deepEqual(frozen.view.currentReview?.eventId, frozen.items[0].eventId);
   const restored = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
@@ -160,6 +158,32 @@ test("clone qualification freezes nine of ten FIFO items across restore and reje
   assert.equal(restored.submitReviewBatch(ids, ids.map(eventId => ({ eventId, acceptance: "passed",
     acceptancePolicyVersion: 3, checks: loopPlusAcceptanceChecksFixture(), expectedAcceptancePlanKeys: [], acceptancePlanResults: [] }))).ok, true);
   assert.deepEqual(restored.prepareReviewBatch(4).items.map(item => item.subtaskId), names.slice(9));
+});
+
+test("a fallback accepts only its current frozen identity and leaves the overflow eligible for a new batch", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  for (let index = 0; index < 9; index += 1) {
+    const delivery = spec(`delivery-${index}`);
+    scheduler.dispatch([delivery]);
+    scheduler.finish({ subtaskId: delivery.subtaskId, attemptId: delivery.attemptId, outcome: "completed" });
+  }
+  const ids = scheduler.prepareReviewBatch(9, true).items.map(item => item.eventId);
+  scheduler.requeueCurrentReview();
+  const original = scheduler.snapshot();
+  assert.equal(scheduler.fallbackToMainReview(ids.slice().reverse()), undefined);
+  assert.deepEqual(scheduler.snapshot(), original);
+
+  const ordinary = ids.slice(0, 4);
+  assert.deepEqual(scheduler.fallbackToMainReview(ids), ordinary);
+  const saved = scheduler.snapshot();
+  assert.ok(saved.currentReview?.mainReviewOnly);
+  assert.deepEqual(saved.reviewQueue.slice(3).map(item => item.eventId), ids.slice(4));
+  assert.ok(saved.reviewQueue.slice(3).every(item => !item.mainReviewOnly));
+  const restored = createLoopPlusScheduler({ snapshot: saved });
+  assert.deepEqual(restored.fallbackToMainReview(ordinary), ordinary);
+  assert.equal(restored.fallbackToMainReview(ids), undefined);
+  assert.equal(restored.submitReviewBatch(ids, "passed").ok, false);
+  assert.deepEqual(restored.snapshot(), saved);
 });
 
 test("V2 frozen reviews persist high verdicts and failed suggestions independently across restore", () => {
@@ -1773,6 +1797,37 @@ test("failed review cannot opt out of automatic repair and persists its guidance
   assert.equal(restored?.repairRequired, true);
 });
 
+test("discard targets the offered waiting repair and preserves its failed verdict across recovery", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([spec("alpha")]);
+  scheduler.finish({ subtaskId: "alpha", attemptId: "alpha-1", outcome: "completed" });
+  scheduler = freezeQueuedReviewsAsV1(scheduler);
+  const eventId = scheduler.snapshot().currentReview!.eventId;
+  assert.ok(scheduler.submitReviewBatch([eventId], [{ eventId, acceptance: "failed",
+    reason: "缺少接口字段", repairGuidance: "补齐字段", reviewReport: "接口核对结果" }]).ok);
+  const snapshot = scheduler.snapshot();
+  snapshot.seenAttempts[0].repairDispatch = "main";
+  scheduler = createLoopPlusScheduler({ snapshot });
+  const close = { subtaskId: "alpha", action: "close" as const, waitingRepair: { attemptId: "alpha-1", reason: "旧接口已退役" } };
+  assert.equal(scheduler.applyControls([{ ...close, waitingRepair: { ...close.waitingRepair, reason: " " } }]).ok, false);
+  assert.equal(scheduler.applyControls([close, { subtaskId: "missing", action: "close" }]).ok, false);
+  assert.ok(scheduler.applyControls([close], { dryRun: true }).ok);
+  assert.deepEqual(scheduler.snapshot(), snapshot);
+  const dispatched = createLoopPlusScheduler({ snapshot });
+  dispatched.dispatch([{ ...spec("alpha"), attemptId: "alpha-2" }]);
+  assert.equal(dispatched.applyControls([close]).ok, false);
+  assert.deepEqual(attemptIds(dispatched.snapshot().running), ["alpha-2"]);
+
+  assert.ok(scheduler.applyControls([close]).ok);
+  const restored = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(scheduler.snapshot())) });
+  const { repairRequired, repairDispatch, ...review } = snapshot.seenAttempts[0];
+  assert.deepEqual(restored.snapshot().seenAttempts, [{ ...review, repairDiscardReason: close.waitingRepair.reason }]);
+  assert.deepEqual(restored.getCompletionBlockers(), []);
+  assert.equal(restored.applyControls([close]).ok, false);
+  restored.dispatch([{ ...spec("beta"), dependsOn: ["alpha"] }]);
+  assert.deepEqual(restored.getDependencyBlocks().map(item => item.reason), ["closed"]);
+});
+
 test("close frees a concurrency slot and does not create an acceptance event", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   scheduler.dispatch([spec("alpha"), spec("beta")]);
@@ -2140,7 +2195,7 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
 
 test("restored V2 work and new V3 work submit independently with their original schemas", () => {
   const scheduler = schedulerWithMixedReviewPolicies(["old", "new"], { old: 2, new: 3 });
-  const old = scheduler.prepareReviewBatch(4, undefined, true).items;
+  const old = scheduler.prepareReviewBatch(4, true).items;
   assert.deepEqual(old.map(item => item.subtaskId), ["old"]);
   const resumed = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
   const verdict = { eventId: old[0].eventId, acceptance: "passed" as const, acceptancePolicyVersion: 2 as const,

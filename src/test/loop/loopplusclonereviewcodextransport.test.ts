@@ -1,5 +1,6 @@
+import { verifyFrozenReviewExchange } from "../extensionHost/loopPlusReviewWireFixture";
 import * as assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { realpath } from "node:fs/promises";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
@@ -7,13 +8,46 @@ import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import { isCloneReviewId, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
-  codexReviewConfigDigest, codexReviewExecutableLaunch, createCodexReviewTransport, readCodexReviewTurn,
+  codexReviewExecutableIdentity, codexReviewExecutableLaunch, createCodexReviewTransport, readCodexReviewTurn,
   type CodexReviewBinding,
 } from "../../extensionHost/loopplusclonereviewcodextransport";
 import type { ProviderResponseDiagnostic } from "../../loopPlusReviewProviderReasons";
+import { responseText } from "../../extensionHost/loopPlusReviewProvider";
+import { reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
+import type { FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const executable = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
 const actualCodexProtocol = executable ? test : test.skip;
+
+test("Codex Responses send boundary receives report and source once and malformed receipt falls back locally", async t => {
+  const event = { eventId: "event", subtaskId: "subtask", attemptId: "attempt" };
+  const material = { event, reportPolicyVersion: 3 as const, criteria: [{ id: "contracts", text: "核对契约" }],
+    evidence: [{ id: "delivery-report-content", kind: "delivery" as const, text: "报告要求核对 src/View.tsx。" },
+      { id: "reported-source-1", kind: "delivery" as const, text: "src/View.tsx\nexport const fixture = true;" }] };
+  const request: FrozenCloneReviewRequest = { parentTaskId: "parent", reviewRunId: "run", snapshot: { id: "snapshot", materials: [material] },
+    route: { cli: "codex", mainSessionId: "main", configId: "a".repeat(64), model: "fixture-model", thinking: "low" },
+    expiresAt: null, signal: new AbortController().signal, events: [event] };
+  const slot = { request, eventIds: [event.eventId], current: () => true };
+  const sent: Array<Record<string, unknown>> = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ model: "fixture-model", status: "completed", output: [{ type: "message", role: "assistant",
+      status: "completed", phase: "final_answer", content: [{ type: "output_text", text: 'buildReceipt event\n{"broken"\nendReceipt' }] }] });
+  });
+  const prompt = buildCloneReviewPrompt(request, [material]);
+  const answer = await reviewWithEvidence(prompt, text => responseText({
+    apiKey: "fixture", model: "fixture-model", responseModel: "fixture-model", responseUrl: "https://fixture.invalid/v1/responses",
+  }, text, "low", request.signal), slot);
+  assert.equal(sent.length, 1);
+  const body = sent[0] as { input: Array<{ content: Array<{ text: string }> }>; tools: unknown[] };
+  assert.match(body.input[0].content[0].text, /报告要求核对 src\/View\.tsx/u);
+  assert.match(body.input[0].content[0].text, /export const fixture = true/u);
+  assert.match(body.input[0].content[0].text, /"reportPolicyVersion":3/u);
+  assert.match(body.input[0].content[0].text, /delivery-report-content/u);
+  assert.match(body.input[0].content[0].text, /reported-source-1/u);
+  assert.deepEqual(body.tools, []);
+  assert.equal(JSON.parse(answer)[0].verdict, "inconclusive");
+});
 
 test("Codex notifications may precede the start reply but a different thread, turn or missing reply cannot confirm a receipt", async () => {
   const threadId = "review-thread", turnId = "review-turn";
@@ -62,13 +96,14 @@ test("Node CLI shim launches through the current Node executable when PATH is re
 async function setup(thinking: CloneReviewRoute["thinking"] = "high") {
   assert.ok(executable);
   const path = await realpath(executable);
+  const executableIdentity = codexReviewExecutableIdentity(path, await import("node:fs/promises").then(fs => fs.stat(path, { bigint: true })));
   const binding: CodexReviewBinding = {
-    provider: "openai-api-key", providerId: "synthetic-openai", providerDigest: "a".repeat(64), executable: path,
-    executableSha256: createHash("sha256").update(await import("node:fs/promises").then(fs => fs.readFile(path))).digest("hex"),
+    provider: "openai-api-key", providerId: "synthetic-openai", providerIdentity: "synthetic-provider", executable: path,
+    executableIdentity,
     apiKey: "synthetic-test-key-not-a-real-credential", project: "synthetic-project", model: "gpt-6.1-sol",
-    thinking, mainSessionId: "synthetic-main-session",
+    thinking, mainSessionId: "synthetic-main-session", configurationId: randomUUID(),
   };
-  const route: CloneReviewRoute = { cli: "codex", configDigest: codexReviewConfigDigest(binding), model: binding.model,
+  const route: CloneReviewRoute = { cli: "codex", configId: binding.configurationId, model: binding.model,
     thinking, mainSessionId: binding.mainSessionId };
   return { binding, route };
 }
@@ -88,7 +123,7 @@ actualCodexProtocol("real Codex app-server enforces a fresh, isolated synthetic-
   assert.ok(session, `Codex fork seed failed: ${JSON.stringify(probeErrors)}; relay=${relayErrors.map(error => error instanceof Error ? error.message : String(error))}`);
   assert.ok(isCloneReviewId(session.sessionId));
   assert.notEqual(session.sessionId, route.mainSessionId);
-  assert.equal(session.route.configDigest, route.configDigest);
+  assert.equal(session.route.configId, route.configId);
   assert.equal(session.confinement, "frozen-input-only/no-writes");
   assert.equal(session.lifecycle, "fresh-ephemeral");
   assert.equal(session.approvals, "never");
@@ -207,7 +242,7 @@ actualCodexProtocol("distinguishes transport failure from a provider rejecting t
   }
 });
 
-actualCodexProtocol("keeps the cause of a second provider call after a native reviewer reads evidence", { timeout: 30_000 }, async t => {
+actualCodexProtocol("does not read evidence or make a second provider call for tool-shaped reviewer output", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
   const signal = new AbortController().signal;
   const event = { eventId: "event-1", subtaskId: "sub-1", attemptId: "attempt-1" };
@@ -216,10 +251,9 @@ actualCodexProtocol("keeps the cause of a second provider call after a native re
   let calls = 0;
   const evidenceRequest = { readEvidence: [{ eventId: event.eventId, root: "communication", path: "PRIVATE_SENTINEL_REPORT.md" }] };
   t.mock.method(globalThis, "fetch", async () => {
-    if (++calls === 1) return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", status: "completed",
+    calls++;
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", status: "completed",
       content: [{ type: "output_text", text: JSON.stringify(evidenceRequest) }] }] });
-    const error = { type: "error", code: "unsupported_parameter", param: "service_tier", message: "PRIVATE_SENTINEL_MESSAGE" };
-    return new Response("data: " + JSON.stringify(error) + "\n\n", { headers: { "content-type": "text/event-stream" } });
   });
   let reads = 0;
   const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence: async () => {
@@ -231,42 +265,55 @@ actualCodexProtocol("keeps the cause of a second provider call after a native re
   assert.ok(session);
   t.after(() => session.dispose());
   const slot = { request, eventIds: [event.eventId], current: () => true };
-  const reply = session.finalResponse("验收\n{}", signal, 1, slot);
-  await assert.rejects(reply[Symbol.asyncIterator]().next());
-  assert.equal(calls, 2);
-  assert.equal(reads, 1);
-  assert.equal(records[0].reason, "provider-bad-request");
-  assert.equal(records[0].detail?.providerCall, 2);
-  assert.equal(records[0].detail?.providerErrorCode, "unsupported_parameter");
-  assert.equal(records[0].detail?.providerErrorParam, "service_tier");
+  const chunks: Buffer[] = [];
+  for await (const chunk of session.finalResponse("验收\n{}", signal, 1, slot)) chunks.push(Buffer.from(chunk));
+  assert.equal(calls, 1);
+  assert.equal(reads, 0);
+  const receipts = JSON.parse(Buffer.concat(chunks).toString());
+  assert.deepEqual(receipts.map((row: { eventId: string; verdict: string; reason: string }) =>
+    [row.eventId, row.verdict, row.reason]), [[event.eventId, "inconclusive", "receipt-repair-exhausted"]]);
+  assert.deepEqual(records, []);
   assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
 });
 
-actualCodexProtocol("a native Codex reviewer generates two receipts through the script and corrects only the malformed one", { timeout: 30_000 }, async t => {
+actualCodexProtocol("a native Codex reviewer calls Responses once and retains the valid sibling of malformed and missing-evidence events", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
-  const events = ["first", "second"].map(id => ({ eventId: id, subtaskId: "sub-" + id, attemptId: "attempt-" + id }));
+  const events = ["first", "second", "third"].map(id => ({ eventId: id, subtaskId: "sub-" + id, attemptId: "attempt-" + id }));
   const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name }));
   const materials = events.map(event => ({ event, criteria, reportPolicyVersion: 1 as const,
-    evidence: [{ id: "source", kind: "delivery" as const, text: "已验证交付" }] }));
+    evidence: [{ id: "delivery-report-content", kind: "delivery" as const, text: `核对 src/${event.eventId}.ts` },
+      { id: event.eventId === "third" ? "reported-source-unavailable-1" : "reported-source-1", kind: "delivery" as const,
+        text: event.eventId === "third" ? "文件缺失" : `src/${event.eventId}.ts\nexport const result = "${event.eventId}";` }] }));
   const request = { route, events, signal: new AbortController().signal, expiresAt: null, parentTaskId: "parent", reviewRunId: "run",
     snapshot: { id: "snapshot", materials } };
   const calls: string[][] = [];
-  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async input => {
-    const ids: string[] = JSON.parse(input.prompt.split("\n").at(-1)!).materials.map((row: { event: { eventId: string } }) => row.event.eventId);
+  t.mock.method(globalThis, "fetch", async (_url: unknown, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    assert.deepEqual(body.tools, []);
+    const payload = JSON.parse(body.input[0].content[0].text.split("\n").at(-1));
+    assert.deepEqual(payload.materials.map((row: typeof materials[number]) => row.evidence), materials.map(row => row.evidence));
+    const ids: string[] = payload.materials.map((row: { event: { eventId: string } }) => row.event.eventId);
     calls.push(ids);
     const valid = ["acceptance passed", 'reason 已核对含有 "引号" 的返回值', ...criteria.map(check => check.id + " pass 验证记录通过")];
-    const text = ids.map(id => ["buildReceipt " + id, ...(ids.length === 2 && id === "second" ? ["malformed"] : valid), "endReceipt"].join("\n")).join("\n");
-    return { model: input.model, effort: input.effort, text };
-  } });
+    const text = ids.map(id => ["buildReceipt " + id, ...(id === "second" ? ["malformed"] : valid), "endReceipt"].join("\n")).join("\n");
+    return Response.json({ model: binding.model, status: "completed", output: [
+      { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text }] }] });
+  });
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
   const session = await transport.openVerifiedSession(route, request.signal);
   assert.ok(session);
   t.after(() => session.dispose());
   const chunks = [];
-  for await (const bytes of session.finalResponse(buildCloneReviewPrompt(request, materials), request.signal, 2,
-    { request, eventIds: ["first", "second"], current: () => true })) chunks.push(Buffer.from(bytes));
-  assert.deepEqual(calls, [["first", "second"], ["second"]]);
-  const receipts = parseCloneReviewReceipts(request, materials, Buffer.concat(chunks).toString());
-  assert.deepEqual(receipts?.map(row => [row.eventId, row.report?.acceptance]), [["first", "passed"], ["second", "passed"]]);
+  for await (const bytes of session.finalResponse(buildCloneReviewPrompt(request, materials), request.signal, 3,
+    { request, eventIds: ["first", "second", "third"], current: () => true })) chunks.push(Buffer.from(bytes));
+  assert.deepEqual(calls, [["first", "second", "third"]]);
+  const [valid, fallback, missing] = JSON.parse(Buffer.concat(chunks).toString());
+  assert.deepEqual([missing.eventId, missing.verdict, missing.reason], ["third", "inconclusive", "receipt-repair-exhausted"]);
+  t.diagnostic(JSON.stringify({ providerRequests: calls.length, orderedEvents: calls[0], tools: [], evidence: materials.map(m => m.evidence),
+    responseFields: ["acceptance passed", "malformed", "acceptance passed"],
+    localResults: [valid.report.acceptance, fallback.verdict, missing.verdict] }));
+  assert.equal(parseCloneReviewReceipts(request, [materials[0]], JSON.stringify([valid]))?.[0].report?.acceptance, "passed");
+  assert.deepEqual([fallback.eventId, fallback.verdict, fallback.reason], ["second", "inconclusive", "receipt-repair-exhausted"]);
 });
 
 actualCodexProtocol("checks the current binding independently before each native fork", { timeout: 30_000 }, async () => {
@@ -334,9 +381,25 @@ actualCodexProtocol("cancellation interrupts an in-flight synthetic review and r
   await new Promise(resolve => setTimeout(resolve, 100));
 });
 
-actualCodexProtocol("binding digest fingerprints provider, executable, authentication, model and reasoning without exposing secrets", async () => {
+actualCodexProtocol("configuration identity does not depend on credentials or executable content", async () => {
   const { binding, route } = await setup();
-  const changed = codexReviewConfigDigest({ ...binding, apiKey: `${binding.apiKey}-rotated` });
-  assert.notEqual(changed, route.configDigest);
-  assert.equal(route.configDigest.includes(binding.apiKey), false);
+  assert.ok(isCloneReviewId(binding.configurationId));
+  assert.equal(route.configId, binding.configurationId);
+  assert.equal(JSON.stringify(route).includes(binding.apiKey), false);
+});
+
+actualCodexProtocol("checks punctuated paths and truncated FIFO reports in one native Codex request", async t => {
+  const { binding, route } = await setup("low");
+  await verifyFrozenReviewExchange(t, route, createCodexReviewTransport(binding, { beforeFork: async () => true }), binding.model);
+});
+
+actualCodexProtocol("two FIFO reports and a malformed sibling in one Codex request", async t => {
+  const { binding, route } = await setup("low");
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
+  await verifyFrozenReviewExchange(t, route, transport, binding.model, "malformed-receipt");
+});
+actualCodexProtocol("valid and missing Markdown line links with a valid sibling in one Codex request", async t => {
+  const { binding, route } = await setup("low");
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
+  await verifyFrozenReviewExchange(t, route, transport, binding.model, "line-links");
 });

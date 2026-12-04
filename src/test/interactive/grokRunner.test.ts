@@ -273,6 +273,33 @@ async function emptyGrokHome(): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), "grok-empty-"));
 }
 
+test("a running Grok prompt keeps its bound review identity until a different response model is observed", async t => {
+  const home = await emptyGrokHome();
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  await fs.writeFile(path.join(home, "config.toml"), [
+    "[model.main]", 'model = "wire-model"', 'api_backend = "responses"', 'base_url = "https://fixture.invalid/v1"', 'api_key = "fixture"',
+  ].join("\n"));
+  const fake = new FakeGrok();
+  fake.loadSession = true;
+  const runner = new GrokInteractiveRunner({ cwd: home, command: process.execPath, agentArgs: [],
+    model: "main", thinkingMode: "low", localSessionId: fake.loadedSessionId,
+    env: { GROK_HOME: home, XAI_API_KEY: "fixture" }, spawnImpl: () => fake as unknown as GrokChild });
+  t.after(() => runner.dispose());
+  const { acpSessionId } = await runner.start();
+  const before = runner.readReviewIdentity(acpSessionId);
+  assert.equal(before?.responseModel, "wire-model");
+  const started = new Promise<Record<string, unknown>>(resolve => { fake.promptResponse = resolve; });
+  const pending = runner.prompt("主会话提问");
+  const { id } = await started;
+  assert.equal(runner.readReviewIdentity(acpSessionId), before);
+  assert.equal(runner.readReviewIdentity("another-session"), undefined);
+  fake.send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", _meta: { sessionId: acpSessionId, modelId: "wire-model",
+    usage: { modelUsage: { "canonical-model": {} } } } } });
+  assert.equal((await pending).stopReason, "end_turn");
+  assert.equal(runner.readReviewIdentity(acpSessionId)?.responseModel, "canonical-model");
+  assert.ok(!fake.lines.some(line => JSON.parse(line).method === "session/cancel"));
+});
+
 async function createGrokCompactionFixture(context: test.TestContext) {
   const home = await emptyGrokHome();
   const fake = new FakeGrok();

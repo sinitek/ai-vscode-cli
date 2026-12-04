@@ -25,6 +25,7 @@ type PublishOptions = {
   runEndedAt?: number;
   userCreatedAt?: number;
   assistantId?: string;
+  runId?: string;
   attemptId?: string;
 };
 
@@ -115,6 +116,7 @@ export async function waitForLoopPlus(predicate: () => boolean, label: string): 
 export function createLoopPlusRuntimeFixture(options: {
   cli?: LoopPlusPromptTarget["cli"];
   cloneReview?: LoopPlusRuntimeAdapterDeps["cloneReview"];
+  prepareReviewPermit?: LoopPlusRuntimeAdapterDeps["prepareReviewPermit"];
   appendSubtaskChat?: LoopPlusRuntimeAdapterDeps["appendSubtaskChat"];
   createPerformanceTrace?: LoopPlusRuntimeAdapterDeps["createPerformanceTrace"];
   maxConcurrency?: number;
@@ -298,7 +300,7 @@ export function createLoopPlusRuntimeFixture(options: {
     if (options.status) {
       const runTarget = createdSubtaskTargets.find((item) => item.tabId === tabId) ?? target;
       const run: TaskRunRecord = {
-        id: nextId("run"),
+        id: options.runId ?? nextId("run"),
         cli: runTarget.cli,
         sessionId: runTarget.sessionId,
         prompt,
@@ -369,6 +371,7 @@ export function createLoopPlusRuntimeFixture(options: {
     };
   const adapter: LoopPlusRuntimeAdapter = createLoopPlusRuntimeAdapter({
     cloneReview: options.cloneReview,
+    prepareReviewPermit: options.prepareReviewPermit,
     appendSubtaskChat: options.appendSubtaskChat,
     createPerformanceTrace: options.createPerformanceTrace,
     acquireAttemptExecution: options.acquireAttemptExecution,
@@ -382,7 +385,6 @@ export function createLoopPlusRuntimeFixture(options: {
     maxConcurrency: options.maxConcurrency,
     decisionSubtaskMax: options.decisionSubtaskMax,
     loadedExtensionInstallPath: options.loadedExtensionInstallPath,
-    launchDelayMs: () => 0,
     delay: async () => undefined,
     readTask,
     assertNewTaskModeAvailable: options.assertNewTaskModeAvailable ?? (() => undefined),

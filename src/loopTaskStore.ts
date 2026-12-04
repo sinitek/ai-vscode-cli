@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { createHash, randomBytes } from "crypto";
+import { randomBytes } from "crypto";
 import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
@@ -850,7 +850,10 @@ export function getLoopCommunicationPaths(taskId: string): LoopCommunicationPath
 }
 
 export function ensureLoopPlusReviewReport(taskId: string, eventId: string, body: string): string {
-  const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", `${createHash("sha256").update(eventId).digest("hex")}.md`);
+  const encoded = Buffer.from(eventId, "utf8").toString("base64url") || "empty";
+  const segments = encoded.match(/.{1,180}/gu) ?? ["empty"];
+  const fileName = `${segments.pop()}.md`;
+  const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", ...segments, fileName);
   if (!fs.existsSync(file)) writeFileAtomicallySync(file, body);
   return file;
 }

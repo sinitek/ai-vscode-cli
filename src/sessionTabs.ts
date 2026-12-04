@@ -11,6 +11,14 @@ export type ConversationTabRecord = {
   pendingLoopMainTaskId?: string;
   loopTaskId?: string;
   loopSubtaskId?: string;
+  /** Native reviewer forks exist only while this host owns the review. */
+  loopReview?: {
+    parentTabId: string;
+    title: string;
+    messages: ChatMessage[];
+    running: boolean;
+    stop: () => void;
+  };
   taskSummary?: string;
   taskSummaryAttempted?: boolean;
   id: string;
@@ -77,9 +85,9 @@ export function findConversationTabForLoopResume(
 ): ConversationTabRecord | null {
   let sessionFallback: ConversationTabRecord | null = null;
   for (const tab of tabs) {
+    if (tab.loopSubtaskId || (tab.loopTaskId && tab.loopTaskId !== task.id)) continue;
     const context = resolveLoopContextForCli(tab, task.cli);
-    if (tab.loopSubtaskId || context.taskRole === "subtask" || (context.loopTaskId && context.loopTaskId !== task.id)
-      || (tab.loopTaskId && tab.loopTaskId !== task.id)) continue;
+    if (context.taskRole === "subtask" || (context.loopTaskId && context.loopTaskId !== task.id)) continue;
     if (context.taskRole === "main" && context.loopTaskId === task.id) {
       return tab;
     }
@@ -427,9 +435,12 @@ export function createSessionTabsController(deps: {
   const persistTabs = (): void => {
     const state = ensureTabs();
     const workspaceSettings = deps.getWorkspaceSettings();
+    const tabs = state.tabs.filter(tab => !tab.loopReview);
+    const selected = state.tabs.find(tab => tab.id === state.activeTabId);
+    const selectedId = selected?.loopReview?.parentTabId ?? state.activeTabId;
     workspaceSettings.conversationTabs = {
-      activeTabId: state.activeTabId,
-      tabs: state.tabs.map((tab) => ({
+      activeTabId: tabs.some(tab => tab.id === selectedId) ? selectedId : tabs.at(-1)?.id ?? null,
+      tabs: tabs.map((tab) => ({
         id: tab.id,
         cli: tab.cli,
         sessionId: tab.sessionId,
@@ -580,7 +591,8 @@ export function createSessionTabsController(deps: {
           && loopTaskRunning
         );
         const summary = {
-          taskSummary: normalizeConversationTaskSummary(tab.taskSummary)
+          ...(tab.loopReview ? { loopReview: true as const } : {}),
+          taskSummary: tab.loopReview?.title ?? normalizeConversationTaskSummary(tab.taskSummary)
             ?? normalizeConversationTaskSummary(deps.getSessionStore()?.[tab.cli]?.sessions.find((session) => session.id === tab.sessionId)?.taskSummary),
           id: tab.id,
           cli: tab.cli,
@@ -627,6 +639,7 @@ export function createSessionTabsController(deps: {
         return active ? { cli: active.cli, sessionId: active.sessionId } : null;
       }
       const previousActiveTabId = state.activeTabId;
+      const reviewParentId = state.tabs[index].loopReview?.parentTabId;
       if (state.tabs.length === 1) {
         state.tabs.push(createTab(state.tabs[index].cli, null));
       }
@@ -634,14 +647,14 @@ export function createSessionTabsController(deps: {
       state.tabs.splice(index, 1);
       if (!state.activeTabId || state.activeTabId === tabId) {
         const fallbackIndex = index > 0 ? index - 1 : 0;
-        state.activeTabId = state.tabs[fallbackIndex]?.id ?? state.tabs[0].id;
+        state.activeTabId = state.tabs.find(tab => tab.id === reviewParentId)?.id ?? state.tabs[fallbackIndex]?.id ?? state.tabs[0].id;
       }
       persistTabs();
       const activeTab = getActiveTab();
       if (!activeTab) {
         return null;
       }
-      if (state.activeTabId !== previousActiveTabId) {
+      if (state.activeTabId !== previousActiveTabId && !activeTab.loopReview) {
         deps.setCurrentSession(activeTab.cli, activeTab.sessionId, { syncConversationTab: false });
       }
       return {
@@ -724,8 +737,10 @@ export function createSessionTabsController(deps: {
         state.activeTabId = tabId;
         persistTabs();
       }
-      deps.setWorkspaceInteractiveModeForCli(tab.cli, deps.resolveAutoInteractiveModeForConversationTab(tab));
-      deps.setCurrentSession(tab.cli, tabSessionId, { syncConversationTab: false });
+      if (!tab.loopReview) {
+        deps.setWorkspaceInteractiveModeForCli(tab.cli, deps.resolveAutoInteractiveModeForConversationTab(tab));
+        deps.setCurrentSession(tab.cli, tabSessionId, { syncConversationTab: false });
+      }
       return {
         cli: tab.cli,
         sessionId: tabSessionId,
@@ -768,7 +783,7 @@ export function createSessionTabsController(deps: {
       if (activeTab.sessionId !== sessionId) {
         activeTab.sessionId = sessionId;
       }
-      deps.setCurrentSession(activeTab.cli, sessionId, { syncConversationTab: false });
+      if (!activeTab.loopReview) deps.setCurrentSession(activeTab.cli, sessionId, { syncConversationTab: false });
       return sessionId;
     },
     updateActiveConversationTabSession: (cli, sessionId) => {

@@ -233,7 +233,8 @@ test("classic Loop, load errors and missing feedback have no clickable members",
 test("the member action focuses and scrolls its target, closes the drawer and honors reduced motion", () => {
   const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as never, stateWithFeedback([], []));
   const start = page.indexOf('if (action === "jumpToAcceptance")');
-  const source = page.slice(start, page.indexOf('if (action === "continueTask")', start));
+  const focus = page.slice(page.indexOf("function focusPendingAcceptance"), page.indexOf("function requestOlderMessages"));
+  const source = focus + page.slice(start, page.indexOf('if (action === "continueTask")', start));
   assert.ok(start > 0);
   for (const reducedMotion of [true, false]) {
     const events: unknown[] = [];
@@ -248,7 +249,7 @@ test("the member action focuses and scrolls its target, closes the drawer and ho
       scrollIntoView: (options: unknown) => events.push(["scroll", options]),
     };
     const context = {
-      action: "jumpToAcceptance", target: { getAttribute: () => "target" },
+      olderMessages: 0, action: "jumpToAcceptance", target: { getAttribute: () => "target" },
       document: { getElementById: () => anchor }, mainElement: { contains: () => true },
       setSidebarOpen: (open: boolean) => events.push(["sidebar", open]),
       window: { matchMedia: () => ({ matches: reducedMotion }) },

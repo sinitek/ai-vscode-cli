@@ -8,6 +8,81 @@ export type LoopPlusReviewHistory = {
   recentFailures?: Array<{ attemptId: string; reason?: string; guidance?: string }>;
 };
 
+export type LoopPlusRepairPart = { title: string; prompt: string; verification: string };
+
+export type LoopPlusRecoveredSplitDecision = { repairParts: LoopPlusRepairPart[] } | { cancelReason: string };
+
+export const LOOP_PLUS_COLD_SPLIT_REPAIR_ROUND = 4;
+
+/** The member roster and cold-start routing must agree, including reprompt replacements. */
+export function collectLoopPlusRepairRounds(attempts: readonly LoopPlusSeenAttempt[]) {
+  const latestAttempts = new Map<string, LoopPlusSeenAttempt>();
+  const repairRoundByAttempt = new Map<string, number>();
+  const repairRoundsBySubtask = new Map<string, number>();
+  for (const attempt of attempts) {
+    const previous = latestAttempts.get(attempt.subtaskId);
+    const inheritedRound = attempt.replacesAttemptId
+      ? repairRoundByAttempt.get(attempt.replacesAttemptId)
+      : undefined;
+    if (inheritedRound !== undefined) {
+      repairRoundByAttempt.set(attempt.attemptId, inheritedRound);
+    } else if (!attempt.replacesAttemptId) {
+      if (previous?.disposition === "reviewed" && previous.acceptance === "failed" && !previous.noRepairReason && !previous.repairDiscardReason) {
+        const repairRound = (repairRoundsBySubtask.get(attempt.subtaskId) ?? 0) + 1;
+        repairRoundsBySubtask.set(attempt.subtaskId, repairRound);
+        repairRoundByAttempt.set(attempt.attemptId, repairRound);
+      }
+    }
+    latestAttempts.set(attempt.subtaskId, attempt);
+  }
+  return { repairRoundByAttempt, repairRoundsBySubtask };
+}
+
+export const LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION =
+  "同一子任务此前已有至少四次正式验收失败，本次最终仍为 failed 时，主任务须在该项 repairParts 中将剩余工作拆成至少两项。每项填写不同的 title、范围明确的 prompt 和可独立执行的 verification（操作及预期结果）。宿主为每项派发新 ID 并分别验收。拆分提交后原任务立即退役，不再派发原 ID。引用原 ID 的后继在全部拆分项通过后继续。";
+
+export function requiresLoopPlusRepairSplit(priorAcceptanceFailures = 0): boolean {
+  return priorAcceptanceFailures >= 4;
+}
+
+export function collectLoopPlusSplitReviewIds(events: readonly LoopPlusReviewItem[], attempts: readonly LoopPlusSeenAttempt[]): Set<string> {
+  const ids = new Set(events.filter(event => event.splitReview).map(event => event.eventId));
+  const failed = events.filter(event => event.outcome === "failed" || event.outcome === "stopped");
+  for (const history of collectLoopPlusReviewHistory(failed, attempts)) {
+    if (requiresLoopPlusRepairSplit(history.priorAcceptanceFailures)) ids.add(history.eventId);
+  }
+  return ids;
+}
+
+/** Older hosts could persist a fifth failed verdict without a replacement plan. */
+export function collectUnplannedRepairSplits(attempts: readonly LoopPlusSeenAttempt[]): LoopPlusSeenAttempt[] {
+  const failures = new Map<string, number>();
+  return attempts.filter(attempt => {
+    if (attempt.disposition !== "reviewed" || attempt.acceptance !== "failed") return false;
+    const prior = failures.get(attempt.subtaskId) ?? 0;
+    failures.set(attempt.subtaskId, prior + 1);
+    return attempt.repairRequired && !attempt.repairParts && requiresLoopPlusRepairSplit(prior);
+  });
+}
+
+export function readLoopPlusRepairParts(value: unknown): LoopPlusRepairPart[] | undefined {
+  if (!Array.isArray(value) || value.length < 2) return undefined;
+  const parts: LoopPlusRepairPart[] = [];
+  const titles = new Set<string>();
+  const prompts = new Set<string>();
+  for (const row of value) {
+    if (!row || typeof row.title !== "string" || typeof row.prompt !== "string" || typeof row.verification !== "string") return undefined;
+    const title = row.title.trim();
+    const prompt = row.prompt.trim();
+    const verification = row.verification.trim();
+    if (!title || !prompt || !verification || titles.has(title) || prompts.has(prompt)) return undefined;
+    titles.add(title);
+    prompts.add(prompt);
+    parts.push({ title, prompt, verification });
+  }
+  return parts;
+}
+
 export type LoopPlusRepairAnalysis = {
   requirementGap: string;
   failedApproach: string;
@@ -15,7 +90,7 @@ export type LoopPlusRepairAnalysis = {
 };
 
 export const LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION = [
-  "同一逻辑子任务已有至少四次正式验收失败时，主任务必须亲自对照原始派发、补充要求、该子任务历次个人审查和当前实际产物，核实子任务是否理解错误、前次修复为什么没有解决问题。",
+  "同一逻辑子任务已有至少一次正式验收失败时，主任务必须亲自对照原始派发、补充要求、该子任务历次个人审查和当前实际产物，核实子任务是否理解错误、前次修复为什么没有解决问题。",
   "本次判 failed 时，repairAnalysis 与 repairGuidance 都必须填写。repairAnalysis.requirementGap（需求理解与证据）写明要求、实际行为的具体差异及可核对证据。",
   "repairAnalysis.failedApproach（此前修复方向与根因）逐项说明之前尝试了什么、为什么未奏效，以及经证据确认的根因；尚不能确认时写明证据缺口和最先区分原因的检查。",
   "repairGuidance（具体修复步骤）按执行顺序给出直接可做的修改方案，尽量定位到实际文件、函数或调用路径，说明要改的行为、需保留的现有行为和边界条件；不得编造未核实的位置。",
@@ -23,10 +98,10 @@ export const LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION = [
 ].join("\n");
 
 export function requiresLoopPlusRepairAnalysis(priorAcceptanceFailures = 0): boolean {
-  return priorAcceptanceFailures >= 4;
+  return priorAcceptanceFailures >= 1;
 }
 
-// The current verdict is still open. Three prior failures make this the first possible fourth failure.
+// Only earlier, committed verdicts for this logical subtask count toward either threshold.
 export function collectLoopPlusReviewHistory(
   events: readonly LoopPlusReviewItem[], attempts: readonly LoopPlusSeenAttempt[], recentLimit = 3,
 ): LoopPlusReviewHistory[] {
@@ -50,7 +125,7 @@ export function collectLoopPlusReviewHistory(
 }
 
 /** Store and deliver the same complete guidance through the existing personal report. */
-export function formatLoopPlusRepairGuidance(review: { repairGuidance?: string; repairAnalysis?: LoopPlusRepairAnalysis }): string | undefined {
+export function formatLoopPlusRepairGuidance(review: { repairGuidance?: string; repairAnalysis?: LoopPlusRepairAnalysis; repairParts?: LoopPlusRepairPart[] }): string | undefined {
   const analysis = review.repairAnalysis;
   if (!analysis || !review.repairGuidance) return review.repairGuidance;
   return [
@@ -58,6 +133,7 @@ export function formatLoopPlusRepairGuidance(review: { repairGuidance?: string; 
     '此前修复方向与根因：' + analysis.failedApproach,
     '具体修复步骤：' + review.repairGuidance,
     '复验方法与预期结果：' + analysis.verification,
+    ...(review.repairParts ?? []).map(part => `拆分修复「${part.title}」：${part.prompt}；本项复验：${part.verification}`),
   ].join("\n");
 }
 

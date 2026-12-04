@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -14,16 +14,17 @@ import { previewCloneReviewItems, selectParallelReviewItems, type LoopPlusSchedu
 import { CLONE_REVIEW_EVENT_MAX, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import type { TaskRunRecord } from "../promptRunState";
 import { getLoopCommunicationPaths } from "../loopTaskStore";
-import { readCommunicationReport, readWorkspaceEvidence, reviewRelativePath, type EvidenceLocation } from "./loopPlusReviewEvidence";
+import { readWorkspaceEvidence, reviewRelativePath, type EvidenceLocation } from "./loopPlusReviewEvidence";
 import type { ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import type { CloneReviewOwner, LoopPlusAttemptRequest } from "./loopPlusOrchestration";
 import type { LoopPlusEffectiveCloneReview } from "./loopplusclonereviewintegration";
 
 const PERMIT_MAX_AGE_MS = 10 * 60_000;
 const MAX_PERMITS = 32;
-const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const REPORT_TEXT_BYTES = 24 * 1024;
+const MAX_REPORTED_PATHS = 8;
 type Owner = Readonly<{ taskId: string; workspace: string; tab: string; session: string; root: string; route: CloneReviewRoute }>;
-type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; planId: string; expiresAt: number;
+type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; plan: LoopTaskRecord["loopPlusAcceptancePlan"]; expiresAt: number;
   completed: Map<string, string> }>;
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
@@ -50,6 +51,42 @@ function reviewText(text: string, maxBytes: number): string {
   return bytes.length <= maxBytes ? text : bytes.subarray(0, maxBytes).toString("utf8") + "（内容已截取）";
 }
 
+function reportedWorkspacePaths(report: string, root: string): { paths: string[]; omitted: number; unavailable: number } {
+  const paths = new Set<string>();
+  const unavailable = new Set<string>();
+  const extension = /\.(?:ts|tsx|js|jsx|py|json|md|txt|log|yml|yaml|toml|rs|go|java|c|h|cpp|css|html)$/iu;
+  const accept = (candidate: string) => {
+    const value = candidate.trim().replace(/:\d+(?::\d+)?$/u, "");
+    if (!extension.test(value)) {
+      if (/^[^\s]+\.[a-z][a-z0-9]{0,9}$/iu.test(value)) unavailable.add(value);
+      return;
+    }
+    const path = reviewRelativePath(root, value);
+    if (path) paths.add(path);
+    else unavailable.add(value);
+  };
+  const tokens = (text: string) => {
+    for (const match of text.matchAll(/(?:^|[\s("'])([^\s()`"'，。；、]+?\.[a-z][a-z0-9]{0,9}(?::\d+(?::\d+)?)?)(?=\.?($|[\s)"',;，。；、]))/giu)) accept(match[1]);
+  };
+  // Consume complete quoted paths before tokenizing prose. A component of a
+  // rejected absolute path or a filename containing spaces is never a grant.
+  const prose = report.replace(/`([^`\r\n]{1,2048})`/gu, (_, candidate: string) => {
+    if (/^\s*(?:node|npm|npx|pnpm|yarn|bun)(?:\s|$)/u.test(candidate)) tokens(candidate);
+    else accept(candidate);
+    return " ";
+  });
+  // Consume the complete Markdown destination so its line fragment never
+  // becomes part of the path passed to the workspace permission check.
+  const remaining = prose.replace(/\]\((?:<([^<>\r\n]+)#L\d+(?:-L?\d+)?>|([^()\s<>]+)#L\d+(?:-L?\d+)?)\)/giu,
+    (_, enclosed: string | undefined, plain: string) => {
+      accept(enclosed ?? plain);
+      return "] ";
+    });
+  tokens(remaining);
+  const all = [...paths];
+  return { paths: all.slice(0, MAX_REPORTED_PATHS), omitted: Math.max(0, all.length - MAX_REPORTED_PATHS), unavailable: unavailable.size };
+}
+
 type RecoveryHistory = {
   readRuns: () => readonly TaskRunRecord[];
   readMessages: (cli: TaskRunRecord["cli"], sessionId: string) => readonly import("../webview/types").ChatMessage[];
@@ -58,28 +95,31 @@ type RecoveryHistory = {
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communicationRoot = (id: string) => getLoopCommunicationPaths(id).dir) {
   const permits = new Map<string, Permit>();
   const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
-    inputs: string; reads: EvidenceFiles }>();
+    reads: EvidenceFiles }>();
   const activeBatches = new WeakMap<Permit, AbortSignal>();
 
   function sameGrant(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope) {
     const permit = permits.get(task.id);
-    return !!permit && permit.planId === digest(task.loopPlusAcceptancePlan ?? null) && isDeepStrictEqual(grant, permit.grant)
+    return !!permit && isDeepStrictEqual(permit.plan, task.loopPlusAcceptancePlan) && isDeepStrictEqual(grant, permit.grant)
       && isDeepStrictEqual(permit.owner, { taskId: task.id, workspace: task.workspaceKey, tab, session: task.sessionId, root, route });
   }
 
   function issue(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope, signal?: AbortSignal) {
-    if (!task.id || win32.basename(task.id) !== task.id || /[. ]$|[:\u0000-\u001f]/u.test(task.id)) return;
-    if (!task.sessionId || task.cli !== route.cli || task.status !== "running" || signal?.aborted
-      || grant.output !== "acceptance-check-results" || grant.planId !== (task.loopPlusAcceptancePlan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID)
-      || !isDeepStrictEqual(grant.checks, task.loopPlusAcceptancePlan?.checks ?? [])) return;
-    if (sameGrant(task, tab, root, route, grant)) return;
+    if (signal?.aborted) return "cancelled";
+    if (!task.id || win32.basename(task.id) !== task.id || /[. ]$|[:\u0000-\u001f]/u.test(task.id)) return "permit-invalid-task";
+    if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) return "task-inactive";
+    if (!task.sessionId || task.cli !== route.cli) return "identity-mismatch";
+    if (grant.output !== "acceptance-check-results" || grant.planId !== (task.loopPlusAcceptancePlan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID)
+      || !isDeepStrictEqual(grant.checks, task.loopPlusAcceptancePlan?.checks ?? [])) return "permit-plan-changed";
+    if (sameGrant(task, tab, root, route, grant)) return "permit-current";
     permits.delete(task.id);
     for (const [id, permit] of permits) {
       if (permit.expiresAt <= Date.now() && activeBatches.get(permit)?.aborted !== false) permits.delete(id);
     }
-    if (permits.size >= MAX_PERMITS) return;
+    if (permits.size >= MAX_PERMITS) return "permit-capacity";
     const owner = { taskId: task.id, workspace: task.workspaceKey, tab, session: task.sessionId, root, route };
-    permits.set(task.id, { owner, grant, planId: digest(task.loopPlusAcceptancePlan ?? null), expiresAt: Date.now() + PERMIT_MAX_AGE_MS, completed: new Map() });
+    permits.set(task.id, { owner, grant, plan: structuredClone(task.loopPlusAcceptancePlan), expiresAt: Date.now() + PERMIT_MAX_AGE_MS, completed: new Map() });
+    return "permit-issued";
   }
 
   function observeCompletion(request: LoopPlusAttemptRequest, run: TaskRunRecord, task: LoopTaskRecord) {
@@ -90,7 +130,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       || task.status !== "running" || task.runtimeInterrupted || task.userStopSource || task.id !== request.taskId
       || run.status !== "end" || !run.sessionId || run.taskRole !== "subtask" || run.loopTaskId !== task.id
       || run.loopSubtaskId !== request.subtaskId || run.loopAttemptId !== request.attemptId || run.loopRound !== request.round
-      || run.cli !== request.targetCli || permit.planId !== digest(task.loopPlusAcceptancePlan ?? null)
+      || run.cli !== request.targetCli || !isDeepStrictEqual(permit.plan, task.loopPlusAcceptancePlan)
       || !active) return;
     // Track native completion metadata only while the delivery is outstanding. No file is read here.
     const outstanding = new Set([snapshot!.currentReview?.attemptId, ...snapshot!.reviewQueue.map(item => item.attemptId),
@@ -131,7 +171,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if ((request.expiresAt ?? Infinity) <= Date.now()) return reject("timeout");
     if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) return reject("task-inactive");
     if (!snapshot) return reject("missing-snapshot");
-    if (digest(task.loopPlusAcceptancePlan ?? null) !== permit.planId) return reject("material-conflict");
+    if (!isDeepStrictEqual(permit.plan, task.loopPlusAcceptancePlan)) return reject("material-conflict");
     if (request.parentTaskId !== owner.taskId || owner.taskId !== task.id || owner.target.cli !== request.route.cli
       || !isDeepStrictEqual(permit.owner, { taskId: task.id, workspace: task.workspaceKey, tab: owner.target.tabId,
         session: owner.target.sessionId, root, route: request.route }) || task.sessionId !== permit.owner.session) return reject("identity-mismatch");
@@ -140,6 +180,8 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     for (const [index, event] of request.events.entries()) {
       const live = pending[index];
       if (live?.eventId !== event.eventId || live.subtaskId !== event.subtaskId || live.attemptId !== event.attemptId) return reject("batch-changed");
+      const material = frozen.get(request.signal)?.approval.snapshot.materials[index];
+      if (material && material.reportPolicyVersion !== (live.acceptancePolicyVersion ?? 1)) return reject("material-drift");
       if (renewForNewBatch && history && permit.completed.get(event.subtaskId) !== event.attemptId) {
         restoreCompletion(permit, task, event, live.detail, runs ??= history.readRuns());
       }
@@ -192,9 +234,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (!permit) return;
     const cached = frozen.get(request.signal);
     if (!cached) { report?.("material-missing"); return; }
-    if (cached.permit !== permit || cached.permit.planId !== digest(task.loopPlusAcceptancePlan ?? null)
-      || !isDeepStrictEqual(cached.request, request)) { report?.("material-conflict"); return; }
-    if (cached.inputs !== digest(reviewDeliveries(request, task, permit))) { report?.("material-drift"); return; }
+    if (cached.permit !== permit || !isDeepStrictEqual(cached.request, request)) { report?.("material-conflict"); return; }
     return cached.approval;
   }
 
@@ -206,12 +246,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (!permit) return false;
     if (cached) {
       if (!readApprovedMaterial(request, owner, task, root, report)) return false;
-      const changed = await Promise.all([...cached.reads.values()].map(async entry => {
-        const users = eventIds.filter(id => entry.eventIds.has(id));
-        return users.length && !await entry.file.current() ? users : [];
-      }));
-      const stale = new Set(changed.flat());
-      return stale.size ? { staleEventIds: eventIds.filter(id => stale.has(id)) } : true;
+      // Workspace evidence is pinned when first read. Receipt completion uses
+      // that exact content and must not stat or reread paths after review.
+      return true;
     }
     const rows = reviewDeliveries(request, task, permit);
     const checks = task.loopPlusAcceptancePlan?.checks ?? [];
@@ -223,8 +260,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       criteria.push({ id: item.key, text: item.key === "other" ? reviewText(task.loopPlusAcceptancePlan!.otherText, 8192) : item.promptRule ?? item.label });
     }
     const materials: CloneReviewMaterial[] = [];
+    const reads: EvidenceFiles = new Map();
     for (const [i, row] of rows.entries()) {
-      if (!row || request.signal.aborted) return false;
+      if (!row || request.signal.aborted || permits.get(task.id) !== permit) return false;
       const event = request.events[i];
       const recorded = task.subTasks?.find(subtask => subtask.id === event.subtaskId)?.communicationFile;
       const reportPath = recorded && reviewRelativePath(communicationRoot(task.id), recorded);
@@ -233,34 +271,69 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
         reportPath ? { id: "delivery-report", kind: "delivery", text: reportPath }
           : { id: "delivery-report-unavailable", kind: "delivery", text: "本次沟通报告路径缺失或不可用，请在本项验收中说明证据缺口。" },
       ];
+      if (reportPath) {
+        const fileReport = await readWorkspaceEvidence(communicationRoot(task.id), reportPath).catch(() => undefined);
+        if (fileReport?.text) {
+          const report = fileReport.text;
+          evidence.push({ id: "delivery-report-content", kind: "delivery", text: reviewText(report, REPORT_TEXT_BYTES) });
+          if (fileReport.size > REPORT_TEXT_BYTES) {
+            evidence.push({ id: "delivery-report-truncated-unavailable", kind: "delivery",
+              text: "报告正文未完整提供，无法核对省略部分的证据引用。" });
+          }
+          const sourceEvidence = reportedWorkspacePaths(report, root);
+          for (const [index, path] of sourceEvidence.paths.entries()) {
+            if (request.signal.aborted || permits.get(task.id) !== permit) return false;
+            const file = await readEventFile(reads, event.eventId, root, path);
+            evidence.push({ id: file ? `reported-source-${index + 1}` : `reported-source-unavailable-${index + 1}`, kind: "delivery",
+              text: file ? `${path}\n${file.text}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
+          }
+          if (sourceEvidence.omitted) evidence.push({ id: "reported-source-limit", kind: "delivery",
+            text: `报告另引用了 ${sourceEvidence.omitted} 个工作区文件，超过单项最多读取 ${MAX_REPORTED_PATHS} 个的限制，请记录未读取证据缺口。` });
+          if (sourceEvidence.unavailable) evidence.push({ id: "reported-source-unavailable", kind: "delivery",
+            text: `报告另引用了 ${sourceEvidence.unavailable} 个工作区路径，受保护路径或路径格式限制而未纳入冻结材料；如相关内容影响本轮结论，必须按缺少证据处理。` });
+        } else {
+          evidence.push({ id: "delivery-report-content-unavailable", kind: "delivery",
+            text: "沟通报告缺失、超限或不可读取，请记录证据缺口。" });
+        }
+      }
       if (row.detail) evidence.push({ id: "execution-result", kind: "delivery", text: reviewText(row.detail, 8192) });
       if (row.previous) evidence.push({ id: "prior-reviews", kind: "delivery", text: reviewText(row.previous, 4096) });
-      materials.push({ event, criteria, evidence, reportPolicyVersion: row.policyVersion, priorAcceptanceFailures: row.priorFailures });
+      // Each three-event session shares the 192 KiB freeze budget. Reserve room
+      // for an explicit gap even when a single report cites several large files.
+      let remaining = 64 * 1024 - 256 - criteria.reduce((n, item) => n + Buffer.byteLength(item.text), 0);
+      const bounded = evidence.filter(item => {
+        const bytes = Buffer.byteLength(item.text);
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+        return true;
+      });
+      if (bounded.length !== evidence.length) bounded.push({ id: "material-budget-unavailable", kind: "delivery",
+        text: "部分材料超过本事件的输入预算，证据不完整。" });
+      materials.push({ event, criteria, evidence: bounded, reportPolicyVersion: row.policyVersion, priorAcceptanceFailures: row.priorFailures });
     }
     if (request.signal.aborted || permits.get(task.id) !== permit) return false;
-    const id = digest([randomUUID(), materials]);
-    const approval = { parentTaskId: task.id, route: request.route, codeStateDigest: id, snapshot: { id, materials } };
-    frozen.set(request.signal, { request, permit, approval, inputs: digest(rows), reads: new Map() });
+    const approval = { parentTaskId: task.id, route: request.route, snapshot: { id: randomUUID(), materials } };
+    frozen.set(request.signal, { request, permit, approval, reads });
     return true;
   }
 
   async function readEvidence(request: FrozenCloneReviewRequest, eventId: string, location: EvidenceLocation) {
     const cached = frozen.get(request.signal);
     if (!cached || request.signal.aborted || permits.get(request.parentTaskId) !== cached.permit
-      || cached.request.reviewRunId !== request.reviewRunId || !cached.request.events.some(event => event.eventId === eventId)) {
+      || cached.approval.snapshot.id !== request.snapshot.id || cached.request.reviewRunId !== request.reviewRunId || !cached.request.events.some(event => event.eventId === eventId)) {
       throw new Error("本轮验收已失效");
     }
     const root = location.root === "workspace" ? cached.permit.owner.root : communicationRoot(request.parentTaskId);
     const path = reviewRelativePath(root, location.path);
     if (!path) return "该路径不可读取。";
+    const material = cached.approval.snapshot.materials.find(item => item.event.eventId === eventId);
     if (location.root === "communication") {
-      const report = await readCommunicationReport(root, path).catch(() => undefined);
-      return report ?? "文件缺失、超限或不可读取。";
+      return material?.evidence.find(item => item.id === "delivery-report")?.text === path
+        ? material.evidence.find(item => item.id === "delivery-report-content")?.text ?? "报告缺失或不可读取。"
+        : "本项冻结材料中缺失该报告。";
     }
-    const file = await readEventFile(cached.reads, eventId, root, path);
-    if (!file) return "文件缺失、超限或不可读取。";
-    if (request.signal.aborted || permits.get(request.parentTaskId) !== cached.permit) throw new Error("本轮验收已失效");
-    return file.text;
+    const entry = cached.reads.get(join(root, path));
+    return entry?.eventIds.has(eventId) ? entry.file?.text ?? "文件不可读取。" : "本项冻结材料中缺失该文件。";
   }
 
   return { issue, readEvidence, sameGrant, hasPermit: (taskId: string) => permits.has(taskId), observeCompletion, observeVersion, readApprovedMaterial, revoke: (taskId: string) => permits.delete(taskId) };

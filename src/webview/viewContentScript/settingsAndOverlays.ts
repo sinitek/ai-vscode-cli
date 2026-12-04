@@ -631,6 +631,7 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
 
       function closeHistory() {
         elements.historyOverlay.classList.remove("visible");
+        vscode.postMessage({ type: "sessionHistoryClosed" });
       }
 
       elements.humanInteractionHistoryButton.addEventListener("click", openHumanInteractionHistory);

@@ -12,7 +12,7 @@ function input(count = 3) {
   const events = Array.from({ length: count }, (_, index) => ({ eventId: `event-${index + 1}`, subtaskId: `task-${index + 1}`, attemptId: "a1" }));
   return {
     parentTaskId: "parent", reviewRunId: "run", expiresAt: Date.now() + 10_000,
-    route: { cli: "codex", model: "model", thinking: "high", configDigest: "a".repeat(64), mainSessionId: "main" },
+    route: { cli: "codex", model: "model", thinking: "high", configId: "a".repeat(64), mainSessionId: "main" },
     events,
     snapshot: { id: "frozen", materials: events.map((event) => ({ event: { ...event },
       criteria: [{ id: "criterion", text: "Verify" }], evidence: [{ id: "source", kind: "source", text: "Synthetic evidence" }],
@@ -142,8 +142,8 @@ test("formal receipts use the ordinary V1/V2/V3 personal report, frozen criteria
   for (const invalid of [{ ...pass, checks: v1Checks }, { ...pass, reviewEventId: "other" }, { ...pass, reason: "invalid\u0000detail" },
     { ...pass, subtaskIds: ["other"] }, { ...fail, acceptance: "passed" }, { ...fail, repairGuidance: undefined },
     { ...pass, checks: checks.slice(1) }, { verdict: "inconclusive", checks: [] }]) assert.equal(parse(invalid), undefined);
-  assert.equal(parse(fail, 3, 4), undefined);
-  assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 3, 4)?.acceptance, "failed");
+  assert.equal(parse(fail, 3, 1), undefined);
+  assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 3, 1)?.acceptance, "failed");
   assert.equal(parse(pass, 3, 0, true), undefined);
   const criterion = { key: "maintainability", passed: true, reason: "维护成本已核对",
     criteria: cloneReviewDefinitions("maintainability").map(({ id, priority }) => ({ id, priority, passed: true, detail: "已核对本项交付" })) };

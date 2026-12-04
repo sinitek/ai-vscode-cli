@@ -21,7 +21,7 @@ function snapshot(task: LoopTaskRecord) { return createLoopPlusScheduler({ snaps
 const { createLoopPlusOrchestrationHost } = require("../../extensionHost/loopPlusOrchestration") as typeof import("../../extensionHost/loopPlusOrchestration");
 const { createLoopPlusPersistedTaskRefresher } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
 const { loopSubtaskAutoCompactions } = require("../../loopSubtaskAutoCompact") as typeof import("../../loopSubtaskAutoCompact");
-const { withLoopPlusAcceptReviews, loopPlusAcceptanceChecksFixture } = require("../loopPlusAcceptFixture") as typeof import("../loopPlusAcceptFixture");
+const { withLoopPlusAcceptReviews, loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture } = require("../loopPlusAcceptFixture") as typeof import("../loopPlusAcceptFixture");
 const { createLoopPlusRuntimeFixture, waitForLoopPlus } = require("./fixtures/loopPlusRuntimeFixture") as typeof import("./fixtures/loopPlusRuntimeFixture");
 const { createCodexRuntimeConfigHandoffFixture } = require("./fixtures/codexruntimeconfighandofffixture") as typeof import("./fixtures/codexruntimeconfighandofffixture");
 const { createLoopGroupChatPanelCoordinator, buildLoopGroupChatPanelState } = require("../../extensionHost/loopGroupChatPanelCoordinator") as typeof import("../../extensionHost/loopGroupChatPanelCoordinator");
@@ -458,7 +458,7 @@ test("original group chat resume atomically commits after exact thread receipt a
   const mainEntered = deferred<void>();
   const finishMain = deferred<void>();
   const write = (task: LoopTaskRecord) => store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
-  const fixture = createLoopPlusRuntimeFixture({ configId,
+  const fixture = createLoopPlusRuntimeFixture({ configId, decisionSubtaskMax: () => 4,
     taskPersistence: { create: (task) => { write(task); return task; }, read: store.readLoopTaskRecord, save: write,
       update: (id, patch) => store.updateLoopTaskRecord(id, patch), remove: () => undefined },
     runConfigLockResume: async (execution, notifyStarted, signal) => {
@@ -478,6 +478,11 @@ test("original group chat resume atomically commits after exact thread receipt a
   const continueEvents: Array<{ event: string; payload: Record<string, unknown> }> = [];
   try {
     const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
+    const repair = { subtaskId: "H", attemptId: "original-failure" };
+    scheduler.dispatch([repair]);
+    scheduler.finish({ ...repair, outcome: "completed" });
+    const failed = scheduler.snapshot().currentReview!.eventId;
+    assert.ok(scheduler.submitReviewBatch([failed], [loopPlusReviewVerdictFixture(failed, "failed", "交付遗漏")]).ok);
     const opened = [{ subtaskId: "P", attemptId: "review-first" }, { subtaskId: "Q", attemptId: "review-next" },
       { subtaskId: "R", attemptId: "report", requiresAcceptance: false }];
     scheduler.dispatch(opened);
@@ -494,7 +499,7 @@ test("original group chat resume atomically commits after exact thread receipt a
       mainAiLastFailureMessage: RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE, finalSummary: "原暂停",
       originProfile: { configId }, modelRouting: { main: { cli: "codex", model: "main-model" }, subtask: { model: "sub-model" } },
       createdAt: Date.now(), updatedAt: Date.now(), maxRounds: 4, currentRound: 1, activeSubtaskId: null, activeSubtaskIds: [],
-      subTasks: [...opened, ready, successor].map((attempt) => ({ id: attempt.subtaskId, title: attempt.subtaskId,
+      subTasks: [repair, ...opened, ready, successor].map((attempt) => ({ id: attempt.subtaskId, title: attempt.subtaskId,
         status: opened.some((item) => item.subtaskId === attempt.subtaskId) ? "completed" : "pending", updatedAt: Date.now() })),
       communicationDir: fixture.rootDir, mainCommunicationFile: path.join(fixture.rootDir, "main.md"),
       rounds: [], supplementalRequirements: ["原说明"], completionRoundSummaries: [], completionRequirementCoverage: [],
@@ -561,13 +566,13 @@ test("original group chat resume atomically commits after exact thread receipt a
     fixture.queueMain(async () => { mainEntered.resolve(); await finishMain.promise; });
     retry = click();
     await Promise.race([mainEntered.promise, retry.then(() => assert.fail(`retry did not start: ${warnings.at(-1)}`))]);
-    await waitForLoopPlus(() => fixture.attemptCalls.length === 2, "committed independent and dependent reservations");
+    await waitForLoopPlus(() => fixture.attemptCalls.length === 3, "committed repair and ordinary reservations while main is still running");
     assert.equal(turns().length, 1);
     const firstTurn = turns()[0].message.params!;
     assert.equal(firstTurn.threadId, threadId);
     assert.ok((firstTurn.input as Array<{ text?: string }>).some(({ text }) => text?.includes(instruction)));
     assert.equal(native.wire.some(({ message }) => message.method === "thread/start"), false);
-    assert.deepEqual(fixture.attemptCalls.map((input) => input.loopSubtaskId), [ready.subtaskId, successor.subtaskId]);
+    assert.deepEqual(fixture.attemptCalls.map((input) => input.loopSubtaskId), [repair.subtaskId, ready.subtaskId, successor.subtaskId]);
     const commit = staged[1];
     assert.equal(commit.status, "running");
     assert.equal(commit.mainAiFailureCount, 0);
@@ -577,7 +582,9 @@ test("original group chat resume atomically commits after exact thread receipt a
     assert.deepEqual(resumed.reviewQueue, paused.reviewQueue);
     assert.deepEqual(resumed.reportQueue, paused.reportQueue);
     assert.deepEqual(resumed.pending, []);
-    assert.deepEqual(resumed.running.map((item) => item.attemptId), [ready.attemptId, successor.attemptId]);
+    const restoredRepair = resumed.seenAttempts.filter(item => item.repairOfAttemptId === repair.attemptId);
+    assert.equal(restoredRepair.length, 1);
+    assert.deepEqual(resumed.running.map((item) => item.attemptId), [restoredRepair[0].attemptId, ready.attemptId, successor.attemptId]);
     assert.equal(fixture.mainCalls[0].loopTaskId, taskId);
     assert.ok(continueEvents.some(({ event, payload }) => event === "loop-group-chat-continue-received" && payload.requestId === "continue-test-2"));
     assert.ok(continueEvents.some(({ event, payload }) => event === "loop-group-chat-continue-dispatch" && payload.requestId === "continue-test-2"));

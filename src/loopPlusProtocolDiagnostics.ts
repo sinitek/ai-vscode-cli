@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "crypto";
+import { randomBytes } from "crypto";
 import {
   CODEX_THREAD_BUSY,
   CODEX_THREAD_HANDOFF_FAILED,
@@ -13,10 +13,15 @@ import {
 import { LOOP_PLUS_MAIN_FAILURE_CODES, RUNTIME_CONFIG_LOCK_TIMEOUT } from "./loopMainFailure";
 import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
 
-/** 冻结验收事件与报告前缀的关联键。只由已有 ID 序列派生，不进入上下文契约。 */
+/** 仅将冻结前缀关联到诊断日志，不验证交付内容或提供安全性保证。 */
 export function loopPlusFrozenBatchKey(reviewEventIds: readonly string[], reportEventIds: readonly string[] = []): string {
-  const canonical = `v1\nreviews\n${reviewEventIds.join("\n")}\nreports\n${reportEventIds.join("\n")}`;
-  return createHash("sha256").update(canonical, "utf8").digest("hex").slice(0, 12);
+  const identity = JSON.stringify(["loop-plus-frozen-batch-v1", reviewEventIds, reportEventIds]);
+  let key = 0xcbf29ce484222325n;
+  for (const byte of Buffer.from(identity, "utf8")) {
+    key ^= BigInt(byte);
+    key = BigInt.asUintN(64, key * 0x100000001b3n);
+  }
+  return key.toString(16).padStart(16, "0").slice(0, 12);
 }
 
 export const LOOP_PLUS_RESPONSE_SHAPES = ["absent", "empty", "whitespace", "json_object", "text", "execution_failed"] as const;
@@ -147,18 +152,18 @@ const BRANCH_DIAGNOSTICS = {
   "state.report_batch.mismatch": ["按快照所列顺序确认本次提示冻结的全部报告；没有待确认报告时省略该字段或返回空数组。", "reportEventIds"],
   "state.report_batch.wait_required": ["请用 wait 和当前 reportEventIds 仅确认本次报告；原验收批次在报告消费后恢复。", "reportEventIds"],
   "state.clarification.limit_reached": ["本任务的澄清次数已用尽。请按已有需求和授权继续可行工作。剩余目标确实无法推进时，用 blocked 说明限制的来源、已尝试的方法和恢复条件。", "clarification"],
-  "state.dispatch_window.plan_required": ["验收前派发须提供用于续跑本批验收的 nextStepPlan。也可直接继续验收冻结批次。", "nextStepPlan"],
-  "state.dispatch_window.controls_forbidden": ["验收前派发不能带 controls；请省略控制操作或直接继续验收冻结批次。", "controls"],
-  "state.dispatch_window.preflight_failed": ["验收前只允许在单次派发上限和空槽内立即启动独立新任务；不得等待、续接、依赖待确认结果或与待验收交付冲突。不满足时请继续验收冻结批次。", "subtasks"],
-  "state.controls.unavailable": ["请核对 controls 的目标是快照中允许操作的运行中或排队任务；不要重放已应用的操作。", "controls"],
+  "state.dispatch_window.plan_required": ["请先处理当前冻结的验收批次；新工作可随 accept 登记。", "nextStepPlan"],
+  "state.dispatch_window.controls_forbidden": ["请先处理当前冻结的验收批次；新工作可随 accept 登记。", "controls"],
+  "state.dispatch_window.preflight_failed": ["请先处理当前冻结的验收批次；新工作可随 accept 登记。", "subtasks"],
+  "state.controls.unavailable": ["请核对 controls 的目标是当前快照中允许操作的运行中或排队任务。关闭返修请填写原 ID 和原因。", "controls"],
   "state.dispatch.rejected": ["派发存在拒绝项。此前验收结论及已确认消息保留；不得重复 accept、改变 failed 结论或重发已接受任务。按快照仅纠正未接受的派发。", "subtasks"],
   "state.wait.no_work": ["当前没有运行中或排队任务，wait 无法推进。请用 dispatch 派发未完成工作，或在满足全部门禁时使用 completed；不要因这项矛盾请求用户继续。"],
   "state.wait.interrupted_work": ["主任务须处置“已中断，等待续跑”的子任务。请用 controls.reprompt 沿原 ID 继续，或在派发接替任务时用 controls.close 关闭原预留。后继仍依赖原 ID 时保留原 ID。确需外部输入时说明阻塞。"],
   "state.wait.dependency_blocked": ["当前全部 pending 被依赖阻塞。请用原逻辑 ID 重派失败或关闭的前置，或调整尚未运行后继的 dependsOn；无安全工作时使用既有 blocked 规则。"],
   "state.wait.review_dependency_blocked": ["当前待审事件被验收依赖阻塞且无活跃执行。按最新 attempt 修复前置或调整尚未运行后继的依赖，保留未确认事件及真实验收结论。"],
-  "state.completion.repair_required": ["仍有返工义务。宿主负责自动返工。有空额时可从本轮等待返修清单选择原 ID，填入 repairSubtaskIds。返修交付后继续验收。"],
+  "state.completion.repair_required": ["仍有返工义务。宿主负责自动返工。返修交付后继续验收。"],
   "state.repair.source_unavailable": ["修复必须关联当前批次或欠返工记录中的原子任务；不能用其它 ID 替代缺失的原任务。"],
-  "validation.repair.selection_invalid": ["用最新 context.waitingRepairs 中的可用名额和原 ID 重填 repairSubtaskIds。可在 dispatch 或 accept 选取，与同轮新任务和本批自动返修合计计数。验收前补派窗口仅接收独立新任务。", "repairSubtaskIds"],
+  "validation.repair.selection_invalid": ["宿主自动履行正式失败的返修义务。本轮省略 repairSubtaskIds，按冻结批次提交验收或继续其他就绪工作。", "repairSubtaskIds"],
   "state.repair.linkage_conflict": ["每个失败交付只能关联一项修复，沿用原子任务 ID，不得覆盖其它已有任务或在同一决策中重复派发。", "subtasks"],
 } as const;
 

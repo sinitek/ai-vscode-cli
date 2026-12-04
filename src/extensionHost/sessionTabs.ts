@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { CliName } from "../cli/types";
 import { CLI_LIST, type InteractiveMode } from "../cli/types";
 import type { ChatMessage, ConversationTabSummary, SessionSummary } from "../webview/types";
@@ -5,19 +6,21 @@ import { isLoopAskChatMessage, resolveHistorySessionTaskRole } from "../historyS
 import { classifyHistorySession } from "../historySessionMode";
 import { isHiddenLoopPlusProtocolPrompt } from "../loopPlusProtocolPrompt";
 import { t } from "../i18n";
+import { logSubtaskTabDiagnostic } from "../logger";
 import { getLatestSessionIdFromRecords, type SessionStore } from "../sessionStore";
 import { bindLoopTaskToSession, buildLoopSessionIdsByCli, type LoopTaskRecord } from "../loopTaskStore";
 import { getLoopSubtaskDisplayTitle, resolveLoopSubtaskConversationContextFromMessages } from "../loopConversationPresentation";
 import type { LoopConversationTabContext } from "../panelStateBuilder";
 import { attachConversationTabLoopSchedulingMode, buildConversationTabSessionLookupKey, getConversationTabSessionIdForCli, sanitizeConversationTabSessionIdMap, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft, type SessionTabsController } from "../sessionTabs";
 import type { PromptRunTarget } from "../promptRunTypes";
+import type { CloneReviewTab, CloneReviewTabRun } from "./loopplusclonereviewrunner";
 
 export function attachConversationTabLoopMemberTitle(
   summary: ConversationTabSummary,
   task: Pick<LoopTaskRecord, "id" | "subTasks"> | null,
   messages: readonly ChatMessage[],
 ): ConversationTabSummary {
-  if (summary.loopTaskRole !== "subtask") {
+  if (summary.loopTaskRole !== "subtask" || summary.loopReview) {
     return summary;
   }
   const context = resolveLoopSubtaskConversationContextFromMessages(messages);
@@ -51,6 +54,7 @@ export type ExtensionSessionTabsHostDeps = {
   isTabRunActive: (tabId: string | null) => boolean; isLoopMainTabCloseLocked: (tabId: string | null) => boolean; postPanelState: () => Promise<void>; updateStatusBar: () => void; maybePromptInstallOnCliGroupSwitch: (cli: CliName) => Promise<void>; sendSessionMessagesToPanel: (cli: CliName, sessionId: string | null, tabId?: string | null) => void;
   restoreConversationTabConfiguration?: (tabId: string) => Promise<void>;
   onSubtaskTabCreated?: (tabId: string) => void;
+  onReviewerTabFinished?: (tabId: string, status: "end" | "error" | "stopped") => void;
   postConversationTabClosed: (tabId: string, activeTabId: string | null) => void;
   getInteractiveSessionBindingsForTab: (tab: ConversationTabRecord) => unknown[]; disposeInteractiveRunnerIfUnused: (binding: unknown) => void; setWorkspaceInteractiveModeForCli: (cli: CliName, mode: InteractiveMode) => boolean;
   resolveAutoInteractiveModeForConversationTab: (tab: ConversationTabRecord | null) => InteractiveMode;
@@ -83,7 +87,9 @@ async function cleanupSessionRetentionAcrossWorkspaces(): Promise<void> {
   await sessionLifecycleController.cleanupSessionRetentionAcrossWorkspaces();
 }
 
-function buildSessionState(cli: CliName): { currentSessionId: string | null; sessions: SessionSummary[] } {
+function buildSessionState(cli: CliName, includeHistory = true): { currentSessionId: string | null; sessions: SessionSummary[]; deferred?: boolean } {
+  const currentSessionId = sessionStore[cli]?.currentId ?? null;
+  if (!includeHistory) return { currentSessionId, sessions: [], deferred: true };
   const allSessions: SessionSummary[] = [];
   const openConversationTabSessionMap = buildOpenConversationTabSessionMap();
   const loopTasks: LoopTaskRecord[] = loopGroupChatChatPanelCoordinator.listGroupChatTasks();
@@ -137,7 +143,7 @@ function buildSessionState(cli: CliName): { currentSessionId: string | null; ses
       const taskRole = resolveHistorySessionTaskRole({
         isLoopMainSession: isLoopSession,
         isLoopSubtaskSession: Boolean(loopSubtask),
-        messages: loadSessionMessages(item, record.id),
+        messages: messages ?? loadSessionMessages(item, record.id),
       });
       const historyClassification = classifyHistorySession(loopTasks, item, record.id);
       allSessions.push({
@@ -161,7 +167,7 @@ function buildSessionState(cli: CliName): { currentSessionId: string | null; ses
   }
   const sessions = allSessions.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
   return {
-    currentSessionId: sessionStore[cli]?.currentId ?? null,
+    currentSessionId,
     sessions,
   };
 }
@@ -227,7 +233,7 @@ function buildConversationTabsState(): {
           task?.schedulingMode,
         )
         : summary;
-      const messages = summary.loopTaskRole === "subtask" && !summary.loopSubtaskId
+      const messages = summary.loopTaskRole === "subtask" && !summary.loopSubtaskId && !summary.loopReview
         ? getLiveMessagesForTab(summary.id) ?? (summary.sessionId
           ? loadSessionMessages(summary.cli, summary.sessionId)
           : deps.getPendingSessionDraft(summary.id, summary.cli).messages)
@@ -321,16 +327,12 @@ async function switchVisibleConversationTabForLoop(
   return switched;
 }
 
-function createLoopSubtaskRunTarget(
-  cli: CliName,
-  options: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string } = {}
-): PromptRunTarget {
-  const sessionId = options.sessionId?.trim() || null;
+function openLoopSubtaskTab(cli: CliName, sessionId: string | null,
+  fields: Pick<ConversationTabRecord, "loopTaskId" | "loopSubtaskId" | "loopReview" | "executionLocked" | "lockedPrimaryModel">): ConversationTabRecord {
   const state = ensureConversationTabs();
   const tab: ConversationTabRecord = {
     id: createConversationTabId(),
-    ...(options.loopTaskId ? { loopTaskId: options.loopTaskId } : {}),
-    ...(options.loopSubtaskId ? { loopSubtaskId: options.loopSubtaskId } : {}),
+    ...fields,
     cli,
     sessionId,
     sessionIdByCli: sanitizeConversationTabSessionIdMap(undefined, cli, sessionId),
@@ -338,13 +340,58 @@ function createLoopSubtaskRunTarget(
   };
   state.tabs.push(tab);
   deps.onSubtaskTabCreated?.(tab.id);
-  persistConversationTabsToWorkspaceSettings();
+  if (!tab.loopReview) persistConversationTabsToWorkspaceSettings();
   void logInfo("loop-subtask-session-created", { cli, tabId: tab.id });
   void postPanelState();
+  return tab;
+}
+
+function createLoopSubtaskRunTarget(
+  cli: CliName,
+  options: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string } = {}
+): PromptRunTarget {
+  const sessionId = options.sessionId?.trim() || null;
+  const tab = openLoopSubtaskTab(cli, sessionId, {
+    ...(options.loopTaskId ? { loopTaskId: options.loopTaskId } : {}),
+    ...(options.loopSubtaskId ? { loopSubtaskId: options.loopSubtaskId } : {}),
+  });
+  return { tabId: tab.id, cli, sessionId };
+}
+
+function openReviewerTab(parentTabId: string, run: CloneReviewTabRun): CloneReviewTab {
+  const task = deps.readOrdinaryConversationTabTaskRecord(run.taskId);
+  const titles = run.events.map(({ subtaskId }) => {
+    const index = task?.subTasks.findIndex(subtask => subtask.id === subtaskId) ?? -1;
+    return task && index >= 0 ? getLoopSubtaskDisplayTitle(index, task.subTasks[index]) : subtaskId;
+  });
+  const message = (content: string): ChatMessage => ({
+    id: randomUUID(), role: "system", content, createdAt: Date.now(), taskRole: "subtask", loopTaskId: run.taskId,
+  });
+  const review = {
+    parentTabId, title: `并行验收 · ${titles.join("、")}`, running: true, stop: run.stop,
+    messages: [message(`正在并行验收以下交付\n\n${titles.map(title => "- " + title).join("\n")}`)],
+  };
+  const tab = openLoopSubtaskTab(run.route.cli, run.sessionId, {
+    loopTaskId: run.taskId, loopReview: review, executionLocked: true, lockedPrimaryModel: run.route.model,
+  });
+  const checking = new Set<string>();
   return {
-    tabId: tab.id,
-    cli,
-    sessionId,
+    checkingReceipt(event) {
+      if (!review.running || checking.has(event.eventId)) return;
+      const index = run.events.findIndex(item => item.eventId === event.eventId);
+      if (index < 0) return;
+      checking.add(event.eventId);
+      review.messages.push(message(`正在核对「${titles[index]}」的验收回执。`));
+      if (getActiveConversationTabId() === tab.id) sendSessionMessagesToPanel(tab.cli, tab.sessionId, tab.id);
+    },
+    close(status) {
+      if (!review.running) return;
+      review.running = false;
+      if (getConversationTabById(tab.id) !== tab) return;
+      deps.onReviewerTabFinished?.(tab.id, status);
+      void closeConversationTabAndRefreshPanel(tab.id, {}, { tab, kind: "completed-subtask" })
+        .catch(error => logInfo("loop-review-tab-close-error", { tabId: tab.id, message: String(error) }));
+    },
   };
 }
 
@@ -431,6 +478,13 @@ async function closeConversationTabAndRefreshPanel(
     return;
   }
   logClose("closed");
+  if (target || taskRole === "subtask") {
+    void logSubtaskTabDiagnostic("host-removed", {
+      tabId, taskId: loopTaskId, subtaskId: closingTab.loopSubtaskId,
+      sessionId: getConversationTabSessionIdForCli(closingTab, closingTab.cli), source: closeTarget,
+      reason: replaceLastTab ? "replace-last-via-state" : options.notifyTabClosed === false ? "notification-suppressed" : "send-close",
+    }).catch(() => undefined);
+  }
   if (!replaceLastTab && options.notifyTabClosed !== false) {
     deps.postConversationTabClosed(tabId, nextActiveTabId);
   }
@@ -674,6 +728,7 @@ return {
   setActiveConversationTab: wrap(setActiveConversationTab),
   switchVisibleConversationTabForLoop: wrap(switchVisibleConversationTabForLoop),
   createLoopSubtaskRunTarget: wrap(createLoopSubtaskRunTarget),
+  openReviewerTab: wrap(openReviewerTab),
   addConversationTab: wrap(addConversationTab),
   requiresManualClose: wrap(requiresManualClose),
   closeConversationTabByUser: wrap((tabId: string, options?: { onRejected?: () => void }) => closeConversationTabAndRefreshPanel(tabId, { ...options, userInitiated: true })),

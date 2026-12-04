@@ -95,6 +95,16 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
           // ignore
         }
       }
+      const diagnosticViewId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      function postTabDiagnostic(event, tabId, tab, fields) {
+        const nodes = elements.conversationTabs?.querySelectorAll("[data-conversation-tab-id]");
+        const item = nodes && Array.from(nodes).find((node) => node.getAttribute("data-conversation-tab-id") === tabId);
+        postWebviewDebug(event, {
+          rendered: Boolean(item), redBorder: item?.classList.contains("errored"), active: getActiveConversationTabId() === tabId,
+          viewId: diagnosticViewId, tabId, cli: tab?.cli, taskId: tab?.loopTaskId, subtaskId: tab?.loopSubtaskId,
+          sessionId: tab?.sessionId, ...fields,
+        });
+      }
       function postWebviewDebug(event, payload) {
         try {
           vscode.postMessage({ type: "webviewDebug", event, payload });

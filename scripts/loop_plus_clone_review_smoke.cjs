@@ -1,8 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { createHash } = require("node:crypto");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { createServer } = require("node:http");
 const os = require("node:os");
@@ -14,7 +13,6 @@ const {
 
 const scenario = { id: "clone-review-extension-host", lane: "extension-host", timeoutMs: 180_000 };
 const receiptMarker = "LOOP_PLUS_CLONE_REVIEW_EVIDENCE ";
-const digest = (text) => createHash("sha256").update(text).digest("hex");
 
 function sanitizedTransportError(stage, value) {
   const outer = value && typeof value === "object" ? value : { error: value };
@@ -50,6 +48,16 @@ function sanitizedTransportError(stage, value) {
 function mainVerdict(eventIds) {
   return { status: "accept", reviewEventIds: eventIds, progressPercent: 30,
     reviews: eventIds.map((eventId) => ({ reviewEventId: eventId, acceptance: "passed", reason: "Synthetic main task independently verified" })) };
+}
+
+function parallelReviewDecision(eventIds) {
+  return { status: "parallel_review", reviewEventIds: eventIds };
+}
+
+function decisionContext(prompt) {
+  const match = prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([\s\S]*?)\s*`{3}/u);
+  assert.ok(match, "the main decision prompt includes its frozen decision-helper context");
+  return JSON.parse(match[1]);
 }
 
 async function startResponsesProvider(review, rejectRequest) {
@@ -128,7 +136,7 @@ async function openReviewPanel(session) {
       update: () => panel.update(state()),
       read: () => editor.evaluate(`({
         members: Array.from(document.querySelectorAll(".roster-member-row")).filter(row =>
-          row.getBoundingClientRect().width > 0 && row.querySelector(".member-meta")?.innerText.includes("并行验收中")
+          row.getBoundingClientRect().width > 0 && row.querySelector(".member-meta")?.innerText.includes("并行验收")
         ).map(row => row.querySelector(".member-name").innerText),
         count: document.querySelector('[data-loop-plus-count="reviewing"]')?.innerText,
         waiting: document.querySelector('[data-loop-plus-count="waiting_repair"]')?.innerText,
@@ -155,12 +163,12 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   const readEnabled = () => settings.readToolSettings().loopPlusCloneReviewEnabled !== false;
   assert.equal(readEnabled(), mode !== "disabled");
   if (mode !== "disabled") assert.equal(settings.readToolSettings().loopPlusCloneReviewEnabled, undefined);
-  const checkQuota = mode === "repair-limit";
-  const runsReviewer = checkQuota || mode === "success" || mode === "code-drift" || mode === "provider-rejected";
-  const eligible = runsReviewer || mode === "fork-denied";
+  const checkRepairCapacity = mode === "repair-limit";
+  const runsReviewer = checkRepairCapacity || mode === "success" || mode === "code-drift" || mode === "provider-rejected";
+  const expectsForkAttempts = runsReviewer || mode === "fork-denied";
   const slots = singleSlot ? 1 : 3;
   const fullBatch = !singleSlot && mode === "success";
-  const itemCount = singleSlot ? 1 : fullBatch ? 9 : checkQuota ? 5 : 4;
+  const itemCount = singleSlot ? 1 : fullBatch ? 9 : checkRepairCapacity ? 5 : 4;
   let dispatchLimit = 10;
   const approved = new Map();
   const diagnostics = [];
@@ -170,15 +178,16 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   let panel, panelEvidence;
   const groupChat = [];
   const transportErrors = [];
+  const reviewerErrors = [];
   const forkBindingChecks = [];
   const forkedThreadIds = [];
-  let codeStateDigest = digest("synthetic-code-state");
+  let approvedSnapshotId = "synthetic-approval";
   let reads = 0;
   let releaseReplies;
   const allRequests = new Promise((resolve) => { releaseReplies = resolve; });
   async function review({ model, effort, prompt, signal }) {
-    assert.match(prompt, /^你正在执行 Loop\+ 并行验收（独立 reviewer）/u);
-    const { parentTaskId, reviewRunId, snapshotId, materials } = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
+    assert.match(prompt, /^你正在执行 Loop\+ 并行验收（独立 reviewer）/mu);
+    const { materials } = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
     assert.equal(model, binding.model);
     assert.equal(effort, binding.thinking);
     assert.ok(materials.length > 0 && materials.length <= 3);
@@ -192,13 +201,13 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     outbound.push(...assigned);
     parallelPromptEvents.push(...assigned);
     if (assignments.length === slots) {
-      if (mode === "code-drift") codeStateDigest = digest("synthetic-code-state-changed");
+      if (mode === "code-drift") approvedSnapshotId = "synthetic-approval-changed";
       if (panel) {
         const seen = await waitForPanel(panel, state => state.members.length === itemCount, itemCount + " active reviewers");
         assert.equal(new Set(seen.members).size, itemCount, JSON.stringify(seen));
-        assert.equal(seen.count, "并行验收中 " + itemCount);
+        assert.equal(seen.count, "并行验收 " + itemCount);
         panelEvidence = seen;
-        if (!checkQuota && process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE) {
+        if (!checkRepairCapacity && process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE) {
           await panel.screenshot(path.join(path.dirname(process.env.LOOP_PLUS_CLONE_REVIEW_EVIDENCE_FILE), recover ? "recovered-parallel-review.png" : "parallel-review.png"));
         }
       }
@@ -210,26 +219,28 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       allRequests.then(() => { signal.removeEventListener("abort", cancel); resolve(); });
       if (signal.aborted) cancel();
     });
-    return { model, effort, text: JSON.stringify(materials.map(material => ({ parentTaskId, reviewRunId, snapshotId, ...material.event,
-      verdict: "fail", checks: checkQuota ? material.criteria.map(({ id }) => id === "contracts"
+    const text = materials.map(material => {
+      const checks = checkRepairCapacity ? material.criteria.map(({ id }) => id === "contracts"
         ? { criterionId: id, verdict: "fail", evidenceIds: ["synthetic-test"],
             ratings: [["fail", "synthetic-test", "返回值缺少约定字段", ["core_correctness_contracts"]]] }
-        : { criterionId: id, verdict: "inconclusive", evidenceIds: [] })
-        : [{ criterionId: "synthetic-check", verdict: "fail", evidenceIds: ["synthetic-test"] }],
-    }))) };
+        : { criterionId: id, verdict: "inconclusive", evidenceIds: [], ratings: [] })
+        : [{ criterionId: "synthetic-check", verdict: "fail", evidenceIds: ["synthetic-test"] }];
+      return ["buildReceipt " + material.event.eventId, JSON.stringify({ verdict: "fail", checks }), "endReceipt"].join("\n");
+    }).join("\n");
+    return { model, effort, text };
   }
   const checkedReview = async (request) => {
-    try { return await review(request); } catch (error) { releaseReplies(); throw error; }
+    try { return await review(request); } catch (error) { reviewerErrors.push(error); releaseReplies(); throw error; }
   };
   const provider = (singleSlot || fullBatch) && runsReviewer ? await startResponsesProvider(checkedReview, mode === "provider-rejected") : undefined;
   const binding = provider ? { ...baseBinding, responseUrl: provider.url, model: "gpt-6.2-sol", thinking: "low" } : baseBinding;
-  const route = { cli: "codex", configDigest: transport.codexReviewConfigDigest(binding), model: binding.model,
+  const route = { cli: "codex", configId: binding.configurationId, model: binding.model,
     thinking: binding.thinking, mainSessionId: binding.mainSessionId };
   const codex = transport.createCodexReviewTransport(binding, {
     beforeFork: async (signal) => { forkBindingChecks.push(!signal.aborted); return !signal.aborted && mode !== "fork-denied"; },
     onProbeError: (error) => transportErrors.push(sanitizedTransportError("probe", error)),
     onRelayError: (error) => transportErrors.push(sanitizedTransportError("relay", error)),
-    syntheticUpstream: provider ? undefined : review,
+    syntheticUpstream: provider ? undefined : checkedReview,
   });
   const reviewTransport = {
     async openVerifiedSession(...args) {
@@ -240,37 +251,36 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   };
   let bindingLost = false;
   const makeSession = () => createSession({
-    maxConcurrency: checkQuota ? undefined : 10, decisionSubtaskMax: () => dispatchLimit,
+    maxConcurrency: checkRepairCapacity ? undefined : 10, decisionSubtaskMax: () => dispatchLimit,
     loadedExtensionInstallPath: () => process.env.LOOP_PLUS_PROTOCOL_PRODUCT,
     onMainActivityChange: () => panel?.update(),
     appendSubtaskChat: (_target, notice) => { groupChat.push(notice); },
     cloneReview: {
-      ...(checkQuota ? { observeVersion: true } : {}),
+      ...(checkRepairCapacity ? { observeVersion: true } : {}),
       diagnosticSink(event, fields) {
         diagnostics.push({ event, fields });
         return logger.logEssential(event, fields);
       },
       readEnabled,
       needsRecoveryBinding: () => bindingLost,
-      async refreshRoute(_owner, report) {
-        if (mode !== "identity-lock-present") return true;
-        report("identity-lock-present");
-        report("binding-refresh-failed");
-        return false;
-      },
+      refreshRoute: async () => true,
       readEffective(owner) {
         reads += 1;
         const task = taskRecord(session);
         if (mode === "unsupported" || owner.taskId !== task.id || owner.target.tabId !== session.fixture.target.tabId
           || owner.target.sessionId !== route.mainSessionId) return undefined;
         return { taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" }, transport: reviewTransport,
-          ...(checkQuota ? { observeVersion: async () => true } : {}),
-          readApprovedMaterial(input) {
+          ...(checkRepairCapacity ? { observeVersion: async () => true } : {}),
+          readApprovedMaterial(input, _owner, report) {
+            if (mode === "identity-lock-present") {
+              report("identity-lock-present");
+              return;
+            }
             const queue = [task.loopPlus.currentReview, ...task.loopPlus.reviewQueue];
             const materials = input.events.map(({ eventId, attemptId }) => queue.some((item) => item?.eventId === eventId
               && item.attemptId === attemptId && item.outcome === "completed") ? approved.get(eventId) : undefined);
             if (materials.some((material) => !material)) return undefined;
-            return { parentTaskId: task.id, route, codeStateDigest, snapshot: { id: "synthetic-approval", materials } };
+            return { parentTaskId: task.id, route, snapshot: { id: approvedSnapshotId, materials } };
           },
         };
       },
@@ -294,7 +304,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     }
     const events = [];
     const attempts = new Map();
-    const criteria = checkQuota
+    const criteria = checkRepairCapacity
       ? require(path.join(process.env.LOOP_PLUS_PROTOCOL_REGRESSION_DIST, "loopPlusAcceptancePlan")).LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
         .map(name => ({ id: name.replace(/ /gu, "-"), text: name }))
       : [{ id: "synthetic-check", text: "The approved fixture test must pass." }];
@@ -302,86 +312,81 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       const { eventId, attemptId } = finishDelivery(session, subtaskId);
       events.push(eventId);
       attempts.set(eventId, attemptId);
-      if (eligible) approved.set(eventId, Object.freeze({ event: Object.freeze({ eventId, subtaskId, attemptId }),
+      if (expectsForkAttempts) approved.set(eventId, Object.freeze({ event: Object.freeze({ eventId, subtaskId, attemptId }),
         criteria: Object.freeze(criteria),
         evidence: Object.freeze([Object.freeze({ id: "synthetic-test", kind: "test", text: "Synthetic failed assertion." })]),
       }));
       if (anchorTurn) await waitUntil(() => snapshotOf(session).reviewQueue.some((item) => item.eventId === eventId), `${subtaskId} completion`);
     }
-    if (recover) {
-      // Hold the pre-review dispatch window so we can restart after the FIFO is persisted.
-      assert.ok(session.fixture.adapter.host().submitUserMessage(taskRecord(session).id, "核对这批交付后再继续。"));
-    } else if (fullBatch || checkQuota) {
+    if (!recover && (fullBatch || checkRepairCapacity)) {
       panel = await openReviewPanel(session);
     }
-    if (checkQuota) dispatchLimit = 2;
+    if (checkRepairCapacity) dispatchLimit = 1;
     if (anchorTurn) anchorTurn.reply({ status: "accept", reviewEventId: anchor.eventId, progressPercent: 10,
       reviews: [{ reviewEventId: anchor.eventId, acceptance: "passed", reason: "Synthetic anchor verified" }],
     });
     const expected = events;
-    if (checkQuota) {
-      const waiting = () => snapshotOf(session).seenAttempts.filter(item => item.repairDispatch === "main").map(item => item.subtaskId);
-      const inspect = async (expectedWaiting, expectedRunning) => {
-        await waitUntil(() => snapshotOf(session).running.length === expectedRunning && waiting().length === expectedWaiting.length,
-          "persisted repair allocation");
-        assert.deepEqual(waiting(), expectedWaiting);
-        panel.update();
-        await waitForPanel(panel, ui => ui.waiting === "等待返修 " + expectedWaiting.length && ui.repairing === "修复中 " + expectedRunning
-          && ui.waitingMembers.length === expectedWaiting.length, "the waiting and running repair counts");
-      };
-      await inspect(queued.slice(2), 2);
-      dispatchLimit = 3;
-      const selected = queued.at(-1);
-      assert.ok(session.fixture.adapter.host().submitUserMessage(taskRecord(session).id, "请继续安排等待返修的任务。"));
-      const main = await next();
-      assert.match(main.input.modelPrompt, /等待返修/u);
-      assert.deepEqual(waiting(), queued.slice(2));
-      const prompt = main.input.modelPrompt;
-      const context = JSON.parse(prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([\s\S]*?)\s*`{3}/u)[1]);
-      assert.deepEqual(context.waitingRepairs, { ids: waiting(), availableSlots: 1 });
-      const script = path.join(process.env.LOOP_PLUS_PROTOCOL_PRODUCT, "dist", "loopPlusDecisionHelper.js");
-      assert.ok(prompt.includes(JSON.stringify(["node", script, "template", "--status", "STATUS"])));
-      const helper = (command, fields) => execFileSync("node", [script, command, "--status", "dispatch"], {
-        encoding: "utf8", input: JSON.stringify({ context, fields }), timeout: 20000,
-      });
-      assert.ok(JSON.parse(helper("template", {})).fields.some(field => field.path === "repairSubtaskIds"));
-      const output = helper("build", { repairSubtaskIds: [selected], reportEventIds: context.reportEventIds });
-      main.reply(undefined, output);
-      await inspect(queued.slice(2, -1), 3);
-      assert.ok(snapshotOf(session).running.some(item => item.subtaskId === selected && item.attemptId !== attempts.get(expected.at(-1))));
-      return { mode, fifo: expected.length, automatic: 2, waitingBeforeDispatch: 3, waitingAfterDispatch: 2 };
+    if (checkRepairCapacity) {
+      const decision = await next();
+      assert.ok(decisionContext(decision.input.modelPrompt).allowParallelReview);
+      assert.deepEqual(assignments, []);
+      decision.reply(parallelReviewDecision(expected));
+      await waitParked(session, queued);
+      panel.update();
+      await waitForPanel(panel, ui => ui.waiting === "等待返修 0" && ui.repairing === "修复中 " + queued.length
+        && ui.waitingMembers.length === 0, "all independent repairs running above the ordinary limit");
+      const saved = snapshotOf(session);
+      assert.deepEqual(saved.running.map(item => item.subtaskId), queued);
+      assert.equal(saved.maxConcurrency, dispatchLimit);
+      assert.ok(saved.running.every(item => item.attemptId !== attempts.get(events[queued.indexOf(item.subtaskId)])));
+      assert.ok(saved.seenAttempts.every(item => !item.repairRequired));
+      return { mode, fifo: expected.length, automatic: queued.length, ordinaryCapacity: dispatchLimit, waiting: 0 };
     }
     let reviewTurn = await next();
-    if (eligible) {
-      assert.deepEqual(activeReviews(session), expected);
-      assert.deepEqual(snapshotOf(session).frozenCloneReviewEventIds, expected);
-      if (recover) {
-        assert.deepEqual(outbound, []);
-        const saved = JSON.parse(JSON.stringify(taskRecord(session)));
-        await settle(session);
-        session = makeSession();
-        session.fixture.createdTaskIds.push(saved.id);
-        session.fixture.saveTask({ ...saved, taskStoreFile: session.fixture.storeFile, status: "needs-review", runtimeInterrupted: true });
-        bindingLost = true;
-        const restored = session.arm("restore original main session");
-        session.resume();
-        reviewTurn = await restored();
-        assert.match(reviewTurn.input.modelPrompt, /只回复「已就绪」/u);
-        bindingLost = false;
-        panel = await openReviewPanel(session);
-        const evidenceTurn = session.arm("restored reviewer reports", 45000);
-        reviewTurn.reply(null, "已就绪");
-        reviewTurn = await evidenceTurn();
-      }
-      assert.deepEqual(snapshotOf(session).frozenCloneReviewEventIds, expected);
+    if (recover) {
+      assert.deepEqual(outbound, [], "recovered review waits for a fresh main-task decision");
+      const saved = JSON.parse(JSON.stringify(taskRecord(session)));
+      await settle(session);
+      session = makeSession();
+      session.fixture.createdTaskIds.push(saved.id);
+      session.fixture.saveTask({ ...saved, taskStoreFile: session.fixture.storeFile, status: "needs-review", runtimeInterrupted: true });
+      bindingLost = true;
+      const restored = session.arm("restore original main session");
+      session.resume();
+      reviewTurn = await restored();
+      assert.match(reviewTurn.input.modelPrompt, /只回复「已就绪」/u);
+      bindingLost = false;
+      panel = await openReviewPanel(session);
+      const decisionTurn = session.arm("recovered batch parallel-review decision");
+      reviewTurn.reply(null, "已就绪");
+      reviewTurn = await decisionTurn();
     }
-    assert.deepEqual(activeReviews(session), expected);
+    const parallelReviewOffered = decisionContext(reviewTurn.input.modelPrompt).statuses.includes("parallel_review");
+    if (parallelReviewOffered) {
+      assert.deepEqual(assignments, [], "the main task decides before any reviewer session opens");
+      assert.deepEqual(snapshotOf(session).frozenCloneReviewEventIds, expected);
+      const mainVerdictTurn = session.arm("main verdict after parallel reviewer receipts", 45000);
+      reviewTurn.reply(parallelReviewDecision(expected));
+      reviewTurn = await mainVerdictTurn();
+      assert.equal(decisionContext(reviewTurn.input.modelPrompt).statuses.includes("parallel_review"), false,
+        "the consumed decision is not offered again for its frozen batch");
+    } else {
+      assert.deepEqual(assignments, []);
+      assert.deepEqual(snapshotOf(session).frozenCloneReviewEventIds, expected,
+        "the ordinary decision retains its frozen review prefix");
+    }
     if (provider?.errors.length) throw provider.errors[0];
-    const expectedErrors = mode === "fork-denied" ? Array(slots).fill("thread-fork-binding-check") : [];
+    if (reviewerErrors.length) throw reviewerErrors[0];
+    assert.deepEqual(activeReviews(session), expected, JSON.stringify({ mode, parallelReviewOffered,
+      assignments: assignments.map(group => group.length), transportErrors,
+      reasons: diagnostics.map(({fields}) => [fields.slot, fields.reason]) }));
+    const expectedErrors = mode === "code-drift" ? Array(slots).fill("relay")
+      : mode === "fork-denied" ? Array(slots).fill("thread-fork-binding-check") : [];
     if (mode === "provider-rejected") expectedErrors.push("relay");
-    assert.deepEqual(transportErrors.map(error => error.stage), expectedErrors);
+    assert.deepEqual(transportErrors.map(error => error.stage), expectedErrors, JSON.stringify({ mode, transportErrors }));
+    if (mode === "code-drift") assert.ok(transportErrors.every(error => error.reason === "本轮验收已失效"));
     assert.deepEqual(outbound.slice().sort(), runsReviewer ? expected.slice().sort() : []);
-    assert.equal(forkBindingChecks.length, eligible ? slots : 0);
+    assert.equal(forkBindingChecks.length, expectsForkAttempts ? slots : 0);
     assert.ok(forkBindingChecks.every(Boolean));
     assert.equal(forkedThreadIds.length, runsReviewer ? slots : 0);
     assert.equal(new Set(forkedThreadIds).size, forkedThreadIds.length);
@@ -423,6 +428,11 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
     assert.deepEqual(seen.filter(({ subtaskId }) => queued.slice(0, expected.length).includes(subtaskId))
       .map(({ attemptId, acceptance, disposition }) => [attemptId, acceptance, disposition]),
     expected.map(eventId => [attempts.get(eventId), "passed", "reviewed"]));
+    if (mode === "disabled") {
+      assert.equal(parallelReviewOffered, false);
+      assert.deepEqual(diagnostics, []);
+      return { mode, fifo: expected.length, relayRequests: 0, ordinaryAccepted: expected.length };
+    }
     const dir = path.join(os.homedir(), ".sinitek_cli", "logs");
     const mainReason = { success: "reports-read", disabled: "disabled", unsupported: "unverified-route",
       "missing-material": "material-missing", "code-drift": "material-drift", "fork-denied": "thread-fork-binding-check",
@@ -485,16 +495,22 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       }
     } else {
       const stages = [];
-      if (mode === "identity-lock-present") stages.push(["binding", "identity-lock-present"], ["binding", "binding-refresh-failed"]);
-      if (mode === "missing-material") stages.push(["freeze", "material-missing"]);
+      if (mode === "missing-material" || mode === "identity-lock-present") stages.push(["freeze", mainReason]);
       stages.push(["admission", mainReason], ["main", mainReason]);
       assert.deepEqual(records.map(({ stage, fields }) => [stage, fields.reason]), stages);
       assert.equal(records.some(({ stage }) => stage === "start" || stage === "panel" || stage === "receipt"), false);
     }
-    const taskRef = digest(taskRecord(session).id).slice(0, 16);
+    const { loopPlusReviewTaskRef } = require(path.join(process.env.LOOP_PLUS_PROTOCOL_REGRESSION_DIST, "extensionHost/loopplusclonereviewdiagnostics"));
+    const taskRef = loopPlusReviewTaskRef(taskRecord(session).id);
     for (const { stage, fields } of records) {
       const hasSize = stage === "receipt" || stage === "transport" || fields.reason === "reviewer-started";
-      assert.deepEqual(Object.keys(fields).sort(), ["batch", "count", "elapsedMs", "reason", "slot", ...(hasSize ? ["slotItems"] : []), "taskRef"]);
+      const providerRejected = stage === "transport" && fields.reason === "provider-bad-request";
+      assert.deepEqual(Object.keys(fields).sort(), ["batch", "count", "elapsedMs", ...(providerRejected ? ["providerDiagnostic"] : []),
+        "reason", "slot", ...(hasSize ? ["slotItems"] : []), "taskRef"]);
+      if (providerRejected) {
+        assert.equal(fields.providerDiagnostic.field, "response.status");
+        assert.equal(fields.providerDiagnostic.status, 400);
+      }
       if (hasSize) assert.equal(fields.slotItems, Math.floor(expected.length / slots) + Number(fields.slot <= expected.length % slots));
       assert.match(fields.batch, /^[\da-f-]{36}$/u);
       assert.match(fields.taskRef, /^[\da-f]{16}$/u);
@@ -511,6 +527,9 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
       ...(singleSlot ? { eventId: expected[0], attemptId: attempts.get(expected[0]),
         stages: records.map(({ stage, fields }) => [stage, fields.slot, fields.reason]) } : {}),
       groupNotices: groupChat.length, diagnosticRecords: records.length, mainReason };
+  } catch (error) {
+    const stages = diagnostics.map(({ event, fields }) => [event, fields.slot, fields.reason]);
+    throw new Error(mode + (recover ? " (recovered)" : "") + ": " + String(error?.stack || error) + "\nDiagnostics: " + JSON.stringify(stages));
   } finally {
     releaseReplies();
     panel?.close();
@@ -528,8 +547,9 @@ async function runExtensionHostScenario() {
   await logger.initLogger();
   const transport = require(path.join(dist, "extensionHost/loopplusclonereviewcodextransport.js"));
   const executable = fs.realpathSync(process.env.CODEX_REVIEW_TEST_EXECUTABLE);
-  const binding = { provider: "openai-api-key", providerId: "synthetic-openai", providerDigest: digest("synthetic-provider"),
-    executable, executableSha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+  const binding = { provider: "openai-api-key", providerId: "synthetic-openai", providerIdentity: "synthetic-provider",
+    executable, executableIdentity: transport.codexReviewExecutableIdentity(executable, fs.statSync(executable, { bigint: true })),
+    configurationId: randomUUID(),
     apiKey: "synthetic-key-not-a-real-credential", project: "synthetic-project", model: "gpt-test-synthetic",
     thinking: "high", mainSessionId: "session" };
   const cases = [];

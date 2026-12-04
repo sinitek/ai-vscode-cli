@@ -442,13 +442,6 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
         transition: all 0.2s;
         height: 26px;
       }
-      button:disabled {
-        cursor: not-allowed;
-        opacity: 0.6;
-      }
-      button:disabled:hover {
-        background: inherit;
-      }
 
       .action-button {
         background: var(--vscode-button-background);
@@ -470,9 +463,6 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
       .action-button:hover {
         background: var(--vscode-button-hoverBackground);
       }
-      .action-button:disabled {
-        color: var(--vscode-disabledForeground);
-      }
 
       .secondary {
         background: var(--vscode-button-secondaryBackground);
@@ -483,9 +473,6 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
       .secondary:hover {
         background: var(--vscode-button-secondaryHoverBackground);
       }
-      .secondary:disabled {
-        color: var(--vscode-disabledForeground);
-      }
 
       .stop-button {
         background: var(--vscode-errorForeground);
@@ -494,10 +481,6 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
       }
       .stop-button:hover {
         background: var(--vscode-inputValidation-errorBackground, var(--vscode-errorForeground));
-      }
-      .stop-button:disabled {
-        background: var(--vscode-errorForeground);
-        color: var(--vscode-button-foreground);
       }
 
       .ghost {

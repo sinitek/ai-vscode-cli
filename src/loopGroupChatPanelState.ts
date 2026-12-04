@@ -1,4 +1,4 @@
-import { buildLoopGroupChatFinalStatusSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, LOOP_MAIN_SUB_CHAT_ROUND_KEY, latestLoopGroupChatSubtaskStartedAt, resolveLoopTaskRunControlState } from "./loopGroupChat";
+import { buildLoopGroupChatFinalStatusSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, LOOP_MAIN_SUB_CHAT_ROUND_KEY, latestLoopGroupChatSubtaskStartedAt, parseLoopGroupChatTranscript, resolveLoopTaskRunControlState } from "./loopGroupChat";
 import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
 import { normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
 import { type LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
@@ -12,6 +12,8 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   fileExists: (filePath: string) => boolean;
   writeTextFileEnsuringDir: (filePath: string, content: string) => boolean;
   getActiveLoopSubtaskIds: (task: LoopTaskRecord) => string[];
+  waitingSplitEventIds?: readonly string[];
+  activeSplitEventId?: string;
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
   parallelReviewProgress?: import("./loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("./loopplusclonereview").CloneReviewPhase;
@@ -25,20 +27,13 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   t: (key: any, params?: any) => string;
 };
 
+export type LoopGroupChatHistoryInput = "deferred" | { file: string; content: string };
+
 export function buildLoopGroupChatPanelStateWithDeps(
   task: LoopTaskRecord,
   deps: LoopGroupChatPanelStateBuilderDeps,
+  history?: LoopGroupChatHistoryInput,
 ): LoopGroupChatPanelState {
-  // Share one transcript snapshot across member timestamps, timeline and missing-file checks.
-  // Keep this cache local to a single build so the next refresh always reads current content.
-  const contentByPath = new Map<string, string | null>();
-  const snapshotDeps: LoopGroupChatPanelStateBuilderDeps = {
-    ...deps,
-    readTextFileIfNonEmpty: (filePath) => {
-      if (!contentByPath.has(filePath)) contentByPath.set(filePath, deps.readTextFileIfNonEmpty(filePath));
-      return contentByPath.get(filePath) ?? null;
-    },
-  };
   const runningTaskIds = deps.collectRunningLoopTaskIds();
   const controlState = resolveLoopTaskRunControlState(task, runningTaskIds);
   const loopPlus = projectLoopPlusPanel(
@@ -47,21 +42,31 @@ export function buildLoopGroupChatPanelStateWithDeps(
     deps.mainModelRunning === true,
     deps.localExecutionInactive,
     deps.parallelReviewPhase,
+    deps.activeSplitEventId,
+    deps.waitingSplitEventIds,
   );
   if (loopPlus?.ok) {
     if (loopPlus.parallelReviewPhase && deps.parallelReviewProgress) loopPlus.parallelReviewProgress = deps.parallelReviewProgress;
     if (deps.parallelReviewSupported) loopPlus.parallelReviewSupported = true;
     if (deps.parallelReviewUnsupported) loopPlus.parallelReviewUnsupported = true;
   }
-  const rounds = buildLoopMainSubChatPanelRounds(task, snapshotDeps, loopPlus);
-  const chatMarkdown = buildLoopCombinedGroupChatMarkdown(task, rounds, snapshotDeps);
-  const missingChatFiles = rounds
-    .map((round) => round.chatFile)
-    .filter((filePath): filePath is string => Boolean(filePath && !snapshotDeps.readTextFileIfNonEmpty(filePath)));
-  const error = missingChatFiles.length > 0 && !chatMarkdown.trim()
-    ? deps.t("loopGroupChatChat.transcriptMissing", { path: missingChatFiles[0] ?? "" })
+  const historyLoading = history === "deferred";
+  const chatFile = historyLoading ? buildLoopMainSubChatTranscriptFile(task.communicationDir) : ensureLoopMainSubChatTranscriptWithDeps(task, deps);
+  const content = historyLoading ? null : history?.file === chatFile ? history.content : deps.readTextFileIfNonEmpty(chatFile);
+  const statusLabel = deps.taskStatusLabel ?? task.status;
+  const chatMarkdown = historyLoading ? "" : content
+    ? appendLoopGroupChatFinalStatusMarkdown(content, task, statusLabel)
+    : renderLoopGroupChatFinalStatusMarkdown(task, statusLabel);
+  const segments = parseLoopGroupChatTranscript(chatMarkdown).segments;
+  const rounds = [buildLoopMainSubChatPanelRound(
+    task, loopPlus ? "Loop+ 群聊" : "主从群聊", deps, loopPlus, chatFile, latestLoopGroupChatSubtaskStartedAt(segments),
+  )];
+  const error = !historyLoading && !content && !chatMarkdown.trim()
+    ? deps.t("loopGroupChatChat.transcriptMissing", { path: chatFile })
     : null;
   return {
+    ...(historyLoading ? { historyLoading } : {}),
+    parsedHistory: { source: chatMarkdown, segments },
     ...(loopPlus ? { loopPlus } : {}),
     task: {
       id: task.id,
@@ -83,17 +88,6 @@ export function buildLoopGroupChatPanelStateWithDeps(
     error,
     ...(task.pendingClarification ? { clarification: task.pendingClarification } : {}),
   };
-}
-
-function buildLoopCombinedGroupChatMarkdown(
-  task: LoopTaskRecord,
-  rounds: LoopGroupChatPanelRound[],
-  deps: LoopGroupChatPanelStateBuilderDeps,
-): string {
-  const content = rounds[0]?.chatFile ? deps.readTextFileIfNonEmpty(rounds[0].chatFile) : null;
-  return content
-    ? appendLoopGroupChatFinalStatusMarkdown(content, task, deps.taskStatusLabel ?? task.status)
-    : renderLoopGroupChatFinalStatusMarkdown(task, deps.taskStatusLabel ?? task.status);
 }
 
 function renderLoopGroupChatFinalStatusMarkdown(task: LoopTaskRecord, statusLabel: string): string {
@@ -123,55 +117,7 @@ function hasLoopGroupChatFinalStatusSection(markdown: string, heading: string): 
   return new RegExp(`(?:^|\\n)##\\s+${escapedHeading}\\s*(?:\\n|$)`, "u").test(markdown);
 }
 
-function buildLoopMainSubChatPanelRounds(
-  task: LoopTaskRecord,
-  deps: LoopGroupChatPanelStateBuilderDeps,
-  loopPlus: LoopPlusPanelProjection | null,
-): LoopGroupChatPanelRound[] {
-  return [buildLoopMainSubChatPanelRound(task, loopPlus ? "Loop+ 群聊" : "主从群聊", deps, loopPlus)];
-}
-
-function latestLoopMemberStartedAt(
-  task: LoopTaskRecord,
-  role: "main" | "subtask",
-  subtaskId?: string,
-): number | undefined {
-  let latest: number | undefined;
-  for (const round of task.rounds) {
-    if (round.role !== role) {
-      continue;
-    }
-    if (role === "subtask" && round.subtaskId !== subtaskId) {
-      continue;
-    }
-    if (typeof round.startedAt !== "number" || !Number.isFinite(round.startedAt)) {
-      continue;
-    }
-    latest = latest === undefined ? round.startedAt : Math.max(latest, round.startedAt);
-  }
-  return latest;
-}
-
-function resolveLoopMemberLastStartedAt(
-  task: LoopTaskRecord,
-  role: "main" | "subtask",
-  status: string,
-  updatedAt: number | undefined,
-  subtaskId?: string,
-  chatStartedAt?: number,
-): number | null {
-  if (role === "subtask") {
-    const subtask = subtaskId ? task.subTasks.find((item) => item.id === subtaskId) : undefined;
-    if (typeof subtask?.lastStartedAt === "number" && Number.isFinite(subtask.lastStartedAt)) {
-      return subtask.lastStartedAt;
-    }
-    const recorded = latestLoopMemberStartedAt(task, "subtask", subtaskId);
-    if (typeof recorded === "number") {
-      return recorded;
-    }
-    return typeof chatStartedAt === "number" && Number.isFinite(chatStartedAt) ? chatStartedAt : null;
-  }
-  const recorded = latestLoopMemberStartedAt(task, role, subtaskId);
+function mainMemberLastStartedAt(recorded: number | undefined, status: string, updatedAt: number | undefined): number | null {
   if (status === "pending" || status === "skipped") {
     return recorded ?? null;
   }
@@ -199,10 +145,19 @@ function buildLoopMainSubChatPanelRound(
   task: LoopTaskRecord,
   label: string,
   deps: LoopGroupChatPanelStateBuilderDeps,
-  loopPlus: LoopPlusPanelProjection | null = null,
+  loopPlus: LoopPlusPanelProjection | null,
+  chatFile: string,
+  joinedAtBySubtaskId: ReadonlyMap<string, number>,
 ): LoopGroupChatPanelRound {
-  const chatFile = ensureLoopMainSubChatTranscriptWithDeps(task, deps);
-  const joinedAtBySubtaskId = readLoopSubtaskJoinedStartedAt(chatFile, deps);
+  const recordedStarts = new Map<string | undefined, number>();
+  for (const round of task.rounds) {
+    if (!Number.isFinite(round.startedAt) || (round.role !== "main" && !round.subtaskId)) continue;
+    const key = round.role === "main" ? undefined : round.subtaskId;
+    recordedStarts.set(key, Math.max(recordedStarts.get(key) ?? -Infinity, round.startedAt));
+  }
+  const subtaskStart = (subtask: LoopTaskRecord["subTasks"][number]) =>
+    typeof subtask.lastStartedAt === "number" && Number.isFinite(subtask.lastStartedAt)
+      ? subtask.lastStartedAt : recordedStarts.get(subtask.id) ?? joinedAtBySubtaskId.get(subtask.id) ?? null;
   if (loopPlus) {
     const progressPercent = resolveLoopPanelProgressPercent(task, loopPlus);
     const mainTitle = `${getLoopMainSubChatMainTitle()} ${progressPercent}%`;
@@ -226,7 +181,7 @@ function buildLoopMainSubChatPanelRound(
           sessionId: task.sessionId ?? null,
           summary: task.finalSummary,
           updatedAt: task.updatedAt,
-          lastStartedAt: resolveLoopMemberLastStartedAt(task, "main", mainStatus, task.updatedAt),
+          lastStartedAt: mainMemberLastStartedAt(recordedStarts.get(undefined), mainStatus, task.updatedAt),
         },
         ...task.subTasks.map((subtask, index) => {
           const status = display.subtaskStatus(subtask.id, subtask.status);
@@ -238,7 +193,7 @@ function buildLoopMainSubChatPanelRound(
             sessionId: null,
             summary: display.subtaskWaitingForStorage(subtask.id) ? "等待任务存储确认启动" : subtask.summary,
             updatedAt: subtask.updatedAt,
-            lastStartedAt: resolveLoopMemberLastStartedAt(task, "subtask", status, subtask.updatedAt, subtask.id, joinedAtBySubtaskId.get(subtask.id)),
+            lastStartedAt: subtaskStart(subtask),
           };
         }),
       ],
@@ -256,7 +211,7 @@ function buildLoopMainSubChatPanelRound(
     sessionId: task.sessionId ?? null,
     summary: task.finalSummary,
     updatedAt: task.updatedAt,
-    lastStartedAt: resolveLoopMemberLastStartedAt(task, "main", mainStatus, task.updatedAt),
+    lastStartedAt: mainMemberLastStartedAt(recordedStarts.get(undefined), mainStatus, task.updatedAt),
   };
   const classicSubtaskStatus = (subtask: LoopTaskRecord["subTasks"][number]): string => {
     const interrupted = (subtask.status === "running" && deps.localExecutionInactive)
@@ -271,14 +226,7 @@ function buildLoopMainSubChatPanelRound(
     sessionId: null,
     summary: subtask.summary,
     updatedAt: subtask.updatedAt,
-    lastStartedAt: resolveLoopMemberLastStartedAt(
-      task,
-      "subtask",
-      subtask.status,
-      subtask.updatedAt,
-      subtask.id,
-      joinedAtBySubtaskId.get(subtask.id),
-    ),
+    lastStartedAt: subtaskStart(subtask),
   }));
   return {
     key: LOOP_MAIN_SUB_CHAT_ROUND_KEY,
@@ -292,17 +240,6 @@ function buildLoopMainSubChatPanelRound(
     completedAt: task.status === "completed" ? task.updatedAt : undefined,
     participants: [mainParticipant, ...subtaskParticipants],
   };
-}
-
-function readLoopSubtaskJoinedStartedAt(
-  chatFile: string,
-  deps: LoopGroupChatPanelStateBuilderDeps,
-): ReadonlyMap<string, number> {
-  if (!chatFile || !deps.fileExists(chatFile)) {
-    return new Map();
-  }
-  const content = deps.readTextFileIfNonEmpty(chatFile);
-  return content ? latestLoopGroupChatSubtaskStartedAt(content) : new Map();
 }
 
 function buildLoopMainSubChatActiveSpeaker(

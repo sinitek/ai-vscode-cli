@@ -5,14 +5,14 @@ import { CLI_LIST } from "../../cli/types";
 import { CloneReviewDiagnostics, type ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
 import { CLONE_REVIEW_OUTPUT_MAX_BYTES, type CloneReviewRequest, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
-  LoopPlusCloneReviewRunner, type CloneReviewResult, type VerifiedCloneReviewSession,
+  LoopPlusCloneReviewRunner, type CloneReviewResult, type CloneReviewTabRun, type VerifiedCloneReviewSession,
 } from "../../extensionHost/loopplusclonereviewrunner";
 
 function input(count = 1, controller = new AbortController()): CloneReviewRequest {
   const events = Array.from({ length: count }, (_, index) => ({ eventId: `e${index}`, subtaskId: `t${index}`, attemptId: "a1" }));
   return {
     parentTaskId: "parent", reviewRunId: "run", expiresAt: Date.now() + 10_000,
-    route: { cli: "codex", model: "model", thinking: "high", configDigest: "1".repeat(64), mainSessionId: "main" },
+    route: { cli: "codex", model: "model", thinking: "high", configId: "1".repeat(64), mainSessionId: "main" },
     events,
     snapshot: { id: "snapshot", materials: events.map((event) => ({ event, criteria: [{ id: "c", text: "Check" }],
       evidence: [{ id: "log", kind: "test", text: "Frozen result" }] })) },
@@ -44,6 +44,7 @@ test("unproven CLI or route and missing snapshot are denied before transferring 
   let prompted = 0;
   let disposed = 0;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
+    onReviewerStarted() { assert.fail("未开始验收的会话不能创建标签"); },
     transport: { async openVerifiedSession(route) {
       opened++;
       return session(route, "independent", { route: { ...route, thinking: "off" }, dispose() { disposed++; },
@@ -68,7 +69,7 @@ test("rejects a shared main session or mismatched config, model, or confinement 
     let prompted = false;
     const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
       transport: { async openVerifiedSession(route) {
-        return { ...session({ ...route, configDigest: mismatch === "config" ? "2".repeat(64) : route.configDigest,
+        return { ...session({ ...route, configId: mismatch === "config" ? "2".repeat(64) : route.configId,
           model: mismatch === "model" ? "other" : route.model }, mismatch === "sessionId" ? route.mainSessionId : "independent",
         { async *finalResponse() { prompted = true; } }), ...(mismatch === "confinement" || mismatch === "lifecycle"
           || mismatch === "approvals" ? { [mismatch]: undefined } : {}) };
@@ -127,6 +128,57 @@ test("rejects a ten-event clone request before opening any session", async () =>
   });
   assert.deepEqual(await runner.run(input(10)), { kind: "fallback", reason: "invalid-request" });
   assert.equal(opened, 0);
+});
+
+test("reviewer tabs follow individual native sessions through stop, failure and completion", async () => {
+  for (const cli of ["codex", "grok"] as const) {
+    const tabs: CloneReviewTabRun[] = [];
+    const closed: string[] = [];
+    const checked: string[] = [];
+    const disposed: string[] = [];
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const request = input(4);
+    let opened = 0;
+    const runner = new LoopPlusCloneReviewRunner({
+      isCurrent: () => true,
+      onReviewerStarted(review) {
+        tabs.push(review);
+        return {
+          checkingReceipt: event => checked.push(review.sessionId + "/" + event.eventId),
+          close: status => closed.push(review.sessionId + "/" + status),
+        };
+      },
+      transport: { async openVerifiedSession(route) {
+        const id = "fork-" + ++opened;
+        return session(route, id, {
+          dispose() { disposed.push(id); },
+          async *finalResponse(prompt, _signal, _count, slot) {
+            await waiting;
+            if (id === "fork-2") throw new Error("review provider failed");
+            for (const event of request.events.filter(event => slot!.eventIds.includes(event.eventId))) {
+              slot!.onCheckingReceipt?.(event);
+            }
+            yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
+          },
+        });
+      } },
+    });
+    const run = runner.run({ ...request, route: { ...request.route, cli } });
+    await setImmediate();
+    assert.deepEqual(tabs.map(tab => [tab.route.cli, tab.sessionId, tab.events.map(event => event.subtaskId)]),
+      [[cli, "fork-1", ["t0", "t1"]], [cli, "fork-2", ["t2"]], [cli, "fork-3", ["t3"]]]);
+    tabs[0].stop();
+    tabs[0].stop();
+    assert.deepEqual(closed, ["fork-1/stopped"]);
+    assert.deepEqual(disposed, ["fork-1"]);
+    release();
+    const rows = findings(await run);
+    assert.deepEqual(rows.map(row => row.reason ?? row.verdict), ["cancelled", "cancelled", "failed", "pass"]);
+    assert.deepEqual(checked, ["fork-3/e3"]);
+    assert.deepEqual(closed.sort(), ["fork-1/stopped", "fork-2/error", "fork-3/end"]);
+    assert.deepEqual(disposed.sort(), ["fork-1", "fork-2", "fork-3"]);
+  }
 });
 
 test("isolates missing or cross-assigned receipts from a successful reviewer", async () => {
@@ -207,6 +259,56 @@ test("ignores late responses after cancellation and closes a session that opens 
   assert.deepEqual(reasons.sort(), ["cancelled", "late", "opening", "opening", "reviewer-started", "timeout"]);
 });
 
+test("explicit stale during fork disposes even sessions that finish opening after fallback", async () => {
+  let markStale!: () => void;
+  let release!: () => void;
+  const opening = new Promise<void>(resolve => { release = resolve; });
+  let opened = 0;
+  let disposed = 0;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, transport: {
+    async openVerifiedSession(route, _signal, report) {
+      const id = ++opened;
+      markStale = () => report?.("stale");
+      await opening;
+      return session(route, `reviewer-${id}`, { dispose() { disposed++; } });
+    },
+  } });
+  const pending = runner.run({ ...input(3), expiresAt: null });
+  await setImmediate();
+  assert.equal(opened, 3);
+  markStale();
+  assert.deepEqual(await pending, { kind: "fallback", reason: "stale" });
+  release();
+  await setImmediate();
+  assert.equal(disposed, 3);
+});
+
+test("revoking the shared material grant cancels reviewers still checking it before sending", async () => {
+  let release!: () => void;
+  const remaining = new Promise<void>(resolve => { release = resolve; });
+  let opened = 0;
+  let disposed = 0;
+  let sent = 0;
+  const runner = new LoopPlusCloneReviewRunner({
+    isCurrent: () => true,
+    async beforeSend(_request, _report, eventIds) {
+      if (eventIds[0] === "e0") { await setImmediate(); return false; }
+      await remaining;
+      return true;
+    },
+    transport: { async openVerifiedSession(route) {
+      return session(route, `reviewer-${++opened}`, { dispose() { disposed++; }, async *finalResponse() { sent++; } });
+    } },
+  });
+  try {
+    assert.deepEqual(await runner.run(input(3)), { kind: "fallback", reason: "stale" });
+    assert.equal(opened, 3);
+    assert.equal(disposed, 3);
+  } finally { release(); }
+  await setImmediate();
+  assert.equal(sent, 0);
+});
+
 test("diagnostic receivers cannot change review results or retain private input and error text", async () => {
   for (const mode of ["verified", "invalid-receipt", "duplicate", "startup-failed", "failed"] as const) {
     const records: Parameters<ReviewDiagnosticSink>[] = [];
@@ -239,7 +341,7 @@ test("diagnostic receivers cannot change review results or retain private input 
       expectedReasons.splice(6, 0, ...Array(3).fill(mode === "duplicate" ? "receipt-count" : "receipt-json"));
     }
     assert.deepEqual(records.map(([, fields]) => fields.reason), expectedReasons);
-    assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL|Frozen result|"configDigest"/u);
+    assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL|Frozen result|"configId"/u);
     assert.equal(new Set(records.map(([, fields]) => fields.batch)).size, 1);
     for (const [stage, fields] of records) {
       const hasSlotSize = fields.reason === "reviewer-started" || stage.endsWith("-receipt");
@@ -272,7 +374,7 @@ test("binding and material diagnostics retain distinct sanitized reasons", async
     ["loop-plus-clone-review-start", "reviewer-started"],
     ["loop-plus-clone-review-panel", "activity-active"],
   ]);
-  assert.doesNotMatch(JSON.stringify(records), /configDigest|apiKey|sessionId|prompt/u);
+  assert.doesNotMatch(JSON.stringify(records), /configId|apiKey|sessionId|prompt/u);
 });
 
 test("provider failure diagnostics reach the logged reviewer slot without response data", async () => {
@@ -345,13 +447,15 @@ test("provider diagnostics retain safe structural findings and redact free text"
 test("cannot adopt expired or superseded runs, and duplicate admission invalidates an in-flight run", async () => {
   let current = true;
   const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => current,
-    transport: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt) {
+    transport: { async openVerifiedSession(route) { return session(route, "reviewer", { async *finalResponse(prompt, _signal, _count, slot) {
       current = false;
+      assert.equal(slot?.current(), false);
+      current = true;
       yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
     } }); } },
   });
   assert.deepEqual(await runner.run({ ...input(), expiresAt: Date.now() - 1 }), { kind: "fallback", reason: "stale" });
-  assert.equal(findings(await runner.run(input()))[0].reason, "stale");
+  assert.deepEqual(await runner.run(input()), { kind: "fallback", reason: "stale" });
   const duplicateRunner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
     transport: { async openVerifiedSession(route) { return session(route, "reviewer"); } },
   });

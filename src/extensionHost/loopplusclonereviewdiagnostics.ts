@@ -1,14 +1,15 @@
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS } from "../loopPlusAcceptancePlan";
 import { readLoopPlusProtocolDiagnostic } from "../loopPlusProtocolDiagnostics";
 import type { LoopPlusDecisionFormatDiagnostic } from "../loopPlusJsonFormat";
-import { createHash, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { exceptionDiagnostic } from "./loopPlusReviewProvider";
 import type { BindingTiming } from "../interactive/codexReviewBindingTrace";
 import { incompleteReasons, isReviewErrorOrigin, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
   reviewProviderReasonLabels, type ProviderResponseDiagnostic, type ReviewProviderReason } from "../loopPlusReviewProviderReasons";
 import { cloneReviewDefinitions, receiptValidationReasons, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "../loopplusclonereview";
 
-const stages = ["admission", "freeze", "binding", "transport", "start", "receipt", "late", "main", "panel"] as const;
+const stages = ["admission", "freeze", "binding", "permit", "transport", "start", "receipt", "late", "main", "panel"] as const;
 const transportSteps = ["verify-executable", "prepare-scratch", "listen-relay", "launch-process", "initialize", "thread-seed-start", "thread-seed-validate",
   "thread-seed-turn", "thread-seed-history", "thread-fork-binding-check", "thread-fork", "thread-fork-validate",
   "review-turn-start", "review-turn-response"] as const;
@@ -19,9 +20,13 @@ const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "e
   "identity-changed", "stale", "startup-failed", "timeout", "cancelled", "late", "duplicate", "invalid-receipt",
   "output-limit", "failed", "capacity", "invalid-request", "main-tab-busy", "runner-unavailable", "task-inactive",
   "task-read-unavailable", "identity-lock-present", "runner-replaced", "binding-context-missing", "thread-mismatch", "binding-recovery-requested",
+  "identity-catalog-unavailable", "committed-move-target-unavailable", "task-not-found", "candidate-scan-unavailable", "store-read-rejected", "controlled-root",
   "identity-mismatch", "compaction-finished", "compaction-cancelled", "compaction-timeout", "launch-unverified", "provider-unavailable", "session-unavailable", "route-refresh-failed",
   "missing-readonly-delivery", "active-write-conflict", "reviewer-started", "attempt-not-completed", "batch-changed",
   "recovered-batch", "requires-main-review", "route-changed", "permit-missing", "permit-expired", "completion-unobserved", "unsupported-platform",
+  "permit-issued", "permit-current", "permit-retry-requested", "permit-capacity", "permit-invalid-task",
+  "permit-plan-changed", "permit-parent-changed", "permit-tab-changed", "permit-session-changed", "permit-workspace-changed",
+  "permit-native-final-missing", "permit-native-run-missing", "permit-issue-failed", "permit-issue-requested", "host-deactivating",
   "relay-input-invalid", "review-evidence-read-failed",
   ...Object.keys(reviewProviderReasonLabels) as ReviewProviderReason[], ...transportSteps,
   "activity-active", "activity-inactive", "material-drift", "material-limit", "material-probe-limit", "material-read-failed",
@@ -30,18 +35,38 @@ const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "e
 
 export type ReviewDiagnosticReason = typeof reasons[number];
 type Stage = typeof stages[number];
+type PermitDiagnostic = Readonly<{ permitRef: string; permitAttempt: 0 | 1; permitStep: "binding" | "issue"; eventIds: readonly string[];
+  error?: unknown }>;
 type RecordFields = Readonly<{ batch: string; taskRef?: string; reason: ReviewDiagnosticReason; elapsedMs: number; count: number;
   slot: number; slotItems?: number; bindingTiming?: BindingTiming; providerDiagnostic?: ProviderResponseDiagnostic;
+  permitRef?: string; permitAttempt?: 0 | 1; permitStep?: "binding" | "issue"; eventRefs?: readonly string[];
+  permitError?: ReturnType<typeof exceptionDiagnostic>;
   eventRef?: string; receiptField?: string; receiptFormat?: LoopPlusDecisionFormatDiagnostic; repairAttempt?: 0 | 1 }>;
 export type ReviewDiagnosticSink = (event: `loop-plus-clone-review-${Stage}`, fields: RecordFields) => void | Promise<void>;
 
+const opaqueReferences = new Map<string, string>();
+const OPAQUE_REFERENCE_LIMIT = 2048;
+
+function opaqueReference(kind: string, value: string): string {
+  const identity = `${kind}\0${value}`;
+  const current = opaqueReferences.get(identity);
+  if (current) return current;
+  const reference = randomBytes(8).toString("hex");
+  opaqueReferences.set(identity, reference);
+  if (opaqueReferences.size > OPAQUE_REFERENCE_LIMIT) {
+    const oldest = opaqueReferences.keys().next().value;
+    if (oldest !== undefined) opaqueReferences.delete(oldest);
+  }
+  return reference;
+}
+
 export function loopPlusReviewTaskRef(taskId: string): string {
-  return createHash("sha256").update(taskId).digest("hex").slice(0, 16);
+  return opaqueReference("id", taskId);
 }
 
 export function loopPlusReviewBatchRef(eventIds: readonly string[]): string | undefined {
   if (eventIds.length === 0) return undefined;
-  return createHash("sha256").update(JSON.stringify(eventIds.slice(0, CLONE_REVIEW_EVENT_MAX))).digest("hex").slice(0, 16);
+  return opaqueReference("batch", JSON.stringify(eventIds.slice(0, CLONE_REVIEW_EVENT_MAX)));
 }
 
 export class CloneReviewDiagnostics {
@@ -55,23 +80,33 @@ export class CloneReviewDiagnostics {
 
   private readonly taskRef?: string;
 
+  recordPermit(reason: ReviewDiagnosticReason, permitRef: string, permitAttempt: 0 | 1, eventIds: readonly string[],
+    permitStep: PermitDiagnostic["permitStep"] = "issue", timing?: BindingTiming, error?: unknown): void {
+    this.record("permit", reason, eventIds.length, 0, undefined, timing, { permitRef, permitAttempt, permitStep, eventIds, error });
+  }
+
   record(stage: Stage, reason: ReviewDiagnosticReason, count: number, slot = 0, slotItems?: number, bindingTiming?: BindingTiming,
-      providerDiagnostic?: ProviderResponseDiagnostic | Readonly<{ eventId: string; repairAttempt: 0 | 1; field?: string; format?: LoopPlusDecisionFormatDiagnostic }>): void {
+      providerDiagnostic?: ProviderResponseDiagnostic | PermitDiagnostic | Readonly<{ eventId: string; repairAttempt: 0 | 1; field?: string; format?: LoopPlusDecisionFormatDiagnostic }>): void {
     if (!this.sink || !stages.includes(stage) || !reasons.includes(reason) || !Number.isInteger(count)
-      || count < 1 || count > CLONE_REVIEW_EVENT_MAX || !Number.isInteger(slot) || slot < 0 || slot > CLONE_REVIEW_SESSION_MAX
+      || count < (stage === "permit" ? 0 : 1) || count > CLONE_REVIEW_EVENT_MAX || !Number.isInteger(slot) || slot < 0 || slot > CLONE_REVIEW_SESSION_MAX
       || (slotItems !== undefined && (!slot || !Number.isInteger(slotItems) || slotItems < 1 || slotItems > CLONE_REVIEW_EVENTS_PER_SESSION))) return;
     const providerCall = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.providerCall : undefined;
     const providerField = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.field : undefined;
     const receipt = providerDiagnostic && "eventId" in providerDiagnostic ? providerDiagnostic : undefined;
+    const permit = providerDiagnostic && "permitRef" in providerDiagnostic ? providerDiagnostic : undefined;
+    if (permit && !/^[0-9a-f]{16}$/u.test(permit.permitRef)) return;
     const format = receipt?.format && readLoopPlusProtocolDiagnostic("format." + receipt.format.code, undefined, receipt.format.position);
     const eventRef = receipt && loopPlusReviewTaskRef(receipt.eventId);
     const key = `${stage}:${slot}:${reason}:${providerCall ?? ""}:${providerField ?? ""}`
-      + (receipt ? `:${eventRef}:${receipt.repairAttempt}` : "");
+      + (receipt ? `:${eventRef}:${receipt.repairAttempt}` : "") + (permit ? `:${permit.permitRef}:${permit.permitAttempt}:${permit.permitStep}` : "");
     if (!bindingTiming && this.seen.has(key)) return;
     this.seen.add(key);
     const fields = Object.freeze({ batch: this.batch, ...(this.taskRef ? { taskRef: this.taskRef } : {}), reason, count, slot,
       ...(slotItems === undefined ? {} : { slotItems }),
       ...(bindingTiming ? { bindingTiming } : {}),
+      ...(permit ? { permitRef: permit.permitRef, permitAttempt: permit.permitAttempt, permitStep: permit.permitStep,
+        eventRefs: permit.eventIds.map(loopPlusReviewTaskRef),
+        ...(reason === "permit-issue-failed" && permit.error !== undefined ? { permitError: exceptionDiagnostic(permit.error) } : {}) } : {}),
       ...(providerDiagnostic && "protocol" in providerDiagnostic ? { providerDiagnostic: sanitizeProviderDiagnostic(providerDiagnostic) } : {}),
       ...(receipt ? { eventRef, repairAttempt: receipt.repairAttempt,
         ...(format ? { receiptFormat: { code: format.reasonCode.slice("format.".length), position: format.position } } : {}),

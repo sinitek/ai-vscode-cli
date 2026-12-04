@@ -5,6 +5,7 @@ import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusAdditionalAcceptanceCrit
   isLoopPlusAcceptancePolicyVersion, type LoopPlusAcceptancePolicyVersion, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
 import type { LoopPlusAcceptReview } from "./loopPlusDecision";
+import type { LoopTaskReadUnavailableReason } from "./loopTaskStore";
 
 export function cloneReviewDefinitions(groupId: string, version?: LoopPlusAcceptancePolicyVersion) {
   const name = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.find(name => name.replace(/ /gu, "-") === groupId);
@@ -44,7 +45,7 @@ export function isCloneReviewInProgress(phase?: CloneReviewPhase): boolean {
 
 export type CloneReviewRoute = Readonly<{
   cli: CliName;
-  configDigest: string;
+  configId: string;
   model: string;
   thinking: ThinkingMode;
   mainSessionId: string;
@@ -92,7 +93,8 @@ export type CloneReviewBindingDiagnosticReason = "binding-refresh-failed" | "bin
   | "binding-refresh-timeout" | "binding-refresh-cancelled" | "identity-changed"
   | "launch-unverified" | "provider-unavailable" | "main-tab-busy" | "session-unavailable"
   | "runner-unavailable" | "runner-replaced" | "binding-context-missing" | "thread-mismatch"
-  | "task-inactive" | "task-read-unavailable" | "identity-lock-present" | "identity-mismatch"
+  | "disabled" | "host-deactivating" | "permit-workspace-changed"
+  | "task-inactive" | "task-read-unavailable" | Exclude<LoopTaskReadUnavailableReason, "unknown"> | "identity-mismatch"
   | "compaction-finished" | "compaction-cancelled" | "compaction-timeout";
 
 export type CloneReviewReceipt = CloneReviewEvent & Readonly<{
@@ -165,7 +167,7 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
   if (acceptancePolicyVersion !== undefined && !isLoopPlusAcceptancePolicyVersion(acceptancePolicyVersion)) return;
   if (!snapshot || !isCloneReviewId(snapshot.id) || !isCloneReviewId(parentTaskId) || !isCloneReviewId(reviewRunId)
     || (expiresAt === null ? route.cli !== "codex" : !Number.isSafeInteger(expiresAt)) || !isCloneReviewId(route.model) || !isCloneReviewId(route.mainSessionId)
-    || !/^[0-9a-f]{64}$/u.test(route.configDigest)
+    || !isCloneReviewId(route.configId)
     || !["off", "on", "low", "medium", "high", "xhigh", "ultra", "max"].includes(route.thinking)
     || events.length < 1 || events.length > CLONE_REVIEW_EVENT_MAX || snapshot.materials.length !== events.length
     || new Set(events.map(({ eventId }) => eventId)).size !== events.length
@@ -213,7 +215,7 @@ export function freezeCloneReviewRequest(request: CloneReviewRequest): FrozenClo
   return Object.freeze({
     parentTaskId, reviewRunId, expiresAt, events: frozenEvents, signal,
     ...(acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion }),
-    route: Object.freeze({ cli: route.cli, configDigest: route.configDigest, model: route.model,
+    route: Object.freeze({ cli: route.cli, configId: route.configId, model: route.model,
       thinking: route.thinking, mainSessionId: route.mainSessionId }),
     snapshot: Object.freeze({ id: snapshot.id, materials: Object.freeze(materials) }),
   });

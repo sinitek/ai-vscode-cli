@@ -196,7 +196,7 @@ test("repairing member status follows the live phase instead of pending or histo
     ],
   };
   assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "A", "running"), "repairing");
-  assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "B", "pending"), "pending");
+  assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "B", "pending"), "waiting_repair");
   assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "C", "completed"), "acceptance_failed");
   assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "D", "completed"), "queued_review");
   assert.equal(resolveLoopPlusSubtaskMemberStatus(projection, "E", "running"), "running");

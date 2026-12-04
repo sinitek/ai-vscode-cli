@@ -28,6 +28,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           currentRunPrompt: "",
           lastRunStatus: "",
           lastRunStatusMessage: "",
+          vibeTaskCompleted: false,
           activeRunActivity: "",
           tokensInContextWindow: null,
           modelContextWindow: null,
@@ -185,6 +186,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           runtimeState.messages = Array.isArray(messages) ? messages : [];
           runtimeState.messagesLoaded = true;
           runtimeState.messagesLoading = false;
+          const previousVibeTaskCompleted = runtimeState.vibeTaskCompleted;
           const loopMetaChanged = updateLoopMetaForTabFromMessages(tabId, runtimeState.messages);
           const taskListState = ensureRuntimeTaskList(runtimeState);
           const loopMainTab = typeof isLoopMainTaskListTab === "function" && isLoopMainTaskListTab(tabId);
@@ -204,7 +206,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
               renderMessages({ incremental: true });
             }
           }
-          if (loopMetaChanged) {
+          if (loopMetaChanged || previousVibeTaskCompleted !== runtimeState.vibeTaskCompleted) {
             renderConversationTabs();
           }
         } catch (error) {
@@ -291,6 +293,22 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         return "";
       }
 
+      function deriveVibeTaskCompletionFromMessages(messages) {
+        if (!Array.isArray(messages)) {
+          return false;
+        }
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const item = messages[i];
+          if (item && item.role === "user" && String(item.content || "").trim()) {
+            return false;
+          }
+          if (item && item.role === "system" && item.vibeTaskCompleted === true) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       function hydrateRunArtifactsFromMessages(tabId, messages) {
         const runtimeState = getConversationRuntimeState(tabId, { create: false });
         if (!runtimeState || isTabRunning(tabId)) {
@@ -304,6 +322,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
 
         const statusFromMessages = deriveLatestRunStatusMessageFromMessages(messages);
         runtimeState.lastRunStatusMessage = statusFromMessages || "";
+        runtimeState.vibeTaskCompleted = deriveVibeTaskCompletionFromMessages(messages);
 
       }
 
@@ -325,6 +344,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         runtimeState.currentRunPrompt = "";
         runtimeState.lastRunStatus = "";
         runtimeState.lastRunStatusMessage = "";
+        runtimeState.vibeTaskCompleted = false;
         runtimeState.activeRunActivity = "";
         runtimeState.tokensInContextWindow = null;
         runtimeState.modelContextWindow = null;

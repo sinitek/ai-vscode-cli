@@ -126,10 +126,10 @@ test("a rejected review correction preserves the frozen batch through same-ID re
     });
     const badLink = accept();
     badLink.reviews[0].reviewEventId = lateId;
-    const expectedMiss = (count: number, dispatchWindow: string) => ({ taskId, held: true,
+    const expectedMiss = (count: number) => ({ taskId, held: true,
       protocolFailureCount: count, rejectionKind: "validation", reasonCode: "validation.accept.invalid_reviews",
       fieldPath: "accept.reviews[0].reviewEventId",
-      dispatchWindow, attemptState: count === 1 ? "first" : "retry",
+      dispatchWindow: "closed", attemptState: count === 1 ? "first" : "retry",
     });
     const expectedRecovery = (count: number, result: string, attemptState = count === 1 ? "first" : "retry") => ({
       taskId, attemptState, protocolFailureCount: count, result,
@@ -158,7 +158,7 @@ test("a rejected review correction preserves the frozen batch through same-ID re
     assert.deepEqual(snapshot().reportQueue, frozenQueues.reportQueue);
     assert.deepEqual(fixture.createdTaskIds, [taskId]);
     assert.equal(task().sessionId, originalSession);
-    const initialMisses = [expectedMiss(1, "open")];
+    const initialMisses = [expectedMiss(1)];
     assert.deepEqual(protocolLogs("loop-plus-protocol-miss"), initialMisses);
     const recoverySequence = [expectedRecovery(1, "continuation_requested"), expectedRecovery(1, "recovered")];
     assert.deepEqual(protocolLogs("loop-plus-protocol-recovery"), recoverySequence);

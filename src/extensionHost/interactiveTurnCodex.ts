@@ -46,7 +46,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
       }
       // A recovered ordinary Loop+ main turn is still the owner of the native
       // thread used for review binding. Keep its runner registered after the
-      // turn so the idle admission refresh can verify that same connection.
+      // turn so a reviewer can verify that same connection across main turns.
       const runnerWasManaged = Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
       const runner = runnerWasManaged && sessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateCodexRunner({

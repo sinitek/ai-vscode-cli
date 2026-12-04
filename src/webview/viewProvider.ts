@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { ChatImageHost, isChatImageMessage } from "./chatImageHost";
 import { isChatLinkMessage, openChatLink } from "./chatLinkHost";
-import { logError } from "../logger";
+import { logError, logSubtaskTabDiagnostic } from "../logger";
 import { getWebviewHtml } from "./viewContent";
 import { PanelMessage, PanelState } from "./types";
 import { t } from "../i18n";
@@ -20,6 +20,7 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewId = "sinitek-cli-tools.panelView";
   private view: vscode.WebviewView | undefined;
   private webviewReady = false;
+  private historyOpen = false;
   private pendingPromptPaths: string[] = [];
   private readonly imageHost = new ChatImageHost(() => this.view?.webview);
 
@@ -28,8 +29,17 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
     private readonly handlers: ViewHandlers
   ) {}
 
-  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+  public get sessionHistoryOpen(): boolean {
+    return this.historyOpen;
+  }
+
+  private resetRuntimeState(): void {
+    this.historyOpen = false;
     this.handlers.onResetRuntimeState?.();
+  }
+
+  public resolveWebviewView(webviewView: vscode.WebviewView): void {
+    this.resetRuntimeState();
     this.imageHost.invalidate();
     this.view = webviewView;
     this.webviewReady = false;
@@ -38,7 +48,7 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
         this.imageHost.invalidate();
         this.view = undefined;
         this.webviewReady = false;
-        this.handlers.onResetRuntimeState?.();
+        this.resetRuntimeState();
       }
     });
     webviewView.webview.options = {
@@ -86,6 +96,11 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
         });
         return;
       }
+      if (message.type === "sessionHistoryClosed") {
+        this.historyOpen = false;
+        return;
+      }
+      if (message.type === "refreshPromptHistory") this.historyOpen = true;
       this.handlers.onMessage(message);
       if (message.type === "requestState") {
         this.webviewReady = true;
@@ -116,6 +131,19 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
   }
 
   public postMessage(payload: Record<string, unknown>): void {
+    if (payload.type === "conversationTabClosed") {
+      const view = this.view;
+      const flags = { tabId: payload.tabId, ready: this.webviewReady, visible: view?.visible === true };
+      const report = (reason: string) => void logSubtaskTabDiagnostic("close-delivery", { ...flags, reason }).catch(() => undefined);
+      if (!view) report("no-view");
+      else {
+        void Promise.resolve(view.webview.postMessage(payload)).then(
+          (delivered) => report(delivered ? "delivered" : "not-delivered"),
+          () => report("post-rejected"),
+        );
+      }
+      return;
+    }
     if (!this.view) {
       return;
     }
@@ -126,7 +154,7 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
     if (!this.view) {
       return;
     }
-    this.handlers.onResetRuntimeState?.();
+    this.resetRuntimeState();
     this.webviewReady = false;
     try {
       this.view.webview.html = getWebviewHtml(this.view.webview, this.handlers.getPromptInputHeight?.());

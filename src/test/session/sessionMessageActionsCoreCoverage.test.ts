@@ -478,6 +478,20 @@ test("returns before querying dependencies for an empty prompt", async () => {
   await handleSendPromptMessage({ type: "sendPrompt", prompt: " \n " }, {} as PanelMessageHandlerDeps);
 });
 
+test("验收标签拒绝普通提示词，不触发暂停或写入聊天历史", async () => {
+  const { deps, calls } = createPromptHarness("codex");
+  const tab = deps.getActiveConversationTab()!;
+  tab.loopReview = { parentTabId: "main", title: "并行验收", messages: [], running: true, stop: () => assert.fail() };
+  const errors: string[] = [];
+  deps.showWebviewError = (_title, detail) => { errors.push(String(detail)); };
+  await handleSendPromptMessage({ type: "sendPrompt", prompt: "追加要求", tabId: tab.id, pauseBeforeSend: true }, deps);
+  assert.match(errors[0], /主任务标签/);
+  assert.deepEqual(calls.promptHistory, []);
+  assert.deepEqual(calls.preloaded, []);
+  assert.deepEqual(calls.runPrompt, []);
+  assert.deepEqual(calls.runLoopPrompt, []);
+});
+
 test("pause and send waits for full host confirmation before context, history or new execution", async () => {
   const { deps, calls, tabs } = createPromptHarness("codex");
   tabs.set("target", { id: "target", cli: "codex", sessionId: "session", sessionIdByCli: { codex: "session" }, createdAt: 1 });

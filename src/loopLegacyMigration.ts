@@ -55,6 +55,9 @@ export function isLegacyLoopTaskStorePath(filePath: string, dataDir: string): bo
 }
 
 export function migrateLegacyLoopStoragePath(value: string, dataDir: string): string {
+  // Every legacy root has a lobster- component. Resolve first so relative paths
+  // inside a legacy directory and Windows drive-relative paths still migrate.
+  if (!/lobster-/i.test(path.resolve(value))) return value;
   const legacy = getLegacyLoopStoragePaths(dataDir);
   const loopTaskStoreDir = path.join(dataDir, "loop-tasks");
   const loopCommunicationDir = path.join(dataDir, "loop-communications");

@@ -17,6 +17,7 @@ function createHistoryProjection(options: { sessionId: string; loopTasks?: unkno
   };
   store.codex.sessions.push(record);
   let persistCount = 0;
+  let historyReads = 0;
   const host = createExtensionSessionTabsHost({
     getSessionTabsController: () => ({ buildOpenConversationTabSessionMap: () => new Map() }),
     getSessionLifecycleController: () => ({}),
@@ -25,8 +26,8 @@ function createHistoryProjection(options: { sessionId: string; loopTasks?: unkno
     getActiveWorkspaceKey: () => "workspace",
     getWorkspaceSettings: () => ({}),
     getActiveTaskRun: () => null,
-    getLoopGroupChatTasks: () => options.loopTasks ?? [],
-    loadSessionMessages: () => options.messages ?? [],
+    getLoopGroupChatTasks: () => { historyReads++; return options.loopTasks ?? []; },
+    loadSessionMessages: () => { historyReads++; return options.messages ?? []; },
     buildSessionLabelFromPrompt: (prompt: string | null | undefined) => prompt?.slice(0, 30) ?? null,
     shouldUseFallbackSessionLabel: (label: string | undefined) => (
       !label?.trim()
@@ -41,10 +42,20 @@ function createHistoryProjection(options: { sessionId: string; loopTasks?: unkno
   } as any);
   return {
     project: () => host.buildSessionState("codex").sessions[0],
+    deferred: () => host.buildSessionState("codex", false),
+    getReads: () => historyReads,
     record,
     getPersistCount: () => persistCount,
   };
 }
+
+test("关闭历史记录时，面板状态不枚举任务或读取历史会话消息", () => {
+  const projection = createHistoryProjection({ sessionId: "cold-session" });
+  assert.deepEqual(projection.deferred(), { currentSessionId: null, sessions: [], deferred: true });
+  assert.equal(projection.getReads(), 0);
+  assert.equal(projection.project().id, "cold-session");
+  assert.equal(projection.getReads(), 2);
+});
 
 function projectSession(options: Parameters<typeof createHistoryProjection>[0]) {
   return createHistoryProjection(options).project();

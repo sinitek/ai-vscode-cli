@@ -665,12 +665,6 @@ body,
   color: var(--clay-text) !important;
 }
 
-.ant-btn:disabled {
-  border-color: var(--clay-border) !important;
-  background: var(--clay-surface-muted) !important;
-  color: var(--clay-text-muted) !important;
-  box-shadow: none !important;
-}
 
 .ant-btn span,
 .ant-btn svg {

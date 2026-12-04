@@ -1,10 +1,11 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLoopPlusReviewMaterials } from "../../extensionHost/loopPlusReviewMaterials";
-import { bindEvidenceReader, readWorkspaceEvidence, reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
+import evidenceApi = require("../../extensionHost/loopPlusReviewEvidence");
+import { bindEvidenceReader, readCommunicationReport, readWorkspaceEvidence, reviewRelativePath, reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import { receiptFieldsTemplate } from "../../extensionHost/loopPlusReviewReceiptFields";
 import { buildCloneReviewReceipt } from "../../extensionHost/loopPlusReviewReceiptHelper";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
@@ -22,8 +23,21 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, ".tmp/present"), { recursive: true });
   writeFileSync(join(root, ".tmp/present/private-output"), "fixture-private-content");
+  mkdirSync(join(root, ".ch/docs/.local"), { recursive: true });
+  writeFileSync(join(root, ".ch/docs/FEATURE_INVENTORY.md"), "Loop+ 验收能力说明，仅供本任务引用核对。");
+  writeFileSync(join(root, ".ch/docs/.local/private.md"), "不应提供的隐藏缓存。");
   mkdirSync(join(root, "subtasks"));
-  writeFileSync(join(root, "subtasks/round-27-delivery-1.md"), "本轮报告：请核对 code-2-1.ts。");
+  writeFileSync(join(root, "payload.exe"), "forbidden-type-marker");
+  writeFileSync(join(root, "code-2-8.ts"), "over-count-marker");
+  const reads = t.mock.method(evidenceApi, "readWorkspaceEvidence");
+  const reportBody = "本轮报告：请核对 `.ch/docs/FEATURE_INVENTORY.md`、`.ch/docs/.local/private.md`、`code-2-1.ts`、`src/View.tsx`、"
+    + "`code-2-0.ts`、`code-2-2.ts`、`code-2-3.ts`、`code-2-4.ts`、`code-2-5.ts`、`code-2-6.ts`、`code-2-7.ts`、`code-2-8.ts`。"
+    + "测试命令 `node --test code-2-1.ts src/View.tsx` 中的文件参数应逐个提取，整条命令不应计作路径。"
+    + "普通反引号文本 `这不是源码路径` 不应占用名额，文件扩展名必须完整匹配。另核对 `payload.exe` 和 `../outside.ts`。";
+  writeFileSync(join(root, "subtasks/round-27-delivery-1.md"), reportBody);
+  const largePaths = ["large-a.ts", "large-b.ts", "large-c.ts"];
+  for (const path of largePaths) writeFileSync(join(root, path), "x".repeat(24 * 1024));
+  writeFileSync(join(root, "subtasks/round-27-delivery-3.md"), largePaths.map(path => "`" + path + "`").join("、"));
   writeFileSync(join(root, "subtasks/round-1-delivery-1.md"), "旧轮报告");
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
   const runs: TaskRunRecord[] = [];
@@ -33,9 +47,13 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const events = Array.from({ length: 9 }, (_, i) => {
     const subtaskId = "delivery-" + i, attemptId = subtaskId + "-1", sessionId = "child-" + i;
     const detail = "已提交本项调查或文件交付 " + i;
+    if (i === 2) {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src/View.tsx"), "export const viewFixture = true;");
+    }
     const writeFiles = i === 0 ? [] : i === 1 ? ["src/**", join(root, ".tmp/removed/**")] : Array.from({ length: i === 2 ? 8 : 3 }, (_, n) => {
       const filename = `code-${i}-${n}.ts`;
-      writeFileSync(join(root, filename), "fixture-private-content".repeat(n === 0 ? 2000 : 1));
+      writeFileSync(join(root, filename), "fixture-private-content".repeat(n === 0 ? 10 : 1));
       return filename;
     });
     task.subTasks.push({ id: subtaskId, title: subtaskId, status: "completed", taskType: i === 0 ? "general" : "backend",
@@ -49,10 +67,10 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
       createdAt: 7, loopRound: 1, codexFinalAnswer: true, content: detail });
     return { subtaskId, attemptId, eventId: buildLoopPlusFinishEventId(subtaskId, attemptId) };
   });
-  scheduler.prepareReviewBatch(4, () => true);
+  scheduler.prepareReviewBatch(9, true);
   task.loopPlus = scheduler.snapshot();
   const owner = { taskId: task.id, target: { tabId: "main", cli: "codex" as const, sessionId: task.sessionId! } };
-  const route: CloneReviewRoute = { cli: "codex", mainSessionId: "main-session", configDigest: "a".repeat(64), model: "gpt-6.2-sol", thinking: "low" };
+  const route: CloneReviewRoute = { cli: "codex", mainSessionId: "main-session", configId: "a".repeat(64), model: "gpt-6.2-sol", thinking: "low" };
   const controller = new AbortController();
   const input = { parentTaskId: task.id, reviewRunId: "recover", route, events, signal: controller.signal, expiresAt: null };
   const scope = captureReviewOutputScope([], "system_default")!;
@@ -62,7 +80,14 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
     readMessages: (_cli, sessionId) => sessionId === "child-0" ? [messages[0]] : [],
   }, () => root);
   const observe = (request = input) => service.observeVersion(request, owner, task, root);
+  assert.equal(await observe(), false, "the first read requires an issued permit");
+  assert.equal(reads.mock.callCount(), 0);
   await service.issue(task, "main", root, route, scope);
+  assert.equal(await service.observeVersion(input, owner, task, join(root, "other")), false,
+    "a permit cannot authorize the first read in a different workspace");
+  assert.equal(await service.observeVersion({ ...input, signal: AbortSignal.abort() }, owner, task, root), false);
+  assert.equal(reads.mock.callCount(), 0);
+  t.diagnostic("First read denied before file I/O for missing permit, wrong workspace and cancelled batch");
   const original = { ...messages[0] };
   for (const override of [{ codexFinalAnswer: false }, { loopAttemptId: "other" }, { createdAt: 10 }, { content: "old report" }]) {
     Object.assign(messages[0], original, override);
@@ -84,34 +109,71 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   assert.equal(await observe(), true, "an active frozen batch can revalidate its materials after the idle permit would expire");
   const frozen = service.readApprovedMaterial(input, owner, task, root)!;
   assert.deepEqual(frozen.snapshot.materials.map(item => item.event), events);
-  const report = frozen.snapshot.materials[1].evidence.find(item => item.id === "delivery-report")!;
+  const frozenPolicy = frozen.snapshot.materials[0].reportPolicyVersion;
+  task.loopPlus = { ...scheduler.snapshot(), currentReview: { ...currentReview, acceptancePolicyVersion: frozenPolicy === 3 ? 2 : 3 } };
+  assert.equal(await observe(), false, "a changed acceptance policy invalidates a frozen receipt");
+  task.loopPlus = scheduler.snapshot();
+  const large = frozen.snapshot.materials[3];
+  assert.ok(large.evidence.some(item => item.id === "material-budget-unavailable"));
+  assert.ok([...large.criteria, ...large.evidence].reduce((n, item) => n + Buffer.byteLength(item.text), 0) <= 64 * 1024);
+  const evidence = frozen.snapshot.materials[1].evidence;
+  const report = evidence.find(item => item.id === "delivery-report")!;
   assert.equal(report.text, "subtasks/round-27-delivery-1.md");
-  assert.doesNotMatch(JSON.stringify(frozen.snapshot), /fixture-private-content|旧轮报告|请核对 code-2-1/u);
+  assert.equal(evidence.find(item => item.id === "delivery-report-content")?.text, reportBody);
+  assert.equal(evidence.find(item => item.id === "reported-source-1")?.text,
+    ".ch/docs/FEATURE_INVENTORY.md\nLoop+ 验收能力说明，仅供本任务引用核对。");
+  assert.ok(evidence.some(item => item.text === "code-2-1.ts\nfixture-private-content"));
+  assert.ok(evidence.some(item => item.text === "src/View.tsx\nexport const viewFixture = true;"));
+  assert.match(evidence.find(item => item.id === "reported-source-limit")!.text, /另引用了 3 个工作区文件/u);
+  assert.match(evidence.find(item => item.id === "reported-source-unavailable")!.text, /另引用了 3 个工作区路径/u);
+  assert.doesNotMatch(JSON.stringify(evidence), /不应提供的隐藏缓存|forbidden-type-marker|over-count-marker|reported-source-9/u);
+  const pathsRead = reads.mock.calls.map(call => call.arguments[1]);
+  assert.equal(pathsRead.filter(path => path === "src/View.tsx").length, 1);
+  for (const path of ["payload.exe", "../outside.ts", ".ch/docs/.local/private.md", "code-2-8.ts"]) {
+    assert.equal(pathsRead.includes(path), false);
+  }
+  assert.equal(evidence.filter(item => /^reported-source-\d+$/u.test(item.id)).length, 8);
+  t.diagnostic("Duplicate source read once; eight included, three over count; traversal, hidden and disabled type denied before I/O; gap present and event text <= 64 KiB");
   const request = { ...input, snapshot: frozen.snapshot };
   const eventId = events[1].eventId;
   const slot = bindEvidenceReader({ request, eventIds: [eventId], current: () => !controller.signal.aborted }, service.readEvidence)!;
   const location = { root: "communication", path: report.text } as const;
-  assert.equal(await slot(eventId, location), "本轮报告：请核对 code-2-1.ts。");
+  assert.equal(await slot(eventId, location), reportBody);
   assert.match(await slot(eventId, { root: "communication", path: "subtasks/missing.md" }), /缺失/u);
   writeFileSync(join(root, report.text), "已读取的报告不参与回执版本复查");
   assert.equal(await observe(), true);
-  assert.equal(await slot(eventId, location), "已读取的报告不参与回执版本复查");
+  assert.equal(await slot(eventId, location), reportBody);
   assert.match(await slot(events[0].eventId, { root: "workspace", path: "code-2-1.ts" }), /不属于/u);
   writeFileSync(join(root, "code-2-1.ts"), "当前版本，仅在请求后读取");
   assert.equal(await observe(), true);
-  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-1.ts" }), "当前版本，仅在请求后读取");
+  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-1.ts" }), "fixture-private-content");
   assert.match(await slot(eventId, { root: "workspace", path: "missing.log" }), /缺失/u);
   const otherOwner = { ...owner, target: { ...owner.target, tabId: "other" } };
   assert.equal(service.readApprovedMaterial(input, otherOwner, task, root), undefined);
   const shared = { root: "workspace", path: "code-2-1.ts" } as const;
-  await service.readEvidence(request, events[7].eventId, shared);
+  assert.match(await service.readEvidence(request, events[7].eventId, shared), /缺失/u);
   utimesSync(join(root, shared.path), 120, 120);
   assert.equal(await observe(), true);
   writeFileSync(join(root, "code-2-1.ts"), "已发生变化");
-  assert.deepEqual(await observe(), { staleEventIds: [eventId, events[7].eventId] });
+  assert.equal(await observe(), true, "receipt validation retains evidence captured at first read");
+  unlinkSync(join(root, "code-2-1.ts"));
+  assert.equal(await observe(), true, "deleting an evidence path after first read does not restart evidence review");
+  assert.equal(await slot(eventId, shared), "fixture-private-content", "receipts keep the exact first-read content after deletion");
   assert.equal(await service.observeVersion(input, owner, task, root, undefined, [events[2].eventId]), true);
+  service.revoke(task.id);
+  assert.equal(await service.observeVersion(input, owner, task, root), false, "a revoked permit cannot revalidate frozen materials");
+  await assert.rejects(() => service.readEvidence(request, eventId, shared), /验收已失效/u);
+  t.diagnostic("Frozen policy drift and revoked permit rejected at receipt validation; revoked evidence inaccessible");
   controller.abort();
   await assert.rejects(() => slot(eventId, { root: "communication", path: "subtasks/round-27-delivery-1.md" }));
+});
+
+test("reviewer paths allow referenced repository docs while rejecting other hidden paths", () => {
+  assert.equal(reviewRelativePath("/workspace", ".ch/docs/design-docs/loop-plus-scheduling.md"), ".ch/docs/design-docs/loop-plus-scheduling.md");
+  assert.equal(reviewRelativePath("/workspace", ".ch/docs/.local/recall.md"), undefined);
+  assert.equal(reviewRelativePath("/workspace", ".ch/secrets/review.md"), undefined);
+  assert.equal(reviewRelativePath("/workspace", ".ch/docs/auth/review.md"), undefined);
+  assert.equal(reviewRelativePath("/workspace", "../.ch/docs/design-docs/loop-plus-scheduling.md"), undefined);
 });
 
 test("freezes a completed general report while an unrelated general attempt is still running", async () => {
@@ -126,7 +188,7 @@ test("freezes a completed general report while an unrelated general attempt is s
         { id: "ongoing", title: "Ongoing", taskType: "general", writeFiles: [], status: "running" },
       ], loopPlus: scheduler.snapshot(),
     } as unknown as LoopTaskRecord;
-    const route: CloneReviewRoute = { cli: "codex", mainSessionId: "native-main", configDigest: "a".repeat(64), model: "model", thinking: "high" };
+    const route: CloneReviewRoute = { cli: "codex", mainSessionId: "native-main", configId: "a".repeat(64), model: "model", thinking: "high" };
     const owner = { taskId: task.id, target: { cli: "codex" as const, tabId: "main-tab", sessionId: task.sessionId ?? null } };
     const materials = createLoopPlusReviewMaterials(undefined, () => root);
     await materials.issue(task, "main-tab", root, route, captureReviewOutputScope(plan.checks, plan.id)!);
@@ -150,7 +212,10 @@ test("freezes a completed general report while an unrelated general attempt is s
     assert.ok(approved);
     assert.equal(approved.snapshot.materials[0].evidence[1].kind, "delivery");
     assert.equal(approved.snapshot.materials[0].criteria.find(item => item.id === "other")?.text, plan.otherText);
-    assert.equal(approved.snapshot.materials[0].evidence[2].text, "只读调查报告。候选证据与局限已记录。");
+    assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "delivery-report-content-unavailable")?.text,
+      "沟通报告缺失、超限或不可读取，请记录证据缺口。");
+    assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "execution-result")?.text,
+      "只读调查报告。候选证据与局限已记录。");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -161,18 +226,20 @@ test("evidence reads bound paths and return UTF-8 head and tail for large logs",
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "测试.log");
   writeFileSync(file, "开始" + "结果".repeat(10000) + "退出码 7");
+  mkdirSync(join(root, "directory.txt"));
+  await assert.rejects(() => readWorkspaceEvidence(root, "directory.txt"));
+  writeFileSync(join(root, "binary.txt"), Buffer.from([0xff, 0x00]));
+  await assert.rejects(() => readWorkspaceEvidence(root, "binary.txt"));
   const read = await readWorkspaceEvidence(root, file);
   assert.match(read.text, /^开始.*中段已省略.*退出码 7$/su);
-  assert.equal(await read.current(), true);
+  const frozenContent = read.text;
   const replacement = join(root, "new.log");
   const originalText = "开始" + "结果".repeat(10000) + "退出码 7";
   writeFileSync(replacement, originalText);
   renameSync(replacement, file);
-  assert.equal(await read.current(), true, "an ordinary atomic save of identical evidence stays current");
+  assert.equal(read.text, frozenContent, "an atomic save after first read cannot replace the frozen evidence");
   writeFileSync(file, originalText.replace("退出码 7", "退出码 0"));
-  assert.equal(await read.current(), false, "detects a same-size edit to the end of a long file");
-  writeFileSync(file, originalText);
-  assert.equal(await read.current(), true);
+  assert.equal(read.text, frozenContent, "a later edit cannot trigger a reread or change the snapshot");
   writeFileSync(join(root, "settings.txt"), "password: example");
   for (const path of ["../测试.log", ".git/config", ".env", "settings.txt", "CON.txt", "src/**"]) {
     await assert.rejects(() => readWorkspaceEvidence(root, path));
@@ -186,30 +253,36 @@ test("evidence reads bound paths and return UTF-8 head and tail for large logs",
     await assert.rejects(() => readWorkspaceEvidence(root, "alias.log"));
   }
   linkSync(file, join(root, "other.log"));
-  assert.equal(await read.current(), false);
   await assert.rejects(() => readWorkspaceEvidence(root, "other.log"));
 });
 
-test("reviewer requests the communication report before following its workspace evidence", async () => {
-  const reportPath = "subtasks/round-2-survey.md";
-  const prompt = '验收\n' + JSON.stringify({ eventId: "survey", evidence: [{ id: "delivery-report", text: reportPath }] });
+test("communication reports use a bounded regular-file read and reject symlink targets", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "review-report-read-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const report = join(root, "round.md");
+  writeFileSync(report, "开头" + "内容".repeat(20_000) + "结尾");
+  const text = await readCommunicationReport(root, report);
+  assert.match(text, /^开头.*中段已省略.*结尾$/su);
+  assert.ok(Buffer.byteLength(text) < 25 * 1024);
+  if (process.platform !== "win32") {
+    symlinkSync(report, join(root, "alias.md"));
+    await assert.rejects(() => readCommunicationReport(root, "alias.md"));
+  }
+});
+
+test("reviewer receives report and source content in one request", async () => {
+  const prompt = '验收\n' + JSON.stringify({ eventId: "survey", evidence: [
+    { id: "delivery-report-content", text: "本轮报告请核对 result.log" },
+    { id: "reported-source-1", text: "result.log\\ncase-738: exit 7" },
+  ] });
   const prompts: string[] = [];
   const result = await reviewWithEvidence(prompt, async text => {
     prompts.push(text);
-    switch (prompts.length) {
-      case 1:
-        assert.match(text, /先用 readEvidence 读取每项 delivery-report/u);
-        assert.doesNotMatch(text, /result.log|case-738/u);
-        return JSON.stringify({ readEvidence: [{ eventId: "survey", root: "communication", path: reportPath }] });
-      case 2:
-        assert.match(text, /请核对 result.log/u);
-        return JSON.stringify({ readEvidence: [{ eventId: "survey", root: "workspace", path: "result.log" }] });
-      default:
-        assert.match(text, /case-738: exit 7/u);
-        return '[{"verdict":"failed"}]';
-    }
-  }, async (_event, location) => location.root === "communication" ? "请核对 result.log" : "case-738: exit 7");
-  assert.equal(prompts.length, 3);
+    assert.match(text, /本轮报告请核对 result\.log/u);
+    assert.match(text, /case-738: exit 7/u);
+    return '[{"verdict":"failed"}]';
+  });
+  assert.equal(prompts.length, 1);
   assert.equal(result, '[{"verdict":"failed"}]');
 });
 
@@ -222,7 +295,7 @@ function reportMaterial(eventId: string, version: 1 | 2 | 3 = 3): CloneReviewMat
 function reviewSlot(materials: CloneReviewMaterial[]) {
   const events = materials.map(material => material.event);
   const request: FrozenCloneReviewRequest = { parentTaskId: "parent", reviewRunId: "run", snapshot: { id: "snapshot", materials },
-    route: { cli: "codex", mainSessionId: "main", configDigest: "a".repeat(64), model: "model", thinking: "low" },
+    route: { cli: "codex", mainSessionId: "main", configId: "a".repeat(64), model: "model", thinking: "low" },
     expiresAt: null, signal: new AbortController().signal, events };
   return { request, eventIds: events.map(event => event.eventId), current: () => true };
 }
@@ -253,7 +326,7 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 repo
     const fields = reportLines(material);
     assert.match(receiptFieldsTemplate(material), /buildReceipt event/u);
     assert.equal(receiptFieldsTemplate(material).includes("security/"), version !== 1);
-    const output = await reviewWithEvidence("review", async () => section("event", fields), undefined, undefined, slot);
+    const output = await reviewWithEvidence("review", async () => section("event", fields), slot);
     const receipt = parseCloneReviewReceipts(slot.request, [material], output)?.[0];
     assert.equal(receipt?.verdict, "pass");
     assert.deepEqual(receipt?.report?.checks?.map(check => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
@@ -262,7 +335,7 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 repo
     const rejected = buildCloneReviewReceipt(slot.request, material, reportLines(material, true));
     assert.deepEqual(rejected, { reason: "receipt-fields", field: "requirementGap" });
     const failedFields = reportLines(material, true) + "\nrequirementGap 缺少字段\nfailedApproach 只改文案\nverification 复验契约";
-    const failed = await reviewWithEvidence("review", async () => section("event", failedFields), undefined, undefined, slot);
+    const failed = await reviewWithEvidence("review", async () => section("event", failedFields), slot);
     const review = parseCloneReviewReceipts(slot.request, [material], failed)?.[0].report;
     assert.equal(review?.acceptance, "failed");
     assert.equal(review.repairGuidance?.match(/具体修复步骤/gu)?.length, 1);
@@ -272,48 +345,40 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 repo
   }
 });
 
-test("a malformed middle submission is corrected exactly once with its own evidence and template", async () => {
+test("a malformed middle submission falls back independently without a second model call", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
   const notes: Array<[string, string, number]> = [];
   const calls: string[] = [];
-  const output = await reviewWithEvidence("审核\n{}", async (prompt, repair) => {
+  const output = await reviewWithEvidence("审核\n{}", async prompt => {
     calls.push(prompt);
-    if (calls.length === 1) return JSON.stringify({ readEvidence: materials.map(({ event }) => ({
-      eventId: event.eventId, root: "communication", path: event.eventId + ".md" })) });
-    if (calls.length === 2) return [section("third", reportLines(materials[2])), section("second", '{"unterminated'),
+    assert.match(prompt, /审核/u);
+    return [section("third", reportLines(materials[2])), section("second", '{"unterminated'),
       section("first", reportLines(materials[0]))].join("\n");
-    assert.equal(repair, "second");
-    assert.match(prompt, /校验原因 receipt-json/u);
-    assert.match(prompt, /second-evidence/u);
-    assert.doesNotMatch(prompt, /first|third/u);
-    return section("second", reportLines(materials[1]));
-  }, async id => id + "-evidence", undefined, { ...slot,
+  }, { ...slot,
     onReceiptDiagnostic: (event, reason, attempt) => notes.push([event, reason, attempt]) });
-  assert.deepEqual(parseCloneReviewReceipts(slot.request, materials, output)?.map(r => [r.eventId, r.verdict]),
-    [["first", "pass"], ["second", "pass"], ["third", "pass"]]);
-  assert.deepEqual(notes, [["second", "receipt-json", 0], ["second", "receipt-repair-requested", 0], ["second", "receipt-repair-succeeded", 1]]);
-  assert.equal(calls.length, 3);
+  assert.deepEqual(JSON.parse(output).map((r: {eventId: string; verdict: string}) => [r.eventId, r.verdict]),
+    [["first", "pass"], ["second", "inconclusive"], ["third", "pass"]]);
+  assert.deepEqual(notes, [["second", "receipt-json", 0], ["second", "receipt-repair-exhausted", 0]]);
+  assert.equal(calls.length, 1);
 });
 
-test("missing or duplicate submissions retain verified siblings in FIFO and cannot adopt a different attempt on repair", async () => {
+test("missing or duplicate submissions retain valid siblings in FIFO with per-item fallback", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
-  const repairs: string[] = [];
-  const output = await reviewWithEvidence("审核", async (_prompt, id) => {
-    if (!id) return [section("third", reportLines(materials[2])), section("second", "bad"), section("second", "bad")].join("\n");
-    repairs.push(id);
-    if (id === "first") throw new Error("测试供应商无法完成纠正");
-    return JSON.stringify({ ...materials[1].event, attemptId: "wrong-attempt" });
-  }, undefined, undefined, slot);
-  assert.deepEqual(repairs, ["first", "second"]);
+  let calls = 0;
+  const output = await reviewWithEvidence("审核", async () => {
+    calls++;
+    return [section("third", reportLines(materials[2])), section("second", "bad"), section("second", "bad")].join("\n");
+  }, slot);
+  assert.equal(calls, 1);
   const rows = JSON.parse(output);
   assert.deepEqual(rows.map((r: {eventId: string; verdict: string; reason?: string}) => [r.eventId, r.verdict, r.reason]), [
     ["first", "inconclusive", "receipt-repair-exhausted"], ["second", "inconclusive", "receipt-repair-exhausted"], ["third", "pass", undefined],
   ]);
 });
 
-test("a malformed legacy array recovers strictly valid sibling rows by ID and only repairs the broken row", async () => {
+test("a malformed legacy array recovers strictly valid sibling rows by ID without another model call", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
   const rows = materials.map(material => {
@@ -321,39 +386,32 @@ test("a malformed legacy array recovers strictly valid sibling rows by ID and on
     assert.ok("json" in result);
     return result.json;
   });
-  const repairs: string[] = [];
-  const output = await reviewWithEvidence("审核", async (prompt, id) => {
-    if (!id) return "[" + [rows[2], '{"eventId":"second","report":}', rows[0]].join(",") + "]";
-    repairs.push(id);
-    assert.match(prompt, /校验原因 receipt-json/u);
-    assert.doesNotMatch(prompt, /first|third/u);
-    return section(id, "acceptance invalid");
-  }, undefined, undefined, slot);
-  assert.deepEqual(repairs, ["second"]);
+  let calls = 0;
+  const output = await reviewWithEvidence("审核", async () => {
+    calls++;
+    return "[" + [rows[2], '{"eventId":"second","report":}', rows[0]].join(",") + "]";
+  }, slot);
+  assert.equal(calls, 1);
   assert.deepEqual(JSON.parse(output).map((row: { eventId: string; verdict: string }) => [row.eventId, row.verdict]),
     [["first", "pass"], ["second", "inconclusive"], ["third", "pass"]]);
 });
 
-test("a cancelled slot cannot continue a repair or return a late receipt", async () => {
+test("a cancelled slot cannot return a late receipt", async () => {
   const material = reportMaterial("stale");
   let current = true, calls = 0;
-  await assert.rejects(reviewWithEvidence("review", async (_prompt, repair) => {
+  await assert.rejects(reviewWithEvidence("review", async () => {
     calls++;
-    if (repair) current = false;
-    return section("stale", repair ? reportLines(material) : "broken");
-  }, undefined, undefined, { ...reviewSlot([material]), current: () => current }), /验收已失效/u);
-  assert.equal(calls, 2);
+    current = false;
+    return section("stale", "broken");
+  }, { ...reviewSlot([material]), current: () => current }), /验收已失效/u);
+  assert.equal(calls, 1);
 });
 
-test("reports a rejected evidence read with its root and safe exception type", async () => {
-  const answer = JSON.stringify({ readEvidence: [{ eventId: "PRIVATE_SENTINEL_EVENT", root: "communication", path: "PRIVATE_SENTINEL_PATH" }] });
-  const failure = new Error("PRIVATE_SENTINEL_TEXT");
-  const records: Array<{ reason: string; detail: import("../../loopPlusReviewProviderReasons").ProviderResponseDiagnostic }> = [];
-  await assert.rejects(reviewWithEvidence("验收\n{}", async () => answer, async () => { throw failure; },
-    (reason, detail) => records.push({ reason, detail })), error => error === failure);
-  assert.equal(records.length, 1);
-  assert.equal(records[0].reason, "review-evidence-read-failed");
-  assert.equal(records[0].detail.evidenceRoot, "communication");
-  assert.equal(records[0].detail.errorType, "Error");
-  assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
+test("single-pass reviewer treats tool-shaped output as an invalid receipt without a second call", async () => {
+  const answer = JSON.stringify({ readEvidence: [{ eventId: "event", root: "workspace", path: "src/index.ts" }] });
+  let calls = 0;
+  const slot = reviewSlot([reportMaterial("event")]);
+  const output = await reviewWithEvidence("验收", async () => { calls++; return answer; }, slot);
+  assert.equal(calls, 1);
+  assert.equal(JSON.parse(output)[0].verdict, "inconclusive");
 });

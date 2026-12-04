@@ -59,7 +59,6 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
       }
       .icon-action[aria-disabled="true"] {
         cursor: not-allowed;
-        opacity: 0.45;
         pointer-events: none;
       }
       .header-action-anchor {
@@ -196,10 +195,6 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
       }
       .send-icon-button:hover {
         background: var(--vscode-button-hoverBackground);
-      }
-      .send-icon-button:disabled {
-        background: var(--vscode-button-background);
-        color: var(--vscode-button-foreground);
       }
       .conversation-tabs {
         display: none;

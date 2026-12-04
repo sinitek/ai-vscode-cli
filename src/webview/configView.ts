@@ -5,6 +5,7 @@ import * as vscode from "vscode";
 import { t } from "../i18n";
 import { getCliInstallCommands } from "../cli/installer";
 import { CLI_LIST } from "../cli/types";
+import { DISABLED_BUTTON_STYLES } from "./viewContentStyles/disabledButtons";
 import { MODAL_CLOSE_ICON_PATH } from "./modalComponents";
 
 const ASSETS_DIR = ["media", "config", "assets"];
@@ -372,6 +373,7 @@ export function getConfigViewHtml(
     <link rel="stylesheet" href="${sourceEditorCssUri}" />
     <style nonce="${nonce}">
       ${CONFIG_VSCODE_THEME_STYLES}
+      ${DISABLED_BUTTON_STYLES}
       html,
       body,
       #root {

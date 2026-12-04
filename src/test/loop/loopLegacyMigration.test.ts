@@ -12,6 +12,7 @@ import {
   getLegacyLoopPropertyKey,
   getLegacyLoopStoragePaths,
   migrateLegacyLoopJson,
+  migrateLegacyLoopStoragePath,
 } from "../../loopLegacyMigration";
 import { normalizeTaskRunRecord, normalizeVisibleInteractiveMode } from "../../promptRunState";
 import { sanitizeMessages } from "../../sessionStore";
@@ -45,6 +46,19 @@ test("migrates legacy Loop keys, protocol values, and storage paths", () => {
   );
   assert.equal(migrated.value.action.type, LOOP_GROUP_CHAT_ACTION_TYPE);
   assert.equal(Object.prototype.hasOwnProperty.call(migrated.value, legacyTaskIdKey), false);
+});
+
+test("recognizes resolved legacy roots without rewriting prose or similarly named directories", () => {
+  const dataDir = path.resolve("fixture", "storage");
+  const legacy = getLegacyLoopStoragePaths(dataDir);
+  const file = path.join(legacy.taskStoreDir, "session", "lobster-tasks.json");
+  assert.equal(migrateLegacyLoopStoragePath(path.relative(process.cwd(), file), dataDir),
+    path.join(dataDir, "loop-tasks", "session", "loop-tasks.json"));
+  assert.equal(migrateLegacyLoopStoragePath(legacy.taskStoreFlatFile, dataDir), path.join(dataDir, "loop-tasks.json"));
+  for (const text of ["任务正文", "参考 lobster-tasks 文件", legacy.communicationDir + "-backup",
+    path.join(dataDir, "loop-tasks", "session.json")]) {
+    assert.equal(migrateLegacyLoopStoragePath(text, dataDir), text);
+  }
 });
 
 test("normalizes the legacy interactive mode and task-run fields to Loop", () => {

@@ -71,7 +71,8 @@ test("renders the Loop task prompt before submitted supplemental requirements", 
   assert.doesNotMatch(html, /class="tag"/u);
   assert.match(html, /<div class="message-text markdown-body" data-markdown-source="完成任务">完成任务<\/div>/u);
   assert.match(html, /<div class="message-text markdown-body" data-markdown-source="请补充提交失败场景。">请补充提交失败场景。<\/div>/u);
-  assert.doesNotMatch(html, /copy-chat-bubble|aria-label="复制消息"/u);
+  assert.match(html, /button type="button" class="copy-chat-bubble" aria-label="复制消息"/u);
+  assert.match(html, /loopGroupChatChat:copyText/u);
   assert.ok(
     html.indexOf('data-markdown-source="完成任务">完成任务</div>')
       < html.indexOf('data-markdown-source="请补充提交失败场景。">请补充提交失败场景。</div>'),
@@ -101,7 +102,7 @@ test("renders the Loop task prompt before chat records exist", () => {
     },
   );
 
-  assert.doesNotMatch(html, /class="tag"|copy-chat-bubble/u);
+  assert.match(html, /class="copy-chat-bubble"/u);
   assert.match(html, /data-markdown-source="请先完成任务初始化。">请先完成任务初始化。<\/div>/u);
   assert.match(html, /暂无群聊记录。/u);
   assert.ok(
@@ -762,6 +763,23 @@ test("group chat handles shared image messages without forwarding them to Loop o
   }
 });
 
+test("group chat copies message text through the VS Code host clipboard", async () => {
+  const vscode = require("vscode") as any;
+  const previousClipboard = vscode.env.clipboard;
+  const copied: string[] = [];
+  vscode.env.clipboard = { writeText: async (text: string) => { copied.push(text); } };
+  try {
+    const harness = createPanelHarness();
+    const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, { onMessage: () => undefined });
+    panel.show(createState());
+    await harness.messageHandler({ type: "loopGroupChatChat:copyText", text: "完整消息原文" });
+    await harness.messageHandler({ type: "loopGroupChatChat:copyText", text: "   " });
+    assert.deepEqual(copied, ["完整消息原文"]);
+  } finally {
+    vscode.env.clipboard = previousClipboard;
+  }
+});
+
 function createState(overrides: any = {}) {
   return {
     task: {
@@ -1031,7 +1049,8 @@ test("group chat initial HTML and content patches render only the newest bounded
   const state = createLongChatState(499);
   const patch = buildLoopGroupChatPanelContentPatch(state, 1);
   assert.equal((patch.timelineHtml.match(/<article class="message /g) ?? []).length, 375);
-  assert.doesNotMatch(patch.timelineHtml, /class="tag"|copy-chat-bubble/u);
+  assert.doesNotMatch(patch.timelineHtml, /class="tag"/u);
+  assert.match(patch.timelineHtml, /class="copy-chat-bubble"/u);
   assert.doesNotMatch(patch.timelineHtml, /群聊消息编号0125/u);
   assert.match(patch.timelineHtml, /群聊消息编号0126/u);
   assert.match(patch.timelineHtml, /群聊消息编号0499/u);
@@ -1069,7 +1088,8 @@ test("group chat applies custom and minimum limits to Loop+ as well as classic L
     state.messageLimit = 1;
     const minimum = buildLoopGroupChatPanelContentPatch(state, 2);
     assert.equal((minimum.timelineHtml.match(/<article class="message /g) ?? []).length, 2);
-    assert.doesNotMatch(minimum.timelineHtml, /class="tag"|copy-chat-bubble/u);
+    assert.doesNotMatch(minimum.timelineHtml, /class="tag"/u);
+    assert.match(minimum.timelineHtml, /class="copy-chat-bubble"/u);
     assert.match(minimum.timelineHtml, /群聊消息编号0009/u);
   }
 });
@@ -1583,6 +1603,7 @@ test("scrolls new ask bubbles and reopened dialogs to the bottom without disturb
   const context = vm.createContext({
     askChatMessages: log,
     askDialogOpen: true,
+    awaitingInitialAskThread: false,
     askThread: { messages: [], running: false },
     pendingAskTurns: new Map(),
     askSubmissionError: "",
@@ -1665,6 +1686,7 @@ test("live busy patches and an active question still allow consecutive queued su
     mainModelBusy: false,
     continueRequestPending: false,
     askThread: { running: false },
+    awaitingInitialAskThread: false,
     pendingAskTurns,
     askSubmissionError: "",
     nextRequestId: () => `ask-client-fixture-${sent.length + 1}`,

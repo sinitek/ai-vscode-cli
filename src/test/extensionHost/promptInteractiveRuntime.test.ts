@@ -343,6 +343,18 @@ function createTarget(overrides: Partial<PromptRunTarget> = {}): PromptRunTarget
   };
 }
 
+test("only successful Vibe execution records the completion marker for tab restoration", async () => {
+  const vibe = createInteractiveRuntimeHarness();
+  await vibe.host.runPromptInteractive(createPromptInput(), createTarget());
+  const vibeCompletion = vibe.persistedMessages.at(-1)?.messages.find((message) => message.vibeTaskCompleted);
+  assert.equal(vibeCompletion?.role, "system");
+
+  const loopSubtask = createInteractiveRuntimeHarness();
+  await loopSubtask.host.runPromptInteractive(createPromptInput({ taskRole: "subtask", loopTaskId: "parent" }), createTarget());
+  assert.equal(loopSubtask.persistedMessages.flatMap((entry) => entry.messages).some((message) => message.vibeTaskCompleted), false);
+
+});
+
 for (const activeDraft of [null, "local_display-draft"] as const) {
   test(`首轮在原生 ID 到达时同时接回原主任务和标签草稿 ${activeDraft ?? "空"}`, async (context) => {
     const source = "local_leader-seed";
@@ -389,6 +401,7 @@ test("Loop+ completion text receives the current subtask reply before messages a
     taskRole: "subtask", loopTaskId: "parent", loopRound: 1, loopSubtaskId: "child", loopAttemptId: "child-1",
   }), createTarget());
   assert.ok(harness.persistedMessages.at(-1)?.messages.some((message) => message.content === "子任务执行结束，等待主任务验收。"));
+  assert.equal(harness.persistedMessages.flatMap((entry) => entry.messages).some((message) => message.vibeTaskCompleted), false);
 });
 test("交互子任务开始时群聊可读到当前 attempt，停止后移除运行证据", async () => {
   const entered = createDeferred();

@@ -36,9 +36,22 @@ export interface VerifiedCloneReviewTransport {
     reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>): Promise<VerifiedCloneReviewSession | undefined>;
 }
 
+export type CloneReviewTabRun = Readonly<{
+  taskId: string;
+  route: CloneReviewRoute;
+  sessionId: string;
+  events: readonly CloneReviewEvent[];
+  stop: () => void;
+}>;
+
+export type CloneReviewTab = {
+  checkingReceipt: (event: CloneReviewEvent) => void;
+  close: (status: "end" | "error" | "stopped") => void;
+};
+
 type RunOptions = Readonly<{
   diagnostics?: CloneReviewDiagnostics;
-  onReviewerStarted?: (eventIds: readonly string[]) => void;
+  onReviewerStarted?: (review: CloneReviewTabRun) => CloneReviewTab | void;
   onSlotFallback?: (eventIds: readonly string[], reason: ReviewDiagnosticReason) => void;
   beforeSend?: (request: FrozenCloneReviewRequest, report: (reason: ReviewDiagnosticReason) => void,
     eventIds: readonly string[]) => Promise<CloneReviewMaterialVersion>;
@@ -91,7 +104,7 @@ const RUN_RECORD_LIMIT = 256;
 function isBoundSession(session: VerifiedCloneReviewSession, route: CloneReviewRoute): boolean {
   return isCloneReviewId(session.sessionId) && session.sessionId !== route.mainSessionId
     && session.confinement === "frozen-input-only/no-writes" && session.lifecycle === "fresh-ephemeral"
-    && session.approvals === "never" && session.route.cli === route.cli && session.route.configDigest === route.configDigest
+    && session.approvals === "never" && session.route.cli === route.cli && session.route.configId === route.configId
     && session.route.model === route.model && session.route.thinking === route.thinking
     && session.route.mainSessionId === route.mainSessionId;
 }
@@ -190,6 +203,7 @@ export class LoopPlusCloneReviewRunner {
         const verified = findings.filter(finding => !finding.reason).length;
         if (verified) this.options.diagnostics?.record("receipt", "verified", request.events.length, index + 1, verified);
       }
+      if (batchReason === "stale") return { kind: "fallback", reason: batchReason };
       if (!batchReason && outcomes.every(({ reason }) => reason === "unverified-session")) {
         return { kind: "unsupported", cli: request.route.cli, reason: "unverified-route" };
       }
@@ -223,8 +237,12 @@ export class LoopPlusCloneReviewRunner {
   private batchReason(request: FrozenCloneReviewRequest, run: ReviewRun): InconclusiveReason | undefined {
     if (request.signal.aborted) { return request.signal.reason === "clone-review-deadline" ? "timeout" : "cancelled"; }
     if (run.duplicate) { return "duplicate"; }
+    if (run.abort.signal.reason === "stale") return "stale";
     if ((request.expiresAt ?? Infinity) <= Date.now()) { return "timeout"; }
-    if (!this.current(request)) { return "stale"; }
+    if (!this.current(request)) {
+      run.abort.abort("stale");
+      return "stale";
+    }
     return undefined;
   }
 
@@ -249,6 +267,7 @@ export class LoopPlusCloneReviewRunner {
       let transportFailure: ReviewDiagnosticReason | undefined;
       let staleEventIds: readonly string[] | undefined;
       let session: VerifiedCloneReviewSession | undefined;
+      let tab: CloneReviewTab | void;
       const stop = (): boolean => {
         const active = session;
         session = undefined;
@@ -263,7 +282,9 @@ export class LoopPlusCloneReviewRunner {
         if (settled) { return; }
         settled = true;
         signal.removeEventListener("abort", onAbort);
-        resolve(stop() ? { ...result, staleEventIds, diagnostic: result.reason ? transportFailure : undefined } : { reason: "failed" });
+        const outcome = stop() ? { ...result, staleEventIds, diagnostic: result.reason ? transportFailure : undefined } : { reason: "failed" as const };
+        resolve(outcome);
+        tab?.close(outcome.reason === "cancelled" ? "stopped" : outcome.reason ? "error" : "end");
       };
       const onAbort = () => finish({ reason: this.batchReason(request, run) ?? "timeout" });
       const cannotContinue = () => this.batchReason(request, run) ?? (signal.aborted || performance.now() >= deadline ? "timeout" : undefined);
@@ -283,6 +304,7 @@ export class LoopPlusCloneReviewRunner {
                 if (reason !== "binding-refreshed" && reason !== "compaction-finished") transportFailure ??= reason;
                 this.options.diagnostics?.record("transport", reason, request.events.length, slot, materials.length,
                   timing && { ...timing, phase: "fork" }, providerDiagnostic);
+                if (reason === "stale" && !settled) run.abort.abort("stale");
               });
           } catch {
             return finish({ reason: cannotContinue() ?? "unverified-session" });
@@ -300,7 +322,11 @@ export class LoopPlusCloneReviewRunner {
             }, materials.map(item => item.event.eventId));
             const invalid = cannotContinue();
             if (settled) return;
-            if (!approved || invalid) { return finish({ sessionId, reason: invalid ?? "stale" }); }
+            if (invalid) return finish({ sessionId, reason: invalid });
+            if (!approved) {
+              run.abort.abort("stale");
+              return;
+            }
             if (approved !== true) {
               staleEventIds = approved.staleEventIds;
               materials = materials.filter(item => !approved.staleEventIds.includes(item.event.eventId));
@@ -309,13 +335,17 @@ export class LoopPlusCloneReviewRunner {
           }
           const chunks: Buffer[] = [];
           let length = 0;
+          const events = materials.map(item => item.event);
           const response = session.finalResponse(buildCloneReviewPrompt(request, materials), signal, materials.filter(item => item.reportPolicyVersion).length,
-            { request, eventIds: materials.map(item => item.event.eventId), current: () => !settled && !cannotContinue(),
+            { request, eventIds: events.map(event => event.eventId), current: () => !settled && !cannotContinue(),
+              onCheckingReceipt: event => { if (!settled) tab?.checkingReceipt(event); },
               onReceiptDiagnostic: (eventId, reason, repairAttempt, issue) => {
                 this.options.diagnostics?.record("receipt", reason, request.events.length, slot, 1, undefined, { eventId, repairAttempt, field: issue?.field, format: issue?.format });
               } });
           this.options.diagnostics?.record("start", "reviewer-started", request.events.length, slot, materials.length);
-          this.options.onReviewerStarted?.(materials.map(item => item.event.eventId));
+          tab = this.options.onReviewerStarted?.({ taskId: request.parentTaskId, route: request.route, sessionId, events,
+            stop: () => finish({ sessionId, reason: "cancelled" }) });
+          if (settled) { tab?.close("stopped"); return; }
           for await (const chunk of response) {
             if (settled) {
               this.options.diagnostics?.record("late", "late", request.events.length, slot);

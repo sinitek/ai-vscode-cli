@@ -1285,7 +1285,7 @@
     {
       "id": "plugin.rule.loop_plus_state_aware_decision_shape",
       "name": "Loop+ 主决策形状按当前宿主状态投影",
-      "description": "宿主按冻结验收事件、报告 FIFO 前缀、调度快照、空槽和欠返工只读投影 JSON 示意。开放批次按序 accept，单事件与多事件使用各自的确认字段。仅报告回合用 wait 精确回执。一次性验收前窗口仅在宿主允许时展示 dispatch 加 nextStepPlan，整份预检成功后保留原冻结验收。宿主与调度器拥有应用权威，未结算队列、迟到事件或报告、未消费用户消息和欠返工继续阻止完成。各 CLI 使用自身传输提取的文本走共同解析和宿主门禁。",
+      "description": "宿主按冻结验收事件、报告 FIFO 前缀、调度快照、空槽和欠返工只读投影 JSON 示意。开放批次按序 accept，单事件与多事件使用各自的确认字段。仅报告回合用 wait 精确回执。冻结期间优先验收，单独 dispatch 被拒并保留原批次。普通回合中，宿主将合法的 wait 或 dispatch 原样应用一次，再自动处理调用期间晚到的交付；冻结回执保持原顺序，报告和用户消息仅确认本次已见前缀。宿主与调度器拥有应用权威，未结算队列、迟到事件或报告、未消费用户消息和欠返工继续阻止完成。各 CLI 使用自身传输提取的文本走共同解析和宿主门禁。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -1319,7 +1319,7 @@
     {
       "id": "plugin.rule.loop_plus_decision_helper_prompt",
       "name": "Loop+ 主模型优先用决策生成器并在工具不可用时回退",
-      "description": "主模型优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务和协议纠正；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试。宿主为每次主调用分配独立临时目录。build 带 --receipt-dir 时原子保存已校验正文并返回短回执。主模型最终选择一份回执，宿主在本轮目录核对正文摘要。过期或失效回执进入协议纠正。独立调用仍可直接提交完整 JSON。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。template accept 额外提供按冻结顺序生成的 fieldsDraft，仅预列检查结构和固定标识，不预填结论、通过值或证据；模型填好后作为 build 的 fields 提交。build 核对重复声明的状态和冻结身份，按固定名称还原本行验收证据和显式任务归属，保留派发顺序。缺证、引用冲突或缺少覆盖任务时返回字段位置。有等待返修时，context.waitingRepairs 提供原 ID 和可用名额。dispatch 或 accept 用 repairSubtaskIds 显式选取此前等待的任务，可单独派发或与新工作合并。本批失败由宿主自动返修。宿主在提交前复核最新名额与等待状态。",
+      "description": "主模型优先调用扩展安装目录中的 dist/loopPlusDecisionHelper.js。先 template --status，再 build --status。UTF-8 标准输入包含本次冻结 v1 context、fields 和结论依据。context 含 statuses、按冻结映射顺序排列的 reviews（eventId 与 subtaskId）、FIFO reportEventIds、subtaskMax、acceptancePlanKeys 和 allowDirectCompletion。刷新与协议纠正沿用该冻结前缀，不并入晚到事件。宿主只从当前已加载扩展的安装位置解析随包脚本，并把该绝对路径作为 argv 的单个参数传给主任务和协议纠正；不从任务文本、工作区、猜测版本或其它安装取得脚本。路径含空格时仍是这一个参数。字段错误按 stderr 修正后重试。宿主为每次主调用分配独立临时目录。build 带 --receipt-dir 时原子保存已校验正文并返回短回执。主模型最终选择一份回执，宿主在本轮目录核对正文摘要。过期或失效回执进入协议纠正。独立调用仍可直接提交完整 JSON。只有当前 CLI 确实不能执行工具时才手写协议。各 CLI 保持现有权限和能力。生成器与宿主对相同冻结输入和解析选项调用 parseLoopPlusDecisionForFrozenInput，提示层不复制 JSON 检查规则。宿主复核最新运行状态后再提交。template accept 额外提供按冻结顺序生成的 fieldsDraft，仅预列检查结构和固定标识，不预填结论、通过值或证据；模型填好后作为 build 的 fields 提交。build 核对重复声明的状态和冻结身份，按固定名称还原本行验收证据和显式任务归属，保留派发顺序。缺证、引用冲突或缺少覆盖任务时返回字段位置。前四次正式失败由宿主自动登记同 ID 返修，旧 v1 helper 输入仍可离线解析。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -1435,7 +1435,7 @@
     {
       "id": "plugin.rule.chat_tab_running_status_priority",
       "name": "Tab 运行状态优先于中间错误",
-      "description": "AI 对话 Tab 有真实运行信号时优先显示运行态；新派发 Loop 子任务的完整首次标签状态直接投影宿主活动执行，准备阶段在完整状态发布后补发启动事件，避免新标签登记前清理运行标记。运行中 trace/system 中间错误保留消息但不直接标记任务失败。每 Tab 内存记录最新 runStatus，明确成功 end 后，迟到的新增/替换错误消息、trace 片段及自动重试排队提示不得重新标红；新用户消息、新运行或会话重置释放上一轮成功保护，关闭和工作区切换回收。完成摘要只从最近用户消息之后恢复，新用户轮次和宿主恢复的活跃信号清除旧完成摘要。完整面板状态和定期校准独立投影主任务运行与单轮 CLI 执行。普通 Loop+ 按活动控制器的工作区、标签、CLI 和会话定位主任务。任务记录暂不可读时使用宿主运行归属，轮次结束只清理本轮计时，标签与停止按钮共享主任务运行状态。子任务仍要求本 Tab 有活动执行。明确 runStatus:error 仍保留终态失败，未成功结束的空闲错误仍可见，新运行和恢复输出沿用原有清理逻辑。前台与后台 Tab 隔离，不改变磁盘会话格式。Loop 与 Loop+ 的非运行中主任务 Tab 依据宿主整体任务状态展示完成绿底或阻断待复核红框。",
+      "description": "AI 对话 Tab 有真实运行信号时优先显示运行态；新派发 Loop 子任务的完整首次标签状态直接投影宿主活动执行，准备阶段在完整状态发布后补发启动事件，避免新标签登记前清理运行标记。运行中 trace/system 中间错误保留消息但不直接标记任务失败。每 Tab 内存记录最新 runStatus，明确成功 end 后，迟到的新增/替换错误消息、trace 片段及自动重试排队提示不得重新标红；新用户消息、新运行或会话重置释放上一轮成功保护，关闭和工作区切换回收。完成摘要只从最近用户消息之后恢复，新用户轮次和宿主恢复的活跃信号清除旧完成摘要。Vibe 成功完成时在对应会话的完成消息中记录完成标记，标签复用既有完成绿底，下一条用户消息、运行或会话重置清除该状态；失败、中止和 Loop/Loop+ 执行不设置 Vibe 标记。完整面板状态和定期校准独立投影主任务运行与单轮 CLI 执行。普通 Loop+ 按活动控制器的工作区、标签、CLI 和会话定位主任务。任务记录暂不可读时使用宿主运行归属，轮次结束只清理本轮计时，标签与停止按钮共享主任务运行状态。子任务仍要求本 Tab 有活动执行。明确 runStatus:error 仍保留终态失败，未成功结束的空闲错误仍可见，新运行和恢复输出沿用原有清理逻辑。前台与后台 Tab 隔离，不改变磁盘会话格式。Loop 与 Loop+ 的非运行中主任务 Tab 依据宿主整体任务状态展示完成绿底或阻断待复核红框。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -1456,6 +1456,10 @@
         {
           "path": "src/webview/viewContentScript/coreRuntimeState.ts",
           "anchor": "createConversationRuntimeState"
+        },
+        {
+          "path": "src/promptRunState.ts",
+          "anchor": "isVibeTaskRunRecord"
         },
         {
           "path": "src/extensionHost/sessionTabs.ts",
@@ -1514,7 +1518,7 @@
     {
       "id": "plugin.rule.history_session_subtask_filter",
       "name": "历史会话按执行模式筛选",
-      "description": "历史记录的历史会话页按全部、Vibe、Loop、Loop+ 筛选，并与关键词搜索叠加。模式使用同 CLI 的可信任务会话绑定识别；经典任务按非 event_driven 归为 Loop，event_driven 归为 Loop+。Loop 和 Loop+ 标签只展示主任务；全部保留 Vibe 和各模式主任务，隐藏子任务。无可信任务绑定的旧记录保守归入 Vibe，不从标题猜测。标签切换弹窗页签及重开时保留，重新初始化默认全部。Loop+ reviewer 内部协议不作为会话标题；旧记录先从同 CLI 对应任务 rootPrompt 或绑定子任务提示词恢复，否则从同会话消息跳过协议提示、loopAsk 和空白用户消息后恢复首条有效用户提示，持久化补齐 firstPrompt；保留自定义标签，无可用来源时不暴露协议文本。原始消息不变，协议提示不进入首提示或角色缓存。子任务按 executionSession 绑定标记，即使消息 taskRole=main 也识别为子任务。",
+      "description": "历史记录弹窗打开时才构建跨会话历史列表。历史会话页按全部、Vibe、Loop、Loop+ 筛选，并与关键词搜索叠加。模式使用同 CLI 的可信任务会话绑定识别；经典任务按非 event_driven 归为 Loop，event_driven 归为 Loop+。Loop 和 Loop+ 标签只展示主任务；全部保留 Vibe 和各模式主任务，隐藏子任务。无可信任务绑定的旧记录保守归入 Vibe，不从标题猜测。标签切换弹窗页签及重开时保留，重新初始化默认全部。Loop+ reviewer 内部协议不作为会话标题；旧记录先从同 CLI 对应任务 rootPrompt 或绑定子任务提示词恢复，否则从同会话消息跳过协议提示、loopAsk 和空白用户消息后恢复首条有效用户提示，持久化补齐 firstPrompt；保留自定义标签，无可用来源时不暴露协议文本。原始消息不变，协议提示不进入首提示或角色缓存。子任务按 executionSession 绑定标记，即使消息 taskRole=main 也识别为子任务。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -4932,7 +4936,7 @@
     {
       "id": "plugin.rule.loop_plus_waiting_review_watchdog",
       "name": "普通 Loop+ 五分钟巡检、失联子任务验收、原主会话恢复与管理员阻塞隔离",
-      "description": "每五分钟巡检只枚举当前 AI 助手面板仍打开的普通 Loop+ 主任务 Tab，不要求选中；CLI、主会话、任务身份须匹配。已关闭或缺失的主 Tab 不领取巡检、不写任务，也不由巡检创建；只有子任务 Tab 不构成候选。普通 Loop+ 宿主失联中断仅在可靠中断时间不超过一小时内自动恢复，超时或旧记录无可靠中断时间时保留快照、等待显式继续。符合准入时，取得任务宿主执行权并核对持久版本及原主会话。本宿主的交互子任务只在执行者登记后报告已启动。登记前每次进入新的交互准备阶段都刷新期限，同一阶段停滞满五分钟且该 attempt 从未登记时，巡检取消准备并向原验收队列报告 failed 及阶段，匹配的完成回执优先。按逻辑子任务和 attempt 确认运行中、修复中成员失去执行 Tab 后，保留原 ID、已有汇报和匹配的回执，进入待验收。结果未知记录为 unconfirmed，由主任务决定通过或返工。待启动预留、执行中的同级和冻结批次保留各自身份。用户手动中止后仍可整理队列，显式继续后再执行主任务。澄清恢复原问题，存储或身份暂不能核实时下次再检查。恢复运行的状态提交清除上次中断说明。群聊按本次宿主失联标记显示恢复方式，手动停止沿用用户中止说明。其它宿主持有执行权时保留运行展示；中断写入核对判定失联时的父记录版本。运行、修复、验收均空闲时，巡检补充需求与消息队列同次提交。沿原 ID 续派可复用相容会话；新 ID 接替时将关闭旧任务和派发合并提交。有前置依赖的验收等待依赖就绪。有管理员阻塞标记的任务不满足主任务自动唤醒条件；巡检可对账持久子任务结果但不调用主模型。群聊“继续执行”及管理员阻塞期间提交“补充需求”均可手动恢复；只有恢复状态成功提交才清除标记，忙碌等暂不可恢复情形下已保存补充继续排队。原主会话多行输入框执行也可恢复，需匹配工作区、CLI、会话和主任务 Tab；子任务或其它会话不会解除标记。主调用无法确认终态的 `LOOP_PLUS_RUN_UNCONFIRMED` 归为管理员介入阻塞。",
+      "description": "每五分钟巡检只枚举当前 AI 助手面板仍打开的普通 Loop+ 主任务 Tab，不要求选中；CLI、主会话、任务身份须匹配。已关闭或缺失的主 Tab 不领取巡检、不写任务，也不由巡检创建；只有子任务 Tab 不构成候选。普通 Loop+ 宿主失联中断仅在可靠中断时间不超过一小时内自动恢复，超时或旧记录无可靠中断时间时保留快照、等待显式继续。符合准入时，按主任务 ID 取得执行权并核对持久版本及原主会话。两种所有权文件名都保护同一任务，其它任务持有旧版锁时，本任务仍可创建、续跑或恢复。本宿主的交互子任务只在执行者登记后报告已启动。登记前每次进入新的交互准备阶段都刷新期限，同一阶段停滞满五分钟且该 attempt 从未登记时，巡检取消准备并向原验收队列报告 failed 及阶段，匹配的完成回执优先。按逻辑子任务和 attempt 确认运行中、修复中成员失去执行 Tab 后，保留原 ID、已有汇报和匹配的回执，进入待验收。结果未知记录为 unconfirmed，由主任务决定通过或返工。待启动预留、执行中的同级和冻结批次保留各自身份。用户手动中止后仍可整理队列，显式继续后再执行主任务。澄清恢复原问题，存储或身份暂不能核实时下次再检查。恢复运行的状态提交清除上次中断说明。群聊按本次宿主失联标记显示恢复方式，手动停止沿用用户中止说明。其它宿主持有执行权时保留运行展示；中断写入核对判定失联时的父记录版本。运行、修复、验收均空闲时，巡检补充需求与消息队列同次提交。沿原 ID 续派可复用相容会话；新 ID 接替时将关闭旧任务和派发合并提交。有前置依赖的验收等待依赖就绪。有管理员阻塞标记的任务不满足主任务自动唤醒条件；巡检可对账持久子任务结果但不调用主模型。群聊“继续执行”及管理员阻塞期间提交“补充需求”均可手动恢复；只有恢复状态成功提交才清除标记，忙碌等暂不可恢复情形下已保存补充继续排队。原主会话多行输入框执行也可恢复，需匹配工作区、CLI、会话和主任务 Tab；子任务或其它会话不会解除标记。主调用无法确认终态的 `LOOP_PLUS_RUN_UNCONFIRMED` 归为管理员介入阻塞。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -5168,7 +5172,7 @@
     {
       "id": "plugin.rule.conversation_tab_close_diagnostics",
       "name": "对话 Tab 关页结果可追踪",
-      "description": "所有对话 Tab 关闭路径写入 conversation-tab-close 常驻诊断事件，按 tabId 和可用的 loopTaskId 串联 requested 与最终结果；rejected/skipped 记录有限原因类别，closed 仅在宿主确认 Tab 已移除后记录。运行中的主任务关闭仍受锁保护；taskRole 与 loopTaskId 均为空表示当前未解析出 Loop 身份，便于发现元数据缺失。诊断不包含会话 ID 或消息正文。",
+      "description": "所有对话 Tab 关闭路径写入 conversation-tab-close 常驻诊断事件，按 tabId 和可用的 loopTaskId 串联 requested 与最终结果；rejected/skipped 记录有限原因类别，closed 仅在宿主确认 Tab 已移除后记录。运行中的主任务关闭仍受锁保护；taskRole 与 loopTaskId 均为空表示当前未解析出 Loop 身份，便于发现元数据缺失。conversation-tab-close 不含会话 ID 或消息正文。另用 loop-subtask-tab 按 attemptId、tabId 和 Webview 实例串联红框变化、执行终态、关页决策、宿主删除、通知投递与界面标签增减；调试关闭时仍写入有界标识和原因码。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5177,6 +5181,12 @@
       "source_refs": [
         {
           "path": "src/extensionHost/sessionTabs.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/messageRendering.ts"
         },
         {
           "path": "src/test/session/sessionTabCliSwitch.test.ts"
@@ -5189,7 +5199,7 @@
     {
       "id": "plugin.rule.loop_main_tab_opens_group_chat",
       "name": "点击 Loop 主任务 Tab 打开群聊",
-      "description": "用户点击 AI 对话面板中的Loop / Loop+ 主任务 Tab 时，自动打开对应群聊。标签已选中时，再次点击或按 Enter / Space 同样打开。子任务 Tab、普通会话 Tab 和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。打开请求优先于普通聊天重绘。首次先显示加载动画，经 loadingReady 首帧握手后才准备模型选项和构建内容，Markdown 分批挂载完成后发送 domReady。已有页面立即 reveal，连续打开合并，关闭释放等待并丢弃迟到结果，加载失败可重试。每次群聊状态构建仅读取一次同路径 transcript，刷新重新读取。",
+      "description": "用户点击 AI 对话面板中的Loop / Loop+ 主任务 Tab 时，自动打开对应群聊。标签已选中时，再次点击或按 Enter / Space 同样打开。子任务 Tab、普通会话 Tab 和关闭按钮不打开群聊。输入区已有的“打开群聊”按钮仍然可用。打开请求优先于普通聊天重绘。首次先显示加载动画。Loop+ 经 loadingReady 后先用任务快照显示成员、进度和操作，摘要页解除遮罩并发送 domReady 后，宿主异步读取整份群聊记录。按原显示限额和保护规则，先显示最近 24 个气泡，更早的保留气泡每批最多 24 个，按原顺序补齐并恢复浏览位置。经典 Loop 在初次 Markdown 挂载完成后发送 domReady。已有页面立即显示，重叠刷新合并，关闭后丢弃迟到结果，加载失败可在原页重试。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5243,7 +5253,7 @@
     {
       "id": "plugin.rule.loop_plus_subtask_chat",
       "name": "Loop+ 子任务完成写入沟通文件消息",
-      "description": "Loop+ 子任务启动时，主任务聊天页显示沟通文件路径，群聊 transcript 追加子任务加入。子任务完成、失败或父任务停止收尾时，群聊追加子任务发言；用户手动中断的开放 attempt 等待续跑结果通知后再追加。成功且已有最终回复时仍附带沟通文件路径，没有回复时沿用经典 Loop 的运行结果和沟通文件说明。主任务聊天页同步留下结束消息；父任务正常完成并成功持久化后，再追加回答结论和整体任务总结 assistant 气泡。群聊时间线在快照仍有 running 子任务时，为每个运行中子任务显示与经典 Loop 相同的思考中气泡；手动中断待续跑的开放项显示已中断、等待续跑，不计运行中数量且不显示思考动画；activity 为 reviewing 时再显示主任务思考中气泡。主模型实际运行或已开始回答提问时，若快照 activity 为 idle、waiting 或 review_pending，则以 running 覆盖展示状态，并同步显示主任务成员运行中、活动说明和思考气泡；仅提问真正开始 CLI 调用后计为运行，排队不计。分解、验收、暂停、停止、完成和无效快照保持优先级。Loop+ 刚启动且持久化 loopPlusMainPhase 为 decomposing、调度快照仍无子任务或验收项时，主任务成员状态显示分解子任务，并显示主任务思考中气泡，不能显示空闲。主模型实际未运行时，等待或排队尚未开始不把主任务显示成正在生成；暂停、停止和完成仍优先保留原状态。暂停或停止后尚未结束的 running 子任务仍保留执行动画。验收失败修复沿用原逻辑子任务 ID 和成员行，新 attempt 独立验收；只有失败验收后新派发、当前真实运行且未中断的返工以主题橙色显示并计入“修复中”。同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计和普通首次执行不计入“修复中”。完成后等待复验显示并计入“待验收”。执行中断时显示等待续跑且不计入“修复中”，活动复验则显示和计入“验收中”。普通对话面板的 Loop 子任务 Tab 创建时立即显示运行流水动画，覆盖会话和配置准备阶段；准备取消或失败且未启动 CLI 时清除为停止或错误，实际执行及终态沿用运行时。Loop 主任务 Tab 由实际 Loop 运行进程决定流水动画；Webview 每 60 秒请求运行态校准，宿主可同时恢复遗漏的启动标记或清除已结束的标记。群聊成员的最后启动时间是该子任务自己最近一次开始执行的时间；尚未真正启动显示未启动，不能使用整批子任务共享的 updatedAt。记录缺少 lastStartedAt 且没有该子任务轮次 startedAt 时，用群聊子任务加入事件里的最近一次时间。同一子任务最近一次已确认验收按该条 reviews.acceptance 显示：passed 且执行结果不是 failed 或 stopped 时显示验收成功；failed，或执行结果是 failed 或 stopped，显示验收失败。同批其它项发起子任务不会把这一条改成失败。验收成功使用主题绿色，验收失败使用主题橙色。群聊活动验收 ID 取宿主只读副本并校验 currentReview+reviewQueue 的实际提交前缀；新批次依赖选序遵循 active 规则 plugin.rule.loop_plus_dependency_review_order。仅父任务 activity 为 reviewing 且事件属于 activeReviewEventIds 时，成员显示验收中；currentReview 和队列中未进入活动批次的普通验收显示待验收，等待复验的修复显示待验收。说明仅列活跃批次成员，计数仍含完整队列；父任务真实暂停、错误或停止说明不变，classic 和既有视觉设计不变。",
+      "description": "Loop+ 子任务启动时，主任务聊天页显示沟通文件路径，群聊 transcript 追加子任务加入。子任务完成、失败或父任务停止收尾时，群聊追加子任务发言；用户手动中断的开放 attempt 等待续跑结果通知后再追加。成功且已有最终回复时仍附带沟通文件路径，没有回复时沿用经典 Loop 的运行结果和沟通文件说明。主任务聊天页同步留下结束消息；父任务正常完成并成功持久化后，再追加回答结论和整体任务总结 assistant 气泡。群聊时间线在快照仍有 running 子任务时，为每个运行中子任务显示与经典 Loop 相同的思考中气泡；手动中断待续跑的开放项显示已中断、等待续跑，不计运行中数量且不显示思考动画；activity 为 reviewing 时再显示主任务思考中气泡。主模型实际运行或已开始回答提问时，若快照 activity 为 idle、waiting 或 review_pending，则以 running 覆盖展示状态，并同步显示主任务成员运行中、活动说明和思考气泡；仅提问真正开始 CLI 调用后计为运行，排队不计。分解、验收、暂停、停止、完成和无效快照保持优先级。Loop+ 刚启动、主标签实际运行、持久化 loopPlusMainPhase 为 decomposing 且调度快照仍无子任务或验收项时，主任务成员状态显示分解子任务，并显示主任务思考中气泡，不能显示空闲。主模型实际未运行时，等待或排队尚未开始不把主任务显示成正在生成；暂停、停止和完成仍优先保留原状态。暂停或停止后尚未结束的 running 子任务仍保留执行动画。验收失败修复沿用原逻辑子任务 ID 和成员行，新 attempt 独立验收；只有失败验收后新派发、当前真实运行且未中断的返工以主题橙色显示并计入“修复中”。同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计和普通首次执行不计入“修复中”。完成后等待复验显示并计入“待验收”。执行中断时显示等待续跑且不计入“修复中”，活动复验则显示和计入“验收中”。普通对话面板的 Loop 子任务 Tab 创建时立即显示运行流水动画，覆盖会话和配置准备阶段；准备取消或失败且未启动 CLI 时清除为停止或错误，实际执行及终态沿用运行时。Loop 主任务 Tab 由实际 Loop 运行进程决定流水动画；Webview 每 60 秒请求运行态校准，宿主可同时恢复遗漏的启动标记或清除已结束的标记。群聊成员的最后启动时间是该子任务自己最近一次开始执行的时间；尚未真正启动显示未启动，不能使用整批子任务共享的 updatedAt。记录缺少 lastStartedAt 且没有该子任务轮次 startedAt 时，用群聊子任务加入事件里的最近一次时间。同一子任务最近一次已确认验收按该条 reviews.acceptance 显示：passed 且执行结果不是 failed 或 stopped 时显示验收成功；failed，或执行结果是 failed 或 stopped，显示验收失败。同批其它项发起子任务不会把这一条改成失败。验收成功使用主题绿色，验收失败使用主题橙色。群聊活动验收 ID 取宿主只读副本并校验 currentReview+reviewQueue 的实际提交前缀；新批次依赖选序遵循 active 规则 plugin.rule.loop_plus_dependency_review_order。实际验收请求中的成员显示验收中，同批已交给主任务规划的拆分成员独立显示拆分中；currentReview 和队列中未进入活动批次的普通验收显示待验收，等待复验的修复显示待验收。说明仅列活跃批次成员，计数仍含完整队列；父任务真实暂停、错误或停止说明不变，classic 和既有视觉设计不变。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5509,7 +5519,7 @@
     {
       "id": "plugin.rule.loop_plus_capacity_aware_parallel_delivery",
       "name": "Loop+ 按容量与交付边界合理并行",
-      "description": "适用于确需委派而不符合简单直办条件的工作。Loop+ 主模型可见真实并发上限、剩余槽位和单次派发上限；最终目标仍需要工作且存在可并行独立交付边界时争取达到配置容量上限，目标已满足或无可并行工作时不强制派发，不按全栈或前后端角色个数限制任务数量，不为凑数拆微任务。dispatch 与 accept 主动回填但不重复已有 running 或 pending。主任务按提示在待验收总数超过 20 个时暂停派发新任务，逐批验收到剩余 5 个或更少时才恢复回填。每次生产 accept 必须提交 remainingGoalAssessment，逐项复核冻结验收批次及其返工之外的未完成原始和补充需求，声明 dispatch、covered 或 blocked 及原因；本轮独立派发 ID 必须完整关联，covered 可引用仍有效的运行、排队、报告或待验收任务，也可引用同一决策中通过事件的 reviews[].subtaskIds 后续任务；已关闭或不在有效队列的过期引用会转成待复核 nextStepPlan，宿主仍应用同一决策中的有效验收与派发，不因单条引用冲突丢弃整份 JSON。缺失字段、格式错误和任务归属错误仍按协议校验。宿主校验协议字段和调度引用，不自动证明自然语言需求清单完整。每次 accept 同时复核全部未完成的原始及补充需求；可用容量内将必要验收修复与安全独立交付同轮派发并尽量补足配置容量，无需等待后续验收批次；验收批次数量独立于并发与单次派发容量；累计子任务派发不设总额度；历史已验收的三项批次现由 active 规则 plugin.rule.loop_plus_dependency_review_order 的四项上限及新批次依赖选序替换，无需新工作时允许空的 subtasks，不把局部验收缺口作为整体串行屏障。修复关联失败事件并复用来源会话，独立交付通过 independentSubtaskIds 显式声明且不自动继承修复会话；任务须在事件关联或独立列表中恰好归属一次。只派修复或留下可用槽位时在沟通文件记录真实依赖、写入占用、已排队容量或无独立边界的原因。任务声明窄写入范围和真实互斥资源，已知共同写入和相同冲突组仍串行；共享只读上下文和极少量可局部协调的附带修改不取消主体并行。编码子任务重读最新文件、保留他人改动并汇报局部协调；同符号或共享契约竞争需主模型重排。默认多任务协议示例共同遵守单次派发和宿主并发限制，提示引导不保证真实模型固定并行数量。scheduler pending 只保留候选 FIFO 顺序，不占槽、不预留写范围或冲突组；候选只与已有 running 和本轮已提升项比较，允许越过仍冲突的 pending 安全回填。冲突释放后最早可运行项优先，人工中断开放 attempt 仍占用资源。",
+      "description": "适用于确需委派而不符合简单直办条件的工作。Loop+ 主模型可见真实并发上限、剩余槽位和单次派发上限；最终目标仍需要工作且存在可并行独立交付边界时争取达到配置容量上限，目标已满足或无可并行工作时不强制派发，不按全栈或前后端角色个数限制任务数量，不为凑数拆微任务。dispatch 与 accept 主动回填但不重复已有 running 或 pending。宿主先安排拆分、同 ID 自动返修和就绪验收，最后放行新普通任务。每次生产 accept 必须提交 remainingGoalAssessment，逐项复核冻结验收批次及其返工之外的未完成原始和补充需求，声明 dispatch、covered 或 blocked 及原因；本轮独立派发 ID 必须完整关联，covered 可引用仍有效的运行、排队、报告或待验收任务，也可引用同一决策中通过事件的 reviews[].subtaskIds 后续任务；已关闭或不在有效队列的过期引用会转成待复核 nextStepPlan，宿主仍应用同一决策中的有效验收与派发，不因单条引用冲突丢弃整份 JSON。缺失字段、格式错误和任务归属错误仍按协议校验。宿主校验协议字段和调度引用，不自动证明自然语言需求清单完整。每次 accept 同时复核全部未完成的原始及补充需求；可在同一决策登记安全的独立交付，就绪验收结算后再按容量启动；验收批次数量独立于并发与单次派发容量；累计子任务派发不设总额度；历史已验收的三项批次现由 active 规则 plugin.rule.loop_plus_dependency_review_order 的四项上限及新批次依赖选序替换，无需新工作时允许空的 subtasks，不把局部验收缺口作为整体串行屏障。修复关联失败事件并复用来源会话，独立交付通过 independentSubtaskIds 显式声明且不自动继承修复会话；任务须在事件关联或独立列表中恰好归属一次。只派修复或留下可用槽位时在沟通文件记录真实依赖、写入占用、已排队容量或无独立边界的原因。任务声明窄写入范围和真实互斥资源，已知共同写入和相同冲突组仍串行；共享只读上下文和极少量可局部协调的附带修改不取消主体并行。编码子任务重读最新文件、保留他人改动并汇报局部协调；同符号或共享契约竞争需主模型重排。默认多任务协议示例共同遵守单次派发和宿主并发限制，提示引导不保证真实模型固定并行数量。scheduler pending 只保留候选 FIFO 顺序，不占槽、不预留写范围或冲突组；候选只与已有 running 和本轮已提升项比较，允许越过仍冲突的 pending 安全回填。冲突释放后最早可运行项优先，人工中断开放 attempt 仍占用资源。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -5568,7 +5578,7 @@
     {
       "id": "plugin.rule.loop_plus_dispatch_subtask_max",
       "name": "Loop/Loop+ 单次派发子任务上限可配置",
-      "description": "工具设置 AI任务配置中的 Loop/Loop+ 单次派发上限兼容保留 loopPlusDecisionSubtaskMax 键，默认 6、范围 1 到 20，保存在 ~/.sinitek_cli/settings.json。工作区 Tab 支持同名可选覆盖，保存在 ~/.sinitek_cli/workspace-settings/<workspaceKey>.json；工作区优先于全局，留空或清空删除覆盖，非法工作区存储值继承全局，最终默认 6。面板分别显示全局值与工作区覆盖值；运行时每次读取当前工作区生效值，切换工作区不沿用上一工作区覆盖。经典 Loop 每批提示与解析、Loop+ 一次 dispatch 或 accept 附带子任务数共用当前值；Loop+ 新建或继续任务的生产并发容量也读取该配置，不再固定为 6。继续时刷新旧快照及内存实例容量，先验证原快照，不丢失调度状态；运行中在下一次主模型请求、决策提交和子任务结束调度前刷新容量，无需停止或显式继续。降低配置不取消已有运行预留，快照容量至少覆盖这些运行项，但新准入遵守降低后的配置，运行数低于新上限后才提升排队任务。主提示显示实际容量，冲突保护与显式宿主并发限制不变；上限不要求模型必须派满。同一扩展宿主内所有 Loop+ 父任务共享子任务启动队列，逐项创建 Tab 和启动 attempt；当前 attempt 收到首个非空 assistant 气泡（含 thinking）或失败、停止、结束时放行下一项，收到首泡的 attempt 此后按原准入容量并行执行。队列不改变 scheduler 状态，返修、取消、中断和恢复仍绑定原 attempt。启动准备超时后由巡检回收并放行队列。交互准备按最近一次阶段推进计时，本宿主确认从未登记且同一阶段停滞满五分钟时向原主任务报告启动失败及阶段。",
+      "description": "工具设置 AI任务配置中的 Loop/Loop+ 单次派发上限兼容保留 loopPlusDecisionSubtaskMax 键，默认 6、范围 1 到 20，保存在 ~/.sinitek_cli/settings.json。工作区 Tab 支持同名可选覆盖，保存在 ~/.sinitek_cli/workspace-settings/<workspaceKey>.json；工作区优先于全局，留空或清空删除覆盖，非法工作区存储值继承全局，最终默认 6。面板分别显示全局值与工作区覆盖值；运行时每次读取当前工作区生效值，切换工作区不沿用上一工作区覆盖。经典 Loop 每批提示与解析、Loop+ 一次 dispatch 或 accept 附带子任务数共用当前值；Loop+ 新建或继续任务的生产并发容量也读取该配置，不再固定为 6。继续时刷新旧快照及内存实例容量，先验证原快照，不丢失调度状态；运行中在下一次主模型请求、决策提交和子任务结束调度前刷新容量，无需停止或显式继续。降低配置不取消已有运行预留，快照容量至少覆盖这些运行项，但新准入遵守降低后的配置，运行数低于新上限后才提升排队任务。主提示显示实际容量，冲突保护与显式宿主并发限制不变；上限不要求模型必须派满。同一扩展宿主的 Loop+ 父任务共享启动队列。每批立即启动至多三个已准入的就绪子任务，不足三个也可立即启动。批内每项均收到首个非空 assistant 气泡（含 thinking）后才启动下一批；首泡前失败、停止、取消或结束会释放该项等待。运行总并发由现有调度容量限制，同一 Loop+ 主任务内启动子任务无需额外等待一秒。队列不改变 scheduler 状态，返修、取消、中断和恢复仍绑定原 attempt。启动准备超时后由巡检回收并放行队列。交互准备按最近一次阶段推进计时，本宿主确认从未登记且同一阶段停滞满五分钟时向原主任务报告启动失败及阶段。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5796,7 +5806,7 @@
     {
       "id": "plugin.rule.loop_plus_group_chat_status_summary",
       "name": "Loop+ 群聊汇总主任务和子任务状态",
-      "description": "Loop+ 群聊使用九种主题标签：运行中、修复中、等待返修、验收中、待验收、待启动、验收失败、已阻塞、已完成。每名成员只按最新展示状态计一次；仅验收中计数排除主任务，活跃验收中的子任务照常计数。acceptance_failed 独立计入验收失败，不计入已完成；验收成功和免验收完成仍计入已完成。每个失败验收必须提供 repairGuidance，由宿主持久化返工义务，沿原逻辑子任务 ID 续接兼容会话。并行返修超出当前派发名额时，成员和汇总均显示等待返修，主任务须按原 ID 触发；失败验收不得选择免返工，需求撤销必须使用 cancelled。只有失败验收后新派发、当前真实运行且未中断的返工显示并计入修复中；同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计、中断运行和普通首次执行不计入修复中。完成后等待复验显示并计入待验收，进入活动复验批次后显示并计入验收中；第二轮起成员在修复执行、等待复验及活动复验时保留 xN 后缀；复验通过显示验收成功，复验失败回到验收失败并触发下一轮自动返工。每个验收 attempt 按冻结事件独立生成个人审查报告，基础检查与全部选定附加审查合并为一张表，只交给对应子任务。验收失败位于已阻塞左侧，两者正值沿用主题红色，零值沿用深灰背景。主任务分解归入运行中，等待验收归入待验收；needs-review 暂停在阻塞复核为 reviewed 且保存了宿主生成的熔断说明时归入已阻塞。子任务展示为 blocked 时计入已阻塞，开放执行中断后显示等待续跑。Loop / Loop+ 群聊不再展示独立底栏，状态信息保留在侧栏任务状态和成员列表中；验收判定、调度或权限不变。",
+      "description": "Loop+ 群聊按最新状态展示标签，存在拆分任务时增加等待拆分和拆分中。常规标签包括运行中、修复中、等待返修、验收中、待验收、待启动、验收失败、已阻塞、已完成。每名成员只按最新展示状态计一次；验收中和待验收按实际子任务交付计数。acceptance_failed 独立计入验收失败，不计入已完成；验收成功和免验收完成仍计入已完成。每个失败验收必须提供 repairGuidance，由宿主持久化返工义务，沿原逻辑子任务 ID 续接兼容会话。同 ID 返修可超出普通并发上限，依赖或互斥解除前显示等待返修；失败验收不得选择免返工，需求撤销必须使用 cancelled。只有失败验收后新派发、当前真实运行且未中断的返工显示并计入修复中；同一返工被 reprompt 替换且仍在真实运行时沿用原轮次并计入；单纯关闭后的独立新工作和普通 reprompt 不计。排队、待验收、已结束、历史失败累计、中断运行和普通首次执行不计入修复中。完成后等待复验显示并计入待验收，进入活动复验批次后显示并计入验收中；第二轮起成员在修复执行、等待复验及活动复验时保留 xN 后缀；复验通过显示验收成功，复验失败进入下一轮自动返工或拆分。每个验收 attempt 按冻结事件独立生成个人审查报告，基础检查与全部选定附加审查合并为一张表，只交给对应子任务。验收失败位于已阻塞左侧，两者正值沿用主题红色，零值沿用深灰背景。主任务首轮分解须有实际运行的主标签，归入运行中；needs-review 暂停在阻塞复核为 reviewed 且保存了宿主生成的熔断说明时归入已阻塞。子任务展示为 blocked 时计入已阻塞，开放执行中断后显示等待续跑。Loop / Loop+ 群聊不再展示独立底栏，状态信息保留在侧栏任务状态和成员列表中；验收判定、调度或权限不变。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5832,7 +5842,7 @@
     {
       "id": "plugin.rule.loop_plus_clone_review_codex_binding",
       "name": "Codex 并行验收每次分叉前刷新配置与身份",
-      "description": "Responses 的 JSON 与 SSE 只提取唯一末尾 final_answer，可带已完成的 commentary 前缀，兼容单条省略阶段或 null 的旧式文本；含糊或只有进度时按槽回退。Loop+ 已接入 Codex 与 Grok。reviewer 供应商和取证失败按槽回退，普通扩展日志用任务引用、批次、槽位和调用序号关联失败字段及受控的上游原因。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；已核验绑定随主连接和账户版本有效，单次刷新限时 30 秒，原生 fork 单独限时 60 秒。同一主 Tab 自动压缩时先等待再复核；macOS 的主会话和压缩复用同一实际可执行文件路径。Codex 以主任务当前配置模型发出请求，接受供应商响应中的规范名或缺失模型名。宿主将已确认 attempt、原始派发、验收策略及沟通报告相对路径交给 reviewer。reviewer 按路径读取后验收，返工沿同一事件路径复用已写好的个人审查报告。建议写入范围可含目录与通配符。材料缺口由 reviewer 在对应结论中说明。Codex 和 Grok 的 reviewer 逐事件填写结论与证据，中继调用随扩展分发的脚本按冻结身份和策略生成 JSON。每项回执错误至多纠正一次，仍失败时仅该事件回退普通验收。同槽及其他槽的有效回执按冻结顺序提交。常规日志以 eventRef 和 repairAttempt 关联字段、格式及纠错结果；共同冻结输入失效或取消时撤销全批证据。混合批次只对可独立核验的最新完成项派 reviewer，未确认项保留在主审冻结前缀。并行正式报告批次先启动原生 reviewer。宿主校验报告与冻结材料后直接提交，主任务收到逐项结论通知并处理剩余工作。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或共同冻结输入失效时由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。reviewer 可按事件请求当前工作区或本任务沟通目录内的只读文本，宿主核对槽位归属，直接读取沟通目录中的报告。仅工作区证据记录使用事件，时间变化时复核文件长度与冻结文本；工作区证据失效只使实际使用它的事件回退，独立回执可提交。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主向供应商转发槽位材料和按需取得的只读文本，宿主按事件冻结策略 V1/V2/V3 校验并提交普通规格的个人报告，仅剩余的待审事件由主审处理。其它 CLI 回退主任务验收。",
+      "description": "并行验收只有一个 reviewer 创建入口：主任务针对当前冻结批次返回匹配的 parallel_review JSON。宿主冻结批次后提示该决策，未收到决策不得创建 reviewer。队列规划、普通 accept/dispatch、后台唤醒、继续执行和任务恢复均不得创建 reviewer；恢复批次也须重新取得该 JSON 决策。普通主任务决策只能继续或提交验收；决策中的 reviewEventIds 必须与冻结事件同序。一次并行验收最多拆为三个 reviewer 批次，每批至多三项。并行失败后，主任务收到具体原因并以 accept 提交普通验收。从尚未结算的事件中按原序最多冻结四项交给主任务，恢复后沿用当前普通批次。超出部分与验收期间的新交付共同排队，当前批次提交后按实时就绪队列重选普通或并行验收。只有当前批次结论提交后才推进 FIFO 后续批次。Responses 的 JSON 与 SSE 只提取唯一末尾 final_answer，可带已完成的 commentary 前缀，兼容单条省略阶段或 null 的旧式文本；含糊或只有进度时按槽回退。Loop+ 已接入 Codex 与 Grok。reviewer 供应商和取证失败按槽回退，普通扩展日志用任务引用、批次、槽位和调用序号关联失败字段及受控的上游原因。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；已核验绑定随主连接和账户版本有效，单次刷新限时 30 秒，原生 fork 单独限时 60 秒。同一主 Tab 自动压缩时先等待再复核；macOS 的主会话和压缩复用同一实际可执行文件路径。Codex 以主任务当前配置模型发出请求，接受供应商响应中的规范名或缺失模型名。宿主将已确认 attempt、原始派发、验收策略及沟通报告相对路径交给 reviewer。每个并行 reviewer 在一次验收调用中依次读取分配给它的各项报告与相关证据，按冻结顺序逐项给出结论，并在对应项记录证据缺口。返工沿同一事件路径复用已写好的个人审查报告。建议写入范围可含目录与通配符。材料缺口由 reviewer 在对应结论中说明。Codex 和 Grok 的 reviewer 逐事件填写结论与证据，中继调用随扩展分发的脚本按冻结身份和策略生成 JSON。每项回执错误至多纠正一次，仍失败时仅该事件回退普通验收。同槽及其他槽的有效回执按冻结顺序提交。常规日志以 eventRef 和 repairAttempt 关联字段、格式及纠错结果；主会话执行同一路由的回合时，独立验收会话可分叉并提交回执。首次发现共同绑定或冻结输入失效时，立即取消其余槽位、丢弃迟到回执，按原 FIFO 转普通验收。显式停止任务时撤销全批证据。混合批次只对可独立核验的最新完成项派 reviewer，未确认项保留在主审冻结前缀。并行正式报告批次先启动原生 reviewer。宿主校验报告与冻结材料后直接提交，主任务收到逐项结论通知并处理剩余工作。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。原主会话回合已原生结束并返回最终答复时，若首次材料签发失败且冻结仅缺许可，宿主可复用本次准入核验的同一绑定，对同一队首最多补签一次并重新冻结。补签复核原任务、工作区、主会话、runner、路由和验收方案。INFO 日志用 permitRef、permitAttempt、permitStep 和 eventRefs 关联首次签发、补签结果及受影响交付。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或共同冻结输入失效时由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。reviewer 可按事件请求当前工作区或本任务沟通目录内的只读文本，宿主核对槽位归属，直接读取沟通目录中的报告。已读取的工作区证据以读取时的内容为准，后续改写或删除不使回执失效。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主向供应商转发槽位材料和按需取得的只读文本，宿主按事件冻结策略 V1/V2/V3 校验并提交普通规格的个人报告，仅剩余的待审事件由主审处理。其它 CLI 回退主任务验收。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5840,18 +5850,75 @@
         "plugin.extension_host"
       ],
       "source_refs": [
-        { "path": "src/extensionHost/loopPlusMainReviewBinding.ts" },
-        { "path": "src/extensionHost/loopPlusReviewMaterials.ts" },
-        { "path": "src/extensionHost/loopPlusReviewEvidence.ts" },
-        { "path": "src/extensionHost/loopPlusReviewReceiptHelper.ts", "anchor": "buildCloneReviewReceipt" },
-        { "path": "src/extensionHost/loopPlusReviewReceiptRelay.ts", "anchor": "completeReviewReceipts" },
-        { "path": "src/extensionHost/loopPlusReviewReceipts.ts", "anchor": "parseCloneReviewReceipts" },
-        { "path": "src/loopPlusReviewProviderReasons.ts", "anchor": "reviewProviderReasonLabels" },
-        { "path": "src/extensionHost/loopplusclonereviewdiagnostics.ts", "anchor": "CloneReviewDiagnostics" },
-        { "path": "src/logger.ts", "anchor": "logLoopPlusCloneReviewDiagnostic" },
-        { "path": "src/loopPlusDecision.ts", "anchor": "readLoopPlusPersonalReview" },
-        { "path": "src/extensionHost/loopPlusGrokReviewTransport.ts", "anchor": "createGrokReviewTransport" },
-        { "path": "scripts/fixtures/loop_plus_installed_review.cjs" },
+        {
+          "path": "src/extensionHost/loopPlusMainReviewBinding.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewPermit.ts",
+          "anchor": "prepareLoopPlusReviewPermit"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "startParallelReview"
+        },
+        {
+          "path": "src/loopPlusScheduler.ts",
+          "anchor": "fallbackToMainReview"
+        },
+        {
+          "path": "src/extensionHost/loopPlusPromptBuilders.ts",
+          "anchor": "parallelReviewPromptLines"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusOrchestrationCloneReview.test.ts"
+        },
+        {
+          "path": "src/test/loop/loopPlusDecisionContract.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusReviewPermit.test.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewMaterials.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewEvidence.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewReceiptHelper.ts",
+          "anchor": "buildCloneReviewReceipt"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewReceiptRelay.ts",
+          "anchor": "completeReviewReceipts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewReceipts.ts",
+          "anchor": "parseCloneReviewReceipts"
+        },
+        {
+          "path": "src/loopPlusReviewProviderReasons.ts",
+          "anchor": "reviewProviderReasonLabels"
+        },
+        {
+          "path": "src/extensionHost/loopplusclonereviewdiagnostics.ts",
+          "anchor": "CloneReviewDiagnostics"
+        },
+        {
+          "path": "src/logger.ts",
+          "anchor": "logLoopPlusCloneReviewDiagnostic"
+        },
+        {
+          "path": "src/loopPlusDecision.ts",
+          "anchor": "readLoopPlusPersonalReview"
+        },
+        {
+          "path": "src/extensionHost/loopPlusGrokReviewTransport.ts",
+          "anchor": "createGrokReviewTransport"
+        },
+        {
+          "path": "scripts/fixtures/loop_plus_installed_review.cjs"
+        },
         {
           "path": "src/interactive/codexReviewProvider.ts",
           "anchor": "resolveCodexReviewProvider"
@@ -5881,14 +5948,32 @@
       "name": "Loop+ V2 已冻结事件仍使用原分级策略",
       "description": "每个使用 V2 的冻结验收事件的六项基线检查和所有已选附加审查都需按固定 criteria 提供逐项证据。用户/项目明确要求、核心契约、安全授权、数据版本完整性、必要验证与可用性、FIFO/恢复/回退为高优先级，任一高优先级失败或未核实即该事件失败并进入返工；全部高优先级通过则通过，中低优先级失败只作为建议。策略版本随冻结事件持久化，已有 V1 冻结批次恢复时继续按原 FIFO 和原语义提交，不重解释旧回执。",
       "status": "historical",
-      "applies_to": ["plugin.loop_task", "plugin.extension_host"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host"
+      ],
       "source_refs": [
-        { "path": "src/loopPlusAcceptancePolicy.ts" },
-        { "path": "src/loopPlusDecision.ts", "anchor": "parseLoopPlusDecisionForFrozenInput" },
-        { "path": "src/loopPlusScheduler.ts", "anchor": "submitReviewBatch" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "readyCompletion" },
-        { "path": "src/test/loop/loopPlusAcceptancePolicy.test.ts" },
-        { "path": "docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md" }
+        {
+          "path": "src/loopPlusAcceptancePolicy.ts"
+        },
+        {
+          "path": "src/loopPlusDecision.ts",
+          "anchor": "parseLoopPlusDecisionForFrozenInput"
+        },
+        {
+          "path": "src/loopPlusScheduler.ts",
+          "anchor": "submitReviewBatch"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "readyCompletion"
+        },
+        {
+          "path": "src/test/loop/loopPlusAcceptancePolicy.test.ts"
+        },
+        {
+          "path": "docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md"
+        }
       ]
     },
     {
@@ -5896,26 +5981,60 @@
       "name": "Loop+ 验收细则单一归属",
       "description": "新验收事件的六项基线共九条互不重复的必填细则，每个已选专项只增加一个专属维度。同一事件只在对应细则记录一次证据，宿主汇总组级结论，适用项缺证或失败阻断通过。普通与并行提交按同一冻结版本校验，恢复 V1/V2 时使用原协议。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.extension_host"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host"
+      ],
       "source_refs": [
-        { "path": "src/loopPlusAcceptancePolicy.ts" },
-        { "path": "src/loopPlusDecision.ts", "anchor": "parseLoopPlusDecisionForFrozenInput" },
-        { "path": "src/loopPlusScheduler.ts", "anchor": "submitReviewBatch" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "readyCompletion" },
-        { "path": "src/test/loop/loopPlusAcceptancePolicy.test.ts" },
-        { "path": "docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md" }
+        {
+          "path": "src/loopPlusAcceptancePolicy.ts"
+        },
+        {
+          "path": "src/loopPlusDecision.ts",
+          "anchor": "parseLoopPlusDecisionForFrozenInput"
+        },
+        {
+          "path": "src/loopPlusScheduler.ts",
+          "anchor": "submitReviewBatch"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "readyCompletion"
+        },
+        {
+          "path": "src/test/loop/loopPlusAcceptancePolicy.test.ts"
+        },
+        {
+          "path": "docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md"
+        }
       ]
     },
     {
       "id": "plugin.rule.loop_plus_parallel_review_status",
-      "name": "Loop+ 群聊展示并行验收能力和活动",
-      "description": "开关开启且当前主模型使用已接入的 CLI 时，任务状态底部显示支持并行验收。活动批次实际运行并行 reviewer 时，任务、成员与验收汇总显示并行验收中。主任务执行验收或裁决时显示验收中。面板分别显示交付项数和已启动/计划会话数，并显示回退项数与原因。",
+      "name": "Loop+ 群聊与子任务标签展示并行验收活动",
+      "description": "开关开启且当前主模型使用已接入的 CLI 时，任务状态底部显示支持并行验收。群聊按验收方式统一命名。并行 reviewer 执行及宿主核验回执显示「并行验收」。普通验收、失败回退及旧版回执交给主任务复核时，按主任务实际启动的请求显示「验收中」。活动事件只取已启动 reviewer 实际负责的事件，或已启动主任务验收请求覆盖的冻结事件。准备中、未启动及回退后等待主任务启动的事件显示「待验收」，不计入活动数。面板分别显示交付项数和已启动/计划会话数，并显示回退项数与原因。每个实际运行的 reviewer 独占一个 🚑 子任务标签，展示本次负责的交付与回执进度。单标签停止仅中断对应的验收会话；会话结束后回收临时标签。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.chat_panel"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.chat_panel"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "Loop+ 群聊状态标签" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "getParallelReviewProgress" },
-        { "path": "src/webview/loopGroupChatPanel.ts", "anchor": "renderLoopPlusPanels" }
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Loop+ 群聊状态标签"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "getParallelReviewProgress"
+        },
+        {
+          "path": "src/extensionHost/sessionTabs.ts",
+          "anchor": "openReviewerTab"
+        },
+        {
+          "path": "src/webview/loopGroupChatPanel.ts",
+          "anchor": "renderLoopPlusPanels"
+        }
       ]
     },
     {
@@ -6121,7 +6240,7 @@
     {
       "id": "plugin.rule.loop_plus_failed_repair_and_late_reports",
       "name": "Loop+ 失败返工义务与后到报告交接",
-      "description": "失败验收与新建自动返工义务必须在同一次持久化快照提交；不能仅从旧快照的历史失败推断新义务。普通验收失败由宿主按原逻辑 ID 自动返工。并行 reviewer 对适用的必要证据缺失直接判失败，给出修改步骤和复验方法。宿主在已提交报告的 attempt 上持久化 parallelReviewed 并通知主任务，按生效的单次派发上限和实际容量扣除运行、排队和自动返修预留，超额任务保存为等待返修。释放名额、调高配置或重启后由主任务显式选择原 ID。每个返工 attempt 收到自己的个人审查报告；报告按冻结 eventId 单独保存，包含一张合并基础与附加检查的表、失败原因、修改建议和复验方式。兼容会话时自动续接原 session。旧版没有独立审查文件不阻塞：按该事件已保存证据重建个人报告；证据缺失则明确标注，不拆分或转交旧批次公共表。旧版已活动的同 ID 返工仅在子任务记录明确以 continueFromSubtaskId 续接自身时，按紧邻的应返工失败验收补交个人报告；最近失败的 noRepairReason 免返工记录不可回溯绕过，没有活动返工的历史失败不复活。没有兼容会话时保留原子任务指令与个人报告；不兼容或缺失绑定时不假定复用了旧 session。义务仅在原逻辑 ID 的新 attempt 通过准入并持久入队后清除；拒绝、写入失败及其它 ID 成功均不清除。主任务改派返工时沿 replacesAttemptId 确认返工来源，同时向新会话或续接会话交付本次改派指令与最近一次对应的个人报告。修复完成仍需重新验收，再次失败使用最新个人报告。同一逻辑子任务累计四次正式验收失败后，负责本轮的并行 reviewer 或普通主审须对照要求、既往验收记录和实际产物诊断理解偏差与失效修复方向；继续失败时将差异证据、失败根因、具体修复和精确复验方法写入该事件个人报告。失败历史按已提交 attempt 推导，不重复计数且不跨子任务合并。义务阻止父任务 completed；从中断恢复只处理显式义务和已明确排队的旧版同 ID 返工，不重扫历史失败。冻结验收请求期间后到的免验收报告先由独立无验收请求读取并仅确认该请求看到的 FIFO 前缀，再恢复原有序验收批次；晚到报告不得由此前请求提前确认。报告消费不绕过澄清、失败熔断或重试上限。",
+      "description": "失败验收与新建自动返工义务必须在同一次持久化快照提交；不能仅从旧快照的历史失败推断新义务。普通和并行验收的前四次正式失败由宿主按原逻辑 ID 自动返工。冷启动时按已保存待验收事件的实际返修轮次分流，第四轮起优先由主任务规划拆分或按已撤销需求取消；直接拆分不形成验收结论。并行 reviewer 对适用的必要证据缺失直接判失败，给出修改步骤和复验方法。宿主在已提交报告的 attempt 上持久化 parallelReviewed 并通知主任务，同 ID 返修满足依赖、写入互斥及持久化条件即可启动，所有活动返修计入普通任务准入时的运行占用。旧快照中待主任务选择的义务自动恢复。每个返工 attempt 收到自己的个人审查报告；报告按冻结 eventId 单独保存，包含一张合并基础与附加检查的表、失败原因、修改建议和复验方式。兼容会话时自动续接原 session。旧版没有独立审查文件不阻塞：按该事件已保存证据重建个人报告；证据缺失则明确标注，不拆分或转交旧批次公共表。旧版已活动的同 ID 返工仅在子任务记录明确以 continueFromSubtaskId 续接自身时，按紧邻的应返工失败验收补交个人报告；最近失败的 noRepairReason 免返工记录不可回溯绕过，没有活动返工的历史失败不复活。没有兼容会话时保留原子任务指令与个人报告；不兼容或缺失绑定时不假定复用了旧 session。义务仅在原逻辑 ID 的新 attempt 通过准入并持久入队后清除；拒绝、写入失败及其它 ID 成功均不清除。主任务改派返工时沿 replacesAttemptId 确认返工来源，同时向新会话或续接会话交付本次改派指令与最近一次对应的个人报告。修复完成仍需重新验收，再次失败使用最新个人报告。同一逻辑子任务首次正式验收失败后，负责本轮的并行 reviewer 或普通主审须对照要求、既往验收记录和实际产物诊断理解偏差与失效修复方向；继续失败时将差异证据、失败根因、具体修复和精确复验方法写入该事件个人报告。失败历史按已提交 attempt 推导，不重复计数且不跨子任务合并。同一逻辑子任务第五次及以后正式验收失败时，主任务必须在该事件的 repairParts 中给出至少两项修复，每项有独立的标题、执行范围和复验方法。并行验收将该失败项交回主任务，其余可确认项照常提交。达到门槛且等待主审规划时显示等待拆分，主任务实际开始规划时显示拆分中。已提交第五次失败但缺少方案的遗留义务优先补拆分并保留原判定。宿主将方案与失败结论一同保存，为每项派发新 ID 并分别验收。拆分提交后，原任务 ID 退役并保留失败历史，在群聊保持“已拆分”，不计入待启动，也不再派发或验收。每个新 ID 的拆分项分别验收；引用原 ID 的后继直接等待其下全部拆分项通过。单个执行名额也能依次完成。义务阻止父任务 completed；从中断恢复只处理显式义务和已明确排队的旧版同 ID 返工，不重扫历史失败。冻结验收请求期间后到的免验收报告先由独立无验收请求读取并仅确认该请求看到的 FIFO 前缀，再恢复原有序验收批次；晚到报告不得由此前请求提前确认。报告消费不绕过澄清、失败熔断或重试上限。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6139,6 +6258,9 @@
         },
         {
           "path": "src/extensionHost/loopPlusPromptBuilders.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusColdSplit.ts"
         },
         {
           "path": "src/loopPlusRepairAnalysis.ts"
@@ -6163,7 +6285,7 @@
     {
       "id": "plugin.rule.loop_plus_optional_acceptance",
       "name": "Loop+ 按交付结果决定子任务是否完整验收",
-      "description": "Loop+ 子任务提示统一要求按原任务及设计约束自检交付、契约、边界和改动范围，执行适用的最小相关检查及产物启动，并如实报告证据、失败和未覆盖项。自检结果供主任务独立验收使用。主任务在派发子任务或 reprompt 新 attempt 时逐项决定 requiresAcceptance，缺省需要完整验收，不继承旧 attempt 的免验收。主任务可直接使用执行证据且无需独立判断交付质量时可设 false，包括：证据充分的纯报告、意图明确且可直接核对的局部低风险改动、范围与目标明确且已授权的常规 Git 提交或推送。独立 Git 交付走 backend 路由，等待前置改动就绪，核对范围和目标并报告提交 SHA 与适用的推送结果，不扩大授权、不替代提交内容验收、不包含强推或改写历史。需判断交付质量、失败归因、含糊报告、安全/契约/集成风险及明确独立复核仍需验收；不按任务类型、改动大小或模型能力单独决定。简单请求是否由主任务直办是另一项判断：目标明确、局部低风险且可直接核对、无测试、构建、委派或独立验证要求时直办，不派微任务绕过验收。免验收成功 attempt 进入可恢复 FIFO 报告队列、唤醒主任务并显示“无需验收”；主任务确认报告前仍阻止整体完成，不记验收通过或次数。失败和停止沿用原验收流程。",
+      "description": "Loop+ 子任务提示统一要求按原任务及设计约束自检交付、契约、边界和改动范围，执行适用的最小相关检查及产物启动，并如实报告证据、失败和未覆盖项。自检结果供主任务独立验收使用。主任务在派发子任务或 reprompt 新 attempt 时逐项决定 requiresAcceptance，缺省需要完整验收，不继承旧 attempt 的免验收。主任务可直接使用执行证据且无需独立判断交付质量时可设 false，包括：证据充分的纯报告、意图明确且可直接核对的局部低风险改动、范围与目标明确且已授权的常规 Git 提交或推送。独立 Git 交付走 backend 路由，等待前置改动就绪，核对范围和目标并报告提交 SHA 与适用的推送结果，不扩大授权、不替代提交内容验收、不包含强推或改写历史。需判断交付质量、失败归因、含糊报告、安全/契约/集成风险及明确独立复核仍需验收；不按任务类型、改动大小或模型能力单独决定。简单请求是否由主任务直办是另一项判断：目标明确、局部低风险且可直接核对、无测试、构建、委派或独立验证要求时直办，不派微任务绕过验收。免验收成功 attempt 进入可恢复 FIFO 报告队列、唤醒主任务并显示“无需验收”；主任务确认报告前仍阻止整体完成，不记验收通过或次数。失败和停止沿用原验收流程。 Loop+ 子任务提示、主任务决策和并行验收均不要求生成、核对或汇报交付文件 SHA-256 或校验和；历史报告内容不得把该要求带入续跑、返工或验收。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6193,6 +6315,18 @@
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
           "anchor": "Loop+ 子任务按需完整验收"
+        },
+        {
+          "path": "src/loopPlusReviewScope.ts"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewPrompt.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusPromptBuilders.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusGrokReviewTransport.test.ts"
         }
       ]
     },
@@ -7350,7 +7484,7 @@
     {
       "id": "plugin.rule.loop_plus_cancel_acceptance",
       "name": "Loop+ 需求变更允许撤销待验收交付或关闭开放子任务",
-      "description": "用户通过群聊补充需求说明取消或调整事项。主任务对冻结批次逐项提交 cancelled 和非空原因，移出验收队列，在 seenAttempts 保存 acceptanceReason；群聊显示验收已撤销并保留完整原因及定位。混合批次保持原顺序和未撤销项检查，全批撤销免填默认及附加检查；不撤回已有验收结论，不计通过或失败，不满足执行依赖，不自动取消后继。运行、排队及人工中断的开放子任务继续通过 controls.close 实际中断并关页，可记录关闭原因，显示已关闭；先持久化后清理，迟到结果不重新入验收。剩余工作和最终完成门禁保持。",
+      "description": "用户通过群聊补充需求说明取消或调整事项。主任务对冻结批次逐项提交 cancelled 和非空原因，移出验收队列，在 seenAttempts 保存 acceptanceReason；群聊显示验收已撤销并保留完整原因及定位。混合批次保持原顺序和未撤销项检查，全批撤销免填默认及附加检查；不撤回已有验收结论，不计通过或失败，不满足执行依赖，不自动取消后继。运行、排队及人工中断的开放子任务继续通过 controls.close 实际中断并关页，可记录关闭原因，显示已关闭；先持久化后清理，迟到结果不重新入验收。并行验收自动提交前遇到待处理的补充需求，冻结批次交由主任务逐项裁决。主任务可用 controls.close 和 reason 关闭已登记的排队或运行返修，保存原因、原验收及依赖关系。剩余工作和最终完成门禁保持。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -7637,14 +7771,27 @@
     {
       "id": "plugin.rule.group_chat_bubble_clipboard",
       "name": "群聊气泡经宿主复制纯文本",
-      "description": "群聊正文支持整条原文复制和选区复制，提问气泡仅支持选区复制，编辑框不拦截。通过当前群聊 Webview 转发，宿主仅接收有界非空文本。",
+      "description": "群聊正文提供逐条“复制”按钮，按气泡原始 Markdown 全文复制；正文允许选区后使用系统复制快捷键，提问气泡仅支持选区复制，编辑框保留原生复制。动态内容刷新保留当前群聊选区。复制请求经 Webview 转交宿主写入系统剪贴板，空文本拒绝，单次文本限制 1 MiB，超限提示缩小选区，写入失败提示重试。",
       "status": "active",
       "applies_to": [
-        "plugin.chat_panel"
+        "plugin.chat_panel",
+        "plugin.loop_task"
       ],
       "source_refs": [
         {
           "path": "src/webview/loopGroupChatPanel.ts"
+        },
+        {
+          "path": "src/webview/loopGroupChatPanelStyles.ts"
+        },
+        {
+          "path": "src/webview/loopGroupChatPanelTypes.ts"
+        },
+        {
+          "path": "src/test/loop/loopGroupChatPanel.test.ts"
+        },
+        {
+          "path": "scripts/loop_plus_continue_refresh_smoke.cjs"
         }
       ]
     },

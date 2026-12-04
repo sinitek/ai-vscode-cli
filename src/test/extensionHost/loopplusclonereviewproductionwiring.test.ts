@@ -6,7 +6,7 @@ import type { VerifiedCloneReviewTransport } from "../../extensionHost/loopplusc
 import { freezeCloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const route: CloneReviewRoute = Object.freeze({
-  cli: "codex", configDigest: "1".repeat(64), model: "model", thinking: "high", mainSessionId: "main-session",
+  cli: "codex", configId: "fixture-config", model: "model", thinking: "high", mainSessionId: "main-session",
 });
 
 const owner: CloneReviewOwner = Object.freeze({
@@ -30,7 +30,7 @@ function fixture(refreshRoute = async () => true) {
   let opened = 0;
   let disposed = 0;
   let openSession: VerifiedCloneReviewTransport["openVerifiedSession"];
-  let approval = { parentTaskId: owner.taskId, route, codeStateDigest: "a".repeat(64), snapshot };
+  let approval = { parentTaskId: owner.taskId, route, snapshot };
   const transport: VerifiedCloneReviewTransport = { openVerifiedSession: (...args) => openSession(...args) };
   openSession = async (sessionRoute) => {
       opened += 1;
@@ -95,15 +95,16 @@ test("opening a Codex slot defers its refresh to the native fork while Grok refr
   assert.equal(env.counts().opened, 1);
 });
 
-test("checks current approved content, code state and route without admitting source", () => {
+test("checks the issued snapshot ID, approved content and route without admitting source", () => {
   const env = fixture();
   const input = request();
   const frozen = freezeCloneReviewRequest({ ...input, snapshot: env.bound.readFrozenSnapshot(input, owner) });
   assert.ok(frozen);
   assert.ok(env.bound.isCurrent(frozen, owner));
-  env.changeApproval({ codeStateDigest: "b".repeat(64) });
+  assert.equal(frozen.snapshot.id, snapshot.id);
+  env.changeApproval({ snapshot: { ...snapshot, id: "replacement-version" } });
   assert.equal(env.bound.isCurrent(frozen, owner), false);
-  env.changeApproval({ codeStateDigest: "a".repeat(64), snapshot: { ...snapshot, materials: snapshot.materials.map((material) => ({
+  env.changeApproval({ snapshot: { ...snapshot, materials: snapshot.materials.map((material) => ({
     ...material, evidence: [{ id: "test", kind: "test", text: "Changed fixture result" }],
   })) } });
   assert.equal(env.bound.isCurrent(frozen, owner), false);
@@ -149,7 +150,7 @@ test("a route change while opening disposes the late session", async () => {
   const controller = new AbortController();
   const pending = env.bound.transport.openVerifiedSession(route, controller.signal, owner);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  env.changeRoute({ ...route, configDigest: "2".repeat(64) });
+  env.changeRoute({ ...route, configId: "fixture-config-changed" });
   resolve({
     sessionId: "late-reviewer", route, confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral",
     approvals: "never", dispose() { disposed = true; },

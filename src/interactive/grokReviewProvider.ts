@@ -1,11 +1,11 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isGrokTomlTable, parseGrokToml } from "../config/grokToml";
 import { resolveGrokConfigPath } from "../shared/userHomePaths";
 
 export type GrokReviewIdentity = Readonly<{
   executable: string;
-  providerDigest: string;
+  providerIdentity: string;
+  apiKey: string;
   model: string;
   wireModel: string;
   responseModel: string;
@@ -30,8 +30,9 @@ export async function readGrokReviewProvider(model: string, env: NodeJS.ProcessE
     if (!apiKey) return undefined;
     const path = backend === "chat_completions" ? "chat/completions" : backend;
     const url = base.href.replace(/\/+$/u, "") + "/" + path;
-    const digest = createHash("sha256").update(JSON.stringify([model, selected, apiKey])).digest("hex");
-    return { backend, wireModel, url, apiKey, digest } as const;
+    const { api_key: _configuredKey, ...publicSettings } = selected;
+    const providerIdentity = JSON.stringify([model, publicSettings]);
+    return { backend, wireModel, url, apiKey, providerIdentity } as const;
   } catch {
     return undefined;
   }

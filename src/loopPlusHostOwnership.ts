@@ -6,56 +6,81 @@ import { describeLoopTaskLock, recordLoopTaskLockOwner, recoverExitedLoopTaskLoc
 export function createLoopPlusHostOwnership(directory: string, onChange?: (taskId: string, change:
   "acquired" | "recovered-exited-owner" | "released" | "marker-missing" | "marker-replaced") => void) {
   const owned = new Map<string, string>();
-  const fileFor = (id: string) => path.join(directory, createHash("sha256").update(id).digest("hex") + ".owner");
+  const fileFor = (id: string) => {
+    const encoded = Buffer.from(id, "utf8").toString("base64url") || "empty";
+    const segments = encoded.match(/.{1,180}/gu) ?? ["empty"];
+    const fileName = `v2-${segments.pop()}.owner`;
+    return path.join(directory, ...segments, fileName);
+  };
 
-  function hasForeignClaim(id: string): boolean {
-    if (owned.has(id)) return false;
+  // Older hosts can only see this filename. Both names must be claimed before executing.
+  const legacyFileFor = (id: string) => path.join(directory, createHash("sha256").update(id).digest("hex") + ".owner");
+
+  function claimPresent(file: string): boolean {
     try {
-      fs.lstatSync(fileFor(id));
+      fs.lstatSync(file);
       return true;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code !== "ENOENT";
     }
   }
 
+  function hasForeignClaim(id: string): boolean {
+    return !owned.has(id) && (claimPresent(fileFor(id)) || claimPresent(legacyFileFor(id)));
+  }
+
   function acquire(id: string): boolean {
     if (owned.has(id)) return true;
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const file = fileFor(id);
-    if (fs.existsSync(file)) {
-      if (!recoverExitedLoopTaskLock(file)) return false;
-      onChange?.(id, "recovered-exited-owner");
-    }
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${randomUUID()}.tmp`;
     const descriptor = fs.openSync(temporary, "wx", 0o600);
+    const linked: string[] = [];
+    let recovered = false;
     try {
       recordLoopTaskLockOwner(descriptor);
       const marker = fs.readFileSync(temporary, "utf8");
       if (!marker) throw new Error("无法确认 Loop+ 宿主身份。");
-      fs.linkSync(temporary, file);
+      for (const name of [file, legacyFileFor(id)]) {
+        if (claimPresent(name)) {
+          if (!recoverExitedLoopTaskLock(name)) return false;
+          recovered = true;
+        }
+        fs.linkSync(temporary, name);
+        linked.push(name);
+      }
       owned.set(id, marker);
-      onChange?.(id, "acquired");
-      return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     } finally {
-      fs.closeSync(descriptor);
-      fs.unlinkSync(temporary);
+      try {
+        // A partial acquisition is still private to this live process.
+        if (!owned.has(id)) for (const name of linked) fs.unlinkSync(name);
+      } finally {
+        fs.closeSync(descriptor);
+        fs.unlinkSync(temporary);
+      }
     }
+    if (recovered) onChange?.(id, "recovered-exited-owner");
+    onChange?.(id, "acquired");
+    return true;
   }
 
   function release(id: string): void {
     const marker = owned.get(id);
     if (!marker) return;
-    const file = fileFor(id);
-    const change = !fs.existsSync(file) ? "marker-missing" : fs.readFileSync(file, "utf8") === marker ? "released" : "marker-replaced";
-    if (change === "released") fs.unlinkSync(file);
+    let change: "released" | "marker-missing" | "marker-replaced" = "released";
+    for (const file of [legacyFileFor(id), fileFor(id)]) {
+      if (!claimPresent(file)) change = "marker-missing";
+      else if (fs.readFileSync(file, "utf8") !== marker) change = "marker-replaced";
+      else fs.unlinkSync(file);
+    }
     owned.delete(id);
     onChange?.(id, change);
   }
 
   return { acquire, release, hasForeignClaim, owns: (id: string) => owned.has(id),
-    describe: (id: string) => describeLoopTaskLock(fileFor(id)),
+    describe: (id: string) => describeLoopTaskLock(claimPresent(fileFor(id)) ? fileFor(id) : legacyFileFor(id)),
     dispose: () => { for (const id of owned.keys()) release(id); } };
 }

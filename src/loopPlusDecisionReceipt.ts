@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -11,15 +11,11 @@ export function createLoopPlusDecisionDirectory(): string {
   return fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), DIRECTORY_PREFIX));
 }
 
-function decisionRef(directory: string, json: string): string {
-  return createHash("sha256").update(path.basename(directory)).update("\0").update(json).digest("hex").slice(0, 24);
-}
-
 /** Only the host creates the directory. A late helper cannot recreate a finished invocation. */
 export function writeLoopPlusDecisionReceipt(directory: string, json: string): string {
   if (!path.isAbsolute(directory) || !path.basename(directory).startsWith(DIRECTORY_PREFIX)
     || !fs.lstatSync(directory).isDirectory()) throw new Error("本轮决策回执目录无效。");
-  const ref = decisionRef(directory, json);
+  const ref = randomBytes(16).toString("base64url");
   const temporary = path.join(directory, randomUUID() + ".tmp");
   try {
     fs.writeFileSync(temporary, json, { flag: "wx", mode: 0o600 });
@@ -40,12 +36,11 @@ export function readLoopPlusDecisionReceipt(directory: string | undefined, reply
     if (!value || !Object.prototype.hasOwnProperty.call(value, RECEIPT_FIELD)) continue;
     const ref = value[RECEIPT_FIELD];
     if (!directory || candidates.length !== 1 || Object.keys(value).length !== 1
-      || typeof ref !== "string" || !/^[a-f0-9]{24}$/.test(ref)) return null;
+      || typeof ref !== "string" || !/^[A-Za-z0-9_-]{22}$/u.test(ref)) return null;
     try {
       const file = path.join(directory, ref + ".json");
       if (!fs.lstatSync(file).isFile()) return null;
-      const json = fs.readFileSync(file, "utf8");
-      return decisionRef(directory, json) === ref ? json : null;
+      return fs.readFileSync(file, "utf8");
     } catch {
       return null;
     }

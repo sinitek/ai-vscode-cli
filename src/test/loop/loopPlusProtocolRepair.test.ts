@@ -3,6 +3,47 @@ import assert = require("node:assert/strict");
 import { buildLoopPlusProtocolContinuationPrompt, buildLoopPlusProtocolPauseSummary, readLoopPlusProtocolFailureFromSummary, readLoopPlusProtocolRecoveryFromSummary } from "../../loopPlusProtocolRepair";
 import { loopPlusProtocolBranchDiagnostic, loopPlusProtocolDiagnosticHint, loopPlusProtocolParseDiagnostic } from "../../loopPlusProtocolDiagnostics";
 import { parseLoopPlusDecisionForFrozenInput, parseLoopPlusDecisionWithFeedback } from "../../loopPlusDecision";
+import { createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { loopPlusReviewVerdictFixture } from "../loopPlusAcceptFixture";
+
+test("recovered parallel failures retain their own reports and reclaim safe write scopes automatically", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
+  const repairIds = Array.from({ length: 7 }, (_, index) => `repair-${index}`);
+  const ownerIds = Array.from({ length: 3 }, (_, index) => `owner-${index}`);
+  const started = scheduler.dispatch([
+    ...repairIds.map(id => ({ subtaskId: id, attemptId: `${id}-1`, requiresAcceptance: true, writeFiles: [`src/${id}.ts`] })),
+    ...ownerIds.map((id, index) => ({ subtaskId: id, attemptId: `${id}-1`, requiresAcceptance: false,
+      writeFiles: [index === 0 ? "src/shared.ts" : `src/${id}.ts`] })),
+  ]).started;
+  assert.equal(started.length, 10);
+
+  scheduler.dispatch(repairIds.map((_, index) => ({ subtaskId: `blocked-${index}`, attemptId: `blocked-${index}-1`,
+    requiresAcceptance: false, writeFiles: ["src/shared.ts"] })));
+  for (const id of repairIds) {
+    assert.equal(scheduler.finish({ subtaskId: id, attemptId: `${id}-1`, outcome: "completed" }).started.length, 0);
+  }
+
+  const reviews = scheduler.prepareReviewBatch(repairIds.length, true).items;
+  assert.deepEqual(reviews.map(item => item.subtaskId), repairIds);
+  const eventIds = reviews.map(item => item.eventId);
+  const submitted = scheduler.submitReviewBatch(eventIds,
+    reviews.map(item => loopPlusReviewVerdictFixture(item.eventId, "failed", "需返修")),
+    { eventIds });
+  assert.equal(submitted.ok, true);
+
+  const classified = scheduler.snapshot();
+  assert.deepEqual(classified.running.map(item => item.subtaskId), ownerIds);
+  assert.deepEqual(classified.pending.map(item => item.subtaskId), repairIds.map((_, index) => `blocked-${index}`));
+  assert.deepEqual(classified.seenAttempts.filter(item => item.repairRequired).map(item => [item.subtaskId, item.repairDispatch]),
+    repairIds.map(id => [id, "parallel"]));
+
+  const restored = createLoopPlusScheduler({ maxConcurrency: 1, snapshot: classified });
+  const requested = repairIds.map(id => ({ subtaskId: id, attemptId: id + "-2", writeFiles: ["src/" + id + ".ts"] }));
+  assert.deepEqual(restored.dispatch(requested).started.map(item => item.subtaskId), repairIds);
+  assert.deepEqual(restored.snapshot().seenAttempts.filter(item => item.repairOfAttemptId).map(item => item.repairOfAttemptId),
+    repairIds.map(id => id + "-1"));
+  assert.deepEqual(restored.dispatch(requested).started, []);
+});
 
 test("continuation uses bounded controlled diagnostics and the latest snapshot", () => {
   const diagnostic = loopPlusProtocolBranchDiagnostic("state.review_batch_open.dispatch_forbidden");
@@ -118,7 +159,7 @@ test("restores the reason from a persisted pause without replaying stale recover
   const controlled = buildLoopPlusProtocolPauseSummary("安全摘要", "continuation-rejected", loopPlusProtocolBranchDiagnostic("state.completion.repair_required"));
   const recovery = readLoopPlusProtocolRecoveryFromSummary(controlled);
   assert.equal(recovery?.diagnostic.reasonCode, "state.completion.repair_required");
-  assert.match(recovery?.hint ?? "", /等待返修清单选择原 ID.*repairSubtaskIds/u);
+  assert.match(recovery?.hint ?? "", /宿主负责自动返工/u);
   assert.equal(readLoopPlusProtocolRecoveryFromSummary(`### 调度协议校验失败\n旧暂停\n\n### 具体原因\n${reason}`)?.diagnostic.reasonCode, "validation.invalid_decision");
   const historical = `### 调度协议校验失败\n已自动请求纠正 2 次\n\n### 具体原因\n${reason}\n\n### 恢复条件\n历史提示`;
   assert.equal(readLoopPlusProtocolFailureFromSummary(historical), reason);

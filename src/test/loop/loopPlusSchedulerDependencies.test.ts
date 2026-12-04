@@ -19,6 +19,7 @@ type RequestedReview = {
   acceptance: "passed" | "failed" | "cancelled";
   reason?: string;
   repairRequired?: true;
+  repairParts?: import("../../loopPlusRepairAnalysis").LoopPlusRepairPart[];
 };
 
 function submit(
@@ -62,34 +63,43 @@ function submit(
   return scheduler.submitReviewBatch(eventIds, verdicts, verifiedBatch);
 }
 
-test("verified failures share capacity with running, queued and already owed repairs", () => {
-  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
-  function finish(id: string) {
-    scheduler.dispatch([task(id)]);
-    scheduler.finish({ subtaskId: id, attemptId: id + "-1", outcome: "completed" });
-  }
-  finish("ordinary");
-  assert.ok(submit(scheduler, [event("ordinary")], [{ eventId: event("ordinary"), acceptance: "failed", repairRequired: true }]).ok);
-  for (const id of ["a", "b", "c"]) finish(id);
-  scheduler.requeueCurrentReview();
-  const ids = scheduler.prepareReviewBatch(4, () => true).items.map(item => item.eventId);
-  scheduler.dispatch([task("running"), task("queued")]);
-  const before = scheduler.snapshot();
-  assert.equal(before.running.length, 1);
-  assert.equal(before.pending.length, 1);
-  for (const [limit, automatic] of [[3, 0], [4, 1], [5, 2]]) {
-    const restored = createLoopPlusScheduler({ snapshot: before });
-    const failed = ids.map(eventId => ({ eventId, acceptance: "failed" as const, repairRequired: true as const }));
-    assert.ok(submit(restored, ids, failed, { eventIds: ids, repairLimit: limit }).ok);
-    const owners = () => restored.snapshot().seenAttempts.filter(item => item.repairDispatch).map(item => item.repairDispatch);
-    assert.deepEqual(owners(), ids.map((_, i) => i < automatic ? "parallel" : "main"));
-    assert.ok(submit(restored, ids, failed, { eventIds: ids, repairLimit: 20 }).ok);
-    assert.equal(restored.deferExcessParallelRepairs(20), false);
-    assert.deepEqual(owners(), ids.map((_, i) => i < automatic ? "parallel" : "main"));
-    assert.equal(restored.deferExcessParallelRepairs(2), automatic > 0);
-    assert.deepEqual(owners(), ["main", "main", "main"]);
-    assert.ok(restored.getCompletionBlockers().includes("repair_required"));
-  }
+test("verified repairs start above the configured limit and restored ordinary work waits for real capacity", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  const repairs = ["a", "b", "c"];
+  scheduler.dispatch(repairs.map(id => task(id)));
+  for (const id of repairs) scheduler.finish({ ...task(id), outcome: "completed" });
+  scheduler.updateMaxConcurrency(1);
+  scheduler.dispatch([task("owner"), task("ordinary")]);
+  const ids = scheduler.prepareReviewBatch(3, true).items.map(item => item.eventId);
+  const failed = ids.map(eventId => ({ eventId, acceptance: "failed" as const, repairRequired: true as const }));
+  assert.ok(submit(scheduler, ids, failed, { eventIds: ids }).ok);
+  const started = scheduler.dispatch(repairs.map(id => task(id, id + "-2"))).started;
+  assert.deepEqual(started.map(item => item.subtaskId), repairs);
+  const snapshot = scheduler.snapshot();
+  assert.equal(snapshot.maxConcurrency, 1);
+  assert.equal(snapshot.running.length, 4);
+  assert.deepEqual(snapshot.pending.map(item => item.subtaskId), ["ordinary"]);
+  const restored = createLoopPlusScheduler({ snapshot });
+  assert.ok(submit(restored, ids, failed, { eventIds: ids }).ok);
+  assert.deepEqual(restored.snapshot(), snapshot);
+  assert.equal(restored.finish({ ...task("owner"), outcome: "completed" }).started.length, 0);
+  for (const id of repairs.slice(0, -1)) assert.equal(restored.finish({ ...task(id, id + "-2"), outcome: "completed" }).started.length, 0);
+  assert.deepEqual(restored.finish({ ...task("c", "c-2"), outcome: "completed" }).started.map(item => item.subtaskId), ["ordinary"]);
+});
+
+test("new work registered during ready reviews survives reload and starts after the last ready batch", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("a"), task("b")]);
+  for (const id of ["a", "b"]) scheduler.finish({ ...task(id), outcome: "completed" });
+  const first = scheduler.prepareReviewBatch(1, true).items[0];
+  scheduler.dispatch([task("new")], { afterReadyReviews: true });
+  assert.deepEqual(scheduler.snapshot().running, []);
+  assert.ok(submit(scheduler, [first.eventId]).ok);
+  const restored = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  assert.deepEqual(restored.promotePending().started, []);
+  const next = restored.prepareReviewBatch(1, true).items[0];
+  assert.ok(submit(restored, [next.eventId]).ok);
+  assert.deepEqual(restored.promotePending().started.map(item => item.subtaskId), ["new"]);
 });
 
 test("a verified subset cannot consume a dependent ahead of its unresolved prerequisite", () => {
@@ -103,8 +113,8 @@ test("a verified subset cannot consume a dependent ahead of its unresolved prere
     scheduler.finish({ subtaskId: id, attemptId, outcome: "completed" });
   }
   scheduler.requeueCurrentReview();
-  const ids = scheduler.prepareReviewBatch(4, () => true).items.map(item => item.eventId);
-  const batch = { eventIds: ids, repairLimit: 2 };
+  const ids = scheduler.prepareReviewBatch(9, true).items.map(item => item.eventId);
+  const batch = { eventIds: ids };
   assert.equal(submit(scheduler, [event("child")], "passed", batch).ok, false);
   assert.equal(submit(scheduler, [event("independent")], "passed", { ...batch, eventIds: ids.slice(1) }).ok, false);
   assert.ok(submit(scheduler, [event("independent")], "passed", batch).ok);
@@ -193,6 +203,17 @@ test("ordinary admission uses execution outcomes even after an acceptance verdic
   scheduler.finish({ subtaskId: "source", attemptId: "source-2", outcome: "stopped" });
   assert.deepEqual(scheduler.dispatch([task("waiting", "waiting-1", ["source"])]).started, []);
   assert.deepEqual(scheduler.getDependencyBlocks().map((item) => [item.dependencyAttemptId, item.reason]), [["source-2", "failed"]]);
+});
+
+test("a withdrawn completed delivery cannot admit new dependent work", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("source")]);
+  scheduler.finish({ subtaskId: "source", attemptId: "source-1", outcome: "completed" });
+  const eventId = event("source");
+  assert.ok(submit(scheduler, [eventId], [{ eventId, acceptance: "cancelled" }]).ok);
+  const restored = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  assert.deepEqual(restored.dispatch([task("successor", "successor-1", ["source"])]).started, []);
+  assert.deepEqual(restored.getDependencyBlocks().map(item => item.reason), ["closed"]);
 });
 
 test("rejects unknown dependencies and cycles atomically without changing scheduler state", () => {
@@ -425,17 +446,11 @@ test("orders a re-opened diamond by latest prerequisite attempts", () => {
   scheduler.finish({ subtaskId: "root", attemptId: "root-2", outcome: "completed" });
 
   const expectedClonePrefix = ["root-2", "left-2", "right-2", "tip-1"];
-  const clone = createLoopPlusScheduler({ snapshot: scheduler.snapshot() }).prepareReviewBatch(4, (items) => {
-    assert.deepEqual(items.map(({ attemptId }) => attemptId), expectedClonePrefix);
-    return true;
-  });
-  assert.deepEqual(clone.items.map(({ attemptId }) => attemptId), expectedClonePrefix);
-  assert.deepEqual(clone.dependencyBlocks, []);
+  const frozen = createLoopPlusScheduler({ snapshot: scheduler.snapshot() }).prepareReviewBatch(9, true);
+  assert.deepEqual(frozen.items.map(({ attemptId }) => attemptId), expectedClonePrefix);
+  assert.deepEqual(frozen.dependencyBlocks, []);
 
-  const prepared = scheduler.prepareReviewBatch(4, (items) => {
-    assert.deepEqual(items.map(({ attemptId }) => attemptId), expectedClonePrefix);
-    return false;
-  });
+  const prepared = scheduler.prepareReviewBatch(4);
   assert.deepEqual(prepared.items.map((item) => item.attemptId), ["root-2", "left-2", "right-2", "tip-1"]);
   assert.deepEqual(prepared.dependencyBlocks, []);
 });
@@ -590,4 +605,158 @@ test("keeps transitive dependent reviews blocked behind an open latest root whil
   assert.equal(scheduler.snapshot().seenAttempts.find((item) => item.attemptId === "leaf-1")?.disposition, "finished");
   assert.equal(scheduler.snapshot().seenAttempts.find((item) => item.attemptId === "middle-2")?.disposition, "finished");
   assert.deepEqual(scheduler.promotePending().started, []);
+});
+
+test("split repairs retire the source and release successors after independently accepted deliveries", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("source"), task("consumer", "consumer-1", ["source"])]);
+  scheduler.finish({ ...task("source"), outcome: "failed" });
+  const seed = scheduler.snapshot();
+  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, index) => ({ subtaskId: "source", attemptId: "prior-" + index,
+    disposition: "reviewed" as const, acceptance: "failed" as const, outcome: "failed" as const })));
+  scheduler = createLoopPlusScheduler({ snapshot: seed });
+  assert.equal(submit(scheduler, [event("source")], "failed").ok, false);
+  const repairParts = [{ title: "解析", prompt: "修正解析步骤", verification: "返回字段" },
+    { title: "转换", prompt: "修正转换步骤", verification: "保留字段" }];
+  const verdict = { eventId: event("source"), acceptance: "failed" as const, repairParts };
+  assert.equal(submit(scheduler, [event("source")], [verdict]).ok, true);
+  assert.equal(submit(scheduler, [event("source")], [verdict]).ok, true);
+  assert.equal(scheduler.dispatch([task("source", "coarse")]).decisions.length, 0);
+  assert.equal(scheduler.snapshot().seenAttempts.filter(item => item.repairRequired).length, 1);
+  const children = ["parse", "convert"];
+  const group = children.map(id => task(id, id + "-1", [], true));
+  assert.equal(scheduler.dispatch(group, { splitChildren: new Map([["source", children]]) }).decisions.length, 2);
+  assert.deepEqual(scheduler.snapshot().seenAttempts.find(item => item.attemptId === "source-1")?.splitInto, children);
+  assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "source"), false);
+  scheduler = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  for (const id of children) {
+    scheduler.finish({ ...task(id), outcome: "completed" });
+    assert.equal(scheduler.promotePending().started.length, 0);
+    scheduler.claimNextReview();
+    assert.equal(submit(scheduler, [event(id)]).ok, true);
+  }
+  assert.deepEqual(scheduler.promotePending().started.map(item => item.subtaskId), ["consumer"]);
+});
+
+test("restoring a cold split plan gates a previously frozen dependent on the split deliveries", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("source"), task("consumer", "consumer-1", ["source"])]);
+  scheduler.finish({ ...task("source"), outcome: "completed" });
+  scheduler.finish({ ...task("consumer"), outcome: "completed" });
+  scheduler.prepareReviewBatch(4, true);
+  const seed = scheduler.snapshot();
+  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({
+    subtaskId: "source", attemptId: "previous-" + i, disposition: "reviewed" as const, acceptance: "failed" as const,
+  })));
+  scheduler = createLoopPlusScheduler({ snapshot: seed });
+  const decision = { repairParts: [
+    { title: "输入", prompt: "归一化空值", verification: "空值返回空数组" },
+    { title: "输出", prompt: "检查顺序", verification: "输出保持输入次序" },
+  ] };
+  assert.equal(scheduler.resolveColdSplit(event("source"), decision), true);
+  scheduler = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(scheduler.snapshot())) });
+  assert.equal(scheduler.resolveColdSplit(event("source"), decision), false);
+  assert.equal(scheduler.snapshot().seenAttempts.filter(item => item.repairRequired).length, 1);
+  const children = ["input", "output"];
+  const group = children.map(id => task(id, id + "-1", [], true));
+  assert.equal(scheduler.dispatch(group, { splitChildren: new Map([["source", children]]) }).decisions.length, 2);
+  assert.equal(scheduler.dispatch(group).decisions.length, 0);
+  assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "source"), false);
+  assert.deepEqual(scheduler.prepareReviewBatch(4).items, []);
+  assert.deepEqual(scheduler.snapshot().reviewQueue.map(row => row.subtaskId), ["consumer"]);
+});
+
+test("restoring an older split snapshot closes its queued source integration", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("source")]);
+  scheduler.finish({ ...task("source"), outcome: "completed" });
+  const sourceEvent = event("source");
+  const seed = scheduler.snapshot();
+  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, index) => ({
+    subtaskId: "source", attemptId: "prior-" + index, disposition: "reviewed" as const,
+    outcome: "completed" as const, acceptance: "failed" as const,
+  })));
+  scheduler = createLoopPlusScheduler({ snapshot: seed });
+  assert.equal(submit(scheduler, [sourceEvent], "failed").ok, false);
+  const parts = [
+    { title: "解析", prompt: "解析输入", verification: "验证解析结果" },
+    { title: "转换", prompt: "转换输入", verification: "验证转换结果" },
+  ];
+  const verdict = { eventId: sourceEvent, acceptance: "failed" as const, repairParts: parts };
+  assert.ok(submit(scheduler, [sourceEvent], [verdict]).ok);
+  const children = ["parse", "convert"];
+  assert.equal(scheduler.dispatch(children.map(id => task(id, id + "-1", [], true)),
+    { splitChildren: new Map([["source", children]]) }).decisions.length, 2);
+  const legacy = JSON.parse(JSON.stringify(scheduler.snapshot()));
+  const source = legacy.seenAttempts.find((item: { attemptId: string }) => item.attemptId === "source-1");
+  delete source.splitInto;
+  delete source.repairRequired;
+  const runningSource = { ...task("source", "source-integration", children), title: null, conflictGroup: null,
+    writeFiles: [], state: "pending" as const };
+  legacy.seenAttempts.push({ subtaskId: "source", attemptId: "source-integration", disposition: "open",
+    requiresAcceptance: true, acceptanceGate: true, repairOfAttemptId: source.attemptId, dependsOn: children });
+  legacy.pending.push(runningSource);
+  const restored = createLoopPlusScheduler({ snapshot: legacy }).snapshot();
+  assert.ok(restored.seq > legacy.seq);
+  assert.deepEqual(restored.seenAttempts.find(item => item.attemptId === "source-1")?.splitInto, children);
+  assert.equal(restored.seenAttempts.find(item => item.attemptId === "source-integration")?.disposition, "closed");
+  assert.equal(restored.pending.some(item => item.subtaskId === "source"), false);
+  assert.deepEqual([...restored.running, ...restored.pending].map(item => item.subtaskId), children);
+});
+
+test("a split successor remains blocked through a nested split until every leaf passes", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 4, requireAcceptedDependencies: true });
+  scheduler.dispatch([task("source"), task("consumer", "consumer-1", ["source"])]);
+  scheduler.finish({ ...task("source"), outcome: "completed" });
+  const seed = scheduler.snapshot();
+  const priorFailures = (subtaskId: string) => Array.from({ length: 4 }, (_, index) => ({
+    subtaskId, attemptId: subtaskId + "-prior-" + index, disposition: "reviewed" as const,
+    outcome: "completed" as const, acceptance: "failed" as const,
+  }));
+  seed.seenAttempts.unshift(...priorFailures("source"));
+  scheduler = createLoopPlusScheduler({ snapshot: seed });
+  const sourceRepairParts = [
+    { title: "首项", prompt: "处理首项", verification: "检查首项结果" },
+    { title: "次项", prompt: "处理次项", verification: "检查次项结果" },
+  ];
+  assert.equal(submit(scheduler, [event("source")], [{
+    eventId: event("source"), acceptance: "failed", reason: "源任务失败", repairParts: sourceRepairParts,
+  }]).ok, true);
+  const sourceChildren = ["first", "second"];
+  assert.equal(scheduler.dispatch(sourceChildren.map(id => task(id, id + "-1", [], true)),
+    { splitChildren: new Map([["source", sourceChildren]]) }).decisions.length, 2);
+  assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "consumer"), true);
+  assert.equal(scheduler.snapshot().running.some(item => item.subtaskId === "consumer"), false);
+
+  const nestedSeed = scheduler.snapshot();
+  nestedSeed.seenAttempts.unshift(...priorFailures("first"));
+  scheduler = createLoopPlusScheduler({ snapshot: nestedSeed });
+  scheduler.finish({ ...task("first", "first-1"), outcome: "completed" });
+  const nestedRepairParts = [
+    { title: "叶项甲", prompt: "处理甲", verification: "检查甲" },
+    { title: "叶项乙", prompt: "处理乙", verification: "检查乙" },
+  ];
+  assert.equal(submit(scheduler, [event("first")], [{
+    eventId: event("first"), acceptance: "failed", reason: "首项失败", repairParts: nestedRepairParts,
+  }]).ok, true);
+  const leaves = ["first-a", "first-b"];
+  assert.equal(scheduler.dispatch(leaves.map(id => task(id, id + "-1", [], true)),
+    { splitChildren: new Map([["first", leaves]]) }).decisions.length, 2);
+  assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "consumer"), true);
+  assert.equal(scheduler.snapshot().running.some(item => item.subtaskId === "consumer"), false);
+
+  for (const id of ["second", ...leaves]) {
+    scheduler.finish({ ...task(id, id + "-1"), outcome: "completed" });
+    assert.equal(scheduler.claimNextReview().item?.subtaskId, id);
+    assert.equal(submit(scheduler, [event(id)]).ok, true);
+    if (id !== "first-b") {
+      const snapshot = scheduler.snapshot();
+      assert.equal(snapshot.pending.some(item => item.subtaskId === "consumer"), true);
+      assert.equal(scheduler.snapshot().running.some(item => item.subtaskId === "consumer"), false);
+    }
+  }
+  const promoted = scheduler.promotePending().started;
+  assert.equal([...scheduler.snapshot().running, ...promoted].some(item => item.subtaskId === "consumer"), true);
+  assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "consumer"), false);
+  assert.equal(scheduler.snapshot().seenAttempts.some(item => item.subtaskId === "source" && item.acceptanceGate), false);
 });

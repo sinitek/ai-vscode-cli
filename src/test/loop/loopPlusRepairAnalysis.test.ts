@@ -20,8 +20,8 @@ function currentReview(subtaskId: string, attemptId: string): LoopPlusReviewItem
 }
 
 test("repeated failure history counts committed failures for the same subtask only", () => {
-  assert.equal(requiresLoopPlusRepairAnalysis(3), false);
-  assert.equal(requiresLoopPlusRepairAnalysis(4), true);
+  assert.equal(requiresLoopPlusRepairAnalysis(0), false);
+  assert.equal(requiresLoopPlusRepairAnalysis(1), true);
   const attempts = [
     failedAttempt("same", "first"),
     failedAttempt("other", "unrelated"),
@@ -36,18 +36,18 @@ test("repeated failure history counts committed failures for the same subtask on
 
   const belowThreshold = collectLoopPlusReviewHistory(
     [currentReview("same", "next")],
-    [attempts[0], attempts[1], attempts[2], attempts[3], { ...failedAttempt("same", "next"), disposition: "finished" }],
+    [attempts[1], { ...failedAttempt("same", "next"), disposition: "finished" }],
   );
   assert.equal(belowThreshold[0].priorAcceptanceFailures, undefined);
   assert.equal(belowThreshold[0].attemptId, "next");
 });
 
-test("a fifth failed acceptance requires and delivers specific repair analysis", () => {
-  const eventId = "event-fifth";
+test("a second failed acceptance requires and delivers specific repair analysis", () => {
+  const eventId = "event-second";
   const history = [{
-    eventId, subtaskId: "same", attemptId: "fifth",
-    priorAcceptanceFailures: 4,
-    recentFailures: [{ attemptId: "fourth", reason: "遗漏了空结果分支", guidance: "增加返回值空值判断" }],
+    eventId, subtaskId: "same", attemptId: "second",
+    priorAcceptanceFailures: 1,
+    recentFailures: [{ attemptId: "first", reason: "遗漏了空结果分支", guidance: "增加返回值空值判断" }],
   }];
   const base = {
     status: "accept",
@@ -66,9 +66,16 @@ test("a fifth failed acceptance requires and delivers specific repair analysis",
     frozenReviewSubtasks: [{ eventId, subtaskId: "same" }],
     frozenReviewHistory: history,
   };
+  const firstFailure = parseLoopPlusDecisionWithFeedback(JSON.stringify(base), { ...options, frozenReviewHistory: [] });
+  assert.equal(firstFailure.decision?.reviews?.[0]?.acceptance, "failed");
+  const passed = parseLoopPlusDecisionWithFeedback(JSON.stringify({
+    ...base, reviews: [{ reviewEventId: eventId, acceptance: "passed", reason: "空结果已验证", checks: loopPlusAcceptanceChecksFixture() }],
+  }), options);
+  assert.equal(passed.decision?.reviews?.[0]?.acceptance, "passed");
+
   const missing = parseLoopPlusDecisionWithFeedback(JSON.stringify(base), options);
   assert.equal(missing.decision, null);
-  assert.match(missing.rejectionReason ?? "", /至少四次正式验收失败/u);
+  assert.match(missing.rejectionReason ?? "", /至少一次正式验收失败/u);
 
   const detailed = parseLoopPlusDecisionWithFeedback(JSON.stringify({
     ...base,

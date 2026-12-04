@@ -1272,6 +1272,32 @@ test("主任务 Tab 根据整体任务状态展示完成背景和阻断边框", 
   }
 });
 
+test("Vibe 成功完成后标签复用绿色背景并在新任务开始时清除", () => {
+  const { document, window } = createRuntimeHarness();
+  window.dispatchMessage({
+    type: "state",
+    payload: createPanelState({ conversationTabs: {
+      activeTabId: "other", tabs: [
+        { id: "vibe", cli: "codex" },
+        { id: "other", cli: "claude" },
+      ],
+    } }),
+  });
+  const tab = () => conversationTabByLabel(document, "Codex");
+  assert.equal(tab()?.classList.contains("completed"), false);
+
+  window.dispatchMessage({ type: "appendMessage", tabId: "vibe", message: {
+    id: "completion", role: "system", content: "任务已完成", vibeTaskCompleted: true,
+  } });
+  assert.equal(tab()?.classList.contains("completed"), true);
+  assert.equal(tab()?.getAttribute("aria-description"), WEBVIEW_STRINGS.conversationTabTaskCompleted);
+
+  window.dispatchMessage({ type: "appendMessage", tabId: "vibe", message: {
+    id: "next-task", role: "user", content: "开始下一项",
+  } });
+  assert.equal(tab()?.classList.contains("completed"), false);
+});
+
 test("shows the workspace harness toggle as checked and disabled when .ch already exists", () => {
   const { document, window } = createRuntimeHarness();
   const idleTabs = { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "codex" }] };
@@ -3717,6 +3743,7 @@ test("new tab appears in the configured mode before host replies and waits for r
   snapshot(oldTab.id);
   window.dispatchMessage({ type: "setMessages", tabId: oldTab.id, messages: [{ id: "old-message", role: "user", content: "保留原对话" }] });
   document.getElementById("newSession").click();
+  assert.equal(document.getElementById("newSession").getAttribute("aria-disabled"), "true");
   document.getElementById("newSession").click();
   const creates = posted.filter((message) => message.type === "newSession");
   assert.equal(creates.length, 1);
@@ -3782,7 +3809,7 @@ test("closing a loading tab ignores its late creation completion", () => {
   window.dispatchMessage({ type: "conversationTabClosed", tabId, activeTabId: "tab-1" });
   window.dispatchMessage({ type: "conversationTabCreateSettled", tabId, ready: false });
   assert.equal(api.state.conversationTabs.tabs.length, 1);
-  assert.equal(document.getElementById("newSession").disabled, false);
+  assert.equal(document.getElementById("newSession").getAttribute("aria-disabled"), "false");
   assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
 });
 
@@ -3848,7 +3875,7 @@ test("failed creation removes the placeholder and unblocks another attempt", () 
   window.dispatchMessage({ type: "conversationTabCreateSettled", tabId, ready: false });
   assert.equal(api.state.conversationTabs.activeTabId, "tab-1");
   assert.equal(api.state.conversationTabs.tabs.length, 2);
-  assert.equal(document.getElementById("newSession").disabled, false);
+  assert.equal(document.getElementById("newSession").getAttribute("aria-disabled"), "false");
   assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
 });
 
@@ -4264,7 +4291,7 @@ test("preserves trace merging rules when the conversation starts with a trace", 
 });
 
 test("keeps the owning conversation tab errored for error bubbles through append, update, collapse, and recovery", () => {
-  const { api, document, window } = createRuntimeHarness();
+  const { api, document, window, posted } = createRuntimeHarness();
   window.dispatchMessage({
     type: "state",
     payload: createPanelState({
@@ -4318,9 +4345,15 @@ test("keeps the owning conversation tab errored for error bubbles through append
   errorGroup.querySelector("summary").click();
   assert.equal(tab("codex")?.classList.contains("errored"), true);
 
-  window.dispatchMessage({ type: "traceSegment", tabId: "tab-2", id: "background-error", content: "error\nbackground failure", kind: "normal", merge: false });
+  window.dispatchMessage({ type: "traceSegment", tabId: "tab-2", id: "background-error", content: "error\nunexpected status 502 Bad Gateway: ECONNRESET PRIVATE_TRACE", kind: "normal", merge: false });
   assert.equal(tab("claude")?.classList.contains("errored"), true);
   assert.equal(tab("codex")?.classList.contains("errored"), true);
+  const transition = posted.find((event) => event.event === "tab-error-state" && event.payload.messageId === "background-error");
+  assert.equal(transition?.payload.source, "traceSegment");
+  assert.equal(transition.payload.tabId, "tab-2");
+  assert.equal(transition.payload.httpStatus, 502);
+  assert.equal(transition.payload.errorCode, "ECONNRESET");
+  assert.ok(!JSON.stringify(transition).includes("PRIVATE_TRACE"));
   window.dispatchMessage({ type: "rawStreamDelta", tabId: "tab-2", content: "recovered output", stream: "stdout" });
   assert.equal(tab("claude")?.classList.contains("errored"), false);
 

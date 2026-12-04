@@ -38,6 +38,11 @@ test("Loop+ persistence errors are logged with debug disabled and do not leak th
     (async () => {
       await logger.initLogger(); logger.setDebugLogging(false);
       const secret = 'SYNTHETIC_PRIVATE_ERROR';
+      diagnostics.logLoopPlusRuntimeEvent('loop-plus-subtask-close-decision', { taskId: 'close_task',
+        attemptId: 'attempt_a', reason: 'attempt-replaced', prompt: secret });
+      await logger.logSubtaskTabDiagnostic('tab-error-state', { tabId: 'tab_a', viewId: 'view_a', messageId: 'bubble_a',
+        source: 'traceSegment', httpStatus: 502, errorCode: 'ECONNRESET', content: secret, error: secret });
+
       diagnostics.logLoopPlusRuntimeEvent('loop-plus-finish-contention', { batchKey: '0123456789ab', result: 'waiting-for-watchdog',
         stage: 'receipt-write', reason: 'identity-lock-present', retry: 4, elapsedMs: 1500, schedulerSeq: 22,
         taskId: 'msg_test', attemptId: secret, detail: secret, error: secret });
@@ -71,7 +76,9 @@ test("Loop+ persistence errors are logged with debug disabled and do not leak th
       await logger.logError('flush');
       const files = fs.readdirSync(path.join(process.env.HOME, '.sinitek_cli', 'logs'));
       const lines = files.map((file) => fs.readFileSync(path.join(process.env.HOME, '.sinitek_cli', 'logs', file), 'utf8')).join('\\n');
-      if (!lines.includes('"result":"waiting-for-watchdog"') || !lines.includes('"batchKey":"0123456789ab"')
+      if (!lines.includes('"phase":"tab-error-state"') || !lines.includes('"httpStatus":502')
+        || !lines.includes('"messageId":"bubble_a"') || !lines.includes('"reason":"attempt-replaced"')
+        || !lines.includes('"result":"waiting-for-watchdog"') || !lines.includes('"batchKey":"0123456789ab"')
         || !lines.includes('loop-plus-finish-contention') || !lines.includes('"stage":"receipt-write"')
         || !lines.includes('loop-plus-persist-failed') || !lines.includes('loop-plus-report-failed')
         || !lines.includes('loop-plus-subtask-tab-auto-close-error') || !lines.includes('close_task')

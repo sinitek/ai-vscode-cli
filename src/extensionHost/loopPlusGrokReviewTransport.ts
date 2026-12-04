@@ -1,6 +1,7 @@
-import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
+import { finishFrozenReview } from "./loopPlusReviewPrompt";
+import type { BatchEvidenceReader, EvidenceSlot } from "./loopPlusReviewEvidence";
 import { spawn } from "cross-spawn";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -33,10 +34,8 @@ function valueKind(value: unknown): string {
 
 export function grokReviewRoute(identity: GrokReviewIdentity, configId: string | null | undefined,
   thinking: CloneReviewRoute["thinking"]): CloneReviewRoute {
-  const configDigest = createHash("sha256").update(JSON.stringify([
-    configId ?? null, identity.providerDigest, identity.executable, identity.responseModel, identity.effort,
-  ])).digest("hex");
-  return { cli: "grok", configDigest, mainSessionId: identity.mainSessionId, model: identity.model, thinking };
+  return { cli: "grok", configId: configId || identity.mainSessionId || randomUUID(),
+    mainSessionId: identity.mainSessionId, model: identity.model, thinking };
 }
 
 // The CLI also requests session titles and summaries. Answer those locally. Only an
@@ -93,14 +92,17 @@ async function nativeTurn(process: GrokReviewProcess, args: string[], session: s
   }
 }
 
-export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
+export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, _readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
   return {
     async openVerifiedSession(route, signal, report) {
-      if (signal.aborted || route.cli !== "grok" || route.configDigest !== expected.configDigest || route.model !== identity.model
+      if (signal.aborted || route.cli !== "grok" || route.configId !== expected.configId || route.model !== identity.model
         || route.thinking !== expected.thinking || mapThinkingModeToGrokEffort(route.thinking) !== identity.effort
         || route.mainSessionId !== identity.mainSessionId) return undefined;
       const provider = await readGrokReviewProvider(route.model);
-      if (!provider || provider.digest !== identity.providerDigest) { report?.("identity-changed"); return undefined; }
+      if (!provider || provider.providerIdentity !== identity.providerIdentity || provider.apiKey !== identity.apiKey) {
+        report?.("identity-changed");
+        return undefined;
+      }
 
       const root = await mkdtemp(join(await realpath(tmpdir()), "loopplus-grok-review-"));
       const cwd = join(root, "workspace");
@@ -114,7 +116,6 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const lifetime = new AbortController();
       const closed = lifetime.signal;
       const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
-      let evidenceReader: EvidenceReader | undefined;
       let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean;
         slot?: EvidenceSlot; answer?: string } | undefined;
       const server = createServer(async (request, response) => {
@@ -182,20 +183,17 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
               failure = "provider-unexpected-error";
               failureDetail = { protocol: "grok-relay", phase: "relay", field: "review.response",
                 expected: "completed reviewer response", actual: "unclassified internal failure" };
-              const ask = (reviewPrompt: string, repairEventId?: string) => {
+              const sendReview = async () => {
+                if (active.slot && (!active.slot.current() || active.slot.request.signal.aborted)) throw new Error("本轮验收已失效");
                 providerCall++;
                 const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
                   failure = reason;
                   failureDetail = Object.freeze({ ...detail, providerCall });
-                  if (repairEventId && !closed.aborted) report?.(reason, undefined, failureDetail);
                 };
-                return grokResponseText(provider, identity.responseModel, reviewPrompt, identity.effort, closed,
-                  reportProvider, repairEventId ? 1 : active.reportCount);
+                return grokResponseText(provider, identity.responseModel, active.prompt, identity.effort, closed,
+                  reportProvider, active.reportCount);
               };
-              answer = await reviewWithEvidence(active.prompt, ask, evidenceReader, (reason, detail) => {
-                failure = reason;
-                failureDetail = Object.freeze({ ...detail, providerCall });
-              }, active.slot);
+              answer = await finishFrozenReview(await sendReview(), active.slot);
             }
             active.answer = answer;
           }
@@ -257,10 +255,11 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
           async *finalResponse(prompt, turnSignal, reportCount, slot) {
             if (used || closed.aborted || turnSignal.aborted) throw new Error("Grok 验收会话已失效。");
             used = true;
-            evidenceReader = bindEvidenceReader(slot, readEvidence);
             turnSignal.addEventListener("abort", abort, { once: true });
             try {
-              if ((await readGrokReviewProvider(route.model))?.digest !== provider.digest) {
+              const currentProvider = await readGrokReviewProvider(route.model);
+              if (!currentProvider || currentProvider.providerIdentity !== identity.providerIdentity
+                || currentProvider.apiKey !== identity.apiKey) {
                 report?.("identity-changed");
                 throw new Error("主任务的 Grok 验收配置已变化。");
               }

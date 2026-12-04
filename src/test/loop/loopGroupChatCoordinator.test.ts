@@ -242,6 +242,71 @@ test("a cold Loop+ editor and a simultaneous task tab open share one panel and r
   assert.deepEqual(warnings, []);
 });
 
+test("Loop+ 恢复先展示任务，再异步读记录，刷新和关闭丢弃旧读取结果", async () => {
+  const { coordinator, deps, task } = createContinuationRecoveryHarness();
+  deps.panelsByTaskId.clear();
+  const reads: Array<(text: string) => void> = [];
+  let askReads = 0;
+  let taskReads = 0;
+  deps.readDisplaySnapshot = () => task;
+  deps.readTaskRecord = () => { taskReads++; return task; };
+  deps.fileExists = () => true;
+  deps.readTextFileIfNonEmpty = () => assert.fail("已有文件应异步读取");
+  deps.readGroupChatHistory = () => new Promise(resolve => { reads.push(resolve); });
+  deps.readAskThread = () => { askReads++; return { version: 1, messages: [], running: false, dialogOpen: false, updatedAt: 1 }; };
+  const editor = createRestoredEditor();
+  coordinator.restore(editor.native, { loopGroupChat: { workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId } }, task.workspaceKey);
+  editor.send({ type: "loopGroupChatChat:loadingReady" });
+  await delay(0);
+  const panel = deps.panelsByTaskId.get(task.id)!;
+  assert.equal(panel.getState()?.historyLoading, true);
+  assert.equal(panel.getState()?.task.rootPrompt, task.rootPrompt);
+  await coordinator.open(task.id);
+  await coordinator.refresh(task.id);
+  assert.equal(reads.length, 0);
+  assert.equal(askReads, 0);
+  assert.equal(taskReads, 0);
+  editor.send({ type: "loopGroupChatChat:domReady", generation: 1 });
+  const refresh = Promise.all(Array.from({ length: 10 }, () => coordinator.refresh(task.id)));
+  assert.equal(reads.length, 1);
+  reads[0]("## 任务事件\n旧消息");
+  await delay(0);
+  assert.equal(reads.length, 2);
+  reads[1]("## 任务事件\n最新消息");
+  await refresh;
+  assert.match(panel.getState()!.chatMarkdown, /最新消息/u);
+  assert.equal(askReads, 1);
+  const closing = coordinator.refresh(task.id);
+  editor.editor.dispose();
+  reads[2]("## 任务事件\n迟到消息");
+  await closing;
+  assert.equal(panel.getState(), undefined);
+});
+
+test("Loop+ 群聊历史读取失败可在原页面重试", async () => {
+  const { coordinator, deps, task } = createContinuationRecoveryHarness();
+  deps.panelsByTaskId.clear();
+  let reads = 0;
+  deps.fileExists = () => true;
+  deps.readGroupChatHistory = async () => {
+    if (++reads === 1) throw new Error("读取失败");
+    return "## 任务事件\n成功重试";
+  };
+  const editor = createRestoredEditor();
+  coordinator.restore(editor.native, { loopGroupChat: { workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId } }, task.workspaceKey);
+  editor.send({ type: "loopGroupChatChat:loadingReady" });
+  await delay(0);
+  const panel = deps.panelsByTaskId.get(task.id)!;
+  editor.send({ type: "loopGroupChatChat:domReady", generation: 1 });
+  await delay(0);
+  assert.match(panel.getState()!.error!, /请重试/u);
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:refresh" }, panel);
+  assert.equal(panel.getState()!.error, null);
+  assert.match(panel.getState()!.chatMarkdown, /成功重试/u);
+  assert.equal(reads, 2);
+  editor.editor.dispose();
+});
+
 test("普通群聊刷新在准备后只读取一次权威记录并沿用它初始化记录文件", async () => {
   const { task, deps, coordinator } = createContinuationRecoveryHarness();
   const events: string[] = [];

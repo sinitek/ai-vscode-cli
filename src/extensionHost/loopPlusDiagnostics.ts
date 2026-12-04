@@ -1,4 +1,4 @@
-import { logError, logEssential, logInfo } from "../logger";
+import { logError, logEssential, logInfo, logSubtaskTabDiagnostic } from "../logger";
 import {
   isLoopPlusRequestPhase,
   isLoopPlusResponseShape,
@@ -265,7 +265,9 @@ export function summarizeLoopPlusMainTerminal(payload: unknown): LoopPlusMainTer
 }
 
 export function logLoopPlusRuntimeEvent(event: string, payload?: unknown): void {
-  if (event === "loop-plus-invocation-diagnostic") {
+  if (event === "loop-plus-subtask-terminal" || event === "loop-plus-subtask-close-decision") {
+    void logSubtaskTabDiagnostic(event, payload).catch(() => undefined);
+  } else if (event === "loop-plus-invocation-diagnostic") {
     const detail = payload && typeof payload === "object" ? payload as Record<string, unknown> : {};
     const stages = new Set(["run", "execution", "handoff", "projection"]);
     const codes = new Set(["terminal-produced-run-missing", "cancelled", "early-exit", "transport-interrupted",

@@ -63,6 +63,7 @@ export type PanelMessage =
   | { type: "togglePromptHistoryFavorite"; id: string; favorite?: boolean }
   | { type: "togglePromptHistoryGlobal"; id: string; global?: boolean }
   | { type: "refreshPromptHistory" }
+  | { type: "sessionHistoryClosed" }
   | { type: "updateSetting"; key: string; value: unknown }
   | {
       type: "humanInteractionResponse";
@@ -287,6 +288,7 @@ export type ConversationTabSummary = {
   loopTaskRunning?: boolean;
   loopMainRunActive?: boolean;
   loopSubtaskRunning?: boolean;
+  loopReview?: true;
   loopSubtaskId?: string;
   loopTaskStatus?: LoopTaskStatus;
   loopSchedulingMode?: "classic" | "event_driven";
@@ -322,6 +324,7 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system" | "trace";
   content: string;
+  vibeTaskCompleted?: true;
   createdAt?: number;
   sequence?: number;
   kind?: "thinking" | "normal" | "tool-use";
@@ -425,6 +428,7 @@ export type PanelState = {
     project: Record<CliName, string | null>;
   };
   sessionState: {
+    deferred?: boolean;
     currentSessionId: string | null;
     sessions: SessionSummary[];
   };

@@ -8,6 +8,7 @@ import { createCliRecord } from "../../cli/types";
 import { createExtensionSessionTabsHost } from "../../extensionHost/sessionTabs";
 import { createSessionTabsController, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft } from "../../sessionTabs";
 import type { SessionStore } from "../../sessionStore";
+import type { WorkspaceSettings } from "../../workspaceSettingsStore";
 import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
 import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
 import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
@@ -33,7 +34,7 @@ function createHost(initial: {
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
-  const settings: { currentCli?: CliName } = {};
+  const settings: WorkspaceSettings = {};
   const pendingDrafts: Record<string, PendingSessionDraft> = {};
   const restoredTabIds: string[] = [];
   const postedTabIds: Array<string | null> = [];
@@ -44,6 +45,7 @@ function createHost(initial: {
   const disposedTabIds: string[] = [];
   const essentialLogs: Array<{ event: string; payload: Record<string, unknown> }> = [];
   const contextFor = (tab: ConversationTabRecord | null) => {
+    if (tab?.loopReview) return { taskRole: "subtask" as const, loopTaskId: tab.loopTaskId ?? null };
     const startingSubtask = tab ? initial.startupTracker?.getIdentity(tab.id) : null;
     if (startingSubtask && tab?.loopTaskId === startingSubtask.taskId && tab.loopSubtaskId === startingSubtask.subtaskId) {
       return { taskRole: "subtask" as const, loopTaskId: startingSubtask.taskId };
@@ -136,8 +138,44 @@ function createHost(initial: {
     logInfo: () => undefined,
     activeData: { WORKSPACE_KEY_FALLBACK: "fallback", LEGACY_SESSION_FILE: "legacy", SESSION_DIR: "sessions", SESSION_BUFFER_LIMIT: 1 },
   });
-  return { host, modes, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs, currentCli: () => currentCli };
+  return { host, modes, settings, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs, currentCli: () => currentCli };
 }
+
+test("并行验收标签可查看当前分叉并在结束时回到父标签，工作区只恢复持久会话", async () => {
+  const state: ConversationTabsState = { activeTabId: "main", tabs: ["main", "other"].map(id =>
+    ({ id, cli: "codex", sessionId: id, sessionIdByCli: { codex: id }, createdAt: 1 })) };
+  const { host, settings, selectedSessions, closedTabs, sentTabIds } = createHost({
+    state, currentCli: "codex", modes: {}, isTabRunActive: id => !!state.tabs.find(tab => tab.id === id)?.loopReview?.running,
+  });
+  const events = ["api", "ui"].map(id => ({ subtaskId: id, attemptId: "a1", eventId: "event-" + id }));
+  const review = host.openReviewerTab("main", { taskId: "task-1", sessionId: "fork",
+    route: { cli: "codex", configId: "main-config", model: "main-model", thinking: "high", mainSessionId: "main" },
+    events, stop: () => {} });
+  const tab = state.tabs[2];
+  assert.equal(state.activeTabId, "main");
+  const summary = host.buildConversationTabsState().tabs[2];
+  assert.deepEqual([summary.loopReview, summary.loopTaskRole, summary.loopTaskId, summary.loopSubtaskRunning, summary.sessionId],
+    [true, "subtask", "task-1", true, "fork"]);
+  assert.equal(summary.loopSubtaskId, undefined);
+  assert.match(summary.taskSummary!, /api.*ui/);
+  assert.equal(host.setActiveConversationTab(tab.id)?.sessionId, "fork");
+  assert.deepEqual(settings.conversationTabs?.tabs.map(tab => tab.id), ["main", "other"]);
+  assert.equal(settings.conversationTabs?.activeTabId, "main");
+  assert.ok(!selectedSessions.includes("fork"));
+  await host.closeConversationTabByUser(tab.id);
+  assert.equal(state.activeTabId, tab.id);
+  review.checkingReceipt(events[1]);
+  review.checkingReceipt(events[1]);
+  assert.equal(tab.loopReview!.messages.length, 2);
+  assert.match(tab.loopReview!.messages[1].content, /ui/);
+  assert.deepEqual(sentTabIds, [tab.id]);
+  review.close("end");
+  review.close("end");
+  assert.equal(state.activeTabId, "main");
+  assert.deepEqual(closedTabs, [{ tabId: tab.id, activeTabId: "main" }]);
+  host.initializeConversationTabsFromWorkspaceSettings();
+  assert.deepEqual(state.tabs.map(tab => tab.id), ["main", "other"]);
+});
 
 test("Loop/Loop+ 派发新会话或续接会话时，首次刷新前子任务标签已显示运行中", async () => {
   for (const cli of ["codex", "claude"] as const) {

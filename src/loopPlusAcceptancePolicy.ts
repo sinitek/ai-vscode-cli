@@ -2,6 +2,8 @@ export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1 = 1 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 = 2 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3 = 3 as const;
 export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3;
+/** 主任务每次普通验收可提交的最大事件数。 */
+export const LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4;
 
 export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3;
 export type LoopPlusAcceptancePriority = "high" | "medium" | "low";

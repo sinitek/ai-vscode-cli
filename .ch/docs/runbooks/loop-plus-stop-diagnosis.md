@@ -97,9 +97,17 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 ## 子任务完成但标签仍保留
 
-完成收尾顺序为：主任务接收完成回报并持久化 → 按现有开关和时长条件压缩子会话 → 关闭完成时捕获的原标签。主任务验收不等待后台压缩，同会话再次执行需等待收尾；压缩失败仍执行关页。失败、中断、回报失败及过期完成事件保留现场。
+在普通日志和同日分卷中检索 `loop-subtask-tab`。用同一个 `taskId`、`subtaskId`、`attemptId` 定位执行，再用 `tabId` 对齐宿主与界面。该事件在关闭调试日志时也落盘。
 
-排查时对齐 `loop-subtask-auto-compact-failed`、`loop-subtask-tab-auto-close-error` / `loop-plus-subtask-tab-auto-close-error` 与对应 `tab-auto-closed` 日志。Loop+ 的 `loop-plus-report-failed`、`loop-plus-finish-ignored`、关页失败和关页成功事件在非调试配置下也会记录；关页失败包含 attempt 次数、是否重试及宿主错误。CLI 终态提示只表示子任务 run 结束，不证明 Loop+ 回报已持久化或标签已关闭。旧实现中经典 Loop 未等待压缩便关页，Loop+ 则在完成回报前关页；遇到活跃任务时共享清理可能跳过关页，调用方仍记录成功。当前实现会核对关闭是否生效，并保护压缩期间新增、替代、换绑或仍在运行的标签；Loop+ 完成回报提交后在相同身份守卫下最多重试一次，重试耗尽则保留标签并记录失败。关闭失败不会改写已成功的完成回报，应按错误原因核对原标签与当前任务，不要强关正在使用该会话的新任务。
+| 记录中的 phase | 如何判读 |
+| --- | --- |
+| `tab-error-state` | `errored` 标明置红或清除，`source` 区分错误气泡、重试等待、运行终态和恢复输出。点击仍为红框的标签会留下 `select-errored-tab`、CLI 和标签序号，可还原当时用户看到的具体页。实际渲染样式见 `redBorder`。有 `messageId` 时可回查该条会话消息；常见网络故障还会记录 HTTP 状态或网络错误码。 |
+| `loop-plus-subtask-terminal` | 对照本次 `runId`、`runStatus`、宿主选取到的最终答复 `hasFinalResponse`、原生最终事件 `nativeFinal`、调用抛错 `thrown` 和执行结果 `outcome`。在调用结果产生之前结束或被清理失败改判时，按 `stage` 和 `reason` 回查任务失败记录。 |
+| `loop-plus-subtask-close-decision` | `reason` 记录直接关闭、由压缩通知触发关闭、等待重试或保留标签的原因，例如回报写入失败、执行中断、执行已被替代。身份检查拒绝或关页重试失败的具体原因见 `loop-plus-subtask-tab-auto-close-error`。 |
+| `host-removed`、`close-delivery` | 前者确认宿主已删除标签；后者记录关闭通知是否投递、面板是否就绪或可见。最后一个子任务标签由全量状态替换，走 `replace-last-via-state`。 |
+| `tab-close-applied`、`subtask-tab-membership` | 查看同一 `viewId` 处理通知后的 `reason`、标签列表中是否还有它（`present`）和当前页是否仍有它的 DOM 节点（`rendered`）。面板快照移除或重新加入同一子任务标签也会记录；新 `viewId` 表示新的 Webview 脚本实例。 |
+
+当关闭回调通过子会话自动压缩通知触发时，先执行关页回调，再运行本次后台压缩。主任务验收可继续，同会话再次执行需等待收尾。宿主在相同身份守卫下最多重试一次，重试耗尽会保留现场；按原 attempt 查失败或失联记录，避免混入后续返修使用的新 tab。
 
 当前源码还覆盖两个遗漏边界：旧标签关闭或界面刷新失败后继续清理本次成功标签，最终错误汇总包含实际失败标签；压缩期间主标签关闭导致只剩子任务标签时，自动关闭原标签并保留同 CLI 空白对话，在配置恢复前发布新标签状态，避免恢复失败留下旧界面，仍拒绝关闭活动运行和锁定主任务。回归入口为 `src/test/session/sessionTabCliSwitch.test.ts`。检查实例时同时核对运行中的扩展版本与宿主是否已重载；源码、磁盘已安装扩展版本及最后两条系统提示，均不能单独证明该旧实例采用当前关页逻辑。
 

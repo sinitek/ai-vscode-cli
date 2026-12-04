@@ -1,10 +1,11 @@
-import { bindEvidenceReader, reviewWithEvidence, type BatchEvidenceReader, type EvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
+import { finishFrozenReview } from "./loopPlusReviewPrompt";
+import type { BatchEvidenceReader, EvidenceSlot } from "./loopPlusReviewEvidence";
 import { readBounded, responseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic, type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { constants } from "node:fs";
-import { mkdtemp, open, realpath, rm } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -48,10 +49,10 @@ export function codexReviewExecutableLaunch(executable: string, shebang: string,
 export type CodexReviewBinding = Readonly<{
   provider: "openai-api-key";
   providerId: string;
-  providerDigest: string;
+  providerIdentity: string;
   responseUrl?: string;
   executable: string;
-  executableSha256: string;
+  executableIdentity: string;
   apiKey: string;
   project?: string;
   organization?: string;
@@ -59,15 +60,22 @@ export type CodexReviewBinding = Readonly<{
   model: string;
   thinking: CloneReviewRoute["thinking"];
   mainSessionId: string;
+  configurationId: string;
 }>;
 
-export function codexReviewConfigDigest(binding: CodexReviewBinding): string {
-  const keyDigest = createHash("sha256").update(binding.apiKey).digest("hex");
-  return createHash("sha256").update(JSON.stringify([
-    "loopplus-codex-review/v1", binding.provider, binding.providerId, binding.providerDigest,
-    binding.responseUrl ?? RESPONSE_URL, binding.executable, binding.executableSha256, keyDigest,
-    binding.project ?? "", binding.organization ?? "", binding.serviceTier ?? "", binding.model, binding.thinking,
-  ])).digest("hex");
+export function codexReviewExecutableIdentity(executable: string, details: BigIntStats): string {
+  return JSON.stringify([executable, details.dev.toString(), details.ino.toString(), details.size.toString(),
+    details.mtimeNs.toString(), details.ctimeNs.toString()]);
+}
+
+export async function readCodexReviewExecutableIdentity(executable: string): Promise<string | undefined> {
+  try {
+    const canonical = await realpath(executable);
+    const details = await stat(canonical, { bigint: true });
+    return details.isFile() && details.size > 0n ? codexReviewExecutableIdentity(canonical, details) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -199,40 +207,20 @@ function within(signal: AbortSignal, milliseconds: number) {
 }
 
 async function verifiedExecutable(binding: CodexReviewBinding, signal: AbortSignal): Promise<ReturnType<typeof codexReviewExecutableLaunch> | undefined> {
-  if (!isAbsolute(binding.executable) || !/^[a-f0-9]{64}$/.test(binding.executableSha256)
-    || await realpath(binding.executable) !== binding.executable
-    || await hashCodexReviewExecutable(binding.executable, signal) !== binding.executableSha256) { return undefined; }
+  if (!isAbsolute(binding.executable) || await realpath(binding.executable) !== binding.executable) return undefined;
   const handle = await open(binding.executable, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
+    const before = await handle.stat({ bigint: true });
+    requireMatch(before.isFile() && before.size > 0 && before.size <= 512 * 1024 * 1024);
+    requireMatch(codexReviewExecutableIdentity(binding.executable, before) === binding.executableIdentity);
     const header = Buffer.alloc(256);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    signal.throwIfAborted();
+    const after = await handle.stat({ bigint: true });
+    requireMatch(before.dev === after.dev && before.ino === after.ino && before.size === after.size
+      && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs);
     const shebang = header.subarray(0, bytesRead).toString("utf8").split(/\r?\n/u, 1)[0];
     return codexReviewExecutableLaunch(binding.executable, shebang);
-  } finally {
-    await handle.close();
-  }
-}
-
-export async function hashCodexReviewExecutable(executable: string, signal?: AbortSignal): Promise<string> {
-  const maxBytes = 512 * 1024 * 1024;
-  signal?.throwIfAborted();
-  const handle = await open(executable, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-  const hash = createHash("sha256");
-  try {
-    const before = await handle.stat();
-    requireMatch(before.isFile() && before.size > 0 && before.size <= maxBytes);
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    for (let offset = 0; offset < before.size;) {
-      signal?.throwIfAborted();
-      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, before.size - offset), offset);
-      requireMatch(bytesRead > 0);
-      hash.update(buffer.subarray(0, bytesRead));
-      offset += bytesRead;
-    }
-    signal?.throwIfAborted();
-    const after = await handle.stat();
-    requireMatch(before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs);
-    return hash.digest("hex");
   } finally {
     await handle.close();
   }
@@ -250,7 +238,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       if (route.cli !== "codex" || binding.provider !== "openai-api-key"
         || !binding.apiKey || !effort || !isCloneReviewId(route.mainSessionId) || route.mainSessionId !== binding.mainSessionId
         || route.model !== binding.model || route.thinking !== binding.thinking
-        || route.configDigest !== codexReviewConfigDigest(binding)) { reportDiagnostic?.("unverified-route"); return undefined; }
+        || route.configId !== binding.configurationId) { reportDiagnostic?.("unverified-route"); return undefined; }
       const startup = within(signal, STARTUP_LIMIT_MS);
       const lifetime = new AbortController();
       let forkTimer: NodeJS.Timeout | undefined;
@@ -259,7 +247,6 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       const token = randomUUID();
       let prompt: string | undefined;
       let reportCount = 1;
-      let evidenceReader: EvidenceReader | undefined;
       let evidenceSlot: EvidenceSlot | undefined;
       let answer: string | undefined;
       let relayPhase: "closed" | "seed" | "review" = "closed";
@@ -318,20 +305,17 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             relayFailure = "provider-unexpected-error";
             relayDetail = { protocol: "codex-relay", phase: "relay", field: "review.response",
               expected: "completed reviewer response", actual: "unclassified internal failure" };
-            const ask = (reviewPrompt: string, repairEventId?: string) => {
+            const sendReview = async () => {
+                if (evidenceSlot && (!evidenceSlot.current() || evidenceSlot.request.signal.aborted)) throw new Error("本轮验收已失效");
               providerCall++;
               const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
                 relayFailure = reason;
                 relayDetail = Object.freeze({ ...detail, providerCall });
-                if (repairEventId && !closed.aborted) reportDiagnostic?.(reason, undefined, relayDetail);
               };
-              return responseText(binding, reviewPrompt, effort, closed, options.syntheticUpstream,
-                reportProvider, repairEventId ? 1 : reportCount);
+              return responseText(binding, input, effort, closed, options.syntheticUpstream,
+                reportProvider, reportCount);
             };
-            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, ask, evidenceReader, (reason, detail) => {
-              relayFailure = reason;
-              relayDetail = Object.freeze({ ...detail, providerCall });
-            }, evidenceSlot);
+            answer = seed ? BOOTSTRAP_RESPONSE : await finishFrozenReview(await sendReview(), evidenceSlot);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));
@@ -492,7 +476,6 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
               prompt = inputPrompt;
               reportCount = count;
               evidenceSlot = slot;
-              evidenceReader = bindEvidenceReader(slot, options.readEvidence);
               relayPhase = "review";
               answer = undefined;
               send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],

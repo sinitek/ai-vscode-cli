@@ -43,7 +43,7 @@ export type LoopPlusPanelExecutionItem = {
   state: "running" | "pending";
   interrupted?: boolean;
   waitingForStorage?: boolean;
-  /** Post-acceptance rework that is in projection.running and not interrupted. */
+  /** An execution attempt that continues a failed review. */
   repairing?: boolean;
   blockingDependencyLabels?: string[];
 };
@@ -56,14 +56,19 @@ export type LoopPlusPanelReviewItem = {
   detail: string | null;
   /** 1-based rework round of this attempt. It does not count as 修复中. */
   repairRound?: number;
+  waitingSplit?: true;
 };
 
 export type LoopPlusPanelSeenAttempt = {
+  splitStatus?: "splitting" | "waiting_split";
   waitingRepair?: true;
+  repairDiscarded?: true;
   subtaskId: string;
   attemptId: string;
   requiresAcceptance?: boolean;
   disposition: "open" | "finished" | "reviewed" | "reported" | "closed";
+  /** This failed delivery was retired and replaced by individually reviewed work. */
+  splitInto?: string[];
   outcome?: "completed" | "failed" | "stopped" | "unconfirmed";
   acceptance?: "passed" | "failed" | "cancelled";
   recordedAcceptance?: "passed" | "failed" | "cancelled";
@@ -101,6 +106,7 @@ export type LoopPlusPanelProjection = {
   wakePending: boolean;
   currentReview: LoopPlusPanelReviewItem | null;
   reviewQueue: LoopPlusPanelReviewItem[];
+  activeSplitEventId?: string;
   activeReviewEventIds?: string[];
   parallelReviewProgress?: import("../loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("../loopplusclonereview").CloneReviewPhase;
@@ -145,6 +151,8 @@ export type LoopGroupChatPanelState = {
   };
   rounds: LoopGroupChatPanelRound[];
   chatMarkdown: string;
+  historyLoading?: boolean;
+  parsedHistory?: { source: string; segments: import("../loopGroupChat").LoopGroupChatSegment[] };
   error?: string | null;
   clarification?: import("../orchestratorClarification").OrchestratorClarification | null;
   /** Loop+ 群聊可修改的验收方案模板与当前任务快照。 */
@@ -162,7 +170,9 @@ export type LoopGroupChatPanelBaseMessage =
   | { type: "loopGroupChatChat:cancelSubtask"; subtaskId?: string }
   | { type: "loopGroupChatChat:domReady"; generation?: number }
   | { type: "loopGroupChatChat:loadingReady" }
+  | { type: "loopGroupChatChat:olderMessages"; generation: number; remaining: number }
   | { type: "loopGroupChatChat:copyText"; text: string }
+  | { type: "loopGroupChatChat:copyTooLarge" }
   | { type: "loopGroupChatChat:continueTask"; prompt?: string; requestId?: string }
   | { type: "loopGroupChatChat:switchModels"; models?: Record<string, string>; thinkingModes?: Record<string, string> }
   | { type: "loopGroupChatChat:supplementTask"; prompt?: string }

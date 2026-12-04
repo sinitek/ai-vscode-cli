@@ -77,6 +77,23 @@ test("queue attention state resets on reload, replacement and disposal while sta
   assert.equal(hasPendingPrompts, false);
 });
 
+test("会话历史只在当前面板打开历史弹窗后加载，关闭和重载清除订阅", async () => {
+  const provider = createProvider();
+  const previous = createViewHarness();
+  provider.resolveWebviewView(previous.view);
+  assert.equal(provider.sessionHistoryOpen, false);
+  await previous.receive({ type: "refreshPromptHistory" });
+  assert.equal(provider.sessionHistoryOpen, true);
+  await previous.receive({ type: "sessionHistoryClosed" });
+  assert.equal(provider.sessionHistoryOpen, false);
+  await previous.receive({ type: "refreshPromptHistory" });
+  provider.reload();
+  assert.equal(provider.sessionHistoryOpen, false);
+  provider.resolveWebviewView(createViewHarness().view);
+  await previous.receive({ type: "refreshPromptHistory" });
+  assert.equal(provider.sessionHistoryOpen, false);
+});
+
 test("chat links use the host opener instead of the session router and ignore disposed views", async (context) => {
   const api = require("vscode");
   const external: string[] = [];

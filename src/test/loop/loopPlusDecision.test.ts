@@ -180,6 +180,7 @@ test("every declared status normalizes through its strategy and retains shared g
       reviewEventId: "event-alpha",
       reviews: [{ reviewEventId: "event-alpha", acceptance: "passed" }],
     },
+    parallel_review: { status: "parallel_review", reviewEventId: "event-alpha" },
     wait: { status: "wait" },
     steer: { status: "steer", controls: [{ id: "alpha", action: "close" }] },
     blocked: { status: "blocked", finalSummary: "需要用户确认" },
@@ -191,9 +192,12 @@ test("every declared status normalizes through its strategy and retains shared g
   };
   for (const status of LOOP_PLUS_DECISION_STATUSES) {
     const candidate = { ...candidates[status], estimatedRemainingRounds: "3.9" };
+    const options = status === "parallel_review"
+      ? { allowParallelReview: true, frozenReviewEventIds: ["event-alpha"] }
+      : undefined;
     for (const decision of [
-      normalizeLoopPlusDecision(candidate),
-      parseLoopPlusDecision(JSON.stringify(candidate)),
+      normalizeLoopPlusDecision(candidate, options),
+      parseLoopPlusDecision(JSON.stringify(candidate), options),
     ]) {
       assert.equal(decision?.status, status);
       assert.equal(decision?.estimatedRemainingRounds, 3, status);

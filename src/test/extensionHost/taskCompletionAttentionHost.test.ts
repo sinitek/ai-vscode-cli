@@ -5,7 +5,7 @@ import path = require("node:path");
 import vm = require("node:vm");
 import ts = require("typescript");
 import { notifyTaskRunCompletion } from "../../taskCompletionAttention";
-import type { TaskRunRecord } from "../../promptRunState";
+import { isVibeTaskRunRecord, type TaskRunRecord } from "../../promptRunState";
 
 const extensionSource = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
 const syntax = ts.createSourceFile("extension.ts", extensionSource, ts.ScriptTarget.ES2020, true);
@@ -41,6 +41,7 @@ function harness() {
     taskRunCompletionEmitter: { fire: (record: TaskRunRecord) => { runCompletionEvents.push(record); } },
     humanInteractionAttention: { taskCompleted: async (eventId: string) => { completions.push(eventId); } },
     notifyTaskRunCompletion,
+    isVibeTaskRunRecord,
     readTaskStore: () => store,
     writeTaskStore: () => undefined,
     createMessageId: () => "message",

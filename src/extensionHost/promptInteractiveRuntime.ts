@@ -48,6 +48,7 @@ import { buildHiddenRetryPrompt, buildThinkingPrompt } from "../promptRuntime";
 import { promptRuleSupplement } from "../promptRuleIndex";
 import {
   appendMessageToStore,
+  isVibeTaskRunRecord,
   type LoopTaskRole,
   type TaskRunRecord,
   type TaskRunStatus,
@@ -829,7 +830,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       return content;
     };
 
-    const appendSystemMessageForTab = (content: string): void => {
+    const appendSystemMessageForTab = (content: string, vibeTaskCompleted = false): void => {
       if (!content.trim()) {
         return;
       }
@@ -838,6 +839,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         role: "system",
         content,
         createdAt: Date.now(),
+        ...(vibeTaskCompleted ? { vibeTaskCompleted: true as const } : {}),
       });
     };
 
@@ -917,7 +919,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       };
       appendTaskRun(taskRecord);
       appendSystemMessageForTab(
-        buildTaskRunCompletionText(status, taskRecord.durationMs, taskRecord, messageTarget)
+        buildTaskRunCompletionText(status, taskRecord.durationMs, taskRecord, messageTarget),
+        status === "end" && isVibeTaskRunRecord(taskRecord),
       );
       return taskRecord;
     };

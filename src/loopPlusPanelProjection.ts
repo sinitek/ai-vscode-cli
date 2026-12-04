@@ -1,6 +1,7 @@
 import { resolveLoopSchedulingMode, type LoopTaskRecord } from "./loopTaskStore";
-import { createLoopPlusScheduler, selectParallelReviewItems, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
-import { isCloneReviewInProgress, type CloneReviewPhase } from "./loopplusclonereview";
+import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
+import { collectUnplannedRepairSplits, collectLoopPlusRepairRounds, collectLoopPlusSplitReviewIds } from "./loopPlusRepairAnalysis";
+import type { CloneReviewPhase } from "./loopplusclonereview";
 import { getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
 import { resolveLoopPlusTerminalRoster } from "./loopPlusDisplayPhase";
 import type { LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
@@ -13,6 +14,8 @@ export function projectLoopPlusPanel(
   mainModelRunning = false,
   localExecutionInactive = false,
   parallelReviewPhase?: CloneReviewPhase,
+  activeSplitEventId?: string,
+  waitingSplitEventIds: readonly string[] = [],
 ): LoopPlusPanelProjection | null {
   if (resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven") {
     return null;
@@ -24,29 +27,16 @@ export function projectLoopPlusPanel(
     const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
     const snapshot = scheduler.snapshot();
     const view = scheduler.wait().view;
-    const latestAttempts = new Map<string, (typeof snapshot.seenAttempts)[number]>();
-    const repairRoundByAttempt = new Map<string, number>();
-    const repairRoundsBySubtask = new Map<string, number>();
-    for (const attempt of snapshot.seenAttempts) {
-      const inheritedRound = attempt.replacesAttemptId
-        ? repairRoundByAttempt.get(attempt.replacesAttemptId)
-        : undefined;
-      if (inheritedRound !== undefined) {
-        repairRoundByAttempt.set(attempt.attemptId, inheritedRound);
-      } else if (!attempt.replacesAttemptId) {
-        const previous = latestAttempts.get(attempt.subtaskId);
-        if (previous?.disposition === "reviewed" && previous.acceptance === "failed" && !previous.noRepairReason) {
-          const repairRound = (repairRoundsBySubtask.get(attempt.subtaskId) ?? 0) + 1;
-          repairRoundsBySubtask.set(attempt.subtaskId, repairRound);
-          repairRoundByAttempt.set(attempt.attemptId, repairRound);
-        }
-      }
-      latestAttempts.set(attempt.subtaskId, attempt);
-    }
+    const { repairRoundByAttempt, repairRoundsBySubtask } = collectLoopPlusRepairRounds(snapshot.seenAttempts);
+    const reviewItems = view.currentReview ? [view.currentReview, ...view.reviewQueue] : view.reviewQueue;
+    const queuedSplits = collectLoopPlusSplitReviewIds(reviewItems, snapshot.seenAttempts);
+    for (const eventId of waitingSplitEventIds) queuedSplits.add(eventId);
+    const splitObligations = new Set(collectUnplannedRepairSplits(snapshot.seenAttempts).map(item => item.attemptId));
     const projectReview = (item: LoopPlusReviewItem) => {
       const repairRound = repairRoundByAttempt.get(item.attemptId);
       return {
         ...copyLoopPlusReviewItem(item),
+        ...(queuedSplits.has(item.eventId) ? { waitingSplit: true as const } : {}),
         ...(repairRound !== undefined ? { repairRound } : {}),
       };
     };
@@ -58,11 +48,13 @@ export function projectLoopPlusPanel(
       return invalidLoopPlusProjection("visibleReviewCount");
     }
     const queuedIds = [currentReview?.eventId, ...reviewQueue.map((item) => item.eventId)].filter((id): id is string => Boolean(id));
+    const splitting = !localExecutionInactive && task.status === "running" && activeSplitEventId && (queuedIds.includes(activeSplitEventId) || snapshot.seenAttempts.some(item =>
+        splitObligations.has(item.attemptId) && buildLoopPlusFinishEventId(item.subtaskId, item.attemptId) === activeSplitEventId));
+    const distinctActiveIds = new Set(activeReviewEventIds);
     const activeBatchMatches = !localExecutionInactive && activeReviewEventIds.length > 0
-      && activeReviewEventIds.every((id, index) => queuedIds[index] === id);
-    const activeIds = activeBatchMatches && isCloneReviewInProgress(parallelReviewPhase) && view.currentReview
-      ? selectParallelReviewItems([view.currentReview, ...view.reviewQueue.slice(0, activeReviewEventIds.length - 1)], snapshot.seenAttempts).map(item => item.eventId)
-      : activeBatchMatches ? [...activeReviewEventIds] : [];
+      && distinctActiveIds.size === activeReviewEventIds.length
+      && activeReviewEventIds.every((id) => queuedIds.includes(id));
+    const activeIds = activeBatchMatches && parallelReviewPhase !== "preparing" ? [...activeReviewEventIds] : [];
     const runtimeInterrupted = task.status === "stopped"
       && task.runtimeInterrupted === true
       && !snapshot.completed
@@ -101,13 +93,14 @@ export function projectLoopPlusPanel(
     return {
       ok: true,
       schedulingMode: "event_driven",
-      activity: isLoopPlusDecomposing(task, activity, view, snapshot) ? "decomposing" : activity,
+      activity: splitting || isLoopPlusDecomposing(task, activity, view, snapshot) ? "decomposing" : activity,
       phase: view.phase,
       wakePending: snapshot.wakePending,
       currentReview,
       reviewQueue,
       activeReviewEventIds: activeIds,
-      ...(activity === "reviewing" && parallelReviewPhase ? { parallelReviewPhase } : {}),
+      ...(splitting ? { activeSplitEventId } : {}),
+      ...(parallelReviewPhase ? { parallelReviewPhase } : {}),
       currentReviewCount,
       reviewQueueCount,
       visibleReviewCount: view.visibleReviewCount,
@@ -116,6 +109,7 @@ export function projectLoopPlusPanel(
         const blockingDependencyLabels = blockingLabelsByAttempt.get(item.attemptId);
         return {
           ...copyLoopPlusExecutionItem(item),
+          ...(repairRoundByAttempt.has(item.attemptId) ? { repairing: true } : {}),
           ...(blockingDependencyLabels ? { blockingDependencyLabels } : {}),
         };
       }),
@@ -133,12 +127,18 @@ export function projectLoopPlusPanel(
           noRepairReason: item.noRepairReason,
           requiresAcceptance: item.requiresAcceptance,
         }], recordedStatus).acceptanceByAttemptId.get(item.attemptId);
+        const awaitingSplit = item.repairRequired && (item.repairParts || splitObligations.has(item.attemptId));
+        const splitStatus = splitting && buildLoopPlusFinishEventId(item.subtaskId, item.attemptId) === activeSplitEventId
+          ? "splitting" as const : "waiting_split" as const;
         return {
           subtaskId: item.subtaskId,
           attemptId: item.attemptId,
+          ...(item.splitInto ? { splitInto: item.splitInto.slice() } : {}),
           ...(item.requiresAcceptance !== undefined ? { requiresAcceptance: item.requiresAcceptance } : {}),
           disposition: item.disposition,
-          ...(item.repairDispatch === "main" ? { waitingRepair: true as const } : {}),
+          ...(item.repairDiscardReason ? { repairDiscarded: true as const } : {}),
+          ...(awaitingSplit ? { splitStatus } : {}),
+          ...(item.repairRequired && !awaitingSplit ? { waitingRepair: true as const } : {}),
           ...(item.acceptanceReason ? { acceptanceReason: item.acceptanceReason } : {}),
           ...(item.noRepairReason ? { noRepairReason: item.noRepairReason } : {}),
           ...(item.replacesAttemptId ? { replacesAttemptId: item.replacesAttemptId } : {}),
@@ -196,7 +196,7 @@ function isLoopPlusDecomposing(
 ): boolean {
   return task.loopPlusMainPhase === "decomposing"
     && task.status === "running"
-    && activity === "idle"
+    && activity === "running"
     && view.running.length === 0
     && view.pending.length === 0
     && view.visibleReviewCount === 0

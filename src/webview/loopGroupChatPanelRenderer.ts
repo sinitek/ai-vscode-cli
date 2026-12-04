@@ -117,7 +117,7 @@ const STRINGS = {
     loopPlusStatusRunning: "运行中",
     loopPlusStatusPending: "待启动",
     loopPlusStatusReviewing: "验收中",
-    loopPlusStatusParallelReviewing: "并行验收中",
+    loopPlusStatusParallelReviewing: "并行验收",
     loopPlusParallelReviewSupported: "支持并行验收",
     loopPlusParallelReviewUnsupported: "当前 CLI 暂不支持并行验收，仍由主任务照常验收。",
     loopPlusStatusQueued: "待验收",

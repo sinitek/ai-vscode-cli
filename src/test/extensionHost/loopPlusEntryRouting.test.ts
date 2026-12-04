@@ -81,6 +81,7 @@ test("production main watchdog checks the open original tab and its native threa
     resolveConversationTabLoopContext: () => ({ taskRole: sandbox.role, loopTaskId: sandbox.loopTaskId }),
     resolveInteractiveMappedId: () => sandbox.thread,
     isLocalSessionId: () => true,
+    supportsLoopPlusCloneReview: () => false,
   };
   const check = vm.runInNewContext(`(function (task, target, nativeSessionId) ${functionBody(source, "canAutoResumeLoopPlusMain")})`, sandbox);
   const task = { id: "task", workspaceKey: "workspace" };
@@ -137,6 +138,7 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   const extensionSource = readSource("src", "extension.ts");
   const runtime = vm.runInNewContext(productionLoopMainEntries(), withRealCompletedLoopSubtaskTabBinding(extensionSource, {
     hasRetiredDepartmentIdentity,
+    supportsLoopPlusCloneReview: () => false,
     usesCompletedLoopSubtaskTabCleanup,
     isExtensionDeactivating: false,
     activeWorkspaceKey: task.workspaceKey,

@@ -26,6 +26,14 @@ export const SYSTEM_TRACE_STYLES = `      /* System & Trace Messages */
         opacity: 0.6;
         white-space: nowrap;
       }
+      .loop-review-messages .message.system .system-line {
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
+      .loop-review-messages .system-text {
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+      }
 
       .message.trace {
         font-size: 12px;

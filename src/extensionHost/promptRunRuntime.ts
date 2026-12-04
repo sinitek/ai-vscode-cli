@@ -359,7 +359,7 @@ function resolvePromptRunTarget(tabId: string | null): PromptRunTarget | null {
     return null;
   }
   const tab = getConversationTabById(tabId);
-  if (!tab) {
+  if (!tab || tab.loopReview) {
     return null;
   }
   return {

@@ -15,6 +15,7 @@ export type LoopPlusDecisionStepView = {
   eventId: string | null;
   eventIds: readonly string[];
   userMessageCount: number;
+  reviewArrivedDuringDecision?: boolean;
 };
 
 declare const loopPlusDecisionControlPlanBrand: unique symbol;
@@ -143,6 +144,7 @@ export function loopPlusAcceptVerdicts(
       ...(review.reason ? { reason: review.reason } : {}),
       ...(review.checks ? { checks: review.checks } : {}),
       ...(review.acceptancePlanResults ? { acceptancePlanResults: review.acceptancePlanResults } : {}),
+      ...(review.repairParts ? { repairParts: review.repairParts } : {}),
       ...(review.repairGuidance ? { repairGuidance: review.repairGuidance } : {}),
       ...(review.acceptance === "failed" ? { repairRequired: true } : {}),
     });
@@ -166,12 +168,21 @@ export function createLoopPlusDecisionStrategyRegistry(): LoopPlusDecisionStrate
   return {
     dispatch: applyDispatchDecision,
     accept: applyAcceptDecision,
+    parallel_review: applyParallelReviewDecision,
     wait: applyWaitDecision,
     steer: applySteerDecision,
     blocked: applyBlockedDecision,
     completed: applyCompletedDecision,
     clarify: applyClarifyDecision,
   };
+}
+
+function applyParallelReviewDecision(
+  port: LoopPlusDecisionStrategyPort,
+  step: LoopPlusDecisionStepView,
+): LoopPlusDecisionOutcome {
+  return port.protocolMiss(step.eventIds.length > 0, "parallel_review must be handled by the orchestration host.",
+    branch("state.review_batch.mismatch"));
 }
 
 export function loopPlusDecisionStrategyFor(
@@ -181,6 +192,7 @@ export function loopPlusDecisionStrategyFor(
   switch (status) {
     case "dispatch":
     case "accept":
+    case "parallel_review":
     case "wait":
     case "steer":
     case "blocked":
@@ -197,7 +209,7 @@ function applyDispatchDecision(
   step: LoopPlusDecisionStepView,
   decision: LoopPlusDecision,
 ): LoopPlusDecisionOutcome {
-  if (port.queueView().hasCurrentReview) {
+  if (port.queueView().hasCurrentReview && !step.reviewArrivedDuringDecision) {
     return port.protocolMiss(true, undefined, branch("state.review_batch_open.dispatch_forbidden"));
   }
   const controls = decision.controls ?? [];
@@ -342,7 +354,7 @@ function applyWaitDecision(
   decision: LoopPlusDecision,
 ): LoopPlusDecisionOutcome {
   const snapshot = port.queueView();
-  if (snapshot.hasCurrentReview) {
+  if (snapshot.hasCurrentReview && !step.reviewArrivedDuringDecision) {
     return port.protocolMiss(true, undefined, branch("state.review_batch_open.wait_forbidden"));
   }
   if (snapshot.hasInterruptedWork) {
@@ -354,6 +366,12 @@ function applyWaitDecision(
   if (!acknowledgeDecisionReports(port, decision)) return port.protocolMiss(false);
   port.acknowledgeUserMessages(step.userMessageCount);
   port.promoteDecisionWork();
+  if (step.reviewArrivedDuringDecision) {
+    port.markDecisionAccepted();
+    port.applyNextStepPlan(decision.nextStepPlan);
+    port.persistRunning();
+    return "continue";
+  }
   const afterReports = port.queueView();
   if (hasPendingDecisionWork(afterReports) && (
     !afterReports.reviewDependencyBlocks?.length || afterReports.hasReports

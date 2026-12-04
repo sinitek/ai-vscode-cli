@@ -13,6 +13,7 @@ import { buildLoopBlockerSummary, type LoopBlocker } from "../../loopBlocker";
 import { sameLoopPlusReportIds } from "../../extensionHost/loopPlusDecisionStrategies";
 import { loopPlusFrozenBatchKey } from "../../loopPlusProtocolDiagnostics";
 import { createLoopPlusDecisionDirectory, readLoopPlusDecisionReceipt } from "../../loopPlusDecisionReceipt";
+import { CLONE_REVIEW_EVENT_MAX } from "../../loopplusclonereview";
 
 const secretPrompt = "SECRET_PROMPT_BODY_do_not_log";
 const secretPath = "/tmp/session/do-not-log-path";
@@ -20,7 +21,7 @@ const reports = ["report-z-first", "report-a-second"];
 
 type Json = Record<string, unknown>;
 
-test("build receipts select the exact validated bytes from one invocation and reject altered files", (t) => {
+test("build receipts use random invocation references and leave protocol validation to the host", (t) => {
   const directory = createLoopPlusDecisionDirectory();
   const other = createLoopPlusDecisionDirectory();
   t.after(() => { for (const dir of [directory, other]) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -32,6 +33,7 @@ test("build receipts select the exact validated bytes from one invocation and re
     const build = (id: string, dir: string) => invoke(home, [...args, "--receipt-dir", dir], input(id));
     const first = build("first", directory);
     assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout.trimEnd(), /^\{"loopPlusDecisionRef":"[A-Za-z0-9_-]{22}"\}$/u);
     const second = build("second", directory);
     assert.equal(second.status, 0, second.stderr);
     const original = invoke(home, args, input("first"));
@@ -45,8 +47,9 @@ test("build receipts select the exact validated bytes from one invocation and re
     assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout + second.stdout), null);
     assert.equal(readLoopPlusDecisionReceipt(directory, original.stdout), undefined);
     const file = path.join(directory, JSON.parse(first.stdout).loopPlusDecisionRef + ".json");
-    fs.writeFileSync(file, '{"status":"wait"}');
-    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), null);
+    const changed = '{"status":"wait"}';
+    fs.writeFileSync(file, changed);
+    assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), changed);
     fs.unlinkSync(file);
     assert.equal(readLoopPlusDecisionReceipt(directory, first.stdout), null);
     const failed = invoke(home, [...args, "--receipt-dir", directory], envelope(context(), { subtasks: "invalid" }));
@@ -132,12 +135,43 @@ function hostOptions(snapshot: Json): Json {
   };
 }
 
+test("packaged helper accepts the nine-event parallel review batch and rejects overflow", () => {
+  withHome(home => {
+    const reviews = Array.from({ length: CLONE_REVIEW_EVENT_MAX }, (_, index) => ({
+      eventId: `event-${index}`, subtaskId: `task-${index}`, attemptId: `attempt-${index}`, outcome: "completed",
+    }));
+    const eventIds = reviews.map(review => review.eventId);
+    const snapshot = context({ statuses: ["parallel_review"], reviews, reportEventIds: [], allowParallelReview: true });
+    const template = invoke(home, ["template", "--status", "parallel_review"], envelope(snapshot, {}));
+    assert.equal(template.status, 0, template.stderr);
+    assert.match(template.stdout, /最多创建 3 个 reviewer/u);
+
+    const built = invoke(home, ["build", "--status", "parallel_review"], envelope(snapshot, { reviewEventIds: eventIds }));
+    assert.equal(built.status, 0, built.stderr);
+    assert.deepEqual(reparse(built.stdout, { allowParallelReview: true, frozenReviewEventIds: eventIds }), {
+      status: "parallel_review", reviewEventIds: eventIds,
+    });
+
+    const overflow = context({ statuses: ["parallel_review"], reviews: [...reviews, {
+      eventId: "event-overflow", subtaskId: "task-overflow", attemptId: "attempt-overflow", outcome: "completed",
+    }], reportEventIds: [], allowParallelReview: true });
+    const rejected = invoke(home, ["build", "--status", "parallel_review"], envelope(overflow, {
+      reviewEventIds: [...eventIds, "event-overflow"],
+    }));
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /当前快照未提供可用的并行验收批次/u);
+    assert.equal(rejected.stdout, "");
+  });
+});
+
 test("packaged helper selects waiting repairs by original ID and shares slots with new tasks", () => {
   withHome(home => {
-    const waitingRepairs = { ids: Array.from({ length: 80 }, (_, i) => `prior-${i}`), availableSlots: 2 };
-    const snapshot = context({ waitingRepairs, reportEventIds: [] });
-    const selected = { repairSubtaskIds: ["prior-79"] };
-    const newTask = { id: "new", title: "新增交付", prompt: "核对交付", taskType: "general" };
+    const waitingRepairs = { ids: Array.from({ length: 7 }, (_, i) => `prior-${i}`), availableSlots: 10 };
+    const snapshot = context({ waitingRepairs, subtaskMax: 10, reportEventIds: [] });
+    const selected = { repairSubtaskIds: waitingRepairs.ids };
+    const newTasks = Array.from({ length: 3 }, (_, i) => ({
+      id: `new-${i + 1}`, title: `新增交付 ${i + 1}`, prompt: "核对交付", taskType: "general",
+    }));
     const run = (command: string, fields: Json, inputs = snapshot) =>
       invoke(home, [command, "--status", "dispatch"], envelope(inputs, fields));
     const template = run("template", {});
@@ -148,15 +182,15 @@ test("packaged helper selects waiting repairs by original ID and shares slots wi
     const only = run("build", selected);
     assert.equal(only.status, 0, only.stderr);
     assert.deepEqual(reparse(only.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected });
-    const mixed = run("build", { ...selected, subtasks: [newTask] });
+    const mixed = run("build", { ...selected, subtasks: newTasks });
     assert.equal(mixed.status, 0, mixed.stderr);
-    assert.deepEqual(reparse(mixed.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected, subtasks: [newTask] });
+    assert.deepEqual(reparse(mixed.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected, subtasks: newTasks });
 
     for (const fields of [
       { repairSubtaskIds: ["unknown"] }, { repairSubtaskIds: ["prior-0", "prior-0"] },
-      { repairSubtaskIds: ["prior-0", "prior-79"], subtasks: [newTask] },
-      { ...selected, subtasks: [{ ...newTask, id: "prior-79" }] },
-      { ...selected, controls: [{ id: "prior-79", action: "close" }] },
+      { repairSubtaskIds: ["prior-0", "missing"], subtasks: [newTasks[0]] },
+      { ...selected, subtasks: [{ ...newTasks[0], id: "prior-0" }] },
+      { ...selected, controls: [{ id: "prior-0", action: "close" }] },
     ]) {
       const invalid = run("build", fields);
       assert.equal(invalid.status, 1);
@@ -173,6 +207,23 @@ test("packaged helper selects waiting repairs by original ID and shares slots wi
       assert.equal(unavailable.status, 0, unavailable.stderr);
       assert.equal(JSON.parse(unavailable.stdout).fields.some((f: Json) => f.path === "repairSubtaskIds"), false);
       assert.match(run("build", selected, inputs).stderr, /fields\.repairSubtaskIds/u);
+    }
+  });
+});
+
+test("waiting repair controls require an explicit close reason even at zero capacity", () => {
+  withHome(home => {
+    const snapshot = context({ waitingRepairs: { ids: ["old-api"], availableSlots: 0 }, reportEventIds: [] });
+    const run = (control: Json) => invoke(home, ["build", "--status", "steer"], envelope(snapshot, { controls: [control] }));
+    const close = { id: "old-api", action: "close", reason: "接口已退役" };
+    const built = run(close);
+    assert.equal(built.status, 0, built.stderr);
+    assert.deepEqual(reparse(built.stdout, hostOptions(snapshot)).controls, [close]);
+    for (const invalid of [{ id: "old-api", action: "close" },
+      { id: "old-api", action: "reprompt", title: "重新派发", prompt: "检查交付" }]) {
+      const rejected = run(invalid);
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /fields\.controls/u);
     }
   });
 });
@@ -268,16 +319,16 @@ test("template lists the fields for one frozen review and the FIFO report prefix
   });
 });
 
-test("template requests detailed repair analysis starting after four prior failures", () => {
+test("template requests detailed repair analysis after the first failure", () => {
   withHome((home) => {
-    for (const [failures, expected] of [[3, false], [4, true]] as const) {
+    for (const [failures, expected] of [[0, false], [1, true]] as const) {
       const eventId = `event-after-${failures}`;
       const attemptId = `attempt-after-${failures}`;
       const launched = invoke(home, ["template", "--status", "accept"], envelope(context({
         reviews: [{ eventId, subtaskId: "same-subtask", attemptId, outcome: "completed" }],
         reviewHistory: [{
           eventId, subtaskId: "same-subtask", attemptId,
-          ...(failures >= 4 ? { priorAcceptanceFailures: failures,
+          ...(failures >= 1 ? { priorAcceptanceFailures: failures,
             recentFailures: [{ attemptId: "attempt-before", reason: "缺少边界证据", guidance: "补充对应边界" }] } : {}),
         }],
       }), {}));
@@ -1370,5 +1421,37 @@ test("helper calls share a frozen batch key, distinguish retries, and omit field
     for (const forbidden of [secretBody, hiddenPath, eventId, otherEventId, subtaskId, reportId, wrongReport, "argv"]) {
       assert.equal(logged.includes(forbidden), false, forbidden);
     }
+  });
+});
+
+test("fifth failure uses the final verdict to require distinct, independently verifiable repairParts", () => {
+  const review = { eventId: "ev", subtaskId: "sub", attemptId: "current", outcome: "completed" };
+  const snapshot = context({ acceptancePolicyVersion: 2, reviews: [review], reportEventIds: [],
+    reviewHistory: [{ ...review, priorAcceptanceFailures: 4, recentFailures: [{ attemptId: "prior" }] }] });
+  const repairParts = [
+    { title: "交付接口", prompt: "修正响应结构", verification: "契约测试返回目标字段" },
+    { title: "读取接口", prompt: "修正消费字段", verification: "页面渲染目标值" },
+  ];
+  withHome(home => {
+    const template = invoke(home, ["template", "--status", "accept"], envelope(snapshot, {}));
+    assert.equal(template.status, 0, template.stderr);
+    assert.deepEqual(JSON.parse(template.stdout).fieldsDraft.reviews[0].repairParts, []);
+    const build = (row: Json) => invoke(home, ["build", "--status", "accept"], envelope(snapshot, {
+      decision: { reviewEventId: "ev", progressPercent: 20, reviews: [row] },
+    }));
+    const row = { acceptance: "passed", reason: "已核对产物", checks: priorityChecks("required_delivery"),
+      repairGuidance: "逐项修正并复验", repairAnalysis: { requirementGap: "契约不一致", failedApproach: "只改了文案", verification: "运行契约检查" } };
+    for (const parts of [[], [repairParts[0]], [repairParts[0], repairParts[0]], [repairParts[0], { ...repairParts[1], verification: "" }]]) {
+      const rejected = build({ ...row, repairParts: parts });
+      assert.equal(rejected.status, 1);
+      assert.match(rejected.stderr, /fields\.reviews\[0\]\.repairParts/);
+    }
+    const accepted = build({ ...row, repairParts });
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.deepEqual(JSON.parse(accepted.stdout).reviews[0].repairParts, repairParts);
+    const passed = build({ acceptance: "passed", reason: "本轮已修复", checks: priorityChecks(), repairParts: [] });
+    assert.equal(passed.status, 0, passed.stderr);
+    const cancelled = build({ acceptance: "cancelled", reason: "本项需求已撤销" });
+    assert.equal(cancelled.status, 0, cancelled.stderr);
   });
 });

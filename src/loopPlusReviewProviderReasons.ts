@@ -51,7 +51,7 @@ export const providerNetworkCodes = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "unknown"] as const;
 
 export function isReviewErrorOrigin(value: unknown): value is string {
-  return typeof value === "string" && /^(?:loopPlusReviewProvider|loopPlusGrokReviewTransport|loopplusclonereviewcodextransport|loopPlusReviewEvidence|loopPlusReviewMaterials)\.(?:[cm]?js|ts):\d{1,7}$/u.test(value);
+  return typeof value === "string" && /^(?:extension|loopTaskStore|codexRunnerCore|codexReviewProvider|loopPlusOrchestration|loopPlusRuntimeAdapter|loopPlusMainReviewBinding|loopPlusReviewPermit|loopPlusReviewProvider|loopPlusGrokReviewTransport|loopplusclonereviewcodextransport|loopPlusReviewEvidence|loopPlusReviewMaterials)\.(?:[cm]?js|ts):\d{1,7}$/u.test(value);
 }
 
 export type ProviderResponseDiagnostic = Readonly<{

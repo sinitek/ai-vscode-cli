@@ -561,77 +561,95 @@ test("production stop closures keep internal cancel off the parent gate", async 
   }
 });
 
-test("serializes Loop+ child tabs across parents until each first assistant reply", async () => {
-  const fixture = createLoopPlusRuntimeFixture({ holdSubtaskFirstReply: true });
-  const host = fixture.adapter.host();
-  try {
-    fixture.queueMain(async (input, tabId) => {
-      fixture.publish(input, tabId, {
-        status: "end",
-        content: JSON.stringify({
-          status: "dispatch",
-          subtasks: [wiringSubtask("A", "src/a.ts"), wiringSubtask("B", "src/b.ts")],
+for (const lateParent of [false, true]) {
+  test(`starts seven children in batches of three, three and one (${lateParent ? "two parents" : "one parent"})`, async () => {
+    const fixture = createLoopPlusRuntimeFixture({ holdSubtaskFirstReply: true, maxConcurrency: 7, decisionSubtaskMax: () => 7 });
+    const host = fixture.adapter.host();
+    const started = () => fixture.attemptCalls.map(call => call.loopSubtaskId).join("");
+    function dispatch(ids: string, tabId: string) {
+      fixture.queueMain(async (input, target) => fixture.publish(input, target, {
+        status: "end", content: JSON.stringify({
+          status: "dispatch", subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
         }),
-      });
-    });
-    fixture.queueMain(async (input, tabId) => {
-      fixture.publish(input, tabId, {
-        status: "end",
-        content: JSON.stringify({ status: "dispatch", subtasks: [wiringSubtask("C", "src/c.ts")] }),
-      });
-    });
+      }));
+      return host.tryRun(dispatchPrompt(), { ...fixture.target, tabId }, { schedulingMode: "event_driven" });
+    }
+    try {
+      dispatch(lateParent ? "ABCDEF" : "ABCDEFG", fixture.target.tabId!);
+      await waitForLoopPlus(() => started() === "ABC", "three children start without output");
+      if (lateParent) {
+        dispatch("G", "tab-main-2");
+        await waitForLoopPlus(() => fixture.mainCalls.length === 2, "second parent dispatch");
+      }
+      fixture.releaseFirstReply("C");
+      fixture.releaseFirstReply("A");
+      fixture.releaseFirstReply("B", "  ");
+      await flush();
+      assert.equal(started(), "ABC");
+      fixture.releaseFirstReply("B");
+      await waitForLoopPlus(() => started() === "ABCDEF", "second batch starts");
+      fixture.releaseFirstReply("F");
+      fixture.releaseFirstReply("D");
+      await flush();
+      assert.equal(started(), "ABCDEF");
+      fixture.finishParked("E", { status: "error" });
+      await waitForLoopPlus(() => started() === "ABCDEFG", "terminal member releases batch");
+    } finally {
+      fixture.dispose();
+    }
+  });
+}
 
-    host.tryRun(dispatchPrompt(), fixture.target, { schedulingMode: "event_driven" });
-    host.tryRun(dispatchPrompt(), { ...fixture.target, tabId: "tab-main-2" }, { schedulingMode: "event_driven" });
-    await waitForLoopPlus(() => fixture.mainCalls.length === 2, "two parent runs");
-    await waitForLoopPlus(() => fixture.attemptCalls.length === 1, "first child starts");
-    assert.equal(fixture.attemptCalls[0].loopSubtaskId, "A");
-    assert.equal(fixture.createdSubtaskTargets.length, 1);
-
-    fixture.releaseFirstReply("A", " \n ");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal(fixture.attemptCalls.length, 1, "whitespace does not release the startup queue");
-    fixture.releaseFirstReply("A");
-    await waitForLoopPlus(() => fixture.attemptCalls.length === 2, "second child starts after first reply");
-    assert.equal(fixture.attemptCalls[1].loopSubtaskId, "B");
-    assert.equal(fixture.createdSubtaskTargets.length, 2);
-
-    fixture.releaseFirstReply("B");
-    await waitForLoopPlus(() => fixture.attemptCalls.length === 3, "other parent's child starts after second reply");
-    assert.equal(fixture.attemptCalls[2].loopSubtaskId, "C");
-    fixture.releaseFirstReply("C");
+test("drains a long startup queue in FIFO order exactly once per child", async () => {
+  const ids = Array.from({ length: 73 }, (_, index) => `child-${index}`);
+  const fixture = createLoopPlusRuntimeFixture({
+    holdSubtaskFirstReply: true, maxConcurrency: 19, decisionSubtaskMax: () => 19,
+  });
+  try {
+    const host = fixture.adapter.host();
+    for (let offset = 0; offset < ids.length; offset += 19) {
+      const children = ids.slice(offset, offset + 19);
+      fixture.queueMain(async (input, tabId) => fixture.publish(input, tabId, {
+        status: "end", content: JSON.stringify({
+          status: "dispatch", subtasks: children.map(id => wiringSubtask(id, `src/${id}.ts`)),
+        }),
+      }));
+      host.tryRun(dispatchPrompt(), { ...fixture.target, tabId: `parent-${offset}` }, { schedulingMode: "event_driven" });
+      await flush();
+    }
+    for (let offset = 0; offset < ids.length; offset += 3) {
+      const end = Math.min(offset + 3, ids.length);
+      await waitForLoopPlus(() => fixture.attemptCalls.length >= end, `batch ending at ${end}`);
+      assert.deepEqual(fixture.attemptCalls.map(call => call.loopSubtaskId), ids.slice(0, end));
+      for (const id of ids.slice(offset, end).reverse()) fixture.releaseFirstReply(id);
+    }
+    await flush();
+    assert.deepEqual(fixture.attemptCalls.map(call => call.loopSubtaskId), ids);
   } finally {
     fixture.dispose();
   }
 });
 
-test("stopping before the first reply prevents queued Loop+ attempts from creating tabs", async () => {
-  const fixture = createLoopPlusRuntimeFixture({ holdSubtaskFirstReply: true });
-  const host = fixture.adapter.host();
-  try {
-    fixture.queueMain(async (input, tabId) => {
-      fixture.publish(input, tabId, {
-        status: "end",
-        content: JSON.stringify({
-          status: "dispatch",
-          subtasks: [wiringSubtask("A", "src/a.ts"), wiringSubtask("B", "src/b.ts")],
+for (const ids of ["A", "AB"]) {
+  test(`starts a partial batch of ${ids.length} immediately and releases on stop`, async () => {
+    const fixture = createLoopPlusRuntimeFixture({ holdSubtaskFirstReply: true });
+    const host = fixture.adapter.host();
+    try {
+      fixture.queueMain(async (input, tabId) => fixture.publish(input, tabId, {
+        status: "end", content: JSON.stringify({
+          status: "dispatch", subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
         }),
-      });
-    });
-    const run = host.tryRun(dispatchPrompt(), fixture.target, { schedulingMode: "event_driven" });
-    await waitForLoopPlus(() => fixture.attemptCalls.length === 1, "first child starts");
-    const taskId = fixture.mainCalls[0].loopTaskId!;
-    assert.equal(fixture.createdSubtaskTargets.length, 1);
-
-    host.stopParent(taskId);
-    await run.done;
-    await waitForLoopPlus(() => fixture.readTask(taskId)?.status === "stopped", "parent stop persists");
-    assert.equal(fixture.attemptCalls.length, 1);
-    assert.equal(fixture.createdSubtaskTargets.length, 1);
-  } finally {
-    fixture.dispose();
-  }
-});
+      }));
+      const run = host.tryRun(dispatchPrompt(), fixture.target, { schedulingMode: "event_driven" });
+      await waitForLoopPlus(() => fixture.attemptCalls.length === ids.length, "partial batch starts");
+      host.stopParent(run.taskId!);
+      await run.done;
+      assert.equal(fixture.readTask(run.taskId!)?.status, "stopped");
+    } finally {
+      fixture.dispose();
+    }
+  });
+}
 
 test("user main-tab stop closes the gate before aborting every Loop+ runner", async () => {
   const fixture = createLoopPlusRuntimeFixture();

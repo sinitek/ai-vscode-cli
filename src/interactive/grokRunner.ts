@@ -170,7 +170,7 @@ export class GrokInteractiveRunner {
   }
 
   public readReviewIdentity(nativeSessionId: string) {
-    return this.isReusable() && !this.activeHandlers && this.sessionId === nativeSessionId && this.reviewIdentity?.responseModel
+    return this.isReusable() && this.sessionId === nativeSessionId && this.reviewIdentity?.responseModel
       ? this.reviewIdentity : undefined;
   }
 
@@ -434,7 +434,7 @@ export class GrokInteractiveRunner {
     }
     const nativeModel = readGrokCurrentModel(created);
     if (provider && modelId && (resumed || nativeModel === modelId || nativeModel === provider.wireModel) && effort) {
-      this.reviewIdentity = Object.freeze({ executable, providerDigest: provider.digest, model: modelId,
+      this.reviewIdentity = Object.freeze({ executable, providerIdentity: provider.providerIdentity, apiKey: provider.apiKey, model: modelId,
         wireModel: provider.wireModel, responseModel: provider.wireModel, effort, mainSessionId: acpSessionId });
     }
     return {

@@ -215,6 +215,25 @@ test("stopping the next run does not retain an older success protection", () => 
   assert.equal(harness.erroredTabIds.has("active"), true);
 });
 
+test("Vibe completion survives message hydration and clears when the next task starts", () => {
+  const harness = createRunStatusHarness();
+  const messages = [
+    { role: "user", content: "上一项任务" },
+    { role: "system", content: "任务已完成", vibeTaskCompleted: true },
+  ];
+  harness.hydrate("active", messages);
+  assert.equal(harness.runtime("active").vibeTaskCompleted, true);
+
+  harness.hydrate("active", [...messages, { role: "user", content: "下一项任务" }]);
+  assert.equal(harness.runtime("active").vibeTaskCompleted, false);
+  harness.send({ type: "appendMessage", tabId: "active", message: {
+    role: "system", content: "失败", vibeTaskCompleted: true,
+  } });
+  assert.equal(harness.runtime("active").vibeTaskCompleted, true);
+  harness.run("active", "start");
+  assert.equal(harness.runtime("active").vibeTaskCompleted, false);
+});
+
 test("new runs clear old failures but later real failures remain visible", () => {
   const harness = createRunStatusHarness();
   harness.run("active", "end");

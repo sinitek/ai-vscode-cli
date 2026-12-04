@@ -289,6 +289,13 @@ export const VIEW_CONTENT_SCRIPT_HISTORY_PANELS = `      function buildHistorySe
           button.classList.toggle("active", selected);
           button.setAttribute("aria-selected", String(selected));
         });
+        if (state.sessionState && state.sessionState.deferred) {
+          const loading = document.createElement("div");
+          loading.className = "empty-state";
+          loading.textContent = "正在加载会话记录…";
+          elements.sessionList.appendChild(loading);
+          return;
+        }
         const allSessions = state.sessionState && Array.isArray(state.sessionState.sessions)
           ? state.sessionState.sessions
           : [];

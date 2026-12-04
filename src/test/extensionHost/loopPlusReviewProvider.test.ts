@@ -16,7 +16,7 @@ function response(output: unknown[] = [{ type: "message", role: "assistant", sta
 
 function provider(backend: GrokReviewProvider["backend"]): GrokReviewProvider {
   return { backend, wireModel: "wire-model", url: "https://fixture.invalid/v1/reviews", apiKey: binding.apiKey,
-    digest: "fixture" } as GrokReviewProvider;
+    providerIdentity: "fixture-provider" };
 }
 
 test("classifies each Responses envelope and message validation failure", async t => {

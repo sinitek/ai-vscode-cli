@@ -8,7 +8,7 @@ import type { VerifiedCloneReviewSession } from "../../extensionHost/loopplusclo
 import type { CloneReviewReceipt, CloneReviewRoute, FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const route: CloneReviewRoute = Object.freeze({
-  cli: "codex", configDigest: "1".repeat(64), model: "model", thinking: "high", mainSessionId: "main-session",
+  cli: "codex", configId: "1".repeat(64), model: "model", thinking: "high", mainSessionId: "main-session",
 });
 
 function verifiedGate(currentRoute = route): LoopPlusCloneReviewGate {
@@ -72,9 +72,9 @@ test("new batches use three slots only for an enabled, exactly verified Codex ro
   assert.deepEqual(integration.planNewBatch(), { kind: "clone", maxItems: 9, route });
   for (const gate of [
     { ...verifiedGate(), enabled: false }, { enabled: true, currentRoute: route },
-    verifiedGate({ ...route, cli: "claude" }), verifiedGate({ ...route, configDigest: "unresolved" }),
+    verifiedGate({ ...route, cli: "claude" }), verifiedGate({ ...route, configId: "invalid id" }),
     ...[
-      { ...route, cli: "claude" as const }, { ...route, configDigest: "2".repeat(64) }, { ...route, model: "changed" },
+      { ...route, cli: "claude" as const }, { ...route, configId: "2".repeat(64) }, { ...route, model: "changed" },
       { ...route, thinking: "low" as const }, { ...route, mainSessionId: "another-session" },
     ].map((currentRoute) => ({ ...verifiedGate(), currentRoute })),
   ]) {

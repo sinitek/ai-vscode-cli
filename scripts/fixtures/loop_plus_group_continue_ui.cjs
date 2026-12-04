@@ -159,7 +159,7 @@ function assessGroupContinuePass(input) {
   if (input.automaticWake) {
     if (!(input.automaticWake.elapsedMs >= 300000) || input.automaticWake.stopSource !== "group-chat") problems.push("watchdog interval or manual stop not confirmed");
   } else {
-    if (repeat.before?.disabled !== true) problems.push("repeat click left the continue button enabled");
+    if (repeat.before?.disabled !== true && repeat.before?.replacedByStop !== true) problems.push("repeat click left the continue action available or the running controls missing");
     if (repeat.openedAfterRepeat !== false || repeat.dialogStillOpen !== false) problems.push("repeat click reopened the continue dialog");
   }
   if (input.continueCalls !== 1) problems.push(`main continue calls across stub processes were ${input.continueCalls}`);
@@ -1174,6 +1174,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       const button = document.querySelector('[data-action="continueTask"]');
       const before = {
         disabled: Boolean(button?.disabled),
+        replacedByStop: !button && Boolean(document.querySelector('[data-action="stopTask"]:enabled')),
         busy: button?.getAttribute("aria-busy") || "",
         label: button?.getAttribute("aria-label") || "",
         text: (button?.innerText || "").replace(/\\s+/g, " ").trim(),

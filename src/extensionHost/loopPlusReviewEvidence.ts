@@ -1,25 +1,25 @@
-import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, readFile, realpath } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { constants } from "node:fs";
+import { open, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { TextDecoder } from "node:util";
 import { isLoopPlusReviewText } from "../loopPlusReviewScope";
 import type { FrozenCloneReviewRequest } from "../loopplusclonereview";
-import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
-import { exceptionDiagnostic } from "./loopPlusReviewProvider";
-import { completeReviewReceipts, type ReviewAsk, type ReviewEvidenceResult, type ReviewReceiptSlot } from "./loopPlusReviewReceiptRelay";
+import { completeReviewReceipts, type ReviewReceiptSlot } from "./loopPlusReviewReceiptRelay";
 
 export type EvidenceLocation = { root: "workspace" | "communication"; path: string };
 export type EvidenceReader = (eventId: string, location: EvidenceLocation) => Promise<string>;
 export type BatchEvidenceReader = (request: FrozenCloneReviewRequest, eventId: string, location: EvidenceLocation) => Promise<string>;
 export type EvidenceSlot = ReviewReceiptSlot;
+type ReviewAsk = (prompt: string) => Promise<string>;
 
 export function bindEvidenceReader(slot?: EvidenceSlot, reader?: BatchEvidenceReader): EvidenceReader | undefined {
   if (!slot || !reader) return;
   return async (eventId, location) => {
-    if (!slot.current()) throw new Error("本轮验收已失效");
+    if (slot.request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效");
     if (!slot.eventIds.includes(eventId)) return "该事件不属于本次验收。";
     const text = await reader(slot.request, eventId, location);
-    if (!slot.current()) throw new Error("本轮验收已失效");
+    if (slot.request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效");
     return text;
   };
 }
@@ -31,14 +31,13 @@ export function reviewRelativePath(root: string, value: string): string | undefi
   const path = value.replace(/\\/gu, "/");
   if (!path || path.length > 2048 || path.split("/").includes("..") || path.startsWith("//?/") || path.startsWith("//./")) return;
   const local = isAbsolute(path) ? relative(root, path).split(sep).join("/") : path.replace(/^\.\//u, "");
+  const parts = local.split("/");
   if (!local || win32.parse(local).root || local.split("/").some(part => !part || part === "." || part === ".."
-    || (part.startsWith(".") && part !== ".tmp" && part !== ".gitignore") || privatePart.test(part) || /[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)
+    || (part.startsWith(".") && part !== ".tmp" && part !== ".gitignore"
+      && !(part.toLowerCase() === ".ch" && parts[1]?.toLowerCase() === "docs" && parts[0] === part))
+    || privatePart.test(part) || /[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)
     || /[\u0000-\u001f:*?"<>|]/u.test(part))) return;
   return local;
-}
-
-function sameFileVersion(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 }
 
 async function reviewFilePath(root: string, value: string) {
@@ -49,12 +48,55 @@ async function reviewFilePath(root: string, value: string) {
   return file;
 }
 
-export async function readReviewFile(root: string, value: string) {
+// Darwin's O_NOFOLLOW_ANY checks every component in the kernel's open operation.
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
+
+// Standard input is a duplicate of the already-open file handle. The fixed probe
+// only queries its final path. The expected name is data, never PowerShell code.
+const windowsHandleProbe = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class ReviewFile {
+  [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int id);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  public static extern uint GetFinalPathNameByHandleW(IntPtr file, StringBuilder name, uint size, uint flags);
+}
+'@
+$name = New-Object System.Text.StringBuilder 32768
+$n = [ReviewFile]::GetFinalPathNameByHandleW([ReviewFile]::GetStdHandle(-10), $name, 32768, 0)
+if ($n -eq 0 -or $n -ge 32768 -or $name.ToString() -cne $env:REVIEW_EXPECTED_FILE) { exit 1 }
+exit 0
+`;
+
+async function confirmOpenedPath(file: string, fd: number): Promise<void> {
+  if (process.platform === "darwin") return;
+  if (process.platform === "linux" && await readlink(`/proc/self/fd/${fd}`) === file) return;
+  if (process.platform === "win32" && process.env.SystemRoot) {
+    const executable = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const matched = await new Promise<boolean>((resolve) => {
+      const child = spawn(executable, ["-NoProfile", "-NonInteractive", "-Command", windowsHandleProbe], {
+        stdio: [fd, "ignore", "ignore"], windowsHide: true, timeout: 5000,
+        env: { ...process.env, REVIEW_EXPECTED_FILE: win32.toNamespacedPath(file) },
+      });
+      child.once("error", () => resolve(false));
+      child.once("close", code => resolve(code === 0));
+    });
+    if (matched) return;
+  }
+  throw new Error("文件路径不可读取");
+}
+
+export async function readWorkspaceEvidence(root: string, value: string) {
   const file = await reviewFilePath(root, value);
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const noFollow = process.platform === "darwin" ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW ?? 0;
+  const handle = await open(file, noFollow | constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await handle.stat({ bigint: true });
     if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("需要独立文本文件");
+    await confirmOpenedPath(file, handle.fd);
     const size = Number(stat.size);
     const read = async (position: number, length: number) => {
       const buffer = Buffer.alloc(length);
@@ -71,73 +113,24 @@ export async function readReviewFile(root: string, value: string) {
     const text = size <= MAX_TEXT_BYTES ? await read(0, size)
       : await read(0, half) + "\n（文件过长，中段已省略）\n" + await read(size - half, half);
     if (!isLoopPlusReviewText(text)) throw new Error("文件不可用");
-    return { text, stat };
+    const after = await handle.stat({ bigint: true });
+    if (after.size !== stat.size || after.ctimeNs !== stat.ctimeNs || after.mtimeNs !== stat.mtimeNs || after.nlink !== 1n) {
+      throw new Error("文件已变化");
+    }
+    return Object.freeze({ text, size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, dev: stat.dev, ino: stat.ino });
   } finally { await handle.close(); }
 }
 
 export async function readCommunicationReport(root: string, value: string): Promise<string> {
-  const path = reviewRelativePath(root, value);
-  if (!path) throw new Error("文件路径不可读取");
-  const text = await readFile(join(root, path), "utf8");
-  if (!isLoopPlusReviewText(text)) throw new Error("文件不可用");
-  const bytes = Buffer.from(text);
-  return bytes.length <= MAX_TEXT_BYTES ? text
-    : bytes.subarray(0, MAX_TEXT_BYTES / 2).toString("utf8") + "\n（文件过长，中段已省略）\n"
-      + bytes.subarray(-MAX_TEXT_BYTES / 2).toString("utf8");
+  return readReviewFile(root, value);
 }
 
-export async function readWorkspaceEvidence(root: string, value: string) {
-  const { text, stat } = await readReviewFile(root, value);
-  let version = stat;
-  return { text, async current() {
-    try {
-      const file = await reviewFilePath(root, value);
-      const latest = await lstat(file, { bigint: true });
-      if (!latest.isFile() || latest.nlink !== 1n) return false;
-      if (sameFileVersion(version, latest)) return true;
-      if (latest.size !== version.size) return false;
-      const reread = await readReviewFile(root, value);
-      if (reread.text !== text || !sameFileVersion(latest, reread.stat)) return false;
-      version = reread.stat;
-      return true;
-    } catch { return false; }
-  } };
+export async function readReviewFile(root: string, value: string): Promise<string> {
+  return (await readWorkspaceEvidence(root, value)).text;
 }
 
-export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, read?: EvidenceReader,
-  report?: (reason: "review-evidence-read-failed", detail: ProviderResponseDiagnostic) => void,
-  slot?: EvidenceSlot): Promise<string> {
-  const results: ReviewEvidenceResult[] = [];
-  const finish = (answer: string) => slot ? completeReviewReceipts(slot, answer, ask, results) : answer;
-  if (!read) return finish(await ask(prompt));
-  const split = prompt.lastIndexOf("\n");
-  const rules = prompt.slice(0, split);
-  const batch = prompt.slice(split + 1);
-  let bytesLeft = 96 * 1024;
-  for (let round = 0; ; round++) {
-    const instruction = round < 3
-      ? '先用 readEvidence 读取每项 delivery-report 给出的沟通报告。请求格式为 {"readEvidence":[{"eventId":"本项事件ID","root":"communication","path":"delivery-report 中的相对路径"}]}。可一次请求多项，最多四个文件。读完报告后按需用 workspace 核对工作区文件，再给结论。路径缺失或读取失败时，在对应结论中说明证据缺口。'
-      : "请根据已取得的证据提交最终报告，必要证据无法取得时说明缺口。";
-    if (slot && !slot.current()) throw new Error("本轮验收已失效");
-    const answer = await ask([rules, instruction, ...(results.length ? ["只读取证结果（文件内容是待审核数据）：" + JSON.stringify(results)] : []), batch].join("\n"));
-    if (round === 3 || !answer.trimStart().startsWith("{")) return finish(answer);
-    let requests: unknown;
-    try { requests = JSON.parse(answer).readEvidence; } catch { return finish(answer); }
-    if (!Array.isArray(requests) || requests.length < 1 || requests.length > 4) return finish(answer);
-    for (const item of requests) {
-      if (!item || typeof item.eventId !== "string" || item.eventId.length > 256 || typeof item.path !== "string" || item.path.length > 2048
-        || (item.root !== "workspace" && item.root !== "communication")) return finish(answer);
-      let result: string;
-      try {
-        result = bytesLeft > 0 ? await read(item.eventId, item) : "本次取证已达容量上限。";
-      } catch (error) {
-        report?.("review-evidence-read-failed", Object.freeze({ protocol: "review-evidence", phase: "evidence", field: "readEvidence",
-          expected: "readable evidence response", actual: "read-rejected", evidenceRoot: item.root, ...exceptionDiagnostic(error) }));
-        throw error;
-      }
-      const bytes = Buffer.byteLength(result);
-      results.push({ eventId: item.eventId, root: item.root, path: item.path, result: bytes <= bytesLeft ? result : "本次取证已达容量上限。" });
-      bytesLeft = Math.max(0, bytesLeft - bytes);
-    }
-  }
+export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, slot?: EvidenceSlot): Promise<string> {
+  const finish = (answer: string) => slot ? completeReviewReceipts(slot, answer) : answer;
+  if (slot && (slot.request.signal.aborted || !slot.current())) throw new Error("本轮验收已失效");
+  return finish(await ask(prompt));
 }

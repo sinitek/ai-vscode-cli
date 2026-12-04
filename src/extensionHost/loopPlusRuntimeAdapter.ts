@@ -20,6 +20,8 @@ import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import type { LoopPlusFinalAssistantHandoff, LoopPlusInteractiveStartupStage, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
 import { captureReviewOutputScope, type LoopPlusReviewScope } from "../loopPlusReviewScope";
+import type { IssueReviewPermit, NativeReviewPermit, NativeReviewTarget } from "./loopPlusReviewPermit";
+import { CloneReviewDiagnostics, loopPlusReviewTaskRef, type ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import { LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID } from "../loopPlusAcceptancePlan";
 import { FirstLoopMainExecution } from "./promptRunHandoff";
 import type { ConfigLockResumeRequest } from "./loopGroupChatPanelCoordinator";
@@ -68,7 +70,7 @@ export type LoopPlusAttemptExecutionLease = { release(): void };
 
 export type LoopPlusRuntimeAdapterDeps = {
   cloneReview?: LoopPlusCloneReviewRuntimeInputs;
-  issueCloneReviewScope?: (taskId: string, target: LoopPlusPromptTarget, scope: LoopPlusReviewScope, signal: AbortSignal) => Promise<void>;
+  prepareReviewPermit?: (task: LoopTaskRecord, target: NativeReviewTarget, scope: LoopPlusReviewScope) => IssueReviewPermit;
   observeNativeCloneReviewCompletion?: (request: LoopPlusAttemptRequest, run: TaskRunRecord) => void;
   revokeCloneReviewScope?: (taskId: string) => void;
   createPerformanceTrace?: typeof createPerformanceTrace;
@@ -83,7 +85,6 @@ export type LoopPlusRuntimeAdapterDeps = {
   ) => Promise<LoopPlusAttemptExecutionLease | null>;
   maxConcurrency?: number;
   getActiveConfigIdForCli?: (cli: LoopPlusPromptTarget["cli"]) => string | null;
-  launchDelayMs?: LoopPlusOrchestrationDeps["launchDelayMs"];
   loadedExtensionInstallPath?: LoopPlusOrchestrationDeps["loadedExtensionInstallPath"];
   decisionSubtaskMax?: LoopPlusOrchestrationDeps["decisionSubtaskMax"];
   delay?: LoopPlusOrchestrationDeps["delay"];
@@ -559,6 +560,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     let runnerActive = false;
     const lostInvocation = new AbortController();
     let interruptedNativeSessionId: string | undefined;
+    let reviewPermit: NativeReviewPermit | undefined;
     if (firstMainExecution) firstMainExecution.claimed = true;
     const invocation = withLoopPlusMainAdmission(request.taskId, deps.readTask, controller.signal, async (task, admission) => {
       if ((!firstMainExecution && task.status !== "running") || task.workspaceKey !== deps.activeWorkspaceKey()
@@ -628,16 +630,15 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           if (aborted || cancelled) {
             return null;
           }
-          if (lostInvocation.signal.aborted && execution.error === lostInvocation.signal.reason
-            && invocation.run?.status === "end" && invocation.content) return invocation.content;
-          throw execution.error;
+          if (!(lostInvocation.signal.aborted && execution.error === lostInvocation.signal.reason
+            && invocation.run?.status === "end" && invocation.content)) throw execution.error;
         }
         if (aborted || cancelled || interruptedNativeSessionId) return null;
         if (!invocation.run) throw loopPlusMainFailure(admission.hasOpened() || invocationStarted || execution.finalHandoff || execution.nativeFinalObserved
           ? "LOOP_PLUS_RUN_UNCONFIRMED" : "LOOP_PLUS_RUN_NOT_STARTED");
         if (invocation.run.status === "error") throw new Error(invocation.run.failureDetail || "本次主任务的 CLI 执行失败。");
         if (invocation.content === null) throw loopPlusMainFailure("LOOP_PLUS_FINAL_UNCONFIRMED");
-        if (promptInput.loopPlusReviewBinding && execution.nativeFinalObserved && execution.completedRun === invocation.run) {
+        if (promptInput.loopPlusReviewBinding && deps.prepareReviewPermit && deps.cloneReview?.readEnabled() !== false) {
           const plan = task.loopPlusAcceptancePlan;
           const planId = plan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID;
           const checks = plan?.checks ?? [];
@@ -645,7 +646,24 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           const scope = original?.planId === planId && original.checks.length === checks.length
             && original.checks.every((value, index) => checks[index] === value)
             ? original : captureReviewOutputScope(checks, planId);
-          if (scope) await deps.issueCloneReviewScope?.(task.id, request.target, scope, controller.signal);
+          const diagnostics = new CloneReviewDiagnostics(deps.cloneReview?.diagnosticSink, task.id);
+          const ref = loopPlusReviewTaskRef(invocation.run.id);
+          const events = request.reviewPermitEventIds ?? [];
+          let reason: NativeReviewPermit["reason"];
+          let issue: IssueReviewPermit | undefined;
+          const sessionId = invocation.run.sessionId;
+          if (!execution.nativeFinalObserved) reason = "permit-native-final-missing";
+          else if (execution.completedRun !== invocation.run) reason = "permit-native-run-missing";
+          else if (!sessionId || request.target.sessionId && request.target.sessionId !== sessionId) reason = "permit-session-changed";
+          else if (!scope) reason = "permit-plan-changed";
+          else {
+            try {
+              issue = deps.prepareReviewPermit(task, { ...request.target, sessionId }, scope);
+              reason = "deferred";
+            } catch { reason = "permit-issue-failed"; }
+          }
+          if (!issue && reason !== "deferred") diagnostics.recordPermit(reason, ref, 0, events);
+          reviewPermit = { ref, reason, issue };
         }
         if (controller.signal.aborted) return null;
         return invocation.content;
@@ -673,6 +691,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     trackExecution(request.taskId, promise);
     return {
       promise,
+      getReviewPermit: () => reviewPermit,
       hasStarted: () => invocationStarted,
       reconcileInactiveRunner: () => {
         if (aborted || lostInvocation.signal.aborted || !runnerActive || (firstMainExecution && !firstMainExecution.admitted)) return;
@@ -756,6 +775,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     // Observation is independent from the business outcome and may reject before a recovery subscriber exists.
     void cleaned.catch(() => undefined);
     function failCleanup(error: unknown): void { cleanupFailed = true; cleanupFailure = error; }
+    let invocationOutcome: LoopPlusAttemptResult["outcome"] | undefined;
     let invocationFinished = false;
     let readInvocationEvidence: (() => ReturnType<typeof readInvocation>) | undefined;
     let tabClosePromise: Promise<void> | null = null;
@@ -852,7 +872,16 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       return result;
     })();
     void promise.then(finishStartup, finishStartup);
-    void promise.then((value) => finishAttempt?.(value.outcome), () => finishAttempt?.("threw"));
+    void promise.then((value) => {
+      if (invocationOutcome !== value.outcome) {
+        deps.log?.("loop-plus-subtask-terminal", {
+          taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId, round: request.round,
+          tabId: subtaskTarget?.tabId, stage, outcome: value.outcome, aborted,
+          reason: cleanupFailed ? "cleanup-failed" : value.reservationUnconfirmed ? "reservation-unconfirmed" : "no-invocation-result",
+        });
+      }
+      finishAttempt?.(value.outcome);
+    }, () => finishAttempt?.("threw"));
     const handle: LoopPlusAttemptHandle = {
       startupFinished,
       promise,
@@ -1149,6 +1178,13 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         run: invocation.run,
         hasFinalResponse: Boolean(invocation.content?.trim()),
       });
+      invocationOutcome = outcome;
+      deps.log?.("loop-plus-subtask-terminal", {
+        taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId, round: request.round,
+        tabId: rootResult.value.target.tabId, sessionId: invocation.run?.sessionId, runId: invocation.run?.id,
+        runStatus: invocation.run?.status ?? "missing", hasFinalResponse: Boolean(invocation.content?.trim()),
+        nativeFinal: rootResult.value.nativeSubtaskFinalObserved === true, thrown: rootResult.value.thrown, aborted, outcome,
+      });
       if (outcome === "completed") {
         if (rootResult.value.nativeSubtaskFinalObserved && rootResult.value.completedRun
           && invocation.run === rootResult.value.completedRun) {
@@ -1187,7 +1223,6 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         cloneReview: deps.cloneReview && bindLoopPlusCloneReviewRuntime(deps.cloneReview),
         onParallelReviewActivityChange: deps.onMainActivityChange,
         maxConcurrency: deps.maxConcurrency,
-        launchDelayMs: deps.launchDelayMs,
         loadedExtensionInstallPath: deps.loadedExtensionInstallPath,
         decisionSubtaskMax: deps.decisionSubtaskMax,
         delay: deps.delay,

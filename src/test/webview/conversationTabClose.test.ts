@@ -11,9 +11,11 @@ function createHarness(activeTabId = "active-tab") {
   const state = { conversationTabs: { activeTabId, tabs }, messages };
   const runtimeMessages = new Map(tabs.map((tab) => [tab.id, [tab.id]]));
   const calls: string[] = [];
+  const diagnostics: Array<{ reason: string; present: boolean }> = [];
   let onMessage!: (event: { data: unknown }) => void;
   const sandbox = vm.createContext({
     state,
+    postTabDiagnostic: (_event: string, _id: string, _tab: unknown, fields: typeof diagnostics[number]) => diagnostics.push(fields),
     window: { addEventListener: (type: string, listener: typeof onMessage) => { if (type === "message") onMessage = listener; } },
     vscode: { postMessage: () => undefined },
     updateAppHeight: () => undefined,
@@ -43,7 +45,7 @@ function createHarness(activeTabId = "active-tab") {
   const close = (tabId: unknown, nextActiveTabId: unknown = "active-tab") => {
     onMessage({ data: { type: "conversationTabClosed", tabId, activeTabId: nextActiveTabId } });
   };
-  return { state, messages, runtimeMessages, calls, close };
+  return { state, messages, runtimeMessages, calls, close, diagnostics };
 }
 
 test("background close only removes its tab and cache without rerendering current messages", () => {
@@ -91,6 +93,8 @@ test("missing fallback uses a remaining tab and never removes the last tab", () 
   env.close("selected-tab");
   env.calls.length = 0;
   env.close("active-tab");
+  assert.deepEqual(env.diagnostics.map(({ reason }) => reason), ["removed", "removed", "last-tab-retained"]);
+  assert.equal(env.diagnostics[2].present, true);
   assert.deepEqual(Array.from(env.state.conversationTabs.tabs, (tab) => tab.id), ["active-tab"]);
   assert.deepEqual(env.calls, []);
 });

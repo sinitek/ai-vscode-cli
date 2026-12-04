@@ -298,8 +298,8 @@ test("rejects a changed effective API key before filling a missing protocol fiel
   const data = await fixture({ keyAfterAuth: "changed-key" });
   try {
     const binding = await resolveCodexReviewProvider({ providerId, configFile: data.configFile, cwd: tmpdir(), env: {}, mayFill: true,
-      expectedProvider: { providerDigest: createHash("sha256").update(JSON.stringify([providerId,
-        "https://api.example.test/v1/responses", null, "responses"])).digest("hex"), apiKey: "previous-key" },
+      expectedProvider: { providerIdentity: JSON.stringify([providerId,
+        "https://api.example.test/v1/responses", null, "responses"]), apiKey: "previous-key" },
       signal: new AbortController().signal, current: () => true, rpc: data.rpc });
     assert.equal(binding, undefined);
     assert.equal(data.writes.length, 0);

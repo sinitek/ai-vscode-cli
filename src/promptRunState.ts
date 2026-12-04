@@ -47,6 +47,11 @@ export type TaskRunRecord = TaskRunDraft & {
   failureDetail?: string;
 };
 
+export function isVibeTaskRunRecord(record: TaskRunRecord): boolean {
+  return !record.taskRole && !record.loopTaskId
+    && record.loopSubtaskId === undefined && record.loopRound === undefined;
+}
+
 export type TaskStore = {
   runs: TaskRunRecord[];
 };

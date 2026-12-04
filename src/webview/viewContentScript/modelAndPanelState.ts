@@ -768,6 +768,18 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         renderConfigOptions();
         syncRunningStateForActiveTab();
         renderConversationTabs();
+        const previousIds = new Set(previousConversationTabs.tabs.map((tab) => tab.id));
+        const currentIds = new Set(nextConversationTabs.tabs.map((tab) => tab.id));
+        for (const tab of previousConversationTabs.tabs) {
+          if ((tab.loopTaskRole === "subtask" || tab.loopSubtaskId) && !currentIds.has(tab.id)) {
+            postTabDiagnostic("subtask-tab-membership", tab.id, tab, { source: "panel-state", present: false });
+          }
+        }
+        for (const tab of nextConversationTabs.tabs) {
+          if ((tab.loopTaskRole === "subtask" || tab.loopSubtaskId) && !previousIds.has(tab.id)) {
+            postTabDiagnostic("subtask-tab-membership", tab.id, tab, { source: "panel-state", present: true });
+          }
+        }
         syncOpenCurrentLoopGroupChatButton();
         renderSessionList();
         renderPromptHistoryList();

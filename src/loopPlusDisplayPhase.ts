@@ -128,7 +128,9 @@ function loopPlusSubtaskStatus(projection: LoopPlusPanelProjection, subtaskId: s
     ? projection.currentReview
     : projection.reviewQueue.find((item) => item.subtaskId === subtaskId);
   if (review) {
-    if (projection.activity === "reviewing" && projection.activeReviewEventIds?.includes(review.eventId)) return "reviewing";
+    if (projection.activeSplitEventId === review.eventId) return "splitting";
+    if (review.waitingSplit) return "waiting_split";
+    if ((projection.activity === "reviewing" || projection.activeSplitEventId) && projection.activeReviewEventIds?.includes(review.eventId)) return "reviewing";
     return "queued_review";
   }
   const running = projection.running.find((item) => item.subtaskId === subtaskId);
@@ -137,8 +139,12 @@ function loopPlusSubtaskStatus(projection: LoopPlusPanelProjection, subtaskId: s
     return running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
   }
   const pending = projection.pending.find((item) => item.subtaskId === subtaskId);
-  if (pending) return "pending";
+  if (pending) return pending.repairing ? "waiting_repair" : "pending";
   const attempts = projection.seenAttempts.filter((item) => item.subtaskId === subtaskId);
+  if (attempts.at(-1)?.splitInto?.length) return "split";
+  if (attempts.at(-1)?.repairDiscarded) return "closed";
+  const splitStatus = attempts.at(-1)?.splitStatus;
+  if (splitStatus) return splitStatus;
   if (attempts.at(-1)?.waitingRepair) return "waiting_repair";
   return resolveLoopPlusTerminalRoster(attempts.map((item) => ({
     attemptId: item.attemptId,

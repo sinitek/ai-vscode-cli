@@ -1,9 +1,11 @@
 import { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
+import { randomUUID } from "node:crypto";
 import { resolveCodexReviewProvider } from "./codexReviewProvider";
 import { CODEX_REVIEW_BINDING_TIMEOUT_MS, CodexReviewBindingTrace } from "./codexReviewBindingTrace";
 import { waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { t } from "../i18n";
 import { freezeCodexRuntimePorts, type CodexRuntimePorts } from "./codexRuntimePorts";
 import {
@@ -40,7 +42,7 @@ import {
   resolveCodexProjectPath,
 } from "./codexRuntimeConfig";
 import { assertCodexRuntimeConfigEvidence, type CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
-import { codexReviewNativeEffort, hashCodexReviewExecutable, type CodexReviewBinding } from "../extensionHost/loopplusclonereviewcodextransport";
+import { codexReviewNativeEffort, readCodexReviewExecutableIdentity, type CodexReviewBinding } from "../extensionHost/loopplusclonereviewcodextransport";
 import type { CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import {
   buildCodexAppServerArgs,
@@ -620,11 +622,16 @@ export class CodexInteractiveRunner {
         return false;
       }
       failure = "launch-unverified";
-      const executableSha256 = await waitForLoopInvocation(trace.measure("executable-hash", () => hashCodexReviewExecutable(context.executable, signal)), signal);
+      const executableIdentity = await waitForLoopInvocation(readCodexReviewExecutableIdentity(context.executable), signal);
+      if (!executableIdentity || !current()) return false;
       if (!current()) return false;
-      this.cloneReviewBinding = Object.freeze({ provider: "openai-api-key", ...provider,
-        executable: context.executable, executableSha256, model: context.model,
-        thinking: context.thinking, mainSessionId: context.threadId });
+      const nextBinding = { provider: "openai-api-key" as const, ...provider, executable: context.executable,
+        executableIdentity, model: context.model, thinking: context.thinking, mainSessionId: context.threadId };
+      const previous = this.cloneReviewBinding;
+      const configurationId = previous && JSON.stringify({ ...previous, configurationId: undefined })
+        === JSON.stringify({ ...nextBinding, configurationId: undefined })
+        ? previous.configurationId : randomUUID();
+      this.cloneReviewBinding = Object.freeze({ ...nextBinding, configurationId });
       return true;
     } catch {
       if (!signal.aborted) reportDiagnostic?.(current() ? failure : "identity-changed");
@@ -888,7 +895,7 @@ export class CodexInteractiveRunner {
     executionObservation?: CodexExecutionObservation,
     originalThreadTurn?: OriginalCodexThreadTurn,
   ): Promise<void> {
-    this.revokeCloneReviewBinding();
+    if (!handlers.loopPlusMain && !handlers.loopPlusReviewBinding) this.revokeCloneReviewBinding();
     if (originalThreadTurn && (this.ownedMode || !originalThreadTurn.threadId || this.options.threadId !== originalThreadTurn.threadId)) {
       throw new Error("Codex 原线程身份不一致，任务未启动。");
     }
@@ -940,6 +947,13 @@ export class CodexInteractiveRunner {
             model: opened.threadOptions.model ?? "", thinking: this.options.thinkingMode,
             nativeEffort: opened.threadOptions.modelReasoningEffort ?? "",
             accountRevision: opened.connection.getReviewAccountRevision() });
+          // A new main turn on the same native route can overlap an existing review, including its binding probe.
+          const previous = this.cloneReviewContext;
+          if (previous?.connection === context.connection && isDeepStrictEqual(previous, context)) {
+            void this.refreshCloneReviewBinding(previous).catch(() => undefined);
+            return;
+          }
+          this.revokeCloneReviewBinding();
           this.cloneReviewContext = context;
           this.runtime.logInfo("codex-clone-review-binding-context", {
             reason: "recorded", usesShell: context.usesShell, executableAbsolute: isAbsolute(context.executable),

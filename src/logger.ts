@@ -98,6 +98,29 @@ export async function logLoopPlusRecoveryDiagnostic(event: string, data: Record<
   await appendLog("INFO", event, fields, true);
 }
 
+/** Bounded correlation data for tracing a tab even when verbose CLI logging is off. */
+export async function logSubtaskTabDiagnostic(phase: string, data: unknown): Promise<void> {
+  if (!data || typeof data !== "object") return;
+  const fields: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(data)) {
+    switch (key) {
+      case "taskId": case "subtaskId": case "attemptId": case "currentAttemptId": case "tabId":
+      case "sessionId": case "runId": case "messageId": case "viewId": case "reason": case "cli":
+      case "runStatus": case "outcome": case "errorCode": case "source": case "stage":
+        if (typeof value === "string" && value.length <= 256 && /^[\p{L}\p{N}_.:#-]+$/u.test(value)) fields[key] = value;
+        break;
+      case "errored": case "hasFinalResponse": case "nativeFinal": case "thrown": case "aborted":
+      case "ready": case "visible": case "present": case "active": case "rendered": case "redBorder":
+        if (typeof value === "boolean") fields[key] = value;
+        break;
+      case "round": case "httpStatus": case "groupIndex":
+        if (typeof value === "number" && Number.isSafeInteger(value)) fields[key] = value;
+        break;
+    }
+  }
+  await appendLog("INFO", "loop-subtask-tab", { phase, ...fields, pid: process.pid }, true);
+}
+
 export async function writePerformanceLog(entry: PerformanceEntry): Promise<void> {
   if (!logsDirPath || !debugLoggingEnabled) return;
   const now = new Date();

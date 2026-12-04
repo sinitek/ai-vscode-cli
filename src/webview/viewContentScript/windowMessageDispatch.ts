@@ -74,36 +74,44 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           }
           if (data.type === "appendMessage") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            const runtimeState = getConversationRuntimeState(eventTabId, { create: false });
+            const runtimeState = getConversationRuntimeState(eventTabId, {
+              create: Boolean(data.message && data.message.vibeTaskCompleted === true),
+            });
+            const vibeCompletionCleared = Boolean(runtimeState && data.message && data.message.role === "user"
+              && runtimeState.vibeTaskCompleted);
             if (runtimeState && data.message && data.message.role === "user") {
               runtimeState.lastRunStatus = "";
               runtimeState.lastRunStatusMessage = "";
+              runtimeState.vibeTaskCompleted = false;
             }
-            syncTabErrorFromMessage(eventTabId, data.message);
+            syncTabErrorFromMessage(eventTabId, data.message, data.type);
             const loopMetaChanged = updateLoopMetaForTabFromMessage(eventTabId, data.message);
-            if (loopMetaChanged) {
-              renderConversationTabs();
-            }
             let statusSummaryUpdated = false;
             if (runtimeState && data.message && data.message.role === "system") {
+              if (data.message.vibeTaskCompleted === true) {
+                runtimeState.vibeTaskCompleted = true;
+              }
               const content = String(data.message.content || "").trim();
               if (isHiddenRetryQueuedMessage(content) && runtimeState.lastRunStatus !== "end") {
-                setTabErrored(eventTabId, true);
+                setTabErrored(eventTabId, true, "retry-queued", data.message);
               }
               if (isHiddenRetryStartedMessage(content)) {
-                setTabErrored(eventTabId, false);
+                setTabErrored(eventTabId, false, "retry-started", data.message);
               }
               if (isRunStatusSummaryText(content)) {
                 runtimeState.lastRunStatusMessage = content;
                 statusSummaryUpdated = true;
               }
             }
+            if (loopMetaChanged || vibeCompletionCleared || data.message?.vibeTaskCompleted === true) {
+              renderConversationTabs();
+            }
             if (data.message && (data.message.role === "assistant" || data.message.role === "trace")
               && String(data.message.content || "").trim()) {
               settlePromptSubmission(eventTabId, null, true);
             }
             if (data.message && data.message.role === "assistant" && String(data.message.content || "").trim()) {
-              setTabErrored(eventTabId, false);
+              setTabErrored(eventTabId, false, "assistant-message", data.message);
             }
             if (!shouldHandleTabScopedEvent(data)) {
               return;
@@ -115,7 +123,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           }
           if (data.type === "replaceMessage") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            syncTabErrorFromMessage(eventTabId, data.message);
+            syncTabErrorFromMessage(eventTabId, data.message, data.type);
             const runtimeState = getConversationRuntimeState(eventTabId, { create: false });
             const replacement = data.message;
             if (runtimeState && replacement && typeof replacement.id === "string") {
@@ -140,7 +148,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
             if (String(data.content || "").trim()) {
               settlePromptSubmission(eventTabId, null, true);
-              setTabErrored(eventTabId, false);
+              setTabErrored(eventTabId, false, data.type, data);
             }
             if (!shouldHandleTabScopedEvent(data)) {
               return;
@@ -165,7 +173,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;
             if (eventTabId && String(data.content || "").trim()) {
               // Hidden-retry may set a tab to errored; once fresh stream output arrives, recover to running/normal state.
-              setTabErrored(eventTabId, false);
+              setTabErrored(eventTabId, false, data.type);
             }
             appendRunRawStream(data.content, data.stream, eventTabId || getActiveConversationTabId());
             if (!shouldHandleTabScopedEvent(data)) {
@@ -177,7 +185,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             if (String(data.content || "").trim()) {
               settlePromptSubmission(eventTabId, null, true);
             }
-            syncTabErrorFromMessage(eventTabId, { role: "trace", content: data.content });
+            syncTabErrorFromMessage(eventTabId, { role: "trace", id: data.id, content: data.content }, data.type);
             if (!shouldHandleTabScopedEvent(data)) {
               return;
             }
@@ -190,6 +198,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;
             const targetTabId = eventTabId || getActiveConversationTabId();
             const runtimeState = getConversationRuntimeState(targetTabId);
+            const vibeCompletionCleared = Boolean(runtimeState?.vibeTaskCompleted && data.status === "start");
             if (runtimeState) {
               runtimeState.lastRunStatus = data.status;
             }
@@ -208,11 +217,12 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
                 runningFlowStoppedTabIds.delete(targetTabId);
               }
               runningTabStartedAtById[targetTabId] = typeof data.startedAt === "number" ? data.startedAt : Date.now();
-              setTabErrored(targetTabId, false);
+              setTabErrored(targetTabId, false, "run-" + data.status);
               resetRunRawStream(targetTabId, { syncOverlay: false });
               updateCurrentRunPrompt(data.prompt, targetTabId);
               if (runtimeState) {
                 runtimeState.lastRunStatusMessage = "";
+                runtimeState.vibeTaskCompleted = false;
                 runtimeState.activeRunActivity = normalizeRunActivity(data.activity);
                 if (runtimeState.activeRunActivity !== "contextCompaction") {
                   runtimeState.tokensInContextWindow = null;
@@ -224,9 +234,9 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             } else {
               settlePromptSubmission(targetTabId, null, true);
               if (data.status === "error") {
-                setTabErrored(targetTabId, true);
+                setTabErrored(targetTabId, true, "run-error", { content: data.message });
               } else {
-                setTabErrored(targetTabId, false);
+                setTabErrored(targetTabId, false, "run-" + data.status);
               }
               if (runtimeState && typeof data.message === "string" && isRunStatusSummaryText(data.message)) {
                 runtimeState.lastRunStatusMessage = data.message.trim();
@@ -297,6 +307,9 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               }
             }
             syncConversationControlsForActiveTab();
+            if (vibeCompletionCleared) {
+              renderConversationTabs();
+            }
             if (typeof syncConversationTabRunningFlowWatch === "function") {
               syncConversationTabRunningFlowWatch();
             }

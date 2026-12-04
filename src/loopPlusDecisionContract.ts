@@ -1,11 +1,12 @@
 import type { LoopPlusDecisionStatus } from "./loopPlusDecision";
 import type { LoopPlusSchedulerView } from "./loopPlusScheduler";
+import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
 
 export type LoopPlusDecisionContractInput = {
   acceptanceEventIds: readonly string[];
   reportEventIds: readonly string[];
   reportOnly?: boolean;
-  allowDispatchBeforeReview?: boolean;
+  allowParallelReview?: boolean;
   view: LoopPlusSchedulerView;
   requiredRepairIds?: readonly string[];
   pendingUserMessages?: readonly string[];
@@ -62,7 +63,7 @@ export function deriveLoopPlusDecisionContract(
       return { statuses: ["blocked", "clarify"], completionEligible: false, availableSlots };
     }
     statuses.push("accept");
-    if (input.allowDispatchBeforeReview && availableSlots > 0) statuses.push("dispatch");
+    if (input.allowParallelReview && input.acceptanceEventIds.length <= CLONE_REVIEW_EVENT_MAX) statuses.push("parallel_review");
   } else {
     const hasInterruptedWork = input.view.running.some(record => input.interruptedSubtaskIds?.includes(record.subtaskId));
     if ((availableSlots > 0 || hasInterruptedWork) && input.view.phase !== "stopped" && input.view.phase !== "completed") statuses.push("dispatch");

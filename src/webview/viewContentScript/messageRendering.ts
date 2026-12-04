@@ -562,14 +562,14 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         return getTracePresentation(message.content || "").type === "error";
       }
 
-      function syncTabErrorFromMessage(tabId, message) {
+      function syncTabErrorFromMessage(tabId, message, source) {
         const runtimeState = getConversationRuntimeState(tabId, { create: false });
         if (
           isErrorMessage(message)
           && !(runtimeState && runtimeState.lastRunStatus === "end")
           && !isConversationTabRunning(getConversationTabSummary(tabId))
         ) {
-          setTabErrored(tabId, true);
+          setTabErrored(tabId, true, source, message);
         }
       }
 
@@ -1585,6 +1585,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function formatConversationTabLabel(tab, baseLabel) {
+        if (tab && tab.loopReview === true) return "🚑 " + baseLabel;
         const meta = getLoopMetaForTabSummary(tab);
         if (meta) {
           if (meta.taskRole === "main") {
@@ -1812,7 +1813,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         return Boolean(tabId && typeof tabId === "string" && erroredTabIds.has(tabId));
       }
 
-      function setTabErrored(tabId, errored) {
+      function setTabErrored(tabId, errored, source, message) {
         if (!tabId || typeof tabId !== "string") {
           return;
         }
@@ -1826,6 +1827,13 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           erroredTabIds.delete(tabId);
         }
         renderConversationTabs();
+        const text = errored && typeof message?.content === "string" ? message.content.slice(0, 1000) : "";
+        const http = /(?:unexpected status|HTTP(?: status)?|status code)\\s*[:=]?\\s*([45]\\d{2})/i.exec(text);
+        const code = /\\b(ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\\b/i.exec(text);
+        postTabDiagnostic("tab-error-state", tabId, getConversationTabSummary(tabId), {
+          source, errored, messageId: message?.id, runStatus: getConversationRuntimeState(tabId, { create: false })?.lastRunStatus,
+          httpStatus: http ? Number(http[1]) : undefined, errorCode: code?.[1]?.toUpperCase(),
+        });
       }
 
       function isHiddenRetryQueuedMessage(content) {
@@ -1864,7 +1872,11 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function syncConversationControlsForActiveTab() {
-        elements.sendPrompt.disabled = isCreatingConversationTab(getActiveConversationTabId());
+        const tabId = getActiveConversationTabId();
+        const reviewing = getConversationTabSummary(tabId)?.loopReview === true;
+        elements.messages?.classList?.toggle("loop-review-messages", reviewing);
+        elements.sendPrompt.disabled = reviewing || isCreatingConversationTab(tabId);
+        elements.promptInput.disabled = reviewing;
         updateQueueIndicator();
         updateRunPromptButton();
         updateRunStreamButton();
@@ -2275,7 +2287,14 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
 
       function applyConversationTabClosed(data, options = {}) {
         const tabs = state.conversationTabs && state.conversationTabs.tabs;
+        const closingTab = Array.isArray(tabs) && tabs.find((tab) => tab.id === data.tabId);
+        const report = (reason, present) => {
+          if (!options.optimistic && typeof data.tabId === "string") {
+            postTabDiagnostic("tab-close-applied", data.tabId, closingTab, { reason, present });
+          }
+        };
         if (!Array.isArray(tabs)) {
+          report("no-tab-state", false);
           return;
         }
         const request = requestedConversationTabCloses.get(data.tabId);
@@ -2290,6 +2309,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
             pruneConversationRuntimeStates(getConversationTabRuntimeIds());
             renderConversationTabs();
           }
+          report(closingTab ? "last-tab-retained" : "already-absent", Boolean(closingTab));
           return;
         }
         const previousActiveTabId = getActiveConversationTabId();
@@ -2302,6 +2322,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           showConversationTabSelection(activeTab);
         }
         renderConversationTabs();
+        report("removed", false);
       }
 
       function renderConversationTabs() {
@@ -2318,7 +2339,10 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           ? state.conversationTabs.tabs
           : [];
         const activeTabId = state.conversationTabs ? state.conversationTabs.activeTabId : null;
-        if (elements.newSession) elements.newSession.disabled = Boolean(pendingConversationCreate);
+        if (elements.newSession) {
+          elements.newSession.setAttribute("aria-disabled", String(Boolean(pendingConversationCreate)));
+          elements.newSession.tabIndex = pendingConversationCreate ? -1 : 0;
+        }
         elements.conversationTabs.innerHTML = "";
         const showTabs = tabs.length > 0;
         elements.conversationTabs.classList.toggle("visible", showTabs);
@@ -2377,12 +2401,16 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           } else if (mainTaskStatus === "completed") {
             tabItem.classList.add("completed");
             tabItem.setAttribute("aria-description", t("conversationTabTaskCompleted"));
+          } else if (getConversationRuntimeState(tab.id, { create: false })?.vibeTaskCompleted === true) {
+            tabItem.classList.add("completed");
+            tabItem.setAttribute("aria-description", t("conversationTabTaskCompleted"));
           } else if (mainTaskStatus === "needs-review") {
             tabItem.classList.add("errored");
             tabItem.setAttribute("aria-description", t("conversationTabTaskBlocked"));
           } else if (isTabErrored(tab.id)) {
             tabItem.classList.add("errored");
           }
+          tabItem.setAttribute("data-conversation-tab-id", tab.id);
           tabItem.setAttribute("role", "tab");
           tabItem.setAttribute("aria-selected", String(isActive));
           tabItem.setAttribute("tabindex", isActive ? "0" : "-1");
@@ -2415,6 +2443,9 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           }
 
           const selectTab = () => {
+            if (tabItem.classList.contains("errored")) {
+              postTabDiagnostic("tab-error-state", tab.id, tab, { source: "select-errored-tab", errored: true, groupIndex });
+            }
             const opensGroupChat = openLoopGroupChatForMainTaskTab(tab);
             if (tab.id !== activeTabId) {
               const selectionRevision = nextConversationTabSelectionRevision();

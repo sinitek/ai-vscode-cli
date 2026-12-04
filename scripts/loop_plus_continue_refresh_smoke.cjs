@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { after, before, test } = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 require("../dist/test/vscodeMock").installVscodeMock();
-const { buildLoopGroupChatPanelHtml, buildLoopGroupChatPanelContentPatch } = require("../dist/webview/loopGroupChatPanel");
+const { LoopGroupChatPanel, buildLoopGroupChatPanelHtml, buildLoopGroupChatPanelContentPatch } = require("../dist/webview/loopGroupChatPanel");
 const { buildLoopGroupChatPanelState } = require("../dist/extensionHost/loopGroupChatPanelCoordinator");
 const { supportsLoopPlusCloneReview } = require("../dist/loopplusclonereview");
 const { createLoopPlusScheduler } = require("../dist/loopPlusScheduler");
@@ -74,6 +74,116 @@ async function openGroupChat(context, initialState = state, viewport) {
   return { page, deliver, refresh, requests, button: page.locator('[data-action="continueTask"]'), dialog: page.locator("#continueDialogBackdrop") };
 }
 
+test("复杂群聊首屏可交互，先显示最近消息，再按原顺序补齐并定位早期验收", async (context) => {
+  const { buildLoopGroupChatAcceptanceMetadata } = require("../dist/loopGroupChatAcceptance");
+  const { buildLoopPlusFinishEventId } = require("../dist/loopPlusScheduler");
+  const seen = { subtaskId: "first", attemptId: "a1", disposition: "reviewed", acceptance: "passed" };
+  const full = {
+    ...state, messageLimit: 90,
+    rounds: [{ key: "main-sub", loopRound: 1, status: "stopped", startedAt: 1,
+      participants: [{ id: "first", role: "subtask", title: "子任务 1：早期任务", status: "completed" }] }],
+    loopPlus: { ...state.loopPlus, seenAttempts: [seen] },
+    chatMarkdown: ["## 补充需求", "保留早期需求", "## 验收结果", "**整体验收结果：✅ 通过**",
+      buildLoopGroupChatAcceptanceMetadata([buildLoopPlusFinishEventId("first", "a1")]),
+      ...Array.from({ length: 140 }, (_, i) => "## 任务事件\n消息 " + i)].join("\n\n"),
+  };
+  const summary = { ...full, historyLoading: true, chatMarkdown: "" };
+  const { page, deliver } = await openGroupChat(context, summary);
+  assert.equal(await page.locator("#groupChatLoading").isVisible(), false);
+  assert.equal(await page.locator("#timelineSlot article").count(), 1);
+  await page.locator('[data-action="continueTask"]').click();
+  assert.equal(await page.locator("#continueDialogBackdrop").isVisible(), true);
+  await page.locator("#continueDialogCancel").click();
+
+  let receive;
+  const sent = [];
+  const native = {
+    webview: { cspSource: "'self'", onDidReceiveMessage: fn => { receive = fn; },
+      postMessage: async message => { sent.push(message); return true; } },
+    onDidDispose: () => {},
+  };
+  const host = new LoopGroupChatPanel({}, { onMessage: () => {} });
+  const opening = host.showLoading(task.id, true, true, native);
+  await receive({ type: "loopGroupChatChat:loadingReady" });
+  await opening;
+  host.update(summary);
+  await receive({ type: "loopGroupChatChat:domReady", generation: 1 });
+  host.update(full);
+  const patch = sent.at(-1);
+  assert.ok(patch.olderMessages > 24);
+  await deliver(patch);
+  assert.equal(await page.locator("#timelineSlot article").count(), 24);
+  assert.match(await page.locator("#timelineSlot article").last().innerText(), /消息 139/);
+  const reading = page.locator("#timelineSlot article").filter({ hasText: "消息 130" });
+  await reading.evaluate(article => article.scrollIntoView({ block: "center" }));
+  const readingTop = await reading.evaluate(article => article.getBoundingClientRect().top);
+  let remaining = patch.olderMessages;
+  let generation = patch.generation;
+  while (remaining > 0) {
+    const request = await page.waitForFunction(([count, version]) => window.posted.find(message =>
+      message.type === "loopGroupChatChat:olderMessages" && message.remaining === count && message.generation === version), [remaining, generation]);
+    await receive(await request.jsonValue());
+    const batch = sent.at(-1);
+    assert.equal(batch.before, remaining);
+    assert.ok(batch.before - batch.remaining > 0 && batch.before - batch.remaining <= 24);
+    remaining = batch.remaining;
+    await deliver(batch);
+    if (generation === patch.generation && batch.before === patch.olderMessages) {
+      assert.ok(Math.abs((await reading.evaluate(article => article.getBoundingClientRect().top)) - readingTop) <= 1);
+      host.update(full);
+      const refreshed = sent.at(-1);
+      await deliver(refreshed);
+      assert.equal(await page.locator("#timelineSlot article").count(), 24);
+      generation = refreshed.generation;
+      remaining = refreshed.olderMessages;
+      await page.locator('[data-action="jumpToAcceptance"]').click();
+    }
+  }
+  const expectedHtml = buildLoopGroupChatPanelContentPatch(full, 2).timelineHtml;
+  const expected = await page.evaluate(html => {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    return [...template.content.querySelectorAll(".message-text")].map(node => node.textContent.trim());
+  }, expectedHtml);
+  const bodies = await page.locator("#timelineSlot .message-text").allTextContents();
+  assert.equal(bodies.length, expected.length);
+  assert.deepEqual(bodies.filter(text => text.trim().startsWith("消息 ")).map(text => text.trim()), expected.filter(text => text.startsWith("消息 ")));
+  assert.ok(bodies.some(text => text.includes("保留早期需求")));
+  await page.waitForFunction(() => document.activeElement?.id.startsWith("loop-plus-acceptance-"));
+  const before = sent.length;
+  await receive({ type: "loopGroupChatChat:olderMessages", generation: 1, remaining: patch.olderMessages });
+  assert.equal(sent.length, before);
+});
+
+test("群聊消息支持整条复制和选区复制", async (context) => {
+  const { page, deliver } = await openGroupChat(context, { ...state, task: { ...task, rootPrompt: "群聊正文可复制。" } });
+  const copyButton = page.locator("#timelineSlot .copy-chat-bubble");
+  await copyButton.click();
+  await page.waitForFunction(() => window.posted.some((message) => message.type === "loopGroupChatChat:copyText"));
+  assert.equal(await page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:copyText").at(-1).text), "群聊正文可复制。");
+
+  await page.locator("#timelineSlot .message-text").first().evaluate((text) => {
+    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+    const node = walker.nextNode();
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, 3);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await deliver(buildLoopGroupChatPanelContentPatch({
+    ...state,
+    task: { ...task, rootPrompt: "刷新后的群聊正文。" },
+  }, 2));
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), "群聊正");
+  await page.keyboard.press("Control+C");
+  await page.waitForFunction(() => window.posted.filter((message) => message.type === "loopGroupChatChat:copyText").length === 2);
+  assert.equal(await page.evaluate(() => window.posted.at(-1).text), "群聊正");
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await page.getByText("刷新后的群聊正文。", { exact: true }).waitFor();
+});
+
 test("waiting for storage is visible while the same reservation is pending", async (context) => {
   const running = [{ subtaskId: "plot", attemptId: "plot-2", title: "绘图", state: "running", waitingForStorage: true }];
   const pending = { ...state, task: { ...task, status: "running" },
@@ -87,7 +197,7 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   const subtasks = ["alpha", "bravo"].map(id => ({ subtaskId: id, attemptId: `${id}-1` }));
   scheduler.dispatch(subtasks);
   for (const attempt of subtasks) scheduler.finish({ ...attempt, outcome: "completed" });
-  const prepared = scheduler.prepareReviewBatch(4, () => true);
+  const prepared = scheduler.prepareReviewBatch(9, true);
   const record = { ...task, status: "running", schedulingMode: "event_driven", workspaceKey: "smoke", createdAt: 1,
     subTasks: subtasks.map(({ subtaskId }) => ({ id: subtaskId, title: subtaskId, status: "completed" })),
     loopPlus: scheduler.snapshot(), rounds: [], communicationDir: "" };
@@ -123,14 +233,14 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   activeReviewEventIds = prepared.items.map(({ eventId }) => eventId);
   parallelReviewPhase = "preparing";
   await update();
-  assert.equal(await reviewTag.textContent(), "准备并行验收 2");
-  assert.equal(await members.getByText("并行验收中", { exact: true }).count(), 0);
+  assert.equal(await reviewTag.textContent(), "并行验收 0");
+  assert.equal(await members.getByText("并行验收", { exact: true }).count(), 0);
 
   parallelReviewPhase = "running";
   await update();
-  assert.match(await activity.textContent(), /^并行验收中/);
-  assert.equal(await reviewTag.textContent(), "并行验收中 2");
-  assert.equal(await members.getByText("并行验收中", { exact: true }).count(), 2);
+  assert.match(await activity.textContent(), /^并行验收/);
+  assert.equal(await reviewTag.textContent(), "并行验收 2");
+  assert.equal(await members.getByText("并行验收", { exact: true }).count(), 2);
   const mainMember = members.filter({ hasText: "主任务" });
   const mainThinking = page.locator('[data-thinking-kind="main"][data-thinking-id="main"]');
   assert.equal(await mainMember.getByText("等待中", { exact: true }).isVisible(), true);
@@ -138,13 +248,19 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   assert.equal(await page.locator("#statusBarSlot, .chat-status-bar").count(), 0);
 
   parallelReviewPhase = "main-verdict";
+  activeReviewEventIds = [];
   await update();
-  assert.equal(await reviewTag.textContent(), "验收回执确认 2");
-  assert.equal(await mainMember.getByText("验收回执确认", { exact: true }).isVisible(), true);
+  assert.equal(await reviewTag.textContent(), "验收中 0");
+  assert.equal(await members.filter({ hasNotText: "主任务" }).getByText("待验收", { exact: true }).count(), 2);
+  activeReviewEventIds = prepared.items.map(({ eventId }) => eventId);
+  await update();
+  assert.equal(await reviewTag.textContent(), "验收中 2");
+  assert.equal(await mainMember.getByText("验收中", { exact: true }).isVisible(), true);
 
   parallelReviewPhase = "fallback";
   await update();
-  assert.equal(await reviewTag.textContent(), "已转普通验收 2");
+  assert.equal(await reviewTag.textContent(), "验收中 2");
+  assert.equal(await members.getByText("验收中", { exact: true }).count(), 3);
 
   parallelReviewPhase = undefined;
   await update();
@@ -152,7 +268,7 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   assert.equal(await reviewTag.textContent(), "验收中 2");
   assert.equal(await mainMember.getByText("验收中", { exact: true }).isVisible(), true);
   assert.equal(await mainThinking.isVisible(), true);
-  assert.equal(await members.getByText("并行验收中", { exact: true }).count(), 0);
+  assert.equal(await members.getByText("并行验收", { exact: true }).count(), 0);
   assert.equal(await capability.count(), 1);
 
   enabled = false;
@@ -230,6 +346,16 @@ for (const [width, colorScheme, badgeBackground, badgeForeground, errorForegroun
     await deliver(buildLoopGroupChatPanelContentPatch(project("repairing"), 5));
     await page.waitForFunction(() => document.querySelector('[data-loop-plus-count="repairing"]')?.textContent === "修复中 1");
     assert.equal(await summary.locator('[data-loop-plus-count="waiting_repair"]').textContent(), "等待返修 0");
+    await deliver(buildLoopGroupChatPanelContentPatch(project("waiting_split"), 6));
+    await page.locator("#rosterPanelSlot").getByText("等待拆分", { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await summary.locator('[data-loop-plus-count="waiting_split"]').textContent(), "等待拆分 1");
+    assert.equal(await summary.locator('[data-loop-plus-count="waiting_repair"]').textContent(), "等待返修 0");
+    await deliver(buildLoopGroupChatPanelContentPatch(project("splitting"), 7));
+    await page.locator("#rosterPanelSlot").getByText("拆分中", { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await summary.locator('[data-loop-plus-count="splitting"]').textContent(), "拆分中 1");
+    assert.equal(await summary.locator('[data-loop-plus-count="waiting_split"]').count(), 0);
+    await deliver(buildLoopGroupChatPanelContentPatch(project("split"), 8));
+    await page.locator("#rosterPanelSlot").getByText("已拆分", { exact: true }).waitFor({ state: "visible" });
     assert.equal(await page.locator("html").getAttribute("data-status-smoke"), "original");
   });
 }
@@ -359,6 +485,40 @@ test("群聊消息更新保留正在操作的模型选择控件", async (context
   await deliver(buildLoopGroupChatPanelContentPatch({ ...initialState, modelSwitch: { fields: [changedField] } }, 3));
   assert.equal(await select.inputValue(), "first");
   assert.equal(await select.evaluate(element => document.activeElement === element), true);
+});
+
+test("继续执行进入禁用、悬停并恢复时使用对应主题色", async (context) => {
+  const { page, button, deliver, requests } = await openGroupChat(context);
+  const background = () => button.evaluate(element => getComputedStyle(element).backgroundColor);
+  for (const [foreground, surface] of [["#cccccc", "#1f1f1f"], ["#3b3b3b", "#ffffff"]]) {
+    const theme = await page.addStyleTag({ content: `:root {
+      --vscode-editor-foreground: ${foreground}; --vscode-editor-background: ${surface};
+      --vscode-button-background: #0078d4; --vscode-button-hoverBackground: #005fb8;
+    }` });
+    await page.mouse.move(0, 0);
+    assert.equal(await background(), "rgb(0, 120, 212)");
+    await button.click();
+    await page.locator("#continueDialogConfirm").click();
+    assert.equal(await button.isDisabled(), true);
+    assert.equal(await button.getAttribute("aria-busy"), "true");
+    const neutral = await button.evaluate(element => {
+      const probe = element.ownerDocument.createElement("span");
+      probe.style.backgroundColor = "color-mix(in srgb, var(--vscode-editor-foreground) 5%, var(--vscode-editor-background))";
+      element.after(probe);
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    });
+    assert.equal(await background(), neutral);
+    await button.hover({ force: true });
+    assert.equal(await background(), neutral);
+    const { requestId } = (await requests()).at(-1);
+    await deliver({ type: "loopGroupChatChat:continueTaskSettled", requestId, canContinue: true });
+    await page.mouse.move(0, 0);
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await background(), "rgb(0, 120, 212)");
+    await theme.evaluate(element => element.remove());
+  }
 });
 
 test("a resumable patch restores a settled button even when the toolbar markup repeats", async (context) => {

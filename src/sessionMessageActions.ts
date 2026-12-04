@@ -298,6 +298,10 @@ async function executeSendPromptMessage(
     : null;
   const requestedTab = requestedTabId ? deps.getConversationTabById(requestedTabId) : null;
   const targetTab = requestedTab ?? deps.getActiveConversationTab();
+  if (targetTab?.loopReview) {
+    deps.showWebviewError("并行验收", "请在主任务标签中发送消息。");
+    return;
+  }
   const promptTargetTabId = targetTab?.id ?? requestedTabId ?? deps.getActiveConversationTabId();
   const currentCli = deps.getCurrentCli();
   const targetCli = targetTab?.cli ?? (deps.isCliName(message.cli ?? "") ? message.cli : currentCli) ?? currentCli;

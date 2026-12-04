@@ -13,6 +13,7 @@ import { writeLoopPlusDecisionReceipt } from "./loopPlusDecisionReceipt";
 import { isDeepStrictEqual } from "util";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "./loopProgressEstimate";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
+import { CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "./loopplusclonereview";
 import {
   deriveLoopPlusAcceptanceItemPassed,
   getLoopPlusAdditionalAcceptanceCriteria,
@@ -42,6 +43,8 @@ import { DEBUG_LOGGING_DEFAULT, readToolSettings } from "./toolSettings";
 import { LOOP_PLUS_TASK_TYPES, type LoopPlusTaskType } from "./loopTaskStore";
 import {
   requiresLoopPlusRepairAnalysis,
+  requiresLoopPlusRepairSplit,
+  LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION,
   validateLoopPlusReviewHistory,
   type LoopPlusReviewHistory,
 } from "./loopPlusRepairAnalysis";
@@ -88,6 +91,7 @@ export type LoopPlusDecisionHelperContext = {
   waitingRepairs?: LoopPlusWaitingRepairs;
   acceptancePlanKeys: string[];
   allowDirectCompletion: boolean;
+  allowParallelReview?: boolean;
   requireAcceptanceFeedback?: boolean;
   acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   requireProgressPercent?: boolean;
@@ -106,6 +110,7 @@ const CONTROLS_TEXT = "对开放任务填写 close 或 reprompt。中断时用 r
 const STATUS_FIELDS: Record<LoopPlusDecisionStatus, readonly string[]> = {
   dispatch: ["subtasks", "repairSubtaskIds", "nextStepPlan", "controls", "reportEventIds", "estimatedRemainingRounds"],
   accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "subtasks", "independentSubtaskIds", "repairSubtaskIds", "remainingGoalAssessment", "nextStepPlan", "controls", "progressEstimate", "progressPercent", "reportEventIds", "estimatedRemainingRounds"],
+  parallel_review: ["reviewEventId", "reviewEventIds", "estimatedRemainingRounds"],
   wait: ["nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
   steer: ["controls", "nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
   blocked: ["blocker", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
@@ -266,6 +271,7 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
   }
   const requireProgressPercent = readOptionalBoolean(value.requireProgressPercent, "context.requireProgressPercent");
   const requireRemainingGoalAssessment = readOptionalBoolean(value.requireRemainingGoalAssessment, "context.requireRemainingGoalAssessment");
+  const allowParallelReview = readOptionalBoolean(value.allowParallelReview, "context.allowParallelReview");
   return {
     v: 1,
     statuses: statuses as LoopPlusDecisionStatus[],
@@ -280,6 +286,7 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
     ...(acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion }),
     ...(requireProgressPercent === undefined ? {} : { requireProgressPercent }),
     ...(requireRemainingGoalAssessment === undefined ? {} : { requireRemainingGoalAssessment }),
+    ...(allowParallelReview === undefined ? {} : { allowParallelReview }),
   };
 }
 
@@ -304,6 +311,7 @@ export function loopPlusHelperParserOptions(context: LoopPlusDecisionHelperConte
       : undefined,
     requireProgressPercent: context.requireProgressPercent,
     requireRemainingGoalAssessment: context.requireRemainingGoalAssessment,
+    allowParallelReview: context.allowParallelReview,
     frozenReviewEventIds: context.reviews.map((review) => review.eventId),
     frozenReviewSubtasks: context.reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
     frozenReviewHistory: context.reviewHistory,
@@ -345,8 +353,10 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
           : `事件 ${review.eventId} 只能填 passed、failed 或 cancelled。` },
         { path: `reviews[${index}].reason`, required: context.requireAcceptanceFeedback === true, description: "填写该事件的验收依据；cancelled 始终必填。" },
         { path: `reviews[${index}].repairGuidance`, required: false, description: priorityPolicy
-          ? "仅最终 verdict 为 failed 时必填：按冻结 outcome 和 high 条件给出失败项、修改方式、可复用证据和复验方法；宿主会自动续接原子任务会话。"
-          : "仅 failed 时必填：精简总结失败项、修改方式、可复用证据和复验方法；宿主会自动续接原子任务会话。" },
+          ? "仅最终 verdict 为 failed 时必填：按冻结 outcome 和 high 条件给出失败项、修改方式、可复用证据和复验方法；宿主按本事件派发返修。"
+          : "仅 failed 时必填：精简总结失败项、修改方式、可复用证据和复验方法；宿主按本事件派发返修。" },
+        ...(requiresLoopPlusRepairSplit(context.reviewHistory?.find(item => item.eventId === review.eventId)?.priorAcceptanceFailures)
+          ? [{ path: `reviews[${index}].repairParts`, required: false, description: LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION }] : []),
         ...(requiresLoopPlusRepairAnalysis(context.reviewHistory?.find(item => item.eventId === review.eventId)?.priorAcceptanceFailures)
           ? [{ path: `reviews[${index}].repairAnalysis`, required: false,
             description: "若最终验收为 failed 则必填对象，含 requirementGap（需求与实际差异及证据）、failedApproach（此前修复方向与失败根因）、verification（具体复验命令或操作及预期结果）。" }]
@@ -371,6 +381,11 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
       compatibilityField(),
       ...reports,
     ];
+  }
+  if (status === "parallel_review") {
+    const eventIds = context.reviews.map(review => review.eventId);
+    return [{ path: eventIds.length === 1 ? "reviewEventId" : "reviewEventIds", required: true,
+      description: `仅选择本轮冻结的并行验收事件，不作验收结论。必须原序原样回填 ${JSON.stringify(eventIds)}。每个 reviewer 最多处理 ${CLONE_REVIEW_EVENTS_PER_SESSION} 项，最多创建 ${CLONE_REVIEW_SESSION_MAX} 个 reviewer。创建失败后主任务自动执行普通验收。` }, ...reports];
   }
   if (status === "dispatch") {
     return [
@@ -420,7 +435,7 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
   }
   if (status === "steer") {
     return [
-      { path: "controls", required: true, description: "填写针对运行中、排队或已中断任务的 close 或 reprompt。中断续跑使用原 ID，填写标题、接续范围和验证方法。" },
+      { path: "controls", required: true, description: CONTROLS_TEXT },
       { path: "nextStepPlan", required: false, description: "可选，含 objective。" },
       compatibilityField(),
       ...reports,
@@ -445,6 +460,8 @@ function acceptFieldsDraft(context: LoopPlusDecisionHelperContext): Record<strin
       reviewEventId: review.eventId,
       acceptance: null,
       reason: "",
+      ...(requiresLoopPlusRepairSplit(context.reviewHistory?.find(item => item.eventId === review.eventId)?.priorAcceptanceFailures)
+        ? { repairParts: [] } : {}),
       ...(requiresLoopPlusRepairAnalysis(context.reviewHistory?.find(item => item.eventId === review.eventId)?.priorAcceptanceFailures)
         ? { repairAnalysis: { ...EMPTY_REPAIR_ANALYSIS } }
         : {}),
@@ -510,6 +527,11 @@ function readBuildFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
     checkEcho(facts.reviewEventIds, eventIds, "fields.reviewEventIds");
     delete facts.reviewEventId;
     delete facts.reviewEventIds;
+  }
+  if (status === "parallel_review") {
+    const eventIds = context.reviews.map(review => review.eventId);
+    checkEcho(facts.reviewEventId, eventIds.length === 1 ? eventIds[0] : undefined, "fields.reviewEventId");
+    checkEcho(facts.reviewEventIds, eventIds.length > 1 ? eventIds : undefined, "fields.reviewEventIds");
   }
   assertSupportedFields(status, facts);
   return facts;
@@ -760,6 +782,7 @@ function buildAccept(context: LoopPlusDecisionHelperContext, fields: Record<stri
     if (raw.repairAnalysis !== undefined && !isDeepStrictEqual(raw.repairAnalysis, EMPTY_REPAIR_ANALYSIS)) {
       review.repairAnalysis = raw.repairAnalysis;
     }
+    if (raw.repairParts !== undefined && !(Array.isArray(raw.repairParts) && !raw.repairParts.length)) review.repairParts = raw.repairParts;
     if (raw.checks !== undefined) review.checks = raw.checks;
     if (raw.acceptancePlanResults !== undefined) review.acceptancePlanResults = raw.acceptancePlanResults;
     const priorityPolicy = usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion);
@@ -848,6 +871,21 @@ function buildAccept(context: LoopPlusDecisionHelperContext, fields: Record<stri
 function buildFromFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDecisionStatus, fields: Record<string, unknown>): Record<string, unknown> {
   let decision: Record<string, unknown>;
   if (status === "accept") decision = buildAccept(context, fields);
+  else if (status === "parallel_review") {
+    if (!context.allowParallelReview || context.reviews.length < 1 || context.reviews.length > CLONE_REVIEW_EVENT_MAX) {
+      fail(REASON.status, [issue("--status", "当前快照未提供可用的并行验收批次。", "改用 accept 并由主任务验收。")]);
+    }
+    const eventIds = context.reviews.map(review => review.eventId);
+    checkEcho(fields.reviewEventId, eventIds.length === 1 ? eventIds[0] : undefined, "fields.reviewEventId");
+    checkEcho(fields.reviewEventIds, eventIds.length > 1 ? eventIds : undefined, "fields.reviewEventIds");
+    if (eventIds.length === 1 ? fields.reviewEventId !== eventIds[0]
+      : !Array.isArray(fields.reviewEventIds) || !isDeepStrictEqual(fields.reviewEventIds, eventIds)) {
+      fail(REASON.missing, [issue("fields.reviewEventIds", "必须回填本轮冻结事件 ID。", `按原序填写 ${JSON.stringify(eventIds)}。`)]);
+    }
+    decision = { status, ...(context.reviews.length === 1
+      ? { reviewEventId: context.reviews[0].eventId }
+      : { reviewEventIds: context.reviews.map(review => review.eventId) }) };
+  }
   else if (status === "dispatch") {
     assertDispatchTasks(fields);
     decision = {

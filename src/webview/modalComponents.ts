@@ -204,11 +204,6 @@ export const DIALOG_SHELL_STYLES = `
         outline: 1px solid var(--vscode-focusBorder);
         outline-offset: 1px;
       }
-      .modal button:disabled,
-      .modal .icon-button:disabled,
-      .modal .action-button:disabled,
-      .dialog .button:disabled,
-      .dialog .icon-button:disabled,
       .dialog-textarea:disabled,
       .modal input:disabled,
       .modal textarea:disabled {
@@ -220,7 +215,6 @@ export const DIALOG_SHELL_STYLES = `
       .dialog .icon-button.is-loading,
       .modal .icon-button.is-loading {
         cursor: wait;
-        opacity: 0.55;
         pointer-events: none;
       }
       .dialog-error,

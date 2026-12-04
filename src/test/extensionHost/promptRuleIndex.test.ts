@@ -52,34 +52,32 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
   }
 });
 
-test("各提示模式的 Loop+ 主任务都能读到待验收积压时暂停和恢复新派发的规则", () => {
+test("各提示模式的 Loop+ 主任务都能读到返修及就绪验收优先于新派发的规则", () => {
   for (const mode of ["indexed", "inline", "full"] as const) {
     configurePromptRuleIndex(root, mode);
     const prompt = buildLoopPlusMainModelPrompt(context());
-    assert.match(rules(prompt), /待验收总数超过 20 个时，暂停派发新子任务/);
-    assert.match(rules(prompt), /降到 5 个或更少时，才恢复正常派发/);
+    assert.match(rules(prompt), /拆分、自动返修、就绪验收、派发新任务/);
+    assert.match(rules(prompt), /就绪验收处理完且有空槽后启动/);
   }
 });
 
-test("混合验收、验收前窗口和新消息使用相同冻结输入", () => {
+test("混合验收和新消息使用相同冻结输入", () => {
   const failed: LoopPlusReviewItem = { eventId: "event-b", attemptId: "attempt-two", subtaskId: "member-b", outcome: "failed", detail: "验证未通过" };
   const input = context({ kind: "review", currentEventId: review.eventId, acceptanceEventIds: [review.eventId, failed.eventId],
     pendingUserMessages: ["新需求"], acceptancePlan: { id: "custom", name: "自定义", systemDefault: false, checks: ["other"], otherText: "必须逐项核对交接负责人" },
     view: { ...context().view, currentReview: review, reviewQueue: [failed], visibleReviewCount: 2, userMessageQueue: ["新需求"] } });
   configurePromptRuleIndex(root, "indexed");
-  for (const open of [false, true]) {
-    const prompt = buildLoopPlusMainModelPrompt({ ...input, allowDispatchBeforeReview: open });
-    const frozen = helpers(prompt);
-    assert.equal(frozen.statuses.includes("dispatch"), open);
-    assert.deepEqual(frozen.reviews.map((item: { eventId: string }) => item.eventId), ["event-a", "event-b"]);
-    for (const id of ["review", "repair"]) assert.ok(prompt.includes(`必读 loop-plus/${id}.md`));
-    assert.match(prompt, /独立交付用 independentSubtaskIds/);
-    assert.match(prompt, /全撤销省略 acceptance 和 acceptancePlanResults/);
-    assert.match(prompt, /inapplicable baseline check, set passed=true and cite the scope evidence/);
-    assert.match(prompt, /failed or unverified applicable check is passed=false/);
-    assert.match(prompt, /必须逐项核对交接负责人/);
-    assert.ok(rules(prompt).length < 8000);
-  }
+  const prompt = buildLoopPlusMainModelPrompt(input);
+  const frozen = helpers(prompt);
+  assert.equal(frozen.statuses.includes("dispatch"), false);
+  assert.deepEqual(frozen.reviews.map((item: { eventId: string }) => item.eventId), ["event-a", "event-b"]);
+  for (const id of ["review", "repair"]) assert.ok(prompt.includes(`必读 loop-plus/${id}.md`));
+  assert.match(prompt, /独立交付用 independentSubtaskIds/);
+  assert.match(prompt, /全撤销省略 acceptance 和 acceptancePlanResults/);
+  assert.match(prompt, /inapplicable baseline check, set passed=true and cite the scope evidence/);
+  assert.match(prompt, /failed or unverified applicable check is passed=false/);
+  assert.match(prompt, /必须逐项核对交接负责人/);
+  assert.ok(rules(prompt).length < 8000);
   const retry = buildLoopPlusMainModelPrompt({ ...input, inlineRules: true });
   assert.match(retry, /批内其他事件的不适用不能抵消失败/);
   assert.ok(retry.includes("LOOP_PLUS_PROTOCOL_EXAMPLE accept"));

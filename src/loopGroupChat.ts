@@ -251,9 +251,9 @@ export function parseLoopGroupChatTranscript(content: string): LoopGroupChatTran
 
 const LOOP_GROUP_CHAT_STARTED_AT_PATTERN = /(?:^|\n)-\s*时间：\s*([^\s]+)/u;
 
-export function latestLoopGroupChatSubtaskStartedAt(content: string): ReadonlyMap<string, number> {
+export function latestLoopGroupChatSubtaskStartedAt(content: string | readonly LoopGroupChatSegment[]): ReadonlyMap<string, number> {
   const latest = new Map<string, number>();
-  for (const segment of parseLoopGroupChatTranscript(content).segments) {
+  for (const segment of typeof content === "string" ? parseLoopGroupChatTranscript(content).segments : content) {
     if (segment.kind !== "subtask-joined") {
       continue;
     }

@@ -1,6 +1,6 @@
 import { buildErrorDetail } from "../errorDisplay";
 import { t } from "../i18n";
-import { logDebug, logError } from "../logger";
+import { logDebug, logError, logSubtaskTabDiagnostic } from "../logger";
 import type { PanelMessageHandlerDeps } from "../sessionMessageHandlers";
 import type { PanelMessageHandlerRegistry } from "../sessionMessageRouter";
 
@@ -54,6 +54,10 @@ export function createDiagnosticsPanelMessageHandlers(
     },
 
     webviewDebug: (message) => {
+      if (message.event === "tab-error-state" || message.event === "tab-close-applied" || message.event === "subtask-tab-membership") {
+        void logSubtaskTabDiagnostic(message.event, message.payload).catch(() => undefined);
+        return;
+      }
       void logDebug("webview-debug", {
         event: message.event,
         payload: message.payload ?? null,

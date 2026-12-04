@@ -1,4 +1,5 @@
 import { CLARIFICATION_DIALOG_STYLES, DIALOG_SHELL_STYLES } from "./modalComponents";
+import { DISABLED_BUTTON_STYLES } from "./viewContentStyles/disabledButtons";
 import { ACCEPTANCE_PLAN_DIALOG_STYLES } from "./viewContentStyles/overlaysModals";
 
 /** 放在通用 Markdown 表格规则之后，避免验收表继续使用宽表横向滚动。 */
@@ -163,11 +164,6 @@ export const LOOP_GROUP_CHAT_PANEL_STYLES = `      :root {
       }
       .button.primary:hover {
         background: var(--vscode-button-hoverBackground);
-      }
-      #continueActionSlot .button:disabled {
-        color: var(--vscode-disabledForeground, var(--vscode-descriptionForeground));
-        background: var(--vscode-button-secondaryBackground);
-        cursor: default;
       }
       .button.danger {
         border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
@@ -380,12 +376,6 @@ ${DIALOG_SHELL_STYLES}
       }
       .ask-chat-dialog .send-icon-button:hover {
         background: var(--vscode-button-hoverBackground);
-      }
-      .ask-chat-dialog .send-icon-button:disabled {
-        background: var(--vscode-button-background);
-        color: var(--vscode-button-foreground);
-        cursor: not-allowed;
-        opacity: 0.6;
       }
       .ask-chat-dialog .stop-button {
         background: var(--vscode-errorForeground);
@@ -732,6 +722,19 @@ ${DIALOG_SHELL_STYLES}
         padding: 8px 10px;
         border-bottom: 1px solid var(--vscode-widget-border);
       }
+      .message-text, .ask-chat-log { -webkit-user-select: text; user-select: text; }
+      .copy-chat-bubble {
+        margin-inline-start: auto;
+        padding: 2px 6px;
+        border: 1px solid transparent;
+        border-radius: 3px;
+        color: var(--vscode-descriptionForeground);
+        background: transparent;
+        font: inherit;
+        cursor: pointer;
+      }
+      .copy-chat-bubble:hover { background: var(--vscode-toolbar-hoverBackground); }
+      .copy-chat-bubble:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
       .speaker {
         font-weight: 600;
         min-width: 0;
@@ -982,4 +985,5 @@ ${DIALOG_SHELL_STYLES}
 
 ${CLARIFICATION_DIALOG_STYLES}
 ${ACCEPTANCE_PLAN_DIALOG_STYLES}
+${DISABLED_BUTTON_STYLES}
 `;

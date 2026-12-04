@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import * as identityCatalog from "../../loopTaskIdentityCatalog";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
+import type { LoopPlusRepairAnalysis } from "../../loopPlusRepairAnalysis";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
 import { withLoopPlusMainAdmission } from "../../extensionHost/loopPlusMainAdmission";
 import { setTimeout as delay } from "node:timers/promises";
@@ -326,7 +327,7 @@ test("an acceptance can return a next-step plan that launches a separate main de
   assert.equal(env.tasks.get(taskId)?.loopPlusNextStepPlan, undefined);
 });
 
-test("dispatches independent work once before reviewing the unchanged frozen batch", async () => {
+test("a premature dispatch retains the frozen event and the accepted follow-up starts once", async () => {
   const env = harness({ maxConcurrency: 1 });
   const run = env.host.tryRun({ displayPrompt: "先派发独立交付再验收" }, env.target, { schedulingMode: "event_driven" });
   const taskId = run.taskId ?? "";
@@ -340,7 +341,7 @@ test("dispatches independent work once before reviewing the unchanged frozen bat
   const frozenEventId = buildLoopPlusFinishEventId("first", firstAttemptId);
   const dispatchFirst = env.mains[1];
   assert.deepEqual(dispatchFirst.request.reviewEventIds, [frozenEventId]);
-  assert.match(dispatchFirst.request.prompt, /One-time dispatch-first check/);
+  assert.doesNotMatch(dispatchFirst.request.prompt, /One-time dispatch-first check/);
   dispatchFirst.resolve(decisionJson({
     status: "dispatch",
     subtasks: [subtask("independent", ["src/independent.ts"])],
@@ -348,15 +349,12 @@ test("dispatches independent work once before reviewing the unchanged frozen bat
   }));
   await flush();
 
-  assert.equal(env.attempts.length, 2);
-  assert.equal(env.attempts[1].request.subtaskId, "independent");
-  assert.deepEqual(env.tasks.get(taskId)?.loopPlusNextStepPlan, { objective: "检查并验收首项冻结批次" });
+  assert.equal(env.attempts.length, 1);
   const review = env.mains[2];
   assert.deepEqual(review.request.reviewEventIds, [frozenEventId]);
-  assert.match(review.request.prompt, /Objective: 检查并验收首项冻结批次/);
-  assert.doesNotMatch(review.request.prompt, /One-time dispatch-first check/);
-  review.resolve(decisionJson({ status: "accept", reviewEventId: frozenEventId, subtasks: [] }));
+  review.resolve(acceptWithIndependentWork([frozenEventId], [subtask("independent", ["src/independent.ts"])]));
   await flush();
+  assert.equal(env.attempts[1].request.subtaskId, "independent");
   assert.equal(env.tasks.get(taskId)?.loopPlusNextStepPlan, undefined);
   assert.equal(env.tasks.get(taskId)?.status, "running");
 
@@ -385,7 +383,7 @@ test("protocol miss logs the host dispatch window, not the presence of an accept
   assert.equal(env.attempts.length, 1);
   assert.equal(env.acceptanceFeedback.length, 0);
   assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).currentReview?.eventId, eventId);
-  assert.equal((env.logs.find((item) => item.event === "loop-plus-protocol-miss")?.payload as { dispatchWindow?: string }).dispatchWindow, "open");
+  assert.equal((env.logs.find((item) => item.event === "loop-plus-protocol-miss")?.payload as { dispatchWindow?: string }).dispatchWindow, "closed");
   const retry = env.mains[2];
   assert.deepEqual(retry.request.reviewEventIds, [eventId]);
   assert.doesNotMatch(retry.request.prompt, /One-time dispatch-first check/);
@@ -398,7 +396,7 @@ test("protocol miss logs the host dispatch window, not the presence of an accept
   assert.equal(env.attempts.length, 1);
   assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).pending, []);
   assert.deepEqual(env.logs.filter((item) => item.event === "loop-plus-protocol-miss")
-    .map((item) => (item.payload as { dispatchWindow: string }).dispatchWindow), ["open", "closed"]);
+    .map((item) => (item.payload as { dispatchWindow: string }).dispatchWindow), ["closed", "closed"]);
   assert.deepEqual(env.mains[3].request.reviewEventIds, [eventId]);
   assert.match(env.mains[3].request.prompt, /state\.review_batch_open\.dispatch_forbidden/);
   env.mains[3].resolve(decisionJson({ status: "accept", reviewEventId: eventId,
@@ -1489,6 +1487,7 @@ function harness(options: {
   now?: () => number;
   deferMainAbort?: boolean;
   deferAttemptAbort?: boolean;
+  startupFinished?: (request: LoopPlusAttemptRequest) => Promise<void>;
   throwOnStart?: boolean | ((request: LoopPlusAttemptRequest) => boolean);
   prepareCommunication?: LoopPlusOrchestrationDeps["prepareCommunication"];
   writeReviewReport?: LoopPlusOrchestrationDeps["writeReviewReport"];
@@ -1605,6 +1604,7 @@ function harness(options: {
       }
       mains.push(call);
       return {
+        hasStarted: () => true,
         promise: gate.promise.finally(() => {
           activeMains -= 1;
         }),
@@ -1624,6 +1624,7 @@ function harness(options: {
       const gate = deferred<LoopPlusAttemptResult>();
       attempts.push({ request, resolve: gate.resolve });
       return {
+        startupFinished: options.startupFinished?.(request),
         promise: gate.promise,
         onCompleted: options.onAttemptCompleted,
         isActive: options.isAttemptActive ? () => options.isAttemptActive!(request) : undefined,
@@ -4069,35 +4070,33 @@ test("Loop+ commits only progress earned by the frozen review and re-estimates o
   }
 });
 
-test("after four failed acceptances the next review requires diagnosis and sends it only with that repair report", { timeout: 5000 }, async () => {
+test("after the first failed acceptance the next review requires diagnosis and sends it only with that repair report", { timeout: 5000 }, async () => {
   const reports = new Map<string, string>();
   const env = harness({ writeReviewReport: (_taskId, eventId, body) => {
     reports.set(eventId, body);
     return `/reviews/${eventId}.md`;
   } });
-  const task = finishedReviewTask("fifth-acceptance-diagnosis", 1);
+  const task = finishedReviewTask("second-acceptance-diagnosis", 1);
   const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
   const subtaskId = "finished-0";
-  for (let failure = 1; failure <= 4; failure += 1) {
-    scheduler.claimNextReview();
-    const event = scheduler.snapshot().currentReview!;
-    assert.equal(event.subtaskId, subtaskId);
-    assert.equal(scheduler.submitReviewBatch([event.eventId], [
-      loopPlusReviewVerdictFixture(event.eventId, "failed", `第${failure}次未满足空输入要求`),
-    ]).ok, true);
-    const attemptId = `repair-${failure}`;
-    scheduler.dispatch([{ subtaskId, attemptId, writeFiles: ["src/empty-input.ts"] }]);
-    scheduler.finish({ subtaskId, attemptId, outcome: "completed", detail: `第${failure}轮返工仍遗漏空输入` });
-  }
+  scheduler.claimNextReview();
+  const event = scheduler.snapshot().currentReview!;
+  assert.equal(event.subtaskId, subtaskId);
+  assert.equal(scheduler.submitReviewBatch([event.eventId], [
+    loopPlusReviewVerdictFixture(event.eventId, "failed", "首次未满足空输入要求"),
+  ]).ok, true);
+  const attemptId = "repair-1";
+  scheduler.dispatch([{ subtaskId, attemptId, writeFiles: ["src/empty-input.ts"] }]);
+  scheduler.finish({ subtaskId, attemptId, outcome: "completed", detail: "首轮返工仍遗漏空输入" });
   task.loopPlus = scheduler.snapshot();
   env.tasks.set(task.id, task);
   const run = env.host.tryRun({ displayPrompt: "继续验收" }, env.target, { resumeTaskId: task.id, resumeRequested: true });
   try {
     await flush();
     const review = env.mains[0];
-    assert.match(review.request.prompt, /priorAcceptanceFailures":4/u);
+    assert.match(review.request.prompt, /priorAcceptanceFailures":1/u);
     assert.match(review.request.prompt, /需求理解与证据/u);
-    assert.match(review.request.prompt, /第4次未满足空输入要求/u);
+    assert.match(review.request.prompt, /首次未满足空输入要求/u);
     const eventId = review.request.reviewEventIds![0];
     review.resolve(decisionJson({
       status: "accept",
@@ -4111,7 +4110,7 @@ test("after four failed acceptances the next review requires diagnosis and sends
         repairGuidance: "在结果转换入口先将 null 归一化为空数组，保留非空输入的现有转换顺序，再运行空输入和普通输入回归。",
         repairAnalysis: {
           requirementGap: "派发要求 null 和空列表均返回空集合；当前 null 输入在转换调用处抛 TypeError，工作区产物已复现。",
-          failedApproach: "前四轮都只在调用侧增加局部判空，却漏改共享转换入口。该调用链存在两个入口，逐个加判空无法覆盖内部复用路径。",
+          failedApproach: "上轮只在调用侧增加局部判空，却漏改共享转换入口。该调用链存在两个入口，逐个加判空无法覆盖内部复用路径。",
           verification: "运行 npm test -- empty-input；分别传 null、[] 和 [1]，预期为 []、[] 和 [1]，三项均通过。",
         },
         checks: loopPlusAcceptanceChecksFixture({
@@ -4188,7 +4187,10 @@ test("旧版 Loop+ 同批待验收，自动返工只发个人报告且再次失�
     first.resolve({ outcome: "completed", detail: "第一次修改" });
     await flush();
     const latestId = buildLoopPlusFinishEventId(first.request.subtaskId, first.request.attemptId);
-    env.mains[1].resolve(decisionJson({ status: "accept", reviewEventId: latestId, reviews: [verdict(latestId, "再次失败")] }));
+    env.mains[1].resolve(decisionJson({ status: "accept", reviewEventId: latestId, reviews: [{
+      ...verdict(latestId, "再次失败"), repairAnalysis: { requirementGap: "性能检查仍未达标",
+        failedApproach: "首次修改未覆盖慢路径", verification: "用同一输入复测慢路径耗时并核对性能要求" },
+    }] }));
     await flush();
     assert.equal(env.attempts.length, 3);
     assert.ok(env.attempts[2].request.modelPrompt.includes(`/reviews/${latestId}.md`));
@@ -4206,11 +4208,11 @@ test("连续改派交付最新指令与本子任务最近的个人报告，复�
   const run = env.host.tryRun({ displayPrompt: "继续" }, env.target, { resumeTaskId: task.id, resumeRequested: true });
   try {
     await flush();
-    const rejectDelivery = async () => {
+    const rejectDelivery = async (repairAnalysis?: LoopPlusRepairAnalysis) => {
       const main = env.mains.at(-1)!;
       const [eventId] = main.request.reviewEventIds!;
       main.resolve(decisionJson({ status: "accept", reviewEventId: eventId, reviews: [{
-        reviewEventId: eventId, acceptance: "failed", reason: "入口用例失败", repairGuidance: "修复入口并复验。",
+        reviewEventId: eventId, acceptance: "failed", reason: "入口用例失败", repairGuidance: "修复入口并复验。", repairAnalysis,
       }] }));
       await flush();
       return `/reviews/${eventId}.md`;
@@ -4234,7 +4236,8 @@ test("连续改派交付最新指令与本子任务最近的个人报告，复�
     }
     env.attempts.at(-1)!.resolve({ outcome: "completed", detail: "已按新范围交付" });
     await flush();
-    const latestReport = await rejectDelivery();
+    const latestReport = await rejectDelivery({ requirementGap: "主入口验证仍失败",
+      failedApproach: "此前修改只覆盖备用入口", verification: "运行主入口用例，核对正常返回" });
     assert.notEqual(latestReport, firstReport);
     const latest = await redirect("复验最新一次交付");
     for (const prompt of [latest.prompt, latest.modelPrompt, latest.freshSessionModelPrompt ?? latest.modelPrompt]) {
@@ -4371,11 +4374,7 @@ test("reviews a restored backlog in FIFO batches of at most four and completes w
       const main = env.mains.at(-1)!;
       const expected = allIds.slice(confirmed, confirmed + count);
       assert.equal(main.request.kind, "review");
-      if (reload && confirmed === 4) {
-        assert.doesNotMatch(main.request.prompt, /One-time dispatch-first check/);
-      } else if (!reload && confirmed === 4) {
-        assert.match(main.request.prompt, /One-time dispatch-first check/);
-      }
+      assert.doesNotMatch(main.request.prompt, /One-time dispatch-first check/);
       assert.deepEqual(main.request.reviewEventIds, expected);
       assert.deepEqual(host.getActiveReviewEventIds(task.id), expected);
       assert.equal(snapshotOf(env.tasks.get(task.id)).reviewQueue.length, 8 - confirmed - 1,
@@ -4405,7 +4404,7 @@ test("reviews a restored backlog in FIFO batches of at most four and completes w
   }
 });
 
-test("rejects confirmation beyond four and fills configured slots before reviewing the remaining FIFO", async () => {
+test("rejects confirmation beyond four, starts repairs first and releases independent tasks after the remaining FIFO", async () => {
   const env = harness();
   const task = finishedReviewTask("bounded-refill", 5);
   env.tasks.set(task.id, task);
@@ -4432,12 +4431,14 @@ test("rejects confirmation beyond four and fills configured slots before reviewi
   }));
   await flush();
   const snapshot = snapshotOf(env.tasks.get(task.id));
-  assert.equal(snapshot.running.length, 6, "review batch size does not limit dispatch or runtime capacity");
-  assert.deepEqual(env.attempts.map((item) => item.request.subtaskId), ["finished-0", ...deliveries.map((item) => item.id)]);
+  assert.deepEqual(snapshot.running.map(item => item.subtaskId), ["finished-0"]);
+  assert.deepEqual(snapshot.pending.map(item => item.subtaskId), deliveries.map(item => item.id));
   assert.equal(env.attempts[0].request.continueFromSubtaskId, "finished-0");
-  assert.equal(env.attempts.slice(1).every((item) => item.request.continueFromSubtaskId === undefined), true);
-  assert.deepEqual(env.mains.at(-1)!.request.reviewEventIds, allIds.slice(4));
   assert.deepEqual(env.host.getActiveReviewEventIds(task.id), allIds.slice(4));
+  env.mains.at(-1)!.resolve(acceptWithIndependentWork(allIds.slice(4), []));
+  await flush();
+  assert.deepEqual(env.attempts.map(item => item.request.subtaskId), ["finished-0", ...deliveries.map(item => item.id)]);
+  assert.equal(env.attempts.slice(1).every(item => item.request.continueFromSubtaskId === undefined), true);
   assert.equal(env.tasks.get(task.id)?.status, "running");
   assert.equal(env.logs.filter((item) => item.event === "loop-plus-protocol-miss").length, 1);
   env.host.stopParent(task.id);
@@ -4595,6 +4596,77 @@ test("accept repairs the original member beside independent remaining-goal deliv
   }
   assert.equal(env.tasks.get(taskId)?.status, "completed");
   assert.equal(env.messages.includes("loop-plus-protocol-paused"), false);
+  await run.done;
+});
+
+test("a ten-slot scheduler starts the repair and runnable independent work without waiting below capacity", async () => {
+  const env = harness({ maxConcurrency: 10 });
+  const run = env.host.tryRun({ displayPrompt: "修复验收缺口并完成其余独立交付" }, env.target, { schedulingMode: "event_driven" });
+  const taskId = run.taskId ?? "";
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: Array.from({ length: 6 }, (_, index) =>
+    subtask(index === 0 ? "original" : `in-flight-${index}`, [`src/in-flight-${index}.ts`])) }));
+  await flush();
+  assert.equal(snapshotOf(env.tasks.get(taskId)).running.length, 6);
+
+  env.attempts[0].resolve({ outcome: "completed", detail: "验收发现校验遗漏" });
+  await flush();
+  const review = env.mains[1];
+  review.resolve(decisionJson({
+    status: "accept", reviewEventId: review.request.reviewEventId,
+    reviews: [{ reviewEventId: review.request.reviewEventId, acceptance: "failed", reason: "校验分支遗漏",
+      repairGuidance: "补齐输入校验分支并重跑相关回归。" }],
+    subtasks: [subtask("feature-a", ["src/feature-a.ts"]), subtask("feature-b", ["src/feature-b.ts"])],
+    independentSubtaskIds: ["feature-a", "feature-b"],
+    acceptance: { passed: false, checks: loopPlusAcceptanceChecksFixture().map((check) => ({ ...check, passed: false })) },
+  }));
+  await flush();
+
+  const snapshot = snapshotOf(env.tasks.get(taskId));
+  assert.deepEqual(env.attempts.slice(6).map((item) => item.request.subtaskId), ["original", "feature-a", "feature-b"]);
+  assert.equal(snapshot.running.length, 8, "the repair and two runnable deliveries start while two of ten slots remain free");
+  assert.deepEqual(snapshot.pending, [], "all work accepted in this decision starts without waiting for a later review batch");
+  assert.equal(snapshot.seenAttempts[0].acceptance, "failed");
+  assert.equal(env.tasks.get(taskId)?.status, "running");
+
+  env.host.stopParent(taskId);
+  await run.done;
+});
+
+test("failed main acceptance starts its repair while write-conflict-blocked work remains pending", async () => {
+  const env = harness({ maxConcurrency: 10, decisionSubtaskMax: () => 11 });
+  const run = env.host.tryRun({ displayPrompt: "修复校验缺口" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [
+    subtask("source", ["src/source.ts"]),
+    ...Array.from({ length: 7 }, (_, index) => subtask(`active-${index}`,
+      [index === 0 ? "src/shared.ts" : `src/active-${index}.ts`])),
+    subtask("blocked", ["src/shared.ts"]),
+    subtask("active-7", ["src/active-7.ts"]),
+    subtask("active-8", ["src/active-8.ts"]),
+  ] }));
+  await flush();
+  const taskId = run.taskId!;
+  assert.equal(snapshotOf(env.tasks.get(taskId)).running.length, 10);
+  assert.deepEqual(snapshotOf(env.tasks.get(taskId)).pending.map(item => item.subtaskId), ["blocked"]);
+  const original = env.attempts.find(item => item.request.subtaskId === "source")!;
+  original.resolve({ outcome: "completed", detail: "原交付" });
+  await flush();
+  const review = env.mains[1];
+  const eventId = review.request.reviewEventIds![0];
+  review.resolve(decisionJson({ status: "accept", reviewEventIds: [eventId], reviews: [
+    { reviewEventId: eventId, acceptance: "failed", reason: "校验缺口", repairGuidance: "修复校验缺口并执行针对性复验。" },
+  ], subtasks: [subtask("blocked", ["src/shared.ts"])], independentSubtaskIds: ["blocked"] }));
+  await flush();
+
+  const persisted = snapshotOf(env.tasks.get(taskId));
+  assert.equal(persisted.running.length, 10, "the repair takes the slot freed by the original completion");
+  assert.deepEqual(persisted.pending.map(item => item.subtaskId), ["blocked"]);
+  const repairs = env.attempts.filter(item => item.request.subtaskId === "source");
+  assert.equal(repairs.length, 2, "the same-ID repair starts once beside existing work");
+  assert.equal(persisted.seenAttempts.filter(item => item.repairOfAttemptId === original.request.attemptId).length, 1);
+
+  env.host.stopParent(taskId);
   await run.done;
 });
 
@@ -5661,7 +5733,7 @@ test("keeps the running task meta when a same-id dispatch is rejected", async ()
     fieldPath: "subtasks",
     protocolFailureCount: 1,
     recoveryStage: "continuation_requested",
-    dispatchWindow: "open",
+    dispatchWindow: "closed",
     decisionStatus: "accept",
     collisionCounts: { active_subtask: 1, duplicate_subtask: 0 },
   });
@@ -5849,7 +5921,7 @@ test("counts one active collision and one same-batch duplicate without replaying
   }
 });
 
-async function openDispatchFirstReview(env: ReturnType<typeof harness>, subtasks: LoopSubtaskDecision[]) {
+async function openFrozenReview(env: ReturnType<typeof harness>, subtasks: LoopSubtaskDecision[]) {
   const run = env.host.tryRun({ displayPrompt: "先派发再验收" }, env.target, { schedulingMode: "event_driven" });
   const taskId = run.taskId ?? "";
   await flush();
@@ -5861,7 +5933,7 @@ async function openDispatchFirstReview(env: ReturnType<typeof harness>, subtasks
   await flush();
   const review = env.mains.at(-1)!;
   assert.equal(review.request.kind, "review");
-  assert.match(review.request.prompt, /One-time dispatch-first check/);
+  assert.doesNotMatch(review.request.prompt, /One-time dispatch-first check/);
   return { run, taskId, review };
 }
 
@@ -5869,152 +5941,7 @@ function rejectionPayloadText(env: ReturnType<typeof harness>): string {
   return JSON.stringify(env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected").map((item) => item.payload));
 }
 
-test("logs one redacted summary when the temporary scheduler preview rejects", async () => {
-  const env = harness();
-  const opened = await openDispatchFirstReview(env, [subtask("first", ["src/first.ts"])]);
-  const { run, taskId, review } = opened;
-  assert.equal(env.attempts[0].request.attemptId, "lp1-first");
-  assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected").length, 0);
-  const before = JSON.stringify(snapshotOf(env.tasks.get(taskId)));
-  const secretId = "preview-secret-child";
-  const secretDependency = "missing-preview-secret";
-  const secretFile = "src/preview-secret-evil.ts";
-  review.resolve(decisionJson({
-    status: "dispatch",
-    subtasks: [{
-      ...subtask(secretId, [secretFile]),
-      dependsOn: [secretDependency],
-      prompt: `${longPrompt(secretId, [secretFile])} PROMPT_PREVIEW_SECRET`,
-    }],
-    nextStepPlan: { objective: "预检拒绝后保持冻结批次" },
-  }));
-  await flush();
-  const rejections = env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected");
-  assert.equal(rejections.length, 1);
-  assert.deepEqual(rejections[0]?.payload, {
-    rejectedCount: 1,
-    reasonCounts: { invalid_dependencies: 1 },
-  });
-  const text = rejectionPayloadText(env);
-  assert.equal(text.includes(secretId), false);
-  assert.equal(text.includes(secretDependency), false);
-  assert.equal(text.includes(secretFile), false);
-  assert.equal(text.includes("PROMPT_PREVIEW_SECRET"), false);
-  assert.equal(text.includes(taskId), false);
-  assert.equal(text.includes("lp2-"), false);
-  assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatched").length, 1);
-  assert.equal(JSON.stringify(snapshotOf(env.tasks.get(taskId))), before);
-  assert.equal(env.tasks.get(taskId)?.status, "running");
-  assert.equal(env.tasks.get(taskId)?.loopPlusNextStepPlan, undefined);
-  assert.equal(env.attempts.length, 1);
-  assert.equal(env.tasks.get(taskId)?.subTasks.some((item) => item.id === secretId), false);
-  const miss = env.logs.filter((item) => item.event === "loop-plus-protocol-miss");
-  assert.equal(miss.length, 1);
-  assert.equal((miss[0]?.payload as { reasonCode?: string }).reasonCode, "state.dispatch_window.preflight_failed");
-  assert.equal((miss[0]?.payload as { dispatchWindow?: string }).dispatchWindow, "open");
-  const retry = env.mains.at(-1)!;
-  assert.notEqual(retry, review);
-  const eventIds = retry.request.reviewEventIds ?? [retry.request.reviewEventId ?? ""];
-  retry.resolve(acceptWithIndependentWork(eventIds, [subtask("preview-ok", ["src/preview-ok.ts"])]));
-  await flush();
-  assert.equal(env.attempts.at(-1)?.request.attemptId, "lp2-preview-ok");
-  assert.equal(env.attempts.at(-1)?.request.subtaskId, "preview-ok");
-  assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected").length, 1);
-  assert.equal(env.tasks.get(taskId)?.status, "running");
-  env.host.stopParent(taskId);
-  await run.done;
-});
-
-test("logs one redacted summary when the live scheduler rejects and rolls back", async () => {
-  const schedulerModule = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
-  const originalCreate = schedulerModule.createLoopPlusScheduler;
-  let armed = false;
-  let scriptedCalls = 0;
-  schedulerModule.createLoopPlusScheduler = (options) => {
-    const scheduler = originalCreate(options);
-    const dispatch = scheduler.dispatch.bind(scheduler);
-    scheduler.dispatch = (specs, dispatchOptions) => {
-      if (!armed) return dispatch(specs, dispatchOptions);
-      scriptedCalls += 1;
-      if (scriptedCalls !== 2) return dispatch(specs, dispatchOptions);
-      const idleView = dispatch([], { deferPromotion: true }).view;
-      const list = Array.isArray(specs) ? specs : [];
-      return {
-        decisions: [],
-        started: [],
-        view: idleView,
-        rejected: list.map((spec) => {
-          const record = spec && typeof spec === "object" ? spec as { subtaskId?: unknown; attemptId?: unknown } : {};
-          return {
-            subtaskId: typeof record.subtaskId === "string" ? record.subtaskId : "secret-subtask",
-            attemptId: typeof record.attemptId === "string" ? record.attemptId : "secret-attempt",
-            reason: "active_subtask" as const,
-            detail: "PROMPT_LIVE_SECRET /tmp/live-secret/src/evil.ts",
-          };
-        }),
-      };
-    };
-    return scheduler;
-  };
-  const env = harness();
-  try {
-    const { run, taskId, review } = await openDispatchFirstReview(env, [subtask("first", ["src/first.ts"])]);
-    assert.equal(env.attempts[0].request.attemptId, "lp1-first");
-    assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected").length, 0);
-    const before = JSON.stringify(snapshotOf(env.tasks.get(taskId)));
-    const secretId = "live-secret-child";
-    const secretFile = "src/live-secret-evil.ts";
-    armed = true;
-    scriptedCalls = 0;
-    review.resolve(decisionJson({
-      status: "dispatch",
-      subtasks: [{
-        ...subtask(secretId, [secretFile]),
-        prompt: `${longPrompt(secretId, [secretFile])} PROMPT_LIVE_SECRET`,
-      }],
-      nextStepPlan: { objective: "真实调度拒绝后回滚" },
-    }));
-    await flush();
-    armed = false;
-    assert.equal(scriptedCalls, 2);
-    const rejections = env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected");
-    assert.equal(rejections.length, 1);
-    assert.deepEqual(rejections[0]?.payload, {
-      rejectedCount: 1,
-      reasonCounts: { active_subtask: 1 },
-    });
-    const text = rejectionPayloadText(env);
-    assert.equal(text.includes(secretId), false);
-    assert.equal(text.includes(secretFile), false);
-    assert.equal(text.includes("PROMPT_LIVE_SECRET"), false);
-    assert.equal(text.includes("/tmp/live-secret"), false);
-    assert.equal(text.includes(taskId), false);
-    assert.equal(text.includes("lp2-"), false);
-    assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatched").length, 1);
-    assert.equal(JSON.stringify(snapshotOf(env.tasks.get(taskId))), before);
-    assert.equal(env.tasks.get(taskId)?.status, "running");
-    assert.equal(env.tasks.get(taskId)?.loopPlusNextStepPlan, undefined);
-    assert.equal(env.attempts.length, 1);
-    assert.equal(env.tasks.get(taskId)?.subTasks.some((item) => item.id === secretId), false);
-    const miss = env.logs.filter((item) => item.event === "loop-plus-protocol-miss");
-    assert.equal(miss.length, 1);
-    assert.equal((miss[0]?.payload as { reasonCode?: string }).reasonCode, "state.dispatch_window.preflight_failed");
-    const retry = env.mains.at(-1)!;
-    assert.notEqual(retry, review);
-    const eventIds = retry.request.reviewEventIds ?? [retry.request.reviewEventId ?? ""];
-    retry.resolve(acceptWithIndependentWork(eventIds, [subtask("live-ok", ["src/live-ok.ts"])]));
-    await flush();
-    assert.equal(env.attempts.at(-1)?.request.attemptId, "lp2-live-ok");
-    assert.equal(env.logs.filter((item) => item.event === "loop-plus-dispatch-rejected").length, 1);
-    assert.equal(env.tasks.get(taskId)?.status, "running");
-    env.host.stopParent(taskId);
-    await run.done;
-  } finally {
-    schedulerModule.createLoopPlusScheduler = originalCreate;
-  }
-});
-
-test("does not invent scheduler rejections when preflight exits without a rejection list", async () => {
+test("premature continuations, over-capacity and conflicting dispatches never enter the scheduler", async () => {
   const cases = [
     {
       name: "continuation",
@@ -6041,7 +5968,7 @@ test("does not invent scheduler rejections when preflight exits without a reject
   ] as const;
   for (const item of cases) {
     const env = harness({ maxConcurrency: item.maxConcurrency });
-    const { run, taskId, review } = await openDispatchFirstReview(env, [...item.initial]);
+    const { run, taskId, review } = await openFrozenReview(env, [...item.initial]);
     const before = JSON.stringify(snapshotOf(env.tasks.get(taskId)));
     const attemptsBefore = env.attempts.length;
     review.resolve(decisionJson({
@@ -6058,7 +5985,7 @@ test("does not invent scheduler rejections when preflight exits without a reject
     assert.equal(env.tasks.get(taskId)?.loopPlusNextStepPlan, undefined, item.name);
     const miss = env.logs.filter((entry) => entry.event === "loop-plus-protocol-miss");
     assert.equal(miss.length, 1, item.name);
-    assert.equal((miss[0]?.payload as { reasonCode?: string }).reasonCode, "state.dispatch_window.preflight_failed", item.name);
+    assert.equal((miss[0]?.payload as { reasonCode?: string }).reasonCode, "state.review_batch_open.dispatch_forbidden", item.name);
     env.host.stopParent(taskId);
     await run.done;
   }
@@ -6106,8 +6033,9 @@ test("Loop+ continues a progressing repair of the same subtask past the former m
   await flush();
   env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [repair] }));
   await flush();
-  for (let round = 1; round <= 51; round += 1) {
-    for (const evidence of ["复现条件", "验证方法", "兼容约束"]) {
+  // Exercise the decision budget without crossing the per-subtask repair split threshold.
+  for (let round = 1; round <= 4; round += 1) {
+    for (let evidence = 1; evidence <= 50; evidence++) {
       const previousCount = env.mains.length;
       env.host.submitUserMessage(taskId, `第 ${round} 个复现点的${evidence}已补充。`);
       await flush();
@@ -6125,11 +6053,11 @@ test("Loop+ continues a progressing repair of the same subtask past the former m
     assert.deepEqual(review.request.reviewEventIds, [reviewEventId]);
     assert.ok(review.request.prompt.includes(detail));
     assert.match(review.request.prompt, /You decide whether the remaining goal is blocked from evidence/);
-    if (round > 4) {
+    if (round > 1) {
       assert.match(review.request.prompt, new RegExp(`priorAcceptanceFailures\\":${round - 1}`));
       assert.match(review.request.prompt, /此前修复方向与根因/u);
     }
-    const repairAnalysis = round > 4 ? {
+    const repairAnalysis = round > 1 ? {
       requirementGap: `第 ${round} 轮仍有新的复现点未满足，证据为本轮执行结果：${detail}`,
       failedApproach: `此前仅修复前一复现点，本轮新失败说明还需定位当前复现条件及其对应实现路径。`,
       verification: `针对第 ${round} 个复现点运行对应验证，预期当前失败消失且前序复现点仍通过。`,
@@ -6153,7 +6081,7 @@ test("Loop+ continues a progressing repair of the same subtask past the former m
   await run.done;
   assert.equal(env.tasks.get(taskId)?.status, "completed");
   const attempts = snapshotOf(env.tasks.get(taskId)).seenAttempts;
-  assert.equal(attempts.filter((attempt) => attempt.subtaskId === repair.id && attempt.acceptance === "failed").length, 51);
+  assert.equal(attempts.filter((attempt) => attempt.subtaskId === repair.id && attempt.acceptance === "failed").length, 4);
   assert.equal(attempts.at(-1)?.acceptance, "passed");
   assert.equal(env.messages.includes("loop-plus-blocked"), false);
 });
@@ -7002,7 +6930,7 @@ test("keeps an in-flight completion queued while paused without starting the suc
 });
 
 for (const status of ["wait", "dispatch"] as const) {
-  test(`replans an allowed ${status} when a review arrives during the main request`, async () => {
+  test(`applies an allowed ${status} once when a review arrives during the main request`, async () => {
     const env = harness({ maxConcurrency: 2 });
     const run = env.host.tryRun({ displayPrompt: "晚到的验收优先" }, env.target, { schedulingMode: "event_driven" });
     const taskId = run.taskId!;
@@ -7015,14 +6943,49 @@ for (const status of ["wait", "dispatch"] as const) {
     const attempt = env.attempts[0];
     attempt.resolve({ outcome: "completed", detail: "交付待验收" });
     await flush();
+    env.host.submitUserMessage(taskId, "第二条");
+    env.host.submitUserMessage(taskId, "第三条");
     planning.resolve(decisionJson(status === "wait" ? { status } : { status, subtasks: [subtask("stale", ["src/stale.ts"])] }));
     await flush();
     assert.deepEqual(env.mains[2]?.request.reviewEventIds, [buildLoopPlusFinishEventId("first", attempt.request.attemptId)]);
-    assert.deepEqual(snapshotOf(env.tasks.get(taskId)).userMessageQueue, ["核对新需求"]);
-    assert.equal(env.attempts.length, 1);
+    assert.deepEqual(snapshotOf(env.tasks.get(taskId)).userMessageQueue, ["第二条", "第三条"]);
+    assert.deepEqual(env.attempts.map(item => item.request.subtaskId), ["first"]);
+    assert.deepEqual(snapshotOf(env.tasks.get(taskId)).pending.map(item => item.subtaskId), status === "wait" ? [] : ["stale"]);
     assert.equal(env.logs.some(item => item.event === "loop-plus-protocol-miss"), false);
-    assert.equal(env.logs.some(item => item.event === "loop-plus-main-decision-superseded"), true);
+    assert.equal(env.logs.some(item => item.event === "loop-plus-main-decision-superseded"), false);
     env.host.stopParent(taskId);
+    await run.done;
+  });
+}
+
+for (const status of ["wait", "dispatch"] as const) {
+  test(`commits frozen report receipts with ${status} before reviewing a late delivery`, async () => {
+    const env = harness({ maxConcurrency: 3 });
+    const run = env.host.tryRun({ displayPrompt: "确认报告并处理晚到验收" }, env.target, { schedulingMode: "event_driven" });
+    await flush();
+    env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [
+      dependentSubtask("report", [], false), dependentSubtask("delivery", []), dependentSubtask("later-report", [], false),
+    ] }));
+    await flush();
+    const [report, delivery, laterReport] = env.attempts;
+    report.resolve({ outcome: "completed", detail: "本轮可见报告" });
+    await flush();
+    const frozen = env.mains[1];
+    assert.deepEqual(frozen.request.reportEventIds, [attemptEvent(report)]);
+    delivery.resolve({ outcome: "completed", detail: "晚到验收" });
+    laterReport.resolve({ outcome: "completed", detail: "未见报告" });
+    await flush();
+    frozen.resolve(decisionJson({ status, reportEventIds: [attemptEvent(report)],
+      ...(status === "dispatch" ? { subtasks: [dependentSubtask("extra", [])] } : {}),
+    }));
+    await flush();
+    const snapshot = snapshotOf(env.tasks.get(run.taskId!));
+    assert.deepEqual(snapshot.reportQueue?.map(item => item.eventId), [attemptEvent(laterReport)]);
+    assert.deepEqual(env.mains[2]?.request.reviewEventIds, [attemptEvent(delivery)]);
+    assert.equal(env.attempts.filter(item => item.request.subtaskId === "extra").length, 0);
+    assert.deepEqual(snapshot.pending.map(item => item.subtaskId), status === "dispatch" ? ["extra"] : []);
+    assert.equal(env.logs.some(item => item.event === "loop-plus-protocol-miss"), false);
+    env.host.stopParent(run.taskId!);
     await run.done;
   });
 }
@@ -7334,7 +7297,7 @@ test("automatically corrects unlinked supplemental work and dispatches it withou
   assert.doesNotMatch(retry.request.prompt, /independent-research/);
   assert.deepEqual(env.logs.find((item) => item.event === "loop-plus-protocol-miss")?.payload, {
     taskId: run.taskId, held: true, protocolFailureCount: 1, rejectionKind: "validation",
-    reasonCode: "validation.accept.unlinked_subtasks", fieldPath: "subtasks", dispatchWindow: "open", attemptState: "first",
+    reasonCode: "validation.accept.unlinked_subtasks", fieldPath: "subtasks", dispatchWindow: "closed", attemptState: "first",
   });
   assert.match(retry.request.modelPrompt, /依据上方当前调度快照继续同一任务/);
   const corrected = JSON.parse(rejected);
@@ -8712,7 +8675,7 @@ test("successor starts before acceptance while independent work and frozen revie
   await flush();
   const frozen = env.mains[1];
   assert.deepEqual(frozen.request.reviewEventIds, [attemptEvent(env.attempts[0])]);
-  assert.match(frozen.request.prompt, /One-time dispatch-first check/);
+  assert.doesNotMatch(frozen.request.prompt, /One-time dispatch-first check/);
   assert.deepEqual(env.attempts.map((a) => a.request.subtaskId), ["prerequisite", "independent", "successor"]);
   assert.doesNotMatch(frozen.request.prompt, /reason=review_pending/);
   env.attempts[1].resolve({ outcome: "completed", detail: "later independent completion" });
@@ -10238,7 +10201,7 @@ test("format, cross-field, and preflight rejections keep one summary and the ori
   await crossRun.done;
 
   const preflight = harness();
-  const opened = await openDispatchFirstReview(preflight, [subtask("first", ["src/first.ts"])]);
+  const opened = await openFrozenReview(preflight, [subtask("first", ["src/first.ts"])]);
   const before = JSON.stringify(snapshotOf(preflight.tasks.get(opened.taskId)));
   opened.review.resolve(decisionJson({
     status: "dispatch",
@@ -10254,7 +10217,7 @@ test("format, cross-field, and preflight rejections keep one summary and the ori
   const dispatchRejections = preflight.logs.filter((item) => item.event === "loop-plus-dispatch-rejected");
   assert.equal(preflight.logs.filter((item) => item.event === "loop-plus-protocol-miss").length, 1);
   assert.equal(preflightRejection.length, 1);
-  assert.equal(dispatchRejections.length, 1);
+  assert.equal(dispatchRejections.length, 0);
   const preflightSummary = summarizeLoopPlusProtocolRejection(preflightRejection[0]?.payload);
   const {
     phase: preflightPhase, batchKey: preflightBatch, batchEvidence: preflightEvidence, invocationKey: preflightInvocation,
@@ -10263,11 +10226,10 @@ test("format, cross-field, and preflight rejections keep one summary and the ori
   } = preflightSummary;
   assert.deepEqual(preflightContract, {
     rejectionKind: "state",
-    reasonCode: "state.dispatch_window.preflight_failed",
-    fieldPath: "subtasks",
+    reasonCode: "state.review_batch_open.dispatch_forbidden",
     protocolFailureCount: 1,
     recoveryStage: "continuation_requested",
-    dispatchWindow: "open",
+    dispatchWindow: "closed",
   });
   assert.equal(preflightPhase, "protocol_recovery");
   assert.equal(preflightEvidence, "frozen_id_sequence");
@@ -10282,7 +10244,6 @@ test("format, cross-field, and preflight rejections keep one summary and the ori
   assert.equal(Number.isSafeInteger(preflightAttempt) && (preflightAttempt ?? 0) > 0, true);
   assert.equal(Number.isSafeInteger(preflightElapsed) && (preflightElapsed ?? -1) >= 0, true);
   assert.equal(JSON.stringify(preflightRejection[0]?.payload).includes("reasonCounts"), false);
-  assert.deepEqual(dispatchRejections[0]?.payload, { rejectedCount: 1, reasonCounts: { invalid_dependencies: 1 } });
   assert.equal(JSON.stringify(snapshotOf(preflight.tasks.get(opened.taskId))), before);
   assert.equal(preflight.attempts.length, 1);
   assert.equal(preflight.tasks.get(opened.taskId)?.status, "running");
@@ -11060,4 +11021,426 @@ test("a launch update that reports unconfirmed after the start is already stored
   assert.equal(entries.some((item) => item.result === "retry"), false);
   env.host.stopParent(run.taskId!);
   await run.done;
+});
+
+test("a restored legacy waiting repair starts once across overlapping wakeups while ordinary pending work is blocked", async () => {
+  const startupGate = deferred<void>();
+  const startedRepairs: string[] = [];
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  assert.equal(scheduler.dispatch([
+    { subtaskId: "source", attemptId: "source-1", requiresAcceptance: true, writeFiles: ["src/source.ts"] },
+    { subtaskId: "owner", attemptId: "owner-1", requiresAcceptance: false, writeFiles: ["src/shared.ts"] },
+  ]).started.length, 2);
+  scheduler.dispatch([{ subtaskId: "blocked", attemptId: "blocked-1", requiresAcceptance: false, writeFiles: ["src/shared.ts"] }]);
+  scheduler.finish({ subtaskId: "source", attemptId: "source-1", outcome: "completed", detail: "待验收原交付" });
+  const review = scheduler.prepareReviewBatch(1, true).items[0];
+  assert.ok(review);
+  assert.equal(scheduler.submitReviewBatch([review.eventId], [
+    loopPlusReviewVerdictFixture(review.eventId, "failed", "校验缺口"),
+  ], { eventIds: [review.eventId] }).ok, true);
+  const snapshot = scheduler.snapshot();
+  assert.deepEqual(snapshot.pending.map(item => item.subtaskId), ["blocked"]);
+  const legacyRepair = snapshot.seenAttempts.find(item => item.attemptId === "source-1")!;
+  legacyRepair.repairDispatch = "main";
+  delete legacyRepair.repairOrder;
+
+  const env = harness({ maxConcurrency: 2, decisionSubtaskMax: () => 2,
+    startupFinished: request => request.subtaskId === "source" ? startupGate.promise : Promise.resolve(),
+    appendSubtaskChat: (_target, notice) => {
+      if (notice.phase === "started" && notice.subtaskId === "source") startedRepairs.push(notice.subtaskId);
+    },
+    hasActiveSubtask: (_taskId, subtaskId) => subtaskId === "owner" });
+  const task = baseTask("restored-main-repair-capacity", snapshot);
+  task.subTasks = [
+    { id: "source", title: "source", prompt: "原交付及复验范围", writeFiles: ["src/source.ts"], status: "completed" },
+    { id: "owner", title: "owner", prompt: "共享文件占用者", writeFiles: ["src/shared.ts"], status: "blocked" },
+    { id: "blocked", title: "blocked", prompt: "依赖共享文件的普通任务", writeFiles: ["src/shared.ts"], status: "pending" },
+  ];
+  env.tasks.set(task.id, task);
+  const host = env.reloadHost();
+  const run = host.tryRun({ displayPrompt: "恢复任务" }, env.target,
+    { resumeTaskId: task.id, resumeRequested: true });
+  await flush();
+  assert.deepEqual(env.attempts.map(item => item.request.subtaskId), ["source"]);
+  host.checkWaitingTasks();
+  host.resumeInterruptedSubtasks(task.id);
+  host.checkWaitingMainTasks();
+  await flush();
+  startupGate.resolve();
+  await flush();
+
+  assert.deepEqual(env.attempts.map(item => item.request.subtaskId), ["source"],
+    "overlapping wakeups start only the repair and leave ordinary pending work parked");
+  const repairs = env.attempts.filter(item => item.request.subtaskId === "source");
+  assert.equal(repairs.length, 1, "the persisted main-dispatched repair starts once after restoration");
+  assert.deepEqual(startedRepairs, ["source"], "the host confirms the repair start once after its committed reservation");
+  const persisted = snapshotOf(env.tasks.get(task.id));
+  assert.equal(persisted.running.filter(item => item.attemptId === repairs[0].request.attemptId).length, 1);
+  assert.equal(persisted.seenAttempts.filter(item => item.repairOfAttemptId === "source-1").length, 1);
+  assert.deepEqual(persisted.pending.map(item => item.subtaskId), ["blocked"], "the write-conflict blocker remains parked");
+  assert.equal(launchPersistEntries(env.logs).filter(item => item.attemptId === repairs[0].request.attemptId
+    && item.stage === "launch-commit" && item.result === "committed").length, 1,
+  "the repair's running reservation is committed exactly once");
+
+  host.checkWaitingTasks();
+  host.resumeInterruptedSubtasks(task.id);
+  await flush();
+  assert.equal(env.attempts.filter(item => item.request.attemptId === repairs[0].request.attemptId).length, 1,
+    "repeated wakeups do not start the same repair attempt again");
+  host.stopParent(task.id);
+  await run.done;
+});
+
+test("a restored repair starts once as the eleventh execution and preserves the configured ten slots", async (t) => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
+  assert.equal(scheduler.dispatch([
+    { subtaskId: "source", attemptId: "source-1", requiresAcceptance: true, writeFiles: ["src/source.ts"] },
+    ...Array.from({ length: 9 }, (_, index) => ({
+      subtaskId: `owner-${index}`, attemptId: `owner-${index}-1`, requiresAcceptance: false,
+      writeFiles: [index === 0 ? "src/shared.ts" : `src/owner-${index}.ts`],
+    })),
+  ]).started.length, 10);
+  scheduler.dispatch([
+    { subtaskId: "blocked", attemptId: "blocked-1", requiresAcceptance: false, writeFiles: ["src/shared.ts"] },
+    { subtaskId: "refill", attemptId: "refill-1", requiresAcceptance: false, writeFiles: ["src/refill.ts"] },
+  ]);
+  assert.equal(scheduler.finish({ subtaskId: "source", attemptId: "source-1", outcome: "completed", detail: "待验收原交付" }).started.length, 1);
+  const review = scheduler.prepareReviewBatch(1, true).items[0];
+  assert.ok(review);
+  assert.equal(scheduler.submitReviewBatch([review.eventId], [
+    loopPlusReviewVerdictFixture(review.eventId, "failed", "校验缺口"),
+  ], { eventIds: [review.eventId] }).ok, true);
+  const snapshot = scheduler.snapshot();
+  assert.equal(snapshot.running.length, 10);
+  assert.deepEqual(snapshot.pending.map(item => item.subtaskId), ["blocked"]);
+
+  const runningIds = snapshot.running.map(item => item.subtaskId);
+  const env = harness({ maxConcurrency: 10, decisionSubtaskMax: () => 10,
+    hasActiveSubtask: (_taskId, subtaskId) => runningIds.includes(subtaskId) });
+  const task = baseTask("restored-full-capacity-repair", snapshot);
+  task.subTasks = [
+    { id: "source", title: "source", prompt: "原交付", writeFiles: ["src/source.ts"], status: "completed" },
+    ...Array.from({ length: 9 }, (_, index) => ({ id: `owner-${index}`, title: `owner-${index}`, prompt: "占用名额",
+      writeFiles: [index === 0 ? "src/shared.ts" : `src/owner-${index}.ts`], status: "running" as const })),
+    { id: "blocked", title: "blocked", prompt: "共享文件冲突", writeFiles: ["src/shared.ts"], status: "pending" },
+    { id: "refill", title: "refill", prompt: "补入任务", writeFiles: ["src/refill.ts"], status: "running" },
+  ];
+  env.tasks.set(task.id, task);
+  const host = env.reloadHost();
+  const run = host.tryRun({ displayPrompt: "恢复满载任务" }, env.target,
+    { resumeTaskId: task.id, resumeRequested: true });
+  await flush();
+  const full = snapshotOf(env.tasks.get(task.id));
+  assert.equal(full.running.length, 11);
+  assert.equal(full.maxConcurrency, 10);
+  assert.deepEqual(full.pending.map(item => item.subtaskId), ["blocked"]);
+  host.reportAttempt(task.id, { subtaskId: "refill", attemptId: "refill-1", outcome: "completed" });
+  host.checkWaitingTasks();
+  host.resumeInterruptedSubtasks(task.id);
+  await flush();
+  const repairs = env.attempts.filter(item => item.request.subtaskId === "source");
+  assert.equal(repairs.length, 1);
+  const id = repairs[0].request.attemptId;
+  const commits = launchPersistEntries(env.logs).filter(item => item.attemptId === id
+    && item.stage === "launch-commit" && item.result === "committed");
+  assert.equal(commits.length, 1);
+  assert.equal(snapshotOf(env.tasks.get(task.id)).running.length, 10);
+  const saved = structuredClone(env.tasks.get(task.id)!);
+  const recovered = harness({ maxConcurrency: 10, decisionSubtaskMax: () => 10,
+    hasActiveSubtask: (taskId, subtaskId, attemptId) => taskId === saved.id && snapshotOf(saved).running.some(
+      item => item.subtaskId === subtaskId && item.attemptId === attemptId) });
+  recovered.tasks.set(task.id, saved);
+  const restart = recovered.host.tryRun({ displayPrompt: "恢复已启动返修" }, recovered.target,
+    { resumeTaskId: task.id, resumeRequested: true });
+  await flush();
+  assert.equal(recovered.attempts.length, 0);
+  assert.ok(snapshotOf(recovered.tasks.get(task.id)).running.some(item => item.attemptId === id));
+  recovered.host.stopParent(task.id);
+  await restart.done;
+  host.stopParent(task.id);
+  await run.done;
+});
+
+
+test("all three startup confirmations precede launching the fourth reservation", async () => {
+  const gates = Array.from({ length: 4 }, () => deferred<void>());
+  const env = harness({ maxConcurrency: 4, startupFinished: request => gates[Number(request.subtaskId)].promise });
+  const run = env.host.tryRun({ displayPrompt: "分批启动" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: gates.map((_, i) => subtask(String(i), [`src/${i}.ts`])) }));
+  await flush();
+  assert.equal(snapshotOf(env.tasks.get(run.taskId!)).running.length, 4);
+  assert.deepEqual(env.attempts.map(call => call.request.subtaskId), ["0", "1", "2"]);
+  gates[0].resolve();
+  gates[2].resolve();
+  await flush();
+  assert.equal(env.attempts.length, 3);
+  gates[1].resolve();
+  await flush();
+  assert.deepEqual(env.attempts.map(call => call.request.subtaskId), ["0", "1", "2", "3"]);
+  gates[3].resolve();
+  env.host.stopParent(run.taskId!);
+  await run.done;
+});
+
+for (const blocker of ["dependsOn", "writeFiles"] as const) {
+  test(`a main repair blocked by its own ${blocker} starts once after release`, async () => {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+    scheduler.dispatch([
+      { subtaskId: "source", attemptId: "s1", writeFiles: ["source"] },
+      { subtaskId: "owner", attemptId: "o1", writeFiles: ["owner"] },
+    ]);
+    scheduler.finish({ subtaskId: "source", attemptId: "s1", outcome: "completed" });
+    const review = scheduler.prepareReviewBatch(1, true).items[0];
+    assert.ok(scheduler.submitReviewBatch([review.eventId], [
+      loopPlusReviewVerdictFixture(review.eventId, "failed", "需返修"),
+    ], { eventIds: [review.eventId] }).ok);
+    assert.equal(scheduler.snapshot().seenAttempts.find(item => item.attemptId === "s1")?.repairDispatch, "parallel");
+    assert.equal(scheduler.dispatch([{ subtaskId: "source", attemptId: "s2", writeFiles: ["source"],
+      [blocker]: ["owner"] }]).started.length, 0);
+    const task = baseTask("blocked-repair-" + blocker, scheduler.snapshot());
+    task.subTasks = [
+      { id: "source", title: "source", prompt: "返修", status: "pending", writeFiles: ["source"], [blocker]: ["owner"] },
+      { id: "owner", title: "owner", prompt: "占用", status: "running", writeFiles: ["owner"] },
+    ];
+    const env = harness({ maxConcurrency: 2, hasActiveSubtask: (_task, id, attempt) => id === "owner" && attempt === "o1" });
+    env.tasks.set(task.id, task);
+    const run = env.host.tryRun({ displayPrompt: "恢复受阻返修" }, env.target, { resumeTaskId: task.id, resumeRequested: true });
+    await flush();
+    env.host.checkWaitingTasks();
+    await flush();
+    assert.equal(env.attempts.length, 0);
+    assert.deepEqual(snapshotOf(env.tasks.get(task.id)).pending.map(item => item.attemptId), ["s2"]);
+    env.host.reportAttempt(task.id, { subtaskId: "owner", attemptId: "o1", outcome: "completed" });
+    env.host.checkWaitingTasks();
+    env.host.resumeInterruptedSubtasks(task.id);
+    await flush();
+    assert.deepEqual(env.attempts.map(item => item.request.attemptId), ["s2"]);
+    assert.deepEqual(snapshotOf(env.tasks.get(task.id)).seenAttempts.filter(item => item.repairOfAttemptId === "s1")
+      .map(item => item.attemptId), ["s2"]);
+    env.host.stopParent(task.id);
+    await run.done;
+  });
+}
+
+test("automatic repair takes the first launch position alongside already queued ordinary reservations", async () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const ordinary = Array.from({ length: 5 }, (_, i) => `ordinary-${i}`);
+  scheduler.dispatch(["source", ...ordinary].map(id => ({ subtaskId: id, attemptId: id + "-1", writeFiles: [id] })));
+  scheduler.finish({ subtaskId: "source", attemptId: "source-1", outcome: "completed" });
+  const review = scheduler.prepareReviewBatch(1, true).items[0];
+  assert.ok(scheduler.submitReviewBatch([review.eventId], [
+    loopPlusReviewVerdictFixture(review.eventId, "failed", "需返修"),
+  ], { eventIds: [review.eventId] }).ok);
+  const gate = deferred<void>();
+  const env = harness({ maxConcurrency: 6, decisionSubtaskMax: () => 6,
+    hasActiveSubtask: (_task, id, attempt) => id === ordinary[0] && attempt === id + "-1",
+    startupFinished: () => gate.promise });
+  const task = baseTask("repair-with-reserved-batch", scheduler.snapshot());
+  task.subTasks = ["source", ...ordinary].map(id => ({ id, title: id, prompt: id, writeFiles: [id],
+    status: id === "source" ? "completed" : id === ordinary[0] ? "running" : "pending" }));
+  env.tasks.set(task.id, task);
+  const run = env.host.tryRun({ displayPrompt: "恢复预约" }, env.target, { resumeTaskId: task.id, resumeRequested: true });
+  await flush();
+  env.host.checkWaitingTasks();
+  await flush();
+  assert.equal(snapshotOf(env.tasks.get(task.id)).running.length, 6);
+  assert.deepEqual(env.attempts.map(item => item.request.subtaskId), ["source", ...ordinary.slice(1, 3)]);
+  gate.resolve();
+  env.host.checkWaitingTasks();
+  env.host.resumeInterruptedSubtasks(task.id);
+  await flush();
+  const repairs = env.attempts.filter(item => item.request.subtaskId === "source");
+  assert.equal(repairs.length, 1);
+  assert.equal(launchPersistEntries(env.logs).filter(item => item.attemptId === repairs[0].request.attemptId
+    && item.stage === "launch-commit" && item.result === "committed").length, 1);
+  env.host.stopParent(task.id);
+  await run.done;
+});
+
+test("fifth failure persists the split and resumes independently accepted repairs with one slot", async t => {
+  let interruptDispatch = true;
+  const env = harness({ maxConcurrency: 1, decisionSubtaskMax: () => 1, beforeUpdateTask: patch => {
+    const snapshot = patch.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+    if (interruptDispatch && snapshot?.seenAttempts.some(item => item.acceptanceGate)) {
+      interruptDispatch = false;
+      throw new Error("interrupted before saving split dispatch");
+    }
+  } });
+  const task = finishedReviewTask("split-repair-after-five", 1);
+  const seed = snapshotOf(task);
+  const event = seed.currentReview!;
+  // Restore the fourth repair while it is still running. Its delivery arrives in the live host.
+  const running = createLoopPlusScheduler({ maxConcurrency: 1 });
+  running.dispatch([{ subtaskId: event.subtaskId, attemptId: event.attemptId }]);
+  const pendingDelivery = running.snapshot();
+  pendingDelivery.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({ subtaskId: event.subtaskId, attemptId: "earlier-" + i,
+    disposition: "reviewed" as const, outcome: "completed" as const, acceptance: "failed" as const })));
+  task.loopPlus = pendingDelivery;
+  env.tasks.set(task.id, task);
+  const run = env.host.tryRun({ displayPrompt: "验收" }, env.target, { resumeTaskId: task.id });
+  await flush();
+  const idleMain = env.mains.at(-1);
+  env.host.reportAttempt(task.id, { subtaskId: event.subtaskId, attemptId: event.attemptId, outcome: "completed" });
+  idleMain?.resolve(decisionJson({ status: "wait" }));
+  await flush();
+  const repairParts = [
+    { title: "空输入", prompt: "在共享入口归一化空输入", verification: "输入 null 返回空集合" },
+    { title: "非空输入", prompt: "保留有效输入的次序", verification: "输入 [2,1] 返回 [2,1]" },
+  ];
+  const row = { reviewEventId: event.eventId, acceptance: "failed", reason: "输入处理不符合契约", repairGuidance: "分别修复两种输入",
+    repairAnalysis: { requirementGap: "空值抛错且结果错序", failedApproach: "调用方修正未覆盖共享入口", verification: "执行输入契约用例" } };
+  const submit = (review: object) => env.mains.at(-1)!.resolve(decisionJson({ status: "accept", reviewEventId: event.eventId, reviews: [review] }));
+  assert.match(env.mains.at(-1)!.request.modelPrompt, /repairParts/);
+  submit(row);
+  await flush();
+  assert.deepEqual(env.mains.at(-1)!.request.reviewEventIds, [event.eventId]);
+  assert.equal(env.attempts.length, 0);
+  submit({ ...row, repairParts });
+  await run.done;
+  const durable = env.tasks.get(task.id)!;
+  const obligation = snapshotOf(durable).seenAttempts.at(-1)!;
+  assert.deepEqual(obligation.repairParts, repairParts);
+  assert.equal(obligation.repairRequired, true);
+  assert.equal(env.attempts.length, 0);
+
+  const resumed = harness({ maxConcurrency: 1, decisionSubtaskMax: () => 1 });
+  resumed.tasks.set(task.id, JSON.parse(JSON.stringify(durable)));
+  const recovery = resumed.host.tryRun({ displayPrompt: "继续" }, resumed.target, { resumeTaskId: task.id, resumeRequested: true });
+  t.after(async () => { resumed.host.stopParent(task.id); await recovery.done; });
+  await flush();
+  const state = () => snapshotOf(resumed.tasks.get(task.id));
+  const children = state().seenAttempts.filter(item => item.acceptanceGate && item.subtaskId !== event.subtaskId);
+  assert.equal(children.length, 2);
+  assert.equal(resumed.attempts.length, 1);
+  assert.deepEqual(state().seenAttempts.find(item => item.attemptId === event.attemptId)?.splitInto, children.map(item => item.subtaskId));
+  assert.equal(state().pending.some(item => item.subtaskId === event.subtaskId), false);
+  assert.ok(children.every(item => item.requiresAcceptance));
+  assert.equal(state().seenAttempts.filter(item => item.repairRequired).length, 0);
+  const finish = async (index: number) => {
+    const pendingMain = resumed.mains.at(-1);
+    if (pendingMain && !pendingMain.request.reviewEventIds?.length) {
+      pendingMain.resolve(decisionJson({ status: "wait" }));
+      await flush();
+    }
+    const attempt = resumed.attempts[index];
+    attempt.resolve({ outcome: "completed", detail: "本项复验通过" });
+    await flush();
+    return attemptEvent(attempt);
+  };
+  const accept = async (reviewEventId: string, acceptance: "failed" | "passed") => {
+    const main = resumed.mains.at(-1)!;
+    assert.deepEqual(main.request.reviewEventIds, [reviewEventId]);
+    main.resolve(decisionJson({ status: "accept", reviewEventId, reviews: [{ reviewEventId, acceptance, reason: "检查本项输入",
+      ...(acceptance === "failed" ? { repairGuidance: "修复空输入并重跑用例" } : {}) }] }));
+    await flush();
+  };
+  assert.ok(resumed.attempts[0].request.prompt.includes(repairParts[0].verification));
+  await accept(await finish(0), "failed");
+  assert.equal(resumed.attempts[1].request.subtaskId, children[1].subtaskId);
+  await accept(await finish(1), "passed");
+  assert.equal(resumed.attempts[2].request.subtaskId, children[0].subtaskId);
+  const last = await finish(2);
+  assert.equal(resumed.attempts.length, 3, "the retired source task must never receive an integration attempt");
+  await accept(last, "passed");
+  assert.equal(resumed.attempts.length, 3);
+  assert.equal(state().seenAttempts.filter(item => item.repairOfAttemptId === event.attemptId).length, 0);
+  assert.equal(state().seenAttempts.filter(item => item.repairParts).length, 1);
+});
+
+test("activation plans a legacy fifth failed verdict before other repairs and deliveries", async t => {
+  const env = durableWakeHarness({ maxConcurrency: 1, decisionSubtaskMax: () => 1 });
+  const task = finishedReviewTask("restored-fifth-failure", 3);
+  const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
+  const [split, repair] = scheduler.prepareReviewBatch(2, true).items;
+  const ids = [split.eventId, repair.eventId];
+  assert.ok(scheduler.submitReviewBatch(ids, ids.map(id => loopPlusReviewVerdictFixture(id, "failed", "检查失败"))).ok);
+  const saved = scheduler.snapshot();
+  saved.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({
+    subtaskId: split.subtaskId, attemptId: "legacy-" + i, disposition: "reviewed" as const,
+    acceptance: "failed" as const, outcome: "completed" as const,
+  })));
+  assert.equal(createLoopPlusScheduler({ snapshot: saved }).dispatch([{ subtaskId: split.subtaskId, attemptId: "reuse" }]).decisions.length, 0);
+  env.tasks.set(task.id, { ...task, loopPlus: saved, status: "stopped", runtimeInterrupted: true, loopPlusInterruptedAt: Date.now() });
+  const host = env.controller("restored");
+  t.after(host.dispose);
+  host.checkDurableMainTasks("activation");
+  await flush();
+  assert.equal(host.getActiveSplitEventId(task.id), split.eventId);
+  assert.match(env.mains[0].request.modelPrompt, /已正式验收失败 5 次/u);
+  assert.equal(env.attempts.length, 0);
+  env.mains[0].resolve(JSON.stringify({ eventId: split.eventId, repairParts: [
+    { title: "读", prompt: "补齐读取校验", verification: "空输入返回空集合" },
+    { title: "写", prompt: "补齐写入校验", verification: "非法值返回原因" },
+  ] }));
+  await flush();
+  host.checkDurableMainTasks();
+  await flush();
+  const snapshot = snapshotOf(env.tasks.get(task.id));
+  const source = snapshot.seenAttempts.find(item => item.attemptId === split.attemptId)!;
+  assert.equal(source.acceptance, "failed");
+  assert.equal(source.splitInto?.length, 2);
+  assert.deepEqual(env.attempts.map(row => row.request.subtaskId), [source.splitInto![0], repair.subtaskId]);
+  assert.deepEqual(env.mains.at(-1)!.request.reviewEventIds, [saved.reviewQueue[0].eventId]);
+  assert.equal(snapshot.seenAttempts.filter(item => item.repairOfAttemptId === split.attemptId).length, 0);
+  assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot }));
+});
+
+test("cold patrol splits every restored x4+ event before review, preserves siblings and never adds a failure", async t => {
+  const env = durableWakeHarness({ maxConcurrency: 1 });
+  const task = finishedReviewTask("cold-split-priority", 6);
+  const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
+  const frozen = scheduler.prepareReviewBatch(4, true).items.map(item => item.eventId);
+  const seed = scheduler.snapshot();
+  const events = [seed.currentReview!, ...seed.reviewQueue];
+  const oldFailures = (subtaskId: string, count: number) => Array.from({ length: count }, (_, i) => ({
+    subtaskId, attemptId: subtaskId + "-prior-" + i, disposition: "reviewed" as const,
+    outcome: "completed" as const, acceptance: "failed" as const,
+  }));
+  // x3 at the head, x4 in the frozen middle, x5 beyond the normal batch limit.
+  seed.seenAttempts.unshift(...oldFailures(events[0].subtaskId, 3), ...oldFailures(events[1].subtaskId, 4),
+    ...oldFailures(events[5].subtaskId, 5));
+  task.loopPlus = seed;
+  env.tasks.set(task.id, { ...task, status: "stopped", runtimeInterrupted: true, loopPlusInterruptedAt: Date.now() });
+  const host = env.controller("restart");
+  t.after(host.dispose);
+  const normal = finishedReviewTask("ordinary-backlog", 1);
+  env.tasks.set(normal.id, { ...normal, status: "stopped", runtimeInterrupted: true, loopPlusInterruptedAt: Date.now() });
+  host.checkDurableMainTasks("activation");
+  await flush();
+  assert.equal(env.tasks.get(normal.id)?.status, "stopped");
+  assert.equal(env.mains.length, 1);
+  const state = () => snapshotOf(env.tasks.get(task.id));
+  assert.equal(host.getActiveSplitEventId(task.id), events[1].eventId);
+  assert.deepEqual(host.getWaitingSplitEventIds(task.id), [events[1].eventId, events[5].eventId]);
+  assert.deepEqual(host.getActiveReviewEventIds(task.id), []);
+  assert.match(env.mains[0].request.modelPrompt, /待验收 x4/);
+  const repairParts = [
+    { title: "读取", prompt: "处理读取边界", verification: "空输入返回空集合" },
+    { title: "写入", prompt: "保留写入顺序", verification: "写入两项后顺序一致" },
+  ];
+  env.mains[0].resolve(JSON.stringify({ eventId: events[0].eventId, repairParts }));
+  await flush();
+  assert.deepEqual(state().frozenCloneReviewEventIds, frozen);
+  assert.equal(env.attempts.length, 0);
+  assert.equal(host.getActiveSplitEventId(task.id), events[1].eventId);
+  env.mains.at(-1)!.resolve(JSON.stringify({ eventId: events[1].eventId, repairParts }));
+  await flush();
+  assert.match(env.mains.at(-1)!.request.modelPrompt, /待验收 x5/);
+  assert.equal(host.getActiveSplitEventId(task.id), events[5].eventId);
+  assert.deepEqual(host.getWaitingSplitEventIds(task.id), [events[5].eventId]);
+  const source = state().seenAttempts.find(row => row.attemptId === events[1].attemptId)!;
+  assert.equal(source.disposition, "closed");
+  assert.equal(source.acceptance, undefined);
+  assert.deepEqual(source.repairParts, repairParts);
+  const children = source.splitInto!;
+  assert.equal(children.length, 2);
+  assert.ok(children.every(id => state().seenAttempts.some(row => row.subtaskId === id && row.acceptanceGate && row.requiresAcceptance)));
+  assert.equal(state().seenAttempts.filter(row => row.acceptance === "failed").length, 12);
+  env.mains.at(-1)!.resolve(JSON.stringify({ eventId: events[5].eventId, acceptance: "cancelled", reason: "该需求已撤销" }));
+  await flush();
+  assert.equal(host.getActiveSplitEventId(task.id), undefined);
+  assert.deepEqual(env.mains.at(-1)!.request.reviewEventIds, frozen.filter(id => id !== events[1].eventId));
+  assert.equal(state().seenAttempts.find(row => row.attemptId === events[5].attemptId)?.acceptanceReason, "该需求已撤销");
+  assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(state())) }));
 });

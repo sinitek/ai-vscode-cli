@@ -35,6 +35,10 @@ import { classifyLoopPlusFailedExecutionAcceptance } from "./loopPlusScheduler";
 import {
   formatLoopPlusRepairGuidance,
   requiresLoopPlusRepairAnalysis,
+  requiresLoopPlusRepairSplit,
+  readLoopPlusRepairParts,
+  LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION,
+  type LoopPlusRepairPart,
   type LoopPlusRepairAnalysis,
   type LoopPlusReviewHistory,
 } from "./loopPlusRepairAnalysis";
@@ -42,8 +46,7 @@ import {
 export const LOOP_PLUS_DECISION_SUBTASK_MAX = 6;
 export const LOOP_PLUS_DECISION_SUBTASK_MIN = 1;
 export const LOOP_PLUS_DECISION_SUBTASK_LIMIT = 20;
-/** 普通主审新批次上限。已冻结的并行批次按原序完整接回。 */
-export const LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4;
+export { LOOP_PLUS_ACCEPTANCE_BATCH_MAX } from "./loopPlusAcceptancePolicy";
 /** 验收项诊断只使用这些字段名，不接受模型原文或业务 ID。 */
 export const LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS = [
   "reviewEventId",
@@ -52,6 +55,7 @@ export const LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS = [
   "subtaskIds",
   "noRepairReason",
   "repairGuidance",
+  "repairParts",
 ] as const;
 export type LoopPlusReviewDiagnosticField = (typeof LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS)[number];
 export type LoopPlusReviewFieldDiagnostic = {
@@ -63,6 +67,7 @@ export type LoopPlusReviewFieldDiagnostic = {
 export const LOOP_PLUS_DECISION_STATUSES = [
   "dispatch",
   "accept",
+  "parallel_review",
   "wait",
   "steer",
   "blocked",
@@ -104,6 +109,7 @@ export type LoopPlusAcceptReview = {
   reason?: string;
   repairGuidance?: string;
   repairAnalysis?: LoopPlusRepairAnalysis;
+  repairParts?: LoopPlusRepairPart[];
   noRepairReason?: string;
   subtaskIds?: string[];
   checks?: LoopAcceptanceCheck[];
@@ -122,6 +128,8 @@ export type LoopPlusRemainingGoalAssessment = {
 
 export type LoopPlusDecision = {
   status: LoopPlusDecisionStatus;
+  /** 主任务将本轮不超过三个冻结事件交给并行 reviewer，之后仍由主任务作最终裁决。 */
+  parallelReview?: true;
   nextStepPlan?: LoopPlusNextStepPlan;
   progressPercent?: number;
   directCompletion?: true;
@@ -172,6 +180,7 @@ export type LoopPlusDecisionOptions = {
   /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
   frozenReviewSubtasks?: readonly { eventId: string; subtaskId: string }[];
   frozenReviewHistory?: readonly LoopPlusReviewHistory[];
+  allowParallelReview?: boolean;
 };
 
 export type LoopPlusFrozenReviewOutcome = {
@@ -236,6 +245,7 @@ type LoopPlusDecisionNormalizer = (
 const LOOP_PLUS_DECISION_NORMALIZERS: Readonly<Record<LoopPlusDecisionStatus, LoopPlusDecisionNormalizer>> = {
   dispatch: normalizeDispatchDecision,
   accept: normalizeAcceptDecision,
+  parallel_review: normalizeParallelReviewDecision,
   wait: normalizeWaitDecision,
   steer: normalizeSteerDecision,
   blocked: normalizeBlockedDecision,
@@ -283,6 +293,7 @@ export type LoopPlusFrozenParseInput = {
   /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
   frozenReviewSubtasks?: readonly { eventId: string; subtaskId: string }[];
   frozenReviewHistory?: readonly LoopPlusReviewHistory[];
+  allowParallelReview?: boolean;
 };
 
 export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): LoopPlusDecisionOptions {
@@ -301,6 +312,7 @@ export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): Loo
     ...(input.frozenReviewHistory === undefined ? {} : { frozenReviewHistory: input.frozenReviewHistory.map((item) => ({
       ...item, ...(item.recentFailures ? { recentFailures: item.recentFailures.map(failure => ({ ...failure })) } : {}),
     })) }),
+    ...(input.allowParallelReview === undefined ? {} : { allowParallelReview: input.allowParallelReview }),
   };
 }
 
@@ -485,6 +497,11 @@ export function loopPlusWaitingRepairDispatchIssue(
   reviewSubtasks: readonly { eventId: string; subtaskId: string }[], hasFrozenReview: boolean,
 ): string | undefined {
   const selected = decision.repairSubtaskIds ?? [];
+  for (const control of decision.controls ?? []) {
+    if (!selected.includes(control.id) && waiting?.ids.includes(control.id) && (control.action !== "close" || !control.reason?.trim())) {
+      return "等待返修的 controls 仅支持 close 并填写非空 reason。";
+    }
+  }
   if (selected.some(id => !waiting?.ids.includes(id))) return "repairSubtaskIds 只能选择本轮仍处于等待返修的原 ID。";
   if (!waiting || (decision.status !== "dispatch" && decision.status !== "accept")) return;
   const authored = decision.subtasks?.map(task => task.id) ?? [];
@@ -611,6 +628,33 @@ function normalizeAcceptDecision(
   }, estimatedRemainingRounds);
 }
 
+function normalizeParallelReviewDecision(
+  raw: Record<string, unknown>,
+  estimatedRemainingRounds: number | undefined,
+  _subtaskMax: number,
+  options?: LoopPlusDecisionValidationOptions,
+): LoopPlusDecision | null {
+  if (!options?.allowParallelReview) {
+    options?.reject?.("当前没有可用的并行验收能力；请改用 accept 并由主任务验收。");
+    return null;
+  }
+  const frozenIds = options.frozenReviewEventIds ?? [];
+  const confirmation = readReviewConfirmation(raw, true);
+  const eventIds = confirmation?.reviewEventIds ?? (confirmation?.reviewEventId ? [confirmation.reviewEventId] : []);
+  if (!confirmation || frozenIds.length < 1 || frozenIds.length > CLONE_REVIEW_EVENT_MAX || eventIds.length !== frozenIds.length
+    || !eventIds.every((eventId, index) => eventId === frozenIds[index])) {
+    options?.reject?.(`parallel_review 必须逐项回填本轮 1 到 ${CLONE_REVIEW_EVENT_MAX} 个冻结事件 ID，顺序和值都须一致。`);
+    return null;
+  }
+  const allowed = new Set(["status", "reviewEventId", "reviewEventIds", "estimatedRemainingRounds"]);
+  const extras = Object.keys(raw).filter(key => !allowed.has(key));
+  if (extras.length) {
+    options?.reject?.(`parallel_review 不接受 ${extras.join("、")}；本次决策只选择冻结事件，不提前作验收或派发。`);
+    return null;
+  }
+  return withEstimatedRemainingRounds({ status: "parallel_review", ...confirmation }, estimatedRemainingRounds);
+}
+
 /** Apply the ordinary per-event acceptance contract without granting a reviewer scheduling actions. */
 export function readLoopPlusPersonalReview(value: unknown, eventId: string, policyVersion: LoopPlusAcceptancePolicyVersion,
   planKeys: readonly string[], priorAcceptanceFailures = 0): LoopPlusAcceptReview | undefined {
@@ -692,10 +736,17 @@ function readEventEvidence(
       ?.find(item => item.eventId === review.reviewEventId)?.priorAcceptanceFailures ?? 0;
     if (review.acceptance === "failed" && requiresLoopPlusRepairAnalysis(priorFailures) && !review.repairAnalysis) {
       options?.rejectReviewField?.(
-        "同一子任务此前已有至少四次正式验收失败；须结合历次审查和实际产物填写 repairAnalysis，并给出可执行修复与复验。",
+        "同一子任务此前已有至少一次正式验收失败；须结合历次审查和实际产物填写 repairAnalysis，并给出可执行修复与复验。",
         reviewRowFieldDiagnostic(index, reviews.map((item) => item.reviewEventId), options?.frozenReviewEventIds,
           "FailedRepairMissing", "repairGuidance"),
       );
+      return false;
+    }
+    const needsSplit = review.acceptance === "failed" && requiresLoopPlusRepairSplit(priorFailures);
+    if (needsSplit !== Boolean(review.repairParts)) {
+      options?.rejectReviewField?.(needsSplit ? LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION : "只有第五次及以后的正式验收失败可填写 repairParts。",
+        reviewRowFieldDiagnostic(index, reviews.map(item => item.reviewEventId), options?.frozenReviewEventIds,
+          "InvalidReviewItem", "repairParts"));
       return false;
     }
     if (review.acceptance === "failed" && review.repairAnalysis) {
@@ -1322,6 +1373,11 @@ function readAcceptReviews(
       return null;
     }
     const repairGuidance = readOptionalText(item.repairGuidance);
+    const repairParts = readLoopPlusRepairParts(item.repairParts);
+    if (item.repairParts !== undefined && (!repairParts || item.acceptance === "cancelled")) {
+      rejectReview(index, "repairParts", "InvalidReviewItem", "repairParts 仅用于失败拆分，至少两项，各含不同的 title、不同的 prompt 和非空 verification。", true);
+      return null;
+    }
     const repairAnalysis = readRepairAnalysis(item.repairAnalysis);
     if (item.repairAnalysis !== undefined && !repairAnalysis) {
       rejectReview(index, "repairGuidance", "InvalidReviewItem", "repairAnalysis 必须分别填写需求差异、此前修复方向及根因、复验方法与预期结果。", true);
@@ -1342,6 +1398,7 @@ function readAcceptReviews(
       ...(reason ? { reason } : {}),
       ...(repairGuidance ? { repairGuidance } : {}),
       ...(repairAnalysis ? { repairAnalysis } : {}),
+      ...(repairParts ? { repairParts } : {}),
       ...(subtaskIds.length > 0 ? { subtaskIds } : {}),
     });
   }

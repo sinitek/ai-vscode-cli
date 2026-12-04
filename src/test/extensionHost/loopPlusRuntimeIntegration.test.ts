@@ -3,8 +3,10 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import fs = require("fs");
 import { spawnSync } from "node:child_process";
+import os = require("os");
 import path = require("path");
 import vm = require("node:vm");
+import ts = require("typescript");
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -555,6 +557,10 @@ test("本次完成记录从共享历史丢失后仍进入验收并自动关闭�
     assert.equal(fixture.readTask(taskId)?.status, "completed");
     assert.equal(fixture.readTask(taskId)?.subTasks[0].status, "completed");
     await waitForLoopPlus(() => fixture.closedSubtaskTabs.includes(fixture.createdSubtaskTargets[0].tabId), "成功回报后关闭子任务标签");
+    const closeDecision = fixture.logs.find(({ event }) => event === "loop-plus-subtask-close-decision")?.detail as Record<string, unknown>;
+    assert.equal(closeDecision.taskId, taskId);
+    assert.equal(closeDecision.subtaskId, "A");
+    assert.equal(closeDecision.reason, "close-directly");
     assert.deepEqual(fixture.closedSubtaskTabs, [fixture.createdSubtaskTargets[0].tabId]);
     assert.equal(fixture.completionSubscriptionCount(), 0);
   } finally {
@@ -797,6 +803,51 @@ test("Loop+ invocation diagnostics distinguish evidenced exit and transport fail
       fixture.dispose();
     }
   }
+});
+
+test("projected main replies can continue the task but cannot authorize parallel materials", async t => {
+  const fixture = createLoopPlusRuntimeFixture({ prepareReviewPermit: () => assert.fail("only a native final may authorize materials") });
+  t.after(fixture.dispose);
+  const taskId = "projected-main";
+  seedMainParent(fixture, taskId);
+  fixture.queueMain((input, tab) => fixture.publish(input, tab, { status: "end", content: "已就绪" }));
+  const handle = fixture.adapter.runMain({ taskId, kind: "continue", prompt: "restore", modelPrompt: "restore",
+    reviewEventId: null, target: fixture.target });
+  assert.equal(await handle.promise, "已就绪");
+  assert.equal(handle.getReviewPermit?.()?.reason, "permit-native-final-missing");
+  assert.equal(handle.getReviewPermit?.()?.issue, undefined);
+});
+
+test("the native review permit is prepared cheaply and issued only after the parallel decision", async t => {
+  let prepared = 0;
+  let issued = 0;
+  const fixture = createLoopPlusRuntimeFixture({ prepareReviewPermit: () => {
+    prepared += 1;
+    return async () => { issued += 1; return "permit-issued"; };
+  } });
+  t.after(fixture.dispose);
+  const taskId = "deferred-review-permit";
+  const runId = "native-main-final";
+  seedMainParent(fixture, taskId);
+  fixture.queueMain((input, tab) => {
+    input.loopPlusNativeFinalObserved?.();
+    input.loopPlusFinalAssistantHandoff?.({ runId, sessionId: fixture.target.sessionId!, taskId,
+      round: input.loopRound!, role: "main", attemptId: input.loopAttemptId, content: "parallel_review" });
+    fixture.publish(input, tab, { status: "end", content: "parallel_review", runId });
+  });
+
+  const handle = fixture.adapter.runMain({ taskId, kind: "review", prompt: "decision", modelPrompt: "decision",
+    reviewEventId: "frozen-event", reviewPermitEventIds: ["frozen-event"], target: fixture.target });
+  assert.equal(await handle.promise, "parallel_review");
+  assert.equal(prepared, 1);
+  assert.equal(issued, 0, "returning any main decision must not perform provider/account reads");
+  assert.equal(handle.getReviewPermit?.()?.reason, "deferred");
+  assert.equal(fixture.logs.some(entry => entry.event === "loop-plus-clone-review-permit"), false);
+
+  const permit = handle.getReviewPermit?.();
+  assert.ok(permit?.issue);
+  assert.equal(await permit.issue!(new AbortController().signal, () => {}), "permit-issued");
+  assert.equal(issued, 1);
 });
 
 test("Loop+ rejects an otherwise complete terminal bound to another session", async () => {
@@ -1094,6 +1145,13 @@ test("完成后共享历史读取异常不影响结果，CLI 收口异常仍为�
       if (result.outcome === "completed") await handle.onCompleted?.();
       assert.equal(result.outcome, throwsAfterCompletion ? "failed" : "completed");
       assert.equal(result.detail, throwsAfterCompletion ? "CLI 收口失败" : "本次真实完成结果");
+      const terminal = fixture.logs.find(({ event }) => event === "loop-plus-subtask-terminal")?.detail as Record<string, unknown>;
+      assert.equal(terminal.tabId, fixture.createdSubtaskTargets[0].tabId);
+      assert.equal(terminal.attemptId, "attempt-A");
+      assert.equal(terminal.hasFinalResponse, true);
+      assert.equal(terminal.runStatus, "end");
+      assert.equal(terminal.thrown, throwsAfterCompletion);
+      assert.equal(terminal.outcome, result.outcome);
       assert.equal(fixture.closedSubtaskTabs.length, throwsAfterCompletion ? 0 : 1);
       assert.equal(fixture.completionSubscriptionCount(), 0);
     } finally {
@@ -1364,6 +1422,7 @@ test("Loop+ 汇报落盘失败时保留完成标签且取消压缩", { timeout: 
 
 test("Loop+ 按沟通报告验收：首次验证失败，原子任务返工通过，两次最终回复只给结论", { timeout: 8000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture();
+  const checksumLanguage = /sha-?256|checksum|校验和清单|十六进制摘要/iu;
   const exitCodes: number[] = [];
   const reportPaths: string[] = [];
   try {
@@ -1376,7 +1435,7 @@ test("Loop+ 按沟通报告验收：首次验证失败，原子任务返工通�
       const reportPath = /^Attempt report file: (.+)$/mu.exec(input.modelPrompt)?.[1];
       assert.ok(reportPath);
       assert.match(input.modelPrompt, /最终回复简述本次结论/);
-      assert.doesNotMatch(input.modelPrompt, /sha-?256|十六进制摘要/iu);
+      assert.doesNotMatch(input.modelPrompt, checksumLanguage);
       fs.writeFileSync(path.join(fixture.rootDir, "result.txt"), reportPaths.length === 0 ? "41" : "42");
       const result = spawnSync(process.execPath, ["verify.cjs"], { cwd: fixture.rootDir });
       assert.ifError(result.error);
@@ -1968,6 +2027,172 @@ test("adapter appends main-task completion messages only after Loop+ is persiste
     assert.equal(fixture.hostMessages.filter((message) => message === "loop-plus-completed").length, 1);
     await running;
   } finally {
+    fixture.dispose();
+  }
+});
+
+test("recovery owners contend on the persisted task lock and active attempt identity stays exact", async t => {
+  const ownershipDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-recovery-identity-"));
+  t.after(() => fs.rmSync(ownershipDirectory, { recursive: true, force: true }));
+  const { createLoopPlusHostOwnership } = await import("../../loopPlusHostOwnership");
+  const identityCatalog = await import("../../loopTaskIdentityCatalog");
+  identityCatalog.initializeLoopTaskLockRecovery("loop-plus-runtime-integration");
+  const records = createMemoryTaskPersistence();
+  const committedReservations = new Map<string, number>();
+  const persistence = {
+    ...records,
+    commitOrdinaryRun: (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>) => {
+      const previous = records.read(expected.id)?.subTasks.find(item => item.id === "repair")?.launchReservation;
+      const saved = records.commitOrdinaryRun(expected, patch);
+      const next = saved?.subTasks.find(item => item.id === "repair")?.launchReservation;
+      if (previous?.attemptId === next?.attemptId && previous?.state === "waiting" && next?.state === "claimed") {
+        committedReservations.set(next.attemptId, (committedReservations.get(next.attemptId) ?? 0) + 1);
+      }
+      return saved;
+    },
+  };
+  const fixture = createLoopPlusRuntimeFixture({ taskPersistence: persistence, commitOrdinaryRun: persistence.commitOrdinaryRun });
+  const firstOwner = createLoopPlusHostOwnership(ownershipDirectory);
+  const secondOwner = createLoopPlusHostOwnership(ownershipDirectory);
+  let running: Promise<boolean> | undefined;
+  let firstRecovery: ReturnType<typeof createLoopPlusRuntimeFixture> | undefined;
+  let secondRecovery: ReturnType<typeof createLoopPlusRuntimeFixture> | undefined;
+  try {
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+      content: decision({ status: "dispatch", subtasks: [subtask("repair", "src/repair.ts")] }) }));
+    fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+      content: decision({ status: "accept", reviewEventId: currentEventId(input.displayPrompt), subtasks: [],
+        reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed",
+          reason: "repair needed", repairGuidance: "apply and verify the repair" }] }) }));
+    fixture.queueMain(() => fixture.holdMain());
+    fixture.setAttemptAction((input, tabId) => {
+      if (fixture.attemptCalls.length === 1) {
+        fixture.publish(input, tabId, { status: "error", content: "original attempt failed", failureDetail: "fixture failure" });
+        fixture.setAttemptAction(null);
+      }
+    });
+    running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("repair"), "main-dispatched repair attempt starts");
+    const taskId = fixture.createdTaskIds[0];
+    const attemptId = fixture.attemptCalls[1].loopAttemptId!;
+    const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
+    const repair = snapshot.seenAttempts.find(item => item.attemptId === attemptId);
+    assert.equal(repair?.repairOfAttemptId, fixture.attemptCalls[0].loopAttemptId);
+    assert.equal(fixture.readTask(taskId)?.subTasks.find(item => item.id === "repair")?.launchReservation?.attemptId, attemptId);
+    assert.equal(committedReservations.has(attemptId), true);
+    assert.equal(fixture.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 1);
+
+    committedReservations.clear();
+    const persisted = fixture.readTask(taskId)!;
+    fixture.adapter.host().stopParent(taskId, "group-chat");
+    fixture.releaseHeldMain();
+    fixture.releaseParkedIfPresent("repair");
+    await fixture.adapter.waitForTaskIdle(taskId);
+    await running;
+    fixture.saveTask({
+      ...persisted,
+      updatedAt: persisted.updatedAt + 1,
+      runtimeInterrupted: true,
+      loopPlusInterruptedAt: Date.now() - 1_000,
+      userStopSource: undefined,
+      subTasks: persisted.subTasks.map(item => item.id === "repair" ? {
+        ...item,
+        launchReservation: item.launchReservation ? { ...item.launchReservation, state: "waiting" } : undefined,
+      } : item),
+    });
+    const createRecoveryHost = (owner: typeof firstOwner, label: string) => {
+      const recovery = createLoopPlusRuntimeFixture({
+        taskPersistence: persistence,
+        commitOrdinaryRun: persistence.commitOrdinaryRun,
+        durableWake: {
+          openMainTabs: () => new Map([[taskId, recovery.target]]),
+          isTabBusy: () => false,
+          acquire: owner.acquire,
+          release: owner.release,
+          commit: persistence.commitOrdinaryRun,
+        },
+      });
+      assert.equal(recovery.target.tabId, "tab-main", `${label} targets the persisted main tab`);
+      return recovery;
+    };
+    firstRecovery = createRecoveryHost(firstOwner, "first recovery owner");
+    secondRecovery = createRecoveryHost(secondOwner, "second recovery owner");
+    firstRecovery.adapter.host().checkDurableMainTasks();
+    secondRecovery.adapter.host().checkDurableMainTasks();
+    await waitForLoopPlus(() => firstRecovery!.attemptCalls.some(input => input.loopAttemptId === attemptId),
+      "first recovery owner restarts the persisted waiting reservation");
+    assert.equal(committedReservations.get(attemptId), 1, "the waiting reservation is committed once as claimed");
+    assert.equal(committedReservations.size, 1);
+    assert.equal(firstRecovery.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(secondRecovery.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 0,
+      "the competing recovery entry cannot start while the first owner holds the task lock");
+    assert.equal(committedReservations.get(attemptId), 1);
+    assert.equal(firstRecovery.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 1);
+
+    firstOwner.release(taskId);
+    firstRecovery.releaseParkedIfPresent("repair");
+    secondRecovery.adapter.host().checkDurableMainTasks();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(firstRecovery.attemptCalls.filter(input => input.loopAttemptId === attemptId).length
+      + secondRecovery.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 1,
+    "a later full recovery scan after lock release does not start the persisted attempt again");
+    assert.equal(committedReservations.get(attemptId), 1);
+
+    const source = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
+    const functionStart = source.indexOf("function hasActiveLoopSubtask(");
+    const functionEnd = source.indexOf("\nfunction resolveLoopConversationTabContextFromParallelRun", functionStart);
+    assert.ok(functionStart >= 0 && functionEnd > functionStart, "production activity predicate is present");
+    const activeRuns: Array<{ loopTaskId?: string; loopSubtaskId?: string; loopAttemptId?: string }> = [];
+    const tabs: Array<{ id: string; cli: string }> = [];
+    const repairingTabs = new Set<string>();
+    const tabContexts = new Map<string, { taskId: string; subtaskId: string; attemptId?: string }>();
+    const context = {
+      getLiveLoopSubtaskRuns: (currentTaskId: string) => activeRuns.filter(run => run.loopTaskId === currentTaskId),
+      ensureConversationTabs: () => ({ tabs }),
+      promptAutoRepairController: { isRepairing: (tabId: string) => repairingTabs.has(tabId) },
+      resolveLoopSubtaskConversationContext: (_cli: string, tabId: string) => tabContexts.get(tabId) ?? null,
+    };
+    const predicateSource = ts.transpileModule(source.slice(functionStart, functionEnd), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const predicate = vm.runInNewContext(`${predicateSource}\nhasActiveLoopSubtask`, context) as
+      (currentTaskId: string, subtaskId: string, currentAttemptId?: string) => boolean;
+    activeRuns.push({ loopTaskId: taskId, loopSubtaskId: "repair", loopAttemptId: attemptId });
+    assert.equal(predicate(taskId, "repair", attemptId), true);
+    assert.equal(predicate(taskId, "other-subtask", attemptId), false);
+    assert.equal(predicate(taskId, "repair", "attempt-other"), false);
+    assert.equal(predicate("other-task", "repair", attemptId), false);
+    activeRuns[0].loopAttemptId = undefined;
+    assert.equal(predicate(taskId, "repair", attemptId), true, "legacy active runs without attemptId fall back to task and subtask identity");
+    activeRuns.length = 0;
+    tabs.push({ id: "repairing-tab", cli: "codex" });
+    repairingTabs.add("repairing-tab");
+    tabContexts.set("repairing-tab", { taskId, subtaskId: "repair" });
+    assert.equal(predicate(taskId, "repair", attemptId), true, "legacy repair contexts without attemptId retain the fallback");
+    tabContexts.set("repairing-tab", { taskId, subtaskId: "repair", attemptId: "attempt-other" });
+    assert.equal(predicate(taskId, "repair", attemptId), false);
+    assert.equal(fixture.attemptCalls.filter(input => input.loopAttemptId === attemptId).length, 1,
+      "lock release and repeated activity checks do not start a duplicate attempt");
+    assert.equal(committedReservations.get(attemptId), 1);
+  } finally {
+    const taskId = fixture.createdTaskIds[0];
+    if (taskId) {
+      firstRecovery?.adapter.host().stopParent(taskId, "group-chat");
+      secondRecovery?.adapter.host().stopParent(taskId, "group-chat");
+    }
+    firstOwner.dispose();
+    secondOwner.dispose();
+    identityCatalog.initializeLoopTaskLockRecovery(undefined);
+    if (running) {
+      const taskId = fixture.createdTaskIds[0];
+      if (taskId) fixture.adapter.host().stopParent(taskId);
+      fixture.releaseHeldMain();
+      fixture.releaseParkedIfPresent("repair");
+      fixture.releaseParkedIfPresent("repair");
+    }
+    firstRecovery?.dispose();
+    secondRecovery?.dispose();
     fixture.dispose();
   }
 });
@@ -4310,6 +4535,7 @@ test("子任务卡在启动准备超过五分钟后由巡检回收并放行下�
   let releasePreparation!: () => void;
   const preparation = new Promise<void>((resolve) => { releasePreparation = resolve; });
   const fixture = createLoopPlusRuntimeFixture({
+    maxConcurrency: 1,
     now: () => now,
     beforeRun: async (input) => {
       if (input.taskRole === "subtask" && input.loopSubtaskId === "A") {

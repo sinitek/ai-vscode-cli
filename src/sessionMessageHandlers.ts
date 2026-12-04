@@ -10,6 +10,7 @@ import { createPanelMessageHandlerRegistry } from "./panelMessageHandlers";
 import { type ConfigApplyResult } from "./config/configApplyQueue";
 import { type ConfigManagerPanel } from "./webview/configPanel";
 import type { KimiCodeConfigModels, KimiCodeModelListChange } from "./config/kimiCodeConfig";
+import type { ConversationTabRecord } from "./sessionTabs";
 
 export type PromptRunInputForPanel = {
   displayPrompt: string;
@@ -57,15 +58,7 @@ export type LoopSubtaskConversationContextForPanel = {
   attemptId?: string;
 };
 
-export type ConversationTabRecordForPanel = {
-  id: string;
-  cli: CliName;
-  sessionId: string | null;
-  sessionIdByCli: Partial<Record<CliName, string>>;
-  createdAt: number;
-  executionLocked?: boolean;
-  lockedPrimaryModel?: string | null;
-};
+export type ConversationTabRecordForPanel = ConversationTabRecord;
 
 export type PanelMessageHandlerDeps = {
   updatePendingPromptQueueState?: (hasPendingPrompts: boolean) => void;

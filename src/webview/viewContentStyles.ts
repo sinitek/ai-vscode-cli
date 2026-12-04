@@ -1,3 +1,4 @@
+import { DISABLED_BUTTON_STYLES } from './viewContentStyles/disabledButtons';
 import { BASE_STYLES } from './viewContentStyles/base';
 import { HEADER_TABS_STYLES } from './viewContentStyles/headerTabs';
 import { CHAT_AREA_STYLES } from './viewContentStyles/chatArea';
@@ -21,5 +22,6 @@ export const WEBVIEW_STYLES = [
   INPUT_CONTROLS_STYLES,
   OVERLAYS_MODALS_STYLES,
   TOAST_MISC_STYLES,
-  TASKLIST_STYLES
+  TASKLIST_STYLES,
+  DISABLED_BUTTON_STYLES
 ].join('');

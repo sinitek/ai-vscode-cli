@@ -47,6 +47,9 @@ import type {
   LoopPlusPanelReviewItem,
 } from "./loopGroupChatPanelTypes";
 
+const GROUP_CHAT_HISTORY_BATCH = 24;
+type TimelineBubble = { render: () => string; preserve?: boolean };
+
 const MAX_GROUP_CHAT_COPY_LENGTH = 1024 * 1024;
 
 async function writeGroupChatClipboard(text: unknown): Promise<void> {
@@ -76,6 +79,7 @@ export type {
 type LoopGroupChatPanelHandlers = {
   onMessage: (message: LoopGroupChatPanelMessage) => void;
   onDispose?: () => void;
+  onHistoryReady?: () => void;
   onLoopPlusReviewPanelUpdate?: (
     state: LoopGroupChatPanelState,
     delivery: "html-installed" | "waiting-dom-ready" | "content-patch-sent" | "content-patch-failed" | "content-patch-stale",
@@ -91,6 +95,7 @@ export class LoopGroupChatPanel {
   private state: LoopGroupChatPanelState | undefined;
   private askThread: LoopAskThread = createEmptyLoopAskThread();
   private domReady = false;
+  private olderBubbles: TimelineBubble[] = [];
   private htmlInstalled = false;
   private renderGeneration = 0;
   private loadingReady: Promise<boolean> | undefined;
@@ -115,7 +120,20 @@ export class LoopGroupChatPanel {
       const panel = this.panel;
       this.panel.webview.onDidReceiveMessage(async (message: LoopGroupChatPanelMessage) => {
         if (this.panel !== panel) return;
+        if (message?.type === "loopGroupChatChat:copyTooLarge") {
+          void vscode.window.showWarningMessage("消息过长，请选中需要的片段后复制。");
+          return;
+        }
         if (message?.type === "loopGroupChatChat:copyText") return writeGroupChatClipboard(message.text);
+        if (message?.type === "loopGroupChatChat:olderMessages") {
+          if (message.generation !== this.renderGeneration || !this.olderBubbles.length || message.remaining !== this.olderBubbles.length) return;
+          const batch = this.olderBubbles.splice(Math.max(0, this.olderBubbles.length - GROUP_CHAT_HISTORY_BATCH));
+          this.post({
+            type: "loopGroupChatChat:historyBatch", generation: this.renderGeneration,
+            before: message.remaining, remaining: this.olderBubbles.length, html: batch.map(bubble => bubble.render()).join(""),
+          });
+          return;
+        }
         if (message?.type === "loopGroupChatChat:loadingReady") {
           this.resolveLoadingReady?.(true);
           this.resolveLoadingReady = undefined;
@@ -144,6 +162,7 @@ export class LoopGroupChatPanel {
         this.domReady = false;
         this.htmlInstalled = false;
         this.renderGeneration = 0;
+        this.olderBubbles = [];
         this.bubbleWindow.start = 0;
         this.handlers.onDispose?.();
       });
@@ -209,11 +228,13 @@ export class LoopGroupChatPanel {
     if (!this.panel) {
       return;
     }
+    const firstReady = !this.domReady;
     this.domReady = true;
     if (this.renderGeneration !== generation) {
       this.postContentPatch();
     }
-    this.publishAskThread();
+    if (firstReady && this.state?.historyLoading) this.handlers.onHistoryReady?.();
+    else this.publishAskThread();
   }
 
   private postContentPatch(previousState?: LoopGroupChatPanelState): void {
@@ -230,8 +251,13 @@ export class LoopGroupChatPanel {
       this.handlers.onLoopPlusReviewPanelUpdate?.(state, delivery);
     };
     try {
+      // A normal refresh supersedes any unfinished delivery for the previous generation.
+      const stageHistory = previousState?.historyLoading === true || this.olderBubbles.length > 0;
+      this.olderBubbles = [];
+      const patch = buildLoopGroupChatPanelContentPatch(state, this.renderGeneration, this.bubbleWindow,
+        stageHistory ? (older) => { this.olderBubbles = older; } : undefined);
       void panel.webview.postMessage(
-        buildLoopGroupChatPanelContentPatch(state, this.renderGeneration, this.bubbleWindow),
+        patch,
       ).then(report, () => report(false));
     } catch {
       report(false);
@@ -254,6 +280,10 @@ export class LoopGroupChatPanel {
       type: "loopGroupChatChat:askThread",
       thread: this.askThread,
     });
+  }
+
+  public isDomReady(): boolean {
+    return this.domReady;
   }
 
   public getState(): LoopGroupChatPanelState | undefined {
@@ -320,6 +350,8 @@ export type LoopGroupChatPanelContentPatch = {
   mainModelBusy: boolean;
   taskAcceptancePlan?: LoopGroupChatPanelState["acceptancePlan"];
   generation: number;
+  olderMessages?: number;
+  historyLoading?: boolean;
   headingText: string;
   tabTitle: string;
   subtitleText: string;
@@ -338,17 +370,23 @@ export function buildLoopGroupChatPanelContentPatch(
   state: LoopGroupChatPanelState,
   generation: number,
   bubbleWindow?: LoopGroupChatBubbleWindow,
+  deferOlder?: (bubbles: TimelineBubble[]) => void,
 ): LoopGroupChatPanelContentPatch {
   const strings = getStrings();
-  const transcript = parseLoopGroupChatTranscript(state.chatMarkdown);
+  const transcript = state.parsedHistory?.source === state.chatMarkdown ? state.parsedHistory : parseLoopGroupChatTranscript(state.chatMarkdown);
   const roster = collectRosterParticipants(state.rounds);
   const acceptanceAnchors = buildLoopGroupChatAcceptanceAnchors(
     transcript.segments,
     roster.filter((participant) => participant.role === "subtask"),
     !state.error && state.loopPlus?.ok ? state.loopPlus.seenAttempts : undefined,
   );
+  let olderMessages = 0;
+  const timelineHtml = renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors,
+    deferOlder ? (bubbles) => { olderMessages = bubbles.length; deferOlder(bubbles); } : undefined);
   return {
     type: "loopGroupChatChat:contentPatch",
+    ...(olderMessages ? { olderMessages } : {}),
+    ...(state.historyLoading ? { historyLoading: true } : {}),
     mainModelBusy: state.mainModelBusy === true,
     ...(hasGroupAcceptancePlan(state) ? { taskAcceptancePlan: state.acceptancePlan ?? null } : {}),
     generation,
@@ -360,7 +398,7 @@ export function buildLoopGroupChatPanelContentPatch(
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
     taskPanelHtml: renderTaskPanel(state, strings),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
-    timelineHtml: renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors),
+    timelineHtml,
     clarificationHtml: renderOrchestratorClarificationDialog(
       state.clarification,
       { requiredTemplate: strings.clarificationRequired },
@@ -498,11 +536,21 @@ ${neutralizeInlineScriptEndTags(CHAT_MARKDOWN_SCRIPT)}
 ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const chatMarkdownSources = new WeakMap();
 	      function copyChatSelectionToHost(text) {
-	        if (!text.trim()) return false;
-	        if (text.length > ${MAX_GROUP_CHAT_COPY_LENGTH}) return false;
+	        if (!text || !text.trim()) return false;
+	        if (text.length > ${MAX_GROUP_CHAT_COPY_LENGTH}) {
+	          vscode.postMessage({ type: "loopGroupChatChat:copyTooLarge" });
+	          return false;
+	        }
 	        vscode.postMessage({ type: "loopGroupChatChat:copyText", text });
 	        return true;
 	      }
+	      document.getElementById("timelineSlot").addEventListener("click", (event) => {
+	        const button = event.target instanceof Element && event.target.closest("button.copy-chat-bubble");
+	        if (!button) return;
+	        const nodes = button.closest(".bubble").querySelectorAll(".message-text.markdown-body");
+	        const text = Array.from(nodes, node => chatMarkdownSources.get(node) ?? node.getAttribute("data-markdown-source")).join("\\n\\n");
+	        copyChatSelectionToHost(text);
+	      });
 	      document.addEventListener("keydown", (event) => {
 	        if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || (event.key || "").toLowerCase() !== "c") return;
 	        if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -523,6 +571,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const deferredChatCopySlots = new Map();
 	      document.addEventListener("selectionchange", () => {
 	        for (const [slot, html] of [...deferredChatCopySlots]) replaceHtml(slot, html);
+            requestOlderMessages();
 	      });
       document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot").forEach((slot) => {
 	        renderedSlotHtml.set(slot, { initial: slot.innerHTML });
@@ -537,6 +586,16 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const continueActionSlot = document.getElementById("continueActionSlot");
 	      let continueAction = ${embedJson(patch.continueAction)};
 	      let appliedPatchGeneration = PANEL_GENERATION;
+          let olderMessages = 0;
+          let receivedHistoryHtml = [];
+          let historyRequestPending = false;
+          let pendingAcceptanceTarget = "";
+          let pendingHistoryScroll = ${state.historyLoading === true} ? getStoredState().scroll : undefined;
+          if (pendingHistoryScroll && mainElement) {
+            for (const event of ["wheel", "pointerdown", "touchstart", "keydown"]) {
+              mainElement.addEventListener(event, () => { pendingHistoryScroll = undefined; }, { passive: true, once: true });
+            }
+          }
 	      function actionButton(action) {
 	        return document.querySelector('[data-action="' + action + '"]');
 	      }
@@ -565,6 +624,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      let dialogStateRestored = false;
 	      let askDialogOpen = ${askThread.dialogOpen ? "true" : "false"};
 	      let askDialogOpener = null;
+          let awaitingInitialAskThread = ${state.historyLoading === true};
 	      let askThread = ${embedJson(askThread)};
 	      const pendingAskTurns = new Map();
 	      let askSubmissionError = "";
@@ -692,6 +752,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      }
 
 	      function saveScrollState() {
+            if (pendingHistoryScroll) return;
 	        if (!mainElement && !sidebarElement) {
 	          return;
 	        }
@@ -707,11 +768,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        });
 	      }
 
-	      function restoreScrollState() {
+	      function restoreScrollState(scroll = getStoredState().scroll) {
 	        if (!mainElement) {
 	          return;
 	        }
-	        const scroll = getStoredState().scroll;
 	        if (!scroll || typeof scroll !== "object") {
 	          updateScrollToBottomButton();
 	          return;
@@ -879,11 +939,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          .replace(/'/g, "&#39;");
 	      }
 
-          function mountGroupChatMarkdown(root, onComplete) {
-            const elements = Array.from(root.querySelectorAll("[data-markdown-source]"));
+          function mountGroupChatMarkdown(root, onComplete, elements = Array.from(root.querySelectorAll("[data-markdown-source]"))) {
             let index = 0;
             function mountElement(element) {
-              if (element.isConnected === false) return;
+              if (element.isConnected === false || element.getAttribute("data-markdown-source") === null) return;
               const links = Array.from(element.querySelectorAll(".communication-file-link"));
               const source = element.getAttribute("data-markdown-source") || "";
               chatMarkdownSources.set(element, source);
@@ -932,11 +991,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
               });
             }
             function mountBatch() {
-              const start = onComplete ? performance.now() : 0;
+              const start = elements.length > 1 ? performance.now() : 0;
               do {
                 if (index >= elements.length) break;
                 mountElement(elements[index++]);
-              } while (!onComplete || performance.now() - start < 8);
+              } while (index < elements.length && performance.now() - start < 8);
               if (index < elements.length) {
                 window.setTimeout(mountBatch, 0);
               } else {
@@ -985,6 +1044,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        if (!askChatMessages) {
 	          return;
 	        }
+	        if (!askDialogOpen) {
+              updateAskAvailability();
+              return;
+            }
 	        const messages = askThread && Array.isArray(askThread.messages)
 	          ? askThread.messages.filter((message) => message && message.role !== "thinking")
 	          : [];
@@ -1036,6 +1099,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          if (message?.role === "user") pendingAskTurns.delete(message.id);
 	        }
 	        askThread = thread;
+            if (awaitingInitialAskThread) {
+              awaitingInitialAskThread = false;
+              if (thread.dialogOpen && getStoredAskDialogState().open === undefined &&
+                  !document.querySelector(".dialog-backdrop.visible, .overlay.visible, dialog[open]")) showAskDialog();
+            }
 	        renderAskThread();
 	      }
 
@@ -1390,6 +1458,71 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
         dialogVisibilityObserver.observe(dialog, { attributes: true, attributeFilter: ["class", "open"] });
       });
 
+          function focusPendingAcceptance() {
+            if (!pendingAcceptanceTarget) return;
+            const anchor = document.getElementById(pendingAcceptanceTarget);
+            if (!anchor || !mainElement.contains(anchor)) {
+              if (!olderMessages) pendingAcceptanceTarget = "";
+              return;
+            }
+            pendingAcceptanceTarget = "";
+            setSidebarOpen(false);
+            const disclosure = anchor.closest("details[data-acceptance-disclosure]") || anchor.querySelector("details[data-acceptance-disclosure]");
+            if (disclosure) disclosure.open = true;
+            anchor.focus({ preventScroll: true });
+            anchor.scrollIntoView({
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+              block: "center",
+            });
+          }
+
+          function requestOlderMessages() {
+            if (!olderMessages || historyRequestPending || deferredChatCopySlots.has(document.getElementById("timelineSlot"))) return;
+            historyRequestPending = true;
+            const generation = appliedPatchGeneration;
+            window.requestAnimationFrame(() => {
+              if (generation === appliedPatchGeneration && olderMessages) vscode.postMessage({
+                type: "loopGroupChatChat:olderMessages", generation, remaining: olderMessages,
+              });
+            });
+          }
+
+          function finishHistoryBatch() {
+            if (!olderMessages && pendingHistoryScroll) {
+              const scroll = pendingHistoryScroll;
+              pendingHistoryScroll = undefined;
+              restoreScrollState(scroll);
+            }
+            focusPendingAcceptance();
+            requestOlderMessages();
+          }
+
+          function prependHistoryBatch(message) {
+            if (message.generation !== appliedPatchGeneration || message.before !== olderMessages || !historyRequestPending) return;
+            const slot = document.getElementById("timelineSlot");
+            const timeline = slot.firstElementChild;
+            const template = document.createElement("template");
+            template.innerHTML = message.html;
+            const elements = Array.from(template.content.querySelectorAll("[data-markdown-source]"));
+            const anchor = timeline.firstElementChild;
+            const top = anchor.getBoundingClientRect().top;
+            timeline.prepend(template.content);
+            mainElement.scrollTop += anchor.getBoundingClientRect().top - top;
+            receivedHistoryHtml.push(message.html);
+            olderMessages = message.remaining;
+            if (!olderMessages) {
+              const tail = renderedSlotHtml.get(slot)?.source;
+              if (tail) renderedSlotHtml.set(slot, { source: tail.replace('<div class="timeline">', () =>
+                '<div class="timeline">' + receivedHistoryHtml.reverse().join("")) });
+              receivedHistoryHtml = [];
+            }
+            mountGroupChatMarkdown(timeline, () => {
+              if (message.generation !== appliedPatchGeneration) return;
+              historyRequestPending = false;
+              finishHistoryBatch();
+            }, elements);
+          }
+
 	      function applyContentPatch(message) {
 	        if (!message || message.type !== "loopGroupChatChat:contentPatch") {
 	          return false;
@@ -1425,11 +1558,18 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        replaceRosterHtml(message.rosterPanelHtml);
 	        const shouldStick = isNearBottom();
 	        const previousTop = mainElement ? mainElement.scrollTop : 0;
-	        replaceHtml(document.getElementById("timelineSlot"), message.timelineHtml);
+	        const timelineSlot = document.getElementById("timelineSlot");
+	        // A partially prepended timeline no longer matches the original recent-message HTML.
+	        if (mainElement && receivedHistoryHtml.length) renderedSlotHtml.delete(timelineSlot);
+	        replaceHtml(timelineSlot, message.timelineHtml);
 	        if (mainElement) {
+              receivedHistoryHtml = [];
+              olderMessages = message.olderMessages || 0;
+              historyRequestPending = false;
 	          mainElement.scrollTop = shouldStick ? mainElement.scrollHeight : previousTop;
 	          updateScrollToBottomButton();
 	        }
+	        if (mainElement && !message.historyLoading) finishHistoryBatch();
 	        applyClarificationPatch(message.clarificationHtml, message.clarificationInteractionId);
 	        return true;
 	      }
@@ -1475,18 +1615,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          return;
 	        }
 	        if (action === "jumpToAcceptance") {
-	          const anchor = document.getElementById(target.getAttribute("data-acceptance-target"));
-	          if (!anchor || !mainElement || !mainElement.contains(anchor)) return;
-	          setSidebarOpen(false);
-	          const disclosure = anchor.closest("details[data-acceptance-disclosure]") || anchor.querySelector("details[data-acceptance-disclosure]");
-	          if (disclosure) disclosure.open = true;
-	          anchor.focus({ preventScroll: true });
-	          anchor.scrollIntoView({
-	            behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-	            block: "center",
-	          });
-	          return;
-	        }
+              pendingHistoryScroll = undefined;
+              pendingAcceptanceTarget = target.getAttribute("data-acceptance-target");
+              focusPendingAcceptance();
+              return;
+            }
 	        if (action === "continueTask") {
 	          saveScrollState();
 	          const titleElement = document.getElementById("continueDialogTitle");
@@ -1557,6 +1690,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
             if (message && message.type === "chatImageResolved") {
               applyChatImageSource(message);
+              return;
+            }
+	        if (message.type === "loopGroupChatChat:historyBatch") {
+              prependHistoryBatch(message);
               return;
             }
 	        if (applyContentPatch(message)) {
@@ -1736,7 +1873,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      });
 	      function finishInitialRender() {
 	        document.getElementById("groupChatLoading").hidden = true;
-	        restoreScrollState();
+	        if (!pendingHistoryScroll) restoreScrollState();
 	        restoreCommunicationFilePreview();
 	        showPendingClarification();
 	        window.requestAnimationFrame(() => updateScrollToBottomButton());
@@ -1745,7 +1882,14 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      }
 	      updateAskAnimationVisibility();
           window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-            window.setTimeout(() => mountGroupChatMarkdown(document, finishInitialRender), 0);
+            window.setTimeout(() => {
+              if (${state.historyLoading === true}) {
+                finishInitialRender();
+                mountGroupChatMarkdown(document);
+              } else {
+                mountGroupChatMarkdown(document, finishInitialRender);
+              }
+            }, 0);
           }));
 ${orchestratorClarificationDialogScript()}
 ${LOOP_MODEL_SWITCH_SCRIPT}
@@ -1786,7 +1930,7 @@ function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupCh
       ? `<button class="button" type="button" data-action="acceptancePlan" title="${escapeAttribute(strings.acceptancePlanTitle)}">${escapeHtml(strings.acceptancePlan)}</button>`
       : "",
     state.task.status !== "completed"
-      ? '<button class="button" type="button" data-action="switchModels" title="切换当前任务的主、子模型">切模型</button>'
+      ? `<button class="button" type="button" data-action="switchModels"${state.historyLoading ? " disabled" : ""} title="切换当前任务的主、子模型">切模型</button>`
       : "",
   ].join("");
 }
@@ -1853,18 +1997,19 @@ function renderParallelReviewProgress(progress: NonNullable<Extract<LoopPlusPane
 
 function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   switch (loopPlusActivityCopy(state)?.parallelReviewPhase) {
-    case "preparing": return "准备并行验收";
-    case "running": return strings.loopPlusStatusParallelReviewing;
-    case "verifying": return "核对并行验收回执";
-    case "main-verdict": return "验收回执确认";
-    case "fallback": return "已转普通验收";
+    case "preparing":
+    case "running":
+    case "verifying":
+      return strings.loopPlusStatusParallelReviewing;
     default: return strings.loopPlusStatusReviewing;
   }
 }
 
 function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings, reviewLabel: string): string {
-  const items: Array<[keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
+  const items: Array<readonly [keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
     ["running", strings.loopPlusStatusRunning],
+    ...(counts?.waiting_split ? [["waiting_split", "等待拆分", "pending"] as const] : []),
+    ...(counts?.splitting ? [["splitting", "拆分中"] as const] : []),
     ["repairing", "修复中"],
     ["waiting_repair", "等待返修", "pending"],
     ["reviewing", reviewLabel],
@@ -1898,6 +2043,9 @@ function loopPlusActivityText(
 ): string {
   const copy = loopPlusActivityCopy(state);
   if (copy?.waitingForStorage) return "等待任务存储确认启动";
+  if (projection.activity !== "reviewing" && (projection.parallelReviewPhase === "preparing" || projection.parallelReviewPhase === "fallback")) {
+    return loopPlusReviewStatusLabel(state, strings);
+  }
   switch (projection.activity) {
     case "running":
       return strings.loopPlusActivityRunning;
@@ -1963,10 +2111,13 @@ function participantStatusClass(status: string): string {
     case "reviewed":
       return "member-status-passed";
     case "acceptance_cancelled":
+    case "split":
     case "closed":
     case "no_acceptance":
       return "member-status-inactive";
     case "pending":
+    case "waiting_split":
+    case "splitting":
     case "blocked":
     case "needs-review":
     case "waiting_repair":
@@ -2008,12 +2159,7 @@ function renderParticipantStatus(
         ? reviewItem?.repairRound ?? 0
         : 0;
   const suffix = repairRound > 1 ? ` x${repairRound}` : "";
-  const progress = projection?.ok ? projection.parallelReviewProgress : undefined;
-  let text = formatParticipantStatus(state, status, strings);
-  if (status === "reviewing" && reviewItem && progress) {
-    if (progress.fallback.some(slot => slot.eventIds.includes(reviewItem.eventId))) text = "已转普通验收";
-    else if (projection?.ok && projection.parallelReviewPhase === "running" && !progress.startedEventIds.includes(reviewItem.eventId)) text = "准备并行验收";
-  }
+  const text = formatParticipantStatus(state, status, strings);
   const label = escapeHtml(`${text}${suffix}`);
   const statusClass = participantStatusClass(status);
   if (!statusClass) {
@@ -2034,6 +2180,12 @@ function formatParticipantStatus(
       return "修复中";
     case "waiting_repair":
       return "等待返修";
+    case "waiting_split":
+      return "等待拆分";
+    case "splitting":
+      return "拆分中";
+    case "split":
+      return "已拆分";
     case "pending":
       return strings.loopPlusStatusPending;
     case "reviewing":
@@ -2188,15 +2340,17 @@ function renderTimeline(
     bySegmentIndex: new Map(),
     bySegmentEntryIndex: new Map(),
   },
+  deferOlder?: (bubbles: TimelineBubble[]) => void,
 ): string {
   const initialPromptBubble = renderInitialTaskPromptBubble(state.task.rootPrompt, strings);
   if (state.error) {
-    return `<div class="timeline">${initialPromptBubble}<div class="notice">${escapeHtml(strings.loadingError)} ${escapeHtml(state.error)}</div></div>`;
+    return `<div class="timeline">${initialPromptBubble}<div class="notice">${escapeHtml(strings.loadingError)} ${escapeHtml(state.error)} <button class="button" type="button" data-action="refresh">重试</button></div></div>`;
   }
+  if (state.historyLoading) return `<div class="timeline">${initialPromptBubble}<div class="notice" role="status">正在加载群聊记录…</div></div>`;
   if (state.rounds.length === 0) {
     return `<div class="timeline">${initialPromptBubble}<div class="notice">${escapeHtml(strings.noRounds)}</div></div>`;
   }
-  const bubbles: Array<{ render: () => string; preserve?: boolean }> = initialPromptBubble
+  const bubbles: TimelineBubble[] = initialPromptBubble
     ? [{ render: () => initialPromptBubble, preserve: true }]
     : [];
   const thinkingBubbles: typeof bubbles = getThinkingSpeakers(state).map((speaker) => ({ render: () => renderThinkingBubble(speaker, strings) }));
@@ -2238,6 +2392,7 @@ function renderTimeline(
       || (acceptanceAnchors.bySegmentEntryIndex.get(index)?.size ?? 0) > 0,
   })), thinkingBubbles);
   const retained = selectLoopGroupChatBubbles(timelineBubbles, state.messageLimit, bubbleWindow, (bubble) => bubble.preserve === true);
+  if (deferOlder && retained.length > GROUP_CHAT_HISTORY_BATCH) deferOlder(retained.splice(0, retained.length - GROUP_CHAT_HISTORY_BATCH));
   return `<div class="timeline">${retained.map((bubble) => bubble.render()).join("")}</div>`;
 }
 
@@ -2420,6 +2575,7 @@ function renderSegment(
       <header class="bubble-header">
         <span class="speaker">${escapeHtml(speaker)}</span>
         ${timeTag}
+        ${segment.body.trim() ? '<button type="button" class="copy-chat-bubble" aria-label="复制消息" title="复制消息">复制</button>' : ""}
       </header>
       ${body}
     </section>

@@ -18,6 +18,7 @@ import type { WorkspaceSettings } from "../../workspaceSettingsStore";
 
 type TabSummary = {
   id: string;
+  loopReview?: true;
   loopTaskRole?: string;
   loopTaskId?: string;
   loopTaskRunning?: boolean;
@@ -240,6 +241,7 @@ test("uses moon and star icons to identify Loop and Loop+ task tabs", () => {
     "⭐️ codex2",
   );
   assert.equal(formatLabel({ id: "ordinary-tab" }, "claude"), "claude");
+  assert.equal(formatLabel({ id: "review-tab", loopTaskRole: "subtask", loopTaskId: "task-1", loopReview: true }, "Grok2"), "🚑 Grok2");
 });
 
 test("automatically selects Loop mode only for a Loop main task tab", () => {
@@ -286,6 +288,18 @@ test("finds the same Loop main tab after that tab switches to a new CLI group", 
   assert.equal(resolved, tab);
   assert.equal(resolved?.cli, "opencode");
   assert.equal(resolved?.sessionId, "opencode-session");
+});
+
+test("主任务定位跳过已标记的子任务和其它任务的会话读取", () => {
+  const base = { cli: "codex" as const, sessionId: "s", sessionIdByCli: {}, createdAt: 1 };
+  const tabs = [{ ...base, id: "child", loopSubtaskId: "c" }, { ...base, id: "other", loopTaskId: "other" }, { ...base, id: "main" }];
+  const visited: string[] = [];
+  const result = findConversationTabForLoopResume(tabs, { ...base, id: "target" }, tab => {
+    visited.push(tab.id);
+    return { taskRole: "main", loopTaskId: "target" };
+  });
+  assert.equal(result?.id, "main");
+  assert.deepEqual(visited, ["main"]);
 });
 
 test("Loop main session fallback excludes child and other tasks sharing the session", () => {

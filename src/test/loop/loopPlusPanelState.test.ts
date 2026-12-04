@@ -770,7 +770,7 @@ test("projects a failed reviewed execution as acceptance_failed and keeps a lega
   assert.equal(legacyState.rounds[0]?.participants.find((item) => item.id === "B")?.status, "acceptance_failed");
 });
 
-test("projects a completed repair accept as acceptance_failed", () => {
+test("shows a failed delivery awaiting its repair while preserving its acceptance verdict", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   assert.equal(scheduler.dispatch([spec("A", "a-1")]).started.length, 1);
   assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "a-1", outcome: "completed" }).applied, true);
@@ -784,7 +784,7 @@ test("projects a completed repair accept as acceptance_failed", () => {
   }
   assert.equal(state.loopPlus.seenAttempts.find((item) => item.attemptId === "a-1")?.outcome, "completed");
   assert.equal(state.loopPlus.seenAttempts.find((item) => item.attemptId === "a-1")?.acceptance, "failed");
-  assert.equal(state.rounds[0]?.participants.find((item) => item.id === "A")?.status, "acceptance_failed");
+  assert.equal(state.rounds[0]?.participants.find((item) => item.id === "A")?.status, "waiting_repair");
 
   const passed = createLoopPlusScheduler({ maxConcurrency: 1 });
   assert.equal(passed.dispatch([spec("A", "a-2")]).started.length, 1);
@@ -858,17 +858,18 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   const firstReview = scheduler.snapshot().currentReview;
   assert.ok(firstReview);
   assert.equal(submitAcceptance(scheduler, firstReview.eventId, "failed").ok, true);
-  assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
-  assert.equal(scheduler.dispatch([spec("A", "a-2")]).started.length, 0);
-  assert.equal(scheduler.dispatch([spec("C", "c-1")]).started.length, 0);
+  const sharedFiles = ["src/shared.ts"];
+  assert.equal(scheduler.dispatch([{ ...spec("B", "b-1"), writeFiles: sharedFiles }]).started.length, 1);
+  assert.equal(scheduler.dispatch([{ ...spec("A", "a-2"), writeFiles: sharedFiles }]).started.length, 0);
+  assert.equal(scheduler.dispatch([{ ...spec("C", "c-1"), writeFiles: sharedFiles }]).started.length, 0);
 
   const pending = project();
   assert.equal(pending.projection.running.find((item) => item.attemptId === "b-1")?.repairing, undefined);
-  assert.equal(pending.projection.pending.find((item) => item.attemptId === "a-2")?.repairing, undefined);
+  assert.equal(pending.projection.pending.find((item) => item.attemptId === "a-2")?.repairing, true);
   assert.equal(pending.projection.pending.find((item) => item.attemptId === "c-1")?.repairing, undefined);
   assert.equal(pending.projection.currentReview, null);
   assert.equal(pending.projection.reviewQueue.every((item) => item.repairRound === undefined), true);
-  assert.equal(statusOf(pending.state, "A"), "pending");
+  assert.equal(statusOf(pending.state, "A"), "waiting_repair");
   assert.equal(statusOf(pending.state, "B"), "running");
   assert.equal(statusOf(pending.state, "C"), "pending");
 
@@ -914,10 +915,10 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   const claimed = scheduler.claimNextReview();
   assert.equal(claimed.item?.attemptId, "a-2");
   assert.equal(submitAcceptance(scheduler, claimed.item!.eventId, "failed").ok, true);
-  assert.equal(scheduler.dispatch([spec("A", "a-3")]).started.length, 0);
+  assert.equal(scheduler.dispatch([{ ...spec("A", "a-3"), writeFiles: sharedFiles }]).started.length, 0);
   const stillQueued = project();
-  assert.equal(stillQueued.projection.pending.find((item) => item.attemptId === "a-3")?.repairing, undefined);
-  assert.equal(statusOf(stillQueued.state, "A"), "pending");
+  assert.equal(stillQueued.projection.pending.find((item) => item.attemptId === "a-3")?.repairing, true);
+  assert.equal(statusOf(stillQueued.state, "A"), "waiting_repair");
   assert.equal(statusOf(stillQueued.state, "C"), "running");
 
   assert.equal(scheduler.finish({ subtaskId: "C", attemptId: "c-1", outcome: "completed" }).applied, true);
@@ -934,7 +935,8 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   assert.equal(historical.projection.running.some((item) => item.repairing), false);
   assert.equal(historical.projection.pending.some((item) => item.repairing), false);
   assert.equal(historical.projection.repairRoundsBySubtask?.A, 2);
-  assert.equal(statusOf(historical.state, "A"), "acceptance_failed");
+  assert.equal(statusOf(historical.state, "A"), "waiting_repair");
+  assert.equal(historical.projection.seenAttempts.find((item) => item.attemptId === "a-3")?.acceptance, "failed");
   assert.equal([historical.projection.currentReview, ...historical.projection.reviewQueue]
     .every((item) => item?.repairRound === undefined || item.attemptId !== "a-1"), true);
   assert.equal(historical.projection.currentReview?.attemptId === "a-3"
@@ -970,12 +972,12 @@ test("keeps a reprompted repair in the same round and ignores ordinary or closed
   assert.ok(failed);
   assert.equal(submitAcceptance(scheduler, failed.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
-  assert.equal(scheduler.dispatch([spec("A", "a-2")]).started.length, 0);
+  assert.equal(scheduler.dispatch([{ ...spec("A", "a-2"), dependsOn: ["B"] }]).started.length, 0);
   assert.equal(reprompt("A", "a-3").ok, true);
   assert.equal(scheduler.snapshot().seenAttempts.find((item) => item.attemptId === "a-3")?.replacesAttemptId, "a-2");
   const queued = project();
-  assert.equal(queued.projection.pending.find((item) => item.attemptId === "a-3")?.repairing, undefined);
-  assert.equal(queued.status("A"), "pending");
+  assert.equal(queued.projection.pending.find((item) => item.attemptId === "a-3")?.repairing, true);
+  assert.equal(queued.status("A"), "waiting_repair");
   assert.equal(queued.status("B"), "running");
 
   assert.equal(scheduler.finish({ subtaskId: "B", attemptId: "b-1", outcome: "completed" }).applied, true);

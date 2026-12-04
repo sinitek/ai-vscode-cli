@@ -44,7 +44,7 @@ import {
 import {
   buildLoopGroupChatMessageAction,
 } from "../panelStateBuilder";
-import { buildLoopGroupChatPanelStateWithDeps } from "../loopGroupChatPanelState";
+import { buildLoopGroupChatPanelStateWithDeps, type LoopGroupChatHistoryInput } from "../loopGroupChatPanelState";
 import {
   collectLoopCommunicationPreviewRoots,
   readLoopCommunicationFilePreview,
@@ -61,7 +61,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
@@ -139,10 +139,13 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   readTaskStoreTasks: (filePath: string) => LoopTaskRecord[];
   collectRunningTaskIds: () => Set<string>;
   readTextFileIfNonEmpty: (filePath: string) => string | null;
+  readGroupChatHistory?: (filePath: string) => Promise<string | undefined>;
   fileExists: (filePath: string) => boolean;
   writeTextFileEnsuringDir: (filePath: string, content: string) => boolean;
   getActiveSubtaskIds: (task: LoopTaskRecord) => string[];
   getLiveSubtaskRuns?: (taskId: string) => readonly LiveLoopSubtaskRun[];
+  getWaitingSplitEventIds?: (taskId: string) => readonly string[];
+  getActiveSplitEventId?: (taskId: string) => string | undefined;
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
   getParallelReviewProgress?: (taskId: string) => import("../loopplusclonereview").CloneReviewProgress | undefined;
   getParallelReviewPhase?: (taskId: string) => CloneReviewPhase | undefined;
@@ -240,6 +243,7 @@ export function buildLoopGroupChatPanelState(
   task: LoopTaskRecord,
   deps: LoopGroupChatPanelDeps,
   source: "record" | "snapshot" = "snapshot",
+  history?: LoopGroupChatHistoryInput,
 ): LoopGroupChatPanelState {
   const runningTaskIds = deps.collectRunningTaskIds();
   const observedTask = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
@@ -256,6 +260,8 @@ export function buildLoopGroupChatPanelState(
     fileExists: deps.fileExists,
     writeTextFileEnsuringDir: deps.writeTextFileEnsuringDir,
     getActiveLoopSubtaskIds: deps.getActiveSubtaskIds,
+    waitingSplitEventIds: deps.getWaitingSplitEventIds?.(task.id),
+    activeSplitEventId: deps.getActiveSplitEventId?.(task.id),
     getActiveReviewEventIds: deps.getActiveReviewEventIds ?? (() => []),
     parallelReviewProgress: deps.getParallelReviewProgress?.(task.id),
     parallelReviewPhase: deps.getParallelReviewPhase?.(task.id),
@@ -267,7 +273,7 @@ export function buildLoopGroupChatPanelState(
     taskStatusLabel: taskStatusLabel(displayTask.status),
     buildLoopCompletedConclusionAndSummaryMarkdown: deps.buildCompletedConclusionAndSummaryMarkdown,
     t: deps.t,
-  });
+  }, history);
   const acceptancePlanState = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
     ? {
       acceptancePlans: deps.readLoopPlusAcceptancePlans?.() ?? [],
@@ -275,7 +281,7 @@ export function buildLoopGroupChatPanelState(
       acceptancePlan: task.loopPlusAcceptancePlan ?? null,
     }
     : {};
-  const canContinue = canContinueLoopTaskWithDeps(displayTask, deps, displayTask !== observedTask);
+  const canContinue = canContinueLoopTaskWithDeps(displayTask, deps, displayTask !== observedTask, { runningTaskIds, target });
   const canStop = state.task.canStop
     || (task.status === "running" && resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
       && (mainModelBusy || hasLoopPlusRunningSubtasks(displayTask, "active")));
@@ -289,7 +295,7 @@ export function buildLoopGroupChatPanelState(
     ...acceptancePlanState,
     messageLimit: deps.getMessageLimit?.(),
     mainModelBusy,
-    modelSwitch: buildLoopModelSwitchState(task, deps),
+    modelSwitch: history === "deferred" ? undefined : buildLoopModelSwitchState(task, deps),
   };
 }
 
@@ -363,7 +369,9 @@ function projectUnownedLoopPlusTask(task: LoopTaskRecord, deps: LoopGroupChatPan
 }
 
 function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps,
-  resumingSubtask = projectLiveLoopSubtasks(task, deps.getLiveSubtaskRuns?.(task.id)) !== task): boolean {
+  resumingSubtask = projectLiveLoopSubtasks(task, deps.getLiveSubtaskRuns?.(task.id)) !== task,
+  observed?: { runningTaskIds: Set<string>; target: LoopPromptTarget | null },
+): boolean {
   if (resumingSubtask) return false;
   if (task.schedulingMode === "event_driven" && isLoopMainStartupConfigLockTimeout(task)) {
     return canResumeLoopPlusConfigLockPause(task, deps);
@@ -373,8 +381,8 @@ function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPa
     return false;
   }
   if (task.schedulingMode !== "event_driven" && isLoopMainAiFailureLimitReached(task)) return false;
-  const runningTaskIds = deps.collectRunningTaskIds();
-  task = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
+  const runningTaskIds = observed?.runningTaskIds ?? deps.collectRunningTaskIds();
+  if (!observed) task = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
   if (resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
     && task.status === "running" && (hasLoopPlusRunningSubtasks(task, "active") || isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id)))) return false;
   if (resolveLoopTaskRunControlState(task, runningTaskIds).canContinue) {
@@ -384,7 +392,7 @@ function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPa
     || task.status === "completed") {
     return false;
   }
-  const target = deps.resolveMainPromptTarget(task, { createIfMissing: false });
+  const target = observed ? observed.target : deps.resolveMainPromptTarget(task, { createIfMissing: false });
   return !(target && deps.isTabRunActive(target.tabId)) || Boolean(target && deps.getMainCompaction?.(target.tabId));
 }
 
@@ -549,16 +557,15 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (!panel) {
       return;
     }
-    const current = deps.readTaskRecord(task.id);
-    panel.update(buildLoopGroupChatPanelState(current ?? task, deps, current ? "record" : "snapshot"));
     panel.setAskThread(thread);
-    if (mode === "publish") {
+    if (deps.readGroupChatHistory && task.schedulingMode === "event_driven" && panel.getState()) {
       panel.publishAskThread();
+      if (mode !== "remember") void refresh(task.id).catch(warnRefreshFailure);
       return;
     }
-    if (mode === "render") {
-      panel.publishAskThread();
-    }
+    const current = deps.readTaskRecord(task.id);
+    panel.update(buildLoopGroupChatPanelState(current ?? task, deps, current ? "record" : "snapshot"));
+    if (mode !== "remember") panel.publishAskThread();
   };
 
   const ensureAskThread = (task: LoopTaskRecord, readOnly = false): LoopAskThread => {
@@ -591,39 +598,70 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const task = deps.readDisplaySnapshot?.(taskId, binding) ?? deps.readTaskRecord(taskId, binding);
     return task?.id === taskId && (!binding || task.workspaceKey === binding.workspaceKey) ? task : null;
   };
-  const renderRecord = (taskId: string, panel: LoopGroupChatPanel, workspaceKey?: string): boolean => {
+  const renderRecord = (taskId: string, panel: LoopGroupChatPanel, workspaceKey?: string, history?: LoopGroupChatHistoryInput): boolean => {
     const binding = panel.binding;
     const record = deps.readTaskRecord(taskId, binding);
     const task = record ?? deps.readDisplaySnapshot?.(taskId, binding);
     if (!task || task.id !== taskId || (binding && task.workspaceKey !== binding.workspaceKey)
       || (workspaceKey && task.workspaceKey !== workspaceKey)) return false;
     panel.setAskThread(ensureAskThread(task, !record));
-    const state = buildLoopGroupChatPanelState(task, deps, record ? "record" : "snapshot");
+    const state = buildLoopGroupChatPanelState(task, deps, record ? "record" : "snapshot", history);
     if (waitingCompactionTabs.has(task.id)) state.task = { ...state.task, canContinue: false, canStop: true };
     panel.update(state);
     return true;
   };
+  type PendingRefresh = { repeat: boolean; done: Promise<void> };
+  const pendingRefreshes = new WeakMap<LoopGroupChatPanel, PendingRefresh>();
+
+  const refreshOnce = async (normalizedTaskId: string, panel: LoopGroupChatPanel): Promise<void> => {
+    const before = panel.getState();
+    if (before?.historyLoading && !panel.isDomReady()) return;
+    const current = () => scopeValid() && deps.panelsByTaskId.get(normalizedTaskId) === panel && panel.getState() === before;
+    try {
+      const file = before?.loopPlus && before.rounds[0]?.chatFile;
+      const task = deps.prepareModelSwitchOptions ? displayRecord(normalizedTaskId) : undefined;
+      const [content] = await Promise.all([
+        file ? deps.readGroupChatHistory?.(file) : undefined,
+        task ? deps.prepareModelSwitchOptions?.(task) : undefined,
+      ]);
+      if (!current()) return;
+      const rendered = renderRecord(normalizedTaskId, panel, undefined, file && content !== undefined ? { file, content } : undefined);
+      if (!rendered && before?.historyLoading) throw new Error("无法读取原任务，请从原任务标签重新打开群聊。");
+      if (rendered && before?.historyLoading) panel.publishAskThread();
+    } catch (error) {
+      if (!current()) return;
+      if (before?.historyLoading) {
+        panel.update({ ...before, error: "群聊记录加载失败，请重试。" });
+      } else {
+        panel.showLoadingError(error);
+      }
+      if (before) deps.showWarningMessage(String(error));
+    }
+  };
+
   const refresh = async (taskId: string): Promise<void> => {
     if (!scopeValid()) return;
-    const normalizedTaskId = deps.normalizeTaskId(taskId);
-    if (!normalizedTaskId) {
-      return;
-    }
-    const panel = deps.panelsByTaskId.get(normalizedTaskId);
+    const id = deps.normalizeTaskId(taskId);
+    const panel = id && deps.panelsByTaskId.get(id);
     if (!panel || openingPanels.has(panel)) return;
-    try {
-      if (deps.prepareModelSwitchOptions) {
-        const task = displayRecord(normalizedTaskId);
-        if (!task) return;
-        await deps.prepareModelSwitchOptions(task);
-      }
-    } catch (error) {
-      if (deps.panelsByTaskId.get(normalizedTaskId) !== panel || !scopeValid()) return;
-      panel.showLoadingError(error);
-      if (panel?.getState()) deps.showWarningMessage(String(error));
-      return;
+    const pending = pendingRefreshes.get(panel);
+    if (pending) {
+      pending.repeat = true;
+      return pending.done;
     }
-    if (scopeValid() && deps.panelsByTaskId.get(normalizedTaskId) === panel) renderRecord(normalizedTaskId, panel);
+    const request: PendingRefresh = { repeat: false, done: Promise.resolve() };
+    pendingRefreshes.set(panel, request);
+    request.done = (async () => {
+      try {
+        do {
+          request.repeat = false;
+          await refreshOnce(id, panel);
+        } while (request.repeat && scopeValid() && deps.panelsByTaskId.get(id) === panel);
+      } finally {
+        pendingRefreshes.delete(panel);
+      }
+    })();
+    return request.done;
   };
 
   type ContinuationOptions = {
@@ -1552,6 +1590,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           if (deps.panelsByTaskId.get(taskId) !== panel) return;
           void handleMessage(taskId, message, panel).catch((error) => { if (error !== obsoleteRequest) deps.showWarningMessage(error instanceof Error ? error.message : String(error)); });
         },
+        onHistoryReady: () => { void refresh(taskId).catch(warnRefreshFailure); },
         onLoopPlusReviewPanelUpdate: (state, delivery) => {
           const projection = state.loopPlus?.ok ? state.loopPlus : undefined;
           const reviewIds = projection?.activeReviewEventIds?.length ? projection.activeReviewEventIds : projection
@@ -1608,9 +1647,15 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     );
     const pending = openingPanels.get(targetPanel);
     if (pending) return pending;
+    const loadHistoryAfterFirstPaint = deps.readGroupChatHistory && task.schedulingMode === "event_driven";
+    if (loadHistoryAfterFirstPaint && targetPanel.getState()) return refresh(task.id);
     const loading = (async () => {
       if (!await ready || deps.panelsByTaskId.get(task.id) !== targetPanel) return;
       try {
+        if (loadHistoryAfterFirstPaint) {
+          targetPanel.update(buildLoopGroupChatPanelState(task, deps, "snapshot", "deferred"));
+          return;
+        }
         await deps.prepareModelSwitchOptions?.(task);
         if (deps.panelsByTaskId.get(task.id) !== targetPanel) return;
         if (!renderRecord(task.id, targetPanel, task.workspaceKey)) {
@@ -1638,11 +1683,11 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
 
   const readRestoredTask = (binding: LoopGroupChatBinding): LoopTaskRecord | null => {
+    const snapshot = deps.readDisplaySnapshot?.(binding.taskId, binding);
+    const boundSnapshot = snapshot?.id === binding.taskId && snapshot.workspaceKey === binding.workspaceKey ? snapshot : null;
+    if (boundSnapshot?.schedulingMode === "event_driven" && boundSnapshot.status !== "running") return boundSnapshot;
     let task = deps.readTaskRecord(binding.taskId, binding);
-    if (!task) {
-      const snapshot = deps.readDisplaySnapshot?.(binding.taskId, binding);
-      return snapshot?.id === binding.taskId && snapshot.workspaceKey === binding.workspaceKey ? snapshot : null;
-    }
+    if (!task) return boundSnapshot;
     if (task.id !== binding.taskId || task.workspaceKey !== binding.workspaceKey) return null;
     if (!hasRetiredDepartmentIdentity(task) && deps.reconcileInterruptedTask && isLoopTaskRunOrphaned(task, deps.collectRunningTaskIds())) {
       task = deps.reconcileInterruptedTask(task);

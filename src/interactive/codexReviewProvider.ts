@@ -1,5 +1,4 @@
 import { parse } from "@iarna/toml";
-import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { CodexReviewBindingTrace } from "./codexReviewBindingTrace";
@@ -28,7 +27,7 @@ export function codexReviewResponsesUrl(endpoint: unknown): string | undefined {
 
 export async function resolveCodexReviewProvider(input: {
   providerId: string; configFile: string; cwd: string; env: NodeJS.ProcessEnv; mayFill: boolean; signal: AbortSignal;
-  expectedProvider?: Readonly<{ providerDigest: string; apiKey: string }>;
+  expectedProvider?: Readonly<{ providerIdentity: string; apiKey: string }>;
   trace?: CodexReviewBindingTrace;
   current: () => boolean; rpc: (method: CodexReviewRpc, params: Fields) => Promise<Fields>;
 }) {
@@ -84,8 +83,8 @@ export async function resolveCodexReviewProvider(input: {
     if (await configPath() !== resolvedConfigFile) return trace.reject("config-path");
     if (!live()) return undefined;
     if (typeof apiKey !== "string" || !apiKey.trim() || /[\r\n]/u.test(apiKey)) return trace.reject("provider-identity");
-    const providerDigest = createHash("sha256").update(JSON.stringify([providerId, responseUrl, envKey ?? null, "responses"])).digest("hex");
-    if (input.expectedProvider && (input.expectedProvider.providerDigest !== providerDigest || input.expectedProvider.apiKey !== apiKey)) return trace.reject("provider-identity");
+    const providerIdentity = JSON.stringify([providerId, responseUrl, envKey ?? null, "responses"]);
+    if (input.expectedProvider && (input.expectedProvider.providerIdentity !== providerIdentity || input.expectedProvider.apiKey !== apiKey)) return trace.reject("provider-identity");
     if (raw.wire_api === undefined) {
       const written = await rpc("config/value/write", { keyPath: `model_providers.${providerId}.wire_api`, value: "responses",
         mergeStrategy: "upsert", filePath: resolvedConfigFile, expectedVersion: layer.version });
@@ -94,7 +93,7 @@ export async function resolveCodexReviewProvider(input: {
       snapshot = await read();
       continue;
     }
-    return { providerId, responseUrl, providerDigest, apiKey };
+    return { providerId, responseUrl, providerIdentity, apiKey };
   }
   return undefined;
 }

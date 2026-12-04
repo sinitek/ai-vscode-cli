@@ -1334,6 +1334,19 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   assert.equal(binding?.providerId, providerId);
   assert.equal(binding.executable, executable);
 
+  let probeStarted!: () => void;
+  let finishProbe!: () => void;
+  const started = new Promise<void>(resolve => { probeStarted = resolve; });
+  const hold = new Promise<void>(resolve => { finishProbe = resolve; });
+  onEvidence = async method => { if (method === "account/read") { probeStarted(); await hold; } };
+  const beforeFork = runner.refreshCloneReviewBindingForReview("parent-thread", undefined, { current: () => true, expectedProvider: binding });
+  await started;
+  try {
+    await runner.runStreamed("group chat question", { ...createHandlers(), loopPlusReviewBinding: true });
+    assert.equal(runner.readCloneReviewBinding("parent-thread"), binding, "same-route main turn preserves the verified binding during fork preparation");
+  } finally { finishProbe(); }
+  assert.equal(await beforeFork, true);
+
   Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
   for (const outcome of ["success", "timeout", "cancel"] as const) {
     const controller = new AbortController();

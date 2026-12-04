@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { getWebviewStrings } from "../../webview/viewContentStrings";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
+import { DISABLED_BUTTON_STYLES } from "../../webview/viewContentStyles/disabledButtons";
 import { WEBVIEW_STYLES } from "../../webview/viewContentStyles";
 import { BASE_STYLES } from "../../webview/viewContentStyles/base";
 import { CHAT_AREA_STYLES } from "../../webview/viewContentStyles/chatArea";
@@ -505,6 +506,7 @@ test("concatenates all static style modules and keeps key selectors available", 
     OVERLAYS_MODALS_STYLES,
     TOAST_MISC_STYLES,
     TASKLIST_STYLES,
+    DISABLED_BUTTON_STYLES,
   ].join("");
   const html = buildHtml({ webviewStyles: WEBVIEW_STYLES });
 
