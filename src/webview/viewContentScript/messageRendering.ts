@@ -2209,7 +2209,13 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           if (request.closed && !incomingIds.has(tabId)) requestedConversationTabCloses.delete(tabId);
         }
         const creatingTab = pendingConversationCreate?.tab;
-        const tabs = snapshot.tabs.filter((tab) => !requestedConversationTabCloses.has(tab.id));
+        const tabs = snapshot.tabs.filter((tab) => {
+          const request = requestedConversationTabCloses.get(tab.id);
+          if (!request) return true;
+          // Keep the host's latest summary for rejection while the row stays hidden.
+          if (!request.closed) request.tab = tab;
+          return false;
+        });
         if (creatingTab && !incomingIds.has(creatingTab.id) && !requestedConversationTabCloses.has(creatingTab.id)) {
           tabs.push(creatingTab);
         }

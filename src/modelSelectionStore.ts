@@ -375,6 +375,18 @@ export function getSelectedLoopCliModelFromStore(
   if (cli === "opencode") {
     return getOpenCodeRoleModelFromStore(store, configId, role);
   }
+  return getSelectedLoopCliModelFromNormalizedStore(store, cli, role, configId);
+}
+
+function getSelectedLoopCliModelFromNormalizedStore(
+  store: CliModelStore,
+  cli: CliName,
+  role: LoopTaskRoleForModelSelection,
+  configId: string | null
+): string | null {
+  if (cli === "opencode") {
+    return normalizeCliModelName(store.openCodeRoleModelsByConfigId[configId ?? ""]?.[role]);
+  }
   if (!configId || !supportsLoopRoleModelStorage(cli)) {
     return null;
   }
@@ -1000,9 +1012,12 @@ export function getModelOptionsForConfigFromStore(store: CliModelStore, configId
   if (!configId) {
     return [];
   }
-  const normalizedStore = ensureCliModelStore(store);
-  const storedOptions = normalizedStore.optionsByConfigId[configId] ?? [];
-  const selectedModel = normalizeCliModelName(normalizedStore.selectedByConfigId[configId]);
+  return getModelOptionsForConfigFromNormalizedStore(ensureCliModelStore(store), configId);
+}
+
+function getModelOptionsForConfigFromNormalizedStore(store: CliModelStore, configId: string): string[] {
+  const storedOptions = store.optionsByConfigId[configId] ?? [];
+  const selectedModel = normalizeCliModelName(store.selectedByConfigId[configId]);
   return mergeUniqueModelNames(
     storedOptions,
     selectedModel ? [selectedModel] : []
@@ -1027,7 +1042,7 @@ export function summarizeModelStoreByConfigId(store: CliModelStore): Record<stri
   Array.from(configIds)
     .sort((left, right) => left.localeCompare(right))
     .forEach((configId) => {
-      summary[configId] = getModelOptionsForConfigFromStore(normalizedStore, configId).length;
+      summary[configId] = getModelOptionsForConfigFromNormalizedStore(normalizedStore, configId).length;
     });
   return summary;
 }
@@ -1045,6 +1060,7 @@ export function buildModelState(
   getActiveConfigIdForCli: (cli: CliName) => string | null,
   activeConfigIdByCli: Partial<Record<CliName, string | null>> = {}
 ): PanelState["modelState"] {
+  const normalizedStore = ensureCliModelStore(store);
   const selectedByCli = {} as Record<CliName, string | null>;
   const optionsByCli = {} as Record<CliName, string[]>;
   const managedByCli = {} as Record<CliName, string[]>;
@@ -1080,8 +1096,8 @@ export function buildModelState(
         };
       }
     } else if (cli === "opencode") {
-      const openCodeMain = getSelectedLoopCliModelFromStore(store, cli, "main", activeConfigId);
-      const openCodeSubtask = getSelectedLoopCliModelFromStore(store, cli, "subtask", activeConfigId);
+      const openCodeMain = getSelectedLoopCliModelFromNormalizedStore(normalizedStore, cli, "main", activeConfigId);
+      const openCodeSubtask = getSelectedLoopCliModelFromNormalizedStore(normalizedStore, cli, "subtask", activeConfigId);
       if (openCodeMain || openCodeSubtask) {
         selectedLoopByCli[cli] = {
           main: openCodeMain,
@@ -1090,33 +1106,43 @@ export function buildModelState(
       }
     }
   }
+  const optionalModelStateFields = {
+    selectedLoopSubtaskCliByConfigId: normalizedStore.selectedLoopSubtaskCliByConfigId,
+    selectedLoopFrontendCliByConfigId: normalizedStore.selectedLoopFrontendCliByConfigId,
+    selectedLoopFullstackCliByConfigId: normalizedStore.selectedLoopFullstackCliByConfigId,
+    selectedLoopSubtaskModeByConfigId: normalizedStore.selectedLoopSubtaskModeByConfigId,
+    loopRoleExplicitModelByConfigId: normalizedStore.loopRoleExplicitModelByConfigId,
+    selectedLoopFullstackThinkingByConfigId: normalizedStore.selectedLoopFullstackThinkingByConfigId,
+    selectedLoopFrontendThinkingByConfigId: normalizedStore.selectedLoopFrontendThinkingByConfigId,
+    loopFullstackRoleSeededByConfigId: normalizedStore.loopFullstackRoleSeededByConfigId,
+  };
   return {
     selectedByCli,
     optionsByCli,
     managedByCli,
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopSubtaskCliByConfigId).length > 0
-      ? { selectedLoopSubtaskCliByConfigId: { ...ensureCliModelStore(store).selectedLoopSubtaskCliByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopSubtaskCliByConfigId).length > 0
+      ? { selectedLoopSubtaskCliByConfigId: { ...optionalModelStateFields.selectedLoopSubtaskCliByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopFrontendCliByConfigId).length > 0
-      ? { selectedLoopFrontendCliByConfigId: { ...ensureCliModelStore(store).selectedLoopFrontendCliByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopFrontendCliByConfigId).length > 0
+      ? { selectedLoopFrontendCliByConfigId: { ...optionalModelStateFields.selectedLoopFrontendCliByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopFullstackCliByConfigId).length > 0
-      ? { selectedLoopFullstackCliByConfigId: { ...ensureCliModelStore(store).selectedLoopFullstackCliByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopFullstackCliByConfigId).length > 0
+      ? { selectedLoopFullstackCliByConfigId: { ...optionalModelStateFields.selectedLoopFullstackCliByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopSubtaskModeByConfigId).length > 0
-      ? { selectedLoopSubtaskModeByConfigId: { ...ensureCliModelStore(store).selectedLoopSubtaskModeByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopSubtaskModeByConfigId).length > 0
+      ? { selectedLoopSubtaskModeByConfigId: { ...optionalModelStateFields.selectedLoopSubtaskModeByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).loopRoleExplicitModelByConfigId).length > 0
-      ? { loopRoleExplicitModelByConfigId: { ...ensureCliModelStore(store).loopRoleExplicitModelByConfigId } }
+    ...(Object.keys(optionalModelStateFields.loopRoleExplicitModelByConfigId).length > 0
+      ? { loopRoleExplicitModelByConfigId: { ...optionalModelStateFields.loopRoleExplicitModelByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopFullstackThinkingByConfigId).length > 0
-      ? { selectedLoopFullstackThinkingByConfigId: { ...ensureCliModelStore(store).selectedLoopFullstackThinkingByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopFullstackThinkingByConfigId).length > 0
+      ? { selectedLoopFullstackThinkingByConfigId: { ...optionalModelStateFields.selectedLoopFullstackThinkingByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).selectedLoopFrontendThinkingByConfigId).length > 0
-      ? { selectedLoopFrontendThinkingByConfigId: { ...ensureCliModelStore(store).selectedLoopFrontendThinkingByConfigId } }
+    ...(Object.keys(optionalModelStateFields.selectedLoopFrontendThinkingByConfigId).length > 0
+      ? { selectedLoopFrontendThinkingByConfigId: { ...optionalModelStateFields.selectedLoopFrontendThinkingByConfigId } }
       : {}),
-    ...(Object.keys(ensureCliModelStore(store).loopFullstackRoleSeededByConfigId).length > 0
-      ? { loopFullstackRoleSeededByConfigId: { ...ensureCliModelStore(store).loopFullstackRoleSeededByConfigId } }
+    ...(Object.keys(optionalModelStateFields.loopFullstackRoleSeededByConfigId).length > 0
+      ? { loopFullstackRoleSeededByConfigId: { ...optionalModelStateFields.loopFullstackRoleSeededByConfigId } }
       : {}),
     activeConfigIdByCli: resolvedActiveConfigIdByCli,
     ...(Object.keys(selectedLoopByCli).length > 0 ? { selectedLoopByCli } : {}),

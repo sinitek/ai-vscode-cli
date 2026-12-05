@@ -3770,10 +3770,77 @@ test("new tab appears in the configured mode before host replies and waits for r
   assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
 });
 
-test("closing optimistically preserves the foreground DOM and handles stale snapshots and rejection", () => {
+test("rejected optimistic close restores the latest host summary without disturbing the foreground", () => {
+  const { api, document, window, posted } = createRuntimeHarness();
+  const tabs = [
+    { id: "tab-1", cli: "codex", sessionId: "front" },
+    { id: "tab-2", cli: "claude", sessionId: "background", loopTaskRole: "main", loopTaskId: "task-b", loopTaskStatus: "stopped", loopTaskRunning: false },
+    { id: "tab-3", cli: "opencode", sessionId: "neighbor" },
+  ];
+  const snapshot = (nextTabs: Record<string, unknown>[] = tabs, selectionRevision = 2) => window.dispatchMessage({
+    type: "state", payload: createPanelState({ conversationTabs: { activeTabId: "tab-1", selectionRevision, tabs: nextTabs } }),
+  });
+  snapshot();
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-1", messages: [{ id: "current", role: "user", content: "当前对话" }] });
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-2", messages: [{ id: "background", role: "user", content: "后台缓存", taskRole: "main", loopTaskId: "task-b" }] });
+  const messages = api.state.messages;
+  const backgroundMessages = api.getConversationRuntimeState("tab-2").messages;
+  const bubble = document.getElementById("messages").querySelector(".bubble");
+  assert.ok(bubble);
+  conversationTabByLabel(document, "🌛 Claude")!.querySelector(".conversation-tab-close")!.click();
+  assert.deepEqual(api.state.conversationTabs.tabs.map((tab: { id: string }) => tab.id), ["tab-1", "tab-3"]);
+
+  const runningTab = { ...tabs[1], loopTaskStatus: "running", loopTaskRunning: true, firstPrompt: "宿主更新后的完整摘要" };
+  // An older selection revision must not discard a newer tab summary.
+  snapshot([tabs[0], runningTab, tabs[2]], 1);
+  snapshot([tabs[0], tabs[2]], 1);
+  assert.equal(api.state.conversationTabs.tabs.some((tab: { id: string }) => tab.id === "tab-2"), false);
+  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
+
+  assert.deepEqual(api.state.conversationTabs.tabs.map((tab: { id: string }) => tab.id), ["tab-1", "tab-2", "tab-3"]);
+  assert.deepEqual(api.state.conversationTabs.tabs[1], runningTab);
+  const restored = conversationTabByLabel(document, "🌛 Claude")!;
+  assert.equal(restored.getAttribute("data-conversation-tab-id"), "tab-2");
+  assert.equal(restored.classList.contains("running"), true);
+  const close = restored.querySelector(".conversation-tab-close")!;
+  assert.equal(close.disabled, true);
+  const beforeRetry = posted.filter((message) => message.type === "closeConversationTab").length;
+  close.click();
+  close.dispatchEvent({ type: "keydown", key: "Enter" });
+  close.dispatchEvent({ type: "keydown", key: " " });
+  assert.equal(posted.filter((message) => message.type === "closeConversationTab").length, beforeRetry);
+  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
+  assert.equal(api.state.conversationTabs.tabs.length, 3);
+  assert.equal(api.state.conversationTabs.activeTabId, "tab-1");
+  assert.equal(conversationTabByLabel(document, "Codex")!.getAttribute("aria-selected"), "true");
+  assert.equal(api.state.messages, messages);
+  assert.equal(api.getConversationRuntimeState("tab-2").messages, backgroundMessages);
+  assert.equal(document.getElementById("messages").querySelector(".bubble"), bubble);
+  assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
+});
+
+for (const missingSnapshot of [false, true]) {
+test(`rejected optimistic close falls back to the clicked summary ${missingSnapshot ? "when the host omits it" : "without a new snapshot"}`, () => {
+  const { api, document, window, posted } = createRuntimeHarness();
+  const tabs = ["tab-1", "tab-2", "tab-3"].map((id) => ({ id, cli: "codex", sessionId: id, firstPrompt: "点击时的摘要" }));
+  const snapshot = (nextTabs = tabs) => window.dispatchMessage({
+    type: "state", payload: createPanelState({ conversationTabs: { activeTabId: "tab-1", tabs: nextTabs } }),
+  });
+  snapshot();
+  conversationTabByLabel(document, "Codex2")!.querySelector(".conversation-tab-close")!.click();
+  if (missingSnapshot) snapshot([tabs[0], tabs[2]]);
+  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
+  assert.deepEqual(api.state.conversationTabs.tabs, tabs);
+  assert.equal(conversationTabByLabel(document, "Codex2")!.querySelector(".conversation-tab-close")!.disabled, false);
+  assert.equal(api.state.conversationTabs.activeTabId, "tab-1");
+  assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
+});
+}
+
+test("confirmed optimistic close stays hidden through stale snapshots and late rejection", () => {
   const { api, document, window, posted } = createRuntimeHarness();
   const tabs = ["tab-1", "tab-2", "tab-3"].map((id) => ({ id, cli: "codex", sessionId: id }));
-  const snapshot = (nextTabs = tabs) => window.dispatchMessage({
+  const snapshot = (nextTabs: Record<string, unknown>[] = tabs) => window.dispatchMessage({
     type: "state", payload: createPanelState({ conversationTabs: { activeTabId: "tab-1", tabs: nextTabs } }),
   });
   snapshot();
@@ -3786,14 +3853,20 @@ test("closing optimistically preserves the foreground DOM and handles stale snap
   assert.equal(document.getElementById("messages").querySelector(".bubble"), bubble);
   snapshot();
   assert.ok(!api.state.conversationTabs.tabs.some((tab: { id: string }) => tab.id === "tab-2"));
-  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
-  assert.equal(api.state.conversationTabs.tabs.length, 3);
-  conversationTabByLabel(document, "Codex2")?.querySelector(".conversation-tab-close")?.click();
   window.dispatchMessage({ type: "conversationTabClosed", tabId: "tab-2", activeTabId: "tab-1" });
+  window.dispatchMessage({ type: "conversationTabClosed", tabId: "tab-2", activeTabId: "tab-3" });
   snapshot();
+  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
+  snapshot([tabs[0], { ...tabs[1], loopTaskRunning: true }, tabs[2]]);
   assert.equal(api.state.conversationTabs.tabs.length, 2);
+  assert.equal(api.state.conversationTabs.tabs.some((tab: { id: string }) => tab.id === "tab-2"), false);
   snapshot([tabs[0], tabs[2]]);
   assert.equal(api.state.conversationTabs.tabs.length, 2);
+  window.dispatchMessage({ type: "conversationTabCloseRejected", tabId: "tab-2" });
+  assert.equal(api.state.conversationTabs.tabs.length, 2);
+  assert.equal(api.state.conversationTabs.activeTabId, "tab-1");
+  assert.equal(document.getElementById("messages").querySelector(".bubble"), bubble);
+  assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
 });
 
 test("closing a loading tab ignores its late creation completion", () => {

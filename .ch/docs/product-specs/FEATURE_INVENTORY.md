@@ -270,8 +270,9 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 - 宿主确认允许关闭并移除标签后立即发送轻量 `conversationTabClosed` 消息，Webview 释放对应运行态和视图缓存；关闭不是删除磁盘会话。
 - 关闭后台标签不重载全部 CLI 配置、不重选活动会话、不重放当前对话，保持正文 DOM、滚动位置和指令组展开状态；关闭当前非运行标签先显示相邻标签的缓存消息，并在配置恢复前发送该标签的权威消息快照，尚未加载时显示加载提示。
+- 乐观关闭等待裁决时持续隐藏目标标签，并在已有关闭记录中保留宿主最新的同 ID 完整摘要；拒绝后按原位置恢复，立即反映运行标识和关闭禁用状态，没有新摘要时回退到点击时摘要，保留当前前台和消息缓存。选择版本只协调选中顺序，不阻挡摘要更新；确认关闭后，含旧行的快照不会使标签复活。
 - 运行中标签和运行中 Loop 主标签仍不可关闭；普通手动关闭最后一个标签仍保留原行为。Loop/Loop+ 成功清理唯一完成子任务标签时，自动创建同 CLI 空白标签并关闭旧标签，先发布新标签完整状态再恢复配置；重复确认无副作用，迟到确认不覆盖新的本地标签选择。重置会话也使用完整状态一次性发布新标签，避免先切到邻居或丢失待提交配置。
-- 实现：`src/extensionHost/sessionTabs.ts`、`src/sessionTabs.ts`、`src/webview/viewContentScript/messageRendering.ts`、`src/webview/viewContentScript/windowMessageDispatch.ts`；回归：`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/webview/conversationTabClose.test.ts`。
+- 实现：`src/extensionHost/sessionTabs.ts`、`src/sessionTabs.ts`、`src/webview/viewContentScript/messageRendering.ts`、`src/webview/viewContentScript/windowMessageDispatch.ts`；回归：`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/webview/conversationTabClose.test.ts`、`src/test/webview/clipagescriptruntimecoverage.test.ts`。
 
 ## 主任务停止响应
 

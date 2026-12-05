@@ -145,6 +145,64 @@ test("legacy properties migrate before normalization and canonical fields win", 
   assert.equal(raw.lobsterThinkingByConfigId.alpha.main[" Legacy "], "high");
 });
 
+test("model projections normalize once without changing multi-config, role, legacy, or empty-field output", () => {
+  installVscodeMock();
+  const {
+    buildModelState,
+    getModelOptionsForConfigFromStore,
+    summarizeModelStoreByConfigId,
+  } = require("../../modelSelectionStore") as typeof import("../../modelSelectionStore");
+  const raw = {
+    selectedByConfigId: { alpha: " Selected ", beta: " ", gamma: "legacy-selected" },
+    optionsByConfigId: { alpha: [" Alpha ", "alpha", "Beta"], beta: [], gamma: ["Gamma"] },
+    selectedLoopByConfigId: { alpha: { main: " Beta ", subtask: " Alpha " }, beta: {} },
+    loopRolesByConfigId: {
+      alpha: { Alpha: { main: true, subtask: false }, Beta: { main: false, subtask: true } },
+    },
+    loopThinkingByConfigId: { alpha: { main: { Beta: "high" }, subtask: { Alpha: "low" } } },
+    openCodeRoleModelsByConfigId: { alpha: { main: " OC Main ", subtask: "OC Child" } },
+    selectedLoopSubtaskCliByConfigId: { alpha: " GROK " },
+    lobsterRolesByConfigId: { legacy: { Old: { main: false } } },
+    selectedLoopFullstackCliByConfigId: {},
+  } as unknown as CliModelStore;
+  const configIds = {
+    codex: "alpha", claude: "beta", opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null,
+  };
+  const state = buildModelState(raw, (cli) => configIds[cli] ?? null, { ...configIds, claude: null });
+
+  assert.deepEqual(state.selectedByCli, {
+    codex: "Selected", claude: null, opencode: null, grok: "Selected", dsh: null, "kimi-code": "legacy-selected", zcode: null,
+  });
+  assert.deepEqual(state.optionsByCli.codex, ["Alpha", "Beta", "Selected"]);
+  assert.deepEqual(state.managedByCli.codex, ["Alpha", "Beta"]);
+  assert.deepEqual(state.activeConfigIdByCli, {
+    codex: "alpha", claude: null, opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null,
+  });
+  assert.deepEqual(state.selectedLoopByCli, {
+    codex: { main: "Selected", subtask: "Selected" },
+    opencode: { main: "OC Main", subtask: "OC Child" },
+    grok: { main: "Selected", subtask: "Selected" },
+    "kimi-code": { main: "legacy-selected", subtask: "legacy-selected" },
+  });
+  assert.deepEqual(state.loopOptionsByCli, {
+    codex: { main: ["Alpha", "Selected"], subtask: ["Beta", "Selected"] },
+    grok: { main: ["Alpha", "Selected"], subtask: ["Beta", "Selected"] },
+    "kimi-code": { main: ["Gamma", "legacy-selected"], subtask: ["Gamma", "legacy-selected"] },
+  });
+  assert.deepEqual(state.selectedLoopSubtaskCliByConfigId, { alpha: "grok" });
+  assert.equal(Object.prototype.hasOwnProperty.call(state, "selectedLoopFullstackCliByConfigId"), false);
+  assert.deepEqual(summarizeModelStoreByConfigId(raw), { alpha: 3, beta: 0, gamma: 2 });
+  assert.deepEqual(getModelOptionsForConfigFromStore(raw, "alpha"), ["Alpha", "Beta", "Selected"]);
+
+  const caseCollisionStore = {
+    optionsByConfigId: { alpha: ["Beta"] },
+    loopRolesByConfigId: { alpha: { " beta ": { main: false, subtask: true }, Beta: { main: true, subtask: false } } },
+  } as unknown as CliModelStore;
+  const collisionState = buildModelState(caseCollisionStore, () => "alpha");
+  assert.deepEqual(collisionState.loopOptionsByCli?.codex, { main: ["Beta"], subtask: [] });
+  assert.deepEqual(collisionState.selectedLoopByCli?.codex, { main: "Beta", subtask: null });
+});
+
 test("OpenCode model aliases use nullish fallback, not first valid string", () => {
   const actual = normalizeRaw({ openCodeRoleModelsByConfigId: {
     emptyCanonical: { main: " ", primary: "fallback", subtask: "", small: "fallback" },
