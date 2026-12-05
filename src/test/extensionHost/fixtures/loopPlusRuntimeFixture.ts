@@ -50,7 +50,7 @@ export type LoopPlusRuntimeFixture = {
   mainCalls: PromptRunInput[];
   attemptCalls: PromptRunInput[];
   createdTaskIds: string[];
-  createdSubtaskTargets: LoopPlusPromptTarget[];
+  createdSubtaskTargets: Array<LoopPlusPromptTarget & { reuseExistingTab?: boolean }>;
   rootsDisposed: number[];
   rootsCreated: number[];
   logs: Array<{ event: string; detail: unknown }>;
@@ -525,6 +525,7 @@ export function createLoopPlusRuntimeFixture(options: {
         sessionId: targetOptions?.sessionId ?? null,
         loopTaskId: targetOptions?.loopTaskId,
         loopSubtaskId: targetOptions?.loopSubtaskId,
+        reuseExistingTab: targetOptions?.reuseExistingTab,
       };
       createdSubtaskTargets.push(created);
       options.onSubtaskTargetCreated?.(created);

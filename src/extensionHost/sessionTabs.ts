@@ -348,9 +348,29 @@ function openLoopSubtaskTab(cli: CliName, sessionId: string | null,
 
 function createLoopSubtaskRunTarget(
   cli: CliName,
-  options: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string } = {}
+  options: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string; reuseExistingTab?: boolean } = {}
 ): PromptRunTarget {
   const sessionId = options.sessionId?.trim() || null;
+  if (options.reuseExistingTab && sessionId && options.loopTaskId && options.loopSubtaskId) {
+    try {
+      const messages = deps.loadSessionMessages(cli, sessionId);
+      const context = resolveLoopSubtaskConversationContextFromMessages(messages);
+      if (context?.taskId === options.loopTaskId && context.subtaskId === options.loopSubtaskId) {
+        const candidates = sessionTabsController.ensureConversationTabs().tabs.filter((tab) => (
+          tab.cli === cli
+          && tab.loopTaskId === options.loopTaskId
+          && tab.loopSubtaskId === options.loopSubtaskId
+          && !tab.loopReview
+          && !tab.executionLocked
+          && !deps.isTabRunActive(tab.id)
+          && getConversationTabSessionIdForCli(tab, cli) === sessionId
+        ));
+        if (candidates.length === 1) return { tabId: candidates[0].id, cli, sessionId };
+      }
+    } catch {
+      // If a restored tab cannot be verified, create a fresh subtask tab.
+    }
+  }
   const tab = openLoopSubtaskTab(cli, sessionId, {
     ...(options.loopTaskId ? { loopTaskId: options.loopTaskId } : {}),
     ...(options.loopSubtaskId ? { loopSubtaskId: options.loopSubtaskId } : {}),

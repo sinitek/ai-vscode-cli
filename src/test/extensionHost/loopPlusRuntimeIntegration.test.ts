@@ -1094,6 +1094,7 @@ for (const hasCompatibleSession of [true, false]) test(`legacy repair ${hasCompa
     const input = fixture.attemptCalls[0];
     assert.ok(input.modelPrompt.includes(hasCompatibleSession ? "仅个人审查报告" : "原子任务目标和仅个人审查报告"));
     assert.equal(fixture.createdSubtaskTargets[0].sessionId, hasCompatibleSession ? "source-session" : null);
+    assert.equal(fixture.createdSubtaskTargets[0].reuseExistingTab, hasCompatibleSession);
   } finally {
     fixture.dispose();
   }

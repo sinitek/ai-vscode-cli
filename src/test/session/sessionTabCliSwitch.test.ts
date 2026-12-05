@@ -14,6 +14,7 @@ import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
 import { createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopSubtaskRecord, LoopTaskRecord } from "../../loopTaskStore";
 import type { TaskRunRecord } from "../../promptRunState";
+import type { ChatMessage } from "../../webview/types";
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { installVscodeMock } from "../vscodeMock";
 
@@ -31,6 +32,7 @@ function createHost(initial: {
   onSubtaskTabCreated?: (tabId: string) => void;
   isTabRunActive?: (tabId: string | null) => boolean;
   startupTracker?: ReturnType<typeof createLoopSubtaskTabStartupTracker>;
+  sessionMessages?: Readonly<Record<string, readonly ChatMessage[]>>;
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
@@ -104,7 +106,7 @@ function createHost(initial: {
     getActiveSessionId: () => null,
     persistSessionStore: async () => undefined,
     getSessionStoreKey: () => "workspace",
-    loadSessionMessages: () => [],
+    loadSessionMessages: (cli, sessionId) => [...(initial.sessionMessages?.[`${cli}::${sessionId}`] ?? [])],
     saveSessionMessages: () => undefined,
     buildSessionLabelFromPrompt: () => null,
     shouldUseFallbackSessionLabel: () => false,
@@ -175,6 +177,106 @@ test("并行验收标签可查看当前分叉并在结束时回到父标签，�
   assert.deepEqual(closedTabs, [{ tabId: tab.id, activeTabId: "main" }]);
   host.initializeConversationTabsFromWorkspaceSettings();
   assert.deepEqual(state.tabs.map(tab => tab.id), ["main", "other"]);
+});
+
+test("Loop+ 沿用恢复的子任务会话时复用身份匹配的原子任务标签", () => {
+  const subtaskPrompt: ChatMessage = {
+    id: "prompt",
+    role: "user",
+    content: "继续实现子任务",
+    createdAt: 1,
+    taskRole: "subtask",
+    loopTaskId: "task-1",
+    loopRound: 1,
+    loopSubtaskId: "subtask-1",
+    loopAttemptId: "attempt-before-restart",
+  };
+  const tab = {
+    id: "tab_subtask-original",
+    cli: "codex" as const,
+    sessionId: "subtask-session",
+    sessionIdByCli: { codex: "subtask-session" },
+    loopTaskId: "task-1",
+    loopSubtaskId: "subtask-1",
+    createdAt: 1,
+  };
+  const state: ConversationTabsState = { activeTabId: "tab_main", tabs: [
+    { id: "tab_main", cli: "codex", sessionId: null, sessionIdByCli: {}, createdAt: 1 },
+    tab,
+  ] };
+  const { host } = createHost({
+    state,
+    currentCli: "codex",
+    modes: {},
+    sessionMessages: { "codex::subtask-session": [subtaskPrompt] },
+  });
+
+  const target = host.createLoopSubtaskRunTarget("codex", {
+    sessionId: "subtask-session",
+    loopTaskId: "task-1",
+    loopSubtaskId: "subtask-1",
+    reuseExistingTab: true,
+  });
+
+  assert.deepEqual(target, { tabId: tab.id, cli: "codex", sessionId: "subtask-session" });
+  assert.equal(state.tabs.length, 2);
+});
+
+test("Loop+ 不会复用活动或归属不明确的子任务标签", () => {
+  const subtaskPrompt: ChatMessage = {
+    id: "prompt",
+    role: "user",
+    content: "继续实现子任务",
+    createdAt: 1,
+    taskRole: "subtask",
+    loopTaskId: "task-1",
+    loopRound: 1,
+    loopSubtaskId: "subtask-1",
+    loopAttemptId: "attempt-before-restart",
+  };
+  const tab: ConversationTabRecord = {
+    id: "tab_subtask-original",
+    cli: "codex",
+    sessionId: "subtask-session",
+    sessionIdByCli: { codex: "subtask-session" },
+    loopTaskId: "task-1",
+    loopSubtaskId: "subtask-1",
+    createdAt: 1,
+  };
+  const options = {
+    sessionId: "subtask-session",
+    loopTaskId: "task-1",
+    loopSubtaskId: "subtask-1",
+    reuseExistingTab: true,
+  };
+  for (const scenario of [
+    {
+      state: { activeTabId: tab.id, tabs: [{ ...tab }] },
+      runningTabIds: new Set([tab.id]),
+      sessionMessages: { "codex::subtask-session": [subtaskPrompt] },
+    },
+    {
+      state: { activeTabId: tab.id, tabs: [{ ...tab }] },
+      sessionMessages: { "codex::subtask-session": [{ ...subtaskPrompt, loopTaskId: "other-task" }] },
+    },
+    {
+      state: { activeTabId: tab.id, tabs: [{ ...tab }, { ...tab, id: "tab_subtask-duplicate" }] },
+      sessionMessages: { "codex::subtask-session": [subtaskPrompt] },
+    },
+  ]) {
+    const { host } = createHost({
+      state: scenario.state,
+      currentCli: "codex",
+      modes: {},
+      runningTabIds: scenario.runningTabIds,
+      sessionMessages: scenario.sessionMessages,
+    });
+    const originalTabCount = scenario.state.tabs.length;
+    const target = host.createLoopSubtaskRunTarget("codex", options);
+
+    assert.notEqual(target.tabId, tab.id);
+    assert.equal(scenario.state.tabs.length, originalTabCount + 1);
+  }
 });
 
 test("Loop/Loop+ 派发新会话或续接会话时，首次刷新前子任务标签已显示运行中", async () => {

@@ -146,7 +146,12 @@ export type LoopPlusRuntimeAdapterDeps = {
     dispose: () => void | LoopSubtaskCleanupResult | Promise<void | LoopSubtaskCleanupResult>;
   } | null;
   findLegacyGrokExecutionCwd?: (sessionId: string) => Promise<string | null>;
-  createSubtaskTarget: (cli: LoopPlusPromptTarget["cli"], options?: { sessionId?: string | null; loopTaskId?: string; loopSubtaskId?: string }) => LoopPlusPromptTarget;
+  createSubtaskTarget: (cli: LoopPlusPromptTarget["cli"], options?: {
+    sessionId?: string | null;
+    loopTaskId?: string;
+    loopSubtaskId?: string;
+    reuseExistingTab?: boolean;
+  }) => LoopPlusPromptTarget;
   onSubtaskPreparationFailed?: (tabId: string, status: "stopped" | "error") => void;
   closeSubtaskTab: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
@@ -962,6 +967,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         sessionId: continuation.sessionId,
         loopTaskId: request.taskId,
         loopSubtaskId: request.subtaskId,
+        reuseExistingTab: Boolean(continuation.sessionId),
       });
       deps.log?.("loop-plus-subtask-tab-bound", {
         taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId,
