@@ -964,9 +964,9 @@ test("strict feedback requires all selected plan results and accepts concise fai
   assert.equal(noSelected?.reviews?.[0]?.acceptancePlanResults, undefined);
 });
 
-test("production acceptance requires an integer overall progress below completion", () => {
+test("production acceptance validates one-decimal overall progress below completion", () => {
   const base = withLoopPlusAcceptReviews({ status: "accept", reviewEventId: "event-progress", acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() } }) as Record<string, unknown>;
-  for (const progressPercent of [undefined, null, "23", 23.5, -1, 100, 101]) {
+  for (const progressPercent of [undefined, null, "23", -1, 100, 101]) {
     const decision = { ...base };
     if (progressPercent === undefined) {
       delete decision.progressPercent;
@@ -980,16 +980,61 @@ test("production acceptance requires an integer overall progress below completio
   assert.equal(parsed?.progressPercent, 23);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 0 }), { requireProgressPercent: true })?.progressPercent, 0);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 99 }), { requireProgressPercent: true })?.progressPercent, 99);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 23.5 }), { requireProgressPercent: true })?.progressPercent, 23.5);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 100 })), null);
   const progressEstimate = { delivered: 3, implementation: 0, verification: 2, rework: 3 };
   delete base.progressPercent;
+  delete base.progressEstimate;
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base }), { requireProgressEstimate: true }), null);
   const estimateOnly = parseLoopPlusDecision(JSON.stringify({ ...base, progressEstimate }), { requireProgressPercent: true });
   assert.equal(estimateOnly?.progressPercent, 37);
-  assert.ok(estimateOnly && !("progressEstimate" in estimateOnly));
+  assert.deepEqual(estimateOnly?.progressEstimate, progressEstimate);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 95, progressEstimate: { delivered: 3 } })), null);
   for (const invalid of [null, {}, { ...progressEstimate, extra: 1 }, { ...progressEstimate, rework: -1 }, { ...progressEstimate, implementation: 0.5 }, { delivered: 0, implementation: 0, verification: 0, rework: 0 }]) {
     assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressEstimate: invalid }), { requireProgressPercent: true }), null);
   }
+});
+
+test("production dispatch requires a one-decimal weight for every new subtask", () => {
+  const base = {
+    status: "dispatch",
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+    subtasks: [{ id: "weighted-task", title: "加权任务", prompt: "完成并交付。", taskType: "general" }],
+  };
+  const options = { requireProgressEstimate: true, requireProgressWeightPercent: true };
+  assert.equal(parseLoopPlusDecision(JSON.stringify(base), options), null);
+  for (const progressWeightPercent of [0, 0.01, 7.77, 100.1]) {
+    assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, subtasks: [{ ...base.subtasks[0], progressWeightPercent }] }), options), null);
+  }
+  assert.equal(parseLoopPlusDecision(JSON.stringify({
+    ...base, subtasks: [{ ...base.subtasks[0], progressWeightPercent: 7.7 }],
+  }), options)?.subtasks?.[0]?.progressWeightPercent, 7.7);
+});
+
+test("production acceptance can request a legacy subtask repair without redeclaring its weight", () => {
+  const decision = {
+    status: "accept",
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+    reviewEventId: "legacy-review-event",
+    reviews: [{ reviewEventId: "legacy-review-event", acceptance: "failed", reason: "旧任务需要返工",
+      repairGuidance: "补齐缺失的边界处理，再运行针对性复验。" }],
+  };
+  const options = {
+    requireProgressEstimate: true,
+    requireProgressWeightPercent: true,
+    frozenReviewEventIds: ["legacy-review-event"],
+    frozenReviewSubtasks: [{ eventId: "legacy-review-event", subtaskId: "legacy-subtask" }],
+  };
+
+  const parsed = parseLoopPlusDecision(JSON.stringify(decision), options);
+  assert.ok(parsed);
+  assert.equal(parsed.reviews?.[0]?.acceptance, "failed");
+  assert.equal(parsed.subtasks, undefined);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({
+    ...decision,
+    independentSubtaskIds: ["new-subtask"],
+    subtasks: [{ id: "new-subtask", title: "新子任务", prompt: "交付新增工作" }],
+  }), options), null);
 });
 
 test("completed feedback requires non-empty default reasons without truncating long evidence", () => {

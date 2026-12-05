@@ -156,7 +156,7 @@ async function until(check: () => boolean, label: string, maxPolls = 100): Promi
 function acceptance(request: LoopPlusMainRequest): string {
   return JSON.stringify(withLoopPlusAcceptReviews({
     status: "accept", reviewEventIds: request.reviewEventIds, reportEventIds: request.reportEventIds,
-    progressPercent: 30, subtasks: [],
+    progressPercent: 30, progressEstimate: { delivered: 30, implementation: 70, verification: 0, rework: 0 }, subtasks: [],
   }));
 }
 
@@ -166,7 +166,10 @@ function parallelReviewDecision(request: LoopPlusMainRequest): string {
     const eventIds = context.reviews.map(review => review.eventId);
     return invokeDecisionHelper(home, ["build", "--status", "parallel_review"], {
       context,
-      fields: eventIds.length === 1 ? { reviewEventId: eventIds[0] } : { reviewEventIds: eventIds },
+      fields: {
+        ...(eventIds.length === 1 ? { reviewEventId: eventIds[0] } : { reviewEventIds: eventIds }),
+        progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
+      },
     });
   });
   assert.equal(result.status, 0, result.stderr);
@@ -1401,12 +1404,53 @@ test("withdrawals submitted in the frozen batch are committed before launching r
   const reason = "该批旧接口交付已撤销";
   main.respond(JSON.stringify({ status: "accept", reviewEventIds: env.eventIds,
     reportEventIds: main.request.reportEventIds, progressPercent: 0,
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
     reviews: env.eventIds.map(reviewEventId => ({ reviewEventId, acceptance: "cancelled", reason })),
     remainingGoalAssessment: { requirements: [], noRemainingReason: reason } }));
   await until(() => env.state().seenAttempts.filter(item => item.acceptance === "cancelled").length === env.eventIds.length,
     "explicit withdrawals persisted");
   assert.equal(env.reviewers.length, 0);
   assert.equal(env.attempts.length, 0);
+});
+
+test("parallel acceptance preserves an old subtask without weight and uses its main estimate", async t => {
+  const env = await hostWithReviewers("verified", {
+    completedIds: ["weighted-delivery"],
+    policyVerdict: () => "pass",
+    configureSeed(record) {
+      record.loopPlusProgressPercent = 40;
+      const subtask = record.subTasks.find(item => item.id === "weighted-delivery");
+      assert.ok(subtask);
+      delete subtask.progressWeightPercent;
+    },
+  });
+  t.after(env.stop);
+
+  env.responses.resolve();
+  await until(() => env.state().seenAttempts[0]?.acceptance === "passed", "parallel acceptance committed");
+
+  assert.equal(env.record().loopPlusProgressPercent, 40);
+  assert.equal(env.record().subTasks.find(item => item.id === "weighted-delivery")?.progressWeightPercent, undefined);
+});
+
+test("parallel acceptance adds a new subtask's fractional weight", async t => {
+  const env = await hostWithReviewers("verified", {
+    completedIds: ["weighted-delivery"],
+    policyVerdict: () => "pass",
+    configureSeed(record) {
+      record.loopPlusProgressPercent = 40;
+      const subtask = record.subTasks.find(item => item.id === "weighted-delivery");
+      assert.ok(subtask);
+      subtask.progressWeightPercent = 7.7;
+    },
+  });
+  t.after(env.stop);
+
+  env.responses.resolve();
+  await until(() => env.state().seenAttempts[0]?.acceptance === "passed", "parallel acceptance committed");
+
+  assert.equal(env.record().loopPlusProgressPercent, 47.7);
+  assert.equal(env.record().subTasks.find(item => item.id === "weighted-delivery")?.progressWeightPercent, 7.7);
 });
 
 test("a supplemental requirement lets the main withdraw pending deliveries before parallel verdicts commit", async t => {
@@ -1574,12 +1618,13 @@ test("a Grok repair can fail again at full capacity while newly requested indepe
   const current = await authorizeAndWaitForFallback(env, 1, [env.mainCalls[1].request.reviewEventId!], /并行验收未能提交结论/u);
   const reviewEventId = current.request.reviewEventId!;
   current.respond(JSON.stringify(withLoopPlusAcceptReviews({
-    status: "accept", reviewEventId, progressPercent: 25, reportEventIds: current.request.reportEventIds,
+    status: "accept", reviewEventId, progressPercent: 25,
+    progressEstimate: { delivered: 25, implementation: 75, verification: 0, rework: 0 }, reportEventIds: current.request.reportEventIds,
     reviews: [{ reviewEventId, acceptance: "failed", reason: "缺少边界处理", repairGuidance: "补充空输入的边界处理并复验",
       repairAnalysis: { requirementGap: "空输入仍抛异常，未返回空结果", failedApproach: "首次修复只处理了非空输入",
         verification: "传入空数组，验证返回空结果且无异常" } }],
     independentSubtaskIds: ["docs"],
-    subtasks: [{ id: "docs", taskType: "backend", title: "文档", prompt: "同步说明", writeFiles: ["docs/help.md"] }],
+    subtasks: [{ id: "docs", taskType: "backend", title: "文档", prompt: "同步说明", progressWeightPercent: 5, writeFiles: ["docs/help.md"] }],
   })));
   await until(() => env.attempts.length === 6, "second repair launches");
   assert.equal(env.attempts[5].request.subtaskId, first.request.subtaskId);

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "crypto";
 import { t } from "../i18n";
 import { rmSync } from "node:fs";
 import { createLoopPlusDecisionDirectory, readLoopPlusDecisionReceipt } from "../loopPlusDecisionReceipt";
-import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
+import { buildLoopPlusBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
 import { isLoopPlusWakeEnabled, isRecentLoopPlusInterruption, LOOP_PLUS_AUTO_RECOVERY_HINT } from "../loopPlusInterruptionSource";
 import { inspectLoopTaskIdentityOwnership } from "../loopTaskIdentityCatalog";
 import { claimOrdinaryLaunch, projectLaunchReservations } from "../loopPlusLaunchReservation";
@@ -438,6 +438,7 @@ type MainStep = {
   parallelReviewResults?: LoopPlusMainPromptContext["parallelReviewResults"];
   kind: LoopPlusMainKind;
   progressRequirementCount?: number;
+  parallelReviewProgressPercent?: number;
   interruptedAttempts?: ReadonlyMap<string, string>;
   reportOnly?: true;
   allowParallelReview?: boolean;
@@ -1707,6 +1708,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           continueFromSubtaskId: subtask.continueFromSubtaskId,
           conflictGroup: subtask.conflictGroup,
           writeFiles: subtask.writeFiles,
+          progressWeightPercent: subtask.progressWeightPercent,
           taskType: subtask.taskType,
           codingDelivery: subtask.codingDelivery,
           requiresAcceptance: subtask.requiresAcceptance,
@@ -2625,6 +2627,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         acceptancePolicyVersion: step.acceptancePolicyVersion,
         frozenReviewOutcomes: step.frozenReviewOutcomes,
         requireProgressPercent: true,
+        requireProgressEstimate: true,
+        requireProgressWeightPercent: true,
         allowDirectCompletion: canCompleteDirectly(runtime, parent.authoritative ? parent.record : guardedParent),
         frozenReviewEventIds: step.eventIds.slice(),
         frozenReviewSubtasks: step.reviewSubtasks,
@@ -3161,7 +3165,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
 
     // Consume the decision once. Only this invocation may open sessions for its frozen prefix.
-    const reviewStep: MainStep = { ...step, allowParallelReview: false };
+    const reviewStep: MainStep = {
+      ...step,
+      allowParallelReview: false,
+      parallelReviewProgressPercent: decision.progressPercent,
+    };
     runtime.reviewStep = reviewStep;
     clearProtocolFailure(runtime);
     const capability = deps.cloneReview;
@@ -3503,7 +3511,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return false;
     }
     const ids = reviews.map(row => row.reviewEventId);
-    const decision: LoopPlusDecision = { status: "accept", reviewEventIds: ids, reviews };
+    const decision: LoopPlusDecision = {
+      status: "accept", reviewEventIds: ids, reviews,
+      progressPercent: step.parallelReviewProgressPercent,
+    };
     const verdicts = loopPlusAcceptVerdicts(decision, ids);
     if (!verdicts) return false;
     const store = deps.commitOrdinaryRun ? ordinaryDecisionStore({ current: parent }, deps.commitOrdinaryRun) : deps;
@@ -3730,12 +3741,24 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               const passed = reviewed.seenAttempts.filter(item =>
                 submittedIds.has(item.attemptId) && item.disposition === "reviewed" && item.acceptance === "passed");
               const delivery = classifyLoopBatchDelivery(passed.length, eventIds.length);
-              const committed = persist(runtime, parent => ({
-                loopPlusBlockReview: undefined,
-                ...(passed.length ? { loopPlusMainRecoveryFailureCount: 0 } : {}),
-                ...(decision.status === "accept" && submittedIds.size ? buildLoopBatchProgressPatch(parent,
-                  "loopPlusProgressPercent", decision.progressPercent, delivery, step.progressRequirementCount) : {}),
-              }), store, "acceptance-queue");
+              const previouslyAcceptedSubtasks = new Set(before.seenAttempts
+                .filter(item => item.disposition === "reviewed" && item.acceptance === "passed")
+                .map(item => item.subtaskId));
+              const newlyAcceptedSubtasks = new Set(passed
+                .filter(item => !previouslyAcceptedSubtasks.has(item.subtaskId))
+                .map(item => item.subtaskId));
+              const committed = persist(runtime, parent => {
+                const newlyAcceptedWeightPercent = [...newlyAcceptedSubtasks].reduce((total, subtaskId) => {
+                  const subtask = parent.subTasks.find(item => item.id === subtaskId);
+                  return total + (subtask?.progressWeightPercent ?? 0);
+                }, 0);
+                return {
+                  loopPlusBlockReview: undefined,
+                  ...(passed.length ? { loopPlusMainRecoveryFailureCount: 0 } : {}),
+                  ...(decision.status === "accept" && submittedIds.size ? buildLoopPlusBatchProgressPatch(parent,
+                    decision.progressPercent, delivery, step.progressRequirementCount, newlyAcceptedWeightPercent) : {}),
+                };
+              }, store, "acceptance-queue");
               if (verifiedFrozenBatch) {
                 if (!committed.loopPlus || !isDeepStrictEqual(runtime.createScheduler({ snapshot: committed.loopPlus }).snapshot(), reviewed)) {
                   throw new Error("Parallel review and repair dispatch persistence not confirmed");
@@ -6286,6 +6309,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         prompt: meta.decision.prompt,
         continueFromSubtaskId: meta.decision.continueFromSubtaskId,
         dependsOn: [...(meta.decision.dependsOn ?? [])],
+        ...((meta.decision.progressWeightPercent ?? previous?.progressWeightPercent) !== undefined
+          ? { progressWeightPercent: meta.decision.progressWeightPercent ?? previous?.progressWeightPercent }
+          : {}),
         ...(previous?.executionSession ? { executionSession: previous.executionSession } : {}),
         ...(previous?.repairSource ? { repairSource: previous.repairSource } : {}),
         conflictGroup: meta.decision.conflictGroup,

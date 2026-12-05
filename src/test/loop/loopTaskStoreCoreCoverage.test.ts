@@ -116,7 +116,7 @@ test("round-trips classic Loop progress separately from Loop+ and discards malfo
   try {
     for (const progressPercent of [0, 42, 99, 100]) {
       const task = createTask({ loopProgressPercent: progressPercent, loopPlusProgressPercent: 23, loopProgressRequirementCount: 2, loopProgressReportAt: 125 });
-      task.subTasks[0].progressWeightPercent = 20;
+      task.subTasks[0].progressWeightPercent = 7.7;
       task.subTasks[0].progressReportedAt = 127;
       loopTaskStore.writeLoopTaskStore(filePath, { tasks: [task] });
       const stored = readPersistedTask(filePath, task.id);
@@ -124,24 +124,33 @@ test("round-trips classic Loop progress separately from Loop+ and discards malfo
       assert.equal(stored.loopPlusProgressPercent, 23);
       assert.equal(stored.loopProgressRequirementCount, 2);
       assert.equal(stored.loopProgressReportAt, 125);
-      assert.equal(stored.subTasks[0].progressWeightPercent, 20);
+      assert.equal(stored.subTasks[0].progressWeightPercent, 7.7);
       assert.equal(stored.subTasks[0].progressReportedAt, 127);
     }
+    const fractionalLoopPlus = createTask({ loopProgressPercent: 23, loopPlusProgressPercent: 23.7 });
+    loopTaskStore.writeLoopTaskStore(filePath, { tasks: [fractionalLoopPlus] });
+    assert.equal(readPersistedTask(filePath, fractionalLoopPlus.id).loopProgressPercent, 23);
+    assert.equal(readPersistedTask(filePath, fractionalLoopPlus.id).loopPlusProgressPercent, 23.7);
     for (const value of [undefined, null, "0", -1, 0.5]) {
       const record = loopTaskStore.normalizeLoopTaskRecord({ ...createTask(), loopProgressRequirementCount: value, loopProgressReportAt: value });
       assert.equal(record?.loopProgressRequirementCount, undefined);
       assert.equal(record?.loopProgressReportAt, undefined);
     }
-    for (const value of [undefined, null, "42", -1, 42.5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const value of [undefined, null, "42", -1, 42.55, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.equal(loopTaskStore.normalizeLoopProgressPercent(value), undefined);
       assert.equal(loopTaskStore.normalizeLoopTaskRecord({ ...createTask(), loopProgressPercent: value })?.loopProgressPercent, undefined);
+      assert.equal(loopTaskStore.normalizeLoopPlusProgressPercent(value), undefined);
+      assert.equal(loopTaskStore.normalizeLoopTaskRecord({ ...createTask(), loopPlusProgressPercent: value })?.loopPlusProgressPercent, undefined);
     }
-    for (const value of [undefined, null, 0, "20", -1, 20.5, 101]) {
+    for (const value of [undefined, null, 0, "20", -1, 0.05, 20.55, 100.1]) {
       assert.equal(loopTaskStore.normalizeLoopSubtaskProgressWeightPercent(value), undefined);
       assert.equal(loopTaskStore.normalizeLoopTaskRecord({
         ...createTask(),
         subTasks: [{ ...createTask().subTasks[0], progressWeightPercent: value }],
       })?.subTasks[0].progressWeightPercent, undefined);
+    }
+    for (const value of [0.1, 1.2, 7.7, 100]) {
+      assert.equal(loopTaskStore.normalizeLoopSubtaskProgressWeightPercent(value), value);
     }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

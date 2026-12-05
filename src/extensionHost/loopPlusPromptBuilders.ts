@@ -320,6 +320,7 @@ function buildLoopPlusProtocolExamples(
     id: "example-subtask",
     title: "Example backend coding subtask",
     prompt: LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT,
+    progressWeightPercent: 10,
     taskType: "backend",
     requiresAcceptance: true,
     dependsOn: [],
@@ -333,6 +334,7 @@ function buildLoopPlusProtocolExamples(
       "Implement this independent frontend change; preserve the UI contract and avoid the backend scope.",
       "Suggested scope: src/example-frontend.ts, not a hard limit; explain necessary edits elsewhere and report check results.",
     ].join(" "),
+    progressWeightPercent: 10,
     taskType: "frontend",
     requiresAcceptance: true,
     conflictGroup: "example-frontend-scope",
@@ -343,6 +345,7 @@ function buildLoopPlusProtocolExamples(
       id: "example-local-log-subtask",
       title: "Example low-risk local log edit",
       prompt: "Add the fixed, non-sensitive message with the existing logger in src/example-worker.ts; don't log payloads or change control flow. Check the diff and report verification.",
+      progressWeightPercent: 10,
       taskType: "backend",
       requiresAcceptance: false,
       conflictGroup: "example-worker-scope",
@@ -352,6 +355,7 @@ function buildLoopPlusProtocolExamples(
       id: "example-verification-report-subtask",
       title: "Example bounded verification report",
       prompt: "Run the named check only; don't edit files. Report the command, scope, result, and gaps.",
+      progressWeightPercent: 10,
       taskType: "general",
       requiresAcceptance: false,
       conflictGroup: "example-report-scope",
@@ -429,7 +433,7 @@ function buildLoopPlusProtocolExamples(
     },
     {
       status: "accept", value: context.allowParallelReview ? {
-        status: "accept", ...acceptConfirmation, progressPercent: 0,
+        status: "accept", ...acceptConfirmation,
         reviews: acceptEventIds.map(reviewEventId => ({ reviewEventId, acceptance: "cancelled", reason: "用户已明确撤销本批全部交付。" })),
       } : {
         status: "accept",
@@ -489,7 +493,16 @@ function buildLoopPlusProtocolExamples(
       status: "completed", value: completed,
     },
   ];
-  const examples = contract.statuses.map((status) => allExamples.find((example) => example.status === status)!);
+  const examples = contract.statuses.map((status) => {
+    const example = allExamples.find((item) => item.status === status)!;
+    return {
+      ...example,
+      value: {
+        ...example.value,
+        progressEstimate: example.value.progressEstimate ?? { delivered: 3, implementation: 4, verification: 2, rework: 1 },
+      },
+    };
+  });
   return examples.map((example) => [
     `LOOP_PLUS_PROTOCOL_EXAMPLE ${example.status}`,
     "```json",
@@ -613,7 +626,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
       : "按本轮待审或待确认的事件查阅 attempt 报告，结合主沟通文件和最新任务记录处理剩余工作。",
     "主任务做计划与普通调查。符合直办条件的独立小事可直接处理，简式完成仍需宿主许可。其余实现、验证及有实质风险的事项派发。独立可交付的工作按写入边界并行，扣除已占槽位与即将启动的 pending。只派返工或留有空槽，在主沟通文件记录原因。每个新会话收到自包含的目标、范围、设计约束与验证方法。",
     REVIEW_BACKLOG_DISPATCH_RULE,
-    `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
+    `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每个新建子任务都填写 progressWeightPercent，表示首次正式验收通过后增加的总体进度百分比，范围 0.1 到 100.0，精确到一位小数。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
     "读取快照中的全部新消息和待确认的免验收报告。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
     ...(reviewing ? [
@@ -934,7 +947,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     acceptExampleRule,
     "- wait confirms nothing. Do not include reviewEventId, reviewEventIds, subtasks, or controls. Use wait only when the acceptance batch is (none) and live execution or ready pending work can advance; pending work blocked solely on failed/closed dependencies is not a reason to wait.",
     "- steer interrupts open subtasks and confirms no acceptance events. Do not send steer while the acceptance batch is open. Do not include reviewEventId, reviewEventIds, or subtasks. Use controls on running or pending subtasks.",
-    `- Every accept must include progressEstimate. ${LOOP_PROGRESS_ESTIMATE_INSTRUCTION} Only use accepted evidence for delivered work. Progress updates only after successful batch confirmation; only final completion sets 100%.`,
+    `- Every main-task decision status must include progressEstimate. ${LOOP_PROGRESS_ESTIMATE_INSTRUCTION} Only use accepted evidence for delivered work. Progress updates only after successful batch confirmation; only final completion sets 100%.`,
     "- controls actions are close or reprompt. For a running/pending (including interrupted) subtask, close aborts that subtask, closes its conversation tab, and drops it without an acceptance event or acceptance count. reprompt aborts it, closes that attempt's conversation tab, and starts one new attempt with a non-empty prompt describing the corrected work. The host performs the interrupt and closes the tab; JSON alone does not stop a process.",
     "- reprompt requires a non-empty title describing the corrected task in Simplified Chinese. Do not reuse the old title when the task goal or scope has changed; update the title together with the prompt. A reprompt without a valid title is rejected.",
     "- dispatch and accept may include controls for other open subtasks. Do not control an id that is also in subtasks. Do not put controls on wait, blocked, or completed.",

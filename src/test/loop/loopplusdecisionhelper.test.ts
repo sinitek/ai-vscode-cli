@@ -2,7 +2,7 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as fs from "fs";
 import * as path from "path";
-import { decisionHelperEntry as entry, invokeDecisionHelper as invoke, withDecisionHelperHome as withHome } from "../loopPlusDecisionHelperFixture";
+import { decisionHelperEntry as entry, invokeDecisionHelper as invokeRaw, withDecisionHelperHome as withHome } from "../loopPlusDecisionHelperFixture";
 import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import {
   deriveLoopPlusAcceptanceItemPassed,
@@ -20,6 +20,52 @@ const secretPath = "/tmp/session/do-not-log-path";
 const reports = ["report-z-first", "report-a-second"];
 
 type Json = Record<string, unknown>;
+
+function invoke(home: string, args: string[], input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return invokeRaw(home, args, input);
+  const inputObject = input as Json;
+  const rawFields = inputObject.fields;
+  if (!rawFields || typeof rawFields !== "object" || Array.isArray(rawFields)) return invokeRaw(home, args, input);
+
+  const fields: Json = { ...(rawFields as Json) };
+  const nestedDecision = fields.decision && typeof fields.decision === "object" && !Array.isArray(fields.decision)
+    ? fields.decision as Json
+    : undefined;
+  const decisionFields = nestedDecision ?? fields;
+  if (!Object.prototype.hasOwnProperty.call(decisionFields, "progressEstimate")) {
+    const percent = typeof decisionFields.progressPercent === "number" && Number.isInteger(decisionFields.progressPercent)
+      ? Math.max(0, Math.min(decisionFields.progressPercent, 99))
+      : 0;
+    decisionFields.progressEstimate = { delivered: percent, implementation: 100 - percent, verification: 0, rework: 0 };
+  }
+  for (const field of ["subtasks", "independentSubtasks"]) {
+    const items = decisionFields[field];
+    if (Array.isArray(items)) {
+      decisionFields[field] = items.map(item => item && typeof item === "object" && !Array.isArray(item)
+        ? { progressWeightPercent: 10, ...(item as Json) }
+        : item);
+    }
+  }
+  if (Array.isArray(decisionFields.reviews)) {
+    decisionFields.reviews = decisionFields.reviews.map(review => {
+      if (!review || typeof review !== "object" || Array.isArray(review)) return review;
+      const reviewFields = review as Json;
+      return {
+        ...reviewFields,
+        ...(Array.isArray(reviewFields.followUps)
+          ? { followUps: reviewFields.followUps.map(item => item && typeof item === "object" && !Array.isArray(item)
+            ? { progressWeightPercent: 10, ...(item as Json) }
+            : item) }
+          : {}),
+      };
+    });
+  }
+  if (decisionFields.subtask && typeof decisionFields.subtask === "object" && !Array.isArray(decisionFields.subtask)) {
+    decisionFields.subtask = { progressWeightPercent: 10, ...(decisionFields.subtask as Json) };
+  }
+  if (nestedDecision) fields.decision = decisionFields;
+  return invokeRaw(home, args, { ...inputObject, fields });
+}
 
 test("build receipts use random invocation references and leave protocol validation to the host", (t) => {
   const directory = createLoopPlusDecisionDirectory();
@@ -103,6 +149,58 @@ function envelope(value: Json, fields: Json): Json {
   return { context: value, fields };
 }
 
+test("the helper requires a progress estimate for every main-decision status", () => {
+  withHome(home => {
+    const statuses = ["dispatch", "accept", "parallel_review", "wait", "steer", "blocked", "clarify", "completed"];
+    for (const status of statuses) {
+      const isParallelReview = status === "parallel_review";
+      const decisionContext = context({
+        statuses: [status],
+        reviews: isParallelReview ? [{ eventId: "review-1", subtaskId: "subtask-1", outcome: "completed" }] : [],
+        reportEventIds: [],
+        allowParallelReview: isParallelReview,
+      });
+      const result = invokeRaw(home, ["build", "--status", status], {
+        context: decisionContext,
+        fields: isParallelReview ? { reviewEventId: "review-1" } : {},
+      });
+      assert.equal(result.status, 1, status);
+      assert.match(result.stderr, /fields\.progressEstimate/u, status);
+    }
+  });
+});
+
+test("new subtasks require a one-decimal progress weight and the helper preserves it", () => {
+  withHome(home => {
+    const dispatchContext = context({ statuses: ["dispatch"], reportEventIds: [] });
+    const fields = (progressWeightPercent?: number) => ({
+      progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+      subtasks: [{ id: "weighted-task", title: "加权任务", prompt: "完成并交付。", taskType: "general",
+        ...(progressWeightPercent === undefined ? {} : { progressWeightPercent }) }],
+    });
+
+    const missing = invokeRaw(home, ["build", "--status", "dispatch"], { context: dispatchContext, fields: fields() });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /fields\.subtasks\[0\]\.progressWeightPercent/u);
+
+    for (const value of [0, 0.01, 7.77, 100.1]) {
+      const invalid = invokeRaw(home, ["build", "--status", "dispatch"], {
+        context: dispatchContext,
+        fields: { ...fields(value) },
+      });
+      assert.equal(invalid.status, 1, String(value));
+      assert.match(invalid.stderr, /fields\.subtasks\[0\]\.progressWeightPercent/u, String(value));
+    }
+
+    const valid = invokeRaw(home, ["build", "--status", "dispatch"], {
+      context: dispatchContext,
+      fields: fields(7.7),
+    });
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(JSON.parse(valid.stdout).subtasks[0].progressWeightPercent, 7.7);
+  });
+});
+
 function readLogs(home: string): string {
   const directory = path.join(home, ".sinitek_cli", "logs");
   if (!fs.existsSync(directory)) return "";
@@ -129,6 +227,8 @@ function hostOptions(snapshot: Json): Json {
     acceptancePlanKeys: snapshot.acceptancePlanKeys,
     requireAcceptanceFeedback: snapshot.requireAcceptanceFeedback,
     requireProgressPercent: snapshot.requireProgressPercent,
+    requireProgressEstimate: true,
+    requireProgressWeightPercent: true,
     frozenReviewEventIds: reviews.map((item) => item.eventId),
     frozenReviewSubtasks: reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
   };
@@ -149,6 +249,7 @@ test("packaged helper accepts the nine-event parallel review batch and rejects o
     assert.equal(built.status, 0, built.stderr);
     assert.deepEqual(reparse(built.stdout, { allowParallelReview: true, frozenReviewEventIds: eventIds }), {
       status: "parallel_review", reviewEventIds: eventIds,
+      progressEstimate: { delivered: 0, implementation: 100, verification: 0, rework: 0 }, progressPercent: 0,
     });
 
     const overflow = context({ statuses: ["parallel_review"], reviews: [...reviews, {
@@ -180,10 +281,17 @@ test("packaged helper selects waiting repairs by original ID and shares slots wi
     assert.equal(listed.find(field => field.path === "subtasks")?.required, false);
     const only = run("build", selected);
     assert.equal(only.status, 0, only.stderr);
-    assert.deepEqual(reparse(only.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected });
+    assert.deepEqual(reparse(only.stdout, hostOptions(snapshot)), {
+      status: "dispatch", ...selected,
+      progressEstimate: { delivered: 0, implementation: 100, verification: 0, rework: 0 }, progressPercent: 0,
+    });
     const mixed = run("build", { ...selected, subtasks: newTasks });
     assert.equal(mixed.status, 0, mixed.stderr);
-    assert.deepEqual(reparse(mixed.stdout, hostOptions(snapshot)), { status: "dispatch", ...selected, subtasks: newTasks });
+    assert.deepEqual(reparse(mixed.stdout, hostOptions(snapshot)), {
+      status: "dispatch", ...selected,
+      progressEstimate: { delivered: 0, implementation: 100, verification: 0, rework: 0 }, progressPercent: 0,
+      subtasks: newTasks.map(task => ({ ...task, progressWeightPercent: 10 })),
+    });
 
     for (const fields of [
       { repairSubtaskIds: ["unknown"] }, { repairSubtaskIds: ["prior-0", "prior-0"] },
@@ -246,7 +354,7 @@ test("accept can select an earlier waiting repair alongside a current failure an
     const decision = reparse(valid.stdout, hostOptions(snapshot));
     assert.deepEqual(decision.repairSubtaskIds, ["earlier"]);
     assert.deepEqual(decision.independentSubtaskIds, ["docs"]);
-    assert.deepEqual(decision.subtasks, fields.independentSubtasks);
+    assert.deepEqual(decision.subtasks, fields.independentSubtasks.map(task => ({ ...task, progressWeightPercent: 10 })));
     assert.deepEqual(decision.reportEventIds, reports);
     assert.match(run("build", { ...snapshot, waitingRepairs: { ...waitingRepairs, availableSlots: 2 } }, fields).stderr, /fields\.repairSubtaskIds/u);
     assert.match(run("build", snapshot, { ...fields, repairSubtaskIds: ["current"] }).stderr, /fields\.repairSubtaskIds/u);
@@ -678,7 +786,10 @@ test("report prefix failures stay on stderr and clarify echoes the prefix withou
 
 test("ordinary closeout with selected reviews uses the same concise fields in template and build", () => {
   const snapshot = context({ acceptancePlanKeys: ["security"] });
-  const fields = { answerConclusion: "已交付", finalSummary: "输入安全检查和整体回归通过。", reportEventIds: reports };
+  const fields = {
+    answerConclusion: "已交付", finalSummary: "输入安全检查和整体回归通过。",
+    progressEstimate: { delivered: 3, implementation: 0, verification: 0, rework: 0 }, reportEventIds: reports,
+  };
   withHome(home => {
     const run = (action: string, input: Json) => invoke(home, [action, "--status", "completed"], envelope(snapshot, input));
     const template = run("template", {});
@@ -689,7 +800,7 @@ test("ordinary closeout with selected reviews uses the same concise fields in te
     const built = run("build", fields);
     assert.equal(built.status, 0, built.stderr);
     assert.deepEqual(parseLoopPlusDecisionForFrozenInput(built.stdout, hostOptions(snapshot)).decision,
-      { status: "completed", ...fields });
+      { status: "completed", ...fields, progressPercent: 99 });
     assert.match(run("build", { ...fields, reportEventIds: [] }).stderr, /reportEventIds/);
   });
 });

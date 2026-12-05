@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { normalizeLoopProgressPercent, type LoopMainDecision, type LoopTaskRecord } from "./loopTaskStore";
+import { normalizeLoopPlusProgressPercent, normalizeLoopProgressPercent, type LoopMainDecision, type LoopTaskRecord } from "./loopTaskStore";
 
 export type LoopProgressEstimate = { delivered: number; implementation: number; verification: number; rework: number };
 
@@ -27,7 +27,10 @@ export function buildLoopBatchProgressPatch(
   seenRequirementCount: number | undefined,
   allowScopeRecalibration = true,
 ): Partial<LoopTaskRecord> {
-  const candidate = normalizeLoopProgressPercent(estimate);
+  const normalizeProgress = field === "loopPlusProgressPercent"
+    ? normalizeLoopPlusProgressPercent
+    : normalizeLoopProgressPercent;
+  const candidate = normalizeProgress(estimate);
   if (candidate === undefined || candidate === 100) return {};
   const baseline = task.loopProgressRequirementCount;
   const firstBaseline = baseline === undefined && seenRequirementCount !== undefined;
@@ -35,16 +38,41 @@ export function buildLoopBatchProgressPatch(
     && seenRequirementCount !== undefined && seenRequirementCount > baseline;
   const patch: Partial<LoopTaskRecord> = firstBaseline || expandedScope
     ? { loopProgressRequirementCount: seenRequirementCount } : {};
-  const previous = Math.min(normalizeLoopProgressPercent(task[field]) ?? 0, 99);
+  const previous = Math.min(normalizeProgress(task[field]) ?? 0, 99);
   if (delivery !== "none" && (candidate > previous || expandedScope)) patch[field] = candidate;
   return patch;
 }
 
-export function readLoopDecisionProgress(raw: { progressPercent?: unknown; progressEstimate?: unknown; status?: unknown }): number | null | undefined {
+export function buildLoopPlusBatchProgressPatch(
+  task: LoopTaskRecord,
+  estimate: number | undefined,
+  delivery: LoopBatchDelivery,
+  seenRequirementCount: number | undefined,
+  newlyAcceptedWeightPercent: number,
+): Partial<LoopTaskRecord> {
+  const patch = buildLoopBatchProgressPatch(task, "loopPlusProgressPercent", estimate, delivery, seenRequirementCount);
+  if (delivery === "none" || !Number.isFinite(newlyAcceptedWeightPercent) || newlyAcceptedWeightPercent <= 0) return patch;
+
+  const previous = Math.min(normalizeLoopPlusProgressPercent(task.loopPlusProgressPercent) ?? 0, 99);
+  const weightedProgress = Math.min(99, Math.round((previous + newlyAcceptedWeightPercent) * 10) / 10);
+  const estimatedProgress = patch.loopPlusProgressPercent ?? previous;
+  const progress = Math.max(previous, estimatedProgress, weightedProgress);
+  return progress > previous ? { ...patch, loopPlusProgressPercent: progress } : patch;
+}
+
+export function readLoopDecisionProgress(
+  raw: { progressPercent?: unknown; progressEstimate?: unknown; status?: unknown },
+  allowFractionalPercent = false,
+): number | null | undefined {
+  const legacyPercent = allowFractionalPercent
+    ? normalizeLoopPlusProgressPercent(raw.progressPercent)
+    : normalizeLoopProgressPercent(raw.progressPercent);
+  if ("progressPercent" in raw && (legacyPercent === undefined || (legacyPercent === 100 && raw.status !== "completed"))) {
+    return null;
+  }
   if (!("progressEstimate" in raw)) {
     if (!("progressPercent" in raw)) return undefined;
-    const percent = normalizeLoopProgressPercent(raw.progressPercent);
-    return percent === undefined || (percent === 100 && raw.status !== "completed") ? null : percent;
+    return legacyPercent;
   }
   const estimate = raw.progressEstimate;
   if (!estimate || typeof estimate !== "object" || Array.isArray(estimate)) return null;

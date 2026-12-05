@@ -24,13 +24,15 @@ import {
 } from "./loopPlusAcceptancePolicy";
 import {
   LOOP_PLUS_TASK_TYPES,
+  normalizeLoopPlusProgressPercent,
+  normalizeLoopSubtaskProgressWeightPercent,
   readLoopPlusTaskTypeField,
   type LoopAcceptance,
   type LoopAcceptanceCheck,
   type LoopPlusTaskType,
   type LoopSubtaskDecision,
 } from "./loopTaskStore";
-import { readLoopDecisionProgress } from "./loopProgressEstimate";
+import { readLoopDecisionProgress, type LoopProgressEstimate } from "./loopProgressEstimate";
 import { classifyLoopPlusFailedExecutionAcceptance } from "./loopPlusScheduler";
 import {
   formatLoopPlusRepairGuidance,
@@ -121,6 +123,7 @@ export type LoopPlusDecision = {
   /** 主任务将本轮不超过三个冻结事件交给并行 reviewer，之后仍由主任务作最终裁决。 */
   parallelReview?: true;
   nextStepPlan?: LoopPlusNextStepPlan;
+  progressEstimate?: LoopProgressEstimate;
   progressPercent?: number;
   directCompletion?: true;
   reviewEventId?: string;
@@ -163,6 +166,8 @@ export type LoopPlusDecisionOptions = {
   acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   frozenReviewOutcomes?: readonly LoopPlusFrozenReviewOutcome[];
   requireProgressPercent?: boolean;
+  requireProgressEstimate?: boolean;
+  requireProgressWeightPercent?: boolean;
   /** 本请求捕获的冻结验收事件。省略表示调用方未提供冻结依据，沿用回复声明的批次。 */
   frozenReviewEventIds?: readonly string[];
   /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
@@ -186,7 +191,7 @@ type LoopPlusDecisionValidationOptions = LoopPlusDecisionOptions & {
 export type LoopPlusDecisionRejectionKind = "format" | "validation" | "state";
 
 type SubtaskListField = "subtasks" | "subtask";
-type SubtaskField = "id" | "title" | "prompt" | "continueFromSubtaskId" | "taskType"
+type SubtaskField = "id" | "title" | "prompt" | "progressWeightPercent" | "continueFromSubtaskId" | "taskType"
   | "codingDelivery" | "writeFiles" | "requiresAcceptance" | "dependsOn";
 
 const SUBTASK_VALIDATION_HINTS = {
@@ -196,6 +201,8 @@ const SUBTASK_VALIDATION_HINTS = {
   DuplicateSubtaskId: "请使用唯一的子任务 ID；省略 ID 时，相同标题也会生成相同 ID。",
   MissingSubtaskTitle: "请提供非空字符串标题。",
   MissingSubtaskPrompt: "请提供非空字符串 prompt。",
+  MissingSubtaskProgressWeight: "请填写子任务完成后增加的进度百分比，精确到 0.1。",
+  InvalidSubtaskProgressWeight: "progressWeightPercent 必须是 0.1 到 100.0 之间、最多一位小数的数字。",
   InvalidSubtaskContinuation: "请省略该字段，或填写非空的来源子任务 ID。",
   InvalidSubtaskType: `请将 taskType 设为 ${LOOP_PLUS_TASK_TYPES.join("、")}，或省略该字段。`,
   InvalidCodingDelivery: "请使用布尔值，或省略该字段。",
@@ -275,6 +282,8 @@ export type LoopPlusFrozenParseInput = {
   acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   frozenReviewOutcomes?: readonly LoopPlusFrozenReviewOutcome[];
   requireProgressPercent?: boolean;
+  requireProgressEstimate?: boolean;
+  requireProgressWeightPercent?: boolean;
   /** 本请求捕获的冻结验收事件。生成器与宿主都从这里传入，迟到事件不在其中。 */
   frozenReviewEventIds?: readonly string[];
   /** 与冻结事件一一对应的子任务身份，用于校验失败自动返工与控制指令不冲突。 */
@@ -293,6 +302,8 @@ export function loopPlusFrozenParseOptions(input: LoopPlusFrozenParseInput): Loo
     ...(input.acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion: input.acceptancePolicyVersion }),
     ...(input.frozenReviewOutcomes === undefined ? {} : { frozenReviewOutcomes: input.frozenReviewOutcomes.map((item) => ({ ...item })) }),
     ...(input.requireProgressPercent === undefined ? {} : { requireProgressPercent: input.requireProgressPercent }),
+    ...(input.requireProgressEstimate === undefined ? {} : { requireProgressEstimate: input.requireProgressEstimate }),
+    ...(input.requireProgressWeightPercent === undefined ? {} : { requireProgressWeightPercent: input.requireProgressWeightPercent }),
     ...(input.frozenReviewEventIds === undefined ? {} : { frozenReviewEventIds: [...input.frozenReviewEventIds] }),
     ...(input.frozenReviewSubtasks === undefined ? {} : { frozenReviewSubtasks: input.frozenReviewSubtasks.map((item) => ({ ...item })) }),
     ...(input.frozenReviewHistory === undefined ? {} : { frozenReviewHistory: input.frozenReviewHistory.map((item) => ({
@@ -440,6 +451,20 @@ function normalizeDecision(
     options?.reject?.(`status 缺失或无效，请选择当前快照适用的值：${LOOP_PLUS_DECISION_STATUSES.join("、")}。`);
     return null;
   }
+  if (hasOwn(value, "progressPercent")) {
+    const legacyProgress = normalizeLoopPlusProgressPercent(value.progressPercent);
+    if (legacyProgress === undefined || (legacyProgress === 100 && status !== "completed")) {
+      options?.reject?.("progressPercent 必须是 0 到 99.9 之间、精确到一位小数的数字；只有 completed 可为 100。");
+      return null;
+    }
+  }
+  const progressPercent = readLoopDecisionProgress(value, true);
+  if (progressPercent === null
+    || (options?.requireProgressEstimate === true && !hasOwn(value, "progressEstimate"))
+    || (options?.requireProgressPercent === true && status === "accept" && progressPercent === undefined)) {
+    options?.reject?.("每个主任务决策都必须填写有效的 progressEstimate，包含 delivered、implementation、verification 和 rework 四项非负整数工作量，且总量大于零。");
+    return null;
+  }
   const nextStepPlan = hasOwn(value, "nextStepPlan") ? normalizeLoopPlusNextStepPlan(value.nextStepPlan) : undefined;
   if (hasOwn(value, "nextStepPlan") && (
     !nextStepPlan || status === "clarify" || status === "blocked" || status === "completed"
@@ -447,8 +472,13 @@ function normalizeDecision(
     options?.reject?.("nextStepPlan 只能用于有效的继续型决策，且不能与 clarify、blocked 或 completed 同时返回。");
     return null;
   }
-  const decision = LOOP_PLUS_DECISION_NORMALIZERS[status](value, estimatedRemainingRounds, subtaskMax, options);
-  if (!decision) return null;
+  const statusDecision = LOOP_PLUS_DECISION_NORMALIZERS[status](value, estimatedRemainingRounds, subtaskMax, options);
+  if (!statusDecision) return null;
+  const decision: LoopPlusDecision = {
+    ...statusDecision,
+    ...(hasOwn(value, "progressEstimate") ? { progressEstimate: value.progressEstimate as LoopProgressEstimate } : {}),
+    ...(progressPercent !== undefined ? { progressPercent } : {}),
+  };
   if (options?.allowParallelReview && options.frozenReviewEventIds?.length
     && (status === "completed" || status === "accept" && !decision.reviews?.every(review => review.acceptance === "cancelled"))) {
     options.reject?.("本批须先提交 parallel_review 和原序冻结事件 ID。只有整批明确撤销时才能直接提交 accept。");
@@ -519,7 +549,7 @@ function normalizeDispatchDecision(
     options?.reject?.("dispatch 不确认验收事件；需确认当前验收批次时请用 accept。");
     return null;
   }
-  const subtasks = readSubtasks(raw, subtaskMax, "dispatch", options?.reject);
+  const subtasks = readSubtasks(raw, subtaskMax, "dispatch", options?.reject, options?.requireProgressWeightPercent === true);
   if (!subtasks) return null;
   const controls = readControls(raw, subtaskMax);
   if (!controls || controlsOverlapSubtasks(controls, subtasks)) {
@@ -539,17 +569,12 @@ function normalizeAcceptDecision(
   subtaskMax: number,
   options?: LoopPlusDecisionValidationOptions,
 ): LoopPlusDecision | null {
-  const progressPercent = readLoopDecisionProgress(raw);
-  if (progressPercent === null || (options?.requireProgressPercent === true && progressPercent === undefined)) {
-    options?.reject?.("accept.progressEstimate 应填写四项非负整数工作量且总量大于零；旧字段 progressPercent 仅支持 0 到 99 的整数。");
-    return null;
-  }
   const reviewEvents = readReviewConfirmation(raw, true);
   if (!reviewEvents) {
     options?.reject?.("accept 必须使用 reviewEventId 或 reviewEventIds 确认当前批次，不能同时填写两者或重复事件。");
     return null;
   }
-  const subtasks = readSubtasks(raw, subtaskMax, "accept", options?.reject);
+  const subtasks = readSubtasks(raw, subtaskMax, "accept", options?.reject, options?.requireProgressWeightPercent === true);
   if (!subtasks) return null;
   const controls = readControls(raw, subtaskMax);
   if (!controls || controlsOverlapSubtasks(controls, subtasks)) {
@@ -601,7 +626,6 @@ function normalizeAcceptDecision(
   }
   return withEstimatedRemainingRounds({
     status: "accept",
-    ...(progressPercent !== undefined ? { progressPercent } : {}),
     ...reviewEvents,
     reviews,
     ...(subtasks.length > 0 ? { subtasks } : {}),
@@ -630,7 +654,7 @@ function normalizeParallelReviewDecision(
     options?.reject?.(`parallel_review 必须逐项回填本轮 1 到 ${CLONE_REVIEW_EVENT_MAX} 个冻结事件 ID，顺序和值都须一致。`);
     return null;
   }
-  const allowed = new Set(["status", "reviewEventId", "reviewEventIds", "estimatedRemainingRounds"]);
+  const allowed = new Set(["status", "reviewEventId", "reviewEventIds", "estimatedRemainingRounds", "progressEstimate", "progressPercent"]);
   const extras = Object.keys(raw).filter(key => !allowed.has(key));
   if (extras.length) {
     options?.reject?.(`parallel_review 不接受 ${extras.join("、")}；本次决策只选择冻结事件，不提前作验收或派发。`);
@@ -1090,6 +1114,7 @@ function readSubtasks(
   subtaskMax: number,
   status?: LoopPlusDecisionValidationDiagnostic["status"],
   reject?: LoopPlusDecisionValidationOptions["reject"],
+  requireProgressWeightPercent = false,
 ): LoopSubtaskDecision[] | null {
   const listField: SubtaskListField = !hasOwn(raw, "subtasks") && hasOwn(raw, "subtask") ? "subtask" : "subtasks";
   const rejectList = (code: LoopPlusDecisionValidationDiagnostic["code"], hint: string, field?: SubtaskField, index?: number) => {
@@ -1123,7 +1148,7 @@ function readSubtasks(
     const rejectItem: RejectSubtask = (code, field) => rejectList(
       code, SUBTASK_VALIDATION_HINTS[code], field, listField === "subtasks" ? index : undefined,
     );
-    const subtask = normalizeSubtask(item, rejectItem);
+    const subtask = normalizeSubtask(item, rejectItem, requireProgressWeightPercent);
     if (!subtask?.id) return null;
     if (seenIds.has(subtask.id)) return rejectItem("DuplicateSubtaskId", "id");
     seenIds.add(subtask.id);
@@ -1132,7 +1157,11 @@ function readSubtasks(
   return subtasks;
 }
 
-function normalizeSubtask(value: unknown, reject: RejectSubtask): LoopSubtaskDecision | null {
+function normalizeSubtask(
+  value: unknown,
+  reject: RejectSubtask,
+  requireProgressWeightPercent: boolean,
+): LoopSubtaskDecision | null {
   if (!isRecord(value)) {
     return reject("InvalidSubtaskItem");
   }
@@ -1141,6 +1170,13 @@ function normalizeSubtask(value: unknown, reject: RejectSubtask): LoopSubtaskDec
   const prompt = readOptionalText(value.prompt);
   if (!prompt) return reject("MissingSubtaskPrompt", "prompt");
   const id = readOptionalText(value.id) ?? buildLoopPlusSubtaskId(title);
+  const progressWeightPercent = normalizeLoopSubtaskProgressWeightPercent(value.progressWeightPercent);
+  if (hasOwn(value, "progressWeightPercent") && progressWeightPercent === undefined) {
+    return reject("InvalidSubtaskProgressWeight", "progressWeightPercent");
+  }
+  if (requireProgressWeightPercent && progressWeightPercent === undefined) {
+    return reject("MissingSubtaskProgressWeight", "progressWeightPercent");
+  }
   const conflictGroup = readOptionalText(value.conflictGroup);
   const writeFiles = normalizeLoopWriteFiles(value.writeFiles);
   const skillIds = normalizeSkillIds(value.skillIds);
@@ -1162,6 +1198,7 @@ function normalizeSubtask(value: unknown, reject: RejectSubtask): LoopSubtaskDec
     id,
     title,
     prompt,
+    ...(progressWeightPercent !== undefined ? { progressWeightPercent } : {}),
     ...(value.dependsOn !== undefined ? { dependsOn } : {}),
     ...(conflictGroup ? { conflictGroup } : {}),
     ...(writeFiles.length > 0 ? { writeFiles } : {}),

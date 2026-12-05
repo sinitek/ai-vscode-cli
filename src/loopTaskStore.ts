@@ -1662,7 +1662,9 @@ function normalizeLoopSubtaskRecord(record: unknown): LoopSubtaskRecord | null {
 }
 
 export function normalizeLoopPlusProgressPercent(value: unknown): number | undefined {
-  return normalizeLoopProgressPercent(value);
+  return typeof value === "number" && Number.isFinite(value) && value * 10 % 1 === 0 && value >= 0 && value <= 100
+    ? value
+    : undefined;
 }
 
 export function normalizeLoopProgressPercent(value: unknown): number | undefined {
@@ -1672,7 +1674,7 @@ export function normalizeLoopProgressPercent(value: unknown): number | undefined
 }
 
 export function normalizeLoopSubtaskProgressWeightPercent(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100
+  return typeof value === "number" && Number.isFinite(value) && value * 10 % 1 === 0 && value >= 0.1 && value <= 100
     ? value
     : undefined;
 }

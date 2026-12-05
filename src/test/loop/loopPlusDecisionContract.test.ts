@@ -261,7 +261,12 @@ test("report-only hands off the exact frozen report prefix despite an open batch
   const input = inputFor(scheduler, { reportEventIds, reportOnly: true });
   const examples = examplesFor(input);
   assert.deepEqual([...examples.keys()], ["wait"]);
-  assert.deepEqual(examples.get("wait"), { status: "wait", reportEventIds });
+  assert.deepEqual(examples.get("wait"), {
+    status: "wait",
+    progressEstimate: { delivered: 3, implementation: 4, verification: 2, rework: 1 },
+    progressPercent: 30,
+    reportEventIds,
+  });
   assert.equal(scheduler.acknowledgeReports(reportEventIds), true);
   assert.equal(scheduler.wait().view.reportQueue?.length, 1);
   assert.equal(scheduler.wait().view.visibleReviewCount, 1);

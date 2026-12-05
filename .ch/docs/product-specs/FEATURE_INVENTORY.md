@@ -203,10 +203,10 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ## Loop / Loop+ 总体进度
 
-- 状态：`active`（2026-12-02）。两种模式按有效交付、剩余实施、必需验证和预计返工四项工作量计算候选百分比。Loop+ 依据本批正式验收结果记进度。全失败或全撤销持平，混合批次只凭通过项前进，同一需求范围内即使本轮估算较低也保留已确认进度。已追加补充需求时，首次全部通过的批次可按新范围重新定标一次。验收和进度同次提交，最终完成前最高 99%，完成门禁通过后为 100%。
+- 状态：`active`（2026-12-02）。两种模式的每个主决策都必须按有效交付、剩余实施、必需验证和预计返工四项工作量计算候选百分比。Loop+ 每个新子任务声明首次正式验收通过后增加的进度权重，精确到 0.1；正式验收结果、权重累计和总体进度同次提交。旧任务的子任务可缺少权重字段，仍可续跑与验收，进度由主任务估算推进。每个逻辑子任务只在首次正式通过时累计一次，失败、撤销及重复验收不加权。全失败或全撤销持平，混合批次只凭通过项前进，同一需求范围内即使本轮估算较低也保留已确认进度。已追加补充需求时，首次全部通过的批次可按新范围重新定标一次。最终完成前最高 99%，完成门禁通过后为 100%。
 - 经典 Loop 收到子任务汇报后，在补派或继续等待的同一次决策中更新总体进度。主任务只计入本轮开始时收到的新增汇报，决策期间的交付留到下一轮。首次拆分从 0% 开始，汇报只有失败、待返工或跳过时保持进度。同一汇报仅用于一次进度判断。停止、暂停和续跑保留当前值，沿用各自的 `loopProgressPercent` 和 `loopPlusProgressPercent`。
-- 两种模式的群聊副标题只显示任务 ID；左侧主任务成员标题显示“主任务 N%”，标题栏中止按钮左侧也展示较大字号进度。五档背景配色对应 [0,20)、[20,40)、[40,60)、[60,80)、[80,100]，使用 VS Code 主题语义色，窄屏保留进度与中止按钮相邻。缺失或非法历史值按 0% 展示，未完成记录最多显示 99%。
-- 实现：`src/loopProgressEstimate.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/loopTaskStore.ts`、`src/panelStateBuilder.ts`、`src/webview/loopGroupChatPanel.ts`；回归：Loop / Loop+ 决策、编排和群聊面板测试。旧 `progressPercent` 决策输入保持兼容，新提示统一要求工作量估算。
+- 两种模式的群聊副标题只显示任务 ID；左侧主任务成员标题显示“主任务 N%”，Loop+ 权重进度保留一位小数，标题栏中止按钮左侧也展示较大字号进度。五档背景配色对应 [0,20)、[20,40)、[40,60)、[60,80)、[80,100]，使用 VS Code 主题语义色，窄屏保留进度与中止按钮相邻。缺失或非法历史值按 0% 展示，未完成记录最多显示 99%。
+- 实现：`src/loopProgressEstimate.ts`、`src/loopPlusDecision.ts`、`src/loopPlusDecisionHelper.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/loopTaskStore.ts`、`src/loopGroupChatPanelState.ts`、`src/panelStateBuilder.ts`、`src/webview/loopGroupChatPanel.ts`；回归：Loop / Loop+ 决策、编排和群聊面板测试。旧 `progressPercent` 决策输入保持兼容，新提示统一要求工作量估算。
 
 ## Loop / Loop+ 每轮简单事项直办
 

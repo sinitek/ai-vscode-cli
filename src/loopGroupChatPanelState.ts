@@ -1,6 +1,6 @@
 import { buildLoopGroupChatFinalStatusSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, LOOP_MAIN_SUB_CHAT_ROUND_KEY, latestLoopGroupChatSubtaskStartedAt, parseLoopGroupChatTranscript, resolveLoopTaskRunControlState } from "./loopGroupChat";
 import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
-import { normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
+import { normalizeLoopPlusProgressPercent, normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
 import { type LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
 import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
 import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
@@ -138,7 +138,10 @@ function mainMemberLastStartedAt(recorded: number | undefined, status: string, u
 export function resolveLoopPanelProgressPercent(task: LoopTaskRecord, loopPlus?: LoopPlusPanelProjection | null): number {
   const completed = loopPlus ? loopPlus.ok && loopPlus.phase === "completed" : task.status === "completed";
   const storedProgress = loopPlus ? task.loopPlusProgressPercent : task.loopProgressPercent;
-  return completed ? 100 : Math.min(normalizeLoopProgressPercent(storedProgress) ?? 0, 99);
+  const progress = loopPlus
+    ? normalizeLoopPlusProgressPercent(storedProgress)
+    : normalizeLoopProgressPercent(storedProgress);
+  return completed ? 100 : Math.min(progress ?? 0, 99);
 }
 
 function buildLoopMainSubChatPanelRound(

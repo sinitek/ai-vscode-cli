@@ -71,6 +71,16 @@ test("direct Loop+ projection reads a scheduler copy without mutating the snapsh
   assert.equal(JSON.stringify(source), before);
 });
 
+test("Loop+ panel state preserves weighted progress to one decimal place", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const source = task(scheduler);
+  source.loopPlusProgressPercent = 47.7;
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, deps);
+  assert.equal(state.task.progressPercent, 47.7);
+  assert.equal(state.loopPlus?.ok, true);
+});
+
 test("Loop+ display defers history indexing until a member query and reuses it", () => {
   let historyIterations = 0;
   const seenAttempts = new Proxy([

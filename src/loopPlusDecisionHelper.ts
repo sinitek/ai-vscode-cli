@@ -104,17 +104,18 @@ type FieldSpec = {
 };
 
 const TASK_TYPE_TEXT = "taskType 必须是 backend、frontend 或 general。general 只要出现 writeFiles 或 codingDelivery 就拒绝，包括 [] 和 false。";
+const TASK_PROGRESS_WEIGHT_TEXT = "每个新任务必须填写 progressWeightPercent，表示首次正式验收通过后增加的总体进度百分比，范围 0.1 到 100.0，最多一位小数。";
 const CONTROLS_TEXT = "对开放任务填写 close 或 reprompt。中断时用 reprompt 沿原 ID 续派，或用 close 与本轮新 ID 的接替任务共同提交。有后继依赖原 ID 时优先续派。控制项和本轮新任务使用各自的 ID。";
 
 const STATUS_FIELDS: Record<LoopPlusDecisionStatus, readonly string[]> = {
-  dispatch: ["subtasks", "repairSubtaskIds", "nextStepPlan", "controls", "reportEventIds", "estimatedRemainingRounds"],
+  dispatch: ["subtasks", "repairSubtaskIds", "nextStepPlan", "controls", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
   accept: ["reviews", "acceptance", "acceptancePlanResults", "independentSubtasks", "subtasks", "independentSubtaskIds", "repairSubtaskIds", "nextStepPlan", "controls", "progressEstimate", "progressPercent", "reportEventIds", "estimatedRemainingRounds"],
-  parallel_review: ["reviewEventId", "reviewEventIds", "estimatedRemainingRounds"],
-  wait: ["nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
-  steer: ["controls", "nextStepPlan", "reportEventIds", "estimatedRemainingRounds"],
-  blocked: ["blocker", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
-  clarify: ["clarification", "finalSummary", "reportEventIds", "estimatedRemainingRounds"],
-  completed: ["directCompletion", "answerConclusion", "finalSummary", "acceptance", "requirementCoverage", "acceptancePlanResults", "reportEventIds", "estimatedRemainingRounds"],
+  parallel_review: ["reviewEventId", "reviewEventIds", "progressEstimate", "estimatedRemainingRounds"],
+  wait: ["nextStepPlan", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
+  steer: ["controls", "nextStepPlan", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
+  blocked: ["blocker", "finalSummary", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
+  clarify: ["clarification", "finalSummary", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
+  completed: ["directCompletion", "answerConclusion", "finalSummary", "acceptance", "requirementCoverage", "acceptancePlanResults", "progressEstimate", "reportEventIds", "estimatedRemainingRounds"],
 };
 
 type Issue = { path: string; message: string; fix: string };
@@ -307,6 +308,8 @@ export function loopPlusHelperParserOptions(context: LoopPlusDecisionHelperConte
       ? context.reviews.map(({ eventId, outcome }) => ({ eventId, outcome: outcome! }))
       : undefined,
     requireProgressPercent: context.requireProgressPercent,
+    requireProgressEstimate: true,
+    requireProgressWeightPercent: true,
     allowParallelReview: context.allowParallelReview,
     frozenReviewEventIds: context.reviews.map((review) => review.eventId),
     frozenReviewSubtasks: context.reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
@@ -332,6 +335,13 @@ function reportFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDe
 }
 
 function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDecisionStatus): FieldSpec[] {
+  return [
+    { path: "progressEstimate", required: true, description: LOOP_PROGRESS_ESTIMATE_INSTRUCTION },
+    ...decisionTemplateFields(context, status),
+  ];
+}
+
+function decisionTemplateFields(context: LoopPlusDecisionHelperContext, status: LoopPlusDecisionStatus): FieldSpec[] {
   const reports = reportFields(context, status);
   const offer = context.waitingRepairs;
   const repairFields: FieldSpec[] = offer?.ids.length && offer.availableSlots > 0
@@ -342,7 +352,6 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
   if (status === "accept") {
     const priorityPolicy = usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion);
     return [
-      { path: "progressEstimate", required: context.requireProgressPercent === true, description: LOOP_PROGRESS_ESTIMATE_INSTRUCTION },
       ...context.reviews.flatMap((review, index) => [
         { path: `reviews[${index}].acceptance`, required: true, description: priorityPolicy
           ? `事件 ${review.eventId} 的建议 verdict 只能填 passed、failed 或 cancelled；最终 verdict 由冻结 outcome=${review.outcome} 和全部 high 条件决定，medium/low 失败只作建议。`
@@ -366,10 +375,10 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
             ? `填写 criteria 数组，固定 id/priority 不可变，每条含 passed 与实际证据 detail。仅 high 决定 passed；${getLoopPlusAdditionalAcceptanceCriteria(key, context.acceptancePolicyVersion).map(item => `${item.id}[${item.priority}] ${item.guidance}`).join("、")}`
             : "填写本子任务自己的 passed 和证据 reason。" })),
         { path: `reviews[${index}].followUps`, required: false, description: priorityPolicy
-          ? `仅当事件 ${review.eventId} 的最终 verdict 为 passed 时填写相关后续任务数组；由冻结 outcome 和全部 high 条件计算，不能只看建议 verdict。每项使用新的 id、title、prompt 和 taskType。${TASK_TYPE_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。`
-          : `仅当事件 ${review.eventId} 为 passed 时填写相关后续任务数组。每项使用新的 id、title、prompt 和 taskType。${TASK_TYPE_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。` },
+          ? `仅当事件 ${review.eventId} 的最终 verdict 为 passed 时填写相关后续任务数组；由冻结 outcome 和全部 high 条件计算，不能只看建议 verdict。每项使用新的 id、title、prompt、taskType 和 progressWeightPercent。${TASK_TYPE_TEXT}${TASK_PROGRESS_WEIGHT_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。`
+          : `仅当事件 ${review.eventId} 为 passed 时填写相关后续任务数组。每项使用新的 id、title、prompt、taskType 和 progressWeightPercent。${TASK_TYPE_TEXT}${TASK_PROGRESS_WEIGHT_TEXT} 这些任务写入该事件的 subtaskIds 和顶层 subtasks，不要放入 independentSubtasks。` },
       ]),
-      { path: "independentSubtasks", required: false, description: `只放与本批事件和 followUps 都无关的新任务，每项含 id、title、prompt 和 taskType。${TASK_TYPE_TEXT}` },
+      { path: "independentSubtasks", required: false, description: `只放与本批事件和 followUps 都无关的新任务，每项含 id、title、prompt、taskType 和 progressWeightPercent。${TASK_TYPE_TEXT}${TASK_PROGRESS_WEIGHT_TEXT}` },
       ...repairFields,
       { path: "controls", required: false, description: CONTROLS_TEXT },
       { path: "nextStepPlan", required: false, description: "可选，含 objective 和非空 acceptanceCriteria 数组。" },
@@ -384,7 +393,7 @@ function templateFields(context: LoopPlusDecisionHelperContext, status: LoopPlus
   }
   if (status === "dispatch") {
     return [
-      { path: "subtasks", required: repairFields.length === 0, description: `填写 1 到 ${context.subtaskMax} 个新任务，每项含 id、title、prompt 和 taskType。${TASK_TYPE_TEXT}${repairFields.length ? "只派等待返修时省略 subtasks，填写 repairSubtaskIds。" : ""}` },
+      { path: "subtasks", required: repairFields.length === 0, description: `填写 1 到 ${context.subtaskMax} 个新任务，每项含 id、title、prompt、taskType 和 progressWeightPercent。${TASK_TYPE_TEXT}${TASK_PROGRESS_WEIGHT_TEXT}${repairFields.length ? "只派等待返修时省略 subtasks，填写 repairSubtaskIds。" : ""}` },
       ...repairFields,
       { path: "controls", required: false, description: CONTROLS_TEXT },
       { path: "nextStepPlan", required: false, description: "可选，含 objective。" },
@@ -449,7 +458,7 @@ function acceptFieldsDraft(context: LoopPlusDecisionHelperContext): Record<strin
       criteria: definitions.map(({ id, priority }) => ({ id, priority, passed: null, detail: "" })),
     } : {};
   return {
-    ...(context.requireProgressPercent ? { progressEstimate: { delivered: null, implementation: null, verification: null, rework: null } } : {}),
+    progressEstimate: { delivered: null, implementation: null, verification: null, rework: null },
     ...(context.waitingRepairs?.ids.length && context.waitingRepairs.availableSlots > 0 ? { repairSubtaskIds: [] } : {}),
     reviews: context.reviews.map((review) => ({
       reviewEventId: review.eventId,
@@ -817,7 +826,6 @@ function buildAccept(context: LoopPlusDecisionHelperContext, fields: Record<stri
       ? { reviewEventId: context.reviews[0]?.eventId }
       : { reviewEventIds: context.reviews.map((review) => review.eventId) }),
     reviews,
-    ...(fields.progressEstimate !== undefined ? { progressEstimate: fields.progressEstimate } : {}),
     ...(fields.progressPercent !== undefined ? { progressPercent: fields.progressPercent } : {}),
     ...(orderedTasks.length > 0 ? { subtasks: orderedTasks } : {}),
     ...(acceptance !== undefined ? { acceptance } : {}),
@@ -892,6 +900,7 @@ function buildFromFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
   } else {
     decision = { status, ...(fields.nextStepPlan !== undefined ? { nextStepPlan: fields.nextStepPlan } : {}) };
   }
+  if (fields.progressEstimate !== undefined) decision.progressEstimate = fields.progressEstimate;
   if (fields.repairSubtaskIds !== undefined) decision.repairSubtaskIds = fields.repairSubtaskIds;
   // Fork authorization carries only the frozen review IDs. Reports keep their own FIFO.
   if (status !== "parallel_review") applyReports(context, status, fields, decision);
@@ -919,9 +928,8 @@ function rejectionField(status: LoopPlusDecisionStatus, parsed: LoopPlusDecision
   if (evidencePath) return `fields.${evidencePath[1]}`;
   if (reason.includes("controls") || (status === "steer" && reason.includes("协议校验失败"))) return "fields.controls";
   if (reason.includes("nextStepPlan")) return "fields.nextStepPlan";
-  if (reason.includes("progressEstimate") || reason.includes("progressPercent")) {
-    return fields.progressEstimate !== undefined ? "fields.progressEstimate" : "fields.progressPercent";
-  }
+  if (reason.includes("progressPercent")) return "fields.progressPercent";
+  if (reason.includes("progressEstimate")) return "fields.progressEstimate";
   if (reason.includes("finalSummary")) return "fields.finalSummary";
   if (reason.includes("directCompletion")) return "fields.directCompletion";
   if (reason.includes("reportEventIds")) return "fields.reportEventIds";
@@ -1037,6 +1045,13 @@ export async function runLoopPlusDecisionHelper(io: RunIo = {}): Promise<number>
   }
   try {
     const input = parseEnvelope(await readInput(), observation);
+    if (command === "build" && !Object.prototype.hasOwnProperty.call(input.fields, "progressEstimate")) {
+      fail(REASON.missing, [issue(
+        "fields.progressEstimate",
+        "每个主任务决策都必须填写总体进度估算。",
+        LOOP_PROGRESS_ESTIMATE_INSTRUCTION,
+      )]);
+    }
     assertAllowed(input.context, status);
     if (command === "template") {
       stdout(`${JSON.stringify({

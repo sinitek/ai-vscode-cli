@@ -103,6 +103,7 @@ function subtask(id: string, files: string[], conflictGroup?: string): LoopSubta
     id,
     title: id,
     prompt: longPrompt(id, files),
+    progressWeightPercent: 10,
     writeFiles: files,
     ...(conflictGroup ? { conflictGroup } : {}),
   };
@@ -110,12 +111,17 @@ function subtask(id: string, files: string[], conflictGroup?: string): LoopSubta
 
 function decisionJson(value: unknown): string {
   const enriched = withLoopPlusAcceptReviews(withLoopBlockerFixture(value));
-  if (enriched && typeof enriched === "object" && !Array.isArray(enriched)
-    && (enriched as { status?: unknown }).status === "accept") {
+  if (enriched && typeof enriched === "object" && !Array.isArray(enriched)) {
     const decision = enriched as Record<string, unknown>;
+    const progressPercent = typeof decision.progressPercent === "number" && Number.isInteger(decision.progressPercent)
+      ? Math.max(0, Math.min(decision.progressPercent, 99))
+      : decision.status === "accept" ? 23 : 0;
     return JSON.stringify({
       ...decision,
-      ...(!Object.prototype.hasOwnProperty.call(decision, "progressPercent") ? { progressPercent: 23 } : {}),
+      ...(decision.status === "accept" && !Object.prototype.hasOwnProperty.call(decision, "progressPercent") ? { progressPercent: 23 } : {}),
+      ...(!Object.prototype.hasOwnProperty.call(decision, "progressEstimate") ? {
+        progressEstimate: { delivered: progressPercent, implementation: 100 - progressPercent, verification: 0, rework: 0 },
+      } : {}),
     });
   }
   return JSON.stringify(enriched);
@@ -1097,7 +1103,8 @@ test("incomplete blocker diagnostics are corrected before pause without confirmi
   await flush();
   env.attempts[0].resolve({ outcome: "failed", detail: "缺少工具" });
   await flush();
-  const incomplete = JSON.stringify({ status: "blocked", finalSummary: "缺少工具" });
+  const incomplete = JSON.stringify({ status: "blocked", finalSummary: "缺少工具",
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } });
   env.mains[1].resolve(incomplete);
   await flush();
   assert.match(env.mains[2].request.prompt, /Bounded blocked review/);
@@ -1241,14 +1248,16 @@ test("diagnostic correction continues beyond the old retry ceiling without reusi
   env.tasks.set(task.id, task);
   const run = env.host.tryRun({ displayPrompt: "恢复" }, env.target, { resumeTaskId: task.id });
   await flush();
-  env.mains[0].resolve(JSON.stringify({ status: "blocked", blocker: { kind: "recoverable", cause: "缺依赖" } }));
+  env.mains[0].resolve(JSON.stringify({ status: "blocked", blocker: { kind: "recoverable", cause: "缺依赖" },
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } }));
   await flush();
   assert.match(env.mains[1].request.prompt, /validation\.blocked\.invalid_blocker/);
   assert.doesNotMatch(env.mains[1].request.prompt, /容器缺少构建工具/);
   await continueProtocolRejections(env, run, 1, (main) => {
     assert.match(main.request.prompt, /validation\.blocked\.invalid_blocker/);
     assert.doesNotMatch(main.request.prompt, /容器缺少构建工具/);
-    return JSON.stringify({ status: "blocked", blocker: { kind: "recoverable", cause: "缺依赖" } });
+    return JSON.stringify({ status: "blocked", blocker: { kind: "recoverable", cause: "缺依赖" },
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } });
   });
   assert.equal(env.attempts.length, 0);
   assert.equal(env.tasks.get(task.id)?.status, "running");
@@ -3511,7 +3520,7 @@ test("completed without subtask events only summarizes and never writes an accep
     }, env.target, { schedulingMode: "event_driven" });
     await flush();
     const finalSummary = withPlan ? "输入安全边界已核对，整体回归通过。" : "整体回归通过。";
-    env.mains[0].resolve(JSON.stringify({ status: "completed", answerConclusion: "finished", finalSummary }));
+    env.mains[0].resolve(decisionJson({ status: "completed", answerConclusion: "finished", finalSummary }));
     await flush();
     assert.equal(env.acceptanceFeedback.length, 0);
     assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
@@ -3591,7 +3600,7 @@ test("accept followed by completed closeout writes only one subtask acceptance t
   assert.equal(env.acceptanceFeedback.length, 1);
   assert.match(env.acceptanceFeedback[0].body, /^\*\*子任务：子任务 1：重构规则表\*\*/u);
   assert.equal(env.mains.at(-1)?.request.kind, "closeout");
-  env.mains.at(-1)!.resolve(JSON.stringify({ status: "completed", answerConclusion: "已交付", finalSummary: "整体回归已通过。" }));
+  env.mains.at(-1)!.resolve(decisionJson({ status: "completed", answerConclusion: "已交付", finalSummary: "整体回归已通过。" }));
   await flush();
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
   assert.equal(env.acceptanceFeedback.length, 1);
@@ -5674,6 +5683,7 @@ test("keeps the running task meta when a same-id dispatch is rejected", async ()
     subtasks: [{
       id: "beta",
       title: "REJECTED replacement B",
+      progressWeightPercent: 10,
       prompt: longPrompt("REJECTED replacement B", ["src/evil.ts"]),
       writeFiles: ["src/evil.ts"],
       conflictGroup: "evil-group",
@@ -7153,8 +7163,8 @@ test("continues past the old retry ceiling for format, field or state failures",
   for (const [response, reason, discarded] of [
     ["Codex context summary without a decision object", /format\.ObjectNotFound/, /Codex context summary/],
     ['{"status":"unknown"}', /validation\.status\.invalid/, /"status":"unknown"/],
-    ['{"status":"wait","reportEventIds":["stale-report"]}', /state\.report_batch\.mismatch/, /stale-report/],
-    ['{"status":"dispatch","controls":[{"id":"new-audit"}]}', /InvalidSubtaskCount/, /new-audit/],
+    [decisionJson({ status: "wait", reportEventIds: ["stale-report"] }), /state\.report_batch\.mismatch/, /stale-report/],
+    [decisionJson({ status: "dispatch", controls: [{ id: "new-audit" }] }), /InvalidSubtaskCount/, /new-audit/],
   ] as const) {
     const env = protocolHarness(context);
     const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
@@ -7244,7 +7254,8 @@ test("subtask validation logs controlled field metadata and continues without pr
   await flush();
   env.mains[0].resolve(JSON.stringify({
     status: "dispatch",
-    subtasks: [{ id: "private-id", title: "private title", prompt: "private prompt", dependsOn: "private path" }],
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
+    subtasks: [{ id: "private-id", title: "private title", prompt: "private prompt", progressWeightPercent: 10, dependsOn: "private path" }],
   }));
   await flush();
   assert.equal(env.mains.length, 2);
@@ -8259,7 +8270,8 @@ test("an unanswered form and missing historical receipts can lead to verified lo
   assert.equal(env.mains.length, 2);
   assert.equal(env.mains[1]?.request.kind, "continue");
   assert.match(env.mains[1]?.request.prompt ?? "", /未在时限内回答/);
-  env.mains[1].resolve(JSON.stringify({ status: "blocked", finalSummary: "找不到两套预览的旧发布回执。" }));
+  env.mains[1].resolve(JSON.stringify({ status: "blocked", finalSummary: "找不到两套预览的旧发布回执。",
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } }));
   await flush();
   assert.match(env.mains[2].request.prompt, /regenerate scoped test outputs from repository templates/);
   env.mains[2].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("local-previews", ["previews/one/", "previews/two/"])] }));
@@ -9624,6 +9636,7 @@ test("需求变更时撤销冻结验收并保留晚到事件，随后可以正�
   env.host.submitUserMessage(run.taskId!, "旧需求取消，不再验收旧交付");
   await flush();
   oldReview.resolve(JSON.stringify({ status: "accept", progressPercent: 70, reviewEventId: eventId,
+    progressEstimate: { delivered: 70, implementation: 30, verification: 0, rework: 0 },
     reviews: [{ reviewEventId: eventId, acceptance: "cancelled", reason: "用户已取消旧需求" }],
     remainingGoalAssessment: {
       requirements: [{
