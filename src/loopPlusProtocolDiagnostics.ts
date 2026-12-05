@@ -133,9 +133,9 @@ const VALIDATION_HINTS = {
 } satisfies Record<LoopPlusDecisionValidationDiagnostic["code"], string>;
 
 const BRANCH_DIAGNOSTICS = {
-  "validation.accept.remaining_goal_missing": ["每次 accept 必须提交 remainingGoalAssessment。逐项评估本批及其返工之外的未完成原始和补充需求，有空槽且可执行时同时派发。requirements 每项填写 requirement、disposition、reason 和适用的 subtaskIds；没有额外需求时填空清单和 noRemainingReason。", "accept.remainingGoalAssessment"],
-  "validation.accept.remaining_goal_invalid": ["修正 remainingGoalAssessment。requirements 每项填 requirement、reason 和 disposition。dispatch 仅引用本次 independentSubtaskIds 并覆盖全部独立派发；covered 引用已有任务；blocked 写具体阻碍并省略 subtaskIds。空清单须填 noRemainingReason，且不能有独立派发。", "accept.remainingGoalAssessment"],
-  "state.accept.remaining_goal_uncovered": ["remainingGoalAssessment 中 covered 须引用仍运行、排队或等待处理交付的已有子任务，不能引用本轮关闭或本批已验收的任务。按最新快照改为有效覆盖、独立派发或说明具体阻碍。", "accept.remainingGoalAssessment"],
+  "validation.accept.remaining_goal_missing": ["复核剩余需求，有可执行工作时继续派发。"],
+  "validation.accept.remaining_goal_invalid": ["复核剩余需求，有可执行工作时继续派发。"],
+  "state.accept.remaining_goal_uncovered": ["复核剩余需求，有可执行工作时继续派发。"],
   "validation.invalid_decision": ["请按当前决策形状核对 status、必要字段及跨字段关联。"],
   "validation.status.invalid": ["请从当前提示允许的 status 中选择一个，并返回该状态对应的完整字段。", "status"],
   "validation.accept.invalid_reviews": ["每项须保留真实 passed、failed 或 cancelled 结论及适用原因，并与声明的事件逐项对应。", "accept.reviews"],
@@ -205,10 +205,6 @@ export function loopPlusProtocolParseDiagnostic(parsed: LoopPlusDecisionParseRes
     if (reviewDiagnostic) return reviewDiagnostic;
     const reason = parsed.rejectionReason ?? "";
     if (reason.includes("repairSubtaskIds")) return loopPlusProtocolBranchDiagnostic("validation.repair.selection_invalid");
-    if (reason.includes("remainingGoalAssessment")) {
-      return loopPlusProtocolBranchDiagnostic(reason.includes("缺失")
-        ? "validation.accept.remaining_goal_missing" : "validation.accept.remaining_goal_invalid");
-    }
     if (reason.includes("status 缺失或无效")) return loopPlusProtocolBranchDiagnostic("validation.status.invalid");
     if (reason.startsWith("accept.reviews 必须逐项覆盖")) return loopPlusProtocolBranchDiagnostic("validation.accept.invalid_reviews");
     if (reason.includes("completed 确认的事件必须") || reason.includes("accept 必须使用 reviewEventId")) {

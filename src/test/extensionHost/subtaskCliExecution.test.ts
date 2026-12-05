@@ -54,23 +54,46 @@ function loopTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
   };
 }
 
-test("classic Loop automatically requests one complete diagnosis and can continue useful work", async () => {
+test("classic Loop uses helper diagnostics to correct invalid decisions before applying them", async () => {
+  const progressEstimate = { delivered: 1, implementation: 1, verification: 1, rework: 0 };
   const completeBlock: LoopMainDecision = {
+    estimatedRemainingRounds: 1,
+    progressEstimate,
+    batchDelivery: "none",
     status: "blocked", blocker: LOOP_BLOCKER_EXAMPLE,
     finalSummary: buildLoopBlockerSummary(LOOP_BLOCKER_EXAMPLE),
+  };
+  const continueDecision: LoopMainDecision = {
+    status: "continue",
+    estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
+    batchDelivery: "none",
+    subtasks: [{
+      id: "repair", title: "修复依赖",
+      prompt: "背景与目标：项目依赖目前无法按预期使用，请在当前工作区检查并修复这一问题。遵循项目现行规则，自主选择实施方式，说明修改文件与原因，并运行本次修改要求的最小相关验证。请在沟通记录中汇报具体修改、验证命令和结果，以及未解决的事项。",
+    }],
+  };
+  const missingBlocker: LoopMainDecision = {
+    status: "blocked", estimatedRemainingRounds: 1, progressEstimate, batchDelivery: "none", finalSummary: "还是受阻",
   };
   for (const correction of [completeBlock,
     { ...completeBlock, blocker: { ...LOOP_BLOCKER_EXAMPLE, recoveryOptions: [
       { label: "使用仓库工具", action: "调用已有本地工具。", verification: "在任务环境验证构建。" },
     ] } },
-    { status: "continue", subtasks: [{ id: "repair", title: "修复依赖", prompt: "在已授权范围内修复项目依赖。" }] },
-    { status: "blocked", finalSummary: "还是受阻" }, null,
+    continueDecision, missingBlocker, null,
   ] as Array<LoopMainDecision | null>) {
     let stored = loopTask();
     const prompts: string[] = [];
-    let calls = 0;
+    let responseIndex = 0;
     let removed = 0;
     let applied: LoopMainDecision | undefined;
+    const correctedResponse = correction ? JSON.stringify(correction) : "not-json";
+    const responses = [
+      JSON.stringify({ status: "blocked", finalSummary: "缺少工具" }),
+      correctedResponse,
+      correctedResponse,
+      correctedResponse,
+    ];
     const host = createLoopOrchestrationHost({
       errorToMessage: (error: unknown) => String(error),
       logError: async () => undefined,
@@ -85,13 +108,12 @@ test("classic Loop automatically requests one complete diagnosis and can continu
       refreshOpenLoopGroupChatPanelForTask: () => undefined,
       resolvePromptRunModelForRole: () => undefined,
       resolvePromptRunThinkingModeForRole: () => undefined,
-      runPrompt: async (input: PromptRunInput) => { prompts.push(input.modelPrompt); },
+      runPrompt: async (input: PromptRunInput) => { prompts.push(input.modelPrompt); responseIndex += 1; },
       resolveLoopTaskSessionId: () => null,
       getLoopRoundRunStatus: () => "end",
       appendLoopRound: () => undefined,
       buildLoopRoundSummary: () => "调用已结束",
-      getLastLoopAssistantContent: () => "reply",
-      parseLoopMainDecision: () => calls++ === 0 ? { status: "blocked", finalSummary: "缺少工具" } : correction,
+      getLastLoopAssistantContent: () => responses[responseIndex - 1] ?? null,
       removeLoopMainDecisionMessage: () => { removed += 1; },
       buildResetLoopMainAiFailureState: () => ({}),
       applyLoopMainDecision: (_id: string, decision: LoopMainDecision) => {
@@ -104,11 +126,11 @@ test("classic Loop automatically requests one complete diagnosis and can continu
       input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
       target: { tabId: "main-tab", cli: "codex", sessionId: null }, task: stored, round: 1,
     });
-    assert.equal(prompts.length, 2);
-    assert.equal(removed, 1, "补充前移除旧阻塞协议气泡，避免两份结果并列");
-    assert.match(prompts[1], /熔断诊断补充（本轮仅一次）/);
-    assert.match(prompts[1], /缺少工具/);
-    assert.match(prompts[1], /可推进就返回 continue/);
+    const corrected = correction !== null && correction !== missingBlocker;
+    assert.equal(prompts.length, corrected ? 2 : 4, `correction response: ${JSON.stringify(correction)}`);
+    assert.equal(removed, prompts.length - 1, "每次纠错前移除上一条无效回复，只保留最后的有效决策");
+    assert.match(prompts[1], /Helper \/ 宿主校验错误/u);
+    assert.match(prompts[1], /blocker/u);
     assert.notEqual(stored.status, "completed");
     if (correction?.status === "continue") {
       assert.equal(result.status, "continue");
@@ -122,11 +144,82 @@ test("classic Loop automatically requests one complete diagnosis and can continu
       assert.equal(applied?.finalSummary, completeBlock.finalSummary);
     } else {
       assert.equal(result.status, "needs-review");
-      assert.match(stored.finalSummary ?? "", /熔断诊断未补齐/);
-      assert.match(stored.finalSummary ?? "", correction ? /还是受阻/ : /缺少工具/);
+      assert.match(stored.finalSummary ?? "", /协议纠错后仍未返回有效的 Loop 决策 JSON/u);
     }
   }
 });
+
+for (const correctionResponse of [
+  JSON.stringify({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "旧需求已完成" }),
+  "not-json",
+]) {
+  test(`classic Loop discards the ${correctionResponse === "not-json" ? "invalid" : "valid"} correction when a new requirement arrives`, async () => {
+    let stored = loopTask();
+    const prompts: string[] = [];
+    const responses = [
+      "not-json",
+      correctionResponse,
+      JSON.stringify({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "新需求已完成" }),
+    ];
+    let responseIndex = 0;
+    let removed = 0;
+    let applied = 0;
+    const host = createLoopOrchestrationHost({
+      errorToMessage: (error: unknown) => String(error),
+      logError: async () => undefined,
+      getLoopCommunicationPaths: () => ({ dir: stored.communicationDir, mainFile: stored.mainCommunicationFile, subtasksDir: "/tmp/loop-comm/subtasks" }),
+      normalizeLoopContinuePromptForPrompt: () => null,
+      buildLoopSupplementalRequirementsLines: (record: LoopTaskRecord) => record.supplementalRequirements ?? [],
+      buildLoopMainSubChatTranscriptFile: () => "/tmp/loop-comm/chat.md",
+      isLoopTaskExecutionInterrupted: () => false,
+      readLoopTaskRecord: () => stored,
+      getActiveLoopSubtaskIds: (record: LoopTaskRecord) => record.activeSubtaskIds ?? [],
+      updateLoopTaskRecord: (_taskId: string, patch: Partial<LoopTaskRecord>) => (stored = { ...stored, ...patch }),
+      refreshOpenLoopGroupChatPanelForTask: () => undefined,
+      resolvePromptRunModelForRole: () => undefined,
+      resolvePromptRunThinkingModeForRole: () => undefined,
+      runPrompt: async (input: PromptRunInput) => {
+        prompts.push(input.modelPrompt);
+        responseIndex += 1;
+        if (responseIndex === 2) {
+          stored = { ...stored, supplementalRequirements: ["纠错期间新增的需求"] };
+        }
+      },
+      resolveLoopTaskSessionId: () => null,
+      getLoopRoundRunStatus: () => "end",
+      appendLoopRound: () => undefined,
+      buildLoopRoundSummary: () => "主模型已回答",
+      getLastLoopAssistantContent: () => responses[responseIndex - 1] ?? null,
+      removeLoopMainDecisionMessage: () => { removed += 1; },
+      buildResetLoopMainAiFailureState: () => ({}),
+      applyLoopMainDecision: (_taskId: string, decision: LoopMainDecision) => {
+        applied += 1;
+        stored = { ...stored, status: "completed", finalSummary: decision.finalSummary };
+        return { status: "completed", task: stored, subtasks: decision.subtasks };
+      },
+    } as never);
+    const options = {
+      input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+      target: { tabId: "main-tab", cli: "codex" as const, sessionId: null },
+      task: stored,
+      round: 1,
+    };
+
+    const stale = await host.runClassicLoopMainDecision(options);
+    assert.equal(stale.status, "pending-requirements");
+    assert.equal(stored.status, "running");
+    assert.equal(prompts.length, 2, "a changed input interrupts further helper corrections");
+    assert.equal(removed, 2, "remove the initial invalid reply and the response made stale during correction");
+    assert.equal(applied, 0, "do not apply a decision made before the new requirement");
+
+    const current = await host.runClassicLoopMainDecision({ ...options, task: stale.task });
+    assert.equal(current.status, "completed");
+    assert.equal(applied, 1);
+    assert.equal(prompts.length, 3);
+    assert.match(prompts[2], /纠错期间新增的需求/u);
+    assert.equal(removed, 2, "the current decision is retained");
+  });
+}
 
 for (const mutateInPlace of [false, true]) {
   test(`classic Loop rechecks supplements arriving during completion (${mutateInPlace ? "mutable" : "immutable"} record)`, async () => {
@@ -164,8 +257,9 @@ for (const mutateInPlace of [false, true]) {
       getLoopRoundRunStatus: () => "end",
       appendLoopRound: () => undefined,
       buildLoopRoundSummary: () => "主模型已回答",
-      getLastLoopAssistantContent: () => "completed decision",
-      parseLoopMainDecision: () => ({ status: "completed", finalSummary: "完成" }),
+      getLastLoopAssistantContent: () => JSON.stringify({
+        status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "完成",
+      }),
       buildResetLoopMainAiFailureState: () => ({}),
       applyLoopMainDecision: () => {
         applied += 1;
@@ -232,12 +326,21 @@ test("classic Loop reuses reported verification, delegates only gaps or explicit
     assert.doesNotMatch(prompt, /主任务不要直接执行具体代码\/文件修改/);
     assert.ok(prompt.includes(buildStructuredSvgSummaryPromptInstruction("finalSummary")));
     assert.ok(prompt.includes(LOOP_BLOCKED_SUMMARY_INSTRUCTION));
-    assert.ok(prompt.includes(JSON.stringify({ status: "blocked", blocker: LOOP_BLOCKER_EXAMPLE, finalSummary: LOOP_BLOCKED_SUMMARY_EXAMPLE })));
+    const blockedExample = prompt.split("\n").find((line) => line.startsWith('{"status":"blocked"'));
+    assert.ok(blockedExample);
+    assert.deepEqual(JSON.parse(blockedExample), {
+      status: "blocked",
+      estimatedRemainingRounds: 1,
+      progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+      batchDelivery: "none",
+      blocker: LOOP_BLOCKER_EXAMPLE,
+      finalSummary: LOOP_BLOCKED_SUMMARY_EXAMPLE,
+    });
     assert.doesNotMatch(prompt, /\[final_answer\]/u);
     assert.match(prompt, /相信子任务汇报的结果/u);
     assert.match(prompt, /当前总体进度：0%/u);
     assert.ok(prompt.includes(LOOP_PROGRESS_ESTIMATE_INSTRUCTION));
-    assert.match(prompt, /仅在批次全部结束后按汇报重估，不为估进度增加验收/u);
+    assert.match(prompt, /补派和继续等待都要按已交付工作重估总体进度/u);
     assert.match(prompt, /子任务已明确汇报通过且覆盖当前改动的验证，直接采信并复用，不再另派重复验证任务/u);
     assert.match(prompt, /用户明确要求或项目既有规则要求的验证必须完成/u);
     assert.match(prompt, /子任务已明确汇报通过且覆盖当前改动的验证，直接采信并复用，不再另派重复验证任务/u);
@@ -453,7 +556,7 @@ test(`classic Loop ${focusScenario} focus while ${reuseSession ? "restoring a co
 }
 }
 
-test("classic Loop settles interleaved live-dispatch batches without replacing active work", async (context) => {
+test("classic Loop refills the configured capacity on individual completion and waits for remaining work", async (context) => {
   const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
   const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
   const logger = require("../../logger") as typeof import("../../logger");
@@ -466,6 +569,8 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
     communicationDir: directory,
     mainCommunicationFile: path.join(directory, "main.md"),
     maxRounds: 4,
+    loopProgressReportAt: 5,
+    subTasks: [{ id: "a", title: "Previous A", status: "completed", summary: "old A", progressReportedAt: 5 }],
   });
   const readTask: typeof store.readLoopTaskRecord = (taskId) => taskId === stored.id ? stored : null;
   const updateTask: typeof store.updateLoopTaskRecord = (taskId, patch, options) => {
@@ -506,18 +611,31 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
     prompt: `Implement the independent change in ${id}.ts, verify the affected behavior locally, and report the result in the assigned communication file.`,
     writeFiles: [`src/${id}.ts`],
   });
-  const completed: LoopMainDecision = { status: "completed", finalSummary: "All three results accounted for." };
-  const decisions: LoopMainDecision[] = [
-    { status: "continue", subtasks: [subtask("a"), subtask("b")] },
-    { status: "continue", progressPercent: 85, batchDelivery: "all", subtasks: [subtask("c")] },
+  const completed: LoopMainDecision = {
+    status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    finalSummary: "All three results accounted for.",
+  };
+  const decisions = [
+    { status: "continue", estimatedRemainingRounds: 2,
+      progressEstimate: { delivered: 0, implementation: 2, verification: 1, rework: 0 }, batchDelivery: "none",
+      subtasks: [subtask("a"), subtask("b")] },
+    { status: "waiting", estimatedRemainingRounds: 1,
+      progressEstimate: { delivered: 0, implementation: 2, verification: 1, rework: 0 }, batchDelivery: "none" },
+    { status: "continue", estimatedRemainingRounds: 1, progressEstimate: { delivered: 4, implementation: 4, verification: 2, rework: 0 },
+      batchDelivery: "all", subtasks: [subtask("c")] },
     completed,
+    { status: "waiting", estimatedRemainingRounds: 1,
+      progressEstimate: { delivered: 7, implementation: 2, verification: 1, rework: 0 }, batchDelivery: "all" },
     completed,
   ];
+  const evaluatingWait = signal();
+  const returnWait = signal();
+  const prompts: string[] = [];
   const target: PromptRunTarget = { tabId: "main-tab", cli: "codex", sessionId: "main-session" };
   const input: PromptRunInput = { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] };
   const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 2,
     applyLoopMainDecision: runtime.applyLoopMainDecision,
-    parseLoopMainDecision: runtime.parseLoopMainDecision,
     finalizeLoopSubtaskRun: runtime.finalizeLoopSubtaskRun,
     getActiveLoopSubtaskIds: runtime.getActiveLoopSubtaskIds,
     isLoopTaskExecutionInterrupted: runtime.isLoopTaskExecutionInterrupted,
@@ -545,6 +663,11 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
         const decision = decisions.shift();
         assert.ok(decision, "unexpected main invocation");
         events.push(`decision:${prompt.loopRound}`);
+        prompts.push(prompt.modelPrompt);
+        if (prompt.loopRound === 5 && decision.status === "waiting") {
+          evaluatingWait.release();
+          await returnWait.promise;
+        }
         replies.set(tabId, JSON.stringify(decision));
         return;
       }
@@ -626,8 +749,23 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
   const gamma = workers.get("c")!;
   let finished = false;
   try {
-    const first = dispatch(1, await decide(1));
-    await checkpoint(Promise.all([alpha.started.promise, beta.started.promise]), "start A and B");
+    const firstDecision = await decide(1);
+    const redispatched = stored.subTasks.find(item => item.id === "a");
+    assert.equal(redispatched?.status, "running");
+    assert.equal(redispatched?.summary, undefined);
+    assert.equal(redispatched?.progressReportedAt, undefined);
+    const first = dispatch(1, firstDecision);
+    await checkpoint(alpha.started.promise, "start A");
+    assert.ok(!runningTabs.has("worker-b"), "B is admitted but still waiting for its staggered launch");
+    const supplementAt = observation.revision();
+    updateTask(stored.id, { supplementalRequirements: host.appendLoopSupplementalRequirement([], "Also update C.") });
+    host.wakeClassicLoop(stored.id);
+    await checkpoint(observation.wait(supplementAt), "wake for the supplement");
+    assert.equal((await decide(2)).status, "waiting");
+    assert.equal(stored.loopProgressPercent ?? 0, 0);
+    assert.match(prompts[1], /当前可派 0 个/u);
+    await checkpoint(beta.started.promise, "start B");
+    const revision = observation.revision();
     assertActive(["a", "b"]);
 
     beta.exit.release();
@@ -638,32 +776,42 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
     const alphaRecord = stored.subTasks.find((item) => item.id === "a");
     assert.equal(alphaRecord?.status, "running");
 
-    const revision = observation.revision();
-    const requirement = "Also update the independent C file.";
-    updateTask(stored.id, { supplementalRequirements: host.appendLoopSupplementalRequirement(stored.supplementalRequirements, requirement) });
-    host.wakeClassicLoop(stored.id);
-    await checkpoint(observation.wait(revision), "wake the main decision for C");
-    const second = dispatch(2, await decide(2));
+    await checkpoint(observation.wait(revision), "B completion wakes the main decision while A still runs");
+    const second = dispatch(3, await decide(3));
+    assert.match(prompts[2], /当前可派 1 个/u);
     await checkpoint(gamma.started.promise, "start C before A exits");
-    assert.equal(stored.loopProgressPercent ?? 0, 0);
+    assert.equal(stored.loopProgressPercent, 40);
+    assert.match(prompts[2], /本轮新增汇报：b。/u);
     assertActive(["a", "c"]);
     assert.deepEqual(stored.subTasks.find((item) => item.id === "a"), alphaRecord);
     assert.ok(runningTabs.has("worker-a"));
-    assert.deepEqual(events, ["decision:1", "started:a", "started:b", "exited:b", "settled:b", "decision:2", "started:c"]);
+    assert.deepEqual(events, ["decision:1", "started:a", "decision:2", "started:b", "exited:b", "settled:b", "decision:3", "started:c"]);
 
     gamma.exit.release();
     const secondResults = await checkpoint(second, "settle C before A");
     assert.deepEqual(secondResults.map(({ subtask: item, status }) => [item.id, status]), [["c", "end"]]);
     assertActive(["a"]);
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"]]);
-    assert.deepEqual(events.slice(7), ["exited:c", "settled:c", "batch-settled:2"]);
-    assert.equal((await decide(3)).status, "waiting");
+    assert.deepEqual(events.slice(-3), ["exited:c", "settled:c", "batch-settled:3"]);
+    const waitingAt = observation.revision();
+    assert.equal((await decide(4)).status, "waiting", "cannot complete while A runs");
+    assert.equal(observation.revision(), waitingAt, "waiting does not wake itself");
     assert.equal(stored.status, "running");
     assertActive(["a"]);
 
+    host.wakeClassicLoop(stored.id);
+    const beforeWait = observation.revision();
+    const waiting = decide(5);
+    await checkpoint(evaluatingWait.promise, "main considering wait");
     alpha.exit.release();
     const firstResults = await checkpoint(first, "settle the first batch after A exits");
     assert.deepEqual(firstResults.map(({ subtask: item, status }) => [item.id, status]), [["a", "end"], ["b", "end"]]);
+    returnWait.release();
+    const waitResult = await waiting;
+    assert.equal(waitResult.status, "pending-requirements", "A finished during the decision and invalidated the old wait");
+    assert.equal(waitResult.task.loopProgressPercent, 40, "the discarded decision cannot consume either pending report");
+    assert.match(prompts[4], /本轮新增汇报：c。/u);
+    await checkpoint(observation.wait(beforeWait), "consume completion during the main decision");
     assertActive([]);
     assert.equal(stored.status, "running");
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"], ["a", "end", "result:a"]]);
@@ -671,17 +819,20 @@ test("classic Loop settles interleaved live-dispatch batches without replacing a
       ["a", "completed", "result:a"], ["b", "completed", "result:b"], ["c", "completed", "result:c"],
     ]);
     assert.deepEqual(stored.rounds.filter(({ role }) => role === "subtask").map(({ round, subtaskId }) => [round, subtaskId]), [
-      [1, "b"], [2, "c"], [1, "a"],
+      [1, "b"], [3, "c"], [1, "a"],
     ]);
-    assert.equal((await decide(4)).status, "completed");
+    assert.equal((await decide(6)).status, "completed");
+    assert.match(prompts[5], /本轮新增汇报：a、c。/u);
+    assert.equal(stored.loopProgressPercent, 100);
     assert.equal(stored.status, "completed");
     assert.equal(stored.finalSummary, completed.finalSummary);
     assertActive([]);
     assert.equal(runningTabs.size, 0);
-    assert.deepEqual(events.slice(7), ["exited:c", "settled:c", "batch-settled:2", "decision:3", "exited:a", "settled:a", "batch-settled:1", "decision:4"]);
+    assert.deepEqual(events.slice(-4), ["exited:a", "settled:a", "batch-settled:1", "decision:6"]);
     assert.deepEqual(errors, []);
     finished = true;
   } finally {
+    returnWait.release();
     for (const worker of workers.values()) worker.exit.release();
     if (!finished) {
       runtime.markLoopTaskStopped(stored.id);

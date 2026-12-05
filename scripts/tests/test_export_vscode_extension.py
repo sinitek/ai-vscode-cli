@@ -190,6 +190,8 @@ class VsixAuditTests(unittest.TestCase):
             self.assertEqual(output.read_bytes(), b"fixture")
 
     def test_required_runtime_entries_pass_python_zip_audit(self) -> None:
+        self.assertIn("dist/loopMainDecisionHelper.js", export_script.REQUIRED_ENTRIES)
+        self.assertNotIn("dist/classicLoopDecisionHelper.js", export_script.REQUIRED_ENTRIES)
         self.audit(list(export_script.REQUIRED_ENTRIES))
 
     def test_repository_readme_keeps_intro_image_for_marketplace_export(self) -> None:

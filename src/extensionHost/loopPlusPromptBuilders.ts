@@ -1,4 +1,4 @@
-import { CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX,
+import { CLONE_REVIEW_EVENT_MAX,
   type CloneReviewReceipt, type CloneReviewSource } from "../loopplusclonereview";
 import { LOOP_PLUS_DELIVERY_EVIDENCE_RULE } from "../loopPlusReviewScope";
 import * as path from "path";
@@ -23,8 +23,7 @@ import type { LoopPlusNextStepPlan } from "../loopPlusNextStepPlan";
 import type { LoopSubtaskMode } from "../loopPlusSubtaskMode";
 import type { LoopSubtaskDecision } from "../loopTaskStore";
 import {
-  LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
-  LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS,
+  getLoopPlusDefaultAcceptanceCheckNames,
   buildLoopPlusAcceptancePlanPromptLines,
   listLoopPlusAcceptancePlanFeedbackItems,
   normalizeLoopPlusAcceptancePlanSnapshot,
@@ -114,13 +113,13 @@ const LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT = [
   "Run relevant checks and report changes, results, and gaps.",
 ].join(" ");
 
-const LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES: Record<(typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number], string> = {
-  "dispatched work": "差异中已实现导出分支",
-  "unauthorized changes": "差异仅涉及导出模块和用例",
-  contracts: "调用方仍按原格式读取导出结果",
-  "omissions and regressions": "空输入返回约定的空列表",
+const LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES: Record<string, string> = {
+  "dispatched work": "交付结果覆盖本任务的派发要求",
+  contracts: "该历史任务的调用方仍符合原约定",
   tests: "报告记录导出用例通过",
   artifacts: "启动记录显示服务已就绪",
+  "unauthorized changes": "历史交付没有超出授权范围",
+  "omissions and regressions": "历史任务适用场景验证通过",
 };
 
 function formatExecution(record: LoopPlusExecutionRecord): string {
@@ -218,7 +217,6 @@ export function buildLoopPlusDecisionHelperPromptContext(
     requireAcceptanceFeedback: true,
     ...(context.acceptancePolicyVersion === undefined ? {} : { acceptancePolicyVersion: context.acceptancePolicyVersion }),
     requireProgressPercent: true,
-    requireRemainingGoalAssessment: true,
     allowParallelReview: context.allowParallelReview === true,
   };
 }
@@ -363,24 +361,28 @@ function buildLoopPlusProtocolExamples(
   const completed: LoopPlusDecision = {
     status: "completed",
     answerConclusion: "The main decision and any required work meet the original request.",
-    finalSummary: "Every required check passed and no execution remains.",
-    acceptance: {
-      passed: true,
-      summary: "All acceptance checks passed.",
-      checks: LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-        const criteria = priorityPolicy ? exampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion)) : undefined;
-        return { name, passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : true,
-          detail: LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name], ...(criteria ? { criteria } : {}) };
-      }),
-    },
-    requirementCoverage: [
-      {
-        name: "root request",
+    finalSummary: "Describe the actual regression checks, coverage and results for the complete delivery.",
+    ...(eventIds.length === 1 ? {
+      reviewEventId: eventIds[0],
+      acceptance: {
         passed: true,
-        detail: "Each original requirement is covered with passing evidence.",
+        summary: "All acceptance checks passed.",
+        checks: getLoopPlusDefaultAcceptanceCheckNames(context.acceptancePolicyVersion ?? 1).map((name) => {
+          const criteria = priorityPolicy ? exampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion)) : undefined;
+          return { name, passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : true,
+            detail: LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name] ?? "该项符合冻结验收策略的历史结论",
+            ...(criteria ? { criteria } : {}) };
+        }),
       },
-    ],
-    ...planFeedback,
+      requirementCoverage: [
+        {
+          name: "root request",
+          passed: true,
+          detail: "Each original requirement is covered with passing evidence.",
+        },
+      ],
+      ...planFeedback,
+    } : {}),
   };
   const acceptEventIds = eventIds.slice();
   const acceptConfirmation = eventIds.length > 1
@@ -400,10 +402,11 @@ function buildLoopPlusProtocolExamples(
       acceptance: executionFailed ? "failed" : "passed",
       reason: executionFailed ? "执行未完成，需按失败检查修复" : "实现符合需求且验证证据通过",
       ...(executionFailed ? { repairGuidance: "读取本事件报告，修复失败检查指出的问题并执行对应复验。" } : {}),
-      checks: LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+      checks: getLoopPlusDefaultAcceptanceCheckNames(context.acceptancePolicyVersion ?? 1).map((name) => {
         const criteria = priorityPolicy ? exampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion), executionFailed && name === "tests") : undefined;
         return { name, passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : !(executionFailed && name === "tests"),
-          detail: executionFailed && name === "tests" ? "导出用例断言失败" : LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name],
+          detail: executionFailed && name === "tests" ? "导出用例断言失败"
+            : LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name] ?? "该项符合冻结验收策略的历史结论",
           ...(criteria ? { criteria } : {}) };
       }),
       ...(planResults.length > 0 ? { acceptancePlanResults: planResults } : {}),
@@ -425,23 +428,16 @@ function buildLoopPlusProtocolExamples(
       },
     },
     {
-      status: "accept", value: {
+      status: "accept", value: context.allowParallelReview ? {
+        status: "accept", ...acceptConfirmation, progressPercent: 0,
+        reviews: acceptEventIds.map(reviewEventId => ({ reviewEventId, acceptance: "cancelled", reason: "用户已明确撤销本批全部交付。" })),
+      } : {
         status: "accept",
         progressEstimate: { delivered: 3, implementation: 4, verification: 2, rework: 1 },
         ...acceptConfirmation,
         reviews: acceptReviews,
         subtasks: acceptSubtasks,
         ...(independentSubtaskIds.length > 0 ? { independentSubtaskIds } : {}),
-        remainingGoalAssessment: independentSubtaskIds.length > 0
-          ? {
-            requirements: independentSubtaskIds.map((id) => ({
-              requirement: `Example remaining requirement covered by ${id}`,
-              disposition: "dispatch" as const,
-              reason: "This ready independent deliverable advances the overall goal while acceptance continues.",
-              subtaskIds: [id],
-            })),
-          }
-          : { requirements: [], noRemainingReason: "This example has no additional unfinished requirement outside the frozen batch and its repairs." },
       },
     },
     {
@@ -499,9 +495,9 @@ function buildLoopPlusProtocolExamples(
     "```json",
     JSON.stringify({
       ...example.value,
-      ...(reportEventIds.length > 0 || context.reportOnly ? { reportEventIds } : {}),
+      ...(example.status !== "parallel_review" && (reportEventIds.length > 0 || context.reportOnly) ? { reportEventIds } : {}),
     }, (_key, value) => {
-      if (context.acceptancePolicyVersion !== 3 || !Array.isArray(value?.criteria)) return value;
+      if ((context.acceptancePolicyVersion ?? 0) < 3 || !Array.isArray(value?.criteria)) return value;
       if (value.name) return { name: value.name, criteria: value.criteria };
       if (value.key) return { key: value.key, criteria: value.criteria };
       return value;
@@ -570,28 +566,18 @@ function decisionHelperPromptLines(helperContext: LoopPlusDecisionHelperContext,
 }
 
 function defaultAcceptancePromptLines(context: LoopPlusMainPromptContext): string[] {
-  if (context.acceptancePolicyVersion === 3) {
-    return buildLoopPlusAcceptancePriorityPromptLines(LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
+  const names = getLoopPlusDefaultAcceptanceCheckNames(context.acceptancePolicyVersion ?? 1);
+  if (usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion)) {
+    return buildLoopPlusAcceptancePriorityPromptLines(names,
       context.acceptancePlan?.checks ?? [], context.acceptancePolicyVersion);
   }
   return [
-    ...LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS.map(({ checks, guidance }) => `${checks.join(" + ")}: ${guidance}`),
+    ...names.map(name => `${name}: 对照此子任务的派发要求提供实际交付证据，并记录必要的验证或适用性依据。`),
     "For a genuinely inapplicable baseline check, set passed=true and cite the scope evidence in detail as 'not applicable', not as an executed check. A missing deliverable or a failed or unverified applicable check is passed=false, never not applicable.",
   ];
 }
 
 const REVIEW_BACKLOG_DISPATCH_RULE = "调度优先级为拆分、自动返修、就绪验收、派发新任务。普通执行名额已满时，同 ID 返修仍可启动，并计入运行数。写入冲突和前置依赖解除后自动续跑。随 accept 登记的新任务在就绪验收处理完且有空槽后启动。";
-
-function parallelReviewPromptLines(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext): string[] {
-  return [
-    ...(helper.statuses.includes("parallel_review") ? [
-      `可选择 parallel_review 让宿主为本轮冻结的 1 到 ${CLONE_REVIEW_EVENT_MAX} 个事件创建并行 reviewer，最多创建 ${CLONE_REVIEW_SESSION_MAX} 个 reviewer，每个 reviewer 最多处理 ${CLONE_REVIEW_EVENTS_PER_SESSION} 项。只返回 ${JSON.stringify({ status: "parallel_review", reviewEventIds: acceptanceEventIds(context) })}，不填写验收结论。创建成功后宿主收集回执，再由主任务用 accept 作最终裁决。`,
-    ] : []),
-    ...(context.parallelReviewFailure ? [
-      `${context.parallelReviewFailure} 本轮改用 accept，由主任务直接完成逐项验收。`,
-    ] : []),
-  ];
-}
 
 function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext, hasCloneEvidence: boolean): string | null {
   const role = "Loop+ 主审";
@@ -622,7 +608,6 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
   return [
     index,
     `只返回一个决策 JSON。许可动作 ${helper.statuses.join(" / ")}。宿主负责调度、写记录与最终门禁。以需求、已完成交付和当前有效证据判断进度，历史任务列表仅供参考。`,
-    ...parallelReviewPromptLines(context, helper),
     hasCloneEvidence
       ? "先看本轮冻结映射和并行回执，按需查 attempt 报告、主沟通文件和最新任务记录来补证或推进其它工作。"
       : "按本轮待审或待确认的事件查阅 attempt 报告，结合主沟通文件和最新任务记录处理剩余工作。",
@@ -632,15 +617,16 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
     "读取快照中的全部新消息和待确认的免验收报告。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
     ...(reviewing ? [
-      `${hasCloneEvidence ? "按冻结顺序确认并行回执，独立检查回执未充分覆盖的内容。" : "按冻结顺序独立检查每项真实交付。"}自报完成或测试通过仍需对照本子任务的全部要求。非全撤销时，每个有效事件覆盖六项基线及所有已选专项；适用但未核实的检查标 false。失败或停止仅可判失败或有据撤销。全撤销省略 acceptance 和 acceptancePlanResults。`,
+      `${hasCloneEvidence ? "按冻结顺序确认并行回执，独立检查回执未充分覆盖的内容。" : "按冻结顺序独立检查每项真实交付。"}自报完成或测试通过仍需对照本子任务的全部要求。非全撤销时，每个有效事件覆盖冻结版本的全部基线及所有已选专项；适用但未核实的检查标 false。失败或停止仅可判失败或有据撤销。全撤销省略 acceptance 和 acceptancePlanResults。`,
       ...(batch.some(({ item }) => item.outcome === "unconfirmed") ? ["unconfirmed 表示子任务失联、执行结果待确认。检查原有报告与实际产物，证据充分可验收通过，未完成则沿用原逻辑 ID 派发续接。"] : []),
-      "每个 failed 事件由宿主安排返工并重新验收；第五次起由主任务填写 repairParts 拆分。拆分项使用新 ID 并分别验收，拆分完成即退役原 ID，不再派发或验收原任务；原 ID 的后继在所有拆分项通过后继续。逐项在 reviews[i] 填本任务六项 checks、全部附加 acceptancePlanResults 和精炼 repairGuidance；不要创建 repair 子任务或填写 noRepairReason。其余独立交付用 independentSubtaskIds。",
+      "每个 failed 事件由宿主安排返工并重新验收；第五次起由主任务填写 repairParts 拆分。拆分项使用新 ID 并分别验收，拆分完成即退役原 ID，不再派发或验收原任务；原 ID 的后继在所有拆分项通过后继续。逐项在 reviews[i] 填本任务冻结版本的全部 checks、全部附加 acceptancePlanResults 和精炼 repairGuidance；不要创建 repair 子任务或填写 noRepairReason。其余独立交付用 independentSubtaskIds。",
       LOOP_PROGRESS_ESTIMATE_INSTRUCTION,
-      "每个 accept 必须提交 remainingGoalAssessment，逐项列出冻结批次及其返工之外尚未完成的原始和补充需求。有空槽且需求可执行时本轮派发，用 disposition=dispatch 和 subtaskIds 关联全部 independentSubtaskIds；已有工作确实覆盖时用 covered 并引用当前运行、排队或待处理的有效任务；无法安全推进时用 blocked 并说明具体阻碍。没有其它未完成需求时提交 requirements: [] 和非空 noRemainingReason。不得把冻结批次或本轮关闭的任务当作覆盖。",
+      "每次验收都核对原始和补充需求，继续派发就绪的独立工作，复用已有交付并避免重复派发。",
       "先提交冻结验收。随 accept 登记的新工作在可处理的验收批次结束后按空槽启动。",
     ] : []),
     "本轮不打印历史 Tasklist，不调用待办或计划工具。需要在后续主决策处理不同目标时，可在继续调度的动作中附 nextStepPlan.objective 和可选 acceptanceCriteria。clarify、blocked、completed 省略该字段。",
-    ...(canComplete ? [`允许简式收尾 ${helper.allowDirectCompletion ? "是" : "否"}。先逐项覆盖原始及补充需求并通过全部门禁。普通 completed 必须给 answerConclusion、finalSummary、全部通过的基线/专项和 requirementCoverage。`] : []),
+    "所有子任务完成并处理完验收和报告后，主任务必须安排针对整体交付的回归验证，再结束任务。记录实际执行的命令或操作、覆盖范围与结果；回归发现问题时继续修复并复验。",
+    ...(canComplete ? [`允许简单事项直办收尾 ${helper.allowDirectCompletion ? "是" : "否"}。先逐项覆盖原始及补充需求并通过全部门禁。无待验事件时，completed 提交 answerConclusion 和 finalSummary，说明实际交付、所选专项与整体回归结果。`] : []),
   ].join("\n");
 }
 
@@ -719,10 +705,27 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     : batchIds.length === 1
       ? "- The accept example copies the one open acceptance-batch event. Do not replace it."
       : "- There is no frozen acceptance event in this request.";
-  // 只追加用户勾选的审查项与有效的“其它”内容；固定基线检查项始终保留在上面的规则里。
+  const reviewChecklist = batchIds.length ? defaultAcceptancePromptLines(context) : [];
   const acceptancePlanLines = context.acceptancePlan
-    ? buildLoopPlusAcceptancePlanPromptLines(normalizeLoopPlusAcceptancePlanSnapshot(context.acceptancePlan))
+    ? buildLoopPlusAcceptancePlanPromptLines(normalizeLoopPlusAcceptancePlanSnapshot(context.acceptancePlan), batchIds.length > 0)
     : [];
+  if (helperContext.statuses.includes("parallel_review")) {
+    const fork = JSON.stringify({ status: "parallel_review", reviewEventIds: batchIds });
+    return [
+      LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
+      `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
+      ...settled,
+      `本轮只审 ${batchIds.length} 项，后续待审 ${queue.length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
+      `本轮新消息（按序）\n${pendingUserText}`,
+      `本轮先启动原生 fork 验收，单项交付也使用验收标签。只返回 ${fork}。宿主会打开 reviewer 标签并核验回执。`,
+      "若用户明确撤销本批全部交付，可用 accept 逐项提交 cancelled 及依据。真实阻塞或需要用户决定时可用 blocked 或 clarify。",
+      ...(reportIds.length ? [`并行授权保留以下报告供后续确认。若本轮撤销交付或报告阻塞，先按序查阅报告再确认 reportEventIds。\n${reports}`,
+        `主沟通文件 ${context.mainCommunicationFile}。任务记录 ${context.taskStoreFile}。按 subtask 和 attempt 查阅对应 communicationFile。`] : []),
+      "LOOP_PLUS_DECISION_HELPER_CONTEXT", "```json", JSON.stringify(helperContext), "```",
+      ...(!context.decisionHelperScriptPath ? [buildLoopPlusProtocolExamples(context, decisionContract, batchIds,
+        Math.min(4, parallelCapacity, availableSlots), context.acceptancePlan, reportIds)] : []),
+    ].join("\n");
+  }
   const indexed = indexedMainRules(context, helperContext, hasCloneEvidence);
   if (indexed) {
     const helperPath = readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath);
@@ -740,7 +743,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
         ...repeatedFailureAnalysisLines(context, batchIds),
         `本轮新消息（按序）\n${pendingUserText}\n当前进度 ${context.progressPercent ?? 0}%`,
         `阶段 ${context.view.phase}；宿主阻止完成的原因 ${blockers}`,
-      ...parallelReviewPromptLines(context, helperContext),
+        ...(context.parallelReviewFailure ? [context.parallelReviewFailure] : []),
         `running:\n${running}\npending:\n${pending}\n后续待审 ${queue.length} 项（仅供调度）：\n${queued}`,
         `并发上限 ${context.maxConcurrency}；可用槽位 ${availableSlots}；单次派发上限 ${subtaskMax}`,
         ...(context.view.dependencyBlocks?.length ? [`依赖阻塞 ${JSON.stringify(context.view.dependencyBlocks)}`] : []),
@@ -755,7 +758,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       ]),
       "Rules:", indexed, LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
       ...(!context.reportOnly ? [
-        ...defaultAcceptancePromptLines(context),
+        ...reviewChecklist,
         ...acceptancePlanLines,
       ] : []),
       "Decision helper:",
@@ -774,7 +777,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     `${LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX} Loop+ has no batch barrier and no shared round gate.`,
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
     "Execution finishing is not review completion. The host owns scheduling state.",
-    ...parallelReviewPromptLines(context, helperContext),
+    ...(context.parallelReviewFailure ? [context.parallelReviewFailure] : []),
     hasCloneEvidence
       ? "Start from the frozen batch and its parallel receipts. Consult the attempt reports, main communication file and latest task record as needed for evidence gaps or other work."
       : "Read attempt reports for the frozen acceptance events and supplied report prefix, and consult the main communication file and latest task record for remaining work.",
@@ -870,6 +873,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ...(!context.reportOnly ? [REVIEW_BACKLOG_DISPATCH_RULE] : []),
     "- " + LOOP_MAIN_STALE_TASK_LIST_RULE_EN,
     "- " + LOOP_DIRECT_EXECUTION_RULE_EN,
+    "After all subtasks finish and their reviews and reports are processed, arrange a regression check across the complete delivery before finishing the task. Record the actual commands or operations, coverage, and results. Repair any failures and verify again.",
     `Direct completion available: ${context.allowDirectCompletion === true ? "yes" : "no"}`,
     "- Eligible independent trivial work may be executed directly in every decision, even when Direct completion available is no. That flag controls only the simplified final response, not permission to handle trivial supplemental work. Preserve the existing dispatch, wait, and accept rules for other work.",
     "- Only when Direct completion available is yes, the trivial-work rule is satisfied, and all original and supplemental requirements are finished, return {\"status\":\"completed\",\"directCompletion\":true,\"answerConclusion\":\"实际结果\",\"finalSummary\":\"实际操作与结果\"}. Omit subtasks, review ids, reviews, acceptance, requirementCoverage, and acceptancePlanResults. No extra independent acceptance or fabricated evidence is needed. Earlier reviewed work does not prohibit this path. Never use it to skip unreviewed events, failed or unfinished requirements, or user/project verification requirements. Otherwise use the normal completion protocol below.",
@@ -882,7 +886,6 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       : `- Use up to ${parallelCapacity} useful independent subtasks within the configured limits and available slots. Never create tiny or artificial tasks just to fill capacity.`,
     "- On dispatch and accept, look for ready independent work to refill free slots instead of waiting for all siblings. Review the whole open acceptance batch first and attach follow-up work to accept. Do not duplicate running or pending tasks; pending work already owns its place in the queue and may consume released slots.",
     "- Every accept is also a remaining-goal planning decision: re-read all unfinished root and supplemental requirements, not just this batch's acceptance defects. When the overall goal is unfinished, dispatch ready independent deliverables alongside necessary repairs in the same accept, within capacity and ownership limits. A failed check or a repair in progress is not a global barrier. Keep repairs focused on the failed criterion; independent delivery must advance a distinct unmet requirement, not repeat still-valid verification.",
-    "- Every accept must include remainingGoalAssessment for unfinished original and supplemental requirements outside the frozen batch and its repairs. Use requirements entries with requirement, disposition, and reason. dispatch references all independentSubtaskIds from this accept; covered references existing active, queued, reported, or unreviewed work; blocked explains the concrete blocker. Use an empty requirements array and non-empty noRemainingReason only when no additional requirement remains. The host checks the structure and task references; you judge whether the assessment semantically covers the request.",
     `- Review at most ${reviewBatchMax} subtasks per decision, exactly the frozen acceptance batch. The rest of the review queue waits for the next batch. The host selects prerequisites before successors when generating a new batch, preserving arrival order for independent ready items. Do not wait to fill the batch. This review limit does not cap running subtasks or new dispatches. After judging this batch, include necessary repairs and ready remaining-goal work in the same accept to refill usable slots toward the configured concurrency limit; the host starts new work after all ready review batches, within remaining capacity. Account for running tasks and pending tasks that can use those slots, while genuinely blocked pending tasks do not reserve idle slots.`,
     "- New dispatch is conditional on the final goal still needing that work. If all requirements are satisfied, launch no new subtasks and complete once every host completion gate is clear. If remaining work is already covered by running or pending tasks, or only dependencies or real conflicts prevent useful work, accept without new subtasks and wait or continue the next review batch. Never duplicate work, rerun valid verification, or invent tasks merely to reach the concurrency target.",
     "- Before dispatching only a repair or leaving usable slots idle, record the concrete reason in the main communication file: no other useful delivery boundary is ready, a real prerequisite, conflicting write ownership, or capacity already committed to running or pending work. Do not serialize the whole goal merely because acceptance found a defect. Do not invent filler tasks or hide actual conflicts to increase parallelism.",
@@ -913,9 +916,11 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     "- acceptance passed records that event as successful. acceptance failed records that event as failed. Do not mark a successful event failed because another event fails or launches a subtask.",
       "- For each new failure in your acceptance decision, the host dispatches repairs. From the fifth failed acceptance of the same subtask, supply repairParts for separate execution and acceptance. After the split is committed, the original subtask is retired, keeps its failed review as history, and is never dispatched or reviewed again. Its dependents wait for every replacement part to pass. Provide repairGuidance summarizing the failed item, targeted modification, reusable evidence, and re-verification method. Do not create a repair subtask or provide noRepairReason. A requirement that is no longer needed must be cancelled with a reason instead of marked failed.",
     "- New tasks in accept are only passed-event follow-ups or independent remaining-goal deliveries. Link passed-event follow-ups through that review's subtaskIds and unrelated deliveries through independentSubtaskIds. Host-generated failed-event repairs do not appear in the model-authored subtasks list.",
-    "- For each non-cancelled event, review these three pairs. Read shared evidence once and cite it for each check it covers:",
-    ...defaultAcceptancePromptLines(context),
-    "- For every non-cancelled review row in accept, return its own checks array with all six named checks and its own evidence-backed detail. Put every selected additional review in that same row's acceptancePlanResults. Never share a batch-level checklist or copy another event's results. A non-applicable event cannot offset a failed check on another event.",
+    ...(batchIds.length ? [
+      "- For each non-cancelled event, review all baseline checks for its frozen policy version. Read shared evidence once and cite it for each check it covers:",
+      ...reviewChecklist,
+      "- For every non-cancelled review row in accept, return its own checks array with all named checks for its frozen policy version and its own evidence-backed detail. Put every selected additional review in that same row's acceptancePlanResults. Never share a batch-level checklist or copy another event's results. A non-applicable event cannot offset a failed check on another event.",
+    ] : []),
     ...acceptancePlanLines,
     "- Do not send completed while any event fails its checklist. Accept the batch instead: mark failed and successful events independently and provide repairGuidance for every failure; the host starts repairs automatically. Also dispatch ready independent remaining-goal work through independentSubtaskIds. Return blocked only when no safe independent work or live dependency can advance the goal.",
     "- Decide whether each next subtask continues an earlier subtask. Set continueFromSubtaskId to that earlier subtask id for follow-up work; omit it for independent work. Wait for that source to finish; use controls.reprompt to redirect work that is still running. The host restores only a session recorded under this parent with the same CLI and configuration. Do not run two tasks concurrently on one source session.",
@@ -941,9 +946,9 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     LOOP_PLUS_BLOCKED_SUMMARY_INSTRUCTION,
     "- Own routine implementation choices, including when the user has not suggested an alternative. Try a reversible in-scope method using available project sources and tools, verify it, and continue. A missing receipt for one method, a subtask's precaution, an empty queue or an unanswered form is insufficient to establish a global blocker.",
     "- clarify asks the user to fill a form in the group chat and confirms no acceptance events. Reserve it for a material choice only the user can make or an actual missing authorization after available independent work. After a timeout, make the best in-scope choice using existing authority. Do not ask again for the same implementation choice or treat a default as permission. Do not include reviewEventId, reviewEventIds, subtasks, or controls. clarification.formFields must contain 1 to 8 fields.",
-    "- Except for the explicitly permitted directCompletion path above, completed requires non-empty answerConclusion and finalSummary, acceptance.passed true, a non-empty acceptance.checks array in which every passed value is true, and a non-empty requirementCoverage array in which every passed value is true. Do not include subtasks or reviews. First confirm frozen subtask events through accept so each receives its own report; use accept when any event failed.",
+    "- Once all deliveries are reviewed, completed requires answerConclusion and finalSummary. Summarize the original and supplemental goals, selected reviews and actual overall regression results. Resolve outstanding issues before completing.",
     buildStructuredSvgSummaryPromptInstruction("finalSummary"),
-    "- completed cannot confirm frozen subtask events. Use accept to confirm them one by one or as a batch; only complete after no frozen acceptance events remain. A completed object missing any required field, or containing a failed check, is rejected.",
+    "- Use accept for frozen deliveries. If completed is available and confirms the last event, include its event ID, passing checks, selected review results and requirement coverage.",
     "- Do not send confirmedEventIds or acceptedEventIds. Do not send reviewEventIds together with reviewEventId. Any of those forms rejects the whole decision.",
     "- Do not reuse the classic Loop status continue, and do not use roundSummaries as a required field or completion gate.",
     "- estimatedRemainingRounds is optional compatibility only, an integer from 0 through 100. It is not required and is not a round gate.",
@@ -1056,7 +1061,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
       : "If the subtask instructions include a UI design, implement that design only when this attempt is the frontend coding task. Do not redesign layout, color, or interaction.",
     "",
     "Loop+ subtask self-check before reporting",
-    "- Confirm that each requested deliverable meets the original subtask instructions and applicable design constraints. Check affected contracts with callers, relevant edge cases, and regressions.",
+    "- Confirm that each requested deliverable meets the original subtask instructions and applicable design constraints. Check affected caller behavior and relevant edge cases that demonstrate the assigned deliverable.",
     "- Run the smallest relevant checks that cover the delivery and any checks required by the task or project. Record the exact commands used. Explicitly identify failed and unverified checks and explain why.",
     "- When this attempt produces a runnable artifact and startup is applicable, actually start it through its normal entry point and verify the expected startup behavior. Record the startup command and observed result. If startup does not apply, record it as not applicable with the reason. If applicable startup could not be verified, report it as unverified with the reason.",
     "- If this attempt changes files, review your own diff for unrelated changes. Explain each necessary change outside the suggested scope with its path and reason in the attempt report.",

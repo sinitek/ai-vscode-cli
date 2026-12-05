@@ -85,23 +85,45 @@ test("runtime-interrupted classic parent resumes its blocked child without a liv
   env.task.activeSubtaskIds = [];
   env.task.subTasks = env.task.subTasks.filter((subtask) => subtask.id !== "live");
   env.running.clear();
-  assert.equal(env.resume(), true);
+  const batch = await env.resume();
+  assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
   assert.equal(env.task.status, "running");
   assert.equal(env.task.runtimeInterrupted, undefined);
+  assert.deepEqual(batch.subtaskIds, ["blocked"]);
   assert.deepEqual(env.task.activeSubtaskIds, ["blocked"]);
-  env.releases[0]("end");
-  await nextTurn();
-  assert.equal(env.mains, 1);
+  batch.release();
+  assert.equal(batch.isCurrent(env.task), false);
 });
 
 test("cold running children resume but completed and skipped children never restart", async () => {
   const env = harness();
   env.running.clear();
-  env.resume();
-  assert.deepEqual(env.calls, ["blocked", "live"]);
-  env.releases.forEach((release) => release("end"));
-  await nextTurn();
-  assert.equal(env.mains, 1);
+  const batch = await env.resume();
+  assert.ok(typeof batch === "object");
+  assert.deepEqual(batch.subtaskIds, ["blocked", "live"]);
+  assert.equal(env.resume(), true);
+  assert.deepEqual(env.calls, [], "the main controller launches the batch after subscribing");
+  batch.release();
+});
+
+test("继续等待已中止的旧主控制器写完停止状态，再从最新记录恢复子任务", async () => {
+  const env = harness();
+  env.task.status = "stopped";
+  env.running.clear();
+  let releaseOldMain!: () => void;
+  env.setController(true, new Promise<void>(resolve => { releaseOldMain = resolve; }));
+  const pending = env.resume();
+  assert.deepEqual(env.calls, []);
+  assert.equal(env.task.status, "stopped");
+  env.task.subTasks[1].status = "completed";
+  env.task.activeSubtaskIds = ["blocked"];
+  env.setController(false);
+  releaseOldMain();
+  const batch = await pending;
+  assert.ok(typeof batch === "object");
+  assert.deepEqual(batch.subtaskIds, ["blocked"]);
+  assert.equal(env.task.status, "running");
+  batch.release();
 });
 
 test("resumed classic children preserve existing write-conflict serialization", async () => {
@@ -109,12 +131,14 @@ test("resumed classic children preserve existing write-conflict serialization", 
   env.running.clear();
   env.task.subTasks[0].writeFiles = ["src/shared.ts"];
   env.task.subTasks[1].writeFiles = ["src/shared.ts"];
+  env.setController(true);
   env.resume();
   assert.deepEqual(env.calls, ["blocked"]);
   env.releases[0]("end");
   await nextTurn();
   assert.deepEqual(env.calls, ["blocked", "live"]);
   assert.equal(env.mains, 0);
+  env.setController(false);
   env.releases[1]("end");
   await nextTurn();
   assert.equal(env.mains, 1);
@@ -123,6 +147,7 @@ test("resumed classic children preserve existing write-conflict serialization", 
 for (const status of ["stopped", "error"] as const) {
   test(`unsuccessful classic child ${status} does not wake its parent`, async () => {
     const env = harness();
+    env.setController(true);
     env.resume();
     env.releases[0](status);
     await nextTurn();
@@ -132,16 +157,54 @@ for (const status of ["stopped", "error"] as const) {
 
 test("a later user stop is preserved when resumed children settle", async () => {
   const env = harness();
-  env.resume();
   env.task.status = "stopped";
-  env.task.activeSubtaskIds = [];
+  env.task.userStopSource = "ai-panel";
+  const batch = await env.resume();
+  assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
+  assert.equal(env.task.userStopSource, undefined);
+  env.task.status = "stopped";
+  env.task.userStopSource = "group-chat";
+  assert.equal(batch.isCurrent(env.task), false);
+  batch.release();
+  assert.equal(env.host.collectRunningTaskIds().size, 0);
+});
+
+test("a failed write releases resume ownership without starting children", () => {
+  const env = harness();
+  const update = env.deps.updateTask;
+  env.deps.updateTask = () => null;
+  assert.throws(env.resume, /任务恢复失败/);
+  assert.equal(env.host.collectRunningTaskIds().size, 0);
+  assert.deepEqual(env.calls, []);
+  env.deps.updateTask = update;
+  env.setController(true);
+  assert.equal(env.resume(), true);
+  env.releases[0]("stopped");
+});
+
+test("a failed child launch retains ownership until its concurrent sibling settles", async () => {
+  const env = harness();
+  env.running.clear();
+  env.setController(true);
+  const run = env.deps.runClassicSubtask;
+  env.deps.runClassicSubtask = async (task, child) => {
+    if (child.id === "blocked") throw new Error("启动失败");
+    return run(task, child);
+  };
+  env.resume();
+  await nextTurn();
+  assert.deepEqual([...env.host.collectRunningTaskIds()], [env.task.id]);
+  assert.equal(env.resume(), true);
   env.releases[0]("end");
   await nextTurn();
+  assert.equal(env.host.collectRunningTaskIds().size, 0);
+  assert.equal(env.errors.length, 1);
   assert.equal(env.mains, 0);
 });
 
 test("resume startup errors are reported and a later switch can retry", async () => {
   const env = harness();
+  env.setController(true);
   env.deps.runClassicSubtask = async () => { throw new Error("启动失败"); };
   env.resume();
   await nextTurn();

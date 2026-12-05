@@ -1585,7 +1585,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function formatConversationTabLabel(tab, baseLabel) {
-        if (tab && tab.loopReview === true) return "🚑 " + baseLabel;
+        if (tab && tab.loopReview === true) return "🏥 " + baseLabel;
         const meta = getLoopMetaForTabSummary(tab);
         if (meta) {
           if (meta.taskRole === "main") {

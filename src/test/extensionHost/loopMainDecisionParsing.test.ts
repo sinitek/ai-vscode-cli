@@ -4,8 +4,9 @@ import fs = require("node:fs");
 import os = require("node:os");
 import path = require("node:path");
 import { installVscodeMock } from "../vscodeMock";
-import type { LoopTaskRecord } from "../../loopTaskStore";
+import type { LoopMainDecision, LoopTaskRecord } from "../../loopTaskStore";
 import { LOOP_BLOCKER_EXAMPLE, buildLoopBlockerSummary } from "../../loopBlocker";
+import { validateLoopMainDecisionText } from "../../loopMainDecision";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
 
 installVscodeMock();
@@ -48,8 +49,8 @@ function createRuntimeHost(decisionSubtaskMax?: () => number) {
 test("classic blocked decisions preserve diagnostic gaps and render complete structured diagnoses", () => {
   const host = createRuntimeHost();
   const legacy = host.parseLoopMainDecision(JSON.stringify({ status: "blocked", finalSummary: "缺少工具" }));
-  assert.equal(legacy?.status, "blocked");
-  assert.match(legacy?.blockerIssue ?? "", /缺少 blocker/);
+  assert.equal(legacy, null);
+  assert.match(validateLoopMainDecisionText(JSON.stringify({ status: "blocked", finalSummary: "缺少工具" })).diagnostics[0], /缺少 blocker/);
   const complete = host.parseLoopMainDecision(JSON.stringify({
     status: "blocked", blocker: LOOP_BLOCKER_EXAMPLE, finalSummary: "已完成",
   }));
@@ -86,11 +87,19 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     task,
     round: 1,
   };
+  const install = path.resolve(__dirname, "../../..");
+  configurePromptRuleIndex(install, "full");
   await host.runClassicLoopMainDecision(options);
   const prompt = prompts[0];
   assert.match(prompt, /启动 1~10 个子任务/);
   assert.match(prompt, /每批最多 10 个子任务/);
   assert.match(prompt, /数组长度 1~10/);
+  const helperExamples = prompt.split("\n").filter((line) => line.startsWith('{"status":"'));
+  assert.equal(helperExamples.length, 5);
+  for (const example of helperExamples) {
+    const validation = validateLoopMainDecisionText(example, { subtaskMax: 10, requireCurrentFields: true });
+    assert.ok(validation.decision, `${example.slice(0, 80)}: ${validation.diagnostics.join(" ")}`);
+  }
   maximum = 1;
   await host.runClassicLoopMainDecision(options);
   const limited = prompts[1];
@@ -101,14 +110,154 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     .map((line) => JSON.parse(line) as { subtasks: unknown[] });
   assert.equal(examples.length, 2);
   assert.ok(examples.every((example) => example.subtasks.length <= 1));
-  const install = path.resolve(__dirname, "../../..");
+
+  const recoveringTask: LoopTaskRecord = {
+    ...task,
+    status: "running",
+    activeSubtaskId: "recovering-child",
+    activeSubtaskIds: ["recovering-child"],
+    subTasks: [{ id: "recovering-child", title: "恢复中的子任务", status: "blocked" }],
+  };
+  await host.runClassicLoopMainDecision({ ...options, task: recoveringTask, round: 2 });
+  assert.match(prompts[2], /并发上限 1，当前可派 0 个/u);
+
   assert.ok(configurePromptRuleIndex(install, "indexed"));
   try {
     await host.runClassicLoopMainDecision(options);
-    assert.match(prompts[2], /必读 loop\/main.md/);
-    assert.match(prompts[2], /1–1 个自包含子任务/);
-    assert.doesNotMatch(prompts[2], /loop-plus\/review/);
+    assert.match(prompts[3], /必读 loop\/main.md/);
+    assert.match(prompts[3], /1–1 个自包含子任务/);
+    assert.match(prompts[3], /补派和继续等待都要按已交付工作重估总体进度/u);
+    assert.doesNotMatch(prompts[3], /loop-plus\/review/);
   } finally { configurePromptRuleIndex(install, "full"); }
+});
+
+test("classic Loop supplies the installed helper and retries an invalid JSON response without removing the valid decision", async () => {
+  let stored: LoopTaskRecord = {
+    ...createNeedsReviewTask(),
+    status: "running",
+    currentRound: 1,
+    activeSubtaskId: "active-child",
+    activeSubtaskIds: ["active-child"],
+    subTasks: [{ id: "active-child", title: "正在执行的子任务", status: "running" }],
+  };
+  const replies = [
+    JSON.stringify({ status: "waiting", estimatedRemainingRounds: 1 }),
+    JSON.stringify({
+      status: "waiting",
+      estimatedRemainingRounds: 1,
+      progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+      batchDelivery: "none",
+      finalSummary: "等待当前子任务完成",
+    }),
+  ];
+  const prompts: string[] = [];
+  let replyIndex = 0;
+  let removedDecisionCount = 0;
+  const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 1,
+    loadedExtensionInstallPath: () => "/opt/sinitek extension",
+    getLoopCommunicationPaths: () => ({ dir: "/tmp/classic-helper", mainFile: "/tmp/classic-helper/main.md", subtasksDir: "/tmp/classic-helper/subtasks" }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => stored,
+    getActiveLoopSubtaskIds: (task) => task.activeSubtaskIds ?? [],
+    updateLoopTaskRecord: (_taskId, patch) => (stored = { ...stored, ...patch }),
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async (input) => {
+      prompts.push(input.modelPrompt);
+      replyIndex += 1;
+    },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_taskId, record) => {
+      stored = { ...stored, rounds: [...stored.rounds, record], currentRound: record.round };
+    },
+    buildLoopRoundSummary: () => "主任务等待",
+    getLastLoopAssistantContent: () => replies[replyIndex - 1] ?? null,
+    removeLoopMainDecisionMessage: () => { removedDecisionCount += 1; },
+    logError: () => undefined,
+  });
+
+  const result = await host.runClassicLoopMainDecision({
+    input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+    target: { tabId: "main-tab", cli: "codex", sessionId: null },
+    task: stored,
+    round: 1,
+  });
+
+  assert.equal(result.status, "waiting");
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[0], /dist\/loopMainDecisionHelper\.js/u);
+  assert.match(prompts[1], /Helper \/ 宿主校验错误：[\s\S]*progressEstimate/u);
+  assert.match(prompts[1], /重新读取对应 template/u);
+  assert.equal(removedDecisionCount, 1, "只移除非法回复，保留修正后的有效 JSON 气泡");
+});
+
+test("classic Loop reviews every already-reported child together in one main call", async (context) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "classic-loop-report-bundle-"));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const reportA = path.join(directory, "worker-a.md");
+  const reportB = path.join(directory, "worker-b.md");
+  fs.writeFileSync(reportA, "实现 A 已完成，验证结果为通过。", "utf8");
+  fs.writeFileSync(reportB, `实现 B 已完成，发现需要主任务评估的遗留项。\n${"后续详细结果；".repeat(800)}\n报告尾部仍需评估。`, "utf8");
+  let stored: LoopTaskRecord = {
+    ...createNeedsReviewTask(),
+    status: "running",
+    loopProgressReportAt: 1,
+    activeSubtaskId: "worker-c",
+    activeSubtaskIds: ["worker-c"],
+    subTasks: [
+      { id: "worker-a", title: "独立工作 A", status: "completed", progressReportedAt: 2, communicationFile: reportA },
+      { id: "worker-b", title: "独立工作 B", status: "completed", progressReportedAt: 3, communicationFile: reportB },
+      { id: "worker-c", title: "仍在运行的工作 C", status: "running" },
+    ],
+  };
+  const prompts: string[] = [];
+  const waitingDecision: LoopMainDecision = {
+    status: "waiting", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+    batchDelivery: "none", finalSummary: "等待 C",
+  };
+  const deps: Parameters<typeof createLoopOrchestrationHost>[0] = {
+    decisionSubtaskMax: () => 3,
+    getLoopCommunicationPaths: () => ({ dir: directory, mainFile: path.join(directory, "main.md"), subtasksDir: directory }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => stored,
+    getActiveLoopSubtaskIds: (task) => task.activeSubtaskIds ?? [],
+    updateLoopTaskRecord: (_taskId, patch) => (stored = { ...stored, ...patch }),
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async (input) => { prompts.push(input.modelPrompt); },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_taskId, record) => {
+      stored = { ...stored, rounds: [...stored.rounds, record], currentRound: record.round };
+    },
+    buildLoopRoundSummary: () => "主任务等待",
+    getLastLoopAssistantContent: () => JSON.stringify(waitingDecision),
+  };
+  const host = createLoopOrchestrationHost(deps);
+
+  const result = await host.runClassicLoopMainDecision({
+    input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+    target: { tabId: "main-tab", cli: "codex", sessionId: null },
+    task: stored,
+    round: 4,
+  });
+  assert.equal(result.status, "waiting");
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0] ?? "", /本次主调用开始时已有 2 份尚未核对的子任务汇报/u);
+  assert.match(prompts[0] ?? "", /独立工作 A（worker-a）[\s\S]*实现 A 已完成/u);
+  assert.match(prompts[0] ?? "", /独立工作 B（worker-b）[\s\S]*实现 B 已完成/u);
+  assert.match(prompts[0] ?? "", /需要主任务评估的遗留项/u);
+  assert.match(prompts[0] ?? "", /报告尾部仍需评估/u);
+  assert.match(prompts[0] ?? "", /不要为每份汇报分别排队发起主任务调用/u);
 });
 
 test("classic Loop rejects a historical department task before invoking its model", async () => {
@@ -177,7 +326,7 @@ test("parses classic Loop progress without requiring acceptance and rejects inva
     assert.equal(parseEstimate(invalid), null);
   }
   assert.equal(host.parseLoopMainDecision(JSON.stringify({
-    status: "blocked", progressPercent: 55, finalSummary: "等待外部依赖",
+    status: "blocked", progressPercent: 55, blocker: LOOP_BLOCKER_EXAMPLE, finalSummary: "等待外部依赖",
   }))?.progressPercent, 55);
   assert.equal(host.parseLoopMainDecision(JSON.stringify({
     status: "completed", progressPercent: 100, finalSummary: "根据汇报确认完成",

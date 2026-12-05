@@ -221,13 +221,14 @@ function decisionText(value) {
 }
 
 function completedDecision(extra = {}) {
-  const checks = loadRuntime().loopPlusAcceptanceChecksFixture();
   return {
     status: "completed",
     answerConclusion: "synthetic completion",
     finalSummary: "synthetic final summary for the protocol regression gate",
-    acceptance: { passed: true, checks },
-    requirementCoverage: [{ name: "synthetic scope", passed: true, detail: "covered by the fixture evidence" }],
+    ...(extra.reviewEventId ? {
+      acceptance: { passed: true, checks: loadRuntime().loopPlusAcceptanceChecksFixture() },
+      requirementCoverage: [{ name: "synthetic scope", passed: true, detail: "covered by the fixture evidence" }],
+    } : {}),
     ...extra,
   };
 }
@@ -432,7 +433,6 @@ async function multiFailureLineCorrelation(session) {
     status: "accept",
     reviewEventIds: frozen,
     progressEstimate: { delivered: 1, implementation: 0, verification: 1, rework: 2 },
-    remainingGoalAssessment: { requirements: [], noRemainingReason: "其余需求已由锚点交付覆盖。" },
     reviews: frozen.map(reviewEventId => ({
       reviewEventId, acceptance: "failed", reason: "交付报告缺少复验结果",
       checks: loadRuntime().loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "报告中缺少该交付的复验结果" } }),

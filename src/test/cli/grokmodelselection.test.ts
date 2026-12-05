@@ -48,6 +48,104 @@ function normalizeThinkingModeForCli(cli: CliName, mode: ThinkingMode): Thinking
   return mode;
 }
 
+const independentThinkingCases = [
+  { role: "frontend", field: "selectedLoopFrontendThinkingByConfigId", get: getSelectedLoopFrontendThinkingFromStore, set: setSelectedLoopFrontendThinkingInStore },
+  { role: "fullstack", field: "selectedLoopFullstackThinkingByConfigId", get: getSelectedLoopFullstackThinkingFromStore, set: setSelectedLoopFullstackThinkingInStore },
+] as const;
+
+for (const { role, field, get, set } of independentThinkingCases) {
+  test(`${role} thinking Facade keeps exact model keys, adjacent buckets and input intact`, () => {
+    const input = ensureCliModelStore({
+      selectedLoopFrontendThinkingByConfigId: { profile: { Model: "low", model: "high" }, other: { Model: "medium" } },
+      selectedLoopFullstackThinkingByConfigId: { profile: { Model: "on", model: "off" }, other: { Model: "max" } },
+      loopThinkingByConfigId: { profile: { main: { Model: "high" }, subtask: { Model: "low" } } },
+      selectedLoopSubtaskCliByConfigId: { profile: "codex" },
+      selectedLoopFrontendCliByConfigId: { profile: "grok" },
+      selectedLoopFullstackCliByConfigId: { profile: "dsh" },
+      loopRoleExplicitModelByConfigId: { profile: { frontend: "", fullstack: "Model" } },
+      loopFullstackRoleSeededByConfigId: { profile: true },
+    });
+    const before = JSON.parse(JSON.stringify(input));
+    for (const mode of ["off", "on", "low", "medium", "high", "xhigh", "ultra", "max"] as const) {
+      const updated = set(input, "profile", " Model ", mode);
+      assert.notEqual(updated, input);
+      assert.deepEqual(updated, {
+        ...before,
+        [field]: { ...before[field], profile: { ...before[field].profile, Model: mode } },
+      });
+      assert.equal(get(updated, "profile", " Model "), mode);
+      assert.equal(get(updated, "profile", "model"), before[field].profile.model);
+      assert.equal(get(updated, "profile", "MODEL"), null);
+      assert.equal(get(updated, "PROFILE", "Model"), null);
+      assert.deepEqual(ensureCliModelStore(JSON.parse(JSON.stringify(updated))), updated);
+    }
+    for (const model of [null, undefined, "", "  ", "__default__"]) {
+      const updated = set(input, "profile", model, "off");
+      assert.deepEqual(updated, {
+        ...before,
+        [field]: { ...before[field], profile: { ...before[field].profile, __default__: "off" } },
+      });
+      assert.equal(get(updated, "profile", model), "off");
+    }
+    const spaced = set(input, " profile ", "Model", "high");
+    assert.equal(get(spaced, " profile ", "Model"), "high");
+    assert.deepEqual(spaced, { ...before, [field]: { ...before[field], " profile ": { Model: "high" } } });
+    assert.deepEqual(input, before);
+  });
+
+  test(`${role} thinking Facade clears invalid modes and removes only the last model's config bucket`, () => {
+    const input = ensureCliModelStore({
+      selectedLoopFrontendThinkingByConfigId: { profile: { Model: "low", model: "high" }, other: { Model: "medium" } },
+      selectedLoopFullstackThinkingByConfigId: { profile: { Model: "on", model: "off" }, other: { Model: "max" } },
+    });
+    const before = JSON.parse(JSON.stringify(input));
+    for (const mode of [null, "", "HIGH", "invalid", 42, false, undefined]) {
+      const cleared = set(input, "profile", " Model ", mode as ThinkingMode | null);
+      assert.deepEqual(cleared, {
+        ...before,
+        [field]: { ...before[field], profile: { model: before[field].profile.model } },
+      });
+      assert.equal(get(cleared, "profile", "Model"), null);
+      const empty = set(cleared, "profile", "model", null);
+      assert.deepEqual(empty, { ...before, [field]: { other: before[field].other } });
+      assert.equal(Object.prototype.hasOwnProperty.call(empty[field], "profile"), false);
+      assert.deepEqual(set(empty, "missing", "Model", null), empty);
+    }
+    const withDefault = set(input, "profile", null, "high");
+    assert.deepEqual(set(withDefault, "profile", " ", null), input);
+    assert.deepEqual(input, before);
+  });
+
+  test(`${role} thinking Facade normalizes legacy data and handles missing fields or profiles`, () => {
+    const raw = {
+      [field]: { profile: { " Model ": "high", __default__: "off", bad: "HIGH", " ": "low" }, empty: {}, invalid: null },
+      lobsterThinkingByConfigId: { profile: { subtask: { Legacy: "low" } } },
+    };
+    const input = raw as unknown as import("../../modelSelectionStore").CliModelStore;
+    const before = JSON.parse(JSON.stringify(raw));
+    assert.equal(get(input, "profile", "Model"), "high");
+    assert.equal(get(input, "profile", null), "off");
+    assert.equal(get(input, "profile", "bad"), null);
+    assert.equal(get(input, "invalid", "Model"), null);
+    for (const configId of [null, undefined, ""]) {
+      assert.equal(get(input, configId, null), null);
+      for (const mode of ["low", null] as const) {
+        const updated = set(input, configId, "Model", mode);
+        assert.deepEqual(updated[field], { profile: { Model: "high", __default__: "off" } });
+        assert.deepEqual(updated.loopThinkingByConfigId, { profile: { subtask: { Legacy: "low" } } });
+      }
+    }
+    for (const missing of [undefined, {} as import("../../modelSelectionStore").CliModelStore]) {
+      assert.equal(get(missing, "profile", null), null);
+      assert.deepEqual(set(missing, "profile", null, "on"), {
+        ...ensureCliModelStore(), [field]: { profile: { __default__: "on" } },
+      });
+      assert.deepEqual(set(missing, "profile", null, null), ensureCliModelStore());
+    }
+    assert.deepEqual(raw, before);
+  });
+}
+
 test("stores Grok loop role models per config and keeps Codex, OpenCode, and Claude contracts", () => {
   assert.equal(supportsCliManagedModelSelection("grok"), true);
   assert.equal(supportsCliManagedModelSelection("claude"), false);

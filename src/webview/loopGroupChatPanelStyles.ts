@@ -293,6 +293,18 @@ ${DIALOG_SHELL_STYLES}
       .ask-chat-bubble.markdown-body > :last-child {
         margin-bottom: 0;
       }
+      .ask-chat-bubble.markdown-body .markdown-table-wrap {
+        overflow: visible;
+      }
+      .ask-chat-bubble.markdown-body .markdown-table-wrap > table {
+        width: 100%;
+        table-layout: fixed;
+      }
+      .ask-chat-bubble.markdown-body th,
+      .ask-chat-bubble.markdown-body td {
+        padding-inline: min(10px, 1.5vw);
+        overflow-wrap: anywhere;
+      }
       .ask-chat-message.waiting {
         justify-content: flex-start;
       }
@@ -543,7 +555,25 @@ ${DIALOG_SHELL_STYLES}
       }
       .roster {
         display: grid;
+        gap: 16px;
+      }
+      .roster-group {
+        display: grid;
         gap: 8px;
+      }
+      .roster-group h3 {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--vscode-sideBarSectionHeader-foreground, var(--vscode-foreground));
+      }
+      .roster-group h3::after {
+        content: "";
+        flex: 1;
+        border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, var(--vscode-descriptionForeground)));
       }
       .member {
         display: grid;

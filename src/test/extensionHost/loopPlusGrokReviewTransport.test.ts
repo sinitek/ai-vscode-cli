@@ -16,7 +16,7 @@ import { installVscodeMock } from "../vscodeMock";
 
 const executable = process.env.GROK_REVIEW_TEST_EXECUTABLE;
 
-test("Grok provider send boundary receives report and source once and malformed receipt falls back locally", async t => {
+test("Grok provider receives one correction for an explicitly bound malformed report", async t => {
   const event = { eventId: "event", subtaskId: "subtask", attemptId: "attempt" };
   const material = { event, reportPolicyVersion: 3 as const, criteria: [{ id: "contracts", text: "核对契约" }],
     evidence: [{ id: "delivery-report-content", kind: "delivery" as const, text: "报告要求核对 src/View.tsx。" },
@@ -37,7 +37,7 @@ test("Grok provider send boundary receives report and source once and malformed 
   assert.doesNotMatch(prompt, /sha-?256|checksum|校验和清单|十六进制摘要/iu);
   const answer = await reviewWithEvidence(prompt, text => grokResponseText(provider,
     "fixture-wire", text, "low", request.signal), slot);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
   const body = sent[0] as { messages: Array<{ content: string }> };
   assert.doesNotMatch(body.messages[0].content, /sha-?256|checksum|校验和清单|十六进制摘要/iu);
   assert.match(body.messages[0].content, /报告要求核对 src\/View\.tsx/u);
@@ -171,20 +171,20 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
   assert.equal(calls.length, 3);
   assert.equal(result.kind, "reviewed");
   assert.deepEqual(result.findings.map(f => [f.eventId, f.verdict]), events.map((e, index) => [e.eventId, index === 0 ? "fail" : (index === 1 || index === 4) ? "inconclusive" : "pass"]));
-  assert.equal(result.findings[1].reason, "receipt-repair-exhausted");
+  assert.equal(result.findings[1].reason, "receipt-json");
   assert.equal(mainAnswer, "");
   finishMain();
   assert.equal((await parentTurn).stopReason, "end_turn");
   assert.equal(mainAnswer, "MAIN_OK");
   assert.deepEqual(result.findings[0].checks[0].ratings?.[0].ids, ["core_correctness_contracts"]);
   await t.test("checks punctuated paths and truncated FIFO reports in one native Grok request", async child => {
-    await verifyFrozenReviewExchange(child, route, transport, "grok-4.7");
+    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7");
   });
-  await t.test("two FIFO reports and a malformed sibling in one Grok request", async child => {
-    await verifyFrozenReviewExchange(child, route, transport, "grok-4.7", "malformed-receipt");
+  await t.test("one Grok fork corrects the missing scope criterion and settles both FIFO reports", async child => {
+    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7", "repair-scope");
   });
   await t.test("valid and missing Markdown line links with a valid sibling in one Grok request", async child => {
-    await verifyFrozenReviewExchange(child, route, transport, "grok-4.7", "line-links");
+    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7", "line-links");
   });
   // Removing the authorized route is enough to invalidate a previously verified transport.
   await writeFile(file, "[models]\ndefault=\"new-route\"\n");

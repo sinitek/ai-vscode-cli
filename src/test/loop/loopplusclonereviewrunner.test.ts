@@ -377,6 +377,21 @@ test("binding and material diagnostics retain distinct sanitized reasons", async
   assert.doesNotMatch(JSON.stringify(records), /configId|apiKey|sessionId|prompt/u);
 });
 
+test("receipt diagnostics identify frozen evidence gaps separately from a correctable citation", async () => {
+  const records: Parameters<ReviewDiagnosticSink>[] = [];
+  const diagnostics = new CloneReviewDiagnostics((...record) => { records.push(record); });
+  diagnostics.record("receipt", "receipt-evidence", 1, 1, 1, undefined, { eventId: "private-event", repairAttempt: 0,
+    evidenceGaps: ["reported-source-unavailable-2", "private/name.ts", "delivery-report-content-unavailable"] });
+  diagnostics.record("receipt", "receipt-fields", 1, 1, 1, undefined, { eventId: "private-event", repairAttempt: 0,
+    field: "evidenceScope", fieldProblem: "invalid-reference" });
+  await setImmediate();
+  const [, gap] = records[0], [, field] = records[1];
+  assert.deepEqual(gap.receiptEvidenceGaps, ["reported-source-unavailable-2", "delivery-report-content-unavailable"]);
+  assert.equal(field.receiptFieldProblem, "invalid-reference");
+  assert.equal(field.eventRef, gap.eventRef);
+  assert.doesNotMatch(JSON.stringify(records), /private/u);
+});
+
 test("provider failure diagnostics reach the logged reviewer slot without response data", async () => {
   const records: Parameters<ReviewDiagnosticSink>[] = [];
   const diagnostics = new CloneReviewDiagnostics((...record) => { records.push(record); }, "parent");

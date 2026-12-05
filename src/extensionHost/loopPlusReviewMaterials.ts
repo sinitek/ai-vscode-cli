@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { join, win32 } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS,
-  LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS,
-  DEFAULT_ACCEPTANCE_CHECK_LABELS,
+  getLoopPlusDefaultAcceptanceCheckNames,
+  resolveLoopPlusAcceptanceCheckLabel,
   LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID,
 } from "../loopPlusAcceptancePlan";
 import { isLoopPlusReviewText, type LoopPlusReviewScope } from "../loopPlusReviewScope";
@@ -29,20 +29,16 @@ type Permit = Readonly<{ owner: Owner; grant: LoopPlusReviewScope; plan: LoopTas
 type Approval = ReturnType<NonNullable<LoopPlusEffectiveCloneReview["readApprovedMaterial"]>>;
 type Request = Omit<FrozenCloneReviewRequest, "snapshot">;
 type ReportDiagnostic = (reason: ReviewDiagnosticReason) => void;
-type EvidenceFiles = Map<string, { file: Awaited<ReturnType<typeof readWorkspaceEvidence>>; eventIds: Set<string> }>;
+type EvidenceFiles = Map<string, Promise<Awaited<ReturnType<typeof readWorkspaceEvidence>> | "missing" | undefined>>;
 
-async function readEventFile(files: EvidenceFiles, eventId: string, root: string, path: string) {
-  const key = join(root, path);
-  let entry = files.get(key);
-  if (!entry) {
-    const file = await readWorkspaceEvidence(root, path).catch(() => undefined);
-    if (!file) return;
-    // Concurrent reviewers reading the same path must all see the first pinned version.
-    entry = files.get(key) ?? { file, eventIds: new Set<string>() };
-    files.set(key, entry);
+function readEventFile(files: EvidenceFiles, root: string, path: string) {
+  let file = files.get(path);
+  if (!file) {
+    file = readWorkspaceEvidence(root, path).catch((error: NodeJS.ErrnoException) =>
+      error?.code === "ENOENT" || error?.code === "ENOTDIR" ? "missing" as const : undefined);
+    files.set(path, file);
   }
-  entry.eventIds.add(eventId);
-  return entry.file;
+  return file;
 }
 
 function reviewText(text: string, maxBytes: number): string {
@@ -51,40 +47,112 @@ function reviewText(text: string, maxBytes: number): string {
   return bytes.length <= maxBytes ? text : bytes.subarray(0, maxBytes).toString("utf8") + "（内容已截取）";
 }
 
-function reportedWorkspacePaths(report: string, root: string): { paths: string[]; omitted: number; unavailable: number } {
+function reportedWorkspacePaths(report: string, root: string, communicationDir: string, reportPath: string, writeFiles: readonly string[]) {
   const paths = new Set<string>();
+  const exactPaths = new Set<string>();
   const unavailable = new Set<string>();
-  const extension = /\.(?:ts|tsx|js|jsx|py|json|md|txt|log|yml|yaml|toml|rs|go|java|c|h|cpp|css|html)$/iu;
-  const accept = (candidate: string) => {
+  const restrictedReferences = new Set<string>();
+  const external = new Set<string>();
+  const readable = new Set<string>();
+  // Compare the advisory write list only to paths actually cited in the report.
+  const declared = new Set(writeFiles.map(path => resolve(root, path.replace(/\\/gu, "/"))));
+  const extension = /\.(?:[cm]?[jt]s|tsx|jsx|py|json|md|txt|log|yml|yaml|toml|rs|go|java|c|h|cpp|css|html)$/iu;
+  const accept = (candidate: string, origin: "mention" | "argument" | "link") => {
     const value = candidate.trim().replace(/:\d+(?::\d+)?$/u, "");
-    if (!extension.test(value)) {
-      if (/^[^\s]+\.[a-z][a-z0-9]{0,9}$/iu.test(value)) unavailable.add(value);
+    if (isAbsolute(value)) {
+      if (relative(join(communicationDir, reportPath), value) === "") return;
+      const local = relative(root, value);
+      if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
+        external.add(value);
+        return;
+      }
+    }
+    const anchored = isAbsolute(value) || /^\.\.?[/\\]/u.test(value);
+    const namedDelivery = declared.has(resolve(root, value.replace(/\\/gu, "/")));
+    const exact = origin !== "mention" || anchored || namedDelivery;
+    const denied = exact ? unavailable : restrictedReferences;
+    const path = reviewRelativePath(root, value);
+    // A reviewer can explicitly request a referenced text file even when its type
+    // is outside the automatic preview list. All reads still go through the text reader.
+    if (path) readable.add(path);
+    if (!extension.test(value) && !/(?:^|[/\\])\.gitignore$/u.test(value)) {
+      // Dotted method and package names also occur in prose, inline code and CLI arguments.
+      // Only an explicitly referenced file can create a gap for an unsupported type.
+      if ((origin === "link" || namedDelivery || /[/\\]/u.test(value)) && /^[^\s]+\.[a-z][a-z0-9]{0,9}$/iu.test(win32.basename(value))) denied.add(value);
       return;
     }
-    const path = reviewRelativePath(root, value);
-    if (path) paths.add(path);
-    else unavailable.add(value);
+    if (!path) { denied.add(value); return; }
+    paths.add(path);
+    if (exact) exactPaths.add(path);
   };
-  const tokens = (text: string) => {
-    for (const match of text.matchAll(/(?:^|[\s("'])([^\s()`"'，。；、]+?\.[a-z][a-z0-9]{0,9}(?::\d+(?::\d+)?)?)(?=\.?($|[\s)"',;，。；、]))/giu)) accept(match[1]);
+  const tokens = (text: string, origin: "mention" | "argument") => {
+    for (const match of text.matchAll(/(?:^|[\s("'，。；、：])([^\s()`"'，。；、：]*?\.[a-z][a-z0-9]{0,9}(?::\d+(?::\d+)?)?)(?=\.?($|[\s)"',;，。；、：]))/giu)) accept(match[1], origin);
   };
+  const argumentsIn = (command: string) => {
+    const unquoted = command.replace(/"([^"\r\n]*)"|'([^'\r\n]*)'/gu, (_, double: string | undefined, single: string) => {
+      accept(double ?? single, "argument");
+      return " ";
+    });
+    tokens(unquoted, "argument");
+  };
+  const outsideShell = report.replace(/^`{3}(?:sh|bash|zsh|shell|powershell|pwsh|cmd|bat)[ \t]*\r?\n([\s\S]*?)^`{3}[ \t]*\r?$/gimu,
+    (_, commands: string) => { argumentsIn(commands); return "\n"; });
   // Consume complete quoted paths before tokenizing prose. A component of a
   // rejected absolute path or a filename containing spaces is never a grant.
-  const prose = report.replace(/`([^`\r\n]{1,2048})`/gu, (_, candidate: string) => {
-    if (/^\s*(?:node|npm|npx|pnpm|yarn|bun)(?:\s|$)/u.test(candidate)) tokens(candidate);
-    else accept(candidate);
+  const prose = outsideShell.replace(/`([^`\r\n]{1,2048})`/gu, (_, candidate: string) => {
+    if (/^\s*(?:(?:cd|node|npm|npx|pnpm|yarn|bun|git|java|javac|cat)\s|[\w.-]+\s+-[\w-])/u.test(candidate)) argumentsIn(candidate);
+    else accept(candidate, "mention");
     return " ";
   });
   // Consume the complete Markdown destination so its line fragment never
   // becomes part of the path passed to the workspace permission check.
-  const remaining = prose.replace(/\]\((?:<([^<>\r\n]+)#L\d+(?:-L?\d+)?>|([^()\s<>]+)#L\d+(?:-L?\d+)?)\)/giu,
+  const remaining = prose.replace(/\]\((?:<([^<>\r\n]+)>|([^()\s<>]+))\)/gu,
     (_, enclosed: string | undefined, plain: string) => {
-      accept(enclosed ?? plain);
+      const destination = (enclosed ?? plain).split("#", 1)[0];
+      if (destination && !/^[a-z][\w+.-]*:\/\//iu.test(destination)) accept(destination, "link");
       return "] ";
     });
-  tokens(remaining);
-  const all = [...paths];
-  return { paths: all.slice(0, MAX_REPORTED_PATHS), omitted: Math.max(0, all.length - MAX_REPORTED_PATHS), unavailable: unavailable.size };
+  tokens(remaining, "mention");
+  const all = [...exactPaths, ...[...paths].filter(path => !exactPaths.has(path))];
+  return { paths: all.slice(0, MAX_REPORTED_PATHS), readable, exactPaths, omitted: Math.max(0, exactPaths.size - MAX_REPORTED_PATHS),
+    omittedReferences: Math.max(0, all.length - Math.max(MAX_REPORTED_PATHS, exactPaths.size)),
+    unavailable: unavailable.size, restrictedReferences: restrictedReferences.size, external: external.size };
+}
+
+// Keep the report, dispatch, gap notices and file names intact. Share the remaining
+// space among pinned files, retaining both ends of each long source in FIFO order.
+function fitReviewSources(evidence: CloneReviewMaterial["evidence"][number][], budget: number) {
+  let remaining = budget - evidence.reduce((sum, item) => sum + Buffer.byteLength(item.text), 0);
+  if (remaining >= 0) return evidence;
+  const sources = evidence.flatMap((item, index) => {
+    if (!/^reported-source-\d+$/u.test(item.id)) return [];
+    const start = item.text.indexOf("\n") + 1;
+    const body = Buffer.from(item.text.slice(start));
+    remaining += body.length;
+    return [{ index, prefix: item.text.slice(0, start), body }];
+  }).sort((a, b) => a.body.length - b.body.length);
+  const marker = "\n（文件过长，中段已省略）\n";
+  for (const [i, { index, prefix, body }] of sources.entries()) {
+    const share = Math.floor(remaining / (sources.length - i));
+    if (body.length <= share) { remaining -= body.length; continue; }
+    if (share < 256) break;
+    const half = Math.floor((share - Buffer.byteLength(marker)) / 2);
+    let end = half, start = body.length - half;
+    while ((body[end] & 0xc0) === 0x80) end--;
+    while ((body[start] & 0xc0) === 0x80) start++;
+    evidence[index] = { ...evidence[index], text: prefix + body.toString("utf8", 0, end) + marker + body.toString("utf8", start) };
+    remaining -= end + Buffer.byteLength(marker) + body.length - start;
+  }
+  let left = budget;
+  const bounded = evidence.filter(item => {
+    const bytes = Buffer.byteLength(item.text);
+    if (bytes > left) return false;
+    left -= bytes;
+    return true;
+  });
+  if (bounded.length !== evidence.length) bounded.push({ id: "material-budget-unavailable", kind: "delivery",
+    text: "部分材料超过本事件的输入预算，证据不完整。" });
+  return bounded;
 }
 
 type RecoveryHistory = {
@@ -95,7 +163,7 @@ type RecoveryHistory = {
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communicationRoot = (id: string) => getLoopCommunicationPaths(id).dir) {
   const permits = new Map<string, Permit>();
   const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
-    reads: EvidenceFiles }>();
+    reads: EvidenceFiles; readable: Map<string, Set<string>> }>();
   const activeBatches = new WeakMap<Permit, AbortSignal>();
 
   function sameGrant(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope) {
@@ -108,7 +176,8 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (signal?.aborted) return "cancelled";
     if (!task.id || win32.basename(task.id) !== task.id || /[. ]$|[:\u0000-\u001f]/u.test(task.id)) return "permit-invalid-task";
     if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) return "task-inactive";
-    if (!task.sessionId || task.cli !== route.cli) return "identity-mismatch";
+    if (!task.sessionId) return "permit-session-changed";
+    if (task.cli !== route.cli) return "route-changed";
     if (grant.output !== "acceptance-check-results" || grant.planId !== (task.loopPlusAcceptancePlan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID)
       || !isDeepStrictEqual(grant.checks, task.loopPlusAcceptancePlan?.checks ?? [])) return "permit-plan-changed";
     if (sameGrant(task, tab, root, route, grant)) return "permit-current";
@@ -172,9 +241,18 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) return reject("task-inactive");
     if (!snapshot) return reject("missing-snapshot");
     if (!isDeepStrictEqual(permit.plan, task.loopPlusAcceptancePlan)) return reject("material-conflict");
-    if (request.parentTaskId !== owner.taskId || owner.taskId !== task.id || owner.target.cli !== request.route.cli
-      || !isDeepStrictEqual(permit.owner, { taskId: task.id, workspace: task.workspaceKey, tab: owner.target.tabId,
-        session: owner.target.sessionId, root, route: request.route }) || task.sessionId !== permit.owner.session) return reject("identity-mismatch");
+    const signed = permit.owner;
+    if (request.parentTaskId !== owner.taskId || owner.taskId !== task.id || signed.taskId !== task.id) return reject("permit-parent-changed");
+    if (signed.workspace !== task.workspaceKey || signed.root !== root) return reject("permit-workspace-changed");
+    if (signed.tab !== owner.target.tabId) return reject("permit-tab-changed");
+    if (signed.session !== owner.target.sessionId || signed.session !== task.sessionId) return reject("permit-session-changed");
+    const route = request.route;
+    if (signed.route.mainSessionId !== route.mainSessionId) return reject("thread-mismatch");
+    if (owner.target.cli !== route.cli || task.cli !== route.cli || signed.route.cli !== route.cli
+      || signed.route.model !== route.model || signed.route.thinking !== route.thinking) return reject("route-changed");
+    // Reconnecting Codex gives the current configuration a new opaque binding ID.
+    // A new batch can obtain a fresh permit from its own native main turn.
+    if (signed.route.configId !== route.configId) return reject(renewForNewBatch && route.cli === "codex" ? "permit-binding-changed" : "route-changed");
     const pending = selectParallelReviewItems(previewCloneReviewItems(snapshot), snapshot.seenAttempts);
     let runs: readonly TaskRunRecord[] | undefined;
     for (const [index, event] of request.events.entries()) {
@@ -252,20 +330,28 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     }
     const rows = reviewDeliveries(request, task, permit);
     const checks = task.loopPlusAcceptancePlan?.checks ?? [];
-    const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS.flatMap(group => group.checks.map(name => ({
+    const criteria = getLoopPlusDefaultAcceptanceCheckNames(rows[0]?.policyVersion ?? 1).map(name => ({
       id: name.replace(/ /gu, "-"),
-      text: rows[0]?.policyVersion === 3 ? DEFAULT_ACCEPTANCE_CHECK_LABELS[name] : group.guidance,
-    })));
+      text: resolveLoopPlusAcceptanceCheckLabel(name) ?? name,
+    }));
     for (const item of LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS.filter(def => checks.includes(def.key))) {
       criteria.push({ id: item.key, text: item.key === "other" ? reviewText(task.loopPlusAcceptancePlan!.otherText, 8192) : item.promptRule ?? item.label });
     }
     const materials: CloneReviewMaterial[] = [];
     const reads: EvidenceFiles = new Map();
+    const readable = new Map<string, Set<string>>();
     for (const [i, row] of rows.entries()) {
       if (!row || request.signal.aborted || permits.get(task.id) !== permit) return false;
       const event = request.events[i];
-      const recorded = task.subTasks?.find(subtask => subtask.id === event.subtaskId)?.communicationFile;
+      const subtask = task.subTasks?.find(subtask => subtask.id === event.subtaskId);
+      const recorded = subtask?.communicationFile;
       const reportPath = recorded && reviewRelativePath(communicationRoot(task.id), recorded);
+      const paths = new Set<string>();
+      for (const declared of subtask?.writeFiles ?? []) {
+        const path = reviewRelativePath(root, declared);
+        if (path) paths.add(path);
+      }
+      readable.set(event.eventId, paths);
       const evidence: CloneReviewMaterial["evidence"][number][] = [
         { id: "dispatch", kind: "delivery", text: row.brief || event.subtaskId },
         reportPath ? { id: "delivery-report", kind: "delivery", text: reportPath }
@@ -280,17 +366,30 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
             evidence.push({ id: "delivery-report-truncated-unavailable", kind: "delivery",
               text: "报告正文未完整提供，无法核对省略部分的证据引用。" });
           }
-          const sourceEvidence = reportedWorkspacePaths(report, root);
+          const sourceEvidence = reportedWorkspacePaths(report, root, communicationRoot(task.id), reportPath, subtask?.writeFiles ?? []);
+          for (const path of sourceEvidence.readable) paths.add(path);
           for (const [index, path] of sourceEvidence.paths.entries()) {
             if (request.signal.aborted || permits.get(task.id) !== permit) return false;
-            const file = await readEventFile(reads, event.eventId, root, path);
-            evidence.push({ id: file ? `reported-source-${index + 1}` : `reported-source-unavailable-${index + 1}`, kind: "delivery",
-              text: file ? `${path}\n${file.text}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
+            const file = await readEventFile(reads, root, path);
+            const content = file && file !== "missing" ? file.text : undefined;
+            if (content === undefined && !sourceEvidence.exactPaths.has(path)) {
+              evidence.push({ id: `reported-reference-${index + 1}`, kind: "delivery",
+                text: `${path}\n报告提及此相对路径，${file === "missing" ? "本工作区中未找到" : "宿主未能读取其内容"}。请结合实际交付说明该引用的作用。` });
+            } else {
+              evidence.push({ id: content !== undefined ? `reported-source-${index + 1}` : `reported-source-unavailable-${index + 1}`, kind: "delivery",
+                text: content !== undefined ? `${path}\n${content}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
+            }
           }
+          if (sourceEvidence.external) evidence.push({ id: "reported-reference-external", kind: "delivery",
+            text: `报告中有 ${sourceEvidence.external} 个工作区以外的路径。宿主只提供本任务已获准的冻结证据。` });
+          if (sourceEvidence.restrictedReferences) evidence.push({ id: "reported-reference-restricted", kind: "delivery",
+            text: `报告中提及 ${sourceEvidence.restrictedReferences} 个受文件读取规则限制的路径。请根据本项已提供的材料说明其与交付的关系。` });
           if (sourceEvidence.omitted) evidence.push({ id: "reported-source-limit", kind: "delivery",
             text: `报告另引用了 ${sourceEvidence.omitted} 个工作区文件，超过单项最多读取 ${MAX_REPORTED_PATHS} 个的限制，请记录未读取证据缺口。` });
+          if (sourceEvidence.omittedReferences) evidence.push({ id: "reported-reference-limit", kind: "delivery",
+            text: `本事件已达到 ${MAX_REPORTED_PATHS} 个文件的读取上限，报告另提及 ${sourceEvidence.omittedReferences} 个路径未读取。请核对其与交付的关系。` });
           if (sourceEvidence.unavailable) evidence.push({ id: "reported-source-unavailable", kind: "delivery",
-            text: `报告另引用了 ${sourceEvidence.unavailable} 个工作区路径，受保护路径或路径格式限制而未纳入冻结材料；如相关内容影响本轮结论，必须按缺少证据处理。` });
+            text: `报告另引用了 ${sourceEvidence.unavailable} 个工作区路径，未附文件预览。请按派发要求判断其与交付的关系。` });
         } else {
           evidence.push({ id: "delivery-report-content-unavailable", kind: "delivery",
             text: "沟通报告缺失、超限或不可读取，请记录证据缺口。" });
@@ -300,20 +399,13 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       if (row.previous) evidence.push({ id: "prior-reviews", kind: "delivery", text: reviewText(row.previous, 4096) });
       // Each three-event session shares the 192 KiB freeze budget. Reserve room
       // for an explicit gap even when a single report cites several large files.
-      let remaining = 64 * 1024 - 256 - criteria.reduce((n, item) => n + Buffer.byteLength(item.text), 0);
-      const bounded = evidence.filter(item => {
-        const bytes = Buffer.byteLength(item.text);
-        if (bytes > remaining) return false;
-        remaining -= bytes;
-        return true;
-      });
-      if (bounded.length !== evidence.length) bounded.push({ id: "material-budget-unavailable", kind: "delivery",
-        text: "部分材料超过本事件的输入预算，证据不完整。" });
+      const budget = 64 * 1024 - 256 - criteria.reduce((n, item) => n + Buffer.byteLength(item.text), 0);
+      const bounded = fitReviewSources(evidence, budget);
       materials.push({ event, criteria, evidence: bounded, reportPolicyVersion: row.policyVersion, priorAcceptanceFailures: row.priorFailures });
     }
     if (request.signal.aborted || permits.get(task.id) !== permit) return false;
     const approval = { parentTaskId: task.id, route: request.route, snapshot: { id: randomUUID(), materials } };
-    frozen.set(request.signal, { request, permit, approval, reads });
+    frozen.set(request.signal, { request, permit, approval, reads, readable });
     return true;
   }
 
@@ -332,8 +424,9 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
         ? material.evidence.find(item => item.id === "delivery-report-content")?.text ?? "报告缺失或不可读取。"
         : "本项冻结材料中缺失该报告。";
     }
-    const entry = cached.reads.get(join(root, path));
-    return entry?.eventIds.has(eventId) ? entry.file?.text ?? "文件不可读取。" : "本项冻结材料中缺失该文件。";
+    if (!cached.readable.get(eventId)?.has(path)) return "本项材料中缺失该文件引用。";
+    const file = await readEventFile(cached.reads, root, path);
+    return file && file !== "missing" ? file.text : "文件缺失或不可读取。";
   }
 
   return { issue, readEvidence, sameGrant, hasPermit: (taskId: string) => permits.has(taskId), observeCompletion, observeVersion, readApprovedMaterial, revoke: (taskId: string) => permits.delete(taskId) };

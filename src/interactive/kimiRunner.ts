@@ -10,10 +10,10 @@ import { killProcessTree, resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { createProcessTerminationController } from "../cli/processTermination";
 import { AcpRequestBroker } from "./acpRequestBroker";
+import { AcpTurnOutputState } from "./acpTurnOutputState";
 import { KimiReplayStream } from "./kimiReplayStream";
 import { getKimiCodeConfigRevision } from "../config/kimiCodeConfig";
 import {
-  acceptKimiIncrementalText,
   assertAdvertisedKimiModel,
   assertAdvertisedKimiThinking,
   boundKimiDiagnostic,
@@ -203,11 +203,7 @@ export class KimiInteractiveRunner {
   private modeOptions: string[] = [];
   private currentModeId: string | null = null;
   private requestedThinkingMode: string | null = null;
-  private readonly textTracker = new Map<string, string>();
-  private readonly toolStates = new Map<string, KimiToolProjection>();
-  private lastTaskListSignature = "";
-  private readonly retiredMessageIds = new Set<string>();
-  private readonly retiredToolCallIds = new Set<string>();
+  private readonly turnOutput = new AcpTurnOutputState<KimiToolProjection>();
   private stderrTextBuffer = "";
   private childEnv: NodeJS.ProcessEnv = {};
   private readonly configRevision: number;
@@ -717,15 +713,7 @@ export class KimiInteractiveRunner {
     this.settledHandlers = null;
     this.settledReplayStream?.finish();
     this.settledReplayStream = null;
-    for (const messageId of this.textTracker.keys()) {
-      this.retiredMessageIds.add(messageId);
-    }
-    for (const toolCallId of this.toolStates.keys()) {
-      this.retiredToolCallIds.add(toolCallId);
-    }
-    this.textTracker.clear();
-    this.toolStates.clear();
-    this.lastTaskListSignature = "";
+    this.turnOutput.beginTurn();
     this.turnEpoch += 1;
     this.activeTurnEpoch = this.turnEpoch;
     this.turnCancelled = false;
@@ -871,9 +859,7 @@ export class KimiInteractiveRunner {
       return;
     }
     if (update.type === "plan") {
-      const signature = JSON.stringify(update.items);
-      if (signature !== this.lastTaskListSignature) {
-        this.lastTaskListSignature = signature;
+      if (this.turnOutput.shouldEmitTaskList(update.items)) {
         handlers.onTaskListUpdate?.(update.items);
       }
       return;
@@ -907,10 +893,7 @@ export class KimiInteractiveRunner {
 
   private acceptTurnText(messageId: string, text: string): string | null {
     const key = messageId || `turn:${this.activeTurnEpoch}`;
-    if (this.retiredMessageIds.has(key)) {
-      return null;
-    }
-    return acceptKimiIncrementalText(this.textTracker, key, text);
+    return this.turnOutput.acceptText(key, text);
   }
 
   private emitTool(
@@ -924,15 +907,11 @@ export class KimiInteractiveRunner {
       contentText: string;
     },
   ): void {
-    if (this.retiredToolCallIds.has(update.toolCallId)) {
+    const trace = this.turnOutput.projectTool(update, projectKimiToolUpdate);
+    if (!trace) {
       return;
     }
-    const projected = projectKimiToolUpdate(this.toolStates.get(update.toolCallId), update);
-    this.toolStates.set(update.toolCallId, projected.state);
-    if (!projected.trace) {
-      return;
-    }
-    handlers.onTrace?.(this.redactTrace(projected.trace), "tool-use", { toolCallId: update.toolCallId });
+    handlers.onTrace?.(this.redactTrace(trace), "tool-use", { toolCallId: update.toolCallId });
   }
 
   private async answerServerRequest(message: KimiJsonRpcMessage): Promise<void> {

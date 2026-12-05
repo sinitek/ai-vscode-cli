@@ -7,7 +7,7 @@ import {
 import { collectUnplannedRepairSplits, collectLoopPlusRepairRounds, collectLoopPlusSplitReviewIds, LOOP_PLUS_COLD_SPLIT_REPAIR_ROUND, type LoopPlusRecoveredSplitDecision, collectLoopPlusReviewHistory, readLoopPlusRepairParts, requiresLoopPlusRepairSplit, type LoopPlusRepairPart } from "./loopPlusRepairAnalysis";
 import { readLoopPlusDependsOn } from "./loopPlusDependencies";
 import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "./loopPlusAcceptancePlan";
 import {
   deriveLoopPlusAcceptanceItemPassed,
   getLoopPlusAdditionalAcceptanceCriteria,
@@ -1940,8 +1940,9 @@ function readSeenAttempts(value: unknown): LoopPlusSeenAttempt[] {
         || !acceptancePlanResults
         || !sameAcceptancePlanKeys(expectedAcceptancePlanKeys, acceptancePlanResults)
         || !checks
-        || checks.length !== LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
-        || !LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => checks.some((check) => check.name === name)))) {
+        || !getLoopPlusDefaultAcceptanceCheckNames(acceptancePolicyVersion).every((name) => checks.some((check) => check.name === name))
+        || checks.length !== getLoopPlusDefaultAcceptanceCheckNames(acceptancePolicyVersion).length
+        || checks.some((check) => !getLoopPlusDefaultAcceptanceCheckNames(acceptancePolicyVersion).includes(check.name)))) {
       invalidSnapshot(`seenAttempts[${index}].reviewEvidence`);
     }
     const subtaskId = readRequiredId(item.subtaskId, `seenAttempts[${index}]`);
@@ -2009,30 +2010,37 @@ function validateAttemptGraph(input: {
     }
     acceptedRunning.push(record);
   }
-  const placed = new Map<string, { subtaskId: string; kind: LoopPlusAttemptDisposition }>();
+  const seenById = new Map<string, LoopPlusSeenAttempt>();
+  for (const seen of input.seenAttempts) {
+    if (seenById.has(seen.attemptId)) {
+      invalidSnapshot("seenAttempts");
+    }
+    seenById.set(seen.attemptId, seen);
+  }
+  const placed = new Map<string, { subtaskId: string; kind: LoopPlusAttemptDisposition; execution?: LoopPlusExecutionRecord }>();
   for (const record of input.running) {
-    placeAttempt(placed, record.attemptId, record.subtaskId, "open");
+    placeAttempt(placed, record.attemptId, record.subtaskId, "open", record);
   }
   for (const record of input.pending) {
-    placeAttempt(placed, record.attemptId, record.subtaskId, "open");
+    placeAttempt(placed, record.attemptId, record.subtaskId, "open", record);
   }
   for (const item of input.reportQueue ?? []) {
     placeAttempt(placed, item.attemptId, item.subtaskId, "finished");
-    const seen = input.seenAttempts.find((entry) => entry.attemptId === item.attemptId);
+    const seen = seenById.get(item.attemptId);
     if (item.outcome !== "completed" || seen?.requiresAcceptance !== false || seen.outcome !== item.outcome) {
       invalidSnapshot("reportQueue");
     }
   }
   for (const item of input.reviewQueue) {
     if (item.outcome === "completed"
-      && input.seenAttempts.some((seen) => seen.attemptId === item.attemptId && seen.requiresAcceptance === false)) {
+      && seenById.get(item.attemptId)?.requiresAcceptance === false) {
       invalidSnapshot("reviewQueue");
     }
     placeAttempt(placed, item.attemptId, item.subtaskId, "finished");
   }
   if (input.currentReview) {
     if (input.currentReview.outcome === "completed"
-      && input.seenAttempts.some((seen) => seen.attemptId === input.currentReview?.attemptId && seen.requiresAcceptance === false)) {
+      && seenById.get(input.currentReview.attemptId)?.requiresAcceptance === false) {
       invalidSnapshot("currentReview");
     }
     placeAttempt(placed, input.currentReview.attemptId, input.currentReview.subtaskId, "finished");
@@ -2044,12 +2052,7 @@ function validateAttemptGraph(input: {
     }
     unreviewedSubtasks.add(actual.subtaskId);
   }
-  const seenIds = new Set<string>();
   for (const seen of input.seenAttempts) {
-    if (seenIds.has(seen.attemptId)) {
-      invalidSnapshot("seenAttempts");
-    }
-    seenIds.add(seen.attemptId);
     const actual = placed.get(seen.attemptId);
     if (isSettledLoopPlusAttempt(seen.disposition)) {
       if (actual) {
@@ -2063,7 +2066,7 @@ function validateAttemptGraph(input: {
     if (!actual || actual.kind !== seen.disposition || actual.subtaskId !== seen.subtaskId) {
       invalidSnapshot("seenAttempts");
     }
-    const execution = input.running.concat(input.pending).find((item) => item.attemptId === seen.attemptId);
+    const execution = actual.execution;
     if (execution) {
       if ((execution.requiresAcceptance !== false) !== (seen.requiresAcceptance !== false)) {
         invalidSnapshot("requiresAcceptance");
@@ -2074,7 +2077,7 @@ function validateAttemptGraph(input: {
     }
   }
   for (const attemptId of placed.keys()) {
-    if (!seenIds.has(attemptId)) {
+    if (!seenById.has(attemptId)) {
       invalidSnapshot("seenAttempts");
     }
   }
@@ -2101,15 +2104,16 @@ function validateAttemptGraph(input: {
 }
 
 function placeAttempt(
-  placed: Map<string, { subtaskId: string; kind: LoopPlusAttemptDisposition }>,
+  placed: Map<string, { subtaskId: string; kind: LoopPlusAttemptDisposition; execution?: LoopPlusExecutionRecord }>,
   attemptId: string,
   subtaskId: string,
   kind: LoopPlusAttemptDisposition,
+  execution?: LoopPlusExecutionRecord,
 ): void {
   if (placed.has(attemptId)) {
     invalidSnapshot("attemptId");
   }
-  placed.set(attemptId, { subtaskId, kind });
+  placed.set(attemptId, { subtaskId, kind, execution });
 }
 
 function readWriteFiles(value: unknown, field: string): string[] {
@@ -2755,8 +2759,8 @@ function acceptanceByEvent(
       || verdict.acceptance !== "failed" && verdict.repairGuidance
         && !usesLoopPlusAcceptanceCriteria(policyVersion)
       || usesLoopPlusAcceptanceCriteria(policyVersion) && verdict.acceptance !== "cancelled"
-        && (!checks || checks.length !== LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
-          || !LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every((name) => checks.some((check) => check.name === name)))) return null;
+        && (!checks || checks.length !== getLoopPlusDefaultAcceptanceCheckNames(policyVersion).length
+          || !getLoopPlusDefaultAcceptanceCheckNames(policyVersion).every((name) => checks.some((check) => check.name === name)))) return null;
     const recorded = classifyLoopPlusFailedExecutionAcceptance({
       stage: "scheduler_submission",
       policyVersion,

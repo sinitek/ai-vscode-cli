@@ -523,7 +523,7 @@ test("caps pending activity lines at 64 KiB and keeps long-line activity classes
   });
 });
 
-test("selects the current export assistant and rejects ambiguous transcripts", () => {
+test("selects the current export assistant and rejects ambiguous transcripts", (context) => {
   assert.equal(parseOpenCodeExportStdout("not-json"), null);
   assert.equal(parseOpenCodeExportStdout("{"), null);
   assert.equal(parseOpenCodeExportStdout('prefix {"info":{}}'), null);
@@ -584,4 +584,105 @@ test("selects the current export assistant and rejects ambiguous transcripts", (
   }), ["msg_syn"]);
   assert.equal(syntheticStop?.finalText, "synth");
   assert.equal(syntheticStop?.hasStructuredFinalAnswer, true);
+});
+
+test("feeds selected export records directly through the same final-answer rules as JSONL", () => {
+  const equivalentCases: Array<{
+    name: string;
+    message: Record<string, unknown>;
+    messageIds?: string[];
+    jsonl: string[];
+  }> = [
+    {
+      name: "different part and message ids",
+      message: {
+        info: { role: "assistant", id: "msg_message", finish: "stop" },
+        parts: [
+          { type: "text", text: "<thinking>draft</thinking>Answer", messageID: "msg_part", time: { end: 10 } },
+          { type: "step-finish", reason: "stop", messageID: "msg_message" },
+        ],
+      },
+      messageIds: ["msg_message"],
+      jsonl: [
+        JSON.stringify({ type: "text", sessionID: undefined, part: { type: "text", text: "<thinking>draft</thinking>Answer", messageID: "msg_part", time: { end: 10 }, sessionID: undefined } }),
+        JSON.stringify({ type: "step_finish", sessionID: undefined, part: { type: "step-finish", reason: "stop", messageID: "msg_message", sessionID: undefined } }),
+      ],
+    },
+    {
+      name: "tool calls suppress completed text",
+      message: {
+        info: { role: "assistant", id: "msg_tool", finish: "stop" },
+        parts: [
+          { type: "text", text: "Checking.", time: { end: 11 } },
+          { type: "tool", tool: "bash", state: { status: "completed" } },
+          { type: "step-finish", reason: "tool-calls" },
+          { type: "step-finish", reason: "stop" },
+        ],
+      },
+      messageIds: ["msg_tool"],
+      jsonl: [
+        JSON.stringify({ type: "text", sessionID: undefined, part: { type: "text", text: "Checking.", time: { end: 11 }, messageID: "msg_tool", sessionID: undefined } }),
+        JSON.stringify({ type: "tool_use", sessionID: undefined, part: { type: "tool", tool: "bash", state: { status: "completed" }, messageID: "msg_tool", sessionID: undefined } }),
+        JSON.stringify({ type: "step_finish", sessionID: undefined, part: { type: "step-finish", reason: "tool-calls", messageID: "msg_tool", sessionID: undefined } }),
+        JSON.stringify({ type: "step_finish", sessionID: undefined, part: { type: "step-finish", reason: "stop", messageID: "msg_tool", sessionID: undefined } }),
+      ],
+    },
+    {
+      name: "message finish synthesizes a stop",
+      message: {
+        info: { role: "assistant", id: "msg_synthetic", sessionID: "ses_export", finish: "stop" },
+        parts: [{ type: "text", text: "Synthesized.", messageID: "msg_synthetic", time: { end: 12 } }],
+      },
+      messageIds: ["msg_synthetic"],
+      jsonl: [
+        JSON.stringify({ type: "text", sessionID: "ses_export", part: { type: "text", text: "Synthesized.", messageID: "msg_synthetic", time: { end: 12 }, sessionID: "ses_export" } }),
+        JSON.stringify({ type: "step_finish", sessionID: "ses_export", part: { type: "step-finish", reason: "stop", messageID: "msg_synthetic", sessionID: "ses_export" } }),
+      ],
+    },
+  ];
+
+  for (const entry of equivalentCases) {
+    const exportOutput = parseOpenCodeExportStdout(JSON.stringify({ messages: [entry.message] }), entry.messageIds);
+    const jsonlOutput = parseOpenCodeRunOutput(entry.jsonl.join("\n"), "");
+    assert.deepEqual(exportOutput, jsonlOutput, entry.name);
+  }
+
+  const emptyOrAmbiguous = parseOpenCodeExportStdout(JSON.stringify({
+    messages: [
+      assistantExportMessage("msg_first", "First", "stop"),
+      assistantExportMessage("msg_second", "Second", "stop"),
+    ],
+  }));
+  assert.deepEqual(emptyOrAmbiguous, {
+    finalText: null,
+    errorText: null,
+    statusText: null,
+    hasStructuredFinalAnswer: false,
+  });
+
+  const largeAmbiguousExport = JSON.stringify({
+    messages: Array.from({ length: 1_500 }, (_, index) => assistantExportMessage(
+      `msg_history_${index}`,
+      `Historical reply ${index}`,
+      "stop",
+    )),
+  });
+  let mapWrites = 0;
+  const mapPrototype = Map.prototype as Map<unknown, unknown>;
+  const originalSet = mapPrototype.set;
+  mapPrototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+    mapWrites += 1;
+    return originalSet.call(this, key, value);
+  };
+  try {
+    assert.deepEqual(parseOpenCodeExportStdout(largeAmbiguousExport), {
+      finalText: null,
+      errorText: null,
+      statusText: null,
+      hasStructuredFinalAnswer: false,
+    });
+  } finally {
+    mapPrototype.set = originalSet;
+  }
+  assert.equal(mapWrites, 0, "an ambiguous export without message ids must not build an ID index");
 });

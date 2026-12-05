@@ -16,34 +16,40 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_PLAN_NAME = "新建方案";
 const LEGACY_DEFAULT_ACCEPTANCE_PLAN_NAME = "默认方案";
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES = [
   "dispatched work",
-  "contracts",
   "tests",
   "artifacts",
-  "unauthorized changes",
-  "omissions and regressions",
 ] as const;
 
 type DefaultCheckName = (typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number];
 
+export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
+  "dispatched work": "实现完整性",
+  tests: "测试验证",
+  artifacts: "产物可运行性",
+};
+
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
   {
-    label: "交付与范围",
-    checks: ["dispatched work", "unauthorized changes"],
-    guidance: "Inspect the actual delivery against this subtask's assigned requirements, not the whole parent goal. Missing work or unauthorized edits fail. Necessary supporting edits are not scope violations.",
+    label: DEFAULT_ACCEPTANCE_CHECK_LABELS["dispatched work"],
+    checks: ["dispatched work"],
+    guidance: "Inspect the actual delivery against this subtask's assigned requirements. Confirm that the requested functionality and deliverables are complete.",
   },
   {
-    label: "契约与回归",
-    checks: ["contracts", "omissions and regressions"],
-    guidance: "Check affected callers and relevant edge cases. A broken contract or regression blocks acceptance; a style preference, speculative risk or unrelated pre-existing issue alone does not.",
+    label: DEFAULT_ACCEPTANCE_CHECK_LABELS.tests,
+    checks: ["tests"],
+    guidance: "Use the smallest check that demonstrates the requested behavior, plus all user/project-required checks. Record the actual commands and results.",
   },
   {
-    label: "验证与运行",
-    checks: ["tests", "artifacts"],
-    guidance: "Use the smallest check that demonstrates the requested behavior, plus all user/project-required checks. Require actual startup evidence when startup is required or affected. A docs-only edit needs no launch just because the project runs; a changed entry point does. A passing test or build does not prove startup.",
+    label: DEFAULT_ACCEPTANCE_CHECK_LABELS.artifacts,
+    checks: ["artifacts"],
+    guidance: "Require actual startup evidence when startup is required or affected. For an inapplicable startup check, explain the scope and evidence.",
   },
-] as const satisfies ReadonlyArray<{ label: string; checks: readonly [DefaultCheckName, DefaultCheckName]; guidance: string }>;
+] as const satisfies ReadonlyArray<{ label: string; checks: readonly DefaultCheckName[]; guidance: string }>;
 
-export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
+const LEGACY_ACCEPTANCE_CHECKS = [
+  "dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions",
+] as const;
+const LEGACY_ACCEPTANCE_LABELS: Readonly<Record<(typeof LEGACY_ACCEPTANCE_CHECKS)[number], string>> = {
   "dispatched work": "实现完整性",
   contracts: "契约一致性",
   tests: "测试验证",
@@ -51,6 +57,16 @@ export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, 
   "unauthorized changes": "改动合理性",
   "omissions and regressions": "回归与边界检查",
 };
+
+export function getLoopPlusDefaultAcceptanceCheckNames(policyVersion = 4): readonly string[] {
+  return policyVersion >= 4 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES : LEGACY_ACCEPTANCE_CHECKS;
+}
+
+export function resolveLoopPlusAcceptanceCheckLabel(name: string): string | undefined {
+  return name in DEFAULT_ACCEPTANCE_CHECK_LABELS
+    ? DEFAULT_ACCEPTANCE_CHECK_LABELS[name as DefaultCheckName]
+    : LEGACY_ACCEPTANCE_LABELS[name as (typeof LEGACY_ACCEPTANCE_CHECKS)[number]];
+}
 
 export const LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS = [
   "maintainability",
@@ -473,14 +489,16 @@ export function isLoopPlusAcceptancePlanSnapshotEmpty(snapshot: LoopPlusAcceptan
  * 主模型提示词中的“附加验收要求”段落。固定基线检查项由调用方原样保留，
  * 本段落只追加用户勾选的审查项与有效的“其它”内容。
  */
-export function buildLoopPlusAcceptancePlanPromptLines(snapshot: LoopPlusAcceptancePlanSnapshot): string[] {
+export function buildLoopPlusAcceptancePlanPromptLines(snapshot: LoopPlusAcceptancePlanSnapshot, confirmingDelivery = true): string[] {
   const normalized = normalizeLoopPlusAcceptancePlanSnapshot(snapshot);
   if (isLoopPlusAcceptancePlanSnapshotEmpty(normalized)) {
     return [];
   }
   const lines: string[] = [
     `Additional acceptance reviews from the acceptance plan "${normalized.name}":`,
-    "The user selected these reviews in the acceptance plan confirmed when this task started. They are additive: they extend the acceptance checklist above for every non-cancelled event in this batch, and they never weaken it, never replace the scheduling protocol, and never authorize you to implement or repair the dispatched work yourself.",
+    confirmingDelivery
+      ? "The user selected these reviews in the acceptance plan confirmed when this task started. They are additive: they extend the acceptance checklist above for every non-cancelled event in this batch, and they never weaken it, never replace the scheduling protocol, and never authorize you to implement or repair the dispatched work yourself."
+      : "Verify the selected reviews as part of the task and summarize their actual results at closeout.",
     "For each selection below, state a conclusion backed by evidence from the code, the attempt report, or a check you chose to run, or state explicitly that it does not apply. An empty claim is not a conclusion.",
   ];
   const selectedDefinitions = listSelectedAcceptancePlanCheckDefinitions(normalized);
@@ -492,9 +510,9 @@ export function buildLoopPlusAcceptancePlanPromptLines(snapshot: LoopPlusAccepta
       lines.push(`- ${definition.promptRule}`);
     }
   }
-  if (selectedDefinitions.length > 0) {
+  if (confirmingDelivery && selectedDefinitions.length > 0) {
     lines.push(
-      "On accept and completed, include acceptancePlanResults for every selected review above. Exception: when all accept.reviews have acceptance=cancelled because the deliveries are no longer needed, omit acceptance and acceptancePlanResults and record the cancellation reasons instead. For all remaining cases include a result for every selected key: "
+      "When confirming a delivery, include acceptancePlanResults for every selected review above. Exception: when all accept.reviews have acceptance=cancelled because the deliveries are no longer needed, omit acceptance and acceptancePlanResults and record the cancellation reasons instead. For all remaining cases include a result for every selected key: "
       + selectedDefinitions.map((definition) => definition.key).join(", ")
       + ". Use any order. Unselected keys are ignored. Include a result even when a selected review is not applicable or evidence is unavailable. Each object is {\"key\":\"<key>\",\"passed\":true or false,\"reason\":\"evidence-backed explanation\"}. passed is true only when that review passes.",
     );
@@ -577,25 +595,31 @@ type AcceptanceFeedbackEntry = {
 };
 
 function groupDefaultAcceptanceFeedback(checks: readonly LoopPlusAcceptanceFeedbackCheck[]): AcceptanceFeedbackRow[] | null {
-  if (checks.length !== LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length) return null;
+  const names = checks.map(check => check.name);
+  const isCurrent = checks.length === LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
+    && LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every(name => names.includes(name));
+  const isLegacy = checks.length === LEGACY_ACCEPTANCE_CHECKS.length
+    && LEGACY_ACCEPTANCE_CHECKS.every(name => names.includes(name));
+  if (!isCurrent && !isLegacy) return null;
   const byName = new Map(checks.map((check) => [check.name, check]));
   const rows: AcceptanceFeedbackRow[] = [];
-  for (const group of LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS) {
+  const groups = isLegacy ? [
+    { label: "交付与范围", checks: ["dispatched work", "unauthorized changes"] as const },
+    { label: "契约与回归", checks: ["contracts", "omissions and regressions"] as const },
+    { label: "验证与运行", checks: ["tests", "artifacts"] as const },
+  ] : LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS;
+  for (const group of groups) {
     const members: AcceptanceFeedbackRow[] = [];
     for (const name of group.checks) {
       const check = byName.get(name);
       const reason = normalizeFeedbackReason(check?.detail);
       if (typeof check?.passed !== "boolean" || !reason) return null;
-      members.push({ content: DEFAULT_ACCEPTANCE_CHECK_LABELS[name], passed: check.passed, reason });
+      const label = resolveLoopPlusAcceptanceCheckLabel(name)!;
+      members.push({ content: label, passed: check.passed, reason });
     }
-    const [first, second] = members;
-    const mixed = first.passed !== second.passed;
-    if (mixed && first.passed) members.reverse();
-    const reason = !mixed && first.reason === second.reason ? first.reason : members.map((item) => {
-      const verdict = mixed ? (item.passed ? "通过" : "未通过") : "";
-      return `${item.content}${verdict}：${item.reason}`;
-    }).join(" / ");
-    rows.push({ content: group.label, passed: first.passed && second.passed, reason });
+    const passed = members.every((member) => member.passed);
+    const reason = members.map((member) => member.reason).join(" / ");
+    rows.push({ content: group.label, passed, reason });
   }
   return rows;
 }
@@ -724,8 +748,8 @@ export function buildLoopPlusLegacyRepairReport(input: {
   const reason = normalizeFeedbackReason(input.reason);
   if (reason) rows.push({ content: "本子任务未通过的原因", passed: false, reason });
   for (const check of input.checks ?? []) {
-    const label = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.find(name => name === check.name);
-    rows.push({ content: label ? DEFAULT_ACCEPTANCE_CHECK_LABELS[label] : normalizeFeedbackReason(check.name) ?? "基础检查",
+    const label = resolveLoopPlusAcceptanceCheckLabel(check.name);
+    rows.push({ content: label ?? normalizeFeedbackReason(check.name) ?? "基础检查",
       passed: check.passed, reason: normalizeFeedbackReason(check.detail) ?? "旧记录未保存检查详情。" });
   }
   const labels = new Map<string, string>(listLoopPlusAcceptancePlanFeedbackItems(input.snapshot).map(item => [item.key, item.label]));

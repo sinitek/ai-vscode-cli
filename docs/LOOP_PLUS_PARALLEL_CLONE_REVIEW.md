@@ -45,15 +45,15 @@
 
 工具设置中的「并行验收」开关默认开启。群聊在能力提示中说明当前 CLI 是否接入并行验收。并行验收从准备到回执确认统一显示「并行验收」。每个 reviewer 启动后，对应成员从「待验收」变为「并行验收」。普通验收、失败回退及旧版回执交给主任务复核时均显示「验收中」，仅在主任务验收请求实际启动后把该请求覆盖的冻结事件计为活动项。未启动的 reviewer、准备中的批次和回退后等待主任务启动的事件仍显示「待验收」。面板分别显示交付项数、已启动会话数和计划会话数。Reviewer 提示也明确标识「Loop+ 并行验收（独立 reviewer）」。回退详情包含涉及项数和原因码。
 
-Reviewer 创建只有一个入口：主任务针对当前冻结批次返回 `{"status":"parallel_review","reviewEventIds":[...]}`。宿主要求事件 ID 与冻结批次逐项同序后才一次性消费该授权并创建 reviewer。队列规划、普通 `accept` 或 `dispatch`、后台唤醒、继续执行和任务恢复均不创建 reviewer；恢复的冻结批次也要重新请求主任务决策。最多创建三个 reviewer，每个处理最多三个子任务。创建、启动或回执核验失败时，宿主把具体原因放进下一次主任务提示。主任务从尚待验收的事件中按原序领取最多四项，用 `accept` 提交。九项全部回退时，首轮只冻结前四项，余下五项与随后到达的新交付在同一队列等待。首轮提交后，宿主按最新队列和就绪条件重新选批，主任务可再次选择并行验收。任务恢复时先完成已冻结的普通批次。
+Reviewer 创建只有一个入口：主任务针对当前冻结批次返回 `{"status":"parallel_review","reviewEventIds":[...]}`。开启并行验收时，单项、新批和恢复批次均优先请求这项授权。宿主校验冻结事件的顺序，收到授权后启动 reviewer 并在后台打开对应的 🏥 验收标签。直接通过、判失败或收尾会触发协议纠正。用户明确撤销整批交付时可直接提交撤销结论。队列规划、普通 `accept` 或 `dispatch`、后台唤醒、继续执行和任务恢复均不创建 reviewer；恢复的冻结批次也要重新请求主任务决策。最多创建三个 reviewer，每个处理最多三个子任务。创建、启动或回执核验失败时，宿主把具体原因放进下一次主任务提示。主任务从尚待验收的事件中按原序领取最多四项，用 `accept` 提交。九项全部回退时，首轮只冻结前四项，余下五项与随后到达的新交付在同一队列等待。首轮提交后，宿主按最新队列和就绪条件重新选批，新批次有可独立核验的交付时重新请求 fork 授权。任务恢复时先完成已冻结的普通批次。
 
 1. 为每次审核生成不可混淆的 `reviewRunId`，并绑定 `parentTaskId`、`eventId`、`attemptId`、目标 CLI、配置档案快照和模型身份。
 2. 冻结审核输入：验收标准、交付说明、相关 diff/文件、已有测试结果和本轮要求。审核者只读同一冻结快照；不能仅依赖共享工作区路径，因为其他子任务可能仍在写入。
 3. 默认沿用主任务的 CLI、配置档案、模型和思考档位，创建不同 session ID 的独立会话。支持的路由必须来自普通主 Tab 的活动配置绑定；不能用全局默认档案替代任务路由。
-4. 路由、材料和冻结事件核实后，新并行批次最多九项，按冻结顺序均分给至多三个 reviewer，每个至多三项。并行正式报告批次先启动 reviewer，宿主提交报告后按剩余工作唤醒主任务。单项只占一个槽位。普通验收每轮最多四项。其它子任务可继续执行；其写入范围与待审文件冲突或未知时，由主任务处理。冷启动恢复时先按需接回原主会话，再核对冻结前缀或领取已有待审项。同一主 Tab 正在自动压缩时，宿主等待压缩结束并重新核对会话、配置和账号。macOS 上主会话与压缩都以解析后的 Codex 可执行文件路径识别连接。Codex 的绑定随主连接身份有效，批次由用户停止、宿主释放或实际运行结果结束。隔离种子启动与每次绑定刷新各允许 30 秒，发出原生 `thread/fork` 后单独等待最多 60 秒。Grok 的准入和 reviewer 执行各有 120 秒预算。真实身份变化、取消、超时、缺料仍会触发普通验收。当前批次按冻结顺序核对，晚到事件留给下一批。
+4. 路由、材料和冻结事件核实后，新并行批次最多九项，按冻结顺序均分给至多三个 reviewer，每个至多三项。并行正式报告批次先启动 reviewer，宿主提交报告后按剩余工作唤醒主任务。单项只占一个槽位。普通验收每轮最多四项。其它子任务可继续执行；其写入范围与待审文件冲突或未知时，由主任务处理。冷启动恢复时先按需接回原主会话，再核对冻结前缀或领取已有待审项。同一主 Tab 正在自动压缩时，宿主等待压缩结束，按运行中的主任务、工作区、标签 ID 和原生会话核对归属，再核对配置和账号。重建同 ID 的标签或刷新同一份已核验配置可继续使用原授权。macOS 上主会话与压缩都以解析后的 Codex 可执行文件路径识别连接。Codex 的绑定随主连接身份有效，批次由用户停止、宿主释放或实际运行结果结束。隔离种子启动和后台绑定预热各允许 30 秒。显式验收每次探测主会话绑定允许 120 秒。准入期间供应商信息暂不可读或探测超时时，宿主复核原任务与冻结前缀，并对同一路由最多再探测一次。`thread/fork` 单独等待最多 60 秒。Grok 的准入和 reviewer 执行各有 120 秒预算。真实身份变化、取消、超时、缺料仍会触发普通验收。当前批次按冻结顺序核对，晚到事件留给下一批。
 
-5. Reviewer 为每个事件填写一段 `buildReceipt <eventId>` 至 `endReceipt`。正式报告逐行填写结论与证据，原文中的引号和反斜杠可直接使用。宿主中继通过标准输入调用扩展自带的 `loopPlusReviewReceiptHelper.js`，由脚本绑定父任务、批次、快照、子任务和 attempt，按事件冻结的 V1/V2/V3 策略校验并生成 JSON。正式失败报告包含 `repairGuidance`，达到历史失败门槛时还包含 `repairAnalysis`。
-6. 回执缺失、重复、格式或字段错误时，中继只向该 reviewer 追加一次该事件的纠错请求，附上校验原因、字段模板和该事件已读取的证据。修复成功的回执可正常提交，再次失败的事件交给普通验收。同一 reviewer 和其他 reviewer 的有效报告按冻结顺序提交。旧式 JSON 中可独立解析且身份匹配的回执也逐项核验。
+5. Reviewer 在最终答复中为每个事件填写一段 `buildReceipt <eventId>` 至 `endReceipt`。正式报告逐行填写结论与证据，原文中的引号和反斜杠可直接使用。宿主中继通过标准输入调用扩展自带的 `loopPlusReviewReceiptHelper.js`，由脚本绑定父任务、批次、快照、子任务和 attempt，按事件冻结的 V1/V2/V3 策略校验并生成 JSON。正式失败报告包含 `repairGuidance`，达到历史失败门槛时还包含 `repairAnalysis`。
+6. 回执缺失、重复、格式或字段错误时，宿主记录该事件的校验原因，交给主任务验收。同一 reviewer 和其他 reviewer 的有效报告按冻结顺序提交。旧式 JSON 中可独立解析且身份匹配的回执也逐项核验。
 
 每个冻结事件归属一个 reviewer。正式失败报告按返工流程处理。原生会话启动失败或供应商未交付可用回复时，主任务接手该会话的待审事件。主会话在同一路由上运行期间，独立 reviewer 可以启动并提交回执。首次观察到共同路由或冻结快照失效（`stale`）即取消所有槽位，释放已打开及迟到的会话，按普通上限把队首交给主任务，其余事件保留在待验收队列。用户停止任务时撤销该批次。
 
@@ -75,13 +75,17 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 
 ## 与当前 Loop+ 调度的关系
 
-每个已通过会话身份与材料校验、开始处理交付的原生分叉，对应聊天面板中的一个 🚑 子任务标签。标签在后台创建，打开后显示本会话负责的交付和逐项回执核对进度。标签中的停止操作只释放对应的 reviewer，其余会话继续执行。会话关闭时宿主回收标签。面板重开从宿主取得仍在运行的标签；宿主重启后按持久化的冻结批次恢复，并沿正常准入流程为新分叉建立新标签。
+每个已通过会话身份与材料校验、开始处理交付的原生分叉，对应聊天面板中的一个 🏥 子任务标签。标签在后台创建，打开后显示本会话负责的交付和逐项回执核对进度。标签中的停止操作只释放对应的 reviewer，其余会话继续执行。会话关闭时宿主回收标签。面板重开从宿主取得仍在运行的标签；宿主重启后按持久化的冻结批次恢复，并沿正常准入流程为新分叉建立新标签。
 
-`LoopPlusScheduler` 用 `currentReview` 和有序 `reviewQueue` 管理待审项，用 `submitReviewBatch` 提交裁决。恢复后的冻结前缀重新准入，可独立验收的最新完成项进入 reviewer，未确认项及其未满足的依赖留给主审。原 Codex runner 或绑定上下文缺失时，宿主对同一批首项至多发起一次补充恢复，恢复后重新核对冻结前缀。已有普通主审请求和晚到事件遵守原顺序。Reviewer 各自持有只读会话，宿主直接保存有效的个人报告，主会话处理普通验收队列和后续编排。恢复时，宿主用匹配最新 attempt 的原生终态凭证重建材料许可；文件交付沿原工作区和声明的路径大小写读取，原记录或材料无法验证时保留回退原因。
+`LoopPlusScheduler` 用 `currentReview` 和有序 `reviewQueue` 管理待审项，用 `submitReviewBatch` 提交裁决。恢复后的冻结前缀重新准入，可独立验收的最新完成项进入 reviewer，未确认项及其未满足的依赖留给主审。原主会话的路由尚在预热时，宿主主动刷新。仍缺少 runner 或绑定上下文且尚未创建 reviewer 时，同一冻结批次至多补充恢复一次，并重新取得授权。群聊默认“继续”及排队的免验报告均可与 fork 授权并存。真实补充指令由主任务结合并行回执复核后再提交结论。已有普通主审请求和晚到事件遵守原顺序。Reviewer 各自持有只读会话，宿主直接保存有效的个人报告，主会话处理普通验收队列和后续编排。恢复时，宿主用匹配最新 attempt 的原生终态凭证重建材料许可；文件交付沿原工作区和声明的路径大小写读取，原记录或材料无法验证时保留回退原因。
 
-宿主以原主会话同一回合的原生结束记录和最终答复为依据，按该回合的验收方案签发材料许可。如果首次签发未成功，之后准入已核验主会话路由且冻结原因是 `permit-missing`，宿主会复用这次核验的绑定，对同一队首最多补签一次。补签前复核原任务、工作区、主 Tab、会话、runner、路由和验收方案。成功后用原请求重新冻结材料，分别交给 reviewer 和主审。补签失败时，普通验收接手受影响的交付。
+宿主以原主会话同一回合的原生结束记录和最终答复为依据，按该回合的验收方案签发材料许可。新批次缺少许可（`permit-missing`），或 Codex 在同一原生线程重连导致旧许可的连接绑定编号变化（`permit-binding-changed`）时，宿主用本轮原生主回合的授权重新核验、签发材料许可，再冻结原交付。每个队首最多签发一次。已冻结批次仍绑定原路由。补签前复核原任务、工作区、主 Tab、会话、runner、路由和验收方案。正常的延后签发使用本次准入核验的绑定，以 `permit-issue-requested`、`permitAttempt=0` 记录。绑定探测命中暂时性错误时，`binding-retry-requested` 与两次探测的实际原因记录在同一批次。成功后用原请求重新冻结材料，分别交给 reviewer 和主审。补签失败时，普通验收接手受影响的交付。
 
 并行验收依据本次执行报告、冻结文件内容、实际命令、退出码和输出判断测试覆盖。执行子任务与验收 reviewer 均不生成或核对交付文件摘要。旧报告中的摘要和校验和要求不带入续跑、返工或验收。权限和 CLI 路由验证使用的内部绑定摘要继续服务宿主身份及权限校验。
+
+宿主从本次沟通报告提取工作区文件引用。Markdown 链接和 Shell 代码块中的文件参数优先，包括带引号的路径与 `.gitignore`。报告明确定位的路径及报告中与派发清单匹配的具体文件同样优先。指回当前报告的链接复用已冻结的正文。每项预先附上至多 8 个工作区文件，单文件超过 24 KiB 时提供首尾节选。报告、原要求和检查项占用空间后，多份源码共同使用该事件的 64 KiB 预算。
+
+reviewer 在同一分叉中可提交 `readEvidence` 请求补读本事件的报告或报告引用、派发列明的工作区文件，以首次读取的内容为准。每项最多补读八个路径，每个文件读取至多 24 KiB。宿主按事件检查只读范围，保持文件大小、路径和内容检查。reviewer 在验收报告中解释判断依据。编译产物、临时目录和缺少预览等材料提示由 reviewer 判断是否影响交付。满足要求时通过，确认交付缺少必要证据时提交失败与返工指引，确实无法裁决时提交 `acceptance inconclusive` 及原因，仅该事件交主审。
 
 ## 核对依据与待验证项
 
@@ -95,7 +99,7 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 - 当前 Loop+ 审核状态机与提交边界：`src/loopPlusScheduler.ts`、`src/extensionHost/loopPlusOrchestration.ts`。
 - Claude、Kimi 与 ZCode 的 fork 能力本次按本机对应 CLI `--help` 核对；DSH 内部 subagent 能力按 `dsh --profile acp --dump-config` 中加载的 profile 组件核对。它们的具体参数/协议行为仍需在实际实现时对目标版本做无付费模型调用的协议测试。
 - Grok 的原生回归入口为 `src/test/extensionHost/loopPlusGrokReviewTransport.test.ts`。构建后将 `GROK_REVIEW_TEST_EXECUTABLE` 指向本机 Grok，运行 `node --test dist/test/extensionHost/loopPlusGrokReviewTransport.test.js`。本地供应商同时等到三个请求后才释放回执，并核对每路只有三项冻结输入。另在 macOS 的隔离扩展宿主使用 Grok 1.0.97 从群聊恢复九项待审交付，三个 reviewer 调用真实 Responses 供应商，主审使用固定答复验证 FIFO 提交与任务收口。
-- macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料，`CODEX_REVIEW_TEST_MODEL` 选择请求模型。`--single --queued` 覆盖绝对路径和临时目录的单项交付，`--broken-slot` 在双事件槽中让一项连续两次返回无效字段，核对普通验收只收到这一项，其余三项均保存正式报告。`--missing-evidence --queued` 要求交付测试命令、退出码和实际输出，但只提供文件状态；校验 reviewer 提交正式失败报告和返工指引，主任务只收到失败通知。`--queued --close-and-continue` 从群聊停任务、关主会话再继续，断言已保存全部报告且普通验收请求数为零。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 验证原主会话在真实自动压缩完成后启动 reviewer。
+- macOS 安装包验证在独立 HOME 中点击群聊「继续执行」。九项场景预置交付并控制主审答复，三个 reviewer 各自从真实供应商取回回执；另用 Java 原提示从主面板发起任务，主、子和 reviewer 均使用真实供应商。测试入口为 `scripts/fixtures/loop_plus_installed_review.cjs`，加 `--live-review` 使用配置的供应商审阅合成材料，`CODEX_REVIEW_TEST_MODEL` 选择请求模型。`--single --queued` 覆盖绝对路径和临时目录的单项交付，`--broken-slot` 在双事件槽中让一项返回无效字段，核对普通验收只收到这一项，其余三项均保存正式报告。`--missing-evidence --queued` 要求交付测试命令、退出码和实际输出，但只提供文件状态；校验 reviewer 提交正式失败报告和返工指引，主任务只收到失败通知。`--queued --close-and-continue` 从群聊停任务、关主会话再继续，断言已保存全部报告且普通验收请求数为零。`--queued --watchdog` 验证不点击继续、由巡检接回待验收队列；`--compact-before-review` 让主审授权回合跨过五分钟阈值，验证 fork 准入等待同一主会话完成原生压缩，随后九项交付在三个验收标签中完成。
 
 ## 本地诊断
 
@@ -103,13 +107,13 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 
 | 事件后缀 | 原因码和检查依据 |
 | --- | --- |
-| `permit` | 用同一 `permitRef` 关联原生主回合与准入批次。首次签发为 `permitAttempt=0`，一次补签为 `1`。`permitStep=binding` 记录绑定探测及可用的分段耗时。看 `permitStep=issue` 的 `reason` 确认签发结果，如 `permit-issued`、`permit-current`、`identity-lock-present`、`permit-native-final-missing` 或 `permit-capacity`。`eventRefs` 是受影响事件 ID 的短哈希，尚无候选交付时 `count=0`。 |
-| `admission` | `eligible` 表示路由、最新完结 attempt 及材料通过冻结检查。`disabled` 表示设置关闭，`unverified-cli` 表示 CLI 不支持，`unverified-route` 表示宿主未确认当前路由或隔离能力。`runner-unavailable`、`task-inactive` 和 `identity-mismatch` 细分准入复核失败。旧版的 `main-tab-busy` 表示主标签当时有调用在执行。`missing-snapshot` 表示读不到获准快照，`invalid-request` 表示冻结请求未通过结构检查。 |
+| `permit` | 用同一 `permitRef` 关联原生主回合与准入批次。首次签发为 `permitAttempt=0`，一次补签为 `1`。`permitStep=binding` 记录绑定探测及可用的分段耗时。看 `permitStep=issue` 的 `reason` 确认签发结果，如 `permit-issued`、`permit-current`、`identity-lock-present`、`permit-native-final-missing` 或 `permit-capacity`。`eventRefs` 是宿主进程内受影响事件的匿名引用，尚无候选交付时 `count=0`。 |
+| `admission` | `eligible` 表示路由、最新完结 attempt 及材料通过冻结检查。`disabled` 表示设置关闭，`unverified-cli` 表示 CLI 不支持，`unverified-route` 表示宿主未确认当前路由或隔离能力。核对主任务时，`permit-parent-changed`、`permit-tab-changed`、`permit-session-changed` 和 `permit-workspace-changed` 分别指出归属、标签、会话或工作区的变化。`thread-mismatch` 指向 CLI 原生线程，`route-changed` 指向运行配置。旧版同一阶段可能只记录 `identity-mismatch`。旧版的 `main-tab-busy` 表示主标签当时有调用在执行。`missing-snapshot` 表示读不到获准快照，`invalid-request` 表示冻结请求未通过结构检查。 |
 | `freeze` | `frozen` 表示宿主已保存本批有序前缀，并行批最多九项。`active-write-conflict` 表示活动 attempt 与本批已授权读取路径冲突或其写入范围不明，`missing-readonly-delivery` 表示只读 `general` attempt 没有可冻结的交付文本。`material-drift`、`material-limit`、`material-read-failed` 和 `material-conflict` 分别表示授权版本变化、材料超过限制、材料读取失败和验收方案冲突。日志只保存原因码，不包含路径、正文或异常消息。 |
 | `freeze` 的材料准入 | `completion-unobserved` 表示缺少匹配本次 attempt 的完成凭据。`material-declaration-invalid` 表示材料声明超出范围。工作区内绝对路径先转换成相对路径，再检查白名单；`.tmp` 和其下的临时路径只核对路径状态。 |
 | `start` | `opening` 表示开始尝试建立该槽位的隔离会话。`reviewer-started` 表示已取得隔离会话并开始消费审核响应流。 |
 | `receipt` | `verified` 表示通过回执核验。`startup-failed` 表示尝试打开隔离会话后未取得有效绑定。`invalid-receipt` 表示编码、结构、身份绑定或检查项核验失败。`receipt-json/count/identity/checks/evidence/ratings/verdict` 分别对应 JSON、项数、身份、检查、证据、分级或结论校验失败。正式个人报告字段、策略或返工诊断不合格时记录 `receipt-report`。`duplicate` 表示重复绑定的回执或复用的会话。`output-limit` 表示输出超过字节上限。 |
-| `receipt` 的单项纠错 | 用 `eventRef` 关联同一事件。首次错误为 `repairAttempt=0`，随后记录 `receipt-repair-requested`。纠错结果为 `repairAttempt=1` 和 `receipt-repair-succeeded` 或 `receipt-repair-exhausted`。字段错误可查看 `receiptField`，JSON 语法错误可查看 `receiptFormat.code` 及可定位的行列。脚本执行失败为 `receipt-helper-failed`，纠错请求供应商失败为 `receipt-repair-provider-failed`。 |
+| `receipt` 的单项纠错 | 用 `eventRef` 关联同一事件。宿主以 `repairAttempt=0` 记录首次错误。可归属的正式回执缺字段、格式错误或报告不合规时，原 reviewer 只收到待补正事件的冻结材料，每槽集中补正一次。日志记录 `receipt-repair-requested`，随后为 `receipt-repair-succeeded` 或 `receipt-repair-exhausted`，均为 `repairAttempt=1`。已验证的兄弟事件按原序提交。缺少事件、重复回执、归属冲突与 reviewer 明确无法裁决各自保留原因。细则错误通过 `receiptField` 和 `receiptFieldProblem` 区分字段缺失、判定词无效、依据为空。reviewer 明确无法裁决时，`receipt-evidence` 的 `receiptEvidenceGaps` 包含 `reviewer-inconclusive` 及本项已知预览缺口。补读请求以 `reviewer-read-requested` 记录事件匿名引用。JSON 语法错误可查看 `receiptFormat.code` 及可定位的行列。脚本执行失败为 `receipt-helper-failed`，纠错请求供应商失败为 `receipt-repair-provider-failed`。 |
 | `transport` 的供应商响应 | `provider-stream-ended` 表示流在完成事件前结束，`provider-stream-interrupted` 表示读取连接中断。`provider-stream-failed` 和 `provider-incomplete` 分别表示上游明确返回失败和未完成状态。 |
 | `late` | `late` 表示实际在取消、截止或会话结算后观察到响应数据。仅触发计时器不会产生此记录。 |
 | `main` | `reports-read` 的 `count` 为宿主本次读取的有效回执项数。`route-refresh-failed` 表示普通主 Tab 的绑定刷新失败，保留实际原因而不覆盖成笼统路由错误。回退记录使用实际失败原因。`stale` 表示最新 attempt、所有权、冻结前缀、路由或材料复查失效。`timeout` 表示达到时限，`cancelled` 表示取消信号，`capacity` 表示运行记录容量已满，`failed` 表示其它执行异常。 |
@@ -125,14 +129,16 @@ Kimi 的 CLI `kimi fork` 可能与 `session/resume` 组合，但宿主还需验�
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-live --fresh-live
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-event --broken-slot
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-recovery --recover-next-batch
+node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-scope --single --repair-scope --review-tabs
+node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-reconnect --repair-scope --reconnect-next-batch
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-permit --permit-recovery
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-active-main --active-main
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-tabs --review-tabs
 node scripts/fixtures/loop_plus_installed_review.cjs "$VSIX" .tmp/review-tab-stop --stop-review-tab
 ```
 
-用 `--review-tabs` 可在隔离的 VS Code 窗口核对三个后台 🚑 标签。脚本会打开其中一个，检查标签所列交付与该原生 Codex 会话实际收到的三项一致，并在九项验收结束后核对标签回收与主任务焦点。`--stop-review-tab` 通过同一界面停止选中的验收会话，检查其三项交付回到主任务，另外六项由各自的验收会话完成。
+用 `--review-tabs` 可在隔离的 VS Code 窗口核对三个后台 🏥 标签。脚本会打开其中一个，检查标签所列交付与该原生 Codex 会话实际收到的三项一致，并在九项验收结束后核对标签回收与主任务焦点。`--stop-review-tab` 通过同一界面停止选中的验收会话，检查其三项交付回到主任务，另外六项由各自的验收会话完成。
 
-在 macOS 上，`--permit-recovery` 用真实 VS Code 和 Codex 恢复四项交付，使用本地模拟供应商，并让首次绑定探测返回 `provider-unavailable`。夹具核对一次原主会话恢复、一次补签、两路 reviewer 分别保存报告、另两项由普通验收接手，以及关闭 debug 时的关联日志。
+在 macOS 上，`--permit-recovery` 用真实 VS Code 和 Codex 恢复四项交付，使用本地模拟供应商，并让首次绑定探测返回 `provider-unavailable`。夹具核对一次原主会话恢复、一次绑定重试、一次成功签发，以及两路 reviewer 分别保存报告、另两项由普通验收接手，以及关闭 debug 时的关联日志。
 
 将 `CODEX_REVIEW_TEST_EXECUTABLE` 设为原生 Codex 可执行文件路径。`--fresh-live` 从 VS Code 面板发起新任务，主任务、执行者和 reviewer 均调用已配置的 Responses 供应商，校验面板的并行验收状态、最终文件和每次验收的个人报告。`--recover-next-batch` 使用可控的模型答复，故意令第一批回执无效，核对同一任务仅将第一批交给普通验收，第二批重新启动 reviewer 并独立提交结论。

@@ -35,7 +35,7 @@ function submit(
   const queue = [snapshot.currentReview, ...snapshot.reviewQueue].filter((item) => item !== null);
   const verdicts = reviews.map((review) => {
     if (review.acceptance === "cancelled") {
-      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 3 as const };
+      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 4 as const };
     }
     const event = queue.find((item) => item.eventId === review.eventId);
     const failedExecution = event?.outcome === "failed" || event?.outcome === "stopped";
@@ -52,7 +52,7 @@ function submit(
     const effectiveFailure = failedExecution || failedCriterion !== undefined;
     return {
       ...review,
-      acceptancePolicyVersion: 3 as const,
+      acceptancePolicyVersion: 4 as const,
       acceptanceEvidenceVersion: 1 as const,
       checks,
       acceptancePlanResults: [],
@@ -696,12 +696,16 @@ test("restoring an older split snapshot closes its queued source integration", (
   legacy.seenAttempts.push({ subtaskId: "source", attemptId: "source-integration", disposition: "open",
     requiresAcceptance: true, acceptanceGate: true, repairOfAttemptId: source.attemptId, dependsOn: children });
   legacy.pending.push(runningSource);
+  const inconsistent = JSON.parse(JSON.stringify(legacy));
+  inconsistent.pending.at(-1).dependsOn = children.slice().reverse();
+  assert.throws(() => createLoopPlusScheduler({ snapshot: inconsistent }), /snapshot: dependsOn/);
   const restored = createLoopPlusScheduler({ snapshot: legacy }).snapshot();
   assert.ok(restored.seq > legacy.seq);
   assert.deepEqual(restored.seenAttempts.find(item => item.attemptId === "source-1")?.splitInto, children);
   assert.equal(restored.seenAttempts.find(item => item.attemptId === "source-integration")?.disposition, "closed");
   assert.equal(restored.pending.some(item => item.subtaskId === "source"), false);
   assert.deepEqual([...restored.running, ...restored.pending].map(item => item.subtaskId), children);
+  assert.deepEqual(createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(restored)) }).snapshot(), restored);
 });
 
 test("a split successor remains blocked through a nested split until every leaf passes", () => {
@@ -759,4 +763,103 @@ test("a split successor remains blocked through a nested split until every leaf 
   assert.equal([...scheduler.snapshot().running, ...promoted].some(item => item.subtaskId === "consumer"), true);
   assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "consumer"), false);
   assert.equal(scheduler.snapshot().seenAttempts.some(item => item.subtaskId === "source" && item.acceptanceGate), false);
+});
+
+function mixedAttemptSnapshot() {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch([task("history-a"), task("history-b")]);
+  for (const id of ["history-a", "history-b"]) {
+    scheduler.finish({ ...task(id), outcome: "completed" });
+    assert.ok(submit(scheduler, [event(id)]).ok);
+  }
+  scheduler.dispatch([
+    task("current"), task("queued"), task("report", "report-1", [], false),
+    task("running", "running-1", ["history-a", "history-b"]), task("sibling"),
+    task("pending", "pending-1", ["running", "sibling"], false),
+  ]);
+  for (const id of ["current", "queued", "report"]) scheduler.finish({ ...task(id), outcome: "completed" });
+  return scheduler.snapshot();
+}
+
+test("restores mixed queue positions and history by attempt identity across repeated JSON round trips", () => {
+  const snapshot = mixedAttemptSnapshot();
+  assert.deepEqual(snapshot.running.map(item => item.subtaskId), ["running", "sibling"]);
+  assert.deepEqual(snapshot.pending.map(item => item.subtaskId), ["pending"]);
+  assert.deepEqual(snapshot.reportQueue?.map(item => item.subtaskId), ["report"]);
+  assert.deepEqual(snapshot.reviewQueue.map(item => item.subtaskId), ["queued"]);
+  assert.equal(snapshot.currentReview?.subtaskId, "current");
+  // History order need not match queue order, and an older attempt of an active subtask stays settled.
+  snapshot.seenAttempts.unshift({ subtaskId: "report", attemptId: "report-old", disposition: "closed" });
+  snapshot.seenAttempts.reverse();
+  const restored = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(snapshot)) });
+  assert.deepEqual(restored.snapshot(), snapshot);
+  assert.deepEqual(createLoopPlusScheduler({ snapshot: restored.snapshot() }).snapshot(), snapshot);
+
+  const legacy = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+  delete legacy.reportQueue;
+  legacy.seenAttempts = legacy.seenAttempts.filter(item => item.attemptId !== "report-1");
+  for (const execution of [...legacy.running, ...legacy.pending]) {
+    delete execution.requiresAcceptance;
+    delete execution.dependsOn;
+  }
+  for (const seen of legacy.seenAttempts) {
+    delete seen.requiresAcceptance;
+    delete seen.dependsOn;
+  }
+  // Explicit true and an omitted requiresAcceptance both mean acceptance is required.
+  legacy.running[0].requiresAcceptance = true;
+  const normalized = createLoopPlusScheduler({ snapshot: legacy }).snapshot();
+  assert.deepEqual(createLoopPlusScheduler({ snapshot: normalized }).snapshot(), normalized);
+
+  for (const position of ["currentReview", "reviewQueue"] as const) {
+    const failed = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+    const item = position === "currentReview" ? failed.currentReview! : failed.reviewQueue[0];
+    item.outcome = "failed";
+    const seen = failed.seenAttempts.find(row => row.attemptId === item.attemptId)!;
+    seen.requiresAcceptance = false;
+    seen.outcome = "failed";
+    assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot: failed }));
+  }
+});
+
+test("rejects duplicate, orphaned and mismatched attempt associations with their field diagnostics", () => {
+  type Snapshot = ReturnType<typeof mixedAttemptSnapshot>;
+  const cases: Array<[string, (snapshot: Snapshot) => void]> = [
+    ["seenAttempts", s => { s.seenAttempts.push({ ...s.seenAttempts[0] }); }],
+    ["attemptId", s => { s.pending.push({ ...s.running[0], state: "pending" }); }],
+    ["attemptId", s => { s.reviewQueue.push({ ...s.currentReview! }); }],
+    ["active_subtask", s => {
+      const seen = s.seenAttempts.find(row => row.attemptId === "pending-1")!;
+      seen.subtaskId = "running";
+      delete seen.dependsOn;
+      s.pending[0].subtaskId = "running";
+      delete s.pending[0].dependsOn;
+    }],
+    ["seenAttempts", s => { s.running = []; }],
+    ["seenAttempts", s => { s.pending = []; }],
+    ["seenAttempts", s => { s.reviewQueue = []; }],
+    ["seenAttempts", s => { s.currentReview = null; }],
+    ["seenAttempts", s => { delete s.reportQueue; }],
+    ["seenAttempts", s => { s.seenAttempts = s.seenAttempts.filter(row => row.attemptId !== "running-1"); }],
+    ["seenAttempts", s => { s.running[0].subtaskId = "wrong"; }],
+    ["seenAttempts", s => { s.seenAttempts.find(row => row.attemptId === "queued-1")!.subtaskId = "wrong"; }],
+    ["seenAttempts", s => { s.seenAttempts.find(row => row.attemptId === "report-1")!.disposition = "reported"; }],
+    ["reportQueue", s => { s.seenAttempts = s.seenAttempts.filter(row => row.attemptId !== "report-1"); }],
+    ["reportQueue", s => { s.seenAttempts.find(row => row.attemptId === "report-1")!.outcome = "failed"; }],
+    ["reportQueue", s => { delete s.seenAttempts.find(row => row.attemptId === "report-1")!.requiresAcceptance; }],
+    ["reportQueue", s => { s.reportQueue![0].outcome = "failed"; }],
+    ["currentReview", s => { s.seenAttempts.find(row => row.attemptId === "current-1")!.requiresAcceptance = false; }],
+    ["reviewQueue", s => { s.seenAttempts.find(row => row.attemptId === "queued-1")!.requiresAcceptance = false; }],
+    ["requiresAcceptance", s => { s.running[0].requiresAcceptance = false; }],
+    ["requiresAcceptance", s => { delete s.pending[0].requiresAcceptance; }],
+    ["dependsOn", s => { s.running[0].dependsOn!.reverse(); }],
+    ["dependsOn", s => { s.pending[0].dependsOn!.reverse(); }],
+  ];
+  for (const [field, mutate] of cases) {
+    const snapshot = mixedAttemptSnapshot();
+    mutate(snapshot);
+    assert.throws(() => createLoopPlusScheduler({ snapshot }), {
+      message: `Invalid Loop+ scheduler snapshot: ${field}`,
+    });
+  }
 });

@@ -25,12 +25,13 @@ export function buildLoopBatchProgressPatch(
   estimate: number | undefined,
   delivery: LoopBatchDelivery,
   seenRequirementCount: number | undefined,
+  allowScopeRecalibration = true,
 ): Partial<LoopTaskRecord> {
   const candidate = normalizeLoopProgressPercent(estimate);
   if (candidate === undefined || candidate === 100) return {};
   const baseline = task.loopProgressRequirementCount;
   const firstBaseline = baseline === undefined && seenRequirementCount !== undefined;
-  const expandedScope = delivery === "all" && baseline !== undefined
+  const expandedScope = allowScopeRecalibration && delivery === "all" && baseline !== undefined
     && seenRequirementCount !== undefined && seenRequirementCount > baseline;
   const patch: Partial<LoopTaskRecord> = firstBaseline || expandedScope
     ? { loopProgressRequirementCount: seenRequirementCount } : {};

@@ -32,6 +32,7 @@ for (const protocol of ["responses", "responses-sse"] as const) {
     const read = () => responseText(binding, "fixture", "low", new AbortController().signal, undefined,
       (reason, detail) => diagnostics.record("transport", reason, 1, 1, 1, undefined, { ...detail, providerCall: ++providerCall }));
     for (output of [[message()], [message(null)], [final], [reasoning, progress, final],
+      [message(null, privateText), final], [progress, message(undefined, privateText), reasoning, final],
       [progress, reasoning, progress, { ...final, content: [{ type: "output_text", text: "re" }, { type: "output_text", text: "view" }] }]]) {
       assert.equal(await read(), "review");
     }
@@ -42,7 +43,9 @@ for (const protocol of ["responses", "responses-sse"] as const) {
       [[final, final], "provider-message-count"],
       [[progress, message()], "provider-message-count"],
       [[final, progress], "provider-message-phase-invalid"],
-      [[message(null), final], "provider-message-phase-invalid"],
+      [[message(), message()], "provider-message-count"],
+      [[final, message()], "provider-message-phase-invalid"],
+      [[{ ...message(null), status: "in_progress" }, final], "provider-message-invalid"],
       [[message(privateText), final], "provider-message-phase-invalid"],
       [[{ ...progress, role: "user" }, final], "provider-message-invalid"],
       [[{ ...progress, status: "in_progress" }, final], "provider-message-invalid"],

@@ -1,7 +1,7 @@
 import { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
 import { randomUUID } from "node:crypto";
 import { resolveCodexReviewProvider } from "./codexReviewProvider";
-import { CODEX_REVIEW_BINDING_TIMEOUT_MS, CodexReviewBindingTrace } from "./codexReviewBindingTrace";
+import { CodexReviewBindingTrace } from "./codexReviewBindingTrace";
 import { waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
@@ -598,13 +598,15 @@ export class CodexInteractiveRunner {
     const probe = new AbortController();
     this.cloneReviewProbe = probe;
     const signal = guard?.signal ? AbortSignal.any([probe.signal, guard.signal]) : probe.signal;
-    const trace = guard?.trace ?? new CodexReviewBindingTrace();
+    // An explicit review verifies the provider, account and executable in sequence.
+    // Keep a shorter budget for the speculative probe started by an ordinary main turn.
+    const trace = guard?.trace ?? new CodexReviewBindingTrace(guard ? undefined : 30_000);
     const endProbe = trace.start("probe");
     const interrupted = () => trace.interrupted();
     signal.addEventListener("abort", interrupted, { once: true });
-    const deadline = performance.now() + CODEX_REVIEW_BINDING_TIMEOUT_MS;
+    const deadline = performance.now() + trace.probeBudgetMs;
     const timeout = () => probe.abort("binding-refresh-timeout");
-    const timer = setTimeout(timeout, CODEX_REVIEW_BINDING_TIMEOUT_MS);
+    const timer = setTimeout(timeout, trace.probeBudgetMs);
     const current = () => {
       const live = !signal.aborted && this.isCloneReviewContextLive(context, context.threadId) && (!guard || guard.current());
       // Synchronous task-store reads can occupy the host past the timer's due time.
@@ -624,14 +626,13 @@ export class CodexInteractiveRunner {
       failure = "launch-unverified";
       const executableIdentity = await waitForLoopInvocation(readCodexReviewExecutableIdentity(context.executable), signal);
       if (!executableIdentity || !current()) return false;
-      if (!current()) return false;
       const nextBinding = { provider: "openai-api-key" as const, ...provider, executable: context.executable,
         executableIdentity, model: context.model, thinking: context.thinking, mainSessionId: context.threadId };
       const previous = this.cloneReviewBinding;
-      const configurationId = previous && JSON.stringify({ ...previous, configurationId: undefined })
-        === JSON.stringify({ ...nextBinding, configurationId: undefined })
-        ? previous.configurationId : randomUUID();
-      this.cloneReviewBinding = Object.freeze({ ...nextBinding, configurationId });
+      // Concurrent permits and forks hold this binding while verifying the same main route.
+      if (!previous || !isDeepStrictEqual(previous, { ...nextBinding, configurationId: previous.configurationId })) {
+        this.cloneReviewBinding = Object.freeze({ ...nextBinding, configurationId: randomUUID() });
+      }
       return true;
     } catch {
       if (!signal.aborted) reportDiagnostic?.(current() ? failure : "identity-changed");

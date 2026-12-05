@@ -1,5 +1,5 @@
 import { CliName, InteractiveMode, MacTaskShell, ThinkingMode } from "./cli/types";
-import { logDebug } from "./logger";
+import { logDebug, logError } from "./logger";
 import { ChatMessage, PanelMessage, PromptContextOptions } from "./webview/types";
 import { type WorkspaceSettings } from "./workspaceSettingsStore";
 import { type InteractiveSessionBinding } from "./interactive/runnerRetention";
@@ -245,10 +245,17 @@ export async function handlePanelMessageWithDeps(message: PanelMessage, deps: Pa
     await deps.postPanelState();
     return;
   }
-  void logDebug("panel-message", message);
   const router = createPanelMessageRouter(createPanelMessageHandlerRegistry(deps));
-  if (await router.dispatch(message)) {
-    return;
+  try {
+    if (!await router.dispatch(message)) {
+      void logDebug("panel-message-unhandled", { type: message.type });
+    }
+  } catch (error) {
+    void logError("panel-message-handler-failed", {
+      type: message.type,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   }
 }
 

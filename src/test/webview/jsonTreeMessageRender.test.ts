@@ -486,6 +486,16 @@ test("renders a complete JSON object or array as an expandable JSON tree host", 
   const bubble = runtime.renderAssistantMessageContent({ role: "assistant", content: longJson }, 0);
   assert.match(bubble, /json-tree-host/);
   assert.doesNotMatch(bubble, /trace-collapsible/);
+  const classicLoopDecision = JSON.stringify({
+    status: "continue",
+    estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 2, implementation: 1, verification: 1, rework: 0 },
+    batchDelivery: "all",
+    subtasks: [{ id: "classic-child", title: "独立交付", prompt: "完成自包含的子任务并汇报实际修改和验证结果。" }],
+  });
+  const decisionBubble = runtime.renderAssistantMessageContent({ role: "assistant", content: classicLoopDecision }, 0);
+  assert.match(decisionBubble, /json-tree-host/);
+  assert.deepEqual(scriptPayload(decisionBubble), JSON.parse(classicLoopDecision));
   assert.match(
     runtime.renderAssistantMessageContent({ role: "assistant", content: "y".repeat(80) }, 0),
     /trace-collapsible/,

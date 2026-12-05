@@ -30,7 +30,7 @@ function feedbackSegments(attempts: readonly LoopPlusSeenAttempt[], titles: stri
       acceptance: attempt.acceptance ?? "passed",
       reason: attempt.acceptance === "failed" ? "契约断言失败" : "回归与交付审查通过",
       checks: loopPlusAcceptanceChecksFixture({
-        contracts: { passed: attempt.acceptance !== "failed", detail: attempt.acceptance === "failed" ? "契约断言失败" : "契约核对通过" },
+        "dispatched work": { passed: attempt.acceptance !== "failed", detail: attempt.acceptance === "failed" ? "契约断言失败" : "契约核对通过" },
       }),
     })),
   });
@@ -275,11 +275,12 @@ for (const loopPlus of [true, false]) {
       assert.match(html, /<button class="member member-conversation-link"[^>]+data-action="openSubtaskConversation"[^>]+data-subtask-id="A&quot;&lt;&gt;&amp;"/u);
       assert.match(html, /aria-label="[^"]+：在 AI 对话面板打开此子任务"/u);
       assert.doesNotMatch(html, /data-action="jumpToAcceptance"/u);
+      assert.doesNotMatch(html, /data-action="cancelSubtask"/u);
       assert.equal((html.match(/data-action="openSubtaskConversation"/gu) ?? []).length, 1);
     }
-    for (const status of ["pending", "completed", "stopped", "interrupted", "failed"]) {
+    for (const status of ["pending", "completed", "stopped", "interrupted", "failed", "blocked", "waiting_continuation", "error"]) {
       state.rounds[0].participants[1].status = status;
-      assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 2).rosterPanelHtml, /data-action="openSubtaskConversation"/u);
+      assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 2).rosterPanelHtml, /data-action="(?:openSubtaskConversation|cancelSubtask)"/u);
     }
   });
 }

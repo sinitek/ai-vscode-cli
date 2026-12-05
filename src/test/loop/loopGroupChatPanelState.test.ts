@@ -7,6 +7,7 @@ const {
   resolveLoopPlusSubtaskMemberStatus,
 } = require("../../loopGroupChatPanelState") as typeof import("../../loopGroupChatPanelState");
 const { projectLoopPlusPanel } = require("../../loopPlusPanelProjection") as typeof import("../../loopPlusPanelProjection");
+const { resolveLoopPlusDisplayPhase } = require("../../loopPlusDisplayPhase") as typeof import("../../loopPlusDisplayPhase");
 const { createLoopPlusScheduler } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
 type LoopTaskRecord = import("../../loopTaskStore").LoopTaskRecord;
 
@@ -70,6 +71,46 @@ test("direct Loop+ projection reads a scheduler copy without mutating the snapsh
   assert.equal(JSON.stringify(source), before);
 });
 
+test("Loop+ display defers history indexing until a member query and reuses it", () => {
+  let historyIterations = 0;
+  const seenAttempts = new Proxy([
+    { subtaskId: "old", attemptId: "old-1", disposition: "reviewed" as const, outcome: "completed" as const, acceptance: "passed" as const },
+    { subtaskId: "new", attemptId: "new-1", disposition: "reviewed" as const, outcome: "completed" as const, acceptance: "failed" as const },
+    { subtaskId: "new", attemptId: "new-2", disposition: "reviewed" as const, outcome: "completed" as const, acceptance: "passed" as const },
+  ], {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator) historyIterations += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const projection = {
+    ok: true as const,
+    schedulingMode: "event_driven" as const,
+    activity: "waiting" as const,
+    phase: "waiting" as const,
+    wakePending: false,
+    currentReview: null,
+    reviewQueue: [],
+    activeReviewEventIds: [],
+    currentReviewCount: 0,
+    reviewQueueCount: 0,
+    visibleReviewCount: 0,
+    running: [],
+    pending: [],
+    runningCount: 0,
+    pendingCount: 0,
+    seenAttempts,
+  };
+  const display = resolveLoopPlusDisplayPhase({ projection });
+  assert.equal(display.mainStatus, "waiting");
+  assert.equal(display.activityCopy.awaitingContinuation, false);
+  assert.equal(historyIterations, 0);
+  assert.equal(display.subtaskStatus("old", "completed"), "acceptance_passed");
+  assert.equal(display.subtaskStatus("new", "completed"), "acceptance_passed");
+  assert.equal(display.subtaskStatus("new", "completed"), "acceptance_passed");
+  assert.equal(historyIterations, 1);
+});
+
 test("ordinary stopped task refreshes transcript status and preserves its final summary", () => {
   const source = task(undefined);
   source.status = "stopped";
@@ -103,6 +144,23 @@ test("main activity stays visible beside a running child attempt", () => {
   assert.equal(state.loopPlus?.runningCount, 1);
   assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "main")?.status, "running");
   assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "child")?.status, "running");
+});
+
+test("经典 Loop 子任务运行而主模型空闲时显示主任务等待中", () => {
+  const source = task(undefined);
+  source.schedulingMode = "classic";
+  source.activeSubtaskId = "child";
+  source.activeSubtaskIds = ["child"];
+  source.subTasks = [{ id: "child", title: "子任务", status: "running" }];
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, {
+    ...deps,
+    getActiveLoopSubtaskIds: () => ["child"],
+  });
+  const participants = state.rounds[0]?.participants;
+
+  assert.equal(participants?.find((participant) => participant.id === "main")?.status, "waiting");
+  assert.equal(participants?.find((participant) => participant.id === "child")?.status, "running");
 });
 
 test("projects the explicit ordinary-review fallback when a CLI lacks parallel-review support", () => {

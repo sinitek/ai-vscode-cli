@@ -1399,6 +1399,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         };
       },
       ...(typeof options.resumeUserMessage === "string" ? { resumeUserMessage: options.resumeUserMessage } : {}),
+      wakeMainOnResume: options.wakeMainOnResume,
       preserveLoopOrigin,
       firstMainExecution,
       schedulingMode: options.schedulingMode,

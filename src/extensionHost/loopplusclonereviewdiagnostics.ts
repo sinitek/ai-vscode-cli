@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { exceptionDiagnostic } from "./loopPlusReviewProvider";
 import type { BindingTiming } from "../interactive/codexReviewBindingTrace";
+import type { ReceiptFieldProblem } from "./loopPlusReviewReceiptFields";
 import { incompleteReasons, isReviewErrorOrigin, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
   reviewProviderReasonLabels, type ProviderResponseDiagnostic, type ReviewProviderReason } from "../loopPlusReviewProviderReasons";
 import { cloneReviewDefinitions, receiptValidationReasons, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "../loopplusclonereview";
@@ -19,15 +20,15 @@ const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "e
   "binding-refreshed", "binding-refresh-timeout", "binding-refresh-cancelled",
   "identity-changed", "stale", "startup-failed", "timeout", "cancelled", "late", "duplicate", "invalid-receipt",
   "output-limit", "failed", "capacity", "invalid-request", "main-tab-busy", "runner-unavailable", "task-inactive",
-  "task-read-unavailable", "identity-lock-present", "runner-replaced", "binding-context-missing", "thread-mismatch", "binding-recovery-requested",
+  "task-read-unavailable", "identity-lock-present", "runner-replaced", "binding-context-missing", "thread-mismatch", "binding-recovery-requested", "binding-retry-requested",
   "identity-catalog-unavailable", "committed-move-target-unavailable", "task-not-found", "candidate-scan-unavailable", "store-read-rejected", "controlled-root",
   "identity-mismatch", "compaction-finished", "compaction-cancelled", "compaction-timeout", "launch-unverified", "provider-unavailable", "session-unavailable", "route-refresh-failed",
   "missing-readonly-delivery", "active-write-conflict", "reviewer-started", "attempt-not-completed", "batch-changed",
   "recovered-batch", "requires-main-review", "route-changed", "permit-missing", "permit-expired", "completion-unobserved", "unsupported-platform",
   "permit-issued", "permit-current", "permit-retry-requested", "permit-capacity", "permit-invalid-task",
-  "permit-plan-changed", "permit-parent-changed", "permit-tab-changed", "permit-session-changed", "permit-workspace-changed",
+  "permit-plan-changed", "permit-parent-changed", "permit-tab-changed", "permit-session-changed", "permit-workspace-changed", "permit-binding-changed",
   "permit-native-final-missing", "permit-native-run-missing", "permit-issue-failed", "permit-issue-requested", "host-deactivating",
-  "relay-input-invalid", "review-evidence-read-failed",
+  "relay-input-invalid", "review-evidence-read-failed", "reviewer-read-requested",
   ...Object.keys(reviewProviderReasonLabels) as ReviewProviderReason[], ...transportSteps,
   "activity-active", "activity-inactive", "material-drift", "material-limit", "material-probe-limit", "material-read-failed",
   "material-git-retry", "material-git-unavailable", "material-git-read-failed", "material-path-missing", "material-declaration-invalid",
@@ -41,7 +42,8 @@ type RecordFields = Readonly<{ batch: string; taskRef?: string; reason: ReviewDi
   slot: number; slotItems?: number; bindingTiming?: BindingTiming; providerDiagnostic?: ProviderResponseDiagnostic;
   permitRef?: string; permitAttempt?: 0 | 1; permitStep?: "binding" | "issue"; eventRefs?: readonly string[];
   permitError?: ReturnType<typeof exceptionDiagnostic>;
-  eventRef?: string; receiptField?: string; receiptFormat?: LoopPlusDecisionFormatDiagnostic; repairAttempt?: 0 | 1 }>;
+  eventRef?: string; receiptField?: string; receiptFieldProblem?: ReceiptFieldProblem; receiptEvidenceGaps?: readonly string[];
+  receiptFormat?: LoopPlusDecisionFormatDiagnostic; repairAttempt?: 0 | 1 }>;
 export type ReviewDiagnosticSink = (event: `loop-plus-clone-review-${Stage}`, fields: RecordFields) => void | Promise<void>;
 
 const opaqueReferences = new Map<string, string>();
@@ -86,7 +88,8 @@ export class CloneReviewDiagnostics {
   }
 
   record(stage: Stage, reason: ReviewDiagnosticReason, count: number, slot = 0, slotItems?: number, bindingTiming?: BindingTiming,
-      providerDiagnostic?: ProviderResponseDiagnostic | PermitDiagnostic | Readonly<{ eventId: string; repairAttempt: 0 | 1; field?: string; format?: LoopPlusDecisionFormatDiagnostic }>): void {
+      providerDiagnostic?: ProviderResponseDiagnostic | PermitDiagnostic | Readonly<{ eventId: string; repairAttempt?: 0 | 1; field?: string; fieldProblem?: ReceiptFieldProblem;
+        evidenceGaps?: readonly string[]; format?: LoopPlusDecisionFormatDiagnostic }>): void {
     if (!this.sink || !stages.includes(stage) || !reasons.includes(reason) || !Number.isInteger(count)
       || count < (stage === "permit" ? 0 : 1) || count > CLONE_REVIEW_EVENT_MAX || !Number.isInteger(slot) || slot < 0 || slot > CLONE_REVIEW_SESSION_MAX
       || (slotItems !== undefined && (!slot || !Number.isInteger(slotItems) || slotItems < 1 || slotItems > CLONE_REVIEW_EVENTS_PER_SESSION))) return;
@@ -110,13 +113,16 @@ export class CloneReviewDiagnostics {
       ...(providerDiagnostic && "protocol" in providerDiagnostic ? { providerDiagnostic: sanitizeProviderDiagnostic(providerDiagnostic) } : {}),
       ...(receipt ? { eventRef, repairAttempt: receipt.repairAttempt,
         ...(format ? { receiptFormat: { code: format.reasonCode.slice("format.".length), position: format.position } } : {}),
+        ...(receipt.fieldProblem && ["missing-field", "invalid-verdict", "missing-detail", "invalid-reference"].includes(receipt.fieldProblem) ? { receiptFieldProblem: receipt.fieldProblem } : {}),
+        ...(receipt.evidenceGaps?.length ? { receiptEvidenceGaps: receipt.evidenceGaps.filter(id =>
+          /^(?:reviewer-inconclusive|delivery-report(?:-content|-truncated)?-unavailable|material-budget-unavailable|reported-source-(?:limit|unavailable(?:-[1-8])?)|reference-scope-unavailable)$/u.test(id)) } : {}),
         ...(receipt.field && receiptFields.has(receipt.field) ? { receiptField: receipt.field } : {}) } : {}),
       elapsedMs: Math.min(2_147_483_647, Math.max(0, Math.round(performance.now() - this.started))) });
     void Promise.resolve().then(() => this.sink?.(`loop-plus-clone-review-${stage}`, fields)).catch(() => undefined);
   }
 }
 
-const receiptFields = new Set(["fields", "acceptance", "reason", "repairGuidance", "requirementGap", "failedApproach", "verification",
+const receiptFields = new Set(["fields", "acceptance", "reason", "evidenceScope", "repairGuidance", "requirementGap", "failedApproach", "verification",
   "eventId", "subtaskId", "attemptId", "parentTaskId", "reviewRunId", "snapshotId", "reviewEventId"]);
 for (const group of [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => name.replace(/ /gu, "-")), ...LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS]) {
   receiptFields.add(group);
@@ -145,7 +151,7 @@ const diagnosticFields = new Set([
 const diagnosticExpectedValues = new Set([
   "2xx", "readable response body", "valid UTF-8", "complete response body", "valid JSON", "stream remains readable",
   "response.completed event", "object with a recognized event type", "response object", "matches configured main-session model",
-  "completed", "array", "exactly one assistant message", "exactly one final answer", "commentary followed by final answer",
+  "completed", "array", "exactly one assistant message", "exactly one final answer", "commentary followed by final answer", "final answer after progress messages",
   "assistant message with completed status and content array", "JSON object", "array of message objects",
   "reasoning or message", "output_text with text", "matches requested model", "matches requested effort",
   "non-empty text", "matches main-session model", "assistant/end_turn/content array", "end_turn",

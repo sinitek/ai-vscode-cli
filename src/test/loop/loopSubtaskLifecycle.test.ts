@@ -145,7 +145,7 @@ test("does not automatically close stopped or failed Loop subtask tabs", async (
   assert.deepEqual(failed.calls, ["mark:error"]);
 });
 
-test("keeps the parent Loop task waiting until every active subtask is completed", () => {
+test("starting a replacement parent controller requires all active children to finish", () => {
   const base = {
     status: "running" as const,
     activeSubtaskIds: ["subtask-1"],

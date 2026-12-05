@@ -3,8 +3,9 @@
 - 日期：2026-12-04
 - 类型：feature
 - 关联计划：无
-- 状态：in-progress
+- 状态：completed
 - 负责人：Codex
+- 归档日期：2026-12-05
 - owner：
 - claimed_at：
 - claim_ttl：

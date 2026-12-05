@@ -1341,11 +1341,14 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   onEvidence = async method => { if (method === "account/read") { probeStarted(); await hold; } };
   const beforeFork = runner.refreshCloneReviewBindingForReview("parent-thread", undefined, { current: () => true, expectedProvider: binding });
   await started;
+  const siblings = [1, 2].map(() => runner.refreshCloneReviewBindingForReview("parent-thread", undefined,
+    { current: () => true, expectedProvider: binding }));
   try {
     await runner.runStreamed("group chat question", { ...createHandlers(), loopPlusReviewBinding: true });
     assert.equal(runner.readCloneReviewBinding("parent-thread"), binding, "same-route main turn preserves the verified binding during fork preparation");
   } finally { finishProbe(); }
-  assert.equal(await beforeFork, true);
+  assert.deepEqual(await Promise.all([beforeFork, ...siblings]), [true, true, true]);
+  assert.equal(runner.readCloneReviewBinding("parent-thread"), binding, "all forks retain the capability held by their shared permit");
 
   Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
   for (const outcome of ["success", "timeout", "cancel"] as const) {
@@ -1361,18 +1364,18 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
       { current: () => !controller.signal.aborted, expectedProvider: binding, trace, signal: controller.signal });
     await waiting;
     await new Promise<void>(resolve => setImmediate(resolve)); // Let the independent config/read reply settle.
-    t.mock.timers.tick(10_500);
+    t.mock.timers.tick(55_000);
     if (outcome === "success") {
       release();
-      assert.equal(await pending, true, "a single refresh can cross the old 10 second limit");
+      assert.equal(await pending, true, "a guarded review can finish a slow identity check after 30 seconds");
       continue;
     }
-    if (outcome === "timeout") t.mock.timers.tick(19_500);
+    if (outcome === "timeout") t.mock.timers.tick(65_000);
     else controller.abort();
     assert.equal(await pending, false);
     assert.ok(reported.includes(outcome === "timeout" ? "binding-refresh-timeout" : "binding-refresh-cancelled"));
     const detail = trace.snapshot();
-    assert.equal(detail.probeBudgetMs, 30_000);
+    assert.equal(detail.probeBudgetMs, 120_000);
     assert.deepEqual(detail.pendingAtAbort, ["probe", "account/read"]);
     assert.equal(detail.steps["account/read"].calls, 1);
     assert.doesNotMatch(JSON.stringify(detail), /main-provider|test-key|config\.toml/u);

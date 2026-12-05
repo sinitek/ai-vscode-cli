@@ -1,10 +1,8 @@
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
-import { LOOP_SUBTASK_PROMPT_MIN_LENGTH } from "../loopPromptBuilders";
 import {
   abortOrchestratorClarification,
   loopClarificationScope,
-  parseOrchestratorClarification,
 } from "../orchestratorClarification";
 import * as fs from "fs";
 import * as path from "path";
@@ -16,40 +14,46 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { t } from "../i18n";
 import { logError, logInfo, logLoopPlusRecoveryDiagnostic } from "../logger";
 import { LoopPlusUpdateUnconfirmedError } from "./loopPlusDiagnostics";
-import { normalizeLoopWriteFiles } from "../loopParallel";
 import { buildNextLoopMainAiFailureState } from "../loopMainFailure";
 import {
+  type ClassicProgressSnapshot,
   buildLoopSubtaskId,
   getActiveLoopSubtaskIds,
   getLoopDecisionSubtasks,
   loopInterruptFailureLimitPatch,
+  nextClassicReportAt,
   transitionLoopMainDecision,
   transitionLoopTaskInterrupt,
   transitionLoopTaskStop,
   upsertLoopTransitionSubtask,
 } from "./loopTaskStateMachine";
 import { resolveLoopAnswerConclusion } from "../loopGroupChat";
+import {
+  normalizeLoopAcceptance as normalizeClassicLoopAcceptance,
+  normalizeLoopMainDecision as normalizeClassicLoopMainDecision,
+  normalizeLoopRoundSummaries as normalizeClassicLoopRoundSummaries,
+  normalizeLoopSubtaskDecisions as normalizeClassicLoopSubtaskDecisions,
+  normalizeSingleLoopSubtaskDecision as normalizeClassicLoopSingleSubtaskDecision,
+  parseLoopMainDecision as parseClassicLoopMainDecision,
+  type LoopMainDecisionParseOptions,
+} from "../loopMainDecision";
 import { LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY, readLoopPlusInterruptionPhase } from "../loopPlusInterruptionSource";
 import {
   normalizeLoopAcceptanceChecks,
   normalizeLoopEstimatedRemainingRounds,
-  normalizeLoopRoundSummaries as normalizeLoopRoundSummaryEntries,
   normalizeSingleLoopRoundSummary,
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
 import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
-import { readLoopDecisionProgress } from "../loopProgressEstimate";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
 import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
 import { collectRecentLoopTaskIdsFromMessages, detectLoopVerificationSignals, formatLoopVerificationState, hasCompleteLoopCompletionMessages, isCompleteLoopFinalSummaryContent, isLoopAnswerConclusionMessageForTask, isLoopFinalSummaryMessageForTask, isLoopTaskPromptResumeCandidate, isLoopTaskSessionCompatible } from "../loopTaskMessagePolicy";
 import { findConversationTabForLoopResume, getConversationTabSessionIdForCli, sanitizeConversationTabSessionIdMap, setConversationTabSessionIdForCli, switchConversationTabCli, type ConversationTabRecord } from "../sessionTabs";
 import { extractJsonObjectText, extractJsonObjectTexts } from "../shared/jsonObjectText";
-import { readLoopContinuationSource } from "../loopSubtaskSession";
 import { resolveLoopConversationTabContextFromMessages } from "../loopConversationPresentation";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
-import { readLoopBlockedDecisionFields } from "../loopBlocker";
 import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 
 export type LoopPlusPromptRoleBinding = {
@@ -335,7 +339,7 @@ export type PromptRunRuntimeHostDeps = {
   closeConversationTabAndRefreshPanel: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
   handleLoopPlusSubtaskContinuation?: (context: LoopSubtaskConversationContext, tabId: string) => Promise<void>;
-  resumeWaitingClassicBatch?: (taskId: string) => boolean;
+  resumeWaitingClassicBatch?: (taskId: string, subtaskId: string) => boolean;
   stopLoopPlusParent?: (taskId: string) => void;
 };
 
@@ -484,213 +488,41 @@ function getLastLoopAssistantContent(
   return null;
 }
 
-function parseLoopMainDecision(content: string | null): LoopMainDecision | null {
-  if (!content) {
-    return null;
-  }
-  for (const jsonText of extractJsonObjectTexts(content)) {
-    try {
-      const decision = normalizeLoopMainDecision(JSON.parse(jsonText));
-      if (decision) {
-        return decision;
-      }
-    } catch {
-      // Continue scanning later JSON candidates. A prompt can legitimately contain
-      // fenced JSON examples before the actual LoopMainDecision object.
-    }
-  }
-  return null;
+function parseLoopMainDecision(content: string | null, options?: LoopMainDecisionParseOptions): LoopMainDecision | null {
+  return parseClassicLoopMainDecision(content, classicLoopDecisionParseOptions(options));
 }
 
-function normalizeLoopMainDecision(value: unknown): LoopMainDecision | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const raw = value as Partial<LoopMainDecision>;
-  const progressPercent = readLoopDecisionProgress(raw);
-  const batchDelivery = raw.batchDelivery;
-  if (progressPercent === null || (batchDelivery !== undefined
-    && batchDelivery !== "none" && batchDelivery !== "partial" && batchDelivery !== "all")) {
-    return null;
-  }
-  const progress = {
-    ...(progressPercent !== undefined ? { progressPercent } : {}),
-    ...(batchDelivery !== undefined ? { batchDelivery } : {}),
-  };
-  const estimatedRemainingRounds = normalizeLoopEstimatedRemainingRounds(
-    (raw as { estimatedRemainingRounds?: unknown }).estimatedRemainingRounds
-  );
-  if (raw.status === "completed") {
-    const acceptance = normalizeLoopAcceptance((raw as { acceptance?: unknown }).acceptance);
-    const requirementCoverage = normalizeLoopAcceptanceChecks((raw as { requirementCoverage?: unknown }).requirementCoverage);
-    const answerConclusion = typeof raw.answerConclusion === "string" && raw.answerConclusion.trim()
-      ? raw.answerConclusion.trim()
-      : undefined;
-    const finalSummary = typeof raw.finalSummary === "string" && raw.finalSummary.trim()
-      ? raw.finalSummary.trim()
-      : "";
-    const roundSummaries = normalizeLoopRoundSummaries((raw as { roundSummaries?: unknown }).roundSummaries);
-    if (!finalSummary) {
-      return null;
-    }
-    return {
-      status: "completed",
-      ...(answerConclusion ? { answerConclusion } : {}),
-      finalSummary,
-      ...(requirementCoverage.length > 0 ? { requirementCoverage } : {}),
-      ...(roundSummaries ? { roundSummaries } : {}),
-      ...(acceptance ? { acceptance } : {}),
-      estimatedRemainingRounds: 0,
-      ...progress,
-    };
-  }
-  if (raw.status === "blocked") {
-    return {
-      status: "blocked",
-      ...progress,
-      ...readLoopBlockedDecisionFields(raw),
-      estimatedRemainingRounds,
-    };
-  }
-  if (raw.status === "waiting") {
-    const finalSummary = typeof raw.finalSummary === "string" && raw.finalSummary.trim()
-      ? raw.finalSummary.trim()
-      : undefined;
-    return {
-      status: "waiting",
-      ...progress,
-      ...(finalSummary ? { finalSummary } : {}),
-      estimatedRemainingRounds,
-    };
-  }
-  if (raw.status === "clarify") {
-    const clarification = parseOrchestratorClarification(raw, `loop-clarify-${Date.now()}`);
-    if (!clarification) {
-      return null;
-    }
-    const finalSummary = typeof raw.finalSummary === "string" && raw.finalSummary.trim()
-      ? raw.finalSummary.trim()
-      : undefined;
-    return {
-      status: "clarify",
-      ...progress,
-      clarification,
-      ...(finalSummary ? { finalSummary } : {}),
-      estimatedRemainingRounds,
-    };
-  }
-  if (raw.status !== "continue") {
-    return null;
-  }
-  const subtasks = normalizeLoopSubtaskDecisions(raw);
-  if (!subtasks || subtasks.length === 0) {
-    return null;
-  }
-  const acceptance = normalizeLoopAcceptance((raw as { acceptance?: unknown }).acceptance);
-  return {
-    status: "continue",
-    ...progress,
-    ...(acceptance ? { acceptance } : {}),
-    subtask: subtasks[0],
-    subtasks,
-    parallelReason: typeof (raw as { parallelReason?: unknown }).parallelReason === "string"
-      ? (raw as { parallelReason: string }).parallelReason.trim()
-      : undefined,
-    estimatedRemainingRounds,
-  };
+function normalizeLoopMainDecision(value: unknown, options?: LoopMainDecisionParseOptions): LoopMainDecision | null {
+  return normalizeClassicLoopMainDecision(value, classicLoopDecisionParseOptions(options));
 }
 
-function normalizeLoopSubtaskDecisions(raw: Partial<LoopMainDecision>): LoopSubtaskDecision[] | null {
-  const rawSubtasks = Array.isArray((raw as { subtasks?: unknown }).subtasks)
-    ? (raw as { subtasks: unknown[] }).subtasks
-    : (raw.subtask ? [raw.subtask] : []);
-  if (rawSubtasks.length === 0 || rawSubtasks.length > resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.())) {
-    return null;
-  }
-  const normalized = rawSubtasks
-    .map((item): LoopSubtaskDecision | null => normalizeSingleLoopSubtaskDecision(item))
-    .filter((item): item is LoopSubtaskDecision => Boolean(item));
-  if (normalized.length !== rawSubtasks.length) {
-    return null;
-  }
-  const seenIds = new Set<string>();
-  for (const subtask of normalized) {
-    const id = subtask.id ?? buildLoopSubtaskId(subtask.title);
-    if (seenIds.has(id)) {
-      return null;
-    }
-    seenIds.add(id);
-  }
-  return normalized;
+function normalizeLoopSubtaskDecisions(raw: Partial<LoopMainDecision>, options?: LoopMainDecisionParseOptions): LoopSubtaskDecision[] | null {
+  return normalizeClassicLoopSubtaskDecisions(raw, classicLoopDecisionParseOptions(options));
 }
 
 function normalizeSingleLoopSubtaskDecision(value: unknown): LoopSubtaskDecision | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const subtask = value as {
-    id?: unknown;
-    title?: unknown;
-    prompt?: unknown;
-    conflictGroup?: unknown;
-    writeFiles?: unknown;
-    skillIds?: unknown;
-    continueFromSubtaskId?: unknown;
-  };
-  const title = typeof subtask.title === "string" ? subtask.title.trim() : "";
-  const prompt = typeof subtask.prompt === "string" ? subtask.prompt.trim() : "";
-  if (!title || !prompt || prompt.length < LOOP_SUBTASK_PROMPT_MIN_LENGTH) {
-    return null;
-  }
-  const id = typeof subtask.id === "string" && subtask.id.trim()
-    ? subtask.id.trim()
-    : buildLoopSubtaskId(title);
-  const conflictGroup = typeof subtask.conflictGroup === "string" && subtask.conflictGroup.trim()
-    ? subtask.conflictGroup.trim()
-    : undefined;
-  const continueFromSubtaskId = readLoopContinuationSource(subtask.continueFromSubtaskId);
-  if (continueFromSubtaskId === null) {
-    return null;
-  }
-  const writeFiles = normalizeLoopWriteFiles(subtask.writeFiles);
-  const skillIds = Array.isArray(subtask.skillIds)
-    ? subtask.skillIds
-        .filter((item): item is string => typeof item === "string")
-        .map((item) => item.trim())
-        .filter(Boolean)
-    : [];
-  return {
-    id,
-    title,
-    prompt,
-    conflictGroup,
-    writeFiles: writeFiles.length > 0 ? writeFiles : undefined,
-    ...(skillIds.length > 0 ? { skillIds } : {}),
-    ...(continueFromSubtaskId ? { continueFromSubtaskId } : {}),
-  };
+  return normalizeClassicLoopSingleSubtaskDecision(value);
 }
 
 function normalizeLoopRoundSummaries(value: unknown): LoopRoundSummary[] | null {
-  return Array.isArray(value) ? normalizeLoopRoundSummaryEntries(value) : null;
+  return normalizeClassicLoopRoundSummaries(value);
 }
 
 function normalizeLoopAcceptance(value: unknown): LoopAcceptance | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const raw = value as { passed?: unknown; summary?: unknown; checks?: unknown };
-  const checks = normalizeLoopAcceptanceChecks(raw.checks);
+  return normalizeClassicLoopAcceptance(value);
+}
+
+function classicLoopDecisionParseOptions(options?: LoopMainDecisionParseOptions): LoopMainDecisionParseOptions {
   return {
-    passed: raw.passed === true,
-    summary: typeof raw.summary === "string" ? raw.summary : undefined,
-    checks,
+    subtaskMax: options?.subtaskMax ?? resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.()),
+    ...(options?.requireCurrentFields ? { requireCurrentFields: true } : {}),
   };
 }
 
 function applyLoopMainDecision(
   taskId: string,
   decision: LoopMainDecision,
-  settledRounds?: LoopTaskRecord["rounds"],
+  progressSnapshot?: ClassicProgressSnapshot,
 ): { status: "completed" | "continue" | "blocked" | "clarify"; task: LoopTaskRecord; subtasks?: LoopSubtaskRecord[] } {
   const existing = readLoopTaskRecord(taskId);
   if (!existing) {
@@ -699,7 +531,7 @@ function applyLoopMainDecision(
   const transition = transitionLoopMainDecision({
     task: existing,
     decision,
-    settledRounds,
+    progressSnapshot,
     now: Date.now(),
   });
   const task = updateLoopTaskRecord(taskId, transition.patch);
@@ -912,6 +744,7 @@ function markLoopSubtaskRunFinished(
     return {
       ...item,
       status: nextStatus,
+      ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
       executionFailure,
       summary: summary ?? (item.executionFailure ? undefined : item.summary),
       updatedAt: now,
@@ -1312,15 +1145,13 @@ async function maybeWakeLoopMainAfterSubtaskContinuation(
     && getActiveLoopSubtaskIds(latestTask).length === 0) {
     latestTask = updateLoopTaskRecord(latestTask.id, { status: "running", runtimeInterrupted: undefined });
   }
-  if (
-    !latestTask
-    || !shouldWakeLoopMainAfterSubtaskCompletion(latestTask)
+  if (!latestTask || latestTask.status !== "running"
     || isLoopTaskBlockedByMainAiFailureLimit(latestTask)
-  ) {
-    return;
-  }
+    || !latestTask.subTasks.some(item => item.id === context.subtaskId && item.status === "completed")
+    || getActiveLoopSubtaskIds(latestTask).includes(context.subtaskId)) return;
 
-  if (deps.resumeWaitingClassicBatch?.(latestTask.id)) return;
+  if (deps.resumeWaitingClassicBatch?.(latestTask.id, context.subtaskId)) return;
+  if (latestTask.pendingClarification || !shouldWakeLoopMainAfterSubtaskCompletion(latestTask)) return;
 
   const mainTarget = resolveLoopMainPromptTarget(latestTask);
   if (!mainTarget || isTabRunActive(mainTarget.tabId) || wakingLoopMainTasks.has(latestTask.id)) {

@@ -11,8 +11,8 @@ import { resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { createProcessTerminationController } from "../cli/processTermination";
 import { AcpRequestBroker } from "./acpRequestBroker";
+import { AcpTurnOutputState } from "./acpTurnOutputState";
 import {
-  acceptDshIncrementalText,
   assertAdvertisedDshModel,
   assertAdvertisedDshReasoning,
   boundDshDiagnostic,
@@ -166,11 +166,7 @@ export class DshInteractiveRunner {
   private turnOpen = false;
   private configOptions: DshConfigOption[] = [];
   private requestedThinkingMode: string | null = null;
-  private readonly textTracker = new Map<string, string>();
-  private readonly toolStates = new Map<string, DshToolProjection>();
-  private lastTaskListSignature = "";
-  private readonly retiredMessageIds = new Set<string>();
-  private readonly retiredToolCallIds = new Set<string>();
+  private readonly turnOutput = new AcpTurnOutputState<DshToolProjection>();
   private stderrTextBuffer = "";
   private childEnv: NodeJS.ProcessEnv = {};
 
@@ -512,15 +508,7 @@ export class DshInteractiveRunner {
   }
 
   private beginTurn(handlers: DshStreamHandlers): void {
-    for (const messageId of this.textTracker.keys()) {
-      this.retiredMessageIds.add(messageId);
-    }
-    for (const toolCallId of this.toolStates.keys()) {
-      this.retiredToolCallIds.add(toolCallId);
-    }
-    this.textTracker.clear();
-    this.toolStates.clear();
-    this.lastTaskListSignature = "";
+    this.turnOutput.beginTurn();
     this.turnEpoch += 1;
     this.activeTurnEpoch = this.turnEpoch;
     this.turnCancelled = false;
@@ -609,9 +597,7 @@ export class DshInteractiveRunner {
       return;
     }
     if (update.type === "plan") {
-      const signature = JSON.stringify(update.items);
-      if (signature !== this.lastTaskListSignature) {
-        this.lastTaskListSignature = signature;
+      if (this.turnOutput.shouldEmitTaskList(update.items)) {
         handlers.onTaskListUpdate?.(update.items);
       }
       return;
@@ -645,25 +631,18 @@ export class DshInteractiveRunner {
 
   private acceptTurnText(messageId: string, text: string): string | null {
     const key = messageId || `turn:${this.activeTurnEpoch}`;
-    if (this.retiredMessageIds.has(key)) {
-      return null;
-    }
-    return acceptDshIncrementalText(this.textTracker, key, text);
+    return this.turnOutput.acceptText(key, text);
   }
 
   private emitTool(
     handlers: DshStreamHandlers,
     update: { toolCallId: string; title?: string; status?: string; rawInput?: unknown; contentText: string },
   ): void {
-    if (this.retiredToolCallIds.has(update.toolCallId)) {
+    const trace = this.turnOutput.projectTool(update, projectDshToolUpdate);
+    if (!trace) {
       return;
     }
-    const projected = projectDshToolUpdate(this.toolStates.get(update.toolCallId), update);
-    this.toolStates.set(update.toolCallId, projected.state);
-    if (!projected.trace) {
-      return;
-    }
-    handlers.onTrace?.(this.redactTrace(projected.trace), "tool-use", { toolCallId: update.toolCallId });
+    handlers.onTrace?.(this.redactTrace(trace), "tool-use", { toolCallId: update.toolCallId });
   }
 
   private async answerServerRequest(message: DshJsonRpcMessage): Promise<void> {

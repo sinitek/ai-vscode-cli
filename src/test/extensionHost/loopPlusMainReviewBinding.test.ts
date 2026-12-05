@@ -1,8 +1,9 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
-import { readLoopPlusMainReviewBinding, waitForLoopPlusReviewCompaction } from "../../extensionHost/loopPlusMainReviewBinding";
+import { readLoopPlusMainReviewBinding, readLoopPlusMainReviewIdentity, waitForLoopPlusReviewCompaction } from "../../extensionHost/loopPlusMainReviewBinding";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import type { LoopTaskRecord } from "../../loopTaskStore";
+import type { ConversationTabRecord } from "../../sessionTabs";
 
 const task = { id:"task",workspaceKey:"workspace",cli:"codex",sessionId:"session",originProfile:{configId:"config",mainThinkingMode:"high"},
   modelRouting:{main:{cli:"codex",configId:"config",model:"model"}}, } as LoopTaskRecord;
@@ -13,6 +14,50 @@ function pendingCompaction() {
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
+
+test("admission after compaction accepts a rebuilt main tab and identifies the exact binding that changed", async () => {
+  const queue = createLoopMainQuestionQueue();
+  const compact = pendingCompaction();
+  const running = queue.runCompaction(target.tabId, () => compact.promise);
+  const original = { id: target.tabId, cli: target.cli, sessionId: target.sessionId, sessionIdByCli: {}, createdAt: 1 };
+  let tab: ConversationTabRecord = original;
+  let parent = task.id;
+  let thread = "thread";
+  let selection = { configId: "config", model: "model" };
+  const deps = {
+    workspaceKey: "workspace", getTab: () => tab, tabContext: () => ({ taskRole: "main", loopTaskId: parent }),
+    mappedThread: () => thread, selection: () => selection, readBinding: () => binding,
+  };
+  const reasons: string[] = [];
+  const admit = () => readLoopPlusMainReviewIdentity(task, target, deps, code => reasons.push(code), "thread");
+  const admission = waitForLoopPlusReviewCompaction(() => queue.getCompaction(target.tabId), undefined, 1500).then(admit);
+  tab = { ...original, sessionIdByCli: { codex: target.sessionId } };
+  compact.resolve();
+  await running;
+  assert.equal((await admission)?.thread, "thread");
+  assert.deepEqual(reasons, []);
+  const rejected = (reason: string) => {
+    assert.equal(admit(), undefined);
+    assert.equal(reasons.pop(), reason);
+  };
+  parent = "another-running-task";
+  rejected("permit-parent-changed");
+  parent = task.id;
+  tab = { ...original, sessionId: "another-session" };
+  rejected("permit-session-changed");
+  tab = { ...original, loopSubtaskId: "child" };
+  rejected("permit-tab-changed");
+  tab = { ...original, loopReview: { parentTabId: "parent", title: "验收", messages: [], running: true, stop() {} } };
+  rejected("permit-tab-changed");
+  tab = original;
+  thread = "different-native-thread";
+  rejected("thread-mismatch");
+  thread = "thread";
+  selection = { ...selection, configId: "another-config" };
+  rejected("route-changed");
+  deps.workspaceKey = "another-workspace";
+  rejected("permit-workspace-changed");
+});
 
 test("review admission waits for successive compactions on its own tab only", async () => {
   const queue = createLoopMainQuestionQueue();

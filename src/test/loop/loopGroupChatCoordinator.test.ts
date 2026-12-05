@@ -656,7 +656,7 @@ for (const savedProfile of [true, false]) {
     env.deps.resumeLoopSubtasks = (taskId, resume) => {
       assert.equal(taskId, env.task.id);
       resumed += 1;
-      resumeMain = resume;
+      resumeMain = () => { void resume(() => undefined); };
       return true;
     };
     env.deps.runLoopPrompt = async (prompt) => { inputs.push(prompt); };
@@ -667,6 +667,7 @@ for (const savedProfile of [true, false]) {
     assert.equal(resumed, 1);
     assert.equal(inputs.length, 0);
     env.task.status = "running";
+    env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
     resumeMain();
     await delay(0);
     assert.equal(resumed, 1);
@@ -1096,7 +1097,7 @@ for (const outcome of ["ready", "error", "stopped"] as const) {
   });
 }
 
-test("切模型在没有可恢复子任务时会把继续消息交给主任务调度", async () => {
+test("切模型在没有可恢复子任务时直接恢复主任务调度", async () => {
   const env = createContinuationRecoveryHarness();
   env.task.status = "running";
   env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
@@ -1110,9 +1111,22 @@ test("切模型在没有可恢复子任务时会把继续消息交给主任务�
   await delay(0);
 
   assert.equal(runOptions?.resumeRequested, true);
-  assert.equal(runOptions?.resumeUserMessage, "run.hiddenContinuePrompt");
+  assert.equal(runOptions?.resumeUserMessage, undefined);
+  assert.equal(runOptions?.wakeMainOnResume, true);
   assert.deepEqual(env.warnings, []);
 });
+
+for (const prompt of ["继续", "请按补充的验收条件检查"]) {
+  test(`群聊继续仅将自定义指令写入 Loop+ 用户队列：${prompt}`, async () => {
+    const env = createContinuationRecoveryHarness();
+    env.deps.t = ((key: string) => key === "run.hiddenContinuePrompt" ? "继续" : key) as typeof env.deps.t;
+    let runOptions: Parameters<typeof env.deps.runLoopPrompt>[1] | undefined;
+    env.deps.runLoopPrompt = async (_input, options) => { runOptions = options; };
+    await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:continueTask", prompt, requestId: "continue-test" });
+    assert.equal(runOptions?.resumeRequested, true);
+    assert.equal(runOptions?.resumeUserMessage, prompt === "继续" ? undefined : prompt);
+  });
+}
 
 test("model switch waits for resumed children before starting their parent", async () => {
   const env = createContinuationRecoveryHarness();
@@ -1120,11 +1134,12 @@ test("model switch waits for resumed children before starting their parent", asy
   env.deps.updateTaskRecord = (_taskId, patch) => Object.assign(env.task, patch);
   env.deps.getLoopModelSwitchOptions = () => [{ value: "new-model", label: "新模型" }];
   let resumeMain = () => undefined as void;
-  env.deps.resumeLoopSubtasks = (_taskId, resume) => { resumeMain = resume; return true; };
+  env.deps.resumeLoopSubtasks = (_taskId, resume) => { resumeMain = () => { void resume(() => undefined); }; return true; };
   await env.coordinator.switchModels(env.task.id, { main: "new-model", subtask: "new-model" });
   assert.deepEqual(env.warnings, []);
   assert.equal(env.runs, 0);
   env.task.status = "running";
+  env.deps.collectRunningTaskIds = () => new Set([env.task.id]);
   resumeMain();
   await delay(0);
   assert.equal(env.runs, 1);
@@ -1799,6 +1814,7 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
     task.schedulingMode = "event_driven";
     const notices: string[] = [];
     const communication: string[] = [];
+    const classicWakeups: string[] = [];
     const historyCalls: Array<{ prompt: string; cli: string }> = [];
     const historyOptions: PromptHistoryStoreOptions = {
       promptHistoryDir: path.join(historyRoot, "prompt-history"),
@@ -1826,6 +1842,7 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
       },
       readTaskRecord: (taskId) => taskId === task.id ? task : null,
       updateTaskRecord: (_taskId, patch) => Object.assign(task, patch),
+      wakeClassicLoop: (taskId) => { classicWakeups.push(taskId); },
       listTaskStoreFiles: () => [],
       readTaskStoreTasks: () => [],
       collectRunningTaskIds: () => new Set([task.id]),
@@ -1881,9 +1898,11 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
     assert.deepEqual(notices, []);
     assert.deepEqual(task.supplementalRequirements, ["please check the running subtask", "then check another requirement", "classic only"]);
     assert.deepEqual(communication, task.supplementalRequirements);
+    assert.deepEqual(classicWakeups, [task.id]);
 
     messageHandler?.({ type: "loopGroupChatChat:supplementTask", prompt: "  please check the running subtask  " });
     await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(classicWakeups, [task.id, task.id]);
     const reloadedHistory = loadPromptHistoryStore(historyOptions);
     assert.equal(reloadedHistory.items.length, 3);
     assert.deepEqual(historyCalls.slice(2), [

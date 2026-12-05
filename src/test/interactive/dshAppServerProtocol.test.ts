@@ -255,13 +255,28 @@ test("DSH text and tool updates do not replay a full snapshot", () => {
     contentText: "ok",
   });
   assert.equal(completed.trace, "exec npm test\nok");
-  const duplicate = projectDshToolUpdate(completed.state, {
+  const snapshot = projectDshToolUpdate(completed.state, {
+    toolCallId: "tool-1",
+    contentText: "okay",
+  });
+  assert.equal(snapshot.state.contentText, "okay");
+  assert.equal(snapshot.trace, "exec npm test\nokay");
+  const appended = projectDshToolUpdate(snapshot.state, {
+    toolCallId: "tool-1",
+    contentText: "more output",
+  });
+  assert.equal(appended.state.contentText, "okay\nmore output");
+  assert.equal(appended.trace, "exec npm test\nokay\nmore output");
+  const duplicate = projectDshToolUpdate(appended.state, {
     toolCallId: "tool-1",
     status: "completed",
-    contentText: "ok",
+    contentText: "okay\nmore output",
   });
   assert.equal(duplicate.trace, null);
   assert.equal(duplicate.state.rawInput, first.state.rawInput);
+  const empty = projectDshToolUpdate(duplicate.state, { toolCallId: "tool-1", contentText: "" });
+  assert.equal(empty.state.contentText, "okay\nmore output");
+  assert.equal(empty.trace, null);
   assert.equal(projectDshToolUpdate(undefined, {
     toolCallId: "tool-2",
     title: "read",

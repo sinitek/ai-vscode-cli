@@ -174,7 +174,7 @@ function parallelReviewDecision(request: LoopPlusMainRequest): string {
 }
 
 async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-material" | "startup-failed" | "failure" | "route-drift" | "timeout" | "mixed-attempts" | "active-sibling" = "verified",
-  options: Pick<LoopPlusOrchestrationCloneReview, "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "needsRecoveryBinding" | "timeoutMs"> & {
+  options: Partial<Pick<LoopPlusOrchestrationCloneReview, "readGate" | "openReviewerTab" | "awaitRouteVerification" | "refreshRoute" | "observeVersion" | "needsRecoveryBinding" | "timeoutMs">> & {
     nativePermit?: NativeReviewPermit;
     unconfirmedPair?: boolean;
     brokenSlot?: string;
@@ -312,14 +312,14 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
       observeVersion: async () => true,
       ...options,
       diagnosticSink: (event, fields) => { diagnosticRecords.push({ event, ...fields }); },
-      readGate: () => ({ enabled: mode !== "off", unavailable: mode === "unsupported" ? "unverified-cli" : undefined, currentRoute: activeRoute,
-        verified: mode === "unsupported" ? undefined : { route: activeRoute, confinement: "frozen-input-only/no-writes" } }),
+      readGate: options.readGate ?? (() => ({ enabled: mode !== "off", unavailable: mode === "unsupported" ? "unverified-cli" : undefined, currentRoute: activeRoute,
+        verified: mode === "unsupported" ? undefined : { route: activeRoute, confinement: "frozen-input-only/no-writes" } })),
       readFrozenSnapshot(input) {
         frozen.push(input);
         if (mode === "missing-material") return undefined;
         const frozenInput = snapshot(input, !!options.policyVerdict);
         return options.finalReports ? { ...frozenInput, materials: frozenInput.materials.map(material => ({ ...material,
-          reportPolicyVersion: 3, priorAcceptanceFailures: material.event.subtaskId === options.priorFailuresFor ? options.priorFailureCount ?? 1 : 0 })) } : frozenInput;
+          reportPolicyVersion: 4, priorAcceptanceFailures: material.event.subtaskId === options.priorFailuresFor ? options.priorFailureCount ?? 1 : 0 })) } : frozenInput;
       },
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
@@ -348,7 +348,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
                   const failed = options.policyVerdict?.(event) === "fail";
                   const reason = failed ? "冻结交付缺少可复验的契约结果" : "交付满足本项派发与全部必要检查";
                   return { ...event, ...binding, report: { reviewEventId: event.eventId, acceptance: failed ? "failed" : "passed", reason,
-                    checks: loopPlusAcceptanceChecksFixture(failed ? { contracts: { passed: false, detail: reason } } : {}),
+                    checks: loopPlusAcceptanceChecksFixture(failed ? { "dispatched work": { passed: false, detail: reason } } : {}),
                     acceptancePlanResults: [], ...(failed ? { repairGuidance: "补上契约用例并交付复验结果。" } : {}),
                     ...(failed && priorAcceptanceFailures ? { repairAnalysis: { requirementGap: "本轮仍缺少目标字段。",
                       failedApproach: "先前只调整了提示文案。", verification: "执行契约用例并核对字段。" } } : {}) } };
@@ -369,11 +369,11 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
                   const verdict = options.policyVerdict!(event);
                   return { ...event, ...binding, verdict, checks: criteria.map(({ id }) => {
                     const evidenceId = evidence[0].id;
-                    const defs = cloneReviewDefinitions(id);
+                    const defs = cloneReviewDefinitions(id, 4);
                     if (verdict === "pass") return { criterionId: id, verdict, evidenceIds: [evidenceId],
                       ratings: [["pass", evidenceId, "交付报告逐项给出了范围和验证结果", defs.map(def => def.id)]] };
-                    if (verdict === "fail" && id === "contracts") return { criterionId: id, verdict, evidenceIds: [evidenceId],
-                      ratings: [["fail", evidenceId, "返回值缺少约定字段", ["core_correctness_contracts"]]] };
+                    if (verdict === "fail" && id === "dispatched-work") return { criterionId: id, verdict, evidenceIds: [evidenceId],
+                      ratings: [["fail", evidenceId, "返回值缺少约定字段", ["required_delivery"]]] };
                     return { criterionId: id, verdict: "inconclusive", evidenceIds: [], ratings: [] };
                   }) };
                 })));
@@ -480,8 +480,8 @@ for (const cli of ["codex", "grok"] as const) {
     const next = env.mainCalls[3];
     checkRequest(next.request, frozen.slice(4));
     assert.ok(helperContextFromPrompt(next.request.modelPrompt).allowParallelReview);
-    next.respond(acceptance(next.request));
-    await until(() => env.mainCalls.length === 5, "bounded ordinary request after choosing ordinary acceptance");
+    await authorizeReview(env, 3);
+    await until(() => env.mainCalls.length === 5, "bounded ordinary request after the next native startup failed");
     assert.equal(env.state().seenAttempts.filter(row => row.disposition === "reviewed").length, 4);
     const ordinary = env.mainCalls[4];
     checkRequest(ordinary.request, frozen.slice(4, 8));
@@ -491,7 +491,8 @@ for (const cli of ["codex", "grok"] as const) {
     await until(() => env.mainCalls.length === 6, "final delivery with no new arrivals");
     const last = env.mainCalls[5];
     checkRequest(last.request, frozen.slice(8));
-    last.respond(acceptance(last.request));
+    const lastFallback = await authorizeAndWaitForFallback(env, 5, frozen.slice(8), /thread-fork-binding-check/u);
+    lastFallback.respond(acceptance(lastFallback.request));
     await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "all nine accepted");
     assert.deepEqual(env.state().reviewQueue, []);
     assert.equal(env.reviewers.length, 0);
@@ -564,7 +565,8 @@ test("deliveries arriving during the first four ordinary reviews join the overfl
   await until(() => env.mainCalls.length === 5, "one original and two new deliveries");
   const last = env.mainCalls[4];
   checkRequest(last.request, waiting.slice(4));
-  last.respond(acceptance(last.request));
+  const lastFallback = await authorizeAndWaitForFallback(env, 4, waiting.slice(4), /thread-fork-binding-check/u);
+  lastFallback.respond(acceptance(lastFallback.request));
   await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "all eleven accepted");
 });
 
@@ -591,6 +593,17 @@ async function authorizeReview(env: Awaited<ReturnType<typeof hostFixture>>, ind
   assert.equal(env.host.getParallelReviewPhase(env.taskId), undefined);
   assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), [], "a frozen batch is not active reviewer work before the JSON decision");
   call.respond(parallelReviewDecision(call.request));
+}
+
+async function authorizeAndWaitForFallback(env: Awaited<ReturnType<typeof hostFixture>>, index: number,
+  eventIds: readonly string[], reason: RegExp) {
+  await authorizeReview(env, index);
+  await until(() => !!env.mainCalls[index + 1], "ordinary request after the authorized native attempt");
+  const call = env.mainCalls[index + 1];
+  checkRequest(call.request, eventIds);
+  assert.ok(!helperContextFromPrompt(call.request.modelPrompt).allowParallelReview);
+  assert.match(call.request.modelPrompt, reason);
+  return call;
 }
 
 test("review admission displays preparation without counting frozen deliveries as active reviewers", async t => {
@@ -629,6 +642,50 @@ test("review admission displays preparation without counting frozen deliveries a
   assert.equal(env.reviewers.length, 0);
 });
 
+for (const recover of ["probe", "restore", "unavailable"] as const) {
+  test(`cold Codex binding admission uses the original owner and bounds recovery: ${recover}`, async t => {
+    let verified = false;
+    let probes = 0;
+    const env = await hostFixture("verified", { completedIds: ["single"], deliveriesOnly: true,
+      readGate: () => verified ? { enabled: true, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" } }
+        : { enabled: true },
+      needsRecoveryBinding: () => probes > 0 && !verified,
+      refreshRoute: async (owner, report, _signal, onVerified) => {
+        assert.equal(owner.target.sessionId, route.mainSessionId);
+        probes++;
+        if (recover === "unavailable" || recover === "restore" && probes === 1) {
+          report?.("binding-context-missing");
+          return false;
+        }
+        verified = true;
+        onVerified?.({});
+        return true;
+      },
+    });
+    t.after(env.stop);
+    await authorizeReview(env);
+    if (recover !== "probe") {
+      await until(() => !!env.mainCalls[1], "one reconnection through the original main tab");
+      assert.match(env.mainCalls[1].request.modelPrompt, /只回复「已就绪」/u);
+      assert.deepEqual(env.mainCalls[1].request.reviewPermitEventIds, env.eventIds);
+      assert.equal(env.reviewers.length, 0);
+      env.mainCalls[1].respond("已就绪");
+      await authorizeReview(env, 2);
+    }
+    if (recover === "unavailable") {
+      await until(() => !!env.mainCalls[3], "ordinary fallback after one reconnect");
+      checkRequest(env.mainCalls[3].request, env.eventIds);
+      assert.match(env.mainCalls[3].request.modelPrompt, /binding-context-missing/u);
+      assert.ok(!helperContextFromPrompt(env.mainCalls[3].request.modelPrompt).allowParallelReview);
+      assert.equal(env.reviewers.length, 0);
+    } else {
+      await until(() => env.reviewerBatches.length === 1, "native fork for original delivery");
+      assert.deepEqual(env.reviewerBatches[0], env.eventIds);
+    }
+    assert.equal(probes, recover === "probe" ? 1 : 2);
+  });
+}
+
 test("an existing review grant skips admission refresh while retaining the pre-fork binding check", async t => {
   let admissionRefreshes = 0;
   let routeChecks = 0;
@@ -658,17 +715,43 @@ async function hostWithReviewers(...args: Parameters<typeof hostFixture>) {
 }
 
 for (const cli of ["codex", "grok"] as const) {
-  test(`${cli} ordinary acceptance consumes its frozen batch without opening reviewers`, async t => {
-    const env = await hostFixture("verified", { cli, completedIds: ["one", "two", "three"] });
+  test(`${cli} retries a premature ordinary verdict and opens a reviewer tab for a recovered single delivery`, async t => {
+    const tabs: string[][] = [];
+    const closed: string[] = [];
+    const env = await hostFixture("verified", {
+      cli, completedIds: ["single"], recovered: true, finalReports: true, policyVerdict: () => "pass",
+      deliveriesOnly: false,
+      configureSeed(record) {
+        // Older hosts saved the default group-chat continue action as a user message.
+        (record.loopPlus as LoopPlusSchedulerSnapshot).userMessageQueue = ["继续"];
+      },
+      openReviewerTab(parentTabId, reviewer) {
+        assert.equal(parentTabId, "main");
+        assert.equal(reviewer.route.cli, cli);
+        tabs.push(reviewer.events.map(event => event.eventId));
+        return { checkingReceipt() {}, close: status => { closed.push(status); } };
+      },
+    });
     t.after(env.stop);
-    const first = env.mainCalls[0];
-    assert.equal(helperContextFromPrompt(first.request.modelPrompt).allowParallelReview, true);
-    env.host.checkWaitingTasks();
-    first.respond(acceptance(first.request));
-    await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "ordinary acceptance");
-    assert.deepEqual(env.reviewers, []);
-    assert.deepEqual(env.frozen, []);
-    assert.deepEqual(env.parallelReviewChanges, []);
+    const first = env.mainCalls[0].request;
+    const context = helperContextFromPrompt(first.modelPrompt);
+    assert.equal(context.statuses[0], "parallel_review");
+    assert.ok(!context.statuses.includes("completed"));
+    env.mainCalls[0].respond(acceptance(first));
+    await until(() => env.mainCalls.length === 2, "host requires fork for the same single event");
+    assert.deepEqual(env.mainCalls[1].request.reviewEventIds, env.eventIds);
+    assert.equal(env.state().seenAttempts[0].acceptance, undefined);
+    assert.deepEqual(tabs, []);
+    await authorizeReview(env, 1);
+    await until(() => tabs.length > 0, "native reviewer tab");
+    assert.deepEqual(tabs, [env.eventIds]);
+    env.responses.resolve();
+    await until(() => env.mainCalls.length === 3, "parallel receipt committed before remaining inputs");
+    assert.equal(env.state().seenAttempts[0].parallelReviewed, true);
+    assert.deepEqual(closed, ["end"]);
+    assert.deepEqual(env.state().userMessageQueue, ["继续"]);
+    assert.deepEqual(env.mainCalls[2].request.reportEventIds, [env.reportEventId]);
+    assert.deepEqual(env.mainCalls[2].request.reviewEventIds, []);
   });
 
   test(`${cli} rejects mismatched event order and retries the main decision without starting reviewers`, async t => {
@@ -829,11 +912,13 @@ test("the main watchdog restores the native session before parallel review of an
   assert.doesNotMatch(review.modelPrompt, dispatchWindow);
 });
 
-test("admission preserves the binding cause and the actual main batch count", async (context) => {
+test("two unavailable provider probes retain the binding cause and the actual main batch count", async (context) => {
+  let probes = 0;
   const env = await hostFixture("verified", {
     nativePermit: { ref: "review-permit", reason: "permit-missing", issue: async () => "permit-issued" },
     observeVersion: async (_input, _owner, report) => { report?.("permit-missing"); return false; },
     refreshRoute: async (_owner, report) => {
+      probes++;
       report?.("provider-unavailable");
       return false;
     },
@@ -841,11 +926,42 @@ test("admission preserves the binding cause and the actual main batch count", as
   context.after(env.stop);
   await authorizeReview(env);
   await until(() => env.mainCalls.length === 2, "binding fallback");
+  assert.equal(probes, 2);
   assert.deepEqual(env.diagnosticRecords.map(r => [r.reason, r.count]), [
-    ["permit-missing", 5],
-    ["provider-unavailable", 5], ["provider-unavailable", 5], ["provider-unavailable", 5],
+    ["permit-missing", 5], ["provider-unavailable", 5], ["binding-retry-requested", 5],
+    ["provider-unavailable", 5], ["provider-unavailable", 5],
   ]);
 });
+
+for (const refusal of ["binding-refresh-timeout", "permit-session-changed"] as const) {
+  test(`initially unbound review preserves its owner after ${refusal}`, async t => {
+    let verified = false;
+    let probes = 0;
+    const env = await hostFixture("verified", { completedIds: ["one"], deliveriesOnly: true,
+      readGate: () => verified ? { enabled: true, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" } }
+        : { enabled: true },
+      refreshRoute: async (owner, report, _signal, onVerified) => {
+        assert.equal(owner.target.sessionId, route.mainSessionId);
+        if (++probes === 1) { report?.(refusal); return false; }
+        verified = true;
+        onVerified?.({});
+        return true;
+      },
+    });
+    t.after(env.stop);
+    await authorizeReview(env);
+    if (refusal === "binding-refresh-timeout") {
+      await until(() => env.reviewers.length === 1, "fork after transient binding timeout");
+      assert.deepEqual(env.reviewerBatches, [env.eventIds]);
+      assert.equal(probes, 2);
+    } else {
+      await until(() => !!env.mainCalls[1], "ordinary review for a genuinely changed session");
+      assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, [{ eventIds: env.eventIds, reason: refusal }]);
+      assert.equal(probes, 1);
+      assert.equal(env.reviewers.length, 0);
+    }
+  });
+}
 
 for (const mode of ["off", "unsupported"] as const) {
   test(`host uses four ordinary items without opening clone sessions when ${mode}`, async (context) => {
@@ -904,7 +1020,8 @@ test("missing authorized materials leaves the overflow queued until the first or
   fallback.respond(acceptance(fallback.request));
   await until(() => env.mainCalls.length === 3, "last ordinary event");
   checkRequest(env.mainCalls[2].request, env.eventIds.slice(4));
-  env.mainCalls[2].respond(acceptance(env.mainCalls[2].request));
+  const lastFallback = await authorizeAndWaitForFallback(env, 2, env.eventIds.slice(4), /material-missing/u);
+  lastFallback.respond(acceptance(lastFallback.request));
   await until(() => env.state().seenAttempts.filter(row => row.disposition === "reviewed").length === 5, "ordinary verdicts committed");
   assert.equal(env.reviewers.length, 0);
 });
@@ -1025,6 +1142,65 @@ test("host limits a nine-event fallback to four active ordinary reviews", async 
   assert.equal(env.frozen.length, 1);
   assert.equal(env.reviewers.length, 3);
   assert.deepEqual(env.state().frozenCloneReviewEventIds, env.eventIds.slice(0, 4));
+});
+
+for (const cause of ["permit-binding-changed", "thread-mismatch", "permit-session-changed"] as const) {
+  test("new main authorization opens a fork only after verifying the rotated binding: " + cause, async t => {
+    const binding = {};
+    let probes = 0, issued = 0;
+    const env = await hostFixture("verified", {
+      completedIds: ["delivery"], deliveriesOnly: true, finalReports: true, policyVerdict: () => "pass",
+      refreshRoute: async (_owner, _report, _signal, verified) => { probes++; verified?.(binding); return true; },
+      nativePermit: { ref: loopPlusReviewTaskRef("new-native-turn"), reason: "deferred", issue: async (_signal, _report, admission) => {
+        assert.equal(admission?.binding, binding);
+        assert.deepEqual(admission?.route, route);
+        issued++;
+        return "permit-issued";
+      } },
+      observeVersion: async (_input, _owner, report) => {
+        if (!issued) report?.(cause);
+        return issued === 1;
+      },
+    });
+    t.after(env.stop);
+    await authorizeReview(env);
+    if (cause === "permit-binding-changed") {
+      await until(() => env.reviewers.length === 1, "fork on the refreshed permit");
+      env.responses.resolve();
+      await until(() => env.state().seenAttempts.some(row => row.parallelReviewed), "persisted parallel verdict");
+      assert.equal(probes, 1);
+      assert.equal(issued, 1);
+      assert.ok(env.diagnosticRecords.some(row => row.reason === "permit-issued"));
+    } else {
+      await until(() => env.mainCalls.length === 2, "ordinary review on actual identity change");
+      assert.equal(env.reviewers.length, 0);
+      assert.equal(probes, 0);
+      assert.equal(issued, 0);
+    }
+    assert.ok(env.diagnosticRecords.some(row => row.reason === cause));
+  });
+}
+
+test("an admission permit recovered before fork does not hide a later invalid receipt", async t => {
+  let issued = false;
+  const env = await hostWithReviewers("failure", {
+    completedIds: ["one"], deliveriesOnly: true,
+    refreshRoute: async (_owner, _report, _signal, verified) => { verified?.({}); return true; },
+    nativePermit: { ref: loopPlusReviewTaskRef("native-run"), reason: "deferred", issue: async () => {
+      issued = true;
+      return "permit-issued";
+    } },
+    observeVersion: async (_input, _owner, report) => {
+      if (!issued) report?.("permit-missing");
+      return issued;
+    },
+  });
+  t.after(env.stop);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 2, "ordinary review after invalid receipt");
+  assert.equal(issued, true);
+  assert.deepEqual(env.diagnosticRecords.filter(row => row.event.endsWith("-main")).map(row => row.reason), ["invalid-receipt"]);
+  assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, [{ eventIds: env.eventIds, reason: "invalid-receipt" }]);
 });
 
 test("ordinary main review counts frozen events only after its request starts", async context => {
@@ -1395,7 +1571,7 @@ test("a Grok repair can fail again at full capacity while newly requested indepe
   const first = env.attempts[0];
   first.finish({ outcome: "completed", detail: "修复产物交付，等待主审。" });
   await until(() => Boolean(env.mainCalls[1]?.request.reviewEventId), "frozen repair verdict");
-  const current = env.mainCalls[1];
+  const current = await authorizeAndWaitForFallback(env, 1, [env.mainCalls[1].request.reviewEventId!], /并行验收未能提交结论/u);
   const reviewEventId = current.request.reviewEventId!;
   current.respond(JSON.stringify(withLoopPlusAcceptReviews({
     status: "accept", reviewEventId, progressPercent: 25, reportEventIds: current.request.reportEventIds,
@@ -1446,16 +1622,17 @@ test("partial parallel settlement splits the six unresolved events into ordinary
   await until(() => env.mainCalls.length === 2, "partial settlement");
   assert.deepEqual(env.state().seenAttempts.filter(item => item.parallelReviewed).map(item => item.subtaskId), [...passed]);
   const remaining = env.eventIds.filter((_, index) => !passed.has(completedIds[index]));
-  for (const [index, expected] of [remaining.slice(0, 4), remaining.slice(4)].entries()) {
-    await until(() => !!env.mainCalls[1 + index], "unresolved ordinary batch");
-    const call = env.mainCalls[1 + index];
-    checkRequest(call.request, expected);
-    assert.deepEqual(env.state().frozenCloneReviewEventIds, expected);
-    assert.equal(!!helperContextFromPrompt(call.request.modelPrompt).allowParallelReview, index > 0);
-    call.respond(acceptance(call.request));
-  }
+  const first = env.mainCalls[1];
+  checkRequest(first.request, remaining.slice(0, 4));
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, remaining.slice(0, 4));
+  assert.ok(!helperContextFromPrompt(first.request.modelPrompt).allowParallelReview);
+  first.respond(acceptance(first.request));
+  const last = await authorizeAndWaitForFallback(env, 2, remaining.slice(4), /并行验收未能提交结论/u);
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, remaining.slice(4));
+  last.respond(acceptance(last.request));
   await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "partial batch drained");
-  assert.equal(env.reviewers.length, 3);
+  assert.equal(env.reviewers.length, 5);
+  assert.deepEqual(env.reviewerBatches.slice(3).flat(), remaining.slice(4));
 });
 
 test("an unconfirmed verdict write cannot launch a repair or consume the frozen batch", async (t) => {
@@ -1497,7 +1674,7 @@ test("decided parallel personal reports are committed before notification and su
   checkNotice(env.mainCalls[1].request);
   const reports = env.state().seenAttempts.filter(row => row.parallelReviewed);
   assert.equal(reports.length, 5);
-  assert.ok(reports.every(row => row.disposition === "reviewed" && row.checks?.length === 6 && row.reviewReport?.includes("交付满足本项派发")));
+  assert.ok(reports.every(row => row.disposition === "reviewed" && row.checks?.length === 3 && row.reviewReport?.includes("交付满足本项派发")));
   const resumed = await hostFixture("verified", { finalReports: true, policyVerdict: () => "pass", saved: env.record(), resumeCommittedRepairs: true });
   t.after(resumed.stop);
   assert.equal(resumed.mainCalls.length, 0);
@@ -1529,7 +1706,7 @@ test("one exhausted receipt in a two-delivery slot hands only that attempt to or
   assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, [{ eventIds: [env.eventIds[1]], reason: "receipt-repair-exhausted" }]);
   const details = env.diagnosticRecords.filter(entry => entry.eventRef);
   assert.deepEqual(details.map(item => [item.reason, item.repairAttempt]), [
-    ["receipt-json", 0], ["receipt-repair-exhausted", 0],
+    ["receipt-json", 0], ["receipt-repair-requested", 1], ["receipt-json", 1], ["receipt-repair-exhausted", 1],
   ]);
   assert.equal(new Set(details.map(item => item.eventRef)).size, 1);
   assert.ok(details[0].receiptFormat?.position?.column);
@@ -1574,7 +1751,7 @@ test("fifth failed parallel receipt leaves the split decision to main and settle
     { eventId: env.eventIds[0], attemptId: "beta-attempt" },
   ]);
   assert.equal(reviewEvidence[0].report?.acceptance, "failed");
-  assert.equal(reviewEvidence[0].report?.checks?.length, 6);
+  assert.equal(reviewEvidence[0].report?.checks?.length, 3);
   assert.equal(reviewEvidence[0].report?.repairAnalysis?.requirementGap, "本轮仍缺少目标字段。");
   assert.equal(env.state().seenAttempts.filter(item => item.acceptance === "passed").length, env.eventIds.length - 1);
   assert.equal(env.attempts.length, 0);

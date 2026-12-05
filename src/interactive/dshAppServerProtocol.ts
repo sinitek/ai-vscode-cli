@@ -11,6 +11,8 @@ import {
   acceptAcpIncrementalText,
   AcpJsonRpcMessage,
   extractAcpText,
+  formatAcpToolTrace,
+  mergeAcpToolProjection,
   parseAcpJsonRpcLine,
   readAcpSessionUpdateBody,
   readAcpUpdateSessionId,
@@ -392,24 +394,8 @@ export function projectDshToolUpdate(
   previous: DshToolProjection | undefined,
   next: { toolCallId: string; title?: string; status?: string; rawInput?: unknown; contentText: string },
 ): { state: DshToolProjection; trace: string | null } {
-  const rawInput = next.rawInput ?? previous?.rawInput;
-  const state: DshToolProjection = {
-    toolCallId: next.toolCallId,
-    status: next.status || previous?.status || "in_progress",
-    title: next.title || previous?.title || next.toolCallId,
-    ...(rawInput === undefined ? {} : { rawInput }),
-    contentText: previous?.contentText ?? "",
-  };
-  if (next.contentText && next.contentText !== state.contentText) {
-    state.contentText = state.contentText && next.contentText.startsWith(state.contentText)
-      ? next.contentText
-      : `${state.contentText}${state.contentText ? "\n" : ""}${next.contentText}`;
-  }
-  const trace = formatDshToolTrace(state);
-  return {
-    state,
-    trace: trace && (!previous || trace !== formatDshToolTrace(previous)) ? trace : null,
-  };
+  const state = mergeAcpToolProjection(previous, next);
+  return { state, trace: formatAcpToolTrace(previous, state, formatDshToolTrace) };
 }
 
 function formatDshToolTrace(state: DshToolProjection): string {

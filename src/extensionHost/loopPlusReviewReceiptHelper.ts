@@ -1,12 +1,13 @@
 /** Fixed Node entry point invoked by the reviewer relay. Stdin carries frozen context and one event's fields. */
 import { diagnoseLoopPlusJsonFormat, type LoopPlusDecisionFormatDiagnostic } from "../loopPlusJsonFormat";
 import { readFileSync } from "node:fs";
-import { readReportFields } from "./loopPlusReviewReceiptFields";
+import { readReportFields, type ReceiptFieldProblem } from "./loopPlusReviewReceiptFields";
 import { CLONE_REVIEW_OUTPUT_MAX_BYTES, type CloneReviewMaterial,
   type CloneReviewReceipt, type ReceiptValidationReason } from "../loopplusclonereview";
 import { parseCloneReviewReceipts, type ReceiptContext } from "./loopPlusReviewReceipts";
 
-export type ReceiptIssue = { reason: ReceiptValidationReason; field?: string; format?: LoopPlusDecisionFormatDiagnostic };
+export type ReceiptIssue = { reason: ReceiptValidationReason; field?: string; fieldProblem?: ReceiptFieldProblem;
+  evidenceGaps?: readonly string[]; format?: LoopPlusDecisionFormatDiagnostic };
 export type ReceiptBuildResult = { json: string } | ReceiptIssue;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -19,7 +20,7 @@ function receiptWire(receipt: CloneReviewReceipt, material: CloneReviewMaterial,
   if (receipt.report) {
     const report = { ...receipt.report };
     if (report.repairAnalysis && record(rawReport)) report.repairGuidance = rawReport.repairGuidance as string;
-    if (material.reportPolicyVersion === 3) {
+    if ((material.reportPolicyVersion ?? 0) >= 3) {
       return { ...receipt, report: { ...report,
         checks: report.checks?.map(({ name, criteria }) => ({ name, criteria })),
         acceptancePlanResults: report.acceptancePlanResults?.map(({ key, criteria }) => ({ key, criteria })) } };
@@ -35,7 +36,7 @@ export function buildCloneReviewReceipt(context: ReceiptContext, material: Clone
   const start = input.trimStart()[0];
   if (material.reportPolicyVersion && start !== "{" && start !== "[") {
     const result = readReportFields(material, input);
-    if ("reason" in result) return result;
+    if ("reason" in result && result.reason) return result;
     fields = result;
   } else {
     try { fields = JSON.parse(input); } catch {
@@ -54,6 +55,17 @@ export function buildCloneReviewReceipt(context: ReceiptContext, material: Clone
   const rawReport = fields.report ?? fields;
   if (material.reportPolicyVersion && record(rawReport) && "reviewEventId" in rawReport && rawReport.reviewEventId !== identity.eventId) {
     return { reason: "receipt-identity", field: "reviewEventId" };
+  }
+  if (material.reportPolicyVersion && record(rawReport) && rawReport.acceptance === "inconclusive" && typeof rawReport.reason === "string" && rawReport.reason.trim()) {
+    return { reason: "receipt-evidence" };
+  }
+  if (material.reportPolicyVersion && record(rawReport) && typeof rawReport.evidenceScope === "string") {
+    const cited = /^(reported-source-\d+)\s+(\S[^\r\n]*)$/u.exec(rawReport.evidenceScope.trim());
+    const source = cited && material.evidence.find(item => item.id === cited[1]);
+    if (source && cited && typeof rawReport.reason === "string" && rawReport.reason.trim()) {
+      rawReport.reason += "\n证据范围：" + source.text.split("\n", 1)[0] + "。" + cited[2];
+    }
+    delete rawReport.evidenceScope;
   }
   const candidate = material.reportPolicyVersion && record(rawReport)
     ? { ...identity, report: { ...rawReport, reviewEventId: identity.eventId } }

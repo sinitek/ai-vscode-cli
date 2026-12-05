@@ -18,7 +18,7 @@ for (const change of ["edit", "delete", "description", "policy", "revoke", "atte
     const file = join(root, "proof.ts");
     const report = join(root, "report.md");
     await fs.writeFile(file, "first observation");
-    await fs.writeFile(report, "核对 `proof.ts` 和 `../outside.ts`。");
+    await fs.writeFile(report, "核对 `proof.ts`。");
     const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
     const subtaskId = "survey", attemptId = "survey-attempt";
     const event = { subtaskId, attemptId, eventId: buildLoopPlusFinishEventId(subtaskId, attemptId) };

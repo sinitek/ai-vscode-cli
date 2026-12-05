@@ -14,6 +14,8 @@ import {
   acceptAcpIncrementalText,
   AcpJsonRpcMessage,
   extractAcpText,
+  formatAcpToolTrace,
+  mergeAcpToolProjection,
   parseAcpJsonRpcLine,
   readAcpSessionUpdateBody,
   readAcpUpdateSessionId,
@@ -522,25 +524,12 @@ export function projectKimiToolUpdate(
     contentText: string;
   },
 ): { state: KimiToolProjection; trace: string | null } {
-  const rawInput = next.rawInput ?? previous?.rawInput;
+  const merged = mergeAcpToolProjection(previous, next);
   const state: KimiToolProjection = {
-    toolCallId: next.toolCallId,
-    status: next.status || previous?.status || "in_progress",
-    title: next.title || previous?.title || next.toolCallId,
+    ...merged,
     ...(next.kind || previous?.kind ? { kind: next.kind || previous?.kind } : {}),
-    ...(rawInput === undefined ? {} : { rawInput }),
-    contentText: previous?.contentText ?? "",
   };
-  if (next.contentText && next.contentText !== state.contentText) {
-    state.contentText = state.contentText && next.contentText.startsWith(state.contentText)
-      ? next.contentText
-      : `${state.contentText}${state.contentText ? "\n" : ""}${next.contentText}`;
-  }
-  const trace = formatKimiToolTrace(state);
-  return {
-    state,
-    trace: trace && (!previous || trace !== formatKimiToolTrace(previous)) ? trace : null,
-  };
+  return { state, trace: formatAcpToolTrace(previous, state, formatKimiToolTrace) };
 }
 
 function formatKimiToolTrace(state: KimiToolProjection): string {

@@ -126,10 +126,10 @@ test("Loop+ acceptance feedback renders as a two-column review table", () => {
   assert.match(html, /<th>审查内容<\/th>/u);
   assert.match(html, /<th>审查结果<\/th>/u);
   assert.match(html, /<p><strong>子任务：重构规则表<\/strong><\/p>\s*<p><strong>整体验收结果：✅ 通过<\/strong><\/p>\s*<p>✅ 报告完整，代码核对四处重复规则<\/p>\s*<div class="markdown-table-wrap"><table>/u);
-  assert.match(html, /<td>交付与范围<\/td>\s*<td>✅ 实现完整性：报告已写入，含范围与验证命令/u);
+  assert.match(html, /<td>实现完整性<\/td>\s*<td>✅ 报告已写入，含范围与验证命令<\/td>/u);
   const nonBlockingSuggestions = checks.reduce((total, check) => total
     + (check.criteria?.filter((criterion) => !criterion.passed && criterion.priority !== "high").length ?? 0), 0);
-  assert.equal((html.match(/<tr>/gu) ?? []).length, 1 + Math.ceil(checks.length / 2) + nonBlockingSuggestions);
+  assert.equal((html.match(/<tr>/gu) ?? []).length, 1 + checks.length + nonBlockingSuggestions);
   assert.doesNotMatch(html, /<td>(?:验收事件|整体验收结果)/u);
   assert.doesNotMatch(html, /<ul>|<li>/u);
   const pipedChecks = loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "断言含 | 竖线" } });
@@ -138,8 +138,8 @@ test("Loop+ acceptance feedback renders as a two-column review table", () => {
   const pipedHtml = render(piped.body);
   const pipedSuggestions = pipedChecks.reduce((total, check) => total
     + (check.criteria?.filter((criterion) => !criterion.passed && criterion.priority !== "high").length ?? 0), 0);
-  assert.equal((pipedHtml.match(/<td>/gu) ?? []).length, 2 * (Math.ceil(pipedChecks.length / 2) + pipedSuggestions));
-  assert.match(pipedHtml, /<td>❌ 测试验证未通过：断言含 \| 竖线/u);
+  assert.equal((pipedHtml.match(/<td>/gu) ?? []).length, 2 * (pipedChecks.length + pipedSuggestions));
+  assert.match(pipedHtml, /<td>测试验证<\/td>\s*<td>❌ 断言含 \| 竖线<\/td>/u);
 });
 
 test("Loop and Loop+ embed the same renderer as AI chat for initial and patched bubbles", () => {

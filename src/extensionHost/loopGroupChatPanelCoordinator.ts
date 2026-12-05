@@ -35,6 +35,7 @@ import {
 import type { LoopMainModelAnswerResult, LoopMainModelQuestionProgress } from "../loopMainQuestion";
 import type { LoopPlusAcceptancePlan, LoopPlusAcceptancePlanSnapshot } from "../loopPlusAcceptancePlan";
 import type { LoopPlusAcceptancePlanMutationResult } from "./loopPlusAcceptancePlanHost";
+import type { ClassicLoopRecoveryBatch, ResumeClassicLoopMain } from "./loopModelSwitchResume";
 import type { ChatMessageAction } from "../webview/types";
 import {
   LoopGroupChatPanel,
@@ -92,7 +93,10 @@ type LoopPromptRunOptions = {
   targetTabId: string | null;
   resumeTaskId: string;
   resumeRequested: boolean;
+  resumeFromClassicChildren?: boolean;
+  recoveredClassicBatch?: ClassicLoopRecoveryBatch;
   resumeUserMessage?: string;
+  wakeMainOnResume?: boolean;
   preserveLoopOrigin?: boolean;
   configLockRecovery?: ConfigLockResumeRequest;
   schedulingMode?: "classic" | "event_driven";
@@ -208,7 +212,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   submitLoopPlusSupplement?: (taskId: string, text: string) => LoopPlusSupplementSubmission;
   cancelClassicSubtask?: (taskId: string, subtaskId: string) => Promise<boolean>;
   wakeClassicLoop?: (taskId: string) => void;
-  resumeLoopSubtasks?: (taskId: string, resumeMain: () => void) => boolean | void;
+  resumeLoopSubtasks?: (taskId: string, resumeMain: ResumeClassicLoopMain) => boolean | void | ClassicLoopRecoveryBatch | Promise<boolean | ClassicLoopRecoveryBatch>;
   readLoopPlusAcceptancePlans?: () => LoopPlusAcceptancePlan[];
   readLoopPlusAcceptancePlanSelection?: () => string;
   saveLoopPlusAcceptancePlan?: (input: {
@@ -666,8 +670,11 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
 
   type ContinuationOptions = {
     resumeIdle?: boolean;
+    resumeFromClassicChildren?: boolean;
+    recoveredClassicBatch?: ClassicLoopRecoveryBatch;
     resumeSubtasks?: boolean;
     resumeStoredUserMessages?: boolean;
+    wakeMainOnResume?: boolean;
     panel?: LoopGroupChatPanel;
     requestId?: string;
     onTaskStarted?: () => void;
@@ -721,7 +728,8 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       || (isLoopPlus && observedTask.status === "running" && hasLoopPlusRunningSubtasks(task, "active"));
     const activeSubtasksBlockContinuation = options.resumeSubtasks !== false && hasActiveSubtasks;
     const canResumeIdle = task.status !== "completed"
-      && (isLoopPlus || (options.resumeIdle && !runningTaskIds.has(task.id)))
+      && (isLoopPlus || (options.resumeIdle && (!runningTaskIds.has(task.id)
+        || options.resumeFromClassicChildren || options.recoveredClassicBatch)))
       && (options.resumeSubtasks === false || !hasActiveSubtasks)
       && (!availabilityTarget || !deps.isTabRunActive(availabilityTarget.tabId) || Boolean(deps.getMainCompaction?.(availabilityTarget.tabId)));
     const reviewInProgress = isLoopPlus && task.status === "running" && isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id));
@@ -793,12 +801,33 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return;
     }
     const resumePrompt = normalizeLoopContinuePrompt(prompt, deps);
-    const resumeSubtasks = (): boolean => {
+    const resumeIntent = {
+      ...(options.resumeFromClassicChildren ? { resumeFromClassicChildren: true } : {}),
+      ...(isLoopPlus && !options.resumeStoredUserMessages && resumePrompt !== deps.t("run.hiddenContinuePrompt")
+        ? { resumeUserMessage: resumePrompt } : {}),
+      ...(isLoopPlus && options.wakeMainOnResume ? { wakeMainOnResume: true } : {}),
+    };
+    let recoveredBatch = options.recoveredClassicBatch;
+    const resumeSubtasks = async (): Promise<boolean> => {
       if (isLoopPlus || options.resumeSubtasks === false) return false;
-      const resumeMain = () => {
-        void continueTask(task.id, resumePrompt, undefined, { resumeIdle: true, resumeSubtasks: false });
-      };
-      return deps.resumeLoopSubtasks?.(task.id, resumeMain) === true;
+      const resumeMain: ResumeClassicLoopMain = (onTaskStarted) => continueTask(task.id, resumePrompt, undefined, {
+        resumeIdle: true, resumeSubtasks: false, resumeFromClassicChildren: true, onTaskStarted,
+      });
+      const result = await deps.resumeLoopSubtasks?.(task.id, resumeMain);
+      if (result && typeof result === "object") recoveredBatch = result;
+      return result === true;
+    };
+    const runMain = async (input: LoopPromptRunInput, runOptions: LoopPromptRunOptions) => {
+      if (!recoveredBatch) return deps.runLoopPrompt(input, runOptions);
+      const batch = recoveredBatch;
+      let started!: () => void;
+      const handoff = new Promise<void>(resolve => { started = resolve; });
+      const execution = deps.runLoopPrompt(input, {
+        ...runOptions, recoveredClassicBatch: batch,
+        onTaskStarted: () => { runOptions.onTaskStarted?.(); started(); },
+      }).finally(batch.release);
+      // A new stop/continue request must be able to run once the main owns the batch.
+      await Promise.race([execution, handoff]);
     };
     if (task.originProfile?.configId && task.modelRouting && deps.restoreOriginalLoopRuntime) {
       const original = configLockRecovery ? readRecoveryTask() : task;
@@ -839,14 +868,14 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         deps.showWarningMessage(deps.t("loopGroupChatChat.originalRuntimeUnavailable"));
         return;
       }
-      if (!configLockRecovery && resumeSubtasks()) {
+      if (!configLockRecovery && await resumeSubtasks()) {
         logContinue("loop-group-chat-continue-subtasks-resumed", { taskId: task.id, requestId: options.requestId, path: "original_runtime" });
         return;
       }
       if (!configLockRecovery) logContinue("loop-group-chat-continue-subtasks-fallback", { taskId: task.id, requestId: options.requestId, path: "original_runtime" });
       const profile = resumeTask.originProfile;
       logContinue("loop-group-chat-continue-dispatch", { taskId: task.id, requestId: options.requestId, path: "original_runtime", cli: restoredTarget.cli });
-      await trace("run_loop_prompt", () => deps.runLoopPrompt(applyLoopModelRoutingToPrompt({
+      await trace("run_loop_prompt", () => runMain(applyLoopModelRoutingToPrompt({
         displayPrompt: resumePrompt,
         modelPrompt: resumePrompt,
         contextTags: [],
@@ -861,7 +890,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         resumeTaskId: task.id,
         resumeRequested: true,
         onTaskStarted: options.onTaskStarted,
-        ...(task.schedulingMode === "event_driven" && !options.resumeStoredUserMessages ? { resumeUserMessage: resumePrompt } : {}),
+        ...resumeIntent,
         preserveLoopOrigin: true,
         ...(configLockRecovery && recoveryBinding ? { configLockRecovery: {
           readTask: () => readRecoveryTask(restoredTarget.tabId ?? undefined),
@@ -912,13 +941,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       deps.showWarningMessage(currentModels.unavailableReason);
       return;
     }
-    if (resumeSubtasks()) {
+    if (await resumeSubtasks()) {
       logContinue("loop-group-chat-continue-subtasks-resumed", { taskId: task.id, requestId: options.requestId, path: "main_target" });
       return;
     }
     logContinue("loop-group-chat-continue-subtasks-fallback", { taskId: task.id, requestId: options.requestId, path: "main_target" });
     logContinue("loop-group-chat-continue-dispatch", { taskId: task.id, requestId: options.requestId, path: "main_target", cli: target.cli });
-    await trace("run_loop_prompt", () => deps.runLoopPrompt({
+    await trace("run_loop_prompt", () => runMain({
       displayPrompt: resumePrompt,
       modelPrompt: resumePrompt,
       contextTags: [],
@@ -929,7 +958,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       resumeTaskId: task.id,
       resumeRequested: true,
       onTaskStarted: options.onTaskStarted,
-      ...(task.schedulingMode === "event_driven" && !options.resumeStoredUserMessages ? { resumeUserMessage: resumePrompt } : {}),
+      ...resumeIntent,
       ...(task.schedulingMode === "event_driven" ? { schedulingMode: "event_driven" as const } : {}),
     }), () => continuationHandoff(task.id));
     await trace("refresh", () => refresh(normalizedTaskId));
@@ -1018,16 +1047,21 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       }
       await refresh(taskId);
       const owner = requestScope.getStore();
-      const resumeMain = () => {
-        if (owner) {
-          if (scopeValid(owner)) requestScope.run(owner, () => { void continueTask(taskId, undefined, undefined, { resumeIdle: true, resumeSubtasks: false }); });
-        } else void continueTask(taskId, undefined, undefined, { resumeIdle: true, resumeSubtasks: false });
-      };
       const ordinaryLoopPlus = updated.schedulingMode === "event_driven";
-      const handled = ordinaryLoopPlus ? false : deps.resumeLoopSubtasks?.(taskId, resumeMain);
+      const resumeOptions = { resumeIdle: true, resumeSubtasks: false, wakeMainOnResume: ordinaryLoopPlus };
+      const resumeMain = (onTaskStarted?: () => void, recoveredClassicBatch?: ClassicLoopRecoveryBatch) => {
+        const run = () => continueTask(taskId, undefined, undefined, {
+          ...resumeOptions, recoveredClassicBatch, ...(onTaskStarted ? { resumeFromClassicChildren: true, onTaskStarted } : {}),
+        });
+        if (!owner) return run();
+        return scopeValid(owner) ? requestScope.run(owner, run) : undefined;
+      };
+      const handled = ordinaryLoopPlus ? false : await deps.resumeLoopSubtasks?.(taskId, resumeMain);
       postToPanel(taskId, { type: "loopGroupChatChat:switchModelsSettled", ok: true });
-      if (handled === false || (handled !== true && resolveLoopTaskRunControlState(updated, deps.collectRunningTaskIds()).canContinue)) {
-        resumeMain();
+      if (handled && typeof handled === "object") {
+        try { await resumeMain(undefined, handled); } finally { handled.release(); }
+      } else if (handled === false || (handled !== true && resolveLoopTaskRunControlState(updated, deps.collectRunningTaskIds()).canContinue)) {
+        void resumeMain();
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

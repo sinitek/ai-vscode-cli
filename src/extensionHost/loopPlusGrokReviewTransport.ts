@@ -1,5 +1,4 @@
-import { finishFrozenReview } from "./loopPlusReviewPrompt";
-import type { BatchEvidenceReader, EvidenceSlot } from "./loopPlusReviewEvidence";
+import { reviewWithEvidence, type BatchEvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
 import { spawn } from "cross-spawn";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -92,7 +91,7 @@ async function nativeTurn(process: GrokReviewProcess, args: string[], session: s
   }
 }
 
-export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, _readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
+export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
   return {
     async openVerifiedSession(route, signal, report) {
       if (signal.aborted || route.cli !== "grok" || route.configId !== expected.configId || route.model !== identity.model
@@ -183,17 +182,17 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
               failure = "provider-unexpected-error";
               failureDetail = { protocol: "grok-relay", phase: "relay", field: "review.response",
                 expected: "completed reviewer response", actual: "unclassified internal failure" };
-              const sendReview = async () => {
+              const sendReview = async (prompt: string, count = active.reportCount) => {
                 if (active.slot && (!active.slot.current() || active.slot.request.signal.aborted)) throw new Error("本轮验收已失效");
                 providerCall++;
                 const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
                   failure = reason;
                   failureDetail = Object.freeze({ ...detail, providerCall });
+                  if (providerCall > 1 && !closed.aborted) report?.(reason, undefined, failureDetail);
                 };
-                return grokResponseText(provider, identity.responseModel, active.prompt, identity.effort, closed,
-                  reportProvider, active.reportCount);
+                return grokResponseText(provider, identity.responseModel, prompt, identity.effort, closed, reportProvider, count);
               };
-              answer = await finishFrozenReview(await sendReview(), active.slot);
+              answer = await reviewWithEvidence(active.prompt, sendReview, active.slot, readEvidence);
             }
             active.answer = answer;
           }

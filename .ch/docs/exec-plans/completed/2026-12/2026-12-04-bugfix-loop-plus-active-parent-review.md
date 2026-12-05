@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：[Loop+ 启动和验收](../../active/2026-12-03-perf-loop-plus-start-and-review.md)。本次修复沿用其绑定与冻结批次。
+- 关联计划：[Loop+ 启动和验收](2026-12-03-perf-loop-plus-start-and-review.md)。本次修复沿用其绑定与冻结批次。
 
 ## 背景与范围
 

@@ -200,9 +200,8 @@ function buildLoopMainSubChatPanelRound(
     };
   }
   const activeSubtaskIds = deps.getActiveLoopSubtaskIds(task);
-  const mainRunning = task.status === "running" && activeSubtaskIds.length === 0;
   const mainTitle = `${getLoopMainSubChatMainTitle()} ${resolveLoopPanelProgressPercent(task)}%`;
-  const mainStatus = mainRunning ? "running" : task.status;
+  const mainStatus = task.status === "running" && !deps.mainModelRunning ? "waiting" : task.status;
   const mainParticipant: LoopGroupChatPanelRound["participants"][number] = {
     id: "main",
     title: mainTitle,
@@ -263,7 +262,7 @@ function buildLoopMainSubChatActiveSpeaker(
       updatedAt: activeSubtask.updatedAt ?? task.updatedAt,
     };
   }
-  if (activeSubtaskIds.length === 0) {
+  if (deps.mainModelRunning) {
     return {
       kind: "main",
       id: "main",

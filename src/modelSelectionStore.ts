@@ -521,19 +521,26 @@ export function selectCliLoopModelInStore(
   return ensureCliModelStore(nextStore);
 }
 
-export function getSelectedLoopSubtaskCliFromStore(
+type LoopRoleCliField =
+  | "selectedLoopSubtaskCliByConfigId"
+  | "selectedLoopFrontendCliByConfigId"
+  | "selectedLoopFullstackCliByConfigId";
+
+function getLoopRoleCliFromStore(
   store: CliModelStore | undefined,
+  field: LoopRoleCliField,
   mainConfigId: string | null | undefined,
 ): CliName | null {
   if (!mainConfigId) {
     return null;
   }
   const normalized = ensureCliModelStore(store);
-  return normalized.selectedLoopSubtaskCliByConfigId[mainConfigId] ?? null;
+  return normalized[field][mainConfigId] ?? null;
 }
 
-export function selectLoopSubtaskCliInStore(
+function selectLoopRoleCliInStore(
   store: CliModelStore | undefined,
+  field: LoopRoleCliField,
   mainConfigId: string | null | undefined,
   cli: CliName | null,
 ): CliModelStore {
@@ -542,11 +549,26 @@ export function selectLoopSubtaskCliInStore(
     return nextStore;
   }
   if (!cli) {
-    delete nextStore.selectedLoopSubtaskCliByConfigId[mainConfigId];
+    delete nextStore[field][mainConfigId];
     return nextStore;
   }
-  nextStore.selectedLoopSubtaskCliByConfigId[mainConfigId] = cli;
+  nextStore[field][mainConfigId] = cli;
   return nextStore;
+}
+
+export function getSelectedLoopSubtaskCliFromStore(
+  store: CliModelStore | undefined,
+  mainConfigId: string | null | undefined,
+): CliName | null {
+  return getLoopRoleCliFromStore(store, "selectedLoopSubtaskCliByConfigId", mainConfigId);
+}
+
+export function selectLoopSubtaskCliInStore(
+  store: CliModelStore | undefined,
+  mainConfigId: string | null | undefined,
+  cli: CliName | null,
+): CliModelStore {
+  return selectLoopRoleCliInStore(store, "selectedLoopSubtaskCliByConfigId", mainConfigId, cli);
 }
 
 export function getSelectedLoopFrontendModelFromStore(
@@ -578,8 +600,13 @@ export function selectLoopFrontendModelInStore(
   return nextStore;
 }
 
-export function getSelectedLoopFrontendThinkingFromStore(
+type IndependentLoopThinkingField =
+  | "selectedLoopFrontendThinkingByConfigId"
+  | "selectedLoopFullstackThinkingByConfigId";
+
+function getIndependentLoopThinkingFromStore(
   store: CliModelStore | undefined,
+  field: IndependentLoopThinkingField,
   configId: string | null | undefined,
   model: string | null | undefined,
 ): ThinkingMode | null {
@@ -588,11 +615,12 @@ export function getSelectedLoopFrontendThinkingFromStore(
   }
   const normalized = ensureCliModelStore(store);
   const key = normalizeCliModelName(model) ?? "__default__";
-  return normalized.selectedLoopFrontendThinkingByConfigId[configId]?.[key] ?? null;
+  return normalized[field][configId]?.[key] ?? null;
 }
 
-export function setSelectedLoopFrontendThinkingInStore(
+function setIndependentLoopThinkingInStore(
   store: CliModelStore | undefined,
+  field: IndependentLoopThinkingField,
   configId: string | null | undefined,
   model: string | null | undefined,
   thinkingMode: ThinkingMode | null,
@@ -602,29 +630,42 @@ export function setSelectedLoopFrontendThinkingInStore(
     return nextStore;
   }
   const key = normalizeCliModelName(model) ?? "__default__";
-  const current = { ...(nextStore.selectedLoopFrontendThinkingByConfigId[configId] ?? {}) };
+  const current = { ...(nextStore[field][configId] ?? {}) };
   if (thinkingMode && isKnownThinkingMode(thinkingMode)) {
     current[key] = thinkingMode;
   } else {
     delete current[key];
   }
   if (Object.keys(current).length > 0) {
-    nextStore.selectedLoopFrontendThinkingByConfigId[configId] = current;
+    nextStore[field][configId] = current;
   } else {
-    delete nextStore.selectedLoopFrontendThinkingByConfigId[configId];
+    delete nextStore[field][configId];
   }
   return nextStore;
+}
+
+export function getSelectedLoopFrontendThinkingFromStore(
+  store: CliModelStore | undefined,
+  configId: string | null | undefined,
+  model: string | null | undefined,
+): ThinkingMode | null {
+  return getIndependentLoopThinkingFromStore(store, "selectedLoopFrontendThinkingByConfigId", configId, model);
+}
+
+export function setSelectedLoopFrontendThinkingInStore(
+  store: CliModelStore | undefined,
+  configId: string | null | undefined,
+  model: string | null | undefined,
+  thinkingMode: ThinkingMode | null,
+): CliModelStore {
+  return setIndependentLoopThinkingInStore(store, "selectedLoopFrontendThinkingByConfigId", configId, model, thinkingMode);
 }
 
 export function getSelectedLoopFrontendCliFromStore(
   store: CliModelStore | undefined,
   mainConfigId: string | null | undefined,
 ): CliName | null {
-  if (!mainConfigId) {
-    return null;
-  }
-  const normalized = ensureCliModelStore(store);
-  return normalized.selectedLoopFrontendCliByConfigId[mainConfigId] ?? null;
+  return getLoopRoleCliFromStore(store, "selectedLoopFrontendCliByConfigId", mainConfigId);
 }
 
 export function selectLoopFrontendCliInStore(
@@ -632,26 +673,14 @@ export function selectLoopFrontendCliInStore(
   mainConfigId: string | null | undefined,
   cli: CliName | null,
 ): CliModelStore {
-  const nextStore = ensureCliModelStore(store);
-  if (!mainConfigId) {
-    return nextStore;
-  }
-  if (!cli) {
-    delete nextStore.selectedLoopFrontendCliByConfigId[mainConfigId];
-    return nextStore;
-  }
-  nextStore.selectedLoopFrontendCliByConfigId[mainConfigId] = cli;
-  return nextStore;
+  return selectLoopRoleCliInStore(store, "selectedLoopFrontendCliByConfigId", mainConfigId, cli);
 }
 
 export function getSelectedLoopFullstackCliFromStore(
   store: CliModelStore | undefined,
   mainConfigId: string | null | undefined,
 ): CliName | null {
-  if (!mainConfigId) {
-    return null;
-  }
-  return ensureCliModelStore(store).selectedLoopFullstackCliByConfigId[mainConfigId] ?? null;
+  return getLoopRoleCliFromStore(store, "selectedLoopFullstackCliByConfigId", mainConfigId);
 }
 
 export function selectLoopFullstackCliInStore(
@@ -659,16 +688,7 @@ export function selectLoopFullstackCliInStore(
   mainConfigId: string | null | undefined,
   cli: CliName | null,
 ): CliModelStore {
-  const nextStore = ensureCliModelStore(store);
-  if (!mainConfigId) {
-    return nextStore;
-  }
-  if (!cli) {
-    delete nextStore.selectedLoopFullstackCliByConfigId[mainConfigId];
-    return nextStore;
-  }
-  nextStore.selectedLoopFullstackCliByConfigId[mainConfigId] = cli;
-  return nextStore;
+  return selectLoopRoleCliInStore(store, "selectedLoopFullstackCliByConfigId", mainConfigId, cli);
 }
 
 export function getSelectedLoopSubtaskModeFromStore(
@@ -737,11 +757,7 @@ export function getSelectedLoopFullstackThinkingFromStore(
   configId: string | null | undefined,
   model: string | null | undefined,
 ): ThinkingMode | null {
-  if (!configId) {
-    return null;
-  }
-  const key = normalizeCliModelName(model) ?? "__default__";
-  return ensureCliModelStore(store).selectedLoopFullstackThinkingByConfigId[configId]?.[key] ?? null;
+  return getIndependentLoopThinkingFromStore(store, "selectedLoopFullstackThinkingByConfigId", configId, model);
 }
 
 export function setSelectedLoopFullstackThinkingInStore(
@@ -750,23 +766,7 @@ export function setSelectedLoopFullstackThinkingInStore(
   model: string | null | undefined,
   thinkingMode: ThinkingMode | null,
 ): CliModelStore {
-  const nextStore = ensureCliModelStore(store);
-  if (!configId) {
-    return nextStore;
-  }
-  const key = normalizeCliModelName(model) ?? "__default__";
-  const current = { ...(nextStore.selectedLoopFullstackThinkingByConfigId[configId] ?? {}) };
-  if (thinkingMode && isKnownThinkingMode(thinkingMode)) {
-    current[key] = thinkingMode;
-  } else {
-    delete current[key];
-  }
-  if (Object.keys(current).length > 0) {
-    nextStore.selectedLoopFullstackThinkingByConfigId[configId] = current;
-  } else {
-    delete nextStore.selectedLoopFullstackThinkingByConfigId[configId];
-  }
-  return nextStore;
+  return setIndependentLoopThinkingInStore(store, "selectedLoopFullstackThinkingByConfigId", configId, model, thinkingMode);
 }
 
 export function markLoopFullstackRoleSeededInStore(

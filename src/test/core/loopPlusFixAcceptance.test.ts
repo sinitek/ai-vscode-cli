@@ -104,6 +104,7 @@ test("regression selection requires handoff, acceptance gates, recovery, routing
     "loopPlusRuntimeIntegration", "codexRunnerUnloadAcceptance", "loopPlusFixAcceptance", "loopMainFailure",
     "loopPlusPause", "loopBlockedSummary", "loopFinalSummary", "loopGroupChat", "loopPlusAttemptIdentity", "loopWaitWatchdog",
     "loopPlusDecisionStrategies", "loopPlusPromptBuilders", "loopPlusRuntimeWiring", "loopCrashRecovery",
+    "loopPlusReviewMaterials", "loopPlusOrchestrationCloneReview",
     "loopModelRouting", "loopModelSwitchResume", "loopPlusAcceptancePlanHost", "loopPlusAcceptancePlan",
     "loopPlusDecision", "loopPlusProtocolRepair", "loopPlusContracts", "loopSubtaskLifecycle",
     "subtaskCliRoute", "loopPlusSubtaskMode", "loopPlusSessionTabs",

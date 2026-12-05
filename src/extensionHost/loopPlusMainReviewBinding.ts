@@ -1,4 +1,4 @@
-import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
+import { supportsLoopPlusCloneReview, type CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import type { ConversationTabRecord } from "../sessionTabs";
 import type { CodexRunSelection } from "../interactive/codexThreadSelection";
@@ -48,27 +48,49 @@ export async function waitForLoopPlusReviewCompaction(
   }
 }
 
-export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: ReviewMainTarget, deps: MainReviewDependencies) {
+type ReportBinding = (reason: CloneReviewBindingDiagnosticReason) => void;
+
+function rejectBinding(report: ReportBinding | undefined, reason: CloneReviewBindingDiagnosticReason): undefined {
+  report?.(reason);
+  return undefined;
+}
+
+export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: ReviewMainTarget, deps: MainReviewDependencies,
+  report?: ReportBinding, expectedThread?: string) {
   const { tabId, sessionId } = target;
   const route = task.modelRouting?.main;
-  if (!tabId || !sessionId || task.workspaceKey !== deps.workspaceKey || task.sessionId !== sessionId
-    || !supportsLoopPlusCloneReview(task.cli) || target.cli !== task.cli || (route?.cli && route.cli !== target.cli)
-    || target.loopSubtaskId || (target.loopTaskId && target.loopTaskId !== task.id)) return undefined;
-  const tab = deps.getTab(tabId);
-  if (!tab || tab.cli !== target.cli || tab.sessionId !== sessionId) return undefined;
+  if (task.workspaceKey !== deps.workspaceKey) return rejectBinding(report, "permit-workspace-changed");
+  if (!sessionId || task.sessionId !== sessionId) return rejectBinding(report, "permit-session-changed");
+  if (!supportsLoopPlusCloneReview(task.cli) || target.cli !== task.cli || (route?.cli && route.cli !== target.cli)) {
+    return rejectBinding(report, "route-changed");
+  }
+  const tab = tabId && deps.getTab(tabId);
+  if (!tab || tab.id !== tabId || tab.cli !== target.cli || tab.loopSubtaskId || tab.loopReview || target.loopSubtaskId) {
+    return rejectBinding(report, "permit-tab-changed");
+  }
+  if (tab.sessionId !== sessionId) return rejectBinding(report, "permit-session-changed");
   const context = deps.tabContext(tab);
-  if (context.taskRole !== "main" || context.loopTaskId !== task.id) return undefined;
-  const selection = deps.selection(sessionId);
-  if (!selection || (selection.configId ?? undefined) !== (route?.configId ?? task.originProfile?.configId ?? undefined)
-    || selection.model !== route?.model) return undefined;
+  if (context.taskRole !== "main" || context.loopTaskId !== task.id || (target.loopTaskId && target.loopTaskId !== task.id)) {
+    return rejectBinding(report, "permit-parent-changed");
+  }
   const thread = deps.mappedThread(sessionId) ?? sessionId;
+  if (expectedThread !== undefined && expectedThread !== thread) return rejectBinding(report, "thread-mismatch");
+  const selection = deps.selection(sessionId);
+  if (!selection) return rejectBinding(report, "runner-unavailable");
+  if ((selection.configId ?? undefined) !== (route?.configId ?? task.originProfile?.configId ?? undefined)
+    || selection.model !== route?.model) return rejectBinding(report, "route-changed");
   return { sessionId, thread, model: selection.model };
 }
 
-export function readLoopPlusMainReviewBinding(task: LoopTaskRecord, target: ReviewMainTarget, deps: MainReviewDependencies): CodexReviewBinding | undefined {
-  const identity = readLoopPlusMainReviewIdentity(task, target, deps);
+export function readLoopPlusMainReviewBinding(task: LoopTaskRecord, target: ReviewMainTarget, deps: MainReviewDependencies,
+  report?: ReportBinding): CodexReviewBinding | undefined {
+  const identity = readLoopPlusMainReviewIdentity(task, target, deps, report);
   if (!identity || target.cli !== "codex") return undefined;
   const binding = deps.readBinding(identity.sessionId, identity.thread);
-  return binding && binding.mainSessionId === identity.thread && binding.model === identity.model
-    && (!task.originProfile?.mainThinkingMode || binding.thinking === task.originProfile.mainThinkingMode) ? binding : undefined;
+  if (!binding) return rejectBinding(report, "binding-context-missing");
+  if (binding.mainSessionId !== identity.thread) return rejectBinding(report, "thread-mismatch");
+  if (binding.model !== identity.model || (task.originProfile?.mainThinkingMode && binding.thinking !== task.originProfile.mainThinkingMode)) {
+    return rejectBinding(report, "route-changed");
+  }
+  return binding;
 }

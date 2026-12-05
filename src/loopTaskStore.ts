@@ -157,6 +157,8 @@ export type LoopSubtaskRecord = {
   status: "pending" | "running" | "completed" | "skipped" | "blocked";
   summary?: string;
   executionFailure?: string;
+  /** Commit order of this member's latest classic Loop report, including manual continuations. */
+  progressReportedAt?: number;
   communicationFile?: string;
   updatedAt?: number;
   lastStartedAt?: number;
@@ -189,6 +191,8 @@ export type LoopSubtaskDecision = {
 export type LoopMainDecision = {
   status: "completed" | "continue" | "waiting" | "blocked" | "clarify";
   progressPercent?: number;
+  /** Raw work estimate retained for the decision bubble and helper round-trip. */
+  progressEstimate?: { delivered: number; implementation: number; verification: number; rework: number };
   batchDelivery?: "none" | "partial" | "all";
   answerConclusion?: string;
   finalSummary?: string;
@@ -911,7 +915,7 @@ export function prepareLoopSubtaskCommunicationFile(
         ``,
         `## 执行报告`,
         task.schedulingMode === "event_driven"
-          ? `请在本节写清：执行目标、实际修改/操作、涉及文件、验证覆盖范围、命令或操作与结果、未执行或未覆盖项、验证后可能使结果失效的改动、遗留问题、给主任务的建议。主任务直接复用仍覆盖当前改动的执行结果，不为重新证明结果而重跑；实现、契约、改动合理性、遗漏与边界及已选附加审查仍由主任务判断，不能以自测通过替代验收审查。`
+          ? `请在本节写清：执行目标、实际修改/操作、涉及文件、验证覆盖范围、命令或操作与结果、未执行或未覆盖项、验证后可能使结果失效的改动、遗留问题、给主任务的建议。主任务直接复用仍覆盖当前改动的执行结果，不为重新证明结果而重跑；实现完整性、测试验证、产物可运行性及已选附加审查仍由主任务判断，不能以自测通过替代验收审查。`
           : `请在本节写清：完成情况、实际修改/操作、涉及文件、结果、遗留问题和给主任务的建议。遵循项目既有规则自主完成工作，可一并完成用户或项目规则要求的验证；已执行的验证请汇报覆盖范围、命令或操作、结果及未完成项，便于主任务复用。补充验证只完成缺失、失败或后续改动影响的部分，不重复已覆盖且仍有效的验证；汇报不清时补充说明，不因缺少报告细节直接重测。明确要求独立验收或交叉复核时仍按独立要求执行，不能用实现自测替代；需要后续安排的独立验证或集成验证请说明要求与范围。没有相关要求时不额外增加验收或测试。`,
         ``,
         `## 待主任务确认`,
@@ -1304,6 +1308,11 @@ function normalizeLoopPlusAttemptCompletionReceipts(value: unknown): LoopPlusAtt
   return [...receipts.values()].filter((item): item is LoopPlusAttemptCompletionReceipt => item !== null);
 }
 
+export function startClassicLoopSubtask(member: LoopSubtaskRecord, startedAt: number): LoopSubtaskRecord {
+  const { executionFailure: _failure, progressReportedAt: _report, ...current } = member;
+  return { ...current, status: "running", summary: undefined, updatedAt: startedAt, lastStartedAt: startedAt };
+}
+
 export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): LoopTaskRecord | null {
   if (!record || typeof record !== "object") {
     return null;
@@ -1362,6 +1371,31 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
   const originProfile = normalizeLoopTaskOriginProfile((raw as { originProfile?: unknown }).originProfile);
   const taskKind = normalizeLoopTaskKind((raw as { taskKind?: unknown }).taskKind);
   const schedulingMode = normalizeStoredLoopSchedulingMode((raw as { schedulingMode?: unknown }).schedulingMode);
+  let activeSubtaskId = typeof raw.activeSubtaskId === "string" ? raw.activeSubtaskId : null;
+  const activeSubtaskIds = Array.isArray(raw.activeSubtaskIds)
+    ? raw.activeSubtaskIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+    : activeSubtaskId?.trim() ? [activeSubtaskId] : [];
+  if (status === "running" && !userStopSource && !raw.runtimeInterrupted && schedulingMode !== "event_driven"
+    && raw.department === undefined && !raw.departmentInvalid) {
+    // Older hosts retained "completed" on redispatch and only recorded the new start time.
+    const active = new Set([activeSubtaskId, ...activeSubtaskIds]);
+    subTasks.forEach((member, index) => {
+      const start = member.lastStartedAt;
+      const updated = member.updatedAt;
+      if (member.status !== "completed" || start === undefined || updated === undefined
+        || !(start > updated) || (member.progressReportedAt ?? -1) >= start) return;
+      const memberRuns = rounds.filter(run => run.role === "subtask" && run.subtaskId === member.id);
+      if (memberRuns.some(run => run.endedAt >= start)) return;
+      if (!active.has(member.id)) {
+        // A subsequent refill could drop the still-executing sibling because it looked completed.
+        if (!memberRuns.some(run => run.status === "end" && run.endedAt <= updated)) return;
+        active.add(member.id);
+        activeSubtaskIds.push(member.id);
+        activeSubtaskId ??= activeSubtaskIds[0];
+      }
+      subTasks[index] = startClassicLoopSubtask(member, start);
+    });
+  }
   let loopPlusInterruptedAt = raw.loopPlusInterruptedAt;
   if (loopPlusInterruptedAt !== undefined && !Number.isFinite(loopPlusInterruptedAt)) loopPlusInterruptedAt = 0;
   if (loopPlusInterruptedAt === undefined && status === "running" && !Number.isFinite(raw.updatedAt)) loopPlusInterruptedAt = 0;
@@ -1431,11 +1465,8 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile?: string): L
     communicationDir: typeof raw.communicationDir === "string" ? raw.communicationDir : getLoopCommunicationPaths(raw.id).dir,
     mainCommunicationFile: typeof raw.mainCommunicationFile === "string" ? raw.mainCommunicationFile : getLoopCommunicationPaths(raw.id).mainFile,
     sessionId,
-    activeSubtaskId: typeof raw.activeSubtaskId === "string" ? raw.activeSubtaskId : null,
-    activeSubtaskIds: Array.isArray((raw as { activeSubtaskIds?: unknown }).activeSubtaskIds)
-      ? (raw as { activeSubtaskIds: unknown[] }).activeSubtaskIds
-        .filter((item): item is string => typeof item === "string" && Boolean(item.trim()))
-      : (typeof raw.activeSubtaskId === "string" && raw.activeSubtaskId.trim() ? [raw.activeSubtaskId] : []),
+    activeSubtaskId,
+    activeSubtaskIds,
     subTasks,
     rounds,
     answerConclusion: typeof raw.answerConclusion === "string" ? raw.answerConclusion : undefined,
@@ -1620,6 +1651,8 @@ function normalizeLoopSubtaskRecord(record: unknown): LoopSubtaskRecord | null {
     status,
     summary: typeof raw.summary === "string" ? raw.summary : undefined,
     ...(status === "blocked" && typeof raw.executionFailure === "string" ? { executionFailure: raw.executionFailure } : {}),
+    ...(typeof raw.progressReportedAt === "number" && Number.isSafeInteger(raw.progressReportedAt) && raw.progressReportedAt >= 0
+      ? { progressReportedAt: raw.progressReportedAt } : {}),
     communicationFile: typeof raw.communicationFile === "string" ? raw.communicationFile : undefined,
     updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : undefined,
     ...(typeof raw.lastStartedAt === "number" && Number.isFinite(raw.lastStartedAt)

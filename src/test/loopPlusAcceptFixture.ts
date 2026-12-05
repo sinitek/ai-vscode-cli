@@ -1,18 +1,20 @@
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../loopPlusAcceptancePlan";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, getLoopPlusDefaultAcceptanceCheckNames } from "../loopPlusAcceptancePlan";
 import {
   LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
   getLoopPlusAdditionalAcceptanceCriteria,
   getLoopPlusDefaultAcceptanceCriteria,
+  type LoopPlusAcceptancePolicyVersion,
 } from "../loopPlusAcceptancePolicy";
 
 type AcceptRecord = Record<string, unknown>;
 
 export function loopPlusAcceptanceChecksFixture(
   overrides: Partial<Record<(typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number], { passed?: boolean; detail?: string }>> = {},
+  version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ) {
-  return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const override = overrides[name];
-    const definitions = getLoopPlusDefaultAcceptanceCriteria(name);
+  return getLoopPlusDefaultAcceptanceCheckNames(version).map((name) => {
+    const override = overrides[name as keyof typeof overrides];
+    const definitions = getLoopPlusDefaultAcceptanceCriteria(name, version);
     const firstHighCriterionId = definitions.find((criterion) => criterion.priority === "high")?.id;
     const criteria = definitions.map((criterion) => ({
       id: criterion.id,
@@ -134,12 +136,6 @@ export function withLoopPlusAcceptReviews<T>(value: T): T {
     return value;
   }
   const next: AcceptRecord = { ...value };
-  if (value.status === "accept" && !Object.prototype.hasOwnProperty.call(value, "remainingGoalAssessment")) {
-    const independentIds = Array.isArray(value.independentSubtaskIds) ? value.independentSubtaskIds : [];
-    next.remainingGoalAssessment = independentIds.length
-      ? { requirements: independentIds.map(id => ({ requirement: `交付 ${id}`, disposition: "dispatch", reason: "本轮独立派发。", subtaskIds: [id] })) }
-      : { requirements: [], noRemainingReason: "本轮验收及返工已覆盖全部需求。" };
-  }
   if (value.status === "accept" && !Object.prototype.hasOwnProperty.call(value, "reviews")) {
     const ids = eventIds(value);
     if (ids.length > 0) {
@@ -199,7 +195,13 @@ export function withLoopPlusAcceptReviews<T>(value: T): T {
       };
     });
   }
-  if (!Object.prototype.hasOwnProperty.call(next, "acceptance")) {
+  if (value.status === "completed") {
+    if (isRecord(next.acceptance) && Array.isArray(next.acceptance.checks)) {
+      next.acceptance = { ...next.acceptance, checks: normalizeFixtureChecks(next.acceptance.checks) };
+    }
+    next.acceptancePlanResults = normalizeFixturePlanResults(next.acceptancePlanResults);
+  }
+  if ((value.status === "accept" || eventIds(value).length > 0) && !Object.prototype.hasOwnProperty.call(next, "acceptance")) {
     next.acceptance = {
       passed: true,
       checks: loopPlusAcceptanceChecksFixture(),

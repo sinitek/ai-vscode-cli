@@ -241,7 +241,7 @@ test("uses moon and star icons to identify Loop and Loop+ task tabs", () => {
     "⭐️ codex2",
   );
   assert.equal(formatLabel({ id: "ordinary-tab" }, "claude"), "claude");
-  assert.equal(formatLabel({ id: "review-tab", loopTaskRole: "subtask", loopTaskId: "task-1", loopReview: true }, "Grok2"), "🚑 Grok2");
+  assert.equal(formatLabel({ id: "review-tab", loopTaskRole: "subtask", loopTaskId: "task-1", loopReview: true }, "Grok2"), "🏥 Grok2");
 });
 
 test("automatically selects Loop mode only for a Loop main task tab", () => {

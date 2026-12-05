@@ -36,9 +36,8 @@ export type LoopSubtaskCompletionDeps = {
 };
 
 /**
- * A stopped subtask leaves the parent Loop task waiting until that subtask is
- * continued successfully. The parent must not be woken while any subtask id
- * remains active, even when the parent runtime owner has already released.
+ * Starting a replacement main controller after recovery requires all active children to settle.
+ * A live classic controller receives individual completions through its existing observer.
  */
 export function shouldWakeLoopMainAfterSubtaskCompletion(
   task: Pick<LoopTaskRecord, "status" | "activeSubtaskIds" | "mainAiFailureCount" | "mainAiFailureLimitReached">,

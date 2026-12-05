@@ -2,7 +2,10 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as fs from "fs";
 import { installVscodeMock } from "../vscodeMock";
+import type { DshConfigModels } from "../../cli/dshConfigModels";
 import type { GrokConfigModels } from "../../cli/grokConfigModels";
+import type { KimiCodeConfigModels } from "../../config/kimiCodeConfig";
+import type { ZcodeConfigModels } from "../../config/zcodeConfig";
 import { CLI_LIST, type CliName } from "../../cli/types";
 import type { CliModelSelectionStrategyDeps } from "../../extensionHost/cliModelSelectionStrategies";
 import type { ModelSettingsHostDeps } from "../../extensionHost/modelSettings";
@@ -262,6 +265,165 @@ test("strategy instances see later cache and store updates without sharing them"
   assert.equal(storeB.selectedByConfigId.profile, undefined);
   assert.equal(strategiesA.grok.resolveStoreConfigKey(null), "grok:A");
   assert.equal(strategiesB.grok.resolveStoreConfigKey(null), "grok:B");
+});
+
+test("profile strategies share store behavior while preserving resolver and display differences", () => {
+  const profileModels = {
+    dsh: {
+      models: ["alpha", "beta"], labels: { alpha: "Alpha" }, defaultModel: "alpha",
+      wireByModelId: {}, reasoningOptionsByModelId: {}, error: null,
+    } as DshConfigModels,
+    kimi: {
+      models: [" alpha ", "beta"], labels: {}, defaultModel: " alpha ",
+      thinkingEffort: null, permissionMode: null, error: null,
+    } as KimiCodeConfigModels,
+    zcode: {
+      models: ["alpha", "beta"], labels: { beta: "Beta" }, defaultModel: "beta", error: null,
+    } as ZcodeConfigModels,
+  };
+  const strategies = createCliModelSelectionStrategies({
+    getGrokConfigModels: () => undefined,
+    resolveDefaultGrokStoreKey: () => PATH_STORE_KEY,
+    getDshConfigModels: (configId) => configId === "profile" ? profileModels.dsh
+      : configId === "error" ? { ...profileModels.dsh, error: "bad profile" } : undefined,
+    resolveDefaultDshStoreKey: () => "dsh:/custom/profile.json",
+    getKimiCodeConfigModels: (configId) => configId === "profile" ? profileModels.kimi : undefined,
+    resolveDefaultKimiCodeStoreKey: () => "kimi:/custom/profile.toml",
+    getZcodeConfigModels: (configId) => configId === "profile" ? profileModels.zcode : undefined,
+    resolveDefaultZcodeStoreKey: () => "zcode:/custom/profile.json",
+  });
+  const unconfiguredStrategies = createCliModelSelectionStrategies({
+    getGrokConfigModels: () => undefined,
+    resolveDefaultGrokStoreKey: () => PATH_STORE_KEY,
+  });
+  assert.equal(unconfiguredStrategies.dsh.resolveStoreConfigKey(null), "dsh:unconfigured");
+  assert.equal(unconfiguredStrategies["kimi-code"].resolveStoreConfigKey(null), "kimi-code:unconfigured");
+  assert.equal(unconfiguredStrategies.zcode.resolveStoreConfigKey(null), "zcode:unconfigured");
+  const store = ensureCliModelStore();
+  store.selectedByConfigId.profile = "beta";
+  store.selectedLoopByConfigId.profile = { main: "missing", subtask: "beta" };
+  store.selectedLoopByConfigId.missing = { main: "preserve-role", subtask: "remove-role" };
+  store.selectedByConfigId.other = "preserve";
+  store.selectedLoopByConfigId.other = { main: "keep-main", subtask: "keep-subtask" };
+  const expectedModels = {
+    dsh: ["alpha", "beta"],
+    "kimi-code": [" alpha ", "beta"],
+    zcode: ["alpha", "beta"],
+  };
+  const expectedInvalidRole = { dsh: null, "kimi-code": " alpha ", zcode: "beta" };
+  const expectedMissingRole = { dsh: "beta", "kimi-code": "beta", zcode: "beta" };
+  const expectedDefaultKeys = {
+    dsh: "dsh:/custom/profile.json",
+    "kimi-code": "kimi:/custom/profile.toml",
+    zcode: "zcode:/custom/profile.json",
+  };
+
+  for (const cli of ["dsh", "kimi-code", "zcode"] as const) {
+    const strategy = strategies[cli];
+    assert.equal(strategy.resolveStoreConfigKey(""), "");
+    const invalidRole = store.selectedLoopByConfigId.profile.main;
+    delete store.selectedLoopByConfigId.profile.main;
+    assert.equal(strategy.getSelectedLoopModel(store, "main", "profile"), expectedMissingRole[cli]);
+    store.selectedLoopByConfigId.profile.main = invalidRole;
+    const options = strategy.getModelOptions(store, "profile");
+    const managed = strategy.getManagedModelOptions(store, "profile");
+    assert.deepEqual(options, expectedModels[cli]);
+    assert.deepEqual(managed, expectedModels[cli]);
+    assert.notEqual(options, managed);
+    options.reverse();
+    managed.length = 0;
+    assert.deepEqual(strategy.getModelOptions(store, "profile"), expectedModels[cli]);
+    assert.deepEqual(strategy.getManagedModelOptions(store, "profile"), expectedModels[cli]);
+    assert.equal(strategy.getSelectedLoopModel(store, "main", "profile"), expectedInvalidRole[cli]);
+    assert.equal(strategy.getSelectedLoopModel(store, "subtask", "profile"), "beta");
+    const selected = strategy.selectModel(store, null, "missing");
+    assert.equal(selected.selectedByConfigId.missing, "");
+    assert.equal(store.selectedByConfigId.profile, "beta");
+    assert.equal(strategy.resolveStoreConfigKey(null), expectedDefaultKeys[cli]);
+    const cleared = strategy.selectModel(store, "invalid", "missing");
+    assert.equal(cleared.selectedByConfigId.missing, "");
+    const roleCleared = strategy.selectLoopModel(store, "subtask", "invalid", "missing");
+    assert.deepEqual(roleCleared.selectedLoopByConfigId.missing, { main: "preserve-role" });
+    assert.deepEqual(store.selectedLoopByConfigId.missing, { main: "preserve-role", subtask: "remove-role" });
+    assert.deepEqual(roleCleared.selectedLoopByConfigId.other, { main: "keep-main", subtask: "keep-subtask" });
+    assert.deepEqual(roleCleared.selectedLoopByConfigId.profile, { main: "missing", subtask: "beta" });
+    assert.deepEqual(store.selectedLoopByConfigId.profile, { main: "missing", subtask: "beta" });
+  }
+
+  assert.equal(strategies.dsh.getModelDisplayName("unknown", "profile"), null);
+  assert.equal(strategies.dsh.getModelDisplayName("alpha", null), null);
+  assert.equal(strategies.dsh.getModelDisplayName("alpha", "error"), null);
+  assert.equal(strategies.dsh.getModelDisplayName("", "profile"), "");
+  assert.equal(strategies["kimi-code"].getModelDisplayName("beta", "profile"), "beta");
+  assert.equal(strategies.zcode.getModelDisplayName("beta", "profile"), "Beta");
+});
+
+test("profile strategies call the current dependency methods with their original receiver", () => {
+  function configFor(model: string) {
+    return {
+      models: [model], labels: {}, defaultModel: model, error: null,
+      wireByModelId: {}, reasoningOptionsByModelId: {}, thinkingEffort: null, permissionMode: null,
+    };
+  }
+
+  const profileState = {
+    config: configFor("alpha"), key: "profile-A",
+    nextConfig: configFor("beta"), nextKey: "profile-B",
+  };
+
+  function getConfig(this: typeof profileState, configId: string | null | undefined) {
+    return configId === null ? this.config : undefined;
+  }
+
+  function getKey(this: typeof profileState) {
+    return this.key;
+  }
+
+  const deps = {
+    ...profileState,
+    getGrokConfigModels: () => undefined,
+    resolveDefaultGrokStoreKey: () => PATH_STORE_KEY,
+    getDshConfigModels: getConfig,
+    getKimiCodeConfigModels: getConfig,
+    getZcodeConfigModels: getConfig,
+    resolveDefaultDshStoreKey: getKey,
+    resolveDefaultKimiCodeStoreKey: getKey,
+    resolveDefaultZcodeStoreKey: getKey,
+  };
+  const strategies = createCliModelSelectionStrategies(deps);
+  const store = ensureCliModelStore();
+  const profileStrategies = [strategies.dsh, strategies["kimi-code"], strategies.zcode];
+  const initialSelections = profileStrategies.map((strategy) => {
+    assert.deepEqual(strategy.getModelOptions(store, null), ["alpha"]);
+    assert.equal(strategy.resolveStoreConfigKey(null), "profile-A");
+    const selected = strategy.selectModel(store, "alpha", null);
+    assert.deepEqual(selected.selectedByConfigId, { "profile-A": "alpha" });
+    return selected;
+  });
+
+  function getNextConfig(this: typeof profileState, configId: string | null | undefined) {
+    return configId === null ? this.nextConfig : undefined;
+  }
+
+  function getNextKey(this: typeof profileState) {
+    return this.nextKey;
+  }
+
+  deps.getDshConfigModels = getNextConfig;
+  deps.getKimiCodeConfigModels = getNextConfig;
+  deps.getZcodeConfigModels = getNextConfig;
+  deps.resolveDefaultDshStoreKey = getNextKey;
+  deps.resolveDefaultKimiCodeStoreKey = getNextKey;
+  deps.resolveDefaultZcodeStoreKey = getNextKey;
+
+  for (const [index, strategy] of profileStrategies.entries()) {
+    const previous = initialSelections[index];
+    assert.deepEqual(strategy.getModelOptions(previous, null), ["beta"]);
+    assert.equal(strategy.resolveStoreConfigKey(null), "profile-B");
+    const selected = strategy.selectModel(previous, "beta", null);
+    assert.deepEqual(selected.selectedByConfigId, { "profile-A": "alpha", "profile-B": "beta" });
+    assert.deepEqual(previous.selectedByConfigId, { "profile-A": "alpha" });
+  }
 });
 
 function thinkingState(): ReturnType<ModelSettingsHostDeps["getOpenCodeThinkingState"]> {

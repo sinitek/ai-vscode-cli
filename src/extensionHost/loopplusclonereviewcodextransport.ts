@@ -1,5 +1,4 @@
-import { finishFrozenReview } from "./loopPlusReviewPrompt";
-import type { BatchEvidenceReader, EvidenceSlot } from "./loopPlusReviewEvidence";
+import { reviewWithEvidence, type BatchEvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
 import { readBounded, responseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic, type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -305,17 +304,17 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
             relayFailure = "provider-unexpected-error";
             relayDetail = { protocol: "codex-relay", phase: "relay", field: "review.response",
               expected: "completed reviewer response", actual: "unclassified internal failure" };
-            const sendReview = async () => {
-                if (evidenceSlot && (!evidenceSlot.current() || evidenceSlot.request.signal.aborted)) throw new Error("本轮验收已失效");
+            const sendReview = async (text: string, count = reportCount) => {
+              if (evidenceSlot && (!evidenceSlot.current() || evidenceSlot.request.signal.aborted)) throw new Error("本轮验收已失效");
               providerCall++;
               const reportProvider: ReportProviderDiagnostic = (reason, detail) => {
                 relayFailure = reason;
                 relayDetail = Object.freeze({ ...detail, providerCall });
+                if (providerCall > 1 && !closed.aborted) reportDiagnostic?.(reason, undefined, relayDetail);
               };
-              return responseText(binding, input, effort, closed, options.syntheticUpstream,
-                reportProvider, reportCount);
+              return responseText(binding, text, effort, closed, options.syntheticUpstream, reportProvider, count);
             };
-            answer = seed ? BOOTSTRAP_RESPONSE : await finishFrozenReview(await sendReview(), evidenceSlot);
+            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, sendReview, evidenceSlot, options.readEvidence);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));

@@ -113,24 +113,9 @@ function decisionJson(value: unknown): string {
   if (enriched && typeof enriched === "object" && !Array.isArray(enriched)
     && (enriched as { status?: unknown }).status === "accept") {
     const decision = enriched as Record<string, unknown>;
-    const independentIds = Array.isArray(decision.independentSubtaskIds)
-      ? decision.independentSubtaskIds.filter((id): id is string => typeof id === "string")
-      : [];
     return JSON.stringify({
       ...decision,
       ...(!Object.prototype.hasOwnProperty.call(decision, "progressPercent") ? { progressPercent: 23 } : {}),
-      ...(!Object.prototype.hasOwnProperty.call(decision, "remainingGoalAssessment")
-        ? {
-          remainingGoalAssessment: independentIds.length > 0
-            ? { requirements: independentIds.map((id) => ({
-              requirement: `剩余交付 ${id}`,
-              disposition: "dispatch",
-              reason: "测试样例中本轮独立派发该交付。",
-              subtaskIds: [id],
-            })) }
-            : { requirements: [], noRemainingReason: "测试样例没有其它未完成需求。" },
-        }
-        : {}),
     });
   }
   return JSON.stringify(enriched);
@@ -2019,7 +2004,7 @@ test("durable wake restores the same clarification after a temporarily unavailab
   assert.equal(env.tasks.get(task.id)?.pendingClarification, undefined);
 });
 
-test("a waiting Loop+ parent identifies only its own main tab without a CLI turn or a task read", async () => {
+test("waiting Loop+ parents identify only their own main tabs without a CLI turn or a task read", async () => {
   let readable = true;
   const env = harness({ projectReadTask: task => readable ? task : null });
   const run = env.host.tryRun({ displayPrompt: "目标" }, env.target, { schedulingMode: "event_driven" });
@@ -2028,9 +2013,17 @@ test("a waiting Loop+ parent identifies only its own main tab without a CLI turn
   await flush();
   assert.equal(env.activeMains(), 0);
   assert.equal(env.attempts.length, 1);
+  const otherTarget = { ...env.target, tabId: "other-tab", sessionId: "other-session" };
+  const other = env.host.tryRun({ displayPrompt: "另一项任务" }, otherTarget, { schedulingMode: "event_driven" });
+  await flush();
+  env.mains[1].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("other", ["src/other.ts"])] }));
+  await flush();
   readable = false;
   try {
     assert.equal(env.host.findRunningOrdinaryMainTaskId("workspace", env.target), run.taskId);
+    assert.notEqual(run.taskId, other.taskId);
+    assert.equal(env.host.findRunningOrdinaryMainTaskId("workspace", otherTarget), other.taskId);
+    assert.equal(env.host.findRunningOrdinaryMainTaskId("workspace", { ...otherTarget, sessionId: env.target.sessionId }), null);
     assert.equal(env.host.findRunningOrdinaryMainTaskId("other-workspace", env.target), null);
     for (const target of [
       { ...env.target, tabId: "another-tab" }, { ...env.target, cli: "claude" as const },
@@ -2039,7 +2032,8 @@ test("a waiting Loop+ parent identifies only its own main tab without a CLI turn
   } finally {
     readable = true;
     env.host.stopParent(run.taskId!);
-    await run.done;
+    env.host.stopParent(other.taskId!);
+    await Promise.all([run.done, other.done]);
   }
   assert.equal(env.host.findRunningOrdinaryMainTaskId("workspace", env.target), null);
 });
@@ -3259,8 +3253,8 @@ test("accept feedback requires evidence but commits long and unordered selected 
     assert.equal(feedback.heading, "验收结果");
     assert.equal(readLoopGroupChatAcceptanceTime(feedback.body), feedbackTime);
     assert.match(feedback.body, passed
-      ? /\| 验证与运行 \| ✅ 测试验证：报告中的回归用例全部通过/u
-      : /\| 验证与运行 \| ❌ 测试验证未通过：报告中的回归断言失败/u);
+      ? /\| 测试验证 \| ✅ 报告中的回归用例全部通过/u
+      : /\| 测试验证 \| ❌ 报告中的回归断言失败/u);
     assert.match(feedback.body, passed
       ? /\n\n✅ 回归通过且实现符合需求\n\n/
       : /\n\n❌ 回归断言失败，尚未满足需求\n\n/);
@@ -3516,14 +3510,13 @@ test("completed without subtask events only summarizes and never writes an accep
       } : {}),
     }, env.target, { schedulingMode: "event_driven" });
     await flush();
-    env.mains[0].resolve(completedDecision(withPlan ? {
-      acceptancePlanResults: [{ key: "security", passed: true, reason: "输入边界已核对" }],
-    } : {}));
+    const finalSummary = withPlan ? "输入安全边界已核对，整体回归通过。" : "整体回归通过。";
+    env.mains[0].resolve(JSON.stringify({ status: "completed", answerConclusion: "finished", finalSummary }));
     await flush();
     assert.equal(env.acceptanceFeedback.length, 0);
     assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
     assert.equal(env.tasks.get(run.taskId ?? "")?.answerConclusion, "finished");
-    assert.equal(env.tasks.get(run.taskId ?? "")?.finalSummary, "everything passed");
+    assert.equal(env.tasks.get(run.taskId ?? "")?.finalSummary, finalSummary);
   }
 });
 
@@ -3598,7 +3591,7 @@ test("accept followed by completed closeout writes only one subtask acceptance t
   assert.equal(env.acceptanceFeedback.length, 1);
   assert.match(env.acceptanceFeedback[0].body, /^\*\*子任务：子任务 1：重构规则表\*\*/u);
   assert.equal(env.mains.at(-1)?.request.kind, "closeout");
-  env.mains.at(-1)!.resolve(completedDecision());
+  env.mains.at(-1)!.resolve(JSON.stringify({ status: "completed", answerConclusion: "已交付", finalSummary: "整体回归已通过。" }));
   await flush();
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
   assert.equal(env.acceptanceFeedback.length, 1);
@@ -5327,7 +5320,7 @@ for (const requiresAcceptance of [true, false]) {
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.status, "completed");
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.summary, detail);
     const finishEvent = { eventId, subtaskId: "done", attemptId, outcome: "completed", detail,
-      acceptancePolicyVersion: 3, ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
+      acceptancePolicyVersion: 4, ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
     assert.deepEqual(snapshot.reviewQueue ?? [], requiresAcceptance ? [finishEvent] : []);
     assert.deepEqual(snapshot.reportQueue ?? [], requiresAcceptance ? [] : [finishEvent]);
 
@@ -7302,14 +7295,6 @@ test("automatically corrects unlinked supplemental work and dispatches it withou
   assert.match(retry.request.modelPrompt, /依据上方当前调度快照继续同一任务/);
   const corrected = JSON.parse(rejected);
   corrected.independentSubtaskIds = ["independent-research"];
-  corrected.remainingGoalAssessment = {
-    requirements: [{
-      requirement: "交付研究报告",
-      disposition: "dispatch",
-      reason: "报告是原任务要求的一部分，可与当前验收并行。",
-      subtaskIds: ["independent-research"],
-    }],
-  };
   retry.resolve(JSON.stringify(corrected));
   await flush();
   assert.equal(env.attempts.length, 2);
@@ -7327,54 +7312,39 @@ test("automatically corrects unlinked supplemental work and dispatches it withou
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "completed");
 });
 
-for (const conflict of [false, true]) {
-  test(`takes valid rows from a mixed acceptance batch (conflict=${conflict})`, async () => {
-    const env = harness();
-    const scheduler = createLoopPlusScheduler({ maxConcurrency: 6 });
-    const specs = ["alpha", "beta", "gamma", "delta"].map(subtaskId => ({ subtaskId, attemptId: subtaskId + "-1" }));
-    scheduler.dispatch(specs);
-    for (const spec of specs) scheduler.finish({ ...spec, outcome: "completed" });
-    const task = baseTask("coverage-batch", scheduler.snapshot());
-    task.subTasks = specs.map(({ subtaskId }) => ({
-      id: subtaskId, title: subtaskId, status: "completed" as const, updatedAt: 1,
-    }));
-    env.tasks.set(task.id, task);
-    const run = env.host.tryRun({ displayPrompt: task.rootPrompt }, env.target, { resumeTaskId: task.id });
-    await flush();
-    const eventIds = specs.map(spec => buildLoopPlusFinishEventId(spec.subtaskId, spec.attemptId));
-    assert.deepEqual(env.mains[0].request.reviewEventIds, eventIds);
-    const links = [["follow-a", "follow-b", "follow-c"], [], ["follow-d"], ["follow-e"]];
-    const ids = links.flat();
-    const requirements = [{ requirement: "完成后续交付", disposition: "covered",
-      reason: "本轮通过项的后续任务覆盖此需求", subtaskIds: ids }];
-    if (conflict) requirements.push({ requirement: "恢复兼容性核对", disposition: "covered",
-      reason: "引用了本批已冻结的旧任务", subtaskIds: ["alpha"] });
-    const reply = decisionJson({
-      status: "accept", reviewEventIds: eventIds,
-      reviews: eventIds.map((reviewEventId, index) => ({ reviewEventId, acceptance: "passed", subtaskIds: links[index] })),
-      subtasks: ids.map(id => subtask(id, [id + ".ts"])),
-      remainingGoalAssessment: { requirements },
-    });
-    env.mains[0].resolve(reply);
-    await flush();
-    const saved = snapshotOf(env.tasks.get(task.id));
-    assert.deepEqual(saved.seenAttempts.filter(item => item.acceptance === "passed").map(item => item.subtaskId), specs.map(spec => spec.subtaskId));
-    assert.deepEqual(env.attempts.map(attempt => attempt.request.subtaskId), ids);
-    if (conflict) {
-      assert.equal(saved.reviewQueue.length, 0);
-      assert.match(JSON.stringify(env.tasks.get(task.id)?.loopPlusNextStepPlan), /恢复兼容性核对/);
-      assert.equal(env.logs.some(entry => entry.event === "loop-plus-protocol-miss"), false);
-      env.attempts[0].resolve({ outcome: "completed", detail: "后续交付完成" });
-      await flush();
-      assert.match(env.mains[1].request.modelPrompt, /恢复兼容性核对/);
-    }
-    assert.equal(env.acceptanceFeedback.length, 4);
-    env.host.stopParent(task.id);
-    await run.done;
+test("dispatches follow-ups from a mixed acceptance batch without a remaining-goal inventory", async () => {
+  const env = harness();
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 6 });
+  const specs = ["alpha", "beta", "gamma", "delta"].map(subtaskId => ({ subtaskId, attemptId: subtaskId + "-1" }));
+  scheduler.dispatch(specs);
+  for (const spec of specs) scheduler.finish({ ...spec, outcome: "completed" });
+  const task = baseTask("coverage-batch", scheduler.snapshot());
+  task.subTasks = specs.map(({ subtaskId }) => ({
+    id: subtaskId, title: subtaskId, status: "completed" as const, updatedAt: 1,
+  }));
+  env.tasks.set(task.id, task);
+  const run = env.host.tryRun({ displayPrompt: task.rootPrompt }, env.target, { resumeTaskId: task.id });
+  await flush();
+  const eventIds = specs.map(spec => buildLoopPlusFinishEventId(spec.subtaskId, spec.attemptId));
+  assert.deepEqual(env.mains[0].request.reviewEventIds, eventIds);
+  const links = [["follow-a", "follow-b", "follow-c"], [], ["follow-d"], ["follow-e"]];
+  const ids = links.flat();
+  const reply = decisionJson({
+    status: "accept", reviewEventIds: eventIds,
+    reviews: eventIds.map((reviewEventId, index) => ({ reviewEventId, acceptance: "passed", subtaskIds: links[index] })),
+    subtasks: ids.map(id => subtask(id, [id + ".ts"])),
   });
-}
+  env.mains[0].resolve(reply);
+  await flush();
+  const saved = snapshotOf(env.tasks.get(task.id));
+  assert.deepEqual(saved.seenAttempts.filter(item => item.acceptance === "passed").map(item => item.subtaskId), specs.map(spec => spec.subtaskId));
+  assert.deepEqual(env.attempts.map(attempt => attempt.request.subtaskId), ids);
+  assert.equal(env.acceptanceFeedback.length, 4);
+  env.host.stopParent(task.id);
+  await run.done;
+});
 
-test("a stale coverage reference schedules its requirement for reassessment after committing the review", async () => {
+test("legacy advisory references do not overwrite the explicit next step after review", async () => {
   const env = harness();
   const run = env.host.tryRun({ displayPrompt: "完成交付" }, env.target, { schedulingMode: "event_driven" });
   await flush();
@@ -7393,11 +7363,8 @@ test("a stale coverage reference schedules its requirement for reassessment afte
   const task = env.tasks.get(run.taskId!)!;
   assert.equal(snapshotOf(task).seenAttempts[0].acceptance, "passed");
   assert.equal(env.acceptanceFeedback.length, 1);
-  assert.match(JSON.stringify(task.loopPlusNextStepPlan), /核对兼容性/);
-  assert.match(JSON.stringify(task.loopPlusNextStepPlan), /保留已有计划/);
-  assert.match(env.mains[2].request.modelPrompt, /核对兼容性/);
+  assert.deepEqual(task.loopPlusNextStepPlan, { objective: "保留已有计划" });
   assert.equal(env.logs.some(entry => entry.event === "loop-plus-protocol-miss"), false);
-  assert.equal(env.logs.some(entry => entry.event === "loop-plus-coverage-reference-recovered"), true);
   env.host.stopParent(task.id);
   await run.done;
 });

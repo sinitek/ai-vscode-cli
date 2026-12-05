@@ -19,7 +19,7 @@ import type { FrozenCloneReviewRequest } from "../../loopplusclonereview";
 const executable = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
 const actualCodexProtocol = executable ? test : test.skip;
 
-test("Codex Responses send boundary receives report and source once and malformed receipt falls back locally", async t => {
+test("Codex Responses receives one correction for an explicitly bound malformed report", async t => {
   const event = { eventId: "event", subtaskId: "subtask", attemptId: "attempt" };
   const material = { event, reportPolicyVersion: 3 as const, criteria: [{ id: "contracts", text: "核对契约" }],
     evidence: [{ id: "delivery-report-content", kind: "delivery" as const, text: "报告要求核对 src/View.tsx。" },
@@ -38,7 +38,7 @@ test("Codex Responses send boundary receives report and source once and malforme
   const answer = await reviewWithEvidence(prompt, text => responseText({
     apiKey: "fixture", model: "fixture-model", responseModel: "fixture-model", responseUrl: "https://fixture.invalid/v1/responses",
   }, text, "low", request.signal), slot);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
   const body = sent[0] as { input: Array<{ content: Array<{ text: string }> }>; tools: unknown[] };
   assert.match(body.input[0].content[0].text, /报告要求核对 src\/View\.tsx/u);
   assert.match(body.input[0].content[0].text, /export const fixture = true/u);
@@ -271,12 +271,12 @@ actualCodexProtocol("does not read evidence or make a second provider call for t
   assert.equal(reads, 0);
   const receipts = JSON.parse(Buffer.concat(chunks).toString());
   assert.deepEqual(receipts.map((row: { eventId: string; verdict: string; reason: string }) =>
-    [row.eventId, row.verdict, row.reason]), [[event.eventId, "inconclusive", "receipt-repair-exhausted"]]);
+    [row.eventId, row.verdict, row.reason]), [[event.eventId, "inconclusive", "receipt-checks"]]);
   assert.deepEqual(records, []);
   assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL/u);
 });
 
-actualCodexProtocol("a native Codex reviewer calls Responses once and retains the valid sibling of malformed and missing-evidence events", { timeout: 30_000 }, async t => {
+actualCodexProtocol("a native Codex reviewer retries only the malformed report and keeps the valid sibling", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
   const events = ["first", "second", "third"].map(id => ({ eventId: id, subtaskId: "sub-" + id, attemptId: "attempt-" + id }));
   const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name }));
@@ -291,11 +291,11 @@ actualCodexProtocol("a native Codex reviewer calls Responses once and retains th
     const body = JSON.parse(String(options.body));
     assert.deepEqual(body.tools, []);
     const payload = JSON.parse(body.input[0].content[0].text.split("\n").at(-1));
-    assert.deepEqual(payload.materials.map((row: typeof materials[number]) => row.evidence), materials.map(row => row.evidence));
+    assert.deepEqual(payload.materials.map((row: typeof materials[number]) => row.evidence), calls.length ? [materials[1].evidence] : materials.map(row => row.evidence));
     const ids: string[] = payload.materials.map((row: { event: { eventId: string } }) => row.event.eventId);
     calls.push(ids);
     const valid = ["acceptance passed", 'reason 已核对含有 "引号" 的返回值', ...criteria.map(check => check.id + " pass 验证记录通过")];
-    const text = ids.map(id => ["buildReceipt " + id, ...(id === "second" ? ["malformed"] : valid), "endReceipt"].join("\n")).join("\n");
+    const text = ids.map(id => ["buildReceipt " + id, ...(id === "second" ? ["malformed"] : id === "third" ? ["acceptance inconclusive", "reason 待核实资料。"] : valid), "endReceipt"].join("\n")).join("\n");
     return Response.json({ model: binding.model, status: "completed", output: [
       { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text }] }] });
   });
@@ -306,9 +306,9 @@ actualCodexProtocol("a native Codex reviewer calls Responses once and retains th
   const chunks = [];
   for await (const bytes of session.finalResponse(buildCloneReviewPrompt(request, materials), request.signal, 3,
     { request, eventIds: ["first", "second", "third"], current: () => true })) chunks.push(Buffer.from(bytes));
-  assert.deepEqual(calls, [["first", "second", "third"]]);
+  assert.deepEqual(calls, [["first", "second", "third"], ["second"]]);
   const [valid, fallback, missing] = JSON.parse(Buffer.concat(chunks).toString());
-  assert.deepEqual([missing.eventId, missing.verdict, missing.reason], ["third", "inconclusive", "receipt-repair-exhausted"]);
+  assert.deepEqual([missing.eventId, missing.verdict, missing.reason], ["third", "inconclusive", "receipt-evidence"]);
   t.diagnostic(JSON.stringify({ providerRequests: calls.length, orderedEvents: calls[0], tools: [], evidence: materials.map(m => m.evidence),
     responseFields: ["acceptance passed", "malformed", "acceptance passed"],
     localResults: [valid.report.acceptance, fallback.verdict, missing.verdict] }));
@@ -390,16 +390,14 @@ actualCodexProtocol("configuration identity does not depend on credentials or ex
 
 actualCodexProtocol("checks punctuated paths and truncated FIFO reports in one native Codex request", async t => {
   const { binding, route } = await setup("low");
-  await verifyFrozenReviewExchange(t, route, createCodexReviewTransport(binding, { beforeFork: async () => true }), binding.model);
+  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model);
 });
 
-actualCodexProtocol("two FIFO reports and a malformed sibling in one Codex request", async t => {
+actualCodexProtocol("one Codex fork corrects a missing scope criterion and settles both FIFO reports", async t => {
   const { binding, route } = await setup("low");
-  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
-  await verifyFrozenReviewExchange(t, route, transport, binding.model, "malformed-receipt");
+  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model, "repair-scope");
 });
 actualCodexProtocol("valid and missing Markdown line links with a valid sibling in one Codex request", async t => {
   const { binding, route } = await setup("low");
-  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true });
-  await verifyFrozenReviewExchange(t, route, transport, binding.model, "line-links");
+  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model, "line-links");
 });

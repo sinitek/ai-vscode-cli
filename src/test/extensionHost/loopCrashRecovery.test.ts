@@ -19,6 +19,8 @@ const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRun
 homeMock.mock.restore();
 const { createLoopPlusOrchestrationHost } = require("../../extensionHost/loopPlusOrchestration") as typeof import("../../extensionHost/loopPlusOrchestration");
 const { createLoopPlusScheduler, buildLoopPlusFinishEventId } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
+const { createLoopModelSwitchResumeCoordinator } = require("../../extensionHost/loopModelSwitchResume") as typeof import("../../extensionHost/loopModelSwitchResume");
+const { isLoopTaskRunOrphaned } = require("../../loopGroupChat") as typeof import("../../loopGroupChat");
 test.after(() => fs.rmSync(taskHome, { recursive: true, force: true }));
 
 let sequence = 0;
@@ -92,6 +94,8 @@ test("disk recovery preserves classic child links and wakes the parent after bot
   assert.deepEqual(env.read().subTasks.map((child) => child.status), ["blocked", "blocked"]);
   const restored = env.createHost();
   await env.finish("alpha", restored);
+  const alphaReport = env.read().subTasks.find(item => item.id === "alpha")?.progressReportedAt;
+  assert.ok(alphaReport, "manual completion commits its report before the parent resumes");
   assert.equal(env.read().status, "stopped");
   assert.deepEqual(env.read().activeSubtaskIds, ["beta"]);
   assert.equal(env.wakeups.length, 0);
@@ -101,9 +105,60 @@ test("disk recovery preserves classic child links and wakes the parent after bot
   assert.equal(env.read().status, "running");
   assert.equal(env.read().runtimeInterrupted, undefined);
   assert.deepEqual(env.reports, ["alpha", "beta"]);
+  assert.ok((env.read().subTasks.find(item => item.id === "beta")?.progressReportedAt ?? 0) > alphaReport);
   env.releaseWake();
   await finished;
 });
+test("经典 Loop 中断后继续在子任务准备、收尾和主任务接手期间维持运行态", async () => {
+  const env = harness();
+  env.host.markLoopTaskStoppedAfterRuntimeEnded(env.read());
+  const starts: string[] = [];
+  const finish = new Map<string, () => void>();
+  let mainOwned = false;
+  const errors: unknown[] = [];
+  function refresh() {
+    const owners = coordinator.collectRunningTaskIds();
+    if (mainOwned) owners.add(env.id);
+    const record = env.read();
+    if (isLoopTaskRunOrphaned(record, owners)) env.host.markLoopTaskStoppedAfterRuntimeEnded(record);
+    assert.equal(env.read().status, "running");
+  }
+  const coordinator = createLoopModelSwitchResumeCoordinator({
+    readTask: store.readLoopTaskRecord,
+    updateTask: (id, patch) => {
+      const updated = store.updateLoopTaskRecord(id, patch);
+      refresh();
+      return updated;
+    },
+    resumeEventDrivenSubtasks: () => false,
+    hasClassicController: () => mainOwned,
+    waitForClassicIdle: async () => { refresh(); },
+    isSubtaskRunning: () => false,
+    runClassicSubtask: async (task, child) => {
+      starts.push(child.id);
+      refresh();
+      await new Promise<void>(resolve => finish.set(child.id, resolve));
+      await env.host.finalizeLoopSubtaskRun({
+        taskId: task.id, subtaskId: child.id, round: 1, runStatus: "end", assistantContent: "已交付", tabId: null,
+      });
+      refresh();
+      return "end";
+    },
+    onError: error => errors.push(error),
+  });
+  const batch = await coordinator.resume(env.id, () => assert.fail("不应额外启动主任务"));
+  assert.ok(typeof batch === "object" && batch.isCurrent(env.read()));
+  assert.deepEqual(batch.subtaskIds, ["alpha", "beta"]);
+  assert.deepEqual(starts, []);
+  assert.equal(coordinator.resume(env.id, () => assert.fail("重复继续")), true);
+  refresh();
+  mainOwned = true;
+  batch.release();
+  assert.equal(coordinator.collectRunningTaskIds().size, 0);
+  refresh();
+  assert.deepEqual(errors, []);
+});
+
 test("Loop+ 对账只允许停止观察到的版本，父记录不可读或已更新时保留运行态", () => {
   const env = harness("event_driven");
   const observed = env.read();
@@ -285,9 +340,9 @@ test("经典手动续跑交回已有等待控制器，不重复启动主任务",
   const resumed: string[] = [];
   const env = harness("classic", (taskId) => { resumed.push(taskId); return true; });
   await env.finish("alpha");
-  assert.deepEqual(resumed, []);
-  await env.finish("beta");
   assert.deepEqual(resumed, [env.id]);
+  await env.finish("beta");
+  assert.deepEqual(resumed, [env.id, env.id]);
   assert.deepEqual(env.wakeups, []);
   assert.deepEqual(env.reports, ["alpha", "beta"]);
   assert.deepEqual(env.read().activeSubtaskIds, []);

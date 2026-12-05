@@ -47,6 +47,7 @@ const {
 type LoopPlusScheduler = ReturnType<typeof createLoopPlusScheduler>;
 type LoopPlusSchedulerSnapshot = ReturnType<LoopPlusScheduler["snapshot"]>;
 type LoopTaskRecord = import("../../loopTaskStore").LoopTaskRecord;
+const { normalizeLoopTaskRecord } = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
 let activeReviewIds: string[] = [];
 
 function submitAcceptance(scheduler: LoopPlusScheduler, eventId: string, acceptance: "passed" | "failed" | "cancelled") {
@@ -261,6 +262,66 @@ test("projects the current review, FIFO queue, running work, and pending work fr
   assert.equal(state.task.canStop, true);
   assert.equal(state.task.canSupplement, true);
   assert.equal(state.task.canContinue, false);
+});
+
+test("normalized duplicate subtask IDs preserve first reservation and status plus any blocked state", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const dispatch = scheduler.dispatch([spec("D", "d-1", "Delta")]);
+  assert.equal(dispatch.started[0]?.attemptId, "d-1");
+  const snapshot = scheduler.snapshot();
+  const build = (subTasks: LoopTaskRecord["subTasks"]) => {
+    const normalized = normalizeLoopTaskRecord(task(snapshot, { subTasks }));
+    assert.ok(normalized);
+    if (!normalized) throw new Error("Expected duplicate subtasks to normalize");
+    return buildLoopGroupChatPanelStateWithDeps(normalized, deps());
+  };
+  const reservation = { attemptId: "d-1", state: "waiting" as const };
+  const firstBlocked = build([
+    { id: "D", title: "首条", status: "blocked", launchReservation: reservation, updatedAt: 11 },
+    { id: "D", title: "末条", status: "running", updatedAt: 12 },
+  ]);
+  assert.ok(firstBlocked.loopPlus?.ok);
+  if (!firstBlocked.loopPlus?.ok) return;
+  assert.equal(firstBlocked.loopPlus.running[0]?.waitingForStorage, true);
+  assert.equal(firstBlocked.loopPlus.running[0]?.interrupted, true);
+  assert.equal(firstBlocked.loopPlus.runningCount, 0);
+  assert.equal(firstBlocked.loopPlus.pendingCount, 1);
+  assert.equal(firstBlocked.rounds[0]?.participants.find((item) => item.id === "D")?.status, "pending");
+  assert.equal(firstBlocked.rounds[0]?.participants.find((item) => item.id === "D")?.summary, "等待任务存储确认启动");
+
+  const lastBlocked = build([
+    { id: "D", title: "首条", status: "running", launchReservation: reservation, updatedAt: 11 },
+    { id: "D", title: "末条", status: "blocked", updatedAt: 12 },
+  ]);
+  assert.ok(lastBlocked.loopPlus?.ok);
+  if (!lastBlocked.loopPlus?.ok) return;
+  assert.equal(lastBlocked.loopPlus.running[0]?.interrupted, true);
+  assert.equal(lastBlocked.rounds[0]?.participants.find((item) => item.id === "D")?.status, "pending");
+
+  const noReservation = build([
+    { id: "D", title: "首条", status: "running", updatedAt: 11 },
+    { id: "D", title: "末条", status: "blocked", updatedAt: 12 },
+  ]);
+  assert.equal(noReservation.rounds[0]?.participants.find((item) => item.id === "D")?.status, "waiting_continuation");
+});
+
+test("dependency labels keep the last normalized duplicate subtask index", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  assert.equal(scheduler.dispatch([spec("B", "b-1")]).started[0]?.attemptId, "b-1");
+  assert.equal(scheduler.dispatch([{ ...spec("A", "a-1"), dependsOn: ["B"] }]).started.length, 0);
+  const normalized = normalizeLoopTaskRecord(task(scheduler.snapshot(), {
+    subTasks: [
+      { id: "B", title: "first", status: "running", updatedAt: 11 },
+      { id: "A", title: "dependent", status: "pending", updatedAt: 12 },
+      { id: "B", title: "last", status: "running", updatedAt: 13 },
+    ],
+  }));
+  assert.ok(normalized);
+  if (!normalized) return;
+  const projection = projectLoopPlusPanel(normalized);
+  assert.ok(projection?.ok);
+  if (!projection?.ok) return;
+  assert.deepEqual(projection.pending.find((item) => item.subtaskId === "A")?.blockingDependencyLabels, ["子任务 3"]);
 });
 
 test("keeps snapshot projection read-only while host ownership controls stop and continue", () => {
@@ -515,16 +576,20 @@ test("preserves retry attempt identity and does not change the classic main spea
   assert.equal(retriedProjection.running[0]?.attemptId, "a-2");
   assert.equal(retriedState.rounds[0]?.participants.find((item) => item.id === "A")?.status, "running");
 
-  const classic = buildLoopGroupChatPanelStateWithDeps(task(parallelSnapshot(), {
+  const classicTask = task(parallelSnapshot(), {
     schedulingMode: undefined,
     subTasks: [],
     activeSubtaskIds: [],
-  }), deps());
+  });
+  const classic = buildLoopGroupChatPanelStateWithDeps(classicTask, { ...deps(), mainModelRunning: true });
   assert.equal(classic.loopPlus, undefined);
   assert.equal(classic.rounds[0]?.activeSpeaker?.kind, "main");
   assert.equal(classic.rounds[0]?.participants.find((item) => item.id === "main")?.status, "running");
   assert.equal(classic.rounds[0]?.status, "running");
 
+  const idleClassic = buildLoopGroupChatPanelStateWithDeps(classicTask, { ...deps(), mainModelRunning: false });
+  assert.equal(idleClassic.rounds[0]?.activeSpeaker, undefined);
+  assert.equal(idleClassic.rounds[0]?.participants.find((item) => item.id === "main")?.status, "waiting");
 });
 
 test("distinguishes an idle validated snapshot from a fully closed Loop+ task", () => {

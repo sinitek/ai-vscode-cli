@@ -18,7 +18,7 @@
 
 - 返回多个 subtasks 前，必须确认它们的 writeFiles / conflictGroup 互不重叠；只要能确认文件不冲突，就优先并发，不要保守串行；无法判断写入范围的实现类子任务应串行。
 
-- 返回 continue 前，同时更新任务记录文件中的 subTasks、activeSubtaskId、activeSubtaskIds 和 estimatedRemainingRounds。
+- 按宿主给出的剩余名额在 JSON 中提交子任务和 estimatedRemainingRounds。宿主持久化派发记录。
 
 - 根据汇报确认目标与必需的验证要求已满足后返回 completed；明确要求的独立验收或交叉复核仍须完成，不因复用普通测试结果而省略。任务记录和最终总结由宿主落地。
 

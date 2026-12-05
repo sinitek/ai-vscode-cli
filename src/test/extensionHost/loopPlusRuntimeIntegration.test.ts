@@ -32,6 +32,7 @@ const { buildLoopGroupChatPanelHtml } = require("../../webview/loopGroupChatPane
 import { loopPlusAcceptanceChecksFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { withLoopSubtaskSession } from "../../loopSubtaskSession";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAcceptancePolicy";
 import { buildSystemLoopPlusAcceptancePlanSnapshot } from "../../loopPlusAcceptancePlan";
 import type { LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { PromptRunInput } from "../../promptRunTypes";
@@ -2335,7 +2336,7 @@ test("Loop+ routes an end without a final reply to failure review and keeps its 
     assert.equal(persisted.requiresAcceptance, false);
     const eventId = buildLoopPlusFinishEventId("prerequisite", attemptId);
     assert.deepEqual(after.currentReview, {
-      eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: 3,
+      eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
     });
     assert.equal(currentEventId(fixture.mainCalls[1].displayPrompt), eventId);
     assert.match(fixture.mainCalls[1].modelPrompt, /outcome=failed detail=任务中断，等待主任务重新派发。/);

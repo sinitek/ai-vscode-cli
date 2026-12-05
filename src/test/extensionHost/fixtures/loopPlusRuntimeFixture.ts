@@ -943,6 +943,7 @@ export function createLoopPlusExtensionStopHarness(options: {
     loopOrchestrationOwnership: {
       collectTaskIds: (): string[] => [],
     },
+    loopModelSwitchResumeCoordinator: { collectRunningTaskIds: () => new Set<string>() },
     loopPlusRuntimeAdapter: null,
     parentStopIds,
     fallbackTaskIds,

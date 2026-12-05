@@ -47,6 +47,24 @@ export type LoopPlusTerminalRoster = {
   acceptanceByAttemptId: ReadonlyMap<string, ReviewedAcceptance>;
 };
 
+export function resolveLoopPlusTerminalRosterStatus(input: {
+  latest?: LoopPlusTerminalAttempt;
+  latestAcceptance?: ReviewedAcceptance;
+  latestReviewed?: LoopPlusTerminalAttempt;
+  latestReviewedAcceptance?: ReviewedAcceptance;
+}): LoopPlusTerminalStatus | undefined {
+  const { latest, latestAcceptance, latestReviewed, latestReviewedAcceptance } = input;
+  if (!latest) return undefined;
+  if (latest.disposition === "closed") return "closed";
+  if (latestAcceptance === "cancelled") return "acceptance_cancelled";
+  if (latestAcceptance === "failed" && latest.noRepairReason) return "acceptance_passed";
+  if (latest.requiresAcceptance === false
+    && latest.outcome === "completed"
+    && (latest.disposition === "finished" || latest.disposition === "reported")) return "no_acceptance";
+  if (!latestReviewed) return undefined;
+  return latestReviewedAcceptance === "failed" ? "acceptance_failed" : "acceptance_passed";
+}
+
 /**
  * 验收结论、noRepairReason、requiresAcceptance === false 三条终态放在一起。
  * 优先级：closed、cancelled、failed 且 noRepairReason、免验收，然后最近一次已复核。
@@ -57,26 +75,23 @@ export function resolveLoopPlusTerminalRoster(
   recordedStatus: string | undefined,
 ): LoopPlusTerminalRoster {
   const acceptanceByAttemptId = new Map<string, ReviewedAcceptance>();
+  let latest: LoopPlusTerminalAttempt | undefined;
+  let latestReviewed: LoopPlusTerminalAttempt | undefined;
   for (const attempt of attempts) {
-    const acceptance = reviewedAcceptance(attempt, recordedStatus);
+    latest = attempt;
+    if (attempt.disposition === "reviewed") latestReviewed = attempt;
+    const acceptance = resolveLoopPlusReviewedAcceptance(attempt, recordedStatus);
     if (acceptance) acceptanceByAttemptId.set(attempt.attemptId, acceptance);
   }
-  const latest = attempts[attempts.length - 1];
-  if (!latest) return { acceptanceByAttemptId };
-  if (latest.disposition === "closed") return { status: "closed", acceptanceByAttemptId };
-  const latestAcceptance = acceptanceByAttemptId.get(latest.attemptId);
-  if (latestAcceptance === "cancelled") return { status: "acceptance_cancelled", acceptanceByAttemptId };
-  if (latestAcceptance === "failed" && latest.noRepairReason) return { status: "acceptance_passed", acceptanceByAttemptId };
-  if (latest.requiresAcceptance === false
-    && latest.outcome === "completed"
-    && (latest.disposition === "finished" || latest.disposition === "reported")) {
-    return { status: "no_acceptance", acceptanceByAttemptId };
-  }
-  const latestReviewed = [...attempts].reverse().find((attempt) => attempt.disposition === "reviewed");
-  if (!latestReviewed) return { acceptanceByAttemptId };
-  const reviewed = acceptanceByAttemptId.get(latestReviewed.attemptId);
+  const status = resolveLoopPlusTerminalRosterStatus({
+    latest,
+    latestAcceptance: latest ? acceptanceByAttemptId.get(latest.attemptId) : undefined,
+    latestReviewed,
+    latestReviewedAcceptance: latestReviewed ? acceptanceByAttemptId.get(latestReviewed.attemptId) : undefined,
+  });
+  if (!status) return { acceptanceByAttemptId };
   return {
-    status: reviewed === "failed" ? "acceptance_failed" : "acceptance_passed",
+    status,
     acceptanceByAttemptId,
   };
 }
@@ -96,14 +111,16 @@ export function resolveLoopPlusDisplayPhase(input: {
   const { projection } = input;
   const task = input.task ?? {};
   const activityCopy = loopPlusActivityCopy(projection, task);
+  let statusIndex: ReturnType<typeof createSubtaskStatusIndex> | undefined;
+  const getStatusIndex = () => statusIndex ??= createSubtaskStatusIndex(projection);
   return {
     mainStatus: loopPlusMainStatus(projection, task, input.mainModelRunning === true),
     activityCopy,
     subtaskStatus(subtaskId, recordedStatus) {
-      return loopPlusSubtaskStatus(projection, subtaskId, recordedStatus);
+      return getStatusIndex().status(subtaskId, recordedStatus);
     },
     subtaskWaitingForStorage(subtaskId) {
-      return projection.ok === true && projection.running.some((item) => item.subtaskId === subtaskId && item.waitingForStorage === true);
+      return getStatusIndex().waitingForStorage(subtaskId);
     },
     openRepairSubtaskIds: projection.ok
       ? projection.running.filter((item) => item.repairing === true && item.interrupted !== true).map((item) => item.subtaskId)
@@ -111,7 +128,7 @@ export function resolveLoopPlusDisplayPhase(input: {
   };
 }
 
-function reviewedAcceptance(attempt: LoopPlusTerminalAttempt, recordedStatus: string | undefined): ReviewedAcceptance | undefined {
+export function resolveLoopPlusReviewedAcceptance(attempt: LoopPlusTerminalAttempt, recordedStatus: string | undefined): ReviewedAcceptance | undefined {
   if (attempt.disposition !== "reviewed") return undefined;
   if (attempt.source === "normalized") return attempt.normalizedAcceptance;
   const recordedAcceptance = attempt.rawAcceptance;
@@ -122,31 +139,12 @@ function reviewedAcceptance(attempt: LoopPlusTerminalAttempt, recordedStatus: st
   return "passed";
 }
 
-function loopPlusSubtaskStatus(projection: LoopPlusPanelProjection, subtaskId: string, recordedStatus: string): string {
-  if (!projection.ok) return "invalid";
-  const review = projection.currentReview?.subtaskId === subtaskId
-    ? projection.currentReview
-    : projection.reviewQueue.find((item) => item.subtaskId === subtaskId);
-  if (review) {
-    if (projection.activeSplitEventId === review.eventId) return "splitting";
-    if (review.waitingSplit) return "waiting_split";
-    if ((projection.activity === "reviewing" || projection.activeSplitEventId) && projection.activeReviewEventIds?.includes(review.eventId)) return "reviewing";
-    return "queued_review";
-  }
-  const running = projection.running.find((item) => item.subtaskId === subtaskId);
-  if (running) {
-    if (running.waitingForStorage) return "pending";
-    return running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
-  }
-  const pending = projection.pending.find((item) => item.subtaskId === subtaskId);
-  if (pending) return pending.repairing ? "waiting_repair" : "pending";
-  const attempts = projection.seenAttempts.filter((item) => item.subtaskId === subtaskId);
-  if (attempts.at(-1)?.splitInto?.length) return "split";
-  if (attempts.at(-1)?.repairDiscarded) return "closed";
-  const splitStatus = attempts.at(-1)?.splitStatus;
-  if (splitStatus) return splitStatus;
-  if (attempts.at(-1)?.waitingRepair) return "waiting_repair";
-  return resolveLoopPlusTerminalRoster(attempts.map((item) => ({
+function resolveSeenAttemptRosterStatus(attempts: readonly LoopPlusPanelSeenAttempt[], recordedStatus: string): string | undefined {
+  const latest = attempts.at(-1);
+  if (!latest) return undefined;
+  let latestReviewed: LoopPlusPanelSeenAttempt | undefined;
+  for (const attempt of attempts) if (attempt.disposition === "reviewed") latestReviewed = attempt;
+  const normalizeAttempt = (item: LoopPlusPanelSeenAttempt | undefined): LoopPlusTerminalAttempt | undefined => item && ({
     attemptId: item.attemptId,
     disposition: item.disposition,
     outcome: item.outcome,
@@ -154,11 +152,77 @@ function loopPlusSubtaskStatus(projection: LoopPlusPanelProjection, subtaskId: s
     normalizedAcceptance: item.acceptance,
     noRepairReason: item.noRepairReason,
     requiresAcceptance: item.requiresAcceptance,
-  })), recordedStatus).status
-    ?? (recordedStatus === "completed" ? "execution_completed"
-      : recordedStatus === "blocked" ? "blocked"
-      : recordedStatus === "skipped" ? "stopped"
-      : "not_in_snapshot");
+  });
+  const latestTerminal = normalizeAttempt(latest);
+  const reviewedTerminal = normalizeAttempt(latestReviewed);
+  return resolveLoopPlusTerminalRosterStatus({
+    latest: latestTerminal,
+    latestAcceptance: latestTerminal ? resolveLoopPlusReviewedAcceptance(latestTerminal, recordedStatus) : undefined,
+    latestReviewed: reviewedTerminal,
+    latestReviewedAcceptance: reviewedTerminal ? resolveLoopPlusReviewedAcceptance(reviewedTerminal, recordedStatus) : undefined,
+  });
+}
+
+type LoopPlusSubtaskStatusIndex = {
+  status(subtaskId: string, recordedStatus: string): string;
+  waitingForStorage(subtaskId: string): boolean;
+};
+
+function createSubtaskStatusIndex(projection: LoopPlusPanelProjection): LoopPlusSubtaskStatusIndex {
+  if (!projection.ok) return { status: () => "invalid", waitingForStorage: () => false };
+  const firstBySubtask = <T extends { subtaskId: string }>(items: readonly T[]) => {
+    const index = new Map<string, T>();
+    for (const item of items) if (!index.has(item.subtaskId)) index.set(item.subtaskId, item);
+    return index;
+  };
+  const reviewBySubtask = firstBySubtask(projection.reviewQueue);
+  const runningBySubtask = firstBySubtask(projection.running);
+  const pendingBySubtask = firstBySubtask(projection.pending);
+  const attemptsBySubtask = new Map<string, LoopPlusPanelSeenAttempt[]>();
+  for (const attempt of projection.seenAttempts) {
+    const attempts = attemptsBySubtask.get(attempt.subtaskId);
+    if (attempts) attempts.push(attempt);
+    else attemptsBySubtask.set(attempt.subtaskId, [attempt]);
+  }
+  const statusCache = new Map<string, Map<string, string>>();
+  const waitingStorageIds = new Set(projection.running.filter((item) => item.waitingForStorage === true).map((item) => item.subtaskId));
+  return {
+    status(subtaskId, recordedStatus) {
+      let byRecordedStatus = statusCache.get(subtaskId);
+      const cached = byRecordedStatus?.get(recordedStatus);
+      if (cached !== undefined) return cached;
+      const review = projection.currentReview?.subtaskId === subtaskId
+        ? projection.currentReview
+        : reviewBySubtask.get(subtaskId);
+      let status: string;
+      if (review) {
+        if (projection.activeSplitEventId === review.eventId) status = "splitting";
+        else if (review.waitingSplit) status = "waiting_split";
+        else if ((projection.activity === "reviewing" || projection.activeSplitEventId) && projection.activeReviewEventIds?.includes(review.eventId)) status = "reviewing";
+        else status = "queued_review";
+      } else {
+        const running = runningBySubtask.get(subtaskId);
+        const pending = pendingBySubtask.get(subtaskId);
+        const attempts = attemptsBySubtask.get(subtaskId) ?? [];
+        const latest = attempts.at(-1);
+        if (running) status = running.waitingForStorage ? "pending" : running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
+        else if (pending) status = pending.repairing ? "waiting_repair" : "pending";
+        else if (latest?.splitInto?.length) status = "split";
+        else if (latest?.repairDiscarded) status = "closed";
+        else if (latest?.splitStatus) status = latest.splitStatus;
+        else if (latest?.waitingRepair) status = "waiting_repair";
+        else status = resolveSeenAttemptRosterStatus(attempts, recordedStatus)
+          ?? (recordedStatus === "completed" ? "execution_completed"
+            : recordedStatus === "blocked" ? "blocked"
+            : recordedStatus === "skipped" ? "stopped"
+            : "not_in_snapshot");
+      }
+      if (!byRecordedStatus) statusCache.set(subtaskId, byRecordedStatus = new Map());
+      byRecordedStatus.set(recordedStatus, status);
+      return status;
+    },
+    waitingForStorage(subtaskId) { return waitingStorageIds.has(subtaskId); },
+  };
 }
 
 function loopPlusMainStatus(projection: LoopPlusPanelProjection, task: LoopPlusDisplayTask, mainModelRunning: boolean): string {

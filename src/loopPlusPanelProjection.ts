@@ -3,7 +3,7 @@ import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusExecu
 import { collectUnplannedRepairSplits, collectLoopPlusRepairRounds, collectLoopPlusSplitReviewIds } from "./loopPlusRepairAnalysis";
 import type { CloneReviewPhase } from "./loopplusclonereview";
 import { getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
-import { resolveLoopPlusTerminalRoster } from "./loopPlusDisplayPhase";
+import { resolveLoopPlusReviewedAcceptance } from "./loopPlusDisplayPhase";
 import type { LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
 
 export function projectLoopPlusPanel(
@@ -67,11 +67,27 @@ export function projectLoopPlusPanel(
     if (!localExecutionInactive && mainModelRunning && (activity === "idle" || activity === "waiting" || activity === "review_pending")) {
       activity = "running";
     }
+    const subtaskById = new Map<string, {
+      first: LoopTaskRecord["subTasks"][number];
+      lastIndex: number;
+      hasBlocked: boolean;
+    }>();
+    task.subTasks?.forEach((subtask, index) => {
+      const existing = subtaskById.get(subtask.id);
+      if (existing) {
+        existing.lastIndex = index;
+        existing.hasBlocked ||= subtask.status === "blocked";
+      } else {
+        subtaskById.set(subtask.id, { first: subtask, lastIndex: index, hasBlocked: subtask.status === "blocked" });
+      }
+    });
     const running = view.running.map((item) => {
-      const reservation = task.subTasks?.find(subtask => subtask.id === item.subtaskId)?.launchReservation;
+      const subtaskEntry = subtaskById.get(item.subtaskId);
+      const subtask = subtaskEntry?.first;
+      const reservation = subtask?.launchReservation;
       const waitingForStorage = reservation?.attemptId === item.attemptId && reservation.state === "waiting";
       const interrupted = localExecutionInactive
-        || task.subTasks?.some((subtask) => subtask.id === item.subtaskId && subtask.status === "blocked") === true;
+        || subtaskEntry?.hasBlocked === true;
       return {
         ...copyLoopPlusExecutionItem(item),
         ...(waitingForStorage ? { waitingForStorage: true } : {}),
@@ -81,9 +97,8 @@ export function projectLoopPlusPanel(
     });
     const blockingLabelsByAttempt = new Map<string, string[]>();
     if (view.dependencyBlocks?.length) {
-      const subtaskNumbers = new Map(task.subTasks?.map((subtask, index) => [subtask.id, index]));
       for (const { attemptId, dependencyId } of view.dependencyBlocks) {
-        const index = subtaskNumbers.get(dependencyId);
+        const index = subtaskById.get(dependencyId)?.lastIndex;
         const label = index === undefined ? `任务 ID ${dependencyId}` : getLoopSubtaskDisplayTitle(index, { title: "" });
         const labels = blockingLabelsByAttempt.get(attemptId);
         if (labels) labels.push(label);
@@ -117,8 +132,8 @@ export function projectLoopPlusPanel(
       pendingCount: view.pending.length + running.filter(item => item.waitingForStorage).length,
       ...(repairRoundsBySubtask.size ? { repairRoundsBySubtask: Object.fromEntries(repairRoundsBySubtask) } : {}),
       seenAttempts: snapshot.seenAttempts.map((item) => {
-        const recordedStatus = task.subTasks?.find((subtask) => subtask.id === item.subtaskId)?.status;
-        const acceptance = resolveLoopPlusTerminalRoster([{
+        const recordedStatus = subtaskById.get(item.subtaskId)?.first.status;
+        const acceptance = resolveLoopPlusReviewedAcceptance({
           attemptId: item.attemptId,
           disposition: item.disposition,
           outcome: item.outcome,
@@ -126,7 +141,7 @@ export function projectLoopPlusPanel(
           rawAcceptance: item.acceptance,
           noRepairReason: item.noRepairReason,
           requiresAcceptance: item.requiresAcceptance,
-        }], recordedStatus).acceptanceByAttemptId.get(item.attemptId);
+        }, recordedStatus);
         const awaitingSplit = item.repairRequired && (item.repairParts || splitObligations.has(item.attemptId));
         const splitStatus = splitting && buildLoopPlusFinishEventId(item.subtaskId, item.attemptId) === activeSplitEventId
           ? "splitting" as const : "waiting_split" as const;

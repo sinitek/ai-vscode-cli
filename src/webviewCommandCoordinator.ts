@@ -403,7 +403,6 @@ export async function loadConfigStateWithDeps(
     if (configs.length === 0 && !deps.readSharedConfigSelection) {
       deps.setWorkspaceActiveConfigId(cli, null);
       deps.setLastConfigStateLoadError(cli, null);
-      deps.logInfo("loadConfigState-empty", { cli, reason: "no-configs" });
       return { configs: [], activeConfigId: null };
     }
     let orderIds: string[] = [];

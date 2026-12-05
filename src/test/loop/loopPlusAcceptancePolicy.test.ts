@@ -7,7 +7,7 @@ import {
   getLoopPlusDefaultAcceptanceCriteria,
   normalizeLoopPlusAcceptanceCriterionResults,
 } from "../../loopPlusAcceptancePolicy";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames, LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 import { normalizeLoopAcceptanceChecks } from "../../loopCompletionFields";
 import { normalizeLoopPlusDecision, readLoopPlusPersonalReview } from "../../loopPlusDecision";
 import { buildLoopPlusAcceptanceFeedbackSection } from "../../loopPlusAcceptancePlan";
@@ -18,17 +18,13 @@ const valid = definitions.map(({ id, priority }) => ({ id, priority, passed: tru
 const REQUIRED_HIGH_BY_BASELINE: Readonly<Record<string, readonly string[]>> = {
   "dispatched work": ["explicit_requirements", "required_delivery", "core_correctness_contracts", "security_privacy_authorization",
     "data_version_integrity", "necessary_performance_usability", "fifo_recovery_fallback", "required_verification"],
-  contracts: ["explicit_requirements", "core_correctness_contracts", "security_privacy_authorization", "data_version_integrity",
-    "necessary_performance_usability", "fifo_recovery_fallback"],
   tests: ["explicit_verification", "core_correctness_contracts", "security_privacy_authorization", "data_version_integrity",
     "necessary_performance_usability", "fifo_recovery_fallback"],
   artifacts: ["explicit_runtime_evidence", "required_delivery", "core_correctness_contracts", "security_privacy_authorization",
     "data_version_integrity", "necessary_performance_usability", "fifo_recovery_fallback"],
-  "unauthorized changes": ["explicit_scope", "core_correctness_contracts", "security_privacy_authorization", "data_version_integrity",
-    "necessary_performance_usability", "fifo_recovery_fallback", "required_verification"],
-  "omissions and regressions": ["explicit_requirements", "core_correctness_contracts", "security_privacy_authorization", "data_version_integrity",
-    "necessary_performance_usability", "fifo_recovery_fallback", "required_verification"],
 };
+
+const LEGACY_ACCEPTANCE_CHECK_NAMES = ["dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions"];
 
 const REQUIRED_HIGH_BY_ADDITIONAL: Readonly<Record<string, readonly string[]>> = {
   maintainability: ["explicit_requirements", "safe_maintenance"],
@@ -112,7 +108,7 @@ test("high criteria control the verdict while failed suggestions remain availabl
 });
 
 test("V2 parser passes suggestion-only failures and blocks high failures; V1 remains strict-compatible", () => {
-  const makeChecks = (failedId?: string) => ["dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions"]
+  const makeChecks = (failedId?: string) => LEGACY_ACCEPTANCE_CHECK_NAMES
     .map((name) => {
       const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map((definition) => ({
         ...definition,
@@ -187,35 +183,36 @@ test("V2 parser passes suggestion-only failures and blocks high failures; V1 rem
   assert.equal(normalizeLoopPlusDecision({ ...v2Base, reviews: [{ ...v2Base.reviews[0], checks: makeChecks().map((check) => ({ ...check, criteria: check.criteria?.slice(1) })) }] }, { acceptancePolicyVersion: 2 }), null);
 
   const v1 = normalizeLoopPlusDecision({ ...v2Base, reviews: [{ reviewEventId: "event-1", acceptance: "passed", reason: "旧记录证据", checks: [
-    ...["dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions"].map((name) => ({ name, passed: true, detail: "V1 evidence" })),
+    ...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => ({ name, passed: true, detail: "V1 evidence" })),
   ] }] }, { acceptancePolicyVersion: 1 });
   assert.equal(v1?.reviews?.[0]?.checks?.[0]?.criteria, undefined);
 });
 
 
-test("V3 requires nine distinct baseline criteria and one distinct criterion per selected review", () => {
-  const baseline = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.flatMap(name => getLoopPlusDefaultAcceptanceCriteria(name, 3));
-  const extras = Object.keys(REQUIRED_HIGH_BY_ADDITIONAL).flatMap(key => getLoopPlusAdditionalAcceptanceCriteria(key, 3));
-  assert.deepEqual(baseline.map(row => row.id), [
-    "required_delivery", "core_correctness_contracts", "data_version_integrity", "required_verification",
-    "explicit_runtime_evidence", "explicit_scope", "security_privacy_authorization",
-    "necessary_performance_usability", "fifo_recovery_fallback",
-  ]);
-  assert.equal(extras.length, 5);
-  const all = [...baseline, ...extras];
-  assert.equal(new Set(all.map(row => row.id)).size, all.length);
-  assert.equal(new Set(all.map(row => row.label)).size, all.length);
-  assert.ok(all.every(row => row.priority === "high"));
+test("V4 criteria cover the three current baseline checks while V3 keeps its frozen six checks", () => {
+  assert.deepEqual(LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, ["dispatched work", "tests", "artifacts"]);
+  const baseline = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.flatMap(name => getLoopPlusDefaultAcceptanceCriteria(name, 4));
+  assert.deepEqual(baseline.map(row => row.id), ["required_delivery", "required_verification", "explicit_runtime_evidence"]);
+  assert.equal(new Set(baseline.map(row => row.id)).size, baseline.length);
+  assert.deepEqual(LEGACY_ACCEPTANCE_CHECK_NAMES.map(name => getLoopPlusDefaultAcceptanceCriteria(name, 3).length), [1, 2, 1, 1, 2, 2]);
+  assert.deepEqual(getLoopPlusDefaultAcceptanceCheckNames(3), LEGACY_ACCEPTANCE_CHECK_NAMES);
+  const legacyChecks = LEGACY_ACCEPTANCE_CHECK_NAMES.map(name => ({ name,
+    criteria: getLoopPlusDefaultAcceptanceCriteria(name, 3).map(({ id, priority }) => ({
+      id, priority, passed: true, detail: `${name} checked`,
+    })),
+  }));
+  assert.ok(readLoopPlusPersonalReview({ reviewEventId: "event-v3", reason: "legacy evidence", acceptance: "passed", checks: legacyChecks }, "event-v3", 3, []));
 });
+
 
 test("compact personal reports derive group evidence once and reject missing, repeated or wrong-version criteria", () => {
   const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ name,
     criteria: getLoopPlusDefaultAcceptanceCriteria(name).map(({ id, priority }) => ({ id, priority, passed: true, detail: id + " 已核对" })),
   }));
   const report = { reviewEventId: "event", reason: "交付证据已核对", acceptance: "passed", checks };
-  const read = (rows: typeof checks) => readLoopPlusPersonalReview({ ...report, checks: rows }, "event", 3, []);
+  const read = (rows: typeof checks) => readLoopPlusPersonalReview({ ...report, checks: rows }, "event", 4, []);
   assert.equal(read(checks)?.checks?.[0].detail, checks[0].criteria[0].detail);
-  assert.equal(readLoopPlusPersonalReview(report, "event", 2, []), undefined);
+  assert.equal(readLoopPlusPersonalReview(report, "event", 3, []), undefined);
   assert.equal(read(checks.map((row, i) => i ? row : { ...row, criteria: [] })), undefined);
   assert.equal(read(checks.map((row, i) => i ? row : { ...row, criteria: [...row.criteria, ...row.criteria] })), undefined);
   for (const row of checks) {
@@ -225,7 +222,7 @@ test("compact personal reports derive group evidence once and reject missing, re
       criterion.detail = "检查未通过";
       criterion.passed = false;
       assert.equal(read(checks), undefined, criterion.id);
-      const failed = readLoopPlusPersonalReview({ ...report, acceptance: "failed", repairGuidance: "修复后复验" }, "event", 3, []);
+      const failed = readLoopPlusPersonalReview({ ...report, acceptance: "failed", repairGuidance: "修复后复验" }, "event", 4, []);
       assert.equal(failed?.checks?.find(check => check.name === row.name)?.passed, false);
       criterion.passed = true;
     }

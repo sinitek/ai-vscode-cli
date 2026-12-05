@@ -41,6 +41,7 @@ function regressionTests() {
     "extensionHost/promptInteractiveRuntime.test.js", "extensionHost/sessionTabOwnership.test.js", "extensionHost/interactiveTurnStrategy.test.js",
     "extensionHost/extensionHostExtractionContracts.test.js", "extensionHost/loopPlusRuntimeIntegration.test.js",
     "extensionHost/loopPlusOrchestration.test.js", "extensionHost/loopPlusEntryRouting.test.js",
+    "extensionHost/loopPlusReviewMaterials.test.js", "extensionHost/loopPlusOrchestrationCloneReview.test.js",
     "extensionHost/loopPlusAttemptIdentity.test.js", "extensionHost/loopWaitWatchdog.test.js",
     "extensionHost/loopPlusDecisionStrategies.test.js", "extensionHost/loopPlusPromptBuilders.test.js",
     "extensionHost/loopPlusRuntimeWiring.test.js", "extensionHost/loopCrashRecovery.test.js",

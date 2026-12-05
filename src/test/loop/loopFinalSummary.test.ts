@@ -15,12 +15,21 @@ test("classic report-driven completion never invents acceptance or empty coverag
   }
 });
 
-test("Loop+ retains its existing final summary acceptance and coverage sections", () => {
+test("Loop+ ordinary closeout shows only the available results from the persisted task", () => {
+  const markdown = buildLoopFinalSummaryMarkdown({
+    id: "plus", schedulingMode: "event_driven", answerConclusion: "已交付",
+    finalSummary: "已回归登录与注销，两个场景均通过。",
+    completionRequirementCoverage: [{ name: "登录", passed: true }],
+  });
+  assert.match(markdown, /已回归登录与注销，两个场景均通过/u);
+  assert.match(markdown, /登录：已覆盖/u);
+  assert.doesNotMatch(markdown, /验收状态|## 验收结果|## 子任务完成摘要|无可用|未进行主模型验收/u);
+});
+
+test("a Loop+ completion with acceptance evidence renders the reported result", () => {
   const markdown = buildLoopFinalSummaryMarkdown({ id: "plus", schedulingMode: "event_driven" }, {
-    finalSummary: "原有 Loop+ 总结",
+    acceptance: { passed: true, summary: "逐项验收通过" }, finalSummary: "已完成整体回归。",
   });
   assert.match(markdown, /验收状态：通过/u);
-  assert.match(markdown, /## 子任务完成摘要/u);
-  assert.match(markdown, /## 验收结果/u);
-  assert.match(markdown, /## 用户需求覆盖/u);
+  assert.match(markdown, /## 验收结果\n逐项验收通过/u);
 });

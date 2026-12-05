@@ -328,6 +328,7 @@ test("kimi tool projection merges content and emits a trace only on change", () 
   const first = projectKimiToolUpdate(undefined, {
     toolCallId: "t1",
     title: "Bash",
+    kind: "execute",
     status: "in_progress",
     rawInput: { command: "ls" },
     contentText: "",
@@ -339,10 +340,33 @@ test("kimi tool projection merges content and emits a trace only on change", () 
     contentText: "a.txt",
   });
   assert.equal(second.trace, null);
-  const third = projectKimiToolUpdate(second.state, { toolCallId: "t1", contentText: "a.txt" });
+  assert.equal(second.state.kind, "execute");
+  assert.equal(second.state.contentText, "a.txt");
+  const snapshot = projectKimiToolUpdate(second.state, { toolCallId: "t1", contentText: "a.txt and b.txt" });
+  assert.equal(snapshot.state.contentText, "a.txt and b.txt");
+  assert.equal(snapshot.trace, null);
+  const appended = projectKimiToolUpdate(snapshot.state, { toolCallId: "t1", contentText: "warning" });
+  assert.equal(appended.state.contentText, "a.txt and b.txt\nwarning");
+  assert.equal(appended.trace, null);
+  const third = projectKimiToolUpdate(appended.state, { toolCallId: "t1", contentText: "" });
   assert.equal(third.trace, null);
-  assert.equal(second.state.status, "completed");
-  assert.equal(second.state.title, "Bash");
+  assert.equal(third.state.contentText, "a.txt and b.txt\nwarning");
+  assert.equal(third.state.status, "completed");
+  assert.equal(third.state.title, "Bash");
+  assert.equal(third.state.kind, "execute");
+  const defaults = projectKimiToolUpdate(undefined, {
+    toolCallId: "t-default",
+    title: "",
+    status: "",
+    rawInput: null,
+    contentText: "",
+  });
+  assert.deepEqual(defaults.state, {
+    toolCallId: "t-default",
+    status: "in_progress",
+    title: "t-default",
+    contentText: "",
+  });
   const write = projectKimiToolUpdate(undefined, {
     toolCallId: "t2",
     title: "Write",
@@ -359,6 +383,13 @@ test("kimi tool projection merges content and emits a trace only on change", () 
     contentText: "first error\nsecond error\nthird error",
   });
   assert.equal(failure.trace, "exec false\nfirst error\nsecond error");
+  const longFailure = projectKimiToolUpdate(undefined, {
+    toolCallId: "t4",
+    status: "failed",
+    rawInput: { command: "long" },
+    contentText: `${"x".repeat(601)}\nadditional line`,
+  });
+  assert.equal(longFailure.trace, `exec long\n${"x".repeat(600)}`);
 });
 
 test("kimi permission offers resolve to advertised allow ids and cancel otherwise", () => {

@@ -187,7 +187,7 @@ export const WEBVIEW_STRINGS = {
     acceptancePlanDeleted: "验收方案已删除。",
     acceptancePlanDeleteBuiltin: "内置方案不能删除。",
     acceptancePlanNamePlaceholder: "方案名称",
-    acceptancePlanBaselineTitle: "实现完整性＋契约一致性＋改动合理性＋回归与边界检查",
+    acceptancePlanBaselineTitle: "实现完整性＋测试验证＋产物可运行性",
     acceptancePlanBaselineHint: "系统必选，不可取消",
     acceptancePlanCheckMaintainability: "代码可维护性审查",
     acceptancePlanCheckSecurity: "安全审查",

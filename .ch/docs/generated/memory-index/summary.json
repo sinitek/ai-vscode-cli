@@ -1826,7 +1826,7 @@
       "text": "被隐私标签包裹的内容会被脚本剥离；不要在摘要、事实或来源字段中重新写入敏感内容。"
     }
   ],
-  "generated_at": "2026-12-03T03:01:55+00:00",
+  "generated_at": "2026-12-05T03:09:13+00:00",
   "generator": "memory-indexer",
   "lessons": [],
   "memory_docs": [
@@ -1896,9 +1896,9 @@
         "维护规则",
         "当前事件"
       ],
-      "last_verified_at": "2026-10-24",
+      "last_verified_at": "2026-12-05",
       "memory_type": "event_memory",
-      "modified_at": "2026-12-03T03:01:55+00:00",
+      "modified_at": "2026-12-05T03:09:13+00:00",
       "path": ".ch/docs/memory/EVENT_MEMORY.md",
       "privacy_stripped_count": 0,
       "pyramid_level": "L2 event_memory",
@@ -1906,6 +1906,7 @@
       "references": [
         "../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁",
         "../design-docs/loop-plus-scheduling.md#状态感知决策形状",
+        "../runbooks/PITFALLS.md#loop-并行验收回执解析失败",
         ".ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑",
         ".ch/docs/design-docs/loop-subtask-session-reuse.md",
         ".ch/docs/design-docs/vscode-cli-extension-runtime.md#Tab-运行状态与配置协调",

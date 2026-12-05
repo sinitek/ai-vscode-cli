@@ -503,6 +503,54 @@ test("DSH runner emits Codex-style tool snapshots without repeating unchanged ou
   runner.dispose();
 });
 
+test("DSH output state retires old ids across turns and resets plan and tool projections", async () => {
+  const fake = new FakeDsh();
+  const { runner } = createRunner(fake);
+  await runner.start();
+  const send = (update: Record<string, unknown>) => fake.send({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId: SESSION_ID, update },
+  });
+  let turn = 0;
+  fake.onPrompt = (message) => {
+    turn += 1;
+    if (turn === 1) {
+      send({ sessionUpdate: "agent_message_chunk", messageId: "old-message", content: { type: "text", text: "old" } });
+      send({ sessionUpdate: "tool_call", toolCallId: "old-tool", title: "bash", rawInput: { command: "old" } });
+    } else {
+      send({ sessionUpdate: "agent_message_chunk", messageId: "old-message", content: { type: "text", text: "stale" } });
+      send({ sessionUpdate: "agent_message_chunk", messageId: "new-message", content: { type: "text", text: "fresh" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "old-tool", content: { type: "text", text: "stale tool" } });
+      send({ sessionUpdate: "tool_call", toolCallId: "new-tool", title: "bash", rawInput: { command: "new" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "new-tool", content: { type: "text", text: "part" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "new-tool", content: { type: "text", text: "partial" } });
+    }
+    send({ sessionUpdate: "plan", entries: [{ content: "same plan", status: "pending" }] });
+    send({ sessionUpdate: "plan", entries: [{ content: "same plan", status: "pending" }] });
+    fake.send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  };
+  const first: string[] = [];
+  const second: string[] = [];
+  const firstPlans: unknown[] = [];
+  const secondPlans: unknown[] = [];
+  const firstTaskHandler = {
+    onAssistantDelta: (text: string) => first.push(text),
+    onTrace: (text: string) => first.push(text),
+    onTaskListUpdate: (items: unknown) => firstPlans.push(items),
+  };
+  const secondTaskHandler = {
+    onAssistantDelta: (text: string) => second.push(text),
+    onTrace: (text: string) => second.push(text),
+    onTaskListUpdate: (items: unknown) => secondPlans.push(items),
+  };
+  await runner.prompt("first", firstTaskHandler);
+  await runner.prompt("second", secondTaskHandler);
+  assert.deepEqual(first, ["old", "exec old"]);
+  assert.deepEqual(second, ["fresh", "exec new", "exec new\npart", "exec new\npartial"]);
+  assert.equal(firstPlans.length, 1);
+  assert.equal(secondPlans.length, 1);
+  runner.dispose();
+});
+
 test("DSH model and thinking changes require advertised values and confirmed RPC state", async () => {
   const fake = new FakeDsh();
   fake.modelOptions = [FLASH, PRO];

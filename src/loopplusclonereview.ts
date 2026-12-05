@@ -3,12 +3,12 @@ import { isLoopPlusReviewText, safeDeclaredReviewPath, type LocalReviewFile } fr
 
 import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusAdditionalAcceptanceCriteria, getLoopPlusDefaultAcceptanceCriteria,
   isLoopPlusAcceptancePolicyVersion, type LoopPlusAcceptancePolicyVersion, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "./loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "./loopPlusAcceptancePlan";
 import type { LoopPlusAcceptReview } from "./loopPlusDecision";
 import type { LoopTaskReadUnavailableReason } from "./loopTaskStore";
 
 export function cloneReviewDefinitions(groupId: string, version?: LoopPlusAcceptancePolicyVersion) {
-  const name = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.find(name => name.replace(/ /gu, "-") === groupId);
+  const name = getLoopPlusDefaultAcceptanceCheckNames(version).find(name => name.replace(/ /gu, "-") === groupId);
   return name ? getLoopPlusDefaultAcceptanceCriteria(name, version) : getLoopPlusAdditionalAcceptanceCriteria(groupId, version);
 }
 
@@ -93,7 +93,8 @@ export type CloneReviewBindingDiagnosticReason = "binding-refresh-failed" | "bin
   | "binding-refresh-timeout" | "binding-refresh-cancelled" | "identity-changed"
   | "launch-unverified" | "provider-unavailable" | "main-tab-busy" | "session-unavailable"
   | "runner-unavailable" | "runner-replaced" | "binding-context-missing" | "thread-mismatch"
-  | "disabled" | "host-deactivating" | "permit-workspace-changed"
+  | "disabled" | "host-deactivating" | "permit-workspace-changed" | "permit-parent-changed"
+  | "permit-tab-changed" | "permit-session-changed" | "route-changed"
   | "task-inactive" | "task-read-unavailable" | Exclude<LoopTaskReadUnavailableReason, "unknown"> | "identity-mismatch"
   | "compaction-finished" | "compaction-cancelled" | "compaction-timeout";
 
@@ -127,7 +128,7 @@ export function reviewFromCloneReceipt(
   const failures = new Set<string>();
   let complete = true;
   let deliveryReviewed = false;
-  for (const name of [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, ...selectedKeys]) {
+  for (const name of [...getLoopPlusDefaultAcceptanceCheckNames(version), ...selectedKeys]) {
     const groupId = name.replace(/ /gu, "-");
     const group = groups.get(groupId);
     if (!group) return;

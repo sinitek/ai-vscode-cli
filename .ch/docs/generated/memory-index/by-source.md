@@ -4,6 +4,7 @@
 
 - `../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁` <- `.ch/docs/memory/EVENT_MEMORY.md`
 - `../design-docs/loop-plus-scheduling.md#状态感知决策形状` <- `.ch/docs/memory/EVENT_MEMORY.md`
+- `../runbooks/PITFALLS.md#loop-并行验收回执解析失败` <- `.ch/docs/memory/EVENT_MEMORY.md`
 - `.ch/docs/MEMORY.md` <- `.ch/docs/memory/README.md`, `mem-431f2548e1`
 - `.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑` <- `.ch/docs/memory/EVENT_MEMORY.md`
 - `.ch/docs/design-docs/loop-subtask-session-reuse.md` <- `.ch/docs/memory/EVENT_MEMORY.md`

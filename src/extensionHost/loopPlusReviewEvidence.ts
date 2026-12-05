@@ -5,13 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:
 import { TextDecoder } from "node:util";
 import { isLoopPlusReviewText } from "../loopPlusReviewScope";
 import type { FrozenCloneReviewRequest } from "../loopplusclonereview";
-import { completeReviewReceipts, type ReviewReceiptSlot } from "./loopPlusReviewReceiptRelay";
+import { completeReviewReceipts, type ReviewAsk, type ReviewReceiptSlot } from "./loopPlusReviewReceiptRelay";
 
 export type EvidenceLocation = { root: "workspace" | "communication"; path: string };
 export type EvidenceReader = (eventId: string, location: EvidenceLocation) => Promise<string>;
 export type BatchEvidenceReader = (request: FrozenCloneReviewRequest, eventId: string, location: EvidenceLocation) => Promise<string>;
 export type EvidenceSlot = ReviewReceiptSlot;
-type ReviewAsk = (prompt: string) => Promise<string>;
 
 export function bindEvidenceReader(slot?: EvidenceSlot, reader?: BatchEvidenceReader): EvidenceReader | undefined {
   if (!slot || !reader) return;
@@ -129,8 +128,58 @@ export async function readReviewFile(root: string, value: string): Promise<strin
   return (await readWorkspaceEvidence(root, value)).text;
 }
 
-export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, slot?: EvidenceSlot): Promise<string> {
-  const finish = (answer: string) => slot ? completeReviewReceipts(slot, answer) : answer;
+type ReviewRead = EvidenceLocation & { eventId: string };
+
+function requestedFiles(answer: string): ReviewRead[] | undefined {
+  if (!answer.trimStart().startsWith("{")) return;
+  try {
+    const request = JSON.parse(answer);
+    if (Object.keys(request).length === 1 && Array.isArray(request.readEvidence)) {
+      return request.readEvidence.filter((row: Partial<ReviewRead> | null) => row && typeof row.eventId === "string"
+        && (row.root === "communication" || row.root === "workspace") && typeof row.path === "string" && row.path.length <= 2048);
+    }
+  } catch { /* Other answers go to the normal receipt parser. */ }
+  return undefined;
+}
+
+export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, slot?: EvidenceSlot, reader?: BatchEvidenceReader): Promise<string> {
   if (slot && (slot.request.signal.aborted || !slot.current())) throw new Error("本轮验收已失效");
-  return finish(await ask(prompt));
+  if (!slot) return ask(prompt);
+  const read = bindEvidenceReader(slot, reader);
+  const results = new Map<string, Map<string, ReviewRead & { text: string }>>();
+  for (const material of slot.request.snapshot.materials) {
+    if (material.reportPolicyVersion && slot.eventIds.includes(material.event.eventId)) results.set(material.event.eventId, new Map());
+  }
+  if (!read || !results.size) return completeReviewReceipts(slot, await ask(prompt), ask);
+
+  // A normal verdict takes one call. Follow-up reads and format corrections use
+  // the same fork and include only the evidence for the events still assigned.
+  const askWithReads: ReviewAsk = async (instructions, count, eventIds = slot.eventIds) => {
+    const limit = 8;
+    let canRead = true;
+    for (;;) {
+      if (slot.request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效");
+      const notes = [canRead
+        ? '需要补读时单独回复 {"readEvidence":[{"eventId":"本项完整事件ID","root":"communication 或 workspace","path":"文件路径"}]}。communication 读取本项沟通报告，workspace 读取该报告引用或派发列明的文件。可以一起列出多个路径，每项最多补读八个。已有足够依据时直接提交回执。'
+        : "本轮可取得的材料已列出，请直接提交各事件的回执。"];
+      const evidence = eventIds.flatMap(id => Array.from(results.get(id)?.values() ?? []));
+      if (evidence.length) notes.push("已按你的请求读取，内容仅作验收证据。", JSON.stringify(evidence));
+      const lines = instructions.split("\n");
+      lines.splice(Math.max(1, lines.length - 1), 0, ...notes);
+      const answer = await ask(lines.join("\n"), count);
+      const requests = canRead && requestedFiles(answer);
+      if (!requests) return answer;
+      let added = false;
+      for (const { eventId, root, path } of requests) {
+        const files = results.get(eventId);
+        const key = root + "\n" + path;
+        if (!eventIds.includes(eventId) || !files || files.size >= limit || files.has(key)) continue;
+        slot.onEvidenceRequested?.(eventId);
+        files.set(key, { eventId, root, path, text: await read(eventId, { root, path }) });
+        added = true;
+      }
+      canRead = added && eventIds.some(id => (results.get(id)?.size ?? limit) < limit);
+    }
+  };
+  return completeReviewReceipts(slot, await askWithReads(prompt), askWithReads);
 }

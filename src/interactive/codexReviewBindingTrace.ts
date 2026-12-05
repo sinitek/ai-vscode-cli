@@ -2,7 +2,6 @@ import { performance } from "node:perf_hooks";
 import type { CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
 
-export const CODEX_REVIEW_BINDING_TIMEOUT_MS = 30_000;
 type Step = "compaction" | "queue" | "probe" | "task-identity" | "task-read" | "tab-context" | "config-path" | "config/read" | "account/read"
   | "config-source" | "getAuthStatus" | "config/value/write" | "provider-identity" | "executable-hash";
 export type BindingTiming = ReturnType<CodexReviewBindingTrace["snapshot"]> & { phase?: "admission" | "start" | "fork" | "confirm" };
@@ -16,6 +15,8 @@ export class CodexReviewBindingTrace {
   private readonly active = new Map<Step, number>();
   private pendingAtAbort?: Step[];
   private failureStep?: Step;
+
+  constructor(readonly probeBudgetMs = 120_000) {}
 
   start(step: Step) {
     const start = performance.now();
@@ -54,7 +55,7 @@ export class CodexReviewBindingTrace {
 
   snapshot() {
     const now = performance.now();
-    return { durationMs: Math.round(now - this.started), probeBudgetMs: CODEX_REVIEW_BINDING_TIMEOUT_MS,
+    return { durationMs: Math.round(now - this.started), probeBudgetMs: this.probeBudgetMs,
       ...(this.failureStep ? { failureStep: this.failureStep } : {}),
       ...(this.pendingAtAbort ? { pendingAtAbort: this.pendingAtAbort } : {}),
       steps: Object.fromEntries([...this.steps].map(([step, { calls, durationMs }]) => [

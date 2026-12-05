@@ -28,8 +28,7 @@ export type LoopMainDecisionTransitionStatus = "completed" | "continue" | "block
 export type LoopMainDecisionContext = {
   task: LoopTaskRecord;
   decision: LoopMainDecision;
-  /** Rounds visible when the prompt was built. An open batch supplies no reports. */
-  settledRounds?: LoopTaskRecord["rounds"];
+  progressSnapshot?: ClassicProgressSnapshot;
   now: number;
 };
 
@@ -140,14 +139,16 @@ export function upsertLoopTransitionSubtask(
     updatedAt: now,
   };
   if (existingIndex >= 0) {
-    const { skillIds: _skillIds, skillGuidance: _skillGuidance, ...existingRecord } = nextSubtasks[existingIndex];
-    const nextRecord: LoopSubtaskRecord = {
-      ...existingRecord,
-      ...record,
-      status: existingRecord.status === "completed" ? "completed" : "running",
-    };
-    nextSubtasks[existingIndex] = nextRecord;
-    return { record: nextRecord, nextSubtasks };
+    const existing = nextSubtasks[existingIndex];
+    if (task.schedulingMode === "event_driven") {
+      const { skillIds: _skillIds, skillGuidance: _skillGuidance, ...previous } = existing;
+      nextSubtasks[existingIndex] = { ...previous, ...record, status: existing.status === "completed" ? "completed" : "running" };
+    } else {
+      // A stable ID can resume its CLI session, but this dispatch gets a fresh result and report file.
+      if (existing.executionSession) record.executionSession = existing.executionSession;
+      nextSubtasks[existingIndex] = record;
+    }
+    return { record: nextSubtasks[existingIndex], nextSubtasks };
   }
   nextSubtasks.push(record);
   return { record, nextSubtasks };
@@ -482,21 +483,54 @@ function resolveLoopMainDecisionStrategy(status: LoopMainDecision["status"]): Lo
   }
 }
 
-function classicBatchProgress({ task, decision, settledRounds }: LoopMainDecisionContext): Partial<LoopTaskRecord> {
-  const mainTurn = settledRounds === undefined ? task.rounds.find((run) => run.role === "main" && run.round === task.currentRound) : undefined;
-  const visible = (settledRounds ?? task.rounds).filter((run) => run.role === "subtask" && (!mainTurn || run.endedAt <= mainTurn.startedAt));
-  const lastReportAt = task.loopProgressReportAt;
-  const latestRound = visible.reduce((last, run) => Math.max(last, run.round), 0);
-  const batch = visible.filter((run) => lastReportAt === undefined ? run.round === latestRound : run.endedAt > lastReportAt);
-  if (!batch.length) return {};
-  const skipped = new Set(task.subTasks.filter((item) => item.status === "skipped").map((item) => item.id));
-  const succeeded = batch.filter((run) => run.status === "end" && !(run.subtaskId && skipped.has(run.subtaskId)));
-  let delivery = classifyLoopBatchDelivery(succeeded.length, batch.length);
+export function nextClassicReportAt(task: LoopTaskRecord, now: number): number {
+  // A legacy round or another member may settle in the same millisecond.
+  const latestRoundAt = task.rounds.reduce((at, run) => Math.max(at, run.endedAt), task.loopProgressReportAt ?? 0);
+  const latest = task.subTasks.reduce((at, item) => Math.max(at, item.progressReportedAt ?? 0), latestRoundAt);
+  return Math.max(now, latest + 1);
+}
+
+type ClassicProgressReport = { subtaskId?: string; at: number; delivered: boolean };
+export type ClassicProgressSnapshot = { reports: ClassicProgressReport[]; through: number; batchOpen: boolean };
+
+export function captureClassicProgress(task: LoopTaskRecord, batchOpen: boolean, before = Infinity): ClassicProgressSnapshot {
+  const last = task.loopProgressReportAt ?? -1;
+  const members = new Map(task.subTasks.map(item => [item.id, item]));
+  const activeIds = new Set(getActiveLoopSubtaskIds(task));
+  const reports: ClassicProgressReport[] = [];
+  for (const item of members.values()) {
+    if (item.progressReportedAt !== undefined && item.progressReportedAt > last && item.progressReportedAt <= before) {
+      reports.push({ subtaskId: item.id, at: item.progressReportedAt, delivered: item.status === "completed" });
+    }
+  }
+  // Older records only have execution rounds. Preserve their last-batch baseline on first resume.
+  const legacy = task.rounds.filter(run => {
+    if (run.role !== "subtask" || run.endedAt <= last || run.endedAt > before) return false;
+    const member = run.subtaskId ? members.get(run.subtaskId) : undefined;
+    if (member?.progressReportedAt !== undefined) return false;
+    return !batchOpen || (member && !activeIds.has(member.id) && (member.status === "completed" || member.status === "skipped"));
+  });
+  const latestRound = legacy.reduce((round, run) => Math.max(round, run.round), 0);
+  let through = reports.reduce((at, report) => Math.max(at, report.at), last);
+  for (const run of legacy) {
+    through = Math.max(through, run.endedAt);
+    if (last < 0 && run.round !== latestRound) continue;
+    const skipped = run.subtaskId && members.get(run.subtaskId)?.status === "skipped";
+    reports.push({ subtaskId: run.subtaskId, at: run.endedAt, delivered: run.status === "end" && !skipped });
+  }
+  return { reports, through, batchOpen };
+}
+
+export function classicReportProgressPatch(task: LoopTaskRecord, decision: LoopMainDecision, snapshot: ClassicProgressSnapshot): Partial<LoopTaskRecord> {
+  const fresh = snapshot.reports.filter(report => report.at > (task.loopProgressReportAt ?? -1));
+  if (!fresh.length) return {};
+  let delivery = classifyLoopBatchDelivery(fresh.filter(report => report.delivered).length, fresh.length);
   if (decision.batchDelivery === "none" || decision.acceptance?.passed === false) delivery = "none";
   else if (delivery === "all" && decision.batchDelivery === "partial") delivery = "partial";
   return {
-    ...buildLoopBatchProgressPatch(task, "loopProgressPercent", decision.progressPercent, delivery, countLoopProgressRequirements(task.supplementalRequirements)),
-    loopProgressReportAt: visible.reduce((last, run) => Math.max(last, run.endedAt), 0),
+    ...buildLoopBatchProgressPatch(task, "loopProgressPercent", decision.progressPercent, delivery,
+      countLoopProgressRequirements(task.supplementalRequirements), !snapshot.batchOpen),
+    loopProgressReportAt: snapshot.through,
   };
 }
 
@@ -508,7 +542,9 @@ export function transitionLoopMainDecision(context: LoopMainDecisionContext): Lo
   if (transition.status === "completed") {
     transition.patch.loopProgressPercent = 100;
   } else {
-    Object.assign(transition.patch, classicBatchProgress(context));
+    const mainTurn = context.task.rounds.find(run => run.role === "main" && run.round === context.task.currentRound);
+    const snapshot = context.progressSnapshot ?? captureClassicProgress(context.task, false, mainTurn?.startedAt);
+    Object.assign(transition.patch, classicReportProgressPatch(context.task, context.decision, snapshot));
   }
   return transition;
 }

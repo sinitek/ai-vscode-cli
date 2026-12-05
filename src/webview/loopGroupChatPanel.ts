@@ -1610,10 +1610,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          vscode.postMessage({ type: "loopGroupChatChat:openSubtaskConversation", subtaskId });
 	          return;
 	        }
-	        if (action === "cancelSubtask") {
-	          vscode.postMessage({ type: "loopGroupChatChat:cancelSubtask", subtaskId: target.getAttribute("data-subtask-id") ?? undefined });
-	          return;
-	        }
 	        if (action === "jumpToAcceptance") {
               pendingHistoryScroll = undefined;
               pendingAcceptanceTarget = target.getAttribute("data-acceptance-target");
@@ -1985,8 +1981,16 @@ function renderParallelReviewProgress(progress: NonNullable<Extract<LoopPlusPane
     "completion-unobserved": "缺少本次执行的完成凭据", "active-write-conflict": "交付路径仍可能被写入",
     "invalid-receipt": "回执未通过校验", "material-drift": "冻结后交付材料发生变化",
     "unverified-route": "主会话配置尚未核实", "timeout": "操作超时",
+    "permit-workspace-changed": "主任务工作区已变化", "permit-parent-changed": "验收已失去原主任务的归属",
+    "permit-tab-changed": "原主任务标签已关闭或换绑", "permit-session-changed": "原主任务会话已换绑",
+    "permit-binding-changed": "主会话已重连，需重新核验本批次的材料许可",
+    "thread-mismatch": "CLI 原生会话与原主任务不符", "route-changed": "主任务的模型或运行配置已变化",
+    "runner-unavailable": "主会话运行器尚未就绪", "runner-replaced": "主会话运行器已被替换",
+    "binding-context-missing": "缺少原主会话的运行信息", "binding-refresh-timeout": "核对原主会话配置超时",
+    "identity-mismatch": "无法确认本批验收的归属", "identity-changed": "原主连接的运行身份已失效",
     "material-missing": "冻结材料不可用", "batch-changed": "待验收批次发生变化",
     "receipt-repair-requested": "正在尝试修复单项验收回执", "receipt-repair-exhausted": "单项回执修复失败",
+    "receipt-evidence": "冻结证据不足", "receipt-count": "缺少唯一的事件回执", "receipt-identity": "回执与冻结事件不符",
   };
   const lines = progress.slots ? [`${progress.deliveries} 项交付，${progress.started}/${progress.slots} 个验收会话已启动`] : [];
   for (const slot of progress.fallback) {
@@ -2116,6 +2120,7 @@ function participantStatusClass(status: string): string {
     case "no_acceptance":
       return "member-status-inactive";
     case "pending":
+    case "waiting":
     case "waiting_split":
     case "splitting":
     case "blocked":
@@ -2241,6 +2246,16 @@ function formatParticipantStatus(
   }
 }
 
+const finishedRosterSubtaskStatuses = new Set([
+  "completed", "skipped", "stopped", "split", "closed", "reviewed",
+  "acceptance_cancelled", "acceptance_passed", "acceptance_failed", "no_acceptance",
+]);
+
+function renderRosterSubtaskGroup(title: string, rows: string[]): string {
+  if (!rows.length) return "";
+  return `<section class="roster-group"><h3>${escapeHtml(title)}</h3>${rows.reverse().join("")}</section>`;
+}
+
 function renderRosterPanel(
   state: LoopGroupChatPanelState,
   strings: LoopGroupChatPanelStrings,
@@ -2256,15 +2271,14 @@ function renderRosterPanel(
   const activeRepairIds = new Set(state.loopPlus
     ? resolveLoopPlusDisplayPhase({ projection: state.loopPlus }).openRepairSubtaskIds
     : []);
-  const orderedRoster = [
-    ...roster.filter((participant) => participant.role !== "subtask"),
-    ...roster.filter((participant) => participant.role === "subtask").reverse(),
-  ];
-  const participants = orderedRoster.map((participant) => {
+  const mainRows: string[] = [];
+  const activeRows: string[] = [];
+  const finishedRows: string[] = [];
+  for (const participant of roster) {
     const anchor = participant.role === "subtask" ? acceptanceAnchors.get(participant.id) : undefined;
     const opensConversation = participant.role === "subtask" && (participant.status === "running"
       || (participant.status === "repairing" && activeRepairIds.has(participant.id)));
-    const blockingLabels = participant.role === "subtask" && participant.status === "pending"
+    const blockingLabels = participant.role === "subtask"
       ? blockingLabelsBySubtask.get(participant.id)
       : undefined;
     const dependencyStatus = blockingLabels?.length ? ` 依赖[${escapeHtml(blockingLabels.join("、"))}]` : "";
@@ -2273,20 +2287,25 @@ function renderRosterPanel(
       : anchor
       ? `<button class="member member-acceptance-link" type="button" data-action="jumpToAcceptance" data-acceptance-target="${escapeAttribute(anchor)}" title="定位到最近一次验收结果" aria-label="${escapeAttribute(participant.title)}：查看最近一次验收结果">`
       : '<div class="member">';
-    const cancelButton = participant.role === "subtask" && ["running", "blocked", "waiting_continuation", "error", "failed"].includes(participant.status) && !state.loopPlus
-      ? `<button class="button" type="button" data-action="cancelSubtask" data-subtask-id="${escapeAttribute(participant.id)}" title="取消子任务" aria-label="取消${escapeAttribute(participant.title)}">取消</button>` : "";
-    return `<div class="roster-member-row">${openTag}
+    const row = `<div class="roster-member-row">${openTag}
     <span class="avatar">${escapeHtml(getAvatarLabel(participant.title, participant.id))}</span>
     <div>
       <div class="member-name">${escapeHtml(participant.title)}</div>
       <div class="member-meta">${renderParticipantStatus(state, participant, strings)}${dependencyStatus}</div>
       ${renderMemberLastStarted(memberLastStartedAt(participant), strings)}
     </div>
-  ${opensConversation || anchor ? "</button>" : "</div>"}${cancelButton}</div>`;
-  }).join("");
+  ${opensConversation || anchor ? "</button>" : "</div>"}</div>`;
+    if (participant.role !== "subtask") mainRows.push(row);
+    else if (finishedRosterSubtaskStatuses.has(participant.status)) finishedRows.push(row);
+    else activeRows.push(row);
+  }
   return `<section class="panel">
     <h2>${escapeHtml(strings.participants)}</h2>
-    <div class="roster">${participants}</div>
+    <div class="roster">
+      ${mainRows.join("")}
+      ${renderRosterSubtaskGroup("活动任务", activeRows)}
+      ${renderRosterSubtaskGroup("完结任务", finishedRows)}
+    </div>
   </section>`;
 }
 

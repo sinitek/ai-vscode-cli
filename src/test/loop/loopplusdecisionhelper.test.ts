@@ -3,7 +3,7 @@ import assert = require("node:assert/strict");
 import * as fs from "fs";
 import * as path from "path";
 import { decisionHelperEntry as entry, invokeDecisionHelper as invoke, withDecisionHelperHome as withHome } from "../loopPlusDecisionHelperFixture";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import {
   deriveLoopPlusAcceptanceItemPassed,
   getLoopPlusDefaultAcceptanceCriteria,
@@ -80,7 +80,7 @@ function context(overrides: Json = {}): Json {
 }
 
 function checks(testsPassed = true) {
-  return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => ({
+  return getLoopPlusDefaultAcceptanceCheckNames(1).map((name) => ({
     name,
     passed: name === "tests" ? testsPassed : true,
     detail: "证据已核对",
@@ -88,7 +88,7 @@ function checks(testsPassed = true) {
 }
 
 function priorityChecks(failedCriterionId?: string) {
-  return LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
+  return getLoopPlusDefaultAcceptanceCheckNames(2).map((name) => {
     const criteria = getLoopPlusDefaultAcceptanceCriteria(name, 2).map(({ id, priority }) => ({
       id,
       priority,
@@ -129,7 +129,6 @@ function hostOptions(snapshot: Json): Json {
     acceptancePlanKeys: snapshot.acceptancePlanKeys,
     requireAcceptanceFeedback: snapshot.requireAcceptanceFeedback,
     requireProgressPercent: snapshot.requireProgressPercent,
-    requireRemainingGoalAssessment: snapshot.requireRemainingGoalAssessment,
     frozenReviewEventIds: reviews.map((item) => item.eventId),
     frozenReviewSubtasks: reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
   };
@@ -231,13 +230,12 @@ test("waiting repair controls require an explicit close reason even at zero capa
 test("accept can select an earlier waiting repair alongside a current failure and independent dispatch", () => {
   withHome(home => {
     const waitingRepairs = { ids: ["earlier"], availableSlots: 3 };
-    const snapshot = context({ waitingRepairs, requireRemainingGoalAssessment: true,
+    const snapshot = context({ waitingRepairs,
       reviews: [{ eventId: "current-event", subtaskId: "current" }] });
     const fields = {
       repairSubtaskIds: ["earlier"], progressPercent: 30, reportEventIds: reports,
       reviews: [{ acceptance: "failed", reason: "定向测试失败", checks: checks(false), repairGuidance: "修复后重跑定向测试" }],
       independentSubtasks: [{ id: "docs", title: "补充文档", prompt: "补充使用说明", taskType: "backend" }],
-      remainingGoalAssessment: { requirements: [{ requirement: "补充说明", reason: "文档可独立完成", disposition: "dispatch", subtaskIds: ["docs"] }] },
     };
     const run = (command: string, inputs: Json, facts: Json) => invoke(home, [command, "--status", "accept"], envelope(inputs, facts));
     const template = run("template", snapshot, {});
@@ -249,7 +247,6 @@ test("accept can select an earlier waiting repair alongside a current failure an
     assert.deepEqual(decision.repairSubtaskIds, ["earlier"]);
     assert.deepEqual(decision.independentSubtaskIds, ["docs"]);
     assert.deepEqual(decision.subtasks, fields.independentSubtasks);
-    assert.deepEqual(decision.remainingGoalAssessment, fields.remainingGoalAssessment);
     assert.deepEqual(decision.reportEventIds, reports);
     assert.match(run("build", { ...snapshot, waitingRepairs: { ...waitingRepairs, availableSlots: 2 } }, fields).stderr, /fields\.repairSubtaskIds/u);
     assert.match(run("build", snapshot, { ...fields, repairSubtaskIds: ["current"] }).stderr, /fields\.repairSubtaskIds/u);
@@ -299,7 +296,7 @@ test("template lists the fields for one frozen review and the FIFO report prefix
     const launched = invoke(home, ["template", "--status", "accept"], envelope(context({
       reviews: [{ eventId: "event-only", subtaskId: "sub-only" }],
       acceptancePlanKeys: ["security"],
-      requireRemainingGoalAssessment: true,
+
     }), {}));
     assert.equal(launched.status, 0, launched.stderr);
     assert.equal(launched.stderr, "");
@@ -312,8 +309,7 @@ test("template lists the fields for one frozen review and the FIFO report prefix
     assert.equal(listed.fields.find((field) => field.path === "reviews[0].repairGuidance")?.required, false);
     assert.match(listed.fields.find((field) => field.path === "reviews[0].repairGuidance")?.description ?? "", /仅 failed 时必填/u);
     assert.ok(paths.includes("independentSubtasks"));
-    assert.ok(paths.includes("remainingGoalAssessment"));
-    assert.ok(listed.fields.find((field) => field.path === "remainingGoalAssessment")?.required);
+    assert.equal(paths.includes("remainingGoalAssessment"), false);
     assert.ok(paths.includes("reportEventIds"));
     assert.equal(paths.filter((item) => item === "reportEventIds").length, 1);
   });
@@ -350,7 +346,7 @@ test("build accepts matching frozen IDs and keyed evidence without mixing event 
   const snapshot = context({
     statuses: ["accept"], acceptancePlanKeys: ["security"], reportEventIds: [],
     reviews: [{ eventId: "ev-b", subtaskId: "b" }, { eventId: "ev-a", subtaskId: "a" }],
-    requireRemainingGoalAssessment: true,
+
   });
   const rows = [false, true].map((passed, index) => ({
     reviewEventId: index === 0 ? "ev-b" : "ev-a",
@@ -361,20 +357,20 @@ test("build accepts matching frozen IDs and keyed evidence without mixing event 
   }));
   const fields = {
     status: "accept", reviewEventIds: ["ev-b", "ev-a"], reviews: rows, progressPercent: 35, reportEventIds: [],
-    remainingGoalAssessment: { noRemainingReason: " ", requirements: [
-      { requirement: "外部材料", reason: "等待回执", disposition: "blocked", subtaskIds: [] },
-    ] },
   };
   withHome(home => {
     const build = (facts: Json) => invoke(home, ["build", "--status", "accept"], envelope(snapshot, facts));
     const result = build({ decision: fields });
     assert.equal(result.status, 0, result.stderr);
+    const legacy = invoke(home, ["build", "--status", "accept"], envelope({ ...snapshot, requireRemainingGoalAssessment: true },
+      { ...fields, remainingGoalAssessment: { requirements: [], noRemainingReason: "其它目标已完成。" } }));
+    assert.equal(legacy.status, 0, legacy.stderr);
+    assert.equal(legacy.stdout, result.stdout);
     const { decision } = parseLoopPlusDecisionForFrozenInput(result.stdout, hostOptions(snapshot));
     assert.deepEqual(decision, JSON.parse(result.stdout));
     assert.deepEqual(decision?.reviews?.map(row => [row.reviewEventId, row.acceptance, row.acceptancePlanResults?.[0].reason]),
       [["ev-b", "failed", "本项专项证据 0"], ["ev-a", "passed", "本项专项证据 1"]]);
     assert.deepEqual(decision?.reviews?.[0].checks, checks(false));
-    assert.deepEqual(decision?.remainingGoalAssessment, { requirements: [{ requirement: "外部材料", reason: "等待回执", disposition: "blocked" }] });
     for (const [invalid, diagnostic] of [
       [{ ...fields, status: "wait" }, "fields.status"],
       [{ ...fields, reviewEventIds: ["ev-a", "ev-b"] }, "fields.reviewEventIds"],
@@ -403,10 +399,6 @@ test("single-event legacy evidence and explicit task owners round-trip in submit
     reviewEventId: "ev", reviewEventIds: ["ev"], progressPercent: 17, reviews: [row],
     acceptance: { passed: true, checks: checks(), summary: "本项验收" },
     subtasks: [independent, follow], independentSubtaskIds: ["other"],
-    remainingGoalAssessment: { requirements: [
-      { requirement: "另一项", reason: "独立交付", disposition: "covered", subtaskIds: ["other"] },
-      { requirement: "复核", reason: "通过项的后续工作", disposition: "dispatch", subtaskIds: ["follow"] },
-    ] },
   };
   withHome(home => {
     const build = (facts: Json) => invoke(home, ["build", "--status", "accept"], envelope(snapshot, facts));
@@ -420,10 +412,6 @@ test("single-event legacy evidence and explicit task owners round-trip in submit
     assert.deepEqual(decision?.reviews?.[0].subtaskIds, ["follow"]);
     assert.deepEqual(decision?.independentSubtaskIds, ["other"]);
     assert.deepEqual(decision?.subtasks?.map(task => task.id), ["other", "follow"]);
-    assert.deepEqual(decision?.remainingGoalAssessment?.requirements, [
-      { ...fields.remainingGoalAssessment.requirements[0], disposition: "dispatch" },
-      { ...fields.remainingGoalAssessment.requirements[1], disposition: "covered" },
-    ]);
     for (const invalid of [
       { ...fields, reviews: [{ ...row, subtaskIds: ["absent"] }] },
       { ...fields, reviews: [{ ...row, subtaskIds: [] }] },
@@ -431,22 +419,11 @@ test("single-event legacy evidence and explicit task owners round-trip in submit
       { ...fields, independentSubtasks: [{ ...independent, prompt: "另一个任务指令" }] },
       { ...fields, subtasks: [independent, follow, follow] },
       { ...fields, reviews: [{ ...row, checks: checks(false) }] },
-      { ...fields, remainingGoalAssessment: { requirements: [
-        { requirement: "混合引用", reason: "归属不一致", disposition: "dispatch", subtaskIds: ["follow", "other"] },
-      ] } },
-      { ...fields, remainingGoalAssessment: { requirements: [
-        { requirement: "未知任务", reason: "指向本轮未定义的派发", disposition: "dispatch", subtaskIds: ["unknown"] },
-      ] } },
     ]) {
       const rejected = build(invalid);
       assert.equal(rejected.status, 1, rejected.stdout);
       assert.equal(rejected.stdout, "");
     }
-    const covered = { requirement: "交付", reason: "已有工作", disposition: "covered" };
-    const missing = build({ ...fields, remainingGoalAssessment: { requirements: [covered, { ...covered, subtaskIds: [] }] } });
-    assert.equal(missing.status, 1);
-    assert.equal(missing.stdout, "");
-    for (const index of [0, 1]) assert.ok(missing.stderr.includes(`requirements[${index}].subtaskIds`));
   });
 });
 
@@ -508,20 +485,20 @@ test("a previously failing event can submit a passed draft while a repeat failur
   });
 });
 
-for (const version of [1, 2, 3]) {
+for (const version of [1, 2, 3, 4]) {
   test(`accept fieldsDraft round-trips real evidence under V${version} without defaulting verdicts`, () => {
     withHome(home => {
       const snapshot = context({
         acceptancePolicyVersion: version,
         reviews: [{ eventId: "event-only", subtaskId: "sub-only", outcome: "completed" }],
-        acceptancePlanKeys: ["security"], requireRemainingGoalAssessment: true,
+        acceptancePlanKeys: ["security"],
       });
       const template = invoke(home, ["template", "--status", "accept"], envelope(snapshot, {}));
       assert.equal(template.status, 0, template.stderr);
       const draft = JSON.parse(template.stdout).fieldsDraft;
       const row = draft.reviews[0];
       assert.deepEqual(draft.reportEventIds, reports);
-      assert.deepEqual(row.checks.map((check: Json) => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
+      assert.deepEqual(row.checks.map((check: Json) => check.name), getLoopPlusDefaultAcceptanceCheckNames(version));
       assert.deepEqual(row.acceptancePlanResults.map((item: Json) => item.key), ["security"]);
       assert.equal(row.acceptance, null);
       const build = () => invoke(home, ["build", "--status", "accept"], envelope(snapshot, draft));
@@ -531,7 +508,7 @@ for (const version of [1, 2, 3]) {
       row.acceptance = "passed";
       row.reason = "已核对本项交付";
       for (const result of [...row.checks, ...row.acceptancePlanResults]) {
-        if (version === 3) {
+        if (version >= 3) {
           assert.equal(result.passed, undefined);
           assert.equal(result.reason ?? result.detail, undefined);
         } else {
@@ -550,7 +527,6 @@ for (const version of [1, 2, 3]) {
         } else assert.equal(result.criteria, undefined);
       }
       draft.progressEstimate = { delivered: 2, implementation: 1, verification: 1, rework: 0 };
-      draft.remainingGoalAssessment.noRemainingReason = "没有批次之外的剩余需求";
       const filled = build();
       assert.equal(filled.status, 0, filled.stderr);
       assert.equal(JSON.parse(filled.stdout).reviews[0].reviewEventId, "event-only");
@@ -700,6 +676,24 @@ test("report prefix failures stay on stderr and clarify echoes the prefix withou
   });
 });
 
+test("ordinary closeout with selected reviews uses the same concise fields in template and build", () => {
+  const snapshot = context({ acceptancePlanKeys: ["security"] });
+  const fields = { answerConclusion: "已交付", finalSummary: "输入安全检查和整体回归通过。", reportEventIds: reports };
+  withHome(home => {
+    const run = (action: string, input: Json) => invoke(home, [action, "--status", "completed"], envelope(snapshot, input));
+    const template = run("template", {});
+    assert.equal(template.status, 0, template.stderr);
+    const required = (JSON.parse(template.stdout).fields as Array<{ path: string; required: boolean }>)
+      .filter(field => field.required).map(field => field.path);
+    assert.deepEqual(required.sort(), Object.keys(fields).sort());
+    const built = run("build", fields);
+    assert.equal(built.status, 0, built.stderr);
+    assert.deepEqual(parseLoopPlusDecisionForFrozenInput(built.stdout, hostOptions(snapshot)).decision,
+      { status: "completed", ...fields });
+    assert.match(run("build", { ...fields, reportEventIds: [] }).stderr, /reportEventIds/);
+  });
+});
+
 test("direct completion, dispatch, and blocked facts follow the host flags", () => {
   withHome((home) => {
     const denied = invoke(home, ["build", "--status", "completed"], envelope(context(), {
@@ -811,7 +805,7 @@ test("accept and dispatch templates list controls and build keeps parser-checked
       reviews: [{ eventId: "event-only", subtaskId: "sub-only" }],
       reportEventIds: [],
       acceptancePlanKeys: [],
-      requireRemainingGoalAssessment: true,
+
     });
     const acceptTemplate = invoke(home, ["template", "--status", "accept"], envelope(acceptSnapshot, {}));
     assert.equal(acceptTemplate.status, 0, acceptTemplate.stderr);
@@ -823,7 +817,6 @@ test("accept and dispatch templates list controls and build keeps parser-checked
     assert.equal(guidanceField?.required, false);
     assert.match(guidanceField?.description ?? "", /仅 failed 时必填/u);
     assert.equal(acceptFields.some((field) => field.path === "reviews[0].repair"), false);
-    assert.match(acceptFields.find((field) => field.path === "remainingGoalAssessment")?.description ?? "", /independentSubtasks/);
 
     const dispatchSnapshot = context({ reportEventIds: [] });
     const dispatchTemplate = invoke(home, ["template", "--status", "dispatch"], envelope(dispatchSnapshot, {}));
@@ -835,7 +828,6 @@ test("accept and dispatch templates list controls and build keeps parser-checked
     const accepted = invoke(home, ["build", "--status", "accept"], envelope(acceptSnapshot, {
       progressPercent: 12,
       reviews: [{ acceptance: "passed", reason: "实现与契约一致", checks: checks(true) }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "没有额外未完成需求。" },
       controls: [{ id: "running-other", action: "close", reason: "范围已取消" }],
     }));
     assert.equal(accepted.status, 0, accepted.stderr);
@@ -850,7 +842,6 @@ test("accept and dispatch templates list controls and build keeps parser-checked
         repairGuidance: "修复定向测试指出的问题并重跑该测试。",
         checks: checks(false),
       }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "没有额外未完成需求。" },
       controls: [{ id: "sub-only", action: "close", reason: "不要同时控制返工" }],
     }));
     assert.equal(acceptConflict.status, 1, acceptConflict.stderr);
@@ -866,7 +857,6 @@ test("accept and dispatch templates list controls and build keeps parser-checked
         repairGuidance: "修复定向测试指出的问题并重跑该测试。",
         checks: checks(false),
       }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "没有额外未完成需求。" },
       controls: [{ id: "running-other", action: "close", reason: "无关任务范围已取消" }],
     }));
     assert.equal(unrelatedControl.status, 0, unrelatedControl.stderr);
@@ -928,7 +918,6 @@ test("V2 helper uses frozen outcome and high criteria before classifying repair 
         checks: priorityChecks("extra_coverage"),
         followUps: [{ id: "follow-v2", title: "关联后续交付", prompt: "继续处理相关后续工作。", taskType: "backend" }],
       }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "本批结论已覆盖全部剩余目标。" },
     }));
     assert.equal(built.status, 0, built.stderr);
     const decision = reparse(built.stdout, {
@@ -956,7 +945,6 @@ test("V2 helper uses frozen outcome and high criteria before classifying repair 
         checks: priorityChecks(),
         followUps: [{ id: "follow-invalid", title: "不能派发", prompt: "失败结果不应创建相关后续。", taskType: "backend" }],
       }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "本批结论已覆盖全部剩余目标。" },
     }));
     assert.equal(failedOutcome.status, 1);
     assert.equal(failedOutcome.stdout, "");
@@ -970,7 +958,6 @@ test("V2 helper uses frozen outcome and high criteria before classifying repair 
     }), {
       progressPercent: 42,
       reviews: [{ acceptance: "passed", reason: "有高优先级条件失败。", checks: priorityChecks("required_delivery") }],
-      remainingGoalAssessment: { requirements: [], noRemainingReason: "本批结论已覆盖全部剩余目标。" },
     }));
     assert.equal(highFailure.status, 1);
     assert.equal(highFailure.stdout, "");

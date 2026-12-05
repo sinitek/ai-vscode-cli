@@ -9,10 +9,13 @@ installVscodeMock();
 import {
   LOOP_EVENT_DRIVEN_INTERRUPT_SUMMARY,
   buildLoopSubtaskId,
+  captureClassicProgress,
+  classicReportProgressPatch,
   getActiveLoopSubtaskIds,
   getLoopDecisionSubtasks,
   loopInterruptFailureLimitPatch,
   loopTaskTransitionStrategies,
+  nextClassicReportAt,
   transitionLoopMainDecision,
   transitionLoopTaskInterrupt,
   transitionLoopTaskStop,
@@ -134,7 +137,7 @@ function createTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
   };
 }
 
-test("updates classic progress only after a finished batch and reserves 100 for completion", () => {
+test("updates classic progress from a reported delivery and reserves 100 for completion", () => {
   const decision: LoopMainDecision = {
     status: "continue",
     progressPercent: 42,
@@ -188,7 +191,7 @@ test("classic Loop consumes a settled report even when the main decision omits a
   const success = { round: 2, role: "subtask" as const, subtaskId: "a", status: "end" as const, startedAt: 3, endedAt: 4 };
   const task = createTask({ loopProgressPercent: 53, loopProgressReportAt: 2, rounds: [success] });
   const dispatch: LoopMainDecision = { status: "continue", subtasks: [{ title: "下一批", prompt: "完成后续工作" }] };
-  const inFlight = transitionLoopMainDecision({ task, decision: dispatch, now: NOW, settledRounds: [] });
+  const inFlight = transitionLoopMainDecision({ task, decision: dispatch, now: NOW, progressSnapshot: captureClassicProgress(task, true) });
   assert.equal(inFlight.patch.loopProgressReportAt, undefined);
   const settled = decide(task, dispatch);
   assert.equal(settled.patch.loopProgressReportAt, 4);
@@ -198,6 +201,26 @@ test("classic Loop consumes a settled report even when the main decision omits a
   const result = decide(next, { ...dispatch, progressPercent: 85 });
   assert.equal(result.patch.loopProgressReportAt, 6);
   assert.equal(result.patch.loopProgressPercent, undefined);
+});
+
+test("classic progress orders simultaneous reports, freezes visible work and keeps the in-flight scope baseline", () => {
+  const task = createTask({ loopProgressPercent: 25, loopProgressRequirementCount: 0, supplementalRequirements: ["新增目标"] });
+  const first = createSubtask({ id: "a", status: "completed", progressReportedAt: 100 });
+  task.subTasks = [first];
+  const snapshot = captureClassicProgress(task, true);
+  const reportedAt = nextClassicReportAt(task, 100);
+  assert.ok(reportedAt > 100);
+  task.subTasks.push(createSubtask({ id: "b", status: "completed", progressReportedAt: reportedAt }));
+  const wait: LoopMainDecision = { status: "waiting", batchDelivery: "all", progressPercent: 20 };
+  const patch = classicReportProgressPatch(task, wait, snapshot);
+  assert.equal(patch.loopProgressReportAt, 100);
+  assert.equal(patch.loopProgressRequirementCount, undefined);
+  assert.equal(patch.loopProgressPercent, undefined);
+  Object.assign(task, patch);
+  assert.deepEqual(classicReportProgressPatch(task, { ...wait, progressPercent: 90 }, snapshot), {});
+  const next = captureClassicProgress(task, false);
+  assert.deepEqual(next.reports.map(report => report.subtaskId), ["b"]);
+  assert.equal(classicReportProgressPatch(task, wait, next).loopProgressPercent, 20);
 });
 
 test("classic Loop resumes legacy overlapping batches without reusing an older success that ended later", () => {
@@ -211,6 +234,17 @@ test("classic Loop resumes legacy overlapping batches without reusing an older s
   const replay = decide({ ...task, ...clone(first.patch) }, decision);
   assert.equal(replay.patch.loopProgressPercent, undefined);
   assert.equal(replay.patch.loopProgressReportAt, undefined);
+});
+
+test("an active legacy child with a reused ID must submit its completion report before live refill counts it", () => {
+  const task = createTask({ subTasks: [createSubtask({ status: "completed" })], rounds: [
+    { role: "subtask", round: 2, subtaskId: "sub-a", startedAt: 9, endedAt: 10, status: "end" },
+  ] });
+  assert.deepEqual(captureClassicProgress(task, true).reports, []);
+  task.activeSubtaskId = null;
+  task.activeSubtaskIds = [];
+  assert.deepEqual(captureClassicProgress(task, true).reports.map(report => report.subtaskId), ["sub-a"]);
+  assert.ok(nextClassicReportAt(task, 10) > 10);
 });
 
 test("classic Loop continues dispatching after any number of previous subtasks", () => {
@@ -531,7 +565,11 @@ test("continues a batch with duplicate ids and a generated id for a missing subt
   const task = createTask({
     subTasks: [
       createSubtask({ id: "keep", title: "保留", status: "completed" }),
-      createSubtask({ id: "dup", title: "旧重复", status: "completed", summary: "旧摘要" }),
+      createSubtask({
+        id: "dup", title: "旧重复", status: "completed", summary: "旧摘要",
+        lastStartedAt: 3, progressReportedAt: 8, communicationFile: "round-1-dup.md",
+        executionSession: { cli: "codex", sessionId: "same-session", configId: null },
+      }),
     ],
   });
   const result = decide(task, {
@@ -553,10 +591,15 @@ test("continues a batch with duplicate ids and a generated id for a missing subt
   assert.equal(result.patch.activeSubtaskId, "dup");
   assert.deepEqual(result.patch.activeSubtaskIds, ["dup", generatedId]);
   assert.deepEqual(stored.map((item) => item.id), ["keep", "dup", generatedId]);
-  assert.equal(duplicate?.status, "completed");
+  assert.equal(duplicate?.status, "running");
+  assert.equal(stored[0].status, "completed");
+  assert.deepEqual(duplicate?.executionSession, task.subTasks[1].executionSession);
+  assert.equal(duplicate?.lastStartedAt, undefined);
+  assert.equal(duplicate?.progressReportedAt, undefined);
+  assert.equal(duplicate?.communicationFile, undefined);
   assert.equal(duplicate?.title, "第二遍");
   assert.equal(duplicate?.prompt, "second");
-  assert.equal(duplicate?.summary, "旧摘要");
+  assert.equal(duplicate?.summary, undefined);
   assert.equal(stored.find((item) => item.id === generatedId)?.status, "running");
   assert.match(generatedId, /^subtask_[0-9a-f]{10}$/);
   assert.deepEqual(getActiveLoopSubtaskIds({

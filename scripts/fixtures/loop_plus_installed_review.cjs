@@ -19,6 +19,8 @@ const model = process.env.CODEX_REVIEW_TEST_MODEL || "gpt-6.2-sol";
 const cli = "codex";
 const extensionId = "sinitek.sinitek-cli-tools";
 const profileId = "installed-review-fixture";
+// This fixture also runs against installed packages from before the review tab icon changed.
+const reviewTabSelector = '.conversation-tab:is([aria-label^="🏥 "], [aria-label^="🚑 "])';
 const product = path.resolve(__dirname, "../..");
 const native = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
 const exe = "/Applications/Visual Studio Code.app/Contents/MacOS/Code";
@@ -59,7 +61,7 @@ async function waitForReviewTabs(panel, expected, pageLimit) {
       }
       const tabs = new Map();
       for (let page = 0; page < ${pageLimit}; page++) {
-        for (const tab of document.querySelectorAll('.conversation-tab[aria-label^="🚑 "]')) {
+        for (const tab of document.querySelectorAll('${reviewTabSelector}')) {
           const id = tab.dataset.conversationTabId;
           tabs.set(id, { id, label: tab.getAttribute("aria-label"), running: tab.classList.contains("running"),
             active: tab.classList.contains("active"), closeLocked: tab.querySelector(".conversation-tab-close")?.disabled });
@@ -92,12 +94,19 @@ function events(reply, selectedModel, tier, phases = ["final_answer"]) {
 }
 
 const frame = event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n";
+const scopeFiles = ["src/contract.ts", "src/view model.ts", "scripts/check.cjs", "scripts/verify.mjs"];
 
 function reviewFields(material, missingEvidence, evidenceCode) {
   const { event, criteria, reportPolicyVersion } = material;
   const fields = ["buildReceipt " + event.eventId, "acceptance " + (missingEvidence ? "failed" : "passed"),
     missingEvidence ? "reason 缺少规定的测试输出。" : evidenceCode
       ? `reason 已核对工作区测试输出中的编号 ${evidenceCode}。` : 'reason 已核对提交记录中的 "通过" 标记。'];
+  if (material.evidence.some(item => item.id.startsWith("reported-reference-"))) {
+    const file = evidenceCode ? `artifacts/${event.subtaskId}/result.log` : "src/contract.ts";
+    const source = material.evidence.find(item => /^reported-source-\d+$/u.test(item.id) && item.text.startsWith(file + "\n"));
+    assert.ok(source);
+    fields.push(`evidenceScope ${source.id} ${evidenceCode ? "交付的测试输出记录了退出码及验证编号，所提工具规则属于执行背景。" : "交付契约文件首尾均有验证标记，旧文件名和终端提示属于背景说明。"}`);
+  }
   for (const group of criteria) {
     const fail = missingEvidence && group.id === "tests";
     if (reportPolicyVersion !== 3) fields.push(group.id + (fail ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
@@ -111,7 +120,7 @@ function reviewFields(material, missingEvidence, evidenceCode) {
   return [...fields, "endReceipt"].join("\n");
 }
 
-function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, unconfirmedCount, missingEvidence, recoverNextBatch, evidenceCodes) {
+function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, automaticWake, count, unconfirmedCount, missingEvidence, recoverNextBatch, evidenceCodes, repairScope) {
   const { createLoopPlusScheduler } = require(path.join(candidate, "dist/loopPlusScheduler"));
   const now = Date.now();
   const id = "msg_" + now + "_installed_review";
@@ -149,8 +158,20 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
     const communicationFile = path.join(comm, "subtasks", `round-${index + 10}-${subtaskId}.md`);
     if (evidenceCodes) {
       const resultPath = `artifacts/${subtaskId}/result.log`;
+      write(path.join(workspace, "verify.cjs"), 'require("node:assert/strict").equal(6 * 7, 42);\n');
       write(path.join(workspace, resultPath), `记录编号 ${evidenceCodes[index - 1]}\nnode verify.cjs\n退出码 0\n断言全部通过：预期 42，实际 42\n`);
-      write(communicationFile, `已执行 node verify.cjs，退出码为 0。请核对工作区测试输出 ${resultPath}，并按实际输出验收。`);
+      write(communicationFile, [`请核对工作区测试输出 ${resultPath}，已执行 node verify.cjs，退出码为 0。`,
+        "已读取执行规则 loop-plus/attempt.md，检查过 AGENTS.md。验证方法名称示例为 Arrays.sort。",
+        "执行后核对忽略规则和测试输出：", "```sh", `cat .gitignore ${resultPath}`, "git check-ignore .tmp/Result.class", "```"].join("\n"));
+    } else if (repairScope && index === 1) {
+      for (const source of scopeFiles) write(path.join(workspace, source), "// 开头标记\n/*" + "行".repeat(7200) + "*/\n// 结尾标记");
+      const external = path.join(home, "shell-startup.txt");
+      write(external, "fixture-external-content");
+      write(communicationFile, [
+        "建议写入文件/范围：src/contract.ts、scripts/check.cjs",
+        '已运行 `git diff --check -- src/contract.ts "src/view model.ts" scripts/check.cjs scripts/verify.mjs`。',
+        `旧文件名 \`OldView.ts\` 及终端提示 \`${external}\` 均为背景。[本次沟通报告](<${communicationFile}>)。`,
+      ].join("\n"));
     } else write(communicationFile, detail);
     const common = { loopTaskId: id, loopSubtaskId: subtaskId, loopAttemptId: attemptId, loopRound: 1, taskRole: "subtask" };
     const child = { id: subtaskId, title, prompt: title, taskType: "backend", summary: detail, status: "completed", writeFiles: files,
@@ -192,17 +213,16 @@ async function run() {
   const freshLive = process.argv.includes("--fresh-live");
   const reviewPhases = process.argv.includes("--review-phases");
   const stopReviewTab = process.argv.includes("--stop-review-tab");
-  const reviewTabs = stopReviewTab || process.argv.includes("--review-tabs");
-  const recoverNextBatch = process.argv.includes("--recover-next-batch");
+  const reconnectNextBatch = process.argv.includes("--reconnect-next-batch");
+  const reviewTabs = stopReviewTab || reconnectNextBatch || process.argv.includes("--review-tabs");
+  const recoverNextBatch = reconnectNextBatch || process.argv.includes("--recover-next-batch");
+  const repairScope = process.argv.includes("--repair-scope");
   const live = freshLive || process.argv.includes("--live-review");
   const observationMs = live ? 600_000 : 45_000;
   const compactBeforeReview = process.argv.includes("--compact-before-review");
   const activeMain = process.argv.includes("--active-main");
   const automaticWake = process.argv.includes("--watchdog");
-  // The Continue click queues a user message. Its ordinary review consumes the first
-  // four deliveries before the new parallel batch can start.
-  const ordinaryPrefix = reviewTabs && !automaticWake ? 4 : 0;
-  const frozen = !ordinaryPrefix && !process.argv.includes("--queued");
+  const frozen = !process.argv.includes("--queued");
   const closeAndContinue = process.argv.includes("--close-and-continue");
   const permitRecovery = process.argv.includes("--permit-recovery");
   const mixed = permitRecovery || process.argv.includes("--mixed");
@@ -217,8 +237,8 @@ async function run() {
   const slotSizes = reportEvidence || recoverNextBatch || count === 1 ? [count] : mixed ? Array(count - unconfirmedCount).fill(1) : count === 4 ? [2, 1, 1] : [3, 3, 3];
   const parallelCount = recoverNextBatch ? 1 : count - unconfirmedCount;
   const patrolDelayMs = automaticWake ? 315000 : 0;
-  // Cross the production five-minute threshold on the restored main turn.
-  const restoreDelayMs = compactBeforeReview ? 301000 : 0;
+  // Completing the review decision starts native auto-compaction at the same time as fork admission.
+  const reviewDecisionDelayMs = compactBeforeReview ? 301000 : 0;
   assert.ok(archive && destination && native && fs.existsSync(native), "Pass a VSIX, an evidence directory and CODEX_REVIEW_TEST_EXECUTABLE");
   const root = fs.realpathSync(fs.mkdtempSync("/tmp/lp-review-"));
   const home = path.join(root, "home"), workspace = path.join(root, "workspace"), userData = path.join(root, "user-data");
@@ -226,7 +246,8 @@ async function run() {
   for (const dir of [workspace, home, userData, extensions, codexDir, path.join(root, "tmp"), destination]) fs.mkdirSync(dir, { recursive: true });
   const env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", SHELL: "/bin/zsh", USER: process.env.USER,
     HOME: home, USERPROFILE: home, TMPDIR: path.join(root, "tmp"), CODEX_HOME: codexDir };
-  const state = { phases: [], groups: [], mainRead: [], notified: [], parallelReviewDecisions: [], reviewerRequests: [], errors: [] };
+  const state = { phases: [], groups: [], mainRead: [], notified: [], parallelReviewDecisions: [], reviewerRequests: [], corrections: [], errors: [] };
+  let initialScopeEvidence;
   let upstream;
   if (live) {
     const codexHome = process.env.CODEX_HOME || path.join(require("node:os").homedir(), ".codex");
@@ -240,6 +261,9 @@ async function run() {
   }
   let releaseReview;
   const hold = new Promise(resolve => { releaseReview = resolve; });
+  const secondReview = Promise.withResolvers();
+  const reconnectSignal = path.join(root, "reconnect-before-next-turn");
+  const reconnected = path.join(root, "reconnected.json");
   const restore = Promise.withResolvers();
   const question = Promise.withResolvers();
   const questionText = "请确认并行验收期间主会话仍然可用。";
@@ -289,14 +313,15 @@ async function run() {
     try {
       if (request.url !== "/v1/responses" && request.url !== "/v1/responses/compact") { response.writeHead(404).end(); return; }
       let raw = "";
+      request.setEncoding("utf8");
       for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
       if (freshLive) {
         const input = Array.isArray(body.input) ? body.input : [];
         const latest = input.filter(item => item.role === "user").at(-1)?.content;
         const prompt = Array.isArray(latest) ? latest.map(part => part.text).join("\n") : latest;
-        if (prompt?.startsWith("你正在执行 Loop+ 并行验收")) {
-          state.phases.push(prompt.includes("仅纠正本事件一次") ? "receipt-repair" : "reviewer");
+        if (prompt?.includes("你正在执行 Loop+ 并行验收（独立 reviewer）")) {
+          state.phases.push(prompt.startsWith("本轮补正验收回执。") ? "receipt-repair" : "reviewer");
           await hold;
         }
         await forwardLiveResponse(raw, response);
@@ -319,21 +344,45 @@ async function run() {
       if (reviewerTurn) {
         assert.equal(body.reasoning.effort, "low");
         const { materials } = JSON.parse(prompt.split("\n").at(-1));
+        const correcting = prompt.startsWith("本轮补正验收回执。");
         assert.equal(body.max_output_tokens, 8192 * materials.length);
-        assert.doesNotMatch(prompt, /readEvidence|本事件已读取证据|仅纠正本事件一次/u,
-          "the reviewer receives frozen report and workspace text in one request");
-        state.groups.push(materials.map(material => material.event.subtaskId));
-        state.phases.push("reviewer");
+        assert.match(prompt, /readEvidence/u, "the same reviewer may request a file when the initial material is insufficient");
+        const eventIds = materials.map(({ event }) => event.eventId);
+        if (correcting) {
+          assert.ok(materials.every(({ event }) => event.subtaskId === "delivery-1"));
+          state.corrections.push(eventIds);
+          if (repairScope) assert.match(prompt, /missing-field/u);
+        } else {
+          state.groups.push(materials.map(material => material.event.subtaskId));
+          state.reviewerRequests.push({ eventIds, materialCount: materials.length });
+        }
+        state.phases.push(correcting ? "receipt-repair" : "reviewer");
         const evidenceCodesByEvent = new Map();
         for (const material of materials) {
           const report = material.evidence.find(item => item.id === "delivery-report-content")?.text;
           assert.ok(report, `${material.event.subtaskId} report body is present in the reviewer input`);
+          if (repairScope && material.event.subtaskId === "delivery-1") {
+            assert.ok(!material.evidence.some(item => item.id.includes("unavailable") || item.id === "reported-source-limit"));
+            const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
+            assert.deepEqual(sources.map(item => item.text.split("\n", 1)[0]).sort(), [...scopeFiles].sort());
+            assert.ok(sources.every(item => item.text.includes("开头标记") && item.text.includes("中段已省略") && item.text.endsWith("结尾标记")));
+            assert.ok(material.evidence.some(item => item.id === "reported-reference-external"));
+            assert.ok(material.evidence.some(item => item.id.startsWith("reported-reference-") && item.text.startsWith("OldView.ts\n")));
+            assert.ok(!JSON.stringify(material.evidence).includes("fixture-external-content"));
+            const evidenceHash = hash(JSON.stringify(material.evidence));
+            if (correcting) assert.equal(evidenceHash, initialScopeEvidence, "correction uses the exact frozen evidence");
+            else initialScopeEvidence = evidenceHash;
+          }
           let code;
           if (evidenceCodes) {
             assert.match(report, /退出码为 0/u, `${material.event.subtaskId} report records the supplier test exit code`);
-            const source = material.evidence.find(item => item.id === "reported-source-1")?.text;
+            const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
+            const source = sources.find(item => item.text.startsWith(`artifacts/${material.event.subtaskId}/result.log\n`))?.text;
             assert.ok(source, `${material.event.subtaskId} report-referenced workspace file is present`);
-            assert.match(source, new RegExp(`artifacts/${material.event.subtaskId}/result\\.log\\n`));
+            assert.ok(sources.some(item => item.text === ".gitignore\n.tmp/\n"));
+            assert.ok(material.evidence.some(item => item.id.startsWith("reported-reference-") && item.text.startsWith("loop-plus/attempt.md\n")));
+            assert.ok(material.evidence.some(item => item.id === "reported-source-unavailable"),
+              "the compiled artifact is mentioned but has no text preview");
             code = evidenceCodes[Number(material.event.subtaskId.split("-")[1]) - 1];
             assert.ok(report.includes(`artifacts/${material.event.subtaskId}/result.log`));
             assert.ok(source.includes(code), "the reviewer sees the unique identifier stored only in workspace evidence");
@@ -341,7 +390,6 @@ async function run() {
             evidenceCodesByEvent.set(material.event.eventId, code);
           }
         }
-        state.reviewerRequests.push({ eventIds: materials.map(({ event }) => event.eventId), materialCount: materials.length });
         if (mutateAfterRead) {
           assert.ok(evidenceCodes, "read-after-modification requires report-linked workspace evidence");
           const evidencePath = path.join(workspace, "artifacts/delivery-1/result.log");
@@ -349,11 +397,12 @@ async function run() {
           state.workspaceMutation = true;
         }
         await hold;
+        if (reconnectNextBatch && materials[0].event.subtaskId === "delivery-2") await secondReview.promise;
         if (response.destroyed) return;
         if (reviewPhases) {
-          phases = recoverNextBatch && materials[0].event.subtaskId === "delivery-1" ? ["commentary"] : ["commentary", "final_answer"];
+          phases = recoverNextBatch && materials[0].event.subtaskId === "delivery-1" ? ["commentary"] : [undefined, "commentary", "final_answer"];
         }
-        const injectInvalidReceipt = brokenSlot || recoverNextBatch && !reviewPhases;
+        const injectInvalidReceipt = brokenSlot || recoverNextBatch && !reconnectNextBatch && !reviewPhases;
         if (upstream && !(injectInvalidReceipt && materials.some(item => item.event.subtaskId === "delivery-1"))) {
           await forwardLiveResponse(raw, response);
           return;
@@ -363,11 +412,16 @@ async function run() {
             // With four events, delivery-2 shares this reviewer and must still settle.
             return ["buildReceipt " + material.event.eventId, "acceptance invalid", "endReceipt"].join("\n");
           }
-          return reviewFields(material, missingEvidence, evidenceCodesByEvent.get(material.event.eventId));
+          const fields = reviewFields(material, missingEvidence, evidenceCodesByEvent.get(material.event.eventId));
+          if (repairScope && !correcting && material.event.subtaskId === "delivery-1") {
+            assert.match(fields, /^unauthorized-changes\/explicit_scope /mu);
+            return fields.replace(/^unauthorized-changes\/explicit_scope .*\n/mu, "");
+          }
+          if (reconnectNextBatch && material.event.subtaskId === "delivery-1") write(reconnectSignal, "ready");
+          return fields;
         }).join("\n");
       } else if (prompt.includes("请只回复「已就绪」")) {
         assert.equal(body.reasoning.effort, "low");
-        if (!state.phases.includes("restore-main")) delayMs = restoreDelayMs;
         state.phases.push("restore-main");
         if (activeMain) await restore.promise;
         reply = "已就绪";
@@ -391,6 +445,7 @@ async function run() {
             assert.ok(!prompt.includes("已交付独立的测试记录 2"));
           }
           if (context.statuses.includes("parallel_review")) {
+            if (!state.parallelReviewDecisions.length) delayMs = reviewDecisionDelayMs;
             state.parallelReviewDecisions.push(ids);
             state.phases.push("parallel-review-decision");
             reply = JSON.stringify(ids.length === 1
@@ -400,19 +455,20 @@ async function run() {
             state.mainRead.push(ids);
             state.phases.push("ordinary-review");
             reply = JSON.stringify({ status: "accept", reviewEventIds: ids, progressEstimate: { delivered: ids.length, implementation: 0, verification: 1, rework: 0 },
-              reviews: ids.map(reviewEventId => ({ reviewEventId, acceptance: "passed", reason: "隔离测试数据已核对", checks })),
-              remainingGoalAssessment: { requirements: [], noRemainingReason: "全部测试交付已覆盖。" } });
+              reviews: ids.map(reviewEventId => ({ reviewEventId, acceptance: "passed", reason: "隔离测试数据已核对", checks })) });
           }
         } else if (context.statuses.includes("completed")) {
           state.phases.push("closeout");
-          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: `${count} 项测试记录已提交`,
-            acceptance: { passed: true, checks }, requirementCoverage: [{ name: `${count} 项测试交付`, passed: true, detail: "逐项验收记录已提交" }] });
+          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: `${count} 项测试记录已提交` });
         } else {
           state.phases.push("main-" + context.statuses.join("-"));
           reply = JSON.stringify({ status: "wait" });
         }
       } else {
-        state.phases.push("seed");
+        // Some Codex versions ask for a compaction summary on the regular Responses endpoint.
+        const compacting = compactBeforeReview && state.parallelReviewDecisions.length > 0 && !state.groups.length;
+        if (compacting) delayMs = 1200;
+        state.phases.push(compacting ? "native-compact" : "seed");
         reply = "测试会话已就绪。";
       }
       const output = events(reply, reviewerTurn ? "canonical-fixture-model" : model, body.service_tier, phases);
@@ -469,14 +525,35 @@ async function run() {
       const seeded = await seed;
       nativeSession = seeded.stdout.trim().split("\n").map(line => JSON.parse(line)).find(record => record.type === "thread.started")?.thread_id;
       assert.ok(nativeSession);
-      task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake, count + ordinaryPrefix, unconfirmedCount, missingEvidence, recoverNextBatch, evidenceCodes);
+      task = seedInterruptedTask(candidate, home, workspace, nativeSession, frozen, automaticWake, count, unconfirmedCount, missingEvidence, recoverNextBatch, evidenceCodes, repairScope);
       note.recovered = frozen ? "frozen-prefix" : "pending-reviews";
     }
     write(path.join(workspace, "unrelated.txt"), "isolated workspace\n");
     const driver = path.join(root, "driver");
     write(path.join(driver, "package.json"), { name: "review-driver", publisher: "fixture", version: "1.0.0", engines: { vscode: "^1.104.0" } });
     const entry = path.join(root, "driver.cjs");
-    write(entry, testEntrySource({ root, home, candidate, extensionId, timeoutMs: 180000 + observationMs + restoreDelayMs + patrolDelayMs + receiptDelayMs, traceStartup: true }));
+    write(entry, testEntrySource({ root, home, candidate, extensionId, timeoutMs: 180000 + observationMs + reviewDecisionDelayMs + patrolDelayMs + receiptDelayMs, traceStartup: true }));
+    if (reconnectNextBatch) {
+      // Rotate only this isolated main thread's idle app-server between authorized batches.
+      fs.appendFileSync(entry, `
+const mainRunner = require(${JSON.stringify(path.join(candidate, "dist/interactive/codexRunnerCore.js"))}).CodexInteractiveRunner.prototype;
+const runMain = mainRunner.runStreamed;
+let lastMainConnection;
+mainRunner.runStreamed = async function(...args) {
+  if (this.getThreadId() !== ${JSON.stringify(nativeSession)}) return runMain.apply(this, args);
+  const io = require("node:fs");
+  let before;
+  if (io.existsSync(${JSON.stringify(reconnectSignal)})) {
+    io.unlinkSync(${JSON.stringify(reconnectSignal)});
+    before = lastMainConnection.id;
+    lastMainConnection.shutdown("graceful");
+  }
+  const result = await runMain.apply(this, args);
+  lastMainConnection = this.connection;
+  if (before) io.writeFileSync(${JSON.stringify(reconnected)}, JSON.stringify({ before, after: lastMainConnection.id }));
+  return result;
+};\n`);
+    }
     if (permitRecovery) {
       // Refuse just the first guarded binding probe in this isolated host. Admission and every
       // subsequent fork, material check, and task write use the installed extension.
@@ -518,7 +595,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
         if (fullstack && !fullstack.checked) fullstack.click();
         return mode.value === "loop_plus";
       })()`));
-      const prompt = "请派发一个需要验收的子任务，在当前工作区创建 answer.txt，内容为 42 加一个换行。执行 node -e 测试文件内容完全等于 '42\\n'，交付中列出实际测试命令、退出码和输出。完成验收后结束任务。";
+      const prompt = "请派发一个需要验收的子任务，在根目录编写 BubbleSort.java 和 .gitignore，在 .tmp 中编译并运行 Java 冒泡排序和边界断言，输出升序结果。报告中写明实际命令、结果和产物，说明 git check-ignore .tmp/BubbleSort.class 的结果。目录没有 Git 时无需初始化。完成验收后结束。";
       await evaluate(`(() => { const box = document.querySelector("#promptInput"); box.value = ${JSON.stringify(prompt)};
         box.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("#sendPrompt").click(); })()`);
       await confirmAcceptancePlan(evaluate);
@@ -529,6 +606,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       await until("live reviewer", () => state.phases.includes("reviewer"), observationMs);
       note.panel = await until("visible parallel review", () => group.evaluate(`Array.from(document.querySelectorAll(".roster-member-row"))
         .some(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收"))`));
+      note.reviewTabs = await waitForReviewTabs(evaluate, 1, 4);
       releaseReview();
       const completed = await until("live task completed", () => listTasks(home).find(row => row.id === created.id && row.status === "completed"), observationMs);
       const attempts = read(path.join(home, ".sinitek_cli", completed.file)).tasks.find(row => row.id === created.id).loopPlus.seenAttempts;
@@ -539,7 +617,10 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       assert.ok(attempts.length && attempts.every(row => row.parallelReviewed && row.reviewReport && row.checks.length === 6));
       assert.ok(attempts.some(row => row.acceptance === "passed"));
       assert.deepEqual(state.errors, []);
-      assert.equal(fs.readFileSync(path.join(workspace, "answer.txt"), "utf8"), "42\n");
+      assert.ok(fs.statSync(path.join(workspace, "BubbleSort.java")).isFile());
+      assert.ok(fs.statSync(path.join(workspace, ".tmp/BubbleSort.class")).isFile());
+      assert.ok(fs.readFileSync(path.join(workspace, ".gitignore"), "utf8").includes(".tmp"));
+      note.newTaskId = created.id;
       Object.assign(note, { reviewed: attempts.length, verdicts: attempts.map(row => row.acceptance), passed: true });
       return;
     }
@@ -562,7 +643,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       restore.resolve();
       await until("original main processing question", () => state.phases.includes("main-question"));
     }
-    await until("native reviewer requests", () => state.groups.length === slotSizes.length || state.errors.length && assert.fail(state.errors[0]), 45000 + restoreDelayMs + patrolDelayMs);
+    await until("native reviewer requests", () => state.groups.length === slotSizes.length || state.errors.length && assert.fail(state.errors[0]), 45000 + reviewDecisionDelayMs + patrolDelayMs);
     if (closeAndContinue) {
       await until("enabled Stop on running batch", () => group.evaluate('(() => { const stop = document.querySelector(\'[data-action="stopTask"]:not(:disabled)\'); stop?.click(); return !!stop; })()'), 20000);
       await until("active task stopped with its frozen batch", () => {
@@ -592,9 +673,10 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       const pageLimit = read(task.settingsFile).conversationTabs.tabs.length + slotSizes.length;
       note.reviewTabs = await waitForReviewTabs(reviewPanel, slotSizes.length, pageLimit);
       assert.ok(note.reviewTabs.every(tab => tab.running && tab.closeLocked && !tab.active));
-      await reviewPanel(`document.querySelector('.conversation-tab[aria-label^="🚑 "]').click()`);
+      assert.deepEqual(state.mainRead, [], "a resumed batch opens native reviewer tabs before any ordinary verdict");
+      await reviewPanel(`document.querySelector('${reviewTabSelector}').click()`);
       note.selectedReview = await until("reviewer assignment and controls", () => reviewPanel(`(() => {
-        const active = document.querySelector('.conversation-tab.active[aria-label^="🚑 "]');
+        const active = document.querySelector('${reviewTabSelector}.active');
         const contents = document.querySelector("#messages").innerText;
         if (!active || !contents.includes("正在并行验收以下交付") || !document.querySelector("#promptInput").disabled
           || !document.querySelector("#sendPrompt").disabled || document.querySelector("#stopRun").disabled) return false;
@@ -625,6 +707,12 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       assert.equal(state.mainRead.length, 0);
     }
     releaseReview();
+    if (reconnectNextBatch) {
+      await until("second native reviewer on the reconnected main thread", () => state.groups.length === 2 || state.errors.length && assert.fail(state.errors[0]));
+      note.nextReviewTabs = await waitForReviewTabs(reviewPanel, 1, read(task.settingsFile).conversationTabs.tabs.length + 1);
+      assert.ok(note.nextReviewTabs[0].running && note.nextReviewTabs[0].id !== note.reviewTabs[0].id);
+      secondReview.resolve();
+    }
     if (activeMain) {
       await until("parallel verdicts persisted while main question is held", () => {
         const seen = read(task.taskFile).tasks[0].loopPlus.seenAttempts;
@@ -679,7 +767,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       const initial = task.parent.loopPlus;
       const stopped = [initial.currentReview, ...initial.reviewQueue].filter(row => row && selected.includes(row.subtaskId));
       assert.equal(stopped.length, selected.length);
-      assert.deepEqual(state.mainRead.flat().slice(ordinaryPrefix), stopped.map(row => row.eventId));
+      assert.deepEqual(state.mainRead.flat(), stopped.map(row => row.eventId));
       assert.deepEqual(snapshot.seenAttempts.filter(row => row.parallelReviewed).map(row => row.subtaskId).sort(), siblings.sort());
       assert.deepEqual(state.errors, []);
       const { lines } = readReviewLogs(home);
@@ -706,14 +794,49 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       Object.assign(note, { reviewerRequests: state.reviewerRequests.length, evidenceCodeObserved: true,
         workspaceMutatedAfterRead: mutateAfterRead });
     }
+    const firstEventId = task.parent.loopPlus.currentReview?.eventId ?? task.parent.loopPlus.reviewQueue[0]?.eventId;
+    if (repairScope) {
+      const first = snapshot.seenAttempts.find(item => item.subtaskId === "delivery-1");
+      assert.match(first.reviewReport, /证据范围：src\/contract\.ts/u);
+      note.materialEvidence = { excerptedSources: scopeFiles.length, sameEvidenceOnCorrection: true, externalFileRead: false };
+    }
+    assert.deepEqual(state.corrections, (repairScope || brokenSlot || recoverNextBatch && !reconnectNextBatch && !reviewPhases) ? [[firstEventId]] : []);
+    if (recoverNextBatch) {
+      const initial = task.parent.loopPlus;
+      const expectedDecisions = [initial.currentReview, ...initial.reviewQueue].filter(Boolean).map(event => [event.eventId]);
+      assert.deepEqual(state.parallelReviewDecisions, expectedDecisions);
+    }
+    if (reconnectNextBatch) {
+      const { lines } = readReviewLogs(home);
+      const rows = lines.map(dataFor);
+      const rotation = rows.find(row => row.reason === "permit-binding-changed");
+      assert.ok(rotation);
+      if (repairScope) {
+        const field = rows.find(row => row.receiptField === "unauthorized-changes/explicit_scope");
+        assert.equal(field?.receiptFieldProblem, "missing-field");
+        assert.ok(rows.some(row => row.eventRef === field.eventRef && row.reason === "receipt-repair-succeeded" && row.repairAttempt === 1));
+      }
+      const reasons = rows.filter(row => row.batch === rotation.batch).map(row => row.reason);
+      let cursor = -1;
+      for (const reason of ["permit-binding-changed", "binding-refreshed", "permit-issued", "reviewer-started", "verified"]) {
+        cursor = reasons.indexOf(reason, cursor + 1);
+        assert.ok(cursor >= 0, reason);
+      }
+      const connections = read(reconnected);
+      assert.ok(connections.before && connections.after && connections.before !== connections.after);
+      assert.deepEqual(state.groups, [["delivery-1"], ["delivery-2"]]);
+      assert.deepEqual(state.mainRead, []);
+      assert.ok(snapshot.seenAttempts.every(row => row.parallelReviewed && row.reviewReport && row.checks?.length === 6));
+      assert.deepEqual(state.errors, []);
+      write(path.join(destination, "installed-continue.log"), lines.join("\n") + "\n");
+      Object.assign(note, { connections, parallelReviewed: snapshot.seenAttempts.map(row => row.subtaskId), passed: true });
+      return;
+    }
     if (recoverNextBatch) {
       const [first, second] = snapshot.seenAttempts;
       assert.deepEqual(state.groups, [["delivery-1"], ["delivery-2"]]);
-      assert.equal(state.reviewerRequests.length, 2, "both acceptance batches use one request each");
-      assert.equal(state.reviewerRequests.filter(request => request.eventIds.includes(task.parent.loopPlus.currentReview.eventId)).length, 1,
-        "the invalid first receipt is not retried as a reviewer correction request");
+      assert.equal(state.reviewerRequests.length, 2, "both batches received their initial review");
       assert.deepEqual(state.mainRead, [[task.parent.loopPlus.currentReview.eventId]]);
-      assert.deepEqual(state.parallelReviewDecisions, [[first.eventId], [second.eventId]]);
       assert.ok(!first.parallelReviewed && first.reviewReport);
       assert.ok(second.parallelReviewed && second.reviewReport && second.checks.length === 6);
       assert.deepEqual(state.notified.flat(), [{ subtaskId: second.subtaskId, attemptId: second.attemptId, acceptance: "passed" }]);
@@ -732,7 +855,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       Object.assign(note, { ordinary: first.subtaskId, parallelNextBatch: second.subtaskId, passed: true });
       return;
     }
-    const eligible = task.expected.slice(ordinaryPrefix + unconfirmedCount);
+    const eligible = task.expected.slice(unconfirmedCount);
     let offset = 0;
     const expectedGroups = slotSizes.map(size => {
       const group = eligible.slice(offset, offset + size);
@@ -766,20 +889,23 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
     const batch = completed[0].batch;
     const successful = lines.filter(line => dataFor(line).batch === batch);
     if (permitRecovery) {
-      const permits = lines.filter(line => line.includes("] loop-plus-clone-review-permit |")).map(dataFor);
-      const first = permits.find(row => row.permitAttempt === 0 && row.permitStep === "issue" && row.reason === "provider-unavailable");
-      assert.ok(first, "the original signing refusal appears in the standard host log");
-      const retry = permits.filter(row => row.permitAttempt === 1 && row.batch === batch);
-      assert.deepEqual(retry.map(row => row.reason), ["permit-retry-requested", "permit-issued"]);
-      const eventRefs = [initial.currentReview, ...initial.reviewQueue].filter(item => item && eligible.includes(item.subtaskId))
-        .map(item => hash(item.eventId).slice(0, 16));
-      for (const row of [first, ...retry]) {
-        assert.equal(row.permitRef, first.permitRef);
+      const probes = successful.filter(line => line.includes("] loop-plus-clone-review-binding |")).map(dataFor);
+      assert.ok(probes.some(row => row.reason === "provider-unavailable" && row.bindingTiming?.phase === "admission"));
+      assert.equal(probes.filter(row => row.reason === "binding-retry-requested").length, 1);
+      assert.ok(probes.some(row => row.reason === "binding-refreshed" && row.bindingTiming?.phase === "admission"));
+      const permits = successful.filter(line => line.includes("] loop-plus-clone-review-permit |")).map(dataFor);
+      assert.deepEqual(permits.map(row => [row.reason, row.permitAttempt]), [["permit-issue-requested", 0], ["permit-issued", 0]]);
+      const eventRefs = permits[0].eventRefs;
+      assert.equal(eventRefs.length, eligible.length);
+      assert.equal(new Set(eventRefs).size, eligible.length);
+      assert.ok(eventRefs.every(ref => /^[0-9a-f]{16}$/u.test(ref)));
+      for (const row of permits) {
+        assert.equal(row.permitRef, permits[0].permitRef);
         assert.equal(row.count, 2);
         assert.deepEqual(row.eventRefs, eventRefs);
       }
       assert.equal(state.phases.filter(phase => phase === "restore-main").length, 1);
-      Object.assign(note, { ordinary: ordinary.map(item => item.subtaskId), parallelReviewed: verified, permit: [first, ...retry] });
+      Object.assign(note, { ordinary: ordinary.map(item => item.subtaskId), parallelReviewed: verified, permit: permits });
     }
     for (const reason of ["reviewer-started", "verified"]) {
       const slots = expectedGroups.map((ids, i) => [i + 1, reason === "verified" ? ids.filter(id => id !== badSubtask).length : ids.length, parallelCount])
@@ -789,19 +915,29 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
     assert.equal(completed[0].count, verified.length);
     if (brokenSlot) {
       assert.equal(ordinary.length, 1);
-      const eventRef = hash(ordinary[0].eventId).slice(0, 16);
       const receipt = successful.map(dataFor).filter(row => row.eventRef);
+      const eventRef = receipt[0]?.eventRef;
+      assert.match(eventRef, /^[0-9a-f]{16}$/u);
       assert.ok(receipt.every(row => row.eventRef === eventRef && row.slot === 1 && row.slotItems === 1));
       assert.deepEqual(receipt.map(row => [row.reason, row.repairAttempt, row.receiptField]), [
-        ["receipt-fields", 0, "acceptance"], ["receipt-repair-exhausted", 0, undefined],
+        ["receipt-fields", 0, "acceptance"], ["receipt-repair-requested", 1, undefined],
+        ["receipt-fields", 1, "acceptance"], ["receipt-repair-exhausted", 1, undefined],
       ]);
       Object.assign(note, { ordinary: ordinary[0].subtaskId, parallelReviewed: verified, eventRef });
+    }
+    if (repairScope) {
+      const receipt = successful.map(dataFor).filter(row => row.eventRef);
+      assert.deepEqual(receipt.map(row => [row.reason, row.repairAttempt, row.receiptFieldProblem]), [
+        ["receipt-fields", 0, "missing-field"], ["receipt-repair-requested", 1, undefined], ["receipt-repair-succeeded", 1, undefined],
+      ]);
+      assert.equal(receipt[0].receiptField, "unauthorized-changes/explicit_scope");
+      note.parallelReviewed = verified;
     }
     const timings = successful.map(dataFor).filter(row => row.bindingTiming?.phase === "fork");
     assert.deepEqual(timings.map(row => row.slot).sort(), slotSizes.map((_, i) => i + 1));
     for (const { reason, bindingTiming } of timings) {
       assert.equal(reason, "binding-refreshed");
-      assert.equal(bindingTiming.probeBudgetMs, 30_000);
+      assert.equal(bindingTiming.probeBudgetMs, 120_000);
       for (const step of ["task-identity", "task-read", "tab-context", "config/read", "account/read", "config-source"]) {
         assert.ok(bindingTiming.steps[step]?.calls >= 1, step);
       }
@@ -819,12 +955,17 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       const opening = successful.find(line => dataFor(line).reason === "opening");
       const timestamp = line => Date.parse(line.slice(1, line.indexOf("]")));
       assert.ok(finished && opening && timestamp(finished) <= timestamp(opening), "the recovered thread finished compacting before fork");
-      note.compaction = { finishedBeforeFork: true, waitedAtAdmission: successful.some(line => dataFor(line).reason === "compaction-finished") };
+      const waitedAtAdmission = successful.some(line => dataFor(line).reason === "binding-refreshed"
+        && dataFor(line).bindingTiming?.phase === "admission" && dataFor(line).bindingTiming.steps.compaction?.durationMs > 0)
+        && successful.some(line => dataFor(line).reason === "compaction-finished");
+      note.compaction = { finishedBeforeFork: true, waitedAtAdmission };
+      assert.ok(waitedAtAdmission, "fork admission waited for the original thread to finish compacting");
     }
     Object.assign(note, { batch, taskRef, reviewed: snapshot.seenAttempts.length, wireApiConfigured: /wire_api\s*=\s*"responses"/u.test(fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")), passed: true });
     assert.ok(note.wireApiConfigured);
   } finally {
     releaseReview();
+    secondReview.resolve();
     restore.resolve();
     question.resolve();
     browser?.close();

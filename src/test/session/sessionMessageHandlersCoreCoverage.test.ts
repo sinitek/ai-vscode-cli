@@ -1003,6 +1003,8 @@ test("rejects upload boundaries in the file-action adapter before saving", async
 test("forwards settings and prompts to action handlers and leaves unknown messages as a no-op", async (t) => {
   const harness = createHarness();
   t.after(harness.restore);
+  const logger = require("../../logger") as typeof import("../../logger");
+  const debug = t.mock.method(logger, "logDebug", async () => {});
 
   await handlePanelMessageWithDeps({ type: "updateSetting", key: "interactiveMode.claude", value: "plan" }, harness.deps);
   await handlePanelMessageWithDeps({
@@ -1014,6 +1016,9 @@ test("forwards settings and prompts to action handlers and leaves unknown messag
   }, harness.deps);
   await handlePanelMessageWithDeps({ type: "stopRun" }, harness.deps);
   await handlePanelMessageWithDeps({ type: "not-a-panel-message" } as unknown as PanelMessage, harness.deps);
+  assert.deepEqual(debug.mock.calls.map((call) => call.arguments), [
+    ["panel-message-unhandled", { type: "not-a-panel-message" }],
+  ]);
 
   assert.deepEqual(harness.calls.interactiveModes, [
     { cli: "claude", mode: "plan" },
@@ -1023,6 +1028,19 @@ test("forwards settings and prompts to action handlers and leaves unknown messag
   assert.equal(harness.calls.promptRuns[0].displayPrompt, "summarize");
   assert.deepEqual(harness.calls.stoppedTabs, ["tab-codex"]);
   assert.equal(isPanelMessageType({ type: "stopRun" }, "sendPrompt"), false);
+});
+
+test("records a failed panel handler once and propagates the original error", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  const logger = require("../../logger") as typeof import("../../logger");
+  const errors = t.mock.method(logger, "logError", async () => {});
+  const failure = new Error("state unavailable");
+  harness.deps.postPanelState = async () => { throw failure; };
+  await assert.rejects(handlePanelMessageWithDeps({ type: "requestState" }, harness.deps), (error) => error === failure);
+  assert.deepEqual(errors.mock.calls.map((call) => call.arguments), [
+    ["panel-message-handler-failed", { type: "requestState", error: failure.message }],
+  ]);
 });
 
 test("dispatches setting messages using the current CLI, workspace object, and active configuration on every call", async (context) => {

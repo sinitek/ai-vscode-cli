@@ -7,12 +7,12 @@ import type { CloneReviewDiagnostics, ReviewDiagnosticReason } from "./loopplusc
 import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import {
   supportsLoopPlusCloneReview, assignCloneReviewMaterials, CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest,
-  isCloneReviewId, type CloneReviewEvent, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewReceipt,
+  isCloneReviewId, receiptValidationReasons, type ReceiptValidationReason, type CloneReviewEvent, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewReceipt,
   type CloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest,
 } from "../loopplusclonereview";
 
 type InconclusiveReason = "timeout" | "cancelled" | "stale" | "duplicate" | "failed" | "invalid-receipt" | "output-limit"
-  | "unverified-session" | "material-drift" | "receipt-repair-exhausted";
+  | "unverified-session" | "material-drift" | "receipt-repair-exhausted" | ReceiptValidationReason;
 
 type ReviewFinding = CloneReviewReceipt & Readonly<{ sessionId?: string; reason?: InconclusiveReason }>;
 
@@ -93,7 +93,9 @@ function readReviewerFindings(request: FrozenCloneReviewRequest, materials: read
       return inconclusive(request, event, "invalid-receipt");
     }
     const [row] = matches;
-    if (row.reason === "receipt-repair-exhausted") return inconclusive(request, event, row.reason);
+    if (row.verdict === "inconclusive" && (row.reason === "receipt-repair-exhausted" || receiptValidationReasons.includes(row.reason))) {
+      return inconclusive(request, event, row.reason);
+    }
     return parseCloneReviewReceipts(request, [material], JSON.stringify([row]), undefined, onInvalid)?.[0]
       ?? inconclusive(request, event, "invalid-receipt");
   });
@@ -338,9 +340,12 @@ export class LoopPlusCloneReviewRunner {
           const events = materials.map(item => item.event);
           const response = session.finalResponse(buildCloneReviewPrompt(request, materials), signal, materials.filter(item => item.reportPolicyVersion).length,
             { request, eventIds: events.map(event => event.eventId), current: () => !settled && !cannotContinue(),
+              onEvidenceRequested: eventId => this.options.diagnostics?.record("transport", "reviewer-read-requested",
+                request.events.length, slot, materials.length, undefined, { eventId }),
               onCheckingReceipt: event => { if (!settled) tab?.checkingReceipt(event); },
               onReceiptDiagnostic: (eventId, reason, repairAttempt, issue) => {
-                this.options.diagnostics?.record("receipt", reason, request.events.length, slot, 1, undefined, { eventId, repairAttempt, field: issue?.field, format: issue?.format });
+                this.options.diagnostics?.record("receipt", reason, request.events.length, slot, 1, undefined,
+                  { eventId, repairAttempt, field: issue?.field, fieldProblem: issue?.fieldProblem, evidenceGaps: issue?.evidenceGaps, format: issue?.format });
               } });
           this.options.diagnostics?.record("start", "reviewer-started", request.events.length, slot, materials.length);
           tab = this.options.onReviewerStarted?.({ taskId: request.parentTaskId, route: request.route, sessionId, events,

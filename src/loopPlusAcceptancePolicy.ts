@@ -1,11 +1,12 @@
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V1 = 1 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 = 2 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3 = 3 as const;
-export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3;
+export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4 = 4 as const;
+export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4;
 /** 主任务每次普通验收可提交的最大事件数。 */
 export const LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4;
 
-export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3;
+export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3 | 4;
 export type LoopPlusAcceptancePriority = "high" | "medium" | "low";
 
 export type LoopPlusAcceptanceCriterionDefinition = {
@@ -147,8 +148,21 @@ const ADDITIONAL_CRITERIA: CriteriaTable = {
   other: [{ id: "custom_requirement", priority: "high", label: "自定义审查", guidance: "核对用户填写的专项内容，已由其它细则覆盖的部分直接引用其结论。" }],
 };
 
-export function usesLoopPlusAcceptanceCriteria(version: unknown): version is 2 | 3 {
-  return version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3;
+const V4_BASELINE_CRITERIA: CriteriaTable = {
+  "dispatched work": [
+    { id: "required_delivery", priority: "high", label: "实现完整性", guidance: "对照本次派发及补充要求，确认承诺的功能、文件和产物齐全。" },
+  ],
+  tests: [
+    { id: "required_verification", priority: "high", label: "测试验证", guidance: "按任务与项目要求记录必要测试、构建和检查的实际范围与结果。" },
+  ],
+  artifacts: [
+    { id: "explicit_runtime_evidence", priority: "high", label: "产物可运行性", guidance: "明确要求实际运行或改动影响启动路径时，核对目标宿主、CLI 或产物的运行结果。" },
+  ],
+};
+
+export function usesLoopPlusAcceptanceCriteria(version: unknown): version is 2 | 3 | 4 {
+  return version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3
+    || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4;
 }
 
 export function isLoopPlusAcceptancePolicyVersion(value: unknown): value is LoopPlusAcceptancePolicyVersion {
@@ -158,13 +172,15 @@ export function isLoopPlusAcceptancePolicyVersion(value: unknown): value is Loop
 export function getLoopPlusDefaultAcceptanceCriteria(
   name: string, version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ): readonly LoopPlusAcceptanceCriterionDefinition[] {
-  return (version === 3 ? BASELINE_CRITERIA : V2_BASELINE_CRITERIA)[name] ?? [];
+  const criteria = version === 4 ? V4_BASELINE_CRITERIA
+    : version === 3 ? BASELINE_CRITERIA : V2_BASELINE_CRITERIA;
+  return criteria[name] ?? [];
 }
 
 export function getLoopPlusAdditionalAcceptanceCriteria(
   key: string, version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ): readonly LoopPlusAcceptanceCriterionDefinition[] {
-  return (version === 3 ? ADDITIONAL_CRITERIA : V2_ADDITIONAL_CRITERIA)[key] ?? [];
+  return (version >= 3 ? ADDITIONAL_CRITERIA : V2_ADDITIONAL_CRITERIA)[key] ?? [];
 }
 
 export function normalizeLoopPlusAcceptanceCriterionResults(
@@ -203,12 +219,12 @@ export function buildLoopPlusAcceptancePriorityPromptLines(
     `${name}: ${definitions.map(({ id, priority, label, guidance }) => `${id} [${priority}] ${label} — ${guidance}`).join("; ")}`;
   return [
     `验收分级策略 V${version}：每个基线 checks 项和每个已选 acceptancePlanResults 项都必须提供 criteria 数组，逐项填写固定 id、priority、passed 与非空 detail；不得新增、遗漏、重复或改级。detail 必须给出实际证据；不适用需说明范围并给证据，适用但未验证必须 passed=false。`,
-    ...(version === 3 ? [
+    ...(version >= 3 ? [
       "每条细则只在所属检查填写一次。任一细则失败即验收失败。组级结论与说明由宿主从细则汇总，同一事件的其它专项可引用已有证据。一般建议有发现时可附在说明中。",
     ] : [
       "每项 passed 只由其全部 high 条件决定。任一 high 失败必须使该检查/附加项及事件失败；medium/low 失败只作非阻断建议。",
     ]),
-    "六项基线 criteria：",
+    `${defaultCheckNames.length} 项基线 criteria：`,
     ...defaultCheckNames.map((name) => renderCriteria(name, getLoopPlusDefaultAcceptanceCriteria(name, version))),
     ...(additionalCheckKeys.length ? [
       "所选附加审查 criteria：",

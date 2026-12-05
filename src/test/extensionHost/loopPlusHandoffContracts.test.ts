@@ -855,7 +855,7 @@ for (const changed of ["plan", "durable-batch", "version-at-write"] as const) {
       assert.ok(authoritative.submitReviewBatch(ids, ids.map((eventId) => ({
         eventId,
         acceptance: "passed" as const,
-        acceptancePolicyVersion: 3 as const,
+        acceptancePolicyVersion: 4 as const,
         acceptanceEvidenceVersion: 1 as const,
         checks: loopPlusAcceptanceChecksFixture(),
         acceptancePlanResults: [],
@@ -1141,7 +1141,7 @@ test("rejected independent dispatch is corrected successfully without re-accepti
   review.resolve(json({ status: "accept", reviewEventIds: review.request.reviewEventIds,
     reviews: [{ reviewEventId: review.request.reviewEventIds![0], acceptance: "failed", reason: "A failed",
       repairGuidance: "重新执行 A 并复验失败检查。",
-      checks: loopPlusAcceptanceChecksFixture({ contracts: { passed: false, detail: "A 的 contracts 检查失败" } }) }],
+      checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "A 的 contracts 检查失败" } }) }],
     independentSubtaskIds: ["B"], subtasks: [child("B")] }));
   await flush();
   const correction = env.mains.at(-1)!;

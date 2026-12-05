@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：`.ch/docs/exec-plans/active/2026-12-04-feature-loop-plus-review-batch-queue.md` 提供并行决策与冻结队列。此次修正其失败交接规则。
+- 关联计划：`.ch/docs/exec-plans/completed/2026-12/2026-12-04-feature-loop-plus-review-batch-queue.md` 提供并行决策与冻结队列。此次修正其失败交接规则。
 
 ## 背景与目标
 

@@ -300,8 +300,9 @@ for (const [width, colorScheme, badgeBackground, badgeForeground, errorForegroun
 ]) {
   test(`群聊验收失败标签在 ${width}px ${colorScheme} 下原位更新`, async (context) => {
     const participant = (id, status) => ({ id, title: id, role: "subtask", status });
+    const longTitle = "reviewed：这是一个较长的任务标题，用来验证窄屏成员列表会换行显示";
     const project = (status) => ({ ...state, rounds: [{ round: 1,
-      participants: [participant("reviewed", status), participant("blocked", "blocked")],
+      participants: [{ ...participant("reviewed", status), title: longTitle }, participant("blocked", "blocked")],
     }] });
     const { page, deliver } = await openGroupChat(context, project("acceptance_passed"), { width, height: 740 });
     await page.emulateMedia({ colorScheme });
@@ -315,6 +316,26 @@ for (const [width, colorScheme, badgeBackground, badgeForeground, errorForegroun
     const failed = summary.locator('[data-loop-plus-count="acceptance_failed"]');
     const background = (tag) => tag.evaluate((element) => getComputedStyle(element).backgroundColor);
     if (width <= 400) await page.locator("#sidebarToggle").click();
+    const roster = page.locator("#rosterPanelSlot");
+    const groupMembers = (name) => roster.locator(".roster-group")
+      .filter({ has: page.getByRole("heading", { name, exact: true }) }).locator(".member-name").allTextContents();
+    assert.deepEqual(await roster.getByRole("heading", { level: 3 }).allTextContents(), ["活动任务", "完结任务"]);
+    assert.deepEqual(await groupMembers("活动任务"), ["blocked"]);
+    assert.deepEqual(await groupMembers("完结任务"), [longTitle]);
+    if (width === 280) {
+      const rosterSize = await roster.locator(".roster").evaluate(element => ({
+        clientWidth: element.clientWidth,
+        scrollWidth: element.scrollWidth,
+        sidebarWidth: element.closest(".sidebar").clientWidth,
+      }));
+      const titleLines = await roster.getByText(longTitle, { exact: true }).evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(Array.from(range.getClientRects(), rect => rect.top)).size;
+      });
+      assert.ok(rosterSize.scrollWidth <= rosterSize.clientWidth + 1, JSON.stringify(rosterSize));
+      assert.ok(titleLines > 1, `长标题应在 ${rosterSize.sidebarWidth}px 的窄屏抽屉内换行`);
+    }
     assert.equal(await failed.textContent(), "验收失败 0");
     const emptyBackground = await background(failed);
     await deliver(buildLoopGroupChatPanelContentPatch(project("acceptance_failed"), 2));
@@ -352,10 +373,13 @@ for (const [width, colorScheme, badgeBackground, badgeForeground, errorForegroun
     assert.equal(await summary.locator('[data-loop-plus-count="waiting_repair"]').textContent(), "等待返修 0");
     await deliver(buildLoopGroupChatPanelContentPatch(project("splitting"), 7));
     await page.locator("#rosterPanelSlot").getByText("拆分中", { exact: true }).waitFor({ state: "visible" });
+    assert.deepEqual(await groupMembers("活动任务"), ["blocked", longTitle]);
+    assert.equal(await roster.getByRole("heading", { name: "完结任务" }).count(), 0);
     assert.equal(await summary.locator('[data-loop-plus-count="splitting"]').textContent(), "拆分中 1");
     assert.equal(await summary.locator('[data-loop-plus-count="waiting_split"]').count(), 0);
     await deliver(buildLoopGroupChatPanelContentPatch(project("split"), 8));
     await page.locator("#rosterPanelSlot").getByText("已拆分", { exact: true }).waitFor({ state: "visible" });
+    assert.deepEqual(await groupMembers("完结任务"), [longTitle]);
     assert.equal(await page.locator("html").getAttribute("data-status-smoke"), "original");
   });
 }
@@ -440,6 +464,52 @@ test("提问期间收到答复和定时刷新，已撤回的澄清不会在关�
   assert.deepEqual(await original.evaluate(element => [document.activeElement === element, element.value]), [true, "还在写的下一问"]);
   await page.locator("#askChatClose").click();
   assert.equal(await page.locator("#clarificationSlot").locator("[data-interaction-id]").count(), 0);
+});
+
+test("向主模型提问的表格随气泡缩放并完整换行", async (context) => {
+  const { page, deliver } = await openGroupChat(context, state, { width: 960, height: 900 });
+  const longText = "UnbrokenTableContent".repeat(8);
+  const markdown = [
+    `| ${longText} | 文件路径 | 说明 |`,
+    "| --- | --- | --- |",
+    `| [${longText}](https://example.test/) | \`${longText}\` | ${"在气泡内自动换行".repeat(12)} |`,
+  ].join("\n");
+  await page.getByRole("button", { name: "我要提问" }).click();
+  await deliver({
+    type: "loopGroupChatChat:askThread",
+    thread: {
+      messages: [
+        { id: "question-table", role: "user", content: markdown },
+        { id: "answer-table", role: "assistant", content: markdown },
+      ],
+    },
+  });
+
+  const log = page.locator("#askChatMessages");
+  for (const width of [960, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const role of ["user", "assistant"]) {
+      const table = log.locator(`.${role} table`);
+      await table.waitFor();
+      await table.evaluate((element, context) => {
+        const wrap = element.parentElement;
+        const chatLog = element.closest(".ask-chat-log");
+        const tableWidth = element.getBoundingClientRect().width;
+        const wrapWidth = wrap.getBoundingClientRect().width;
+        if (Math.abs(tableWidth - wrapWidth) > 1 || wrap.scrollWidth > wrap.clientWidth || chatLog.scrollWidth > chatLog.clientWidth) {
+          throw new Error(`${context}的表格溢出，表格宽 ${tableWidth}px，容器宽 ${wrapWidth}px`);
+        }
+        for (const cell of element.querySelectorAll("thead th:first-child, tbody td")) {
+          const range = document.createRange();
+          range.selectNodeContents(cell.firstElementChild ?? cell);
+          const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+          if (lines.size < 2 || cell.scrollWidth > cell.clientWidth) {
+            throw new Error(`${context}的单元格没有完整换行：${cell.textContent}`);
+          }
+        }
+      }, `${width}px ${role} 气泡`);
+    }
+  }
 });
 
 test("同一条澄清在消息更新期间保留原表单并只提交一次", async (context) => {

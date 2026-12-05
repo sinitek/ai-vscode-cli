@@ -62,8 +62,11 @@ export function deriveLoopPlusDecisionContract(
       || input.acceptanceEventIds.some(id => !visible.has(id))) {
       return { statuses: ["blocked", "clarify"], completionEligible: false, availableSlots };
     }
+    if (input.allowParallelReview && input.acceptanceEventIds.length <= CLONE_REVIEW_EVENT_MAX) {
+      // accept remains available for an explicit withdrawal of the whole batch.
+      return { statuses: ["parallel_review", "accept", "blocked", "clarify"], completionEligible: false, availableSlots };
+    }
     statuses.push("accept");
-    if (input.allowParallelReview && input.acceptanceEventIds.length <= CLONE_REVIEW_EVENT_MAX) statuses.push("parallel_review");
   } else {
     const hasInterruptedWork = input.view.running.some(record => input.interruptedSubtaskIds?.includes(record.subtaskId));
     if ((availableSlots > 0 || hasInterruptedWork) && input.view.phase !== "stopped" && input.view.phase !== "completed") statuses.push("dispatch");

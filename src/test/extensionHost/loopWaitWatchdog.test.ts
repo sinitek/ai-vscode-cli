@@ -271,9 +271,17 @@ test("经典 Loop 在分钟边界解除失联等待并唤醒原主任务", async
   let now = 1000;
   t.mock.method(Date, "now", () => now);
   const env = classicHarness(t);
+  // 显式续跑原成员可以直接进入执行入口，不一定经过新的主任务派发。
+  env.setTask({ subTasks: [
+    { ...env.task().subTasks[0], status: "blocked", executionFailure: "旧调用失败", progressReportedAt: 900 },
+    env.task().subTasks[1],
+  ] });
   const pending = env.run();
   await flush();
   assert.equal(env.calls.length, 1);
+  assert.equal(env.task().subTasks[0].status, "running");
+  assert.equal(env.task().subTasks[0].executionFailure, undefined);
+  assert.equal(env.task().subTasks[0].progressReportedAt, undefined);
   env.host.checkWaitingTasks(); // 尚在准备，不误判。
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
   env.calls[0].start();
@@ -417,4 +425,37 @@ test("经典 Loop 手动续跑成功后立即唤醒原批次，不等待下一�
   const results = await pending;
   assert.equal(results[0].status, "end");
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
+});
+
+test("经典 Loop 手动完成一个成员即唤醒；旧批次结算保留已交回和已取消的结果", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const env = classicHarness(t, undefined, true);
+  env.setTask({ activeSubtaskId: "A", activeSubtaskIds: ["A", "B"],
+    subTasks: env.task().subTasks.map(item => ({ ...item, status: "running" })) });
+  const observer = env.host.observeClassicLoop(env.task().id);
+  t.after(observer.dispose);
+  const revision = observer.revision();
+  const batch = env.run(env.task().subTasks);
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(env.calls.length, 2);
+  env.calls.forEach(call => call.start());
+  env.calls[0].finish();
+  await flush();
+  assert.equal(observer.revision(), revision, "中断不能当作成功完成");
+  env.setTask({ activeSubtaskId: "B", activeSubtaskIds: ["B"],
+    subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, status: "completed" } : item) });
+  env.host.notifyClassicSubtaskSettled(env.task().id, "A", "end");
+  assert.equal(observer.revision(), revision + 1);
+  // 同一逻辑 ID 已经获得新的工作，旧批次只消费本次执行的结果。
+  env.setTask({ activeSubtaskId: "B", activeSubtaskIds: ["B", "A"],
+    subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, status: "running" } : item) });
+  env.calls[1].finish();
+  await flush();
+  assert.equal(await env.host.cancelClassicSubtask(env.task().id, "B"), true);
+  const results = await batch;
+  assert.deepEqual(results.map(item => [item.subtask.id, item.status, Boolean(item.skipped)]),
+    [["A", "end", false], ["B", "stopped", true]]);
+  assert.deepEqual(env.task().activeSubtaskIds, ["A"]);
 });

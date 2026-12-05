@@ -1198,7 +1198,7 @@ test("renders short default and optional acceptance reasons in the group chat bu
   assert.match(page, /\*\*修复空值分支\*\*[\s\S]*\*\*整体验收结果：❌ 未通过\*\*[\s\S]*\| 审查内容/u);
   assert.doesNotMatch(page, /\*\*子任务：修复空值分支\*\*/u);
   assert.doesNotMatch(page, /\| 验收事件|\| 整体验收结果/u);
-  assert.match(page, /\| 验证与运行 \| ❌ 测试验证未通过：新增断言失败，需要修复空值分支/u);
+  assert.match(page, /\| 测试验证 \| ❌ 新增断言失败，需要修复空值分支 \|/u);
   assert.match(page, /\| 附加审查：安全审查 \| ✅ 输入边界已校验，日志不含令牌 \|/u);
   assert.doesNotMatch(page, /\*\*附加审查\*\*/u);
 });
@@ -1535,7 +1535,7 @@ test("群聊显示验收已撤销和已关闭，并可定位撤销原因", () =>
 });
 
 test("counts a reprompted repair only while that replacement is running", () => {
-  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
   const subTasks = [
     { id: "A", title: "Alpha", status: "running" as const, updatedAt: 11 },
     { id: "B", title: "Bravo", status: "running" as const, updatedAt: 12 },
@@ -1546,19 +1546,24 @@ test("counts a reprompted repair only while that replacement is running", () => 
   assert.equal(submitV2Review(scheduler, failed.eventId, "failed").ok, true);
   assert.equal(scheduler.dispatch([spec("B", "b-1")]).started.length, 1);
   assert.equal(scheduler.dispatch([{ ...spec("A", "a-2"), writeFiles: spec("B", "b-1").writeFiles }]).started.length, 0);
+  const conflictOnly = html(build(scheduler.snapshot(), { subTasks }));
+  assert.match(conflictOnly, /class="member-status-pending">等待返修<\/span><\/div>/u);
   assert.equal(scheduler.applyControls([{
     subtaskId: "A",
     action: "reprompt",
     replacement: { ...spec("A", "a-3"), dependsOn: ["B"] },
   }]).ok, true);
-  const queued = html(build(scheduler.snapshot(), { subTasks }));
-  assert.equal(countValue(queued, "repairing"), "0");
-  assert.match(queued, /class="member-status-pending">等待返修<\/span>/u);
+  const queued = build(scheduler.snapshot(), { subTasks });
+  const waitingLabel = /class="member-status-pending">等待返修<\/span> 依赖\[子任务 2\]<\/div>/u;
+  assert.equal(countValue(html(queued), "repairing"), "0");
+  assert.match(html(queued), waitingLabel);
+  assert.match(buildLoopGroupChatPanelContentPatch(queued, 1).rosterPanelHtml, waitingLabel);
 
-  assert.equal(scheduler.finish({ subtaskId: "B", attemptId: "b-1", outcome: "completed" }).applied, true);
-  const running = html(build(scheduler.snapshot(), { subTasks }, []));
-  assert.equal(countValue(running, "repairing"), "1");
-  assert.match(running, /class="member-status-repairing">修复中<\/span>/u);
+  const finished = scheduler.finish({ subtaskId: "B", attemptId: "b-1", outcome: "completed" });
+  assert.deepEqual(finished.started.map(item => item.attemptId), ["a-3"]);
+  const running = build(scheduler.snapshot(), { subTasks }, []);
+  assert.equal(countValue(html(running), "repairing"), "1");
+  assert.match(buildLoopGroupChatPanelContentPatch(running, 2).rosterPanelHtml, /class="member-status-repairing">修复中<\/span><\/div>/u);
 
   const interrupted = html(build(scheduler.snapshot(), {
     subTasks: subTasks.map((item) => item.id === "A" ? { ...item, status: "blocked" as const } : item),

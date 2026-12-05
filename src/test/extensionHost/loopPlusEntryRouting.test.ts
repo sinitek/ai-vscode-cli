@@ -76,14 +76,22 @@ test("production main watchdog checks the open original tab and its native threa
     tab: { id: "tab-main", cli: "codex", sessionId: "local-session" } as object | null,
     role: "main",
     loopTaskId: "task",
+    runningMainTaskId: null as string | null,
     thread: "thread-1",
     getConversationTabById: (tabId: string) => tabId === "tab-main" ? sandbox.tab : null,
+    getConversationTabSessionIdForCli: (tab: { sessionId: string }) => tab.sessionId,
+    loopPlusRuntimeAdapter: { host: () => ({
+      findRunningOrdinaryMainTaskId: () => sandbox.runningMainTaskId,
+    }) },
     resolveConversationTabLoopContext: () => ({ taskRole: sandbox.role, loopTaskId: sandbox.loopTaskId }),
     resolveInteractiveMappedId: () => sandbox.thread,
     isLocalSessionId: () => true,
     supportsLoopPlusCloneReview: () => false,
   };
-  const check = vm.runInNewContext(`(function (task, target, nativeSessionId) ${functionBody(source, "canAutoResumeLoopPlusMain")})`, sandbox);
+  const check = vm.runInNewContext(`
+    function resolveConversationTabRunContext(tab) ${functionBody(source, "resolveConversationTabRunContext")}
+    (function (task, target, nativeSessionId) ${functionBody(source, "canAutoResumeLoopPlusMain")})
+  `, sandbox);
   const task = { id: "task", workspaceKey: "workspace" };
   const target = { tabId: "tab-main", cli: "codex", sessionId: "local-session" };
   assert.equal(check(task, target, "thread-1"), true);
@@ -96,7 +104,12 @@ test("production main watchdog checks the open original tab and its native threa
   sandbox.role = "main";
   sandbox.loopTaskId = "other-task";
   assert.equal(check(task, target, "thread-1"), false);
+  sandbox.runningMainTaskId = task.id;
+  assert.equal(check(task, target, "thread-1"), true);
+  assert.equal(check(task, target, "old-thread"), false);
+  sandbox.runningMainTaskId = "another-owner";
   sandbox.loopTaskId = "task";
+  assert.equal(check(task, target, "thread-1"), false);
   sandbox.tab = null;
   assert.equal(check(task, target, "thread-1"), false);
 });

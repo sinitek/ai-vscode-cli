@@ -214,7 +214,6 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
       state.processTitle = { ...state.processTitle, ...patch };
     },
     t: (key) => key === "session.loadFailedTitle" ? "Session load failed" : "Unnamed",
-    logDebug: log("debug"),
     logInfo: log("info"),
     logEssential: log("essential"),
     logError: log("error"),
@@ -978,11 +977,9 @@ test("surfaces missing, live, draft, and failed session-message loads to the pan
       { id: "normal-2", content: "Recovered malformed role", createdAt: 100 } as ChatMessage,
     ]);
     harness.controller.sendSessionMessagesToPanel("codex", "normal-session");
-    const sessionLog = harness.calls.logs.filter((entry) => entry.event === "setMessages-session").at(-1);
-    assert.deepEqual((sessionLog?.payload as { counts?: Record<string, number> } | undefined)?.counts, {
-      assistant: 1,
-      unknown: 1,
-    });
+    const delivered = harness.calls.panelMessages.pop()?.messages as ChatMessage[];
+    assert.deepEqual(delivered.map((message) => message.id), ["normal-1", "normal-2"]);
+    assert.ok(!harness.calls.logs.some((entry) => entry.event.startsWith("setMessages-")));
 
     const codexDir = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex");
     fs.mkdirSync(codexDir, { recursive: true });
@@ -1001,6 +998,7 @@ test("surfaces missing, live, draft, and failed session-message loads to the pan
     assert.equal((harness.calls.panelMessages[lastMessageIndex - 1]?.messages as ChatMessage[]).length, 0);
     assert.equal(harness.calls.panelMessages[lastMessageIndex]?.type, "sessionLoadError");
     assert.equal(harness.calls.surfacedLoadErrors.length, 1);
+    assert.ok(harness.calls.logs.some((entry) => entry.level === "error" && entry.event === "session-load-surface-error"));
   } finally {
     harness.cleanup();
   }

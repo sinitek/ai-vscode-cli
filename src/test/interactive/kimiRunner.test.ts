@@ -1027,6 +1027,52 @@ test("Kimi accepts assistant chunks without messageId on every turn", async () =
   runner.dispose();
 });
 
+test("Kimi output state retires old ids across turns and resets plan and tool projections", async () => {
+  const fake = new FakeKimi();
+  const { runner } = createRunner(fake);
+  await runner.start();
+  const send = (update: Record<string, unknown>) => fake.send({
+    jsonrpc: "2.0", method: "session/update", params: { sessionId: SESSION_ID, update },
+  });
+  let turn = 0;
+  fake.finishPrompt = (message) => {
+    turn += 1;
+    if (turn === 1) {
+      send({ sessionUpdate: "agent_message_chunk", messageId: "old-message", content: { type: "text", text: "old" } });
+      send({ sessionUpdate: "tool_call", toolCallId: "old-tool", title: "Write", rawInput: { path: "old" } });
+    } else {
+      send({ sessionUpdate: "agent_message_chunk", messageId: "old-message", content: { type: "text", text: "stale" } });
+      send({ sessionUpdate: "agent_message_chunk", messageId: "new-message", content: { type: "text", text: "fresh" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "old-tool", content: { type: "text", text: "stale tool" } });
+      send({ sessionUpdate: "tool_call", toolCallId: "new-tool", title: "Write", status: "failed", rawInput: { path: "new" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "new-tool", status: "failed", content: { type: "text", text: "part" } });
+      send({ sessionUpdate: "tool_call_update", toolCallId: "new-tool", status: "failed", content: { type: "text", text: "partial" } });
+    }
+    send({ sessionUpdate: "plan", entries: [{ content: "same plan", status: "pending" }] });
+    send({ sessionUpdate: "plan", entries: [{ content: "same plan", status: "pending" }] });
+    fake.send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  };
+  const first: string[] = [];
+  const second: string[] = [];
+  const firstPlans: unknown[] = [];
+  const secondPlans: unknown[] = [];
+  await runner.prompt("first", {
+    onAssistantDelta: (text) => first.push(text),
+    onTrace: (text) => first.push(text),
+    onTaskListUpdate: (items) => firstPlans.push(items),
+  });
+  await runner.prompt("second", {
+    onAssistantDelta: (text) => second.push(text),
+    onTrace: (text) => second.push(text),
+    onTaskListUpdate: (items) => secondPlans.push(items),
+  });
+  assert.deepEqual(first, ["old", "tool Write"]);
+  assert.deepEqual(second, ["fresh", "tool Write", "tool Write\npart", "tool Write\npartial"]);
+  assert.equal(firstPlans.length, 1);
+  assert.equal(secondPlans.length, 1);
+  runner.dispose();
+});
+
 test("Kimi replay coalesces missing-message-id chunks without merging turns", async () => {
   const fake = new FakeKimi();
   let turn = 0;

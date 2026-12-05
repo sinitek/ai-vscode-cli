@@ -6,7 +6,7 @@ import {
 } from "../../loopplusclonereview";
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 
 function input(count = 3) {
   const events = Array.from({ length: count }, (_, index) => ({ eventId: `event-${index + 1}`, subtaskId: `task-${index + 1}`, attemptId: "a1" }));
@@ -85,7 +85,7 @@ test("requires matching parent, run, snapshot, event, subtask and attempt; sanit
 test("verified policy ratings bind each criterion to its own frozen evidence and preserve priority", () => {
   const sample = input(1);
   const material = sample.snapshot.materials[0];
-  material.criteria = [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, "maintainability"].map(text => ({ id: text.replace(/ /gu, "-"), text }));
+  material.criteria = [...getLoopPlusDefaultAcceptanceCheckNames(2), "maintainability"].map(text => ({ id: text.replace(/ /gu, "-"), text }));
   const request = freezeCloneReviewRequest(sample)!;
   const checks = material.criteria.map(({ id }) => {
     const defs = cloneReviewDefinitions(id, 2);
@@ -118,19 +118,20 @@ test("verified policy ratings bind each criterion to its own frozen evidence and
   }
 });
 
-test("formal receipts use the ordinary V1/V2/V3 personal report, frozen criteria and repeated-failure rules", () => {
+test("formal receipts use the ordinary V1/V2/V3/V4 personal report, frozen criteria and repeated-failure rules", () => {
   const request = freezeCloneReviewRequest(input(1))!;
   const material = request.snapshot.materials[0];
   const event = material.event;
-  const parse = (report: unknown, version: 1 | 2 | 3 = 3, prior = 0, selected = false) => parseCloneReviewReceipts(request,
+  const parse = (report: unknown, version: 1 | 2 | 3 | 4 = 3, prior = 0, selected = false) => parseCloneReviewReceipts(request,
     [{ ...material, reportPolicyVersion: version, priorAcceptanceFailures: prior,
       criteria: selected ? [...material.criteria, { id: "maintainability", text: "检查可维护性" }] : material.criteria }],
     JSON.stringify([{ ...event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot.id, report }]))?.[0].report;
-  const checks = loopPlusAcceptanceChecksFixture();
+  const checks = loopPlusAcceptanceChecksFixture({}, 3);
   const pass = { reviewEventId: event.eventId, acceptance: "passed", reason: "交付与说明均已核对", checks, acceptancePlanResults: [] };
-  const fail = { ...pass, acceptance: "failed", checks: loopPlusAcceptanceChecksFixture({ contracts: { passed: false, detail: "缺少必要的接口验证记录。" } }),
+  const fail = { ...pass, acceptance: "failed", checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "缺少必要的接口验证记录。" } }, 3),
     repairGuidance: "补齐接口验证并交付复验记录。" };
   assert.equal(parse(pass)?.acceptance, "passed");
+  assert.equal(parse({ ...pass, checks: loopPlusAcceptanceChecksFixture() }, 4)?.acceptance, "passed");
   assert.equal(parse(pass, 2), undefined);
   const legacyChecks = checks.map(check => ({ ...check, criteria: cloneReviewDefinitions(check.name.replace(/ /gu, "-"), 2)
     .map(({ id, priority }) => ({ id, priority, passed: true, detail: "旧批次证据" })) }));
@@ -146,6 +147,6 @@ test("formal receipts use the ordinary V1/V2/V3 personal report, frozen criteria
   assert.equal(parse({ ...fail, repairAnalysis: { requirementGap: "字段缺失", failedApproach: "只改了文案", verification: "运行契约测试核对返回值" } }, 3, 1)?.acceptance, "failed");
   assert.equal(parse(pass, 3, 0, true), undefined);
   const criterion = { key: "maintainability", passed: true, reason: "维护成本已核对",
-    criteria: cloneReviewDefinitions("maintainability").map(({ id, priority }) => ({ id, priority, passed: true, detail: "已核对本项交付" })) };
+    criteria: cloneReviewDefinitions("maintainability", 3).map(({ id, priority }) => ({ id, priority, passed: true, detail: "已核对本项交付" })) };
   assert.equal(parse({ ...pass, acceptancePlanResults: [criterion] }, 3, 0, true)?.acceptancePlanResults?.[0].key, criterion.key);
 });

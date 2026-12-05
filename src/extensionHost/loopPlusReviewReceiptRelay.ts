@@ -1,16 +1,20 @@
 import { execFile } from "node:child_process";
 import { findNodeAtLocation, parseTree } from "jsonc-parser";
 import { diagnoseLoopPlusJsonFormat } from "../loopPlusJsonFormat";
+import { buildCloneReviewPrompt } from "./loopPlusReviewPrompt";
 import { CLONE_REVIEW_OUTPUT_MAX_BYTES, receiptValidationReasons, type CloneReviewEvent, type CloneReviewMaterial,
   type FrozenCloneReviewRequest, type ReceiptValidationReason } from "../loopplusclonereview";
 import type { ReceiptBuildResult, ReceiptIssue } from "./loopPlusReviewReceiptHelper";
 
 export type ReviewReceiptSlot = {
   request: FrozenCloneReviewRequest; eventIds: readonly string[]; current: () => boolean;
+  onEvidenceRequested?: (eventId: string) => void;
   onCheckingReceipt?: (event: CloneReviewEvent) => void;
-  onReceiptDiagnostic?: (eventId: string, reason: ReceiptValidationReason | "receipt-repair-exhausted", attempt: 0, issue?: ReceiptIssue) => void;
+  onReceiptDiagnostic?: (eventId: string, reason: ReceiptValidationReason | "receipt-repair-requested" | "receipt-repair-succeeded" | "receipt-repair-exhausted",
+    attempt: 0 | 1, issue?: ReceiptIssue) => void;
 };
-type Submission = { input: string } | ReceiptIssue;
+export type ReviewAsk = (prompt: string, reportCount?: number, eventIds?: readonly string[]) => Promise<string>;
+type Submission = { input: string; bound?: boolean } | ReceiptIssue;
 
 function receiptSubmissions(answer: string, materials: readonly CloneReviewMaterial[]): Map<string, Submission> {
   const entries = new Map<string, Submission>();
@@ -22,7 +26,7 @@ function receiptSubmissions(answer: string, materials: readonly CloneReviewMater
   for (const line of answer.split(/\r?\n/u)) {
     const header = /^buildReceipt(?:\s+(\S+))?\s*$/u.exec(line.trim());
     if (header || line.trim() === "endReceipt") {
-      if (id) put(id, header ? { reason: "receipt-count" } : { input: lines.join("\n") });
+      if (id) put(id, header ? { reason: "receipt-count" } : { input: lines.join("\n"), bound: true });
       framed = true;
       id = header?.[1];
       lines = [];
@@ -39,7 +43,7 @@ function receiptSubmissions(answer: string, materials: readonly CloneReviewMater
     const rows = Array.isArray(decoded) ? decoded : [decoded];
     for (const row of rows) {
       const eventId = row?.eventId ?? row?.report?.reviewEventId ?? row?.reviewEventId;
-      if (eventId !== undefined) put(eventId, { input: JSON.stringify(row) });
+      if (eventId !== undefined) put(eventId, { input: JSON.stringify(row), bound: true });
       else if (materials.length === 1 && rows.length === 1) put(materials[0].event.eventId, { input: JSON.stringify(row) });
     }
     if (!entries.size && materials.length === 1 && rows.length === 1) put(materials[0].event.eventId, { reason: "receipt-identity" });
@@ -59,7 +63,7 @@ function receiptSubmissions(answer: string, materials: readonly CloneReviewMater
           ?? findNodeAtLocation(row, ["reviewEventId"])?.value;
         if (!expected.has(id)) continue;
         const input = answer.slice(row.offset, row.offset + row.length);
-        try { JSON.parse(input); put(id, { input }); } catch { put(id, invalid); }
+        try { JSON.parse(input); put(id, { input, bound: true }); } catch { put(id, invalid); }
       }
     } catch { /* Unreadable nesting leaves each unbound event eligible for independent fallback. */ }
     for (const id of expected) if (!entries.has(id)) put(id, invalid);
@@ -88,7 +92,18 @@ async function runReceiptScript(request: FrozenCloneReviewRequest, material: Clo
   }).catch(() => ({ reason: "receipt-helper-failed" as const }));
 }
 
-export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: string): Promise<string> {
+async function buildSubmission(request: FrozenCloneReviewRequest, material: CloneReviewMaterial, submission?: Submission): Promise<ReceiptBuildResult> {
+  if (!submission) return { reason: "receipt-count" };
+  if ("reason" in submission) return submission;
+  const result = await runReceiptScript(request, material, submission.input);
+  if ("reason" in result && result.reason === "receipt-evidence" && material.reportPolicyVersion) {
+    return { ...result, evidenceGaps: ["reviewer-inconclusive", ...material.evidence.filter(item =>
+      item.id.includes("unavailable") || item.id === "reported-source-limit").map(item => item.id)] };
+  }
+  return result;
+}
+
+export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: string, correct?: ReviewAsk): Promise<string> {
   const { request } = slot;
   const checkCurrent = () => { if (request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效"); };
   checkCurrent();
@@ -97,31 +112,69 @@ export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: st
     || materials.some(({ event }) => !request.events.some(bound => bound.eventId === event.eventId
       && bound.attemptId === event.attemptId && bound.subtaskId === event.subtaskId))) throw new Error("本轮验收已失效");
   const submissions = receiptSubmissions(answer, materials);
-  const receipts: string[] = [];
+  const receipts = new Map<string, string>();
+  const corrections: { material: CloneReviewMaterial; issue: ReceiptIssue; draft: string }[] = [];
+  const note = slot.onReceiptDiagnostic;
+  const fallback = (event: CloneReviewEvent, reason: ReceiptValidationReason | "receipt-repair-exhausted") => {
+    receipts.set(event.eventId, JSON.stringify({ parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId,
+      snapshotId: request.snapshot.id, ...event, verdict: "inconclusive", checks: [], reason }));
+  };
   for (const material of materials) {
     checkCurrent();
     slot.onCheckingReceipt?.(material.event);
     const { eventId } = material.event;
-    const build = (submission?: Submission): ReceiptBuildResult | Promise<ReceiptBuildResult> => {
-      if (!submission) return { reason: "receipt-count" };
-      if ("reason" in submission) return submission;
-      return runReceiptScript(request, material, submission.input);
-    };
     const submitted = submissions.get(eventId);
-    let result = await build(submitted);
+    const result = await buildSubmission(request, material, submitted);
     checkCurrent();
-    if ("reason" in result) {
-      const note = slot.onReceiptDiagnostic;
-      note?.(eventId, result.reason, 0, result);
-      // A malformed item falls back independently without another reviewer request.
-      checkCurrent();
-      note?.(eventId, "receipt-repair-exhausted", 0);
-      receipts.push(JSON.stringify({ parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot.id,
-        ...material.event, verdict: "inconclusive", checks: [], reason: "receipt-repair-exhausted" }));
+    if ("json" in result) {
+      receipts.set(eventId, result.json);
       continue;
     }
-    receipts.push(result.json);
+    note?.(eventId, result.reason, 0, result);
+    if (correct && material.reportPolicyVersion && submitted && "input" in submitted && submitted.bound
+      && (result.reason === "receipt-fields" || result.reason === "receipt-json" || result.reason === "receipt-report")) {
+      corrections.push({ material, issue: result, draft: submitted.input });
+    } else {
+      fallback(material.event, result.reason);
+    }
+  }
+  if (correct && corrections.length) {
+    checkCurrent();
+    const affected = corrections.map(item => item.material);
+    const problems = corrections.map(({ material, issue, draft }) => ({
+      eventId: material.event.eventId, ...issue, ...(Buffer.byteLength(draft) <= 16 * 1024 && { previousReceipt: draft }),
+    }));
+    const prompt = ["本轮补正验收回执。按下列校验反馈和原冻结证据，逐事件重新提交完整 buildReceipt 段。previousReceipt 是待复核的旧答复。",
+      JSON.stringify(problems), buildCloneReviewPrompt(request, affected)].join("\n");
+    for (const { event } of affected) note?.(event.eventId, "receipt-repair-requested", 1);
+    let revised: Map<string, Submission> | undefined;
+    try {
+      revised = receiptSubmissions(await correct(prompt, affected.length, affected.map(item => item.event.eventId)), affected);
+    } catch {
+      checkCurrent();
+    }
+    for (const material of affected) {
+      checkCurrent();
+      const { eventId } = material.event;
+      const submission = revised?.get(eventId);
+      // Corrections must explicitly identify their event, including singleton replies.
+      const result = !revised ? { reason: "receipt-repair-provider-failed" as const }
+        : submission && "input" in submission && !submission.bound ? { reason: "receipt-identity" as const }
+        : await buildSubmission(request, material, submission);
+      checkCurrent();
+      if ("json" in result) {
+        receipts.set(eventId, result.json);
+        note?.(eventId, "receipt-repair-succeeded", 1);
+      } else {
+        note?.(eventId, result.reason, 1, result);
+        if (result.reason === "receipt-evidence") fallback(material.event, result.reason);
+        else {
+          note?.(eventId, "receipt-repair-exhausted", 1);
+          fallback(material.event, "receipt-repair-exhausted");
+        }
+      }
+    }
   }
   checkCurrent();
-  return "[" + receipts.join(",") + "]";
+  return "[" + materials.map(({ event }) => receipts.get(event.eventId)).join(",") + "]";
 }

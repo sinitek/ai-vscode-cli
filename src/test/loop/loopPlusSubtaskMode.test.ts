@@ -27,14 +27,17 @@ import {
   getSelectedLoopFrontendThinkingFromStore,
   getSelectedLoopFullstackCliFromStore,
   getSelectedLoopFullstackThinkingFromStore,
+  getSelectedLoopSubtaskCliFromStore,
   loadModelStore,
   loopFullstackRoleNeedsSeed,
   markLoopFullstackRoleSeededInStore,
   renameCliModelInStore,
   selectCliLoopModelInStore,
   selectCliModelInStore,
+  selectLoopFrontendCliInStore,
   selectLoopFrontendModelInStore,
   selectLoopFullstackCliInStore,
+  selectLoopSubtaskCliInStore,
   selectLoopSubtaskModeInStore,
   setLoopRoleExplicitModelInStore,
   setSelectedLoopFrontendThinkingInStore,
@@ -43,6 +46,70 @@ import {
 } from "../../modelSelectionStore";
 import { isThinkingMode } from "../../promptRunState";
 import { resolveLoopPlusRoleExecution } from "../../subtaskCliRoute";
+
+const roleCliCases = [
+  { role: "subtask", field: "selectedLoopSubtaskCliByConfigId", get: getSelectedLoopSubtaskCliFromStore, set: selectLoopSubtaskCliInStore },
+  { role: "frontend", field: "selectedLoopFrontendCliByConfigId", get: getSelectedLoopFrontendCliFromStore, set: selectLoopFrontendCliInStore },
+  { role: "fullstack", field: "selectedLoopFullstackCliByConfigId", get: getSelectedLoopFullstackCliFromStore, set: selectLoopFullstackCliInStore },
+] as const;
+
+for (const { role, field, get, set } of roleCliCases) {
+  test(`${role} CLI Facade updates only its role and exact profile key without mutating input`, () => {
+    const input = ensureCliModelStore({
+      selectedLoopSubtaskCliByConfigId: { profile: "codex", other: "grok" },
+      selectedLoopFrontendCliByConfigId: { profile: "claude", other: "opencode" },
+      selectedLoopFullstackCliByConfigId: { profile: "dsh", other: "kimi-code" },
+      selectedLoopFrontendThinkingByConfigId: { profile: { Model: "low" } },
+      selectedLoopFullstackThinkingByConfigId: { profile: { Model: "high" } },
+      loopRoleExplicitModelByConfigId: { profile: { frontend: "", fullstack: "Model" } },
+      loopFullstackRoleSeededByConfigId: { other: true },
+    });
+    const before = JSON.parse(JSON.stringify(input));
+    for (const cli of CLI_LIST) {
+      const updated = set(input, "profile", cli);
+      assert.notEqual(updated, input);
+      assert.deepEqual(updated, { ...before, [field]: { profile: cli, other: before[field].other } });
+      assert.equal(get(updated, "profile"), cli);
+      assert.deepEqual(ensureCliModelStore(JSON.parse(JSON.stringify(updated))), updated);
+    }
+    const spaced = set(input, " profile ", "grok");
+    assert.deepEqual(spaced, { ...before, [field]: { ...before[field], " profile ": "grok" } });
+    assert.equal(get(spaced, " profile "), "grok");
+    assert.equal(get(spaced, "PROFILE"), null);
+    const cleared = set(input, "profile", null);
+    assert.deepEqual(cleared, { ...before, [field]: { other: before[field].other } });
+    assert.equal(get(cleared, "profile"), null);
+    assert.deepEqual(set(cleared, "missing", null), cleared);
+    assert.deepEqual(input, before);
+  });
+
+  test(`${role} CLI Facade normalizes legacy data and tolerates missing fields or profiles`, () => {
+    const raw = {
+      [field]: { profile: " GROK ", invalid: "not-a-cli", "": "codex" },
+      lobsterThinkingByConfigId: { profile: { main: { Legacy: "high" } } },
+    };
+    const input = raw as unknown as import("../../modelSelectionStore").CliModelStore;
+    const before = JSON.parse(JSON.stringify(raw));
+    assert.equal(get(input, "profile"), "grok");
+    assert.equal(get(input, "invalid"), null);
+    for (const configId of [null, undefined, ""]) {
+      assert.equal(get(input, configId), null);
+      for (const cli of ["codex", null] as const) {
+        const updated = set(input, configId, cli);
+        assert.deepEqual(updated[field], { profile: "grok" });
+        assert.deepEqual(updated.loopThinkingByConfigId, { profile: { main: { Legacy: "high" } } });
+      }
+    }
+    for (const missing of [undefined, {} as import("../../modelSelectionStore").CliModelStore]) {
+      assert.equal(get(missing, "profile"), null);
+      assert.deepEqual(set(missing, "profile", "codex"), { ...ensureCliModelStore(), [field]: { profile: "codex" } });
+      assert.deepEqual(set(missing, "profile", null), ensureCliModelStore());
+    }
+    const cleared = set(input, "profile", null);
+    assert.deepEqual(cleared[field], {});
+    assert.deepEqual(raw, before);
+  });
+}
 
 const baseTask = {
   id: "task-1",

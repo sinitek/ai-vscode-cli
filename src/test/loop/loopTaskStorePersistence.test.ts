@@ -1205,9 +1205,9 @@ test("撤销验收及原因经过实际文件存储和冷加载后保留", () =>
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   scheduler.dispatch([{ subtaskId: "obsolete", attemptId: "old-1" }]);
   scheduler.finish({ subtaskId: "obsolete", attemptId: "old-1", outcome: "completed" });
-  const eventId = scheduler.prepareReviewBatch(4).items[0].eventId;
+  const { eventId, acceptancePolicyVersion } = scheduler.prepareReviewBatch(4).items[0];
   assert.equal(scheduler.submitReviewBatch([eventId], [{
-    eventId, acceptance: "cancelled", acceptancePolicyVersion: 3, reason: "用户取消旧需求",
+    eventId, acceptance: "cancelled", acceptancePolicyVersion, reason: "用户取消旧需求",
   }]).ok, true);
   const task = { ...createTask(), schedulingMode: "event_driven" as const, loopPlus: scheduler.snapshot() };
   store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });

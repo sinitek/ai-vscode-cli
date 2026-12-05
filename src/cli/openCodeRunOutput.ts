@@ -425,11 +425,18 @@ export function parseOpenCodeVisibleStreamEvents(
   return [];
 }
 
-function parseOpenCodeJsonOutput(stdout: string): {
+type OpenCodeOutputSource = "raw" | "ansi" | "export";
+
+type OpenCodeJsonOutput = {
   finalText: string | null;
   ansiFallbackText: string | null;
   errorText: string | null;
   hasStructuredFinalAnswer: boolean;
+};
+
+function createOpenCodeRecordAccumulator(): {
+  consume: (record: Record<string, unknown>, source: OpenCodeOutputSource) => void;
+  finish: () => OpenCodeJsonOutput;
 } {
   const chunks: string[] = [];
   const errors: string[] = [];
@@ -440,26 +447,21 @@ function parseOpenCodeJsonOutput(stdout: string): {
   let sawCompletedTextWithoutMessageId = false;
   let sawTool = false;
   let sawToolCallFinish = false;
-  for (const line of stdout.split(/\r?\n/u)) {
-    const trimmed = line.trim();
-    const jsonLine = trimmed.includes("\x1b") ? stripAnsi(trimmed).trim() : trimmed;
-    if (!jsonLine.startsWith("{")) {
-      continue;
-    }
-    try {
-      const record = JSON.parse(jsonLine) as Record<string, unknown>;
-      const isRawJsonLine = jsonLine === trimmed;
-      if (isRawJsonLine) {
+
+  return {
+    consume: (record, source) => {
+      if (source === "raw") {
         collectOpenCodeJsonError(record, errors);
       }
       const recordChunks = collectOpenCodeJsonText(record);
-      if (!isRawJsonLine) {
+      if (source === "ansi") {
         if (recordChunks.length > 0) {
           ansiFallbackChunks ??= [...chunks];
           ansiFallbackChunks.push(...recordChunks);
         }
-        continue;
+        return;
       }
+
       chunks.push(...recordChunks);
       ansiFallbackChunks?.push(...recordChunks);
       const messageId = readOpenCodeMessageId(record);
@@ -487,26 +489,44 @@ function parseOpenCodeJsonOutput(stdout: string): {
       if (stepFinishReason === "stop" && messageId) {
         structuredFinalMessageIds.add(messageId);
       }
+    },
+    finish: () => {
+      const finalText = extractAssistantTextWithoutThinkingBlocks(chunks.join("")).trim();
+      const hasScopedStructuredFinalAnswer = Array.from(structuredFinalMessageIds)
+        .some((messageId) => assistantTextMessageIds.has(messageId));
+      const hasConflictingStop = Array.from(structuredFinalMessageIds)
+        .some((messageId) => !completedTextMessageIds.has(messageId));
+      const hasCompletedTextFinalAnswer = (
+        completedTextMessageIds.size > 0 || sawCompletedTextWithoutMessageId
+      ) && !sawTool && !sawToolCallFinish && !hasConflictingStop;
+      return {
+        finalText: finalText || null,
+        ansiFallbackText: !finalText && ansiFallbackChunks
+          ? extractAssistantTextWithoutThinkingBlocks(ansiFallbackChunks.join("")).trim() || null
+          : null,
+        errorText: errors.join("\n").trim() || null,
+        hasStructuredFinalAnswer: hasScopedStructuredFinalAnswer || hasCompletedTextFinalAnswer,
+      };
+    },
+  };
+}
+
+function parseOpenCodeJsonOutput(stdout: string): OpenCodeJsonOutput {
+  const accumulator = createOpenCodeRecordAccumulator();
+  for (const line of stdout.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    const jsonLine = trimmed.includes("\x1b") ? stripAnsi(trimmed).trim() : trimmed;
+    if (!jsonLine.startsWith("{")) {
+      continue;
+    }
+    try {
+      const record = JSON.parse(jsonLine) as Record<string, unknown>;
+      accumulator.consume(record, jsonLine === trimmed ? "raw" : "ansi");
     } catch {
       // Ignore non-JSON progress lines in default output.
     }
   }
-  const finalText = extractAssistantTextWithoutThinkingBlocks(chunks.join("")).trim();
-  const hasScopedStructuredFinalAnswer = Array.from(structuredFinalMessageIds)
-    .some((messageId) => assistantTextMessageIds.has(messageId));
-  const hasConflictingStop = Array.from(structuredFinalMessageIds)
-    .some((messageId) => !completedTextMessageIds.has(messageId));
-  const hasCompletedTextFinalAnswer = (
-    completedTextMessageIds.size > 0 || sawCompletedTextWithoutMessageId
-  ) && !sawTool && !sawToolCallFinish && !hasConflictingStop;
-  return {
-    finalText: finalText || null,
-    ansiFallbackText: !finalText && ansiFallbackChunks
-      ? extractAssistantTextWithoutThinkingBlocks(ansiFallbackChunks.join("")).trim() || null
-      : null,
-    errorText: errors.join("\n").trim() || null,
-    hasStructuredFinalAnswer: hasScopedStructuredFinalAnswer || hasCompletedTextFinalAnswer,
-  };
+  return accumulator.finish();
 }
 
 function collectOpenCodeJsonActivity(value: unknown, activity: OpenCodeStreamActivity): void {
@@ -887,58 +907,81 @@ function isOpenCodeExportStopAnswer(message: unknown): boolean {
 function selectOpenCodeExportAssistantMessages(
   messages: readonly unknown[],
   messageIds: readonly string[],
-): unknown[] {
-  const assistantMessages = messages.filter((message) => isOpenCodeExportAssistantMessage(message));
+): unknown | null {
   if (messageIds.length === 0) {
-    return assistantMessages.length === 1 ? assistantMessages : [];
+    let onlyAssistant: unknown = null;
+    for (const message of messages) {
+      if (!isOpenCodeExportAssistantMessage(message)) {
+        continue;
+      }
+      if (onlyAssistant !== null) {
+        return null;
+      }
+      onlyAssistant = message;
+    }
+    return onlyAssistant;
   }
+
   const knownMessageIds = new Set(messageIds);
-  const indexById = new Map<string, number>();
-  assistantMessages.forEach((message, index) => {
-    const messageId = readOpenCodeExportMessageId(message);
-    if (messageId) {
-      indexById.set(messageId, index);
-    }
-  });
+  let assistantCount = 0;
+  let onlyAssistant: unknown = null;
   let lastKnownIndex = -1;
-  for (const messageId of messageIds) {
-    const index = indexById.get(messageId);
-    if (index !== undefined && index > lastKnownIndex) {
-      lastKnownIndex = index;
+  let assistantIndex = 0;
+  for (const message of messages) {
+    if (!isOpenCodeExportAssistantMessage(message)) {
+      continue;
     }
+    assistantCount += 1;
+    onlyAssistant = message;
+    const messageId = readOpenCodeExportMessageId(message);
+    if (messageId && knownMessageIds.has(messageId)) {
+      lastKnownIndex = assistantIndex;
+    }
+    assistantIndex += 1;
   }
   if (lastKnownIndex < 0) {
-    return assistantMessages.length === 1 ? assistantMessages : [];
+    return assistantCount === 1 ? onlyAssistant : null;
   }
-  const knownStopAnswers = assistantMessages.filter((message) => {
+  let lastKnownStopAnswer: unknown | null = null;
+  let laterStopAnswer: unknown | null = null;
+  assistantIndex = 0;
+  for (const message of messages) {
+    if (!isOpenCodeExportAssistantMessage(message)) {
+      continue;
+    }
     const messageId = readOpenCodeExportMessageId(message);
-    return Boolean(messageId && knownMessageIds.has(messageId) && isOpenCodeExportStopAnswer(message));
-  });
-  if (knownStopAnswers.length > 0) {
-    return [knownStopAnswers[knownStopAnswers.length - 1]];
+    const isKnownMessage = Boolean(messageId && knownMessageIds.has(messageId));
+    if (isKnownMessage && isOpenCodeExportStopAnswer(message)) {
+      lastKnownStopAnswer = message;
+    }
+    if (
+      lastKnownStopAnswer === null
+      && laterStopAnswer === null
+      && !isKnownMessage
+      && assistantIndex > lastKnownIndex
+      && isOpenCodeExportStopAnswer(message)
+    ) {
+      laterStopAnswer = message;
+    }
+    assistantIndex += 1;
   }
-  const laterStopAnswer = assistantMessages.slice(lastKnownIndex + 1).find((message) => isOpenCodeExportStopAnswer(message));
-  return laterStopAnswer ? [laterStopAnswer] : [];
+  return lastKnownStopAnswer ?? laterStopAnswer;
 }
 
-function openCodeExportDocumentToJsonl(
+function consumeOpenCodeExportDocument(
   document: Record<string, unknown>,
   messageIds: readonly string[] = [],
-): string {
+  accumulator: ReturnType<typeof createOpenCodeRecordAccumulator>,
+): void {
   const messages = Array.isArray(document.messages) ? document.messages : [];
-  const selectedMessages = selectOpenCodeExportAssistantMessages(messages, messageIds);
-  const lines: string[] = [];
-  for (const message of selectedMessages) {
+  const selectedMessage = selectOpenCodeExportAssistantMessages(messages, messageIds);
+  if (selectedMessage) {
+    const message = selectedMessage;
     if (!message || typeof message !== "object") {
-      continue;
+      return;
     }
     const record = message as Record<string, unknown>;
-    const info = record.info && typeof record.info === "object" && !Array.isArray(record.info)
-      ? record.info as Record<string, unknown>
-      : {};
-    if ((readStringProperty(info, ["role"]) ?? "").toLowerCase() !== "assistant") {
-      continue;
-    }
+    const info = readOpenCodeExportInfo(record) ?? {};
     const messageId = readStringProperty(info, ["id", "messageID", "messageId"]);
     const sessionId = readStringProperty(info, ["sessionID", "sessionId"]);
     const parts = Array.isArray(record.parts) ? record.parts : [];
@@ -968,7 +1011,7 @@ function openCodeExportDocumentToJsonl(
       if (eventType === "step_finish" && (readStringProperty(partRecord, ["reason"]) ?? "").toLowerCase() === "stop") {
         sawStop = true;
       }
-      lines.push(JSON.stringify({
+      accumulator.consume({
         type: eventType,
         sessionID: partSessionId,
         part: {
@@ -976,10 +1019,10 @@ function openCodeExportDocumentToJsonl(
           messageID: partMessageId,
           sessionID: partSessionId,
         },
-      }));
+      }, "export");
     }
     if (!sawStop && (readStringProperty(info, ["finish"]) ?? "").toLowerCase() === "stop" && messageId) {
-      lines.push(JSON.stringify({
+      accumulator.consume({
         type: "step_finish",
         sessionID: sessionId,
         part: {
@@ -988,10 +1031,9 @@ function openCodeExportDocumentToJsonl(
           messageID: messageId,
           sessionID: sessionId,
         },
-      }));
+      }, "export");
     }
   }
-  return lines.join("\n");
 }
 
 export function parseOpenCodeExportStdout(
@@ -1002,12 +1044,13 @@ export function parseOpenCodeExportStdout(
   if (!document) {
     return null;
   }
-  return parseOpenCodeRunOutput(openCodeExportDocumentToJsonl(document, messageIds), "");
+  const accumulator = createOpenCodeRecordAccumulator();
+  consumeOpenCodeExportDocument(document, messageIds, accumulator);
+  return buildOpenCodeRunOutput(accumulator.finish(), "");
 }
 
-export function parseOpenCodeRunOutput(stdout: string, stderr: string): OpenCodeRunOutput {
-  const jsonOutput = parseOpenCodeJsonOutput(stdout);
-  const finalText = jsonOutput.finalText ?? parseOpenCodePlainOutput(stdout, jsonOutput.ansiFallbackText);
+function buildOpenCodeRunOutput(jsonOutput: OpenCodeJsonOutput, stderr: string, stdout?: string): OpenCodeRunOutput {
+  const finalText = jsonOutput.finalText ?? (stdout === undefined ? null : parseOpenCodePlainOutput(stdout, jsonOutput.ansiFallbackText));
   const stderrErrorText = cleanOpenCodeStatusOutput(stderr);
   const printLogErrorText = finalText ? null : extractOpenCodePrintLogErrorText(stderr);
   const statusText = stripAnsi(stderr)
@@ -1023,6 +1066,10 @@ export function parseOpenCodeRunOutput(stdout: string, stderr: string): OpenCode
     statusText: statusText || null,
     hasStructuredFinalAnswer: jsonOutput.hasStructuredFinalAnswer,
   };
+}
+
+export function parseOpenCodeRunOutput(stdout: string, stderr: string): OpenCodeRunOutput {
+  return buildOpenCodeRunOutput(parseOpenCodeJsonOutput(stdout), stderr, stdout);
 }
 
 export function buildOpenCodeRunFailureMessage(

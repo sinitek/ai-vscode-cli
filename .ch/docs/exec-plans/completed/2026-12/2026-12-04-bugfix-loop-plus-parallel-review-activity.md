@@ -2,7 +2,7 @@
 
 - 日期：2026-12-04
 - 类型：bugfix
-- 关联计划：`.ch/docs/exec-plans/active/2026-12-04-feature-loop-plus-review-batch-queue.md`（共同背景为主任务 `parallel_review` 决策触发 reviewer；本计划修复其准入延迟和活动态投影）
+- 关联计划：`.ch/docs/exec-plans/completed/2026-12/2026-12-04-feature-loop-plus-review-batch-queue.md`（共同背景为主任务 `parallel_review` 决策触发 reviewer；本计划修复其准入延迟和活动态投影）
 - 状态：completed
 - 负责人：Codex
 - owner：Codex

@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `.ch/docs/MEMORY.md` | `active` | `stale` | 2026-07-18 | 2026-11-12T03:15:19+00:00 | ~19 | 这个文件定义：**信息第一次出现时写到哪里，什么时候上提，什么时候清理。** |
 | `.ch/docs/memory/ACTIVE_RISKS.md` | `active` | `starter` | template-fill-when-adopted | 2026-05-21T02:07:45+00:00 | ~15 | starter placeholder |
-| `.ch/docs/memory/EVENT_MEMORY.md` | `active` | `starter` | 2026-10-24 | 2026-12-03T03:01:55+00:00 | ~18 | starter placeholder |
+| `.ch/docs/memory/EVENT_MEMORY.md` | `active` | `starter` | 2026-12-05 | 2026-12-05T03:09:13+00:00 | ~18 | starter placeholder |
 | `.ch/docs/memory/LESSONS_LEARNED.md` | `active` | `starter` | template-fill-when-adopted | 2026-05-21T02:07:45+00:00 | ~14 | starter placeholder |
 | `.ch/docs/memory/PENDING_ITEMS.md` | `active` | `starter` | template-fill-when-adopted | 2026-05-21T02:07:45+00:00 | ~14 | starter placeholder |
 | `.ch/docs/memory/PROJECT_CONTEXT.md` | `active` | `starter` | template-fill-when-adopted | 2026-05-21T02:07:45+00:00 | ~15 | starter placeholder |

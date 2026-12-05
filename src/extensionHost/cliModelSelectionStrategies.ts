@@ -183,49 +183,48 @@ function createGrokCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps
   };
 }
 
-function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
-  function resolveStoreConfigKey(configId: string | null | undefined): string {
-    return configId ?? deps.resolveDefaultDshStoreKey?.() ?? UNCONFIGURED_DSH_STORE_KEY;
-  }
+type ProfileModelList = { models: string[]; labels: Record<string, string> };
 
-  function configuredModels(configId: string | null | undefined): DshConfigModels | undefined {
-    return deps.getDshConfigModels?.(configId);
+type ProfileModelSelectionOptions = {
+  getModels: (configId: string | null | undefined) => ProfileModelList | undefined;
+  resolveModel: (models: ProfileModelList | undefined, model: string | null) => string | null;
+  resolveDefaultStoreKey: () => string | undefined;
+  unconfiguredStoreKey: string;
+  getModelDisplayName: (models: ProfileModelList | undefined, model: string) => string | null;
+};
+
+function createProfileModelSelectionStrategy(options: ProfileModelSelectionOptions): CliModelSelectionStrategy {
+  function resolveStoreConfigKey(configId: string | null | undefined): string {
+    return configId ?? options.resolveDefaultStoreKey() ?? options.unconfiguredStoreKey;
   }
 
   function getSelectedModel(store: CliModelStore, configId: string | null): string | null {
     const storedModel = store.selectedByConfigId?.[resolveStoreConfigKey(configId)];
-    const selectedModel = typeof storedModel === "string" ? storedModel : null;
-    return resolveDshConfigModel(configuredModels(configId), selectedModel);
+    return options.resolveModel(options.getModels(configId), typeof storedModel === "string" ? storedModel : null);
   }
 
   return {
     getSelectedModel,
     getSelectedLoopModel(store, role, configId) {
       const storedRoleModel = store.selectedLoopByConfigId?.[resolveStoreConfigKey(configId)]?.[role];
-      return resolveDshConfigModel(
-        configuredModels(configId),
-        storedRoleModel ?? getSelectedModel(store, configId),
-      );
+      return options.resolveModel(options.getModels(configId), storedRoleModel ?? getSelectedModel(store, configId));
     },
     getModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
+      return [...(options.getModels(configId)?.models ?? [])];
     },
     getManagedModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
+      return [...(options.getModels(configId)?.models ?? [])];
     },
     selectModel(store, model, configId) {
-      const resolved = resolveDshConfigModel(configuredModels(configId), model);
+      const resolved = options.resolveModel(options.getModels(configId), model);
       const storeKey = resolveStoreConfigKey(configId);
       return {
         ...store,
-        selectedByConfigId: {
-          ...store.selectedByConfigId,
-          [storeKey]: resolved ?? "",
-        },
+        selectedByConfigId: { ...store.selectedByConfigId, [storeKey]: resolved ?? "" },
       };
     },
     selectLoopModel(store, role, model, configId) {
-      const resolved = resolveDshConfigModel(configuredModels(configId), model);
+      const resolved = options.resolveModel(options.getModels(configId), model);
       const storeKey = resolveStoreConfigKey(configId);
       const selection = { ...store.selectedLoopByConfigId[storeKey] };
       if (resolved) {
@@ -235,10 +234,7 @@ function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps)
       }
       return {
         ...store,
-        selectedLoopByConfigId: {
-          ...store.selectedLoopByConfigId,
-          [storeKey]: selection,
-        },
+        selectedLoopByConfigId: { ...store.selectedLoopByConfigId, [storeKey]: selection },
       };
     },
     resolveStoreConfigKey,
@@ -246,82 +242,45 @@ function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps)
       if (!model) {
         return model;
       }
-      const config = configuredModels(configId);
+      return options.getModelDisplayName(options.getModels(configId), model);
+    },
+  };
+}
+
+function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
+  return createProfileModelSelectionStrategy({
+    getModels: (configId) => deps.getDshConfigModels?.(configId),
+    resolveModel: (models, model) => resolveDshConfigModel(models as DshConfigModels | undefined, model),
+    resolveDefaultStoreKey: () => deps.resolveDefaultDshStoreKey?.(),
+    unconfiguredStoreKey: UNCONFIGURED_DSH_STORE_KEY,
+    getModelDisplayName(models, model) {
+      const config = models as DshConfigModels | undefined;
       if (!config || config.error || !config.models.includes(model)) {
         return null;
       }
       return config.labels[model] ?? model;
     },
-  };
+  });
 }
 
 function createKimiCodeCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
-  function resolveStoreConfigKey(configId: string | null | undefined): string {
-    return configId ?? deps.resolveDefaultKimiCodeStoreKey?.() ?? UNCONFIGURED_KIMI_CODE_STORE_KEY;
-  }
+  return createProfileModelSelectionStrategy({
+    getModels: (configId) => deps.getKimiCodeConfigModels?.(configId),
+    resolveModel: (models, model) => resolveKimiCodeConfigModel(models as KimiCodeConfigModels | undefined, model),
+    resolveDefaultStoreKey: () => deps.resolveDefaultKimiCodeStoreKey?.(),
+    unconfiguredStoreKey: UNCONFIGURED_KIMI_CODE_STORE_KEY,
+    getModelDisplayName: (models, model) => models?.labels[model] ?? model,
+  });
+}
 
-  function configuredModels(configId: string | null | undefined): KimiCodeConfigModels | undefined {
-    return deps.getKimiCodeConfigModels?.(configId);
-  }
-
-  function getSelectedModel(store: CliModelStore, configId: string | null): string | null {
-    const storedModel = store.selectedByConfigId?.[resolveStoreConfigKey(configId)];
-    const selectedModel = typeof storedModel === "string" ? storedModel : null;
-    return resolveKimiCodeConfigModel(configuredModels(configId), selectedModel);
-  }
-
-  return {
-    getSelectedModel,
-    getSelectedLoopModel(store, role, configId) {
-      const storedRoleModel = store.selectedLoopByConfigId?.[resolveStoreConfigKey(configId)]?.[role];
-      return resolveKimiCodeConfigModel(
-        configuredModels(configId),
-        storedRoleModel ?? getSelectedModel(store, configId),
-      );
-    },
-    getModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
-    },
-    getManagedModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
-    },
-    selectModel(store, model, configId) {
-      const resolved = resolveKimiCodeConfigModel(configuredModels(configId), model);
-      const storeKey = resolveStoreConfigKey(configId);
-      return {
-        ...store,
-        selectedByConfigId: {
-          ...store.selectedByConfigId,
-          [storeKey]: resolved ?? "",
-        },
-      };
-    },
-    selectLoopModel(store, role, model, configId) {
-      const resolved = resolveKimiCodeConfigModel(configuredModels(configId), model);
-      const storeKey = resolveStoreConfigKey(configId);
-      const selection = { ...store.selectedLoopByConfigId[storeKey] };
-      if (resolved) {
-        selection[role] = resolved;
-      } else {
-        delete selection[role];
-      }
-      return {
-        ...store,
-        selectedLoopByConfigId: {
-          ...store.selectedLoopByConfigId,
-          [storeKey]: selection,
-        },
-      };
-    },
-    resolveStoreConfigKey,
-    getModelDisplayName(model, configId) {
-      if (!model) {
-        return model;
-      }
-      const config = configuredModels(configId);
-      return config?.labels[model] ?? model;
-    },
-  };
+function createZcodeCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
+  return createProfileModelSelectionStrategy({
+    getModels: (configId) => deps.getZcodeConfigModels?.(configId),
+    resolveModel: (models, model) => resolveZcodeConfigModel(models as ZcodeConfigModels | undefined, model),
+    resolveDefaultStoreKey: () => deps.resolveDefaultZcodeStoreKey?.(),
+    unconfiguredStoreKey: UNCONFIGURED_ZCODE_STORE_KEY,
+    getModelDisplayName: (models, model) => models?.labels[model] ?? model,
+  });
 }
 
 export function createCliModelSelectionStrategies(
@@ -335,73 +294,5 @@ export function createCliModelSelectionStrategies(
     dsh: createDshCliModelSelectionStrategy(deps),
     "kimi-code": createKimiCodeCliModelSelectionStrategy(deps),
     zcode: createZcodeCliModelSelectionStrategy(deps),
-  };
-}
-
-function createZcodeCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
-  function resolveStoreConfigKey(configId: string | null | undefined): string {
-    return configId ?? deps.resolveDefaultZcodeStoreKey?.() ?? UNCONFIGURED_ZCODE_STORE_KEY;
-  }
-
-  function configuredModels(configId: string | null | undefined): ZcodeConfigModels | undefined {
-    return deps.getZcodeConfigModels?.(configId);
-  }
-
-  function getSelectedModel(store: CliModelStore, configId: string | null): string | null {
-    const storedModel = store.selectedByConfigId?.[resolveStoreConfigKey(configId)];
-    const selectedModel = typeof storedModel === "string" ? storedModel : null;
-    return resolveZcodeConfigModel(configuredModels(configId), selectedModel);
-  }
-
-  return {
-    getSelectedModel,
-    getSelectedLoopModel(store, role, configId) {
-      const storedRoleModel = store.selectedLoopByConfigId?.[resolveStoreConfigKey(configId)]?.[role];
-      return resolveZcodeConfigModel(
-        configuredModels(configId),
-        storedRoleModel ?? getSelectedModel(store, configId),
-      );
-    },
-    getModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
-    },
-    getManagedModelOptions(_store, configId) {
-      return [...(configuredModels(configId)?.models ?? [])];
-    },
-    selectModel(store, model, configId) {
-      const resolved = resolveZcodeConfigModel(configuredModels(configId), model);
-      const storeKey = resolveStoreConfigKey(configId);
-      return {
-        ...store,
-        selectedByConfigId: {
-          ...store.selectedByConfigId,
-          [storeKey]: resolved ?? "",
-        },
-      };
-    },
-    selectLoopModel(store, role, model, configId) {
-      const resolved = resolveZcodeConfigModel(configuredModels(configId), model);
-      const storeKey = resolveStoreConfigKey(configId);
-      const selection = { ...store.selectedLoopByConfigId[storeKey] };
-      if (resolved) {
-        selection[role] = resolved;
-      } else {
-        delete selection[role];
-      }
-      return {
-        ...store,
-        selectedLoopByConfigId: {
-          ...store.selectedLoopByConfigId,
-          [storeKey]: selection,
-        },
-      };
-    },
-    resolveStoreConfigKey,
-    getModelDisplayName(model, configId) {
-      if (!model) {
-        return model;
-      }
-      return configuredModels(configId)?.labels[model] ?? model;
-    },
   };
 }

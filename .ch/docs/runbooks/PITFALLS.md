@@ -1,14 +1,25 @@
 # 避坑指南索引
 
+## Loop+ 主会话压缩后整批转主审
+
+- 在同一 `batch` 中查看 `bindingTiming.steps`。只有 `compaction`、`task-identity` 等步骤时，拒绝发生在原生 fork 之前。旧版的 `identity-mismatch` 汇总了标签对象、任务、会话及模型多项比较，无法据此推断账号变化。
+- 主任务身份以运行中的任务、工作区、Tab ID、会话和原生线程为准。同一标签重载、原生连接返回相同配置时可继续验收。定位新失败时按群聊原因码查看变化的维度，再用各槽的 `reviewer-started`、`verified` 和 attempt 的 `parallelReviewed` 核对实际结算。[并行验收诊断](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
+
 ## Loop+ 恢复后路由已核验，冻结仍报 `permit-missing`
 
 - `binding-refreshed` 表示主会话路由核验成功。查同一任务的 `loop-plus-clone-review-permit`，按 `permitRef` 串起原生主回合和准入批次。`permitStep=issue` 记录实际签发结果，`permitStep=binding` 提供该次探测的原因和耗时。旧日志只有 `permit-missing` 时，首次签发的失败条件无法事后还原。
+- 冻结记录 `permit-binding-changed` 时，核对同一线程在两个主回合间是否切换了 app-server 连接。新批次应依次记录准入 `binding-refreshed`、`permit-issued` 和 `reviewer-started`。
+- `binding-retry-requested` 表示供应商信息不可用或准入探测超时后，宿主在同一冻结前缀上再探测一次。成功后，原本延后的材料签发记录为 `permit-issue-requested` 和 `permitAttempt=0`。
 - 对同一队首，`permit-retry-requested` 后应有一次 `permitAttempt=1` 的签发结果。成功后查看同批的 `frozen`、各槽的 `reviewer-started` 和 `verified`。按 `eventRefs` 和 `requires-main-review` 的项数区分可并行交付与原应主审的交付。[安装包复验与诊断字段](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
 
 ## Loop+ 并行验收回执解析失败
 
 - 按任务的 `taskRef` 和本次 `batch` 查 `loop-plus-clone-review-transport` 与 `loop-plus-clone-review-receipt`。前者的 `provider-json-invalid` 指向供应商响应封装或 SSE 帧，查看 `providerDiagnostic.protocol`、`field` 和 `providerCall`。后者的 `receipt-json` 指向 reviewer 已返回的回执文本，查看 `receiptFormat.code` 和可定位的行列。字段校验失败查看 `receiptField`。
-- 同一 `eventRef` 应有一次 `receipt-repair-requested`，再查 `receipt-repair-succeeded` 或 `receipt-repair-exhausted`。对照同槽 `verified.slotItems`、主任务 `reports-read.count` 与各 attempt 的 `parallelReviewed` 可确认哪些报告已经提交。旧日志只记录 `receipt-json` 时，无法还原具体出错字符。[协议与安装包复验](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
+- 按同一 `eventRef` 查首次格式或字段错误。细则的 `receiptFieldProblem` 区分缺字段、无效判定和缺依据。新版只有原 reviewer 实际补正后仍失败才记 `receipt-repair-exhausted` 和 `repairAttempt=1`。旧版的 `repairAttempt=0` 表示在首次答复即转主审。对照同槽 `verified.slotItems`、主任务 `reports-read.count` 与各 attempt 的 `parallelReviewed` 可确认哪些报告已经提交。旧日志只记录 `receipt-json` 时，无法还原具体出错字符。[协议与安装包复验](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
+
+- 同一线程重连后新批次在 `freeze` 立即失败、`startedSlots=0` 时，按批次检查 `permit-binding-changed`、重新签发、`reviewer-started` 和 `verified`。旧版在此只报 `identity-mismatch`。若 reviewer 已启动，再排查回执和证据读取；这两条路径的修复点不同。
+- 验收 Tab 出现后很快消失，用同一 `batch` 对照 `reviewer-started`、`reviewer-read-requested`（有补读时）、逐项回执和最终 `parallelReviewed`。新版 reviewer 主动交主审时记录 `receiptEvidenceGaps` 中的 `reviewer-inconclusive`。旧版仅有 `reported-source-unavailable` 就可能在校验模型答复前转主审，例如报告中的 `git check-ignore .tmp/Example.class`。
+- 回放采用当时的完整执行报告和同一版本的文件。交付工作区已变化时，可用该任务记录的成功读文件输出在隔离目录恢复。核对规则名、程序方法名、实际文件参数、配置文件和引用来源，并单独移走一份实际文件作对照。单测提供预先整理好的材料时，无法覆盖宿主从自然语言报告冻结材料的步骤。
 
 ## Loop+ 的 Git 读取失败与并行验收
 
@@ -2196,6 +2207,15 @@ rm -r "$result_directory"
 - `src/webview/viewContentScript/eventBindings.ts`
 - `src/test/session/conversationTabLock.test.ts`
 - `src/test/loop/loopGroupChat.test.ts`
+
+## 经典 Loop 主任务等待状态按真实主模型调用投影
+
+若主任务等待且成员全部显示完成，按成员 ID 对照最近启动、各轮结束及当前 CLI 消息。旧版复用成员时继承过上次的完成状态，后续补派还可能遗漏仍在执行的同级成员。该成员在新会话轮次产生消息时，五分钟巡检应保留其执行。
+
+- 状态：已规避；首次发现：2026-12-05。
+- 现象与根因：父任务在等待活动子任务期间需要保持 `running` 以保存编排所有权；群聊若直接把该持久化状态当成主模型正在运行，会把空闲主任务显示为“运行中”。恢复子任务交接如果先释放恢复所有权再订阅主循环观察器，恰好在间隙完成的子任务也会丢失唤醒。
+- 长期规避：群聊主任务成员按主 Tab 当前调用状态显示“运行中”或“等待中”，等待态复用 pending 徽标样式。恢复批次交给主控制器前建立完成事件观察，再释放恢复所有权。容量计算把活动 ID 中的 `blocked` 子任务计入已占名额。
+- 验证方式：`npm run build` 后运行 `node --test dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js dist/test/extensionHost/loopMainDecisionParsing.test.js dist/test/extensionHost/subtaskCliExecution.test.js dist/test/extensionHost/loopModelSwitchResume.test.js dist/test/extensionHost/loopCrashRecovery.test.js dist/test/loop/loopGroupChatCoordinator.test.js`。
 
 ## Loop 编排角色不能复用为模型角色
 

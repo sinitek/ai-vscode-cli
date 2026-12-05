@@ -166,7 +166,6 @@ export function createSessionLifecycleController(deps: {
   getProcessTitleState: () => ProcessTitleState;
   setProcessTitleState: (patch: Partial<ProcessTitleState>) => void;
   t: (key: "session.loadFailedTitle" | "session.unnamed") => string;
-  logDebug: (event: string, payload?: unknown) => void;
   logInfo: (event: string, payload?: unknown) => void;
   logEssential: (event: string, payload?: unknown) => void | Promise<void>;
   logError: (event: string, payload?: unknown) => void;
@@ -864,36 +863,17 @@ export function createSessionLifecycleController(deps: {
       const liveMessages = deps.getLiveMessagesForTab(targetTabId);
       if (liveMessages) {
         deps.sendPanelMessage({ type: "setMessages", messages: liveMessages, tabId: targetTabId });
-        deps.logDebug("setMessages-live", {
-          cli,
-          sessionId,
-          tabId: targetTabId,
-          size: liveMessages.length,
-          source: "active-run",
-        });
         return;
       }
 
       if (!sessionId) {
         const draftMessages = deps.getPendingSessionDraft(targetTabId, cli).messages;
         deps.sendPanelMessage({ type: "setMessages", messages: draftMessages, tabId: targetTabId });
-        deps.logDebug("setMessages-draft", {
-          cli,
-          sessionId,
-          tabId: targetTabId,
-          size: draftMessages.length,
-          source: "draft",
-        });
         return;
       }
 
       try {
         const sessionMessages = loadMessages(cli, sessionId);
-        const counts = sessionMessages.reduce((acc, message) => {
-          const role = typeof message?.role === "string" ? message.role : "unknown";
-          acc[role] = (acc[role] ?? 0) + 1;
-          return acc;
-        }, {} as Record<string, number>);
         const loadError = messageRepository.getLoadError(cli, sessionId);
         deps.sendPanelMessage({
           type: "setMessages",
@@ -910,15 +890,6 @@ export function createSessionLifecycleController(deps: {
             detail: loadError,
           });
         }
-        deps.logDebug("setMessages-session", {
-          cli,
-          sessionId,
-          tabId: targetTabId,
-          size: sessionMessages.length,
-          counts,
-          source: "session-store",
-          loadError: loadError ?? null,
-        });
       } catch (error) {
         const detail = buildErrorDetail(error);
         deps.sendPanelMessage({ type: "setMessages", messages: [], tabId: targetTabId });

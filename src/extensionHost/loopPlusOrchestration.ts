@@ -1,5 +1,6 @@
-import type { BindingReporter, BindingTiming } from "../interactive/codexReviewBindingTrace";
+import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import { createHash, randomUUID } from "crypto";
+import { t } from "../i18n";
 import { rmSync } from "node:fs";
 import { createLoopPlusDecisionDirectory, readLoopPlusDecisionReceipt } from "../loopPlusDecisionReceipt";
 import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
@@ -127,7 +128,7 @@ import {
   type LoopPlusMainPromptContext,
   type LoopPlusVerifiedCloneReviewEvidence,
 } from "./loopPlusPromptBuilders";
-import { usesLoopPlusAcceptanceCriteria } from "../loopPlusAcceptancePolicy";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, usesLoopPlusAcceptanceCriteria } from "../loopPlusAcceptancePolicy";
 import { reviewFromCloneReceipt, sameCloneReviewEvent, supportsLoopPlusCloneReview, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_SESSION_MAX, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import {
   LoopPlusCloneReviewIntegration,
@@ -199,6 +200,7 @@ export type LoopPlusRunOptions = {
   resumeCandidate?: LoopTaskRecord | null;
   resumeRequested?: boolean;
   resumeUserMessage?: string;
+  wakeMainOnResume?: boolean;
   resumeMetadata?: (task: LoopTaskRecord) => Pick<Partial<LoopTaskRecord>, "modelRouting" | "originProfile" | "supplementalRequirements">;
   preserveLoopOrigin?: boolean;
   schedulingMode?: LoopSchedulingMode;
@@ -459,6 +461,7 @@ type MainStep = {
   reviewProgress?: () => CloneReviewProgress | undefined;
   refreshReview?: boolean;
   restoreReviewBinding?: boolean;
+  retriedMissingBinding?: boolean;
 };
 
 type CloneReviewBatch = {
@@ -772,7 +775,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             return { handled: true, taskId: runtime.taskId, done: runtime.lifecycle.promise };
           }
         } else {
-          continueParent(runtime, options.resumeMetadata);
+          continueParent(runtime, options);
         }
         if (interruptedSubtaskResumeRequests.has(runtime.taskId)) {
           resumeInterruptedSubtasks(runtime.taskId);
@@ -1782,7 +1785,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       }).snapshot());
   }
 
-  function continueParent(runtime: ParentRuntime, resumeMetadata?: LoopPlusRunOptions["resumeMetadata"]): void {
+  function continueParent(runtime: ParentRuntime, options: LoopPlusRunOptions): void {
     supersedeMainRecovery(runtime);
     if (runtime.released || runtime.scheduler.snapshot().completed) {
       releaseRuntime(runtime);
@@ -1831,7 +1834,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     runtime.protocolFailureCount = 0;
     runtime.forcePrompt = false;
     armLifecycle(runtime);
-    const patch: Partial<LoopTaskRecord> = resumeMetadata?.(task) ?? {};
+    const patch: Partial<LoopTaskRecord> = options.resumeMetadata?.(task) ?? {};
     if (task.finalSummary?.startsWith(LOOP_PLUS_PROTOCOL_PAUSE_HEADING)) {
       runtime.protocolFailureReason ??= readLoopPlusProtocolFailureFromSummary(task.finalSummary);
       runtime.protocolRecovery ??= readLoopPlusProtocolRecoveryFromSummary(task.finalSummary);
@@ -1848,7 +1851,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       runtime.stopRequested = false;
       launchAll(runtime, resumed.started);
       deps.appendMessage(runtime.target, "loop-plus-resumed", runtime.taskId);
-      if (resumed.ok && isIdle(runtime)) {
+      if (resumed.ok && (options.wakeMainOnResume || isIdle(runtime))) {
         runtime.forcePrompt = true;
       }
       if (resumed.wake || hasReview(runtime) || hasReports(runtime) || runtime.forcePrompt
@@ -1869,7 +1872,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return;
     }
     persistResumeTransition(runtime, before, "running", { draft, patch: resumedPatch });
-    runtime.forcePrompt = isIdle(runtime);
+    runtime.forcePrompt = options.wakeMainOnResume === true || isIdle(runtime);
     launchAll(runtime, promoted.started);
     deps.appendMessage(runtime.target, "loop-plus-resumed", runtime.taskId);
     requestPump(runtime);
@@ -2622,7 +2625,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         acceptancePolicyVersion: step.acceptancePolicyVersion,
         frozenReviewOutcomes: step.frozenReviewOutcomes,
         requireProgressPercent: true,
-        requireRemainingGoalAssessment: true,
         allowDirectCompletion: canCompleteDirectly(runtime, parent.authoritative ? parent.record : guardedParent),
         frozenReviewEventIds: step.eventIds.slice(),
         frozenReviewSubtasks: step.reviewSubtasks,
@@ -2738,12 +2740,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function parallelReviewGateOpen(runtime: ParentRuntime, snapshot: LoopPlusSchedulerSnapshot): boolean {
     const capability = deps.cloneReview;
     if (!runtime.ordinary || !capability || !supportsLoopPlusCloneReview(runtime.target.cli)
-      || snapshot.parentStopped || snapshot.completed || snapshot.userMessageQueue.length > 0
-      || (snapshot.reportQueue?.length ?? 0) > 0) return false;
-    const task = deps.readTask(runtime.taskId);
+      || snapshot.parentStopped || snapshot.completed) return false;
+    const task = deps.readTask(runtime.taskId, { waitForIdentityLock: true });
     if (!task || task.loopPlusBlockReview || task.pendingClarification || task.status !== "running") return false;
     try {
-      return capability.readGate({ taskId: runtime.taskId, target: runtime.target }).enabled === true;
+      const gate = capability.readGate({ taskId: runtime.taskId, target: runtime.target });
+      return gate.enabled === true && gate.unavailable !== "unverified-cli";
     } catch {
       return false;
     }
@@ -2754,7 +2756,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   async function prepareParallelReview(runtime: ParentRuntime, capability: LoopPlusOrchestrationCloneReview,
-    abort: AbortController, before: LoopPlusSchedulerSnapshot, candidates: readonly LoopPlusReviewItem[]) {
+    abort: AbortController, before: LoopPlusSchedulerSnapshot, candidates: readonly LoopPlusReviewItem[]): Promise<{
+      clone?: CloneReviewBatch; progress: (items: readonly string[]) => CloneReviewProgress; reason: ReviewDiagnosticReason;
+    }> {
     const reviewerItems = selectParallelReviewItems(candidates, before.seenAttempts);
     const reviewerIds = reviewerItems.map(item => item.eventId);
     const diagnostics = new CloneReviewDiagnostics(capability.diagnosticSink, runtime.taskId);
@@ -2792,13 +2796,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return { deliveries: clone?.batch.events.length ?? items.length, slots: clone ? Math.min(CLONE_REVIEW_SESSION_MAX, reviewerItems.length) : 0,
         started: startedSlots, startedEventIds: [...startedEventIds], fallback };
     };
-    const admissionBindingReasons = new Map<CloneReviewBindingDiagnosticReason, BindingTiming | undefined>();
     const verifyBinding = async (check: NonNullable<LoopPlusOrchestrationCloneReview["awaitRouteVerification"]>, phase: "admission" | "start" | "confirm") => {
       let cause: CloneReviewBindingDiagnosticReason | undefined;
       const report: BindingReporter = (code, timing, providerDiagnostic) => {
         const detail = timing && { ...timing, phase };
-        if (clone) diagnostics.record("binding", code, clone.batch.events.length, 0, undefined, detail, providerDiagnostic);
-        else admissionBindingReasons.set(code, detail);
+        diagnostics.record("binding", code, reviewerIds.length, 0, undefined, detail, providerDiagnostic);
         // The runner may emit a generic failure after its specific cause.
         if (code === "compaction-finished" || code === "binding-refreshed") return;
         if (!cause || (code !== "binding-refresh-failed" && code !== "identity-changed")) cause = code;
@@ -2839,7 +2841,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const task = deps.readTask(owner.taskId, { waitForIdentityLock: true,
         onUnavailable: code => { readFailure = reviewTaskReadFailure(code); } });
       if (!task) { setReason(readFailure); return false; }
-      if (!sameLoopPlusMainParent(parent, task)) { setReason("identity-mismatch"); return false; }
+      if (!sameLoopPlusMainParent(parent, task)) { setReason("permit-parent-changed"); return false; }
       if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) { setReason("task-inactive"); return false; }
       if (!task.loopPlus || !hasFrozenPrefix(task.loopPlus as LoopPlusSchedulerSnapshot)) { setReason("batch-changed"); return false; }
       return true;
@@ -2879,20 +2881,57 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       beforeSend: capability.observeVersion && observe,
       transport: { openVerifiedSession: (route, signal, report) => capability.transport.openVerifiedSession(route, signal, owner, report) }, timeoutMs,
     });
+    const selectionCurrent = () => {
+      const latest = runtime.scheduler.snapshot();
+      if (abort.signal.aborted) { setReason("cancelled"); return false; }
+      let readFailure: ReviewDiagnosticReason = "task-read-unavailable";
+      const task = deps.readTask(owner.taskId, { waitForIdentityLock: true,
+        onUnavailable: code => { readFailure = reviewTaskReadFailure(code); } });
+      if (!task) { setReason(readFailure); return false; }
+      const stored = task.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+      const valid = parent && !runtime.released && !runtime.autoPaused && !runtime.stopRequested
+        && runtime.mainGeneration === generation && runtime.acceptancePlanEpoch === planEpoch
+        && runtimes.get(owner.taskId) === runtime && isDeepStrictEqual(owner.target, runtime.target)
+        && hasFrozenPrefix(latest) && stored && hasFrozenPrefix(stored)
+        && sameLoopPlusMainParent(parent, task) && task.status === "running"
+        && !task.runtimeInterrupted && !task.userStopSource;
+      if (!valid) setReason("batch-changed");
+      return valid;
+    };
     let admissionBinding: object | undefined;
     const initialGate = capability.readGate(owner);
     const canRefreshRoute = initialGate.enabled === true && initialGate.unavailable !== "unverified-cli";
     const requiresMain = canRefreshRoute && !reviewerItems.length;
     if (requiresMain) setReason("requires-main-review");
-    const plan = requiresMain
+    const refresh = capability.refreshRoute;
+    let retriedProbe = false;
+    const refreshAdmission = refresh && (async () => {
+      const probe = () => verifyBinding((owner, report, signal) =>
+        refresh(owner, report, signal, binding => { admissionBinding = binding; }), "admission");
+      if (await probe()) return true;
+      if (retriedProbe || (reason !== "provider-unavailable" && reason !== "binding-refresh-timeout") || !selectionCurrent()) return false;
+      retriedProbe = true;
+      diagnostics.record("binding", "binding-retry-requested", reviewerIds.length);
+      if (!await probe()) return false;
+      reason = "stale";
+      return true;
+    });
+    let plan = requiresMain
       ? { kind: "main" as const, maxItems: LOOP_PLUS_ACCEPTANCE_BATCH_MAX }
       : integration.planNewBatch(setReason);
+    // The main turn may finish before its asynchronous provider probe. Verify a missing
+    // route on the original owner before committing the batch to ordinary review.
+    if (plan.kind === "main" && canRefreshRoute && !initialGate.currentRoute && refreshAdmission
+      && ["unverified-route", "binding-context-missing", "runner-unavailable"].includes(reason)
+      && await refreshAdmission() && !abort.signal.aborted) {
+      reason = "stale";
+      plan = integration.planNewBatch(setReason);
+    }
     const recordSelection = () => {
       const items = candidates;
       const deferred = canRefreshRoute && !requiresMain ? items.filter(item => !reviewerIds.includes(item.eventId)).length : 0;
       if (deferred) diagnostics.record("admission", "requires-main-review", deferred);
       const count = clone?.batch.events.length ?? (items.length - deferred);
-      for (const [code, detail] of admissionBindingReasons) diagnostics.record("binding", code, count, 0, undefined, detail);
       diagnostics.record("admission", clone ? "eligible" : reason, count);
       diagnostics.record(clone ? "freeze" : "main", clone ? "frozen" : reason, count);
     };
@@ -2904,27 +2943,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         // The immutable material grant covers admission followed by reviewer execution.
         signal: abort.signal, expiresAt: Number.isFinite(timeoutMs) ? Date.now() + 2 * timeoutMs : null, route: plan.route,
       });
-      const selectionCurrent = () => {
-        const latest = runtime.scheduler.snapshot();
-        if (abort.signal.aborted) { setReason("cancelled"); return false; }
-        let readFailure: ReviewDiagnosticReason = "task-read-unavailable";
-        const task = deps.readTask(owner.taskId, { waitForIdentityLock: true,
-          onUnavailable: code => { readFailure = reviewTaskReadFailure(code); } });
-        if (!task) { setReason(readFailure); return false; }
-        const stored = task.loopPlus as LoopPlusSchedulerSnapshot | undefined;
-        const valid = parent && !runtime.released && !runtime.autoPaused && !runtime.stopRequested
-          && runtime.mainGeneration === generation && runtime.acceptancePlanEpoch === planEpoch
-          && runtimes.get(owner.taskId) === runtime && isDeepStrictEqual(owner.target, runtime.target)
-          && hasFrozenPrefix(latest) && stored && hasFrozenPrefix(stored)
-          && sameLoopPlusMainParent(parent, task) && task.status === "running"
-          && !task.runtimeInterrupted && !task.userStopSource;
-        if (!valid) setReason("batch-changed");
-        return valid;
-      };
-      let missingPermit = false;
-      if (!await observe(input, code => { missingPermit = code === "permit-missing"; })) {
+      let needsPermit = false;
+      if (!await observe(input, code => { needsPermit = code === "permit-missing" || code === "permit-binding-changed"; })) {
         const permit = runtime.nativeReviewPermit;
-        if (!missingPermit || !permit || permit.generation !== generation || permit.planEpoch !== planEpoch || !selectionCurrent()) return;
+        if (!needsPermit || !permit || permit.generation !== generation || permit.planEpoch !== planEpoch || !selectionCurrent()) return;
         if (!permit.issue) {
           const permitReason = permit.reason === "deferred" ? "permit-missing" : permit.reason;
           diagnostics.recordPermit(permitReason, permit.ref, 0, reviewerIds);
@@ -2932,14 +2954,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           return;
         }
         if (!admissionBinding) {
-          if (!capability.refreshRoute || !canRefreshRoute) {
+          if (!refreshAdmission || !canRefreshRoute) {
             setReason("route-refresh-failed");
             return;
           }
-          const refresh = capability.refreshRoute;
-          const verified = await verifyBinding((owner, report, signal) =>
-            refresh(owner, report, signal, binding => { admissionBinding = binding; }), "admission");
-          if (!verified || !selectionCurrent()) return;
+          if (!await refreshAdmission() || !selectionCurrent()) return;
           if (!admissionBinding) {
             setReason("binding-context-missing");
             return;
@@ -2952,17 +2971,19 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         const head = candidates[0].eventId;
         if (runtime.permitIssueEventId === head) return;
         runtime.permitIssueEventId = head;
-        diagnostics.recordPermit("permit-retry-requested", permit.ref, 1, reviewerIds);
+        const attempt = permit.reason === "deferred" ? 0 : 1;
+        diagnostics.recordPermit(attempt ? "permit-retry-requested" : "permit-issue-requested", permit.ref, attempt, reviewerIds);
         let result: ReviewDiagnosticReason;
         let issueError: unknown;
         try {
-          result = await permit.issue(abort.signal, (code, timing) => diagnostics.recordPermit(code, permit.ref, 1, reviewerIds, "binding", timing),
+          result = await permit.issue(abort.signal, (code, timing) => diagnostics.recordPermit(code, permit.ref, attempt, reviewerIds, "binding", timing),
             { owner, route: plan.route, binding: admissionBinding });
         } catch (error) { result = "permit-issue-failed"; issueError = error; }
         if (abort.signal.aborted) result = "cancelled";
-        diagnostics.recordPermit(result, permit.ref, 1, reviewerIds, "issue", undefined, issueError);
+        diagnostics.recordPermit(result, permit.ref, attempt, reviewerIds, "issue", undefined, issueError);
         if (!reviewPermitReady(result)) { setReason(result); return; }
         if (!selectionCurrent() || !await observe(input)) return;
+        reason = "stale";
       }
       return selectionCurrent() ? input : undefined;
     };
@@ -3136,7 +3157,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const before = runtime.scheduler.snapshot();
     if (step.kind !== "review" || !step.allowParallelReview || !sameLoopPlusReportIds(exactIds, step.eventIds)
       || !sameLoopPlusReportIds(exactIds, before.frozenCloneReviewEventIds ?? []) || !heldBatchIntact(before, step)) {
-      return protocolMiss(runtime, true, "并行验收请求与当前冻结批次不一致，请由主任务直接验收。", "state");
+      return protocolMiss(runtime, true, "请按当前冻结批次的事件 ID 和顺序重新提交并行验收请求。", "state");
     }
 
     // Consume the decision once. Only this invocation may open sessions for its frozen prefix.
@@ -3166,6 +3187,17 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     try {
       const selection = await prepareParallelReview(runtime, capability, admission, before, items);
       if (runtime.reviewStep !== reviewStep) return "continue";
+      if (!selection.clone && !step.retriedMissingBinding && !admission.signal.aborted
+        && (selection.reason === "binding-context-missing" || selection.reason === "runner-unavailable")
+        && heldBatchIntact(runtime.scheduler.snapshot(), step)) {
+        // No reviewer started. Reconnect through the main tab, then obtain a new
+        // authorization for exactly this prefix. A second failure uses the normal fallback.
+        runtime.reviewStep = { ...step, retriedMissingBinding: true };
+        runtime.checkRecoveryBinding = true;
+        new CloneReviewDiagnostics(capability.diagnosticSink, runtime.taskId)
+          .record("binding", "binding-recovery-requested", exactIds.length);
+        return "continue";
+      }
       reviewStep.reviewProgress = () => selection.progress(reviewStep.eventIds);
       reviewStep.parallelReviewPhase = selection.clone ? undefined : "fallback";
       batch = selection.clone;
@@ -3378,8 +3410,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         userMessageCount: prepared.view.userMessageQueue.length,
         reviewDependencyBlocks: prepared.dependencyBlocks,
         reviewSelection: { scheduler: runtime.scheduler, seq: prepared.view.seq },
-        allowParallelReview: allowParallelReview && prepared.items.length > 0 && prepared.items.length <= CLONE_REVIEW_EVENT_MAX
-          && prepared.view.userMessageQueue.length === 0 && (prepared.view.reportQueue?.length ?? 0) === 0,
+        allowParallelReview,
       } : null;
       if (runtime.reviewStep && previousStep && sameLoopPlusReportIds(previousStep.eventIds, runtime.reviewStep.eventIds)) {
         runtime.reviewStep.userMessageCount = previousStep.userMessageCount;
@@ -3402,7 +3433,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     userMessageCount = 0,
     reportEventIds: string[] = [],
   ): MainStep {
-    return { kind, eventId: null, eventIds: [], reportEventIds, userMessageCount };
+    return { kind, eventId: null, eventIds: [], reportEventIds, userMessageCount,
+      acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION };
   }
 
   function mainReviewStep(step: MainStep, ids: string[], evidence?: readonly LoopPlusVerifiedCloneReviewEvidence[]): MainStep {
@@ -3435,8 +3467,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (!parent?.loopPlus || !runtime.verifiedParentContext || !sameLoopPlusMainParent(runtime.verifiedParentContext, parent)
       || parent.status !== "running" || parent.runtimeInterrupted || parent.userStopSource || parent.pendingClarification
       || parent.loopPlusBlockReview) return false;
-    // A pending change of scope needs a main verdict: a parallel pass/fail receipt cannot withdraw a delivery.
-    if (parent.supplementalRequirements?.some(requirement => before.userMessageQueue.includes(requirement))) return false;
+    // A fork reviews frozen materials. Give pending instructions and its verified evidence to
+    // the main reviewer together, before recording a verdict or launching any resulting repair.
+    if (before.userMessageQueue.some(message => message !== t("run.hiddenContinuePrompt"))) {
+      step.userMessageCount = before.userMessageQueue.length;
+      return false;
+    }
     const durable = runtime.createScheduler({ snapshot: parent.loopPlus, maxConcurrency: before.maxConcurrency });
     if (!isDeepStrictEqual(durable.snapshot(), before)) return false;
     const keys = listLoopPlusAcceptancePlanFeedbackItems(parent.loopPlusAcceptancePlan).map(({ key }) => key);
@@ -4129,68 +4165,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (!parsed.decision) {
       return protocolMiss(runtime, Boolean(held), parsed.rejectionReason ?? undefined, parsed.rejectionKind, parsed.formatDiagnostic, parsed.validationDiagnostic, loopPlusProtocolParseDiagnostic(parsed));
     }
-    let decision = parsed.decision;
-    if (step.allowParallelReview && step.eventIds.length > LOOP_PLUS_ACCEPTANCE_BATCH_MAX
-      && (decision.status === "completed" || decision.status === "accept" && decision.reviews?.some(row => row.acceptance !== "cancelled"))) {
-      // An ordinary verdict needs its own bounded scope. Withdrawals do not review a delivery.
-      runtime.reviewStep = { ...step, parallelReviewPhase: "fallback", allowParallelReview: false };
-      return "continue";
-    }
-    if (decision.status === "accept" && decision.remainingGoalAssessment) {
-      const closedIds = new Set((decision.controls ?? [])
-        .filter(control => control.action === "close")
-        .map(control => control.id));
-      const activeIds = new Set([
-        ...(decision.repairSubtaskIds ?? []),
-        ...snapshot.running.map(item => item.subtaskId),
-        ...snapshot.pending.map(item => item.subtaskId),
-        ...(snapshot.reportQueue ?? []).map(item => item.subtaskId),
-        ...(snapshot.currentReview && !step.eventIds.includes(snapshot.currentReview.eventId) ? [snapshot.currentReview.subtaskId] : []),
-        ...snapshot.reviewQueue.filter(item => !step.eventIds.includes(item.eventId)).map(item => item.subtaskId),
-      ]);
-      const acceptedFollowUpIds = new Set((decision.reviews ?? [])
-        .filter(review => review.acceptance === "passed")
-        .flatMap(review => review.subtaskIds ?? []));
-      const taskIds = new Set((decision.subtasks ?? []).map(item => item.id).filter((id): id is string => Boolean(id)));
-      const validFollowUpIds = new Set([...acceptedFollowUpIds].filter(id => taskIds.has(id) && !closedIds.has(id)));
-      const staleRequirements = decision.remainingGoalAssessment.requirements.flatMap((requirement, index) =>
-        requirement.disposition === "covered"
-        && requirement.subtaskIds?.some(id => (!activeIds.has(id) && !validFollowUpIds.has(id)) || closedIds.has(id))
-          ? [{ index, requirement: requirement.requirement, reason: requirement.reason }]
-          : []);
-      if (staleRequirements.length > 0) {
-        const staleRequirementIndexes = new Set(staleRequirements.map(item => item.index));
-        const requirements = decision.remainingGoalAssessment.requirements.map((requirement, index) =>
-          staleRequirementIndexes.has(index) && requirement.disposition === "covered"
-            ? {
-              requirement: requirement.requirement,
-              disposition: "blocked" as const,
-              reason: `原覆盖任务当前不在有效调度队列中（${requirement.reason}）。下一轮须重新核对并派发或提供具体阻碍。`,
-            }
-            : requirement);
-        const reassessment = staleRequirements.map(item => item.requirement);
-        const priorCriteria = decision.nextStepPlan?.acceptanceCriteria ?? [];
-        decision = {
-          ...decision,
-          remainingGoalAssessment: { requirements },
-          nextStepPlan: {
-            objective: [
-              decision.nextStepPlan?.objective,
-              `重新核对以下仍待处理的需求并派发工作或记录具体阻碍：${reassessment.join("；")}`,
-            ].filter(Boolean).join("；"),
-            acceptanceCriteria: [
-              ...priorCriteria,
-              ...reassessment.map(requirement => `已重新核对“${requirement}”，且存在当前有效的交付安排或具体阻碍。`),
-            ],
-          },
-        };
-        deps.log?.("loop-plus-coverage-reference-recovered", {
-          taskId: runtime.taskId,
-          count: staleRequirements.length,
-          action: "reassessment_scheduled",
-        });
-      }
-    }
+    const decision = parsed.decision;
     const failedPass = classifyLoopPlusFailedExecutionAcceptance({
       stage: "apply_decision",
       stepKind: step.kind,

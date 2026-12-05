@@ -7,6 +7,64 @@ export type AcpJsonRpcMessage = {
   error?: unknown;
 };
 
+export type AcpToolProjectionState = {
+  toolCallId: string;
+  status: string;
+  title: string;
+  rawInput?: unknown;
+  contentText: string;
+};
+
+export type AcpToolProjectionUpdate = {
+  toolCallId: string;
+  status?: string;
+  title?: string;
+  rawInput?: unknown;
+  contentText: string;
+};
+
+export type AcpToolTraceFormatter<TState extends AcpToolProjectionState> = (state: TState) => string;
+
+/** Merge the shared ACP tool state, leaving provider-specific fields to adapters. */
+export function mergeAcpToolProjection(
+  previous: AcpToolProjectionState | undefined,
+  next: AcpToolProjectionUpdate,
+): AcpToolProjectionState {
+  const { rawInput: previousRawInput, ...previousFields } = previous ?? {};
+  const { rawInput: nextRawInput, ...nextFields } = next;
+  const rawInput = nextRawInput ?? previousRawInput;
+  return {
+    ...previousFields,
+    ...nextFields,
+    toolCallId: next.toolCallId,
+    status: next.status || previous?.status || "in_progress",
+    title: next.title || previous?.title || next.toolCallId,
+    ...(rawInput === undefined ? {} : { rawInput }),
+    contentText: mergeAcpToolContent(previous?.contentText ?? "", next.contentText),
+  };
+}
+
+/** Format and deduplicate a provider-specific ACP tool trace. */
+export function formatAcpToolTrace<TState extends AcpToolProjectionState>(
+  previous: TState | undefined,
+  state: TState,
+  formatTrace: AcpToolTraceFormatter<TState>,
+): string | null {
+  const trace = formatTrace(state);
+  return trace && (!previous || trace !== formatTrace(previous)) ? trace : null;
+}
+
+/** Merge ACP content snapshots and chunks without duplicating repeated output. */
+export function mergeAcpToolContent(previous: string, next: string): string {
+  if (!next || next === previous) {
+    return previous;
+  }
+  if (previous && next.startsWith(previous)) {
+    return next;
+  }
+  return `${previous}${previous ? "\n" : ""}${next}`;
+}
+
 export function parseAcpJsonRpcLine(
   line: string,
 ): { ok: true; message: AcpJsonRpcMessage } | { ok: false; reason: "empty" | "invalid"; error: string } {

@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：[交付摘要和群聊复制](../../active/2026-12-04-bugfix-loop-plus-checksum-and-copy.md) 涉及执行权文件名迁移。
+- 关联计划：[交付摘要和群聊复制](2026-12-04-bugfix-loop-plus-checksum-and-copy.md) 涉及执行权文件名迁移。
 
 ## 背景与验收
 

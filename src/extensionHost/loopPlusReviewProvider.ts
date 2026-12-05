@@ -414,14 +414,16 @@ function completedResponseText(result: Record<string, unknown>, binding: Respons
   }
   const shape = { outputItemCount: output.length, outputItemTypes: outputTypes, messageCount: messages.length, messagePhases };
   const last = messages.at(-1);
+  // Some compatible providers omit the phase on progress messages. Only the unique,
+  // explicitly final, last message supplies a multi-message verdict.
   const legacy = messages.length === 1 && last?.phase == null;
   if (!legacy && messagePhases.final_answer !== 1) {
     fail("provider-message-count", report,
       detail("validate", "response.output[type=message]", "exactly one final answer", "final answer count mismatch", shape));
   }
-  if (!legacy && (last?.phase !== "final_answer" || messagePhases.commentary !== messages.length - 1)) {
+  if (!legacy && (last?.phase !== "final_answer" || messagePhases.other !== 0)) {
     fail("provider-message-phase-invalid", report,
-      detail("validate", "response.output[type=message].phase", "commentary followed by final answer", "invalid phase sequence", shape));
+      detail("validate", "response.output[type=message].phase", "final answer after progress messages", "invalid phase sequence", shape));
   }
   let finalText = "";
   for (const message of messages) {

@@ -8,7 +8,7 @@ import evidenceApi = require("../../extensionHost/loopPlusReviewEvidence");
 import { bindEvidenceReader, readCommunicationReport, readWorkspaceEvidence, reviewRelativePath, reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import { receiptFieldsTemplate } from "../../extensionHost/loopPlusReviewReceiptFields";
 import { buildCloneReviewReceipt } from "../../extensionHost/loopPlusReviewReceiptHelper";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import type { LoopPlusAttemptRequest } from "../../extensionHost/loopPlusOrchestration";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
@@ -33,10 +33,10 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const reportBody = "本轮报告：请核对 `.ch/docs/FEATURE_INVENTORY.md`、`.ch/docs/.local/private.md`、`code-2-1.ts`、`src/View.tsx`、"
     + "`code-2-0.ts`、`code-2-2.ts`、`code-2-3.ts`、`code-2-4.ts`、`code-2-5.ts`、`code-2-6.ts`、`code-2-7.ts`、`code-2-8.ts`。"
     + "测试命令 `node --test code-2-1.ts src/View.tsx` 中的文件参数应逐个提取，整条命令不应计作路径。"
-    + "普通反引号文本 `这不是源码路径` 不应占用名额，文件扩展名必须完整匹配。另核对 `payload.exe` 和 `../outside.ts`。";
+    + "普通反引号文本 `这不是源码路径` 不应占用名额，文件扩展名必须完整匹配。另核对 [二进制](payload.exe) 和 `../outside.ts`。";
   writeFileSync(join(root, "subtasks/round-27-delivery-1.md"), reportBody);
   const largePaths = ["large-a.ts", "large-b.ts", "large-c.ts"];
-  for (const path of largePaths) writeFileSync(join(root, path), "x".repeat(24 * 1024));
+  for (const path of largePaths) writeFileSync(join(root, path), "头" + "文".repeat(8189) + "尾");
   writeFileSync(join(root, "subtasks/round-27-delivery-3.md"), largePaths.map(path => "`" + path + "`").join("、"));
   writeFileSync(join(root, "subtasks/round-1-delivery-1.md"), "旧轮报告");
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
@@ -82,7 +82,20 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const observe = (request = input) => service.observeVersion(request, owner, task, root);
   assert.equal(await observe(), false, "the first read requires an issued permit");
   assert.equal(reads.mock.callCount(), 0);
-  await service.issue(task, "main", root, route, scope);
+  const priorRoute = { ...route, configId: "previous-native-binding" };
+  assert.equal(service.issue(task, "main", root, priorRoute, scope), "permit-issued");
+  const reasons: string[] = [];
+  const reason = (code: string) => { reasons.push(code); };
+  assert.equal(await service.observeVersion(input, owner, task, root, reason), false);
+  assert.equal(reasons.pop(), "permit-binding-changed");
+  assert.equal(await service.observeVersion({ ...input, route: { ...route, mainSessionId: "other-thread" } }, owner, task, root, reason), false);
+  assert.equal(reasons.pop(), "thread-mismatch");
+  assert.equal(await service.observeVersion(input, { ...owner, target: { ...owner.target, tabId: "other" } }, task, root, reason), false);
+  assert.equal(reasons.pop(), "permit-tab-changed");
+  assert.equal(await service.observeVersion(input, owner, task, join(root, "other"), reason), false);
+  assert.equal(reasons.pop(), "permit-workspace-changed");
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(service.issue(task, "main", root, route, scope), "permit-issued");
   assert.equal(await service.observeVersion(input, owner, task, join(root, "other")), false,
     "a permit cannot authorize the first read in a different workspace");
   assert.equal(await service.observeVersion({ ...input, signal: AbortSignal.abort() }, owner, task, root), false);
@@ -104,6 +117,8 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   storeReads = 0;
   assert.equal(await observe(), true);
   assert.equal(storeReads, 1);
+  assert.equal(await service.observeVersion({ ...input, route: priorRoute }, owner, task, root, reason), false);
+  assert.equal(reasons.pop(), "route-changed", "a frozen batch cannot renew a superseded binding");
   const nextDay = Date.now() + 24 * 60 * 60_000;
   t.mock.method(Date, "now", () => nextDay);
   assert.equal(await observe(), true, "an active frozen batch can revalidate its materials after the idle permit would expire");
@@ -114,18 +129,25 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   assert.equal(await observe(), false, "a changed acceptance policy invalidates a frozen receipt");
   task.loopPlus = scheduler.snapshot();
   const large = frozen.snapshot.materials[3];
-  assert.ok(large.evidence.some(item => item.id === "material-budget-unavailable"));
+  assert.ok(!large.evidence.some(item => item.id === "material-budget-unavailable"));
+  const excerpts = large.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
+  assert.equal(excerpts.length, 3);
+  for (const [i, excerpt] of excerpts.entries()) {
+    assert.ok(excerpt.text.startsWith(largePaths[i] + "\n头") && excerpt.text.endsWith("尾"));
+    assert.match(excerpt.text, /中段已省略/u);
+    assert.ok(!excerpt.text.includes("�"));
+  }
   assert.ok([...large.criteria, ...large.evidence].reduce((n, item) => n + Buffer.byteLength(item.text), 0) <= 64 * 1024);
   const evidence = frozen.snapshot.materials[1].evidence;
   const report = evidence.find(item => item.id === "delivery-report")!;
   assert.equal(report.text, "subtasks/round-27-delivery-1.md");
   assert.equal(evidence.find(item => item.id === "delivery-report-content")?.text, reportBody);
-  assert.equal(evidence.find(item => item.id === "reported-source-1")?.text,
-    ".ch/docs/FEATURE_INVENTORY.md\nLoop+ 验收能力说明，仅供本任务引用核对。");
+  assert.ok(evidence.some(item => item.text === ".ch/docs/FEATURE_INVENTORY.md\nLoop+ 验收能力说明，仅供本任务引用核对。"));
   assert.ok(evidence.some(item => item.text === "code-2-1.ts\nfixture-private-content"));
   assert.ok(evidence.some(item => item.text === "src/View.tsx\nexport const viewFixture = true;"));
-  assert.match(evidence.find(item => item.id === "reported-source-limit")!.text, /另引用了 3 个工作区文件/u);
-  assert.match(evidence.find(item => item.id === "reported-source-unavailable")!.text, /另引用了 3 个工作区路径/u);
+  assert.match(evidence.find(item => item.id === "reported-reference-limit")!.text, /另提及 3 个路径/u);
+  assert.match(evidence.find(item => item.id === "reported-source-unavailable")!.text, /另引用了 2 个工作区路径/u);
+  assert.match(evidence.find(item => item.id === "reported-reference-restricted")!.text, /提及 1 个/u);
   assert.doesNotMatch(JSON.stringify(evidence), /不应提供的隐藏缓存|forbidden-type-marker|over-count-marker|reported-source-9/u);
   const pathsRead = reads.mock.calls.map(call => call.arguments[1]);
   assert.equal(pathsRead.filter(path => path === "src/View.tsx").length, 1);
@@ -137,6 +159,9 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const request = { ...input, snapshot: frozen.snapshot };
   const eventId = events[1].eventId;
   const slot = bindEvidenceReader({ request, eventIds: [eventId], current: () => !controller.signal.aborted }, service.readEvidence)!;
+  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
+  writeFileSync(join(root, "code-2-8.ts"), "after reviewer read");
+  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
   const location = { root: "communication", path: report.text } as const;
   assert.equal(await slot(eventId, location), reportBody);
   assert.match(await slot(eventId, { root: "communication", path: "subtasks/missing.md" }), /缺失/u);
@@ -286,9 +311,9 @@ test("reviewer receives report and source content in one request", async () => {
   assert.equal(result, '[{"verdict":"failed"}]');
 });
 
-function reportMaterial(eventId: string, version: 1 | 2 | 3 = 3): CloneReviewMaterial {
+function reportMaterial(eventId: string, version: 1 | 2 | 3 | 4 = 4): CloneReviewMaterial {
   return { event: { eventId, subtaskId: "sub-" + eventId, attemptId: "attempt-" + eventId }, reportPolicyVersion: version,
-    criteria: [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name })),
+    criteria: [...getLoopPlusDefaultAcceptanceCheckNames(version).map(name => ({ id: name.replace(/ /gu, "-"), text: name })),
       { id: "security", text: "专项证据" }], evidence: [{ id: "proof", kind: "test", text: "冻结结果" }] };
 }
 
@@ -305,8 +330,8 @@ const quotedEvidence = String.raw`接口返回 {"path":"C:\tmp\x"}，引号与�
 function reportLines(material: CloneReviewMaterial, failed = false) {
   const lines = ["acceptance " + (failed ? "failed" : "passed"), "reason " + quotedEvidence];
   for (const { id } of material.criteria) {
-    const result = failed && id === "contracts" ? "fail" : "pass";
-    if (material.reportPolicyVersion !== 3) lines.push(`${id} ${result} ${quotedEvidence}`);
+    const result = failed && id === "tests" ? "fail" : "pass";
+    if ((material.reportPolicyVersion ?? 1) < 3) lines.push(`${id} ${result} ${quotedEvidence}`);
     if (material.reportPolicyVersion !== 1) {
       for (const criterion of cloneReviewDefinitions(id, material.reportPolicyVersion)) {
         lines.push(`${id}/${criterion.id} ${result} ${quotedEvidence}`);
@@ -319,8 +344,60 @@ function reportLines(material: CloneReviewMaterial, failed = false) {
 
 const section = (id: string, fields: string) => ["buildReceipt " + id, fields, "endReceipt"].join("\n");
 
-test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 report through the ordinary validator", async () => {
-  for (const version of [1, 2, 3] as const) {
+test("freezes the Java delivery, keeps incidental rule references contextual and diagnoses a missing required file", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-java-evidence-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".tmp"));
+  const files = { "Sort.java": "class Sort {}", ".gitignore": ".tmp/\n", ".tmp/Check.java": "class Check {}" };
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
+  const report = ["已读取执行规则 loop-plus/attempt.md；已查阅 AGENTS.md。与 Arrays.sort 和 `Collections.sort` 对照。",
+    "建议写入文件/范围：Sort.java、.gitignore、.tmp", "```sh", `javac -d "${join(root, ".tmp")}" Sort.java`,
+    'javac -cp .tmp -d .tmp ".tmp/Check.java"', "cat Sort.java .gitignore", "```", "PASS: 108 checks"].join("\n");
+  const writeFiles = ["Sort.java", ".gitignore", ".tmp", "expected.txt"];
+  const event = { subtaskId: "java", attemptId: "java-1", eventId: buildLoopPlusFinishEventId("java", "java-1") };
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ ...event, writeFiles }]);
+  scheduler.finish({ ...event, outcome: "completed", detail: "执行完毕" });
+  scheduler.prepareReviewBatch(1, true);
+  const task = { id: "parent", cli: "codex", status: "running", workspaceKey: "workspace", sessionId: "main",
+    subTasks: [{ id: "java", status: "completed", writeFiles, communicationFile: "report.md",
+      executionSession: { cli: "codex", sessionId: "child", configId: null } }], loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
+  const route = reviewSlot([]).request.route;
+  const owner = { taskId: task.id, target: { cli: "codex" as const, sessionId: "main", tabId: "tab" } };
+  const run: TaskRunRecord = { id: "run", cli: "codex", status: "end", sessionId: "child", taskRole: "subtask", loopTaskId: task.id,
+    loopSubtaskId: event.subtaskId, loopRound: 1, loopAttemptId: event.attemptId, loopPlusNativeFinal: true, prompt: "", startedAt: 1, endedAt: 2, durationMs: 1 };
+  const freeze = async (body: string) => {
+    writeFileSync(join(root, "report.md"), body);
+    const service = createLoopPlusReviewMaterials({ readRuns: () => [run], readMessages: () => [] }, () => root);
+    const request = { route, events: [event], parentTaskId: task.id, reviewRunId: "run", signal: new AbortController().signal, expiresAt: null };
+    assert.equal(service.issue(task, "tab", root, route, captureReviewOutputScope([], "system_default")!), "permit-issued");
+    assert.equal(await service.observeVersion(request, owner, task, root), true);
+    return service.readApprovedMaterial(request, owner, task, root)!.snapshot.materials[0];
+  };
+  const material = await freeze(report);
+  const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
+  assert.deepEqual(sources.map(item => item.text).sort(), Object.entries(files).map(([name, text]) => name + "\n" + text).sort());
+  assert.deepEqual(material.evidence.filter(item => item.id.startsWith("reported-reference-")).map(item => item.text.split("\n")[0]),
+    ["loop-plus/attempt.md", "AGENTS.md"]);
+  assert.ok(!material.evidence.some(item => item.id.includes("unavailable")));
+  const source = sources.find(item => item.text.startsWith("Sort.java\n"))!;
+  const receipt = await reviewWithEvidence("审核", async () => section(event.eventId,
+    reportLines(material) + "\nevidenceScope " + source.id + " 已核对实际交付，所提规则仅是执行背景。"), reviewSlot([material]));
+  assert.equal(JSON.parse(receipt)[0].report.acceptance, "passed");
+  const compiled = await freeze(report + "\n" + "`cd " + root + " && javac -d .tmp Sort.java`。"
+    + "执行 `git check-ignore .tmp/Sort.class .tmp/Check.java`，当前目录没有初始化 Git。");
+  assert.ok(compiled.evidence.some(item => item.id === "reported-source-unavailable"));
+  const accepted = await reviewWithEvidence("审核", async () => section(event.eventId, reportLines(compiled)), reviewSlot([compiled]));
+  assert.equal(JSON.parse(accepted)[0].report.acceptance, "passed");
+  const missing = await freeze(report + "\n交付 expected.txt。\n[结果](artifacts/output.txt)\n```sh\ncat missing.log\n```");
+  assert.deepEqual(missing.evidence.filter(item => item.id.includes("unavailable")).map(item => item.text.split("\n")[0]).sort(),
+    ["artifacts/output.txt", "expected.txt", "missing.log"]);
+  const overLimit = await freeze(Array.from({ length: 10 }, (_, i) => `[资料](file-${i}.txt)`).join("\n"));
+  assert.match(overLimit.evidence.find(item => item.id === "reported-source-limit")!.text, /另引用了 2 个/u);
+});
+
+test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 report through the ordinary validator", async () => {
+  for (const version of [1, 2, 3, 4] as const) {
     const material = { ...reportMaterial("event", version), priorAcceptanceFailures: 4 };
     const slot = reviewSlot([material]);
     const fields = reportLines(material);
@@ -329,7 +406,7 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 repo
     const output = await reviewWithEvidence("review", async () => section("event", fields), slot);
     const receipt = parseCloneReviewReceipts(slot.request, [material], output)?.[0];
     assert.equal(receipt?.verdict, "pass");
-    assert.deepEqual(receipt?.report?.checks?.map(check => check.name), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
+    assert.deepEqual(receipt?.report?.checks?.map(check => check.name), getLoopPlusDefaultAcceptanceCheckNames(version));
     assert.equal(receipt.report?.reason, quotedEvidence);
     assert.equal(receipt.report.acceptancePlanResults?.[0].key, "security");
     const rejected = buildCloneReviewReceipt(slot.request, material, reportLines(material, true));
@@ -345,22 +422,22 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3 repo
   }
 });
 
-test("a malformed middle submission falls back independently without a second model call", async () => {
+test("a malformed middle submission falls back after one correction with both valid siblings retained", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
   const notes: Array<[string, string, number]> = [];
   const calls: string[] = [];
   const output = await reviewWithEvidence("审核\n{}", async prompt => {
     calls.push(prompt);
-    assert.match(prompt, /审核/u);
+    if (calls.length === 2) assert.deepEqual(JSON.parse(prompt.split("\n").at(-1)!).materials.map((row: CloneReviewMaterial) => row.event.eventId), ["second"]);
     return [section("third", reportLines(materials[2])), section("second", '{"unterminated'),
       section("first", reportLines(materials[0]))].join("\n");
   }, { ...slot,
     onReceiptDiagnostic: (event, reason, attempt) => notes.push([event, reason, attempt]) });
   assert.deepEqual(JSON.parse(output).map((r: {eventId: string; verdict: string}) => [r.eventId, r.verdict]),
     [["first", "pass"], ["second", "inconclusive"], ["third", "pass"]]);
-  assert.deepEqual(notes, [["second", "receipt-json", 0], ["second", "receipt-repair-exhausted", 0]]);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(notes, [["second", "receipt-json", 0], ["second", "receipt-repair-requested", 1], ["second", "receipt-json", 1], ["second", "receipt-repair-exhausted", 1]]);
+  assert.equal(calls.length, 2);
 });
 
 test("missing or duplicate submissions retain valid siblings in FIFO with per-item fallback", async () => {
@@ -374,9 +451,104 @@ test("missing or duplicate submissions retain valid siblings in FIFO with per-it
   assert.equal(calls, 1);
   const rows = JSON.parse(output);
   assert.deepEqual(rows.map((r: {eventId: string; verdict: string; reason?: string}) => [r.eventId, r.verdict, r.reason]), [
-    ["first", "inconclusive", "receipt-repair-exhausted"], ["second", "inconclusive", "receipt-repair-exhausted"], ["third", "pass", undefined],
+    ["first", "inconclusive", "receipt-count"], ["second", "inconclusive", "receipt-count"], ["third", "pass", undefined],
   ]);
 });
+
+test("a valid reviewer verdict settles despite missing previews; only an explicitly undecidable event goes to main", async () => {
+  const materials = ["pass", "repair", "unknown"].map(id => ({ ...reportMaterial(id), evidence: [
+    { id: "reported-reference-external", kind: "delivery" as const, text: "报告提到了终端配置。" },
+    { id: "reported-source-unavailable", kind: "delivery" as const, text: "报告提及 .tmp/Example.class，未附预览。" },
+  ] }));
+  const [pass, repair, unknown] = materials;
+  assert.doesNotMatch(receiptFieldsTemplate(pass), /evidenceScope/u);
+  const diagnostics: unknown[] = [];
+  const response = await reviewWithEvidence("审核", async () => [
+    section("pass", reportLines(pass)),
+    section("repair", reportLines(repair, true)),
+    section("unknown", "acceptance inconclusive\nreason 无法判断本项外部交付。"),
+  ].join("\n"), { ...reviewSlot(materials), onReceiptDiagnostic: (id, reason, attempt, issue) =>
+    diagnostics.push([id, reason, attempt, issue?.evidenceGaps]) });
+  const [passed, failed, fallback] = JSON.parse(response);
+  assert.equal(passed.report.acceptance, "passed");
+  assert.equal(failed.report.acceptance, "failed");
+  assert.ok(failed.report.repairGuidance);
+  assert.deepEqual([fallback.eventId, fallback.reason], [unknown.event.eventId, "receipt-evidence"]);
+  assert.deepEqual(diagnostics, [["unknown", "receipt-evidence", 0, ["reviewer-inconclusive", "reported-source-unavailable"]]]);
+});
+
+test("a reviewer reads its report and additional files in the same slot; correction only sees its event's reads", async () => {
+  const materials = ["one", "two"].map(id => reportMaterial(id));
+  const calls: string[] = [];
+  const reads: string[] = [];
+  const output = await reviewWithEvidence("审核", async prompt => {
+    calls.push(prompt);
+    if (calls.length === 1) return JSON.stringify({ readEvidence: [
+      { eventId: "one", root: "communication", path: "one.md" }, { eventId: "two", root: "workspace", path: "two.sql" },
+      { eventId: "foreign", root: "communication", path: "other.md" },
+    ] });
+    if (calls.length === 2) {
+      assert.match(prompt, /ONLY_ONE/u);
+      assert.match(prompt, /ONLY_TWO/u);
+      return section("one", reportLines(materials[0])) + "\n" + section("two", "malformed");
+    }
+    assert.doesNotMatch(prompt, /ONLY_ONE/u);
+    assert.match(prompt, /ONLY_TWO/u);
+    return section("two", reportLines(materials[1]));
+  }, reviewSlot(materials), async (_request, id, location) => {
+    reads.push(id + "/" + location.path);
+    return id === "one" ? "ONLY_ONE" : "ONLY_TWO";
+  });
+  assert.deepEqual(reads, ["one/one.md", "two/two.sql"]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(JSON.parse(output).map((row: { verdict: string }) => row.verdict), ["pass", "pass"]);
+});
+
+test("two incomplete formal reports share one correction while the verified sibling keeps its FIFO position", async () => {
+  const materials = ["one", "two", "three"].map(id => reportMaterial(id));
+  const fields = materials.map((material, i) => reportLines(material, i === 2));
+  const slot = reviewSlot(materials);
+  let calls = 0;
+  const result = await reviewWithEvidence("审核", async (prompt, count) => {
+    if (++calls === 1) return [
+      section("three", fields[2].replace(/^(tests\/required_verification) .*$/mu, "$1 fail")),
+      section("two", fields[1]),
+      section("one", fields[0].replace(/^tests\/required_verification .*$/mu, "")),
+    ].join("\n");
+    assert.equal(count, 2);
+    const feedback = JSON.parse(prompt.split("\n")[1]);
+    assert.deepEqual(feedback.map((row: { eventId: string; fieldProblem: string }) => [row.eventId, row.fieldProblem]),
+      [["one", "missing-field"], ["three", "missing-detail"]]);
+    const payload = JSON.parse(prompt.split("\n").at(-1)!);
+    assert.deepEqual(payload.materials.map((row: CloneReviewMaterial) => row.event.eventId), ["one", "three"]);
+    return [section("three", fields[2].replace(/ fail /gu, " FAILED ")), section("one", fields[0].replace(/ pass /gu, " Passed "))].join("\n");
+  }, slot);
+  assert.equal(calls, 2);
+  const rows = parseCloneReviewReceipts(slot.request, materials, result)!;
+  assert.deepEqual(rows.map(row => [row.eventId, row.report?.acceptance]), [["one", "passed"], ["two", "passed"], ["three", "failed"]]);
+  assert.ok(rows[2].report?.checks?.find(check => check.name === "tests")?.criteria?.some(item => !item.passed));
+});
+
+for (const failure of ["wrong-event", "unbound", "provider", "cancel", "expired"] as const) {
+  test("a correction cannot commit a stale or unrelated answer: " + failure, async () => {
+    const bad = reportMaterial("bad"), good = reportMaterial("good");
+    const slot = reviewSlot([bad, good]);
+    const controller = new AbortController();
+    let current = true, calls = 0;
+    const result = reviewWithEvidence("审核", async () => {
+      if (++calls === 1) return section("bad", "acceptance invalid") + "\n" + section("good", reportLines(good));
+      if (failure === "provider") throw new Error("provider unavailable");
+      if (failure === "cancel") controller.abort();
+      if (failure === "expired") current = false;
+      if (failure === "unbound") return reportLines(bad);
+      return section(failure === "wrong-event" ? "good" : "bad", reportLines(bad));
+    }, { ...slot, request: { ...slot.request, signal: controller.signal }, current: () => current });
+    if (failure === "cancel" || failure === "expired") await assert.rejects(result, /验收已失效/u);
+    else assert.deepEqual(JSON.parse(await result).map((row: { eventId: string; verdict: string; reason?: string }) => [row.eventId, row.verdict, row.reason]),
+      [["bad", "inconclusive", "receipt-repair-exhausted"], ["good", "pass", undefined]]);
+    assert.equal(calls, 2);
+  });
+}
 
 test("a malformed legacy array recovers strictly valid sibling rows by ID without another model call", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));

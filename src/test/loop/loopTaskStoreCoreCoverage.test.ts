@@ -117,6 +117,7 @@ test("round-trips classic Loop progress separately from Loop+ and discards malfo
     for (const progressPercent of [0, 42, 99, 100]) {
       const task = createTask({ loopProgressPercent: progressPercent, loopPlusProgressPercent: 23, loopProgressRequirementCount: 2, loopProgressReportAt: 125 });
       task.subTasks[0].progressWeightPercent = 20;
+      task.subTasks[0].progressReportedAt = 127;
       loopTaskStore.writeLoopTaskStore(filePath, { tasks: [task] });
       const stored = readPersistedTask(filePath, task.id);
       assert.equal(stored.loopProgressPercent, progressPercent);
@@ -124,6 +125,7 @@ test("round-trips classic Loop progress separately from Loop+ and discards malfo
       assert.equal(stored.loopProgressRequirementCount, 2);
       assert.equal(stored.loopProgressReportAt, 125);
       assert.equal(stored.subTasks[0].progressWeightPercent, 20);
+      assert.equal(stored.subTasks[0].progressReportedAt, 127);
     }
     for (const value of [undefined, null, "0", -1, 0.5]) {
       const record = loopTaskStore.normalizeLoopTaskRecord({ ...createTask(), loopProgressRequirementCount: value, loopProgressReportAt: value });
@@ -1347,6 +1349,43 @@ test("normalizes malformed optional Loop records without preserving invalid deta
   });
   loopTaskStore.writeLoopTaskStore(legacy.flatTaskFile, { tasks: [retainedTask] });
   assert.equal(loopTaskStore.readLoopTaskStore(legacy.flatTaskFile).tasks[0]?.communicationDir, retainedTask.communicationDir);
+});
+
+test("reads an active classic member as running when its latest start supersedes the stored completion", () => {
+  const task = createTask({
+    activeSubtaskId: "a", activeSubtaskIds: ["b"],
+    subTasks: ["a", "b", "idle"].map(id => ({
+      id, title: id, status: "completed", updatedAt: 40, lastStartedAt: 50,
+      ...(id === "a" ? { progressReportedAt: 30 } : {}), summary: "previous result",
+      communicationFile: "current.md", executionSession: { cli: "codex", sessionId: id, configId: null },
+    })),
+    rounds: [{ role: "subtask", subtaskId: "b", round: 1, status: "end", startedAt: 10, endedAt: 30 }],
+  });
+  const normalize = (overrides: Partial<LoopTaskRecord> = {}) => loopTaskStore.normalizeLoopTaskRecord({ ...task, ...overrides })!;
+  const normalized = normalize();
+  assert.deepEqual(normalized.subTasks.map(item => item.status), ["running", "running", "completed"]);
+  assert.equal(normalized.subTasks[0].progressReportedAt, undefined);
+  assert.equal(normalized.subTasks[0].summary, undefined);
+  assert.equal(normalized.subTasks[0].communicationFile, "current.md");
+  assert.deepEqual(normalized.subTasks[0].executionSession, task.subTasks[0].executionSession);
+  assert.deepEqual(normalized.rounds, normalize({ status: "completed" }).rounds);
+  assert.deepEqual(loopTaskStore.normalizeLoopTaskRecord(normalized), normalized);
+  const droppedSibling = normalize({ activeSubtaskId: null, activeSubtaskIds: [] });
+  assert.equal(droppedSibling.subTasks[1].status, "running");
+  assert.deepEqual(droppedSibling.activeSubtaskIds, ["b"]);
+  assert.equal(droppedSibling.activeSubtaskId, "b");
+  assert.deepEqual(loopTaskStore.normalizeLoopTaskRecord(droppedSibling), droppedSibling);
+  for (const overrides of [
+    { schedulingMode: "event_driven" }, { status: "stopped" }, { status: "completed" },
+    { runtimeInterrupted: true }, { userStopSource: "group-chat" },
+    { status: "needs-review" }, { activeSubtaskIds: [], activeSubtaskId: null },
+    { subTasks: [{ ...task.subTasks[0], lastStartedAt: undefined }] },
+    { subTasks: [{ ...task.subTasks[0], updatedAt: 51 }] },
+    { subTasks: [{ ...task.subTasks[0], progressReportedAt: 50 }] },
+    { rounds: [{ role: "subtask", subtaskId: "a", round: 2, status: "end", startedAt: 50, endedAt: 60 }] },
+  ] satisfies Partial<LoopTaskRecord>[]) {
+    assert.equal(normalize(overrides).subTasks[0].status, "completed");
+  }
 });
 
 test("persists each subtask lastStartedAt and drops invalid values", () => {

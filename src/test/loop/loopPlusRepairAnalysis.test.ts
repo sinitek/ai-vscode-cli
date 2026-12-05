@@ -5,6 +5,7 @@ import {
   requiresLoopPlusRepairAnalysis,
 } from "../../loopPlusRepairAnalysis";
 import { parseLoopPlusDecisionWithFeedback } from "../../loopPlusDecision";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAcceptancePolicy";
 import type { LoopPlusReviewItem, LoopPlusSeenAttempt } from "../../loopPlusScheduler";
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
 
@@ -57,11 +58,12 @@ test("a second failed acceptance requires and delivers specific repair analysis"
       acceptance: "failed",
       reason: "空结果仍触发异常",
       repairGuidance: "先检查空结果分支并增加对应处理，再运行空结果回归用例。",
-      checks: loopPlusAcceptanceChecksFixture(),
+      checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "空结果仍触发异常" } }),
     }],
   };
   const options = {
     requireAcceptanceFeedback: true,
+    acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
     frozenReviewEventIds: [eventId],
     frozenReviewSubtasks: [{ eventId, subtaskId: "same" }],
     frozenReviewHistory: history,

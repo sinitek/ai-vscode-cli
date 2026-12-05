@@ -927,6 +927,7 @@ test("initial Markdown mounting yields between batches and completes every conne
 
 for (const { status, label, statusClass } of [
   { status: "running", label: "运行中", statusClass: "member-status-running" },
+  { status: "waiting", label: "等待中", statusClass: "member-status-pending" },
   { status: "pending", label: "待启动", statusClass: "member-status-pending" },
   { status: "completed", label: "已完成", statusClass: "member-status-passed" },
   { status: "skipped", label: "已跳过", statusClass: "member-status-inactive" },
@@ -953,21 +954,37 @@ for (const { status, label, statusClass } of [
 }
 
 for (const mode of ["Loop", "Loop+"] as const) {
-  test(`${mode}: roster keeps the main task first and displays newest subtasks next`, () => {
+  test(`${mode}: roster pins the main task and orders active and finished subtasks by descending number`, () => {
     const state: Parameters<typeof buildLoopGroupChatPanelContentPatch>[0] = createState(mode === "Loop+" ? {
-      loopPlus: { ok: false, schedulingMode: "event_driven", activity: "invalid", phase: "invalid", error: "missing" },
+      loopPlus: projectLoopPlusPanel({
+        schedulingMode: "event_driven", status: "running", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(),
+      }),
     } : {});
     const participants = state.rounds[0].participants;
-    const firstSubtask = participants[1];
-    participants.push({ ...firstSubtask, id: "subtask-2", title: "子任务 2", status: "pending", updatedAt: 1 });
+    const statuses = mode === "Loop+"
+      ? ["queued_review", "acceptance_passed", "waiting_split", "split", "repairing", "acceptance_cancelled", "waiting_repair", "no_acceptance", "execution_completed", "closed"]
+      : ["running", "completed", "pending", "skipped", "blocked", "completed", "waiting_continuation", "skipped", "pending", "completed"];
+    participants.splice(1);
+    const labels = (html: string) => Array.from(
+      html.matchAll(/(?:<h3>|<div class="member-name">)([^<]+)/gu), match => match[1],
+    );
+    assert.deepEqual(labels(buildLoopGroupChatPanelContentPatch(state, 0).rosterPanelHtml), ["主任务"]);
+    for (const [index, status] of statuses.entries()) {
+      participants.push({ id: `task-${index + 1}`, title: `子任务 ${index + 1}`, role: "subtask", status });
+    }
     const initialRoster = buildLoopGroupChatPanelContentPatch(state, 1).rosterPanelHtml;
-    assert.match(initialRoster, />主任务<\/div>[\s\S]*>子任务 2<\/div>[\s\S]*>子任务 1<\/div>/u);
+    const activeLabels = ["子任务 9", "子任务 7", "子任务 5", "子任务 3", "子任务 1"];
+    const finishedLabels = ["子任务 10", "子任务 8", "子任务 6", "子任务 4", "子任务 2"];
+    assert.deepEqual(labels(initialRoster), ["主任务", "活动任务", ...activeLabels, "完结任务", ...finishedLabels]);
     assert.ok(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state).includes(initialRoster));
 
-    participants.push({ ...firstSubtask, id: "subtask-3", title: "子任务 3", status: "pending" });
-    const refreshedRoster = buildLoopGroupChatPanelContentPatch(state, 2).rosterPanelHtml;
-    assert.match(refreshedRoster, />主任务<\/div>[\s\S]*>子任务 3<\/div>[\s\S]*>子任务 2<\/div>[\s\S]*>子任务 1<\/div>/u);
-    assert.deepEqual(participants.map((participant) => participant.id), ["main", "subtask-1", "subtask-2", "subtask-3"]);
+    participants[5].status = mode === "Loop+" ? "acceptance_passed" : "completed";
+    participants[9].status = mode === "Loop+" ? "acceptance_passed" : "completed";
+    assert.deepEqual(labels(buildLoopGroupChatPanelContentPatch(state, 2).rosterPanelHtml), [
+      "主任务", "活动任务", "子任务 7", "子任务 3", "子任务 1",
+      "完结任务", "子任务 10", "子任务 9", "子任务 8", "子任务 6", "子任务 5", "子任务 4", "子任务 2",
+    ]);
+    assert.deepEqual(participants.slice(1).map(member => member.id), statuses.map((_, index) => `task-${index + 1}`));
   });
 }
 
