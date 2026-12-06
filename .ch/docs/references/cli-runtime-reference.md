@@ -72,9 +72,10 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 | Codex | 交互式 + 一次性 | 支持 | `src/interactive/codexRunner.ts`、`src/cli/commandRunner.ts` |
 | Claude | 交互式 + 一次性 | 支持 | `src/interactive/claudeRunner.ts`、`src/interactive/metaStore.ts` |
 | OpenCode | one-shot / 并行 `opencode run --auto [message..]` | 支持统一 UI、配置读取与本地会话存档；当前不走交互 Runner | `src/cli/commandRunner.ts` |
-| Grok Build | 长驻 ACP `grok --no-auto-update agent stdio` | `loadSession` 为真时按 `sessionId/cwd/mcpServers` 续接，否则新建 ACP 会话并保留插件本地记录 | `src/interactive/grokRunner.ts`、`src/interactive/manager.ts`、`src/extensionhost/promptInteractiveRuntime.ts`、`src/config/grokConfig.ts` |
+| Grok Build | 长驻 ACP `grok --no-auto-update agent stdio` | `loadSession` 为真时按 `sessionId/cwd/mcpServers` 续接，否则新建 ACP 会话并保留插件本地记录 | `src/interactive/grokRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/promptInteractiveRuntime.ts`、`src/config/grokConfig.ts` |
 | DeepSeek Harness | 长驻 ACP `dsh --profile acp` | ACP UUID 用 `session/resume` 续接。不发送 `session/load`。插件 `local_` id 不是恢复 id；每个会话的 ACP 持久化目录按稳定会话标识复用，不能按关闭后变化的 Tab ID 隔离 | `src/interactive/dshRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/interactiveTurnDsh.ts`、`src/extensionHost/dshInteractiveLaunch.ts`、`src/config/dshConfig.ts` |
-| Gemini | 已移除 | 不再作为当前支持 CLI | 历史实现曾涉及 `src/cli/geminiStreamJson.ts`，仅作迁移参考 |
+| Kimi Code | 长驻 ACP `kimi acp` | 通过 `session/resume` 续接；不发送 `session/load`、`session/fork`、`session/delete` | `src/interactive/kimiRunner.ts`、`src/extensionHost/interactiveTurnKimi.ts`；完整版本/协议事实见 Kimi 专题 |
+| ZCode | 长驻 ZCode Protocol 1 `zcode app-server --stdio --mode yolo` | 使用 `session/create` / `session/resume` 与 `session/close` | `src/interactive/zcodeRunner.ts`、`src/extensionHost/interactiveTurnZcode.ts` |
 
 ### 分组切换安装检查
 
@@ -182,7 +183,7 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 
 ### 当前上下文消息与来源契约
 
-Claude 与 OpenCode 已在正常提示运行中接通宿主到 Webview 的统一消息，不是仅提供独立解析器：
+Claude、OpenCode、Kimi Code 与 DSH 共用 Webview 消息形状；各 CLI 的计量口径和来源标记由专题参考维护：
 
 ```ts
 type ContextTokenUsageMessage = {
@@ -194,11 +195,12 @@ type ContextTokenUsageMessage = {
 };
 ```
 
-- Claude：最近主请求的 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens + 最终 output_tokens`；不取 `result` 的累计消耗，不重复加 thinking 或缓存生命周期分项。容量仅取当前响应模型精确匹配的 `modelUsage[model].contextWindow`，来源 `claude-model-window`；未知为 `null`，不附来源。详见 `.ch/docs/references/claude-context-usage.md`。
-- OpenCode：最新主 `step_finish` 的 `input + output + reasoning + cache.read + cache.write`；不跨步骤累计，不再加 total。容量来自精确 provider/model 的 `limit.context`，来源 `opencode-model-window`；缺窗口为 `null`，不采用 output limit。详见 `.ch/docs/references/opencode-context-usage.md`。
+- Claude：`claude-context-usage.md` 记录请求级计数、精确 `modelUsage[model].contextWindow` 和 `claude-model-window` 来源；无精确窗口时为 `null`。
+- OpenCode：`opencode-context-usage.md` 记录最新主会话 `step_finish` 五项计数、精确 `limit.context` 和 `opencode-model-window` 来源；无窗口时为 `null`。
+- Kimi Code：`kimi-code-official-reference.md` 记录 ACP `usage_update` / `max_context_size` 与 `kimi-config-window` 来源。
+- DSH：`dsh-custom-provider-contract.md` 记录 provider 回退用量的边界；缺失 usage 不显示为 0。
 - runner / 宿主按本次请求的会话、模型及 Tab 绑定过滤事件，隔离后台子任务、子代理、重试换绑和迟到回调。OpenCode 冻结配置、有效模型、cwd 和环境，复用有界 JSONL 与模型缓存；额外命令执行器只扩展可选 `envOverrides`，不改变既有 finalText/errorText、任务列表、工具流、watchdog 和重试协议。
 - Webview 沿用原布局、主题和 `runCommonCommand` / `compactContext` 消息；OpenCode 与具备交互能力的 Kimi 显示既有压缩入口，DSH 隐藏。来源进入中文 title 和 aria；Claude/OpenCode 等缺测量时不显示初始化占位，不为未知窗口补容量。Kimi 后台收尾身份防护及中文反馈已通过修复后复验，隔离压缩保留显式 tabId。
-- Kimi 收尾用量须仍对应真实标签、当前 CLI/UI 会话、持久运行代际、原生映射及 manager 中的 runner；同标签换绑或新运行接管拒绝旧用量，另一标签开始运行仍允许原标签合法迟到用量。修复定向169项、主审当前产物509项相关测试通过；标准构建通过但有既有 npm 配置警告。
 - 压缩摘要生成步骤的账单不等于压缩后占用；没有可信的新测量就等下一主回合，不能用旧步骤、pre_tokens 或假定零值宣称压缩后立即刷新。
 
 事实源：`src/interactive/claudeContextUsage.ts`、`src/interactive/claudeRunner.ts`、`src/extensionHost/interactiveTurnClaude.ts`；`src/cli/openCodeContextUsage.ts`、`src/cli/openCodeModelCapabilities.ts`、`src/cli/openCodeRunOutput.ts`、`src/extensionHost/promptOneShotRuntime.ts`、`src/extensionHost/openCodePromptRunTemplate.ts`、`src/cli/commandRunner.ts`；`src/webview/viewContentScript/taskListAndUi.ts`、`src/webview/viewContentScript/settingsAndOverlays.ts`、`src/webview/viewContentScript/windowMessageDispatch.ts`、`src/webview/viewContentStrings.ts`。回归路径与证据边界按原来源 `.ch/docs/exec-plans/completed/2026-11/2026-11-10-cli-compaction-context-adaptation.md` 见[测试计划删除审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)，对应实施范围见 `.ch/docs/exec-plans/completed/2026-11/2026-11-10-feature-cli-compaction-context-adaptation.md`；不把模拟桥验证当作真实 Extension Development Host 点击。
@@ -225,11 +227,13 @@ type ContextTokenUsageMessage = {
 
 ### OpenCode
 
+本节描述插件当前接线。标明 `1.17.16`、`1.17.18` 或 `1.18.32` 的条目是对应 CLI 版本的历史协议观测，不视为当前版本兼容保证；OpenCode 上下文协议的验证日期、固定版本与限制见 [上下文占用专题](opencode-context-usage.md)。
+
 - OpenCode 是 Codex、Claude 之外的新支持目标，按插件通用 CLI 配置、统一 UI、统一会话存档和统一配置读取接入
 - 命令与参数读取 `sinitek-cli-tools.commands.opencode` / `sinitek-cli-tools.args.opencode`
 - OpenCode 1.17.16 的根命令和 `run` 子命令都支持官方 `--auto`：自动批准未被显式拒绝的权限请求。插件在 `src/cli/commandRunner.ts` 的共享 OpenCode 参数构建路径集中注入并去重该参数，因此普通消息、one-shot、并行任务、Loop 主任务/子任务、续跑与唤醒统一获得 `--auto`，无 prompt 的终端启动则为 `opencode --auto`
-- one-shot / 并行任务通过 `opencode run --auto --format json --print-logs [message..]` 启动；OpenCode 1.18.32 在 provider 请求结束前不输出 `--format json` 事件，`--print-logs` 的 stderr 日志只用于证明进程已启动，不进入 trace 气泡；插件运行时会把 prompt 作为 `run` 子命令消息参数，而不是根命令的 project positional。启用内部子代理监控时，插件先启动 `opencode serve --hostname 127.0.0.1 --port <localPort>` 并等待 `/global/health`，随后父任务使用 `opencode run --attach http://127.0.0.1:<localPort> --auto --format json --model <provider/model> --variant <variant> --session <sessionId> "<message>"`。OpenCode 1.17.18 的 `run --port` 不作为服务就绪依据。configured attach、managed server 启动、Basic auth env override、ready wait、不可用降级和 disabled monitor 由 `src/extensionHost/openCodeSubagentRuntime.ts` 承载，`src/extension.ts` 只负责组合根依赖注入，并把 preparer 传给 one-shot / parallel host。one-shot 与并行 conversation tab 都消费 stdout JSONL visible events：`text` 实时写入 assistant 气泡，`reasoning` / `step_start` 写入 thinking 气泡，`tool_use` 写入 trace 气泡；并行/Loop 子任务不能只转发 `rawStreamDelta`。进程退出后的完整 assistant 文本只补齐未展示尾部，禁止重复追加整段最终回复。OpenCode 内部子代理的增量事件不会随父 `run --format json` 转发；插件通过受管服务的公开 `/event`、`/session/{parent}/children`、`/session/{child}/message` 与 `/session/status` 获取当前尝试新建的子会话。SSE 事件触发低延迟消息快照刷新，同时每 60 秒全量轮询兜底；每个子 session 固定更新一个独立 assistant 气泡，多个子代理交错时也按 session ID 定向追加，不合并到父回复。服务不可用时显示一次降级状态并继续父任务；SSE 重连指数退避到最长 60 秒。该链路不读取 OpenCode 私有 SQLite，任务结束、报错或停止会清理服务、订阅和轮询。
-- CLI child process 的 `cwd` 是当前 VS Code 工作区的权威执行目录，runner 同时把 child env `PWD` 收敛为同一路径。OpenCode 1.17.18 的 `run` 内部请求会读取 `PWD`；如果只设置 spawn cwd、却继承 extension host 的旧 `PWD=/`，OpenCode 会先在正确项目创建实例，随后又在 `/` 创建会话并把 `projectID` 记为 `global`。one-shot、并行/Loop 子任务及复用该 runner 的 OpenCode 后台路径必须保持 cwd/PWD 一致。修复前已经绑定 `/` 的历史 session 会继续遵循其原始目录，升级后应新建一次 OpenCode 对话，不直接改写 OpenCode 数据库。
+- one-shot / 并行任务通过 `opencode run --auto --format json --print-logs [message..]` 启动；OpenCode 1.18.32 的历史观测是在 provider 请求结束前没有 `--format json` 事件，因此 stderr 日志只用于证明进程已启动，不进入 trace 气泡。插件把 prompt 作为 `run` 子命令消息参数，而不是根命令 positional。启用内部子代理监控时，先运行 `opencode serve --hostname 127.0.0.1 --port <localPort>` 并等待 `/global/health`，再附着父任务。configured attach、managed server 启动、Basic auth env override、ready wait、不可用降级和 disabled monitor 由 `src/extensionHost/openCodeSubagentRuntime.ts` 承载。one-shot 与并行任务消费 stdout JSONL 的 `text`、`reasoning`、`step_start`、`tool_use` 事件；子代理活动通过服务公开 API/SSE 获取，不读私有 SQLite。任务结束、报错或停止时清理服务、订阅和轮询。
+- CLI child process 的 `cwd` 是当前 VS Code 工作区的权威执行目录，runner 同时将 child env `PWD` 设为同一路径。OpenCode 1.17.18 曾观测到内部请求读取 `PWD`：只设置 spawn cwd、继承旧 `PWD=/` 会把会话登记到 global project。此版本观测解释了 cwd/PWD 一致性要求；已绑定错误目录的历史 session 保留原目录，切到正确目录时新建 OpenCode 会话，不改写 OpenCode 数据库。
 - OpenCode 1.17.16 的 JSONL 顶层和 `part` 对象使用 camel-case `sessionID` 返回真实 `ses_*`；插件必须在首轮流式输出中接管该 ID，后续同一 tab 才能通过 `--session <ses_*>` 续接。`local_*` 仅是插件消息落盘占位 ID，禁止传给 OpenCode；历史 `local_*` tab 再次执行时先启动新底层会话，捕获真实 ID 后迁移插件消息和 tab 引用，不使用全局 `--continue` 猜测最近会话。
 - `--auto` 在用途上对应插件为 Claude 提供的 `--dangerously-skip-permissions` 和为 Codex 提供的 `--dangerously-bypass-approvals-and-sandbox`，但安全语义并不等价：它只自动批准仍处于 `ask` 的请求。默认 `external_directory: ask` 因而可以自动跨目录读写；用户配置、agent 配置或 OpenCode 默认规则中的显式 `deny` 仍优先，插件不会用运行时 overlay 强制改写为 `allow`
 - OpenCode 进程非零退出时也必须解析 stdout JSON `error` 事件；若事件中存在 `APIError` / `UnknownError`、HTTP status、provider message、server `ref`、`responseBody.error.code` 或请求 URL，错误气泡优先展示这些 provider/API 详情，仅在没有可解析错误时才回退 `CLI 退出码`
@@ -310,46 +314,17 @@ type ContextTokenUsageMessage = {
 - 真实 Responses 流可能在正文之后发送当前 Grok 不支持的 `response.metadata` 等事件；这时 ACP 返回错误而非成功。运行器从 RPC `error.data` 和失败 `retry_state` 识别此类错误，返回 `GROK_RESPONSES_STREAM_INCOMPATIBLE`，提示按服务能力改为 `chat_completions`，停止无效重试并销毁故障 runner。不根据模型名称全局改协议，也不将部分正文作为成功结束。修改本机协议时需同步对应配置档案，详情见 `.ch/docs/runbooks/grok-model-config.md`。
 - 合并与快照比较只忽略本机真实 Grok 流中逐事件变化的 `params._meta.eventId`、`chunkId`、`agentTimestampMs`；合并记录保留最后一片的 `_meta`。`promptId`、流/回合起点、token 用量、内容注解和未知元数据变化仍构成边界，不按文本相同来删除重复词。
 
-### DeepSeek Harness
+### DeepSeek Harness（DSH）
 
-- Loop+ 复用 DSH 会话时，除找回原隔离 `DSH_HOME` 外还须保持 canonical cwd。实际 DSH 执行根为 `<隔离HOME>/loop-workspace`；Windows 跨盘改用真实工作区 `.sinitek-loop-tmp` 下按隔离 HOME 标识的稳定目录。每轮重新挂载并清理工作区链接，保留空目录身份，不放开项目规则隔离。普通 Vibe cwd 不变。旧版随机 cwd 会话恢复失败时明确报错，不静默新建；具体边界见 `.ch/docs/design-docs/loop-subtask-session-reuse.md`。
-- `dsh-loop-execution-root` 记录 DSH 实际稳定 `cwd` 和外层本轮 `attemptCwd`；通用启动日志中的随机隔离根不是传给 DSH 的最终 cwd，排障应对照这两个字段。
-
-- 命令顺序是 `codex`、`claude`、`opencode`、`grok`、`dsh`。交互主路径固定为 `dsh --profile acp`。`args.dsh` 只接受明确的 `--patch`。
-- 默认范例模型 id 是无前缀的 `deepseek-v4.1-flash`，ACP 线值为 `JSON.stringify(["sinitek-custom","deepseek-v4.1-flash"])`。模型 id 按 endpoint 原样配置，`models[].id` 与 `acpModel` 必须一致，并且对应 wire 必须出现在当前 `configOptions` 中；插件不会自动增删 `subcoco/` 等前缀。其它自定义 id（包括带命名空间的 id）同样可用，前提是 endpoint 支持且 ACP 广告。
-- 未配置模型不能执行。未出现在已配置模型和当前 `configOptions` 中的 id 不得当成可执行模型。官方路由握手接受任意字符串的结果不能搬到 `sinitek-custom`。
-- 凭据默认引用 `SINITEK_DSH_API_KEY`；配置档案也可直接保存 `apiKey`。直接配置的密钥只在本机配置目录和备份中以用户可读权限保存，运行时只进入 DSH 子进程环境，不进 patch、参数、仓库或诊断输出；未填写 `apiKey` 时回退到外部 `SINITEK_DSH_API_KEY`。
-- 配置页分组在 Grok 之后。旧顺序缺少 `dsh` 时只补空数组。配置页首次打开及切换档案默认进入 JSON 模式；JSON 与可视化编辑同一份完整配置，无效 JSON 不覆盖上一份有效可视化状态。可视化模型编辑沿用 Grok 双栏布局，左侧按顺序列出模型，右侧编辑当前模型与 profile 信息，`acpModel` 下拉选择默认模型。已接受的额外顶层字段和模型对象字段会保留；未验证字段、非 `apiKey` 密钥字段和 `retryPolicy` 未建模键在验证阶段拒绝。运行 patch 只写已验证字段；可选 `apiKey` 不进入 patch。provider 只读。`baseURL`、模型 id 和 `apiKey` 可编辑；可视化模式不展示 `apiKeyEnv`。DSH 官方 provider schema 将 `apiKeyEnv` 定义为可选；profile 可省略，插件在保存 profile 和运行 patch 时自动补齐固定值 `SINITEK_DSH_API_KEY`。直接配置的 `apiKey` 只在本机配置目录和备份中保存，运行时注入子进程环境，未填写时使用外部环境变量；保存校验只对 profile 根级 `apiKey` 排除密钥扫描，嵌套或其它位置的密钥仍拒绝。范例复制后，设置正确的 `baseURL` 和 `apiKey` 即可使用，前提是 endpoint 兼容 OpenAI Chat Completions 并接受范例模型 id；有序 `models` 数组允许多个完整 id，模型 id 必须由 ACP 广告。聊天模型选择器按序列出 profile 模型，不提供通用管理入口，也不插入空的“默认”占位项；无已选模型时直接选中配置里的第一个模型，profile 没有模型时只显示禁用的中文配置指引。切换持久化，并在每轮执行时解析为配置内 wire，由 ACP 确认后才执行。未列入该数组或未被 ACP 广告的 id 不能执行。DSH 详情区不显示激活状态；保存已激活档案和列表激活动作仍走 `activateDshProfile`。图形 Extension Host 点击验收未做。Skills 市场目标共七个，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode。Skills 根是 `<DSH_HOME>/skills`。全局规则是 `<DSH_HOME>/AGENTS.md`，工作区规则是共享的 `AGENTS.md`。
-- `usage_update` 缺失时不显示 0。窗口若来自 adapter-fallback，界面标题标明它不是服务确认容量。
-- 思考档只使用当前模型公布且属于 DeepSeek 契约的 raw 标量。默认验证模型 profile 声明 `low`、`high`、`xhigh`、`max`，面板直接显示这些 value，不显示 `off` 或空 value；其它自定义模型仅在显式声明能力时显示。ACP 广告仍是最终依据；旧 `off` / `medium` 归一为可用档位，不显示 Grok 的扩展档位，也不绕过 ACP options 校验。
-- 原生 compaction 明确不支持。真实 `session/request_permission` 和图形 Extension Host 点击验收未验证。
-- 插件启动的 DSH ACP 子进程显式覆盖 `DSH_PERMISSION_MODE=danger-full-access`，让 DSH 官方配置同时使用 `danger-full-access` 沙箱与 `never` 审批；父进程环境不会被修改。该模式授予 DSH 子进程完整文件访问且不弹审批，只作用于插件启动的 DSH 执行。
+- 当前交互入口为 `dsh --profile acp`；`args.dsh` 只接受 `--patch`。ACP 可执行模型必须同时属于配置 profile 和当前 `configOptions` 广告，未配置模型不能执行。
+- 自定义 provider 字段、凭据注入、默认 `SINITEK_DSH_API_KEY`、回退用量、思考档与取消/压缩边界集中维护在 [DSH 自定义 provider 契约](dsh-custom-provider-contract.md)。上游 `@deepseek-ai/dsh@0.2.1-rc.2` 的完整方法/字段契约见 [DeepSeek Harness API 参考](deepseek-harness-api-reference.md)；该版本是 release candidate。
+- DSH/Kimi ACP 隔离探针审计仅代表其记录日期和安装版本，见 [上下文压缩能力核查](cli-context-compaction-audit.md)，不得当作当前通用行为。
 
 ### Kimi Code
 
-- 回放与聊天分开投影：`src/interactive/kimiReplayStream.ts` 在 `KimiInteractiveRunner` 的 `session/update` 入口过滤思考 token 流、用量、命令目录与会话信息，按消息或回合合并普通正文，兼容 ACP 的增量与累计文本；固定 1 秒或 32 KiB 触发输出，仅忽略 `_meta` 中逐帧变化的 `eventId`、`chunkId`、`agentTimestampMs`，合并结果保留最后一片元数据，工具、计划和收尾先排空缓冲。工具无 `toolCallId` 的帧及重复工具/计划快照忽略；同一工具进行中的累计文本快照按新增片段合并，达到 32 KiB、遇到完整标题/参数、非文本边界或终态时冲刷，不逐 token 回放参数及命令输出。工具开始、完整标题/参数、终态和未知事件保留。该投影仅影响 `rawStreamDelta` 与回放导出，不影响聊天的实时思考、正文、工具展示和 token 用量。
-- 命令顺序是 `codex`、`claude`、`opencode`、`grok`、`dsh`、`kimi-code`。CLI id 固定为 `kimi-code`，可执行命令与界面显示名称 `kimi`。官方包为 `@moonshot-ai/kimi-code`（bin `kimi`，Node >= 22.19.0）。
-- 安装：本机诊断修复路径统一使用 `npm install -g @moonshot-ai/kimi-code@latest`（`src/cli/installer.ts`），配置页“安装命令”按钮显示同一条命令；本机实测版本 `2.3.2`（npm `latest` 同为 2.3.2），可执行文件解析到 `/opt/homebrew/bin/kimi`。官方文档（`guides/getting-started`）给出两条官方入口：脚本 `curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`（Windows PowerShell 为 `irm https://code.kimi.com/kimi-code/install.ps1 | iex`，官方推荐、无需预装 Node）与 npm `npm install -g @moonshot-ai/kimi-code` / `pnpm add -g @moonshot-ai/kimi-code`（需 Node >= 22.19.0）；插件不使用管道脚本。版本检查 `kimi --version`；升级 `kimi upgrade` 或 npm 重装 `@latest`；卸载 `npm uninstall -g @moonshot-ai/kimi-code`。自检配置：`kimi doctor config [path]`。ACP 入口是 `kimi acp`，只接受 `--login` 与 `--region <mainland-cn|global>`，`--region` 之外的自定义参数一律拒绝。
-- 配置文件是 `~/.kimi-code/config.toml`（TOML，snake_case），可用 `KIMI_CODE_HOME` 改目录。API Key 与模型、URL 都在这一个文件，不需要第二个 `auth.json`。新档案默认模型别名为 `kimi-k3.1-pro`，已有 `subcoco/` 配置不自动迁移；默认范例 `base_url` 为团队本机网关 `http://127.0.0.1:33391/v1`（与 Grok/Claude 相同的本机转发约定，可按实际网关修改）。
-- 关键字段：`default_model`、`default_permission_mode`（`manual` 官方默认 / `auto` / `yolo`）、`[providers.<名称>]`（`type` 为 `kimi`、`anthropic`、`openai`、`openai_responses`、`google-genai`、`vertexai`；另有 `base_url`、`api_key`、`api_key_env`）、`[models."<别名>"]`（`provider`、`model`、`max_context_size`、`max_input_size`、`max_output_size`、`capabilities`、`display_name`、`support_efforts`、`default_effort`）、`[thinking]`（`enabled`、`effort`、`keep`）、`[loop_control]`（`reserved_context_size`）、`[secondary_model]`、`[[permission.rules]]`、`[[hooks]]`。
-- 别名与真实模型 ID 是两件事：`[models."<别名>"]` 的表键是别名，`model` 才是发给供应商的真实模型 ID。命令行 `-m/--model <别名>` 传的是别名。配置页把两者分成两个输入，不自动增删前缀。
-- 免审批能力真实存在，但命令行 `--auto` / `--yolo` 与 `-p/--prompt` 互斥（官方分别为 `Cannot combine --prompt with --auto.`、`Cannot combine --prompt with --yolo.`、`Cannot combine --yolo with --auto.`）。插件的一次性任务走 `-p`，因此免审批必须写进配置文件 `default_permission_mode = "auto"`，不能靠启动参数。配置页默认新范例就是 `auto`；`manual` / `yolo` 同样可选。启动命令默认 `kimi`，不拼 `--auto`。
-- 压缩边界：`[loop_control].reserved_context_size` 只作用于 CLI 自己的会话循环；ACP 侧没有独立压缩方法（官方能力矩阵无 `session/compact`，`initialize` 未公布），但 Kimi 2.5.2 的命令广告已有 compact，插件 `compactSession()` 先监听再经原会话 `session/prompt` 发送纯文本 `/compact`，等待同操作开始、真实完成和正常 RPC 结果；已加入全局执行后自动压缩（成功且超过 5 分钟、已有会话、3 分钟超时），恢复失败不新建，失败、取消、停止或退出不成功。`/compact` 斜杠命令本身可用：本机隔离实测把它作为 `session/prompt` 文本发送会返回「Context compaction started（后台异步）」，随后再推一条含消息数与前后 token 的「Compaction completed.」纯文本，没有带操作 ID 的结构化完成事件；后台按串行的同会话开始、完成文本和正常 RPC 结果确认。既有手动 Webview 入口与模拟桥回归已接通；真实 Extension Development Host 点击仍未验证。
-- 思考力度是官方原生能力：`[thinking].effort` 与 `[models."<别名>"].default_effort` / `support_efforts`。ACP 的 `thinking` config option 只在运行时广告合法值，且广告集合由模型表决定：无 `capabilities`（或 `capabilities = []`）时**不广告** `thinking`；`capabilities = ["thinking"]` 且没写 `support_efforts` 时广告 `off`/`on`/`high`；`capabilities = ["thinking","tool_use"]` 加 `support_efforts = ["low","medium","high","xhigh","max"]` 广告完整六值；`capabilities = ["thinking","always_thinking"]` 时广告五档但没有 `off`；只走 `KIMI_MODEL_*` 环境变量通道时只有 `off`/`on`。以上均在本机隔离 `KIMI_CODE_HOME` 下用 `kimi acp` 实测（`initialize` → `session/new` → `session/prompt`，`stopReason: end_turn`）。`createKimiCodeDefaultConfigText()` 与 `createKimiCodeVisualExampleText()` 生成 `capabilities = ["thinking"]` 和完整五档 `support_efforts`；所有保存统一经过 `commitKimiCodeText()`，给每个模型补缺失的 `thinking` 能力与缺失的五档列表，不覆盖已有能力或显式档位限制。高级字段不进入可视化表单。`validateKimiCodeDocument` 同时校验未知能力（`capabilities 含未知能力`）。插件不重写档位：`ultra` 不被改写成 `max`，`off` 也不被改写成 `medium`，广告里没有的值直接报错并保留服务端确认值；`KIMI_MODEL_THINKING_EFFORT` 不影响广告集合。Webview 侧 `src/webview/viewContentScript/windowMessageDispatch.ts` 已消费宿主的 `kimiThinkingOptions`（按 `tabId` 隔离、过滤非法值、只从广告集合选当前值）与 `kimiModeUpdate`（按 `tabId` 存 `kimiAcpModeId`，不新增界面），收到广告前用官方五档占位；若广告里只有 `off`/`on` 则禁用下拉而不是下发改写值。
-- 凭据必填：`[providers.<名称>]` 必须至少有 `api_key` 或 `api_key_env`，否则运行时报 `provider <名称> has no credential configured`。默认配置文本在有明文密钥时写 `api_key`，否则写 `api_key_env = "KIMI_CODE_API_KEY"`，不复制 Codex `auth.json`。CLI 不从 shell 自动读 `KIMI_API_KEY` / `OPENAI_API_KEY` 等惯用变量，只有 `api_key_env`、`[providers.<名称>.env]` 与 `KIMI_MODEL_*` 是显式通道。
-- `session/prompt` 的 provider 错误保留原始消息和 `type`；`model_not_found` 或模型不受当前账户组支持时直接作为错误气泡收口，不触发 hidden retry 或缺少最终结论续跑。
-- 配置页分组追加在 DSH 之后，顺序不调整前面平台。旧存档缺少 `kimi-code` 键时只补空数组。打开档案默认使用 TOML 源码模式，范例一键导入只更新草稿，保存后生效。可视化沿用 Grok 双栏布局（左侧模型列表、右侧参数），字段集：`default_model`、`default_permission_mode`、`model.provider`、`model.model`、`model.max_context_size`、`provider.type`、`provider.base_url`、`provider.api_key`、`provider.api_key_env`。思考、Loop、显示名、能力声明等高级字段不展示；保存自动补思考声明，其余未展示字段与其它模型表原样保留。非法 TOML 或空文本不覆盖上一份有效内容。
-- 模型选择器只列出当前配置声明的模型，提供 Codex 同款管理入口；主/子模型分别持久化，子任务未单独选择时先回落到普通对话所选模型、再回落到 `default_model`（`createKimiCodeCliModelSelectionStrategy` 与 `resolveKimiCodeConfigModel`），与 Grok 一致；跨 CLI 子路由使用目标 CLI 自己的配置，不继承主 CLI 的模型与 configId。Loop 主任务、复核与续跑用主模型，Loop 子任务用子模型。Kimi 的 `config.toml` 没有子模型字段，主从分工完全由插件调度实现。
-- Skills 市场目标共七个，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode。Skills 根是 `<KIMI_CODE_HOME>/skills`（即 `~/.kimi-code/skills`），项目级是 `.kimi-code/skills`。全局规则是 `~/.kimi-code/AGENTS.md`，工作区规则是 `.kimi-code/AGENTS.md` / `AGENTS.md` / `agents.md`。
-- `usage` 上下文展示读取模型目录里的 `max_context_size`（即配置声明值），缺失时不显示为 0 或「—」。`usage_update` 在每轮 RPC 结束后异步发送，`KimiInteractiveRunner` 为当前会话保留收尾 handler，`size` 不是估算窗口。Kimi 的 `contextWindowSource` 是独立枚举值 `kimi-config-window`（`src/extensionHost/interactiveTurnKimi.ts`），悬停文案为「当前上下文已用 {used} / {window} tokens；窗口取自 Kimi Code 配置的 max_context_size」；切换会话标签页时按标签页自己的来源重算。官方自动压缩及 `/compact` 的纯文本通知映射为「压缩中」，结束、取消或阻塞后清除，不作为最终答复；不新增手动压缩按钮。DSH 的 `adapter-fallback` 语义与测试保持不变，两者不共用文案。未在配置里声明的模型不能执行。
-- 用户向文档：`docs/kimi-code-guide.md`；官方对照与本轮差异清单：`.ch/docs/references/kimi-code-official-reference.md`；排障 runbook：`.ch/docs/runbooks/kimi-code-config.md`。
-
-- Kimi 多模型管理复用 Codex 弹窗，新增、重命名、删除、排序同时保存当前档案和真实 `config.toml`。新增条目复制默认模型 provider、凭据与高级字段，真实 `model` ID 取输入别名。`kimi acp` 无 `--model`，每轮通过 `session/set_config_option` 应用配置别名，复用 runner 时也重新应用模型及思考档位。配置写入按 `KIMI_CODE_HOME` 推进修订号；旧 runner 发现修订变化后不可复用，管理器释放它并新建 runner，以原 ACP ID 执行 `session/resume`，不保留过期模型广告或丢失会话。工具投影命令只发 `exec <command>`，普通工具只发标题，成功结果和参数 JSON 不回放，失败最多两行、600 字符。
-
-### Gemini
-
-- Gemini 已从当前 AI 对话和配置中心支持范围移除
-- 旧版 Gemini headless / stream-json 事实只作为历史迁移参考，不再作为当前支持 CLI 的验收口径
+- 当前 CLI id 为 `kimi-code`，默认可执行命令为 `kimi`；ACP 入口为 `kimi acp`，只允许 `--login` 与 `--region <mainland-cn|global>`。插件本机安装路径使用 `npm install -g @moonshot-ai/kimi-code@latest`；`2.3.2` 是本机记录版本，不代表未来 `latest` 固定版本。
+- `~/.kimi-code/config.toml`（可由 `KIMI_CODE_HOME` 改写）承载 provider、凭据和模型。`session/resume` 是恢复路径，不发送 `session/load`、`session/fork`、`session/delete`；每轮通过 `session/set_config_option` 应用已配置并被 ACP 广告的模型/思考选项。
+- 完整字段、默认值、平台安装差异、版本日期、权限/ACP 矩阵、`usage_update` 与 `kimi-config-window` 来源见 [Kimi Code 官方资料与插件接入对照](kimi-code-official-reference.md)。
 
 ## 3.5 工具设置存储
 
@@ -404,34 +379,11 @@ type ContextTokenUsageMessage = {
 - 无模型生命周期入口：`node scripts/verify_zcode_runner_lifecycle.js --live --report <新报告路径>`，复用当前 `dist` 的公共 runner 与命令解析；依据已安装 CLI 的隔离契约设置 HOME、settings、数据根、会话数据库、provider 和凭据路径，验证原生 close、exit/close/EOF、并行会话 read 和原 ID resume。2026-11-12 Windows ARM64 一次检查确认 `zcode-app-cli 3.16.3-41 / zcode-runtime 0.17.0`，但 app-server 在 create 回包前异常退出 `3221226505 (0xC0000409)`；自有进程和临时目录正常收尾，无强制回收，dispose/同会话恢复场景尚未通过。该结果不推断崩溃根因，也不覆盖生成任务、原生 VS Code 或 macOS/Linux。
 - 创建会话使用配置中的思考档位，取得快照后才允许已公布的用户偏好覆写。每个回合（含复用与恢复）重新应用模型与思考力度，合法 UI 选择优先于配置默认值，例如配置 max、UI high 时 model.options.reasoningLevel 与 thoughtLevel 均为 high；原生设置回包更新缓存，模型切换更新能力集合，原生不确认所选档位时按错误展示。面板消费按 Tab 隔离的 zcodeThinkingOptions，保留已选合法档位，切换 Tab、模型、档案或 CLI 时清除旧广告，不自动把 max 降为 high。继承的 `medium` 若不在模型档位中，不发送该值；ZCode 的 `max` 不经通用逻辑降为 `high`。非推理模型可省略思考字段。`turn.failed.payload.error.message` 会被提取并脱敏展示。范例模型名称需与服务实际提供的模型 ID 对齐，本机已验证默认档案使用 `glm-5.3-flash_sub-coco`。
 
-### interactive mode
+### Loop 与交互模式
 
-Loop 独立子任务由扩展创建独立 CLI 会话，不等同于 provider 内部 child session。子任务启动后，主任务 tab 立即创建以 `taskId + round + subtaskId` 为稳定身份的 Loop 子代理 assistant 气泡；运行时每秒从子任务 tab 消息存储同步非 thinking、非内部子代理的可见 assistant 快照，完成、失败或中断时更新原气泡状态。子任务 tab 自身仍显示完整 assistant/thinking/trace 流，主任务进度气泡带 `subagentId` 并从父任务最终答复判定排除。
-
-当前 AI 对话面板暴露 `coding / loop / loop_plus` 三种顶层模式；旧 workspace 配置中的 `plan` 或已移除模式会按 `coding` 兼容归一化。底层 runner 仍保留历史 `plan` 分支用于类型和旧数据兼容，但 Webview 不再产生该值。前台发送使用当前 UI 模式；Loop/Loop+ 后台派发沿用已有任务身份和调度模式。
-- `loop`：扩展侧编排的多轮主子任务模式；底层 CLI 权限按内部 coding（即 Vibe）模式执行，并按会话隔离写入 `~/.sinitek_cli/loop-tasks/<workspaceKey>/<cli>/<sessionId>/loop-tasks.json` 记录任务概要（首次主任务尚未拿到真实会话 ID 时先写入 pending 路径，拿到会话 ID 后自动迁移），同时通过 `~/.sinitek_cli/loop-communications/<taskId>/` 组织沟通文件、activeSubtaskId、activeSubtaskIds、主任务 JSON 决策、可选的历史 acceptance 字段、预计剩余轮次和轮次状态，供扩展解析并启动子任务；独立工作新建会话，连续工作通过 `continueFromSubtaskId` 续接同一父任务下的有效子会话，Loop+ 验收失败关联的修补任务自动继承来源会话，配置边界与串行保护见 `.ch/docs/design-docs/loop-subtask-session-reuse.md`；不设父任务级累计子任务派发或重派上限；历史上限设置与任务字段均忽略；子任务成功完成后固定自动关闭对应 AI 对话标签页；主任务每次进度判断应返回 `estimatedRemainingRounds` 预判剩余主任务调度轮次；主任务用内置 `dist/loopMainDecisionHelper.js` 的 template/build 生成决策并与宿主共用校验，字段诊断会触发同轮最多 3 次修正；非完成决策必须包含 `progressEstimate` 与 `batchDelivery`；有效决策在主任务和群聊气泡中保留并以 JSON 树展示；`status=continue` 可返回旧 `subtask` 或新 `subtasks` 批次，扩展内部统一按批次处理；主任务按“并发优先、文件冲突兜底串行”判断子任务是否冲突，只有能确认 `writeFiles` / `conflictGroup` 互不重叠时才把多个子任务放入同一 `subtasks` 批次，同一批次最多 6 个；扩展会按声明的写入文件/冲突组自动规划组内并发、组间串行；单子任务时 UI 自动切换到子任务标签展示气泡和流式消息，多子任务批次会创建多个子任务标签并并发执行，任一子任务完成并提交汇报后即可唤醒主任务，主任务按本轮新增交付更新总体进度并决定补派或等待；派发摘要追加到 `main-task.md`；轮次按主任务调度轮计数，同一轮可包含一个或多个并发子任务；第 1 轮按实际需求拆分并派发互不冲突的子任务，不强制总体阶段规划或固定实施流程；Loop 模型选择按 CLI 能力处理：Claude 无插件侧模型选择；Codex 普通 Coding 使用单模型，切到 Loop 时使用主模型/子模型；OpenCode 同样使用主模型/子模型口径，底层 `model` / `small_model` 仅作为 OpenCode CLI 配置字段适配；Loop 主任务、进度判断、续跑和唤醒使用主模型，Loop 子任务使用子模型；主任务读取子任务沟通汇报并把 subtasks[*].prompt 写成自包含任务指令，不检查实现或亲自验收测试；用户或项目既有规则要求的验证须另派独立子任务，两者均未要求时默认不做；子模型按项目既有规则自主完成任务；完成时返回非空 `finalSummary`，并提供 `answerConclusion` 直接回答用户原始问题，`acceptance`、各轮子任务摘要与需求覆盖清单仅兼容历史输入，不作为完成门槛，扩展会写入 `main-task.md` 和任务记录，并保留最终主任务 JSON 气泡，在 AI 对话主消息流中先追加 `loopAnswerConclusion=true` 的 assistant Markdown 问题回答结论气泡，再追加 `loopFinalSummary=true` 的 assistant Markdown 最终总结气泡；最终总结气泡会同时展示问题回答结论和 Loop 任务整体总结；主任务根据子任务汇报判断完成，显式返回 `status=completed` 和非空 `finalSummary` 即结束，不要求 `acceptance.passed=true`；主任务中断后支持在同一标签输入“继续/continue/resume”等短提示词，或直接输入任意补充说明，恢复同一任务并从当前轮次继续；子任务完成前必须写入自己的沟通文件；子任务执行出错会等待 1 分钟后重试，最多重试 5 次，主动停止不重试；子任务中断后在子任务标签手动继续时会强制按内部 coding（即 Vibe）任务执行，不允许再次启动 Loop 任务；`loop-tasks` 与 `loop-communications` 产物同样按全局 `historyRetentionDays` 保留策略清理
-- Loop 子任务的停止和失败是局部生命周期事件：停止或重试耗尽时，父任务保持 `running`，并继续在 `activeSubtaskIds` 中持有尚未完成的子任务，直到该子任务在自身 Tab 手动续跑成功。成功交回的每项工作都可唤醒现有主循环；同次主调用开始时所有已经提交且尚未核对的汇报会合并提供，主任务统一审阅后按配置剩余名额补派或继续等待，主调用期间到达的报告留给下一次调用。需要重建已中断的主循环时，仍须所有活动子任务完成且父任务未达到连续 AI 失败上限。串行批次的未派发后续子任务会写为 `skipped`、从活动集合移除，并由主任务下一轮重新决定是否派发；Loop 群聊的全任务“中止”仍统一把父任务和活动子任务标记为 `stopped`
-- Loop 可解析任务决策的自动睡眠与定时唤醒已下线：主任务不得返回 `status=sleep`、`wakeAfterSeconds` 或 `sleepReason`。需要等待外部结果、授权或人工判断且当前没有可执行子任务时，必须返回 `status=blocked` 并在 `finalSummary` 说明等待对象或人工判断点。旧任务 Store 中的 `sleeping` 状态在读取时降级为 `needs-review`，并丢弃 `autoSleepStartedAt`、`autoWakeAt`、`autoSleepReason`；扩展不再创建 Loop 自动唤醒定时器，也不再在 AI 对话或 Loop 群聊展示自动睡眠气泡、倒计时或计划唤醒时间。
-- Codex 普通 Coding 统一读取 `PromptRunInput.model`；Loop / Loop+ 会同时传递 `loopMainModel` / `loopSubtaskModel` 与 `loopMainThinkingMode` / `loopSubtaskThinkingMode`。Loop 主任务、复核、续跑和唤醒使用 main 角色模型与思考力度，Loop 与 Loop+ 子任务使用 subtask 角色模型与思考力度，不额外施加全局思考力度上限。子路由还可选携带 `cli` / `configId` 与请求字段 `loopSubtaskCli` / `loopSubtaskConfigId`：缺省表示同一 CLI；显式跨 CLI 时子执行使用目标 CLI 当前配置，不继承主 CLI 的模型、configId、sessionId、思考档或 OpenCode variant。Claude 没有模型字符串时仍是有效子路由。旧主/子模型持久化字段仅兼容读取和迁移。
-- Loop/Loop+ 不再提供子任务思考力度上限配置。角色解析器直接返回用户提交或已选择的合法力度（含 `max`、`ultra`），不按全局值截断；未指定时仍沿用原有角色和 CLI 默认逻辑，各 CLI 原生能力校验不变。旧 `loopSubtaskMaxThinkingMode` 字段在设置归一化时忽略，旧更新消息不再保存或影响执行。
-- Loop 群聊显式继续以主任务 Tab 当前 CLI 分组为权威：即使 Tab 已切换分组，也通过任务原 CLI 的消息/session 绑定定位同一 Tab，再按群聊继续框中的选择，保持任务已记录的主/子模型，或读取目标 CLI 当前 Loop 主/子模型配置。主任务 Tab 直接输入继续仍使用当前配置和模型。跨 CLI 恢复保留同一 `taskId`，并在运行前把任务的 CLI/session Store 归属迁移到目标分组；主任务 Tab 在同一 Loop 任务处于 `needs-review`、`error`、`stopped` 或无本实例所有权的 `running` 可恢复状态时，提交任意新 Loop 输入都等价于群聊“继续执行”，必须复用同一 `taskId` 而不是新建任务；这些中断终态优先结束主 Tab 运行态，旧编排轮次和重试在派发前必须检查终态，不能在主动停止后重新写成 `running`；缺失或未知的持久化 `status` 不具备运行所有权，读盘时按 `stopped` 收敛。
-
-Loop 命名迁移边界：新任务只写 `~/.sinitek_cli/loop-tasks/.../loop-tasks.json` 和 `~/.sinitek_cli/loop-communications/<taskId>/`。首次枚举任务时会迁移旧 `lobster-tasks` / `lobster-tasks.json` 与 `lobster-communications`；旧设置键、工作区 `interactiveMode`、模型选择键、任务运行字段和会话消息字段在读取时归一化为 `loop*` 并随既有保存链路重写。公开命令为 `sinitek-cli-tools.openLoopGroupChat`。
-
-Loop 内部执行方式事实：
-
-- Loop 固定使用主从多智能体；经典主任务负责规划、派发和根据子任务汇报判断完成，Loop+ 保持事件驱动验收。子任务负责执行，群聊面板统一呈现任务进展。连续任务可复用既有子会话，独立任务保持会话隔离。
-- Loop 会在 `~/.sinitek_cli/loop-communications/<taskId>/group-chat.md` 维护主从群聊 transcript，任务开始或恢复气泡会带“打开 Loop 群聊”动作；通用群聊面板把主任务和动态加入的子任务 1~N 作为成员展示，主任务决策、子任务加入、子任务完成和批次完成会追加为时间线气泡；子任务成功完成的气泡正文是该子任务最终回复，运行状态、单测/编译状态和判定依据继续落在任务记录与子任务沟通文件中，并根据 activeSubtaskId / activeSubtaskIds 显示当前主任务或子任务“思考中”。群聊以单条时间线展示主从任务进展，不提供轮次切换；同一 `loopTaskId` 存在运行进程时面板显示“中止”按钮，点击后停止主任务和子任务等相关运行并把任务标记为 stopped；未完成且无运行进程时才显示“继续执行”按钮，两者互斥。任务进入 `needs-review` / `error` / `stopped` 时，面板末尾追加虚拟的 `主任务停止说明` error 样式气泡，用任务 `finalSummary` 和决策状态说明停止原因，不写回原始 transcript。命令 `sinitek-cli-tools.openLoopGroupChat` 可打开任意 Loop 任务的群聊面板；找不到当前任务时会列出最近的 Loop 任务。
-
-### 已移除：Loop 开发级 Workflow Skills（历史记录）
-
-已移除 `media/loop-workflow-skills/`、其加载器和同步/校验脚本；不再向主任务或子任务注入任何内置 Workflow Skill，也没有对应 UI、i18n 或用户配置开关。旧任务记录中的兼容字段不触发加载。现行行为见“Loop 子任务项目规则隔离”与 `src/loopSubtaskExecutionRoot.ts`：经典 Loop 主子任务使用真实工作区并加载项目规则；Loop+ 子任务继续在隐藏根规则和项目 Skills 目录的临时根中执行，并使用 Codex `--ignore-rules`、Claude SDK 仅加载 `user` settings、OpenCode `--pure`。经典主任务信任子任务汇报，不检查实现或亲自验收测试；用户或项目规则要求的验证另派独立子任务，均无要求时默认不做。
-
-运行结束判定补充：普通 Codex / Claude / OpenCode 任务发给模型的首轮 prompt 和 hidden retry prompt 都会追加统一约定，要求任务完成后的最终回复以 `[final_answer]` 开头，过程更新不得使用该标记；界面和会话存档中的用户消息仍保留原始输入。Loop 主任务/子任务等内部机器协议显式关闭该注入和严格文本标记要求，继续依赖自身纯 JSON 决策、`status=completed` 与专用结论气泡，避免协议前缀破坏解析。普通任务的终结判定固定为协议/结构化终态：本轮用户消息之后的非 thinking assistant 显式终态（`codexFinalAnswer=true` / `phase:"final_answer"`）、包含 `[final_answer]` 的文本、OpenCode 同一 `messageID` 的非 thinking assistant `text` 与 `step_finish.reason="stop"`。Codex 显式 app-server `phase:"final_answer"` 会立即在消息上标记 `codexFinalAnswer=true`。主 turn 的 `turn.completed status:"completed"` 只表示 Codex 回合结束，不能单独当作最终回复气泡；若最后一条主线程 `agent_message` 是 `phase:null` / 缺省 phase 且其后没有工具活动，则把该条非 thinking assistant 正文提升为 `codexFinalAnswer=true`。reasoning/thinking-only 或 `phase:"commentary"` 后的 completed turn 必须进入 hidden retry。 Claude Code 2.1.283 的短回合可能不再输出 `result`，而是 assistant `stop_reason=end_turn` 后跟 `system subtype=turn_duration`。Claude 普通任务只在成功 `result`（`subtype` 为空或 `success`，且 `is_error` 不为真）或 assistant `stop_reason=end_turn` 时收口，并且本轮已有非 thinking assistant 正文、其后没有工具活动。查询正常返回本身不算收口。错误 result、只停在 tool 上的结果、thinking-only 和用户 prompt 里的 `[final_answer]` 不能收口。普通非空 assistant 文本、一般进程成功退出、thinking、trace、system、user、旧回合消息、子代理消息、`failed`、`interrupted` 和主动停止不能收口。OpenCode one-shot / 并行任务优先解析 `--format json` 文本事件，只把 stdout assistant 正文纳入判定，不把 `> build · model` 等 stderr 状态行当作结论；`step_start`、`tool_use`、reasoning 和 `step_finish.reason="tool-calls"` 等 JSONL 事件只算运行活动，不算最终答复；其中 `text`、`reasoning`、`step_start` 和 `tool_use` 会实时转成 assistant / thinking / tool-use 气泡，避免只在结束时显示最终答复。OpenCode 的正文与 `stop` 必须属于同一 `messageID`；没有后续 tool / `tool-calls`、也没有落到其他 message 的 `stop` 时，带 `time.end` 的非 thinking 完成正文同样是结构化终态。跨消息终态、无正文 `stop`、`tool-calls` 和纯 thinking 文本不得通过结构化判定。`--print-logs` 的 `timestamp=... level=` stderr 只解除启动 watchdog；INFO/WARN/DEBUG 不得进入 provider error。没有助手正文时，`level=ERROR` 的 `error.error` 进入错误气泡。进程 `code=0` 但 stdout 没有 OpenCode 原生终态时，即使已有 `tool-calls` 过程正文，也只调用一次官方 `opencode export <sessionID>`，用已知 message 本身或其后的 `finish=stop` 助手正文收口；没有 messageID 且有多条 assistant 时不猜测历史回复。`[final_answer]` 只在 Codex / Claude / OpenCode 都没有原生终态时作为替补。不读私有数据库。启动后 60 秒内若没有 assistant / error / status / progress / `--print-logs` stderr 日志任一活动才按启动空输出失败处理；一旦已观察到运行活动就立即解除外层 watchdog，不再以父 stdout/stderr 静默时长判断卡死，因为 OpenCode 分组/子代理可能在内部持续读文件、调用模型和执行工具而父 JSONL 长时间没有新事件。对于 `code=0` 的结束，Loop 只使用当前进程尝试内的非 thinking assistant 正文判断本轮是否可进入 JSON 决策解析，历史轮次正文不参与；当前尝试为空时与普通缺少最终气泡一样进入 hidden retry。OpenCode 非零退出、JSON error、空 assistant、启动空输出超时和重试耗尽最终都追加可见 system 错误气泡并落盘，provider/API 详情优先于通用退出码。其它缺少最终气泡的可续接 CLI 回合沿统一 hidden retry 配置隐式发送“继续”，每次重试前展示错误 trace 和排队提示，真正开始时再追加开始提示并恢复标签运行态。Loop 任务仍额外要求主任务对话同时存在 `loopAnswerConclusion=true` 的问题回答结论气泡和 `loopFinalSummary=true` 的最终总结气泡；记录已完成但任一气泡缺失时会恢复同一任务并再次唤醒主任务。
-
-OpenCode Loop 会话恢复补充：上段“当前尝试为空时进入 hidden retry”对主任务有一个受限增强。只有已有远端 session、无 provider JSON error 且本次运行尚未 rollover 时，下一次重试才创建 fresh session 并发送完整主任务 prompt；新 `sessionID` 立即绑定到 tab 和 Loop task store，旧会话和其 UI 历史保留。恢复尝试不显示 provider/model 配置终态；若新会话仍为空，则恢复通常 trace 与有界重试语义。
-
-展示层补充：Webview 仅在 assistant 气泡渲染时移除开头的 `[final_answer]` 协议前缀，行内标记保持可见；不改写用于严格判定、会话续接和存档的原始 assistant 内容；user、system 和 trace 消息保持原样。
+- Webview 当前顶层模式为 `coding`、`loop`、`loop_plus`；旧 workspace 的 `plan` 或已移除值读取时归一化为 `coding`。具体任务状态、派发/续接、主从模型路由、规则隔离和 Loop+ 验收契约见 [功能清单](../product-specs/FEATURE_INVENTORY.md)；产品定位与导航见[能力导航](../product-specs/sinitek-cli-plugin-capabilities.md)。
+- Loop 的模型、恢复与运行时配置协调见 [VS Code CLI 运行时设计](../design-docs/vscode-cli-extension-runtime.md)；CLI 运行中的隔离验证入口见 [本地开发 runbook](../runbooks/local-development.md)。旧的 Loop Workflow Skills 注入实现已移除，不再作为当前执行模式或验收前提。
+- 普通 Coding 的最终答案标记由 CLI 原生终态优先判定，`[final_answer]` 仅作缺少原生终态时的兼容后备；Loop 内部机器协议沿用各自结构化状态，不注入该标记。展示层只隐藏 assistant 正文开头的协议前缀，不改写存档原文。
 
 ## 5. 图片与附件
 
@@ -454,7 +406,7 @@ OpenCode Loop 会话恢复补充：上段“当前尝试为空时进入 hidden r
 
 映射数据通过 `src/interactive/metaStore.ts` 落盘，避免切换会话或重启 VS Code 后丢失续接能力。
 
-OpenCode 1.17.18 的 `run` 命令只提供 `--model` 与主模型 `--variant`，没有 `--small-model` / `--small-variant`。插件因此把 effective subtask 对应的 `small_model` 和子模型 reasoning effort 写入随机 `OPENCODE_CONFIG` overlay；overlay 保留目标配置的 task 权限，不增加允许或拒绝，也不覆盖环境中的 `OPENCODE_CONFIG_CONTENT`。OpenCode 内部 `small: true` 请求仍由底层 CLI 决定并读取 `small_model`；普通对话、并行任务、Loop 主任务。插件日志事件 `opencode-runtime-profile`、`runPrompt-start` 和 `runPrompt-parallel-start` 会记录 main/subtask model、各自 variant，作为运行时诊断依据。
+OpenCode 子模型通过随机 `OPENCODE_CONFIG` overlay 写入兼容字段 `small_model` 与子模型 reasoning effort；overlay 保留目标配置权限，不增加允许/拒绝，也不覆盖 `OPENCODE_CONFIG_CONTENT`。本段是插件当前实现契约，不绑定旧版 `1.17.18` CLI 观测。上下文用量和模型窗口依据见 [OpenCode 上下文占用与容量适配](opencode-context-usage.md)。
 
 ## 7. 当前平台注意事项
 
@@ -478,12 +430,6 @@ OpenCode 1.17.18 的 `run` 命令只提供 `--model` 与主模型 `--variant`，
 - `sinitek-cli-tools.macTaskShell = bash`
 
 如果日志显示 `spawn <absolute-cli-path> ENOENT`，但该 CLI 文件和 symlink 都存在，还要检查同一日志行的 `cwd` 是否存在；Node 在 `cwd` 已被清理或不可达时也会抛出同形态 ENOENT。
-
-### 已移除：OpenCode 全局 MCP 与 MCP 市场
-
-- 配置中心不再提供 MCP 市场、安装、卸载或健康检测，也不会改写用户磁盘上已有的 MCP 配置。
-- 内置 `media/mcp_marketplace.json` 和 `npm run validate:mcp-marketplace` 已删除。
-- 插件不再安装或卸载 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` 顶层 `mcp`。CodeGraph 状态检测仍只读取该文件以及 Claude / Codex 已有 MCP 配置，判断 `codegraph` 是否已注册。
 
 ## 8. 更新本文档时的原则
 

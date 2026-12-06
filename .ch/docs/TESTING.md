@@ -8,15 +8,16 @@
 - 全量单元入口：`npm run test:unit`，会先构建，再通过 `scripts/run_unit_tests.js` 枚举 `dist/test/**/*.test.js` 的编译后 JavaScript 清单并交给 Node 原生 `node --test` 执行；该入口不得退回裸 `node --test` 自动扫描仓库。
 - 单测发现范围核对：`node scripts/run_unit_tests.js --list` 只应输出 `dist/test/**/*.test.js`，不应包含 `src/test/**/*.ts`。
 - 最小相关单测：先 `npm run build`，再运行 `node --test dist/test/<相关测试>.js ...`。
-- Loop+/Codex 跨平台修复检测：macOS / Windows 均执行 `npm run verify:loop-plus`，或双击 `scripts/verify_loop_plus_fix.command` / `scripts/verify_loop_plus_fix.cmd`。自动构建、执行所有权/完成状态/Tab/交接回归、默认三轮真实 pool 交接和一次公共 runner 交接；仅使用临时 HOME 与本机模拟模型，不使用用户会话或产生真实模型费用。参数、报告与验收边界见[本地开发手册](runbooks/local-development.md#loopcodex-一键修复检测macos--windows)。单测跳过、缺证据、异常退出或资源清理未确认均失败；退出 0 仅表示当前平台源码与隔离运行时通过，不表示已安装扩展或其它平台完全修复。
-- 共享 `dist/` 在每个验证阶段由单一执行者负责构建；其它执行者不得同时清理、构建或运行依赖该输出的测试。入口自身回归可使用唯一临时副本，须保留 `scripts/` 与 `dist/test/` 相对结构。最终源码原生验证必须从实际仓库串行运行默认三轮 `python3 verify_mac.py`，由入口完成一次构建及必要回归，不另加预热 build。Windows 必须在 Windows 本机对同一源码运行 `python verify_win.py` 并保留报告，macOS 或入口单测结果不能替代。
+- Loop+/Codex 隔离修复检测：macOS / Windows 执行 `npm run verify:loop-plus`，或运行对应 `scripts/verify_loop_plus_fix.command` / `.cmd`。它会构建并运行所有权、完成状态、Tab、交接回归，以及默认三轮真实 pool 和一次公共 runner 交接；使用临时 HOME 与本机模拟模型，不使用用户会话或产生真实模型费用。参数、报告和边界见[本地开发手册](runbooks/local-development.md#loopcodex-一键修复检测macos--windows)。退出 0 只表示当前平台源码与隔离运行时通过；单测跳过、缺证据、异常退出或资源清理未确认都算失败。
+- 共享 `dist/` 在每个验证阶段由单一执行者负责构建；其它执行者不得同时清理、构建或运行依赖该输出的测试。入口自身回归可使用唯一临时副本，须保留 `scripts/` 与 `dist/test/` 相对结构。不要把构建与读取 `dist/` 的测试并行执行。
 - 验证记录保留实际命令、范围和结果即可，不要求保存或比对源码、测试及脚本的开始/结束指纹；正常并行修改不作为额外补跑的依据。
-- 构建会先清理 `dist/`；不要将构建（包括自带构建的测试命令）与读取 `dist/` 的测试并行执行，以免出现模块暂时缺失的 `ENOENT` 或 `MODULE_NOT_FOUND`。多个含构建的入口应串行执行。
+- 构建会先清理 `dist/`，可能导致并行测试出现模块暂时缺失的 `ENOENT` 或 `MODULE_NOT_FOUND`；多个含构建的入口应串行执行。
 - 常用分组：`npm run test:core` 覆盖核心运行时，`npm run test:page` 覆盖 Webview / 配置页相关测试。
 - 严格覆盖率入口：`npm run test:core-coverage`、`npm run test:page-coverage` 对 statements、branches、functions、lines 均要求 100%；即使用例全部通过，覆盖率不足仍会返回失败。已确认的历史覆盖缺口见[技术债跟踪](exec-plans/tech-debt-tracker.md)，不得降低门槛或把覆盖率失败混写为行为回归。
 - 静态空白校验：`npm run validate:whitespace`，也可在必要时用脚本参数限制到本次改动范围。
 - Python 开发、导出与发布脚本：`python3 -m unittest discover -s scripts/tests -p 'test_*.py'`（Windows 可用 `python`），覆盖依赖布局、失败中止、macOS 路径选择、Windows `.cmd` 参数传递、发布鉴权与 VSIX ZIP 审计。
-- 根目录检测入口：macOS 用 `python3 verify_mac.py`，Windows 用 `python verify_win.py`；均转发到同一 Loop+/Codex 验收脚本。入口最小回归：`python3 -m unittest discover -s scripts/tests -p 'test_verify_loop_plus.py'`，覆盖含空格路径、参数/退出码透传、缺工具、人工中断，以及从其它目录调用两个入口的帮助、非法参数和真实缺 Node 检查；这些检查不运行真实检测。Node 检测器自身回归另验证真实缺 npm 时构建阶段失败、保存失败报告且不启动 Codex。
+- 跨平台原生源码验证：macOS 在实际仓库串行执行默认三轮 `python3 verify_mac.py`；Windows 必须在 Windows 本机对同一源码执行 `python verify_win.py` 并保留报告。两者转发到同一 Loop+/Codex 验收脚本并各自构建，不需预热 build；macOS 或入口单测结果不能替代 Windows 原生验证。
+- 验收入口最小回归：`python3 -m unittest discover -s scripts/tests -p 'test_verify_loop_plus.py'`，覆盖含空格路径、参数/退出码透传、缺工具、人工中断，以及从其它目录调用两个入口的帮助、非法参数和真实缺 Node 检查；这些检查不运行真实检测。Node 检测器自身回归另验证真实缺 npm 时构建阶段失败、保存失败报告且不启动 Codex。
 - 统一入口的必要回归还覆盖主子模型路由与切换续跑、验收协议及其修复提示、验收方案与反馈、新批次依赖优先选序/四项上限、冻结前缀提交和最终完成门禁、运行时停止接线、宿主崩溃恢复和子任务完成关页。存储及交接/完成门禁显式必跑 `loopTaskStore.test`、`loopTaskStoreCoreCoverage.test`、`loopTaskStorePersistence.test`、`loopPlusHandoffContracts.test` 和 `loopPlusAcceptanceCompletionGate.test` 的编译后 `.js` 文件；任一缺失立即失败，不得改成可选。报告 `checks[name=regression].evidence.files` 记录实际执行的相对路径清单；这些是自动化回归证据，不能代替真实模型验收。
 - 暂停/旧 CLI 回归已纳入上述统一入口：不可重试会话错误一次暂停、普通错误五次门槛、旧记录原因重建及事件驱动轮次展示；确认支持即时卸载时验证共享池，否则验证专属 owner 隔离及原进程实际退出。不得用终端另一 Codex 版本的通过结果覆盖插件默认路径失败。临时 HOME 的多个 app-server 依次完成首次初始化，避免 SQLite 初始化竞争被误认为产品交接缺陷。
 - Loop+ 一键检测运行 `loopPlusReviewMaterials.test` 与 `loopPlusOrchestrationCloneReview.test`，覆盖混合文件引用的报告取证、reviewer 裁决与明确无法判断时的逐项兜底，以及 Codex、Grok 打开验收 Tab 后保存并行验收结论。

@@ -2,10 +2,9 @@
 doc_type: memory_rules
 scope: global
 status: active
-last_verified_at: 2026-07-18
+last_verified_at: 2026-12-06
 source_of_truth: .ch/docs/MEMORY.md
-derived_from:
-  - .ch/docs/memory/README.md
+derived_from: []
 supersedes: []
 related_paths:
   - .ch/docs/memory/

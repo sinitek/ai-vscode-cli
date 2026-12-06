@@ -50,3 +50,15 @@
 - 根因：禁用条件把“当前对话或 Loop 主任务运行中”和“已经安装”混在一起。运行态只应反映任务生命周期，不应阻止尚未安装的工作区开关。
 - 修正：Harness 只在已存在 `.ch` 时禁用；CodeGraph 只在已有 `.codegraph/` 索引或正在安装时禁用。运行态不再禁用这两个复选框。
 - 验证：`src/test/webview/clipagescriptruntimecoverage.test.ts` 覆盖 Loop 主任务运行中仍可点击，以及已安装或正在安装时继续禁用。
+
+## 已下线的 Loop Workflow Skill 与自动睡眠模式
+
+以下内容仅用于识别旧记录与防止误恢复，不适用于当前运行流程。
+
+## 已移除的 Loop Workflow Skill 分类与选择
+
+- 状态：两项能力均已于 2026-07-15 下线；不再加载或注入内置 Workflow Skills，旧兼容字段不触发加载。
+
+## Loop 自动睡眠与定时唤醒已下线
+
+- 状态：已下线。不得返回 `status=sleep`、`wakeAfterSeconds` 或 `sleepReason`。旧 `sleeping` 读取时降级为 `needs-review`，并丢弃自动唤醒字段。不要恢复定时器、群聊倒计时、`src/loopAutoWake.ts` 或已删除的执行计划链接。

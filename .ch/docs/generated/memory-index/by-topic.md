@@ -8,7 +8,7 @@
 - 分类：`memory-rules`
 - 金字塔层级：`operational_hot_zone`
 - 状态：`active`
-- Freshness：`stale`
+- Freshness：`fresh`
 - Read：~19 tokens
 - 摘要：这个文件定义：**信息第一次出现时写到哪里，什么时候上提，什么时候清理。**
 - Observation IDs：`mem-c1d7e714b7`
@@ -34,12 +34,13 @@
 - 分类：`memory-pyramid`
 - 金字塔层级：`L2 event_memory`
 - 状态：`active`
-- Freshness：`starter`
+- Freshness：`fresh`
 - Read：~18 tokens
 - 摘要：这个文件是记忆金字塔的 **L2**：从滚动摘要、执行计划和 runbook 中抽取重要事件。
+- Observation IDs：`mem-5daead0d5f`
 - Source of truth：`.ch/docs/memory/EVENT_MEMORY.md`
 - 小节：`事件记忆`, `什么时候更新`, `不该写什么`, `维护规则`, `当前事件`
-- 直接引用：`../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁`, `../design-docs/loop-plus-scheduling.md#状态感知决策形状`, `../runbooks/PITFALLS.md#loop-并行验收回执解析失败`, `.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑`, `.ch/docs/design-docs/loop-subtask-session-reuse.md`, `.ch/docs/design-docs/vscode-cli-extension-runtime.md#Tab-运行状态与配置协调`, `.ch/docs/exec-plans/completed/2026-10/2026-10-27-bugfix-kimi-replay-model-selection.md#验收标准`, `.ch/docs/exec-plans/completed/2026-10/2026-10-27-feature-kimi-config-simplification.md#2026-10-27-思考声明回归修复`
+- 直接引用：`../TESTING.md`, `../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁`, `../design-docs/loop-plus-scheduling.md#状态感知决策形状`, `../design-docs/loop-subtask-session-reuse.md`, `../product-specs/FEATURE_INVENTORY.md#当前清单`, `../runbooks/PITFALLS.md#loop-并行验收回执解析失败`, `.ch/docs/design-docs/loop-plus-scheduling.md#协议失败后的自动续跑`, `.ch/docs/design-docs/loop-subtask-session-reuse.md`
 
 ## 经验教训
 
@@ -83,13 +84,13 @@
 - 分类：`hot-memory`
 - 金字塔层级：`operational_hot_zone`
 - 状态：`active`
-- Freshness：`stale`
-- Read：~18 tokens
-- 摘要：这里放的是**默认优先召回的短记忆**，目的不是替代其他文档，而是避免代理每次都从全仓文档冷启动。
-- Observation IDs：`mem-431f2548e1`
+- Freshness：`fresh`
+- Read：~29 tokens
+- 摘要：这里集中放默认优先召回的短记忆；它们提供跨会话入口，不替代设计文档、runbook、产品规格或执行计划。信息写入、上提、隐私处理和清理规则统一见[记忆流转规则](../MEMORY.md)。
+- Observation IDs：`mem-400ba8e932`
 - Source of truth：`.ch/docs/memory/README.md`
-- 小节：`热区记忆面`, `文件分工`, `使用原则`, `体积控制`, `推荐阅读顺序`, `与 skills 的关系`
-- 直接引用：`.ch/docs/MEMORY.md`, `.ch/docs/generated/memory-index/`, `.ch/docs/generated/memory-index/.local/`
+- 小节：`热区记忆面`, `文件分工`, `体积上限`, `阅读顺序`, `相关流程`
+- 直接引用：`../MEMORY.md`
 
 ## 滚动摘要
 

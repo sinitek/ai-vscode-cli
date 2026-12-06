@@ -21,7 +21,7 @@
         "path": "ARCHITECTURE.md"
       },
       {
-        "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+        "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
       },
       {
         "path": ".ch/docs/references/cli-runtime-reference.md"
@@ -119,12 +119,12 @@
           "anchor": "Webview/UI 层"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.1 对话入口与基础导航"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "package.json",
@@ -134,8 +134,8 @@
           "path": "src/test/webview/panelViewLocation.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/windowMessageDispatch.ts",
@@ -164,7 +164,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "每 Tab 聊天气泡显示限额"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -262,8 +262,8 @@
           "anchor": "CLI / Interactive / Config 服务层"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/interactive/grokAppServerProtocol.ts"
@@ -288,8 +288,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
@@ -334,7 +334,7 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/config/cliGlobalSkills.ts"
@@ -443,8 +443,8 @@
           "path": "src/performanceLog.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "日志保留与临时文件清理"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -485,10 +485,10 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "经典 Loop 决策 Helper 与 JSON 气泡"
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         }
       ]
     },
@@ -519,7 +519,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "一次性 AI 对话定时执行与附件管理"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/exec-plans/completed/2026-09/2026-09-15-feature-scheduled-prompts.md",
@@ -552,7 +552,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "一次性 AI 对话定时执行与附件管理"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/panelFileActions.ts",
@@ -654,7 +654,7 @@
       "cardinality": "N:N",
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/cli/config.ts"
@@ -850,7 +850,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "主任务与 Vibe 完成系统提醒"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -871,7 +871,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Vibe 澄清最终答复兜底"
+          "anchor": "当前清单"
         },
         {
           "path": "src/humanInteraction.ts"
@@ -916,7 +916,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 发送后即时等待反馈"
+          "anchor": "当前清单"
         },
         {
           "path": "src/sessionMessageActions.ts",
@@ -958,7 +958,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "同一会话切换到 Vibe"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/modelManager.ts"
@@ -1380,8 +1380,8 @@
           "anchor": "主任务按需续跑计划"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "Loop+ 主任务按需续跑计划"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/loopPlusNextStepPlan.ts"
@@ -1493,7 +1493,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话 Tab 状态与配置协调"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -1564,12 +1564,12 @@
           "path": "src/test/webview/clipagescriptruntimecoverage.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "历史会话子任务过滤"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -1618,8 +1618,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
@@ -1694,7 +1694,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话 Tab 任务摘要"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
@@ -1732,12 +1732,12 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话 Tab 任务摘要"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/messageRendering.ts",
@@ -1842,7 +1842,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "七类 CLI 可视化配置"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2012,7 +2012,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "CLI 缺失安装弹窗"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2050,7 +2050,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "ZCode 一键安装"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2148,7 +2148,7 @@
           "path": ".ch/docs/references/dsh-custom-provider-contract.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/references/dsh-custom-provider-contract.md",
@@ -2204,7 +2204,7 @@
           "path": ".ch/docs/references/dsh-custom-provider-contract.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "media/config/assets/config-app-ui.js"
@@ -2239,7 +2239,7 @@
           "path": ".ch/docs/references/dsh-custom-provider-contract.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/cli/dshConfigModels.ts"
@@ -2758,11 +2758,11 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "对话配置入口自动定位档案"
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.8 配置中心"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/settingsAndOverlays.ts"
@@ -2811,8 +2811,8 @@
           "path": "src/test/config/cliPageConfigCoverage.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.8 配置中心"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2854,8 +2854,8 @@
           "path": "src/test/webview/grokmodelselection.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.7 模型、思考模式与规则"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2884,8 +2884,8 @@
           "path": "src/modelSelectionStore.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.7 模型、思考模式与规则"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -2914,7 +2914,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "所有 CLI 配置与子模型同步"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webviewCommandCoordinator.ts"
@@ -2972,8 +2972,8 @@
           "path": "src/extensionHost/loopPlusPromptBuilders.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3018,7 +3018,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话 Markdown 文件链接"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3069,8 +3069,8 @@
           "path": "src/test/webview/chatImageResource.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3114,8 +3114,8 @@
           "path": "src/test/loop/loopGroupChatPanel.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3152,7 +3152,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "VS Code 市场一键发布"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3190,7 +3190,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "VSIX 瘦身与平台定向导出"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3210,7 +3210,7 @@
           "anchor": "cliEnabledByName"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/webview/viewContentHtml.ts"
@@ -3317,8 +3317,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/messageRendering.ts",
@@ -3349,8 +3349,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/messageRendering.ts",
@@ -3372,8 +3372,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/messageRendering.ts",
@@ -3431,8 +3431,8 @@
           "path": "src/test/extensionHost/promptSessionHealth.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3569,7 +3569,7 @@
           "path": "src/test/webview/clipagescriptruntimecoverage.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md"
@@ -3672,8 +3672,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.5 Prompt 输入增强"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/commandRegistry.ts",
@@ -3739,8 +3739,8 @@
           "anchor": "开始使用"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.9 稳定性与可运维性"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "package.json"
@@ -3770,8 +3770,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/traceRendering.ts",
@@ -3820,8 +3820,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "AI 对话"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md",
@@ -3867,7 +3867,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Grok 原生人工交互补充"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -3889,8 +3889,8 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "AI 对话"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md",
@@ -3927,12 +3927,12 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "人工交互系统提醒"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "人工交互系统提醒"
+          "anchor": "当前清单"
         },
         {
           "path": "src/humanInteractionAttention.ts"
@@ -3975,11 +3975,11 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "通知授权与工具设置"
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "通知授权与工具设置"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/desktopAttention.ts"
@@ -4039,11 +4039,11 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "主任务与 Vibe 完成系统提醒"
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "主任务与 Vibe 完成系统提醒"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": "src/taskCompletionAttention.ts"
@@ -4116,7 +4116,7 @@
           "path": "src/config/configService.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/exec-plans/completed/2026-10/2026-10-31-feature-config-source-editor.md"
@@ -4250,7 +4250,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "配置切换提交后生效与发送门禁"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -4284,7 +4284,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "非运行对话标签关闭性能"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -4336,7 +4336,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话标签切换性能"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -4419,8 +4419,8 @@
           "path": "src/test/webview/codexdualmodelwebview.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -4468,7 +4468,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop / Loop+ 随时补充需求"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -4505,7 +4505,7 @@
           "anchor": "createLoopGroupChatPanelCoordinator"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         }
       ]
     },
@@ -4630,7 +4630,7 @@
           "path": "src/test/webview/loopSubtaskCliRoute.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "ARCHITECTURE.md"
@@ -4789,7 +4789,7 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md"
@@ -4966,7 +4966,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop / Loop+ 等待巡检"
+          "anchor": "当前清单"
         },
         {
           "path": "src/loopPlusDecisionContract.ts"
@@ -5045,7 +5045,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 冷启动恢复与在宿主巡检的边界"
+          "anchor": "当前清单"
         },
         {
           "path": "src/extensionHost/loopPlusOrchestration.ts",
@@ -5162,11 +5162,11 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "人机交互其它回答"
+          "anchor": "当前清单"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.3 执行模式"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -5270,7 +5270,7 @@
           "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
@@ -5345,7 +5345,7 @@
           "path": "src/loopTaskStore.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
@@ -5389,8 +5389,8 @@
           "anchor": "显式任务依赖"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "Loop+ 显式任务依赖"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md"
@@ -5436,7 +5436,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 显式任务依赖"
+          "anchor": "当前清单"
         },
         {
           "path": "src/loopPlusScheduler.ts"
@@ -5479,12 +5479,12 @@
           "anchor": "冻结、宿主交接与无进展处理"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "Loop+ 依赖优先验收与四项批次"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 依赖优先验收与四项批次"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md"
@@ -5621,7 +5621,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 容量感知并行与轻量冲突协作"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -5636,7 +5636,7 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/loopPlusDecision.ts"
@@ -5825,7 +5825,7 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/extensionHost/loopPlusOrchestration.ts"
@@ -5865,7 +5865,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 群聊状态标签"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
@@ -5892,7 +5892,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 群聊状态标签"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
@@ -5919,7 +5919,7 @@
     {
       "id": "plugin.rule.loop_plus_clone_review_codex_binding",
       "name": "Codex 并行验收每次分叉前刷新配置与身份",
-      "description": "并行验收只有一个 reviewer 创建入口：主任务针对当前冻结批次返回匹配的 parallel_review JSON，其中包含实际工作量估算 progressEstimate。helper 可将与冻结单项完全相符的事件 ID 数组规范为单个 ID。单项、多项与恢复批次均优先取得原序冻结事件的 fork 授权，实际分叉启动后打开 🏥 验收标签。普通通过、失败或收尾触发协议纠正，用户明确撤销整批时可直接提交撤销。群聊默认续跑及待确认报告保留授权入口。真实补充指令由主任务结合回执复核。队列规划、普通 accept/dispatch、后台唤醒、继续执行和任务恢复均不得创建 reviewer；恢复批次也须重新取得该 JSON 决策。普通主任务决策只能继续或提交验收；决策中的 reviewEventIds 必须与冻结事件同序。一次并行验收最多拆为三个 reviewer 批次，每批至多三项。并行失败后，主任务收到具体原因并以 accept 提交普通验收。从尚未结算的事件中按原序最多冻结四项交给主任务，恢复后沿用当前普通批次。超出部分与验收期间的新交付共同排队，当前批次提交后按实时就绪队列重选普通或并行验收。只有当前批次结论提交后才推进 FIFO 后续批次。Responses 的 JSON 与 SSE 只提取唯一末尾 final_answer，可带已完成的 commentary 或省略阶段的进度前缀，兼容单条省略阶段或 null 的旧式文本；含糊或只有进度时按槽回退。Loop+ 已接入 Codex 与 Grok。reviewer 供应商和取证失败按槽回退，普通扩展日志用任务引用、批次、槽位和调用序号关联失败字段及受控的上游原因。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；已核验绑定随主连接和账户版本有效，显式验收绑定探测限时 120 秒，后台预热限时 30 秒，原生 fork 单独限时 60 秒。主 Tab 压缩后按运行中主任务、工作区、Tab ID、会话和原生线程核对归属。同 ID 标签重建与同配置再次刷新可复用原授权。路由未就绪时主动刷新，冻结批次在准入、启动、原生分叉前和回执确认时遇到供应商信息暂不可读或绑定探测超时，共享三次追加探测机会。宿主每次重试前等待 1 秒，再核对任务、会话和冻结前缀。binding-retry-requested 记录阶段与重试序号。同一有效上下文在重新核验内容完全一致后复用原绑定身份。仍缺运行器或绑定且未创建 reviewer 时同一冻结批次至多补充恢复一次并重新授权；macOS 的主会话和压缩复用同一实际可执行文件路径。Codex 以主任务当前配置模型发出请求，接受供应商响应中的规范名或缺失模型名。宿主将已确认 attempt、原始派发、验收策略及沟通报告相对路径交给 reviewer。并行 reviewer 收到所属事件的派发要求、沟通报告路径、正文和文件预览，在同一验收会话中按需补读，按冻结顺序提交各项结论。返工沿同一事件路径复用已写好的个人审查报告。建议写入范围可含目录与通配符。宿主优先冻结报告中由链接、Shell 文件参数、显式定位或具体派发文件名确认的工作区文件，包括 .gitignore。正文中的工具规则、历史相对路径与程序方法名按背景处理，受限或未读取的引用需由 reviewer 结合派发要求核对。多份大文件在事件预算内保留首尾节选。同一 reviewer 可按事件补读沟通报告与已引用或派发列明的文本，首次读取的内容用于后续补正。reviewer 根据派发要求判断预览缺口的影响，提交通过或带返工指引的失败报告。明确无法裁决时仅该项转主审，receiptEvidenceGaps 标记 reviewer-inconclusive。Codex 和 Grok 的 reviewer 逐事件填写结论与证据，中继调用随扩展分发的脚本按冻结身份和策略生成 JSON。宿主逐项构建回执。能唯一归属的正式回执发生字段、格式或报告错误时，原 reviewer 使用同批相关事件的冻结材料合并补正一次。无法裁决、归属冲突、缺少唯一回执或补正后仍无效的事件回退普通验收。同槽及其他槽的有效回执按冻结顺序提交。常规日志以 eventRef 和 repairAttempt 关联字段、格式及纠错结果；主会话执行同一路由的回合时，独立验收会话可分叉并提交回执。首次发现共同绑定或冻结输入失效时，立即取消其余槽位、丢弃迟到回执，按原 FIFO 转普通验收。显式停止任务时撤销全批证据。混合批次只对可独立核验的最新完成项派 reviewer，未确认项保留在主审冻结前缀。并行正式报告批次先启动原生 reviewer。宿主校验报告与冻结材料后直接提交，主任务收到逐项结论通知并处理剩余工作。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。原主会话回合已原生结束并返回最终答复时，新批次缺少许可或 Codex 同线程重连仅改变连接绑定编号时，宿主复核本轮原生授权与当前绑定，对同一队首最多重新签发一次并冻结材料。已冻结事件继续绑定原连接。补签复核原任务、工作区、主会话、runner、路由和验收方案。INFO 日志用 permitRef、permitAttempt、permitStep 和 eventRefs 关联首次签发、补签结果及受影响交付。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或共同冻结输入失效时由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。reviewer 可按事件请求当前工作区或本任务沟通目录内的只读文本，宿主核对槽位归属，直接读取沟通目录中的报告。已读取的工作区证据以读取时的内容为准，后续改写或删除不使回执失效。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主向供应商转发槽位材料和按需取得的只读文本，宿主按事件冻结策略 V1/V2/V3 校验并提交普通规格的个人报告，仅剩余的待审事件由主审处理。其它 CLI 回退主任务验收。",
+      "description": "并行验收只有一个 reviewer 创建入口：主任务针对当前冻结批次返回匹配的 parallel_review JSON，其中包含实际工作量估算 progressEstimate。helper 可将与冻结单项完全相符的事件 ID 数组规范为单个 ID。单项、多项与恢复批次均优先取得原序冻结事件的 fork 授权，实际分叉启动后打开 🏥 验收标签。普通通过、失败或收尾触发协议纠正，用户明确撤销整批时可直接提交撤销。群聊默认续跑及待确认报告保留授权入口。真实补充指令由主任务结合回执复核。队列规划、普通 accept/dispatch、后台唤醒、继续执行和任务恢复均不得创建 reviewer；恢复批次也须重新取得该 JSON 决策。普通主任务决策只能继续或提交验收；决策中的 reviewEventIds 必须与冻结事件同序。一次并行验收最多拆为三个 reviewer 批次，每批至多三项。并行失败后，主任务收到具体原因并以 accept 提交普通验收。从尚未结算的事件中按原序最多冻结四项交给主任务，恢复后沿用当前普通批次。超出部分与验收期间的新交付共同排队，当前批次提交后按实时就绪队列重选普通或并行验收。只有当前批次结论提交后才推进 FIFO 后续批次。Responses 的 JSON 与 SSE 只提取唯一末尾 final_answer，可带已完成的 commentary 或省略阶段的进度前缀，兼容单条省略阶段或 null 的旧式文本；含糊或只有进度时按槽回退。Loop+ 已接入 Codex 与 Grok。reviewer 供应商和取证失败按槽回退，普通扩展日志用任务引用、批次、槽位和调用序号关联失败字段及受控的上游原因。以下刷新流程适用于 Codex。每次发出原生 thread/fork 前，必须在普通主 Tab 的现有 Codex 连接上强制执行 config/read 与 account/read，并复核任务、会话、选中 Provider、配置来源、模型路由和当前账户身份；已核验绑定随主连接和账户版本有效，显式验收绑定探测限时 120 秒，后台预热限时 30 秒，原生 fork 单独限时 60 秒。主 Tab 压缩后按运行中主任务、工作区、Tab ID、会话和原生线程核对归属。同 ID 标签重建与同配置再次刷新可复用原授权。路由未就绪时主动刷新，冻结批次在准入、启动、原生分叉前和回执确认时遇到供应商信息暂不可读或绑定探测超时，共享一次追加探测机会。宿主每次重试前等待 1 秒，再核对任务、会话和冻结前缀。binding-retry-requested 记录阶段与重试序号。同一有效上下文在重新核验内容完全一致后复用原绑定身份。仍缺运行器或绑定且未创建 reviewer 时同一冻结批次至多补充恢复一次并重新授权；macOS 的主会话和压缩复用同一实际可执行文件路径。Codex 以主任务当前配置模型发出请求，接受供应商响应中的规范名或缺失模型名。宿主将已确认 attempt、原始派发、验收策略及沟通报告相对路径交给 reviewer。并行 reviewer 收到所属事件的派发要求、沟通报告路径、正文和文件预览，在同一验收会话中按需补读，按冻结顺序提交各项结论。返工沿同一事件路径复用已写好的个人审查报告。建议写入范围可含目录与通配符。宿主优先冻结报告中由链接、Shell 文件参数、显式定位或具体派发文件名确认的工作区文件，包括 .gitignore。正文中的工具规则、历史相对路径与程序方法名按背景处理，受限或未读取的引用需由 reviewer 结合派发要求核对。多份大文件在事件预算内保留首尾节选。同一 reviewer 可按事件补读沟通报告与已引用或派发列明的文本，首次读取的内容用于后续补正。reviewer 根据派发要求判断预览缺口的影响，提交通过或带返工指引的失败报告。明确无法裁决时仅该项转主审，receiptEvidenceGaps 标记 reviewer-inconclusive。Codex 和 Grok 的 reviewer 逐事件填写结论与证据，中继调用随扩展分发的脚本按冻结身份和策略生成 JSON。宿主逐项构建回执。能唯一归属的正式回执发生字段、格式或报告错误时，原 reviewer 使用同批相关事件的冻结材料合并补正一次。无法裁决、归属冲突、缺少唯一回执或补正后仍无效的事件回退普通验收。同槽及其他槽的有效回执按冻结顺序提交。常规日志以 eventRef 和 repairAttempt 关联字段、格式及纠错结果；主会话执行同一路由的回合时，独立验收会话可分叉并提交回执。首次发现共同绑定或冻结输入失效时，立即取消其余槽位、丢弃迟到回执，按原 FIFO 转普通验收。显式停止任务时撤销全批证据。混合批次只对可独立核验的最新完成项派 reviewer，未确认项保留在主审冻结前缀。并行正式报告批次先启动原生 reviewer。宿主校验报告与冻结材料后直接提交，主任务收到逐项结论通知并处理剩余工作。成员面板分别投影准备、原生 reviewer 运行、回执核验、主审裁决和执行回退。冷启动恢复已有待审事件时，按需恢复原主会话，沿用已冻结 FIFO 重新验证材料；未冻结事件走新批次准入。原主会话回合已原生结束并返回最终答复时，新批次缺少许可或 Codex 同线程重连仅改变连接绑定编号时，宿主复核本轮原生授权与当前绑定，对同一队首最多重新签发一次并冻结材料。已冻结事件继续绑定原连接。补签复核原任务、工作区、主会话、runner、路由和验收方案。INFO 日志用 permitRef、permitAttempt、permitStep 和 eventRefs 关联首次签发、补签结果及受影响交付。并行新批次最多九项，至多三个 reviewer 并发，每个至多三项。仅当唯一有效用户层 Provider 与来源匹配时，才可通过带 expectedVersion 的 config/value/write 补齐缺失的 wire_api=responses，随后重新读取验证。配置漂移、版本冲突、身份变化、刷新失败或共同冻结输入失效时由主任务按原冻结 FIFO 接手。Codex fork 子会话采用隔离种子、只读 sandbox、无审批、禁网络与冻结材料；槽位的 verified 及同批主审 reports-read 记录有效证据交接。reviewer 可按事件请求当前工作区或本任务沟通目录内的只读文本，宿主核对槽位归属，直接读取沟通目录中的报告。已读取的工作区证据以读取时的内容为准，后续改写或删除不使回执失效。Grok 绑定当前 ACP 主会话、选中配置、实际模型与思考档，每个 reviewer 从隔离种子通过命令行 --resume 与 --fork-session 原生分叉，宿主向供应商转发槽位材料和按需取得的只读文本，宿主按事件冻结策略 V1/V2/V3 校验并提交普通规格的个人报告，仅剩余的待审事件由主审处理。其它 CLI 回退主任务验收。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6098,7 +6098,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 群聊状态标签"
+          "anchor": "当前清单"
         },
         {
           "path": "src/extensionHost/loopPlusOrchestration.ts",
@@ -6138,7 +6138,7 @@
           "path": "src/test/loop/loopBlocker.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/loopBlockedSummary.ts"
@@ -6203,7 +6203,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop / Loop+ 可恢复熔断方案澄清"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/loop-plus-scheduling.md"
@@ -6243,7 +6243,7 @@
           "path": ".ch/docs/design-docs/loop-crash-recovery.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/promptRunState.ts"
@@ -6276,7 +6276,7 @@
           "path": "src/test/extensionHost/loopPlusAcceptanceCompletionGate.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": "src/extensionHost/loopPlusPromptBuilders.ts"
@@ -6391,7 +6391,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 子任务按需完整验收"
+          "anchor": "当前清单"
         },
         {
           "path": "src/loopPlusReviewScope.ts"
@@ -6419,7 +6419,7 @@
       ],
       "source_refs": [
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
           "path": ".ch/docs/design-docs/loop-plus-scheduling.md"
@@ -6548,7 +6548,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "一次性 AI 对话定时执行与附件管理"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6574,7 +6574,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "CLI 分组切换安装提示"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6606,7 +6606,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "工具设置自动修复 CLI ENOENT"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6638,7 +6638,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Kimi Code ACP 收到"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6655,7 +6655,7 @@
           "path": "src/subtaskDesignBriefPolicy.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         }
       ]
     },
@@ -6685,8 +6685,8 @@
           "path": "src/test/extensionHost/subtaskCliExecution.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.6 输出渲染与任务观测"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6706,7 +6706,7 @@
           "path": "src/extensionHost/loopPlusPromptBuilders.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         }
       ]
     },
@@ -6774,8 +6774,8 @@
           "anchor": "Loop 子任务执行隔离"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.3.1 Loop 子任务项目规则隔离"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md",
@@ -6839,12 +6839,12 @@
           "path": "src/test/loop/loopFinalSummary.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.3.1 Loop 子任务项目规则隔离"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "经典 Loop 采用汇报驱动"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6865,7 +6865,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Vibe 自动压缩后继续队列"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md",
@@ -6971,8 +6971,8 @@
           "anchor": "keeps run stream records beyond the former 2000 count cap"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "性能与内存硬化"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         }
       ]
     },
@@ -6994,12 +6994,12 @@
           "path": "src/test/session/promptHistoryStore.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "历史提示词去重与复用置顶"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -7033,12 +7033,12 @@
           "path": "src/test/session/promptHistoryStore.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "历史提示词全局收藏"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -7069,12 +7069,12 @@
           "path": "src/test/webview/cliPageStaticRenderCoverage.test.ts"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "3.4 会话与并发"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "历史提示词每页 50 条分页"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -7115,12 +7115,12 @@
           "path": ".ch/docs/design-docs/skill-archive-installation.md"
         },
         {
-          "path": ".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md",
-          "anchor": "技能管理"
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Skills 本地 ZIP 导入"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -7141,7 +7141,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop / Loop+ 运行中成员打开对话"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
@@ -7189,7 +7189,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop+ 成员验收气泡定位"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/loop-group-chat-bubble-limit.md",
@@ -7230,7 +7230,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "Loop / Loop+ 群聊气泡显示限额"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/loopGroupChatBubbleRetention.ts",
@@ -7268,7 +7268,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "每 Tab 聊天气泡显示限额"
+          "anchor": "当前清单"
         },
         {
           "path": "src/toolSettings.ts"
@@ -7310,7 +7310,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "新建或重置任务的默认模式"
+          "anchor": "当前清单"
         },
         {
           "path": "src/toolSettings.ts",
@@ -7342,7 +7342,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "AI 对话输入框高度"
+          "anchor": "当前清单"
         },
         {
           "path": "src/toolSettings.ts",
@@ -7374,7 +7374,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "隐藏指令气泡"
+          "anchor": "当前清单"
         },
         {
           "path": "src/toolSettings.ts"
@@ -7467,7 +7467,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "每 Tab 聊天气泡显示限额"
+          "anchor": "当前清单"
         },
         {
           "path": "src/webview/viewContentScript/messageRendering.ts"
@@ -7677,7 +7677,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "当前契约（2026-11-18）"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/exec-plans/completed/2026-11/2026-11-18-bugfix-runtime-config-mutex-release.md"
@@ -7758,7 +7758,7 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "新建与重置任务默认模式"
+          "anchor": "当前清单"
         }
       ]
     },
@@ -7779,7 +7779,7 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
-          "anchor": "通知授权与工具设置"
+          "anchor": "当前清单"
         },
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",

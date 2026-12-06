@@ -1,5 +1,7 @@
 # 避坑指南索引
 
+按症状检索相关条目；每条应保留触发条件、判据、根因、处置和可用证据。历史版本与已下线模式见文末归档入口。
+
 ## Loop+ 主会话压缩后整批转主审
 
 - 在同一 `batch` 中查看 `bindingTiming.steps`。只有 `compaction`、`task-identity` 等步骤时，拒绝发生在原生 fork 之前。旧版的 `identity-mismatch` 汇总了标签对象、任务、会话及模型多项比较，无法据此推断账号变化。
@@ -986,7 +988,7 @@
 
 ### 关联资料
 - `.ch/docs/exec-plans/completed/2026-09/2026-09-20-bugfix-windows-loop-cli-compat.md`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## macOS 通知命令成功不等于实际展示
 
@@ -1129,7 +1131,7 @@ rm -r "$result_directory"
 - `src/webview/viewContentScript/runStreamAndQueue.ts`
 - `src/webview/viewContentScript/taskListAndUi.ts`
 - `src/webview/viewContentScript/windowMessageDispatch.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## OpenCode 模型选择消息必须绑定配置 ID
 
@@ -1316,7 +1318,7 @@ rm -r "$result_directory"
 - `src/test/core/humanInteraction.test.ts`
 - `src/test/extensionHost/promptInteractiveRuntime.test.ts`
 - `src/test/webview/multiAgentSettingWebview.test.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## Codex Default mode 的 `request_user_input` 需要显式 feature flag
 
@@ -1349,7 +1351,7 @@ rm -r "$result_directory"
 - `src/test/interactive/codexRunnerRuntime.test.ts`
 - `src/test/interactive/codexRunnerLifecycle.test.ts`
 - `src/test/extensionHost/promptInteractiveRuntime.test.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## Extension Host 拆分时同名包装函数不能回注自身
 
@@ -1846,7 +1848,7 @@ rm -r "$result_directory"
 
 ### 关联资料
 - `.ch/docs/references/cli-runtime-reference.md`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 - `docs/cli-reference.md`
 
 ## OpenCode OpenAI-compatible 自定义 provider 裸 baseURL 会空响应
@@ -2284,41 +2286,6 @@ rm -r "$result_directory"
 - `src/test/cli/opencodeCommandRunner.test.ts`
 - `src/test/core/codexReasoningContent.test.ts`
 
-## OpenCode 最终回复不能只靠 `[final_answer]` 文本标记识别
-
-- 状态：已规避
-- 首次发现：2026-07-12
-- 适用范围：OpenCode `run --format json`、固定严格最终答复协议、one-shot / 并行 conversation tab
-
-### 现象
-- OpenCode 已返回非空助手答复并正常退出，界面仍追加“正文未包含 `[final_answer]`，严格最终答复判定拒绝”的 system 错误和任务失败气泡。
-- 真实会话 `ses_0aaa0f435ffenK9Zu7ID3cpsL3` 的最终助手消息是在等待用户选择项目序号；OpenCode 导出显示该消息 `finish="stop"`，对应 parts 同时包含非空 `text` 与 `step-finish reason="stop"`。
-
-### 触发条件
-- 普通 OpenCode 任务使用固定严格最终答复协议。
-- OpenCode 返回面向用户的最终回复，但没有遵循插件追加的 `[final_answer]` 文本约定。
-- 运行时只检查正文标记，没有消费 OpenCode 自带的结构化终态。
-
-### 根因
-- 严格策略设计允许“结构化 final 或文本标记”，但实现只接入了 Codex `phase="final_answer"`，遗漏了 OpenCode JSONL 的 `step_finish.reason="stop"`。
-- 单独看到 `text` 不能证明它是最终回复，因为 OpenCode 在 `tool-calls` 阶段也可能输出过程文本；单独看到 `stop` 也不能证明存在可见答案。
-
-### 长期规避
-- 解析 OpenCode JSONL 时按 `messageID` 关联非 thinking assistant `text` 与 `step_finish.reason="stop"`，二者属于同一消息才视为结构化最终答复。
-- `step_finish.reason="tool-calls"`、跨 message ID 的正文与终态、无正文 `stop`、thinking-only 文本继续拒绝，不得根据问号或“请回复”等自然语言猜测终态。
-- one-shot 与并行 tab 的成功退出路径必须传入同一个结构化终态信号，避免两条链路行为漂移。
-
-### 验证方式
-- 构造同 message ID 的 `text` + `step_finish reason="stop"`，确认严格策略成功收口。
-- 构造 `tool-calls`、跨 message ID 和无正文 `stop`，确认均不产生结构化最终答复信号。
-- 运行 `npm run build && node --test dist/test/cli/opencodeCommandRunner.test.js dist/test/core/finalConclusion.test.js`。
-
-### 关联资料
-- `src/cli/commandRunner.ts`
-- `src/extension.ts`
-- `src/test/cli/opencodeCommandRunner.test.ts`
-- `.ch/docs/references/cli-runtime-reference.md`
-
 ## Loop 子任务不能在用户可见回复中直接提问
 
 - 状态：已规避
@@ -2354,7 +2321,7 @@ rm -r "$result_directory"
 - `src/loopTaskStore.ts`
 - `src/test/loopSkillIntegration.test.ts`
 - `src/test/loop/loopTaskStore.test.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## Loop 子任务手动恢复必须复用自动重试的完成收尾
 
@@ -2385,7 +2352,7 @@ rm -r "$result_directory"
 - `src/extension.ts`
 - `src/test/loop/loopSubtaskLifecycle.test.ts`
 - `src/test/session/sessionMessageActions.test.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## OpenCode 的 spawn cwd 正确但会话仍可能落到 `/`
 
@@ -2422,14 +2389,6 @@ rm -r "$result_directory"
 - `src/extension.ts`
 - `src/test/cli/opencodeCommandRunner.test.ts`
 - `.ch/docs/references/cli-runtime-reference.md`（OpenCode 段“cwd 是权威执行目录、child env `PWD` 必须收敛”条目）
-
-## 历史：已移除的 Loop Workflow Skill 根分类
-
-- 状态：已于 2026-07-15 下线。不再加载或注入内置 Workflow Skills，旧兼容字段不触发加载。
-
-## 历史：已移除的 Loop Workflow Skill 选择
-
-- 状态：已于 2026-07-15 下线。不再加载或注入内置 Workflow Skills，旧兼容字段不触发加载。
 
 ## OpenCode 已解析 `todowrite` 但任务浮层仍可能被消息刷新覆盖
 
@@ -2544,10 +2503,6 @@ rm -r "$result_directory"
 - `src/test/core/panelDiagnostics.test.ts`
 - `src/test/interactive/codexRunnerRuntime.test.ts`
 - `.ch/docs/references/cli-runtime-reference.md`（Codex 段“可见错误走结构化 `error` trace、计费终态直接收口”条目）
-
-## Loop 自动睡眠与定时唤醒已下线
-
-- 状态：已下线。不得返回 `status=sleep`、`wakeAfterSeconds` 或 `sleepReason`。旧 `sleeping` 读取时降级为 `needs-review`，并丢弃自动唤醒字段。不要恢复定时器、群聊倒计时、`src/loopAutoWake.ts` 或已删除的执行计划链接。
 
 ## npm 启动的命令解析测试必须隔离 npm 前缀变量
 
@@ -2929,6 +2884,8 @@ rm -r "$result_directory"
 
 ## 短问候被严格最终答复判定拒绝
 
+- 合并了早期 OpenCode 条目“OpenCode 最终回复不能只靠 `[final_answer]` 文本标记识别”：两者都是原生结构化终态遗漏导致已有回复被严格协议拒绝；本条保留 OpenCode/Claude 区别、`step_finish` 与 `time.end` 判据、导出回退及过程工具拒绝条件。早期 OpenCode 现场是同一 `messageID` 的非 thinking 正文与 `step_finish reason=stop`，one-shot 与并行 tab 必须共用收口信号。
+
 - 状态：已规避
 - 首次发现：2026-09-27
 - 适用范围：OpenCode `run --format json --print-logs`、Claude 交互式分组、普通非 Loop 任务
@@ -3035,7 +2992,7 @@ rm -r "$result_directory"
 - `src/test/interactive/grokAppServerProtocol.test.ts`（“preserves Grok assistant and thinking text across chunk boundaries”覆盖空白 chunk 原样保留、空字符串忽略）
 - `src/test/extensionHost/grokCliHostWire.test.ts`
 - `.ch/docs/references/cli-runtime-reference.md`（Grok Build 段 `agent_message_chunk` / `agent_thought_chunk` 归类与空 chunk 约定）
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## 任务列表高度不变也会在刷新时跳回顶部
 
@@ -3078,7 +3035,7 @@ rm -r "$result_directory"
 - `src/webview/viewContentScript/taskListAndUi.ts`
 - `src/webview/viewContentScript/coreRuntimeState.ts`
 - `src/webview/viewContentScript/runStreamAndQueue.ts`
-- `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- `.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 
 ## 用户停止与内部抢占不能共用父任务停止语义
