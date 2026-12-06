@@ -339,12 +339,15 @@ test("classic Loop ignores retired department fields without affecting normal de
   const dispatch = { status: "continue", progressPercent: 42, subtasks: [subtask] };
   const parsedDispatch = host.parseLoopMainDecision(JSON.stringify(dispatch));
   assert.equal(parsedDispatch?.status, "continue");
-  for (const progressWeightPercent of [20, "invalid"]) {
+  assert.equal(host.parseLoopMainDecision(JSON.stringify({ ...dispatch,
+    subtasks: [{ ...subtask, progressWeightPercent: 24.5 }],
+  }))?.subtasks?.[0]?.progressWeightPercent, 24.5);
+  for (const progressWeightPercent of [0, "invalid"]) {
     assert.deepEqual(host.parseLoopMainDecision(JSON.stringify({
       ...dispatch,
       subtasks: [{ ...subtask, progressWeightPercent }],
       directorProgressWeights: "invalid",
-    })), parsedDispatch);
+    })), null);
   }
   const waiting = { status: "waiting", finalSummary: "等待子任务汇报" };
   const parsedWaiting = host.parseLoopMainDecision(JSON.stringify(waiting));

@@ -16,6 +16,37 @@ export type ReviewReceiptSlot = {
 export type ReviewAsk = (prompt: string, reportCount?: number, eventIds?: readonly string[]) => Promise<string>;
 type Submission = { input: string; bound?: boolean } | ReceiptIssue;
 
+function receiptIssueFeedback(issue: ReceiptIssue): string {
+  const reasonText: Record<ReceiptIssue["reason"], string> = {
+    "receipt-json": "回执内容无法解析。检查未闭合的引号、括号、逗号或字段行，并按下方字段模板重新填写。",
+    "receipt-count": "该事件缺少唯一回执，或回执重复。只提交一个与本 eventId 对应的完整回执段。",
+    "receipt-identity": "回执身份与冻结事件不一致。使用提示中给出的精确 eventId，不要改写 attempt 或任务身份。",
+    "receipt-checks": "检查项数量、顺序或 criterionId 不符合冻结清单。逐项按提示模板填写。",
+    "receipt-evidence": "当前证据不足以形成可核验结论。请在 reason 中说明具体缺失的证据。",
+    "receipt-ratings": "分级条件、证据引用或 pass/fail 评级不符合策略。核对每项可用的 policy id 与 evidence id。",
+    "receipt-verdict": "总 verdict 与 checks 中的逐项结论不一致。按逐项结果重新计算总 verdict。",
+    "receipt-report": "正式个人报告缺少必需内容或字段类型不符合报告契约。根据下方字段反馈修正完整报告。",
+    "receipt-fields": "字段行缺失、重复或格式错误。按下方模板原样保留字段名，每个字段只填写一行。",
+    "receipt-size": "回执超过大小限制。精简 reason、证据描述或发现文字，保留可复核事实。",
+    "receipt-helper-failed": "固定回执 helper 未能运行，宿主无法校验回执。",
+    "receipt-repair-provider-failed": "补正请求未能得到 reviewer 响应。",
+  };
+  const fieldText: Record<NonNullable<ReceiptIssue["fieldProblem"]>, string> = {
+    "missing-field": "缺少此必填字段，请按模板补上。",
+    "invalid-verdict": "值必须是允许的 pass/failed/fail 结论之一。",
+    "missing-detail": "字段已有名称但内容为空，请填写实际理由或证据。",
+    "invalid-reference": "引用的事件或证据身份无效，请改用冻结材料中的精确 ID。",
+  };
+  const detail = issue.fieldProblem === "invalid-verdict" && issue.field === "acceptance"
+    ? "值必须是 passed、failed 或 inconclusive。"
+    : issue.fieldProblem ? fieldText[issue.fieldProblem] : reasonText[issue.reason];
+  const field = issue.field ? `字段 ${issue.field}：` : "";
+  const position = issue.format?.position
+    ? ` JSON 错误位置为第 ${issue.format.position.line} 行、第 ${issue.format.position.column} 列，解析原因是 ${issue.format.code}。`
+    : issue.format ? ` JSON 解析原因是 ${issue.format.code}。` : "";
+  return `${field}${detail}${position}`;
+}
+
 function receiptSubmissions(answer: string, materials: readonly CloneReviewMaterial[]): Map<string, Submission> {
   const entries = new Map<string, Submission>();
   const expected = new Set(materials.map(({ event }) => event.eventId));
@@ -49,6 +80,8 @@ function receiptSubmissions(answer: string, materials: readonly CloneReviewMater
     if (!entries.size && materials.length === 1 && rows.length === 1) put(materials[0].event.eventId, { reason: "receipt-identity" });
   } catch {
     if (materials.length === 1) {
+      // A singleton malformed draft can be diagnosed in its slot, but it never becomes
+      // an explicit event binding. Any corrected receipt must identify the frozen event.
       put(materials[0].event.eventId, { input: answer });
       return entries;
     }
@@ -113,7 +146,7 @@ export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: st
       && bound.attemptId === event.attemptId && bound.subtaskId === event.subtaskId))) throw new Error("本轮验收已失效");
   const submissions = receiptSubmissions(answer, materials);
   const receipts = new Map<string, string>();
-  const corrections: { material: CloneReviewMaterial; issue: ReceiptIssue; draft: string }[] = [];
+  const corrections: { material: CloneReviewMaterial; issue: ReceiptIssue; draft?: string }[] = [];
   const note = slot.onReceiptDiagnostic;
   const fallback = (event: CloneReviewEvent, reason: ReceiptValidationReason | "receipt-repair-exhausted") => {
     receipts.set(event.eventId, JSON.stringify({ parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId,
@@ -131,9 +164,9 @@ export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: st
       continue;
     }
     note?.(eventId, result.reason, 0, result);
-    if (correct && material.reportPolicyVersion && submitted && "input" in submitted && submitted.bound
-      && (result.reason === "receipt-fields" || result.reason === "receipt-json" || result.reason === "receipt-report")) {
-      corrections.push({ material, issue: result, draft: submitted.input });
+    if (correct && material.reportPolicyVersion && result.reason !== "receipt-evidence"
+      && result.reason !== "receipt-helper-failed" && result.reason !== "receipt-repair-provider-failed") {
+      corrections.push({ material, issue: result, draft: submitted && "input" in submitted ? submitted.input : undefined });
     } else {
       fallback(material.event, result.reason);
     }
@@ -142,10 +175,16 @@ export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: st
     checkCurrent();
     const affected = corrections.map(item => item.material);
     const problems = corrections.map(({ material, issue, draft }) => ({
-      eventId: material.event.eventId, ...issue, ...(Buffer.byteLength(draft) <= 16 * 1024 && { previousReceipt: draft }),
+      eventId: material.event.eventId, ...issue,
+      feedback: receiptIssueFeedback(issue),
+      ...(draft !== undefined && Buffer.byteLength(draft) <= 16 * 1024 && { previousReceipt: draft }),
     }));
-    const prompt = ["本轮补正验收回执。按下列校验反馈和原冻结证据，逐事件重新提交完整 buildReceipt 段。previousReceipt 是待复核的旧答复。",
-      JSON.stringify(problems), buildCloneReviewPrompt(request, affected)].join("\n");
+    const prompt = [
+      "本轮补正验收回执。固定 helper 已拒绝有问题的草稿，草稿不会作为结论使用。按校验反馈和原冻结证据，为列出的每个 eventId 重新提交完整 buildReceipt 段。没有 previousReceipt 表示该事件缺少可识别的回执，请从头填写。",
+      JSON.stringify(problems),
+      "请只提交模板字段，不要手写 JSON。每个问题都包含字段、校验原因以及可用时的 JSON 行列。修正字段值或补齐字段后，保留模板要求的全部字段。",
+      buildCloneReviewPrompt(request, affected),
+    ].join("\n");
     for (const { event } of affected) note?.(event.eventId, "receipt-repair-requested", 1);
     let revised: Map<string, Submission> | undefined;
     try {

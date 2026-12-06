@@ -279,7 +279,7 @@ import { createLoopModelSwitchResumeCoordinator, type ClassicLoopRecoveryBatch }
 import { createPanelDiagnosticsInspector } from "./panelDiagnostics";
 import { buildCliCommandNotFoundMessage, buildCodexImageSupportWarningKey, buildLoopCompletedConclusionAndSummaryMarkdown, buildLoopRoundSummary, buildLoopSupplementalRequirementsLines, createConfigHeartbeatCoordinator, getWorkspacePreferredConfigIdForCli as getWorkspacePreferredConfigIdForCliFromSettings, loadConfigStateWithDeps, loadConfigStateByCli, normalizeCliInstallStatus, normalizeLoopSupplementalRequirement, probeCodexImageSupportStatus, resolveLoopResumeRound, resolveModelConfigIdForCli as resolveModelConfigIdForCliFromConfigState, type CodexImageSupportStatus } from "./webviewCommandCoordinator";
 import { type PromptHistoryStore } from "./promptHistoryStore";
-import { appendAssistantChunkToStore, appendMessageToStore, buildTaskRunCompletionText as buildTaskRunCompletionTextWithLabels, cleanupTaskStoreRetention as cleanupTaskStoreRetentionWithDeps, isInteractiveMode, isLoopTaskRole, isMacTaskShell, isThinkingMode, isLoopTaskCompleted, isVibeTaskRunRecord, normalizeVisibleInteractiveMode, normalizeRawStreamContent, readTaskStore as readTaskStoreWithDeps, sendPanelMessageWithActiveTab, writeTaskStore as writeTaskStoreWithDeps, type LoopTaskRole, type RunActivity, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "./promptRunState";
+import { appendAssistantChunkToStore, appendMessageToStore, appendTaskRunToStore, buildTaskRunCompletionText as buildTaskRunCompletionTextWithLabels, cleanupTaskStoreRetention as cleanupTaskStoreRetentionWithDeps, isInteractiveMode, isLoopTaskRole, isMacTaskShell, isThinkingMode, isLoopTaskCompleted, isVibeTaskRunRecord, normalizeVisibleInteractiveMode, normalizeRawStreamContent, readTaskStore as readTaskStoreWithDeps, sendPanelMessageWithActiveTab, writeTaskStore as writeTaskStoreWithDeps, type LoopTaskRole, type RunActivity, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "./promptRunState";
 let currentCli: CliName;
 let conversationTabSelectionRevision = 0;
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -3033,6 +3033,7 @@ const loopModelSwitchResumeCoordinator = createLoopModelSwitchResumeCoordinator(
       return context?.taskId === taskId && context.subtaskId === subtaskId && isTabRunActive(tab.id);
     });
   },
+  isSubtaskManaged: (taskId, subtaskId) => requireLoopOrchestrationHost().isSubtaskRunning(taskId, subtaskId),
   runClassicSubtask: async (task, subtask) => {
     const target = resolveLoopMainPromptTarget(task, { createIfMissing: true });
     if (!target) throw new Error("无法恢复主任务会话，请重新打开任务后重试。");
@@ -6953,10 +6954,8 @@ function appendTaskRun(record: TaskRunRecord, options: { notifyCompletion?: bool
   const taskId = record.loopTaskId;
   if (record.taskRole === "subtask" && taskId) queueMicrotask(() => refreshOpenLoopGroupChatPanelForTask(taskId));
   taskRunCompletionEmitter.fire(record);
-  const store = readTaskStore();
-  store.runs.push(record);
-  writeTaskStore(store);
-  if (options.notifyCompletion !== false) {
+  const persisted = appendTaskRunToStore(record, getTaskStoreDeps());
+  if (persisted && options.notifyCompletion !== false) {
     notifyTaskRunCompletion(humanInteractionAttention, record, hasPendingPromptQueue);
   }
 }

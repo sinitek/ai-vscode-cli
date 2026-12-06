@@ -344,6 +344,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         chatSearchClose: document.getElementById("chatSearchClose"),
         conversationTabs: document.getElementById("conversationTabs"),
         resultOnlyToggle: document.getElementById("resultOnlyToggle"),
+        runningTabCount: document.getElementById("runningTabCount"),
         stopRun: document.getElementById("stopRun"),
         chatArea: document.getElementById("chatArea"),
         messages: document.getElementById("messages"),

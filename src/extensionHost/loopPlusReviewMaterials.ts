@@ -10,7 +10,7 @@ import {
 import { isLoopPlusReviewText, type LoopPlusReviewScope } from "../loopPlusReviewScope";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import { collectLoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
-import { previewCloneReviewItems, selectParallelReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
+import { buildLoopPlusFinishEventId, previewCloneReviewItems, selectParallelReviewItems, type LoopPlusSchedulerSnapshot } from "../loopPlusScheduler";
 import { CLONE_REVIEW_EVENT_MAX, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewRoute, type FrozenCloneReviewRequest } from "../loopplusclonereview";
 import type { TaskRunRecord } from "../promptRunState";
 import { getLoopCommunicationPaths } from "../loopTaskStore";
@@ -258,13 +258,16 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     for (const [index, event] of request.events.entries()) {
       const live = pending[index];
       if (live?.eventId !== event.eventId || live.subtaskId !== event.subtaskId || live.attemptId !== event.attemptId) return reject("batch-changed");
+      const finished = snapshot.seenAttempts.find(attempt => attempt.subtaskId === event.subtaskId && attempt.attemptId === event.attemptId);
+      if (!finished || finished.disposition !== "finished" || finished.outcome !== live.outcome
+        || buildLoopPlusFinishEventId(finished.subtaskId, finished.attemptId) !== event.eventId) return reject("completion-unobserved");
       const material = frozen.get(request.signal)?.approval.snapshot.materials[index];
       if (material && material.reportPolicyVersion !== (live.acceptancePolicyVersion ?? 1)) return reject("material-drift");
-      if (renewForNewBatch && history && permit.completed.get(event.subtaskId) !== event.attemptId) {
+      if (live.outcome === "completed" && renewForNewBatch && history && permit.completed.get(event.subtaskId) !== event.attemptId) {
         restoreCompletion(permit, task, event, live.detail, runs ??= history.readRuns());
       }
       const completion = permit.completed.get(event.subtaskId);
-      if (completion !== event.attemptId) return reject("completion-unobserved");
+      if (live.outcome === "completed" && completion !== event.attemptId) return reject("completion-unobserved");
     }
     // Admission has freshly verified this route. Renew only the existing authority for a new batch.
     if (renewForNewBatch && permit.expiresAt < (request.expiresAt ?? Infinity)) {
@@ -288,7 +291,10 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     return request.events.map((event) => {
       const item = pending.get(event.eventId);
       const completion = permit.completed.get(event.subtaskId);
-      if (item?.attemptId !== event.attemptId || completion !== event.attemptId) return undefined;
+      const finished = scheduler.seenAttempts.find(attempt => attempt.subtaskId === event.subtaskId && attempt.attemptId === event.attemptId);
+      if (item?.attemptId !== event.attemptId || !finished || finished.disposition !== "finished"
+        || finished.outcome !== item.outcome || buildLoopPlusFinishEventId(finished.subtaskId, finished.attemptId) !== event.eventId
+        || item.outcome === "completed" && completion !== event.attemptId) return undefined;
       const detail = item.detail?.trim() || undefined;
 
       const subtask = task.subTasks?.find(row => row.id === event.subtaskId);
@@ -302,7 +308,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       ].filter(Boolean).join("\n");
       const previous = history?.recentFailures?.map(failure =>
         [failure.attemptId, failure.reason, failure.guidance].filter(Boolean).join("\n")).join("\n\n");
-      return { detail, brief, previous, policyVersion: item.acceptancePolicyVersion ?? 1 as const,
+      return { detail, brief, previous, outcome: item.outcome, policyVersion: item.acceptancePolicyVersion ?? 1 as const,
         priorFailures: history?.priorAcceptanceFailures };
     });
   }
@@ -354,6 +360,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       readable.set(event.eventId, paths);
       const evidence: CloneReviewMaterial["evidence"][number][] = [
         { id: "dispatch", kind: "delivery", text: row.brief || event.subtaskId },
+        { id: "execution-result", kind: "delivery", text: `执行终态：${row.outcome}${row.detail ? `\n执行说明：${reviewText(row.detail, 8192)}` : ""}` },
         reportPath ? { id: "delivery-report", kind: "delivery", text: reportPath }
           : { id: "delivery-report-unavailable", kind: "delivery", text: "本次沟通报告路径缺失或不可用，请在本项验收中说明证据缺口。" },
       ];
@@ -395,7 +402,6 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
             text: "沟通报告缺失、超限或不可读取，请记录证据缺口。" });
         }
       }
-      if (row.detail) evidence.push({ id: "execution-result", kind: "delivery", text: reviewText(row.detail, 8192) });
       if (row.previous) evidence.push({ id: "prior-reviews", kind: "delivery", text: reviewText(row.previous, 4096) });
       // Each three-event session shares the 192 KiB freeze budget. Reserve room
       // for an explicit gap even when a single report cites several large files.

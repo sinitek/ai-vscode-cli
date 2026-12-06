@@ -44,6 +44,11 @@ function harness() {
     isVibeTaskRunRecord,
     readTaskStore: () => store,
     writeTaskStore: () => undefined,
+    getTaskStoreDeps: () => ({}),
+    appendTaskRunToStore: (record: TaskRunRecord) => {
+      store.runs.push(record);
+      return true;
+    },
     createMessageId: () => "message",
     buildTaskRunCompletionText: () => "完成",
     appendMessageToStore: (messages: unknown[], message: unknown) => { messages.push(message); },
@@ -95,12 +100,11 @@ test("one-shot completion finalization notifies only once and context compaction
 
 test("persist failures do not emit a successful completion notification", () => {
   const env = harness();
-  const storageError = new Error("存储写入失败");
-  env.writeTaskStore = () => { throw storageError; };
+  env.appendTaskRunToStore = () => false;
   const sandbox = { ...env };
   vm.runInNewContext(script, sandbox);
   const record = runRecord();
-  assert.throws(() => sandbox.appendTaskRun(record), (error) => error === storageError);
+  sandbox.appendTaskRun(record);
   // Run events precede persistence; user success notifications require a successful write.
   assert.deepEqual(env.runCompletionEvents, [record]);
   assert.deepEqual(env.completions, []);
@@ -116,6 +120,7 @@ test("interactive and parallel runtimes use the shared run recorder and all comp
   assert.match(extensionSource, /onTaskCompleted: \(taskId\) =>/);
   const adapter = fs.readFileSync(path.join(process.cwd(), "src/extensionHost/loopPlusRuntimeAdapter.ts"), "utf8");
   assert.match(adapter, /onTaskCompleted: deps\.onTaskCompleted/);
+  assert.match(extensionSource, /appendTaskRunToStore\(record, getTaskStoreDeps\(\)\)/);
 });
 
 test("completion notification settings are independently application scoped and enabled by default", () => {

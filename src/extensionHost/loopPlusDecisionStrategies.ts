@@ -256,9 +256,9 @@ function applySteerDecision(
     return port.protocolMiss(false);
   }
   const controlPlan = port.planControls(controls);
-  if (!controlPlan) return port.protocolMiss(false, invalidControlPlan);
+  if (!controlPlan) return port.protocolMiss(false, invalidControlPlan, branch("state.controls.unavailable"));
   const previewFailure = port.previewControls(controlPlan);
-  if (previewFailure) return port.protocolMiss(false, previewFailure);
+  if (previewFailure) return port.protocolMiss(false, previewFailure, branch("state.controls.unavailable"));
   if (!acknowledgeDecisionReports(port, decision)) return port.protocolMiss(false);
   const commitFailure = port.commitControls(controls, controlPlan);
   if (commitFailure) return port.protocolMiss(false, undefined, branch("state.controls.unavailable"));

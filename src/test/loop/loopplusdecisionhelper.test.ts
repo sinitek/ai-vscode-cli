@@ -234,6 +234,31 @@ function hostOptions(snapshot: Json): Json {
   };
 }
 
+test("parallel authorization canonicalizes only exact single-event echoes and leaves pending reports untouched", () => {
+  withHome(home => {
+    const snapshot = context({ statuses: ["parallel_review"], allowParallelReview: true,
+      reviews: [{ eventId: "ev", subtaskId: "task", outcome: "completed" }], reportEventIds: ["pending"] });
+    const run = (fields: Json) => invokeRaw(home, ["build", "--status", "parallel_review"], envelope(snapshot, fields));
+    const progressEstimate = { delivered: 1, implementation: 3, verification: 1, rework: 0 };
+    for (const echo of [{}, { reviewEventId: "ev" }, { reviewEventIds: ["ev"] }, { reviewEventId: "ev", reviewEventIds: ["ev"] }]) {
+      const built = run({ ...echo, progressEstimate });
+      assert.equal(built.status, 0, built.stderr);
+      assert.deepEqual(JSON.parse(built.stdout), { status: "parallel_review", reviewEventId: "ev", progressEstimate, progressPercent: 20 });
+    }
+    for (const echo of [{ reviewEventIds: ["other"] }, { reviewEventId: "ev", reviewEventIds: ["other"] },
+      { reviewEventIds: ["ev", "ev"] }, { reviewEventIds: ["ev"], reportEventIds: ["pending"] }]) {
+      const rejected = run({ ...echo, progressEstimate });
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.stdout, "");
+    }
+    const template = invokeRaw(home, ["template", "--status", "parallel_review"], envelope(snapshot, {}));
+    assert.equal(template.status, 0, template.stderr);
+    const fields = JSON.parse(template.stdout).fields as Json[];
+    assert.ok(!fields.some((field) => field.path === "reportEventIds"));
+    assert.equal(fields.find((field) => field.path === "reviewEventId")?.required, false);
+  });
+});
+
 test("packaged helper accepts the nine-event parallel review batch and rejects overflow", () => {
   withHome(home => {
     const reviews = Array.from({ length: CLONE_REVIEW_EVENT_MAX }, (_, index) => ({
@@ -593,7 +618,7 @@ test("a previously failing event can submit a passed draft while a repeat failur
   });
 });
 
-for (const version of [1, 2, 3, 4]) {
+for (const version of [1, 2, 3, 4, 5]) {
   test(`accept fieldsDraft round-trips real evidence under V${version} without defaulting verdicts`, () => {
     withHome(home => {
       const snapshot = context({

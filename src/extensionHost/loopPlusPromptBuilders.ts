@@ -723,19 +723,19 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ? buildLoopPlusAcceptancePlanPromptLines(normalizeLoopPlusAcceptancePlanSnapshot(context.acceptancePlan), batchIds.length > 0)
     : [];
   if (helperContext.statuses.includes("parallel_review")) {
-    const fork = JSON.stringify({ status: "parallel_review", reviewEventIds: batchIds });
+    const helperPath = readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath);
     return [
       LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
       ...settled,
       `本轮只审 ${batchIds.length} 项，后续待审 ${queue.length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
       `本轮新消息（按序）\n${pendingUserText}`,
-      `本轮先启动原生 fork 验收，单项交付也使用验收标签。只返回 ${fork}。宿主会打开 reviewer 标签并核验回执。`,
+      `本轮先启动原生 fork 验收，单项交付也使用验收标签。选择 parallel_review，按原序回填冻结事件 ID，并根据实际工作量填写 progressEstimate（delivered、implementation、verification、rework）。宿主会打开 reviewer 标签并核验回执。${LOOP_PROGRESS_ESTIMATE_INSTRUCTION}`,
       "若用户明确撤销本批全部交付，可用 accept 逐项提交 cancelled 及依据。真实阻塞或需要用户决定时可用 blocked 或 clarify。",
       ...(reportIds.length ? [`并行授权保留以下报告供后续确认。若本轮撤销交付或报告阻塞，先按序查阅报告再确认 reportEventIds。\n${reports}`,
         `主沟通文件 ${context.mainCommunicationFile}。任务记录 ${context.taskStoreFile}。按 subtask 和 attempt 查阅对应 communicationFile。`] : []),
-      "LOOP_PLUS_DECISION_HELPER_CONTEXT", "```json", JSON.stringify(helperContext), "```",
-      ...(!context.decisionHelperScriptPath ? [buildLoopPlusProtocolExamples(context, decisionContract, batchIds,
+      ...decisionHelperPromptLines(helperContext, helperPath, context.decisionReceiptDirectory),
+      ...(!helperPath ? [buildLoopPlusProtocolExamples(context, decisionContract, batchIds,
         Math.min(4, parallelCapacity, availableSlots), context.acceptancePlan, reportIds)] : []),
     ].join("\n");
   }
@@ -1076,7 +1076,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
     "Loop+ subtask self-check before reporting",
     "- Confirm that each requested deliverable meets the original subtask instructions and applicable design constraints. Check affected caller behavior and relevant edge cases that demonstrate the assigned deliverable.",
     "- Run the smallest relevant checks that cover the delivery and any checks required by the task or project. Record the exact commands used. Explicitly identify failed and unverified checks and explain why.",
-    "- When this attempt produces a runnable artifact and startup is applicable, actually start it through its normal entry point and verify the expected startup behavior. Record the startup command and observed result. If startup does not apply, record it as not applicable with the reason. If applicable startup could not be verified, report it as unverified with the reason.",
+    "- Include task- or project-required runtime checks in test verification. Reuse still-valid test results that already cover runtime behavior; do not perform a separate startup solely to provide duplicate evidence.",
     "- If this attempt changes files, review your own diff for unrelated changes. Explain each necessary change outside the suggested scope with its path and reason in the attempt report.",
     "",
     "Subtask instructions:",

@@ -2,6 +2,8 @@
 
 ## 职责
 
+经典 Loop 的侧栏任务状态由 `loopGroupChatPanel.ts` 根据 `task.status` 和成员列表同一份去重结果渲染。成员跨轮重复时按 `updatedAt` 取最新项，主任务与子任务各计一次；固定五类状态，额外的中断、复核、失败、停止标签只在有对应成员时出现。无成员时显示零计数，不推断执行完成。初始 HTML 和 `taskPanelHtml` 增量补丁共用此路径，复用现有主题标签及响应式侧栏，不引入 Loop+ 的快照、验收或并行验收依赖。
+
 `loopPlusPanelProjection.ts` 把任务记录中的 Loop+ snapshot 变成只读 UI 投影。它仅通过 `createLoopPlusScheduler({ snapshot })` 建立读取副本，再从副本的 `snapshot()` 与 `wait().view` 生成展示状态；活动验收 eventId 由宿主只读查询传入，必须唯一且属于当前 FIFO 验收队列。宿主只报告已启动 reviewer 实际负责的事件，或已启动的主任务验收请求所覆盖的冻结事件。旧版回执交回主任务后，活动项只取当前主审请求。准备、尚未启动和回退等待主任务启动的事件不算活动项。无有效宿主元数据时不把整队列标成验收中；classic 模式返回 `null`，缺失或非法 snapshot 返回 invalid 投影。
 
 `loopGroupChatPanelState.ts` 负责群聊状态、成员/进度/active speaker、transcript 创建与 markdown 合并。文件系统、运行中任务集合、活动子任务、完成总结及翻译均由窄依赖传入。展示类型从 `webview/loopGroupChatPanelTypes` 以 type-only import 引入，不加载 Webview 或 VS Code 宿主。
@@ -57,6 +59,8 @@ macOS 上执行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario
 AI 主面板初次构建时仅投影当前会话 ID。用户打开历史记录弹窗后，再枚举 Loop 任务及各 CLI 的历史会话、读取消息以补齐标题和角色。关闭弹窗后，后续常规刷新跳过这部分读取。
 
 `LoopGroupChatPanel.showLoading` 立即创建或显示编辑器。加载壳经过两个动画帧和一个独立任务后发送 `loadingReady`。Loop+ 随即以目标任务的快照显示初始提示词、成员、进度和可用操作。摘要阶段跳过群聊记录、独立问答和模型选项。内容页解除遮罩并发送 `domReady` 后，宿主异步读取当前任务的整份群聊记录并准备模型选项，再核对任务身份，用一次解析结果构建成员时间和时间线。记录缺失时沿用既有创建与只读快照规则。经典 Loop 仍在初次 Markdown 挂载结束后发送 `domReady`。
+
+任务状态刷新与首次打开并发时，协调器保留一次收尾刷新，在初始读取结束后从权威任务记录重建页面状态，避免子任务完成或总体进度更新被旧首屏快照覆盖。
 
 首次历史补丁按已有气泡限额和保护规则计算展示窗口，先发送最近 24 个气泡。浏览器逐帧请求，每批最多向前补入 24 个。Markdown 挂载每批以约 8 毫秒为预算，单个气泡内的解析是连续的。恢复浏览位置及早期验收跳转会等待相应内容到达。独立问答保持关闭时省去正文渲染。
 

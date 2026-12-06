@@ -199,7 +199,7 @@ for (const batchSize of [1, 4]) {
     assert.equal(examples.has("wait"), false);
     assert.equal(examples.has("steer"), false);
     const accept = examples.get("accept")!;
-    assert.equal(input.acceptancePolicyVersion, 4);
+    assert.equal(input.acceptancePolicyVersion, 5);
     assert.ok(accept.reviews?.[0]?.checks?.[0]?.criteria);
     assert.deepEqual(accept.reviewEventIds ?? [accept.reviewEventId], acceptanceEventIds);
     assert.deepEqual(accept.reviews?.map((item) => item.reviewEventId), acceptanceEventIds);
@@ -445,11 +445,11 @@ test("open-batch illegal neighbors remain rejected by existing strategies and pa
     assert.deepEqual(scheduler.snapshot(), before);
   }
   const accept = examples.get("accept")!;
-  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...accept, reviews: [...accept.reviews!].reverse() }), { acceptancePolicyVersion: 4 }), null);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...accept, reviews: [...accept.reviews!].reverse() }), { acceptancePolicyVersion: 5 }), null);
   const missingAssociation = { ...accept, independentSubtaskIds: [] };
-  assert.equal(parseLoopPlusDecision(JSON.stringify(missingAssociation), { acceptancePolicyVersion: 4 }), null);
+  assert.equal(parseLoopPlusDecision(JSON.stringify(missingAssociation), { acceptancePolicyVersion: 5 }), null);
   const reversed = { ...accept, reviewEventIds: [...acceptanceEventIds].reverse(), reviews: [...accept.reviews!].reverse() };
-  assert.ok(parseLoopPlusDecision(JSON.stringify(reversed), { acceptancePolicyVersion: 4 }));
+  assert.ok(parseLoopPlusDecision(JSON.stringify(reversed), { acceptancePolicyVersion: 5 }));
   const host = strategyHarness(scheduler);
   host.apply(reversed, input);
   assert.deepEqual(host.misses, ["state.review_batch.mismatch"]);

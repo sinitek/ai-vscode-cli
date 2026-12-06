@@ -283,6 +283,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
   const lifecycles = new Map<string, Promise<void>>();
   const executions = new Map<string, Set<Promise<unknown>>>();
   const attemptHandles = new Map<string, { subtaskId: string; handle: LoopPlusAttemptHandle; done: Promise<void> }>();
+  const attemptTabs = new Map<string, { taskId: string; subtaskId: string; tabId: string; cleanupPending?: true }>();
   let hostInstance: ReturnType<typeof createLoopPlusOrchestrationHost> | null = null;
 
   function trackExecution(taskId: string, promise: Promise<unknown>): void {
@@ -796,10 +797,12 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           reason === "completed" ? preparedCompletedClose : preparedClose,
         );
         tabClosePromise = closePromise;
-        void closePromise.catch(() => {
-          if (tabClosePromise === closePromise) {
-            tabClosePromise = null;
-          }
+        attemptTabs.set(attemptKey, { taskId: request.taskId, subtaskId: request.subtaskId,
+          tabId: subtaskTarget.tabId, cleanupPending: true });
+        void closePromise.then(() => {
+          if (attemptTabs.get(attemptKey)?.tabId === subtaskTarget?.tabId) attemptTabs.delete(attemptKey);
+        }, () => {
+          if (tabClosePromise === closePromise) tabClosePromise = null;
         });
       }
       return tabClosePromise;
@@ -827,12 +830,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             ? await trace.measure("attempt-execution", execute, (value) => value.outcome)
             : await execute();
           if (result.outcome === "completed") {
+            const expectedTabContext = { taskId: request.taskId, subtaskId: request.subtaskId,
+              round: request.round, attemptId: request.attemptId };
             try { preparedClose = deps.prepareSubtaskTabClose?.(subtaskTarget.tabId); }
             catch (error) { preparedClose = async () => { throw error; }; }
             try {
               preparedCompletedClose = deps.prepareSubtaskTabClose?.(subtaskTarget.tabId, {
                 completed: true,
-                expected: request,
+                expected: expectedTabContext,
               });
             }
             catch (error) { preparedCompletedClose = async () => { throw error; }; }
@@ -958,17 +963,26 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     };
     attemptHandles.set(attemptKey, { subtaskId: request.subtaskId, handle, done: cleaned });
     trackExecution(request.taskId, promise);
-    const removeHandle = () => { if (!cleanupFailed && attemptHandles.get(attemptKey)?.handle === handle) attemptHandles.delete(attemptKey); };
+    const removeHandle = () => {
+      if (!cleanupFailed && attemptHandles.get(attemptKey)?.handle === handle) {
+        attemptHandles.delete(attemptKey);
+        const tab = attemptTabs.get(attemptKey);
+        if (tab && tab.tabId === subtaskTarget?.tabId && !tab.cleanupPending) attemptTabs.delete(attemptKey);
+      }
+    };
     void promise.then(removeHandle, removeHandle);
     return handle;
 
     function createTarget(): LoopPlusPromptTarget {
+      const siblingAttemptOwnsTab = [...attemptTabs.entries()].some(([key, attempt]) => key !== attemptKey
+        && attempt.taskId === request.taskId && attempt.subtaskId === request.subtaskId);
       const target = deps.createSubtaskTarget(request.targetCli, {
         sessionId: continuation.sessionId,
         loopTaskId: request.taskId,
         loopSubtaskId: request.subtaskId,
-        reuseExistingTab: Boolean(continuation.sessionId),
+        reuseExistingTab: Boolean(continuation.sessionId) && !siblingAttemptOwnsTab,
       });
+      attemptTabs.set(attemptKey, { taskId: request.taskId, subtaskId: request.subtaskId, tabId: target.tabId });
       deps.log?.("loop-plus-subtask-tab-bound", {
         taskId: request.taskId, subtaskId: request.subtaskId, attemptId: request.attemptId,
         tabId: target.tabId, cli: request.targetCli, pid: process.pid, openTabCount: deps.getOpenTabCount?.(),

@@ -139,6 +139,11 @@ const BRANCH_DIAGNOSTICS = {
   "validation.accept.remaining_goal_invalid": ["复核剩余需求，有可执行工作时继续派发。"],
   "state.accept.remaining_goal_uncovered": ["复核剩余需求，有可执行工作时继续派发。"],
   "validation.invalid_decision": ["请按当前决策形状核对 status、必要字段及跨字段关联。"],
+  "validation.progress.estimate_invalid": ["按实际工作量填写 delivered、implementation、verification 和 rework 四个非负整数，总量须大于零。", "progressEstimate"],
+  "validation.progress.percent_invalid": ["请核对百分比范围和精度，只有 completed 可以为 100。", "progressPercent"],
+  "state.parallel_review.unavailable": ["当前冻结批次未开放并行验收。按当前提示核验交付并提交真实结论。", "status"],
+  "state.parallel_review.required": ["请为本批提交 parallel_review 授权，只有用户明确撤销整批时才能直接确认撤销。", "status"],
+  "validation.parallel_review.extra_fields": ["并行授权只提交冻结事件及进度字段。验收结论、报告确认和派发操作分别在后续适用决策中提交。", "parallel_review"],
   "validation.status.invalid": ["请从当前提示允许的 status 中选择一个，并返回该状态对应的完整字段。", "status"],
   "validation.accept.invalid_reviews": ["每项须保留真实 passed、failed 或 cancelled 结论及适用原因，并与声明的事件逐项对应。", "accept.reviews"],
   "validation.accept.unlinked_subtasks": ["accept.subtasks 中与验收事件有关的任务须只关联至对应 reviews[i].subtaskIds；独立的剩余目标工作须列入 independentSubtaskIds。每个新增任务 ID 必须按合约恰好归属一处，不得把独立工作挂到失败项。", "subtasks"],
@@ -206,6 +211,12 @@ export function loopPlusProtocolParseDiagnostic(parsed: LoopPlusDecisionParseRes
     const reviewDiagnostic = reviewProtocolDiagnostic(parsed.reviewFieldDiagnostic);
     if (reviewDiagnostic) return reviewDiagnostic;
     const reason = parsed.rejectionReason ?? "";
+    if (reason.startsWith("每个主任务决策都必须填写有效的 progressEstimate")) return loopPlusProtocolBranchDiagnostic("validation.progress.estimate_invalid");
+    if (reason.startsWith("progressPercent 必须")) return loopPlusProtocolBranchDiagnostic("validation.progress.percent_invalid");
+    if (reason.startsWith("当前没有可用的并行验收能力")) return loopPlusProtocolBranchDiagnostic("state.parallel_review.unavailable");
+    if (reason.startsWith("本批须先提交 parallel_review")) return loopPlusProtocolBranchDiagnostic("state.parallel_review.required");
+    if (reason.startsWith("parallel_review 必须逐项回填")) return loopPlusProtocolBranchDiagnostic("state.review_batch.mismatch");
+    if (reason.startsWith("parallel_review 不接受")) return loopPlusProtocolBranchDiagnostic("validation.parallel_review.extra_fields");
     if (reason.includes("repairSubtaskIds")) return loopPlusProtocolBranchDiagnostic("validation.repair.selection_invalid");
     if (reason.includes("status 缺失或无效")) return loopPlusProtocolBranchDiagnostic("validation.status.invalid");
     if (reason.startsWith("accept.reviews 必须逐项覆盖")) return loopPlusProtocolBranchDiagnostic("validation.accept.invalid_reviews");

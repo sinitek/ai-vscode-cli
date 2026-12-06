@@ -1,5 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
+import { writeFileAtomicallySync } from "./shared/atomicWrite";
+import { withFileLockSync } from "./shared/fileLock";
 import { CliName, InteractiveMode, MacTaskShell, ThinkingMode } from "./cli/types";
 import {
   isLegacyLoopInteractiveMode,
@@ -281,27 +283,49 @@ export function readTaskStore(deps: TaskStoreDeps): TaskStore {
 
 export function writeTaskStore(store: TaskStore, deps: Pick<TaskStoreDeps, "taskStoreFile" | "logError">): void {
   try {
-    const dirPath = path.dirname(deps.taskStoreFile);
-    if (!fs.existsSync(dirPath)) {
-      fs.mkdirSync(dirPath, { recursive: true });
-    }
-    fs.writeFileSync(deps.taskStoreFile, JSON.stringify(store, null, 2), "utf8");
+    withFileLockSync(`${deps.taskStoreFile}.lock`, "任务运行记录锁已替换，拒绝释放未知锁。", () => {
+      writeTaskStoreFile(store, deps);
+    });
   } catch (error) {
     deps.logError("task-store-write-error", { error: String(error) });
   }
 }
 
+function writeTaskStoreFile(store: TaskStore, deps: Pick<TaskStoreDeps, "taskStoreFile" | "logError">): boolean {
+  try {
+    writeFileAtomicallySync(deps.taskStoreFile, JSON.stringify(store, null, 2));
+    return true;
+  } catch (error) {
+    deps.logError("task-store-write-error", { error: String(error) });
+    return false;
+  }
+}
+
+/** Append against the latest shared snapshot so concurrent extension hosts cannot erase each other's runs. */
+export function appendTaskRunToStore(record: TaskRunRecord, deps: TaskStoreDeps): boolean {
+  try {
+    return withFileLockSync(`${deps.taskStoreFile}.lock`, "任务运行记录锁已替换，拒绝释放未知锁。", () => {
+      const store = readTaskStore(deps);
+      store.runs.push(record);
+      return writeTaskStoreFile(store, deps);
+    });
+  } catch (error) {
+    deps.logError("task-store-write-error", { error: String(error) });
+    return false;
+  }
+}
+
 export function cleanupTaskStoreRetention(deps: TaskStoreDeps): void {
   try {
-    if (!fs.existsSync(deps.taskStoreFile)) {
-      return;
-    }
-    const normalized = readTaskStore(deps);
-    if (normalized.runs.length > 0) {
-      writeTaskStore(normalized, deps);
-      return;
-    }
-    fs.unlinkSync(deps.taskStoreFile);
+    withFileLockSync(`${deps.taskStoreFile}.lock`, "任务运行记录锁已替换，拒绝释放未知锁。", () => {
+      if (!fs.existsSync(deps.taskStoreFile)) return;
+      const normalized = readTaskStore(deps);
+      if (normalized.runs.length > 0) {
+        writeTaskStoreFile(normalized, deps);
+        return;
+      }
+      fs.unlinkSync(deps.taskStoreFile);
+    });
   } catch (error) {
     deps.logError("task-store-retention-cleanup-error", { error: String(error) });
   }

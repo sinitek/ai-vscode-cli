@@ -40,6 +40,7 @@ function buildTemplate(status: DecisionStatus, maximum: number): object {
       subtasks: [{
         id: "stable-readable-id",
         title: "子任务标题",
+        progressWeightPercent: 50,
         writeFiles: ["src/example.ts"],
         prompt: "说明用户需求的背景、目标、范围和适用的项目要求。子任务在独立会话中执行，应在指令中提供完成工作所需的上下文，避免依赖主会话历史。描述预期交付并如实汇报实际修改、验证命令与结果以及尚未解决的事项，并明确需要向主任务交回哪些决策信息。",
       }].slice(0, maximum),

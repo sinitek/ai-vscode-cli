@@ -53,8 +53,8 @@ export function readReportFields(material: CloneReviewMaterial, lines: string) {
     return { passed: match[1].toLowerCase().startsWith("pass"), detail: match[2] };
   };
   const acceptance = take("acceptance"), reason = take("reason");
-  if (acceptance !== "passed" && acceptance !== "failed" && acceptance !== "inconclusive") return invalid("acceptance");
-  if (!reason) return invalid("reason");
+  if (acceptance !== "passed" && acceptance !== "failed" && acceptance !== "inconclusive") return invalid("acceptance", "invalid-verdict");
+  if (!reason) return invalid("reason", reason === undefined ? "missing-field" : "missing-detail");
   if (acceptance === "inconclusive") return { reason: "receipt-evidence" as const };
   const checks = [], acceptancePlanResults = [];
   for (const group of reportGroups(material)) {
@@ -76,13 +76,13 @@ export function readReportFields(material: CloneReviewMaterial, lines: string) {
   if (values.has("evidenceScope")) report.evidenceScope = take("evidenceScope");
   if (acceptance === "failed") {
     const guidance = take("repairGuidance");
-    if (!guidance) return invalid("repairGuidance");
+    if (!guidance) return invalid("repairGuidance", guidance === undefined ? "missing-field" : "missing-detail");
     report.repairGuidance = guidance;
     if (requiresLoopPlusRepairAnalysis(material.priorAcceptanceFailures) || analysisKeys.some(key => values.has(key))) {
       const analysis: Record<string, string> = {};
       for (const key of analysisKeys) {
         const value = take(key);
-        if (!value) return invalid(key);
+        if (!value) return invalid(key, value === undefined ? "missing-field" : "missing-detail");
         analysis[key] = value;
       }
       report.repairAnalysis = analysis;

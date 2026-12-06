@@ -45,7 +45,7 @@
 
 工具设置中的「并行验收」开关默认开启。群聊在能力提示中说明当前 CLI 是否接入并行验收。并行验收从准备到回执确认统一显示「并行验收」。每个 reviewer 启动后，对应成员从「待验收」变为「并行验收」。普通验收、失败回退及旧版回执交给主任务复核时均显示「验收中」，仅在主任务验收请求实际启动后把该请求覆盖的冻结事件计为活动项。未启动的 reviewer、准备中的批次和回退后等待主任务启动的事件仍显示「待验收」。面板分别显示交付项数、已启动会话数和计划会话数。Reviewer 提示也明确标识「Loop+ 并行验收（独立 reviewer）」。回退详情包含涉及项数和原因码。
 
-Reviewer 创建只有一个入口：主任务针对当前冻结批次返回 `{"status":"parallel_review","reviewEventIds":[...]}`。开启并行验收时，单项、新批和恢复批次均优先请求这项授权。宿主校验冻结事件的顺序，收到授权后启动 reviewer 并在后台打开对应的 🏥 验收标签。直接通过、判失败或收尾会触发协议纠正。用户明确撤销整批交付时可直接提交撤销结论。队列规划、普通 `accept` 或 `dispatch`、后台唤醒、继续执行和任务恢复均不创建 reviewer；恢复的冻结批次也要重新请求主任务决策。最多创建三个 reviewer，每个处理最多三个子任务。创建、启动或回执核验失败时，宿主把具体原因放进下一次主任务提示。主任务从尚待验收的事件中按原序领取最多四项，用 `accept` 提交。九项全部回退时，首轮只冻结前四项，余下五项与随后到达的新交付在同一队列等待。首轮提交后，宿主按最新队列和就绪条件重新选批，新批次有可独立核验的交付时重新请求 fork 授权。任务恢复时先完成已冻结的普通批次。
+Reviewer 创建只有一个入口：主任务针对当前冻结批次返回带有原序冻结事件 ID 和实际工作量估算 `progressEstimate` 的 `parallel_review`。开启并行验收时，单项、新批和恢复批次均优先请求这项授权。宿主校验冻结事件的顺序，收到授权后启动 reviewer 并在后台打开对应的 🏥 验收标签。直接通过、判失败或收尾会触发协议纠正。用户明确撤销整批交付时可直接提交撤销结论。队列规划、普通 `accept` 或 `dispatch`、后台唤醒、继续执行和任务恢复均不创建 reviewer；恢复的冻结批次也要重新请求主任务决策。最多创建三个 reviewer，每个处理最多三个子任务。创建、启动或回执核验失败时，宿主把具体原因放进下一次主任务提示。主任务从尚待验收的事件中按原序领取最多四项，用 `accept` 提交。九项全部回退时，首轮只冻结前四项，余下五项与随后到达的新交付在同一队列等待。首轮提交后，宿主按最新队列和就绪条件重新选批，新批次有可独立核验的交付时重新请求 fork 授权。任务恢复时先完成已冻结的普通批次。
 
 1. 为每次审核生成不可混淆的 `reviewRunId`，并绑定 `parentTaskId`、`eventId`、`attemptId`、目标 CLI、配置档案快照和模型身份。
 2. 冻结审核输入：验收标准、交付说明、相关 diff/文件、已有测试结果和本轮要求。审核者只读同一冻结快照；不能仅依赖共享工作区路径，因为其他子任务可能仍在写入。
@@ -108,7 +108,7 @@ reviewer 在同一分叉中可提交 `readEvidence` 请求补读本事件的报�
 | 事件后缀 | 原因码和检查依据 |
 | --- | --- |
 | `permit` | 用同一 `permitRef` 关联原生主回合与准入批次。首次签发为 `permitAttempt=0`，一次补签为 `1`。`permitStep=binding` 记录绑定探测及可用的分段耗时。看 `permitStep=issue` 的 `reason` 确认签发结果，如 `permit-issued`、`permit-current`、`identity-lock-present`、`permit-native-final-missing` 或 `permit-capacity`。`eventRefs` 是宿主进程内受影响事件的匿名引用，尚无候选交付时 `count=0`。 |
-| `admission` | `eligible` 表示路由、最新完结 attempt 及材料通过冻结检查。`disabled` 表示设置关闭，`unverified-cli` 表示 CLI 不支持，`unverified-route` 表示宿主未确认当前路由或隔离能力。核对主任务时，`permit-parent-changed`、`permit-tab-changed`、`permit-session-changed` 和 `permit-workspace-changed` 分别指出归属、标签、会话或工作区的变化。`thread-mismatch` 指向 CLI 原生线程，`route-changed` 指向运行配置。旧版同一阶段可能只记录 `identity-mismatch`。旧版的 `main-tab-busy` 表示主标签当时有调用在执行。`missing-snapshot` 表示读不到获准快照，`invalid-request` 表示冻结请求未通过结构检查。 |
+| `admission` | `eligible` 表示路由、最新完结 attempt 及材料通过冻结检查。`disabled` 表示设置关闭，`unverified-cli` 表示 CLI 不支持，`unverified-route` 表示宿主未确认当前路由或隔离能力。核对主任务时，`permit-parent-changed`、`permit-tab-changed`、`permit-session-changed` 和 `permit-workspace-changed` 分别指出归属、标签、会话或工作区的变化。`thread-mismatch` 指向 CLI 原生线程，`route-changed` 指向运行配置。旧版同一阶段可能只记录 `identity-mismatch`。旧版的 `main-tab-busy` 表示主标签当时有调用在执行。`missing-snapshot` 表示读不到获准快照，`invalid-request` 表示冻结请求未通过结构检查，包括单项材料中重复的 evidence ID。若此前没有 `reviewer-started`，回查材料构建端是否重复登记了同一 ID。 |
 | `freeze` | `frozen` 表示宿主已保存本批有序前缀，并行批最多九项。`active-write-conflict` 表示活动 attempt 与本批已授权读取路径冲突或其写入范围不明，`missing-readonly-delivery` 表示只读 `general` attempt 没有可冻结的交付文本。`material-drift`、`material-limit`、`material-read-failed` 和 `material-conflict` 分别表示授权版本变化、材料超过限制、材料读取失败和验收方案冲突。日志只保存原因码，不包含路径、正文或异常消息。 |
 | `freeze` 的材料准入 | `completion-unobserved` 表示缺少匹配本次 attempt 的完成凭据。`material-declaration-invalid` 表示材料声明超出范围。工作区内绝对路径先转换成相对路径，再检查白名单；`.tmp` 和其下的临时路径只核对路径状态。 |
 | `start` | `opening` 表示开始尝试建立该槽位的隔离会话。`reviewer-started` 表示已取得隔离会话并开始消费审核响应流。 |

@@ -1035,7 +1035,9 @@ test("omits the bottom status bar while preserving classic Loop roster updates",
     { id: "blocked", role: "subtask", title: "阻塞任务", status: "blocked" },
   );
   const patch = buildLoopGroupChatPanelContentPatch(state, 1);
-  assert.equal(patch.taskPanelHtml, "");
+  assert.match(patch.taskPanelHtml, /<h2>任务状态<\/h2>/u);
+  assert.match(patch.taskPanelHtml, /data-loop-count="pending">待启动 1<\/span>/u);
+  assert.match(patch.taskPanelHtml, /data-loop-count="blocked">已阻塞 1<\/span>/u);
   assert.equal("statusBarHtml" in patch, false);
   assert.match(patch.rosterPanelHtml, /member-status-running/u);
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
@@ -1050,7 +1052,68 @@ test("omits the bottom status bar while preserving classic Loop roster updates",
   const updated = buildLoopGroupChatPanelContentPatch(state, 2);
   assert.match(updated.rosterPanelHtml, /member-name">子任务 1<\/div>\s*<div class="member-meta"><span class="member-status-passed">已完成<\/span>/u);
   assert.match(updated.rosterPanelHtml, /member-status-passed/u);
+  assert.match(updated.taskPanelHtml, /data-loop-count="completed">已完成 1<\/span>/u);
   assert.doesNotMatch(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, { ...state, error: "加载失败" }), /statusBarSlot|chat-status-bar/u);
+});
+
+test("classic Loop task status appears above members and uses their latest status once", () => {
+  const state = createState();
+  const [round] = state.rounds;
+  round.participants.push(
+    { id: "pending", role: "subtask", title: "待启动", status: "pending" },
+    { id: "skipped", role: "subtask", title: "已跳过", status: "skipped" },
+    { id: "other", role: "observer", title: "观察者", status: "running" },
+  );
+  state.rounds.push({ ...round, key: "latest", participants: [
+    { ...round.participants[1], status: "completed", updatedAt: 20 },
+  ] });
+  state.rounds.push({ ...round, key: "older", participants: [
+    { ...round.participants[1], status: "running", updatedAt: 10 },
+  ] });
+  const patch = buildLoopGroupChatPanelContentPatch(state, 1);
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.ok(html.includes(patch.taskPanelHtml));
+  assert.ok(html.indexOf(patch.taskPanelHtml) < html.indexOf(patch.rosterPanelHtml));
+  for (const [status, count] of Object.entries({ running: 1, pending: 1, blocked: 0, completed: 1, skipped: 1 })) {
+    assert.match(patch.taskPanelHtml, new RegExp(`data-loop-count="${status}">[^<]+ ${count}</span>`));
+  }
+  assert.match(patch.taskPanelHtml, /data-loop-mode="classic" data-loop-status="running"/u);
+  assert.match(patch.taskPanelHtml, /data-loop-field="activity">[\s\S]*?meta-value">运行中<\/div>/u);
+  assert.doesNotMatch(patch.taskPanelHtml, /验收|修复中|等待返修|拆分|data-loop-plus-(?:mode|count|field)/u);
+  assert.match(patch.taskPanelHtml, /data-loop-plus-tone="empty" data-loop-count="blocked"/u);
+});
+
+test("classic Loop empty task keeps zero counts and safely renders unknown task statuses", () => {
+  const state = createState({ rounds: [] });
+  state.task.status = '<unknown-status>';
+  const panel = buildLoopGroupChatPanelContentPatch(state, 1).taskPanelHtml;
+  assert.equal((panel.match(/data-loop-count=/gu) ?? []).length, 5);
+  assert.equal((panel.match(/data-loop-plus-tone="empty"/gu) ?? []).length, 5);
+  assert.match(panel, /meta-value">&lt;unknown-status&gt;<\/div>/u);
+  assert.doesNotMatch(panel, /<unknown-status>|验收/u);
+});
+
+test("classic Loop status patch reflects interruption, review, failure, stop and completion", () => {
+  const state = createState();
+  const [main, subtask] = state.rounds[0].participants;
+  for (const [status, label] of [
+    ["needs-review", "待复核"], ["error", "执行失败"], ["stopped", "已停止"], ["completed", "已完成"],
+  ]) {
+    state.task.status = main.status = status;
+    subtask.status = status === "completed" ? "completed" : "waiting_continuation";
+    const panel = buildLoopGroupChatPanelContentPatch(state, 2).taskPanelHtml;
+    assert.match(panel, new RegExp(`meta-value">${label}</div>`));
+    assert.match(panel, new RegExp(`data-loop-count="${status}">${label} ${status === "completed" ? 2 : 1}</span>`));
+    if (status !== "completed") {
+      assert.match(panel, /data-loop-count="waiting_continuation">已中断，等待续跑 1<\/span>/u);
+      assert.match(panel, /data-loop-count="completed">已完成 0<\/span>/u);
+    } else {
+      assert.doesNotMatch(panel, /data-loop-count="(?:waiting_continuation|needs-review|error|stopped)"/u);
+    }
+  }
+  main.status = "error";
+  subtask.status = "failed";
+  assert.match(buildLoopGroupChatPanelContentPatch(state, 3).taskPanelHtml, /data-loop-count="error">执行失败 2<\/span>/u);
 });
 
 function createLongChatState(count: number, overrides: any = {}) {

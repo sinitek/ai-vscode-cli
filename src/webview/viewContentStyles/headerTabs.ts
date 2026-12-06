@@ -19,6 +19,16 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         display: flex;
         gap: 10px;
       }
+      .running-tab-count {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        color: var(--vscode-descriptionForeground);
+        font-size: 12px;
+        line-height: 1.4;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
       .icon-button {
         background: transparent;
         border: none;

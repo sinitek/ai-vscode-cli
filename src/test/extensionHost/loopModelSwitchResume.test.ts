@@ -23,6 +23,7 @@ function harness() {
     ],
   };
   const running = new Set(["live"]);
+  const managed = new Set<string>();
   const calls: string[] = [];
   const errors: unknown[] = [];
   const releases: Array<(status: TaskRunStatus) => void> = [];
@@ -36,6 +37,7 @@ function harness() {
     hasClassicController: () => activeController,
     waitForClassicIdle: () => idle,
     isSubtaskRunning: (_taskId, subtaskId) => running.has(subtaskId),
+    isSubtaskManaged: (_taskId, subtaskId) => managed.has(subtaskId),
     runClassicSubtask: async (_task, subtask) => {
       calls.push(subtask.id);
       running.add(subtask.id);
@@ -50,7 +52,7 @@ function harness() {
   };
   const host = createLoopModelSwitchResumeCoordinator(deps);
   return {
-    task, deps, running, calls, errors, releases, host,
+    task, deps, running, managed, calls, errors, releases, host,
     resume: () => host.resume(task.id, () => { mains += 1; }),
     get mains() { return mains; },
     setController: (active: boolean, wait = Promise.resolve()) => { activeController = active; idle = wait; },
@@ -93,6 +95,28 @@ test("runtime-interrupted classic parent resumes its blocked child without a liv
   assert.deepEqual(env.task.activeSubtaskIds, ["blocked"]);
   batch.release();
   assert.equal(batch.isCurrent(env.task), false);
+});
+
+test("runtime-interrupted classic parent hands a managed live child to the recovered controller", async () => {
+  const env = harness();
+  env.task.status = "stopped";
+  env.task.runtimeInterrupted = true;
+  env.task.activeSubtaskIds = ["blocked"];
+  env.task.subTasks = env.task.subTasks.filter((subtask) => subtask.id === "blocked");
+  env.running.clear();
+  env.running.add("blocked");
+  env.managed.add("blocked");
+
+  const batch = await env.resume();
+
+  assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
+  assert.deepEqual(batch.subtaskIds, ["blocked"]);
+  assert.equal(env.task.status, "running");
+  assert.equal(env.task.runtimeInterrupted, undefined);
+  assert.deepEqual(env.task.activeSubtaskIds, ["blocked"]);
+  assert.deepEqual(env.calls, [], "the recovered controller attaches to the existing invocation");
+  assert.deepEqual(env.errors, []);
+  batch.release();
 });
 
 test("cold running children resume but completed and skipped children never restart", async () => {

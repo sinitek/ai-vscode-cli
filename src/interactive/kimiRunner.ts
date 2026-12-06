@@ -9,6 +9,7 @@ import {
 import { killProcessTree, resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { createProcessTerminationController } from "../cli/processTermination";
+import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
 import { AcpRequestBroker } from "./acpRequestBroker";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import { KimiReplayStream } from "./kimiReplayStream";
@@ -593,38 +594,41 @@ export class KimiInteractiveRunner {
       this.fail(spawnError);
       throw spawnError;
     }
-    this.child = child;
     const killTree = this.options.killTreeImpl ?? ((target, signal) =>
       killProcessTree(target as ChildProcess, signal, { platform }));
-    this.termination = createProcessTerminationController(child, {
-      platform,
-      graceMs: this.options.shutdownGraceMs ?? KIMI_SHUTDOWN_GRACE_MS,
-      requestStop: (signal) => killTree(child, signal),
+    this.child = child;
+    const lifecycle = createAcpRunnerLifecycle({
+      child,
+      stdout: child.stdout,
+      createTermination: (target) => createProcessTerminationController(target, {
+        platform,
+        graceMs: this.options.shutdownGraceMs ?? KIMI_SHUTDOWN_GRACE_MS,
+        requestStop: (signal) => killTree(target, signal),
+      }),
+      createReader: createCodexAppServerNdjsonReader,
+      onChildError: (error) => this.fail(error),
+      onChildClose: () => {
+        if (!this.closed) {
+          const detail = String(child.exitCode ?? child.signalCode ?? "closed");
+          const stderr = this.stderrText();
+          this.fail(new KimiProtocolError(
+            stderr ? `Kimi Code process exited (${detail}): ${stderr}` : `Kimi Code process exited (${detail})`,
+            "exited",
+          ));
+        }
+      },
     });
-    this.childClose = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    this.termination = lifecycle.termination;
+    this.childClose = lifecycle.childClose;
     child.stderr?.on("data", (chunk: Buffer | string) => {
       this.appendStderr(chunk);
     });
-    child.once("error", (error) => {
-      const processError = error instanceof Error ? error : new Error(String(error));
-      this.fail(processError);
-    });
-    child.once("close", () => {
-      if (!this.closed) {
-        const detail = String(child.exitCode ?? child.signalCode ?? "closed");
-        const stderr = this.stderrText();
-        this.fail(new KimiProtocolError(
-          stderr ? `Kimi Code process exited (${detail}): ${stderr}` : `Kimi Code process exited (${detail})`,
-          "exited",
-        ));
-      }
-    });
-    if (!child.stdout) {
+    if (!lifecycle.reader) {
       const error = new KimiProtocolError("Kimi Code stdout is unavailable", "stdio");
       this.fail(error);
       throw error;
     }
-    this.reader = createCodexAppServerNdjsonReader(child.stdout);
+    this.reader = lifecycle.reader;
     void this.readLoop();
   }
 

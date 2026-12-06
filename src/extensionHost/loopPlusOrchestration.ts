@@ -407,6 +407,126 @@ type SubtaskMeta = {
   lastStartedAt?: number;
 };
 
+export type LoopPlusLaunchGateResult = "ready" | "stop" | "pause" | "stale";
+
+/** Evaluate one synchronous launch decision from a single scheduler snapshot. */
+export function evaluateLoopPlusLaunchGate(input: {
+  stopRequested: boolean;
+  autoPaused: boolean;
+  released: boolean;
+  currentEpoch: number | undefined;
+  epoch: number;
+  mainGeneration: number;
+  currentMainGeneration: number;
+  hasAttempt: boolean;
+  snapshot: () => LoopPlusSchedulerSnapshot;
+  attemptId: string;
+}): LoopPlusLaunchGateResult {
+  if (input.stopRequested) return "stop";
+  const snapshot = input.snapshot();
+  if (snapshot.parentStopped) return "stop";
+  if (input.autoPaused) return "pause";
+  if (input.currentEpoch !== input.epoch || input.currentMainGeneration !== input.mainGeneration) return "stale";
+  if (input.released || snapshot.completed) return "stale";
+  if (!snapshot.running.some((item) => item.attemptId === input.attemptId) || input.hasAttempt) return "stale";
+  return "ready";
+}
+
+type SubtaskProjectionState = {
+  running: boolean;
+  pending: boolean;
+  attempt?: LoopPlusSeenAttempt;
+};
+
+function buildProjectedSubtask(
+  subtaskId: string,
+  meta: SubtaskMeta,
+  previous: LoopSubtaskRecord | undefined,
+  state: SubtaskProjectionState,
+  updatedAt: number,
+): LoopSubtaskRecord {
+  const { attempt, running, pending } = state;
+  const active = running
+    ? meta.executionStatus === "blocked" ? "blocked" : "running"
+    : pending
+      ? "pending"
+      : attempt?.disposition === "reviewed" && attempt.outcome === "completed" && attempt.acceptance === "passed"
+        ? "completed"
+        : meta.executionStatus ?? previous?.status ?? "pending";
+  const lastStartedAt = typeof meta.lastStartedAt === "number" && Number.isFinite(meta.lastStartedAt)
+    ? meta.lastStartedAt
+    : previous?.lastStartedAt;
+  return {
+    id: subtaskId,
+    title: meta.decision.title,
+    prompt: meta.decision.prompt,
+    continueFromSubtaskId: meta.decision.continueFromSubtaskId,
+    dependsOn: [...(meta.decision.dependsOn ?? [])],
+    ...((meta.decision.progressWeightPercent ?? previous?.progressWeightPercent) !== undefined
+      ? { progressWeightPercent: meta.decision.progressWeightPercent ?? previous?.progressWeightPercent }
+      : {}),
+    ...(previous?.executionSession ? { executionSession: previous.executionSession } : {}),
+    ...(previous?.repairSource ? { repairSource: previous.repairSource } : {}),
+    conflictGroup: meta.decision.conflictGroup,
+    writeFiles: meta.decision.writeFiles,
+    ...(meta.decision.taskType ? { taskType: meta.decision.taskType } : {}),
+    ...(meta.decision.codingDelivery ? { codingDelivery: true } : {}),
+    ...(meta.decision.requiresAcceptance !== undefined
+      ? { requiresAcceptance: meta.decision.requiresAcceptance }
+      : {}),
+    status: active,
+    summary: attempt?.repairDiscardReason ? `主任务已废弃返修。原因：${attempt.repairDiscardReason}` : meta.summary ?? previous?.summary,
+    ...(active === "blocked" && meta.executionFailure ? { executionFailure: meta.executionFailure } : {}),
+    communicationFile: meta.communicationFile ?? previous?.communicationFile,
+    ...(typeof lastStartedAt === "number" && Number.isFinite(lastStartedAt) ? { lastStartedAt } : {}),
+    updatedAt,
+  };
+}
+
+/** Project one persisted task record without enumerating or materializing other metadata entries. */
+export function projectLoopPlusSubtaskRecord(
+  metaById: ReadonlyMap<string, SubtaskMeta>,
+  subtaskId: string,
+  existing: readonly LoopSubtaskRecord[],
+  snapshot: LoopPlusSchedulerSnapshot,
+  updatedAt: number,
+): LoopSubtaskRecord {
+  const previous = existing.find((item) => item.id === subtaskId);
+  const meta = metaById.get(subtaskId);
+  if (!meta) return previous ?? { id: subtaskId, title: subtaskId, status: "running", updatedAt };
+  let attempt: LoopPlusSeenAttempt | undefined;
+  for (let index = snapshot.seenAttempts.length - 1; index >= 0; index -= 1) {
+    const candidate = snapshot.seenAttempts[index];
+    if (candidate?.subtaskId === subtaskId) { attempt = candidate; break; }
+  }
+  return buildProjectedSubtask(subtaskId, meta, previous, {
+    running: snapshot.running.some((item) => item.subtaskId === subtaskId),
+    pending: snapshot.pending.some((item) => item.subtaskId === subtaskId),
+    attempt,
+  }, updatedAt);
+}
+
+/** Batch persistence projection; shares the exact field mapper with single-item launch projection. */
+export function projectLoopPlusSubtaskRecords(
+  metaById: ReadonlyMap<string, SubtaskMeta>,
+  existing: readonly LoopSubtaskRecord[],
+  snapshot: LoopPlusSchedulerSnapshot,
+  updatedAt: () => number,
+): LoopSubtaskRecord[] {
+  const byId = new Map(existing.map((subtask) => [subtask.id, subtask]));
+  const running = new Set(snapshot.running.map((item) => item.subtaskId));
+  const pending = new Set(snapshot.pending.map((item) => item.subtaskId));
+  const latest = new Map(snapshot.seenAttempts.map((attempt) => [attempt.subtaskId, attempt]));
+  metaById.forEach((meta, subtaskId) => {
+    byId.set(subtaskId, buildProjectedSubtask(subtaskId, meta, byId.get(subtaskId), {
+      running: running.has(subtaskId),
+      pending: pending.has(subtaskId),
+      attempt: latest.get(subtaskId),
+    }, updatedAt()));
+  });
+  return Array.from(byId.values());
+}
+
 type InFlightAttempt = {
   subtaskId: string;
   attemptId: string;
@@ -3161,7 +3281,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const before = runtime.scheduler.snapshot();
     if (step.kind !== "review" || !step.allowParallelReview || !sameLoopPlusReportIds(exactIds, step.eventIds)
       || !sameLoopPlusReportIds(exactIds, before.frozenCloneReviewEventIds ?? []) || !heldBatchIntact(before, step)) {
-      return protocolMiss(runtime, true, "请按当前冻结批次的事件 ID 和顺序重新提交并行验收请求。", "state");
+      return protocolMiss(runtime, true, undefined, "state", undefined, undefined, loopPlusProtocolBranchDiagnostic("state.review_batch.mismatch"));
     }
 
     // Consume the decision once. Only this invocation may open sessions for its frozen prefix.
@@ -5051,13 +5171,19 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     });
   }
 
-  function launchGate(runtime: ParentRuntime, record: LoopPlusExecutionRecord, epoch: number, mainGeneration: number): "ready" | "stop" | "pause" | "stale" {
-    if (runtime.stopRequested || runtime.scheduler.snapshot().parentStopped) return "stop";
-    if (runtime.autoPaused) return "pause";
-    if (runtime.launchEpoch.get(record.attemptId) !== epoch || runtime.mainGeneration !== mainGeneration) return "stale";
-    if (runtime.released || runtime.scheduler.snapshot().completed) return "stale";
-    if (!runtime.scheduler.snapshot().running.some((item) => item.attemptId === record.attemptId) || runtime.attempts.has(record.attemptId)) return "stale";
-    return "ready";
+  function launchGate(runtime: ParentRuntime, record: LoopPlusExecutionRecord, epoch: number, mainGeneration: number): LoopPlusLaunchGateResult {
+    return evaluateLoopPlusLaunchGate({
+      stopRequested: runtime.stopRequested,
+      autoPaused: runtime.autoPaused,
+      released: runtime.released,
+      currentEpoch: runtime.launchEpoch.get(record.attemptId),
+      epoch,
+      mainGeneration,
+      currentMainGeneration: runtime.mainGeneration,
+      hasAttempt: runtime.attempts.has(record.attemptId),
+      snapshot: () => runtime.scheduler.snapshot(),
+      attemptId: record.attemptId,
+    });
   }
 
   async function commitQueuedLaunch(
@@ -6286,59 +6412,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   function mergeSubtasks(runtime: ParentRuntime, existing: readonly LoopSubtaskRecord[], snapshot = runtime.scheduler.snapshot()): LoopSubtaskRecord[] {
-    const byId = new Map(existing.map((subtask) => [subtask.id, subtask]));
-    const running = new Set(snapshot.running.map(item => item.subtaskId));
-    const pending = new Set(snapshot.pending.map(item => item.subtaskId));
-    const latest = new Map(snapshot.seenAttempts.map(attempt => [attempt.subtaskId, attempt]));
-    runtime.meta.forEach((meta, subtaskId) => {
-      const previous = byId.get(subtaskId);
-      const attempt = latest.get(subtaskId);
-      const active = running.has(subtaskId)
-        ? meta.executionStatus === "blocked" ? "blocked" : "running"
-        : pending.has(subtaskId)
-          ? "pending"
-          : attempt?.disposition === "reviewed" && attempt.outcome === "completed" && attempt.acceptance === "passed"
-            ? "completed"
-            : meta.executionStatus ?? previous?.status ?? "pending";
-      const lastStartedAt = typeof meta.lastStartedAt === "number" && Number.isFinite(meta.lastStartedAt)
-        ? meta.lastStartedAt
-        : previous?.lastStartedAt;
-      byId.set(subtaskId, {
-        id: subtaskId,
-        title: meta.decision.title,
-        prompt: meta.decision.prompt,
-        continueFromSubtaskId: meta.decision.continueFromSubtaskId,
-        dependsOn: [...(meta.decision.dependsOn ?? [])],
-        ...((meta.decision.progressWeightPercent ?? previous?.progressWeightPercent) !== undefined
-          ? { progressWeightPercent: meta.decision.progressWeightPercent ?? previous?.progressWeightPercent }
-          : {}),
-        ...(previous?.executionSession ? { executionSession: previous.executionSession } : {}),
-        ...(previous?.repairSource ? { repairSource: previous.repairSource } : {}),
-        conflictGroup: meta.decision.conflictGroup,
-        writeFiles: meta.decision.writeFiles,
-        ...(meta.decision.taskType ? { taskType: meta.decision.taskType } : {}),
-        ...(meta.decision.codingDelivery ? { codingDelivery: true } : {}),
-        ...(meta.decision.requiresAcceptance !== undefined
-          ? { requiresAcceptance: meta.decision.requiresAcceptance }
-          : {}),
-        status: active,
-        summary: attempt?.repairDiscardReason ? `主任务已废弃返修。原因：${attempt.repairDiscardReason}` : meta.summary ?? previous?.summary,
-        ...(active === "blocked" && meta.executionFailure ? { executionFailure: meta.executionFailure } : {}),
-        communicationFile: meta.communicationFile ?? previous?.communicationFile,
-        ...(typeof lastStartedAt === "number" && Number.isFinite(lastStartedAt) ? { lastStartedAt } : {}),
-        updatedAt: now(),
-      });
-    });
-    return Array.from(byId.values());
+    return projectLoopPlusSubtaskRecords(runtime.meta, existing, snapshot, now);
   }
 
   function projectSubtask(runtime: ParentRuntime, subtaskId: string, existing: readonly LoopSubtaskRecord[]): LoopSubtaskRecord {
-    return mergeSubtasks(runtime, existing).find((item) => item.id === subtaskId) ?? {
-      id: subtaskId,
-      title: subtaskId,
-      status: "running",
-      updatedAt: now(),
-    };
+    return projectLoopPlusSubtaskRecord(runtime.meta, subtaskId, existing, runtime.scheduler.snapshot(), now());
   }
 
   function pauseExpiredRecovery(runtime: ParentRuntime, interruptedAt: number): void {

@@ -1272,6 +1272,41 @@ test("主任务 Tab 根据整体任务状态展示完成背景和阻断边框", 
   }
 });
 
+test("工具栏统计所有运行 Tab 并随前后台终态、关闭和空状态更新", () => {
+  const { document, window } = createRuntimeHarness();
+  const count = () => document.getElementById("runningTabCount").textContent;
+  const tabs = [
+    { id: "active", cli: "codex" },
+    ...Array.from({ length: 10 }, (_, index) => ({ id: "idle-" + index, cli: "codex" })),
+    { id: "main", cli: "codex", loopTaskId: "task", loopTaskRole: "main", loopTaskRunning: true },
+    { id: "child", cli: "codex", loopTaskId: "task", loopTaskRole: "subtask", loopSubtaskRunning: true },
+    { id: "background", cli: "claude" },
+  ];
+  const publish = (nextTabs: typeof tabs) => window.dispatchMessage({
+    type: "state", payload: createPanelState({ conversationTabs: { activeTabId: "active", tabs: nextTabs } }),
+  });
+  publish(tabs);
+  assert.equal(count(), "运行 2");
+  window.dispatchMessage({ type: "runStatus", tabId: "active", status: "start", startedAt: 100 });
+  window.dispatchMessage({ type: "runStatus", tabId: "background", status: "start", startedAt: 200 });
+  assert.equal(count(), "运行 4");
+  window.dispatchMessage({ type: "runStatus", tabId: "active", status: "end" });
+  assert.equal(count(), "运行 3");
+  window.dispatchMessage({ type: "runStatus", tabId: "background", status: "error" });
+  assert.equal(count(), "运行 2");
+  window.dispatchMessage({ type: "runStatus", tabId: "main", status: "end" });
+  assert.equal(count(), "运行 2", "主任务轮次结束但整体仍运行时继续计数");
+  window.dispatchMessage({ type: "conversationTabClosed", tabId: "child", activeTabId: "active" });
+  assert.equal(count(), "运行 1");
+  publish([{ id: "active", cli: "codex" }]);
+  window.dispatchMessage({ type: "runStatus", tabId: "active", status: "start", startedAt: 300 });
+  assert.equal(count(), "运行 1");
+  window.dispatchMessage({ type: "runStatus", tabId: "active", status: "stopped" });
+  assert.equal(count(), "运行 0");
+  publish([]);
+  assert.equal(count(), "运行 0");
+});
+
 test("Vibe 成功完成后标签复用绿色背景并在新任务开始时清除", () => {
   const { document, window } = createRuntimeHarness();
   window.dispatchMessage({

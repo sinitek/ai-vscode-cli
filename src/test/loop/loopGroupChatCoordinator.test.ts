@@ -208,6 +208,79 @@ function createRestoredEditor() {
   return { editor, native: editor as unknown as import("vscode").WebviewPanel, send: (message: unknown) => receive(message) };
 }
 
+test("refreshes a Loop panel when subtask completion arrives during its initial open", async () => {
+  const vscode = require("vscode") as typeof import("vscode");
+  const previousCreateWebviewPanel = vscode.window.createWebviewPanel;
+  const editor = createRestoredEditor();
+  vscode.window.createWebviewPanel = (() => editor.native) as typeof vscode.window.createWebviewPanel;
+
+  const task = createStoppedTask();
+  task.status = "running";
+  task.schedulingMode = "classic";
+  task.loopProgressPercent = 0;
+  task.subTasks = [{ id: "child", title: "子任务", status: "running", updatedAt: 3 }];
+  let latestTask = task;
+  let reads = 0;
+  let coordinator: ReturnType<typeof createLoopGroupChatPanelCoordinator>;
+  const deps: Parameters<typeof createLoopGroupChatPanelCoordinator>[0] = {
+    getExtensionUri: () => ({ fsPath: "/extension" } as any),
+    panelsByTaskId: new Map(),
+    normalizeTaskId: (value) => typeof value === "string" && value.trim() ? value.trim() : null,
+    normalizeSupplementalRequirement: () => null,
+    appendSupplementalRequirement: (existing) => [...(existing ?? [])],
+    appendSupplementalRequirementToCommunication: () => undefined,
+    recordPromptHistory: () => undefined,
+    readTaskRecord: () => {
+      reads += 1;
+      if (reads === 2) {
+        queueMicrotask(() => {
+          latestTask = { ...task, status: "completed", loopProgressPercent: 100, updatedAt: 4,
+            subTasks: [{ id: "child", title: "子任务", status: "completed", updatedAt: 4 }] };
+          coordinator.refreshOpenPanelForTask(task.id);
+        });
+      }
+      return latestTask;
+    },
+    updateTaskRecord: () => latestTask,
+    listTaskStoreFiles: () => [],
+    readTaskStoreTasks: () => [],
+    collectRunningTaskIds: () => new Set(),
+    readTextFileIfNonEmpty: () => "# transcript",
+    fileExists: () => true,
+    writeTextFileEnsuringDir: () => true,
+    getActiveSubtaskIds: () => [],
+    buildCompletedConclusionAndSummaryMarkdown: () => "完成",
+    resolveMainPromptTarget: () => ({ tabId: "main-tab", cli: "codex" }),
+    getActiveConfigIdForCli: () => "config",
+    getSelectedCliModel: () => "model",
+    revealPanelView: async () => undefined,
+    switchVisibleConversationTabForLoop: async () => undefined,
+    isTabRunActive: () => false,
+    runLoopPrompt: async () => undefined,
+    stopRunsForTask: () => undefined,
+    markTaskStoppedByUser: () => latestTask,
+    postPanelState: async () => undefined,
+    getActiveConversationTaskId: () => task.id,
+    showInformationMessage: () => undefined,
+    showWarningMessage: () => undefined,
+    pickTask: async () => task,
+    t: ((key: string) => key) as Parameters<typeof createLoopGroupChatPanelCoordinator>[0]["t"],
+  };
+  coordinator = createLoopGroupChatPanelCoordinator(deps);
+
+  try {
+    const opening = coordinator.open(task.id);
+    await delay(0);
+    editor.send({ type: "loopGroupChatChat:loadingReady" });
+    await opening;
+    await delay(0);
+    assert.equal(deps.panelsByTaskId.get(task.id)?.getState()?.task.status, "completed");
+    assert.equal(deps.panelsByTaskId.get(task.id)?.getState()?.task.progressPercent, 100);
+  } finally {
+    vscode.window.createWebviewPanel = previousCreateWebviewPanel;
+  }
+});
+
 test("a cold Loop+ editor and a simultaneous task tab open share one panel and resume its original main", async () => {
   const { coordinator, deps, task, warnings } = createContinuationRecoveryHarness();
   deps.panelsByTaskId.clear();

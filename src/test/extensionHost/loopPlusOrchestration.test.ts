@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import * as identityCatalog from "../../loopTaskIdentityCatalog";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
+import { LOOP_PLUS_DECISION_SUBTASK_MAX } from "../../loopPlusDecision";
 import type { LoopPlusRepairAnalysis } from "../../loopPlusRepairAnalysis";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
 import { withLoopPlusMainAdmission } from "../../extensionHost/loopPlusMainAdmission";
@@ -14,7 +15,10 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   createLoopPlusOrchestrationHost,
+  evaluateLoopPlusLaunchGate,
   LOOP_PLUS_CONSUMER_FAILURE_SUMMARY,
+  projectLoopPlusSubtaskRecord,
+  projectLoopPlusSubtaskRecords,
   resolveLoopPlusEntry,
   resolveLoopPlusPauseFinalSummary,
   type LoopPlusAttemptRequest,
@@ -28,11 +32,13 @@ import {
 import { LoopPlusUpdateUnconfirmedError, summarizeLoopPlusProtocolRejection } from "../../extensionHost/loopPlusDiagnostics";
 import { loopPlusFrozenBatchKey, loopPlusProtocolBranchDiagnostic } from "../../loopPlusProtocolDiagnostics";
 import { buildLoopPlusProtocolPauseSummary } from "../../loopPlusProtocolRepair";
+import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 import { buildLoopGroupChatFinalStatusSection } from "../../loopFinalSummary";
 import { readLoopGroupChatAcceptanceTime } from "../../loopGroupChatAcceptance";
 import type { LoopPlusSubtaskChatNotice } from "../../extensionHost/loopPlusSubtaskChat";
-import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
+import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot, type LoopPlusSeenAttempt } from "../../loopPlusScheduler";
 import { normalizeLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, type LoopSubtaskDecision, type LoopTaskRecord } from "../../loopTaskStore";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAcceptancePolicy";
 import { loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
 import { loopSubtaskAutoCompactions, scheduleAutoCompactAfterPrompt } from "../../loopSubtaskAutoCompact";
@@ -43,6 +49,121 @@ import {
   submitOrchestratorClarification,
   rejectOrchestratorClarification,
 } from "../../orchestratorClarification";
+
+test("Loop+ launch gate and single projection scale by one snapshot and one target record", () => {
+  const defaultConcurrency = LOOP_PLUS_DECISION_SUBTASK_MAX;
+  const gateBase = createLoopPlusScheduler({ maxConcurrency: defaultConcurrency }).snapshot();
+  const gateSnapshot = { ...gateBase, running: [{ subtaskId: "target", attemptId: "attempt-target" } as never] };
+  const launchInput = {
+    stopRequested: false, autoPaused: false, released: false,
+    currentEpoch: 3, epoch: 3, mainGeneration: 5, currentMainGeneration: 5,
+    hasAttempt: false, attemptId: "attempt-target", snapshot: () => gateSnapshot,
+  };
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, stopRequested: true, snapshot: () => { throw new Error("stop short-circuits snapshot"); } }), "stop");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, snapshot: () => ({ ...gateSnapshot, parentStopped: true }) }), "stop");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, autoPaused: true }), "pause");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, currentEpoch: 4 }), "stale");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, released: true }), "stale");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, snapshot: () => ({ ...gateSnapshot, completed: true }) }), "stale");
+  assert.equal(evaluateLoopPlusLaunchGate({ ...launchInput, hasAttempt: true }), "stale");
+  for (const historicalCount of [100, 1_000]) {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: defaultConcurrency });
+    const base = scheduler.snapshot();
+    const running = [{ subtaskId: "target", attemptId: "attempt-target", title: "target", conflictGroup: null, writeFiles: [], state: "running" }] as unknown as LoopPlusSchedulerSnapshot["running"];
+    const history = Array.from({ length: historicalCount }, (_, index) => ({
+      subtaskId: `history-${index}`,
+      attemptId: `attempt-${index}`,
+      disposition: "reported",
+      outcome: "completed",
+      acceptance: "pending",
+    } as unknown as LoopPlusSeenAttempt));
+    history[historicalCount - 1] = { ...history[historicalCount - 1], subtaskId: "target" };
+    const snapshot = { ...base, running, seenAttempts: history };
+
+    let snapshotCalls = 0;
+    const gate = evaluateLoopPlusLaunchGate({
+      stopRequested: false, autoPaused: false, released: false,
+      currentEpoch: 3, epoch: 3, mainGeneration: 5, currentMainGeneration: 5,
+      hasAttempt: false, attemptId: "attempt-target",
+      snapshot: () => { snapshotCalls += 1; return snapshot; },
+    });
+    assert.equal(gate, "ready");
+    assert.equal(snapshotCalls, 1, `one synchronous decision at default concurrency ${defaultConcurrency} with ${historicalCount} historical rows`);
+
+    const entries: Array<[string, { decision: { id: string; title: string; prompt: string; writeFiles: string[] } }]> = Array.from({ length: historicalCount }, (_, index) => [`task-${index}`, {
+      decision: { id: `task-${index}`, title: `task ${index}`, prompt: `prompt ${index}`, writeFiles: [`file-${index}`] },
+    }]);
+    const counts = { get: [] as string[], forEach: 0, visited: 0 };
+    class CountedMetaMap extends Map<string, { decision: { id: string; title: string; prompt: string; writeFiles: string[] } }> {
+      override get(key: string) { counts.get.push(key); return super.get(key); }
+      override forEach(callbackfn: (value: { decision: { id: string; title: string; prompt: string; writeFiles: string[] } }, key: string, map: Map<string, { decision: { id: string; title: string; prompt: string; writeFiles: string[] } }>) => void, thisArg?: unknown): void {
+        counts.forEach += 1;
+        return super.forEach((value, key, map) => { counts.visited += 1; callbackfn.call(thisArg, value, key, map); });
+      }
+    }
+    const metas = new CountedMetaMap(entries);
+    const projected = projectLoopPlusSubtaskRecord(metas, `task-${historicalCount - 1}`, [], base, 123);
+    assert.equal(projected.id, `task-${historicalCount - 1}`);
+    assert.deepEqual(counts.get, [`task-${historicalCount - 1}`]);
+    assert.equal(counts.forEach, 0);
+    assert.equal(counts.visited, 0, `single projection visits one metadata record out of ${historicalCount}`);
+
+    counts.get.length = 0;
+    const batch = projectLoopPlusSubtaskRecords(metas, [], base, () => 123);
+    assert.equal(batch.length, historicalCount);
+    assert.equal(counts.forEach, 1);
+    assert.equal(counts.visited, historicalCount, `batch persistence projects all ${historicalCount} records once`);
+  }
+});
+
+test("single and batch Loop+ projections share status and legacy-field rules", () => {
+  const base = createLoopPlusScheduler({ maxConcurrency: LOOP_PLUS_DECISION_SUBTASK_MAX }).snapshot();
+  const attempt = (overrides: Record<string, unknown> = {}) => ({
+    subtaskId: "alpha", attemptId: "a2", disposition: "reviewed", outcome: "completed", acceptance: "passed", ...overrides,
+  } as unknown as LoopPlusSeenAttempt);
+  const previous = {
+    id: "alpha", title: "old", status: "error" as never, progressWeightPercent: 17,
+    executionSession: { sessionId: "session-1" } as never,
+    repairSource: { subtaskId: "source", attemptId: "source-attempt", finishEventId: "finish" },
+    communicationFile: "/old/report.md", lastStartedAt: 22, summary: "old summary",
+  };
+  const meta = {
+    decision: { id: "alpha", title: "new", prompt: "new prompt", dependsOn: ["dep"], continueFromSubtaskId: "source",
+      progressWeightPercent: 0, conflictGroup: "group", writeFiles: ["src/new.ts"], codingDelivery: true, requiresAcceptance: false },
+    communicationFile: "/new/report.md", lastStartedAt: 44, executionStatus: "pending" as const,
+  };
+  const metas = new Map([["alpha", meta]]);
+  const completionSnapshot = { ...base, seenAttempts: [attempt()] };
+  const projected = projectLoopPlusSubtaskRecord(metas, "alpha", [previous], completionSnapshot, 100);
+  const batch = projectLoopPlusSubtaskRecords(metas, [previous], completionSnapshot, () => 100);
+  assert.deepEqual(projected, batch[0]);
+  assert.deepEqual(batch.map((item) => item.id), ["alpha"], "existing order is stable while metadata updates in place");
+  assert.equal(projected.status, "completed", "latest accepted completion outranks an old error status");
+  assert.equal(projected.progressWeightPercent, 0, "zero is a valid replacement weight");
+  assert.equal(projected.continueFromSubtaskId, "source");
+  assert.deepEqual(projected.executionSession, previous.executionSession);
+  assert.deepEqual(projected.repairSource, previous.repairSource);
+  assert.equal(projected.communicationFile, "/new/report.md");
+  assert.equal(projected.lastStartedAt, 44);
+  assert.equal(projected.taskType, undefined, "legacy decisions keep optional delivery fields absent");
+
+  const updated = { ...meta, decision: { ...meta.decision, title: "updated", progressWeightPercent: undefined }, lastStartedAt: undefined };
+  const second = projectLoopPlusSubtaskRecord(new Map([["alpha", updated]]), "alpha", [projected], base, 101);
+  assert.equal(second.title, "updated");
+  assert.equal(second.progressWeightPercent, 0, "a later update without a weight preserves the prior value");
+  assert.equal(second.lastStartedAt, 44, "a missing new timestamp preserves the prior timestamp");
+
+  const blockedMeta = { ...meta, executionStatus: "blocked" as const, executionFailure: "worker failed" };
+  const blockedSnapshot = { ...base, running: [{ subtaskId: "alpha", attemptId: "a2" } as never] };
+  const blocked = projectLoopPlusSubtaskRecord(new Map([["alpha", blockedMeta]]), "alpha", [previous], blockedSnapshot, 102);
+  assert.equal(blocked.status, "blocked", "blocked execution state wins over the running reservation");
+  assert.equal(blocked.executionFailure, "worker failed");
+
+  const missingMeta = projectLoopPlusSubtaskRecord(new Map(), "legacy", [{ id: "legacy", title: "legacy", status: "pending", updatedAt: 1 }], base, 103);
+  assert.deepEqual(missingMeta, { id: "legacy", title: "legacy", status: "pending", updatedAt: 1 });
+  const missingRecord = projectLoopPlusSubtaskRecord(new Map(), "missing", [], base, 104);
+  assert.deepEqual(missingRecord, { id: "missing", title: "missing", status: "running", updatedAt: 104 });
+});
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -3275,7 +3396,8 @@ test("accept feedback requires evidence but commits long and unordered selected 
     assert.doesNotMatch(feedback.body, /不属于验收方案/u);
     assert.match(feedback.body, /\| 审查内容 \| 审查结果 \|/);
     const feedbackRows = feedback.body.match(/^\| [^\n]+ \| [✅❌💡]/gmu) ?? [];
-    assert.equal(feedbackRows.length, 3 + decision.reviews[0].acceptancePlanResults.length);
+    assert.equal(feedbackRows.length, LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.length
+      + decision.reviews[0].acceptancePlanResults.length);
     assert.ok(feedbackRows.every(row => !row.includes("建议（不阻断）")));
     assert.ok(feedbackRows.some((row) => row.startsWith("| 附加审查：安全审查 |")));
     assert.ok(feedbackRows.some((row) => row.startsWith("| 附加审查：性能审查 |")));
@@ -5329,7 +5451,8 @@ for (const requiresAcceptance of [true, false]) {
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.status, "completed");
     assert.equal(stopped.subTasks.find((item) => item.id === "done")?.summary, detail);
     const finishEvent = { eventId, subtaskId: "done", attemptId, outcome: "completed", detail,
-      acceptancePolicyVersion: 4, ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
+      acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+      ...(requiresAcceptance ? { acceptanceEvidenceVersion: 1 } : {}) };
     assert.deepEqual(snapshot.reviewQueue ?? [], requiresAcceptance ? [finishEvent] : []);
     assert.deepEqual(snapshot.reportQueue ?? [], requiresAcceptance ? [] : [finishEvent]);
 
@@ -10158,7 +10281,8 @@ test("format, cross-field, and preflight rejections keep one summary and the ori
   } = crossSummary;
   assert.deepEqual(crossContract, {
     rejectionKind: "validation",
-    reasonCode: "validation.invalid_decision",
+    reasonCode: "validation.progress.estimate_invalid",
+    fieldPath: "progressEstimate",
     protocolFailureCount: 1,
     recoveryStage: "continuation_requested",
     dispatchWindow: "closed",

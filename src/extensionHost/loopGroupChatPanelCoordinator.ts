@@ -521,6 +521,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
   };
   const openingPanels = new WeakMap<LoopGroupChatPanel, Promise<void>>();
+  const refreshAfterOpening = new WeakSet<LoopGroupChatPanel>();
   const askThreads = new Map<string, LoopAskThread>();
   const askRuns = new Map<string, {
     owner?: LoopGroupChatPanel;
@@ -647,7 +648,12 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (!scopeValid()) return;
     const id = deps.normalizeTaskId(taskId);
     const panel = id && deps.panelsByTaskId.get(id);
-    if (!panel || openingPanels.has(panel)) return;
+    if (!panel) return;
+    const opening = openingPanels.get(panel);
+    if (opening) {
+      refreshAfterOpening.add(panel);
+      return;
+    }
     const pending = pendingRefreshes.get(panel);
     if (pending) {
       pending.repeat = true;
@@ -1706,7 +1712,12 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     try {
       await loading;
     } finally {
-      if (openingPanels.get(targetPanel) === loading) openingPanels.delete(targetPanel);
+      if (openingPanels.get(targetPanel) === loading) {
+        openingPanels.delete(targetPanel);
+        if (refreshAfterOpening.delete(targetPanel) && deps.panelsByTaskId.get(task.id) === targetPanel) {
+          void refresh(task.id).catch(warnRefreshFailure);
+        }
+      }
     }
   };
 

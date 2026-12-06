@@ -132,6 +132,7 @@ export function upsertLoopTransitionSubtask(
     id,
     title: subtask.title,
     prompt: subtask.prompt,
+    progressWeightPercent: subtask.progressWeightPercent,
     continueFromSubtaskId: subtask.continueFromSubtaskId,
     conflictGroup: subtask.conflictGroup,
     writeFiles: subtask.writeFiles,
@@ -146,6 +147,8 @@ export function upsertLoopTransitionSubtask(
     } else {
       // A stable ID can resume its CLI session, but this dispatch gets a fresh result and report file.
       if (existing.executionSession) record.executionSession = existing.executionSession;
+      record.progressWeightPercent = existing.progressWeightPercent ?? subtask.progressWeightPercent;
+      if (existing.progressCredited) record.progressCredited = true;
       nextSubtasks[existingIndex] = record;
     }
     return { record: nextSubtasks[existingIndex], nextSubtasks };

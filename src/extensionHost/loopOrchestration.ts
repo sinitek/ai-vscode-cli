@@ -1563,7 +1563,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   const classicProgressInstruction = LOOP_PROGRESS_ESTIMATE_INSTRUCTION
-    + " 本批指本轮列出的新增汇报。按其有效交付填写 batchDelivery：全部有交付填 all，部分有交付填 partial，全无交付填 none。还有在途任务时仅凭有效交付推进已有进度。";
+    + " 本批指本轮列出的新增汇报。按其有效交付填写 batchDelivery：全部有交付填 all，部分有交付填 partial，全无交付填 none。还有在途任务时仅凭有效交付推进已有进度。每个派发子任务必须填写 progressWeightPercent，表示该逻辑子任务首次成功完成时增加的总体进度百分比，范围 0.1 到 100.0，最多一位小数。创建时按整个任务的实际工作量分配权重，包含后续必需工作；单个子任务承担全部工作时可填 100。宿主在成功完成时自动累计，重复回报或同 ID 续跑只计一次，未收束最高 99%，completed 后 100%。主任务估算进度与自动累计进度取较高值。";
 
   function buildClassicLoopDecisionHelperPrompt(subtaskMax: number): string {
     let installPath: string | null | undefined;
@@ -1703,11 +1703,11 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         estimatedRemainingRounds: 2,
         parallelReason: "在配置上限内选择写入范围互不重叠且没有先后依赖的任务",
         subtasks: [
-          { id: "stable-id-a", title: "子任务A标题", writeFiles: ["src/a.ts"], prompt: "背景与目标：根据用户需求完成 A，并说明本次改动要解决的问题和适用范围。请在独立子任务会话中遵循项目既有规则，自主选择实施方式，说明实际修改的文件与结果，执行与本次范围相关的验证，并汇报验证命令、结果和未解决事项。" },
-          { id: "stable-id-b", title: "子任务B标题", writeFiles: ["docs/b.md"], prompt: "背景与目标：根据用户需求完成 B，并说明本次改动要解决的问题和适用范围。请在独立子任务会话中遵循项目既有规则，自主选择实施方式，说明实际修改的文件与结果，执行与本次范围相关的验证，并汇报验证命令、结果和未解决事项。" },
+          { id: "stable-id-a", title: "子任务A标题", progressWeightPercent: 50, writeFiles: ["src/a.ts"], prompt: "背景与目标：根据用户需求完成 A，并说明本次改动要解决的问题和适用范围。请在独立子任务会话中遵循项目既有规则，自主选择实施方式，说明实际修改的文件与结果，执行与本次范围相关的验证，并汇报验证命令、结果和未解决事项。" },
+          { id: "stable-id-b", title: "子任务B标题", progressWeightPercent: 50, writeFiles: ["docs/b.md"], prompt: "背景与目标：根据用户需求完成 B，并说明本次改动要解决的问题和适用范围。请在独立子任务会话中遵循项目既有规则，自主选择实施方式，说明实际修改的文件与结果，执行与本次范围相关的验证，并汇报验证命令、结果和未解决事项。" },
         ].slice(0, subtaskMax),
       }),
-      '{"status":"continue","batchDelivery":"all","progressEstimate":{"delivered":3,"implementation":0,"verification":2,"rework":1},"estimatedRemainingRounds":1,"subtasks":[{"id":"required-tests","title":"执行用户或项目规则要求的测试","prompt":"用户要求或项目规则要求任务完成后运行相关测试。请根据当前任务的实际修改范围在工作区执行相关测试，并汇报命令、覆盖内容、通过或失败的具体结果和未解决事项。不要增加无关检查，也不要把失败改写为通过。"}]}'] : []),
+      '{"status":"continue","batchDelivery":"all","progressEstimate":{"delivered":3,"implementation":0,"verification":2,"rework":1},"estimatedRemainingRounds":1,"subtasks":[{"id":"required-tests","title":"执行用户或项目规则要求的测试","progressWeightPercent":25,"prompt":"用户要求或项目规则要求任务完成后运行相关测试。请根据当前任务的实际修改范围在工作区执行相关测试，并汇报命令、覆盖内容、通过或失败的具体结果和未解决事项。不要增加无关检查，也不要把失败改写为通过。"}]}'] : []),
       JSON.stringify({ status: "blocked", estimatedRemainingRounds: 1,
         progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 }, batchDelivery: "none",
         blocker: LOOP_BLOCKER_EXAMPLE, finalSummary: LOOP_BLOCKED_SUMMARY_EXAMPLE }),
@@ -1726,6 +1726,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       LOOP_BLOCKED_SUMMARY_INSTRUCTION,
       "- 如果对用户需求有疑惑，或者当前方案明显不合理、缺少必须由用户决定的关键信息，返回 clarify。clarification.formFields 必须有 1 到 8 个字段，字段 type 可以是 text、textarea、password、radio、checkbox、select、multiselect。不要同时返回 subtasks。宿主会在群聊弹出表单，用户提交后再唤醒你；用户拒绝则任务暂停。",
       "- subtasks 中每个对象都必须提供 title 和 prompt；prompt 必须自包含且足够详细，因为子任务每次都会在单独新会话中执行，看不到主任务对话上下文。",
+      "- 每个 subtasks 项必须提供 progressWeightPercent，表示首次成功完成时计入总体进度的百分比，精确到 0.1，总权重反映整个任务的工作量并为所有可能需要的后续工作留量；weight 只在该子任务成功时计入，失败和重复回报不重复计入。主任务以此理解任务权重，可将总体估算更新到更高值。",
       "- subtasks[*].prompt 说明背景、目标、范围以及用户或项目规则已有的要求即可，不额外强制执行步骤、设计方法或验收流程。writeFiles 是并发冲突提示，不是硬性写入白名单。不要把任务记录、调度状态、轮次或父任务协议写进 prompt；沟通文件和禁止修改的调度文件由宿主附加。",
       "- 需要补充验证时，在 prompt 中说明要求来源、已有验证结果、剩余缺口和本次范围；不要把已覆盖且仍有效的验证重复派发，不要让主模型亲自执行，也不要把未要求的验证作为完成门槛。",
       "- subtasks[*].id 应稳定可读；如果复用已有子任务，请使用已有 id。",

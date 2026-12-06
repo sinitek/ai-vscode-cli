@@ -2334,6 +2334,14 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       function renderConversationTabs() {
         syncConversationTabRunningFlowWatch();
         syncAutoInteractiveModeForActiveTab();
+        const tabs = state.conversationTabs && Array.isArray(state.conversationTabs.tabs)
+          ? state.conversationTabs.tabs
+          : [];
+        if (elements.runningTabCount) {
+          elements.runningTabCount.textContent = t("runningTabCount", {
+            count: String(tabs.filter(isConversationTabRunning).length),
+          });
+        }
         if (!elements.conversationTabs) {
           return;
         }
@@ -2341,9 +2349,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           conversationTabSummaryTooltipController = createConversationTabSummaryTooltipController(elements.conversationTabs);
         }
         conversationTabSummaryTooltipController.beginRender();
-        const tabs = state.conversationTabs && Array.isArray(state.conversationTabs.tabs)
-          ? state.conversationTabs.tabs
-          : [];
         const activeTabId = state.conversationTabs ? state.conversationTabs.activeTabId : null;
         if (elements.newSession) {
           elements.newSession.setAttribute("aria-disabled", String(Boolean(pendingConversationCreate)));

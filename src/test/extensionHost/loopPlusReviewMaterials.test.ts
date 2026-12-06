@@ -7,6 +7,7 @@ import { createLoopPlusReviewMaterials } from "../../extensionHost/loopPlusRevie
 import evidenceApi = require("../../extensionHost/loopPlusReviewEvidence");
 import { bindEvidenceReader, readCommunicationReport, readWorkspaceEvidence, reviewRelativePath, reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import { receiptFieldsTemplate } from "../../extensionHost/loopPlusReviewReceiptFields";
+import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { buildCloneReviewReceipt } from "../../extensionHost/loopPlusReviewReceiptHelper";
 import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
@@ -14,7 +15,7 @@ import type { LoopPlusAttemptRequest } from "../../extensionHost/loopPlusOrchest
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import { captureReviewOutputScope } from "../../loopPlusReviewScope";
-import { cloneReviewDefinitions, type CloneReviewRoute, type FrozenCloneReviewRequest, type CloneReviewMaterial } from "../../loopplusclonereview";
+import { cloneReviewDefinitions, freezeCloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest, type CloneReviewMaterial } from "../../loopplusclonereview";
 import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 
@@ -156,7 +157,8 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   }
   assert.equal(evidence.filter(item => /^reported-source-\d+$/u.test(item.id)).length, 8);
   t.diagnostic("Duplicate source read once; eight included, three over count; traversal, hidden and disabled type denied before I/O; gap present and event text <= 64 KiB");
-  const request = { ...input, snapshot: frozen.snapshot };
+  const request = freezeCloneReviewRequest({ ...input, snapshot: frozen.snapshot });
+  assert.ok(request, "the recovered batch must pass reviewer admission");
   const eventId = events[1].eventId;
   const slot = bindEvidenceReader({ request, eventIds: [eventId], current: () => !controller.signal.aborted }, service.readEvidence)!;
   assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
@@ -235,15 +237,41 @@ test("freezes a completed general report while an unrelated general attempt is s
     assert.equal(await materials.observeVersion(frozenRequest, owner, task, root), true);
     const approved = materials.readApprovedMaterial(frozenRequest, owner, task, root);
     assert.ok(approved);
-    assert.equal(approved.snapshot.materials[0].evidence[1].kind, "delivery");
+    assert.ok(freezeCloneReviewRequest({ ...frozenRequest, snapshot: approved.snapshot }), "the completed delivery must pass reviewer admission");
     assert.equal(approved.snapshot.materials[0].criteria.find(item => item.id === "other")?.text, plan.otherText);
     assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "delivery-report-content-unavailable")?.text,
       "沟通报告缺失、超限或不可读取，请记录证据缺口。");
     assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "execution-result")?.text,
-      "只读调查报告。候选证据与局限已记录。");
+      "执行终态：completed\n执行说明：只读调查报告。候选证据与局限已记录。");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("freezes a failed scheduler finish without requiring a successful native run", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-failed-review-materials-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ subtaskId: "failed", attemptId: "failed-attempt", writeFiles: [] }]);
+  scheduler.finish({ subtaskId: "failed", attemptId: "failed-attempt", outcome: "failed", detail: "执行准备阶段发生应用错误。" });
+  scheduler.prepareReviewBatch(1, true);
+  const task = { id: "parent", cli: "codex", status: "running", workspaceKey: "workspace", sessionId: "main-session",
+    subTasks: [{ id: "failed", title: "失败交付", status: "blocked", prompt: "完成接口", writeFiles: [] }],
+    loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
+  const owner = { taskId: task.id, target: { tabId: "main", cli: "codex" as const, sessionId: task.sessionId! } };
+  const route: CloneReviewRoute = { cli: "codex", mainSessionId: "main-session", configId: "a".repeat(64), model: "model", thinking: "low" };
+  const service = createLoopPlusReviewMaterials(undefined, () => root);
+  assert.equal(service.issue(task, "main", root, route, captureReviewOutputScope([], "system_default")!), "permit-issued");
+  const event = { eventId: buildLoopPlusFinishEventId("failed", "failed-attempt"), subtaskId: "failed", attemptId: "failed-attempt" };
+  const request = { parentTaskId: task.id, reviewRunId: "review", events: [event], route, expiresAt: Date.now() + 10_000,
+    signal: new AbortController().signal };
+  assert.equal(await service.observeVersion(request, owner, task, root), true);
+  const approved = service.readApprovedMaterial(request, owner, task, root)!;
+  const frozen = freezeCloneReviewRequest({ ...request, snapshot: approved.snapshot });
+  assert.ok(frozen, "the failed delivery must pass reviewer admission");
+  const result = frozen.snapshot.materials[0].evidence.find(item => item.id === "execution-result")?.text;
+  assert.equal(result, "执行终态：failed\n执行说明：执行准备阶段发生应用错误。");
+  assert.match(buildCloneReviewPrompt(frozen, frozen.snapshot.materials), /failed 或 stopped 的交付不能判为通过/u);
 });
 
 test("evidence reads bound paths and return UTF-8 head and tail for large logs", async t => {
@@ -311,7 +339,7 @@ test("reviewer receives report and source content in one request", async () => {
   assert.equal(result, '[{"verdict":"failed"}]');
 });
 
-function reportMaterial(eventId: string, version: 1 | 2 | 3 | 4 = 4): CloneReviewMaterial {
+function reportMaterial(eventId: string, version: 1 | 2 | 3 | 4 | 5 = 5): CloneReviewMaterial {
   return { event: { eventId, subtaskId: "sub-" + eventId, attemptId: "attempt-" + eventId }, reportPolicyVersion: version,
     criteria: [...getLoopPlusDefaultAcceptanceCheckNames(version).map(name => ({ id: name.replace(/ /gu, "-"), text: name })),
       { id: "security", text: "专项证据" }], evidence: [{ id: "proof", kind: "test", text: "冻结结果" }] };
@@ -397,7 +425,7 @@ test("freezes the Java delivery, keeps incidental rule references contextual and
 });
 
 test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 report through the ordinary validator", async () => {
-  for (const version of [1, 2, 3, 4] as const) {
+  for (const version of [1, 2, 3, 4, 5] as const) {
     const material = { ...reportMaterial("event", version), priorAcceptanceFailures: 4 };
     const slot = reviewSlot([material]);
     const fields = reportLines(material);
@@ -410,7 +438,7 @@ test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 r
     assert.equal(receipt.report?.reason, quotedEvidence);
     assert.equal(receipt.report.acceptancePlanResults?.[0].key, "security");
     const rejected = buildCloneReviewReceipt(slot.request, material, reportLines(material, true));
-    assert.deepEqual(rejected, { reason: "receipt-fields", field: "requirementGap" });
+    assert.deepEqual(rejected, { reason: "receipt-fields", field: "requirementGap", fieldProblem: "missing-field" });
     const failedFields = reportLines(material, true) + "\nrequirementGap 缺少字段\nfailedApproach 只改文案\nverification 复验契约";
     const failed = await reviewWithEvidence("review", async () => section("event", failedFields), slot);
     const review = parseCloneReviewReceipts(slot.request, [material], failed)?.[0].report;
@@ -440,19 +468,40 @@ test("a malformed middle submission falls back after one correction with both va
   assert.equal(calls.length, 2);
 });
 
-test("missing or duplicate submissions retain valid siblings in FIFO with per-item fallback", async () => {
+test("a truncated singleton JSON receives helper diagnostics and an event-scoped field template", async () => {
+  const material = reportMaterial("singleton");
+  const prompts: string[] = [];
+  const output = await reviewWithEvidence("审核", async prompt => {
+    prompts.push(prompt);
+    if (prompts.length === 1) return section("singleton", '{"acceptance":"passed","reason":"unterminated');
+    const problems = JSON.parse(prompt.split("\n")[1]);
+    assert.equal(problems[0].eventId, "singleton");
+    assert.equal(problems[0].reason, "receipt-json");
+    assert.equal(typeof problems[0].format.position.line, "number");
+    assert.equal(typeof problems[0].format.position.column, "number");
+    assert.match(problems[0].feedback, /JSON 错误位置/u);
+    assert.match(prompt, /buildReceipt singleton/u);
+    assert.match(prompt, /不要手写 JSON/u);
+    return section("singleton", reportLines(material));
+  }, reviewSlot([material]));
+  assert.equal(prompts.length, 2);
+  assert.equal(JSON.parse(output)[0].report.acceptance, "passed");
+});
+
+test("missing or duplicate submissions request only their frozen events and retain FIFO", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
   let calls = 0;
-  const output = await reviewWithEvidence("审核", async () => {
+  const output = await reviewWithEvidence("审核", async prompt => {
     calls++;
-    return [section("third", reportLines(materials[2])), section("second", "bad"), section("second", "bad")].join("\n");
+    if (calls === 1) return [section("third", reportLines(materials[2])), section("second", "bad"), section("second", "bad")].join("\n");
+    const problems = JSON.parse(prompt.split("\n")[1]);
+    assert.deepEqual(problems.map((item: { eventId: string }) => item.eventId), ["first", "second"]);
+    return [section("first", reportLines(materials[0])), section("second", reportLines(materials[1]))].join("\n");
   }, slot);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   const rows = JSON.parse(output);
-  assert.deepEqual(rows.map((r: {eventId: string; verdict: string; reason?: string}) => [r.eventId, r.verdict, r.reason]), [
-    ["first", "inconclusive", "receipt-count"], ["second", "inconclusive", "receipt-count"], ["third", "pass", undefined],
-  ]);
+  assert.deepEqual(rows.map((r: {eventId: string; verdict: string}) => [r.eventId, r.verdict]), [["first", "pass"], ["second", "pass"], ["third", "pass"]]);
 });
 
 test("a valid reviewer verdict settles despite missing previews; only an explicitly undecidable event goes to main", async () => {
@@ -550,7 +599,7 @@ for (const failure of ["wrong-event", "unbound", "provider", "cancel", "expired"
   });
 }
 
-test("a malformed legacy array recovers strictly valid sibling rows by ID without another model call", async () => {
+test("a malformed legacy array requests one correction for its invalid row and retains valid siblings", async () => {
   const materials = ["first", "second", "third"].map(id => reportMaterial(id));
   const slot = reviewSlot(materials);
   const rows = materials.map(material => {
@@ -559,13 +608,16 @@ test("a malformed legacy array recovers strictly valid sibling rows by ID withou
     return result.json;
   });
   let calls = 0;
-  const output = await reviewWithEvidence("审核", async () => {
+  const output = await reviewWithEvidence("审核", async prompt => {
     calls++;
-    return "[" + [rows[2], '{"eventId":"second","report":}', rows[0]].join(",") + "]";
+    if (calls === 1) return "[" + [rows[2], '{"eventId":"second","report":}', rows[0]].join(",") + "]";
+    assert.match(prompt, /"eventId":"second"/u);
+    assert.match(prompt, /receipt-json/u);
+    return section("second", reportLines(materials[1]));
   }, slot);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.deepEqual(JSON.parse(output).map((row: { eventId: string; verdict: string }) => [row.eventId, row.verdict]),
-    [["first", "pass"], ["second", "inconclusive"], ["third", "pass"]]);
+    [["first", "pass"], ["second", "pass"], ["third", "pass"]]);
 });
 
 test("a cancelled slot cannot return a late receipt", async () => {
@@ -579,11 +631,16 @@ test("a cancelled slot cannot return a late receipt", async () => {
   assert.equal(calls, 1);
 });
 
-test("single-pass reviewer treats tool-shaped output as an invalid receipt without a second call", async () => {
+test("tool-shaped output receives receipt feedback and can be corrected by the reviewer", async () => {
   const answer = JSON.stringify({ readEvidence: [{ eventId: "event", root: "workspace", path: "src/index.ts" }] });
   let calls = 0;
   const slot = reviewSlot([reportMaterial("event")]);
-  const output = await reviewWithEvidence("验收", async () => { calls++; return answer; }, slot);
-  assert.equal(calls, 1);
-  assert.equal(JSON.parse(output)[0].verdict, "inconclusive");
+  const output = await reviewWithEvidence("验收", async prompt => {
+    calls++;
+    if (calls === 1) return answer;
+    assert.match(prompt, /正式个人报告缺少必需内容/u);
+    return section("event", reportLines(slot.request.snapshot.materials[0]));
+  }, slot);
+  assert.equal(calls, 2);
+  assert.equal(JSON.parse(output)[0].verdict, "pass");
 });

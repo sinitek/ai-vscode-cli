@@ -1,6 +1,6 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
-import { buildLoopPlusBatchProgressPatch, readLoopDecisionProgress } from "../../loopProgressEstimate";
+import { buildLoopPlusBatchProgressPatch, buildLoopWeightedProgressPatch, readLoopDecisionProgress } from "../../loopProgressEstimate";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 
 function task(progress: number): LoopTaskRecord {
@@ -28,6 +28,15 @@ test("weighted Loop+ progress stops below completion", () => {
   assert.deepEqual(buildLoopPlusBatchProgressPatch(task(96), 20, "all", 0, 7.7), {
     loopPlusProgressPercent: 99,
   });
+});
+
+test("classic Loop adds successful subtask weights and leaves 100 for final completion", () => {
+  const classicTask = { loopProgressPercent: 35, status: "running" } as LoopTaskRecord;
+  assert.deepEqual(buildLoopWeightedProgressPatch(classicTask, "loopProgressPercent", 12.5), { loopProgressPercent: 47.5 });
+  assert.deepEqual(buildLoopWeightedProgressPatch({ ...classicTask, loopProgressPercent: 97 }, "loopProgressPercent", 10), {
+    loopProgressPercent: 99,
+  });
+  assert.deepEqual(buildLoopWeightedProgressPatch({ ...classicTask, status: "completed" }, "loopProgressPercent", 10), {});
 });
 
 test("fractional legacy progress remains Loop+ specific", () => {

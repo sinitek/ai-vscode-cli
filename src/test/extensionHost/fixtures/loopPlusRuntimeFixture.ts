@@ -152,6 +152,8 @@ export function createLoopPlusRuntimeFixture(options: {
   /** Defaults to the ordinary fixture workspace. Production records use their real key. */
   activeWorkspaceKey?: () => string;
   holdSubtaskFirstReply?: boolean;
+  reuseSubtaskTabs?: boolean;
+  beforeCloseSubtaskTab?: (tabId: string) => Promise<void>;
 
 } = {}): LoopPlusRuntimeFixture {
   const { createLoopPlusRuntimeAdapter } = require("../../../extensionHost/loopPlusRuntimeAdapter") as typeof import("../../../extensionHost/loopPlusRuntimeAdapter");
@@ -519,8 +521,13 @@ export function createLoopPlusRuntimeFixture(options: {
       };
     },
     createSubtaskTarget: (cli, targetOptions) => {
+      const reusable = options.reuseSubtaskTabs && targetOptions?.reuseExistingTab
+        ? [...createdSubtaskTargets].reverse().find((previous) => previous.cli === cli
+          && previous.loopTaskId === targetOptions.loopTaskId && previous.loopSubtaskId === targetOptions.loopSubtaskId
+          && previous.sessionId === (targetOptions.sessionId ?? null) && !closedSubtaskTabs.includes(previous.tabId))
+        : undefined;
       const created = {
-        tabId: subtaskTabOverride ?? nextId("subtab"),
+        tabId: subtaskTabOverride ?? reusable?.tabId ?? nextId("subtab"),
         cli,
         sessionId: targetOptions?.sessionId ?? null,
         loopTaskId: targetOptions?.loopTaskId,
@@ -534,6 +541,7 @@ export function createLoopPlusRuntimeFixture(options: {
     onSubtaskPreparationFailed: options.onSubtaskPreparationFailed,
     closeSubtaskTab: async (tabId) => {
       closeSubtaskTabAttempts.push(tabId);
+      await options.beforeCloseSubtaskTab?.(tabId);
       if (closeSubtaskTabError && closeSubtaskTabFailuresRemaining > 0) {
         closeSubtaskTabFailuresRemaining -= 1;
         throw new Error(closeSubtaskTabError);

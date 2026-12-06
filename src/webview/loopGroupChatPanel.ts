@@ -396,7 +396,7 @@ export function buildLoopGroupChatPanelContentPatch(
     progressControlsHtml: renderProgressControls(state, strings),
     actionsHtml: renderPanelActions(state, strings),
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
-    taskPanelHtml: renderTaskPanel(state, strings),
+    taskPanelHtml: renderTaskPanel(state, strings, roster),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
     timelineHtml,
     clarificationHtml: renderOrchestratorClarificationDialog(
@@ -1942,8 +1942,44 @@ function renderContinueAction(state: LoopGroupChatPanelState, strings: LoopGroup
 function renderTaskPanel(
   state: LoopGroupChatPanelState,
   strings: LoopGroupChatPanelStrings,
+  roster: readonly LoopGroupChatPanelParticipant[],
 ): string {
-  return renderLoopPlusPanels(state, strings);
+  return state.loopPlus ? renderLoopPlusPanels(state, strings) : renderClassicLoopPanel(state, strings, roster);
+}
+
+function renderClassicLoopPanel(
+  state: LoopGroupChatPanelState,
+  strings: LoopGroupChatPanelStrings,
+  roster: readonly LoopGroupChatPanelParticipant[],
+): string {
+  const counts = new Map<string, number>();
+  for (const participant of roster) {
+    if (participant.role !== "main" && participant.role !== "subtask") continue;
+    const status = participant.status === "failed" ? "error" : participant.status;
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const items: Array<readonly [string, ("pending" | "blocked" | "completed")?, boolean?]> = [
+    ["running"],
+    ["pending", "pending"],
+    ["waiting_continuation", "pending", true],
+    ["needs-review", "pending", true],
+    ["blocked", "blocked"],
+    ["error", "blocked", true],
+    ["stopped", undefined, true],
+    ["completed", "completed"],
+    ["skipped"],
+  ];
+  const tags = items.flatMap(([status, statusTone, onlyWhenPresent]) => {
+    const count = counts.get(status) ?? 0;
+    if (onlyWhenPresent && count === 0) return [];
+    const tone = count === 0 ? "empty" : statusTone;
+    return [`<span class="loop-plus-status-tag"${tone ? ` data-loop-plus-tone="${tone}"` : ""} data-loop-count="${status}">${escapeHtml(formatParticipantStatus(state, status, strings))} ${count}</span>`];
+  }).join("");
+  return `<section class="panel" data-loop-mode="classic" data-loop-status="${escapeAttribute(state.task.status)}">
+    <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
+    <div class="meta-row loop-plus-activity" data-loop-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(formatParticipantStatus(state, state.task.status, strings))}</div></div>
+    <div class="loop-plus-status-summary" role="group" aria-label="任务状态汇总">${tags}</div>
+  </section>`;
 }
 
 function renderLoopPlusPanels(

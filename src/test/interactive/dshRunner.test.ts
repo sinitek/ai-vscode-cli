@@ -1071,3 +1071,28 @@ test("DSH requests Windows termination once across repeated disposal and waiters
   await Promise.all([first, second]);
   assert.deepEqual(signals, ["SIGKILL"]);
 });
+
+test("DSH keeps spawn and missing-stdout failures on the provider error path", async () => {
+  const spawnFailure = createRunner(new FakeDsh(), {
+    spawnImpl: () => { throw new Error("spawn fixture failed"); },
+  });
+  await assert.rejects(() => spawnFailure.runner.start(), /spawn fixture failed/);
+  assert.equal(spawnFailure.runner.isReusable(), false);
+
+  const child = new FakeDsh();
+  (child as unknown as { stdout: PassThrough | null }).stdout = null;
+  const missingStdout = createRunner(child);
+  await assert.rejects(() => missingStdout.runner.start(), (error: unknown) => {
+    assert.equal(protocolCode(error), "stdio");
+    return true;
+  });
+  assert.equal(missingStdout.runner.isReusable(), false);
+  const waiting = missingStdout.runner.disposeAndWait();
+  let closed = false;
+  void waiting.then(() => { closed = true; });
+  await Promise.resolve();
+  assert.equal(closed, false);
+  child.emit("close", null, null);
+  await waiting;
+  assert.equal(closed, true);
+});

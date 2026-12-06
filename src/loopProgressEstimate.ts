@@ -51,13 +51,22 @@ export function buildLoopPlusBatchProgressPatch(
   newlyAcceptedWeightPercent: number,
 ): Partial<LoopTaskRecord> {
   const patch = buildLoopBatchProgressPatch(task, "loopPlusProgressPercent", estimate, delivery, seenRequirementCount);
-  if (delivery === "none" || !Number.isFinite(newlyAcceptedWeightPercent) || newlyAcceptedWeightPercent <= 0) return patch;
+  if (delivery === "none") return patch;
+  return { ...patch, ...buildLoopWeightedProgressPatch(task, "loopPlusProgressPercent", newlyAcceptedWeightPercent,
+    patch.loopPlusProgressPercent ?? 0) };
+}
 
-  const previous = Math.min(normalizeLoopPlusProgressPercent(task.loopPlusProgressPercent) ?? 0, 99);
-  const weightedProgress = Math.min(99, Math.round((previous + newlyAcceptedWeightPercent) * 10) / 10);
-  const estimatedProgress = patch.loopPlusProgressPercent ?? previous;
-  const progress = Math.max(previous, estimatedProgress, weightedProgress);
-  return progress > previous ? { ...patch, loopPlusProgressPercent: progress } : patch;
+export function buildLoopWeightedProgressPatch(
+  task: LoopTaskRecord,
+  field: "loopProgressPercent" | "loopPlusProgressPercent",
+  weightPercent: number,
+  minimumProgress = 0,
+): Partial<LoopTaskRecord> {
+  if (!Number.isFinite(weightPercent) || weightPercent <= 0 || task.status === "completed") return {};
+  const previous = Math.min(normalizeLoopPlusProgressPercent(task[field]) ?? 0, 99);
+  const weighted = Math.min(99, Math.round((previous + weightPercent) * 10) / 10);
+  const progress = Math.max(previous, Math.min(99, minimumProgress), weighted);
+  return progress > previous ? { [field]: progress } : {};
 }
 
 export function readLoopDecisionProgress(
@@ -66,7 +75,8 @@ export function readLoopDecisionProgress(
 ): number | null | undefined {
   const legacyPercent = allowFractionalPercent
     ? normalizeLoopPlusProgressPercent(raw.progressPercent)
-    : normalizeLoopProgressPercent(raw.progressPercent);
+    : typeof raw.progressPercent === "number" && Number.isInteger(raw.progressPercent)
+      ? normalizeLoopProgressPercent(raw.progressPercent) : undefined;
   if ("progressPercent" in raw && (legacyPercent === undefined || (legacyPercent === 100 && raw.status !== "completed"))) {
     return null;
   }

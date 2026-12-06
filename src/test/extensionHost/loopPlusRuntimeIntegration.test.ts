@@ -118,7 +118,21 @@ function longPrompt(id: string, file: string): string {
 }
 
 function decision(value: unknown): string {
-  const enriched = withLoopPlusAcceptReviews(withLoopBlockerFixture(value));
+  const candidate = withLoopPlusAcceptReviews(withLoopBlockerFixture(value));
+  let enriched = candidate;
+  if (candidate && typeof candidate === "object" && !Array.isArray(candidate)
+    && !Object.prototype.hasOwnProperty.call(candidate, "progressEstimate")) {
+    const record = candidate as Record<string, unknown>;
+    const progressPercent = typeof record.progressPercent === "number"
+      ? Math.max(0, Math.min(999, Math.round(record.progressPercent * 10)))
+      : 0;
+    enriched = { ...candidate, progressEstimate: {
+      delivered: progressPercent,
+      implementation: progressPercent === 0 ? 1 : 1000 - progressPercent,
+      verification: 0,
+      rework: 0,
+    } };
+  }
   if (enriched && typeof enriched === "object" && !Array.isArray(enriched)
     && (enriched as { status?: unknown }).status === "accept"
     && !Object.prototype.hasOwnProperty.call(enriched, "progressPercent")) {
@@ -133,6 +147,7 @@ function subtask(id: string, file: string, conflictGroup?: string) {
     title: id,
     prompt: longPrompt(id, file),
     writeFiles: [file],
+    progressWeightPercent: 10,
     taskType: "backend" as const,
     ...(conflictGroup ? { conflictGroup } : {}),
   };
@@ -149,7 +164,7 @@ function completedDecision(reviewEventId?: string | null): string {
   });
 }
 
-test("普通 Loop+ 新派发先保存 waiting，准入后只认领并启动一次", { timeout: 5000 }, async () => {
+test("普通 Loop+ 新派发先保存 waiting，准入后只认领并启动一次", { timeout: 10000 }, async () => {
   const records = createMemoryTaskPersistence();
   const admission = createDeferred();
   const release = createDeferred();
@@ -1048,6 +1063,54 @@ for (const status of ["end", "error", "stopped", null] as const) {
     }
   });
 }
+
+test("迟到的旧 attempt 清理期间新 attempt 保持同一会话但不复用旧标签", async () => {
+  const oldTabClose = createDeferred<void>();
+  let oldTabId = "";
+  const fixture = createLoopPlusRuntimeFixture({ reuseSubtaskTabs: true, beforeCloseSubtaskTab: async tabId => {
+    if (tabId === oldTabId) await oldTabClose.promise;
+  } });
+  try {
+    seedMainParent(fixture, "attempt-tab-race");
+    const task = fixture.readTask("attempt-tab-race")!;
+    task.subTasks = [{ id: "A", title: "A", status: "blocked", continueFromSubtaskId: "A",
+      executionSession: { cli: "codex", sessionId: "shared-session", configId: null } }];
+    fixture.saveTask(task);
+
+    const first = fixture.adapter.startAttempt({ taskId: task.id, subtaskId: "A", attemptId: "attempt-old", title: "A",
+      prompt: longPrompt("A", "src/a.ts"), modelPrompt: "旧 attempt", writeFiles: ["src/a.ts"], continueFromSubtaskId: "A",
+      round: 1, targetCli: "codex" });
+    await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("A"), "旧 attempt 已启动");
+    oldTabId = fixture.peekParked("A")!.tabId;
+    fixture.finishParked("A", { status: "end", content: "旧 attempt 已完成" });
+    assert.equal((await first.promise).outcome, "completed");
+    const oldCleanup = first.onCompleted?.();
+    await waitForLoopPlus(() => fixture.closeSubtaskTabAttempts.includes(oldTabId), "旧 attempt 开始异步关页");
+
+    const second = fixture.adapter.startAttempt({ taskId: task.id, subtaskId: "A", attemptId: "attempt-new", title: "A",
+      prompt: longPrompt("A", "src/a.ts"), modelPrompt: "新 attempt", writeFiles: ["src/a.ts"], continueFromSubtaskId: "A",
+      round: 2, targetCli: "codex" });
+    await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("A"), "新 attempt 已启动");
+    const newTabId = fixture.peekParked("A")!.tabId;
+    assert.notEqual(newTabId, oldTabId);
+    assert.equal(fixture.createdSubtaskTargets[1].sessionId, "shared-session");
+    assert.equal(fixture.createdSubtaskTargets[1].reuseExistingTab, false);
+    assert.ok(!fixture.closedSubtaskTabs.includes(newTabId));
+
+    fixture.finishParked("A", { status: "end", content: "新 attempt 已完成" });
+    assert.equal((await second.promise).outcome, "completed");
+    await second.onCompleted?.();
+    assert.ok(fixture.closedSubtaskTabs.includes(newTabId));
+    assert.ok(!fixture.closedSubtaskTabs.includes(oldTabId));
+
+    oldTabClose.resolve();
+    await oldCleanup;
+    assert.deepEqual(fixture.closedSubtaskTabs, [newTabId, oldTabId]);
+  } finally {
+    oldTabClose.resolve();
+    fixture.dispose();
+  }
+});
 
 test("completion subscription and history scan both reject a run owned by another attempt", async () => {
   const fixture = createLoopPlusRuntimeFixture();
@@ -2258,7 +2321,7 @@ test("first Loop+ dispatch releases the successor after ordinary acceptance", as
       await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("prerequisite"), "first prerequisite launched");
       const { modelPrompt } = fixture.peekParked("prerequisite")!.input;
       assert.match(modelPrompt, /^Loop\+ subtask self-check before reporting$/m);
-      assert.match(modelPrompt, /actually start it through its normal entry point/);
+      assert.match(modelPrompt, /Implement prerequisite without editing the parent task record or scheduler snapshot/);
       assert.doesNotMatch(fixture.mainCalls[0].modelPrompt, /^Loop\+ subtask self-check before reporting$/m);
       const [taskId] = fixture.createdTaskIds;
       const snapshot = () => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();

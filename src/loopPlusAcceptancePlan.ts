@@ -8,7 +8,7 @@
  */
 
 import { buildLoopGroupChatAcceptanceMetadata } from "./loopGroupChatAcceptance";
-import type { LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
 
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID = "system_default";
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_NAME = "系统默认";
@@ -17,7 +17,6 @@ const LEGACY_DEFAULT_ACCEPTANCE_PLAN_NAME = "默认方案";
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES = [
   "dispatched work",
   "tests",
-  "artifacts",
 ] as const;
 
 type DefaultCheckName = (typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number];
@@ -25,7 +24,6 @@ type DefaultCheckName = (typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number
 export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
   "dispatched work": "实现完整性",
   tests: "测试验证",
-  artifacts: "产物可运行性",
 };
 
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
@@ -39,12 +37,9 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
     checks: ["tests"],
     guidance: "Use the smallest check that demonstrates the requested behavior, plus all user/project-required checks. Record the actual commands and results.",
   },
-  {
-    label: DEFAULT_ACCEPTANCE_CHECK_LABELS.artifacts,
-    checks: ["artifacts"],
-    guidance: "Require actual startup evidence when startup is required or affected. For an inapplicable startup check, explain the scope and evidence.",
-  },
 ] as const satisfies ReadonlyArray<{ label: string; checks: readonly DefaultCheckName[]; guidance: string }>;
+
+const V4_ACCEPTANCE_CHECKS = ["dispatched work", "tests", "artifacts"] as const;
 
 const LEGACY_ACCEPTANCE_CHECKS = [
   "dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions",
@@ -58,8 +53,9 @@ const LEGACY_ACCEPTANCE_LABELS: Readonly<Record<(typeof LEGACY_ACCEPTANCE_CHECKS
   "omissions and regressions": "回归与边界检查",
 };
 
-export function getLoopPlusDefaultAcceptanceCheckNames(policyVersion = 4): readonly string[] {
-  return policyVersion >= 4 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES : LEGACY_ACCEPTANCE_CHECKS;
+export function getLoopPlusDefaultAcceptanceCheckNames(policyVersion: number = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION): readonly string[] {
+  return policyVersion >= 5 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
+    : policyVersion === 4 ? V4_ACCEPTANCE_CHECKS : LEGACY_ACCEPTANCE_CHECKS;
 }
 
 export function resolveLoopPlusAcceptanceCheckLabel(name: string): string | undefined {
@@ -600,14 +596,17 @@ function groupDefaultAcceptanceFeedback(checks: readonly LoopPlusAcceptanceFeedb
     && LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every(name => names.includes(name));
   const isLegacy = checks.length === LEGACY_ACCEPTANCE_CHECKS.length
     && LEGACY_ACCEPTANCE_CHECKS.every(name => names.includes(name));
-  if (!isCurrent && !isLegacy) return null;
+  const isV4 = checks.length === V4_ACCEPTANCE_CHECKS.length
+    && V4_ACCEPTANCE_CHECKS.every(name => names.includes(name));
+  if (!isCurrent && !isV4 && !isLegacy) return null;
   const byName = new Map(checks.map((check) => [check.name, check]));
   const rows: AcceptanceFeedbackRow[] = [];
   const groups = isLegacy ? [
     { label: "交付与范围", checks: ["dispatched work", "unauthorized changes"] as const },
     { label: "契约与回归", checks: ["contracts", "omissions and regressions"] as const },
     { label: "验证与运行", checks: ["tests", "artifacts"] as const },
-  ] : LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS;
+  ] : isV4 ? V4_ACCEPTANCE_CHECKS.map(name => ({ label: resolveLoopPlusAcceptanceCheckLabel(name)!, checks: [name] }))
+    : LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS;
   for (const group of groups) {
     const members: AcceptanceFeedbackRow[] = [];
     for (const name of group.checks) {

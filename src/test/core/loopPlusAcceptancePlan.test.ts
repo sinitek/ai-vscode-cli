@@ -457,7 +457,7 @@ test("acceptance feedback includes full default and per-event evidence", () => {
   assert.equal((section?.body.match(/\| 审查内容 \|/gu) ?? []).length, 1);
   assert.match(section?.body ?? "", /补齐空输入分支，并重跑相关回归测试/u);
   const reasons = [...(section?.body.matchAll(/\| [✅❌] ([^|\n]+) \|$/gmu) ?? [])].map((match) => match[1].trim());
-  assert.equal(reasons.length, 4);
+  assert.equal(reasons.length, 3);
   const longReason = "证据说明".repeat(30);
   const longSection = buildLoopPlusAcceptanceFeedbackSection({
     snapshot: { id: "plan-a", name: "加严", checks: ["performance", "security"], otherText: "", systemDefault: false },
@@ -551,9 +551,9 @@ test("task-only acceptance derives the overall result from default and optional 
   assert.equal(buildLoopPlusAcceptanceFeedbackSection({ subtaskTitles: ["无结果"] }), null);
 });
 
-test("three default conclusions independently reflect delivery, tests, and runtime evidence", () => {
-  const names = ["dispatched work", "tests", "artifacts"] as const;
-  const labels = ["实现完整性", "测试验证", "产物可运行性"];
+test("two default conclusions independently reflect delivery and tests", () => {
+  const names = ["dispatched work", "tests"] as const;
+  const labels = ["实现完整性", "测试验证"];
   for (const failedName of names) {
     const checks = loopPlusAcceptanceChecksFixture({ [failedName]: { passed: false, detail: "缺少该项证据" } }).reverse();
     const section = buildLoopPlusAcceptanceFeedbackSection({ checks });
@@ -565,9 +565,19 @@ test("three default conclusions independently reflect delivery, tests, and runti
     assert.match(section.body, /整体验收结果：❌ 未通过/u);
   }
   const sameEvidence = buildLoopPlusAcceptanceFeedbackSection({ checks: loopPlusAcceptanceChecksFixture({
-    tests: { detail: "这次冒烟覆盖断言和启动" }, artifacts: { detail: "这次冒烟覆盖断言和启动" },
+    tests: { detail: "这次冒烟覆盖断言和启动" },
   }) });
   assert.match(sameEvidence?.body ?? "", /\| 测试验证 \| ✅ 这次冒烟覆盖断言和启动 \|/u);
+  assert.doesNotMatch(sameEvidence?.body ?? "", /产物可运行性/u);
+});
+
+test("frozen V4 feedback retains its runtime conclusion", () => {
+  const section = buildLoopPlusAcceptanceFeedbackSection({
+    checks: loopPlusAcceptanceChecksFixture({}, 4),
+  });
+  assert.ok(section);
+  assert.match(section.body, /产物可运行性/u);
+  assert.equal(section.body.split("\n").filter(line => /^\| [^|]+ \| [✅❌]/u.test(line)).length, 3);
 });
 
 test("incomplete, duplicate or unknown default checks produce no partial conclusion", () => {
@@ -583,9 +593,9 @@ test("default acceptance feedback works without optional reviews and rejects inv
   for (const snapshot of [undefined, buildSystemLoopPlusAcceptancePlanSnapshot()]) {
     const section = buildLoopPlusAcceptanceFeedbackSection({
       snapshot,
-      checks: loopPlusAcceptanceChecksFixture({ artifacts: { detail: "仅调整提示词，无独立可运行产物" } }),
+      checks: loopPlusAcceptanceChecksFixture({ tests: { detail: "提示词回归通过" } }),
     });
-    assert.match(section?.body ?? "", /\| 产物可运行性 \| ✅ 仅调整提示词，无独立可运行产物 \|/u);
+    assert.match(section?.body ?? "", /\| 测试验证 \| ✅ 提示词回归通过 \|/u);
   }
   for (const reason of [undefined, "  "]) {
     assert.equal(buildLoopPlusAcceptanceFeedbackSection({

@@ -12,7 +12,7 @@ const continueDecision = {
   estimatedRemainingRounds: 1,
   progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
   batchDelivery: "none",
-  subtasks: [{ id: "classic-helper-test", title: "执行独立工作", prompt, writeFiles: ["src/example.ts"] }],
+  subtasks: [{ id: "classic-helper-test", title: "执行独立工作", prompt, progressWeightPercent: 100, writeFiles: ["src/example.ts"] }],
 };
 
 test("classic Loop decision helper builds the shared normalized decision", () => {
@@ -29,6 +29,7 @@ test("classic Loop decision helper builds the shared normalized decision", () =>
   const decision = JSON.parse(stdout);
   assert.equal(decision.status, "continue");
   assert.equal(decision.subtasks[0].id, "classic-helper-test");
+  assert.equal(decision.subtasks[0].progressWeightPercent, 100);
   assert.equal(decision.subtask.id, "classic-helper-test");
   assert.deepEqual(decision.progressEstimate, continueDecision.progressEstimate);
   assert.equal(validateLoopMainDecisionText(stdout, { subtaskMax: 1, requireCurrentFields: true }).decision?.status, "continue");
@@ -54,6 +55,15 @@ test("classic Loop decision helper reports the exact invalid capacity and subtas
     stderr: value => { stderr += value; },
   });
   assert.match(stderr, /subtasks\[0\]\.prompt/u);
+
+  stderr = "";
+  runLoopMainDecisionHelper({
+    argv: ["build", "--status", "continue", "--max-subtasks", "1"],
+    readInput: () => JSON.stringify({ ...continueDecision, subtasks: [{ ...continueDecision.subtasks[0], progressWeightPercent: 0 }] }),
+    stdout: () => undefined,
+    stderr: value => { stderr += value; },
+  });
+  assert.match(stderr, /progressWeightPercent/u);
 
   stderr = "";
   runLoopMainDecisionHelper({
@@ -88,6 +98,7 @@ test("classic Loop decision helper templates the available dispatch count and re
   });
   assert.equal(templateCode, 0);
   assert.equal(JSON.parse(stdout).subtasks.length, 1);
+  assert.equal(JSON.parse(stdout).subtasks[0].progressWeightPercent, 50);
 
   let stderr = "";
   const buildCode = runLoopMainDecisionHelper({

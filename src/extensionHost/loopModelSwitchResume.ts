@@ -20,6 +20,7 @@ export type LoopModelSwitchResumeDeps = {
   hasClassicController: (taskId: string) => boolean;
   waitForClassicIdle: (taskId: string) => Promise<void>;
   isSubtaskRunning: (taskId: string, subtaskId: string) => boolean;
+  isSubtaskManaged?: (taskId: string, subtaskId: string) => boolean;
   runClassicSubtask: (task: LoopTaskRecord, subtask: LoopSubtaskRecord) => Promise<TaskRunStatus>;
   onError: (error: unknown) => void;
 };
@@ -38,10 +39,12 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
     }
     if (ownership.getCount(taskId)) return true;
     const activeIds = new Set(task.activeSubtaskIds ?? (task.activeSubtaskId ? [task.activeSubtaskId] : []));
-    const subtasks = task.subTasks.filter((subtask) => (
-      (subtask.status === "running" || subtask.status === "blocked" || (subtask.status === "pending" && activeIds.has(subtask.id)))
-      && !deps.isSubtaskRunning(taskId, subtask.id)
-    ));
+    const subtasks = task.subTasks.filter((subtask) => {
+      const open = subtask.status === "running" || subtask.status === "blocked"
+        || (subtask.status === "pending" && activeIds.has(subtask.id));
+      if (!open || !deps.isSubtaskRunning(taskId, subtask.id)) return open;
+      return deps.isSubtaskManaged?.(taskId, subtask.id) === true;
+    });
     if (!subtasks.length) {
       return deps.hasClassicController(taskId) || task.subTasks.some((subtask) => deps.isSubtaskRunning(taskId, subtask.id));
     }

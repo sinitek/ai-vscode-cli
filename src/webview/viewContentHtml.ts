@@ -117,6 +117,7 @@ ${webviewStyles}    </style>
     <div class="app">
       <div class="header">
         <div class="header-actions">
+          <span id="runningTabCount" class="running-tab-count" role="status" aria-live="polite" aria-atomic="true" title="${i18n.runningTabCountTitle}">${i18n.runningTabCount.replace("{count}", "0")}</span>
           <label class="chat-filter-toggle" for="resultOnlyToggle" title="${i18n.resultOnlyAria}">
             <input id="resultOnlyToggle" type="checkbox" aria-label="${i18n.resultOnlyAria}" />
             <span>${i18n.resultOnlyLabel}</span>

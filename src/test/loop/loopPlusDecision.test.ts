@@ -1058,19 +1058,18 @@ test("completed feedback requires non-empty default reasons without truncating l
   }, options)?.acceptance?.checks[0]?.detail, longDetail);
 });
 
-test("baseline completion accepts documented non-applicability but not missing applicable startup evidence", () => {
+test("baseline completion requires test evidence without a separate runtime check", () => {
   const options = { requireAcceptanceFeedback: true };
-  const verifyStartup = (passed: boolean, detail: string) => normalizeLoopPlusDecision({
+  const verifyTests = (passed: boolean, detail: string) => normalizeLoopPlusDecision({
     ...completedFields(),
     acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture({
-      tests: { passed: true, detail: "导出单测通过" },
-      artifacts: { passed, detail },
+      tests: { passed, detail },
     }) },
   }, options);
-  assert.equal(verifyStartup(true, "不适用：差异只修正 README 的导出示例，未改运行入口，无启动要求")?.status, "completed");
-  assert.equal(verifyStartup(true, ""), null);
-  assert.equal(verifyStartup(false, "本次修改启动入口，仅运行导出单测，未验证实际启动"), null);
-  assert.equal(verifyStartup(true, "启动记录显示服务已就绪")?.status, "completed");
+  assert.equal(verifyTests(true, "导出单测通过")?.status, "completed");
+  assert.equal(verifyTests(true, ""), null);
+  assert.equal(verifyTests(false, "必需回归尚未通过"), null);
+  assert.equal(verifyTests(true, "冒烟测试已覆盖实际启动")?.status, "completed");
 });
 
 test("feedback fixtures never overwrite an existing failed check", () => {

@@ -608,6 +608,22 @@ test("continues a batch with duplicate ids and a generated id for a missing subt
   }), ["dup", generatedId]);
 });
 
+test("classic Loop stores new weights and preserves both weight and credit when reusing a subtask ID", () => {
+  const task = createTask({ loopProgressPercent: 20, subTasks: [createSubtask({
+    id: "weighted", status: "completed", progressWeightPercent: 35, progressCredited: true,
+  })] });
+  const reused = decide(task, { status: "continue", subtasks: [{
+    id: "weighted", title: "续接工作", prompt: "继续完成同一子任务", progressWeightPercent: 70,
+  }] });
+  assert.equal(reused.subtasks?.[0]?.progressWeightPercent, 35);
+  assert.equal(reused.patch.subTasks?.find(item => item.id === "weighted")?.progressCredited, true);
+
+  const fresh = decide(createTask(), { status: "continue", subtasks: [{
+    id: "new-weighted", title: "新工作", prompt: "完成新的独立子任务", progressWeightPercent: 42.5,
+  }] });
+  assert.equal(fresh.subtasks?.[0]?.progressWeightPercent, 42.5);
+});
+
 test("blocks continue when subtasks are missing and does not ask the host to append messages", () => {
   for (const decision of [
     { status: "continue" as const },

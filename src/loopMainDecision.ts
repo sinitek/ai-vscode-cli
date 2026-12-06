@@ -2,6 +2,7 @@ import type { LoopAcceptance, LoopMainDecision, LoopRoundSummary, LoopSubtaskDec
 import { LOOP_SUBTASK_PROMPT_MIN_LENGTH } from "./loopPromptBuilders";
 import { readLoopContinuationSource } from "./loopSubtaskSession";
 import { readLoopDecisionProgress } from "./loopProgressEstimate";
+import { normalizeLoopSubtaskProgressWeightPercent } from "./loopTaskStore";
 import { normalizeLoopAcceptanceChecks, normalizeLoopEstimatedRemainingRounds, normalizeLoopRoundSummaries as readRoundSummaries } from "./loopCompletionFields";
 import { buildLoopSubtaskId } from "./extensionHost/loopTaskStateMachine";
 import { normalizeLoopWriteFiles } from "./loopParallel";
@@ -164,6 +165,10 @@ function readSubtask(value: unknown, field: string, strict = false): (LoopSubtas
   }
   const continueFromSubtaskId = readLoopContinuationSource(value.continueFromSubtaskId);
   if (continueFromSubtaskId === null) return `${field}.continueFromSubtaskId：续接来源必须是非空子任务 ID。`;
+  const progressWeightPercent = normalizeLoopSubtaskProgressWeightPercent(value.progressWeightPercent);
+  if ((strict || value.progressWeightPercent !== undefined) && progressWeightPercent === undefined) {
+    return `${field}.progressWeightPercent：必须是 0.1 到 100.0 之间、最多一位小数的数字。`;
+  }
   if (strict && value.writeFiles !== undefined && (!Array.isArray(value.writeFiles) || !value.writeFiles.every(trimmed))) {
     return `${field}.writeFiles：必须是文件或目录路径数组。`;
   }
@@ -171,6 +176,7 @@ function readSubtask(value: unknown, field: string, strict = false): (LoopSubtas
   const skillIds = Array.isArray(value.skillIds) ? value.skillIds.map(trimmed).filter((id): id is string => !!id) : [];
   return {
     id: trimmed(value.id) ?? buildLoopSubtaskId(title), title, prompt, conflictGroup: trimmed(value.conflictGroup),
+    ...(progressWeightPercent !== undefined ? { progressWeightPercent } : {}),
     writeFiles: writeFiles.length ? writeFiles : undefined,
     ...(skillIds.length ? { skillIds } : {}),
     ...(continueFromSubtaskId ? { continueFromSubtaskId } : {}),

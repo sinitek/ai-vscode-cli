@@ -75,6 +75,23 @@ test("classifies format, typed field validation and host-state rejection without
   assert.equal(host.reasonCode, "state.report_batch.mismatch");
 });
 
+test("parallel authorization retries identify the missing estimate or conflicting frozen selection", () => {
+  const frozen = { requireProgressEstimate: true, allowParallelReview: true, frozenReviewEventIds: ["ev"] };
+  const authorize = { status: "parallel_review", reviewEventIds: ["ev"] };
+  const progressEstimate = { delivered: 1, implementation: 3, verification: 0, rework: 0 };
+  for (const [input, expected] of [
+    [authorize, "validation.progress.estimate_invalid"],
+    [{ ...authorize, progressEstimate, reviewEventIds: ["other"] }, "state.review_batch.mismatch"],
+    [{ ...authorize, progressEstimate, controls: [] }, "validation.parallel_review.extra_fields"],
+  ] as const) {
+    const diagnostic = loopPlusProtocolParseDiagnostic(parseLoopPlusDecisionForFrozenInput(JSON.stringify(input), frozen));
+    const restored = readLoopPlusProtocolRecoveryFromSummary(buildLoopPlusProtocolPauseSummary("重试", undefined, diagnostic));
+    assert.equal(restored?.diagnostic.reasonCode, expected);
+    assert.ok(restored?.diagnostic.fieldPath);
+    assert.doesNotMatch(restored.hint, /other/);
+  }
+});
+
 test("failed accept repair diagnostic handles each review and preserves independent-work linkage", () => {
   const parsed = parseLoopPlusDecisionWithFeedback(JSON.stringify({
     status: "accept",

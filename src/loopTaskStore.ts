@@ -144,6 +144,8 @@ export type LoopSubtaskRecord = {
   title: string;
   prompt?: string;
   progressWeightPercent?: number;
+  /** Classic Loop has already committed this logical subtask's success weight. */
+  progressCredited?: true;
   conflictGroup?: string;
   writeFiles?: string[];
   /** Loop+ 实施分类。缺失表示旧记录，启动时走后端/原子模型路由。 */
@@ -915,7 +917,7 @@ export function prepareLoopSubtaskCommunicationFile(
         ``,
         `## 执行报告`,
         task.schedulingMode === "event_driven"
-          ? `请在本节写清：执行目标、实际修改/操作、涉及文件、验证覆盖范围、命令或操作与结果、未执行或未覆盖项、验证后可能使结果失效的改动、遗留问题、给主任务的建议。主任务直接复用仍覆盖当前改动的执行结果，不为重新证明结果而重跑；实现完整性、测试验证、产物可运行性及已选附加审查仍由主任务判断，不能以自测通过替代验收审查。`
+          ? `请在本节写清：执行目标、实际修改/操作、涉及文件、验证覆盖范围、命令或操作与结果、未执行或未覆盖项、验证后可能使结果失效的改动、遗留问题、给主任务的建议。主任务直接复用仍覆盖当前改动的执行结果，不为重新证明结果而重跑；实现完整性、测试验证及已选附加审查仍由主任务判断，不能以自测通过替代验收审查。`
           : `请在本节写清：完成情况、实际修改/操作、涉及文件、结果、遗留问题和给主任务的建议。遵循项目既有规则自主完成工作，可一并完成用户或项目规则要求的验证；已执行的验证请汇报覆盖范围、命令或操作、结果及未完成项，便于主任务复用。补充验证只完成缺失、失败或后续改动影响的部分，不重复已覆盖且仍有效的验证；汇报不清时补充说明，不因缺少报告细节直接重测。明确要求独立验收或交叉复核时仍按独立要求执行，不能用实现自测替代；需要后续安排的独立验证或集成验证请说明要求与范围。没有相关要求时不额外增加验收或测试。`,
         ``,
         `## 待主任务确认`,
@@ -1638,6 +1640,7 @@ function normalizeLoopSubtaskRecord(record: unknown): LoopSubtaskRecord | null {
     ...(Object.prototype.hasOwnProperty.call(raw, "dependsOn") ? { dependsOn } : {}),
     prompt: typeof raw.prompt === "string" ? raw.prompt : undefined,
     ...(progressWeightPercent !== undefined ? { progressWeightPercent } : {}),
+    ...(raw.progressCredited === true ? { progressCredited: true } : {}),
     ...(continueFromSubtaskId ? { continueFromSubtaskId } : {}),
     ...(executionSession ? { executionSession } : {}),
     ...(Object.prototype.hasOwnProperty.call(raw, "repairSource")
@@ -1668,9 +1671,7 @@ export function normalizeLoopPlusProgressPercent(value: unknown): number | undef
 }
 
 export function normalizeLoopProgressPercent(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100
-    ? value
-    : undefined;
+  return normalizeLoopPlusProgressPercent(value);
 }
 
 export function normalizeLoopSubtaskProgressWeightPercent(value: unknown): number | undefined {

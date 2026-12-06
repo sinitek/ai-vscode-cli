@@ -32,7 +32,7 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 | Codex | turn/interrupt 保留热连接；迁移与压缩经 withThread 对完整操作保护；仅确定释放后 resume。 |
 | Claude | SDK interrupt + turnGate 等待终态；替换/释放通过 input.finish 与 AbortController；原生压缩复用 runStreamed。未新增 SDK 进程退出断言。 |
 | Grok | ACP session/cancel；恢复由 advertised session/load 能力决定；dispose 结束 ACP client 并请求进程关闭，不将请求视作 writer 释放。 |
-| DSH / Kimi Code | 各自 ACP cancel、恢复能力/配置校验及 EOF/树终止；Kimi 压缩有原生确认，DSH 不开放压缩。未套用 Codex thread 事件。 |
+| DSH / Kimi Code | 各自 ACP cancel、恢复能力/配置校验及 EOF/树终止；child error/close 观察、实际 close 等待、termination controller 与 stdout NDJSON reader 的组装共用 `src/interactive/acpRunnerLifecycle.ts`。各 runner 仍提供自己的终止参数和 child 错误回调，因此退出错误类别/消息、启动失败处理、协议与会话语义归 provider 所有；Kimi 压缩有原生确认，DSH 不开放压缩。未套用 Codex thread 事件。 |
 | ZCode | session/stop；dispose 在禁止新工作后仍发送一次原生 session/close，随后 EOF、信号升级；完成需实际 exit、close 和 stdout 消费结束。关闭回执、SIGKILL 请求均不算退出；重复 dispose 等待同一完成。原实现在 closed 检查处挡住了自己的 session/close，且强杀定时器会提前报告完成，现已修复。 |
 | OpenCode | 不进入交互 manager；沿用一次性 run 的进程收口及原生会话参数/压缩入口，不声称具备 Codex 的内存 writer 协调。 |
 

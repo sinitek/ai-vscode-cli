@@ -265,7 +265,7 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
   const requireAcceptanceFeedback = readOptionalBoolean(value.requireAcceptanceFeedback, "context.requireAcceptanceFeedback");
   const acceptancePolicyVersion = value.acceptancePolicyVersion === undefined ? undefined
     : isLoopPlusAcceptancePolicyVersion(value.acceptancePolicyVersion) ? value.acceptancePolicyVersion
-      : fail(REASON.shape, [issue("context.acceptancePolicyVersion", "验收策略版本无效。", "填写 1、2、3 或 4。")]);
+      : fail(REASON.shape, [issue("context.acceptancePolicyVersion", "验收策略版本无效。", "填写 1、2、3、4 或 5。")]);
   if (usesLoopPlusAcceptanceCriteria(acceptancePolicyVersion) && reviews.some((review) => review.outcome === undefined)) {
     fail(REASON.shape, [issue("context.reviews", `V${acceptancePolicyVersion} 冻结验收缺少执行结果。`, "每个事件都填写宿主冻结的 completed、failed、stopped 或 unconfirmed outcome。")]);
   }
@@ -388,8 +388,8 @@ function decisionTemplateFields(context: LoopPlusDecisionHelperContext, status: 
   }
   if (status === "parallel_review") {
     const eventIds = context.reviews.map(review => review.eventId);
-    return [{ path: eventIds.length === 1 ? "reviewEventId" : "reviewEventIds", required: true,
-      description: `仅选择本轮冻结的并行验收事件，不作验收结论。必须原序原样回填 ${JSON.stringify(eventIds)}。每个 reviewer 最多处理 ${CLONE_REVIEW_EVENTS_PER_SESSION} 项，最多创建 ${CLONE_REVIEW_SESSION_MAX} 个 reviewer。创建失败后主任务自动执行普通验收。` }, ...reports];
+    return [{ path: eventIds.length === 1 ? "reviewEventId" : "reviewEventIds", required: false,
+      description: `事件 ID 由 helper 从冻结 context 自动填入。若提供回显，必须原序原样等于 ${JSON.stringify(eventIds)}。本决策只授权并行验收，不作验收结论。每个 reviewer 最多处理 ${CLONE_REVIEW_EVENTS_PER_SESSION} 项，最多创建 ${CLONE_REVIEW_SESSION_MAX} 个 reviewer。创建失败后主任务自动执行普通验收。` }];
   }
   if (status === "dispatch") {
     return [
@@ -530,11 +530,6 @@ function readBuildFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
     checkEcho(facts.reviewEventIds, eventIds, "fields.reviewEventIds");
     delete facts.reviewEventId;
     delete facts.reviewEventIds;
-  }
-  if (status === "parallel_review") {
-    const eventIds = context.reviews.map(review => review.eventId);
-    checkEcho(facts.reviewEventId, eventIds.length === 1 ? eventIds[0] : undefined, "fields.reviewEventId");
-    checkEcho(facts.reviewEventIds, eventIds.length > 1 ? eventIds : undefined, "fields.reviewEventIds");
   }
   if (status === "accept") delete facts.remainingGoalAssessment; // Previous templates included this advisory field.
   assertSupportedFields(status, facts);
@@ -846,14 +841,8 @@ function buildFromFields(context: LoopPlusDecisionHelperContext, status: LoopPlu
     }
     const eventIds = context.reviews.map(review => review.eventId);
     checkEcho(fields.reviewEventId, eventIds.length === 1 ? eventIds[0] : undefined, "fields.reviewEventId");
-    checkEcho(fields.reviewEventIds, eventIds.length > 1 ? eventIds : undefined, "fields.reviewEventIds");
-    if (eventIds.length === 1 ? fields.reviewEventId !== eventIds[0]
-      : !Array.isArray(fields.reviewEventIds) || !isDeepStrictEqual(fields.reviewEventIds, eventIds)) {
-      fail(REASON.missing, [issue("fields.reviewEventIds", "必须回填本轮冻结事件 ID。", `按原序填写 ${JSON.stringify(eventIds)}。`)]);
-    }
-    decision = { status, ...(context.reviews.length === 1
-      ? { reviewEventId: context.reviews[0].eventId }
-      : { reviewEventIds: context.reviews.map(review => review.eventId) }) };
+    checkEcho(fields.reviewEventIds, eventIds.length === 1 ? [eventIds[0]] : eventIds, "fields.reviewEventIds");
+    decision = { status, ...(eventIds.length === 1 ? { reviewEventId: eventIds[0] } : { reviewEventIds: eventIds }) };
   }
   else if (status === "dispatch") {
     assertDispatchTasks(fields);

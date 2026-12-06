@@ -63,6 +63,8 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 4. **核对自动续跑或暂停。** 在同一 `taskId` 的时间窗对照 `loop-plus-protocol-recovery`：`result=continuation_requested` 表示请求在原主任务会话按当前 step 重判，不等于主调用已启动；`recovered` 表示协议失败状态已清除，不等于父任务完成；`paused` 表示走到协议暂停分支，结合 `needs-review`、`finalSummary` 和 `loop-plus-protocol-paused` 的宿主通知/沟通记录确认落地；`manual_resume` 表示显式继续时清除已有连续失败计数（没有待清除计数时，不保证出现）。该日志还含 `protocolFailureCount`、`automaticRetryLimit`、`attemptState`（`first`、`retry` 或 `explicit_resume`）。以 [调度设计](../design-docs/loop-plus-scheduling.md#协议失败后的自动续跑) 为预算参考，不在手册另定次数；排查历史实例时以实际加载版本和日志字段为准。`loop-plus-protocol-miss` 与 `loop-plus-protocol-recovery` 走普通诊断日志，非调试配置可能不记录；`loop-plus-protocol-paused` 是通知/暂停记录标识，不是这两类日志之外的第三个结构化事件。区分业务 `blocked`、CLI 调用失败和手动停止；不要通过修改快照、伪造验收或反复点击绕过门禁。
 5. **对照群聊“继续执行”入口。** Webview 发出 `loopGroupChatChat:continueTask`，到协调器后才记录 `loop-group-chat-continue-received`。按相同 `taskId`、`requestId` 和时间窗口顺查下表；这些事件通过宿主常驻日志入口写入。仅有此前的暂停或后续的协议拒绝不能证明按钮事件已抵达，也不能和没有 `requestId` 的其它恢复混作同一次点击。
 
+先确认实际记录的 `schedulingMode` 与 Loop+ 调度快照。历史记录缺少模式时会按经典 Loop 处理；查看 `loop-group-chat-continue-stage.path` 与 `loop-group-chat-continue-subtasks-resumed`，不要仅凭群聊标题判定执行分支。经典父任务若仍有当前宿主持有的开放子任务调用，继续请求应将原调用交给恢复后的主控制器等待，并保留父任务活动成员；宿主中断后已失联的成员则由恢复批次重新启动。
+
 | 群聊宿主事件 | 看什么、不能推断什么 |
 | --- | --- |
 | `loop-group-chat-continue-received` | `panelMatchesTask` 辅助核对来源面板；事件出现才有该入口的收件证据。缺记录时核对实例版本、面板/任务和日志时间窗，标为“到达未确认”。源码未接通配对的 Webview 发送日志，不能凭缺行判定点击未发出或传输丢失。 |

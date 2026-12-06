@@ -118,11 +118,11 @@ test("verified policy ratings bind each criterion to its own frozen evidence and
   }
 });
 
-test("formal receipts use the ordinary V1/V2/V3/V4 personal report, frozen criteria and repeated-failure rules", () => {
+test("formal receipts use the ordinary V1/V2/V3/V4/V5 personal report, frozen criteria and repeated-failure rules", () => {
   const request = freezeCloneReviewRequest(input(1))!;
   const material = request.snapshot.materials[0];
   const event = material.event;
-  const parse = (report: unknown, version: 1 | 2 | 3 | 4 = 3, prior = 0, selected = false) => parseCloneReviewReceipts(request,
+  const parse = (report: unknown, version: 1 | 2 | 3 | 4 | 5 = 3, prior = 0, selected = false) => parseCloneReviewReceipts(request,
     [{ ...material, reportPolicyVersion: version, priorAcceptanceFailures: prior,
       criteria: selected ? [...material.criteria, { id: "maintainability", text: "检查可维护性" }] : material.criteria }],
     JSON.stringify([{ ...event, parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot.id, report }]))?.[0].report;
@@ -131,7 +131,8 @@ test("formal receipts use the ordinary V1/V2/V3/V4 personal report, frozen crite
   const fail = { ...pass, acceptance: "failed", checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "缺少必要的接口验证记录。" } }, 3),
     repairGuidance: "补齐接口验证并交付复验记录。" };
   assert.equal(parse(pass)?.acceptance, "passed");
-  assert.equal(parse({ ...pass, checks: loopPlusAcceptanceChecksFixture() }, 4)?.acceptance, "passed");
+  assert.equal(parse({ ...pass, checks: loopPlusAcceptanceChecksFixture({}, 4) }, 4)?.acceptance, "passed");
+  assert.equal(parse({ ...pass, checks: loopPlusAcceptanceChecksFixture() }, 5)?.acceptance, "passed");
   assert.equal(parse(pass, 2), undefined);
   const legacyChecks = checks.map(check => ({ ...check, criteria: cloneReviewDefinitions(check.name.replace(/ /gu, "-"), 2)
     .map(({ id, priority }) => ({ id, priority, passed: true, detail: "旧批次证据" })) }));

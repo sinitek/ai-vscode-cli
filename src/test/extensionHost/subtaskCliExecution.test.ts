@@ -70,6 +70,7 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
     batchDelivery: "none",
     subtasks: [{
       id: "repair", title: "修复依赖",
+      progressWeightPercent: 100,
       prompt: "背景与目标：项目依赖目前无法按预期使用，请在当前工作区检查并修复这一问题。遵循项目现行规则，自主选择实施方式，说明修改文件与原因，并运行本次修改要求的最小相关验证。请在沟通记录中汇报具体修改、验证命令和结果，以及未解决的事项。",
     }],
   };
@@ -593,6 +594,7 @@ test("classic Loop refills the configured capacity on individual completion and 
   const runningTabs = new Set<string>();
   const replies = new Map<string, string>();
   const settlements: Array<[string, string, string | null]> = [];
+  let progressRefreshes = 0;
   const runtime = createPromptRunRuntimeHost({
     getActiveWorkspaceKey: () => stored.workspaceKey,
     appendLoopMainSubChatMainDecision: () => undefined,
@@ -602,13 +604,14 @@ test("classic Loop refills the configured capacity on individual completion and 
       workers.get(subtask.id)?.settled.release();
     },
     closeConversationTabAndRefreshPanel: async (tabId) => { replies.delete(tabId); },
-    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    refreshOpenLoopGroupChatPanelForTask: () => { progressRefreshes += 1; },
   } as Partial<Parameters<typeof createPromptRunRuntimeHost>[0]> as Parameters<typeof createPromptRunRuntimeHost>[0]);
 
   const subtask = (id: string) => ({
     id,
     title: `Worker ${id}`,
     prompt: `Implement the independent change in ${id}.ts, verify the affected behavior locally, and report the result in the assigned communication file.`,
+    progressWeightPercent: 20,
     writeFiles: [`src/${id}.ts`],
   });
   const completed: LoopMainDecision = {
@@ -772,6 +775,9 @@ test("classic Loop refills the configured capacity on individual completion and 
     await checkpoint(beta.settled.promise, "settle B while A runs");
     assertActive(["a"]);
     assert.deepEqual(settlements, [["b", "end", "result:b"]]);
+    assert.equal(stored.loopProgressPercent, 20, "a successful child credits its progress weight before the main task resumes");
+    assert.equal(stored.subTasks.find(item => item.id === "b")?.progressCredited, true);
+    assert.equal(progressRefreshes, 1, "the committed progress is pushed to the open group chat immediately");
     assert.equal(stored.status, "running");
     const alphaRecord = stored.subTasks.find((item) => item.id === "a");
     assert.equal(alphaRecord?.status, "running");
@@ -791,6 +797,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     const secondResults = await checkpoint(second, "settle C before A");
     assert.deepEqual(secondResults.map(({ subtask: item, status }) => [item.id, status]), [["c", "end"]]);
     assertActive(["a"]);
+    assert.equal(stored.loopProgressPercent, 60, "each successful child adds its own weight once");
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"]]);
     assert.deepEqual(events.slice(-3), ["exited:c", "settled:c", "batch-settled:3"]);
     const waitingAt = observation.revision();
@@ -798,6 +805,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     assert.equal(observation.revision(), waitingAt, "waiting does not wake itself");
     assert.equal(stored.status, "running");
     assertActive(["a"]);
+    assert.equal(stored.loopProgressPercent, 60);
 
     host.wakeClassicLoop(stored.id);
     const beforeWait = observation.revision();
@@ -809,11 +817,12 @@ test("classic Loop refills the configured capacity on individual completion and 
     returnWait.release();
     const waitResult = await waiting;
     assert.equal(waitResult.status, "pending-requirements", "A finished during the decision and invalidated the old wait");
-    assert.equal(waitResult.task.loopProgressPercent, 40, "the discarded decision cannot consume either pending report");
+    assert.equal(waitResult.task.loopProgressPercent, 80, "the discarded decision does not undo already credited child success weights");
     assert.match(prompts[4], /本轮新增汇报：c。/u);
     await checkpoint(observation.wait(beforeWait), "consume completion during the main decision");
     assertActive([]);
     assert.equal(stored.status, "running");
+    assert.equal(stored.loopProgressPercent, 80, "the final in-flight child credits progress before completion is decided");
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"], ["a", "end", "result:a"]]);
     assert.deepEqual(stored.subTasks.map(({ id, status, summary }) => [id, status, summary]), [
       ["a", "completed", "result:a"], ["b", "completed", "result:b"], ["c", "completed", "result:c"],

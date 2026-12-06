@@ -2172,8 +2172,8 @@ export function selectParallelReviewItems(items: readonly LoopPlusReviewItem[], 
   const selected = new Set<string>();
   return items.filter(item => {
     const attempt = latest.get(item.subtaskId);
-    if (item.mainReviewOnly || item.outcome !== "completed" || attempt?.attemptId !== item.attemptId
-      || attempt.disposition !== "finished" || attempt.outcome !== "completed") return false;
+    if (item.mainReviewOnly || attempt?.attemptId !== item.attemptId
+      || attempt.disposition !== "finished" || attempt.outcome !== item.outcome) return false;
     if (attempt.dependsOn?.some(id => {
       const dependency = latest.get(id);
       const parts = unmetSplitParts(dependency, latest);
