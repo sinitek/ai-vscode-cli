@@ -8,6 +8,7 @@ import {
   createLoopPlusScheduler,
   LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
   markLoopPlusTestsCheckFailed,
+  previewCloneReviewItems,
   selectParallelReviewItems,
   type LoopPlusExecutionRecord,
   type LoopPlusScheduler,
@@ -130,6 +131,20 @@ function schedulerWithMixedReviewPolicies(
   }
   return createLoopPlusScheduler({ snapshot, maxConcurrency: order.length });
 }
+
+test("clone review preview is read-only and matches the scheduler's next prepared batch", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  for (const name of ["preview-a", "preview-b", "preview-c"]) {
+    scheduler.dispatch([spec(name)]);
+    scheduler.finish({ subtaskId: name, attemptId: `${name}-1`, outcome: "completed" });
+  }
+  const snapshot = scheduler.snapshot();
+  const before = structuredClone(snapshot);
+  const preview = previewCloneReviewItems(snapshot);
+  assert.deepEqual(snapshot, before);
+  assert.deepEqual(preview.map(item => item.subtaskId), ["preview-a", "preview-b", "preview-c"]);
+  assert.deepEqual(scheduler.prepareReviewBatch(4).items.map(item => item.eventId), preview.map(item => item.eventId));
+});
 
 test("refreshes restored concurrency from host policy without losing queued work or running attempts", () => {
   const initial = createLoopPlusScheduler({ maxConcurrency: 6 });

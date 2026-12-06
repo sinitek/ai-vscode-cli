@@ -4,7 +4,7 @@
 - 日期：2026-07-08
 - 参考系统：`~/work/loop-engineering`
 - 适用范围：本插件现有 Loop 模式的局部增强设计，不代表立即实施
-- 相关现状：`docs/LOOP_BOUNDARY_CONTROLS.md`、`.ch/docs/design-docs/loop-debate-multi-agent-mode.md`、`.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`
+- 相关现状：`docs/LOOP_BOUNDARY_CONTROLS.md`、`.ch/docs/design-docs/loop-debate-multi-agent-mode.md`、`.ch/docs/product-specs/FEATURE_INVENTORY.md`
 
 ## 1. 背景
 

@@ -160,7 +160,7 @@ import {
 
 const LOOP_PLUS_ATTEMPT_ROUND = 1;
 const LAUNCH_PERSIST_ATTEMPTS = 3;
-const REVIEW_PROBE_MAX_RETRIES = 3;
+const REVIEW_PROBE_MAX_RETRIES = 1;
 const REVIEW_PROBE_RETRY_INTERVAL_MS = 1_000;
 const LAUNCH_PERSIST_RETRY_DELAYS_MS = [100, 200];
 const decisionCommitRetryDelaysMs = [100, 400, 1000];
@@ -2708,7 +2708,16 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           runtime.currentMainStep = null;
         }
       }
-      if (step) recordMainTerminal(runtime, step, content, Date.now() - startedAt, failed, failureInfo?.code);
+      // A cancelled invocation has no response to classify. Preserve thrown failures,
+      // including failures racing a stop, as terminal errors rather than hiding them.
+      const cancelledWithoutResponse = !failed && content === null && (
+        runtime.stopRequested || runtime.released || runtime.autoPaused
+        || acceptancePlanEpoch !== runtime.acceptancePlanEpoch || Boolean(handle?.wasCancelled?.())
+      );
+      if (step) {
+        if (cancelledWithoutResponse) deps.log?.("loop-plus-main-cancelled", { requestPhase: step.kind });
+        else recordMainTerminal(runtime, step, content, Date.now() - startedAt, failed, failureInfo?.code);
+      }
       const executionCode = failureInfo?.code;
       const admissionFailed = isLoopPlusMainFailureCode(executionCode);
       const supersededByPlan = acceptancePlanEpoch !== runtime.acceptancePlanEpoch && !admissionFailed;

@@ -501,7 +501,7 @@ Codex 和 Grok 的并行 reviewer 在请求、响应读取、协议解析、验�
 
 复现时，在 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及其同日分段文件中查找 `loop-plus-clone-review-transport`。常规日志在关闭 debug 时也会写入。用 `taskRef`（扩展进程内稳定的随机匿名标识）定位任务，再用 `batch`、`slot` 和 `providerDiagnostic.providerCall` 定位同一个 reviewer 的某次供应商请求。首个带 `providerDiagnostic` 的失败事件给出 `reason`、协议、阶段、字段及期望和实际形态。后续的 `review-turn-response` 表示该轮 reviewer 已失败。
 
-HTTP 错误正文最多读取 16 KiB，限时 300 毫秒。HTTP、JSON 错误对象和 Responses 流式错误事件共用供应商错误字段白名单。例如 `providerErrorCode=unsupported_parameter` 和 `providerErrorParam=service_tier` 表示供应商拒绝该参数。Responses 未完成时保留 `incomplete_details.reason` 的受控值，可区分输出额度用尽和内容过滤。消息结构问题记录受控字段、消息阶段计数和输出项类型。取证读取抛错使用 `review-evidence-read-failed`，并附证据来源。内部异常按可用堆栈保留扩展模块文件名和行号。供应商自由文本、提示词、凭据和本机绝对路径均在日志边界过滤。
+HTTP 错误正文最多读取 16 KiB，限时 300 毫秒。HTTP、JSON 错误对象和 Responses 流式错误事件共用供应商错误字段白名单。例如 `providerErrorCode=unsupported_parameter` 和 `providerErrorParam=service_tier` 表示供应商拒绝该参数。Responses 未完成时保留 `incomplete_details.reason` 的受控值，可区分输出额度用尽和内容过滤。Codex Responses 请求带宿主生成的 `X-Client-Request-Id`，日志记录本地调用序号和通过格式校验的客户端、供应商 request ID。供应商类型或错误码超出白名单时记录稳定短摘要；供应商错误消息只归纳为受控原因，例如超时、限流、额度、输出上限、上下文上限、过载或连接中断。不能归类时记录 `unrecognized`，不保存错误自由文本或原始未知字段。HTTP 200 不代表流成功，需检查错误事件的结构化字段、受控消息类别、request ID 与 `wireBytes`。上游请求标识可用于向供应商查询；本地客户端标识用于关联同一调用的扩展日志。消息结构问题记录受控字段、消息阶段计数和输出项类型。取证读取抛错使用 `review-evidence-read-failed`，并附证据来源。内部异常按可用堆栈保留扩展模块文件名和行号。供应商自由文本、提示词、凭据和本机绝对路径均在日志边界过滤。
 
 ### 反复失败后的拆分返修
 

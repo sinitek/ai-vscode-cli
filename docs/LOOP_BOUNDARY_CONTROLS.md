@@ -426,7 +426,7 @@ interface LoopBoundaryEvent {
 | 输入区边界卡片、群聊边界摘要、gate 操作 | `src/webview/viewContent.ts`、`src/webview/loopDebatePanel.ts` |
 | 固定中文文案 | `src/i18n.ts` 和 Webview 内置词典 |
 | 红蓝辩论共识校验扩展 | `src/loopDebate.ts` 或新增纯函数模块 |
-| 产品规格同步 | `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`、`.ch/docs/product-specs/FEATURE_INVENTORY.md` |
+| 产品规格同步 | `.ch/docs/product-specs/FEATURE_INVENTORY.md` |
 | 运行时设计同步 | `.ch/docs/design-docs/vscode-cli-extension-runtime.md` |
 
 如果只是实现第一阶段，尽量不要把所有逻辑继续塞进 `extension.ts`。边界校验、路径匹配、默认策略都应该是可单测的纯函数。

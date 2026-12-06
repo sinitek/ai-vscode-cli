@@ -866,6 +866,55 @@ function createState(overrides: any = {}) {
   };
 }
 
+test("only the exact completed classic subtask report is collapsed", () => {
+  const state = createState();
+  state.rounds[0].participants[1].status = "completed";
+  state.rounds[0].participants[1].summary = "权威完成报告全文";
+  state.chatMarkdown = [
+    "## 子任务发言：【子任务 1】", "- 成员 ID：subtask-1", "", "权威完成报告全文",
+    "## 子任务发言：【子任务 1】", "- 成员 ID：subtask-1", "", "普通子任务发言",
+    "## 子任务发言：【子任务 1】", "- 成员 ID：subtask-1", "", "- 运行结果：error\n失败报告",
+  ].join("\n");
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.equal((page.match(/data-completion-disclosure=/gu) ?? []).length, 1);
+  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="subtask-1">\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">子任务 1 已完成<\/span><\/summary>[\s\S]*?权威完成报告全文/u);
+  assert.doesNotMatch(page, /<details[^>]*open(?:=|\s|>)/u);
+  assert.match(page, /普通子任务发言/u);
+  assert.match(page, /运行结果：error/u);
+  assert.equal((page.match(/class="acceptance-disclosure completion-disclosure"/gu) ?? []).length, 1);
+
+  const running = createState();
+  running.rounds[0].participants[1].summary = "权威完成报告全文";
+  running.chatMarkdown = "## 子任务发言：【子任务 1】\n- 成员 ID：subtask-1\n\n权威完成报告全文";
+  assert.doesNotMatch(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, running), /data-completion-disclosure=/u);
+});
+
+test("classic completion replaces earlier dispatches by ID and preserves other or later dispatches", () => {
+  const state = createState({ messageLimit: 100 });
+  const member = state.rounds[0].participants[1];
+  member.status = "completed";
+  member.summary = "权威完成报告全文";
+  state.rounds[0].participants.push({ ...member, id: "subtask-2", status: "running", summary: undefined });
+  const joined = (id: string, marker: string) => `## 子任务加入：【子任务 1】\n- 成员 ID：${id}\n\n${marker}\n\n`;
+  const completed = "## 子任务发言：【子任务 1】\n- 成员 ID：subtask-1\n\n权威完成报告全文\n\n";
+  state.chatMarkdown = joined("subtask-1", "第一项旧派发") + joined("subtask-2", "同名第二项派发");
+  const timeline = () => buildLoopGroupChatPanelContentPatch(state, 1).timelineHtml;
+  assert.match(timeline(), /第一项旧派发/u, "status alone does not remove dispatch without a completion bubble");
+  state.chatMarkdown += "## 子任务发言：【子任务 1】\n- 成员 ID：subtask-1\n\n普通发言\n\n";
+  assert.match(timeline(), /第一项旧派发/u, "an unmatched report does not remove dispatch");
+  state.chatMarkdown += completed;
+  const after = timeline();
+  assert.doesNotMatch(after, /第一项旧派发/u);
+  assert.match(after, /同名第二项派发/u);
+  assert.match(after, /data-completion-disclosure="subtask-1"/u);
+  assert.match(after, /子任务 1 已完成/u);
+  assert.match(after, /权威完成报告全文/u);
+  assert.doesNotMatch(after, /<details[^>]*\sopen(?:[\s=>])/u);
+  state.chatMarkdown += joined("subtask-1", "第一项后续派发");
+  assert.match(timeline(), /第一项后续派发/u, "a later retry is not hidden by an older completion");
+  assert.match(timeline(), /普通发言/u);
+});
+
 test("shows a user-facing main-review fallback for unsupported Loop+ CLIs", () => {
   const projection = projectLoopPlusPanel({
     schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",

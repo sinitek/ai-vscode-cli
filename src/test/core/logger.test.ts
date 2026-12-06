@@ -101,12 +101,19 @@ test("Loop+ provider diagnosis persists its safe cause with debug logging disabl
       actual: "PRIVATE_SENTINEL_RESPONSE", providerCall: 2, errorOrigin: "/PRIVATE_SENTINEL/loopPlusReviewProvider.js:1",
     });
     const { responseText } = require(${JSON.stringify(providerPath)});
-    const upstream = { type: "error", code: "unsupported_parameter", param: "service_tier", message: "PRIVATE_SENTINEL" };
-    globalThis.fetch = async () => new Response("data: " + JSON.stringify(upstream) + "\\n\\n",
-      { headers: { "content-type": "text/event-stream" } });
-    await require("node:assert/strict").rejects(responseText({ model: "fixture", apiKey: "PRIVATE_SENTINEL" },
-      "PRIVATE_SENTINEL", "low", new AbortController().signal, undefined, (reason, detail) =>
-        diagnostics.record("transport", reason, 3, 2, 1, undefined, { ...detail, providerCall: 2 })));
+    const upstreamErrors = [
+      { type: "error", code: "unsupported_parameter", param: "service_tier", message: "PRIVATE_SENTINEL" },
+      { type: "error", error: { type: "private_gateway_failure", code: "edge_timeout_4917",
+        message: "upstream timeout PRIVATE_SENTINEL" } },
+    ];
+    for (const [index, upstream] of upstreamErrors.entries()) {
+      globalThis.fetch = async () => new Response("data: " + JSON.stringify(upstream) + "\\n\\n", { headers: {
+        "content-type": "text/event-stream", "x-request-id": "req_0123456789abcdef0123456789abcdef",
+      } });
+      await require("node:assert/strict").rejects(responseText({ model: "fixture", apiKey: "PRIVATE_SENTINEL" },
+        "PRIVATE_SENTINEL", "low", new AbortController().signal, undefined, (reason, detail) =>
+          diagnostics.record("transport", reason, 3, 2, 1, undefined, { ...detail, providerCall: index + 2 })));
+    }
     await new Promise((resolve) => setImmediate(resolve));
   `);
   try {
@@ -131,7 +138,18 @@ test("Loop+ provider diagnosis persists its safe cause with debug logging disabl
     assert.equal(entry.providerDiagnostic.expected, "response.completed");
     assert.equal(entry.providerDiagnostic.providerErrorParam, "service_tier");
     assert.equal(entry.providerDiagnostic.providerErrorCode, "unsupported_parameter");
-    assert.doesNotMatch(generalLog, /PRIVATE_SENTINEL/u);
+    assert.equal(entry.providerDiagnostic.providerRequestId, "req_0123456789abcdef0123456789abcdef");
+    assert.match(entry.providerDiagnostic.clientRequestId, /^[a-f0-9-]{36}$/u);
+    const unknownLine = generalLog.split("\n").find(line => line.includes('"reason":"provider-stream-failed"'));
+    assert.ok(unknownLine);
+    const unknown = JSON.parse(unknownLine.split(" | ")[1]).providerDiagnostic;
+    assert.equal(unknown.providerCall, 3);
+    assert.equal(unknown.providerErrorCode, "other");
+    assert.equal(unknown.providerErrorType, "other");
+    assert.equal(unknown.providerMessageHint, "timeout");
+    assert.equal(unknown.providerRequestId, "req_0123456789abcdef0123456789abcdef");
+    assert.match(unknown.providerErrorSignature, /^[a-f0-9]{16}$/u);
+    assert.doesNotMatch(generalLog, /PRIVATE_SENTINEL|upstream timeout|edge_timeout_4917|private_gateway_failure/u);
   } finally {
     fs.rmSync(result.home, { recursive: true, force: true });
   }

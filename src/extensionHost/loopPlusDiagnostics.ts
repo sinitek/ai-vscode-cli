@@ -29,6 +29,7 @@ const ESSENTIAL_LOOP_PLUS_RUNTIME_EVENTS = new Set([
   "loop-plus-acceptance-withheld",
   "loop-plus-finish-checkpointed",
   "loop-plus-main-woken",
+  "loop-plus-main-cancelled",
   "loop-plus-orphan-queued-for-review",
   "loop-plus-main-wake-deferred",
   "loop-plus-finish-ignored",

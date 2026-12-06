@@ -227,6 +227,52 @@ function html(state: PanelState): string {
   return buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
 }
 
+test("Loop+ folds only a completed report tied to its completed attempt detail", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  dispatchAndFinish(scheduler, "A", "a-completed", "Loop+ 完成报告全文");
+  const state = buildWithChat(scheduler.snapshot(), {
+    subTasks: [
+      { id: "A", title: "Alpha", status: "completed", summary: "Loop+ 完成报告全文", updatedAt: 11 },
+      { id: "B", title: "Bravo", status: "blocked", summary: "失败说明", updatedAt: 12 },
+    ],
+  }, [
+    "## 子任务发言：【Alpha】", "- 成员 ID：A", "", "Loop+ 完成报告全文",
+    "## 子任务发言：【Alpha】", "- 成员 ID：A", "", "普通子任务发言",
+    "## 子任务发言：【Bravo】", "- 成员 ID：B", "", "- 运行结果：error\n失败说明",
+  ].join("\n"));
+  const page = html(state);
+  assert.equal((page.match(/data-completion-disclosure=/gu) ?? []).length, 1);
+  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="A">\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">1：Alpha 已完成<\/span><\/summary>[\s\S]*?Loop\+ 完成报告全文/u);
+  assert.doesNotMatch(page, /<details[^>]*open(?:=|\s|>)/u);
+  assert.match(page, /普通子任务发言/u);
+  assert.match(page, /运行结果：error/u);
+});
+
+test("Loop+ completion replaces only the completed member's earlier dispatch bubbles", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  assert.equal(scheduler.dispatch([spec("A", "a-1"), spec("B", "b-1")]).started.length, 2);
+  const joined = (id: string, marker: string) => `## 子任务加入：【同名任务】\n- 成员 ID：${id}\n\n${marker}\n\n`;
+  const transcript = joined("A", "甲派发正文") + joined("B", "乙派发正文");
+  const subTasks = [
+    { id: "A", title: "同名任务", status: "running" as const, updatedAt: 11 },
+    { id: "B", title: "同名任务", status: "running" as const, updatedAt: 12 },
+  ];
+  assert.match(html(buildWithChat(scheduler.snapshot(), { subTasks }, transcript)), /甲派发正文/u);
+  scheduler.finish({ subtaskId: "A", attemptId: "a-1", outcome: "completed", detail: "甲的完成报告全文" });
+  const overrides = { subTasks: [{ ...subTasks[0], status: "completed" as const, summary: "甲的完成报告全文" }, subTasks[1]] };
+  const timeline = (chat: string) => buildLoopGroupChatPanelContentPatch(buildWithChat(scheduler.snapshot(), overrides, chat), 2).timelineHtml;
+  assert.match(timeline(transcript), /甲派发正文/u, "wait for the actual completed report");
+  const completion = "## 子任务发言：【同名任务】\n- 成员 ID：A\n\n甲的完成报告全文\n\n";
+  const after = timeline(transcript + completion);
+  assert.doesNotMatch(after, /甲派发正文/u);
+  assert.match(after, /乙派发正文/u, "same-title running member keeps its dispatch");
+  assert.match(after, /data-completion-disclosure="A"/u);
+  assert.match(after, /同名任务 已完成/u);
+  assert.match(after, /甲的完成报告全文/u);
+  assert.doesNotMatch(after, /<details[^>]*\sopen(?:[\s=>])/u);
+  assert.match(timeline(transcript + completion + joined("A", "甲返修派发")), /甲返修派发/u);
+});
+
 test("群聊验收方案共享弹窗并将其它及文本域置于最后", () => {
   const state = buildWithChat(createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), {}, "");
   const page = html(state);

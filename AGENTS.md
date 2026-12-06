@@ -40,7 +40,7 @@
 
 - CLI 助手调用手册：`docs/cli-reference.md`、`docs/VSCODE_CLI_PLUGIN_DEV_GUIDE.md`。
 - CLI 运行时事实来源：`.ch/docs/references/cli-runtime-reference.md`、`.ch/docs/design-docs/vscode-cli-extension-runtime.md`、`.ch/docs/runbooks/local-development.md`。
-- 功能清单入口：`docs/插件功能清单.md`；详细事实来源为 `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md` 和 `.ch/docs/product-specs/FEATURE_INVENTORY.md`。
+- 功能清单入口：`docs/插件功能清单.md`；详细事实来源为 `.ch/docs/product-specs/FEATURE_INVENTORY.md`；产品定位和导航见 `.ch/docs/product-specs/sinitek-cli-plugin-capabilities.md`。
 - 文档总入口：`.ch/docs/README.md`。
 - 架构边界：`ARCHITECTURE.md`。
 - 测试规则唯一入口：`.ch/docs/TESTING.md`。

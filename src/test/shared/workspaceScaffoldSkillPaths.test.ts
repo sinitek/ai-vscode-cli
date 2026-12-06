@@ -224,6 +224,12 @@ test("execution plan typed contracts keep root entries as navigation to the cano
     assert.ok(agents.includes(".ch/docs/exec-plans/README.md"), agentsPath);
     assert.ok(agents.includes("TEMPLATE.md"), agentsPath);
     const docsPath = `${prefix}.ch/docs/README.md`;
-    assert.ok(readRepoText(docsPath).includes(".ch/docs/exec-plans/README.md"), docsPath);
+    const docs = readRepoText(docsPath);
+    const targets = [...docs.matchAll(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g)]
+      .map((match) => path.resolve(repoRoot, path.dirname(docsPath), match[1]));
+    const canonical = path.resolve(repoRoot, prefix, ".ch/docs/exec-plans/README.md");
+    const rootReference = docs.includes("`.ch/docs/exec-plans/README.md`");
+    assert.ok(rootReference || targets.includes(canonical), `${docsPath}: missing canonical execution-plan navigation`);
+    assert.ok(fs.existsSync(canonical), canonical);
   }
 });

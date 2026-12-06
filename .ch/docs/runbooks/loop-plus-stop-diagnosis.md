@@ -153,3 +153,7 @@ macOS 上的 `--scenario=group-continue-crash` 在本地模拟 CLI 正处理首�
 - [编排回归](../../../src/test/extensionHost/loopPlusOrchestration.test.ts)：有界复核、跨重建状态、暂停记录与父任务完成提示边界。
 
 只读排查或本文档维护不要求启动业务、调用真实诊断、修改用户任务、执行 build 或重跑运行时单测；若改变暂停、恢复或提示行为，再按 [测试规则](../TESTING.md) 补最小回归并执行 build。
+
+### 取消与缺失响应的区分
+
+主调用正常返回 `null`，且已确认停止、释放、暂停、方案替代或原生取消时，记录 INFO `loop-plus-main-cancelled`，只含受控 `requestPhase`。该调用没有可解析的回复，不记为缺失响应错误。未确认的 `null` 仍为 `LOOP_PLUS_RUN_UNCONFIRMED`；空串、空白回复及执行抛错仍按原错误诊断处理，执行错误与停止同时发生也不豁免。宿主 smoke 后应检查完整插件日志，不能仅依赖夹具的 `pluginErrors` 汇总。

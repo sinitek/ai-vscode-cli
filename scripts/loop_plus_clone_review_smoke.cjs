@@ -239,7 +239,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
   const binding = provider ? { ...baseBinding, responseUrl: provider.url, model: "gpt-6.2-sol", thinking: "low" } : baseBinding;
   const route = { cli: "codex", configId: binding.configurationId, model: binding.model,
     thinking: binding.thinking, mainSessionId: binding.mainSessionId };
-  const transientForkProbes = singleSlot && mode === "success" ? 3 : 0;
+  const transientForkProbes = singleSlot && mode === "success" ? 1 : 0;
   const codex = transport.createCodexReviewTransport(binding, {
     beforeFork: async (signal, report) => {
       forkBindingChecks.push(!signal.aborted);
@@ -488,7 +488,7 @@ async function exercise(mode, settings, baseBinding, transport, logger, singleSl
         ? [[1, "provider-bad-request"], [1, "review-turn-response"]] : []);
       const retries = records.filter(record => record.fields.reason === "binding-retry-requested");
       assert.deepEqual(retries.map(({ fields }) => [fields.phase, fields.probeRetry]), transientForkProbes
-        ? [["fork", 1], ["fork", 2], ["fork", 3]] : []);
+        ? [["fork", 1]] : []);
       const failedProbes = countEvents("binding", "provider-unavailable");
       assert.equal(failedProbes, transientForkProbes ? 1 : 0);
       assert.equal(records.length, 5 + 3 * slots + transportFailures.length + retries.length + failedProbes);

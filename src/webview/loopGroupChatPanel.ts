@@ -2186,44 +2186,58 @@ function loopPlusSubtaskLabel(state: LoopGroupChatPanelState, subtaskId: string)
   return normalized;
 }
 
+type ParticipantStatusPresentationContext = {
+  state: LoopGroupChatPanelState;
+  strings: LoopGroupChatPanelStrings;
+};
+
+type ParticipantStatusPresentation = {
+  label: string | ((context: ParticipantStatusPresentationContext) => string);
+  className: string;
+  rosterGroup: "active" | "finished";
+};
+
+const participantStatusPresentations = {
+  running: { label: (_context) => _context.strings.loopPlusStatusRunning, className: "member-status-running", rosterGroup: "active" },
+  repairing: { label: "修复中", className: "member-status-repairing", rosterGroup: "active" },
+  waiting_repair: { label: "等待返修", className: "member-status-pending", rosterGroup: "active" },
+  waiting_split: { label: "等待拆分", className: "member-status-pending", rosterGroup: "active" },
+  splitting: { label: "拆分中", className: "member-status-pending", rosterGroup: "active" },
+  split: { label: "已拆分", className: "member-status-inactive", rosterGroup: "finished" },
+  pending: { label: (_context) => _context.strings.loopPlusStatusPending, className: "member-status-pending", rosterGroup: "active" },
+  reviewing: { label: (context) => loopPlusReviewStatusLabel(context.state, context.strings), className: "member-status-reviewing", rosterGroup: "active" },
+  queued_review: { label: (_context) => _context.strings.loopPlusStatusQueued, className: "member-status-pending", rosterGroup: "active" },
+  reviewed: { label: "验收已撤销", className: "member-status-passed", rosterGroup: "finished" },
+  acceptance_cancelled: { label: "验收已撤销", className: "member-status-inactive", rosterGroup: "finished" },
+  closed: { label: "已关闭", className: "member-status-inactive", rosterGroup: "finished" },
+  acceptance_passed: { label: (_context) => _context.strings.loopPlusAcceptancePassed, className: "member-status-passed", rosterGroup: "finished" },
+  acceptance_failed: { label: (_context) => _context.strings.loopPlusAcceptanceFailed, className: "member-status-failed", rosterGroup: "finished" },
+  no_acceptance: { label: (_context) => _context.strings.loopPlusStatusNoAcceptance, className: "member-status-inactive", rosterGroup: "finished" },
+  review_pending: { label: (_context) => _context.strings.loopPlusStatusReviewPending, className: "", rosterGroup: "active" },
+  waiting: { label: (_context) => _context.strings.loopPlusStatusWaiting, className: "member-status-pending", rosterGroup: "active" },
+  stopped: { label: (_context) => _context.strings.loopPlusStatusStopped, className: "member-status-inactive", rosterGroup: "finished" },
+  waiting_continuation: { label: (_context) => _context.strings.loopPlusStatusAwaitingContinuation, className: "member-status-inactive", rosterGroup: "active" },
+  completed: { label: (context) => context.state.loopPlus ? context.strings.loopPlusStatusCompleted : context.strings.participantStatusCompleted, className: "member-status-passed", rosterGroup: "finished" },
+  error: { label: (_context) => _context.strings.participantStatusFailed, className: "member-status-failed", rosterGroup: "active" },
+  failed: { label: (_context) => _context.strings.participantStatusFailed, className: "member-status-failed", rosterGroup: "active" },
+  "needs-review": { label: (_context) => _context.strings.participantStatusNeedsReview, className: "member-status-pending", rosterGroup: "active" },
+  blocked: { label: (_context) => _context.strings.participantStatusBlocked, className: "member-status-pending", rosterGroup: "active" },
+  skipped: { label: (_context) => _context.strings.participantStatusSkipped, className: "member-status-inactive", rosterGroup: "finished" },
+  idle: { label: (_context) => _context.strings.loopPlusStatusIdle, className: "", rosterGroup: "active" },
+  decomposing: { label: (_context) => _context.strings.loopPlusStatusDecomposing, className: "", rosterGroup: "active" },
+  paused: { label: (_context) => _context.strings.loopPlusStatusPaused, className: "", rosterGroup: "active" },
+  invalid: { label: (_context) => _context.strings.loopPlusStatusInvalid, className: "", rosterGroup: "active" },
+  execution_completed: { label: (_context) => _context.strings.loopPlusStatusExecutionCompleted, className: "", rosterGroup: "active" },
+  held_review: { label: (_context) => _context.strings.loopPlusStatusHeldReview, className: "member-status-inactive", rosterGroup: "active" },
+  not_in_snapshot: { label: (_context) => _context.strings.loopPlusStatusNotInSnapshot, className: "", rosterGroup: "active" },
+} satisfies Record<string, ParticipantStatusPresentation>;
+
+function participantStatusPresentation(status: string): ParticipantStatusPresentation | undefined {
+  return participantStatusPresentations[status as keyof typeof participantStatusPresentations];
+}
+
 function participantStatusClass(status: string): string {
-  switch (status) {
-    case "running":
-      return "member-status-running";
-    case "repairing":
-      return "member-status-repairing";
-    case "reviewing":
-      return "member-status-reviewing";
-    case "completed":
-    case "acceptance_passed":
-    case "reviewed":
-      return "member-status-passed";
-    case "acceptance_cancelled":
-    case "split":
-    case "closed":
-    case "no_acceptance":
-      return "member-status-inactive";
-    case "pending":
-    case "waiting":
-    case "waiting_split":
-    case "splitting":
-    case "blocked":
-    case "needs-review":
-    case "waiting_repair":
-    case "queued_review":
-      return "member-status-pending";
-    case "error":
-    case "failed":
-    case "acceptance_failed":
-      return "member-status-failed";
-    case "stopped":
-    case "held_review":
-    case "skipped":
-    case "waiting_continuation":
-      return "member-status-inactive";
-    default:
-      return "";
-  }
+  return participantStatusPresentation(status)?.className ?? "";
 }
 
 function renderParticipantStatus(
@@ -2262,78 +2276,12 @@ function formatParticipantStatus(
   status: string,
   strings: LoopGroupChatPanelStrings,
 ): string {
-  switch (status) {
-    case "running":
-      return strings.loopPlusStatusRunning;
-    case "repairing":
-      return "修复中";
-    case "waiting_repair":
-      return "等待返修";
-    case "waiting_split":
-      return "等待拆分";
-    case "splitting":
-      return "拆分中";
-    case "split":
-      return "已拆分";
-    case "pending":
-      return strings.loopPlusStatusPending;
-    case "reviewing":
-      return loopPlusReviewStatusLabel(state, strings);
-    case "queued_review":
-      return strings.loopPlusStatusQueued;
-    case "reviewed":
-    case "acceptance_cancelled":
-      return "验收已撤销";
-    case "closed":
-      return "已关闭";
-    case "acceptance_passed":
-      return strings.loopPlusAcceptancePassed;
-    case "acceptance_failed":
-      return strings.loopPlusAcceptanceFailed;
-    case "no_acceptance":
-      return strings.loopPlusStatusNoAcceptance;
-    case "review_pending":
-      return strings.loopPlusStatusReviewPending;
-    case "waiting":
-      return strings.loopPlusStatusWaiting;
-    case "stopped":
-      return strings.loopPlusStatusStopped;
-    case "waiting_continuation":
-      return strings.loopPlusStatusAwaitingContinuation;
-    case "completed":
-      return state.loopPlus ? strings.loopPlusStatusCompleted : strings.participantStatusCompleted;
-    case "error":
-    case "failed":
-      return strings.participantStatusFailed;
-    case "needs-review":
-      return strings.participantStatusNeedsReview;
-    case "blocked":
-      return strings.participantStatusBlocked;
-    case "skipped":
-      return strings.participantStatusSkipped;
-    case "idle":
-      return strings.loopPlusStatusIdle;
-    case "decomposing":
-      return strings.loopPlusStatusDecomposing;
-    case "paused":
-      return strings.loopPlusStatusPaused;
-    case "invalid":
-      return strings.loopPlusStatusInvalid;
-    case "execution_completed":
-      return strings.loopPlusStatusExecutionCompleted;
-    case "held_review":
-      return strings.loopPlusStatusHeldReview;
-    case "not_in_snapshot":
-      return strings.loopPlusStatusNotInSnapshot;
-    default:
-      return status;
-  }
+  const presentation = participantStatusPresentation(status);
+  if (!presentation) return status;
+  return typeof presentation.label === "string"
+    ? presentation.label
+    : presentation.label({ state, strings });
 }
-
-const finishedRosterSubtaskStatuses = new Set([
-  "completed", "skipped", "stopped", "split", "closed", "reviewed",
-  "acceptance_cancelled", "acceptance_passed", "acceptance_failed", "no_acceptance",
-]);
 
 function renderRosterSubtaskGroup(title: string, rows: string[]): string {
   if (!rows.length) return "";
@@ -2387,7 +2335,7 @@ function renderRosterPanel(
     </div>
   ${opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}</div>`;
     if (participant.role !== "subtask") mainRows.push(row);
-    else if (finishedRosterSubtaskStatuses.has(participant.status)) finishedRows.push(row);
+    else if (participantStatusPresentation(participant.status)?.rosterGroup === "finished") finishedRows.push(row);
     else activeRows.push(row);
   }
   return `<section class="panel">
@@ -2469,6 +2417,11 @@ function renderTimeline(
     ? state.loopPlus.seenAttempts.filter((attempt) => attempt.parallelReviewed === true && attempt.acceptanceEventId)
       .map((attempt) => attempt.acceptanceEventId!)
     : []);
+  const completedSubtaskReports = collectCompletedSubtaskReports(state, segments);
+  const completedReportIndexesBySubtask = new Map<string, number>();
+  for (const index of completedSubtaskReports.keys()) {
+    completedReportIndexesBySubtask.set(segments[index].actorId!, index);
+  }
   if (state.loopPlus) {
     const participantsById = new Map<string, LoopGroupChatPanelParticipant>();
     for (let index = state.rounds.length - 1; index >= 0; index -= 1) {
@@ -2496,18 +2449,56 @@ function renderTimeline(
     );
     return `<div class="timeline"><div class="notice">${escapeHtml(strings.noTranscript)}</div>${retained.map((bubble) => bubble.render()).join("")}</div>`;
   }
-  const timelineBubbles = bubbles.concat(segments.map((segment, index) => ({
-    render: () => renderSegment(
-      segment, strings, acceptanceAnchors.bySegmentIndex.get(index), acceptanceAnchors.bySegmentEntryIndex.get(index),
-      state.loopPlus ? index : undefined, acceptanceTitlesByAnchor, Boolean(state.loopPlus), parallelReviewedEventIds,
-    ),
-    preserve: segment.kind === "user-message"
-      || acceptanceAnchors.bySegmentIndex.has(index)
-      || (acceptanceAnchors.bySegmentEntryIndex.get(index)?.size ?? 0) > 0,
-  })), thinkingBubbles);
+  const timelineBubbles = bubbles.concat(segments.flatMap((segment, index) => {
+    // A later, authoritative completion replaces this task's earlier dispatch bubbles.
+    // Keep subsequent dispatches of the same task (for example, a repair attempt).
+    if (segment.kind === "subtask-joined"
+      && index < (completedReportIndexesBySubtask.get(segment.actorId ?? "") ?? -1)) return [];
+    return [{
+      render: () => renderSegment(
+        segment, strings, acceptanceAnchors.bySegmentIndex.get(index), acceptanceAnchors.bySegmentEntryIndex.get(index),
+        state.loopPlus ? index : undefined, acceptanceTitlesByAnchor, Boolean(state.loopPlus), parallelReviewedEventIds,
+        completedSubtaskReports.get(index),
+      ),
+      preserve: segment.kind === "user-message"
+        || acceptanceAnchors.bySegmentIndex.has(index)
+        || (acceptanceAnchors.bySegmentEntryIndex.get(index)?.size ?? 0) > 0,
+    }];
+  }), thinkingBubbles);
   const retained = selectLoopGroupChatBubbles(timelineBubbles, state.messageLimit, bubbleWindow, (bubble) => bubble.preserve === true);
   if (deferOlder && retained.length > GROUP_CHAT_HISTORY_BATCH) deferOlder(retained.splice(0, retained.length - GROUP_CHAT_HISTORY_BATCH));
   return `<div class="timeline">${retained.map((bubble) => bubble.render()).join("")}</div>`;
+}
+
+function collectCompletedSubtaskReports(
+  state: LoopGroupChatPanelState,
+  segments: readonly LoopGroupChatSegment[],
+): ReadonlyMap<number, string> {
+  const participants = new Map<string, LoopGroupChatPanelParticipant>();
+  for (let roundIndex = state.rounds.length - 1; roundIndex >= 0; roundIndex -= 1) {
+    for (const participant of state.rounds[roundIndex].participants) {
+      if (participant.role === "subtask" && !participants.has(participant.id)) participants.set(participant.id, participant);
+    }
+  }
+  const loopPlus = state.loopPlus?.ok ? state.loopPlus : undefined;
+  const reports = new Map<number, string>();
+  segments.forEach((segment, index) => {
+    if (segment.kind !== "subtask-turn" || !segment.actorId) return;
+    const participant = participants.get(segment.actorId);
+    if (!participant) return;
+    const report = segment.body.replace(/^-\s*(?:成员 ID|参与者 ID|子任务 ID)：[^\n]*(?:\n|$)/u, "").trim();
+    if (!report || !participant.summary?.trim()) return;
+    if (report !== participant.summary.trim()) return;
+    if (loopPlus) {
+      const completedAttempt = loopPlus.seenAttempts.some((attempt) => attempt.subtaskId === segment.actorId && attempt.outcome === "completed")
+        || loopPlus.reviewQueue.some((attempt) => attempt.subtaskId === segment.actorId && attempt.outcome === "completed" && attempt.detail?.trim() === report);
+      if (!completedAttempt) return;
+    } else if (participant.status !== "completed") {
+      return;
+    }
+    reports.set(index, participant.title.replace(/^子任务\s+(\d+)[：:]\s*/u, "$1：").trim() || participant.title);
+  });
+  return reports;
 }
 
 function renderInitialTaskPromptBubble(
@@ -2666,6 +2657,7 @@ function renderSegment(
   acceptanceTitlesByAnchor?: ReadonlyMap<string, readonly string[]>,
   isLoopPlus = false,
   parallelReviewedEventIds: ReadonlySet<string> = new Set(),
+  completedSubtaskTitle?: string,
 ): string {
   const parallelReviewedResult = isLoopPlus && segment.kind === "main-turn" && segment.heading === "验收结果"
     && isParallelReviewAcceptanceResult(segment.body, parallelReviewedEventIds);
@@ -2688,9 +2680,15 @@ function renderSegment(
     ? `<time class="tag" datetime="${escapeAttribute(timestamp)}">${formatBubbleTimestamp(timestamp)}</time>`
     : "";
   const anchorAttributes = acceptanceAnchor ? ` id="${escapeAttribute(acceptanceAnchor)}" tabindex="-1"` : "";
-  const body = acceptanceResult
+  const messageBody = acceptanceResult
     ? renderAcceptanceFeedbackBody(segment.body, strings, acceptanceEntryAnchors, acceptanceAnchor, disclosureIndex, acceptanceTitlesByAnchor)
     : renderMessageBody(segment.body, strings);
+  const body = completedSubtaskTitle
+    ? `<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="${escapeAttribute(segment.actorId ?? "")}">
+    <summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">${escapeHtml(completedSubtaskTitle)} 已完成</span></summary>
+    ${messageBody}
+  </details>`
+    : messageBody;
   return `<article class="message ${escapeAttribute(segment.kind)} ${layoutClass}${acceptanceResult ? " acceptance-result" : ""}${acceptanceAnchor ? " acceptance-anchor" : ""}"${anchorAttributes}>
     ${avatar}
     <section class="bubble">

@@ -4,6 +4,7 @@ import { CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../../loopplusclonereview";
 import { grokResponseText, responseText } from "../../extensionHost/loopPlusReviewProvider";
 import type { GrokReviewProvider } from "../../interactive/grokReviewProvider";
 import type { ProviderResponseDiagnostic } from "../../loopPlusReviewProviderReasons";
+import { isReviewRequestId } from "../../loopPlusReviewProviderReasons";
 
 const binding = { model: "requested-model", apiKey: "PRIVATE_SENTINEL_API_KEY", responseUrl: "https://fixture.invalid/v1/responses" };
 const prompt = "PRIVATE_SENTINEL_PROMPT";
@@ -205,6 +206,32 @@ test("preserves the upstream cause across JSON errors, flat and nested SSE error
     assert.equal(detail.incompleteReason, item.incomplete);
     assert.doesNotMatch(JSON.stringify(records), /PRIVATE_SENTINEL|constructor/u);
   }
+});
+
+test("records provider request correlation and classified message evidence without persisting provider prose", async t => {
+  const rawMessage = "upstream timeout after 30 seconds PRIVATE_SENTINEL";
+  const reply = new Response("data: " + JSON.stringify({ type: "error", code: "edge_timeout_4917", param: "PRIVATE_SENTINEL",
+    message: rawMessage }) + "\n\n", {
+    headers: { "content-type": "text/event-stream", "x-request-id": "req_0123456789abcdef0123456789abcdef" },
+  });
+  let requestHeaders: Headers | undefined;
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+    requestHeaders = new Headers(init?.headers);
+    return reply;
+  });
+  const diagnostics: ProviderResponseDiagnostic[] = [];
+  await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
+    (_reason, detail) => diagnostics.push(detail)));
+  assert.ok(isReviewRequestId(requestHeaders?.get("x-client-request-id")));
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].clientRequestId, requestHeaders!.get("x-client-request-id"));
+  assert.equal(diagnostics[0].providerRequestId, "req_0123456789abcdef0123456789abcdef");
+  assert.equal(diagnostics[0].providerMessageHint, "timeout");
+  assert.equal(diagnostics[0].providerErrorCode, "other");
+  assert.match(diagnostics[0].providerErrorSignature!, /^[a-f0-9]{16}$/u);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /PRIVATE_SENTINEL|upstream timeout/u);
+  assert.equal(isReviewRequestId("PRIVATE_SENTINEL"), false);
+  assert.equal(isReviewRequestId("req_0123456789abcdef0123456789abcdef"), true);
 });
 
 test("keeps the HTTP status when reading or cancelling the error body stalls", { timeout: 3000 }, async t => {

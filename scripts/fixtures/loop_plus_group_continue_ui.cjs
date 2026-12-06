@@ -360,6 +360,13 @@ function collectHostNotes(home, userData) {
   for (const file of files) {
     let text = "";
     try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
+    // Release gates inspect every plugin ERROR, independently of the bounded
+    // workbench excerpt. Protocol errors must not disappear from the summary.
+    if (file.startsWith(path.join(home, ".sinitek_cli", "logs") + path.sep)) {
+      for (const line of text.split("\n")) {
+        if (/\[ERROR\]/.test(line)) pluginErrors.push(line.replace(/\/Users\/[^ "']+/g, "<path>").slice(0, 400));
+      }
+    }
     if (text.length > 2_000_000) text = text.slice(-2_000_000);
     for (const line of boundedLines(text, /loop-group-chat-continue-|ERROR|Unhandled|EADDR|EINVAL|pageerror/i, 40)) {
       const compact = line.replace(/\/Users\/[^ "']+/g, "<path>").slice(0, 400);
@@ -938,7 +945,7 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake, evidenceDir }) {
   const readyDeadline = Date.now() + 70000;
   while (Date.now() < readyDeadline && !fs.existsSync(path.join(root, "host-ready.json"))) {
     if (report.exit) throw new Error(`VS Code exited before ready: ${JSON.stringify(report.exit)}`);
@@ -1233,6 +1240,28 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       groupWebviewTargets: targetsAfter.length,
     };
     report.webviewErrors = pageErrors(groupSession);
+    // The stub intentionally returns invalid text when released. Stop the real
+    // task first so draining the fixture cannot race into protocol correction.
+    if (evidenceDir) {
+      fs.mkdirSync(evidenceDir, { recursive: true });
+      const page = await attach(browser, await waitForTarget(port, target => target.type === "page" && target.url.includes("workbench"), 10000));
+      const { data } = await browser.send("Page.captureScreenshot", { format: "png" }, page.sessionId);
+      report.screenshot = path.join(evidenceDir, "group-continue-visible.png");
+      fs.writeFileSync(report.screenshot, Buffer.from(data, "base64"));
+    }
+    // During resumed admission the group can still show a disabled continue
+    // button; the active main conversation owns the in-flight CLI stop action.
+    const stopSidebar = await waitForTarget(port, item => item.type === "iframe" && item.url.includes("purpose=webviewView") && item.url.includes(extensionId), 15000);
+    const stopEvaluate = await bindFrame(browser, await attach(browser, stopSidebar));
+    report.shutdownStop = await stopEvaluate(`(() => {
+      const button = document.querySelector('#stopRun:not(:disabled)');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    assert.equal(report.shutdownStop, true, "active main conversation must expose stop");
+    await waitUntil(() => listTasks(home).some(item => item.id === task.id && item.status === "stopped"
+      && item.userStopSource === "ai-panel"), "committed main stop before releasing the stub", 15000);
     fs.writeFileSync(path.join(root, "release-continue"), "release\n");
     const settled = await waitForLedgerWriters(root);
     const finalLedger = settled.ledger || readFixtureLedger(root);
@@ -1591,7 +1620,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake, evidenceDir: options.evidenceDir });
     report.ok = true;
   } catch (error) {
     report.ok = false;

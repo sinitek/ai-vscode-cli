@@ -10452,6 +10452,63 @@ test("protocol rejections keep requesting correction beyond the old retry ceilin
   await run.done;
 });
 
+for (const phase of ["initial", "user"] as const) {
+  for (const action of ["stop", "dispose"] as const) {
+    test(`${action} during ${phase} records cancellation without a missing-response error`, async () => {
+      const env = harness();
+      const run = env.host.tryRun({ displayPrompt: "cancellation diagnostic" }, env.target, { schedulingMode: "event_driven" });
+      await flush();
+      if (phase === "user") {
+        env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("work", ["src/work.ts"])] }));
+        await flush();
+        env.host.submitUserMessage(run.taskId ?? "", "补充要求");
+        await flush();
+      }
+      const before = env.logs.filter((item) => item.event === "loop-plus-main-terminal").length;
+      assert.equal(env.mains.at(-1)?.request.kind, phase);
+      if (action === "stop") env.host.stopParent(run.taskId ?? "");
+      else env.host.dispose();
+      await run.done;
+      await flush();
+      assert.equal(env.logs.filter((item) => item.event === "loop-plus-main-terminal").length, before);
+      assert.deepEqual(env.logs.filter((item) => item.event === "loop-plus-main-cancelled")
+        .map((item) => item.payload), [{ requestPhase: phase }]);
+      assert.equal(env.logs.some((item) => item.event === "loop-plus-protocol-rejection"), false);
+    });
+  }
+}
+
+test("native confirmed cancellation is distinct from an unconfirmed null response", async () => {
+  const env = harness({ adaptMain: () => ({ promise: Promise.resolve(null), wasCancelled: () => true, abort: () => undefined }) });
+  const run = env.host.tryRun({ displayPrompt: "native cancellation" }, env.target, { schedulingMode: "event_driven" });
+  await run.done;
+  assert.equal(env.logs.filter((item) => item.event === "loop-plus-main-cancelled").length, 1);
+  assert.equal(env.logs.some((item) => item.event === "loop-plus-main-terminal"), false);
+
+  const missing = harness();
+  const missingRun = missing.host.tryRun({ displayPrompt: "missing terminal" }, missing.target, { schedulingMode: "event_driven" });
+  await flush();
+  missing.mains[0].resolve(null);
+  await missingRun.done;
+  const terminal = missing.logs.find((item) => item.event === "loop-plus-main-terminal")?.payload as { responseShape?: string; reasonCode?: string };
+  assert.equal(terminal.responseShape, "execution_failed");
+  assert.equal(terminal.reasonCode, "LOOP_PLUS_RUN_UNCONFIRMED");
+  assert.equal(missing.logs.some((item) => item.event === "loop-plus-main-cancelled"), false);
+});
+
+test("an execution failure racing a stop remains an error terminal", async () => {
+  const env = harness({ deferMainAbort: true });
+  const run = env.host.tryRun({ displayPrompt: "failure during stop" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  env.host.stopParent(run.taskId ?? "");
+  env.mains[0].reject(new Error("real execution failure"));
+  await run.done;
+  await flush();
+  assert.equal(env.logs.some((item) => item.event === "loop-plus-main-cancelled"), false);
+  const terminal = env.logs.find((item) => item.event === "loop-plus-main-terminal")?.payload as { responseShape?: string };
+  assert.equal(terminal.responseShape, "execution_failed");
+});
+
 test("empty and whitespace replies share one frozen batch and continue beyond the old retry ceiling", async () => {
   const env = harness();
   const secret = "SECRET_RESPONSE_BODY_do_not_log";

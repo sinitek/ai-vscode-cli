@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { mapLoopTaskStoreForStorage, normalizeLoopTaskRecord as mapLoopTaskRecord } from "../../loopTaskRecordMapper";
 
 // Isolate before importing modules that capture os.homedir() at load time.
 const originalHome = process.env.HOME;
@@ -81,6 +82,62 @@ function readPersistedTask(filePath: string, taskId: string): LoopTaskRecord {
   assert.ok(task);
   return task;
 }
+
+test("record mapper keeps strict validation and expiry policy behind the store facade", () => {
+  const sourceFile = path.join(testHome, "source.json");
+  const current = createTask({ id: "mapper-current", updatedAt: 180 });
+  const expired = createTask({ id: "mapper-expired", updatedAt: 1 });
+  const seenSourceFiles: Array<string | undefined> = [];
+  const dependencies = {
+    now: 200,
+    normalizeRecord(record: unknown, source?: string): LoopTaskRecord | null {
+      seenSourceFiles.push(source);
+      return record as LoopTaskRecord;
+    },
+    findInvalidDependsOnIndex: () => null,
+    isWithinRetention: (updatedAt: number, now: number) => updatedAt > now - 50,
+  };
+
+  assert.deepEqual(mapLoopTaskStoreForStorage({ tasks: [current, expired] }, { sourceFile }, dependencies).tasks.map(task => task.id), ["mapper-current"]);
+  assert.deepEqual(mapLoopTaskStoreForStorage({ tasks: [current, expired] }, { sourceFile, preserveExpired: true }, dependencies).tasks.map(task => task.id), ["mapper-current", "mapper-expired"]);
+  assert.deepEqual(seenSourceFiles, [sourceFile, sourceFile, sourceFile, sourceFile]);
+  assert.deepEqual(mapLoopTaskStoreForStorage(undefined, {}, dependencies), { tasks: [] });
+
+  const invalid = { subTasks: [{ id: "broken", dependsOn: null }] };
+  assert.throws(() => mapLoopTaskStoreForStorage({ tasks: [invalid] }, { throwOnError: true }, {
+    ...dependencies,
+    findInvalidDependsOnIndex: () => 0,
+  }), /subTasks\[0\]\.dependsOn/);
+  assert.throws(() => mapLoopTaskStoreForStorage({ tasks: [null] }, { throwOnError: true }, {
+    ...dependencies,
+    normalizeRecord: () => null,
+  }), /Invalid Loop task record/);
+});
+
+test("field mapper preserves legacy record decoding through the store facade", () => {
+  const sourceFile = path.join(testHome, "legacy-source.json");
+  const raw = {
+    ...createTask({ taskStoreFile: "", status: "sleeping" as LoopTaskRecord["status"] }),
+    subTasks: [{ id: "legacy-child", title: "Legacy child", status: "unknown", updatedAt: 100 }],
+    rounds: [{ round: 1, role: "subtask", status: "end", startedAt: 100, endedAt: 101 }],
+  };
+  const environment = {
+    workspaceKeyFallback: "no-workspace",
+    now: Date.now,
+    shouldUseSourceFile: (file: string) => !require("../../loopLegacyMigration").isLegacyLoopTaskStorePath(file,
+      path.join(testHome, ".sinitek_cli")) || fs.existsSync(path.join(testHome, ".sinitek_cli", "lobster-communications")),
+    buildTaskStoreFile: loopTaskStore.buildLoopTaskStoreFile,
+    getCommunicationPaths: loopTaskStore.getLoopCommunicationPaths,
+    readTaskTypeField: loopTaskStore.readLoopPlusTaskTypeField,
+    parseMaxRoundsValue: loopTaskStore.resolveLegacyLoopMaxRounds,
+  };
+  const mapped = mapLoopTaskRecord(raw, sourceFile, environment);
+  assert.deepEqual(mapped, loopTaskStore.normalizeLoopTaskRecord(raw, sourceFile));
+  assert.equal(mapped?.taskStoreFile, sourceFile);
+  assert.equal(mapped?.status, "needs-review");
+  assert.equal(mapped?.subTasks[0]?.status, "pending");
+  assert.equal(mapped?.rounds[0]?.endedAt, 101);
+});
 
 test("round-trips only a known Loop+ interruption phase and reason", () => {
   const directory = fs.mkdtempSync(path.join(testHome, "loop-interruption-store-"));

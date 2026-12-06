@@ -145,8 +145,14 @@ test("README 与功能清单已把 Kimi Code 计入 CLI 与 skills 目标", () =
   const readme = readProjectFile("README.md");
   assert.match(readme, /Kimi Code/);
   const capabilities = readProjectFile(".ch/docs/product-specs/sinitek-cli-plugin-capabilities.md");
-  assert.match(capabilities, /Kimi Code、ZCode 七个全局 skills 目录/);
-  assert.match(capabilities, /docs\/kimi-code-guide\.md/);
+  assert.match(capabilities, /FEATURE_INVENTORY\.md/);
+  const inventory = readProjectFile(".ch/docs/product-specs/FEATURE_INVENTORY.md");
+  const skillsRow = inventory.split("\n").find((line) => line.startsWith("| 配置 / 配置中心 | LobeHub Skills 市场 |"));
+  assert.ok(skillsRow);
+  assert.match(skillsRow, /Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 七个目标/);
+  assert.match(skillsRow, /全局 skills 目录/);
+  assert.match(capabilities, /Kimi Code/);
+  assert.match(inventory, /docs\/kimi-code-guide\.md/);
 
   const featureList = readProjectFile("docs/插件功能清单.md");
   assert.match(featureList, /kimi-code/);
@@ -187,11 +193,14 @@ test("插件安装常量与文档写的 npm 命令保持一致", () => {
 
 test("Kimi Code 范围文档把窗口来源与能力声明写成已验证事实", () => {
   const runtimeReference = readProjectFile(".ch/docs/references/cli-runtime-reference.md");
-  const kimiSection = runtimeReference.slice(runtimeReference.indexOf("### Kimi Code"));
-  const section = kimiSection.slice(0, kimiSection.indexOf("### Gemini"));
+  const kimiStart = runtimeReference.indexOf("### Kimi Code");
+  assert.ok(kimiStart >= 0);
+  const navigation = runtimeReference.slice(kimiStart).split(/\n## /)[0];
+  assert.match(navigation, /\(kimi-code-official-reference\.md\)/);
+  const section = readProjectFile(".ch/docs/references/kimi-code-official-reference.md");
 
   assert.match(section, /session\/compact/);
-  assert.match(section, /命令广告已有 compact/);
+  assert.match(section, /命令广告包含 `compact`/);
   assert.match(section, /全局执行后自动压缩/);
   assert.doesNotMatch(section, /不接线成可确认的按钮|面板不显示「压缩上下文」/);
   assert.match(section, /max_context_size/);

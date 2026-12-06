@@ -6,7 +6,7 @@ import { performance } from "node:perf_hooks";
 import { exceptionDiagnostic } from "./loopPlusReviewProvider";
 import type { BindingTiming } from "../interactive/codexReviewBindingTrace";
 import type { ReceiptFieldProblem } from "./loopPlusReviewReceiptFields";
-import { incompleteReasons, isReviewErrorOrigin, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
+import { incompleteReasons, isReviewErrorOrigin, isReviewRequestId, providerErrorCodes, providerErrorParams, providerErrorTypes, providerMessageHints, providerNetworkCodes,
   reviewProviderReasonLabels, type ProviderResponseDiagnostic, type ReviewProviderReason } from "../loopPlusReviewProviderReasons";
 import { cloneReviewDefinitions, receiptValidationReasons, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_SESSION_MAX } from "../loopplusclonereview";
 
@@ -232,6 +232,11 @@ function sanitizeProviderDiagnostic(value: ProviderResponseDiagnostic): Provider
     ...(value.providerErrorType && providerErrorTypes.includes(value.providerErrorType) ? { providerErrorType: value.providerErrorType } : {}),
     ...(value.providerErrorCode && providerErrorCodes.includes(value.providerErrorCode) ? { providerErrorCode: value.providerErrorCode } : {}),
     ...(value.providerErrorParam && providerErrorParams.includes(value.providerErrorParam) ? { providerErrorParam: value.providerErrorParam } : {}),
+    ...(value.providerMessageHint && providerMessageHints.includes(value.providerMessageHint) ? { providerMessageHint: value.providerMessageHint } : {}),
+    ...(typeof value.providerErrorSignature === "string" && /^[a-f0-9]{16}$/u.test(value.providerErrorSignature)
+      ? { providerErrorSignature: value.providerErrorSignature } : {}),
+    ...(isReviewRequestId(value.clientRequestId) ? { clientRequestId: value.clientRequestId } : {}),
+    ...(isReviewRequestId(value.providerRequestId) ? { providerRequestId: value.providerRequestId } : {}),
     ...(value.incompleteReason && incompleteReasons.includes(value.incompleteReason) ? { incompleteReason: value.incompleteReason } : {}),
     ...(safeCount(value.providerCall) === undefined ? {} : { providerCall: safeCount(value.providerCall) }),
   });

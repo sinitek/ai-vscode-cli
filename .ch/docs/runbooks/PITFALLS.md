@@ -19,6 +19,7 @@
 ## Loop+ 并行验收回执解析失败
 
 - 按任务的 `taskRef` 和本次 `batch` 查 `loop-plus-clone-review-transport` 与 `loop-plus-clone-review-receipt`。前者的 `provider-json-invalid` 指向供应商响应封装或 SSE 帧，查看 `providerDiagnostic.protocol`、`field` 和 `providerCall`。后者的 `receipt-json` 指向 reviewer 已返回的回执文本，查看 `receiptFormat.code` 和可定位的行列。字段校验失败查看 `receiptField`。
+- HTTP 200 加 `provider-stream-failed` 且 `field=event.type` 表示响应流本身送达了失败终态，不能归因为验收超时；对照 `elapsedMs` 和同批 `reviewer-started`、`verified`。Codex 记录 `clientRequestId` 和受白名单校验的 `providerRequestId`，以供应商 request ID 查询上游细节。未知错误比较 `providerErrorSignature`，并查看不含正文的 `providerMessageHint`。旧日志可能把未识别错误类型和错误码写作 `other`，也没有 request ID；不能从它们还原供应商自由文本。不要在常规日志持久化原始 SSE 或错误正文。
 - 按同一 `eventRef` 查首次格式或字段错误。细则的 `receiptFieldProblem` 区分缺字段、无效判定和缺依据。新版只有原 reviewer 实际补正后仍失败才记 `receipt-repair-exhausted` 和 `repairAttempt=1`。旧版的 `repairAttempt=0` 表示在首次答复即转主审。对照同槽 `verified.slotItems`、主任务 `reports-read.count` 与各 attempt 的 `parallelReviewed` 可确认哪些报告已经提交。旧日志只记录 `receipt-json` 时，无法还原具体出错字符。[协议与安装包复验](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
 
 - 同一线程重连后新批次在 `freeze` 立即失败、`startedSlots=0` 时，按批次检查 `permit-binding-changed`、重新签发、`reviewer-started` 和 `verified`。旧版在此只报 `identity-mismatch`。若 reviewer 已启动，再排查回执和证据读取；这两条路径的修复点不同。

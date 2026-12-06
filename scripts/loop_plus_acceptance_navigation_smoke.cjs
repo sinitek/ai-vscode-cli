@@ -6,14 +6,16 @@ const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
 const output = path.resolve(root, process.env.LOOP_PLUS_UI_EVIDENCE || ".tmp/loop-plus-acceptance-navigation");
-const compiled = path.join(root, "dist");
+const compiled = path.resolve(root, process.env.LOOP_PLUS_BUILD_DIR || "dist");
 const playwrightPath = process.env.PLAYWRIGHT_MODULE || "/tmp/zq-playwright-smoke/node_modules/playwright";
 const { chromium } = require(playwrightPath);
 require(path.join(compiled, "test/vscodeMock.js")).installVscodeMock();
 const { buildLoopGroupChatPanelHtml, buildLoopGroupChatPanelContentPatch } = require(path.join(compiled, "webview/loopGroupChatPanel.js"));
 const { appendLoopGroupChatAcceptanceTime } = require(path.join(compiled, "loopGroupChatAcceptance.js"));
 const { buildLoopPlusAcceptanceFeedbackSection, LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } = require(path.join(compiled, "loopPlusAcceptancePlan.js"));
-const { buildLoopPlusFinishEventId } = require(path.join(compiled, "loopPlusScheduler.js"));
+const { buildLoopPlusFinishEventId, createLoopPlusScheduler } = require(path.join(compiled, "loopPlusScheduler.js"));
+const { projectLoopPlusPanel } = require(path.join(compiled, "loopPlusPanelProjection.js"));
+const { buildLoopSubtaskJoinedChatSection, buildLoopSubtaskFinishedChatSection } = require(path.join(compiled, "loopGroupChat.js"));
 
 const viewport = { width: 280, height: 640 };
 const title = "同名交付";
@@ -27,6 +29,7 @@ const initialB = { member: memberB, attemptId: "b-1", acceptance: "passed", mark
   timestamp: new Date(2026, 10, 20, 9, 4, 5), displayTime: "2026-11-20 09:04:05" };
 const retryA = { member: memberA, attemptId: "a-2", acceptance: "passed", marker: "甲的复验：修复后边界通过",
   timestamp: new Date(2026, 10, 20, 10, 6, 7), displayTime: "2026-11-20 10:06:07" };
+const completionReport = "窄宽与宽宽视图中的完整子任务交付报告。";
 const theme = {
   "font-family": "Arial, sans-serif", "font-size": "13px", "editor-background": "#ffffff", "editor-foreground": "#202020",
   foreground: "#202020", descriptionForeground: "#555555", "sideBar-background": "#f3f3f3", "widget-border": "#aaaaaa",
@@ -77,6 +80,7 @@ function state(reviews, chatMarkdown) {
       ...[memberA, memberB].map((member, index) => ({
         ...member, title: "子任务 " + (index + 1) + "：" + title, role: "subtask",
         status: "acceptance_" + latest.get(member.id).acceptance,
+        ...(member.id === memberA.id ? { summary: completionReport } : {}),
       })),
     ] }],
     messageLimit,
@@ -87,6 +91,86 @@ function state(reviews, chatMarkdown) {
 const writeJson = (name, value) => fs.writeFileSync(path.join(output, name), `${JSON.stringify(value, null, 2)}\n`);
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
 
+function completionLifecycleFixture(mode, css) {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  scheduler.dispatch(["member-a", "member-b"].map((subtaskId) => ({ subtaskId, attemptId: `${subtaskId}-1`, writeFiles: [subtaskId] })));
+  const section = ({ heading, body }) => `## ${heading}\n${body}\n\n`;
+  const joined = (id, marker) => section(buildLoopSubtaskJoinedChatSection({
+    subtaskId: id, title: "子任务 1：同名交付", round: 1, communicationFile: `/fixture/${marker}.md`, timestamp: "2026-12-07T00:00:00Z",
+  }));
+  const report = "完整完成报告：第一行。\n\n第二段保留全文。";
+  const transcript = joined("member-a", "甲派发") + joined("member-b", "乙派发");
+  const makeState = (completed, chatMarkdown) => ({
+    task: { id: `completion-${mode}`, cli: "codex", status: "running", rootPrompt: "验证任务完成前后的派发气泡。",
+      taskStoreFile: "/fixture/task.json", mainCommunicationFile: "/fixture/main.md", currentRound: 1, updatedAt: 1,
+      canSupplement: true, canContinue: false, canStop: true },
+    ...(mode === "loop-plus" ? { loopPlus: projectLoopPlusPanel({ schedulingMode: "event_driven", status: "running", loopPlus: scheduler.snapshot() }) } : {}),
+    rounds: [{ key: "main-sub", loopRound: 1, status: "running", startedAt: 1, participants: [
+      { id: "main", title: "主任务", role: "main", status: "idle" },
+      { id: "member-a", title: "子任务 1：同名交付", role: "subtask", status: completed ? "completed" : "running", ...(completed ? { summary: report } : {}) },
+      { id: "member-b", title: "子任务 1：同名交付", role: "subtask", status: "running" },
+    ] }], messageLimit: 100, chatMarkdown,
+  });
+  const before = makeState(false, transcript);
+  scheduler.finish({ subtaskId: "member-a", attemptId: "member-a-1", outcome: "completed", detail: report });
+  const after = makeState(true, transcript + section(buildLoopSubtaskFinishedChatSection({
+    subtaskId: "member-a", title: "子任务 1：同名交付", runStatus: "end", assistantContent: report,
+  })));
+  const bubbleWindow = { start: 0 };
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, before, undefined, 1, bubbleWindow, { nonce: `completion-${mode}` })
+    .replace("<head>", `<head><style>:root{${css}}</style>`);
+  return { mode, html, patch: buildLoopGroupChatPanelContentPatch(after, 2, bubbleWindow) };
+}
+
+async function verifyCompletionLifecycle(browser, baseUrl, fixtures, errors, results) {
+  for (const fixture of fixtures) {
+    for (const width of [280, 1080]) {
+      const page = await browser.newPage({ viewport: { width, height: 760 }, colorScheme: "light", reducedMotion: "reduce" });
+      page.on("pageerror", error => errors.page.push(error.message));
+      page.on("console", message => { if (message.type() === "error") errors.console.push(message.text()); });
+      page.on("response", response => { if (response.status() >= 400) errors.http.push(`${response.status()} ${response.url()}`); });
+      page.on("requestfailed", request => errors.requestFailed.push(`${request.url()} ${request.failure()?.errorText}`));
+      try {
+        await page.addInitScript(() => { window.acquireVsCodeApi = () => ({ getState: () => ({}), setState: () => {}, postMessage: () => {} }); });
+        await page.goto(`${baseUrl}/completion-${fixture.mode}`);
+        await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
+        const timeline = page.locator("#timelineSlot");
+        const dispatches = timeline.locator("article.subtask-joined");
+        assert.equal(await dispatches.count(), 2);
+        assert.equal(await dispatches.filter({ hasText: "甲派发" }).count(), 1);
+        assert.equal(await dispatches.filter({ hasText: "乙派发" }).count(), 1);
+        assert.equal(await timeline.locator("details[data-completion-disclosure]").count(), 0);
+        await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-before.png`) });
+        await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), fixture.patch);
+        const details = timeline.locator('details[data-completion-disclosure="member-a"]');
+        await details.waitFor();
+        assert.equal(await dispatches.count(), 1);
+        assert.equal(await dispatches.filter({ hasText: "甲派发" }).count(), 0);
+        assert.equal(await dispatches.filter({ hasText: "乙派发" }).count(), 1);
+        assert.equal(await details.evaluate(element => element.open), false);
+        const summary = details.locator("summary");
+        assert.equal((await summary.innerText()).trim(), "1：同名交付 已完成");
+        assert.ok(await summary.evaluate(element => element.clientWidth > 0 && element.scrollWidth <= element.clientWidth));
+        await summary.focus();
+        assert.ok(await summary.evaluate(element => document.activeElement === element && element.matches(":focus-visible")));
+        await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-collapsed.png`) });
+        await page.keyboard.press("Enter");
+        assert.equal(await details.evaluate(element => element.open), true);
+        assert.match(await details.innerText(), /完整完成报告：第一行。/u);
+        assert.match(await details.innerText(), /第二段保留全文。/u);
+        await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-expanded.png`) });
+        await page.keyboard.press("Enter");
+        assert.equal(await details.evaluate(element => element.open), false);
+        results.push({ mode: fixture.mode, width, beforeDispatches: 2, afterDispatches: 1,
+          completedDispatchRemoved: true, otherSameTitleDispatchPreserved: true, defaultCollapsed: true,
+          summaryFits: true, fullReportReadable: true, keyboardToggleAndFocus: true });
+      } finally {
+        await page.close();
+      }
+    }
+  }
+}
+
 async function main() {
   fs.mkdirSync(output, { recursive: true });
   const errors = { page: [], console: [], http: [], requestFailed: [] };
@@ -94,11 +178,13 @@ async function main() {
     historyCount: [initialHistoryCount, retryHistoryCount], phases: [], jumps: [], errors, outcome: "failed" };
   let browser, server, page;
   try {
-    const initialTranscript = feedback(initialA) + feedback(initialB) + history("初验历史", initialHistoryCount);
+    const initialTranscript = feedback(initialA) + feedback(initialB) + history("初验历史", initialHistoryCount)
+      + `## 子任务发言：【子任务 1：${title}】\n- 成员 ID：${memberA.id}\n\n${completionReport}\n\n`;
     const initial = state([initialA, initialB], initialTranscript);
     const retry = state([initialA, initialB, retryA], initialTranscript + feedback(retryA) + history("复验历史", retryHistoryCount));
     const bubbleWindow = { start: 0 };
     const css = Object.entries(theme).map(([key, value]) => `--vscode-${key}:${value}`).join(";");
+    const completionFixtures = ["classic", "loop-plus"].map(mode => completionLifecycleFixture(mode, css));
     const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initial, undefined, 1, bubbleWindow, { nonce: "fixture-loop-plus-navigation" })
       .replace("<head>", `<head><style>:root{${css}}</style>`);
     const initialWindowStart = bubbleWindow.start;
@@ -135,8 +221,9 @@ async function main() {
     });
     server = http.createServer((request, response) => {
       if (request.url === "/favicon.ico") return response.writeHead(204).end();
-      if (request.url !== "/") return response.writeHead(404).end();
-      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(html);
+      const fixture = completionFixtures.find(fixture => request.url === `/completion-${fixture.mode}`);
+      if (request.url !== "/" && !fixture) return response.writeHead(404).end();
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(fixture?.html || html);
     });
     await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -147,6 +234,7 @@ async function main() {
     result.environment = environment;
 
     const timeline = page.locator("main #timelineSlot");
+    const completion = timeline.locator('details[data-completion-disclosure="member-a"]');
     const anchors = timeline.locator("article.acceptance-anchor");
     const drawer = page.locator("#panelSidebar");
     const toggle = page.locator("#sidebarToggle");
@@ -272,6 +360,40 @@ async function main() {
     };
 
     await assertDrawer(false);
+    assert.equal(await completion.count(), 1, "completed report disclosure is rendered");
+    assert.equal(await completion.evaluate((element) => element.open), false, "completed report is collapsed by default");
+    const completionSummary = completion.locator("summary");
+    assert.equal((await completionSummary.innerText()).trim(), "1：同名交付 已完成");
+    const completionNarrow = await completionSummary.evaluate((element) => ({
+      clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+      wraps: getComputedStyle(element).overflowWrap === "anywhere",
+    }));
+    assert.ok(completionNarrow.clientWidth > 0 && completionNarrow.scrollWidth <= completionNarrow.clientWidth,
+      "completion summary remains readable without horizontal overflow at 280px");
+    result.completionDisclosure = { defaultOpen: false, summary: await completionSummary.innerText(), focusVisible: false,
+      narrow: completionNarrow, viewports: [viewport.width, 1080], bodyVisibleWhenExpanded: true };
+    assert.ok(!(await completion.innerText()).includes(completionReport), "collapsed summary does not repeat the report body");
+    await completionSummary.focus();
+    assert.equal(await completionSummary.evaluate((element) => document.activeElement === element), true, "native summary receives keyboard focus");
+    const focusVisible = await completionSummary.evaluate((element) => element.matches(":focus-visible"));
+    assert.ok(focusVisible, "keyboard focus has a visible focus state");
+    await page.keyboard.press("Enter");
+    assert.equal(await completion.evaluate((element) => element.open), true, "Enter expands completed report");
+    assert.ok((await completion.innerText()).includes(completionReport), "expanded disclosure retains full report");
+    await page.keyboard.press("Enter");
+    assert.equal(await completion.evaluate((element) => element.open), false, "Enter collapses completed report");
+    result.completionDisclosure.focusVisible = focusVisible;
+    await screenshot("completion-collapsed-narrow");
+    await page.setViewportSize({ width: 1080, height: 760 });
+    await completion.scrollIntoViewIfNeeded();
+    const completionWide = await completion.locator("summary").evaluate((element) => {
+      return { clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+        wraps: getComputedStyle(element).overflowWrap === "anywhere" };
+    });
+    assert.ok(completionWide.clientWidth > 0 && completionWide.scrollWidth <= completionWide.clientWidth,
+      "completion summary remains readable without horizontal overflow at 1080px");
+    result.completionDisclosure.wide = completionWide;
+    await page.setViewportSize(viewport);
     await assertTrimmed("initial", ["初验历史消息-1。"], `初验历史消息-${initialHistoryCount}。`, [initialA, initialB]);
     await timeline.locator("details[data-acceptance-disclosure]").first().scrollIntoViewIfNeeded();
     await screenshot("initial-collapsed");
@@ -314,6 +436,8 @@ async function main() {
     result.backgroundRefreshCount = result.hostMessages.filter(isBackgroundRefresh).length;
     assert.deepEqual(result.hostMessages.filter((entry) => !isBackgroundRefresh(entry)).map(({ message }) => message),
       [{ type: "loopGroupChatChat:domReady", generation: 1 }], "only initial handshake; drawer, patch and acceptance navigation send no host action");
+    result.completionLifecycle = [];
+    await verifyCompletionLifecycle(browser, `http://127.0.0.1:${server.address().port}`, completionFixtures, errors, result.completionLifecycle);
     assert.equal(Object.values(errors).flat().length, 0, JSON.stringify(errors));
     result.outcome = "passed";
   } catch (error) {
@@ -329,7 +453,7 @@ async function main() {
     await browser?.close();
     if (server) await new Promise((resolve) => server.close(resolve));
   }
-  console.log(`PASS 280px / 1080px Loop+ acceptance display and navigation: ${result.jumps.length} jumps, no browser errors; ${output}`);
+  console.log(`PASS 280px / 1080px Loop+ acceptance navigation and completion disclosure: ${result.jumps.length} jumps, keyboard disclosure passed, no browser errors; ${output}`);
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -37,15 +37,24 @@ export const reviewProviderReasonLabels = {
 export type ReviewProviderReason = keyof typeof reviewProviderReasonLabels;
 
 export const providerErrorTypes = ["invalid_request_error", "authentication_error", "permission_error", "rate_limit_error",
-  "server_error", "not_found_error", "model_error", "insufficient_quota", "other"] as const;
+  "server_error", "not_found_error", "model_error", "insufficient_quota", "upstream_error", "api_error",
+  "overloaded_error", "gateway_error", "timeout_error", "other"] as const;
 export const providerErrorCodes = ["invalid_api_key", "model_not_found", "invalid_model", "unsupported_parameter", "unsupported_value",
   "rate_limit_exceeded", "insufficient_quota", "billing_hard_limit_reached", "context_length_exceeded", "invalid_request_error",
   "authentication_error", "permission_denied", "not_found", "server_error", "service_unavailable", "too_many_requests",
-  "invalid_json", "invalid_type", "missing_required_parameter", "other"] as const;
+  "invalid_json", "invalid_type", "missing_required_parameter", "upstream_error", "stream_error", "internal_server_error",
+  "upstream_timeout", "gateway_timeout", "request_timeout", "server_overloaded", "other"] as const;
 export const providerErrorParams = ["model", "input", "reasoning.effort", "max_output_tokens", "service_tier", "stream",
   "messages", "reasoning_effort", "max_tokens", "max_completion_tokens", "thinking", "output_config.effort",
   "store", "temperature", "top_p", "tools", "tool_choice", "wire_api", "other"] as const;
 export const incompleteReasons = ["max_output_tokens", "content_filter", "other"] as const;
+export const providerMessageHints = ["timeout", "connection-interrupted", "overloaded", "rate-limit", "quota",
+  "output-limit", "context-limit", "content-filter", "unrecognized"] as const;
+
+/** Request IDs may come from an arbitrary relay. Accept only UUIDs and conventional hex identifiers. */
+export function isReviewRequestId(value: unknown): value is string {
+  return typeof value === "string" && /^(?:req[-_])?(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/iu.test(value);
+}
 export const providerNetworkCodes = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNRESET", "EPIPE",
   "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET", "CERT_HAS_EXPIRED",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "DEPTH_ZERO_SELF_SIGNED_CERT", "unknown"] as const;
@@ -82,6 +91,10 @@ export type ProviderResponseDiagnostic = Readonly<{
   providerErrorType?: typeof providerErrorTypes[number];
   providerErrorCode?: typeof providerErrorCodes[number];
   providerErrorParam?: typeof providerErrorParams[number];
+  providerMessageHint?: typeof providerMessageHints[number];
+  providerErrorSignature?: string;
+  clientRequestId?: string;
+  providerRequestId?: string;
   incompleteReason?: typeof incompleteReasons[number];
   providerCall?: number;
 }>;

@@ -1,7 +1,8 @@
+import { createHash, randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 import type { GrokReviewProvider } from "../interactive/grokReviewProvider";
 import { CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../loopplusclonereview";
-import { incompleteReasons, isReviewErrorOrigin, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
+import { incompleteReasons, isReviewErrorOrigin, isReviewRequestId, providerErrorCodes, providerErrorParams, providerErrorTypes, providerNetworkCodes,
   type ProviderResponseDiagnostic, type ReviewProviderReason } from "../loopPlusReviewProviderReasons";
 
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
@@ -87,16 +88,36 @@ function statusFailure(status: number): ReviewProviderReason {
   return "provider-request-failed";
 }
 
-type ErrorBody = Readonly<Pick<ProviderResponseDiagnostic, "errorBodyState" | "providerErrorType" | "providerErrorCode" | "providerErrorParam">>;
+type ErrorBody = Readonly<Pick<ProviderResponseDiagnostic, "errorBodyState" | "providerErrorType" | "providerErrorCode" | "providerErrorParam"
+  | "providerMessageHint" | "providerErrorSignature">>;
 
 function knownValue<T extends string>(value: unknown, allowed: readonly T[]): T | "other" | undefined {
   return typeof value === "string" ? allowed.find(item => item === value) ?? "other" : undefined;
 }
 
+// A provider's wording is evidence for investigation only. Never echo it or use it to settle the review.
+const messageHints: ReadonlyArray<readonly [RegExp, NonNullable<ErrorBody["providerMessageHint"]>]> = [
+  [/\b(?:timed? out|timeout|deadline exceeded)\b|超时/iu, "timeout"],
+  [/\b(?:max_output_tokens|max_tokens|output token limit)\b/iu, "output-limit"],
+  [/\b(?:context_length_exceeded|context length|context window)\b/iu, "context-limit"],
+  [/\b(?:content_filter|content filter(?:ed|ing)?)\b/iu, "content-filter"],
+  [/\b(?:rate.limit(?:ed|_exceeded)?|too many requests)\b|限流/iu, "rate-limit"],
+  [/\b(?:insufficient_quota|quota exceeded|exceeded your current quota)\b|额度不足/iu, "quota"],
+  [/\b(?:overloaded|over capacity)\b|过载/iu, "overloaded"],
+  [/\b(?:stream disconnected|connection (?:reset|closed)|unexpected EOF|ECONNRESET)\b|连接中断/iu, "connection-interrupted"],
+];
+
 function providerErrorFields(error: unknown): ErrorBody {
   if (!isRecord(error)) return {};
-  return { errorBodyState: "parsed", providerErrorType: knownValue(error.type, providerErrorTypes),
-    providerErrorCode: knownValue(error.code, providerErrorCodes), providerErrorParam: knownValue(error.param, providerErrorParams) };
+  const type = knownValue(error.type, providerErrorTypes);
+  const code = knownValue(error.code, providerErrorCodes);
+  const message = typeof error.message === "string" ? error.message.slice(0, 4096) : "";
+  const providerMessageHint = message ? messageHints.find(([pattern]) => pattern.test(message))?.[1] ?? "unrecognized" : undefined;
+  const providerErrorSignature = type === "other" || code === "other"
+    ? createHash("sha256").update(JSON.stringify([typeof error.type === "string" ? error.type : null,
+      typeof error.code === "string" ? error.code : null])).digest("hex").slice(0, 16) : undefined;
+  return { errorBodyState: "parsed", providerErrorType: type, providerErrorCode: code,
+    providerErrorParam: knownValue(error.param, providerErrorParams), providerMessageHint, providerErrorSignature };
 }
 
 async function readHttpErrorBody(response: Response): Promise<ErrorBody> {
@@ -227,7 +248,8 @@ function responseDetail(protocol: ProviderResponseDiagnostic["protocol"], phase:
 
 function withResponseMetadata(response: Response, report?: ReportProviderDiagnostic): ReportProviderDiagnostic | undefined {
   if (!report) return;
-  const metadata = { status: response.status, contentType: contentType(response) };
+  const providerRequestId = [response.headers.get("x-request-id"), response.headers.get("request-id")].find(isReviewRequestId);
+  const metadata = { status: response.status, contentType: contentType(response), ...(providerRequestId ? { providerRequestId } : {}) };
   return (reason, detail) => report(reason, { ...metadata, ...detail });
 }
 
@@ -337,7 +359,7 @@ async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>, rep
           const response = isRecord(event.response) ? event.response : undefined;
           // A Responses error event carries code and param directly. Some relays nest the error.
           const error = providerErrorFields(event.error ?? response?.error
-            ?? (event.type === "error" ? { code: event.code, param: event.param } : undefined));
+            ?? (event.type === "error" ? { code: event.code, param: event.param, message: event.message } : undefined));
           const reason = incomplete ? "provider-incomplete" : providerErrorFailure(error, "provider-stream-failed");
           fail(reason, report, detail("event.type", "response.completed", event.type, { ...error, ...incompleteResponseFields(response) }));
         }
@@ -516,10 +538,13 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
     return response.text;
   }
 
+  const clientRequestId = randomUUID();
+  const reportRequest: ReportProviderDiagnostic | undefined = reportDiagnostic
+    ? (reason, detail) => reportDiagnostic(reason, { ...detail, clientRequestId }) : undefined;
   const response = await fetch(binding.responseUrl ?? RESPONSE_URL, {
     method: "POST", redirect: "error", signal,
     headers: {
-      Authorization: `Bearer ${binding.apiKey}`, "Content-Type": "application/json",
+      Authorization: `Bearer ${binding.apiKey}`, "Content-Type": "application/json", "X-Client-Request-Id": clientRequestId,
       ...(binding.project ? { "OpenAI-Project": binding.project } : {}),
       ...(binding.organization ? { "OpenAI-Organization": binding.organization } : {}),
     },
@@ -528,21 +553,21 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
       tools: [], tool_choice: "none", store: false, stream: true,
       reasoning: { effort }, max_output_tokens: reviewOutputTokens(reportCount), ...(binding.serviceTier ? { service_tier: binding.serviceTier } : {}) }),
   }).catch(error => {
-    if (!signal.aborted) safeReport(reportDiagnostic, "provider-network-failed",
+    if (!signal.aborted) safeReport(reportRequest, "provider-network-failed",
       responseDetail("responses", "network", "fetch", "provider response",
         "request rejected", { ...exceptionDiagnostic(error), networkErrorCode: networkErrorCode(error) }));
     throw error;
   });
+  const reportResponse = withResponseMetadata(response, reportRequest);
   if (!response.ok) {
-    return reportHttpFailure(response, "responses", reportDiagnostic);
+    return reportHttpFailure(response, "responses", reportResponse);
   }
   if (!response.body) {
-    return fail("provider-body-missing", reportDiagnostic,
+    return fail("provider-body-missing", reportResponse,
       responseDetail("responses", "http", "response.body", "readable response body", "missing",
         { status: response.status, contentType: contentType(response) }));
   }
   const media = contentType(response);
-  const reportResponse = withResponseMetadata(response, reportDiagnostic);
   if (media === "text/event-stream") {
     const result = await readCompletedResponseEvent(bodyChunks(response, signal, reportResponse, "responses-sse"),
       reportResponse, "responses-sse");
@@ -574,10 +599,10 @@ export async function grokResponseText(provider: GrokReviewProvider,
         { ...exceptionDiagnostic(error), networkErrorCode: networkErrorCode(error) }));
     throw error;
   });
-  if (!response.ok) {
-    return reportHttpFailure(response, protocol, reportDiagnostic);
-  }
   const report = withResponseMetadata(response, reportDiagnostic);
+  if (!response.ok) {
+    return reportHttpFailure(response, protocol, report);
+  }
   const raw = await readProviderBody(response, protocol, report, signal);
   const result = parseJson(raw, protocol, report, "parse", "response.body", response.status);
   if (!isRecord(result)) {

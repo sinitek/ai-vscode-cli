@@ -917,7 +917,7 @@ test("the main watchdog restores the native session before parallel review of an
   assert.doesNotMatch(review.modelPrompt, dispatchWindow);
 });
 
-test("unavailable provider probes retry three times at one-second intervals before bounded ordinary fallback", async (context) => {
+test("unavailable provider probes retry once after one second before bounded ordinary fallback", async (context) => {
   let probes = 0;
   const env = await hostFixture("verified", {
     nativePermit: { ref: "review-permit", reason: "permit-missing", issue: async () => "permit-issued" },
@@ -932,21 +932,21 @@ test("unavailable provider probes retry three times at one-second intervals befo
   const waits = context.mock.method(timers, "setTimeout", async () => undefined);
   await authorizeReview(env);
   await until(() => env.mainCalls.length === 2, "binding fallback");
-  assert.deepEqual(waits.mock.calls.map(call => call.arguments[0]), [1_000, 1_000, 1_000]);
-  assert.equal(probes, 4);
+  assert.deepEqual(waits.mock.calls.map(call => call.arguments[0]), [1_000]);
+  assert.equal(probes, 2);
   assert.deepEqual(env.diagnosticRecords.filter(r => r.reason === "binding-retry-requested")
-    .map(r => [r.phase, r.probeRetry, r.count]), [["admission", 1, 5], ["admission", 2, 5], ["admission", 3, 5]]);
+    .map(r => [r.phase, r.probeRetry, r.count]), [["admission", 1, 5]]);
   assert.match(env.mainCalls[1].request.modelPrompt, /provider-unavailable/u);
   assert.deepEqual(env.mainCalls[1].request.reviewEventIds, env.eventIds.slice(0, 4));
   assert.equal(env.reviewers.length, 0);
 });
 
-test("start and confirmation share three retries without relaunching a verified reviewer", async t => {
+test("confirmation falls back when startup has spent the shared retry", async t => {
   let probes = 0;
   const env = await hostFixture("verified", { completedIds: ["one"], deliveriesOnly: true,
     finalReports: true, policyVerdict: () => "pass",
     awaitRouteVerification: async (_owner, report) => {
-      if ([2, 5].includes(++probes)) return true;
+      if (++probes === 2) return true;
       report?.("binding-refresh-timeout");
       return false;
     },
@@ -954,11 +954,13 @@ test("start and confirmation share three retries without relaunching a verified 
   t.after(env.stop);
   await authorizeReview(env);
   env.responses.resolve();
-  await until(() => env.state().seenAttempts[0]?.parallelReviewed === true, "parallel verdict after the final retry", 5_000);
-  assert.equal(probes, 5);
+  await until(() => env.mainCalls.length === 2, "ordinary fallback after failed confirmation", 5_000);
+  assert.equal(probes, 3);
   assert.equal(env.reviewers.length, 1);
+  assert.deepEqual(env.mainCalls[1].request.reviewEventIds, env.eventIds);
+  assert.match(env.mainCalls[1].request.modelPrompt, /binding-refresh-timeout/u);
   assert.deepEqual(env.diagnosticRecords.filter(r => r.probeRetry).map(r => [r.phase, r.probeRetry]),
-    [["start", 1], ["confirm", 2], ["confirm", 3]]);
+    [["start", 1]]);
 });
 
 test("stopping during the retry interval cancels the next probe and fork", async t => {
