@@ -180,7 +180,7 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
   await t.test("checks punctuated paths and truncated FIFO reports in one native Grok request", async child => {
     await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7");
   });
-  await t.test("one Grok fork corrects the missing scope criterion and settles both FIFO reports", async child => {
+  await t.test("one Grok fork corrects the missing delivery criterion and settles both FIFO reports", async child => {
     await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7", "repair-scope");
   });
   await t.test("valid and missing Markdown line links with a valid sibling in one Grok request", async child => {

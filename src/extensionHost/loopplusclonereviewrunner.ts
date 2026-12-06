@@ -31,9 +31,13 @@ export interface VerifiedCloneReviewSession {
   dispose(): void;
 }
 
+/** Verify the binding before opening a fork, using the frozen batch's remaining retries. */
+export type VerifyForkBinding = (signal: AbortSignal, check: (report: BindingReporter) => Promise<boolean>,
+  report?: BindingReporter) => Promise<boolean>;
+
 export interface VerifiedCloneReviewTransport {
   openVerifiedSession(route: CloneReviewRoute, signal: AbortSignal,
-    reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>): Promise<VerifiedCloneReviewSession | undefined>;
+    reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>, verifyForkBinding?: VerifyForkBinding): Promise<VerifiedCloneReviewSession | undefined>;
 }
 
 export type CloneReviewTabRun = Readonly<{

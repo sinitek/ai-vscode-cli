@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { createLoopPlusScheduler } from "../loopPlusScheduler";
 import { performance } from "perf_hooks";
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
@@ -15,7 +16,7 @@ import type { LoopTaskRole, TaskRunRecord, TaskRunStatus } from "../promptRunSta
 import type { LoopTaskRecord, LoopTaskStoreReadOptions } from "../loopTaskStore";
 import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 import { loopPlusMainFailure } from "../loopMainFailure";
-import { hasRetiredLoopPlusIdentity, withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
+import { hasRetiredLoopPlusIdentity, sameLoopPlusMainParent, withLoopPlusMainAdmission } from "./loopPlusMainAdmission";
 import type { LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import type { LoopPlusFinalAssistantHandoff, LoopPlusInteractiveStartupStage, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { supportsLoopPlusCloneReview } from "../loopplusclonereview";
@@ -731,7 +732,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     }
     const task = confirmedParent?.id === request.taskId ? confirmedParent : deps.readTask(request.taskId);
     const configId = request.execution?.configId ?? deps.getActiveConfigIdForCli?.(request.targetCli) ?? null;
-    const continuation = resolveLoopSubtaskSession(task ?? { subTasks: [] }, { id: request.subtaskId, continueFromSubtaskId: request.continueFromSubtaskId }, request.targetCli, configId);
+    const ownContinuation = request.resumeAttempt
+      ? resolveLoopSubtaskSession(task ?? { subTasks: [] }, { id: request.subtaskId }, request.targetCli, configId) : null;
+    const continuation = ownContinuation && task?.subTasks.find(item => item.id === request.subtaskId)?.executionSession ? ownContinuation
+      : resolveLoopSubtaskSession(task ?? { subTasks: [] }, { id: request.subtaskId, continueFromSubtaskId: request.continueFromSubtaskId }, request.targetCli, configId);
     const grokExecutionRootId = request.targetCli === "grok"
       ? continuation.sessionId ? continuation.grokExecutionRootId ?? randomUUID() : randomUUID()
       : undefined;
@@ -1043,13 +1047,20 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       if (!sessionId || !latest) {
         return;
       }
+      if (task && !sameLoopPlusMainParent(task, latest)) return;
+      if (latest.loopPlus && !createLoopPlusScheduler({ snapshot: latest.loopPlus }).snapshot().running
+        .some(attempt => attempt.subtaskId === request.subtaskId && attempt.attemptId === request.attemptId)) return;
       const recorded = latest.subTasks.find((item) => item.id === request.subtaskId)?.executionSession;
       const recordedConfigId = recorded?.cli === request.targetCli && recorded.sessionId === sessionId ? recorded.configId : configId;
-      deps.updateTask(latest.id, { subTasks: bindLoopSubtaskSession(latest.subTasks, request.subtaskId, {
+      const patch = { subTasks: bindLoopSubtaskSession(latest.subTasks, request.subtaskId, {
         cli: request.targetCli, sessionId, configId: recordedConfigId,
         ...(grokExecutionRootId ? { grokExecutionRootId } : {}),
         ...(grokExecutionCwd ? { grokExecutionCwd } : {}),
-      }) });
+      }) };
+      if (deps.commitOrdinaryRun) {
+        const saved = deps.commitOrdinaryRun(latest, patch, latest.status === "running" || latest.status === "completed" ? undefined : latest.status);
+        if (!saved) throw new Error("子任务会话绑定未能提交，保留原任务等待恢复。");
+      } else deps.updateTask(latest.id, patch);
     }
 
     async function runStartedAttempt(): Promise<LoopPlusAttemptResult> {
@@ -1237,11 +1248,31 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
     }
   }
 
+  function readPersistedAttemptOutcome(task: LoopTaskRecord, subtaskId: string, attemptId: string) {
+    const subtask = task.subTasks.find(item => item.id === subtaskId);
+    const binding = subtask?.executionSession;
+    const runs = deps.readRuns().filter(run => run.loopTaskId === task.id && run.taskRole === "subtask"
+      && run.loopSubtaskId === subtaskId && run.loopAttemptId === attemptId && run.loopRound === 1
+      && (!binding || run.cli === binding.cli && run.sessionId === binding.sessionId)
+      && (subtask?.lastStartedAt === undefined || run.startedAt >= subtask.lastStartedAt));
+    const latest = runs.reduce<TaskRunRecord | null>((found, run) => !found || run.startedAt > found.startedAt ? run : found, null);
+    if (!latest || !hasUsableInvocationWindow(latest)
+      || runs.some(run => run !== latest && run.startedAt === latest.startedAt && run.id !== latest.id)) return null;
+    const content = latest.sessionId ? selectLoopPlusContinuationDetail(deps.getMessages({
+      tabId: "", cli: latest.cli, sessionId: latest.sessionId, loopTaskId: task.id, loopSubtaskId: subtaskId,
+    }), latest, { taskId: task.id, subtaskId, attemptId, role: "subtask", round: 1 }) : null;
+    const outcome = resolveLoopPlusAttemptOutcome({ terminationKnown: false, runStatus: latest.status,
+      hasFinalResponse: latest.loopPlusNativeFinal === true || Boolean(content?.trim()),
+      finalResponse: content, failureDetail: latest.status === "error" ? latest.failureDetail : undefined });
+    return outcome.outcome === "unconfirmed" ? null : { outcome: outcome.outcome, detail: outcome.detail };
+  }
+
   function host(): ReturnType<typeof createLoopPlusOrchestrationHost> {
     if (!hostInstance) {
       hostInstance = createLoopPlusOrchestrationHost({
         cloneReview: deps.cloneReview && bindLoopPlusCloneReviewRuntime(deps.cloneReview),
         onParallelReviewActivityChange: deps.onMainActivityChange,
+        onProgressChange: deps.onMainActivityChange,
         maxConcurrency: deps.maxConcurrency,
         loadedExtensionInstallPath: deps.loadedExtensionInstallPath,
         decisionSubtaskMax: deps.decisionSubtaskMax,
@@ -1276,6 +1307,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         appendSupplementalRequirementToCommunication: deps.appendSupplementalRequirementToCommunication,
         recordPause: deps.recordPause,
         runMain,
+        readPersistedAttemptOutcome,
         startAttempt,
         closeSubtaskTabs: deps.closeSubtaskTabs,
         prepareCommunication: deps.prepareCommunication,

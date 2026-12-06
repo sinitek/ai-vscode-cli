@@ -417,3 +417,58 @@ test("write persists the completed declarations instead of the uncommitted input
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test("Kimi normal edit and disk paths retain multiline strings and advanced TOML", async () => {
+  const source = '\uFEFFnote = """\nhello # keep\n""" # """\nempty = []\n' + VALID_TOML;
+  const committed = commitKimiCodeText(VALID_TOML, source);
+  assert.ok(committed.ok);
+  if (!committed.ok) return;
+  assert.equal(committed.document.note, "hello # keep\n");
+  assert.deepEqual(committed.document.empty, []);
+  const patched = applyKimiCodeVisualPatch(committed.document, { defaultModel: LEGACY_DEFAULT_MODEL });
+  assert.ok(patched.ok);
+  if (!patched.ok) return;
+  const serialized = serializeKimiCodeDocument(patched.document);
+  assert.ok(serialized.ok);
+  if (!serialized.ok) return;
+  const directory = await fs.mkdtemp(path.join(process.cwd(), ".tmp", "kimi-toml-"));
+  const env = { KIMI_CODE_HOME: directory };
+  try {
+    await writeKimiCodeConfigText(serialized.content, env);
+    const saved = await readKimiCodeConfigText(env);
+    const parsed = parseGrokToml(saved);
+    assert.ok(parsed.ok);
+    if (parsed.ok) {
+      assert.equal(parsed.value.note, "hello # keep\n");
+      assert.deepEqual(parsed.value.empty, []);
+    }
+    assert.equal(parseKimiCodeConfigModels(saved).defaultModel, LEGACY_DEFAULT_MODEL);
+    for (const invalid of ['x = 2026-01-01', 'x = [1', 'api_key = synthetic-invalid']) {
+      await assert.rejects(writeKimiCodeConfigText(invalid, env));
+      assert.equal(await readKimiCodeConfigText(env), saved);
+    }
+    const renamed = changeKimiCodeConfigModelList(saved, {
+      type: "rename", model: LEGACY_DEFAULT_MODEL, nextModel: "renamed",
+    });
+    assert.ok(renamed.ok);
+    if (renamed.ok) assert.equal(parseKimiCodeConfigModels(renamed.content).defaultModel, "renamed");
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Kimi invalid TOML and unsupported values preserve the last valid text", () => {
+  for (const source of [
+    'api_key = synthetic-credential-do-not-display', 'note = """\nopen',
+    'value = 2026-01-01', 'value = 9007199254740993', 'value = nan',
+    'value = [1', '["constr\\u0075ctor"]\nmarker = true',
+  ]) {
+    const result = commitKimiCodeText(VALID_TOML, source);
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.content, VALID_TOML);
+      assert.doesNotMatch(result.error, /synthetic-credential|api_key/);
+    }
+    assert.ok(parseKimiCodeConfigModels(source).error);
+  }
+});

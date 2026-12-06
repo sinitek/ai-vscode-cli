@@ -4,6 +4,7 @@ import { buildLoopPlusFinishEventId, type LoopPlusSeenAttempt } from "./loopPlus
 const ACCEPTANCE_METADATA_PATTERN = /<!-- loop-plus-acceptance:([^\n]*?) -->/gu;
 const ACCEPTANCE_TIME_PATTERN = /(?:^|\n)<!-- loop-plus-acceptance-at:([^\n]*?) -->$/u;
 const ACCEPTANCE_PASSED_VERDICT = "**整体验收结果：✅ 通过**";
+const ACCEPTANCE_FAILED_VERDICT = "**整体验收结果：❌ 未通过**";
 
 export function buildLoopGroupChatAcceptanceMetadata(eventIds: readonly string[]): string {
   return `<!-- loop-plus-acceptance:${encodeURIComponent(JSON.stringify(eventIds))} -->`;
@@ -24,7 +25,7 @@ export function stripLoopGroupChatAcceptanceMetadata(body: string): string {
   return body.replace(ACCEPTANCE_TIME_PATTERN, "").replace(ACCEPTANCE_METADATA_PATTERN, "").trim();
 }
 
-function readAcceptanceEventIds(body: string): string[] | null {
+export function readLoopGroupChatAcceptanceEventIds(body: string): string[] | null {
   const metadata = Array.from(body.matchAll(ACCEPTANCE_METADATA_PATTERN));
   if (metadata.length === 0) return null;
   const eventIds: string[] = [];
@@ -64,21 +65,34 @@ export function splitLoopGroupChatAcceptanceEntries(body: string): { preamble: s
   return { preamble, entries };
 }
 
-export function getLoopGroupChatPassedAcceptanceTitles(
+export function getLoopGroupChatAcceptanceSummary(
   preamble: string,
   entries: readonly AcceptanceEntry[],
   fallbackTitles: readonly string[] = [],
-): string[] {
+): { passed: boolean; titles: string[] } | null {
   const verdict = entries.length > 1
     ? preamble.trim()
     : entries.length === 1
       ? entries[0].body.split("\n").slice(1).find((line) => line.trim())?.trim()
       : preamble.split("\n").find((line) => line.trim().startsWith("**整体验收结果："))?.trim();
-  if (verdict !== ACCEPTANCE_PASSED_VERDICT) return [];
+  if (verdict !== ACCEPTANCE_PASSED_VERDICT && verdict !== ACCEPTANCE_FAILED_VERDICT) return null;
   const titles = fallbackTitles.length > 0 ? fallbackTitles : entries.map((entry) => (
     entry.title === "主任务验收" ? "" : entry.title
   ));
-  return titles.map((title) => unescapeAcceptanceTitle(title.trim())).filter(Boolean);
+  return {
+    passed: verdict === ACCEPTANCE_PASSED_VERDICT,
+    titles: titles.map((title) => unescapeAcceptanceTitle(title.trim())).filter(Boolean),
+  };
+}
+
+/** @deprecated Use getLoopGroupChatAcceptanceSummary for pass/fail-aware rendering. */
+export function getLoopGroupChatPassedAcceptanceTitles(
+  preamble: string,
+  entries: readonly AcceptanceEntry[],
+  fallbackTitles: readonly string[] = [],
+): string[] {
+  const summary = getLoopGroupChatAcceptanceSummary(preamble, entries, fallbackTitles);
+  return summary?.passed ? summary.titles : [];
 }
 
 function unescapeAcceptanceTitle(title: string): string {
@@ -114,11 +128,11 @@ export function buildLoopGroupChatAcceptanceAnchors(
   segments.forEach((segment, index) => {
     if (segment.kind !== "main-turn" || segment.heading !== "验收结果") return;
     const { entries } = splitLoopGroupChatAcceptanceEntries(segment.body);
-    const hasMetadata = readAcceptanceEventIds(segment.body) !== null;
+    const hasMetadata = readLoopGroupChatAcceptanceEventIds(segment.body) !== null;
     if (hasMetadata) {
       const entryBodies = entries.length > 0 ? entries.map((entry) => entry.body) : [segment.body];
       entryBodies.forEach((body, entryIndex) => {
-        const eventIds = readAcceptanceEventIds(body) ?? [];
+        const eventIds = readLoopGroupChatAcceptanceEventIds(body) ?? [];
         for (const participant of participants) {
           const eventId = reviewedEvents.get(participant.id);
           if (eventId && eventIds.includes(eventId)) matchedEntries.set(participant.id, { segmentIndex: index, entryIndex });

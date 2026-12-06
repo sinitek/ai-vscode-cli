@@ -3,7 +3,9 @@ import assert = require("node:assert/strict");
 import * as vm from "node:vm";
 
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
+import { CLONE_REVIEW_EVENT_MAX } from "../../loopplusclonereview";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
+import { buildLoopGroupChatAcceptanceMetadata } from "../../loopGroupChatAcceptance";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -68,16 +70,42 @@ test("renders the Loop task prompt before submitted supplemental requirements", 
   assert.match(html, /class="message user-message no-avatar"/u);
   assert.match(html, /\.message\.user-message \.bubble \{[^}]*border-color: var\(--vscode-charts-green/u);
   assert.match(html, /<span class="speaker">我<\/span>/u);
-  assert.doesNotMatch(html, /class="tag"/u);
+  assert.match(html, /<span class="speaker">我<\/span>\s*<time class="tag" datetime="2026-07-10T08:00:00.000Z">[^<]+<\/time>/u);
   assert.match(html, /<div class="message-text markdown-body" data-markdown-source="完成任务">完成任务<\/div>/u);
   assert.match(html, /<div class="message-text markdown-body" data-markdown-source="请补充提交失败场景。">请补充提交失败场景。<\/div>/u);
-  assert.match(html, /button type="button" class="copy-chat-bubble" aria-label="复制消息"/u);
+  assert.doesNotMatch(html, /copy-chat-bubble|复制消息/u);
   assert.match(html, /loopGroupChatChat:copyText/u);
   assert.ok(
     html.indexOf('data-markdown-source="完成任务">完成任务</div>')
       < html.indexOf('data-markdown-source="请补充提交失败场景。">请补充提交失败场景。</div>'),
   );
   assert.doesNotMatch(html, /data-markdown-source="[^"]*主任务轮次/u);
+});
+
+test("Loop and Loop+ show supplemental submission times in initial HTML and content patches", () => {
+  for (const loopPlus of [undefined, { ok: false as const, schedulingMode: "event_driven" as const, error: "invalid" }]) {
+    const state = createState({
+      loopPlus,
+      chatMarkdown: [
+        "## 补充需求\n- 时间：2026-07-10T08:00:00.000Z\n- 主任务轮次：2\n第一条需求。",
+        "## 补充需求\n- 时间：2026-07-10T08:01:00.000Z\n- 主任务轮次：2\n第二条需求。",
+        "## 补充需求\n- 时间：无效时间\n历史需求。",
+        "## 补充需求\n没有时间的需求。",
+      ].join("\n\n"),
+    });
+    for (const content of [
+      buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state),
+      buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml,
+    ]) {
+      const bubbles = content.match(/<article class="message user-message[^]*?<\/article>/gu) ?? [];
+      assert.equal(bubbles.length, 5);
+      assert.match(bubbles[1], /<span class="speaker">我<\/span>\s*<time class="tag" datetime="2026-07-10T08:00:00.000Z">[^<]+<\/time>/u);
+      assert.match(bubbles[2], /datetime="2026-07-10T08:01:00.000Z"/u);
+      assert.doesNotMatch(bubbles[3] + bubbles[4], /<time/u);
+      assert.doesNotMatch(content, /copy-chat-bubble|复制消息/u);
+      assert.doesNotMatch(bubbles.join(""), /主任务轮次|无效时间/u);
+    }
+  }
 });
 
 test("renders the Loop task prompt before chat records exist", () => {
@@ -102,7 +130,7 @@ test("renders the Loop task prompt before chat records exist", () => {
     },
   );
 
-  assert.match(html, /class="copy-chat-bubble"/u);
+  assert.doesNotMatch(html, /copy-chat-bubble|复制消息/u);
   assert.match(html, /data-markdown-source="请先完成任务初始化。">请先完成任务初始化。<\/div>/u);
   assert.match(html, /暂无群聊记录。/u);
   assert.ok(
@@ -850,6 +878,141 @@ test("shows a user-facing main-review fallback for unsupported Loop+ CLIs", () =
   assert.doesNotMatch(html, /data-loop-plus-field="parallel-review-capability">支持并行验收<\/div>/u);
 });
 
+test("labels only valid Loop+ parallel-review decision bubbles as parallel review", () => {
+  const parallelReviewSingle = JSON.stringify({ status: "parallel_review", reviewEventId: "event-1" });
+  const parallelReviewBatch = JSON.stringify({ status: "parallel_review", reviewEventIds: ["event-1", "event-2"] });
+  const parallelReviewWithEstimate = JSON.stringify({
+    status: "parallel_review", reviewEventIds: ["event-3"], estimatedRemainingRounds: 1,
+  });
+  const ordinaryDecision = JSON.stringify({ status: "accept", reviewEventId: "event-1" });
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({
+    loopPlus: projectLoopPlusPanel({ schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running" }),
+    chatMarkdown: [
+      "## 主任务发言：第 1 轮", parallelReviewSingle,
+      "## 主任务发言：第 2 轮", parallelReviewBatch,
+      "## 主任务发言：第 3 轮", parallelReviewWithEstimate,
+      "## 主任务发言：第 4 轮", ordinaryDecision,
+      "## 主任务发言：第 5 轮", JSON.stringify({ status: "wait" }),
+      "## 主任务发言：第 6 轮", "{\"status\":\"parallel_review\"",
+      "## 主任务发言：第 7 轮", "普通回复中提到 parallel_review 但不是决策。",
+      "## 主任务发言：第 8 轮", JSON.stringify({ status: "parallel_review", reviewEventId: "event-1", reviewEventIds: ["event-1"] }),
+      "## 验收结果", parallelReviewSingle,
+      "## 主任务决策", parallelReviewSingle,
+    ].join("\n\n"),
+  }));
+  const headers = Array.from(html.matchAll(/<article class="message ([^"]*)"[\s\S]*?<header class="bubble-header">\s*<span class="speaker">([^<]+)<\/span>/gu))
+    .filter((match) => match[1]?.includes("main-turn") && !match[1]?.includes("thinking"));
+  assert.deepEqual(headers.map((header) => header[2]), [
+    "并行验收", "并行验收", "并行验收", "主任务", "主任务", "主任务", "主任务", "主任务", "主任务",
+  ]);
+  const classicHtml = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({
+    loopPlus: undefined,
+    chatMarkdown: `## 主任务发言：第 1 轮\n${parallelReviewSingle}`,
+  }));
+  assert.match(classicHtml, /<span class="speaker">主任务<\/span>/u);
+});
+
+test("labels four- and nine-event main decisions, but leaves over-limit decisions with the main task", () => {
+  const projection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
+  });
+  assert.ok(projection);
+  const renderTitles = (count: number): string[] => {
+    const decision = JSON.stringify({
+      status: "parallel_review",
+      reviewEventIds: Array.from({ length: count }, (_, index) => `event-${index + 1}`),
+    });
+    const state = createState({
+      loopPlus: projection,
+      chatMarkdown: `## 主任务发言：第 1 轮\n${decision}`,
+    });
+    const speaker = (html: string) => html.match(/<article class="message [^"]*main-turn[^"]*"[\s\S]*?<span class="speaker">([^<]+)<\/span>/u)?.[1] ?? "";
+    return [
+      speaker(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state)),
+      speaker(buildLoopGroupChatPanelContentPatch(state, count).timelineHtml),
+    ];
+  };
+  assert.deepEqual(renderTitles(4), ["并行验收", "并行验收"]);
+  assert.deepEqual(renderTitles(CLONE_REVIEW_EVENT_MAX), ["并行验收", "并行验收"]);
+  assert.deepEqual(renderTitles(CLONE_REVIEW_EVENT_MAX + 1), ["主任务", "主任务"]);
+});
+
+test("acceptance-result title follows persisted attempt identity for the complete tagged result", () => {
+  const parallelEvent = buildLoopPlusFinishEventId("same-subtask", "parallel-attempt");
+  const ordinaryEvent = buildLoopPlusFinishEventId("same-subtask", "ordinary-attempt");
+  const state = createState({
+    loopPlus: {
+      ...projectLoopPlusPanel({ schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running" })!,
+      seenAttempts: [
+        { subtaskId: "same-subtask", attemptId: "parallel-attempt", disposition: "reviewed", parallelReviewed: true, acceptanceEventId: parallelEvent },
+        { subtaskId: "same-subtask", attemptId: "ordinary-attempt", disposition: "reviewed", acceptanceEventId: ordinaryEvent },
+      ],
+    },
+    chatMarkdown: [
+      "## 验收结果", `**子任务：同一子任务旧 attempt**\n**整体验收结果：✅ 通过**\n并行 attempt 正文。\n\n${buildLoopGroupChatAcceptanceMetadata([parallelEvent])}\n\n<!-- loop-plus-acceptance-at:2026-12-06T12:00:00.000Z -->`,
+      "## 验收结果", `**子任务：同一子任务新 attempt**\n**整体验收结果：❌ 未通过**\n普通 attempt 正文。\n\n${buildLoopGroupChatAcceptanceMetadata([ordinaryEvent])}\n\n<!-- loop-plus-acceptance-at:2026-12-06T12:01:00.000Z -->`,
+      "## 验收结果", `**子任务：混合事件**\n**整体验收结果：✅ 通过**\n混合正文。\n\n${buildLoopGroupChatAcceptanceMetadata([parallelEvent, ordinaryEvent])}`,
+      "## 验收结果", `**子任务：缺少身份**\n**整体验收结果：✅ 通过**\n无元数据正文。`,
+      "## 验收结果", `**子任务：决策形正文**\n**整体验收结果：✅ 通过**\n${JSON.stringify({ status: "parallel_review", reviewEventId: parallelEvent })}`,
+      "## 验收结果", `**子任务：仅第一项有身份**\n**整体验收结果：✅ 通过**\n第一项有身份。\n\n${buildLoopGroupChatAcceptanceMetadata([parallelEvent])}\n\n**子任务：第二项缺少身份**\n第二项没有身份。`,
+    ].join("\n\n"),
+  });
+  const initialHtml = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const patchHtml = buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml;
+  const reopenedHtml = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const loadingPatch = buildLoopGroupChatPanelContentPatch({ ...state, chatMarkdown: "", historyLoading: true }, 3).timelineHtml;
+  const delayedHistoryPatch = buildLoopGroupChatPanelContentPatch({ ...state, historyLoading: false }, 4).timelineHtml;
+  assert.doesNotMatch(loadingPatch, /<span class="speaker">并行验收<\/span>/u);
+  for (const html of [initialHtml, reopenedHtml, patchHtml, delayedHistoryPatch]) {
+    const speakers = Array.from(html.matchAll(/<article class="message [^"]*acceptance-result[^"]*"[\s\S]*?<span class="speaker">([^<]+)<\/span>/gu))
+      .map((match) => match[1]);
+    assert.deepEqual(speakers, ["并行验收", "主任务", "主任务", "主任务", "主任务", "主任务"]);
+    assert.match(html, /并行 attempt 正文/u);
+    assert.match(html, /普通 attempt 正文/u);
+    assert.match(html, /datetime="2026-12-06T12:00:00.000Z"/u);
+    assert.match(html, /datetime="2026-12-06T12:01:00.000Z"/u);
+    assert.match(html, /acceptance-disclosure/u);
+  }
+});
+
+test("acceptance-result title includes preamble event identities when every entry is parallel reviewed", () => {
+  const firstEvent = buildLoopPlusFinishEventId("first", "parallel-attempt");
+  const secondEvent = buildLoopPlusFinishEventId("second", "parallel-attempt");
+  const ordinaryEvent = buildLoopPlusFinishEventId("ordinary", "main-attempt");
+  const projection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
+  })!;
+  const state = createState({
+    loopPlus: {
+      ...projection,
+      seenAttempts: [
+        { subtaskId: "first", attemptId: "parallel-attempt", disposition: "reviewed", parallelReviewed: true, acceptanceEventId: firstEvent },
+        { subtaskId: "second", attemptId: "parallel-attempt", disposition: "reviewed", parallelReviewed: true, acceptanceEventId: secondEvent },
+        { subtaskId: "ordinary", attemptId: "main-attempt", disposition: "reviewed", acceptanceEventId: ordinaryEvent },
+      ],
+    },
+    chatMarkdown: [
+      "## 验收结果",
+      `**整体验收结果：✅ 通过**\n${buildLoopGroupChatAcceptanceMetadata([ordinaryEvent])}\n\n**子任务：第一项**\n${buildLoopGroupChatAcceptanceMetadata([firstEvent])}\n\n**子任务：第二项**\n${buildLoopGroupChatAcceptanceMetadata([secondEvent])}`,
+      "## 验收结果",
+      `**整体验收结果：✅ 通过**\n${buildLoopGroupChatAcceptanceMetadata(["unknown-event"])}\n\n**子任务：第一项**\n${buildLoopGroupChatAcceptanceMetadata([firstEvent])}\n\n**子任务：第二项**\n${buildLoopGroupChatAcceptanceMetadata([secondEvent])}`,
+      "## 验收结果",
+      `**整体验收结果：✅ 通过**\n<!-- loop-plus-acceptance:%%% -->\n\n**子任务：第一项**\n${buildLoopGroupChatAcceptanceMetadata([firstEvent])}\n\n**子任务：第二项**\n${buildLoopGroupChatAcceptanceMetadata([secondEvent])}`,
+      "## 验收结果",
+      `**整体验收结果：✅ 通过**\n\n**子任务：第一项**\n${buildLoopGroupChatAcceptanceMetadata([firstEvent])}\n\n**子任务：第二项**\n${buildLoopGroupChatAcceptanceMetadata([secondEvent])}`,
+    ].join("\n\n"),
+  });
+  const speakerTitles = (html: string) => Array.from(html.matchAll(
+    /<article class="message [^"]*acceptance-result[^"]*"[\s\S]*?<span class="speaker">([^<]+)<\/span>/gu,
+  ), (match) => match[1]);
+  for (const html of [
+    buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state),
+    buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml,
+  ]) {
+    assert.deepEqual(speakerTitles(html), ["主任务", "主任务", "主任务", "并行验收"]);
+  }
+});
+
 test("loading shell waits for the first paint handshake and reveals existing content immediately", async () => {
   const harness = createPanelHarness();
   const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, { onMessage: () => undefined });
@@ -948,10 +1111,36 @@ for (const { status, label, statusClass } of [
     for (const content of [html, patch.rosterPanelHtml]) {
       const statusPattern = new RegExp(`<span class="${statusClass}">${label}</span>`, "gu");
       assert.equal((content.match(statusPattern) ?? []).length, 2);
-      assert.doesNotMatch(content, new RegExp(`<div class="member-meta">${status}</div>`, "u"));
+      assert.doesNotMatch(content, new RegExp(`<div class="member-meta"[^>]*>${status}</div>`, "u"));
     }
   });
 }
+
+test("interrupted member resume affordance stays adjacent, keyboard-operable, and compact", () => {
+  const state = createState();
+  const member = state.rounds[0].participants[1];
+  member.status = "waiting_continuation";
+  member.resumeTarget = { round: 2, sessionToken: "opaque-host-token" };
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const roster = buildLoopGroupChatPanelContentPatch(state, 1).rosterPanelHtml;
+  for (const content of [html, roster]) {
+    assert.match(content, /<span class="member-status-line"><span class="member-status-inactive">已中断，等待续跑<\/span><button class="member-resume-button" type="button"[^>]*title="续跑此子任务" aria-label="子任务 1：续跑此子任务">↻<\/button><\/span>/u);
+    assert.doesNotMatch(content, /<button class="member-resume-button"[^>]*>[^<]*<button/u);
+  }
+  assert.match(html, /\.member-resume-button:focus-visible\s*\{[^}]*outline: 1px solid var\(--vscode-focusBorder\)/u);
+  assert.match(html, /\.member-status-line\s*\{[^}]*display: inline-flex;[^}]*gap: 4px/u);
+  assert.match(html, /\.member-resume-button\s*\{[^}]*width: 20px;[^}]*height: 18px/u);
+  assert.match(html, /target\.disabled = true;[\s\S]*target\.textContent = "…";[\s\S]*aria-label", "正在续跑此子任务"/u);
+  assert.match(html, /resumeInterruptedSubtaskSettled[\s\S]*message\.result !== "failed"[\s\S]*button\.disabled = false[\s\S]*data-resume-aria-label[\s\S]*\.focus\(\{ preventScroll: true \}\)/u);
+  assert.match(html, /<div class="member-meta"[^>]*data-resume-task-id="task-123456789abcdef"[^>]*data-resume-subtask-id="subtask-1"[^>]*tabindex="-1"/u);
+});
+
+test("interrupted member without a host-confirmed resumable session has no resume affordance", () => {
+  const state = createState();
+  state.rounds[0].participants[1].status = "waiting_continuation";
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.doesNotMatch(html, /data-action="resumeInterruptedSubtask"/u);
+});
 
 for (const mode of ["Loop", "Loop+"] as const) {
   test(`${mode}: roster pins the main task and orders active and finished subtasks by descending number`, () => {
@@ -1050,7 +1239,7 @@ test("omits the bottom status bar while preserving classic Loop roster updates",
     participants: [{ ...round.participants[1], status: "completed", updatedAt: 3 }],
   });
   const updated = buildLoopGroupChatPanelContentPatch(state, 2);
-  assert.match(updated.rosterPanelHtml, /member-name">子任务 1<\/div>\s*<div class="member-meta"><span class="member-status-passed">已完成<\/span>/u);
+  assert.match(updated.rosterPanelHtml, /member-name">子任务 1<\/div>\s*<div class="member-meta"[^>]*><span class="member-status-passed">已完成<\/span>/u);
   assert.match(updated.rosterPanelHtml, /member-status-passed/u);
   assert.match(updated.taskPanelHtml, /data-loop-count="completed">已完成 1<\/span>/u);
   assert.doesNotMatch(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, { ...state, error: "加载失败" }), /statusBarSlot|chat-status-bar/u);
@@ -1130,7 +1319,7 @@ test("group chat initial HTML and content patches render only the newest bounded
   const patch = buildLoopGroupChatPanelContentPatch(state, 1);
   assert.equal((patch.timelineHtml.match(/<article class="message /g) ?? []).length, 375);
   assert.doesNotMatch(patch.timelineHtml, /class="tag"/u);
-  assert.match(patch.timelineHtml, /class="copy-chat-bubble"/u);
+  assert.doesNotMatch(patch.timelineHtml, /copy-chat-bubble|复制消息/u);
   assert.doesNotMatch(patch.timelineHtml, /群聊消息编号0125/u);
   assert.match(patch.timelineHtml, /群聊消息编号0126/u);
   assert.match(patch.timelineHtml, /群聊消息编号0499/u);
@@ -1169,7 +1358,7 @@ test("group chat applies custom and minimum limits to Loop+ as well as classic L
     const minimum = buildLoopGroupChatPanelContentPatch(state, 2);
     assert.equal((minimum.timelineHtml.match(/<article class="message /g) ?? []).length, 2);
     assert.doesNotMatch(minimum.timelineHtml, /class="tag"/u);
-    assert.match(minimum.timelineHtml, /class="copy-chat-bubble"/u);
+    assert.doesNotMatch(minimum.timelineHtml, /copy-chat-bubble|复制消息/u);
     assert.match(minimum.timelineHtml, /群聊消息编号0009/u);
   }
 });

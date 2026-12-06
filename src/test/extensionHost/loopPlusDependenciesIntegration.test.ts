@@ -9,7 +9,7 @@ const { createLoopPlusRuntimeFixture, waitForLoopPlus } = require("./fixtures/lo
 const { createLoopPlusScheduler } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
 
 function child(id: string, dependsOn: string[] = []): LoopSubtaskDecision {
-  return { id, title: id, taskType: "backend", dependsOn, writeFiles: [`src/${id}.ts`],
+  return { id, title: id, taskType: "backend", progressWeightPercent: 100, dependsOn, writeFiles: [`src/${id}.ts`],
     prompt: `Implement ${id} against the agreed contract in src/${id}.ts. Preserve concurrent changes and record the focused test command, result and uncovered cases in this attempt report.` };
 }
 

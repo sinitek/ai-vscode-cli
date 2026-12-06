@@ -665,6 +665,44 @@ ${DIALOG_SHELL_STYLES}
         font-size: 11px;
         overflow-wrap: anywhere;
       }
+      .member-status-line {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 100%;
+        white-space: nowrap;
+        vertical-align: middle;
+      }
+      .member-resume-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 20px;
+        width: 20px;
+        min-width: 20px;
+        height: 18px;
+        margin: 0;
+        padding: 0;
+        border: 1px solid var(--vscode-button-border, transparent);
+        border-radius: 3px;
+        color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+        background: var(--vscode-button-secondaryBackground, var(--vscode-editorWidget-background));
+        font: inherit;
+        font-size: 12px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .member-resume-button:hover:not(:disabled) {
+        background: var(--vscode-button-secondaryHoverBackground, var(--vscode-toolbar-hoverBackground));
+      }
+      .member-resume-button:focus-visible {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: 1px;
+      }
+      .member-resume-button:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
       .member-status-running,
       .member-status-reviewing,
       [data-loop-plus-activity="reviewing"],
@@ -753,18 +791,6 @@ ${DIALOG_SHELL_STYLES}
         border-bottom: 1px solid var(--vscode-widget-border);
       }
       .message-text, .ask-chat-log { -webkit-user-select: text; user-select: text; }
-      .copy-chat-bubble {
-        margin-inline-start: auto;
-        padding: 2px 6px;
-        border: 1px solid transparent;
-        border-radius: 3px;
-        color: var(--vscode-descriptionForeground);
-        background: transparent;
-        font: inherit;
-        cursor: pointer;
-      }
-      .copy-chat-bubble:hover { background: var(--vscode-toolbar-hoverBackground); }
-      .copy-chat-bubble:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
       .speaker {
         font-weight: 600;
         min-width: 0;
@@ -788,7 +814,8 @@ ${DIALOG_SHELL_STYLES}
         outline: 2px solid var(--vscode-focusBorder);
         outline-offset: -2px;
       }
-      .acceptance-disclosure-summary .member-status-passed {
+      .acceptance-disclosure-summary .member-status-passed,
+      .acceptance-disclosure-summary .member-status-failed {
         margin-inline: 2px 4px;
         font-weight: 600;
       }

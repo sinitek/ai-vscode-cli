@@ -1,6 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { setTimeout as delay } from "node:timers/promises";
+import timers = require("node:timers/promises");
 import {
   createLoopPlusOrchestrationHost,
   type LoopPlusAttemptRequest,
@@ -917,7 +917,7 @@ test("the main watchdog restores the native session before parallel review of an
   assert.doesNotMatch(review.modelPrompt, dispatchWindow);
 });
 
-test("two unavailable provider probes retain the binding cause and the actual main batch count", async (context) => {
+test("unavailable provider probes retry three times at one-second intervals before bounded ordinary fallback", async (context) => {
   let probes = 0;
   const env = await hostFixture("verified", {
     nativePermit: { ref: "review-permit", reason: "permit-missing", issue: async () => "permit-issued" },
@@ -929,13 +929,50 @@ test("two unavailable provider probes retain the binding cause and the actual ma
     },
   });
   context.after(env.stop);
+  const waits = context.mock.method(timers, "setTimeout", async () => undefined);
   await authorizeReview(env);
   await until(() => env.mainCalls.length === 2, "binding fallback");
-  assert.equal(probes, 2);
-  assert.deepEqual(env.diagnosticRecords.map(r => [r.reason, r.count]), [
-    ["permit-missing", 5], ["provider-unavailable", 5], ["binding-retry-requested", 5],
-    ["provider-unavailable", 5], ["provider-unavailable", 5],
-  ]);
+  assert.deepEqual(waits.mock.calls.map(call => call.arguments[0]), [1_000, 1_000, 1_000]);
+  assert.equal(probes, 4);
+  assert.deepEqual(env.diagnosticRecords.filter(r => r.reason === "binding-retry-requested")
+    .map(r => [r.phase, r.probeRetry, r.count]), [["admission", 1, 5], ["admission", 2, 5], ["admission", 3, 5]]);
+  assert.match(env.mainCalls[1].request.modelPrompt, /provider-unavailable/u);
+  assert.deepEqual(env.mainCalls[1].request.reviewEventIds, env.eventIds.slice(0, 4));
+  assert.equal(env.reviewers.length, 0);
+});
+
+test("start and confirmation share three retries without relaunching a verified reviewer", async t => {
+  let probes = 0;
+  const env = await hostFixture("verified", { completedIds: ["one"], deliveriesOnly: true,
+    finalReports: true, policyVerdict: () => "pass",
+    awaitRouteVerification: async (_owner, report) => {
+      if ([2, 5].includes(++probes)) return true;
+      report?.("binding-refresh-timeout");
+      return false;
+    },
+  });
+  t.after(env.stop);
+  await authorizeReview(env);
+  env.responses.resolve();
+  await until(() => env.state().seenAttempts[0]?.parallelReviewed === true, "parallel verdict after the final retry", 5_000);
+  assert.equal(probes, 5);
+  assert.equal(env.reviewers.length, 1);
+  assert.deepEqual(env.diagnosticRecords.filter(r => r.probeRetry).map(r => [r.phase, r.probeRetry]),
+    [["start", 1], ["confirm", 2], ["confirm", 3]]);
+});
+
+test("stopping during the retry interval cancels the next probe and fork", async t => {
+  let probes = 0;
+  const env = await hostFixture("verified", { completedIds: ["one"], deliveriesOnly: true,
+    awaitRouteVerification: async (_owner, report) => { probes++; report?.("provider-unavailable"); return false; },
+  });
+  t.after(env.stop);
+  await authorizeReview(env);
+  await until(() => env.diagnosticRecords.some(r => r.probeRetry === 1), "scheduled retry");
+  env.host.stopParent(env.taskId);
+  await timers.setTimeout(1_050);
+  assert.equal(probes, 1);
+  assert.equal(env.reviewers.length, 0);
 });
 
 for (const refusal of ["binding-refresh-timeout", "permit-session-changed"] as const) {
@@ -956,7 +993,7 @@ for (const refusal of ["binding-refresh-timeout", "permit-session-changed"] as c
     t.after(env.stop);
     await authorizeReview(env);
     if (refusal === "binding-refresh-timeout") {
-      await until(() => env.reviewers.length === 1, "fork after transient binding timeout");
+      await until(() => env.reviewers.length === 1, "fork after transient binding timeout", 2_000);
       assert.deepEqual(env.reviewerBatches, [env.eventIds]);
       assert.equal(probes, 2);
     } else {
@@ -1217,7 +1254,7 @@ test("ordinary main review counts frozen events only after its request starts", 
 
   const review = env.mainCalls[0];
   checkRequest(review.request, env.eventIds);
-  await delay(0);
+  await timers.setTimeout(0);
   assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), []);
 
   mainStarted = true;
@@ -1360,15 +1397,15 @@ test("the review deadline cancels material verification after reviewers return",
     observeVersion: async ({ signal }) => {
       if (bindings < 2) return true;
       confirmed.resolve(signal);
-      await delay(10_000, undefined, { signal });
+      await timers.setTimeout(10_000, undefined, { signal });
       return true;
     },
   });
   context.after(env.stop);
   await authorizeReview(env);
   env.responses.resolve();
-  const signal = await Promise.race([confirmed.promise, delay(1000).then(() => assert.fail("Missing receipt verification"))]);
-  for (let attempt = 0; attempt < 100 && !signal.aborted; attempt += 1) await delay(10);
+  const signal = await Promise.race([confirmed.promise, timers.setTimeout(1000).then(() => assert.fail("Missing receipt verification"))]);
+  for (let attempt = 0; attempt < 100 && !signal.aborted; attempt += 1) await timers.setTimeout(10);
   assert.equal(signal.reason, "clone-review-deadline");
   await until(() => env.mainCalls.length === 2, "main fallback after receipt verification times out");
   checkRequest(env.mainCalls[1].request, env.eventIds.slice(0, 4));
@@ -1413,7 +1450,7 @@ test("withdrawals submitted in the frozen batch are committed before launching r
   assert.equal(env.attempts.length, 0);
 });
 
-test("parallel acceptance preserves an old subtask without weight and uses its main estimate", async t => {
+test("parallel acceptance persists its main estimate without child weight accumulation", async t => {
   const env = await hostWithReviewers("verified", {
     completedIds: ["weighted-delivery"],
     policyVerdict: () => "pass",
@@ -1429,11 +1466,11 @@ test("parallel acceptance preserves an old subtask without weight and uses its m
   env.responses.resolve();
   await until(() => env.state().seenAttempts[0]?.acceptance === "passed", "parallel acceptance committed");
 
-  assert.equal(env.record().loopPlusProgressPercent, 40);
+  assert.equal(env.record().loopPlusProgressPercent, 0);
   assert.equal(env.record().subTasks.find(item => item.id === "weighted-delivery")?.progressWeightPercent, undefined);
 });
 
-test("parallel acceptance adds a new subtask's fractional weight", async t => {
+test("parallel acceptance does not add a new subtask's fractional weight", async t => {
   const env = await hostWithReviewers("verified", {
     completedIds: ["weighted-delivery"],
     policyVerdict: () => "pass",
@@ -1449,7 +1486,7 @@ test("parallel acceptance adds a new subtask's fractional weight", async t => {
   env.responses.resolve();
   await until(() => env.state().seenAttempts[0]?.acceptance === "passed", "parallel acceptance committed");
 
-  assert.equal(env.record().loopPlusProgressPercent, 47.7);
+  assert.equal(env.record().loopPlusProgressPercent, 0);
   assert.equal(env.record().subTasks.find(item => item.id === "weighted-delivery")?.progressWeightPercent, 7.7);
 });
 
@@ -1462,6 +1499,10 @@ test("a supplemental requirement lets the main withdraw pending deliveries befor
   await until(() => env.mainCalls.length > 1, "pending deliveries returned to main");
   const main = env.mainCalls[1];
   assert.match(main.request.modelPrompt, /旧接口交付全部取消/u);
+  assert.match(main.request.modelPrompt, evidenceLine);
+  assert.equal(env.host.getParallelReviewPhase(env.taskId), "main-verdict");
+  assert.deepEqual(env.host.getParallelReviewProgress(env.taskId)?.fallback, []);
+  assert.ok(env.notices.some(n => (n as { event?: string }).event === "loop-plus-clone-review-main-verdict"));
   assert.deepEqual(main.request.reviewEventIds, env.eventIds);
   assert.ok(env.state().seenAttempts.every(item => !item.parallelReviewed && !item.repairRequired));
   const result = withDecisionHelperHome(home => {

@@ -44,6 +44,16 @@
 
 回归入口：`loopSubtaskTabs.test.ts`、`loopGroupChatCoordinator.test.ts`、`loopGroupChatAcceptance.test.ts`，并复跑群聊呈现与标签切换测试。浏览器验证使用实际生成的 Webview HTML 与模拟 VS Code 桥，不代表已安装扩展内的人工实测。
 
+## 中断子任务就地续跑
+
+经典 Loop 与 Loop+ 的成员状态为“已中断，等待续跑”时，只有宿主确认目标仍开放、原 `executionSession` 与消息内的任务/子任务/轮次（Loop+ 还包括 attempt）身份一致、兼容路由可用且没有活动运行 owner，才在状态文字右侧投影迷你续跑按钮。会话 token 是宿主生成的绑定摘要，不携带原会话 ID 或路径给 Webview。没有可核实会话、目标身份不唯一或状态已变化时不显示按钮。
+
+点击消息同时携带面板绑定的父任务 ID、目标子任务 ID、真实轮次、可选 Loop+ attempt ID 和会话绑定摘要。协调器按面板 workspace binding 重读任务，并对当前面板投影中的精确目标做比较；组合根再次核对 workspace、任务存储身份、任务轮次、会话消息身份、CLI/config、活动标签和运行 owner。经典 Loop 调用单成员恢复协调器，保留任务和轮次并只将目标记录交给既有子任务 runner；Loop+ 校验调度快照中同一开放 attempt 后只对该记录调用现有 launch pipeline。两个入口都不派发兄弟成员，不创建子任务/attempt，也不调用主模型。
+
+在途重复请求被成员键去重。提交状态失败、终态/验收回执或冻结批次、管理员阻塞、用户停止、澄清、owner 存活、会话失效及过期面板请求均拒绝续跑并刷新群聊。Webview 按钮使用原生 `type=button`、中文 `aria-label`/`title`、主题焦点环及紧凑状态行；点击后短暂禁用并显示准备中，最终展示由宿主刷新决定。
+
+回归入口：`loopGroupChatPanel.test.ts`、`loopGroupChatCoordinator.test.ts`、`loopModelSwitchResume.test.ts` 与 `loopPlusHandoffContracts.test.ts`。结构测试能核对邻接、原生键盘按钮、焦点样式和按钮尺寸；若未用 Chromium 实际渲染，应将窄宽视觉行为列为未覆盖，而不能把结构断言当成视觉验收。
+
 ## 群聊打开与加载反馈
 
 VS Code 重载窗口或退出后重新打开同一工作区时，`WebviewPanelSerializer` 接管原群聊编辑器。加载页和内容页都将完整任务 ID、工作区及 CLI 会话定位信息合并到页面状态。宿主重新读取任务，核对工作区和任务 ID 后登记面板。普通任务冷读取可用原会话或待分配记录定位，已提交的存储迁移优先。恢复与任务标签打开共用消息监听、加载和销毁流程，每个任务只登记一个面板。

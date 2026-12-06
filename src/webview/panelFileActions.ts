@@ -10,6 +10,12 @@ import type {
   RunStreamExportRecordPayload,
   UploadFilePayload,
 } from "./types";
+import {
+  UPLOAD_MAX_FILE_BYTES,
+  UPLOAD_MAX_FILES,
+  validateUploadedFiles,
+} from "./uploadValidation";
+export { UPLOAD_MAX_FILE_BYTES, UPLOAD_MAX_FILES } from "./uploadValidation";
 
 export type WorkspacePathItem = vscode.QuickPickItem & { value: string };
 
@@ -59,8 +65,6 @@ const RUN_STREAM_EXPORT_FILENAME_PREFIX = "sinitek-run-stream";
 const SESSION_HISTORY_EXPORT_FILENAME_PREFIX = "sinitek-session-history";
 const PATH_PICKER_EXCLUDE = "{**/node_modules/**,**/.git/**,**/dist/**,**/out/**,**/build/**}";
 const PATH_PICKER_MAX_RESULTS = 2000;
-export const UPLOAD_MAX_FILES = 10;
-export const UPLOAD_MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 function normalizeWorkspacePath(value: string): string {
   return value.replace(/\\/g, "/");
@@ -171,14 +175,6 @@ export function buildTempFilePath(fileName: string): string {
   return path.join(TEMP_DIR, `${timestamp}_${randomSuffix}_${safeName || "file"}`);
 }
 
-function decodeDataUrl(dataUrl: string): Buffer | null {
-  const match = /^data:.*;base64,(.+)$/.exec(dataUrl);
-  if (!match) {
-    return null;
-  }
-  return Buffer.from(match[1], "base64");
-}
-
 function formatUploadLimitBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return "0 MB";
@@ -213,26 +209,16 @@ export async function saveUploadedFiles(files: UploadFilePayload[]): Promise<Upl
   if (!Array.isArray(files) || files.length === 0) {
     return { paths: [] };
   }
-  if (files.length > UPLOAD_MAX_FILES) {
-    return { paths: [], error: buildTooManyFilesError(files.length) };
-  }
   const savedPaths: string[] = [];
   try {
-    const decodedFiles: Array<{ file: UploadFilePayload; buffer: Buffer }> = [];
-    for (const file of files) {
-      const buffer = decodeDataUrl(file.dataUrl);
-      if (!buffer) {
-        return { paths: [], error: t("upload.parseError") };
-      }
-      if (buffer.byteLength > UPLOAD_MAX_FILE_BYTES) {
-        return { paths: [], error: buildFileTooLargeError(file.name, buffer.byteLength) };
-      }
-      decodedFiles.push({ file, buffer });
+    const validation = validateUploadedFiles(files);
+    if ("error" in validation) {
+      return { paths: [], error: uploadValidationErrorMessage(validation.error) };
     }
     ensureTempDir();
     cleanupTempDir();
-    for (const { file, buffer } of decodedFiles) {
-      const targetPath = buildTempFilePath(file.name);
+    for (const { name, buffer } of validation.files) {
+      const targetPath = buildTempFilePath(name);
       fs.writeFileSync(targetPath, buffer);
       savedPaths.push(targetPath);
     }
@@ -240,6 +226,17 @@ export async function saveUploadedFiles(files: UploadFilePayload[]): Promise<Upl
   } catch (error) {
     void logError("save-uploaded-files-failed", error);
     return { paths: savedPaths, error: t("upload.saveError") };
+  }
+}
+
+function uploadValidationErrorMessage(error: import("./uploadValidation").UploadValidationError): string {
+  switch (error.kind) {
+    case "too-many-files":
+      return buildTooManyFilesError(error.count);
+    case "parse-error":
+      return t("upload.parseError");
+    case "file-too-large":
+      return buildFileTooLargeError(error.fileName, error.size);
   }
 }
 
@@ -255,29 +252,20 @@ export async function saveScheduledTaskAttachments(
   if (!Array.isArray(files) || files.length === 0) {
     return { attachments: [] };
   }
-  if (files.length > UPLOAD_MAX_FILES) {
-    return { attachments: [], error: buildTooManyFilesError(files.length) };
-  }
   const safeTaskId = sanitizeAttachmentSegment(taskId, "task");
   const taskDir = path.join(SCHEDULED_ATTACHMENT_DIR, safeTaskId);
   const attachments: Array<{ name: string; path: string }> = [];
   try {
-    const decodedFiles: Array<{ name: string; buffer: Buffer }> = [];
-    for (const file of files) {
-      const buffer = decodeDataUrl(file.dataUrl);
-      if (!buffer) {
-        return { attachments: [], error: t("upload.parseError") };
-      }
-      if (buffer.byteLength > UPLOAD_MAX_FILE_BYTES) {
-        return { attachments: [], error: buildFileTooLargeError(file.name, buffer.byteLength) };
-      }
-      decodedFiles.push({
-        name: sanitizeAttachmentSegment(path.basename(file.name || "file"), "file"),
-        buffer,
-      });
+    const validation = validateUploadedFiles(files);
+    if ("error" in validation) {
+      return { attachments: [], error: uploadValidationErrorMessage(validation.error) };
     }
     await fs.promises.mkdir(taskDir, { recursive: true });
-    for (const file of decodedFiles) {
+    for (const validatedFile of validation.files) {
+      const file = {
+        name: sanitizeAttachmentSegment(path.basename(validatedFile.name || "file"), "file"),
+        buffer: validatedFile.buffer,
+      };
       const targetPath = path.join(taskDir, `${Date.now()}_${Math.random().toString(16).slice(2, 10)}_${file.name}`);
       await fs.promises.writeFile(targetPath, file.buffer);
       attachments.push({ name: file.name, path: targetPath });

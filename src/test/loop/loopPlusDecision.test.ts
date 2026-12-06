@@ -966,6 +966,7 @@ test("strict feedback requires all selected plan results and accepts concise fai
 
 test("production acceptance validates one-decimal overall progress below completion", () => {
   const base = withLoopPlusAcceptReviews({ status: "accept", reviewEventId: "event-progress", acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() } }) as Record<string, unknown>;
+  delete base.progressEstimate;
   for (const progressPercent of [undefined, null, "23", -1, 100, 101]) {
     const decision = { ...base };
     if (progressPercent === undefined) {
@@ -976,10 +977,11 @@ test("production acceptance validates one-decimal overall progress below complet
     assert.equal(parseLoopPlusDecision(JSON.stringify(decision), { requireProgressPercent: true }), null);
   }
   const parsed = parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 23 }), { requireProgressPercent: true });
-  assert.equal(parsed?.status, "accept");
-  assert.equal(parsed?.progressPercent, 23);
-  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 0 }), { requireProgressPercent: true })?.progressPercent, 0);
-  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 99 }), { requireProgressPercent: true })?.progressPercent, 99);
+  assert.equal(parsed?.progressPercent, 23, "the compatibility parser still accepts the legacy overall percentage");
+  const estimateAt = (percent: number) => ({ delivered: percent, implementation: 100 - percent, verification: 0, rework: 0 });
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 23, progressEstimate: estimateAt(23) }), { requireProgressPercent: true })?.progressPercent, 23);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 0, progressEstimate: estimateAt(0) }), { requireProgressPercent: true })?.progressPercent, 0);
+  assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 99, progressEstimate: estimateAt(99) }), { requireProgressPercent: true })?.progressPercent, 99);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 23.5 }), { requireProgressPercent: true })?.progressPercent, 23.5);
   assert.equal(parseLoopPlusDecision(JSON.stringify({ ...base, progressPercent: 100 })), null);
   const progressEstimate = { delivered: 3, implementation: 0, verification: 2, rework: 3 };

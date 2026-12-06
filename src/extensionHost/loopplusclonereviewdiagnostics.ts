@@ -38,8 +38,9 @@ export type ReviewDiagnosticReason = typeof reasons[number];
 type Stage = typeof stages[number];
 type PermitDiagnostic = Readonly<{ permitRef: string; permitAttempt: 0 | 1; permitStep: "binding" | "issue"; eventIds: readonly string[];
   error?: unknown }>;
+type ProbeRetry = Readonly<{ probeRetry: number; phase: "admission" | "start" | "fork" | "confirm" }>;
 type RecordFields = Readonly<{ batch: string; taskRef?: string; reason: ReviewDiagnosticReason; elapsedMs: number; count: number;
-  slot: number; slotItems?: number; bindingTiming?: BindingTiming; providerDiagnostic?: ProviderResponseDiagnostic;
+  slot: number; slotItems?: number; probeRetry?: number; phase?: ProbeRetry["phase"]; bindingTiming?: BindingTiming; providerDiagnostic?: ProviderResponseDiagnostic;
   permitRef?: string; permitAttempt?: 0 | 1; permitStep?: "binding" | "issue"; eventRefs?: readonly string[];
   permitError?: ReturnType<typeof exceptionDiagnostic>;
   eventRef?: string; receiptField?: string; receiptFieldProblem?: ReceiptFieldProblem; receiptEvidenceGaps?: readonly string[];
@@ -88,7 +89,7 @@ export class CloneReviewDiagnostics {
   }
 
   record(stage: Stage, reason: ReviewDiagnosticReason, count: number, slot = 0, slotItems?: number, bindingTiming?: BindingTiming,
-      providerDiagnostic?: ProviderResponseDiagnostic | PermitDiagnostic | Readonly<{ eventId: string; repairAttempt?: 0 | 1; field?: string; fieldProblem?: ReceiptFieldProblem;
+      providerDiagnostic?: ProviderResponseDiagnostic | PermitDiagnostic | ProbeRetry | Readonly<{ eventId: string; repairAttempt?: 0 | 1; field?: string; fieldProblem?: ReceiptFieldProblem;
         evidenceGaps?: readonly string[]; format?: LoopPlusDecisionFormatDiagnostic }>): void {
     if (!this.sink || !stages.includes(stage) || !reasons.includes(reason) || !Number.isInteger(count)
       || count < (stage === "permit" ? 0 : 1) || count > CLONE_REVIEW_EVENT_MAX || !Number.isInteger(slot) || slot < 0 || slot > CLONE_REVIEW_SESSION_MAX
@@ -96,17 +97,19 @@ export class CloneReviewDiagnostics {
     const providerCall = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.providerCall : undefined;
     const providerField = providerDiagnostic && "protocol" in providerDiagnostic ? providerDiagnostic.field : undefined;
     const receipt = providerDiagnostic && "eventId" in providerDiagnostic ? providerDiagnostic : undefined;
+    const retry = providerDiagnostic && "probeRetry" in providerDiagnostic ? providerDiagnostic : undefined;
     const permit = providerDiagnostic && "permitRef" in providerDiagnostic ? providerDiagnostic : undefined;
     if (permit && !/^[0-9a-f]{16}$/u.test(permit.permitRef)) return;
     const format = receipt?.format && readLoopPlusProtocolDiagnostic("format." + receipt.format.code, undefined, receipt.format.position);
     const eventRef = receipt && loopPlusReviewTaskRef(receipt.eventId);
     const key = `${stage}:${slot}:${reason}:${providerCall ?? ""}:${providerField ?? ""}`
-      + (receipt ? `:${eventRef}:${receipt.repairAttempt}` : "") + (permit ? `:${permit.permitRef}:${permit.permitAttempt}:${permit.permitStep}` : "");
+      + (receipt ? `:${eventRef}:${receipt.repairAttempt}` : "") + (retry ? `:${retry.probeRetry}` : "") + (permit ? `:${permit.permitRef}:${permit.permitAttempt}:${permit.permitStep}` : "");
     if (!bindingTiming && this.seen.has(key)) return;
     this.seen.add(key);
     const fields = Object.freeze({ batch: this.batch, ...(this.taskRef ? { taskRef: this.taskRef } : {}), reason, count, slot,
       ...(slotItems === undefined ? {} : { slotItems }),
       ...(bindingTiming ? { bindingTiming } : {}),
+      ...(retry ? { probeRetry: retry.probeRetry, phase: retry.phase } : {}),
       ...(permit ? { permitRef: permit.permitRef, permitAttempt: permit.permitAttempt, permitStep: permit.permitStep,
         eventRefs: permit.eventIds.map(loopPlusReviewTaskRef),
         ...(reason === "permit-issue-failed" && permit.error !== undefined ? { permitError: exceptionDiagnostic(permit.error) } : {}) } : {}),

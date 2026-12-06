@@ -1,3 +1,20 @@
+// Reuse the installed parser's grammar, including its decoded key handling. The
+// public parse() wrapper cannot apply our key/array policies before construction (2.2.5
+// can follow inherited properties such as constructor). Keep this small adapter
+// covered when upgrading @iarna/toml; do not add a second lexer here.
+interface TomlParserInstance {
+  parse(content: string): void;
+  finish(): unknown;
+  state: { resultTable: unknown; resultArr: unknown[] | null };
+  goto(parser: () => unknown): unknown;
+  parseInlineListNext(): unknown;
+  recordInlineListValue(value: unknown): unknown;
+  recordAssignKeyword(key: string): unknown;
+  parseTableMore(key: string): unknown;
+  parseListMore(key: string): unknown;
+}
+const TomlParser: new () => TomlParserInstance = require("@iarna/toml/lib/toml-parser");
+
 export type GrokTomlTable = { [key: string]: GrokTomlValue };
 
 export type GrokTomlValue =
@@ -14,7 +31,10 @@ export type GrokTomlParseResult =
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 const BLOCKED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
-export function parseGrokToml(content: string): GrokTomlParseResult {
+export function parseGrokToml(
+  content: string,
+  options: { allowMixedArrays?: boolean } = {},
+): GrokTomlParseResult {
   if (typeof content !== "string") {
     return { ok: false, error: "Grok TOML 输入无效。" };
   }
@@ -23,18 +43,36 @@ export function parseGrokToml(content: string): GrokTomlParseResult {
     return { ok: true, value: {} };
   }
   try {
-    return { ok: true, value: parseDocument(text) };
+    return { ok: true, value: normalizeValue(parseGrokTomlSyntax(text, { allowMixedArrays: options.allowMixedArrays ?? true })) as GrokTomlTable };
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : "非法 TOML。",
+      // Library messages may embed a credential-bearing source line or key.
+      error: safeParseError(error),
     };
+  }
+}
+
+// Syntax-only callers preserve the source verbatim and may accept native TOML
+// dates. Call parseGrokToml before using the plain, editable data model.
+export function parseGrokTomlSyntax(content: string, options: { allowMixedArrays?: boolean } = {}): unknown {
+  try {
+    const parser = new SafeTomlParser(options.allowMixedArrays ?? false);
+    parser.parse(content.replace(/^\uFEFF/, ""));
+    return parser.finish();
+  } catch (error) {
+    const failure = new Error(safeParseError(error));
+    const location = error as { line?: number; col?: number } | null;
+    if (typeof location?.line === "number" && typeof location.col === "number") {
+      Object.assign(failure, { line: location.line, col: location.col });
+    }
+    throw failure;
   }
 }
 
 export function serializeGrokToml(value: GrokTomlTable): { ok: true; content: string } | { ok: false; error: string } {
   try {
-    const lines = serializeTable(value, []);
+    const lines = serializeTable(normalizeValue(value) as GrokTomlTable, []);
     while (lines.length > 0 && lines[lines.length - 1] === "") {
       lines.pop();
     }
@@ -52,495 +90,88 @@ export function cloneGrokToml(value: GrokTomlTable): GrokTomlTable {
 }
 
 export function isGrokTomlTable(value: unknown): value is GrokTomlTable {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
-function parseDocument(content: string): GrokTomlTable {
-  const root: GrokTomlTable = {};
-  let current: GrokTomlTable = root;
-  const lines = content.split(/\r?\n/);
-  let pending = "";
-  let multiline: "basic" | "literal" | null = null;
-
-  const consume = (line: string): void => {
-    const trimmed = stripComment(line).trim();
-    if (!trimmed) {
-      return;
-    }
-    if (trimmed.startsWith("[[") && trimmed.endsWith("]]")) {
-      const path = parseKeyPath(trimmed.slice(2, -2).trim());
-      current = enterTable(root, path, true);
-      return;
-    }
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      const path = parseKeyPath(trimmed.slice(1, -1).trim());
-      current = enterTable(root, path, false);
-      return;
-    }
-    const assignment = splitAssignment(trimmed);
-    if (!assignment) {
-      throw new Error("非法 TOML。");
-    }
-    const path = parseKeyPath(assignment.key);
-    const value = parseValue(stripComment(assignment.value).trim());
-    assign(current, path, value);
-  };
-
-  for (const line of lines) {
-    if (multiline) {
-      pending += `\n${line}`;
-      if (hasMultilineClose(line, multiline)) {
-        consume(pending);
-        pending = "";
-        multiline = null;
-      }
-      continue;
-    }
-    const opener = findMultilineOpener(line);
-    if (opener && !hasMultilineClose(line, opener)) {
-      multiline = opener;
-      pending = line;
-      continue;
-    }
-    consume(line);
+class SafeTomlParser extends TomlParser {
+  constructor(private readonly allowMixedArrays: boolean) {
+    super();
   }
-  if (multiline) {
-    throw new Error("TOML 字符串未闭合。");
+
+  recordInlineListValue(value: unknown): unknown {
+    if (!this.allowMixedArrays || !this.state.resultArr) {
+      return super.recordInlineListValue(value);
+    }
+    // Every element has already passed the dependency's parseValue grammar.
+    // Legacy config application permits heterogeneous values; save/import keep
+    // the dependency's homogeneous-array policy. Only aggregation differs.
+    this.state.resultArr.push(value instanceof Number ? value.valueOf() : value);
+    return this.goto(this.parseInlineListNext);
   }
-  return root;
+
+  recordAssignKeyword(key: string): unknown {
+    assertSafeKey(key);
+    const path = this.state.resultTable;
+    // A preceding segment is a table path, not the final own data property.
+    if (Array.isArray(path) && path.length) assertTableKey(path[path.length - 1]);
+    return super.recordAssignKeyword(key);
+  }
+
+  parseTableMore(key: string): unknown {
+    assertTableKey(key);
+    return super.parseTableMore(key);
+  }
+
+  parseListMore(key: string): unknown {
+    assertTableKey(key);
+    return super.parseListMore(key);
+  }
 }
 
-function findMultilineOpener(line: string): "basic" | "literal" | null {
-  let quote: "\"" | "'" | null = null;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (quote) {
-      if (quote === "\"" && char === "\\") {
-        index += 1;
-        continue;
-      }
-      if (char === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (line.startsWith('"""', index)) {
-      return "basic";
-    }
-    if (line.startsWith("'''", index)) {
-      return "literal";
-    }
-    if (char === "\"" || char === "'") {
-      quote = char;
-    }
+function assertSafeKey(key: string): void {
+  if (!key || BLOCKED_KEYS.has(key)) {
+    throw new Error("不支持的 TOML 键。");
   }
-  return null;
 }
 
-function hasMultilineClose(line: string, kind: "basic" | "literal"): boolean {
-  const token = kind === "basic" ? '"""' : "'''";
-  const first = line.indexOf(token);
-  if (first < 0) {
-    return false;
+// The old ordinary-object representation rejected inherited table paths, but
+// allowed final own scalar names such as toString and hasOwnProperty.
+function assertTableKey(key: string): void {
+  assertSafeKey(key);
+  if (Object.prototype.hasOwnProperty.call(Object.prototype, key)) {
+    throw new Error("不支持的 TOML 表路径。");
   }
-  return line.indexOf(token, first + 3) >= 0 || (first > 0 && line.trimEnd().endsWith(token));
 }
 
-function stripComment(input: string): string {
-  let quote: "\"" | "'" | null = null;
-  let triple = false;
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index];
-    if (quote) {
-      if (triple && input.startsWith(quote.repeat(3), index)) {
-        index += 2;
-        quote = null;
-        triple = false;
-        continue;
-      }
-      if (!triple && quote === "\"" && char === "\\") {
-        index += 1;
-        continue;
-      }
-      if (!triple && char === quote) {
-        quote = null;
-      }
-      continue;
+// Strip the dependency's table/array symbols and reject values that our plain
+// data model cannot preserve. Never coerce dates, bigint or non-finite numbers.
+function normalizeValue(value: unknown, depth = 0): GrokTomlValue {
+  if (depth > 64) throw new Error("TOML 嵌套过深。");
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)
+    && (!Number.isInteger(value) || Number.isSafeInteger(value))) return value;
+  if (Array.isArray(value)) return value.map((item) => normalizeValue(item, depth + 1));
+  if (isGrokTomlTable(value)) {
+    const table: GrokTomlTable = {};
+    for (const [key, child] of Object.entries(value)) {
+      assertSafeKey(key);
+      table[key] = normalizeValue(child, depth + 1);
     }
-    if (input.startsWith('"""', index)) {
-      quote = "\"";
-      triple = true;
-      index += 2;
-      continue;
-    }
-    if (input.startsWith("'''", index)) {
-      quote = "'";
-      triple = true;
-      index += 2;
-      continue;
-    }
-    if (char === "\"" || char === "'") {
-      quote = char;
-      triple = false;
-      continue;
-    }
-    if (char === "#") {
-      return input.slice(0, index);
-    }
-  }
-  if (quote) {
-    throw new Error("TOML 字符串未闭合。");
-  }
-  return input;
-}
-
-function splitAssignment(line: string): { key: string; value: string } | null {
-  let quote: "\"" | "'" | null = null;
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index];
-    if (quote) {
-      if (quote === "\"" && char === "\\") {
-        index += 1;
-        continue;
-      }
-      if (char === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (char === "\"" || char === "'") {
-      quote = char;
-      continue;
-    }
-    if (char === "=") {
-      return {
-        key: line.slice(0, index).trim(),
-        value: line.slice(index + 1).trim(),
-      };
-    }
-  }
-  return null;
-}
-
-function parseKeyPath(input: string): string[] {
-  const keys: string[] = [];
-  let index = 0;
-  while (index < input.length) {
-    while (input[index] === " " || input[index] === "\t") {
-      index += 1;
-    }
-    if (index >= input.length) {
-      break;
-    }
-    if (input[index] === "\"" || input[index] === "'") {
-      const parsed = readQuoted(input, index);
-      keys.push(parsed.value);
-      index = parsed.next;
-    } else {
-      const start = index;
-      while (
-        index < input.length
-        && input[index] !== "."
-        && input[index] !== " "
-        && input[index] !== "\t"
-      ) {
-        index += 1;
-      }
-      const bare = input.slice(start, index);
-      if (!BARE_KEY.test(bare)) {
-        throw new Error(`非法 TOML 键：${bare}`);
-      }
-      keys.push(bare);
-    }
-    while (input[index] === " " || input[index] === "\t") {
-      index += 1;
-    }
-    if (input[index] === ".") {
-      index += 1;
-      continue;
-    }
-    if (index < input.length) {
-      throw new Error("非法 TOML 键。");
-    }
-  }
-  if (keys.length === 0 || keys.some((key) => key.length === 0 || BLOCKED_KEYS.has(key))) {
-    throw new Error("空 TOML 键。");
-  }
-  return keys;
-}
-
-function enterTable(root: GrokTomlTable, path: string[], arrayTable: boolean): GrokTomlTable {
-  let cursor = root;
-  for (let index = 0; index < path.length - 1; index += 1) {
-    cursor = childTable(cursor, path[index]);
-  }
-  const leaf = path[path.length - 1];
-  if (arrayTable) {
-    const existing = cursor[leaf];
-    if (existing === undefined) {
-      cursor[leaf] = [];
-    } else if (!Array.isArray(existing)) {
-      throw new Error("TOML 表类型冲突。");
-    }
-    const row: GrokTomlTable = {};
-    (cursor[leaf] as GrokTomlValue[]).push(row);
-    return row;
-  }
-  const existing = cursor[leaf];
-  if (existing === undefined) {
-    const created: GrokTomlTable = {};
-    cursor[leaf] = created;
-    return created;
-  }
-  if (!isGrokTomlTable(existing)) {
-    throw new Error("TOML 表类型冲突。");
-  }
-  return existing;
-}
-
-function childTable(cursor: GrokTomlTable, key: string): GrokTomlTable {
-  const existing = cursor[key];
-  if (existing === undefined) {
-    const created: GrokTomlTable = {};
-    cursor[key] = created;
-    return created;
-  }
-  if (Array.isArray(existing)) {
-    const last = existing[existing.length - 1];
-    if (!isGrokTomlTable(last)) {
-      throw new Error("非法表路径。");
-    }
-    return last;
-  }
-  if (!isGrokTomlTable(existing)) {
-    throw new Error("TOML 表类型冲突。");
-  }
-  return existing;
-}
-
-function assign(table: GrokTomlTable, path: string[], value: GrokTomlValue): void {
-  let cursor = table;
-  for (let index = 0; index < path.length - 1; index += 1) {
-    const key = path[index];
-    if (cursor[key] === undefined) {
-      cursor[key] = {};
-    }
-    const next = cursor[key];
-    if (!isGrokTomlTable(next)) {
-      throw new Error("TOML 键冲突。");
-    }
-    cursor = next;
-  }
-  const leaf = path[path.length - 1];
-  if (Object.prototype.hasOwnProperty.call(cursor, leaf)) {
-    throw new Error(`重复 TOML 键：${leaf}`);
-  }
-  cursor[leaf] = value;
-}
-
-function parseValue(value: string): GrokTomlValue {
-  if (!value) {
-    throw new Error("缺少 TOML 值。");
-  }
-  if (value === "true") {
-    return true;
-  }
-  if (value === "false") {
-    return false;
-  }
-  if (value.startsWith("\"") || value.startsWith("'")) {
-    const parsed = readQuoted(value, 0);
-    if (value.slice(parsed.next).trim() !== "") {
-      throw new Error("非法 TOML 值。");
-    }
-    return parsed.value;
-  }
-  if (value.startsWith("[")) {
-    return parseArray(value);
-  }
-  if (value.startsWith("{")) {
-    return parseInlineTable(value);
-  }
-  if (/^[+-]?(?:\d+_)*\d+(?:\.(?:\d+_)*\d+)?(?:[eE][+-]?(?:\d+_)*\d+)?$/.test(value)) {
-    return Number(value.replace(/_/g, ""));
-  }
-  throw new Error(`无法解析 TOML 值：${value.slice(0, 40)}`);
-}
-
-function parseArray(value: string): GrokTomlValue[] {
-  if (!value.endsWith("]")) {
-    throw new Error("TOML 数组未闭合。");
-  }
-  const body = value.slice(1, -1).trim();
-  if (!body) {
-    return [];
-  }
-  const parts = splitTopLevel(body, ",");
-  if (parts.some((part) => part.trim() === "")) {
-    throw new Error("TOML 数组语法无效。");
-  }
-  return parts.map((part) => parseValue(part.trim()));
-}
-
-function parseInlineTable(value: string): GrokTomlTable {
-  if (!value.endsWith("}")) {
-    throw new Error("TOML 内联表未闭合。");
-  }
-  const body = value.slice(1, -1).trim();
-  const table: GrokTomlTable = {};
-  if (!body) {
     return table;
   }
-  const parts = splitTopLevel(body, ",");
-  if (parts.some((part) => part.trim() === "")) {
-    throw new Error("TOML 内联表语法无效。");
-  }
-  parts.forEach((part) => {
-    const assignment = splitAssignment(part.trim());
-    if (!assignment) {
-      throw new Error("TOML 内联表语法无效。");
-    }
-    assign(table, parseKeyPath(assignment.key), parseValue(assignment.value.trim()));
-  });
-  return table;
+  throw new Error("不支持的 TOML 值类型。");
 }
 
-function splitTopLevel(input: string, separator: string): string[] {
-  const parts: string[] = [];
-  let quote: "\"" | "'" | null = null;
-  let triple = false;
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index];
-    if (quote) {
-      if (triple && input.startsWith(quote.repeat(3), index)) {
-        index += 2;
-        quote = null;
-        triple = false;
-        continue;
-      }
-      if (!triple && quote === "\"" && char === "\\") {
-        index += 1;
-        continue;
-      }
-      if (!triple && char === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (input.startsWith('"""', index) || input.startsWith("'''", index)) {
-      quote = input[index] as "\"" | "'";
-      triple = true;
-      index += 2;
-      continue;
-    }
-    if (char === "\"" || char === "'") {
-      quote = char;
-      continue;
-    }
-    if (char === "[" || char === "{") {
-      depth += 1;
-      continue;
-    }
-    if (char === "]" || char === "}") {
-      depth -= 1;
-      if (depth < 0) {
-        throw new Error("非法 TOML 值。");
-      }
-      continue;
-    }
-    if (char === separator && depth === 0) {
-      parts.push(input.slice(start, index));
-      start = index + 1;
-    }
-  }
-  if (quote || depth !== 0) {
-    throw new Error("非法 TOML 值。");
-  }
-  parts.push(input.slice(start));
-  return parts;
+function safeParseError(error: unknown): string {
+  const location = error as { line?: unknown; col?: unknown } | null;
+  return typeof location?.line === "number" && typeof location.col === "number"
+    ? `非法或不支持的 TOML（第 ${location.line + 1} 行，第 ${location.col + 1} 列）。`
+    : "非法或不支持的 TOML。";
 }
 
-function readQuoted(input: string, start: number): { value: string; next: number } {
-  const quote = input[start];
-  if (quote !== "\"" && quote !== "'") {
-    throw new Error("TOML 字符串无效。");
-  }
-  if (input.startsWith(quote.repeat(3), start)) {
-    const end = input.indexOf(quote.repeat(3), start + 3);
-    if (end < 0) {
-      throw new Error("TOML 字符串未闭合。");
-    }
-    const raw = input.slice(start + 3, end);
-    return {
-      value: quote === "\"" ? unescapeBasic(raw) : raw,
-      next: end + 3,
-    };
-  }
-  let value = "";
-  for (let index = start + 1; index < input.length; index += 1) {
-    const char = input[index];
-    if (quote === "\"" && char === "\\") {
-      const escaped = input[index + 1];
-      if (!escaped) {
-        throw new Error("TOML 转义无效。");
-      }
-      value += unescapeChar(escaped);
-      index += 1;
-      continue;
-    }
-    if (char === quote) {
-      return { value, next: index + 1 };
-    }
-    if (char === "\n") {
-      throw new Error("TOML 字符串未闭合。");
-    }
-    value += char;
-  }
-  throw new Error("TOML 字符串未闭合。");
-}
-
-function unescapeBasic(value: string): string {
-  let result = "";
-  for (let index = 0; index < value.length; index += 1) {
-    const char = value[index];
-    if (char !== "\\") {
-      result += char;
-      continue;
-    }
-    const escaped = value[index + 1];
-    if (!escaped) {
-      throw new Error("TOML 转义无效。");
-    }
-    result += unescapeChar(escaped);
-    index += 1;
-  }
-  return result;
-}
-
-function unescapeChar(char: string): string {
-  switch (char) {
-    case "n":
-      return "\n";
-    case "t":
-      return "\t";
-    case "r":
-      return "\r";
-    case "\\":
-      return "\\";
-    case "\"":
-      return "\"";
-    case "b":
-      return "\b";
-    case "f":
-      return "\f";
-    default:
-      throw new Error("TOML 转义无效。");
-  }
-}
-
-function serializeTable(table: GrokTomlTable, path: string[]): string[] {
+function serializeTable(table: GrokTomlTable, path: string[], arrayTable = false): string[] {
   const lines: string[] = [];
   const scalars: string[] = [];
   const nested: string[] = [];
@@ -549,18 +180,16 @@ function serializeTable(table: GrokTomlTable, path: string[]): string[] {
       nested.push(...serializeTable(value, [...path, key]));
       return;
     }
-    if (Array.isArray(value) && value.every((item) => isGrokTomlTable(item))) {
+    if (Array.isArray(value) && value.length > 0 && value.every((item) => isGrokTomlTable(item))) {
       value.forEach((item) => {
-        nested.push(`[[${formatPath([...path, key])}]]`);
-        nested.push(...serializeTable(item, []).filter((line) => line !== ""));
-        nested.push("");
+        nested.push(...serializeTable(item as GrokTomlTable, [...path, key], true));
       });
       return;
     }
     scalars.push(`${quoteKey(key)} = ${formatScalar(value)}`);
   });
-  if (path.length > 0 && (scalars.length > 0 || nested.length === 0)) {
-    lines.push(`[${formatPath(path)}]`);
+  if (path.length > 0 && (arrayTable || scalars.length > 0 || nested.length === 0)) {
+    lines.push(arrayTable ? `[[${formatPath(path)}]]` : `[${formatPath(path)}]`);
   }
   lines.push(...scalars);
   if ((scalars.length > 0 || path.length === 0) && nested.length > 0) {
@@ -578,12 +207,16 @@ function formatPath(path: string[]): string {
 }
 
 function quoteKey(key: string): string {
-  return BARE_KEY.test(key) ? key : JSON.stringify(key);
+  return BARE_KEY.test(key) ? key : quoteString(key);
+}
+
+function quoteString(value: string): string {
+  return JSON.stringify(value).replace(/\u007f/g, "\\u007f");
 }
 
 function formatScalar(value: GrokTomlValue): string {
   if (typeof value === "string") {
-    return JSON.stringify(value);
+    return quoteString(value);
   }
   if (typeof value === "boolean") {
     return value ? "true" : "false";
@@ -592,13 +225,17 @@ function formatScalar(value: GrokTomlValue): string {
     if (!Number.isFinite(value)) {
       throw new Error("非法 TOML 数值。");
     }
-    return Number.isInteger(value) ? String(value) : String(value);
+    return Object.is(value, -0) ? "-0.0" : String(value);
   }
   if (Array.isArray(value)) {
     if (value.some((item) => isGrokTomlTable(item) || Array.isArray(item))) {
       throw new Error("暂不序列化嵌套 TOML 数组。");
     }
-    return `[${value.map((item) => formatScalar(item)).join(", ")}]`;
+    // @iarna/toml distinguishes integer and float arrays. Keep numeric arrays
+    // homogeneous even after JavaScript has erased a source value's .0 suffix.
+    const floats = value.some((item) => typeof item === "number" && (!Number.isInteger(item) || Object.is(item, -0)));
+    return `[${value.map((item) => floats && typeof item === "number" && Number.isInteger(item) && !Object.is(item, -0)
+      ? `${item}.0` : formatScalar(item)).join(", ")}]`;
   }
   throw new Error("非法 TOML 值。");
 }

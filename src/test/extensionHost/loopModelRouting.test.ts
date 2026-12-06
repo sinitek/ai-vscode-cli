@@ -42,7 +42,7 @@ for (const cli of CLI_LIST) {
             assert.equal(input.model, "main-model");
             assert.equal(input.loopSubtaskFrontendCli, cli);
             assert.equal(input.loopSubtaskFullstackCli, cli);
-            fixture.publish(input, tabId, { status: "end", content: JSON.stringify(withLoopPlusAcceptReviews({ status: "dispatch", subtasks: [{ id: "work", title: "验证模型", taskType: mode === "split" ? "frontend" : "backend", prompt: "Implement the isolated routing check. Write the result to result.txt and report the actual verification evidence.", writeFiles: ["result.txt"] }] })) });
+            fixture.publish(input, tabId, { status: "end", content: JSON.stringify(withLoopPlusAcceptReviews({ status: "dispatch", subtasks: [{ id: "work", title: "验证模型", taskType: mode === "split" ? "frontend" : "backend", progressWeightPercent: 100, prompt: "Implement the isolated routing check. Write the result to result.txt and report the actual verification evidence.", writeFiles: ["result.txt"] }] })) });
           });
           for (let count = 0; count < 3; count += 1) {
             fixture.queueMain((input, tabId) => {
@@ -99,7 +99,7 @@ for (const frontendConfigId of [undefined, "frontend-profile"]) {
         });
         fixture.publish(input, tabId, { status: "end", content: JSON.stringify(withLoopPlusAcceptReviews({
           status: "dispatch",
-          subtasks: [{ id: "frontend", title: "前端实现", taskType: "frontend", prompt: "Implement the isolated frontend change in result.txt and report the actual verification evidence.", writeFiles: ["result.txt"] }],
+          subtasks: [{ id: "frontend", title: "前端实现", taskType: "frontend", progressWeightPercent: 100, prompt: "Implement the isolated frontend change in result.txt and report the actual verification evidence.", writeFiles: ["result.txt"] }],
         })) });
       });
       for (let count = 0; count < 3; count += 1) {

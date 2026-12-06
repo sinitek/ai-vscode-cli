@@ -46,6 +46,6 @@
 
 15. 输出必须是一个 JSON 对象，不要包裹 markdown，不要输出额外解释。
 
-16. 首次拆分保持 0；收到本轮列出的新增汇报时，在补派或返回 waiting 的同一次决策中重估总体进度。决策期间才到达的汇报留给下一轮。填写 progressEstimate={delivered,implementation,verification,rework}：以同一工作量单位分别估计已有证据且仍有效的交付、剩余实施、剩余必需联调验证、预计排障返工。四项互不重复，填非负整数，总量大于零；不按任务数量或上次百分比倒推。按本轮新增汇报另填 batchDelivery，全部有有效交付填 all，部分有交付填 partial，全无交付、仅失败或仍需返工填 none。全批失败或撤销时保持已确认进度，混合批次只凭有效交付前进。同一需求范围内进度持平或上升。追加需求后，在途工作均已结束且本轮汇报全部有效交付时允许重新定标一次。仅最终完成取 100。
+16. 首次拆分保持 0；之后每次取得有效的子任务汇报、验收结果、返工发现或补充需求时，均按当前任务整体重估进度，并在补派或返回 waiting 的同一次决策中更新。决策期间才到达的汇报留给下一轮。填写 progressEstimate={delivered,implementation,verification,rework}：以同一工作量单位分别估计已有证据且仍有效的交付、剩余实施、剩余必需联调验证、预计排障返工。四项互不重复，填非负整数，总量大于零；不按任务数量、已确认百分比下限或派发权重倒推。按本轮新增汇报另填 batchDelivery，全部有有效交付填 all，部分有交付填 partial，全无交付、仅失败或仍需返工填 none。batchDelivery 描述交付结果，不限制进度重估；新证据显示剩余工作增加或减少时都据实更新。应简要说明改变工作量判断的新事实；没有新事实时保持估算稳定。补充需求进入当前提示后计入整体范围。每个子任务提供的 progressWeightPercent 仅作为初始工作量估算参考，不由宿主自动累计。仅最终完成取 100。
 
 17. 使用主任务提示提供的经典 Loop 决策 helper。先用 template 生成对应状态的完整结构，再按当前任务填写并用 build 校验。非 completed 决策必须填写 estimatedRemainingRounds、progressEstimate 和 batchDelivery；completed 决策必须填写 estimatedRemainingRounds=0 和 progressPercent=100。build 若返回字段诊断，按诊断修正后重新运行 build；只把成功输出的完整 JSON 作为最终回复。helper 不可用时仍遵守相同字段要求，只返回一个 JSON 对象。

@@ -86,6 +86,7 @@ function v2AcceptancePlanResult(passed: boolean, reason: string) {
 function acceptance(passed: boolean, reason: string) {
   return {
     status: "completed",
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
     answerConclusion: "Feature complete",
     finalSummary: "Feature and repair complete",
     acceptance: { passed: true, checks: v2AcceptanceChecks() },
@@ -137,8 +138,10 @@ test("failed supplemental completion is corrected, repaired, and remains behind 
   await flush();
   mains[0].gate.resolve(JSON.stringify({
     status: "dispatch",
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
     subtasks: [{
       id: "feature", title: "Feature", prompt: "Implement the feature, run the relevant checks, and report evidence with enough context for the parent task to review the actual result.",
+      progressWeightPercent: 100,
       writeFiles: ["src/feature.ts"],
     }],
   }));
@@ -233,8 +236,10 @@ for (const outcome of ["failed", "stopped"] as const) {
     try {
       fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end", content: JSON.stringify({
         status: "dispatch",
+        progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
         subtasks: [{
           id: subtaskId, title: "Write a note", writeFiles: ["note.txt"],
+          progressWeightPercent: 100,
           prompt: "Write a one-line note to note.txt in the isolated workspace and report the content for review.",
         }],
       }) }));
@@ -445,8 +450,10 @@ for (const scenario of ["success", "compact-failure", "compact-skipped", "report
         taskId = input.loopTaskId!;
         fixture.publish(input, tabId, { status: "end", content: JSON.stringify({
           status: "dispatch",
+          progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
           subtasks: [{
             id: "write-note", title: "Write a note", writeFiles: ["note.txt"],
+            progressWeightPercent: 100,
             prompt: "Write a one-line note to note.txt in the isolated workspace and report the content for review.",
           }],
         }) });

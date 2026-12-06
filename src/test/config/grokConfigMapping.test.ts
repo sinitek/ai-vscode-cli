@@ -17,7 +17,7 @@ import {
   resolveGrokEditorStatus,
   validateGrokDocument,
 } from "../../config/grokConfig";
-import { parseGrokToml } from "../../config/grokToml";
+import { cloneGrokToml, isGrokTomlTable, parseGrokToml, serializeGrokToml } from "../../config/grokToml";
 import { resolveGrokConfigPath, resolveGrokHomeDir } from "../../shared/userHomePaths";
 
 test("maps documented Grok fields and merges the kedaya profile without secrets", () => {
@@ -196,7 +196,7 @@ test("writes the kedaya profile by merge without touching settings snapshots", a
   const grokHome = path.join(home, ".grok");
   await fs.mkdir(grokHome, { recursive: true });
   await fs.writeFile(path.join(grokHome, "settings.json"), "{\"unrelated\":true}\n", "utf8");
-  await fs.writeFile(path.join(grokHome, "config.toml"), "custom_root = \"keep\"\n", "utf8");
+  await fs.writeFile(path.join(grokHome, "config.toml"), 'custom_root = "keep"\ntext = """\nhello\n"""\nempty = []\n', "utf8");
   const applied = await applyGrokKedayaProfile({
     env: { GROK_HOME: grokHome },
     homeDir: home,
@@ -205,6 +205,12 @@ test("writes the kedaya profile by merge without touching settings snapshots", a
   assert.equal(applied.configPath, path.join(grokHome, "config.toml"));
   const saved = await fs.readFile(applied.configPath, "utf8");
   assert.match(saved, /custom_root = "keep"/);
+  const parsedSaved = parseGrokToml(saved);
+  assert.ok(parsedSaved.ok);
+  if (parsedSaved.ok) {
+    assert.equal(parsedSaved.value.text, "hello\n");
+    assert.deepEqual(parsedSaved.value.empty, []);
+  }
   assert.match(saved, /\[model\."grok-4\.7"\]/);
   assert.match(saved, /api_key = ""/);
   assert.doesNotMatch(saved, /apiKey/);
@@ -255,4 +261,142 @@ api_key = "present"
   assert.equal(grokActiveModelHasOwnCredential(keyed.value, { SOL_TEST_KEY: "present" }, "authenticated"), true);
   delete keyed.value.models;
   assert.equal(grokActiveModelHasOwnCredential(keyed.value, { SOL_TEST_KEY: "present" }, "authenticated"), true);
+});
+
+test("Grok parses multiline strings and ignores quote tokens inside trailing comments", () => {
+  const cases: Array<[string, string]> = [
+    ['text = """\nhello\n"""\nnext = 1', "hello\n"],
+    ["text = '''\nhello # literal\n''' # trailing \"\"\"\nnext = 1", "hello # literal\n"],
+    ['text = """one\\\"two # three""" # """\nnext = 1', 'one"two # three'],
+    ['text = """\nhello \\\n  world\n""" # comment\nnext = 1', 'hello world\n'],
+    ['text = "plain # value" # """\nnext = 1', 'plain # value'],
+    ['text = "\\u4F60\\U0001F680" # escape\nnext = 1', '你🚀'],
+  ];
+  for (const [source, expected] of cases) {
+    const committed = commitGrokText("old = true\n", source);
+    assert.ok(committed.ok);
+    if (!committed.ok) continue;
+    assert.equal(committed.document.text, expected);
+    assert.equal(committed.document.next, 1);
+    assert.equal(committed.content, source);
+    const saved = serializeGrokDocument(committed.document);
+    assert.ok(saved.ok);
+    if (saved.ok) assert.deepEqual(parseGrokToml(saved.content), { ok: true, value: committed.document });
+  }
+});
+
+test("Grok keeps plain data, empty arrays and nested array tables through serialization", () => {
+  const source = '\uFEFF' + `title = 'legacy'
+empty = []
+numbers = [1_000, 2_000]
+floats = [1.0, 2.5, -0.0]
+inline = { a = true, b = 'keep' }
+[quoted."a.b"]
+key = 'value'
+[[agents]]
+name = 'one'
+[agents.options]
+limit = 2
+[[agents.children]]
+name = 'nested'
+[[agents]]
+[agents.options]
+limit = 3
+`;
+  const parsed = parseGrokToml(source);
+  assert.ok(parsed.ok);
+  if (!parsed.ok) return;
+  const plain = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    assert.deepEqual(Object.getOwnPropertySymbols(value), []);
+    assert.equal(Object.getPrototypeOf(value), Array.isArray(value) ? Array.prototype : Object.prototype);
+    Object.values(value).forEach(plain);
+  };
+  plain(parsed.value);
+  assert.deepEqual(cloneGrokToml(parsed.value), parsed.value);
+  const serialized = serializeGrokDocument(parsed.value);
+  assert.ok(serialized.ok);
+  if (!serialized.ok) return;
+  assert.match(serialized.content, /empty = \[\]/);
+  assert.match(serialized.content, /\[agents.options\]/);
+  assert.match(serialized.content, /\[\[agents.children\]\]/);
+  assert.match(serialized.content, /floats = \[1.0, 2.5, -0.0\]/);
+  assert.deepEqual(parseGrokToml(serialized.content), parsed);
+  assert.deepEqual(parseGrokToml("\uFEFF \n# comment only\n"), { ok: true, value: {} });
+  assert.deepEqual(serializeGrokToml({ a: 1, child: { flag: true } }), {
+    ok: true, content: 'a = 1\n\n[child]\nflag = true\n',
+  });
+});
+
+test("Grok safely rejects invalid syntax and unrepresentable values without exposing source", () => {
+  const previous = 'old = "valid"\n';
+  for (const source of [
+    'api_key = synthetic-credential-do-not-display',
+    '"synthetic-credential-do-not-display" = 1\n"synthetic-credential-do-not-display" = 2',
+    'x = """\nnever closed', 'x = "bad\\q"', 'x = [1',
+    'x = 1\nx = 2', '[t]\n[t]', 'x = { a = 1 }\nx.b = 2',
+    'x = 2026-01-01', 'x = 2026-01-01T12:00:00Z', 'x = 12:00:00',
+    'x = 9007199254740993', 'x = 1e100', 'x = nan', 'x = +inf',
+  ]) {
+    const committed = commitGrokText(previous, source);
+    assert.equal(committed.ok, false, source);
+    if (committed.ok) continue;
+    assert.equal(committed.content, previous);
+    assert.doesNotMatch(committed.error, /synthetic-credential|api_key|never closed/);
+  }
+  assert.equal(parseGrokToml(null as unknown as string).ok, false);
+  assert.equal(isGrokTomlTable(new Date()), false);
+  assert.equal(serializeGrokToml({ x: new Date() } as never).ok, false);
+  assert.equal(serializeGrokToml({ x: 1n } as never).ok, false);
+  assert.equal(serializeGrokToml({ x: NaN }).ok, false);
+  assert.deepEqual(parseGrokToml('x = [1, "two"]'), { ok: true, value: { x: [1, "two"] } });
+  assert.deepEqual(serializeGrokToml({ x: [1, "two"] }), { ok: true, content: 'x = [1, "two"]\n' });
+  // Existing plain representation supports nested arrays; writing them remains
+  // an explicit failure rather than flattening or dropping user data.
+  const nested = parseGrokToml('x = [[1], [2]]');
+  assert.ok(nested.ok);
+  if (nested.ok) assert.equal(serializeGrokToml(nested.value).ok, false);
+  assert.equal(parseGrokToml('x.'.repeat(66) + 'leaf = 1').ok, false);
+});
+
+test("Grok blocks decoded unsafe keys before dependency table construction", () => {
+  const globals = [Object, Object.prototype, Object.prototype.toString];
+  const before = globals.map((value) => Object.getOwnPropertyDescriptors(value));
+  for (const source of [
+    '__proto__ = "synthetic"', '[constructor]\nsynthetic_marker = true',
+    '["constr\\u0075ctor"]\nsynthetic_marker = true',
+    'constructor.synthetic_marker = true', '[[prototype]]\nsynthetic_marker = true',
+    'x = { __proto__ = { synthetic_marker = true } }',
+    'x = [{ constructor = "synthetic" }]', '[toString]\nsynthetic_marker = true',
+    'toString.synthetic_marker = true', 'x = { toString.synthetic_marker = true }',
+    'toString = "first"\ntoString = "duplicate"',
+  ]) {
+    assert.equal(parseGrokToml(source).ok, false, source);
+  }
+  globals.forEach((value, index) => assert.deepEqual(Object.getOwnPropertyDescriptors(value), before[index]));
+  // Unsafe-looking words in values/comments remain ordinary data.
+  assert.deepEqual(parseGrokToml('note = "constructor __proto__ prototype" # constructor\n'), {
+    ok: true, value: { note: "constructor __proto__ prototype" },
+  });
+});
+
+test("Grok legacy array policy uses parsed values while strict callers retain dependency checks", () => {
+  for (const [source, expected] of [
+    ['x = [1, "two", true]', [1, "two", true]],
+    ['x = [1, 2.5]', [1, 2.5]],
+    ['x = [true, 1, "two"] # trailing', [true, 1, "two"]],
+    ['x = [1,\n# retained grammar\n"two",]', [1, "two"]],
+  ] as const) {
+    const parsed = parseGrokToml(source);
+    assert.ok(parsed.ok);
+    if (!parsed.ok) continue;
+    assert.deepEqual(parsed.value.x, expected);
+    const committed = commitGrokText("old = true", source);
+    assert.ok(committed.ok);
+    assert.equal(parseGrokToml(source, { allowMixedArrays: false }).ok, false);
+  }
+  for (const source of ['x=[1 "two"]', 'x=[1,,"two"]', 'x=[1,"two"',
+    'x=[1,9007199254740993]', 'x=[true,2026-01-01]', 'x=[1,nan]']) {
+    assert.equal(parseGrokToml(source).ok, false, source);
+  }
 });

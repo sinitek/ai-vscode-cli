@@ -7,6 +7,7 @@ import type { LoopTaskRecord } from "../../loopTaskStore";
 import { readCodexRuntimeConfigReadback } from "../../config/codexRuntimeConfigIdentity";
 import type { LoopPlusAttemptRequest, LoopPlusAttemptResult, LoopPlusMainRequest } from "../../extensionHost/loopPlusOrchestration";
 import { installVscodeMock } from "../vscodeMock";
+import { withLoopBlockerFixture } from "../loopBlockerFixture";
 
 // Modules capture the data directory at import time. Never touch the user's task store.
 const previousHome = process.env.HOME;
@@ -44,10 +45,17 @@ async function flush() {
   for (let index = 0; index < 30; index += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 function json(value: Record<string, unknown>) {
-  return JSON.stringify(withLoopPlusAcceptReviews({ ...(value.status === "accept" ? { progressPercent: 23 } : {}), ...value }));
+  const decision = withLoopPlusAcceptReviews(withLoopBlockerFixture({
+    ...(value.status === "accept" ? { progressPercent: 23 } : {}), ...value,
+  })) as Record<string, unknown>;
+  const progress = typeof decision.progressPercent === "number" ? decision.progressPercent : 0;
+  return JSON.stringify({ ...decision, progressEstimate: decision.progressEstimate ?? {
+    delivered: progress, implementation: 100 - progress, verification: 0, rework: 0,
+  } });
 }
 function child(id: string) {
-  return { id, title: id, prompt: `Implement the independent ${id} delivery and report concrete changes and verification without editing task records.`, writeFiles: [`src/${id}.ts`] };
+  return { id, title: id, prompt: `Implement the independent ${id} delivery and report concrete changes and verification without editing task records.`,
+    progressWeightPercent: 10, writeFiles: [`src/${id}.ts`] };
 }
 function completed(ids: string[] = []) {
   return json({ status: "completed", ...(ids.length ? { reviewEventIds: ids } : {}), answerConclusion: "完成", finalSummary: "全部完成",
@@ -56,7 +64,9 @@ function completed(ids: string[] = []) {
 let sequence = 0;
 function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency?: number; temporaryRequirement?: string;
   recordAttempt?: (attemptId: string) => void;
+  hasActiveSubtask?: (taskId: string, subtaskId: string, attemptId: string) => boolean;
   beforeOrdinaryCommit?: (patch: Partial<LoopTaskRecord>, expected: LoopTaskRecord) => void;
+  beforeUpdateTask?: (patch: Partial<LoopTaskRecord>) => void;
   beforeCompletionCommit?: () => void; retryDelay?: (ms: number) => Promise<void> } = {}) {
   const id = `handoff-${++sequence}`;
   const target = { cli: "codex" as const, tabId: `main-${id}`, sessionId: id };
@@ -79,6 +89,7 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
   const read = () => store.readLoopTaskRecord(id)!;
   const createHost = () => createLoopPlusOrchestrationHost({
     maxConcurrency: options.maxConcurrency ?? 4, launchDelayMs: () => 0,
+    hasActiveSubtask: options.hasActiveSubtask,
     readTask: store.readLoopTaskRecord,
     createTask: ({ snapshot }) => {
       const communication = store.getLoopCommunicationPaths(id);
@@ -97,7 +108,10 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
       return read();
     },
     updateTask: createLoopPlusPersistedTaskRefresher({
-      updateTask: (taskId, patch: Partial<LoopTaskRecord>) => store.updateLoopTaskRecord(missingUpdate ? "absent-contract-task" : taskId, patch),
+      updateTask: (taskId, patch: Partial<LoopTaskRecord>) => {
+        options.beforeUpdateTask?.(patch);
+        return store.updateLoopTaskRecord(missingUpdate ? "absent-contract-task" : taskId, patch);
+      },
       refreshTaskSurfaces: () => { refreshes += 1; return options.refresh?.(); },
     }),
     delay: options.retryDelay,
@@ -155,6 +169,145 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
         resume: () => cold.tryRun(input, target, { resumeTaskId: id, resumeRequested: true }) };
     } };
 }
+
+test("explicit Loop+ member resume starts only the original attempt and preserves its context", async (context) => {
+  const env = harness({ temporaryRequirement: "验证成员续跑上下文" });
+  context.after(() => env.host.stopParent(env.id));
+  await flush();
+  env.mains[0].resolve(json({ status: "dispatch", subtasks: [child("parked"), child("sibling")] }));
+  const firstStarted = await env.firstAttemptStarted;
+  await waitForLoopPlus(() => env.attempts.length === 2, "both dispatched members start");
+  const original = env.attempts.find(item => item.request.subtaskId === "parked")!;
+  const sibling = env.attempts.find(item => item.request.subtaskId === "sibling")!;
+  assert.equal(firstStarted.attemptId === original.request.attemptId || firstStarted.attemptId === sibling.request.attemptId, true);
+  const executionSession = { cli: "codex" as const, sessionId: "original-child-session", configId: "fullstack-fixture" };
+  const repairSource = { subtaskId: "parked", attemptId: "parked-prior-review", finishEventId: "loop-plus-finish:parked:parked-prior-review" };
+  const task = env.read();
+  assert.ok(store.updateLoopTaskRecord(env.id, { subTasks: task.subTasks.map(item => item.id === "parked"
+    ? { ...item, executionSession, repairSource } : item) }));
+
+  original.resolve({ outcome: "stopped", detail: "interrupted" });
+  await flush();
+  assert.equal(snapshot(env.read()).running.some(item => item.subtaskId === "parked" && item.attemptId === original.request.attemptId), true);
+  assert.equal(env.read().subTasks.find(item => item.id === "parked")?.status, "blocked");
+  assert.equal(env.host.canResumeInterruptedSubtask(env.id, "parked", original.request.attemptId), true);
+
+  const mainCallsBeforeClick = env.mains.length;
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.request.attemptId), true);
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.request.attemptId), false,
+    "a repeated click is refused while the original attempt is launching");
+  await waitForLoopPlus(() => env.attempts.length === 3, "the original member attempt starts once");
+  const resumed = env.attempts[2].request;
+  assert.equal(resumed.subtaskId, "parked");
+  assert.equal(resumed.attemptId, original.request.attemptId);
+  assert.equal(resumed.resumeAttempt, true);
+  assert.equal(resumed.prompt, original.request.prompt);
+  assert.equal(resumed.targetCli, original.request.targetCli);
+  assert.equal(resumed.execution?.configId, original.request.execution?.configId);
+  assert.equal(resumed.communicationFile, original.request.communicationFile);
+  assert.equal(env.attempts.filter(item => item.request.subtaskId === "sibling").length, 1);
+  assert.equal(env.mains.length, mainCallsBeforeClick, "member resume does not call the main model");
+  assert.deepEqual(snapshot(env.read()).running.map(item => [item.subtaskId, item.attemptId]), [
+    ["parked", original.request.attemptId], ["sibling", sibling.request.attemptId],
+  ]);
+  const resumedTask = env.read();
+  assert.deepEqual(resumedTask.subTasks.find(item => item.id === "parked")?.executionSession, executionSession);
+  assert.deepEqual(resumedTask.subTasks.find(item => item.id === "parked")?.repairSource, repairSource);
+  assert.equal(resumedTask.subTasks.find(item => item.id === "parked")?.communicationFile, original.request.communicationFile);
+});
+
+test("explicit Loop+ member resume refuses a live owner, matching receipt, and failed transition write", async (context) => {
+  let ownerActive = false;
+  const env = harness({ temporaryRequirement: "验证恢复门禁", hasActiveSubtask: () => ownerActive });
+  context.after(() => env.host.stopParent(env.id));
+  await flush();
+  env.mains[0].resolve(json({ status: "dispatch", subtasks: [child("parked")] }));
+  const original = await env.firstAttemptStarted;
+  await flush();
+  env.attempts[0].resolve({ outcome: "stopped", detail: "interrupted" });
+  await flush();
+
+  ownerActive = true;
+  assert.equal(env.host.canResumeInterruptedSubtask(env.id, "parked", original.attemptId), false);
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.attemptId), false);
+  assert.equal(env.attempts.length, 1);
+  ownerActive = false;
+
+  assert.ok(store.updateLoopTaskRecord(env.id, { loopPlusAttemptCompletionReceipts: [{
+    subtaskId: "parked", attemptId: original.attemptId, detail: "匹配的完成回执",
+  }] }));
+  assert.equal(env.host.canResumeInterruptedSubtask(env.id, "parked", original.attemptId), false);
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.attemptId), false);
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", "stale-attempt"), false);
+  assert.equal(env.attempts.length, 1);
+
+  const blockedStates: Array<[string, Partial<LoopTaskRecord>]> = [
+    ["completed parent", { status: "completed" }],
+    ["user stop", { userStopSource: "group-chat" }],
+    ["administrator blocker", { loopPlusBlockerKind: "admin_required" }],
+    ["acceptance blocker", { loopPlusBlockReview: { state: "pending", summary: "等待管理员确认" } }],
+    ["clarification", { pendingClarification: {
+      interactionId: "resume-clarification", title: "需要澄清", instruction: "补充信息",
+      formFields: [{ id: "scope", label: "范围", type: "text", required: true }],
+      submitLabel: "提交", cancelLabel: "取消",
+    } as LoopTaskRecord["pendingClarification"] }],
+  ];
+  for (const [label, patch] of blockedStates) {
+    assert.ok(store.updateLoopTaskRecord(env.id, patch), `persist ${label}`);
+    assert.equal(env.host.canResumeInterruptedSubtask(env.id, "parked", original.attemptId), false, label);
+    assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.attemptId), false, label);
+    assert.equal(env.attempts.length, 1, `${label} must not start a runner`);
+    assert.ok(store.updateLoopTaskRecord(env.id, {
+      status: "running", userStopSource: undefined, loopPlusBlockerKind: undefined,
+      loopPlusBlockReview: undefined, pendingClarification: undefined,
+    }));
+  }
+});
+
+test("explicit Loop+ member resume refuses an attempt already frozen for acceptance", async (context) => {
+  const env = harness({ temporaryRequirement: "验证冻结验收拒绝续跑" });
+  context.after(() => env.host.stopParent(env.id));
+  await flush();
+  env.mains[0].resolve(json({ status: "dispatch", subtasks: [child("accepted-candidate")] }));
+  const original = await env.firstAttemptStarted;
+  env.attempts[0].resolve({ outcome: "completed", detail: "交付已提交验收" });
+  await flush();
+  const frozenReview = snapshot(env.read()).currentReview;
+  assert.equal(frozenReview?.subtaskId, "accepted-candidate");
+  assert.equal(frozenReview?.attemptId, original.attemptId);
+  assert.equal(env.host.canResumeInterruptedSubtask(env.id, "accepted-candidate", original.attemptId), false);
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "accepted-candidate", original.attemptId), false);
+  assert.equal(env.attempts.length, 1, "a frozen acceptance candidate must not restart its execution");
+});
+
+test("explicit Loop+ member resume does not launch when the reservation commit fails", async (context) => {
+  let failResumeCommit = false;
+  const env = harness({ temporaryRequirement: "验证写盘失败", beforeUpdateTask: patch => {
+    if (failResumeCommit && patch.status === "running" && patch.loopPlus) {
+      failResumeCommit = false;
+      throw new Error("simulated write failure");
+    }
+  } });
+  context.after(() => env.host.stopParent(env.id));
+  await flush();
+  env.mains[0].resolve(json({ status: "dispatch", subtasks: [child("parked")] }));
+  await env.firstAttemptStarted;
+  await flush();
+  const original = env.attempts[0];
+  original.resolve({ outcome: "stopped", detail: "interrupted" });
+  await flush();
+  failResumeCommit = true;
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.request.attemptId), false);
+  await flush();
+  assert.equal(env.attempts.length, 1, "failed durable transition leaves the runner untouched");
+  assert.equal(snapshot(env.read()).running[0]?.attemptId, original.request.attemptId);
+
+  assert.equal(env.host.resumeInterruptedSubtask(env.id, "parked", original.request.attemptId), true,
+    "after the failed write is cleared, the original reservation can be retried");
+  await waitForLoopPlus(() => env.attempts.length === 2, "retry the original attempt after persistence recovers");
+  assert.equal(env.attempts[1].request.attemptId, original.request.attemptId);
+  assert.equal(env.attempts[1].request.subtaskId, "parked");
+});
 
 for (const lockedAt of ["parent-read", "receipt-write", "event-write", "watchdog"] as const) {
   test(`an ordinary attempt retains its finish during an active review and identity lock: ${lockedAt}`, { timeout: 6000 }, async (context) => {
@@ -673,7 +826,7 @@ test("real subtask commit failure retains the review and tab without compaction;
 });
 
 for (const receiptSurvives of [true, false]) {
-  test(`cold finish recovery ${receiptSurvives ? "replays a host receipt into main acceptance" : "submits the original unconfirmed delivery for acceptance on resume"}`, { timeout: 5000 }, async (context) => {
+  test(`cold finish recovery ${receiptSurvives ? "replays a host receipt into main acceptance" : "resumes the original open attempt before acceptance without a receipt"}`, { timeout: 5000 }, async (context) => {
     const artifactDir = fs.mkdtempSync(path.join(isolatedHome, "temporary-requirement-"));
     const artifact = path.join(artifactDir, "release-note.txt");
     const env = harness({ temporaryRequirement: `创建 ${artifact}，内容为 ready。` });
@@ -707,6 +860,7 @@ for (const receiptSurvives of [true, false]) {
     context.mock.restoreAll();
 
     const cold = env.rebuild();
+    context.after(() => cold.host.stopParent(env.id));
     const mainCallsBeforeRecovery = env.mains.length;
     cold.observe();
     await flush();
@@ -716,7 +870,7 @@ for (const receiptSurvives of [true, false]) {
     const eventId = buildLoopPlusFinishEventId("note", attempt.attemptId);
     if (!receiptSurvives) {
       assert.equal(env.read().subTasks[0].status, "blocked");
-      assert.match(env.read().subTasks[0].executionFailure ?? "", /无法确认上次子任务执行结果/);
+      assert.equal(env.read().subTasks[0].executionFailure, undefined);
       assert.equal(snapshot(env.read()).running[0]?.attemptId, attempt.attemptId);
       assert.equal(snapshot(env.read()).currentReview, null);
       assert.deepEqual(snapshot(env.read()).reviewQueue, []);
@@ -730,7 +884,26 @@ for (const receiptSurvives of [true, false]) {
 
     const resumed = cold.resume();
     await flush();
-    assert.equal(snapshot(env.read()).currentReview?.outcome, receiptSurvives ? "completed" : "unconfirmed");
+    if (!receiptSurvives) {
+      assert.equal(env.attempts.length, 2);
+      const retry = env.attempts[1];
+      assert.equal(retry.request.subtaskId, attempt.subtaskId);
+      assert.equal(retry.request.attemptId, attempt.attemptId);
+      assert.equal(retry.request.resumeAttempt, true);
+      assert.equal(retry.request.prompt, attempt.prompt);
+      assert.deepEqual(retry.request.execution, attempt.execution);
+      assert.equal(retry.request.communicationFile, attempt.communicationFile);
+      assert.equal(snapshot(env.read()).currentReview, null);
+      assert.deepEqual(snapshot(env.read()).reviewQueue, []);
+      assert.equal(env.mains.length, mainCallsBeforeRecovery, "untrusted report text cannot send unfinished work for acceptance");
+      assert.equal(cold.host.resumeInterruptedSubtasks(env.id), false);
+      assert.equal(await retry.request.claimExecution?.(new AbortController().signal), true);
+      assert.equal(env.cleanupCount(), 0, "恢复启动不重放旧完成清理");
+      assert.deepEqual(env.finishedChats, []);
+      retry.resolve({ outcome: "completed", detail: "恢复后实际交付 release-note.txt" });
+      await flush();
+    }
+    assert.equal(snapshot(env.read()).currentReview?.outcome, "completed");
     assert.equal(cold.host.resumeInterruptedSubtasks(env.id), false);
     assert.equal(env.mains.length, mainCallsBeforeRecovery + 1);
     const review = env.mains.at(-1)!;
@@ -744,13 +917,13 @@ for (const receiptSurvives of [true, false]) {
     assert.equal(env.read().status, "completed");
     assert.equal(snapshot(env.read()).seenAttempts.find((item) => item.attemptId === attempt.attemptId)?.acceptance, "passed");
     assert.deepEqual(env.completedNotices, [env.id]);
-    assert.equal(env.attempts.length, 1);
-    assert.equal(env.cleanupCount(), 0);
-    assert.deepEqual(env.finishedChats, []);
+    assert.equal(env.attempts.length, receiptSurvives ? 1 : 2);
+    assert.equal(env.cleanupCount(), receiptSurvives ? 0 : 1, "实际恢复交付只清理新执行器一次；回执重放不清理");
+    assert.deepEqual(env.finishedChats, receiptSurvives ? [] : ["note"], "重复完成回调不重放完成通知");
   });
 }
 
-for (const contention of ["parent-read", "verdict", "progress", "repair", "promotion", "watchdog", "user-stop", "changed-source"] as const) {
+for (const contention of ["parent-read", "verdict", "repair", "promotion", "watchdog", "user-stop", "changed-source"] as const) {
   test(`ordinary acceptance resumes its uncommitted step across identity contention: ${contention}`, { timeout: 6000 }, async (context) => {
     const lock = path.join(isolatedHome, ".sinitek_cli", "loop-task-identities", "transaction.lock");
     const entered = deferred<void>();
@@ -768,10 +941,9 @@ for (const contention of ["parent-read", "verdict", "progress", "repair", "promo
         const verdict = next?.seenAttempts.some(item => item.subtaskId === "A" && item.repairRequired)
           && !snapshot(expected).seenAttempts.some(item => item.subtaskId === "A" && item.repairRequired);
         // The progress baseline and the verdict now commit together. A failed delivery cannot advance progress.
-        const progress = verdict && patch.loopProgressRequirementCount === 0;
         const repair = next?.pending.some(item => item.subtaskId === "A");
         const promotion = next?.running.some(item => item.subtaskId === "A");
-        const trigger = { verdict, repair, promotion, progress, "user-stop": repair, "changed-source": repair,
+        const trigger = { verdict, repair, promotion, "user-stop": repair, "changed-source": repair,
           watchdog: false, "parent-read": false }[contention];
         if (armed && trigger) {
           fs.writeFileSync(lock, "fixture", { flag: "wx" });
@@ -789,14 +961,15 @@ for (const contention of ["parent-read", "verdict", "progress", "repair", "promo
     assert.equal(ids.length, 1);
     if (contention === "parent-read" || contention === "watchdog") fs.writeFileSync(lock, "fixture", { flag: "wx" });
     else armed = true;
-    review.resolve(json({ status: "accept", reviewEventIds: ids, subtasks: [child("A")] }));
+    review.resolve(json({ status: "accept", reviewEventIds: ids, subtasks: [child("A")],
+      progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 1 } }));
     await entered.promise;
     if (contention === "watchdog") {
       await flush();
       assert.deepEqual(delays, [100, 400, 1000]);
     }
     fs.unlinkSync(lock);
-    const wasSubmitted = !["parent-read", "verdict", "progress", "watchdog"].includes(contention);
+    const wasSubmitted = !["parent-read", "verdict", "watchdog"].includes(contention);
     assert.equal(snapshot(env.read()).seenAttempts.some(item => item.subtaskId === "A" && item.acceptance === "failed"), wasSubmitted);
     if (contention === "user-stop") env.host.stopParent(env.id);
     else if (contention === "changed-source") store.updateLoopTaskRecord(env.id, { workspaceKey: "different-workspace" });
@@ -852,15 +1025,8 @@ for (const changed of ["plan", "durable-batch", "version-at-write"] as const) {
     fs.unlinkSync(lock);
     if (changed === "durable-batch") {
       const authoritative = createLoopPlusScheduler({ snapshot: env.read().loopPlus });
-      assert.ok(authoritative.submitReviewBatch(ids, ids.map((eventId) => ({
-        eventId,
-        acceptance: "passed" as const,
-        acceptancePolicyVersion: 4 as const,
-        acceptanceEvidenceVersion: 1 as const,
-        checks: loopPlusAcceptanceChecksFixture(),
-        acceptancePlanResults: [],
-        expectedAcceptancePlanKeys: [],
-      }))).ok);
+      assert.ok(authoritative.submitReviewBatch(ids, ids.map((eventId) =>
+        loopPlusReviewVerdictFixture(eventId, "passed", "外部已按当前验收策略提交原批次"))).ok);
       store.updateLoopTaskRecord(env.id, { loopPlus: authoritative.snapshot() });
     } else if (changed === "plan") {
       assert.ok(env.host.applyAcceptancePlan(env.id, { id: "performance", name: "性能", checks: ["performance"] }).ok);

@@ -14,6 +14,7 @@ export type LoopGroupChatPanelParticipant = {
   updatedAt?: number;
   lastStartedAt?: number | null;
   executionOutcome?: LoopPlusPanelReviewItem["outcome"];
+  resumeTarget?: { round: number; attemptId?: string; sessionToken: string };
 };
 
 export type LoopGroupChatPanelActiveSpeaker = {
@@ -60,6 +61,8 @@ export type LoopPlusPanelReviewItem = {
 };
 
 export type LoopPlusPanelSeenAttempt = {
+  acceptanceEventId?: string;
+  parallelReviewed?: true;
   splitStatus?: "splitting" | "waiting_split";
   waitingRepair?: true;
   repairDiscarded?: true;
@@ -167,6 +170,8 @@ export type LoopGroupChatPanelBaseMessage =
   | import("./chatLinkHost").ChatLinkMessage
   | { type: "loopGroupChatChat:refresh"; continueRequestId?: string }
   | { type: "loopGroupChatChat:openSubtaskConversation"; subtaskId?: string }
+  | { type: "loopGroupChatChat:resumeInterruptedSubtask"; taskId?: string; subtaskId?: string; round?: number; attemptId?: string; sessionToken?: string }
+  | { type: "loopGroupChatChat:resumeInterruptedSubtaskSettled"; taskId?: string; subtaskId?: string; round?: number; attemptId?: string; result: "failed" | "accepted" }
   | { type: "loopGroupChatChat:cancelSubtask"; subtaskId?: string }
   | { type: "loopGroupChatChat:domReady"; generation?: number }
   | { type: "loopGroupChatChat:loadingReady" }

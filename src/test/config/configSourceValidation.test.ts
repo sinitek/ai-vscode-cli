@@ -101,3 +101,15 @@ test("browser and host reject malformed JSONC before saving", () => {
   assert.equal(browser.dialogs.length, 8);
   assert.ok(browser.dialogs.every((dialog) => dialog.title === "配置保存失败" && /JSON 格式错误/.test(dialog.content.children)));
 });
+
+test("Grok and Kimi syntax validation blocks decoded unsafe keys before constructing tables", () => {
+  const before = Object.getOwnPropertyDescriptors(Object);
+  for (const platform of ["grok", "kimi-code"] as const) {
+    for (const source of ['[constructor]\nmarker = true', '["constr\\u0075ctor"]\nmarker = true',
+      'x = { prototype = true }', 'api_key = synthetic-credential-do-not-display']) {
+      assert.throws(() => assertConfigSourceFormat(profile(platform, source)), (error: Error) =>
+        /TOML 格式错误/.test(error.message) && !/synthetic-credential|api_key/.test(error.message));
+    }
+  }
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Object), before);
+});

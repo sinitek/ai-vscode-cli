@@ -366,7 +366,7 @@ test("classic Loop reuses reported verification, delegates only gaps or explicit
 });
 
 for (const mainCli of CLI_LIST) {
-test(`Loop+ ${mainCli} directly handles initial and supplemental work without child sessions`, async () => {
+test(`Loop+ ${mainCli} directly handles initial and supplemental work without child sessions`, { timeout: 5000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture({ cli: mainCli });
   const firstFile = path.join(fixture.rootDir, "direct-first.txt");
   const supplementalFile = path.join(fixture.rootDir, "direct-supplemental.txt");
@@ -381,7 +381,7 @@ test(`Loop+ ${mainCli} directly handles initial and supplemental work without ch
       assert.equal(fixture.adapter.host().submitUserMessage(taskId ?? "", "处理一个独立简单补充事项"), true);
       fixture.publish(input, tabId, {
         status: "end",
-        content: JSON.stringify({ status: "completed", directCompletion: true, answerConclusion: "首次完成", finalSummary: "首次事项已直接处理" }),
+        content: JSON.stringify({ status: "completed", directCompletion: true, progressEstimate: { delivered: 1, implementation: 0, verification: 0, rework: 0 }, answerConclusion: "首次完成", finalSummary: "首次事项已直接处理" }),
       });
     });
     fixture.queueMain((input, tabId) => {
@@ -390,7 +390,7 @@ test(`Loop+ ${mainCli} directly handles initial and supplemental work without ch
       fs.writeFileSync(supplementalFile, "补充事项已完成", "utf8");
       fixture.publish(input, tabId, {
         status: "end",
-        content: JSON.stringify({ status: "completed", directCompletion: true, answerConclusion: "全部完成", finalSummary: "首次和补充事项均直接完成，未派发子任务" }),
+        content: JSON.stringify({ status: "completed", directCompletion: true, progressEstimate: { delivered: 1, implementation: 0, verification: 0, rework: 0 }, answerConclusion: "全部完成", finalSummary: "首次和补充事项均直接完成，未派发子任务" }),
       });
     });
     assert.equal(await fixture.adapter.runEventDriven({
@@ -775,7 +775,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     await checkpoint(beta.settled.promise, "settle B while A runs");
     assertActive(["a"]);
     assert.deepEqual(settlements, [["b", "end", "result:b"]]);
-    assert.equal(stored.loopProgressPercent, 20, "a successful child credits its progress weight before the main task resumes");
+    assert.equal(stored.loopProgressPercent, 0, "child completion alone does not add its dispatch-time weight");
     assert.equal(stored.subTasks.find(item => item.id === "b")?.progressCredited, true);
     assert.equal(progressRefreshes, 1, "the committed progress is pushed to the open group chat immediately");
     assert.equal(stored.status, "running");
@@ -786,7 +786,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     const second = dispatch(3, await decide(3));
     assert.match(prompts[2], /当前可派 1 个/u);
     await checkpoint(gamma.started.promise, "start C before A exits");
-    assert.equal(stored.loopProgressPercent, 40);
+    assert.equal(stored.loopProgressPercent, 40, "主任务的最新整体估算保持有效，不按子任务完成权重累加");
     assert.match(prompts[2], /本轮新增汇报：b。/u);
     assertActive(["a", "c"]);
     assert.deepEqual(stored.subTasks.find((item) => item.id === "a"), alphaRecord);
@@ -797,7 +797,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     const secondResults = await checkpoint(second, "settle C before A");
     assert.deepEqual(secondResults.map(({ subtask: item, status }) => [item.id, status]), [["c", "end"]]);
     assertActive(["a"]);
-    assert.equal(stored.loopProgressPercent, 60, "each successful child adds its own weight once");
+    assert.equal(stored.loopProgressPercent, 40);
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"]]);
     assert.deepEqual(events.slice(-3), ["exited:c", "settled:c", "batch-settled:3"]);
     const waitingAt = observation.revision();
@@ -805,7 +805,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     assert.equal(observation.revision(), waitingAt, "waiting does not wake itself");
     assert.equal(stored.status, "running");
     assertActive(["a"]);
-    assert.equal(stored.loopProgressPercent, 60);
+    assert.equal(stored.loopProgressPercent, 40);
 
     host.wakeClassicLoop(stored.id);
     const beforeWait = observation.revision();
@@ -817,12 +817,12 @@ test("classic Loop refills the configured capacity on individual completion and 
     returnWait.release();
     const waitResult = await waiting;
     assert.equal(waitResult.status, "pending-requirements", "A finished during the decision and invalidated the old wait");
-    assert.equal(waitResult.task.loopProgressPercent, 80, "the discarded decision does not undo already credited child success weights");
+    assert.equal(waitResult.task.loopProgressPercent, 40, "the discarded decision does not replace the latest estimate");
     assert.match(prompts[4], /本轮新增汇报：c。/u);
     await checkpoint(observation.wait(beforeWait), "consume completion during the main decision");
     assertActive([]);
     assert.equal(stored.status, "running");
-    assert.equal(stored.loopProgressPercent, 80, "the final in-flight child credits progress before completion is decided");
+    assert.equal(stored.loopProgressPercent, 40, "the final child report waits for the next whole-task estimate");
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"], ["a", "end", "result:a"]]);
     assert.deepEqual(stored.subTasks.map(({ id, status, summary }) => [id, status, summary]), [
       ["a", "completed", "result:a"], ["b", "completed", "result:b"], ["c", "completed", "result:c"],
@@ -894,6 +894,7 @@ test("Loop+ attempt target uses the bound sub CLI while the main target stays un
           subtasks: [{
             id: "A",
             title: "A",
+            progressWeightPercent: 100,
             prompt: "Implement A without editing the parent task record or scheduler snapshot. Write scope: src/a.ts. Report only the attempt result.",
             writeFiles: ["src/a.ts"],
           }],

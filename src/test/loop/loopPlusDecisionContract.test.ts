@@ -4,7 +4,7 @@ import assert = require("node:assert/strict");
 import { deriveLoopPlusDecisionContract, type LoopPlusDecisionContractInput } from "../../loopPlusDecisionContract";
 import { parseLoopPlusDecision, parseLoopPlusDecisionForFrozenInput, type LoopPlusDecision } from "../../loopPlusDecision";
 import { loopPlusHelperParserOptions } from "../../loopPlusDecisionHelper";
-import { createLoopPlusScheduler, type LoopPlusScheduler, type LoopPlusSubtaskSpec } from "../../loopPlusScheduler";
+import { classifyLoopPlusFailedExecutionAcceptance, createLoopPlusScheduler, type LoopPlusScheduler, type LoopPlusSubtaskSpec } from "../../loopPlusScheduler";
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
 import { CLONE_REVIEW_EVENT_MAX } from "../../loopplusclonereview";
 import { buildLoopPlusDecisionHelperPromptContext, buildLoopPlusMainModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
@@ -427,6 +427,52 @@ test("unconsumed messages, unknown events, failed outcomes and terminal parents 
     assert.equal(examples.has("completed"), false);
     assert.equal(examples.has("dispatch"), false);
   }
+});
+
+test("completion templates accept only uniquely frozen completed or eligible unconfirmed outcomes", () => {
+  for (const outcome of ["completed", "unconfirmed"] as const) {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+    const task = spec(`eligible-${outcome}`);
+    scheduler.dispatch([task]);
+    scheduler.finish({ ...task, outcome });
+    const acceptanceEventIds = scheduler.prepareReviewBatch(4).items.map(item => item.eventId);
+    assert.equal(acceptanceEventIds.length, 1);
+    const input = inputFor(scheduler, { acceptanceEventIds });
+    assert.equal(deriveLoopPlusDecisionContract(input).statuses.includes("completed"), true);
+    assert.equal(scheduler.snapshot().currentReview?.outcome, outcome);
+    if (outcome === "unconfirmed") {
+      assert.deepEqual(classifyLoopPlusFailedExecutionAcceptance({ stage: "ready_completion", outcome }), {
+        effect: "record", acceptance: "passed", promoteUnconfirmedToCompleted: true,
+        dropRepairGuidance: false, repairRequired: false,
+      });
+    }
+  }
+
+  for (const outcome of ["failed", "stopped"] as const) {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+    const task = spec(`ineligible-${outcome}`);
+    scheduler.dispatch([task]);
+    scheduler.finish({ ...task, outcome });
+    const acceptanceEventIds = scheduler.prepareReviewBatch(4).items.map(item => item.eventId);
+    assert.equal(deriveLoopPlusDecisionContract(inputFor(scheduler, { acceptanceEventIds })).statuses.includes("completed"), false);
+  }
+
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const task = spec("unknown-outcome");
+  scheduler.dispatch([task]);
+  scheduler.finish({ ...task, outcome: "completed" });
+  const [eventId] = scheduler.prepareReviewBatch(4).items.map(item => item.eventId);
+  for (const outcome of [undefined, "mystery"] as const) {
+    const input = inputFor(scheduler, { acceptanceEventIds: [eventId] });
+    input.view = {
+      ...input.view,
+      currentReview: input.view.currentReview ? { ...input.view.currentReview, outcome: outcome as typeof input.view.currentReview.outcome } : null,
+    };
+    assert.equal(deriveLoopPlusDecisionContract(input).statuses.includes("completed"), false);
+  }
+  const duplicateView = inputFor(scheduler, { acceptanceEventIds: [eventId] });
+  duplicateView.view = { ...duplicateView.view, reviewQueue: [...duplicateView.view.reviewQueue, duplicateView.view.currentReview!] };
+  assert.equal(deriveLoopPlusDecisionContract(duplicateView).statuses.includes("completed"), false);
 });
 
 test("open-batch illegal neighbors remain rejected by existing strategies and parser", () => {

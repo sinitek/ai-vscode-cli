@@ -1725,3 +1725,114 @@ test("reloading configService after HOME changes does not keep the previous runt
     await fs.rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+const COMPAT_TOML_BASES = {
+  grok: '[models]\ndefault="old"\n[model.old]\nmodel="old"\nbase_url="https://synthetic.example/v1"\napi_backend="responses"\napi_key="synthetic-key"\n',
+  "kimi-code": 'default_model="old"\n[providers.p]\ntype="openai"\nbase_url="https://synthetic.example/v1"\napi_key="synthetic-key"\n[models.old]\nprovider="p"\nmodel="old"\nmax_context_size=4096\n',
+};
+
+for (const platform of ["grok", "kimi-code"] as const) {
+  test(`${platform} applies existing mixed-array profiles while save and import still reject them`, async () => {
+    await withProfileFixture(async ({ service, write, file }) => {
+      const { parseGrokToml } = require("../../config/grokToml") as typeof import("../../config/grokToml");
+      const imports = require("../../config/modelimport") as typeof import("../../config/modelimport");
+      for (const [name, array] of [["mixed", '[1,"two"]'], ["numbers", '[1,2.5]']] as const) {
+        const content = `unknown=${array}\n${COMPAT_TOML_BASES[platform]}`;
+        const item = normalizationProfile(platform, { id: `compat-${name}`, content, configContent: content });
+        await write(platform, item.id, item); // Existing archive, not a newly saved draft.
+        const before = await fs.readFile(file(platform, item.id), "utf8");
+        const input = JSON.stringify(item);
+        assert.equal((await service.getConfigById(platform, item.id))?.content, content);
+        await assert.rejects(service.saveConfig(item), /TOML 格式错误/);
+        assert.equal(await fs.readFile(file(platform, item.id), "utf8"), before);
+        assert.equal(JSON.stringify(item), input);
+        const draft = { content };
+        assert.throws(() => imports.getModelImportProviders({ platform, draft }), /invalid/);
+        await assert.rejects(imports.applyModelImport({ platform, draft, providerId: "any", selectedModelIds: ["new"] }), /invalid/);
+        assert.deepEqual(draft, { content });
+        await service.applyConfig(platform, { profileId: item.id });
+        const runtimeFile = path.join(process.env[platform === "grok" ? "GROK_HOME" : "KIMI_CODE_HOME"]!, "config.toml");
+        const runtime = await fs.readFile(runtimeFile, "utf8");
+        const parsed = parseGrokToml(runtime);
+        assert.ok(parsed.ok);
+        if (parsed.ok) assert.deepEqual(parsed.value.unknown, name === "mixed" ? [1, "two"] : [1, 2.5]);
+        assert.equal(await fs.readFile(file(platform, item.id), "utf8"), before);
+        // Invalid source must leave both the archived profile and runtime intact.
+        const broken = { ...item, content: 'api_key = synthetic-credential', configContent: 'api_key = synthetic-credential' };
+        await assert.rejects(service.saveConfig(broken), (error: Error) => !error.message.includes("synthetic-credential"));
+        await assert.rejects(service.applyConfig(platform, { content: broken.content }));
+        assert.equal(await fs.readFile(file(platform, item.id), "utf8"), before);
+        assert.equal(await fs.readFile(runtimeFile, "utf8"), runtime);
+      }
+    });
+  });
+
+  test(`${platform} opens, edits, saves, imports and applies own inherited-name string fields`, async () => {
+    await withProfileFixture(async ({ service, write, file }) => {
+      const toml = require("../../config/grokToml") as typeof import("../../config/grokToml");
+      const grok = require("../../config/grokConfig") as typeof import("../../config/grokConfig");
+      const kimi = require("../../config/kimiCodeConfig") as typeof import("../../config/kimiCodeConfig");
+      const imports = require("../../config/modelimport") as typeof import("../../config/modelimport");
+      const keys = Object.getOwnPropertyNames(Object.prototype).filter((key) => !["constructor", "__proto__"].includes(key));
+      const globals = [Object, Object.prototype];
+      const snapshots = globals.map((value) => Object.getOwnPropertyDescriptors(value));
+      const text = keys.map((key) => `${key}="kept"`).join("\n") + "\n" + COMPAT_TOML_BASES[platform]
+        + '[custom]\ntoString="nested-kept"\nvalueOf="nested-value"\n';
+      const item = normalizationProfile(platform, { id: "own-data-keys", content: text, configContent: text });
+      const assertData = (content: string): void => {
+        const parsed = toml.parseGrokToml(content);
+        assert.ok(parsed.ok);
+        if (!parsed.ok) return;
+        assert.equal(Object.getPrototypeOf(parsed.value), Object.prototype);
+        for (const key of keys) {
+          assert.ok(Object.prototype.hasOwnProperty.call(parsed.value, key), key);
+          assert.equal(parsed.value[key], "kept", key);
+        }
+        const custom = parsed.value.custom as import("../../config/grokToml").GrokTomlTable;
+        assert.ok(Object.prototype.hasOwnProperty.call(custom, "toString"));
+        assert.equal(custom.toString, "nested-kept");
+        assert.equal(custom.valueOf, "nested-value");
+      };
+      await write(platform, item.id, item);
+      const opened = await service.getConfigById(platform, item.id);
+      assert.equal(opened?.content, text);
+      assertData(opened!.content!);
+      const parsed = toml.parseGrokToml(opened!.content!);
+      assert.ok(parsed.ok);
+      if (!parsed.ok) return;
+      const patched = platform === "grok"
+        ? grok.applyGrokVisualPatch(parsed.value, { model: { id: "old", contextWindow: "8192" } })
+        : kimi.applyKimiCodeVisualPatch(parsed.value, { model: { alias: "old", maxContextSize: "8192" } });
+      assert.ok(patched.ok);
+      if (!patched.ok) return;
+      const serialized = toml.serializeGrokToml(patched.document);
+      assert.ok(serialized.ok);
+      if (!serialized.ok) return;
+      await service.saveConfig({ ...item, content: serialized.content, configContent: serialized.content });
+      const saved = await service.getConfigById(platform, item.id);
+      assertData(saved!.content!);
+      const draft = { content: saved!.content! };
+      const provider = imports.getModelImportProviders({ platform, draft }, { env: {} }).providers[0];
+      const imported = await imports.applyModelImport({ platform, draft, providerId: provider.id, selectedModelIds: ["new"] }, { env: {} });
+      assertData(imported.draft.content!);
+      assert.deepEqual(draft, { content: saved!.content! });
+      await service.saveConfig({ ...item, content: imported.draft.content, configContent: imported.draft.content });
+      assertData((await service.getConfigById(platform, item.id))!.content!);
+      const persisted = JSON.parse(await fs.readFile(file(platform, item.id), "utf8")) as ConfigItem;
+      assertData(persisted.content!);
+      assertData(persisted.configContent!);
+      await service.applyConfig(platform, { profileId: item.id });
+      const runtimeFile = path.join(process.env[platform === "grok" ? "GROK_HOME" : "KIMI_CODE_HOME"]!, "config.toml");
+      const runtime = await fs.readFile(runtimeFile, "utf8");
+      assertData(runtime);
+      assert.match(runtime, /8192/);
+      const before = await fs.readFile(file(platform, item.id), "utf8");
+      const invalid = { ...item, content: "broken = [", configContent: "broken = [" };
+      await assert.rejects(service.saveConfig(invalid));
+      await assert.rejects(service.applyConfig(platform, { content: invalid.content }));
+      assert.equal(await fs.readFile(file(platform, item.id), "utf8"), before);
+      assert.equal(await fs.readFile(runtimeFile, "utf8"), runtime);
+      globals.forEach((value, index) => assert.deepEqual(Object.getOwnPropertyDescriptors(value), snapshots[index]));
+    });
+  });
+}

@@ -148,6 +148,8 @@ export function projectLoopPlusPanel(
         return {
           subtaskId: item.subtaskId,
           attemptId: item.attemptId,
+          acceptanceEventId: buildLoopPlusFinishEventId(item.subtaskId, item.attemptId),
+          ...(item.parallelReviewed ? { parallelReviewed: true as const } : {}),
           ...(item.splitInto ? { splitInto: item.splitInto.slice() } : {}),
           ...(item.requiresAcceptance !== undefined ? { requiresAcceptance: item.requiresAcceptance } : {}),
           disposition: item.disposition,

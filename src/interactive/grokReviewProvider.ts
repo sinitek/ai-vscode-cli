@@ -13,9 +13,16 @@ export type GrokReviewIdentity = Readonly<{
   mainSessionId: string;
 }>;
 
-export async function readGrokReviewProvider(model: string, env: NodeJS.ProcessEnv = process.env) {
+export async function readGrokReviewProvider(model: string, env: NodeJS.ProcessEnv = process.env, onReadError?: () => void) {
+  let text: string;
   try {
-    const parsed = parseGrokToml(await readFile(resolveGrokConfigPath(env), "utf8"));
+    text = await readFile(resolveGrokConfigPath(env), "utf8");
+  } catch {
+    onReadError?.();
+    return undefined;
+  }
+  try {
+    const parsed = parseGrokToml(text);
     if (!parsed.ok || !isGrokTomlTable(parsed.value.model)) return undefined;
     const selected = parsed.value.model[model];
     if (!isGrokTomlTable(selected)) return undefined;

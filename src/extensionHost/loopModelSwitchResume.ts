@@ -27,6 +27,44 @@ export type LoopModelSwitchResumeDeps = {
 
 export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResumeDeps) {
   const ownership = createLoopOrchestrationOwnershipTracker();
+  const singleResumeTasks = new Set<string>();
+
+  async function resumeSubtask(taskId: string, subtaskId: string, round: number): Promise<boolean> {
+    if (singleResumeTasks.has(taskId)) return false;
+    const task = deps.readTask(taskId);
+    const activeIds = new Set(task?.activeSubtaskIds ?? (task?.activeSubtaskId ? [task.activeSubtaskId] : []));
+    const subtask = task?.subTasks.find(item => item.id === subtaskId);
+    if (!task || task.schedulingMode === "event_driven" || task.status === "completed"
+      || (task.status !== "running" && !(task.status === "stopped" && task.runtimeInterrupted === true))
+      || task.userStopSource || task.pendingClarification || task.currentRound !== round
+      || !subtask || (subtask.status !== "running" && subtask.status !== "blocked") || !activeIds.has(subtaskId)
+      || deps.hasClassicController(taskId) || ownership.getCount(taskId)
+      || deps.isSubtaskRunning(taskId, subtaskId)) return false;
+
+    singleResumeTasks.add(taskId);
+    const release = ownership.acquire(taskId);
+    try {
+      const updated = deps.updateTask(taskId, {
+        status: "running", runtimeInterrupted: undefined, updatedAt: Date.now(),
+      });
+      if (!updated || updated.status !== "running"
+        || !updated.subTasks.some(item => item.id === subtaskId && (item.status === "running" || item.status === "blocked"))) {
+        throw new Error("子任务续跑状态未能保存，请刷新后重试。");
+      }
+      void deps.runClassicSubtask(updated, updated.subTasks.find(item => item.id === subtaskId)!)
+        .catch(deps.onError)
+        .finally(() => {
+          release();
+          singleResumeTasks.delete(taskId);
+        });
+      return true;
+    } catch (error) {
+      release();
+      singleResumeTasks.delete(taskId);
+      deps.onError(error);
+      return false;
+    }
+  }
 
   function resume(taskId: string, resumeMain: ResumeClassicLoopMain): boolean | ClassicLoopRecoveryBatch | Promise<boolean | ClassicLoopRecoveryBatch> {
     const task = deps.readTask(taskId);
@@ -102,5 +140,5 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
     return true;
   }
 
-  return { resume, collectRunningTaskIds: ownership.collectTaskIds };
+  return { resume, resumeSubtask, collectRunningTaskIds: ownership.collectTaskIds };
 }

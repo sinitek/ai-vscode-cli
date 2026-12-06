@@ -91,12 +91,16 @@ export type CloneReviewVerdict = "pass" | "fail" | "inconclusive";
 
 export type CloneReviewBindingDiagnosticReason = "binding-refresh-failed" | "binding-refreshed"
   | "binding-refresh-timeout" | "binding-refresh-cancelled" | "identity-changed"
-  | "launch-unverified" | "provider-unavailable" | "main-tab-busy" | "session-unavailable"
+  | "unverified-route" | "launch-unverified" | "provider-unavailable" | "main-tab-busy" | "session-unavailable"
   | "runner-unavailable" | "runner-replaced" | "binding-context-missing" | "thread-mismatch"
   | "disabled" | "host-deactivating" | "permit-workspace-changed" | "permit-parent-changed"
   | "permit-tab-changed" | "permit-session-changed" | "route-changed"
   | "task-inactive" | "task-read-unavailable" | Exclude<LoopTaskReadUnavailableReason, "unknown"> | "identity-mismatch"
   | "compaction-finished" | "compaction-cancelled" | "compaction-timeout";
+
+export function isRetryableCloneReviewProbe(reason: CloneReviewBindingDiagnosticReason | undefined): boolean {
+  return reason === "provider-unavailable" || reason === "binding-refresh-timeout";
+}
 
 export type CloneReviewReceipt = CloneReviewEvent & Readonly<{
   parentTaskId: string;

@@ -66,6 +66,7 @@ function subtask(id: string, file: string): LoopSubtaskDecision {
     id,
     title: id,
     prompt: `Implement ${id} without editing the parent task record. Write scope: ${file}. Report only the attempt result.`,
+    progressWeightPercent: 100,
     writeFiles: [file],
   };
 }
@@ -170,6 +171,7 @@ test("refreshes the queue when B finishes while A is still under review", async 
   await flush();
   mains[0].resolve(JSON.stringify({
     status: "dispatch",
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
     subtasks: [subtask("alpha", "src/alpha.ts"), subtask("beta", "src/beta.ts")],
   }));
   await flush();
@@ -440,6 +442,7 @@ function wiringSubtask(id: string, file: string) {
     id,
     title: id,
     prompt: `Implement ${id} without editing the parent task record or scheduler snapshot. Write scope: ${file}. Report only the attempt result.`,
+    progressWeightPercent: 100,
     writeFiles: [file],
   };
 }
@@ -459,6 +462,7 @@ test("production stop closures keep internal cancel off the parent gate", async 
         status: "end",
         content: JSON.stringify({
           status: "dispatch",
+          progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
           subtasks: [wiringSubtask("A", "src/a.ts"), wiringSubtask("B", "src/b.ts")],
         }),
       });
@@ -569,7 +573,7 @@ for (const lateParent of [false, true]) {
     function dispatch(ids: string, tabId: string) {
       fixture.queueMain(async (input, target) => fixture.publish(input, target, {
         status: "end", content: JSON.stringify({
-          status: "dispatch", subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
+          status: "dispatch", progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 }, subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
         }),
       }));
       return host.tryRun(dispatchPrompt(), { ...fixture.target, tabId }, { schedulingMode: "event_driven" });
@@ -611,7 +615,7 @@ test("drains a long startup queue in FIFO order exactly once per child", async (
       const children = ids.slice(offset, offset + 19);
       fixture.queueMain(async (input, tabId) => fixture.publish(input, tabId, {
         status: "end", content: JSON.stringify({
-          status: "dispatch", subtasks: children.map(id => wiringSubtask(id, `src/${id}.ts`)),
+          status: "dispatch", progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 }, subtasks: children.map(id => wiringSubtask(id, `src/${id}.ts`)),
         }),
       }));
       host.tryRun(dispatchPrompt(), { ...fixture.target, tabId: `parent-${offset}` }, { schedulingMode: "event_driven" });
@@ -637,7 +641,7 @@ for (const ids of ["A", "AB"]) {
     try {
       fixture.queueMain(async (input, tabId) => fixture.publish(input, tabId, {
         status: "end", content: JSON.stringify({
-          status: "dispatch", subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
+          status: "dispatch", progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 }, subtasks: [...ids].map(id => wiringSubtask(id, `src/${id}.ts`)),
         }),
       }));
       const run = host.tryRun(dispatchPrompt(), fixture.target, { schedulingMode: "event_driven" });
@@ -666,6 +670,7 @@ test("user main-tab stop closes the gate before aborting every Loop+ runner", as
         status: "end",
         content: JSON.stringify({
           status: "dispatch",
+          progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
           subtasks: [wiringSubtask("A", "src/a.ts"), wiringSubtask("B", "src/b.ts")],
         }),
       });

@@ -41,6 +41,7 @@ export type LoopGroupChatSegment = {
   dialogueTurn?: number;
   actorId?: string;
   actorTitle?: string;
+  timestamp?: string;
 };
 
 export type LoopGroupChatTranscript = {
@@ -285,7 +286,7 @@ function classifyLoopGroupChatSection(heading: string, body: string): LoopGroupC
     return {
       kind: "user-message",
       heading,
-      body: normalizeLoopSupplementalRequirementBody(body),
+      ...parseLoopSupplementalRequirementBody(body),
       actorId: "user",
     };
   }
@@ -430,12 +431,16 @@ function normalizeLoopGroupChatBody(lines: string[]): string {
   return lines.join("\n").replace(/^\s+|\s+$/g, "");
 }
 
-function normalizeLoopSupplementalRequirementBody(body: string): string {
+function parseLoopSupplementalRequirementBody(body: string): Pick<LoopGroupChatSegment, "body" | "timestamp"> {
   const lines = body.split("\n");
+  let timestamp: string | undefined;
   while (/^-\s*(?:时间|主任务轮次)：/u.test(lines[0] ?? "")) {
-    lines.shift();
+    const line = lines.shift()!;
+    const time = line.match(/^-\s*时间：\s*(.+)$/u)?.[1];
+    const parsed = time ? Date.parse(time) : Number.NaN;
+    if (Number.isFinite(parsed)) timestamp = new Date(parsed).toISOString();
   }
-  return lines.join("\n").trim();
+  return { body: lines.join("\n").trim(), ...(timestamp ? { timestamp } : {}) };
 }
 
 function normalizeLoopMainSubAssistantContent(content: unknown): string {

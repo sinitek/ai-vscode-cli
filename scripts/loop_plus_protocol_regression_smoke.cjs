@@ -206,12 +206,13 @@ function loadRuntime() {
   return runtime;
 }
 
-function child(id, files = [`src/${id}.ts`]) {
+function child(id, files = [`src/${id}.ts`], progressWeightPercent) {
   return {
     id,
     title: id,
     taskType: "backend",
     writeFiles: files,
+    ...(progressWeightPercent !== undefined ? { progressWeightPercent } : {}),
     prompt: `Implement ${id} without editing the parent task record or scheduler snapshot. Write scope: ${files.join(", ")}. Report only the attempt result.`,
   };
 }
@@ -504,7 +505,7 @@ async function acceptCommittedPartialDispatchReject(session) {
   session.start();
   const first = await initial();
   const review = session.arm("partial review");
-  first.reply({ status: "dispatch", subtasks: [child("done", ["src/done.ts"]), child("busy", ["src/busy.ts"])] });
+  first.reply({ status: "dispatch", subtasks: [child("done", ["src/done.ts"], 1), child("busy", ["src/busy.ts"])] });
   await waitParked(session, ["done", "busy"]);
   const done = finishDelivery(session, "done");
   const busyAttempt = session.fixture.peekParked("busy").input.loopAttemptId;
@@ -516,7 +517,7 @@ async function acceptCommittedPartialDispatchReject(session) {
     progressPercent: 33,
     reviews: [{ reviewEventId: done.eventId, acceptance: "passed", reason: "done 的证据符合要求" }],
     independentSubtaskIds: ["fresh", "busy"],
-    subtasks: [child("fresh", ["src/fresh.ts"]), child("busy", ["src/busy.ts"])],
+    subtasks: [child("fresh", ["src/fresh.ts"], 1), child("busy", ["src/busy.ts"])],
   });
   await correction();
   const snap = snapshotOf(session);
@@ -536,17 +537,17 @@ async function consecutiveCorrectionProgress(session) {
   session.start();
   const first = await initial();
   const alphaReview = session.arm("progress alpha");
-  first.reply({ status: "dispatch", subtasks: [child("alpha")] });
+  first.reply({ status: "dispatch", subtasks: [child("alpha", undefined, 1)] });
   await waitParked(session, ["alpha"]);
   assert.equal(taskRecord(session).loopPlusProgressPercent, 0);
   const alpha = finishDelivery(session, "alpha");
   const alphaTurn = await alphaReview();
   const alphaRetry = session.arm("progress alpha retry");
-  alphaTurn.reply({
+  alphaTurn.reply(null, JSON.stringify({
     status: "accept",
     reviewEventId: alpha.eventId,
     reviews: [{ reviewEventId: alpha.eventId, acceptance: "passed", reason: "alpha 证据符合要求" }],
-  });
+  }));
   const alphaRetryTurn = await alphaRetry();
   assert.match(alphaRetryTurn.input.modelPrompt, /progressEstimate/);
   assert.equal(taskRecord(session).loopPlusProgressPercent, 0);
@@ -556,7 +557,7 @@ async function consecutiveCorrectionProgress(session) {
     progressPercent: 20,
     reviews: [{ reviewEventId: alpha.eventId, acceptance: "passed", reason: "alpha 证据符合要求" }],
     independentSubtaskIds: ["beta"],
-    subtasks: [child("beta", ["src/beta.ts"])],
+    subtasks: [child("beta", ["src/beta.ts"], 1)],
   });
   await waitParked(session, ["beta"]);
   assert.equal(taskRecord(session).loopPlusProgressPercent, 20);
@@ -564,11 +565,11 @@ async function consecutiveCorrectionProgress(session) {
   const beta = finishDelivery(session, "beta");
   const betaTurn = await betaReview();
   const betaRetry = session.arm("progress beta retry");
-  betaTurn.reply({
+  betaTurn.reply(null, JSON.stringify({
     status: "accept",
     reviewEventId: beta.eventId,
     reviews: [{ reviewEventId: beta.eventId, acceptance: "passed", reason: "beta 证据符合要求" }],
-  });
+  }));
   const betaRetryTurn = await betaRetry();
   assert.equal(taskRecord(session).loopPlusProgressPercent, 20);
   const closeout = session.arm("progress closeout");

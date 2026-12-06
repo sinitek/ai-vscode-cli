@@ -226,11 +226,11 @@ async function verifiedExecutable(binding: CodexReviewBinding, signal: AbortSign
 }
 
 export function createCodexReviewTransport(input: CodexReviewBinding,
-  options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
+  options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: BindingReporter) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
     readEvidence?: BatchEvidenceReader; onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
   const binding = Object.freeze({ ...input });
   return {
-    async openVerifiedSession(route, signal, reportDiagnostic) {
+    async openVerifiedSession(route, signal, reportDiagnostic, verifyForkBinding) {
       const effort = EFFORTS[route.thinking];
       if (signal.aborted) return undefined;
       if (process.platform !== "darwin") { reportDiagnostic?.("unsupported-platform"); return undefined; }
@@ -440,7 +440,9 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         // Seed startup is bounded independently of the queued main-runner binding check.
         startup.dispose();
         probeStage = "thread-fork-binding-check";
-        requireMatch(!closed.aborted && await options.beforeFork(closed, reportDiagnostic), "Codex review binding changed before fork");
+        const check = (report?: BindingReporter) => options.beforeFork(closed, report);
+        requireMatch(!closed.aborted && (verifyForkBinding
+          ? await verifyForkBinding(closed, check, reportDiagnostic) : await check(reportDiagnostic)), "Codex review binding changed before fork");
         requireMatch(!closed.aborted);
         probeStage = "thread-fork";
         forkTimer = setTimeout(() => lifetime.abort("fork-timeout"), FORK_TIMEOUT_MS);

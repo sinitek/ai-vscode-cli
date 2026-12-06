@@ -42,6 +42,7 @@ type LifecycleHarness = {
     recoveredClaudeMessages: (sessionId: string, messages: ChatMessage[]) => ChatMessage[] | null;
   };
   calls: {
+    messageCacheReads: number;
     persistedStores: number;
     persistedTabs: number;
     panelStates: number;
@@ -107,6 +108,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     recoveredClaudeMessages: () => null,
   };
   const calls: LifecycleHarness["calls"] = {
+    messageCacheReads: 0,
     persistedStores: 0,
     persistedTabs: 0,
     panelStates: 0,
@@ -129,6 +131,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     calls.logs.push({ level, event, payload });
   };
 
+  const sessionMessageCache = new Map<string, ChatMessage[]>();
   const deps: LifecycleDeps = {
     activeWorkspaceKey: () => workspaceKey,
     workspaceKeyFallback: "default-workspace",
@@ -150,7 +153,10 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
         state.globalState.set(key, value);
       }
     },
-    sessionMessageCache: new Map(),
+    get sessionMessageCache() {
+      calls.messageCacheReads += 1;
+      return sessionMessageCache;
+    },
     sessionMessageLoadErrors: new Map(),
     readSessionMetaStore: () => state.meta,
     writeSessionMetaStore: (meta) => {
@@ -857,6 +863,64 @@ test("history repair keeps pruning provenance from the lifecycle repository", ()
     assert.deepEqual(harness.controller.loadSessionMessages("claude", targetId).map((message) => message.id), ["kept-message"]);
     assert.equal(harness.state.tabs[0].sessionId, targetId);
     assert.equal(harness.state.drafts.get("tab-1:claude")?.label, "Kept draft label");
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("session adoption reuses its lifecycle repository and preserves pruned drafts and active references", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const sessionId = "native-adopted";
+    const messages = [
+      createMessage("prompt", "user", "First prompt"),
+      { ...createMessage("thinking", "assistant", "Discarded thinking"), kind: "thinking" as const },
+      createMessage("active", "assistant", "Active answer"),
+    ];
+    const tab = harness.state.tabs[0];
+    tab.cli = "claude";
+    harness.state.store.claude.sessions.push(createRecord(sessionId));
+    harness.state.drafts.set("tab-1:claude", { label: "Draft label", firstPrompt: "First prompt", messages });
+    harness.state.primaryRunTabId = tab.id;
+    harness.state.primary = { cli: "claude", tabId: tab.id, sessionId: null, messageTarget: messages, messageIndex: 2 };
+    const run = { cli: "claude" as const, tabId: tab.id, sessionId: null, messageTarget: messages };
+    harness.state.runtimeRuns.push(run);
+    harness.controller.pruneChatMessages({
+      type: "pruneChatMessages", requestId: "adoption-prune", tabId: tab.id, cli: "claude", sessionId: null,
+      messages: [{ id: "thinking", content: "Discarded thinking" }],
+    });
+    // Adoption must sync the active arrays before attaching the stale pending draft.
+    const draft = harness.state.drafts.get("tab-1:claude")!;
+    draft.messages = [createMessage("stale", "user", "Stale draft")];
+    tab.cli = "codex";
+    tab.sessionId = "other-cli-session";
+    tab.sessionIdByCli.codex = "other-cli-session";
+    assert.equal(harness.calls.messageCacheReads, 1);
+
+    harness.controller.adoptSessionId("claude", sessionId, tab.id);
+
+    // Reading the repository dependency again would reveal a rebuilt controller.
+    assert.equal(harness.calls.messageCacheReads, 1);
+    const stored = harness.controller.loadSessionMessages("claude", sessionId);
+    assert.deepEqual(stored, [messages[0], messages[1]]);
+    assert.deepEqual(stored.map((message) => message.id), ["prompt", "active"]);
+    assert.equal(harness.state.primary.sessionId, sessionId);
+    assert.equal(harness.state.primary.messageTarget, stored);
+    assert.equal(harness.state.primary.messageIndex, 1);
+    assert.equal(run.sessionId, sessionId);
+    assert.equal(run.messageTarget, stored);
+    assert.equal(tab.cli, "claude");
+    assert.equal(tab.sessionId, sessionId);
+    assert.deepEqual(tab.sessionIdByCli, { codex: "other-cli-session", claude: sessionId });
+    assert.equal(harness.state.store.claude.currentId, sessionId);
+    assert.equal(harness.state.store.claude.sessions[0].label, "Draft label");
+    assert.equal(harness.state.store.claude.sessions[0].firstPrompt, "First prompt");
+    assert.deepEqual(draft, { label: null, firstPrompt: null, messages: [] });
+    assert.equal(harness.calls.persistedTabs, 1);
+    assert.equal(harness.calls.panelStates, 2);
+    const messageFile = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "claude", `${sessionId}.json`);
+    assert.equal(JSON.parse(fs.readFileSync(messageFile, "utf8")).retentionPruned, true);
+    assert.deepEqual(harness.restart().loadSessionMessages("claude", sessionId), stored);
   } finally {
     harness.cleanup();
   }

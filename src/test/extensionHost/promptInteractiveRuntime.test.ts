@@ -787,8 +787,9 @@ test("Vibe responds to a failed rule read once within the current invocation", a
   assert.equal(harness.taskRecords.length, 1);
 });
 
-test("same interactive main call hands its terminal to Loop+ validation without projection or retry", async () => {
+test("same interactive main call hands its terminal to Loop+ validation without projection or retry", { timeout: 5000 }, async () => {
   const terminal = JSON.stringify({ status: "completed", answerConclusion: "same call",
+    progressEstimate: { delivered: 1, implementation: 0, verification: 0, rework: 0 },
     finalSummary: "first-pass validation", acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() },
     requirementCoverage: [{ name: "scope", passed: true }] });
   let calls = 0;

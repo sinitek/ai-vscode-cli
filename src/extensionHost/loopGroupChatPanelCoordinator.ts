@@ -62,7 +62,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
@@ -211,6 +211,8 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   notifyLoopPlusUserMessage?: (taskId: string, text: string) => void;
   submitLoopPlusSupplement?: (taskId: string, text: string) => LoopPlusSupplementSubmission;
   cancelClassicSubtask?: (taskId: string, subtaskId: string) => Promise<boolean>;
+  resolveResumableSubtaskSession?: (task: LoopTaskRecord, subtaskId: string, round: number, attemptId?: string) => string | null;
+  resumeInterruptedSubtask?: (task: LoopTaskRecord, input: { subtaskId: string; round: number; attemptId?: string; sessionToken: string }) => boolean | Promise<boolean>;
   wakeClassicLoop?: (taskId: string) => void;
   resumeLoopSubtasks?: (taskId: string, resumeMain: ResumeClassicLoopMain) => boolean | void | ClassicLoopRecoveryBatch | Promise<boolean | ClassicLoopRecoveryBatch>;
   readLoopPlusAcceptancePlans?: () => LoopPlusAcceptancePlan[];
@@ -278,6 +280,22 @@ export function buildLoopGroupChatPanelState(
     buildLoopCompletedConclusionAndSummaryMarkdown: deps.buildCompletedConclusionAndSummaryMarkdown,
     t: deps.t,
   }, history);
+  state.rounds = state.rounds.map(round => ({
+    ...round,
+    participants: round.participants.map(participant => {
+      if (participant.role !== "subtask" || participant.status !== "waiting_continuation") return participant;
+      const subtaskId = participant.subtaskId ?? participant.id;
+      const matchingAttempts = state.loopPlus?.ok
+        ? state.loopPlus.running.filter(item => item.subtaskId === subtaskId && item.interrupted === true)
+        : [];
+      if (state.loopPlus?.ok && matchingAttempts.length !== 1) return participant;
+      const attemptId = matchingAttempts[0]?.attemptId;
+      const sessionToken = deps.resolveResumableSubtaskSession?.(task, subtaskId, round.loopRound, attemptId);
+      return sessionToken
+        ? { ...participant, resumeTarget: { round: round.loopRound, ...(attemptId ? { attemptId } : {}), sessionToken } }
+        : participant;
+    }),
+  }));
   const acceptancePlanState = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
     ? {
       acceptancePlans: deps.readLoopPlusAcceptancePlans?.() ?? [],
@@ -450,7 +468,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   const obsoleteRequest = new Error("群聊请求已失效");
   const guardedPorts = new Set<keyof LoopGroupChatPanelDeps>([
     "updateTaskRecord", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "runLoopPrompt",
-    "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "restoreOriginalLoopRuntime",
+    "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "resumeInterruptedSubtask", "restoreOriginalLoopRuntime",
     "revealPanelView", "switchVisibleConversationTabForLoop", "resolveMainPromptTarget",
   ]);
   const deps = new Proxy(originalDeps, {
@@ -1422,6 +1440,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     return open ? refresh(task.id) : undefined;
   };
 
+  const resumingSubtaskKeys = new Set<string>();
   const commands: LoopGroupChatCommands = {
     "loopGroupChatChat:refresh": async (taskId, message) => {
       await refresh(taskId);
@@ -1436,6 +1455,50 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       }
     },
     "loopGroupChatChat:openSubtaskConversation": (taskId, message) => openSubtaskConversation(taskId, message.subtaskId),
+    "loopGroupChatChat:resumeInterruptedSubtask": async (taskId, message, sourcePanel) => {
+      const subtaskId = typeof message.subtaskId === "string" ? message.subtaskId : "";
+      const round = typeof message.round === "number" && Number.isSafeInteger(message.round) ? message.round : 0;
+      const attemptId = typeof message.attemptId === "string" ? message.attemptId : undefined;
+      const sessionToken = typeof message.sessionToken === "string" ? message.sessionToken : "";
+      let task: LoopTaskRecord | null = null;
+      let valid = false;
+      try {
+        task = sourcePanel?.binding ? deps.readTaskRecord(taskId, sourcePanel.binding) : null;
+        const participant = sourcePanel?.getState()?.rounds.flatMap(item => item.participants)
+          .find(item => item.role === "subtask" && (item.subtaskId ?? item.id) === subtaskId);
+        const target = participant?.resumeTarget;
+        valid = Boolean(task && message.taskId === taskId && task.id === taskId && target
+          && target.round === round && target.attemptId === attemptId && target.sessionToken === sessionToken
+          && deps.resolveResumableSubtaskSession?.(task, subtaskId, round, attemptId) === sessionToken);
+      } catch (error) {
+        deps.showWarningMessage(`子任务续跑条件校验失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (!valid || !task) {
+        deps.showInformationMessage("该子任务的续跑条件已变化，请刷新群聊后重试。");
+        try { await refresh(taskId); } finally {
+          sourcePanel?.post({ type: "loopGroupChatChat:resumeInterruptedSubtaskSettled", taskId, subtaskId, round, ...(attemptId ? { attemptId } : {}), result: "failed" });
+        }
+        return;
+      }
+      const requestKey = JSON.stringify([task.id, subtaskId, round, attemptId ?? ""]);
+      if (resumingSubtaskKeys.has(requestKey)) {
+        deps.showInformationMessage("该子任务正在准备续跑，请稍候。");
+        return;
+      }
+      resumingSubtaskKeys.add(requestKey);
+      let result: "failed" | "accepted" = "failed";
+      try {
+        const accepted = await deps.resumeInterruptedSubtask?.(task, { subtaskId, round, ...(attemptId ? { attemptId } : {}), sessionToken });
+        if (accepted) result = "accepted";
+        else deps.showInformationMessage("该子任务当前无法续跑；请刷新状态后重试。");
+      } catch (error) {
+        deps.showWarningMessage(`子任务续跑失败：${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        resumingSubtaskKeys.delete(requestKey);
+        try { await refresh(taskId); } catch { warnRefreshFailure(); }
+        sourcePanel?.post({ type: "loopGroupChatChat:resumeInterruptedSubtaskSettled", taskId, subtaskId, round, ...(attemptId ? { attemptId } : {}), result });
+      }
+    },
     "loopGroupChatChat:cancelSubtask": async (taskId, message) => {
       const task = deps.readTaskRecord(taskId);
       const subtaskId = typeof message.subtaskId === "string" ? message.subtaskId : "";

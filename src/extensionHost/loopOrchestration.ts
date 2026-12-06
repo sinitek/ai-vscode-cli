@@ -1563,7 +1563,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   const classicProgressInstruction = LOOP_PROGRESS_ESTIMATE_INSTRUCTION
-    + " 本批指本轮列出的新增汇报。按其有效交付填写 batchDelivery：全部有交付填 all，部分有交付填 partial，全无交付填 none。还有在途任务时仅凭有效交付推进已有进度。每个派发子任务必须填写 progressWeightPercent，表示该逻辑子任务首次成功完成时增加的总体进度百分比，范围 0.1 到 100.0，最多一位小数。创建时按整个任务的实际工作量分配权重，包含后续必需工作；单个子任务承担全部工作时可填 100。宿主在成功完成时自动累计，重复回报或同 ID 续跑只计一次，未收束最高 99%，completed 后 100%。主任务估算进度与自动累计进度取较高值。";
+    + " 本批指本轮列出的新增汇报。按其有效交付填写 batchDelivery：全部有交付填 all，部分有交付填 partial，全无交付填 none。每个派发子任务必须填写 progressWeightPercent，表示该逻辑子任务的预计总体工作量占比，范围 0.1 到 100.0，最多一位小数。分配时覆盖整个任务的实施、验证和预计返工。该权重供整体工作量估算参考，宿主不按完成回调累加进度。";
 
   function buildClassicLoopDecisionHelperPrompt(subtaskMax: number): string {
     let installPath: string | null | undefined;
@@ -1726,7 +1726,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       LOOP_BLOCKED_SUMMARY_INSTRUCTION,
       "- 如果对用户需求有疑惑，或者当前方案明显不合理、缺少必须由用户决定的关键信息，返回 clarify。clarification.formFields 必须有 1 到 8 个字段，字段 type 可以是 text、textarea、password、radio、checkbox、select、multiselect。不要同时返回 subtasks。宿主会在群聊弹出表单，用户提交后再唤醒你；用户拒绝则任务暂停。",
       "- subtasks 中每个对象都必须提供 title 和 prompt；prompt 必须自包含且足够详细，因为子任务每次都会在单独新会话中执行，看不到主任务对话上下文。",
-      "- 每个 subtasks 项必须提供 progressWeightPercent，表示首次成功完成时计入总体进度的百分比，精确到 0.1，总权重反映整个任务的工作量并为所有可能需要的后续工作留量；weight 只在该子任务成功时计入，失败和重复回报不重复计入。主任务以此理解任务权重，可将总体估算更新到更高值。",
+      "- 每个 subtasks 项必须提供 progressWeightPercent，表示该逻辑子任务的预计总体工作量占比，精确到 0.1，覆盖整个任务的实施、验证和预计返工。主任务把它作为工作量估算参考，必须根据后续执行和验收证据重新估算剩余工作，宿主不会按子任务完成回调累计进度。",
       "- subtasks[*].prompt 说明背景、目标、范围以及用户或项目规则已有的要求即可，不额外强制执行步骤、设计方法或验收流程。writeFiles 是并发冲突提示，不是硬性写入白名单。不要把任务记录、调度状态、轮次或父任务协议写进 prompt；沟通文件和禁止修改的调度文件由宿主附加。",
       "- 需要补充验证时，在 prompt 中说明要求来源、已有验证结果、剩余缺口和本次范围；不要把已覆盖且仍有效的验证重复派发，不要让主模型亲自执行，也不要把未要求的验证作为完成门槛。",
       "- subtasks[*].id 应稳定可读；如果复用已有子任务，请使用已有 id。",

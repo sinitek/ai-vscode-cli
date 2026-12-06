@@ -30,6 +30,7 @@ const subtask: LoopSubtaskDecision = {
   id: "child-1",
   title: "Document the decision strategy boundary",
   prompt: "Keep scheduler transitions behind the host port and preserve FIFO review checks.".padEnd(80, "."),
+  progressWeightPercent: 100,
 };
 
 const closeControl = { id: "child-1", action: "close" as const };
@@ -577,7 +578,6 @@ test("accept marks a follow-up batch failed and commits controls only after subm
     "submitReviewBatch",
     "acknowledgeUserMessages",
     "dispatchSubtasks",
-    "persistEstimatedRounds",
     "markDecisionAccepted",
     "applyNextStepPlan",
     "waitForInFlightWork",
@@ -590,7 +590,6 @@ test("accept marks a follow-up batch failed and commits controls only after subm
       "dispatched work": { passed: false, detail: "测试夹具记录了未满足的高优先级派发交付。" },
     }),
   }]]);
-  assert.deepEqual(calls.find((call) => call.name === "persistEstimatedRounds")?.args, [2]);
   assert.deepEqual(calls.find((call) => call.name === "dispatchSubtasks")?.args, [[subtask], plan]);
   assert.equal(names(calls).includes("applyControls"), false);
   assert.equal(names(calls).includes("waitForInFlightWork"), true);
@@ -658,6 +657,7 @@ test("wait uses the post-ack admission view for in-flight work and a later read 
     "waitForInFlightWork",
     "markDecisionAccepted",
     "applyNextStepPlan",
+    "persistEstimatedRounds",
     "persistRunning",
     "noteWaiting",
   ]);
@@ -694,6 +694,7 @@ test("blocked requeues a held review and does not reset the main failure state",
     "queueView",
     "requeueCurrentReview",
     "acknowledgeUserMessages",
+    "persistEstimatedRounds",
     "clearProtocolFailure",
     "queueView",
     "applyNextStepPlan",

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import type { CloneReviewDiagnostics, ReviewDiagnosticReason, ReviewDiagnosticSink } from "./loopplusclonereviewdiagnostics";
 import {
   CLONE_REVIEW_EVENT_MAX, supportsLoopPlusCloneReview, freezeCloneReviewRequest, isCloneReviewId, type CloneReviewBindingDiagnosticReason,
@@ -151,19 +152,24 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
       return { enabled: true, unavailable: "unverified-route" };
     },
     transport: {
-      async openVerifiedSession(route, signal, owner, reportDiagnostic) {
+      async openVerifiedSession(route, signal, owner, reportDiagnostic, verifyForkBinding) {
         if (inputs.readEnabled() !== true) { reportDiagnostic?.("disabled"); return undefined; }
         if (!supportsLoopPlusCloneReview(owner.target.cli)) { reportDiagnostic?.("unverified-cli"); return undefined; }
         if (signal.aborted) return undefined;
         // The Codex transport verifies the live main binding immediately before each native fork.
-        if (!inputs.refreshRoute || (owner.target.cli !== "codex" && await inputs.refreshRoute(owner, reportDiagnostic, signal) !== true)) {
-          reportDiagnostic?.("route-refresh-failed");
-          return undefined;
+        if (!inputs.refreshRoute) { reportDiagnostic?.("route-refresh-failed"); return undefined; }
+        if (owner.target.cli !== "codex") {
+          const refresh = inputs.refreshRoute;
+          const check = (report?: BindingReporter) => refresh(owner, report, signal);
+          if (!(verifyForkBinding ? await verifyForkBinding(signal, check, reportDiagnostic) : await check(reportDiagnostic))) {
+            reportDiagnostic?.("route-refresh-failed");
+            return undefined;
+          }
         }
         if (signal.aborted) return undefined;
         const evidence = bound(owner, route, signal, reportDiagnostic);
         if (!evidence) { reportDiagnostic?.("unverified-route"); return undefined; }
-        const session = await evidence.transport.openVerifiedSession(route, signal, reportDiagnostic);
+        const session = await evidence.transport.openVerifiedSession(route, signal, reportDiagnostic, verifyForkBinding);
         if (!bound(owner, route, signal, reportDiagnostic)) {
           reportDiagnostic?.("stale");
           session?.dispose();

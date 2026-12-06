@@ -332,7 +332,6 @@ export function* loopPlusAcceptanceSteps(
     yield () => port.promoteDecisionWork();
     return port.protocolMiss(false, undefined, branch("state.dispatch.rejected"));
   }
-  yield () => port.persistEstimatedRounds(decision);
   yield () => port.markDecisionAccepted();
   yield () => port.applyNextStepPlan(decision.nextStepPlan);
   yield () => port.promoteDecisionWork();
@@ -367,6 +366,7 @@ function applyWaitDecision(
   port.acknowledgeUserMessages(step.userMessageCount);
   port.promoteDecisionWork();
   if (step.reviewArrivedDuringDecision) {
+    port.persistEstimatedRounds(decision);
     port.markDecisionAccepted();
     port.applyNextStepPlan(decision.nextStepPlan);
     port.persistRunning();
@@ -388,6 +388,7 @@ function applyWaitDecision(
   }
   port.markDecisionAccepted();
   port.applyNextStepPlan(decision.nextStepPlan);
+  port.persistEstimatedRounds(decision);
   if (inFlight.runningCount === 0 && inFlight.pendingCount === 0) {
     port.armCloseout();
     return "continue";
@@ -407,6 +408,7 @@ function applyBlockedDecision(
     port.requeueCurrentReview();
   }
   port.acknowledgeUserMessages(step.userMessageCount);
+  port.persistEstimatedRounds(decision);
   port.clearProtocolFailure();
   const pending = port.queueView();
   if (pending.hasUserMessages || pending.hasReports) {

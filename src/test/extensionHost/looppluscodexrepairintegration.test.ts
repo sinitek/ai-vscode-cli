@@ -19,6 +19,7 @@ function eventId(prompt: string): string {
 function subtask(id: string) {
   return {
     id, title: id, role: "backend",
+    progressWeightPercent: 100,
     prompt: `Implement ${id} in src/a.ts, preserve the task record and scheduler snapshot, and write the result to this attempt report.`,
     writeFiles: ["src/a.ts"],
   };

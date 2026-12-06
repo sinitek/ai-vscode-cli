@@ -5,11 +5,13 @@
 - 在同一 `batch` 中查看 `bindingTiming.steps`。只有 `compaction`、`task-identity` 等步骤时，拒绝发生在原生 fork 之前。旧版的 `identity-mismatch` 汇总了标签对象、任务、会话及模型多项比较，无法据此推断账号变化。
 - 主任务身份以运行中的任务、工作区、Tab ID、会话和原生线程为准。同一标签重载、原生连接返回相同配置时可继续验收。定位新失败时按群聊原因码查看变化的维度，再用各槽的 `reviewer-started`、`verified` 和 attempt 的 `parallelReviewed` 核对实际结算。[并行验收诊断](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
 
+- 同批次已有 `verified`、`reports-read` 且群聊阶段为 `main-verdict` 时，主任务已收到并行回执。结合 `pending-user-message` 判断是否需要处理排队的补充需求。早先批次的 `binding-context-missing` 和恢复授权应按各自的 `batch` 单独追踪。
+
 ## Loop+ 恢复后路由已核验，冻结仍报 `permit-missing`
 
 - `binding-refreshed` 表示主会话路由核验成功。查同一任务的 `loop-plus-clone-review-permit`，按 `permitRef` 串起原生主回合和准入批次。`permitStep=issue` 记录实际签发结果，`permitStep=binding` 提供该次探测的原因和耗时。旧日志只有 `permit-missing` 时，首次签发的失败条件无法事后还原。
 - 冻结记录 `permit-binding-changed` 时，核对同一线程在两个主回合间是否切换了 app-server 连接。新批次应依次记录准入 `binding-refreshed`、`permit-issued` 和 `reviewer-started`。
-- `binding-retry-requested` 表示供应商信息不可用或准入探测超时后，宿主在同一冻结前缀上再探测一次。成功后，原本延后的材料签发记录为 `permit-issue-requested` 和 `permitAttempt=0`。
+- `binding-retry-requested` 表示供应商信息暂不可读或绑定探测超时后，宿主在同一冻结前缀上追加探测。按同一批次的 `phase` 和 `probeRetry` 核对准入、启动、分叉前和回执确认共用的三次重试。成功后，原本延后的材料签发记录为 `permit-issue-requested` 和 `permitAttempt=0`。
 - 对同一队首，`permit-retry-requested` 后应有一次 `permitAttempt=1` 的签发结果。成功后查看同批的 `frozen`、各槽的 `reviewer-started` 和 `verified`。按 `eventRefs` 和 `requires-main-review` 的项数区分可并行交付与原应主审的交付。[安装包复验与诊断字段](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
 
 ## Loop+ 并行验收回执解析失败

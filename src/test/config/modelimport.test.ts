@@ -705,3 +705,96 @@ test("Claude chooses token or API key authentication without disclosing credenti
     await assert.rejects(() => discoverImportModels({ platform: "claude", providerId: providers.providers[0].id, draft }, { ...options, fetch: async () => { throw new Error("fake-token fake-api-key fake-env-token fake-env-key"); } }), (error: Error) => !/fake-(?:token|api-key|env-token|env-key)/.test(error.message));
   }
 });
+
+test("TOML import normal entries parse each input once per validation stage and preserve multiline source", async () => {
+  const Parser = require("@iarna/toml/lib/toml-parser") as {
+    prototype: { parse: (source: string) => void };
+  };
+  const original = Parser.prototype.parse;
+  const calls: string[] = [];
+  Parser.prototype.parse = function (source: string): void {
+    calls.push(source);
+    original.call(this, source);
+  };
+  const prefix = '\uFEFFnote = """\nhello # retained\n""" # """\nempty = []\n';
+  const cases = [
+    { platform: "grok" as const, draft: { content: prefix + `[models]
+default = "old"
+[model.old]
+model = "old"
+base_url = "https://grok.example/v1"
+api_backend = "responses"
+api_key = "synthetic-key"
+` }, applyCount: 3 },
+    { platform: "kimi-code" as const, draft: { content: prefix + `default_model = "old"
+[providers.gateway]
+type = "openai"
+base_url = "https://kimi.example/v1"
+api_key = "synthetic-key"
+[models.old]
+provider = "gateway"
+model = "old"
+max_context_size = 4096
+` }, applyCount: 3 },
+    { platform: "codex" as const, draft: { configContent: prefix + `model_provider = "gateway"
+model = "old"
+[model_providers.gateway]
+base_url = "https://codex.example/v1"
+experimental_bearer_token = "synthetic-key"
+` }, applyCount: 1 },
+  ];
+  try {
+    for (const scenario of cases) {
+      calls.length = 0;
+      const providers = getModelImportProviders({ platform: scenario.platform, draft: scenario.draft }, { env: {} }).providers;
+      assert.equal(calls.length, 1, `${scenario.platform} provider inspection`);
+      assert.ok(providers[0]);
+      const payload = { platform: scenario.platform, draft: scenario.draft, providerId: providers[0].id };
+      calls.length = 0;
+      const discovered = await discoverImportModels(payload, {
+        env: {}, fetch: fetchFor(() => jsonResponse({ data: [{ id: "new-model" }] })),
+      });
+      assert.equal(discovered.models[0].id, "new-model");
+      assert.equal(calls.length, 1, `${scenario.platform} discovery`);
+      calls.length = 0;
+      const applied = await applyModelImport({ ...payload, selectedModelIds: ["new-model"] }, { env: {} });
+      assert.equal(calls.length, scenario.applyCount, `${scenario.platform} apply`);
+      // Grok/Kimi validate the source again in the writer and validate the new
+      // source after appending. No call runs two grammars on the same text.
+      const output = applied.draft.configContent ?? applied.draft.content ?? "";
+      if (scenario.platform === "codex") assert.ok(output.startsWith(prefix));
+      else assert.ok(output.startsWith(scenario.draft.content!));
+      const result = TOML.parse(output.replace(/^\uFEFF/, ""));
+      assert.equal(result.note, "hello # retained\n");
+      assert.deepEqual(Array.from(result.empty as unknown[]), []);
+      calls.length = 0;
+      const unchanged = await applyModelImport({ ...payload, selectedModelIds: ["old"] }, { env: {} });
+      assert.equal(calls.length, 1, `${scenario.platform} no-op apply`);
+      assert.deepEqual(unchanged.draft, scenario.draft);
+    }
+  } finally {
+    Parser.prototype.parse = original;
+  }
+});
+
+test("TOML import rejects unsafe, malformed and unrepresentable source without echoing secrets", async () => {
+  for (const platform of ["grok", "kimi-code", "codex"] as const) {
+    for (const content of [
+      'api_key = synthetic-credential-do-not-display',
+      '"synthetic-credential-do-not-display" = 1\n"synthetic-credential-do-not-display" = 2',
+      'note = """\nopen', 'x = [1, "two"]', 'x = nan',
+      'x = 2026-01-01', 'x = 9007199254740993',
+      '["constr\\u0075ctor"]\nmarker = true',
+      'x = [{ __proto__ = "unsafe" }]',
+    ]) {
+      const draft = platform === "codex" ? { configContent: content } : { content };
+      const payload = { platform, draft };
+      const safeError = (error: Error): boolean => /invalid/.test(error.message)
+        && !/synthetic-credential|api_key/.test(error.message);
+      assert.throws(() => getModelImportProviders(payload), safeError);
+      await assert.rejects(discoverImportModels({ ...payload, providerId: "any" }), safeError);
+      await assert.rejects(applyModelImport({ ...payload, providerId: "any", selectedModelIds: ["new"] }), safeError);
+      assert.equal(draft.configContent ?? draft.content, content);
+    }
+  }
+});

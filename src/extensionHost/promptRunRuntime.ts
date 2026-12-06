@@ -1,6 +1,5 @@
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
-import { buildLoopWeightedProgressPatch } from "../loopProgressEstimate";
 import {
   abortOrchestratorClarification,
   loopClarificationScope,
@@ -738,7 +737,7 @@ function markLoopSubtaskRunFinished(
   const executionFailure = runStatus === "error" ? normalizeLoopSubtaskFailure(failureDetail) : undefined;
   const summary = buildLoopSubtaskCompletionSummary(executionFailure ?? assistantContent);
   const nextStatus: LoopSubtaskRecord["status"] = runStatus === "end" ? "completed" : "blocked";
-  const creditProgress = task.schedulingMode !== "event_driven" && runStatus === "end"
+  const markProgressWeightObserved = task.schedulingMode !== "event_driven" && runStatus === "end"
     && subtaskRecord.progressWeightPercent !== undefined && !subtaskRecord.progressCredited;
   const subTasks = task.subTasks.map((item) => {
     if (item.id !== subtaskId) {
@@ -747,7 +746,7 @@ function markLoopSubtaskRunFinished(
     return {
       ...item,
       status: nextStatus,
-      ...(creditProgress ? { progressCredited: true as const } : {}),
+      ...(markProgressWeightObserved ? { progressCredited: true as const } : {}),
       ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
       executionFailure,
       summary: summary ?? (item.executionFailure ? undefined : item.summary),
@@ -761,7 +760,6 @@ function markLoopSubtaskRunFinished(
     subTasks,
     activeSubtaskId: activeSubtaskIds[0] ?? null,
     activeSubtaskIds,
-    ...(creditProgress ? buildLoopWeightedProgressPatch(task, "loopProgressPercent", subtaskRecord.progressWeightPercent!) : {}),
     updatedAt: now,
   });
   const committed = updated?.subTasks.some((item) => item.id === subtaskId && item.status === nextStatus) === true
@@ -770,7 +768,7 @@ function markLoopSubtaskRunFinished(
     appendLoopSubtaskCompletionAutoLog(task, subtaskRecord, runStatus, summary, assistantContent, executionFailure);
     appendLoopMainSubChatSubtaskFinished(task, subtaskRecord, runStatus, executionFailure ? `CLI 执行错误：${executionFailure}` : assistantContent);
   }
-  if (committed && creditProgress) refreshOpenLoopGroupChatPanelForTask(taskId);
+  if (committed && task.schedulingMode !== "event_driven" && runStatus === "end") refreshOpenLoopGroupChatPanelForTask(taskId);
   return committed ? "committed" : "unconfirmed";
 }
 

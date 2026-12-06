@@ -258,3 +258,30 @@ test("Loop+ delegates live resume and requests reconstruction only for a cold co
   assert.equal(env.resume(), false);
   assert.deepEqual(env.calls, []);
 });
+
+test("explicit classic member resume starts only the requested current-round child and rejects duplicate clicks", async () => {
+  const env = harness();
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 2), true);
+  assert.deepEqual(env.calls, ["blocked"]);
+  assert.equal(env.task.status, "running");
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 2), false);
+  assert.deepEqual(env.calls, ["blocked"]);
+  env.releases[0]("stopped");
+  await nextTurn();
+  assert.equal(env.host.collectRunningTaskIds().size, 0);
+  assert.equal(env.mains, 0);
+});
+
+test("explicit classic member resume rejects stale round, owner, clarification and user stop", async () => {
+  const env = harness();
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 1), false);
+  env.setController(true);
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 2), false);
+  env.setController(false);
+  env.task.pendingClarification = { interactionId: "clarify" } as never;
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 2), false);
+  env.task.pendingClarification = undefined;
+  env.task.userStopSource = "group-chat";
+  assert.equal(await env.host.resumeSubtask("task", "blocked", 2), false);
+  assert.deepEqual(env.calls, []);
+});

@@ -1,4 +1,3 @@
-import * as TOML from "@iarna/toml";
 import { createHash } from "crypto";
 import { parseGrokToml, type GrokTomlTable } from "./grokToml";
 import { parseJsonObjectText, isPlainObject } from "../shared/jsonObject";
@@ -93,12 +92,7 @@ export function assertSafeJsonTree(value: unknown, depth = 0): void {
 }
 
 export function parseToml(text: string, label: string): GrokTomlTable {
-  try {
-    TOML.parse(text);
-  } catch {
-    throw new Error(`${label} is invalid; correct it before importing models.`);
-  }
-  const parsed = parseGrokToml(text);
+  const parsed = parseGrokToml(text, { allowMixedArrays: false });
   if (!parsed.ok) throw new Error(`${label} is invalid; correct it before importing models.`);
   return parsed.value;
 }

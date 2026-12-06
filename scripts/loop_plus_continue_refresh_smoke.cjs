@@ -1,4 +1,8 @@
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { after, before, test } = require("node:test");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 require("../dist/test/vscodeMock").installVscodeMock();
@@ -6,8 +10,15 @@ const { LoopGroupChatPanel, buildLoopGroupChatPanelHtml, buildLoopGroupChatPanel
 const { buildLoopGroupChatPanelState } = require("../dist/extensionHost/loopGroupChatPanelCoordinator");
 const { supportsLoopPlusCloneReview } = require("../dist/loopplusclonereview");
 const { createLoopPlusScheduler } = require("../dist/loopPlusScheduler");
-const { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } = require("../dist/loopPlusAcceptancePlan");
-const { getLoopPlusDefaultAcceptanceCriteria } = require("../dist/loopPlusAcceptancePolicy");
+const { loopPlusReviewVerdictFixture } = require("../dist/test/loopPlusAcceptFixture");
+const { projectLoopPlusPanel } = require("../dist/loopPlusPanelProjection");
+const { buildLoopPlusFinishEventId } = require("../dist/loopPlusScheduler");
+const { buildLoopGroupChatAcceptanceMetadata } = require("../dist/loopGroupChatAcceptance");
+
+const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()).replaceAll("-", "");
+const regressionTmp = process.env.LOOP_PLUS_REGRESSION_TMP
+  || path.join(os.homedir(), "work", "tmp", localDate, "loop-plus-regression");
+fs.mkdirSync(regressionTmp, { recursive: true });
 
 const task = {
   id: "continue-refresh", cli: "codex", status: "stopped", rootPrompt: "验证群聊继续说明。",
@@ -21,32 +32,6 @@ const state = {
     running: [], pending: [], runningCount: 0, pendingCount: 0, seenAttempts: [],
   },
 };
-
-function failedV2ReviewVerdict(eventId) {
-  const checks = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => {
-    const criteria = getLoopPlusDefaultAcceptanceCriteria(name).map((criterion) => ({
-      ...criterion,
-      passed: !(name === "dispatched work" && criterion.id === "required_delivery"),
-      detail: `合成验收证据：${criterion.id}`,
-    }));
-    return {
-      name,
-      passed: criteria.filter((criterion) => criterion.priority === "high").every((criterion) => criterion.passed),
-      detail: "按 V2 高优先级标准计算。",
-      criteria,
-    };
-  });
-  return {
-    eventId,
-    acceptance: "failed",
-    acceptancePolicyVersion: 3,
-    acceptanceEvidenceVersion: 1,
-    repairGuidance: "恢复测试中的交付缺口并复验。",
-    checks,
-    acceptancePlanResults: [],
-    expectedAcceptancePlanKeys: [],
-  };
-}
 
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH }); });
@@ -155,12 +140,9 @@ test("复杂群聊首屏可交互，先显示最近消息，再按原顺序补�
   assert.equal(sent.length, before);
 });
 
-test("群聊消息支持整条复制和选区复制", async (context) => {
+test("群聊气泡不显示复制按钮，选区复制及刷新后保留选区仍可用", async (context) => {
   const { page, deliver } = await openGroupChat(context, { ...state, task: { ...task, rootPrompt: "群聊正文可复制。" } });
-  const copyButton = page.locator("#timelineSlot .copy-chat-bubble");
-  await copyButton.click();
-  await page.waitForFunction(() => window.posted.some((message) => message.type === "loopGroupChatChat:copyText"));
-  assert.equal(await page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:copyText").at(-1).text), "群聊正文可复制。");
+  assert.equal(await page.locator("#timelineSlot .copy-chat-bubble").count(), 0);
 
   await page.locator("#timelineSlot .message-text").first().evaluate((text) => {
     const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
@@ -178,11 +160,52 @@ test("群聊消息支持整条复制和选区复制", async (context) => {
   }, 2));
   assert.equal(await page.evaluate(() => window.getSelection().toString()), "群聊正");
   await page.keyboard.press("Control+C");
-  await page.waitForFunction(() => window.posted.filter((message) => message.type === "loopGroupChatChat:copyText").length === 2);
+  await page.waitForFunction(() => window.posted.filter((message) => message.type === "loopGroupChatChat:copyText").length === 1);
   assert.equal(await page.evaluate(() => window.posted.at(-1).text), "群聊正");
   await page.evaluate(() => window.getSelection().removeAllRanges());
   await page.getByText("刷新后的群聊正文。", { exact: true }).waitFor();
 });
+
+for (const mode of ["Loop", "Loop+"]) {
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px 补充需求标题右侧显示提交时间，刷新后保留且没有复制按钮`, async (context) => {
+      const { appendLoopGroupChatAcceptanceTime } = require("../dist/loopGroupChatAcceptance");
+      const timestamp = "2026-07-10T08:00:00.000Z";
+      const chatState = {
+        ...state, loopPlus: mode === "Loop+" ? state.loopPlus : undefined,
+        rounds: [{ key: "main-sub", loopRound: 1, status: "stopped", startedAt: 1, participants: [] }],
+        chatMarkdown: `## 补充需求\n- 时间：${timestamp}\n- 主任务轮次：1\n保留补充需求正文。\n\n## 补充需求\n没有时间的历史需求。\n\n## 验收结果\n${appendLoopGroupChatAcceptanceTime("主任务验收反馈。", Date.parse(timestamp))}`,
+      };
+      const { page, deliver } = await openGroupChat(context, chatState, { width, height: 900 });
+      const verify = async () => {
+        assert.equal(await page.locator("#timelineSlot .copy-chat-bubble, #timelineSlot button[title='复制消息']").count(), 0);
+        const users = page.locator("#timelineSlot article.user-message");
+        const time = users.nth(1).locator(".bubble-header time");
+        assert.equal(await time.getAttribute("datetime"), timestamp);
+        assert.equal(await time.innerText(), await page.locator("article.acceptance-result time").innerText());
+        assert.equal(await users.nth(2).locator("time").count(), 0);
+        assert.equal(await users.nth(1).locator(".message-text").innerText(), "保留补充需求正文。");
+        assert.ok(await time.evaluate(element => {
+          const header = element.parentElement.getBoundingClientRect();
+          const speaker = element.previousElementSibling.getBoundingClientRect();
+          const time = element.getBoundingClientRect();
+          return speaker.right <= time.left && time.right <= header.right && header.right - time.right <= 12;
+        }), "提交时间位于标题右侧，且与标题没有重叠");
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "页面没有横向溢出");
+      };
+      await verify();
+      await deliver(buildLoopGroupChatPanelContentPatch({ ...chatState, chatMarkdown: chatState.chatMarkdown + "\n\n## 任务事件\n追加一次刷新。" }, 2));
+      await page.getByText("追加一次刷新。", { exact: true }).waitFor();
+      await verify();
+      if (process.env.LOOP_CHAT_BUBBLE_EVIDENCE_DIR) {
+        const fs = require("node:fs");
+        const path = require("node:path");
+        fs.mkdirSync(process.env.LOOP_CHAT_BUBBLE_EVIDENCE_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.LOOP_CHAT_BUBBLE_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}.png`) });
+      }
+    });
+  }
+}
 
 test("waiting for storage is visible while the same reservation is pending", async (context) => {
   const running = [{ subtaskId: "plot", attemptId: "plot-2", title: "绘图", state: "running", waitingForStorage: true }];
@@ -250,12 +273,13 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   parallelReviewPhase = "main-verdict";
   activeReviewEventIds = [];
   await update();
-  assert.equal(await reviewTag.textContent(), "验收中 0");
+  assert.equal(await reviewTag.textContent(), "补充需求 0");
+  assert.equal(await activity.textContent(), "补充需求");
   assert.equal(await members.filter({ hasNotText: "主任务" }).getByText("待验收", { exact: true }).count(), 2);
   activeReviewEventIds = prepared.items.map(({ eventId }) => eventId);
   await update();
-  assert.equal(await reviewTag.textContent(), "验收中 2");
-  assert.equal(await mainMember.getByText("验收中", { exact: true }).isVisible(), true);
+  assert.equal(await reviewTag.textContent(), "补充需求 2");
+  assert.equal(await mainMember.getByText("补充需求", { exact: true }).isVisible(), true);
 
   parallelReviewPhase = "fallback";
   await update();
@@ -278,6 +302,166 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   mainCli = "claude";
   await update();
   assert.equal(await capability.textContent(), "当前 CLI 暂不支持并行验收，仍由主任务照常验收。");
+});
+
+test("群聊把宿主保存的 helper 单项及多项并行验收回执显示为并行验收", async (context) => {
+  const fixture = fs.mkdtempSync(path.join(regressionTmp, "decision-receipt-"));
+  context.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const home = path.join(fixture, "home");
+  fs.mkdirSync(path.join(home, ".sinitek_cli"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".sinitek_cli", "settings.json"), JSON.stringify({ historyRetentionDays: 1 }));
+  const receiptDirectory = path.join(fixture, "sinitek-loop-plus-decision-receipts");
+  fs.mkdirSync(receiptDirectory);
+
+  const { readLoopPlusDecisionReceipt } = require("../dist/loopPlusDecisionReceipt");
+  const { parseLoopGroupChatTranscript } = require("../dist/loopGroupChat");
+  const buildAndReadReceipt = (status, eventIds = []) => {
+    const reviews = eventIds.map(eventId => ({ eventId, subtaskId: eventId.replace("event", "task"), outcome: "completed" }));
+    const input = {
+      context: {
+        v: 1, statuses: [status], reviews, reportEventIds: [], subtaskMax: 1,
+        acceptancePlanKeys: [], allowDirectCompletion: false, allowParallelReview: true,
+        requireProgressPercent: true, requireProgressEstimate: true, requireProgressWeightPercent: true,
+        frozenReviewEventIds: eventIds,
+        frozenReviewSubtasks: reviews.map(({ eventId, subtaskId }) => ({ eventId, subtaskId })),
+      },
+      fields: status === "parallel_review"
+        ? { reviewEventIds: eventIds, progressEstimate: { delivered: 1, implementation: 3, verification: 1, rework: 0 } }
+        : { estimatedRemainingRounds: 1, progressEstimate: { delivered: 1, implementation: 3, verification: 1, rework: 0 } },
+    };
+    const result = spawnSync(process.execPath, [
+      path.join(__dirname, "../dist/loopPlusDecisionHelper.js"), "build", "--status", status, "--receipt-dir", receiptDirectory,
+    ], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+    assert.equal(result.status, 0, result.stderr);
+    const helperReply = result.stdout.trim();
+    assert.match(helperReply, /^\{"loopPlusDecisionRef":"[A-Za-z0-9_-]{22}"\}$/u);
+    const savedDecision = readLoopPlusDecisionReceipt(receiptDirectory, helperReply);
+    assert.ok(savedDecision);
+    assert.notEqual(savedDecision, helperReply, "宿主读取的是已保存的决策正文，不是 helper 的短回执");
+    return savedDecision;
+  };
+
+  const oneEventDecision = buildAndReadReceipt("parallel_review", ["event-1"]);
+  const multipleEventDecision = buildAndReadReceipt("parallel_review", ["event-2", "event-3"]);
+  const ordinaryDecision = buildAndReadReceipt("wait");
+  assert.equal(JSON.parse(oneEventDecision).status, "parallel_review");
+  assert.equal(JSON.parse(oneEventDecision).reviewEventId, "event-1");
+  assert.deepEqual(JSON.parse(multipleEventDecision).reviewEventIds, ["event-2", "event-3"]);
+  assert.equal(JSON.parse(ordinaryDecision).status, "wait");
+
+  const observed = [];
+  for (const [decision, expectedSpeaker, expectedIds] of [
+    [oneEventDecision, "并行验收", ["event-1"]],
+    [multipleEventDecision, "并行验收", ["event-2", "event-3"]],
+    [ordinaryDecision, "主任务", []],
+  ]) {
+    const chatMarkdown = `## 主任务发言：第 1 轮\n${decision}`;
+    const projected = parseLoopGroupChatTranscript(chatMarkdown);
+    assert.equal(projected.segments[0]?.kind, "main-turn");
+    assert.equal(projected.segments[0]?.body, decision, "生产 transcript 投影保留宿主替换后的实际正文");
+    if (expectedIds.length) {
+      const projectedDecision = JSON.parse(projected.segments[0].body);
+      assert.deepEqual(projectedDecision.reviewEventIds ?? [projectedDecision.reviewEventId], expectedIds);
+    }
+    for (const width of [260, 1280]) {
+      const { page } = await openGroupChat(context, {
+        ...state,
+        rounds: [{ key: "main-sub", loopRound: 1, status: "running", startedAt: 1, participants: [] }],
+        chatMarkdown,
+      }, { width, height: 900 });
+      const bubble = page.locator("#timelineSlot article.message.main-turn").first();
+      const speaker = bubble.locator(".speaker");
+      const actualSpeaker = await speaker.innerText();
+      observed.push({ width, expectedSpeaker, actualSpeaker });
+      assert.ok(await speaker.isVisible(), `${width}px 标题可见`);
+      assert.ok(await speaker.evaluate(element => element.scrollWidth <= element.clientWidth), `${width}px 标题没有裁切`);
+      assert.equal(await bubble.locator(".avatar").innerText(), actualSpeaker.slice(0, 1));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px 无横向溢出`);
+    }
+  }
+  assert.deepEqual(observed, [
+    { width: 260, expectedSpeaker: "并行验收", actualSpeaker: "并行验收" },
+    { width: 1280, expectedSpeaker: "并行验收", actualSpeaker: "并行验收" },
+    { width: 260, expectedSpeaker: "并行验收", actualSpeaker: "并行验收" },
+    { width: 1280, expectedSpeaker: "并行验收", actualSpeaker: "并行验收" },
+    { width: 260, expectedSpeaker: "主任务", actualSpeaker: "主任务" },
+    { width: 1280, expectedSpeaker: "主任务", actualSpeaker: "主任务" },
+  ]);
+});
+
+test("已结束验收结果使用持久 attempt 元数据区分并行验收和主任务，历史加载与刷新一致", async (context) => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
+  const attempts = [
+    { subtaskId: "parallel-task", attemptId: "parallel-attempt", parallelReviewed: true },
+    { subtaskId: "ordinary-task", attemptId: "ordinary-attempt", parallelReviewed: false },
+  ];
+  const snapshot = scheduler.snapshot();
+  snapshot.seenAttempts = attempts.map(attempt => ({
+    subtaskId: attempt.subtaskId,
+    attemptId: attempt.attemptId,
+    disposition: "reviewed",
+    outcome: "completed",
+    acceptance: "passed",
+    ...(attempt.parallelReviewed ? { parallelReviewed: true } : {}),
+  }));
+  const projection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: snapshot, status: "completed", subTasks: [],
+  });
+  assert.equal(projection?.ok, true, "使用生产投影入口把 scheduler 持久状态投影给群聊");
+  const parallelId = buildLoopPlusFinishEventId("parallel-task", "parallel-attempt");
+  const ordinaryId = buildLoopPlusFinishEventId("ordinary-task", "ordinary-attempt");
+  const { parseLoopGroupChatTranscript } = require("../dist/loopGroupChat");
+  const chatMarkdown = [
+    "## 验收结果", `**子任务：并行验收结果**\n**整体验收结果：✅ 通过**\n\n| 审查内容 | 审查结果 |\n| --- | --- |\n| 匿名并行夹具 | 并行结果正文。 |\n\n${buildLoopGroupChatAcceptanceMetadata([parallelId])}`,
+    "## 验收结果", `**子任务：普通主审结果**\n**整体验收结果：✅ 通过**\n\n| 审查内容 | 审查结果 |\n| --- | --- |\n| 匿名普通夹具 | 普通结果正文。 |\n\n${buildLoopGroupChatAcceptanceMetadata([ordinaryId])}`,
+  ].join("\n\n");
+  const transcript = parseLoopGroupChatTranscript(chatMarkdown);
+  assert.deepEqual(transcript.segments.map(segment => [segment.kind, segment.heading]), [
+    ["main-turn", "验收结果"], ["main-turn", "验收结果"],
+  ], "使用生产 transcript 解析器处理带事件元数据的验收记录");
+  const completed = {
+    ...state,
+    rounds: [{ key: "main-sub", loopRound: 1, status: "completed", startedAt: 1, participants: [] }],
+    loopPlus: projection,
+    chatMarkdown,
+  };
+  const expected = ["并行验收", "主任务"];
+  const verify = async page => {
+    const bubbles = page.locator("#timelineSlot article.acceptance-result");
+    await bubbles.nth(1).waitFor();
+    assert.equal(await bubbles.count(), 2);
+    assert.deepEqual(await bubbles.locator(".speaker").allTextContents(), expected);
+    const parallelDetails = bubbles.nth(0).locator(".acceptance-disclosure");
+    assert.equal(await parallelDetails.count(), 1, "已通过结果保留可展开的验收依据");
+    if (!(await parallelDetails.evaluate(element => element.open))) await parallelDetails.locator("summary").click();
+    const ordinaryDetails = bubbles.nth(1).locator(".acceptance-disclosure");
+    assert.equal(await ordinaryDetails.count(), 1, "普通主审结果保留可展开的验收依据");
+    if (!(await ordinaryDetails.evaluate(element => element.open))) await ordinaryDetails.locator("summary").click();
+    assert.match(await bubbles.nth(0).innerText(), /并行结果正文。/u);
+    assert.match(await bubbles.nth(1).innerText(), /普通结果正文。/u);
+    for (const bubble of await bubbles.all()) {
+      const title = bubble.locator(".speaker");
+      assert.ok(await title.isVisible());
+      assert.ok(await title.evaluate(element => element.scrollWidth <= element.clientWidth), "验收标题完整可读");
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "页面没有横向溢出");
+  };
+  for (const width of [260, 1280]) {
+    const { page, deliver } = await openGroupChat(context, completed, { width, height: 900 });
+    await deliver(buildLoopGroupChatPanelContentPatch(completed, 2));
+    await verify(page);
+    const refreshed = { ...completed, chatMarkdown: `${chatMarkdown}\n\n## 任务事件\n刷新后仍保留验收结果。` };
+    await deliver(buildLoopGroupChatPanelContentPatch(refreshed, 3));
+    await page.getByText("刷新后仍保留验收结果。", { exact: true }).waitFor();
+    await verify(page);
+
+    const loading = { ...completed, chatMarkdown: "", historyLoading: true };
+    const reopened = await openGroupChat(context, loading, { width, height: 900 });
+    assert.equal(await reopened.page.locator("#groupChatLoading").isVisible(), false);
+    assert.equal(await reopened.page.locator("#timelineSlot article.acceptance-result").count(), 0);
+    await reopened.deliver(buildLoopGroupChatPanelContentPatch({ ...completed, historyLoading: false }, 4));
+    await verify(reopened.page);
+  }
 });
 
 test("main retry attempts and reasons render as system chat bubbles", async (context) => {
@@ -650,7 +834,8 @@ test("同一群聊页面随子任务续跑、再次中断和待验收更新成�
   scheduler.finish({ subtaskId: "repair", attemptId: "repair-1", outcome: "completed" });
   const firstReview = scheduler.snapshot().currentReview;
   assert.ok(firstReview);
-  assert.equal(scheduler.submitReviewBatch([firstReview.eventId], [failedV2ReviewVerdict(firstReview.eventId)]).ok, true);
+  const verdict = loopPlusReviewVerdictFixture(firstReview.eventId, "failed", "合成交付缺少必需字段。");
+  assert.equal(scheduler.submitReviewBatch([firstReview.eventId], [verdict]).ok, true);
   scheduler.dispatch([{ subtaskId: "repair", attemptId: "repair-2" }, { subtaskId: "plain", attemptId: "plain-1" }]);
   const record = { ...task, status: "running", schedulingMode: "event_driven", workspaceKey: "smoke", createdAt: 1,
     subTasks: ["repair", "plain"].map(id => ({ id, title: id, status: "blocked" })), rounds: [], communicationDir: "" };

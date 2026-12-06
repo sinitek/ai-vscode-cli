@@ -42,6 +42,18 @@ test("parses supplemental requirements as user chat messages", () => {
     "同时更新中英文文案。",
   ]);
   assert.deepEqual(userMessages.map((segment) => segment.actorId), ["user", "user"]);
+  assert.deepEqual(userMessages.map((segment) => segment.timestamp), [
+    "2026-07-10T08:00:00.000Z",
+    "2026-07-10T08:01:00.000Z",
+  ]);
+});
+
+test("keeps supplemental requirement content when its timestamp is missing or invalid", () => {
+  for (const metadata of ["", "- 时间：不是时间\n", "- 时间：\n"]) {
+    const parsed = parseLoopGroupChatTranscript(`## 补充需求\n${metadata}- 主任务轮次：2\n保留用户内容。`);
+    assert.equal(parsed.segments[0].body, "保留用户内容。");
+    assert.equal(parsed.segments[0].timestamp, undefined);
+  }
 });
 
 test("resolves loop task run controls from persisted running status", () => {

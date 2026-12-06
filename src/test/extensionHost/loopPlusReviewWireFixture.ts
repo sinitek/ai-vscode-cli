@@ -86,7 +86,7 @@ export async function verifyFrozenReviewExchange(t: TestContext, route: CloneRev
     assert.deepEqual(rows.map(row => row.evidence.find(item => item.id === "delivery-report-content")?.text).slice(0, 2), correcting ? [bodies[1]] : bodies.slice(0, 2));
     if (correcting) {
       assert.equal(scenario, "repair-scope");
-      assert.match(prompt, /unauthorized-changes\/explicit_scope/u);
+      assert.match(prompt, /dispatched-work\/required_delivery/u);
       assert.match(prompt, /missing-field/u);
       assert.ok(!prompt.includes(ids[0]));
     } else {
@@ -117,7 +117,7 @@ export async function verifyFrozenReviewExchange(t: TestContext, route: CloneRev
       }
       const fields = valid(material);
       const omit = scenario === "repair-scope" && !correcting && material.event.eventId === ids[1];
-      return [...fields.filter(line => !omit || !line.startsWith("unauthorized-changes/explicit_scope ")), "endReceipt"];
+      return [...fields.filter(line => !omit || !line.startsWith("dispatched-work/required_delivery ")), "endReceipt"];
     }).join("\n");
     const response = codex ? { model: wireModel, status: "completed", output: [{ type: "message", role: "assistant",
       status: "completed", content: [{ type: "output_text", text: reply }] }] }

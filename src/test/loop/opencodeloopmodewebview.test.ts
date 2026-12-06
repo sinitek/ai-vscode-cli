@@ -1,9 +1,16 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 
+import { buildWebviewRuntimeScript } from "../../webview/viewContentScript";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
+
+const runtimeScript = buildWebviewRuntimeScript({
+  i18n: {},
+  cliList: ["opencode", "codex", "claude"],
+  finalAnswerTextMarker: "<FINAL>",
+});
 
 type ChangeEvent = { target: FakeControl };
 type ClickEvent = { target: FakeControl };
@@ -170,12 +177,7 @@ function buildHarness() {
   const syncCommonCommandOptions = new Function(
     "state",
     "elements",
-    `${extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "syncCommonCommandOptions")}; return syncCommonCommandOptions;`,
-  )(state, elements) as () => void;
-  const syncCommonCommandOptionsWithOpenCode = new Function(
-    "state",
-    "elements",
-    `${extractFunctionSource(VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS, "syncCommonCommandOptions")}; return syncCommonCommandOptions;`,
+    `${extractFunctionSource(runtimeScript, "syncCommonCommandOptions")}; return syncCommonCommandOptions;`,
   )(state, elements) as () => void;
   const postedMessages: unknown[] = [];
   const runtimeState = { interactiveModeSelection: null as { cli: string; mode: string } | null };
@@ -226,7 +228,6 @@ function buildHarness() {
     postedMessages,
     syncInteractiveModeSelector,
     syncCommonCommandOptions,
-    syncCommonCommandOptionsWithOpenCode,
   };
 }
 
@@ -234,7 +235,7 @@ test("shows the mode selector and compact command for OpenCode", () => {
   const harness = buildHarness();
 
   harness.syncInteractiveModeSelector();
-  harness.syncCommonCommandOptionsWithOpenCode();
+  harness.syncCommonCommandOptions();
   assert.equal(harness.elements.interactiveModeSelect.style.display, "");
   assert.equal(harness.elements.interactiveModeSelect.disabled, false);
   assert.equal(harness.elements.interactiveModeSelect.value, "coding");
@@ -244,20 +245,20 @@ test("shows the mode selector and compact command for OpenCode", () => {
   harness.state.currentCli = "codex";
   harness.state.interactive = { supported: true, enabled: true };
   harness.syncInteractiveModeSelector();
-  harness.syncCommonCommandOptionsWithOpenCode();
+  harness.syncCommonCommandOptions();
   assert.equal(harness.elements.interactiveModeSelect.style.display, "");
   assert.equal(harness.elements.commonCommandButton.style.display, "inline-flex");
 
   harness.state.currentCli = "claude";
   harness.syncInteractiveModeSelector();
-  harness.syncCommonCommandOptionsWithOpenCode();
+  harness.syncCommonCommandOptions();
   assert.equal(harness.elements.interactiveModeSelect.style.display, "");
   assert.equal(harness.elements.commonCommandButton.style.display, "inline-flex");
 
   harness.state.currentCli = "gemini";
   harness.state.interactive = { supported: false, enabled: false };
   harness.syncInteractiveModeSelector();
-  harness.syncCommonCommandOptionsWithOpenCode();
+  harness.syncCommonCommandOptions();
   assert.equal(harness.elements.interactiveModeSelect.style.display, "none");
   assert.equal(harness.elements.interactiveModeSelect.disabled, true);
   assert.equal(harness.elements.commonCommandButton.style.display, "none");
@@ -363,7 +364,7 @@ test("switches Codex between coding, Loop, and Loop+ model layouts and persists 
 test("shows and triggers the compact command for OpenCode", () => {
   const harness = buildHarness();
 
-  harness.syncCommonCommandOptionsWithOpenCode();
+  harness.syncCommonCommandOptions();
   assert.equal(harness.elements.commonCommandButton.style.display, "inline-flex");
   assert.equal(harness.elements.commonCommandButton.disabled, false);
   assert.equal(harness.elements.commonCommandButton.getAttribute("aria-disabled"), "false");

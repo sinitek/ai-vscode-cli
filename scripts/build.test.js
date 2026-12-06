@@ -6,7 +6,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { scripts } = require("../package.json");
 
 test("development build preserves the runnable worker after a TypeScript error", (context) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-build-"));
@@ -16,7 +15,7 @@ test("development build preserves the runnable worker after a TypeScript error",
   const worker = path.join(root, "dist", "worker.js");
   const previousOutput = 'process.stdout.write("previous");';
   fs.writeFileSync(worker, previousOutput);
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: { build: "tsc -p ./ --noEmitOnError" } }));
   fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({
     compilerOptions: { outDir: "dist", types: [] },
     files: ["worker.ts"],

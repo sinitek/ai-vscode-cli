@@ -72,6 +72,39 @@ export type ModelSettingsHostDeps = {
   logError: (event: string, payload?: unknown) => Promise<void> | void;
 };
 
+type ConfiguredModelPanelProvider = {
+  cli: "grok" | "kimi-code" | "zcode" | "dsh";
+  getConfig: (configId: string | null) => Pick<GrokConfigModels, "labels" | "error"> | undefined;
+  managed: boolean;
+};
+
+type ConfiguredModelPanelProjection = {
+  options: string[];
+  labels: Record<string, string>;
+  managed: string[];
+  selected: string | null;
+  loopOptions: { main: string[]; subtask: string[] };
+  selectedLoop: { main: string | null; subtask: string | null };
+};
+
+function projectConfiguredModelPanel(
+  models: readonly string[],
+  labels: Readonly<Record<string, string>> | undefined,
+  managed: boolean,
+  selected: string | null,
+  main: string | null,
+  subtask: string | null,
+): ConfiguredModelPanelProjection {
+  return {
+    options: [...models],
+    labels: { ...labels },
+    managed: managed ? [...models] : [],
+    selected,
+    loopOptions: { main: [...models], subtask: [...models] },
+    selectedLoop: { main, subtask },
+  };
+}
+
 export function createModelSettingsHost(deps: ModelSettingsHostDeps) {
 const DATA_DIR = path.join(os.homedir(), ".sinitek_cli");
 const WORKSPACE_SETTINGS_DIR = path.join(DATA_DIR, "workspace-settings");
@@ -1256,6 +1289,14 @@ function getLoopSubtaskOpenCodeModels(): PanelState["openCodeModels"] {
   };
 }
 
+// Only configuration metadata and panel management differ; selection stays in the existing strategies.
+const configuredModelPanelProviders: readonly ConfiguredModelPanelProvider[] = [
+  { cli: "grok", getConfig: (id) => configuredModels.getGrokConfigModels(id), managed: false },
+  { cli: "kimi-code", getConfig: (id) => configuredModels.getKimiCodeConfigModels(id), managed: true },
+  { cli: "zcode", getConfig: (id) => configuredModels.getZcodeConfigModels(id), managed: true },
+  { cli: "dsh", getConfig: (id) => configuredModels.getDshConfigModels(id), managed: false },
+];
+
 function buildModelState(
   activeConfigIdByCli: Partial<Record<CliName, string | null>> = {}
 ): PanelState["modelState"] {
@@ -1276,67 +1317,37 @@ function buildModelState(
     },
   };
   state.selectedLoopByCli = { ...state.selectedLoopByCli, codex: { main: codexMain, subtask: codexSubtask } };
-  const configId = resolvedIds.grok ?? null;
-  const models = getModelOptionsForCli("grok", configId);
-  state.optionsByCli.grok = models;
-  state.labelsByCli = { grok: { ...(configuredModels.getGrokConfigModels(configId)?.labels ?? {}) } };
-  state.managedByCli.grok = [];
-  state.selectedByCli.grok = getSelectedCliModel("grok", configId);
-  state.loopOptionsByCli = { ...state.loopOptionsByCli, grok: { main: models, subtask: models } };
-  const main = getSelectedLoopCliModel("grok", "main", configId);
-  const subtask = getSelectedLoopCliModel("grok", "subtask", configId);
-  state.selectedLoopByCli = { ...state.selectedLoopByCli, grok: { main, subtask } };
-  const kimiCodeConfigId = resolvedIds["kimi-code"] ?? null;
-  const kimiCodeModels = getModelOptionsForCli("kimi-code", kimiCodeConfigId);
-  state.optionsByCli["kimi-code"] = kimiCodeModels;
-  state.labelsByCli = {
-    ...state.labelsByCli,
-    "kimi-code": { ...(configuredModels.getKimiCodeConfigModels(kimiCodeConfigId)?.labels ?? {}) },
-  };
-  state.managedByCli["kimi-code"] = [...kimiCodeModels];
-  state.selectedByCli["kimi-code"] = getSelectedCliModel("kimi-code", kimiCodeConfigId);
-  state.loopOptionsByCli = {
-    ...state.loopOptionsByCli,
-    "kimi-code": { main: kimiCodeModels, subtask: kimiCodeModels },
-  };
-  const zcodeConfigId = resolvedIds.zcode ?? null;
-  const zcodeModels = getModelOptionsForCli("zcode", zcodeConfigId);
-  state.optionsByCli.zcode = zcodeModels;
-  state.labelsByCli = {
-    ...state.labelsByCli,
-    zcode: { ...(configuredModels.getZcodeConfigModels(zcodeConfigId)?.labels ?? {}) },
-  };
-  state.managedByCli.zcode = [...zcodeModels];
-  state.selectedByCli.zcode = getSelectedCliModel("zcode", zcodeConfigId);
-  state.loopOptionsByCli = {
-    ...state.loopOptionsByCli,
-    zcode: { main: zcodeModels, subtask: zcodeModels },
-  };
-  const zcodeMain = getSelectedLoopCliModel("zcode", "main", zcodeConfigId);
-  const zcodeSubtask = getSelectedLoopCliModel("zcode", "subtask", zcodeConfigId);
-  state.selectedLoopByCli = {
-    ...state.selectedLoopByCli,
-    zcode: { main: zcodeMain, subtask: zcodeSubtask },
-  };
-  const kimiCodeMain = getSelectedLoopCliModel("kimi-code", "main", kimiCodeConfigId);
-  const kimiCodeSubtask = getSelectedLoopCliModel("kimi-code", "subtask", kimiCodeConfigId);
-  state.selectedLoopByCli = {
-    ...state.selectedLoopByCli,
-    "kimi-code": { main: kimiCodeMain, subtask: kimiCodeSubtask },
-  };
+  const labelsByCli: NonNullable<PanelState["modelState"]["labelsByCli"]> = {};
+  state.labelsByCli = labelsByCli;
+  const loopOptionsByCli = state.loopOptionsByCli;
+  const selectedLoopByCli = state.selectedLoopByCli;
+  const selectedLoopThinkingByCli = state.selectedLoopThinkingByCli ??= {};
+  const issues = { ...(state.issuesByCli ?? {}) };
+  for (const provider of configuredModelPanelProviders) {
+    const { cli } = provider;
+    const configId = resolvedIds[cli] ?? null;
+    const config = provider.getConfig(configId);
+    const projection = projectConfiguredModelPanel(
+      getModelOptionsForCli(cli, configId), config?.labels, provider.managed,
+      getSelectedCliModel(cli, configId),
+      getSelectedLoopCliModel(cli, "main", configId),
+      getSelectedLoopCliModel(cli, "subtask", configId),
+    );
+    state.optionsByCli[cli] = projection.options;
+    labelsByCli[cli] = projection.labels;
+    state.managedByCli[cli] = projection.managed;
+    state.selectedByCli[cli] = projection.selected;
+    loopOptionsByCli[cli] = projection.loopOptions;
+    selectedLoopByCli[cli] = projection.selectedLoop;
+    selectedLoopThinkingByCli[cli] = {
+      main: getSelectedLoopThinkingMode(cli, "main", projection.selectedLoop.main, configId),
+      subtask: getSelectedLoopThinkingMode(cli, "subtask", projection.selectedLoop.subtask, configId),
+    };
+    if (config?.error) {
+      issues[cli] = "目标 CLI 配置读取失败，不能派发子任务。";
+    }
+  }
   const dshConfigId = resolvedIds.dsh ?? null;
-  const dshModels = getModelOptionsForCli("dsh", dshConfigId);
-  state.optionsByCli.dsh = dshModels;
-  state.labelsByCli = {
-    ...state.labelsByCli,
-    dsh: { ...(configuredModels.getDshConfigModels(dshConfigId)?.labels ?? {}) },
-  };
-  state.managedByCli.dsh = [];
-  state.selectedByCli.dsh = getSelectedCliModel("dsh", dshConfigId);
-  state.loopOptionsByCli = { ...state.loopOptionsByCli, dsh: { main: dshModels, subtask: dshModels } };
-  const dshMain = getSelectedLoopCliModel("dsh", "main", dshConfigId);
-  const dshSubtask = getSelectedLoopCliModel("dsh", "subtask", dshConfigId);
-  state.selectedLoopByCli = { ...state.selectedLoopByCli, dsh: { main: dshMain, subtask: dshSubtask } };
   const dshSelectedModel = state.selectedByCli.dsh;
   state.dshReasoningOptions = dshSelectedModel
     ? [...(configuredModels.getDshConfigModels(dshConfigId)?.reasoningOptionsByModelId[dshSelectedModel] ?? [])]
@@ -1351,25 +1362,9 @@ function buildModelState(
       main: getSelectedLoopThinkingMode("codex", "main", codexMain, codexConfigId),
       subtask: getSelectedLoopThinkingMode("codex", "subtask", codexSubtask, codexConfigId),
     },
-    grok: {
-      main: getSelectedLoopThinkingMode("grok", "main", main, configId),
-      subtask: getSelectedLoopThinkingMode("grok", "subtask", subtask, configId),
-    },
     claude: {
       main: getSelectedLoopThinkingMode("claude", "main", null, resolvedIds.claude ?? null),
       subtask: getSelectedLoopThinkingMode("claude", "subtask", null, resolvedIds.claude ?? null),
-    },
-    dsh: {
-      main: getSelectedLoopThinkingMode("dsh", "main", dshMain, dshConfigId),
-      subtask: getSelectedLoopThinkingMode("dsh", "subtask", dshSubtask, dshConfigId),
-    },
-    "kimi-code": {
-      main: getSelectedLoopThinkingMode("kimi-code", "main", kimiCodeMain, kimiCodeConfigId),
-      subtask: getSelectedLoopThinkingMode("kimi-code", "subtask", kimiCodeSubtask, kimiCodeConfigId),
-    },
-    zcode: {
-      main: getSelectedLoopThinkingMode("zcode", "main", zcodeMain, zcodeConfigId),
-      subtask: getSelectedLoopThinkingMode("zcode", "subtask", zcodeSubtask, zcodeConfigId),
     },
   };
   state.thinkingModeByCli = {
@@ -1381,19 +1376,6 @@ function buildModelState(
     "kimi-code": getEffectiveThinkingMode("kimi-code", state.selectedByCli["kimi-code"]),
     zcode: getEffectiveThinkingMode("zcode", state.selectedByCli.zcode),
   };
-  const issues = { ...(state.issuesByCli ?? {}) };
-  if (configuredModels.getGrokConfigModels(configId)?.error) {
-    issues.grok = "目标 CLI 配置读取失败，不能派发子任务。";
-  }
-  if (configuredModels.getDshConfigModels(dshConfigId)?.error) {
-    issues.dsh = "目标 CLI 配置读取失败，不能派发子任务。";
-  }
-  if (configuredModels.getKimiCodeConfigModels(kimiCodeConfigId)?.error) {
-    issues["kimi-code"] = "目标 CLI 配置读取失败，不能派发子任务。";
-  }
-  if (configuredModels.getZcodeConfigModels(zcodeConfigId)?.error) {
-    issues.zcode = "目标 CLI 配置读取失败，不能派发子任务。";
-  }
   if (Object.keys(issues).length > 0) {
     state.issuesByCli = issues;
   }

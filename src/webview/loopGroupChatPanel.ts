@@ -20,7 +20,8 @@ import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview"
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
 import {
   buildLoopGroupChatAcceptanceAnchors,
-  getLoopGroupChatPassedAcceptanceTitles,
+  getLoopGroupChatAcceptanceSummary,
+  readLoopGroupChatAcceptanceEventIds,
   readLoopGroupChatAcceptanceTime,
   splitLoopGroupChatAcceptanceEntries,
   stripLoopGroupChatAcceptanceMetadata,
@@ -28,6 +29,7 @@ import {
 } from "../loopGroupChatAcceptance";
 import { resolveLoopPlusDisplayPhase, type LoopPlusActivityCopy } from "../loopPlusDisplayPhase";
 import { summarizeLoopPlusMembers, type LoopPlusStatusSummary } from "../loopPlusStatusSummary";
+import { CLONE_REVIEW_EVENT_MAX } from "../loopplusclonereview";
 import { reviewProviderReasonLabels } from "../loopPlusReviewProviderReasons";
 import {
   buildLoopGroupChatPanelTitle,
@@ -544,13 +546,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        vscode.postMessage({ type: "loopGroupChatChat:copyText", text });
 	        return true;
 	      }
-	      document.getElementById("timelineSlot").addEventListener("click", (event) => {
-	        const button = event.target instanceof Element && event.target.closest("button.copy-chat-bubble");
-	        if (!button) return;
-	        const nodes = button.closest(".bubble").querySelectorAll(".message-text.markdown-body");
-	        const text = Array.from(nodes, node => chatMarkdownSources.get(node) ?? node.getAttribute("data-markdown-source")).join("\\n\\n");
-	        copyChatSelectionToHost(text);
-	      });
 	      document.addEventListener("keydown", (event) => {
 	        if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || (event.key || "").toLowerCase() !== "c") return;
 	        if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -1610,6 +1605,22 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          vscode.postMessage({ type: "loopGroupChatChat:openSubtaskConversation", subtaskId });
 	          return;
 	        }
+	        if (action === "resumeInterruptedSubtask") {
+	          const subtaskId = target.getAttribute("data-subtask-id");
+	          const taskId = target.getAttribute("data-task-id");
+	          const round = Number(target.getAttribute("data-round"));
+	          const sessionToken = target.getAttribute("data-session-token");
+	          if (!subtaskId || !taskId || !Number.isSafeInteger(round) || !sessionToken) return;
+	          target.disabled = true;
+	          target.textContent = "…";
+	          target.title = "正在续跑此子任务";
+	          target.setAttribute("aria-label", "正在续跑此子任务");
+	          vscode.postMessage({
+	            type: "loopGroupChatChat:resumeInterruptedSubtask", taskId, subtaskId, round, sessionToken,
+	            ...(target.getAttribute("data-attempt-id") ? { attemptId: target.getAttribute("data-attempt-id") } : {}),
+	          });
+	          return;
+	        }
 	        if (action === "jumpToAcceptance") {
               pendingHistoryScroll = undefined;
               pendingAcceptanceTarget = target.getAttribute("data-acceptance-target");
@@ -1680,6 +1691,41 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
+            if (message.type === "loopGroupChatChat:resumeInterruptedSubtaskSettled") {
+              if (message.result !== "failed") return;
+              let fallback;
+              for (const button of document.querySelectorAll(".member-resume-button")) {
+                if (button.getAttribute("data-task-id") !== message.taskId
+                  || button.getAttribute("data-subtask-id") !== message.subtaskId
+                  || button.getAttribute("data-round") !== String(message.round ?? "")
+                  || button.getAttribute("data-attempt-id") !== (message.attemptId ?? null)) continue;
+                button.disabled = false;
+                button.textContent = "↻";
+                button.title = button.getAttribute("data-resume-title") || "续跑此子任务";
+                button.setAttribute("aria-label", button.getAttribute("data-resume-aria-label") || "续跑此子任务");
+                fallback = button;
+                break;
+              }
+              const memberStatus = Array.from(document.querySelectorAll(".member-meta[data-resume-task-id]"))
+                .find(element => element.getAttribute("data-resume-task-id") === message.taskId
+                  && element.getAttribute("data-resume-subtask-id") === message.subtaskId);
+              let statusFeedback = memberStatus?.querySelector('[class^="member-status-"]:not(.member-status-line)')
+                || memberStatus?.querySelector(".member-status-line");
+              if (!statusFeedback) {
+                const roster = document.querySelector("#rosterPanelSlot .roster") || document.getElementById("rosterPanelSlot");
+                if (roster) {
+                  statusFeedback = document.createElement("div");
+                  statusFeedback.className = "member-status-pending member-resume-feedback";
+                  statusFeedback.setAttribute("role", "status");
+                  statusFeedback.setAttribute("aria-live", "polite");
+                  statusFeedback.textContent = "子任务 " + (message.subtaskId || "") + " 的续跑未成功，请刷新状态后重试。";
+                  roster.appendChild(statusFeedback);
+                }
+              }
+              if (statusFeedback && !(fallback && fallback.isConnected)) statusFeedback.setAttribute("tabindex", "-1");
+              (fallback && fallback.isConnected ? fallback : statusFeedback)?.focus({ preventScroll: true });
+              return;
+            }
 	        if (message && (message.type === "loopGroupChatChat:continueTaskStarted" || message.type === "loopGroupChatChat:continueTaskSettled")) {
 	          applyContinueTaskSettled(message);
 	          return;
@@ -2041,6 +2087,7 @@ function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: Loop
     case "running":
     case "verifying":
       return strings.loopPlusStatusParallelReviewing;
+    case "main-verdict": return strings.loopPlusStatusReviewingReceipts;
     default: return strings.loopPlusStatusReviewing;
   }
 }
@@ -2083,6 +2130,7 @@ function loopPlusActivityText(
 ): string {
   const copy = loopPlusActivityCopy(state);
   if (copy?.waitingForStorage) return "等待任务存储确认启动";
+  if (projection.activity === "review_pending" && projection.parallelReviewPhase === "main-verdict") return strings.loopPlusStatusReviewingReceipts;
   if (projection.activity !== "reviewing" && (projection.parallelReviewPhase === "preparing" || projection.parallelReviewPhase === "fallback")) {
     return loopPlusReviewStatusLabel(state, strings);
   }
@@ -2318,19 +2366,26 @@ function renderRosterPanel(
       ? blockingLabelsBySubtask.get(participant.id)
       : undefined;
     const dependencyStatus = blockingLabels?.length ? ` 依赖[${escapeHtml(blockingLabels.join("、"))}]` : "";
-    const openTag = opensConversation
+    const openTag = participant.resumeTarget
+      ? '<div class="member">'
+      : opensConversation
       ? `<button class="member member-conversation-link" type="button" data-action="openSubtaskConversation" data-subtask-id="${escapeAttribute(participant.id)}" title="在 AI 对话面板打开此子任务" aria-label="${escapeAttribute(participant.title)}：在 AI 对话面板打开此子任务">`
       : anchor
       ? `<button class="member member-acceptance-link" type="button" data-action="jumpToAcceptance" data-acceptance-target="${escapeAttribute(anchor)}" title="定位到最近一次验收结果" aria-label="${escapeAttribute(participant.title)}：查看最近一次验收结果">`
       : '<div class="member">';
+    const resumeButton = participant.resumeTarget
+      ? `<button class="member-resume-button" type="button" data-action="resumeInterruptedSubtask" data-task-id="${escapeAttribute(state.task.id)}" data-subtask-id="${escapeAttribute(participant.subtaskId ?? participant.id)}" data-round="${participant.resumeTarget.round}"${participant.resumeTarget.attemptId ? ` data-attempt-id="${escapeAttribute(participant.resumeTarget.attemptId)}"` : ""} data-session-token="${escapeAttribute(participant.resumeTarget.sessionToken)}" data-resume-title="续跑此子任务" data-resume-aria-label="${escapeAttribute(participant.title)}：续跑此子任务" title="续跑此子任务" aria-label="${escapeAttribute(participant.title)}：续跑此子任务">↻</button>`
+      : "";
     const row = `<div class="roster-member-row">${openTag}
     <span class="avatar">${escapeHtml(getAvatarLabel(participant.title, participant.id))}</span>
     <div>
       <div class="member-name">${escapeHtml(participant.title)}</div>
-      <div class="member-meta">${renderParticipantStatus(state, participant, strings)}${dependencyStatus}</div>
+    <div class="member-meta"${participant.role === "subtask" ? ` data-resume-task-id="${escapeAttribute(state.task.id)}" data-resume-subtask-id="${escapeAttribute(participant.subtaskId ?? participant.id)}" data-resume-round="${participant.resumeTarget?.round ?? ""}" data-resume-attempt-id="${escapeAttribute(participant.resumeTarget?.attemptId ?? "")}" tabindex="-1"` : ""}>${resumeButton
+        ? `<span class="member-status-line">${renderParticipantStatus(state, participant, strings)}${resumeButton}</span>${dependencyStatus}`
+        : `${renderParticipantStatus(state, participant, strings)}${dependencyStatus}`}</div>
       ${renderMemberLastStarted(memberLastStartedAt(participant), strings)}
     </div>
-  ${opensConversation || anchor ? "</button>" : "</div>"}</div>`;
+  ${opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}</div>`;
     if (participant.role !== "subtask") mainRows.push(row);
     else if (finishedRosterSubtaskStatuses.has(participant.status)) finishedRows.push(row);
     else activeRows.push(row);
@@ -2410,6 +2465,10 @@ function renderTimeline(
     : [];
   const thinkingBubbles: typeof bubbles = getThinkingSpeakers(state).map((speaker) => ({ render: () => renderThinkingBubble(speaker, strings) }));
   const acceptanceTitlesByAnchor = new Map<string, string[]>();
+  const parallelReviewedEventIds = new Set(state.loopPlus?.ok
+    ? state.loopPlus.seenAttempts.filter((attempt) => attempt.parallelReviewed === true && attempt.acceptanceEventId)
+      .map((attempt) => attempt.acceptanceEventId!)
+    : []);
   if (state.loopPlus) {
     const participantsById = new Map<string, LoopGroupChatPanelParticipant>();
     for (let index = state.rounds.length - 1; index >= 0; index -= 1) {
@@ -2440,7 +2499,7 @@ function renderTimeline(
   const timelineBubbles = bubbles.concat(segments.map((segment, index) => ({
     render: () => renderSegment(
       segment, strings, acceptanceAnchors.bySegmentIndex.get(index), acceptanceAnchors.bySegmentEntryIndex.get(index),
-      state.loopPlus ? index : undefined, acceptanceTitlesByAnchor,
+      state.loopPlus ? index : undefined, acceptanceTitlesByAnchor, Boolean(state.loopPlus), parallelReviewedEventIds,
     ),
     preserve: segment.kind === "user-message"
       || acceptanceAnchors.bySegmentIndex.has(index)
@@ -2605,8 +2664,16 @@ function renderSegment(
   acceptanceEntryAnchors?: ReadonlyMap<number, string>,
   disclosureIndex?: number,
   acceptanceTitlesByAnchor?: ReadonlyMap<string, readonly string[]>,
+  isLoopPlus = false,
+  parallelReviewedEventIds: ReadonlySet<string> = new Set(),
 ): string {
-  const speaker = getSegmentSpeaker(segment, strings);
+  const parallelReviewedResult = isLoopPlus && segment.kind === "main-turn" && segment.heading === "验收结果"
+    && isParallelReviewAcceptanceResult(segment.body, parallelReviewedEventIds);
+  const parallelReviewDecision = isLoopPlus && segment.kind === "main-turn"
+    && segment.heading.startsWith("主任务发言：") && isParallelReviewDecisionBubble(segment.body);
+  const speaker = parallelReviewedResult || parallelReviewDecision
+    ? strings.parallelReviewTitle
+    : getSegmentSpeaker(segment, strings);
   const hasAvatar = segment.kind === "main-turn"
     || segment.kind === "subtask-joined"
     || segment.kind === "subtask-turn"
@@ -2616,9 +2683,9 @@ function renderSegment(
     : "";
   const layoutClass = hasAvatar ? "with-avatar" : "no-avatar";
   const acceptanceResult = segment.heading === "验收结果";
-  const acceptanceTime = acceptanceResult ? readLoopGroupChatAcceptanceTime(segment.body) : null;
-  const timeTag = acceptanceTime
-    ? `<time class="tag" datetime="${escapeAttribute(acceptanceTime)}">${formatAcceptanceTime(acceptanceTime)}</time>`
+  const timestamp = acceptanceResult ? readLoopGroupChatAcceptanceTime(segment.body) : segment.timestamp;
+  const timeTag = timestamp
+    ? `<time class="tag" datetime="${escapeAttribute(timestamp)}">${formatBubbleTimestamp(timestamp)}</time>`
     : "";
   const anchorAttributes = acceptanceAnchor ? ` id="${escapeAttribute(acceptanceAnchor)}" tabindex="-1"` : "";
   const body = acceptanceResult
@@ -2630,11 +2697,52 @@ function renderSegment(
       <header class="bubble-header">
         <span class="speaker">${escapeHtml(speaker)}</span>
         ${timeTag}
-        ${segment.body.trim() ? '<button type="button" class="copy-chat-bubble" aria-label="复制消息" title="复制消息">复制</button>' : ""}
       </header>
       ${body}
     </section>
   </article>`;
+}
+
+function isParallelReviewAcceptanceResult(body: string, parallelReviewedEventIds: ReadonlySet<string>): boolean {
+  const { preamble, entries } = splitLoopGroupChatAcceptanceEntries(body);
+  if (entries.length > 0) {
+    const preambleEventIds = readLoopGroupChatAcceptanceEventIds(preamble);
+    if (preambleEventIds !== null
+      && (!preambleEventIds.length || !preambleEventIds.every((eventId) => parallelReviewedEventIds.has(eventId)))) {
+      return false;
+    }
+  }
+  const resultItems = entries.length > 0 ? entries.map((entry) => entry.body) : [body];
+  return resultItems.every((item) => {
+    const eventIds = readLoopGroupChatAcceptanceEventIds(item);
+    return Boolean(eventIds?.length && eventIds.every((eventId) => parallelReviewedEventIds.has(eventId)));
+  });
+}
+
+function isParallelReviewDecisionBubble(body: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(body.trim());
+  } catch {
+    return false;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const decision = value as Record<string, unknown>;
+  if (decision.status !== "parallel_review") return false;
+  const allowedKeys = new Set([
+    "status", "reviewEventId", "reviewEventIds", "estimatedRemainingRounds", "progressEstimate", "progressPercent",
+  ]);
+  if (Object.keys(decision).some((key) => !allowedKeys.has(key))) return false;
+  const hasSingleEvent = Object.prototype.hasOwnProperty.call(decision, "reviewEventId");
+  const hasEventList = Object.prototype.hasOwnProperty.call(decision, "reviewEventIds");
+  if (hasSingleEvent === hasEventList) return false;
+  const eventIds = hasSingleEvent
+    ? [decision.reviewEventId]
+    : decision.reviewEventIds;
+  if (!Array.isArray(eventIds) || eventIds.length < 1 || eventIds.length > CLONE_REVIEW_EVENT_MAX
+    || !eventIds.every((id) => typeof id === "string" && id.trim().length > 0)
+    || new Set(eventIds.map((id) => (id as string).trim())).size !== eventIds.length) return false;
+  return true;
 }
 
 function renderAcceptanceFeedbackBody(
@@ -2656,7 +2764,7 @@ function renderAcceptanceFeedbackBody(
       }).join("")
     : renderMessageBody(preamble + entries.map((entry) => entry.body).join(""), strings);
   if (disclosureIndex === undefined) return content;
-  const titles = getLoopGroupChatPassedAcceptanceTitles(
+  const summary = getLoopGroupChatAcceptanceSummary(
     preamble,
     entries,
     entryAnchors?.size
@@ -2665,9 +2773,10 @@ function renderAcceptanceFeedbackBody(
         ))
       : acceptanceTitlesByAnchor?.get(acceptanceAnchor ?? "") ?? [],
   );
-  if (titles.length === 0) return content;
+  if (!summary || summary.titles.length === 0) return content;
+  const statusClass = participantStatusClass(summary.passed ? "acceptance_passed" : "acceptance_failed");
   return `<details class="acceptance-disclosure" data-acceptance-disclosure="${disclosureIndex}">
-    <summary class="acceptance-disclosure-summary"><span class="member-status-passed">验收通过</span> ${escapeHtml(titles.join("、"))}</summary>
+    <summary class="acceptance-disclosure-summary"><span class="${statusClass}">${summary.passed ? "验收通过" : "验收失败"}</span> ${escapeHtml(summary.titles.join("、"))}</summary>
     ${content}
   </details>`;
 }
@@ -2718,7 +2827,7 @@ function formatTimestamp(value: number | undefined): string {
   return new Date(value).toLocaleString("zh-CN");
 }
 
-function formatAcceptanceTime(value: string): string {
+function formatBubbleTimestamp(value: string): string {
   return new Date(value).toLocaleString("sv-SE", { hourCycle: "h23" });
 }
 

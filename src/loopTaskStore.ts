@@ -40,6 +40,7 @@ import { readLoopSubtaskModeField, type LoopSubtaskMode } from "./loopPlusSubtas
 import { parseCliNameField } from "./subtaskCliRoute";
 import { INVALID_SUBTASK_CLI_ROUTE } from "./subtaskCliRoute";
 import { normalizeLoopSubtaskSession, readLoopContinuationSource, type LoopSubtaskSession } from "./loopSubtaskSession";
+import type { LoopPlusSchedulerSnapshot } from "./loopPlusScheduler";
 
 const DATA_DIR = path.join(os.homedir(), ".sinitek_cli");
 const WORKSPACE_KEY_FALLBACK = "no-workspace";
@@ -1117,8 +1118,54 @@ function updateLoopTaskRecordOnce(
   return next;
 }
 
+// An in-memory conditional write instruction, never part of the persisted task.
+// Ordinary projections cannot use it accidentally by replaying an old JSON snapshot.
+const coldAttemptRecoveryWrite = Symbol("coldAttemptRecoveryWrite");
+type ColdAttemptRecoveryPatch = Partial<LoopTaskRecord> & {
+  [coldAttemptRecoveryWrite]?: {
+    id: string; taskStoreFile: string; updatedAt: number; status: LoopTaskStatus;
+    attempts: readonly { subtaskId: string; attemptId: string }[];
+  };
+};
+
+/** Call only after the host has excluded active owners, handles and launches. */
+export function withLoopPlusColdAttemptRecovery(
+  patch: Partial<LoopTaskRecord>, expected: LoopTaskRecord,
+  attempts: readonly { subtaskId: string; attemptId: string }[],
+): Partial<LoopTaskRecord> {
+  if (!attempts.length) return patch;
+  return { ...patch, [coldAttemptRecoveryWrite]: {
+    id: expected.id, taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt,
+    status: expected.status, attempts: attempts.map(attempt => ({ ...attempt })),
+  } } as ColdAttemptRecoveryPatch;
+}
+
 /** Shared update semantics; persistence and identity checks belong to the caller. */
 export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partial<LoopTaskRecord>, options: { allowCompletedToRunning?: boolean } = {}): LoopTaskRecord {
+  const recovery = (patch as ColdAttemptRecoveryPatch)[coldAttemptRecoveryWrite];
+  const recoveredAttempts = new Set<string>();
+  if (recovery) {
+    const before = existing.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+    const after = patch.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+    const open = (snapshot: LoopPlusSchedulerSnapshot | undefined, subtaskId: string, attemptId: string) =>
+      snapshot && !snapshot.parentStopped && !snapshot.completed
+      && snapshot.running.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId)
+      && snapshot.seenAttempts.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId && item.disposition === "open");
+    if (existing.id !== recovery.id || existing.taskStoreFile !== recovery.taskStoreFile
+      || existing.updatedAt !== recovery.updatedAt || existing.status !== recovery.status
+      || (patch.id !== undefined && patch.id !== existing.id)
+      || (patch.taskStoreFile !== undefined && patch.taskStoreFile !== existing.taskStoreFile)
+      || existing.status === "completed" || existing.userStopSource || patch.status !== "running"
+      || recovery.attempts.some(({ subtaskId, attemptId }) => {
+        const original = existing.subTasks.find(item => item.id === subtaskId)?.launchReservation;
+        const incoming = patch.subTasks?.find(item => item.id === subtaskId)?.launchReservation;
+        return original?.attemptId !== attemptId || original.state !== "claimed"
+          || incoming?.attemptId !== attemptId || incoming.state !== "waiting"
+          || !open(before, subtaskId, attemptId) || !open(after, subtaskId, attemptId)
+          || existing.loopPlusAttemptCompletionReceipts?.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId);
+      })) throw new OrdinaryUpdateVersionChanged("Cold attempt recovery no longer matches the open task version");
+    for (const attempt of recovery.attempts) recoveredAttempts.add(attempt.subtaskId);
+  }
   const nextStatus = existing.status === "completed" && patch.status === "running" && options.allowCompletedToRunning !== true
     ? existing.status
     : patch.status ?? existing.status;
@@ -1142,6 +1189,7 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
       : existing.completionRequirementCoverage,
     updatedAt: Math.max(existing.updatedAt, patch.updatedAt ?? Date.now()),
   };
+  delete (next as ColdAttemptRecoveryPatch)[coldAttemptRecoveryWrite];
   if (next.schedulingMode === "event_driven") {
     if (nextStatus === "completed" || (nextStatus === "running" && existing.status !== "running"
       && !next.runtimeInterrupted && patch.loopPlusInterruptedAt === undefined)) {
@@ -1156,7 +1204,8 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
     next.subTasks = next.subTasks.map(task => {
       const incoming = task.launchReservation;
       const original = previous.get(task.id);
-      if (original && (!incoming || (original.attemptId === incoming.attemptId && original.state === "claimed" && incoming.state === "waiting"))) {
+      if (original && (!incoming || (original.attemptId === incoming.attemptId && original.state === "claimed" && incoming.state === "waiting"
+        && !recoveredAttempts.has(task.id)))) {
         return { ...task, launchReservation: original };
       }
       return task;

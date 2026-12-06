@@ -3,7 +3,7 @@ import * as assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { realpath } from "node:fs/promises";
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
 import { isCloneReviewId, type CloneReviewRoute } from "../../loopplusclonereview";
@@ -279,7 +279,7 @@ actualCodexProtocol("does not read evidence or make a second provider call for t
 actualCodexProtocol("a native Codex reviewer retries only the malformed report and keeps the valid sibling", { timeout: 30_000 }, async t => {
   const { binding, route } = await setup("low");
   const events = ["first", "second", "third"].map(id => ({ eventId: id, subtaskId: "sub-" + id, attemptId: "attempt-" + id }));
-  const criteria = LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => ({ id: name.replace(/ /gu, "-"), text: name }));
+  const criteria = getLoopPlusDefaultAcceptanceCheckNames(1).map(name => ({ id: name.replace(/ /gu, "-"), text: name }));
   const materials = events.map(event => ({ event, criteria, reportPolicyVersion: 1 as const,
     evidence: [{ id: "delivery-report-content", kind: "delivery" as const, text: `核对 src/${event.eventId}.ts` },
       { id: event.eventId === "third" ? "reported-source-unavailable-1" : "reported-source-1", kind: "delivery" as const,
@@ -393,7 +393,7 @@ actualCodexProtocol("checks punctuated paths and truncated FIFO reports in one n
   await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model);
 });
 
-actualCodexProtocol("one Codex fork corrects a missing scope criterion and settles both FIFO reports", async t => {
+actualCodexProtocol("one Codex fork corrects a missing delivery criterion and settles both FIFO reports", async t => {
   const { binding, route } = await setup("low");
   await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model, "repair-scope");
 });

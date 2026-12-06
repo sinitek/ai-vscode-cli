@@ -43,7 +43,7 @@ import {
 } from "./codexRuntimeConfig";
 import { assertCodexRuntimeConfigEvidence, type CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
 import { codexReviewNativeEffort, readCodexReviewExecutableIdentity, type CodexReviewBinding } from "../extensionHost/loopplusclonereviewcodextransport";
-import type { CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
+import { isRetryableCloneReviewProbe, type CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import {
   buildCodexAppServerArgs,
   buildCodexAppServerInitializeParams,
@@ -303,6 +303,8 @@ export class CodexInteractiveRunner {
   }>;
   private cloneReviewProbe?: AbortController;
   private cloneReviewBinding?: CodexReviewBinding;
+  // Comparison only. A failed probe must never leave a readable binding.
+  private lastProbeBinding?: CodexReviewBinding;
   private cloneReviewRefreshPromise?: Promise<boolean>;
   private readonly executionObservations = new Map<number, CodexExecutionObservation>();
   private readonly observationWaiters = new Set<() => void>();
@@ -524,18 +526,12 @@ export class CodexInteractiveRunner {
       return Promise.resolve(false);
     }
     if (!guard && this.isCloneReviewContextCurrent(context, expectedThreadId)) return Promise.resolve(true);
-    const previousBinding = this.cloneReviewBinding;
     return this.refreshCloneReviewBinding(context, guard, reportDiagnostic).then((refreshed) => {
       if (!this.isCloneReviewContextLive(context, expectedThreadId) || (guard && !guard.current())) {
         reportDiagnostic?.("identity-changed");
         return false;
       }
-      if (!refreshed) {
-        reportDiagnostic?.("binding-refresh-failed");
-        if (previousBinding && this.cloneReviewBinding === previousBinding) {
-          this.cloneReviewBinding = undefined;
-        }
-      }
+      if (!refreshed) reportDiagnostic?.("binding-refresh-failed");
       return refreshed && this.isCloneReviewContextCurrent(context, expectedThreadId);
     });
   }
@@ -557,6 +553,7 @@ export class CodexInteractiveRunner {
   private revokeCloneReviewBinding(): void {
     this.cloneReviewProbe?.abort();
     this.cloneReviewProbe = undefined;
+    this.lastProbeBinding = undefined;
     this.cloneReviewContext = undefined;
     this.cloneReviewBinding = undefined;
     this.cloneReviewRefreshPromise = undefined;
@@ -581,7 +578,17 @@ export class CodexInteractiveRunner {
       reportDiagnostic?.("identity-changed");
       return false;
     }
-    const refresh = this.performCloneReviewBindingRefresh(context, guard, reportDiagnostic).finally(() => {
+    let failure: CloneReviewBindingDiagnosticReason | undefined;
+    const refresh = this.performCloneReviewBindingRefresh(context, guard, reason => {
+      failure = reason;
+      reportDiagnostic?.(reason);
+    }).then(refreshed => {
+      if (!refreshed && this.cloneReviewContext === context) {
+        this.lastProbeBinding = isRetryableCloneReviewProbe(failure) ? this.cloneReviewBinding ?? this.lastProbeBinding : undefined;
+        this.cloneReviewBinding = undefined;
+      }
+      return refreshed;
+    }).finally(() => {
       if (this.cloneReviewRefreshPromise === refresh) this.cloneReviewRefreshPromise = undefined;
     });
     this.cloneReviewRefreshPromise = refresh;
@@ -620,7 +627,9 @@ export class CodexInteractiveRunner {
         rpc: (method, params) => context.connection.requestReviewEvidence(this.listenerId, method, params, signal) }), signal);
       signal.throwIfAborted();
       if (!provider) {
-        reportDiagnostic?.(current() ? "provider-unavailable" : "identity-changed");
+        // A completed read that fails provider/account validation is a refusal.
+        // A temporarily unreadable provider reaches the exception path instead.
+        reportDiagnostic?.(current() ? "unverified-route" : "identity-changed");
         return false;
       }
       failure = "launch-unverified";
@@ -628,13 +637,14 @@ export class CodexInteractiveRunner {
       if (!executableIdentity || !current()) return false;
       const nextBinding = { provider: "openai-api-key" as const, ...provider, executable: context.executable,
         executableIdentity, model: context.model, thinking: context.thinking, mainSessionId: context.threadId };
-      const previous = this.cloneReviewBinding;
+      const previous = this.cloneReviewBinding ?? this.lastProbeBinding;
+      this.lastProbeBinding = undefined;
       // Concurrent permits and forks hold this binding while verifying the same main route.
-      if (!previous || !isDeepStrictEqual(previous, { ...nextBinding, configurationId: previous.configurationId })) {
-        this.cloneReviewBinding = Object.freeze({ ...nextBinding, configurationId: randomUUID() });
-      }
+      this.cloneReviewBinding = previous && isDeepStrictEqual(previous, { ...nextBinding, configurationId: previous.configurationId })
+        ? previous : Object.freeze({ ...nextBinding, configurationId: randomUUID() });
       return true;
     } catch {
+      if (trace.snapshot().failureStep === "config/value/write") failure = "unverified-route";
       if (!signal.aborted) reportDiagnostic?.(current() ? failure : "identity-changed");
       return false;
     } finally {

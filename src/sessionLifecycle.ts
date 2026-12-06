@@ -621,8 +621,7 @@ export function createSessionLifecycleController(deps: {
   const lifecycle: SessionLifecycleController = {
     adoptSessionId: (cli, sessionId, tabId = null) => {
       const targetTabId = tabId ?? deps.getActiveConversationTabId();
-      const controller = createSessionLifecycleController(deps);
-      controller.syncPendingDraftMessagesForSessionAdoption(cli, targetTabId);
+      lifecycle.syncPendingDraftMessagesForSessionAdoption(cli, targetTabId);
       let changed = false;
       if (targetTabId) {
         const tab = deps.getConversationTabById(targetTabId);

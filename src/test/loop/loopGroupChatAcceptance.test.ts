@@ -86,7 +86,8 @@ test("batch review feedback keeps distinct exact-event anchors with duplicate ti
   assert.match(patch.timelineHtml, new RegExp(`id="${anchors.byParticipantId.get("B")}" tabindex="-1"`, "u"));
   assert.equal((patch.timelineHtml.match(/data-markdown-source="\*\*同名\*\*/gu) ?? []).length, 2);
   assert.doesNotMatch(patch.timelineHtml, /\*\*子任务：/u);
-  assert.doesNotMatch(patch.timelineHtml, /<details class="acceptance-disclosure"/u);
+  assert.match(patch.timelineHtml, /<details class="acceptance-disclosure"/u);
+  assert.match(patch.timelineHtml, /class="member-status-failed">验收失败<\/span>/u);
 });
 
 test("folds single and batch feedback with a passing overall verdict and lists the subtask titles", () => {
@@ -106,17 +107,38 @@ test("folds single and batch feedback with a passing overall verdict and lists t
   }
 });
 
-test("keeps feedback expanded for failure, cancellation, missing verdict or classic Loop", () => {
+test("folds failed single and batch feedback on open and refresh without losing repair guidance", () => {
+  const attempts = [reviewed("A", "a-1", "failed"), reviewed("B", "b-1", "failed")];
+  const single = feedback([attempts[0]], ["前端 <检查>"]);
+  single.body += "\n\n修复指导：补充空值处理并重新验证。";
+  const batch = feedback(attempts, ["前端 <检查>", "后端 *边界*"]);
+  const state = stateWithFeedback(attempts, [single, batch]);
+  for (const html of [
+    buildLoopGroupChatPanelHtml({ cspSource: "self" } as never, state),
+    buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml,
+  ]) {
+    assert.equal((html.match(/<details class="acceptance-disclosure" data-acceptance-disclosure="\d+">/gu) ?? []).length, 2);
+    assert.match(html, /class="member-status-failed">验收失败<\/span> 前端 &lt;检查&gt;<\/summary>/u);
+    assert.match(html, /验收失败<\/span> 1：任务A、2：任务B<\/summary>/u);
+    assert.match(html, /修复指导：补充空值处理并重新验证。/u);
+    assert.match(html, /id="loop-plus-acceptance-1-item-1" tabindex="-1"/u);
+    assert.match(html, /\| 审查内容 \| 审查结果 \|/u);
+  }
+});
+
+test("keeps feedback expanded for cancellation, missing verdict, missing titles or classic Loop", () => {
   const success = reviewed("A", "a-1");
   const failed = reviewed("A", "a-2", "failed");
   const cancelled = { ...reviewed("A", "a-3"), acceptance: "cancelled" as const };
   const passed = feedback([success], ["任务A"]);
   const missing = { ...passed, body: passed.body.replace("**整体验收结果：✅ 通过**", "") };
-  const state = stateWithFeedback([success, failed, cancelled], [
-    feedback([failed], ["任务A"]), feedback([cancelled], ["任务A"]), missing,
+  const noTitle = feedback([failed], []);
+  noTitle.body = stripLoopGroupChatAcceptanceMetadata(noTitle.body);
+  const state = stateWithFeedback([success, cancelled], [
+    feedback([cancelled], ["任务A"]), feedback([success, cancelled], ["任务A", "任务B"]), missing, noTitle,
   ]);
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 1).timelineHtml, /<details class="acceptance-disclosure"/u);
-  const classic = { ...stateWithFeedback([success], [passed]), loopPlus: undefined };
+  const classic = { ...stateWithFeedback([success, failed], [passed, feedback([failed], ["任务A"])]), loopPlus: undefined };
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(classic, 1).timelineHtml, /<details class="acceptance-disclosure"/u);
 });
 

@@ -10,7 +10,6 @@ import { VIEW_CONTENT_SCRIPT_ATTACHMENTS_AND_TIME } from "../../webview/viewCont
 import { VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE } from "../../webview/viewContentScript/coreRuntimeState";
 import { VIEW_CONTENT_SCRIPT_EVENT_BINDINGS } from "../../webview/viewContentScript/eventBindings";
 import { VIEW_CONTENT_SCRIPT_HISTORY_PANELS } from "../../webview/viewContentScript/historyPanels";
-import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE } from "../../webview/viewContentScript/runStreamAndQueue";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
 import { VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI } from "../../webview/viewContentScript/taskListAndUi";
@@ -2999,12 +2998,18 @@ test("SVG common-command buttons support Enter and Space without an HTMLElement 
   assert.equal(clicks, 2);
 });
 
-test("both common-command definitions keep the same capability and disabled-state contract", () => {
+test("assembled runtime declares common-command state synchronization exactly once", () => {
   assert.match(WEBVIEW_STRINGS.commonCommandCompactDesc, /OpenCode.*Kimi/);
   assert.doesNotMatch(WEBVIEW_STRINGS.commonCommandCompactDesc, /DSH/);
+  const script = buildWebviewRuntimeScript({
+    i18n: WEBVIEW_STRINGS,
+    cliList: CLI_LIST,
+    finalAnswerTextMarker: "<FINAL>",
+  });
   assert.equal(
-    extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "syncCommonCommandOptions"),
-    extractFunctionSource(VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS, "syncCommonCommandOptions"),
+    [...script.matchAll(/\bfunction\s+syncCommonCommandOptions\s*\(/g)].length,
+    1,
+    "a later runtime part must not shadow common-command capability and state synchronization",
   );
 });
 
@@ -3070,7 +3075,11 @@ test(`${cli} common-command visibility follows its capability rather than intera
     conversationTabs: { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli }] },
   }) });
   const visible = cli === "opencode" || (supported && cli !== "dsh");
-  assert.equal(document.getElementById("commonCommandButton").style.display, visible ? "inline-flex" : "none");
+  const button = document.getElementById("commonCommandButton");
+  assert.equal(button.style.display, visible ? "inline-flex" : "none");
+  assert.equal(button.disabled, !visible);
+  assert.equal(button.getAttribute("aria-disabled"), String(!visible));
+  assert.equal(button.tabIndex, visible ? 0 : -1);
   assert.equal(document.getElementById("commandCompact").disabled, !visible);
   }
 });

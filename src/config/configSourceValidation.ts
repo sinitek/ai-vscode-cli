@@ -1,4 +1,5 @@
 import * as TOML from "@iarna/toml";
+import { parseGrokTomlSyntax } from "./grokToml";
 import { normalizeJsonObjectText, isPlainObject } from "../shared/jsonObject";
 import type { ConfigItem } from "./types";
 
@@ -10,7 +11,8 @@ export function assertConfigSourceFormat(config: ConfigItem): void {
     : config.content;
   const file = toml ? "config.toml" : config.platform === "zcode" ? "provider_config.json"
     : config.platform === "dsh" ? "profile.json" : config.platform === "opencode" ? "config.json" : "settings.json";
-  assertSource(source, toml ? "TOML" : "JSON", file, config.platform === "opencode");
+  assertSource(source, toml ? "TOML" : "JSON", file, config.platform === "opencode",
+    config.platform === "grok" || config.platform === "kimi-code");
   if (config.platform === "codex") {
     assertSource(config.authContent, "JSON", "auth.json");
   }
@@ -19,11 +21,12 @@ export function assertConfigSourceFormat(config: ConfigItem): void {
   }
 }
 
-function assertSource(source: string | undefined, format: "JSON" | "TOML", file: string, jsonc = false): void {
+function assertSource(source: string | undefined, format: "JSON" | "TOML", file: string, jsonc = false, guardedToml = false): void {
   if (source === undefined || source.trim() === "") return;
   try {
     if (format === "TOML") {
-      TOML.parse(source.replace(/^\uFEFF/, ""));
+      if (guardedToml) parseGrokTomlSyntax(source);
+      else TOML.parse(source.replace(/^\uFEFF/, ""));
     } else {
       const parsed: unknown = JSON.parse(normalizeJsonObjectText(source, jsonc ? "jsonc" : "strict"));
       if (!isPlainObject(parsed)) throw new Error("配置根节点必须是对象，不能是数组或基础类型。");

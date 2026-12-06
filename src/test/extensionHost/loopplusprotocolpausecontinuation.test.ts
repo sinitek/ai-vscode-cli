@@ -15,7 +15,7 @@ const reportBody = "SYNTHETIC_UNACKNOWLEDGED_REPORT_BODY";
 const rejectionBody = "SYNTHETIC_REJECTED_DECISION_BODY";
 
 function child(id: string, requiresAcceptance = true) {
-  return { id, title: id, prompt: `SYNTHETIC_CHILD_PROMPT ${id}`, writeFiles: [`src/${id}.ts`], taskType: "backend" as const, requiresAcceptance };
+  return { id, title: id, prompt: `SYNTHETIC_CHILD_PROMPT ${id}`, progressWeightPercent: 100, writeFiles: [`src/${id}.ts`], taskType: "backend" as const, requiresAcceptance };
 }
 
 function queueTurn(fixture: LoopPlusRuntimeFixture, label: string) {

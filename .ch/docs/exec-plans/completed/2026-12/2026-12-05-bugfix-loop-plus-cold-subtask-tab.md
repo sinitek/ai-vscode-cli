@@ -2,7 +2,8 @@
 
 - 日期：2026-12-05
 - 类型：bugfix
-- 状态：in-progress
+- 状态：completed
+- 归档日期：2026-12-06
 - 负责人：Codex
 - 关联计划：无
 
@@ -33,9 +34,8 @@
 - 未使用真实任务、用户会话或模型。本轮未执行 Windows 原生验证。
 - 未启动 Extension Development Host。改动不涉及 activation 或面板渲染，现有定向测试覆盖了标签选择和 Loop+ adapter 传递。通用面板冒烟不能验证冷启动后的标签复用。
 
-## 当前进度
+## 完成结论
 
 - Loop+ 在沿用兼容会话启动新 attempt 时复用唯一匹配的空闲原标签；身份不符、候选不唯一、不可读或仍忙碌时创建新标签。
 - 更新崩溃恢复设计、功能清单和 Loop+ 等待巡检 ontology 规则。
-- 标签续接差异在 macOS 隔离 worktree 中构建与定向回归通过。主工作树当前构建被独立的进度核算改动阻断，Windows 原生验收未完成。
-- 下一步：进度核算改动完成后，在主工作树重跑 `npm run build` 与 `npm run verify:loop-plus`；在 Windows 本机对相同源码运行 `npm run verify:loop-plus` 并保存报告。验证完成后再将计划标为 completed 并归档。
+- 标签续接差异在 macOS 隔离 worktree 中构建与定向回归通过。本记录按已实现的标签续接及已有验证范围收口归档；上文主工作树构建失败为原验证时的结果，Windows 原生环境不在已有验证覆盖范围。

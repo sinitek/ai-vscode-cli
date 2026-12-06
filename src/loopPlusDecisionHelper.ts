@@ -104,7 +104,7 @@ type FieldSpec = {
 };
 
 const TASK_TYPE_TEXT = "taskType 必须是 backend、frontend 或 general。general 只要出现 writeFiles 或 codingDelivery 就拒绝，包括 [] 和 false。";
-const TASK_PROGRESS_WEIGHT_TEXT = "每个新任务必须填写 progressWeightPercent，表示首次正式验收通过后增加的总体进度百分比，范围 0.1 到 100.0，最多一位小数。";
+const TASK_PROGRESS_WEIGHT_TEXT = "每个新任务必须填写 progressWeightPercent，表示该逻辑子任务的预计总体工作量占比，范围 0.1 到 100.0，最多一位小数，仅供工作量估算参考，不按验收结果自动增加总体进度。";
 const CONTROLS_TEXT = "对开放任务填写 close 或 reprompt。中断时用 reprompt 沿原 ID 续派，或用 close 与本轮新 ID 的接替任务共同提交。有后继依赖原 ID 时优先续派。控制项和本轮新任务使用各自的 ID。";
 
 const STATUS_FIELDS: Record<LoopPlusDecisionStatus, readonly string[]> = {

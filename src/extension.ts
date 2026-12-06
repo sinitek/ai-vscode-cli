@@ -216,6 +216,8 @@ import {
   createOpenCodeSubagentRuntimePreparer,
 } from "./extensionHost/openCodeSubagentRuntime";
 import { bindLoopSubtaskSession } from "./loopSubtaskSession";
+import { normalizeLoopSubtaskSession } from "./loopSubtaskSession";
+import { resolveLoopSubtaskConversationContextFromMessages } from "./loopConversationPresentation";
 import { shouldUseClassicLoopProjectInstructions, type InteractiveTabRun } from "./extensionHost/promptExecutionShared";
 import {
   createLoopOrchestrationHost,
@@ -3200,6 +3202,18 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
   submitLoopPlusSupplement: (taskId, text) => getLoopPlusOrchestrationHost().submitSupplementalRequirement(taskId, text),
   cancelClassicSubtask: (taskId, subtaskId) => requireLoopOrchestrationHost().cancelClassicSubtask(taskId, subtaskId),
+  resolveResumableSubtaskSession: (task, subtaskId, round, attemptId) => resolvePanelSubtaskSessionToken(task, subtaskId, round, attemptId),
+  resumeInterruptedSubtask: (task, input) => {
+    const current = readLoopTaskRecord(task.id, { skipLegacyMigration: true });
+    if (!current || activeWorkspaceKey !== task.workspaceKey || current.workspaceKey !== task.workspaceKey
+      || current.taskStoreFile !== task.taskStoreFile || current.createdAt !== task.createdAt
+      || resolvePanelSubtaskSessionToken(current, input.subtaskId, input.round, input.attemptId) !== input.sessionToken) return false;
+    if (current.schedulingMode === "event_driven") {
+      return Boolean(input.attemptId && getLoopPlusOrchestrationHost().resumeInterruptedSubtask(current.id, input.subtaskId, input.attemptId));
+    }
+    if (input.attemptId) return false;
+    return loopModelSwitchResumeCoordinator.resumeSubtask(current.id, input.subtaskId, input.round);
+  },
   wakeClassicLoop: (taskId) => requireLoopOrchestrationHost().wakeClassicLoop(taskId),
   readLoopPlusAcceptancePlans: () => buildLoopPlusAcceptancePlansPanelValue(workspaceSettings),
   readLoopPlusAcceptancePlanSelection: () => buildLoopPlusAcceptancePlanSelectionPanelValue(workspaceSettings),
@@ -3352,6 +3366,51 @@ function normalizeLoopContinuePromptForPrompt(value: unknown): string | null {
 
 function refreshOpenLoopGroupChatPanelForTask(taskId: string): void {
   loopGroupChatChatPanelCoordinator.refreshOpenPanelForTask(taskId);
+}
+
+function resolvePanelSubtaskSessionToken(
+  task: LoopTaskRecord,
+  subtaskId: string,
+  round: number,
+  attemptId?: string,
+): string | null {
+  const current = readLoopTaskRecord(task.id, { skipLegacyMigration: true });
+  if (!current || current.workspaceKey !== activeWorkspaceKey || current.taskStoreFile !== task.taskStoreFile
+    || current.createdAt !== task.createdAt || current.currentRound !== round || current.status === "completed"
+    || current.userStopSource || current.pendingClarification) return null;
+  const subtask = current.subTasks.find(item => item.id === subtaskId);
+  const activeIds = new Set(current.activeSubtaskIds ?? (current.activeSubtaskId ? [current.activeSubtaskId] : []));
+  if (!subtask || (subtask.status !== "running" && subtask.status !== "blocked") || !activeIds.has(subtaskId)) return null;
+  const binding = normalizeLoopSubtaskSession(subtask.executionSession);
+  if (!binding) return null;
+  const route = current.modelRouting?.subtask;
+  const expectedCli = route?.cli ?? current.cli;
+  const expectedConfigId = route?.configId ?? (expectedCli === current.cli ? current.originProfile?.configId ?? null : binding.configId);
+  if (expectedCli !== binding.cli || expectedConfigId !== binding.configId) return null;
+  if (current.schedulingMode === "event_driven") {
+    if (!attemptId || current.loopPlusBlockerKind === "admin_required"
+      || !getLoopPlusOrchestrationHost().canResumeInterruptedSubtask(current.id, subtaskId, attemptId)) return null;
+  } else {
+    if (attemptId || (current.status !== "running" && !(current.status === "stopped" && current.runtimeInterrupted === true))
+      || loopOrchestrationOwnership.getCount(current.id) > 0
+      || requireLoopOrchestrationHost().isSubtaskRunning(current.id, subtaskId)) return null;
+  }
+  for (const tab of ensureConversationTabs().tabs) {
+    const context = resolveLoopSubtaskConversationContext(tab.cli, tab.id);
+    if (context?.taskId === current.id && context.subtaskId === subtaskId && isTabRunActive(tab.id)) return null;
+  }
+  let context;
+  try {
+    context = resolveLoopSubtaskConversationContextFromMessages(loadSessionMessages(binding.cli, binding.sessionId));
+  } catch {
+    return null;
+  }
+  if (!context || context.taskId !== current.id || context.subtaskId !== subtaskId || context.round !== round
+    || (attemptId && context.attemptId !== attemptId) || (!attemptId && context.attemptId)) return null;
+  return createHash("sha256").update(JSON.stringify([
+    current.id, current.workspaceKey, current.taskStoreFile, current.createdAt, subtaskId, round, attemptId ?? "",
+    binding.cli, binding.sessionId, binding.configId,
+  ])).digest("hex");
 }
 
 function resolveActiveConversationLoopTaskId(): string | null {
@@ -4388,9 +4447,10 @@ async function refreshMainReviewBinding(owner: CloneReviewOwner, report?: Bindin
   };
   const binding = current();
   if (!binding) return;
-  const provider = await readGrokReviewProvider(binding.model);
+  let unreadable = false;
+  const provider = await readGrokReviewProvider(binding.model, process.env, () => { unreadable = true; });
   if (!provider || provider.providerIdentity !== binding.providerIdentity || provider.apiKey !== binding.apiKey) {
-    report?.("provider-unavailable");
+    report?.(unreadable ? "provider-unavailable" : provider ? "route-changed" : "unverified-route");
     return;
   }
   const latest = current();
@@ -4455,7 +4515,10 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
             beforeFork: async (signal, reportDiagnostic) => {
               const refreshed = await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal,
                 { binding: verified.binding, root: workspaceRoot, runner });
-              return !signal.aborted && !!refreshed && refreshed.configurationId === route.configId;
+              if (signal.aborted || !refreshed) return false;
+              if (refreshed.configurationId === route.configId) return true;
+              reportDiagnostic?.("route-changed");
+              return false;
             },
           });
           return {

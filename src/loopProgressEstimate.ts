@@ -3,7 +3,7 @@ import { normalizeLoopPlusProgressPercent, normalizeLoopProgressPercent, type Lo
 
 export type LoopProgressEstimate = { delivered: number; implementation: number; verification: number; rework: number };
 
-export const LOOP_PROGRESS_ESTIMATE_INSTRUCTION = "填写 progressEstimate={delivered,implementation,verification,rework}。针对整个任务，以同一工作量单位分别估计已有证据且仍有效的交付、剩余实施、剩余必需联调验证、预计排障返工，四项互不重复，填非负整数，总量不能为零。按实际难度估量，不数任务，不把上次百分比拆成点数。本批失败或撤销的工作只影响剩余量。全批无新增有效交付时进度持平，混合批次只凭有效交付前进。相同需求范围内保留已确认进度，追加需求后可在全批交付通过时重新定标一次。";
+export const LOOP_PROGRESS_ESTIMATE_INSTRUCTION = "填写 progressEstimate={delivered,implementation,verification,rework}。针对整个任务，以同一工作量单位分别估计已有证据且仍有效的交付、剩余实施、剩余必需联调验证、预计排障返工，四项互不重复，填非负整数，总量不能为零。按当前证据重新估算全任务，不沿用历史百分比作为下限。新发现的遗漏、依赖、验证工作或返工须计入剩余工作并简要说明依据；没有新事实时保持估算稳定。本批失败、撤销或无新增交付也不妨碍按新证据调整估算。补充需求进入当前提示后纳入总体范围。";
 
 type LoopBatchDelivery = NonNullable<LoopMainDecision["batchDelivery"]>;
 
@@ -23,7 +23,6 @@ export function buildLoopBatchProgressPatch(
   task: LoopTaskRecord,
   field: "loopProgressPercent" | "loopPlusProgressPercent",
   estimate: number | undefined,
-  delivery: LoopBatchDelivery,
   seenRequirementCount: number | undefined,
   allowScopeRecalibration = true,
 ): Partial<LoopTaskRecord> {
@@ -34,39 +33,20 @@ export function buildLoopBatchProgressPatch(
   if (candidate === undefined || candidate === 100) return {};
   const baseline = task.loopProgressRequirementCount;
   const firstBaseline = baseline === undefined && seenRequirementCount !== undefined;
-  const expandedScope = allowScopeRecalibration && delivery === "all" && baseline !== undefined
-    && seenRequirementCount !== undefined && seenRequirementCount > baseline;
-  const patch: Partial<LoopTaskRecord> = firstBaseline || expandedScope
+  const scopeChanged = allowScopeRecalibration && baseline !== seenRequirementCount && seenRequirementCount !== undefined;
+  const patch: Partial<LoopTaskRecord> = firstBaseline || scopeChanged
     ? { loopProgressRequirementCount: seenRequirementCount } : {};
-  const previous = Math.min(normalizeProgress(task[field]) ?? 0, 99);
-  if (delivery !== "none" && (candidate > previous || expandedScope)) patch[field] = candidate;
+  const previous = normalizeProgress(task[field]);
+  if (candidate !== previous) patch[field] = candidate;
   return patch;
 }
 
 export function buildLoopPlusBatchProgressPatch(
   task: LoopTaskRecord,
   estimate: number | undefined,
-  delivery: LoopBatchDelivery,
   seenRequirementCount: number | undefined,
-  newlyAcceptedWeightPercent: number,
 ): Partial<LoopTaskRecord> {
-  const patch = buildLoopBatchProgressPatch(task, "loopPlusProgressPercent", estimate, delivery, seenRequirementCount);
-  if (delivery === "none") return patch;
-  return { ...patch, ...buildLoopWeightedProgressPatch(task, "loopPlusProgressPercent", newlyAcceptedWeightPercent,
-    patch.loopPlusProgressPercent ?? 0) };
-}
-
-export function buildLoopWeightedProgressPatch(
-  task: LoopTaskRecord,
-  field: "loopProgressPercent" | "loopPlusProgressPercent",
-  weightPercent: number,
-  minimumProgress = 0,
-): Partial<LoopTaskRecord> {
-  if (!Number.isFinite(weightPercent) || weightPercent <= 0 || task.status === "completed") return {};
-  const previous = Math.min(normalizeLoopPlusProgressPercent(task[field]) ?? 0, 99);
-  const weighted = Math.min(99, Math.round((previous + weightPercent) * 10) / 10);
-  const progress = Math.max(previous, Math.min(99, minimumProgress), weighted);
-  return progress > previous ? { [field]: progress } : {};
+  return buildLoopBatchProgressPatch(task, "loopPlusProgressPercent", estimate, seenRequirementCount);
 }
 
 export function readLoopDecisionProgress(

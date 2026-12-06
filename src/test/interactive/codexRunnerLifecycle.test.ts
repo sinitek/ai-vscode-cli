@@ -1334,6 +1334,13 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   assert.equal(binding?.providerId, providerId);
   assert.equal(binding.executable, executable);
 
+  onEvidence = async () => { throw new Error("temporarily unavailable"); };
+  assert.equal(await runner.refreshCloneReviewBindingForReview("parent-thread", undefined, { current: () => true }), false);
+  assert.equal(runner.readCloneReviewBinding("parent-thread"), undefined);
+  onEvidence = async () => {};
+  assert.equal(await runner.refreshCloneReviewBindingForReview("parent-thread", undefined, { current: () => true }), true);
+  assert.equal(runner.readCloneReviewBinding("parent-thread"), binding, "fresh verification restores the identical frozen route");
+
   let probeStarted!: () => void;
   let finishProbe!: () => void;
   const started = new Promise<void>(resolve => { probeStarted = resolve; });
@@ -1349,6 +1356,18 @@ test("Codex Loop+ binds the launched npm symlink target after delayed App Server
   } finally { finishProbe(); }
   assert.deepEqual(await Promise.all([beforeFork, ...siblings]), [true, true, true]);
   assert.equal(runner.readCloneReviewBinding("parent-thread"), binding, "all forks retain the capability held by their shared permit");
+
+  const validConfig = fs.readFileSync(configFile, "utf8");
+  fs.writeFileSync(configFile, validConfig.replace(provider.base_url, "https://different.example.test/v1"));
+  const refusals: string[] = [];
+  assert.equal(await runner.refreshCloneReviewBindingForReview("parent-thread", reason => refusals.push(reason), { current: () => true }), false);
+  assert.ok(refusals.includes("unverified-route"));
+  assert.ok(!refusals.includes("provider-unavailable"));
+  assert.equal(runner.readCloneReviewBinding("parent-thread"), undefined);
+  fs.writeFileSync(configFile, validConfig);
+  assert.equal(await runner.refreshCloneReviewBindingForReview("parent-thread", undefined, { current: () => true }), true);
+  assert.notEqual(runner.readCloneReviewBinding("parent-thread")?.configurationId, binding.configurationId,
+    "a refused configuration invalidates the prior permit even if later restored");
 
   Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
   for (const outcome of ["success", "timeout", "cancel"] as const) {

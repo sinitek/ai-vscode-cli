@@ -131,11 +131,36 @@ function subtaskId(value: unknown): string | undefined {
   return id || undefined;
 }
 
+function fixtureProgressEstimate(progressPercent: unknown): { delivered: number; implementation: number; verification: number; rework: number } {
+  const delivered = typeof progressPercent === "number" && Number.isFinite(progressPercent)
+    ? Math.max(0, Math.min(1000, Math.round(progressPercent * 10))) : 0;
+  return { delivered, implementation: 1000 - delivered, verification: 0, rework: 0 };
+}
+
 export function withLoopPlusAcceptReviews<T>(value: T): T {
-  if (!isRecord(value) || (value.status !== "accept" && value.status !== "completed") || value.directCompletion === true) {
+  if (!isRecord(value) || value.directCompletion === true) {
     return value;
   }
+  if (value.status === "dispatch") {
+    const next: AcceptRecord = { ...value };
+    if (!Object.prototype.hasOwnProperty.call(next, "progressEstimate")) {
+      next.progressEstimate = fixtureProgressEstimate(undefined);
+    }
+    if (Array.isArray(value.subtasks)) next.subtasks = value.subtasks.map((item) => isRecord(item)
+      && !Object.prototype.hasOwnProperty.call(item, "progressWeightPercent")
+      ? { ...item, progressWeightPercent: 100 }
+      : item);
+    return next as T;
+  }
+  if (value.status !== "accept" && value.status !== "completed") return value;
   const next: AcceptRecord = { ...value };
+  if (!Object.prototype.hasOwnProperty.call(next, "progressEstimate")) {
+    next.progressEstimate = fixtureProgressEstimate(value.progressPercent);
+  }
+  if (value.status === "accept" && Array.isArray(value.subtasks)) next.subtasks = value.subtasks.map((item) => isRecord(item)
+    && !Object.prototype.hasOwnProperty.call(item, "progressWeightPercent")
+    ? { ...item, progressWeightPercent: 100 }
+    : item);
   if (value.status === "accept" && !Object.prototype.hasOwnProperty.call(value, "reviews")) {
     const ids = eventIds(value);
     if (ids.length > 0) {

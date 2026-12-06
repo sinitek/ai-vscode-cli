@@ -1,5 +1,5 @@
 import type { LoopPlusDecisionStatus } from "./loopPlusDecision";
-import type { LoopPlusSchedulerView } from "./loopPlusScheduler";
+import { classifyLoopPlusFailedExecutionAcceptance, type LoopPlusSchedulerView } from "./loopPlusScheduler";
 import { CLONE_REVIEW_EVENT_MAX } from "./loopplusclonereview";
 
 export type LoopPlusDecisionContractInput = {
@@ -44,7 +44,13 @@ function isCompletionEligible(input: LoopPlusDecisionContractInput): boolean {
   if (hasLaterReview(input) || hasLaterReport(input) || hasUnconsumedUserMessage(input)) return false;
   const events = [input.view.currentReview, ...input.view.reviewQueue];
   if (input.view.visibleReviewCount > events.filter(Boolean).length) return false;
-  return input.acceptanceEventIds.every((eventId) => events.some((event) => event?.eventId === eventId && event.outcome === "completed"));
+  return input.acceptanceEventIds.every((eventId) => {
+    const matches = events.filter((event) => event?.eventId === eventId);
+    if (matches.length !== 1) return false;
+    const outcome = matches[0]?.outcome;
+    if (outcome !== "completed" && outcome !== "unconfirmed") return false;
+    return classifyLoopPlusFailedExecutionAcceptance({ stage: "ready_completion", outcome }).effect === "record";
+  });
 }
 
 export function deriveLoopPlusDecisionContract(

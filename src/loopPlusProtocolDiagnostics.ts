@@ -124,7 +124,7 @@ const VALIDATION_HINTS = {
   DuplicateSubtaskId: "请使用唯一子任务 ID；省略 ID 时，相同标题也会生成相同 ID。",
   MissingSubtaskTitle: "请提供非空字符串标题。",
   MissingSubtaskPrompt: "请提供非空字符串 prompt。",
-  MissingSubtaskProgressWeight: "请填写首次正式验收通过后增加的总体进度百分比，精确到一位小数。",
+  MissingSubtaskProgressWeight: "请填写该逻辑子任务的预计总体工作量占比，精确到一位小数。",
   InvalidSubtaskProgressWeight: "progressWeightPercent 必须是 0.1 到 100.0 之间、最多一位小数的数字。",
   InvalidSubtaskContinuation: "请省略该字段，或填写非空的来源子任务 ID。",
   InvalidSubtaskType: "请使用 backend、frontend 或 general，或省略该字段。",

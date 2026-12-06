@@ -12,7 +12,7 @@ import {
   type LoopMainAiFailureState,
 } from "../loopMainFailure";
 import { ORCHESTRATOR_CLARIFICATION_LIMIT } from "../orchestratorClarification";
-import { buildLoopBatchProgressPatch, classifyLoopBatchDelivery, countLoopProgressRequirements } from "../loopProgressEstimate";
+import { buildLoopBatchProgressPatch, countLoopProgressRequirements } from "../loopProgressEstimate";
 import type {
   LoopMainDecision,
   LoopSchedulingMode,
@@ -526,14 +526,10 @@ export function captureClassicProgress(task: LoopTaskRecord, batchOpen: boolean,
 
 export function classicReportProgressPatch(task: LoopTaskRecord, decision: LoopMainDecision, snapshot: ClassicProgressSnapshot): Partial<LoopTaskRecord> {
   const fresh = snapshot.reports.filter(report => report.at > (task.loopProgressReportAt ?? -1));
-  if (!fresh.length) return {};
-  let delivery = classifyLoopBatchDelivery(fresh.filter(report => report.delivered).length, fresh.length);
-  if (decision.batchDelivery === "none" || decision.acceptance?.passed === false) delivery = "none";
-  else if (delivery === "all" && decision.batchDelivery === "partial") delivery = "partial";
   return {
-    ...buildLoopBatchProgressPatch(task, "loopProgressPercent", decision.progressPercent, delivery,
+    ...buildLoopBatchProgressPatch(task, "loopProgressPercent", decision.progressPercent,
       countLoopProgressRequirements(task.supplementalRequirements), !snapshot.batchOpen),
-    loopProgressReportAt: snapshot.through,
+    ...(fresh.length ? { loopProgressReportAt: snapshot.through } : {}),
   };
 }
 

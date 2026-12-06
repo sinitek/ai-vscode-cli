@@ -43,7 +43,7 @@ function feedback({ member, attemptId, acceptance, marker, withSecurity, timesta
     subtaskTitles: [title],
     reviews: [{ eventId: buildLoopPlusFinishEventId(member.id, attemptId), acceptance, reason: marker }],
     checks: LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map((name) => ({
-      name, passed: acceptance === "passed" || name !== "contracts", detail: "按交付证据逐项核对结果。",
+      name, passed: acceptance === "passed" || name !== "dispatched work", detail: "按交付证据逐项核对结果。",
     })),
     ...(withSecurity ? {
       snapshot: { id: "secure", name: "加严", checks: ["security"], otherText: "", systemDefault: false },
@@ -102,7 +102,8 @@ async function main() {
     const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initial, undefined, 1, bubbleWindow, { nonce: "fixture-loop-plus-navigation" })
       .replace("<head>", `<head><style>:root{${css}}</style>`);
     const initialWindowStart = bubbleWindow.start;
-    const patch = buildLoopGroupChatPanelContentPatch(retry, 2, bubbleWindow);
+    const refreshPatch = buildLoopGroupChatPanelContentPatch(initial, 2, { start: initialWindowStart, limit: messageLimit });
+    const patch = buildLoopGroupChatPanelContentPatch(retry, 3, bubbleWindow);
     assert.ok(initialWindowStart > 0 && bubbleWindow.start > initialWindowStart,
       `production retention window advances across the patch: ${initialWindowStart} -> ${bubbleWindow.start}`);
     const files = [__filename, ...["webview/loopGroupChatPanel", "webview/loopGroupChatPanelRenderer", "webview/loopGroupChatPanelStyles",
@@ -193,22 +194,20 @@ async function main() {
         assert.equal(await anchor.count(), 1, `${name}: preserved ${marker}`);
         await assertAcceptanceHeader(anchor, review);
         const disclosure = anchor.locator("details[data-acceptance-disclosure]");
-        if (acceptance === "passed") {
-          assert.equal(await disclosure.count(), 1, `${name}: passed feedback has a disclosure`);
-          assert.equal(await disclosure.evaluate((element) => element.open), expanded.includes(marker),
-            `${name}: passed feedback disclosure state`);
-          assert.ok((await disclosure.locator("summary").innerText()).includes(title));
-          assert.equal(await disclosure.locator("table").isVisible(), expanded.includes(marker));
-        } else {
-          assert.equal(await disclosure.count(), 0, `${name}: failed feedback stays expanded`);
-        }
+        assert.equal(await disclosure.count(), 1, `${name}: ${acceptance} feedback has a disclosure`);
+        assert.equal(await disclosure.evaluate((element) => element.open), expanded.includes(marker),
+          `${name}: ${acceptance} feedback disclosure state`);
+        const summary = await disclosure.locator("summary").innerText();
+        assert.ok(summary.includes(title));
+        assert.ok(summary.includes(acceptance === "passed" ? "验收通过" : "验收失败"));
+        assert.equal(await disclosure.locator("table").isVisible(), expanded.includes(marker));
         const table = anchor.locator("table");
         assert.equal(await table.count(), 1);
         const rows = table.locator("tbody tr");
         assert.deepEqual(await rows.locator("td:first-child").allTextContents(), [
-          "交付与范围", "契约与回归", "验证与运行", ...(withSecurity ? ["附加审查：安全审查"] : []),
+          "实现完整性", "测试验证", ...(withSecurity ? ["附加审查：安全审查"] : []),
         ]);
-        assert.match(await rows.nth(1).locator("td").last().textContent(), acceptance === "failed" ? /^❌ 契约一致性未通过/u : /^✅/u);
+        assert.match(await rows.first().locator("td").last().textContent(), acceptance === "failed" ? /^❌/u : /^✅/u);
         if (withSecurity) assert.equal(await rows.last().locator("td").last().textContent(), "✅ 输入边界已校验");
       }
     };
@@ -245,10 +244,8 @@ async function main() {
       if (mustScroll) assert.equal(before.overlap.height, 0, `${name}: target starts outside visible timeline`);
       await button.click();
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      if (review.acceptance === "passed") {
-        const disclosure = anchor.locator("details[data-acceptance-disclosure]");
-        assert.equal(await disclosure.evaluate((element) => element.open), true, `${name}: member navigation expands passed feedback`);
-      }
+      const disclosure = anchor.locator("details[data-acceptance-disclosure]");
+      assert.equal(await disclosure.evaluate((element) => element.open), true, `${name}: member navigation expands ${review.acceptance} feedback`);
       const after = check.after = await inspectAnchor(anchor);
       assert.equal(after.focused, true, `${name}: native focus is on the acceptance article`);
       assert.equal(after.tabIndex, -1, `${name}: anchor is programmatically focusable`);
@@ -278,12 +275,16 @@ async function main() {
     await assertTrimmed("initial", ["初验历史消息-1。"], `初验历史消息-${initialHistoryCount}。`, [initialA, initialB]);
     await timeline.locator("details[data-acceptance-disclosure]").first().scrollIntoViewIfNeeded();
     await screenshot("initial-collapsed");
+    await assertDisclosureInteraction(initialA);
     await assertDisclosureInteraction(initialB);
     await toggle.click();
     await jump(initialA, "initial-a", { mustScroll: true, scrollToBottom: true });
     await screenshot("initial-a-focused");
     await toggle.click();
     await jump(initialB, "initial-b");
+    await page.evaluate((data) => window.dispatchEvent(new MessageEvent("message", { data })), refreshPatch);
+    await assertTrimmed("refresh", ["初验历史消息-1。"], `初验历史消息-${initialHistoryCount}。`,
+      [initialA, initialB], [initialA.marker, initialB.marker]);
     await toggle.click();
     await assertDrawer(true);
     await page.evaluate((data) => {

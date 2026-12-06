@@ -137,17 +137,17 @@ function createTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
   };
 }
 
-test("updates classic progress from a reported delivery and reserves 100 for completion", () => {
+test("updates classic progress from the latest estimate and reserves 100 for completion", () => {
   const decision: LoopMainDecision = {
     status: "continue",
     progressPercent: 42,
     subtasks: [{ id: "next", title: "下一批次", prompt: "完成剩余工作" }],
   };
   const task = createTask({ loopProgressPercent: 0 });
-  assert.equal(decide(task, decision).patch.loopProgressPercent, undefined);
+  assert.equal(decide(task, decision).patch.loopProgressPercent, 42);
   task.rounds = [{ round: 1, role: "subtask", subtaskId: "sub-a", status: "end", startedAt: 1, endedAt: 2 }];
   assert.equal(decide(task, decision).patch.loopProgressPercent, 42);
-  assert.equal(decide({ ...task, loopProgressPercent: 42 }, { ...decision, progressPercent: 25 }).patch.loopProgressPercent, undefined);
+  assert.equal(decide({ ...task, loopProgressPercent: 42 }, { ...decision, progressPercent: 25 }).patch.loopProgressPercent, 25);
   assert.equal(decide(task, { ...decision, progressPercent: undefined }).patch.loopProgressPercent, undefined);
   assert.equal(decide(task, { ...decision, progressPercent: 100 }).patch.loopProgressPercent, undefined);
   assert.equal(decide(task, { ...decision, subtasks: [] }).patch.loopProgressPercent, undefined);
@@ -160,7 +160,7 @@ test("updates classic progress from a reported delivery and reserves 100 for com
   }
 });
 
-test("classic progress credits fresh reported deliveries and recalibrates an expanded scope once", () => {
+test("classic progress follows the latest whole-task estimate for delivery, failure and scope changes", () => {
   const task = createTask({ loopProgressPercent: 53, supplementalRequirements: ["追加联调"], loopProgressRequirementCount: 0 });
   const decision: LoopMainDecision = { status: "continue", progressPercent: 82, subtasks: [{ title: "继续实施", prompt: "完成剩余工作" }] };
   const report = { round: 2, subtaskId: "a", role: "subtask" as const, status: "end" as const, startedAt: 4, endedAt: 5 };
@@ -170,19 +170,22 @@ test("classic progress credits fresh reported deliveries and recalibrates an exp
     Object.assign(task, clone(patch));
     return task.loopProgressPercent;
   };
-  assert.equal(apply(), 53, "旧批次成功不能抵消最新批次执行失败");
+  assert.equal(apply(), 82, "主任务使用最新全任务估算");
+  task.loopProgressPercent = 53;
   task.rounds.push({ ...report, round: 3, endedAt: 6 });
-  assert.equal(apply({ batchDelivery: "none" }), 53, "CLI 正常退出但汇报只有返工");
+  assert.equal(apply({ batchDelivery: "none", progressPercent: 48 }), 48, "返工也按新发现的剩余工作重新估算");
+  task.loopProgressPercent = 53;
   task.rounds.push({ ...report, round: 4, endedAt: 7 }, { ...report, subtaskId: "b", round: 4, endedAt: 7, status: "stopped" });
-  assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 53);
-  assert.equal(task.loopProgressRequirementCount, 0);
-  assert.equal(apply(), 53, "同一汇报不能重复推进");
+  assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 45);
+  assert.equal(task.loopProgressRequirementCount, 1);
+  assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 45, "相同估算及汇报保持幂等");
+  task.loopProgressPercent = 53;
   task.rounds.push({ ...report, round: 5, endedAt: 8 });
   assert.equal(apply({ batchDelivery: "all", progressPercent: 45 }), 45);
   assert.equal(task.loopProgressRequirementCount, 1);
   task.supplementalRequirements!.push("继续", " 追加联调 ");
   task.rounds.push({ ...report, round: 6, endedAt: 9 });
-  assert.equal(apply({ progressPercent: 42 }), 45);
+  assert.equal(apply({ progressPercent: 42 }), 42);
   task.rounds.push({ ...report, round: 7, endedAt: 10 });
   assert.equal(apply({ batchDelivery: "partial", progressPercent: 61 }), 61);
 });
@@ -200,10 +203,10 @@ test("classic Loop consumes a settled report even when the main decision omits a
   const next = { ...task, ...clone(settled.patch), rounds: [success, failed] };
   const result = decide(next, { ...dispatch, progressPercent: 85 });
   assert.equal(result.patch.loopProgressReportAt, 6);
-  assert.equal(result.patch.loopProgressPercent, undefined);
+  assert.equal(result.patch.loopProgressPercent, 85);
 });
 
-test("classic progress orders simultaneous reports, freezes visible work and keeps the in-flight scope baseline", () => {
+test("classic progress orders simultaneous reports and keeps the in-flight scope baseline", () => {
   const task = createTask({ loopProgressPercent: 25, loopProgressRequirementCount: 0, supplementalRequirements: ["新增目标"] });
   const first = createSubtask({ id: "a", status: "completed", progressReportedAt: 100 });
   task.subTasks = [first];
@@ -215,12 +218,13 @@ test("classic progress orders simultaneous reports, freezes visible work and kee
   const patch = classicReportProgressPatch(task, wait, snapshot);
   assert.equal(patch.loopProgressReportAt, 100);
   assert.equal(patch.loopProgressRequirementCount, undefined);
-  assert.equal(patch.loopProgressPercent, undefined);
+  assert.equal(patch.loopProgressPercent, 20);
   Object.assign(task, patch);
-  assert.deepEqual(classicReportProgressPatch(task, { ...wait, progressPercent: 90 }, snapshot), {});
+  assert.deepEqual(classicReportProgressPatch(task, { ...wait, progressPercent: 90 }, snapshot), { loopProgressPercent: 90 });
   const next = captureClassicProgress(task, false);
   assert.deepEqual(next.reports.map(report => report.subtaskId), ["b"]);
-  assert.equal(classicReportProgressPatch(task, wait, next).loopProgressPercent, 20);
+  assert.equal(classicReportProgressPatch(task, wait, next).loopProgressPercent, undefined, "相同估算不会重复写入");
+  assert.equal(task.loopProgressPercent, 20);
 });
 
 test("classic Loop resumes legacy overlapping batches without reusing an older success that ended later", () => {
@@ -229,7 +233,7 @@ test("classic Loop resumes legacy overlapping batches without reusing an older s
   const task = createTask({ loopProgressPercent: 48, rounds: [latest, older] });
   const decision: LoopMainDecision = { status: "continue", progressPercent: 82, subtasks: [{ title: "返工", prompt: "修复本批缺口" }] };
   const first = decide(task, decision);
-  assert.equal(first.patch.loopProgressPercent, undefined);
+  assert.equal(first.patch.loopProgressPercent, 82);
   assert.equal(first.patch.loopProgressReportAt, 5);
   const replay = decide({ ...task, ...clone(first.patch) }, decision);
   assert.equal(replay.patch.loopProgressPercent, undefined);
