@@ -4,6 +4,7 @@ import { renderAcceptancePlanDialogs } from "./acceptancePlanDialog";
 import { VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN } from "./viewContentScript/acceptancePlan";
 import { getWebviewStrings } from "./viewContentStrings";
 import { LOOP_MODEL_SWITCH_SCRIPT, renderLoopModelSwitchFields } from "./loopModelSwitchDialog";
+import { LOOP_GROUP_CHAT_DISPATCH_LIMIT_SCRIPT } from "./loopGroupChatDispatchLimitControl";
 import { renderModalActions, renderPanelDialog } from "./modalComponents";
 import { ACCEPTANCE_REVIEW_TABLE_STYLES, LOOP_GROUP_CHAT_PANEL_STYLES } from "./loopGroupChatPanelStyles";
 import { selectLoopGroupChatBubbles, type LoopGroupChatBubbleWindow } from "./loopGroupChatBubbleRetention";
@@ -1352,99 +1353,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        return document.visibilityState === "visible";
 	      }
 
-          let pendingDispatchLimits = [];
-          let dispatchLimitSequence = 0;
-          let latestDispatchLimitRequest = null;
-          let latestDispatchLimitSettlement = null;
-          let dispatchLimitInteracting = false;
-          let deferredDispatchLimit = null;
-          function paintDispatchLimit(control, value, source) {
-            const input = control.querySelector("input");
-            input.value = String(value);
-            input.setAttribute("aria-valuetext", String(value));
-            control.querySelector("output").textContent = String(value);
-            control.querySelector(".dispatch-limit-source").textContent = source;
-          }
-          function syncDispatchLimit(control, next) {
-            const value = Number(next.dataset.effective);
-            if (!next.dataset.effective || !Number.isInteger(value)) return;
-            const input = control.querySelector("input");
-            input.disabled = false;
-            input.removeAttribute("aria-busy");
-            if (pendingDispatchLimits.length) return;
-            if (dispatchLimitInteracting) {
-              deferredDispatchLimit = next;
-              return;
-            }
-            control.dataset.effective = String(value);
-            control.dataset.overridden = next.dataset.overridden;
-            deferredDispatchLimit = null;
-            paintDispatchLimit(control, value, next.querySelector(".dispatch-limit-source").textContent);
-          }
-          function applyDispatchLimitSettlement(control) {
-            if (pendingDispatchLimits.length || dispatchLimitInteracting || !latestDispatchLimitSettlement || !control) return;
-            const settlement = latestDispatchLimitSettlement;
-            latestDispatchLimitSettlement = null;
-            control.dataset.effective = String(settlement.effective);
-            control.dataset.overridden = String(settlement.overridden);
-            deferredDispatchLimit = null;
-            paintDispatchLimit(control, settlement.effective,
-              settlement.overridden ? "当前任务设置" : "继承全局设置");
-          }
-          function settleDispatchLimit(message) {
-            const control = document.querySelector(".dispatch-limit-control");
-            if (!control || message.taskId !== control.dataset.taskId || typeof message.requestId !== "string") return;
-            const index = pendingDispatchLimits.findIndex(item => item.requestId === message.requestId);
-            if (index < 0) return;
-            const request = pendingDispatchLimits[index];
-            pendingDispatchLimits.splice(index, 1);
-            if (request.requestId === latestDispatchLimitRequest
-              && Number.isInteger(message.effective) && message.effective >= 1 && message.effective <= 30) {
-              latestDispatchLimitSettlement = message;
-            }
-            applyDispatchLimitSettlement(control);
-          }
-          document.addEventListener("input", (event) => {
-            if (event.target.id !== "taskDispatchLimit" || event.target.disabled) return;
-            const input = event.target;
-            const value = Number(input.value);
-            if (!Number.isInteger(value) || value < 1 || value > 30) return;
-            const control = input.closest(".dispatch-limit-control");
-            if (value === Number(control.querySelector("output").textContent)) return;
-            paintDispatchLimit(control, value, "正在保存…");
-            const requestId = control.dataset.taskId + ":" + (++dispatchLimitSequence);
-            pendingDispatchLimits.push({ requestId, value });
-            latestDispatchLimitRequest = requestId;
-            latestDispatchLimitSettlement = null;
-            deferredDispatchLimit = null;
-            vscode.postMessage({ type: "loopGroupChatChat:setDispatchLimit", requestId, value });
-          });
-          document.addEventListener("pointerdown", (event) => {
-            if (event.target.id === "taskDispatchLimit") dispatchLimitInteracting = true;
-          });
-          function finishDispatchLimitInteraction() {
-            dispatchLimitInteracting = false;
-            const control = document.querySelector(".dispatch-limit-control");
-            if (latestDispatchLimitSettlement) applyDispatchLimitSettlement(control);
-            else if (!pendingDispatchLimits.length && deferredDispatchLimit) syncDispatchLimit(control, deferredDispatchLimit);
-          }
-          document.addEventListener("pointerup", finishDispatchLimitInteraction);
-          document.addEventListener("pointercancel", finishDispatchLimitInteraction);
-          window.addEventListener("blur", finishDispatchLimitInteraction);
-          document.addEventListener("keydown", (event) => {
-            if (event.target.id === "taskDispatchLimit" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) dispatchLimitInteracting = true;
-          });
-          document.addEventListener("keyup", finishDispatchLimitInteraction);
-          document.addEventListener("click", function resetDispatchLimitOnRefresh(event) {
-            if (!event.target.closest('[data-action="refresh"]')) return;
-            pendingDispatchLimits = [];
-            latestDispatchLimitSettlement = null;
-            if (deferredDispatchLimit) {
-              const control = document.querySelector(".dispatch-limit-control");
-              if (control) syncDispatchLimit(control, deferredDispatchLimit);
-            }
-          });
-
 	      function captureNestedScrollState(slot) {
 	        const positions = [];
 	        slot.querySelectorAll("*").forEach((element) => {
@@ -1535,8 +1443,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
         const incoming = document.createElement("div");
         incoming.innerHTML = html;
         const next = incoming.querySelector(".dispatch-limit-control");
+        if (next) window.loopGroupChatDispatchLimitController.taskChanged(next.dataset.taskId);
         if (current && next && current.dataset.taskId === next.dataset.taskId) {
-          syncDispatchLimit(current, next);
+          window.loopGroupChatDispatchLimitController.sync(current, next);
           // Leave the native range attached: replacing it loses focus and
           // Chromium's ongoing pointer drag, even if it is reinserted later.
           const roster = current.parentElement;
@@ -1555,11 +1464,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
           }
           renderedSlotHtml.set(slot, { source: html });
         } else {
-          pendingDispatchLimits = [];
-          latestDispatchLimitRequest = null;
-          latestDispatchLimitSettlement = null;
-          dispatchLimitInteracting = false;
-          deferredDispatchLimit = null;
           replaceHtml(slot, html);
         }
         if (sidebarElement) sidebarElement.scrollTop = sidebarTop;
@@ -1843,7 +1747,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
             if (message.type === "loopGroupChatChat:dispatchLimitSettled") {
-              settleDispatchLimit(message);
+              window.loopGroupChatDispatchLimitController.settle(message);
               return;
             }
             if (message.type === "loopGroupChatChat:resumeInterruptedSubtaskSettled") {
@@ -2091,6 +1995,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 ${orchestratorClarificationDialogScript()}
 ${LOOP_MODEL_SWITCH_SCRIPT}
 ${hasGroupAcceptancePlan(state) ? renderGroupAcceptancePlanScript(state) : ""}
+${neutralizeInlineScriptEndTags(LOOP_GROUP_CHAT_DISPATCH_LIMIT_SCRIPT)}
 	    </script>
   </body>
 </html>`;

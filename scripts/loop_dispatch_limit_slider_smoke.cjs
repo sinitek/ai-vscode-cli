@@ -148,11 +148,26 @@ async function main() {
       assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "17");
       assert.equal(await slider.evaluate(element => element === document.activeElement), true);
       const sentBeforeReload = await messages();
+      const taskA = current;
       const taskB = fixture(mode, 9, false, mode + "-task-b");
       await patch(taskB);
       assert.equal(await value(), "9", "task switch consumes its own inherited value");
-      await patch(current);
+      await slider.focus();
+      await page.keyboard.press("ArrowRight");
+      const taskBRequest = (await messages()).at(-1);
+      assert.equal(await value(), "10");
+      assert.match(taskBRequest.requestId, new RegExp(`^${taskB.task.id}:[0-9]+$`));
+      const previousSequence = Number(sentBeforeReload.at(-1).requestId.split(":").at(-1));
+      const nextSequence = Number(taskBRequest.requestId.split(":").at(-1));
+      assert.ok(nextSequence > previousSequence, "request sequence remains monotonic across task switches");
+      await page.evaluate(message => window.dispatchEvent(new MessageEvent("message", { data: message })),
+        { type: "loopGroupChatChat:dispatchLimitSettled", taskId: current.task.id,
+          requestId: failedSave.requestId, effective: 17, overridden: true });
+      assert.equal(await value(), "10", "late receipt from the previous task is isolated");
+      await ack(10, taskBRequest, false);
+      await patch(taskA);
       assert.equal(await value(), "17");
+      current = taskA;
       served.set(mode, current);
       await page.reload();
       await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
@@ -189,7 +204,8 @@ async function main() {
       results.push({ mode, host: "simulated", inherited: 7, boundaries: [1, 30], middle: 17, keyMessages,
         pointerMiddle: midpoint, pointerFinal: dragged, pointerMessages: sentBeforeReload.slice(keyMessages.length), totalMessagesBeforeReload: sentBeforeReload.length,
         checks: ["native keyboard", "pointer drag", "same-value dedup", "incremental roster during drag", "focus/node retention", "unchanged timeline node",
-          "intermediate echoes", "stale generation", "simulated failure rollback", "task switch", "simulated persisted reload", "280px drawer", "contract loading"] });
+          "intermediate echoes", "stale generation", "simulated failure rollback", "task switch and monotonic request sequence",
+          "old-task receipt isolation", "simulated persisted reload", "280px drawer", "contract loading"] });
       await page.close();
     }
     assert.deepEqual(errors, []);
