@@ -1336,9 +1336,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     subtaskCancellations.set(key, cancellation);
     const signal = options.signal ? AbortSignal.any([options.signal, cancellation.signal]) : cancellation.signal;
     const execution: SubtaskExecution = { tabId: null, startedAt: null };
-    const attemptId = randomUUID();
     subtaskExecutions.set(key, execution);
-    const run = executeLoopSubtaskWithRetry({ ...options, attemptId, signal }, execution).finally(() => {
+    const run = executeLoopSubtaskWithRetry({ ...options, signal }, execution).finally(() => {
       if (subtaskRuns.get(key) === run) {
         subtaskRuns.delete(key);
         subtaskExecutions.delete(key);
@@ -1358,7 +1357,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   async function executeLoopSubtaskWithRetry(
-    options: LoopSubtaskRetryOptions & { attemptId: string; signal: AbortSignal },
+    options: LoopSubtaskRetryOptions & { signal: AbortSignal },
     executionState: SubtaskExecution,
   ): Promise<TaskRunStatus> {
     const { input, target, task, round, subtask } = options;
@@ -1489,6 +1488,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           await switchVisibleConversationTabForLoop(subtaskTarget.tabId);
         }
 
+        const attemptId = randomUUID();
         let status: TaskRunStatus = "error";
         let failureDetail: string | undefined;
         try {
@@ -1504,7 +1504,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
               round,
               role: "subtask",
               subtaskId: subtask.id,
-              attemptId: randomUUID(),
+              attemptId,
               displayPrompt: buildLoopSubtaskDisplayPrompt(round, subtask, retryCount),
               modelPrompt: buildLoopSubtaskModelPrompt(
                 task,
@@ -1558,6 +1558,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             taskId: task.id,
             round,
             subtaskId: subtask.id,
+            attemptId,
             runStatus: status,
             assistantContent: summary,
             ...(status === "error" ? { failureDetail: failureDetail ?? "CLI 调用失败，未捕获具体错误。" } : {}),

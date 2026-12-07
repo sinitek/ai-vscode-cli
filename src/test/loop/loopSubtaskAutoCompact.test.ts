@@ -143,7 +143,7 @@ test("classic Loop reports completion and closes the old tab before background c
   const events: string[] = [];
   const gate = createDeferred();
   const started = createDeferred();
-  const runInput = input({ loopTaskId: "classic-report-first" });
+  const runInput = input({ loopTaskId: "classic-report-first", loopAttemptId: "classic-attempt" });
   await scheduleAutoCompactAfterPrompt(runInput, target(), async (options) => {
     assert.deepEqual(options, { isolatedRun: true });
     events.push("compact");
@@ -151,7 +151,7 @@ test("classic Loop reports completion and closes the old tab before background c
     await gate.promise;
   });
   assert.equal(events.length, 0);
-  await finalizeLoopSubtaskRun({ taskId: runInput.loopTaskId!, subtaskId: "child", round: 1, runStatus: "end", assistantContent: "已完成", tabId: "child-tab" }, {
+  await finalizeLoopSubtaskRun({ taskId: runInput.loopTaskId!, subtaskId: "child", round: 1, attemptId: runInput.loopAttemptId, runStatus: "end", assistantContent: "已完成", tabId: "child-tab" }, {
     markSubtaskRunFinished: () => { events.push("reported"); return "committed"; },
     closeSubtaskTab: async () => { events.push("closed"); },
     logSubtaskTabAutoClosed: () => {},
@@ -195,10 +195,10 @@ test("关页失败仍按顺序压缩，压缩失败不阻止同会话续接", as
 });
 
 test("failed classic completion reporting cancels compaction and releases its session", async () => {
-  const runInput = input({ loopTaskId: "failed-report" });
+  const runInput = input({ loopTaskId: "failed-report", loopAttemptId: "failed-attempt" });
   await scheduleAutoCompactAfterPrompt(runInput, target(), async () => assert.fail("unreported work must not compact"));
   let closed = false;
-  await assert.rejects(finalizeLoopSubtaskRun({ taskId: "failed-report", subtaskId: "child", round: 1, runStatus: "end", assistantContent: "已完成", tabId: "child-tab" }, {
+  await assert.rejects(finalizeLoopSubtaskRun({ taskId: "failed-report", subtaskId: "child", round: 1, attemptId: runInput.loopAttemptId, runStatus: "end", assistantContent: "已完成", tabId: "child-tab" }, {
     markSubtaskRunFinished: () => { throw new Error("persist failed"); },
     closeSubtaskTab: async () => { closed = true; },
     logSubtaskTabAutoClosed: () => {},

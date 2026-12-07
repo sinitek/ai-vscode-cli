@@ -15,10 +15,7 @@ export type LoopSubtaskReportResult = "committed" | "missing" | "skipped" | "unc
 
 export type LoopSubtaskTabCloseOptions = { completed?: boolean; expected?: LoopSubtaskConversationContext };
 
-export type LoopSubtaskTabAutoClosedEvent = {
-  taskId: string;
-  round: number;
-  subtaskId: string;
+export type LoopSubtaskTabAutoClosedEvent = LoopSubtaskConversationContext & {
   tabId: string;
 };
 
@@ -76,9 +73,9 @@ export async function finalizeLoopSubtaskRun(
     if (!tabId || !closeTab) return;
     try {
       await closeTab();
-      deps.logSubtaskTabAutoClosed({ taskId, round, subtaskId, tabId });
+      deps.logSubtaskTabAutoClosed({ taskId, round, subtaskId, attemptId, tabId });
     } catch (error) {
-      await logError("loop-subtask-tab-auto-close-error", { taskId, round, subtaskId, tabId,
+      await logError("loop-subtask-tab-auto-close-error", { taskId, round, subtaskId, attemptId: attemptId ?? null, tabId,
         error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     }
   };
@@ -88,7 +85,7 @@ export async function finalizeLoopSubtaskRun(
     const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail);
     reported = runStatus === "end" && report === "committed";
   } finally {
-    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined);
+    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);
   }
 
   if (runStatus !== "end" || !tabId) {
