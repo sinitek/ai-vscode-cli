@@ -4,7 +4,6 @@ import { setDebugLogging } from "../logger";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
 import { normalizePromptInputHeight } from "../promptInputHeight";
 import type { PanelMessageHandlerDeps } from "../sessionMessageHandlers";
-import { normalizeWorkspaceLoopPlusDecisionSubtaskMax } from "../workspaceSettingsStore";
 import {
   normalizeHistoryRetentionDays,
   NOTIFICATION_SETTING_KEYS,
@@ -84,22 +83,6 @@ export const preferenceSettingCommands: readonly SettingCommand<PreferenceSettin
     deps.updateStoredToolSettings({
       loopPlusDecisionSubtaskMax: resolveLoopPlusDecisionSubtaskMax(message.value),
     });
-  }),
-  command("workspaceLoopPlusDecisionSubtaskMax", (message, deps, { workspaceSettings }) => {
-    const clear = message.value === null || (typeof message.value === "string" && !message.value.trim());
-    const value = clear ? undefined : normalizeWorkspaceLoopPlusDecisionSubtaskMax(message.value);
-    if (!clear && value === undefined) return;
-    if (deps.updateWorkspaceSettings) {
-      deps.updateWorkspaceSettings((settings) => {
-        if (clear) delete settings.loopPlusDecisionSubtaskMax;
-        else settings.loopPlusDecisionSubtaskMax = value;
-        return settings;
-      });
-      return;
-    }
-    if (clear) delete workspaceSettings.loopPlusDecisionSubtaskMax;
-    else workspaceSettings.loopPlusDecisionSubtaskMax = value;
-    deps.saveWorkspaceSettings(workspaceSettings);
   }),
   command("humanInteractionTimeoutMinutes", (message, deps) => {
     deps.updateStoredToolSettings({

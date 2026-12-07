@@ -444,6 +444,17 @@ test("completes a loop task by clearing active subtasks and publishing the final
   assert.equal(fallback.patch.completionRequirementCoverage, fallbackTask.completionRequirementCoverage);
 });
 
+test("classic state machine refuses completion while any blocked child remains unresolved", () => {
+  const task = createTask({
+    status: "running", activeSubtaskId: "blocked", activeSubtaskIds: ["blocked"],
+    subTasks: [createSubtask({ id: "blocked", status: "blocked" })],
+  });
+  const result = decide(task, { status: "completed", finalSummary: "done" });
+  assert.equal(result.status, "blocked");
+  assert.equal(result.patch.status, "needs-review");
+  assert.deepEqual(result.patch.activeSubtaskIds, undefined);
+});
+
 test("keeps clarify open under the limit and blocks once the limit is reached", () => {
   const clarification = createClarification();
   const underLimitTask = createTask({ clarificationCount: ORCHESTRATOR_CLARIFICATION_LIMIT - 1 });

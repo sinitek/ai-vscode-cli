@@ -2,9 +2,9 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as path from "node:path";
 import { installVscodeMock } from "../vscodeMock";
-import { configurePromptRuleIndex } from "../../promptRuleIndex";
+import { configurePromptRuleIndex, promptRuleSupplement } from "../../promptRuleIndex";
 import { buildLoopPlusMainModelPrompt, buildLoopPlusSubtaskModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
-import type { LoopPlusReviewItem } from "../../loopPlusScheduler";
+import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusReviewItem, type LoopPlusSchedulerView } from "../../loopPlusScheduler";
 
 installVscodeMock();
 const { buildThinkingPrompt } = require("../../promptRuntime") as typeof import("../../promptRuntime");
@@ -117,6 +117,108 @@ test("两种主提示与决策助手将中断项交给主任务处置，满槽�
     else assert.match(prompt, /Still running count: 1/);
     const reportOnly = buildLoopPlusMainModelPrompt({ ...input, reportOnly: true, reportEventIds: ["report-1"] });
     assert.deepEqual(helpers(reportOnly).statuses, ["wait"]);
+  }
+});
+
+function dependencyPrompts(view: LoopPlusSchedulerView, evidence = "用户补充原文"): string[] {
+  const prompts: string[] = [];
+  for (const mode of ["indexed", "inline"] as const) {
+    assert.equal(configurePromptRuleIndex(root, mode), true);
+    for (const kind of ["initial", "continue"] as const) {
+      const input = context({ kind, view, supplementalRequirements: [evidence], loopSubtaskMode: "fullstack" });
+      const prompt = buildLoopPlusMainModelPrompt(input);
+      assert.match(prompt, /必读 loop-plus\/dependencies\.md/);
+      assert.ok(prompt.includes(JSON.stringify(view.dependencyBlocks)));
+      assert.match(prompt, /任务记录 任务 记录\.json/);
+      if (mode === "indexed") {
+        const marker = prompt.match(/RULES_UNREADABLE:[a-f0-9]+/)![0];
+        prompts.push(promptRuleSupplement(prompt, marker)!);
+        const recovery = buildLoopPlusMainModelPrompt({ ...input, inlineRules: true });
+        assert.doesNotMatch(recovery, /RULES_UNREADABLE:/);
+        assert.deepEqual(helpers(recovery), helpers(prompt));
+        prompts.push(recovery);
+      } else prompts.push(prompt);
+    }
+  }
+  for (const prompt of prompts) {
+    // These are model decision prerequisites, not a new host status gate.
+    assert.ok(prompt.includes(evidence));
+    assert.match(prompt, /只有能指出所需的必要外部决定，且确认无独立工作或活跃前置可推进时，才按既有 clarify \/ blocked 规则处理/);
+    assert.match(prompt, /单独“无安全推进路径”不足以进入 clarify \/ blocked/);
+    assert.match(prompt, /Use the existing clarify \/ blocked protocols only when you can identify a necessary external decision and confirm that no independent work or active prerequisite can advance/);
+    assert.match(prompt, /A claim of "no safe path" alone is insufficient/);
+    assert.doesNotMatch(prompt, /缺少必要外部决定或确无安全推进路径|use the existing blocked protocol when no safe work remains/);
+  }
+  return prompts;
+}
+
+test("普通关闭 A 的真实待启动后继在普通、继续及内联恢复提示中获得合法处置路径", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  scheduler.dispatch([{ subtaskId: "A", attemptId: "A-1" }, { subtaskId: "B", attemptId: "B-1", dependsOn: ["A"] }]);
+  assert.ok(scheduler.applyControls([{ subtaskId: "A", action: "close" }]).ok);
+  for (const prompt of dependencyPrompts(scheduler.prepareReviewBatch(4).view, "仅声称无安全推进路径，尚未指出必要外部决定。")) {
+    assert.match(prompt, /B attempt=B-1 state=pending dependsOn=\["A"\]/);
+    assert.match(prompt, /普通关闭的前置：.*受影响的待启动后继及各自仍需要的产物.*关闭原因/);
+    assert.match(prompt, /通过 dispatch 沿原逻辑 ID 重新派发/);
+    assert.match(prompt, /新 ID 必须先由宿主登记.*后续决策.*controls\.reprompt/);
+    assert.match(prompt, /保留其余有效依赖/);
+    assert.match(prompt, /同名或新 ID 都不能被假定已替代/);
+    assert.match(prompt, /关闭本身不代表执行成功或验收通过/);
+    assert.ok(helpers(prompt).statuses.includes("dispatch"));
+    assert.ok(helpers(prompt).statuses.includes("steer"));
+    assert.ok(!helpers(prompt).statuses.includes("wait"));
+    assert.ok(!helpers(prompt).statuses.includes("completed"));
+  }
+});
+
+test("已拆分 A 的后继保留源依赖，提示追踪实际叶项并区分活跃工作与死等", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  scheduler.dispatch([{ subtaskId: "A", attemptId: "A-1" }, { subtaskId: "B", attemptId: "B-1", dependsOn: ["A"] }]);
+  scheduler.finish({ subtaskId: "A", attemptId: "A-1", outcome: "failed" });
+  const seed = scheduler.snapshot();
+  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({ subtaskId: "A", attemptId: `prior-${i}`,
+    disposition: "reviewed" as const, acceptance: "failed" as const, outcome: "completed" as const })));
+  scheduler = createLoopPlusScheduler({ snapshot: seed });
+  assert.ok(scheduler.resolveColdSplit(buildLoopPlusFinishEventId("A", "A-1"), { repairParts: [
+    { title: "输入", prompt: "修复输入", verification: "输入可用" },
+    { title: "输出", prompt: "修复输出", verification: "输出可用" },
+  ] }));
+  assert.equal(scheduler.dispatch(["input", "output"].map(id => ({ subtaskId: id, attemptId: `${id}-1`, requiresAcceptance: true })),
+    { splitChildren: new Map([["A", ["input", "output"]]]) }).decisions.length, 2);
+  scheduler = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(scheduler.snapshot())) });
+  for (const stage of ["running", "closed", "independent"] as const) {
+    if (stage === "closed") assert.ok(scheduler.applyControls(["input", "output"].map(subtaskId => ({ subtaskId, action: "close" as const }))).ok);
+    if (stage === "independent") assert.equal(scheduler.dispatch([{ subtaskId: "independent", attemptId: "independent-1" }]).started.length, 1);
+    const view = scheduler.prepareReviewBatch(4).view;
+    assert.deepEqual(view.pending[0]?.dependsOn, ["A"]);
+    assert.deepEqual(view.dependencyBlocks?.map(block => block.dependencyId), ["input", "output"]);
+    const evidence = stage === "closed"
+      ? "需要用户决定是否继续交付输入产物，当前无独立工作或活跃前置可推进。"
+      : "现有活跃工作可以继续推进。";
+    for (const prompt of dependencyPrompts(view, evidence)) {
+      assert.match(prompt, /已拆分的前置：源 ID 已退役，保留后继到源 ID 的 dependsOn/);
+      assert.match(prompt, /splitInto.*最新 attempt（含嵌套拆分）/);
+      assert.match(prompt, /所有拆分项全部验收通过后，由宿主既有门禁放行/);
+      assert.match(prompt, /不重开退役 ID，不清空依赖提前执行/);
+      assert.match(prompt, /已关闭或无法推进的叶项.*受影响的后继/);
+      assert.match(prompt, /保持拆分整体的验收义务/);
+      assert.match(prompt, /有安全独立工作就继续派发或验收/);
+      assert.match(prompt, /没有活跃工作的死等/);
+      assert.match(prompt, /既有 clarify \/ blocked 规则/);
+      assert.match(prompt, /不扩成全局验收门槛/);
+      assert.equal(helpers(prompt).statuses.includes("wait"), stage !== "closed");
+      assert.ok(helpers(prompt).statuses.includes("dispatch"));
+      if (stage === "independent") {
+        assert.match(prompt, /independent attempt=independent-1 state=running/);
+        assert.match(prompt, /有安全独立工作就继续派发或验收/);
+      } else if (stage === "closed") {
+        // With no live work, clarify/blocked still requires the external-decision evidence above.
+        assert.equal(view.running.length, 0);
+        assert.ok(helpers(prompt).statuses.includes("clarify"));
+        assert.ok(helpers(prompt).statuses.includes("blocked"));
+      }
+      assert.ok(!helpers(prompt).statuses.includes("completed"));
+    }
   }
 });
 

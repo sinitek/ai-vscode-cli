@@ -17,7 +17,7 @@ import { changeKimiCodeConfigModelList, type KimiCodeConfigModels, type KimiCode
 import { ConfiguredModelRepository } from "../config/configuredModelRepository";
 import { LOOP_MAIN_AI_FAILURE_LIMIT } from "../loopMainFailure";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
-import { resolveEffectiveLoopPlusDecisionSubtaskMax } from "../workspaceSettingsStore";
+import { resolveEffectiveLoopTaskDispatchLimit } from "../loopPlusDecision";
 import { getLongTermMemoryRuntimeDisableReason, isLongTermMemoryRuntimeEnabled, type MemoryRuntimeGateSettings } from "../memory/runtimeGate";
 import { resolveWorkspaceMemoryPaths } from "../memory/memoryPaths";
 import { ensureWorkspaceHarnessScaffold } from "../workspaceScaffold";
@@ -178,9 +178,144 @@ const resolvePromptRunTarget = deps.resolvePromptRunTarget;
 const runPrompt = deps.runPrompt;
 const sanitizeConversationTabRecord = deps.sanitizeConversationTabRecord;
 const logError = deps.logError;
-function syncFromDeps(): void { currentCli = deps.getCurrentCli(); modelStore = deps.getModelStore(); workspaceSettings = deps.getWorkspaceSettings(); promptHistoryStore = deps.getPromptHistoryStore(); openCodeThinkingState = deps.getOpenCodeThinkingState(); openCodeSmallThinkingState = deps.getOpenCodeSmallThinkingState(); openCodeModelsState = deps.getOpenCodeModelsState(); openCodeThinkingContextKey = deps.getOpenCodeThinkingContextKey(); openCodeThinkingConfigId = deps.getOpenCodeThinkingConfigId(); openCodeThinkingExactModels = deps.getOpenCodeThinkingExactModels(); openCodeThinkingRequestId = deps.getOpenCodeThinkingRequestId(); activeWorkspaceKey = deps.getActiveWorkspaceKey(); }
-function syncToDeps(): void { deps.setCurrentCli(currentCli); deps.setModelStore(modelStore); deps.setWorkspaceSettings(workspaceSettings); deps.setPromptHistoryStore(promptHistoryStore); deps.setOpenCodeThinkingState(openCodeThinkingState); deps.setOpenCodeSmallThinkingState(openCodeSmallThinkingState); deps.setOpenCodeModelsState(openCodeModelsState); deps.setOpenCodeThinkingContextKey(openCodeThinkingContextKey); deps.setOpenCodeThinkingConfigId(openCodeThinkingConfigId); deps.setOpenCodeThinkingExactModels(openCodeThinkingExactModels); deps.setOpenCodeThinkingRequestId(openCodeThinkingRequestId); }
-function wrap<T extends (...args: any[]) => any>(fn: T): T { return ((...args: Parameters<T>) => { syncFromDeps(); const result = fn(...args); if (result && typeof (result as Promise<unknown>).then === "function") { return (result as Promise<unknown>).finally(syncToDeps) as ReturnType<T>; } syncToDeps(); return result; }) as T; }
+type HostState = {
+  currentCli: CliName;
+  modelStore: CliModelStore;
+  workspaceSettings: WorkspaceSettings;
+  promptHistoryStore: PromptHistoryStore;
+  openCodeThinkingState: ModelSettingsHostDeps["getOpenCodeThinkingState"] extends () => infer T ? T : never;
+  openCodeSmallThinkingState: ModelSettingsHostDeps["getOpenCodeSmallThinkingState"] extends () => infer T ? T : never;
+  openCodeModelsState: PanelState["openCodeModels"];
+  openCodeThinkingContextKey: string;
+  openCodeThinkingConfigId: string | null;
+  openCodeThinkingExactModels: Record<OpenCodeCanonicalModelRole, string | null>;
+  openCodeThinkingRequestId: number;
+  activeWorkspaceKey: string;
+};
+
+const hostStateKeys = [
+  "currentCli", "modelStore", "workspaceSettings", "promptHistoryStore", "openCodeThinkingState",
+  "openCodeSmallThinkingState", "openCodeModelsState", "openCodeThinkingContextKey",
+  "openCodeThinkingConfigId", "openCodeThinkingExactModels", "openCodeThinkingRequestId", "activeWorkspaceKey",
+] as const;
+type HostStateKey = typeof hostStateKeys[number];
+const stateLocks = new Map<HostStateKey, Promise<void>>();
+function readHostField(key: HostStateKey): unknown {
+  switch (key) {
+    case "currentCli": return deps.getCurrentCli();
+    case "modelStore": return deps.getModelStore();
+    case "workspaceSettings": return deps.getWorkspaceSettings();
+    case "promptHistoryStore": return deps.getPromptHistoryStore();
+    case "openCodeThinkingState": return deps.getOpenCodeThinkingState();
+    case "openCodeSmallThinkingState": return deps.getOpenCodeSmallThinkingState();
+    case "openCodeModelsState": return deps.getOpenCodeModelsState();
+    case "openCodeThinkingContextKey": return deps.getOpenCodeThinkingContextKey();
+    case "openCodeThinkingConfigId": return deps.getOpenCodeThinkingConfigId();
+    case "openCodeThinkingExactModels": return deps.getOpenCodeThinkingExactModels();
+    case "openCodeThinkingRequestId": return deps.getOpenCodeThinkingRequestId();
+    case "activeWorkspaceKey": return deps.getActiveWorkspaceKey();
+  }
+}
+function writeHostField(key: HostStateKey, state: HostState): void {
+  switch (key) {
+    case "currentCli": deps.setCurrentCli(state.currentCli); break;
+    case "modelStore": deps.setModelStore(state.modelStore); break;
+    case "workspaceSettings": deps.setWorkspaceSettings(state.workspaceSettings); break;
+    case "promptHistoryStore": deps.setPromptHistoryStore(state.promptHistoryStore); break;
+    case "openCodeThinkingState": deps.setOpenCodeThinkingState(state.openCodeThinkingState); break;
+    case "openCodeSmallThinkingState": deps.setOpenCodeSmallThinkingState(state.openCodeSmallThinkingState); break;
+    case "openCodeModelsState": deps.setOpenCodeModelsState(state.openCodeModelsState); break;
+    case "openCodeThinkingContextKey": deps.setOpenCodeThinkingContextKey(state.openCodeThinkingContextKey); break;
+    case "openCodeThinkingConfigId": deps.setOpenCodeThinkingConfigId(state.openCodeThinkingConfigId); break;
+    case "openCodeThinkingExactModels": deps.setOpenCodeThinkingExactModels(state.openCodeThinkingExactModels); break;
+    case "openCodeThinkingRequestId": deps.setOpenCodeThinkingRequestId(state.openCodeThinkingRequestId); break;
+  }
+}
+function sameValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  try { return JSON.stringify(left) === JSON.stringify(right); } catch { return false; }
+}
+function cloneOperationValue<T>(value: T): T {
+  if (!value || typeof value !== "object") return value;
+  try { return structuredClone(value); } catch {
+    try { return JSON.parse(JSON.stringify(value)) as T; } catch { return value; }
+  }
+}
+function readHostState(keys: readonly HostStateKey[]): HostState {
+  const values: Partial<HostState> = {};
+  for (const key of keys) {
+    const hostValue = readHostField(key);
+    (values as any)[key] = cloneOperationValue(hostValue);
+    // Model selection helpers use immutable top-level updates and intentionally retain
+    // nested option/config references. Keep the host-owned store as the operation input.
+    if (key === "modelStore") modelStore = hostValue as CliModelStore;
+  }
+  const state = values as HostState;
+  if (keys.includes("currentCli")) currentCli = state.currentCli;
+  if (keys.includes("workspaceSettings")) workspaceSettings = state.workspaceSettings;
+  if (keys.includes("promptHistoryStore")) promptHistoryStore = state.promptHistoryStore;
+  if (keys.includes("openCodeThinkingState")) openCodeThinkingState = state.openCodeThinkingState;
+  if (keys.includes("openCodeSmallThinkingState")) openCodeSmallThinkingState = state.openCodeSmallThinkingState;
+  if (keys.includes("openCodeModelsState")) openCodeModelsState = state.openCodeModelsState;
+  if (keys.includes("openCodeThinkingContextKey")) openCodeThinkingContextKey = state.openCodeThinkingContextKey;
+  if (keys.includes("openCodeThinkingConfigId")) openCodeThinkingConfigId = state.openCodeThinkingConfigId;
+  if (keys.includes("openCodeThinkingExactModels")) openCodeThinkingExactModels = state.openCodeThinkingExactModels;
+  if (keys.includes("openCodeThinkingRequestId")) openCodeThinkingRequestId = state.openCodeThinkingRequestId;
+  if (keys.includes("activeWorkspaceKey")) activeWorkspaceKey = state.activeWorkspaceKey;
+  return state;
+}
+function currentOwnedState(keys: readonly HostStateKey[]): HostState {
+  const values: Partial<HostState> = {};
+  for (const key of keys) (values as any)[key] = ({
+    currentCli, modelStore, workspaceSettings, promptHistoryStore, openCodeThinkingState, openCodeSmallThinkingState,
+    openCodeModelsState, openCodeThinkingContextKey, openCodeThinkingConfigId, openCodeThinkingExactModels,
+    openCodeThinkingRequestId, activeWorkspaceKey,
+  } as HostState)[key];
+  return values as HostState;
+}
+function commitHostState(keys: readonly HostStateKey[], before: HostState): void {
+  const after = currentOwnedState(keys);
+  for (const key of keys) {
+    if (key === "activeWorkspaceKey" || sameValue(before[key], after[key])) continue;
+    // Commit only state this operation changed and only while the host still has its input value.
+    if (sameValue(readHostField(key), before[key])) writeHostField(key, after);
+  }
+}
+function withStateLocks<T>(keys: readonly HostStateKey[], operation: () => T | Promise<T>): Promise<T> {
+  const orderedKeys = [...new Set(keys)].sort();
+  const previous = orderedKeys.map((key) => stateLocks.get(key)).filter((lock): lock is Promise<void> => Boolean(lock));
+  let release!: () => void;
+  const ownLock = new Promise<void>((resolve) => { release = resolve; });
+  for (const key of orderedKeys) stateLocks.set(key, ownLock);
+  const finish = () => {
+    for (const key of orderedKeys) if (stateLocks.get(key) === ownLock) stateLocks.delete(key);
+    release();
+  };
+  if (previous.length === 0) {
+    try { return Promise.resolve(operation()).finally(finish); }
+    catch (error) { finish(); return Promise.reject(error); }
+  }
+  return Promise.all(previous).then(operation).finally(finish);
+}
+type HostStateOwnership = readonly HostStateKey[] | ((...args: any[]) => readonly HostStateKey[]);
+function wrap<T extends (...args: any[]) => any>(fn: T, ownership: HostStateOwnership = []): T {
+  const invoke = (...args: Parameters<T>): ReturnType<T> => {
+    const keys = typeof ownership === "function" ? ownership(...args) : ownership;
+    const before = readHostState(keys);
+    const result = fn(...args);
+    if (result && typeof (result as unknown as Promise<unknown>).then === "function") {
+      return (result as unknown as Promise<unknown>).then((value) => { commitHostState(keys, before); return value; }, (error) => { commitHostState(keys, before); throw error; }) as ReturnType<T>;
+    }
+    commitHostState(keys, before);
+    return result;
+  };
+  if (fn.constructor.name !== "AsyncFunction") return invoke as T;
+  return ((...args: Parameters<T>) => {
+    const keys = typeof ownership === "function" ? ownership(...args) : ownership;
+    return withStateLocks(keys, () => invoke(...args));
+  }) as T;
+}
 
 function buildDefaultOpenCodeThinkingState(
   messageKey: OpenCodeThinkingMessageKey = "follow-default",
@@ -416,14 +551,31 @@ function buildStandardOpenCodeThinkingState(
 }
 
 async function refreshOpenCodeThinkingState(configState: PanelState["configState"]): Promise<void> {
-  if (currentCli !== "opencode") {
+  const selectedCli = deps.getCurrentCli();
+  const stateBeforePublish = {
+    modelStore: cloneOperationValue(modelStore), thinking: cloneOperationValue(openCodeThinkingState),
+    smallThinking: cloneOperationValue(openCodeSmallThinkingState), models: cloneOperationValue(openCodeModelsState),
+    contextKey: openCodeThinkingContextKey, configId: openCodeThinkingConfigId,
+    exactModels: cloneOperationValue(openCodeThinkingExactModels), requestId: openCodeThinkingRequestId,
+  };
+  const publishIfChanged = (key: HostStateKey, before: unknown, after: unknown, setter: () => void) => {
+    if (!sameValue(before, after) && sameValue(readHostField(key), before)) setter();
+  };
+  if (selectedCli !== "opencode") {
     openCodeThinkingRequestId += 1;
-    openCodeThinkingContextKey = `inactive:${currentCli}`;
+    openCodeThinkingContextKey = `inactive:${selectedCli}`;
     openCodeThinkingConfigId = null;
     openCodeThinkingExactModels = { main: null, subtask: null };
     openCodeThinkingState = buildDefaultOpenCodeThinkingState();
     openCodeSmallThinkingState = buildDefaultOpenCodeThinkingState();
     openCodeModelsState = undefined;
+    publishIfChanged("openCodeThinkingState", stateBeforePublish.thinking, openCodeThinkingState, () => deps.setOpenCodeThinkingState(openCodeThinkingState));
+    publishIfChanged("openCodeSmallThinkingState", stateBeforePublish.smallThinking, openCodeSmallThinkingState, () => deps.setOpenCodeSmallThinkingState(openCodeSmallThinkingState));
+    publishIfChanged("openCodeModelsState", stateBeforePublish.models, openCodeModelsState, () => deps.setOpenCodeModelsState(openCodeModelsState));
+    publishIfChanged("openCodeThinkingContextKey", stateBeforePublish.contextKey, openCodeThinkingContextKey, () => deps.setOpenCodeThinkingContextKey(openCodeThinkingContextKey));
+    publishIfChanged("openCodeThinkingConfigId", stateBeforePublish.configId, openCodeThinkingConfigId, () => deps.setOpenCodeThinkingConfigId(openCodeThinkingConfigId));
+    publishIfChanged("openCodeThinkingExactModels", stateBeforePublish.exactModels, openCodeThinkingExactModels, () => deps.setOpenCodeThinkingExactModels(openCodeThinkingExactModels));
+    publishIfChanged("openCodeThinkingRequestId", stateBeforePublish.requestId, openCodeThinkingRequestId, () => deps.setOpenCodeThinkingRequestId(openCodeThinkingRequestId));
     return;
   }
 
@@ -465,7 +617,16 @@ async function refreshOpenCodeThinkingState(configState: PanelState["configState
   };
   refreshRoleThinking("main", roleModels.main);
   refreshRoleThinking("subtask", roleModels.subtask);
-  syncToDeps();
+  // Publish the complete refresh result before notifying the panel. `postPanelState` may
+  // synchronously re-enter host APIs while it builds the outgoing PanelState.
+  publishIfChanged("modelStore", stateBeforePublish.modelStore, modelStore, () => deps.setModelStore(modelStore));
+  publishIfChanged("openCodeThinkingState", stateBeforePublish.thinking, openCodeThinkingState, () => deps.setOpenCodeThinkingState(openCodeThinkingState));
+  publishIfChanged("openCodeSmallThinkingState", stateBeforePublish.smallThinking, openCodeSmallThinkingState, () => deps.setOpenCodeSmallThinkingState(openCodeSmallThinkingState));
+  publishIfChanged("openCodeModelsState", stateBeforePublish.models, openCodeModelsState, () => deps.setOpenCodeModelsState(openCodeModelsState));
+  publishIfChanged("openCodeThinkingContextKey", stateBeforePublish.contextKey, openCodeThinkingContextKey, () => deps.setOpenCodeThinkingContextKey(openCodeThinkingContextKey));
+  publishIfChanged("openCodeThinkingConfigId", stateBeforePublish.configId, openCodeThinkingConfigId, () => deps.setOpenCodeThinkingConfigId(openCodeThinkingConfigId));
+  publishIfChanged("openCodeThinkingExactModels", stateBeforePublish.exactModels, openCodeThinkingExactModels, () => deps.setOpenCodeThinkingExactModels(openCodeThinkingExactModels));
+  publishIfChanged("openCodeThinkingRequestId", stateBeforePublish.requestId, openCodeThinkingRequestId, () => deps.setOpenCodeThinkingRequestId(openCodeThinkingRequestId));
   void postPanelState();
 }
 
@@ -772,9 +933,9 @@ function getGlobalLoopPlusDecisionSubtaskMax(): number {
   return resolveLoopPlusDecisionSubtaskMax(readToolSettings().loopPlusDecisionSubtaskMax);
 }
 
-function getEffectiveLoopPlusDecisionSubtaskMax(): number {
-  return resolveEffectiveLoopPlusDecisionSubtaskMax(
-    workspaceSettings.loopPlusDecisionSubtaskMax,
+function getEffectiveLoopPlusDecisionSubtaskMax(task?: { dispatchLimit?: number } | null): number {
+  return resolveEffectiveLoopTaskDispatchLimit(
+    task?.dispatchLimit,
     getGlobalLoopPlusDecisionSubtaskMax(),
   );
 }
@@ -1447,111 +1608,114 @@ function collectWorkspaceKeysForPromptHistoryCleanup(): string[] {
 }
 
 return {
-  getOpenCodeThinkingStateForRole: wrap(getOpenCodeThinkingStateForRole),
-  setOpenCodeThinkingStateForRole: wrap(setOpenCodeThinkingStateForRole),
-  persistOpenCodeVariant: wrap(persistOpenCodeVariant),
-  updateOpenCodeVariantForCurrentSelection: wrap(updateOpenCodeVariantForCurrentSelection),
-  updateOpenCodeVariantForConfig: wrap(updateOpenCodeVariantForConfig),
-  resolveOpenCodeRoleModelsForConfig: wrap(resolveOpenCodeRoleModelsForConfig),
-  refreshOpenCodeThinkingState: wrap(refreshOpenCodeThinkingState),
-  getOpenCodeVariantForRun: wrap(getOpenCodeVariantForRun),
-  resolvePromptRunTargetSessionId: wrap(resolvePromptRunTargetSessionId),
-  resolveLoopTaskSessionId: wrap(resolveLoopTaskSessionId),
-  isLoopTaskBlockedByMainAiFailureLimit: wrap(isLoopTaskBlockedByMainAiFailureLimit),
-  normalizeThinkingModeForCli: wrap(normalizeThinkingModeForCli),
-  getWorkspaceThinkingMode: wrap(getWorkspaceThinkingMode),
-  getCliModelThinkingKey: wrap(getCliModelThinkingKey),
-  getStoredCliModelThinkingMode: wrap(getStoredCliModelThinkingMode),
-  setCliModelThinkingMode: wrap(setCliModelThinkingMode),
-  getEffectiveThinkingMode: wrap(getEffectiveThinkingMode),
-  getWorkspaceInteractiveMode: wrap(getWorkspaceInteractiveMode),
-  setWorkspaceInteractiveModeForCli: wrap(setWorkspaceInteractiveModeForCli),
-  getGlobalHumanInteractionEnabled: wrap(getGlobalHumanInteractionEnabled),
-  shouldRequireExplicitFinalAnswerForRun: wrap(shouldRequireExplicitFinalAnswerForRun),
-  buildLongTermMemoryRuntimeSettings: wrap(buildLongTermMemoryRuntimeSettings),
-  getLongTermMemoryDisabledReason: wrap(getLongTermMemoryDisabledReason),
-  getEffectiveLongTermMemoryEnabled: wrap(getEffectiveLongTermMemoryEnabled),
-  getActiveWorkspaceMemoryPaths: wrap(getActiveWorkspaceMemoryPaths),
-  ensureActiveWorkspaceHarnessScaffold: wrap(ensureActiveWorkspaceHarnessScaffold),
-  confirmAndInitializeWorkspaceHarness: wrap(confirmAndInitializeWorkspaceHarness),
-  createCodeGraphTerminal: wrap(createCodeGraphTerminal),
-  installCodeGraphForWorkspace: wrap(installCodeGraphForWorkspace),
-  isCodeGraphInstalling: wrap(isCodeGraphInstalling),
-  buildArchitectureInitializationModelPrompt: wrap(buildArchitectureInitializationModelPrompt),
-  maybePromptInitializeArchitectureWithAi: wrap(maybePromptInitializeArchitectureWithAi),
-  getGlobalAutoCompactContextAfterRun: wrap(getGlobalAutoCompactContextAfterRun),
-  getGlobalLoopPlusDecisionSubtaskMax: wrap(getGlobalLoopPlusDecisionSubtaskMax),
-  getEffectiveLoopPlusDecisionSubtaskMax: wrap(getEffectiveLoopPlusDecisionSubtaskMax),
-  getModelStoreOptions: wrap(getModelStoreOptions),
-  getWorkspaceSettingsStoreOptions: wrap(getWorkspaceSettingsStoreOptions),
-  getPromptHistoryStoreOptions: wrap(getPromptHistoryStoreOptions),
-  errorToMessage: wrap(errorToMessage),
-  ensureCliModelStore: wrap(ensureCliModelStore),
-  readModelStore: wrap(readModelStore),
-  writeModelStore: wrap(writeModelStore),
-  loadModelStore: wrap(loadModelStore),
-  getActiveConfigIdForCli: wrap(getActiveConfigIdForCli),
-  refreshConfigModels: wrap(refreshConfigModels),
-  getSelectedCliModel: wrap(getSelectedCliModel),
-  getSelectedLoopCliModel: wrap(getSelectedLoopCliModel),
-  getSelectedLoopThinkingMode: wrap(getSelectedLoopThinkingMode),
-  getSelectedLoopSubtaskCli: wrap(getSelectedLoopSubtaskCli),
-  selectLoopSubtaskCli: wrap(selectLoopSubtaskCli),
-  selectLoopFrontendCli: wrap(selectLoopFrontendCli),
-  getSelectedLoopFrontendCli: wrap(getSelectedLoopFrontendCli),
-  selectLoopFullstackCli: wrap(selectLoopFullstackCli),
-  getSelectedLoopFullstackCli: wrap(getSelectedLoopFullstackCli),
-  selectLoopSubtaskMode: wrap(selectLoopSubtaskMode),
-  getSelectedLoopSubtaskMode: wrap(getSelectedLoopSubtaskMode),
-  setLoopRoleExplicitModel: wrap(setLoopRoleExplicitModel),
-  setLoopRoleThinking: wrap(setLoopRoleThinking),
-  seedLoopFullstackRole: wrap(seedLoopFullstackRole),
-  getLoopRoleExplicitModel: wrap(getLoopRoleExplicitModel),
-  refreshLoopSubtaskOpenCodeModels: wrap(refreshLoopSubtaskOpenCodeModels),
-  getLoopSubtaskOpenCodeModels: wrap(getLoopSubtaskOpenCodeModels),
-  getManagedModelOptionsForCli: wrap(getManagedModelOptionsForCli),
-  getModelOptionsForCli: wrap(getModelOptionsForCli),
-  cacheGrokConfigModels: wrap(cacheGrokConfigModels),
-  refreshGrokConfigModels: wrap(refreshGrokConfigModels),
-  resolveGrokModelForRun: wrap(resolveGrokModelForRun),
-  cacheKimiCodeConfigModels: wrap(cacheKimiCodeConfigModels),
-  refreshKimiCodeConfigModels: wrap(refreshKimiCodeConfigModels),
-  resolveKimiCodeModelForRun: wrap(resolveKimiCodeModelForRun),
-  resolveKimiModelWireForRun: wrap(resolveKimiModelWireForRun),
-  refreshZcodeConfigModels: wrap(refreshZcodeConfigModels),
-  resolveZcodeModelWireForRun: wrap(resolveZcodeModelWireForRun),
-  cacheDshConfigModels: wrap(cacheDshConfigModels),
-  refreshDshConfigModels: wrap(refreshDshConfigModels),
-  resolveDshModelForRun: wrap(resolveDshModelForRun),
-  resolveDshModelWireForRun: wrap(resolveDshModelWireForRun),
-  getModelDisplayName: wrap(getModelDisplayName),
-  selectCliModel: wrap(selectCliModel),
-  selectCliLoopModel: wrap(selectCliLoopModel),
-  setSelectedLoopThinkingMode: wrap(setSelectedLoopThinkingMode),
-  updateOpenCodeRoleModelForConfig: wrap(updateOpenCodeRoleModelForConfig),
-  addCliModel: wrap(addCliModel),
-  renameCliModel: wrap(renameCliModel),
-  deleteCliModel: wrap(deleteCliModel),
-  moveCliModel: wrap(moveCliModel),
-  manageKimiCodeModelList: wrap(manageKimiCodeModelList),
-  getEffectiveCliArgs: wrap(getEffectiveCliArgs),
-  buildModelState: wrap(buildModelState),
-  loadWorkspaceSettings: wrap(loadWorkspaceSettings),
-  saveWorkspaceSettings: wrap(saveWorkspaceSettings),
-  trySaveWorkspaceSettings: wrap(trySaveWorkspaceSettings),
-  loadPromptHistoryStore: wrap(loadPromptHistoryStore),
-  ensurePromptHistoryStore: wrap(ensurePromptHistoryStore),
-  buildPromptHistoryState: wrap(buildPromptHistoryState),
-  recordPromptHistory: wrap(recordPromptHistory),
-  setPromptHistoryFavorite: wrap(setPromptHistoryFavorite),
-  setPromptHistoryGlobal: wrap(setPromptHistoryGlobal),
-  clearPromptHistory: wrap(clearPromptHistory),
-  getPromptHistoryFilePath: wrap(getPromptHistoryFilePath),
-  readPromptHistoryFile: wrap(readPromptHistoryFile),
-  writePromptHistoryFile: wrap(writePromptHistoryFile),
-  deletePromptHistoryFile: wrap(deletePromptHistoryFile),
-  cleanupPromptHistoryRetentionAcrossWorkspaces: wrap(cleanupPromptHistoryRetentionAcrossWorkspaces),
-  collectWorkspaceKeysForPromptHistoryCleanup: wrap(collectWorkspaceKeysForPromptHistoryCleanup),
+  getOpenCodeThinkingStateForRole: wrap(getOpenCodeThinkingStateForRole, (role) => normalizeOpenCodeModelRole(role) === "subtask" ? ["openCodeSmallThinkingState"] : ["openCodeThinkingState"]),
+  setOpenCodeThinkingStateForRole: wrap(setOpenCodeThinkingStateForRole, (role) => normalizeOpenCodeModelRole(role) === "subtask" ? ["openCodeSmallThinkingState"] : ["openCodeThinkingState"]),
+  persistOpenCodeVariant: wrap(persistOpenCodeVariant, ['modelStore']),
+  updateOpenCodeVariantForCurrentSelection: wrap(updateOpenCodeVariantForCurrentSelection, (role) => [
+    "modelStore", "openCodeThinkingConfigId", "openCodeThinkingExactModels",
+    normalizeOpenCodeModelRole(role) === "subtask" ? "openCodeSmallThinkingState" : "openCodeThinkingState",
+  ]),
+  updateOpenCodeVariantForConfig: wrap(updateOpenCodeVariantForConfig, ['modelStore']),
+  resolveOpenCodeRoleModelsForConfig: wrap(resolveOpenCodeRoleModelsForConfig, ['modelStore', 'openCodeModelsState']),
+  refreshOpenCodeThinkingState: wrap(refreshOpenCodeThinkingState, ['modelStore', 'activeWorkspaceKey', 'openCodeThinkingState', 'openCodeSmallThinkingState', 'openCodeModelsState', 'openCodeThinkingContextKey', 'openCodeThinkingConfigId', 'openCodeThinkingExactModels', 'openCodeThinkingRequestId']),
+  getOpenCodeVariantForRun: wrap(getOpenCodeVariantForRun, ['modelStore']),
+  resolvePromptRunTargetSessionId: wrap(resolvePromptRunTargetSessionId, []),
+  resolveLoopTaskSessionId: wrap(resolveLoopTaskSessionId, []),
+  isLoopTaskBlockedByMainAiFailureLimit: wrap(isLoopTaskBlockedByMainAiFailureLimit, []),
+  normalizeThinkingModeForCli: wrap(normalizeThinkingModeForCli, []),
+  getWorkspaceThinkingMode: wrap(getWorkspaceThinkingMode, ['workspaceSettings']),
+  getCliModelThinkingKey: wrap(getCliModelThinkingKey, []),
+  getStoredCliModelThinkingMode: wrap(getStoredCliModelThinkingMode, ['modelStore']),
+  setCliModelThinkingMode: wrap(setCliModelThinkingMode, ['modelStore']),
+  getEffectiveThinkingMode: wrap(getEffectiveThinkingMode, ['modelStore', 'workspaceSettings', 'activeWorkspaceKey']),
+  getWorkspaceInteractiveMode: wrap(getWorkspaceInteractiveMode, ['workspaceSettings']),
+  setWorkspaceInteractiveModeForCli: wrap(setWorkspaceInteractiveModeForCli, ['workspaceSettings']),
+  getGlobalHumanInteractionEnabled: wrap(getGlobalHumanInteractionEnabled, []),
+  shouldRequireExplicitFinalAnswerForRun: wrap(shouldRequireExplicitFinalAnswerForRun, []),
+  buildLongTermMemoryRuntimeSettings: wrap(buildLongTermMemoryRuntimeSettings, ['workspaceSettings']),
+  getLongTermMemoryDisabledReason: wrap(getLongTermMemoryDisabledReason, ['workspaceSettings']),
+  getEffectiveLongTermMemoryEnabled: wrap(getEffectiveLongTermMemoryEnabled, ['workspaceSettings']),
+  getActiveWorkspaceMemoryPaths: wrap(getActiveWorkspaceMemoryPaths, []),
+  ensureActiveWorkspaceHarnessScaffold: wrap(ensureActiveWorkspaceHarnessScaffold, []),
+  confirmAndInitializeWorkspaceHarness: wrap(confirmAndInitializeWorkspaceHarness, []),
+  createCodeGraphTerminal: wrap(createCodeGraphTerminal, []),
+  installCodeGraphForWorkspace: wrap(installCodeGraphForWorkspace, []),
+  isCodeGraphInstalling: wrap(isCodeGraphInstalling, []),
+  buildArchitectureInitializationModelPrompt: wrap(buildArchitectureInitializationModelPrompt, []),
+  maybePromptInitializeArchitectureWithAi: wrap(maybePromptInitializeArchitectureWithAi, ['currentCli', 'workspaceSettings', 'promptHistoryStore', 'activeWorkspaceKey']),
+  getGlobalAutoCompactContextAfterRun: wrap(getGlobalAutoCompactContextAfterRun, ['workspaceSettings']),
+  getGlobalLoopPlusDecisionSubtaskMax: wrap(getGlobalLoopPlusDecisionSubtaskMax, []),
+  getEffectiveLoopPlusDecisionSubtaskMax: wrap(getEffectiveLoopPlusDecisionSubtaskMax, []),
+  getModelStoreOptions: wrap(getModelStoreOptions, []),
+  getWorkspaceSettingsStoreOptions: wrap(getWorkspaceSettingsStoreOptions, ['activeWorkspaceKey']),
+  getPromptHistoryStoreOptions: wrap(getPromptHistoryStoreOptions, ['currentCli', 'activeWorkspaceKey']),
+  errorToMessage: wrap(errorToMessage, []),
+  ensureCliModelStore: wrap(ensureCliModelStore, []),
+  readModelStore: wrap(readModelStore, []),
+  writeModelStore: wrap(writeModelStore, []),
+  loadModelStore: wrap(loadModelStore, []),
+  getActiveConfigIdForCli: wrap(getActiveConfigIdForCli, ['activeWorkspaceKey']),
+  refreshConfigModels: wrap(refreshConfigModels, ['currentCli', 'activeWorkspaceKey']),
+  getSelectedCliModel: wrap(getSelectedCliModel, ['modelStore', 'activeWorkspaceKey']),
+  getSelectedLoopCliModel: wrap(getSelectedLoopCliModel, ['modelStore', 'activeWorkspaceKey']),
+  getSelectedLoopThinkingMode: wrap(getSelectedLoopThinkingMode, ['modelStore', 'activeWorkspaceKey']),
+  getSelectedLoopSubtaskCli: wrap(getSelectedLoopSubtaskCli, ['modelStore']),
+  selectLoopSubtaskCli: wrap(selectLoopSubtaskCli, ['modelStore']),
+  selectLoopFrontendCli: wrap(selectLoopFrontendCli, ['modelStore']),
+  getSelectedLoopFrontendCli: wrap(getSelectedLoopFrontendCli, ['modelStore']),
+  selectLoopFullstackCli: wrap(selectLoopFullstackCli, ['modelStore']),
+  getSelectedLoopFullstackCli: wrap(getSelectedLoopFullstackCli, ['modelStore']),
+  selectLoopSubtaskMode: wrap(selectLoopSubtaskMode, ['modelStore']),
+  getSelectedLoopSubtaskMode: wrap(getSelectedLoopSubtaskMode, ['modelStore']),
+  setLoopRoleExplicitModel: wrap(setLoopRoleExplicitModel, ['modelStore']),
+  setLoopRoleThinking: wrap(setLoopRoleThinking, ['modelStore']),
+  seedLoopFullstackRole: wrap(seedLoopFullstackRole, ['modelStore', 'activeWorkspaceKey']),
+  getLoopRoleExplicitModel: wrap(getLoopRoleExplicitModel, ['modelStore']),
+  refreshLoopSubtaskOpenCodeModels: wrap(refreshLoopSubtaskOpenCodeModels, ['modelStore', 'currentCli', 'activeWorkspaceKey', 'openCodeModelsState', 'openCodeThinkingConfigId']),
+  getLoopSubtaskOpenCodeModels: wrap(getLoopSubtaskOpenCodeModels, ['modelStore', 'currentCli', 'activeWorkspaceKey', 'openCodeModelsState', 'openCodeThinkingConfigId']),
+  getManagedModelOptionsForCli: wrap(getManagedModelOptionsForCli, ['modelStore', 'activeWorkspaceKey']),
+  getModelOptionsForCli: wrap(getModelOptionsForCli, ['modelStore', 'activeWorkspaceKey']),
+  cacheGrokConfigModels: wrap(cacheGrokConfigModels, []),
+  refreshGrokConfigModels: wrap(refreshGrokConfigModels, ['currentCli', 'activeWorkspaceKey']),
+  resolveGrokModelForRun: wrap(resolveGrokModelForRun, ['activeWorkspaceKey']),
+  cacheKimiCodeConfigModels: wrap(cacheKimiCodeConfigModels, []),
+  refreshKimiCodeConfigModels: wrap(refreshKimiCodeConfigModels, ['currentCli', 'activeWorkspaceKey']),
+  resolveKimiCodeModelForRun: wrap(resolveKimiCodeModelForRun, ['activeWorkspaceKey']),
+  resolveKimiModelWireForRun: wrap(resolveKimiModelWireForRun, ['activeWorkspaceKey']),
+  refreshZcodeConfigModels: wrap(refreshZcodeConfigModels, ['currentCli', 'activeWorkspaceKey']),
+  resolveZcodeModelWireForRun: wrap(resolveZcodeModelWireForRun, ['activeWorkspaceKey']),
+  cacheDshConfigModels: wrap(cacheDshConfigModels, []),
+  refreshDshConfigModels: wrap(refreshDshConfigModels, ['currentCli', 'activeWorkspaceKey']),
+  resolveDshModelForRun: wrap(resolveDshModelForRun, ['activeWorkspaceKey']),
+  resolveDshModelWireForRun: wrap(resolveDshModelWireForRun, ['activeWorkspaceKey']),
+  getModelDisplayName: wrap(getModelDisplayName, ['modelStore', 'activeWorkspaceKey']),
+  selectCliModel: wrap(selectCliModel, ['modelStore', 'activeWorkspaceKey']),
+  selectCliLoopModel: wrap(selectCliLoopModel, ['modelStore', 'activeWorkspaceKey']),
+  setSelectedLoopThinkingMode: wrap(setSelectedLoopThinkingMode, ['modelStore', 'activeWorkspaceKey']),
+  updateOpenCodeRoleModelForConfig: wrap(updateOpenCodeRoleModelForConfig, ['modelStore']),
+  addCliModel: wrap(addCliModel, ['modelStore', 'activeWorkspaceKey']),
+  renameCliModel: wrap(renameCliModel, ['modelStore', 'activeWorkspaceKey']),
+  deleteCliModel: wrap(deleteCliModel, ['modelStore', 'activeWorkspaceKey']),
+  moveCliModel: wrap(moveCliModel, ['modelStore', 'activeWorkspaceKey']),
+  manageKimiCodeModelList: wrap(manageKimiCodeModelList, ['modelStore', 'activeWorkspaceKey']),
+  getEffectiveCliArgs: wrap(getEffectiveCliArgs, []),
+  buildModelState: wrap(buildModelState, ['modelStore', 'activeWorkspaceKey', 'workspaceSettings']),
+  loadWorkspaceSettings: wrap(loadWorkspaceSettings, ['activeWorkspaceKey']),
+  saveWorkspaceSettings: wrap(saveWorkspaceSettings, ['activeWorkspaceKey']),
+  trySaveWorkspaceSettings: wrap(trySaveWorkspaceSettings, ['activeWorkspaceKey']),
+  loadPromptHistoryStore: wrap(loadPromptHistoryStore, ['currentCli', 'activeWorkspaceKey']),
+  ensurePromptHistoryStore: wrap(ensurePromptHistoryStore, ['currentCli', 'activeWorkspaceKey']),
+  buildPromptHistoryState: wrap(buildPromptHistoryState, ['promptHistoryStore', 'currentCli', 'activeWorkspaceKey']),
+  recordPromptHistory: wrap(recordPromptHistory, ['promptHistoryStore', 'currentCli', 'activeWorkspaceKey']),
+  setPromptHistoryFavorite: wrap(setPromptHistoryFavorite, ['promptHistoryStore', 'currentCli', 'activeWorkspaceKey']),
+  setPromptHistoryGlobal: wrap(setPromptHistoryGlobal, ['promptHistoryStore', 'currentCli', 'activeWorkspaceKey']),
+  clearPromptHistory: wrap(clearPromptHistory, ['promptHistoryStore', 'currentCli', 'activeWorkspaceKey']),
+  getPromptHistoryFilePath: wrap(getPromptHistoryFilePath, ['currentCli', 'activeWorkspaceKey']),
+  readPromptHistoryFile: wrap(readPromptHistoryFile, ['currentCli', 'activeWorkspaceKey']),
+  writePromptHistoryFile: wrap(writePromptHistoryFile, ['currentCli', 'activeWorkspaceKey']),
+  deletePromptHistoryFile: wrap(deletePromptHistoryFile, ['currentCli', 'activeWorkspaceKey']),
+  cleanupPromptHistoryRetentionAcrossWorkspaces: wrap(cleanupPromptHistoryRetentionAcrossWorkspaces, ['currentCli', 'activeWorkspaceKey']),
+  collectWorkspaceKeysForPromptHistoryCleanup: wrap(collectWorkspaceKeysForPromptHistoryCleanup, ['currentCli', 'activeWorkspaceKey']),
 };
 }
 

@@ -30,7 +30,7 @@ test("tool settings expose only the supported modes and Loop+ clone review prefe
   assert.match(html, /仅在支持并行验收的 CLI 中生效/u);
   assert.match(cardContaining("loopPlusCloneReviewEnabled"), /for="loopPlusCloneReviewEnabled">并行验收<\/label>/u);
   assert.doesNotMatch(html, /department|产研部|部门员工|总监|部门组长/u);
-  for (const id of ["newTaskInteractiveMode", "loopGroupChatMessageLimit", "loopPlusDecisionSubtaskMax", "workspaceLoopPlusDecisionSubtaskMax"]) {
+  for (const id of ["newTaskInteractiveMode", "loopGroupChatMessageLimit", "loopPlusDecisionSubtaskMax"]) {
     assert.match(cardContaining(id), /data-mode-requirement="loop-or-loop-plus"/);
   }
 });

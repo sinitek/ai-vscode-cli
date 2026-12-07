@@ -6,8 +6,6 @@ import * as path from "node:path";
 
 import {
   loadWorkspaceSettings,
-  normalizeWorkspaceLoopPlusDecisionSubtaskMax,
-  resolveEffectiveLoopPlusDecisionSubtaskMax,
   saveWorkspaceSettings,
   trySaveWorkspaceSettings,
   tryUpdateWorkspaceSettings,
@@ -55,7 +53,6 @@ test("workspace setting patches reload and preserve concurrent fields", () => {
     }, options).ok, true);
     assert.deepEqual(loadWorkspaceSettings(options), {
       workspaceMemoryEnabled: true,
-      loopPlusDecisionSubtaskMax: 9,
       activeConfigIdByCli: { codex: "profile" },
     });
   } finally {
@@ -128,37 +125,21 @@ test("workspace reads ignore retired department values and clone review without 
   assert.equal(fs.readFileSync(filePath, "utf8"), original);
 });
 
-test("workspace dispatch limit overrides global values and invalid overrides inherit", () => {
-  for (const [workspace, global, expected] of [
-    [2, 9, 2], [12, 3, 12], [undefined, 9, 9], [null, 9, 9],
-    ["", 9, 9], ["invalid", 9, 9], [true, 9, 9], [Infinity, 9, 9],
-    [undefined, undefined, 6], ["8.9", 9, 8], [0, 9, 1], [99, 9, 20],
-  ] as const) {
-    assert.equal(resolveEffectiveLoopPlusDecisionSubtaskMax(workspace, global), expected);
-  }
-  assert.equal(normalizeWorkspaceLoopPlusDecisionSubtaskMax({}), undefined);
-  assert.equal(normalizeWorkspaceLoopPlusDecisionSubtaskMax("  "), undefined);
-});
-
-test("workspace dispatch limit persists per workspace, normalizes input and can be cleared", () => {
-  const workspaceSettingsDir = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-workspace-dispatch-"));
-  const options = createOptions(workspaceSettingsDir);
-  const filePath = path.join(workspaceSettingsDir, "workspace.json");
+test("legacy workspace dispatch limits are ignored without eager rewrite and omitted on writes", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-retired-workspace-limit-"));
+  const options = createOptions(directory);
+  const file = path.join(directory, "workspace.json");
   try {
-    for (const [value, expected] of [["8.9", 8], [0, 1], [99, 20], ["invalid", undefined], [null, undefined], ["", undefined]] as const) {
-      fs.writeFileSync(filePath, JSON.stringify({ loopPlusDecisionSubtaskMax: value }), "utf8");
-      assert.equal(loadWorkspaceSettings(options).loopPlusDecisionSubtaskMax, expected);
+    for (const value of [1, 21, 30, "8.9", null, "invalid"]) {
+      const original = JSON.stringify({ loopPlusDecisionSubtaskMax: value, workspaceMemoryEnabled: true, activeConfigIdByCli: { codex: "profile" } });
+      fs.writeFileSync(file, original);
+      const loaded = loadWorkspaceSettings(options);
+      assert.equal(loaded.loopPlusDecisionSubtaskMax, undefined);
+      assert.equal(fs.readFileSync(file, "utf8"), original);
+      saveWorkspaceSettings({ ...loaded, loopPlusDecisionSubtaskMax: 9 }, options);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { workspaceMemoryEnabled: true, activeConfigIdByCli: { codex: "profile" } });
     }
-    saveWorkspaceSettings({ loopPlusDecisionSubtaskMax: 3, workspaceMemoryEnabled: true }, options);
-    assert.equal(loadWorkspaceSettings(options).loopPlusDecisionSubtaskMax, 3);
-    assert.deepEqual(loadWorkspaceSettings({ ...options, workspaceKey: "other" }), {});
-    const loaded = loadWorkspaceSettings(options);
-    delete loaded.loopPlusDecisionSubtaskMax;
-    saveWorkspaceSettings(loaded, options);
-    assert.deepEqual(loadWorkspaceSettings(options), { workspaceMemoryEnabled: true });
-  } finally {
-    fs.rmSync(workspaceSettingsDir, { recursive: true, force: true });
-  }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test("ignores the retired Codex multi-agent field when loading and saving workspace settings", () => {
@@ -368,7 +349,7 @@ test("workspace updates report and log a replaced lock without removing it", (co
   const result = tryUpdateWorkspaceSettings((current) => {
     fs.renameSync(lockPath, `${lockPath}.original`);
     fs.writeFileSync(lockPath, "replacement", { flag: "wx" });
-    return { ...current, loopPlusDecisionSubtaskMax: 12 };
+    return { ...current, thinkingMode: "high" };
   }, options);
   const error = "Error: 工作区设置锁已替换，拒绝释放未知锁。";
   assert.deepEqual(result, { ok: false, error });
@@ -376,7 +357,7 @@ test("workspace updates report and log a replaced lock without removing it", (co
   assert.equal(fs.readFileSync(lockPath, "utf8"), "replacement");
   assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), {
     workspaceMemoryEnabled: true,
-    loopPlusDecisionSubtaskMax: 12,
+    thinkingMode: "high",
   });
 });
 
@@ -386,22 +367,22 @@ test("partial workspace writes and replacement failures retain the previous save
   const mutableFs = require("node:fs") as typeof import("node:fs");
   const originalWrite = mutableFs.writeFileSync, originalRename = mutableFs.renameSync;
   try {
-    const saved = { loopPlusDecisionSubtaskMax: 12, workspaceMemoryEnabled: true };
+    const saved = { thinkingMode: "high" as const, workspaceMemoryEnabled: true };
     assert.equal(trySaveWorkspaceSettings(saved, options).ok, true);
     const original = fs.readFileSync(path.join(directory, "workspace.json"), "utf8");
     mutableFs.writeFileSync = ((file: fs.PathOrFileDescriptor, ..._args: unknown[]) => {
       originalWrite(file, "partial"); throw new Error("injected partial write");
     }) as typeof fs.writeFileSync;
-    assert.equal(trySaveWorkspaceSettings({ loopPlusDecisionSubtaskMax: 5 }, options).ok, false);
+    assert.equal(trySaveWorkspaceSettings({ thinkingMode: "medium" }, options).ok, false);
     mutableFs.writeFileSync = originalWrite;
     assert.equal(fs.readFileSync(path.join(directory, "workspace.json"), "utf8"), original);
     mutableFs.renameSync = () => { throw new Error("injected replacement failure"); };
-    assert.equal(trySaveWorkspaceSettings({ loopPlusDecisionSubtaskMax: 5 }, options).ok, false);
+    assert.equal(trySaveWorkspaceSettings({ thinkingMode: "medium" }, options).ok, false);
     mutableFs.renameSync = originalRename;
     assert.deepEqual(loadWorkspaceSettings(options), saved);
     assert.deepEqual(fs.readdirSync(directory), ["workspace.json"]);
-    assert.equal(trySaveWorkspaceSettings({ ...saved, loopPlusDecisionSubtaskMax: 5 }, options).ok, true);
-    assert.equal(loadWorkspaceSettings(options).loopPlusDecisionSubtaskMax, 5);
+    assert.equal(trySaveWorkspaceSettings({ ...saved, thinkingMode: "medium" }, options).ok, true);
+    assert.equal(loadWorkspaceSettings(options).thinkingMode, "medium");
   } finally {
     mutableFs.writeFileSync = originalWrite; mutableFs.renameSync = originalRename;
     fs.rmSync(directory, { recursive: true, force: true });

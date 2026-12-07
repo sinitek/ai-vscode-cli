@@ -706,6 +706,20 @@ test("group chat limit uses its independent default and normalizes edits and sav
   }
 });
 
+test("global dispatch limit saves, refreshes from host state, and ignores retired workspace override", () => {
+  const { api, document, posted, window } = createRuntimeHarness();
+  const input = document.getElementById("loopPlusDecisionSubtaskMax");
+  assert.equal(api.state.loopPlusDecisionSubtaskMax, 6);
+  input.value = "12";
+  input.dispatchEvent({ type: "change" });
+  assert.equal(api.state.loopPlusDecisionSubtaskMax, 12);
+  assert.deepEqual(posted.at(-1), { type: "updateSetting", key: "loopPlusDecisionSubtaskMax", value: 12 });
+  window.dispatchMessage({ type: "state", payload: createPanelState({ loopPlusDecisionSubtaskMax: 9, workspaceLoopPlusDecisionSubtaskMax: 3 }) });
+  assert.equal(api.state.loopPlusDecisionSubtaskMax, 9);
+  assert.equal(input.value, "9");
+  assert.ok(posted.every((message) => message.key !== "workspaceLoopPlusDecisionSubtaskMax"));
+});
+
 test("chat message limit receives saved values, invalid values and old snapshots safely", () => {
   const { api, document, window } = createRuntimeHarness();
   window.dispatchMessage({ type: "state", payload: createPanelState() });
@@ -1475,34 +1489,6 @@ test("keeps uninstalled workspace toggles clickable while a Loop main task is ru
   assert.equal(harnessToggle.disabled, true);
   assert.equal(codeGraphToggle.checked, false);
   assert.equal(codeGraphToggle.disabled, true);
-});
-
-test("workspace dispatch control preserves inheritance and refreshes independently from the global input", () => {
-  const { document, window, posted } = createRuntimeHarness();
-  const sync = (workspaceLoopPlusDecisionSubtaskMax?: number | null, loopPlusDecisionSubtaskMax = 9) => {
-    window.dispatchMessage({ type: "state", payload: createPanelState({
-      loopPlusDecisionSubtaskMax, workspaceLoopPlusDecisionSubtaskMax,
-    }) });
-  };
-  const input = document.getElementById("workspaceLoopPlusDecisionSubtaskMax");
-  sync(2);
-  assert.equal(input.value, "2");
-  assert.equal(input.placeholder, "全局：9");
-  assert.equal(document.getElementById("loopPlusDecisionSubtaskMax").value, "9");
-  for (const [raw, expected] of [["8.9", 8], ["0", 1], ["99", 20], ["", null]] as const) {
-    input.value = raw;
-    input.dispatchEvent({ type: "change" });
-    assert.deepEqual(posted.at(-1), { type: "updateSetting", key: "workspaceLoopPlusDecisionSubtaskMax", value: expected });
-    assert.equal(input.value, expected === null ? "" : String(expected));
-  }
-  input.dispatchEvent({ type: "blur" });
-  assert.deepEqual(posted.at(-1), { type: "updateSetting", key: "workspaceLoopPlusDecisionSubtaskMax", value: null });
-  sync(null, 12);
-  assert.equal(input.value, "");
-  assert.equal(input.placeholder, "全局：12");
-  sync(4);
-  sync();
-  assert.equal(input.value, "");
 });
 
 test("builds the split page runtime script with configured literals", () => {
@@ -3733,7 +3719,6 @@ test("reopening tool settings requests fresh global values and renders the host 
   const overlay = document.getElementById("toolSettingsOverlay");
   const retentionInput = document.getElementById("historyRetentionDays");
   const dispatchLimit = document.getElementById("loopPlusDecisionSubtaskMax");
-  const workspaceLimit = document.getElementById("workspaceLoopPlusDecisionSubtaskMax");
 
   window.dispatchMessage({ type: "state", payload: createPanelState({
     historyRetentionDays: 30, loopPlusDecisionSubtaskMax: 6, workspaceLoopPlusDecisionSubtaskMax: 12,
@@ -3752,8 +3737,7 @@ test("reopening tool settings requests fresh global values and renders the host 
   }) });
   assert.equal(retentionInput.value, "60");
   assert.equal(dispatchLimit.value, "8");
-  assert.equal(workspaceLimit.value, "12");
-  assert.equal(workspaceLimit.placeholder, "全局：8");
+  assert.deepEqual(document.getElementById("workspaceLoopPlusDecisionSubtaskMax").listeners, {});
   assert.equal(posted.some((message) => message.type === "updateSetting"), false);
 });
 

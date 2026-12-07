@@ -1,3 +1,5 @@
+import { createLoopOrphanNoticeDrainer, loopOrphanNotice, orphanNoticePatch, type LoopOrphanNotice } from "../loopOrphanNotice";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS } from "../loopWaitWatchdog";
 import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import { createHash, randomUUID } from "crypto";
 import { t } from "../i18n";
@@ -63,8 +65,9 @@ import {
   listLoopPlusAcceptancePlanFeedbackItems,
 } from "../loopPlusAcceptancePlan";
 import { buildColdSplitPrompt, collectColdSplitRounds, readColdSplitDecision } from "./loopPlusColdSplit";
+import { resolveLoopPlusControlledFields } from "./loopPlusControlMapping";
 import { collectUnplannedRepairSplits, collectLoopPlusReviewHistory, collectLoopPlusSplitReviewIds, requiresLoopPlusRepairAnalysis, requiresLoopPlusRepairSplit } from "../loopPlusRepairAnalysis";
-import { LOOP_PLUS_ACCEPTANCE_BATCH_MAX, parseLoopPlusDecisionForFrozenInput, resolveLoopPlusDecisionSubtaskMax, type LoopPlusControlDecision, type LoopPlusDecision, type LoopPlusDecisionFormatDiagnostic, type LoopPlusDecisionParseResult, type LoopPlusDecisionRejectionKind } from "../loopPlusDecision";
+import { LOOP_PLUS_ACCEPTANCE_BATCH_MAX, parseLoopPlusDecisionForFrozenInput, resolveLoopRuntimeDecisionSubtaskMax, type LoopPlusControlDecision, type LoopPlusDecision, type LoopPlusDecisionFormatDiagnostic, type LoopPlusDecisionParseResult, type LoopPlusDecisionRejectionKind } from "../loopPlusDecision";
 import type { LoopPlusNextStepPlan } from "../loopPlusNextStepPlan";
 import {
   buildLoopPlusProtocolContinuationPrompt,
@@ -165,7 +168,7 @@ const REVIEW_PROBE_RETRY_INTERVAL_MS = 1_000;
 const LAUNCH_PERSIST_RETRY_DELAYS_MS = [100, 200];
 const decisionCommitRetryDelaysMs = [100, 400, 1000];
 const pauseCommitRetryDelaysMs = [100, 400, 1000, 2000, 5000, 10000, 30000];
-const UNCONFIRMED_ATTEMPT_RESULT = "无法确认上次子任务执行结果，待主任务验收。请检查已有报告和产物。若当前报告仅为空模板，请在本任务沟通目录按子任务 ID 查找原轮次报告，核对本次交付后决定通过或返工。";
+const UNCONFIRMED_ATTEMPT_RESULT = "无法确认上次子任务执行结果，待主任务验收。请按任务、子任务和 attempt 身份检查已有报告和产物；若当前报告仅为空模板，请在本任务沟通目录按子任务 ID 查找原轮次报告，核对本次交付后决定通过或返工。";
 
 export type LoopPlusPromptTarget = {
   tabId: string;
@@ -209,6 +212,7 @@ export type LoopPlusRunOptions = {
   preserveLoopOrigin?: boolean;
   schedulingMode?: LoopSchedulingMode;
   sessionId?: string | null;
+  newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">;
   firstMainExecution?: FirstLoopMainExecution;
 };
 
@@ -336,11 +340,13 @@ export type LoopPlusOrchestrationDeps = {
   onProgressChange?: (taskId: string) => void;
   maxConcurrency?: number;
   launchDelayMs?: (lastLaunchAt: number | null, now: number) => number;
-  decisionSubtaskMax?: () => number;
+  decisionSubtaskMax?: (taskId?: string) => number;
   delay?: (ms: number) => Promise<void>;
   now?: () => number;
   getOpenTabCount?: () => number;
   hasActiveSubtasks?: (taskId: string) => boolean;
+  hasRunningSubtaskTab?: (taskId: string, subtaskId: string, attemptId: string) => boolean;
+  deliverOrphanNotice?: (task: LoopTaskRecord, notice: LoopOrphanNotice) => boolean | Promise<boolean>;
   hasActiveSubtask?: (taskId: string, subtaskId: string, attemptId: string) => boolean;
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
   activeWorkspaceKey?: () => string;
@@ -352,6 +358,7 @@ export type LoopPlusOrchestrationDeps = {
     sessionId: string | null;
     snapshot: LoopPlusSchedulerSnapshot;
     prompt: LoopPlusRunInput;
+    newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">;
   }) => LoopTaskRecord;
   updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitOrdinaryRun?: (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>, retainedStatus?: OrdinaryLoopTaskVersion["retainedStatus"]) => LoopTaskRecord | null;
@@ -800,8 +807,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     setTimeout(resolve, ms);
   }));
   const launchDelayMs = deps.launchDelayMs ?? (() => 0);
-  const decisionSubtaskMax = () => resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.());
-  const maxConcurrency = () => deps.maxConcurrency ?? decisionSubtaskMax();
+  const decisionSubtaskMax = (taskId?: string) => resolveLoopRuntimeDecisionSubtaskMax(deps.decisionSubtaskMax?.(taskId));
+  const maxConcurrency = (taskId?: string) => deps.maxConcurrency ?? decisionSubtaskMax(taskId);
   function logRecoveryDiagnostic(event: string, payload: Record<string, unknown>, key: string): void {
     const at = now();
     const previous = recoveryDiagnosticTimes.get(key);
@@ -931,7 +938,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (options.resumeRequested === true && options.preserveLoopOrigin === true) {
       return { handled: false, taskId: null, done: Promise.resolve() };
     }
-    const created = createParent(input, target, options.sessionId ?? target.sessionId);
+    const created = createParent(input, target, options.sessionId ?? target.sessionId, options.newTaskExecutionSnapshot);
     pump(created);
     return { handled: true, taskId: created.taskId, done: created.lifecycle.promise };
   }
@@ -1294,6 +1301,24 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     });
   }
 
+  const drainOrphanNotices = createLoopOrphanNoticeDrainer({
+    read: id => deps.readTask(id),
+    commit: (expected, patch) => deps.commitOrdinaryRun ? deps.commitOrdinaryRun(expected, patch) : deps.updateTask(expected.id, patch),
+    eligible: task => {
+      const runtime = runtimes.get(task.id);
+      const target = deps.durableWake?.openMainTabs().get(task.id);
+      return Boolean(runtime && task.status === "running" && !task.userStopSource && !task.pendingClarification
+        && !task.runtimeInterrupted && !task.loopPlusBlockReview && !runtime.released && !runtime.stopRequested
+        && !runtime.autoPaused && !runtime.stopping
+        && (!deps.durableWake || (target?.tabId === runtime.target.tabId && target.cli === task.cli
+          && target.sessionId === task.sessionId && task.workspaceKey === deps.activeWorkspaceKey?.()))
+        && (!deps.durableWake || deps.durableWake.owns?.(task.id) !== false)
+        && (!runtime.verifiedParentContext || sameLoopPlusMainParent(runtime.verifiedParentContext, task)));
+    },
+    deliver: (task, notice) => deps.deliverOrphanNotice?.(task, notice) ?? false,
+    onError: error => { deps.log?.("loop-orphan-notice-delivery-failed", { error: errorText(error) }); },
+  });
+
   function checkWaitingTasks(recoverIdle = true): void {
     for (const runtime of watchdogRuntimes()) {
       try {
@@ -1309,19 +1334,34 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           || snapshot.completed || snapshot.parentStopped
           || runtime.interruptedMain || runtime.claimedMainRecovery
           || (!deps.hasActiveSubtask && deps.hasActiveSubtasks?.(runtime.taskId))) continue;
+        if (runtime.ordinary && runtime.verifiedParentContext && (!sameLoopPlusMainParent(runtime.verifiedParentContext, task)
+          || !launchSnapshotAligned(runtime, { ...task, loopPlus: createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot() }))) {
+          deps.log?.("loop-plus-wait-watchdog-deferred", { taskId: task.id, reason: "parent-or-snapshot-changed" });
+          continue;
+        }
+        if (deps.durableWake?.owns?.(task.id) === false) continue;
+        drainOrphanNotices(task);
         const busy = Boolean(runtime.currentMain || runtime.consumer || runtime.launching.size);
         runtime.currentMain?.reconcileInactiveRunner?.();
         if (!busy && relaunchUnstartedLaunchRecovery(runtime)) continue;
         const lost = snapshot.running.filter((record) => {
           if ((!runtime.ordinary && runtime.meta.has(record.subtaskId)) || runtime.launching.has(record.attemptId)
             || runtime.unstartedLaunchRecovery.has(record.attemptId) || runtime.finishes.has(record.attemptId)
-            || deps.hasActiveSubtask?.(runtime.taskId, record.subtaskId, record.attemptId)) return false;
+            || deps.hasActiveSubtask?.(runtime.taskId, record.subtaskId, record.attemptId)
+            || deps.hasRunningSubtaskTab?.(runtime.taskId, record.subtaskId, record.attemptId)) return false;
           const attempt = runtime.attempts.get(record.attemptId);
+          const child = task.subTasks.find(item => item.id === record.subtaskId);
+          if (child?.lastStartedAt !== undefined && now() - child.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
+            && resolveWatchedAttemptOutcome(task, record.subtaskId, record.attemptId, attempt?.readLostOutcome).outcome === "unconfirmed") return false;
           if (attempt && !attempt.settled) return attempt.isActive?.() === false;
           return !attempt || Boolean(deps.durableWake);
         });
         if (lost.length && deps.durableWake && deps.commitOrdinaryRun && runtime.ordinary) {
-          if (deps.durableWake.acquire(task.id)) reconcilePersistedOrphans(task, runtime);
+          if (deps.durableWake.acquire(task.id)) {
+            const saved = reconcilePersistedOrphans(task, runtime);
+            drainOrphanNotices(saved);
+            if (hasReview(runtime) || hasUserMessages(runtime) || hasReports(runtime)) requestPump(runtime);
+          }
           continue;
         }
         if (!lost.length && (busy || !recoverIdle || snapshot.running.length)) continue;
@@ -1336,7 +1376,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               subtaskId: record.subtaskId,
               attemptId: record.attemptId,
               outcome: resolved.outcome,
-              detail: resolved.outcome === "unconfirmed" ? UNCONFIRMED_ATTEMPT_RESULT : resolved.detail,
+              detail: resolved.outcome === "unconfirmed"
+                ? loopOrphanNotice(task, record.subtaskId, record.attemptId).text
+                : resolved.detail,
             });
           }
         } finally {
@@ -1372,13 +1414,15 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (deps.hasActiveSubtask ? deps.hasActiveSubtask(task.id, subtaskId, attemptId) : deps.hasActiveSubtasks?.(task.id)) continue;
       if (handle && !handle.settled && handle.isActive?.() !== false) continue;
       const evidence = resolveWatchedAttemptOutcome(task, subtaskId, attemptId, handle?.readLostOutcome);
+      if (evidence.outcome === "unconfirmed" && (deps.hasRunningSubtaskTab?.(task.id, subtaskId, attemptId)
+        || (subtask?.lastStartedAt !== undefined && now() - subtask.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS))) continue;
       if (reservation?.attemptId === attemptId && reservation.state === "waiting" && evidence.outcome === "unconfirmed") {
         if (task.userStopSource || before.parentStopped) unstarted.add(attemptId);
         continue;
       }
       const finish: AttemptFinish = { subtaskId, attemptId, outcome: evidence.outcome,
         detail: evidence.detail ?? (evidence.outcome === "unconfirmed"
-          ? [UNCONFIRMED_ATTEMPT_RESULT, subtask?.summary].filter(Boolean).join("\n\n") : subtask?.summary ?? null) };
+          ? loopOrphanNotice(task, subtaskId, attemptId).text : subtask?.summary ?? null) };
       // Only this host's handle can prove a lost invocation. A cold host has
       // neither that observation nor authority to turn absence into a finish.
       if (!handle && evidence.outcome === "unconfirmed" && !task.userStopSource && !before.parentStopped) continue;
@@ -1387,9 +1431,16 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const parked = new Set(scheduler.releaseUnstarted([...unstarted], { reconcileStopped: true }).released.map(item => item.subtaskId));
     if (!resolved.size && !parked.size) return task;
+    const notices = task.status === "running" && !task.userStopSource
+      ? [...resolved.values()].filter(finish => finish.outcome === "unconfirmed")
+        .map(finish => loopOrphanNotice(task, finish.subtaskId, finish.attemptId)) : [];
+    for (const notice of notices) {
+      if (!task.loopOrphanNotices?.some(item => item.key === notice.key)) scheduler.enqueueUserMessage(notice.text);
+    }
     const snapshot = scheduler.snapshot();
     const receiptQueue = task.loopPlusAttemptCompletionReceipts?.filter(receipt => resolved.get(receipt.subtaskId)?.attemptId !== receipt.attemptId);
     const saved = deps.commitOrdinaryRun(task, {
+      ...orphanNoticePatch(task, notices),
       loopPlus: snapshot, activeSubtaskIds: snapshot.running.map(item => item.subtaskId), activeSubtaskId: snapshot.running[0]?.subtaskId ?? null,
       ...(task.loopPlusAttemptCompletionReceipts ? { loopPlusAttemptCompletionReceipts: receiptQueue?.length ? receiptQueue : undefined } : {}),
       subTasks: task.subTasks.map(subtask => {
@@ -1573,7 +1624,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function wakeFromTask(task: LoopTaskRecord, target: LoopPlusPromptTarget, existing: ParentRuntime | undefined,
     wake: NonNullable<LoopPlusOrchestrationDeps["durableWake"]>, interruptedAt: number | undefined, source?: "activation"): void {
-    const fresh = buildRuntime(task, target, existing?.prompt ?? { displayPrompt: task.rootPrompt }, { snapshot: task.loopPlus, maxConcurrency: maxConcurrency() });
+    const fresh = buildRuntime(task, target, existing?.prompt ?? { displayPrompt: task.rootPrompt }, { snapshot: task.loopPlus, maxConcurrency: maxConcurrency(task.id) });
     const snapshot = fresh.scheduler.snapshot();
     if (snapshot.completed) fresh.scheduler = fresh.createScheduler({ snapshot: { ...snapshot, completed: false } });
     const runtime = existing ?? fresh;
@@ -1656,7 +1707,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     });
   }
 
-  function createParent(input: LoopPlusRunInput, target: LoopPlusPromptTarget, sessionId: string | null): ParentRuntime {
+  function createParent(
+    input: LoopPlusRunInput,
+    target: LoopPlusPromptTarget,
+    sessionId: string | null,
+    newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">,
+  ): ParentRuntime {
     const snapshot = createLoopPlusScheduler({ maxConcurrency: maxConcurrency() }).snapshot();
     const task = deps.createTask({
       cli: target.cli,
@@ -1664,6 +1720,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       sessionId,
       snapshot,
       prompt: input,
+      newTaskExecutionSnapshot,
     });
     if (deps.durableWake && !deps.durableWake.acquire(task.id)) throw new Error("另一个扩展窗口已领取此 Loop+ 主任务。");
     const runtime = buildRuntime(task, target, input, { snapshot });
@@ -1685,13 +1742,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       existing.prompt = input;
       existing.scheduler = existing.createScheduler({
         snapshot: existing.scheduler.snapshot(),
-        maxConcurrency: maxConcurrency(),
+        maxConcurrency: maxConcurrency(task.id),
       });
       return existing;
     }
     const runtime = buildRuntime(task, target, input, {
       snapshot: task.loopPlus,
-      maxConcurrency: maxConcurrency(),
+      maxConcurrency: maxConcurrency(task.id),
     });
     const { scheduler } = runtime;
     const previousSnapshotSeq = (task.loopPlus as LoopPlusSchedulerSnapshot | undefined)?.seq;
@@ -2030,7 +2087,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function commitResumeWithSupplement(runtime: ParentRuntime, text: string, resumeMetadata?: LoopPlusRunOptions["resumeMetadata"]): void {
     const before = runtime.scheduler.snapshot();
-    const staged = runtime.createScheduler({ snapshot: before, maxConcurrency: maxConcurrency() });
+    const staged = runtime.createScheduler({ snapshot: before, maxConcurrency: maxConcurrency(runtime.taskId) });
     let started: readonly LoopPlusExecutionRecord[] = [];
     if (staged.snapshot().parentStopped) {
       const resumed = staged.resumeParent();
@@ -2595,7 +2652,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       };
       if (execution) {
         execution.prepareMain = async (task) => {
-          const draft = createResumeDraft(runtime, runtime.createScheduler({ snapshot: task.loopPlus, maxConcurrency: maxConcurrency() }));
+          const draft = createResumeDraft(runtime, runtime.createScheduler({ snapshot: task.loopPlus, maxConcurrency: maxConcurrency(runtime.taskId) }));
           draft.autoPaused = false;
           draft.protocolFailureCount = 0;
           draft.forcePrompt = true;
@@ -2823,12 +2880,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const acceptancePlanKeys = listLoopPlusAcceptancePlanFeedbackItems(parent.record?.loopPlusAcceptancePlan)
         .map((item) => item.key);
       // 用户可在主模型执行期间改设置，提交决策前同步准入容量。
-      runtime.scheduler.updateMaxConcurrency(maxConcurrency());
+      runtime.scheduler.updateMaxConcurrency(maxConcurrency(runtime.taskId));
       const parsed: LoopPlusDecisionParseResult = receiptContent === null ? {
         decision: null, rejectionKind: "format", formatDiagnostic: { code: "DecisionReceiptUnavailable" },
         rejectionReason: "本轮决策回执无效或对应正文不可用。请使用本次 build 命令重新生成回执。",
       } : parseLoopPlusDecisionForFrozenInput(receiptContent ?? content, {
-        subtaskMax: decisionSubtaskMax(),
+        subtaskMax: decisionSubtaskMax(runtime.taskId),
         acceptancePlanKeys,
         requireAcceptanceFeedback: true,
         acceptancePolicyVersion: step.acceptancePolicyVersion,
@@ -3748,7 +3805,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     promotePendingAndLaunch(runtime, store, true);
     // Offer the main model newly available dispatch capacity or closeout after consuming the reviews.
-    if (!remaining?.length && runtime.scheduler.snapshot().running.length < maxConcurrency()) runtime.forcePrompt = true;
+    if (!remaining?.length && runtime.scheduler.snapshot().running.length < maxConcurrency(runtime.taskId)) runtime.forcePrompt = true;
     const repairs = committed.seenAttempts.filter(item => item.repairRequired && ids.includes(buildLoopPlusFinishEventId(item.subtaskId, item.attemptId)));
     deps.log?.("loop-plus-clone-review-settled", { taskRef: loopPlusReviewTaskRef(runtime.taskId), reviewed: reviews.length,
       automaticRepairs: repairs.length,
@@ -5004,7 +5061,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       dispatchDecisions(runtime, repairs, { store });
       before = runtime.scheduler.snapshot();
     }
-    runtime.scheduler.updateMaxConcurrency(maxConcurrency());
+    runtime.scheduler.updateMaxConcurrency(maxConcurrency(runtime.taskId));
     const promoted = runtime.scheduler.promotePending();
     if (promoted.started.length === 0) return;
     // A running reservation must be durable before any process can observe it.
@@ -5998,12 +6055,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       });
       return "interrupted-awaiting-continuation";
     }
-    staged.scheduler.updateMaxConcurrency(maxConcurrency());
+    staged.scheduler.updateMaxConcurrency(maxConcurrency(runtime.taskId));
     const result = staged.scheduler.finish({
       subtaskId: input.subtaskId,
       attemptId: input.attemptId,
       outcome: input.outcome,
       detail: input.detail,
+      orphaned: input.outcome === "unconfirmed",
     });
     if (!result.applied) {
       deps.log?.("loop-plus-finish-ignored", {
@@ -6061,8 +6119,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       releaseUnstartedReservations(staged, result.started);
     }
     delivery.stage = "event-write";
+    const notice = task && input.outcome === "unconfirmed" && task.status === "running" && !task.userStopSource
+      ? loopOrphanNotice(task, input.subtaskId, input.attemptId) : null;
+    if (notice && !task?.loopOrphanNotices?.some(item => item.key === notice.key)) staged.scheduler.enqueueUserMessage(notice.text);
     try {
-      persist(staged, {}, store);
+      const saved = persist(staged, task && notice ? orphanNoticePatch(task, [notice]) : {}, store);
+      if (notice) drainOrphanNotices(saved);
     } catch (error) {
       if (guardedCommit && (error instanceof OrdinaryUpdateIdentityLockBusy || error instanceof OrdinaryUpdateVersionChanged)) throw error;
       adopt();
@@ -6085,6 +6147,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return true;
     }
     launchAll(runtime, result.started);
+    // orphaned finish deliberately leaves promotion to the host. Keep normal
+    // pending work moving only after the unknown result and notice are durable.
+    if (input.outcome === "unconfirmed") promotePendingAndLaunch(runtime);
     relaunchUnstartedLaunchRecovery(runtime);
     // Every applied finish can unblock review selection, even when the kernel
     // wake was already latched by an earlier deferred successor.
@@ -6263,7 +6328,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const reviewPermitEventIds = selectParallelReviewItems(previewCloneReviewItems(snapshot), snapshot.seenAttempts).map(item => item.eventId);
       return { taskId: runtime.taskId, kind: step.kind, prompt, modelPrompt: prompt, reviewEventId: null, target: runtime.target, reviewPermitEventIds };
     }
-    runtime.scheduler.updateMaxConcurrency(maxConcurrency());
+    runtime.scheduler.updateMaxConcurrency(maxConcurrency(runtime.taskId));
     const prepared = preparingTask?.id === runtime.taskId ? preparingTask : null;
     if (prepared) {
       rememberVerifiedParent(runtime, prepared);
@@ -6324,8 +6389,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       pendingUserMessages: step.userMessageCount > 0
         ? snapshot.userMessageQueue.slice(0, step.userMessageCount)
         : [],
-      maxConcurrency: maxConcurrency(),
-      subtaskMax: decisionSubtaskMax(),
+      maxConcurrency: maxConcurrency(runtime.taskId),
+      subtaskMax: decisionSubtaskMax(runtime.taskId),
       nextStepPlan: task?.loopPlusNextStepPlan,
       progressPercent: normalizeLoopPlusProgressPercent(task?.loopPlusProgressPercent) ?? 0,
       ...(routing.mode ? { loopSubtaskMode: routing.mode } : {}),
@@ -6935,12 +7000,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         return null;
       }
       seq += 1;
-      const meta = runtime.meta.get(control.id);
-      const writeFiles = control.writeFiles ?? meta?.decision.writeFiles ?? [];
-      const conflictGroup = control.conflictGroup ?? meta?.decision.conflictGroup;
-      const taskType = control.taskType ?? meta?.decision.taskType;
-      const codingDelivery = control.taskType ? control.codingDelivery : (control.codingDelivery ?? meta?.decision.codingDelivery);
-      const requiresAcceptance = control.requiresAcceptance;
+      const fields = resolveLoopPlusControlledFields(control, runtime.meta.get(control.id)?.decision);
       commands.push({
         subtaskId: control.id,
         action: "reprompt",
@@ -6948,12 +7008,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           subtaskId: control.id,
           attemptId: `lp${seq}-${control.id}`,
           title,
-          writeFiles,
-          dependsOn: [...(control.dependsOn ?? meta?.decision.dependsOn ?? [])],
-          ...(conflictGroup ? { conflictGroup } : {}),
-          ...(taskType ? { taskType } : {}),
-          ...(codingDelivery ? { codingDelivery } : {}),
-          ...(requiresAcceptance !== undefined ? { requiresAcceptance } : {}),
+          writeFiles: fields.writeFiles ?? [],
+          dependsOn: fields.dependsOn ?? [],
+          ...(fields.conflictGroup ? { conflictGroup: fields.conflictGroup } : {}),
+          ...(fields.taskType ? { taskType: fields.taskType } : {}),
+          ...(fields.codingDelivery ? { codingDelivery: fields.codingDelivery } : {}),
+          ...(fields.requiresAcceptance !== undefined ? { requiresAcceptance: fields.requiresAcceptance } : {}),
         },
       });
     }
@@ -6992,11 +7052,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const prompt = action === "reprompt"
       ? (control?.prompt ?? previous?.decision.prompt ?? title)
       : (previous?.decision.prompt ?? title);
-    const requiresAcceptance = action === "reprompt"
-      ? control?.requiresAcceptance
-      : previous?.decision.requiresAcceptance;
+    const fields = action === "reprompt"
+      ? resolveLoopPlusControlledFields(control ?? {}, previous?.decision, closed.dependsOn)
+      : undefined;
+    const requiresAcceptance = action === "reprompt" ? fields?.requiresAcceptance : previous?.decision.requiresAcceptance;
     const dependsOn = action === "reprompt"
-      ? control?.dependsOn ?? previous?.decision.dependsOn ?? closed.dependsOn ?? []
+      ? fields?.dependsOn ?? []
       : previous?.decision.dependsOn ?? closed.dependsOn ?? [];
     const meta: SubtaskMeta = {
       decision: {
@@ -7008,12 +7069,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           ? { requiresAcceptance }
           : {}),
         continueFromSubtaskId: closed.subtaskId,
-        conflictGroup: control?.conflictGroup ?? previous?.decision.conflictGroup,
-        writeFiles: control?.writeFiles ?? previous?.decision.writeFiles,
-        ...(control?.taskType || (!control?.taskType && previous?.decision.taskType)
-          ? { taskType: control?.taskType ?? previous?.decision.taskType }
+        conflictGroup: action === "reprompt" ? fields?.conflictGroup : previous?.decision.conflictGroup,
+        writeFiles: action === "reprompt" ? fields?.writeFiles : previous?.decision.writeFiles,
+        ...((action === "reprompt" ? fields?.taskType : previous?.decision.taskType)
+          ? { taskType: action === "reprompt" ? fields?.taskType : previous?.decision.taskType }
           : {}),
-        ...((control?.taskType ? control.codingDelivery : (control?.codingDelivery ?? previous?.decision.codingDelivery))
+        ...((action === "reprompt" ? fields?.codingDelivery : previous?.decision.codingDelivery)
           ? { codingDelivery: true }
           : {}),
       },
@@ -7180,7 +7241,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   function deliverLiveUserMessage(runtime: ParentRuntime, text: string,
     commit: (snapshot: LoopPlusSchedulerSnapshot) => LoopTaskRecord | null, alreadyQueued = false): boolean {
-    const staged = runtime.createScheduler({ snapshot: runtime.scheduler.snapshot(), maxConcurrency: maxConcurrency() });
+    const staged = runtime.createScheduler({ snapshot: runtime.scheduler.snapshot(), maxConcurrency: maxConcurrency(runtime.taskId) });
     if (!alreadyQueued && !staged.enqueueUserMessage(text).queued) return false;
     if (!commit(staged.snapshot())) return false;
     runtime.scheduler = staged;
@@ -7333,6 +7394,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
 
   return {
     canAdmitConfigLockResume,
+    notifyDispatchLimitChanged(taskId: string) {
+      const runtime = runtimes.get(taskId);
+      const task = deps.readTask(taskId);
+      if (!runtime || !task || task.status !== "running" || runtime.released || runtime.stopRequested
+        || runtime.autoPaused || runtime.supplementCommitBlocked || runtime.scheduler.snapshot().parentStopped
+        || runtime.scheduler.snapshot().completed) return;
+      // Existing controller only: changing a setting never resumes a stopped parent.
+      runtime.scheduler.updateMaxConcurrency(maxConcurrency(taskId));
+      promotePendingAndLaunch(runtime);
+      refreshCurrentMainPrompt(runtime);
+      requestPump(runtime);
+    },
     dispose: () => {
       for (const runtime of runtimes.values()) releaseRuntime(runtime);
     },

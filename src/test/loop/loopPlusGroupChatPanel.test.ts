@@ -1,3 +1,4 @@
+import { assertBottomArrowClickCollapsesCurrentBubble } from "./groupChatDisclosureHarness";
 import assert = require("node:assert/strict");
 import test = require("node:test");
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
@@ -227,7 +228,18 @@ function html(state: PanelState): string {
   return buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
 }
 
-test("Loop+ folds only a completed report tied to its completed attempt detail", () => {
+test("Loop+ bottom arrow click collapses only its acceptance bubble and restores title focus", () => {
+  const chat = [
+    "## 验收结果", "**子任务：目标任务**", "**整体验收结果：✅ 通过**", "目标完整报告。",
+    "## 验收结果", "**子任务：相邻任务**", "**整体验收结果：❌ 未通过**", "相邻完整报告。",
+  ].join("\n\n");
+  const snapshot = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const page = html(buildWithChat(snapshot, {}, chat));
+  assert.equal((page.match(/data-acceptance-disclosure=/gu) ?? []).length, 2);
+  assertBottomArrowClickCollapsesCurrentBubble(page);
+});
+
+test("Loop+ folds all reports and labels only an authoritative completed report as completed", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   dispatchAndFinish(scheduler, "A", "a-completed", "Loop+ 完成报告全文");
   const state = buildWithChat(scheduler.snapshot(), {
@@ -242,10 +254,39 @@ test("Loop+ folds only a completed report tied to its completed attempt detail",
   ].join("\n"));
   const page = html(state);
   assert.equal((page.match(/data-completion-disclosure=/gu) ?? []).length, 1);
-  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="A">\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">1：Alpha 已完成<\/span><\/summary>[\s\S]*?Loop\+ 完成报告全文/u);
+  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="A"[^>]*>\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">1：Alpha 已完成<\/span><\/summary>[\s\S]*?Loop\+ 完成报告全文/u);
   assert.doesNotMatch(page, /<details[^>]*open(?:=|\s|>)/u);
   assert.match(page, /普通子任务发言/u);
   assert.match(page, /运行结果：error/u);
+  assert.equal((page.match(/data-subtask-disclosure=/gu) ?? []).length, 3);
+  assert.match(page, /<details class="acceptance-disclosure" id="subtask-disclosure-[^"]+" data-subtask-disclosure="[^"]+">\s*<summary class="acceptance-disclosure-summary">发言内容<\/summary>[\s\S]*?失败说明[\s\S]*?<\/details>/u);
+});
+
+test("Loop+ active joined and ordinary turns fold without hiding thinking or other speakers", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([spec("A", "a-active", "Alpha")]);
+  const state = buildWithChat(scheduler.snapshot(), {
+    subTasks: [{ id: "A", title: "Alpha", status: "running", updatedAt: 11 }],
+  }, [
+    "## 子任务加入：【Alpha】", "- 成员 ID：A", "- 时间：2026-12-07T00:00:00Z", "加入内容",
+    "## 子任务发言：【Alpha】", "- 成员 ID：A", "正在验证边界。",
+    "## 主任务发言：第 1 轮", "主任务原文。", "## 补充需求", "用户原文。",
+  ].join("\n"));
+  const first = buildLoopGroupChatPanelContentPatch(state, 1).timelineHtml;
+  const disclosures = first.match(/<details[^]*?<\/details>/gu) ?? [];
+  assert.equal(disclosures.length, 2);
+  assert.match(disclosures[0], />已加入群聊<\/summary>/u);
+  assert.match(disclosures[1], />发言内容<\/summary>/u);
+  assert.doesNotMatch(first, /data-completion-disclosure=|<details[^>]*\sopen(?:[\s=>])/u);
+  assert.match(first, /datetime="2026-12-07T00:00:00Z"/u);
+  for (const article of first.match(/<article[^]*?<\/article>/gu) ?? []) {
+    if (/thinking|message main-turn|message user-message/u.test(article)) assert.doesNotMatch(article, /<details/u);
+  }
+  assert.match(first, /data-thinking-kind="subtask"/u);
+  state.chatMarkdown += "\n\n## 主任务发言：第 2 轮\n继续处理。";
+  const next = buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml;
+  const ids = (value: string) => value.match(/data-subtask-disclosure="[^"]+"/gu);
+  assert.deepEqual(ids(next), ids(first));
 });
 
 test("Loop+ completion replaces only the completed member's earlier dispatch bubbles", () => {
@@ -856,12 +897,19 @@ test("renders stopped and resumed Loop+ snapshots in the group chat", () => {
   dispatchAndFinish(scheduler, "A", "a-1");
   dispatchAndFinish(scheduler, "B", "b-1");
   assert.equal(scheduler.stopParent().reason, "stopped");
-  const stoppedPage = html(build(scheduler.snapshot(), { status: "stopped", userStopSource: "group-chat" }));
+  const stoppedState = build(scheduler.snapshot(), { status: "stopped", userStopSource: "group-chat" });
+  stoppedState.task.canSupplement = true;
+  const stoppedPage = html(stoppedState);
   assert.match(stoppedPage, /data-loop-plus-status="stopped"/u);
   assert.match(stoppedPage, /用户已中止主任务。待验收项已保留/u);
   assertLoopPlusDetailCardsHidden(stoppedPage);
   assert.equal((stoppedPage.match(/<div class="member-meta"[^>]*>(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/gu) ?? []).length, 2);
   assert.doesNotMatch(stoppedPage, /验收已暂停|member-status-reviewing">验收中|验收中（|思考中/u);
+  const actionBar = stoppedPage.match(/<div class="actions" id="panelActions">([\s\S]*?)<\/div>\s*<\/header>/u)?.[1] ?? "";
+  const actions = Array.from(actionBar.matchAll(/data-action="([^"]+)"/gu), match => match[1]);
+  assert.doesNotMatch(actionBar, /data-action="(?:askMainModel|supplementTask)"/u);
+  assert.match(actionBar, /data-action="newTaskContinue"[^>]*>新任务继续<\/button>/u);
+  assert.equal(actions.at(-1), "newTaskContinue");
   assert.match(stoppedPage, /<button[^>]*data-action="continueTask"/u);
   assert.doesNotMatch(stoppedPage, /<button[^>]*data-action="stopTask"/u);
 
@@ -909,7 +957,7 @@ test("shows parallel acceptance in the active Loop+ review status and summary", 
 
   assert.equal(state.loopPlus?.ok && state.loopPlus.parallelReviewPhase, "running");
   assert.match(page, /data-loop-plus-field="activity"[^]*?并行验收/u);
-  assert.match(page, /data-loop-plus-count="reviewing">并行验收 1/u);
+  assert.match(page, /data-loop-plus-count="parallel_reviewing">并行验收 1/u);
   assert.match(page, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta"[^>]*><span class="member-status-reviewing">并行验收<\/span><\/div>/u);
 });
 
@@ -927,7 +975,7 @@ test("shows all three subtask deliveries in one parallel reviewer batch as activ
   assert.deepEqual(state.loopPlus?.ok && state.loopPlus.activeReviewEventIds, frozenEventIds);
   assert.match(page, /并行验收（子任务 1：Alpha、子任务 2：Bravo、子任务 3：Charlie）。/u);
   assert.equal((page.match(/<span class="member-status-reviewing">并行验收<\/span>/gu) ?? []).length, 3);
-  assert.equal(countValue(page, "reviewing"), "3");
+  assert.equal(countValue(page, "parallel_reviewing"), "3");
   assert.equal(countValue(page, "queue"), "0");
 });
 
@@ -936,15 +984,56 @@ test("activity, summary and members distinguish verified receipt handoff from fa
   dispatchAndFinish(scheduler, "B", "b-1");
   const state = buildWithChat(scheduler.snapshot(), { status: "running" }, "# Loop+ 群聊\n");
   assert.ok(state.loopPlus?.ok);
-  for (const [phase, label] of [
-    ["verifying", "并行验收"],
-    ["main-verdict", "补充需求"], ["fallback", "验收中"],
+  for (const [phase, parentLabel, childLabel, countKey] of [
+    ["verifying", "并行验收", "并行验收", "parallel_reviewing"],
+    ["main-verdict", "补充需求", "并行验收", "parallel_reviewing"],
+    ["fallback", "验收中", "验收中", "reviewing"],
   ] as const) {
     state.loopPlus.parallelReviewPhase = phase;
-    const page = html(state);
-    assert.ok(page.includes(`class="meta-value">${label}（子任务 2：Bravo）。`));
-    assert.ok(page.includes(`data-loop-plus-count="reviewing">${label} 1`));
-    assert.ok(page.includes(`class="member-status-reviewing">${label}</span>`));
+    for (const page of [html(state), buildLoopGroupChatPanelContentPatch(state, 2).taskPanelHtml]) {
+      assert.ok(page.includes(`class="meta-value">${parentLabel}（子任务 2：Bravo）。`));
+      assert.ok(page.includes(`data-loop-plus-count="${countKey}">${childLabel} 1`));
+      assert.doesNotMatch(page, /data-loop-plus-count="[^"]+">补充需求/u);
+    }
+    const roster = buildLoopGroupChatPanelContentPatch(state, 2).rosterPanelHtml;
+    assert.match(roster, new RegExp(`<div class="member-name">子任务 2：Bravo</div>\\s*<div class="member-meta"[^>]*><span class="member-status-reviewing">${childLabel}</span>`));
+  }
+});
+
+test("child review labels and counts follow each active event's source through receipt and fallback phases", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  for (const id of ["A", "B", "C", "D"]) dispatchAndFinish(scheduler, id, `${id}-1`);
+  scheduler.dispatch([spec("E", "E-1"), spec("F", "F-1")]);
+  const snapshot = scheduler.snapshot();
+  const ids = [snapshot.currentReview, ...snapshot.reviewQueue].flatMap((item) => item ? [item.eventId] : []);
+  const state = buildWithChat(snapshot, {
+    subTasks: ["A", "B", "C", "D", "E", "F"].map((id) => ({ id, title: id, status: "completed" })),
+  }, "# Loop+ 群聊\n", ids.slice(0, 3));
+  assert.ok(state.loopPlus?.ok);
+  state.loopPlus.parallelReviewProgress = {
+    deliveries: 4, slots: 2, started: 2, startedEventIds: [ids[0], ids[1], ids[3]],
+    fallback: [{ eventIds: [ids[1]], reason: "timeout" }],
+  };
+  // Old roster rows must not add another delivery to the current counts.
+  state.rounds.unshift({ ...state.rounds[0], participants: [{ id: "A", role: "subtask", title: "old A", status: "running" }] });
+  for (const [phase, parentLabel] of [["verifying", "并行验收"], ["main-verdict", "补充需求"], ["fallback", "验收中"]] as const) {
+    state.loopPlus.parallelReviewPhase = phase;
+    const expected = [phase === "fallback" ? "验收中" : "并行验收", "验收中", "验收中", "待验收", "运行中", "待启动"];
+    const patch = buildLoopGroupChatPanelContentPatch(state, 2);
+    for (const page of [html(state), patch.taskPanelHtml]) {
+      assert.ok(page.includes(`class="meta-value">${parentLabel}（`));
+      assert.equal(countValue(page, "reviewing"), phase === "fallback" ? "3" : "2");
+      if (phase !== "fallback") assert.equal(countValue(page, "parallel_reviewing"), "1");
+      assert.equal(countValue(page, "queue"), "1");
+      assert.equal(countValue(page, "running"), "1");
+      assert.equal(countValue(page, "pending"), "1");
+      assert.doesNotMatch(page, /data-loop-plus-count="[^"]+">补充需求/u);
+    }
+    for (const roster of [html(state), patch.rosterPanelHtml]) {
+      expected.forEach((label, index) => {
+        assert.match(roster, new RegExp(`子任务 ${index + 1}：${"ABCDEF"[index]}</div>\\s*<div class="member-meta"[^>]*><span class="member-status-[^"]+">${label}</span>`));
+      });
+    }
   }
 });
 
@@ -977,7 +1066,7 @@ test("only started reviewer deliveries are counted when a running batch has gaps
   const page = html(state);
 
   assert.deepEqual(state.loopPlus?.ok && state.loopPlus.activeReviewEventIds, [ids[2]]);
-  assert.equal(countValue(page, "reviewing"), "1");
+  assert.equal(countValue(page, "parallel_reviewing"), "1");
   assert.equal(countValue(page, "queue"), "2");
   assert.match(page, /并行验收（子任务 3：Charlie）。/u);
   assert.doesNotMatch(page, /并行验收（子任务 1：Alpha/u);
@@ -1084,7 +1173,7 @@ test("reports whether the parallel-review status reached the group-chat Webview"
       && (message as { type?: unknown }).type === "loopGroupChatChat:contentPatch"
     ));
     assert.ok(contentPatch, "Webview should receive a content patch after DOM readiness");
-    assert.match(contentPatch.taskPanelHtml, /data-loop-plus-count="reviewing">并行验收 1<\/span>/u);
+    assert.match(contentPatch.taskPanelHtml, /data-loop-plus-count="parallel_reviewing">并行验收 1<\/span>/u);
   } finally {
     vscode.window.createWebviewPanel = previousCreate;
   }
@@ -1530,6 +1619,7 @@ test("labels historical acceptance results by exact attempt attribution from the
   const results = articles.filter((article) => article[1]?.includes("acceptance-result"));
   assert.deepEqual(results.map((article) => article[2]), ["并行验收", "主任务", "并行验收", "主任务", "主任务"]);
   assert.match(html(state), /<details class="acceptance-disclosure"/u);
+  assert.match(html(state), /<button class="disclosure-collapse" type="button" data-action="collapseDisclosure" aria-label="收起此消息"/u);
   assert.match(html(state), /acceptance-anchor" id="loop-plus-acceptance-/u);
 });
 
@@ -1679,4 +1769,20 @@ test("counts a reprompted repair only while that replacement is running", () => 
   }));
   assert.equal(countValue(ordinaryPage, "repairing"), "0");
   assert.match(ordinaryPage, /class="member-status-running">运行中<\/span>/u);
+});
+
+
+test("Loop+ shares the native task dispatch limit and authoritative inherited value", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 4 });
+  for (const effective of [1, 12, 30]) {
+    const state = { ...build(scheduler.snapshot()), dispatchLimit: { effective, overridden: effective !== 12 } };
+    const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+    const patch = buildLoopGroupChatPanelContentPatch(state, 2);
+    for (const source of [html, patch.rosterPanelHtml]) {
+      assert.match(source, new RegExp(`type="range" min="1" max="30" step="1"[^>]*value="${effective}"`));
+      assert.match(source, /aria-label="任务派发上限"/u);
+      assert.match(source, effective === 12 ? /继承全局设置/u : /当前任务设置/u);
+      assert.ok(source.indexOf('class="member-name"') < source.indexOf('class="dispatch-limit-control"'));
+    }
+  }
 });

@@ -94,6 +94,8 @@ export type LoopPlusRuntimeAdapterDeps = {
   getOpenTabCount?: () => number;
   hasActiveSubtasks?: (taskId: string) => boolean;
   hasActiveSubtask?: LoopPlusOrchestrationDeps["hasActiveSubtask"];
+  hasRunningSubtaskTab?: LoopPlusOrchestrationDeps["hasRunningSubtaskTab"];
+  deliverOrphanNotice?: LoopPlusOrchestrationDeps["deliverOrphanNotice"];
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
   /** Host-only authority check immediately before a user Loop+ root is created. */
   assertNewTaskModeAvailable: () => void;
@@ -1281,6 +1283,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         getOpenTabCount: deps.getOpenTabCount,
         hasActiveSubtasks: deps.hasActiveSubtasks,
         hasActiveSubtask: deps.hasActiveSubtask,
+        hasRunningSubtaskTab: deps.hasRunningSubtaskTab,
+        deliverOrphanNotice: deps.deliverOrphanNotice,
         readTask: deps.readTask,
         activeWorkspaceKey: deps.activeWorkspaceKey,
         readMainRecoveryTask: deps.readMainRecoveryTask,
@@ -1456,6 +1460,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       firstMainExecution,
       schedulingMode: options.schedulingMode,
       sessionId: targetSessionId,
+      newTaskExecutionSnapshot: options.newTaskExecutionSnapshot,
     });
     if (options.onResumeSupplementCommitted && (!result.resumeSupplementCommitted || result.taskId !== resumeTaskId)) {
       throw new Error("leader-supplement-delivery-failed");

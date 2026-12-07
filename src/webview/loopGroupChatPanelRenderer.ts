@@ -9,6 +9,8 @@ const STRINGS = {
     continueTask: "继续执行",
     continueTaskTitle: "让主任务判断是否继续执行",
     continueTaskStarting: "正在启动续跑",
+    newTaskContinue: "新任务继续",
+    newTaskContinueTitle: "新建任务并接续当前任务继续完成",
     supplementTask: "补充需求",
     supplementTaskTitle: "向当前 Loop 任务补充需求",
     askMainModel: "我要提问",

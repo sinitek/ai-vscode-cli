@@ -15,7 +15,7 @@ function input(count = 1, controller = new AbortController()): CloneReviewReques
     route: { cli: "codex", model: "model", thinking: "high", configId: "1".repeat(64), mainSessionId: "main" },
     events,
     snapshot: { id: "snapshot", materials: events.map((event) => ({ event, criteria: [{ id: "c", text: "Check" }],
-      evidence: [{ id: "log", kind: "test", text: "Frozen result" }] })) },
+      evidence: [{ id: "log", kind: "test", text: `Reviewer material ${event.eventId}` }] })) },
     signal: controller.signal,
   };
 }
@@ -119,6 +119,37 @@ test("balances up to nine events across three sessions and returns FIFO findings
       && checks[0].evidenceIds[0] === "log" && parentTaskId === "parent"
       && reviewRunId === "run" && snapshotId === "snapshot"));
   }
+});
+
+test("reviewer transport keeps its full assigned prompt while tab metadata omits it", async () => {
+  const started: CloneReviewTabRun[] = [];
+  const sentPrompts = new Map<string, string>();
+  let index = 0;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
+    onReviewerStarted(run) { started.push(run); },
+    transport: { async openVerifiedSession(route) {
+      const sessionId = `reviewer-${++index}`;
+      return session(route, sessionId, { async *finalResponse(prompt) {
+        sentPrompts.set(sessionId, prompt);
+        yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
+      } });
+    } },
+  });
+
+  assert.equal((await runner.run(input(4))).kind, "reviewed");
+  assert.equal(started.length, 3);
+  for (const reviewer of started) {
+    const sentPrompt = sentPrompts.get(reviewer.sessionId)!;
+    for (const event of reviewer.events) assert.ok(sentPrompt.includes(`Reviewer material ${event.eventId}`));
+    assert.equal("initialPrompt" in reviewer, false);
+    assert.deepEqual(Object.keys(reviewer).sort(), ["events", "route", "sessionId", "stop", "taskId"]);
+    for (const event of reviewer.events) assert.ok(sentPrompt.includes(`"eventId":"${event.eventId}"`));
+    for (const other of started.filter(item => item.sessionId !== reviewer.sessionId).flatMap(item => item.events)) {
+      assert.ok(!sentPrompt.includes(`"eventId":"${other.eventId}"`));
+      assert.ok(!sentPrompt.includes(`Reviewer material ${other.eventId}`));
+    }
+  }
+  assert.equal(sentPrompts.size, 3);
 });
 
 test("rejects a ten-event clone request before opening any session", async () => {

@@ -134,6 +134,9 @@ export type LoopSubtaskRepairSource = {
 };
 
 export type LoopSubtaskRecord = {
+  /** Unique current classic Loop invocation identity; absent on legacy records. */
+  classicAttemptId?: string;
+  classicAttemptPhase?: "launching" | "running" | "finishing";
   launchReservation?: { attemptId: string; state: "waiting" | "claimed" };
   dependsOn?: string[];
   repairSource?: LoopSubtaskRepairSource;
@@ -208,6 +211,7 @@ export type LoopMainDecision = {
   clarification?: OrchestratorClarification;
   parallelReason?: string;
   estimatedRemainingRounds?: number;
+  blockedSubtaskActions?: Array<{ subtaskId: string; action: "complete" | "continue" | "skip"; evidence?: string }>;
 };
 
 export type LoopRoundRecord = {
@@ -234,6 +238,8 @@ export type LoopTaskRecord = {
   rootPrompt: string;
   taskKind?: LoopTaskKind;
   schedulingMode?: LoopSchedulingMode;
+  /** 当前父任务的派发/生产并发覆盖，1–30；缺省继承当前全局设置。 */
+  dispatchLimit?: number;
   loopPlus?: unknown;
   loopPlusAttemptCompletionReceipts?: LoopPlusAttemptCompletionReceipt[];
   department?: unknown;
@@ -282,6 +288,7 @@ export type LoopTaskRecord = {
   mainAiLastFailureMessage?: string;
   mainAiLastFailureCode?: string | null;
   supplementalRequirements?: string[];
+  loopOrphanNotices?: import("./loopOrphanNotice").LoopOrphanNotice[];
   pendingClarification?: OrchestratorClarification;
   clarificationCount?: number;
   modelRouting?: LoopTaskModelRouting;

@@ -11,6 +11,7 @@ import { resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { createProcessTerminationController } from "../cli/processTermination";
 import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
+import { dispatchAcpInbound } from "./acpInboundDispatcher";
 import { AcpRequestBroker } from "./acpRequestBroker";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import {
@@ -532,42 +533,18 @@ export class DshInteractiveRunner {
     if (!this.reader) {
       return;
     }
-    try {
-      for await (const line of this.reader.lines) {
-        if (this.closed) {
-          break;
-        }
-        const parsed = parseDshJsonRpcLine(line);
-        if (!parsed.ok) {
-          if (parsed.reason === "invalid") {
-            this.fail(new DshProtocolError(`DSH protocol frame invalid: ${parsed.error}`, "protocol"));
-          }
-          continue;
-        }
-        this.handleMessage(parsed.message);
-      }
-      if (!this.closed) {
-        this.fail(new DshProtocolError("DSH stdout ended", "exited"));
-      }
-    } catch (error) {
-      if (!this.closed) {
-        this.fail(error instanceof Error ? error : new Error(String(error)));
-      }
-    }
-  }
-
-  private handleMessage(message: DshJsonRpcMessage): void {
-    if (message.id !== undefined && message.id !== null && (message.result !== undefined || message.error !== undefined)) {
-      this.requestBroker.consumeResponse(message, formatDshRpcError);
-      return;
-    }
-    if (message.id !== undefined && message.id !== null && message.method) {
-      void this.answerServerRequest(message);
-      return;
-    }
-    if (message.method === "session/update") {
-      this.handleSessionUpdate(message);
-    }
+    await dispatchAcpInbound({
+      lines: this.reader.lines,
+      parseLine: parseDshJsonRpcLine,
+      requestBroker: this.requestBroker,
+      formatRpcError: formatDshRpcError,
+      isClosed: () => this.closed,
+      onInvalidFrame: (error) => this.fail(new DshProtocolError(`DSH protocol frame invalid: ${error}`, "protocol")),
+      onReadError: (error) => this.fail(error),
+      onUnexpectedEof: () => this.fail(new DshProtocolError("DSH stdout ended", "exited")),
+      onServerRequest: (message) => this.answerServerRequest(message),
+      onSessionUpdate: (message) => this.handleSessionUpdate(message),
+    });
   }
 
   private handleSessionUpdate(message: DshJsonRpcMessage): void {

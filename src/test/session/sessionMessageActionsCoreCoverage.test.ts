@@ -337,22 +337,15 @@ test("persists the Loop+ dispatch subtask maximum as a global setting", async ()
   assert.equal(calls.postPanelState, 3);
 });
 
-test("workspace dispatch limit saves and clears independently of global settings", async () => {
+test("retired workspace dispatch messages cannot write settings", async () => {
   const { deps, calls, state } = createSettingHarness();
   state.workspaceSettings.workspaceMemoryEnabled = true;
   for (const value of ["8.9", 0, 99, "invalid", true, null, 4, "  "]) {
     await handleUpdateSettingMessage({ type: "updateSetting", key: "workspaceLoopPlusDecisionSubtaskMax", value }, deps);
   }
-  assert.deepEqual(calls.savedSettings, [
-    { workspaceMemoryEnabled: true, loopPlusDecisionSubtaskMax: 8 },
-    { workspaceMemoryEnabled: true, loopPlusDecisionSubtaskMax: 1 },
-    { workspaceMemoryEnabled: true, loopPlusDecisionSubtaskMax: 20 },
-    { workspaceMemoryEnabled: true },
-    { workspaceMemoryEnabled: true, loopPlusDecisionSubtaskMax: 4 },
-    { workspaceMemoryEnabled: true },
-  ]);
+  assert.deepEqual(calls.savedSettings, []);
   assert.deepEqual(calls.toolSettings, []);
-  assert.equal(calls.postPanelState, 8);
+  assert.equal(calls.postPanelState, 0);
   state.workspaceSettings.loopPlusDecisionSubtaskMax = 2;
   await handleUpdateSettingMessage({ type: "updateSetting", key: "loopPlusDecisionSubtaskMax", value: 9 }, deps);
   assert.equal(state.workspaceSettings.loopPlusDecisionSubtaskMax, 2);

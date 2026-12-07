@@ -10,7 +10,7 @@ import { readLoopBlockedDecisionFields } from "./loopBlocker";
 import { parseOrchestratorClarification } from "./orchestratorClarification";
 import { extractJsonObjectTexts } from "./shared/jsonObjectText";
 
-export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean };
+export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[] };
 export type LoopMainDecisionValidation = {
   decision: LoopMainDecision | null;
   diagnostics: string[];
@@ -100,6 +100,18 @@ function validateLoopMainDecisionValue(
       ? { progressEstimate: raw.progressEstimate as NonNullable<LoopMainDecision["progressEstimate"]> } : {}),
     ...(batchDelivery !== undefined ? { batchDelivery: batchDelivery as LoopMainDecision["batchDelivery"] } : {}),
   };
+  const blockedSubtaskActions = readBlockedSubtaskActions(raw.blockedSubtaskActions, options);
+  if (typeof blockedSubtaskActions === "string") return invalid("blockedSubtaskActions", blockedSubtaskActions);
+  if (status === "waiting") {
+    const missing = options?.resumableSubtaskIds?.filter(id => !blockedSubtaskActions?.some(action => action.subtaskId === id));
+    if (missing?.length) return invalid("blockedSubtaskActions", `子任务 ${missing.join("、")} 已退出，等待前请逐项处置；未完成的工作用 continue 沿原 ID 续跑。`);
+  }
+  if (status === "completed" && blockedSubtaskActions?.some(action => action.action !== "complete")) {
+    return invalid("blockedSubtaskActions", "skip 或 continue 不能宣称整体完成。");
+  }
+  if (status === "completed" && options?.blockedSubtaskIds?.some(id => !blockedSubtaskActions?.some(action => action.subtaskId === id && action.action === "complete"))) {
+    return invalid("blockedSubtaskActions", "完成前必须逐项依据成功证据 complete 所有 blocked 子任务。");
+  }
   const finalSummary = trimmed(raw.finalSummary);
   if (status === "completed") {
     if (!finalSummary) return invalid("finalSummary", "完成决策必须提供非空总结。");
@@ -113,22 +125,44 @@ function validateLoopMainDecisionValue(
       ...(answerConclusion ? { answerConclusion } : {}),
       ...(requirementCoverage.length ? { requirementCoverage } : {}),
       ...(roundSummaries ? { roundSummaries } : {}),
-      ...(acceptance ? { acceptance } : {}),
+      ...(acceptance ? { acceptance } : {}), ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}),
     });
   }
-  if (status === "blocked") return valid({ status, ...progress, ...blocker, estimatedRemainingRounds });
+  if (status === "blocked") return valid({ status, ...progress, ...blocker, estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
   const summary = finalSummary ? { finalSummary } : {};
-  if (status === "waiting") return valid({ status, ...progress, ...summary, estimatedRemainingRounds });
+  if (status === "waiting") return valid({ status, ...progress, ...summary, estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
   if (status === "clarify") {
     const clarification = parseOrchestratorClarification(raw, "loop-clarify-decision");
-    return clarification ? valid({ status, ...progress, ...summary, clarification, estimatedRemainingRounds })
+    return clarification ? valid({ status, ...progress, ...summary, clarification, estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) })
       : invalid("clarification.formFields", "表单必须包含 1 至 8 个有效字段，选择题须提供选项。");
   }
   const subtasks = readSubtasks(raw, options);
   if (typeof subtasks === "string") return { decision: null, diagnostics: [subtasks] };
   const acceptance = normalizeLoopAcceptance(raw.acceptance);
   return valid({ status, ...progress, ...(acceptance ? { acceptance } : {}),
-    subtask: subtasks[0], subtasks, parallelReason: trimmed(raw.parallelReason), estimatedRemainingRounds });
+    subtask: subtasks[0], subtasks, parallelReason: trimmed(raw.parallelReason), estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
+}
+
+function readBlockedSubtaskActions(value: unknown, options?: LoopMainDecisionParseOptions): NonNullable<LoopMainDecision["blockedSubtaskActions"]> | string | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return "必须是动作数组。";
+  const seen = new Set<string>();
+  const known = new Set(options?.blockedSubtaskIds ?? []);
+  const actions: NonNullable<LoopMainDecision["blockedSubtaskActions"]> = [];
+  for (const [index, raw] of value.entries()) {
+    if (!isRecord(raw)) return `[${index}] 必须是对象。`;
+    const subtaskId = trimmed(raw.subtaskId);
+    const action = raw.action;
+    if (!subtaskId || (options?.blockedSubtaskIds && !known.has(subtaskId))) return `[${index}] 子任务 ID 未知或当前不可处置。`;
+    if (seen.has(subtaskId)) return `[${index}] 同一子任务不能重复处置。`;
+    if (action !== "complete" && action !== "continue" && action !== "skip") return `[${index}] action 必须为 complete、continue 或 skip。`;
+    const evidence = trimmed(raw.evidence);
+    if (action === "complete" && !evidence) return `[${index}] complete 必须提供汇报或产物证据说明。`;
+    if (action === "skip" && !evidence) return `[${index}] skip 必须说明跳过理由。`;
+    seen.add(subtaskId);
+    actions.push({ subtaskId, action, ...(evidence ? { evidence } : {}) });
+  }
+  return actions;
 }
 
 export function normalizeLoopMainDecision(value: unknown, options?: LoopMainDecisionParseOptions): LoopMainDecision | null {

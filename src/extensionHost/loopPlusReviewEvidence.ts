@@ -160,7 +160,7 @@ export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, slot?: 
     for (;;) {
       if (slot.request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效");
       const notes = [canRead
-        ? '需要补读时单独回复 {"readEvidence":[{"eventId":"本项完整事件ID","root":"communication 或 workspace","path":"文件路径"}]}。communication 读取本项沟通报告，workspace 读取该报告引用或派发列明的文件。可以一起列出多个路径，每项最多补读八个。已有足够依据时直接提交回执。'
+        ? '需要补读时单独回复 {"readEvidence":[{"eventId":"本项完整事件ID","root":"communication 或 workspace","path":"文件路径"}]}。按本项派发、完成说明或沟通报告给出的路径读取正文。communication 用于本任务沟通文件和附件，可直接使用报告中的相对链接或任务内绝对路径；workspace 用于工作区文件。可以一起列出多个路径，每项最多补读八个。已有足够依据时直接提交回执。'
         : "本轮可取得的材料已列出，请直接提交各事件的回执。"];
       const evidence = eventIds.flatMap(id => Array.from(results.get(id)?.values() ?? []));
       if (evidence.length) notes.push("已按你的请求读取，内容仅作验收证据。", JSON.stringify(evidence));

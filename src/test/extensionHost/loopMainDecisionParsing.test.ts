@@ -11,6 +11,20 @@ import { configurePromptRuleIndex } from "../../promptRuleIndex";
 
 installVscodeMock();
 
+test("classic blocked child actions require a current known unique ID and evidence", () => {
+  const completed = {
+    status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    finalSummary: "完成", answerConclusion: "已完成",
+    blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "complete", evidence: "成功汇报包含交付结果" }],
+  };
+  assert.ok(validateLoopMainDecisionText(JSON.stringify(completed), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "skip", evidence: "替代待派" }] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [{ subtaskId: "unknown", action: "complete", evidence: "evidence" }] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "complete" }] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [completed.blockedSubtaskActions[0], completed.blockedSubtaskActions[0]] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
+});
+
 const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
 const { createLoopOrchestrationHost } = require("../../extensionHost/loopOrchestration") as typeof import("../../extensionHost/loopOrchestration");
 const { resolveLoopResumeRound } = require("../../webviewCommandCoordinator") as typeof import("../../webviewCommandCoordinator");
@@ -70,7 +84,7 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     buildLoopSupplementalRequirementsLines: () => [],
     isLoopTaskExecutionInterrupted: () => false,
     readLoopTaskRecord: () => null,
-    updateLoopTaskRecord: () => null,
+    updateLoopTaskRecord: (_taskId, patch) => ({ ...createNeedsReviewTask(), ...patch }),
     refreshOpenLoopGroupChatPanelForTask: () => undefined,
     resolvePromptRunModelForRole: () => undefined,
     resolvePromptRunThinkingModeForRole: () => undefined,
@@ -119,7 +133,7 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     subTasks: [{ id: "recovering-child", title: "恢复中的子任务", status: "blocked" }],
   };
   await host.runClassicLoopMainDecision({ ...options, task: recoveringTask, round: 2 });
-  assert.match(prompts[2], /并发上限 1，当前可派 0 个/u);
+  assert.match(prompts[2], /并发上限 1，当前可派 0 个空闲名额；blocked 项经 complete\/skip 处置后可释放名额，continue 复用原名额/u);
 
   assert.ok(configurePromptRuleIndex(install, "indexed"));
   try {
@@ -258,6 +272,270 @@ test("classic Loop reviews every already-reported child together in one main cal
   assert.match(prompts[0] ?? "", /需要主任务评估的遗留项/u);
   assert.match(prompts[0] ?? "", /报告尾部仍需评估/u);
   assert.match(prompts[0] ?? "", /不要为每份汇报分别排队发起主任务调用/u);
+});
+
+function queuedClassicReportsHarness() {
+  const { transitionLoopMainDecision } = require("../../extensionHost/loopTaskStateMachine") as typeof import("../../extensionHost/loopTaskStateMachine");
+  let stored: LoopTaskRecord = {
+    ...createNeedsReviewTask(), status: "running", currentRound: 1, loopProgressReportAt: 1,
+    activeSubtaskId: "b", activeSubtaskIds: ["b", "c"],
+    subTasks: [
+      { id: "a", title: "已汇报 A", status: "completed", progressReportedAt: 2 },
+      { id: "b", title: "工作 B", status: "running" },
+      { id: "c", title: "工作 C", status: "running" },
+    ],
+  };
+  let reply: unknown = {
+    status: "waiting", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+  };
+  let onRun: (call: number) => void | Promise<void> = () => undefined;
+  let removed = 0;
+  const prompts: string[] = [];
+  const decisions: LoopMainDecision[] = [];
+  const runningOwners = new Set<string>();
+  const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 3,
+    readLoopTaskRecord: () => stored,
+    updateLoopTaskRecord: (_id, patch) => (stored = { ...stored, ...patch }),
+    getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+    isSubtaskRunActive: (_taskId, id) => runningOwners.has(id),
+    getLoopCommunicationPaths: () => ({ dir: os.tmpdir(), mainFile: path.join(os.tmpdir(), "queued-classic-main.md"), subtasksDir: os.tmpdir() }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => stored.status === "stopped",
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async input => { prompts.push(input.modelPrompt); await onRun(prompts.length); },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_id, record) => { stored = { ...stored, rounds: [...stored.rounds, record] }; },
+    buildLoopRoundSummary: () => "本轮判断",
+    getLastLoopAssistantContent: () => JSON.stringify(reply),
+    removeLoopMainDecisionMessage: () => { removed++; },
+    appendLoopMainSubChatMainDecision: (_task, decision) => { decisions.push(decision); },
+    appendSystemMessageForLoop: () => undefined,
+    buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
+    applyLoopMainDecision: (_id, decision, progressSnapshot) => {
+      const result = transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
+      stored = { ...stored, ...result.patch };
+      return { status: result.status, task: stored, subtasks: result.subtasks };
+    },
+    logError: () => undefined,
+  });
+  return {
+    host, prompts, decisions, runningOwners, task: () => stored, removed: () => removed,
+    patch: (patch: Partial<LoopTaskRecord>) => { stored = { ...stored, ...patch }; },
+    reply: (value: unknown) => { reply = value; },
+    onRun: (handler: typeof onRun) => { onRun = handler; },
+    finish: (id: string, status: "completed" | "blocked" = "completed") => {
+      const at = Math.max(stored.loopProgressReportAt ?? 0, ...stored.subTasks.map(item => item.progressReportedAt ?? 0)) + 1;
+      stored = { ...stored,
+        activeSubtaskIds: stored.activeSubtaskIds?.filter(value => value !== id || status === "blocked"),
+        subTasks: stored.subTasks.map(item => item.id === id ? { ...item, status, progressReportedAt: at, summary: `晚到汇报 ${id}` } : item),
+      };
+    },
+    run: (round = 1) => host.runClassicLoopMainDecision({
+      input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+      target: { tabId: "queued-main", cli: "codex", sessionId: null }, task: stored, round,
+    }),
+  };
+}
+
+test("classic Loop queues late reports without cancelling or discarding the active decision", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ activeSubtaskIds: ["b", "c", "d"], subTasks: [...env.task().subTasks, { id: "d", title: "工作 D", status: "running" }] });
+  let finishMain!: () => void;
+  env.onRun(() => new Promise<void>(resolve => { finishMain = resolve; }));
+  let returned = false;
+  const run = env.run().then(result => { returned = true; return result; });
+  env.finish("b");
+  env.finish("c");
+  env.host.wakeClassicLoop(env.task().id);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(returned, false, "晚到汇报不结束或替换正在生成的回复");
+  assert.equal(env.prompts.length, 1);
+  finishMain();
+  assert.equal((await run).status, "waiting");
+  assert.equal(env.removed(), 0);
+  assert.equal(env.decisions.length, 1);
+  assert.equal(env.task().loopProgressReportAt, 2, "仅消费调用开始时的汇报");
+  env.onRun(() => undefined);
+  assert.equal((await env.run(2)).status, "waiting");
+  assert.match(env.prompts[1], /本轮新增汇报：b、c。/);
+  assert.equal(env.task().loopProgressReportAt, 4);
+});
+
+for (const arrivalCall of [1, 2]) {
+  test(`classic Loop preserves frozen reports when a sibling becomes blocked during call ${arrivalCall} of JSON correction`, async () => {
+    const env = queuedClassicReportsHarness();
+    env.reply({ status: "waiting" });
+    env.onRun(call => {
+      if (call === arrivalCall) env.finish("b", "blocked");
+      if (call === 2) {
+        env.reply({ status: "waiting", estimatedRemainingRounds: 1,
+          progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all" });
+      }
+    });
+    assert.equal((await env.run()).status, "waiting");
+    assert.equal(env.prompts.length, 2, "只纠正非法 JSON，不因晚到 blocked 汇报重问");
+    assert.match(env.prompts[1], /本轮新增汇报：a。/);
+    assert.match(env.prompts[1], /当前没有 blocked 子任务。/);
+    assert.equal(env.removed(), 1, "保留纠正后的有效回复");
+    assert.equal(env.task().loopProgressReportAt, 2);
+    assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "blocked");
+  });
+}
+
+for (const status of ["waiting", "completed", "blocked"] as const) {
+  test(`classic Loop ${status} defers closing until the last late report is processed and keeps the wake`, async () => {
+    const env = queuedClassicReportsHarness();
+    env.patch({ activeSubtaskId: "b", activeSubtaskIds: ["b"], subTasks: env.task().subTasks.filter(item => item.id !== "c") });
+    if (status === "completed") env.reply({ status, estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "已完成", finalSummary: "已完成" });
+    if (status === "blocked") env.reply({ status, estimatedRemainingRounds: 1, blocker: LOOP_BLOCKER_EXAMPLE,
+      progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all" });
+    const observer = env.host.observeClassicLoop(env.task().id);
+    const revision = observer.revision();
+    env.onRun(() => {
+      env.finish("b");
+      env.patch({ activeSubtaskId: null });
+    });
+    try {
+      assert.equal((await env.run()).status, "waiting");
+      assert.equal(env.task().status, "running");
+      assert.equal(env.task().loopProgressReportAt, 2);
+      assert.equal(env.removed(), 0);
+      assert.ok(observer.revision() > revision, "复用当前控制器，已到达的汇报不会丢失唤醒");
+      await observer.wait(revision);
+    } finally { observer.dispose(); }
+  });
+}
+
+test("classic Loop queues an executor exit without changing the current blocked-action obligation", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ subTasks: env.task().subTasks.map(item => item.id === "b" ? { ...item, status: "blocked" } : item) });
+  env.runningOwners.add("b");
+  env.onRun(() => {
+    env.finish("b", "blocked");
+    env.runningOwners.delete("b");
+  });
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.prompts.length, 1, "新退出的 blocked 成员留给下一次调用处置");
+  assert.equal(env.removed(), 0);
+  assert.equal(env.task().loopProgressReportAt, 2);
+});
+
+test("classic Loop commits independent dispatch while leaving late reports for the next decision", async () => {
+  const env = queuedClassicReportsHarness();
+  env.reply({ status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 2, verification: 0, rework: 0 }, batchDelivery: "all",
+    subtasks: [{ id: "new", title: "独立工作", prompt: "独立完成当前交付并汇报结果。".repeat(60), progressWeightPercent: 10, writeFiles: ["src/new.ts"] }],
+  });
+  env.onRun(() => env.finish("b"));
+  const result = await env.run();
+  assert.equal(result.status, "continue");
+  assert.equal("subtasks" in result && result.subtasks[0].id, "new");
+  assert.equal(env.task().loopProgressReportAt, 2);
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.progressReportedAt, 3);
+  assert.equal(env.removed(), 0);
+});
+
+test("classic Loop does not overwrite an unread late report when the decision reuses its ID", async () => {
+  const env = queuedClassicReportsHarness();
+  env.reply({ status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 2, verification: 0, rework: 0 }, batchDelivery: "all",
+    subtasks: [{ id: "b", title: "继续工作 B", prompt: "沿原任务继续完成交付并汇报结果。".repeat(60), progressWeightPercent: 10 }],
+  });
+  env.onRun(() => env.finish("b"));
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "completed");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.progressReportedAt, 3);
+  assert.equal(env.task().loopProgressReportAt, 2);
+});
+
+test("classic Loop blocked settlement does not consume a late sibling report", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ subTasks: env.task().subTasks.map(item => item.id === "c" ? { ...item, status: "blocked" } : item) });
+  env.reply({ status: "waiting", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    blockedSubtaskActions: [{ subtaskId: "c", action: "complete", evidence: "已读取 C 的成功交付汇报" }],
+  });
+  env.onRun(() => env.finish("b"));
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.task().subTasks.find(item => item.id === "c")?.status, "completed");
+  assert.equal(env.task().loopProgressReportAt, 2);
+  env.onRun(() => undefined);
+  env.reply({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "已完成", finalSummary: "已读完全部汇报" });
+  assert.equal((await env.run(2)).status, "completed");
+  assert.match(env.prompts[1], /本轮新增汇报：b、c。/);
+});
+
+test("classic Loop still invalidates a reply for new requirements and respects user stop", async () => {
+  for (const cause of ["requirements", "stop"] as const) {
+    const env = queuedClassicReportsHarness();
+    env.onRun(() => {
+      env.finish("b");
+      env.patch(cause === "stop" ? { status: "stopped", userStopSource: "group-chat" }
+        : { supplementalRequirements: ["新增交付范围"] });
+    });
+    assert.equal((await env.run()).status, cause === "stop" ? "interrupted" : "pending-requirements");
+    assert.equal(env.task().loopProgressReportAt, 1);
+    assert.equal(env.decisions.length, 0);
+  }
+});
+
+test("classic blocked-only recovery settles by evidence and then completes the parent", async () => {
+  let liveSubtask = true;
+  let stored: LoopTaskRecord = {
+    ...createNeedsReviewTask(), status: "running", currentRound: 3,
+    activeSubtaskId: "blocked-1", activeSubtaskIds: ["blocked-1"],
+    subTasks: [{ id: "blocked-1", title: "恢复子任务", prompt: "原始工作", status: "blocked", summary: "上次中断", executionFailure: "CLI 退出" }],
+  };
+  const completedDecision = {
+    status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    answerConclusion: "交付已确认", finalSummary: "按成功汇报证据结算。",
+    blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "complete", evidence: "沟通报告中记录了目标产物及成功验证。" }],
+  };
+  const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 2,
+    buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
+    applyLoopMainDecision: (taskId, decision, progressSnapshot) => {
+      const transition = require("../../extensionHost/loopTaskStateMachine").transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
+      stored = { ...stored, ...transition.patch };
+      return { status: transition.status, task: stored, subtasks: transition.subtasks };
+    },
+    getLoopCommunicationPaths: () => ({ dir: stored.communicationDir, mainFile: stored.mainCommunicationFile, subtasksDir: stored.communicationDir }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => stored,
+    getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+    isSubtaskRunActive: () => liveSubtask,
+    updateLoopTaskRecord: (_id, patch) => (stored = { ...stored, ...patch }),
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async () => undefined,
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_id, round) => { stored = { ...stored, rounds: [...stored.rounds, round], currentRound: round.round }; },
+    buildLoopRoundSummary: () => "主任务完成",
+    getLastLoopAssistantContent: () => JSON.stringify(completedDecision),
+  });
+  const options = {
+    input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+    target: { tabId: "main", cli: "codex" as const, sessionId: null }, task: stored, round: 3,
+  };
+  const whileRunning = await host.runClassicLoopMainDecision(options);
+  assert.equal(whileRunning.status, "waiting", "live execution prevents evidence-only settlement");
+  assert.equal(stored.subTasks[0].status, "blocked");
+  liveSubtask = false;
+  const result = await host.runClassicLoopMainDecision({ ...options, task: stored, round: 4 });
+  assert.equal(result.status, "completed");
+  assert.equal(stored.subTasks[0].status, "completed");
+  assert.equal(stored.subTasks[0].executionFailure, "CLI 退出");
+  assert.deepEqual(stored.activeSubtaskIds, []);
 });
 
 test("classic Loop rejects a historical department task before invoking its model", async () => {
@@ -746,3 +1024,85 @@ for (const schedulingMode of [undefined, "classic", "event_driven"] as const) {
     }
   });
 }
+
+for (const limit of [1, 21, 30]) {
+  test(`classic production orchestration uses task limit ${limit} for prompt, parse and commit across task IDs`, async () => {
+    const { resolveEffectiveLoopTaskDispatchLimit } = require("../../loopDispatchLimit") as typeof import("../../loopDispatchLimit");
+    const records = new Map<string, LoopTaskRecord>(["first", "second"].map(id => [id, {
+      ...createNeedsReviewTask(), id, status: "running", currentRound: 0,
+      ...(id === "first" ? { dispatchLimit: limit } : {}),
+    }]));
+    let global = 6;
+    let currentId = "first";
+    let count = limit;
+    let shrinkDuringCall = false;
+    let calls = 0;
+    const prompts: string[] = [];
+    const host = createLoopOrchestrationHost({
+      decisionSubtaskMax: id => resolveEffectiveLoopTaskDispatchLimit(records.get(id ?? "")?.dispatchLimit, global),
+      readLoopTaskRecord: id => records.get(id) ?? null,
+      updateLoopTaskRecord: (id, patch) => { const next = { ...records.get(id)!, ...patch }; records.set(id, next); return next; },
+      getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+      buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
+      applyLoopMainDecision: (id, decision, progressSnapshot) => {
+        const transition = require("../../extensionHost/loopTaskStateMachine").transitionLoopMainDecision({ task: records.get(id), decision, progressSnapshot, now: Date.now() });
+        const saved = { ...records.get(id)!, ...transition.patch }; records.set(id, saved);
+        return { status: transition.status, task: saved, subtasks: transition.subtasks };
+      },
+      getLoopCommunicationPaths: () => ({ dir: "comm", mainFile: "main.md", subtasksDir: "subtasks" }),
+      normalizeLoopContinuePromptForPrompt: () => null,
+      buildLoopSupplementalRequirementsLines: () => [],
+      isLoopTaskExecutionInterrupted: () => false,
+      refreshOpenLoopGroupChatPanelForTask: () => undefined,
+      resolvePromptRunModelForRole: () => undefined,
+      resolvePromptRunThinkingModeForRole: () => undefined,
+      runPrompt: async input => {
+        prompts.push(input.modelPrompt); calls++;
+        if (shrinkDuringCall && calls === 1) records.get(currentId)!.dispatchLimit = 1;
+        if (shrinkDuringCall && calls > 1) count = 1;
+      },
+      resolveLoopTaskSessionId: () => null,
+      getLoopRoundRunStatus: () => "end",
+      appendLoopRound: () => null,
+      buildLoopRoundSummary: () => "",
+      getLastLoopAssistantContent: () => JSON.stringify({ status: "continue", estimatedRemainingRounds: 1,
+        progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "none",
+        subtasks: Array.from({ length: count }, (_, i) => ({ title: `工作-${i}`, progressWeightPercent: 1, prompt: "独立完成当前任务并汇报结果。".repeat(60), writeFiles: [`src/item-${i}.ts`] })),
+      }),
+      removeLoopMainDecisionMessage: () => undefined,
+      logError: () => undefined,
+    });
+    const run = () => host.runClassicLoopMainDecision({ input: { displayPrompt: "目标", modelPrompt: "目标", contextTags: [] }, target: { tabId: currentId, cli: "codex", sessionId: null }, task: records.get(currentId)!, round: 1 });
+    const first = await run();
+    assert.equal(first.status, "continue", first.task.finalSummary);
+    assert.equal(first.subtasks?.length, limit);
+    assert.match(prompts[0], new RegExp(`并发上限 ${limit}，`));
+    assert.equal(records.get("second")!.dispatchLimit, undefined);
+    currentId = "second"; global = 9; count = 9;
+    const inherited = await run();
+    assert.equal("subtasks" in inherited ? inherited.subtasks?.length : undefined, 9, "inherit the current global value without copying into record");
+    assert.equal(records.get("second")!.dispatchLimit, undefined);
+    // Simulate a new decision after resetting child activity; a late oversized response is rejected.
+    records.set("second", { ...records.get("second")!, activeSubtaskId: null, activeSubtaskIds: [], subTasks: [] });
+    count = 9; calls = 0; shrinkDuringCall = true;
+    const shrunk = await run();
+    assert.equal("subtasks" in shrunk ? shrunk.subtasks?.length : undefined, 1);
+    assert.equal(calls, 2, "revalidate after the user lowers the task limit while the main call is pending");
+    assert.match(prompts.at(-1)!, /并发上限 1，/);
+  });
+}
+
+test("classic Loop waiting must account for exited blocked members", () => {
+  const waiting = {
+    status: "waiting",
+    estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+    batchDelivery: "partial",
+  };
+  const options = { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"], resumableSubtaskIds: ["blocked-1"] };
+  assert.equal(validateLoopMainDecisionText(JSON.stringify(waiting), options).decision, null);
+  assert.equal(validateLoopMainDecisionText(JSON.stringify({
+    ...waiting,
+    blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "continue" }],
+  }), options).decision?.status, "waiting");
+});

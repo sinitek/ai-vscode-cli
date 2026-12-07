@@ -557,6 +557,36 @@ ${DIALOG_SHELL_STYLES}
         display: grid;
         gap: 16px;
       }
+      .dispatch-limit-control {
+        min-width: 0;
+        padding: 0 4px;
+      }
+      .dispatch-limit-heading, .dispatch-limit-scale {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .dispatch-limit-heading { font-size: 12px; }
+      .dispatch-limit-heading output { font-variant-numeric: tabular-nums; }
+      .dispatch-limit-control input[type="range"] {
+        display: block;
+        width: 100%;
+        min-width: 0;
+        height: 24px;
+        margin: 4px 0 0;
+        accent-color: var(--vscode-button-background);
+        cursor: pointer;
+      }
+      .dispatch-limit-control input:focus-visible {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: 2px;
+      }
+      .dispatch-limit-control input:disabled { cursor: default; opacity: 0.5; }
+      .dispatch-limit-scale, .dispatch-limit-source {
+        font-size: 11px;
+        color: var(--vscode-descriptionForeground);
+      }
       .roster-group {
         display: grid;
         gap: 8px;
@@ -813,6 +843,32 @@ ${DIALOG_SHELL_STYLES}
       .acceptance-disclosure-summary:focus-visible {
         outline: 2px solid var(--vscode-focusBorder);
         outline-offset: -2px;
+      }
+      .disclosure-collapse {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        margin: 2px 8px 8px auto;
+        padding: 4px;
+        border: 1px solid var(--vscode-widget-border);
+        border-radius: 4px;
+        color: var(--vscode-descriptionForeground);
+        background: transparent;
+        cursor: pointer;
+      }
+      .disclosure-collapse:hover {
+        color: var(--vscode-foreground);
+        background: var(--vscode-list-hoverBackground);
+      }
+      .disclosure-collapse:focus-visible {
+        outline: 2px solid var(--vscode-focusBorder);
+        outline-offset: 1px;
+      }
+      .disclosure-collapse svg {
+        width: 16px;
+        height: 16px;
       }
       .acceptance-disclosure-summary .member-status-passed,
       .acceptance-disclosure-summary .member-status-failed {

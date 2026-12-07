@@ -164,9 +164,9 @@ test("serializes dynamic OpenCode thinking state into PanelState", async (contex
   deps.workspaceSettings = { loopPlusDecisionSubtaskMax: 2 };
   const limited = buildPanelStateWithDeps(deps);
   assert.equal(limited.loopPlusDecisionSubtaskMax, 9);
-  assert.equal(limited.workspaceLoopPlusDecisionSubtaskMax, 2);
+  assert.equal(Object.prototype.hasOwnProperty.call(limited, "workspaceLoopPlusDecisionSubtaskMax"), false);
   deps.workspaceSettings = {};
-  assert.equal(buildPanelStateWithDeps(deps).workspaceLoopPlusDecisionSubtaskMax, null);
+  assert.equal(Object.prototype.hasOwnProperty.call(buildPanelStateWithDeps(deps), "workspaceLoopPlusDecisionSubtaskMax"), false);
 
 });
 

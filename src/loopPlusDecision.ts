@@ -45,9 +45,8 @@ import {
   type LoopPlusReviewHistory,
 } from "./loopPlusRepairAnalysis";
 
-export const LOOP_PLUS_DECISION_SUBTASK_MAX = 6;
-export const LOOP_PLUS_DECISION_SUBTASK_MIN = 1;
-export const LOOP_PLUS_DECISION_SUBTASK_LIMIT = 20;
+export { LOOP_TASK_DISPATCH_LIMIT_MAX, LOOP_PLUS_DECISION_SUBTASK_MAX, LOOP_PLUS_DECISION_SUBTASK_MIN, LOOP_PLUS_DECISION_SUBTASK_LIMIT, normalizeLoopTaskDispatchLimit, resolveEffectiveLoopTaskDispatchLimit, resolveLoopRuntimeDecisionSubtaskMax, resolveLoopPlusDecisionSubtaskMax } from "./loopDispatchLimit";
+import { resolveLoopRuntimeDecisionSubtaskMax } from "./loopDispatchLimit";
 export { LOOP_PLUS_ACCEPTANCE_BATCH_MAX } from "./loopPlusAcceptancePolicy";
 /** 验收项诊断只使用这些字段名，不接受模型原文或业务 ID。 */
 export const LOOP_PLUS_REVIEW_DIAGNOSTIC_FIELDS = [
@@ -252,19 +251,6 @@ function isLoopPlusDecisionStatus(value: unknown): value is LoopPlusDecisionStat
   return typeof value === "string" && hasOwn(LOOP_PLUS_DECISION_NORMALIZERS, value);
 }
 
-export function resolveLoopPlusDecisionSubtaskMax(value?: unknown): number {
-  const numeric = typeof value === "number"
-    ? value
-    : (typeof value === "string" && value.trim() ? Number(value) : Number.NaN);
-  if (!Number.isFinite(numeric)) {
-    return LOOP_PLUS_DECISION_SUBTASK_MAX;
-  }
-  return Math.min(
-    Math.max(Math.floor(numeric), LOOP_PLUS_DECISION_SUBTASK_MIN),
-    LOOP_PLUS_DECISION_SUBTASK_LIMIT,
-  );
-}
-
 export function parseLoopPlusDecision(
   content: string | null | undefined,
   options?: LoopPlusDecisionOptions,
@@ -445,7 +431,7 @@ function normalizeDecision(
     return null;
   }
   const estimatedRemainingRounds = normalizeEstimatedRemainingRounds(value.estimatedRemainingRounds);
-  const subtaskMax = resolveLoopPlusDecisionSubtaskMax(options?.subtaskMax);
+  const subtaskMax = resolveLoopRuntimeDecisionSubtaskMax(options?.subtaskMax);
   const status = value.status;
   if (!isLoopPlusDecisionStatus(status)) {
     options?.reject?.(`status 缺失或无效，请选择当前快照适用的值：${LOOP_PLUS_DECISION_STATUSES.join("、")}。`);
@@ -1057,7 +1043,8 @@ function normalizeControl(value: unknown): LoopPlusControlDecision | null {
     return null;
   }
   const title = readOptionalText(value.title);
-  const conflictGroup = readOptionalText(value.conflictGroup);
+  // Controls use an explicit empty string to clear an inherited group.
+  const conflictGroup = value.conflictGroup === "" ? "" : readOptionalText(value.conflictGroup);
   const writeFiles = normalizeLoopWriteFiles(value.writeFiles);
   const classification = readLoopPlusWorkClassification(value);
   if (classification === null || (hasOwn(value, "requiresAcceptance") && typeof value.requiresAcceptance !== "boolean")) {
@@ -1076,9 +1063,10 @@ function normalizeControl(value: unknown): LoopPlusControlDecision | null {
       action: "close",
       ...(reason ? { reason } : {}),
       ...(title ? { title } : {}),
-      ...(conflictGroup ? { conflictGroup } : {}),
-      ...(writeFiles.length > 0 ? { writeFiles } : {}),
+      ...(conflictGroup !== undefined ? { conflictGroup } : {}),
+      ...(hasOwn(value, "writeFiles") ? { writeFiles } : {}),
       ...classification,
+      ...(hasOwn(value, "codingDelivery") ? { codingDelivery: value.codingDelivery as boolean } : {}),
       ...(requiresAcceptance !== undefined ? { requiresAcceptance } : {}),
       ...(Object.prototype.hasOwnProperty.call(value, "dependsOn") ? { dependsOn } : {}),
     };
@@ -1093,9 +1081,10 @@ function normalizeControl(value: unknown): LoopPlusControlDecision | null {
     prompt,
     title,
     ...(value.dependsOn !== undefined ? { dependsOn } : {}),
-    ...(conflictGroup ? { conflictGroup } : {}),
-    ...(writeFiles.length > 0 ? { writeFiles } : {}),
+    ...(conflictGroup !== undefined ? { conflictGroup } : {}),
+    ...(hasOwn(value, "writeFiles") ? { writeFiles } : {}),
     ...classification,
+    ...(hasOwn(value, "codingDelivery") ? { codingDelivery: value.codingDelivery as boolean } : {}),
     ...(requiresAcceptance !== undefined ? { requiresAcceptance } : {}),
     ...(Object.prototype.hasOwnProperty.call(value, "dependsOn") ? { dependsOn } : {}),
   };

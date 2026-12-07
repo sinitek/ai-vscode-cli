@@ -165,6 +165,28 @@ test("keeps dependents pending when their prerequisite is closed", () => {
   assert.equal(result.ok, true);
   assert.deepEqual(result.started, []);
   assert.deepEqual(scheduler.getDependencyBlocks().map((item) => item.reason), ["closed"]);
+  const restored = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(scheduler.snapshot())) });
+  assert.deepEqual(restored.promotePending().started, []);
+  assert.equal(restored.dispatch([task("closed", "closed-2")]).started[0]?.subtaskId, "closed");
+  assert.deepEqual(restored.getDependencyBlocks().map(item => [item.dependencyAttemptId, item.reason]), [["closed-2", "execution_pending"]]);
+  assert.equal(restored.finish({ ...task("closed", "closed-2"), outcome: "completed" }).started[0]?.subtaskId, "waiting");
+  assert.equal(restored.snapshot().seenAttempts.find(item => item.attemptId === "closed-1")?.disposition, "closed");
+});
+
+test("a real replacement must be registered before reprompting a pending successor and retains its other dependencies", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  scheduler.dispatch([task("A"), task("keep"), task("B", "B-1", ["A", "keep"])]);
+  assert.ok(scheduler.applyControls([{ subtaskId: "A", action: "close" }]).ok);
+  const replacement = { subtaskId: "B", action: "reprompt" as const, replacement: task("B", "B-2", ["replacement", "keep"]) };
+  const before = scheduler.snapshot();
+  assert.equal(scheduler.applyControls([replacement]).ok, false);
+  assert.deepEqual(scheduler.snapshot(), before);
+  assert.equal(scheduler.dispatch([task("replacement")]).started[0]?.subtaskId, "replacement");
+  assert.ok(scheduler.applyControls([replacement]).ok);
+  scheduler.finish({ ...task("replacement"), outcome: "completed" });
+  assert.deepEqual(scheduler.snapshot().pending.find(item => item.subtaskId === "B")?.dependsOn, ["replacement", "keep"]);
+  assert.equal(scheduler.getDependencyBlocks()[0]?.dependencyId, "keep");
+  assert.equal(scheduler.finish({ ...task("keep"), outcome: "completed" }).started[0]?.subtaskId, "B");
 });
 
 test("department admission still requires successful review or explicit report acknowledgement", () => {
@@ -749,8 +771,25 @@ test("a split successor remains blocked through a nested split until every leaf 
   assert.equal(scheduler.snapshot().pending.some(item => item.subtaskId === "consumer"), true);
   assert.equal(scheduler.snapshot().running.some(item => item.subtaskId === "consumer"), false);
 
+  // Ordinary admission remains enabled after a cold restore; explicit split leaves still require acceptance.
+  scheduler = createLoopPlusScheduler({ snapshot: JSON.parse(JSON.stringify(scheduler.snapshot())) });
+  assert.deepEqual(scheduler.snapshot().pending.find(item => item.subtaskId === "consumer")?.dependsOn, ["source"]);
+  assert.deepEqual(scheduler.getDependencyBlocks().map(item => item.dependencyId), ["first-a", "first-b", "second"]);
+  const closedLeaves = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  assert.ok(closedLeaves.applyControls(["second", ...leaves].map(subtaskId => ({ subtaskId, action: "close" as const }))).ok);
+  assert.equal(closedLeaves.snapshot().running.length, 0);
+  assert.deepEqual(closedLeaves.promotePending().started, []);
+  assert.deepEqual(closedLeaves.getDependencyBlocks().map(item => [item.dependencyId, item.reason]), [
+    ["first-a", "closed"], ["first-b", "closed"], ["second", "closed"],
+  ]);
+  assert.equal(closedLeaves.dispatch([task("independent")]).started[0]?.subtaskId, "independent");
+  assert.equal(closedLeaves.snapshot().pending[0]?.subtaskId, "consumer");
+  assert.equal(closedLeaves.dispatch([task("source", "source-reopen")]).decisions.length, 0);
+
   for (const id of ["second", ...leaves]) {
     scheduler.finish({ ...task(id, id + "-1"), outcome: "completed" });
+    assert.equal(scheduler.promotePending().started.length, 0);
+    assert.equal(scheduler.getDependencyBlocks().some(item => item.dependencyId === id && item.reason === "review_pending"), true);
     assert.equal(scheduler.claimNextReview().item?.subtaskId, id);
     assert.equal(submit(scheduler, [event(id)]).ok, true);
     if (id !== "first-b") {

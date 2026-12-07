@@ -32,7 +32,7 @@ import {
   type LoopGroupChatPanelState,
   type LoopPlusPanelProjection,
 } from "./webview/loopGroupChatPanelTypes";
-import { normalizeWorkspaceLoopPlusDecisionSubtaskMax, type WorkspaceSettings } from "./workspaceSettingsStore";
+import { type WorkspaceSettings } from "./workspaceSettingsStore";
 import { type WorkspaceMemoryPaths } from "./memory/memoryPaths";
 import { type MemoryRuntimeGateSettings } from "./memory/runtimeGate";
 import { resolveLoopTaskRunControlState } from "./loopGroupChat";
@@ -219,9 +219,6 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     loopPlusDecisionSubtaskMax: resolveLoopPlusDecisionSubtaskMax(
       deps.getGlobalLoopPlusDecisionSubtaskMax?.() ?? LOOP_PLUS_DECISION_SUBTASK_MAX,
     ),
-    workspaceLoopPlusDecisionSubtaskMax: normalizeWorkspaceLoopPlusDecisionSubtaskMax(
-      deps.workspaceSettings.loopPlusDecisionSubtaskMax,
-    ) ?? null,
     debug: deps.getDebugLogging(),
     isMac: deps.processPlatform === "darwin",
     macTaskShell: deps.getMacTaskShell() as MacTaskShell,

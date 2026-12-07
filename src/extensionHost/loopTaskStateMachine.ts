@@ -196,6 +196,17 @@ function clearedActiveSubtasks(): Pick<LoopTaskRecord, "activeSubtaskId" | "acti
 }
 
 function applyCompletedLoopMainDecision(context: LoopMainDecisionContext): LoopMainDecisionTransition {
+  if (context.task.schedulingMode !== "event_driven" && context.task.subTasks.some(item => item.status === "blocked")) {
+    return {
+      status: "blocked",
+      appendDecisionMessages: true,
+      patch: {
+        status: "needs-review",
+        finalSummary: "经典 Loop 尚有未处置的 blocked 子任务，不能完成。",
+        updatedAt: context.now,
+      },
+    };
+  }
   return {
     status: "completed",
     appendDecisionMessages: true,

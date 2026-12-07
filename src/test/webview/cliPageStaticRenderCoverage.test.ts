@@ -64,18 +64,18 @@ test("chat input restores valid heights before the script starts and leaves the 
   }
 });
 
-test("dispatch limit settings explain their shared Loop and Loop+ scope", () => {
+test("dispatch limit is global in settings while task-specific values live in Loop group chat", () => {
   const html = buildHtml();
   assert.match(html, /Loop\/Loop\+ 单次派发上限/);
   assert.match(html, /aria-label="Loop\/Loop\+ 单次派发上限"/);
   assert.match(html, /限制 Loop 每批、Loop\+ 一次 dispatch 或 accept/);
   assert.match(html, /作为 Loop\+ 的并发上限/);
+  assert.match(html, /Loop 群聊可为当前任务单独设置 1–30，优先于全局；未设置时继承全局/);
   assert.match(html, /实际数量取决于可拆分任务和写入冲突，不强制派满/);
   assert.doesNotMatch(html, /不改变同时运行的并发上限/);
   const workspacePanel = html.split('id="toolSettingsWorkspacePanel"')[1]?.split('id="toolSettingsNotificationsPanel"')[0] ?? "";
-  assert.match(workspacePanel, /id="workspaceLoopPlusDecisionSubtaskMax"/);
-  assert.match(workspacePanel, /aria-describedby="workspaceLoopPlusDecisionSubtaskMaxNote"/);
-  assert.match(workspacePanel, /留空则使用全局设置；设置后优先于全局，仅对当前工作区生效/);
+  assert.doesNotMatch(workspacePanel, /派发上限|workspaceLoopPlusDecisionSubtaskMax/);
+  assert.match(html, /id="loopPlusDecisionSubtaskMax"/);
 });
 
 test("Loop+ clone review setting is labeled, explained, keyboard-operable, and theme-aware", () => {
@@ -670,4 +670,6 @@ test("AI task settings omit the cumulative Loop subtask limit and retain the per
   assert.doesNotMatch(html, /loopPlusSubtaskMaxRounds|Loop\/Loop\+ 子任务轮次上限/);
   assert.match(html, /id="loopPlusDecisionSubtaskMax"/);
   assert.match(html, /Loop\/Loop\+ 单次派发上限/);
+  const workspacePanel = html.split('id="toolSettingsWorkspacePanel"')[1]?.split('id="toolSettingsNotificationsPanel"')[0] ?? "";
+  assert.doesNotMatch(workspacePanel, /workspaceLoopPlusDecisionSubtaskMax|单次派发上限/);
 });

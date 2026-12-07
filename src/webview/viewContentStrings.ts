@@ -18,6 +18,7 @@ export const WEBVIEW_STRINGS = {
     chatSearchClose: "关闭搜索",
     chatSearchCountAria: "第 {current} 条，共 {total} 条",
     conversationTabsAria: "并行会话",
+    chatAreaAria: "对话消息",
     conversationTabsPrevPage: "上一页会话",
     conversationTabsNextPage: "下一页会话",
     conversationTabLabel: "会话{index}",
@@ -327,9 +328,7 @@ export const WEBVIEW_STRINGS = {
     toolSettingsNewTaskInteractiveModeLabel: "新建或重置任务的默认模式",
     toolSettingsLoopPlusDecisionSubtaskMaxLabel: "Loop/Loop+ 单次派发上限",
     toolSettingsLoopPlusDecisionSubtaskMaxTitle:
-      "全局设置。限制 Loop 每批、Loop+ 一次 dispatch 或 accept 最多派发的子任务数，并作为 Loop+ 的并发上限。默认 6，范围 1–20。工作区设置优先于全局。实际数量取决于可拆分任务和写入冲突，不强制派满；调低上限不会中断已运行的子任务。",
-    toolSettingsWorkspaceLoopPlusDecisionSubtaskMaxNote:
-      "留空则使用全局设置；设置后优先于全局，仅对当前工作区生效。范围 1–20。",
+      "全局设置。限制 Loop 每批、Loop+ 一次 dispatch 或 accept 最多派发的子任务数，并作为 Loop+ 的并发上限。默认 6，范围 1–20。Loop 群聊可为当前任务单独设置 1–30，优先于全局；未设置时继承全局。实际数量取决于可拆分任务和写入冲突，不强制派满；调低上限不会中断已运行的子任务。",
     toolSettingsLongTermMemoryLabel: "工作区 Harness 骨架",
     toolSettingsLongTermMemoryTitle:
       "工作区设置。提供仓库本地 AI 协作骨架，支持长期记忆、踩坑沉淀、任务交接、技能约定和 CodeGraph 辅助代码导航。",

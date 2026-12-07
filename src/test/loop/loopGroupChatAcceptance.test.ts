@@ -264,6 +264,8 @@ test("the member action focuses and scrolls its target, closes the drawer and ho
     const anchor = {
       closest: () => reducedMotion ? disclosure : null,
       querySelector: () => reducedMotion ? null : disclosure,
+      querySelectorAll: () => reducedMotion ? [] : [disclosure],
+      matches: () => false,
       focus: (options: unknown) => {
         assert.equal(disclosure.open, true);
         events.push(["focus", options]);

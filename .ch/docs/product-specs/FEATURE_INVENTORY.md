@@ -12,6 +12,8 @@ Vibe、经典 Loop 和 Loop+ 共用随插件安装的规则库。模型收到本
 
 在 VS Code 设置中选择 `sinitek-cli-tools.promptRuleDelivery` 并重载窗口。默认 `indexed` 在本地按需读取，远程窗口自动用 `inline` 附本轮正文。也可手动选 `inline` 或用 `full` 恢复原完整提示词。包内规则缺失或版本校验失败时自动使用 `full`。执行遇到规则读取失败可补发一次。详见[规则目录和验证记录](../design-docs/prompt-rule-index.md)。
 
+Loop+ 依赖阻塞时，主任务按正式[依赖规则](../../../media/prompt-rules/loop-plus/dependencies.md)核对后继所需产物和关闭原因：普通关闭可合法重派原 ID，或在真实替代 ID 登记后调整待启动后继依赖；拆分源 ID 退役，保持源依赖，由宿主追踪全部最新拆分叶项验收通过后放行。活跃项沿原执行、验收和返工流程推进；关闭叶项需修复实际交付或有据重排。有独立工作继续推进，无工作可推进且确需外部决定时按既有澄清或阻塞流程处理。普通非拆分依赖不新增验收门槛。
+
 ## 当前契约（2026-11-18）
 
 配置跨窗口不使用文件锁、执行租约或共享选择快照拒绝启动；保留原子替换、同进程按 CLI 应用队列、必要读回和 runner 配置指纹隔离，写入竞争按最后完成者生效。旧条目中描述共享提交锁、租约及启动快照挡板的段落仅作历史证据，不代表现行实现。
@@ -20,11 +22,11 @@ Loop+ 决策兼容 v1 依赖快照，只有每项最新前置 attempt 满足准�
 
 ### 工具设置按模式显示相关配置（2026-11-24）
 
-工具设置 → AI任务配置依次放置「开启 Loop」「开启 Loop+」「并行验收」、新建任务模式、Loop / Loop+ 群聊气泡上限和全局单次派发上限。工作区的派发上限覆盖项仍在「工作区」。Loop 与 Loop+ 均关闭时，两个启用开关仍可操作，新建任务模式、群聊气泡上限及全局和工作区派发上限隐藏。任一模式重新开启后，共用配置恢复显示，已保存的值不变。
+工具设置 → AI任务配置依次放置「开启 Loop」「开启 Loop+」「并行验收」、新建任务模式、Loop / Loop+ 群聊气泡上限和全局单次派发上限。任务派发上限覆盖通过群聊绑定的父任务保存。Loop 与 Loop+ 均关闭时，两个启用开关仍可操作，新建任务模式、群聊气泡上限及全局派发上限隐藏。任一模式重新开启后，共用配置恢复显示，已保存的值不变。
 
 Loop+ 的「并行验收」开关默认开启；当前 Codex 与 Grok 均已接入。单项交付、新批和恢复批次均优先 fork。宿主要求主任务针对当前冻结批次返回带有原序冻结事件 ID 和实际工作量估算 `progressEstimate` 的 `parallel_review`。队列、普通验收/派发、运行中唤醒和任务恢复都不能创建 reviewer，恢复批次需重新取得主任务 JSON 决策。普通通过、失败或收尾会触发协议纠正，用户明确撤销整批时可提交撤销。宿主核对事件与运行归属，再启动最多三个 reviewer，每个最多验收三个子任务。并行验收失败时，主任务收到失败原因，按原顺序每轮最多普通验收四项。九项全部回退时，主任务首轮只验收四项，其余五项和验收期间的新交付在同一队列等待。本轮提交后按最新队列重新选批，可独立验收的交付重新请求 fork。已由并行回执结算的项目不再入队。Grok 主任务经 ACP 确认会话、模型与思考档，验收使用同一可执行文件的原生 `--fork-session`。关闭开关或 CLI 未接入时，由主任务照常验收；开关开启但 CLI 未接入时，群聊明确提示当前 CLI 暂不支持并行验收及主任务回退方式。Codex 每次原生 `thread/fork` 前，在当前主会话连接复核任务配置和账户身份；仅当用户层 Provider、配置版本和来源匹配时，才通过版本化写入补齐缺少的 `wire_api="responses"`，随后重新验证路由。并行新批次至多九项，由至多三个 reviewer 按冻结顺序均分，每个至多三项；普通验收每轮至多四项。中断后点击继续或由宿主恢复时，已有待审事件重新走相同准入，冻结前缀保留。混合批次中已完成、失败、停止或未确认的可核验终态均进入并行验收；成功项核验原生完成凭据，其他终态依据持久化 attempt 和执行说明审核。失败或停止不能以通过结算，未确认交付可根据冻结证据确认或交主审。主会话路由尚在预热时先主动刷新。冻结批次在准入、启动、原生分叉前和回执确认时遇到供应商信息暂不可读或绑定探测超时，共享一次追加探测机会。宿主每次重试前等待 1 秒，再核对任务、会话和冻结前缀。尚未启动 reviewer 且缺少运行器或绑定时，宿主对同一冻结批次最多恢复原主会话一次，并重新取得授权。Codex 显式验收的绑定探测限时 120 秒，后台预热限时 30 秒，原生 fork 单独限时 60 秒。主 Tab 压缩结束后按运行中的主任务、工作区、Tab ID 和原生会话核对归属。同一标签重建、相同配置重复刷新均可继续 fork。主任务收到并行回执后可继续派发独立工作。Codex 整批验收持续到完成、失败或取消。Grok 的执行时限从开始审核单独计算。任务、会话和路由绑定有效时，主 Tab 处理提问或执行同一路由的回合期间，独立 reviewer 可以启动、验收并提交回执。任一槽位发现共同绑定或冻结批次已失效（stale），宿主立即取消本批所有 reviewer，按原 FIFO 转普通验收。普通验收调用进入主会话队列。已读取的工作区证据以读取时的内容为准，后续改写或删除不使回执失效。保存失败时恢复上次保存的值，并提示重试。正式 reviewer 只提交字段模板，由宿主固定 receipt helper 生成 JSON；字段、格式、身份、报告或事件数量错误会把可修复的字段反馈、格式原因和 JSON 行列交还同一 reviewer 定向补正一次。有效兄弟回执按 FIFO 保留，持续无效或明确无法判断的事件回退给主任务。Loop+ attempt 的旧标签清理完成前，后续 attempt 继续同一兼容会话但使用独立标签；旧清理不能关闭新 attempt 标签。群聊根据当前主模型及开关显示能力，独立验收会话的运行情况体现在任务、成员及汇总的状态文案中。
 
-并行 reviewer 收到父任务目标、本项派发要求、验收标准、当前 attempt 的完成摘要、沟通报告路径与正文，以及工作区文件预览。它可在同一验收会话中补读自己的报告和报告引用、派发列明的文本文件。派发时的建议写入范围允许目录、通配符与临时目录。首次验收与恢复均按已记录的路径读取报告，返工沿用该事件的个人审查报告。
+并行 reviewer 收到父任务目标、本项派发要求、验收标准、当前 attempt 的完成摘要、沟通报告路径与正文，以及工作区文件预览。它可在同一验收会话中补读本项报告、报告链接以及派发和完成说明列出的文本附件。沟通目录内相对链接从报告所在目录解析，日志类文本仍执行路径和内容安全检查。派发时的建议写入范围允许目录、通配符与临时目录。首次验收与恢复均按已记录的路径读取报告，返工沿用该事件的个人审查报告。
 
 新批次缺少验收许可，或 Codex 在原线程重连后旧许可的连接编号已变化时，宿主用本轮原生主回合的最终授权验证当前任务、主 Tab、会话、路由和验收方案，对同一队首最多重新签发一次。补签成功后，已完成且可独立核验的交付继续并行验收，未确认交付由主任务验收。普通日志可按 `permitRef` 查到两次签发各自的结果及受影响交付。
 
@@ -35,6 +37,8 @@ Loop+ 的「并行验收」开关默认开启；当前 Codex 与 Grok 均已接�
 由 reviewer 判断报告里提及的编译产物、目录、工具规则或未预览文件是否影响本项交付。通过后继续调度，交付缺少必要产物或验证时按并行失败报告返修，达到失败次数阈值时交主任务拆分。
 
 并行验收回退时，群聊显示供应商请求、网络或 HTTP、响应读取、协议解析、结构校验及取证读取的中文原因。常规日志即使关闭 debug 也会按 reviewer 槽位和调用序号记录失败字段、结构计数，以及供应商给出的结构化错误码、参数或未完成原因。Codex 请求记录本地与供应商请求关联 ID、未知错误的短摘要和从供应商错误消息识别的受控类别，例如超时、过载或连接中断，便于精确查询单次失败。内部异常可附扩展模块和行号。供应商错误自由文本、未识别字段及凭据不写入日志。
+
+子任务可在沟通报告中链接分析明细、日志等文本附件。主任务和并行验收标签可按本项给出的路径读取，报告只需说明结论和文件位置。
 
 新产生的验收事件使用 V5，仅包含实现完整性和测试验证两项基线；已存 V1–V4 事件按各自冻结版本恢复与提交。普通及并行验收均由宿主按对应版本校验。全部子任务、验收和报告处理完成后，主任务提示要求在结束前对整体交付做回归并记录实际范围和结果；该文字要求不增加字段或完成门禁。具体归属见 [Loop+ 调度设计](../design-docs/loop-plus-scheduling.md#验收细则归属)。
 
@@ -103,13 +107,14 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 - 详细规则见[冷启动恢复与在宿主巡检的边界](../design-docs/loop-crash-recovery.md#loop-冷启动恢复与在宿主巡检的边界)和[宿主仍存活时的等待巡检](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
 - Loop+ 按主任务 ID 领取执行权。其它任务持有旧版锁时仍可创建或继续本任务；同一任务在新旧窗口间保持互斥。
+- 需求 12：Loop 与 Loop+ 共用五分钟失联巡检，按父任务、子任务、当前 attempt 和实际运行态核对标签，选中与可见状态不影响判断。活动 CLI、启动/收尾、完成回执、父身份、所有权、停止/暂停与版本竞争均保护原状态。经典确定孤儿标记已完成且结果待主任务核查，不伪造成功；Loop+ 进入待验收（unconfirmed），不视为成功。补充说明与结算同次持久化，包含三项身份、结果未知及检查报告/产物建议；稳定通知键和 durable outbox 支持投递失败、已完成成员及宿主重建后的重试，原主会话只追加一次通知并被唤醒。旧记录身份不足时跳过，关闭原主 Tab 不自动重建或转投。
 - 普通 Loop+ 交互子任务登记执行者后才算启动。登记前允许读取配置、解析模型或会话等阶段持续推进。若本宿主确认该次子任务从未登记，且同一准备阶段停滞满五分钟，巡检取消准备，原主任务会收到附具体阶段的启动失败。精确匹配的完成回执优先用于验收。
 - Loop+ 沿原逻辑 ID 启动新 attempt 时，兼容会话若对应唯一空闲、消息归属及任务身份均匹配的子任务 Tab，则复用原标签和会话。标签忙碌、身份不符或候选不唯一时新建标签。
 - 普通 Loop+ 主任务等待时，若运行中、修复中、验收中均为零，分钟巡检向当前宿主持有的任务提交一条系统补充需求。补充记录与主任务消息同次保存，群聊沟通中可查看。“已中断，等待续跑”由主任务处置。主任务可沿原任务续用相容会话，缺少可复用绑定时开新会话。需要新子任务接替时，将关闭旧任务和派出接替者一起提交。有后继依赖原任务时沿原 ID 续派。主任务根据接续交付验收或确认报告，满足全部条件后结案。用户中止、暂停和等待澄清遵循原恢复门禁。
 - 每五分钟巡检 AI 助手面板中仍打开的普通 Loop+ 主任务 Tab（不要求选中）；已关闭或缺失的主 Tab、只有子任务 Tab 的任务不进入自动巡检、不改任务记录，也不自动重建主 Tab。热宿主按实时执行所有权处理失联 attempt，无法确认时可将其交原主任务核验；宿主冷重建按准入与持久化原 attempt 分别处置：匹配终态才结算，没有终态则恢复原开放工作，不得写成待验收。用户主动停止仍只整理待验收项并保留 stopped 门禁，验收执行等显式继续。
 - 扩展宿主以一个共享的 5 分钟巡检时钟检查经典 Loop、已打开主 Tab 的 Loop+ 子任务失联及主任务恢复，并刷新已打开的群聊面板。Loop+ 主任务须保持主 Tab 打开，且中断不超过一小时才自动恢复；关闭 Tab 或超过窗口后仅可显式继续。失联后唤醒原主任务检查已有汇报和产物，由其决定验收还是沿原身份继续，不把进程退出推断为成功。
 - 经典 Loop 按成员处理失联并保留活动同级和批次门禁，批次就绪后唤醒原主循环。普通 Loop+ 将失联的开放 attempt 交回原验收队列。主任务按已有报告和产物验收，可通过或沿原逻辑 ID 安排返工。用户停止父任务时仍单独对账，已停止的结果保留停止语义。启动准备、隐藏重试、收尾和活动同级保留原执行身份。
-- 经典 Loop 每完成一个子任务或收到补充需求，就唤醒同一主循环。唤醒时已经提交且尚未核对的多份子任务汇报会在同一次主调用中汇总审阅，主任务据此按剩余名额决定是否补派；主调用期间新到的汇报留给下一次调用。已派出待启动的工作也占名额。仅增派与在途工作写入范围、冲突组及续接来源无冲突的任务，无需补派时返回 `waiting`。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。
+- 经典 Loop 每完成一个子任务或收到补充需求，就唤醒同一主循环。唤醒时已经提交且尚未核对的多份子任务汇报会在同一次主调用中汇总审阅，主任务据此按剩余名额决定是否补派；主调用或 JSON 纠错期间新到的汇报排队留给下一次调用，不撤销当前有效回复或并行重启主模型。本轮仅消费调用开始时冻结的汇报，blocked 处置不会顺带消费同期兄弟汇报；独立派发继续应用，同 ID 重派须先处理该项未读报告。末项在调用期间结束时保持父任务运行并唤醒原控制器，未读汇报处理前不因 `waiting` 误暂停，也不应用 `completed` / `blocked` 结束判断。新补充需求仍按既有失效检查重新决策。已派出待启动的工作也占名额。仅增派与在途工作写入范围、冲突组及续接来源无冲突的任务，无需补派时返回 `waiting`。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。
 - 准备交接、会话锁、压缩、隐藏重试和收尾计入对应调用。尚未认领的启动预留显示为待启动。Loop+ 按原主会话恢复，跨窗口只启动一个主调用。等待澄清的任务恢复原问题，暂时无法核对身份或写盘时留到下一次巡检。用户从群聊或 AI 面板中止后，巡检仍整理待验收队列，主任务等待显式继续。完成的任务结束巡检。经典 Loop 保留原有恢复流程。
 - 实现：`src/loopWaitWatchdog.ts`、`src/extension.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`。回归：巡检时钟、两种模式等待/失联/续跑/迟到回调，以及本机子进程异常退出隔离集成测试。
 
@@ -203,6 +208,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 - 经典 Loop 中断后从群聊继续，或切换模型后恢复子任务时，从首个子任务准备启动到主任务接手，父任务在群聊和主标签均显示「运行中」。用户再次中止后显示「已停止」。
 - 中断的子任务在原对话续跑后，已打开的群聊自动更新。经典 Loop 当前批次成员显示「运行中」。Loop+ 的普通执行显示「运行中」，验收失败后的返工显示「修复中」并保留修复轮次。再次中断恢复「已中断，等待续跑」，提交结果后进入相应的验收状态。成员、汇总和思考气泡随同一条状态更新。
 - 成员卡片统一主任务、普通子任务与可点击验收子任务的内边距和网格布局，头像与文字信息块垂直居中；长标题自然换行，保留验收定位、悬停及键盘焦点效果（2026-11-12）。
+- Loop 与 Loop+ 群聊中折叠的子任务发言、加入提示、完成报告及可折叠验收反馈，展开后在正文底部提供主题适配的向上箭头按钮。点击只收起当前气泡并将焦点还给摘要；顶部摘要仍支持鼠标、Enter 和 Space 操作，刷新保留展开状态。实现：`src/webview/loopGroupChatPanel.ts`、`src/webview/loopGroupChatPanelStyles.ts`；回归：`src/test/loop/loopGroupChatPanel.test.ts`、`src/test/loop/loopPlusGroupChatPanel.test.ts`、`scripts/loop_plus_acceptance_navigation_smoke.cjs`。
 
 - 状态：`active`（2026-11-11）。经典 Loop 群聊的主任务、子任务成员状态统一显示中文：运行中、待启动、已完成、已跳过、已阻塞、待复核、执行失败、已停止；首次渲染与实时刷新保持一致。
 - 复用 Loop+ 的 VS Code 主题语义色：运行中为蓝色，已完成为绿色，待启动、已阻塞、待复核及执行失败为橙色，已停止、已跳过使用主题次要文字色；不硬编码色值。Loop+ 的“已收口”“验收中”“验收成功”“验收失败”等文案保留。
@@ -306,6 +312,12 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 - Loop 和 Loop+ 群聊成员面板固定将主任务置顶，下方依次显示「活动任务」「完结任务」。各组有独立标题和分隔线，组内按原子任务序号从大到小排列，空组隐藏。
 - 等待启动、阻塞、等待续跑、返修、待验收、验收中及拆分中的成员保留在活动组。已完成、已跳过、已停止、已拆分、已关闭、验收已撤销及已结束验收的成员归入完结组。刷新时按最新成员状态重排，子任务编号保持原值。
 
+## Loop / Loop+ 中止任务的新任务继续
+
+- 原任务状态为 `stopped` 时隐藏「我要提问」和「补充需求」，并在群聊按钮列最右侧显示「新任务继续」。点击后由 VS Code 宿主弹出中文确认，说明将新建同模式任务并接续当前任务完成；取消不启动任务。
+- 确认后宿主重读并复核原任务仍停止、没有活动执行且仍属于当前群聊，再按原 `schedulingMode` 创建并启动新任务。启动提示词为 `<原任务 ID> 请继续这个任务 (Loop/Loop+) 执行，完成任务。`；不恢复原任务 ID，复制原任务的主子模型路由、配置身份、思考力度及 Loop+ 子任务模式。重复点击只接受一个请求。
+- 实现：`src/webview/loopGroupChatPanel.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extension.ts`、`src/extensionHost/loopPlusOrchestration.ts`；回归：`src/test/loop/loopGroupChatPanel.test.ts`、`src/test/loop/loopPlusGroupChatPanel.test.ts`、`src/test/loop/loopGroupChatCoordinator.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。
+
 ## Loop / Loop+ 运行中成员打开对话
 
 - 状态：`active`（2026-11-17）。群聊成员面板中的运行中子任务支持点击及 Enter / Space 激活，自动展开 AI 对话面板并选中该子任务现有的运行标签；初始渲染与实时刷新一致，窄屏同时收起成员抽屉。
@@ -345,9 +357,9 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ## Loop/Loop+ 单次派发上限
 
-- 工具设置“AI任务配置”中的该项共用于经典 Loop 每批派发提示和解析，以及 Loop+ 一次 `dispatch` / `accept` 的子任务数量校验；沿用 `loopPlusDecisionSubtaskMax` 存储键，默认 6、范围 1–20，原有配置无需重设。
-- “工作区”Tab 提供同名可选覆盖，写入 `~/.sinitek_cli/workspace-settings/<workspaceKey>.json` 的 `loopPlusDecisionSubtaskMax`。生效顺序为工作区值 → 全局值 → 默认 6；留空或清空即继承全局，非法存储值同样回退全局。两个输入框分别显示各自作用域的值，工作区输入框以占位提示显示当前全局值；切换工作区、重载后仍按各自设置读取。
-- Loop+ 新建或继续任务时，也将该值作为生产并发容量；配置 10 时可启动 10 个独立子任务。继续旧任务刷新内存实例和持久快照中的容量，不改变运行、排队和验收状态。运行中修改配置，在下一次主模型请求、决策提交或子任务结束调度时刷新，无需停止或显式继续；不打断当前模型调用。调低配置不取消已有运行预留，快照展示容量至少覆盖已有运行数，但新任务准入遵守降低后的配置，待运行数低于新上限才回填排队任务。
+- 工具设置“AI任务配置”保留全局 `loopPlusDecisionSubtaskMax`（原 1–20 归一化、默认 6）；经典 Loop 每批提示/解析/提交与 Loop+ 单次 `dispatch` / `accept` 子任务数及生产并发读取当前任务的有效值。
+- 父任务持久化可选 `dispatchLimit`，严格接受 1–30 整数，缺省动态继承当前全局值；旧任务缺字段正常加载。旧工作区同名键停止读取、写入与参与优先级，不复制旧值、不批量改写旧文件；保留全局和其它工作区字段。
+- 群聊共享可选状态 `dispatchLimit: {effective, overridden}`，消息 `{type:'loopGroupChatChat:setDispatchLimit',value:整数}` 使用面板绑定 taskId。只通过现有字段更新/并发保护保存，快速操作最后一次提交生效，每次提交携带请求 ID，普通旧值刷新不覆盖未结算输入；宿主在成功或失败后以同一请求 ID 回送刷新后的权威值，失败可见反馈并恢复。调整即时作用于当前任务的提示、helper、决策解析及提交、继续和 Loop+ 补位；1/21/30 均可用。调低保留活动项并限制后续准入，调高按原调度语义释放容量，不恢复已停止父任务。验收批次数和 reviewer 限额不变。
 - 需求变化时，Loop+ 主任务可对待验收交付逐项撤销并说明原因。并行报告自动提交前有待处理的补充需求时，冻结批次交回主任务裁决。
 - 冷启动恢复 Loop+ 时，已打开主标签且符合自动恢复条件的任务会在插件激活时检查。主任务优先处理已保存的“待验收 x4”及以上交付，按成员列表的实际返修轮次逐项拆分，再处理普通或并行验收。规划时该成员显示“拆分中”，方案入队后显示“已拆分”。本次拆分不增加正式失败次数；需求已撤销时可附理由取消。
 - 同一逻辑子任务第五次及以后正式验收失败时，主任务必须在该事件的 `repairParts` 中给出至少两项修复，每项有独立的标题、执行范围和复验方法。并行验收将该失败项交回主任务，其余可确认项照常提交。宿主将方案与失败结论一同保存，为每项派发新 ID 并分别验收。拆分提交后，原任务 ID 退役并保留失败历史，在群聊保持“已拆分”，不计入待启动，也不再派发或验收。每个新 ID 的拆分项分别验收；引用原 ID 的后继直接等待其下全部拆分项通过。单个执行名额也能依次完成。
@@ -358,7 +370,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ## Loop+ 容量感知并行与轻量冲突协作
 
-- 生产并发容量使用“Loop/Loop+ 单次派发上限”（默认 6、范围 1–20），不再固定为 6；主模型可见真实上限、剩余槽位和单次派发上限。最终目标仍需要工作且存在可并行独立交付时，争取达到当前配置容量上限，不按一个全栈角色或两个前后端角色限制任务数；目标已满足、边界不足、真实依赖或容量不足时允许少派或不派，不为凑数拆分。
+- 生产并发容量使用当前任务派发上限（覆盖 1–30；未覆盖继承全局，默认 6），不再固定为 6；主模型可见真实上限、剩余槽位和单次派发上限。最终目标仍需要工作且存在可并行独立交付时，争取达到当前配置容量上限，不按一个全栈角色或两个前后端角色限制任务数；目标已满足、边界不足、真实依赖或容量不足时允许少派或不派，不为凑数拆分。
 - 主任务普通验收每批最多 4 项。Codex 和 Grok 可通过主任务的 `parallel_review` 决策启动最多 3 个验收会话，每个会话最多 3 项。首项就绪即可开始，迟到事件保留至后续决策。创建失败自动交回主任务限批处理。
 - 按主要写入范围和可独立验收的实现、测试、文档、配置等边界拆分。验收决策可登记后续工作，就绪验收处理完再按容量启动新的独立任务。
 - 每次 `accept` 按文字规则核对原始及补充需求的剩余目标。已有任务覆盖或暂不可行时，无需再填需求评估表；新派发的独立工作用 `independentSubtaskIds`，通过事件的后续工作用 `reviews[].subtaskIds`，每个新增任务须恰好归属一处。宿主为失败项自动安排返修，结算就绪验收后按可用容量启动独立交付。只派修复或留空槽时，主任务在沟通记录中说明真实依赖、写入占用、已有任务覆盖、阻塞或没有可推进独立工作的原因。无需新工作时继续验收、等待或合法完成。不为回填重复有效验证或制造微任务。单事件及批量验收示例均展示修复与独立交付，容量为 1 时仍允许只派修复。
@@ -762,7 +774,7 @@ Kimi Code ACP 收到 `session/prompt` provider 错误时保留服务端消息；
 | AI 对话 / Loop / 续跑 | 主任务 Tab 中断后输入续同一任务 | active | 终端用户 | `.ch/docs/references/cli-runtime-reference.md`、`.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单` | `src/sessionMessageActions.ts`、`src/extension.ts`、`src/panelDiagnostics.ts` | `npm run build`；`node --test dist/test/session/sessionMessageActionsCoreCoverage.test.js dist/test/core/panelDiagnostics.test.js` | Loop 主任务 Tab 关联的任务处于 `needs-review`、`error`、`stopped` 或可恢复 `running` 状态时，在该 Tab 下继续发送任意 Loop 输入都会作为本次继续说明复用原 `taskId`，语义等同群聊“继续执行”；只有找不到可恢复任务时才允许新建 Loop 任务。Loop 子任务 Tab 手动输入仍强制走 coding 续跑，不启动新的 Loop 根任务 |
 | AI 对话 / Loop / Loop+ | 编排任务主任务最终完成总结气泡 | active | 终端用户 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md` | `src/extension.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/webview/viewContentScript/messageRendering.ts`、`src/webview/viewContentScript/traceRendering.ts` | `npm run build`；`node --test dist/test/extensionHost/loopPlusEntryRouting.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/extensionHost/loopPlusOrchestration.test.js` | 经典 Loop 和 Loop+ 完成后，主任务对话追加独立最终 assistant 总结气泡；Loop+ 在完成状态成功落盘后复用回答结论与最终总结消息。消息可持久化且不与普通 assistant 流合并，群聊 保留原有完成状态 |
 | AI 对话 / Loop / Loop+ | 子任务 Tab 运行流水动画校准 | active | 终端用户、扩展运行时 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md` | `src/conversationTabRunningFlow.ts`、`src/extension.ts`、`src/webview/viewContentScript/messageRendering.ts`、`src/webview/viewContentScript/windowMessageDispatch.ts` | `npm run build`；`node --test dist/test/session/conversationTabRunningFlow.test.js` | Loop/Loop+ 主任务和子任务 Tab 的流水动画按实际 Loop 运行进程显示；Webview 每 60 秒请求一次运行态校准，宿主通过 `startTabIds` / `stopTabIds` 双向修复实时启动事件遗漏和任务结束后的过期动画；普通 CLI 和无 Loop 运行标识的 Tab 不会被误加动画 |
-| AI 对话 / Loop+ | Loop+ 单次派发子任务上限 | active | 终端用户、Loop+ 主智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md`、`.ch/docs/references/cli-runtime-reference.md` | `src/loopPlusDecision.ts`、`src/toolSettings.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/webview/viewContentHtml.ts`、`src/workspaceSettingsStore.ts`、`src/extensionHost/modelSettings.ts` | `npm run build`；`node --test dist/test/loop/loopPlusDecision.test.js dist/test/extensionHost/loopPlusPromptBuilders.test.js dist/test/extensionHost/loopPlusOrchestration.test.js dist/test/core/toolSettings.test.js dist/test/session/sessionMessageActionsCoreCoverage.test.js dist/test/webview/cliPageStaticRenderCoverage.test.js dist/test/webview/clipagescriptruntimecoverage.test.js`；`node --test dist/test/core/workspaceSettingsStore.test.js dist/test/extensionHost/workspaceHarnessInitialization.test.js` | 工具设置“AI任务配置”保存全局 `loopPlusDecisionSubtaskMax`；“工作区”Tab 保存当前工作区同名覆盖。工作区值优先于全局，留空继承全局，最终默认 6、范围 1–20。经典 Loop 每批派发提示和解析、Loop+ 单次 dispatch/accept 校验及生产并发容量统一使用生效值。运行中的容量更新沿用调度器既有规则，降低上限不取消已有运行任务。 |
+| AI 对话 / Loop+ | Loop+ 单次派发子任务上限 | active | 终端用户、Loop+ 主智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md`、`.ch/docs/references/cli-runtime-reference.md` | `src/loopPlusDecision.ts`、`src/toolSettings.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/webview/viewContentHtml.ts`、`src/workspaceSettingsStore.ts`、`src/extensionHost/modelSettings.ts` | `npm run build`；`node --test dist/test/loop/loopPlusDecision.test.js dist/test/extensionHost/loopPlusPromptBuilders.test.js dist/test/extensionHost/loopPlusOrchestration.test.js dist/test/core/toolSettings.test.js dist/test/session/sessionMessageActionsCoreCoverage.test.js dist/test/webview/cliPageStaticRenderCoverage.test.js dist/test/webview/clipagescriptruntimecoverage.test.js`；`node --test dist/test/core/workspaceSettingsStore.test.js dist/test/extensionHost/workspaceHarnessInitialization.test.js` | 工具设置“AI任务配置”保存全局 `loopPlusDecisionSubtaskMax`（默认 6、范围 1–20）。经典 Loop 与 Loop+ 群聊可为当前父任务即时设置 1–30 覆盖，覆盖优先于全局，未设置时继承全局。经典 Loop 每批派发提示/解析/提交、Loop+ 单次 dispatch/accept 校验及 Loop+ 生产并发均按当前任务有效值运行。降低上限保留已有运行项并限制后续准入，调高按既有调度语义释放容量；工作区不再提供该设置。 |
 | AI 对话 / Loop+ | Loop+ 就绪子任务分批启动 | active | 终端用户、Loop+ 主智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md` | `src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/promptInteractiveRuntime.ts`、`src/extensionHost/promptParallelRuntime.ts`、`src/extensionHost/promptOneShotRuntime.ts` | `npm run build`；`node --test dist/test/extensionHost/loopPlusRuntimeWiring.test.js dist/test/extensionHost/loopPlusOrchestration.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/extensionHost/promptInteractiveRuntime.test.js dist/test/extensionHost/promptParallelRuntime.test.js dist/test/extensionHost/promptOneShotRuntime.test.js` | 同一扩展宿主的 Loop+ 父任务共享启动队列。每批立即启动至多三个已准入的就绪子任务，不足三个也可立即启动。批内每项均收到首个非空 assistant 气泡（含 thinking）后才启动下一批；首泡前失败、停止、取消或结束会释放该项等待。运行总并发由现有调度容量限制，同一 Loop+ 主任务内启动子任务无需额外等待一秒。启动超时由巡检回收并放行队列。交互准备按最近一次阶段推进计时，登记前同一阶段停滞满五分钟会向原主任务报告启动失败及阶段。未轮到启动的 attempt 不创建 Tab；异常、取消和恢复释放或续接对应启动闸门，经典 Loop 保持现有错峰行为。 |
 | AI 对话 / Loop+ | 最新前置尝试准入、冻结验收与 FIFO | active | Loop+ 主智能体、扩展运行时 | `.ch/docs/design-docs/loop-plus-scheduling.md`、`.ch/docs/exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md` | `src/loopPlusDependencies.ts`、`src/loopPlusScheduler.ts`、`src/loopPlusDecision.ts`、`src/extensionHost/loopPlusOrchestration.ts` | `npm run build`；`node --test dist/test/loop/loopPlusDependencies.test.js dist/test/loop/loopPlusSchedulerDependencies.test.js dist/test/extensionHost/loopPlusOrchestration.test.js` | 兼容 v1 依赖快照；只在每项最新前置 attempt 满足准入时提升后继。完整决策先登记，再保存启动预留，最后启动；验收采用冻结计划，验收与报告按 FIFO 收敛。旧成功 attempt 的重派决策不能提前释放后继，独立工作仍可填槽；ce34ecae 免验收规则保留。 |
 | AI 对话 / 会话 | 新建与重置任务默认模式 | active | 终端用户 | `.ch/docs/exec-plans/completed/2026-11/2026-11-18-feature-new-task-default-mode.md`、`.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单` | `src/toolSettings.ts`、`src/extensionHost/sessionTabs.ts`、`src/webview/viewContentScript/messageRendering.ts`、`src/webview/viewContentScript/modelAndPanelState.ts` | `npm run build`；`node --test dist/test/core/toolSettings.test.js dist/test/session/sessionTabCliSwitch.test.js dist/test/webview/clipagescriptruntimecoverage.test.js` | 新建和重置只对目标新任务应用 Vibe/Loop/Loop+ 默认值；缺失或非法设置回退 Vibe，修改默认值不切换当前任务，也不改变其它已有标签的模式。 |
@@ -771,7 +783,7 @@ Kimi Code ACP 收到 `session/prompt` provider 错误时保留服务端消息；
 | AI 对话 / Loop+ | 子任务手动中断后等待续跑通知 | active | 终端用户、Loop+ 主智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单` | `src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/panelStateBuilder.ts`、`src/webview/loopGroupChatPanel.ts` | Loop+ orchestration、runtime integration、群聊面板回归；Chromium 生产群聊与适配器消息桥交互 | 手动中断保留开放 attempt、并发与写入占用，不生成验收事件、不计验收次数；父任务继续或宿主重建仍等待。子任务成功续跑通知仅生成一次验收事件，其他完成项可独立验收。群聊显示“已中断，等待续跑”，隐藏该项执行动画。真实失败、父任务停止及主模型 close/reprompt 沿用各自处理 |
 | AI 对话 / Loop+ | Loop+ 主任务中断子任务 | active | 终端用户、Loop+ 主智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/design-docs/loop-plus-scheduling.md` | `src/loopPlusDecision.ts`、`src/loopPlusScheduler.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`、`src/panelStateBuilder.ts` | `npm run build`；`node --test dist/test/loop/loopPlusDecision.test.js dist/test/loop/loopPlusScheduler.test.js dist/test/extensionHost/loopPlusOrchestration.test.js dist/test/extensionHost/loopPlusPromptBuilders.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopPlusPanelState.test.js` | 主任务用和派发相同的 JSON 中断子任务，没有单独按钮。`steer` 以及 `dispatch` / `accept` 上的 `controls` 可对 running 或 pending 子任务 `close` 或 `reprompt`。`close` 中止进程并关闭该次 attempt 的子任务对话 tab，不进验收队列，不计验收次数。`reprompt` 同样关闭被中止 attempt 的 tab，再用非空的新提示词和必填的非空新标题为同一子任务开新 attempt 和新 tab；新标题用简体中文反映纠正目标，同步更新调度快照、任务记录和群聊成员及启动通知，不再默认沿用旧标题。缺失或无效标题时整份决策拒绝，不停止旧执行；`close` 不要求标题。用户停止、父任务停止、失败，以及还没有 tab 的排队子任务不关闭 tab。验收批次开着时不能单独 `steer`。`wait` / `blocked` / `completed` 带 `controls` 整份拒绝。群聊对最新 attempt 为 closed 的子任务显示已停止。 |
 | AI 对话 / Loop | 子任务手动恢复完成收尾一致性 | active | 终端用户 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单` | `src/loopSubtaskLifecycle.ts`、`src/extension.ts` | `npm run build`；`node --test dist/test/loop/loopSubtaskLifecycle.test.js dist/test/session/sessionMessageActions.test.js` | 子任务手动中断后可在子任务 Tab 继续；群聊中 Loop 与 Loop+ 的“已中断，等待续跑”成员仅在宿主确认原 executionSession、任务/子任务/轮次及（Loop+）attempt 身份仍匹配、路由兼容且无活动 owner 时显示状态行迷你按钮。点击只续跑该成员/原开放 attempt，保留原会话、路由和返修上下文，不启动兄弟成员；过期状态、终态回执/冻结验收、用户停止、管理员阻塞、澄清、失效会话或存储提交失败时拒绝并刷新。续跑沿用原子任务成功汇报及 Loop+ 调度准入。若成功结束则与自动重试成功复用同一状态落盘和自动关标签流程；再次错误或停止时不自动关标签，主任务仅在可恢复且未触发连续失败上限时唤醒 |
-| AI 对话 / Loop | 子任务中断不终止主任务 | active | 终端用户、Loop 主智能体、Loop 子智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/references/cli-runtime-reference.md` | `src/extension.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/loopSubtaskLifecycle.ts`、`src/loopGroupChat.ts` | `npm run build`；`node --test dist/test/loop/loopSubtaskLifecycle.test.js dist/test/loop/loopGroupChat.test.js dist/test/extensionHost/extensionHostExtractionContracts.test.js dist/test/session/sessionMessageActionsCoreCoverage.test.js` | 单个子任务停止或重试耗尽失败只将该子任务保留为待续跑状态，父任务继续保持 `running`，且 `activeSubtaskIds` 保留该子任务；手动续跑成功后唤醒现有主循环评估补派。宿主中断后的主循环恢复仍需全部活动子任务完成。串行批次中尚未派发的后续子任务会标为 `skipped` 并交由下一轮重新评估。用户从 Loop 群聊停止整个任务时，父子任务仍统一标为 `stopped` |
+| AI 对话 / Loop | 子任务中断与 blocked 处置 | active | 终端用户、Loop 主智能体、Loop 子智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/references/cli-runtime-reference.md` | `src/extension.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopTaskStateMachine.ts`、`src/loopMainDecision.ts`、`src/loopTaskStore.ts` | `npm run build`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopMainDecisionParsing.test.js dist/test/loop/loopMainDecisionHelper.test.js dist/test/extensionHost/loopWaitWatchdog.test.js dist/test/loop/loopOrchestrationOwnership.test.js` | 单个子任务停止或重试耗尽失败保留为 blocked，父任务仍 running，`activeSubtaskIds` 保留该子任务；成员执行退出后即唤醒主任务，支持同 ID、同来源的常规续派或显式处置；旧批次保留原中断结果，waiting 遗漏已退出的 blocked 成员时要求修正。手动续跑成功后唤醒现有主循环评估补派，宿主中断后的主循环恢复仍需活动子任务收敛。串行批次中尚未派发的后续成员标为 skipped 并由下一轮重评；用户停止整个任务仍统一停止父子任务。经典主任务读取 blocked 项报告和失败证据后，使用结构化动作按 ID 明确选择同 ID 原会话续跑、基于成功汇报/产物证据完成，或跳过并可派发替代任务；缺失证据不能确认完成，重复/未知/过期动作拒绝。活动执行器、pending 批次和等待批次仍阻止父任务提前完成；取消沿用 abort/drain 后重读最新记录并提交 skipped。Loop+ event-driven/admin blocking 不变 |
 | AI 对话 / Loop | 子任务批次错峰启动 | active | 终端用户、Loop 主智能体、Loop 子智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/references/cli-runtime-reference.md` | `src/extensionHost/loopOrchestration.ts` | `npm run build`；`node --test dist/test/loop/loopSubtaskLifecycle.test.js` | 多个 Loop 子任务按原有冲突组规划执行，但同一批次的子任务按 3 秒间隔逐个启动；已经启动且互不冲突的子任务仍可并行运行，任务中断时尚未启动的子任务标记为 `skipped` |
 | AI 对话 / Loop | 开发级子任务高级 Skill 指导 | removed | Loop 主智能体、子智能体 | `.ch/docs/references/authoritative-skills.md` | 已删除 `media/loop-workflow-skills/`、`src/loopSkillGuidance.ts` 及同步/校验脚本 | 已由本次移除回归覆盖 | 2026-07-15 下线；不再加载或注入内置 Workflow Skills，也不提供开关 |
 | AI 对话 / Loop | 子任务项目规则隔离与最少轮次执行 | active | Loop 主智能体、子智能体 | `.ch/docs/product-specs/FEATURE_INVENTORY.md#当前清单`、`.ch/docs/references/cli-runtime-reference.md` | `src/loopSubtaskExecutionRoot.ts`、`src/shared/fsCleanup.ts`、`src/extension.ts`、`src/cli/commandRunner.ts`、`src/interactive/claudeRunner.ts` | `npm run build`；`node --test dist/test/loop/loopSubtaskExecutionRoot.test.js dist/test/shared/fsCleanup.test.js dist/test/cli/opencodeCommandRunner.test.js dist/test/loop/loopPromptBuilders.test.js dist/test/loop/loopPromptQueue.test.js dist/test/loop/loopMainFailure.test.js dist/test/loop/loopSubtaskThinking.test.js` | 主任务保留真实工作区和项目规则；子任务在隐藏根规则与项目 Skills 目录的临时根中执行，并使用各 CLI 的隔离参数。Windows 上目录用 junction、顶层文件优先 NTFS hardlink，跨盘时把临时根放到工作区 `.sinitek-loop-tmp`，收尾仅按登记身份非递归撤销链接，再移除空根，禁止递归删除执行根。根或链接被替换、未知内容或清理失败时保留并记录日志，不把成功任务打成失败。子任务遵循主任务下达的自包含范围，在单一连续执行回合内完成实现，只运行直接证明本次改动的最小必要检查 |
@@ -871,7 +883,7 @@ Loop 与 Loop+ 侧栏的状态面板统一显示为“任务状态”，包括�
 
 普通 Loop+ 群聊展示运行中、修复中、等待返修、验收中、待验收、待启动、验收失败、已阻塞、已完成。存在待拆分或正在拆分的成员时增加“等待拆分”“拆分中”标签，计数取自对应成员。
 
-并行验收开关开启且当前主模型的 CLI 已接入该能力时，群聊「任务状态」区底部显示「支持并行验收」；开关开启但 CLI 未接入时显示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。任务活动、成员验收状态和对应汇总按验收方式命名：独立验收器执行和宿主核验回执时显示「并行验收」。主任务复核已核验的并行回执时显示「补充需求」。普通验收及执行失败后的回退显示「验收中」。活动成员只按已启动 reviewer 或当前已启动主任务验收请求中的事件 ID 投影；准备中、未启动和回退后等待主任务启动的事件仍显示「待验收」，不计入活动验收数。面板分别显示交付项数和已启动/计划会话数。四项可按 2、1、1 分给三个会话。回退显示涉及项数与原因，同槽及其他槽的有效报告由宿主直接提交。材料声明问题和缺少完成凭据分别显示。主任务归属、标签、会话、工作区、原生线程及运行配置偏离时，群聊显示具体中文原因和原因码。
+并行验收开关开启且当前主模型的 CLI 已接入该能力时，群聊「任务状态」区底部显示「支持并行验收」；开关开启但 CLI 未接入时显示「当前 CLI 暂不支持并行验收，仍由主任务照常验收。」关闭开关时不显示能力提示。主任务活动在独立验收器执行和宿主核验回执时显示「并行验收」，主任务复核已核验的并行回执时显示「补充需求」。子任务成员及其计数只按自身活动验收事件和审核来源命名：并行 reviewer 执行及其回执核验、确认显示「并行验收」，普通验收及回退主审显示「验收中」，混合审核分别计数；子任务不显示父阶段的「补充需求」。活动成员只按已启动 reviewer 或当前已启动主任务验收请求中的事件 ID 投影；准备中、未启动和回退后等待主任务启动的事件仍显示「待验收」，不计入活动验收数。面板分别显示交付项数和已启动/计划会话数。四项可按 2、1、1 分给三个会话。回退显示涉及项数与原因，同槽及其他槽的有效报告由宿主直接提交。材料声明问题和缺少完成凭据分别显示。主任务归属、标签、会话、工作区、原生线程及运行配置偏离时，群聊显示具体中文原因和原因码。
 
 并行 reviewer 因供应商 HTTP 状态、JSON/SSE 结构、模型绑定、拒答、输出内容或证据读取失败而回退时，群聊按稳定错误码显示对应原因。扩展本机日志在同一任务、批次和 reviewer 槽位记录协议阶段、失败字段、期望/实际形态及供应商错误码等受控摘要；不记录供应商正文、提示词或凭据。
 
@@ -993,6 +1005,14 @@ Loop+ 每个子任务的每个验收 attempt 单独形成个人审查报告：�
 
 Loop+ 群聊中，主任务发言正文是结构有效、携带单个 `reviewEventId` 或批量 `reviewEventIds` 的 `parallel_review` 决策 JSON 时，气泡标题显示“并行验收”；`estimatedRemainingRounds` 可省略。验收结果气泡按其元数据中的事件 ID 对照持久 attempt 的 `parallelReviewed` 标记，且仅当结果内全部事件均可确认是并行验收时显示“并行验收”，适用于旧 attempt、通过和失败结果。普通验收、回退主审、缺失或混合身份仍显示“主任务”；经典 Loop 不变。实现入口为 `src/webview/loopGroupChatPanel.ts`、`src/loopPlusPanelProjection.ts` 和 `src/webview/loopGroupChatPanelTypes.ts`，渲染回归入口为 `src/test/loop/loopGroupChatPanel.test.ts`。
 
+## 2026-12-07 Loop+ 并行验收标签首条提示
+
+Loop+ 并行验收 reviewer 标签不展示发起验收的提示词气泡。每个 reviewer 的首次模型请求仍收到由其分配材料构造的完整独立正文，批次状态与回执核对进度按原顺序显示，普通消息、reviewer 结果及标签既有只读、停止和自动关闭行为保持不变。标签只在当前宿主运行期间存在，不写入工作区会话标签配置；不对普通消息正文做全局过滤或批量清理历史。实现入口为 `src/extensionHost/loopplusclonereviewrunner.ts`、`src/extensionHost/sessionTabs.ts`；回归入口为 `src/test/loop/loopplusclonereviewrunner.test.ts`、`src/test/session/sessionTabCliSwitch.test.ts`。
+
 ## 2026-12-06 Loop 与 Loop+ 子任务完成气泡
 
-仅当群聊中的子任务发言正文与该子任务的权威完成摘要精确一致，并且经典 Loop 子任务状态为已完成，或 Loop+ attempt 状态表明执行已完成时，完成气泡默认折叠。摘要显示对应子任务名称和“已完成”，展开后保留完整原始报告。完成气泡出现后，同一子任务 ID 在该报告之前的派发气泡不再显示；其它任务（包括同名任务）以及报告之后的新派发仍保留。只改变页面呈现，不删除 transcript 或影响派发时间、验收锚点。无法与权威摘要精确关联的历史发言、普通子任务发言、失败或停止记录保持原样；已有验收结果 disclosure 和消息导航不变。
+Loop / Loop+ 群聊的持久子任务加入和发言气泡均默认折叠，普通摘要分别显示“已加入群聊”“发言内容”，任务名和有效原始时间在折叠区外可辨，展开保留完整原文。只有发言正文与权威完成摘要精确一致，且经典 Loop 状态为已完成或 Loop+ attempt 表明执行已完成时，摘要才显示对应子任务名称和“已完成”；失败、停止及未匹配的发言仍用普通摘要。完成气泡出现后，同一子任务 ID 在该报告之前的派发气泡不再显示；其它任务（包括同名任务）及报告之后的新派发仍保留。使用已有验收 details/summary 主题样式及原生鼠标、Enter、Space 和焦点行为。每条 disclosure 有与窗口无关的唯一标识，增量刷新和分批历史恢复已展开及 summary 焦点；验收目标导航先展开目标再 focus/scroll。主任务、用户、临时思考和运行反馈保持原有呈现，不删除 transcript，不改变派发时间或验收状态。2026-12-07 扩展验证入口：`scripts/loop_plus_acceptance_navigation_smoke.cjs`，覆盖经典 Loop / Loop+ 在 280px、1080px 的折叠、键盘、刷新、历史和原有验收定位。
+
+### 群聊任务派发上限
+
+经典 Loop 与 Loop+ 的成员侧栏在主任务行下提供带中文标签和可访问名称的原生整数刻度条，范围 1–30。面板显示当前有效值与全局继承/当前任务覆盖来源；滑动或键盘输入立即写入当前面板绑定任务并回显，不重复发送同值。保存失败经既有宿主可见警告反馈并恢复最新权威状态。窄屏控件随成员抽屉展示。

@@ -820,3 +820,25 @@ test("repair provenance normalization preserves exact host identity and rejects 
     assert.deepEqual(readSkillTask(task.taskStoreFile).subTasks[0].repairSource, { subtaskId: "", attemptId: "", finishEventId: "" });
   }
 });
+
+
+test("task dispatch overrides survive reload and field-only updates preserve sibling and scheduler state", () => {
+  const task = createLegacyTask();
+  const other = createLegacyTask();
+  loopTaskStore.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  loopTaskStore.writeLoopTaskStore(other.taskStoreFile, { tasks: [other] });
+  assert.equal(loopTaskStore.readLoopTaskRecord(task.id)?.dispatchLimit, undefined);
+  for (const limit of [1, 21, 30]) {
+    const scheduled = loopTaskStore.updateLoopTaskRecord(task.id, { finalSummary: `scheduler-${limit}` });
+    assert.ok(scheduled);
+    assert.ok(loopTaskStore.updateLoopTaskRecord(task.id, { dispatchLimit: limit }));
+    const reloaded = loopTaskStore.readLoopTaskStore(task.taskStoreFile).tasks.find(item => item.id === task.id)!;
+    assert.equal(reloaded.dispatchLimit, limit);
+    assert.equal(reloaded.finalSummary, `scheduler-${limit}`);
+    assert.equal(loopTaskStore.readLoopTaskRecord(other.id)?.dispatchLimit, undefined);
+  }
+  for (const value of [0, 31, 1.5, "21", null, Infinity]) {
+    const normalized = loopTaskStore.normalizeLoopTaskRecord({ ...task, dispatchLimit: value });
+    assert.equal(normalized?.dispatchLimit, undefined);
+  }
+});

@@ -24,6 +24,7 @@ function buildTemplate(status: DecisionStatus, maximum: number): object {
   const progress = {
     progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
     batchDelivery: "none",
+    blockedSubtaskActions: [],
   };
   if (status === "continue" && maximum === 0) {
     return {
@@ -46,8 +47,9 @@ function buildTemplate(status: DecisionStatus, maximum: number): object {
       }].slice(0, maximum),
     };
   }
+  const blockedActions = { blockedSubtaskActions: [{ subtaskId: "blocked-subtask-id", action: "complete", evidence: "引用已读取的成功汇报或产物" }] };
   if (status === "completed") {
-    return { status, estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "直接回答用户目标", finalSummary: "总结实际完成内容和交付结果" };
+    return { status, estimatedRemainingRounds: 0, progressPercent: 100, ...blockedActions, answerConclusion: "直接回答用户目标", finalSummary: "总结实际完成内容和交付结果" };
   }
   if (status === "waiting") return { status, estimatedRemainingRounds: 1, ...progress, finalSummary: "说明等待的在途工作" };
   if (status === "blocked") {

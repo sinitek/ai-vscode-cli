@@ -2,7 +2,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "util";
-import { resolveLoopPlusDecisionSubtaskMax } from "./loopPlusDecision";
 import {
   CLI_LIST,
   type CliName,
@@ -50,7 +49,7 @@ export type WorkspaceSettings = {
   workspaceMemoryEnabled?: boolean;
   /** @deprecated Loop max rounds is global; keep only for legacy reads. */
   loopMaxRounds?: number;
-  /** 当前工作区的 Loop/Loop+ 派发上限；缺省时继承全局。 */
+  /** @deprecated Ignored legacy workspace key; task records own overrides. */
   loopPlusDecisionSubtaskMax?: number;
   activeConfigIdByCli?: Partial<Record<CliName, string>>;
   conversationTabs?: ConversationTabsStateForWorkspaceSettings;
@@ -61,18 +60,6 @@ export type WorkspaceSettings = {
 };
 
 export type WorkspaceSettingsStoreLogger = (event: string, payload?: unknown) => void;
-
-export function normalizeWorkspaceLoopPlusDecisionSubtaskMax(value: unknown): number | undefined {
-  const numeric = typeof value === "number"
-    ? value
-    : (typeof value === "string" && value.trim() ? Number(value) : Number.NaN);
-  return Number.isFinite(numeric) ? resolveLoopPlusDecisionSubtaskMax(numeric) : undefined;
-}
-
-export function resolveEffectiveLoopPlusDecisionSubtaskMax(workspaceValue: unknown, globalValue: unknown): number {
-  return normalizeWorkspaceLoopPlusDecisionSubtaskMax(workspaceValue)
-    ?? resolveLoopPlusDecisionSubtaskMax(globalValue);
-}
 
 export type WorkspaceSettingsStoreOptions = {
   workspaceSettingsDir: string;
@@ -147,12 +134,6 @@ function readWorkspaceSettings(filePath: string, options: WorkspaceSettingsStore
       result.workspaceMemoryEnabled = workspaceMemoryEnabled;
     }
     const activeConfigIdByCli = (parsed as WorkspaceSettings).activeConfigIdByCli;
-    const loopPlusDecisionSubtaskMax = normalizeWorkspaceLoopPlusDecisionSubtaskMax(
-      (parsed as WorkspaceSettings).loopPlusDecisionSubtaskMax,
-    );
-    if (loopPlusDecisionSubtaskMax !== undefined) {
-      result.loopPlusDecisionSubtaskMax = loopPlusDecisionSubtaskMax;
-    }
     if (activeConfigIdByCli && typeof activeConfigIdByCli === "object") {
       const normalized: Partial<Record<CliName, string>> = {};
       CLI_LIST.forEach((cli) => {
@@ -304,7 +285,7 @@ function writeWorkspaceSettingsFile(filePath: string, next: WorkspaceSettings): 
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(temporaryPath, JSON.stringify(next, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });
+    fs.writeFileSync(temporaryPath, JSON.stringify({ ...next, loopPlusDecisionSubtaskMax: undefined }, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });
     fs.renameSync(temporaryPath, filePath);
   } finally {
     try { fs.unlinkSync(temporaryPath); } catch { /* Already renamed, or the write never created it. */ }

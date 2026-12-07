@@ -816,13 +816,15 @@ test("classic Loop refills the configured capacity on individual completion and 
     assert.deepEqual(firstResults.map(({ subtask: item, status }) => [item.id, status]), [["a", "end"], ["b", "end"]]);
     returnWait.release();
     const waitResult = await waiting;
-    assert.equal(waitResult.status, "pending-requirements", "A finished during the decision and invalidated the old wait");
-    assert.equal(waitResult.task.loopProgressPercent, 40, "the discarded decision does not replace the latest estimate");
+    assert.equal(waitResult.status, "waiting", "A finished during the decision and stays queued for the next call");
+    assert.equal(waitResult.task.loopProgressPercent, 70, "the valid decision commits its estimate from the frozen C report");
+    assert.equal(stored.loopProgressReportAt, stored.subTasks.find(item => item.id === "c")?.progressReportedAt);
+    assert.ok(stored.loopProgressReportAt! < stored.subTasks.find(item => item.id === "a")!.progressReportedAt!);
     assert.match(prompts[4], /本轮新增汇报：c。/u);
     await checkpoint(observation.wait(beforeWait), "consume completion during the main decision");
     assertActive([]);
     assert.equal(stored.status, "running");
-    assert.equal(stored.loopProgressPercent, 40, "the final child report waits for the next whole-task estimate");
+    assert.equal(stored.loopProgressPercent, 70, "the late A report waits for the next whole-task estimate");
     assert.deepEqual(settlements, [["b", "end", "result:b"], ["c", "end", "result:c"], ["a", "end", "result:a"]]);
     assert.deepEqual(stored.subTasks.map(({ id, status, summary }) => [id, status, summary]), [
       ["a", "completed", "result:a"], ["b", "completed", "result:b"], ["c", "completed", "result:c"],
@@ -831,7 +833,7 @@ test("classic Loop refills the configured capacity on individual completion and 
       [1, "b"], [3, "c"], [1, "a"],
     ]);
     assert.equal((await decide(6)).status, "completed");
-    assert.match(prompts[5], /本轮新增汇报：a、c。/u);
+    assert.match(prompts[5], /本轮新增汇报：a。/u);
     assert.equal(stored.loopProgressPercent, 100);
     assert.equal(stored.status, "completed");
     assert.equal(stored.finalSummary, completed.finalSummary);
@@ -849,6 +851,252 @@ test("classic Loop refills the configured capacity on individual completion and 
     }
     observation.dispose();
     await Promise.allSettled(batches);
+  }
+});
+
+test("classic blocked resolution drains live execution, preserves concurrent receipts, and dispatches a replacement", async () => {
+  const { transitionLoopMainDecision } = require("../../extensionHost/loopTaskStateMachine") as typeof import("../../extensionHost/loopTaskStateMachine");
+  function signal() {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    return { promise, release };
+  }
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "classic-blocked-drain-"));
+  try {
+    const drained = signal();
+    const replacementDrained = signal();
+    const stagedBatchDrained = signal();
+    const started = signal();
+    const stagedBatchStarted = signal();
+    const replies = new Map<string, string>();
+    const activeTabs = new Set<string>();
+    const events: string[] = [];
+    const createdTargets: PromptRunTarget[] = [];
+    let stored = loopTask({
+      taskStoreFile: path.join(directory, "loop-tasks.json"), communicationDir: directory,
+      mainCommunicationFile: path.join(directory, "main.md"), currentRound: 4, loopProgressPercent: 42,
+      activeSubtaskId: "blocked-old", activeSubtaskIds: ["blocked-old"],
+      subTasks: [{ id: "blocked-old", title: "原任务", prompt: "请继续完成原目标中的剩余实现和验证，遵循项目已有规则并如实记录实际修改及结果。", status: "running", executionFailure: "首次 attempt 失败" }],
+      rounds: [{ round: 3, role: "subtask", subtaskId: "blocked-old", summary: "失败 attempt 保留" } as never],
+    });
+    const replacement = { id: "replacement-1", title: "替代任务", prompt: "请补做旧任务尚未完成的交付，遵循项目规则完成相关实现和验证，并把实际修改文件、执行命令、结果与未完成事项写入本子任务沟通记录。请持续推进授权范围内的剩余工作，避免把未完成的旧结果报告为成功。", progressWeightPercent: 100, status: "pending" as const };
+    const decisions: unknown[] = [
+      { status: "continue", estimatedRemainingRounds: 1,
+        progressEstimate: { delivered: 2, implementation: 2, verification: 1, rework: 0 }, batchDelivery: "partial",
+        blockedSubtaskActions: [{ subtaskId: "blocked-old", action: "skip", evidence: "失败 attempt 无成功产物，旧工作未完成" }],
+        subtasks: [replacement] },
+      { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+        finalSummary: "替代任务已完成并核对其报告。" },
+      { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+        finalSummary: "替代任务已完成并核对其报告。" },
+      { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+        finalSummary: "替代任务已完成并核对其报告。" },
+      { status: "waiting", estimatedRemainingRounds: 1,
+        progressEstimate: { delivered: 3, implementation: 2, verification: 1, rework: 0 }, batchDelivery: "partial",
+        blockedSubtaskActions: [{ subtaskId: "blocked-continue", action: "continue" }] },
+      { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+        finalSummary: "所有批次结果都已读取并核对。" },
+      { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+        finalSummary: "所有批次结果都已读取并核对。" },
+    ];
+    const hostDeps: Parameters<typeof createLoopOrchestrationHost>[0] = {
+      decisionSubtaskMax: () => 2,
+      buildResetLoopMainAiFailureState,
+      applyLoopMainDecision: (_taskId, decision, progressSnapshot) => {
+        const transition = transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
+        stored = { ...stored, ...transition.patch };
+        return { status: transition.status, task: stored, subtasks: transition.subtasks };
+      },
+      readLoopTaskRecord: () => stored,
+      getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+      updateLoopTaskRecord: (_id, patch) => (stored = { ...stored, ...patch }),
+      getLoopCommunicationPaths: () => ({ dir: directory, mainFile: stored.mainCommunicationFile, subtasksDir: directory }),
+      normalizeLoopContinuePromptForPrompt: () => null,
+      buildLoopSupplementalRequirementsLines: () => [],
+      isLoopTaskExecutionInterrupted: () => stored.status !== "running",
+      refreshOpenLoopGroupChatPanelForTask: () => undefined,
+      resolvePromptRunModelForRole: () => undefined,
+      resolvePromptRunThinkingModeForRole: () => undefined,
+      resolveLoopTaskSessionId: () => null,
+      getLoopRoundRunStatus: (_id, round, role) => round === 187 && role === "subtask" ? "stopped" : "end",
+      getLastLoopAssistantContent: (target: PromptRunTarget) => replies.get(target.tabId) ?? null,
+      appendLoopRound: (_id, round) => { stored = { ...stored, rounds: [...stored.rounds, round], currentRound: round.round }; },
+      buildLoopRoundSummary: (_round, role, id) => role === "subtask" ? `report:${id}` : "main decision",
+      buildLoopSubtaskExecutionPlan,
+      createLoopSubtaskRunTarget: (_cli, options) => {
+        const target = { tabId: `worker-${options?.loopSubtaskId}`, cli: "codex" as const, sessionId: options?.sessionId ?? null };
+        createdTargets.push(target);
+        return target;
+      },
+      prepareLoopSubtaskCommunicationFile: (_task, item) => path.join(directory, `${item.id}.md`),
+      isTabRunActive: tabId => activeTabs.has(tabId ?? ""),
+      cancelSubtaskInvocation: tabId => { events.push(`cancel:${tabId}`); return true; },
+      runPrompt: async (input, options) => {
+        const tabId = options?.targetTabId;
+        assert.ok(tabId);
+        if (input.taskRole === "main") {
+          events.push(`main:${input.loopRound}`);
+          const decision = decisions.shift();
+          assert.ok(decision);
+          replies.set(tabId, JSON.stringify(decision));
+          return;
+        }
+        events.push(`start:${input.loopSubtaskId}`);
+        activeTabs.add(tabId);
+        options?.onStarted?.();
+        if (input.loopSubtaskId === "blocked-old") started.release();
+        try {
+          if (input.loopSubtaskId === "batch-a") {
+            stagedBatchStarted.release();
+            await stagedBatchDrained.promise;
+          }
+          await (input.loopSubtaskId === "blocked-old" ? drained.promise : replacementDrained.promise);
+          replies.set(tabId, "replacement report: completed successfully");
+        } finally {
+          activeTabs.delete(tabId);
+          events.push(`drain:${input.loopSubtaskId}`);
+        }
+      },
+      appendSystemMessageForLoop: () => undefined,
+      sendPanelMessage: () => undefined,
+      buildLoopSubtaskStartedText: () => "started",
+      buildLoopSubtaskBatchStartedText: () => "batch started",
+      buildLoopSubtaskBatchCompletedText: () => "batch completed",
+      getLoopSubtaskDisplayTitle: (_index, item) => item.title,
+      formatLoopGroupChatMemberName: title => title ?? "worker",
+      ensureLoopMainSubChatTranscript: () => path.join(directory, "chat.md"),
+      createSubagentProgressController: () => ({ getMessage: () => null, update: () => undefined, finishRunning: () => undefined }),
+      buildSubagentProgressLabels: () => ({ provider: { loop: "Loop", codex: "Codex", claude: "Claude", opencode: "OpenCode" }, subagent: "worker", status: { running: "running", completed: "done", failed: "failed", interrupted: "stopped" }, errorPrefix: "error" }),
+      createLoopSubtaskProgressMonitor: () => ({ start: () => undefined, sync: () => undefined, finish: () => undefined, dispose: () => undefined }),
+      switchVisibleConversationTabForLoop: async () => ({ tabId: "main-tab", cli: "codex", sessionId: "parent-session" }),
+      mapLoopRunStatusToSubagentStatus: () => "completed",
+      finalizeLoopSubtaskRun: async result => {
+        const ids = (stored.activeSubtaskIds ?? []).filter(id => result.runStatus !== "end" || id !== result.subtaskId);
+        stored = { ...stored, activeSubtaskId: ids[0] ?? null, activeSubtaskIds: ids,
+          subTasks: stored.subTasks.map(item => item.id === result.subtaskId ? { ...item,
+            status: result.runStatus === "end" ? "completed" : "blocked", summary: result.assistantContent ?? "替代报告已完成",
+            progressReportedAt: Date.now(), updatedAt: Date.now() } : item) };
+      },
+      resolvePromptRunTargetSessionId: () => null,
+      t: key => key,
+      errorToMessage: String,
+      logError: (event, payload) => { events.push(`error:${event}:${JSON.stringify(payload)}`); },
+      markLoopTaskInterrupted: () => null,
+    };
+    const host = createLoopOrchestrationHost(hostDeps);
+    const input: PromptRunInput = { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] };
+    const target: PromptRunTarget = { tabId: "main-tab", cli: "codex", sessionId: "parent-session" };
+
+    // Simulate an execution that failed into blocked while its underlying runner is still draining.
+    const oldRun = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 3,
+      subtasks: [{ id: "blocked-old", title: "原任务", prompt: "继续原目标", status: "pending" }] });
+    await started.promise;
+    stored = { ...stored, activeSubtaskId: "blocked-old", activeSubtaskIds: ["blocked-old"],
+      subTasks: stored.subTasks.map(item => ({ ...item, status: "blocked", summary: "原 attempt 失败", executionFailure: "CLI 中断" })) };
+    const decisionPromise = host.runClassicLoopMainDecision({ input, target, task: stored, round: 4 });
+    const decisionCheckpoint = await Promise.race([decisionPromise.then(result => ({ result })), new Promise<{ pending: true }>(resolve => setTimeout(() => resolve({ pending: true }), 20))]);
+    assert.deepEqual(events.slice(-2), ["main:4", "cancel:worker-blocked-old"], `${events.join(",")} decision=${JSON.stringify(decisionCheckpoint)}`);
+    assert.equal(stored.subTasks[0]?.status, "blocked", "skip cannot persist until the runner drains");
+    assert.equal(stored.status, "running", "parent cannot complete while cancellation waits for drain");
+    // A concurrent receipt arriving during abort must survive cancellation's re-read and settlement.
+    stored = { ...stored, loopProgressPercent: 61, finalSummary: "并发回执摘要", rounds: [...stored.rounds,
+      { round: 4, role: "subtask", subtaskId: "blocked-old", summary: "并发 attempt 回执" } as never] };
+    drained.release();
+    await oldRun;
+    const decision = await decisionPromise;
+    assert.equal(decision.status, "continue");
+    assert.equal(events.at(-1), "drain:blocked-old", "old execution drains before replacement dispatch begins");
+    assert.equal(stored.subTasks.find(item => item.id === "blocked-old")?.status, "skipped");
+    assert.equal(stored.subTasks.find(item => item.id === "blocked-old")?.executionFailure, "CLI 中断");
+    assert.ok(stored.rounds.some(item => item.summary === "失败 attempt 保留"));
+    assert.ok(stored.rounds.some(item => item.summary === "并发 attempt 回执"));
+    assert.equal(stored.finalSummary, "并发回执摘要");
+    assert.equal(stored.loopProgressPercent, 40, "fresh main estimate is retained after the concurrent receipt is consumed");
+    assert.deepEqual(stored.activeSubtaskIds, ["replacement-1"]);
+
+    const pendingOnly = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 5 });
+    assert.equal(pendingOnly.status, "waiting", "a pending child blocks completion before any runner starts");
+    assert.equal(stored.status, "running");
+    assert.equal(activeTabs.size, 0);
+
+    const replacementBatch = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 4,
+      subtasks: decision.subtasks ?? [] });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(events.slice(-2), ["main:5", "start:replacement-1"]);
+    const premature = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 6 });
+    assert.equal(premature.status, "waiting", "a running replacement blocks parent completion");
+    assert.equal(stored.status, "running");
+    replacementDrained.release();
+    await replacementBatch;
+    // The completion reply is consumed only after the replacement batch and active ids settle.
+    const completed = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 7 });
+    assert.equal(completed.status, "completed", JSON.stringify({ result: completed.status, taskStatus: stored.status, events }));
+    assert.equal(stored.subTasks.find(item => item.id === "replacement-1")?.status, "completed");
+
+    stored = { ...stored, status: "running", currentRound: 8, activeSubtaskId: "blocked-continue", activeSubtaskIds: ["blocked-continue"],
+      subTasks: [...stored.subTasks, { id: "blocked-continue", title: "续接原任务", prompt: "继续原目标", status: "blocked",
+        executionSession: { cli: "codex", configId: null, sessionId: "source-session" } }] };
+    const continued = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 8 });
+    assert.equal(continued.status, "continue");
+    assert.equal(continued.subtasks?.[0]?.id, "blocked-continue");
+    assert.equal(continued.subtasks?.[0]?.continueFromSubtaskId, "blocked-continue");
+    const continuationBatch = await host.runLoopSubtasksBatchWithRetry({ input, target, task: continued.task, round: 8,
+      subtasks: continued.subtasks ?? [] });
+    assert.equal(continuationBatch[0]?.status, "end");
+    assert.equal(createdTargets.at(-1)?.sessionId, "source-session", "blocked continue resumes the compatible source session");
+    assert.equal(createdTargets.at(-1)?.tabId, "worker-blocked-continue");
+
+    // Replay the installed host's self-conflict: a stopped child retains its ID
+    // and the main model requests a normal dispatch with id === continueFromSubtaskId.
+    const child = stored.subTasks.find(item => item.id === "blocked-continue")!;
+    const interrupted = await host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 187, subtasks: [child] });
+    assert.equal(interrupted[0]?.interruptionReported, true);
+    assert.deepEqual(stored.activeSubtaskIds, [child.id]);
+    assert.equal(stored.subTasks.find(item => item.id === child.id)?.status, "blocked");
+    host.checkWaitingTasks();
+    assert.equal(stored.status, "running");
+    const estimate = { estimatedRemainingRounds: 1, progressEstimate: { delivered: 2, implementation: 1, verification: 1, rework: 0 }, batchDelivery: "partial" };
+    decisions.unshift({ status: "waiting", ...estimate }, { status: "continue", ...estimate,
+      subtasks: [{ ...replacement, id: child.id, title: child.title, continueFromSubtaskId: child.id }] });
+    const resume = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 188 });
+    assert.equal(resume.status, "continue");
+    assert.equal(resume.subtasks?.length, 1);
+    assert.equal(resume.subtasks?.[0]?.prompt, replacement.prompt);
+    assert.equal(resume.subtasks?.[0]?.id, child.id);
+    const before = createdTargets.length;
+    const resumed = await host.runLoopSubtasksBatchWithRetry({ input, target, task: resume.task, round: 188, subtasks: resume.subtasks ?? [] });
+    assert.equal(resumed[0]?.status, "end");
+    assert.equal(createdTargets.length, before + 1);
+    assert.equal(createdTargets.at(-1)?.sessionId, "source-session");
+
+    stored = { ...stored, status: "running", activeSubtaskId: "batch-a", activeSubtaskIds: ["batch-a", "batch-b"],
+      subTasks: [...stored.subTasks,
+        { id: "batch-a", title: "先行工作", prompt: "执行并汇报先行工作", status: "pending" },
+        { id: "batch-b", title: "待启动兄弟工作", prompt: "执行并汇报兄弟工作", status: "pending" }] };
+    const stagedBatch = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 11,
+      subtasks: [
+        { id: "batch-a", title: "先行工作", prompt: "执行并汇报先行工作", status: "pending" },
+        { id: "batch-b", title: "待启动兄弟工作", prompt: "执行并汇报兄弟工作", status: "pending" },
+      ] });
+    await stagedBatchStarted.promise;
+    stagedBatchDrained.release();
+    for (let attempt = 0; attempt < 100 && (activeTabs.size > 0 || stored.subTasks.find(item => item.id === "batch-a")?.status !== "completed"); attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(stored.subTasks.find(item => item.id === "batch-a")?.status, "completed");
+    assert.equal(stored.subTasks.find(item => item.id === "batch-b")?.status, "pending");
+    assert.equal(activeTabs.size, 0, "the first runner exited while the real batch waits before launching its sibling");
+    stored = { ...stored, activeSubtaskId: null, activeSubtaskIds: [] };
+    const waitingBatchGate = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 11 });
+    assert.equal(waitingBatchGate.status, "waiting", "an unsettled real batch prevents completion in the launch gap");
+    assert.equal(stored.status, "running");
+    const stagedResults = await stagedBatch;
+    assert.deepEqual(stagedResults.map(item => [item.subtask.id, item.status]), [["batch-a", "end"], ["batch-b", "end"]]);
+    const afterBatch = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 12 });
+    assert.equal(afterBatch.status, "completed");
+    assert.equal(stored.status, "completed");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 

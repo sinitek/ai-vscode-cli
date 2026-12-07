@@ -133,6 +133,7 @@ export type LoopPlusPanelProjection = {
 };
 
 export type LoopGroupChatPanelState = {
+  dispatchLimit?: { effective: number; overridden: boolean };
   messageLimit?: number;
   mainModelBusy?: boolean;
   loopPlus?: LoopPlusPanelProjection;
@@ -168,6 +169,8 @@ export type LoopGroupChatPanelState = {
 export type LoopGroupChatPanelBaseMessage =
   | import("./chatImageHost").ChatImageMessage
   | import("./chatLinkHost").ChatLinkMessage
+  | { type: "loopGroupChatChat:setDispatchLimit"; requestId: string; value: number }
+  | { type: "loopGroupChatChat:dispatchLimitSettled"; taskId: string; requestId: string; effective: number; overridden: boolean }
   | { type: "loopGroupChatChat:refresh"; continueRequestId?: string }
   | { type: "loopGroupChatChat:openSubtaskConversation"; subtaskId?: string }
   | { type: "loopGroupChatChat:resumeInterruptedSubtask"; taskId?: string; subtaskId?: string; round?: number; attemptId?: string; sessionToken?: string }
@@ -179,6 +182,7 @@ export type LoopGroupChatPanelBaseMessage =
   | { type: "loopGroupChatChat:copyText"; text: string }
   | { type: "loopGroupChatChat:copyTooLarge" }
   | { type: "loopGroupChatChat:continueTask"; prompt?: string; requestId?: string }
+  | { type: "loopGroupChatChat:newTaskContinue" }
   | { type: "loopGroupChatChat:switchModels"; models?: Record<string, string>; thinkingModes?: Record<string, string> }
   | { type: "loopGroupChatChat:supplementTask"; prompt?: string }
   | { type: "loopGroupChatChat:askMainModel"; prompt?: string; requestId?: string }

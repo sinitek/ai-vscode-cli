@@ -1,8 +1,10 @@
 
 import { CLI_LIST, type CliName, type ThinkingMode } from "./cli/types";
+import { normalizeLoopOrphanNotices } from "./loopOrphanNotice";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
 import { normalizeLoopAcceptanceChecks, normalizeLoopEstimatedRemainingRounds, normalizeLoopRoundSummaries } from "./loopCompletionFields";
 import { normalizeLoopMainAiFailureCount } from "./loopMainFailure";
+import { normalizeLoopTaskDispatchLimit } from "./loopDispatchLimit";
 import { normalizeLoopPlusAcceptancePlanSnapshotForStorage } from "./loopPlusAcceptancePlan";
 import { normalizeLoopPlusNextStepPlan } from "./loopPlusNextStepPlan";
 import { readLoopPlusDependsOn } from "./loopPlusDependencies";
@@ -201,7 +203,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
   if (loopPlusInterruptedAt !== undefined && !Number.isFinite(loopPlusInterruptedAt)) loopPlusInterruptedAt = 0;
   if (loopPlusInterruptedAt === undefined && status === "running" && !Number.isFinite(raw.updatedAt)) loopPlusInterruptedAt = 0;
   const loopPlus = preserveLoopPlusSnapshot((raw as { loopPlus?: unknown }).loopPlus);
-  const completionReceipts = schedulingMode === "event_driven" && status !== "completed"
+  const completionReceipts = status !== "completed"
     ? normalizeLoopPlusAttemptCompletionReceipts(raw.loopPlusAttemptCompletionReceipts) : [];
   const legacyMaxRounds = environment.parseMaxRoundsValue(raw.maxRounds);
   const loopPlusMainPhase = normalizeLoopPlusMainPhase(
@@ -252,6 +254,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
       loopPlusMainRecoveryFailureCount: normalizeLoopMainAiFailureCount(raw.loopPlusMainRecoveryFailureCount),
     } : {}),
     ...(loopPlusAcceptancePlan ? { loopPlusAcceptancePlan } : {}),
+    ...(normalizeLoopTaskDispatchLimit(raw.dispatchLimit) !== undefined ? { dispatchLimit: raw.dispatchLimit as number } : {}),
     ...(loopSubtaskMode ? { loopSubtaskMode } : {}),
     ...(loopSubtaskMode === null ? { loopSubtaskModeInvalid: true } : {}),
     status,
@@ -270,6 +273,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
     activeSubtaskIds,
     subTasks,
     rounds,
+    ...(normalizeLoopOrphanNotices(raw.loopOrphanNotices) ? { loopOrphanNotices: normalizeLoopOrphanNotices(raw.loopOrphanNotices) } : {}),
     answerConclusion: typeof raw.answerConclusion === "string" ? raw.answerConclusion : undefined,
     finalSummary: typeof raw.finalSummary === "string" ? raw.finalSummary : undefined,
     estimatedRemainingRounds: normalizeLoopEstimatedRemainingRounds(
@@ -460,6 +464,10 @@ function normalizeLoopSubtaskRecord(record: unknown, readTaskTypeField: LoopTask
     ...(typeof raw.lastStartedAt === "number" && Number.isFinite(raw.lastStartedAt)
       ? { lastStartedAt: raw.lastStartedAt }
       : {}),
+    ...(typeof raw.classicAttemptId === "string" && raw.classicAttemptId.trim() === raw.classicAttemptId
+      && raw.classicAttemptId.length > 0 ? { classicAttemptId: raw.classicAttemptId } : {}),
+    ...(["launching", "running", "finishing"].includes(raw.classicAttemptPhase ?? "")
+      ? { classicAttemptPhase: raw.classicAttemptPhase } : {}),
   };
 }
 

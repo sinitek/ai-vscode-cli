@@ -1635,3 +1635,35 @@ test("reads retired history without updating it or migrating its legacy source",
     logger.logError = originalLogError;
   }
 });
+
+test("需求12 classic attempt、共享完成回执和待投递补充跨重载且拒绝过期确认", () => {
+  const task = createTask();
+  const { loopOrphanNotice, orphanNoticePatch } = require("../../loopOrphanNotice") as typeof import("../../loopOrphanNotice");
+  task.sessionId = "original-main-session";
+  task.subTasks = [{ id: "orphan", title: "orphan", status: "running", classicAttemptId: "attempt-current",
+    classicAttemptPhase: "finishing", lastStartedAt: 1 }];
+  task.loopPlusAttemptCompletionReceipts = [{ subtaskId: "orphan", attemptId: "attempt-current", detail: "匹配回执" }];
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  const before = coldStore().readLoopTaskRecord(task.id)!;
+  assert.equal(before.subTasks[0].classicAttemptPhase, "finishing");
+  assert.equal(before.subTasks[0].classicAttemptId, "attempt-current");
+  assert.equal(before.loopPlusAttemptCompletionReceipts?.[0].detail, "匹配回执");
+  const notice = loopOrphanNotice(before, "orphan", "attempt-current");
+  const completed = store.updateLoopTaskRecord(task.id, {
+    ...orphanNoticePatch(before, [notice]),
+    subTasks: [{ ...before.subTasks[0], status: "completed", classicAttemptPhase: undefined }],
+  }, { expectedOrdinaryRun: { taskStoreFile: before.taskStoreFile, updatedAt: before.updatedAt } })!;
+  assert.equal(completed.status, "running");
+  const restarted = coldStore().readLoopTaskRecord(task.id)!;
+  assert.equal(restarted.loopOrphanNotices?.[0].key, notice.key);
+  assert.equal(restarted.loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(restarted.supplementalRequirements?.[0], notice.text);
+  assert.equal(store.updateLoopTaskRecord(task.id, { loopOrphanNotices: [{ ...notice, delivered: true }] }, {
+    expectedOrdinaryRun: { taskStoreFile: before.taskStoreFile, updatedAt: before.updatedAt },
+  }), null, "过期确认不能覆盖并发修改");
+  assert.equal(coldStore().readLoopTaskRecord(task.id)?.loopOrphanNotices?.[0].delivered, undefined);
+  const ack = store.updateLoopTaskRecord(task.id, { loopOrphanNotices: [{ ...notice, delivered: true }] }, {
+    expectedOrdinaryRun: { taskStoreFile: restarted.taskStoreFile, updatedAt: restarted.updatedAt },
+  });
+  assert.equal(ack?.loopOrphanNotices?.[0].delivered, true);
+});

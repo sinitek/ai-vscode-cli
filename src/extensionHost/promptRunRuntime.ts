@@ -53,7 +53,7 @@ import { collectRecentLoopTaskIdsFromMessages, detectLoopVerificationSignals, fo
 import { findConversationTabForLoopResume, getConversationTabSessionIdForCli, sanitizeConversationTabSessionIdMap, setConversationTabSessionIdForCli, switchConversationTabCli, type ConversationTabRecord } from "../sessionTabs";
 import { extractJsonObjectText, extractJsonObjectTexts } from "../shared/jsonObjectText";
 import { resolveLoopConversationTabContextFromMessages } from "../loopConversationPresentation";
-import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
+import { resolveLoopRuntimeDecisionSubtaskMax } from "../loopPlusDecision";
 import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 
 export type LoopPlusPromptRoleBinding = {
@@ -312,7 +312,7 @@ export async function withLoopPlusExecutionRoot<TRoot extends { dispose: () => v
 
 
 export type PromptRunRuntimeHostDeps = {
-  decisionSubtaskMax?: () => number;
+  decisionSubtaskMax?: (taskId?: string) => number;
   getActiveWorkspaceKey: () => string;
   getConversationTabById: (tabId: string) => ConversationTabRecord | null;
   getConversationTabs: () => ConversationTabRecord[];
@@ -514,8 +514,9 @@ function normalizeLoopAcceptance(value: unknown): LoopAcceptance | null {
 
 function classicLoopDecisionParseOptions(options?: LoopMainDecisionParseOptions): LoopMainDecisionParseOptions {
   return {
-    subtaskMax: options?.subtaskMax ?? resolveLoopPlusDecisionSubtaskMax(deps.decisionSubtaskMax?.()),
+    subtaskMax: options?.subtaskMax ?? resolveLoopRuntimeDecisionSubtaskMax(deps.decisionSubtaskMax?.()),
     ...(options?.requireCurrentFields ? { requireCurrentFields: true } : {}),
+    ...(options?.blockedSubtaskIds ? { blockedSubtaskIds: options.blockedSubtaskIds } : {}),
   };
 }
 

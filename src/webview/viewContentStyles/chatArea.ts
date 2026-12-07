@@ -12,6 +12,10 @@ export const CHAT_AREA_STYLES = `      /* Chat Area */
         border-radius: 0;
         position: relative;
       }
+      .chat-area:focus-visible {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: -1px;
+      }
       .chat-filter-toggle {
         display: inline-flex;
         align-items: center;

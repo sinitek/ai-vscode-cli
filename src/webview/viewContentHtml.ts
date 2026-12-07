@@ -185,7 +185,7 @@ ${webviewStyles}    </style>
       <div id="conversationTabs" class="conversation-tabs" role="tablist" aria-label="${i18n.conversationTabsAria}"></div>
 
 
-      <div id="chatArea" class="chat-area">
+      <div id="chatArea" class="chat-area" tabindex="0" role="region" aria-label="${i18n.chatAreaAria}">
         <div id="emptyState" class="empty-state">${i18n.emptyState}</div>
         <div id="messages" class="messages"></div>
         <div id="promptSubmissionPreview" class="message user prompt-submission-preview" hidden>
@@ -768,23 +768,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
               </section>
             </div>
             <div id="toolSettingsWorkspacePanel" class="tool-settings-panel" role="tabpanel" aria-labelledby="toolSettingsWorkspaceTab">
-              <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
-                <div class="tool-settings-row">
-                  <div class="tool-settings-label">${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}</div>
-                  <input
-                    type="number"
-                    id="workspaceLoopPlusDecisionSubtaskMax"
-                    class="tool-settings-number"
-                    min="${LOOP_PLUS_DECISION_SUBTASK_MIN}"
-                    max="${LOOP_PLUS_DECISION_SUBTASK_LIMIT}"
-                    step="1"
-                    aria-label="${i18n.toolSettingsLoopPlusDecisionSubtaskMaxLabel}"
-                    aria-describedby="workspaceLoopPlusDecisionSubtaskMaxNote"
-                  />
-                </div>
-                <div id="workspaceLoopPlusDecisionSubtaskMaxNote" class="tool-settings-note">${i18n.toolSettingsWorkspaceLoopPlusDecisionSubtaskMaxNote}</div>
-              </section>
-
               <section class="tool-settings-card">
                 <div class="tool-settings-row">
                   <div class="tool-settings-label">${i18n.toolSettingsLongTermMemoryLabel}</div>

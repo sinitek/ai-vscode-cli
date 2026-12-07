@@ -5,7 +5,7 @@ import * as path from "path";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION, type LoopProgressEstimate } from "../loopProgressEstimate";
 import {
   LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
-  resolveLoopPlusDecisionSubtaskMax,
+  resolveLoopRuntimeDecisionSubtaskMax,
   type LoopPlusDecision,
 } from "../loopPlusDecision";
 import {
@@ -197,7 +197,7 @@ function cloneReviewEvidenceLines(context: LoopPlusMainPromptContext, batchIds: 
 export function buildLoopPlusDecisionHelperPromptContext(
   context: LoopPlusMainPromptContext,
 ): LoopPlusDecisionHelperContext {
-  const subtaskMax = resolveLoopPlusDecisionSubtaskMax(context.subtaskMax);
+  const subtaskMax = resolveLoopRuntimeDecisionSubtaskMax(context.subtaskMax);
   const batchIds = acceptanceEventIds(context);
   const reportEventIds = context.reportEventIds?.filter((id) => typeof id === "string" && id.trim()) ?? [];
   const contract = decisionContractForPrompt(context, batchIds, reportEventIds);
@@ -591,6 +591,10 @@ function defaultAcceptancePromptLines(context: LoopPlusMainPromptContext): strin
 }
 
 const REVIEW_BACKLOG_DISPATCH_RULE = "调度优先级为拆分、自动返修、就绪验收、派发新任务。普通执行名额已满时，同 ID 返修仍可启动，并计入运行数。写入冲突和前置依赖解除后自动续跑。随 accept 登记的新任务在就绪验收处理完且有空槽后启动。";
+const LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION = [
+  "在主沟通文件维护需求归属表：每条原始需求和补充需求都有稳定 ID、期望结果、owner 子任务 ID、交付物及可观察的验证命令/操作和预期结果。新增补充需求必须派给新 owner，或用原逻辑 ID 的 controls.reprompt 明确更新任务范围、需求 ID 和验证，并同步归属表；不得隐式并入已有 attempt。",
+  "每个 attempt 仅对其最新派发/reprompt 明确冻结的本地范围负责。验收不要把其它 owner 的根需求算作当前 attempt 漏项；也不要降低本地验收标准。最终整体验收另行逐项确认所有根需求和补充需求均有 owner、交付及验证证据。",
+].join("\n");
 
 function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext, hasCloneEvidence: boolean): string | null {
   const role = "Loop+ 主审";
@@ -628,7 +632,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
     REVIEW_BACKLOG_DISPATCH_RULE,
     `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每个新建子任务都填写 progressWeightPercent，表示该逻辑子任务预计占用的总体工作量比例，范围 0.1 到 100.0，精确到一位小数，作为工作量估算参考。宿主不会按首次验收通过自动增加进度。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
-    "读取快照中的全部新消息和待确认的免验收报告。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
+    "读取快照中的全部新消息和待确认的免验收报告。读取子任务 communicationFile 后，按该报告明确列出的相对路径或链接按需查看同一任务沟通目录中的附件。调度回执严格匹配冻结 FIFO，clarify 保留回执。重试、刷新和交接保持原冻结顺序，晚到事件留待后续。CLI 错误和执行报告作为证据处理。",
     ...(reviewing ? [
       `${hasCloneEvidence ? "按冻结顺序确认并行回执，独立检查回执未充分覆盖的内容。" : "按冻结顺序独立检查每项真实交付。"}自报完成或测试通过仍需对照本子任务的全部要求。非全撤销时，每个有效事件覆盖冻结版本的全部基线及所有已选专项；适用但未核实的检查标 false。失败或停止仅可判失败或有据撤销。全撤销省略 acceptance 和 acceptancePlanResults。`,
       ...(batch.some(({ item }) => item.outcome === "unconfirmed") ? ["unconfirmed 表示子任务失联、执行结果待确认。检查原有报告与实际产物，证据充分可验收通过，未完成则沿用原逻辑 ID 派发续接。"] : []),
@@ -727,6 +731,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     return [
       LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
+      LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
       ...settled,
       `本轮只审 ${batchIds.length} 项，后续待审 ${queue.length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
       `本轮新消息（按序）\n${pendingUserText}`,
@@ -749,6 +754,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       `主沟通文件 ${context.mainCommunicationFile}\n任务记录 ${context.taskStoreFile}。按本轮待确认或待验收列表中的 subtask 和 attempt 查阅对应 communicationFile。`,
       ...settled,
       `本轮待确认报告 ${JSON.stringify(reportIds)}\n${reports}`,
+      LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
       ...(context.reportOnly ? [] : [
         `本轮只审 ${batchIds.length} 项，按下列冻结顺序提交验收。`,
         `冻结验收（按序） ${JSON.stringify(frozen.map(({ item }) => ({ eventId: item.eventId, subtaskId: item.subtaskId, attemptId: item.attemptId, outcome: item.outcome, detail: item.detail })))}`,
@@ -789,6 +795,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
   return [
     `${LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX} Loop+ has no batch barrier and no shared round gate.`,
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
+    LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
     "Execution finishing is not review completion. The host owns scheduling state.",
     ...(context.parallelReviewFailure ? [context.parallelReviewFailure] : []),
     hasCloneEvidence
@@ -1012,11 +1019,13 @@ function loopPlusModeRuleLines(context: LoopPlusMainPromptContext): string[] {
 
 export function loopPlusAttemptReportInstructions(communicationFile?: string): string {
   const contents = "本次改动或调查发现、相关文件、验证范围、实际命令或操作、结果和未验证项";
-  if (!communicationFile) return `本轮未提供报告路径，请在最终回复中写明${contents}。${LOOP_PLUS_DELIVERY_EVIDENCE_RULE}`;
+  const requirementEvidence = "对本 attempt 范围内每项需求 ID 分别记录实现位置（文件及相关符号/区域，未实现或不适用时说明）、完整命令或实际操作、观察结果（如退出码、通过/失败数量或可见行为）和稳定可读取的证据路径；区分实现缺陷、验证失败与证据缺失，不得用缺证据推断实现缺陷。";
+  if (!communicationFile) return `本轮未提供报告路径，请在最终回复中写明${contents}。${requirementEvidence}${LOOP_PLUS_DELIVERY_EVIDENCE_RULE}`;
   return [
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
+    requirementEvidence,
     `Attempt report file: ${communicationFile}`,
-    `在该报告写明${contents}。最终回复简述本次结论。如报告未能写入，在最终回复中说明原因并附上这些要点。`,
+    `在该报告写明${contents}。已有明细放在单独文件时，写清其用途并给出工作区路径或本任务沟通目录内的文件链接，主任务和验收标签可按需读取。最终回复简述本次结论。如报告未能写入，在最终回复中说明原因并附上这些要点。`,
   ].join("\n");
 }
 

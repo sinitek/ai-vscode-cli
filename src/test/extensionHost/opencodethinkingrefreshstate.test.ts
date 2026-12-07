@@ -133,6 +133,9 @@ test("publishes fixed OpenCode thinking efforts without using configured variant
     let openCodeThinkingExactModels: Record<OpenCodeCanonicalModelRole, string | null> = { main: null, subtask: null };
     let openCodeThinkingRequestId = 0;
     let postCount = 0;
+    const getterCalls: string[] = [];
+    const setterCalls: string[] = [];
+    const refreshPanelSnapshots: Array<{ main: string | null; subtask: string | null; mainVariant: string | null }> = [];
     const modelSelectionStoreState = {
       store: modelStore,
       lastReadError: null,
@@ -143,35 +146,43 @@ test("publishes fixed OpenCode thinking efforts without using configured variant
       activeConfigId: configId,
     };
 
-    const host = createModelSettingsHost({
-      getCurrentCli: () => currentCli,
-      setCurrentCli: (cli) => { currentCli = cli; },
-      getModelStore: () => modelStore,
-      setModelStore: (store) => { modelStore = store; modelSelectionStoreState.store = store; },
-      getWorkspaceSettings: () => workspaceSettings,
-      setWorkspaceSettings: (settings) => { workspaceSettings = settings; },
-      getPromptHistoryStore: () => promptHistoryStore,
-      setPromptHistoryStore: (store) => { promptHistoryStore = store; },
+    let host!: ReturnType<typeof createModelSettingsHost>;
+    host = createModelSettingsHost({
+      getCurrentCli: () => { getterCalls.push("currentCli"); return currentCli; },
+      setCurrentCli: (cli) => { setterCalls.push("currentCli"); currentCli = cli; },
+      getModelStore: () => { getterCalls.push("modelStore"); return modelStore; },
+      setModelStore: (store) => { setterCalls.push("modelStore"); modelStore = store; modelSelectionStoreState.store = store; },
+      getWorkspaceSettings: () => { getterCalls.push("workspaceSettings"); return workspaceSettings; },
+      setWorkspaceSettings: (settings) => { setterCalls.push("workspaceSettings"); workspaceSettings = settings; },
+      getPromptHistoryStore: () => { getterCalls.push("promptHistoryStore"); return promptHistoryStore; },
+      setPromptHistoryStore: (store) => { setterCalls.push("promptHistoryStore"); promptHistoryStore = store; },
       getModelSelectionStoreState: () => modelSelectionStoreState,
-      getActiveWorkspaceKey: () => "workspace",
+      getActiveWorkspaceKey: () => { getterCalls.push("activeWorkspaceKey"); return "workspace"; },
       getConfigHeartbeatSnapshot: () => null,
-      getOpenCodeThinkingState: () => openCodeThinkingState,
-      setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; },
-      getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState,
-      setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; },
-      getOpenCodeModelsState: () => openCodeModelsState,
-      setOpenCodeModelsState: (state) => { openCodeModelsState = state; },
-      getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey,
-      setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; },
-      getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId,
-      setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; },
-      getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels,
-      setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; },
-      getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId,
-      setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; },
+      getOpenCodeThinkingState: () => { getterCalls.push("openCodeThinkingState"); return openCodeThinkingState; },
+      setOpenCodeThinkingState: (state) => { setterCalls.push("openCodeThinkingState"); openCodeThinkingState = state; },
+      getOpenCodeSmallThinkingState: () => { getterCalls.push("openCodeSmallThinkingState"); return openCodeSmallThinkingState; },
+      setOpenCodeSmallThinkingState: (state) => { setterCalls.push("openCodeSmallThinkingState"); openCodeSmallThinkingState = state; },
+      getOpenCodeModelsState: () => { getterCalls.push("openCodeModelsState"); return openCodeModelsState; },
+      setOpenCodeModelsState: (state) => { setterCalls.push("openCodeModelsState"); openCodeModelsState = state; },
+      getOpenCodeThinkingContextKey: () => { getterCalls.push("openCodeThinkingContextKey"); return openCodeThinkingContextKey; },
+      setOpenCodeThinkingContextKey: (value) => { setterCalls.push("openCodeThinkingContextKey"); openCodeThinkingContextKey = value; },
+      getOpenCodeThinkingConfigId: () => { getterCalls.push("openCodeThinkingConfigId"); return openCodeThinkingConfigId; },
+      setOpenCodeThinkingConfigId: (value) => { setterCalls.push("openCodeThinkingConfigId"); openCodeThinkingConfigId = value; },
+      getOpenCodeThinkingExactModels: () => { getterCalls.push("openCodeThinkingExactModels"); return openCodeThinkingExactModels; },
+      setOpenCodeThinkingExactModels: (value) => { setterCalls.push("openCodeThinkingExactModels"); openCodeThinkingExactModels = value; },
+      getOpenCodeThinkingRequestId: () => { getterCalls.push("openCodeThinkingRequestId"); return openCodeThinkingRequestId; },
+      setOpenCodeThinkingRequestId: (value) => { setterCalls.push("openCodeThinkingRequestId"); openCodeThinkingRequestId = value; },
       getWorkspacePreferredConfigIdForCli: () => configId,
       resolveModelConfigIdForCli: () => configId,
-      postPanelState: async () => { postCount += 1; },
+      postPanelState: async () => {
+        postCount += 1;
+        refreshPanelSnapshots.push({
+          main: host.getOpenCodeThinkingStateForRole("main").modelId,
+          subtask: host.getOpenCodeThinkingStateForRole("subtask").modelId,
+          mainVariant: host.getOpenCodeVariantForRun("opencode", "myAPI/gpt-5.6-sol", configId, configContent, "main"),
+        });
+      },
       resolveWorkspaceCwd: () => undefined,
       getExtensionUri: () => ({ fsPath: tempHome }) as any,
       updateStatusBar: () => undefined,
@@ -185,8 +196,24 @@ test("publishes fixed OpenCode thinking efforts without using configured variant
       sanitizeConversationTabRecord: () => null,
       logError: () => undefined,
     });
+    getterCalls.length = 0;
 
-    await host.refreshOpenCodeThinkingState(configState);
+    assert.equal(
+      host.getOpenCodeVariantForRun("opencode", "myAPI/gpt-5.6-sol", configId, configContent, "main"),
+      "medium",
+    );
+    assert.deepEqual(getterCalls, ["modelStore"], "a model-variant query reads only its model-store dependency");
+    getterCalls.length = 0;
+    openCodeThinkingState = { ...createDefaultOpenCodeThinkingState(), selectedVariant: "high" };
+    assert.equal(host.getOpenCodeThinkingStateForRole("main").selectedVariant, "high", "host methods observe externally replaced state");
+    assert.deepEqual(getterCalls, ["openCodeThinkingState"], "a main thinking-state query reads only the main role state");
+    getterCalls.length = 0;
+    assert.deepEqual(setterCalls, [], "a read-only host operation must not call unrelated dependency setters");
+
+    await Promise.all([
+      host.refreshOpenCodeThinkingState(configState),
+      host.refreshOpenCodeThinkingState(configState),
+    ]);
 
     assert.deepEqual(openCodeThinkingState.options.map((option) => option.value), [
       "low",
@@ -199,6 +226,7 @@ test("publishes fixed OpenCode thinking efforts without using configured variant
     assert.equal(openCodeThinkingState.configuredDefaultVariant, null);
     assert.equal(openCodeThinkingState.selectedVariant, null);
     assert.equal(openCodeThinkingState.disabled, false);
+    assert.equal(openCodeThinkingRequestId, 1, "overlapping refreshes commit once without replaying stale snapshots");
     assert.deepEqual(openCodeSmallThinkingState.options.map((option) => option.value), [
       "low",
       "medium",
@@ -209,6 +237,22 @@ test("publishes fixed OpenCode thinking efforts without using configured variant
     ]);
     assert.equal(openCodeThinkingExactModels.main, "myAPI/gpt-5.6-sol");
     assert.equal(openCodeThinkingExactModels.subtask, "myAPI/gpt-5.6-luna");
+    assert.deepEqual(refreshPanelSnapshots, [{ main: "gpt-5.6-sol", subtask: "gpt-5.6-luna", mainVariant: "medium" }], "panel reentry sees the fully published main and subtask state");
+
+    const modelStorePath = path.join(tempHome, ".sinitek_cli", "models.json");
+    fs.mkdirSync(modelStorePath, { recursive: true });
+    modelStore = {
+      ...modelStore,
+      selectedByConfigId: { ...modelStore.selectedByConfigId, "unrelated-update": "preserved-model" },
+    };
+    modelSelectionStoreState.store = modelStore;
+    const beforeFailedCommit = JSON.parse(JSON.stringify(modelStore));
+    assert.equal(host.selectLoopFullstackCli(configId, "grok"), false, "storage failure rejects the model selection commit");
+    assert.deepEqual(modelStore, beforeFailedCommit, "model selection rolls back after storage failure");
+    assert.deepEqual(modelSelectionStoreState.store, beforeFailedCommit, "host store mirror remains at the previous value");
+    assert.equal(modelStore.selectedByConfigId["unrelated-update"], "preserved-model", "rollback preserves unrelated host updates");
+    assert.match(String(modelSelectionStoreState.lastWriteError), /EISDIR|directory/i);
+    fs.rmSync(modelStorePath, { recursive: true, force: true });
     assert.equal(
       host.getOpenCodeVariantForRun("opencode", "myAPI/gpt-5.6-sol", configId, configContent, "main"),
       "medium",

@@ -120,7 +120,7 @@ export function createLoopPlusRuntimeFixture(options: {
   appendSubtaskChat?: LoopPlusRuntimeAdapterDeps["appendSubtaskChat"];
   createPerformanceTrace?: LoopPlusRuntimeAdapterDeps["createPerformanceTrace"];
   maxConcurrency?: number;
-  decisionSubtaskMax?: () => number;
+  decisionSubtaskMax?: (taskId?: string) => number;
   loadedExtensionInstallPath?: LoopPlusRuntimeAdapterDeps["loadedExtensionInstallPath"];
   configId?: string | null;
   resolveThinkingMode?: LoopPlusRuntimeAdapterDeps["resolveThinkingMode"];
@@ -147,6 +147,8 @@ export function createLoopPlusRuntimeFixture(options: {
   onTaskSurfaceRefresh?: (taskId: string) => void;
   isInvocationActive?: LoopPlusRuntimeAdapterDeps["isInvocationActive"];
   now?: LoopPlusRuntimeAdapterDeps["now"];
+  hasRunningSubtaskTab?: LoopPlusRuntimeAdapterDeps["hasRunningSubtaskTab"];
+  deliverOrphanNotice?: LoopPlusRuntimeAdapterDeps["deliverOrphanNotice"];
   revealClarification?: LoopPlusRuntimeAdapterDeps["revealClarification"];
   waitForClarification?: LoopPlusRuntimeAdapterDeps["waitForClarification"];
   /** Defaults to the ordinary fixture workspace. Production records use their real key. */
@@ -380,6 +382,8 @@ export function createLoopPlusRuntimeFixture(options: {
     now: options.now,
     log: (event, detail) => { logs.push({ event, detail }); },
     isInvocationActive: options.isInvocationActive,
+    hasRunningSubtaskTab: options.hasRunningSubtaskTab,
+    deliverOrphanNotice: options.deliverOrphanNotice,
     onMainActivityChange: options.onMainActivityChange,
     revealClarification: options.revealClarification,
     waitForClarification: options.waitForClarification,

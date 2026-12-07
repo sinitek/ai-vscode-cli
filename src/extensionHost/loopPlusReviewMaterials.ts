@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_DEFINITIONS,
@@ -32,11 +32,12 @@ type ReportDiagnostic = (reason: ReviewDiagnosticReason) => void;
 type EvidenceFiles = Map<string, Promise<Awaited<ReturnType<typeof readWorkspaceEvidence>> | "missing" | undefined>>;
 
 function readEventFile(files: EvidenceFiles, root: string, path: string) {
-  let file = files.get(path);
+  const key = resolve(root, path);
+  let file = files.get(key);
   if (!file) {
     file = readWorkspaceEvidence(root, path).catch((error: NodeJS.ErrnoException) =>
       error?.code === "ENOENT" || error?.code === "ENOTDIR" ? "missing" as const : undefined);
-    files.set(path, file);
+    files.set(key, file);
   }
   return file;
 }
@@ -47,23 +48,36 @@ function reviewText(text: string, maxBytes: number): string {
   return bytes.length <= maxBytes ? text : bytes.subarray(0, maxBytes).toString("utf8") + "（内容已截取）";
 }
 
-function reportedWorkspacePaths(report: string, root: string, communicationDir: string, reportPath: string, writeFiles: readonly string[]) {
+function communicationReference(root: string, reportPath: string, citation: string) {
+  const path = citation.replace(/\\/gu, "/");
+  if (isAbsolute(path)) return reviewRelativePath(root, path);
+  if (!path || win32.parse(path).root || path.includes(":")) return;
+  const fromRoot = /^(?:subtasks\/|reviews\/|main-task\.md$)/u.test(path);
+  return reviewRelativePath(root, resolve(root, fromRoot ? "." : dirname(reportPath), path));
+}
+
+function reportedFilePaths(report: string, root: string, communicationDir: string, reportPath: string, writeFiles: readonly string[]) {
   const paths = new Set<string>();
   const exactPaths = new Set<string>();
   const unavailable = new Set<string>();
   const restrictedReferences = new Set<string>();
   const external = new Set<string>();
   const readable = new Set<string>();
+  const attachments = new Set<string>();
+  const relativeAttachments = new Map<string, { path: string; link: boolean }>();
   // Compare the advisory write list only to paths actually cited in the report.
   const declared = new Set(writeFiles.map(path => resolve(root, path.replace(/\\/gu, "/"))));
   const extension = /\.(?:[cm]?[jt]s|tsx|jsx|py|json|md|txt|log|yml|yaml|toml|rs|go|java|c|h|cpp|css|html)$/iu;
   const accept = (candidate: string, origin: "mention" | "argument" | "link") => {
-    const value = candidate.trim().replace(/:\d+(?::\d+)?$/u, "");
+    const value = candidate.trim().replace(/:\d+(?::\d+)?$/u, "").replace(/\\/gu, "/");
+    const isCommunicationPath = origin === "link" || isAbsolute(value) || /^(?:subtasks\/|reviews\/|main-task\.md$)/u.test(value);
+    const attachment = isCommunicationPath ? communicationReference(communicationDir, reportPath, value) : undefined;
+    if (attachment && attachment !== reportPath) attachments.add(attachment);
     if (isAbsolute(value)) {
       if (relative(join(communicationDir, reportPath), value) === "") return;
       const local = relative(root, value);
       if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
-        external.add(value);
+        if (!attachment) external.add(value);
         return;
       }
     }
@@ -72,6 +86,9 @@ function reportedWorkspacePaths(report: string, root: string, communicationDir: 
     const exact = origin !== "mention" || anchored || namedDelivery;
     const denied = exact ? unavailable : restrictedReferences;
     const path = reviewRelativePath(root, value);
+    if (path && attachment && !isAbsolute(value) && attachment !== reportPath && !relativeAttachments.get(path)?.link) {
+      relativeAttachments.set(path, { path: attachment, link: origin === "link" });
+    }
     // A reviewer can explicitly request a referenced text file even when its type
     // is outside the automatic preview list. All reads still go through the text reader.
     if (path) readable.add(path);
@@ -81,7 +98,10 @@ function reportedWorkspacePaths(report: string, root: string, communicationDir: 
       if ((origin === "link" || namedDelivery || /[/\\]/u.test(value)) && /^[^\s]+\.[a-z][a-z0-9]{0,9}$/iu.test(win32.basename(value))) denied.add(value);
       return;
     }
-    if (!path) { denied.add(value); return; }
+    if (!path) {
+      if (!attachment || origin !== "link") denied.add(value);
+      return;
+    }
     paths.add(path);
     if (exact) exactPaths.add(path);
   };
@@ -114,7 +134,7 @@ function reportedWorkspacePaths(report: string, root: string, communicationDir: 
     });
   tokens(remaining, "mention");
   const all = [...exactPaths, ...[...paths].filter(path => !exactPaths.has(path))];
-  return { paths: all.slice(0, MAX_REPORTED_PATHS), readable, exactPaths, omitted: Math.max(0, exactPaths.size - MAX_REPORTED_PATHS),
+  return { paths: all.slice(0, MAX_REPORTED_PATHS), readable, attachments, relativeAttachments, exactPaths, omitted: Math.max(0, exactPaths.size - MAX_REPORTED_PATHS),
     omittedReferences: Math.max(0, all.length - Math.max(MAX_REPORTED_PATHS, exactPaths.size)),
     unavailable: unavailable.size, restrictedReferences: restrictedReferences.size, external: external.size };
 }
@@ -125,7 +145,7 @@ function fitReviewSources(evidence: CloneReviewMaterial["evidence"][number][], b
   let remaining = budget - evidence.reduce((sum, item) => sum + Buffer.byteLength(item.text), 0);
   if (remaining >= 0) return evidence;
   const sources = evidence.flatMap((item, index) => {
-    if (!/^reported-source-\d+$/u.test(item.id)) return [];
+    if (!/^reported-(?:communication-)?source-\d+$/u.test(item.id)) return [];
     const start = item.text.indexOf("\n") + 1;
     const body = Buffer.from(item.text.slice(start));
     remaining += body.length;
@@ -163,7 +183,7 @@ type RecoveryHistory = {
 export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communicationRoot = (id: string) => getLoopCommunicationPaths(id).dir) {
   const permits = new Map<string, Permit>();
   const frozen = new WeakMap<AbortSignal, { request: Request; permit: Permit; approval: NonNullable<Approval>;
-    reads: EvidenceFiles; readable: Map<string, Set<string>> }>();
+    reads: EvidenceFiles; readable: Map<string, { workspace: Set<string>; communication: Set<string> }> }>();
   const activeBatches = new WeakMap<Permit, AbortSignal>();
 
   function sameGrant(task: LoopTaskRecord, tab: string, root: string, route: CloneReviewRoute, grant: LoopPlusReviewScope) {
@@ -345,19 +365,21 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     }
     const materials: CloneReviewMaterial[] = [];
     const reads: EvidenceFiles = new Map();
-    const readable = new Map<string, Set<string>>();
+    const readable = new Map<string, { workspace: Set<string>; communication: Set<string> }>();
+    const communicationDir = communicationRoot(task.id);
     for (const [i, row] of rows.entries()) {
       if (!row || request.signal.aborted || permits.get(task.id) !== permit) return false;
       const event = request.events[i];
       const subtask = task.subTasks?.find(subtask => subtask.id === event.subtaskId);
       const recorded = subtask?.communicationFile;
-      const reportPath = recorded && reviewRelativePath(communicationRoot(task.id), recorded);
-      const paths = new Set<string>();
+      const reportPath = recorded && reviewRelativePath(communicationDir, recorded);
+      const handoff = reportedFilePaths([subtask?.prompt, row.detail].filter(Boolean).join("\n"), root, communicationDir, reportPath || "", subtask?.writeFiles ?? []);
+      const paths = handoff.readable;
       for (const declared of subtask?.writeFiles ?? []) {
         const path = reviewRelativePath(root, declared);
         if (path) paths.add(path);
       }
-      readable.set(event.eventId, paths);
+      readable.set(event.eventId, { workspace: paths, communication: handoff.attachments });
       const evidence: CloneReviewMaterial["evidence"][number][] = [
         { id: "dispatch", kind: "delivery", text: row.brief || event.subtaskId },
         { id: "execution-result", kind: "delivery", text: `执行终态：${row.outcome}${row.detail ? `\n执行说明：${reviewText(row.detail, 8192)}` : ""}` },
@@ -365,7 +387,7 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
           : { id: "delivery-report-unavailable", kind: "delivery", text: "本次沟通报告路径缺失或不可用，请在本项验收中说明证据缺口。" },
       ];
       if (reportPath) {
-        const fileReport = await readWorkspaceEvidence(communicationRoot(task.id), reportPath).catch(() => undefined);
+        const fileReport = await readWorkspaceEvidence(communicationDir, reportPath).catch(() => undefined);
         if (fileReport?.text) {
           const report = fileReport.text;
           evidence.push({ id: "delivery-report-content", kind: "delivery", text: reviewText(report, REPORT_TEXT_BYTES) });
@@ -373,19 +395,44 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
             evidence.push({ id: "delivery-report-truncated-unavailable", kind: "delivery",
               text: "报告正文未完整提供，无法核对省略部分的证据引用。" });
           }
-          const sourceEvidence = reportedWorkspacePaths(report, root, communicationRoot(task.id), reportPath, subtask?.writeFiles ?? []);
+          const sourceEvidence = reportedFilePaths(report, root, communicationDir, reportPath, subtask?.writeFiles ?? []);
           for (const path of sourceEvidence.readable) paths.add(path);
-          for (const [index, path] of sourceEvidence.paths.entries()) {
+          for (const path of sourceEvidence.attachments) handoff.attachments.add(path);
+          const selectedPaths = sourceEvidence.paths.slice(0, MAX_REPORTED_PATHS);
+          const mappedAttachments = new Set(selectedPaths.flatMap(path => {
+            const attachment = sourceEvidence.relativeAttachments.get(path);
+            return attachment ? [attachment.path] : [];
+          }));
+          const remainingAttachmentSlots = Math.max(0, MAX_REPORTED_PATHS - selectedPaths.length);
+          const standaloneAttachments = [...sourceEvidence.attachments].filter(path => !mappedAttachments.has(path));
+          const selectedAttachments = standaloneAttachments.slice(0, remainingAttachmentSlots);
+          for (const [index, path] of selectedPaths.entries()) {
             if (request.signal.aborted || permits.get(task.id) !== permit) return false;
-            const file = await readEventFile(reads, root, path);
+            // Markdown destinations are relative to the report. Older reports
+            // also use workspace-relative links and plain workspace file names.
+            const sibling = sourceEvidence.relativeAttachments.get(path);
+            const first = sibling?.link ? [communicationDir, sibling.path] as const : [root, path] as const;
+            let file = await readEventFile(reads, ...first);
+            let sourcePath = first[1];
+            if (file === "missing" && sibling) {
+              const fallback = sibling.link ? [root, path] as const : [communicationDir, sibling.path] as const;
+              file = await readEventFile(reads, ...fallback);
+              if (file && file !== "missing") sourcePath = fallback[1];
+            }
             const content = file && file !== "missing" ? file.text : undefined;
             if (content === undefined && !sourceEvidence.exactPaths.has(path)) {
               evidence.push({ id: `reported-reference-${index + 1}`, kind: "delivery",
                 text: `${path}\n报告提及此相对路径，${file === "missing" ? "本工作区中未找到" : "宿主未能读取其内容"}。请结合实际交付说明该引用的作用。` });
             } else {
               evidence.push({ id: content !== undefined ? `reported-source-${index + 1}` : `reported-source-unavailable-${index + 1}`, kind: "delivery",
-                text: content !== undefined ? `${path}\n${content}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
+                text: content !== undefined ? `${sourcePath}\n${content}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
             }
+          }
+          for (const [index, path] of selectedAttachments.entries()) {
+            if (request.signal.aborted || permits.get(task.id) !== permit) return false;
+            const file = await readEventFile(reads, communicationDir, path);
+            evidence.push({ id: file && file !== "missing" ? `reported-communication-source-${index + 1}` : `reported-communication-source-unavailable-${index + 1}`,
+              kind: "delivery", text: file && file !== "missing" ? `${path}\n${file.text}` : `${path}\n文件缺失或不可读取，请记录证据缺口。` });
           }
           if (sourceEvidence.external) evidence.push({ id: "reported-reference-external", kind: "delivery",
             text: `报告中有 ${sourceEvidence.external} 个工作区以外的路径。宿主只提供本任务已获准的冻结证据。` });
@@ -393,8 +440,11 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
             text: `报告中提及 ${sourceEvidence.restrictedReferences} 个受文件读取规则限制的路径。请根据本项已提供的材料说明其与交付的关系。` });
           if (sourceEvidence.omitted) evidence.push({ id: "reported-source-limit", kind: "delivery",
             text: `报告另引用了 ${sourceEvidence.omitted} 个工作区文件，超过单项最多读取 ${MAX_REPORTED_PATHS} 个的限制，请记录未读取证据缺口。` });
+          const omittedAttachments = standaloneAttachments.length - selectedAttachments.length;
           if (sourceEvidence.omittedReferences) evidence.push({ id: "reported-reference-limit", kind: "delivery",
             text: `本事件已达到 ${MAX_REPORTED_PATHS} 个文件的读取上限，报告另提及 ${sourceEvidence.omittedReferences} 个路径未读取。请核对其与交付的关系。` });
+          if (omittedAttachments) evidence.push({ id: "reported-communication-reference-limit", kind: "delivery",
+            text: `本事件最多补读 ${MAX_REPORTED_PATHS} 个文件，另有 ${omittedAttachments} 个沟通附件未读取。` });
           if (sourceEvidence.unavailable) evidence.push({ id: "reported-source-unavailable", kind: "delivery",
             text: `报告另引用了 ${sourceEvidence.unavailable} 个工作区路径，未附文件预览。请按派发要求判断其与交付的关系。` });
         } else {
@@ -422,15 +472,18 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
       throw new Error("本轮验收已失效");
     }
     const root = location.root === "workspace" ? cached.permit.owner.root : communicationRoot(request.parentTaskId);
-    const path = reviewRelativePath(root, location.path);
-    if (!path) return "该路径不可读取。";
-    const material = cached.approval.snapshot.materials.find(item => item.event.eventId === eventId);
+    let path = reviewRelativePath(root, location.path);
+    const allowed = cached.readable.get(eventId)?.[location.root];
     if (location.root === "communication") {
-      return material?.evidence.find(item => item.id === "delivery-report")?.text === path
-        ? material.evidence.find(item => item.id === "delivery-report-content")?.text ?? "报告缺失或不可读取。"
-        : "本项冻结材料中缺失该报告。";
+      const material = cached.approval.snapshot.materials.find(item => item.event.eventId === eventId);
+      const reportPath = material?.evidence.find(item => item.id === "delivery-report")?.text;
+      if (path && path === reportPath) {
+        return material?.evidence.find(item => item.id === "delivery-report-content")?.text ?? "报告缺失或不可读取。";
+      }
+      if (!path || !allowed?.has(path)) path = communicationReference(root, reportPath ?? "", location.path);
     }
-    if (!cached.readable.get(eventId)?.has(path)) return "本项材料中缺失该文件引用。";
+    if (!path) return "该路径不可读取。";
+    if (!allowed?.has(path)) return "本项材料中缺失该文件引用。";
     const file = await readEventFile(cached.reads, root, path);
     return file && file !== "missing" ? file.text : "文件缺失或不可读取。";
   }

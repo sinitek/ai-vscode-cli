@@ -99,7 +99,7 @@ function completionLifecycleFixture(mode, css) {
     subtaskId: id, title: "子任务 1：同名交付", round: 1, communicationFile: `/fixture/${marker}.md`, timestamp: "2026-12-07T00:00:00Z",
   }));
   const report = "完整完成报告：第一行。\n\n第二段保留全文。";
-  const transcript = joined("member-a", "甲派发") + joined("member-b", "乙派发");
+  const transcript = joined("member-a", "甲派发") + joined("member-b", "乙派发") + feedback(initialA) + feedback(initialB);
   const makeState = (completed, chatMarkdown) => ({
     task: { id: `completion-${mode}`, cli: "codex", status: "running", rootPrompt: "验证任务完成前后的派发气泡。",
       taskStoreFile: "/fixture/task.json", mainCommunicationFile: "/fixture/main.md", currentRound: 1, updatedAt: 1,
@@ -111,15 +111,23 @@ function completionLifecycleFixture(mode, css) {
       { id: "member-b", title: "子任务 1：同名交付", role: "subtask", status: "running" },
     ] }], messageLimit: 100, chatMarkdown,
   });
-  const before = makeState(false, transcript);
+  const ordinary = "## 子任务发言：【子任务 1：同名交付】\n- 成员 ID：member-b\n- 时间：2026-12-07T00:01:00Z\n\n活动发言全文：保留原始内容。\n\n";
+  const before = makeState(false, transcript + ordinary + ordinary);
   scheduler.finish({ subtaskId: "member-a", attemptId: "member-a-1", outcome: "completed", detail: report });
-  const after = makeState(true, transcript + section(buildLoopSubtaskFinishedChatSection({
+  const after = makeState(true, transcript + ordinary + ordinary + section(buildLoopSubtaskFinishedChatSection({
     subtaskId: "member-a", title: "子任务 1：同名交付", runStatus: "end", assistantContent: report,
   })));
   const bubbleWindow = { start: 0 };
   const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, before, undefined, 1, bubbleWindow, { nonce: `completion-${mode}` })
     .replace("<head>", `<head><style>:root{${css}}</style>`);
-  return { mode, html, patch: buildLoopGroupChatPanelContentPatch(after, 2, bubbleWindow) };
+  const refresh = buildLoopGroupChatPanelContentPatch({ ...before, chatMarkdown: before.chatMarkdown + "## 主任务发言：第 1 轮\n主任务原始反馈。\n" }, 2, bubbleWindow);
+  const patch = buildLoopGroupChatPanelContentPatch(after, 4, bubbleWindow);
+  let older = [];
+  const historyPatch = buildLoopGroupChatPanelContentPatch({ ...after, chatMarkdown: after.chatMarkdown + history("增量", 30) }, 5,
+    bubbleWindow, bubbles => { older = bubbles; });
+  const historyBatch = { type: "loopGroupChatChat:historyBatch", generation: 5, before: older.length, remaining: 0,
+    html: older.map(bubble => bubble.render()).join("") };
+  return { mode, html, refresh, patch, historyPatch, historyBatch };
 }
 
 async function verifyCompletionLifecycle(browser, baseUrl, fixtures, errors, results) {
@@ -135,11 +143,123 @@ async function verifyCompletionLifecycle(browser, baseUrl, fixtures, errors, res
         await page.goto(`${baseUrl}/completion-${fixture.mode}`);
         await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
         const timeline = page.locator("#timelineSlot");
+        // Both panel modes must exercise the real footer button at both viewport widths.
+        const collapsible = timeline.locator(fixture.mode === "classic"
+          ? "details[data-subtask-disclosure]" : "details[data-acceptance-disclosure]");
+        assert.equal(await collapsible.count(), fixture.mode === "classic" ? 4 : 2);
+        const target = collapsible.first();
+        const adjacent = collapsible.nth(1);
+        const targetSummary = target.locator("summary");
+        const arrow = target.getByRole("button", { name: "收起此消息", exact: true });
+        for (const siblingOpen of [false, true]) {
+          assert.equal(await target.evaluate(element => element.open), false, "target bubble starts collapsed");
+          if (siblingOpen) await adjacent.locator("summary").click();
+          await targetSummary.click();
+          assert.equal(await target.evaluate(element => element.open), true, "title click opens current bubble");
+          assert.equal(await arrow.isVisible(), true, "bottom arrow is visible at this width");
+          assert.ok(await arrow.evaluate(element => element === element.parentElement.lastElementChild), "arrow follows the full body");
+          await arrow.scrollIntoViewIfNeeded();
+          const geometry = await arrow.evaluate(element => {
+            const rect = element.getBoundingClientRect();
+            const body = element.closest("details");
+            return { fits: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight,
+              overflow: body.scrollWidth > body.clientWidth || document.documentElement.scrollWidth > innerWidth };
+          });
+          assert.deepEqual(geometry, { fits: true, overflow: false });
+          await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-bottom-arrow-${siblingOpen}.png`) });
+          await arrow.click();
+          assert.equal(await target.evaluate(element => element.open), false, "direct bottom-arrow click closes current bubble");
+          assert.equal(await adjacent.evaluate(element => element.open), siblingOpen, "adjacent bubble state is unchanged");
+          assert.ok(await targetSummary.evaluate(element => document.activeElement === element), "click restores title focus");
+          await page.keyboard.press("Space");
+          assert.equal(await target.evaluate(element => element.open), true, "Space opens bubble from restored title focus");
+          await arrow.focus();
+          assert.ok(await arrow.evaluate(element => element.matches(":focus-visible") && getComputedStyle(element).outlineStyle !== "none"), "keyboard arrow focus has a visible outline");
+          await page.keyboard.press("Enter");
+          assert.equal(await target.evaluate(element => element.open), false, "Enter on bottom arrow closes bubble");
+          assert.ok(await targetSummary.evaluate(element => document.activeElement === element && element.matches(":focus-visible")), "keyboard collapse restores visible title focus");
+          assert.equal(await adjacent.evaluate(element => element.open), siblingOpen);
+          if (siblingOpen) await adjacent.locator("summary").click();
+        }
         const dispatches = timeline.locator("article.subtask-joined");
         assert.equal(await dispatches.count(), 2);
         assert.equal(await dispatches.filter({ hasText: "甲派发" }).count(), 1);
         assert.equal(await dispatches.filter({ hasText: "乙派发" }).count(), 1);
         assert.equal(await timeline.locator("details[data-completion-disclosure]").count(), 0);
+        const all = timeline.locator("details[data-subtask-disclosure]");
+        assert.equal(await all.count(), 4, "joined and ordinary turns are disclosures");
+        const ids = await all.evaluateAll(elements => elements.map(element => element.id));
+        assert.equal(new Set(ids).size, 4, "duplicate messages have unique disclosure IDs");
+        const joinedDisclosures = dispatches.locator("details[data-subtask-disclosure]");
+        assert.equal(await joinedDisclosures.count(), 2, `${fixture.mode}/${width}: fixture has adjacent joined bubbles`);
+        const joinedTarget = joinedDisclosures.nth(0);
+        const joinedSibling = joinedDisclosures.nth(1);
+        const joinedSummary = joinedTarget.locator("summary");
+        await joinedSummary.click();
+        await joinedSibling.locator("summary").click();
+        assert.equal(await joinedTarget.evaluate(element => element.open), true);
+        assert.equal(await joinedSibling.evaluate(element => element.open), true);
+        const joinedArrow = joinedTarget.getByRole("button", { name: "收起此消息", exact: true });
+        assert.equal(await joinedArrow.isVisible(), true);
+        await joinedArrow.click();
+        assert.equal(await joinedTarget.evaluate(element => element.open), false,
+          `${fixture.mode}/${width}: bottom arrow collapses its joined bubble`);
+        assert.equal(await joinedSibling.evaluate(element => element.open), true,
+          `${fixture.mode}/${width}: bottom arrow leaves its adjacent bubble unchanged`);
+        assert.ok(await joinedSummary.evaluate(element => document.activeElement === element),
+          `${fixture.mode}/${width}: bottom arrow returns focus to its summary`);
+        await joinedSibling.locator("summary").click();
+        results.push({ mode: fixture.mode, width, joinedBubbleBottomArrow: true, adjacentBubbleUnchanged: true,
+          focusReturnsToSummary: true });
+        for (const disclosure of await all.all()) {
+          assert.equal(await disclosure.evaluate(element => element.open), false);
+          assert.ok(await disclosure.locator("summary").evaluate(element => element.scrollWidth <= element.clientWidth));
+        }
+        const joined = dispatches.filter({ hasText: "乙派发" }).locator("details");
+        assert.equal(await joined.locator("summary").innerText(), "已加入群聊");
+        const ordinary = timeline.locator("article.subtask-turn:not(.thinking) details").first();
+        assert.equal(await ordinary.locator("summary").innerText(), "发言内容");
+        assert.ok(!(await ordinary.innerText()).includes("活动发言全文"));
+        assert.equal(await timeline.locator("article.subtask-turn.thinking details").count(), 0);
+        assert.equal(await timeline.locator("article.user-message details, article.main-turn:not(.acceptance-result) details").count(), 0);
+        assert.equal(await dispatches.filter({ hasText: "乙派发" }).locator("header time").getAttribute("datetime"), "2026-12-07T00:00:00Z");
+        const ordinarySummary = ordinary.locator("summary");
+        await dispatches.first().scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-default-closed.png`) });
+        await ordinarySummary.click();
+        assert.equal(await ordinary.evaluate(element => element.open), true);
+        assert.match(await ordinary.innerText(), /活动发言全文：保留原始内容。/u);
+        await ordinarySummary.click();
+        assert.equal(await ordinary.evaluate(element => element.open), false);
+        await joined.locator("summary").focus();
+        await page.keyboard.press("Space");
+        assert.equal(await joined.evaluate(element => element.open), true);
+        assert.match(await joined.innerText(), /乙派发/u);
+        await ordinarySummary.focus();
+        await page.keyboard.press("Enter");
+        assert.equal(await ordinary.evaluate(element => element.open), true);
+        await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), fixture.refresh);
+        assert.deepEqual(await all.evaluateAll(elements => elements.map(element => element.id)), ids);
+        assert.equal(await joined.evaluate(element => element.open), true, "joined expanded state survives incremental refresh");
+        assert.equal(await ordinary.evaluate(element => element.open), true, "ordinary expanded state survives incremental refresh");
+        assert.ok(await ordinarySummary.evaluate(element => document.activeElement === element && element.matches(":focus-visible")));
+        await page.keyboard.press("Enter");
+        assert.equal(await ordinary.evaluate(element => element.open), false);
+        await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), { ...fixture.refresh, generation: 3,
+          timelineHtml: fixture.refresh.timelineHtml.replace("主任务原始反馈。", "主任务刷新反馈。") });
+        assert.equal(await ordinary.evaluate(element => element.open), false, "closed state survives refresh");
+        assert.ok(await ordinarySummary.evaluate(element => document.activeElement === element));
+        // Exercise the received acceptance-target path with a subtask disclosure ID.
+        await page.evaluate(id => {
+          const button = document.createElement("button");
+          button.dataset.action = "jumpToAcceptance";
+          button.dataset.acceptanceTarget = id;
+          document.body.append(button);
+          button.click();
+          button.remove();
+        }, ids[2]);
+        assert.equal(await ordinary.evaluate(element => element.open), true, "acceptance target unfolds subtask before focus/scroll");
+        assert.ok(await ordinarySummary.evaluate(element => document.activeElement === element));
         await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-before.png`) });
         await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), fixture.patch);
         const details = timeline.locator('details[data-completion-disclosure="member-a"]');
@@ -161,9 +281,44 @@ async function verifyCompletionLifecycle(browser, baseUrl, fixtures, errors, res
         await page.screenshot({ path: path.join(output, `${fixture.mode}-${width}-expanded.png`) });
         await page.keyboard.press("Enter");
         assert.equal(await details.evaluate(element => element.open), false);
+        assert.equal(await joined.evaluate(element => element.open), true);
+        assert.equal(await ordinary.evaluate(element => element.open), true);
+        await ordinarySummary.focus();
+        await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), fixture.historyPatch);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await page.evaluate(batch => window.dispatchEvent(new MessageEvent("message", { data: batch })), fixture.historyBatch);
+        await ordinary.waitFor();
+        assert.equal(await joined.evaluate(element => element.open), true, "history prepend restores expanded joined state");
+        assert.equal(await ordinary.evaluate(element => element.open), true, "history prepend restores expanded turn state");
+        assert.ok(await ordinarySummary.evaluate(element => document.activeElement === element), "history prepend restores summary focus");
+        assert.equal(await all.count(), 4, "history prepend does not duplicate disclosures");
+        const pendingTargetId = ids[3];
+        await page.evaluate(patch => window.dispatchEvent(new MessageEvent("message", { data: patch })), { ...fixture.historyPatch, generation: 6 });
+        await page.evaluate(id => {
+          const button = document.createElement("button");
+          button.dataset.action = "jumpToAcceptance";
+          button.dataset.acceptanceTarget = id;
+          document.body.append(button);
+          button.click();
+          button.remove();
+        }, pendingTargetId);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await page.evaluate(batch => window.dispatchEvent(new MessageEvent("message", { data: batch })), { ...fixture.historyBatch, generation: 6 });
+        const pendingTarget = page.locator(`[id="${pendingTargetId}"]`);
+        await pendingTarget.waitFor();
+        assert.equal(await pendingTarget.evaluate(element => element.open), true, "pending navigation expands the target after history arrives");
+        assert.ok(await pendingTarget.locator("summary").evaluate(element => document.activeElement === element), "pending history target receives focus");
+        assert.equal(await all.count(), 4);
+        const overflow = await page.evaluate(() => ({ page: document.documentElement.scrollWidth > innerWidth,
+          disclosures: [...document.querySelectorAll("details[data-subtask-disclosure]")].some(element => element.scrollWidth > element.clientWidth) }));
+        assert.deepEqual(overflow, { page: false, disclosures: false });
         results.push({ mode: fixture.mode, width, beforeDispatches: 2, afterDispatches: 1,
           completedDispatchRemoved: true, otherSameTitleDispatchPreserved: true, defaultCollapsed: true,
-          summaryFits: true, fullReportReadable: true, keyboardToggleAndFocus: true });
+          summaryFits: true, fullReportReadable: true, keyboardToggleAndFocus: true,
+          bottomArrowClick: true, adjacentOpenAndClosedPreserved: true,
+          bottomArrowKeyboardAndFocus: true, accessibleArrowName: "收起此消息", bottomArrowFitsWithoutOverflow: true,
+          joinedAndOrdinaryDefaultClosed: true, mouseEnterSpace: true, refreshOpenClosedFocus: true,
+          subtaskAcceptanceTarget: true, historyPrependOpenFocus: true, pendingHistoryTarget: true, overflow });
       } finally {
         await page.close();
       }
@@ -355,6 +510,22 @@ async function main() {
       await summary.focus();
       await page.keyboard.press("Enter");
       assert.equal(await disclosure.evaluate((element) => element.open), true, "keyboard activation expands the passed feedback");
+      const currentDisclosureId = await disclosure.getAttribute("data-acceptance-disclosure");
+      const sibling = timeline.locator(`details[data-acceptance-disclosure]:not([data-acceptance-disclosure="${currentDisclosureId}"])`).first();
+      assert.equal(await sibling.count(), 1, "fixture has a distinct adjacent acceptance disclosure");
+      assert.notEqual(await sibling.getAttribute("data-acceptance-disclosure"), currentDisclosureId);
+      await sibling.locator("summary").click();
+      assert.equal(await sibling.evaluate((element) => element.open), true);
+      const collapseButton = disclosure.locator('button[data-action="collapseDisclosure"]');
+      assert.equal(await collapseButton.count(), 1, "expanded feedback exposes its bottom collapse arrow");
+      await collapseButton.click();
+      assert.equal(await disclosure.evaluate((element) => element.open), false, "clicking the bottom arrow collapses the current feedback");
+      assert.ok(await summary.evaluate((element) => document.activeElement === element), "collapse returns keyboard focus to the summary");
+      assert.equal(await sibling.evaluate((element) => element.open), true, "bottom arrow leaves adjacent disclosures unchanged");
+      await sibling.locator("summary").click();
+      await summary.focus();
+      await page.keyboard.press("Space");
+      assert.equal(await disclosure.evaluate((element) => element.open), true, "Space expands the passed feedback");
       await page.keyboard.press("Enter");
       assert.equal(await disclosure.evaluate((element) => element.open), false, "keyboard activation collapses the passed feedback");
     };
@@ -453,7 +624,7 @@ async function main() {
     await browser?.close();
     if (server) await new Promise((resolve) => server.close(resolve));
   }
-  console.log(`PASS 280px / 1080px Loop+ acceptance navigation and completion disclosure: ${result.jumps.length} jumps, keyboard disclosure passed, no browser errors; ${output}`);
+  console.log(`PASS 280px / 1080px Loop/Loop+ subtask disclosures and Loop+ acceptance navigation: ${result.jumps.length} jumps, keyboard disclosure passed, no browser errors; ${output}`);
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -2,6 +2,8 @@ import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
 import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
+import { createLoopOrphanNoticeReceiver } from "./extensionHost/loopOrphanNoticeReceiver";
+import type { LoopOrphanNotice } from "./loopOrphanNotice";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
@@ -357,6 +359,7 @@ let lastEmptyLoopPlusPatrolDiagnosticAt = 0;
 const loopPlusHostOwnership = createLoopPlusHostOwnership(path.join(DATA_DIR, "loop-main-owners"), (taskId, change) => {
   void logLoopPlusRecoveryDiagnostic("loop-plus-host-ownership", { taskId, change, pid: process.pid }).catch(() => undefined);
 });
+const classicWatchdogClaims = new Set<string>();
 const SESSION_DIR = path.join(DATA_DIR, "sessions");
 const MESSAGE_DIR_ROOT = path.join(DATA_DIR, "messages");
 const WORKSPACE_SETTINGS_DIR = path.join(DATA_DIR, "workspace-settings");
@@ -1660,7 +1663,7 @@ const promptRunRuntimeHost = createPromptRunRuntimeHost({
     host.notifyClassicSubtaskSettled(taskId, subtaskId, "end");
     return true;
   },
-  decisionSubtaskMax: () => getEffectiveLoopPlusDecisionSubtaskMax(),
+  decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   getActiveWorkspaceKey: () => activeWorkspaceKey, getConversationTabById: (tabId) => getConversationTabById(tabId), getConversationTabs: () => ensureConversationTabs().tabs, createConversationTabId: () => createConversationTabId(), persistConversationTabsToWorkspaceSettings: () => persistConversationTabsToWorkspaceSettings(), postPanelState: () => postPanelState(), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), persistMessagesForTab: (cli, sessionId, tabId, messages) => persistMessagesForTab(cli, sessionId, tabId, messages), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), updatePendingSessionDraft: (tabId, patch, cli) => updatePendingSessionDraft(tabId, patch, cli), sendPanelMessage: (payload) => sendPanelMessage(payload), createMessageId: () => createMessageId(), readTaskStore: () => readTaskStore(), writeTaskStore: (store) => writeTaskStore(store), appendLoopMainSubChatMainDecision: (task, decision, subtasks) => appendLoopMainSubChatMainDecision(task, decision, subtasks), buildLoopGroupChatMessageAction: (taskId, round) => buildLoopGroupChatMessageAction(taskId, round), runLoopPrompt: (input, options) => runLoopPrompt(input, options), isTabRunActive: (tabId) => isTabRunActive(tabId), refreshOpenLoopGroupChatPanelForTask: (taskId) => refreshOpenLoopGroupChatPanelForTask(taskId), resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab), resolveLoopTaskSessionId: (target) => resolveLoopTaskSessionId(target), isLoopTaskBlockedByMainAiFailureLimit: (task) => isLoopTaskBlockedByMainAiFailureLimit(task), appendLoopMainSubChatSubtaskFinished: (task, subtask, runStatus, assistantContent) => appendLoopMainSubChatSubtaskFinished(task, subtask, runStatus, assistantContent), closeConversationTabAndRefreshPanel: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId), prepareSubtaskTabClose: prepareLoopSubtaskTabClose, handleLoopPlusSubtaskContinuation: (context, tabId) => handleLoopPlusSubtaskContinuation(context, tabId), stopLoopPlusParent: (taskId) => stopLoopPlusParent(taskId) });
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { updateLoopPlusDecisionResponse } = promptRunRuntimeHost;
@@ -1714,7 +1717,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   getActiveConversationTabId,
   hasActiveSubtasks: hasActiveLoopSubtasks,
   cancelSubtaskInvocation: (tabId) => cancelLoopPlusInvocation(tabId),
-  decisionSubtaskMax: () => getEffectiveLoopPlusDecisionSubtaskMax(),
+  decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   getActiveConfigIdForCli,
   appendLoopRound,
   appendLoopMainSubChatMainDecision,
@@ -1752,6 +1755,40 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   getLoopMessagesForTarget,
   getLoopRoundRunStatus,
   getLatestLoopRoundRunRecord,
+  listPersistedTasks: () => {
+    // Inspect only currently open main bindings, not every workspace's history.
+    const candidates = new Map<string, LoopTaskRecord>();
+    for (const tab of ensureConversationTabs().tabs) {
+      if (tab.loopSubtaskId || tab.loopReview) continue;
+      const context = resolveConversationTabRunContext(tab);
+      if (context.taskRole !== "main" || !context.loopTaskId) continue;
+      const task = readLoopTaskRecord(context.loopTaskId);
+      if (task && task.schedulingMode !== "event_driven" && task.workspaceKey === activeWorkspaceKey
+        && task.status === "running" && !task.userStopSource && !task.runtimeInterrupted
+        && !task.pendingClarification && resolveOrphanNoticeMainTarget(task)) {
+        const alreadyOwned = loopPlusHostOwnership.owns(task.id);
+        if (loopPlusHostOwnership.acquire(task.id)) {
+          if (!alreadyOwned) classicWatchdogClaims.add(task.id);
+          candidates.set(task.id, task);
+        }
+      }
+    }
+    for (const id of classicWatchdogClaims) {
+      if (!candidates.has(id) && loopOrchestrationOwnership.getCount(id) === 0 && !hasActiveLoopSubtasks(id)) {
+        loopPlusHostOwnership.release(id);
+        classicWatchdogClaims.delete(id);
+      }
+    }
+    return [...candidates.values()];
+  },
+  canInspectPersistedTask: task => Boolean(resolveOrphanNoticeMainTarget(task) && loopPlusHostOwnership.owns(task.id)),
+  deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
+  resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: false }),
+  resolveRunningSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
+    { taskId: task.id, subtaskId, attemptId },
+    { getTabs: () => ensureConversationTabs().tabs,
+      resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive },
+  ),
   getLoopSubtaskDisplayTitle,
   isLoopTaskExecutionInterrupted,
   logError,
@@ -2134,7 +2171,13 @@ function updateStoredToolSettings(patch: Partial<ToolSettingsState>): boolean {
     ].includes(key))) {
       humanInteractionAttention?.refreshPreferences();
     }
-    if ("loopGroupChatMessageLimit" in patch || "loopPlusCloneReviewEnabled" in patch) {
+    if ("loopPlusDecisionSubtaskMax" in patch) {
+      for (const taskId of collectRunningLoopTaskIds()) {
+        loopPlusRuntimeAdapter?.host().notifyDispatchLimitChanged(taskId);
+        loopOrchestrationHost?.wakeClassicLoop(taskId);
+      }
+    }
+    if ("loopGroupChatMessageLimit" in patch || "loopPlusCloneReviewEnabled" in patch || "loopPlusDecisionSubtaskMax" in patch) {
       for (const taskId of loopGroupChatChatPanelsByTaskId.keys()) {
         refreshOpenLoopGroupChatPanelForTask(taskId);
       }
@@ -3058,6 +3101,11 @@ const loopModelSwitchResumeCoordinator = createLoopModelSwitchResumeCoordinator(
   onError: (error) => { void vscode.window.showWarningMessage(errorToMessage(error)); },
 });
 const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
+  getGlobalDispatchLimit: () => getGlobalLoopPlusDecisionSubtaskMax(),
+  notifyDispatchLimitChanged: (taskId) => {
+    loopPlusRuntimeAdapter?.host().notifyDispatchLimitChanged(taskId);
+    loopOrchestrationHost?.wakeClassicLoop(taskId);
+  },
   prepareModelSwitchOptions: async (task) => {
     if (task.cli !== "opencode" && !Object.values(task.modelRouting ?? {}).some((route) => route?.cli === "opencode")) return;
     const configId = getActiveConfigIdForCli("opencode");
@@ -3347,6 +3395,11 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
       return "请确认原工作区的任务记录仍然可用。";
     },
   },
+  confirmNewTaskContinue: async (message) => await vscode.window.showWarningMessage(
+    message,
+    { modal: true },
+    "新任务继续",
+  ) === "新任务继续",
   t,
 });
 
@@ -4543,9 +4596,13 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       getOpenTabCount: () => conversationTabStore.tabs.length,
       hasActiveSubtasks: hasActiveLoopSubtasks,
       hasActiveSubtask: hasActiveLoopSubtask,
+      hasRunningSubtaskTab: (taskId, subtaskId, attemptId) => Boolean(findRunningLoopSubtaskConversationTabId(
+        { taskId, subtaskId, attemptId }, { getTabs: () => ensureConversationTabs().tabs,
+          resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive })),
+      deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
       getActiveConfigIdForCli,
       assertNewTaskModeAvailable: () => assertModeAvailable("loop_plus", readToolSettings()),
-      decisionSubtaskMax: () => getEffectiveLoopPlusDecisionSubtaskMax(),
+      decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
       loadedExtensionInstallPath: () => extensionContext.extensionPath,
       readTask: readLoopTaskRecord,
       readMainRecoveryTask: readKnownOrdinaryLoopTaskRecord,
@@ -4582,15 +4639,16 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
           { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, wakeFrom: expected.status }),
       },
       canAutoResumeMain: canAutoResumeLoopPlusMain,
-      createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt }) => {
+      createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt, newTaskExecutionSnapshot }) => {
         let task = createLoopTaskRecord(cli, rootPrompt, { sessionId });
         const modeField = readLoopSubtaskModeField(prompt.loopSubtaskMode);
         if (modeField === null) {
           throw new Error("子任务模式无效，不能创建 Loop+ 任务。");
         }
-        const loopSubtaskMode = modeField ?? "fullstack";
-        const modelRouting = loopModelRoutingFromPromptInput(prompt, { mainCli: cli });
-        const originProfile = captureLoopOriginProfile({
+        const loopSubtaskMode = newTaskExecutionSnapshot?.loopSubtaskMode ?? modeField ?? "fullstack";
+        const modelRouting = newTaskExecutionSnapshot?.modelRouting
+          ?? loopModelRoutingFromPromptInput(prompt, { mainCli: cli });
+        const originProfile = newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({
           cli,
           configId: getActiveConfigIdForCli(cli),
           mainModel: modelRouting?.main.model,
@@ -4926,12 +4984,61 @@ function loopPlusHostMessage(message: string, taskId: string): string {
   return t("run.loopPlusPaused", { detail: message });
 }
 
+/** A selected/visible tab is not required; the binding and native session are. */
+function resolveOrphanNoticeMainTarget(task: LoopTaskRecord): PromptRunTarget | null {
+  if (task.workspaceKey !== activeWorkspaceKey || task.status !== "running" || task.userStopSource
+    || task.runtimeInterrupted || task.pendingClarification || task.loopPlusBlockReview) return null;
+  const target = resolveLoopMainPromptTarget(task, { createIfMissing: false });
+  if (!target || target.cli !== task.cli || target.sessionId !== (task.sessionId ?? null)) return null;
+  const tab = getConversationTabById(target.tabId);
+  if (!tab || tab.loopSubtaskId || tab.loopReview) return null;
+  const context = resolveConversationTabRunContext(tab);
+  return context.taskRole === "main" && context.loopTaskId === task.id ? target : null;
+}
+
+async function deliverLoopOrphanNotice(task: LoopTaskRecord, notice: LoopOrphanNotice): Promise<boolean> {
+  const receiver = createLoopOrphanNoticeReceiver({
+    eligible: parent => Boolean(resolveOrphanNoticeMainTarget(parent) && loopPlusHostOwnership.owns(parent.id)),
+    readMessages: parent => {
+      const target = resolveOrphanNoticeMainTarget(parent);
+      return target ? getLoopMessagesForTarget(target) : [];
+    },
+    persistMessages: (parent, messages) => {
+      const target = resolveOrphanNoticeMainTarget(parent);
+      if (!target) return;
+      persistLoopMessagesForTarget(target, messages);
+      const message = messages.find(item => item.id === notice.key);
+      if (message) sendPanelMessage({ type: "appendMessage", message, tabId: target.tabId });
+    },
+    wake: parent => {
+      if (parent.schedulingMode === "event_driven") {
+        // The same transaction queued the text with the unconfirmed event.
+        // checkWaitingTasks/checkDurableMainTasks drives the existing pump.
+        return true;
+      }
+      const host = requireLoopOrchestrationHost();
+      if (host.wakeClassicLoop(parent.id)) return true;
+      const target = resolveOrphanNoticeMainTarget(parent);
+      if (!target || isTabRunActive(target.tabId) || loopOrchestrationOwnership.getCount(parent.id) > 0) return false;
+      return new Promise<boolean>(resolve => {
+        void runLoopPrompt(applyLoopModelRoutingToPrompt({ displayPrompt: "巡检核查失联子任务", modelPrompt: parent.rootPrompt,
+          contextTags: [] }, parent.modelRouting, parent.originProfile), {
+          targetTabId: target.tabId, resumeTaskId: parent.id, resumeRequested: true, preserveLoopOrigin: true,
+          onTaskStarted: () => resolve(true),
+        }).then(() => resolve(false), () => resolve(false));
+      });
+    },
+  });
+  return receiver(task, notice);
+}
+
 type LoopPromptOptions = { targetTabId?: string | null; resumeTaskId?: string | null; resumeRequested?: boolean;
   resumeFromClassicChildren?: boolean;
   recoveredClassicBatch?: ClassicLoopRecoveryBatch;
   resumeCandidate?: LoopTaskRecord | null;
   wakeMainOnResume?: boolean;
   resumeUserMessage?: string; preserveLoopOrigin?: boolean; schedulingMode?: "classic" | "event_driven";
+  newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">;
   configLockRecovery?: ConfigLockResumeRequest; onTaskStarted?: () => void };
 
 async function runEventDrivenLoopPrompt(
@@ -4947,6 +5054,7 @@ async function runLoopPrompt(
   input: PromptRunInput,
   options: LoopPromptOptions = {}
 ): Promise<void> {
+  let preflightClassicTaskId: string | null = null;
   const ownership: {
     taskId: string | null;
     target: PromptRunTarget | null;
@@ -4957,7 +5065,18 @@ async function runLoopPrompt(
     release: null,
   };
   try {
+    if (options.resumeTaskId) {
+      const parent = readLoopTaskRecord(options.resumeTaskId);
+      if (parent && parent.schedulingMode !== "event_driven") {
+        if (!loopPlusHostOwnership.acquire(parent.id)) return;
+        preflightClassicTaskId = parent.id;
+      }
+    }
     await runLoopPromptOrchestration(input, options, (taskId, target) => {
+      const parent = readLoopTaskRecord(taskId);
+      if (parent?.schedulingMode !== "event_driven" && !loopPlusHostOwnership.acquire(taskId)) {
+        throw new Error("另一个宿主持有此 Loop 任务执行权。");
+      }
       ownership.taskId = taskId;
       ownership.target = target;
       ownership.release = loopOrchestrationOwnership.acquire(taskId);
@@ -4984,6 +5103,11 @@ async function runLoopPrompt(
     }
   } finally {
     ownership.release?.();
+    if (preflightClassicTaskId && loopOrchestrationOwnership.getCount(preflightClassicTaskId) === 0) {
+      loopPlusHostOwnership.release(preflightClassicTaskId);
+    }
+    if (ownership.taskId && readLoopTaskRecord(ownership.taskId)?.schedulingMode !== "event_driven"
+      && loopOrchestrationOwnership.getCount(ownership.taskId) === 0) loopPlusHostOwnership.release(ownership.taskId);
     if (ownership.taskId && loopOrchestrationOwnership.getCount(ownership.taskId) === 0) {
       const task = readLoopTaskRecord(ownership.taskId);
       if (task?.schedulingMode === "event_driven" && task.cli === "codex" && task.status === "needs-review"
@@ -5080,6 +5204,10 @@ async function runLoopPromptOrchestration(
       skipLegacyMigration: true,
       onUnavailable: (reason) => { resumeReadUnavailableReason = reason; },
     });
+    // Resume can rebind/reset persisted state below; reject a foreign owner
+    // before any of those writes, as well as at the execution handoff.
+    if (existingTask && existingTask.schedulingMode !== "event_driven"
+      && loopPlusHostOwnership.hasForeignClaim(existingTask.id)) return;
     if (childHandoff
       && (!existingTask || !canResumeMainDecision(existingTask)
       || !isLoopTaskCompatibleWithTarget(existingTask, target, { allowMissingTaskSessionId: true }))) return;
@@ -5205,8 +5333,9 @@ async function runLoopPromptOrchestration(
     createTask: () => {
       const initialSessionId = resolveLoopTaskSessionId(target);
       let createdTask = createLoopTaskRecord(target.cli, input.displayPrompt, { sessionId: initialSessionId });
-      const modelRouting = loopModelRoutingFromPromptInput(input, { mainCli: target.cli });
-      const originProfile = captureLoopOriginProfile({
+      const modelRouting = options.newTaskExecutionSnapshot?.modelRouting
+        ?? loopModelRoutingFromPromptInput(input, { mainCli: target.cli });
+      const originProfile = options.newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({
         cli: target.cli,
         configId: getActiveConfigIdForCli(target.cli),
         mainModel: modelRouting?.main.model,
@@ -5309,7 +5438,7 @@ async function runLoopPromptOrchestration(
     }
     for (const subtaskResults of settledBatches.splice(0)) {
       const interrupted = subtaskResults.find((result) => (result.status === "error" || result.status === "stopped")
-        && !result.watchdogRecovered && !result.skipped && latest.subTasks.find((item) => item.id === result.subtask.id)?.status !== "skipped");
+        && !result.watchdogRecovered && !result.interruptionReported && !result.skipped && latest.subTasks.find((item) => item.id === result.subtask.id)?.status !== "skipped");
       if (interrupted) {
         appendSystemMessageForLoop(target, interrupted.status === "stopped"
           ? t("run.loopSubtaskStoppedAwaitingCompletion", { title: interrupted.subtask.title })

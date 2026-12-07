@@ -447,6 +447,32 @@ test("Kimi adapter routes concurrent replies and leaves no pending request after
   assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
 });
 
+test("Kimi runner keeps provider parse and natural EOF diagnostics through the shared dispatcher", async () => {
+  const malformedFake = new FakeKimi();
+  const malformed = createRunner(malformedFake);
+  await malformed.runner.start();
+  malformedFake.pendingPromptRequested = true;
+  const malformedRequest = malformed.runner.prompt("wait for malformed frame");
+  malformedFake.stdout.write("{bad json}\n");
+  await assert.rejects(malformedRequest, (error: unknown) => {
+    assert.match((error as Error).message, /^Kimi Code protocol frame invalid:/);
+    return true;
+  });
+  assert.equal(malformed.runner.isReusable(), false);
+
+  const endedFake = new FakeKimi();
+  const ended = createRunner(endedFake);
+  await ended.runner.start();
+  endedFake.pendingPromptRequested = true;
+  const endedRequest = ended.runner.prompt("wait for EOF");
+  endedFake.stdout.end();
+  await assert.rejects(endedRequest, (error: unknown) => {
+    assert.match((error as Error).message, /Kimi Code stdout ended/);
+    return true;
+  });
+  assert.equal(ended.runner.isReusable(), false);
+});
+
 test("Kimi preserves UTF-8 split across NDJSON chunks with an adjacent notification", async (t) => {
   const fake = new FakeKimi();
   const first = "你好🌙";

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { createHash } from "node:crypto";
 import { renderAcceptancePlanDialogs } from "./acceptancePlanDialog";
 import { VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN } from "./viewContentScript/acceptancePlan";
 import { getWebviewStrings } from "./viewContentStrings";
@@ -1351,6 +1352,99 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        return document.visibilityState === "visible";
 	      }
 
+          let pendingDispatchLimits = [];
+          let dispatchLimitSequence = 0;
+          let latestDispatchLimitRequest = null;
+          let latestDispatchLimitSettlement = null;
+          let dispatchLimitInteracting = false;
+          let deferredDispatchLimit = null;
+          function paintDispatchLimit(control, value, source) {
+            const input = control.querySelector("input");
+            input.value = String(value);
+            input.setAttribute("aria-valuetext", String(value));
+            control.querySelector("output").textContent = String(value);
+            control.querySelector(".dispatch-limit-source").textContent = source;
+          }
+          function syncDispatchLimit(control, next) {
+            const value = Number(next.dataset.effective);
+            if (!next.dataset.effective || !Number.isInteger(value)) return;
+            const input = control.querySelector("input");
+            input.disabled = false;
+            input.removeAttribute("aria-busy");
+            if (pendingDispatchLimits.length) return;
+            if (dispatchLimitInteracting) {
+              deferredDispatchLimit = next;
+              return;
+            }
+            control.dataset.effective = String(value);
+            control.dataset.overridden = next.dataset.overridden;
+            deferredDispatchLimit = null;
+            paintDispatchLimit(control, value, next.querySelector(".dispatch-limit-source").textContent);
+          }
+          function applyDispatchLimitSettlement(control) {
+            if (pendingDispatchLimits.length || dispatchLimitInteracting || !latestDispatchLimitSettlement || !control) return;
+            const settlement = latestDispatchLimitSettlement;
+            latestDispatchLimitSettlement = null;
+            control.dataset.effective = String(settlement.effective);
+            control.dataset.overridden = String(settlement.overridden);
+            deferredDispatchLimit = null;
+            paintDispatchLimit(control, settlement.effective,
+              settlement.overridden ? "当前任务设置" : "继承全局设置");
+          }
+          function settleDispatchLimit(message) {
+            const control = document.querySelector(".dispatch-limit-control");
+            if (!control || message.taskId !== control.dataset.taskId || typeof message.requestId !== "string") return;
+            const index = pendingDispatchLimits.findIndex(item => item.requestId === message.requestId);
+            if (index < 0) return;
+            const request = pendingDispatchLimits[index];
+            pendingDispatchLimits.splice(index, 1);
+            if (request.requestId === latestDispatchLimitRequest
+              && Number.isInteger(message.effective) && message.effective >= 1 && message.effective <= 30) {
+              latestDispatchLimitSettlement = message;
+            }
+            applyDispatchLimitSettlement(control);
+          }
+          document.addEventListener("input", (event) => {
+            if (event.target.id !== "taskDispatchLimit" || event.target.disabled) return;
+            const input = event.target;
+            const value = Number(input.value);
+            if (!Number.isInteger(value) || value < 1 || value > 30) return;
+            const control = input.closest(".dispatch-limit-control");
+            if (value === Number(control.querySelector("output").textContent)) return;
+            paintDispatchLimit(control, value, "正在保存…");
+            const requestId = control.dataset.taskId + ":" + (++dispatchLimitSequence);
+            pendingDispatchLimits.push({ requestId, value });
+            latestDispatchLimitRequest = requestId;
+            latestDispatchLimitSettlement = null;
+            deferredDispatchLimit = null;
+            vscode.postMessage({ type: "loopGroupChatChat:setDispatchLimit", requestId, value });
+          });
+          document.addEventListener("pointerdown", (event) => {
+            if (event.target.id === "taskDispatchLimit") dispatchLimitInteracting = true;
+          });
+          function finishDispatchLimitInteraction() {
+            dispatchLimitInteracting = false;
+            const control = document.querySelector(".dispatch-limit-control");
+            if (latestDispatchLimitSettlement) applyDispatchLimitSettlement(control);
+            else if (!pendingDispatchLimits.length && deferredDispatchLimit) syncDispatchLimit(control, deferredDispatchLimit);
+          }
+          document.addEventListener("pointerup", finishDispatchLimitInteraction);
+          document.addEventListener("pointercancel", finishDispatchLimitInteraction);
+          window.addEventListener("blur", finishDispatchLimitInteraction);
+          document.addEventListener("keydown", (event) => {
+            if (event.target.id === "taskDispatchLimit" && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) dispatchLimitInteracting = true;
+          });
+          document.addEventListener("keyup", finishDispatchLimitInteraction);
+          document.addEventListener("click", function resetDispatchLimitOnRefresh(event) {
+            if (!event.target.closest('[data-action="refresh"]')) return;
+            pendingDispatchLimits = [];
+            latestDispatchLimitSettlement = null;
+            if (deferredDispatchLimit) {
+              const control = document.querySelector(".dispatch-limit-control");
+              if (control) syncDispatchLimit(control, deferredDispatchLimit);
+            }
+          });
+
 	      function captureNestedScrollState(slot) {
 	        const positions = [];
 	        slot.querySelectorAll("*").forEach((element) => {
@@ -1379,6 +1473,17 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        });
 	      }
 
+          const timelineDisclosureStates = new Map();
+          function restoreTimelineDisclosure(details) {
+            const state = timelineDisclosureStates.get(details.id || details.dataset.acceptanceDisclosure);
+            if (!state) return;
+            details.open = state.open;
+            if (state.focused && document.activeElement === document.body) {
+              details.firstElementChild.focus({ preventScroll: true });
+              state.focused = false;
+            }
+          }
+
 	      function replaceHtml(slot, html) {
 	        if (!slot || typeof html !== "string") {
 	          return;
@@ -1404,20 +1509,18 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          }
 	        }
 	        const positions = captureNestedScrollState(slot);
-	        const disclosures = new Map();
+	        const disclosures = timelineDisclosureStates;
 	        if (slot.id === "timelineSlot") {
-	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure]")) {
+	          for (const state of disclosures.values()) state.focused = false;
+	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure], details[data-subtask-disclosure]")) {
 	            const focused = details.firstElementChild === document.activeElement;
-	            if (details.open || focused) disclosures.set(details.dataset.acceptanceDisclosure, { open: details.open, focused });
+	            disclosures.set(details.id || details.dataset.acceptanceDisclosure, { open: details.open, focused });
 	          }
 	        }
 	        slot.innerHTML = html;
 	        if (disclosures.size) {
-	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure]")) {
-	            const state = disclosures.get(details.dataset.acceptanceDisclosure);
-	            if (!state) continue;
-	            details.open = state.open;
-	            if (state.focused) details.firstElementChild.focus({ preventScroll: true });
+	          for (const details of slot.querySelectorAll("details[data-acceptance-disclosure], details[data-subtask-disclosure]")) {
+	            restoreTimelineDisclosure(details);
 	          }
 	        }
             mountGroupChatMarkdown(slot);
@@ -1428,7 +1531,37 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      function replaceRosterHtml(html) {
         const slot = document.getElementById("rosterPanelSlot");
         const sidebarTop = sidebarElement ? sidebarElement.scrollTop : 0;
-        replaceHtml(slot, html);
+        const current = slot.querySelector(".dispatch-limit-control");
+        const incoming = document.createElement("div");
+        incoming.innerHTML = html;
+        const next = incoming.querySelector(".dispatch-limit-control");
+        if (current && next && current.dataset.taskId === next.dataset.taskId) {
+          syncDispatchLimit(current, next);
+          // Leave the native range attached: replacing it loses focus and
+          // Chromium's ongoing pointer drag, even if it is reinserted later.
+          const roster = current.parentElement;
+          const nextRoster = next.parentElement;
+          const siblings = element => [...element.children].filter(child => child !== current && child !== next);
+          const oldRows = siblings(roster);
+          const newRows = siblings(nextRoster);
+          if (oldRows.length !== newRows.length || oldRows.some((row, index) => !row.isEqualNode(newRows[index]))) {
+            while (current.previousElementSibling) current.previousElementSibling.remove();
+            while (current.nextElementSibling) current.nextElementSibling.remove();
+            for (const row of [...nextRoster.children]) {
+              if (row === next) break;
+              roster.insertBefore(row, current);
+            }
+            while (next.nextElementSibling) roster.append(next.nextElementSibling);
+          }
+          renderedSlotHtml.set(slot, { source: html });
+        } else {
+          pendingDispatchLimits = [];
+          latestDispatchLimitRequest = null;
+          latestDispatchLimitSettlement = null;
+          dispatchLimitInteracting = false;
+          deferredDispatchLimit = null;
+          replaceHtml(slot, html);
+        }
         if (sidebarElement) sidebarElement.scrollTop = sidebarTop;
       }
 
@@ -1462,9 +1595,13 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
             }
             pendingAcceptanceTarget = "";
             setSidebarOpen(false);
-            const disclosure = anchor.closest("details[data-acceptance-disclosure]") || anchor.querySelector("details[data-acceptance-disclosure]");
-            if (disclosure) disclosure.open = true;
-            anchor.focus({ preventScroll: true });
+            const disclosureSelector = "details[data-acceptance-disclosure], details[data-subtask-disclosure]";
+            for (let parent = anchor.closest("details"); parent; parent = parent.parentElement?.closest("details")) {
+              parent.open = true;
+            }
+            for (const disclosure of anchor.querySelectorAll(disclosureSelector)) disclosure.open = true;
+            const focusTarget = anchor.matches("details[data-subtask-disclosure]") ? anchor.firstElementChild : anchor;
+            focusTarget.focus({ preventScroll: true });
             anchor.scrollIntoView({
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
               block: "center",
@@ -1499,9 +1636,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
             const template = document.createElement("template");
             template.innerHTML = message.html;
             const elements = Array.from(template.content.querySelectorAll("[data-markdown-source]"));
+            const disclosures = Array.from(template.content.querySelectorAll("details[data-acceptance-disclosure], details[data-subtask-disclosure]"));
             const anchor = timeline.firstElementChild;
             const top = anchor.getBoundingClientRect().top;
             timeline.prepend(template.content);
+            disclosures.forEach(restoreTimelineDisclosure);
             mainElement.scrollTop += anchor.getBoundingClientRect().top - top;
             receivedHistoryHtml.push(message.html);
             olderMessages = message.remaining;
@@ -1627,6 +1766,13 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
               focusPendingAcceptance();
               return;
             }
+	        if (action === "collapseDisclosure") {
+	          const disclosure = target.closest("details[open]");
+	          if (!disclosure) return;
+	          disclosure.open = false;
+	          disclosure.querySelector("summary")?.focus({ preventScroll: true });
+	          return;
+	        }
 	        if (action === "continueTask") {
 	          saveScrollState();
 	          const titleElement = document.getElementById("continueDialogTitle");
@@ -1655,6 +1801,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          openAskDialog();
 	          return;
 	        }
+        if (action === "newTaskContinue") {
+          saveScrollState();
+          vscode.postMessage({ type: "loopGroupChatChat:newTaskContinue" });
+          return;
+        }
 	        if (action === "acceptancePlan") {
 	          saveScrollState();
 	          if (typeof openAcceptancePlanDialog === "function") {
@@ -1691,6 +1842,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
+            if (message.type === "loopGroupChatChat:dispatchLimitSettled") {
+              settleDispatchLimit(message);
+              return;
+            }
             if (message.type === "loopGroupChatChat:resumeInterruptedSubtaskSettled") {
               if (message.result !== "failed") return;
               let fallback;
@@ -1962,10 +2117,10 @@ function renderProgressControls(
 
 function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   return [
-    state.task.canSupplement
+    state.task.canSupplement && state.task.status !== "stopped"
       ? `<button class="button" type="button" data-action="supplementTask" title="${escapeAttribute(strings.supplementTaskTitle)}">${escapeHtml(strings.supplementTask)}</button>`
       : "",
-    state.task.canSupplement
+    state.task.canSupplement && state.task.status !== "stopped"
       ? `<button class="button" type="button" data-action="askMainModel" title="${escapeAttribute(strings.askMainModelTitle)}">${escapeHtml(strings.askMainModel)}</button>`
       : "",
     hasGroupAcceptancePlan(state) && state.task.status !== "completed"
@@ -1981,6 +2136,9 @@ function renderContinueAction(state: LoopGroupChatPanelState, strings: LoopGroup
   return [
     state.task.canContinue
       ? `<button class="button primary" type="button" data-action="continueTask" title="${escapeAttribute(strings.continueTaskTitle)}">${escapeHtml(strings.continueTask)}<span class="continue-loading typing-dots" role="status" aria-label="${escapeAttribute(strings.continueTaskStarting)}" hidden><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span></span></button>`
+      : "",
+    state.task.status === "stopped"
+      ? `<button class="button" type="button" data-action="newTaskContinue" title="${escapeAttribute(strings.newTaskContinueTitle)}">${escapeHtml(strings.newTaskContinue)}</button>`
       : "",
   ].join("");
 }
@@ -2046,7 +2204,7 @@ function renderLoopPlusPanels(
   return `<section class="panel" data-loop-plus-mode="event_driven" data-loop-plus-status="${escapeAttribute(projection.activity)}" data-loop-plus-phase="${escapeAttribute(projection.phase)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
-    ${renderLoopPlusStatusSummary(summarizeLoopPlusMembers(state.rounds.flatMap((round) => round.participants)), strings, loopPlusReviewStatusLabel(state, strings))}
+    ${renderLoopPlusStatusSummary(state, strings)}
     ${projection.parallelReviewProgress ? renderParallelReviewProgress(projection.parallelReviewProgress) : ""}
     ${projection.parallelReviewSupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewSupported)}</div>` : ""}
     ${projection.parallelReviewUnsupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewUnsupported)}</div>` : ""}
@@ -2092,14 +2250,39 @@ function loopPlusReviewStatusLabel(state: LoopGroupChatPanelState, strings: Loop
   }
 }
 
-function renderLoopPlusStatusSummary(counts: Partial<LoopPlusStatusSummary> | undefined, strings: LoopGroupChatPanelStrings, reviewLabel: string): string {
-  const items: Array<readonly [keyof LoopPlusStatusSummary, string, ("pending" | "blocked" | "completed")?]> = [
+function isLoopPlusParallelReviewParticipant(state: LoopGroupChatPanelState, participant: LoopGroupChatPanelParticipant): boolean {
+  const projection = state.loopPlus;
+  if (participant.role !== "subtask" || participant.status !== "reviewing" || !projection?.ok
+    || projection.activity !== "reviewing") return false;
+  const subtaskId = participant.subtaskId ?? participant.id;
+  const review = getActiveLoopPlusReviews(projection).find((item) => item.subtaskId === subtaskId);
+  if (!review || projection.parallelReviewPhase === "fallback") return false;
+  const progress = projection.parallelReviewProgress;
+  if (progress?.fallback.some((slot) => slot.eventIds.includes(review.eventId))) return false;
+  if (progress) return progress.startedEventIds.includes(review.eventId);
+  // Older hosts only expose the phase; still require this child's active event.
+  return projection.parallelReviewPhase === "running" || projection.parallelReviewPhase === "verifying"
+    || projection.parallelReviewPhase === "main-verdict";
+}
+
+function renderLoopPlusStatusSummary(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
+  const members = state.rounds.flatMap((round) => round.participants).map((participant) => ({
+    ...participant,
+    status: isLoopPlusParallelReviewParticipant(state, participant) ? "parallel_reviewing" : participant.status,
+  }));
+  const latest = new Map(members.filter((member) => member.role === "subtask").map((member) => [member.id, member]));
+  const counts = {
+    ...summarizeLoopPlusMembers(members),
+    parallel_reviewing: [...latest.values()].filter((member) => member.status === "parallel_reviewing").length,
+  };
+  const items: Array<readonly [keyof LoopPlusStatusSummary | "parallel_reviewing", string, ("pending" | "blocked" | "completed")?]> = [
     ["running", strings.loopPlusStatusRunning],
     ...(counts?.waiting_split ? [["waiting_split", "等待拆分", "pending"] as const] : []),
     ...(counts?.splitting ? [["splitting", "拆分中"] as const] : []),
     ["repairing", "修复中"],
     ["waiting_repair", "等待返修", "pending"],
-    ["reviewing", reviewLabel],
+    ...(counts.parallel_reviewing ? [["parallel_reviewing", strings.loopPlusStatusParallelReviewing] as const] : []),
+    ["reviewing", strings.loopPlusStatusReviewing],
     ["queue", strings.loopPlusStatusQueued, "pending"],
     ["pending", strings.loopPlusStatusPending, "pending"],
     ["acceptance_failed", "验收失败", "blocked"],
@@ -2205,7 +2388,7 @@ const participantStatusPresentations = {
   splitting: { label: "拆分中", className: "member-status-pending", rosterGroup: "active" },
   split: { label: "已拆分", className: "member-status-inactive", rosterGroup: "finished" },
   pending: { label: (_context) => _context.strings.loopPlusStatusPending, className: "member-status-pending", rosterGroup: "active" },
-  reviewing: { label: (context) => loopPlusReviewStatusLabel(context.state, context.strings), className: "member-status-reviewing", rosterGroup: "active" },
+  reviewing: { label: (context) => context.strings.loopPlusStatusReviewing, className: "member-status-reviewing", rosterGroup: "active" },
   queued_review: { label: (_context) => _context.strings.loopPlusStatusQueued, className: "member-status-pending", rosterGroup: "active" },
   reviewed: { label: "验收已撤销", className: "member-status-passed", rosterGroup: "finished" },
   acceptance_cancelled: { label: "验收已撤销", className: "member-status-inactive", rosterGroup: "finished" },
@@ -2262,7 +2445,11 @@ function renderParticipantStatus(
         ? reviewItem?.repairRound ?? 0
         : 0;
   const suffix = repairRound > 1 ? ` x${repairRound}` : "";
-  const text = formatParticipantStatus(state, status, strings);
+  const text = status === "reviewing" && participant.role === "main"
+    ? loopPlusReviewStatusLabel(state, strings)
+    : isLoopPlusParallelReviewParticipant(state, participant)
+      ? strings.loopPlusStatusParallelReviewing
+      : formatParticipantStatus(state, status, strings);
   const label = escapeHtml(`${text}${suffix}`);
   const statusClass = participantStatusClass(status);
   if (!statusClass) {
@@ -2286,6 +2473,19 @@ function formatParticipantStatus(
 function renderRosterSubtaskGroup(title: string, rows: string[]): string {
   if (!rows.length) return "";
   return `<section class="roster-group"><h3>${escapeHtml(title)}</h3>${rows.reverse().join("")}</section>`;
+}
+
+/** Only consumes the runtime projection; absence must never invent a global default. */
+function renderDispatchLimitControl(state: LoopGroupChatPanelState): string {
+  const limit = state.dispatchLimit;
+  const ready = limit && Number.isInteger(limit.effective) && limit.effective >= 1 && limit.effective <= 30;
+  const value = ready ? limit.effective : undefined;
+  return `<div class="dispatch-limit-control" data-task-id="${escapeAttribute(state.task.id)}" data-effective="${value ?? ""}" data-overridden="${ready && limit.overridden === true}">
+    <div class="dispatch-limit-heading"><label for="taskDispatchLimit">派发上限</label><output id="taskDispatchLimitValue" for="taskDispatchLimit">${value ?? "读取中"}</output></div>
+    <input id="taskDispatchLimit" type="range" min="1" max="30" step="1" aria-label="任务派发上限" aria-describedby="taskDispatchLimitSource"${ready ? ` value="${value}" aria-valuetext="${value}"` : ' disabled aria-busy="true"'}>
+    <div class="dispatch-limit-scale" aria-hidden="true"><span>1</span><span>30</span></div>
+    <div id="taskDispatchLimitSource" class="dispatch-limit-source">${ready ? (limit.overridden ? "当前任务设置" : "继承全局设置") : "正在读取任务设置"}</div>
+  </div>`;
 }
 
 function renderRosterPanel(
@@ -2342,6 +2542,7 @@ function renderRosterPanel(
     <h2>${escapeHtml(strings.participants)}</h2>
     <div class="roster">
       ${mainRows.join("")}
+      ${renderDispatchLimitControl(state)}
       ${renderRosterSubtaskGroup("活动任务", activeRows)}
       ${renderRosterSubtaskGroup("完结任务", finishedRows)}
     </div>
@@ -2449,6 +2650,15 @@ function renderTimeline(
     );
     return `<div class="timeline"><div class="notice">${escapeHtml(strings.noTranscript)}</div>${retained.map((bubble) => bubble.render()).join("")}</div>`;
   }
+  // Count before retention/filtering so identical messages keep distinct identities in every window.
+  const disclosureOccurrences = new Map<string, number>();
+  const subtaskDisclosureIds = segments.map((segment) => {
+    if (segment.kind !== "subtask-joined" && segment.kind !== "subtask-turn") return undefined;
+    const identity = JSON.stringify([segment.kind, segment.actorId, segment.heading, readSubtaskTimestamp(segment)]);
+    const occurrence = (disclosureOccurrences.get(identity) ?? 0) + 1;
+    disclosureOccurrences.set(identity, occurrence);
+    return `subtask-disclosure-${createHash("sha256").update(identity).digest("hex")}-${occurrence}`;
+  });
   const timelineBubbles = bubbles.concat(segments.flatMap((segment, index) => {
     // A later, authoritative completion replaces this task's earlier dispatch bubbles.
     // Keep subsequent dispatches of the same task (for example, a repair attempt).
@@ -2458,7 +2668,7 @@ function renderTimeline(
       render: () => renderSegment(
         segment, strings, acceptanceAnchors.bySegmentIndex.get(index), acceptanceAnchors.bySegmentEntryIndex.get(index),
         state.loopPlus ? index : undefined, acceptanceTitlesByAnchor, Boolean(state.loopPlus), parallelReviewedEventIds,
-        completedSubtaskReports.get(index),
+        completedSubtaskReports.get(index), subtaskDisclosureIds[index],
       ),
       preserve: segment.kind === "user-message"
         || acceptanceAnchors.bySegmentIndex.has(index)
@@ -2648,6 +2858,11 @@ function getThinkingText(speaker: LoopGroupChatPanelActiveSpeaker, strings: Loop
   return formatTemplate(strings.thinking, { speaker: speaker.title });
 }
 
+function readSubtaskTimestamp(segment: LoopGroupChatSegment): string | undefined {
+  const value = segment.timestamp ?? segment.body.match(/^-\s*时间：[ \t]*(.+)$/mu)?.[1]?.trim();
+  return value && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
 function renderSegment(
   segment: LoopGroupChatSegment,
   strings: LoopGroupChatPanelStrings,
@@ -2658,6 +2873,7 @@ function renderSegment(
   isLoopPlus = false,
   parallelReviewedEventIds: ReadonlySet<string> = new Set(),
   completedSubtaskTitle?: string,
+  subtaskDisclosureId?: string,
 ): string {
   const parallelReviewedResult = isLoopPlus && segment.kind === "main-turn" && segment.heading === "验收结果"
     && isParallelReviewAcceptanceResult(segment.body, parallelReviewedEventIds);
@@ -2675,7 +2891,8 @@ function renderSegment(
     : "";
   const layoutClass = hasAvatar ? "with-avatar" : "no-avatar";
   const acceptanceResult = segment.heading === "验收结果";
-  const timestamp = acceptanceResult ? readLoopGroupChatAcceptanceTime(segment.body) : segment.timestamp;
+  const timestamp = acceptanceResult ? readLoopGroupChatAcceptanceTime(segment.body)
+    : subtaskDisclosureId ? readSubtaskTimestamp(segment) : segment.timestamp;
   const timeTag = timestamp
     ? `<time class="tag" datetime="${escapeAttribute(timestamp)}">${formatBubbleTimestamp(timestamp)}</time>`
     : "";
@@ -2683,12 +2900,22 @@ function renderSegment(
   const messageBody = acceptanceResult
     ? renderAcceptanceFeedbackBody(segment.body, strings, acceptanceEntryAnchors, acceptanceAnchor, disclosureIndex, acceptanceTitlesByAnchor)
     : renderMessageBody(segment.body, strings);
+  const disclosureAttributes = subtaskDisclosureId
+    ? ` id="${escapeAttribute(subtaskDisclosureId)}" data-subtask-disclosure="${escapeAttribute(subtaskDisclosureId)}"`
+    : "";
   const body = completedSubtaskTitle
-    ? `<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="${escapeAttribute(segment.actorId ?? "")}">
+    ? `<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="${escapeAttribute(segment.actorId ?? "")}"${disclosureAttributes}>
     <summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">${escapeHtml(completedSubtaskTitle)} 已完成</span></summary>
     ${messageBody}
+    ${renderDisclosureCollapseButton()}
   </details>`
-    : messageBody;
+    : subtaskDisclosureId
+      ? `<details class="acceptance-disclosure"${disclosureAttributes}>
+    <summary class="acceptance-disclosure-summary">${segment.kind === "subtask-joined" ? "已加入群聊" : "发言内容"}</summary>
+    ${messageBody}
+    ${renderDisclosureCollapseButton()}
+  </details>`
+      : messageBody;
   return `<article class="message ${escapeAttribute(segment.kind)} ${layoutClass}${acceptanceResult ? " acceptance-result" : ""}${acceptanceAnchor ? " acceptance-anchor" : ""}"${anchorAttributes}>
     ${avatar}
     <section class="bubble">
@@ -2699,6 +2926,10 @@ function renderSegment(
       ${body}
     </section>
   </article>`;
+}
+
+function renderDisclosureCollapseButton(): string {
+  return `<button class="disclosure-collapse" type="button" data-action="collapseDisclosure" aria-label="收起此消息" title="收起此消息"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6" /></svg></button>`;
 }
 
 function isParallelReviewAcceptanceResult(body: string, parallelReviewedEventIds: ReadonlySet<string>): boolean {
@@ -2776,6 +3007,7 @@ function renderAcceptanceFeedbackBody(
   return `<details class="acceptance-disclosure" data-acceptance-disclosure="${disclosureIndex}">
     <summary class="acceptance-disclosure-summary"><span class="${statusClass}">${summary.passed ? "验收通过" : "验收失败"}</span> ${escapeHtml(summary.titles.join("、"))}</summary>
     ${content}
+    ${renderDisclosureCollapseButton()}
   </details>`;
 }
 

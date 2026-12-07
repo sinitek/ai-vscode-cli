@@ -182,6 +182,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     nativePermit?: NativeReviewPermit;
     unconfirmedPair?: boolean;
     brokenSlot?: string;
+    waitForReviewer?: (eventIds: readonly string[], signal: AbortSignal) => Promise<void>;
     finalReports?: boolean;
     malformedReportFor?: string;
     policyVerdict?: (event: CloneReviewMaterial["event"]) => CloneReviewVerdict;
@@ -343,7 +344,8 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
               };
               reviewerBatches.push(materials.map(({ event }) => event.eventId));
               const firstDriftingSlot = mode === "route-drift" && materials[0].event.subtaskId === completedSubtaskIds[0];
-              await (firstDriftingSlot ? firstResponse : responses).promise;
+              if (options.waitForReviewer) await options.waitForReviewer(materials.map(({ event }) => event.eventId), signal);
+              else await (firstDriftingSlot ? firstResponse : responses).promise;
               completedResponses += 1;
               if (materials.some(({ event }) => event.subtaskId === options.brokenSlot)) { yield Buffer.from("[]"); return; }
               if (options.finalReports) {
@@ -411,8 +413,146 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
 const evidenceLine = /^LOOP_PLUS_CLONE_REVIEW_EVIDENCE (.+)$/m;
 const dispatchWindow = /One-time dispatch-first check/;
 
+for (const count of [1, 2, 3, 4, 9, 10]) {
+  test(`${count} ready deliveries start bounded reviewers immediately and retain the next FIFO prefix`, async t => {
+    const env = await hostFixture("verified", {
+      deliveriesOnly: true, finalReports: true, policyVerdict: () => "pass",
+      completedIds: Array.from({ length: count }, (_, i) => `boundary-${i}`),
+    });
+    t.after(env.stop);
+    const frozen = env.eventIds.slice(0, 9);
+    checkRequest(env.mainCalls[0].request, frozen);
+    await authorizeReview(env);
+    const expectedSizes = ({ 1: [1], 2: [1, 1], 3: [1, 1, 1], 4: [2, 1, 1], 9: [3, 3, 3], 10: [3, 3, 3] } as Record<number, number[]>)[count];
+    await until(() => env.reviewerBatches.length === expectedSizes.length, "all available reviewer slots without more deliveries");
+    assert.deepEqual(env.reviewerBatches.map(ids => ids.length), expectedSizes);
+    assert.deepEqual(env.reviewerBatches.flat(), frozen);
+    assert.equal(env.reviewers.filter(row => !row.disposed).length, expectedSizes.length);
+    assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), frozen);
+    assert.equal(env.completedResponses(), 0, "all reviewers are simultaneously waiting for receipts");
+    assert.deepEqual(env.state().frozenCloneReviewEventIds, frozen);
+    assert.deepEqual(env.state().reviewQueue.slice(frozen.length - 1).map(row => row.eventId), env.eventIds.slice(9));
+    env.responses.resolve();
+    await until(() => env.state().seenAttempts.filter(row => row.disposition === "reviewed").length === frozen.length, "frozen reports committed");
+    if (count === 10) {
+      await until(() => env.mainCalls.length === 2, "tenth delivery offered as the next frozen prefix");
+      checkRequest(env.mainCalls[1].request, env.eventIds.slice(9));
+      assert.equal(env.reviewers.length, 3, "a new batch requires its own main authorization");
+      await authorizeReview(env, 1);
+      await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "tenth report committed");
+      assert.deepEqual(env.reviewerBatches[3], env.eventIds.slice(9));
+    }
+    assert.ok(env.reviewers.every(row => row.disposed));
+    assert.deepEqual(env.state().seenAttempts.map(row => [row.acceptance, row.parallelReviewed]), Array(count).fill(["passed", true]));
+  });
+}
+
+test("late deliveries cannot expand a frozen singleton and fan out in the next authorized batch", async t => {
+  const late = ["late-a", "late-b", "late-c"];
+  const gates = [deferred<void>(), deferred<void>()];
+  const env = await hostFixture("verified", {
+    completedIds: ["first"], deliveriesOnly: true, finalReports: true, policyVerdict: () => "pass",
+    activeSubtaskIds: late,
+    configureSeed(record) {
+      const scheduler = createLoopPlusScheduler({ snapshot: record.loopPlus, maxConcurrency: 3 });
+      for (const id of late) {
+        scheduler.dispatch([{ subtaskId: id, attemptId: `${id}-attempt`, title: id, writeFiles: [] }]);
+        record.subTasks.push({ id, title: id, prompt: id, status: "running", writeFiles: [] });
+      }
+      record.loopPlus = scheduler.snapshot();
+    },
+    waitForReviewer: ids => gates[ids.includes(buildLoopPlusFinishEventId("first", "first-attempt")) ? 0 : 1].promise,
+  });
+  t.after(() => { gates.forEach(gate => gate.resolve()); env.stop(); });
+  checkRequest(env.mainCalls[0].request, env.eventIds);
+  for (const id of late) env.host.reportAttempt(env.taskId, { subtaskId: id, attemptId: `${id}-attempt`, outcome: "completed" });
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, env.eventIds);
+  await authorizeReview(env);
+  await until(() => env.reviewerBatches.length === 1, "singleton starts immediately");
+  assert.deepEqual(env.reviewerBatches, [env.eventIds]);
+  gates[0].resolve();
+  await until(() => env.mainCalls.length === 2, "late deliveries offered in their own batch");
+  const lateEvents = late.map(id => buildLoopPlusFinishEventId(id, `${id}-attempt`));
+  checkRequest(env.mainCalls[1].request, lateEvents);
+  await authorizeReview(env, 1);
+  await until(() => env.reviewerBatches.length === 4, "three late reviewers concurrently waiting");
+  assert.deepEqual(env.reviewerBatches.slice(1), lateEvents.map(id => [id]));
+  assert.equal(env.reviewers.filter(row => !row.disposed).length, 3);
+  gates[1].resolve();
+  await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "both batches settled exactly once");
+  assert.deepEqual(env.reviewerBatches.flat(), [...env.eventIds, ...lateEvents]);
+});
+
 for (const cli of ["codex", "grok"] as const) {
-  test(`${cli} main JSON decision starts three parallel reviewer batches and then advances the FIFO`, async t => {
+  test(`${cli} three consecutive full frozen batches fan out to three reviewers and settle in FIFO order`, async t => {
+    const gates = Array.from({ length: 9 }, () => deferred<void>());
+    const starts: string[][] = [];
+    const finishes: number[] = [];
+    const timeline: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const env = await hostFixture("verified", {
+      cli, deliveriesOnly: true, finalReports: true, policyVerdict: () => "pass",
+      completedIds: Array.from({ length: 27 }, (_, i) => `fifo-${i}`),
+      async waitForReviewer(ids) {
+        const slot = starts.length;
+        starts.push([...ids]);
+        timeline.push(`start:${slot}`);
+        peak = Math.max(peak, ++active);
+        try { await gates[slot].promise; }
+        finally { active--; finishes.push(slot); timeline.push(`receipt:${slot}`); }
+      },
+    });
+    t.after(() => { gates.forEach(gate => gate.resolve()); env.stop(); });
+    const settled: string[] = [];
+    for (let batchIndex = 0; batchIndex < 3; batchIndex++) {
+      await until(() => env.mainCalls.length === batchIndex + 1, `batch ${batchIndex + 1} authorization`);
+      const expected = env.eventIds.slice(batchIndex * 9, batchIndex * 9 + 9);
+      checkRequest(env.mainCalls[batchIndex].request, expected);
+      assert.equal(starts.length, batchIndex * 3, "next batch has not started before authorization");
+      await authorizeReview(env, batchIndex);
+      await until(() => starts.length === (batchIndex + 1) * 3, `batch ${batchIndex + 1} three live reviewers`);
+      assert.equal(active, 3);
+      assert.equal(env.reviewers.filter(row => !row.disposed).length, 3);
+      assert.deepEqual(starts.slice(batchIndex * 3).map(ids => ids.length), [3, 3, 3]);
+      assert.deepEqual(starts.slice(batchIndex * 3).flat(), expected);
+      assert.deepEqual(env.state().frozenCloneReviewEventIds, expected);
+      // Finish slots in a different order; no later batch may overtake the held receipt.
+      for (const slot of [2, 0]) {
+        gates[batchIndex * 3 + slot].resolve();
+        await until(() => env.reviewers[batchIndex * 3 + slot].disposed, "out-of-order slot closed");
+        assert.equal(starts.length, (batchIndex + 1) * 3);
+        assert.deepEqual(env.state().seenAttempts.filter(row => row.disposition === "reviewed").map(row =>
+          buildLoopPlusFinishEventId(row.subtaskId, row.attemptId)), settled);
+        assert.deepEqual(env.state().frozenCloneReviewEventIds, expected);
+      }
+      gates[batchIndex * 3 + 1].resolve();
+      settled.push(...expected);
+      await until(() => env.state().seenAttempts.filter(row => row.disposition === "reviewed").length === settled.length,
+        `batch ${batchIndex + 1} FIFO settlement`);
+      timeline.push(`settle:${batchIndex}`);
+      assert.equal(active, 0);
+      assert.deepEqual(env.state().seenAttempts.filter(row => row.disposition === "reviewed").map(row =>
+        buildLoopPlusFinishEventId(row.subtaskId, row.attemptId)), settled);
+    }
+    assert.equal(peak, 3);
+    assert.deepEqual(starts.flat(), env.eventIds);
+    assert.equal(new Set(starts.flat()).size, 27);
+    assert.deepEqual(finishes, [2, 0, 1, 5, 3, 4, 8, 6, 7]);
+    assert.deepEqual(timeline, [0, 1, 2].flatMap(batchIndex => [
+      ...[0, 1, 2].map(slot => `start:${batchIndex * 3 + slot}`),
+      ...[2, 0, 1].map(slot => `receipt:${batchIndex * 3 + slot}`), `settle:${batchIndex}`,
+    ]));
+    assert.equal(env.state().currentReview, null);
+    assert.deepEqual(env.state().reviewQueue, []);
+    assert.ok(env.state().seenAttempts.every(row => row.parallelReviewed && row.acceptance === "passed"));
+    assert.ok(env.reviewers.every(row => row.disposed));
+    t.diagnostic(JSON.stringify({ cli, assignments: starts, peak, timeline }));
+  });
+}
+
+for (const cli of ["codex", "grok"] as const) {
+  test(`${cli} main JSON decision starts three reviewer slots in one frozen batch and then advances the FIFO`, async t => {
     const completedIds = Array.from({ length: CLONE_REVIEW_EVENT_MAX + 1 }, (_, index) => `delivery-${index}`);
     const env = await hostFixture("verified", {
       cli, deliveriesOnly: true, completedIds,

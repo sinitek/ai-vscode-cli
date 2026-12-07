@@ -664,8 +664,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         state.loopPlusDecisionSubtaskMax = settingValueFromPanel("loopPlusDecisionSubtaskMax", "loopPlusDecisionSubtaskMax", normalizeLoopPlusDecisionSubtaskMax(
           panelState.loopPlusDecisionSubtaskMax
         ));
-        state.workspaceLoopPlusDecisionSubtaskMax = settingValueFromPanel("workspaceLoopPlusDecisionSubtaskMax", "workspaceLoopPlusDecisionSubtaskMax", panelState.workspaceLoopPlusDecisionSubtaskMax == null
-          ? null : normalizeLoopPlusDecisionSubtaskMax(panelState.workspaceLoopPlusDecisionSubtaskMax));
         if (!state.autoAddEditorContextTags) {
           state.promptContext.autoIncludeArmed = true;
           state.promptContext.includeCurrentFile = false;
@@ -746,11 +744,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         syncToolSettingsModeVisibility();
         if (elements.loopPlusDecisionSubtaskMax && document.activeElement !== elements.loopPlusDecisionSubtaskMax) {
           elements.loopPlusDecisionSubtaskMax.value = String(state.loopPlusDecisionSubtaskMax);
-        }
-        if (elements.workspaceLoopPlusDecisionSubtaskMax && document.activeElement !== elements.workspaceLoopPlusDecisionSubtaskMax) {
-          elements.workspaceLoopPlusDecisionSubtaskMax.value = state.workspaceLoopPlusDecisionSubtaskMax == null
-            ? "" : String(state.workspaceLoopPlusDecisionSubtaskMax);
-          elements.workspaceLoopPlusDecisionSubtaskMax.placeholder = "全局：" + state.loopPlusDecisionSubtaskMax;
         }
         if (elements.macTaskShellRow) {
           elements.macTaskShellRow.style.display = state.isMac ? "flex" : "none";

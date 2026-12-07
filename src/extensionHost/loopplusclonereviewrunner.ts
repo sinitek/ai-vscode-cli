@@ -342,7 +342,8 @@ export class LoopPlusCloneReviewRunner {
           const chunks: Buffer[] = [];
           let length = 0;
           const events = materials.map(item => item.event);
-          const response = session.finalResponse(buildCloneReviewPrompt(request, materials), signal, materials.filter(item => item.reportPolicyVersion).length,
+          const initialPrompt = buildCloneReviewPrompt(request, materials);
+          const response = session.finalResponse(initialPrompt, signal, materials.filter(item => item.reportPolicyVersion).length,
             { request, eventIds: events.map(event => event.eventId), current: () => !settled && !cannotContinue(),
               onEvidenceRequested: eventId => this.options.diagnostics?.record("transport", "reviewer-read-requested",
                 request.events.length, slot, materials.length, undefined, { eventId }),

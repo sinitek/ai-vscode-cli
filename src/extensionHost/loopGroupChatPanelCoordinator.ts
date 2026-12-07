@@ -1,3 +1,4 @@
+import { normalizeLoopTaskDispatchLimit, resolveEffectiveLoopTaskDispatchLimit } from "../loopPlusDecision";
 import * as fs from "fs";
 import type { CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -62,7 +63,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
@@ -75,24 +76,14 @@ type LoopGroupChatCommands = {
   [Type in LoopGroupChatCommandMessage["type"]]: LoopGroupChatCommand<Type>;
 };
 
-type LoopPromptRunInput = {
-  displayPrompt: string;
-  modelPrompt: string;
-  contextTags: string[];
-  model?: string;
-  loopMainModel?: string;
-  loopSubtaskModel?: string;
-  loopMainThinkingMode?: ThinkingMode;
-  loopSubtaskThinkingMode?: ThinkingMode;
-  loopSubtaskFrontendThinkingMode?: ThinkingMode;
-  loopSubtaskFullstackThinkingMode?: ThinkingMode;
-  loopContinuePrompt: string;
-};
+type LoopPromptRunInput = Pick<PromptRunInput, "displayPrompt" | "modelPrompt" | "contextTags">
+  & Partial<PromptRunInput>
+  & { loopContinuePrompt: string };
 
 type LoopPromptRunOptions = {
   targetTabId: string | null;
-  resumeTaskId: string;
-  resumeRequested: boolean;
+  resumeTaskId?: string;
+  resumeRequested?: boolean;
   resumeFromClassicChildren?: boolean;
   recoveredClassicBatch?: ClassicLoopRecoveryBatch;
   resumeUserMessage?: string;
@@ -100,6 +91,7 @@ type LoopPromptRunOptions = {
   preserveLoopOrigin?: boolean;
   configLockRecovery?: ConfigLockResumeRequest;
   schedulingMode?: "classic" | "event_driven";
+  newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">;
   onTaskStarted?: () => void;
 };
 
@@ -127,6 +119,8 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   prepareModelSwitchOptions?: (task: LoopTaskRecord) => Promise<void>;
   getExtensionUri: () => vscode.Uri;
   getMessageLimit?: () => number;
+  getGlobalDispatchLimit?: () => number;
+  notifyDispatchLimitChanged?: (taskId: string) => void;
   panelsByTaskId: Map<string, LoopGroupChatPanel>;
   normalizeTaskId: (value: unknown) => string | null;
   normalizeSupplementalRequirement: (value: unknown) => string | null;
@@ -194,6 +188,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   restoreOriginalLoopRuntime?: (task: LoopTaskRecord, options?: { configLockRecovery: true; originalTabId?: string }) => Promise<LoopOriginRestoreResult>;
   isConfigLockResumeSessionAvailable?: (task: LoopTaskRecord, restoredTabId?: string) => boolean;
   runLoopPrompt: (input: LoopPromptRunInput, options: LoopPromptRunOptions) => Promise<void>;
+  confirmNewTaskContinue?: (message: string) => Promise<boolean>;
   stopRunsForTask: (taskId: string) => void;
   markTaskStoppedByUser: (taskId: string, source: LoopTaskUserStopSource) => LoopTaskRecord | null;
   postPanelState: () => Promise<void>;
@@ -316,6 +311,10 @@ export function buildLoopGroupChatPanelState(
     },
     ...acceptancePlanState,
     messageLimit: deps.getMessageLimit?.(),
+    ...(!retiredIdentity ? { dispatchLimit: {
+      effective: resolveEffectiveLoopTaskDispatchLimit(task.dispatchLimit, deps.getGlobalDispatchLimit?.()),
+      overridden: normalizeLoopTaskDispatchLimit(task.dispatchLimit) !== undefined,
+    } } : {}),
     mainModelBusy,
     modelSwitch: history === "deferred" ? undefined : buildLoopModelSwitchState(task, deps),
   };
@@ -467,7 +466,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     || originalDeps.panelsByTaskId.get(scope.taskId) === scope.panel;
   const obsoleteRequest = new Error("群聊请求已失效");
   const guardedPorts = new Set<keyof LoopGroupChatPanelDeps>([
-    "updateTaskRecord", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "runLoopPrompt",
+    "updateTaskRecord", "notifyDispatchLimitChanged", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "runLoopPrompt",
     "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "resumeInterruptedSubtask", "restoreOriginalLoopRuntime",
     "revealPanelView", "switchVisibleConversationTabForLoop", "resolveMainPromptTarget",
   ]);
@@ -1040,6 +1039,110 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
   };
 
+  const newTaskContinuationIds = new Set<string>();
+  const continueAsNewTask = async (taskId: string, sourcePanel?: LoopGroupChatPanel): Promise<void> => {
+    const normalizedTaskId = deps.normalizeTaskId(taskId)
+      ?? deps.normalizeTaskId(deps.panelsByTaskId.get(taskId)?.getState()?.task.id);
+    if (!normalizedTaskId || newTaskContinuationIds.has(normalizedTaskId)) return;
+    const panel = deps.panelsByTaskId.get(normalizedTaskId);
+    if (sourcePanel && panel !== sourcePanel) return;
+    newTaskContinuationIds.add(normalizedTaskId);
+    const binding = panel?.binding;
+    const taskIdentity = (task: LoopTaskRecord) => ({
+      id: task.id,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      workspaceKey: task.workspaceKey,
+      taskStoreFile: task.taskStoreFile,
+      cli: task.cli,
+      sessionId: task.sessionId,
+      schedulingMode: task.schedulingMode,
+      modelRouting: task.modelRouting,
+      originProfile: task.originProfile,
+      loopSubtaskMode: task.loopSubtaskMode,
+    });
+    const original = deps.readTaskRecord(normalizedTaskId, binding);
+    const isLoopPlus = resolveLoopSchedulingMode(original?.schedulingMode) === "event_driven";
+    const unchangedStoppedTask = (current: LoopTaskRecord | null): current is LoopTaskRecord => Boolean(
+      current && current.status === "stopped" && isDeepStrictEqual(taskIdentity(current), taskIdentity(original!))
+      && !deps.collectRunningTaskIds().has(normalizedTaskId)
+      && (!isLoopPlus || !deps.hasForeignLoopPlusClaim?.(normalizedTaskId)),
+    );
+    try {
+      if (!original || original.status !== "stopped" || deps.collectRunningTaskIds().has(normalizedTaskId)
+        || (isLoopPlus && deps.hasForeignLoopPlusClaim?.(normalizedTaskId))) {
+        deps.showInformationMessage("当前任务状态已变化或仍在收尾，暂时不能新建接续任务。");
+        return;
+      }
+      if (hasRetiredDepartmentIdentity(original)) {
+        deps.showWarningMessage(RETIRED_DEPARTMENT_TASK_MESSAGE);
+        return;
+      }
+      if (!deps.confirmNewTaskContinue) {
+        deps.showWarningMessage("无法打开新任务确认窗口，请刷新群聊后重试。");
+        return;
+      }
+      const modeLabel = isLoopPlus ? "Loop+" : "Loop";
+      const confirmed = await deps.confirmNewTaskContinue(
+        `将新建一个 ${modeLabel} 任务，并接续当前任务继续完成。是否继续？`,
+      );
+      if (!confirmed || !scopeValid() || (sourcePanel && deps.panelsByTaskId.get(normalizedTaskId) !== sourcePanel)) return;
+
+      let current = deps.readTaskRecord(normalizedTaskId, binding);
+      if (!unchangedStoppedTask(current)) {
+        deps.showInformationMessage("当前任务状态已变化，请刷新群聊后重试。");
+        return;
+      }
+      let target: LoopPromptTarget | null;
+      if (current.originProfile?.configId) {
+        const restored = await deps.restoreOriginalLoopRuntime?.(current);
+        if (!restored?.ok || !restored.target?.tabId) {
+          deps.showWarningMessage(restored?.message || deps.t("loopGroupChatChat.originalRuntimeUnavailable"));
+          return;
+        }
+        target = restored.target;
+      } else {
+        target = deps.resolveMainPromptTarget(current, { createIfMissing: true });
+      }
+      current = deps.readTaskRecord(normalizedTaskId, binding);
+      if (!unchangedStoppedTask(current) || !scopeValid()
+        || (sourcePanel && deps.panelsByTaskId.get(normalizedTaskId) !== sourcePanel)) {
+        deps.showInformationMessage("当前任务已发生变化，未创建新任务。");
+        return;
+      }
+      if (!target?.tabId || target.cli !== current.cli || deps.isTabRunActive(target.tabId)) {
+        deps.showWarningMessage("原任务主会话当前不可用或正在执行，未创建新任务。");
+        return;
+      }
+
+      const prompt = `${current.id} 请继续这个任务 (${modeLabel}) 执行，完成任务。`;
+      const profile = current.originProfile;
+      const input = applyLoopModelRoutingToPrompt({
+        displayPrompt: prompt,
+        modelPrompt: prompt,
+        contextTags: [],
+        loopContinuePrompt: prompt,
+        ...(current.loopSubtaskMode ? { loopSubtaskMode: current.loopSubtaskMode } : {}),
+        ...(profile?.mainThinkingMode ? { loopMainThinkingMode: profile.mainThinkingMode } : {}),
+        ...(profile?.subtaskThinkingMode ? { loopSubtaskThinkingMode: profile.subtaskThinkingMode } : {}),
+        ...(profile?.subtaskFrontendThinkingMode ? { loopSubtaskFrontendThinkingMode: profile.subtaskFrontendThinkingMode } : {}),
+        ...(profile?.subtaskFullstackThinkingMode ? { loopSubtaskFullstackThinkingMode: profile.subtaskFullstackThinkingMode } : {}),
+      }, current.modelRouting, profile);
+      await deps.runLoopPrompt(input, {
+        targetTabId: target.tabId,
+        schedulingMode: isLoopPlus ? "event_driven" : "classic",
+        newTaskExecutionSnapshot: structuredClone({
+          modelRouting: current.modelRouting,
+          originProfile: current.originProfile,
+          loopSubtaskMode: current.loopSubtaskMode,
+        }),
+      });
+    } finally {
+      newTaskContinuationIds.delete(normalizedTaskId);
+      if (scopeValid()) await refresh(normalizedTaskId);
+    }
+  };
+
   const switchingTaskIds = new Set<string>();
   const switchModels = async (taskId: string, models: unknown, thinkingModes?: unknown): Promise<void> => {
     if (switchingTaskIds.has(taskId)) {
@@ -1160,8 +1263,22 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         }
       };
       resumeMain();
-    } else if (submission === undefined && task.status === "running") {
-      deps.wakeClassicLoop?.(task.id);
+    } else if (submission === undefined) {
+      if (deps.collectRunningTaskIds().has(task.id)) {
+        deps.wakeClassicLoop?.(task.id);
+      } else {
+        const owner = requestScope.getStore();
+        const resumeMain = () => {
+          const run = () => {
+            void continueTask(task.id, undefined, undefined, {
+              resumeIdle: true,
+            });
+          };
+          if (!owner) run();
+          else if (scopeValid(owner)) requestScope.run(owner, run);
+        };
+        resumeMain();
+      }
     }
     await deps.postPanelState();
     await refresh(normalizedTaskId);
@@ -1423,6 +1540,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (sourcePanel && (deps.panelsByTaskId.get(taskId) !== sourcePanel
       || sourcePanel.binding?.taskId !== taskId)) return;
     if (sourcePanel && message.type !== "loopGroupChatChat:refresh" && message.type !== "loopGroupChatChat:openCommunicationFile"
+      && message.type !== "loopGroupChatChat:setDispatchLimit"
       && !deps.readTaskRecord(taskId, sourcePanel?.binding)) return;
     const type = message.type;
     if (!Object.prototype.hasOwnProperty.call(commands, type)) return;
@@ -1442,6 +1560,36 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
 
   const resumingSubtaskKeys = new Set<string>();
   const commands: LoopGroupChatCommands = {
+    "loopGroupChatChat:setDispatchLimit": async (taskId, message, sourcePanel) => {
+      const requestId = typeof message.requestId === "string" && /^[a-zA-Z0-9:_-]{1,160}$/u.test(message.requestId)
+        ? message.requestId : undefined;
+      try {
+        const value = normalizeLoopTaskDispatchLimit(message.value);
+        if (value === undefined) throw new Error("派发上限必须是 1–30 的整数。");
+        const task = deps.readTaskRecord(taskId, sourcePanel?.binding);
+        if (!task || task.id !== taskId || (sourcePanel?.binding && task.workspaceKey !== sourcePanel.binding.workspaceKey)
+          || hasRetiredDepartmentIdentity(task)) throw new Error("当前任务不可修改，请刷新后重试。");
+        // Patch only this field against the latest record, preserving scheduler writes.
+        if (!deps.updateTaskRecord(taskId, { dispatchLimit: value })) throw new Error("派发上限保存失败，请稍后重试。");
+        deps.notifyDispatchLimitChanged?.(taskId);
+      } catch (error) {
+        deps.showWarningMessage(error instanceof Error ? error.message : String(error));
+        const panel = sourcePanel ?? deps.panelsByTaskId.get(taskId);
+        const lastAuthoritativeState = panel?.getState();
+        if (lastAuthoritativeState) panel?.update(lastAuthoritativeState);
+      } finally {
+        try {
+          await refresh(taskId);
+        } finally {
+          const panel = sourcePanel ?? deps.panelsByTaskId.get(taskId);
+          const authoritative = panel?.getState()?.dispatchLimit;
+          if (requestId && panel?.binding?.taskId === taskId && authoritative && Number.isInteger(authoritative.effective)) {
+            panel.post({ type: "loopGroupChatChat:dispatchLimitSettled", taskId, requestId,
+              effective: authoritative.effective, overridden: authoritative.overridden });
+          }
+        }
+      }
+    },
     "loopGroupChatChat:refresh": async (taskId, message) => {
       await refresh(taskId);
       const requestId = message.continueRequestId;
@@ -1518,6 +1666,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         requestId: message.requestId,
       });
     },
+    "loopGroupChatChat:newTaskContinue": (taskId, _message, sourcePanel) => continueAsNewTask(taskId, sourcePanel),
     "loopGroupChatChat:switchModels": (taskId, message) => switchModels(taskId, message.models, message.thinkingModes),
     "loopGroupChatChat:supplementTask": (taskId, message) => supplementTask(taskId, message.prompt),
     "loopGroupChatChat:askMainModel": (taskId, message) => {

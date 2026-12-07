@@ -20,14 +20,16 @@ import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 
 test("cold recovery freezes nine confirmed deliveries from reports, independent of write scopes or the native round number", async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-recover-materials-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-recover-materials-")));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const root = join(temp, "workspace");
+  const communicationDir = join(temp, "communication");
   mkdirSync(join(root, ".tmp/present"), { recursive: true });
   writeFileSync(join(root, ".tmp/present/private-output"), "fixture-private-content");
   mkdirSync(join(root, ".ch/docs/.local"), { recursive: true });
   writeFileSync(join(root, ".ch/docs/FEATURE_INVENTORY.md"), "Loop+ 验收能力说明，仅供本任务引用核对。");
   writeFileSync(join(root, ".ch/docs/.local/private.md"), "不应提供的隐藏缓存。");
-  mkdirSync(join(root, "subtasks"));
+  mkdirSync(join(communicationDir, "subtasks"), { recursive: true });
   writeFileSync(join(root, "payload.exe"), "forbidden-type-marker");
   writeFileSync(join(root, "code-2-8.ts"), "over-count-marker");
   const reads = t.mock.method(evidenceApi, "readWorkspaceEvidence");
@@ -35,11 +37,18 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
     + "`code-2-0.ts`、`code-2-2.ts`、`code-2-3.ts`、`code-2-4.ts`、`code-2-5.ts`、`code-2-6.ts`、`code-2-7.ts`、`code-2-8.ts`。"
     + "测试命令 `node --test code-2-1.ts src/View.tsx` 中的文件参数应逐个提取，整条命令不应计作路径。"
     + "普通反引号文本 `这不是源码路径` 不应占用名额，文件扩展名必须完整匹配。另核对 [二进制](payload.exe) 和 `../outside.ts`。";
-  writeFileSync(join(root, "subtasks/round-27-delivery-1.md"), reportBody);
+  writeFileSync(join(communicationDir, "subtasks/round-27-delivery-1.md"), reportBody);
   const largePaths = ["large-a.ts", "large-b.ts", "large-c.ts"];
   for (const path of largePaths) writeFileSync(join(root, path), "头" + "文".repeat(8189) + "尾");
-  writeFileSync(join(root, "subtasks/round-27-delivery-3.md"), largePaths.map(path => "`" + path + "`").join("、"));
-  writeFileSync(join(root, "subtasks/round-1-delivery-1.md"), "旧轮报告");
+  writeFileSync(join(communicationDir, "subtasks/round-27-delivery-3.md"), largePaths.map(path => "`" + path + "`").join("、"));
+  writeFileSync(join(communicationDir, "subtasks/round-1-delivery-1.md"), "旧轮报告");
+  const audit = join(communicationDir, "subtasks", "审计 明细-logs.md");
+  writeFileSync(audit, "6 通过，9 失败");
+  writeFileSync(join(root, "审计 明细.md"), "工作区同名文件");
+  writeFileSync(join(communicationDir, "inputs.txt"), "派发输入");
+  writeFileSync(join(communicationDir, "subtasks", "result.log"), "完成说明中的日志");
+  writeFileSync(join(communicationDir, "subtasks/round-27-delivery-4.md"),
+    "附报见 [逐项记录](<审计 明细-logs.md#返工>)。另有 [日志](<subtasks/result.log>)。");
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 10 });
   const runs: TaskRunRecord[] = [];
   const messages: ChatMessage[] = [];
@@ -47,7 +56,7 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
     subTasks: [], loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
   const events = Array.from({ length: 9 }, (_, i) => {
     const subtaskId = "delivery-" + i, attemptId = subtaskId + "-1", sessionId = "child-" + i;
-    const detail = "已提交本项调查或文件交付 " + i;
+    const detail = i === 4 ? "日志见 `subtasks/result.log`。" : "已提交本项调查或文件交付 " + i;
     if (i === 2) {
       mkdirSync(join(root, "src"));
       writeFileSync(join(root, "src/View.tsx"), "export const viewFixture = true;");
@@ -58,7 +67,9 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
       return filename;
     });
     task.subTasks.push({ id: subtaskId, title: subtaskId, status: "completed", taskType: i === 0 ? "general" : "backend",
-      writeFiles, communicationFile: join(root, "subtasks", `round-27-${subtaskId}.md`), executionSession: { cli: "codex", configId: null, sessionId } });
+      writeFiles, communicationFile: join(communicationDir, "subtasks", `round-27-${subtaskId}.md`),
+      ...(i === 4 ? { prompt: `读取输入 [明细](<${join(communicationDir, "inputs.txt")}>)。` } : {}),
+      executionSession: { cli: "codex", configId: null, sessionId } });
     scheduler.dispatch([{ subtaskId, attemptId, writeFiles }]);
     scheduler.finish({ subtaskId, attemptId, outcome: "completed", detail });
     runs.push({ id: subtaskId, cli: "codex", taskRole: "subtask", status: "end", loopTaskId: task.id,
@@ -79,7 +90,7 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const service = createLoopPlusReviewMaterials({
     readRuns: () => { storeReads++; return runs; },
     readMessages: (_cli, sessionId) => sessionId === "child-0" ? [messages[0]] : [],
-  }, () => root);
+  }, () => communicationDir);
   const observe = (request = input) => service.observeVersion(request, owner, task, root);
   assert.equal(await observe(), false, "the first read requires an issued permit");
   assert.equal(reads.mock.callCount(), 0);
@@ -159,6 +170,22 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   t.diagnostic("Duplicate source read once; eight included, three over count; traversal, hidden and disabled type denied before I/O; gap present and event text <= 64 KiB");
   const request = freezeCloneReviewRequest({ ...input, snapshot: frozen.snapshot });
   assert.ok(request, "the recovered batch must pass reviewer admission");
+  await t.test("follows file handoffs from dispatch, report and completion within their own event", async () => {
+    const id = events[4].eventId;
+    const read = (path: string) => service.readEvidence(request, id, { root: "communication", path });
+    const evidence = frozen.snapshot.materials[4].evidence;
+    assert.ok(evidence.some(item => item.text === "subtasks/审计 明细-logs.md\n6 通过，9 失败"));
+    assert.equal(await read("审计 明细-logs.md"), "6 通过，9 失败");
+    unlinkSync(audit);
+    assert.equal(await read(audit), "6 通过，9 失败");
+    assert.equal(await read("subtasks/审计 明细-logs.md"), "6 通过，9 失败");
+    assert.equal(await read(join(communicationDir, "inputs.txt")), "派发输入");
+    assert.equal(await read("subtasks/result.log"), "完成说明中的日志");
+    assert.match(await service.readEvidence(request, id, { root: "workspace", path: "审计 明细.md" }), /缺失该文件引用/u);
+    assert.match(await service.readEvidence(request, events[5].eventId, { root: "communication", path: audit }), /缺失该文件引用/u);
+    assert.match(await read("subtasks/round-1-delivery-1.md"), /缺失该文件引用/u);
+    assert.match(await read(join(temp, "other-task.md")), /不可读取/u);
+  });
   const eventId = events[1].eventId;
   const slot = bindEvidenceReader({ request, eventIds: [eventId], current: () => !controller.signal.aborted }, service.readEvidence)!;
   assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
@@ -167,7 +194,7 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   const location = { root: "communication", path: report.text } as const;
   assert.equal(await slot(eventId, location), reportBody);
   assert.match(await slot(eventId, { root: "communication", path: "subtasks/missing.md" }), /缺失/u);
-  writeFileSync(join(root, report.text), "已读取的报告不参与回执版本复查");
+  writeFileSync(join(communicationDir, report.text), "已读取的报告不参与回执版本复查");
   assert.equal(await observe(), true);
   assert.equal(await slot(eventId, location), reportBody);
   assert.match(await slot(events[0].eventId, { root: "workspace", path: "code-2-1.ts" }), /不属于/u);
@@ -201,6 +228,9 @@ test("reviewer paths allow referenced repository docs while rejecting other hidd
   assert.equal(reviewRelativePath("/workspace", ".ch/secrets/review.md"), undefined);
   assert.equal(reviewRelativePath("/workspace", ".ch/docs/auth/review.md"), undefined);
   assert.equal(reviewRelativePath("/workspace", "../.ch/docs/design-docs/loop-plus-scheduling.md"), undefined);
+  assert.equal(reviewRelativePath("/communication", "subtasks/round-27-review-logs.md"), "subtasks/round-27-review-logs.md");
+  assert.equal(reviewRelativePath("/communication", "subtasks/round-27-auth-logs.md"), undefined);
+  assert.equal(reviewRelativePath("/communication", "subtasks/.env"), undefined);
 });
 
 test("freezes a completed general report while an unrelated general attempt is still running", async () => {
@@ -373,8 +403,12 @@ function reportLines(material: CloneReviewMaterial, failed = false) {
 const section = (id: string, fields: string) => ["buildReceipt " + id, fields, "endReceipt"].join("\n");
 
 test("freezes the Java delivery, keeps incidental rule references contextual and diagnoses a missing required file", async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-java-evidence-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-java-evidence-")));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const root = join(temp, "workspace");
+  const communicationDir = join(temp, "communication");
+  mkdirSync(root);
+  mkdirSync(communicationDir);
   mkdirSync(join(root, ".tmp"));
   const files = { "Sort.java": "class Sort {}", ".gitignore": ".tmp/\n", ".tmp/Check.java": "class Check {}" };
   for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
@@ -388,15 +422,15 @@ test("freezes the Java delivery, keeps incidental rule references contextual and
   scheduler.finish({ ...event, outcome: "completed", detail: "执行完毕" });
   scheduler.prepareReviewBatch(1, true);
   const task = { id: "parent", cli: "codex", status: "running", workspaceKey: "workspace", sessionId: "main",
-    subTasks: [{ id: "java", status: "completed", writeFiles, communicationFile: "report.md",
+    subTasks: [{ id: "java", status: "completed", writeFiles, communicationFile: join(communicationDir, "report.md"),
       executionSession: { cli: "codex", sessionId: "child", configId: null } }], loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
   const route = reviewSlot([]).request.route;
   const owner = { taskId: task.id, target: { cli: "codex" as const, sessionId: "main", tabId: "tab" } };
   const run: TaskRunRecord = { id: "run", cli: "codex", status: "end", sessionId: "child", taskRole: "subtask", loopTaskId: task.id,
     loopSubtaskId: event.subtaskId, loopRound: 1, loopAttemptId: event.attemptId, loopPlusNativeFinal: true, prompt: "", startedAt: 1, endedAt: 2, durationMs: 1 };
   const freeze = async (body: string) => {
-    writeFileSync(join(root, "report.md"), body);
-    const service = createLoopPlusReviewMaterials({ readRuns: () => [run], readMessages: () => [] }, () => root);
+    writeFileSync(join(communicationDir, "report.md"), body);
+    const service = createLoopPlusReviewMaterials({ readRuns: () => [run], readMessages: () => [] }, () => communicationDir);
     const request = { route, events: [event], parentTaskId: task.id, reviewRunId: "run", signal: new AbortController().signal, expiresAt: null };
     assert.equal(service.issue(task, "tab", root, route, captureReviewOutputScope([], "system_default")!), "permit-issued");
     assert.equal(await service.observeVersion(request, owner, task, root), true);

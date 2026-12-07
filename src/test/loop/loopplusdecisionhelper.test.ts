@@ -1578,3 +1578,18 @@ test("fifth failure uses the final verdict to require distinct, independently ve
     assert.equal(cancelled.status, 0, cancelled.stderr);
   });
 });
+
+for (const maximum of [1, 21, 30]) {
+  test(`installed decision helper accepts task dispatch limit ${maximum}`, () => withHome(home => {
+    const snapshot = context({ subtaskMax: maximum, reviews: [], reportEventIds: [] });
+    const input = envelope(snapshot, {
+      subtasks: Array.from({ length: maximum }, (_, index) => ({ id: `task-${index}`, title: `工作 ${index}`, taskType: "general", prompt: "独立核对并提交完整交付证据。".repeat(60) })),
+    });
+    const result = invoke(home, ["build", "--status", "dispatch"], input);
+    assert.equal(result.status, 0, result.stderr);
+    const parsed = parseLoopPlusDecisionForFrozenInput(result.stdout, { subtaskMax: maximum, frozenReviewEventIds: [] });
+    assert.equal(parsed.decision?.subtasks?.length, maximum);
+    const invalid = invoke(home, ["build", "--status", "dispatch"], envelope({ ...snapshot, subtaskMax: 31 }, {}));
+    assert.notEqual(invalid.status, 0);
+  }));
+}

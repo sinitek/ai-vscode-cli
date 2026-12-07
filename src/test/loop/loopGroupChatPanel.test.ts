@@ -1,3 +1,4 @@
+import { assertBottomArrowClickCollapsesCurrentBubble } from "./groupChatDisclosureHarness";
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as vm from "node:vm";
@@ -866,7 +867,38 @@ function createState(overrides: any = {}) {
   };
 }
 
-test("only the exact completed classic subtask report is collapsed", () => {
+test("stopped group chats hide ask and supplement and place new-task continuation last", () => {
+  const stopped = createState();
+  stopped.task.status = "stopped";
+  stopped.task.canSupplement = true;
+  stopped.task.canContinue = true;
+  const stoppedHtml = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, stopped);
+  const actionBar = stoppedHtml.match(/<div class="actions" id="panelActions">([\s\S]*?)<\/div>\s*<\/header>/u)?.[1] ?? "";
+  const actions = Array.from(actionBar.matchAll(/data-action="([^"]+)"/gu), match => match[1]);
+
+  assert.doesNotMatch(actionBar, /data-action="supplementTask"/u);
+  assert.doesNotMatch(actionBar, /data-action="askMainModel"/u);
+  assert.match(actionBar, /data-action="newTaskContinue"[^>]*>新任务继续<\/button>/u);
+  assert.equal(actions.at(-1), "newTaskContinue");
+  assert.match(stoppedHtml, /vscode\.postMessage\(\{ type: "loopGroupChatChat:newTaskContinue" \}\)/u);
+
+  const runningHtml = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
+  assert.match(runningHtml, /data-action="supplementTask"/u);
+  assert.match(runningHtml, /data-action="askMainModel"/u);
+  assert.doesNotMatch(runningHtml, /data-action="newTaskContinue"/u);
+});
+
+test("classic bottom arrow click collapses only its subtask bubble and restores title focus", () => {
+  const chatMarkdown = [
+    "## 子任务发言：【子任务 1】", "- 成员 ID：subtask-1", "目标完整报告。",
+    "## 子任务发言：【子任务 2】", "- 成员 ID：subtask-2", "相邻完整报告。",
+  ].join("\n\n");
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({ chatMarkdown }));
+  assert.equal((page.match(/data-subtask-disclosure=/gu) ?? []).length, 2);
+  assertBottomArrowClickCollapsesCurrentBubble(page);
+});
+
+test("all classic subtask reports fold while only the authoritative completion says completed", () => {
   const state = createState();
   state.rounds[0].participants[1].status = "completed";
   state.rounds[0].participants[1].summary = "权威完成报告全文";
@@ -877,16 +909,104 @@ test("only the exact completed classic subtask report is collapsed", () => {
   ].join("\n");
   const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
   assert.equal((page.match(/data-completion-disclosure=/gu) ?? []).length, 1);
-  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="subtask-1">\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">子任务 1 已完成<\/span><\/summary>[\s\S]*?权威完成报告全文/u);
+  assert.match(page, /<details class="acceptance-disclosure completion-disclosure" data-completion-disclosure="subtask-1"[^>]*>\s*<summary class="acceptance-disclosure-summary completion-disclosure-summary"><span class="member-status-passed">子任务 1 已完成<\/span><\/summary>[\s\S]*?权威完成报告全文/u);
   assert.doesNotMatch(page, /<details[^>]*open(?:=|\s|>)/u);
   assert.match(page, /普通子任务发言/u);
   assert.match(page, /运行结果：error/u);
+  assert.match(page, /<details class="acceptance-disclosure" id="subtask-disclosure-[^"]+" data-subtask-disclosure="[^"]+">\s*<summary class="acceptance-disclosure-summary">发言内容<\/summary>[\s\S]*?失败报告[\s\S]*?<\/details>/u);
   assert.equal((page.match(/class="acceptance-disclosure completion-disclosure"/gu) ?? []).length, 1);
 
   const running = createState();
   running.rounds[0].participants[1].summary = "权威完成报告全文";
   running.chatMarkdown = "## 子任务发言：【子任务 1】\n- 成员 ID：subtask-1\n\n权威完成报告全文";
   assert.doesNotMatch(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, running), /data-completion-disclosure=/u);
+});
+
+test("classic persistent subtask bubbles fold with stable unique IDs across append and retention", () => {
+  const joined = "## 子任务加入：【子任务 1】\n- 成员 ID：subtask-1\n- 时间：2026-12-07T00:00:00Z\n加入正文\n\n";
+  const turn = "## 子任务发言：【子任务 1】\n- 成员 ID：subtask-1\n普通活动发言\n\n";
+  const state = createState({ messageLimit: 100, chatMarkdown: joined + turn + turn
+    + "## 主任务发言：第 1 轮\n主任务正文\n\n## 补充需求\n用户正文\n" });
+  state.rounds[0].activeSpeaker = { kind: "subtask", id: "subtask-1", title: "子任务 1" };
+  const first = buildLoopGroupChatPanelContentPatch(state, 1).timelineHtml;
+  const ids = (html: string) => Array.from(html.matchAll(/data-subtask-disclosure="([^"]+)"/gu), (match) => match[1]);
+  assert.equal(ids(first).length, 3);
+  assert.equal(new Set(ids(first)).size, 3, "identical messages have distinct IDs");
+  assert.match(first, /<summary class="acceptance-disclosure-summary">已加入群聊<\/summary>/u);
+  assert.match(first, /<button class="disclosure-collapse" type="button" data-action="collapseDisclosure" aria-label="收起此消息"/u);
+  assert.equal((first.match(/>发言内容<\/summary>/gu) ?? []).length, 2);
+  assert.match(first, /<span class="speaker">子任务 1<\/span>\s*<time class="tag" datetime="2026-12-07T00:00:00Z">/u);
+  assert.doesNotMatch(first, /<details[^>]*\sopen(?:[\s=>])/u);
+  for (const article of first.match(/<article[^]*?<\/article>/gu) ?? []) {
+    if (/class="message (?:subtask-joined|subtask-turn) /u.test(article) && !/ thinking /u.test(article)) {
+      assert.match(article, /data-subtask-disclosure=/u);
+    } else assert.doesNotMatch(article, /<details/u, "ordinary non-subtask bubbles remain expanded");
+  }
+  state.chatMarkdown += turn;
+  const appended = buildLoopGroupChatPanelContentPatch(state, 2).timelineHtml;
+  assert.deepEqual(ids(appended).slice(0, 3), ids(first));
+  const retained = buildLoopGroupChatPanelContentPatch({ ...state, messageLimit: 3 }, 3).timelineHtml;
+  assert.ok(ids(retained).every((id) => ids(appended).includes(id)), "retention does not renumber IDs");
+  const thinking = appended.match(/<article class="message subtask-turn thinking[^]*?<\/article>/u)?.[0];
+  assert.ok(thinking);
+  assert.doesNotMatch(thinking, /<details/u);
+});
+
+test("disclosure restoration keeps open and closed summary focus, including prepended history", () => {
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
+  const source = page.slice(page.indexOf("const timelineDisclosureStates ="), page.indexOf("function replaceHtml"));
+  const body = {};
+  const document = { body, activeElement: body as object };
+  const context = vm.createContext({ document });
+  vm.runInContext(source, context);
+  for (const open of [false, true]) {
+    let focused = false;
+    const details = { id: "subtask-stable", dataset: {}, open: false,
+      firstElementChild: { focus: () => { focused = true; } } };
+    context.details = details;
+    context.open = open;
+    vm.runInContext('timelineDisclosureStates.set("subtask-stable", { open, focused: true }); restoreTimelineDisclosure(details);', context);
+    assert.equal(details.open, open);
+    assert.equal(focused, true);
+  }
+  assert.match(page, /disclosures\.forEach\(restoreTimelineDisclosure\)/u);
+  assert.match(page, /anchor\.querySelectorAll\(disclosureSelector\)/u);
+});
+
+test("subtask disclosures reuse accessible acceptance styles and wrap at narrow widths", () => {
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
+  assert.match(page, /\.acceptance-disclosure-summary\s*\{[^}]*cursor:\s*pointer;[^}]*overflow-wrap:\s*anywhere;/u);
+  assert.match(page, /\.acceptance-disclosure-summary:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--vscode-focusBorder\)/u);
+  assert.match(page, /\.message-text\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere;/u);
+  assert.match(page, /@media \(max-width: 780px\)[\s\S]*?\.layout\s*\{[^}]*grid-template-columns:\s*1fr;/u);
+});
+
+test("acceptance target opens the subtask and nested acceptance before focus and scroll", () => {
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
+  const source = page.slice(page.indexOf("function focusPendingAcceptance()"), page.indexOf("function requestOlderMessages()"));
+  const calls: string[] = [];
+  const nested = { open: false };
+  const target = { open: false, parentElement: undefined,
+    closest: () => target,
+    querySelectorAll: () => [nested],
+    matches: () => true,
+    firstElementChild: { focus: () => {
+      assert.equal(target.open, true);
+      assert.equal(nested.open, true);
+      calls.push("focus");
+    } },
+    scrollIntoView: () => { calls.push("scroll"); },
+  };
+  const context = vm.createContext({
+    pendingAcceptanceTarget: "subtask-target", olderMessages: 0,
+    document: { getElementById: () => target },
+    mainElement: { contains: () => true },
+    setSidebarOpen: () => { calls.push("close drawer"); },
+    window: { matchMedia: () => ({ matches: true }) },
+  });
+  vm.runInContext(source + "focusPendingAcceptance();", context);
+  assert.deepEqual(calls, ["close drawer", "focus", "scroll"]);
+  assert.equal(context.pendingAcceptanceTarget, "");
 });
 
 test("classic completion replaces earlier dispatches by ID and preserves other or later dispatches", () => {
@@ -2180,4 +2300,35 @@ test("acceptance result bubbles scope the review table while ordinary tables sta
   assert.match(html, /\.markdown-body table \{[^}]*width: max-content;/u);
   assert.match(html, /data-markdown-source="[^"]*\| 列甲 \| 列乙 \| 列丙 \|/u);
   assert.doesNotMatch(html, /loop-plus-acceptance:/u);
+});
+
+
+test("classic Loop consumes authoritative dispatch limits below the main member without inventing a default", () => {
+  for (const [effective, overridden] of [[1, false], [17, true], [30, true]] as const) {
+    const state = createState({ dispatchLimit: { effective, overridden } });
+    const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+    const patch = buildLoopGroupChatPanelContentPatch(state, 2);
+    for (const source of [html, patch.rosterPanelHtml]) {
+      assert.match(source, new RegExp(`type="range" min="1" max="30" step="1"[^>]*value="${effective}"`));
+      assert.match(source, /<label for="taskDispatchLimit">派发上限<\/label>/u);
+      assert.match(source, /aria-label="任务派发上限"/u);
+      assert.ok(source.indexOf('class="member-name">主任务') < source.indexOf('class="dispatch-limit-control"'));
+      assert.ok(source.indexOf('class="dispatch-limit-control"') < source.indexOf('<h3>活动任务</h3>'));
+      assert.match(source, overridden ? /当前任务设置/u : /继承全局设置/u);
+    }
+  }
+  const absent = buildLoopGroupChatPanelContentPatch(createState(), 1).rosterPanelHtml;
+  assert.match(absent, /type="range"[^>]*disabled aria-busy="true"/u);
+  assert.match(absent, /读取中/u);
+  assert.doesNotMatch(absent, /type="range"[^>]*value="/u);
+});
+
+
+test("correlates dispatch limit updates with a task-bound authoritative settlement", () => {
+  const state = createState({ dispatchLimit: { effective: 17, overridden: false } });
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const patch = buildLoopGroupChatPanelContentPatch(state, 2);
+  assert.match(html, /loopGroupChatChat:setDispatchLimit[\s\S]*?requestId,[\s\S]*?value/u);
+  assert.match(html, /loopGroupChatChat:dispatchLimitSettled/u);
+  assert.match(patch.rosterPanelHtml, /data-task-id="task-123456789abcdef"/u);
 });

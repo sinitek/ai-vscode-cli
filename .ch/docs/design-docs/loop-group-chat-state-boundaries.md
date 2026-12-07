@@ -16,6 +16,7 @@
 - 成员开始时间遵循任务记录、round 和 transcript joined-at 的既有优先级；进度未完成不超过 99，完成为 100。
 - 经典 Loop 和 Loop+ 的成员面板固定主任务在首位，下方根据成员当前展示状态依次渲染「活动任务」「完结任务」，只展示非空组。各组按 `subTasks` 原始序号倒排。首次渲染和内容补丁沿用同一分组逻辑，返修、待验收及等待续跑成员使用当前状态归组。
 - 继续、停止和补充权限由原任务运行控制状态决定。
+- 原任务状态为 `stopped` 时隐藏「我要提问」和「补充需求」，在群聊操作列最右侧展示「新任务继续」。宿主要求用户确认后重新核对原任务状态、工作区绑定和活动执行；确认取消、状态过期或重复请求均不启动任务。成功时按原 Loop / Loop+ 调度模式新建任务，提示词携带原任务 ID，并复制主子模型路由、配置身份、思考力度及 Loop+ 子任务模式，不复用原任务 ID 或恢复入口。
 - 并行 reviewer 启动、活动标志切换和面板投影使用脱敏本地诊断事件关联。面板诊断只记录活动类型、活动事件数量、短哈希引用及 Webview 内容更新结果，不记录任务 ID、事件 ID、验收材料或回执。
 - 群聊单独刷新「继续执行」的按钮区域。进度与其它操作更新时保留按钮节点、鼠标点击和键盘焦点。每次有效刷新都按宿主给出的 `canContinue` 和本页请求状态同步按钮。页面重新可见或定时刷新时携带待收尾的 `continueRequestId`，宿主确认该任务的续跑请求已结束后按这个 ID 补发当前可用状态。
 - 经典 Loop 后台子任务仅在其主任务标签仍为活动标签时接管可见标签；运行期间用户切换标签后，子任务收尾不得切回原主任务。并行子任务组不因后台完成而抢占用户选择。Loop 与 Loop+ 共用的面板快照携带单调标签选择版本，Webview 保留更新版本的用户选择，宿主拒绝迟到的旧选择。
@@ -85,3 +86,18 @@ AI 主面板初次构建时仅投影当前会话 ID。用户打开历史记录�
 冷启动读取任务记录时，旧存储迁移先检查解析后的路径是否可能包含旧目录名，仅对候选值计算目录归属。大型任务的读取耗时与实际宿主测量见[复杂任务冷启动记录](../exec-plans/completed/2026-12/2026-12-04-perf-loop-task-store-migration-reads.md)。
 
 回归入口：`loopGroupChatPanel.test.ts`、`loopGroupChatCoordinator.test.ts`、`loopGroupChatPanelState.test.ts`、`conversationtabsummarytooltip.test.ts`、`chatMarkdown.test.ts`。2026-11-16 使用生成的真实 Webview HTML 和模拟 VS Code 消息桥在 headless Chromium 检查加载首帧、失败重试、181 个气泡及 4320 个 Markdown 小节、问答 Markdown、宽窄屏和减少动态效果；该验证不等同于已安装扩展内的实测。测量、测试命令和历史失败对照见[性能执行计划](../exec-plans/completed/2026-11/2026-11-16-perf-loop-group-chat-opening.md)。
+
+
+## 子任务消息折叠（2026-12-07）
+
+经典 Loop 与 Loop+ 仅对 transcript 的 `subtask-joined`、`subtask-turn` 使用默认关闭的原生 details/summary，复用 acceptance-disclosure 与 acceptance-disclosure-summary 主题语义、悬停和焦点样式。普通摘要为“已加入群聊”“发言内容”；任务身份和有效时间保留在外层 header，原始 Markdown 全部保留在展开区。只有既有权威完成判定通过时才显示绿色“任务名 已完成”。主任务、用户及独立渲染的临时 thinking / 运行反馈不折叠；完成报告替换此前同 ID 派发的规则继续生效。
+
+标识基于消息种类、成员、标题、有效时间及同身份出现序号，在完整 transcript 上计算后再筛选窗口；相同内容的多次发言也保持独立。追加消息、窗口截取及分批历史不重编号。Webview 本地记录展开、关闭和 summary 焦点，replaceHtml 及历史 prepend 恢复这些状态；未出现的新消息仍关闭。展开状态不写入任务或调度记录，整页重建重新默认关闭。验收导航先展开目标祖先和目标内的 disclosures，再 focus/scroll；目标尚在早期历史时沿用 pendingAcceptanceTarget 等待批次，不改变验收 details 和宿主协议。
+
+回归入口为两份群聊 panel 测试及 `scripts/loop_plus_acceptance_navigation_smoke.cjs`。浏览器脚本使用真实生成 HTML、隔离编译产物和模拟 VS Code 桥，在 280px / 1080px 检查加入、活动发言、权威完成、原生键盘与焦点、鼠标切换、刷新和历史展开恢复、溢出，并保留通过/失败验收及窗口推进导航检查。此证据不等同于已安装扩展内的人工实测。
+
+## 任务派发上限滑块（2026-12-07）
+
+经典 Loop 与 Loop+ 在成员侧栏主任务行下方共用原生 range 控件，取值为 1–30 的整数；Webview 仅消费可选的 `dispatchLimit: { effective, overridden }` 权威投影。缺少有效投影时显示禁用的读取状态，不臆造全局默认。用户输入即时发送 `loopGroupChatChat:setDispatchLimit`，同值不重发；扩展宿主按当前面板绑定任务写入并由刷新回显，失败沿用可见警告及权威状态恢复。控件所在侧栏通过局部更新保留原生 input 节点、焦点与拖动，避免整个聊天刷新。普通内容补丁不结算在途输入；每次写入携带 task-bound requestId，宿主刷新后发送关联的 `dispatchLimitSettled` 权威值。只有最新提交结算才可覆盖乐观值，普通旧值刷新不会被误判为失败回滚。
+
+回归入口为两份 panel 单测和 `scripts/loop_dispatch_limit_slider_smoke.cjs`。Chromium 使用生成的真实 Webview HTML，但通过模拟 VS Code 消息桥和权威刷新模拟持久化回显及失败回滚，不代表真实扩展宿主、磁盘或通知验证。

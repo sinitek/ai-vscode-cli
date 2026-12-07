@@ -361,6 +361,34 @@ test("DSH adapter routes concurrent replies and leaves no pending request after 
   assert.equal((runner as unknown as { requestBroker: { pendingCount: number } }).requestBroker.pendingCount, 0);
 });
 
+test("DSH runner keeps provider parse and natural EOF diagnostics through the shared dispatcher", async () => {
+  const malformedFake = new FakeDsh();
+  const malformed = createRunner(malformedFake);
+  await malformed.runner.start();
+  malformedFake.onPrompt = (message) => malformedFake.holdPrompt(message);
+  const malformedRequest = malformed.runner.prompt("wait for malformed frame");
+  malformedFake.stdout.write("{bad json}\n");
+  await assert.rejects(malformedRequest, (error: unknown) => {
+    assert.equal(protocolCode(error), "protocol");
+    assert.match((error as Error).message, /^DSH protocol frame invalid:/);
+    return true;
+  });
+  assert.equal(malformed.runner.isReusable(), false);
+
+  const endedFake = new FakeDsh();
+  const ended = createRunner(endedFake);
+  await ended.runner.start();
+  endedFake.onPrompt = (message) => endedFake.holdPrompt(message);
+  const endedRequest = ended.runner.prompt("wait for EOF");
+  endedFake.stdout.end();
+  await assert.rejects(endedRequest, (error: unknown) => {
+    assert.equal(protocolCode(error), "exited");
+    assert.equal((error as Error).message, "DSH stdout ended");
+    return true;
+  });
+  assert.equal(ended.runner.isReusable(), false);
+});
+
 test("DSH runner reassembles split frames and multiline chunks without splitting unicode separators", async () => {
   const fake = new FakeDsh();
   const { runner } = createRunner(fake);

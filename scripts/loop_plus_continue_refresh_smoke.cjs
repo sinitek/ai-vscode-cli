@@ -54,9 +54,31 @@ async function openGroupChat(context, initialState = state, viewport) {
   await page.goto("https://group-chat.test/");
   await page.waitForFunction(() => window.posted.some((message) => message.type === "loopGroupChatChat:domReady"));
   const deliver = (data) => page.evaluate((message) => window.dispatchEvent(new MessageEvent("message", { data: message })), data);
-  const refresh = (generation, changes) => deliver(buildLoopGroupChatPanelContentPatch({ ...state, task: { ...task, ...changes } }, generation));
+  const refresh = (generation, changes) => deliver(buildLoopGroupChatPanelContentPatch({ ...initialState, task: { ...initialState.task, ...changes } }, generation));
   const requests = () => page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:continueTask"));
   return { page, deliver, refresh, requests, button: page.locator('[data-action="continueTask"]'), dialog: page.locator("#continueDialogBackdrop") };
+}
+
+for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }], ["Loop+", state]]) {
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px stopped chat exposes only new-task continuation for ask/supplement`, async (context) => {
+      const { page } = await openGroupChat(context, initialState, { width, height: 900 });
+      const actionBar = page.locator("#panelActions");
+      assert.equal(await actionBar.locator('[data-action="askMainModel"]').count(), 0);
+      assert.equal(await actionBar.locator('[data-action="supplementTask"]').count(), 0);
+      const continuation = actionBar.locator('[data-action="newTaskContinue"]');
+      assert.equal(await continuation.isVisible(), true);
+      assert.equal(await actionBar.locator("[data-action]").last().getAttribute("data-action"), "newTaskContinue");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "页面没有横向溢出");
+      await continuation.click();
+      await page.waitForFunction(() => window.posted.some(message => message.type === "loopGroupChatChat:newTaskContinue"));
+      assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:newTaskContinue").length), 1);
+      if (process.env.LOOP_NEW_TASK_CONTINUE_EVIDENCE_DIR) {
+        fs.mkdirSync(process.env.LOOP_NEW_TASK_CONTINUE_EVIDENCE_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.LOOP_NEW_TASK_CONTINUE_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}.png`) });
+      }
+    });
+  }
 }
 
 test("复杂群聊首屏可交互，先显示最近消息，再按原顺序补齐并定位早期验收", async (context) => {
@@ -256,13 +278,13 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   activeReviewEventIds = prepared.items.map(({ eventId }) => eventId);
   parallelReviewPhase = "preparing";
   await update();
-  assert.equal(await reviewTag.textContent(), "并行验收 0");
+  assert.equal(await reviewTag.textContent(), "验收中 0");
   assert.equal(await members.getByText("并行验收", { exact: true }).count(), 0);
 
   parallelReviewPhase = "running";
   await update();
   assert.match(await activity.textContent(), /^并行验收/);
-  assert.equal(await reviewTag.textContent(), "并行验收 2");
+  assert.equal(await panel.locator('[data-loop-plus-count="parallel_reviewing"]').textContent(), "并行验收 2");
   assert.equal(await members.getByText("并行验收", { exact: true }).count(), 2);
   const mainMember = members.filter({ hasText: "主任务" });
   const mainThinking = page.locator('[data-thinking-kind="main"][data-thinking-id="main"]');
@@ -273,12 +295,13 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   parallelReviewPhase = "main-verdict";
   activeReviewEventIds = [];
   await update();
-  assert.equal(await reviewTag.textContent(), "补充需求 0");
+  assert.equal(await reviewTag.textContent(), "验收中 0");
   assert.equal(await activity.textContent(), "补充需求");
   assert.equal(await members.filter({ hasNotText: "主任务" }).getByText("待验收", { exact: true }).count(), 2);
   activeReviewEventIds = prepared.items.map(({ eventId }) => eventId);
   await update();
-  assert.equal(await reviewTag.textContent(), "补充需求 2");
+  assert.equal(await panel.locator('[data-loop-plus-count="parallel_reviewing"]').textContent(), "并行验收 2");
+  assert.equal(await members.filter({ hasNotText: "主任务" }).getByText("并行验收", { exact: true }).count(), 2);
   assert.equal(await mainMember.getByText("补充需求", { exact: true }).isVisible(), true);
 
   parallelReviewPhase = "fallback";
@@ -303,6 +326,87 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   await update();
   assert.equal(await capability.textContent(), "当前 CLI 暂不支持并行验收，仍由主任务照常验收。");
 });
+
+for (const width of [260, 1280]) {
+  test(`${width}px 父任务阶段不泄漏到各子任务状态和计数`, async (context) => {
+    const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+    for (const id of ["parallel", "fallback", "ordinary", "queued"]) {
+      const attempt = { subtaskId: id, attemptId: `${id}-1` };
+      scheduler.dispatch([attempt]);
+      scheduler.finish({ ...attempt, outcome: "completed" });
+    }
+    scheduler.dispatch([{ subtaskId: "executing", attemptId: "executing-1" }, { subtaskId: "pending", attemptId: "pending-1" }]);
+    const ids = scheduler.prepareReviewBatch(4, true).items.map(item => item.eventId);
+    const record = { ...task, status: "running", schedulingMode: "event_driven", workspaceKey: "status-smoke", createdAt: 1,
+      subTasks: ["parallel", "fallback", "ordinary", "queued", "executing", "pending"].map(id => ({ id, title: id, status: "completed" })),
+      loopPlus: scheduler.snapshot(), rounds: [], communicationDir: "" };
+    let phase = "verifying";
+    let active = ids.slice(0, 3);
+    const deps = {
+      collectRunningTaskIds: () => new Set([record.id]), getActiveSubtaskIds: () => [], readTaskRecord: () => record,
+      getActiveReviewEventIds: () => active, getParallelReviewPhase: () => phase,
+      getParallelReviewProgress: () => ({ deliveries: 4, slots: 2, started: 2, startedEventIds: [ids[0], ids[1], ids[3]],
+        fallback: [{ eventIds: [ids[1]], reason: "timeout" }] }),
+      resolveMainPromptTarget: () => ({ cli: "codex", tabId: "main", sessionId: null }), isTabRunActive: () => false,
+      readTextFileIfNonEmpty: () => "## 群聊\n", fileExists: () => true,
+      getSelectedCliModel: () => null, getActiveConfigIdForCli: () => null, t: key => key,
+    };
+    const project = () => buildLoopGroupChatPanelState(record, deps);
+    const { page, deliver } = await openGroupChat(context, project(), { width, height: 1000 });
+    // Chromium has no VS Code host; supply its standard dark theme variables for visual evidence.
+    await page.evaluate(() => {
+      const tokens = {
+        "font-family": "-apple-system, BlinkMacSystemFont, sans-serif", "font-size": "13px",
+        "editor-background": "#1e1e1e", "editor-foreground": "#d4d4d4", "sideBar-background": "#252526",
+        "widget-border": "#454545", descriptionForeground: "#cccccc", "badge-background": "#4d4d4d", "badge-foreground": "#ffffff",
+        "button-background": "#0e639c", "button-foreground": "#ffffff", "button-secondaryBackground": "#3a3d41",
+        "button-secondaryForeground": "#ffffff", "focusBorder": "#007fd4", "charts-blue": "#75beff",
+        "charts-orange": "#d18616", "charts-green": "#89d185", errorForeground: "#f48771",
+      };
+      for (const [name, value] of Object.entries(tokens)) document.body.style.setProperty(`--vscode-${name}`, value);
+    });
+    if (width === 260) await page.locator("#sidebarToggle").click();
+    const activity = page.locator('[data-loop-plus-field="activity"] .meta-value');
+    const summary = page.locator(".loop-plus-status-summary");
+    const observations = [];
+    const verify = async (expectedParent, expectedChildren, expectedReviewCount, expectedQueueCount, parallelCount) => {
+      assert.match(await activity.textContent(), new RegExp(`^${expectedParent}`));
+      const rows = page.locator("#rosterPanelSlot .roster-member-row");
+      assert.equal(await rows.filter({ has: page.locator(".member-name").filter({ hasText: /^主任务/ }) })
+        .locator(".member-meta:not([data-member-last-started])").innerText(), active.length ? expectedParent : "待验收");
+      for (const [index, id] of ["parallel", "fallback", "ordinary", "queued", "executing", "pending"].entries()) {
+        const row = rows.filter({ has: page.getByText(`子任务 ${index + 1}：${id}`, { exact: true }) });
+        assert.equal(await row.locator(".member-meta[data-resume-subtask-id]").innerText(), expectedChildren[index]);
+        assert.equal(await row.getByText(expectedChildren[index], { exact: true }).isVisible(), true);
+      }
+      assert.equal(await summary.locator('[data-loop-plus-count="reviewing"]').textContent(), `验收中 ${expectedReviewCount}`);
+      assert.equal(await summary.locator('[data-loop-plus-count="queue"]').textContent(), `待验收 ${expectedQueueCount}`);
+      const parallelTag = summary.locator('[data-loop-plus-count="parallel_reviewing"]');
+      if (parallelCount) assert.equal(await parallelTag.textContent(), `并行验收 ${parallelCount}`);
+      else assert.equal(await parallelTag.count(), 0);
+      assert.doesNotMatch(await summary.innerText(), /补充需求/);
+      const overflow = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, width: innerWidth,
+        sidebarOverflow: document.querySelector(".sidebar").scrollWidth > document.querySelector(".sidebar").clientWidth + 1 }));
+      assert.ok(overflow.scrollWidth <= overflow.width, JSON.stringify(overflow));
+      assert.equal(overflow.sidebarOverflow, false);
+      observations.push({ phase, active, activity: await activity.textContent(), children: expectedChildren, summary: await summary.innerText(), overflow });
+      await page.screenshot({ path: path.join(regressionTmp, `participant-status-${width}-${phase}-${active.length}.png`), fullPage: true });
+    };
+    const mixed = ["并行验收", "验收中", "验收中", "待验收", "运行中", "待启动"];
+    await verify("并行验收", mixed, 2, 1, 1);
+    phase = "main-verdict";
+    await deliver(buildLoopGroupChatPanelContentPatch(project(), 2));
+    await verify("补充需求", mixed, 2, 1, 1);
+    active = [];
+    await deliver(buildLoopGroupChatPanelContentPatch(project(), 3));
+    await verify("补充需求", ["待验收", "待验收", "待验收", "待验收", "运行中", "待启动"], 0, 4, 0);
+    phase = "fallback";
+    active = ids.slice(0, 3);
+    await deliver(buildLoopGroupChatPanelContentPatch(project(), 4));
+    await verify("验收中", ["验收中", "验收中", "验收中", "待验收", "运行中", "待启动"], 3, 1, 0);
+    fs.writeFileSync(path.join(regressionTmp, `participant-status-${width}.json`), JSON.stringify(observations, null, 2));
+  });
+}
 
 test("群聊把宿主保存的 helper 单项及多项并行验收回执显示为并行验收", async (context) => {
   const fixture = fs.mkdtempSync(path.join(regressionTmp, "decision-receipt-"));
@@ -603,7 +707,8 @@ const clarification = (interactionId) => ({
 
 for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }], ["Loop+", state]]) {
   test(`${mode} 补充需求编辑中消息照常到达，关闭后显示最新澄清`, async (context) => {
-    const { page, deliver } = await openGroupChat(context, initialState);
+    const liveState = { ...initialState, task: { ...initialState.task, status: "running" } };
+    const { page, deliver } = await openGroupChat(context, liveState);
     const opener = page.getByRole("button", { name: "补充需求" });
     const input = page.locator("#continueDialogInput");
     await opener.click();
@@ -613,8 +718,8 @@ for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }],
     await original.evaluate(element => element.setSelectionRange(2, 6, "backward"));
     for (const generation of [2, 3]) {
       const text = `执行进度更新 ${generation}`;
-      await deliver(buildLoopGroupChatPanelContentPatch({ ...initialState,
-        task: { ...task, progressPercent: 40 + generation },
+      await deliver(buildLoopGroupChatPanelContentPatch({ ...liveState,
+        task: { ...liveState.task, progressPercent: 40 + generation },
         rounds: [{ key: "execution-1", loopRound: 1, status: "running", participants: [] }],
         chatMarkdown: `## 补充需求\n\n${text}\n`,
         clarification: clarification(`request-${generation}`),
@@ -633,17 +738,18 @@ for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }],
 }
 
 test("提问期间收到答复和定时刷新，已撤回的澄清不会在关闭后弹出", async (context) => {
-  const { page, deliver } = await openGroupChat(context);
+  const liveState = { ...state, task: { ...task, status: "running" } };
+  const { page, deliver } = await openGroupChat(context, liveState);
   await page.getByRole("button", { name: "我要提问" }).click();
   const input = page.locator("#askChatInput");
   await input.fill("还在写的下一问");
   const original = await input.elementHandle();
-  const pending = buildLoopGroupChatPanelContentPatch({ ...state, clarification: clarification("withdrawn") }, 2);
+  const pending = buildLoopGroupChatPanelContentPatch({ ...liveState, clarification: clarification("withdrawn") }, 2);
   await deliver(pending);
   await deliver({ type: "loopGroupChatChat:askThread", thread: { messages: [{ id: "reply", role: "assistant", content: "先前问题的答复" }] } });
   await page.locator("#askChatMessages").getByText("先前问题的答复", { exact: true }).waitFor();
   await page.waitForFunction(() => window.posted.some(message => message.type === "loopGroupChatChat:refresh"), undefined, { timeout: 8000 });
-  await deliver(buildLoopGroupChatPanelContentPatch(state, 3));
+  await deliver(buildLoopGroupChatPanelContentPatch(liveState, 3));
   await deliver(pending);
   assert.deepEqual(await original.evaluate(element => [document.activeElement === element, element.value]), [true, "还在写的下一问"]);
   await page.locator("#askChatClose").click();
@@ -651,7 +757,8 @@ test("提问期间收到答复和定时刷新，已撤回的澄清不会在关�
 });
 
 test("向主模型提问的表格随气泡缩放并完整换行", async (context) => {
-  const { page, deliver } = await openGroupChat(context, state, { width: 960, height: 900 });
+  const liveState = { ...state, task: { ...task, status: "running" } };
+  const { page, deliver } = await openGroupChat(context, liveState, { width: 960, height: 900 });
   const longText = "UnbrokenTableContent".repeat(8);
   const markdown = [
     `| ${longText} | 文件路径 | 说明 |`,
@@ -713,7 +820,8 @@ test("同一条澄清在消息更新期间保留原表单并只提交一次", as
 });
 
 test("点击补充需求的过程中进度更新仍可打开弹窗", async (context) => {
-  const { page, refresh, dialog } = await openGroupChat(context);
+  const liveState = { ...state, task: { ...task, status: "running" } };
+  const { page, refresh, dialog } = await openGroupChat(context, liveState);
   const opener = page.getByRole("button", { name: "补充需求" });
   const bounds = await opener.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);

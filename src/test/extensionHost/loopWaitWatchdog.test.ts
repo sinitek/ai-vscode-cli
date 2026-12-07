@@ -11,6 +11,9 @@ import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess, recordLoopSubtaskProcessResult } from "../../loopSubtaskProcessActivity";
 import type { RunProcess } from "../../cli/commandRunner";
 import type { LoopTaskRecord } from "../../loopTaskStore";
+import { createLoopOrphanNoticeReceiver } from "../../extensionHost/loopOrphanNoticeReceiver";
+import { normalizeLoopTaskRecord } from "../../loopTaskStore";
+import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput } from "../../promptRunTypes";
 
 async function flush(): Promise<void> {
@@ -156,7 +159,7 @@ test("进程退出须等待一轮巡检，已消费退出的 OpenCode 重试不�
   assert.equal(isLoopSubtaskProcessLost(process), false);
 });
 
-function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, includeExecutionPlan = false) {
+function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, includeExecutionPlan = false, overrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "loop-wait-classic-"));
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   let task: LoopTaskRecord = {
@@ -170,12 +173,18 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   const active = new Set<string>();
   const calls: Array<{ input: PromptRunInput; start: () => void; finish: () => void; fail: () => void; isAborted: () => boolean }> = [];
   const messages: string[] = [];
+  const wakes: string[] = [];
   const statuses: Array<{ tabId?: string; status?: string }> = [];
   let finalized = 0;
   let roundReports = 0;
   let manualActive = false;
+  let includePersistedPatrol = false;
   const host = createLoopOrchestrationHost({
     isTabRunActive: (tabId) => active.has(tabId),
+    listPersistedTasks: () => includePersistedPatrol ? [task] : [],
+    resolveClassicMainTarget: (candidate) => ({ tabId: `main-${candidate.id}`, cli: candidate.cli, sessionId: candidate.sessionId ?? null }),
+    resolveRunningSubtaskTabId: () => null,
+    onClassicTaskWake: (taskId) => { wakes.push(taskId); },
     hasActiveSubtasks: () => manualActive,
     readLoopTaskRecord: () => task,
     updateLoopTaskRecord: (_id, patch) => { task = { ...task, ...patch }; return task; },
@@ -227,18 +236,21 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     logError: () => undefined,
     errorToMessage: String,
     t: () => "等待",
+    ...overrides,
   });
   // 使用真实编排和临时沟通文件，不访问任何用户任务。
   const run = (subtasks: LoopTaskRecord["subTasks"] = [task.subTasks[0]]) => host.runLoopSubtasksBatchWithRetry({
     input: { displayPrompt: task.rootPrompt, modelPrompt: task.rootPrompt, contextTags: [] },
     target: { tabId: "main", cli: "codex", sessionId: "parent" }, task, round: 1, subtasks,
   });
-  return { host, active, calls, messages, statuses, run, task: () => task,
+  return { host, active, calls, messages, statuses, wakes, run, task: () => task,
     setTask: (patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; },
     setManualActive: (value: boolean) => { manualActive = value; },
+    setPersistedPatrol: (value: boolean) => { includePersistedPatrol = value; },
     counts: () => ({ finalized, roundReports }),
   };
 }
+
 
 test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] } as never);
@@ -259,12 +271,43 @@ test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", asy
     await flush();
     if (index < LOOP_SUBTASK_RETRY_MAX_RETRIES) t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
   }
+  assert.equal((await pending)[0]?.interruptionReported, true);
   env.host.checkWaitingTasks();
-  assert.equal((await pending)[0]?.watchdogRecovered, true);
   assert.equal(env.task().status, "running");
   assert.match(env.task().subTasks[0].executionFailure ?? "", /EACCES: CLI 无法读取配置/);
   assert.doesNotMatch(env.task().subTasks[0].executionFailure ?? "", /旧的瞬时错误/);
-  assert.ok(env.messages.some((message) => message.includes("EACCES")));
+  assert.equal(env.messages.some(message => message.includes("定时检查")), false);
+});
+
+test("同批成员停止并提交 blocked 后立即唤醒主任务，保留活动兄弟和原批次回执", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const env = classicHarness(t, undefined, true);
+  const observer = env.host.observeClassicLoop(env.task().id);
+  t.after(observer.dispose);
+  const batch = env.run(env.task().subTasks);
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(env.calls.length, 2);
+  env.calls.forEach(call => call.start());
+  // Match the production finalizer's persisted stopped receipt before the invocation returns.
+  env.setTask({ subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, status: "blocked" } : item) });
+  env.active.add("child-1");
+  env.calls[0].finish();
+  await flush();
+  assert.equal(observer.revision(), 1);
+  env.host.checkWaitingTasks();
+  assert.equal(env.task().status, "running");
+  assert.equal(env.host.isSubtaskRunning(env.task().id, "A"), false);
+  assert.equal(env.host.isSubtaskRunning(env.task().id, "B"), true);
+  // A later attempt has already started before the first batch returns.
+  env.setTask({ subTasks: env.task().subTasks.map(item => ({ ...item, status: item.id === "A" ? "running" : "blocked" })) });
+  env.active.clear();
+  env.calls[1].finish();
+  const results = await batch;
+  assert.deepEqual(results.map(item => [item.status, item.interruptionReported, !!item.skipped]),
+    [["stopped", true, false], ["stopped", true, false]]);
+  assert.equal(env.task().subTasks[0].status, "running");
 });
 
 test("经典 Loop 在分钟边界解除失联等待并唤醒原主任务", async (t) => {
@@ -459,3 +502,162 @@ test("经典 Loop 手动完成一个成员即唤醒；旧批次结算保留已�
     [["A", "end", false], ["B", "stopped", true]]);
   assert.deepEqual(env.task().activeSubtaskIds, ["A"]);
 });
+
+// Disk snapshots and the production receiver exercise the commit/delivery gap;
+// no user task store or external CLI is used by this fixture.
+function persistedClassic(t: TestContext) {
+  const base = path.join(os.homedir(), "work/tmp/20261207");
+  fs.mkdirSync(base, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(base, "orphan-watchdog-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "task.json");
+  const inbox = path.join(dir, "parent-messages.json");
+  fs.writeFileSync(inbox, "[]");
+  let authority = true;
+  let cliActive: boolean | undefined = false;
+  let tabAttempt: string | undefined;
+  let parentBusy = false;
+  let deliveryAvailable = false;
+  let wakeAvailable = false;
+  let writesAvailable = true;
+  let conflict = false;
+  let ackAvailable = true;
+  let receipt: TaskRunRecord | null = null;
+  let wakes = 0;
+  const read = () => normalizeLoopTaskRecord(JSON.parse(fs.readFileSync(file, "utf8")))!;
+  const save = (task: LoopTaskRecord) => fs.writeFileSync(file, JSON.stringify(task));
+  const eligible = (task: LoopTaskRecord) => authority && task.workspaceKey === "workspace"
+    && task.cli === "codex" && task.sessionId === "parent";
+  const receiver = createLoopOrphanNoticeReceiver({
+    eligible,
+    readMessages: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
+    persistMessages: (_task, messages) => { if (deliveryAvailable) fs.writeFileSync(inbox, JSON.stringify(messages)); },
+    wake: () => { if (!wakeAvailable) return false; wakes++; return true; },
+  });
+  const createHost = () => classicHarness(t, undefined, false, {
+    listPersistedTasks: () => [read()],
+    readLoopTaskRecord: () => read(),
+    canInspectPersistedTask: eligible,
+    isTabRunActive: () => parentBusy,
+    isSubtaskRunActive: (_taskId, subtaskId, attemptId) => {
+      assert.equal(subtaskId, "A"); assert.equal(attemptId, "attempt-current"); return cliActive as boolean;
+    },
+    resolveRunningSubtaskTabId: (_task, _subtask, attempt) => tabAttempt === attempt ? "background-tab" : null,
+    getLatestLoopRoundRunRecord: (_task, _round, _role, _subtask, attempt) => {
+      assert.equal(attempt, "attempt-current"); return receipt;
+    },
+    deliverOrphanNotice: receiver,
+    updateLoopTaskRecord: (_id, patch, options) => {
+      const current = read();
+      if (conflict) { save({ ...current, updatedAt: current.updatedAt + 1, finalSummary: "concurrent write" }); return null; }
+      if (!writesAvailable || (!ackAvailable && !patch.subTasks)
+        || options?.expectedOrdinaryRun?.updatedAt !== current.updatedAt) return null;
+      const next = { ...current, ...patch, updatedAt: current.updatedAt + 1 }; save(next); return read();
+    },
+  }).host;
+  const seed = classicHarness(t).task();
+  save({ ...seed, taskStoreFile: file, activeSubtaskId: "A", activeSubtaskIds: ["A"],
+    subTasks: [{ ...seed.subTasks[0], status: "running", classicAttemptId: "attempt-current",
+      classicAttemptPhase: "running", lastStartedAt: 1_000 }] });
+  return { read, save, createHost, inbox: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
+    wakes: () => wakes,
+    controls: (patch: { authority?: boolean; cliActive?: boolean | null; tabAttempt?: string; parentBusy?: boolean;
+      deliveryAvailable?: boolean; wakeAvailable?: boolean; writesAvailable?: boolean; conflict?: boolean; ackAvailable?: boolean;
+      receipt?: TaskRunRecord }) => {
+      if (patch.authority !== undefined) authority = patch.authority;
+      if (patch.cliActive !== undefined) cliActive = patch.cliActive === null ? undefined : patch.cliActive;
+      if (patch.tabAttempt !== undefined) tabAttempt = patch.tabAttempt;
+      if (patch.parentBusy !== undefined) parentBusy = patch.parentBusy;
+      if (patch.deliveryAvailable !== undefined) deliveryAvailable = patch.deliveryAvailable;
+      if (patch.wakeAvailable !== undefined) wakeAvailable = patch.wakeAvailable;
+      if (patch.writesAvailable !== undefined) writesAvailable = patch.writesAvailable;
+      if (patch.conflict !== undefined) conflict = patch.conflict;
+      if (patch.ackAvailable !== undefined) ackAvailable = patch.ackAvailable;
+      if (patch.receipt !== undefined) receipt = patch.receipt;
+    },
+  };
+}
+
+test("需求12 classic: 五分钟边界、旧 attempt 标签、完成后投递失败及重建宿主重试", async t => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const clock = mockWatchdogClock(t);
+  const env = persistedClassic(t);
+  env.controls({ tabAttempt: "attempt-old" });
+  const first = env.createHost();
+  first.checkWaitingTasks();
+  now += 299_999;
+  first.checkWaitingTasks();
+  assert.equal(env.read().subTasks[0].status, "running");
+  const stop = startLoopWaitWatchdog([first.checkWaitingTasks], failOnWatchdogError);
+  now++;
+  clock.tick(300_000);
+  await flush();
+  stop();
+  const settled = env.read();
+  assert.equal(settled.status, "running");
+  assert.equal(settled.subTasks[0].status, "completed");
+  assert.equal(settled.subTasks[0].summary, undefined);
+  assert.equal(settled.rounds.length, 0, "没有伪造完成证据");
+  assert.equal(settled.loopOrphanNotices?.length, 1);
+  assert.equal(settled.loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(env.inbox().length, 0);
+  // New host, same disk, completed child: receiver persists once even when wake
+  // and acknowledgement each fail once. Original session remains authoritative.
+  const restarted = env.createHost();
+  env.controls({ deliveryAvailable: true });
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.wakes(), 0);
+  env.controls({ wakeAvailable: true, ackAvailable: false });
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, undefined);
+  env.controls({ ackAvailable: true });
+  restarted.checkWaitingTasks(); await flush();
+  const accepted = env.wakes();
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.wakes(), accepted, "确认后不再重复唤醒");
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.inbox()[0].id, settled.loopOrphanNotices![0].key);
+  assert.equal(env.inbox()[0].loopTaskId, settled.id);
+  assert.match(env.inbox()[0].content, /taskId: classic-task\nsubtaskId: A\nattemptId: attempt-current/);
+  assert.match(env.inbox()[0].content, /结果未知[\s\S]*报告和产物/);
+  assert.equal(env.read().supplementalRequirements?.length, 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
+});
+
+for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing", "launch-reservation", "receipt", "run-receipt",
+  "stopped", "paused", "completed", "user-stop", "interrupted", "clarification", "foreign-owner", "parent-session", "workspace",
+  "old-record", "write-unconfirmed", "version-conflict", "main-busy"] as const) {
+  test(`需求12 classic: ${gate} 保留子任务与补充队列`, async t => {
+    t.mock.method(Date, "now", () => 301_000);
+    const env = persistedClassic(t);
+    const task = env.read();
+    if (gate === "current-tab") env.controls({ tabAttempt: "attempt-current" });
+    if (gate === "cli") env.controls({ cliActive: true });
+    if (gate === "unknown-cli") env.controls({ cliActive: null });
+    if (gate === "launching" || gate === "finishing") task.subTasks[0].classicAttemptPhase = gate;
+    if (gate === "launch-reservation") task.subTasks[0].launchReservation = { attemptId: "attempt-current", state: "waiting" } as never;
+    if (gate === "receipt") task.loopPlusAttemptCompletionReceipts = [{ subtaskId: "A", attemptId: "attempt-current", detail: "real" }];
+    if (gate === "run-receipt") env.controls({ receipt: { id: "real-receipt" } as TaskRunRecord });
+    if (gate === "stopped" || gate === "completed") task.status = gate;
+    if (gate === "paused") task.status = "needs-review";
+    if (gate === "user-stop") task.userStopSource = "ai-panel";
+    if (gate === "interrupted") task.runtimeInterrupted = true;
+    if (gate === "clarification") task.pendingClarification = { interactionId: "pending", question: "确认范围？", formFields: [{ id: "answer", label: "范围", type: "text" }] } as never;
+    if (gate === "foreign-owner") env.controls({ authority: false });
+    if (gate === "parent-session") task.sessionId = "other-session";
+    if (gate === "workspace") task.workspaceKey = "other-workspace";
+    if (gate === "old-record") task.subTasks[0].classicAttemptId = undefined;
+    if (gate === "write-unconfirmed") env.controls({ writesAvailable: false });
+    if (gate === "version-conflict") env.controls({ conflict: true });
+    if (gate === "main-busy") env.controls({ parentBusy: true });
+    env.save(task);
+    env.createHost().checkWaitingTasks(); await flush();
+    assert.equal(env.read().subTasks[0].status, "running");
+    assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
+    assert.equal(env.inbox().length, 0);
+    assert.equal(env.wakes(), 0);
+    if (gate === "version-conflict") assert.equal(env.read().finalSummary, "concurrent write");
+  });
+}

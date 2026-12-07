@@ -40,6 +40,7 @@ test("Codex Responses receives one correction for an explicitly bound malformed 
   }, text, "low", request.signal), slot);
   assert.equal(sent.length, 2);
   const body = sent[0] as { input: Array<{ content: Array<{ text: string }> }>; tools: unknown[] };
+  assert.equal(body.input[0].content[0].text, prompt);
   assert.match(body.input[0].content[0].text, /报告要求核对 src\/View\.tsx/u);
   assert.match(body.input[0].content[0].text, /export const fixture = true/u);
   assert.match(body.input[0].content[0].text, /"reportPolicyVersion":3/u);

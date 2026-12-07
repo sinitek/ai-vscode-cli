@@ -409,7 +409,6 @@ export type PanelState = {
   hideInstructionBubbles?: boolean;
   newTaskInteractiveMode: import("../toolSettings").NewTaskInteractiveMode;
   loopPlusDecisionSubtaskMax: number;
-  workspaceLoopPlusDecisionSubtaskMax?: number | null;
   debug: boolean;
   isMac: boolean;
   macTaskShell: MacTaskShell;

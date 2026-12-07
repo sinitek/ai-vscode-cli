@@ -17,6 +17,9 @@ import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { installVscodeMock } from "../vscodeMock";
+import { LoopPlusCloneReviewRunner } from "../../extensionHost/loopplusclonereviewrunner";
+import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
+import { freezeCloneReviewRequest, type CloneReviewRequest } from "../../loopplusclonereview";
 
 installVscodeMock();
 import { createRunStatusHarness } from "../webview/tabRunStatusHarness";
@@ -33,6 +36,7 @@ function createHost(initial: {
   isTabRunActive?: (tabId: string | null) => boolean;
   startupTracker?: ReturnType<typeof createLoopSubtaskTabStartupTracker>;
   sessionMessages?: Readonly<Record<string, readonly ChatMessage[]>>;
+  onSendMessages?: (tabId: string | null, messages: readonly ChatMessage[]) => void;
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
@@ -125,7 +129,12 @@ function createHost(initial: {
     },
     updateStatusBar: () => undefined,
     maybePromptInstallOnCliGroupSwitch: async () => undefined,
-    sendSessionMessagesToPanel: (_cli, _sessionId, tabId) => { sentTabIds.push(tabId ?? null); },
+    sendSessionMessagesToPanel: (cli, sessionId, tabId) => {
+      sentTabIds.push(tabId ?? null);
+      const tab = initial.state.tabs.find(tab => tab.id === tabId);
+      initial.onSendMessages?.(tabId ?? null, tab?.loopReview?.messages
+        ?? initial.sessionMessages?.[`${cli}::${sessionId}`] ?? []);
+    },
     getInteractiveSessionBindingsForTab: (tab) => [tab.id],
     disposeInteractiveRunnerIfUnused: (binding) => { disposedTabIds.push(String(binding)); },
     setWorkspaceInteractiveModeForCli: (cli, mode) => { modes[cli] = mode; return true; },
@@ -161,6 +170,12 @@ test("并行验收标签可查看当前分叉并在结束时回到父标签，�
   assert.equal(summary.loopSubtaskId, undefined);
   assert.match(summary.taskSummary!, /api.*ui/);
   assert.equal(host.setActiveConversationTab(tab.id)?.sessionId, "fork");
+  assert.equal(tab.loopReview!.messages.length, 1);
+  assert.equal(tab.loopReview!.messages.some(message => message.content.includes("完整的本次验收提示词")), false);
+  assert.match(tab.loopReview!.messages[0].content, /正在并行验收以下交付/u);
+  host.setActiveConversationTab("other");
+  host.setActiveConversationTab(tab.id);
+  assert.equal(tab.loopReview!.messages.length, 1);
   assert.deepEqual(settings.conversationTabs?.tabs.map(tab => tab.id), ["main", "other"]);
   assert.equal(settings.conversationTabs?.activeTabId, "main");
   assert.ok(!selectedSessions.includes("fork"));
@@ -169,6 +184,7 @@ test("并行验收标签可查看当前分叉并在结束时回到父标签，�
   review.checkingReceipt(events[1]);
   review.checkingReceipt(events[1]);
   assert.equal(tab.loopReview!.messages.length, 2);
+  assert.ok(tab.loopReview!.messages[0].content.includes("api") && tab.loopReview!.messages[0].content.includes("ui"));
   assert.match(tab.loopReview!.messages[1].content, /ui/);
   assert.deepEqual(sentTabIds, [tab.id]);
   review.close("end");
@@ -177,6 +193,95 @@ test("并行验收标签可查看当前分叉并在结束时回到父标签，�
   assert.deepEqual(closedTabs, [{ tabId: tab.id, activeTabId: "main" }]);
   host.initializeConversationTabsFromWorkspaceSettings();
   assert.deepEqual(state.tabs.map(tab => tab.id), ["main", "other"]);
+});
+
+test("reviewer prompts stay transport-only while matching user and ordinary Loop prompts survive tab switches", async () => {
+  const markers = ["PRIVATE_REVIEW_PROMPT_A", "PRIVATE_REVIEW_PROMPT_B"];
+  const ordinary: ChatMessage[] = markers.map((marker, index) => ({
+    id: `ordinary-${index}`, role: "user", content: `${marker}\n完整原文 <保持可见>`, createdAt: 1,
+    ...(index === 1 ? { taskRole: "subtask" as const, loopTaskId: "ordinary-loop" } : {}),
+  }));
+  const state: ConversationTabsState = { activeTabId: "main", tabs: ["main", "ordinary", "subtask"].map(id => ({
+    id, cli: "codex", sessionId: id, sessionIdByCli: { codex: id }, createdAt: 1,
+  })) };
+  const shown = new Map<string, readonly ChatMessage[]>();
+  const { host } = createHost({ state, currentCli: "codex", modes: {},
+    sessionMessages: { "codex::ordinary": [ordinary[0]], "codex::subtask": [ordinary[1]] },
+    onSendMessages: (id, messages) => { shown.set(id!, structuredClone(messages)); },
+  });
+  const events = markers.map((_, index) => ({ eventId: `event-${index}`, subtaskId: `review-${index}`, attemptId: "a1" }));
+  const request: CloneReviewRequest = {
+    parentTaskId: "task-1", reviewRunId: "visibility-run", expiresAt: Date.now() + 10_000,
+    route: { cli: "codex", configId: "1".repeat(64), model: "model", thinking: "high", mainSessionId: "main" },
+    events, signal: new AbortController().signal,
+    snapshot: { id: "visibility-snapshot", materials: events.map((event, index) => ({ event,
+      criteria: [{ id: "c", text: "Check visibility" }], evidence: [{ id: "log", kind: "test", text: markers[index] }],
+    })) },
+  };
+  const frozen = freezeCloneReviewRequest(request)!;
+  const sent: string[] = [];
+  let opened = 0;
+  const snapshots: Array<{ name: string; created: readonly ChatMessage[]; returned: readonly ChatMessage[]; progress: readonly ChatMessage[] }> = [];
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
+    onReviewerStarted: review => host.openReviewerTab("main", review),
+    transport: { async openVerifiedSession(route) {
+      const sessionId = `visibility-fork-${++opened}`;
+      return { sessionId, route, confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral", approvals: "never",
+        finalResponse(prompt, _signal, _count, slot) {
+          sent.push(prompt);
+          return (async function* () {
+            await waiting;
+            for (const eventId of slot!.eventIds) slot!.onCheckingReceipt?.(events.find(event => event.eventId === eventId)!);
+            const rows = slot!.eventIds.map(eventId => ({ ...events.find(event => event.eventId === eventId)!,
+              parentTaskId: request.parentTaskId, reviewRunId: request.reviewRunId, snapshotId: request.snapshot!.id,
+              verdict: "pass", checks: [{ criterionId: "c", verdict: "pass", evidenceIds: ["log"] }],
+            }));
+            yield Buffer.from(JSON.stringify(rows));
+          })();
+        }, dispose() {},
+      };
+    } },
+  });
+  const pending = runner.run(request);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const reviewers = state.tabs.filter(tab => tab.loopReview);
+  assert.equal(reviewers.length, 2);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent, frozen.snapshot.materials.map(material => buildCloneReviewPrompt(frozen, [material])));
+  try {
+    for (const [index, tab] of reviewers.entries()) {
+      await host.switchVisibleConversationTabForLoop(tab.id);
+      const created = shown.get(tab.id)!;
+      assert.equal(created.length, 1);
+      assert.match(created[0].content, /正在并行验收以下交付/u);
+      for (const marker of markers) assert.ok(!JSON.stringify(created).includes(marker));
+      for (const [id, message] of [["ordinary", ordinary[0]], ["subtask", ordinary[1]]] as const) {
+        await host.switchVisibleConversationTabForLoop(id);
+        assert.deepEqual(shown.get(id), [message]);
+      }
+      await host.switchVisibleConversationTabForLoop(tab.id);
+      const returned = shown.get(tab.id)!;
+      assert.deepEqual(returned, created);
+      snapshots.push({ name: `reviewer${index === 0 ? "A" : "B"}`, created, returned, progress: [] });
+    }
+    // Keep a reference to the real transcript: automatic close removes tabs after stream completion.
+    release();
+    const result = await pending;
+    assert.equal(result.kind, "reviewed");
+    if (result.kind === "reviewed") assert.deepEqual(result.findings.map(finding => finding.verdict), ["pass", "pass"]);
+    reviewers.forEach((tab, index) => {
+      const messages = tab.loopReview!.messages;
+      assert.equal(messages.length, 2);
+      assert.match(messages[0].content, /正在并行验收以下交付/u);
+      assert.match(messages[1].content, /正在核对/u);
+      assert.ok(messages[1].content.includes(events[index].subtaskId));
+      snapshots[index].progress = structuredClone(messages);
+    });
+    const evidencePath = process.env.S14_VISIBILITY_EVIDENCE;
+    if (evidencePath) fs.writeFileSync(evidencePath, JSON.stringify({ markers, sent, snapshots, ordinary }, null, 2) + "\n");
+  } finally { release(); await pending; }
 });
 
 test("Loop+ 沿用恢复的子任务会话时复用身份匹配的原子任务标签", () => {

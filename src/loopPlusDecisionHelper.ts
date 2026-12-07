@@ -25,7 +25,7 @@ import {
 } from "./loopPlusAcceptancePolicy";
 import {
   LOOP_PLUS_DECISION_STATUSES,
-  LOOP_PLUS_DECISION_SUBTASK_LIMIT,
+  LOOP_TASK_DISPATCH_LIMIT_MAX,
   LOOP_PLUS_DECISION_SUBTASK_MIN,
   loopPlusFrozenParseOptions,
   parseLoopPlusDecisionForFrozenInput,
@@ -245,8 +245,8 @@ function parseContext(value: unknown): LoopPlusDecisionHelperContext {
   const reportEventIds = readStringList(value.reportEventIds, "context.reportEventIds", { allowEmpty: true, unique: true });
   if (typeof value.subtaskMax !== "number" || !Number.isInteger(value.subtaskMax)
     || value.subtaskMax < LOOP_PLUS_DECISION_SUBTASK_MIN
-    || value.subtaskMax > LOOP_PLUS_DECISION_SUBTASK_LIMIT) {
-    fail(REASON.shape, [issue("context.subtaskMax", "超出单次派发数量范围。", `填写 ${LOOP_PLUS_DECISION_SUBTASK_MIN} 到 ${LOOP_PLUS_DECISION_SUBTASK_LIMIT} 的整数。`)]);
+    || value.subtaskMax > LOOP_TASK_DISPATCH_LIMIT_MAX) {
+    fail(REASON.shape, [issue("context.subtaskMax", "超出单次派发数量范围。", `填写 ${LOOP_PLUS_DECISION_SUBTASK_MIN} 到 ${LOOP_TASK_DISPATCH_LIMIT_MAX} 的整数。`)]);
   }
   let waitingRepairs: LoopPlusWaitingRepairs | undefined;
   if (value.waitingRepairs !== undefined) {

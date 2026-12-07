@@ -44,7 +44,7 @@ test("production Loop hosts share the dispatch setting without a separate fixed 
   visit(sourceFile);
   assert.deepEqual([...wiring.keys()].sort(), [...constructors].sort());
   for (const [name, input] of wiring) {
-    assert.match(input, /decisionSubtaskMax:\s*\(\)\s*=>\s*getEffectiveLoopPlusDecisionSubtaskMax\(\)/u, name);
+    assert.match(input, /decisionSubtaskMax:\s*\(taskId\)\s*=>\s*getEffectiveLoopPlusDecisionSubtaskMax\(taskId \? readLoopTaskRecord\(taskId\) : null\)/u, name);
     assert.doesNotMatch(input, /maxConcurrency:\s*(?:6\b|LOOP_PARALLEL_SUBTASK_MAX\b)/u, name);
   }
 });
