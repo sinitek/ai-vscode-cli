@@ -138,8 +138,9 @@ test("keeps a permanently rebound tab closed only by a later matching identity",
   harness.tabs.push(item);
   harness.cleanup.bindPrompt(item, { ...context, attemptId: "other" })?.(item.sessionId);
   const close = harness.cleanup.prepareClose(item.id, context);
-  await assert.rejects(close(), /reason=context-mismatch phase=bind/);
-  await assert.rejects(close(), /reason=context-mismatch phase=bind/);
+  await assert.rejects(close(), /reason=context-mismatch phase=bind.*session=1 idle=1.*mismatch=attemptId expectedAttempt=1 boundAttempt=1/);
+  const missingAttempt = harness.cleanup.prepareClose(item.id, { ...context, attemptId: undefined });
+  await assert.rejects(missingAttempt(), /mismatch=attemptId expectedAttempt=0 boundAttempt=1/);
   assert.deepEqual(harness.closed, []);
   assert.equal(harness.tabs.includes(item), true);
 });

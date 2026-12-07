@@ -381,7 +381,8 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 - 自动派发或人工续接的子任务成功后，先持久化完成汇报或验收事件，再清理完成时捕获且身份仍匹配的旧 Tab，不等同会话的前序压缩；随后按原条件在后台压缩子会话。压缩按会话串行，同会话续接等待压缩，主任务验收和独立子任务不等待后台压缩。
 - 压缩失败或跳过不影响关页；回报或完成事件提交失败则保留 Tab，不放行成功压缩。清理使用完成时标签快照，保护新增、换绑、替代及运行中标签。关闭未生效时记录失败，会话及聊天历史继续保留。冷恢复仅用已持久化且身份匹配的回执恢复调度，不重放通知、关页或压缩。
-- 实现：`src/loopSubtaskAutoCompact.ts`、`src/loopSubtaskLifecycle.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopSubtaskTabs.ts`；回归覆盖顺序、压缩失败、回报失败、会话串行和标签保护，纳入 `npm run verify:loop-plus`。
+- 经典 Loop 每次自动重试分配新的执行 ID。成功收尾时以本次实际调用的 ID 关闭对应标签，并通知同一次执行的待处理压缩。
+- 实现：`src/extensionHost/loopOrchestration.ts`、`src/loopSubtaskAutoCompact.ts`、`src/loopSubtaskLifecycle.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopSubtaskTabs.ts`；回归覆盖顺序、压缩失败、回报失败、会话串行和标签保护，纳入 `npm run verify:loop-plus`。
 
 ## Loop / Loop+ 中断后继续执行
 

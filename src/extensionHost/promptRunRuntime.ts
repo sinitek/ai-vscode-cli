@@ -778,14 +778,7 @@ async function finalizeLoopSubtaskRun(options: LoopSubtaskCompletionOptions): Pr
     markSubtaskRunFinished: markLoopSubtaskRunFinished,
     closeSubtaskTab: closeConversationTabAndRefreshPanel,
     prepareSubtaskTabClose: deps.prepareSubtaskTabClose,
-    logSubtaskTabAutoClosed: ({ taskId, round, subtaskId, tabId }) => {
-      void logInfo("loop-subtask-tab-auto-closed", {
-        taskId,
-        round,
-        subtaskId,
-        tabId,
-      });
-    },
+    logSubtaskTabAutoClosed: (event) => { void logInfo("loop-subtask-tab-auto-closed", event); },
   });
 }
 

@@ -238,7 +238,7 @@ export function createCompletedLoopSubtaskTabCleanup(deps: {
     cleanupAllowed: boolean;
   };
   type ReadyInspection = { ready: true; tab: ConversationTabRecord; binding: Binding; index: number };
-  type FailedInspection = { ready: false; reason: CloseIdentityReason; phase: CloseIdentityPhase; flags: CloseIdentityFlags };
+  type FailedInspection = { ready: false; reason: CloseIdentityReason; phase: CloseIdentityPhase; flags: CloseIdentityFlags; contextDetail?: string };
 
   function blankIdentityFlags(): CloseIdentityFlags {
     return {
@@ -256,7 +256,7 @@ export function createCompletedLoopSubtaskTabCleanup(deps: {
     const policy = inspection.reason === "task-unreadable" || inspection.reason === "cleanup-ineligible"
       ? ` taskReadable=${identityBit(flags.taskReadable)} cleanupAllowed=${identityBit(flags.cleanupAllowed)}`
       : "";
-    const detail = `reason=${inspection.reason} phase=${inspection.phase} tab=${identityBit(flags.tabPresent)} workspace=${identityBit(flags.workspaceMatch)} binding=${identityBit(flags.bindingPresent)} context=${identityBit(flags.contextMatch)} cli=${identityBit(flags.cliMatch)} session=${identityBit(flags.sessionMatch)} idle=${identityBit(flags.idleSettled)} released=${identityBit(flags.runReleased)}${policy}`;
+    const detail = `reason=${inspection.reason} phase=${inspection.phase} tab=${identityBit(flags.tabPresent)} workspace=${identityBit(flags.workspaceMatch)} binding=${identityBit(flags.bindingPresent)} context=${identityBit(flags.contextMatch)} cli=${identityBit(flags.cliMatch)} session=${identityBit(flags.sessionMatch)} idle=${identityBit(flags.idleSettled)} released=${identityBit(flags.runReleased)}${policy}${inspection.contextDetail ?? ""}`;
     if (inspection.reason === "workspace-changed") return new Error(`工作区已切换，忽略原子任务标签清理。 ${detail}`);
     if (inspection.reason === "context-mismatch" || inspection.reason === "cli-mismatch" || inspection.reason === "session-mismatch"
       || (inspection.reason === "identity-unknown" && inspection.phase === "bind")) {
@@ -278,18 +278,20 @@ export function createCompletedLoopSubtaskTabCleanup(deps: {
     const binding = bindings.get(tab);
     if (!binding) return { ready: false, reason: "binding-absent", phase: "bind", flags };
     flags.bindingPresent = true;
-    flags.contextMatch = binding.context.taskId === expected.taskId && binding.context.subtaskId === expected.subtaskId
-      && binding.context.round === expected.round && binding.context.attemptId === expected.attemptId;
+    const mismatched = (["taskId", "subtaskId", "round", "attemptId"] as const)
+      .filter(field => binding.context[field] !== expected[field]);
+    flags.contextMatch = mismatched.length === 0;
     flags.cliMatch = binding.cli === tab.cli;
-    if (!flags.contextMatch) return { ready: false, reason: "context-mismatch", phase: "bind", flags };
-    if (binding.workspace !== workspace) {
-      flags.workspaceMatch = false;
-      return { ready: false, reason: "workspace-changed", phase: "close", flags };
+    flags.workspaceMatch = binding.workspace === workspace;
+    flags.idleSettled = binding.idle !== null;
+    flags.sessionMatch = Boolean(binding.idle && binding.idle.sessionId === getConversationTabSessionIdForCli(tab, binding.cli));
+    if (!flags.contextMatch) {
+      const contextDetail = ` mismatch=${mismatched.join(",")} expectedAttempt=${identityBit(expected.attemptId !== undefined)} boundAttempt=${identityBit(binding.context.attemptId !== undefined)}`;
+      return { ready: false, reason: "context-mismatch", phase: "bind", flags, contextDetail };
     }
+    if (!flags.workspaceMatch) return { ready: false, reason: "workspace-changed", phase: "close", flags };
     if (!flags.cliMatch) return { ready: false, reason: "cli-mismatch", phase: "bind", flags };
-    if (!binding.idle) return { ready: false, reason: "idle-pending", phase: "bind", flags };
-    flags.idleSettled = true;
-    flags.sessionMatch = binding.idle.sessionId === getConversationTabSessionIdForCli(tab, tab.cli);
+    if (!flags.idleSettled) return { ready: false, reason: "idle-pending", phase: "bind", flags };
     if (!flags.sessionMatch) return { ready: false, reason: "session-mismatch", phase: "bind", flags };
     if (requireInactive && !flags.runReleased) return { ready: false, reason: "run-active", phase: "release", flags };
     return { ready: true, tab, binding, index };

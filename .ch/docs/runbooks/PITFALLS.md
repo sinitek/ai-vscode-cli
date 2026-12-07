@@ -37,6 +37,12 @@
 - 按任务、子任务和 attempt 核对调度快照、活动执行、启动预留和完成回执。`claimed` 只证明曾认领。当前沟通文件若指向空模板，可在同一任务的沟通目录查找原轮次报告，结合交付摘要和产物验收。
 - 恢复回归要检查每次发布给面板的状态。控制器先登记，验收队列、活动 ID 与继续消息在同一更新中保存，再启动主任务。覆盖写盘失败后重试、迟到回调及连续刷新，确认原交付只验收一次。[Loop+ 恢复设计](../design-docs/loop-crash-recovery.md)
 
+## 经典 Loop 已完成的子任务标签仍保留
+
+- 按父任务、轮次和子任务核对任务记录的 `completed`、沟通文件的完成回报，再用同一 `tabId` 查普通日志及其分卷中的 `loop-subtask-tab-auto-close-error`。`conversation-tab-close` 的 `closeTarget=user` 表示手动关闭。
+- 1.10.17 的自动收尾漏传执行 ID。旧日志会显示 `reason=context-mismatch`，此分支的 `session=0 idle=0` 来自尚未计算的默认值。修复后的 `mismatch` 列出不同字段，`expectedAttempt=0 boundAttempt=1` 表示收尾缺少标签已绑定的执行 ID。可用子任务的 `classicAttemptId` 与同轮消息的 `loopAttemptId` 核对。
+- 完成报告提交后先关闭匹配标签，再启动已登记的后台压缩。诊断同会话续接等待时，核对压缩登记与完成通知的执行身份。[子任务会话复用](../design-docs/loop-subtask-session-reuse.md)
+
 ## Loop+ 子任务完成已提交但标签仍保留
 
 - 核对完成事件是否已持久化，以及当前标签仍否对应完成时捕获的任务、子任务、attempt 和会话。若标签已换绑，不关闭新标签。

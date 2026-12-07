@@ -279,6 +279,35 @@ test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", asy
   assert.equal(env.messages.some(message => message.includes("定时检查")), false);
 });
 
+test("经典 Loop 自动重试使用新 attempt 并以成功调用的身份收尾", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const completed: Array<string | undefined> = [];
+  let status: "error" | "end" = "error";
+  const env = classicHarness(t, undefined, false, {
+    getLoopRoundRunStatus: () => status,
+    finalizeLoopSubtaskRun: async (result) => { completed.push(result.attemptId); },
+  });
+  const pending = env.run();
+  await flush();
+  const first = env.calls[0];
+  assert.ok(first.input.loopAttemptId);
+  first.start();
+  first.finish();
+  await flush();
+  assert.deepEqual(completed, []);
+  t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
+  await flush();
+  const retry = env.calls[1];
+  assert.ok(retry.input.loopAttemptId);
+  assert.notEqual(retry.input.loopAttemptId, first.input.loopAttemptId);
+  assert.equal(env.task().subTasks[0].classicAttemptId, retry.input.loopAttemptId);
+  status = "end";
+  retry.start();
+  retry.finish();
+  assert.equal((await pending)[0].status, "end");
+  assert.deepEqual(completed, [retry.input.loopAttemptId]);
+});
+
 test("同批成员停止并提交 blocked 后立即唤醒主任务，保留活动兄弟和原批次回执", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] } as never);
   const env = classicHarness(t, undefined, true);
