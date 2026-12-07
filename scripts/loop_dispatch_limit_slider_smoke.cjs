@@ -147,9 +147,14 @@ async function main() {
       assert.equal(await value(), "17", "failed save restores authoritative value");
       assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "17");
       assert.equal(await slider.evaluate(element => element === document.activeElement), true);
-      const sentBeforeReload = await messages();
       const taskA = current;
+      await slider.focus();
+      await page.keyboard.press("ArrowRight");
+      const taskARequest = (await messages()).at(-1);
+      assert.equal(await value(), "18", "task A has an unresolved optimistic update before switching");
+      const sentBeforeReload = await messages();
       const taskB = fixture(mode, 9, false, mode + "-task-b");
+      current = taskB;
       await patch(taskB);
       assert.equal(await value(), "9", "task switch consumes its own inherited value");
       await slider.focus();
@@ -160,11 +165,16 @@ async function main() {
       const previousSequence = Number(sentBeforeReload.at(-1).requestId.split(":").at(-1));
       const nextSequence = Number(taskBRequest.requestId.split(":").at(-1));
       assert.ok(nextSequence > previousSequence, "request sequence remains monotonic across task switches");
+      await ack(12, taskBRequest, false);
+      assert.equal(await value(), "12", "task B authoritative settlement is applied while task A still has an open request");
+      assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "12");
+      assert.equal(await page.locator("#taskDispatchLimitSource").textContent(), "继承全局设置");
       await page.evaluate(message => window.dispatchEvent(new MessageEvent("message", { data: message })),
-        { type: "loopGroupChatChat:dispatchLimitSettled", taskId: current.task.id,
-          requestId: failedSave.requestId, effective: 17, overridden: true });
-      assert.equal(await value(), "10", "late receipt from the previous task is isolated");
-      await ack(10, taskBRequest, false);
+        { type: "loopGroupChatChat:dispatchLimitSettled", taskId: taskA.task.id,
+          requestId: taskARequest.requestId, effective: 18, overridden: true });
+      assert.equal(await value(), "12", "late task A receipt cannot overwrite task B's settled value");
+      assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "12");
+      assert.equal(await page.locator("#taskDispatchLimitSource").textContent(), "继承全局设置");
       await patch(taskA);
       assert.equal(await value(), "17");
       current = taskA;
@@ -205,7 +215,8 @@ async function main() {
         pointerMiddle: midpoint, pointerFinal: dragged, pointerMessages: sentBeforeReload.slice(keyMessages.length), totalMessagesBeforeReload: sentBeforeReload.length,
         checks: ["native keyboard", "pointer drag", "same-value dedup", "incremental roster during drag", "focus/node retention", "unchanged timeline node",
           "intermediate echoes", "stale generation", "simulated failure rollback", "task switch and monotonic request sequence",
-          "old-task receipt isolation", "simulated persisted reload", "280px drawer", "contract loading"] });
+          "task B authoritative settlement with task A pending", "late task A receipt isolation",
+          "simulated persisted reload", "280px drawer", "contract loading"] });
       await page.close();
     }
     assert.deepEqual(errors, []);
