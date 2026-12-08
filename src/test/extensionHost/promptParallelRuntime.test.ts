@@ -8,6 +8,7 @@ import type { TaskRunRecord, TaskRunStatus } from "../../promptRunState";
 import type { SubagentProgressStatus } from "../../subagentProgress";
 import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
+import type { HumanInteractionRequest, HumanInteractionSubmission } from "../../humanInteraction";
 
 installVscodeMock();
 
@@ -288,6 +289,108 @@ test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
   }), createTarget());
   assert.deepEqual(replies, ["[final_answer] done\n"]);
 });
+
+for (const disposition of ["completed", "aborted", "timedOut"] as const) {
+  test(`parallel human interaction preserves target tab, waiting/echo order and run identity when ${disposition}`, { timeout: 5000 }, async () => {
+    const tabId = "tab-human-background";
+    const clarification = "[final_answer] 请选择实现范围？\nA. 当前文件\nB. 整个项目";
+    const prompts: string[] = [];
+    const requests: HumanInteractionRequest[] = [];
+    const cancellations: string[] = [];
+    const thinkingCalls: Parameters<NonNullable<PromptParallelRuntimeDeps["buildThinkingPrompt"]>>[] = [];
+    let notifyRequest!: (request: HumanInteractionRequest) => void;
+    let submit!: (value: HumanInteractionSubmission) => void;
+    const requested = new Promise<HumanInteractionRequest>((resolve) => { notifyRequest = resolve; });
+    const pending = new Promise<HumanInteractionSubmission>((resolve) => { submit = resolve; });
+    const harness = createParallelRuntimeHarness({
+      runCliStream: (_cli, prompt, handlers) => {
+        prompts.push(prompt);
+        setImmediate(() => {
+          // Returning another question after resumption must not open a second form in this run.
+          handlers.onStdout(`${JSON.stringify({ type: "text", part: { type: "text", text: clarification } })}\n`);
+          handlers.onExit(0);
+        });
+        return { kill: () => true };
+      },
+      parseOpenCodeRunOutput: () => ({
+        finalText: clarification, errorText: null, statusText: null, hasStructuredFinalAnswer: true,
+      }),
+      deps: {
+        getGlobalHumanInteractionEnabled: () => true,
+        shouldRequireExplicitFinalAnswerForRun: () => true,
+        requestHumanInteraction: (request) => {
+          requests.push(request);
+          notifyRequest(request);
+          return pending;
+        },
+        cancelHumanInteractionForTab: (tab) => { cancellations.push(tab); },
+        buildThinkingPrompt: (...args) => { thinkingCalls.push(args); return args[2]; },
+      },
+    });
+    const running = harness.host.runPromptParallel(createPromptInput({
+      displayPrompt: "实现范围配置", modelPrompt: "实现范围配置", taskRole: undefined,
+      loopTaskId: undefined, loopSubtaskId: undefined,
+    }), createTarget({ tabId, sessionId: "ses-human-original" }));
+    const request = await requested;
+    assert.equal(request.tabId, tabId);
+    assert.equal(prompts.length, 1);
+    assert.equal(harness.parallelRunsByTabId.has(tabId), true);
+    const originalUser = harness.messages.find((message) => message.role === "user");
+    assert.ok(originalUser);
+    const removed = harness.panelMessages.find((message) => message.type === "removeMessage");
+    assert.ok(removed);
+    assert.equal(removed.tabId, tabId);
+    assert.ok(harness.panelMessages.some((payload) => payload.type === "appendMessage"
+      && (payload.message as ChatMessage)?.id === removed.id));
+    assert.equal(harness.messages.some((message) => message.content === clarification), false);
+    assert.equal(harness.messages.at(-1)?.content, "run.humanInteractionWaiting");
+    assert.equal(harness.messages.filter((message) => message.role === "user").length, 1);
+    assert.equal(harness.taskRuns.length, 0);
+    assert.equal(harness.persistedMessages.length, 0);
+
+    submit({
+      interactionId: request.interactionId, tabId, status: disposition === "aborted" ? "aborted" : "completed",
+      values: { answer_1: "当前文件" }, ...(disposition === "timedOut" ? { timedOut: true } : {}),
+    });
+    await running;
+    const expectedStatus = disposition === "aborted" ? "stopped" : "end";
+    assert.equal(requests.length, 1);
+    assert.equal(prompts.length, disposition === "aborted" ? 1 : 2);
+    assert.equal(harness.messages.find((message) => message.id === originalUser.id), originalUser);
+    const echoIndex = harness.messages.findIndex((message) => message.role === "user" && message.id !== originalUser.id);
+    const echo = harness.messages[echoIndex];
+    assert.ok(echo);
+    assert.equal(echo.merge, false);
+    assert.equal(echo.executionModel, "packyapi/claude-sonnet-5");
+    assert.ok(echoIndex > harness.messages.findIndex((message) => message.content === "run.humanInteractionWaiting"));
+    assert.deepEqual(harness.taskRuns.map((record) => record.status), [expectedStatus]);
+    assert.deepEqual(harness.memoryPersistStatuses, [expectedStatus]);
+    assert.equal(harness.parallelRunsByTabId.has(tabId), false);
+    assert.equal(harness.runStatusEvents.at(-1)?.status, expectedStatus);
+    assert.ok(harness.runStatusEvents.every((event) => event.tabId === tabId));
+    assert.ok(harness.panelMessages.every((payload) => payload.tabId === tabId));
+    const persisted = harness.persistedMessages.at(-1);
+    assert.equal(persisted?.tabId, tabId);
+    assert.equal(persisted?.sessionId, "ses-human-original");
+    assert.ok(persisted?.messages.some((message) => message.id === echo.id));
+    if (disposition === "aborted") {
+      assert.deepEqual(cancellations, [tabId]);
+      assert.equal(echo.content, "用户已拒绝补充信息。");
+      assert.ok(harness.messages.findIndex((message) => message.content === "run.humanInteractionRejected") > echoIndex);
+    } else {
+      assert.deepEqual(cancellations, []);
+      assert.ok(prompts[1]?.includes(echo.content));
+      assert.match(prompts[1] ?? "", /请根据以上补充信息继续完成原始任务。/);
+      const continuation = thinkingCalls.find((args) => args[2].startsWith(echo.content));
+      assert.equal(continuation?.[0], "opencode");
+      assert.equal(continuation?.[1], "medium");
+      assert.deepEqual(continuation?.[3], {
+        includePrefix: false, includeSuffix: false, includeFinalAnswerInstruction: true, includeHumanInteractionInstruction: true,
+      });
+      assert.ok(harness.messages.findIndex((message) => message.content === clarification) > echoIndex);
+    }
+  });
+}
 
 test("parallel runtime propagates the original ENOENT error for task-level automatic repair", async () => {
   const failure = Object.assign(new Error("spawn opencode ENOENT"), { code: "ENOENT" });

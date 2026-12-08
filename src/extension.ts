@@ -3147,7 +3147,15 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   normalizeSupplementalRequirement: normalizeLoopSupplementalRequirement,
   appendSupplementalRequirement: appendLoopSupplementalRequirement,
   appendSupplementalRequirementToCommunication: appendLoopSupplementalRequirementToCommunication,
-  readTaskRecord: (taskId) => readLoopTaskRecord(taskId, { skipLegacyMigration: true }),
+  readTaskRecord: (taskId, binding) => {
+    if (binding) {
+      if (binding.taskId !== taskId || binding.workspaceKey !== activeWorkspaceKey) return null;
+      // The restored editor already has an exact persisted source. Seed the ordinary
+      // runtime lookup through its identity gate before any main-tab activation.
+      return readKnownOrdinaryLoopTaskRecord(taskId, binding);
+    }
+    return readLoopTaskRecord(taskId, { skipLegacyMigration: true });
+  },
   readDisplaySnapshot: (taskId, binding) => {
     const mainTab = binding ? undefined : ensureConversationTabs().tabs.find(tab =>
       !tab.loopSubtaskId && !tab.loopReview && (tab.loopTaskId === taskId || tab.pendingLoopMainTaskId === taskId));

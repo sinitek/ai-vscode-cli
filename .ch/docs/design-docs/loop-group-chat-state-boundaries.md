@@ -63,6 +63,10 @@ Loop 与 Loop+ 共用群聊的 780px 窄屏断点：标题栏下方只保留聊�
 
 VS Code 重载窗口或退出后重新打开同一工作区时，`WebviewPanelSerializer` 接管原群聊编辑器。加载页和内容页都将完整任务 ID、工作区及 CLI 会话定位信息合并到页面状态。宿主重新读取任务，核对工作区和任务 ID 后登记面板。普通任务冷读取可用原会话或待分配记录定位，已提交的存储迁移优先。恢复与任务标签打开共用消息监听、加载和销毁流程，每个任务只登记一个面板。
 
+经典 Loop 和 Loop+ 从恢复面板执行操作时，将持久化 binding 传给 `readKnownOrdinaryLoopTaskRecord` 的权威读取入口；该读取经过身份目录写入门禁并恢复运行时位置缓存，无需先激活主任务 Tab 或枚举其它任务。显示快照不作为执行许可。继续请求即使遇到权威记录不可读，也进入协调器的错误提示和 `continueTaskSettled` 收尾路径，不在消息路由前静默丢弃。恢复后任务 Tab 再打开群聊会激活并刷新已登记的原面板。若任务 Tab 先创建了临时面板，迟到的 serializer 优先保留原编辑器，释放临时面板的加载等待并使旧消息和异步结果失效；多个恢复副本只保留第一个恢复面板。
+
+经典 Loop 的完整重启模拟入口为 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`。它复用隔离 Extension Development Host 和本地 stdio CLI 替身，检查原会话续跑、重复请求、原群聊复用、页面及插件错误和自然退出。临时目录默认位于 `~/work/tmp/YYYYMMDD/`；源码入口的证据可在该目录内的独立副本运行，避免向仓库写入中间产物。
+
 页面缺少任务绑定时，用户点「选择任务」，在当前工作区核对完整任务 ID 后选择，即使只有一个候选也要确认。已有有效绑定但任务暂不可读时，「重试原任务」只按原完整任务 ID 重读。页面恢复后，用户点「继续执行」才会续跑。
 
 macOS 上执行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=group-continue-reload --scenario=group-continue-restart` 可验证窗口重载与完整重启。场景在隔离用户目录内打开合成 Loop+ 群聊，选中另一条对话，重启后从原群聊继续，并核对主任务标签、会话和群聊编辑器。主标签记录丢失和运行中强制终止 VS Code 的验证见[群聊崩溃恢复验收记录](../exec-plans/completed/2026-11/2026-11-28-bugfix-group-chat-crash-recovery.md)。

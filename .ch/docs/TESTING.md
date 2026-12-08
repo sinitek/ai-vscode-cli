@@ -26,6 +26,8 @@
 - 普通 Loop+ 定向检查（先构建）：`node scripts/loop_plus_protocol_regression_smoke.cjs --fixture-only` 验证派发及续跑协议；`node --test scripts/loop_plus_continue_refresh_smoke.cjs` 使用 Playwright/Chromium 验证群聊刷新、续跑按钮和宽窄屏状态标签。这两项都是合成输入；后者渲染真实生成的 HTML，但不启动扩展宿主。macOS 的隔离真实扩展宿主入口用同一协议脚本显式指定 `--scenario=group-continue-restart` 或 `--scenario=group-continue-crash`，模型仍由本地替身提供。
 - Loop+ 双模型真实门禁：`npm run build && node scripts/verify_loop_model_routing.js --live`。该命令使用真实 Codex runner 调用 `gpt-6.1-sol` / high 与 `gpt-6.1-terra` / low，会产生模型费用，使用系统临时工作区和隔离任务存储；只有完整派发、子任务执行、验收收口、session 参数及产物都通过才成功。429 等上游错误必须保持失败，不能用参数正确替代完整真实验收；此脚本不发布扩展。
 
+经典 Loop 群聊完整重启入口：`node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`。与 Loop+ 的 `group-continue-restart` 复用隔离真实 Extension Development Host、本地 DSH stdio 替身、原生会话等待、重复请求和原群聊复用断言；首轮与末轮应用均须正常退出，强制清理不能计作通过。夹具运行根默认位于 `~/work/tmp/YYYYMMDD/`；CLI 入口会在运行副本内写证据，应从该日期目录下的独立源码/构建副本运行。亦可直接调用 `runGroupContinueHost` 并传入绝对 `evidenceDir`。Windows/Linux 原生与真实模型不在此 macOS 证据范围。
+
 ## 最近一次 Loop+/Codex 原生源码验证
 
 2026-11-17 Round 17：显式依赖及补充四项验收实现、局部夹具和约定 macOS 源码范围已通过主审，见[唯一归档 feature 计划](exec-plans/completed/2026-11/2026-11-17-feature-loop-plus-explicit-dependencies.md#最终-macos-原生证据及边界)。在实际仓库一次执行 `python3 verify_mac.py --report <全新临时目录>/verification.json`，默认三轮、退出 0；标准 build 成功，75 文件 1350/1350，无失败/取消/跳过/TODO，五项存储/交接/完成门禁均实际列入。三轮 pool 与公共 runner 的交接、原进程退出、stdio 关闭、临时目录清理和监督收尾全部通过。环境为 macOS 15.6.1 arm64、Node 24.22.2、npm 11.19.1、默认 PATH Codex 0.167.2；未减少轮数、换 CLI、预热构建或调用付费模型。局部冻结批次夹具显式 `subtaskRoundLimit=100`，生产默认 200 不变；隔离真实 TypeScript 编译及精确定向 1 项通过。

@@ -539,6 +539,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
   };
   const openingPanels = new WeakMap<LoopGroupChatPanel, Promise<void>>();
+  const restoredPanels = new WeakSet<LoopGroupChatPanel>();
   const refreshAfterOpening = new WeakSet<LoopGroupChatPanel>();
   const askThreads = new Map<string, LoopAskThread>();
   const askRuns = new Map<string, {
@@ -718,8 +719,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       const snapshot = deps.readDisplaySnapshot?.(normalizedTaskId, binding);
       const hasSnapshot = snapshot?.id === normalizedTaskId && (!binding || snapshot.workspaceKey === binding.workspaceKey);
       logContinue("loop-group-chat-continue-rejected", { taskId: normalizedTaskId, requestId: options.requestId, reason: hasSnapshot ? "task_record_unavailable" : "task_missing" });
-      deps.showWarningMessage(hasSnapshot ? "群聊显示的是已保存的进度。暂时无法确认任务归属，请稍后再点“继续执行”。"
-        : deps.t("loopGroupChatChat.taskMissing", { taskId: normalizedTaskId }));
+      const issue = deps.groupChatRecovery?.readIssue?.(normalizedTaskId);
+      deps.showWarningMessage(hasSnapshot
+        ? `群聊显示的是已保存的进度。暂时无法确认任务归属，请稍后再点“继续执行”。${issue ?? ""}`
+        : issue ? `暂时无法读取原任务。${issue}` : deps.t("loopGroupChatChat.taskMissing", { taskId: normalizedTaskId }));
       return;
     }
     logContinue("loop-group-chat-continue-evaluated", {
@@ -1553,6 +1556,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       || sourcePanel.binding?.taskId !== taskId)) return;
     if (sourcePanel && message.type !== "loopGroupChatChat:refresh" && message.type !== "loopGroupChatChat:openCommunicationFile"
       && message.type !== "loopGroupChatChat:setDispatchLimit"
+      // Continue owns its read failure feedback and request settlement. Dropping it
+      // here leaves the restored page permanently waiting for an acknowledgement.
+      && message.type !== "loopGroupChatChat:continueTask"
       && !deps.readTaskRecord(taskId, sourcePanel?.binding)) return;
     const type = message.type;
     if (!Object.prototype.hasOwnProperty.call(commands, type)) return;
@@ -1841,11 +1847,20 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   const present = async (task: LoopTaskRecord, focus: boolean, restoredPanel?: vscode.WebviewPanel): Promise<void> => {
     let panel = deps.panelsByTaskId.get(task.id);
     if (panel && restoredPanel) {
-      const wasActive = restoredPanel.active;
-      restoredPanel.dispose();
-      if (!wasActive) return;
-      restoredPanel = undefined;
-      focus = true;
+      if (restoredPanels.has(panel)) {
+        const wasActive = restoredPanel.active;
+        restoredPanel.dispose();
+        if (!wasActive) return;
+        restoredPanel = undefined;
+        focus = true;
+      } else {
+        // A main-tab open may beat VS Code's lazy serializer. The persisted
+        // editor wins; disposing the temporary panel releases its loading wait
+        // and invalidates its in-flight callbacks through panelsByTaskId.
+        deps.panelsByTaskId.delete(task.id);
+        panel.dispose();
+        panel = undefined;
+      }
     }
     if (!panel) {
       const taskId = task.id;
@@ -1900,6 +1915,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
           }
         },
       }, { workspaceKey: task.workspaceKey, taskId, cli: task.cli, sessionId: task.sessionId ?? null });
+      if (restoredPanel) restoredPanels.add(panel);
       deps.panelsByTaskId.set(task.id, panel);
     }
     const targetPanel = panel;

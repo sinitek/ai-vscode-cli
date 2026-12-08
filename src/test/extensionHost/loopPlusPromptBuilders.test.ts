@@ -2,6 +2,7 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import { spawnSync } from "node:child_process";
 import { helperContextFromPrompt } from "../loopPlusDecisionHelperFixture";
+import * as promptReviews from "../../extensionHost/loopPlusPromptReviewContext";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -523,6 +524,84 @@ function mainContext(overrides: Partial<LoopPlusMainPromptContext> = {}): LoopPl
     ...overrides,
   };
 }
+
+test("review projection preserves normalized positions, missing and duplicate ids, and current-review precedence", () => {
+  const current = review("event-a", "current");
+  const second = review("event-b", "second");
+  const firstQueued = review("event-b", "first-queued");
+  const late = review("event-late", "late");
+  const context = mainContext({
+    currentEventId: " event-legacy ",
+    acceptanceEventIds: [null, " ", "missing", " event-b ", "event-a", "event-a", 7] as unknown as string[],
+    reportEventIds: [null, " ", " report-a ", "report-a", 7] as unknown as string[],
+    view: view({ currentReview: current, reviewQueue: [review("event-a", "shadow"), firstQueued, second, late] }),
+  });
+  const before = JSON.stringify(context);
+  Object.freeze(context.acceptanceEventIds);
+  Object.freeze(context.reportEventIds);
+  Object.freeze(context.view.reviewQueue);
+  const projection = promptReviews.buildLoopPlusPromptReviewContext(context);
+  assert.deepEqual(projection.batchIds, ["missing", "event-b", "event-a", "event-a"]);
+  assert.deepEqual(projection.reportEventIds, [" report-a ", "report-a"]);
+  assert.deepEqual(projection.frozen, [
+    { item: firstQueued, batchIndex: 1 }, { item: current, batchIndex: 2 }, { item: current, batchIndex: 3 },
+  ]);
+  assert.deepEqual(promptReviews.laterLoopPlusPromptReviews(context.view, projection), [late]);
+  const helper = buildLoopPlusDecisionHelperPromptContext(context);
+  assert.deepEqual(helper.statuses, ["blocked", "clarify"]);
+  assert.deepEqual(helper.reviews.map(item => item.subtaskId), ["first-queued", "current", "current"]);
+  assert.deepEqual(helper.reportEventIds, [" report-a ", "report-a"]);
+  assert.equal(JSON.stringify(context), before);
+});
+
+test("report-only, explicit empty and legacy batches remain distinct across fresh helper calls", () => {
+  const current = review("event-a", "current");
+  const context = mainContext({ currentEventId: " event-a ", view: view({ currentReview: current }) });
+  for (const overrides of [{}, { acceptanceEventIds: [] }, { reportOnly: true, acceptanceEventIds: ["event-a"] }]) {
+    const input = { ...context, ...overrides };
+    const expected = overrides.acceptanceEventIds || overrides.reportOnly ? [] : ["event-a"];
+    assert.deepEqual(promptReviews.buildLoopPlusPromptReviewContext(input).batchIds, expected);
+    assert.deepEqual(buildLoopPlusDecisionHelperPromptContext(input).reviews.map(item => item.eventId), expected);
+  }
+  assert.deepEqual(buildLoopPlusDecisionHelperPromptContext({ ...context, currentEventId: " " }).reviews, []);
+  assert.deepEqual(buildLoopPlusDecisionHelperPromptContext({ ...context, currentEventId: null }).reviews, []);
+  const original = buildLoopPlusDecisionHelperPromptContext(context);
+  context.view.currentReview = { ...current, subtaskId: "replacement", outcome: "unconfirmed" };
+  const refreshed = buildLoopPlusDecisionHelperPromptContext(context);
+  assert.equal(original.reviews[0].subtaskId, "current");
+  assert.equal(refreshed.reviews[0].subtaskId, "replacement");
+  assert.equal(refreshed.reviews[0].outcome, "unconfirmed");
+});
+
+test("each main prompt builds the frozen projection once; standalone helper never derives later reviews", t => {
+  const root = path.resolve(__dirname, "../../..");
+  t.after(() => { configurePromptRuleIndex(root, "full"); });
+  const projection = t.mock.method(promptReviews, "buildLoopPlusPromptReviewContext");
+  const later = t.mock.method(promptReviews, "laterLoopPlusPromptReviews");
+  const current = review("event-a", "current");
+  const context = mainContext({
+    currentEventId: current.eventId, view: view({ currentReview: current }),
+    verifiedCloneReviewEvidence: [{ eventId: current.eventId, attemptId: current.attemptId,
+      recommendation: "pass", checks: [], sources: [] }],
+  });
+  for (const delivery of ["full", "indexed", "inline"] as const) {
+    configurePromptRuleIndex(root, delivery);
+    for (const overrides of [{}, { reportOnly: true }, { allowParallelReview: true }, { acceptanceEventIds: [] }]) {
+      for (const decisionHelperScriptPath of [null, path.join(root, "dist/loopPlusDecisionHelper.js")]) {
+        const input = { ...context, ...overrides, decisionHelperScriptPath };
+        const calls = projection.mock.callCount();
+        const queueCalls = later.mock.callCount();
+        const prompt = buildLoopPlusMainModelPrompt(input);
+        assert.equal(projection.mock.callCount(), calls + 1);
+        assert.equal(later.mock.callCount(), queueCalls + (input.reportOnly && delivery !== "full" ? 0 : 1));
+        const laterCalls = later.mock.callCount();
+        assert.deepEqual(helperContextFromPrompt(prompt), buildLoopPlusDecisionHelperPromptContext(input));
+        assert.equal(projection.mock.callCount(), calls + 2);
+        assert.equal(later.mock.callCount(), laterCalls);
+      }
+    }
+  }
+});
 
 test("report-only handoff and outstanding repair prompt remain explicit and scoped", () => {
   const reportPrompt = buildLoopPlusMainModelPrompt(mainContext({

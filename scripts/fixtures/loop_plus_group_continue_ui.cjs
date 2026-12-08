@@ -455,7 +455,7 @@ function handle(message) {
   if (method === "session/prompt") {
     if (!sessionId || message.params.sessionId !== sessionId) throw new Error("prompt targeted an unopened session");
     const text = promptText(message.params);
-    const decision = text.includes("You are the Loop+") || text.includes("上一次决策被拒绝") || text.includes("Loop+ 继续执行");
+    const decision = text.includes("You are the Loop+") || text.includes("上一次决策被拒绝") || text.includes("Loop+ 继续执行") || text.includes("经典 Loop 主任务");
     if (text.includes(marker) || (decision && fs.existsSync(path.join(root, "await-watchdog")))) {
       if (fs.existsSync(releaseFile)) {
         publish("continue", "echo");
@@ -539,7 +539,7 @@ exports.run = async () => {
     const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => ({
       label: tab.label, isActive: tab.isActive,
     })));
-    const latest = { at: Date.now(), tabs, count: tabs.length, groupChat: tabs.filter((tab) => String(tab.label || "").startsWith("Loop+ 群聊")) };
+    const latest = { at: Date.now(), tabs, count: tabs.length, groupChat: tabs.filter((tab) => /^Loop\\+? 群聊/.test(String(tab.label || ""))) };
     fs.writeFileSync(path.join(root, "workbench-focus.json"), JSON.stringify({ latest }, null, 2));
   };
   writeFocus();
@@ -890,13 +890,13 @@ function pageErrors(session) {
   return details;
 }
 
-async function prepareComposer(evaluate) {
+async function prepareComposer(evaluate, classicLoop = false) {
   return evaluate(`(() => {
     const cli = document.querySelector("#currentCli");
     if (cli && cli.value !== "dsh") { cli.value = "dsh"; cli.dispatchEvent(new Event("change", { bubbles: true })); }
     const mode = document.querySelector("#interactiveModeSelect");
     if (!mode) return { missingMode: true, cli: cli ? cli.value : null };
-    mode.value = "loop_plus";
+    mode.value = ${JSON.stringify(classicLoop ? "loop" : "loop_plus")};
     mode.dispatchEvent(new Event("change", { bubbles: true }));
     const fullstack = document.querySelector("#loopPlusFullstackToggle");
     if (fullstack && !fullstack.checked) { fullstack.click(); }
@@ -945,7 +945,7 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake, evidenceDir }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake, evidenceDir, classicLoop = false }) {
   const readyDeadline = Date.now() + 70000;
   while (Date.now() < readyDeadline && !fs.existsSync(path.join(root, "host-ready.json"))) {
     if (report.exit) throw new Error(`VS Code exited before ready: ${JSON.stringify(report.exit)}`);
@@ -970,13 +970,13 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     const panel = await waitForTarget(port, (item) => item.type === "iframe" && item.url.includes("purpose=webviewView") && item.url.includes(extensionId), 30000);
     const panelEvaluate = await bindFrame(browser, await attach(browser, panel));
     await waitUntil(async () => (await panelEvaluate("document.querySelectorAll('.conversation-tab').length")) > 0, "conversation tabs", 30000);
-    report.composer = await prepareComposer(panelEvaluate);
+    report.composer = await prepareComposer(panelEvaluate, classicLoop);
     await pause(300);
     report.sentPrompt = await panelEvaluate(`(() => {
       const input = document.querySelector("#promptInput");
       input.focus();
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
-      setter.call(input, ${JSON.stringify(ROOT_PROMPT)});
+      setter.call(input, ${JSON.stringify(classicLoop ? ROOT_PROMPT.replace("Loop+", "Loop") : ROOT_PROMPT)});
       input.dispatchEvent(new Event("input", { bubbles: true }));
       const sent = input.value;
       document.querySelector("#sendPrompt")?.click();
@@ -984,10 +984,10 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     })()`);
     report.acceptancePlan = await confirmAcceptancePlan(panelEvaluate);
     const task = await waitUntil(async () => {
-      const found = listTasks(home).find((item) => item.schedulingMode === "event_driven" && item.rootPrompt.includes("合成可继续"));
+      const found = listTasks(home).find((item) => (classicLoop ? item.schedulingMode !== "event_driven" : item.schedulingMode === "event_driven") && item.rootPrompt.includes("合成可继续"));
       if (automaticWake && (!found?.sessionId || !readFixtureLedger(root).setupSessions.includes(found.sessionId))) return null;
       return found || null;
-    }, "synthetic Loop+ task", 30000);
+    }, classicLoop ? "synthetic classic Loop task" : "synthetic Loop+ task", 30000);
     report.task = task;
     let groupSession, groupEvaluate, groupTargetId;
     if (!automaticWake) {
@@ -1016,7 +1016,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       }))()`);
       assert.equal(report.beforeContinue.hasContinue, false);
     }
-    if (restoreEditor && (!relaunch || dropMainTab || crashApplication)) {
+    if (restoreEditor) {
       await waitUntil(() => readFixtureLedger(root).setupSessions?.length, "original main CLI session", 20000);
     }
     if (crashApplication) {
@@ -1347,7 +1347,7 @@ async function cleanupLaunch(child, report) {
     return;
   }
   const launchPid = child.pid;
-  const deadline = Date.now() + 20000;
+  const deadline = Date.now() + 60000;
   while (!report.exit && Date.now() < deadline) await pause(200);
   if (report.blockSignal) {
     report.cleanup = { result: "retained", reason: "identity changed; no signal", signaled: false, retain: true };
@@ -1468,7 +1468,10 @@ async function runGroupContinueHost(options) {
   const code = vscodeExecutable();
   assert.ok(fs.existsSync(code), `未找到 VS Code：${code}`);
   runRound747SyntheticChecks();
-  const root = fs.mkdtempSync(path.join("/tmp", "lp747gc-"));
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()).replaceAll("-", "");
+  const temporaryRoot = options.temporaryRoot || path.join(os.homedir(), "work", "tmp", date);
+  fs.mkdirSync(temporaryRoot, { recursive: true });
+  const root = fs.mkdtempSync(path.join(temporaryRoot, "gc-"));
   const candidate = path.join(root, "candidate");
   const fingerprint = copyCandidateExtension(product, candidate);
   const manifest = JSON.parse(fs.readFileSync(path.join(candidate, "package.json"), "utf8"));
@@ -1601,7 +1604,7 @@ async function runGroupContinueHost(options) {
       assert.ok(owned.some((row) => row.pid === hostPid && row.pgid === child.pid));
       assert.equal(child.kill("SIGKILL"), true);
     }
-    const exit = await waitUntil(() => report.exit, "first VS Code process to exit", 30000);
+    const exit = await waitUntil(() => report.exit, "first VS Code process to exit", 60000);
     const firstLaunch = { pid: child.pid, exit };
     report.firstLaunch = firstLaunch;
     if (options.crashApplication) {
@@ -1620,7 +1623,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake, evidenceDir: options.evidenceDir });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop });
     report.ok = true;
   } catch (error) {
     report.ok = false;

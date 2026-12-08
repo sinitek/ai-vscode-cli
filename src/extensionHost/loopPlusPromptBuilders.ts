@@ -40,6 +40,7 @@ import { deriveLoopPlusDecisionContract, type LoopPlusDecisionContract } from ".
 import type { LoopPlusDecisionHelperContext } from "../loopPlusDecisionHelper";
 import { LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION, LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION, requiresLoopPlusRepairAnalysis, requiresLoopPlusRepairSplit, type LoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
 import { activePromptRuleDelivery, renderPromptRuleIndex } from "../promptRuleIndex";
+import { buildLoopPlusPromptReviewContext, laterLoopPlusPromptReviews, type LoopPlusPromptReviewContext } from "./loopPlusPromptReviewContext";
 
 export type LoopPlusVerifiedCloneReviewEvidence = Pick<CloneReviewReceipt, "eventId" | "attemptId" | "checks"> & {
   readonly recommendation: CloneReviewReceipt["verdict"];
@@ -132,48 +133,12 @@ function formatReviewIdentity(item: LoopPlusReviewItem): string {
   return `eventId=${item.eventId} subtask=${item.subtaskId} attempt=${item.attemptId} outcome=${item.outcome}`;
 }
 
-function liveReviewEventId(currentEventId: string | null): string | null {
-  if (typeof currentEventId !== "string") {
-    return null;
-  }
-  const trimmed = currentEventId.trim();
-  return trimmed ? trimmed : null;
-}
-
-function acceptanceEventIds(context: LoopPlusMainPromptContext): string[] {
-  if (context.reportOnly) return [];
-  if (context.acceptanceEventIds) {
-    return context.acceptanceEventIds
-      .filter((item): item is string => typeof item === "string")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-  }
-  const single = liveReviewEventId(context.currentEventId);
-  return single ? [single] : [];
-}
-
-function frozenMappedReviews(
-  context: LoopPlusMainPromptContext,
-  batchIds: readonly string[],
-): Array<{ item: LoopPlusReviewItem; batchIndex: number }> {
-  const byEventId = new Map<string, LoopPlusReviewItem>();
-  for (const item of [context.view.currentReview, ...context.view.reviewQueue]) {
-    if (item && !byEventId.has(item.eventId)) byEventId.set(item.eventId, item);
-  }
-  const frozen: Array<{ item: LoopPlusReviewItem; batchIndex: number }> = [];
-  batchIds.forEach((eventId, batchIndex) => {
-    const item = byEventId.get(eventId);
-    if (item) frozen.push({ item, batchIndex });
-  });
-  return frozen;
-}
-
-function cloneReviewEvidenceLines(context: LoopPlusMainPromptContext, batchIds: readonly string[]): string[] {
+function cloneReviewEvidenceLines(context: LoopPlusMainPromptContext, review: LoopPlusPromptReviewContext): string[] {
+  const { batchIds, frozen } = review;
   if (context.reportOnly || !context.verifiedCloneReviewEvidence?.length
     || batchIds.length === 0 || batchIds.length > CLONE_REVIEW_EVENT_MAX
     || new Set(batchIds).size !== batchIds.length) return [];
 
-  const frozen = frozenMappedReviews(context, batchIds);
   const attempts = new Map(frozen.map(({ item }) => [item.eventId, item.attemptId]));
   const unique = new Map<string, LoopPlusVerifiedCloneReviewEvidence | null>();
   for (const evidence of context.verifiedCloneReviewEvidence) {
@@ -197,20 +162,27 @@ function cloneReviewEvidenceLines(context: LoopPlusMainPromptContext, batchIds: 
 export function buildLoopPlusDecisionHelperPromptContext(
   context: LoopPlusMainPromptContext,
 ): LoopPlusDecisionHelperContext {
+  const review = buildLoopPlusPromptReviewContext(context);
+  const contract = decisionContractForPrompt(context, review.batchIds, review.reportEventIds);
+  return decisionHelperContextForPrompt(context, review, contract);
+}
+
+function decisionHelperContextForPrompt(
+  context: LoopPlusMainPromptContext,
+  review: LoopPlusPromptReviewContext,
+  contract: LoopPlusDecisionContract,
+): LoopPlusDecisionHelperContext {
   const subtaskMax = resolveLoopRuntimeDecisionSubtaskMax(context.subtaskMax);
-  const batchIds = acceptanceEventIds(context);
-  const reportEventIds = context.reportEventIds?.filter((id) => typeof id === "string" && id.trim()) ?? [];
-  const contract = decisionContractForPrompt(context, batchIds, reportEventIds);
   return {
     v: 1,
     statuses: [...contract.statuses],
-    reviews: frozenMappedReviews(context, batchIds).map(({ item }) => ({
+    reviews: review.frozen.map(({ item }) => ({
       eventId: item.eventId,
       subtaskId: item.subtaskId,
       outcome: item.outcome,
     })),
     reviewHistory: context.reviewHistory ?? [],
-    reportEventIds: [...reportEventIds],
+    reportEventIds: [...review.reportEventIds],
     subtaskMax,
     acceptancePlanKeys: listLoopPlusAcceptancePlanFeedbackItems(context.acceptancePlan).map((item) => item.key),
     allowDirectCompletion: context.allowDirectCompletion === true,
@@ -240,10 +212,8 @@ function decisionContractForPrompt(
 }
 
 function failedFrozenReviewLinkageLines(
-  context: LoopPlusMainPromptContext,
-  batchIds: readonly string[],
+  { frozen }: LoopPlusPromptReviewContext,
 ): string[] {
-  const frozen = frozenMappedReviews(context, batchIds);
   if (frozen.length === 0) return [];
   const lines = [
     `Frozen review mapping, in order: ${JSON.stringify(frozen.map(({ item }) => ({ eventId: item.eventId, subtaskId: item.subtaskId, outcome: item.outcome })))}`,
@@ -596,13 +566,13 @@ const LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION = [
   "每个 attempt 仅对其最新派发/reprompt 明确冻结的本地范围负责。验收不要把其它 owner 的根需求算作当前 attempt 漏项；也不要降低本地验收标准。最终整体验收另行逐项确认所有根需求和补充需求均有 owner、交付及验证证据。",
 ].join("\n");
 
-function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext, hasCloneEvidence: boolean): string | null {
+function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDecisionHelperContext, hasCloneEvidence: boolean, review: LoopPlusPromptReviewContext): string | null {
   const role = "Loop+ 主审";
   if (context.reportOnly) {
     const index = renderPromptRuleIndex(`${role} · 纯报告`, [], ["loop-plus/report"], context.inlineRules);
     return index && [index, "只读本轮 FIFO 前缀中各 attempt 的报告，评估对剩余工作的影响。即使无运行项也仅返回 wait 和原序全部 reportEventIds。回执只表示已读。原冻结验收批次保留到后续决策。"].join("\n");
   }
-  const batch = frozenMappedReviews(context, acceptanceEventIds(context));
+  const batch = review.frozen;
   const reviewing = helper.reviews.length > 0;
   const canDispatch = helper.statuses.includes("dispatch");
   const canComplete = helper.statuses.includes("completed");
@@ -664,29 +634,25 @@ export function buildLoopPlusIdleSupplement(interrupted: readonly { subtaskId: s
 }
 
 export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext): string {
-  const helperContext = buildLoopPlusDecisionHelperPromptContext(context);
+  const review = buildLoopPlusPromptReviewContext(context);
+  const { batchIds, frozen } = review;
+  const decisionContract = decisionContractForPrompt(context, batchIds, review.reportEventIds);
+  const helperContext = decisionHelperContextForPrompt(context, review, decisionContract);
   const subtaskMax = helperContext.subtaskMax;
   const parallelCapacity = Math.min(subtaskMax, context.maxConcurrency);
-  const availableSlots = Math.max(0, context.maxConcurrency - context.view.running.length);
-  const batchIds = acceptanceEventIds(context);
-  const frozen = frozenMappedReviews(context, batchIds);
-  const frozenIds = new Set(batchIds);
-  const queue = [context.view.currentReview, ...context.view.reviewQueue]
-    .filter((item): item is LoopPlusReviewItem => item !== null && !frozenIds.has(item.eventId));
+  const availableSlots = decisionContract.availableSlots;
+  // Some paths (notably indexed report-only) never display the later queue.
+  let laterReviews: readonly LoopPlusReviewItem[] | undefined;
+  const queue = () => laterReviews ??= laterLoopPlusPromptReviews(context.view, review);
   const settled = context.parallelReviewResults?.length ? [
     "并行验收已完成，个人验收报告与结论已保存。直接采用下列结果，仅处理本轮剩余工作。",
     JSON.stringify(context.parallelReviewResults),
   ] : [];
-  const cloneEvidence = cloneReviewEvidenceLines(context, batchIds);
+  const cloneEvidence = cloneReviewEvidenceLines(context, review);
   const hasCloneEvidence = cloneEvidence.length > 0;
   const reviewBatchMax = Math.max(LOOP_PLUS_ACCEPTANCE_BATCH_MAX, batchIds.length);
   const reportIds = helperContext.reportEventIds;
   const pendingUserMessages = context.pendingUserMessages ?? [];
-  const decisionContract: LoopPlusDecisionContract = {
-    statuses: helperContext.statuses,
-    availableSlots,
-    completionEligible: helperContext.statuses.includes("completed"),
-  };
   const liveEventId = batchIds[0];
   const requirements = context.supplementalRequirements.length > 0
     ? context.supplementalRequirements.map((item, index) => `${index + 1}. ${item}`).join("\n")
@@ -705,9 +671,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
   const pending = context.view.pending.length > 0
     ? context.view.pending.map(formatExecution).join("\n")
     : "(none)";
-  const queued = queue.length > 0
-    ? queue.map(item => `- ${formatReviewIdentity(item)}`).join("\n")
-    : "(none)";
+  const queued = () => queue().map(item => `- ${formatReviewIdentity(item)}`).join("\n") || "(none)";
   const blockers = context.view.blockers.length > 0 ? context.view.blockers.join(", ") : "(none)";
   const requireAcceptedDependencies = context.requireAcceptedDependencies ?? false;
   const batchText = batchIds.length > 0
@@ -733,7 +697,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
       LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
       ...settled,
-      `本轮只审 ${batchIds.length} 项，后续待审 ${queue.length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
+      `本轮只审 ${batchIds.length} 项，后续待审 ${queue().length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
       `本轮新消息（按序）\n${pendingUserText}`,
       `本轮先启动原生 fork 验收，单项交付也使用验收标签。选择 parallel_review，按原序回填冻结事件 ID，并根据实际工作量填写 progressEstimate（delivered、implementation、verification、rework）。宿主会打开 reviewer 标签并核验回执。${LOOP_PROGRESS_ESTIMATE_INSTRUCTION}`,
       "若用户明确撤销本批全部交付，可用 accept 逐项提交 cancelled 及依据。真实阻塞或需要用户决定时可用 blocked 或 clarify。",
@@ -744,7 +708,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
         Math.min(4, parallelCapacity, availableSlots), context.acceptancePlan, reportIds)] : []),
     ].join("\n");
   }
-  const indexed = indexedMainRules(context, helperContext, hasCloneEvidence);
+  const indexed = indexedMainRules(context, helperContext, hasCloneEvidence, review);
   if (indexed) {
     const helperPath = readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath);
     const includeShapes = !helperPath || context.inlineRules || activePromptRuleDelivery() === "inline";
@@ -763,7 +727,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
         `本轮新消息（按序）\n${pendingUserText}\n当前进度 ${context.progressPercent ?? 0}%`,
         `阶段 ${context.view.phase}；宿主阻止完成的原因 ${blockers}`,
         ...(context.parallelReviewFailure ? [context.parallelReviewFailure] : []),
-        `running:\n${running}\npending:\n${pending}\n后续待审 ${queue.length} 项（仅供调度）：\n${queued}`,
+        `running:\n${running}\npending:\n${pending}\n后续待审 ${queue().length} 项（仅供调度）：\n${queued()}`,
         `并发上限 ${context.maxConcurrency}；可用槽位 ${availableSlots}；单次派发上限 ${subtaskMax}`,
         ...(context.view.dependencyBlocks?.length ? [`依赖阻塞 ${JSON.stringify(context.view.dependencyBlocks)}`] : []),
         ...(context.requiredRepairIds?.length ? [`宿主正在自动履行返工义务 ${JSON.stringify(context.requiredRepairIds)}；不要重复派发或控制这些子任务。`] : []),
@@ -852,9 +816,9 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     `Maximum acceptance batch size: ${reviewBatchMax}`,
     "Acceptance batch, frozen host-selected order. Confirm this whole list in this decision:",
     batchText,
-    `Review queue count: ${queue.length}`,
+    `Review queue count: ${queue().length}`,
     "Later review events (scheduling only):",
-    queued,
+    queued(),
     `Still running count: ${executing.length}`,
     `Scheduler concurrency limit: ${context.maxConcurrency}`,
     `Available concurrency slots in this snapshot: ${availableSlots}`,
@@ -947,7 +911,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     "- Repairs for the failures in this review batch are host-created, same-id attempts that read only their own individual review report and continue the compatible original session. Do not include them in subtasks, reviews[*].subtaskIds, or independentSubtaskIds.",
     "- independentSubtaskIds do not inherit a failed event's session. Omit continueFromSubtaskId for genuinely independent work; only set it when deliberately continuing a different compatible earlier subtask. Independent delivery can run alongside a repair while real write conflicts and per-session serialization remain enforced.",
     "- Unless the delivery is no longer needed and explicitly cancelled with a reason, an attempt whose outcome is failed or stopped is an acceptance failure. Mark that review failed and explain why. The host also records it failed.",
-    ...(frozenMappedReviews(context, acceptanceEventIds(context)).some(({ item }) => item.outcome === "unconfirmed")
+    ...(frozen.some(({ item }) => item.outcome === "unconfirmed")
       ? ["- For an unconfirmed outcome, inspect the existing report and artifacts. Pass the review if the evidence supports it; otherwise continue the unfinished work under the original subtask ID."] : []),
     "- When the acceptance batch has one event, copy it into reviewEventId and do not send reviewEventIds.",
     "- When the acceptance batch has more than one event, copy every id in order into reviewEventIds and do not send reviewEventId. A missing, extra, or reordered id is rejected.",
@@ -974,7 +938,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     "- estimatedRemainingRounds is optional compatibility only, an integer from 0 through 100. It is not required and is not a round gate.",
     "- There is no cumulative per-parent subtask dispatch limit. Each dispatch remains subject to the configured per-decision dispatch limit and currently available concurrency slots.",
     "- A continuing decision may optionally include nextStepPlan with an objective and optional acceptanceCriteria for meaningful remaining work you want handled in a later main decision. You decide whether a plan is useful; do not duplicate the current decision, task snapshot, or completed work. Omit it when no distinct follow-up is useful. Do not include nextStepPlan with clarify, blocked, or completed. A plan never confirms acceptance, creates subtasks, or bypasses any host gate.",
-    ...failedFrozenReviewLinkageLines(context, batchIds),
+    ...failedFrozenReviewLinkageLines(review),
     ...repeatedFailureAnalysisLines(context, batchIds),
     ...cloneEvidence,
     ...decisionHelperPromptLines(helperContext, readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath), context.decisionReceiptDirectory),

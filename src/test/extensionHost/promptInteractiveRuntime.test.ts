@@ -1944,6 +1944,61 @@ test("interactive runtime host submits Codex human interaction answers in Vibe m
   assert.ok(messages.some((message) => message.role === "assistant" && message.content === "[final_answer] continued"));
 });
 
+test("interactive human interaction waits before echo/resume and intercepts a repeated question only once per run", { timeout: 5000 }, async () => {
+  const clarification = "[final_answer] 请选择实现范围？\nA. 当前文件\nB. 整个项目";
+  const requested = createDeferred();
+  const release = createDeferred();
+  let attempts = 0;
+  const harness = createInteractiveRuntimeHarness({
+    selectedModel: "original-model",
+    humanInteractionSubmission: async (request) => {
+      requested.resolve();
+      await release.promise;
+      return { interactionId: request.interactionId, tabId: request.tabId, status: "completed", values: { answer_1: "当前文件" } };
+    },
+    codexRunBehavior: async (prompt, handlers) => {
+      attempts += 1;
+      handlers.onThreadId("thread-once");
+      if (attempts === 2) {
+        const echo = harness.messagesBySession.get("session-once")?.find((message) => message.role === "user" && message.content.includes("已提交补充信息"));
+        assert.ok(echo);
+        assert.ok(prompt.includes(echo.content));
+        assert.equal(echo.executionModel, "original-model");
+        assert.equal(echo.merge, false);
+      }
+      handlers.onAssistantDelta(clarification, { codexFinalAnswer: true });
+      handlers.onTrace("preserved trace", "normal", { merge: false });
+    },
+  });
+  const running = harness.host.runPromptInteractive(
+    createPromptInput({ displayPrompt: "实现范围配置", modelPrompt: "实现范围配置" }),
+    createTarget({ tabId: "tab-once", sessionId: "session-once" }),
+  );
+  await requested.promise;
+  const messages = harness.messagesBySession.get("session-once") ?? [];
+  const originalUser = messages.find((message) => message.role === "user");
+  assert.ok(originalUser);
+  assert.equal(attempts, 1);
+  assert.equal(messages.at(-1)?.content, "run.humanInteractionWaiting");
+  assert.equal(messages.filter((message) => message.role === "user").length, 1);
+  assert.equal(messages.some((message) => message.content === clarification), false);
+  assert.ok(messages.some((message) => message.content === "preserved trace"));
+  assert.equal(harness.taskRecords.length, 0);
+  const removals = harness.panelMessages.filter((payload) => payload.type === "removeMessage");
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0]?.tabId, "tab-once");
+  release.resolve();
+  await running;
+  assert.equal(attempts, 2);
+  assert.equal(harness.humanInteractionRequests.length, 1);
+  assert.equal(messages.find((message) => message.id === originalUser.id), originalUser);
+  assert.equal(harness.panelMessages.filter((payload) => payload.type === "removeMessage").length, 1);
+  const echoIndex = messages.findIndex((message) => message.role === "user" && message.id !== originalUser.id);
+  assert.ok(echoIndex > messages.findIndex((message) => message.content === "run.humanInteractionWaiting"));
+  assert.ok(messages.findIndex((message) => message.content === clarification) > echoIndex);
+  assert.deepEqual(harness.taskRecords.map((record) => record.status), ["end"]);
+});
+
 test("interactive runtime host converts explicit natural clarification replies into human interaction forms", async () => {
   let runCount = 0;
   const harness = createInteractiveRuntimeHarness({

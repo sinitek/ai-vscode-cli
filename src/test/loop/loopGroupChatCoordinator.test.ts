@@ -3,6 +3,8 @@ import assert = require("node:assert/strict");
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as vm from "node:vm";
+import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
 import {
   loadPromptHistoryStore,
@@ -286,14 +288,112 @@ function createRestoredEditor() {
   let receive: (message: unknown) => void = () => undefined;
   let disposeListener = () => {};
   const editor = {
-    webview: { html: "", options: {}, cspSource: "self", postMessage: async () => true,
+    webview: { html: "", options: {}, cspSource: "self", postMessage: async (message: unknown) => { posted.push(message); return true; },
       onDidReceiveMessage: (listener: typeof receive) => { receive = listener; } },
     active: false, disposed: false, reveals: 0,
     reveal: () => { editor.reveals++; },
     onDidDispose: (listener: typeof disposeListener) => { disposeListener = listener; },
     dispose: () => { editor.disposed = true; disposeListener(); },
   };
-  return { editor, native: editor as unknown as import("vscode").WebviewPanel, send: (message: unknown) => receive(message) };
+  const posted: unknown[] = [];
+  return { editor, posted, native: editor as unknown as import("vscode").WebviewPanel, send: (message: unknown) => receive(message) };
+}
+
+// Run the current composition-root port: a coordinator-only mock would miss a dropped binding.
+function readTaskPortFromExtension(sandbox: Record<string, unknown>) {
+  const file = path.join(process.cwd(), "src/extension.ts");
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  let port = "";
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === "createLoopGroupChatPanelCoordinator") {
+      const deps = node.arguments[0];
+      if (ts.isObjectLiteralExpression(deps)) {
+        const property = deps.properties.find(item => ts.isPropertyAssignment(item) && item.name.getText(source) === "readTaskRecord");
+        if (property && ts.isPropertyAssignment(property)) port = property.initializer.getText(source);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(port);
+  return vm.runInNewContext(ts.transpileModule(`(${port})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, sandbox) as Parameters<typeof createLoopGroupChatPanelCoordinator>[0]["readTaskRecord"];
+}
+
+for (const mode of ["classic", "event_driven"] as const) {
+  test(`${mode}: restored chat continues through the persisted source before opening its main tab`, async () => {
+    const env = createContinuationRecoveryHarness();
+    env.task.schedulingMode = mode;
+    env.deps.panelsByTaskId.clear();
+    const binding = { workspaceKey: env.task.workspaceKey, taskId: env.task.id, cli: env.task.cli, sessionId: env.task.sessionId ?? null };
+    const knownReads: unknown[] = [];
+    let discovered = false;
+    env.deps.readTaskRecord = readTaskPortFromExtension({
+      activeWorkspaceKey: env.task.workspaceKey,
+      readLoopTaskRecord: () => discovered ? env.task : null,
+      readKnownOrdinaryLoopTaskRecord: (id: string, source: unknown, displayOnly?: boolean) => {
+        assert.equal(id, env.task.id);
+        assert.deepEqual(source, binding);
+        assert.notEqual(displayOnly, true, "execution must use the writer-gated read");
+        knownReads.push(source);
+        discovered = true;
+        return env.task;
+      },
+    });
+    env.deps.readDisplaySnapshot = () => env.task;
+    const original = createRestoredEditor();
+    try {
+      env.coordinator.restore(original.native, { loopGroupChat: binding }, env.task.workspaceKey);
+      original.send({ type: "loopGroupChatChat:loadingReady" });
+      await delay(0);
+      original.send({ type: "loopGroupChatChat:continueTask", requestId: "cold-continue", prompt: "继续原任务" });
+      await delay(0);
+      assert.equal(env.runs, 1);
+      assert.ok(knownReads.length > 0);
+      assert.deepEqual(env.warnings, []);
+      assert.ok(original.posted.some((value: any) => value.type === "loopGroupChatChat:continueTaskSettled"));
+      const panel = env.deps.panelsByTaskId.get(env.task.id);
+      await env.coordinator.open(env.task.id, { focus: true });
+      assert.equal(env.deps.panelsByTaskId.get(env.task.id), panel);
+      assert.equal(original.editor.disposed, false);
+    } finally { original.editor.dispose(); }
+  });
+
+  test(`${mode}: delayed serializer keeps the original editor and cancels the temporary panel`, async () => {
+    const env = createContinuationRecoveryHarness();
+    env.task.schedulingMode = mode;
+    env.deps.panelsByTaskId.clear();
+    const vscode = require("vscode") as typeof import("vscode");
+    const previous = vscode.window.createWebviewPanel;
+    const temporary = createRestoredEditor();
+    const original = createRestoredEditor();
+    vscode.window.createWebviewPanel = (() => temporary.native) as typeof vscode.window.createWebviewPanel;
+    try {
+      const opening = env.coordinator.open(env.task.id, { focus: true });
+      await delay(0);
+      const temporaryPanel = env.deps.panelsByTaskId.get(env.task.id);
+      env.coordinator.restore(original.native, { loopGroupChat: {
+        workspaceKey: env.task.workspaceKey, taskId: env.task.id, cli: env.task.cli, sessionId: env.task.sessionId,
+      } }, env.task.workspaceKey);
+      original.send({ type: "loopGroupChatChat:loadingReady" });
+      assert.equal(original.editor.disposed, false);
+      assert.equal(temporary.editor.disposed, true);
+      await opening;
+      await delay(0);
+      assert.notEqual(env.deps.panelsByTaskId.get(env.task.id), temporaryPanel);
+      temporary.send({ type: "loopGroupChatChat:continueTask", requestId: "stale" });
+      original.send({ type: "loopGroupChatChat:continueTask", requestId: "original", prompt: "继续" });
+      await delay(0);
+      assert.equal(env.runs, 1);
+      await env.coordinator.open(env.task.id, { focus: true });
+      assert.equal(original.editor.reveals, 1);
+    } finally {
+      vscode.window.createWebviewPanel = previous;
+      temporary.editor.dispose();
+      original.editor.dispose();
+    }
+  });
 }
 
 test("refreshes a Loop panel when subtask completion arrives during its initial open", async () => {
@@ -496,9 +596,11 @@ test("仅有快照或已退役的记录刷新时不写群聊文件和中断的�
   }
 });
 
-test("锁竞争时群聊用原绑定恢复并刷新已提交快照，继续仍须读到权威记录", async () => {
+for (const mode of ["classic", "event_driven"] as const) {
+test(`${mode}: 锁竞争时群聊用原绑定恢复并刷新已提交快照，继续仍须读到权威记录`, async () => {
   const harness = createContinuationRecoveryHarness();
   const { coordinator, deps, task } = harness;
+  task.schedulingMode = mode;
   deps.panelsByTaskId.clear();
   const binding = { workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null };
   let busy = true;
@@ -510,6 +612,11 @@ test("锁竞争时群聊用原绑定恢复并刷新已提交快照，继续仍�
   };
   deps.readDisplaySnapshot = (id, source) => id === task.id && source?.workspaceKey === binding.workspaceKey
     && source.cli === binding.cli && source.sessionId === binding.sessionId ? task : null;
+  deps.groupChatRecovery = {
+    workspaceKey: () => task.workspaceKey,
+    confirm: async () => false,
+    readIssue: () => "任务身份目录尚未提交或无法读取，请核实目录状态后重试。",
+  };
   const original = createRestoredEditor();
   try {
     coordinator.restore(original.native, { loopGroupChat: binding }, task.workspaceKey);
@@ -520,13 +627,30 @@ test("锁竞争时群聊用原绑定恢复并刷新已提交快照，继续仍�
     task.rootPrompt = "已提交的新进度";
     await coordinator.refresh(task.id);
     assert.equal(panel?.getState()?.task.rootPrompt, task.rootPrompt);
-    await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "busy-continue" });
+    original.send({ type: "loopGroupChatChat:continueTask", requestId: "busy-continue" });
+    await delay(0);
     assert.equal(harness.runs, 0);
     assert.match(harness.warnings.at(-1) ?? "", /暂时无法确认任务归属/);
+    assert.match(harness.warnings.at(-1) ?? "", /任务身份目录尚未提交/);
+    assert.ok(original.posted.some((value: any) => value.type === "loopGroupChatChat:continueTaskSettled" && value.requestId === "busy-continue"));
     busy = false;
-    await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "released-continue" });
+    original.send({ type: "loopGroupChatChat:continueTask", requestId: "released-continue" });
+    await delay(0);
     assert.equal(harness.runs, 1);
   } finally { original.editor.dispose(); }
+});
+}
+
+test("persisted-source port refuses a foreign workspace or task without discovering another source", () => {
+  const task = createStoppedTask();
+  const read = readTaskPortFromExtension({
+    activeWorkspaceKey: task.workspaceKey,
+    readLoopTaskRecord: () => assert.fail("must not discover a replacement task"),
+    readKnownOrdinaryLoopTaskRecord: () => assert.fail("must reject before reading the source"),
+  });
+  const binding = { workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null };
+  assert.equal(read(task.id, { ...binding, workspaceKey: "foreign" }), null);
+  assert.equal(read(task.id, { ...binding, taskId: "other-task" }), null);
 });
 
 test("missing, legacy, foreign-workspace and mismatched restore identities cannot bind a different task", () => {

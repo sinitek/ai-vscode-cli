@@ -295,6 +295,10 @@ export class LoopGroupChatPanel {
     return this.state;
   }
 
+  public dispose(): void {
+    this.panel?.dispose();
+  }
+
   public postCommunicationFilePreview(message: LoopCommunicationFilePreviewMessage): void {
     this.post(message);
   }

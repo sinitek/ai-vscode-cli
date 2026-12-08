@@ -1,3 +1,8 @@
+import {
+  buildPromptHumanInteractionContinuation,
+  buildPromptHumanInteractionSubmissionMessage,
+  requestPromptHumanInteraction,
+} from "./promptHumanInteraction";
 import { splitConfiguredCliCommand } from "../cli/commandResolution";
 import { appendBoundedUtf8Text } from "../boundedText";
 import {
@@ -31,7 +36,6 @@ import { buildHiddenRetryFailureMessage, getHiddenRetryDelayMs, resetHiddenRetry
 import { type I18nKey } from "../i18n";
 import {
   buildNaturalLanguageHumanInteractionRequest,
-  formatHumanInteractionSubmittedText,
   type HumanInteractionRequest,
   type HumanInteractionSubmission,
 } from "../humanInteraction";
@@ -349,14 +353,9 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
     ): void => {
-      const message: ChatMessage = {
-        id: createMessageId(),
-        role: "user",
-        content: formatHumanInteractionSubmittedText(submission, request.formFields),
-        executionModel,
-        createdAt: Date.now(),
-        merge: false,
-      };
+      const message = buildPromptHumanInteractionSubmissionMessage(
+        createMessageId(), executionModel, submission, request,
+      );
       appendMessageToStore(targetMessages, message);
       sendPanelMessage({ type: "appendMessage", message, tabId: activeTabId });
     };
@@ -402,15 +401,12 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     const buildHumanInteractionContinuationPrompt = (
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
-    ): string => buildThinkingPrompt(runCli, thinkingMode, [
-      formatHumanInteractionSubmittedText(submission, request.formFields),
-      "",
-      "请根据以上补充信息继续完成原始任务。",
-    ].join("\n"), {
-      includePrefix: false,
-      includeSuffix: false,
+    ): string => buildPromptHumanInteractionContinuation(submission, request, {
+      cli: runCli,
+      thinkingMode,
       includeFinalAnswerInstruction,
       includeHumanInteractionInstruction: humanInteractionEnabledForVibeRun,
+      buildThinkingPrompt,
     });
 
     const maybeHandleNaturalLanguageHumanInteraction = async (
@@ -476,9 +472,11 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         removedAssistantMessage,
         messageCount: targetMessages.length,
       });
-      appendSystemMessage(t("run.humanInteractionWaiting"));
-      const submission = await requestHumanInteraction(humanRequest);
-      appendHumanInteractionSubmission(targetMessages, submission, humanRequest);
+      const submission = await requestPromptHumanInteraction(humanRequest, {
+        showWaiting: () => appendSystemMessage(t("run.humanInteractionWaiting")),
+        requestHumanInteraction,
+        appendSubmission: (submission, request) => appendHumanInteractionSubmission(targetMessages, submission, request),
+      });
       if (submission.status === "aborted") {
         const userMessage = t("run.humanInteractionRejected");
         appendSystemMessage(userMessage);

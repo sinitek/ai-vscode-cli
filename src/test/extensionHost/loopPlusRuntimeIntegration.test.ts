@@ -993,6 +993,50 @@ test("authoritative main final is validated on its first call when the chat proj
   }
 });
 
+test("native terminal paths keep completion authority and never scan projected messages or history again", async () => {
+  for (const terminal of ["bound", "unbound", "mismatched"] as const) {
+    let historyReads = 0;
+    let published = false;
+    const fixture = createLoopPlusRuntimeFixture({ readRuns: () => {
+      historyReads += 1;
+      assert.equal(published, false, "completedRun must prevent another history read");
+      return [];
+    } });
+    try {
+      assert.equal(historyReads, 0, "adapter construction is lazy");
+      const taskId = `native-lazy-${terminal}`;
+      seedMainParent(fixture, taskId);
+      fixture.queueMain((input, tabId) => {
+        input.loopPlusNativeFinalObserved?.();
+        if (terminal !== "unbound") input.loopPlusFinalAssistantHandoff?.({
+          runId: terminal === "bound" ? "native-run" : "other-run",
+          sessionId: fixture.target.sessionId, taskId, round: input.loopRound!, role: "main",
+          attemptId: input.loopAttemptId, content: "native result",
+        });
+        fixture.publish(input, tabId, { status: "end", runId: "native-run" });
+        published = true;
+        const poison = { role: "assistant", content: "must not be read" } as import("../../webview/types").ChatMessage;
+        Object.defineProperty(poison, "id", { get: () => assert.fail("native terminal must not scan the chat projection") });
+        fixture.getMessages(tabId).push(poison);
+      });
+      const handle = fixture.adapter.runMain({ taskId, kind: "review", prompt: "native authority",
+        modelPrompt: "native authority", reviewEventId: "event", target: fixture.target });
+      if (terminal === "bound") {
+        assert.equal(await handle.promise, "native result");
+      } else {
+        await assert.rejects(handle.promise, { code: "LOOP_PLUS_FINAL_UNCONFIRMED" });
+      }
+      assert.equal(historyReads, 1, "only the invocation boundary reads history");
+      assert.equal(fixture.completionSubscriptionCount(), 0);
+      const diagnostics = fixture.logs.filter(entry => entry.event === "loop-plus-invocation-diagnostic");
+      assert.ok(diagnostics.some(entry => (entry.detail as { code: string }).code ===
+        (terminal === "bound" ? "authoritative-handoff-used" : terminal === "mismatched" ? "identity-rejected" : "terminal-content-unknown")));
+    } finally {
+      fixture.dispose();
+    }
+  }
+});
+
 test("冻结验收遇到身份锁后异步等待，在原批次只执行一次验收并完成", async () => {
   const records = createMemoryTaskPersistence();
   let deniedReads = 0;

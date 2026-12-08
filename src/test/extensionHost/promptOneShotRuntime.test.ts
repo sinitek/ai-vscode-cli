@@ -331,6 +331,80 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
 });
 
+for (const status of ["completed", "aborted"] as const) {
+  test(`one-shot fallback removes its thinking placeholder before waiting and handles ${status} without changing the original message`, { timeout: 5000 }, async () => {
+    const tabId = "tab-fallback-human";
+    const clarification = "[final_answer] 请选择实现范围？\nA. 当前文件\nB. 整个项目";
+    const prompts: string[] = [];
+    let notifyRequest!: (request: HumanInteractionRequest) => void;
+    let submit!: (value: HumanInteractionSubmission) => void;
+    const requested = new Promise<HumanInteractionRequest>((resolve) => { notifyRequest = resolve; });
+    const pending = new Promise<HumanInteractionSubmission>((resolve) => { submit = resolve; });
+    const harness = createOneShotRuntimeHarness({ humanInteractionSubmission: (request) => {
+      notifyRequest(request);
+      return pending;
+    } });
+    const originalAppend = harness.deps.appendAssistantChunk!;
+    harness.deps.appendAssistantChunk = (chunk, kind) => {
+      if (prompts.length > 1) {
+        originalAppend(chunk, kind);
+      } else if (!harness.messages.some((message) => message.id === "thinking-placeholder")) {
+        harness.messages.push({ id: "thinking-placeholder", role: "assistant", kind: "thinking", content: "thinking placeholder", createdAt: 1 });
+      }
+    };
+    const persisted: ChatMessage[][] = [];
+    harness.deps.persistActiveMessages = () => { persisted.push(harness.messages.slice()); };
+    const host = createPromptOneShotRuntimeHost(harness.deps);
+    const stub: RunCliStream = (_cli, prompt, handlers) => {
+      prompts.push(prompt);
+      setImmediate(() => {
+        handlers.onStdout(`${JSON.stringify({
+          type: "text", sessionID: "ses-fallback-original", part: { type: "text", text: clarification },
+        })}\n`);
+        handlers.onExit(0);
+      });
+      return { kill: () => true };
+    };
+    await withRunCliStreamStub(stub, async () => {
+      const running = host.runPromptOneShot({ displayPrompt: "实现范围配置", modelPrompt: "实现范围配置", contextTags: [] },
+        { tabId, cli: "opencode", sessionId: "ses-fallback-original" });
+      const request = await requested;
+      assert.equal(request.tabId, tabId);
+      assert.equal(prompts.length, 1);
+      assert.equal(harness.messages.some((message) => message.id === "thinking-placeholder"), false);
+      assert.ok(harness.panelMessages.some((payload) => payload.type === "removeMessage" && payload.id === "thinking-placeholder" && payload.tabId === tabId));
+      assert.equal(harness.systemMessages.at(-1), "run.humanInteractionWaiting");
+      assert.equal(harness.messages.filter((message) => message.role === "user").length, 1);
+      assert.equal(harness.completionStatuses.length, 0);
+      const originalUser = harness.messages.find((message) => message.role === "user");
+      assert.ok(originalUser);
+      submit({ interactionId: request.interactionId, tabId, status, values: { answer_1: "当前文件" } });
+      await running;
+      assert.equal(harness.messages.find((message) => message.id === originalUser.id), originalUser);
+      const echoIndex = harness.messages.findIndex((message) => message.role === "user" && message.id !== originalUser.id);
+      const echo = harness.messages[echoIndex];
+      assert.ok(echo);
+      assert.equal(echo.merge, false);
+      assert.equal(echo.executionModel, "packyapi/claude-sonnet-5");
+      assert.ok(echoIndex > harness.messages.findIndex((message) => message.content === "run.humanInteractionWaiting"));
+      assert.equal(harness.humanInteractionRequests.length, 1);
+      assert.equal(prompts.length, status === "aborted" ? 1 : 2);
+      assert.deepEqual(harness.completionStatuses, [status === "aborted" ? "stopped" : "end"]);
+      assert.deepEqual(harness.memoryPersistStatuses, [status === "aborted" ? "stopped" : "end"]);
+      assert.equal(harness.activeRunId, undefined);
+      if (status === "aborted") {
+        assert.equal(echo.content, "用户已拒绝补充信息。");
+        assert.deepEqual(harness.canceledHumanInteractionTabs.map((item) => item.tabId), [tabId]);
+        assert.ok(harness.messages.findIndex((message) => message.content === "run.humanInteractionRejected") > echoIndex);
+        assert.ok(persisted.some((messages) => messages.some((message) => message.id === echo.id)));
+      } else {
+        assert.ok(prompts[1]?.includes(echo.content));
+        assert.ok(harness.messages.findIndex((message) => message.content === clarification) > echoIndex);
+      }
+    });
+  });
+}
+
 test("one-shot runtime host converts OpenCode natural clarification replies into human interaction forms", async () => {
   const prompts: string[] = [];
   const harness = createOneShotRuntimeHarness({

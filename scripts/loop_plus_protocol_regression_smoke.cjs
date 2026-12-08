@@ -138,6 +138,14 @@ const SCENARIOS = [
     failure: "窗口重载、任务归属、续跑次数或编辑器复用断言失败。",
   },
   {
+    id: "classic-group-continue-restart",
+    lane: "group-continue-host",
+    timeoutMs: 240000,
+    input: "在经典 Loop 群聊中止任务，选中另一条对话，退出 VS Code 后重新打开原工作区。",
+    expected: "直接从原群聊续跑，沿用原主会话，主任务标签打开后仍为同一群聊，重复操作只执行一次。",
+    failure: "任务未恢复、续跑次数或原会话不符、重复群聊、页面异常、插件报错或宿主未自然退出。",
+  },
+  {
     id: "group-continue-restart",
     lane: "group-continue-host",
     timeoutMs: 210000,
@@ -987,7 +995,8 @@ async function launchGroupContinueHost(scenario) {
     report = await runGroupContinueHost({
       product,
       reloadWindow: scenario.id === "group-continue-reload",
-      restartApplication: ["group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      classicLoop: scenario.id === "classic-group-continue-restart",
+      restartApplication: ["classic-group-continue-restart", "group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
       crashApplication: ["group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
       automaticWake: scenario.id === "group-watchdog-crash",
       dropMainTab: scenario.id === "group-continue-restart-missing-main",

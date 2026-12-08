@@ -1,3 +1,8 @@
+import {
+  buildPromptHumanInteractionContinuation,
+  buildPromptHumanInteractionSubmissionMessage,
+  requestPromptHumanInteraction,
+} from "./promptHumanInteraction";
 import { splitConfiguredCliCommand } from "../cli/commandResolution";
 import { buildCliArgs } from "../cli/cliRunArgStrategies";
 import { getCliArgs, getCliCommand } from "../cli/config";
@@ -13,7 +18,6 @@ import type { CliName, ThinkingMode } from "../cli/types";
 import { isCliCommandRepairableError } from "../cli/cliCommandRepair";
 import {
   buildNaturalLanguageHumanInteractionRequest,
-  formatHumanInteractionSubmittedText,
   type HumanInteractionRequest,
   type HumanInteractionSubmission,
 } from "../humanInteraction";
@@ -461,14 +465,9 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
     ): void => {
-      const message: ChatMessage = {
-        id: createMessageId(),
-        role: "user",
-        content: formatHumanInteractionSubmittedText(submission, request.formFields),
-        executionModel,
-        createdAt: Date.now(),
-        merge: false,
-      };
+      const message = buildPromptHumanInteractionSubmissionMessage(
+        createMessageId(), executionModel, submission, request,
+      );
       appendMessageToStore(targetMessages, message);
       sendPanelMessage({ type: "appendMessage", message, tabId: target.tabId });
     };
@@ -490,15 +489,12 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
     const buildHumanInteractionContinuationPrompt = (
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
-    ): string => buildThinkingPrompt(runCli, thinkingMode, [
-      formatHumanInteractionSubmittedText(submission, request.formFields),
-      "",
-      "请根据以上补充信息继续完成原始任务。",
-    ].join("\n"), {
-      includePrefix: false,
-      includeSuffix: false,
+    ): string => buildPromptHumanInteractionContinuation(submission, request, {
+      cli: runCli,
+      thinkingMode,
       includeFinalAnswerInstruction,
       includeHumanInteractionInstruction: humanInteractionEnabledForVibeRun,
+      buildThinkingPrompt,
     });
 
     const finishParallelHumanInteractionRejected = (
@@ -571,9 +567,11 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       }
       naturalLanguageHumanInteractionCount += 1;
       removeLatestAssistantMessage(targetMessages);
-      appendParallelSystemMessage(t("run.humanInteractionWaiting"));
-      const submission = await requestHumanInteraction(humanRequest);
-      appendHumanInteractionSubmission(targetMessages, submission, humanRequest);
+      const submission = await requestPromptHumanInteraction(humanRequest, {
+        showWaiting: () => appendParallelSystemMessage(t("run.humanInteractionWaiting")),
+        requestHumanInteraction,
+        appendSubmission: (submission, request) => appendHumanInteractionSubmission(targetMessages, submission, request),
+      });
       if (submission.status === "aborted") {
         finishParallelHumanInteractionRejected(targetMessages, humanRequest);
         return "stopped";

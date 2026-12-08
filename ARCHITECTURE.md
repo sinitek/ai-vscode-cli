@@ -101,6 +101,7 @@ cli / interactive / config 服务层
 - `openCodePromptRunTemplate.ts` 用显式端口 Template Method 固定 OpenCode attempt 顺序。`runOpenCodePromptTemplate` 接收 `OpenCodePromptRunPorts`，由 one-shot 与 parallel 工厂在调用点构造端口；不使用类继承、DI 容器或 `mode` 旗标。当前 705 行
 - `promptOneShotRuntime.ts` 承载 OpenCode one-shot 运行、JSONL stream 解析、hidden retry、fresh-session recovery、任务列表、子代理进度消费、长期记忆触发和自动压缩触发。attempt 顺序交给上述模板；工厂签名仍是 `createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDeps)`。运行身份（`getActiveRunId() === runId`）和启动空闲超时留在本 host。当前 1193 行
 - `promptParallelRuntime.ts` 承载 OpenCode parallel tab 运行、tab 定向 JSONL stream 映射、hidden retry、fresh-session recovery、任务列表、子代理进度消费、长期记忆触发和自动压缩触发。attempt 顺序交给上述模板；工厂签名仍是 `createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostDeps)`。运行身份与 tab 流留在本 host，不补 one-shot 启动超时。parallel 终态 `TaskRunRecord` 通过统一 helper 写入，`end` / `error` / `stopped` 均保留 Loop 追踪字段
+- `src/extensionHost/promptHumanInteraction.ts` 组织表单等待、提交回显与续跑提示。interactive、one-shot、parallel 运行器共用这些步骤，各自处理消息定位、拒绝与清理。
 - `promptInteractiveRuntime.ts` 承载 interactive attempt 顺序、收口、session adoption、停止、消息持久化、subagent progress、hidden retry 和 final answer 判定。Codex、Claude、Grok 的 runner 生命周期和流事件映射分别在 `interactiveTurnCodex.ts`、`interactiveTurnClaude.ts`、`interactiveTurnGrok.ts`，由 `interactiveTurnStrategy.ts` 的显式注册表提供。工厂签名仍是 `createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntimeHostDeps)`。没有类继承，也没有 DI 容器。当前 1276 行
 - `cliModelSelectionStrategies.ts` 用显式 `Record<CliName, CliModelSelectionStrategy>` 收拢 Codex、Claude、OpenCode、Grok 的普通选择、main/subtask 角色选择、候选、可管理候选、下一份 store、持久化键和展示名。`createCliModelSelectionStrategies` 每次操作接收当前 `CliModelStore`；Grok 配置按原始 config id 现查注入的缓存，缺省存储键也在操作时向注入的 resolver 取值，工厂不捕获 store 或缓存快照。Codex、Claude、OpenCode 委托 `modelSelectionStore` 既有函数。策略不导入 VS Code、配置服务、文件系统、Webview 或日志，也不写盘。`modelSettings.ts` 仍负责活跃配置、读盘缓存、错误日志、`writeModelStore`、deps 同步和 PanelState。用户可见模型选择不变。事实来源见 `.ch/docs/exec-plans/completed/2026-10/2026-10-22-refactor-cli-model-selection-strategies.md`
 - `src/modelSelectionStore.ts` 是模型存储的兼容 Facade：保留既有公共名称、同步签名和调用方导入路径，负责原有文件读写、错误状态/日志、模型业务操作与 PanelState 组装；Loop 子任务、前端和全栈 CLI 选择共用按字段参数化的桶存取，前端与全栈 thinking 选择也共用同一读写算法，公开 Facade 各自指定持久化字段，结构和落盘键不变。`src/modelSelectionStoreTypes.ts` 集中定义18字段持久化结构、角色和存储选项，旧入口以具名 type 导出兼容。`src/modelSelectionStoreNormalization.ts` 负责一次既有 legacy 迁移及纯规范化，复用配置到CLI、前端/全栈独立思考映射；原有公共规范化辅助由 Facade 显式重导出并共享同一实现。依赖方向为 Facade → normalization/types，normalization → types/既有迁移与解析辅助；不反向依赖 Facade、组合根、VS Code 或文件读写，不引入持久化副作用。OpenCode模型的nullish别名回退与variant的首个有效别名优先级、显式空模型及注入思考规则保持不变。事实来源见 `.ch/docs/exec-plans/completed/2026-11/2026-11-06-refactor-model-store-normalization.md`，特征测试为 `src/test/core/modelSelectionStoreNormalization.test.ts`。
@@ -110,6 +111,9 @@ cli / interactive / config 服务层
 - `promptExecutionShared.ts` 只保存提示运行 host 共享的窄类型；当前 59 行
 - `loopTaskStateMachine.ts` 只计算 Loop 主决策、停止和运行中断的下一次状态；`promptRunRuntime.ts` 消费该结果并执行原有副作用。它不是 UI，也不是 `loopTaskStore` 持久化层
 - 依赖方向固定为 `extension.ts` 导入 host 并注入显式回调，host 可以依赖 `cli/`、`interactive/`、`promptRunState` 等服务与类型，但不能反向依赖 `extension.ts`
+
+- `src/extensionHost/loopPlusInvocationMatching.ts` 在给定运行记录和消息快照中匹配 Loop+ 调用。原入口 `loopPlusRuntimeAdapter.ts` 负责读取快照与原生终态交接，并重导出选择函数。
+- `src/extensionHost/loopPlusPromptReviewContext.ts` 从当前请求提取冻结验收事件及批次位置。`loopPlusPromptBuilders.ts` 在主审提示、决策 helper 与验收证据中复用该视图，后续队列按需读取。
 
 #### Loop 生命周期状态转移
 

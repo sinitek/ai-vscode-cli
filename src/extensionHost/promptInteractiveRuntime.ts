@@ -1,3 +1,8 @@
+import {
+  buildPromptHumanInteractionContinuation,
+  buildPromptHumanInteractionSubmissionMessage,
+  requestPromptHumanInteraction,
+} from "./promptHumanInteraction";
 import { appendBoundedUtf8Text } from "../boundedText";
 import { buildConversationExecutionProfile } from "../conversationTabConfiguration";
 import type { CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
@@ -15,7 +20,6 @@ import {
   buildNaturalLanguageHumanInteractionRequest,
   buildCodexHumanInteractionResolution,
   createHumanInteractionRejectedError,
-  formatHumanInteractionSubmittedText,
   isHumanInteractionRejectedErrorInfo,
   normalizeHumanInteractionRequestFromCodex,
   type HumanInteractionRequest,
@@ -944,14 +948,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
     ): void => {
-      appendMessageForTab({
-        id: createMessageId(),
-        role: "user",
-        content: formatHumanInteractionSubmittedText(submission, request.formFields),
-        executionModel,
-        createdAt: Date.now(),
-        merge: false,
-      });
+      appendMessageForTab(buildPromptHumanInteractionSubmissionMessage(
+        createMessageId(), executionModel, submission, request,
+      ));
     };
 
     const handleStructuredHumanInteractionRequest = async (request: {
@@ -977,9 +976,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const humanRequest = cli === "grok"
         ? normalizeHumanInteractionRequestFromGrok(input)
         : normalizeHumanInteractionRequestFromCodex(input);
-      appendSystemMessageForTab(t("run.humanInteractionWaiting"));
-      const submission = await requestHumanInteraction(humanRequest);
-      appendHumanInteractionSubmissionForTab(submission, humanRequest);
+      const submission = await requestPromptHumanInteraction(humanRequest, {
+        showWaiting: () => appendSystemMessageForTab(t("run.humanInteractionWaiting")),
+        requestHumanInteraction,
+        appendSubmission: appendHumanInteractionSubmissionForTab,
+      });
       if (submission.status === "aborted") {
         throw createHumanInteractionRejectedError();
       }
@@ -991,18 +992,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const buildHumanInteractionContinuationPrompt = (
       submission: HumanInteractionSubmission,
       request: HumanInteractionRequest,
-    ): string => {
-      return buildThinkingPrompt(cli, thinkingMode, [
-        formatHumanInteractionSubmittedText(submission, request.formFields),
-        "",
-        "请根据以上补充信息继续完成原始任务。",
-      ].join("\n"), {
-        includePrefix: false,
-        includeSuffix: false,
-        includeFinalAnswerInstruction,
-        includeHumanInteractionInstruction: canHandleNaturalLanguageHumanInteraction(),
-      });
-    };
+    ): string => buildPromptHumanInteractionContinuation(submission, request, {
+      cli,
+      thinkingMode,
+      includeFinalAnswerInstruction,
+      includeHumanInteractionInstruction: canHandleNaturalLanguageHumanInteraction(),
+      buildThinkingPrompt,
+    });
 
     const maybeHandleNaturalLanguageHumanInteraction = async (): Promise<boolean> => {
       if (!canHandleNaturalLanguageHumanInteraction() || naturalLanguageHumanInteractionCount > 0) {
@@ -1027,9 +1023,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       }
       naturalLanguageHumanInteractionCount += 1;
       removeCurrentAssistantMessageForTab();
-      appendSystemMessageForTab(t("run.humanInteractionWaiting"));
-      const submission = await requestHumanInteraction(humanRequest);
-      appendHumanInteractionSubmissionForTab(submission, humanRequest);
+      const submission = await requestPromptHumanInteraction(humanRequest, {
+        showWaiting: () => appendSystemMessageForTab(t("run.humanInteractionWaiting")),
+        requestHumanInteraction,
+        appendSubmission: appendHumanInteractionSubmissionForTab,
+      });
       if (submission.status === "aborted") {
         throw createHumanInteractionRejectedError();
       }

@@ -2,6 +2,12 @@
 
 按症状检索相关条目；每条应保留触发条件、判据、根因、处置和可用证据。历史版本与已下线模式见文末归档入口。
 
+## 重启后的原群聊继续执行一直等待
+
+- 经典 Loop 与 Loop+ 群聊已保存工作区、任务 ID 和会话来源。宿主必须将 binding 传入权威来源读取，不能依赖主任务 Tab 预热位置缓存；任务暂不可读时，消息入口不能提前丢弃继续请求，必须提示原因并发送 `continueTaskSettled`。恢复与主任务入口并发时保留原编辑器，关闭临时副本。回归入口为 `loopGroupChatCoordinator.test.ts`，真实经典场景为 `--scenario=classic-group-continue-restart`。
+- `loop-task-identities/catalog.json.ready=false` 表示索引尚未完整提交，事务中断可能留下该状态。直接改为 true 会绕过完整性证明。先按群聊提示核对事务锁、目录发布与真实来源，保持受控任务归属边界；本次修复不自动重建目录。详见[崩溃恢复规则](../design-docs/loop-crash-recovery.md)。
+- 强杀应用还可能遗留独立的 `tasks.json.lock` 空锁。它不是身份目录的 ready 标记，缺少所有者证明时不能自动删除。正常重启与硬杀场景分别记录，详见[验收和未覆盖边界](../exec-plans/completed/2026-12/2026-12-08-bugfix-loop-group-chat-restart.md#真实模拟与失败分类)。
+
 ## Loop+ 主会话压缩后整批转主审
 
 - 在同一 `batch` 中查看 `bindingTiming.steps`。只有 `compaction`、`task-identity` 等步骤时，拒绝发生在原生 fork 之前。旧版的 `identity-mismatch` 汇总了标签对象、任务、会话及模型多项比较，无法据此推断账号变化。
