@@ -869,6 +869,8 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 经典 Loop 的父任务记录在主模型等待活动子任务期间保持 `running`，作为当前编排所有权的生命周期状态；群聊主任务成员按主模型实际调用状态显示“运行中”或“等待中”。中断后继续时，恢复子任务交接给主控制器前先订阅唤醒事件，任何一个子任务提交成功汇报后都可触发主任务重新评估补派或等待。活动 ID 对应的 `blocked` 子任务仍占用并发名额，防止恢复期间重复补派。群聊补充需求写入后同样唤醒等待中的经典主循环。
 
+经典 Loop 主模型可用 `steer` 取消或调整运行中、已派待启动的子任务，并发满额时仍可执行。可从群聊「补充需求」告知主任务要取消哪项工作，或提供调整后的目标。取消只将目标子任务记为跳过，其他任务继续。调整时宿主等待旧调用退出，沿原子任务 ID 使用新标题和提示词重新派发，优先续用兼容的 CLI 会话。新指令保留原并发写入范围。群聊决策统计显示关闭和重派记录。
+
 实现：`src/extensionHost/loopModelSwitchResume.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/extension.ts`、`src/loopGroupChatPanelState.ts`、`src/webview/loopGroupChatPanel.ts`；回归：`src/test/extensionHost/loopModelSwitchResume.test.ts`、`src/test/extensionHost/loopCrashRecovery.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/loop/loopGroupChatCoordinator.test.ts`、`src/test/loop/loopGroupChatPanelState.test.ts`、`src/test/loop/loopGroupChatPanel.test.ts`。
 
 ## 2026-11-01 DSH 会话恢复修复

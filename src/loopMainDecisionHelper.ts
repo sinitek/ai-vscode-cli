@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { validateLoopMainDecision } from "./loopMainDecision";
 
-const STATUSES = ["completed", "continue", "waiting", "blocked", "clarify"] as const;
+const STATUSES = ["completed", "continue", "waiting", "blocked", "clarify", "steer"] as const;
 type DecisionStatus = typeof STATUSES[number];
 
 type HelperIo = {
@@ -25,6 +25,10 @@ function buildTemplate(status: DecisionStatus, maximum: number): object {
     progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
     batchDelivery: "none",
     blockedSubtaskActions: [],
+  };
+  if (status === "steer") return {
+    status, estimatedRemainingRounds: 1, progressEstimate: progress.progressEstimate, batchDelivery: progress.batchDelivery,
+    controls: [{ id: "active-subtask-id", action: "close", reason: "说明为何取消该子任务" }],
   };
   if (status === "continue" && maximum === 0) {
     return {
@@ -91,7 +95,7 @@ export function runLoopMainDecisionHelper(io: HelperIo = {}): number {
   const stderr = io.stderr ?? ((value) => process.stderr.write(value));
   const args = parseArguments(argv);
   if (!args) {
-    stderr("用法：node loopMainDecisionHelper.js <template|build> --status <completed|continue|waiting|blocked|clarify> --max-subtasks <数量>\n");
+    stderr("用法：node loopMainDecisionHelper.js <template|build> --status <completed|continue|waiting|blocked|clarify|steer> --max-subtasks <数量>\n");
     return 2;
   }
   if (args.command === "template") {

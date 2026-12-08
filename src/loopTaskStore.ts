@@ -192,8 +192,13 @@ export type LoopSubtaskDecision = {
   skillIds?: string[];
 };
 
+export type ClassicLoopSubtaskControl =
+  | { id: string; action: "close"; reason: string }
+  | { id: string; action: "reprompt"; title: string; prompt: string };
+
 export type LoopMainDecision = {
-  status: "completed" | "continue" | "waiting" | "blocked" | "clarify";
+  status: "completed" | "continue" | "waiting" | "blocked" | "clarify" | "steer";
+  controls?: ClassicLoopSubtaskControl[];
   progressPercent?: number;
   /** Raw work estimate retained for the decision bubble and helper round-trip. */
   progressEstimate?: { delivered: number; implementation: number; verification: number; rework: number };

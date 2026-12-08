@@ -1,5 +1,7 @@
 # 经典 Loop 主任务按汇报推进、处理待确认事项或收尾
 
+主任务可以控制本轮提示列出的运行中或已派待启动子任务，即使并发名额已满。用 `status=steer` 和 `controls` 按 ID 提交。取消使用 `{id, action:"close", reason}`。调整使用 `{id, action:"reprompt", title, prompt}`，新提示词须自包含。宿主等待旧调用退出后沿原 ID 重新派发，优先复用兼容会话，并保留原写入范围和冲突组。需要调整写入范围时先取消，再在下一次决策派发替代工作。steer 同样填写进度和剩余轮次字段，省略 subtasks 和 blockedSubtaskActions。
+
 存在 blocked 子任务时，先阅读提示内该项的汇报、摘要和失败证据，再通过 `blockedSubtaskActions` 按 ID 选择 `continue`（原 ID/兼容会话续跑）、`complete`（必须说明足以确认成功的汇报或产物证据）或 `skip`（必须说明未完成原因，可派发替代项）。状态 blocked 或缺少汇报不是成功证据。unknown、重复或状态已变化的动作会被拒绝；运行中的执行器、pending 子任务或等待批次仍受原完成门禁保护。仍有可执行工作时优先沿原 ID 续跑；常规派发可同时填写原 id 和相同的 continueFromSubtaskId。返回 waiting 前须处置已经退出的 blocked 成员。completed 前必须显式处置所有 blocked ID。该处置协议只适用于经典 Loop，不改变 Loop+ event-driven/admin blocking。
 
 3. 每个子任务完成或收到补充需求时，主任务根据最新汇报和宿主给出的剩余名额判断是否补派。已派出、尚未启动的子任务也占名额。独立工作与在途子任务的写入范围、冲突组和续接来源均无冲突时，可按需增派。还有在途任务且无需补派或没有名额时，返回 status=waiting。

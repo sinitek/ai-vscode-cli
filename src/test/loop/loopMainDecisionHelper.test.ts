@@ -167,3 +167,29 @@ test("packaged classic Loop decision helper uses the same validator over stdin",
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /subtasks\[0\]\.prompt/u);
 });
+
+test("classic Loop helper builds steer at full capacity and rejects invalid controls", () => {
+  const invoke = (command: string, value?: unknown) => {
+    let output = "";
+    let errors = "";
+    const code = runLoopMainDecisionHelper({
+      argv: [command, "--status", "steer", "--max-subtasks", "0"],
+      readInput: () => JSON.stringify(value),
+      stdout: text => { output += text; },
+      stderr: text => { errors += text; },
+    });
+    return { code, output, errors };
+  };
+  const template = invoke("template");
+  assert.equal(template.code, 0);
+  const decision = JSON.parse(template.output);
+  const built = invoke("build", {
+    ...decision, controls: [...decision.controls, { id: "adjusted", action: "reprompt", title: "修改目标", prompt }],
+  });
+  assert.equal(built.code, 0);
+  assert.equal(JSON.parse(built.output).controls[1].prompt, prompt);
+  assert.match(invoke("build", { ...decision, controls: [...decision.controls, ...decision.controls] }).errors, /唯一/u);
+  assert.match(invoke("build", { ...decision, subtasks: [] }).errors, /移除 subtasks/u);
+  assert.match(invoke("build", { ...decision, controls: [{ id: "adjusted", action: "reprompt", title: "修改目标", prompt: " " }] }).errors, /prompt/u);
+  assert.match(validateLoopMainDecisionText(built.output, { controllableSubtaskIds: [] }).diagnostics.join(), /不在本次提示/u);
+});

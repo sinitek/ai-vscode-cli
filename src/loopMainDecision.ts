@@ -1,4 +1,4 @@
-import type { LoopAcceptance, LoopMainDecision, LoopRoundSummary, LoopSubtaskDecision } from "./loopTaskStore";
+import type { ClassicLoopSubtaskControl, LoopAcceptance, LoopMainDecision, LoopRoundSummary, LoopSubtaskDecision } from "./loopTaskStore";
 import { LOOP_SUBTASK_PROMPT_MIN_LENGTH } from "./loopPromptBuilders";
 import { readLoopContinuationSource } from "./loopSubtaskSession";
 import { readLoopDecisionProgress } from "./loopProgressEstimate";
@@ -10,7 +10,7 @@ import { readLoopBlockedDecisionFields } from "./loopBlocker";
 import { parseOrchestratorClarification } from "./orchestratorClarification";
 import { extractJsonObjectTexts } from "./shared/jsonObjectText";
 
-export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[] };
+export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[]; controllableSubtaskIds?: readonly string[] };
 export type LoopMainDecisionValidation = {
   decision: LoopMainDecision | null;
   diagnostics: string[];
@@ -66,8 +66,8 @@ function validateLoopMainDecisionValue(
 ): LoopMainDecisionValidation {
   if (!isRecord(raw)) return invalid("decision", "必须是 JSON 对象。");
   const { status, batchDelivery } = raw;
-  if (status !== "completed" && status !== "continue" && status !== "waiting" && status !== "blocked" && status !== "clarify") {
-    return invalid("status", "必须为 completed、continue、waiting、blocked 或 clarify。");
+  if (status !== "completed" && status !== "continue" && status !== "waiting" && status !== "blocked" && status !== "clarify" && status !== "steer") {
+    return invalid("status", "必须为 completed、continue、waiting、blocked、clarify 或 steer。");
   }
   const blocker = status === "blocked" ? readLoopBlockedDecisionFields(raw) : undefined;
   if (blocker?.blockerIssue && (options?.requireCurrentFields || !allowIncompleteBlocker)) {
@@ -100,6 +100,18 @@ function validateLoopMainDecisionValue(
       ? { progressEstimate: raw.progressEstimate as NonNullable<LoopMainDecision["progressEstimate"]> } : {}),
     ...(batchDelivery !== undefined ? { batchDelivery: batchDelivery as LoopMainDecision["batchDelivery"] } : {}),
   };
+  if (status === "steer") {
+    if (raw.subtasks !== undefined || raw.subtask !== undefined || raw.blockedSubtaskActions !== undefined) {
+      return invalid("controls", "steer 仅提交活动子任务操作，请移除 subtasks、subtask 和 blockedSubtaskActions。");
+    }
+    const controls = readClassicSubtaskControls(raw.controls);
+    if (typeof controls === "string") return invalid("controls", controls);
+    const allowedIds = options?.controllableSubtaskIds;
+    const unknown = allowedIds && controls.find(control => !allowedIds.includes(control.id));
+    if (unknown) return invalid("controls", `${unknown.id} 不在本次提示的可控制子任务中。`);
+    return valid({ status, ...progress, controls, estimatedRemainingRounds, finalSummary: trimmed(raw.finalSummary) });
+  }
+  if (raw.controls !== undefined) return invalid("controls", "仅 steer 决策可以提交 controls。");
   const blockedSubtaskActions = readBlockedSubtaskActions(raw.blockedSubtaskActions, options);
   if (typeof blockedSubtaskActions === "string") return invalid("blockedSubtaskActions", blockedSubtaskActions);
   if (status === "waiting") {
@@ -141,6 +153,34 @@ function validateLoopMainDecisionValue(
   const acceptance = normalizeLoopAcceptance(raw.acceptance);
   return valid({ status, ...progress, ...(acceptance ? { acceptance } : {}),
     subtask: subtasks[0], subtasks, parallelReason: trimmed(raw.parallelReason), estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
+}
+
+function readClassicSubtaskControls(value: unknown): ClassicLoopSubtaskControl[] | string {
+  if (!Array.isArray(value) || value.length === 0) return "请提供非空的活动子任务操作数组。";
+  const controls: ClassicLoopSubtaskControl[] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of value.entries()) {
+    if (!isRecord(item)) return `[${index}] 必须是对象。`;
+    const id = trimmed(item.id);
+    if (!id || seen.has(id)) return `[${index}].id 必须是唯一的活动子任务 ID。`;
+    seen.add(id);
+    if (item.action === "close") {
+      const reason = trimmed(item.reason);
+      if (!reason) return `[${index}].reason 必须说明取消原因。`;
+      controls.push({ id, action: "close", reason });
+    } else if (item.action === "reprompt") {
+      const title = trimmed(item.title);
+      const prompt = trimmed(item.prompt);
+      if (!title) return `[${index}].title 必须提供调整后的子任务标题。`;
+      if (!prompt || prompt.length < LOOP_SUBTASK_PROMPT_MIN_LENGTH) {
+        return `[${index}].prompt 必须提供至少 ${LOOP_SUBTASK_PROMPT_MIN_LENGTH} 个字符的自包含新指令。`;
+      }
+      controls.push({ id, action: "reprompt", title, prompt });
+    } else {
+      return `[${index}].action 必须为 close 或 reprompt。`;
+    }
+  }
+  return controls;
 }
 
 function readBlockedSubtaskActions(value: unknown, options?: LoopMainDecisionParseOptions): NonNullable<LoopMainDecision["blockedSubtaskActions"]> | string | undefined {

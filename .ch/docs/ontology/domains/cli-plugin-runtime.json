@@ -5127,7 +5127,7 @@
     {
       "id": "plugin.rule.classic_loop_live_dispatch_and_child_cancel",
       "name": "经典 Loop 运行中增派与子任务取消",
-      "description": "经典 Loop 子任务批次运行期间，每个子任务成功交回或补充需求持久化后唤醒同一串行主循环。一次主调用开始时，将所有已持久化且尚未核对的子任务报告及可用沟通内容一并提供，主任务在同一次调用中综合决定补派或等待；调用期间到达的报告留给下一次调用。复用成员 ID 时保留会话绑定，以本次派发重建运行状态并在新结果结算后唤醒。按配置上限扣除在途和已派待启动成员后补派，可返回 waiting 等待下一次事件；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。群聊成员面板不提供子任务取消按钮。宿主处理单个活动子任务的取消请求时，先取消目标 CLI 并等待真实运行退出，再标记 skipped；迟到完成回调不得覆盖 skipped，取消不影响兄弟任务或 Loop+ roster。",
+      "description": "经典 Loop 子任务批次运行期间，每个子任务成功交回或补充需求持久化后唤醒同一串行主循环。一次主调用开始时，将所有已持久化且尚未核对的子任务报告及可用沟通内容一并提供，主任务在同一次调用中综合决定补派或等待；调用期间到达的报告留给下一次调用。复用成员 ID 时保留会话绑定，以本次派发重建运行状态并在新结果结算后唤醒。按配置上限扣除在途和已派待启动成员后补派，可返回 waiting 等待下一次事件；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。群聊成员面板不提供子任务取消按钮。宿主处理单个活动子任务的取消请求时，先取消目标 CLI 并等待真实运行退出，再标记 skipped；主任务通过 steer.controls 对提示中列出的运行中或已派待启动成员发出 close 或 reprompt，满额时仍可控制。宿主核对当前调用身份并等待旧执行释放，close 记为 skipped，reprompt 先持久化新标题和提示词，再沿原 ID 按现有容量和冲突规则续跑，优先复用兼容 CLI 会话。迟到汇报与其他子任务沿原流程处理。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5139,6 +5139,12 @@
         },
         {
           "path": "src/extensionHost/loopTaskStateMachine.ts"
+        },
+        {
+          "path": "src/loopMainDecision.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-subtask-session-reuse.md"
         },
         {
           "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"

@@ -1723,7 +1723,12 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   isSubtaskRunActive: hasActiveLoopSubtask,
   getActiveConversationTabId,
   hasActiveSubtasks: hasActiveLoopSubtasks,
-  cancelSubtaskInvocation: (tabId) => cancelLoopPlusInvocation(tabId),
+  cancelSubtaskInvocation: (tabId) => {
+    const repairing = promptAutoRepairController.isRepairing(tabId);
+    if (repairing) promptAutoRepairController.cancel(tabId);
+    return cancelLoopPlusInvocation(tabId) || repairing;
+  },
+  closeControlledSubtaskTab: closeLoopSubtaskTabs,
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   getActiveConfigIdForCli,
   appendLoopRound,
@@ -5531,6 +5536,10 @@ async function runLoopPromptOrchestration(
       return;
     }
     if (decisionRunResult.status === "pending-requirements") {
+      continue;
+    }
+    if (decisionRunResult.status === "reconsider") {
+      round += 1;
       continue;
     }
     if (decisionRunResult.status === "awaiting-input") {

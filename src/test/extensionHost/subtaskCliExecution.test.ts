@@ -849,7 +849,7 @@ test("classic Loop refills the configured capacity on individual completion and 
   }
 });
 
-test("classic blocked resolution drains live execution, preserves concurrent receipts, and dispatches a replacement", async () => {
+test("classic resolution and main steering drain live execution before replacing a child", async () => {
   const { transitionLoopMainDecision } = require("../../extensionHost/loopTaskStateMachine") as typeof import("../../extensionHost/loopTaskStateMachine");
   function signal() {
     let release!: () => void;
@@ -863,6 +863,9 @@ test("classic blocked resolution drains live execution, preserves concurrent rec
     const stagedBatchDrained = signal();
     const started = signal();
     const stagedBatchStarted = signal();
+    const steeredStarted = signal();
+    const steeredStopped = signal();
+    const steeredDrained = signal();
     const replies = new Map<string, string>();
     const activeTabs = new Set<string>();
     const events: string[] = [];
@@ -924,7 +927,17 @@ test("classic blocked resolution drains live execution, preserves concurrent rec
       },
       prepareLoopSubtaskCommunicationFile: (_task, item) => path.join(directory, `${item.id}.md`),
       isTabRunActive: tabId => activeTabs.has(tabId ?? ""),
-      cancelSubtaskInvocation: tabId => { events.push(`cancel:${tabId}`); return true; },
+      cancelSubtaskInvocation: tabId => {
+        events.push(`cancel:${tabId}`);
+        if (tabId === "worker-live-steer") steeredStopped.release();
+        return true;
+      },
+      closeControlledSubtaskTab: async (_taskId, id, tabId, attemptId) => {
+        assert.equal(id, "live-steer");
+        assert.ok(attemptId);
+        assert.equal(activeTabs.has(tabId), false);
+        events.push(`close:${tabId}`);
+      },
       runPrompt: async (input, options) => {
         const tabId = options?.targetTabId;
         assert.ok(tabId);
@@ -940,6 +953,14 @@ test("classic blocked resolution drains live execution, preserves concurrent rec
         options?.onStarted?.();
         if (input.loopSubtaskId === "blocked-old") started.release();
         try {
+          if (input.loopSubtaskId === "live-steer" && input.loopRound === 13) {
+            steeredStarted.release();
+            await steeredDrained.promise;
+            assert.equal(options.isAborted?.(), true);
+          }
+          if (input.loopSubtaskId === "live-steer" && input.loopRound === 14) {
+            assert.match(input.modelPrompt, new RegExp(replacement.prompt, "u"));
+          }
           if (input.loopSubtaskId === "batch-a") {
             stagedBatchStarted.release();
             await stagedBatchDrained.promise;
@@ -1089,6 +1110,42 @@ test("classic blocked resolution drains live execution, preserves concurrent rec
     const afterBatch = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 12 });
     assert.equal(afterBatch.status, "completed");
     assert.equal(stored.status, "completed");
+
+    // A full classic batch can accept a control while its old invocation is still live.
+    const live = { id: "live-steer", title: "运行中的旧指令", prompt: "旧的任务范围", status: "running" as const,
+      executionSession: { cli: "codex" as const, configId: null, sessionId: "live-steer-session" }, writeFiles: ["src/worker.ts"] };
+    const sibling = { id: "queued-close", title: "尚未启动的任务", prompt: "原本要执行的工作", status: "pending" as const };
+    stored = { ...stored, status: "running", activeSubtaskId: live.id, activeSubtaskIds: [live.id, sibling.id],
+      subTasks: [...stored.subTasks, live, sibling] };
+    decisions.push({
+      ...estimate, status: "steer", controls: [
+        { id: sibling.id, action: "close", reason: "该工作已不再需要" },
+        { id: live.id, action: "reprompt", title: "改按新要求执行", prompt: replacement.prompt },
+      ],
+    });
+    const drainingBatch = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 13, subtasks: [live, sibling] });
+    try {
+      await steeredStarted.promise;
+      const decision = host.runClassicLoopMainDecision({ input, target, task: stored, round: 14 });
+      const checkpoint = await Promise.race([steeredStopped.promise.then(() => "stopping"), decision.then(value => value.status)]);
+      assert.equal(checkpoint, "stopping", "the host must stop the old invocation before returning a replacement");
+      assert.equal(stored.subTasks.find(item => item.id === live.id)?.prompt, live.prompt);
+      assert.equal(stored.subTasks.find(item => item.id === sibling.id)?.status, "skipped");
+      steeredDrained.release();
+      const revised = await decision;
+      assert.equal(revised.status, "continue");
+      assert.deepEqual(events.slice(-2), ["drain:live-steer", "close:worker-live-steer"]);
+      assert.equal(revised.subtasks.length, 1);
+      assert.equal(revised.subtasks[0].title, "改按新要求执行");
+      const restarted = await host.runLoopSubtasksBatchWithRetry({ input, target, task: revised.task, round: 14, subtasks: revised.subtasks });
+      assert.equal(restarted[0]?.status, "end");
+      assert.equal(createdTargets.at(-1)?.sessionId, "live-steer-session");
+      assert.deepEqual((await drainingBatch).map(result => [result.subtask.id, result.skipped]), [[live.id, true], [sibling.id, true]]);
+      assert.ok(!events.includes("start:queued-close"));
+    } finally {
+      steeredDrained.release();
+      await drainingBatch;
+    }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

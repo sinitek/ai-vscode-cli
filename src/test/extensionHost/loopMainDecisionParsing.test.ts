@@ -1215,3 +1215,51 @@ test("classic Loop waiting must account for exited blocked members", () => {
     blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "continue" }],
   }), options).decision?.status, "waiting");
 });
+
+test("classic main can close and reprompt active children at the dispatch limit", async () => {
+  const env = queuedClassicReportsHarness({ decisionSubtaskMax: () => 2 });
+  const revised = "改按最新需求处理子任务。先保留已有工作，再完成更新后的实现和必要验证，并汇报当前结果和实际证据。".repeat(3);
+  const task = env.task();
+  env.patch({ subTasks: task.subTasks.map(item => item.id === "b" ? { ...item, status: "pending" }
+    : item.id === "c" ? { ...item, executionSession: { cli: "codex", configId: null, sessionId: "existing-session" },
+      writeFiles: ["src/existing.ts"], conflictGroup: "existing" } : item) });
+  env.reply({
+    status: "steer", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    controls: [{ id: "b", action: "close", reason: "该工作已从范围移除" }, { id: "c", action: "reprompt", title: "调整后的 C", prompt: revised }],
+  });
+  const result = await env.run();
+  assert.match(env.prompts[0]!, /当前可控制的 ID：b、c/u);
+  assert.match(env.prompts[0]!, /status=steer/u);
+  assert.equal(result.status, "continue");
+  assert.equal(result.subtasks[0]?.id, "c");
+  assert.equal(result.subtasks[0]?.prompt, revised);
+  assert.equal(result.subtasks[0]?.title, "调整后的 C");
+  assert.equal(result.subtasks[0]?.continueFromSubtaskId, "c");
+  assert.equal(result.subtasks[0]?.executionSession?.sessionId, "existing-session");
+  assert.deepEqual(result.subtasks[0]?.writeFiles, ["src/existing.ts"]);
+  assert.equal(result.subtasks[0]?.conflictGroup, "existing");
+  assert.deepEqual(env.task().activeSubtaskIds, ["c"]);
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "skipped");
+  assert.equal(env.task().subTasks.find(item => item.id === "a")?.status, "completed");
+  assert.equal(env.decisions[0]?.controls?.length, 2);
+});
+
+test("classic main reconsiders after a close and keeps a report that arrived during the decision", async () => {
+  const env = queuedClassicReportsHarness();
+  env.reply({
+    status: "steer", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    controls: [{ id: "b", action: "close", reason: "原任务已替换" }, { id: "c", action: "close", reason: "已不需要在途工作" }],
+  });
+  env.onRun(() => env.finish("b"));
+  assert.equal((await env.run()).status, "reconsider");
+  assert.equal(env.task().status, "running");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "completed");
+  assert.equal(env.task().subTasks.find(item => item.id === "c")?.status, "skipped");
+  assert.deepEqual(env.decisions[0]?.controls?.map(control => control.id), ["c"]);
+  env.onRun(() => undefined);
+  env.reply({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "已读取子任务报告。" });
+  assert.equal((await env.run(2)).status, "completed");
+  assert.match(env.prompts[1]!, /晚到汇报 b/u);
+});
