@@ -76,6 +76,8 @@ test("classic blocked decisions preserve diagnostic gaps and render complete str
 
 test("classic Loop main prompt reflects only the configured per-dispatch limit", async () => {
   let maximum = 10;
+  const task: LoopTaskRecord = { ...createNeedsReviewTask(), status: "running" };
+  let persisted = task;
   const prompts: string[] = [];
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => maximum,
@@ -83,8 +85,8 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     normalizeLoopContinuePromptForPrompt: () => null,
     buildLoopSupplementalRequirementsLines: () => [],
     isLoopTaskExecutionInterrupted: () => false,
-    readLoopTaskRecord: () => null,
-    updateLoopTaskRecord: (_taskId, patch) => ({ ...createNeedsReviewTask(), ...patch }),
+    readLoopTaskRecord: () => persisted,
+    updateLoopTaskRecord: (_taskId, patch) => (persisted = { ...persisted, ...patch }),
     refreshOpenLoopGroupChatPanelForTask: () => undefined,
     resolvePromptRunModelForRole: () => undefined,
     resolvePromptRunThinkingModeForRole: () => undefined,
@@ -94,7 +96,6 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     appendLoopRound: () => null,
     buildLoopRoundSummary: () => "",
   });
-  const task = createNeedsReviewTask();
   const options = {
     input: { displayPrompt: "完成目标", modelPrompt: "完成目标", contextTags: [] },
     target: { tabId: "tab-limit", cli: "codex" as const, sessionId: null },
@@ -132,9 +133,11 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     activeSubtaskIds: ["recovering-child"],
     subTasks: [{ id: "recovering-child", title: "恢复中的子任务", status: "blocked" }],
   };
+  persisted = recoveringTask;
   await host.runClassicLoopMainDecision({ ...options, task: recoveringTask, round: 2 });
   assert.match(prompts[2], /并发上限 1，当前可派 0 个空闲名额；blocked 项经 complete\/skip 处置后可释放名额，continue 复用原名额/u);
 
+  persisted = task;
   assert.ok(configurePromptRuleIndex(install, "indexed"));
   try {
     await host.runClassicLoopMainDecision(options);
@@ -274,7 +277,7 @@ test("classic Loop reviews every already-reported child together in one main cal
   assert.match(prompts[0] ?? "", /不要为每份汇报分别排队发起主任务调用/u);
 });
 
-function queuedClassicReportsHarness() {
+function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrchestrationHost>[0] = {}) {
   const { transitionLoopMainDecision } = require("../../extensionHost/loopTaskStateMachine") as typeof import("../../extensionHost/loopTaskStateMachine");
   let stored: LoopTaskRecord = {
     ...createNeedsReviewTask(), status: "running", currentRound: 1, loopProgressReportAt: 1,
@@ -316,13 +319,13 @@ function queuedClassicReportsHarness() {
     removeLoopMainDecisionMessage: () => { removed++; },
     appendLoopMainSubChatMainDecision: (_task, decision) => { decisions.push(decision); },
     appendSystemMessageForLoop: () => undefined,
-    buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
     applyLoopMainDecision: (_id, decision, progressSnapshot) => {
       const result = transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
       stored = { ...stored, ...result.patch };
       return { status: result.status, task: stored, subtasks: result.subtasks };
     },
     logError: () => undefined,
+    ...overrides,
   });
   return {
     host, prompts, decisions, runningOwners, task: () => stored, removed: () => removed,
@@ -342,6 +345,114 @@ function queuedClassicReportsHarness() {
     }),
   };
 }
+
+test("classic main resumes the same round after an identity lock interrupts admission and receipt writes", async () => {
+  const { OrdinaryUpdateIdentityLockBusy } = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+  let currentRun: ReturnType<NonNullable<Parameters<typeof createLoopOrchestrationHost>[0]["getLatestLoopRoundRunRecord"]>> = null;
+  const report = (id: string) => ({ id, status: "end" } as NonNullable<typeof currentRun>);
+  let locked = false;
+  let preparations = 0;
+  let invocations = 0;
+  let modelCalls = 0;
+  let receipts = 0;
+  let snapshotReads = 0;
+  let retryInspected = false;
+  const harness = queuedClassicReportsHarness({
+    readLoopTaskRecord: (_id, options) => {
+      if (locked) {
+        if (options?.throwOnIdentityLock) throw new OrdinaryUpdateIdentityLockBusy("record-read");
+        return null;
+      }
+      snapshotReads++;
+      return harness.task();
+    },
+    updateLoopTaskRecord: (_id, patch, options) => {
+      if (options?.throwOnIdentityLock && patch.currentRound === 21 && ++preparations === 1) {
+        throw new OrdinaryUpdateIdentityLockBusy("host-route");
+      }
+      harness.patch(patch);
+      return harness.task();
+    },
+    getLatestLoopRoundRunRecord: () => currentRun,
+    runPrompt: async (input, options) => {
+      assert.equal(input.loopRound, 21);
+      assert.ok(options?.isClassicMainParentInactive);
+      if (++invocations === 1) {
+        locked = true;
+        assert.equal(options.isClassicMainParentInactive(), true);
+        locked = false;
+        assert.equal(options.isClassicMainParentInactive(), true);
+        retryInspected = true;
+        return;
+      }
+      assert.equal(options.isClassicMainParentInactive(), false);
+      modelCalls++;
+      currentRun = report("new-run");
+      locked = true;
+      assert.equal(options.isClassicMainParentInactive(), false);
+      locked = false;
+    },
+    appendLoopRound: (_id, record, options) => {
+      assert.equal(options?.throwOnIdentityLock, true);
+      if (++receipts === 1) throw new OrdinaryUpdateIdentityLockBusy("identity-commit");
+      harness.patch({ rounds: [...harness.task().rounds, record] });
+    },
+    logError: (event) => assert.fail(event),
+  });
+  currentRun = report("previous-run");
+  const result = await harness.run(21);
+  assert.equal(result.status, "waiting");
+  assert.equal(modelCalls, 1);
+  assert.equal(invocations, 2);
+  assert.equal(receipts, 2);
+  assert.ok(retryInspected && snapshotReads >= 2);
+  assert.deepEqual(harness.task().rounds.map(record => [record.round, record.status]), [[21, "end"]]);
+});
+
+test("classic main respects a stop saved between retries of a lock-blocked invocation", async () => {
+  const { OrdinaryUpdateIdentityLockBusy } = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+  let locked = false;
+  let attempts = 0;
+  const harness = queuedClassicReportsHarness({
+    readLoopTaskRecord: (_id, options) => {
+      if (locked && options?.throwOnIdentityLock) throw new OrdinaryUpdateIdentityLockBusy("record-read");
+      return harness.task();
+    },
+    getLatestLoopRoundRunRecord: () => null,
+    runPrompt: async (_input, options) => {
+      if (++attempts === 1) {
+        locked = true;
+        assert.equal(options?.isClassicMainParentInactive?.(), true);
+        locked = false;
+        harness.patch({ status: "stopped", userStopSource: "group-chat" });
+      }
+      assert.equal(options?.isClassicMainParentInactive?.(), true);
+    },
+    getLastLoopAssistantContent: () => assert.fail("未启动的轮次不能读取主任务回复"),
+    appendLoopRound: () => assert.fail("未启动的轮次不能登记为已执行"),
+    logError: (event) => assert.fail(event),
+  });
+  const result = await harness.run(21);
+  assert.equal(result.status, "interrupted");
+  assert.equal(result.status === "interrupted" && result.runStatus, "stopped");
+  assert.equal(harness.task().status, "stopped");
+  assert.equal(harness.decisions.length, 0);
+});
+
+test("classic main never accepts an old round result when a new invocation returned before starting", async () => {
+  const past = { id: "old-run", status: "end" } as NonNullable<ReturnType<
+    NonNullable<Parameters<typeof createLoopOrchestrationHost>[0]["getLatestLoopRoundRunRecord"]>>>;
+  const harness = queuedClassicReportsHarness({
+    getLatestLoopRoundRunRecord: () => past,
+    getLastLoopAssistantContent: () => assert.fail("旧执行记录不能授权读取本轮决策"),
+    appendLoopRound: () => assert.fail("未启动的轮次不能登记为已执行"),
+    logError: (event) => assert.fail(event),
+  });
+  const result = await harness.run(21);
+  assert.equal(result.status, "interrupted");
+  assert.equal(harness.prompts.length, 1);
+});
+
 
 test("classic Loop queues late reports without cancelling or discarding the active decision", async () => {
   const env = queuedClassicReportsHarness();
@@ -499,7 +610,6 @@ test("classic blocked-only recovery settles by evidence and then completes the p
   };
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => 2,
-    buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
     applyLoopMainDecision: (taskId, decision, progressSnapshot) => {
       const transition = require("../../extensionHost/loopTaskStateMachine").transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
       stored = { ...stored, ...transition.patch };
@@ -1043,8 +1153,7 @@ for (const limit of [1, 21, 30]) {
       readLoopTaskRecord: id => records.get(id) ?? null,
       updateLoopTaskRecord: (id, patch) => { const next = { ...records.get(id)!, ...patch }; records.set(id, next); return next; },
       getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
-      buildResetLoopMainAiFailureState: () => ({ mainAiFailureCount: 0, mainAiFailureLimitReached: false }),
-      applyLoopMainDecision: (id, decision, progressSnapshot) => {
+        applyLoopMainDecision: (id, decision, progressSnapshot) => {
         const transition = require("../../extensionHost/loopTaskStateMachine").transitionLoopMainDecision({ task: records.get(id), decision, progressSnapshot, now: Date.now() });
         const saved = { ...records.get(id)!, ...transition.patch }; records.set(id, saved);
         return { status: transition.status, task: saved, subtasks: transition.subtasks };

@@ -1743,7 +1743,6 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   buildLoopSubtaskRetryText,
   buildLoopSubtaskStartedText,
   buildLoopSupplementalRequirementsLines,
-  buildResetLoopMainAiFailureState,
   buildSubagentProgressLabels,
   closeConversationTabAndRefreshPanel,
   createLoopSubtaskProgressMonitor,
@@ -5881,6 +5880,7 @@ async function closeLoopSubtaskTabAndRefreshPanel(tabId: string): Promise<void> 
 }
 
 type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
+  isClassicMainParentInactive?: () => boolean;
   mainQueueOwned?: boolean;
   onLoopSubtaskSessionSettled?: (sessionId: string | null) => void;
   performanceMode?: "vibe" | "loop" | "loop_plus";
@@ -5938,7 +5938,8 @@ async function runPromptQueued(
       mainQueueOwned: true,
       targetTabId: tabId,
       isAborted: () => isAborted() || options.isAborted?.() === true
-        || (input.loopPlusMainAdmission?.isParentInactive() ?? (readLoopTaskRecord(taskId)?.status !== "running")),
+        || (input.loopPlusMainAdmission?.isParentInactive() ?? options.isClassicMainParentInactive?.()
+          ?? (readLoopTaskRecord(taskId)?.status !== "running")),
     })));
   }
   if (tabId) {
@@ -6081,7 +6082,8 @@ async function runPromptNow(
       })()
     : null;
   const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
-  const notifyAtRegistration = shouldUseInteractive && input.taskRole === "subtask" && Boolean(input.loopAttemptId);
+  const notifyAtRegistration = shouldUseInteractive && (Boolean(options.isClassicMainParentInactive)
+    || (input.taskRole === "subtask" && Boolean(input.loopAttemptId)));
   try {
     const executionOptions = {
       loopMainDraftSessionId,

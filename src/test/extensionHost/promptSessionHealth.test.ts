@@ -256,7 +256,7 @@ function createHarness(options: {
     runPromptInteractive: dispatch,
     runPromptParallel: dispatch,
     runPromptOneShot: dispatch,
-  }) as (input: PromptRunInput, runOptions?: { isAborted?: () => boolean; onStarted?: () => void }) => Promise<void>;
+  }) as (input: PromptRunInput, runOptions?: { isAborted?: () => boolean; onStarted?: () => void; isClassicMainParentInactive?: () => boolean }) => Promise<void>;
   return { runPrompt, events, dispatched, systemMessages, statuses, boundConfigs, tabs, errorLogs,
     questionQueue, terminalBindings,
     completedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
@@ -314,6 +314,18 @@ test("Loop+ 交互子任务只在运行登记时通知编排器已启动", async
   assert.equal(starts, 0);
   harness.dispatched[0].executionOptions.onRunRegistered?.();
   assert.equal(starts, 1);
+});
+
+test("经典主任务排队使用本轮的父任务门禁，允许因事务锁而延期", async () => {
+  const harness = createHarness({ cli: "codex", health: "normal", runtime: "interactive", taskRecord: null });
+  const input = { displayPrompt: "继续", modelPrompt: "继续", contextTags: [], taskRole: "main" as const, loopTaskId: "classic-parent" };
+  let busy = true;
+  const options = { isClassicMainParentInactive: () => busy };
+  await harness.runPrompt(input, options);
+  assert.equal(harness.dispatched.length, 0);
+  busy = false;
+  await harness.runPrompt(input, options);
+  assert.equal(harness.dispatched.length, 1);
 });
 
 test("cancelling main work queued behind a question prevents a late CLI start", async () => {

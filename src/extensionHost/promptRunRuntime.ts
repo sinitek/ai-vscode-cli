@@ -14,7 +14,7 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { t } from "../i18n";
 import { logError, logInfo, logLoopPlusRecoveryDiagnostic } from "../logger";
 import { LoopPlusUpdateUnconfirmedError } from "./loopPlusDiagnostics";
-import { buildNextLoopMainAiFailureState } from "../loopMainFailure";
+import { buildNextLoopMainAiFailureState, buildResetLoopMainAiFailureState } from "../loopMainFailure";
 import {
   type ClassicProgressSnapshot,
   buildLoopSubtaskId,
@@ -523,22 +523,21 @@ function classicLoopDecisionParseOptions(options?: LoopMainDecisionParseOptions)
 function applyLoopMainDecision(
   taskId: string,
   decision: LoopMainDecision,
-  progressSnapshot?: ClassicProgressSnapshot,
-): { status: "completed" | "continue" | "blocked" | "clarify"; task: LoopTaskRecord; subtasks?: LoopSubtaskRecord[] } {
-  const existing = readLoopTaskRecord(taskId);
-  if (!existing) {
-    throw new Error(`loop-task-missing:${taskId}`);
-  }
+  progressSnapshot: ClassicProgressSnapshot,
+  existing: LoopTaskRecord,
+): { status: "completed" | "continue" | "blocked" | "clarify"; task: LoopTaskRecord; subtasks?: LoopSubtaskRecord[] } | null {
+  if (existing.status !== "running" || existing.userStopSource) return null;
   const transition = transitionLoopMainDecision({
     task: existing,
     decision,
     progressSnapshot,
     now: Date.now(),
   });
-  const task = updateLoopTaskRecord(taskId, transition.patch);
-  if (!task) {
-    throw new Error(`loop-task-missing:${taskId}`);
-  }
+  const task = updateLoopTaskRecord(taskId, {
+    ...buildResetLoopMainAiFailureState(),
+    ...transition.patch,
+  }, { expectedOrdinaryRun: existing, throwOnIdentityLock: true });
+  if (!task) return null;
   if (transition.appendDecisionMessages) {
     appendLoopMainDecisionSummary(task, decision);
     appendLoopMainSubChatMainDecision(task, decision, transition.subtasks);

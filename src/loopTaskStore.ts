@@ -782,6 +782,7 @@ export type LoopTaskStoreReadOptions = {
   onUnavailable?: (reason: LoopTaskReadUnavailableReason) => void;
   skipLegacyMigration?: boolean;
   waitForIdentityLock?: boolean;
+  throwOnIdentityLock?: boolean;
 };
 
 function rememberLatestCandidate(taskId: string, files: readonly string[], options: LoopTaskStoreReadOptions, onUnavailable?: (reason: string) => void): string | null {
@@ -962,6 +963,9 @@ export function readLoopTaskRecord(taskId: string, options: LoopTaskStoreReadOpt
     if (!options.waitForIdentityLock || read.reason !== "identity-lock-present" || attempt >= LOOP_TASK_IDENTITY_UPDATE_RETRIES
       || !waitForLoopTaskIdentityUpdateRetry(deadline)) {
       options.onUnavailable?.(read.reason);
+      if (options.throwOnIdentityLock && read.reason === "identity-lock-present") {
+        throw new OrdinaryUpdateIdentityLockBusy("record-read");
+      }
       return null;
     }
   }
@@ -1261,9 +1265,14 @@ export function tryAppendLoopRound(taskId: string, round: LoopRoundRecord): bool
 }
 
 /** Strict commit entry point; only a genuinely missing task is a no-op. */
-export function appendLoopRound(taskId: string, round: LoopRoundRecord): void {
-  const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true });
+export function appendLoopRound(taskId: string, round: LoopRoundRecord, options: { throwOnIdentityLock?: boolean } = {}): void {
+  const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true }, reason => {
+    if (options.throwOnIdentityLock && reason === "identity-lock-present") {
+      throw new OrdinaryUpdateIdentityLockBusy("round-store-resolution");
+    }
+  });
   if (!storeFile) return;
+  const sourceVersion = options.throwOnIdentityLock ? loopTaskUpdateFileVersion(storeFile) : undefined;
   const read = readLoopTaskStoreResult(storeFile, true, true, false, true);
   if (!read.ok) return;
   const index = read.store.tasks.findIndex((task) => task.id === taskId);
@@ -1272,15 +1281,21 @@ export function appendLoopRound(taskId: string, round: LoopRoundRecord): void {
   const next = mergeLoopTaskRound(existing, round);
   next.updatedAt = Math.max(next.updatedAt, existing.updatedAt + 1);
   read.store.tasks[index] = next;
-  writeLoopTaskStore(storeFile, read.store);
+  if (sourceVersion !== undefined) {
+    commitLoopTaskStore(storeFile, read.store, undefined, {
+      taskId, file: storeFile, assertUnchanged: () => assertLoopTaskUpdateFileVersion(storeFile, sourceVersion),
+    });
+  } else {
+    writeLoopTaskStore(storeFile, read.store);
+  }
 }
 
-export function bindLoopTaskToSession(taskId: string, sessionId: string): LoopTaskRecord | null {
+export function bindLoopTaskToSession(taskId: string, sessionId: string, options: { throwOnIdentityLock?: boolean } = {}): LoopTaskRecord | null {
   const normalizedSessionId = sessionId.trim();
   if (!normalizedSessionId) {
     return null;
   }
-  const task = readLoopTaskRecord(taskId, { throwOnError: true });
+  const task = readLoopTaskRecord(taskId, { ...options, throwOnError: true });
   if (!task) {
     return null;
   }
@@ -1292,7 +1307,7 @@ export function bindLoopTaskToSession(taskId: string, sessionId: string): LoopTa
     sessionId: normalizedSessionId,
     taskStoreFile: targetStoreFile,
     updatedAt: Date.now(),
-  });
+  }, options);
 }
 
 export function bindLoopTaskToRuntimeTarget(

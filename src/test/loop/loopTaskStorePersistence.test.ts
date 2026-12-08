@@ -63,6 +63,70 @@ function coldStore(): StoreModule {
   return require(storeModulePath) as StoreModule;
 }
 
+test("经典主轮次在真实身份事务锁释放后继续，并只提交一次实际执行记录", async () => {
+  const { createLoopOrchestrationHost } = require("../../extensionHost/loopOrchestration") as typeof import("../../extensionHost/loopOrchestration");
+  const task = createTask();
+  const lockFile = path.join(testHome, ".sinitek_cli", "loop-task-identities", "transaction.lock");
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  let launches = 0;
+  let requests = 0;
+  let terminal: import("../../promptRunState").TaskRunRecord | null = null;
+  const holdLock = () => {
+    fs.writeFileSync(lockFile, "", { flag: "wx" });
+    return setTimeout(() => fs.unlinkSync(lockFile), 180);
+  };
+  let lockTimer: ReturnType<typeof holdLock> | undefined;
+  const host = createLoopOrchestrationHost({
+    ...store,
+    getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolveLoopTaskSessionId: () => null,
+    getLatestLoopRoundRunRecord: () => terminal,
+    buildLoopRoundSummary: () => "主任务已返回决策",
+    getLastLoopAssistantContent: () => JSON.stringify({
+      status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+      answerConclusion: "完成", finalSummary: "已交付",
+    }),
+    applyLoopMainDecision: (id, decision) => {
+      assert.equal(decision.status, "completed");
+      const saved = store.updateLoopTaskRecord(id, { status: "completed" }, { throwOnIdentityLock: true });
+      assert.ok(saved);
+      return { status: "completed", task: saved };
+    },
+    runPrompt: async (_input, options) => {
+      if (++requests === 1) lockTimer = holdLock();
+      if (options?.isClassicMainParentInactive?.()) return;
+      launches++;
+      terminal = { id: "classic-run-21", status: "end" } as typeof terminal;
+      lockTimer = holdLock();
+    },
+    logError: event => assert.fail(event),
+    errorToMessage: error => String(error),
+    markLoopTaskInterrupted: () => assert.fail("事务锁竞争不能中断主任务"),
+  });
+  try {
+    const result = await host.runClassicLoopMainDecision({
+      input: { displayPrompt: task.rootPrompt, modelPrompt: task.rootPrompt, contextTags: [] },
+      target: { tabId: "main", cli: task.cli, sessionId: null },
+      task,
+      round: 21,
+    });
+    assert.equal(result.status, "completed");
+    assert.ok(requests >= 2);
+    assert.equal(launches, 1);
+    const persisted = coldStore().readLoopTaskRecord(task.id);
+    assert.equal(persisted?.status, "completed");
+    assert.deepEqual(persisted?.rounds.map(round => [round.round, round.status]), [[21, "end"]]);
+  } finally {
+    if (lockTimer) clearTimeout(lockTimer);
+    if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile);
+  }
+});
+
 test("Loop+ 巡检提交拒绝过期版本和已手动中止的任务", () => {
   const task = { ...createTask(), schedulingMode: "event_driven" as const, status: "error" as const };
   store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });

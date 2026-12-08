@@ -17,7 +17,6 @@ import { LOOP_BLOCKED_SUMMARY_EXAMPLE, LOOP_BLOCKED_SUMMARY_INSTRUCTION } from "
 import { LOOP_DIRECT_EXECUTION_RULE_ZH } from "../../loopDirectExecutionPolicy";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../../loopProgressEstimate";
 import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
-import { buildResetLoopMainAiFailureState } from "../../loopMainFailure";
 
 installVscodeMock();
 
@@ -116,7 +115,6 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
       buildLoopRoundSummary: () => "调用已结束",
       getLastLoopAssistantContent: () => responses[responseIndex - 1] ?? null,
       removeLoopMainDecisionMessage: () => { removed += 1; },
-      buildResetLoopMainAiFailureState: () => ({}),
       applyLoopMainDecision: (_id: string, decision: LoopMainDecision) => {
         applied = decision;
         stored = { ...stored, status: decision.status === "blocked" ? "needs-review" : "running", finalSummary: decision.finalSummary };
@@ -192,7 +190,6 @@ for (const correctionResponse of [
       buildLoopRoundSummary: () => "主模型已回答",
       getLastLoopAssistantContent: () => responses[responseIndex - 1] ?? null,
       removeLoopMainDecisionMessage: () => { removed += 1; },
-      buildResetLoopMainAiFailureState: () => ({}),
       applyLoopMainDecision: (_taskId: string, decision: LoopMainDecision) => {
         applied += 1;
         stored = { ...stored, status: "completed", finalSummary: decision.finalSummary };
@@ -261,7 +258,6 @@ for (const mutateInPlace of [false, true]) {
       getLastLoopAssistantContent: () => JSON.stringify({
         status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "完成",
       }),
-      buildResetLoopMainAiFailureState: () => ({}),
       applyLoopMainDecision: () => {
         applied += 1;
         stored = { ...stored, status: "completed" };
@@ -648,7 +644,6 @@ test("classic Loop refills the configured capacity on individual completion and 
       assert.equal(taskId, stored.id);
       stored = store.mergeLoopTaskRound(stored, record);
     },
-    buildResetLoopMainAiFailureState,
     buildLoopSubtaskExecutionPlan,
     getLoopCommunicationPaths: () => ({ dir: directory, mainFile: stored.mainCommunicationFile, subtasksDir: directory }),
     prepareLoopSubtaskCommunicationFile: (_task, item) => path.join(directory, `${item.id}.md`),
@@ -901,7 +896,6 @@ test("classic blocked resolution drains live execution, preserves concurrent rec
     ];
     const hostDeps: Parameters<typeof createLoopOrchestrationHost>[0] = {
       decisionSubtaskMax: () => 2,
-      buildResetLoopMainAiFailureState,
       applyLoopMainDecision: (_taskId, decision, progressSnapshot) => {
         const transition = transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
         stored = { ...stored, ...transition.patch };
