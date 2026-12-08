@@ -45,6 +45,46 @@ import { loopClarificationScope } from "../../orchestratorClarification";
 import * as logger from "../../logger";
 import { createPerformanceTrace, type PerformanceEntry } from "../../performanceLog";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
+import { createLoopSupplementAppender } from "../../extensionHost/loopSupplementAppend";
+import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
+
+test("real Loop+ adapter initial round zero reaches the shared appender through its logical main slot", async () => {
+  const fixture = createLoopPlusRuntimeFixture();
+  let running: Promise<boolean> | undefined;
+  let taskId = "";
+  try {
+    fixture.queueMain(async () => { await fixture.holdMain(); });
+    running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+    await waitForLoopPlus(() => fixture.mainCalls.length === 1, "initial real adapter main input");
+    const input = fixture.mainCalls[0];
+    taskId = input.loopTaskId!;
+    const task = fixture.readTask(taskId)!;
+    assert.equal(task.currentRound, 0, "do not repair the persisted fixture to match the runner");
+    assert.equal(input.loopRound, 1);
+    const received: string[] = [];
+    // This is an adapter/appender contract fixture. Actual native readiness and
+    // confirmation are covered separately by the real Extension Host smoke.
+    const run: InteractiveTabRun = { runId: "adapter-main", tabId: fixture.target.tabId,
+      cli: fixture.target.cli, sessionId: fixture.target.sessionId, startedAt: 1,
+      prompt: input.displayPrompt, messageTarget: [], stopped: false,
+      taskRole: input.taskRole, loopTaskId: input.loopTaskId, loopRound: input.loopRound,
+      appendPromptReady: true, stop: () => assert.fail("append must not stop the initial invocation"),
+      appendPrompt: async addition => { received.push(addition.displayPrompt); } };
+    const append = createLoopSupplementAppender({ runs: new Map([[run.tabId, run]]),
+      getTab: () => ({ id: run.tabId, cli: run.cli, sessionId: run.sessionId, loopTaskId: taskId,
+        sessionIdByCli: {}, createdAt: 1 }), readTask: fixture.readTask, workspaceKey: () => task.workspaceKey });
+    assert.equal(fixture.adapter.host().submitSupplementalRequirement(taskId, "初始补充"), "live");
+    assert.equal(await fixture.adapter.host().appendSupplementToCurrentMain(taskId, "初始补充", append), true);
+    assert.deepEqual(received, ["初始补充"]);
+    assert.equal(fixture.mainCalls.length, 1);
+    assert.deepEqual(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot().userMessageQueue,
+      ["初始补充"], "native confirmation alone never consumes the queue");
+  } finally {
+    if (taskId) fixture.adapter.host().stopParent(taskId);
+    await running;
+    fixture.dispose();
+  }
+});
 
 function createDeferred<T = void>(): { promise: Promise<T>; resolve: (value: T | PromiseLike<T>) => void } {
   let resolve!: (value: T | PromiseLike<T>) => void;

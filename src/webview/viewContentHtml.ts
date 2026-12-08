@@ -935,8 +935,8 @@ ${renderChatModal({
             <div id="runConflictPrompt" class="run-conflict-preview"></div>
           </div>`,
         actionsHtml: `<div class="modal-actions run-conflict-actions">
-            <button id="queuePrompt" class="secondary action-button">${i18n.runConflictQueueButton}</button>
-            <button id="appendPrompt" class="secondary action-button" hidden aria-describedby="runConflictAppendDesc">${i18n.runConflictAppendButton}</button>
+            <button id="queuePrompt" class="action-button">${i18n.runConflictQueueButton}</button>
+            <button id="appendPrompt" class="action-button" hidden aria-describedby="runConflictAppendDesc">${i18n.runConflictAppendButton}</button>
             <button id="pauseAndSend" class="action-button">${i18n.runConflictPauseButton}</button>
           </div>`,
       })}

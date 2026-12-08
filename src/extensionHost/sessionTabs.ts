@@ -63,36 +63,27 @@ export type ExtensionSessionTabsHostDeps = {
 };
 
 export function createExtensionSessionTabsHost(deps: ExtensionSessionTabsHostDeps) {
-let sessionTabsController = deps.getSessionTabsController();
-let sessionLifecycleController = deps.getSessionLifecycleController();
-let sessionStore = deps.getSessionStore();
-let currentCli = deps.getCurrentCli();
-let activeWorkspaceKey = deps.getActiveWorkspaceKey();
-let workspaceSettings = deps.getWorkspaceSettings();
-let activeTaskRun = deps.getActiveTaskRun();
-const loopGroupChatChatPanelCoordinator = { listGroupChatTasks: deps.getLoopGroupChatTasks };
+// The composition root owns mutable state. Read it at the operation boundary;
+// an async operation must never publish its starting snapshot when it settles.
 const { getLiveMessagesForTab, loadSessionMessages, saveSessionMessages, buildSessionLabelFromPrompt, shouldUseFallbackSessionLabel, isTabRunActive, isLoopMainTabCloseLocked, postPanelState, updateStatusBar, maybePromptInstallOnCliGroupSwitch, sendSessionMessagesToPanel, getInteractiveSessionBindingsForTab, disposeInteractiveRunnerIfUnused, setWorkspaceInteractiveModeForCli, extractSessionId, isLocalSessionId, migrateLocalSessionToTargetSession, adoptSessionId, logInfo } = deps;
-const getPrimaryRunTabId = deps.getPrimaryRunTabId;
 const saveWorkspaceSettings = deps.saveWorkspaceSettings;
-const { WORKSPACE_KEY_FALLBACK, LEGACY_SESSION_FILE, SESSION_DIR, SESSION_BUFFER_LIMIT } = deps.activeData;
-function syncFromDeps(): void { sessionTabsController = deps.getSessionTabsController(); sessionLifecycleController = deps.getSessionLifecycleController(); sessionStore = deps.getSessionStore(); currentCli = deps.getCurrentCli(); activeWorkspaceKey = deps.getActiveWorkspaceKey(); workspaceSettings = deps.getWorkspaceSettings(); activeTaskRun = deps.getActiveTaskRun(); }
-function syncToDeps(): void { deps.setSessionStore(sessionStore); deps.setCurrentCli(currentCli); }
-function wrap<T extends (...args: any[]) => any>(fn: T): T { return ((...args: Parameters<T>) => { syncFromDeps(); const result = fn(...args); if (result && typeof (result as Promise<unknown>).then === "function") { return (result as Promise<unknown>).finally(syncToDeps) as ReturnType<T>; } syncToDeps(); return result; }) as T; }
+const { SESSION_BUFFER_LIMIT } = deps.activeData;
 
 function loadSessionStore(): SessionStore {
-  return sessionLifecycleController.loadSessionStore();
+  return deps.getSessionLifecycleController().loadSessionStore();
 }
 
 async function cleanupSessionRetentionAcrossWorkspaces(): Promise<void> {
-  await sessionLifecycleController.cleanupSessionRetentionAcrossWorkspaces();
+  await deps.getSessionLifecycleController().cleanupSessionRetentionAcrossWorkspaces();
 }
 
 function buildSessionState(cli: CliName, includeHistory = true): { currentSessionId: string | null; sessions: SessionSummary[]; deferred?: boolean } {
+  const sessionStore = deps.getSessionStore();
   const currentSessionId = sessionStore[cli]?.currentId ?? null;
   if (!includeHistory) return { currentSessionId, sessions: [], deferred: true };
   const allSessions: SessionSummary[] = [];
   const openConversationTabSessionMap = buildOpenConversationTabSessionMap();
-  const loopTasks: LoopTaskRecord[] = loopGroupChatChatPanelCoordinator.listGroupChatTasks();
+  const loopTasks: LoopTaskRecord[] = deps.getLoopGroupChatTasks();
   const loopSessionIdsByCli = buildLoopSessionIdsByCli(loopTasks);
   let shouldPersist = false;
   for (const item of CLI_LIST) {
@@ -199,22 +190,22 @@ function ensureLatestSessionForCli(cli: CliName): void {
 }
 
 function getLatestSessionId(cli: CliName): string | null {
-  return getLatestSessionIdFromRecords(sessionStore[cli]?.sessions ?? []);
+  return getLatestSessionIdFromRecords(deps.getSessionStore()[cli]?.sessions ?? []);
 }
 
 function getCurrentSessionId(cli: CliName): string | null {
-  return sessionStore[cli]?.currentId ?? null;
+  return deps.getSessionStore()[cli]?.currentId ?? null;
 }
 
 function buildOpenConversationTabSessionMap(): Map<string, string> {
-  return sessionTabsController.buildOpenConversationTabSessionMap();
+  return deps.getSessionTabsController().buildOpenConversationTabSessionMap();
 }
 
 function buildConversationTabsState(): {
   activeTabId: string | null;
   tabs: ConversationTabSummary[];
 } {
-  const tabState = sessionTabsController.buildConversationTabsState();
+  const tabState = deps.getSessionTabsController().buildConversationTabsState();
   const ordinaryRecords = new Map<string, LoopTaskRecord | null>();
   const projectedState = {
     ...tabState,
@@ -249,67 +240,67 @@ function buildConversationTabsState(): {
 }
 
 function initializeConversationTabsFromWorkspaceSettings(): void {
-  sessionTabsController.initializeConversationTabsFromWorkspaceSettings();
+  deps.getSessionTabsController().initializeConversationTabsFromWorkspaceSettings();
 }
 
 function sanitizeConversationTabRecord(value: unknown): ConversationTabRecord | null {
-  return sessionTabsController.sanitizeConversationTabRecord(value);
+  return deps.getSessionTabsController().sanitizeConversationTabRecord(value);
 }
 
 function ensureConversationTabs(): ConversationTabsState {
-  return sessionTabsController.ensureConversationTabs();
+  return deps.getSessionTabsController().ensureConversationTabs();
 }
 
 function persistConversationTabsToWorkspaceSettings(): void {
-  sessionTabsController.persistConversationTabsToWorkspaceSettings();
+  deps.getSessionTabsController().persistConversationTabsToWorkspaceSettings();
 }
 
 function getConversationTabById(tabId: string): ConversationTabRecord | null {
-  return sessionTabsController.getConversationTabById(tabId);
+  return deps.getSessionTabsController().getConversationTabById(tabId);
 }
 
 function markConversationTabExecutionLocked(tabId: string, primaryModel?: string | null): boolean {
-  return sessionTabsController.markConversationTabExecutionLocked(tabId, primaryModel);
+  return deps.getSessionTabsController().markConversationTabExecutionLocked(tabId, primaryModel);
 }
 
 function getActiveConversationTabId(): string | null {
-  return sessionTabsController.getActiveConversationTabId();
+  return deps.getSessionTabsController().getActiveConversationTabId();
 }
 
 function getActiveConversationTab(): ConversationTabRecord | null {
-  return sessionTabsController.getActiveConversationTab();
+  return deps.getSessionTabsController().getActiveConversationTab();
 }
 
 function getActiveConversationSessionId(cli: CliName): string | null {
-  return sessionTabsController.getActiveConversationSessionId(cli);
+  return deps.getSessionTabsController().getActiveConversationSessionId(cli);
 }
 
 function findConversationTabIdBySession(cli: CliName, sessionId: string): string | null {
-  return sessionTabsController.findConversationTabIdBySession(cli, sessionId);
+  return deps.getSessionTabsController().findConversationTabIdBySession(cli, sessionId);
 }
 
 function updateActiveConversationTabSession(cli: CliName, sessionId: string | null): void {
-  sessionTabsController.updateActiveConversationTabSession(cli, sessionId);
+  deps.getSessionTabsController().updateActiveConversationTabSession(cli, sessionId);
 }
 
 function setActiveConversationTab(tabId: string): { cli: CliName; sessionId: string | null } | null {
-  return sessionTabsController.setActiveConversationTab(tabId);
+  return deps.getSessionTabsController().setActiveConversationTab(tabId);
 }
 
 async function switchVisibleConversationTabForLoop(
   tabId: string
 ): Promise<{ cli: CliName; sessionId: string | null } | null> {
-  const previousCli = currentCli;
+  const previousCli = deps.getCurrentCli();
   const switched = setActiveConversationTab(tabId);
   if (!switched) {
     return null;
   }
   setWorkspaceInteractiveModeForCli(switched.cli, deps.resolveAutoInteractiveModeForConversationTab(getActiveConversationTab()));
-  if (currentCli !== switched.cli) {
-    currentCli = switched.cli;
-    deps.setCurrentCli(currentCli);
+  if (deps.getCurrentCli() !== switched.cli) {
+    deps.setCurrentCli(switched.cli);
     updateStatusBar();
-    workspaceSettings.currentCli = currentCli;
+    const workspaceSettings = deps.getWorkspaceSettings();
+    workspaceSettings.currentCli = switched.cli;
     saveWorkspaceSettings(workspaceSettings);
   }
   if (previousCli !== switched.cli) {
@@ -356,7 +347,7 @@ function createLoopSubtaskRunTarget(
       const messages = deps.loadSessionMessages(cli, sessionId);
       const context = resolveLoopSubtaskConversationContextFromMessages(messages);
       if (context?.taskId === options.loopTaskId && context.subtaskId === options.loopSubtaskId) {
-        const candidates = sessionTabsController.ensureConversationTabs().tabs.filter((tab) => (
+        const candidates = deps.getSessionTabsController().ensureConversationTabs().tabs.filter((tab) => (
           tab.cli === cli
           && tab.loopTaskId === options.loopTaskId
           && tab.loopSubtaskId === options.loopSubtaskId
@@ -420,7 +411,7 @@ function addConversationTab(
   sessionId: string | null,
   options: { skipPersist?: boolean } = {}
 ): string | null {
-  return sessionTabsController.addConversationTab(cli, sessionId, options);
+  return deps.getSessionTabsController().addConversationTab(cli, sessionId, options);
 }
 
 function requiresManualClose(tab: ConversationTabRecord): boolean {
@@ -486,10 +477,10 @@ async function closeConversationTabAndRefreshPanel(
     return;
   }
   const previousActiveTabId = getActiveConversationTabId();
-  const previousCli = currentCli;
+  const previousCli = deps.getCurrentCli();
   const closingBindings = getInteractiveSessionBindingsForTab(closingTab);
   const replaceLastTab = completedRole !== null && ensureConversationTabs().tabs.length === 1;
-  const next = sessionTabsController.closeConversationTab(tabId, { replaceLastTab });
+  const next = deps.getSessionTabsController().closeConversationTab(tabId, { replaceLastTab });
   const nextActiveTabId = getActiveConversationTabId();
   if (getConversationTabById(tabId)) {
     logClose("rejected", "host-close-not-applied");
@@ -516,13 +507,13 @@ async function closeConversationTabAndRefreshPanel(
   }
   // Keep the active conversation responsive while config and panel state refresh.
   if (!replaceLastTab) {
-    sendSessionMessagesToPanel(next?.cli ?? currentCli, next?.sessionId ?? null, nextActiveTabId);
+    sendSessionMessagesToPanel(next?.cli ?? deps.getCurrentCli(), next?.sessionId ?? null, nextActiveTabId);
   }
-  if (next && currentCli !== next.cli) {
-    currentCli = next.cli;
-    deps.setCurrentCli(currentCli);
+  if (next && deps.getCurrentCli() !== next.cli) {
+    deps.setCurrentCli(next.cli);
     updateStatusBar();
-    workspaceSettings.currentCli = currentCli;
+    const workspaceSettings = deps.getWorkspaceSettings();
+    workspaceSettings.currentCli = next.cli;
     saveWorkspaceSettings(workspaceSettings);
   }
   if (next && previousCli !== next.cli) {
@@ -548,11 +539,11 @@ async function closeConversationTabAndRefreshPanel(
 }
 
 function detachConversationTabsFromSession(cli: CliName, sessionId: string): void {
-  sessionTabsController.detachConversationTabsFromSession(cli, sessionId);
+  deps.getSessionTabsController().detachConversationTabsFromSession(cli, sessionId);
 }
 
 function syncCurrentSessionWithActiveTab(preferredCli?: CliName): string | null {
-  return sessionTabsController.syncCurrentSessionWithActiveTab(preferredCli);
+  return deps.getSessionTabsController().syncCurrentSessionWithActiveTab(preferredCli);
 }
 
 function setCurrentSession(
@@ -560,6 +551,7 @@ function setCurrentSession(
   sessionId: string | null,
   options: { syncConversationTab?: boolean } = {}
 ): void {
+  const sessionStore = deps.getSessionStore();
   if (!sessionStore[cli]) {
     sessionStore[cli] = { currentId: null, sessions: [] };
   }
@@ -576,7 +568,7 @@ function setCurrentSession(
 
 function startNewSession(cli: CliName): void {
   const activeTab = getActiveConversationTab();
-  sessionTabsController.startNewSession(cli);
+  deps.getSessionTabsController().startNewSession(cli);
   void logInfo("session-new", { cli, tabId: activeTab?.id ?? null });
 }
 
@@ -654,6 +646,7 @@ function adoptFreshOpenCodeLoopRecoverySession(options: {
   saveSessionMessages("opencode", sessionId, options.messageTarget);
   adoptSessionId("opencode", sessionId, options.tabId);
   bindLoopTaskToSession(options.loopTaskId, sessionId);
+  const activeTaskRun = deps.getActiveTaskRun();
   if (activeTaskRun?.cli === "opencode" && activeTaskRun.loopTaskId === options.loopTaskId) {
     activeTaskRun.sessionId = sessionId;
   }
@@ -668,7 +661,7 @@ function adoptFreshOpenCodeLoopRecoverySession(options: {
 
 function touchSession(cli: CliName, sessionId: string): void {
   const now = Date.now();
-  const sessions = sessionStore[cli].sessions;
+  const sessions = deps.getSessionStore()[cli].sessions;
   const existing = sessions.find((item) => item.id === sessionId);
   if (existing) {
     existing.lastUsedAt = now;
@@ -690,11 +683,11 @@ function updateSessionBuffer(buffer: string, chunk: string): string {
 }
 
 function createConversationTabId(): string {
-  return sessionTabsController.createConversationTabId();
+  return deps.getSessionTabsController().createConversationTabId();
 }
 
 function getPendingSessionDraft(tabId: string, cli?: CliName): PendingSessionDraft {
-  return sessionTabsController.getPendingSessionDraft(tabId, cli);
+  return deps.getSessionTabsController().getPendingSessionDraft(tabId, cli);
 }
 
 function updatePendingSessionDraft(
@@ -702,77 +695,77 @@ function updatePendingSessionDraft(
   patch: Partial<PendingSessionDraft>,
   cli?: CliName,
 ): PendingSessionDraft {
-  return sessionTabsController.updatePendingSessionDraft(tabId, patch, cli);
+  return deps.getSessionTabsController().updatePendingSessionDraft(tabId, patch, cli);
 }
 
 function clearPendingSessionDraft(tabId: string, cli?: CliName): void {
-  sessionTabsController.clearPendingSessionDraft(tabId, cli);
+  deps.getSessionTabsController().clearPendingSessionDraft(tabId, cli);
 }
 
 function ensureLocalSession(cli: CliName, tabId: string, createForEmptyDraft = false): void {
-  sessionLifecycleController.ensureLocalSession(cli, tabId, createForEmptyDraft);
+  deps.getSessionLifecycleController().ensureLocalSession(cli, tabId, createForEmptyDraft);
 }
 
 function preparePendingLabel(cli: CliName, tabId: string, prompt: string): void {
-  sessionTabsController.preparePendingLabel(cli, tabId, prompt);
+  deps.getSessionTabsController().preparePendingLabel(cli, tabId, prompt);
 }
 
 function assignPendingLabel(cli: CliName, tabId: string, sessionId: string): void {
-  sessionLifecycleController.assignPendingLabel(cli, tabId, sessionId);
+  deps.getSessionLifecycleController().assignPendingLabel(cli, tabId, sessionId);
 }
 
 function persistActiveMessages(): void {
-  sessionLifecycleController.persistActiveMessages();
+  deps.getSessionLifecycleController().persistActiveMessages();
 }
 
 return {
-  loadSessionStore: wrap(loadSessionStore),
-  cleanupSessionRetentionAcrossWorkspaces: wrap(cleanupSessionRetentionAcrossWorkspaces),
-  buildSessionState: wrap(buildSessionState),
-  resolveSessionFirstPrompt: wrap(resolveSessionFirstPrompt),
-  ensureLatestSessionForCli: wrap(ensureLatestSessionForCli),
-  getLatestSessionId: wrap(getLatestSessionId),
-  getCurrentSessionId: wrap(getCurrentSessionId),
-  buildOpenConversationTabSessionMap: wrap(buildOpenConversationTabSessionMap),
-  buildConversationTabsState: wrap(buildConversationTabsState),
-  initializeConversationTabsFromWorkspaceSettings: wrap(initializeConversationTabsFromWorkspaceSettings),
-  sanitizeConversationTabRecord: wrap(sanitizeConversationTabRecord),
-  ensureConversationTabs: wrap(ensureConversationTabs),
-  persistConversationTabsToWorkspaceSettings: wrap(persistConversationTabsToWorkspaceSettings),
-  getConversationTabById: wrap(getConversationTabById),
-  getActiveConversationTabId: wrap(getActiveConversationTabId),
-  getActiveConversationTab: wrap(getActiveConversationTab),
-  getActiveConversationSessionId: wrap(getActiveConversationSessionId),
-  findConversationTabIdBySession: wrap(findConversationTabIdBySession),
-  updateActiveConversationTabSession: wrap(updateActiveConversationTabSession),
-  setActiveConversationTab: wrap(setActiveConversationTab),
-  switchVisibleConversationTabForLoop: wrap(switchVisibleConversationTabForLoop),
-  createLoopSubtaskRunTarget: wrap(createLoopSubtaskRunTarget),
-  openReviewerTab: wrap(openReviewerTab),
-  addConversationTab: wrap(addConversationTab),
-  requiresManualClose: wrap(requiresManualClose),
-  closeConversationTabByUser: wrap((tabId: string, options?: { onRejected?: () => void }) => closeConversationTabAndRefreshPanel(tabId, { ...options, userInitiated: true })),
-  closeConversationTabAndRefreshPanel: wrap((tabId: string) => closeConversationTabAndRefreshPanel(tabId)),
-  closeCompletedSubtaskTabAndRefreshPanel: wrap((tab: ConversationTabRecord) => closeConversationTabAndRefreshPanel(tab.id, {}, { tab, kind: "completed-subtask" })),
-  detachConversationTabsFromSession: wrap(detachConversationTabsFromSession),
-  syncCurrentSessionWithActiveTab: wrap(syncCurrentSessionWithActiveTab),
-  setCurrentSession: wrap(setCurrentSession),
-  startNewSession: wrap(startNewSession),
-  markConversationTabExecutionLocked: wrap(markConversationTabExecutionLocked),
-  resetConversationTabSession: wrap(resetConversationTabSession),
-  captureSessionFromBuffer: wrap(captureSessionFromBuffer),
-  adoptDetectedSessionId: wrap(adoptDetectedSessionId),
-  adoptFreshOpenCodeLoopRecoverySession: wrap(adoptFreshOpenCodeLoopRecoverySession),
-  touchSession: wrap(touchSession),
-  persistSessionStore: wrap(persistSessionStore),
-  updateSessionBuffer: wrap(updateSessionBuffer),
-  createConversationTabId: wrap(createConversationTabId),
-  getPendingSessionDraft: wrap(getPendingSessionDraft),
-  updatePendingSessionDraft: wrap(updatePendingSessionDraft),
-  clearPendingSessionDraft: wrap(clearPendingSessionDraft),
-  ensureLocalSession: wrap(ensureLocalSession),
-  preparePendingLabel: wrap(preparePendingLabel),
-  assignPendingLabel: wrap(assignPendingLabel),
-  persistActiveMessages: wrap(persistActiveMessages),
+  loadSessionStore,
+  cleanupSessionRetentionAcrossWorkspaces,
+  buildSessionState,
+  resolveSessionFirstPrompt,
+  ensureLatestSessionForCli,
+  getLatestSessionId,
+  getCurrentSessionId,
+  buildOpenConversationTabSessionMap,
+  buildConversationTabsState,
+  initializeConversationTabsFromWorkspaceSettings,
+  sanitizeConversationTabRecord,
+  ensureConversationTabs,
+  persistConversationTabsToWorkspaceSettings,
+  getConversationTabById,
+  getActiveConversationTabId,
+  getActiveConversationTab,
+  getActiveConversationSessionId,
+  findConversationTabIdBySession,
+  updateActiveConversationTabSession,
+  setActiveConversationTab,
+  switchVisibleConversationTabForLoop,
+  createLoopSubtaskRunTarget,
+  openReviewerTab,
+  addConversationTab,
+  requiresManualClose,
+  closeConversationTabByUser: (tabId: string, options?: { onRejected?: () => void }) => closeConversationTabAndRefreshPanel(tabId, { ...options, userInitiated: true }),
+  closeConversationTabAndRefreshPanel: (tabId: string) => closeConversationTabAndRefreshPanel(tabId),
+  closeCompletedSubtaskTabAndRefreshPanel: (tab: ConversationTabRecord) => closeConversationTabAndRefreshPanel(tab.id, {}, { tab, kind: "completed-subtask" }),
+  detachConversationTabsFromSession,
+  syncCurrentSessionWithActiveTab,
+  setCurrentSession,
+  startNewSession,
+  markConversationTabExecutionLocked,
+  resetConversationTabSession,
+  captureSessionFromBuffer,
+  adoptDetectedSessionId,
+  adoptFreshOpenCodeLoopRecoverySession,
+  touchSession,
+  persistSessionStore,
+  updateSessionBuffer,
+  createConversationTabId,
+  getPendingSessionDraft,
+  updatePendingSessionDraft,
+  clearPendingSessionDraft,
+  ensureLocalSession,
+  preparePendingLabel,
+  assignPendingLabel,
+  persistActiveMessages,
 };
 }

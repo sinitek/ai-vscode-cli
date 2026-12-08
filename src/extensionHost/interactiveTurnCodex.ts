@@ -98,6 +98,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
               assistantItemId: meta?.assistantItemId,
             });
             if (meta?.codexFinalAnswer === true) {
+              port.setPromptAppenderReady?.(false);
               port.observedCodexFinalAnswer = true;
             }
             port.appendDebugStdout(chunk);

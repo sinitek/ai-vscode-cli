@@ -71,6 +71,8 @@ async function main() {
       const value = () => slider.inputValue();
       await page.goto(`http://127.0.0.1:${server.address().port}/${mode}`);
       await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1000));
       assert.equal(await page.getByRole("slider", { name: "任务派发上限", exact: true }).count(), 1);
       assert.equal(await value(), "7");
       assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "7");
@@ -81,8 +83,13 @@ async function main() {
       await page.evaluate(() => { window.originalRange = document.getElementById("taskDispatchLimit"); window.originalTimeline = document.getElementById("timelineSlot").firstElementChild; });
       await slider.focus();
       for (const [key, expected] of [["Home", 1], ["End", 30], ["Home", 1], ["ArrowRight", 2], ["ArrowLeft", 1]]) {
+        const before = (await messages()).length;
         await page.keyboard.press(key);
         assert.equal(await value(), String(expected));
+        assert.equal(await page.locator("#taskDispatchLimitSource").textContent(), "等待保存…");
+        await page.clock.runFor(1999);
+        assert.equal((await messages()).length, before, "keyboard input waits two full seconds");
+        await page.clock.runFor(1);
         const sent = (await messages()).at(-1);
         assert.deepEqual({ ...sent, requestId: undefined }, { type: "loopGroupChatChat:setDispatchLimit", value: expected, requestId: undefined });
         assert.equal(typeof sent.requestId, "string");
@@ -93,16 +100,22 @@ async function main() {
       await slider.dispatchEvent("input");
       assert.equal((await messages()).length, count, "same value is not resent");
       await page.keyboard.press("End");
+      await page.clock.runFor(2000);
+      const earlierRequest = (await messages()).at(-1);
       await page.keyboard.press("ArrowLeft");
+      await page.clock.runFor(1999);
+      await patch(current);
+      assert.equal(await value(), "29", "ordinary refresh preserves the unsent value after key release");
       await page.keyboard.press("ArrowLeft");
       assert.equal(await value(), "28");
-      const rapidMessages = await messages();
-      const rapidStart = rapidMessages.length - 3;
-      await ack(30, rapidMessages[rapidStart]);
-      assert.equal(await value(), "28", "earlier correlated echo cannot overwrite latest input");
-      await ack(29, rapidMessages[rapidStart + 1]);
-      assert.equal(await value(), "28");
-      await ack(28, rapidMessages[rapidStart + 2]);
+      await ack(30, earlierRequest);
+      assert.equal(await value(), "28", "earlier settlement cannot overwrite an unsent draft");
+      await page.clock.runFor(1999);
+      assert.equal((await messages()).length, count + 1, "a changed value restarts the delay");
+      await page.clock.runFor(1);
+      assert.equal((await messages()).length, count + 2, "rapid keyboard changes produce one final save");
+      assert.equal((await messages()).at(-1).value, 28);
+      await ack(28);
       const stale = buildLoopGroupChatPanelContentPatch(fixture(mode, 3, true), generation - 1);
       await page.evaluate(message => window.dispatchEvent(new MessageEvent("message", { data: message })), stale);
       assert.equal(await value(), "28", "older generation is ignored");
@@ -122,7 +135,13 @@ async function main() {
       await page.mouse.move(box.x + box.width * 0.62, box.y + box.height / 2, { steps: 3 });
       await page.mouse.up();
       const dragged = Number(await value());
+      await patch(changedRoster);
+      assert.equal(await value(), String(dragged), "refresh after release preserves the unsent drag value");
+      await page.clock.runFor(1999);
+      assert.equal((await messages()).length, beforeDragMessages, "pointer drag and release do not save early");
+      await page.clock.runFor(1);
       const dragMessages = (await messages()).slice(beforeDragMessages);
+      assert.equal(dragMessages.length, 1, "real pointer drag saves only its final value");
       for (const dragMessage of dragMessages) await ack(dragged, dragMessage);
       assert.equal(await value(), String(dragged));
       await slider.focus();
@@ -135,6 +154,7 @@ async function main() {
       await slider.focus();
       await page.keyboard.press("ArrowRight");
       assert.equal(await value(), "18");
+      await page.clock.runFor(2000);
       const failedSave = (await messages()).at(-1);
       // Ordinary refresh carries the pre-save value but no request correlation.
       current = { ...current, dispatchLimit: { effective: 17, overridden: true } };
@@ -150,6 +170,7 @@ async function main() {
       const taskA = current;
       await slider.focus();
       await page.keyboard.press("ArrowRight");
+      await page.clock.runFor(2000);
       const taskARequest = (await messages()).at(-1);
       assert.equal(await value(), "18", "task A has an unresolved optimistic update before switching");
       const sentBeforeReload = await messages();
@@ -159,6 +180,7 @@ async function main() {
       assert.equal(await value(), "9", "task switch consumes its own inherited value");
       await slider.focus();
       await page.keyboard.press("ArrowRight");
+      await page.clock.runFor(2000);
       const taskBRequest = (await messages()).at(-1);
       assert.equal(await value(), "10");
       assert.match(taskBRequest.requestId, new RegExp(`^${taskB.task.id}:[0-9]+$`));
@@ -175,10 +197,25 @@ async function main() {
       assert.equal(await value(), "12", "late task A receipt cannot overwrite task B's settled value");
       assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "12");
       assert.equal(await page.locator("#taskDispatchLimitSource").textContent(), "继承全局设置");
+      const beforeCancellation = (await messages()).length;
+      await page.keyboard.press("ArrowRight");
+      await page.clock.runFor(1999);
       await patch(taskA);
+      assert.equal(await value(), "17");
+      await page.clock.runFor(2000);
+      assert.equal((await messages()).length, beforeCancellation, "task switch cancels an unsent save");
+      await slider.focus();
+      await page.keyboard.press("ArrowRight");
+      await page.clock.runFor(1999);
+      await patch({ ...taskA, error: "模拟刷新失败，验证重试会取消待保存调整。" });
+      await page.locator('[data-action="refresh"]').click();
+      await patch(taskA);
+      await page.clock.runFor(2000);
+      assert.equal((await messages()).length, beforeCancellation, "manual refresh cancels an unsent save");
       assert.equal(await value(), "17");
       current = taskA;
       served.set(mode, current);
+      await page.clock.resume();
       await page.reload();
       await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
       assert.equal(await value(), "17", "reopen reads simulated persisted authoritative value");
@@ -213,7 +250,8 @@ async function main() {
       assert.equal(await value(), "17");
       results.push({ mode, host: "simulated", inherited: 7, boundaries: [1, 30], middle: 17, keyMessages,
         pointerMiddle: midpoint, pointerFinal: dragged, pointerMessages: sentBeforeReload.slice(keyMessages.length), totalMessagesBeforeReload: sentBeforeReload.length,
-        checks: ["native keyboard", "pointer drag", "same-value dedup", "incremental roster during drag", "focus/node retention", "unchanged timeline node",
+        checks: ["native keyboard", "pointer drag", "2000ms trailing debounce", "delay reset on value change", "unsent draft survives ordinary refresh",
+          "task switch and manual refresh cancel unsent saves", "same-value dedup", "incremental roster during drag", "focus/node retention", "unchanged timeline node",
           "intermediate echoes", "stale generation", "simulated failure rollback", "task switch and monotonic request sequence",
           "task B authoritative settlement with task A pending", "late task A receipt isolation",
           "simulated persisted reload", "280px drawer", "contract loading"] });

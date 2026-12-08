@@ -102,8 +102,8 @@ test("wires Loop subtask progress snapshots into the main conversation bubble", 
     path.join(process.cwd(), "src", "extensionHost", "loopOrchestration.ts"),
     "utf8",
   );
-  const runnerStart = loopOrchestrationSource.indexOf("async function runLoopSubtaskWithRetry");
-  const runnerEnd = loopOrchestrationSource.indexOf("async function waitForLoopSubtaskRetryDelay", runnerStart);
+  const runnerStart = loopOrchestrationSource.indexOf("async function executeLoopSubtaskWithRetry");
+  const runnerEnd = loopOrchestrationSource.indexOf("async function waitForLoopSubtaskLaunchDelay", runnerStart);
   assert.ok(runnerStart >= 0 && runnerEnd > runnerStart);
   const runnerSource = loopOrchestrationSource.slice(runnerStart, runnerEnd);
 

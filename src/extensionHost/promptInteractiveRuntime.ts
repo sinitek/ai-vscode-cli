@@ -404,7 +404,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let didLogInteractiveIo = false;
     let didLogInteractiveStart = false;
     let stopCurrentTurn: (() => void) | null = null;
-    let promptAppenderEntry: InteractiveTabRun | undefined;
+    // A strategy can be prepared before the original-thread run is registered.
+    // Keep its attempt token so late callbacks cannot enable a replacement.
+    let promptAppenderState: {
+      token: object;
+      append: (prompt: string, imagePaths: string[], onAccepted: () => void) => Promise<void>;
+      entry?: InteractiveTabRun;
+    } | undefined;
     let hiddenRetryCount = 0;
     let observedCodexFinalAnswer = false;
     let observedCodexPrimaryTurnCompleted = false;
@@ -1044,7 +1050,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         return;
       }
       const entry = interactiveRunsByTabId.get(tabId);
-      if (entry?.runId === runId) entry.terminal = true;
+      if (entry?.runId === runId) {
+        entry.terminal = true;
+        entry.appendPromptReady = false;
+        entry.appendPrompt = undefined;
+      }
       subagentProgress.finishRunning(status === "end" ? "completed" : "failed");
       void logInfo("runPrompt-interactive-end", {
         cli,
@@ -1128,6 +1138,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         return;
       }
       entry.stopped = true;
+      entry.appendPromptReady = false;
+      entry.appendPrompt = undefined;
       subagentProgress.finishRunning("interrupted");
       void logInfo("runPrompt-interactive-stop-requested", { cli, sessionId: uiSessionId, runId, tabId });
       const removedPlaceholder = removeAssistantPlaceholderForTab();
@@ -1230,6 +1242,49 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         startedAt,
       });
     };
+    const installPromptAppender = (): void => {
+      const state = promptAppenderState;
+      const entry = interactiveRunsByTabId.get(tabId);
+      if (!state || !entry || entry.runId !== runId || state.entry === entry) return;
+      state.entry = entry;
+      entry.appendPromptReady = false;
+      const loopMain = input.taskRole === "main" && Boolean(input.loopTaskId?.trim());
+      const ordinaryVibe = !input.taskRole && !input.loopTaskId && !loopPlusMainRuntime;
+      // Workspace mode is a selection for the next request, not its ownership.
+      const eligible = cli === "codex" && (loopMain || ordinaryVibe) && !input.loopAsk
+        && !input.loopSubtaskId && !input.loopAttemptId && interactiveMode !== "department"
+        && !executionOptions.registerQuestionRun;
+      const checkIdentity = (sessionId: string | null): boolean => {
+        const tab = getConversationTabById(tabId);
+        return deps.getWorkspaceKey?.() === preparingWorkspace && tab === preparingTab
+          && tab?.cli === cli && tab.sessionId === sessionId && uiSessionId === sessionId
+          && interactiveRunsByTabId.get(tabId) === entry && entry.sessionId === sessionId
+          && entry.taskRole === input.taskRole && entry.loopTaskId === input.loopTaskId
+          && entry.loopSubtaskId === input.loopSubtaskId && entry.loopAttemptId === input.loopAttemptId
+          && promptAppenderState === state;
+      };
+      entry.appendPrompt = eligible ? async (addition, messageId) => {
+        const sessionId = uiSessionId;
+        if (!sessionId || !checkIdentity(sessionId) || !isCurrentRunActive() || entry.terminal || !entry.appendPromptReady) {
+          throw new Error("当前回合尚未就绪、已结束或归属已变化，补充指令未发送。");
+        }
+        await state.append(addition.modelPrompt || addition.displayPrompt, addition.imagePaths ?? [], () => {
+          if (!checkIdentity(sessionId) || (loopMain && (entry.stopped || entry.terminal))) {
+            throw new Error("Codex 已接收追加，但运行、工作区或会话已变化；请核对原会话，勿重复追加。");
+          }
+          // The Loop owner records requirements/history and preserves the original
+          // decision anchor. Only Vibe creates a user bubble and resets its anchor.
+          if (loopMain) return;
+          userMessageId = messageId;
+          userCreatedAt = Date.now();
+          observedCodexFinalAnswer = false;
+          observedFinalAssistantMessage = null;
+          appendMessageForTab(buildUserChatMessage({ ...addition, executionModel, executionProfile }, userCreatedAt, messageId));
+          flushPersistForInteractiveRun();
+        });
+      } : undefined;
+      sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
+    };
     const registerRun = (): void => {
       interactiveRunsByTabId.set(tabId, {
         runId,
@@ -1250,6 +1305,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         loopAttemptId: input.loopAttemptId,
       });
       runRegistered = true;
+      installPromptAppender();
       executionOptions.onRunRegistered?.();
       input.onLoopPlusInteractiveStage?.("run-registered");
       if (input.taskRole === "subtask" && input.loopTaskId) deps.onSubtaskRunStarted?.(input.loopTaskId);
@@ -1371,6 +1427,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     };
 
     while (true) {
+      const appenderAttempt = {};
       const attemptNumber = hiddenRetryCount + 1;
       const attemptPrompt = pendingHumanInteractionContinuationPrompt
         ?? (hiddenRetryCount === 0 ? thinkingPrompt : hiddenRetryPrompt);
@@ -1542,45 +1599,24 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           },
           setPromptAppender: (append) => {
             if (!append) {
-              if (promptAppenderEntry) {
-                promptAppenderEntry.appendPrompt = undefined;
-                promptAppenderEntry.appendPromptReady = false;
+              if (promptAppenderState?.token !== appenderAttempt) return;
+              if (promptAppenderState.entry) {
+                promptAppenderState.entry.appendPrompt = undefined;
+                promptAppenderState.entry.appendPromptReady = false;
               }
-              promptAppenderEntry = undefined;
+              promptAppenderState = undefined;
               sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
               return;
             }
-            const entry = interactiveRunsByTabId.get(tabId);
-            if (!entry || entry.runId !== runId) return;
-            promptAppenderEntry = entry;
-            entry.appendPromptReady = false;
-            // 工作区模式是下一次发送的选择；活动运行的身份由本次请求决定。
-            entry.appendPrompt = cli === "codex" && !input.taskRole && !input.loopTaskId && !input.loopAsk
-              ? async (addition, messageId) => {
-                if (!isCurrentRunActive() || entry.terminal) throw new Error("当前任务已结束，补充指令未发送。");
-                await append(addition.modelPrompt || addition.displayPrompt, addition.imagePaths ?? [], () => {
-                  const currentTab = getConversationTabById(tabId);
-                  const currentRun = interactiveRunsByTabId.get(tabId);
-                  if (deps.getWorkspaceKey?.() !== preparingWorkspace || currentTab !== preparingTab
-                    || currentTab?.cli !== cli || currentTab.sessionId !== uiSessionId
-                    || (currentRun && currentRun.runId !== runId)) {
-                    throw new Error("Codex 已接收追加，但工作区或会话已变化；请核对原会话，勿重复追加。");
-                  }
-                  userMessageId = messageId;
-                  userCreatedAt = Date.now();
-                  observedCodexFinalAnswer = false;
-                  observedFinalAssistantMessage = null;
-                  appendMessageForTab(buildUserChatMessage({ ...addition, executionModel, executionProfile }, userCreatedAt, messageId));
-                  flushPersistForInteractiveRun();
-                });
-              } : undefined;
-            sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
+            promptAppenderState = { token: appenderAttempt, append };
+            installPromptAppender();
           },
           setPromptAppenderReady: (ready) => {
-            if (!promptAppenderEntry || interactiveRunsByTabId.get(tabId) !== promptAppenderEntry
-              || !isCurrentRunActive() || promptAppenderEntry.terminal) return;
-            promptAppenderEntry.appendPromptReady = ready && Boolean(promptAppenderEntry.appendPrompt);
-            sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: promptAppenderEntry.appendPromptReady });
+            const entry = promptAppenderState?.entry;
+            if (promptAppenderState?.token !== appenderAttempt || !entry || interactiveRunsByTabId.get(tabId) !== entry
+              || !isCurrentRunActive() || entry.terminal) return;
+            entry.appendPromptReady = ready && Boolean(entry.appendPrompt);
+            sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: entry.appendPromptReady });
           },
           updateProcessTitle,
           updateSubagentProgress: (update) => {

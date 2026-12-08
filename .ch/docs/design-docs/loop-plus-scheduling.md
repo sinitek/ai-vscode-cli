@@ -1,5 +1,19 @@
 # Loop+ 子任务调度
 
+## 群聊补充需求的活动回合追加
+
+主调用的 `loopRound` 与任务持久 `currentRound` 按调度模式区分：经典 Loop 以当前轮次隔离运行；事件驱动 Loop+ 的 adapter 始终使用逻辑主运行槽 `1`，新任务的持久进度轮次为 `0`，后续与恢复主判断仍使用该运行槽。adapter 创建与 appender 匹配共用 `resolveLoopMainRunRound`，不能用进度轮次直接匹配 Loop+ 运行。逻辑槽不代表某次调用身份；当前 main handle/request/step、运行代际、验收方案 epoch、准确注册的 run/appender 和精确会话仍须同时匹配，调用结束清理与迟到回执校验均不可省略。回归以实际 adapter 新建的 `currentRound: 0` 任务及其原始主请求输入为准，不能把测试持久轮次改成 `1` 来掩盖契约差异。
+
+经典 Loop 与 Loop+ 沿用群聊原“补充需求”入口。`loopGroupChatPanelCoordinator.supplementTask` 先通过原路径保存任务补充要求（Loop+ 同次保存 `userMessageQueue`），再各写一次群聊沟通与提示词历史，随后后台尝试原生追加；原生网络等待不阻塞弹窗、连续提交或输入。无活动决策沿用原唤醒路径，不支持、未就绪、拒绝或错误时保留原持久化处理路径。
+
+组合根 `extension.ts` 注入 `createLoopSupplementAppender`，直接使用共享的 `InteractiveTabRun.appendPrompt(input, messageId): Promise<void>` 和 `appendPromptReady`；Promise 成功必须表示原生确认。能力注册由 CLI runner owner 负责，群聊不按 CLI 配置偏好推断能力。定位要求编排器当前主决策、任务 ID、主 Tab 绑定、CLI、工作区、精确会话及 run/round/attempt 身份同时匹配，排除独立提问、reviewer 和 subtask。追加不停止任务、不发送新 turn、不改变模型、角色、审批或任务配置。结构化正文明确沿用当前冻结协议、验收事件选序、报告和执行可见范围。
+
+每个准确运行最多一个原生请求在途；默认等待五秒，超时后补充仍由原任务队列恢复，原请求未结束前新提交也走持久路径。身份变化、停止、管理员暂停、原回合失败、断线或宿主重启不将原请求重试到其他运行。晚到回执不能确认原补充，不再次写入记录。原生已接收但宿主无法可靠确认时，后续调度可能再次展示持久补充，以保留需求为优先。
+
+Loop+ 以 `currentMain`、同一 request/step、main generation 和验收方案 epoch 固定消费归属。原生成功只允许扩展该 step 已覆盖的 `userMessageCount` FIFO 前缀；使用持久队列位置及完整前缀核对，不能按正文查找或跳过更早消息，相同正文的不同提交仍是不同队列项。收到回执时不删除消息，只有原有效主决策正常应用时才复用既有确认路径。未覆盖的队列缺口、晚到或不可靠回执继续交原调度，冻结验收批次、报告范围、事件选序及完成门禁保持原约束。经典 Loop 的原生接收不等于已处理证明，仍保留 `requirementsAtStart` 和 `pending-requirements`，旧结论不得提前完成。
+
+验证入口为 `loopSupplementAppend.test.ts`（共享端口、身份、失败与经典门禁）、`loopGroupChatCoordinator.test.ts`（原入口持久化和连续提交）、`loopPlusOrchestration.test.ts`（FIFO、重复正文、恢复及冻结边界）。本次证据仅覆盖隔离构建和合成 runner，不证明任一 CLI 的真实原生能力、已安装扩展宿主或整体浏览器行为；真实 CLI 与产品清单、本体及整体浏览器验收由主任务统一收口。
+
 ## 父记录竞争和启动确认
 
 普通 Loop+ 把新派发的 `launchReservation` 与调度快照一起保存。准入遇到明确的身份锁时可取消地退避。短退避用完仍未确认启动时，通过 `loop-plus-launch-reservation` 记录预留所在的槽位和恢复方式。启动 CLI 前按父记录文件、版本、归属、状态和同一个 `attemptId` 把 `waiting` 更新成 `claimed`。冷启动时分钟巡检可以接手 `waiting`，已认领或历史无标记的执行沿用未确认结果核对流程。

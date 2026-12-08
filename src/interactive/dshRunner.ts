@@ -13,6 +13,7 @@ import { createProcessTerminationController } from "../cli/processTermination";
 import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
 import { dispatchAcpInbound } from "./acpInboundDispatcher";
 import { AcpRequestBroker } from "./acpRequestBroker";
+import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import {
   assertAdvertisedDshModel,
@@ -316,23 +317,20 @@ export class DshInteractiveRunner {
     if (!sessionId) {
       throw new DshProtocolError("DSH session is not ready", "session-not-ready");
     }
-    let result: unknown;
-    try {
-      result = await this.request(
+    await applyAcpConfigOption({
+      requestedValue: modelWireValue,
+      request: () => this.request(
         "session/set_config_option",
         buildDshSetConfigOptionParams(sessionId, DSH_MODEL_CONFIG_ID, modelWireValue),
-      );
-    } catch (error) {
-      throw this.configApplyError(error, "model", modelWireValue, this.getConfigSnapshot().model);
-    }
-    this.replaceConfigOptions(readDshConfigOptions(result));
-    const confirmed = this.getConfigSnapshot().model;
-    if (confirmed !== modelWireValue) {
-      throw new DshProtocolError(
+      ),
+      applyResponse: (result) => this.replaceConfigOptions(readDshConfigOptions(result)),
+      readConfirmedValue: () => this.getConfigSnapshot().model,
+      formatRequestError: (error) => this.configApplyError(error, "model", modelWireValue, this.getConfigSnapshot().model),
+      createUnconfirmedError: (confirmed) => new DshProtocolError(
         `model ${JSON.stringify(modelWireValue)} was not confirmed; server currentValue remains ${JSON.stringify(confirmed)}`,
         "model-not-confirmed",
-      );
-    }
+      ),
+    });
     await this.reapplyRequestedThinking();
     return this.getConfigSnapshot();
   }
@@ -349,28 +347,20 @@ export class DshInteractiveRunner {
     if (!sessionId) {
       throw new DshProtocolError("DSH session is not ready", "session-not-ready");
     }
-    let result: unknown;
-    try {
-      result = await this.request(
+    await applyAcpConfigOption({
+      requestedValue: thinkingMode,
+      request: () => this.request(
         "session/set_config_option",
         buildDshSetConfigOptionParams(sessionId, DSH_REASONING_CONFIG_ID, thinkingMode),
-      );
-    } catch (error) {
-      throw this.configApplyError(
-        error,
-        "reasoning effort",
-        thinkingMode,
-        this.getConfigSnapshot().reasoningEffort,
-      );
-    }
-    this.replaceConfigOptions(readDshConfigOptions(result));
-    const confirmed = this.getConfigSnapshot().reasoningEffort;
-    if (confirmed !== thinkingMode) {
-      throw new DshProtocolError(
+      ),
+      applyResponse: (result) => this.replaceConfigOptions(readDshConfigOptions(result)),
+      readConfirmedValue: () => this.getConfigSnapshot().reasoningEffort,
+      formatRequestError: (error) => this.configApplyError(error, "reasoning effort", thinkingMode, this.getConfigSnapshot().reasoningEffort),
+      createUnconfirmedError: (confirmed) => new DshProtocolError(
         `reasoning effort ${JSON.stringify(thinkingMode)} was not confirmed; server currentValue remains ${JSON.stringify(confirmed)}`,
         "reasoning-not-confirmed",
-      );
-    }
+      ),
+    });
     return this.getConfigSnapshot();
   }
 

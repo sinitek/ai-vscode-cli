@@ -7,6 +7,8 @@ import * as os from "os";
 import * as path from "path";
 import * as identityCatalog from "../../loopTaskIdentityCatalog";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
+import { createLoopSupplementAppender } from "../../extensionHost/loopSupplementAppend";
+import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
 import { LOOP_PLUS_DECISION_SUBTASK_MAX } from "../../loopPlusDecision";
 import type { LoopPlusRepairAnalysis } from "../../loopPlusRepairAnalysis";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
@@ -7234,6 +7236,211 @@ for (const status of ["wait", "dispatch"] as const) {
     await run.done;
   });
 }
+
+test("native supplements cover duplicate FIFO occurrences only when the same valid main decision applies", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  const received: string[] = [];
+  const task = env.tasks.get(id)!;
+  const nativeRun: InteractiveTabRun = { runId: "native-main", tabId: env.target.tabId, cli: task.cli,
+    sessionId: task.sessionId ?? null, prompt: task.rootPrompt, startedAt: 1, stopped: false,
+    taskRole: "main", loopTaskId: id, loopRound: 1, messageTarget: [],
+    stop: () => assert.fail("supplement must not stop"), appendPromptReady: true,
+    appendPrompt: async input => { received.push(input.displayPrompt); assert.match(input.modelPrompt, /冻结/); } };
+  const nativeAppend = createLoopSupplementAppender({ runs: new Map([[env.target.tabId, nativeRun]]),
+    getTab: () => ({ id: env.target.tabId, cli: task.cli, sessionId: env.target.sessionId,
+      loopTaskId: id, sessionIdByCli: {}, createdAt: 1 }),
+    readTask: taskId => env.tasks.get(taskId) ?? null, workspaceKey: () => task.workspaceKey });
+  for (let index = 0; index < 2; index++) {
+    assert.equal(env.host.submitSupplementalRequirement(id, "相同正文"), "live");
+    assert.equal(await env.host.appendSupplementToCurrentMain(id, "相同正文", nativeAppend), true);
+  }
+  assert.deepEqual(received, ["相同正文", "相同正文"]);
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, received, "native receipts do not delete durable messages");
+  assert.equal(env.mains.length, 1);
+  assert.equal(env.mains[0].abortCount, 0);
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/alpha.ts"])] }));
+  await flush();
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, []);
+  assert.deepEqual(env.tasks.get(id)?.supplementalRequirements, ["keep the public API stable", ...received], "original requirements remain recoverable");
+  assert.equal(env.mains.length, 1, "accepted supplements do not start a new user turn");
+  assert.equal(env.attempts.length, 1);
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("native append never acknowledges an earlier uncovered queue item", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.host.submitUserMessage(id, "更早待处理");
+  env.host.submitSupplementalRequirement(id, "后到补充");
+  assert.equal(await env.host.appendSupplementToCurrentMain(id, "后到补充", async () => true), true);
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/alpha.ts"])] }));
+  await flush();
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["更早待处理", "后到补充"]);
+  assert.equal(env.mains[1].request.kind, "user");
+  assert.match(env.mains[1].request.prompt, /1\. 更早待处理[\s\S]*2\. 后到补充/);
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("out-of-order confirmations with identical text cannot acknowledge a different occurrence", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  const first = deferred<boolean>();
+  const second = deferred<boolean>();
+  env.host.submitSupplementalRequirement(id, "重复");
+  const a = env.host.appendSupplementToCurrentMain(id, "重复", async () => first.promise);
+  env.host.submitSupplementalRequirement(id, "重复");
+  const b = env.host.appendSupplementToCurrentMain(id, "重复", async () => second.promise);
+  second.resolve(true);
+  await b;
+  first.resolve(true);
+  await a;
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/alpha.ts"])] }));
+  await flush();
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["重复"], "only the first covered occurrence is consumed");
+  assert.equal(env.mains[1].request.kind, "user");
+  env.host.stopParent(id);
+  await run.done;
+});
+
+for (const failure of ["unavailable", "rejected"] as const) {
+  test(`native ${failure} preserves durable fallback and a host reload`, async () => {
+    const env = harness();
+    const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+    const id = run.taskId!;
+    await flush();
+    env.host.submitSupplementalRequirement(id, "可恢复补充");
+    assert.equal(await env.host.appendSupplementToCurrentMain(id, "可恢复补充", async () => {
+      if (failure === "rejected") throw new Error("native rejection");
+      return false;
+    }), false);
+    const persisted = JSON.parse(JSON.stringify(env.tasks.get(id))) as LoopTaskRecord;
+    assert.deepEqual(snapshotOf(persisted).userMessageQueue, ["可恢复补充"]);
+    assert.deepEqual(persisted.supplementalRequirements, ["keep the public API stable", "可恢复补充"]);
+    assert.equal(await env.reloadHost().appendSupplementToCurrentMain(id, "可恢复补充", async () => assert.fail("no active invocation after reload")), false);
+    env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/alpha.ts"])] }));
+    await flush();
+    assert.match(env.mains[1].request.prompt, /可恢复补充/);
+    assert.equal(env.mains[0].abortCount, 0);
+    env.host.stopParent(id);
+    await run.done;
+  });
+}
+
+test("a late native confirmation cannot acknowledge a replacement main invocation", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.host.submitSupplementalRequirement(id, "晚到回执");
+  const receipt = deferred<boolean>();
+  const append = env.host.appendSupplementToCurrentMain(id, "晚到回执", async () => receipt.promise);
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/alpha.ts"])] }));
+  await flush();
+  assert.equal(env.mains[1].request.kind, "user");
+  receipt.resolve(true);
+  assert.equal(await append, false);
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["晚到回执"]);
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("a failed main retains a natively accepted supplement until a later valid decision", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.host.submitSupplementalRequirement(id, "失败后保留");
+  assert.equal(await env.host.appendSupplementToCurrentMain(id, "失败后保留", async () => true), true);
+  env.mains[0].reject(new Error("transport disconnected"));
+  await flush();
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["失败后保留"]);
+  assert.match(env.mains[1].request.prompt, /失败后保留/);
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("native supplements preserve frozen review IDs, report scope and late-event ordering", async () => {
+  const env = harness({ maxConcurrency: 2 });
+  const run = env.host.tryRun({ displayPrompt: "冻结验收" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/a.ts"]), subtask("beta", ["src/b.ts"])] }));
+  await flush();
+  const [first, later] = env.attempts;
+  first.resolve({ outcome: "completed", detail: "第一项完成" });
+  await flush();
+  const review = env.mains[1];
+  assert.equal(review.request.kind, "review");
+  const frozenIds = [...(review.request.reviewEventIds ?? [])];
+  const frozenReports = [...(review.request.reportEventIds ?? [])];
+  env.host.submitSupplementalRequirement(id, "保留冻结边界");
+  assert.equal(await env.host.appendSupplementToCurrentMain(id, "保留冻结边界", async () => true), true);
+  later.resolve({ outcome: "completed", detail: "后到交付" });
+  await flush();
+  assert.deepEqual(review.request.reviewEventIds, frozenIds);
+  assert.deepEqual(review.request.reportEventIds ?? [], frozenReports);
+  assert.equal(review.abortCount, 0);
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["保留冻结边界"]);
+  review.resolve(decisionJson({ status: "accept", reviewEventIds: frozenIds }));
+  await flush();
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, []);
+  assert.deepEqual(env.mains[2].request.reviewEventIds, [attemptEvent(later)], "late event remains the next acceptance batch");
+  assert.equal(env.tasks.get(id)?.status, "running");
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("closeout cannot finish while a native supplement receipt is still pending", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "完成门禁" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("alpha", ["src/a.ts"])] }));
+  await flush();
+  env.attempts[0].resolve({ outcome: "completed", detail: "交付" });
+  await flush();
+  env.mains[1].resolve(decisionJson({ status: "accept", reviewEventIds: env.mains[1].request.reviewEventIds }));
+  await flush();
+  const closeout = env.mains[2];
+  assert.equal(closeout.request.kind, "closeout");
+  env.host.submitSupplementalRequirement(id, "收口时新增需求");
+  const receipt = deferred<boolean>();
+  const append = env.host.appendSupplementToCurrentMain(id, "收口时新增需求", async () => receipt.promise);
+  closeout.resolve(completedDecision());
+  await flush();
+  assert.notEqual(env.tasks.get(id)?.status, "completed");
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["收口时新增需求"]);
+  receipt.resolve(true);
+  assert.equal(await append, false);
+  assert.equal(closeout.abortCount, 0);
+  env.host.stopParent(id);
+  await run.done;
+});
+
+test("stopping during native append preserves the message and prevents confirmation", async () => {
+  const env = harness();
+  const run = env.host.tryRun({ displayPrompt: "原任务" }, env.target, { schedulingMode: "event_driven" });
+  const id = run.taskId!;
+  await flush();
+  env.host.submitSupplementalRequirement(id, "停止竞态");
+  const receipt = deferred<boolean>();
+  const append = env.host.appendSupplementToCurrentMain(id, "停止竞态", async () => receipt.promise);
+  env.host.stopParent(id);
+  receipt.resolve(true);
+  assert.equal(await append, false);
+  await run.done;
+  assert.deepEqual(snapshotOf(env.tasks.get(id)).userMessageQueue, ["停止竞态"]);
+  assert.equal(env.mains.length, 1);
+});
 
 test("reads user messages that arrived during the main task together, then waits or dispatches", async () => {
   const env = harness();

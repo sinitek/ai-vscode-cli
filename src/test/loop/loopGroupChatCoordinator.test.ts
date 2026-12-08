@@ -1976,6 +1976,8 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
     const notices: string[] = [];
     const communication: string[] = [];
     const classicWakeups: string[] = [];
+    const appendCalls: string[] = [];
+    const appendReceipts: Array<(value: boolean) => void> = [];
     const historyCalls: Array<{ prompt: string; cli: string }> = [];
     const historyOptions: PromptHistoryStoreOptions = {
       promptHistoryDir: path.join(historyRoot, "prompt-history"),
@@ -2004,6 +2006,14 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
       readTaskRecord: (taskId) => taskId === task.id ? task : null,
       updateTaskRecord: (_taskId, patch) => Object.assign(task, patch),
       wakeClassicLoop: (taskId) => { classicWakeups.push(taskId); },
+      appendSupplementToActiveMain: async (taskId, text) => {
+        assert.equal(taskId, task.id);
+        assert.equal(task.supplementalRequirements?.slice(-1)[0], text, "requirement is durable before native send");
+        assert.equal(communication.slice(-1)[0], text, "communication is recorded once before native send");
+        assert.equal(historyCalls.slice(-1)[0]?.prompt, text, "history is recorded once before native send");
+        appendCalls.push(text);
+        return new Promise<boolean>(resolve => appendReceipts.push(resolve));
+      },
       listTaskStoreFiles: () => [],
       readTaskStoreTasks: () => [],
       collectRunningTaskIds: () => new Set([task.id]),
@@ -2048,6 +2058,7 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
     assert.deepEqual(communication, notices);
     assert.deepEqual(historyCalls, notices.map((prompt) => ({ prompt, cli: "codex" })));
     assert.equal(historyRefreshes, 2);
+    assert.deepEqual(appendCalls, notices, "both submissions proceed while receipts are pending");
     assert.deepEqual(loadPromptHistoryStore(historyOptions).items.map((item) => item.prompt).sort(), [...notices].sort());
     const originalHistoryId = historyStore.items.find((item) => item.prompt === notices[0])?.id;
 
@@ -2075,6 +2086,11 @@ test("persists Loop and Loop+ supplements in prompt history while busy and queue
     assert.equal(reloadedHistory.items[0].cli, "claude");
     assert.equal(historyRefreshes, 4);
     assert.deepEqual(notices, []);
+    assert.deepEqual(appendCalls, task.supplementalRequirements, "both original mode entries use the injected append port");
+    appendReceipts.forEach((resolve, index) => resolve(index % 2 === 0));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(historyCalls.length, 4, "native success/fallback never records history twice");
+    assert.equal(communication.length, 4);
 
     deps.readTaskRecord = () => null;
     messageHandler?.({ type: "loopGroupChatChat:supplementTask", prompt: "missing task" });

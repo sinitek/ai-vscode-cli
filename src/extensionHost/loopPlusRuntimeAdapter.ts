@@ -25,6 +25,7 @@ import type { IssueReviewPermit, NativeReviewPermit, NativeReviewTarget } from "
 import { CloneReviewDiagnostics, loopPlusReviewTaskRef, type ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import { LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID } from "../loopPlusAcceptancePlan";
 import { FirstLoopMainExecution } from "./promptRunHandoff";
+import { resolveLoopMainRunRound } from "./loopSupplementAppend";
 import type { ConfigLockResumeRequest } from "./loopGroupChatPanelCoordinator";
 import { CodexUnexpectedTurnExitError } from "../interactive/codexRunner";
 import { logError } from "../logger";
@@ -380,7 +381,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       loopSubtaskFullstackThinkingMode: binding.loopSubtaskFullstackThinkingMode,
       taskRole: role,
       loopTaskId: taskId,
-      loopRound: 1,
+      // Share the run-slot contract with native supplement matching. In Loop+
+      // neither an initial persisted 0 nor later display rounds identify a turn.
+      loopRound: role === "main" && task ? resolveLoopMainRunRound(task) : 1,
       ...(attemptId !== undefined ? { loopAttemptId: attemptId } : {}),
       throwOnError: true,
     };

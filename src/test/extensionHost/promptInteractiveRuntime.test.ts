@@ -376,7 +376,7 @@ test("Codex 追加在原回合记录用户消息、执行快照和后续回复�
 test("Codex 追加拒绝不会保存用户气泡或中断原运行", async () => {
   const started = createDeferred(); const finish = createDeferred();
   const h = createInteractiveRuntimeHarness({ codexRunBehavior: async (_prompt, handlers) => {
-    started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
+    handlers.onTurnStarted?.("active-turn"); started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
   }, codexSteerBehavior: async () => { throw new Error("不支持追加"); } });
   const running = h.host.runPromptInteractive(createPromptInput(), createTarget()); await started.promise;
   await assert.rejects(h.activeRunsByTabId.get("tab-1")!.appendPrompt!(createPromptInput({ displayPrompt: "失败追加" }), "failed-append"), /不支持/);
@@ -389,7 +389,7 @@ test("追加确认到达时工作区已切换，不写入新工作区或误报�
   const started = createDeferred(); const finish = createDeferred(); let workspace = "original";
   const h = createInteractiveRuntimeHarness({ runtimeDeps: { getWorkspaceKey: () => workspace },
     codexRunBehavior: async (_prompt, handlers) => {
-      started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
+      handlers.onTurnStarted?.("active-turn"); started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
     }, codexSteerBehavior: async (_prompt, _images, onAccepted) => { workspace = "new"; onAccepted?.(); } });
   const running = h.host.runPromptInteractive(createPromptInput(), createTarget()); await started.promise;
   await assert.rejects(h.activeRunsByTabId.get("tab-1")!.appendPrompt!(createPromptInput(), "late-append"), /已接收追加.*勿重复追加/);
@@ -401,6 +401,8 @@ test("Codex 准备与自动重试间隙禁用追加，新 attempt 活动后恢�
   const first = createDeferred(); const fail = createDeferred(); const waiting = createDeferred();
   const retry = createDeferred(); const second = createDeferred(); const finish = createDeferred();
   let attempts = 0;
+  let previousHandlers: CodexStreamHandlers | undefined;
+  let previousAppend: InteractiveTabRun["appendPrompt"];
   t.mock.method(require("../../promptRetry"), "waitForHiddenRetryDelay", async () => {
     waiting.resolve(); await retry.promise; return true;
   });
@@ -408,6 +410,9 @@ test("Codex 准备与自动重试间隙禁用追加，新 attempt 活动后恢�
     const run = h.activeRunsByTabId.get("tab-1")!;
     assert.equal(run.appendPromptReady, false);
     assert.ok(run.appendPrompt);
+    previousHandlers?.onTurnStarted?.("late-old-attempt");
+    assert.equal(run.appendPromptReady, false);
+    previousHandlers = handlers;
     handlers.onTurnStarted?.(`attempt-${++attempts}`);
     assert.equal(run.appendPromptReady, true);
     if (attempts === 1) { first.resolve(); await fail.promise; throw new Error("temporary provider failure"); }
@@ -417,6 +422,7 @@ test("Codex 准备与自动重试间隙禁用追加，新 attempt 活动后恢�
   const running = h.host.runPromptInteractive(createPromptInput(), createTarget());
   await first.promise;
   const run = h.activeRunsByTabId.get("tab-1")!;
+  previousAppend = run.appendPrompt;
   fail.resolve(); await waiting.promise;
   assert.equal(run.appendPrompt, undefined);
   assert.equal(run.appendPromptReady, false);
@@ -424,6 +430,7 @@ test("Codex 准备与自动重试间隙禁用追加，新 attempt 活动后恢�
   retry.resolve(); await second.promise;
   assert.equal(h.activeRunsByTabId.get("tab-1"), run);
   assert.equal(run.appendPromptReady, true);
+  await assert.rejects(previousAppend!(createPromptInput(), "old-attempt-addition"), /归属已变化/);
   assert.equal(h.panelMessages.filter(m => m.type === "promptAppendAvailability").at(-1)?.available, true);
   finish.resolve(); await running;
   assert.equal(run.appendPromptReady, false);
@@ -441,6 +448,125 @@ test("普通 Codex 追加按本次任务身份开放，残留模式不冒充 Loo
   const run = h.activeRunsByTabId.get("tab-1")!;
   assert.ok(run.appendPrompt); assert.equal(run.appendPromptReady, true);
   finish.resolve(); await running;
+});
+
+for (const mode of ["classic", "event_driven"] as const) {
+  test(`${mode} 主决策追加只确认原生接收，保留原消息锚点与最终交接`, async () => {
+    const started = createDeferred(); const finish = createDeferred(); const accepted = createDeferred();
+    const received: string[] = []; const handoffs: unknown[] = [];
+    const h = createInteractiveRuntimeHarness({
+      codexRunBehavior: async (_prompt, handlers) => {
+        assert.equal(Boolean(handlers.loopPlusMain), mode === "event_driven");
+        handlers.onTurnStarted?.("main-turn");
+        handlers.onAssistantDelta("主决策执行中"); started.resolve(); await finish.promise;
+        handlers.onAssistantDelta('{"action":"continue","summary":"同轮补充已处理"}', { codexFinalAnswer: true, assistantItemId: "main-decision" });
+      },
+      codexSteerBehavior: async (prompt, _images, onAccepted) => {
+        received.push(prompt); await accepted.promise; onAccepted?.();
+      },
+    });
+    const running = h.host.runPromptInteractive(createPromptInput({ taskRole: "main", loopTaskId: "task-main", loopRound: 1,
+      loopPlusMainRuntime: mode === "event_driven" ? { onUnexpectedExit: () => undefined } : undefined,
+      loopPlusFinalAssistantHandoff: handoff => handoffs.push(handoff),
+    }), createTarget());
+    await started.promise;
+    const run = h.activeRunsByTabId.get("tab-1")!;
+    const originalUserIds = run.messageTarget.filter(m => m.role === "user").map(m => m.id);
+    assert.equal(run.taskRole, "main"); assert.equal(run.loopTaskId, "task-main");
+    assert.ok(run.appendPrompt); assert.equal(run.appendPromptReady, true);
+    let delivered = false;
+    const delivery = run.appendPrompt!({ displayPrompt: "补充", modelPrompt: "只送入同一主回合", contextTags: [] }, "owner-message")
+      .then(() => { delivered = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(delivered, false); assert.deepEqual(received, ["只送入同一主回合"]);
+    accepted.resolve(); await delivery;
+    assert.deepEqual(run.messageTarget.filter(m => m.role === "user").map(m => m.id), originalUserIds);
+    assert.equal(run.messageTarget.some(m => m.id === "owner-message"), false);
+    assert.equal(h.codexStopCalls, 0); assert.equal(h.codexPrompts.length, 1);
+    finish.resolve(); await running;
+    assert.equal(run.appendPromptReady, false); assert.equal(run.appendPrompt, undefined);
+    assert.equal(h.taskRecords.length, 1); assert.equal(h.taskRecords[0].status, "end");
+    assert.equal(handoffs.length, 1);
+    assert.equal((handoffs[0] as { content: string }).content, '{"action":"continue","summary":"同轮补充已处理"}');
+  });
+}
+
+test("追加登记排除提问、子任务、reviewer 与缺少任务归属的运行", async () => {
+  const cases: Partial<PromptRunInput>[] = [
+    { taskRole: "main" }, { loopTaskId: "task" },
+    { taskRole: "subtask", loopTaskId: "task", loopSubtaskId: "child" },
+    { taskRole: "main", loopTaskId: "task", loopAsk: true },
+    { taskRole: "main", loopTaskId: "task", loopSubtaskId: "reviewer" },
+    { taskRole: "main", loopTaskId: "task", loopAttemptId: "child-attempt" },
+  ];
+  for (const fields of cases) {
+    const h = createInteractiveRuntimeHarness({ codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onTurnStarted?.("forbidden-turn");
+      const run = h.activeRunsByTabId.get("tab-1")!;
+      assert.equal(run.appendPrompt, undefined); assert.equal(run.appendPromptReady, false);
+      handlers.onAssistantDelta("[final_answer] 完成", { codexFinalAnswer: true });
+    } });
+    await h.host.runPromptInteractive(createPromptInput(fields), createTarget());
+  }
+});
+
+test("Loop 追加原生失败与任务归属漂移不保存气泡，也不污染后续回合", async () => {
+  for (const drift of [false, true]) {
+    const started = createDeferred(); const finish = createDeferred();
+    const h = createInteractiveRuntimeHarness({
+      codexRunBehavior: async (_prompt, handlers) => {
+        handlers.onTurnStarted?.("main-turn"); started.resolve(); await finish.promise;
+        handlers.onAssistantDelta("[final_answer] 原主决策", { codexFinalAnswer: true });
+      },
+      codexSteerBehavior: async (_prompt, _images, onAccepted) => {
+        if (!drift) throw new Error("原生拒绝追加");
+        h.activeRunsByTabId.get("tab-1")!.loopTaskId = "other-task";
+        onAccepted?.();
+      },
+    });
+    const running = h.host.runPromptInteractive(createPromptInput({ taskRole: "main", loopTaskId: "task" }), createTarget());
+    await started.promise;
+    await assert.rejects(h.activeRunsByTabId.get("tab-1")!.appendPrompt!(createPromptInput(), "failed-addition"), drift ? /已接收追加.*已变化/ : /原生拒绝/);
+    assert.equal(h.persistedMessages.some(p => p.messages.some(m => m.id === "failed-addition")), false);
+    assert.equal(h.codexStopCalls, 0);
+    finish.resolve(); await running;
+  }
+});
+
+test("原线程主决策在提交登记后才安装追加端口，准备阶段不可追加", async (context) => {
+  const { CodexInteractiveRunner } = require("../../interactive/codexRunner") as typeof import("../../interactive/codexRunner");
+  const started = createDeferred(); const finish = createDeferred(); const sent: string[] = [];
+  context.mock.method(CodexInteractiveRunner.prototype, "runStreamed", async (_prompt: string, handlers: CodexStreamHandlers,
+    _observer: unknown, original: OriginalCodexThreadTurn) => {
+    assert.equal(h.activeRunsByTabId.has("tab-1"), false);
+    assert.equal(original.threadId, "original-thread");
+    const prepared = await original.preparePrompt(); prepared.commit(); prepared.afterSend();
+    const run = h.activeRunsByTabId.get("tab-1")!;
+    assert.ok(run.appendPrompt); assert.equal(run.appendPromptReady, false);
+    handlers.onTurnStarted?.("original-main-turn"); started.resolve(); await finish.promise;
+    handlers.onAssistantDelta('{"status":"continue"}', { codexFinalAnswer: true });
+  });
+  context.mock.method(CodexInteractiveRunner.prototype, "steer", async (prompt: string, _images: string[], onAccepted?: () => void) => {
+    sent.push(prompt); onAccepted?.();
+  });
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+    resolveInteractiveMappedId: () => "original-thread", readRuntimeConfigFingerprint: async () => "original-fingerprint",
+  } });
+  const running = h.host.runPromptInteractive(createPromptInput({ taskRole: "main", loopTaskId: "original-task" }), createTarget(), {
+    requireOriginalSession: true,
+    prepareOriginalSession: {
+      configId: "original-profile", codexConfigEvidence: originalCodexEvidence, isConfigCurrent: () => true,
+      prepare: () => ({ ...createPromptInput(), commit: () => undefined, afterSend: () => undefined }),
+    },
+  });
+  await started.promise;
+  const run = h.activeRunsByTabId.get("tab-1")!;
+  assert.equal(run.appendPromptReady, true);
+  await run.appendPrompt!(createPromptInput({ modelPrompt: "原线程同轮补充" }), "owner-original");
+  assert.deepEqual(sent, ["原线程同轮补充"]);
+  assert.equal(run.messageTarget.some(m => m.id === "owner-original"), false);
+  finish.resolve(); await running;
+  assert.equal(run.appendPromptReady, false); assert.equal(run.appendPrompt, undefined);
 });
 
 test("only successful Vibe execution records the completion marker for tab restoration", async () => {

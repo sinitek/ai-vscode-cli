@@ -51,6 +51,8 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 ## Tab 运行状态与配置协调
 
+- `createExtensionSessionTabsHost` 是状态端口上的薄 Facade。组合根继续拥有当前 CLI/session store，controller/lifecycle 分别拥有标签和会话生命周期；宿主不保存这些值的跨调用镜像，也不在公开方法返回或 Promise 收尾时统一回写。查询及跨工作区 retention cleanup 通过现有 getter 访问当前状态，清理成功或失败都不能覆盖等待期间的新选择/存储；`loadSessionStore` 只返回 lifecycle 结果，由调用者决定是否接管。同步历史投影和明确的 session 更新使用函数内局部 store，CLI 只有明确切换路径才提交。保留原工厂端口及组合根接线，异步关闭/恢复仍按目标标签校验，沿用正文、配置恢复和面板校准顺序。回归见 `src/test/session/sessionTabCliSwitch.test.ts`。
+
 - 普通 `runPrompt` 在会话接管和健康检查后读取复用会话的消息，使用当前预加载用户消息之前的历史判断上一任务是否为 Loop 或 Loop+。切换时仅在 `modelPrompt` 末尾补充 Vibe 模式说明，原始用户消息照常展示。新会话、连续 Vibe、Loop 问答和带 Loop 任务归属的调用沿用各自的提示词。
 
 - Webview 为每个 Tab 保留当前 CLI 的显式 `interactiveModeSelection`，模式下拉变更时更新；同 CLI 的后续状态快照和自动历史推断优先使用该选择。未选择的 Tab 保持原有主任务 Loop / Loop+、其它 coding 的推断。CLI 不同的旧选择不复用，关闭 Tab 随运行态清除；该字段只存在于当前页面，不扩展持久化格式。发送处理器不重新激活当前 Tab，已完成 Loop / Loop+ 选择 Vibe 后复用原会话走普通 `runPrompt`。

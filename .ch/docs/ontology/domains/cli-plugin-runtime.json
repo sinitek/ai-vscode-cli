@@ -330,7 +330,8 @@
         "src/shared/userHomePaths.ts",
         "src/extensionHost/cliModelSelectionStrategies.ts",
         "src/config/dshConfig.ts",
-        "src/cli/dshConfigModels.ts"
+        "src/cli/dshConfigModels.ts",
+        "src/webview/configWebviewBridge.ts"
       ],
       "source_refs": [
         {
@@ -412,6 +413,13 @@
         },
         {
           "path": "src/test/config/modelimport.test.ts"
+        },
+        {
+          "path": "src/webview/configWebviewBridge.ts",
+          "anchor": "createConfigWebviewBridge"
+        },
+        {
+          "path": "src/test/config/configWebviewBridge.test.ts"
         }
       ]
     },
@@ -780,8 +788,8 @@
   "rules": [
     {
       "id": "plugin.rule.codex_active_turn_steer",
-      "name": "Codex 普通对话原回合不中断追加",
-      "description": "普通 Vibe 的 Codex 运行冲突弹窗可不中断追加。宿主按 Tab、session、startedAt、当前 appender 及活动 turn 就绪状态核对原运行，经同一连接的 turn/steer 与 expectedTurnId 并入活动回合，保留线程写入归属、模型与配置。按钮默认禁用，仅原生 turn 确认后启用；准备、自动重试和 attempt 收尾撤销可用状态，旧运行通知不得启用新运行。普通对话按本次请求身份判断，不以工作区模式选择代替当前运行身份。仅原生确认后保存独立用户消息和执行快照，失败保留输入，不自动停止、转队列、另开会话或重发。Loop/Loop+、子任务、reviewer、压缩及已收尾回合不开放；attempt 收尾清除 appender。",
+      "name": "Codex 活动主回合原生追加",
+      "description": "普通 Codex Vibe 的运行冲突弹窗可不中断追加；经典 Loop 与 Loop+ 原“补充需求”入口也可向已确认具备能力、身份匹配且已就绪的活动主决策回合原生追加。普通 Vibe 按 Tab、session、startedAt、当前 appender 及活动 turn 就绪状态核对原运行，经同一连接的 turn/steer 与 expectedTurnId 并入活动回合，保留线程写入归属、模型与配置。按钮默认禁用，仅原生 turn 确认后启用；准备、自动重试和 attempt 收尾撤销可用状态，旧运行通知不得启用新运行。普通对话按本次请求身份判断，不以工作区模式选择代替当前运行身份。仅普通 Vibe 在原生确认后保存独立用户消息和执行快照，失败保留草稿，不自动停止、转队列、另开会话或重发。Loop 群聊先沿原路径持久化补充需求、沟通和历史，再后台尝试追加；能力缺失、身份不符、未就绪或原生报错自动沿用原补充流程，无需重输。经典 Loop 保留 requirementsAtStart/pending-requirements 完成边界；Loop+ 保留持久 userMessageQueue，只有原决策正常应用并确认覆盖的 FIFO 前缀才消费，追加回执不提前确认。子任务、reviewer、独立提问、压缩及已收尾回合不开放；attempt 收尾清除 appender。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -804,6 +812,22 @@
         {
           "path": "src/interactive/codexRunnerCore.ts",
           "anchor": "steer"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-plus-scheduling.md",
+          "anchor": "群聊补充需求的活动回合追加"
+        },
+        {
+          "path": "src/extensionHost/loopSupplementAppend.ts",
+          "anchor": "createLoopSupplementAppender"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts",
+          "anchor": "appendSupplementToCurrentMain"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "appendSupplementToCurrentMain"
         }
       ]
     },
@@ -1019,6 +1043,33 @@
         },
         {
           "path": "src/test/session/sessionMessageActions.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.session_tabs_host_state_ownership",
+      "name": "会话标签宿主只在明确命令中提交根状态",
+      "description": "组合根拥有当前 CLI 与会话存储，controller 和 lifecycle 保留各自状态归属。createExtensionSessionTabsHost 是实时状态端口上的薄 Facade，通过现有 getter 委托，不保存跨调用镜像，不在公开方法返回或异步完成、失败时统一回写。查询及跨工作区历史清理不得覆盖等待期间的新选择或存储；loadSessionStore 只返回生命周期结果，由调用者决定是否接管。明确切换通过 setter 提交，明确会话更新沿用原保存路径。异步标签操作继续核对目标身份、保留关闭保护及正文、配置恢复和校准的既有顺序；旧配置恢复成功或失败均不得覆盖较新的 CLI、存储或活动标签。",
+      "status": "active",
+      "applies_to": [
+        "plugin.extension_host",
+        "plugin.cli_session"
+      ],
+      "source_refs": [
+        {
+          "path": "src/extensionHost/sessionTabs.ts",
+          "anchor": "createExtensionSessionTabsHost"
+        },
+        {
+          "path": "src/test/session/sessionTabCliSwitch.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Tab 运行状态与配置协调"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "会话 Tab 的状态接管"
         }
       ]
     },
@@ -5238,7 +5289,7 @@
     {
       "id": "plugin.rule.loop_plus_user_message_wake",
       "name": "Loop+ 用户消息唤醒或进入主任务队列",
-      "description": "仅 event_driven 的 Loop+ 在群聊提交“补充需求”后，主任务空闲就唤醒；主任务正在执行时消息进入 userMessageQueue。补充消息、可选 deliveryId 回执和调度快照必须先作为一个持久化提交成功，再解除暂停、恢复停止状态或唤醒单消费者；提交失败保留原暂停/停止、生命周期、待派、验收及报告队列，结果不明时封闭启动并要求显式重试。群聊“继续”也将用户消息排入该队列，控制器仍在等待子任务时由同一调度器唤醒主模型；继续按钮按主模型真实忙闲展示，不把后台控制器所有权误当作主模型忙。切模型先同步运行时提示、模型路由和思考力度，再排入继续消息；普通 Loop+ 群聊继续和切模型续跑进入主任务恢复流程。宿主把失去执行所有者的开放 attempt、活动 ID 和继续消息一起保存后唤醒主任务验收。匹配的完成回执优先，其余结果标为 unconfirmed，活动同级继续执行。开始验收时，宿主冻结的完成事件与已见用户消息前缀进入这一轮；其余排队事件不自动加入，新批次依赖优先及四项上限见 active 规则 plugin.rule.loop_plus_dependency_review_order。执行期间新到的完成和消息留到下一轮。没有待验收项时，积压消息单独查看，并可立刻 dispatch，或在仍有 running、pending 时 wait。消息本身不是验收事件。经典 Loop 仍只保存补充需求，不走这条唤醒。父任务已停止或已完成时不自动唤醒。Loop+ 控制状态以宿主运行所有权判断真实运行；无控制器时允许用户通过群聊显式重建原快照并继续，真实主模型忙、未获显式继续的停止状态、完成或无效快照仍受保护；重新打开不自动运行。Loop+ 主任务恢复不设累计次数上限。父任务正常完成并成功持久化后，主任务对话追加回答结论和最终总结 assistant 气泡；同一会话的后续普通 prompt 仍新建并启动绑定同一 session 的 Loop+ 任务，而不是把文本写入旧任务后因 completed 快照结束。",
+      "description": "Loop / Loop+ 群聊提交“补充需求”时，先沿原路径持久化需求、沟通与历史，再尝试向能力已确认、归属匹配且已就绪的活动主决策回合原生追加；不可用、身份不匹配、未就绪或原生报错时自动沿用原流程。经典 Loop 仍通过 requirementsAtStart / pending-requirements 检查有效处理边界。Loop+ 即使原生确认接收，也保留持久 userMessageQueue；只有原决策正常应用并确认覆盖的 FIFO 前缀才消费消息。空闲恢复与运行中继续排队均遵循既有 Loop+ 调度规则。补充消息、可选 deliveryId 回执和调度快照必须先作为一个持久化提交成功，再解除暂停、恢复停止状态或唤醒单消费者；提交失败保留原暂停/停止、生命周期、待派、验收及报告队列，结果不明时封闭启动并要求显式重试。群聊“继续”也将用户消息排入该队列，控制器仍在等待子任务时由同一调度器唤醒主模型；继续按钮按主模型真实忙闲展示，不把后台控制器所有权误当作主模型忙。切模型先同步运行时提示、模型路由和思考力度，再排入继续消息；普通 Loop+ 群聊继续和切模型续跑进入主任务恢复流程。宿主把失去执行所有者的开放 attempt、活动 ID 和继续消息一起保存后唤醒主任务验收。匹配的完成回执优先，其余结果标为 unconfirmed，活动同级继续执行。开始验收时，宿主冻结的完成事件与已见用户消息前缀进入这一轮；其余排队事件不自动加入，新批次依赖优先及四项上限见 active 规则 plugin.rule.loop_plus_dependency_review_order。执行期间新到的完成和消息留到下一轮。没有待验收项时，积压消息单独查看，并可立刻 dispatch，或在仍有 running、pending 时 wait。消息本身不是验收事件。经典 Loop 仍只保存补充需求，不走这条唤醒。父任务已停止或已完成时不自动唤醒。Loop+ 控制状态以宿主运行所有权判断真实运行；无控制器时允许用户通过群聊显式重建原快照并继续，真实主模型忙、未获显式继续的停止状态、完成或无效快照仍受保护；重新打开不自动运行。Loop+ 主任务恢复不设累计次数上限。父任务正常完成并成功持久化后，主任务对话追加回答结论和最终总结 assistant 气泡；同一会话的后续普通 prompt 仍新建并启动绑定同一 session 的 Loop+ 任务，而不是把文本写入旧任务后因 completed 快照结束。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5282,6 +5333,14 @@
         },
         {
           "path": ".ch/docs/design-docs/loop-crash-recovery.md"
+        },
+        {
+          "path": "src/extensionHost/loopSupplementAppend.ts",
+          "anchor": "createLoopSupplementAppender"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts",
+          "anchor": "appendSupplementToCurrentMain"
         }
       ]
     },
@@ -5708,7 +5767,7 @@
     {
       "id": "plugin.rule.loop_plus_dispatch_subtask_max",
       "name": "Loop/Loop+ 单次派发子任务上限可配置",
-      "description": "Loop/Loop+ 父任务以 dispatchLimit 持久化可选 1–30 整数覆盖；缺省动态继承全局 loopPlusDecisionSubtaskMax（保留既有 1–20 归一化和默认 6）。旧任务缺字段兼容，旧工作区同名键不再读取、写入或参与优先级，不批量迁移或复制旧值。群聊 setDispatchLimit 消息只使用面板绑定 taskId，通过既有任务字段更新和并发保护保存，成功推送可选 dispatchLimit:{effective,overridden} 权威状态，失败可见反馈并恢复。所有生产提示、helper、解析、提交、继续及补位按 taskId 解析，21–30 不截断。设置更新立即通知现有运行控制器，调低保留活动项，调高按调度语义释放容量，不启动已停止任务。验收批次数与 reviewer 限额独立不变。",
+      "description": "Loop/Loop+ 父任务以 dispatchLimit 持久化可选 1–30 整数覆盖；缺省动态继承全局 loopPlusDecisionSubtaskMax（保留既有 1–20 归一化和默认 6）。旧任务缺字段兼容，旧工作区同名键不再读取、写入或参与优先级，不批量迁移或复制旧值。群聊滑块即时预览，数值连续 2 秒没有变化后仅提交最终值；等待期间普通刷新与较早回执不覆盖预览，切换任务、手动刷新或离开页面取消尚未提交的调整。setDispatchLimit 消息只使用面板绑定 taskId，通过既有任务字段更新和并发保护保存，成功推送可选 dispatchLimit:{effective,overridden} 权威状态，失败可见反馈并恢复。所有生产提示、helper、解析、提交、继续及补位按 taskId 解析，21–30 不截断。保存后立即通知现有运行控制器，调低保留活动项，调高按调度语义释放容量，不启动已停止任务。验收批次数与 reviewer 限额独立不变。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5717,6 +5776,12 @@
       "source_refs": [
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/webview/loopGroupChatDispatchLimitControl.ts"
+        },
+        {
+          "path": "src/test/loop/loopGroupChatDispatchLimitControl.test.ts"
         },
         {
           "path": "src/loopPlusDecision.ts"

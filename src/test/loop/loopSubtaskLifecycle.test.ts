@@ -182,10 +182,15 @@ test("uses the same completion lifecycle for automatic retries and manual subtas
     "runLoopSubtasksBatchWithRetry",
     "markUndispatchedLoopSubtasksSkipped",
   );
-  const automaticSubtaskRetrySource = extractAsyncFunctionSection(
+  const automaticSubtaskEntrySource = extractAsyncFunctionSection(
     loopOrchestrationSource,
     "runLoopSubtaskWithRetry",
-    "waitForLoopSubtaskRetryDelay",
+    "executeLoopSubtaskWithRetry",
+  );
+  const automaticSubtaskRetrySource = extractAsyncFunctionSection(
+    loopOrchestrationSource,
+    "executeLoopSubtaskWithRetry",
+    "waitForLoopSubtaskLaunchDelay",
   );
   const manualResumeSource = extractAsyncFunctionSection(
     promptRuntimeSource,
@@ -193,6 +198,7 @@ test("uses the same completion lifecycle for automatic retries and manual subtas
     "getLoopTargetSessionId",
   );
 
+  assert.match(automaticSubtaskEntrySource, /executeLoopSubtaskWithRetry\(\{ \.\.\.options, signal \}, execution\)/);
   assert.match(automaticSubtaskRetrySource, /await finalizeLoopSubtaskRun\(\{[\s\S]*tabId: subtaskTarget\.tabId/);
   assert.match(automaticRetrySource, /markUndispatchedLoopSubtasksSkipped\(task, executionPlan\.groups\.slice\(groupIndex \+ 1\)\)/);
   assert.match(automaticRetrySource, /await waitForLoopSubtaskLaunchDelay\(launchDelayMs\)/);

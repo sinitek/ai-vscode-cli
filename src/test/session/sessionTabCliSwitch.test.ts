@@ -37,6 +37,8 @@ function createHost(initial: {
   startupTracker?: ReturnType<typeof createLoopSubtaskTabStartupTracker>;
   sessionMessages?: Readonly<Record<string, readonly ChatMessage[]>>;
   onSendMessages?: (tabId: string | null, messages: readonly ChatMessage[]) => void;
+  onCleanup?: () => Promise<void>;
+  onLoadSessionStore?: () => SessionStore;
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
@@ -50,6 +52,9 @@ function createHost(initial: {
   const selectedSessions: Array<string | null> = [];
   const disposedTabIds: string[] = [];
   const essentialLogs: Array<{ event: string; payload: Record<string, unknown> }> = [];
+  const cliWrites: CliName[] = [];
+  const storeWrites: SessionStore[] = [];
+  const setCurrentCli = (cli: CliName) => { cliWrites.push(cli); currentCli = cli; };
   const contextFor = (tab: ConversationTabRecord | null) => {
     if (tab?.loopReview) return { taskRole: "subtask" as const, loopTaskId: tab.loopTaskId ?? null };
     const startingSubtask = tab ? initial.startupTracker?.getIdentity(tab.id) : null;
@@ -64,7 +69,7 @@ function createHost(initial: {
     pendingDrafts,
     conversationTabPrefix: "tab_",
     getCurrentCli: () => currentCli,
-    setCurrentCli: (cli) => { currentCli = cli; },
+    setCurrentCli,
     getDefaultCli: () => "codex",
     isCliName: (value): value is CliName => CLI_LIST.includes(value as CliName),
     getLatestSessionId: () => null,
@@ -80,24 +85,24 @@ function createHost(initial: {
     resolveConversationTabLoopContext: contextFor,
     buildSessionLabelFromPrompt: () => null,
   });
-  const sessionStore = createCliRecord((): SessionStore[CliName] => ({ currentId: null, sessions: [] }));
+  let sessionStore = createCliRecord((): SessionStore[CliName] => ({ currentId: null, sessions: [] }));
   const host = createExtensionSessionTabsHost({
     readOrdinaryConversationTabTaskRecord: () => null,
     onSubtaskTabCreated: initial.onSubtaskTabCreated,
 
     getSessionTabsController: () => controller,
     getSessionLifecycleController: () => ({
-      loadSessionStore: () => sessionStore,
-      cleanupSessionRetentionAcrossWorkspaces: async () => undefined,
+      loadSessionStore: () => initial.onLoadSessionStore?.() ?? sessionStore,
+      cleanupSessionRetentionAcrossWorkspaces: async () => { await initial.onCleanup?.(); },
       ensureLocalSession: () => undefined,
       assignPendingLabel: () => undefined,
       persistActiveMessages: () => undefined,
       attachPendingMessages: () => undefined,
     }),
     getSessionStore: () => sessionStore,
-    setSessionStore: () => undefined,
+    setSessionStore: (store) => { storeWrites.push(store); sessionStore = store; },
     getCurrentCli: () => currentCli,
-    setCurrentCli: (cli) => { currentCli = cli; },
+    setCurrentCli,
     getActiveWorkspaceKey: () => "workspace",
     getWorkspaceSettings: () => settings,
     saveWorkspaceSettings: () => undefined,
@@ -149,7 +154,98 @@ function createHost(initial: {
     logInfo: () => undefined,
     activeData: { WORKSPACE_KEY_FALLBACK: "fallback", LEGACY_SESSION_FILE: "legacy", SESSION_DIR: "sessions", SESSION_BUFFER_LIMIT: 1 },
   });
-  return { host, modes, settings, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs, currentCli: () => currentCli };
+  return { host, modes, settings, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs,
+    cliWrites, storeWrites, currentCli: () => currentCli, sessionStore: () => sessionStore,
+    replaceRootState: (cli: CliName, store: SessionStore) => { currentCli = cli; sessionStore = store; },
+  };
+}
+
+for (const reject of [false, true]) {
+  test(`跨工作区清理${reject ? "失败" : "完成"}不会回写等待前的 CLI 和会话存储`, async () => {
+    let settle!: () => void;
+    const failure = new Error("清理失败");
+    const cleanup = new Promise<void>((resolve, rejectCleanup) => {
+      settle = () => reject ? rejectCleanup(failure) : resolve();
+    });
+    const env = createHost({ state: { activeTabId: null, tabs: [] }, currentCli: "codex", modes: {}, onCleanup: () => cleanup });
+    const pending = env.host.cleanupSessionRetentionAcrossWorkspaces();
+    const replacement = createCliRecord((): SessionStore[CliName] => ({ currentId: "replacement", sessions: [] }));
+    env.replaceRootState("claude", replacement);
+    // Deliberately do not call another host method before the old operation settles.
+    settle();
+    if (reject) await assert.rejects(pending, error => error === failure);
+    else await pending;
+    assert.equal(env.currentCli(), "claude");
+    assert.equal(env.sessionStore(), replacement);
+    assert.deepEqual(env.cliWrites, []);
+    assert.deepEqual(env.storeWrites, []);
+  });
+}
+
+test("只读会话查询使用当前存储且不调用根状态 setter", () => {
+  const env = createHost({ state: { activeTabId: null, tabs: [] }, currentCli: "codex", modes: {} });
+  const replacement = createCliRecord((): SessionStore[CliName] => ({ currentId: null, sessions: [] }));
+  replacement.claude = { currentId: "latest", sessions: [{ id: "latest", label: "会话", createdAt: 1, lastUsedAt: 2 }] };
+  env.replaceRootState("claude", replacement);
+  assert.equal(env.host.getCurrentSessionId("claude"), "latest");
+  assert.equal(env.host.getLatestSessionId("claude"), "latest");
+  assert.deepEqual(env.host.buildSessionState("claude", false), { currentSessionId: "latest", sessions: [], deferred: true });
+  assert.equal(env.host.updateSessionBuffer("", "a"), "a");
+  assert.equal(env.currentCli(), "claude");
+  assert.equal(env.sessionStore(), replacement);
+  assert.deepEqual(env.cliWrites, []);
+  assert.deepEqual(env.storeWrites, []);
+});
+
+test("加载会话存储只返回生命周期结果，由调用者决定是否替换根状态", () => {
+  const loaded = createCliRecord((): SessionStore[CliName] => ({ currentId: "loaded", sessions: [] }));
+  const env = createHost({ state: { activeTabId: null, tabs: [] }, currentCli: "codex", modes: {}, onLoadSessionStore: () => loaded });
+  const original = env.sessionStore();
+  assert.equal(env.host.loadSessionStore(), loaded);
+  assert.equal(env.sessionStore(), original);
+  assert.deepEqual(env.cliWrites, []);
+  assert.deepEqual(env.storeWrites, []);
+});
+
+test("同步活动标签时保留 controller 对当前 CLI 的单次显式提交", () => {
+  const state: ConversationTabsState = { activeTabId: "claude-tab", tabs: [
+    { id: "claude-tab", cli: "claude", sessionId: "session", sessionIdByCli: { claude: "session" }, createdAt: 1 },
+  ] };
+  const env = createHost({ state, currentCli: "codex", modes: {} });
+  assert.equal(env.host.syncCurrentSessionWithActiveTab(), "session");
+  assert.equal(env.currentCli(), "claude");
+  assert.equal(env.settings.currentCli, "claude");
+  assert.deepEqual(env.cliWrites, ["claude"]);
+  assert.deepEqual(env.storeWrites, []);
+});
+
+for (const reject of [false, true]) {
+  test(`旧标签配置恢复${reject ? "失败" : "完成"}后不覆盖外部的新 CLI、存储和活动标签`, async () => {
+    let settle!: () => void;
+    const failure = new Error("配置恢复失败");
+    const restore = new Promise<void>((resolve, rejectRestore) => {
+      settle = () => reject ? rejectRestore(failure) : resolve();
+    });
+    const state: ConversationTabsState = { activeTabId: "first", tabs: [
+      { id: "first", cli: "codex", sessionId: "first", sessionIdByCli: { codex: "first" }, createdAt: 1 },
+      { id: "second", cli: "claude", sessionId: "second", sessionIdByCli: { claude: "second" }, createdAt: 2 },
+    ] };
+    const env = createHost({ state, currentCli: "codex", modes: {}, onRestore: () => restore });
+    const pending = env.host.switchVisibleConversationTabForLoop("second");
+    const replacement = createCliRecord((): SessionStore[CliName] => ({ currentId: null, sessions: [] }));
+    state.activeTabId = "first";
+    env.replaceRootState("codex", replacement);
+    settle();
+    if (reject) await assert.rejects(pending, error => error === failure);
+    else assert.equal(await pending, null);
+    assert.equal(env.currentCli(), "codex");
+    assert.equal(env.sessionStore(), replacement);
+    assert.equal(state.activeTabId, "first");
+    assert.deepEqual(env.sentTabIds, []);
+    assert.deepEqual(env.postedTabIds, []);
+    assert.deepEqual(env.cliWrites, ["claude"]);
+    assert.deepEqual(env.storeWrites, []);
+  });
 }
 
 test("并行验收标签可查看当前分叉并在结束时回到父标签，工作区只恢复持久会话", async () => {

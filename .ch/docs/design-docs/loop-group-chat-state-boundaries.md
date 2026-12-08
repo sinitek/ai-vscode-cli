@@ -98,6 +98,6 @@ AI 主面板初次构建时仅投影当前会话 ID。用户打开历史记录�
 
 ## 任务派发上限滑块（2026-12-07）
 
-经典 Loop 与 Loop+ 在成员侧栏主任务行下方共用原生 range 控件，取值为 1–30 的整数；Webview 仅消费可选的 `dispatchLimit: { effective, overridden }` 权威投影。缺少有效投影时显示禁用的读取状态，不臆造全局默认。用户输入即时发送 `loopGroupChatChat:setDispatchLimit`，同值不重发；扩展宿主按当前面板绑定任务写入并由刷新回显，失败沿用可见警告及权威状态恢复。控件所在侧栏通过局部更新保留原生 input 节点、焦点与拖动，避免整个聊天刷新。普通内容补丁不结算在途输入；每次写入携带 task-bound requestId，宿主刷新后发送关联的 `dispatchLimitSettled` 权威值。只有最新提交结算才可覆盖乐观值，普通旧值刷新不会被误判为失败回滚。
+经典 Loop 与 Loop+ 在成员侧栏主任务行下方共用原生 range 控件，取值为 1–30 的整数；Webview 仅消费可选的 `dispatchLimit: { effective, overridden }` 权威投影。缺少有效投影时显示禁用的读取状态，不臆造全局默认。用户输入即时预览并显示“等待保存…”，数值连续 2 秒没有变化后发送一次 `loopGroupChatChat:setDispatchLimit` 并显示“正在保存…”，同值不重发也不重置计时。松开滑块或按键、窗口失焦均不提前提交；切换任务、手动刷新或 pagehide 清理待提交值和定时器。扩展宿主按当前面板绑定任务写入并由刷新回显，失败沿用可见警告及权威状态恢复。控件所在侧栏通过局部更新保留原生 input 节点、焦点与拖动，避免整个聊天刷新。普通内容补丁与较早请求回执均不覆盖等待提交值；每次实际写入才生成 task-bound requestId，宿主刷新后发送关联的 `dispatchLimitSettled` 权威值。只有最新提交结算且无待提交值时才可覆盖乐观值，普通旧值刷新不会被误判为失败回滚。
 
-回归入口为两份 panel 单测和 `scripts/loop_dispatch_limit_slider_smoke.cjs`。Chromium 使用生成的真实 Webview HTML，但通过模拟 VS Code 消息桥和权威刷新模拟持久化回显及失败回滚，不代表真实扩展宿主、磁盘或通知验证。
+回归入口为 `src/test/loop/loopGroupChatDispatchLimitControl.test.ts`、两份 panel 单测和 `scripts/loop_dispatch_limit_slider_smoke.cjs`。Chromium 使用生成的真实 Webview HTML 和受控时钟验证 2 秒防抖、连续变化重置计时及鼠标/键盘交互，但通过模拟 VS Code 消息桥和权威刷新模拟持久化回显及失败回滚，不代表真实扩展宿主、磁盘或通知验证。

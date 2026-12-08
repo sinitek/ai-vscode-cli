@@ -222,6 +222,7 @@ import { normalizeLoopSubtaskSession } from "./loopSubtaskSession";
 import { resolveLoopSubtaskConversationContextFromMessages } from "./loopConversationPresentation";
 import { shouldUseClassicLoopProjectInstructions, type InteractiveTabRun } from "./extensionHost/promptExecutionShared";
 import { appendPromptToRunningTab } from "./extensionHost/promptAppend";
+import { createLoopSupplementAppender } from "./extensionHost/loopSupplementAppend";
 import {
   createLoopOrchestrationHost,
   LOOP_SUBTASK_RETRY_MAX_RETRIES,
@@ -3111,6 +3112,16 @@ const loopModelSwitchResumeCoordinator = createLoopModelSwitchResumeCoordinator(
   },
   onError: (error) => { void vscode.window.showWarningMessage(errorToMessage(error)); },
 });
+const appendLoopSupplementToRun = createLoopSupplementAppender({
+  runs: interactiveRunsByTabId,
+  getTab: getConversationTabById,
+  getMainTaskId: tab => {
+    const context = resolveConversationTabRunContext(tab);
+    return context.taskRole === "main" ? context.loopTaskId : null;
+  },
+  readTask: readLoopTaskRecord,
+  workspaceKey: () => activeWorkspaceKey,
+});
 const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   getGlobalDispatchLimit: () => getGlobalLoopPlusDecisionSubtaskMax(),
   notifyDispatchLimitChanged: (taskId) => {
@@ -3260,6 +3271,13 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   markTaskStoppedByUser: markLoopTaskStoppedByUser,
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
   submitLoopPlusSupplement: (taskId, text) => getLoopPlusOrchestrationHost().submitSupplementalRequirement(taskId, text),
+  appendSupplementToActiveMain: (taskId, text) => {
+    const task = readLoopTaskRecord(taskId);
+    if (task?.schedulingMode === "event_driven") {
+      return getLoopPlusOrchestrationHost().appendSupplementToCurrentMain(taskId, text, appendLoopSupplementToRun);
+    }
+    return loopOrchestrationHost?.appendSupplementToCurrentMain(taskId, text, appendLoopSupplementToRun) ?? Promise.resolve(false);
+  },
   cancelClassicSubtask: (taskId, subtaskId) => requireLoopOrchestrationHost().cancelClassicSubtask(taskId, subtaskId),
   resolveResumableSubtaskSession: (task, subtaskId, round, attemptId) => resolvePanelSubtaskSessionToken(task, subtaskId, round, attemptId),
   resumeInterruptedSubtask: (task, input) => {

@@ -12,6 +12,7 @@ import { createProcessTerminationController } from "../cli/processTermination";
 import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
 import { dispatchAcpInbound } from "./acpInboundDispatcher";
 import { AcpRequestBroker } from "./acpRequestBroker";
+import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import { KimiReplayStream } from "./kimiReplayStream";
 import { getKimiCodeConfigRevision } from "../config/kimiCodeConfig";
@@ -467,23 +468,20 @@ export class KimiInteractiveRunner {
       return this.getConfigSnapshot();
     }
     const sessionId = this.requireSessionId();
-    let result: unknown;
-    try {
-      result = await this.request(
+    await applyAcpConfigOption({
+      requestedValue: advertised,
+      request: () => this.request(
         "session/set_config_option",
         buildKimiSetConfigOptionParams(sessionId, KIMI_MODEL_CONFIG_ID, advertised),
-      );
-    } catch (error) {
-      throw this.configApplyError(error, "model", advertised, this.getConfigSnapshot().model);
-    }
-    this.replaceConfigOptions(readKimiConfigOptions(result));
-    const confirmed = this.getConfigSnapshot().model;
-    if (confirmed !== advertised) {
-      throw new KimiProtocolError(
+      ),
+      applyResponse: (result) => this.replaceConfigOptions(readKimiConfigOptions(result)),
+      readConfirmedValue: () => this.getConfigSnapshot().model,
+      formatRequestError: (error) => this.configApplyError(error, "model", advertised, this.getConfigSnapshot().model),
+      createUnconfirmedError: (confirmed) => new KimiProtocolError(
         `model ${JSON.stringify(advertised)} was not confirmed; server currentValue remains ${JSON.stringify(confirmed)}`,
         "model-not-confirmed",
-      );
-    }
+      ),
+    });
     await this.reapplyRequestedThinking();
     return this.getConfigSnapshot();
   }
@@ -497,23 +495,20 @@ export class KimiInteractiveRunner {
       return this.getConfigSnapshot();
     }
     const sessionId = this.requireSessionId();
-    let result: unknown;
-    try {
-      result = await this.request(
+    await applyAcpConfigOption({
+      requestedValue: advertised,
+      request: () => this.request(
         "session/set_config_option",
         buildKimiSetConfigOptionParams(sessionId, KIMI_THINKING_CONFIG_ID, advertised),
-      );
-    } catch (error) {
-      throw this.configApplyError(error, "thinking", advertised, this.getConfigSnapshot().thinking);
-    }
-    this.replaceConfigOptions(readKimiConfigOptions(result));
-    const confirmed = this.getConfigSnapshot().thinking;
-    if (confirmed !== advertised) {
-      throw new KimiProtocolError(
+      ),
+      applyResponse: (result) => this.replaceConfigOptions(readKimiConfigOptions(result)),
+      readConfirmedValue: () => this.getConfigSnapshot().thinking,
+      formatRequestError: (error) => this.configApplyError(error, "thinking", advertised, this.getConfigSnapshot().thinking),
+      createUnconfirmedError: (confirmed) => new KimiProtocolError(
         `thinking ${JSON.stringify(advertised)} was not confirmed; server currentValue remains ${JSON.stringify(confirmed)}`,
         "thinking-not-confirmed",
-      );
-    }
+      ),
+    });
     return this.getConfigSnapshot();
   }
 

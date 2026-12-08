@@ -329,7 +329,7 @@ function isLikelyRegexLiteralStart(source: string, slashIndex: number): boolean 
 
 type JsonTreeRuntime = {
   parseCompleteJsonContainer: (content: string) => unknown;
-  renderMarkdown: (content: string) => string;
+  renderMarkdown: (content: string, options?: { collapseJsonTree?: boolean }) => string;
   renderAssistantMessageContent: (message: Record<string, unknown>, index: number) => string;
   renderMessageContent: (message: Record<string, unknown>, index: number) => string;
   mountJsonTreeHosts: (root: MiniElement) => void;
@@ -478,7 +478,10 @@ test("renders a complete JSON object or array as an expandable JSON tree host", 
 
   const html = runtime.renderMarkdown(JSON.stringify(payload));
   assert.deepEqual(scriptPayload(html), payload);
-  assert.match(html, /^<div class="json-tree-host">/);
+  assert.match(html, /^<div class="json-tree-host" data-json-tree-open="2">/);
+  const collapsedHtml = runtime.renderMarkdown(JSON.stringify(payload), { collapseJsonTree: true });
+  assert.match(collapsedHtml, /^<div class="json-tree-host" data-json-tree-open="0">/);
+  assert.deepEqual(scriptPayload(collapsedHtml), payload);
   assert.equal(runtime.renderMarkdown("hello **md**"), "<p>hello **md**</p>");
   assert.equal(runtime.renderMarkdown(""), "");
 

@@ -205,6 +205,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   };
   notifyLoopPlusUserMessage?: (taskId: string, text: string) => void;
   submitLoopPlusSupplement?: (taskId: string, text: string) => LoopPlusSupplementSubmission;
+  appendSupplementToActiveMain?: (taskId: string, text: string) => Promise<boolean>;
   cancelClassicSubtask?: (taskId: string, subtaskId: string) => Promise<boolean>;
   resolveResumableSubtaskSession?: (task: LoopTaskRecord, subtaskId: string, round: number, attemptId?: string) => string | null;
   resumeInterruptedSubtask?: (task: LoopTaskRecord, input: { subtaskId: string; round: number; attemptId?: string; sessionToken: string }) => boolean | Promise<boolean>;
@@ -466,7 +467,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     || originalDeps.panelsByTaskId.get(scope.taskId) === scope.panel;
   const obsoleteRequest = new Error("群聊请求已失效");
   const guardedPorts = new Set<keyof LoopGroupChatPanelDeps>([
-    "updateTaskRecord", "notifyDispatchLimitChanged", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "runLoopPrompt",
+    "updateTaskRecord", "notifyDispatchLimitChanged", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "appendSupplementToActiveMain", "runLoopPrompt",
     "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "resumeInterruptedSubtask", "restoreOriginalLoopRuntime",
     "revealPanelView", "switchVisibleConversationTabForLoop", "resolveMainPromptTarget",
   ]);
@@ -1243,6 +1244,17 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
     deps.appendSupplementalRequirementToCommunication(task, supplementalRequirement);
     deps.recordPromptHistory(supplementalRequirement, task.cli);
+    if (submission !== "stored" && deps.appendSupplementToActiveMain) {
+      // Persistence is the recovery path. Never hold the dialog or the next
+      // submission behind a native receipt, and never write records on receipt.
+      try {
+        void deps.appendSupplementToActiveMain(task.id, supplementalRequirement).catch(error => {
+          deps.logEvent?.("loop-supplement-append-fallback", { taskId: task.id, error: String(error) });
+        });
+      } catch (error) {
+        deps.logEvent?.("loop-supplement-append-fallback", { taskId: task.id, error: String(error) });
+      }
+    }
     if (submission === "stored") {
       const owner = requestScope.getStore();
       const resumeMain = () => {

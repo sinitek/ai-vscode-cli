@@ -2,6 +2,7 @@ import assert = require("node:assert/strict");
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import test = require("node:test");
+import { DshProtocolError } from "../../interactive/dshAppServerProtocol";
 import { installVscodeMock } from "../vscodeMock";
 import type { DshChild, DshSpawn, DshStreamHandlers } from "../../interactive/dshRunner";
 
@@ -29,6 +30,7 @@ class FakeDsh extends EventEmitter {
   public signalCode: NodeJS.Signals | null = null;
   public pid = 424242;
   public readonly lines: string[] = [];
+  public readonly configReplies = new Map<string, { result?: unknown; error?: unknown }>();
   public sessionId = SESSION_ID;
   public modelOptions = [FLASH];
   public modelCurrent = FLASH;
@@ -144,6 +146,11 @@ class FakeDsh extends EventEmitter {
     }
     if (method === "session/set_config_option") {
       const params = message.params as { configId?: string; value?: string };
+      const reply = this.configReplies.get(String(params.configId));
+      if (reply) {
+        this.send({ jsonrpc: "2.0", id, ...reply });
+        return;
+      }
       if (this.failConfig && this.failConfig === params.configId) {
         this.send({
           jsonrpc: "2.0",
@@ -625,6 +632,82 @@ test("DSH model and thinking changes require advertised values and confirmed RPC
   assert.equal(runner.getConfigSnapshot().reasoningEffort, "off");
   assert.equal(runner.getConfigSnapshot().reasoningEffort === "max", false);
   runner.dispose();
+});
+
+for (const setting of ["model", "thinking"] as const) {
+  for (const reply of ["rejected", "unconfirmed", "missing-options"] as const) {
+    test(`DSH ${setting} keeps server-confirmed state after ${reply} config writes`, async (t) => {
+      const fake = new FakeDsh();
+      const nextModel = PRO;
+      fake.modelOptions.push(nextModel);
+      const { runner } = createRunner(fake);
+      t.after(() => runner.dispose());
+      await runner.start();
+      const before = runner.getConfigSnapshot();
+      const configId = setting === "model" ? "model" : "reasoning_effort";
+      const confirmed = setting === "model" ? FLASH : "low";
+      fake.configReplies.set(configId, reply === "rejected"
+        ? { error: { code: -32602, message: "config write rejected" } }
+        : { result: { configOptions: reply === "missing-options" ? [] : fake.configOptions().map((option) =>
+          option.id === configId ? { ...option, currentValue: confirmed } : option) } });
+
+      await assert.rejects(
+        setting === "model" ? runner.setModel(nextModel) : runner.setThinkingMode("max"),
+        (error: unknown) => {
+          assert.ok(error instanceof DshProtocolError);
+          assert.equal(error.code, reply === "rejected" ? "rpc-error"
+            : setting === "model" ? "model-not-confirmed" : "reasoning-not-confirmed");
+          assert.equal(error.rpcCode, reply === "rejected" ? -32602 : undefined);
+          assert.match(error.message, reply === "rejected" ? /was not applied/ : /was not confirmed/);
+          return true;
+        },
+      );
+      const after = runner.getConfigSnapshot();
+      if (reply === "unconfirmed") {
+        assert.equal(after[setting === "model" ? "model" : "reasoningEffort"], confirmed);
+      } else {
+        assert.deepEqual(after, before);
+      }
+      assert.equal(fake.methods().filter((method) => method === "session/set_config_option").length, 1);
+    });
+  }
+}
+
+test("DSH unchanged model and thinking skip config RPC without changing the snapshot", async (t) => {
+  const fake = new FakeDsh();
+  const { runner } = createRunner(fake);
+  t.after(() => runner.dispose());
+  await runner.start();
+  const before = runner.getConfigSnapshot();
+  assert.deepEqual(await runner.setModel(FLASH), before);
+  assert.deepEqual(await runner.setThinkingMode("high"), before);
+  assert.equal(fake.methods().filter((method) => method === "session/set_config_option").length, 0);
+});
+
+test("DSH retains the confirmed model when reapplying thinking is rejected", async (t) => {
+  const fake = new FakeDsh();
+  const nextModel = PRO;
+  fake.modelOptions.push(nextModel);
+  const { runner } = createRunner(fake);
+  t.after(() => runner.dispose());
+  await runner.start();
+  await runner.setThinkingMode("high");
+  // The next model response reports a new server thinking value. The runner
+  // must keep this snapshot even when restoring the requested effort fails.
+  fake.reasoningCurrent = "low";
+  fake.configReplies.set("reasoning_effort", { error: { code: -32602, message: "thinking restore rejected" } });
+  const offset = fake.lines.length;
+  await assert.rejects(runner.setModel(nextModel), (error: unknown) => {
+    assert.ok(error instanceof DshProtocolError);
+    assert.equal(error.code, "rpc-error");
+    assert.equal(error.rpcCode, -32602);
+    assert.match(error.message, /reasoning effort .*was not applied; confirmed value remains "low"/);
+    return true;
+  });
+  const snapshot = runner.getConfigSnapshot();
+  assert.equal(snapshot.model, nextModel);
+  assert.equal(snapshot.reasoningEffort, "low");
+  assert.deepEqual(fake.lines.slice(offset).map((line) => JSON.parse(line).params.configId), ["model", "reasoning_effort"]);
 });
 
 test("DSH resume succeeds only through session/resume and refuses a silent new session", async () => {

@@ -7349,6 +7349,40 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
   }
 
+  async function appendSupplementToCurrentMain(taskId: string, text: string,
+    append: import("./loopSupplementAppend").LoopSupplementAppendPort): Promise<boolean> {
+    const runtime = runtimes.get(taskId);
+    const main = runtime?.currentMain;
+    const request = runtime?.currentMainRequest;
+    const step = runtime?.currentMainStep;
+    const task = deps.readTask(taskId);
+    if (!runtime || !main || !request || !step || !task || main.hasStarted?.() !== true) return false;
+    const generation = runtime.mainGeneration;
+    const planEpoch = runtime.acceptancePlanEpoch;
+    const queue = runtime.scheduler.snapshot().userMessageQueue;
+    const index = queue.length - 1;
+    // The coordinator calls immediately after persisting this exact queue occurrence.
+    if (index < 0 || queue[index] !== text) return false;
+    const isCurrent = () => runtimes.get(taskId) === runtime && runtime.currentMain === main
+      && runtime.currentMainRequest === request && runtime.currentMainStep === step
+      && runtime.mainGeneration === generation && runtime.acceptancePlanEpoch === planEpoch
+      && !runtime.released && !runtime.stopRequested && !runtime.stopping && !runtime.autoPaused
+      && !runtime.supplementCommitBlocked && !runtime.scheduler.snapshot().parentStopped
+      && !runtime.scheduler.snapshot().completed && deps.readTask(taskId)?.status === "running";
+    if (!isCurrent()) return false;
+    let confirmed = false;
+    try { confirmed = await append({ task, target: { ...request.target, sessionId: request.target.sessionId ?? task.sessionId ?? null }, text, isCurrent }); }
+    catch { return false; }
+    if (!confirmed || !isCurrent()) return false;
+    const current = runtime.scheduler.snapshot().userMessageQueue;
+    if (step.userMessageCount === index && queue.every((message, position) => current[position] === message)) {
+      // Only extend the covered FIFO prefix. The existing valid-decision commit is
+      // still the sole authority that acknowledges/removes persisted messages.
+      step.userMessageCount = index + 1;
+    }
+    return true;
+  }
+
   function armLifecycle(runtime: ParentRuntime): void {
     runtime.pendingMainFailure = undefined;
     if (runtime.lifecycle.settled) {
@@ -7440,6 +7474,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     reportAttempt,
     submitUserMessage,
     submitSupplementalRequirement,
+    appendSupplementToCurrentMain,
     applyAcceptancePlan,
     canResumeInterruptedSubtask,
     resumeInterruptedSubtasks,

@@ -10,8 +10,6 @@ import { installVscodeMock } from "../vscodeMock";
 import { parseGrokConfigModels, type GrokConfigModels } from "../../cli/grokConfigModels";
 import type {
   ConfigCloseMessage,
-  ConfigOpenExternalMessage,
-  ConfigOpenPathMessage,
   ConfigRequestMessage,
 } from "../../webview/configProtocol";
 
@@ -85,6 +83,36 @@ function renderConfigHtml(hostMode?: "native-modal" | "window"): { html: string;
     hostMode,
   );
   return { html, uris: harness.uris };
+}
+
+/** Executes the actual inline HTML script; external app scripts stay inert in this VM. */
+function loadHtmlBridge(html = renderConfigHtml().html) {
+  const messages: AnyRecord[] = [];
+  const listeners: Array<(event: { data: unknown }) => void> = [];
+  const events: AnyRecord[] = [];
+  const window: AnyRecord = {
+    addEventListener: (type: string, listener: (event: { data: unknown }) => void) => {
+      if (type === "message") listeners.push(listener);
+    },
+    dispatchEvent: (event: AnyRecord) => { events.push(event); },
+  };
+  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/);
+  assert.ok(script, "generated HTML must contain its inline runtime");
+  vm.runInNewContext(script[1], {
+    window,
+    acquireVsCodeApi: () => ({ postMessage: (message: AnyRecord) => messages.push(message) }),
+    history: { replaceState: () => undefined },
+    document: { body: { appendChild: () => undefined }, querySelectorAll: () => [], createElement: () => ({}) },
+    MutationObserver: class { observe() {} },
+    CustomEvent: class { constructor(public type: string, public detail: AnyRecord) { Object.assign(this, detail); } },
+    localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+  });
+  return {
+    api: window.electronAPI.config as ReturnType<typeof import("../../webview/configWebviewBridge").createConfigWebviewBridge>["config"],
+    controls: window.sinitekConfigBridge as ReturnType<typeof import("../../webview/configWebviewBridge").createConfigWebviewBridge>["bridge"],
+    messages, events,
+    receive: (data: unknown) => listeners.forEach((listener) => listener({ data })),
+  };
 }
 
 function extractConfigActions(): string[] {
@@ -354,8 +382,9 @@ test("config view HTML wires assets, CSP, bridge globals, and startup sequencing
   assert.match(html, /const configBase = "webview-test:\/\/.*\/media\/config";/);
   assert.match(html, /const downloadsDir = ".*Downloads";/);
   assert.match(html, /history\.replaceState\(null, "", configBase \+ "\/index\.html"\)/);
-  assert.match(html, /window\.sinitekConfigBridge = \{/);
-  assert.match(html, /window\.electronAPI = \{\s+config: \{/);
+  const browser = loadHtmlBridge(html);
+  assert.equal(typeof browser.controls.ready, "function");
+  assert.equal(typeof browser.api.getList, "function");
   assert.match(html, /syncActiveConfigIds\(\)\.finally\(\(\) => \{/);
 
   const nonceAttributes = Array.from(html.matchAll(/nonce="([^"]+)"/g), (match) => match[1]);
@@ -559,68 +588,35 @@ test("main webview content and provider cover success, cache, message, and fallb
   }
 });
 
-test("config HTML bridge validates host protocol mapping and active-config sync boundaries", () => {
+test("config HTML installs the actual bridge, correlates responses and forwards navigation", async () => {
   const { html } = renderConfigHtml();
+  const browser = loadHtmlBridge(html);
   const actions = extractConfigActions();
+  assert.deepEqual(new Set(Object.keys(browser.api).map((method) => method === "installLocalSkillZip" ? "pickAndInstallLocalSkillZip" : method)), new Set(actions));
+  browser.controls.ready();
+  browser.controls.openPath("/workspace/配置.json");
+  browser.controls.openExternal("https://example.test");
+  browser.controls.close();
+  assert.deepEqual(toPlain(browser.messages.slice(-4)), [
+    { type: "config:ready" }, { type: "config:openPath", path: "/workspace/配置.json" },
+    { type: "config:openExternal", url: "https://example.test" }, { type: "config:close" },
+  ]);
+  const pending = browser.api.getById("opencode", "profile");
+  const request = browser.messages[browser.messages.length - 1];
+  assert.deepEqual({ ...toPlain(request), requestId: "id" }, { type: "config:request", requestId: "id", action: "getById", platform: "opencode", id: "profile" });
+  browser.receive({ type: "config:response", requestId: request.requestId, success: true, data: { id: "profile", geminiSkills: [] } });
+  assert.deepEqual(toPlain(await pending), { id: "profile", platform: "opencode", geminiSkills: [], openCodeSkills: [] });
+  const rejected = browser.api.backup("codex");
+  browser.receive({ type: "config:response", requestId: browser.messages[browser.messages.length - 1].requestId, success: false, error: "备份失败" });
+  await assert.rejects(rejected, { message: "备份失败" });
+  browser.receive({ type: "config:navigate", target: { cli: "codex", configId: "profile" } });
+  assert.deepEqual(toPlain(browser.events), [{ type: "sinitek-config-navigation", detail: { cli: "codex", configId: "profile" } }]);
 
-  for (const action of actions) {
-    assert.match(html, new RegExp(`requestConfig\\("${escapeRegExp(action)}"`), `${action} should be exposed by the webview bridge`);
-  }
-  assert.match(html, /openPath: \(path\) => \{[\s\S]*type: "config:openPath", path/);
-  assert.match(html, /openExternal: \(url\) => \{[\s\S]*type: "config:openExternal", url/);
-  assert.match(html, /mapConfigListFromHost\(configs, platform\)/);
-  assert.match(html, /requestedPlatform !== "opencode"/);
-  assert.match(html, /openCodeSkills: config\.openCodeSkills \?\? config\.geminiSkills \?\? \[\]/);
-  assert.match(html, /const \{ geminiSkills, \.\.\.rest \} = config/);
-  assert.match(html, /const \{ geminiSkills, \.\.\.rest \} = payload/);
   const { CLI_LIST } = require("../../cli/types") as typeof import("../../cli/types");
   assert.ok(html.includes(`const platforms = ${JSON.stringify(CLI_LIST)};`));
   assert.match(html, /event: "syncActive:empty"/);
   assert.match(html, /event: "syncActive:error"/);
   assert.match(html, /localStorage\.removeItem\(ACTIVE_CONFIG_KEY_PREFIX \+ platform\)/);
-
-  const requestMessages: ConfigRequestMessage[] = [
-    { type: "config:request", requestId: "list", action: "getList", platform: "claude" },
-    { type: "config:request", requestId: "order", action: "setOrder", platform: "codex", order: { codex: ["codex-a"] } },
-    {
-      type: "config:request",
-      requestId: "copy",
-      action: "copy",
-      payload: {
-        sourcePlatform: "claude",
-        sourceId: "claude-a",
-        targetPlatform: "opencode",
-        name: "OpenCode Copy",
-      },
-    },
-    {
-      type: "config:request",
-      requestId: "model-import-providers",
-      action: "getModelImportProviders",
-      payload: { platform: "grok", draft: {} },
-    },
-    {
-      type: "config:request",
-      requestId: "model-import-discover",
-      action: "discoverImportModels",
-      payload: { platform: "grok", providerId: "provider-test", draft: {} },
-    },
-    {
-      type: "config:request",
-      requestId: "model-import-apply",
-      action: "applyModelImport",
-      payload: { platform: "grok", providerId: "provider-test", draft: {}, selectedModelIds: [] },
-    },
-  ];
-  const openPathMessage: ConfigOpenPathMessage = { type: "config:openPath", path: "/tmp/config.json" };
-  const openExternalMessage: ConfigOpenExternalMessage = { type: "config:openExternal", url: "https://example.test" };
-  const closeMessage: ConfigCloseMessage = { type: "config:close" };
-  assert.deepEqual(requestMessages.map((message) => message.type), [
-    "config:request", "config:request", "config:request", "config:request", "config:request", "config:request",
-  ]);
-  assert.equal(openPathMessage.type, "config:openPath");
-  assert.equal(openExternalMessage.type, "config:openExternal");
-  assert.equal(closeMessage.type, "config:close");
 });
 
 test("config host keeps model import actions in the bridge contract", () => {
@@ -643,7 +639,7 @@ test("ZCode active sync uses the host identity even when a saved profile differs
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
     },
-    requestConfig: async (action: string, payload: AnyRecord) => {
+    requestConfig: async ({ action, ...payload }: AnyRecord) => {
       if (action === "getList") {
         requestedPlatforms.push(payload.platform);
         return payload.platform === "zcode" ? profiles : [];
@@ -736,7 +732,7 @@ test("all CLI groups synchronize active identities from the host without guessin
       setItem: (key: string, value: string) => storage.set(key, value),
       removeItem: (key: string) => storage.delete(key),
     },
-    requestConfig: async (action: string, { platform }: AnyRecord) => action === "getList"
+    requestConfig: async ({ action, platform }: AnyRecord) => action === "getList"
       ? [{ id: `${platform}-inactive`, content: "old" }, { id: `${platform}-active`, content: "new" }]
       : { content: "old", activeConfigId: hasActiveConfig ? `${platform}-active` : null },
   };
@@ -1918,7 +1914,6 @@ test("panel export preserves filenames, empty content, UTF-8, fallback and write
 test("config protocol declarations stay aligned with the production registry and bridge actions", () => {
   const actions = extractConfigActions();
   const panelSource = readProjectFile("src/webview/configPanel.ts");
-  const viewSource = readProjectFile("src/webview/configView.ts");
   const apiSource = readProjectFile("media/config/assets/config-app-api.js");
   const { ConfigManagerPanel } = require("../../webview/configPanel") as typeof import("../../webview/configPanel");
   const manager = new ConfigManagerPanel({ fsPath: repoRoot } as any);
@@ -1956,14 +1951,14 @@ test("config protocol declarations stay aligned with the production registry and
     "applyModelImport",
   ]);
 
-  for (const action of actions) {
-    assert.match(viewSource, new RegExp(`requestConfig\\("${escapeRegExp(action)}"`), `${action} should have a webview bridge wrapper`);
-  }
+  const browser = loadHtmlBridge();
+  assert.deepEqual(new Set(Object.keys(browser.api).map((method) => method === "installLocalSkillZip" ? "pickAndInstallLocalSkillZip" : method)), new Set(actions));
 
   assert.match(apiSource, /detectConfigApiMode = \(\) =>[\s\S]*window\.electronAPI\?\.config \? "ipc" : "http"/);
   assert.match(apiSource, /getCliSkillsList: \(platform\) =>\s*requestConfigApi\(`\/skills\/\$\{encodeURIComponent\(platform\)\}`\)/);
   assert.match(apiSource, /configApiMode === "ipc" \? getIpcConfigApi\(\) : httpConfigApi/);
-  assert.match(viewSource, /close: \(\) => \{[\s\S]*?vscode\.postMessage\(\{ type: "config:close" \}\)/);
+  browser.controls.close();
+  assert.deepEqual(toPlain(browser.messages[browser.messages.length - 1]), { type: "config:close" });
   assert.match(panelSource, /message\.type === "config:close"[\s\S]*?this\.panel\?\.dispose\(\)/);
 });
 

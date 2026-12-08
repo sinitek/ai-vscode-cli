@@ -38,6 +38,7 @@ import {
   nextClassicReportAt, upsertLoopTransitionSubtasks,
 } from "./loopTaskStateMachine";
 import { setTimeout as delay } from "node:timers/promises";
+import type { LoopSupplementAppendPort } from "./loopSupplementAppend";
 import { loopPlusIdentityRetryDelaysMs as identityRetryDelaysMs } from "./loopPlusMainAdmission";
 
 export const LOOP_SUBTASK_LAUNCH_INTERVAL_MS = 1000;
@@ -389,6 +390,28 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     };
   }
 
+  const activeMainDecisions = new Map<string, { target: PromptRunTarget; round: number }>();
+
+  async function appendSupplementToCurrentMain(taskId: string, text: string, append: LoopSupplementAppendPort): Promise<boolean> {
+    const active = activeMainDecisions.get(taskId);
+    const task = readLoopTaskRecord(taskId);
+    if (!active || !task || task.status !== "running" || task.currentRound !== active.round) return false;
+    // Native delivery alone does not prove the final decision covered the requirement.
+    // Keep requirementsAtStart/pending-requirements as the classic completion fence.
+    return append({ task, target: { ...active.target, sessionId: active.target.sessionId ?? task.sessionId ?? null },
+      text, isCurrent: () => activeMainDecisions.get(taskId) === active });
+  }
+
+  async function runClassicLoopMainDecision(options: Parameters<typeof runClassicLoopMainDecisionImpl>[0]): Promise<LoopMainDecisionRunResult> {
+    const active = { target: { ...options.target }, round: options.round };
+    activeMainDecisions.set(options.task.id, active);
+    try {
+      return await runClassicLoopMainDecisionImpl(options);
+    } finally {
+      if (activeMainDecisions.get(options.task.id) === active) activeMainDecisions.delete(options.task.id);
+    }
+  }
+
   async function retryClassicMainStorage<T>(operation: () => T | Promise<T>): Promise<T> {
     for (const retryDelay of identityRetryDelaysMs) {
       try {
@@ -405,7 +428,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     return readLoopTaskRecord(taskId, { throwOnIdentityLock: true });
   }
 
-  async function runClassicLoopMainDecision(options: {
+  async function runClassicLoopMainDecisionImpl(options: {
     input: PromptRunInput;
     target: PromptRunTarget;
     task: LoopTaskRecord;
@@ -2188,6 +2211,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   return {
+    appendSupplementToCurrentMain,
     checkWaitingTasks,
     resumeWaitingBatch,
     notifyClassicSubtaskSettled,

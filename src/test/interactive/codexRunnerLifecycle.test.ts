@@ -2237,7 +2237,7 @@ test("EH facade snapshots existing host shell and logger for the same startup an
   assert.ok(logs.includes("codex-app-server-started"));
 });
 
-for (const behavior of ["accepted", "unsupported", "stale", "mismatch", "stopped"] as const) {
+for (const behavior of ["accepted", "classic", "event-driven", "unsupported", "stale", "mismatch", "stopped", "replaced", "timeout"] as const) {
   test(`Codex turn/steer ${behavior} keeps the original native operation and validates its receipt`, async (t) => {
     const root = path.join(os.homedir(), "work", "tmp", "20261208"); fs.mkdirSync(root, { recursive: true });
     const temp = fs.mkdtempSync(path.join(root, "codex-steer-"));
@@ -2251,7 +2251,9 @@ for (const behavior of ["accepted", "unsupported", "stale", "mismatch", "stopped
         const message = JSON.parse(line); methods.push(message);
         if (message.method === "initialize") send({ id: message.id, result: {} });
         if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "append-thread" } } });
-        if (message.method === "turn/start") send({ id: message.id, result: { turn: { id: "append-turn", status: "inProgress" } } });
+        if (message.method === "turn/start") send({ id: message.id, result: { turn: {
+          id: methods.filter(item => item.method === "turn/start").length === 1 ? "append-turn" : "replacement-turn", status: "inProgress",
+        } } });
         if (message.method === "turn/interrupt") send({ id: message.id, result: {} });
       }
     });
@@ -2263,12 +2265,15 @@ for (const behavior of ["accepted", "unsupported", "stale", "mismatch", "stopped
     await assert.rejects(runner.steer("before run"), /没有可追加/);
     let settled = false;
     const startedTurns: string[] = [];
-    const running = runner.runStreamed("original", { ...createHandlers(), onTurnStarted: id => startedTurns.push(id) }).finally(() => { settled = true; });
+    const running = runner.runStreamed("original", { ...createHandlers(),
+      ...(behavior === "event-driven" ? { loopPlusMain: {} } : {}),
+      onTurnStarted: id => startedTurns.push(id) }).finally(() => { settled = true; });
     void running.catch(() => undefined);
     await waitForCondition(() => methods.some(item => item.method === "turn/start"));
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(startedTurns, ["append-turn"]);
     let commits = 0;
+    if (behavior === "timeout") Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
     const adding = runner.steer("additional", [path.join(temp, "image.png")], () => { commits++; });
     await waitForCondition(() => methods.some(item => item.method === "turn/steer"));
     const request = methods.find(item => item.method === "turn/steer")!;
@@ -2276,15 +2281,34 @@ for (const behavior of ["accepted", "unsupported", "stale", "mismatch", "stopped
       input: [{ type: "text", text: "additional", text_elements: [] }, { type: "localImage", path: path.join(temp, "image.png") }] });
     await assert.rejects(runner.steer("duplicate"), /仍在发送/);
     assert.equal(settled, false);
-    if (behavior === "stopped") runner.stopAndRebuild();
+    let replacement: Promise<void> | undefined;
+    const replacementText: string[] = [];
+    if (behavior === "stopped" || behavior === "replaced") runner.stopAndRebuild();
+    if (behavior === "replaced") {
+      await assert.rejects(running);
+      replacement = runner.runStreamed("replacement", { ...createHandlers(), onAssistantDelta: text => replacementText.push(text) });
+      await waitForCondition(() => methods.filter(item => item.method === "turn/start").length === 2);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    if (behavior === "timeout") {
+      t.mock.timers.tick(15_001);
+      await assert.rejects(adding, /追加结果未确认/);
+      t.mock.timers.reset();
+    }
     send(behavior === "unsupported" || behavior === "stale"
       ? { id: request.id, error: { code: behavior === "unsupported" ? -32601 : -32602, message: "active turn changed" } }
       : { id: request.id, result: { turnId: behavior === "mismatch" ? "other-turn" : "append-turn" } });
-    if (behavior === "accepted" || behavior === "stopped") await adding;
-    else await assert.rejects(adding, behavior === "unsupported" ? /版本不支持/ : behavior === "mismatch" ? /回执/ : /active turn changed/);
-    assert.equal(commits, behavior === "accepted" || behavior === "stopped" ? 1 : 0);
-    assert.equal(methods.filter(item => item.method === "turn/start").length, 1);
-    if (behavior !== "stopped") {
+    const accepted = behavior === "accepted" || behavior === "classic" || behavior === "event-driven";
+    if (accepted) await adding;
+    else if (behavior !== "timeout") await assert.rejects(adding, behavior === "unsupported" ? /版本不支持/ : behavior === "mismatch" ? /回执/ : behavior === "stopped" || behavior === "replaced" ? /原回合已结束/ : /active turn changed/);
+    assert.equal(commits, accepted ? 1 : 0);
+    assert.equal(methods.filter(item => item.method === "turn/start").length, behavior === "replaced" ? 2 : 1);
+    if (replacement) {
+      send({ method: "item/agentMessage/delta", params: { threadId: "append-thread", turnId: "replacement-turn", itemId: "new-final", delta: "replacement only", phase: "final_answer" } });
+      send({ method: "turn/completed", params: { threadId: "append-thread", turn: { id: "replacement-turn", status: "completed" } } });
+      await replacement;
+      assert.deepEqual(replacementText, ["replacement only"]);
+    } else if (behavior !== "stopped") {
       assert.equal(methods.some(item => item.method === "turn/interrupt"), false);
       send({ method: "item/agentMessage/delta", params: { threadId: "append-thread", turnId: "append-turn", itemId: "final", delta: "done", phase: "final_answer" } });
       send({ method: "turn/completed", params: { threadId: "append-thread", turn: { id: "append-turn", status: "completed" } } });

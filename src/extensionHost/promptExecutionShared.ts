@@ -48,6 +48,8 @@ export type InteractiveTabRun = {
   stopped: boolean;
   terminal?: boolean;
   interactiveMode?: import("../cli/types").InteractiveMode;
+  /** Native receipt only. Loop main callers own requirement/history persistence;
+   * they must match run/tab/session/task identity before delivery. */
   appendPrompt?: (input: PromptRunInput, messageId: string) => Promise<void>;
   appendPromptReady?: boolean;
   taskRole?: LoopTaskRole;

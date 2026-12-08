@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PassThrough } from "node:stream";
 import test = require("node:test");
+import { KimiProtocolError } from "../../interactive/kimiAppServerProtocol";
 
 import { installVscodeMock } from "../vscodeMock";
 import type { KimiChild, KimiSpawn } from "../../interactive/kimiRunner";
@@ -28,6 +29,7 @@ class FakeKimi extends EventEmitter {
   public signalCode: NodeJS.Signals | null = null;
   public pid = 515151;
   public readonly lines: string[] = [];
+  public readonly configReplies = new Map<string, { result?: unknown; error?: unknown }>();
   public protocolVersion = 1;
   public sessionId: string | null = SESSION_ID;
   public newSessionId: string = SESSION_ID;
@@ -245,6 +247,11 @@ class FakeKimi extends EventEmitter {
     }
     if (method === "session/set_config_option") {
       const params = message.params as { configId?: string; value?: string };
+      const reply = this.configReplies.get(String(params.configId));
+      if (reply) {
+        this.send({ jsonrpc: "2.0", id, ...reply });
+        return;
+      }
       if (params.configId === "thinking") {
         if (!this.thinkingOptions.includes(String(params.value))) {
           this.send({
@@ -616,6 +623,82 @@ test("Kimi reuses its ACP session while applying the next turn model", async () 
   assert.equal(runner.getConfigSnapshot().model, MODEL);
   assert.equal(fake.methods().filter((method) => method === "session/new").length, 1);
   assert.equal(fake.methods().filter((method) => method === "session/set_config_option").length >= 2, true);
+});
+
+for (const setting of ["model", "thinking"] as const) {
+  for (const reply of ["rejected", "unconfirmed", "missing-options"] as const) {
+    test(`Kimi ${setting} keeps server-confirmed state after ${reply} config writes`, async (t) => {
+      const fake = new FakeKimi();
+      const nextModel = "kimi-k3.1-max";
+      fake.modelOptions.push(nextModel);
+      const { runner } = createRunner(fake);
+      t.after(() => runner.dispose());
+      await runner.start();
+      const before = runner.getConfigSnapshot();
+      const configId = setting === "model" ? "model" : "thinking";
+      const confirmed = setting === "model" ? MODEL : "low";
+      fake.configReplies.set(configId, reply === "rejected"
+        ? { error: { code: -32602, message: "config write rejected" } }
+        : { result: { configOptions: reply === "missing-options" ? [] : fake.configOptions().map((option) =>
+          option.id === configId ? { ...option, currentValue: confirmed } : option) } });
+
+      await assert.rejects(
+        setting === "model" ? runner.setModel(nextModel) : runner.setThinkingMode("max"),
+        (error: unknown) => {
+          assert.ok(error instanceof KimiProtocolError);
+          assert.equal(error.code, reply === "rejected" ? "rpc-error"
+            : setting === "model" ? "model-not-confirmed" : "thinking-not-confirmed");
+          assert.equal(error.rpcCode, reply === "rejected" ? -32602 : undefined);
+          assert.match(error.message, reply === "rejected" ? /was not applied/ : /was not confirmed/);
+          return true;
+        },
+      );
+      const after = runner.getConfigSnapshot();
+      if (reply === "unconfirmed") {
+        assert.equal(after[setting === "model" ? "model" : "thinking"], confirmed);
+      } else {
+        assert.deepEqual(after, before);
+      }
+      assert.equal(fake.methods().filter((method) => method === "session/set_config_option").length, 1);
+    });
+  }
+}
+
+test("Kimi unchanged model and thinking skip config RPC without changing the snapshot", async (t) => {
+  const fake = new FakeKimi();
+  const { runner } = createRunner(fake);
+  t.after(() => runner.dispose());
+  await runner.start();
+  const before = runner.getConfigSnapshot();
+  assert.deepEqual(await runner.setModel(MODEL), before);
+  assert.deepEqual(await runner.setThinkingMode("high"), before);
+  assert.equal(fake.methods().filter((method) => method === "session/set_config_option").length, 0);
+});
+
+test("Kimi retains the confirmed model when reapplying thinking is rejected", async (t) => {
+  const fake = new FakeKimi();
+  const nextModel = "kimi-k3.1-max";
+  fake.modelOptions.push(nextModel);
+  const { runner } = createRunner(fake);
+  t.after(() => runner.dispose());
+  await runner.start();
+  await runner.setThinkingMode("high");
+  // The next model response reports a new server thinking value. The runner
+  // must keep this snapshot even when restoring the requested effort fails.
+  fake.thinkingCurrent = "low";
+  fake.configReplies.set("thinking", { error: { code: -32602, message: "thinking restore rejected" } });
+  const offset = fake.lines.length;
+  await assert.rejects(runner.setModel(nextModel), (error: unknown) => {
+    assert.ok(error instanceof KimiProtocolError);
+    assert.equal(error.code, "rpc-error");
+    assert.equal(error.rpcCode, -32602);
+    assert.match(error.message, /thinking .*was not applied; confirmed value remains "low"/);
+    return true;
+  });
+  const snapshot = runner.getConfigSnapshot();
+  assert.equal(snapshot.model, nextModel);
+  assert.equal(snapshot.thinking, "low");
+  assert.deepEqual(fake.lines.slice(offset).map((line) => JSON.parse(line).params.configId), ["model", "thinking"]);
 });
 
 test("Kimi rebuilds after a config write and resumes with the new model catalog", async () => {

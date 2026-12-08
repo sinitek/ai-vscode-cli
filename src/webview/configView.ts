@@ -1,3 +1,4 @@
+import { createConfigWebviewBridge } from "./configWebviewBridge";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -398,24 +399,15 @@ export function getConfigViewHtml(
         // ignore
       }
 
-      const pendingRequests = new Map();
-
-      function createRequestId() {
-        return "config_" + Date.now() + "_" + Math.random().toString(16).slice(2);
-      }
-
-      function requestConfig(action, payload) {
-        const requestId = createRequestId();
-        return new Promise((resolve, reject) => {
-          pendingRequests.set(requestId, { resolve, reject });
-          vscode.postMessage({
-            type: "config:request",
-            requestId,
-            action,
-            ...payload,
-          });
-        });
-      }
+      const configWebviewBridge = (${createConfigWebviewBridge.toString()})({
+        postMessage: (message) => vscode.postMessage(message),
+        createRequestId: () => "config_" + Date.now() + "_" + Math.random().toString(16).slice(2),
+        downloadsDir,
+        requestFailedMessage: ${JSON.stringify(t("config.requestFailed"))},
+      });
+      const requestConfig = configWebviewBridge.requestConfig;
+      window.sinitekConfigBridge = configWebviewBridge.bridge;
+      window.electronAPI = { config: configWebviewBridge.config };
 
       function postConfigDebug(payload) {
         try {
@@ -423,108 +415,6 @@ export function getConfigViewHtml(
         } catch (error) {
           // ignore
         }
-      }
-
-      window.sinitekConfigBridge = {
-        downloadsDir,
-        ready: () => vscode.postMessage({ type: "config:ready" }),
-        openPath: (path) => {
-          try {
-            vscode.postMessage({ type: "config:openPath", path });
-          } catch (error) {
-            // ignore
-          }
-        },
-        openExternal: (url) => {
-          try {
-            vscode.postMessage({ type: "config:openExternal", url });
-          } catch (error) {
-            // ignore
-          }
-        },
-        close: () => {
-          try {
-            vscode.postMessage({ type: "config:close" });
-          } catch (error) {
-            // ignore
-          }
-        },
-      };
-
-      window.electronAPI = {
-        config: {
-          getList: (platform) =>
-            requestConfig("getList", { platform }).then((configs) => mapConfigListFromHost(configs, platform)),
-          getOrder: (platform) => requestConfig("getOrder", { platform }),
-          setOrder: (platform, order) => requestConfig("setOrder", { platform, order }),
-          getById: (platform, id) =>
-            requestConfig("getById", { platform, id }).then((config) => mapConfigFromHost(config, platform)),
-          save: (config) => requestConfig("save", { config: mapConfigForHost(config) }),
-          copy: (payload) =>
-            requestConfig("copy", { payload }).then((config) =>
-              mapConfigFromHost(config, payload && payload.targetPlatform)
-            ),
-          delete: (platform, id) => requestConfig("delete", { platform, id }),
-          getCurrent: (platform) => requestConfig("getCurrent", { platform }),
-          apply: (platform, payload) => requestConfig("apply", { platform, payload: mapApplyPayloadForHost(payload) }),
-          backup: (platform) => requestConfig("backup", { platform }),
-          getBackups: (platform) => requestConfig("getBackups", { platform }),
-          initDefault: (platform) =>
-            requestConfig("initDefault", { platform }).then((config) => mapConfigFromHost(config, platform)),
-          getCliSkillsList: (platform) => requestConfig("getCliSkillsList", { platform }),
-          openCliSkillsDirectory: (platform) => requestConfig("openCliSkillsDirectory", { platform }),
-          deleteCliSkill: (platform, name) => requestConfig("deleteCliSkill", { platform, name }),
-          copyCliSkill: (platform, name, targetPlatform) =>
-            requestConfig("copyCliSkill", { platform, name, targetPlatform }),
-          searchLobehubSkills: (payload) => requestConfig("searchLobehubSkills", { payload }),
-          installLobehubSkill: (payload) => requestConfig("installLobehubSkill", { payload }),
-          installLocalSkillZip: () => requestConfig("pickAndInstallLocalSkillZip", {}),
-          exportConfigs: (payload) => requestConfig("exportConfigs", { payload }),
-          getCliEnabled: () => requestConfig("getCliEnabled", {}),
-          getModelImportProviders: (payload) => requestConfig("getModelImportProviders", { payload }),
-          discoverImportModels: (payload) => requestConfig("discoverImportModels", { payload }),
-          applyModelImport: (payload) => requestConfig("applyModelImport", { payload }),
-        },
-      };
-
-      function mapConfigFromHost(config, requestedPlatform) {
-        if (!config || requestedPlatform !== "opencode") {
-          return config;
-        }
-        return {
-          ...config,
-          platform: "opencode",
-          openCodeSkills: config.openCodeSkills ?? config.geminiSkills ?? [],
-        };
-      }
-
-      function mapConfigListFromHost(configs, requestedPlatform) {
-        if (!Array.isArray(configs)) {
-          return [];
-        }
-        return configs.map((config) => mapConfigFromHost(config, requestedPlatform));
-      }
-
-      function mapConfigForHost(config) {
-        if (!config || config.platform !== "opencode") {
-          return config;
-        }
-        const { geminiSkills, ...rest } = config;
-        return {
-          ...rest,
-          openCodeSkills: geminiSkills ?? config.openCodeSkills ?? [],
-        };
-      }
-
-      function mapApplyPayloadForHost(payload) {
-        if (!payload || !Object.prototype.hasOwnProperty.call(payload, "geminiSkills")) {
-          return payload;
-        }
-        const { geminiSkills, ...rest } = payload;
-        return {
-          ...rest,
-          openCodeSkills: geminiSkills ?? [],
-        };
       }
 
       const updateConfigLabel = ${JSON.stringify(t("config.updateLabel"))};
@@ -559,20 +449,7 @@ export function getConfigViewHtml(
       });
 
       window.addEventListener("message", (event) => {
-        const data = event.data;
-        if (!data || data.type !== "config:response") {
-          return;
-        }
-        const pending = pendingRequests.get(data.requestId);
-        if (!pending) {
-          return;
-        }
-        pendingRequests.delete(data.requestId);
-        if (data.success) {
-          pending.resolve(data.data);
-        } else {
-          pending.reject(new Error(data.error || ${JSON.stringify(t("config.requestFailed"))}));
-        }
+        configWebviewBridge.handleResponse(event.data);
       });
 
       window.addEventListener("message", (event) => {
@@ -961,7 +838,7 @@ export function getConfigViewHtml(
           platforms.map(async (platform) => {
             let configs = [];
             try {
-              configs = await requestConfig("getList", { platform });
+              configs = await requestConfig({ action: "getList", platform });
             } catch (error) {
               postConfigDebug({
                 event: "syncActive:error",
@@ -981,7 +858,7 @@ export function getConfigViewHtml(
             }
             let current = null;
             try {
-              current = await requestConfig("getCurrent", { platform });
+              current = await requestConfig({ action: "getCurrent", platform });
             } catch (error) {
               postConfigDebug({
                 event: "syncActive:error",

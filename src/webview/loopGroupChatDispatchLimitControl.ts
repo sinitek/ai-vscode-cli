@@ -10,9 +10,16 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
   let latestSettlement: any = null;
   let interacting = false;
   let deferred: any = null;
+  let draftValue: number | null = null;
+  let saveTimer: number | null = null;
   const root = window as any;
 
   const control = (): any => document.querySelector(".dispatch-limit-control");
+  const cancelScheduledSave = (): void => {
+    if (saveTimer !== null) window.clearTimeout(saveTimer);
+    saveTimer = null;
+    draftValue = null;
+  };
   taskId = control()?.dataset.taskId ?? null;
   const paint = (wrapper: any, value: number, source: string): void => {
     const input = wrapper.querySelector("input");
@@ -33,7 +40,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
       input.disabled = false;
       input.removeAttribute("aria-busy");
     }
-    if (pending.length) return;
+    if (pending.length || draftValue !== null) return;
     if (interacting) {
       deferred = next;
       return;
@@ -45,7 +52,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
   };
   const applySettlement = (): void => {
     const current = control();
-    if (!current || pending.length || interacting || !latestSettlement) return;
+    if (!current || pending.length || draftValue !== null || interacting || !latestSettlement) return;
     const settlement = latestSettlement;
     latestSettlement = null;
     current.dataset.effective = String(settlement.effective);
@@ -56,7 +63,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
   const finishInteraction = (): void => {
     interacting = false;
     if (latestSettlement) applySettlement();
-    else if (!pending.length && deferred) {
+    else if (!pending.length && draftValue === null && deferred) {
       const current = control();
       if (current) sync(current, deferred);
       deferred = null;
@@ -70,13 +77,25 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
     if (!Number.isInteger(value) || value < 1 || value > 30) return;
     const current = input.closest(".dispatch-limit-control");
     if (!current || value === Number(current.querySelector("output")?.textContent)) return;
-    paint(current, value, "正在保存…");
-    const requestId = current.dataset.taskId + ":" + (++sequence);
-    pending.push({ requestId, value });
-    latestRequest = requestId;
+    cancelScheduledSave();
+    draftValue = value;
+    paint(current, value, "等待保存…");
     latestSettlement = null;
     deferred = null;
-    postMessage({ type: "loopGroupChatChat:setDispatchLimit", requestId, value });
+    const targetTaskId = current.dataset.taskId;
+    saveTimer = window.setTimeout(() => {
+      saveTimer = null;
+      draftValue = null;
+      const current = control();
+      if (!current || current.dataset.taskId !== targetTaskId || current.querySelector("input")?.disabled) return;
+      paint(current, value, "正在保存…");
+      const requestId = targetTaskId + ":" + (++sequence);
+      pending.push({ requestId, value });
+      latestRequest = requestId;
+      latestSettlement = null;
+      deferred = null;
+      postMessage({ type: "loopGroupChatChat:setDispatchLimit", requestId, value });
+    }, 2000);
   });
   document.addEventListener("pointerdown", (event: any) => {
     if (event.target.id === "taskDispatchLimit") interacting = true;
@@ -84,6 +103,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
   document.addEventListener("pointerup", finishInteraction);
   document.addEventListener("pointercancel", finishInteraction);
   window.addEventListener("blur", finishInteraction);
+  window.addEventListener("pagehide", cancelScheduledSave);
   document.addEventListener("keydown", (event: any) => {
     if (event.target.id === "taskDispatchLimit"
       && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) interacting = true;
@@ -91,6 +111,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
   document.addEventListener("keyup", finishInteraction);
   document.addEventListener("click", (event: any) => {
     if (!event.target.closest('[data-action="refresh"]')) return;
+    cancelScheduledSave();
     pending.splice(0);
     latestSettlement = null;
     if (deferred) {
@@ -114,6 +135,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
     },
     taskChanged(nextTaskId: string): void {
       if (taskId === nextTaskId) return;
+      cancelScheduledSave();
       taskId = nextTaskId;
       pending.splice(0);
       latestRequest = null;
@@ -122,6 +144,7 @@ function createLoopGroupChatDispatchLimitController(postMessage: (message: unkno
       deferred = null;
     },
     refresh(): void {
+      cancelScheduledSave();
       pending.splice(0);
       latestSettlement = null;
       if (deferred) {

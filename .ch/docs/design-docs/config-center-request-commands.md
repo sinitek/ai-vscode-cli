@@ -144,6 +144,25 @@ profiles.ts 的 copy handler
 
 配置复制策略重构与关联设计文档交付的可查归档见[重构计划](../exec-plans/completed/2026-11/2026-11-08-refactor-config-profile-copy-strategies.md)。原独立文档计划路径 `.ch/docs/exec-plans/completed/2026-11/2026-11-08-docs-config-profile-copy-strategies.md` 已无归档文件；基础计划路径 `.ch/docs/exec-plans/completed/2026-11/2026-11-08-config-profile-copy-strategies.md` 的迁移映射见[测试计划删除审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)，其 `reference_path` 指向该重构归档；审计保留 build、两组测试命令片段与 333/333 结果摘要，不等同于完整测试计划。本文既有隔离环境、测试计数、失败分类、死代码收尾、日志及未验证边界仍作为原正文历史记录保留，不代表均可从审计完整恢复。本次没有用户可见变化，FEATURE_INVENTORY 无需修改；ontology 概念/关系/权限/状态/输入输出/场景不变，既有 configService 与本设计的事实来源路径仍有效，无需语义更新。浏览器验证不适用，不改布局、主题或交互。
 
+## 浏览器桥：类型化 Adapter（2026-12-08）
+
+`src/webview/configWebviewBridge.ts#createConfigWebviewBridge` 承接浏览器的 24 个请求适配、实例级 pending map、requestId 应答关联和旧字段映射。`configView.ts` 将该工厂编译函数的 `toString()` 放入既有 nonce script，并传入 `postMessage`、requestId 工厂、下载路径和本地化失败文案；只导入 type 的桥模块不依赖 VS Code、文件、浏览器全局或 CommonJS 运行时闭包。单测同时执行工厂和脱离模块的序列化函数，生成 HTML 的 VM/Chromium 检查实际安装路径。
+
+请求函数直接接收 `ConfigRequestPayload` 判别联合；每个 API 包装器的参数类型从对应 `Extract` 推导，静态 `satisfies` 映射检查动作方法完整性，ZIP 方法沿用 `installLocalSkillZip` → `pickAndInstallLocalSkillZip` 别名。没有新增请求协议或响应 schema，`data` 仍是 `unknown`。新增动作时同步此 Adapter 的方法；正常 build 检查遗漏方法和错误 payload，类型负例使用 `@ts-expect-error` 验证边界没有退化。
+
+兼容行为：
+
+- `window.electronAPI.config` 和 `window.sinitekConfigBridge` 的方法、参数、Promise 和下载路径不变。ready 原样调用 transport；openPath/openExternal/close 保留同步异常吞掉的 best effort 行为。
+- 请求开始先分配 ID、登记 pending，再发送。ID 工厂同步错误仍同步抛出，postMessage 同步错误仍拒绝该 Promise；不新增重试、超时或取消。实例间 pending 隔离，响应只按 requestId 查找并先移除再 resolve/reject，乱序、未知和重复响应不串请求；失败没有 error 时沿用中文回退。
+- OpenCode 读侧优先 `openCodeSkills ?? geminiSkills ?? []`；save 写侧优先旧 `geminiSkills ?? openCodeSkills ?? []` 并移除旧字段；apply 仅在 payload 自有旧字段存在时转换，值为 nullish 时用空数组。保留非 OpenCode、空值、未知字段和不修改输入对象的行为。
+- active identity 同步继续使用原始请求返回值，避免读侧映射影响既有识别；导航、ready 时机、资源加载、模态/窗口宿主和刷新后应答仍在原有层处理。
+
+`configWebviewBridge.test.ts` 逐动作验证真实工厂及序列化版本发出的完整请求，并覆盖乱序/重复/失败、旧字段双向优先级、边界和控制消息。`cliPageConfigCoverage.test.ts` 不再以模板内部 requestConfig 调用文本判断协议覆盖，而是执行生成 HTML、读取实际全局方法并发送真实调用；原有宿主 registry、active identity、导航和窗口回退用例继续运行。
+
+浏览器复验入口为 `scripts/config_webview_bridge_smoke.cjs`：标准 build 后以 `PLAYWRIGHT_MODULE` 指向现有 Playwright、可选 `CHROMIUM_PATH` 指向本机 Chromium，`CONFIG_BRIDGE_BUILD_DIR` 可指定编译目录，`CONFIG_BRIDGE_EVIDENCE_DIR` 指定证据目录。它模拟 VS Code 与 profile I/O，加载真实生成 HTML 和本地资源，在 1280px 窗口与 320px 原生模态形态下验证请求、失败、乱序、ready/导航、侧栏与关闭行为；严格检查 console/page/network 错误。独立浏览器页通过 Monaco 支持的 worker URL 端口加载真实本地 worker，以避免默认 blob worker 继承合成页面的 nonce-only script CSP；该夹具配置不改产品 CSP，不能证明真实 Extension Development Host 的 worker 行为。
+
+本次是内部结构重构，无用户功能/权限/行为变化，FEATURE_INVENTORY 无需调整。实施与验证证据留在 [归档执行计划](../exec-plans/completed/2026-12/2026-12-08-refactor-config-webview-bridge.md)。合并构建与全量回归已完成；`plugin.config_profile` 已补充桥与测试的来源路径，描述、业务关系与规则保持原契约。
+
 ## 如何增加动作
 
 1. 在既有 `configProtocol.ts` 的请求联合与 `CONFIG_ACTIONS` 增加动作，不创建另一张业务动作白名单。

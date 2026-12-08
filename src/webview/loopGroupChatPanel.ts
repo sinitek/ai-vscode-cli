@@ -2026,7 +2026,7 @@ function renderProgressControls(
 function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
   return [
     state.task.canSupplement && state.task.status !== "stopped"
-      ? `<button class="button" type="button" data-action="supplementTask" title="${escapeAttribute(strings.supplementTaskTitle)}">${escapeHtml(strings.supplementTask)}</button>`
+      ? `<button class="button primary" type="button" data-action="supplementTask" title="${escapeAttribute(strings.supplementTaskTitle)}">${escapeHtml(strings.supplementTask)}</button>`
       : "",
     state.task.canSupplement && state.task.status !== "stopped"
       ? `<button class="button" type="button" data-action="askMainModel" title="${escapeAttribute(strings.askMainModelTitle)}">${escapeHtml(strings.askMainModel)}</button>`

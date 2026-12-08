@@ -6,11 +6,35 @@
 
 普通 Codex Vibe 对话使用现有 runner 的 `turn/steer`，参数为 `{ threadId, expectedTurnId, input }`，`input` 复用文本及 `localImage` 的原生构造；回包必须给出相同 `turnId`。与 `turn/start` 的完整操作队列不同，steer 直接写入当前活动连接；发送前核对该连接的活动 owner、已加载 thread、runner generation 和活动回合。它不再获取一份 thread lease，不另起 CLI、不恢复会话，也不改变当前模型与配置。
 
-Webview 的 `appendPrompt` 请求携带 Tab、session 和当前运行 `startedAt`，宿主在上下文/图片准备前后均核对同一运行、appender 和 `appendPromptReady`。仅当前无 Loop 请求身份的普通 Codex 运行登记 appender；工作区模式不是活动请求身份的事实来源。runner 从 `turn/started` 或 `turn/start` 回包确认活动 turn 后，通过 `onTurnStarted` 将当前 attempt 标为就绪；宿主发布携带 `tabId`、`startedAt`、`available` 的 `promptAppendAvailability`。Webview 默认不可追加，只接受同一运行的可用状态；attempt 收尾撤销回调及就绪状态，准备和自动重试等待期间禁用按钮。运行已结束、Loop 身份、压缩、专属 owned execution、回合最终答复已进入收尾或前一条追加仍在发送时拒绝；服务器拒绝只反馈该追加，不终止原执行。15 秒没有确认时移除本次请求等待并提示结果未确认，不自动重发或降级。原生已确认的消息在停止竞态中仍保存到原会话。
+Webview 的 `appendPrompt` 请求携带 Tab、session 和当前运行 `startedAt`，宿主在上下文/图片准备前后均核对同一运行、appender 和 `appendPromptReady`。普通 Vibe 使用原冲突弹窗；Loop 群聊通过下面的运行端口投递，不走普通弹窗的消息持久化。工作区模式不是活动请求身份的事实来源。runner 从 `turn/started` 或 `turn/start` 回包确认活动 turn 后，通过 `onTurnStarted` 将当前 attempt 标为就绪；宿主发布携带 `tabId`、`startedAt`、`available` 的 `promptAppendAvailability`。Webview 默认不可追加，只接受同一运行的可用状态；宿主用 attempt token 隔离旧策略回调，旧 appender 即使仍被调用方持有也不能向新 attempt 发送。准备、自动重试等待、最终答复、停止及终态撤销就绪状态。压缩、专属 owned execution 和前一条追加仍在发送时拒绝；服务器拒绝只反馈该追加，不终止原执行。15 秒没有确认时移除本次请求等待并提示结果未确认，不自动重发或降级。回执返回后再次核对原 operation、thread、connection 和 generation；原回合已结束、停止或归属变化时提示核对原会话，迟到回执不重置新回合 observer 或保存到新运行。
 
 成功确认后保存独立用户消息和执行快照，最终答复判断以最新追加用户消息为锚点；等待追加回执时，原有最终答复兜底定时器不触发停止。`codex queue --thread <THREAD> --message <TEXT>` 是 0.174.0 帮助中另外提供的 CLI 队列命令，本功能没有调用它，也不依赖它连接 daemon 的行为。2026-12-08 在隔离 CODEX_HOME / 临时工作区用真实 Codex 0.174.0 验证 `turn/steer`：工具等待期间追加，工具 exit 0，同一回合 `completed`，最终回复包含追加标识。
 
 定向回归：构建后运行 `node --test dist/test/extensionHost/promptAppend.test.js dist/test/extensionHost/promptInteractiveRuntime.test.js dist/test/interactive/codexRunnerLifecycle.test.js dist/test/webview/promptQueuePolicy.test.js`。原有普通发送和队列回归沿用 session、Loop prompt queue 和 Webview runtime 测试。
+
+### 原经典 Loop / Loop+ 主回合端口
+
+`InteractiveTabRun.appendPrompt(input: PromptRunInput, messageId: string): Promise<void>` 与 `appendPromptReady` 沿用现有运行对象及 `runId / tabId / sessionId / loopTaskId / taskRole`。仅 Codex 普通 Vibe，或明确 `taskRole=main`、非空 `loopTaskId` 的普通主决策运行登记。Loop 提问（含 `registerQuestionRun`）、子任务及 reviewer 的 `loopSubtaskId / loopAttemptId`、department、压缩与缺少安全任务归属的执行不登记；不放宽 runner 的 `ownedMode` 守卫。原线程首次运行可能在策略准备后才提交，端口在实际 `registerRun` 后安装，并等待原生 turn ID 确认才就绪。
+
+Loop 调用方必须核对目标运行与任务归属；Promise 只在该原生回合确认接收时成功。需求、沟通、历史及 scheduler 由群聊／编排负责，host 不额外保存 Vibe 用户气泡，也不重置原主决策的用户锚点与 JSON 最终交接。失败、停止、换绑或结果未知由 owner 沿原流程处理，runner 不自动重发。普通 Vibe 成功仍保存一次独立用户消息及原执行模型／配置快照。
+
+2026-12-08 以本机 Codex 0.174.0、隔离 HOME、合成 Responses 服务和受控 shell 等待负载验证 classic 与 `handlers.loopPlusMain` 两种策略身份：各一次 `turn/steer` 确认，原工具继续并输出标记，同一个原生 turn 正常 completed；没有新模型、真实用户会话或外部模型请求。host 回归独立使用合成运行夹具，覆盖任务身份、原线程延迟登记、准备／重试、旧回调、失败和最终 JSON 交接，不依赖群聊 owner 实现。
+
+### 其它 CLI 的严格同轮能力核验（2026-12-08）
+
+“当前接入不支持”表示当前协议不能保证本功能的严格契约，不推断产品所有模式或未来版本均不支持。“明确拒绝”仅限定到列出的活动输入接口；环境不足或缺少原生接收证据不能当作实现缺陷。
+
+| CLI / 本机版本 | 插件实际协议与核验依据 | 当前结论及按钮 |
+| --- | --- | --- |
+| Codex 0.174.0 | 同连接 `turn/steer` + `expectedTurnId`；匹配 `turnId` 回执；上述真实工具负载与 runner/host 回归 | 已确认支持；活动运行可用 |
+| Claude Code 2.1.333；项目 SDK 0.2.12 | `claudeRunner` 的 SDK `query` + AsyncIterable 输入、`operationTail / turnGate`；可配置 CLI entrypoint。SDK `Query.streamInput` 类型说明为 multi-turn，没有绑定活动回合的接收回执 | 当前接入不支持严格契约；保持队列／暂停。新版 CLI 存在不等于项目固定 SDK 已有安全端口 |
+| OpenCode 1.19.6 | `run --format json`（按配置 attach managed server）；经典兼容路径 `POST /session/:id/message`。同版本源码创建用户消息后调用 `state.ensureRunning`，可在空闲时启动 loop；HTTP/SDK 发送或 `prompt_async` 的 204 不证明同轮接收 | 当前接入不支持严格契约；保持队列／暂停 |
+| Grok 1.0.104 (c886b8920efa) | 当前 `agent stdio` 的 ACP `session/prompt`。本机 initialize 已核对版本；`_x.ai/interject` 方法存在，但官方扩展只回 `{status:"queued"}`，无 expected turn 身份；未及时 drain 的 interjection 会转为 standalone prompt | 当前接入不支持严格契约；不把原生队列回执冒充同轮确认 |
+| DSH 0.2.2-rc.5 | `--profile acp`，`@deepseek-ai/dsh-acp/src/session.ts#prompt` 第 225 行：存在 inflight 时直接 `invalidParams('a prompt is already in flight for this session')` | 当前 ACP 接口明确拒绝；保持队列／暂停 |
+| Kimi Code 2.8.1 | `acp`，本机发布 bundle 的 `driveTurn → assertNoActiveTurn` 拒绝未结算 driver。内部 klient `steer` 是另一接口，且空闲时会降级新 turn | 当前 ACP 接口明确拒绝；内部 API 不作为适配证据 |
+| ZCode CLI 4.0.0-50 / runtime 0.18.0 | 当前 `app-server` 的 `session/send`，发布 runtime 对 `activeAbortController` 返回 `-32010 A prompt is already running for this session`。v4 `guide` 属另一套输入契约，包含 queue/fallback 状态 | 当前 `session/send` 明确拒绝；未验证的 v4 路由不启用 |
+
+公开依据：[OpenCode 1.19.6 prompt 源码](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/session/prompt.ts)、[HTTP 服务接口](https://opencode.ai/docs/server/)、[SDK](https://opencode.ai/docs/sdk/)、[Grok agent 文档](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-pager/docs/user-guide/15-agent-mode.md)、[Grok interject 回执](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/interject.rs)、[Grok 跨回合 fallback](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/session/acp_session_impl/interjection.rs)、[ACP prompt turn](https://agentclientprotocol.com/protocol/prompt-turn)。Grok 公开源码是核验时的固定快照，不将其未单独实测的扩展行为外推成所有本机版本的保证。DSH、Kimi、ZCode 与 Claude 的对应发布包源码／类型摘录、原生命令及完整结果保存在本轮 attempt 证据矩阵中。
 
 ## Codex 会话跨连接交接
 

@@ -776,6 +776,11 @@ export class CodexInteractiveRunner {
         threadId, expectedTurnId: turnId, input: buildCodexTurnInput(prompt, imagePaths),
       }, checkActive, controller.signal);
       if (response?.turnId !== turnId) throw new Error("Codex 追加回执与当前回合不一致，请核对会话后重试。");
+      // A receipt may outlive stop/dispose or the native operation. Never reset
+      // an old observer or commit its input into a replacement attempt.
+      try { checkActive(); } catch {
+        throw new Error("Codex 已接收追加，但原回合已结束或归属已变化；请核对原会话，勿重复追加。");
+      }
       if (operation!.finalAnswerCompletionTimer) clearTimeout(operation!.finalAnswerCompletionTimer);
       operation!.finalAnswerCompletionTimer = undefined;
       operation!.finalAnswerItemId = undefined;
