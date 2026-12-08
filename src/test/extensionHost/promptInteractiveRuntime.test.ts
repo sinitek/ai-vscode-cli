@@ -69,6 +69,7 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void; reject
 
 function createInteractiveRuntimeHarness(options: {
   codexRunBehavior?: CodexRunBehavior;
+  codexSteerBehavior?: (prompt: string, images: string[], onAccepted?: () => void) => Promise<void>;
   claudeRunBehavior?: ClaudeRunBehavior;
   requireExplicitFinalAnswer?: boolean;
   autoCompactAfterRun?: boolean;
@@ -107,6 +108,10 @@ function createInteractiveRuntimeHarness(options: {
 
   const codexRunner = {
     getThreadId: () => codexThreadId,
+    steer: async (prompt: string, images: string[], onAccepted?: () => void) => {
+      if (options.codexSteerBehavior) await options.codexSteerBehavior(prompt, images, onAccepted);
+      else onAccepted?.();
+    },
     runStreamed: async (prompt: string, handlers: CodexStreamHandlers): Promise<void> => {
       codexPrompts.push(prompt);
       await (options.codexRunBehavior ?? (async (_prompt, streamHandlers) => {
@@ -342,6 +347,101 @@ function createTarget(overrides: Partial<PromptRunTarget> = {}): PromptRunTarget
     ...overrides,
   };
 }
+
+test("Codex 追加在原回合记录用户消息、执行快照和后续回复，且不重启或停止", async () => {
+  const started = createDeferred(); const finish = createDeferred();
+  const h = createInteractiveRuntimeHarness({ codexRunBehavior: async (_prompt, handlers) => {
+    handlers.onTurnStarted?.("append-turn");
+    handlers.onAssistantDelta("原任务执行中"); started.resolve(); await finish.promise;
+    handlers.onAssistantDelta("[final_answer] 已按补充要求完成", { codexFinalAnswer: true, assistantItemId: "after-append" });
+  } });
+  const running = h.host.runPromptInteractive(createPromptInput(), createTarget());
+  await started.promise;
+  const run = h.activeRunsByTabId.get("tab-1")!;
+  assert.ok(run.appendPrompt);
+  assert.equal(run.appendPromptReady, true);
+  await run.appendPrompt!({ displayPrompt: "新增要求", modelPrompt: "新增要求及上下文", contextTags: ["file"] }, "added-user");
+  assert.equal(h.activeRunsByTabId.get("tab-1"), run);
+  const saved = h.persistedMessages.at(-1)!.messages.find(message => message.id === "added-user");
+  assert.equal(saved?.role, "user"); assert.equal(saved?.content, "新增要求");
+  assert.equal(saved?.executionModel, "gpt-5.5"); assert.deepEqual(saved?.contextTags, ["file"]);
+  assert.equal(h.codexStopCalls, 0); assert.equal(h.codexRunnerCreateCalls, 1);
+  finish.resolve(); await running;
+  assert.equal(h.taskRecords.length, 1); assert.equal(h.taskRecords[0].status, "end");
+  assert.equal(run.appendPrompt, undefined);
+  assert.equal(run.appendPromptReady, false);
+  assert.ok(h.persistedMessages.at(-1)?.messages.some(message => message.content.includes("已按补充要求完成")));
+});
+
+test("Codex 追加拒绝不会保存用户气泡或中断原运行", async () => {
+  const started = createDeferred(); const finish = createDeferred();
+  const h = createInteractiveRuntimeHarness({ codexRunBehavior: async (_prompt, handlers) => {
+    started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
+  }, codexSteerBehavior: async () => { throw new Error("不支持追加"); } });
+  const running = h.host.runPromptInteractive(createPromptInput(), createTarget()); await started.promise;
+  await assert.rejects(h.activeRunsByTabId.get("tab-1")!.appendPrompt!(createPromptInput({ displayPrompt: "失败追加" }), "failed-append"), /不支持/);
+  assert.equal(h.panelMessages.some(event => (event.message as ChatMessage)?.id === "failed-append"), false);
+  assert.equal(h.codexStopCalls, 0); finish.resolve(); await running;
+  assert.equal(h.taskRecords[0].status, "end");
+});
+
+test("追加确认到达时工作区已切换，不写入新工作区或误报可以重发", async () => {
+  const started = createDeferred(); const finish = createDeferred(); let workspace = "original";
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: { getWorkspaceKey: () => workspace },
+    codexRunBehavior: async (_prompt, handlers) => {
+      started.resolve(); await finish.promise; handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
+    }, codexSteerBehavior: async (_prompt, _images, onAccepted) => { workspace = "new"; onAccepted?.(); } });
+  const running = h.host.runPromptInteractive(createPromptInput(), createTarget()); await started.promise;
+  await assert.rejects(h.activeRunsByTabId.get("tab-1")!.appendPrompt!(createPromptInput(), "late-append"), /已接收追加.*勿重复追加/);
+  assert.equal(h.panelMessages.some(event => (event.message as ChatMessage)?.id === "late-append"), false);
+  workspace = "original"; finish.resolve(); await running;
+});
+
+test("Codex 准备与自动重试间隙禁用追加，新 attempt 活动后恢复", async (t) => {
+  const first = createDeferred(); const fail = createDeferred(); const waiting = createDeferred();
+  const retry = createDeferred(); const second = createDeferred(); const finish = createDeferred();
+  let attempts = 0;
+  t.mock.method(require("../../promptRetry"), "waitForHiddenRetryDelay", async () => {
+    waiting.resolve(); await retry.promise; return true;
+  });
+  const h = createInteractiveRuntimeHarness({ codexRunBehavior: async (_prompt, handlers) => {
+    const run = h.activeRunsByTabId.get("tab-1")!;
+    assert.equal(run.appendPromptReady, false);
+    assert.ok(run.appendPrompt);
+    handlers.onTurnStarted?.(`attempt-${++attempts}`);
+    assert.equal(run.appendPromptReady, true);
+    if (attempts === 1) { first.resolve(); await fail.promise; throw new Error("temporary provider failure"); }
+    second.resolve(); await finish.promise;
+    handlers.onAssistantDelta("[final_answer] 已完成", { codexFinalAnswer: true });
+  } });
+  const running = h.host.runPromptInteractive(createPromptInput(), createTarget());
+  await first.promise;
+  const run = h.activeRunsByTabId.get("tab-1")!;
+  fail.resolve(); await waiting.promise;
+  assert.equal(run.appendPrompt, undefined);
+  assert.equal(run.appendPromptReady, false);
+  assert.equal(h.panelMessages.filter(m => m.type === "promptAppendAvailability").at(-1)?.available, false);
+  retry.resolve(); await second.promise;
+  assert.equal(h.activeRunsByTabId.get("tab-1"), run);
+  assert.equal(run.appendPromptReady, true);
+  assert.equal(h.panelMessages.filter(m => m.type === "promptAppendAvailability").at(-1)?.available, true);
+  finish.resolve(); await running;
+  assert.equal(run.appendPromptReady, false);
+  assert.equal(attempts, 2);
+});
+
+test("普通 Codex 追加按本次任务身份开放，残留模式不冒充 Loop 主任务", async () => {
+  const started = createDeferred(); const finish = createDeferred();
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: { getWorkspaceInteractiveMode: () => "loop" },
+    codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onTurnStarted?.("ordinary-turn"); started.resolve(); await finish.promise;
+      handlers.onAssistantDelta("[final_answer] 完成", { codexFinalAnswer: true });
+    } });
+  const running = h.host.runPromptInteractive(createPromptInput(), createTarget()); await started.promise;
+  const run = h.activeRunsByTabId.get("tab-1")!;
+  assert.ok(run.appendPrompt); assert.equal(run.appendPromptReady, true);
+  finish.resolve(); await running;
+});
 
 test("only successful Vibe execution records the completion marker for tab restoration", async () => {
   const vibe = createInteractiveRuntimeHarness();

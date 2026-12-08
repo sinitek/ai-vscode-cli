@@ -1352,8 +1352,21 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           elements.runConflictPrompt.textContent = visible && payload ? payload.prompt : "";
         }
         if (elements.queuePrompt) {
-          elements.queuePrompt.disabled = !canQueuePrompt(runtimeState && runtimeState.pendingRunPrompt);
-          elements.queuePrompt.title = elements.queuePrompt.disabled ? t("toastLoopQueueUnsupported") : "";
+          const appending = Boolean(runtimeState && runtimeState.promptAppendRequest);
+          elements.queuePrompt.disabled = appending || !canQueuePrompt(runtimeState && runtimeState.pendingRunPrompt);
+          elements.queuePrompt.title = appending ? t("runConflictAppending")
+            : elements.queuePrompt.disabled ? t("toastLoopQueueUnsupported") : "";
+        }
+        if (elements.appendPrompt) {
+          const tab = getConversationTabSummary(getActiveConversationTabId());
+          const supported = Boolean(tab && tab.cli === "codex" && !tab.loopReview && canQueuePrompt(payload));
+          const pending = Boolean(runtimeState && runtimeState.promptAppendRequest);
+          elements.appendPrompt.hidden = !supported;
+          elements.appendPrompt.disabled = pending || !canAppendPrompt(payload);
+          elements.appendPrompt.textContent = t(pending ? "runConflictAppending" : "runConflictAppendButton");
+          elements.appendPrompt.title = elements.appendPrompt.disabled && !pending ? t("toastPromptAppendUnsupported") : "";
+          if (elements.runConflictAppendDesc) elements.runConflictAppendDesc.hidden = !supported;
+          if (elements.pauseAndSend) elements.pauseAndSend.disabled = pending;
         }
         elements.runConflictOverlay.classList.toggle("visible", visible);
       }

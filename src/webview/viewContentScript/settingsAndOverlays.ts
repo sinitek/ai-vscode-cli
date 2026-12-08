@@ -1485,6 +1485,47 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         return dispatchPrompt(promptPayload, { pauseBeforeSend: true });
       }
 
+      function appendConflictPrompt() {
+        const tabId = getActiveConversationTabId();
+        const runtime = getActiveConversationRuntimeState({ create: false });
+        const payload = normalizePromptPayload(runtime && runtime.pendingRunPrompt);
+        if (!payload || !canAppendPrompt(payload, tabId)) return false;
+        const tab = getConversationTabSummary(tabId);
+        const request = { type: "appendPrompt", requestId: createMessageId(), tabId, sessionId: tab.sessionId,
+          startedAt: getTabRunStartedAt(tabId), prompt: payload.prompt, contextOptions: payload.contextOptions };
+        runtime.promptAppendRequest = request;
+        syncRunConflictOverlay();
+        try {
+          vscode.postMessage(request);
+        } catch (error) {
+          runtime.promptAppendRequest = null;
+          syncRunConflictOverlay();
+          throw error;
+        }
+        return true;
+      }
+
+      function applyPromptAppendResult(data) {
+        const runtime = getConversationRuntimeState(data.tabId, { create: false });
+        const pending = runtime && runtime.promptAppendRequest;
+        if (!pending || pending.requestId !== data.requestId || pending.sessionId !== data.sessionId) return;
+        runtime.promptAppendRequest = null;
+        if (data.error) {
+          if (isRuntimeStateForActiveTab(data.tabId)) { showToast(data.error); syncRunConflictOverlay(); }
+          return;
+        }
+        runtime.overlays.runConflict = false;
+        runtime.pendingRunPrompt = null;
+        if (isRuntimeStateForActiveTab(data.tabId)) {
+          const tab = getConversationTabSummary(data.tabId);
+          if (tab && tab.sessionId === data.sessionId && elements.promptInput.value.trim() === pending.prompt.trim()) {
+            clearPromptInputAfterSend(pending.prompt.trim());
+          }
+          syncRunConflictOverlay();
+          showToast(t("toastPromptAppended"));
+        }
+      }
+
       elements.queuePrompt.addEventListener("click", () => {
         queueConflictPromptForLater();
       });
@@ -1492,6 +1533,8 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
       elements.pauseAndSend.addEventListener("click", () => {
         pauseAndSendConflictPrompt();
       });
+
+      if (elements.appendPrompt) elements.appendPrompt.addEventListener("click", appendConflictPrompt);
 
       elements.queueIndicator.addEventListener("click", () => {
         openQueueOverlay();

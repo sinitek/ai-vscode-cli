@@ -2,6 +2,16 @@
 
 本文档替代原 `docs/cli-reference.md` 的详细说明，聚焦**当前仓库已经落地的 CLI 接入行为**。如果 CLI 官方版本发生变化，仍以各自 `--help` 和官方文档为准。
 
+## Codex 活动回合不中断追加
+
+普通 Codex Vibe 对话使用现有 runner 的 `turn/steer`，参数为 `{ threadId, expectedTurnId, input }`，`input` 复用文本及 `localImage` 的原生构造；回包必须给出相同 `turnId`。与 `turn/start` 的完整操作队列不同，steer 直接写入当前活动连接；发送前核对该连接的活动 owner、已加载 thread、runner generation 和活动回合。它不再获取一份 thread lease，不另起 CLI、不恢复会话，也不改变当前模型与配置。
+
+Webview 的 `appendPrompt` 请求携带 Tab、session 和当前运行 `startedAt`，宿主在上下文/图片准备前后均核对同一运行、appender 和 `appendPromptReady`。仅当前无 Loop 请求身份的普通 Codex 运行登记 appender；工作区模式不是活动请求身份的事实来源。runner 从 `turn/started` 或 `turn/start` 回包确认活动 turn 后，通过 `onTurnStarted` 将当前 attempt 标为就绪；宿主发布携带 `tabId`、`startedAt`、`available` 的 `promptAppendAvailability`。Webview 默认不可追加，只接受同一运行的可用状态；attempt 收尾撤销回调及就绪状态，准备和自动重试等待期间禁用按钮。运行已结束、Loop 身份、压缩、专属 owned execution、回合最终答复已进入收尾或前一条追加仍在发送时拒绝；服务器拒绝只反馈该追加，不终止原执行。15 秒没有确认时移除本次请求等待并提示结果未确认，不自动重发或降级。原生已确认的消息在停止竞态中仍保存到原会话。
+
+成功确认后保存独立用户消息和执行快照，最终答复判断以最新追加用户消息为锚点；等待追加回执时，原有最终答复兜底定时器不触发停止。`codex queue --thread <THREAD> --message <TEXT>` 是 0.174.0 帮助中另外提供的 CLI 队列命令，本功能没有调用它，也不依赖它连接 daemon 的行为。2026-12-08 在隔离 CODEX_HOME / 临时工作区用真实 Codex 0.174.0 验证 `turn/steer`：工具等待期间追加，工具 exit 0，同一回合 `completed`，最终回复包含追加标识。
+
+定向回归：构建后运行 `node --test dist/test/extensionHost/promptAppend.test.js dist/test/extensionHost/promptInteractiveRuntime.test.js dist/test/interactive/codexRunnerLifecycle.test.js dist/test/webview/promptQueuePolicy.test.js`。原有普通发送和队列回归沿用 session、Loop prompt queue 和 Webview runtime 测试。
+
 ## Codex 会话跨连接交接
 
 - app-server 按命令、启动参数、cwd、CODEX_HOME、provider 和配置指纹复用；不同项目通常具有不同进程身份，但不能据此推断同一宿主内不会发生原 thread 跨进程迁移。配置指纹隔离保留，不能通过删除指纹或全局串行规避写锁。

@@ -60,6 +60,8 @@ export type PanelMessage =
   | { type: "clearAllSessions" }
   | { type: "clearPromptHistory" }
   | { type: "recordPromptHistory"; prompt: string; cli?: CliName }
+  | { type: "appendPrompt"; requestId: string; tabId: string; sessionId: string; startedAt: number;
+      prompt: string; contextOptions?: PromptContextOptions }
   | { type: "togglePromptHistoryFavorite"; id: string; favorite?: boolean }
   | { type: "togglePromptHistoryGlobal"; id: string; global?: boolean }
   | { type: "refreshPromptHistory" }

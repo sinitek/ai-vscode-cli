@@ -1081,6 +1081,68 @@ test("labels only valid Loop+ parallel-review decision bubbles as parallel revie
   assert.match(classicHtml, /<span class="speaker">主任务<\/span>/u);
 });
 
+test("summarizes nonzero decision counts and marks Loop and Loop+ JSON roots for collapse", () => {
+  const loopPlusProjection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
+  });
+  assert.ok(loopPlusProjection);
+  const cases = [
+    {
+      state: createState({
+        loopPlus: undefined,
+        chatMarkdown: `## 主任务决策\n${JSON.stringify({
+          status: "continue",
+          subtasks: [{ id: "a" }, { id: "b" }, { id: "c" }],
+          blockedSubtaskActions: [{ action: "continue" }, { action: "skip" }],
+        })}`,
+      }),
+      expected: ["子任务派发 3", "续接阻塞任务 1", "跳过阻塞任务 1"],
+    },
+    {
+      state: createState({
+        loopPlus: loopPlusProjection,
+        chatMarkdown: `## 主任务发言：第 1 轮\n${JSON.stringify({
+          status: "dispatch",
+          subtasks: [{ id: "a" }, { id: "b" }, { id: "c" }],
+          parallelReview: true,
+          reviewEventIds: ["review-a"],
+          controls: [{ action: "close" }, { action: "reprompt" }],
+          repairSubtaskIds: [],
+          reportEventIds: [],
+        })}`,
+      }),
+      expected: ["子任务派发 3", "并行验收 1", "关闭子任务 1", "重派子任务 1"],
+    },
+  ];
+
+  for (const { state, expected } of cases) {
+    const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+    const article = Array.from(page.matchAll(/<article class="message [^>]+>[\s\S]*?<\/article>/gu))
+      .map((match) => match[0])
+      .find((candidate) => candidate.includes("decision-json")) ?? "";
+    assert.match(article, /decision-json/u);
+    const summaryIndex = article.indexOf('class="decision-json-summary"');
+    const bodyIndex = article.indexOf('class="message-text markdown-body"');
+    assert.ok(summaryIndex >= 0 && summaryIndex < bodyIndex, "statistics appear above the decision JSON");
+    for (const item of expected) assert.ok(article.includes(item), item);
+    assert.doesNotMatch(article, /(?:验收回执|子任务返工|报告确认) 0/u);
+    assert.match(page, /renderMarkdown\(source, \{ collapseJsonTree: decisionJson \}\)/u);
+  }
+
+  const emptySummary = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({
+    loopPlus: undefined,
+    chatMarkdown: `## 主任务决策\n${JSON.stringify({ status: "waiting", subtasks: [], reportEventIds: [] })}`,
+  }));
+  assert.match(emptySummary, /class="message section no-avatar decision-json"/u);
+  assert.doesNotMatch(emptySummary, /<div class="decision-json-summary"/u);
+
+  const ordinaryJson = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({
+    loopPlus: undefined,
+    chatMarkdown: `## 补充需求\n${JSON.stringify({ visible: true })}`,
+  }));
+  assert.doesNotMatch(ordinaryJson, /<div class="decision-json-summary"/u);
+});
+
 test("labels four- and nine-event main decisions, but leaves over-limit decisions with the main task", () => {
   const projection = projectLoopPlusPanel({
     schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",

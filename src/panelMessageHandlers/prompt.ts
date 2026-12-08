@@ -19,12 +19,26 @@ type PromptPanelMessageDeps = Pick<
   | "openLoopGroupChatPanel"
   | "getActiveConversationTabId"
   | "stopRunForTab"
+  | "appendPromptToRunningTab"
 >;
 
 export function createPromptPanelMessageHandlers(
   deps: PromptPanelMessageDeps
 ): PanelMessageHandlerRegistry {
   return {
+    appendPrompt: async (message) => {
+      let error: string | undefined;
+      try {
+        if (!deps.appendPromptToRunningTab) throw new Error("当前无法不中断追加，输入已保留。");
+        await deps.appendPromptToRunningTab(message);
+      } catch (failure) {
+        error = failure instanceof Error ? failure.message : String(failure);
+      }
+      deps.postWebviewMessage({ type: "promptAppendResult", requestId: message.requestId, tabId: message.tabId,
+        sessionId: message.sessionId, prompt: message.prompt, ...(error ? { error } : {}) });
+      if (!error) deps.recordPromptHistory(message.prompt.trim(), "codex");
+    },
+
     pendingPromptQueueChanged: (message) => {
       if (typeof message.hasPendingPrompts === "boolean") {
         deps.updatePendingPromptQueueState?.(message.hasPendingPrompts);

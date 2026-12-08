@@ -558,6 +558,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         runConflictOverlay: document.getElementById("runConflictOverlay"),
         closeRunConflict: document.getElementById("closeRunConflict"),
         queuePrompt: document.getElementById("queuePrompt"),
+        appendPrompt: document.getElementById("appendPrompt"),
+        runConflictAppendDesc: document.getElementById("runConflictAppendDesc"),
         pauseAndSend: document.getElementById("pauseAndSend"),
         runConflictPrompt: document.getElementById("runConflictPrompt"),
         queueOverlay: document.getElementById("queueOverlay"),

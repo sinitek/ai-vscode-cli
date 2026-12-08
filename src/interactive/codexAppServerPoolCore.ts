@@ -623,6 +623,17 @@ export class CodexAppServerConnection {
     return this.requestInternal<T>(ownerId, "turn/start", params, false, undefined, commit, onSent);
   }
 
+  public steerTurn(ownerId: string, params: Record<string, unknown>, checkActive: () => void,
+    signal: AbortSignal): Promise<{ turnId: string }> {
+    return this.requestInternal(ownerId, "turn/steer", params, false, undefined, () => {
+      checkActive();
+      if (this.ownedSealed || !this.isAlive() || !this.activeOwners.has(ownerId)
+        || !this.ownsLoadedThread(ownerId, String(params.threadId || ""))) {
+        throw new Error("当前 Codex 回合已不可追加，请保留输入并重新发送。");
+      }
+    }, undefined, signal);
+  }
+
   public requestReviewEvidence<T>(ownerId: string, method: "config/read" | "account/read" | "config/value/write" | "getAuthStatus",
     params: Record<string, unknown>, signal: AbortSignal): Promise<T> {
     if (this.ownedSealed || !this.isAlive() || !this.listeners.has(ownerId)) {

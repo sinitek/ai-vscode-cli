@@ -47,6 +47,9 @@ export type InteractiveTabRun = {
   messageTarget: ChatMessage[];
   stopped: boolean;
   terminal?: boolean;
+  interactiveMode?: import("../cli/types").InteractiveMode;
+  appendPrompt?: (input: PromptRunInput, messageId: string) => Promise<void>;
+  appendPromptReady?: boolean;
   taskRole?: LoopTaskRole;
   loopTaskId?: string;
   loopRound?: number;

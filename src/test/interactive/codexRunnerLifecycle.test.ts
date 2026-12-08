@@ -2236,3 +2236,60 @@ test("EH facade snapshots existing host shell and logger for the same startup an
   assert.equal(probes, 1);
   assert.ok(logs.includes("codex-app-server-started"));
 });
+
+for (const behavior of ["accepted", "unsupported", "stale", "mismatch", "stopped"] as const) {
+  test(`Codex turn/steer ${behavior} keeps the original native operation and validates its receipt`, async (t) => {
+    const root = path.join(os.homedir(), "work", "tmp", "20261208"); fs.mkdirSync(root, { recursive: true });
+    const temp = fs.mkdtempSync(path.join(root, "codex-steer-"));
+    const methods: Array<{ method: string; params: Record<string, unknown>; id?: unknown }> = [];
+    const child = createFakeChild(61913);
+    const send = (message: unknown) => child.stdout.write(`${JSON.stringify(message)}\n`);
+    let buffer = "";
+    child.stdin.on("data", chunk => {
+      buffer += String(chunk); const lines = buffer.split("\n"); buffer = lines.pop()!;
+      for (const line of lines.filter(Boolean)) {
+        const message = JSON.parse(line); methods.push(message);
+        if (message.method === "initialize") send({ id: message.id, result: {} });
+        if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "append-thread" } } });
+        if (message.method === "turn/start") send({ id: message.id, result: { turn: { id: "append-turn", status: "inProgress" } } });
+        if (message.method === "turn/interrupt") send({ id: message.id, result: {} });
+      }
+    });
+    t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(() => child));
+    const { CodexInteractiveRunner } = loadCodexRunner();
+    const runner = new CodexInteractiveRunner({ command: process.execPath, args: [], cwd: temp,
+      env: { HOME: temp, USERPROFILE: temp, CODEX_HOME: temp }, thinkingMode: "medium", interactiveMode: "coding", threadId: null });
+    t.after(() => { runner.dispose(); child.kill(); fs.rmSync(temp, { recursive: true, force: true }); });
+    await assert.rejects(runner.steer("before run"), /没有可追加/);
+    let settled = false;
+    const startedTurns: string[] = [];
+    const running = runner.runStreamed("original", { ...createHandlers(), onTurnStarted: id => startedTurns.push(id) }).finally(() => { settled = true; });
+    void running.catch(() => undefined);
+    await waitForCondition(() => methods.some(item => item.method === "turn/start"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(startedTurns, ["append-turn"]);
+    let commits = 0;
+    const adding = runner.steer("additional", [path.join(temp, "image.png")], () => { commits++; });
+    await waitForCondition(() => methods.some(item => item.method === "turn/steer"));
+    const request = methods.find(item => item.method === "turn/steer")!;
+    assert.deepEqual(request.params, { threadId: "append-thread", expectedTurnId: "append-turn",
+      input: [{ type: "text", text: "additional", text_elements: [] }, { type: "localImage", path: path.join(temp, "image.png") }] });
+    await assert.rejects(runner.steer("duplicate"), /仍在发送/);
+    assert.equal(settled, false);
+    if (behavior === "stopped") runner.stopAndRebuild();
+    send(behavior === "unsupported" || behavior === "stale"
+      ? { id: request.id, error: { code: behavior === "unsupported" ? -32601 : -32602, message: "active turn changed" } }
+      : { id: request.id, result: { turnId: behavior === "mismatch" ? "other-turn" : "append-turn" } });
+    if (behavior === "accepted" || behavior === "stopped") await adding;
+    else await assert.rejects(adding, behavior === "unsupported" ? /版本不支持/ : behavior === "mismatch" ? /回执/ : /active turn changed/);
+    assert.equal(commits, behavior === "accepted" || behavior === "stopped" ? 1 : 0);
+    assert.equal(methods.filter(item => item.method === "turn/start").length, 1);
+    if (behavior !== "stopped") {
+      assert.equal(methods.some(item => item.method === "turn/interrupt"), false);
+      send({ method: "item/agentMessage/delta", params: { threadId: "append-thread", turnId: "append-turn", itemId: "final", delta: "done", phase: "final_answer" } });
+      send({ method: "turn/completed", params: { threadId: "append-thread", turn: { id: "append-turn", status: "completed" } } });
+      await running;
+    } else await assert.rejects(running);
+    await assert.rejects(runner.steer("after end"), /没有可追加/);
+  });
+}

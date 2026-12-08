@@ -50,6 +50,7 @@ import {
   buildCodexThreadOptions,
   buildCodexThreadParams,
   buildCodexTurnStartParams,
+  buildCodexTurnInput,
   collectArgValues,
   createCodexTurnAssistantObserver,
   createCodexAbortError,
@@ -148,6 +149,7 @@ export type CodexStreamHandlers = {
   onTrace: (content: string, kind?: CodexTraceKind, meta?: CodexTraceMeta) => void;
   onTaskListUpdate: (items: { text: string; done: boolean }[]) => void;
   onThreadId: (threadId: string) => void;
+  onTurnStarted?: (turnId: string) => void;
   onTurnCompleted?: (completion: CodexPrimaryTurnCompleted) => void;
   onTokenUsageUpdate?: (update: CodexTokenUsageUpdate) => void;
   onEvent?: (event: unknown) => void;
@@ -289,6 +291,7 @@ export class CodexInteractiveRunner {
   private operationTail: Promise<unknown> = Promise.resolve();
   private pendingInterrupt: Promise<unknown> = Promise.resolve();
   private activeOperation: CodexRunnerOperation | null = null;
+  private steerInFlight = false;
   private abortGeneration = 0;
   private disposeGeneration = 0;
   private disposed = false;
@@ -745,6 +748,50 @@ export class CodexInteractiveRunner {
     return { threadId: this.getThreadId(), text: chunks.join("") };
   }
 
+  /** Steer the current native turn directly; the operation queue waits for its end. */
+  public async steer(prompt: string, imagePaths: string[] = [], onAccepted?: () => void): Promise<void> {
+    const operation = this.activeOperation;
+    const connection = this.connection;
+    const threadId = this.options.threadId;
+    const turnId = operation?.activeTurnId;
+    const checkActive = (): void => {
+      if (!prompt.trim() || this.ownedMode || this.disposed || this.executionCleanupSealed
+        || !operation || operation.kind !== "turn" || operation.settled || this.activeOperation !== operation
+        || !connection || this.connection !== connection || !threadId || !turnId
+        || this.options.threadId !== threadId || operation.activeTurnId !== turnId) {
+        throw new Error("当前没有可追加的 Codex 回合，请等待任务启动或重新发送。");
+      }
+      if (operation.finalAnswerItemId || operation.finalAnswerCompletionTimer) {
+        throw new Error("当前 Codex 正在结束回合，补充指令未发送，请在结束后继续发送。");
+      }
+      this.throwIfSuperseded(operation.abortGeneration, operation.disposeGeneration);
+    };
+    checkActive();
+    if (this.steerInFlight) throw new Error("上一条追加指令仍在发送，请稍后重试。");
+    this.steerInFlight = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("追加结果未确认，请核对当前会话后再决定是否重试。")), 15_000);
+    try {
+      const response = await connection!.steerTurn(this.listenerId, {
+        threadId, expectedTurnId: turnId, input: buildCodexTurnInput(prompt, imagePaths),
+      }, checkActive, controller.signal);
+      if (response?.turnId !== turnId) throw new Error("Codex 追加回执与当前回合不一致，请核对会话后重试。");
+      if (operation!.finalAnswerCompletionTimer) clearTimeout(operation!.finalAnswerCompletionTimer);
+      operation!.finalAnswerCompletionTimer = undefined;
+      operation!.finalAnswerItemId = undefined;
+      operation!.observer = createCodexTurnAssistantObserver(operation!.handlers.onAssistantDelta);
+      onAccepted?.();
+    } catch (error) {
+      if ((error as { code?: unknown })?.code === -32601) {
+        throw new Error("当前 Codex 版本不支持不中断追加，请升级 Codex 或选择加入队列。");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.steerInFlight = false;
+    }
+  }
+
   public async compactThread(options?: Pick<CodexStreamHandlers, "loopPlusReviewBinding">): Promise<CodexCompactionResult> {
     if (this.ownedMode) throw new Error("Owned execution cannot compact");
     const abortGeneration = this.abortGeneration;
@@ -1058,6 +1105,9 @@ export class CodexInteractiveRunner {
             ? turnStartResult.result.turn as Record<string, unknown>
             : {};
           this.adoptStartedTurnId(operation, String(startedTurn.id || "").trim());
+          if (operation.activeTurnId && this.activeOperation === operation && !operation.settled) {
+            handlers.onTurnStarted?.(operation.activeTurnId);
+          }
           handlers.onEvent?.({ type: "turn.started" });
           await operation.done;
         }
@@ -1450,6 +1500,10 @@ export class CodexInteractiveRunner {
       if (this.activeOperation !== operation || operation.settled) {
         return;
       }
+      if (this.steerInFlight) {
+        this.scheduleFinalAnswerCompletion(operation, threadId, turnId, completionSource);
+        return;
+      }
       this.runtime.logInfo("codex-final-answer-completion-fallback", { threadId, turnId, completionSource });
       this.captureSupersededTurns();
       this.settleActive();
@@ -1802,6 +1856,9 @@ export class CodexInteractiveRunner {
       && !isCodexSubagentThreadEvent(eventThreadId, this.options.threadId)
     ) {
       this.adoptStartedTurnId(operation, startedTurnId);
+      if (!operation.settled && operation.activeTurnId === startedTurnId) {
+        operation.handlers.onTurnStarted?.(startedTurnId);
+      }
     }
   }
 

@@ -884,6 +884,18 @@ ${DIALOG_SHELL_STYLES}
 	        overflow-wrap: anywhere;
 	        font-family: var(--vscode-font-family);
 	      }
+	      .decision-json-summary {
+	        display: flex;
+	        flex-wrap: wrap;
+	        gap: 4px 12px;
+	        padding: 8px 10px 0;
+	        color: var(--vscode-descriptionForeground);
+	        font-size: 12px;
+	        line-height: 1.4;
+	      }
+	      .decision-json-summary + .message-text {
+	        padding-top: 6px;
+	      }
 	      .thinking-text {
 	        display: flex;
 	        align-items: center;

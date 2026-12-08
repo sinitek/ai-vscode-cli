@@ -74,6 +74,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
 
       try {
         port.setStopCurrentTurn(() => runner.stopAndRebuild());
+        port.setPromptAppender?.((prompt, imagePaths, onAccepted) => runner.steer(prompt, imagePaths, onAccepted));
         port.syncInteractiveRunEntry(port.stopFn);
         const handlers: CodexStreamHandlers = {
           loopPlusMain: port.loopPlusMain,
@@ -139,7 +140,11 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             if (!port.isCurrentRunActive()) {
               return;
             }
+            port.setPromptAppenderReady?.(false);
             port.observedCodexPrimaryTurnCompleted = true;
+          },
+          onTurnStarted: () => {
+            if (port.isCurrentRunActive()) port.setPromptAppenderReady?.(true);
           },
           onTaskListUpdate: (items) => {
             if (!port.isCurrentRunActive()) {
@@ -197,6 +202,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         await (runner as CodexInteractiveRunner).runStreamed(port.attemptPrompt, handlers, undefined, originalThreadTurn);
         return await port.settleInteractiveAttempt("codex");
       } finally {
+        port.setPromptAppender?.();
         if (!runnerWasManaged) {
           const localRunner = runner as CodexInteractiveRunner;
           const threadId = localRunner.getThreadId();

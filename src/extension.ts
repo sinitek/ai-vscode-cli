@@ -221,6 +221,7 @@ import { bindLoopSubtaskSession } from "./loopSubtaskSession";
 import { normalizeLoopSubtaskSession } from "./loopSubtaskSession";
 import { resolveLoopSubtaskConversationContextFromMessages } from "./loopConversationPresentation";
 import { shouldUseClassicLoopProjectInstructions, type InteractiveTabRun } from "./extensionHost/promptExecutionShared";
+import { appendPromptToRunningTab } from "./extensionHost/promptAppend";
 import {
   createLoopOrchestrationHost,
   LOOP_SUBTASK_RETRY_MAX_RETRIES,
@@ -1221,6 +1222,12 @@ async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: P
         if (cli === "codex") await interactiveRunnerManager?.waitForCodexSessionStopped(sessionId, isStillCurrent);
       });
     },
+    appendPromptToRunningTab: (message) => appendPromptToRunningTab(message, {
+      runs: interactiveRunsByTabId,
+      getTab: getConversationTabById,
+      buildContext: buildPromptWithAutoContextFromPanelStateBuilder,
+      resolveImages: resolveCodexImagePathsForPrompt,
+    }),
     readCliRules,
     writeCliRules,
     normalizeRuleTargets,

@@ -598,6 +598,8 @@ test("shares one modal shell across chat overlays and panel dialogs", () => {
   assert.match(html, /id="closeHumanInteraction"[^>]*><svg[\s\S]*id="humanInteractionSubmit"/);
   assert.doesNotMatch(html, /id="(?:humanInteractionReject|cancelAddModel|cancelAcceptancePlan(?:Name|Delete)?)"/);
   assert.match(html, /id="queuePrompt"[\s\S]*id="pauseAndSend"/);
+  assert.match(html, /id="appendPrompt"[^>]*hidden[^>]*>不中断追加<\/button>/);
+  assert.match(OVERLAYS_MODALS_STYLES, /\.run-conflict-actions \[hidden\]\s*\{\s*display: none;/);
   assert.match(html, /id="commonCommandsOverlay"[\s\S]*id="commandCompact"/);
   assert.match(html, /适用于 Codex、Claude、OpenCode、Grok/);
   assert.match(TOAST_MISC_STYLES, /\.common-command-button\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-start;/);

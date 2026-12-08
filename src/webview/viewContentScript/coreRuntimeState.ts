@@ -22,6 +22,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           queueEditingIndex: -1,
           queueEditingDraft: "",
           pendingRunPrompt: null,
+          promptAppendRequest: null,
+          promptAppendAvailable: false,
           promptSubmission: null,
           interactiveModeSelection: null,
           suppressQueueFlushOnce: false,
@@ -340,6 +342,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         runtimeState.queueEditingIndex = -1;
         runtimeState.queueEditingDraft = "";
         runtimeState.pendingRunPrompt = null;
+        runtimeState.promptAppendRequest = null;
+        runtimeState.promptAppendAvailable = false;
         runtimeState.suppressQueueFlushOnce = false;
         runtimeState.currentRunPrompt = "";
         runtimeState.lastRunStatus = "";

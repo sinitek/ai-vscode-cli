@@ -106,6 +106,8 @@ export type InteractiveTurnAttemptPort = {
   syncInteractiveRunEntry(stop?: () => void): void;
   isCurrentRunActive(): boolean;
   setStopCurrentTurn(stop: () => void): void;
+  setPromptAppender?(append?: (prompt: string, imagePaths: string[], onAccepted: () => void) => Promise<void>): void;
+  setPromptAppenderReady?(ready: boolean): void;
   updateProcessTitle(cli: CliName, sessionId: string): void;
   updateSubagentProgress(update: SubagentProgressUpdate): void;
   handleStructuredHumanInteractionRequest: NonNullable<CodexStreamHandlers["onRequest"]>;

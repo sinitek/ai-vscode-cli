@@ -2,6 +2,16 @@
 
 这个文件是当前仓库现行产品能力、行为边界和验收标准的**单一事实来源**。能力导航见 [sinitek-cli-plugin-capabilities.md](./sinitek-cli-plugin-capabilities.md)；新增或变更能力时，将用户承诺、适用条件、默认值、例外和验收集中维护在本表。引用的设计文档、运行手册与执行计划用于补充事实或历史，不复制另一份现行规格。
 
+## Codex 不中断追加（2026-12-08）
+
+普通 Vibe 的 Codex 对话正在运行时，点击发送后的“任务执行中”弹窗增加“不中断追加”。当前任务和工具继续执行，补充指令直接并入同一个活动回合；沿用该回合的模型和配置，不重新启动任务或重置任务列表。“加入队列”和“暂停并发送”保留原行为。其它 CLI、Loop / Loop+、子任务和并行验收不提供此入口；启动准备、压缩或回合已结束时不可追加。
+
+按钮按宿主确认的当前原生回合是否就绪启用。开始运行不代表已经可追加；初始化、自动重试等待和下一次尝试准备期间禁用，活动回合确认后恢复，attempt 收尾即撤销。可用状态携带原运行时间，迟到的旧运行通知不能启用新运行。宿主按本次请求的 Loop 身份及 appender 判断普通对话，不用工作区后续模式选择冒充当前运行身份；提交与图片准备后的检查仍校验原 Tab、会话、运行和就绪状态。
+
+原生接收确认后，补充指令以独立用户消息保存，并保留上下文标签及当前执行模型/配置快照。成功只清除仍与此次追加一致的草稿，随后新输入保留；发送期间禁止重复提交。版本不支持、会话/运行变化或原生拒绝时保留草稿与错误说明，不自动暂停、不转入队列、不另开会话；响应超时说明结果尚未确认，不自动重发。已用 Codex 0.174.0 真实模型验证工具执行期间的 `turn/steer`、工具正常退出和同回合最终回复；未据此声明其它版本或 Windows/Linux 原生运行通过。
+
+实现入口：`src/extensionHost/promptAppend.ts`、`src/extensionHost/promptInteractiveRuntime.ts`、`src/interactive/codexRunnerCore.ts`、`src/panelMessageHandlers/prompt.ts` 与 Webview 冲突弹窗。协议和写入归属见 [CLI 运行参考](../references/cli-runtime-reference.md#codex-活动回合不中断追加)。
+
 ## Loop+ 等待任务存储
 
 普通 Loop+ 子任务遇到父任务归属锁时，群聊展示已提交的进度和“等待任务存储确认启动”。宿主保留原派发编号，等待期间可以中止。重启后按已保存的待启动预留继续，执行前只允许一个宿主认领。中断详情优先显示每个子任务最近一次派发的错误，并单列之前保存的说明。
@@ -1005,6 +1015,10 @@ Loop+ 每个子任务的每个验收 attempt 单独形成个人审查报告：�
 ## 2026-12-06 Loop+ 并行验收决策气泡标题
 
 Loop+ 群聊中，主任务发言正文是结构有效、携带单个 `reviewEventId` 或批量 `reviewEventIds` 的 `parallel_review` 决策 JSON 时，气泡标题显示“并行验收”；`estimatedRemainingRounds` 可省略。验收结果气泡按其元数据中的事件 ID 对照持久 attempt 的 `parallelReviewed` 标记，且仅当结果内全部事件均可确认是并行验收时显示“并行验收”，适用于旧 attempt、通过和失败结果。普通验收、回退主审、缺失或混合身份仍显示“主任务”；经典 Loop 不变。实现入口为 `src/webview/loopGroupChatPanel.ts`、`src/loopPlusPanelProjection.ts` 和 `src/webview/loopGroupChatPanelTypes.ts`，渲染回归入口为 `src/test/loop/loopGroupChatPanel.test.ts`。
+
+## 2026-12-08 Loop / Loop+ 决策 JSON 统计摘要
+
+Loop / Loop+ 群聊中的主任务决策 JSON 默认将 JSON 树收起到根对象一行，点击根行可查看完整树；普通发言中的 JSON 保持原显示方式。JSON 上方只显示非零统计，包括子任务派发、并行验收、验收回执、返工、报告确认、子任务关闭/重派及阻塞任务处置；没有可显示的非零项时不增加摘要行。该展示只描述 JSON 内容，不改变决策、验收或调度。实现见 `src/webview/loopGroupChatPanel.ts`、`src/webview/chatMarkdown.ts`、`src/webview/loopGroupChatPanelStyles.ts`；回归见 `src/test/loop/loopGroupChatPanel.test.ts`、`src/test/webview/chatMarkdown.test.ts`。
 
 ## 2026-12-07 Loop+ 并行验收标签首条提示
 

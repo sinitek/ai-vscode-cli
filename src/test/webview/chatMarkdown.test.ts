@@ -13,7 +13,7 @@ const { buildLoopGroupChatPanelHtml } = require("../../webview/loopGroupChatPane
 const { neutralizeInlineScriptEndTags } = require("../../webview/viewContentHtml") as typeof import("../../webview/viewContentHtml");
 const { getMarkdownStyles, MARKDOWN_STYLES } = require("../../webview/viewContentStyles/markdown") as typeof import("../../webview/viewContentStyles/markdown");
 
-function loadRenderer(): (content: string) => string {
+function loadRenderer(): (content: string, options?: { collapseJsonTree?: boolean }) => string {
   const source = `${getMarkedScript()}
     function escapeHtml(value) {
       return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -45,6 +45,38 @@ test("shared renderer formats Markdown, code, SVG and JSON with the bundled pars
   assert.doesNotMatch(render('<script>alert("不执行")</script>'), /<script>/u);
   assert.doesNotMatch(render('![图片](javascript:alert(1))'), /<img/u);
   assert.match(render("```svg\n非 SVG 内容\n```"), /language-svg/u);
+});
+
+test("collapses only decision JSON trees to their root object row", () => {
+  const render = loadRenderer();
+  const json = '{"status":"dispatch","subtasks":[{"id":"a"}]}';
+  assert.match(render(json, { collapseJsonTree: true }), /class="json-tree-host" data-json-tree-open="0"/u);
+  assert.match(render(json), /class="json-tree-host" data-json-tree-open="2"/u);
+
+  const mountedDepths: number[] = [];
+  function JSONFormatterStub(this: { render: () => object }, _value: unknown, openDepth: number) {
+    mountedDepths.push(openDepth);
+    this.render = () => ({ nodeType: 1 });
+  }
+  const mountSource = `${CHAT_MARKDOWN_SCRIPT}\nmountJsonTreeHosts;`;
+  const mountJsonTreeHosts = vm.runInNewContext(mountSource, {
+    TextEncoder,
+    JSONFormatter: JSONFormatterStub,
+    document: { createElement: () => ({}) },
+  }) as (root: unknown) => void;
+  const mountHost = (openDepth: "0" | "2") => {
+    const attributes = new Map<string, string>([["data-json-tree-open", openDepth]]);
+    return {
+      getAttribute: (name: string) => attributes.get(name) ?? null,
+      setAttribute: (name: string, value: string) => attributes.set(name, value),
+      querySelector: () => ({ textContent: json }),
+      querySelectorAll: () => [],
+      style: { setProperty: () => undefined },
+      appendChild: () => undefined,
+    };
+  };
+  mountJsonTreeHosts({ querySelectorAll: () => [mountHost("0"), mountHost("2")] });
+  assert.deepEqual(mountedDepths, [0, 2]);
 });
 
 test("self-closing SVG animation tags with a following end tag still render as images", () => {

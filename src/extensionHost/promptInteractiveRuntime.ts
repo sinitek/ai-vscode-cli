@@ -384,8 +384,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       tabId,
     });
 
-    const userMessageId = input.preloadedUserMessageId ?? createMessageId();
-    const userCreatedAt = Date.now();
+    let userMessageId = input.preloadedUserMessageId ?? createMessageId();
+    let userCreatedAt = Date.now();
     input.loopPlusMainAdmission?.onRunOpened();
     const runId = createMessageId();
     const startedAt = Date.now();
@@ -404,6 +404,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let didLogInteractiveIo = false;
     let didLogInteractiveStart = false;
     let stopCurrentTurn: (() => void) | null = null;
+    let promptAppenderEntry: InteractiveTabRun | undefined;
     let hiddenRetryCount = 0;
     let observedCodexFinalAnswer = false;
     let observedCodexPrimaryTurnCompleted = false;
@@ -1240,6 +1241,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         stop: stopFn,
         messageTarget,
         stopped: false,
+        interactiveMode,
+        appendPromptReady: false,
         taskRole: input.taskRole,
         loopTaskId: input.loopTaskId,
         loopRound: input.loopRound,
@@ -1536,6 +1539,48 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           isCurrentRunActive,
           setStopCurrentTurn: (stop) => {
             stopCurrentTurn = stop;
+          },
+          setPromptAppender: (append) => {
+            if (!append) {
+              if (promptAppenderEntry) {
+                promptAppenderEntry.appendPrompt = undefined;
+                promptAppenderEntry.appendPromptReady = false;
+              }
+              promptAppenderEntry = undefined;
+              sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
+              return;
+            }
+            const entry = interactiveRunsByTabId.get(tabId);
+            if (!entry || entry.runId !== runId) return;
+            promptAppenderEntry = entry;
+            entry.appendPromptReady = false;
+            // 工作区模式是下一次发送的选择；活动运行的身份由本次请求决定。
+            entry.appendPrompt = cli === "codex" && !input.taskRole && !input.loopTaskId && !input.loopAsk
+              ? async (addition, messageId) => {
+                if (!isCurrentRunActive() || entry.terminal) throw new Error("当前任务已结束，补充指令未发送。");
+                await append(addition.modelPrompt || addition.displayPrompt, addition.imagePaths ?? [], () => {
+                  const currentTab = getConversationTabById(tabId);
+                  const currentRun = interactiveRunsByTabId.get(tabId);
+                  if (deps.getWorkspaceKey?.() !== preparingWorkspace || currentTab !== preparingTab
+                    || currentTab?.cli !== cli || currentTab.sessionId !== uiSessionId
+                    || (currentRun && currentRun.runId !== runId)) {
+                    throw new Error("Codex 已接收追加，但工作区或会话已变化；请核对原会话，勿重复追加。");
+                  }
+                  userMessageId = messageId;
+                  userCreatedAt = Date.now();
+                  observedCodexFinalAnswer = false;
+                  observedFinalAssistantMessage = null;
+                  appendMessageForTab(buildUserChatMessage({ ...addition, executionModel, executionProfile }, userCreatedAt, messageId));
+                  flushPersistForInteractiveRun();
+                });
+              } : undefined;
+            sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
+          },
+          setPromptAppenderReady: (ready) => {
+            if (!promptAppenderEntry || interactiveRunsByTabId.get(tabId) !== promptAppenderEntry
+              || !isCurrentRunActive() || promptAppenderEntry.terminal) return;
+            promptAppenderEntry.appendPromptReady = ready && Boolean(promptAppenderEntry.appendPrompt);
+            sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: promptAppenderEntry.appendPromptReady });
           },
           updateProcessTitle,
           updateSubagentProgress: (update) => {

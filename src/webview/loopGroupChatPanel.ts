@@ -20,6 +20,7 @@ import { createEmptyLoopAskThread, type LoopAskThread } from "../loopAskThread";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
+import { parseCompleteJsonContainer } from "../shared/jsonContainer";
 import {
   buildLoopGroupChatAcceptanceAnchors,
   getLoopGroupChatAcceptanceSummary,
@@ -943,7 +944,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
               const links = Array.from(element.querySelectorAll(".communication-file-link"));
               const source = element.getAttribute("data-markdown-source") || "";
               chatMarkdownSources.set(element, source);
-              element.innerHTML = renderMarkdown(source);
+              const decisionJson = typeof element.closest === "function"
+                && element.closest("article.message.decision-json") !== null;
+              element.innerHTML = renderMarkdown(source, { collapseJsonTree: decisionJson });
               element.removeAttribute("data-markdown-source");
               links.forEach((link) => {
                 const filePath = link.getAttribute("data-file-path");
@@ -2780,6 +2783,13 @@ function renderSegment(
   completedSubtaskTitle?: string,
   subtaskDisclosureId?: string,
 ): string {
+  const isDecisionSegment = segment.kind === "section"
+    ? segment.heading === "主任务决策"
+    : segment.kind === "main-turn" && isMainDecisionHeading(segment.heading);
+  const decision = isDecisionSegment
+    ? parseDecisionObject(segment.body)
+    : null;
+  const decisionSummary = decision ? summarizeDecision(decision) : [];
   const parallelReviewedResult = isLoopPlus && segment.kind === "main-turn" && segment.heading === "验收结果"
     && isParallelReviewAcceptanceResult(segment.body, parallelReviewedEventIds);
   const parallelReviewDecision = isLoopPlus && segment.kind === "main-turn"
@@ -2804,7 +2814,9 @@ function renderSegment(
   const anchorAttributes = acceptanceAnchor ? ` id="${escapeAttribute(acceptanceAnchor)}" tabindex="-1"` : "";
   const messageBody = acceptanceResult
     ? renderAcceptanceFeedbackBody(segment.body, strings, acceptanceEntryAnchors, acceptanceAnchor, disclosureIndex, acceptanceTitlesByAnchor)
-    : renderMessageBody(segment.body, strings);
+    : decision
+      ? `${renderDecisionSummary(decisionSummary)}${renderMessageBody(segment.body, strings)}`
+      : renderMessageBody(segment.body, strings);
   const disclosureAttributes = subtaskDisclosureId
     ? ` id="${escapeAttribute(subtaskDisclosureId)}" data-subtask-disclosure="${escapeAttribute(subtaskDisclosureId)}"`
     : "";
@@ -2821,7 +2833,7 @@ function renderSegment(
     ${renderDisclosureCollapseButton()}
   </details>`
       : messageBody;
-  return `<article class="message ${escapeAttribute(segment.kind)} ${layoutClass}${acceptanceResult ? " acceptance-result" : ""}${acceptanceAnchor ? " acceptance-anchor" : ""}"${anchorAttributes}>
+  return `<article class="message ${escapeAttribute(segment.kind)} ${layoutClass}${decision ? " decision-json" : ""}${acceptanceResult ? " acceptance-result" : ""}${acceptanceAnchor ? " acceptance-anchor" : ""}"${anchorAttributes}>
     ${avatar}
     <section class="bubble">
       <header class="bubble-header">
@@ -2831,6 +2843,56 @@ function renderSegment(
       ${body}
     </section>
   </article>`;
+}
+
+function isMainDecisionHeading(heading: string): boolean {
+  return heading === "主任务决策" || /^主任务发言[:：]/u.test(heading);
+}
+
+function parseDecisionObject(body: string): Record<string, unknown> | null {
+  const value = parseCompleteJsonContainer(body);
+  return value && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function summarizeDecision(decision: Record<string, unknown>): string[] {
+  const summary: string[] = [];
+  const addCount = (label: string, count: number): void => {
+    if (Number.isSafeInteger(count) && count > 0) summary.push(`${label} ${count}`);
+  };
+  const countArray = (value: unknown): number => Array.isArray(value) ? value.length : 0;
+
+  addCount("子任务派发", countArray(decision.subtasks) || (isRecord(decision.subtask) ? 1 : 0));
+
+  if (decision.status === "parallel_review" || decision.parallelReview === true) {
+    const eventCount = countArray(decision.reviewEventIds)
+      || (typeof decision.reviewEventId === "string" && decision.reviewEventId.trim() ? 1 : 0);
+    addCount("并行验收", eventCount);
+  }
+
+  addCount("验收回执", countArray(decision.reviews));
+  addCount("子任务返工", countArray(decision.repairSubtaskIds));
+  addCount("报告确认", countArray(decision.reportEventIds));
+
+  const controls = Array.isArray(decision.controls) ? decision.controls : [];
+  addCount("关闭子任务", controls.filter((control) => isRecord(control) && control.action === "close").length);
+  addCount("重派子任务", controls.filter((control) => isRecord(control) && control.action === "reprompt").length);
+
+  const blockedActions = Array.isArray(decision.blockedSubtaskActions) ? decision.blockedSubtaskActions : [];
+  addCount("续接阻塞任务", blockedActions.filter((action) => isRecord(action) && action.action === "continue").length);
+  addCount("确认阻塞任务完成", blockedActions.filter((action) => isRecord(action) && action.action === "complete").length);
+  addCount("跳过阻塞任务", blockedActions.filter((action) => isRecord(action) && action.action === "skip").length);
+
+  return summary;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function renderDecisionSummary(summary: readonly string[]): string {
+  return summary.length
+    ? `<div class="decision-json-summary" role="group" aria-label="决策统计">${summary.map((item) => `<span>${escapeHtml(item)}</span>`).join("")}</div>`
+    : "";
 }
 
 function renderDisclosureCollapseButton(): string {

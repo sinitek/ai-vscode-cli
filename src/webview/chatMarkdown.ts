@@ -37,16 +37,16 @@ export const CHAT_MARKDOWN_SCRIPT = `
           .replace(new RegExp(String.fromCharCode(8233), "g"), "\\\\u2029");
       }
 
-      function renderJsonTreeHost(value) {
-        return '<div class="json-tree-host"><script type="application/json" class="json-tree-source">' +
+      function renderJsonTreeHost(value, collapseJsonTree) {
+        return '<div class="json-tree-host" data-json-tree-open="' + (collapseJsonTree ? '0' : '2') + '"><script type="application/json" class="json-tree-source">' +
           serializeJsonTreeSource(value) +
           "</script></div>";
       }
 
-      function createJsonTreeElement(value) {
+      function createJsonTreeElement(value, openDepth) {
         if (typeof JSONFormatter === "function" && typeof document !== "undefined" && document.createElement) {
           try {
-            const formatter = new JSONFormatter(value, 2, {
+            const formatter = new JSONFormatter(value, openDepth, {
               hoverPreviewEnabled: false,
               hoverPreviewArrayCount: 100,
               hoverPreviewFieldCount: 5,
@@ -65,7 +65,14 @@ export const CHAT_MARKDOWN_SCRIPT = `
         const fallback = document.createElement("pre");
         fallback.className = "json-tree-fallback";
         fallback.textContent = JSON.stringify(value, null, 2);
-        return fallback;
+        if (openDepth !== 0) return fallback;
+        const disclosure = document.createElement("details");
+        disclosure.className = "json-tree-fallback-disclosure";
+        const summary = document.createElement("summary");
+        summary.textContent = "object";
+        disclosure.appendChild(summary);
+        disclosure.appendChild(fallback);
+        return disclosure;
       }
 
       function mountJsonTreeHosts(root) {
@@ -94,7 +101,8 @@ export const CHAT_MARKDOWN_SCRIPT = `
           if (host.style && typeof host.style.setProperty === "function") {
             host.style.setProperty("--json-tree-empty-object-label", JSON.stringify(typeof t === "function" ? t("jsonTreeEmptyObject") : "无属性"));
           }
-          const rendered = createJsonTreeElement(value);
+          const openDepth = host.getAttribute("data-json-tree-open") === "0" ? 0 : 2;
+          const rendered = createJsonTreeElement(value, openDepth);
           if (rendered && typeof host.appendChild === "function") {
             host.appendChild(rendered);
           }
@@ -172,13 +180,13 @@ export const CHAT_MARKDOWN_SCRIPT = `
         });
       }
 
-      function renderMarkdown(content) {
+      function renderMarkdown(content, options) {
         if (!content) {
           return "";
         }
         const jsonValue = parseCompleteJsonContainer(content);
         if (jsonValue) {
-          return renderJsonTreeHost(jsonValue);
+          return renderJsonTreeHost(jsonValue, Boolean(options && options.collapseJsonTree));
         }
         const trimmed = String(content).trim();
         const fence = String.fromCharCode(96).repeat(3);

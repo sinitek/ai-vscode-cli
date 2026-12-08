@@ -853,6 +853,26 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         return !getLoopMetaForTabSummary(targetTab) && mode !== "loop" && mode !== "loop_plus";
       }
 
+      function canAppendPrompt(payload, tabId) {
+        const targetTabId = tabId || getActiveConversationTabId();
+        const tab = getConversationTabSummary(targetTabId);
+        const runtime = getConversationRuntimeState(targetTabId, { create: false });
+        return Boolean(tab && tab.cli === "codex" && !tab.loopReview && tab.sessionId
+          && canQueuePrompt(payload, targetTabId) && isTabRunning(targetTabId)
+          && getTabRunStartedAt(targetTabId) > 0 && runtime && !runtime.promptSubmission
+          && !runtime.promptAppendRequest && runtime.activeRunActivity !== "contextCompaction"
+          && runtime.promptAppendAvailable === true);
+      }
+
+      function applyPromptAppendAvailability(data) {
+        const tabId = typeof data.tabId === "string" ? data.tabId : null;
+        const runtime = getConversationRuntimeState(tabId, { create: false });
+        if (!tabId || !runtime || typeof data.startedAt !== "number"
+          || getTabRunStartedAt(tabId) !== data.startedAt) return;
+        runtime.promptAppendAvailable = data.available === true;
+        if (isRuntimeStateForActiveTab(tabId)) syncRunConflictOverlay();
+      }
+
       function queuePromptForLater(payload) {
         if (!canQueuePrompt(payload)) {
           showToast(t("toastLoopQueueUnsupported"));

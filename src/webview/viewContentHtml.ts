@@ -931,10 +931,12 @@ ${renderChatModal({
         contentHtml: `<div class="run-conflict-body">
             <div>${i18n.runConflictBody}</div>
             <div class="run-conflict-desc">${i18n.runConflictDesc}</div>
+            <div id="runConflictAppendDesc" class="run-conflict-desc" hidden>${i18n.runConflictAppendDesc}</div>
             <div id="runConflictPrompt" class="run-conflict-preview"></div>
           </div>`,
         actionsHtml: `<div class="modal-actions run-conflict-actions">
             <button id="queuePrompt" class="secondary action-button">${i18n.runConflictQueueButton}</button>
+            <button id="appendPrompt" class="secondary action-button" hidden aria-describedby="runConflictAppendDesc">${i18n.runConflictAppendButton}</button>
             <button id="pauseAndSend" class="action-button">${i18n.runConflictPauseButton}</button>
           </div>`,
       })}

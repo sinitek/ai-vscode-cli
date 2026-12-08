@@ -779,6 +779,35 @@
   ],
   "rules": [
     {
+      "id": "plugin.rule.codex_active_turn_steer",
+      "name": "Codex 普通对话原回合不中断追加",
+      "description": "普通 Vibe 的 Codex 运行冲突弹窗可不中断追加。宿主按 Tab、session、startedAt、当前 appender 及活动 turn 就绪状态核对原运行，经同一连接的 turn/steer 与 expectedTurnId 并入活动回合，保留线程写入归属、模型与配置。按钮默认禁用，仅原生 turn 确认后启用；准备、自动重试和 attempt 收尾撤销可用状态，旧运行通知不得启用新运行。普通对话按本次请求身份判断，不以工作区模式选择代替当前运行身份。仅原生确认后保存独立用户消息和执行快照，失败保留输入，不自动停止、转队列、另开会话或重发。Loop/Loop+、子任务、reviewer、压缩及已收尾回合不开放；attempt 收尾清除 appender。",
+      "status": "active",
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.cli_session",
+        "plugin.local_cli",
+        "plugin.extension_host"
+      ],
+      "source_refs": [
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Codex 不中断追加（2026-12-08）"
+        },
+        {
+          "path": ".ch/docs/references/cli-runtime-reference.md",
+          "anchor": "Codex 活动回合不中断追加"
+        },
+        {
+          "path": "src/extensionHost/promptAppend.ts"
+        },
+        {
+          "path": "src/interactive/codexRunnerCore.ts",
+          "anchor": "steer"
+        }
+      ]
+    },
+    {
       "id": "plugin.rule.prompt_rule_index",
       "name": "插件按任务角色和冻结状态提供规则索引",
       "description": "Vibe、经典 Loop 和 Loop+从加载的插件安装根使用有版本的规则清单。宿主给出角色、当轮硬约束、必读和条件条目，模型按任务证据补读。支持受限环境内联、整版回退及普通执行单次补发，Loop+ 的冻结动作、验收、调度仍由原契约核验。",

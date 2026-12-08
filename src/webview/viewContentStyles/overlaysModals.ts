@@ -366,6 +366,9 @@ ${ACCEPTANCE_PLAN_DIALOG_STYLES}
         gap: 8px;
         flex-wrap: wrap;
       }
+      .run-conflict-actions [hidden] {
+        display: none;
+      }
 
       .add-model-modal {
         width: 400px;

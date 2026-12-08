@@ -2,6 +2,9 @@
 export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEventListener("message", (event) => {
         try {
           const data = event.data;
+          if (data.type === "promptAppendResult") {
+            applyPromptAppendResult(data);
+          }
           if (data.type === "promptPauseReady") {
             const runtimeState = getConversationRuntimeState(data.tabId, { create: false });
             if (runtimeState && runtimeState.promptSubmission && runtimeState.promptSubmission.requestId === data.requestId) {
@@ -194,6 +197,9 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           if (data.type === "runningConversationTabsReconciled") {
             applyConversationTabRunningFlows(data.tabs, data.requestedAt);
           }
+          if (data.type === "promptAppendAvailability") {
+            applyPromptAppendAvailability(data);
+          }
           if (data.type === "runStatus") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;
             const targetTabId = eventTabId || getActiveConversationTabId();
@@ -205,6 +211,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             const shouldHandleActiveTabEvent = shouldHandleTabScopedEvent(data);
             let queuePausedNotice = "";
             if (data.status === "start") {
+              if (runtimeState) runtimeState.promptAppendAvailable = false;
               if (runtimeState && runtimeState.promptSubmission) {
                 runtimeState.promptSubmission.started = true;
               }
@@ -232,6 +239,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               }
               resetTaskListForRunStart(targetTabId);
             } else {
+              if (runtimeState) runtimeState.promptAppendAvailable = false;
               settlePromptSubmission(targetTabId, null, true);
               if (data.status === "error") {
                 setTabErrored(targetTabId, true, "run-error", { content: data.message });
