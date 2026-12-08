@@ -190,6 +190,61 @@ for (const invalid of [null, {}, { file: "relative", sources: [] }, { file: "/or
   });
 }
 
+test("unpublished catalog is rebuilt from a complete validated contribution while retaining owned tombstones", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "identity-rebuild-"));
+  const child = spawnSync(process.execPath, ["-e", `
+    const assert=require('node:assert/strict'),fs=require('fs'),path=require('path');
+    const catalog=require(${JSON.stringify(require.resolve("../../loopTaskIdentityCatalog"))});
+    const base=path.join(process.env.HOME,'.sinitek_cli','loop-task-identities');fs.mkdirSync(base,{recursive:true});
+    const root=path.join(process.env.HOME,'retired'),ownedFile=path.join(root,'old.json'),ordinary=path.join(process.env.HOME,'loop-tasks.json');fs.mkdirSync(root);
+    const file=path.join(base,'catalog.json');
+    fs.writeFileSync(file,JSON.stringify({version:1,ready:false,roots:[root],owned:{removed:ownedFile},files:{[ownedFile]:['removed'],[ordinary]:['old']}}));
+    let loads=0;
+    assert.equal(catalog.recoverLoopTaskIdentityCatalog(roots=>{loads++;assert.deepEqual(roots,[root]);return new Map([[ownedFile,[{id:'live'}]],[ordinary,[{id:'current'}]]])}),true);
+    assert.equal(loads,1);
+    assert.deepEqual(catalog.locateLoopTaskIdentity('removed'),{available:true,files:[ownedFile]});
+    assert.deepEqual(catalog.locateLoopTaskIdentity('live'),{available:true,files:[ownedFile]});
+    assert.deepEqual(catalog.locateLoopTaskIdentity('current'),{available:true,files:[ordinary]});
+    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).ready,true);
+    const invalid={version:1,ready:false,roots:[root],owned:{removed:ownedFile},files:{[ownedFile]:['removed']}};
+    fs.writeFileSync(file,JSON.stringify(invalid));
+    assert.throws(()=>catalog.recoverLoopTaskIdentityCatalog(()=>new Map([[ordinary,[{id:'duplicate'}]],[ownedFile,[{id:'duplicate'}]]])));
+    assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).ready,false,'failed rebuild remains closed');
+    fs.writeFileSync(path.join(base,'transaction.lock'),'unknown');
+    assert.throws(()=>catalog.recoverLoopTaskIdentityCatalog(()=>assert.fail('live lock forbids scanning')));
+  `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+  try { assert.equal(child.status, 0, child.stdout + child.stderr); }
+  finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("journaled task write crash chooses old or proposed identity contribution from durable bytes", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "identity-write-journal-"));
+  const child = spawnSync(process.execPath, ["-e", `
+    const assert=require('node:assert/strict'),fs=require('fs'),path=require('path'),crypto=require('crypto');
+    const catalog=require(${JSON.stringify(require.resolve("../../loopTaskIdentityCatalog"))});
+    const dir=path.join(process.env.HOME,'.sinitek_cli','loop-task-identities'),root=path.join(process.env.HOME,'owned'),taskFile=path.join(root,'tasks.json');fs.mkdirSync(root,{recursive:true});
+    const file=path.join(dir,'catalog.json'),next=[{id:'after'}],bytes=JSON.stringify(next),hash=crypto.createHash('sha256').update(bytes).digest('hex');
+    const rename=fs.renameSync;let armed=false,stopped=false;
+    catalog.initializeLoopTaskLockRecovery('fixture-machine');
+    catalog.initializeLoopTaskIdentityCatalog(root,()=>new Map([[taskFile,[{id:'before'}]]]));armed=true;
+    fs.renameSync=(from,to)=>{if(armed&&String(to)===file&&!stopped){const snapshot=JSON.parse(fs.readFileSync(from,'utf8'));if(snapshot.ready){stopped=true;process.exit(0)}}return rename(from,to)};
+    catalog.commitLoopTaskIdentities(new Map([[taskFile,next]]),()=>{fs.writeFileSync(taskFile,bytes);return true},root,{atomicWrite:true,hashes:{[taskFile]:hash}});
+  `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+  try {
+    assert.equal(child.status, 0, child.stdout + child.stderr);
+    const retry = spawnSync(process.execPath, ["-e", `
+      const assert=require('node:assert/strict'),fs=require('fs'),path=require('path');
+      const c=require(${JSON.stringify(require.resolve("../../loopTaskIdentityCatalog"))});
+      c.initializeLoopTaskLockRecovery('fixture-machine');
+      const root=path.join(process.env.HOME,'owned'),file=path.join(root,'tasks.json');
+      assert.equal(c.recoverLoopTaskIdentityCatalog(()=>new Map([[file,JSON.parse(fs.readFileSync(file,'utf8'))]])),true);
+      assert.deepEqual(c.locateLoopTaskIdentity('after'),{available:true,files:[file]});
+      assert.deepEqual(c.locateLoopTaskIdentity('before'),{available:true,files:[file]},'previously owned IDs remain reserved after a committed write');
+    `], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf8" });
+    assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test("ordinary retention and known-source readers refuse damaged, unpublished and owned identities under one gate", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "identity-retention-"));
   const child = spawnSync(process.execPath, ["-e", `

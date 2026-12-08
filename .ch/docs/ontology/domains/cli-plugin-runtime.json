@@ -7780,7 +7780,7 @@
     {
       "id": "plugin.rule.loop_store_confirmed_contributions",
       "name": "任务存储确认后发布贡献并保留迁移目标权威",
-      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁或目录不可用时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容。保留未知身份拒绝、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程/崩溃、冷恢复或全部平台已通过。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。",
+      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁或目录不可用时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容。保留未知身份拒绝、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程的所有场景或全部平台已通过；冷恢复仅由隔离故障注入回归覆盖。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。 身份目录停在 ready=false 时，启动在同一跨宿主锁内严格扫描当前、旧版和已登记受控任务存储，完整校验后重建贡献并保留受控历史身份及 ordinaryMoves。事务预先保存新 catalog 与任务文件摘要；重启按摘要选择已提交的新目录，或仅在旧贡献完整匹配时恢复旧目录。损坏、重复 ID、未知文件或来源不可读保持拒绝。经典 Loop 和 Loop+ 共用恢复入口。宿主执行权使用排他文件创建，不依赖文件系统硬链接。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -7803,6 +7803,17 @@
         },
         {
           "path": "src/test/loop/loopTaskStore.test.ts"
+        },
+        {
+          "path": "src/loopTaskStore.ts",
+          "anchor": "recoverLoopTaskStoreIdentityCatalog"
+        },
+        {
+          "path": "src/loopTaskIdentityCatalog.ts",
+          "anchor": "recoverLoopTaskIdentityCatalog"
+        },
+        {
+          "path": "src/test/loop/loopTaskIdentityLockRecovery.test.ts"
         }
       ]
     },

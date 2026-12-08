@@ -1,9 +1,9 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { writeFileAtomicallySync } from "./shared/atomicWrite";
-import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
+import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, recoverLoopTaskIdentityCatalog, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
 import {
   CLI_LIST,
@@ -381,6 +381,35 @@ export function listLoopTaskStoreFilesStrict(): string[] {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   }
   return [...files];
+}
+
+export function recoverLoopTaskStoreIdentityCatalog(): boolean {
+  return recoverLoopTaskIdentityCatalog(roots => {
+    const files = new Set(listLoopTaskStoreFilesStrict());
+    const visit = (directory: string, allowMissing: boolean): void => {
+      let entries: fs.Dirent[];
+      try {
+        if (!fs.lstatSync(directory).isDirectory()) throw new Error("任务身份来源必须为真实目录");
+        entries = fs.readdirSync(directory, { withFileTypes: true });
+      } catch (error) {
+        if (allowMissing && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      for (const entry of entries) {
+        const file = path.join(directory, entry.name);
+        if (entry.isDirectory()) visit(file, false);
+        else if (entry.isFile() && entry.name.endsWith(".json") && !entry.name.startsWith(".department-")) files.add(file);
+        else if (!(entry.isFile() && entry.name.startsWith(".department-"))) throw new Error("任务身份来源包含未知文件");
+      }
+    };
+    for (const root of roots) visit(root, true);
+    const stores = new Map<string, readonly LoopTaskRecord[]>();
+    for (const file of files) {
+      if (!fs.lstatSync(file).isFile()) throw new Error("任务身份来源必须为真实文件");
+      stores.set(file, parseLoopTaskStoreBytes(file, fs.readFileSync(file, "utf8"), true, true).tasks);
+    }
+    return stores;
+  });
 }
 
 export function buildLoopSessionIdsByCli(
@@ -1490,6 +1519,7 @@ function commitLoopTaskStore(filePath: string, store: LoopTaskStore,
       return true;
     }, undefined, {
       atomicWrite: true, move, updateSource,
+      hashes: { [path.resolve(filePath)]: createHash("sha256").update(serialized).digest("hex") },
       onLockContention: () => {
         if (updateSource) throw new OrdinaryUpdateIdentityLockBusy(stage);
         reason = "identity-lock-contended";

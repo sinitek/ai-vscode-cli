@@ -16,6 +16,24 @@ function runLoggerScenario(scriptBody: string): { home: string; status: number |
   return { home, status: result.status, stderr: result.stderr };
 }
 
+test("append diagnostics persist without debug and exclude prompt and arbitrary fields", () => {
+  const result = runLoggerScenario(`
+    logger.setDebugLogging(false);
+    await logger.logPromptAppendDiagnostic("waiting", { sessionId: "session-1", turnId: "turn-1", eventCount: 2,
+      lastMethod: "item/completed", prompt: "PRIVATE_SENTINEL", outcome: "PRIVATE SENTINEL" });
+    await logger.logPromptAppendDiagnostic("unapproved", { sessionId: "session-2" });
+  `);
+  try {
+    assert.equal(result.status, 0, result.stderr);
+    const dir = path.join(result.home, ".sinitek_cli", "logs");
+    const text = fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), "utf8");
+    assert.match(text, /"stage":"waiting"/);
+    assert.match(text, /"sessionId":"session-1"/);
+    assert.match(text, /"lastMethod":"item\/completed"/);
+    assert.doesNotMatch(text, /PRIVATE|session-2|"prompt"/);
+  } finally { fs.rmSync(result.home, { recursive: true, force: true }); }
+});
+
 test("debug logging defaults on and includes task and performance diagnostics", () => {
   const result = runLoggerScenario(`
     await logger.logInfo("loop-plus-dispatched", { taskId: "task-1" });

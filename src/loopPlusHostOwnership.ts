@@ -46,8 +46,11 @@ export function createLoopPlusHostOwnership(directory: string, onChange?: (taskI
           if (!recoverExitedLoopTaskLock(name)) return false;
           recovered = true;
         }
-        fs.linkSync(temporary, name);
+        // Exclusive creation works on Windows volumes that reject hard links. The
+        // complete marker remains private until both compatibility names are held.
+        const claim = fs.openSync(name, "wx", 0o600);
         linked.push(name);
+        try { fs.writeFileSync(claim, marker); } finally { fs.closeSync(claim); }
       }
       owned.set(id, marker);
     } catch (error) {

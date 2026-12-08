@@ -2273,7 +2273,9 @@ for (const behavior of ["accepted", "classic", "event-driven", "unsupported", "s
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(startedTurns, ["append-turn"]);
     let commits = 0;
-    if (behavior === "timeout") Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+    const diagnostics: Array<{ stage: string; fields: Record<string, unknown> }> = [];
+    if (behavior === "accepted") t.mock.method(require("../../logger"), "logPromptAppendDiagnostic", async (stage: string, fields: Record<string, unknown>) => { diagnostics.push({ stage, fields }); });
+    if (behavior === "timeout" || behavior === "accepted") Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
     const adding = runner.steer("additional", [path.join(temp, "image.png")], () => { commits++; });
     await waitForCondition(() => methods.some(item => item.method === "turn/steer"));
     const request = methods.find(item => item.method === "turn/steer")!;
@@ -2301,6 +2303,17 @@ for (const behavior of ["accepted", "classic", "event-driven", "unsupported", "s
     const accepted = behavior === "accepted" || behavior === "classic" || behavior === "event-driven";
     if (accepted) await adding;
     else if (behavior !== "timeout") await assert.rejects(adding, behavior === "unsupported" ? /版本不支持/ : behavior === "mismatch" ? /回执/ : behavior === "stopped" || behavior === "replaced" ? /原回合已结束/ : /active turn changed/);
+    if (behavior === "accepted") {
+      send({ method: "item/agentMessage/delta", params: { threadId: "append-thread", turnId: "append-turn", itemId: "partial", delta: "working", phase: "commentary" } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      t.mock.timers.tick(30_000);
+      const waiting = diagnostics.find(entry => entry.stage === "waiting");
+      assert.equal(waiting?.fields.sessionId, "append-thread");
+      assert.equal(waiting?.fields.turnId, "append-turn");
+      assert.equal(waiting?.fields.lastMethod, "item/agentMessage/delta");
+      assert.equal(waiting?.fields.eventCount, 1);
+      t.mock.timers.reset();
+    }
     assert.equal(commits, accepted ? 1 : 0);
     assert.equal(methods.filter(item => item.method === "turn/start").length, behavior === "replaced" ? 2 : 1);
     if (replacement) {

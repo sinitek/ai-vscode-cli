@@ -1494,6 +1494,7 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         const request = { type: "appendPrompt", requestId: createMessageId(), tabId, sessionId: tab.sessionId,
           startedAt: getTabRunStartedAt(tabId), prompt: payload.prompt, contextOptions: payload.contextOptions };
         runtime.promptAppendRequest = request;
+        postWebviewDebug("prompt-append-ui-submit", { requestId: request.requestId, tabId, sessionId: request.sessionId, startedAt: request.startedAt });
         syncRunConflictOverlay();
         try {
           vscode.postMessage(request);
@@ -1509,6 +1510,7 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         const runtime = getConversationRuntimeState(data.tabId, { create: false });
         const pending = runtime && runtime.promptAppendRequest;
         if (!pending || pending.requestId !== data.requestId || pending.sessionId !== data.sessionId) return;
+        postWebviewDebug("prompt-append-ui-result", { requestId: data.requestId, tabId: data.tabId, sessionId: data.sessionId, outcome: data.error ? "failed" : "accepted" });
         runtime.promptAppendRequest = null;
         if (data.error) {
           if (isRuntimeStateForActiveTab(data.tabId)) { showToast(data.error); syncRunConflictOverlay(); }

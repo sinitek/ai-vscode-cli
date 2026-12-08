@@ -1,6 +1,7 @@
 import { t } from "../i18n";
 import type { PanelMessageHandlerDeps } from "../sessionMessageHandlers";
 import type { PanelMessageHandlerRegistry } from "../sessionMessageRouter";
+import { logPromptAppendDiagnostic } from "../logger";
 
 type PromptPanelMessageDeps = Pick<
   PanelMessageHandlerDeps,
@@ -34,6 +35,8 @@ export function createPromptPanelMessageHandlers(
       } catch (failure) {
         error = failure instanceof Error ? failure.message : String(failure);
       }
+      void logPromptAppendDiagnostic("result", { requestId: message.requestId, tabId: message.tabId,
+        sessionId: message.sessionId, outcome: error ? "failed" : "accepted" }).catch(() => undefined);
       deps.postWebviewMessage({ type: "promptAppendResult", requestId: message.requestId, tabId: message.tabId,
         sessionId: message.sessionId, prompt: message.prompt, ...(error ? { error } : {}) });
       if (!error) deps.recordPromptHistory(message.prompt.trim(), "codex");

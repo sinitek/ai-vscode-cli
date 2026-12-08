@@ -67,6 +67,24 @@ test("不同任务可以并行领取，同任务与两种已部署的锁格式�
   assert.deepEqual(fs.readdirSync(fixture), []);
 });
 
+test("执行权标记使用 Windows 文件系统支持的排他创建", context => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-owner-no-hardlinks-"));
+  context.after(() => { configureLoopTaskLockHost(undefined); fs.rmSync(fixture, { recursive: true, force: true }); });
+  configureLoopTaskLockHost("fixture-machine");
+  const link = context.mock.method(fs, "linkSync", () => { throw Object.assign(new Error("hard links are disabled"), { code: "EPERM" }); });
+  const owner = createLoopPlusHostOwnership(fixture);
+  try {
+    assert.equal(owner.acquire("windows-volume"), true);
+    assert.equal(owner.hasForeignClaim("windows-volume"), false);
+    assert.equal(owner.acquire("windows-volume"), true);
+    owner.release("windows-volume");
+    assert.equal(owner.hasForeignClaim("windows-volume"), false);
+  } finally {
+    owner.dispose();
+    link.mock.restore();
+  }
+});
+
 test("持锁进程崩溃，多个宿主只回收一次，已提交任务能继续读取", async (context) => {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "group-chat-lock-"));
   context.after(() => fs.rmSync(fixture, { recursive: true, force: true }));

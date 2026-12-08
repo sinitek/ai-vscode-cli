@@ -34,6 +34,7 @@ function harness() {
     normalizePromptPayload: (payload: any) => payload,
     elements: { promptInput: { value: "保留草稿" }, runConflictOverlay: { classList: { toggle: () => undefined } }, queuePrompt: { disabled: false, title: "" } },
     updateRunWait: () => undefined, showToast: () => undefined, t: (key: string) => key,
+    postWebviewDebug: () => undefined,
     isRuntimeStateForActiveTab: (id: string) => id === "active", isConversationTabBusy: () => false,
     isTabRunning: () => true, getTabRunStartedAt: () => 123, createMessageId: () => "append-request",
     resetTaskListState: () => undefined, ensureRuntimeTaskList: () => ({}), ensureRuntimeStateMessages: () => [],

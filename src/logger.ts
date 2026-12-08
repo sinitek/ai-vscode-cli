@@ -85,6 +85,19 @@ export async function logEssential(message: string, data?: unknown): Promise<voi
   await logInfo(message, data);
 }
 
+/** Append diagnostics deliberately exclude prompt text, paths and server error messages. */
+export async function logPromptAppendDiagnostic(stage: string, data: Record<string, unknown>): Promise<void> {
+  const stages = new Set(["ui-submit", "ui-result", "received", "prepared", "native-sending", "native-accepted", "native-failed", "saved", "result", "waiting", "settled"]);
+  if (!stages.has(stage)) return;
+  const fields: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (["requestId", "tabId", "sessionId", "runId", "turnId", "lastMethod", "outcome"].includes(key)
+      && typeof value === "string" && value.length <= 256 && /^[\w.\/:#-]+$/.test(value)) fields[key] = value;
+    if (["startedAt", "elapsedMs", "idleMs", "eventCount"].includes(key) && typeof value === "number" && Number.isFinite(value)) fields[key] = value;
+  }
+  await appendLog("INFO", "prompt-append-diagnostic", { stage, ...fields }, true);
+}
+
 /** CloneReviewDiagnostics constructs these bounded, redacted fields at the source. */
 export const logLoopPlusCloneReviewDiagnostic: ReviewDiagnosticSink = (event, fields) => appendLog("INFO", event, fields, true);
 

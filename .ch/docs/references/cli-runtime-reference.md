@@ -10,6 +10,8 @@ Webview 的 `appendPrompt` 请求携带 Tab、session 和当前运行 `startedAt
 
 成功确认后保存独立用户消息和执行快照，最终答复判断以最新追加用户消息为锚点；等待追加回执时，原有最终答复兜底定时器不触发停止。`codex queue --thread <THREAD> --message <TEXT>` 是 0.174.0 帮助中另外提供的 CLI 队列命令，本功能没有调用它，也不依赖它连接 daemon 的行为。2026-12-08 在隔离 CODEX_HOME / 临时工作区用真实 Codex 0.174.0 验证 `turn/steer`：工具等待期间追加，工具 exit 0，同一回合 `completed`，最终回复包含追加标识。
 
+排查追加停滞时，通用日志中的 `prompt-append-diagnostic` 以 requestId、tabId、sessionId 和 turnId 关联界面提交与回执、宿主准备、原生发送和确认、消息保存及最终结果。原生确认后若回合仍在执行，满 30 秒记录一条等待快照，包含已收到的事件数、最近事件类型及空闲时长；结束或停止时记录收口快照。这些诊断在关闭调试日志时也写入，不包含提示词、图片路径或服务器错误正文；`waiting` 本身不判断回合已经卡住。旧版日志没有上述记录，无法据此重建当时的原生回执及后续事件。
+
 定向回归：构建后运行 `node --test dist/test/extensionHost/promptAppend.test.js dist/test/extensionHost/promptInteractiveRuntime.test.js dist/test/interactive/codexRunnerLifecycle.test.js dist/test/webview/promptQueuePolicy.test.js`。原有普通发送和队列回归沿用 session、Loop prompt queue 和 Webview runtime 测试。
 
 ### 原经典 Loop / Loop+ 主回合端口

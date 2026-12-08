@@ -1,6 +1,7 @@
 import type { PanelMessage, PromptContextOptions } from "../webview/types";
 import type { InteractiveTabRun } from "./promptExecutionShared";
 import type { ConversationTabRecord } from "../sessionTabs";
+import { logPromptAppendDiagnostic } from "../logger";
 
 export type AppendPromptMessage = Extract<PanelMessage, { type: "appendPrompt" }>;
 
@@ -13,6 +14,8 @@ type PromptAppendDeps = {
 
 export async function appendPromptToRunningTab(message: AppendPromptMessage, deps: PromptAppendDeps): Promise<void> {
   const run = deps.runs.get(message.tabId);
+  const diagnostic = { requestId: message.requestId, tabId: message.tabId, sessionId: message.sessionId, runId: run?.runId, startedAt: message.startedAt };
+  void logPromptAppendDiagnostic("received", diagnostic).catch(() => undefined);
   const append = run?.appendPrompt;
   const checkCurrent = (): void => {
     const tab = deps.getTab(message.tabId);
@@ -32,6 +35,7 @@ export async function appendPromptToRunningTab(message: AppendPromptMessage, dep
   const context = deps.buildContext(prompt, message.contextOptions);
   const imagePaths = await deps.resolveImages(prompt);
   checkCurrent();
+  void logPromptAppendDiagnostic("prepared", diagnostic).catch(() => undefined);
   await append!({ displayPrompt: prompt, modelPrompt: context.modelPrompt, contextTags: context.contextTags,
     ...(imagePaths.length ? { imagePaths } : {}) }, message.requestId);
 }

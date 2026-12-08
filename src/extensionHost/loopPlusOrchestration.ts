@@ -1722,14 +1722,39 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       prompt: input,
       newTaskExecutionSnapshot,
     });
-    if (deps.durableWake && !deps.durableWake.acquire(task.id)) throw new Error("另一个扩展窗口已领取此 Loop+ 主任务。");
-    const runtime = buildRuntime(task, target, input, { snapshot });
-    runtime.decomposing = true;
-    runtimes.set(task.id, runtime);
-    persist(runtime, { loopPlusProgressPercent: 0 });
-    deps.appendMessage(target, "loop-plus-started", task.id);
-    deps.log?.("loop-plus-started", { taskId: task.id });
-    return runtime;
+    let claimed = false;
+    let runtime: ParentRuntime | undefined;
+    try {
+      if (deps.durableWake) {
+        if (!deps.durableWake.acquire(task.id)) throw new Error("另一个扩展窗口已领取此 Loop+ 主任务。");
+        claimed = true;
+      }
+      runtime = buildRuntime(task, target, input, { snapshot });
+      runtime.decomposing = true;
+      runtimes.set(task.id, runtime);
+      persist(runtime, { loopPlusProgressPercent: 0 });
+      deps.appendMessage(target, "loop-plus-started", task.id);
+      deps.log?.("loop-plus-started", { taskId: task.id });
+      return runtime;
+    } catch (error) {
+      if (runtime) {
+        try { releaseRuntime(runtime); }
+        catch (releaseError) {
+          deps.log?.("loop-plus-startup-release-failed", {
+            taskId: task.id, errorType: releaseError instanceof Error ? releaseError.name : "non-error",
+          });
+        }
+      }
+      else if (claimed) deps.durableWake?.release(task.id);
+      try {
+        updateTask(task.id, { status: "error", runtimeInterrupted: true, finalSummary: "Loop+ 在执行主任务前启动失败。", updatedAt: now() });
+      } catch (settleError) {
+        deps.log?.("loop-plus-startup-settlement-failed", {
+          taskId: task.id, errorType: settleError instanceof Error ? settleError.name : "non-error",
+        });
+      }
+      throw error;
+    }
   }
 
   function ensureRuntime(task: LoopTaskRecord, target: LoopPlusPromptTarget, input: LoopPlusRunInput, preparingResume = false, explicitResume = false): ParentRuntime {

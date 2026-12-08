@@ -1838,6 +1838,21 @@ test("new Loop+ parent receives the original execution snapshot when continuing 
   await run.done;
 });
 
+test("Loop+ execution ownership failure settles the newly persisted task before returning", () => {
+  const env = harness();
+  const host = env.reloadHost({ durableWake: {
+    acquire: () => false,
+    release: () => undefined,
+    openMainTabs: () => new Map(),
+    isTabBusy: () => false,
+    commit: () => null,
+  } });
+  assert.throws(() => host.tryRun({ displayPrompt: "启动失败不得留下运行中的 Loop+" }, env.target, { schedulingMode: "event_driven" }), /另一个扩展窗口已领取/);
+  assert.equal(env.tasks.get("task-1")?.status, "error");
+  assert.equal(env.tasks.get("task-1")?.runtimeInterrupted, true);
+  assert.equal(env.mains.length, 0);
+});
+
 function snapshotOf(task: LoopTaskRecord | undefined): LoopPlusSchedulerSnapshot {
   return task?.loopPlus as LoopPlusSchedulerSnapshot;
 }

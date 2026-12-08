@@ -279,7 +279,7 @@ import { appendHiddenRetryErrorTraceMessage, buildHiddenRetryLimitMessage, build
 import { isLoopResumePrompt, normalizeLoopResumePrompt } from "./loopTaskMessagePolicy";
 import { hasRetiredDepartmentIdentity, isRetiredDepartmentTab, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
 import { createLoopGroupChatPanelCoordinator, type ConfigLockResumeRequest } from "./extensionHost/loopGroupChatPanelCoordinator";
-import { readLoopTaskStoreResult } from "./loopTaskStore";
+import { readLoopTaskStoreResult, recoverLoopTaskStoreIdentityCatalog } from "./loopTaskStore";
 import { applyLoopInvocationModelRouting, applyLoopModelRoutingToPrompt, applyLoopPromptThinkingToOriginProfile, getLoopModelSwitchThinkingOptions, type LoopModelSwitchOption } from "./loopModelSwitch";
 import { createLoopModelSwitchResumeCoordinator, type ClassicLoopRecoveryBatch } from "./extensionHost/loopModelSwitchResume";
 import { createPanelDiagnosticsInspector } from "./panelDiagnostics";
@@ -626,6 +626,8 @@ function initializeSessionControllers(loggerReady: Promise<void>): void {
 }
 export function activate(context: vscode.ExtensionContext): void {
   initializeLoopTaskLockRecovery(vscode.env?.machineId);
+  try { recoverLoopTaskStoreIdentityCatalog(); }
+  catch { void logError("loop-task-identity-recovery-rejected", { reason: "catalog-or-source-unavailable" }); }
   const loggerReady = initLogger();
   void loggerReady.then(() => logLoopPlusRecoveryDiagnostic("loop-plus-host-lifecycle", {
     action: "activate", pid: process.pid, version: context.extension.packageJSON.version,
@@ -4677,54 +4679,66 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       },
       canAutoResumeMain: canAutoResumeLoopPlusMain,
       createTask: ({ cli, rootPrompt, sessionId, snapshot, prompt, newTaskExecutionSnapshot }) => {
-        let task = createLoopTaskRecord(cli, rootPrompt, { sessionId });
         const modeField = readLoopSubtaskModeField(prompt.loopSubtaskMode);
-        if (modeField === null) {
-          throw new Error("子任务模式无效，不能创建 Loop+ 任务。");
+        if (modeField === null) throw new Error("子任务模式无效，不能创建 Loop+ 任务。");
+        let task = createLoopTaskRecord(cli, rootPrompt, { sessionId });
+        try {
+          const loopSubtaskMode = newTaskExecutionSnapshot?.loopSubtaskMode ?? modeField ?? "fullstack";
+          const modelRouting = newTaskExecutionSnapshot?.modelRouting
+            ?? loopModelRoutingFromPromptInput(prompt, { mainCli: cli });
+          const originProfile = newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({
+            cli,
+            configId: getActiveConfigIdForCli(cli),
+            mainModel: modelRouting?.main.model,
+            subtaskModel: modelRouting?.subtask.model,
+            subtaskCli: modelRouting?.subtask.cli ?? prompt.loopSubtaskCli,
+            subtaskConfigId: modelRouting?.subtask.configId ?? prompt.loopSubtaskConfigId,
+            frontendModel: modelRouting?.subtaskFrontend?.model ?? prompt.loopSubtaskFrontendModel,
+            frontendCli: modelRouting?.subtaskFrontend?.cli ?? prompt.loopSubtaskFrontendCli,
+            frontendConfigId: modelRouting?.subtaskFrontend?.configId ?? prompt.loopSubtaskFrontendConfigId,
+            mainThinkingMode: prompt.loopMainThinkingMode,
+            subtaskThinkingMode: prompt.loopSubtaskThinkingMode,
+            subtaskFrontendThinkingMode: prompt.loopSubtaskFrontendThinkingMode,
+            fullstackModel: modelRouting?.subtaskFullstack?.model ?? prompt.loopSubtaskFullstackModel,
+            fullstackCli: modelRouting?.subtaskFullstack?.cli ?? prompt.loopSubtaskFullstackCli,
+            fullstackConfigId: modelRouting?.subtaskFullstack?.configId ?? prompt.loopSubtaskFullstackConfigId,
+            subtaskFullstackThinkingMode: prompt.loopSubtaskFullstackThinkingMode,
+          });
+          const acceptancePlan = normalizeLoopPlusAcceptancePlanSnapshotForStorage(prompt.loopPlusAcceptancePlan);
+          task = persistLoopPlusTaskUpdate(task.id, {
+            schedulingMode: "event_driven",
+            loopPlus: snapshot,
+            loopPlusMainPhase: "decomposing",
+            loopSubtaskMode,
+            ...(acceptancePlan ? { loopPlusAcceptancePlan: acceptancePlan } : {}),
+            ...(modelRouting ? { modelRouting } : {}),
+            ...(originProfile ? { originProfile } : {}),
+            updatedAt: Date.now(),
+          }) ?? {
+            ...task,
+            schedulingMode: "event_driven",
+            loopPlus: snapshot,
+            loopPlusMainPhase: "decomposing",
+            loopSubtaskMode,
+            ...(acceptancePlan ? { loopPlusAcceptancePlan: acceptancePlan } : {}),
+            ...(modelRouting ? { modelRouting } : {}),
+            ...(originProfile ? { originProfile } : {}),
+          };
+          ensureLoopMainSubChatTranscript(task);
+          return readLoopTaskRecord(task.id) ?? task;
+        } catch (error) {
+          try {
+            updateLoopTaskRecord(task.id, {
+              status: "error", runtimeInterrupted: true,
+              finalSummary: "Loop+ 在执行前准备任务记录失败。", updatedAt: Date.now(),
+            });
+          } catch (settleError) {
+            void logError("loop-plus-startup-settlement-failed", {
+              taskId: task.id, error: errorToMessage(settleError),
+            });
+          }
+          throw error;
         }
-        const loopSubtaskMode = newTaskExecutionSnapshot?.loopSubtaskMode ?? modeField ?? "fullstack";
-        const modelRouting = newTaskExecutionSnapshot?.modelRouting
-          ?? loopModelRoutingFromPromptInput(prompt, { mainCli: cli });
-        const originProfile = newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({
-          cli,
-          configId: getActiveConfigIdForCli(cli),
-          mainModel: modelRouting?.main.model,
-          subtaskModel: modelRouting?.subtask.model,
-          subtaskCli: modelRouting?.subtask.cli ?? prompt.loopSubtaskCli,
-          subtaskConfigId: modelRouting?.subtask.configId ?? prompt.loopSubtaskConfigId,
-          frontendModel: modelRouting?.subtaskFrontend?.model ?? prompt.loopSubtaskFrontendModel,
-          frontendCli: modelRouting?.subtaskFrontend?.cli ?? prompt.loopSubtaskFrontendCli,
-          frontendConfigId: modelRouting?.subtaskFrontend?.configId ?? prompt.loopSubtaskFrontendConfigId,
-          mainThinkingMode: prompt.loopMainThinkingMode,
-          subtaskThinkingMode: prompt.loopSubtaskThinkingMode,
-          subtaskFrontendThinkingMode: prompt.loopSubtaskFrontendThinkingMode,
-          fullstackModel: modelRouting?.subtaskFullstack?.model ?? prompt.loopSubtaskFullstackModel,
-          fullstackCli: modelRouting?.subtaskFullstack?.cli ?? prompt.loopSubtaskFullstackCli,
-          fullstackConfigId: modelRouting?.subtaskFullstack?.configId ?? prompt.loopSubtaskFullstackConfigId,
-          subtaskFullstackThinkingMode: prompt.loopSubtaskFullstackThinkingMode,
-        });
-        const acceptancePlan = normalizeLoopPlusAcceptancePlanSnapshotForStorage(prompt.loopPlusAcceptancePlan);
-        task = persistLoopPlusTaskUpdate(task.id, {
-          schedulingMode: "event_driven",
-          loopPlus: snapshot,
-          loopPlusMainPhase: "decomposing",
-          loopSubtaskMode,
-          ...(acceptancePlan ? { loopPlusAcceptancePlan: acceptancePlan } : {}),
-          ...(modelRouting ? { modelRouting } : {}),
-          ...(originProfile ? { originProfile } : {}),
-          updatedAt: Date.now(),
-        }) ?? {
-          ...task,
-          schedulingMode: "event_driven",
-          loopPlus: snapshot,
-          loopPlusMainPhase: "decomposing",
-          loopSubtaskMode,
-          ...(acceptancePlan ? { loopPlusAcceptancePlan: acceptancePlan } : {}),
-          ...(modelRouting ? { modelRouting } : {}),
-          ...(originProfile ? { originProfile } : {}),
-        };
-        ensureLoopMainSubChatTranscript(task);
-        return readLoopTaskRecord(task.id) ?? task;
       },
       updateTask: (taskId, patch) => persistLoopPlusTaskUpdate(taskId, patch),
       commitOrdinaryRun: (expected, patch, retainedStatus) => persistLoopPlusTaskUpdate(expected.id, patch, true,
@@ -5076,6 +5090,7 @@ type LoopPromptOptions = { targetTabId?: string | null; resumeTaskId?: string | 
   wakeMainOnResume?: boolean;
   resumeUserMessage?: string; preserveLoopOrigin?: boolean; schedulingMode?: "classic" | "event_driven";
   newTaskExecutionSnapshot?: Pick<LoopTaskRecord, "modelRouting" | "originProfile" | "loopSubtaskMode">;
+  onTaskCreated?: (taskId: string, target: PromptRunTarget) => void;
   configLockRecovery?: ConfigLockResumeRequest; onTaskStarted?: () => void };
 
 async function runEventDrivenLoopPrompt(
@@ -5102,6 +5117,7 @@ async function runLoopPrompt(
     release: null,
   };
   try {
+    recoverLoopTaskStoreIdentityCatalog();
     if (options.resumeTaskId) {
       const parent = readLoopTaskRecord(options.resumeTaskId);
       if (parent && parent.schedulingMode !== "event_driven") {
@@ -5109,7 +5125,12 @@ async function runLoopPrompt(
         preflightClassicTaskId = parent.id;
       }
     }
-    await runLoopPromptOrchestration(input, options, (taskId, target) => {
+    await runLoopPromptOrchestration(input, { ...options, onTaskCreated: (taskId, target) => {
+      ownership.taskId = taskId;
+      ownership.target = target;
+    } }, (taskId, target) => {
+      ownership.taskId = taskId;
+      ownership.target = target;
       const parent = readLoopTaskRecord(taskId);
       if (parent?.schedulingMode !== "event_driven" && !loopPlusHostOwnership.acquire(taskId)) {
         throw new Error("另一个宿主持有此 Loop 任务执行权。");
@@ -5127,16 +5148,36 @@ async function runLoopPrompt(
   } catch (error) {
     if (options.configLockRecovery && !ownership.taskId) throw error;
     const failureMessage = errorToMessage(error);
+    const failureTarget = ownership.target ?? resolvePromptRunTarget(options.targetTabId ?? getActiveConversationTabId());
+    if (failureTarget) {
+      try { appendSystemMessageForLoop(failureTarget, `循环任务启动或执行失败：${failureMessage}`); }
+      catch { /* The visible error below is independent of transcript persistence. */ }
+    }
+    void showErrorWithActions("循环任务运行失败", failureMessage);
     void logError("loop-orchestration-unhandled-error", {
       taskId: ownership.taskId,
       tabId: ownership.target?.tabId ?? null,
       error: failureMessage,
     });
-    if (ownership.taskId && ownership.target && readLoopTaskRecord(ownership.taskId)?.status === "running") {
+    if (ownership.taskId && ownership.target && loopPlusHostOwnership.owns(ownership.taskId)
+      && readLoopTaskRecord(ownership.taskId)?.status === "running") {
       markLoopTaskInterrupted(ownership.taskId, "error", ownership.target, {
         source: "main",
         failureMessage,
       });
+    } else if (ownership.taskId && !loopOrchestrationOwnership.getCount(ownership.taskId)
+      && readLoopTaskRecord(ownership.taskId)?.status === "running") {
+      try {
+        updateLoopTaskRecord(ownership.taskId, {
+          status: "error", runtimeInterrupted: true,
+          finalSummary: `循环任务在执行前启动失败：${failureMessage}`,
+          updatedAt: Date.now(),
+        });
+      } catch (settleError) {
+        void logError("loop-orchestration-startup-settlement-failed", {
+          taskId: ownership.taskId, error: errorToMessage(settleError),
+        });
+      }
     }
   } finally {
     ownership.release?.();
@@ -5370,6 +5411,7 @@ async function runLoopPromptOrchestration(
     createTask: () => {
       const initialSessionId = resolveLoopTaskSessionId(target);
       let createdTask = createLoopTaskRecord(target.cli, input.displayPrompt, { sessionId: initialSessionId });
+      options.onTaskCreated?.(createdTask.id, target);
       const modelRouting = options.newTaskExecutionSnapshot?.modelRouting
         ?? loopModelRoutingFromPromptInput(input, { mainCli: target.cli });
       const originProfile = options.newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({

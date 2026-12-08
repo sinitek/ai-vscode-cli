@@ -1,12 +1,12 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { logError, logEssential } from "./logger";
 import { configureLoopTaskLockHost, describeLoopTaskLock, recordLoopTaskLockOwner, recoverExitedLoopTaskLock } from "./loopTaskIdentityLockRecovery";
 
 type Identity = { id: string };
-type Snapshot = { version: 1; ready: boolean; roots: string[]; owned: Record<string, string>; files: Record<string, string[]>; ordinaryMoves?: Record<string, { file: string; sources: string[] }> };
+type Snapshot = { version: 1; ready: boolean; roots: string[]; owned: Record<string, string>; files: Record<string, string[]>; ordinaryMoves?: Record<string, { file: string; sources: string[] }>; pending?: { catalog: Snapshot; hashes: Record<string, string> } };
 const directory = path.join(os.homedir(), ".sinitek_cli", "loop-task-identities");
 const catalogFile = path.join(directory, "catalog.json");
 const lockFile = path.join(directory, "transaction.lock");
@@ -47,25 +47,37 @@ export function waitForLoopTaskIdentityUpdateRetry(deadline: number): boolean {
 
 function read(allowUnready = false, source: string | number = catalogFile): Snapshot | null {
   try {
-    const value = JSON.parse(fs.readFileSync(source, "utf8")) as Snapshot;
-    if (value.version !== 1 || typeof value.ready !== "boolean" || (!allowUnready && !value.ready) || !Array.isArray(value.roots)
-      || value.roots.some((root) => typeof root !== "string" || !path.isAbsolute(root))
-      || !value.owned || typeof value.owned !== "object" || Array.isArray(value.owned)
-      || Object.entries(value.owned).some(([id, file]) => !id.trim() || typeof file !== "string" || !path.isAbsolute(file)
-        || !value.roots.some((root) => inside(root, file)))
-      || !value.files || typeof value.files !== "object" || Array.isArray(value.files)
-      || Object.entries(value.files).some(([file, ids]) => !path.isAbsolute(file) || !Array.isArray(ids)
-        || ids.some((id) => typeof id !== "string" || !id.trim()))
-      || (value.ordinaryMoves !== undefined && (!value.ordinaryMoves || typeof value.ordinaryMoves !== "object" || Array.isArray(value.ordinaryMoves)
-        || Object.entries(value.ordinaryMoves).some(([id, move]) => !id.trim() || !move || typeof move !== "object"
-          || typeof move.file !== "string" || !path.isAbsolute(move.file) || !Array.isArray(move.sources)
-          || move.sources.some((file) => typeof file !== "string" || !path.isAbsolute(file))
-          || value.roots.some((root) => inside(root, move.file) || move.sources.some((file) => inside(root, file))))))) throw new Error("任务身份目录无效或尚未提交");
-    return value;
+    return validateSnapshot(JSON.parse(fs.readFileSync(source, "utf8")), allowUnready);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+function validateSnapshot(value: Snapshot, allowUnready: boolean): Snapshot {
+  if (!value || value.version !== 1 || typeof value.ready !== "boolean" || (!allowUnready && !value.ready) || !Array.isArray(value.roots)
+    || value.roots.some((root) => typeof root !== "string" || !path.isAbsolute(root))
+    || !value.owned || typeof value.owned !== "object" || Array.isArray(value.owned)
+    || Object.entries(value.owned).some(([id, file]) => !id.trim() || typeof file !== "string" || !path.isAbsolute(file)
+      || !value.roots.some((root) => inside(root, file)))
+    || !value.files || typeof value.files !== "object" || Array.isArray(value.files)
+    || Object.entries(value.files).some(([file, ids]) => !path.isAbsolute(file) || !Array.isArray(ids)
+      || ids.some((id) => typeof id !== "string" || !id.trim()))
+    || (value.ordinaryMoves !== undefined && (!value.ordinaryMoves || typeof value.ordinaryMoves !== "object" || Array.isArray(value.ordinaryMoves)
+      || Object.entries(value.ordinaryMoves).some(([id, move]) => !id.trim() || !move || typeof move !== "object"
+        || typeof move.file !== "string" || !path.isAbsolute(move.file) || !Array.isArray(move.sources)
+        || move.sources.some((file) => typeof file !== "string" || !path.isAbsolute(file))
+        || value.roots.some((root) => inside(root, move.file) || move.sources.some((file) => inside(root, file))))))) throw new Error("任务身份目录无效或尚未提交");
+  if (value.pending !== undefined) {
+    const pending = value.pending;
+    if (value.ready || !pending || typeof pending !== "object" || !pending.catalog || pending.catalog.pending !== undefined
+      || !pending.catalog.ready || !pending.hashes || typeof pending.hashes !== "object" || Array.isArray(pending.hashes)
+      || Object.entries(pending.hashes).some(([file, hash]) => !path.isAbsolute(file) || typeof hash !== "string" || !/^[a-f0-9]{64}$/u.test(hash))) {
+      throw new Error("任务身份目录恢复记录无效");
+    }
+    // Reuse exactly the catalog shape validation for the proposed publication.
+    validateSnapshot(pending.catalog, false);
+  }
+  return value;
 }
 function publish(value: Snapshot): void {
   const temp = `${catalogFile}.${randomBytes(12).toString("hex")}.stage`;
@@ -116,6 +128,68 @@ export type LoopTaskIdentityCatalogInitializationOptions = {
 function pathExistsWithoutFollowingLinks(filePath: string): boolean {
   try { fs.lstatSync(filePath); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+
+/** Recovery shares the writer gate. The loader must enumerate current and historical
+ * ordinary stores and every registered root without migration or retention. */
+export function recoverLoopTaskIdentityCatalog(
+  load: (roots: readonly string[]) => ReadonlyMap<string, readonly Identity[]>,
+): boolean {
+  const current = read(true);
+  if (!current || current.ready) return false;
+  return locked(() => {
+    const previous = read(true);
+    if (!previous || previous.ready) return false;
+    let authority = previous;
+    if (previous.pending) {
+      const proposed = previous.pending.catalog;
+      if (JSON.stringify(proposed.roots) !== JSON.stringify(previous.roots)
+        || Object.entries(previous.owned).some(([id, file]) => proposed.owned[id] !== file)) {
+        throw new Error("任务身份目录恢复归属不一致");
+      }
+      const matches = Object.entries(previous.pending.hashes).every(([file, hash]) => {
+        try { return fs.lstatSync(file).isFile() && createHash("sha256").update(fs.readFileSync(file)).digest("hex") === hash; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+      });
+      if (matches) authority = proposed;
+    }
+    const sources = load(previous.roots);
+    // Registered physical files outside the standard trees must also be accounted for.
+    for (const file of Object.keys(previous.files)) {
+      if (pathExistsWithoutFollowingLinks(file) && !sources.has(file)) throw new Error("任务身份目录存在未核验来源");
+    }
+    const files: Record<string, string[]> = Object.create(null);
+    const owned: Record<string, string> = Object.assign(Object.create(null), previous.owned);
+    const seen = new Set<string>();
+    for (const [file, tasks] of sources) {
+      if (!path.isAbsolute(file)) throw new Error("任务身份来源路径无效");
+      const controlled = previous.roots.some(root => inside(root, file));
+      files[file] = [];
+      for (const task of tasks) {
+        if (typeof task.id !== "string" || !task.id.trim()) throw new Error("任务身份来源 ID 无效");
+        const move = authority.ordinaryMoves?.[task.id];
+        if (move && file !== move.file) {
+          if (move.sources.includes(file)) continue;
+          throw new Error("任务迁移来源无法确认");
+        }
+        if (seen.has(task.id)) throw new Error("任务身份来源 ID 重复");
+        seen.add(task.id);
+        const reserved = Object.prototype.hasOwnProperty.call(owned, task.id) ? owned[task.id] : undefined;
+        if (reserved && (!controlled || reserved !== file)) throw new Error("历史受控任务身份冲突");
+        if (controlled) owned[task.id] = file;
+        files[file].push(task.id);
+      }
+    }
+    // If a journaled move did not commit, source identities must still match the old
+    // publication. Otherwise its destination could incorrectly gain authority.
+    if (previous.pending && authority === previous) {
+      for (const file of new Set([...Object.keys(files), ...Object.keys(previous.files)])) {
+        if (JSON.stringify(files[file] ?? []) !== JSON.stringify(previous.files[file] ?? [])) throw new Error("任务事务部分写入，无法确认提交");
+      }
+    }
+    publish({ version: 1, ready: true, roots: previous.roots, owned, files, ordinaryMoves: authority.ordinaryMoves });
+    return true;
+  });
 }
 
 export function initializeLoopTaskIdentityCatalog(
@@ -337,6 +411,7 @@ export function commitLoopTaskIdentities(
     move?: { taskId: string; sourceFile: string; sourceTasks: readonly Identity[]; targetFile: string };
     onLockContention?: () => void;
     updateSource?: { taskId: string; file: string; assertUnchanged(): void };
+    hashes?: Record<string, string>;
   },
 ): boolean {
   let lockContended = false;
@@ -396,11 +471,14 @@ function commitLoopTaskIdentitiesUnderLock(
   updates: ReadonlyMap<string, readonly Identity[]>,
   write: () => boolean,
   ownedRoot?: string,
-  ordinary?: { atomicWrite: true; move?: { taskId: string; sourceFile: string; sourceTasks: readonly Identity[]; targetFile: string } },
+  ordinary?: { atomicWrite: true; move?: { taskId: string; sourceFile: string; sourceTasks: readonly Identity[]; targetFile: string }; hashes?: Record<string, string> },
 ): boolean {
   if (!previous && ownedRoot) throw new Error("部门身份目录未初始化");
   if (!previous && !ordinary?.move) return write();
-  const prior: Snapshot = previous ?? { version: 1, ready: true, roots: [], owned: Object.create(null), files: Object.create(null) };
+  const prior: Snapshot = previous ? {
+    version: 1, ready: true, roots: previous.roots, owned: previous.owned, files: previous.files,
+    ...(previous.ordinaryMoves ? { ordinaryMoves: previous.ordinaryMoves } : {}),
+  } : { version: 1, ready: true, roots: [], owned: Object.create(null), files: Object.create(null) };
   if (ownedRoot && !prior.roots.includes(ownedRoot)) throw new Error("未登记的部门来源");
   const next = structuredClone(prior);
   const move = ordinary?.move;
@@ -436,7 +514,7 @@ function commitLoopTaskIdentitiesUnderLock(
     if (other && prior.roots.some((root) => inside(root, file) || inside(root, other))) throw new Error("受控任务 ID 重复");
     ids.set(id, file);
   }
-  if (previous) publish({ ...previous, ready: false });
+  if (previous) publish({ ...previous, ready: false, ...(ordinary?.hashes ? { pending: { catalog: next, hashes: ordinary.hashes } } : {}) });
   try {
     if (!write()) return false;
   } catch (error) {

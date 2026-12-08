@@ -5,7 +5,7 @@
 ## 重启后的原群聊继续执行一直等待
 
 - 经典 Loop 与 Loop+ 群聊已保存工作区、任务 ID 和会话来源。宿主必须将 binding 传入权威来源读取，不能依赖主任务 Tab 预热位置缓存；任务暂不可读时，消息入口不能提前丢弃继续请求，必须提示原因并发送 `continueTaskSettled`。恢复与主任务入口并发时保留原编辑器，关闭临时副本。回归入口为 `loopGroupChatCoordinator.test.ts`，真实经典场景为 `--scenario=classic-group-continue-restart`。
-- `loop-task-identities/catalog.json.ready=false` 表示索引尚未完整提交，事务中断可能留下该状态。直接改为 true 会绕过完整性证明。先按群聊提示核对事务锁、目录发布与真实来源，保持受控任务归属边界；本次修复不自动重建目录。详见[崩溃恢复规则](../design-docs/loop-crash-recovery.md)。
+- `loop-task-identities/catalog.json.ready=false` 表示索引尚未完整提交，事务中断可能留下该状态。扩展启动和 Loop 提示词启动会在事务锁内核验并重建普通、历史及已登记受控任务来源，成功时保留退役身份并恢复可读性。损坏、重复 ID、未知文件或来源不可读时会保留拒绝状态并写 `loop-task-identity-recovery-rejected` 固定诊断；不要手工改成 true、删除目录或清理未知锁。查看错误提示和诊断后修复来源可读性，再重启重试。实现与故障注入边界见[崩溃恢复规则](../design-docs/loop-crash-recovery.md)。Windows 执行权不再依赖硬链接，原生 Windows 测试仍需在 Windows 机器运行。
 - 强杀应用还可能遗留独立的 `tasks.json.lock` 空锁。它不是身份目录的 ready 标记，缺少所有者证明时不能自动删除。正常重启与硬杀场景分别记录，详见[验收和未覆盖边界](../exec-plans/completed/2026-12/2026-12-08-bugfix-loop-group-chat-restart.md#真实模拟与失败分类)。
 
 ## Loop+ 主会话压缩后整批转主审

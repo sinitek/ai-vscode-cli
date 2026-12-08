@@ -36,7 +36,7 @@ import type { CodexRunSelection } from "../interactive/codexThreadSelection";
 import type { InteractiveRunnerManager } from "../interactive/manager";
 import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
 import type { I18nKey } from "../i18n";
-import { logCliInteractiveOutput, logCliInteractiveStart, logCliRaw, logError, logEssential, logInfo, sanitizeEnv } from "../logger";
+import { logCliInteractiveOutput, logCliInteractiveStart, logCliRaw, logError, logEssential, logInfo, logPromptAppendDiagnostic, sanitizeEnv } from "../logger";
 import {
   buildHiddenRetryLimitMessage,
   buildHiddenRetryQueuedMessage,
@@ -1279,6 +1279,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           observedFinalAssistantMessage = null;
           appendMessageForTab(buildUserChatMessage({ ...addition, executionModel, executionProfile }, userCreatedAt, messageId));
           flushPersistForInteractiveRun();
+          void logPromptAppendDiagnostic("saved", { requestId: messageId, tabId, sessionId, runId }).catch(() => undefined);
         });
       } : undefined;
       sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });

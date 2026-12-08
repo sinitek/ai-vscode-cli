@@ -63,6 +63,30 @@ function coldStore(): StoreModule {
   return require(storeModulePath) as StoreModule;
 }
 
+test("cold identity recovery scans real task stores strictly and keeps unreadable catalogs closed", () => {
+  const task = createTask();
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  const catalogModule = require("../../loopTaskIdentityCatalog") as typeof import("../../loopTaskIdentityCatalog");
+  const registeredRoot = path.join(testHome, ".sinitek_cli", "registered-empty-source");
+  fs.mkdirSync(registeredRoot, { recursive: true });
+  catalogModule.initializeLoopTaskIdentityCatalog(registeredRoot, () => new Map([[task.taskStoreFile, [task]]]));
+  const catalogFile = path.join(testHome, ".sinitek_cli", "loop-task-identities", "catalog.json");
+  const catalog = JSON.parse(fs.readFileSync(catalogFile, "utf8"));
+  catalog.ready = false;
+  fs.writeFileSync(catalogFile, JSON.stringify(catalog));
+  assert.equal(store.recoverLoopTaskStoreIdentityCatalog(), true);
+  assert.deepEqual(catalogModule.locateLoopTaskIdentity(task.id), {
+    available: true, files: [task.taskStoreFile],
+  });
+
+  catalog.ready = false;
+  fs.writeFileSync(catalogFile, JSON.stringify(catalog));
+  fs.writeFileSync(task.taskStoreFile, "broken task data");
+  assert.throws(() => store.recoverLoopTaskStoreIdentityCatalog());
+  assert.equal(JSON.parse(fs.readFileSync(catalogFile, "utf8")).ready, false);
+  fs.rmSync(task.taskStoreFile, { force: true });
+});
+
 test("经典主轮次在真实身份事务锁释放后继续，并只提交一次实际执行记录", async () => {
   const { createLoopOrchestrationHost } = require("../../extensionHost/loopOrchestration") as typeof import("../../extensionHost/loopOrchestration");
   const task = createTask();
