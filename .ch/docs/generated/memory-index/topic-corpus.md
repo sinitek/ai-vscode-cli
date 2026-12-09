@@ -2,14 +2,6 @@
 
 这个文件把 observation entries 按 topic 分组，作为跨任务复用和 reference pack 导出的轻量 corpus 起点。
 
-## plan
-
-- Entries: 2
-- Estimated read cost: ~99 tokens
-
-- `mem-78d1570102` `plan` Loop 验收选序、任务记录读取与群聊成员展示重构 -> `.ch/docs/exec-plans/active/2026-12-06-refactor-loop-review-storage-and-roster.md`
-- `mem-58bba03f5f` `plan` 并行验收供应商流错误诊断 -> `.ch/docs/exec-plans/active/2026-12-06-bugfix-review-provider-error-diagnostics.md`
-
 ## event
 
 - Entries: 1

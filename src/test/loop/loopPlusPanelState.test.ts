@@ -50,7 +50,7 @@ type LoopTaskRecord = import("../../loopTaskStore").LoopTaskRecord;
 const { normalizeLoopTaskRecord } = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
 let activeReviewIds: string[] = [];
 
-function submitAcceptance(scheduler: LoopPlusScheduler, eventId: string, acceptance: "passed" | "failed" | "cancelled") {
+function submitAcceptance(scheduler: LoopPlusScheduler, eventId: string, acceptance: "passed" | "failed" | "cancelled", repairParts?: import("../../loopPlusRepairAnalysis").LoopPlusRepairPart[]) {
   const snapshot = scheduler.snapshot();
   const review = [snapshot.currentReview, ...snapshot.reviewQueue].find((item) => item?.eventId === eventId);
   assert.ok(review);
@@ -86,6 +86,7 @@ function submitAcceptance(scheduler: LoopPlusScheduler, eventId: string, accepta
     checks,
     acceptancePlanResults: [],
     expectedAcceptancePlanKeys: [],
+    ...(repairParts ? { repairParts } : {}),
     ...(failed ? {
       reason: "Acceptance evidence requires repair.",
       repairGuidance: "Repair the failed high-priority criterion and rerun its verification.",
@@ -995,12 +996,16 @@ test("counts only a live uninterrupted repair and keeps other phases out of repa
   assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "a-3", outcome: "failed" }).applied, true);
   const second = scheduler.claimNextReview();
   assert.equal(second.item?.attemptId, "a-3");
-  assert.equal(submitAcceptance(scheduler, second.item!.eventId, "failed").ok, true);
+  assert.equal(submitAcceptance(scheduler, second.item!.eventId, "failed").ok, false);
+  assert.equal(submitAcceptance(scheduler, second.item!.eventId, "failed", [
+    { title: "解析", prompt: "校验输入", verification: "空输入报错" },
+    { title: "转换", prompt: "转换数据", verification: "输出保序" },
+  ]).ok, true);
   const historical = project();
   assert.equal(historical.projection.running.some((item) => item.repairing), false);
   assert.equal(historical.projection.pending.some((item) => item.repairing), false);
   assert.equal(historical.projection.repairRoundsBySubtask?.A, 2);
-  assert.equal(statusOf(historical.state, "A"), "waiting_repair");
+  assert.equal(statusOf(historical.state, "A"), "waiting_split");
   assert.equal(historical.projection.seenAttempts.find((item) => item.attemptId === "a-3")?.acceptance, "failed");
   assert.equal([historical.projection.currentReview, ...historical.projection.reviewQueue]
     .every((item) => item?.repairRound === undefined || item.attemptId !== "a-1"), true);

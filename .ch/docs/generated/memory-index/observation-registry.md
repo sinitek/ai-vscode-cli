@@ -23,46 +23,6 @@ Narrative:
 
 这个文件是记忆金字塔的 **L2**：从滚动摘要、执行计划和 runbook 中抽取重要事件。
 
-## mem-78d1570102 - Loop 验收选序、任务记录读取与群聊成员展示重构
-
-- Type: `plan`
-- Topic: `plan`
-- Read: ~61 tokens
-- Source: `.ch/docs/exec-plans/active/2026-12-06-refactor-loop-review-storage-and-roster.md`
-- Source kind: `active_plan`
-- Content hash: `78d1570102ca93144beb31565b4f1d849da87f3a2045ebdc5ffc142a37673265`
-- Concepts: `open-loop`
-
-Subtitle: Active execution plan
-
-Facts:
-- 日期：2026-12-06 类型：refactor 状态：in-progress 负责人：Loop+ 主审协调，三个实现任务分别负责一个模块 关联计划：无
-- Modified at: 2026-12-06T14:50:57+00:00
-
-Narrative:
-
-日期：2026-12-06 类型：refactor 状态：in-progress 负责人：Loop+ 主审协调，三个实现任务分别负责一个模块 关联计划：无
-
-## mem-58bba03f5f - 并行验收供应商流错误诊断
-
-- Type: `plan`
-- Topic: `plan`
-- Read: ~38 tokens
-- Source: `.ch/docs/exec-plans/active/2026-12-06-bugfix-review-provider-error-diagnostics.md`
-- Source kind: `active_plan`
-- Content hash: `58bba03f5fbe0abbca9369754bbaa5a9eecad8385c28ce5c30b68a308ce2cc89`
-- Concepts: `open-loop`, `problem-solution`
-
-Subtitle: Active execution plan
-
-Facts:
-- 日期：2026-12-06 类型：bugfix 状态：in-progress
-- Modified at: 2026-12-06T15:14:16+00:00
-
-Narrative:
-
-日期：2026-12-06 类型：bugfix 状态：in-progress
-
 ## mem-c1d7e714b7 - 记忆流转规则
 
 - Type: `rule`

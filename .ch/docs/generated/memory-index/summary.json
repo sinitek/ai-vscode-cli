@@ -1,24 +1,5 @@
 {
-  "active_plans": [
-    {
-      "modified_at": "2026-12-06T15:14:16+00:00",
-      "path": ".ch/docs/exec-plans/active/2026-12-06-bugfix-review-provider-error-diagnostics.md",
-      "privacy_stripped_count": 0,
-      "read_tokens": 148,
-      "references": [],
-      "summary": "日期：2026-12-06 类型：bugfix 状态：in-progress",
-      "title": "并行验收供应商流错误诊断"
-    },
-    {
-      "modified_at": "2026-12-06T14:50:57+00:00",
-      "path": ".ch/docs/exec-plans/active/2026-12-06-refactor-loop-review-storage-and-roster.md",
-      "privacy_stripped_count": 0,
-      "read_tokens": 321,
-      "references": [],
-      "summary": "日期：2026-12-06 类型：refactor 状态：in-progress 负责人：Loop+ 主审协调，三个实现任务分别负责一个模块 关联计划：无",
-      "title": "Loop 验收选序、任务记录读取与群聊成员展示重构"
-    }
-  ],
+  "active_plans": [],
   "claim_count": 120,
   "claim_stats": {
     "by_confidence": {
@@ -1986,7 +1967,7 @@
     "L4 procedural_experience": 1,
     "operational_hot_zone": 4
   },
-  "observation_count": 5,
+  "observation_count": 3,
   "observations": [
     {
       "concepts": [
@@ -2024,55 +2005,6 @@
       "title": "事件记忆",
       "topic": "event",
       "type": "event"
-    },
-    {
-      "concepts": [
-        "open-loop"
-      ],
-      "content_hash": "78d1570102ca93144beb31565b4f1d849da87f3a2045ebdc5ffc142a37673265",
-      "facts": [
-        "日期：2026-12-06 类型：refactor 状态：in-progress 负责人：Loop+ 主审协调，三个实现任务分别负责一个模块 关联计划：无",
-        "Modified at: 2026-12-06T14:50:57+00:00"
-      ],
-      "files": [],
-      "id": "mem-78d1570102",
-      "modified_at": "2026-12-06T14:50:57+00:00",
-      "narrative": "日期：2026-12-06 类型：refactor 状态：in-progress 负责人：Loop+ 主审协调，三个实现任务分别负责一个模块 关联计划：无",
-      "private_stripped": false,
-      "read_tokens": 61,
-      "source_anchor": "Loop 验收选序、任务记录读取与群聊成员展示重构",
-      "source_kind": "active_plan",
-      "source_path": ".ch/docs/exec-plans/active/2026-12-06-refactor-loop-review-storage-and-roster.md",
-      "source_title": "Loop 验收选序、任务记录读取与群聊成员展示重构",
-      "subtitle": "Active execution plan",
-      "title": "Loop 验收选序、任务记录读取与群聊成员展示重构",
-      "topic": "plan",
-      "type": "plan"
-    },
-    {
-      "concepts": [
-        "open-loop",
-        "problem-solution"
-      ],
-      "content_hash": "58bba03f5fbe0abbca9369754bbaa5a9eecad8385c28ce5c30b68a308ce2cc89",
-      "facts": [
-        "日期：2026-12-06 类型：bugfix 状态：in-progress",
-        "Modified at: 2026-12-06T15:14:16+00:00"
-      ],
-      "files": [],
-      "id": "mem-58bba03f5f",
-      "modified_at": "2026-12-06T15:14:16+00:00",
-      "narrative": "日期：2026-12-06 类型：bugfix 状态：in-progress",
-      "private_stripped": false,
-      "read_tokens": 38,
-      "source_anchor": "并行验收供应商流错误诊断",
-      "source_kind": "active_plan",
-      "source_path": ".ch/docs/exec-plans/active/2026-12-06-bugfix-review-provider-error-diagnostics.md",
-      "source_title": "并行验收供应商流错误诊断",
-      "subtitle": "Active execution plan",
-      "title": "并行验收供应商流错误诊断",
-      "topic": "plan",
-      "type": "plan"
     },
     {
       "concepts": [
@@ -2131,7 +2063,7 @@
     }
   ],
   "open_loops": {
-    "active_plan_count": 2,
+    "active_plan_count": 0,
     "active_risks": [],
     "pending_items": []
   },
@@ -2158,14 +2090,6 @@
       ],
       "read_tokens": 46
     },
-    "plan": {
-      "count": 2,
-      "ids": [
-        "mem-78d1570102",
-        "mem-58bba03f5f"
-      ],
-      "read_tokens": 99
-    },
     "procedure": {
       "count": 1,
       "ids": [
@@ -2181,6 +2105,6 @@
       "read_tokens": 39
     }
   },
-  "total_read_tokens": 253,
+  "total_read_tokens": 154,
   "version": "0.2.0"
 }

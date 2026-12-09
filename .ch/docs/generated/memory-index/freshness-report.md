@@ -16,5 +16,4 @@
 
 ## Active Plan Activity
 
-- `.ch/docs/exec-plans/active/2026-12-06-bugfix-review-provider-error-diagnostics.md` 最后修改于 2026-12-06T15:14:16+00:00，读取成本约 148 tokens
-- `.ch/docs/exec-plans/active/2026-12-06-refactor-loop-review-storage-and-roster.md` 最后修改于 2026-12-06T14:50:57+00:00，读取成本约 321 tokens
+- 当前无 active plan

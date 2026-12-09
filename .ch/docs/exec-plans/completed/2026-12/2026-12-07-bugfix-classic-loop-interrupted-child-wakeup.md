@@ -4,7 +4,7 @@
 - 类型：bugfix
 - 状态：completed
 - 负责人：Codex
-- 关联计划：[模型设置状态、Loop+ 改派与 ACP 输入分派重构](../completed/2026-12/2026-12-07-refactor-model-state-loop-controls-acp-input.md)（复用既有 blocked 处置协议）
+- 关联计划：[模型设置状态、Loop+ 改派与 ACP 输入分派重构](2026-12-07-refactor-model-state-loop-controls-acp-input.md)（复用既有 blocked 处置协议）
 
 ## 目标与范围
 
@@ -21,3 +21,7 @@
 - python3 .agents/skills/ontology/scripts/search_ontology.py --validate：通过。
 - git diff --check：通过。
 - 本机用户任务状态仅做只读复核，未清除用户停止标记，也未启动原任务。
+
+## 归档复核
+
+2026-12-09 核对既有完成记录并归档。本次 `npm run build` 通过；包含上述三个测试文件及 Loop+ 调度、任务存储、群聊面板回归的十文件联跑共 575/575 通过，未重启用户任务。

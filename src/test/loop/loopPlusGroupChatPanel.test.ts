@@ -444,13 +444,13 @@ test("shows only unmet dependencies on pending members and refreshes the labels 
 
 test("a split repair retires its original member and never reopens it for integration", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
-  for (let round = 1; round <= 4; round++) {
+  for (let round = 1; round <= 2; round++) {
     const attempt = "a-" + round;
     dispatchAndFinish(scheduler, "A", attempt);
     assert.ok(submitV2Review(scheduler, buildLoopPlusFinishEventId("A", attempt), "failed").ok);
   }
-  dispatchAndFinish(scheduler, "A", "a-5");
-  const event = buildLoopPlusFinishEventId("A", "a-5");
+  dispatchAndFinish(scheduler, "A", "a-3");
+  const event = buildLoopPlusFinishEventId("A", "a-3");
   const live = buildWithChat(scheduler.snapshot(), {}, "# chat", []);
   assert.equal(live.rounds[0].participants.find(item => item.id === "A")?.status, "queued_review");
   const queued = buildWithChat(scheduler.snapshot(), {}, "# chat", [], undefined, false, false, undefined, [event]);
@@ -875,21 +875,41 @@ test("moves a repeated repair into the review count only for its active batch", 
 
   assert.equal(submitV2Review(scheduler, snapshot.currentReview.eventId, "passed").ok, true);
   assert.equal(scheduler.claimNextReview().item?.eventId, snapshot.reviewQueue[0].eventId);
-  rejectCurrentReview();
+  const splitEvent = scheduler.snapshot().currentReview!.eventId;
+  assert.equal(submitV2Review(scheduler, splitEvent, "failed").ok, false);
+  assert.equal(submitV2Review(scheduler, splitEvent, "failed", { repairParts: [
+    { title: "解析", prompt: "校验输入", verification: "空输入报错" },
+    { title: "转换", prompt: "转换数据", verification: "输出保序" },
+  ] }).ok, true);
+  const splitState = build(scheduler.snapshot());
+  assert.equal(splitState.rounds[0].participants.find(participant => participant.id === "A")?.status, "waiting_split");
+  assert.equal(countValue(html(splitState), "repairing"), "0");
+  assert.equal(countValue(html(splitState), "waiting_split"), "1");
 
+  // A previously persisted third repair can still be displayed after upgrading.
   dispatchAndFinish(scheduler, "D", "review-ahead-of-third-repair");
-  assert.equal(scheduler.dispatch([spec("A", "third-repair")]).started.length, 1);
-  assertRepairLabel("修复中 x3");
-  assert.equal(scheduler.finish({ subtaskId: "A", attemptId: "third-repair", outcome: "completed" }).applied, true);
-  const thirdRepairQueued = scheduler.snapshot();
-  assert.equal(thirdRepairQueued.currentReview?.subtaskId, "D");
-  assert.equal(thirdRepairQueued.reviewQueue[0]?.subtaskId, "A");
-  const thirdRepairQueuedState = build(thirdRepairQueued, {}, [thirdRepairQueued.currentReview!.eventId]);
-  assert.equal(thirdRepairQueuedState.rounds[0].participants.find((participant) => participant.id === "A")?.status, "queued_review");
-  const thirdRepairQueuedPatch = buildLoopGroupChatPanelContentPatch(thirdRepairQueuedState, 3);
-  assert.match(thirdRepairQueuedPatch.rosterPanelHtml, /class="member-meta"[^>]*>(?:<span class="member-status-pending">)?待验收 x3(?:<\/span>)?<\/div>/u);
-  assert.match(thirdRepairQueuedPatch.taskPanelHtml, /data-loop-plus-count="queue">待验收 1<\/span>/u);
-  assert.match(thirdRepairQueuedPatch.taskPanelHtml, /data-loop-plus-count="repairing">修复中 0<\/span>/u);
+  const legacy = scheduler.snapshot();
+  const failed = legacy.seenAttempts.find(item => item.attemptId === "second-repair")!;
+  delete failed.repairParts;
+  delete failed.repairRequired;
+  legacy.running.push({ ...spec("A", "third-repair"), title: null, conflictGroup: null, state: "running" });
+  legacy.seenAttempts.push({ subtaskId: "A", attemptId: "third-repair", disposition: "open", repairOfAttemptId: "second-repair" });
+  const restored = createLoopPlusScheduler({ snapshot: legacy });
+  const runningLegacy = build(restored.snapshot());
+  assert.equal(runningLegacy.rounds[0].participants.find(participant => participant.id === "A")?.status, "repairing");
+  assert.match(buildLoopGroupChatPanelContentPatch(runningLegacy, 3).rosterPanelHtml, /class="member-status-repairing">修复中 x3<\/span>/u);
+  assert.equal(countValue(html(runningLegacy), "repairing"), "1");
+
+  assert.equal(restored.finish({ subtaskId: "A", attemptId: "third-repair", outcome: "completed" }).applied, true);
+  const queuedLegacy = restored.snapshot();
+  assert.equal(queuedLegacy.currentReview?.subtaskId, "D");
+  assert.equal(queuedLegacy.reviewQueue[0]?.subtaskId, "A");
+  const queuedLegacyState = build(queuedLegacy, {}, [queuedLegacy.currentReview!.eventId]);
+  assert.equal(queuedLegacyState.rounds[0].participants.find(participant => participant.id === "A")?.status, "queued_review");
+  const legacyPatch = buildLoopGroupChatPanelContentPatch(queuedLegacyState, 3);
+  assert.match(legacyPatch.rosterPanelHtml, /class="member-meta"[^>]*>(?:<span class="member-status-pending">)?待验收 x3(?:<\/span>)?<\/div>/u);
+  assert.match(legacyPatch.taskPanelHtml, /data-loop-plus-count="queue">待验收 1<\/span>/u);
+  assert.match(legacyPatch.taskPanelHtml, /data-loop-plus-count="repairing">修复中 0<\/span>/u);
 });
 
 test("renders stopped and resumed Loop+ snapshots in the group chat", () => {

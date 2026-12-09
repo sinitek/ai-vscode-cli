@@ -4423,12 +4423,14 @@ test("群聊按钮从历史配置锁 needs-review 快照续跑原 Loop+ 并保�
       hasAttribute: (key: string) => attributes.has(key),
       removeAttribute: (key: string) => { attributes.delete(key); },
     };
-    const input = { value: "", focus: () => undefined, select: () => undefined };
+    const input = { value: "", focus: () => undefined, select: () => undefined, removeAttribute: () => undefined };
     const source = html.slice(html.indexOf("function openContinueDialog"), html.indexOf("function submitSupplementDialog"));
     const actions = vm.runInNewContext(`${source}\n({openContinueDialog, submitContinueDialog, applyContinueTaskSettled})`, {
       continueDialogBackdrop: { classList: { add: () => undefined, remove: () => undefined }, setAttribute: () => undefined },
-      continueDialogInput: input, continueDialogConfirm: { dataset: {} }, continueDialogOpen: false,
+      continueDialogInput: input, continueDialogConfirm: { dataset: {}, removeAttribute: () => undefined }, continueDialogOpen: false,
       continueDialogMode: undefined, continueDialogOpener: null, continueRequestPending: false,
+      supplementDialogGeneration: 0, pendingSupplementUploads: new Map(), supplementUploadsInProgress: 0, supplementUploadError: "",
+      setSupplementUploadStatus: () => undefined,
       continueActionSlot: {}, continueAction: { html: "继续执行", canContinue: true }, replaceHtml: () => undefined,
       continueRequestId: null, requestSessionId: "fixture", requestSequence: 0,
       actionButton: () => button, window: {}, document: { activeElement: button },
