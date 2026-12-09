@@ -3,7 +3,12 @@ import { isLoopPlusReviewText, safeDeclaredReviewPath, type LocalReviewFile } fr
 
 import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusAdditionalAcceptanceCriteria, getLoopPlusDefaultAcceptanceCriteria,
   isLoopPlusAcceptancePolicyVersion, type LoopPlusAcceptancePolicyVersion, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
-import { getLoopPlusDefaultAcceptanceCheckNames } from "./loopPlusAcceptancePlan";
+import {
+  getLoopPlusDefaultAcceptanceCheckNames,
+  CLONE_REVIEW_SESSION_MAX,
+  CLONE_REVIEW_EVENT_MAX,
+} from "./loopPlusSchedulerRules";
+export { CLONE_REVIEW_SESSION_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_EVENT_MAX } from "./loopPlusSchedulerRules";
 import type { LoopPlusAcceptReview } from "./loopPlusDecision";
 import type { LoopTaskReadUnavailableReason } from "./loopTaskStore";
 
@@ -16,9 +21,6 @@ export function supportsLoopPlusCloneReview(cli: CliName): boolean {
   return cli === "codex" || cli === "grok";
 }
 
-export const CLONE_REVIEW_SESSION_MAX = 3;
-export const CLONE_REVIEW_EVENTS_PER_SESSION = 3;
-export const CLONE_REVIEW_EVENT_MAX = CLONE_REVIEW_SESSION_MAX * CLONE_REVIEW_EVENTS_PER_SESSION;
 // A slot can return three complete, graded personal reports.
 export const CLONE_REVIEW_OUTPUT_MAX_BYTES = 96 * 1024;
 export const CLONE_REVIEW_TIME_MAX_MS = 120_000;

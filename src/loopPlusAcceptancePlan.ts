@@ -8,16 +8,19 @@
  */
 
 import { buildLoopGroupChatAcceptanceMetadata } from "./loopGroupChatAcceptance";
-import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, type LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
+import type { LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
+import {
+  LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
+  V4_ACCEPTANCE_CHECKS,
+  LEGACY_ACCEPTANCE_CHECKS,
+  getLoopPlusDefaultAcceptanceCheckNames,
+} from "./loopPlusSchedulerRules";
+export { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, getLoopPlusDefaultAcceptanceCheckNames } from "./loopPlusSchedulerRules";
 
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID = "system_default";
 export const LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_NAME = "系统默认";
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_PLAN_NAME = "新建方案";
 const LEGACY_DEFAULT_ACCEPTANCE_PLAN_NAME = "默认方案";
-export const LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES = [
-  "dispatched work",
-  "tests",
-] as const;
 
 type DefaultCheckName = (typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number];
 
@@ -39,11 +42,7 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
   },
 ] as const satisfies ReadonlyArray<{ label: string; checks: readonly DefaultCheckName[]; guidance: string }>;
 
-const V4_ACCEPTANCE_CHECKS = ["dispatched work", "tests", "artifacts"] as const;
 
-const LEGACY_ACCEPTANCE_CHECKS = [
-  "dispatched work", "contracts", "tests", "artifacts", "unauthorized changes", "omissions and regressions",
-] as const;
 const LEGACY_ACCEPTANCE_LABELS: Readonly<Record<(typeof LEGACY_ACCEPTANCE_CHECKS)[number], string>> = {
   "dispatched work": "实现完整性",
   contracts: "契约一致性",
@@ -53,10 +52,6 @@ const LEGACY_ACCEPTANCE_LABELS: Readonly<Record<(typeof LEGACY_ACCEPTANCE_CHECKS
   "omissions and regressions": "回归与边界检查",
 };
 
-export function getLoopPlusDefaultAcceptanceCheckNames(policyVersion: number = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION): readonly string[] {
-  return policyVersion >= 5 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
-    : policyVersion === 4 ? V4_ACCEPTANCE_CHECKS : LEGACY_ACCEPTANCE_CHECKS;
-}
 
 export function resolveLoopPlusAcceptanceCheckLabel(name: string): string | undefined {
   return name in DEFAULT_ACCEPTANCE_CHECK_LABELS

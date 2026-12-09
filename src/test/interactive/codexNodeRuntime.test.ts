@@ -38,6 +38,7 @@ if(process.argv.includes("--version")){
    starts.set(m.params.threadId,m.id);serial++;
    send({method:"fixture/started",params:{threadId:m.params.threadId}});
    for(const w of waiting.splice(0))send({id:w.id,result:{serial}});
+  }else if(m.method==="turn/steer"){send({id:m.id,result:{turnId:m.params.expectedTurnId}});
   }else if(m.method==="fixture/waitStart"){
    if(serial>=m.params.count)send({id:m.id,result:{serial}});else waiting.push(m);
   }else if(m.method==="fixture/control"){
@@ -73,8 +74,10 @@ function fixture() {
     : `#!/usr/bin/env node\n${source}`);
   fs.chmodSync(command, 0o755);
   const logs: string[] = [];
+  const diagnostics: Array<{ stage: string; data: Record<string, unknown> }> = [];
   const runtime: { -readonly [K in keyof CodexRuntimePorts]: CodexRuntimePorts[K] } = {
     macTaskShell: "bash", logInfo: (message) => { logs.push(message); }, logError: (message) => { logs.push(message); },
+    logPromptAppendDiagnostic: async (stage, data) => { diagnostics.push({ stage, data }); throw new Error("diagnostic sink unavailable"); },
   };
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT,
     HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, ".codex"), PWD: root,
@@ -105,7 +108,7 @@ function fixture() {
     onThreadId: () => {},
   };
   type State = { pid: number; serial: number; cwd: string; env: NodeJS.ProcessEnv; args: string[] };
-  return { root, command, runtime, runner, make, handlers, logs, visible, sources,
+  return { root, command, runtime, runner, make, handlers, logs, diagnostics, visible, sources,
     start: async () => { await started.get(runner)!.promise; await internal(runner).connection.request("fixture", "fixture/waitStart", { count: 1 }); },
     waitStart: async (target: CodexInteractiveRunner, count: number) => {
       await started.get(target)!.promise;
@@ -179,6 +182,24 @@ test("Node core requires explicit ports and snapshots shell and logging before l
       assert.equal(resolved.usesShell, true);
       assert.ok(resolved.args[1].includes("'\"'\"'"));
     }
+  } finally { await f.close(); }
+});
+
+test("Node runner uses the frozen prompt append diagnostic port and tolerates sink failures", { timeout: 10000 }, async () => {
+  const f = fixture();
+  try {
+    const snapshot = internal(f.runner).runtime;
+    assert.ok(Object.isFrozen(snapshot));
+    f.runtime.logPromptAppendDiagnostic = async () => { assert.fail("mutable caller diagnostic port was reread"); };
+    const run = f.runner.runStreamed("fixed", f.handlers);
+    await f.start();
+    await f.control({ respond: "real" });
+    await f.runner.steer("additional");
+    assert.deepEqual(f.diagnostics.map((entry) => entry.stage), ["native-sending", "native-accepted"]);
+    assert.ok(f.diagnostics.every((entry) => entry.data.sessionId === "primary" && entry.data.turnId === "real"));
+    await f.control({ after: [notification("turn/completed", "real")] });
+    await run;
+    assert.equal(f.diagnostics[f.diagnostics.length - 1]?.stage, "settled");
   } finally { await f.close(); }
 });
 

@@ -77,7 +77,6 @@ import {
 } from "./codexAppServerPoolCore";
 import { containsFinalAnswerTextMarker, FINAL_ANSWER_TEXT_MARKER } from "../finalAnswerProtocol";
 import type { CleanupResult } from "../cli/executionCleanup";
-import { logPromptAppendDiagnostic } from "../logger";
 
 const CODEX_FINAL_MESSAGE_COMPLETION_GRACE_MS = 1_000;
 
@@ -356,6 +355,14 @@ export class CodexInteractiveRunner {
       handleServerRequest: (method, params) => this.handleServerRequest(method, params),
       onClosed: (info) => this.handleConnectionClosed(info),
     };
+  }
+
+  private logPromptAppendDiagnostic(stage: string, data: Record<string, unknown>): void {
+    try {
+      void Promise.resolve(this.runtime.logPromptAppendDiagnostic?.(stage, data)).catch(() => undefined);
+    } catch {
+      // Diagnostics must never change the native append result.
+    }
   }
 
   public getThreadId(): string | null {
@@ -776,14 +783,14 @@ export class CodexInteractiveRunner {
     const timer = setTimeout(() => controller.abort(new Error("追加结果未确认，请核对当前会话后再决定是否重试。")), 15_000);
     const startedAt = Date.now();
     let nativeAccepted = false;
-    void logPromptAppendDiagnostic("native-sending", { sessionId: threadId, turnId }).catch(() => undefined);
+    this.logPromptAppendDiagnostic("native-sending", { sessionId: threadId, turnId });
     try {
       const response = await connection!.steerTurn(this.listenerId, {
         threadId, expectedTurnId: turnId, input: buildCodexTurnInput(prompt, imagePaths),
       }, checkActive, controller.signal);
       if (response?.turnId !== turnId) throw new Error("Codex 追加回执与当前回合不一致，请核对会话后重试。");
       nativeAccepted = true;
-      void logPromptAppendDiagnostic("native-accepted", { sessionId: threadId, turnId, elapsedMs: Date.now() - startedAt }).catch(() => undefined);
+      this.logPromptAppendDiagnostic("native-accepted", { sessionId: threadId, turnId, elapsedMs: Date.now() - startedAt });
       // A receipt may outlive stop/dispose or the native operation. Never reset
       // an old observer or commit its input into a replacement attempt.
       try { checkActive(); } catch {
@@ -800,13 +807,13 @@ export class CodexInteractiveRunner {
         lastEventAt: acceptedAt, lastMethod: "none", eventCount: 0, timer: undefined as unknown as ReturnType<typeof setTimeout> };
       observation.timer = setTimeout(() => {
         if (this.appendObservation !== observation || operation!.settled) return;
-        void logPromptAppendDiagnostic("waiting", { sessionId: threadId, turnId, elapsedMs: Date.now() - acceptedAt,
-          idleMs: Date.now() - observation.lastEventAt, lastMethod: observation.lastMethod, eventCount: observation.eventCount }).catch(() => undefined);
+        this.logPromptAppendDiagnostic("waiting", { sessionId: threadId, turnId, elapsedMs: Date.now() - acceptedAt,
+          idleMs: Date.now() - observation.lastEventAt, lastMethod: observation.lastMethod, eventCount: observation.eventCount });
       }, 30_000);
       this.appendObservation = observation;
     } catch (error) {
-      void logPromptAppendDiagnostic("native-failed", { sessionId: threadId, turnId, elapsedMs: Date.now() - startedAt,
-        outcome: nativeAccepted ? "post-accept-error" : controller.signal.aborted ? "unconfirmed" : "failed" }).catch(() => undefined);
+      this.logPromptAppendDiagnostic("native-failed", { sessionId: threadId, turnId, elapsedMs: Date.now() - startedAt,
+        outcome: nativeAccepted ? "post-accept-error" : controller.signal.aborted ? "unconfirmed" : "failed" });
       if ((error as { code?: unknown })?.code === -32601) {
         throw new Error("当前 Codex 版本不支持不中断追加，请升级 Codex 或选择加入队列。");
       }
@@ -1502,9 +1509,9 @@ export class CodexInteractiveRunner {
     if (observation?.operation === operation) {
       clearTimeout(observation.timer);
       this.appendObservation = undefined;
-      void logPromptAppendDiagnostic("settled", { sessionId: observation.sessionId, turnId: observation.turnId,
+      this.logPromptAppendDiagnostic("settled", { sessionId: observation.sessionId, turnId: observation.turnId,
         elapsedMs: Date.now() - observation.acceptedAt, idleMs: Date.now() - observation.lastEventAt,
-        lastMethod: observation.lastMethod, eventCount: observation.eventCount, outcome: error ? "error" : "completed" }).catch(() => undefined);
+        lastMethod: observation.lastMethod, eventCount: observation.eventCount, outcome: error ? "error" : "completed" });
     }
     if (operation.finalAnswerCompletionTimer) {
       clearTimeout(operation.finalAnswerCompletionTimer);

@@ -2258,9 +2258,12 @@ for (const behavior of ["accepted", "classic", "event-driven", "unsupported", "s
       }
     });
     t.mock.method(crossSpawn, "spawn", fakeCodexSpawn(() => child));
-    const { CodexInteractiveRunner } = loadCodexRunner();
+    const diagnostics: Array<{ stage: string; fields: Record<string, unknown> }> = [];
+    const runtime = { macTaskShell: "bash" as const, logInfo: () => {}, logError: () => {},
+      logPromptAppendDiagnostic: async (stage: string, fields: Record<string, unknown>) => { diagnostics.push({ stage, fields }); } };
+    const { CodexInteractiveRunner } = require("../../interactive/codexRunnerCore") as typeof import("../../interactive/codexRunnerCore");
     const runner = new CodexInteractiveRunner({ command: process.execPath, args: [], cwd: temp,
-      env: { HOME: temp, USERPROFILE: temp, CODEX_HOME: temp }, thinkingMode: "medium", interactiveMode: "coding", threadId: null });
+      env: { HOME: temp, USERPROFILE: temp, CODEX_HOME: temp }, thinkingMode: "medium", interactiveMode: "coding", threadId: null }, runtime);
     t.after(() => { runner.dispose(); child.kill(); fs.rmSync(temp, { recursive: true, force: true }); });
     await assert.rejects(runner.steer("before run"), /没有可追加/);
     let settled = false;
@@ -2273,8 +2276,6 @@ for (const behavior of ["accepted", "classic", "event-driven", "unsupported", "s
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(startedTurns, ["append-turn"]);
     let commits = 0;
-    const diagnostics: Array<{ stage: string; fields: Record<string, unknown> }> = [];
-    if (behavior === "accepted") t.mock.method(require("../../logger"), "logPromptAppendDiagnostic", async (stage: string, fields: Record<string, unknown>) => { diagnostics.push({ stage, fields }); });
     if (behavior === "timeout" || behavior === "accepted") Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
     const adding = runner.steer("additional", [path.join(temp, "image.png")], () => { commits++; });
     await waitForCondition(() => methods.some(item => item.method === "turn/steer"));

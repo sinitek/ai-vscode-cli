@@ -590,7 +590,7 @@ test("a previously failing event can submit a passed draft while a repeat failur
   const review = { eventId: "ev", subtaskId: "sub", attemptId: "current", outcome: "completed" };
   const snapshot = context({
     reviews: [review], reportEventIds: [],
-    reviewHistory: [{ ...review, priorAcceptanceFailures: 4, recentFailures: [{ attemptId: "prior" }] }],
+    reviewHistory: [{ ...review, priorAcceptanceFailures: 2, recentFailures: [{ attemptId: "prior" }] }],
   });
   withHome(home => {
     const template = invoke(home, ["template", "--status", "accept"], envelope(snapshot, {}));
@@ -1547,10 +1547,10 @@ test("helper calls share a frozen batch key, distinguish retries, and omit field
   });
 });
 
-test("fifth failure uses the final verdict to require distinct, independently verifiable repairParts", () => {
+test("third failure uses the final verdict to require distinct, independently verifiable repairParts", () => {
   const review = { eventId: "ev", subtaskId: "sub", attemptId: "current", outcome: "completed" };
   const snapshot = context({ acceptancePolicyVersion: 2, reviews: [review], reportEventIds: [],
-    reviewHistory: [{ ...review, priorAcceptanceFailures: 4, recentFailures: [{ attemptId: "prior" }] }] });
+    reviewHistory: [{ ...review, priorAcceptanceFailures: 2, recentFailures: [{ attemptId: "prior" }] }] });
   const repairParts = [
     { title: "交付接口", prompt: "修正响应结构", verification: "契约测试返回目标字段" },
     { title: "读取接口", prompt: "修正消费字段", verification: "页面渲染目标值" },

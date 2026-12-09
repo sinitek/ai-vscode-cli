@@ -3,6 +3,7 @@ import assert = require("node:assert/strict");
 import {
   collectLoopPlusReviewHistory,
   requiresLoopPlusRepairAnalysis,
+  requiresLoopPlusRepairSplit,
 } from "../../loopPlusRepairAnalysis";
 import { parseLoopPlusDecisionWithFeedback } from "../../loopPlusDecision";
 import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAcceptancePolicy";
@@ -94,4 +95,49 @@ test("a second failed acceptance requires and delivers specific repair analysis"
   assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /需求理解与证据/u);
   assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /此前修复方向与根因/u);
   assert.match(detailed.decision?.reviews?.[0]?.repairGuidance ?? "", /复验方法与预期结果/u);
+});
+
+test("the third acceptance still reviews the delivery and splits only a failed verdict", () => {
+  assert.equal(requiresLoopPlusRepairSplit(0), false);
+  assert.equal(requiresLoopPlusRepairSplit(1), false);
+  assert.equal(requiresLoopPlusRepairSplit(2), true);
+  assert.equal(requiresLoopPlusRepairSplit(4), true);
+  const eventId = "event-third";
+  const options = {
+    requireAcceptanceFeedback: true,
+    acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
+    frozenReviewEventIds: [eventId],
+    frozenReviewSubtasks: [{ eventId, subtaskId: "same" }],
+    frozenReviewHistory: [{ eventId, subtaskId: "same", attemptId: "third", priorAcceptanceFailures: 2 }],
+  };
+  const row = {
+    reviewEventId: eventId,
+    acceptance: "failed",
+    reason: "空输入与输出顺序仍不符合要求",
+    repairGuidance: "分别修复输入归一化与输出顺序，再独立复验。",
+    checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "输入与输出契约检查失败" } }),
+  };
+  const repairAnalysis = {
+    requirementGap: "空输入抛错，非空结果倒序，契约用例均已复现。",
+    failedApproach: "此前仅在调用方判空，共享转换函数仍缺少归一化并错误排序。",
+    verification: "运行输入输出契约用例，null 应返回 []，[2,1] 应返回 [2,1]。",
+  };
+  const repairParts = [
+    { title: "空输入处理", prompt: "在共享入口归一化空输入", verification: "输入 null 返回 []" },
+    { title: "输出顺序", prompt: "保留有效输入的原始顺序", verification: "输入 [2,1] 返回 [2,1]" },
+  ];
+  const parse = (review: object, priorAcceptanceFailures = 2) => parseLoopPlusDecisionWithFeedback(JSON.stringify({
+    status: "accept", reviewEventId: eventId, reviews: [review],
+  }), { ...options, frozenReviewHistory: [{ ...options.frozenReviewHistory[0], priorAcceptanceFailures }] });
+
+  assert.equal(parse({ ...row, repairParts }).decision, null, "third failure still requires detailed analysis");
+  assert.equal(parse({ ...row, repairAnalysis }).decision, null, "third failure must include a split in the same verdict");
+  assert.equal(parse({ ...row, repairAnalysis, repairParts: repairParts.slice(0, 1) }).decision, null);
+  assert.deepEqual(parse({ ...row, repairAnalysis, repairParts }).decision?.reviews?.[0]?.repairParts, repairParts);
+  for (const priorFailures of [0, 1]) {
+    assert.equal(parse({ ...row, repairAnalysis, repairParts }, priorFailures).decision, null);
+    assert.equal(parse({ ...row, repairAnalysis }, priorFailures).decision?.reviews?.[0]?.acceptance, "failed");
+  }
+  assert.equal(parse({ reviewEventId: eventId, acceptance: "passed", reason: "输入输出契约均已通过", checks: loopPlusAcceptanceChecksFixture() })
+    .decision?.reviews?.[0]?.acceptance, "passed");
 });

@@ -1340,6 +1340,11 @@ test("Vibe 成功完成后标签复用绿色背景并在新任务开始时清除
   assert.equal(tab()?.classList.contains("completed"), true);
   assert.equal(tab()?.getAttribute("aria-description"), WEBVIEW_STRINGS.conversationTabTaskCompleted);
 
+  window.dispatchMessage({ type: "runStatus", tabId: "vibe", status: "start", activity: "contextCompaction" });
+  assert.equal(tab()?.classList.contains("running"), true);
+  window.dispatchMessage({ type: "runStatus", tabId: "vibe", status: "end" });
+  assert.equal(tab()?.classList.contains("completed"), true);
+
   window.dispatchMessage({ type: "appendMessage", tabId: "vibe", message: {
     id: "next-task", role: "user", content: "开始下一项",
   } });

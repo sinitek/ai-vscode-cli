@@ -204,7 +204,8 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;
             const targetTabId = eventTabId || getActiveConversationTabId();
             const runtimeState = getConversationRuntimeState(targetTabId);
-            const vibeCompletionCleared = Boolean(runtimeState?.vibeTaskCompleted && data.status === "start");
+            const startsNewTask = data.status === "start" && normalizeRunActivity(data.activity) !== "contextCompaction";
+            const vibeCompletionCleared = Boolean(runtimeState?.vibeTaskCompleted && startsNewTask);
             if (runtimeState) {
               runtimeState.lastRunStatus = data.status;
             }
@@ -229,7 +230,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               updateCurrentRunPrompt(data.prompt, targetTabId);
               if (runtimeState) {
                 runtimeState.lastRunStatusMessage = "";
-                runtimeState.vibeTaskCompleted = false;
+                if (startsNewTask) runtimeState.vibeTaskCompleted = false;
                 runtimeState.activeRunActivity = normalizeRunActivity(data.activity);
                 if (runtimeState.activeRunActivity !== "contextCompaction") {
                   runtimeState.tokensInContextWindow = null;

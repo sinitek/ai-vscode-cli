@@ -634,7 +634,7 @@ test("split repairs retire the source and release successors after independently
   scheduler.dispatch([task("source"), task("consumer", "consumer-1", ["source"])]);
   scheduler.finish({ ...task("source"), outcome: "failed" });
   const seed = scheduler.snapshot();
-  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, index) => ({ subtaskId: "source", attemptId: "prior-" + index,
+  seed.seenAttempts.unshift(...Array.from({ length: 2 }, (_, index) => ({ subtaskId: "source", attemptId: "prior-" + index,
     disposition: "reviewed" as const, acceptance: "failed" as const, outcome: "failed" as const })));
   scheduler = createLoopPlusScheduler({ snapshot: seed });
   assert.equal(submit(scheduler, [event("source")], "failed").ok, false);
@@ -667,7 +667,7 @@ test("restoring a cold split plan gates a previously frozen dependent on the spl
   scheduler.finish({ ...task("consumer"), outcome: "completed" });
   scheduler.prepareReviewBatch(4, true);
   const seed = scheduler.snapshot();
-  seed.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({
+  seed.seenAttempts.unshift(...Array.from({ length: 3 }, (_, i) => ({
     subtaskId: "source", attemptId: "previous-" + i, disposition: "reviewed" as const, acceptance: "failed" as const,
   })));
   scheduler = createLoopPlusScheduler({ snapshot: seed });
@@ -735,7 +735,7 @@ test("a split successor remains blocked through a nested split until every leaf 
   scheduler.dispatch([task("source"), task("consumer", "consumer-1", ["source"])]);
   scheduler.finish({ ...task("source"), outcome: "completed" });
   const seed = scheduler.snapshot();
-  const priorFailures = (subtaskId: string) => Array.from({ length: 4 }, (_, index) => ({
+  const priorFailures = (subtaskId: string) => Array.from({ length: 2 }, (_, index) => ({
     subtaskId, attemptId: subtaskId + "-prior-" + index, disposition: "reviewed" as const,
     outcome: "completed" as const, acceptance: "failed" as const,
   }));

@@ -176,13 +176,13 @@ test("execution result reuse preserves event-level code review and every selecte
 });
 
 test("repeated acceptance failures expose same-event history and the required repair analysis", () => {
-  const current = review("event-repair-fifth", "subtask-repair");
+  const current = review("event-repair-third", "subtask-repair");
   const history = [{
     eventId: current.eventId,
     subtaskId: current.subtaskId,
     attemptId: current.attemptId,
-    priorAcceptanceFailures: 4,
-    recentFailures: [{ attemptId: "repair-fourth", reason: "入口仍漏掉 null", guidance: "补入口判空" }],
+    priorAcceptanceFailures: 2,
+    recentFailures: [{ attemptId: "repair-second", reason: "入口仍漏掉 null", guidance: "补入口判空" }],
   }];
   const context = mainContext({
     currentEventId: current.eventId,
@@ -195,8 +195,10 @@ test("repeated acceptance failures expose same-event history and the required re
   assert.match(prompt, /此前修复方向与根因/);
   assert.match(prompt, /具体修复步骤/);
   assert.match(prompt, /复验方法与预期结果/);
-  assert.match(prompt, /"priorAcceptanceFailures":4/);
-  assert.match(prompt, /"attemptId":"repair-fourth"/);
+  assert.match(prompt, /此前已有至少两次正式验收失败/);
+  assert.match(prompt, /From the third failure, supply repairParts/);
+  assert.match(prompt, /"priorAcceptanceFailures":2/);
+  assert.match(prompt, /"attemptId":"repair-second"/);
   const helperContext = buildLoopPlusDecisionHelperPromptContext(context);
   assert.deepEqual(helperContext.reviewHistory, history);
   assert.equal(helperContext.reviews[0]?.eventId, current.eventId);

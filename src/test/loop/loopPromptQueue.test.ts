@@ -313,7 +313,7 @@ test("refreshes the panel task status whenever Loop orchestration exits", () => 
 
   assert.match(
     functionSource,
-    /try\s*{[\s\S]*runLoopPromptOrchestration\(input,\s*options,\s*\(taskId,\s*target\)\s*=>/,
+    /try\s*{[\s\S]*runLoopPromptOrchestration\(input,\s*\{\s*\.\.\.options,\s*onTaskCreated:\s*\(taskId,\s*target\)\s*=>\s*\{[\s\S]*?\}\s*\},\s*\(taskId,\s*target\)\s*=>/,
   );
   assert.match(functionSource, /finally\s*{[\s\S]*await postPanelState\(\)/);
 });

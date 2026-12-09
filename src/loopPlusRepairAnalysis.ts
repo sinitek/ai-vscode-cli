@@ -12,7 +12,7 @@ export type LoopPlusRepairPart = { title: string; prompt: string; verification: 
 
 export type LoopPlusRecoveredSplitDecision = { repairParts: LoopPlusRepairPart[] } | { cancelReason: string };
 
-export const LOOP_PLUS_COLD_SPLIT_REPAIR_ROUND = 4;
+export const LOOP_PLUS_COLD_SPLIT_REPAIR_ROUND = 3;
 
 /** The member roster and cold-start routing must agree, including reprompt replacements. */
 export function collectLoopPlusRepairRounds(attempts: readonly LoopPlusSeenAttempt[]) {
@@ -39,10 +39,10 @@ export function collectLoopPlusRepairRounds(attempts: readonly LoopPlusSeenAttem
 }
 
 export const LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION =
-  "同一子任务此前已有至少四次正式验收失败，本次最终仍为 failed 时，主任务须在该项 repairParts 中将剩余工作拆成至少两项。每项填写不同的 title、范围明确的 prompt 和可独立执行的 verification（操作及预期结果）。宿主为每项派发新 ID 并分别验收。拆分提交后原任务立即退役，不再派发原 ID。引用原 ID 的后继在全部拆分项通过后继续。";
+  "同一子任务此前已有至少两次正式验收失败，本次须完成详细验收，并在最终仍为 failed 时由主任务在该项 repairParts 中将剩余工作拆成至少两项。每项填写不同的 title、范围明确的 prompt 和可独立执行的 verification（操作及预期结果）。宿主为每项派发新 ID 并分别验收。拆分提交后原任务立即退役，不再派发原 ID。引用原 ID 的后继在全部拆分项通过后继续。";
 
 export function requiresLoopPlusRepairSplit(priorAcceptanceFailures = 0): boolean {
-  return priorAcceptanceFailures >= 4;
+  return priorAcceptanceFailures >= 2;
 }
 
 export function collectLoopPlusSplitReviewIds(events: readonly LoopPlusReviewItem[], attempts: readonly LoopPlusSeenAttempt[]): Set<string> {
@@ -54,7 +54,7 @@ export function collectLoopPlusSplitReviewIds(events: readonly LoopPlusReviewIte
   return ids;
 }
 
-/** Older hosts could persist a fifth failed verdict without a replacement plan. */
+/** Recover explicit repair obligations that reached the split threshold under an older host. */
 export function collectUnplannedRepairSplits(attempts: readonly LoopPlusSeenAttempt[]): LoopPlusSeenAttempt[] {
   const failures = new Map<string, number>();
   return attempts.filter(attempt => {

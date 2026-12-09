@@ -63,7 +63,7 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 - 运行收尾及 Codex 的迟到 thread/taskList 回调只操作所属 runId。宿主发布完整面板状态后立即校准运行态，并响应 Webview 每分钟的复核。校准按标签和任务身份分别传递主任务运行状态和该标签的 CLI 轮次状态。普通 Loop+ 优先按工作区、标签、CLI 和会话匹配活动主任务，其余沿用现有标签上下文。单轮收尾只清理该轮计时，前台控件与后台标签共同读取主任务运行状态。子任务依据自身执行恢复，迟到的旧任务校准会在标签换绑后被忽略。
 - 新创建的 Loop / Loop+ 子任务标签在启动准备期间保留带父任务/子任务身份的临时运行归属。首次完整面板状态据此投影子任务角色、运行标签和关闭保护；终态消息或调用收尾清理临时归属，实际 runner 接手期间运行状态连续。
 - 轮询响应回传该次请求的 `requestedAt`，避免过期停止结果清除后来启动的运行；完整面板状态随后的宿主主动校准不继承旧轮询时间戳，可以立即清理真实终态。
-- 历史完成摘要只能从最近用户消息之后恢复；新用户消息立即清空旧摘要，真实活跃信号恢复时清除历史完成状态。正常完成仍由 Loop+ adapter 自动关闭子任务 Tab；失败或中断保留诊断，同会话被新 Tab 接管时关闭旧 Tab，诊断仍保存在会话历史，不通过关页伪装成功。回归见 `src/test/extensionHost/promptInteractiveRuntime.test.ts`、`src/test/webview/tabRunStatus.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`。
+- 历史完成摘要只能从最近用户消息之后恢复；新用户消息立即清空旧摘要，新任务运行时清除历史完成状态。完成后的上下文压缩保留 Vibe 完成标记，压缩运行态结束后重新显示完成绿底。正常完成仍由 Loop+ adapter 自动关闭子任务 Tab；失败或中断保留诊断，同会话被新 Tab 接管时关闭旧 Tab，诊断仍保存在会话历史。回归见 `src/test/extensionHost/promptInteractiveRuntime.test.ts`、`src/test/webview/tabRunStatus.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`。
 - 手动关闭先由 Webview 隐藏标签并屏蔽仍包含该标签的旧快照。宿主接受后发送轻量 `conversationTabClosed`，运行态缓存此时才回收；若拒绝则通过 `conversationTabCloseRejected` 恢复标签。手动关闭把 runner 清理延后到独立事件循环回合，释放时复查引用；自动关闭、所有权接管和重置仍沿用原收尾语义。后台关闭不重选当前会话、不重放正文；活动关闭立即切到回退标签，仍由配置恢复和全量状态校准。运行锁、最后标签保护与磁盘会话保留不变。
 - 手动新建在 Webview 插入加载中的标签，以临时生成的 `tabId` 关联请求。宿主验证标识格式和唯一性，由宿主创建并持久化真实标签，以同一 ID 发送 `state`、目标 `setMessages` 和 `conversationTabCreateSettled`。完成前保留本地选中项并阻止向加载标签发送，旧全量快照不能吞掉占位标签；关闭加载标签后忽略迟到的创建回执。
 - 手动新建和成功重置时，宿主将全局工具设置 `newTaskInteractiveMode` 应用到目标 CLI 的当前模式。`PanelState` 分开下发此默认值和当前 `interactiveMode`；新建占位标签使用默认值，宿主确认活动标签后使用权威模式。改变默认值不切换正在查看的任务，也不修改已有标签的模式推断规则。

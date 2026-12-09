@@ -6296,8 +6296,8 @@ test("Loop+ continues a progressing repair of the same subtask past the former m
   env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [repair] }));
   await flush();
   // Exercise the decision budget without crossing the per-subtask repair split threshold.
-  for (let round = 1; round <= 4; round += 1) {
-    for (let evidence = 1; evidence <= 50; evidence++) {
+  for (let round = 1; round <= 2; round += 1) {
+    for (let evidence = 1; evidence <= 100; evidence++) {
       const previousCount = env.mains.length;
       env.host.submitUserMessage(taskId, `第 ${round} 个复现点的${evidence}已补充。`);
       await flush();
@@ -6343,7 +6343,7 @@ test("Loop+ continues a progressing repair of the same subtask past the former m
   await run.done;
   assert.equal(env.tasks.get(taskId)?.status, "completed");
   const attempts = snapshotOf(env.tasks.get(taskId)).seenAttempts;
-  assert.equal(attempts.filter((attempt) => attempt.subtaskId === repair.id && attempt.acceptance === "failed").length, 4);
+  assert.equal(attempts.filter((attempt) => attempt.subtaskId === repair.id && attempt.acceptance === "failed").length, 2);
   assert.equal(attempts.at(-1)?.acceptance, "passed");
   assert.equal(env.messages.includes("loop-plus-blocked"), false);
 });
@@ -11789,7 +11789,7 @@ test("automatic repair takes the first launch position alongside already queued 
   await run.done;
 });
 
-test("fifth failure persists the split and resumes independently accepted repairs with one slot", async t => {
+test("third failure persists the split and resumes independently accepted repairs with one slot", async t => {
   let interruptDispatch = true;
   const env = harness({ maxConcurrency: 1, decisionSubtaskMax: () => 1, beforeUpdateTask: patch => {
     const snapshot = patch.loopPlus as LoopPlusSchedulerSnapshot | undefined;
@@ -11798,14 +11798,14 @@ test("fifth failure persists the split and resumes independently accepted repair
       throw new Error("interrupted before saving split dispatch");
     }
   } });
-  const task = finishedReviewTask("split-repair-after-five", 1);
+  const task = finishedReviewTask("split-repair-after-three", 1);
   const seed = snapshotOf(task);
   const event = seed.currentReview!;
-  // Restore the fourth repair while it is still running. Its delivery arrives in the live host.
+  // Restore the second repair while it is still running. Its delivery arrives in the live host.
   const running = createLoopPlusScheduler({ maxConcurrency: 1 });
   running.dispatch([{ subtaskId: event.subtaskId, attemptId: event.attemptId }]);
   const pendingDelivery = running.snapshot();
-  pendingDelivery.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({ subtaskId: event.subtaskId, attemptId: "earlier-" + i,
+  pendingDelivery.seenAttempts.unshift(...Array.from({ length: 2 }, (_, i) => ({ subtaskId: event.subtaskId, attemptId: "earlier-" + i,
     disposition: "reviewed" as const, outcome: "completed" as const, acceptance: "failed" as const })));
   task.loopPlus = pendingDelivery;
   env.tasks.set(task.id, task);
@@ -11879,15 +11879,15 @@ test("fifth failure persists the split and resumes independently accepted repair
   assert.equal(state().seenAttempts.filter(item => item.repairParts).length, 1);
 });
 
-test("activation plans a legacy fifth failed verdict before other repairs and deliveries", async t => {
+test("activation plans a legacy third failed verdict before other repairs and deliveries", async t => {
   const env = durableWakeHarness({ maxConcurrency: 1, decisionSubtaskMax: () => 1 });
-  const task = finishedReviewTask("restored-fifth-failure", 3);
+  const task = finishedReviewTask("restored-third-failure", 3);
   const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
   const [split, repair] = scheduler.prepareReviewBatch(2, true).items;
   const ids = [split.eventId, repair.eventId];
   assert.ok(scheduler.submitReviewBatch(ids, ids.map(id => loopPlusReviewVerdictFixture(id, "failed", "检查失败"))).ok);
   const saved = scheduler.snapshot();
-  saved.seenAttempts.unshift(...Array.from({ length: 4 }, (_, i) => ({
+  saved.seenAttempts.unshift(...Array.from({ length: 2 }, (_, i) => ({
     subtaskId: split.subtaskId, attemptId: "legacy-" + i, disposition: "reviewed" as const,
     acceptance: "failed" as const, outcome: "completed" as const,
   })));
@@ -11898,7 +11898,7 @@ test("activation plans a legacy fifth failed verdict before other repairs and de
   host.checkDurableMainTasks("activation");
   await flush();
   assert.equal(host.getActiveSplitEventId(task.id), split.eventId);
-  assert.match(env.mains[0].request.modelPrompt, /已正式验收失败 5 次/u);
+  assert.match(env.mains[0].request.modelPrompt, /已正式验收失败 3 次/u);
   assert.equal(env.attempts.length, 0);
   env.mains[0].resolve(JSON.stringify({ eventId: split.eventId, repairParts: [
     { title: "读", prompt: "补齐读取校验", verification: "空输入返回空集合" },
@@ -11917,7 +11917,7 @@ test("activation plans a legacy fifth failed verdict before other repairs and de
   assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot }));
 });
 
-test("cold patrol splits every restored x4+ event before review, preserves siblings and never adds a failure", async t => {
+test("cold patrol splits every restored x3+ event before review, preserves siblings and never adds a failure", async t => {
   const env = durableWakeHarness({ maxConcurrency: 1 });
   const task = finishedReviewTask("cold-split-priority", 6);
   const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
@@ -11928,9 +11928,9 @@ test("cold patrol splits every restored x4+ event before review, preserves sibli
     subtaskId, attemptId: subtaskId + "-prior-" + i, disposition: "reviewed" as const,
     outcome: "completed" as const, acceptance: "failed" as const,
   }));
-  // x3 at the head, x4 in the frozen middle, x5 beyond the normal batch limit.
-  seed.seenAttempts.unshift(...oldFailures(events[0].subtaskId, 3), ...oldFailures(events[1].subtaskId, 4),
-    ...oldFailures(events[5].subtaskId, 5));
+  // x2 at the head still needs its third review, x3 in the middle and x4 beyond the batch limit split first.
+  seed.seenAttempts.unshift(...oldFailures(events[0].subtaskId, 2), ...oldFailures(events[1].subtaskId, 3),
+    ...oldFailures(events[5].subtaskId, 4));
   task.loopPlus = seed;
   env.tasks.set(task.id, { ...task, status: "stopped", runtimeInterrupted: true, loopPlusInterruptedAt: Date.now() });
   const host = env.controller("restart");
@@ -11945,7 +11945,7 @@ test("cold patrol splits every restored x4+ event before review, preserves sibli
   assert.equal(host.getActiveSplitEventId(task.id), events[1].eventId);
   assert.deepEqual(host.getWaitingSplitEventIds(task.id), [events[1].eventId, events[5].eventId]);
   assert.deepEqual(host.getActiveReviewEventIds(task.id), []);
-  assert.match(env.mains[0].request.modelPrompt, /待验收 x4/);
+  assert.match(env.mains[0].request.modelPrompt, /待验收 x3/);
   const repairParts = [
     { title: "读取", prompt: "处理读取边界", verification: "空输入返回空集合" },
     { title: "写入", prompt: "保留写入顺序", verification: "写入两项后顺序一致" },
@@ -11957,7 +11957,7 @@ test("cold patrol splits every restored x4+ event before review, preserves sibli
   assert.equal(host.getActiveSplitEventId(task.id), events[1].eventId);
   env.mains.at(-1)!.resolve(JSON.stringify({ eventId: events[1].eventId, repairParts }));
   await flush();
-  assert.match(env.mains.at(-1)!.request.modelPrompt, /待验收 x5/);
+  assert.match(env.mains.at(-1)!.request.modelPrompt, /待验收 x4/);
   assert.equal(host.getActiveSplitEventId(task.id), events[5].eventId);
   assert.deepEqual(host.getWaitingSplitEventIds(task.id), [events[5].eventId]);
   const source = state().seenAttempts.find(row => row.attemptId === events[1].attemptId)!;
@@ -11967,7 +11967,7 @@ test("cold patrol splits every restored x4+ event before review, preserves sibli
   const children = source.splitInto!;
   assert.equal(children.length, 2);
   assert.ok(children.every(id => state().seenAttempts.some(row => row.subtaskId === id && row.acceptanceGate && row.requiresAcceptance)));
-  assert.equal(state().seenAttempts.filter(row => row.acceptance === "failed").length, 12);
+  assert.equal(state().seenAttempts.filter(row => row.acceptance === "failed").length, 9);
   env.mains.at(-1)!.resolve(JSON.stringify({ eventId: events[5].eventId, acceptance: "cancelled", reason: "该需求已撤销" }));
   await flush();
   assert.equal(host.getActiveSplitEventId(task.id), undefined);

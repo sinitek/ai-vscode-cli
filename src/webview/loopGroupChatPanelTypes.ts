@@ -169,6 +169,8 @@ export type LoopGroupChatPanelState = {
 export type LoopGroupChatPanelBaseMessage =
   | import("./chatImageHost").ChatImageMessage
   | import("./chatLinkHost").ChatLinkMessage
+  | { type: "loopGroupChatChat:uploadFiles"; requestId: string; taskId: string; files: import("./types").UploadFilePayload[] }
+  | { type: "loopGroupChatChat:uploadResult"; requestId: string; taskId: string; paths: string[]; error?: string }
   | { type: "loopGroupChatChat:setDispatchLimit"; requestId: string; value: number }
   | { type: "loopGroupChatChat:dispatchLimitSettled"; taskId: string; requestId: string; effective: number; overridden: boolean }
   | { type: "loopGroupChatChat:refresh"; continueRequestId?: string }

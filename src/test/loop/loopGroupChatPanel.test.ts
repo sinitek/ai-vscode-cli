@@ -424,13 +424,13 @@ function createSupplementDialogHarness() {
     hasAttribute: () => false,
     removeAttribute: () => undefined,
   };
-  const input = { value: "", focus: () => undefined, select: () => undefined };
+  const input = { value: "", focus: () => undefined, select: () => undefined, removeAttribute: () => undefined };
   const messages: { type: string; prompt: string; requestId?: string }[] = [];
   const errors: string[] = [];
   const context: any = {
     continueDialogBackdrop: { classList: { add: () => undefined, remove: () => undefined }, setAttribute: () => undefined },
     continueDialogInput: input,
-    continueDialogConfirm: { dataset: {} },
+    continueDialogConfirm: { dataset: {}, disabled: false, setAttribute: () => undefined, removeAttribute: () => undefined },
     continueDialogOpen: false,
     continueRequestPending: false,
     continueRequestId: null,
@@ -440,6 +440,13 @@ function createSupplementDialogHarness() {
     requestSessionId: "session",
     requestSequence: 0,
     continueDialogMode: undefined as string | undefined,
+    supplementDialogGeneration: 0,
+    pendingSupplementUploads: new Map(),
+    supplementUploadsInProgress: 0,
+    supplementUploadError: "",
+    supplementUploadStatus: { textContent: "", hidden: true, setAttribute: () => undefined },
+    setSupplementUploadStatus: () => undefined,
+    syncSupplementUploadState: () => undefined,
     continueDialogOpener: null as { isConnected?: boolean; focus?: () => void } | null,
     setContinueDialogError: (error: string) => errors.push(error),
     setContinueModelChoiceVisible: () => undefined,
@@ -626,6 +633,52 @@ function createPanelHarness() {
   };
   return harness;
 }
+
+test("Loop 群聊的粘贴附件请求复用普通上传保存并返回带任务身份的路径", async (context) => {
+  const harness = createPanelHarness();
+  const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, { onMessage: () => undefined });
+  const originalSaveUploadedFiles = require("../../webview/panelFileActions").saveUploadedFiles;
+  const received: unknown[] = [];
+  require("../../webview/panelFileActions").saveUploadedFiles = async (files: unknown[]) => {
+    received.push(files);
+    return { paths: ["/tmp/图片 路径.png"] };
+  };
+  context.after(() => {
+    require("../../webview/panelFileActions").saveUploadedFiles = originalSaveUploadedFiles;
+  });
+
+  panel.show(createState());
+  await harness.messageHandler({
+    type: "loopGroupChatChat:uploadFiles",
+    requestId: "upload-1",
+    taskId: "task-123456789abcdef",
+    files: [{ name: "image.png", type: "image/png", dataUrl: "data:image/png;base64,YQ==" }],
+  });
+
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0], [{ name: "image.png", type: "image/png", dataUrl: "data:image/png;base64,YQ==" }]);
+  assert.deepEqual(harness.messages.at(-1), {
+    type: "loopGroupChatChat:uploadResult",
+    requestId: "upload-1",
+    taskId: "task-123456789abcdef",
+    paths: ["/tmp/图片 路径.png"],
+  });
+
+  await harness.messageHandler({
+    type: "loopGroupChatChat:uploadFiles",
+    requestId: "upload-stale-task",
+    taskId: "another-task",
+    files: [],
+  });
+  assert.equal(received.length, 1, "stale-task files must not be saved");
+  assert.deepEqual(harness.messages.at(-1), {
+    type: "loopGroupChatChat:uploadResult",
+    requestId: "upload-stale-task",
+    taskId: "another-task",
+    paths: [],
+    error: "任务已切换，请重新粘贴附件。",
+  });
+});
 
 type ScrollElementHarness = {
   tagName: string;

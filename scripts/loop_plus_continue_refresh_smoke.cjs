@@ -229,6 +229,107 @@ for (const mode of ["Loop", "Loop+"]) {
   }
 }
 
+for (const [mode, loopPlus] of [["Loop", undefined], ["Loop+", state.loopPlus]]) {
+  for (const width of [260, 1280]) test(`${mode} ${width}px supplemental prompt uploads pasted attachments and ignores stale receipts`, async (context) => {
+    const active = { ...state, task: { ...task, status: "running", canContinue: false, canSupplement: true, canStop: true }, loopPlus };
+    const { page, deliver } = await openGroupChat(context, active, { width, height: 900 });
+    await page.locator('[data-action="supplementTask"]').click();
+    const dialog = page.locator("#continueDialogBackdrop");
+    const input = page.locator("#continueDialogInput");
+    const confirm = page.locator("#continueDialogConfirm");
+    await input.fill("检查截图 ");
+    if (process.env.LOOP_SUPPLEMENT_ATTACHMENT_EVIDENCE_DIR) {
+      const fs = require("node:fs");
+      const path = require("node:path");
+      fs.mkdirSync(process.env.LOOP_SUPPLEMENT_ATTACHMENT_EVIDENCE_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.LOOP_SUPPLEMENT_ATTACHMENT_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}-ready.png`) });
+    }
+
+    const pasteFile = async (name = "clipboard.png") => {
+      const previousUploadCount = await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:uploadFiles").length);
+      const pasteResult = await page.evaluate((fileName) => {
+        const file = new File(["sample image bytes"], fileName, { type: "image/png" });
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => file }] } });
+        const prevented = !document.getElementById("continueDialogInput").dispatchEvent(event);
+        return { prevented, size: file.size };
+      }, name);
+      await page.waitForFunction(count => window.posted.filter(message => message.type === "loopGroupChatChat:uploadFiles").length > count, previousUploadCount);
+      return { ...pasteResult, upload: await page.evaluate(() => window.posted.findLast(message => message.type === "loopGroupChatChat:uploadFiles")) };
+    };
+    const paste = await pasteFile();
+    assert.equal(paste.prevented, true);
+    assert.equal(await page.locator("#supplementUploadStatus").textContent(), "正在上传附件（1）…");
+    assert.equal(await confirm.isDisabled(), true);
+    assert.equal(await page.locator("#continueDialogInput").getAttribute("aria-busy"), "true");
+    if (process.env.LOOP_SUPPLEMENT_ATTACHMENT_EVIDENCE_DIR) {
+      const fs = require("node:fs");
+      const path = require("node:path");
+      await page.screenshot({ path: path.join(process.env.LOOP_SUPPLEMENT_ATTACHMENT_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}-uploading.png`) });
+    }
+    const upload = paste.upload;
+    assert.equal(upload.taskId, task.id);
+    assert.equal(upload.files[0].name, "clipboard.png");
+    assert.match(upload.files[0].dataUrl, /^data:image\/png;base64,/u);
+
+    const ordinaryPastePrevented = await page.evaluate(() => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { items: [] } });
+      document.getElementById("continueDialogInput").dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(ordinaryPastePrevented, false, "ordinary text paste should retain the native behavior");
+
+    await input.evaluate(element => element.setSelectionRange(2, 2));
+    await deliver({ type: "loopGroupChatChat:uploadResult", requestId: upload.requestId, taskId: task.id, paths: ["/tmp/屏幕 截图.png"] });
+    assert.equal(await input.inputValue(), '检查@"/tmp/屏幕 截图.png" 截图 ');
+    assert.equal(await confirm.isEnabled(), true);
+    assert.equal(await page.locator("#supplementUploadStatus").textContent(), "附件路径已添加到需求中。");
+
+    const { upload: failedUpload } = await pasteFile("failed.png");
+    await deliver({ type: "loopGroupChatChat:uploadResult", requestId: failedUpload.requestId, taskId: task.id, paths: [], error: "上传失败，请重试。" });
+    assert.equal(await input.inputValue(), '检查@"/tmp/屏幕 截图.png" 截图 ');
+    assert.equal(await page.locator("#supplementUploadStatus").textContent(), "上传失败，请重试。");
+    assert.equal(await confirm.isEnabled(), true);
+
+    const { upload: cancelledUpload } = await pasteFile("cancelled.png");
+    await page.locator("#continueDialogCancel").click();
+    await page.locator('[data-action="supplementTask"]').click();
+    await input.fill("新弹窗草稿");
+    await deliver({ type: "loopGroupChatChat:uploadResult", requestId: cancelledUpload.requestId, taskId: task.id, paths: ["/tmp/stale.png"] });
+    assert.equal(await input.inputValue(), "新弹窗草稿");
+    assert.equal(await dialog.isVisible(), true);
+    assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:supplementTask").length), 0);
+
+    const tooLargePrevented = await page.evaluate(() => {
+      const file = { name: "large.png", size: 20 * 1024 * 1024 + 1 };
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => file }] } });
+      document.getElementById("continueDialogInput").dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(tooLargePrevented, true);
+    assert.match(await page.locator("#supplementUploadStatus").textContent(), /超过单文件大小限制（20 MiB）/u);
+    assert.equal(await input.inputValue(), "新弹窗草稿");
+
+    const tooManyPrevented = await page.evaluate(() => {
+      const items = Array.from({ length: 11 }, (_, index) => ({ kind: "file", getAsFile: () => ({ name: `image-${index}.png`, size: 1 }) }));
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { items } });
+      document.getElementById("continueDialogInput").dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    assert.equal(tooManyPrevented, true);
+    assert.equal(await page.locator("#supplementUploadStatus").textContent(), "附件数量过多：最多 10 个。");
+    assert.equal(await input.inputValue(), "新弹窗草稿");
+
+    await input.fill("提交补充需求");
+    await confirm.click();
+    const submitted = await page.evaluate(() => window.posted.findLast(message => message.type === "loopGroupChatChat:supplementTask"));
+    assert.equal(submitted.prompt, "提交补充需求");
+  });
+}
+
 test("waiting for storage is visible while the same reservation is pending", async (context) => {
   const running = [{ subtaskId: "plot", attemptId: "plot-2", title: "绘图", state: "running", waitingForStorage: true }];
   const pending = { ...state, task: { ...task, status: "running" },

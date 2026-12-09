@@ -63,7 +63,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" | "loopGroupChatChat:uploadFiles" | "loopGroupChatChat:uploadResult" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (

@@ -738,7 +738,7 @@ function readEventEvidence(
     }
     const needsSplit = review.acceptance === "failed" && requiresLoopPlusRepairSplit(priorFailures);
     if (needsSplit !== Boolean(review.repairParts)) {
-      options?.rejectReviewField?.(needsSplit ? LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION : "只有第五次及以后的正式验收失败可填写 repairParts。",
+      options?.rejectReviewField?.(needsSplit ? LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION : "只有第三次及以后的正式验收失败可填写 repairParts。",
         reviewRowFieldDiagnostic(index, reviews.map(item => item.reviewEventId), options?.frozenReviewEventIds,
           "InvalidReviewItem", "repairParts"));
       return false;

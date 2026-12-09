@@ -3,6 +3,7 @@ export type CodexRuntimePorts = Readonly<{
   macTaskShell: "bash" | "zsh";
   logInfo: (message: string, data?: unknown) => void | Promise<void>;
   logError: (message: string, data?: unknown) => void | Promise<void>;
+  logPromptAppendDiagnostic?: (stage: string, data: Record<string, unknown>) => void | Promise<void>;
   isLoopPlusCloneReviewEnabled?: () => boolean;
   /** Exclusive native transport pacing only; excludes interactive request answers.
    * A bounded private consumer window must drain before another notification. */
@@ -19,6 +20,9 @@ export function freezeCodexRuntimePorts(ports: CodexRuntimePorts): CodexRuntimeP
     macTaskShell: ports.macTaskShell,
     logInfo: ports.logInfo.bind(ports),
     logError: ports.logError.bind(ports),
+    ...(ports.logPromptAppendDiagnostic
+      ? { logPromptAppendDiagnostic: ports.logPromptAppendDiagnostic.bind(ports) }
+      : {}),
     ...(ports.isLoopPlusCloneReviewEnabled
       ? { isLoopPlusCloneReviewEnabled: ports.isLoopPlusCloneReviewEnabled.bind(ports) }
       : {}),

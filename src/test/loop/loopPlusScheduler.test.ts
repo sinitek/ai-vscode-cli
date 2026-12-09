@@ -101,6 +101,50 @@ function v2PassingPlanResults(keys: readonly string[] = []) {
   }));
 }
 
+for (const boundary of ["restore input", "snapshot output"] as const) {
+  test(`scheduler isolates nested data from external mutations to ${boundary}`, () => {
+    let scheduler = schedulerWithMixedReviewPolicies(["snapshot-reviewed"], { "snapshot-reviewed": 2 });
+    const eventId = scheduler.prepareReviewBatch(1).items[0]!.eventId;
+    assert.equal(scheduler.submitReviewBatch([eventId], [{
+      eventId,
+      acceptance: "passed",
+      acceptancePolicyVersion: LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2,
+      checks: v2PassingChecks(),
+      acceptancePlanResults: v2PassingPlanResults(["maintainability"]),
+      expectedAcceptancePlanKeys: ["maintainability"],
+    }]).ok, true);
+    const dispatched = scheduler.dispatch([
+      { ...spec("snapshot-running"), dependsOn: ["snapshot-reviewed"] },
+      { ...spec("snapshot-pending"), dependsOn: ["snapshot-running"] },
+    ]);
+    assert.deepEqual(attemptIds(dispatched.started), ["snapshot-running-1"]);
+
+    const external = scheduler.snapshot();
+    if (boundary === "restore input") scheduler = createLoopPlusScheduler({ snapshot: external });
+    const reviewed = external.seenAttempts.find((attempt) => attempt.subtaskId === "snapshot-reviewed")!;
+    for (const item of [...external.running, ...external.pending]) {
+      item.writeFiles[0] = "src/external-mutation.ts";
+      item.dependsOn![0] = "external-mutation";
+    }
+    reviewed.checks!.find((check) => check.name === "tests")!.criteria!
+      .find((criterion) => criterion.id === "explicit_verification")!.detail = "external check mutation";
+    reviewed.acceptancePlanResults!.find((result) => result.key === "maintainability")!.criteria!
+      .find((criterion) => criterion.id === "safe_maintenance")!.passed = false;
+
+    const observed = scheduler.snapshot();
+    assert.deepEqual(observed.running.map((item) => ({ writeFiles: item.writeFiles, dependsOn: item.dependsOn })),
+      [{ writeFiles: ["src/snapshot-running.ts"], dependsOn: ["snapshot-reviewed"] }]);
+    assert.deepEqual(observed.pending.map((item) => ({ writeFiles: item.writeFiles, dependsOn: item.dependsOn })),
+      [{ writeFiles: ["src/snapshot-pending.ts"], dependsOn: ["snapshot-running"] }]);
+    const accepted = observed.seenAttempts.find((attempt) => attempt.subtaskId === "snapshot-reviewed")!;
+    assert.equal(accepted.acceptance, "passed");
+    assert.equal(accepted.checks!.find((check) => check.name === "tests")!.criteria!
+      .find((criterion) => criterion.id === "explicit_verification")!.detail, "verified explicit_verification");
+    assert.equal(accepted.acceptancePlanResults!.find((result) => result.key === "maintainability")!.criteria!
+      .find((criterion) => criterion.id === "safe_maintenance")!.passed, true);
+  });
+}
+
 function schedulerWithMixedReviewPolicies(
   order: readonly string[],
   versions: Readonly<Record<string, 1 | 2 | 3 | 4 | 5>>,

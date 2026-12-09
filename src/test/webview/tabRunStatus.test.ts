@@ -262,11 +262,16 @@ for (const tabId of ["active", "background"]) {
     view.run("main-review", "start");
     view.run(tabId, "start");
     view.run(tabId, "end");
+    view.send({ type: "appendMessage", tabId, message: {
+      role: "system", content: "任务已完成", vibeTaskCompleted: true,
+    } });
+    const messagesBeforeCompaction = view.renderedMessages.length;
     view.send({ type: "contextTokenUsage", tabId, tokensInContextWindow: 1200,
       modelContextWindow: 8000, contextWindowSource: "zcode-projection" });
     const parent = JSON.stringify(view.tabState("main-review"));
 
     view.run(tabId, "start", "contextCompaction");
+    assert.equal(view.runtime(tabId).vibeTaskCompleted, true);
     assert.deepEqual(view.tabState(tabId), {
       running: true, errored: false, activity: "contextCompaction", lastRunStatus: "start",
     });
@@ -284,6 +289,7 @@ for (const tabId of ["active", "background"]) {
     view.send({ type: "traceSegment", tabId, content: "error: CODEX_THREAD_HANDOFF_FAILED" });
     assert.equal(view.tabState(tabId).errored, false);
     view.run(tabId, "end");
+    assert.equal(view.runtime(tabId).vibeTaskCompleted, true);
     assert.deepEqual(view.tabState(tabId), { running: false, errored: false, activity: "", lastRunStatus: "end" });
     for (const role of ["trace", "system"]) {
       view.message(tabId, "appendMessage", role, "error: late CODEX_THREAD_HANDOFF_FAILED");
@@ -295,10 +301,11 @@ for (const tabId of ["active", "background"]) {
     if (tabId === "active") {
       assert.equal(view.elements.runStatusText.classes.has("compacting"), false);
       assert.equal(view.renderedTraces.length, 2, "error traces reach the active rendering port");
-      assert.equal(view.renderedMessages.length, 4, "trace/system errors are delivered, not globally filtered");
+      assert.equal(view.renderedMessages.length - messagesBeforeCompaction, 4, "trace/system errors are delivered, not globally filtered");
     }
 
     view.message(tabId, "appendMessage", "user", "start a real new execution");
+    assert.equal(view.runtime(tabId).vibeTaskCompleted, false);
     view.run(tabId, "start");
     assert.equal(view.runtime(tabId).tokensInContextWindow, null, "a normal run clears the old context counter");
     assert.equal(view.runtime(tabId).activeRunActivity, "");

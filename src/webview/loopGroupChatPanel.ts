@@ -19,6 +19,7 @@ import { orchestratorClarificationDialogScript, renderOrchestratorClarificationD
 import { createEmptyLoopAskThread, type LoopAskThread } from "../loopAskThread";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview";
+import { saveUploadedFiles, UPLOAD_MAX_FILE_BYTES, UPLOAD_MAX_FILES } from "./panelFileActions";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
 import { parseCompleteJsonContainer } from "../shared/jsonContainer";
 import {
@@ -130,6 +131,27 @@ export class LoopGroupChatPanel {
           return;
         }
         if (message?.type === "loopGroupChatChat:copyText") return writeGroupChatClipboard(message.text);
+        if (message?.type === "loopGroupChatChat:uploadFiles") {
+          if (!this.state) return;
+          if (message.taskId !== this.state.task.id) {
+            this.post({ type: "loopGroupChatChat:uploadResult", requestId: message.requestId, taskId: message.taskId, paths: [], error: "任务已切换，请重新粘贴附件。" });
+            return;
+          }
+          const result = await saveUploadedFiles(message.files);
+          if (this.panel !== panel) return;
+          if (this.state?.task.id !== message.taskId) {
+            this.post({ type: "loopGroupChatChat:uploadResult", requestId: message.requestId, taskId: message.taskId, paths: [], error: "任务已切换，请重新粘贴附件。" });
+            return;
+          }
+          this.post({
+            type: "loopGroupChatChat:uploadResult",
+            requestId: message.requestId,
+            taskId: message.taskId,
+            paths: result.paths,
+            ...(result.error ? { error: result.error } : {}),
+          });
+          return;
+        }
         if (message?.type === "loopGroupChatChat:olderMessages") {
           if (message.generation !== this.renderGeneration || !this.olderBubbles.length || message.remaining !== this.olderBubbles.length) return;
           const batch = this.olderBubbles.splice(Math.max(0, this.olderBubbles.length - GROUP_CHAT_HISTORY_BATCH));
@@ -443,6 +465,9 @@ ${LOOP_GROUP_CHAT_PANEL_STYLES}
 ${getMarkdownStyles(".markdown-body")}
 ${ACCEPTANCE_REVIEW_TABLE_STYLES}
       .message-text.markdown-body, .ask-chat-bubble.markdown-body { white-space: normal; --radius-md: var(--radius); }
+      .dialog-upload-status[hidden] { display: none; }
+      .dialog-upload-status { min-height: 18px; padding-top: 8px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+      .dialog-upload-status[data-error="true"] { color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground)); }
     </style>
   </head>
   <body data-task-id="${escapeAttribute(state.task.id)}">
@@ -467,7 +492,7 @@ ${renderPanelDialog({
         titleHtml: `<h2 id="continueDialogTitle" class="dialog-title">${escapeHtml(strings.continueDialogTitle)}</h2>`,
         descriptionHtml: `<p id="continueDialogDescription" class="dialog-description">${escapeHtml(strings.continueDialogDescription)}</p>`,
         close: { id: "continueDialogCancel", label: strings.continueCancel, className: "icon-button" },
-        bodyHtml: `<div class="dialog-body"><label class="dialog-label" for="continueDialogInput">${escapeHtml(strings.continuePromptLabel)}</label><textarea id="continueDialogInput" class="dialog-textarea" spellcheck="true">${escapeHtml(strings.continuePromptDefault)}</textarea><div id="continueDialogError" class="dialog-error" aria-live="polite"></div></div>`,
+        bodyHtml: `<div class="dialog-body"><label class="dialog-label" for="continueDialogInput">${escapeHtml(strings.continuePromptLabel)}</label><textarea id="continueDialogInput" class="dialog-textarea" spellcheck="true">${escapeHtml(strings.continuePromptDefault)}</textarea><div id="supplementUploadStatus" class="dialog-upload-status" role="status" aria-live="polite" hidden></div><div id="continueDialogError" class="dialog-error" aria-live="polite"></div></div>`,
         actionsHtml: renderModalActions("dialog-actions", `<button id="continueDialogConfirm" class="button primary" type="button">${escapeHtml(strings.continueConfirm)}</button>`),
       })}
 ${renderPanelDialog({
@@ -584,6 +609,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const continueDialogInput = document.getElementById("continueDialogInput");
 	      const continueDialogError = document.getElementById("continueDialogError");
 	      const continueDialogConfirm = document.getElementById("continueDialogConfirm");
+	      const supplementUploadStatus = document.getElementById("supplementUploadStatus");
 	      const continueDialogCancel = document.getElementById("continueDialogCancel");
 	      const continueActionSlot = document.getElementById("continueActionSlot");
 	      let continueAction = ${embedJson(patch.continueAction)};
@@ -622,6 +648,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      let continueRequestPending = false;
 	      let continueRequestId = null;
 	      let continueDialogMode = undefined;
+	      let supplementDialogGeneration = 0;
+	      let supplementUploadSequence = 0;
+	      let supplementUploadsInProgress = 0;
+	      let supplementUploadError = "";
+	      const pendingSupplementUploads = new Map();
 	      let continueDialogOpener = null;
 	      let dialogStateRestored = false;
 	      let askDialogOpen = ${askThread.dialogOpen ? "true" : "false"};
@@ -802,6 +833,110 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogError.textContent = message || "";
 	      }
 
+	      function setSupplementUploadStatus(message, isError = false) {
+	        if (!supplementUploadStatus) return;
+	        supplementUploadStatus.textContent = message || "";
+	        supplementUploadStatus.hidden = !message;
+	        supplementUploadStatus.setAttribute("data-error", String(isError));
+	      }
+
+	      function syncSupplementUploadState() {
+	        if (continueDialogConfirm && continueDialogMode === "supplement") {
+	          continueDialogConfirm.disabled = supplementUploadsInProgress > 0;
+	          continueDialogConfirm.setAttribute("aria-busy", String(supplementUploadsInProgress > 0));
+	        }
+	        if (continueDialogInput) continueDialogInput.setAttribute("aria-busy", String(supplementUploadsInProgress > 0));
+	      }
+
+	      function buildSupplementAttachmentText(paths) {
+	        if (!Array.isArray(paths) || paths.length === 0) return "";
+	        return paths.map((item) => "@" + (/\\s/.test(item) ? JSON.stringify(item) : item)).join(" ") + " ";
+	      }
+
+	      function insertSupplementAttachmentText(text) {
+	        if (!continueDialogInput || !text) return;
+	        const value = continueDialogInput.value || "";
+	        const start = typeof continueDialogInput.selectionStart === "number" ? continueDialogInput.selectionStart : value.length;
+	        const end = typeof continueDialogInput.selectionEnd === "number" ? continueDialogInput.selectionEnd : value.length;
+	        continueDialogInput.value = value.slice(0, start) + text + value.slice(end);
+	        const caret = start + text.length;
+	        continueDialogInput.focus();
+	        continueDialogInput.setSelectionRange(caret, caret);
+	        saveDialogState();
+	      }
+
+	      function readSupplementFileAsDataUrl(file) {
+	        return new Promise((resolve, reject) => {
+	          const reader = new FileReader();
+	          reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取附件失败，请重试。"));
+	          reader.onerror = () => reject(new Error("读取附件失败，请重试。"));
+	          reader.readAsDataURL(file);
+	        });
+	      }
+
+	      function getSupplementClipboardFiles(event) {
+	        const items = event.clipboardData && event.clipboardData.items ? Array.from(event.clipboardData.items) : [];
+	        return items.filter((item) => item.kind === "file").map((item) => item.getAsFile()).filter((file) => file);
+	      }
+
+	      async function uploadSupplementClipboardFiles(files) {
+	        if (!continueDialogOpen || continueDialogMode !== "supplement") return;
+	        const generation = supplementDialogGeneration;
+	        const oversized = files.find((file) => typeof file.size === "number" && file.size > ${UPLOAD_MAX_FILE_BYTES});
+	        if (files.length > ${UPLOAD_MAX_FILES}) {
+	          setSupplementUploadStatus("附件数量过多：最多 ${UPLOAD_MAX_FILES} 个。", true);
+	          return;
+	        }
+	        if (oversized) {
+	          setSupplementUploadStatus("附件“" + (oversized.name || "文件") + "”超过单文件大小限制（20 MiB）。", true);
+	          return;
+	        }
+	        supplementUploadsInProgress += 1;
+	        setSupplementUploadStatus("正在上传附件（" + supplementUploadsInProgress + "）…");
+	        syncSupplementUploadState();
+	        try {
+	          const payloadFiles = [];
+	          for (const file of files) {
+	            payloadFiles.push({ name: file.name || "图片", type: file.type || "", dataUrl: await readSupplementFileAsDataUrl(file) });
+	          }
+	          if (!continueDialogOpen || continueDialogMode !== "supplement" || generation !== supplementDialogGeneration) return;
+	          const requestId = nextRequestId("supplement-upload");
+	          pendingSupplementUploads.set(requestId, generation);
+	          vscode.postMessage({ type: "loopGroupChatChat:uploadFiles", requestId, taskId: document.body.dataset.taskId, files: payloadFiles });
+	        } catch (error) {
+	          if (generation === supplementDialogGeneration) {
+	            if (continueDialogOpen && continueDialogMode === "supplement") {
+	              supplementUploadError = error && error.message ? String(error.message) : "读取附件失败，请重试。";
+	              setSupplementUploadStatus(supplementUploadError, true);
+	            }
+	            supplementUploadsInProgress = Math.max(0, supplementUploadsInProgress - 1);
+	            syncSupplementUploadState();
+	          }
+	        }
+	      }
+
+	      function applySupplementUploadResult(message) {
+	        if (!message || message.type !== "loopGroupChatChat:uploadResult") return false;
+	        const generation = pendingSupplementUploads.get(message.requestId);
+	        if (generation === undefined) return true;
+	        pendingSupplementUploads.delete(message.requestId);
+	        supplementUploadsInProgress = Math.max(0, supplementUploadsInProgress - 1);
+	        const isCurrentDialog = continueDialogOpen && continueDialogMode === "supplement"
+	          && generation === supplementDialogGeneration && message.taskId === document.body.dataset.taskId;
+	        if (isCurrentDialog) {
+	          const insertText = buildSupplementAttachmentText(message.paths);
+	          if (insertText) insertSupplementAttachmentText(insertText);
+	          if (message.error) {
+	            supplementUploadError = String(message.error);
+	            setSupplementUploadStatus(supplementUploadError, true);
+	          } else if (insertText && !supplementUploadError) setSupplementUploadStatus("附件路径已添加到需求中。");
+	          else if (supplementUploadsInProgress > 0) setSupplementUploadStatus("正在上传附件（" + supplementUploadsInProgress + "）…");
+	          else setSupplementUploadStatus(supplementUploadError, Boolean(supplementUploadError));
+	          syncSupplementUploadState();
+	        }
+	        return true;
+	      }
+
 	      function openContinueDialog(preservedPrompt, focusInput = true) {
 	        if (!continueDialogBackdrop || !continueDialogInput || continueRequestPending) {
 	          return;
@@ -828,12 +963,22 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          return;
 	        }
 	        continueDialogOpen = false;
+	        supplementDialogGeneration += 1;
+	        pendingSupplementUploads.clear();
+	        supplementUploadsInProgress = 0;
+	        supplementUploadError = "";
 	        continueDialogMode = undefined;
+	        if (continueDialogConfirm) {
+	          continueDialogConfirm.disabled = false;
+	          continueDialogConfirm.removeAttribute("aria-busy");
+	        }
+	        continueDialogInput?.removeAttribute("aria-busy");
 	        continueDialogBackdrop.classList.remove("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "true");
 	        if (continueDialogOpener?.isConnected) continueDialogOpener.focus({ preventScroll: true });
 	        continueDialogOpener = null;
 	        setContinueDialogError("");
+	        setSupplementUploadStatus("");
 	        clearDialogState();
 	      }
 
@@ -886,6 +1031,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        if (!continueDialogInput || !continueDialogOpen || continueDialogMode !== "supplement") {
 	          return;
 	        }
+	        if (supplementUploadsInProgress > 0) {
+	          setSupplementUploadStatus("请等待附件上传完成后再提交。", true);
+	          return;
+	        }
 	        const prompt = continueDialogInput.value.trim();
 	        if (!prompt) {
 	          setContinueDialogError("${escapeJsString(strings.supplementPromptRequired)}");
@@ -904,6 +1053,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogOpener = dialogOpener;
 	        setContinueDialogError("");
 	        continueDialogOpen = true;
+	        supplementDialogGeneration += 1;
+	        pendingSupplementUploads.clear();
+	        supplementUploadsInProgress = 0;
+	        supplementUploadError = "";
 	        continueDialogMode = "supplement";
 	        const titleElement = document.getElementById("continueDialogTitle");
 	        const descriptionElement = document.getElementById("continueDialogDescription");
@@ -921,6 +1074,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        continueDialogBackdrop.classList.add("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "false");
 	        continueDialogConfirm && (continueDialogConfirm.dataset.mode = "supplement");
+	        setSupplementUploadStatus("");
+	        syncSupplementUploadState();
 	        saveDialogState();
 	        if (focusInput) {
 	          continueDialogInput.focus();
@@ -1807,6 +1962,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        if (applyContentPatch(message)) {
 	          return;
 	        }
+	        if (applySupplementUploadResult(message)) {
+	          return;
+	        }
 	        if (message && message.type === "loopGroupChatChat:askThread") {
 	          applyAskThread(message.thread);
 	          return;
@@ -1866,6 +2024,15 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        });
 	      }
 	      if (continueDialogInput) {
+	        continueDialogInput.addEventListener("paste", (event) => {
+	          if (continueDialogMode !== "supplement") return;
+	          const files = getSupplementClipboardFiles(event);
+	          if (!files.length) return;
+	          event.preventDefault();
+	          supplementUploadError = "";
+	          setSupplementUploadStatus("");
+	          void uploadSupplementClipboardFiles(files);
+	        });
 	        continueDialogInput.addEventListener("input", () => {
 	          if (continueDialogOpen) {
 	            saveDialogState();

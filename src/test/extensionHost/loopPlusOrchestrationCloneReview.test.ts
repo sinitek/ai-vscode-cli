@@ -1955,9 +1955,9 @@ test("a reviewer can issue a second failed report with analysis and launch the o
   assert.ok(env.mainCalls.slice(1).every(call => !call.request.reviewEventIds?.length));
 });
 
-test("fifth failed parallel receipt leaves the split decision to main and settles the other events", async t => {
+test("third failed parallel receipt leaves the split decision to main and settles the other events", async t => {
   let mainStarted = false;
-  const env = await hostWithReviewers("verified", { finalReports: true, priorFailuresFor: "beta", priorFailureCount: 4, firstRepairWaived: true,
+  const env = await hostWithReviewers("verified", { finalReports: true, priorFailuresFor: "beta", priorFailureCount: 2, firstRepairWaived: true,
     mainHasStarted: () => mainStarted,
     policyVerdict: event => event.subtaskId === "beta" ? "fail" : "pass" });
   t.after(env.stop);
@@ -1985,18 +1985,18 @@ test("fifth failed parallel receipt leaves the split decision to main and settle
   assert.equal(env.attempts.length, 0);
 });
 
-test("a cold x4 delivery goes to the main split planner before any parallel reviewer opens", async t => {
-  const env = await hostFixture("verified", { recovered: true, finalReports: true, priorFailuresFor: "alpha", priorFailureCount: 4 });
+test("a cold x3 delivery goes to the main split planner before any parallel reviewer opens", async t => {
+  const env = await hostFixture("verified", { recovered: true, finalReports: true, priorFailuresFor: "alpha", priorFailureCount: 3 });
   t.after(env.stop);
-  assert.match(env.mainCalls[0].request.modelPrompt, /待验收 x4/);
+  assert.match(env.mainCalls[0].request.modelPrompt, /待验收 x3/);
   assert.equal(env.host.getActiveSplitEventId(env.taskId), env.eventIds[1]);
   assert.deepEqual(env.reviewers, []);
   assert.deepEqual(env.frozen, []);
 });
 
-test("a verified fifth failure at the tail is handed to the main reviewer in its first four, before ordinary fallback", async t => {
+test("a verified third failure at the tail is handed to the main reviewer in its first four, before ordinary fallback", async t => {
   const completedIds = ["a", "b", "c", "d", "e", "split"];
-  const env = await hostWithReviewers("verified", { completedIds, priorFailuresFor: "split", priorFailureCount: 4, firstRepairWaived: true,
+  const env = await hostWithReviewers("verified", { completedIds, priorFailuresFor: "split", priorFailureCount: 2, firstRepairWaived: true,
     policyVerdict: event => event.subtaskId === "split" ? "fail" : "inconclusive" });
   t.after(env.stop);
   env.responses.resolve();

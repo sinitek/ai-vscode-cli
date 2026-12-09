@@ -35,6 +35,7 @@
 - 用户可见功能、行为、权限、流程或验收变化时，同步 `.ch/docs/product-specs/FEATURE_INVENTORY.md` 或明确记录无需更新的理由。
 - 如修改内置/官方 skills 或其 catalog，确认 `media/official_skills_catalog.json` 中的 `description` 保持中文。
 - 做任何功能都要考虑 Linux/macOS 和 Windows 兼容，尤其是路径。
+- 回归或者单测，发现问题要修复或者更新测试夹具。
 
 ## 项目入口
 
