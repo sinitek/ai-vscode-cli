@@ -821,6 +821,27 @@ test("terminal Loop tasks do not regain a main tab unless continuation explicitl
   assert.equal(tabs.length, 1);
 });
 
+test("explicit main-member navigation restores the existing task session in every task status", () => {
+  for (const status of ["running", "needs-review", "error", "stopped", "completed"] as const) {
+    const { tabs, deps } = missingMainTabFixture();
+    const host = createPromptRunRuntimeHost(deps);
+    const task = { ...createNeedsReviewTask(), status };
+
+    const target = host.resolveLoopMainPromptTarget(task, { createIfMissing: true });
+    assert.equal(target?.tabId, "reopened-tab");
+    assert.equal(target?.cli, task.cli);
+    assert.equal(target?.sessionId, task.sessionId);
+    assert.equal(tabs.length, 1);
+    assert.equal(tabs[0].sessionId, task.sessionId);
+    assert.equal(tabs[0].pendingLoopMainTaskId, undefined);
+    assert.deepEqual(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), target);
+    assert.equal(tabs.length, 1);
+    tabs.splice(0);
+    assert.deepEqual(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), target);
+    assert.equal(tabs.length, 1);
+  }
+});
+
 test("旧任务丢失主标签和会话字段时，根据同一主执行及消息恢复", () => {
   const task = { ...createNeedsReviewTask(), sessionId: null };
   const { tabs, deps } = missingMainTabFixture();

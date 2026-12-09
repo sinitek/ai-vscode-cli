@@ -81,6 +81,67 @@ for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }],
   }
 }
 
+for (const mode of ["Loop", "Loop+"]) {
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px main member opens its task tab by mouse and keyboard`, async (context) => {
+      const initialState = {
+        ...state, loopPlus: mode === "Loop+" ? state.loopPlus : undefined,
+        rounds: [{
+          key: "main-member-navigation", kind: "execution", loopRound: 1, status: "stopped", startedAt: 1,
+          participants: [{
+            id: "main", title: "主任务 30%", role: "main", status: "stopped", sessionId: "main-session", updatedAt: 1,
+          }],
+        }],
+      };
+      const { page, deliver } = await openGroupChat(context, initialState, { width, height: 900 });
+      await page.evaluate(() => {
+        const tokens = {
+          "font-family": "-apple-system, BlinkMacSystemFont, sans-serif", "font-size": "13px",
+          "editor-background": "#1e1e1e", "editor-foreground": "#d4d4d4", "sideBar-background": "#252526",
+          "widget-border": "#454545", descriptionForeground: "#cccccc",
+          "badge-background": "#4d4d4d", "badge-foreground": "#ffffff",
+          "button-background": "#0e639c", "button-foreground": "#ffffff",
+          "button-secondaryBackground": "#3a3d41", "button-secondaryForeground": "#ffffff",
+          "focusBorder": "#007fd4", "charts-blue": "#75beff", "charts-orange": "#d18616",
+          "charts-green": "#89d185", errorForeground: "#f48771",
+          "list-hoverBackground": "#2a2d2e", "foreground": "#d4d4d4",
+        };
+        for (const [name, value] of Object.entries(tokens)) document.body.style.setProperty(`--vscode-${name}`, value);
+      });
+      const member = page.getByRole("button", { name: "主任务 30%：在 AI 对话面板打开主任务" });
+      let generation = 1;
+      for (const status of ["running", "waiting", "decomposing", "reviewing", "paused", "needs-review", "error", "stopped", "completed"]) {
+        initialState.rounds[0].participants[0].status = status;
+        await deliver(buildLoopGroupChatPanelContentPatch(initialState, ++generation));
+        if (width === 260) await page.locator("#sidebarToggle").click();
+        await member.waitFor({ state: "visible" });
+        assert.equal(await member.isEnabled(), true);
+        if (status === "running" && process.env.LOOP_MEMBER_NAVIGATION_EVIDENCE_DIR) {
+          fs.mkdirSync(process.env.LOOP_MEMBER_NAVIGATION_EVIDENCE_DIR, { recursive: true });
+          await member.focus();
+          await page.screenshot({ path: path.join(process.env.LOOP_MEMBER_NAVIGATION_EVIDENCE_DIR,
+            `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}.png`) });
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "页面没有横向溢出");
+        const previousCount = await page.evaluate(() => window.posted.filter(message =>
+          message.type === "loopGroupChatChat:openMainConversation").length);
+        await member.click();
+        await page.waitForFunction(count => window.posted.filter(message =>
+          message.type === "loopGroupChatChat:openMainConversation").length === count + 1, previousCount);
+        if (width === 260) {
+          assert.equal(await page.locator("#panelSidebar").getAttribute("aria-hidden"), "true");
+          await page.locator("#sidebarToggle").click();
+        }
+        await member.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(count => window.posted.filter(message =>
+          message.type === "loopGroupChatChat:openMainConversation").length === count + 2, previousCount);
+        if (width === 260) assert.equal(await page.locator("#panelSidebar").getAttribute("aria-hidden"), "true");
+      }
+    });
+  }
+}
+
 test("复杂群聊首屏可交互，先显示最近消息，再按原顺序补齐并定位早期验收", async (context) => {
   const { buildLoopGroupChatAcceptanceMetadata } = require("../dist/loopGroupChatAcceptance");
   const { buildLoopPlusFinishEventId } = require("../dist/loopPlusScheduler");

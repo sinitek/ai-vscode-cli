@@ -809,6 +809,58 @@ test("group chat distinguishes a failed template save from a failed task update"
 });
 
 for (const schedulingMode of ["classic", "event_driven"] as const) {
+  for (const status of ["running", "needs-review", "error", "stopped", "completed"] as const) {
+    test(`main member opens its conversation in ${schedulingMode} ${status}`, async () => {
+      const env = createContinuationRecoveryHarness();
+      env.task.schedulingMode = schedulingMode;
+      env.task.status = status;
+      const calls: string[] = [];
+      const originalTask = JSON.stringify(env.task);
+      env.deps.resolveMainPromptTarget = (task, options) => {
+        assert.equal(task, env.task);
+        assert.deepEqual(options, { createIfMissing: true });
+        calls.push("resolve");
+        return { tabId: "main-tab", cli: task.cli, sessionId: task.sessionId };
+      };
+      env.deps.isTabRunActive = () => { assert.fail("navigation must be available when idle"); };
+      env.deps.revealPanelView = async () => { calls.push("reveal"); };
+      env.deps.switchVisibleConversationTabForLoop = async tabId => { calls.push(`switch:${tabId}`); };
+      await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:openMainConversation" });
+      assert.deepEqual(calls, ["resolve", "reveal", "switch:main-tab"]);
+      assert.equal(JSON.stringify(env.task), originalTask);
+      assert.equal(env.runs, 0);
+      assert.deepEqual(env.warnings, []);
+    });
+  }
+}
+
+test("main member navigation ignores missing tasks and reports unavailable conversations", async () => {
+  const env = createContinuationRecoveryHarness();
+  const notices: string[] = [];
+  env.deps.readTaskRecord = taskId => taskId === env.task.id ? env.task : null;
+  env.deps.resolveMainPromptTarget = () => null;
+  env.deps.revealPanelView = async () => { assert.fail("must not reveal an unavailable task"); };
+  env.deps.showInformationMessage = message => { notices.push(message); };
+  await env.coordinator.handleMessage("missing-task", { type: "loopGroupChatChat:openMainConversation" });
+  assert.deepEqual(notices, []);
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:openMainConversation" });
+  assert.deepEqual(notices, ["无法找到此主任务的对话标签页，请刷新群聊后重试。"]);
+  assert.equal(env.runs, 0);
+});
+
+test("main member navigation reports a failed switch and allows retry", async () => {
+  const env = createContinuationRecoveryHarness();
+  env.deps.switchVisibleConversationTabForLoop = async () => { throw new Error("无法恢复会话配置"); };
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:openMainConversation" });
+  assert.deepEqual(env.warnings, ["打开主任务对话失败：无法恢复会话配置"]);
+  let switches = 0;
+  env.deps.switchVisibleConversationTabForLoop = async () => { switches += 1; };
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:openMainConversation" });
+  assert.equal(switches, 1);
+  assert.equal(env.runs, 0);
+});
+
+for (const schedulingMode of ["classic", "event_driven"] as const) {
   test(`running member opens its existing AI conversation tab in ${schedulingMode}`, async () => {
     const env = createContinuationRecoveryHarness();
     env.task.schedulingMode = schedulingMode;

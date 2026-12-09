@@ -43,6 +43,8 @@ Loop 与 Loop+ 共用群聊的 780px 窄屏断点：标题栏下方只保留聊�
 
 ## 运行中成员打开对话标签
 
+经典 Loop 与 Loop+ 主任务成员在所有展示状态下均使用原生按钮，点击或键盘激活发送 `loopGroupChatChat:openMainConversation`。协调器按面板绑定读取任务，复用 `resolveMainPromptTarget(task, { createIfMissing: true })` 定位主 Tab，缺失时按任务记录与原会话恢复，再展开 AI 对话面板并切换可见 Tab。恢复校验覆盖任务与原会话绑定。
+
 经典 Loop 与 Loop+ 共用成员渲染：`role=subtask` 且 `status=running` 时使用原生按钮，点击及 Enter / Space 发送 `loopGroupChatChat:openSubtaskConversation`，仅携带 `subtaskId`。按钮复用成员网格、主题悬停和焦点样式；发送前保留阅读位置并关闭窄屏抽屉。同一成员有历史验收反馈时，运行态优先打开对话，其它状态保留验收定位。
 
 协调器使用该群聊绑定的父任务 ID 读取最新记录，核对子任务归属，再通过组合根注入的解析端口查找现有运行标签。`findRunningLoopSubtaskConversationTabId` 从最新标签向前按父任务和子任务身份匹配，只接受真实活动标签，不按标题或浏览器提供的 tabId/sessionId 跳转；子任务可使用不同 CLI。宿主展开 AI 对话面板后复查活动状态，再复用 `switchVisibleConversationTabForLoop` 的 CLI、配置恢复及消息同步。失效标签提示刷新，打开异常显示中文原因，不创建会话或启动任务。

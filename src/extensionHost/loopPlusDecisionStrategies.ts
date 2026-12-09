@@ -97,6 +97,28 @@ export type LoopPlusDecisionStrategyRegistry = {
 
 const invalidControlPlan = "controls 无法生成控制计划，请核对操作目标及 reprompt 的标题和提示词。";
 
+type LoopPlusControlPreparation =
+  | { ok: true; plan: LoopPlusDecisionControlPlan | null }
+  | { ok: false; failure: { kind: "plan" } | { kind: "preview"; reason: string } };
+
+function prepareLoopPlusControls(
+  port: LoopPlusDecisionStrategyPort,
+  controls: readonly LoopPlusControlDecision[],
+): LoopPlusControlPreparation {
+  if (controls.length === 0) {
+    return { ok: true, plan: null };
+  }
+  const plan = port.planControls(controls);
+  if (!plan) {
+    return { ok: false, failure: { kind: "plan" } };
+  }
+  const previewFailure = port.previewControls(plan);
+  if (previewFailure) {
+    return { ok: false, failure: { kind: "preview", reason: previewFailure } };
+  }
+  return { ok: true, plan };
+}
+
 function branch(reasonCode: LoopPlusProtocolBranchCode): ReturnType<typeof loopPlusProtocolBranchDiagnostic> {
   return loopPlusProtocolBranchDiagnostic(reasonCode);
 }
@@ -213,12 +235,11 @@ function applyDispatchDecision(
     return port.protocolMiss(true, undefined, branch("state.review_batch_open.dispatch_forbidden"));
   }
   const controls = decision.controls ?? [];
-  const controlPlan = controls.length > 0 ? port.planControls(controls) : null;
-  const previewFailure = controlPlan ? port.previewControls(controlPlan) : controls.length > 0 ? invalidControlPlan : null;
-  if (previewFailure) return port.protocolMiss(false, undefined, branch("state.controls.unavailable"));
+  const preparation = prepareLoopPlusControls(port, controls);
+  if (!preparation.ok) return port.protocolMiss(false, undefined, branch("state.controls.unavailable"));
   if (!acknowledgeDecisionReports(port, decision)) return port.protocolMiss(false);
   port.acknowledgeUserMessages(step.userMessageCount);
-  const dispatched = port.dispatchSubtasks(decision.subtasks ?? [], controlPlan);
+  const dispatched = port.dispatchSubtasks(decision.subtasks ?? [], preparation.plan);
   if (dispatched.controlFailure) return port.protocolMiss(false, dispatched.controlFailure);
   if (dispatched.rejected.length > 0) {
     port.promoteDecisionWork();
@@ -255,12 +276,15 @@ function applySteerDecision(
   if (controls.length === 0) {
     return port.protocolMiss(false);
   }
-  const controlPlan = port.planControls(controls);
-  if (!controlPlan) return port.protocolMiss(false, invalidControlPlan, branch("state.controls.unavailable"));
-  const previewFailure = port.previewControls(controlPlan);
-  if (previewFailure) return port.protocolMiss(false, previewFailure, branch("state.controls.unavailable"));
+  const preparation = prepareLoopPlusControls(port, controls);
+  if (!preparation.ok || !preparation.plan) {
+    const reason = !preparation.ok && preparation.failure.kind === "preview"
+      ? preparation.failure.reason
+      : invalidControlPlan;
+    return port.protocolMiss(false, reason, branch("state.controls.unavailable"));
+  }
   if (!acknowledgeDecisionReports(port, decision)) return port.protocolMiss(false);
-  const commitFailure = port.commitControls(controls, controlPlan);
+  const commitFailure = port.commitControls(controls, preparation.plan);
   if (commitFailure) return port.protocolMiss(false, undefined, branch("state.controls.unavailable"));
   port.acknowledgeUserMessages(step.userMessageCount);
   port.markDecisionAccepted();
@@ -315,9 +339,8 @@ export function* loopPlusAcceptanceSteps(
     return port.protocolMiss(true, undefined, branch("validation.accept.invalid_reviews"));
   }
   const controls = decision.controls ?? [];
-  const controlPlan = controls.length > 0 ? port.planControls(controls) : null;
-  const previewFailure = controlPlan ? port.previewControls(controlPlan) : controls.length > 0 ? invalidControlPlan : null;
-  if (previewFailure) return port.protocolMiss(true, undefined, branch("state.controls.unavailable"));
+  const preparation = prepareLoopPlusControls(port, controls);
+  if (!preparation.ok) return port.protocolMiss(true, undefined, branch("state.controls.unavailable"));
   const submitted = yield* commitAcceptanceStep(() => port.submitReviewBatch(step.eventIds, verdicts));
   if (!submitted.ok) {
     yield () => port.persistSnapshot();
@@ -326,7 +349,7 @@ export function* loopPlusAcceptanceSteps(
   if (!(yield* commitAcceptanceStep(() => acknowledgeDecisionReports(port, decision)))) return port.protocolMiss(true);
   port.acknowledgeUserMessages(step.userMessageCount);
   port.recordAcceptancePlanFeedback?.(decision);
-  const dispatched = yield* commitAcceptanceStep(() => port.dispatchSubtasks(decision.subtasks ?? [], controlPlan));
+  const dispatched = yield* commitAcceptanceStep(() => port.dispatchSubtasks(decision.subtasks ?? [], preparation.plan));
   if (dispatched.controlFailure) return port.protocolMiss(false, dispatched.controlFailure);
   if (dispatched.rejected.length > 0) {
     yield () => port.promoteDecisionWork();

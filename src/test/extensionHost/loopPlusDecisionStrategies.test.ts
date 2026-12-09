@@ -322,6 +322,27 @@ test("dispatch reports a control miss without launching subtasks", () => {
   assert.equal((calls.at(-1)?.args[1] as { reasonCode: string }).reasonCode, "state.controls.unavailable");
 });
 
+test("dispatch and accept skip control planning when controls are empty", () => {
+  const dispatch = createPort();
+  createLoopPlusDecisionStrategyRegistry().dispatch(
+    dispatch.port,
+    decisionStep(),
+    decision("dispatch", { subtasks: [subtask] }),
+  );
+  assert.equal(names(dispatch.calls).includes("planControls"), false);
+  assert.equal(names(dispatch.calls).includes("previewControls"), false);
+
+  const accept = createPort();
+  createLoopPlusDecisionStrategyRegistry().accept(
+    accept.port,
+    decisionStep({ kind: "review", eventIds: ["evt-1"] }),
+    decision("accept", { reviewEventId: "evt-1" }),
+  );
+  assert.equal(names(accept.calls).includes("planControls"), false);
+  assert.equal(names(accept.calls).includes("previewControls"), false);
+  assert.ok(names(accept.calls).indexOf("submitReviewBatch") >= 0);
+});
+
 test("dispatch waits on in-flight work and does not submit review or finish", () => {
   const registry = createLoopPlusDecisionStrategyRegistry();
   const { port, calls } = createPort({
@@ -388,7 +409,7 @@ test("dispatch pauses only when the launch leaves no work and no user message", 
   assert.equal(names(calls).includes("armCloseout"), false);
 });
 
-test("steer rejects an open review, empty controls, and failed controls", () => {
+test("steer rejects an open review, empty controls, and preserves distinct plan failures", () => {
   const registry = createLoopPlusDecisionStrategyRegistry();
   const held = createPort({ views: [view({ hasCurrentReview: true })] });
   assert.equal(registry.steer(held.port, decisionStep(), decision("steer", { controls: [closeControl] })), "continue");
@@ -401,16 +422,37 @@ test("steer rejects an open review, empty controls, and failed controls", () => 
 
   const rejected = createPort({ preview: false });
   assert.equal(registry.steer(rejected.port, decisionStep(), decision("steer", { controls: [closeControl] })), "continue");
-  assert.deepEqual(names(rejected.calls).at(-1), "protocolMiss");
+  assert.deepEqual(rejected.calls.at(-1)?.args.slice(0, 2), [false, "控制预检失败"]);
+  assert.equal((rejected.calls.at(-1)?.args[2] as { reasonCode: string }).reasonCode, "state.controls.unavailable");
   assert.equal(names(rejected.calls).includes("dispatchSubtasks"), false);
+
+  const invalidPlan = createPort({ controlPlan: null });
+  assert.equal(registry.steer(invalidPlan.port, decisionStep(), decision("steer", { controls: [closeControl] })), "continue");
+  assert.deepEqual(invalidPlan.calls.at(-1)?.args.slice(0, 2), [false,
+    "controls 无法生成控制计划，请核对操作目标及 reprompt 的标题和提示词。"]);
+  assert.equal((invalidPlan.calls.at(-1)?.args[2] as { reasonCode: string }).reasonCode, "state.controls.unavailable");
+  assert.deepEqual(names(invalidPlan.calls), ["queueView", "planControls", "protocolMiss"]);
 });
 
 test("steer waits, continues into review, or arms closeout without dispatching", () => {
   const registry = createLoopPlusDecisionStrategyRegistry();
+  const controls = [closeControl];
   const running = createPort({
     views: [view(), view(), view({ runningCount: 1 })],
   });
-  assert.equal(registry.steer(running.port, decisionStep(), decision("steer", { controls: [closeControl] })), "wait");
+  assert.equal(registry.steer(running.port, decisionStep({ userMessageCount: 2 }), decision("steer", {
+    controls, reportEventIds: ["report"],
+  })), "wait");
+  const runningCalls = names(running.calls);
+  assert.ok(runningCalls.indexOf("planControls") < runningCalls.indexOf("previewControls"));
+  assert.ok(runningCalls.indexOf("previewControls") < runningCalls.indexOf("acknowledgeReports"));
+  assert.ok(runningCalls.indexOf("acknowledgeReports") < runningCalls.indexOf("commitControls"));
+  assert.ok(runningCalls.indexOf("commitControls") < runningCalls.indexOf("acknowledgeUserMessages"));
+  assert.equal(running.calls.find((call) => call.name === "planControls")?.args[0], controls);
+  assert.equal(running.calls.find((call) => call.name === "commitControls")?.args[0], controls);
+  assert.equal(running.calls.find((call) => call.name === "previewControls")?.args[0],
+    running.calls.find((call) => call.name === "commitControls")?.args[1]);
+  assert.deepEqual(running.calls.find((call) => call.name === "acknowledgeUserMessages")?.args, [2]);
   assert.deepEqual(names(running.calls).at(-1), "queueView");
   assert.equal(names(running.calls).includes("persistRunning"), false);
   assert.equal(names(running.calls).includes("dispatchSubtasks"), false);

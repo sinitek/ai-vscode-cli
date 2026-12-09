@@ -1620,6 +1620,23 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         }
       }
     },
+    "loopGroupChatChat:openMainConversation": async (taskId, _message, sourcePanel) => {
+      try {
+        const task = deps.readTaskRecord(taskId, sourcePanel?.binding);
+        if (!task) return;
+        const target = deps.resolveMainPromptTarget(task, { createIfMissing: true });
+        if (!target?.tabId) {
+          deps.showInformationMessage("无法找到此主任务的对话标签页，请刷新群聊后重试。");
+          return;
+        }
+        await deps.revealPanelView();
+        await deps.switchVisibleConversationTabForLoop(target.tabId);
+      } catch (error) {
+        if (error !== obsoleteRequest) {
+          deps.showWarningMessage(`打开主任务对话失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    },
     "loopGroupChatChat:openSubtaskConversation": (taskId, message) => openSubtaskConversation(taskId, message.subtaskId),
     "loopGroupChatChat:resumeInterruptedSubtask": async (taskId, message, sourcePanel) => {
       const subtaskId = typeof message.subtaskId === "string" ? message.subtaskId : "";

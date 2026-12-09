@@ -2418,6 +2418,20 @@ test("acceptance result bubbles scope the review table while ordinary tables sta
 });
 
 
+test("Loop and Loop+ main members link to their conversation in every display state", () => {
+  for (const loopPlus of [undefined, { ok: false, schedulingMode: "event_driven", error: "invalid" }]) {
+    for (const status of ["running", "waiting", "idle", "decomposing", "reviewing", "paused", "needs-review", "error", "stopped", "completed"]) {
+      const state = createState({ loopPlus });
+      state.rounds[0].participants[0].status = status;
+      const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+      const patch = buildLoopGroupChatPanelContentPatch(state, 1);
+      for (const source of [html, patch.rosterPanelHtml]) {
+        assert.match(source, /<button class="member member-conversation-link" type="button" data-action="openMainConversation"[^>]*aria-label="主任务：在 AI 对话面板打开主任务">\s*<span class="avatar">[\s\S]*?<div class="member-name">主任务<\/div>[\s\S]*?<\/button>/u);
+      }
+    }
+  }
+});
+
 test("classic Loop consumes authoritative dispatch limits below the main member without inventing a default", () => {
   for (const [effective, overridden] of [[1, false], [17, true], [30, true]] as const) {
     const state = createState({ dispatchLimit: { effective, overridden } });

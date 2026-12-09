@@ -174,6 +174,7 @@ export type LoopGroupChatPanelBaseMessage =
   | { type: "loopGroupChatChat:setDispatchLimit"; requestId: string; value: number }
   | { type: "loopGroupChatChat:dispatchLimitSettled"; taskId: string; requestId: string; effective: number; overridden: boolean }
   | { type: "loopGroupChatChat:refresh"; continueRequestId?: string }
+  | { type: "loopGroupChatChat:openMainConversation" }
   | { type: "loopGroupChatChat:openSubtaskConversation"; subtaskId?: string }
   | { type: "loopGroupChatChat:resumeInterruptedSubtask"; taskId?: string; subtaskId?: string; round?: number; attemptId?: string; sessionToken?: string }
   | { type: "loopGroupChatChat:resumeInterruptedSubtaskSettled"; taskId?: string; subtaskId?: string; round?: number; attemptId?: string; result: "failed" | "accepted" }

@@ -1802,6 +1802,12 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
           requestRefresh();
           return;
         }
+	        if (action === "openMainConversation") {
+	          saveScrollState();
+	          setSidebarOpen(false);
+	          vscode.postMessage({ type: "loopGroupChatChat:openMainConversation" });
+	          return;
+	        }
 	        if (action === "openSubtaskConversation") {
 	          const subtaskId = target.getAttribute("data-subtask-id");
 	          if (!subtaskId) return;
@@ -2593,7 +2599,10 @@ function renderRosterPanel(
       ? blockingLabelsBySubtask.get(participant.id)
       : undefined;
     const dependencyStatus = blockingLabels?.length ? ` 依赖[${escapeHtml(blockingLabels.join("、"))}]` : "";
-    const openTag = participant.resumeTarget
+    const opensMainConversation = participant.role === "main";
+    const openTag = opensMainConversation
+      ? `<button class="member member-conversation-link" type="button" data-action="openMainConversation" title="在 AI 对话面板打开主任务" aria-label="${escapeAttribute(participant.title)}：在 AI 对话面板打开主任务">`
+      : participant.resumeTarget
       ? '<div class="member">'
       : opensConversation
       ? `<button class="member member-conversation-link" type="button" data-action="openSubtaskConversation" data-subtask-id="${escapeAttribute(participant.id)}" title="在 AI 对话面板打开此子任务" aria-label="${escapeAttribute(participant.title)}：在 AI 对话面板打开此子任务">`
@@ -2612,7 +2621,7 @@ function renderRosterPanel(
         : `${renderParticipantStatus(state, participant, strings)}${dependencyStatus}`}</div>
       ${renderMemberLastStarted(memberLastStartedAt(participant), strings)}
     </div>
-  ${opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}</div>`;
+  ${opensMainConversation || opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}</div>`;
     if (participant.role !== "subtask") mainRows.push(row);
     else if (participantStatusPresentation(participant.status)?.rosterGroup === "finished") finishedRows.push(row);
     else activeRows.push(row);
