@@ -96,6 +96,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   getOpenTabCount?: () => number;
   hasActiveSubtasks?: (taskId: string) => boolean;
   hasActiveSubtask?: LoopPlusOrchestrationDeps["hasActiveSubtask"];
+  getRunningSubtaskTabs?: LoopPlusOrchestrationDeps["getRunningSubtaskTabs"];
   hasRunningSubtaskTab?: LoopPlusOrchestrationDeps["hasRunningSubtaskTab"];
   deliverOrphanNotice?: LoopPlusOrchestrationDeps["deliverOrphanNotice"];
   readTask: (taskId: string, options?: LoopTaskStoreReadOptions) => LoopTaskRecord | null;
@@ -583,7 +584,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           ? "LOOP_PLUS_RUN_UNCONFIRMED" : "LOOP_PLUS_RUN_NOT_STARTED");
         if (invocation.run.status === "error") throw new Error(invocation.run.failureDetail || "本次主任务的 CLI 执行失败。");
         if (invocation.content === null) throw loopPlusMainFailure("LOOP_PLUS_FINAL_UNCONFIRMED");
-        if (promptInput.loopPlusReviewBinding && deps.prepareReviewPermit && deps.cloneReview?.readEnabled() !== false) {
+        if (promptInput.loopPlusReviewBinding && deps.prepareReviewPermit) {
           const plan = task.loopPlusAcceptancePlan;
           const planId = plan?.id ?? LOOP_PLUS_SYSTEM_ACCEPTANCE_PLAN_ID;
           const checks = plan?.checks ?? [];
@@ -1220,6 +1221,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         hasActiveSubtasks: deps.hasActiveSubtasks,
         hasActiveSubtask: deps.hasActiveSubtask,
         hasRunningSubtaskTab: deps.hasRunningSubtaskTab,
+        getRunningSubtaskTabs: deps.getRunningSubtaskTabs,
         deliverOrphanNotice: deps.deliverOrphanNotice,
         readTask: deps.readTask,
         activeWorkspaceKey: deps.activeWorkspaceKey,

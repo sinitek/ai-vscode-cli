@@ -554,13 +554,13 @@ export class CodexInteractiveRunner {
   }
 
   private isCloneReviewContextLive(context: NonNullable<CodexInteractiveRunner["cloneReviewContext"]>, expectedThreadId: string): boolean {
+    // The host checks the preference when selecting each review batch.
     return this.cloneReviewContext === context && !this.disposed && this.connection === context.connection
       && context.connection.isAlive() && context.threadId === expectedThreadId
       && this.options.threadId === expectedThreadId && this.options.command === context.command
       && this.options.model === context.model && this.options.thinkingMode === context.thinking
       && context.connection.ownsLoadedThread(this.listenerId, expectedThreadId)
-      && context.connection.getReviewAccountRevision() === context.accountRevision
-      && this.runtime.isLoopPlusCloneReviewEnabled?.() !== false;
+      && context.connection.getReviewAccountRevision() === context.accountRevision;
   }
 
   private revokeCloneReviewBinding(): void {

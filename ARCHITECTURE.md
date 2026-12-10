@@ -86,12 +86,13 @@ cli / interactive / config 服务层
 - 设置消息保留 `src/sessionMessageActions.ts#handleUpdateSettingMessage` 兼容 Facade，转交 `src/settingMessageRouter.ts`：每次先读取当前 CLI 与工作区快照，按静态命令有序匹配，命中且正常返回后统一刷新一次。`src/settingMessageHandlers/model.ts` 承接模型与 Loop 角色，`preferences.ts` 承接交互偏好、全局/工作区设置、通知及 CLI 启停；领域只接收显式投影的 `Pick<PanelMessageHandlerDeps, ...>`，宿主类型仅作 type-only import，不形成运行时反向依赖。未知/退役键不刷新，异常不经 finally 刷新；细节与新增命令方式见 `.ch/docs/design-docs/settings-message-commands.md`。
 - `src/panelDiagnostics.ts` 保留模型管理诊断实现（`createPanelDiagnosticsInspector`）及其依赖注入端口，并作为旧入口兼容 Facade，显式命名转导出原有错误/重试、Loop 消息策略与群聊协调 API。转导出与新模块共享同一函数对象，不包装、不复制实现、不通过 `export *` 扩大公开面。
 - 内部运行时直接依赖职责模块：`src/promptRetry.ts` 负责错误信息、隐藏重试资格/等待/提示和错误 trace，复用 `src/hiddenRetry.ts` 的延迟、格式化与去重纯辅助；`src/loopTaskMessagePolicy.ts` 负责继续提示词、任务恢复/session 兼容、验证信号和完成消息识别。两者不依赖 Facade、组合根或群聊面板协调器。
-- 本次运行时抽取后，`src/extension.ts` 为 5659 行；3000 行以下是期望指标而非硬性边界，后续继续拆分必须按职责内聚推进
+- `src/extension.ts` 装配定时任务调度器及单条任务执行器，提供工作区、会话 Tab、CLI 配置和提示词运行端口。组合根继续按职责边界拆分。
 
 #### 扩展运行时 Host 层
 
 - Webview 以 `pendingPromptQueueChanged` 同步所有 Tab 是否存在待发送提示词，只传布尔值。宿主记录该状态供 `taskCompletionAttention.ts` 静默 Vibe 的中间完成提醒；删除、出队、重置、关页及 Webview 替换/释放清理状态。`canQueuePrompt` 统一限制提示词队列只接受普通 Vibe，覆盖冲突入口和出队入口；Loop / Loop+ 群聊及调度器内部队列独立。
 - 位于 `src/extensionHost/`
+- `scheduledTaskExecution.ts` 的 `createScheduledTaskExecutor` 执行单条到期任务，核对工作区与模式，解析执行配置并等待目标 CLI 配置就绪。现有 Tab 的 CLI 匹配时复用该 Tab，否则新建目标 Tab 并恢复此前的活动 Tab 和当前 CLI。执行器准备提示词并交给 Vibe、Loop 或 Loop+ 入口。定时记录、到期调度与状态流转由 `src/scheduledTaskStore.ts` 管理。
 - `modelSettings.ts` 保留模型选择、Loop 角色/推理力度、档案与工作区身份解析、面板构建及状态同步编排；`cliModelSelectionStrategies.ts` 只负责基于模型存储和实时缓存读取端口的选择规则，不负责配置 I/O。
 - `src/config/configuredModelRepository.ts` 通过最小读取/错误端口隔离 Codex、Grok、DSH、Kimi Code、ZCode 的配置读取、已有解析器调用、实例级档案缓存与读取失败降级。构造无 I/O，宿主以活 getter 接入已有选择策略，编辑后也写入同一仓储；仓储不依赖 VS Code、配置服务运行时单例或宿主。刷新由宿主先建立全部 CLI 身份再按原顺序并发调用；运行前仍重新读取配置，不以展示缓存替代执行配置。时序和边界见 `.ch/docs/design-docs/vscode-cli-extension-runtime.md`。
 - `loopGroupChatPanelCoordinator.ts` 承接群聊面板状态构建及 `createLoopGroupChatPanelCoordinator` 工厂，保留显式依赖回调，协调继续模型来源/原配置恢复、补充需求、独立提问、澄清、验收方案、停止、刷新、文件预览与释放。组合根直接装配该模块；它不反向导入 `panelDiagnostics.ts` 或 `extension.ts`，也不重新定义消息路由、调度或 Webview 展示。
@@ -106,6 +107,7 @@ cli / interactive / config 服务层
 - `cliModelSelectionStrategies.ts` 用显式 `Record<CliName, CliModelSelectionStrategy>` 收拢 Codex、Claude、OpenCode、Grok 的普通选择、main/subtask 角色选择、候选、可管理候选、下一份 store、持久化键和展示名。`createCliModelSelectionStrategies` 每次操作接收当前 `CliModelStore`；Grok 配置按原始 config id 现查注入的缓存，缺省存储键也在操作时向注入的 resolver 取值，工厂不捕获 store 或缓存快照。Codex、Claude、OpenCode 委托 `modelSelectionStore` 既有函数。策略不导入 VS Code、配置服务、文件系统、Webview 或日志，也不写盘。`modelSettings.ts` 仍负责活跃配置、读盘缓存、错误日志、`writeModelStore`、deps 同步和 PanelState。用户可见模型选择不变。事实来源见 `.ch/docs/exec-plans/completed/2026-10/2026-10-22-refactor-cli-model-selection-strategies.md`
 - `src/modelSelectionStore.ts` 是模型存储的兼容 Facade：保留既有公共名称、同步签名和调用方导入路径，负责原有文件读写、错误状态/日志、模型业务操作与 PanelState 组装；Loop 子任务、前端和全栈 CLI 选择共用按字段参数化的桶存取，前端与全栈 thinking 选择也共用同一读写算法，公开 Facade 各自指定持久化字段，结构和落盘键不变。`src/modelSelectionStoreTypes.ts` 集中定义18字段持久化结构、角色和存储选项，旧入口以具名 type 导出兼容。`src/modelSelectionStoreNormalization.ts` 负责一次既有 legacy 迁移及纯规范化，复用配置到CLI、前端/全栈独立思考映射；原有公共规范化辅助由 Facade 显式重导出并共享同一实现。依赖方向为 Facade → normalization/types，normalization → types/既有迁移与解析辅助；不反向依赖 Facade、组合根、VS Code 或文件读写，不引入持久化副作用。OpenCode模型的nullish别名回退与variant的首个有效别名优先级、显式空模型及注入思考规则保持不变。事实来源见 `.ch/docs/exec-plans/completed/2026-11/2026-11-06-refactor-model-store-normalization.md`，特征测试为 `src/test/core/modelSelectionStoreNormalization.test.ts`。
 - `loopOrchestration.ts` 承载 Loop 主从编排 host，依赖注入类型必须显式、可搜索，不使用宽泛 `Record<string, any>` 作为事实边界
+- `loopPlusUserMessages.ts` 的 `createLoopPlusUserMessages` 通过父编排器提供的端口处理用户消息入队、持久化和唤醒。`loopPlusOrchestration.ts` 持有父运行实例，负责活动回合原生追加、冻结及确认 FIFO 前缀、完成事务，以及成功提交后的验收反馈和完成通知。详见 [Loop+ 子任务调度](.ch/docs/design-docs/loop-plus-scheduling.md)。
 - `openCodeSubagentRuntime.ts` 承载 OpenCode 子代理 server attach / managed startup / ready wait / Basic auth env override / unavailable fallback 和 disabled monitor；当前 201 行
 - `primaryPromptRunController.ts` 集中维护主 Prompt 的运行身份、进程、停止回调、会话目标、消息目标、trace 和任务状态；`extension.ts` 只负责组合根副作用与显式接线，避免 One-shot、上下文压缩、停止和 deactivate 分散读写同一组模块级状态
 - `promptExecutionShared.ts` 只保存提示运行 host 共享的窄类型；当前 59 行
@@ -159,6 +161,9 @@ cli / interactive / config 服务层
 
 #### 基础本地资源层
 
+- `src/sessionStore.ts` 的 `readSessionFileResult` 通过 `validateSessionStore` 区分会话索引缺失（`missing`）、有效（`valid`）、JSON 损坏（`corrupt`）、不可读（`unreadable`）和结构无效（`invalid`）。兼容入口 `readSessionFile` 仅在有效时返回索引，其余情况返回 `undefined`。
+- `src/sessionLifecycle.ts` 的 `loadSessionStore` 在磁盘索引损坏、不可读或结构无效时仅在内存使用结构有效的工作区 `globalState` 副本。无有效副本时以内存空索引继续。两份有效索引不一致时按 CLI 和会话 ID 在内存合并。上述恢复分支保全原副本。跨工作区保留期清理跳过这些不确定状态，以及磁盘缺失且已有 `globalState` 副本无效的工作区。健康来源按保留期归一化，至少一个索引持久化位置确认提交后才清理过期或孤立的消息及索引关联映射。
+- `src/shared/fileLock.ts` 的 `withFileLockSync` 为运行记录、工作区设置和全局工具设置提供同步跨进程互斥。锁文件排他创建，记录平台与主机名、PID、进程启动身份和代次 token。只有可验证的同主机原持有进程已退出或 PID 已复用时，才以排他创建争取该旧锁代次的恢复认领。恢复者在核对设备、inode 和内容并删除旧锁前保留已退出的祖先认领。正常释放也核对文件身份和内容。任务身份目录的 `transaction.lock` 由 `src/loopTaskIdentityCatalog.ts` 和 `src/loopTaskIdentityLockRecovery.ts` 管理。共享文件锁的人工处置见[开发手册](.ch/docs/runbooks/local-development.md#共享文件锁恢复)。
 - 包括 `~/.sinitek_cli/`、`~/.codex/`、`~/.claude/`、`~/.opencode/` 和 OpenCode 官方全局 MCP 配置 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json`；`~/.gemini/` 仅作历史迁移参考
 - Loop 模式的任务记录位于 `~/.sinitek_cli/loop-tasks/`；主子任务沟通与群聊 transcript 位于 `~/.sinitek_cli/loop-communications/`
 - 首次枚举 Loop 任务时，`src/loopLegacyMigration.ts` 与 `src/loopTaskStore.ts` 会把旧 Lobster 任务存储和通信目录迁入上述 Loop 路径；新写入不再使用旧命名，冲突 artifact 以 `.pre-loop-migration` 后缀保留

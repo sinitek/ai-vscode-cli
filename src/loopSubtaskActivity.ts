@@ -3,6 +3,17 @@ import { createLoopPlusScheduler } from "./loopPlusScheduler";
 import type { LoopTaskRecord } from "./loopTaskStore";
 import { getActiveLoopSubtaskIds } from "./extensionHost/loopTaskStateMachine";
 
+export type RunningSubtaskTab = { subtaskId: string; tabId: string; attemptId?: string };
+export type ReadRunningSubtaskTabs = (taskId: string) => readonly RunningSubtaskTab[];
+
+export function runningSubtaskTabsPrompt(tabs: readonly RunningSubtaskTab[]): string {
+  return `本轮开始时，本宿主实际执行中的子任务 Tab（subtaskId、tabId、attemptId）：${JSON.stringify(tabs)}`;
+}
+
+export function matchesRunningSubtaskTab(tabs: readonly RunningSubtaskTab[], subtaskId: string, attemptId?: string): boolean {
+  return tabs.some(tab => tab.subtaskId === subtaskId && (!attemptId || tab.attemptId === attemptId));
+}
+
 export type LiveLoopSubtaskRun = Pick<TaskRunDraft, "taskRole" | "loopTaskId" | "loopSubtaskId" | "loopAttemptId" | "loopRound" | "startedAt"> & { stopped?: boolean };
 
 export function projectLiveLoopSubtasks(task: LoopTaskRecord, runs: readonly LiveLoopSubtaskRun[] = []): LoopTaskRecord {
@@ -29,7 +40,11 @@ export function projectLiveLoopSubtasks(task: LoopTaskRecord, runs: readonly Liv
     }
   } else {
     const activeIds = getActiveLoopSubtaskIds(task);
-    matches = run => !run.loopAttemptId && run.loopRound === task.currentRound && activeIds.includes(run.loopSubtaskId);
+    matches = run => {
+      if (!activeIds.includes(run.loopSubtaskId)) return false;
+      const attempt = task.subTasks.find(item => item.id === run.loopSubtaskId)?.classicAttemptId;
+      return attempt ? run.loopAttemptId === attempt : !run.loopAttemptId && run.loopRound === task.currentRound;
+    };
   }
   const startedByMember = new Map<string, number>();
   for (const run of live) {

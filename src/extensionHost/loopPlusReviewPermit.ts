@@ -43,9 +43,9 @@ export function prepareLoopPlusReviewPermit(deps: PermitDependencies, original: 
   let originalRoute: CloneReviewRoute | undefined;
   const owner = { taskId: original.id, target };
 
-  function boundTask(signal: AbortSignal): LoopTaskRecord | ReviewDiagnosticReason {
+  function boundTask(signal: AbortSignal, admission?: Admission): LoopTaskRecord | ReviewDiagnosticReason {
     if (signal.aborted) return "cancelled";
-    if (!deps.enabled()) return "disabled";
+    if (!admission?.owner.reviewEnabledAtTrigger && !deps.enabled()) return "disabled";
     if (deps.workspaceRoot() !== root) return "permit-workspace-changed";
     let missing: ReviewDiagnosticReason = "task-read-unavailable";
     const task = deps.readTask(original.id, { waitForIdentityLock: true,
@@ -67,7 +67,7 @@ export function prepareLoopPlusReviewPermit(deps: PermitDependencies, original: 
   }
 
   return async (signal, report, admission) => {
-    const task = boundTask(signal);
+    const task = boundTask(signal, admission);
     if (typeof task === "string") return task;
     const current = deps.currentRoute(task, target);
     if (admission) {
@@ -88,7 +88,7 @@ export function prepareLoopPlusReviewPermit(deps: PermitDependencies, original: 
     }, signal);
     if (signal.aborted) return "cancelled";
     if (!binding) return cause;
-    const latest = boundTask(signal);
+    const latest = boundTask(signal, admission);
     if (typeof latest === "string") return latest;
     const verified = deps.currentRoute(latest, target);
     if (!verified || verified.binding !== binding || originalRoute && !isDeepStrictEqual(originalRoute, verified.route)) return "route-changed";

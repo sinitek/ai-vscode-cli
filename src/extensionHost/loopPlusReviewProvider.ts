@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 import { TextDecoder } from "node:util";
 import type { GrokReviewProvider } from "../interactive/grokReviewProvider";
 import { CLONE_REVIEW_EVENTS_PER_SESSION, CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../loopplusclonereview";
@@ -10,6 +13,45 @@ const WIRE_LIMIT = 4 * 1024 * 1024;
 const UPSTREAM_LIMIT = 2 * CLONE_REVIEW_OUTPUT_MAX_BYTES + 32 * 1024;
 const ERROR_BODY_LIMIT = 16 * 1024;
 const ERROR_BODY_TIMEOUT_MS = 300;
+
+export type ReviewProviderRequest = (url: string, init: Readonly<{ method: "POST"; signal: AbortSignal;
+  headers: Readonly<Record<string, string>>; body: string }>) => Promise<Response>;
+
+/** Provider requests use the review signal as their only duration limit. */
+export const requestReviewProvider: ReviewProviderRequest = async (url, init) => {
+  const target = new URL(url);
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    return Promise.reject(new TypeError("Unsupported provider URL protocol"));
+  }
+  init.signal.throwIfAborted();
+
+  return new Promise((resolve, reject) => {
+    const request = (target.protocol === "https:" ? httpsRequest : httpRequest)(target, {
+      method: init.method,
+      headers: { ...init.headers, "Accept-Encoding": "identity" },
+      signal: init.signal,
+    });
+    request.once("response", incoming => {
+      try {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          if (value === undefined) continue;
+          for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+        }
+        const status = incoming.statusCode ?? 502;
+        const body = status === 204 || status === 205 || status === 304
+          ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+        resolve(new Response(body, { status, statusText: incoming.statusMessage, headers }));
+        if (body === null) incoming.resume();
+      } catch (error) {
+        incoming.destroy();
+        reject(error);
+      }
+    });
+    request.once("error", reject);
+    request.end(init.body);
+  });
+};
 
 export type ReportProviderDiagnostic = (reason: ReviewProviderReason, detail: ProviderResponseDiagnostic) => void;
 
@@ -511,7 +553,8 @@ function jsonResponse(response: Response, binding: ResponsesReviewProvider, prot
 export type SyntheticUpstream = (request: Readonly<{ model: string; effort: string; prompt: string; signal: AbortSignal }>) => Promise<Readonly<{ model: string; effort: string; text: string }>>;
 
 export async function responseText(binding: ResponsesReviewProvider, prompt: string, effort: string, signal: AbortSignal,
-  syntheticUpstream?: SyntheticUpstream, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1): Promise<string> {
+  syntheticUpstream?: SyntheticUpstream, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1,
+  providerRequest: ReviewProviderRequest = requestReviewProvider): Promise<string> {
   if (syntheticUpstream) {
     let response: Awaited<ReturnType<SyntheticUpstream>>;
     try {
@@ -541,8 +584,8 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
   const clientRequestId = randomUUID();
   const reportRequest: ReportProviderDiagnostic | undefined = reportDiagnostic
     ? (reason, detail) => reportDiagnostic(reason, { ...detail, clientRequestId }) : undefined;
-  const response = await fetch(binding.responseUrl ?? RESPONSE_URL, {
-    method: "POST", redirect: "error", signal,
+  const response = await providerRequest(binding.responseUrl ?? RESPONSE_URL, {
+    method: "POST", signal,
     headers: {
       Authorization: `Bearer ${binding.apiKey}`, "Content-Type": "application/json", "X-Client-Request-Id": clientRequestId,
       ...(binding.project ? { "OpenAI-Project": binding.project } : {}),
@@ -578,10 +621,11 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
 
 /** Only the host-built frozen prompt crosses the provider boundary. */
 export async function grokResponseText(provider: GrokReviewProvider,
-  responseModel: string, prompt: string, effort: string, signal: AbortSignal, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1): Promise<string> {
+  responseModel: string, prompt: string, effort: string, signal: AbortSignal, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1,
+  providerRequest: ReviewProviderRequest = requestReviewProvider): Promise<string> {
   if (provider.backend === "responses") {
     return responseText({ apiKey: provider.apiKey, model: provider.wireModel, responseModel, responseUrl: provider.url },
-      prompt, effort, signal, undefined, reportDiagnostic, reportCount);
+      prompt, effort, signal, undefined, reportDiagnostic, reportCount, providerRequest);
   }
   const anthropic = provider.backend === "messages";
   const protocol = anthropic ? "messages" as const : "chat-completions" as const;
@@ -592,7 +636,7 @@ export async function grokResponseText(provider: GrokReviewProvider,
     : { model: provider.wireModel, messages, reasoning_effort: effort, stream: false };
   const headers: Record<string, string> = anthropic
     ? { "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01" } : { Authorization: "Bearer " + provider.apiKey };
-  const response = await fetch(provider.url, { method: "POST", signal, redirect: "error",
+  const response = await providerRequest(provider.url, { method: "POST", signal,
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(error => {
     if (!signal.aborted) safeReport(reportDiagnostic, "provider-network-failed",
       responseDetail(protocol, "network", "fetch", "provider response", "request rejected",

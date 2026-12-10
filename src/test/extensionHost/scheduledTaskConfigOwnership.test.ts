@@ -1,94 +1,131 @@
 import * as assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { test } from "node:test";
-import * as vm from "node:vm";
-import * as ts from "typescript";
-import type { PromptRunInput } from "../../promptRunTypes";
-import { assertModeAvailable } from "../../modeAvailability";
+import type { CliName, InteractiveMode } from "../../cli/types";
+import { createScheduledTaskExecutor } from "../../extensionHost/scheduledTaskExecution";
+import { createScheduledTaskRecord } from "../../scheduledTaskStore";
 
-test("scheduled tasks dispatch with the current CLI profiles and models instead of their saved snapshots", async () => {
-  const source = fs.readFileSync(path.join(process.cwd(), "src", "extension.ts"), "utf8");
-  const sourceFile = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.ES2020, true);
-  const declaration = sourceFile.statements.find((statement): statement is ts.FunctionDeclaration => (
-    ts.isFunctionDeclaration(statement) && statement.name?.text === "executeScheduledTask"
-  ));
-  assert.ok(declaration);
-  const script = ts.transpileModule(declaration.getText(sourceFile), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  for (const mode of ["coding", "loop", "loop_plus"]) {
-    let waitSucceeds = true;
-    const dispatched: { input: PromptRunInput; route: string }[] = [];
-    const execute = vm.runInNewContext(`${script}\nexecuteScheduledTask;`, {
-      Error,
-      activeWorkspaceKey: "workspace",
-      ensureScheduledTaskTargetTab: () => "tab",
-      configApplyQueue: { waitForIdle: async () => waitSucceeds },
-      readToolSettings: () => ({ loopEnabled: true, loopPlusEnabled: true }),
-      assertModeAvailable,
-      resolveScheduledTaskExecutionConfigForTask: () => ({ interactiveMode: mode }),
-      getWorkspaceInteractiveMode: () => mode,
-      buildScheduledAttachmentPrompt: () => "执行",
-      buildPromptWithAutoContextFromPanelStateBuilder: () => ({ modelPrompt: "执行", contextTags: [] }),
-      maybeInjectLongTermMemoryForPromptWithEditorContext: () => "执行",
-      buildLongTermMemoryRuntimeSettings: () => ({}),
-      getActiveWorkspaceMemoryPaths: () => null,
-      logError: () => undefined,
-      resolveCodexImagePathsForPrompt: async () => [],
-      getActiveConfigIdForCli: (cli: string) => `${cli}-current`,
-      getSelectedCliModel: (_cli: string, configId: string) => `${configId}-model`,
-      getSelectedLoopCliModel: (_cli: string, role: string, configId: string) => `${configId}-${role}`,
-      resolvePromptRunTarget: () => ({ tabId: "tab", cli: "codex", sessionId: null }),
-      preloadUserMessageForPrompt: (input: PromptRunInput) => input,
-      schedulingModeForInteractiveMode: () => undefined,
-      runPrompt: async (input: PromptRunInput) => { dispatched.push({ input, route: "vibe" }); },
-      runLoopPrompt: async (input: PromptRunInput) => { dispatched.push({ input, route: "loop" }); },
-    }) as (task: Record<string, unknown>) => Promise<void>;
-    const task = { workspaceKey: "workspace", cli: "codex", model: "old-model", loopMainModel: "old-main",
-      loopSubtaskCli: "grok", loopSubtaskConfigId: "old-profile", loopSubtaskModel: "old-subtask" };
-    await execute(task);
-    assert.equal(dispatched[0].route, mode === "coding" ? "vibe" : "loop");
-    assert.equal(dispatched[0].input.model, "codex-current-model");
-    assert.equal(dispatched[0].input.loopMainModel, "codex-current-main");
-    assert.equal(dispatched[0].input.loopSubtaskModel, "grok-current-subtask");
-    assert.equal(dispatched[0].input.loopSubtaskConfigId, "grok-current");
-    waitSucceeds = false;
-    await assert.rejects(execute(task), /配置应用失败/);
-    assert.equal(dispatched.length, 1);
+type ExecutionDeps = Parameters<typeof createScheduledTaskExecutor>[0];
+
+function scheduledTaskFixture(overrides: Partial<ExecutionDeps> = {}) {
+  const events: string[] = [];
+  const deps: ExecutionDeps = {
+    getWorkspaceKey: () => "workspace",
+    getWorkspaceInteractiveMode: () => "coding",
+    readToolSettings: () => ({ loopEnabled: true, loopPlusEnabled: true }),
+    getConversationTabById: (id) => ({ id, cli: "codex" }),
+    getActiveConversationTabId: () => "previous",
+    getActiveConversationTab: () => ({ id: "created" }),
+    setActiveConversationTab: (id) => { events.push(`restore-tab:${id}`); },
+    addConversationTab: (cli, sessionId) => { events.push(`add-tab:${cli}:${sessionId}`); },
+    getCurrentCli: () => "grok",
+    restoreCurrentCli: (cli) => { events.push(`restore-cli:${cli}`); },
+    waitForConfiguration: async (cli) => { events.push(`wait:${cli}`); return true; },
+    buildPromptWithAutoContext: (prompt) => {
+      events.push("context");
+      return { modelPrompt: `context: ${prompt}`, contextTags: ["tag"] };
+    },
+    injectLongTermMemory: (_displayPrompt, modelPrompt) => {
+      events.push("memory");
+      return `memory: ${modelPrompt}`;
+    },
+    resolveCodexImagePathsForPrompt: async () => { events.push("images"); return ["image.png"]; },
+    getActiveConfigIdForCli: (cli) => `${cli}-current`,
+    getSelectedCliModel: (_cli, configId) => `${configId}-model`,
+    getSelectedLoopCliModel: (_cli, role, configId) => `${configId}-${role}`,
+    resolvePromptRunTarget: (tabId) => ({ tabId, cli: "codex", sessionId: null }),
+    preloadUserMessageForPrompt: (input, target) => {
+      events.push(`preload:${target.tabId}`);
+      return { ...input, preloadedUserMessageId: "preloaded" };
+    },
+    schedulingModeForInteractiveMode: (mode) => mode === "loop_plus" ? "event_driven" : undefined,
+    runPrompt: async () => { events.push("vibe"); },
+    runLoopPrompt: async () => { events.push("loop"); },
+    ...overrides,
+  };
+  return { execute: createScheduledTaskExecutor(deps), events };
+}
+
+function scheduledTask(interactiveMode?: InteractiveMode, cli: CliName = "codex") {
+  return createScheduledTaskRecord({
+    id: "scheduled", scheduledAt: 200, prompt: "执行", cli, tabId: "tab", workspaceKey: "workspace",
+    interactiveMode, model: "old-model", loopMainModel: "old-main", loopSubtaskCli: "grok",
+    loopSubtaskConfigId: "old-profile", loopSubtaskModel: "old-subtask",
+  }, 100);
+}
+
+test("scheduled tasks use their saved mode and current CLI profiles and models", async () => {
+  for (const mode of ["coding", "loop", "loop_plus", undefined] as const) {
+    const dispatches: unknown[] = [];
+    const record = scheduledTaskFixture({
+      getWorkspaceInteractiveMode: () => "loop_plus",
+      runPrompt: async (input, options) => { dispatches.push({ input, options, route: "vibe" }); },
+      runLoopPrompt: async (input, options) => { dispatches.push({ input, options, route: "loop" }); },
+    });
+    await record.execute(scheduledTask(mode));
+    const route = mode === "coding" ? "vibe" : "loop";
+    const options = route === "vibe" ? { targetTabId: "tab" } : {
+      targetTabId: "tab", resumeTaskId: null, resumeRequested: false,
+      ...(mode !== "loop" ? { schedulingMode: "event_driven" } : {}),
+    };
+    assert.deepEqual(dispatches, [{
+      route, options,
+      input: {
+        displayPrompt: "执行", modelPrompt: "memory: context: 执行", contextTags: ["tag"],
+        model: "codex-current-model", loopMainModel: "codex-current-main",
+        loopSubtaskModel: "grok-current-subtask", loopSubtaskCli: "grok", loopSubtaskConfigId: "grok-current",
+        imagePaths: ["image.png"], throwOnError: true, preloadedUserMessageId: "preloaded",
+      },
+    }]);
   }
 });
 
-test("scheduled execution rejects disabled modes and rechecks after asynchronous config wait", async () => {
-  const source = fs.readFileSync(path.join(process.cwd(), "src", "extension.ts"), "utf8");
-  const file = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.ES2020, true);
-  const declaration = file.statements.find((statement): statement is ts.FunctionDeclaration => (
-    ts.isFunctionDeclaration(statement) && statement.name?.text === "executeScheduledTask"
-  ));
-  assert.ok(declaration);
-  const script = ts.transpileModule(declaration.getText(file), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  for (const mode of ["loop", "loop_plus"]) {
-    let settings = { loopEnabled: false, loopPlusEnabled: false };
-    let effects = 0;
-    const execute = vm.runInNewContext(`${script}\nexecuteScheduledTask;`, {
-      Error,
-      activeWorkspaceKey: "workspace", getWorkspaceInteractiveMode: () => mode,
-      resolveScheduledTaskExecutionConfigForTask: () => ({ interactiveMode: mode }),
-      readToolSettings: () => settings, assertModeAvailable,
-      ensureScheduledTaskTargetTab: () => { effects++; return "tab"; },
-    }) as (task: Record<string, unknown>) => Promise<void>;
-    await assert.rejects(execute({ workspaceKey: "workspace", cli: "codex" }), /已在工具设置中关闭/);
-    assert.equal(effects, 0);
-  }
+test("scheduled execution creates a CLI-matched tab and restores the prior tab and CLI before dispatch", async () => {
+  const task = scheduledTask("coding", "grok");
+  task.attachments = [{ name: "attachment.txt", path: String.raw`C:\with space\a"b.txt` }];
+  const fixture = scheduledTaskFixture({
+    runPrompt: async (input, options) => {
+      assert.deepEqual(options, { targetTabId: "created" });
+      assert.equal(input.displayPrompt, '执行\n\n@"C:/with space/a\\"b.txt"');
+      assert.equal(input.imagePaths, undefined);
+      assert.equal(input.preloadedUserMessageId, "preloaded");
+    },
+  });
+  await fixture.execute(task);
+  assert.deepEqual(fixture.events, [
+    "add-tab:grok:null", "restore-tab:previous", "restore-cli:grok", "wait:grok", "context", "memory",
+    "preload:created",
+  ]);
+});
 
-  let settings = { loopEnabled: true, loopPlusEnabled: true };
-  let effects = 0;
-  const execute = vm.runInNewContext(`${script}\nexecuteScheduledTask;`, {
-    Error,
-    activeWorkspaceKey: "workspace", getWorkspaceInteractiveMode: () => "loop_plus",
-    resolveScheduledTaskExecutionConfigForTask: () => ({ interactiveMode: "loop_plus" }),
-    readToolSettings: () => settings, assertModeAvailable,
-    ensureScheduledTaskTargetTab: () => { effects++; return "tab"; },
-    configApplyQueue: { waitForIdle: async () => { settings = { ...settings, loopPlusEnabled: false }; return true; } },
-  }) as (task: Record<string, unknown>) => Promise<void>;
-  await assert.rejects(execute({ workspaceKey: "workspace", cli: "codex" }), /已在工具设置中关闭/);
-  assert.equal(effects, 1);
+test("scheduled execution rejects a switched workspace, retired mode and disabled modes before side effects", async () => {
+  for (const mode of ["loop", "loop_plus", "department"] as const) {
+    const fixture = scheduledTaskFixture({
+      readToolSettings: () => ({ loopEnabled: false, loopPlusEnabled: false }),
+    });
+    await assert.rejects(fixture.execute({ ...scheduledTask(mode), workspaceKey: "old-workspace" }), /workspace is no longer active/);
+    await assert.rejects(fixture.execute(scheduledTask(mode)), mode === "department" ? /已退役/ : /已在工具设置中关闭/);
+    assert.deepEqual(fixture.events, []);
+  }
+});
+
+test("scheduled execution waits for configuration and rechecks mode after both wait and preload", async () => {
+  const rejected = scheduledTaskFixture({ waitForConfiguration: async () => false });
+  await assert.rejects(rejected.execute(scheduledTask("loop_plus")), /配置应用失败/);
+  assert.deepEqual(rejected.events, []);
+
+  let enabled = true;
+  const changedWhileWaiting = scheduledTaskFixture({
+    readToolSettings: () => ({ loopPlusEnabled: enabled }),
+    waitForConfiguration: async () => { enabled = false; return true; },
+  });
+  await assert.rejects(changedWhileWaiting.execute(scheduledTask("loop_plus")), /已在工具设置中关闭/);
+  assert.deepEqual(changedWhileWaiting.events, []);
+
+  enabled = true;
+  const changedWhilePreparing = scheduledTaskFixture({
+    readToolSettings: () => ({ loopPlusEnabled: enabled }),
+    preloadUserMessageForPrompt: (input) => { enabled = false; return input; },
+  });
+  await assert.rejects(changedWhilePreparing.execute(scheduledTask("loop_plus")), /已在工具设置中关闭/);
+  assert.deepEqual(changedWhilePreparing.events, ["wait:codex", "context", "memory", "images"]);
 });

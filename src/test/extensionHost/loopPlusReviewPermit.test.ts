@@ -130,3 +130,15 @@ test("permit diagnostics retain a store refusal and the safe location of an unex
   assert.deepEqual(records[1].eventRefs, [loopPlusReviewTaskRef("private-event")]);
   assert.doesNotMatch(JSON.stringify(records), /private/u);
 });
+
+
+test("a batch triggered before disabling can issue its permit with the frozen owner", async () => {
+  const f = fixture();
+  const issue = f.prepare();
+  f.state.enabled = false;
+  assert.equal(await issue(f.controller.signal, assert.fail, f.admission), "disabled");
+  const admission = { ...f.admission, owner: { ...f.admission.owner, reviewEnabledAtTrigger: true as const } };
+  assert.equal(await issue(f.controller.signal, assert.fail, admission), "permit-issued");
+  f.state.task = { ...f.task, status: "stopped" };
+  assert.equal(await issue(f.controller.signal, assert.fail, admission), "task-inactive");
+});

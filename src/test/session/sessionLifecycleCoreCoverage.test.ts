@@ -40,6 +40,7 @@ type LifecycleHarness = {
     processTitle: ProcessTitleState;
     isTimestampWithinHistoryRetention: (timestamp: number) => boolean;
     recoveredClaudeMessages: (sessionId: string, messages: ChatMessage[]) => ChatMessage[] | null;
+    failGlobalStateUpdates: boolean;
   };
   calls: {
     messageCacheReads: number;
@@ -106,6 +107,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     },
     isTimestampWithinHistoryRetention: () => true,
     recoveredClaudeMessages: () => null,
+    failGlobalStateUpdates: false,
   };
   const calls: LifecycleHarness["calls"] = {
     messageCacheReads: 0,
@@ -147,6 +149,9 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     globalStateGet: <T>(key: string): T | undefined => state.globalState.get(key) as T | undefined,
     globalStateKeys: () => Array.from(state.globalState.keys()),
     globalStateUpdate: async (key: string, value: unknown): Promise<void> => {
+      if (state.failGlobalStateUpdates) {
+        throw new Error("mock global state update failure");
+      }
       if (value === undefined) {
         state.globalState.delete(key);
       } else {
@@ -685,6 +690,86 @@ test("restores and normalizes the persisted session store from workspace state",
     assert.equal(restored.claude.sessions.length, 0);
     assert.equal(harness.state.store, restored);
     assert.equal(harness.calls.persistedStores, 1);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("does not replace an invalid global session index when the disk index is missing", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const invalidBackup = { codex: { currentId: 9, sessions: [] } };
+    harness.state.globalState.set(`session-store:${harness.paths.workspaceKey}`, invalidBackup);
+
+    const restored = harness.controller.loadSessionStore();
+
+    assert.deepEqual(restored, createEmptyStore());
+    assert.equal(harness.calls.persistedStores, 0);
+    assert.deepEqual(harness.state.globalState.get(`session-store:${harness.paths.workspaceKey}`), invalidBackup);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-store-recovery-unavailable"));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("recovers a damaged active session index from valid global state without replacing or pruning uncertain data", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const sessionId = "backup-session";
+    const store = createEmptyStore();
+    store.codex.currentId = sessionId;
+    store.codex.sessions.push(createRecord(sessionId, "Recovered"));
+    const indexPath = path.join(harness.paths.root, "sessions", `${harness.paths.workspaceKey}.json`);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, "{ truncated index", "utf8");
+    const damagedIndex = fs.readFileSync(indexPath, "utf8");
+    harness.state.globalState.set(`session-store:${harness.paths.workspaceKey}`, store);
+
+    const messageDir = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const messagePath = path.join(messageDir, `${sessionId}.json`);
+    fs.writeFileSync(messagePath, JSON.stringify({ messages: [createMessage("kept", "user", "Keep this") ] }), "utf8");
+
+    const restored = harness.controller.loadSessionStore();
+    assert.equal(restored.codex.currentId, sessionId);
+    assert.equal(restored.codex.sessions[0]?.id, sessionId);
+    assert.equal(harness.calls.persistedStores, 0);
+
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.readFileSync(indexPath, "utf8"), damagedIndex);
+    assert.equal(fs.existsSync(messagePath), true);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-store-recovered-from-global-state"));
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-workspace-skipped"));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("retention cleanup preserves messages when both the index and its backup are untrustworthy", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const workspace = harness.paths.workspaceKey;
+    const indexPath = path.join(harness.paths.root, "sessions", `${workspace}.json`);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, "not-json", "utf8");
+    const messageDir = path.join(harness.paths.messageDirRoot, workspace, "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const messagePath = path.join(messageDir, "unconfirmed-live-session.json");
+    fs.writeFileSync(messagePath, JSON.stringify({ messages: [createMessage("live", "user", "Live") ] }), "utf8");
+    const invalidBackup = { codex: { currentId: 7, sessions: [] } };
+    harness.state.globalState.set(`session-store:${workspace}`, invalidBackup);
+
+    const restored = harness.controller.loadSessionStore();
+    assert.deepEqual(restored, createEmptyStore());
+    assert.equal(harness.calls.persistedStores, 0);
+
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.readFileSync(indexPath, "utf8"), "not-json");
+    assert.equal(fs.existsSync(messagePath), true);
+    assert.deepEqual(harness.state.globalState.get(`session-store:${workspace}`), invalidBackup);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-workspace-skipped"));
   } finally {
     harness.cleanup();
   }
@@ -1337,24 +1422,125 @@ test("writes pruned session metadata when retained mappings remain", async () =>
   }
 });
 
-test("contains session file write errors during retained workspace cleanup", async () => {
+test("merges divergent healthy snapshots for loading and skips destructive cleanup", async () => {
   const harness = createLifecycleHarness();
   try {
-    fs.mkdirSync(path.join(harness.paths.root, "sessions", "blocked-write.json"), { recursive: true });
-    harness.state.globalState.set("session-store:blocked-write", {
-      codex: { currentId: "kept", sessions: [createRecord("kept")] },
-      claude: { currentId: null, sessions: [] },
-      opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-      dsh: { currentId: null, sessions: [] },
-      "kimi-code": { currentId: null, sessions: [] },
-      zcode: { currentId: null, sessions: [] },
-    } as SessionStore);
+    const diskStore = createEmptyStore();
+    diskStore.codex.currentId = "disk-session";
+    diskStore.codex.sessions.push(createRecord("disk-session", "Disk"));
+    const backupStore = createEmptyStore();
+    backupStore.codex.currentId = "backup-session";
+    backupStore.codex.sessions.push(createRecord("backup-session", "Backup"));
+    const indexPath = path.join(harness.paths.root, "sessions", `${harness.paths.workspaceKey}.json`);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(diskStore), "utf8");
+    const originalIndex = fs.readFileSync(indexPath, "utf8");
+    harness.state.globalState.set(`session-store:${harness.paths.workspaceKey}`, backupStore);
+    const messageDir = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const diskMessage = path.join(messageDir, "disk-session.json");
+    const backupMessage = path.join(messageDir, "backup-session.json");
+    fs.writeFileSync(diskMessage, JSON.stringify({ messages: [createMessage("disk", "user", "Disk") ] }), "utf8");
+    fs.writeFileSync(backupMessage, JSON.stringify({ messages: [createMessage("backup", "user", "Backup") ] }), "utf8");
+
+    const restored = harness.controller.loadSessionStore();
+    assert.deepEqual(restored.codex.sessions.map((session) => session.id).sort(), ["backup-session", "disk-session"]);
+    assert.equal(harness.calls.persistedStores, 0);
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.readFileSync(indexPath, "utf8"), originalIndex);
+    assert.equal(fs.existsSync(diskMessage), true);
+    assert.equal(fs.existsSync(backupMessage), true);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-store-divergent-snapshots-merged"));
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-workspace-skipped"));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("prunes expired messages after a healthy disk index is committed", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const workspace = "healthy-expired-index";
+    const expiredId = "expired-session";
+    harness.state.isTimestampWithinHistoryRetention = () => false;
+    const store = createEmptyStore();
+    store.codex.currentId = expiredId;
+    store.codex.sessions.push({ ...createRecord(expiredId), lastUsedAt: 1 });
+    const indexPath = path.join(harness.paths.root, "sessions", `${workspace}.json`);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(store), "utf8");
+    harness.state.globalState.set(`session-store:${workspace}`, store);
+    const messageDir = path.join(harness.paths.messageDirRoot, workspace, "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const messagePath = path.join(messageDir, `${expiredId}.json`);
+    fs.writeFileSync(messagePath, JSON.stringify({ messages: [createMessage("old", "user", "Expired") ] }), "utf8");
 
     await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
 
-    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-file-write-error"));
+    assert.equal(fs.existsSync(messagePath), false);
+    assert.equal(fs.existsSync(indexPath), false);
+    assert.equal(harness.state.globalState.has(`session-store:${workspace}`), false);
   } finally {
+    harness.cleanup();
+  }
+});
+
+test("skips retained cleanup when the workspace session index cannot be read", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const sessionFile = path.join(harness.paths.root, "sessions", "blocked-read.json");
+    fs.mkdirSync(sessionFile, { recursive: true });
+    const messageDir = path.join(harness.paths.messageDirRoot, "blocked-read", "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const messageFile = path.join(messageDir, "live.json");
+    fs.writeFileSync(messageFile, JSON.stringify({ messages: [createMessage("live", "user", "Preserve") ] }), "utf8");
+
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.existsSync(messageFile), true);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-file-read-error"));
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-workspace-skipped"));
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("does not prune message files when both session index persistence paths fail", async () => {
+  const harness = createLifecycleHarness();
+  const fsModule = require("fs") as typeof import("fs");
+  const originalRenameSync = fsModule.renameSync;
+  const workspace = "persistence-failure";
+  const indexPath = path.join(harness.paths.root, "sessions", `${workspace}.json`);
+  try {
+    const store = createEmptyStore();
+    store.codex.currentId = "missing-current";
+    store.codex.sessions.push(createRecord("kept"));
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(store), "utf8");
+    const originalIndex = fs.readFileSync(indexPath, "utf8");
+    harness.state.globalState.set(`session-store:${workspace}`, store);
+    harness.state.failGlobalStateUpdates = true;
+    const messageDir = path.join(harness.paths.messageDirRoot, workspace, "codex");
+    fs.mkdirSync(messageDir, { recursive: true });
+    const orphanPath = path.join(messageDir, "unconfirmed-orphan.json");
+    fs.writeFileSync(orphanPath, JSON.stringify({ messages: [createMessage("orphan", "user", "Preserve") ] }), "utf8");
+    fsModule.renameSync = ((source: fs.PathLike, destination: fs.PathLike) => {
+      if (String(destination) === indexPath) {
+        throw new Error("mock session index write failure");
+      }
+      return originalRenameSync(source, destination);
+    }) as typeof fs.renameSync;
+
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.readFileSync(indexPath, "utf8"), originalIndex);
+    assert.equal(fs.existsSync(orphanPath), true);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-file-write-error"));
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-store-global-state-write-error"));
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-cleanup-skipped"));
+  } finally {
+    fsModule.renameSync = originalRenameSync;
     harness.cleanup();
   }
 });

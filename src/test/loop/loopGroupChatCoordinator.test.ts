@@ -2683,3 +2683,36 @@ test("dispatch messages use bound task identity, reject invalid values and publi
   assert.equal(other.dispatchLimit, 21);
   assert.equal(env.runs, 0, "editing a stopped parent never starts it");
 });
+
+
+test("parallel review switch persists globally, refreshes state and reports a failed save", async () => {
+  const env = createContinuationRecoveryHarness();
+  env.task.loopPlus = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  let enabled = true;
+  let fail = false;
+  const writes: boolean[] = [];
+  env.deps.parallelReviewEnabled = () => enabled;
+  env.deps.supportsParallelReview = () => true;
+  env.deps.setParallelReviewEnabled = value => {
+    writes.push(value);
+    if (fail) return false;
+    enabled = value;
+    return true;
+  };
+  const projection = () => buildLoopGroupChatPanelState(env.task, env.deps).loopPlus;
+  const initial = projection();
+  assert.ok(initial?.ok && initial.parallelReviewEnabled);
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:setParallelReviewEnabled", value: false });
+  const off = projection();
+  assert.ok(off?.ok && off.parallelReviewEnabled === false && off.parallelReviewSupported);
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:setParallelReviewEnabled", value: true });
+  assert.equal(enabled, true);
+  fail = true;
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:setParallelReviewEnabled", value: false });
+  assert.equal(enabled, true);
+  assert.match(env.warnings.at(-1) ?? "", /保存并行验收设置失败/u);
+  assert.deepEqual(env.messages.at(-1), { type: "loopGroupChatChat:parallelReviewEnabledSettled", taskId: env.task.id, value: true });
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:setParallelReviewEnabled", value: "false" } as never);
+  assert.deepEqual(writes, [false, true, false]);
+  assert.equal(env.runs, 0);
+});

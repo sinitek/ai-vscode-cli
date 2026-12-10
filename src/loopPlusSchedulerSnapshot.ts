@@ -74,6 +74,22 @@ export function readSnapshot(value: unknown): LoopPlusSchedulerSnapshot {
   const currentReview = value.currentReview === null ? null : readReview(value.currentReview, "currentReview");
   const frozenCloneReviewEventIds = readFrozenCloneReviewPrefix(value.frozenCloneReviewEventIds, currentReview, reviewQueue);
   if (value.frozenCloneReviewEventIds !== undefined && !frozenCloneReviewEventIds) invalidSnapshot("frozenCloneReviewEventIds");
+  const queuedCandidates = (currentReview ? [currentReview, ...reviewQueue] : reviewQueue).slice(frozenCloneReviewEventIds?.length ?? 0);
+  const queuedCloneReviewEventIds = readFrozenCloneReviewPrefix(value.queuedCloneReviewEventIds, null, queuedCandidates);
+  if (value.queuedCloneReviewEventIds !== undefined && (!frozenCloneReviewEventIds || !queuedCloneReviewEventIds)) {
+    invalidSnapshot("queuedCloneReviewEventIds");
+  }
+  let authorizedCloneReviewBatches: string[][] | undefined;
+  if (value.authorizedCloneReviewBatches !== undefined) {
+    if (!Array.isArray(value.authorizedCloneReviewBatches) || value.authorizedCloneReviewBatches.length > 2
+      || value.authorizedCloneReviewBatches.some(ids => !Array.isArray(ids) || !ids.length
+        || ![frozenCloneReviewEventIds, queuedCloneReviewEventIds].some(batch => batch?.length === ids.length
+          && batch.every((id, index) => id === ids[index])))) invalidSnapshot("authorizedCloneReviewBatches");
+    authorizedCloneReviewBatches = value.authorizedCloneReviewBatches.map(ids => (ids as string[]).slice());
+    if (new Set(authorizedCloneReviewBatches.map(ids => JSON.stringify(ids))).size !== authorizedCloneReviewBatches.length) {
+      invalidSnapshot("authorizedCloneReviewBatches");
+    }
+  }
   const seenAttempts = readSeenAttempts(value.seenAttempts);
   const snapshot: LoopPlusSchedulerSnapshot = {
     version: LOOP_PLUS_SCHEDULER_VERSION,
@@ -92,6 +108,8 @@ export function readSnapshot(value: unknown): LoopPlusSchedulerSnapshot {
     currentReview,
     seenAttempts,
     ...(frozenCloneReviewEventIds ? { frozenCloneReviewEventIds } : {}),
+    ...(queuedCloneReviewEventIds ? { queuedCloneReviewEventIds } : {}),
+    ...(authorizedCloneReviewBatches?.length ? { authorizedCloneReviewBatches } : {}),
   };
   validateAttemptGraph(snapshot);
   if (retireLegacySplitIntegrations(snapshot)) validateAttemptGraph(snapshot);

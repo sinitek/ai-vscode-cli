@@ -3,6 +3,7 @@ import type { LoopPlusStatusSummary } from "../loopPlusStatusSummary";
 import type { LoopPlusAcceptancePlan, LoopPlusAcceptancePlanSnapshot } from "../loopPlusAcceptancePlan";
 
 export type LoopGroupChatPanelParticipant = {
+  blockingDependencyLabels?: string[];
   id: string;
   /** Stable Loop+ subtask identity when the participant id differs from its subtask id. */
   subtaskId?: string;
@@ -44,6 +45,7 @@ export type LoopPlusPanelExecutionItem = {
   state: "running" | "pending";
   interrupted?: boolean;
   waitingForStorage?: boolean;
+  waitingForTab?: boolean;
   /** An execution attempt that continues a failed review. */
   repairing?: boolean;
   blockingDependencyLabels?: string[];
@@ -113,6 +115,7 @@ export type LoopPlusPanelProjection = {
   activeReviewEventIds?: string[];
   parallelReviewProgress?: import("../loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("../loopplusclonereview").CloneReviewPhase;
+  parallelReviewEnabled?: boolean;
   parallelReviewSupported?: true;
   parallelReviewUnsupported?: true;
   currentReviewCount: number;
@@ -171,6 +174,8 @@ export type LoopGroupChatPanelBaseMessage =
   | import("./chatLinkHost").ChatLinkMessage
   | { type: "loopGroupChatChat:uploadFiles"; requestId: string; taskId: string; files: import("./types").UploadFilePayload[] }
   | { type: "loopGroupChatChat:uploadResult"; requestId: string; taskId: string; paths: string[]; error?: string }
+  | { type: "loopGroupChatChat:setParallelReviewEnabled"; value: boolean }
+  | { type: "loopGroupChatChat:parallelReviewEnabledSettled"; taskId: string; value: boolean }
   | { type: "loopGroupChatChat:setDispatchLimit"; requestId: string; value: number }
   | { type: "loopGroupChatChat:dispatchLimitSettled"; taskId: string; requestId: string; effective: number; overridden: boolean }
   | { type: "loopGroupChatChat:refresh"; continueRequestId?: string }

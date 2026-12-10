@@ -12,6 +12,7 @@ import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess, recordLoopSubtaskP
 import type { RunProcess } from "../../cli/commandRunner";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import { createLoopOrphanNoticeReceiver } from "../../extensionHost/loopOrphanNoticeReceiver";
+import { getActiveLoopSubtaskIds as readActiveLoopSubtaskIds } from "../../extensionHost/loopTaskStateMachine";
 import { normalizeLoopTaskRecord } from "../../loopTaskStore";
 import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput } from "../../promptRunTypes";
@@ -167,7 +168,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     rootPrompt: "实现功能", status: "running", createdAt: 1, updatedAt: 1,
     maxRounds: 10, currentRound: 1, communicationDir: rootDir, mainCommunicationFile: path.join(rootDir, "main.md"),
     sessionId: "parent", activeSubtaskId: null, activeSubtaskIds: [],
-    subTasks: ["A", "B"].map((id) => ({ id, title: id, prompt: id, status: "pending" })),
+    subTasks: ["A", "B"].map((id) => ({ id, title: id, prompt: id, status: "pending", writeFiles: [`src/${id}.ts`] })),
     rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
   };
   const active = new Set<string>();
@@ -188,7 +189,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     hasActiveSubtasks: () => manualActive,
     readLoopTaskRecord: () => task,
     updateLoopTaskRecord: (_id, patch) => { task = { ...task, ...patch }; return task; },
-    getActiveLoopSubtaskIds: () => task.activeSubtaskIds ?? [],
+    getActiveLoopSubtaskIds: (candidate) => readActiveLoopSubtaskIds(candidate),
     isLoopTaskExecutionInterrupted: () => task.status !== "running",
     ...(includeExecutionPlan ? {
       buildLoopSubtaskExecutionPlan,
@@ -351,12 +352,13 @@ test("经典 Loop 在分钟边界解除失联等待并唤醒原主任务", async
   const pending = env.run();
   await flush();
   assert.equal(env.calls.length, 1);
-  assert.equal(env.task().subTasks[0].status, "running");
+  assert.equal(env.task().subTasks[0].status, "pending");
   assert.equal(env.task().subTasks[0].executionFailure, undefined);
   assert.equal(env.task().subTasks[0].progressReportedAt, undefined);
   env.host.checkWaitingTasks(); // 尚在准备，不误判。
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
   env.calls[0].start();
+  assert.equal(env.task().subTasks[0].status, "running");
   env.active.add("child-0");
   env.host.checkWaitingTasks();
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
@@ -499,6 +501,85 @@ test("经典 Loop 手动续跑成功后立即唤醒原批次，不等待下一�
   assert.equal(env.messages.some((message) => message.includes("定时检查")), false);
 });
 
+test("经典 Loop 冲突队列等待前置子任务并在完成后自动派发", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const env = classicHarness(t, undefined, true, { getLoopRoundRunStatus: () => "end" });
+  const subtasks = env.task().subTasks.map(item => ({ ...item, writeFiles: ["src/shared.ts"] }));
+  const pending = env.run(subtasks);
+  await flush();
+
+  assert.equal(env.calls.length, 1);
+  assert.deepEqual(env.host.getClassicLaunchDependencies(env.task().id).get("B"), ["A"]);
+  assert.equal(env.task().subTasks.find(item => item.id === "A")?.status, "pending");
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "pending");
+
+  env.calls[0].start();
+  assert.equal(env.task().subTasks.find(item => item.id === "A")?.status, "running");
+  env.calls[0].finish();
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+
+  assert.equal(env.calls.length, 2);
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "pending");
+  env.calls[1].start();
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "running");
+  env.calls[1].finish();
+  assert.deepEqual((await pending).map(item => item.status), ["end", "end"]);
+});
+
+test("经典 Loop 五分钟巡检保留冲突等待项及依赖，并在前置完成后自动启动", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] } as never);
+  const runningTabs = new Map<string, string>();
+  const env = classicHarness(t, undefined, true, {
+    getLoopRoundRunStatus: () => "end",
+    resolveRunningSubtaskTabId: (_task, subtaskId) => runningTabs.get(subtaskId) ?? null,
+  });
+  env.setPersistedPatrol(true);
+  const subtasks = env.task().subTasks.map(item => ({ ...item, writeFiles: ["src/shared.ts"] }));
+  const pending = env.run(subtasks);
+  await flush();
+
+  assert.equal(env.calls.length, 1);
+  env.calls[0].start();
+  env.active.add("child-0");
+  runningTabs.set("A", "child-0");
+  assert.equal(env.task().subTasks.find(item => item.id === "A")?.status, "running");
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "pending");
+  assert.deepEqual(env.host.getClassicLaunchDependencies(env.task().id).get("B"), ["A"]);
+
+  const stop = startLoopWaitWatchdog([env.host.checkWaitingTasks], failOnWatchdogError);
+  t.after(stop);
+  now += 300_000;
+  t.mock.timers.tick(300_000);
+  await flush();
+
+  const afterPatrol = env.task();
+  assert.equal(afterPatrol.subTasks.find(item => item.id === "A")?.status, "running");
+  assert.equal(afterPatrol.subTasks.find(item => item.id === "B")?.status, "pending");
+  assert.deepEqual(env.host.getClassicLaunchDependencies(env.task().id).get("B"), ["A"]);
+  assert.equal(afterPatrol.loopOrphanNotices?.length ?? 0, 0);
+  assert.equal(env.messages.some(message => message.includes("定时检查")), false);
+
+  env.active.delete("child-0");
+  runningTabs.delete("A");
+  env.calls[0].finish();
+  await flush();
+  t.mock.timers.tick(1_000);
+  await flush();
+
+  assert.equal(env.calls.length, 2);
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "pending");
+  env.calls[1].start();
+  env.active.add("child-1");
+  runningTabs.set("B", "child-1");
+  assert.equal(env.task().subTasks.find(item => item.id === "B")?.status, "running");
+  env.calls[1].finish();
+  assert.deepEqual((await pending).map(item => item.status), ["end", "end"]);
+});
+
 test("经典 Loop 手动完成一个成员即唤醒；旧批次结算保留已交回和已取消的结果", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] } as never);
   const env = classicHarness(t, undefined, true);
@@ -534,8 +615,8 @@ test("经典 Loop 手动完成一个成员即唤醒；旧批次结算保留已�
 
 // Disk snapshots and the production receiver exercise the commit/delivery gap;
 // no user task store or external CLI is used by this fixture.
-function persistedClassic(t: TestContext) {
-  const base = path.join(os.homedir(), "work/tmp/20261207");
+function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
+  const base = path.join(os.homedir(), "work/tmp/20261210");
   fs.mkdirSync(base, { recursive: true });
   const dir = fs.mkdtempSync(path.join(base, "orphan-watchdog-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -561,7 +642,7 @@ function persistedClassic(t: TestContext) {
     eligible,
     readMessages: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
     persistMessages: (_task, messages) => { if (deliveryAvailable) fs.writeFileSync(inbox, JSON.stringify(messages)); },
-    wake: () => { if (!wakeAvailable) return false; wakes++; return true; },
+    wake: () => { if (!wakeAvailable || parentBusy) return false; wakes++; return true; },
   });
   const createHost = () => classicHarness(t, undefined, false, {
     listPersistedTasks: () => [read()],
@@ -569,11 +650,14 @@ function persistedClassic(t: TestContext) {
     canInspectPersistedTask: eligible,
     isTabRunActive: () => parentBusy,
     isSubtaskRunActive: (_taskId, subtaskId, attemptId) => {
-      assert.equal(subtaskId, "A"); assert.equal(attemptId, "attempt-current"); return cliActive as boolean;
+      assert.equal(subtaskId, "A");
+      assert.equal(attemptId, allowUnstartedSubtask ? undefined : "attempt-current");
+      return cliActive as boolean;
     },
-    resolveRunningSubtaskTabId: (_task, _subtask, attempt) => tabAttempt === attempt ? "background-tab" : null,
+    resolveRunningSubtaskTabId: (_task, _subtask, attempt) => attempt && tabAttempt === attempt ? "background-tab" : null,
     getLatestLoopRoundRunRecord: (_task, _round, _role, _subtask, attempt) => {
-      assert.equal(attempt, "attempt-current"); return receipt;
+      assert.equal(attempt, allowUnstartedSubtask ? undefined : "attempt-current");
+      return receipt;
     },
     deliverOrphanNotice: receiver,
     updateLoopTaskRecord: (_id, patch, options) => {
@@ -607,7 +691,7 @@ function persistedClassic(t: TestContext) {
   };
 }
 
-test("需求12 classic: 五分钟边界、旧 attempt 标签、完成后投递失败及重建宿主重试", async t => {
+test("需求12 classic: 五分钟边界、旧 attempt 标签、主任务修复通知投递失败及重建宿主重试", async t => {
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   const clock = mockWatchdogClock(t);
@@ -625,7 +709,7 @@ test("需求12 classic: 五分钟边界、旧 attempt 标签、完成后投递�
   stop();
   const settled = env.read();
   assert.equal(settled.status, "running");
-  assert.equal(settled.subTasks[0].status, "completed");
+  assert.equal(settled.subTasks[0].status, "blocked");
   assert.equal(settled.subTasks[0].summary, undefined);
   assert.equal(settled.rounds.length, 0, "没有伪造完成证据");
   assert.equal(settled.loopOrphanNotices?.length, 1);
@@ -657,7 +741,7 @@ test("需求12 classic: 五分钟边界、旧 attempt 标签、完成后投递�
 
 for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing", "launch-reservation", "receipt", "run-receipt",
   "stopped", "paused", "completed", "user-stop", "interrupted", "clarification", "foreign-owner", "parent-session", "workspace",
-  "old-record", "write-unconfirmed", "version-conflict", "main-busy"] as const) {
+  "old-record", "write-unconfirmed", "version-conflict"] as const) {
   test(`需求12 classic: ${gate} 保留子任务与补充队列`, async t => {
     t.mock.method(Date, "now", () => 301_000);
     const env = persistedClassic(t);
@@ -680,7 +764,6 @@ for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing
     if (gate === "old-record") task.subTasks[0].classicAttemptId = undefined;
     if (gate === "write-unconfirmed") env.controls({ writesAvailable: false });
     if (gate === "version-conflict") env.controls({ conflict: true });
-    if (gate === "main-busy") env.controls({ parentBusy: true });
     env.save(task);
     env.createHost().checkWaitingTasks(); await flush();
     assert.equal(env.read().subTasks[0].status, "running");
@@ -690,3 +773,55 @@ for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing
     if (gate === "version-conflict") assert.equal(env.read().finalSummary, "concurrent write");
   });
 }
+
+test("需求12 classic: 主任务忙碌时巡检失联 attempt 并重试通知", async t => {
+  t.mock.method(Date, "now", () => 301_000);
+  const env = persistedClassic(t);
+  env.controls({ parentBusy: true, deliveryAvailable: true, wakeAvailable: true });
+  env.createHost().checkWaitingTasks(); await flush();
+
+  assert.equal(env.read().status, "running");
+  assert.equal(env.read().subTasks[0].status, "blocked");
+  assert.equal(env.read().loopOrphanNotices?.length, 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.wakes(), 0);
+
+  env.controls({ parentBusy: false });
+  env.createHost().checkWaitingTasks(); await flush();
+  assert.equal(env.inbox().length, 1, "重复巡检复用已有消息");
+  assert.equal(env.wakes(), 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
+});
+
+test("需求12 classic: 脱离内存批次的未启动子任务恢复 pending 并可靠唤醒主任务", async t => {
+  t.mock.method(Date, "now", () => 301_000);
+  const env = persistedClassic(t, true);
+  const task = env.read();
+  task.activeSubtaskId = "A";
+  task.activeSubtaskIds = ["A"];
+  task.subTasks[0] = { ...task.subTasks[0], status: "running", classicAttemptId: undefined,
+    classicAttemptPhase: undefined, lastStartedAt: undefined, updatedAt: 1_000 };
+  env.save(task);
+  env.controls({ parentBusy: true, deliveryAvailable: true, wakeAvailable: true });
+  env.createHost().checkWaitingTasks(); await flush();
+
+  const recovered = env.read();
+  assert.equal(recovered.subTasks[0].status, "pending");
+  assert.equal(recovered.subTasks[0].executionFailure, undefined);
+  assert.deepEqual(recovered.activeSubtaskIds, []);
+  assert.equal(recovered.activeSubtaskId, null);
+  assert.equal(recovered.loopOrphanNotices?.[0].state, "not-started");
+  assert.match(recovered.loopOrphanNotices?.[0].text ?? "", /待启动状态/);
+  assert.doesNotMatch(recovered.loopOrphanNotices?.[0].text ?? "", /结果未知/);
+  assert.equal(recovered.loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.wakes(), 0);
+
+  env.controls({ parentBusy: false });
+  const restarted = env.createHost();
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.inbox().length, 1, "重建宿主不重复追加同一恢复消息");
+  assert.equal(env.wakes(), 1, "待启动恢复通知唤醒原主任务");
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
+});

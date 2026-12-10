@@ -1504,13 +1504,14 @@ test("omits the bottom status bar while preserving classic Loop roster updates",
   const state = createState();
   const [round] = state.rounds;
   round.participants.push(
-    { id: "pending", role: "subtask", title: "待启动任务", status: "pending" },
+    { id: "pending", role: "subtask", title: "待启动任务", status: "pending", blockingDependencyLabels: ["前置子任务"] },
     { id: "blocked", role: "subtask", title: "阻塞任务", status: "blocked" },
   );
   const patch = buildLoopGroupChatPanelContentPatch(state, 1);
   assert.match(patch.taskPanelHtml, /<h2>任务状态<\/h2>/u);
   assert.match(patch.taskPanelHtml, /data-loop-count="pending">待启动 1<\/span>/u);
   assert.match(patch.taskPanelHtml, /data-loop-count="blocked">已阻塞 1<\/span>/u);
+  assert.match(patch.rosterPanelHtml, /依赖\[前置子任务\]/u);
   assert.equal("statusBarHtml" in patch, false);
   assert.match(patch.rosterPanelHtml, /member-status-running/u);
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
@@ -2460,4 +2461,22 @@ test("correlates dispatch limit updates with a task-bound authoritative settleme
   assert.match(html, /loopGroupChatChat:setDispatchLimit[\s\S]*?requestId,[\s\S]*?value/u);
   assert.match(html, /loopGroupChatChat:dispatchLimitSettled/u);
   assert.match(patch.rosterPanelHtml, /data-task-id="task-123456789abcdef"/u);
+});
+
+
+test("Loop+ review switch defaults on and retains its off state in content patches", () => {
+  const projection = projectLoopPlusPanel({
+    schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
+  });
+  assert.ok(projection?.ok);
+  const initial = createState({ loopPlus: projection });
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, initial);
+  assert.match(html, /role="switch" data-parallel-review-toggle aria-label="并行验收" checked/u);
+  assert.match(html, /全局设置，从下次触发验收时生效/u);
+  assert.match(html, /loopGroupChatChat:setParallelReviewEnabled/u);
+  assert.match(html, /loopGroupChatChat:parallelReviewEnabledSettled/u);
+  const off = buildLoopGroupChatPanelContentPatch({ ...initial, loopPlus: { ...projection, parallelReviewEnabled: false } }, 2);
+  assert.match(off.taskPanelHtml, /role="switch" data-parallel-review-toggle/u);
+  assert.doesNotMatch(off.taskPanelHtml, /checked/u);
+  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(createState(), 3).taskPanelHtml, /data-parallel-review-toggle/u);
 });

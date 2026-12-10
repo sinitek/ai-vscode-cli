@@ -39,6 +39,7 @@ import { sameLoopPlusReportIds } from "./extensionHost/loopPlusDecisionStrategie
 import { randomBytes } from "crypto";
 import { initLogger, logError, logInfo, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
 import { loopPlusFrozenBatchKey } from "./loopPlusProtocolDiagnostics";
+import { diagnoseLoopPlusJsonFormat } from "./loopPlusJsonFormat";
 import { DEBUG_LOGGING_DEFAULT, readToolSettings } from "./toolSettings";
 import { LOOP_PLUS_TASK_TYPES, type LoopPlusTaskType } from "./loopTaskStore";
 import {
@@ -941,7 +942,15 @@ function parseEnvelope(raw: string, observation: HelperObservation): { context: 
     parsed = JSON.parse(raw);
   } catch {
     observation.inputShape = "invalid_json";
-    fail(REASON.json, [issue("stdin", "不是 UTF-8 JSON 对象。", "标准输入只放一个 JSON 对象，包含 context 和 fields。")]);
+    const diagnostic = diagnoseLoopPlusJsonFormat(raw, "InvalidJson", true);
+    const position = diagnostic.position
+      ? `，第 ${diagnostic.position.line} 行第 ${diagnostic.position.column} 列`
+      : "";
+    fail(REASON.json, [issue(
+      "stdin",
+      `JSON 语法错误（${diagnostic.code}${position}）。`,
+      "检查引号、逗号、括号和字符串闭合；输入必须是仅含 context 与 fields 的严格 JSON 对象。",
+    )]);
   }
   if (!isRecord(parsed)) {
     observation.inputShape = "non_object";

@@ -226,6 +226,16 @@ macOS 自动化模拟宿主（含 VSIX 安装后的首次打开和重启）使�
 - `interactive-session-resume-blocked` 的 `reason=missing-remote-id` 表示本地历史缺少可续接的原生会话 ID。不要手工补写映射绕过拒绝。
 - `session-local-promoted` 记录本地会话、目标会话、迁移来源和受影响的 `updatedTabIds`，用于核对任务与标签是否仍对应预期会话。
 
+### 共享文件锁恢复
+
+运行记录 `~/.sinitek_cli/tasks.json.lock`、工作区设置文件旁的 `.lock` 及全局工具设置 `~/.sinitek_cli/settings.json.lock` 使用 `src/shared/fileLock.ts`。采集故障时先核对报错来自运行记录、工作区设置或工具设置。Loop/Loop+ 任务身份目录另有 `loop-task-identities/transaction.lock` 和 `catalog.json`，诊断见下节。
+
+争用方以版本、平台与主机名、PID、进程启动身份及 token 核对旧锁。同主机上仅当 PID 已不存在或可验证的启动身份不同，才争取 `<lock>.<ownerToken>.recover`。原认领进程已退出时，下一代排他创建 `<lock>.<ownerToken>.recover.<previousClaimToken>`。最多检查 32 个认领路径。已退出的祖先认领保留至旧锁删除，删除前复核设备、inode 和文件内容。回收以后仍需排他创建新锁。
+
+争用预算为 1.5 秒，轮询间隔最多 25 毫秒。一次检查未能回收时，至少等待 250 毫秒才再次检查。当前进程的启动身份成功后缓存，失败间隔 5 秒重试。身份不可用时仍可排他创建新锁，写入的 `processStart: null` 留给人工处置。macOS 和 Windows 的身份查询子进程超时为 500 毫秒与剩余争用预算的较小值。Linux 身份含 boot ID、PID namespace 和启动 ticks，boot ID 或 namespace 不一致时拒绝判定原进程已退出。macOS 的 `ps lstart` 为秒精度，同秒 PID 复用可能保守拒绝回收。Windows 使用 PowerShell 读取 UTC 启动 ticks。Linux 和 Windows 分支现有验证为合成输入，原生恢复待验证。
+
+遇到旧版空锁、锁或认领元数据只写了一部分、不可验证归属、认领异常或链超限，先停止所有可能操作对应数据的扩展宿主和其他进程，并确认相关持有者及恢复者均已退出。无法确认时保留现场。确认后可备份对应数据与锁文件，将该锁及同一 token 的认领文件移到隔离备份，再启动一个宿主验证写入和读回。锁龄、单独一个 PID 或暂时读不到锁内容不足以证明归属。保留其它代次及存储文件。
+
 ### Loop+ 持久化中断诊断
 
 按原任务 ID 及同一子任务的 `attemptId` 查 `loop-plus-acceptance-withheld`（验收提交被拒及原因）、`loop-plus-finish-checkpointed`（完成回执已保存）、`loop-plus-orphan-queued-for-review`（失联成员已入待验收）和 `loop-plus-main-woken`（从持久快照恢复主任务）。用 `userStopSource` 区分用户手动中止，查看冻结批次、同级回执和运行 Tab 确认验收进度。宿主巡检只处理 AI 助手面板中仍打开且首次中断不超过一小时的主任务 Tab；重复自动续跑沿用首次中断时间，关闭的标签不重新创建，超时及旧数据无可靠中断时间时只能显式继续。可用 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=group-watchdog-crash` 在隔离的 VS Code 宿主中复验：两个原 attempt 进入验收、未选中的原主标签恢复一次、已关闭主标签任务不变及群聊中止来源正确。

@@ -6,7 +6,8 @@ import { TextDecoder } from "node:util";
 import type { CloneReviewDiagnostics, ReviewDiagnosticReason } from "./loopplusclonereviewdiagnostics";
 import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import {
-  supportsLoopPlusCloneReview, assignCloneReviewMaterials, CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest,
+  supportsLoopPlusCloneReview, assignCloneReviewMaterials, CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_READY_TIMEOUT_MS,
+  CLONE_REVIEW_TIME_MAX_MS, freezeCloneReviewRequest,
   isCloneReviewId, receiptValidationReasons, type ReceiptValidationReason, type CloneReviewEvent, type CloneReviewMaterial, type CloneReviewMaterialVersion, type CloneReviewReceipt,
   type CloneReviewRequest, type CloneReviewRoute, type FrozenCloneReviewRequest,
 } from "../loopplusclonereview";
@@ -36,6 +37,7 @@ export type VerifyForkBinding = (signal: AbortSignal, check: (report: BindingRep
   report?: BindingReporter) => Promise<boolean>;
 
 export interface VerifiedCloneReviewTransport {
+  /** Returns only after the isolated reviewer confirms readiness through its provider. */
   openVerifiedSession(route: CloneReviewRoute, signal: AbortSignal,
     reportDiagnostic?: BindingReporter<ReviewDiagnosticReason>, verifyForkBinding?: VerifyForkBinding): Promise<VerifiedCloneReviewSession | undefined>;
 }
@@ -54,6 +56,7 @@ export type CloneReviewTab = {
 };
 
 type RunOptions = Readonly<{
+  acquireSlot?: (signal: AbortSignal) => Promise<(() => void) | undefined>;
   diagnostics?: CloneReviewDiagnostics;
   onReviewerStarted?: (review: CloneReviewTabRun) => CloneReviewTab | void;
   onSlotFallback?: (eventIds: readonly string[], reason: ReviewDiagnosticReason) => void;
@@ -62,6 +65,7 @@ type RunOptions = Readonly<{
   isCurrent: (request: FrozenCloneReviewRequest) => boolean;
   transport?: VerifiedCloneReviewTransport;
   timeoutMs?: number;
+  startupTimeoutMs?: number;
 }>;
 
 type ReviewRun = {
@@ -166,16 +170,13 @@ export class LoopPlusCloneReviewRunner {
       sessionIds: new Set(), collisions: new Set(),
     };
     this.runs.set(key, run);
-    const limit = this.options.timeoutMs;
-    const budget = Math.min((request.expiresAt ?? Infinity) - Date.now(), Number.isFinite(limit) && limit! > 0
-      ? Math.min(limit!, CLONE_REVIEW_TIME_MAX_MS) : request.route.cli === "codex" ? Infinity : CLONE_REVIEW_TIME_MAX_MS);
-    const deadline = performance.now() + budget;
-    const timer = Number.isFinite(budget) ? setTimeout(() => run.abort.abort(), budget) : undefined;
+    const remaining = (request.expiresAt ?? Infinity) - Date.now();
+    const timer = Number.isFinite(remaining) ? setTimeout(() => run.abort.abort("clone-review-deadline"), remaining) : undefined;
     const cancel = () => run.abort.abort();
     request.signal.addEventListener("abort", cancel, { once: true });
     try {
       const assignments = assignCloneReviewMaterials(request.snapshot.materials);
-      const outcomes = await Promise.all(assignments.map((materials, index) => this.reviewSession(request, run, deadline, materials, index + 1)));
+      const outcomes = await Promise.all(assignments.map((materials, index) => this.reviewSession(request, run, materials, index + 1)));
       const batchReason = this.batchReason(request, run) ?? (run.abort.signal.aborted ? "timeout" : undefined);
       for (const [index, outcome] of outcomes.entries()) {
         const reason = batchReason ?? (outcome.sessionId && run.collisions.has(outcome.sessionId) ? "duplicate" : outcome.reason);
@@ -265,15 +266,42 @@ export class LoopPlusCloneReviewRunner {
   }
 
   private reviewSession(
-    request: FrozenCloneReviewRequest, run: ReviewRun, deadline: number, materials: readonly CloneReviewMaterial[], slot: number,
+    request: FrozenCloneReviewRequest, run: ReviewRun, materials: readonly CloneReviewMaterial[], slot: number,
   ): Promise<SessionResult> {
-    const signal = run.abort.signal;
+    if (!this.options.acquireSlot) return this.runReviewSession(request, run, materials, slot);
+    return this.options.acquireSlot(run.abort.signal).then(async (release): Promise<SessionResult> => {
+      if (!release) return { reason: "cancelled" };
+      try {
+        return await this.runReviewSession(request, run, materials, slot);
+      } finally {
+        release();
+      }
+    });
+  }
+
+  private runReviewSession(
+    request: FrozenCloneReviewRequest, run: ReviewRun, materials: readonly CloneReviewMaterial[], slot: number,
+  ): Promise<SessionResult> {
+    const sessionAbort = new AbortController();
+    const signal = sessionAbort.signal;
+    const abortFromRun = () => sessionAbort.abort(run.abort.signal.reason);
+    run.abort.signal.addEventListener("abort", abortFromRun, { once: true });
+    if (run.abort.signal.aborted) abortFromRun();
     return new Promise((resolve) => {
       let settled = false;
       let transportFailure: ReviewDiagnosticReason | undefined;
       let staleEventIds: readonly string[] | undefined;
       let session: VerifiedCloneReviewSession | undefined;
       let tab: CloneReviewTab | void;
+      let startupTimer: NodeJS.Timeout | undefined;
+      let reviewTimer: NodeJS.Timeout | undefined;
+      let deadline = Infinity;
+      const reviewTimeoutMs = Number.isFinite(this.options.timeoutMs) && this.options.timeoutMs! > 0
+        ? Math.min(this.options.timeoutMs!, CLONE_REVIEW_TIME_MAX_MS) : CLONE_REVIEW_TIME_MAX_MS;
+      const startupTimeoutMs = Number.isFinite(this.options.startupTimeoutMs) && this.options.startupTimeoutMs! > 0
+        ? Math.min(this.options.startupTimeoutMs!, CLONE_REVIEW_READY_TIMEOUT_MS) : CLONE_REVIEW_READY_TIMEOUT_MS;
+      const localTimeout = () => sessionAbort.signal.reason === "clone-review-ready-timeout"
+        || sessionAbort.signal.reason === "clone-review-review-timeout";
       const stop = (): boolean => {
         const active = session;
         session = undefined;
@@ -288,17 +316,21 @@ export class LoopPlusCloneReviewRunner {
         if (settled) { return; }
         settled = true;
         signal.removeEventListener("abort", onAbort);
+        run.abort.signal.removeEventListener("abort", abortFromRun);
+        clearTimeout(startupTimer);
+        clearTimeout(reviewTimer);
         const outcome = stop() ? { ...result, staleEventIds, diagnostic: result.reason ? transportFailure : undefined } : { reason: "failed" as const };
         resolve(outcome);
         tab?.close(outcome.reason === "cancelled" ? "stopped" : outcome.reason ? "error" : "end");
       };
-      const onAbort = () => finish({ reason: this.batchReason(request, run) ?? "timeout" });
+      const onAbort = () => finish({ reason: this.batchReason(request, run) ?? (localTimeout() ? "timeout" : "cancelled") });
       const cannotContinue = () => this.batchReason(request, run) ?? (signal.aborted || performance.now() >= deadline ? "timeout" : undefined);
       if (signal.aborted) {
         onAbort();
         return;
       }
       signal.addEventListener("abort", onAbort, { once: true });
+      startupTimer = setTimeout(() => sessionAbort.abort("clone-review-ready-timeout"), startupTimeoutMs);
       void (async () => {
         try {
           const admission = cannotContinue();
@@ -321,6 +353,10 @@ export class LoopPlusCloneReviewRunner {
           if (!session || !isBoundSession(session, request.route)) { return finish({ reason: "unverified-session" }); }
           const sessionId = session.sessionId;
           if (!this.claimSession(run, sessionId)) { return finish({ sessionId, reason: "duplicate" }); }
+          clearTimeout(startupTimer);
+          startupTimer = undefined;
+          deadline = performance.now() + reviewTimeoutMs;
+          reviewTimer = setTimeout(() => sessionAbort.abort("clone-review-review-timeout"), reviewTimeoutMs);
           if (this.options.beforeSend) {
             const approved = await this.options.beforeSend(request, reason => {
               transportFailure ??= reason;

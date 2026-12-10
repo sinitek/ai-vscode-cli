@@ -498,7 +498,7 @@ test(`classic Loop ${focusScenario} focus while ${reuseSession ? "restoring a co
     ? [subtask, { ...subtask, id: "sub-2", title: "Review" }]
     : [subtask];
   const runOptions: Parameters<typeof host.runLoopSubtasksBatchWithRetry>[0] = {
-    input: { displayPrompt: "ship it", modelPrompt: "ship it", contextTags: [], model: "gpt-6.1-sol", loopSubtaskModel: "stale-subtask-model", loopSubtaskThinkingMode: "low" },
+    input: { displayPrompt: "ship it", modelPrompt: "ship it", contextTags: [], model: "gpt-6.1-sol", loopSubtaskModel: "stale-subtask-model", loopSubtaskThinkingMode: "low", preloadedUserMessageId: "main-user-message" },
     target: parent,
     task,
     round: 1,
@@ -513,6 +513,11 @@ test(`classic Loop ${focusScenario} focus while ${reuseSession ? "restoring a co
   assert.equal(resumedStatus, "end");
   assert.equal(host.isSubtaskRunning(task.id, subtask.id), false);
   assert.equal(prompts.length, subtasks.length);
+  assert.equal(runOptions.input.preloadedUserMessageId, "main-user-message");
+  for (const prompt of prompts) {
+    assert.equal(prompt.input.preloadedUserMessageId, undefined, "子任务必须在自身 Tab 创建携带执行身份的首条消息");
+    assert.ok(prompt.input.loopAttemptId);
+  }
   assert.equal(parent.cli, mainCli);
   assert.equal(parent.sessionId, "main-session");
   assert.equal(created.length, subtasks.length);
@@ -634,6 +639,10 @@ test("classic Loop refills the configured capacity on individual completion and 
   const input: PromptRunInput = { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] };
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => 2,
+    getRunningSubtaskTabs: (taskId) => taskId === stored.id ? [...runningTabs].map((tabId) => {
+      const subtaskId = tabId.replace(/^worker-/u, "");
+      return { tabId, subtaskId, attemptId: stored.subTasks.find(item => item.id === subtaskId)?.classicAttemptId };
+    }) : [],
     applyLoopMainDecision: runtime.applyLoopMainDecision,
     finalizeLoopSubtaskRun: runtime.finalizeLoopSubtaskRun,
     getActiveLoopSubtaskIds: runtime.getActiveLoopSubtaskIds,
@@ -749,7 +758,7 @@ test("classic Loop refills the configured capacity on individual completion and 
   try {
     const firstDecision = await decide(1);
     const redispatched = stored.subTasks.find(item => item.id === "a");
-    assert.equal(redispatched?.status, "running");
+    assert.equal(redispatched?.status, "pending");
     assert.equal(redispatched?.summary, undefined);
     assert.equal(redispatched?.progressReportedAt, undefined);
     const first = dispatch(1, firstDecision);
@@ -762,6 +771,7 @@ test("classic Loop refills the configured capacity on individual completion and 
     assert.equal((await decide(2)).status, "waiting");
     assert.equal(stored.loopProgressPercent ?? 0, 0);
     assert.match(prompts[1], /当前可派 0 个/u);
+    assert.match(prompts[1], /实际执行中的子任务 Tab[\s\S]*worker-a[\s\S]*attemptId/u);
     await checkpoint(beta.started.promise, "start B");
     const revision = observation.revision();
     assertActive(["a", "b"]);

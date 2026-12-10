@@ -99,90 +99,6 @@ function hasMethodCallOnIdentifierCall(root: ts.Node, calleeName: string, method
   return found;
 }
 
-function isTaskCliAccess(node: ts.Expression): boolean {
-  return ts.isPropertyAccessExpression(node)
-    && node.name.text === "cli"
-    && ts.isIdentifier(node.expression)
-    && node.expression.text === "task";
-}
-
-function referencesInteractiveMode(expression: ts.Expression, mode: string): boolean {
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found) {
-      return;
-    }
-    if (
-      ts.isBinaryExpression(node)
-      && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
-    ) {
-      const leftIsMode = ts.isPropertyAccessExpression(node.left) && node.left.name.text === "interactiveMode";
-      const rightIsMode = ts.isPropertyAccessExpression(node.right) && node.right.name.text === "interactiveMode";
-      const leftIsLiteral = ts.isStringLiteral(node.left) && node.left.text === mode;
-      const rightIsLiteral = ts.isStringLiteral(node.right) && node.right.text === mode;
-      if ((leftIsMode && rightIsLiteral) || (rightIsMode && leftIsLiteral)) {
-        found = true;
-        return;
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(expression);
-  return found;
-}
-
-function assertScheduledTaskPrefersTaskConfig(executeScheduled: ts.FunctionDeclaration): void {
-  let matched = false;
-  const visit = (node: ts.Node): void => {
-    if (matched || !isIdentifierCall(node, "resolveScheduledTaskExecutionConfigForTask")) {
-      ts.forEachChild(node, visit);
-      return;
-    }
-    const [taskArgument, interactiveArgument, ...rest] = node.arguments;
-    matched = rest.length === 0
-      && !!taskArgument
-      && ts.isIdentifier(taskArgument)
-      && taskArgument.text === "task"
-      && !!interactiveArgument
-      && isIdentifierCall(interactiveArgument, "getWorkspaceInteractiveMode")
-      && interactiveArgument.arguments.length === 1
-      && isTaskCliAccess(interactiveArgument.arguments[0]);
-    if (!matched) {
-      ts.forEachChild(node, visit);
-    }
-  };
-  visit(executeScheduled);
-  assert.equal(matched, true, "scheduled execution must resolve the task config before workspace fallbacks");
-}
-
-function assertScheduledModeDispatch(executeScheduled: ts.FunctionDeclaration): void {
-  let loopBranch: ts.IfStatement | undefined;
-  const visit = (node: ts.Node): void => {
-    if (loopBranch) {
-      return;
-    }
-    if (
-      ts.isIfStatement(node)
-      && referencesInteractiveMode(node.expression, "loop")
-      && referencesInteractiveMode(node.expression, "loop_plus")
-    ) {
-      loopBranch = node;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(executeScheduled);
-  if (!loopBranch) {
-    assert.fail("scheduled execution is missing the loop/loop_plus branch");
-  }
-  assert.equal(hasIdentifierCall(loopBranch.thenStatement, "schedulingModeForInteractiveMode"), true);
-  assert.equal(hasIdentifierCall(loopBranch.thenStatement, "runLoopPrompt"), true);
-  if (!loopBranch.elseStatement) {
-    assert.fail("scheduled non-loop execution must keep the default prompt branch");
-  }
-  assert.equal(hasIdentifierCall(loopBranch.elseStatement, "runPrompt"), true);
-}
-
 function assertLoopPlusOrchestrationChain(extensionFile: ts.SourceFile, adapterFile: ts.SourceFile): void {
   const runtimeAdapter = requireFunction(extensionFile, "getLoopPlusRuntimeAdapter", "extension.ts");
   assert.equal(hasIdentifierCall(runtimeAdapter, "createLoopPlusRuntimeAdapter"), true);
@@ -334,23 +250,15 @@ test("extension delegates Loop, parallel, one-shot, and interactive prompt runti
   assert.doesNotMatch(extensionSource, /async function runPromptInteractive\(/);
 });
 
-test("scheduled tasks resolve their interactive mode from the selected task config", () => {
+test("the scheduled task executor is wired to the normal prompt and Loop+ entry points", () => {
   const extensionSource = readSource("src", "extension.ts");
 
-  assert.match(
-    extensionSource,
-    /const executionConfig = resolveScheduledTaskExecutionConfigForTask\(\s*task,\s*getWorkspaceInteractiveMode\(task\.cli\),/,
-  );
-  assert.match(extensionSource, /if \(executionConfig\.interactiveMode === "loop" \|\| executionConfig\.interactiveMode === "loop_plus"\)/);
-  assert.match(extensionSource, /runEventDrivenLoopPrompt/);
+  assert.match(extensionSource, /executeTask: createScheduledTaskExecutor\(\{[\s\S]*?schedulingModeForInteractiveMode,\s+runLoopPrompt,\s+runPrompt,\s+\}\)/);
   const extensionFile = parseTypeScript("extension.ts", extensionSource);
   const adapterFile = parseTypeScript(
     "loopPlusRuntimeAdapter.ts",
     readSource("src", "extensionHost", "loopPlusRuntimeAdapter.ts"),
   );
-  const executeScheduled = requireFunction(extensionFile, "executeScheduledTask", "extension.ts");
-  assertScheduledTaskPrefersTaskConfig(executeScheduled);
-  assertScheduledModeDispatch(executeScheduled);
   assertLoopPlusOrchestrationChain(extensionFile, adapterFile);
 });
 

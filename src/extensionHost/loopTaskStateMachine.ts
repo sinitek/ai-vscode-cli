@@ -136,7 +136,7 @@ export function upsertLoopTransitionSubtask(
     continueFromSubtaskId: subtask.continueFromSubtaskId,
     conflictGroup: subtask.conflictGroup,
     writeFiles: subtask.writeFiles,
-    status: "running",
+    status: task.schedulingMode === "event_driven" ? "running" : "pending",
     updatedAt: now,
   };
   if (existingIndex >= 0) {
@@ -285,8 +285,13 @@ function applyContinueLoopMainDecision(context: LoopMainDecisionContext): LoopMa
     };
   }
   const batch = upsertLoopTransitionSubtasks(context.task, decisionSubtasks, context.now);
+  if (context.task.schedulingMode !== "event_driven") {
+    batch.records = batch.records.map(record => ({ ...record, status: "pending" }));
+    const selected = new Set(batch.records.map(item => item.id));
+    batch.nextSubtasks = batch.nextSubtasks.map(item => selected.has(item.id) ? { ...item, status: "pending" } : item);
+  }
   const persistedActive = getActiveLoopSubtaskIds(context.task).filter((id) => context.task.subTasks.some((item) =>
-    item.id === id && (item.status === "running" || item.status === "blocked")));
+    item.id === id && (item.status === "running" || item.status === "pending" || item.status === "blocked")));
   const activeSubtaskIds = [...new Set([...persistedActive, ...batch.records.map((item) => item.id)])];
   return {
     status: "continue",

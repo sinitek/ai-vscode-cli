@@ -7,13 +7,20 @@ export type LoopOrphanNotice = {
   attemptId: string;
   sessionId: string | null;
   text: string;
+  state?: "not-started";
   delivered?: true;
 };
 
 export function loopOrphanNotice(task: LoopTaskRecord, subtaskId: string, attemptId: string): LoopOrphanNotice {
   const key = `loop-orphan:${JSON.stringify([task.id, subtaskId, attemptId])}`;
   return { key, subtaskId, attemptId, sessionId: task.sessionId ?? null,
-    text: `[${key}] 子任务失去当前执行标签，结果未知。\ntaskId: ${task.id}\nsubtaskId: ${subtaskId}\nattemptId: ${attemptId}\n请主任务检查已有报告和产物，再决定验收、续跑或返工；本通知不代表成功或验收通过。` };
+    text: `[${key}] 子任务失去当前执行标签，结果未知。\ntaskId: ${task.id}\nsubtaskId: ${subtaskId}\nattemptId: ${attemptId}\n请主任务检查已有报告和产物。${task.schedulingMode === "event_driven" ? "未完成时走当前事件的返工或接替派发流程。" : "未完成时用 blockedSubtaskActions 的 continue 沿原子任务 ID 补派。"}` };
+}
+
+export function loopUnstartedSubtaskNotice(task: LoopTaskRecord, subtaskId: string, dispatchId: string): LoopOrphanNotice {
+  const key = `loop-unstarted:${JSON.stringify([task.id, subtaskId, dispatchId])}`;
+  return { key, subtaskId, attemptId: dispatchId, sessionId: task.sessionId ?? null, state: "not-started",
+    text: `[${key}] 子任务没有进入运行 Tab，已恢复为待启动状态。请主任务核对依赖与执行计划后，按原子任务 ID 重新派发。\ntaskId: ${task.id}\nsubtaskId: ${subtaskId}\ndispatchId: ${dispatchId}` };
 }
 
 export function orphanNoticePatch(task: LoopTaskRecord, notices: readonly LoopOrphanNotice[]): Partial<LoopTaskRecord> {
@@ -32,9 +39,11 @@ export function normalizeLoopOrphanNotices(value: unknown): LoopOrphanNotice[] |
   for (const raw of value) {
     if (!raw || typeof raw !== "object" || typeof raw.key !== "string" || !raw.key
       || typeof raw.subtaskId !== "string" || !raw.subtaskId || typeof raw.attemptId !== "string" || !raw.attemptId
-      || typeof raw.text !== "string" || !raw.text || (raw.sessionId !== null && typeof raw.sessionId !== "string")) continue;
+      || typeof raw.text !== "string" || !raw.text || (raw.sessionId !== null && typeof raw.sessionId !== "string")
+      || (raw.state !== undefined && raw.state !== "not-started")) continue;
     result.set(raw.key, { key: raw.key, subtaskId: raw.subtaskId, attemptId: raw.attemptId,
-      text: raw.text, sessionId: raw.sessionId, ...(raw.delivered === true ? { delivered: true } : {}) });
+      text: raw.text, sessionId: raw.sessionId, ...(raw.state === "not-started" ? { state: "not-started" } : {}),
+      ...(raw.delivered === true ? { delivered: true } : {}) });
   }
   return [...result.values()];
 }

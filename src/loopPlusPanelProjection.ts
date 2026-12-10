@@ -1,3 +1,4 @@
+import { matchesRunningSubtaskTab, type RunningSubtaskTab } from "./loopSubtaskActivity";
 import { resolveLoopSchedulingMode, type LoopTaskRecord } from "./loopTaskStore";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusExecutionRecord, type LoopPlusReviewItem, type LoopPlusSchedulerPhase } from "./loopPlusScheduler";
 import { collectUnplannedRepairSplits, collectLoopPlusRepairRounds, collectLoopPlusSplitReviewIds } from "./loopPlusRepairAnalysis";
@@ -16,6 +17,7 @@ export function projectLoopPlusPanel(
   parallelReviewPhase?: CloneReviewPhase,
   activeSplitEventId?: string,
   waitingSplitEventIds: readonly string[] = [],
+  runningTabs?: readonly RunningSubtaskTab[],
 ): LoopPlusPanelProjection | null {
   if (resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven") {
     return null;
@@ -88,8 +90,10 @@ export function projectLoopPlusPanel(
       const waitingForStorage = reservation?.attemptId === item.attemptId && reservation.state === "waiting";
       const interrupted = localExecutionInactive
         || subtaskEntry?.hasBlocked === true;
+      const waitingForTab = runningTabs && !interrupted && !matchesRunningSubtaskTab(runningTabs, item.subtaskId, item.attemptId);
       return {
         ...copyLoopPlusExecutionItem(item),
+        ...(waitingForTab ? { waitingForTab: true } : {}),
         ...(waitingForStorage ? { waitingForStorage: true } : {}),
         ...(interrupted ? { interrupted: true } : {}),
         ...(!interrupted && !waitingForStorage && repairRoundByAttempt.has(item.attemptId) ? { repairing: true } : {}),
@@ -128,8 +132,8 @@ export function projectLoopPlusPanel(
           ...(blockingDependencyLabels ? { blockingDependencyLabels } : {}),
         };
       }),
-      runningCount: running.filter(item => !item.interrupted && !item.waitingForStorage).length,
-      pendingCount: view.pending.length + running.filter(item => item.waitingForStorage).length,
+      runningCount: running.filter(item => !item.interrupted && !item.waitingForStorage && !item.waitingForTab).length,
+      pendingCount: view.pending.length + running.filter(item => item.waitingForStorage || item.waitingForTab).length,
       ...(repairRoundsBySubtask.size ? { repairRoundsBySubtask: Object.fromEntries(repairRoundsBySubtask) } : {}),
       seenAttempts: snapshot.seenAttempts.map((item) => {
         const recordedStatus = subtaskById.get(item.subtaskId)?.first.status;

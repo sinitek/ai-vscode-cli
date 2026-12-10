@@ -1,4 +1,4 @@
-import { verifyFrozenReviewExchange } from "./loopPlusReviewWireFixture";
+import { verifyLiveReviewExchange } from "./loopPlusReviewWireFixture";
 import assert = require("node:assert/strict");
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -8,13 +8,14 @@ import { join } from "node:path";
 import test = require("node:test");
 import { serializeGrokToml } from "../../config/grokToml";
 import { LoopPlusCloneReviewRunner } from "../../extensionHost/loopplusclonereviewrunner";
-import { grokResponseText } from "../../extensionHost/loopPlusReviewProvider";
+import { grokResponseText, type ReviewProviderRequest } from "../../extensionHost/loopPlusReviewProvider";
 import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
-import type { FrozenCloneReviewRequest } from "../../loopplusclonereview";
+import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE, type FrozenCloneReviewRequest } from "../../loopplusclonereview";
 import { installVscodeMock } from "../vscodeMock";
 
 const executable = process.env.GROK_REVIEW_TEST_EXECUTABLE;
+const mockProviderRequest: ReviewProviderRequest = (url, init) => globalThis.fetch(url, { ...init, redirect: "error" } as RequestInit);
 
 test("Grok provider receives one correction for an explicitly bound malformed report", async t => {
   const event = { eventId: "event", subtaskId: "subtask", attemptId: "attempt" };
@@ -36,7 +37,7 @@ test("Grok provider receives one correction for an explicitly bound malformed re
   const prompt = buildCloneReviewPrompt(request, [material]);
   assert.doesNotMatch(prompt, /sha-?256|checksum|校验和清单|十六进制摘要/iu);
   const answer = await reviewWithEvidence(prompt, text => grokResponseText(provider,
-    "fixture-wire", text, "low", request.signal), slot);
+    "fixture-wire", text, "low", request.signal, undefined, 1, mockProviderRequest), slot);
   assert.equal(sent.length, 2);
   const body = sent[0] as { messages: Array<{ content: string }> };
   assert.doesNotMatch(body.messages[0].content, /sha-?256|checksum|校验和清单|十六进制摘要/iu);
@@ -62,6 +63,7 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
   process.env.GROK_HOME = home;
   t.after(() => { if (previous === undefined) delete process.env.GROK_HOME; else process.env.GROK_HOME = previous; });
 
+  let readinessCalls = 0;
   const calls: string[][] = [];
   const errors: unknown[] = [];
   let allStarted!: () => void;
@@ -102,6 +104,13 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
       assert.equal(body.messages.length, 1);
       assert.equal(body.messages[0].role, "user");
       const prompt: string = body.messages[0].content;
+      if (prompt === CLONE_REVIEW_READY_PROMPT) {
+        readinessCalls++;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: "stop",
+          message: { role: "assistant", content: CLONE_REVIEW_READY_RESPONSE } }] }));
+        return;
+      }
       assert.doesNotMatch(prompt, /<user_info>|<system-reminder>|Initialize empty Loop\+ seed/);
       const { materials, ...binding } = JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1));
       for (const material of materials) {
@@ -166,6 +175,7 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
         { id: "proof", kind: "test", text: event.eventId === "event-0" ? "必填字段缺失" : "契约检查通过" }] })) } });
   assert.deepEqual(errors, []);
   assert.equal(sessionIds.size, 3);
+  assert.equal(readinessCalls, 3);
   assert.equal(sessionIds.has(acpSessionId), false);
   assert.deepEqual([...calls].sort((a, b) => a[0].localeCompare(b[0])), [0, 3, 6].map(i => events.slice(i, i + 3).map(e => e.eventId)));
   assert.equal(calls.length, 3);
@@ -177,14 +187,27 @@ test("three native Grok forks review deliveries during an active ACP prompt and 
   assert.equal((await parentTurn).stopReason, "end_turn");
   assert.equal(mainAnswer, "MAIN_OK");
   assert.deepEqual(result.findings[0].checks[0].ratings?.[0].ids, ["core_correctness_contracts"]);
-  await t.test("checks punctuated paths and truncated FIFO reports in one native Grok request", async child => {
-    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7");
+  await t.test("reads hidden paths, full references and current contents through a native Grok session", async child => {
+    await verifyLiveReviewExchange(child, route, (read, providerRequest) => createGrokReviewTransport(identity, route, read, providerRequest), "grok-4.7");
   });
   await t.test("one Grok fork corrects the missing delivery criterion and settles both FIFO reports", async child => {
-    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7", "repair-scope");
+    await verifyLiveReviewExchange(child, route, (read, providerRequest) => createGrokReviewTransport(identity, route, read, providerRequest), "grok-4.7", "repair-scope");
   });
   await t.test("valid and missing Markdown line links with a valid sibling in one Grok request", async child => {
-    await verifyFrozenReviewExchange(child, route, read => createGrokReviewTransport(identity, route, read), "grok-4.7", "line-links");
+    await verifyLiveReviewExchange(child, route, (read, providerRequest) => createGrokReviewTransport(identity, route, read, providerRequest), "grok-4.7", "line-links");
+  });
+  await t.test("native Grok cannot open until its provider confirms readiness", async () => {
+    const prompts: string[] = [];
+    const reasons: string[] = [];
+    const unready = createGrokReviewTransport(identity, route, undefined, async (_url, init) => {
+      const body = JSON.parse(init.body);
+      prompts.push(body.messages[0].content);
+      return Response.json({ model: "grok-4.7", choices: [{ finish_reason: "stop",
+        message: { role: "assistant", content: "仍在初始化" } }] });
+    });
+    assert.equal(await unready.openVerifiedSession(route, signal, reason => reasons.push(reason)), undefined);
+    assert.deepEqual(prompts, [CLONE_REVIEW_READY_PROMPT]);
+    assert.ok(reasons.includes("ready-turn-response"));
   });
   // Removing the authorized route is enough to invalidate a previously verified transport.
   await writeFile(file, "[models]\ndefault=\"new-route\"\n");
@@ -221,7 +244,7 @@ for (const backend of ["chat_completions", "messages", "responses"] as const) {
       return Response.json({ model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "receipt",
         ...(includeTool ? { tool_calls: [{ type: "function" }] } : {}) } }] });
     });
-    const read = () => grokResponseText(provider, "observed", prompt, "low", new AbortController().signal);
+    const read = () => grokResponseText(provider, "observed", prompt, "low", new AbortController().signal, undefined, 1, mockProviderRequest);
     assert.equal(await read(), "receipt");
     model = "different";
     await assert.rejects(read);

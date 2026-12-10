@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { open, readlink, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
+import { isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { TextDecoder } from "node:util";
-import { isLoopPlusReviewText } from "../loopPlusReviewScope";
 import type { FrozenCloneReviewRequest } from "../loopplusclonereview";
 import { completeReviewReceipts, type ReviewAsk, type ReviewReceiptSlot } from "./loopPlusReviewReceiptRelay";
 
@@ -23,28 +22,14 @@ export function bindEvidenceReader(slot?: EvidenceSlot, reader?: BatchEvidenceRe
   };
 }
 
-const MAX_TEXT_BYTES = 24 * 1024;
-const privatePart = /(?:^|[._-])(?:env|secrets?|credentials?|auth|node_modules)(?:$|[._-])|\.(?:key|pem|p12|pfx|kdbx)$/iu;
-
 export function reviewRelativePath(root: string, value: string): string | undefined {
   const path = value.replace(/\\/gu, "/");
   if (!path || path.length > 2048 || path.split("/").includes("..") || path.startsWith("//?/") || path.startsWith("//./")) return;
   const local = isAbsolute(path) ? relative(root, path).split(sep).join("/") : path.replace(/^\.\//u, "");
-  const parts = local.split("/");
   if (!local || win32.parse(local).root || local.split("/").some(part => !part || part === "." || part === ".."
-    || (part.startsWith(".") && part !== ".tmp" && part !== ".gitignore"
-      && !(part.toLowerCase() === ".ch" && parts[1]?.toLowerCase() === "docs" && parts[0] === part))
-    || privatePart.test(part) || /[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)
+    || /[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part)
     || /[\u0000-\u001f:*?"<>|]/u.test(part))) return;
   return local;
-}
-
-async function reviewFilePath(root: string, value: string) {
-  const path = reviewRelativePath(root, value);
-  if (!path) throw new Error("文件路径不可读取");
-  const file = join(await realpath(dirname(root)), basename(root), path);
-  if (relative(file, await realpath(file)) !== "") throw new Error("文件路径不可读取");
-  return file;
 }
 
 // Darwin's O_NOFOLLOW_ANY checks every component in the kernel's open operation.
@@ -89,31 +74,18 @@ async function confirmOpenedPath(file: string, fd: number): Promise<void> {
 }
 
 export async function readWorkspaceEvidence(root: string, value: string) {
-  const file = await reviewFilePath(root, value);
+  const file = await realpath(resolve(root, value));
   const noFollow = process.platform === "darwin" ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW ?? 0;
   const handle = await open(file, noFollow | constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("需要独立文本文件");
+    if (!stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("需要普通文本文件");
     await confirmOpenedPath(file, handle.fd);
     const size = Number(stat.size);
-    const read = async (position: number, length: number) => {
-      const buffer = Buffer.alloc(length);
-      for (let offset = 0; offset < length;) {
-        const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
-        if (!bytesRead) throw new Error("文件已变化");
-        offset += bytesRead;
-      }
-      let start = 0;
-      if (position > 0) while (start < 3 && (buffer[start] & 0xc0) === 0x80) start++;
-      return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(start), { stream: position + length < size });
-    };
-    const half = MAX_TEXT_BYTES / 2;
-    const text = size <= MAX_TEXT_BYTES ? await read(0, size)
-      : await read(0, half) + "\n（文件过长，中段已省略）\n" + await read(size - half, half);
-    if (!isLoopPlusReviewText(text)) throw new Error("文件不可用");
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await handle.readFile());
+    if (text.includes("\0")) throw new Error("需要 UTF-8 文本文件");
     const after = await handle.stat({ bigint: true });
-    if (after.size !== stat.size || after.ctimeNs !== stat.ctimeNs || after.mtimeNs !== stat.mtimeNs || after.nlink !== 1n) {
+    if (after.size !== stat.size || after.ctimeNs !== stat.ctimeNs || after.mtimeNs !== stat.mtimeNs) {
       throw new Error("文件已变化");
     }
     return Object.freeze({ text, size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, dev: stat.dev, ino: stat.ino });
@@ -136,7 +108,7 @@ function requestedFiles(answer: string): ReviewRead[] | undefined {
     const request = JSON.parse(answer);
     if (Object.keys(request).length === 1 && Array.isArray(request.readEvidence)) {
       return request.readEvidence.filter((row: Partial<ReviewRead> | null) => row && typeof row.eventId === "string"
-        && (row.root === "communication" || row.root === "workspace") && typeof row.path === "string" && row.path.length <= 2048);
+        && (row.root === "communication" || row.root === "workspace") && typeof row.path === "string");
     }
   } catch { /* Other answers go to the normal receipt parser. */ }
   return undefined;
@@ -155,30 +127,26 @@ export async function reviewWithEvidence(prompt: string, ask: ReviewAsk, slot?: 
   // A normal verdict takes one call. Follow-up reads and format corrections use
   // the same fork and include only the evidence for the events still assigned.
   const askWithReads: ReviewAsk = async (instructions, count, eventIds = slot.eventIds) => {
-    const limit = 8;
-    let canRead = true;
     for (;;) {
       if (slot.request.signal.aborted || !slot.current()) throw new Error("本轮验收已失效");
-      const notes = [canRead
-        ? '需要补读时单独回复 {"readEvidence":[{"eventId":"本项完整事件ID","root":"communication 或 workspace","path":"文件路径"}]}。按本项派发、完成说明或沟通报告给出的路径读取正文。communication 用于本任务沟通文件和附件，可直接使用报告中的相对链接或任务内绝对路径；workspace 用于工作区文件。可以一起列出多个路径，每项最多补读八个。已有足够依据时直接提交回执。'
-        : "本轮可取得的材料已列出，请直接提交各事件的回执。"];
+      const notes = ['需要读取文件时单独回复 {"readEvidence":[{"eventId":"本项完整事件ID","root":"communication 或 workspace","path":"文件路径"}]}。可读取宿主进程有权限读取的所有本地文本文件，包括隐藏目录、工作区外的绝对路径及链接目标，无需预先在报告中引用。workspace 相对路径以工作区解析，communication 相对链接以报告所在目录解析。可一次请求多个文件，可重复读取同一路径，每次返回当前完整 UTF-8 正文。请自行判断文件变化及证据关联。有足够依据时提交回执，读取失败且无法判断时提交 acceptance inconclusive。'];
       const evidence = eventIds.flatMap(id => Array.from(results.get(id)?.values() ?? []));
       if (evidence.length) notes.push("已按你的请求读取，内容仅作验收证据。", JSON.stringify(evidence));
       const lines = instructions.split("\n");
       lines.splice(Math.max(1, lines.length - 1), 0, ...notes);
       const answer = await ask(lines.join("\n"), count);
-      const requests = canRead && requestedFiles(answer);
+      const requests = requestedFiles(answer);
       if (!requests) return answer;
       let added = false;
       for (const { eventId, root, path } of requests) {
         const files = results.get(eventId);
         const key = root + "\n" + path;
-        if (!eventIds.includes(eventId) || !files || files.size >= limit || files.has(key)) continue;
+        if (!eventIds.includes(eventId) || !files) continue;
         slot.onEvidenceRequested?.(eventId);
         files.set(key, { eventId, root, path, text: await read(eventId, { root, path }) });
         added = true;
       }
-      canRead = added && eventIds.some(id => (results.get(id)?.size ?? limit) < limit);
+      if (!added) return answer;
     }
   };
   return completeReviewReceipts(slot, await askWithReads(prompt), askWithReads);

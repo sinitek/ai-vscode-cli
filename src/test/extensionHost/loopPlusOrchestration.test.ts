@@ -42,6 +42,7 @@ import type { LoopPlusSubtaskChatNotice } from "../../extensionHost/loopPlusSubt
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot, type LoopPlusSeenAttempt } from "../../loopPlusScheduler";
 import { normalizeLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, type LoopSubtaskDecision, type LoopTaskRecord } from "../../loopTaskStore";
 import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAcceptancePolicy";
+import { writeLoopPlusDecisionReceipt } from "../../loopPlusDecisionReceipt";
 import { loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
 import { loopSubtaskAutoCompactions, scheduleAutoCompactAfterPrompt } from "../../loopSubtaskAutoCompact";
@@ -1606,6 +1607,7 @@ function harness(options: {
   hasActiveSubtasks?: (taskId: string) => boolean;
   hasActiveSubtask?: LoopPlusOrchestrationDeps["hasActiveSubtask"];
   hasRunningSubtaskTab?: LoopPlusOrchestrationDeps["hasRunningSubtaskTab"];
+  getRunningSubtaskTabs?: LoopPlusOrchestrationDeps["getRunningSubtaskTabs"];
   deliverOrphanNotice?: LoopPlusOrchestrationDeps["deliverOrphanNotice"];
   maxConcurrency?: number;
   decisionSubtaskMax?: (taskId?: string) => number;
@@ -1657,6 +1659,7 @@ function harness(options: {
     hasActiveSubtasks: options.hasActiveSubtasks,
     hasActiveSubtask: options.hasActiveSubtask,
     hasRunningSubtaskTab: options.hasRunningSubtaskTab,
+    getRunningSubtaskTabs: options.getRunningSubtaskTabs,
     deliverOrphanNotice: options.deliverOrphanNotice,
     canAutoResumeMain: options.canAutoResumeMain,
     closeSubtaskTabs: options.closeSubtaskTabs,
@@ -3971,6 +3974,26 @@ test("refreshes concurrency from the configured dispatch limit when continuing l
   }
 });
 
+test("Loop+ main prompt receives the identity of a sibling subtask Tab that is still running", async () => {
+  let runningTabs: Array<{ tabId: string; subtaskId: string; attemptId: string }> = [];
+  const env = harness({ maxConcurrency: 2, getRunningSubtaskTabs: () => runningTabs });
+  const run = env.host.tryRun({ displayPrompt: "并行执行子任务" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [
+    subtask("alpha", ["src/alpha.ts"]),
+    subtask("beta", ["src/beta.ts"]),
+  ] }));
+  await flush();
+  assert.equal(env.attempts.length, 2);
+  runningTabs = [{ tabId: "beta-tab", subtaskId: "beta", attemptId: env.attempts[1].request.attemptId }];
+  env.attempts[0].resolve({ outcome: "completed", detail: "alpha 完成" });
+  await flush();
+
+  assert.match(env.mains[1].request.modelPrompt, /实际执行中的子任务 Tab[\s\S]*beta-tab[\s\S]*beta[\s\S]*attemptId/u);
+  env.host.stopParent(run.taskId ?? "");
+  await run.done;
+});
+
 test("refreshes capacity when the dispatch limit changes during an active main call", async () => {
   let maximum = 6;
   const env = harness({ decisionSubtaskMax: () => maximum });
@@ -4273,13 +4296,61 @@ test("a receipt from a rejected invocation cannot commit on retry, and cancellat
   await tickMainWatchdog(env.host);
   assert.equal(env.tasks.get(run.taskId!)?.status, "running");
   const last = env.mains[2];
-  assert.match(last.request.prompt, /format\.DecisionReceiptUnavailable/);
+  assert.match(last.request.prompt, /format\.DecisionReceiptMissing/);
   build(last);
   env.host.stopParent(run.taskId!);
   await run.done;
   await flush();
   assert.equal(fs.existsSync(last.request.decisionReceiptDirectory!), false);
   assert.equal(env.tasks.get(run.taskId!)?.status, "stopped");
+});
+
+test("Loop+ adopts a mixed decision only when it matches the current invocation receipt", async (t) => {
+  const env = harness({ loadedExtensionInstallPath: () => path.resolve(__dirname, "../../..") });
+  const run = env.host.tryRun({ displayPrompt: "处理当前任务" }, env.target, { schedulingMode: "event_driven" });
+  t.after(async () => { env.host.stopParent(run.taskId!); await run.done; });
+  await flush();
+  const first = env.mains[0];
+  const directory = first.request.decisionReceiptDirectory!;
+  const decision = directCompletionDecision();
+  const shortReceipt = writeLoopPlusDecisionReceipt(directory, decision);
+  const ref = JSON.parse(shortReceipt).loopPlusDecisionRef as string;
+  first.resolve(JSON.stringify({ ...JSON.parse(decision), loopPlusDecisionRef: ref }));
+  await flush();
+  assert.equal(env.tasks.get(run.taskId!)?.status, "completed");
+
+  const mismatchEnv = harness({ loadedExtensionInstallPath: () => path.resolve(__dirname, "../../..") });
+  const mismatchRun = mismatchEnv.host.tryRun({ displayPrompt: "处理另一项任务" }, mismatchEnv.target, { schedulingMode: "event_driven" });
+  t.after(async () => { mismatchEnv.host.stopParent(mismatchRun.taskId!); await mismatchRun.done; });
+  await flush();
+  const mismatchMain = mismatchEnv.mains[0];
+  const mismatchDecision = directCompletionDecision();
+  const mismatchRef = writeLoopPlusDecisionReceipt(mismatchMain.request.decisionReceiptDirectory!, mismatchDecision);
+  const mismatchToken = JSON.parse(mismatchRef).loopPlusDecisionRef as string;
+  mismatchMain.resolve(JSON.stringify({ ...JSON.parse(mismatchDecision), answerConclusion: "不同的结论", loopPlusDecisionRef: mismatchToken }));
+  await flush();
+  assert.equal(mismatchEnv.tasks.get(mismatchRun.taskId!)?.status, "running");
+  const correction = mismatchEnv.mains[1];
+  assert.match(correction.request.prompt, /format\.DecisionReceiptDecisionMismatch/);
+  assert.doesNotMatch(correction.request.prompt, /不同的结论/);
+  mismatchEnv.host.stopParent(mismatchRun.taskId!);
+  await mismatchRun.done;
+
+  const gatedEnv = harness({ loadedExtensionInstallPath: () => path.resolve(__dirname, "../../..") });
+  const gatedRun = gatedEnv.host.tryRun({ displayPrompt: "处理有状态门禁的任务" }, gatedEnv.target, { schedulingMode: "event_driven" });
+  t.after(async () => { gatedEnv.host.stopParent(gatedRun.taskId!); await gatedRun.done; });
+  await flush();
+  const gatedMain = gatedEnv.mains[0];
+  const gatedDecision = directCompletionDecision();
+  const gatedRef = writeLoopPlusDecisionReceipt(gatedMain.request.decisionReceiptDirectory!, gatedDecision);
+  const gatedToken = JSON.parse(gatedRef).loopPlusDecisionRef as string;
+  const gatedTask = gatedEnv.tasks.get(gatedRun.taskId!)!;
+  gatedEnv.tasks.set(gatedTask.id, { ...gatedTask, status: "stopped", updatedAt: gatedTask.updatedAt + 1 });
+  gatedMain.resolve(JSON.stringify({ ...JSON.parse(gatedDecision), loopPlusDecisionRef: gatedToken }));
+  await flush();
+  assert.notEqual(gatedEnv.tasks.get(gatedRun.taskId!)?.status, "completed");
+  gatedEnv.host.stopParent(gatedRun.taskId!);
+  await gatedRun.done;
 });
 
 test("Loop+ commits the latest whole-task estimate with the frozen review result", async () => {

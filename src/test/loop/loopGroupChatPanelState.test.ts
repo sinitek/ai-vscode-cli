@@ -173,6 +173,54 @@ test("经典 Loop 子任务运行而主模型空闲时显示主任务等待中",
   assert.equal(participants?.find((participant) => participant.id === "child")?.status, "running");
 });
 
+test("经典 Loop 只把匹配活动 Tab 的执行项显示为运行中，并给排队项标注前置任务", () => {
+  const source = task(undefined);
+  source.schedulingMode = "classic";
+  source.loopPlus = undefined;
+  source.activeSubtaskId = "front";
+  source.activeSubtaskIds = ["front", "later"];
+  source.subTasks = [
+    { id: "front", title: "前置子任务", status: "running", classicAttemptId: "front-attempt", classicAttemptPhase: "running" },
+    { id: "later", title: "后续子任务", status: "pending" },
+  ];
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, {
+    ...deps,
+    getActiveLoopSubtaskIds: () => ["front", "later"],
+    runningSubtaskTabs: [{ tabId: "front-tab", subtaskId: "front", attemptId: "front-attempt" }],
+    classicLaunchDependencies: new Map([["later", ["front"]]]),
+  });
+  const participants = state.rounds[0]?.participants;
+  assert.equal(participants?.find((item) => item.id === "front")?.status, "running");
+  assert.equal(participants?.find((item) => item.id === "later")?.status, "pending");
+  assert.deepEqual(participants?.find((item) => item.id === "later")?.blockingDependencyLabels, ["子任务 1：前置子任务"]);
+
+  const missingTabState = buildLoopGroupChatPanelStateWithDeps(source, {
+    ...deps,
+    getActiveLoopSubtaskIds: () => ["front", "later"],
+    runningSubtaskTabs: [],
+    classicLaunchDependencies: new Map([["later", ["front"]]]),
+  });
+  assert.equal(missingTabState.rounds[0]?.participants.find((item) => item.id === "front")?.status, "awaiting_patrol");
+  assert.equal(missingTabState.rounds[0]?.participants.find((item) => item.id === "later")?.status, "pending");
+});
+
+test("Loop+ 执行记录缺少匹配 Tab 时投影为待启动", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ subtaskId: "child", attemptId: "child-attempt", title: "子任务", writeFiles: ["src/child.ts"] }]);
+  const source = task(scheduler.snapshot());
+  source.subTasks = [{ id: "child", title: "子任务", status: "running", updatedAt: 30 }];
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, { ...deps, runningSubtaskTabs: [] });
+
+  assert.equal(state.loopPlus?.ok, true);
+  if (state.loopPlus?.ok) {
+    assert.equal(state.loopPlus.runningCount, 0);
+    assert.equal(state.loopPlus.pendingCount, 1);
+  }
+  assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "child")?.status, "pending");
+});
+
 test("projects the explicit ordinary-review fallback when a CLI lacks parallel-review support", () => {
   const snapshot = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
   const source = task(snapshot);

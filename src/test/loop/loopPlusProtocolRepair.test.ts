@@ -58,6 +58,26 @@ test("continuation uses bounded controlled diagnostics and the latest snapshot",
   assert.match(prompt, /复用已有验收和执行证据/);
 });
 
+test("receipt recovery diagnostics distinguish mixed, stale, missing and ambiguous submissions", () => {
+  const cases = [
+    ["DecisionReceiptMultipleCandidates", /多个决策或回执候选/],
+    ["DecisionReceiptReferenceInvalid", /回执引用格式无效/],
+    ["DecisionReceiptMissing", /本轮回执文件不存在/],
+    ["DecisionReceiptUnreadable", /回执文件无法读取/],
+    ["MixedDecisionInvalid", /完整决策未通过本轮字段和冻结上下文校验/],
+    ["DecisionReceiptSnapshotMismatch", /回执正文与当前冻结上下文不匹配/],
+    ["DecisionReceiptDecisionMismatch", /完整决策与回执正文不一致/],
+  ] as const;
+  for (const [code, hint] of cases) {
+    const diagnostic = loopPlusProtocolParseDiagnostic({
+      decision: null, rejectionReason: "受控拒绝", rejectionKind: "format", formatDiagnostic: { code },
+    });
+    assert.equal(diagnostic.reasonCode, `format.${code}`);
+    assert.match(loopPlusProtocolDiagnosticHint(diagnostic), hint);
+    assert.doesNotMatch(loopPlusProtocolDiagnosticHint(diagnostic), /private|secret|\/Users\//);
+  }
+});
+
 test("classifies format, typed field validation and host-state rejection without exposing raw data", () => {
   const format = parseLoopPlusDecisionWithFeedback("{ broken secret");
   const formatDiagnostic = loopPlusProtocolParseDiagnostic(format);

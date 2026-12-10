@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import { buildProcessLabel, parseOpenCodeSessionId } from "./cli/commandRunner";
-import { CliName, CLI_LIST, isOpenCodeCli } from "./cli/types";
+import { CliName, CLI_LIST, createCliRecord, isOpenCodeCli } from "./cli/types";
 import { buildErrorDetail } from "./errorDisplay";
 import {
   getCodexMappedSelection,
@@ -23,7 +23,8 @@ import {
   ensureSessionStore,
   getMessageFile,
   isSessionStoreEmpty,
-  readSessionFile,
+  readSessionFileResult,
+  validateSessionStore,
   writeSessionFile,
   type SessionRecord,
   type SessionStore,
@@ -731,10 +732,54 @@ export function createSessionLifecycleController(deps: {
     loadSessionMessages: loadMessages,
     pruneChatMessages,
     loadSessionStore: () => {
-      const stored = readSessionFile(deps.activeWorkspaceKey(), sessionPathOptions())
-        ?? deps.globalStateGet<SessionStore>(deps.getSessionStoreKey());
+      const disk = readSessionFileResult(deps.activeWorkspaceKey(), sessionPathOptions());
+      const globalStore = deps.globalStateGet<SessionStore>(deps.getSessionStoreKey());
+      const hasValidGlobalStore = validateSessionStore(globalStore);
+      if (disk.status !== "valid" && disk.status !== "missing") {
+        if (hasValidGlobalStore) {
+          deps.logInfo("session-store-recovered-from-global-state", {
+            workspace: deps.activeWorkspaceKey(),
+            diskStatus: disk.status,
+          });
+          return normalizeSessionStore(globalStore);
+        }
+        deps.logError("session-store-recovery-unavailable", {
+          workspace: deps.activeWorkspaceKey(),
+          diskStatus: disk.status,
+          globalStateValid: false,
+        });
+        return normalizeSessionStore(undefined);
+      }
+      if (disk.status === "missing" && globalStore !== undefined && !hasValidGlobalStore) {
+        deps.logError("session-store-recovery-unavailable", {
+          workspace: deps.activeWorkspaceKey(),
+          diskStatus: disk.status,
+          globalStateValid: false,
+        });
+        return normalizeSessionStore(undefined);
+      }
+      if (disk.status === "valid" && hasValidGlobalStore && JSON.stringify(disk.store) !== JSON.stringify(globalStore)) {
+        const merged = createCliRecord(() => ({ currentId: null as string | null, sessions: [] as SessionRecord[] }));
+        for (const cli of CLI_LIST) {
+          const byId = new Map<string, SessionRecord>();
+          for (const record of [...(globalStore[cli]?.sessions ?? []), ...(disk.store[cli]?.sessions ?? [])]) {
+            const existing = byId.get(record.id);
+            if (!existing || (record.lastUsedAt ?? record.createdAt) >= (existing.lastUsedAt ?? existing.createdAt)) {
+              byId.set(record.id, record);
+            }
+          }
+          merged[cli] = {
+            currentId: disk.store[cli]?.currentId ?? globalStore[cli]?.currentId ?? null,
+            sessions: Array.from(byId.values()),
+          };
+        }
+        deps.logInfo("session-store-divergent-snapshots-merged", { workspace: deps.activeWorkspaceKey() });
+        return normalizeSessionStore(merged);
+      }
+      const stored = disk.status === "valid"
+        ? disk.store
+        : hasValidGlobalStore ? globalStore : undefined;
       const normalized = normalizeSessionStore(stored);
-      cleanupStaleSessionArtifacts(stored, normalized);
       deps.persistSessionStore(normalized);
       return normalized;
     },
@@ -749,9 +794,61 @@ export function createSessionLifecycleController(deps: {
         globalStateKeys: deps.globalStateKeys(),
       });
       for (const workspaceKey of workspaceKeys) {
-        const sourceStore = readSessionFile(workspaceKey, sessionPathOptions())
-          ?? deps.globalStateGet<SessionStore>(deps.getSessionStoreKey(workspaceKey));
+        const disk = readSessionFileResult(workspaceKey, sessionPathOptions());
+        if (disk.status !== "valid" && disk.status !== "missing") {
+          deps.logError("session-retention-workspace-skipped", {
+            workspace: workspaceKey,
+            diskStatus: disk.status,
+            reason: "session index cannot be confirmed",
+          });
+          continue;
+        }
+        const globalStore = deps.globalStateGet<SessionStore>(deps.getSessionStoreKey(workspaceKey));
+        if (disk.status === "missing" && globalStore !== undefined && !validateSessionStore(globalStore)) {
+          deps.logError("session-retention-workspace-skipped", {
+            workspace: workspaceKey,
+            diskStatus: disk.status,
+            reason: "global state session index is invalid",
+          });
+          continue;
+        }
+        if (disk.status === "valid" && validateSessionStore(globalStore)
+          && JSON.stringify(disk.store) !== JSON.stringify(globalStore)) {
+          deps.logError("session-retention-workspace-skipped", {
+            workspace: workspaceKey,
+            diskStatus: disk.status,
+            reason: "disk and global state session indexes diverge",
+          });
+          continue;
+        }
+        const sourceStore = disk.status === "valid" ? disk.store : globalStore as SessionStore | undefined;
         const normalized = normalizeSessionStore(sourceStore);
+        let fileCommitted: boolean;
+        if (isSessionStoreEmpty(normalized, CLI_LIST)) {
+          fileCommitted = deleteSessionFile(workspaceKey, sessionPathOptions());
+        } else {
+          fileCommitted = writeSessionFile(normalized, workspaceKey, sessionPathOptions());
+        }
+        let globalStateCommitted = false;
+        try {
+          await deps.globalStateUpdate(
+            deps.getSessionStoreKey(workspaceKey),
+            isSessionStoreEmpty(normalized, CLI_LIST) ? undefined : normalized
+          );
+          globalStateCommitted = true;
+        } catch (error) {
+          deps.logError("session-store-global-state-write-error", {
+            workspace: workspaceKey,
+            error: String(error),
+          });
+        }
+        if (!fileCommitted && !globalStateCommitted) {
+          deps.logError("session-retention-cleanup-skipped", {
+            workspace: workspaceKey,
+            reason: "session index persistence failed",
+          });
+          continue;
+        }
         cleanupStaleSessionArtifacts(sourceStore, normalized, workspaceKey);
         cleanupWorkspaceMessageFiles(workspaceKey, normalized, {
           cliList: CLI_LIST,
@@ -760,13 +857,6 @@ export function createSessionLifecycleController(deps: {
           messageDirRoot: deps.messageDirRoot,
           logError: (event, payload) => deps.logError(event, payload),
         });
-        if (isSessionStoreEmpty(normalized, CLI_LIST)) {
-          deleteSessionFile(workspaceKey, sessionPathOptions());
-          await deps.globalStateUpdate(deps.getSessionStoreKey(workspaceKey), undefined);
-        } else {
-          writeSessionFile(normalized, workspaceKey, sessionPathOptions());
-          await deps.globalStateUpdate(deps.getSessionStoreKey(workspaceKey), normalized);
-        }
       }
     },
     migrateLocalSessionToTargetSession: sessionMigration.migrateLocalSessionToTargetSession,

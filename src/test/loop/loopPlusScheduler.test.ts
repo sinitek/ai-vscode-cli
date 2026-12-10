@@ -2311,3 +2311,45 @@ test("restored V2 work and new V5 work submit independently with their original 
   const restored = createLoopPlusScheduler({ snapshot: resumed.snapshot() }).snapshot();
   assert.deepEqual(restored.seenAttempts.map(item => item.checks?.flatMap(check => check.criteria ?? []).length), [47, 2]);
 });
+
+test("two frozen review batches persist authorization and advance only in FIFO order", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  for (const id of ["pipeline-a", "pipeline-b", "pipeline-c"]) {
+    scheduler.dispatch([spec(id)]);
+    scheduler.finish({ subtaskId: id, attemptId: `${id}-1`, outcome: "completed" });
+  }
+  scheduler = freezeQueuedReviewsAsV1(scheduler);
+  const a = scheduler.prepareReviewBatch(1, true).items.map(item => item.eventId);
+  const b = scheduler.prepareQueuedReviewBatch(1).items.map(item => item.eventId);
+  assert.equal(scheduler.authorizeCloneReviewBatch(a), true);
+  assert.equal(scheduler.authorizeCloneReviewBatch(b), true);
+  assert.equal(scheduler.authorizeCloneReviewBatch([reviewEvent("pipeline-c")]), false);
+  scheduler = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
+  assert.deepEqual(scheduler.snapshot().authorizedCloneReviewBatches, [a, b]);
+  assert.equal(scheduler.submitReviewBatch(b, "passed").ok, false);
+  assert.equal(scheduler.submitReviewBatch(a, "passed").ok, true);
+  assert.deepEqual(scheduler.snapshot().frozenCloneReviewEventIds, b);
+  assert.equal(scheduler.snapshot().queuedCloneReviewEventIds, undefined);
+  assert.deepEqual(scheduler.snapshot().authorizedCloneReviewBatches, [b]);
+  assert.equal(scheduler.submitReviewBatch(b, "passed").ok, true);
+  assert.deepEqual(scheduler.snapshot().reviewQueue.map(item => item.eventId), [reviewEvent("pipeline-c")]);
+});
+
+test("queued review skips dependencies on the held batch and reopens reservations after fallback", () => {
+  let scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  for (const id of ["pipeline-a", "pipeline-dependent", "pipeline-free"]) {
+    scheduler.dispatch([{ ...spec(id), ...(id === "pipeline-dependent" ? { dependsOn: ["pipeline-a"] } : {}) }]);
+    scheduler.finish({ subtaskId: id, attemptId: `${id}-1`, outcome: "completed" });
+  }
+  scheduler = freezeQueuedReviewsAsV1(scheduler);
+  const a = scheduler.prepareReviewBatch(1, true).items.map(item => item.eventId);
+  const b = scheduler.prepareQueuedReviewBatch(9).items.map(item => item.eventId);
+  assert.deepEqual(b, [reviewEvent("pipeline-free")]);
+  scheduler.authorizeCloneReviewBatch(a);
+  scheduler.authorizeCloneReviewBatch(b);
+  scheduler.fallbackToMainReview(a);
+  assert.equal(scheduler.snapshot().queuedCloneReviewEventIds, undefined);
+  assert.equal(scheduler.snapshot().authorizedCloneReviewBatches, undefined);
+  assert.equal(scheduler.snapshot().seenAttempts.filter(item => item.disposition === "finished").length, 3);
+  assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot: scheduler.snapshot() }));
+});

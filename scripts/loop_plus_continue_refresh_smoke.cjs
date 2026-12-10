@@ -411,14 +411,17 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   let mainCli = "grok";
   let enabled = true;
   let parallelReviewPhase;
+  let mainRunning = false;
+  let parallelReviewProgress;
   let activeReviewEventIds = [];
   const deps = {
     collectRunningTaskIds: () => new Set([record.id]), getActiveSubtaskIds: () => [],
     readTaskRecord: () => record, getActiveReviewEventIds: () => activeReviewEventIds,
     getParallelReviewPhase: () => parallelReviewPhase,
+    getParallelReviewProgress: () => parallelReviewProgress,
     parallelReviewEnabled: () => enabled,
     supportsParallelReview: cli => supportsLoopPlusCloneReview(cli),
-    resolveMainPromptTarget: () => ({ cli: mainCli, tabId: "main", sessionId: null }), isTabRunActive: () => false,
+    resolveMainPromptTarget: () => ({ cli: mainCli, tabId: "main", sessionId: null }), isTabRunActive: () => mainRunning,
     readTextFileIfNonEmpty: () => "## 群聊\n", fileExists: () => true,
     getSelectedCliModel: () => null, getActiveConfigIdForCli: () => null, t: key => key,
   };
@@ -432,8 +435,9 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   const reviewTag = panel.locator('[data-loop-plus-count="reviewing"]');
   const members = page.locator("#rosterPanelSlot .roster-member-row");
 
-  assert.equal(await capability.textContent(), "支持并行验收");
-  assert.equal(await panel.locator(":scope > :last-child").textContent(), "支持并行验收");
+  const reviewSwitch = panel.getByRole("switch", { name: "并行验收" });
+  assert.equal(await reviewSwitch.isChecked(), true);
+  assert.equal(await capability.count(), 0);
   assert.match(await activity.textContent(), /当前验收尚未开始/);
   assert.equal(await reviewTag.textContent(), "验收中 0");
 
@@ -453,6 +457,21 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   assert.equal(await mainMember.getByText("等待中", { exact: true }).isVisible(), true);
   assert.equal(await mainThinking.count(), 0);
   assert.equal(await page.locator("#statusBarSlot, .chat-status-bar").count(), 0);
+
+  mainRunning = true;
+  parallelReviewProgress = { deliveries: 10, slots: 3, started: 3, startedEventIds: activeReviewEventIds,
+    fallback: [], batches: 2, activeSlots: 3, waitingSlots: 1 };
+  await update();
+  assert.equal(await mainMember.getByText("运行中", { exact: true }).isVisible(), true);
+  const pipelineProgress = panel.locator('[data-loop-plus-field="review-progress"]');
+  assert.match(await pipelineProgress.textContent(), /2 批在途，共享 3 个验收席位，3 个使用中/);
+  assert.match(await pipelineProgress.textContent(), /1 个验收会话等待空闲席位/);
+  parallelReviewProgress = { ...parallelReviewProgress, activeSlots: 1, waitingSlots: 0, waitingForCommit: true };
+  await update();
+  assert.match(await pipelineProgress.textContent(), /后批报告已保存，等待前批提交/);
+  await page.screenshot({ path: path.join(regressionTmp, "loop-plus-review-pipeline.png") });
+  mainRunning = false;
+  parallelReviewProgress = undefined;
 
   parallelReviewPhase = "main-verdict";
   activeReviewEventIds = [];
@@ -478,11 +497,12 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   assert.equal(await mainMember.getByText("验收中", { exact: true }).isVisible(), true);
   assert.equal(await mainThinking.isVisible(), true);
   assert.equal(await members.getByText("并行验收", { exact: true }).count(), 0);
-  assert.equal(await capability.count(), 1);
+  assert.equal(await reviewSwitch.isChecked(), true);
 
   enabled = false;
   await update();
   assert.equal(await capability.count(), 0);
+  assert.equal(await reviewSwitch.isChecked(), false);
   enabled = true;
   mainCli = "claude";
   await update();
@@ -1155,3 +1175,46 @@ test("同一群聊页面随子任务续跑、再次中断和待验收更新成�
     assert.equal(await roster.getByText("已中断，等待续跑", { exact: true }).count(), 0);
   }
 });
+
+
+for (const width of [260, 1280]) {
+  test(`${width}px 并行验收开关支持点击、键盘、刷新及保存失败恢复`, async context => {
+    const initial = { ...state, task: { ...task, status: "running" }, loopPlus: { ...state.loopPlus,
+      activity: "reviewing", phase: "reviewing", parallelReviewPhase: "running" } };
+    const { page, deliver } = await openGroupChat(context, initial, { width, height: 900 });
+    await page.evaluate(() => {
+      const tokens = {
+        "editor-background": "#1e1e1e", "editor-foreground": "#d4d4d4", "sideBar-background": "#252526",
+        foreground: "#d4d4d4", descriptionForeground: "#cccccc", "widget-border": "#454545",
+        "checkbox-background": "#3c3c3c", "checkbox-foreground": "#f0f0f0", focusBorder: "#007fd4",
+        "badge-background": "#4d4d4d", "badge-foreground": "#ffffff",
+      };
+      for (const [name, value] of Object.entries(tokens)) document.body.style.setProperty(`--vscode-${name}`, value);
+    });
+    if (width === 260) await page.locator("#sidebarToggle").click();
+    const control = page.getByRole("switch", { name: "并行验收" });
+    assert.equal(await control.isChecked(), true);
+    await control.click();
+    assert.equal(await control.isChecked(), false);
+    assert.deepEqual(await page.evaluate(() => window.posted.filter(message =>
+      message.type === "loopGroupChatChat:setParallelReviewEnabled")), [{ type: "loopGroupChatChat:setParallelReviewEnabled", value: false }]);
+    const off = { ...initial, loopPlus: { ...initial.loopPlus, parallelReviewEnabled: false } };
+    await deliver(buildLoopGroupChatPanelContentPatch(off, 2));
+    assert.equal(await control.isChecked(), false);
+    assert.match(await page.locator('[data-loop-plus-field="activity"]').textContent(), /并行验收/);
+    await control.focus();
+    await control.press("Space");
+    assert.equal(await control.isChecked(), true);
+    await deliver({ type: "loopGroupChatChat:parallelReviewEnabledSettled", taskId: "another-task", value: false });
+    assert.equal(await control.isChecked(), true);
+    await deliver({ type: "loopGroupChatChat:parallelReviewEnabledSettled", taskId: task.id, value: false });
+    assert.equal(await control.isChecked(), false);
+    await deliver(buildLoopGroupChatPanelContentPatch(off, 3));
+    assert.equal(await control.isChecked(), false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.LOOP_REVIEW_TOGGLE_EVIDENCE_DIR) {
+      fs.mkdirSync(process.env.LOOP_REVIEW_TOGGLE_EVIDENCE_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.LOOP_REVIEW_TOGGLE_EVIDENCE_DIR, `review-toggle-${width}.png`) });
+    }
+  });
+}

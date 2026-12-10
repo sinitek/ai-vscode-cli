@@ -16,6 +16,10 @@ Webview 的 `appendPrompt` 请求携带 Tab、session 和当前运行 `startedAt
 
 ### 原经典 Loop / Loop+ 主回合端口
 
+经典 Loop 主任务首轮及报告唤醒后的补派先盘点已就绪的独立工作。可并行事项不冲突且有足够候选时，尽量填满当前任务额度减去运行中、待启动及其它占用名额后的空闲容量；遗漏容量须说明对应的依赖、写入、续接或资源冲突。模型 helper 样例不表示推荐派发数量。经典 Loop 的持久状态在 runner 登记前为 `pending`，冲突队列由前置执行组生成依赖展示，前置完成后自动推进后继。实际状态读取、额度解析、文件冲突准入和错峰启动仍由宿主 classicDispatchCapacity 等既有路径执行。实现提示在 media/prompt-rules/loop/main.md、loop/dispatch.md 和 src/extensionHost/loopOrchestration.ts。
+
+经典 Loop 与 Loop+ 的主任务提示及群聊都可读取本宿主当前运行的子任务 Tab 清单，清单按 task、subtask 和 attempt 身份匹配，供主任务判断真实运行成员。共享五分钟巡检按同一身份核对持久 attempt 与活动 Tab。经典 Loop 已启动 attempt 在确认没有匹配执行 Tab、活动执行句柄、启动或收尾预留及完成回执，并重读任务确认版本未变后转为 `blocked`，通过可重试的持久通知请原主任务核对报告和产物，必要时沿原逻辑 ID 续跑；脱离活动批次且从未启动的派发项恢复为 `pending` 并唤醒原主任务重新评估依赖和派发。仍在真实冲突队列中的子任务保持 `pending` 和依赖展示，前置完成后由原批次自动启动。Loop+ 查询同一份匹配当前运行 Tab 的子任务及 attempt，并沿用自身恢复协议。
+
 `InteractiveTabRun.appendPrompt(input: PromptRunInput, messageId: string): Promise<void>` 与 `appendPromptReady` 沿用现有运行对象及 `runId / tabId / sessionId / loopTaskId / taskRole`。仅 Codex 普通 Vibe，或明确 `taskRole=main`、非空 `loopTaskId` 的普通主决策运行登记。Loop 提问（含 `registerQuestionRun`）、子任务及 reviewer 的 `loopSubtaskId / loopAttemptId`、department、压缩与缺少安全任务归属的执行不登记；不放宽 runner 的 `ownedMode` 守卫。原线程首次运行可能在策略准备后才提交，端口在实际 `registerRun` 后安装，并等待原生 turn ID 确认才就绪。
 
 Loop 调用方必须核对目标运行与任务归属；Promise 只在该原生回合确认接收时成功。需求、沟通、历史及 scheduler 由群聊／编排负责，host 不额外保存 Vibe 用户气泡，也不重置原主决策的用户锚点与 JSON 最终交接。失败、停止、换绑或结果未知由 owner 沿原流程处理，runner 不自动重发。普通 Vibe 成功仍保存一次独立用户消息及原执行模型／配置快照。

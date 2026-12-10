@@ -19,7 +19,7 @@ import { cloneReviewDefinitions, freezeCloneReviewRequest, type CloneReviewRoute
 import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 
-test("cold recovery freezes nine confirmed deliveries from reports, independent of write scopes or the native round number", async t => {
+test("cold recovery binds nine deliveries and reads current files on demand independent of write scopes", async t => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-recover-materials-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const root = join(temp, "workspace");
@@ -140,79 +140,62 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   task.loopPlus = { ...scheduler.snapshot(), currentReview: { ...currentReview, acceptancePolicyVersion: frozenPolicy === 3 ? 2 : 3 } };
   assert.equal(await observe(), false, "a changed acceptance policy invalidates a frozen receipt");
   task.loopPlus = scheduler.snapshot();
-  const large = frozen.snapshot.materials[3];
-  assert.ok(!large.evidence.some(item => item.id === "material-budget-unavailable"));
-  const excerpts = large.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
-  assert.equal(excerpts.length, 3);
-  for (const [i, excerpt] of excerpts.entries()) {
-    assert.ok(excerpt.text.startsWith(largePaths[i] + "\n头") && excerpt.text.endsWith("尾"));
-    assert.match(excerpt.text, /中段已省略/u);
-    assert.ok(!excerpt.text.includes("�"));
-  }
-  assert.ok([...large.criteria, ...large.evidence].reduce((n, item) => n + Buffer.byteLength(item.text), 0) <= 64 * 1024);
+  assert.equal(reads.mock.callCount(), 0, "admission carries paths without reading or freezing file contents");
   const evidence = frozen.snapshot.materials[1].evidence;
   const report = evidence.find(item => item.id === "delivery-report")!;
   assert.equal(report.text, "subtasks/round-27-delivery-1.md");
-  assert.equal(evidence.find(item => item.id === "delivery-report-content")?.text, reportBody);
-  assert.ok(evidence.some(item => item.text === ".ch/docs/FEATURE_INVENTORY.md\nLoop+ 验收能力说明，仅供本任务引用核对。"));
-  assert.ok(evidence.some(item => item.text === "code-2-1.ts\nfixture-private-content"));
-  assert.ok(evidence.some(item => item.text === "src/View.tsx\nexport const viewFixture = true;"));
-  assert.match(evidence.find(item => item.id === "reported-reference-limit")!.text, /另提及 3 个路径/u);
-  assert.match(evidence.find(item => item.id === "reported-source-unavailable")!.text, /另引用了 2 个工作区路径/u);
-  assert.match(evidence.find(item => item.id === "reported-reference-restricted")!.text, /提及 1 个/u);
-  assert.doesNotMatch(JSON.stringify(evidence), /不应提供的隐藏缓存|forbidden-type-marker|over-count-marker|reported-source-9/u);
-  const pathsRead = reads.mock.calls.map(call => call.arguments[1]);
-  assert.equal(pathsRead.filter(path => path === "src/View.tsx").length, 1);
-  for (const path of ["payload.exe", "../outside.ts", ".ch/docs/.local/private.md", "code-2-8.ts"]) {
-    assert.equal(pathsRead.includes(path), false);
-  }
-  assert.equal(evidence.filter(item => /^reported-source-\d+$/u.test(item.id)).length, 8);
-  t.diagnostic("Duplicate source read once; eight included, three over count; traversal, hidden and disabled type denied before I/O; gap present and event text <= 64 KiB");
+  assert.ok(!evidence.some(item => item.id === "delivery-report-content"));
+  assert.equal(evidence.find(item => item.id === "workspace-root")?.text, root);
   const request = freezeCloneReviewRequest({ ...input, snapshot: frozen.snapshot });
   assert.ok(request, "the recovered batch must pass reviewer admission");
-  await t.test("follows file handoffs from dispatch, report and completion within their own event", async () => {
+  await t.test("reads task communication files, relative links and current workspace contents", async () => {
     const id = events[4].eventId;
     const read = (path: string) => service.readEvidence(request, id, { root: "communication", path });
-    const evidence = frozen.snapshot.materials[4].evidence;
-    assert.ok(evidence.some(item => item.text === "subtasks/审计 明细-logs.md\n6 通过，9 失败"));
     assert.equal(await read("审计 明细-logs.md"), "6 通过，9 失败");
     unlinkSync(audit);
-    assert.equal(await read(audit), "6 通过，9 失败");
-    assert.equal(await read("subtasks/审计 明细-logs.md"), "6 通过，9 失败");
+    assert.match(await read(audit), /ENOENT/u);
+    writeFileSync(audit, "已更新的审计记录");
+    assert.equal(await read("subtasks/审计 明细-logs.md"), "已更新的审计记录");
     assert.equal(await read(join(communicationDir, "inputs.txt")), "派发输入");
     assert.equal(await read("subtasks/result.log"), "完成说明中的日志");
-    assert.match(await service.readEvidence(request, id, { root: "workspace", path: "审计 明细.md" }), /缺失该文件引用/u);
-    assert.match(await service.readEvidence(request, events[5].eventId, { root: "communication", path: audit }), /缺失该文件引用/u);
-    assert.match(await read("subtasks/round-1-delivery-1.md"), /缺失该文件引用/u);
-    assert.match(await read(join(temp, "other-task.md")), /不可读取/u);
+    assert.equal(await read("subtasks/round-1-delivery-1.md"), "旧轮报告");
+    assert.equal(await service.readEvidence(request, id, { root: "workspace", path: "审计 明细.md" }), "工作区同名文件");
+    const external = join(temp, "other-task.md");
+    writeFileSync(external, "工作区外的参考资料");
+    assert.equal(await read(external), "工作区外的参考资料");
+    assert.equal(await service.readEvidence(request, id, { root: "workspace", path: external }), "工作区外的参考资料");
+    assert.equal(await service.readEvidence(request, id, { root: "workspace", path: "../other-task.md" }), "工作区外的参考资料");
+    assert.equal(await read("../../other-task.md"), "工作区外的参考资料");
   });
   const eventId = events[1].eventId;
   const slot = bindEvidenceReader({ request, eventIds: [eventId], current: () => !controller.signal.aborted }, service.readEvidence)!;
+  const shared = { root: "workspace", path: "code-2-1.ts" } as const;
+  assert.equal(await slot(eventId, { root: "workspace", path: ".ch/docs/.local/private.md" }), "不应提供的隐藏缓存。");
+  assert.equal(await slot(eventId, { root: "workspace", path: "payload.exe" }), "forbidden-type-marker");
   assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
   writeFileSync(join(root, "code-2-8.ts"), "after reviewer read");
-  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "over-count-marker");
+  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-8.ts" }), "after reviewer read");
   const location = { root: "communication", path: report.text } as const;
   assert.equal(await slot(eventId, location), reportBody);
-  assert.match(await slot(eventId, { root: "communication", path: "subtasks/missing.md" }), /缺失/u);
-  writeFileSync(join(communicationDir, report.text), "已读取的报告不参与回执版本复查");
+  writeFileSync(join(communicationDir, report.text), "当前报告");
   assert.equal(await observe(), true);
-  assert.equal(await slot(eventId, location), reportBody);
-  assert.match(await slot(events[0].eventId, { root: "workspace", path: "code-2-1.ts" }), /不属于/u);
-  writeFileSync(join(root, "code-2-1.ts"), "当前版本，仅在请求后读取");
+  assert.equal(await slot(eventId, location), "当前报告");
+  assert.match(await slot(events[0].eventId, shared), /不属于/u);
+  writeFileSync(join(root, shared.path), "当前版本，仅在请求后读取");
   assert.equal(await observe(), true);
-  assert.equal(await slot(eventId, { root: "workspace", path: "code-2-1.ts" }), "fixture-private-content");
-  assert.match(await slot(eventId, { root: "workspace", path: "missing.log" }), /缺失/u);
+  assert.equal(await slot(eventId, shared), "当前版本，仅在请求后读取");
+  assert.equal(await service.readEvidence(request, events[7].eventId, shared), "当前版本，仅在请求后读取");
+  assert.match(await slot(eventId, { root: "workspace", path: "missing.log" }), /ENOENT/u);
+  writeFileSync(join(root, "missing.log"), "后创建的证据");
+  assert.equal(await slot(eventId, { root: "workspace", path: "missing.log" }), "后创建的证据");
+  for (const path of largePaths) assert.equal(await slot(eventId, { root: "workspace", path }), "头" + "文".repeat(8189) + "尾");
   const otherOwner = { ...owner, target: { ...owner.target, tabId: "other" } };
   assert.equal(service.readApprovedMaterial(input, otherOwner, task, root), undefined);
-  const shared = { root: "workspace", path: "code-2-1.ts" } as const;
-  assert.match(await service.readEvidence(request, events[7].eventId, shared), /缺失/u);
   utimesSync(join(root, shared.path), 120, 120);
   assert.equal(await observe(), true);
-  writeFileSync(join(root, "code-2-1.ts"), "已发生变化");
-  assert.equal(await observe(), true, "receipt validation retains evidence captured at first read");
-  unlinkSync(join(root, "code-2-1.ts"));
-  assert.equal(await observe(), true, "deleting an evidence path after first read does not restart evidence review");
-  assert.equal(await slot(eventId, shared), "fixture-private-content", "receipts keep the exact first-read content after deletion");
+  unlinkSync(join(root, shared.path));
+  assert.equal(await observe(), true, "file changes do not invalidate the event identity");
+  assert.match(await slot(eventId, shared), /ENOENT/u);
   assert.equal(await service.observeVersion(input, owner, task, root, undefined, [events[2].eventId]), true);
   service.revoke(task.id);
   assert.equal(await service.observeVersion(input, owner, task, root), false, "a revoked permit cannot revalidate frozen materials");
@@ -222,15 +205,12 @@ test("cold recovery freezes nine confirmed deliveries from reports, independent 
   await assert.rejects(() => slot(eventId, { root: "communication", path: "subtasks/round-27-delivery-1.md" }));
 });
 
-test("reviewer paths allow referenced repository docs while rejecting other hidden paths", () => {
-  assert.equal(reviewRelativePath("/workspace", ".ch/docs/design-docs/loop-plus-scheduling.md"), ".ch/docs/design-docs/loop-plus-scheduling.md");
-  assert.equal(reviewRelativePath("/workspace", ".ch/docs/.local/recall.md"), undefined);
-  assert.equal(reviewRelativePath("/workspace", ".ch/secrets/review.md"), undefined);
-  assert.equal(reviewRelativePath("/workspace", ".ch/docs/auth/review.md"), undefined);
-  assert.equal(reviewRelativePath("/workspace", "../.ch/docs/design-docs/loop-plus-scheduling.md"), undefined);
-  assert.equal(reviewRelativePath("/communication", "subtasks/round-27-review-logs.md"), "subtasks/round-27-review-logs.md");
-  assert.equal(reviewRelativePath("/communication", "subtasks/round-27-auth-logs.md"), undefined);
-  assert.equal(reviewRelativePath("/communication", "subtasks/.env"), undefined);
+test("report paths inside the communication root can be represented relative to it", () => {
+  for (const path of [".agents/skills/docx-template-authoring/SKILL.md", ".ch/docs/.local/recall.md", ".ch/secrets/review.md",
+    ".ch/docs/auth/review.md", ".git/config", ".env", "subtasks/round-27-auth-logs.md", "node_modules/example/index.js"]) {
+    assert.equal(reviewRelativePath("/workspace", path), path);
+  }
+  for (const path of ["../outside.md", "/other/outside.md", "src/**", "CON.txt"]) assert.equal(reviewRelativePath("/workspace", path), undefined);
 });
 
 test("freezes a completed general report while an unrelated general attempt is still running", async () => {
@@ -269,8 +249,8 @@ test("freezes a completed general report while an unrelated general attempt is s
     assert.ok(approved);
     assert.ok(freezeCloneReviewRequest({ ...frozenRequest, snapshot: approved.snapshot }), "the completed delivery must pass reviewer admission");
     assert.equal(approved.snapshot.materials[0].criteria.find(item => item.id === "other")?.text, plan.otherText);
-    assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "delivery-report-content-unavailable")?.text,
-      "沟通报告缺失、超限或不可读取，请记录证据缺口。");
+    assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "delivery-report")?.text, "reports/survey.md");
+    assert.match(await materials.readEvidence({ ...frozenRequest, snapshot: approved.snapshot }, event.eventId, { root: "communication", path: "reports/survey.md" }), /ENOENT/u);
     assert.equal(approved.snapshot.materials[0].evidence.find(item => item.id === "execution-result")?.text,
       "执行终态：completed\n执行说明：只读调查报告。候选证据与局限已记录。");
   } finally {
@@ -304,7 +284,7 @@ test("freezes a failed scheduler finish without requiring a successful native ru
   assert.match(buildCloneReviewPrompt(frozen, frozen.snapshot.materials), /failed 或 stopped 的交付不能判为通过/u);
 });
 
-test("evidence reads bound paths and return UTF-8 head and tail for large logs", async t => {
+test("evidence reads complete UTF-8 files including hidden paths, empty files, links and credential examples", async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "review-read-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const file = join(root, "测试.log");
@@ -314,7 +294,7 @@ test("evidence reads bound paths and return UTF-8 head and tail for large logs",
   writeFileSync(join(root, "binary.txt"), Buffer.from([0xff, 0x00]));
   await assert.rejects(() => readWorkspaceEvidence(root, "binary.txt"));
   const read = await readWorkspaceEvidence(root, file);
-  assert.match(read.text, /^开始.*中段已省略.*退出码 7$/su);
+  assert.equal(read.text, "开始" + "结果".repeat(10000) + "退出码 7");
   const frozenContent = read.text;
   const replacement = join(root, "new.log");
   const originalText = "开始" + "结果".repeat(10000) + "退出码 7";
@@ -324,32 +304,43 @@ test("evidence reads bound paths and return UTF-8 head and tail for large logs",
   writeFileSync(file, originalText.replace("退出码 7", "退出码 0"));
   assert.equal(read.text, frozenContent, "a later edit cannot trigger a reread or change the snapshot");
   writeFileSync(join(root, "settings.txt"), "password: example");
-  for (const path of ["../测试.log", ".git/config", ".env", "settings.txt", "CON.txt", "src/**"]) {
+  assert.equal((await readWorkspaceEvidence(root, "settings.txt")).text, "password: example");
+  mkdirSync(join(root, ".agents/skills/example"), { recursive: true });
+  writeFileSync(join(root, ".agents/skills/example/SKILL.md"), "隐藏技能正文");
+  assert.equal((await readWorkspaceEvidence(root, ".agents/skills/example/SKILL.md")).text, "隐藏技能正文");
+  writeFileSync(join(root, ".env"), "API_KEY=example");
+  assert.equal((await readWorkspaceEvidence(root, ".env")).text, "API_KEY=example");
+  writeFileSync(join(root, "empty.txt"), "");
+  assert.equal((await readWorkspaceEvidence(root, "empty.txt")).text, "");
+  for (const path of ["../测试.log", "CON.txt", "src/**"]) {
     await assert.rejects(() => readWorkspaceEvidence(root, path));
   }
   if (process.platform !== "win32") {
     mkdirSync(join(root, "real"));
     writeFileSync(join(root, "real", "report.md"), "other task");
     symlinkSync(join(root, "real"), join(root, "redirect"));
-    await assert.rejects(() => readWorkspaceEvidence(join(root, "redirect"), "report.md"));
+    assert.equal((await readWorkspaceEvidence(join(root, "redirect"), "report.md")).text, "other task");
+    symlinkSync(join(root, "real"), join(root, "real", "outside"));
+    assert.equal((await readWorkspaceEvidence(join(root, "real", "outside"), "../../测试.log")).text, originalText.replace("退出码 7", "退出码 0"));
+    symlinkSync(file, join(root, "real", "escape.log"));
+    assert.equal((await readWorkspaceEvidence(join(root, "real"), "escape.log")).text, originalText.replace("退出码 7", "退出码 0"));
     symlinkSync(file, join(root, "alias.log"));
-    await assert.rejects(() => readWorkspaceEvidence(root, "alias.log"));
+    assert.equal((await readWorkspaceEvidence(root, "alias.log")).text, originalText.replace("退出码 7", "退出码 0"));
   }
   linkSync(file, join(root, "other.log"));
-  await assert.rejects(() => readWorkspaceEvidence(root, "other.log"));
+  assert.equal((await readWorkspaceEvidence(root, "other.log")).text, originalText.replace("退出码 7", "退出码 0"));
 });
 
-test("communication reports use a bounded regular-file read and reject symlink targets", async t => {
+test("communication reports return complete current text", async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "review-report-read-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const report = join(root, "round.md");
   writeFileSync(report, "开头" + "内容".repeat(20_000) + "结尾");
   const text = await readCommunicationReport(root, report);
-  assert.match(text, /^开头.*中段已省略.*结尾$/su);
-  assert.ok(Buffer.byteLength(text) < 25 * 1024);
+  assert.equal(text, "开头" + "内容".repeat(20_000) + "结尾");
   if (process.platform !== "win32") {
     symlinkSync(report, join(root, "alias.md"));
-    await assert.rejects(() => readCommunicationReport(root, "alias.md"));
+    assert.equal(await readCommunicationReport(root, "alias.md"), text);
   }
 });
 
@@ -402,7 +393,7 @@ function reportLines(material: CloneReviewMaterial, failed = false) {
 
 const section = (id: string, fields: string) => ["buildReceipt " + id, fields, "endReceipt"].join("\n");
 
-test("freezes the Java delivery, keeps incidental rule references contextual and diagnoses a missing required file", async t => {
+test("passes delivery paths to the reviewer without classifying incidental report references", async t => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-java-evidence-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const root = join(temp, "workspace");
@@ -437,25 +428,10 @@ test("freezes the Java delivery, keeps incidental rule references contextual and
     return service.readApprovedMaterial(request, owner, task, root)!.snapshot.materials[0];
   };
   const material = await freeze(report);
-  const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
-  assert.deepEqual(sources.map(item => item.text).sort(), Object.entries(files).map(([name, text]) => name + "\n" + text).sort());
-  assert.deepEqual(material.evidence.filter(item => item.id.startsWith("reported-reference-")).map(item => item.text.split("\n")[0]),
-    ["loop-plus/attempt.md", "AGENTS.md"]);
-  assert.ok(!material.evidence.some(item => item.id.includes("unavailable")));
-  const source = sources.find(item => item.text.startsWith("Sort.java\n"))!;
-  const receipt = await reviewWithEvidence("审核", async () => section(event.eventId,
-    reportLines(material) + "\nevidenceScope " + source.id + " 已核对实际交付，所提规则仅是执行背景。"), reviewSlot([material]));
+  assert.ok(!material.evidence.some(item => item.id.startsWith("reported-")));
+  assert.equal(material.evidence.find(item => item.id === "workspace-files")?.text, JSON.stringify(writeFiles));
+  const receipt = await reviewWithEvidence("审核", async () => section(event.eventId, reportLines(material)), reviewSlot([material]));
   assert.equal(JSON.parse(receipt)[0].report.acceptance, "passed");
-  const compiled = await freeze(report + "\n" + "`cd " + root + " && javac -d .tmp Sort.java`。"
-    + "执行 `git check-ignore .tmp/Sort.class .tmp/Check.java`，当前目录没有初始化 Git。");
-  assert.ok(compiled.evidence.some(item => item.id === "reported-source-unavailable"));
-  const accepted = await reviewWithEvidence("审核", async () => section(event.eventId, reportLines(compiled)), reviewSlot([compiled]));
-  assert.equal(JSON.parse(accepted)[0].report.acceptance, "passed");
-  const missing = await freeze(report + "\n交付 expected.txt。\n[结果](artifacts/output.txt)\n```sh\ncat missing.log\n```");
-  assert.deepEqual(missing.evidence.filter(item => item.id.includes("unavailable")).map(item => item.text.split("\n")[0]).sort(),
-    ["artifacts/output.txt", "expected.txt", "missing.log"]);
-  const overLimit = await freeze(Array.from({ length: 10 }, (_, i) => `[资料](file-${i}.txt)`).join("\n"));
-  assert.match(overLimit.evidence.find(item => item.id === "reported-source-limit")!.text, /另引用了 2 个/u);
 });
 
 test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 report through the ordinary validator", async () => {
@@ -677,4 +653,40 @@ test("tool-shaped output receives receipt feedback and can be corrected by the r
   }, slot);
   assert.equal(calls, 2);
   assert.equal(JSON.parse(output)[0].verdict, "pass");
+});
+
+test("two frozen batches retain independent material grants and revoke together", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-pipeline-materials-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  for (const id of ["first", "second"]) {
+    scheduler.dispatch([{ subtaskId: id, attemptId: `${id}-attempt`, writeFiles: [] }]);
+    scheduler.finish({ subtaskId: id, attemptId: `${id}-attempt`, outcome: "failed" });
+  }
+  const first = scheduler.prepareReviewBatch(1, true).items;
+  const second = scheduler.prepareQueuedReviewBatch(9).items;
+  const task = { id: "parent", cli: "codex", status: "running", workspaceKey: "workspace", sessionId: "main-session",
+    subTasks: ["first", "second"].map(id => ({ id, title: id, prompt: id, writeFiles: [], status: "blocked" })),
+    loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
+  const owner = { taskId: task.id, target: { tabId: "main", cli: "codex" as const, sessionId: task.sessionId! } };
+  const route: CloneReviewRoute = { cli: "codex", mainSessionId: "main-session", configId: "a".repeat(64), model: "model", thinking: "low" };
+  const service = createLoopPlusReviewMaterials(undefined, () => root);
+  const grant = captureReviewOutputScope([], "system_default")!;
+  assert.equal(service.issue(task, "main", root, route, grant), "permit-issued");
+  const requests = [first, second].map((items, index) => ({ parentTaskId: task.id, reviewRunId: `run-${index}`,
+    events: items.map(({ eventId, subtaskId, attemptId }) => ({ eventId, subtaskId, attemptId })),
+    route, expiresAt: null, signal: new AbortController().signal }));
+  for (const request of requests) assert.equal(await service.observeVersion(request, owner, task, root), true);
+  for (const request of requests) {
+    assert.equal(await service.observeVersion(request, owner, task, root), true);
+    assert.ok(service.readApprovedMaterial(request, owner, task, root));
+  }
+  assert.equal(scheduler.submitReviewBatch(first.map(item => item.eventId), first.map(item => ({
+    eventId: item.eventId, acceptance: "cancelled", reason: "本项已撤销", acceptancePolicyVersion: item.acceptancePolicyVersion,
+  }))).ok, true);
+  task.loopPlus = scheduler.snapshot();
+  assert.equal(await service.observeVersion(requests[0], owner, task, root), false);
+  assert.equal(await service.observeVersion(requests[1], owner, task, root), true);
+  service.revoke(task.id);
+  assert.equal(await service.observeVersion(requests[1], owner, task, root), false);
 });

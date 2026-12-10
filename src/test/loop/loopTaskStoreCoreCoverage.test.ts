@@ -499,7 +499,8 @@ test("ignores legacy cumulative subtask limits while preserving classic maxRound
   const admitted = transitionLoopMainDecision({ task: readPersistedTask(task.taskStoreFile, task.id), decision, now: Date.now() });
   loopTaskStore.updateLoopTaskRecord(task.id, admitted.patch);
   const committed = readPersistedTask(task.taskStoreFile, task.id);
-  assert.deepEqual(committed.activeSubtaskIds, ["next"]);
+  assert.deepEqual(committed.activeSubtaskIds, ["persist-subtask", "next"]);
+  assert.equal(committed.subTasks.find((item) => item.id === "next")?.status, "pending");
   assert.equal(transitionLoopMainDecision({ task: committed, decision, now: Date.now() }).status, "continue");
   assert.equal(readPersistedTask(task.taskStoreFile, task.id).maxRounds, 20);
 });

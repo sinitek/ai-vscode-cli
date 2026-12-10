@@ -1245,6 +1245,8 @@ test("Codex review binding retains a live identity across elapsed time and revok
   internals.cloneReviewBinding = reviewBinding;
   const reported: unknown[] = [];
   const recordDiagnostic = (reason: unknown) => { reported[reported.length] = reason; };
+  const runtimeOwner = runner as unknown as { runtime: import("../../interactive/codexRuntimePorts").CodexRuntimePorts };
+  runtimeOwner.runtime = { ...runtimeOwner.runtime, isLoopPlusCloneReviewEnabled: () => false };
   try {
     assert.equal(await runner.refreshCloneReviewBindingForReview(context.threadId, recordDiagnostic), true);
     assert.deepEqual(requestedMethods, []);

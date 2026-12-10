@@ -14,6 +14,8 @@ test("normalizes write files case-insensitively and removes duplicate paths", ()
       "src//shared",
       "./src/shared/WriteScope.ts",
       "src/shared/writescope.ts/",
+      "只读审计，不修改文件",
+      "只读审计，不修改工作区文件",
       "",
       123,
     ]),

@@ -1,5 +1,6 @@
 import { reviewWithEvidence, type BatchEvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
-import { readBounded, responseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic, type SyntheticUpstream } from "./loopPlusReviewProvider";
+import { readBounded, responseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic, type ReviewProviderRequest,
+  type SyntheticUpstream } from "./loopPlusReviewProvider";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -10,7 +11,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { TextDecoder } from "node:util";
-import { isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
+import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE, CLONE_REVIEW_READY_TIMEOUT_MS, CLONE_REVIEW_TIME_MAX_MS,
+  isCloneReviewId, type CloneReviewRoute } from "../loopplusclonereview";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
 import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
@@ -19,8 +21,6 @@ import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 const RESPONSE_URL = "https://api.openai.com/v1/responses";
 const PROMPT_LIMIT = 2 * 1024 * 1024;
 const WIRE_LIMIT = 4 * 1024 * 1024;
-const STARTUP_LIMIT_MS = 30_000;
-const FORK_TIMEOUT_MS = 60_000;
 const LOOPBACK = "127.0.0.1";
 const BOOTSTRAP_PROMPT = "Initialize an empty Loop+ reviewer fork. Do not access files or tools; acknowledge with the fixed bootstrap response.";
 const BOOTSTRAP_RESPONSE = "Empty reviewer fork seed initialized.";
@@ -148,7 +148,8 @@ function modelEvents(model: string, text: string): string {
   ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
-function verifyUserInput(payload: Record<string, unknown>, prompt: string, model: string, effort: string, seeded: boolean): void {
+function verifyUserInput(payload: Record<string, unknown>, prompt: string, model: string, effort: string,
+  phase: "seed" | "ready" | "review"): void {
   const reject = (field: string, expected: string, actual: string): never => {
     throw new CodexRelayInputError(Object.freeze({
       protocol: "codex-relay", phase: "relay", field, expected, actual,
@@ -167,13 +168,16 @@ function verifyUserInput(payload: Record<string, unknown>, prompt: string, model
   const supplied = texts.filter(item => item.type === "input_text" && item.text === prompt);
   const hostContext = /^<environment_context>\s*<current_date>\d{4}-\d{2}-\d{2}<\/current_date>\s*<timezone>[^\s<]+<\/timezone>\s*<\/environment_context>$/u;
   const allowedText = (item: Record<string, unknown>) => item.type === "input_text"
-    && (item.text === prompt || (seeded && item.text === BOOTSTRAP_PROMPT) || item.text === ""
+    && (item.text === prompt || (phase !== "seed" && item.text === BOOTSTRAP_PROMPT)
+      || (phase === "review" && item.text === CLONE_REVIEW_READY_PROMPT) || item.text === ""
       || (typeof item.text === "string" && hostContext.test(item.text)));
   if (!users.length || !users.every(user => Array.isArray(user.content))) {
     reject("request.input[role=user]", "at least one user message with content array", `${users.length} messages`);
   }
   if (supplied.length !== 1) reject("request.input[role=user].content", "exactly one frozen prompt", `${supplied.length} matches`);
-  if (texts.filter(item => item.text === BOOTSTRAP_PROMPT).length !== 1 || !texts.every(allowedText)) {
+  if (texts.filter(item => item.text === BOOTSTRAP_PROMPT).length !== 1
+    || (phase === "review" && texts.filter(item => item.text === CLONE_REVIEW_READY_PROMPT).length !== 1)
+    || !texts.every(allowedText)) {
     reject("request.input[role=user].content[].text", "frozen prompt and approved host context only", "unexpected content");
   }
 }
@@ -227,7 +231,8 @@ async function verifiedExecutable(binding: CodexReviewBinding, signal: AbortSign
 
 export function createCodexReviewTransport(input: CodexReviewBinding,
   options: Readonly<{ beforeFork: (signal: AbortSignal, reportDiagnostic?: BindingReporter) => Promise<boolean>; syntheticUpstream?: SyntheticUpstream;
-    readEvidence?: BatchEvidenceReader; onProbeError?: (error: unknown) => void; onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
+    providerRequest?: ReviewProviderRequest; readEvidence?: BatchEvidenceReader; onProbeError?: (error: unknown) => void;
+    onRelayError?: (error: unknown) => void }>): VerifiedCloneReviewTransport {
   const binding = Object.freeze({ ...input });
   return {
     async openVerifiedSession(route, signal, reportDiagnostic, verifyForkBinding) {
@@ -238,9 +243,8 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         || !binding.apiKey || !effort || !isCloneReviewId(route.mainSessionId) || route.mainSessionId !== binding.mainSessionId
         || route.model !== binding.model || route.thinking !== binding.thinking
         || route.configId !== binding.configurationId) { reportDiagnostic?.("unverified-route"); return undefined; }
-      const startup = within(signal, STARTUP_LIMIT_MS);
+      const startup = within(signal, CLONE_REVIEW_READY_TIMEOUT_MS);
       const lifetime = new AbortController();
-      let forkTimer: NodeJS.Timeout | undefined;
       let scratch: string | undefined;
       let child: ReturnType<typeof spawn> | undefined;
       const token = randomUUID();
@@ -248,7 +252,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       let reportCount = 1;
       let evidenceSlot: EvidenceSlot | undefined;
       let answer: string | undefined;
-      let relayPhase: "closed" | "seed" | "review" = "closed";
+      let relayPhase: "closed" | "seed" | "ready" | "review" = "closed";
       let stderr = "";
       let probeStage: TransportStep = "verify-executable";
       const closed = AbortSignal.any([signal, lifetime.signal]);
@@ -273,9 +277,10 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
               throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.authorization",
                 expected: "active reviewer relay token", actual: "missing or mismatched" });
             }
-            const seed = relayPhase === "seed";
+            const phase = relayPhase;
             relayPhase = "closed";
-            const input = seed ? BOOTSTRAP_PROMPT : prompt;
+            const input = phase === "seed" ? BOOTSTRAP_PROMPT
+              : phase === "ready" ? CLONE_REVIEW_READY_PROMPT : prompt;
             if (input === undefined) {
               throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "review.prompt",
                 expected: "frozen reviewer prompt", actual: "missing" });
@@ -299,7 +304,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
               throw new CodexRelayInputError({ protocol: "codex-relay", phase: "relay", field: "request.body",
                 expected: "JSON object", actual: valueKind(payload) });
             }
-            verifyUserInput(payload, input, binding.model, seed ? "none" : effort, !seed);
+            verifyUserInput(payload, input, binding.model, phase === "seed" ? "none" : effort, phase);
             requireMatch(!closed.aborted);
             relayFailure = "provider-unexpected-error";
             relayDetail = { protocol: "codex-relay", phase: "relay", field: "review.response",
@@ -312,9 +317,10 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
                 relayDetail = Object.freeze({ ...detail, providerCall });
                 if (providerCall > 1 && !closed.aborted) reportDiagnostic?.(reason, undefined, relayDetail);
               };
-              return responseText(binding, text, effort, closed, options.syntheticUpstream, reportProvider, count);
+              return responseText(binding, text, effort, closed, options.syntheticUpstream, reportProvider, count, options.providerRequest);
             };
-            answer = seed ? BOOTSTRAP_RESPONSE : await reviewWithEvidence(input, sendReview, evidenceSlot, options.readEvidence);
+            answer = phase === "seed" ? BOOTSTRAP_RESPONSE : phase === "ready"
+              ? await sendReview(input, 1) : await reviewWithEvidence(input, sendReview, evidenceSlot, options.readEvidence);
             if (closed.aborted) { return; }
             response.writeHead(200, { "content-type": "text/event-stream" });
             response.end(modelEvents(binding.model, answer));
@@ -355,7 +361,7 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
         const args = ["model_provider=" + JSON.stringify(provider), "web_search=\"disabled\"", "analytics.enabled=false",
           "features.shell_tool=false", "features.apps=false", "features.plugins=false", "features.hooks=false",
           "features.multi_agent=false", "features.memories=false", "features.skip_host_skill_discovery=true",
-          `model_providers.${provider}={name="review-relay",base_url="http://${LOOPBACK}:${port}/v1",env_key="LOOPPLUS_RELAY_TOKEN",wire_api="responses",supports_websockets=false}`];
+          `model_providers.${provider}={name="review-relay",base_url="http://${LOOPBACK}:${port}/v1",env_key="LOOPPLUS_RELAY_TOKEN",wire_api="responses",supports_websockets=false,stream_idle_timeout_ms=${CLONE_REVIEW_READY_TIMEOUT_MS + CLONE_REVIEW_TIME_MAX_MS}}`];
         probeStage = "launch-process";
         child = spawn(executable.command, [...executable.argsPrefix, "app-server", "--listen", "stdio://", "--strict-config",
           ...args.flatMap(arg => ["-c", arg])], {
@@ -437,21 +443,17 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
           && items.length === 2 && items[0].type === "userMessage" && content.length === 1 && content[0].type === "text"
           && content[0].text === BOOTSTRAP_PROMPT && items[1].type === "agentMessage" && items[1].text === BOOTSTRAP_RESPONSE,
           `Unexpected seed history (turns=${turns.length}, items=${items.length})`);
-        // Seed startup is bounded independently of the queued main-runner binding check.
-        startup.dispose();
         probeStage = "thread-fork-binding-check";
         const check = (report?: BindingReporter) => options.beforeFork(closed, report);
         requireMatch(!closed.aborted && (verifyForkBinding
           ? await verifyForkBinding(closed, check, reportDiagnostic) : await check(reportDiagnostic)), "Codex review binding changed before fork");
         requireMatch(!closed.aborted);
         probeStage = "thread-fork";
-        forkTimer = setTimeout(() => lifetime.abort("fork-timeout"), FORK_TIMEOUT_MS);
         send({ id: 4, method: "thread/fork", params: { threadId: seedId, lastTurnId: String(seedTurnId), excludeTurns: true, cwd: scratch,
           model: binding.model, modelProvider: provider,
           serviceTier: binding.serviceTier, approvalPolicy: "never", sandbox: "read-only", ephemeral: true,
           config: { model_reasoning_effort: effort } } });
         const forked = await reply(4);
-        clearTimeout(forkTimer);
         probeStage = "thread-fork-validate";
         const thread = record(forked.thread);
         const policy = record(forked.sandbox);
@@ -461,6 +463,17 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
           && forked.approvalPolicy === "never" && policy.type === "readOnly" && policy.networkAccess === false
           && Array.isArray(forked.instructionSources) && forked.instructionSources.length === 0
           && forked.modelProvider === provider && forked.reasoningEffort === effort);
+        probeStage = "ready-turn-start";
+        prompt = CLONE_REVIEW_READY_PROMPT;
+        reportCount = 1;
+        evidenceSlot = undefined;
+        relayPhase = "ready";
+        answer = undefined;
+        send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],
+          environments: [], approvalPolicy: "never", model: binding.model, effort, serviceTier: binding.serviceTier } });
+        probeStage = "ready-turn-response";
+        const ready = await readCodexReviewTurn(frames, closed, 5, sessionId, { output: () => answer });
+        requireMatch(ready.text.trim() === CLONE_REVIEW_READY_RESPONSE, "Codex reviewer did not confirm provider readiness");
         let used = false;
         return {
           sessionId, route: Object.freeze({ ...route }), confinement: "frozen-input-only/no-writes", lifecycle: "fresh-ephemeral",
@@ -479,9 +492,9 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
               evidenceSlot = slot;
               relayPhase = "review";
               answer = undefined;
-              send({ id: 5, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],
+              send({ id: 6, method: "turn/start", params: { threadId: sessionId, input: [{ type: "text", text: prompt, text_elements: [] }],
                 environments: [], approvalPolicy: "never", model: binding.model, effort, serviceTier: binding.serviceTier } });
-              const final = await readCodexReviewTurn(frames, closed, 5, sessionId, {
+              const final = await readCodexReviewTurn(frames, closed, 6, sessionId, {
                 output: () => answer, onStarted: () => { reviewStage = "review-turn-response"; },
               });
               yield Buffer.from(final.text);
@@ -497,14 +510,13 @@ export function createCodexReviewTransport(input: CodexReviewBinding,
       } catch (error) {
         if (!signal.aborted) {
           reportDiagnostic?.(probeStage);
-          if (startup.controller.signal.aborted || closed.reason === "fork-timeout") reportDiagnostic?.("timeout");
+          if (startup.controller.signal.aborted) reportDiagnostic?.("timeout");
         }
         options.onProbeError?.({ error, stderr, stage: probeStage });
         failStartup();
         if (!child) { removeScratch(); }
         return undefined;
       } finally {
-        clearTimeout(forkTimer);
         startup.dispose();
       }
     },

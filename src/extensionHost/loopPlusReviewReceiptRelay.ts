@@ -35,7 +35,7 @@ function receiptIssueFeedback(issue: ReceiptIssue): string {
     "missing-field": "缺少此必填字段，请按模板补上。",
     "invalid-verdict": "值必须是允许的 pass/failed/fail 结论之一。",
     "missing-detail": "字段已有名称但内容为空，请填写实际理由或证据。",
-    "invalid-reference": "引用的事件或证据身份无效，请改用冻结材料中的精确 ID。",
+    "invalid-reference": "引用的事件或证据身份无效，请改用事件材料中的精确 ID。",
   };
   const detail = issue.fieldProblem === "invalid-verdict" && issue.field === "acceptance"
     ? "值必须是 passed、failed 或 inconclusive。"
@@ -180,7 +180,7 @@ export async function completeReviewReceipts(slot: ReviewReceiptSlot, answer: st
       ...(draft !== undefined && Buffer.byteLength(draft) <= 16 * 1024 && { previousReceipt: draft }),
     }));
     const prompt = [
-      "本轮补正验收回执。固定 helper 已拒绝有问题的草稿，草稿不会作为结论使用。按校验反馈和原冻结证据，为列出的每个 eventId 重新提交完整 buildReceipt 段。没有 previousReceipt 表示该事件缺少可识别的回执，请从头填写。",
+      "本轮补正验收回执。固定 helper 已拒绝有问题的草稿，草稿不会作为结论使用。结合校验反馈、事件材料和已取得的读取结果，为列出的每个 eventId 重新提交完整 buildReceipt 段。需要补充证据时继续按路径读取当前文件。没有 previousReceipt 表示该事件缺少可识别的回执，请从头填写。",
       JSON.stringify(problems),
       "请只提交模板字段，不要手写 JSON。每个问题都包含字段、校验原因以及可用时的 JSON 行列。修正字段值或补齐字段后，保留模板要求的全部字段。",
       buildCloneReviewPrompt(request, affected),

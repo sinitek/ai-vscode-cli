@@ -13,7 +13,7 @@ import type { NativeReviewPermit } from "../../extensionHost/loopPlusReviewPermi
 import { buildLoopPlusMainModelPrompt } from "../../extensionHost/loopPlusPromptBuilders";
 import { LoopPlusCloneReviewIntegration, type LoopPlusCloneReviewGate } from "../../extensionHost/loopplusclonereviewintegration";
 import type { VerifiedCloneReviewSession, VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
-import { cloneReviewDefinitions, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, type CloneReviewMaterial, type CloneReviewRoute, type CloneReviewVerdict } from "../../loopplusclonereview";
+import { cloneReviewDefinitions, CLONE_REVIEW_READY_TIMEOUT_MS, CLONE_REVIEW_EVENT_MAX, CLONE_REVIEW_EVENTS_PER_SESSION, type CloneReviewMaterial, type CloneReviewRoute, type CloneReviewVerdict } from "../../loopplusclonereview";
 import { loopPlusReviewTaskRef, type ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
@@ -253,6 +253,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     record = options.policyVerdict ? JSON.parse(JSON.stringify(next)) : next;
     return record;
   }
+  const savedReviewReports = new Map<string, string>();
   const verdictWrites: LoopPlusSchedulerSnapshot[] = [];
   const mainCalls: Array<{ request: LoopPlusMainRequest; respond: (raw: string | null) => void }> = [];
   const attempts: Array<{ request: LoopPlusAttemptRequest; finish: (result: LoopPlusAttemptResult) => void }> = [];
@@ -294,6 +295,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     },
     createTask: () => assert.fail("Fixture resumes an existing running task"),
     updateTask: (taskId, patch) => taskId === record.id ? save(patch) : null,
+    writeReviewReport: (_taskId, eventId, report) => { savedReviewReports.set(eventId, report); return eventId; },
     appendMessage: (_target, message) => { notices.push(message); },
     appendSubtaskChat: (_target, notice) => { notices.push(notice); },
     appendAcceptancePlanChat: (_taskId, section) => { notices.push(section); },
@@ -328,7 +330,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
       },
       isCurrent: (request, owner) => request.parentTaskId === record.id && owner.target.sessionId === activeRoute.mainSessionId
         && JSON.stringify(request.route) === JSON.stringify(activeRoute)
-        && request.snapshot.id === "snapshot" && frozen.at(-1)?.reviewRunId === request.reviewRunId,
+        && request.snapshot.id === "snapshot" && frozen.some(input => input.reviewRunId === request.reviewRunId),
       transport: {
         async openVerifiedSession(currentRoute, signal, _owner, reportDiagnostic) {
           if (mode === "startup-failed") { reportDiagnostic?.("thread-fork-binding-check"); return undefined; }
@@ -403,7 +405,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
   if (!options.resumeCommittedRepairs) await until(() => mainCalls.length > 0, "main request");
   return {
     host, taskId, run, mainCalls, attempts, notices, frozen, reviewers, reviewerBatches, responses, firstResponse, eventIds, reportEventId, parallelReviewChanges,
-    diagnosticRecords, verdictWrites,
+    diagnosticRecords, verdictWrites, savedReviewReports,
     record: () => record, state: () => record.loopPlus as LoopPlusSchedulerSnapshot, completedResponses: () => completedResponses,
     changeRoute: (next: CloneReviewRoute) => { activeRoute = next; },
     stop: () => host.stopParent(taskId),
@@ -470,15 +472,18 @@ test("late deliveries cannot expand a frozen singleton and fan out in the next a
   await authorizeReview(env);
   await until(() => env.reviewerBatches.length === 1, "singleton starts immediately");
   assert.deepEqual(env.reviewerBatches, [env.eventIds]);
-  gates[0].resolve();
-  await until(() => env.mainCalls.length === 2, "late deliveries offered in their own batch");
+  await until(() => env.mainCalls.length === 2, "late deliveries offered while the first reviewer is running");
   const lateEvents = late.map(id => buildLoopPlusFinishEventId(id, `${id}-attempt`));
   checkRequest(env.mainCalls[1].request, lateEvents);
   await authorizeReview(env, 1);
-  await until(() => env.reviewerBatches.length === 4, "three late reviewers concurrently waiting");
-  assert.deepEqual(env.reviewerBatches.slice(1), lateEvents.map(id => [id]));
+  await until(() => env.reviewerBatches.length === 3, "two late reviewers use the remaining seats");
   assert.equal(env.reviewers.filter(row => !row.disposed).length, 3);
   gates[1].resolve();
+  await until(() => lateEvents.every(id => env.savedReviewReports.has(id)), "later reports persisted before the first batch finishes");
+  assert.deepEqual(env.reviewerBatches.slice(1), lateEvents.map(id => [id]));
+  assert.ok(env.state().seenAttempts.every(row => row.disposition === "finished"));
+  assert.deepEqual(env.state().frozenCloneReviewEventIds, env.eventIds);
+  gates[0].resolve();
   await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "both batches settled exactly once");
   assert.deepEqual(env.reviewerBatches.flat(), [...env.eventIds, ...lateEvents]);
 });
@@ -571,22 +576,20 @@ for (const cli of ["codex", "grok"] as const) {
     await until(() => env.reviewers.length === 3 && env.reviewerBatches.length === 3, "three reviewer batches");
     assert.deepEqual(env.reviewerBatches.map(batch => batch.length), Array(3).fill(CLONE_REVIEW_EVENTS_PER_SESSION));
     assert.deepEqual(env.reviewerBatches.flat(), firstBatch);
-    assert.equal(env.mainCalls.length, 1);
-
+    await until(() => env.mainCalls.length === 2, "next authorization overlaps the first batch");
+    const next = env.mainCalls[1];
+    assert.deepEqual(next.request.reviewEventIds, [env.eventIds[CLONE_REVIEW_EVENT_MAX]]);
+    await authorizeReview(env, 1);
+    assert.equal(env.reviewers.length, 3, "second batch waits for a shared seat");
     env.responses.resolve();
-    await until(() => env.mainCalls.length === 2, "main verdict for the first batch");
-    const verdict = env.mainCalls[1];
+    await until(() => env.mainCalls.length === 3, "main verdict for the first batch");
+    const verdict = env.mainCalls[2];
     assert.deepEqual(verdict.request.reviewEventIds, firstBatch);
     assert.match(verdict.request.modelPrompt, evidenceLine);
     verdict.respond(acceptance(verdict.request));
-
-    await until(() => env.mainCalls.length === 3, "next frozen batch reaches the main decision");
-    const next = env.mainCalls[2];
-    assert.deepEqual(next.request.reviewEventIds, [env.eventIds[CLONE_REVIEW_EVENT_MAX]]);
-    assert.equal(env.reviewers.length, 3, "the next batch is not created before the first batch is accepted");
-    next.respond(parallelReviewDecision(next.request));
-    await until(() => env.reviewers.length === 4 && env.reviewerBatches.length === 4, "next reviewer batch starts");
-    assert.deepEqual(env.reviewerBatches[3], [env.eventIds[CLONE_REVIEW_EVENT_MAX]]);
+    await until(() => env.mainCalls.length === 4, "second batch verdict follows the first commit");
+    assert.deepEqual(env.mainCalls[3].request.reviewEventIds, next.request.reviewEventIds);
+    assert.deepEqual(env.reviewerBatches[3], next.request.reviewEventIds);
   });
 
   test(`${cli} failed reviewer creation queues the overflow and caps each ordinary verdict`, async t => {
@@ -735,8 +738,7 @@ function checkRequest(request: LoopPlusMainRequest, events: readonly string[], r
 async function authorizeReview(env: Awaited<ReturnType<typeof hostFixture>>, index = 0): Promise<void> {
   await until(() => !!env.mainCalls[index], "main decision for the frozen batch");
   const call = env.mainCalls[index];
-  assert.equal(env.host.getParallelReviewPhase(env.taskId), undefined);
-  assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), [], "a frozen batch is not active reviewer work before the JSON decision");
+  assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId).filter(id => call.request.reviewEventIds?.includes(id)), [], "a frozen batch is not active reviewer work before the JSON decision");
   call.respond(parallelReviewDecision(call.request));
 }
 
@@ -970,7 +972,9 @@ test("a premature dispatch preserves the frozen batch and only parallel_review c
 
 test("revalidates the Codex binding before reviewer startup and refuses receipts after refresh failure", async (context) => {
   let verification = 0;
-  const env = await hostFixture("active-sibling", { awaitRouteVerification: async (_owner, reportDiagnostic) => {
+  const env = await hostFixture("active-sibling", { configureSeed(record) {
+    record.subTasks.find(row => row.id === "still-running")!.writeFiles = ["src/beta.ts"];
+  }, awaitRouteVerification: async (_owner, reportDiagnostic) => {
     verification += 1;
     if (verification === 1) return;
     reportDiagnostic?.("identity-changed");
@@ -1544,10 +1548,12 @@ test("the review deadline cancels material verification after reviewers return",
     },
   });
   context.after(env.stop);
+  Reflect.apply(context.mock.timers.enable, context.mock.timers, [{ apis: ["setTimeout"] }]);
   await authorizeReview(env);
   env.responses.resolve();
   const signal = await Promise.race([confirmed.promise, timers.setTimeout(1000).then(() => assert.fail("Missing receipt verification"))]);
-  for (let attempt = 0; attempt < 100 && !signal.aborted; attempt += 1) await timers.setTimeout(10);
+  context.mock.timers.tick(2 * CLONE_REVIEW_READY_TIMEOUT_MS + 250);
+  context.mock.timers.reset();
   assert.equal(signal.reason, "clone-review-deadline");
   await until(() => env.mainCalls.length === 2, "main fallback after receipt verification times out");
   checkRequest(env.mainCalls[1].request, env.eventIds.slice(0, 4));
@@ -2012,4 +2018,146 @@ test("a verified third failure at the tail is handed to the main reviewer in its
   assert.ok(!context.allowParallelReview);
   assert.deepEqual(env.state().reviewQueue.slice(3).map(item => item.eventId), env.eventIds.slice(3, 5));
   assert.equal(env.state().seenAttempts.filter(item => item.disposition === "finished").length, 6);
+});
+
+
+for (const cli of ["codex", "grok"] as const) {
+  test(`${cli} switching off during authorization applies to the next batch`, async t => {
+    let enabled = true;
+    const env = await hostFixture("verified", {
+      cli, finalReports: true, policyVerdict: () => "pass",
+      completedIds: Array.from({ length: 10 }, (_, i) => `switch-${i}`),
+      readGate: owner => ({ enabled: owner.reviewEnabledAtTrigger || enabled, currentRoute: { ...route, cli },
+        verified: { route: { ...route, cli }, confinement: "frozen-input-only/no-writes" } }),
+    });
+    t.after(env.stop);
+    assert.ok(helperContextFromPrompt(env.mainCalls[0].request.modelPrompt).statuses.includes("parallel_review"));
+    enabled = false;
+    await authorizeReview(env);
+    await until(() => env.reviewers.length === 3, "triggered reviewers continue after preference change");
+    env.responses.resolve();
+    await until(() => env.mainCalls.length === 2, "next review batch");
+    assert.equal(env.mainCalls[1].request.kind, "review");
+    assert.ok(!helperContextFromPrompt(env.mainCalls[1].request.modelPrompt).statuses.includes("parallel_review"));
+    assert.equal(env.reviewers.length, 3);
+    assert.equal(env.state().seenAttempts.filter(row => row.parallelReviewed).length, 9);
+  });
+}
+
+test("first batch commits while the next main JSON is pending and a third batch waits for capacity", async t => {
+  const gate = deferred<void>();
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 19 }, (_, i) => `overlap-${i}`),
+    finalReports: true, policyVerdict: () => "pass", waitForReviewer: () => gate.promise });
+  t.after(() => { gate.resolve(); env.stop(); });
+  await authorizeReview(env);
+  await until(() => env.mainCalls.length === 2, "second batch authorization in flight");
+  assert.equal(env.reviewers.length, 3);
+  const next = env.mainCalls[1];
+  checkRequest(next.request, env.eventIds.slice(9, 18));
+  gate.resolve();
+  await until(() => env.state().seenAttempts.filter(row => row.disposition === "reviewed").length === 9, "first batch commits without awaiting the second JSON");
+  assert.equal(env.mainCalls.length, 2);
+  next.respond(parallelReviewDecision(next.request));
+  await until(() => env.state().seenAttempts.filter(row => row.disposition === "reviewed").length === 18, "second batch commits");
+  await until(() => env.mainCalls.length === 3, "third batch now offered");
+  checkRequest(env.mainCalls[2].request, env.eventIds.slice(18));
+});
+
+test("two persisted batches restart with fresh authorization and stop all existing reviewer slots", async t => {
+  const gate = deferred<void>();
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 10 }, (_, i) => `restore-${i}`),
+    finalReports: true, policyVerdict: () => "pass", waitForReviewer: () => gate.promise });
+  t.after(() => { gate.resolve(); env.stop(); });
+  await authorizeReview(env);
+  await until(() => env.mainCalls.length === 2, "second frozen batch");
+  await authorizeReview(env, 1);
+  await until(() => env.state().authorizedCloneReviewBatches?.length === 2, "both authorizations persisted");
+  const saved = structuredClone(env.record());
+  env.stop();
+  await until(() => env.reviewers.every(row => row.disposed), "stopped slots disposed");
+  assert.deepEqual(env.host.getActiveReviewEventIds(env.taskId), []);
+  const resumed = await hostFixture("verified", { saved, finalReports: true, policyVerdict: () => "pass" });
+  t.after(resumed.stop);
+  checkRequest(resumed.mainCalls[0].request, env.eventIds.slice(0, 9));
+  assert.equal(resumed.reviewers.length, 0);
+  await authorizeReview(resumed);
+  await until(() => resumed.mainCalls.length === 2, "persisted second batch requires a new JSON");
+  checkRequest(resumed.mainCalls[1].request, env.eventIds.slice(9));
+  await authorizeReview(resumed, 1);
+  resumed.responses.resolve();
+  await until(() => resumed.state().seenAttempts.every(row => row.disposition === "reviewed"), "restored batches settled once");
+  assert.equal(resumed.reviewerBatches.flat().length, 10);
+});
+
+test("write conflicts keep the following batch behind the first verdict", async t => {
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 10 }, (_, i) => `conflict-${i}`),
+    configureSeed(record) { record.subTasks[9].writeFiles = record.subTasks[0].writeFiles; },
+    finalReports: true, policyVerdict: () => "pass" });
+  t.after(env.stop);
+  await authorizeReview(env);
+  await until(() => env.reviewers.length === 3, "first batch reviewers");
+  assert.equal(env.mainCalls.length, 1);
+  assert.equal(env.state().queuedCloneReviewEventIds, undefined);
+  env.responses.resolve();
+  await until(() => env.mainCalls.length === 2, "conflicting batch offered after first settlement");
+  checkRequest(env.mainCalls[1].request, env.eventIds.slice(9));
+});
+
+test("changing the acceptance plan cancels both batches and requests fresh authorization", async t => {
+  const gate = deferred<void>();
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 10 }, (_, i) => `plan-${i}`),
+    waitForReviewer: () => gate.promise });
+  t.after(() => { gate.resolve(); env.stop(); });
+  await authorizeReview(env);
+  await until(() => env.mainCalls.length === 2, "second authorization request");
+  await authorizeReview(env, 1);
+  await until(() => env.state().authorizedCloneReviewBatches?.length === 2, "second authorization consumed");
+  assert.equal(env.host.applyAcceptancePlan(env.taskId, { id: "pipeline-new-plan", name: "新验收方案",
+    checks: ["other"], otherText: "核对新约束", systemDefault: false }).ok, true);
+  await until(() => env.reviewers.every(row => row.disposed), "old reviewer sessions disposed");
+  await until(() => env.mainCalls.length === 3, "new plan authorization");
+  checkRequest(env.mainCalls[2].request, env.eventIds.slice(0, 9));
+  assert.ok(env.state().seenAttempts.every(row => row.disposition === "finished"));
+});
+
+test("partial first-batch fallback cancels the later batch and retains every unsettled event", async t => {
+  const gate = deferred<void>();
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 10 }, (_, i) => `fallback-${i}`),
+    finalReports: true, policyVerdict: () => "pass", brokenSlot: "fallback-0", waitForReviewer: () => gate.promise });
+  t.after(() => { gate.resolve(); env.stop(); });
+  await authorizeReview(env);
+  await until(() => env.mainCalls.length === 2, "next authorization request");
+  await authorizeReview(env, 1);
+  gate.resolve();
+  await until(() => env.mainCalls.length === 3, "unresolved first events reach ordinary review");
+  const fallback = env.mainCalls[2];
+  assert.ok(fallback.request.reviewEventIds?.every(id => env.eventIds.slice(0, 3).includes(id)));
+  assert.equal(env.state().queuedCloneReviewEventIds, undefined);
+  assert.equal(env.state().seenAttempts.filter(row => row.disposition === "reviewed").length, 6);
+  fallback.respond(acceptance(fallback.request));
+  await until(() => env.mainCalls.length === 4, "later batch obtains fresh authorization");
+  checkRequest(env.mainCalls[3].request, env.eventIds.slice(9));
+  assert.ok(helperContextFromPrompt(env.mainCalls[3].request.modelPrompt).allowParallelReview);
+});
+
+test("a later-batch withdrawal waits for the first batch and is applied once after promotion", async t => {
+  const gate = deferred<void>();
+  const env = await hostFixture("verified", { completedIds: Array.from({ length: 10 }, (_, i) => `withdraw-${i}`),
+    finalReports: true, policyVerdict: () => "pass", waitForReviewer: () => gate.promise });
+  t.after(() => { gate.resolve(); env.stop(); });
+  await authorizeReview(env);
+  await until(() => env.mainCalls.length === 2, "later-batch decision");
+  const next = env.mainCalls[1];
+  const ids = next.request.reviewEventIds!;
+  next.respond(JSON.stringify({ status: "accept", reviewEventIds: ids, reportEventIds: [], progressPercent: 0,
+    progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 },
+    reviews: ids.map(reviewEventId => ({ reviewEventId, acceptance: "cancelled", reason: "后批交付已撤销" })),
+    remainingGoalAssessment: { requirements: [], noRemainingReason: "后批交付已撤销" } }));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(env.reviewers.length, 3);
+  assert.ok(env.state().seenAttempts.every(row => row.disposition === "finished"));
+  gate.resolve();
+  await until(() => env.state().seenAttempts.every(row => row.disposition === "reviewed"), "withdrawal committed after first batch");
+  assert.equal(env.state().seenAttempts.at(-1)!.acceptance, "cancelled");
+  assert.equal(env.reviewerBatches.flat().length, 9);
 });

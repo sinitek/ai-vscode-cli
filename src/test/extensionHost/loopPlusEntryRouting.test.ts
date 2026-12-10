@@ -8,6 +8,7 @@ import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { askLoopMainModelSession } from "../../loopMainQuestion";
+import { runningSubtaskTabsPrompt } from "../../loopSubtaskActivity";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
 import { resolveCompletedLoopSubtaskTabBinding, usesCompletedLoopSubtaskTabCleanup } from "../../extensionHost/loopSubtaskTabs";
 
@@ -140,6 +141,8 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   const target = { tabId: "main-tab", cli: task.cli, sessionId: task.sessionId };
   let latestTask = task;
   const events: string[] = [];
+  const modelPrompts: string[] = [];
+  const runningSubtask = { subtaskId: "member", tabId: "member-tab", attemptId: "member-attempt" };
   const messages: Array<{ id: string; role: string; content: string; createdAt: number }> = [];
   let active = false;
   let taskReads = 0;
@@ -164,6 +167,11 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
     promptRunHandoff: new PromptRunHandoff(),
     getLoopPlusOrchestrationHost: () => ({ hasPendingMainWork: () => { pendingReviewReads += 1; return true; } }),
     askLoopMainModelSession,
+    runningSubtaskTabsPrompt,
+    getRunningSubtaskTabs: (taskId: string) => {
+      assert.equal(taskId, task.id);
+      return [runningSubtask];
+    },
     getConversationTabById: () => ({ id: target.tabId, cli: target.cli }),
     getConversationTabSessionIdForCli: () => target.sessionId,
     loadSessionMessages: () => messages,
@@ -171,8 +179,9 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
     isRetiredDepartmentContinuation: () => false,
     isRetiredDepartmentTaskId: () => false,
     createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_phase: string, work: () => unknown) => work() }),
-    runPromptNow: async (input: { displayPrompt: string; loopAsk?: boolean }) => {
+    runPromptNow: async (input: { displayPrompt: string; modelPrompt: string }) => {
       events.push(input.displayPrompt);
+      modelPrompts.push(input.modelPrompt);
       messages.push({ id: input.displayPrompt, role: "assistant", content: "已回答", createdAt: 1 });
     },
     t: (key: string, values?: { detail?: string }) => values?.detail ?? key,
@@ -183,6 +192,8 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
   const first = runtime.ask(task, "已有待验收，先提问");
   assert.deepEqual(await first, { status: "ready", answer: "已回答" });
   assert.deepEqual(events, ["已有待验收，先提问"]);
+  assert.equal(modelPrompts.length, 1);
+  assert.ok(modelPrompts[0].includes(JSON.stringify([runningSubtask])));
   assert.equal(pendingReviewReads, 0);
 
   const main = queue.runMain(target.tabId, async () => { events.push("先入队的验收"); await mainGate; });

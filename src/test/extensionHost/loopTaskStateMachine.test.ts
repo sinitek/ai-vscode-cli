@@ -568,7 +568,7 @@ test("continues a single legacy subtask and preserves other active subtask ids",
   assert.equal(result.patch.estimatedRemainingRounds, 3);
   assert.deepEqual(result.subtasks?.map((item) => item.id), ["new"]);
   assert.equal(result.patch.subTasks?.find((item) => item.id === "old")?.status, "running");
-  assert.equal(result.patch.subTasks?.find((item) => item.id === "new")?.status, "running");
+  assert.equal(result.patch.subTasks?.find((item) => item.id === "new")?.status, "pending");
   assert.deepEqual(getLoopDecisionSubtasks({
     status: "continue",
     subtasks: [],
@@ -606,7 +606,7 @@ test("continues a batch with duplicate ids and a generated id for a missing subt
   assert.equal(result.patch.activeSubtaskId, "dup");
   assert.deepEqual(result.patch.activeSubtaskIds, ["dup", generatedId]);
   assert.deepEqual(stored.map((item) => item.id), ["keep", "dup", generatedId]);
-  assert.equal(duplicate?.status, "running");
+  assert.equal(duplicate?.status, "pending");
   assert.equal(stored[0].status, "completed");
   assert.deepEqual(duplicate?.executionSession, task.subTasks[1].executionSession);
   assert.equal(duplicate?.lastStartedAt, undefined);
@@ -615,7 +615,7 @@ test("continues a batch with duplicate ids and a generated id for a missing subt
   assert.equal(duplicate?.title, "第二遍");
   assert.equal(duplicate?.prompt, "second");
   assert.equal(duplicate?.summary, undefined);
-  assert.equal(stored.find((item) => item.id === generatedId)?.status, "running");
+  assert.equal(stored.find((item) => item.id === generatedId)?.status, "pending");
   assert.match(generatedId, /^subtask_[0-9a-f]{10}$/);
   assert.deepEqual(getActiveLoopSubtaskIds({
     activeSubtaskId: result.patch.activeSubtaskId,

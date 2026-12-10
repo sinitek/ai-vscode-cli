@@ -1438,7 +1438,7 @@ function getLoopRoundRunStatus(
 
 function getLatestLoopRoundRunRecord(
   taskId: string,
-  round: number,
+  round: number | undefined,
   role: LoopTaskRole,
   subtaskId?: string,
   attemptId?: string,
@@ -1448,7 +1448,7 @@ function getLatestLoopRoundRunRecord(
     const run = runs[index];
     if (
       run.loopTaskId === taskId
-      && run.loopRound === round
+      && (round === undefined || run.loopRound === round)
       && run.taskRole === role
       && (attemptId === undefined || run.loopAttemptId === attemptId)
       && (role !== "subtask" || run.loopSubtaskId === subtaskId)

@@ -23,7 +23,10 @@ export function supportsLoopPlusCloneReview(cli: CliName): boolean {
 
 // A slot can return three complete, graded personal reports.
 export const CLONE_REVIEW_OUTPUT_MAX_BYTES = 96 * 1024;
-export const CLONE_REVIEW_TIME_MAX_MS = 120_000;
+export const CLONE_REVIEW_READY_TIMEOUT_MS = 5 * 60_000;
+export const CLONE_REVIEW_TIME_MAX_MS = 60 * 60_000;
+export const CLONE_REVIEW_READY_PROMPT = "并行验收连接握手。请严格只回复：已就绪";
+export const CLONE_REVIEW_READY_RESPONSE = "已就绪";
 const MATERIAL_MAX_BYTES = 192 * 1024;
 const MAX_CRITERIA = 24;
 const MAX_EVIDENCE = 48;
@@ -38,6 +41,10 @@ export type CloneReviewProgress = Readonly<{
   slots: number;
   started: number;
   startedEventIds: readonly string[];
+  batches?: number;
+  activeSlots?: number;
+  waitingSlots?: number;
+  waitingForCommit?: boolean;
   fallback: readonly { eventIds: readonly string[]; reason: import("./extensionHost/loopplusclonereviewdiagnostics").ReviewDiagnosticReason }[];
 }>;
 

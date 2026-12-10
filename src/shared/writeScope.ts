@@ -32,7 +32,8 @@ function normalizeWriteFilePath(value: unknown): string | null {
     return null;
   }
   const trimmed = value.trim();
-  if (!trimmed) {
+  // Compatibility with decisions that put a no-write declaration in the path list.
+  if (!trimmed || /^只读审计[，,]\s*不修改(?:工作区)?文件[。.]?$/u.test(trimmed)) {
     return null;
   }
   const normalized = trimmed

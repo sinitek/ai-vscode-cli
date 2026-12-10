@@ -8,15 +8,16 @@ import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt
 import type { BatchEvidenceReader } from "../../extensionHost/loopPlusReviewEvidence";
 import { receiptFieldsTemplate } from "../../extensionHost/loopPlusReviewReceiptFields";
 import type { VerifiedCloneReviewTransport } from "../../extensionHost/loopplusclonereviewrunner";
-import type { CloneReviewRoute } from "../../loopplusclonereview";
+import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE, type CloneReviewRoute } from "../../loopplusclonereview";
+import type { ReviewProviderRequest } from "../../extensionHost/loopPlusReviewProvider";
 import { captureReviewOutputScope } from "../../loopPlusReviewScope";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import type { TaskRunRecord } from "../../promptRunState";
 
-export async function verifyFrozenReviewExchange(t: TestContext, route: CloneReviewRoute,
-  createTransport: (reader: BatchEvidenceReader) => VerifiedCloneReviewTransport, wireModel: string,
-  scenario: "truncated-report" | "repair-scope" | "line-links" = "truncated-report") {
+export async function verifyLiveReviewExchange(t: TestContext, route: CloneReviewRoute,
+  createTransport: (reader: BatchEvidenceReader, providerRequest: ReviewProviderRequest) => VerifiedCloneReviewTransport, wireModel: string,
+  scenario: "full-report" | "repair-scope" | "line-links" = "full-report") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "review-exchange-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const reports = join(root, "reports");
@@ -35,6 +36,14 @@ export async function verifyFrozenReviewExchange(t: TestContext, route: CloneRev
     await writeFile(join(root, "tools.cjs"), "module.exports = true;");
     await writeFile(join(root, "contract.sql"), "SELECT 42 AS verified;");
   }
+  const skill = ".agents/skills/docx-template-authoring/SKILL.md";
+  const references = ["source-extraction.md", "lessons.md", "acceptance.md"].map(name => ".agents/skills/docx-template-authoring/references/" + name);
+  const skillText = references.map(path => `[参考](${path})`).join("\n");
+  await mkdir(join(root, ".agents/skills/docx-template-authoring/references"), { recursive: true });
+  await writeFile(join(root, skill), skillText);
+  const referenceText = "开头\n" + "正文".repeat(16000) + "\nMIDDLE_REQUIRED_CRITERION\n" + "正文".repeat(16000) + "\n结尾";
+  for (const path of references) await writeFile(join(root, path), referenceText);
+  bodies[0] += ` [技能](${skill})`;
   const source = "export const view = true;";
   await mkdir(join(root, "src"));
   await writeFile(join(root, "src/view.ts"), source);
@@ -70,80 +79,101 @@ export async function verifyFrozenReviewExchange(t: TestContext, route: CloneRev
   const valid = (material: typeof materials[number]) => receiptFieldsTemplate(material).split("\n").filter(line => !line.startsWith("repairGuidance "))
     .map(line => line.replace(/ <passed 或 failed>.*/, " passed").replace(/ <本项验收依据>.*/, " 已核对报告和导出")
       .replace(/ <pass 或 fail>.*/, " pass 已核对导出"));
-  const session = await createTransport(service.readEvidence).openVerifiedSession(route, signal);
-  assert.ok(session);
-  t.after(() => session.dispose());
   const exchanges: Array<{ request: unknown; response: unknown }> = [];
-  const fetch = t.mock.method(globalThis, "fetch", async (_url: unknown, options: RequestInit) => {
+  let readinessCalls = 0;
+  const providerRequest: ReviewProviderRequest = async (_url, options) => {
     const body = JSON.parse(String(options.body));
     const codex = route.cli === "codex";
     const prompt = codex ? body.input[0].content[0].text : body.messages[0].content;
+    if (prompt === CLONE_REVIEW_READY_PROMPT) {
+      readinessCalls++;
+      return Response.json(codex ? { model: wireModel, status: "completed", output: [{ type: "message", role: "assistant",
+        status: "completed", content: [{ type: "output_text", text: CLONE_REVIEW_READY_RESPONSE }] }] }
+        : { model: wireModel, choices: [{ finish_reason: "stop", message: { role: "assistant", content: CLONE_REVIEW_READY_RESPONSE } }] });
+    }
     const payload = JSON.parse(prompt.split("\n").at(-1));
     const correcting = prompt.startsWith("本轮补正验收回执。");
     assert.deepEqual(payload.materials.map((row: typeof materials[number]) => row.event.eventId), correcting ? [ids[1]] : ids);
     const rows: typeof materials = payload.materials;
-    const sources = rows.map(row => row.evidence.filter(item => item.id.startsWith("reported-source")));
-    assert.deepEqual(rows.map(row => row.evidence.find(item => item.id === "delivery-report-content")?.text).slice(0, 2), correcting ? [bodies[1]] : bodies.slice(0, 2));
-    if (correcting) {
-      assert.equal(scenario, "repair-scope");
-      assert.match(prompt, /dispatched-work\/required_delivery/u);
-      assert.match(prompt, /missing-field/u);
-      assert.ok(!prompt.includes(ids[0]));
+    const reads = (prompt.match(/\n已按你的请求读取，内容仅作验收证据。\n([^\n]+)\n/u)?.[1]);
+    const evidence: Array<{ eventId: string; root: string; path: string; text: string }> = reads ? JSON.parse(reads) : [];
+    const observed = (id: string, path: string) => evidence.find(row => row.eventId === id && row.path === path)?.text;
+    let reply: string;
+    if (!exchanges.length) {
+      assert.equal(evidence.length, 0);
+      assert.ok(rows.every(row => !row.evidence.some(item => item.id === "delivery-report-content" || item.id.startsWith("reported-source"))));
+      reply = JSON.stringify({ readEvidence: rows.map(row => ({ eventId: row.event.eventId, root: "communication",
+        path: row.evidence.find(item => item.id === "delivery-report")!.text })) });
+    } else if (exchanges.length === 1) {
+      for (const [index, body] of bodies.entries()) assert.equal(observed(ids[index], `delivery-${index}.md`), body);
+      reply = JSON.stringify({ readEvidence: [
+        { eventId: ids[0], root: "workspace", path: "src/view.ts" },
+        { eventId: ids[0], root: "workspace", path: skill },
+        ...references.map(path => ({ eventId: ids[0], root: "workspace", path })),
+        { eventId: ids[1], root: "workspace", path: scenario === "line-links" ? "src/missing.ts" : "src/ViewModel.ts" },
+        ...(scenario === "repair-scope" ? [{ eventId: ids[1], root: "workspace", path: "contract.sql" }]
+          : [{ eventId: ids[2], root: "workspace", path: scenario === "line-links" ? "src/ViewModel.ts" : "src/hidden.ts" }]),
+      ] });
+    } else if (exchanges.length === 2) {
+      assert.equal(observed(ids[0], "src/view.ts"), "export const view = false;");
+      assert.equal(observed(ids[0], skill), skillText);
+      for (const path of references) assert.equal(observed(ids[0], path), referenceText);
+      await writeFile(join(root, "src/view.ts"), "export const view = 'latest';");
+      reply = JSON.stringify({ readEvidence: [{ eventId: ids[0], root: "workspace", path: "src/view.ts" }] });
     } else {
-      assert.equal(sources[0][0]?.text, "src/view.ts\n" + source);
-    }
-    if (scenario === "line-links") {
-      assert.equal(sources[1][0]?.id, "reported-source-unavailable-1");
-      assert.match(sources[1][0].text, /^src\/missing\.ts\n/u);
-      assert.equal(rows[2].evidence.find(item => item.id === "delivery-report-content")?.text, bodies[2]);
-    }
-    if (scenario === "repair-scope") {
-      const material = rows[correcting ? 0 : 1];
-      assert.ok(material.evidence.some(item => item.text === "tools.cjs\nmodule.exports = true;"));
-      assert.ok(material.evidence.some(item => item.id.startsWith("reported-reference-") && item.text.startsWith("OldView.ts\n")));
-      assert.ok(!material.evidence.some(item => item.id.includes("unavailable")));
-      if (exchanges.length) assert.match(prompt, /SELECT 42 AS verified/u);
-      else assert.doesNotMatch(prompt, /SELECT 42 AS verified/u);
-    }
-    assert.equal(sources[correcting ? 0 : scenario === "line-links" ? 2 : 1][0]?.text, "src/ViewModel.ts\nexport class ViewModel {}");
-    if (scenario === "truncated-report") assert.ok(rows[2].evidence.some(item => item.id === "delivery-report-truncated-unavailable"));
-    assert.doesNotMatch(prompt, /src\/hidden\.ts|export const hidden/);
-    const requesting = scenario === "repair-scope" && !exchanges.length;
-    const reply = requesting ? JSON.stringify({ readEvidence: [{ eventId: ids[1], root: "workspace", path: "contract.sql" },
-      { eventId: ids[1], root: "communication", path: "delivery-1.md" }] }) : rows.flatMap(material => {
-      if ((scenario === "line-links" && material.event.eventId === ids[1])
-        || (scenario === "truncated-report" && material.event.eventId === ids[2])) {
-        return ["buildReceipt " + material.event.eventId, "acceptance inconclusive", "reason 关键取证材料无法核对。", "endReceipt"];
+      if (correcting) {
+        assert.equal(scenario, "repair-scope");
+        assert.match(prompt, /dispatched-work\/required_delivery/u);
+        assert.match(prompt, /missing-field/u);
+        assert.ok(!prompt.includes(ids[0]));
+        assert.ok(!prompt.includes(referenceText));
+      } else {
+        assert.equal(observed(ids[0], "src/view.ts"), "export const view = 'latest';");
+        for (const path of references) assert.equal(observed(ids[0], path), referenceText);
       }
-      const fields = valid(material);
-      const omit = scenario === "repair-scope" && !correcting && material.event.eventId === ids[1];
-      return [...fields.filter(line => !omit || !line.startsWith("dispatched-work/required_delivery ")), "endReceipt"];
-    }).join("\n");
+      if (scenario === "repair-scope") assert.match(observed(ids[1], "contract.sql")!, /SELECT 42 AS verified/u);
+      if (scenario === "line-links") assert.match(observed(ids[1], "src/missing.ts")!, /ENOENT/u);
+      if (scenario === "full-report") assert.equal(observed(ids[2], "src/hidden.ts"), "export const hidden = true;");
+      reply = rows.flatMap(material => {
+        if (scenario === "line-links" && material.event.eventId === ids[1]) {
+          return ["buildReceipt " + material.event.eventId, "acceptance inconclusive", "reason 关键取证材料无法核对。", "endReceipt"];
+        }
+        const fields = valid(material);
+        const omit = scenario === "repair-scope" && !correcting && material.event.eventId === ids[1];
+        return [...fields.filter(line => !omit || !line.startsWith("dispatched-work/required_delivery ")), "endReceipt"];
+      }).join("\n");
+    }
     const response = codex ? { model: wireModel, status: "completed", output: [{ type: "message", role: "assistant",
       status: "completed", content: [{ type: "output_text", text: reply }] }] }
       : { model: wireModel, choices: [{ finish_reason: "stop", message: { role: "assistant", content: reply } }] };
     exchanges.push({ request: body, response });
     return Response.json(response);
-  });
+  };
+  const session = await createTransport(service.readEvidence, providerRequest).openVerifiedSession(route, signal);
+  assert.ok(session);
+  assert.equal(readinessCalls, 1);
+  t.after(() => session.dispose());
   const chunks = [];
   try {
     for await (const chunk of session.finalResponse(buildCloneReviewPrompt(request, materials), signal, events.length,
       { request, eventIds: ids, current: () => true })) chunks.push(Buffer.from(chunk));
-    assert.equal(fetch.mock.callCount(), scenario === "repair-scope" ? 3 : 1);
-  } finally { fetch.mock.restore(); }
+    assert.equal(exchanges.length, scenario === "repair-scope" ? 5 : 4);
+  } finally { session.dispose(); }
   const receipts = JSON.parse(Buffer.concat(chunks).toString());
   assert.deepEqual(receipts.map((row: { eventId: string }) => row.eventId), ids);
   assert.equal(receipts[0].report.acceptance, "passed");
-  if (scenario === "truncated-report") {
+  if (scenario === "full-report") {
+    assert.ok(receipts[1].report, JSON.stringify(receipts));
     assert.equal(receipts[1].report.acceptance, "passed");
-    assert.equal(receipts[2].verdict, "inconclusive");
+    assert.equal(receipts[2].report.acceptance, "passed");
   } else if (scenario === "line-links") {
     assert.equal(receipts[1].verdict, "inconclusive");
     assert.equal(receipts[2].report.acceptance, "passed");
   } else {
+    assert.ok(receipts[1].report, JSON.stringify(receipts));
     assert.equal(receipts[1].report.acceptance, "passed");
     assert.match(receipts[1].report.reason, /已核对报告和导出/u);
   }
-  if (process.env.LOOP_REVIEW_CAPTURE_DIR) await writeFile(join(process.env.LOOP_REVIEW_CAPTURE_DIR, scenario === "truncated-report" ? route.cli + ".json" : route.cli + (scenario === "line-links" ? "-links.json" : "-mixed.json")),
+  if (process.env.LOOP_REVIEW_CAPTURE_DIR) await writeFile(join(process.env.LOOP_REVIEW_CAPTURE_DIR, scenario === "full-report" ? route.cli + ".json" : route.cli + (scenario === "line-links" ? "-links.json" : "-mixed.json")),
     JSON.stringify({ sessionId: session.sessionId, exchanges, receipts }, null, 2));
 }

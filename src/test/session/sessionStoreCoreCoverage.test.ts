@@ -20,6 +20,7 @@ import {
   isSessionStoreEmpty,
   readMessageFile,
   readSessionFile,
+  readSessionFileResult,
   sanitizeMessages,
   writeMessageFile,
   writeSessionFile,
@@ -95,6 +96,26 @@ test("task summary metadata survives disk reload and legacy records remain absen
     const restored = ensureSessionStore(readSessionFile("workspace", paths) ?? undefined, options);
     assert.equal(restored.codex.sessions[0].taskSummary, "修复 会话恢复");
     assert.equal(restored.codex.sessions[1].taskSummary, undefined);
+  } finally { removeTemporaryPaths(paths); }
+});
+
+test("session index reads distinguish missing, valid, corrupt, unreadable, and invalid data", () => {
+  const paths = createTemporaryPaths();
+  const options = { ...paths, logError: () => undefined };
+  try {
+    assert.equal(readSessionFileResult("workspace", options).status, "missing");
+    writeSessionFile(createStore(), "workspace", options);
+    assert.equal(readSessionFileResult("workspace", options).status, "valid");
+
+    const filePath = getSessionFilePath("workspace", paths);
+    fs.writeFileSync(filePath, "{ truncated", "utf8");
+    assert.equal(readSessionFileResult("workspace", options).status, "corrupt");
+    fs.writeFileSync(filePath, JSON.stringify({ codex: { currentId: null, sessions: [null] } }), "utf8");
+    assert.equal(readSessionFileResult("workspace", options).status, "invalid");
+
+    fs.rmSync(filePath);
+    fs.mkdirSync(filePath);
+    assert.equal(readSessionFileResult("workspace", options).status, "unreadable");
   } finally { removeTemporaryPaths(paths); }
 });
 

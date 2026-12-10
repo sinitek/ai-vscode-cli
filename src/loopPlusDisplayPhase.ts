@@ -205,7 +205,7 @@ function createSubtaskStatusIndex(projection: LoopPlusPanelProjection): LoopPlus
         const pending = pendingBySubtask.get(subtaskId);
         const attempts = attemptsBySubtask.get(subtaskId) ?? [];
         const latest = attempts.at(-1);
-        if (running) status = running.waitingForStorage ? "pending" : running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
+        if (running) status = (running.waitingForStorage || running.waitingForTab) ? "pending" : running.interrupted ? "waiting_continuation" : running.repairing ? "repairing" : "running";
         else if (pending) status = pending.repairing ? "waiting_repair" : "pending";
         else if (latest?.splitInto?.length) status = "split";
         else if (latest?.repairDiscarded) status = "closed";
@@ -253,7 +253,7 @@ function loopPlusActivityCopy(projection: LoopPlusPanelProjection, task: LoopPlu
     awaitingContinuation: waiting && projection.running.some((item) => item.interrupted === true),
     pauseReason,
     ...(projection.parallelReviewPhase ? { parallelReviewPhase: projection.parallelReviewPhase } : {}),
-    thinkingRunning: projection.activity === "completed" ? [] : projection.running.filter((item) => item.interrupted !== true),
+    thinkingRunning: projection.activity === "completed" ? [] : projection.running.filter((item) => item.interrupted !== true && !item.waitingForTab),
     thinkingMainFallback: projection.parallelReviewPhase === "running" ? "waiting" : projection.activity,
   };
 }

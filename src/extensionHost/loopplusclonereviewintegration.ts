@@ -37,6 +37,7 @@ export type LoopPlusCloneReviewBatchResult<TBatch> =
 type ReportReason = (reason: ReviewDiagnosticReason) => void;
 
 type IntegrationOptions = Readonly<{
+  acquireSlot?: ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["acquireSlot"];
   diagnostics?: CloneReviewDiagnostics;
   onFallback?: (reason: ReviewDiagnosticReason) => void;
   onReviewerStarted?: ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["onReviewerStarted"];
@@ -89,7 +90,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
 
   function current(owner: CloneReviewOwner, report?: ReportReason) {
     try {
-      if (inputs.readEnabled() !== true || !supportsLoopPlusCloneReview(owner.target.cli)) return undefined;
+      if ((!owner.reviewEnabledAtTrigger && inputs.readEnabled() !== true) || !supportsLoopPlusCloneReview(owner.target.cli)) return undefined;
       return effective(owner, report);
     } catch {
       return undefined;
@@ -134,7 +135,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
     awaitRouteVerification: inputs.awaitRouteVerification,
     refreshRoute: async (owner: CloneReviewOwner, reportDiagnostic, signal, onVerified) => {
       try {
-        return inputs.readEnabled() === true && supportsLoopPlusCloneReview(owner.target.cli)
+        return (owner.reviewEnabledAtTrigger || inputs.readEnabled() === true) && supportsLoopPlusCloneReview(owner.target.cli)
           && (!inputs.refreshRoute || await inputs.refreshRoute(owner, reportDiagnostic, signal, onVerified) === true);
       } catch {
         return false;
@@ -144,7 +145,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
     diagnosticSink: inputs.diagnosticSink,
     readGate(owner, report) {
       try {
-        if (inputs.readEnabled() !== true) return { enabled: false };
+        if (!owner.reviewEnabledAtTrigger && inputs.readEnabled() !== true) return { enabled: false };
         if (!supportsLoopPlusCloneReview(owner.target.cli)) return { enabled: true, unavailable: "unverified-cli" };
         const evidence = effective(owner, report);
         if (evidence) return { enabled: true, currentRoute: evidence.currentRoute, verified: evidence.verified };
@@ -153,7 +154,7 @@ export function bindLoopPlusCloneReviewRuntime(inputs: LoopPlusCloneReviewRuntim
     },
     transport: {
       async openVerifiedSession(route, signal, owner, reportDiagnostic, verifyForkBinding) {
-        if (inputs.readEnabled() !== true) { reportDiagnostic?.("disabled"); return undefined; }
+        if (!owner.reviewEnabledAtTrigger && inputs.readEnabled() !== true) { reportDiagnostic?.("disabled"); return undefined; }
         if (!supportsLoopPlusCloneReview(owner.target.cli)) { reportDiagnostic?.("unverified-cli"); return undefined; }
         if (signal.aborted) return undefined;
         // The Codex transport verifies the live main binding immediately before each native fork.
@@ -195,6 +196,7 @@ export class LoopPlusCloneReviewIntegration {
     this.runner = new LoopPlusCloneReviewRunner({
       transport: options.transport, diagnostics: options.diagnostics, timeoutMs: options.timeoutMs, isCurrent: (request) => this.isCurrent(request),
       onReviewerStarted: options.onReviewerStarted, onSlotFallback: options.onSlotFallback, beforeSend: options.beforeSend,
+      acquireSlot: options.acquireSlot,
     });
   }
 

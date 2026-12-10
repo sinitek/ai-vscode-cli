@@ -1785,6 +1785,12 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }, AUTO_REFRESH_INTERVAL_MS);
 	      }
 
+	      document.addEventListener("change", (event) => {
+            const control = event.target;
+            if (!(control instanceof HTMLInputElement) || !control.matches("[data-parallel-review-toggle]")) return;
+            vscode.postMessage({ type: "loopGroupChatChat:setParallelReviewEnabled", value: control.checked });
+          });
+
 	      document.addEventListener("click", (event) => {
             if (handleChatImageClick(event)) {
               return;
@@ -1914,6 +1920,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
+            if (message.type === "loopGroupChatChat:parallelReviewEnabledSettled") {
+              const control = document.querySelector("[data-parallel-review-toggle]");
+              if (control && message.taskId === document.body.dataset.taskId && typeof message.value === "boolean") control.checked = message.value;
+              return;
+            }
             if (message.type === "loopGroupChatChat:dispatchLimitSettled") {
               window.loopGroupChatDispatchLimitController.settle(message);
               return;
@@ -2291,7 +2302,7 @@ function renderLoopPlusPanels(
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
     ${renderLoopPlusStatusSummary(state, strings)}
     ${projection.parallelReviewProgress ? renderParallelReviewProgress(projection.parallelReviewProgress) : ""}
-    ${projection.parallelReviewSupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewSupported)}</div>` : ""}
+    <label class="loop-plus-review-toggle" title="全局设置，从下次触发验收时生效"><span>并行验收</span><input type="checkbox" role="switch" data-parallel-review-toggle aria-label="并行验收" ${projection.parallelReviewEnabled !== false ? "checked" : ""} /></label>
     ${projection.parallelReviewUnsupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewUnsupported)}</div>` : ""}
   </section>`;
 }
@@ -2318,6 +2329,11 @@ function renderParallelReviewProgress(progress: NonNullable<Extract<LoopPlusPane
     "receipt-evidence": "冻结证据不足", "receipt-count": "缺少唯一的事件回执", "receipt-identity": "回执与冻结事件不符",
   };
   const lines = progress.slots ? [`${progress.deliveries} 项交付，${progress.started}/${progress.slots} 个验收会话已启动`] : [];
+  if (progress.batches && progress.batches > 1) {
+    lines.push(`${progress.batches} 批在途，共享 3 个验收席位，${progress.activeSlots ?? 0} 个使用中`);
+    if (progress.waitingSlots) lines.push(`${progress.waitingSlots} 个验收会话等待空闲席位`);
+    if (progress.waitingForCommit) lines.push("后批报告已保存，等待前批提交");
+  }
   for (const slot of progress.fallback) {
     lines.push(`${slot.eventIds.length} 项转主审（${reasons[slot.reason] ?? "并行验收未完成"}，${slot.reason}）`);
   }
@@ -2467,6 +2483,8 @@ type ParticipantStatusPresentation = {
 
 const participantStatusPresentations = {
   running: { label: (_context) => _context.strings.loopPlusStatusRunning, className: "member-status-running", rosterGroup: "active" },
+  awaiting_patrol: { label: "等待巡检", className: "member-status-pending", rosterGroup: "active" },
+  reporting: { label: "汇报中", className: "member-status-pending", rosterGroup: "active" },
   repairing: { label: "修复中", className: "member-status-repairing", rosterGroup: "active" },
   waiting_repair: { label: "等待返修", className: "member-status-pending", rosterGroup: "active" },
   waiting_split: { label: "等待拆分", className: "member-status-pending", rosterGroup: "active" },
@@ -2596,7 +2614,7 @@ function renderRosterPanel(
     const opensConversation = participant.role === "subtask" && (participant.status === "running"
       || (participant.status === "repairing" && activeRepairIds.has(participant.id)));
     const blockingLabels = participant.role === "subtask"
-      ? blockingLabelsBySubtask.get(participant.id)
+      ? participant.blockingDependencyLabels ?? blockingLabelsBySubtask.get(participant.id)
       : undefined;
     const dependencyStatus = blockingLabels?.length ? ` 依赖[${escapeHtml(blockingLabels.join("、"))}]` : "";
     const opensMainConversation = participant.role === "main";

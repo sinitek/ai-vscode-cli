@@ -13,7 +13,7 @@ import { cloneReviewDefinitions, receiptValidationReasons, CLONE_REVIEW_EVENT_MA
 const stages = ["admission", "freeze", "binding", "permit", "transport", "start", "receipt", "late", "main", "panel"] as const;
 const transportSteps = ["verify-executable", "prepare-scratch", "listen-relay", "launch-process", "initialize", "thread-seed-start", "thread-seed-validate",
   "thread-seed-turn", "thread-seed-history", "thread-fork-binding-check", "thread-fork", "thread-fork-validate",
-  "review-turn-start", "review-turn-response"] as const;
+  "ready-turn-start", "ready-turn-response", "review-turn-start", "review-turn-response"] as const;
 export type TransportStep = typeof transportSteps[number];
 const reasons = ["eligible", "frozen", "opening", "verified", "reports-read", "expired-before-start", "disabled", "unverified-cli",
   "unverified-route", "missing-snapshot", "material-missing", "binding-expired", "binding-refresh-failed",

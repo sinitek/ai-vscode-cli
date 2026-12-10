@@ -1,7 +1,11 @@
 import * as assert from "node:assert/strict";
 import { test } from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import { setImmediate } from "node:timers/promises";
 import { CLONE_REVIEW_OUTPUT_MAX_BYTES } from "../../loopplusclonereview";
-import { grokResponseText, responseText } from "../../extensionHost/loopPlusReviewProvider";
+import { grokResponseText, requestReviewProvider, responseText, type ReviewProviderRequest } from "../../extensionHost/loopPlusReviewProvider";
 import type { GrokReviewProvider } from "../../interactive/grokReviewProvider";
 import type { ProviderResponseDiagnostic } from "../../loopPlusReviewProviderReasons";
 import { isReviewRequestId } from "../../loopPlusReviewProviderReasons";
@@ -9,6 +13,7 @@ import { isReviewRequestId } from "../../loopPlusReviewProviderReasons";
 const binding = { model: "requested-model", apiKey: "PRIVATE_SENTINEL_API_KEY", responseUrl: "https://fixture.invalid/v1/responses" };
 const prompt = "PRIVATE_SENTINEL_PROMPT";
 const signal = new AbortController().signal;
+const mockProviderRequest: ReviewProviderRequest = (url, init) => globalThis.fetch(url, { ...init, redirect: "error" } as RequestInit);
 
 function response(output: unknown[] = [{ type: "message", role: "assistant", status: "completed",
   content: [{ type: "output_text", text: "review result" }] }]) {
@@ -55,7 +60,7 @@ test("classifies each Responses envelope and message validation failure", async 
     body = item.value;
     const diagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
     await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-      (reason, detail) => diagnostics.push({ reason, detail })), new RegExp(item.reason));
+      (reason, detail) => diagnostics.push({ reason, detail }), 1, mockProviderRequest), new RegExp(item.reason));
     assert.equal(diagnostics.length, 1, item.label);
     assert.equal(diagnostics[0].reason, item.reason, item.label);
     assert.equal(diagnostics[0].detail.field, item.field, item.label);
@@ -80,7 +85,7 @@ test("reports provider status, model, service tier, JSON and UTF-8 failures with
     result = item.response;
     const diagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
     await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-      (reason, detail) => diagnostics.push({ reason, detail })));
+      (reason, detail) => diagnostics.push({ reason, detail }), 1, mockProviderRequest));
     assert.equal(diagnostics[0].reason, item.reason);
     assert.equal(diagnostics[0].detail.field, item.field);
     assert.equal(JSON.stringify(diagnostics).includes("PRIVATE_SENTINEL"), false);
@@ -90,7 +95,7 @@ test("reports provider status, model, service tier, JSON and UTF-8 failures with
     message: "PRIVATE_SENTINEL_ERROR_BODY" } }, { status: 400 });
   const upstreamDiagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-    (reason, detail) => upstreamDiagnostics.push({ reason, detail })));
+    (reason, detail) => upstreamDiagnostics.push({ reason, detail }), 1, mockProviderRequest));
   assert.equal(upstreamDiagnostics[0].reason, "provider-model-unavailable");
   assert.equal(upstreamDiagnostics[0].detail.providerErrorCode, "model_not_found");
   assert.equal(upstreamDiagnostics[0].detail.providerErrorParam, "model");
@@ -101,13 +106,13 @@ test("reports provider status, model, service tier, JSON and UTF-8 failures with
   result = Response.json({ ...response(), model: "different-model" });
   const modelDiagnostics: ProviderResponseDiagnostic[] = [];
   await assert.rejects(responseText({ ...binding, responseModel: "expected-model" }, prompt, "low", signal,
-    undefined, (_reason, detail) => modelDiagnostics.push(detail)), /provider-model-mismatch/u);
+    undefined, (_reason, detail) => modelDiagnostics.push(detail), 1, mockProviderRequest), /provider-model-mismatch/u);
   assert.equal(modelDiagnostics[0].modelMatched, false);
 
   result = Response.json({ ...response(), service_tier: "default" });
   const tierDiagnostics: ProviderResponseDiagnostic[] = [];
   await assert.rejects(responseText({ ...binding, serviceTier: "priority" }, prompt, "low", signal,
-    undefined, (_reason, detail) => tierDiagnostics.push(detail)), /provider-tier-mismatch/u);
+    undefined, (_reason, detail) => tierDiagnostics.push(detail), 1, mockProviderRequest), /provider-tier-mismatch/u);
   assert.equal(tierDiagnostics[0].serviceTierMatched, false);
 });
 
@@ -119,7 +124,7 @@ test("records ordinary exception type while excluding its message", async t => {
   t.mock.method(globalThis, "fetch", async () => { throw failure; });
   const diagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-    (reason, detail) => diagnostics.push({ reason, detail })));
+    (reason, detail) => diagnostics.push({ reason, detail }), 1, mockProviderRequest));
 
   assert.equal(diagnostics[0].reason, "provider-network-failed");
   assert.equal(diagnostics[0].detail.errorType, "Error");
@@ -148,7 +153,7 @@ test("classifies Responses SSE completion, interruption, invalid frames and outp
     streamBody = item.body;
     const diagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
     await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-      (reason, detail) => diagnostics.push({ reason, detail })), new RegExp(item.reason));
+      (reason, detail) => diagnostics.push({ reason, detail }), 1, mockProviderRequest), new RegExp(item.reason));
     assert.equal(diagnostics[0].reason, item.reason);
     assert.equal(diagnostics[0].detail.field, item.field);
   }
@@ -157,7 +162,7 @@ test("classifies Responses SSE completion, interruption, invalid frames and outp
   streamBody = Uint8Array.from([0xff]);
   const utf8Diagnostics: string[] = [];
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-    reason => utf8Diagnostics.push(reason)), /provider-utf8-invalid/u);
+    reason => utf8Diagnostics.push(reason), 1, mockProviderRequest), /provider-utf8-invalid/u);
   assert.deepEqual(utf8Diagnostics, ["provider-utf8-invalid"]);
 
   stream = false;
@@ -166,7 +171,7 @@ test("classifies Responses SSE completion, interruption, invalid frames and outp
     content: [{ type: "output_text", text }] }]));
   const oversizedDiagnostics: ProviderResponseDiagnostic[] = [];
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-    (_reason, detail) => oversizedDiagnostics.push(detail)), /provider-text-limit/u);
+    (_reason, detail) => oversizedDiagnostics.push(detail), 1, mockProviderRequest), /provider-text-limit/u);
   assert.equal(oversizedDiagnostics[0].textBytes, CLONE_REVIEW_OUTPUT_MAX_BYTES + 1);
 });
 
@@ -195,7 +200,7 @@ test("preserves the upstream cause across JSON errors, flat and nested SSE error
       : Response.json(item.json);
     const records: ProviderResponseDiagnostic[] = [];
     await assert.rejects(responseText({ ...binding, responseModel: "expected-model" }, prompt, "low", signal, undefined,
-      (_reason, detail) => records.push(detail)), { message: item.reason });
+      (_reason, detail) => records.push(detail), 1, mockProviderRequest), { message: item.reason });
     assert.equal(records.length, 1);
     const [detail] = records;
     assert.equal(detail.status, 200);
@@ -221,7 +226,7 @@ test("records provider request correlation and classified message evidence witho
   });
   const diagnostics: ProviderResponseDiagnostic[] = [];
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined,
-    (_reason, detail) => diagnostics.push(detail)));
+    (_reason, detail) => diagnostics.push(detail), 1, mockProviderRequest));
   assert.ok(isReviewRequestId(requestHeaders?.get("x-client-request-id")));
   assert.equal(diagnostics.length, 1);
   assert.equal(diagnostics[0].clientRequestId, requestHeaders!.get("x-client-request-id"));
@@ -242,7 +247,7 @@ test("keeps the HTTP status when reading or cancelling the error body stalls", {
   await assert.rejects(responseText(binding, prompt, "low", signal, undefined, (reason, detail) => {
     assert.equal(reason, "provider-server-error");
     records.push(detail);
-  }));
+  }, 1, mockProviderRequest));
   assert.equal(records[0]?.status, 503);
   assert.equal(records[0]?.errorBodyState, "timeout");
 });
@@ -270,9 +275,69 @@ test("classifies Grok chat-completions and Messages rejection shapes", async t =
     result = item.value;
     const diagnostics: Array<{ reason: string; detail: ProviderResponseDiagnostic }> = [];
     await assert.rejects(grokResponseText(provider(item.backend), "observed", prompt, "low", signal,
-      (reason, detail) => diagnostics.push({ reason, detail })), new RegExp(item.reason));
+      (reason, detail) => diagnostics.push({ reason, detail }), 1, mockProviderRequest), new RegExp(item.reason));
     assert.equal(diagnostics[0].reason, item.reason);
     assert.equal(diagnostics[0].detail.protocol, item.backend === "messages" ? "messages" : "chat-completions");
     assert.equal(diagnostics[0].detail.field, item.field);
   }
+});
+
+for (const phase of ["headers", "body"] as const) {
+  test(`provider ${phase} wait stays open until the review signal cancels it`, { timeout: 5000 }, async t => {
+    Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+    const controller = new AbortController();
+    let received!: () => void;
+    let disconnected!: () => void;
+    const arrived = new Promise<void>(resolve => { received = resolve; });
+    const closed = new Promise<void>(resolve => { disconnected = resolve; });
+    const server = createServer((req, res) => {
+      assert.equal(req.headers["accept-encoding"], "identity");
+      req.resume();
+      res.once("close", disconnected);
+      if (phase === "body") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.write("partial");
+      }
+      received();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => { controller.abort(); server.closeAllConnections(); server.close(); });
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/review`;
+    let settled = false;
+    const pending = requestReviewProvider(url, { method: "POST", headers: {}, body: "fixture", signal: controller.signal })
+      .then(response => response.text()).finally(() => { settled = true; });
+    const rejection = assert.rejects(pending);
+    await arrived;
+    t.mock.timers.tick(6 * 60_000);
+    await setImmediate();
+    assert.equal(settled, false);
+    controller.abort("review-deadline");
+    await rejection;
+    await closed;
+  });
+}
+
+test("provider HTTP request preserves UTF-8 bodies and rejects redirects without forwarding credentials", { timeout: 5000 }, async t => {
+  let forwarded = false;
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.url === "/redirect") {
+      res.writeHead(302, { location: "/unexpected" }).end();
+      return;
+    }
+    if (req.url === "/unexpected") forwarded = true;
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(response([{ type: "message", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: "已就绪" }] }])));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  assert.equal(await responseText({ ...binding, responseUrl: url + "/review" }, prompt, "low", signal), "已就绪");
+  const reasons: string[] = [];
+  await assert.rejects(responseText({ ...binding, responseUrl: url + "/redirect" }, prompt, "low", signal, undefined,
+    reason => reasons.push(reason)));
+  assert.deepEqual(reasons, ["provider-request-failed"]);
+  assert.equal(forwarded, false);
 });

@@ -30,7 +30,8 @@ for (const protocol of ["responses", "responses-sse"] as const) {
     });
     let providerCall = 0;
     const read = () => responseText(binding, "fixture", "low", new AbortController().signal, undefined,
-      (reason, detail) => diagnostics.record("transport", reason, 1, 1, 1, undefined, { ...detail, providerCall: ++providerCall }));
+      (reason, detail) => diagnostics.record("transport", reason, 1, 1, 1, undefined, { ...detail, providerCall: ++providerCall }), 1,
+      (url, init) => globalThis.fetch(url, { ...init, redirect: "error" }));
     for (output of [[message()], [message(null)], [final], [reasoning, progress, final],
       [message(null, privateText), final], [progress, message(undefined, privateText), reasoning, final],
       [progress, reasoning, progress, { ...final, content: [{ type: "output_text", text: "re" }, { type: "output_text", text: "view" }] }]]) {

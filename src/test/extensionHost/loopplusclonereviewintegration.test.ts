@@ -146,7 +146,7 @@ test("route drift, missing proof or snapshot, and invalid or expired attempt ref
 });
 
 for (const failure of ["cancel", "timeout", "attempt replaced"] as const) {
-  test(`${failure} discards partial evidence and ignores a subsequently arriving receipt`, async () => {
+  test(`${failure} rejects the affected evidence and ignores a subsequently arriving receipt`, async () => {
     const reply = deferred();
     const started = deferred();
     const controller = new AbortController();
@@ -166,11 +166,17 @@ for (const failure of ["cancel", "timeout", "attempt replaced"] as const) {
       reply.resolve();
     }
     const result = await pending;
-    assert.deepEqual(result, { kind: "main", batch: input.batch });
+    if (failure === "timeout") {
+      assert.equal(result.kind, "evidence");
+      assert.deepEqual(result.evidence.map(row => row.eventId), ["later-id"]);
+    } else assert.deepEqual(result, { kind: "main", batch: input.batch });
     assert.equal(state.disposed, 2);
     reply.resolve();
     await setImmediate();
-    assert.deepEqual(result, { kind: "main", batch: input.batch });
+    if (failure === "timeout") {
+      assert.equal(result.kind, "evidence");
+      assert.deepEqual(result.evidence.map(row => row.eventId), ["later-id"]);
+    } else assert.deepEqual(result, { kind: "main", batch: input.batch });
   });
 }
 

@@ -6,6 +6,8 @@ import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
 import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
 import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview/loopGroupChatPanelTypes";
 
+import { matchesRunningSubtaskTab, type RunningSubtaskTab } from "./loopSubtaskActivity";
+
 export type LoopGroupChatPanelStateBuilderDeps = {
   collectRunningLoopTaskIds: () => ReadonlySet<string>;
   readTextFileIfNonEmpty: (filePath: string) => string | null;
@@ -17,10 +19,13 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   getActiveReviewEventIds?: (taskId: string) => readonly string[];
   parallelReviewProgress?: import("./loopplusclonereview").CloneReviewProgress;
   parallelReviewPhase?: import("./loopplusclonereview").CloneReviewPhase;
+  parallelReviewEnabled?: boolean;
   parallelReviewSupported?: boolean;
   parallelReviewUnsupported?: boolean;
   mainModelRunning?: boolean;
   localExecutionInactive?: boolean;
+  runningSubtaskTabs?: readonly RunningSubtaskTab[];
+  classicLaunchDependencies?: ReadonlyMap<string, string[]>;
   readOnlyTranscript?: boolean;
   taskStatusLabel?: string;
   buildLoopCompletedConclusionAndSummaryMarkdown: (task: LoopTaskRecord) => string;
@@ -44,9 +49,11 @@ export function buildLoopGroupChatPanelStateWithDeps(
     deps.parallelReviewPhase,
     deps.activeSplitEventId,
     deps.waitingSplitEventIds,
+    deps.runningSubtaskTabs,
   );
   if (loopPlus?.ok) {
     if (loopPlus.parallelReviewPhase && deps.parallelReviewProgress) loopPlus.parallelReviewProgress = deps.parallelReviewProgress;
+    loopPlus.parallelReviewEnabled = deps.parallelReviewEnabled !== false;
     if (deps.parallelReviewSupported) loopPlus.parallelReviewSupported = true;
     if (deps.parallelReviewUnsupported) loopPlus.parallelReviewUnsupported = true;
   }
@@ -218,13 +225,21 @@ function buildLoopMainSubChatPanelRound(
   const classicSubtaskStatus = (subtask: LoopTaskRecord["subTasks"][number]): string => {
     const interrupted = (subtask.status === "running" && deps.localExecutionInactive)
       || (subtask.status === "blocked" && activeSubtaskIds.includes(subtask.id));
-    return interrupted ? "waiting_continuation" : subtask.status;
+    if (interrupted) return "waiting_continuation";
+    if (deps.runningSubtaskTabs && (subtask.status === "running" || subtask.status === "pending")) {
+      if (matchesRunningSubtaskTab(deps.runningSubtaskTabs, subtask.id, subtask.classicAttemptId)) return "running";
+      if (subtask.classicAttemptPhase === "finishing") return "reporting";
+      return subtask.classicAttemptPhase === "running" ? "awaiting_patrol" : "pending";
+    }
+    return subtask.status;
   };
+  const memberTitles = new Map(task.subTasks.map((member, index) => [member.id, getLoopSubtaskDisplayTitle(index, member)]));
   const subtaskParticipants = task.subTasks.map((subtask, index) => ({
     id: subtask.id,
     title: getLoopSubtaskDisplayTitle(index, subtask),
     role: "subtask",
     status: classicSubtaskStatus(subtask),
+    blockingDependencyLabels: deps.classicLaunchDependencies?.get(subtask.id)?.map(id => memberTitles.get(id) ?? id),
     sessionId: null,
     summary: subtask.summary,
     updatedAt: subtask.updatedAt,
@@ -255,6 +270,7 @@ function buildLoopMainSubChatActiveSpeaker(
   const activeSubtask = task.subTasks.find((subtask) => (
     activeSubtaskIds.includes(subtask.id)
     && subtask.status === "running"
+    && (!deps.runningSubtaskTabs || matchesRunningSubtaskTab(deps.runningSubtaskTabs, subtask.id, subtask.classicAttemptId))
   ));
   if (activeSubtask) {
     const index = task.subTasks.findIndex((subtask) => subtask.id === activeSubtask.id);

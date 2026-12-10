@@ -1,5 +1,4 @@
 import assert = require("node:assert/strict");
-import crypto = require("node:crypto");
 import fs = require("node:fs/promises");
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +11,7 @@ import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopP
 import type { LoopTaskRecord } from "../../loopTaskStore";
 
 for (const change of ["edit", "delete", "description", "policy", "revoke", "attempt", "cancel"] as const) {
-  test("issued permit and report-only frozen evidence through receipt: " + change, async t => {
+  test("event binding and live evidence through receipt: " + change, async t => {
     const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "review-service-")));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const file = join(root, "proof.ts");
@@ -46,9 +45,9 @@ for (const change of ["edit", "delete", "description", "policy", "revoke", "atte
     const frozen = approved()!;
     const request = { ...input, snapshot: frozen.snapshot };
     const material = request.snapshot.materials[0];
-    const first = material.evidence.find(item => item.id === "reported-source-1")!.text;
-    assert.equal(first, "proof.ts\nfirst observation");
-    assert.match(await service.readEvidence(request, event.eventId, { root: "workspace", path: "../outside.ts" }), /不可读取/u);
+    const first = await service.readEvidence(request, event.eventId, { root: "workspace", path: "proof.ts" });
+    assert.equal(first, "first observation");
+    assert.match(await service.readEvidence(request, event.eventId, { root: "workspace", path: "../missing-outside.ts" }), /ENOENT/u);
     const assigned = { request, eventIds: [event.eventId], current: () => {
       const live = service.readApprovedMaterial(input, owner, task, root);
       return request.parentTaskId === owner.taskId && request.route === route
@@ -66,29 +65,13 @@ for (const change of ["edit", "delete", "description", "policy", "revoke", "atte
       if (change === "revoke") service.revoke(task.id);
       if (change === "cancel") controller.abort();
       if (change === "attempt") task.loopPlus = { ...state, currentReview: { ...state.currentReview!, attemptId: "later" } };
-      for (const method of ["open", "realpath", "readFile", "stat", "lstat"] as const) {
-        const spy = t.mock.method(fs, method);
-        t.after(() => assert.equal(spy.mock.callCount(), 0, method));
-      }
-      let evidenceHashUpdates = 0;
-      const createHash = crypto.createHash;
-      t.mock.method(crypto, "createHash", ((...args: Parameters<typeof createHash>) => {
-        const hash = createHash(...args);
-        const update = hash.update.bind(hash);
-        hash.update = ((data: unknown) => {
-          if (typeof data === "string" ? data.includes("first observation") : Buffer.from(data as Uint8Array).includes(Buffer.from("first observation"))) {
-            evidenceHashUpdates++;
-          }
-          return update(data as never);
-        }) as typeof hash.update;
-        return hash;
-      }) as typeof createHash);
-      t.after(() => assert.equal(evidenceHashUpdates, 0, "receipt phase must not hash the first-read file content"));
       const valid = change === "edit" || change === "delete" || change === "description";
       assert.equal(await observe(), valid);
       if (valid) {
         assert.equal(approved(), frozen);
-        assert.equal(await service.readEvidence(request, event.eventId, { root: "workspace", path: "proof.ts" }), prompt.split("\n")[1]);
+        const current = await service.readEvidence(request, event.eventId, { root: "workspace", path: "proof.ts" });
+        if (change === "delete") assert.match(current, /ENOENT/u);
+        else assert.equal(current, change === "edit" ? "replacement" : "first observation");
       }
       return receiptFieldsTemplate(material).replace(/<passed 或 failed>/g, "passed").replace(/<pass 或 fail>/g, "pass")
         .replace(/<[^>]+>/g, "first observation").replace(/^repairGuidance .*$/gm, "endReceipt");

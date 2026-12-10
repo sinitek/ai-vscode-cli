@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { CLI_LIST } from "../../cli/types";
 import { CloneReviewDiagnostics, type ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
-import { CLONE_REVIEW_OUTPUT_MAX_BYTES, type CloneReviewRequest, type CloneReviewRoute } from "../../loopplusclonereview";
+import { CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_READY_TIMEOUT_MS, CLONE_REVIEW_TIME_MAX_MS,
+  type CloneReviewRequest, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
   LoopPlusCloneReviewRunner, type CloneReviewResult, type CloneReviewTabRun, type VerifiedCloneReviewSession,
 } from "../../extensionHost/loopplusclonereviewrunner";
@@ -280,7 +281,7 @@ test("ignores late responses after cancellation and closes a session that opens 
 
   let releaseOpen = () => {};
   const opening = new Promise<void>((resolve) => { releaseOpen = resolve; });
-  const timedRunner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, timeoutMs: 15, diagnostics: new CloneReviewDiagnostics(collect),
+  const timedRunner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, startupTimeoutMs: 15, diagnostics: new CloneReviewDiagnostics(collect),
     transport: { async openVerifiedSession(route) { await opening; return session(route, "late", { dispose() { disposed++; } }); } },
   });
   assert.equal(findings(await timedRunner.run(input()))[0].reason, "timeout");
@@ -509,4 +510,120 @@ test("cannot adopt expired or superseded runs, and duplicate admission invalidat
   const pending = duplicateRunner.run(request);
   assert.deepEqual(await duplicateRunner.run(request), { kind: "fallback", reason: "duplicate" });
   assert.equal(findings(await pending)[0].reason, "duplicate");
+});
+
+test("requires readiness within five minutes before transferring any review material", async t => {
+  Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+  let release!: () => void;
+  const opening = new Promise<void>(resolve => { release = resolve; });
+  let startupSignal!: AbortSignal;
+  let prompted = false;
+  let disposed = false;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, transport: {
+    async openVerifiedSession(route, signal) {
+      startupSignal = signal;
+      await opening;
+      return session(route, "late", { dispose() { disposed = true; }, async *finalResponse() { prompted = true; } });
+    },
+  } });
+  const pending = runner.run({ ...input(), expiresAt: null });
+  t.mock.timers.tick(CLONE_REVIEW_READY_TIMEOUT_MS - 1);
+  assert.equal(startupSignal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(findings(await pending)[0].reason, "timeout");
+  assert.equal(startupSignal.reason, "clone-review-ready-timeout");
+  release();
+  await setImmediate();
+  assert.equal(disposed, true);
+  assert.equal(prompted, false);
+});
+
+test("clears the readiness timer and grants a full sixty minutes after readiness", async t => {
+  Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+  let ready!: () => void;
+  let complete!: () => void;
+  const opening = new Promise<void>(resolve => { ready = resolve; });
+  const review = new Promise<void>(resolve => { complete = resolve; });
+  let reviewSignal!: AbortSignal;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, transport: {
+    async openVerifiedSession(route) {
+      await opening;
+      return session(route, "ready", { async *finalResponse(prompt, signal) {
+        reviewSignal = signal;
+        await review;
+        yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
+      } });
+    },
+  } });
+  const pending = runner.run({ ...input(), expiresAt: null });
+  t.mock.timers.tick(CLONE_REVIEW_READY_TIMEOUT_MS - 1);
+  ready();
+  await setImmediate();
+  t.mock.timers.tick(CLONE_REVIEW_TIME_MAX_MS - 1);
+  assert.equal(reviewSignal.aborted, false);
+  complete();
+  assert.equal(findings(await pending)[0].verdict, "pass");
+});
+
+test("times out a ready reviewer after sixty minutes and retains another reviewer's later valid result", async t => {
+  Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+  let secondReady!: () => void;
+  let completeSecond!: () => void;
+  const opening = new Promise<void>(resolve => { secondReady = resolve; });
+  const review = new Promise<void>(resolve => { completeSecond = resolve; });
+  const signals: AbortSignal[] = [];
+  const disposed: number[] = [];
+  let index = 0;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true, transport: {
+    async openVerifiedSession(route, signal) {
+      const slot = index++;
+      signals[slot] = signal;
+      if (slot === 1) await opening;
+      if (slot === 2) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return session(route, `reviewer-${slot}`, { dispose() { disposed.push(slot); }, async *finalResponse(prompt) {
+        await review;
+        yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
+      } });
+    },
+  } });
+  const pending = runner.run({ ...input(3), expiresAt: null });
+  await setImmediate();
+  t.mock.timers.tick(4 * 60_000);
+  secondReady();
+  await setImmediate();
+  t.mock.timers.tick(CLONE_REVIEW_TIME_MAX_MS - 4 * 60_000);
+  assert.equal(signals[0].reason, "clone-review-review-timeout");
+  assert.equal(signals[1].aborted, false);
+  assert.equal(signals[2].reason, "clone-review-ready-timeout");
+  t.mock.timers.tick(60_000);
+  completeSecond();
+  const results = findings(await pending);
+  assert.deepEqual(results.map(row => row.reason ?? row.verdict), ["timeout", "pass", "timeout"]);
+  await setImmediate();
+  assert.deepEqual(disposed.sort(), [0, 1, 2]);
+});
+
+test("waiting for a shared reviewer seat preserves the complete startup timeout", async t => {
+  Reflect.apply(t.mock.timers.enable, t.mock.timers, [{ apis: ["setTimeout"] }]);
+  let grant!: (release: () => void) => void;
+  let released = 0;
+  let startupSignal: AbortSignal | undefined;
+  const runner = new LoopPlusCloneReviewRunner({ isCurrent: () => true,
+    acquireSlot: () => new Promise(resolve => { grant = resolve; }),
+    transport: { async openVerifiedSession(_route, signal) {
+      startupSignal = signal;
+      return new Promise(() => {});
+    } },
+  });
+  const pending = runner.run({ ...input(), expiresAt: null });
+  t.mock.timers.tick(CLONE_REVIEW_READY_TIMEOUT_MS + 1);
+  assert.equal(startupSignal, undefined);
+  grant(() => { released++; });
+  await Promise.resolve();
+  assert.equal(startupSignal!.aborted, false);
+  t.mock.timers.tick(CLONE_REVIEW_READY_TIMEOUT_MS - 1);
+  assert.equal(startupSignal!.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(findings(await pending)[0].reason, "timeout");
+  assert.equal(released, 1);
 });

@@ -197,6 +197,10 @@ export type LoopPlusSchedulerSnapshot = {
   currentReview: LoopPlusReviewItem | null;
   /** Exact submission prefix selected by the host. The persisted name also supports older clone batches. */
   frozenCloneReviewEventIds?: string[];
+  /** 第二批保留在验收队列中，等待前批提交后提升为冻结前缀。 */
+  queuedCloneReviewEventIds?: string[];
+  /** 只由匹配的主模型 JSON 建立，宿主重建后仍须重新取得原生授权。 */
+  authorizedCloneReviewBatches?: string[][];
   seenAttempts: LoopPlusSeenAttempt[];
 };
 
@@ -453,6 +457,8 @@ export type LoopPlusScheduler = {
     verifiedBatch?: VerifiedCloneReviewBatch,
   ) => LoopPlusSubmitReviewResult;
   prepareReviewBatch: (maxItems: number, freezeForSubmission?: boolean) => LoopPlusPrepareReviewBatchResult;
+  prepareQueuedReviewBatch: (maxItems: number, excludedEventIds?: readonly string[]) => LoopPlusPrepareReviewBatchResult;
+  authorizeCloneReviewBatch: (eventIds: readonly string[]) => boolean;
   fallbackToMainReview: (expectedIds: readonly string[], splitEventIds?: readonly string[]) => string[] | undefined;
   wait: () => LoopPlusWaitResult;
   complete: () => LoopPlusCompleteResult;
@@ -505,6 +511,8 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
   let reviewQueue = restored?.reviewQueue.map(copyReview) ?? [];
   let currentReview = restored?.currentReview ? copyReview(restored.currentReview) : null;
   let frozenCloneReviewEventIds = restored?.frozenCloneReviewEventIds;
+  let queuedCloneReviewEventIds = restored?.queuedCloneReviewEventIds;
+  let authorizedCloneReviewBatches = restored?.authorizedCloneReviewBatches?.map(ids => ids.slice()) ?? [];
   let seenAttempts = restored?.seenAttempts.map(copySeen) ?? [];
   let userMessageQueue = restored?.userMessageQueue.slice() ?? [];
   normalizeWake();
@@ -540,6 +548,8 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       reviewQueue: reviewQueue.map(copyReview),
       currentReview: currentReview ? copyReview(currentReview) : null,
       ...(frozenPrefix ? { frozenCloneReviewEventIds: frozenPrefix } : {}),
+      ...(queuedCloneReviewEventIds?.length ? { queuedCloneReviewEventIds: queuedCloneReviewEventIds.slice() } : {}),
+      ...(authorizedCloneReviewBatches.length ? { authorizedCloneReviewBatches: authorizedCloneReviewBatches.map(ids => ids.slice()) } : {}),
       seenAttempts: seenAttempts.map(copySeen),
     };
   }
@@ -921,9 +931,18 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     }
     currentReview = null;
     reviewQueue = queue.filter(item => !seenIds.has(item.eventId));
+    authorizedCloneReviewBatches = authorizedCloneReviewBatches.filter(batch => !batch.some(id => seenIds.has(id)));
     frozenCloneReviewEventIds = undefined;
     if (verifiedBatch && frozenPrefix && accepted.length < frozenPrefix.length) {
       freezeMainReviewPrefix(reviewQueue.slice(0, frozenPrefix.length - accepted.length), verifiedBatch.splitEventIds);
+    }
+    if (!frozenCloneReviewEventIds && queuedCloneReviewEventIds?.length) {
+      const nextIds = new Set(queuedCloneReviewEventIds);
+      const next = reviewQueue.filter(item => nextIds.has(item.eventId));
+      currentReview = next.shift() ?? null;
+      reviewQueue = [...next, ...reviewQueue.filter(item => !nextIds.has(item.eventId))];
+      frozenCloneReviewEventIds = queuedCloneReviewEventIds;
+      queuedCloneReviewEventIds = undefined;
     }
     wakePending = false;
     if (reportQueue.length > 0) latchWake();
@@ -932,6 +951,8 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
   }
 
   function freezeMainReviewPrefix(items: LoopPlusReviewItem[], splitEventIds?: readonly string[]): string[] {
+    queuedCloneReviewEventIds = undefined;
+    authorizedCloneReviewBatches = [];
     for (const item of items) {
       if (splitEventIds?.includes(item.eventId)) {
         item.splitReview = true;
@@ -1001,6 +1022,38 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       dependencyBlocks: plan.dependencyBlocks.map((block) => ({ ...block })),
       view: view(),
     };
+  }
+
+  function prepareQueuedReviewBatch(maxItems: number, excludedEventIds: readonly string[] = []): LoopPlusPrepareReviewBatchResult {
+    if (!Number.isSafeInteger(maxItems) || maxItems <= 0) throw new RangeError("Invalid Loop+ review batch size");
+    const candidates = currentReview ? [currentReview, ...reviewQueue] : reviewQueue.slice();
+    const held = new Set(frozenCloneReviewEventIds);
+    const available = candidates.filter(item => !held.has(item.eventId));
+    const plan = queuedCloneReviewEventIds
+      ? { items: queuedCloneReviewEventIds.flatMap(id => available.filter(item => item.eventId === id)), dependencyBlocks: [] }
+      : planReviewBatch(available.filter(item => !excludedEventIds.includes(item.eventId)), seenAttempts, Math.min(maxItems, CLONE_REVIEW_EVENT_MAX));
+    const items = parentStopped || completed || !held.size ? [] : plan.items;
+    if (items.length && !queuedCloneReviewEventIds) {
+      queuedCloneReviewEventIds = items.map(item => item.eventId);
+      const selected = new Set(queuedCloneReviewEventIds);
+      const prefix = candidates.filter(item => held.has(item.eventId));
+      const ordered = [...prefix, ...items, ...available.filter(item => !selected.has(item.eventId))];
+      currentReview = ordered.shift() ?? null;
+      reviewQueue = ordered;
+      commit();
+    }
+    return { items: items.map(copyReview), dependencyBlocks: plan.dependencyBlocks.map(block => ({ ...block })), view: view() };
+  }
+
+  function authorizeCloneReviewBatch(eventIds: readonly string[]): boolean {
+    const matches = (ids: readonly string[] | undefined) => !!ids?.length && ids.length === eventIds.length
+      && ids.every((id, index) => id === eventIds[index]);
+    if (parentStopped || completed || ![frozenCloneReviewEventIds, queuedCloneReviewEventIds].some(matches)) return false;
+    if (!authorizedCloneReviewBatches.some(matches)) {
+      authorizedCloneReviewBatches.push(eventIds.slice());
+      commit();
+    }
+    return true;
   }
 
   function wait(): LoopPlusWaitResult {
@@ -1355,6 +1408,13 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
   }
 
   function commit(): void {
+    frozenCloneReviewEventIds = readFrozenCloneReviewPrefix(frozenCloneReviewEventIds, currentReview, reviewQueue);
+    const queued = (currentReview ? [currentReview, ...reviewQueue] : reviewQueue).slice(frozenCloneReviewEventIds?.length ?? 0);
+    queuedCloneReviewEventIds = frozenCloneReviewEventIds
+      ? readFrozenCloneReviewPrefix(queuedCloneReviewEventIds, null, queued) : undefined;
+    authorizedCloneReviewBatches = authorizedCloneReviewBatches.filter(batch =>
+      [frozenCloneReviewEventIds, queuedCloneReviewEventIds].some(ids => ids?.length === batch.length
+        && ids.every((id, index) => id === batch[index])));
     seq += 1;
   }
 
@@ -1538,6 +1598,8 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     submitReviewBatch,
     resolveColdSplit,
     prepareReviewBatch,
+    prepareQueuedReviewBatch,
+    authorizeCloneReviewBatch,
     fallbackToMainReview,
     wait,
     complete,

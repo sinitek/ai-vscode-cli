@@ -47,6 +47,11 @@
 
 先核对同轮是否存在主模型启动记录，再检查空决策附近是否有 `identity-lock-present` 和控制器释放日志。若之后出现 `runtime-owner-missing`，该条记录说明宿主发现了失去控制器的任务。主轮次启动和回写遇到短时锁竞争时，由原控制器重试并保持该轮次。
 
+## 经典 Loop 首次输出前显示等待巡检
+
+- 子进程已接收请求且 Tab 正在执行时，按 task、subtask、round、attempt 检查子 Tab 首条用户消息。经典子请求若继承主请求的 `preloadedUserMessageId`，交互运行器会跳过子任务消息，运行查询在首次助手输出前缺少匹配身份。子请求派生时清除该 ID，由自身 Tab 创建任务消息。回归断言同时检查父请求仍保留其消息 ID。
+- 窄侧栏采用 Tab 分页，核对数量时需遍历前后页。真实宿主模拟应在首次输出前挂起四个 CLI 请求，核对群聊四项运行中及四个实际子 Tab，并进一步验证冲突待启动依赖和自然五分钟失联恢复。证据见[首条消息身份修复记录](../exec-plans/completed/2026-12/2026-12-10-bugfix-classic-subtask-message-identity.md)。
+
 ## 经典 Loop 已完成的子任务标签仍保留
 
 - 按父任务、轮次和子任务核对任务记录的 `completed`、沟通文件的完成回报，再用同一 `tabId` 查普通日志及其分卷中的 `loop-subtask-tab-auto-close-error`。`conversation-tab-close` 的 `closeTarget=user` 表示手动关闭。
@@ -3069,3 +3074,21 @@ rm -r "$result_directory"
 `loop-plus-consumer-failed` 新诊断包含 `decisionKind`、`stage`、固定原因类别和调度快照计数，不包含异常正文。若随后出现 `loop-plus-pause-commit-retry` 且 `reason=identity-lock-present`，暂停状态仍在等待身份锁释放；宿主按递增退避持续重试，最长间隔 30 秒，只有持久化确认后才发送暂停通知。不要手工清锁或改写任务文件。若 `result=superseded`，表示父任务身份或调度快照已经变化，先核对最新任务记录及其它执行宿主，不要把旧暂停意图覆盖到新状态。若出现 `loop-plus-consumer-commit-retry`，则是消费者在确认快照后续接已提交队列，按同任务 ID 关联阶段与重试结果，不要重复派发。
 
 `loop-plus-acceptance-commit-busy` 表示当前消费者仍在等待身份锁。短时退避结束后由分钟巡检唤醒。父任务真正暂停时，群聊和主 Tab 可续跑，运行中的子任务继续独立收尾。针对验收、返工、停止以及快照变化的隔离回归见 `src/test/extensionHost/loopPlusHandoffContracts.test.ts`。
+
+## 硬杀后的共享文件锁需要可验证的归属
+
+运行记录、工作区设置和全局工具设置写入因 `.lock` 争用超时时，后一写入可自动回收原进程已退出且归属可验证的锁。恢复者争同一代次的独占认领，直到旧锁删除才清理已退出的祖先认领。清除祖先认领过早会让迟到的恢复者进入旧代次的删除窗口。
+
+遗留空锁、部分写入、未知归属和超长认领链须保留现场，确认相关持有者与恢复者全部退出后再按手册处置。群聊或 Loop+ 的 `identity-lock-present` 诊断指向任务身份目录事务锁。 [共享文件锁恢复](local-development.md#共享文件锁恢复)
+
+## Loop+ reviewer 隐藏目录与按需读取
+
+- reviewer 原生会话位于隔离目录，交付文件经宿主 `readEvidence` 读取。排查“不可读取”时核对宿主的路径校验、授权范围、读取结果与错误码。读取权限覆盖宿主进程可读的所有本地文本文件，包括 `.agents` 等隐藏目录、工作区外路径和链接目标。
+- 准入材料传递事件记录和路径，文件正文按每次请求实时读取，返回完整 UTF-8 文本。缓存首次正文或缺失状态、首尾节选及报告路径白名单会导致引用目标不可核验或重复请求观察过期。
+- 读取失败且 reviewer 无法判断时提交 `acceptance inconclusive`，交主审核对实际文件。验收回归覆盖隐藏技能与三个大 reference、重复读取、缺失后创建恢复，以及 Codex/Grok 原生会话中的字段补正。
+
+## 2026-12-10：并行验收需要同时核对宿主与网络时限
+
+- 现象：provider 尚未返回响应头时，全局 `fetch` 可在约五分钟以 `UND_ERR_HEADERS_TIMEOUT` 退出；调大 runner 时限仍会提前回退。
+- 处理：Codex/Grok reviewer 先通过真实 provider 回复“已就绪”，启动最多五分钟，确认后每槽重新计时六十分钟。provider HTTP 读取由阶段取消信号约束，Codex 本地 relay 的 `stream_idle_timeout_ms` 必须覆盖完整验收窗口；本地种子确认不能代替联通确认。
+- 验证：虚拟时钟覆盖五分钟启动与六十分钟验收边界，原生 CLI 加本地 provider 替身覆盖握手与后续独立验收，单槽超时不得撤销兄弟槽有效回执。事实来源：`src/extensionHost/loopplusclonereviewrunner.ts`、`src/extensionHost/loopPlusReviewProvider.ts`、`src/test/loop/loopplusclonereviewrunner.test.ts`。

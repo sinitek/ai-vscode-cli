@@ -159,3 +159,22 @@ test("a route change while opening disposes the late session", async () => {
   assert.equal(await pending, undefined);
   assert.equal(disposed, true);
 });
+
+
+test("a triggered batch keeps its preference through receipt verification while new batches use the disabled gate", async () => {
+  const env = fixture();
+  const batchOwner: CloneReviewOwner = { ...owner, reviewEnabledAtTrigger: true };
+  const input = request();
+  const frozen = freezeCloneReviewRequest({ ...input, snapshot: env.bound.readFrozenSnapshot(input, batchOwner) });
+  assert.ok(frozen);
+  env.disable();
+  assert.equal(env.bound.readGate(owner).enabled, false);
+  assert.equal(env.bound.readGate(batchOwner).enabled, true);
+  assert.equal(env.bound.isCurrent(frozen, batchOwner), true);
+  const session = await env.bound.transport.openVerifiedSession(route, input.signal, batchOwner);
+  assert.equal(session?.sessionId, "reviewer-session");
+  assert.equal(env.bound.isCurrent(frozen, batchOwner), true);
+  env.changeRoute({ ...route, model: "changed-model" });
+  assert.equal(env.bound.isCurrent(frozen, batchOwner), false);
+  session?.dispose();
+});

@@ -63,7 +63,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" | "loopGroupChatChat:uploadFiles" | "loopGroupChatChat:uploadResult" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" | "loopGroupChatChat:parallelReviewEnabledSettled" | "loopGroupChatChat:uploadFiles" | "loopGroupChatChat:uploadResult" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
@@ -141,6 +141,8 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   fileExists: (filePath: string) => boolean;
   writeTextFileEnsuringDir: (filePath: string, content: string) => boolean;
   getActiveSubtaskIds: (task: LoopTaskRecord) => string[];
+  getRunningSubtaskTabs?: import("../loopSubtaskActivity").ReadRunningSubtaskTabs;
+  getClassicLaunchDependencies?: (taskId: string) => ReadonlyMap<string, string[]> | undefined;
   getLiveSubtaskRuns?: (taskId: string) => readonly LiveLoopSubtaskRun[];
   getWaitingSplitEventIds?: (taskId: string) => readonly string[];
   getActiveSplitEventId?: (taskId: string) => string | undefined;
@@ -149,6 +151,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   getParallelReviewPhase?: (taskId: string) => CloneReviewPhase | undefined;
   supportsParallelReview?: (cli: CliName) => boolean;
   parallelReviewEnabled?: () => boolean;
+  setParallelReviewEnabled?: (enabled: boolean) => boolean;
   buildCompletedConclusionAndSummaryMarkdown: (task: LoopTaskRecord) => string;
   resolveMainPromptTarget: (
     task: LoopTaskRecord,
@@ -262,13 +265,17 @@ export function buildLoopGroupChatPanelState(
     fileExists: deps.fileExists,
     writeTextFileEnsuringDir: deps.writeTextFileEnsuringDir,
     getActiveLoopSubtaskIds: deps.getActiveSubtaskIds,
+    runningSubtaskTabs: task.status === "running" && !deps.hasForeignLoopPlusClaim?.(task.id)
+      ? deps.getRunningSubtaskTabs?.(task.id) : undefined,
+    classicLaunchDependencies: deps.getClassicLaunchDependencies?.(task.id),
     waitingSplitEventIds: deps.getWaitingSplitEventIds?.(task.id),
     activeSplitEventId: deps.getActiveSplitEventId?.(task.id),
     getActiveReviewEventIds: deps.getActiveReviewEventIds ?? (() => []),
     parallelReviewProgress: deps.getParallelReviewProgress?.(task.id),
     parallelReviewPhase: deps.getParallelReviewPhase?.(task.id),
-    parallelReviewSupported: parallelReviewEnabled && supportsParallelReview === true,
-    parallelReviewUnsupported: parallelReviewEnabled && !retiredIdentity
+    parallelReviewEnabled,
+    parallelReviewSupported: supportsParallelReview === true,
+    parallelReviewUnsupported: !retiredIdentity
       && deps.supportsParallelReview !== undefined && supportsParallelReview === false,
     mainModelRunning: mainModelBusy,
     readOnlyTranscript: source === "snapshot" || hasRetiredDepartmentIdentity(task),
@@ -1578,6 +1585,15 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
 
   const resumingSubtaskKeys = new Set<string>();
   const commands: LoopGroupChatCommands = {
+    "loopGroupChatChat:setParallelReviewEnabled": async (taskId, message) => {
+      if (typeof message.value !== "boolean") return;
+      if (!deps.setParallelReviewEnabled?.(message.value)) {
+        deps.showWarningMessage("保存并行验收设置失败，请重试。");
+      }
+      postToPanel(taskId, { type: "loopGroupChatChat:parallelReviewEnabledSettled", taskId, value: deps.parallelReviewEnabled?.() !== false });
+      await refresh(taskId);
+      await deps.postPanelState();
+    },
     "loopGroupChatChat:setDispatchLimit": async (taskId, message, sourcePanel) => {
       const requestId = typeof message.requestId === "string" && /^[a-zA-Z0-9:_-]{1,160}$/u.test(message.requestId)
         ? message.requestId : undefined;

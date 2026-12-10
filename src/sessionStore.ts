@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { CliName, createCliRecord } from "./cli/types";
+import { CliName, CLI_LIST, createCliRecord } from "./cli/types";
 import { sanitizeCodexReasoningContent } from "./codexReasoningContent";
 import { migrateLegacyLoopJson } from "./loopLegacyMigration";
 import { stripThinkingWrapperTags } from "./thinkingMarkup";
@@ -21,6 +21,11 @@ export type SessionRecord = {
 };
 
 export type SessionStore = Record<CliName, { currentId: string | null; sessions: SessionRecord[] }>;
+
+export type SessionFileReadResult =
+  | { status: "missing"; filePath: string }
+  | { status: "valid"; filePath: string; store: SessionStore }
+  | { status: "corrupt" | "unreadable" | "invalid"; filePath: string; error?: string };
 
 type LogError = (event: string, payload: Record<string, unknown>) => void;
 
@@ -252,44 +257,112 @@ export function getSessionFilePath(workspaceKey: string, options: SessionPathOpt
   return path.join(options.sessionDir, `${workspaceKey}.json`);
 }
 
-export function readSessionFile(workspaceKey: string, options: SessionPathOptions): SessionStore | undefined {
-  try {
-    const sessionFile = getSessionFilePath(workspaceKey, options);
-    if (!fs.existsSync(sessionFile)) {
-      return undefined;
-    }
-    const raw = fs.readFileSync(sessionFile, "utf8");
-    return JSON.parse(raw) as SessionStore;
-  } catch (error) {
-    options.logError?.("session-file-read-error", { error: String(error) });
-    return undefined;
+export function validateSessionStore(value: unknown): value is SessionStore {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
   }
+  const source = value as Record<string, unknown>;
+  let foundBucket = false;
+  for (const key of Object.keys(source)) {
+    if (!CLI_LIST.includes(key as CliName)) {
+      continue;
+    }
+    const cli = key as CliName;
+    foundBucket = true;
+    const bucket = source[cli];
+    if (!bucket || typeof bucket !== "object" || Array.isArray(bucket)) {
+      return false;
+    }
+    const current = bucket as Record<string, unknown>;
+    if (current.currentId !== undefined && current.currentId !== null && typeof current.currentId !== "string") {
+      return false;
+    }
+    if (!Array.isArray(current.sessions)) {
+      return false;
+    }
+    for (const session of current.sessions) {
+      if (!session || typeof session !== "object" || Array.isArray(session)) {
+        return false;
+      }
+      const record = session as Record<string, unknown>;
+      if (typeof record.id !== "string" || !record.id.trim()) {
+        return false;
+      }
+      if (record.label !== undefined && typeof record.label !== "string") {
+        return false;
+      }
+      if (record.createdAt !== undefined && (typeof record.createdAt !== "number" || !Number.isFinite(record.createdAt))) {
+        return false;
+      }
+      if (record.lastUsedAt !== undefined && (typeof record.lastUsedAt !== "number" || !Number.isFinite(record.lastUsedAt))) {
+        return false;
+      }
+    }
+  }
+  return foundBucket;
 }
 
-export function writeSessionFile(store: SessionStore, workspaceKey: string, options: SessionPathOptions): void {
+export function readSessionFileResult(workspaceKey: string, options: SessionPathOptions): SessionFileReadResult {
+  const filePath = getSessionFilePath(workspaceKey, options);
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      return { status: "missing", filePath };
+    }
+    options.logError?.("session-file-read-error", { workspace: workspaceKey, filePath, error: String(error) });
+    return { status: "unreadable", filePath, error: String(error) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    options.logError?.("session-file-corrupt", { workspace: workspaceKey, filePath, error: String(error) });
+    return { status: "corrupt", filePath, error: String(error) };
+  }
+  if (!validateSessionStore(parsed)) {
+    options.logError?.("session-file-invalid", { workspace: workspaceKey, filePath });
+    return { status: "invalid", filePath };
+  }
+  return { status: "valid", filePath, store: parsed };
+}
+
+export function readSessionFile(workspaceKey: string, options: SessionPathOptions): SessionStore | undefined {
+  const result = readSessionFileResult(workspaceKey, options);
+  return result.status === "valid" ? result.store : undefined;
+}
+
+export function writeSessionFile(store: SessionStore, workspaceKey: string, options: SessionPathOptions): boolean {
   try {
     const sessionFile = getSessionFilePath(workspaceKey, options);
     const dirPath = path.dirname(sessionFile);
     if (!fs.existsSync(dirPath)) {
       fs.mkdirSync(dirPath, { recursive: true });
     }
-    fs.writeFileSync(sessionFile, JSON.stringify(store, null, 2), "utf8");
+    writeFileAtomicallySync(sessionFile, JSON.stringify(store, null, 2));
+    return true;
   } catch (error) {
     options.logError?.("session-file-write-error", { error: String(error) });
+    return false;
   }
 }
 
-export function deleteSessionFile(workspaceKey: string, options: SessionPathOptions): void {
+export function deleteSessionFile(workspaceKey: string, options: SessionPathOptions): boolean {
+  const sessionFile = getSessionFilePath(workspaceKey, options);
   try {
-    const sessionFile = getSessionFilePath(workspaceKey, options);
-    if (fs.existsSync(sessionFile)) {
-      fs.unlinkSync(sessionFile);
-    }
+    fs.unlinkSync(sessionFile);
+    return true;
   } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return true;
+    }
     options.logError?.("session-file-delete-error", {
       workspace: workspaceKey,
       error: String(error),
     });
+    return false;
   }
 }
 

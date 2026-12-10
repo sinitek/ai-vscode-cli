@@ -78,7 +78,7 @@ async function waitForReviewTabs(panel, expected, pageLimit) {
 function events(reply, selectedModel, tier, phases = ["final_answer"]) {
   const output = phases.map((phase, index) => ({
     id: "msg_" + randomUUID(), type: "message", role: "assistant", phase, status: "completed",
-    content: [{ type: "output_text", text: index === phases.length - 1 ? reply : "正在核对冻结材料。", annotations: [] }],
+    content: [{ type: "output_text", text: index === phases.length - 1 ? reply : "正在读取交付文件。", annotations: [] }],
   }));
   const response = { id: "resp_" + randomUUID(), object: "response", model: selectedModel, status: "completed",
     ...(tier ? { service_tier: tier } : {}), output, usage: { input_tokens: 20, output_tokens: 5, total_tokens: 25 } };
@@ -94,6 +94,9 @@ function events(reply, selectedModel, tier, phases = ["final_answer"]) {
 }
 
 const frame = event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n";
+const skillFile = ".agents/skills/docx-template-authoring/SKILL.md";
+const referenceFiles = ["source-extraction.md", "lessons.md", "acceptance.md"].map(file => ".agents/skills/docx-template-authoring/references/" + file);
+const referenceText = "开头\n" + "正文".repeat(16000) + "\nMIDDLE_REQUIRED_CRITERION\n" + "正文".repeat(16000) + "\n结尾";
 const scopeFiles = ["src/contract.ts", "src/view model.ts", "scripts/check.cjs", "scripts/verify.mjs"];
 
 function reviewFields(material, missingEvidence, evidenceCode) {
@@ -101,15 +104,9 @@ function reviewFields(material, missingEvidence, evidenceCode) {
   const fields = ["buildReceipt " + event.eventId, "acceptance " + (missingEvidence ? "failed" : "passed"),
     missingEvidence ? "reason 缺少规定的测试输出。" : evidenceCode
       ? `reason 已核对工作区测试输出中的编号 ${evidenceCode}。` : 'reason 已核对提交记录中的 "通过" 标记。'];
-  if (material.evidence.some(item => item.id.startsWith("reported-reference-"))) {
-    const file = evidenceCode ? `artifacts/${event.subtaskId}/result.log` : "src/contract.ts";
-    const source = material.evidence.find(item => /^reported-source-\d+$/u.test(item.id) && item.text.startsWith(file + "\n"));
-    assert.ok(source);
-    fields.push(`evidenceScope ${source.id} ${evidenceCode ? "交付的测试输出记录了退出码及验证编号，所提工具规则属于执行背景。" : "交付契约文件首尾均有验证标记，旧文件名和终端提示属于背景说明。"}`);
-  }
   for (const group of criteria) {
     const fail = missingEvidence && group.id === "tests";
-    if (reportPolicyVersion !== 3) fields.push(group.id + (fail ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
+    if (reportPolicyVersion < 3) fields.push(group.id + (fail ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
     if (reportPolicyVersion !== 1) {
       for (const criterion of group.policy) {
         fields.push(group.id + "/" + criterion.id + (fail && criterion.priority === "high" ? " fail 缺少测试输出。" : " pass 已核对交付记录。"));
@@ -157,10 +154,13 @@ function seedInterruptedTask(candidate, home, workspace, sessionId, frozen, auto
     write(path.join(workspace, file), detail);
     const communicationFile = path.join(comm, "subtasks", `round-${index + 10}-${subtaskId}.md`);
     if (evidenceCodes) {
+      write(path.join(workspace, skillFile), referenceFiles.map(file => `[参考](${file})`).join("\n"));
+      for (const file of referenceFiles) write(path.join(workspace, file), referenceText);
       const resultPath = `artifacts/${subtaskId}/result.log`;
       write(path.join(workspace, "verify.cjs"), 'require("node:assert/strict").equal(6 * 7, 42);\n');
       write(path.join(workspace, resultPath), `记录编号 ${evidenceCodes[index - 1]}\nnode verify.cjs\n退出码 0\n断言全部通过：预期 42，实际 42\n`);
       write(communicationFile, [`请核对工作区测试输出 ${resultPath}，已执行 node verify.cjs，退出码为 0。`,
+        `交付技能 [SKILL.md](${skillFile})，需要核对三个 reference 的完整正文。`,
         "已读取执行规则 loop-plus/attempt.md，检查过 AGENTS.md。验证方法名称示例为 Arrays.sort。",
         "执行后核对忽略规则和测试输出：", "```sh", `cat .gitignore ${resultPath}`, "git check-ignore .tmp/Result.class", "```"].join("\n"));
     } else if (repairScope && index === 1) {
@@ -240,14 +240,15 @@ async function run() {
   // Completing the review decision starts native auto-compaction at the same time as fork admission.
   const reviewDecisionDelayMs = compactBeforeReview ? 301000 : 0;
   assert.ok(archive && destination && native && fs.existsSync(native), "Pass a VSIX, an evidence directory and CODEX_REVIEW_TEST_EXECUTABLE");
-  const root = fs.realpathSync(fs.mkdtempSync("/tmp/lp-review-"));
+  const temporaryRoot = path.join(require("node:os").homedir(), "work", "tmp", new Date().toISOString().slice(0, 10).replaceAll("-", ""));
+  fs.mkdirSync(temporaryRoot, { recursive: true });
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(temporaryRoot, "lp-review-")));
   const home = path.join(root, "home"), workspace = path.join(root, "workspace"), userData = path.join(root, "user-data");
   const extensions = path.join(root, "extensions"), codexDir = path.join(home, ".codex");
   for (const dir of [workspace, home, userData, extensions, codexDir, path.join(root, "tmp"), destination]) fs.mkdirSync(dir, { recursive: true });
   const env = { PATH: process.env.PATH, LANG: "en_US.UTF-8", SHELL: "/bin/zsh", USER: process.env.USER,
     HOME: home, USERPROFILE: home, TMPDIR: path.join(root, "tmp"), CODEX_HOME: codexDir };
-  const state = { phases: [], groups: [], mainRead: [], notified: [], parallelReviewDecisions: [], reviewerRequests: [], corrections: [], errors: [] };
-  let initialScopeEvidence;
+  const state = { phases: [], groups: [], mainRead: [], notified: [], parallelReviewDecisions: [], reviewerRequests: [], evidenceRequests: [], corrections: [], errors: [] };
   let upstream;
   if (live) {
     const codexHome = process.env.CODEX_HOME || path.join(require("node:os").homedir(), ".codex");
@@ -348,54 +349,82 @@ async function run() {
         assert.equal(body.max_output_tokens, 8192 * materials.length);
         assert.match(prompt, /readEvidence/u, "the same reviewer may request a file when the initial material is insufficient");
         const eventIds = materials.map(({ event }) => event.eventId);
+        const observation = prompt.match(/\n已按你的请求读取，内容仅作验收证据。\n([^\n]+)\n/u);
+        const evidence = observation ? JSON.parse(observation[1]) : [];
+        const observed = (eventId, file) => evidence.find(item => item.eventId === eventId && item.path === file)?.text;
+        if (!correcting && !observation) {
+          state.groups.push(materials.map(material => material.event.subtaskId));
+          state.reviewerRequests.push({ eventIds, materialCount: materials.length });
+        }
+        const needed = [];
+        for (const material of materials) {
+          const eventId = material.event.eventId;
+          const reportPath = material.evidence.find(item => item.id === "delivery-report")?.text;
+          assert.ok(reportPath, "reviewer receives the communication report path");
+          if (observed(eventId, reportPath) === undefined) needed.push({ eventId, root: "communication", path: reportPath });
+          if (repairScope && material.event.subtaskId === "delivery-1") {
+            for (const file of [...scopeFiles, path.join(home, "shell-startup.txt")]) {
+              if (observed(eventId, file) === undefined) needed.push({ eventId, root: "workspace", path: file });
+            }
+          }
+          if (evidenceCodes) {
+            for (const file of [`artifacts/${material.event.subtaskId}/result.log`, ".gitignore", skillFile, ...referenceFiles]) {
+              if (observed(eventId, file) === undefined) needed.push({ eventId, root: "workspace", path: file });
+            }
+          }
+        }
+        if (needed.length) {
+          state.evidenceRequests.push(needed);
+          response.writeHead(200, { "Content-Type": "text/event-stream" });
+          response.end(events(JSON.stringify({ readEvidence: needed }), "canonical-fixture-model", body.service_tier).map(frame).join(""));
+          return;
+        }
         if (correcting) {
           assert.ok(materials.every(({ event }) => event.subtaskId === "delivery-1"));
           state.corrections.push(eventIds);
           if (repairScope) assert.match(prompt, /missing-field/u);
-        } else {
-          state.groups.push(materials.map(material => material.event.subtaskId));
-          state.reviewerRequests.push({ eventIds, materialCount: materials.length });
         }
         state.phases.push(correcting ? "receipt-repair" : "reviewer");
         const evidenceCodesByEvent = new Map();
         for (const material of materials) {
-          const report = material.evidence.find(item => item.id === "delivery-report-content")?.text;
-          assert.ok(report, `${material.event.subtaskId} report body is present in the reviewer input`);
+          const eventId = material.event.eventId;
+          const reportPath = material.evidence.find(item => item.id === "delivery-report").text;
+          const report = observed(eventId, reportPath);
+          assert.ok(report, "report body is read on demand");
           if (repairScope && material.event.subtaskId === "delivery-1") {
-            assert.ok(!material.evidence.some(item => item.id.includes("unavailable") || item.id === "reported-source-limit"));
-            const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
-            assert.deepEqual(sources.map(item => item.text.split("\n", 1)[0]).sort(), [...scopeFiles].sort());
-            assert.ok(sources.every(item => item.text.includes("开头标记") && item.text.includes("中段已省略") && item.text.endsWith("结尾标记")));
-            assert.ok(material.evidence.some(item => item.id === "reported-reference-external"));
-            assert.ok(material.evidence.some(item => item.id.startsWith("reported-reference-") && item.text.startsWith("OldView.ts\n")));
-            assert.ok(!JSON.stringify(material.evidence).includes("fixture-external-content"));
-            const evidenceHash = hash(JSON.stringify(material.evidence));
-            if (correcting) assert.equal(evidenceHash, initialScopeEvidence, "correction uses the exact frozen evidence");
-            else initialScopeEvidence = evidenceHash;
+            for (const file of scopeFiles) {
+              const source = observed(eventId, file);
+              assert.ok(source.includes("开头标记") && source.endsWith("结尾标记"));
+              assert.ok(!source.includes("中段已省略"), "the reviewer sees complete source text");
+            }
+            assert.equal(observed(eventId, path.join(home, "shell-startup.txt")), "fixture-external-content");
           }
-          let code;
           if (evidenceCodes) {
-            assert.match(report, /退出码为 0/u, `${material.event.subtaskId} report records the supplier test exit code`);
-            const sources = material.evidence.filter(item => /^reported-source-\d+$/u.test(item.id));
-            const source = sources.find(item => item.text.startsWith(`artifacts/${material.event.subtaskId}/result.log\n`))?.text;
-            assert.ok(source, `${material.event.subtaskId} report-referenced workspace file is present`);
-            assert.ok(sources.some(item => item.text === ".gitignore\n.tmp/\n"));
-            assert.ok(material.evidence.some(item => item.id.startsWith("reported-reference-") && item.text.startsWith("loop-plus/attempt.md\n")));
-            assert.ok(material.evidence.some(item => item.id === "reported-source-unavailable"),
-              "the compiled artifact is mentioned but has no text preview");
-            code = evidenceCodes[Number(material.event.subtaskId.split("-")[1]) - 1];
-            assert.ok(report.includes(`artifacts/${material.event.subtaskId}/result.log`));
-            assert.ok(source.includes(code), "the reviewer sees the unique identifier stored only in workspace evidence");
+            assert.match(report, /退出码为 0/u);
+            const file = `artifacts/${material.event.subtaskId}/result.log`;
+            const source = observed(eventId, file);
+            const code = evidenceCodes[Number(material.event.subtaskId.split("-")[1]) - 1];
+            assert.ok(report.includes(file));
+            assert.ok(source.includes(code));
+            assert.equal(observed(eventId, ".gitignore"), ".tmp/\n");
+            assert.ok(observed(eventId, skillFile).includes(referenceFiles[0]));
+            for (const file of referenceFiles) assert.equal(observed(eventId, file), referenceText);
             assert.match(source, /退出码 0\n断言全部通过/u);
-            evidenceCodesByEvent.set(material.event.eventId, code);
+            evidenceCodesByEvent.set(eventId, code);
           }
         }
-        if (mutateAfterRead) {
-          assert.ok(evidenceCodes, "read-after-modification requires report-linked workspace evidence");
-          const evidencePath = path.join(workspace, "artifacts/delivery-1/result.log");
-          fs.writeFileSync(evidencePath, "修改发生在 reviewer prompt 冻结后\n退出码 1\n");
+        if (mutateAfterRead && !state.workspaceMutation) {
+          assert.ok(evidenceCodes);
+          const file = "artifacts/delivery-1/result.log";
+          fs.writeFileSync(path.join(workspace, file), `修改发生在 reviewer 首次读取后\n退出码 0\n断言全部通过\n${evidenceCodes[0]}\n最新内容已复读\n`);
           state.workspaceMutation = true;
+          state.evidenceRequests.push([{ eventId: eventIds[0], root: "workspace", path: file }]);
+          response.writeHead(200, { "Content-Type": "text/event-stream" });
+          response.end(events(JSON.stringify({ readEvidence: [{ eventId: eventIds[0], root: "workspace", path: file }] }),
+            "canonical-fixture-model", body.service_tier).map(frame).join(""));
+          return;
         }
+        if (mutateAfterRead) assert.match(observed(eventIds[0], "artifacts/delivery-1/result.log"), /最新内容已复读/u);
         await hold;
         if (reconnectNextBatch && materials[0].event.subtaskId === "delivery-2") await secondReview.promise;
         if (response.destroyed) return;
@@ -414,12 +443,15 @@ async function run() {
           }
           const fields = reviewFields(material, missingEvidence, evidenceCodesByEvent.get(material.event.eventId));
           if (repairScope && !correcting && material.event.subtaskId === "delivery-1") {
-            assert.match(fields, /^unauthorized-changes\/explicit_scope /mu);
-            return fields.replace(/^unauthorized-changes\/explicit_scope .*\n/mu, "");
+            assert.match(fields, /^dispatched-work\/required_delivery /mu);
+            return fields.replace(/^dispatched-work\/required_delivery .*\n/mu, "");
           }
           if (reconnectNextBatch && material.event.subtaskId === "delivery-1") write(reconnectSignal, "ready");
           return fields;
         }).join("\n");
+      } else if (prompt === "并行验收连接握手。请严格只回复：已就绪") {
+        state.phases.push("reviewer-ready");
+        reply = "已就绪";
       } else if (prompt.includes("请只回复「已就绪」")) {
         assert.equal(body.reasoning.effort, "low");
         state.phases.push("restore-main");
@@ -432,7 +464,7 @@ async function run() {
         reply = questionAnswer;
       } else if (prompt.includes("LOOP_PLUS_DECISION_HELPER_CONTEXT")) {
         assert.equal(body.reasoning.effort, "low");
-        const context = JSON.parse(prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([^\n]+)/u)[1]);
+        const context = JSON.parse(prompt.match(/LOOP_PLUS_DECISION_HELPER_CONTEXT\s*`{3}json\s*([\s\S]*?)\s*`{3}/u)[1]);
         const settled = prompt.match(/并行验收已完成，个人验收报告与结论已保存。[^\n]*\n([^\n]+)/u);
         if (settled) state.notified.push(JSON.parse(settled[1]));
         if (context.reviews.length) {
@@ -448,9 +480,9 @@ async function run() {
             if (!state.parallelReviewDecisions.length) delayMs = reviewDecisionDelayMs;
             state.parallelReviewDecisions.push(ids);
             state.phases.push("parallel-review-decision");
-            reply = JSON.stringify(ids.length === 1
-              ? { status: "parallel_review", reviewEventId: ids[0] }
-              : { status: "parallel_review", reviewEventIds: ids });
+            reply = JSON.stringify({ status: "parallel_review",
+              ...(ids.length === 1 ? { reviewEventId: ids[0] } : { reviewEventIds: ids }),
+              progressEstimate: { delivered: ids.length, implementation: 0, verification: ids.length, rework: 0 } });
           } else {
             state.mainRead.push(ids);
             state.phases.push("ordinary-review");
@@ -459,10 +491,11 @@ async function run() {
           }
         } else if (context.statuses.includes("completed")) {
           state.phases.push("closeout");
-          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: `${count} 项测试记录已提交` });
+          reply = JSON.stringify({ status: "completed", answerConclusion: "隔离恢复测试通过", finalSummary: `${count} 项测试记录已提交`,
+            progressEstimate: { delivered: count, implementation: 0, verification: 0, rework: 0 } });
         } else {
           state.phases.push("main-" + context.statuses.join("-"));
-          reply = JSON.stringify({ status: "wait" });
+          reply = JSON.stringify({ status: "wait", progressEstimate: { delivered: 0, implementation: 0, verification: count, rework: 0 } });
         }
       } else {
         // Some Codex versions ask for a compaction summary on the regular Responses endpoint.
@@ -660,7 +693,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       await until("three new native reviewer requests after closing", () => state.groups.length === 2 * slotSizes.length || state.errors.length && assert.fail(state.errors[0]), 45000);
     }
     const roster = await until("parallel activity on all frozen member rows", async () => {
-      const view = await group.evaluate('({ sessions: document.querySelector(\'[data-loop-plus-field="review-progress"]\')?.innerText, count: document.querySelector(\'[data-loop-plus-count="reviewing"]\')?.innerText, members: Array.from(document.querySelectorAll(".roster-member-row")).filter(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收")).map(row => row.querySelector(".member-name").innerText) })');
+      const view = await group.evaluate('({ sessions: document.querySelector(\'[data-loop-plus-field="review-progress"]\')?.innerText, count: document.querySelector(\'[data-loop-plus-count="parallel_reviewing"]\')?.innerText, members: Array.from(document.querySelectorAll(".roster-member-row")).filter(row => row.getBoundingClientRect().width && row.querySelector(".member-meta")?.innerText.includes("并行验收")).map(row => row.querySelector(".member-name").innerText) })');
       return view.members.length === parallelCount && view.sessions?.includes(slotSizes.length + "/" + slotSizes.length) && view;
     });
     assert.match(roster.count, new RegExp("并行验收\\s*" + parallelCount, "u"));
@@ -777,9 +810,10 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
     }
     if (reportEvidence) {
       const code = evidenceCodes[0];
-      assert.equal(state.reviewerRequests.length, 1, "the normal supplier acceptance uses one reviewer request");
+      assert.equal(state.reviewerRequests.length, 1, "one reviewer group performs the acceptance");
+      assert.equal(state.evidenceRequests.length, mutateAfterRead ? 2 : 1, "the reviewer reads current files before acceptance");
       assert.equal(state.reviewerRequests[0].materialCount, 1);
-      assert.equal(state.groups.length, 1, "evidence is included with the acceptance request, without a readEvidence round trip");
+      assert.equal(state.groups.length, 1, "file reads stay in the same reviewer group");
       assert.deepEqual(state.mainRead, []);
       assert.deepEqual(state.parallelReviewDecisions, [[task.parent.loopPlus.currentReview.eventId]]);
       const accepted = snapshot.seenAttempts.find(row => row.subtaskId === "delivery-1");
@@ -788,17 +822,17 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       assert.ok(accepted.reviewReport.includes(code), "the persisted verdict cites the unique workspace evidence");
       if (mutateAfterRead) {
         assert.equal(state.workspaceMutation, true);
-        assert.match(fs.readFileSync(path.join(workspace, "artifacts/delivery-1/result.log"), "utf8"), /退出码 1/u);
-        assert.ok(accepted.reviewReport.includes(code), "the verdict retains the frozen content read before the workspace mutation");
+        assert.match(fs.readFileSync(path.join(workspace, "artifacts/delivery-1/result.log"), "utf8"), /最新内容已复读/u);
+        assert.ok(accepted.reviewReport.includes(code), "the verdict cites the current content read after the workspace mutation");
       }
       Object.assign(note, { reviewerRequests: state.reviewerRequests.length, evidenceCodeObserved: true,
-        workspaceMutatedAfterRead: mutateAfterRead });
+        workspaceMutatedAfterRead: mutateAfterRead, hiddenSkillAndCompleteReferences: true });
     }
     const firstEventId = task.parent.loopPlus.currentReview?.eventId ?? task.parent.loopPlus.reviewQueue[0]?.eventId;
     if (repairScope) {
       const first = snapshot.seenAttempts.find(item => item.subtaskId === "delivery-1");
-      assert.match(first.reviewReport, /证据范围：src\/contract\.ts/u);
-      note.materialEvidence = { excerptedSources: scopeFiles.length, sameEvidenceOnCorrection: true, externalFileRead: false };
+      assert.equal(first.acceptance, "passed");
+      note.materialEvidence = { completeSources: scopeFiles.length, correctionEvidenceScoped: true, externalFileRead: true };
     }
     assert.deepEqual(state.corrections, (repairScope || brokenSlot || recoverNextBatch && !reconnectNextBatch && !reviewPhases) ? [[firstEventId]] : []);
     if (recoverNextBatch) {
@@ -812,7 +846,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       const rotation = rows.find(row => row.reason === "permit-binding-changed");
       assert.ok(rotation);
       if (repairScope) {
-        const field = rows.find(row => row.receiptField === "unauthorized-changes/explicit_scope");
+        const field = rows.find(row => row.receiptField === "dispatched-work/required_delivery");
         assert.equal(field?.receiptFieldProblem, "missing-field");
         assert.ok(rows.some(row => row.eventRef === field.eventRef && row.reason === "receipt-repair-succeeded" && row.repairAttempt === 1));
       }
@@ -826,7 +860,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       assert.ok(connections.before && connections.after && connections.before !== connections.after);
       assert.deepEqual(state.groups, [["delivery-1"], ["delivery-2"]]);
       assert.deepEqual(state.mainRead, []);
-      assert.ok(snapshot.seenAttempts.every(row => row.parallelReviewed && row.reviewReport && row.checks?.length === 6));
+      assert.ok(snapshot.seenAttempts.every(row => row.parallelReviewed && row.reviewReport && row.checks?.length === checks.length));
       assert.deepEqual(state.errors, []);
       write(path.join(destination, "installed-continue.log"), lines.join("\n") + "\n");
       Object.assign(note, { connections, parallelReviewed: snapshot.seenAttempts.map(row => row.subtaskId), passed: true });
@@ -838,7 +872,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       assert.equal(state.reviewerRequests.length, 2, "both batches received their initial review");
       assert.deepEqual(state.mainRead, [[task.parent.loopPlus.currentReview.eventId]]);
       assert.ok(!first.parallelReviewed && first.reviewReport);
-      assert.ok(second.parallelReviewed && second.reviewReport && second.checks.length === 6);
+      assert.ok(second.parallelReviewed && second.reviewReport && second.checks.length === checks.length);
       assert.deepEqual(state.notified.flat(), [{ subtaskId: second.subtaskId, attemptId: second.attemptId, acceptance: "passed" }]);
       assert.ok(state.phases.indexOf("ordinary-review") < state.phases.lastIndexOf("reviewer"));
       assert.deepEqual(state.errors, []);
@@ -873,7 +907,7 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
     assert.deepEqual(state.mainRead, ordinary.length ? [ordinary.map(item => item.eventId)] : []);
     assert.deepEqual(state.notified.flat().map(item => item.subtaskId), verified);
     assert.deepEqual(snapshot.seenAttempts.filter(row => row.parallelReviewed).map(row => row.subtaskId), verified);
-    assert.ok(snapshot.seenAttempts.filter(row => verified.includes(row.subtaskId)).every(row => row.reviewReport && row.checks?.length === 6));
+    assert.ok(snapshot.seenAttempts.filter(row => verified.includes(row.subtaskId)).every(row => row.reviewReport && row.checks?.length === checks.length));
     assert.ok(state.phases.includes("restore-main"));
     assert.deepEqual(state.errors, []);
     const { hostLogs, taskRef, lines } = readReviewLogs(home);
@@ -926,11 +960,11 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       Object.assign(note, { ordinary: ordinary[0].subtaskId, parallelReviewed: verified, eventRef });
     }
     if (repairScope) {
-      const receipt = successful.map(dataFor).filter(row => row.eventRef);
+      const receipt = successful.map(dataFor).filter(row => row.eventRef && row.reason?.startsWith("receipt-"));
       assert.deepEqual(receipt.map(row => [row.reason, row.repairAttempt, row.receiptFieldProblem]), [
         ["receipt-fields", 0, "missing-field"], ["receipt-repair-requested", 1, undefined], ["receipt-repair-succeeded", 1, undefined],
       ]);
-      assert.equal(receipt[0].receiptField, "unauthorized-changes/explicit_scope");
+      assert.equal(receipt[0].receiptField, "dispatched-work/required_delivery");
       note.parallelReviewed = verified;
     }
     const timings = successful.map(dataFor).filter(row => row.bindingTiming?.phase === "fork");

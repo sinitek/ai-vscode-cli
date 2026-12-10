@@ -619,6 +619,44 @@ ${DIALOG_SHELL_STYLES}
         flex-wrap: wrap;
         gap: 6px;
       }
+      .loop-plus-review-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 8px;
+        color: var(--vscode-descriptionForeground);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .loop-plus-review-toggle input {
+        appearance: none;
+        position: relative;
+        flex: none;
+        width: 30px;
+        height: 16px;
+        margin: 0;
+        border: 1px solid var(--vscode-checkbox-border, var(--vscode-widget-border));
+        border-radius: 8px;
+        background: var(--vscode-checkbox-background);
+        cursor: pointer;
+      }
+      .loop-plus-review-toggle input::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--vscode-checkbox-foreground, var(--vscode-foreground));
+      }
+      .loop-plus-review-toggle input:checked {
+        background: var(--vscode-checkbox-selectBackground, var(--vscode-focusBorder));
+        border-color: var(--vscode-checkbox-selectBorder, var(--vscode-focusBorder));
+      }
+      .loop-plus-review-toggle input:checked::after { left: 16px; }
+      .loop-plus-review-toggle input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
       .loop-plus-review-capability {
         margin-top: 8px;
         color: var(--vscode-descriptionForeground);

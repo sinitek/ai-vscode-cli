@@ -18,6 +18,7 @@ process.env.USERPROFILE = isolatedHome;
 installVscodeMock();
 const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
 const { createLoopPlusScheduler, buildLoopPlusFinishEventId } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
+const { writeLoopPlusDecisionReceipt } = require("../../loopPlusDecisionReceipt") as typeof import("../../loopPlusDecisionReceipt");
 function snapshot(task: LoopTaskRecord) { return createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot(); }
 const { createLoopPlusOrchestrationHost } = require("../../extensionHost/loopPlusOrchestration") as typeof import("../../extensionHost/loopPlusOrchestration");
 const { createLoopPlusPersistedTaskRefresher } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
@@ -57,9 +58,9 @@ function child(id: string) {
   return { id, title: id, prompt: `Implement the independent ${id} delivery and report concrete changes and verification without editing task records.`,
     progressWeightPercent: 10, writeFiles: [`src/${id}.ts`] };
 }
-function completed(ids: string[] = []) {
+function completed(ids: string[] = [], additional: Record<string, unknown> = {}) {
   return json({ status: "completed", ...(ids.length ? { reviewEventIds: ids } : {}), answerConclusion: "完成", finalSummary: "全部完成",
-    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() }, requirementCoverage: [{ name: "范围", passed: true }] });
+    acceptance: { passed: true, checks: loopPlusAcceptanceChecksFixture() }, requirementCoverage: [{ name: "范围", passed: true }], ...additional });
 }
 let sequence = 0;
 function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency?: number; temporaryRequirement?: string;
@@ -67,10 +68,11 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
   hasActiveSubtask?: (taskId: string, subtaskId: string, attemptId: string) => boolean;
   beforeOrdinaryCommit?: (patch: Partial<LoopTaskRecord>, expected: LoopTaskRecord) => void;
   beforeUpdateTask?: (patch: Partial<LoopTaskRecord>) => void;
-  beforeCompletionCommit?: () => void; retryDelay?: (ms: number) => Promise<void> } = {}) {
+  beforeCompletionCommit?: () => void; retryDelay?: (ms: number) => Promise<void>;
+  acceptancePlan?: LoopTaskRecord["loopPlusAcceptancePlan"] } = {}) {
   const id = `handoff-${++sequence}`;
   const target = { cli: "codex" as const, tabId: `main-${id}`, sessionId: id };
-  const input = { displayPrompt: options.temporaryRequirement ?? "完成交接契约" };
+  const input = { displayPrompt: options.temporaryRequirement ?? "完成交接契约", loopPlusAcceptancePlan: options.acceptancePlan };
   const mains: Array<ReturnType<typeof deferred<string | null>> & { request: LoopPlusMainRequest }> = [];
   const attempts: Array<ReturnType<typeof deferred<LoopPlusAttemptResult>> & { request: LoopPlusAttemptRequest }> = [];
   const messages: string[] = [];
@@ -90,6 +92,7 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
   const createHost = () => createLoopPlusOrchestrationHost({
     maxConcurrency: options.maxConcurrency ?? 4, launchDelayMs: () => 0,
     hasActiveSubtask: options.hasActiveSubtask,
+    loadedExtensionInstallPath: options.acceptancePlan ? () => path.resolve(__dirname, "../../..") : undefined,
     readTask: store.readLoopTaskRecord,
     createTask: ({ snapshot }) => {
       const communication = store.getLoopCommunicationPaths(id);
@@ -98,6 +101,7 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
         communicationDir: communication.dir, mainCommunicationFile: communication.mainFile, sessionId: id,
         activeSubtaskId: null, activeSubtaskIds: [], subTasks: [], rounds: [], supplementalRequirements: [], completionRoundSummaries: [], completionRequirementCoverage: [],
         schedulingMode: "event_driven", loopPlus: snapshot,
+        ...(options.acceptancePlan ? { loopPlusAcceptancePlan: options.acceptancePlan } : {}),
         ...(options.temporaryRequirement ? {
           loopSubtaskMode: "fullstack" as const,
           modelRouting: { main: { model: "review-model" }, subtask: {},
@@ -453,13 +457,19 @@ test("a compact direct completion waits for an authoritative read without reques
   assert.equal(env.attempts.length, 0);
 });
 
-for (const failureAt of ["parent-read", "final-write", "watchdog", "user-stop", "late-message", "changed-plan", "changed-owner"] as const) {
+for (const failureAt of [
+  "parent-read", "final-write", "watchdog", "user-stop", "external-stop", "external-interruption",
+  "late-message", "changed-plan", "changed-owner", "mixed-receipt-with-plan",
+] as const) {
   test(`ordinary completed JSON retains its final review across identity contention: ${failureAt}`, { timeout: 5000 }, async (t) => {
     const lock = path.join(isolatedHome, ".sinitek_cli", "loop-task-identities", "transaction.lock");
     t.after(() => fs.rmSync(lock, { force: true }));
     const backoff = deferred<void>();
     let firstWrite = true;
-    const env = harness({ retryDelay: () => failureAt === "watchdog" ? Promise.resolve() : backoff.promise,
+    const acceptancePlan: LoopTaskRecord["loopPlusAcceptancePlan"] = failureAt === "mixed-receipt-with-plan"
+      ? { id: "performance", name: "性能", checks: ["performance"], otherText: "", systemDefault: false }
+      : undefined;
+    const env = harness({ acceptancePlan, retryDelay: () => failureAt === "watchdog" ? Promise.resolve() : backoff.promise,
       beforeCompletionCommit: () => {
         if (failureAt === "final-write" && firstWrite) fs.writeFileSync(lock, "fixture", { flag: "wx" });
         firstWrite = false;
@@ -473,7 +483,16 @@ for (const failureAt of ["parent-read", "final-write", "watchdog", "user-stop", 
     const before = env.read();
     const originalBytes = fs.readFileSync(before.taskStoreFile, "utf8");
     if (failureAt !== "final-write") fs.writeFileSync(lock, "fixture", { flag: "wx" });
-    review.resolve(completed(review.request.reviewEventIds));
+    const finalReply = completed(review.request.reviewEventIds, acceptancePlan ? {
+      acceptancePlanResults: [{ key: "performance", passed: true, reason: "验证耗时符合约束" }],
+    } : {});
+    if (acceptancePlan) {
+      assert.ok(review.request.decisionReceiptDirectory);
+      const receipt = writeLoopPlusDecisionReceipt(review.request.decisionReceiptDirectory, finalReply);
+      review.resolve(JSON.stringify({ ...JSON.parse(finalReply), ...JSON.parse(receipt) }));
+    } else {
+      review.resolve(finalReply);
+    }
     await flush();
     assert.ok(env.completionDiagnostics.some(entry => entry.result === "retry"), JSON.stringify(env.completionDiagnostics));
     assert.equal(fs.readFileSync(before.taskStoreFile, "utf8"), originalBytes);
@@ -481,6 +500,8 @@ for (const failureAt of ["parent-read", "final-write", "watchdog", "user-stop", 
     assert.deepEqual(env.feedback, []);
     fs.unlinkSync(lock);
     if (failureAt === "user-stop") env.host.stopParent(env.id);
+    if (failureAt === "external-stop") store.updateLoopTaskRecord(env.id, { status: "stopped", userStopSource: "group-chat" });
+    if (failureAt === "external-interruption") store.updateLoopTaskRecord(env.id, { runtimeInterrupted: true });
     if (failureAt === "late-message") env.host.submitUserMessage(env.id, "还需要补充验证");
     if (failureAt === "changed-plan") {
       assert.equal(env.host.applyAcceptancePlan(env.id, { id: "performance", name: "性能", checks: ["performance"] }).ok, true);
@@ -508,7 +529,15 @@ for (const failureAt of ["parent-read", "final-write", "watchdog", "user-stop", 
       env.host.stopParent(env.id);
     }
     await env.run.done;
-    if (failureAt === "user-stop" || failureAt === "late-message" || failureAt === "changed-plan" || failureAt === "changed-owner") {
+    if (failureAt === "external-stop" || failureAt === "external-interruption") {
+      const final = env.read();
+      assert.equal(final.status, failureAt === "external-stop" ? "stopped" : "running");
+      assert.equal(final.runtimeInterrupted === true, failureAt === "external-interruption");
+      assert.deepEqual(snapshot(final).currentReview, snapshot(before).currentReview);
+      assert.equal(env.completionDiagnostics.at(-1)?.result, "superseded");
+      assert.deepEqual(env.completedNotices, []);
+      assert.deepEqual(env.feedback, []);
+    } else if (failureAt === "user-stop" || failureAt === "late-message" || failureAt === "changed-plan" || failureAt === "changed-owner") {
       assert.notEqual(env.read().status, "completed");
       assert.deepEqual(env.completedNotices, []);
     } else {
@@ -518,7 +547,12 @@ for (const failureAt of ["parent-read", "final-write", "watchdog", "user-stop", 
       assert.equal(final.loopPlusProgressPercent, 100);
       assert.equal(snapshot(final).seenAttempts[0].acceptance, "passed");
       assert.deepEqual(env.completedNotices, [env.id]);
-      assert.equal(env.feedback.length, 0, "direct completion without review details must not synthesize feedback");
+      if (acceptancePlan) {
+        const accepted = snapshot(final).seenAttempts[0];
+        assert.deepEqual(accepted.expectedAcceptancePlanKeys, ["performance"]);
+        assert.equal(accepted.acceptancePlanResults?.[0]?.passed, true);
+      }
+      assert.deepEqual(env.feedback, [], "completion without per-event reviews must not synthesize a feedback table");
       assert.equal(env.mains.length, 2);
       assert.equal(env.completionDiagnostics.at(-1)?.result, "committed");
     }

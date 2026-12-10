@@ -1,6 +1,7 @@
 import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
+import { runningSubtaskTabsPrompt, type RunningSubtaskTab } from "./loopSubtaskActivity";
 import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
 import { createLoopOrphanNoticeReceiver } from "./extensionHost/loopOrphanNoticeReceiver";
 import type { LoopOrphanNotice } from "./loopOrphanNotice";
@@ -67,7 +68,7 @@ import { getCliDisplayName, getCliInstallCommand } from "./cli/installer";
 import { t } from "./i18n";
 import { CliBridgeViewProvider } from "./webview/viewProvider";
 import { buildWorkspacePathItems, removeScheduledTaskAttachments, saveScheduledTaskAttachments, startTempCleanup } from "./webview/panelFileActions";
-import { ChatMessage, ChatMessageAction, PanelMessage, PanelState, ScheduledTaskRecord } from "./webview/types";
+import { ChatMessage, ChatMessageAction, PanelMessage, PanelState } from "./webview/types";
 import { initLogger, logDebug, logEssential, logError, logInfo, logLoopPlusRecoveryDiagnostic, logLoopPlusCloneReviewDiagnostic, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
 import { createPerformanceTrace, type PerformanceTrace } from "./performanceLog";
 import { showErrorWithActions } from "./errorDisplay";
@@ -267,12 +268,12 @@ import {
   createScheduledTaskRecord,
   readScheduledTaskStore,
   removeScheduledTask,
-  resolveScheduledTaskExecutionConfigForTask,
   ScheduledTaskScheduler,
   SCHEDULED_TASK_MAX_COUNT,
   upsertScheduledTask,
   writeScheduledTaskStore,
 } from "./scheduledTaskStore";
+import { createScheduledTaskExecutor } from "./extensionHost/scheduledTaskExecution";
 import { registerExtensionCommands } from "./commandRegistry";
 import { buildEditorContextState, buildLoopMainResumeText, buildLoopSubtaskBatchCompletedText, buildLoopSubtaskBatchStartedText, buildLoopSubtaskExecutionGroupStartedText, buildLoopSubtaskRetryText as buildLoopSubtaskRetryTextWithLimit, buildLoopSubtaskStartedText, buildLoopTaskCompletedText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, buildLoopTaskResumedText, buildLoopTaskStartedText, buildPanelStateWithDeps, buildSessionLabelFromPrompt, buildUserChatMessage, buildVibeModeTransitionPrompt, ensureLoopMainSubChatTranscriptWithDeps, formatLoopEstimatedRemainingRounds, buildPromptWithAutoContext as buildPromptWithAutoContextFromPanelStateBuilder, getLatestAssistantResponseForLongTermMemory, getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle, isCliName, maybeInjectLongTermMemoryForPromptWithEditorContext, normalizeLoopTaskId, resolveLoopConversationTabContextFromMessages, resolveLoopRunConversationTabContext, shouldUseFallbackSessionLabel as shouldUseFallbackSessionLabelWithSet, type LoopConversationTabContext } from "./panelStateBuilder";
 import { appendHiddenRetryErrorTraceMessage, buildHiddenRetryLimitMessage, buildHiddenRetryQueuedMessage, buildHiddenRetryStartedMessage, getAttemptFailureMessage, getErrorInfo, HIDDEN_RETRY_MAX_RETRIES, isAbortErrorInfo, isHiddenRetryEligibleAttempt, waitForHiddenRetryDelay } from "./promptRetry";
@@ -717,7 +718,39 @@ export function activate(context: vscode.ExtensionContext): void {
     readStore: readScheduledTasks,
     writeStore: writeScheduledTasks,
     getWorkspaceKey: () => activeWorkspaceKey,
-    executeTask: executeScheduledTask,
+    executeTask: createScheduledTaskExecutor({
+      getWorkspaceKey: () => activeWorkspaceKey,
+      getWorkspaceInteractiveMode,
+      readToolSettings,
+      getConversationTabById,
+      getActiveConversationTabId,
+      getActiveConversationTab,
+      setActiveConversationTab,
+      addConversationTab,
+      getCurrentCli: () => currentCli,
+      restoreCurrentCli: (cli) => {
+        currentCli = cli;
+        updateStatusBar();
+      },
+      waitForConfiguration: (cli) => configApplyQueue.waitForIdle(cli),
+      buildPromptWithAutoContext: buildPromptWithAutoContextFromPanelStateBuilder,
+      injectLongTermMemory: (displayPrompt, modelPrompt, contextTags) => (
+        maybeInjectLongTermMemoryForPromptWithEditorContext(displayPrompt, modelPrompt, contextTags, {
+          runtimeSettings: buildLongTermMemoryRuntimeSettings(),
+          memoryPaths: getActiveWorkspaceMemoryPaths(),
+          logError: (event, payload) => { void logError(event, payload); },
+        })
+      ),
+      resolveCodexImagePathsForPrompt,
+      getActiveConfigIdForCli,
+      getSelectedCliModel,
+      getSelectedLoopCliModel,
+      resolvePromptRunTarget,
+      preloadUserMessageForPrompt,
+      schedulingModeForInteractiveMode,
+      runLoopPrompt,
+      runPrompt,
+    }),
     onChanged: () => { void postPanelState(); },
   });
   scheduledTaskScheduler.start();
@@ -1033,109 +1066,6 @@ function deleteScheduledTask(id: string): boolean {
   scheduledTaskScheduler?.notifyChanged();
   void logInfo("scheduled-task-deleted", { id, workspaceKey: activeWorkspaceKey });
   return true;
-}
-
-function ensureScheduledTaskTargetTab(task: ScheduledTaskRecord): string | null {
-  const existing = task.tabId ? getConversationTabById(task.tabId) : null;
-  if (existing && existing.cli === task.cli) {
-    return existing.id;
-  }
-  const previousTabId = getActiveConversationTabId();
-  const previousCli = currentCli;
-  addConversationTab(task.cli, null);
-  const created = getActiveConversationTab();
-  const targetTabId = created?.id ?? null;
-  if (previousTabId && previousTabId !== targetTabId) {
-    setActiveConversationTab(previousTabId);
-  }
-  currentCli = previousCli;
-  updateStatusBar();
-  return targetTabId;
-}
-
-function buildScheduledAttachmentPrompt(task: ScheduledTaskRecord): string {
-  const references = task.attachments
-    .map((attachment) => attachment.path.replace(/\\/g, "/").replace(/"/g, '\\"'))
-    .map((filePath) => `@"${filePath}"`)
-    .join(" ");
-  return references ? `${task.prompt}\n\n${references}` : task.prompt;
-}
-
-async function executeScheduledTask(task: ScheduledTaskRecord): Promise<void> {
-  if (task.workspaceKey !== activeWorkspaceKey) {
-    throw new Error("Scheduled task workspace is no longer active.");
-  }
-  const executionConfig = resolveScheduledTaskExecutionConfigForTask(
-    task,
-    getWorkspaceInteractiveMode(task.cli),
-  );
-  try {
-    assertModeAvailable(executionConfig.interactiveMode, readToolSettings());
-  } catch (error) {
-    throw error instanceof Error ? error : new Error("定时任务模式已关闭，任务未执行。");
-  }
-  if (executionConfig.interactiveMode === "department") {
-    throw new Error("该定时任务的模式已退役，任务未执行。");
-  }
-  const targetTabId = ensureScheduledTaskTargetTab(task);
-  if (!targetTabId) {
-    throw new Error("No conversation tab is available for the scheduled task.");
-  }
-  if (!await configApplyQueue.waitForIdle(task.cli)) {
-    throw new Error("配置应用失败，定时任务未启动。");
-  }
-  assertModeAvailable(executionConfig.interactiveMode, readToolSettings());
-  const displayPrompt = buildScheduledAttachmentPrompt(task);
-  const contextBuild = buildPromptWithAutoContextFromPanelStateBuilder(displayPrompt, task.contextOptions);
-  const modelPrompt = maybeInjectLongTermMemoryForPromptWithEditorContext(
-    displayPrompt,
-    contextBuild.modelPrompt,
-    contextBuild.contextTags,
-    {
-      runtimeSettings: buildLongTermMemoryRuntimeSettings(),
-      memoryPaths: getActiveWorkspaceMemoryPaths(),
-      logError: (event, payload) => { void logError(event, payload); },
-    },
-  );
-  const imagePaths = task.cli === "codex"
-    ? await resolveCodexImagePathsForPrompt(displayPrompt)
-    : [];
-  const mainConfigId = getActiveConfigIdForCli(task.cli);
-  const subtaskCli = task.loopSubtaskCli ?? task.cli;
-  const subtaskConfigId = getActiveConfigIdForCli(subtaskCli);
-  const mainModel = getSelectedLoopCliModel(task.cli, "main", mainConfigId)
-    ?? getSelectedCliModel(task.cli, mainConfigId);
-  const subtaskModel = getSelectedLoopCliModel(subtaskCli, "subtask", subtaskConfigId)
-    ?? getSelectedCliModel(subtaskCli, subtaskConfigId);
-  const input: PromptRunInput = {
-    displayPrompt,
-    modelPrompt,
-    contextTags: contextBuild.contextTags,
-    model: getSelectedCliModel(task.cli, mainConfigId) ?? undefined,
-    loopMainModel: mainModel ?? undefined,
-    loopSubtaskModel: subtaskModel ?? undefined,
-    ...(task.loopSubtaskCli ? { loopSubtaskCli: task.loopSubtaskCli } : {}),
-    loopSubtaskConfigId: subtaskConfigId ?? undefined,
-    ...(imagePaths.length ? { imagePaths } : {}),
-    throwOnError: true,
-  };
-  const target = resolvePromptRunTarget(targetTabId);
-  if (!target) {
-    throw new Error("Scheduled task conversation target is unavailable.");
-  }
-  const preparedInput = preloadUserMessageForPrompt(input, target);
-  assertModeAvailable(executionConfig.interactiveMode, readToolSettings());
-  if (executionConfig.interactiveMode === "loop" || executionConfig.interactiveMode === "loop_plus") {
-    const loopPlusSchedulingMode = schedulingModeForInteractiveMode(executionConfig.interactiveMode);
-    await runLoopPrompt(preparedInput, {
-      targetTabId,
-      resumeTaskId: null,
-      resumeRequested: false,
-      ...(loopPlusSchedulingMode ? { schedulingMode: loopPlusSchedulingMode } : {}),
-    });
-  } else {
-    await runPrompt(preparedInput, { targetTabId });
-  }
 }
 
 async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: PanelMessageDispatcher): Promise<void> {
@@ -1724,6 +1654,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   isTabRunActive,
   isSubtaskInvocationActive: isLoopSubtaskTabRunActive,
   isSubtaskRunActive: hasActiveLoopSubtask,
+  getRunningSubtaskTabs,
   getActiveConversationTabId,
   hasActiveSubtasks: hasActiveLoopSubtasks,
   cancelSubtaskInvocation: (tabId) => {
@@ -1801,7 +1732,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   resolveRunningSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
     { taskId: task.id, subtaskId, attemptId },
     { getTabs: () => ensureConversationTabs().tabs,
-      resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive },
+      resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive },
   ),
   getLoopSubtaskDisplayTitle,
   isLoopTaskExecutionInterrupted,
@@ -3187,6 +3118,8 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   writeTextFileEnsuringDir,
   getActiveSubtaskIds: getActiveLoopSubtaskIds,
   getLiveSubtaskRuns: getLiveLoopSubtaskRuns,
+  getRunningSubtaskTabs,
+  getClassicLaunchDependencies: id => loopOrchestrationHost?.getClassicLaunchDependencies(id),
   getWaitingSplitEventIds: (taskId) => loopPlusRuntimeAdapter?.host().getWaitingSplitEventIds(taskId) ?? [],
   getActiveSplitEventId: (taskId) => loopPlusRuntimeAdapter?.host().getActiveSplitEventId(taskId),
   getActiveReviewEventIds: (taskId) => loopPlusRuntimeAdapter?.host().getActiveReviewEventIds(taskId) ?? [],
@@ -3194,6 +3127,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   getParallelReviewPhase: (taskId) => loopPlusRuntimeAdapter?.host().getParallelReviewPhase(taskId),
   supportsParallelReview: supportsLoopPlusCloneReview,
   parallelReviewEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
+  setParallelReviewEnabled: enabled => updateStoredToolSettings({ loopPlusCloneReviewEnabled: enabled }),
   buildCompletedConclusionAndSummaryMarkdown: buildLoopCompletedConclusionAndSummaryMarkdown,
   resolveMainPromptTarget: resolveLoopMainPromptTarget,
   resolveSubtaskConversationTabId: (task, subtaskId) => findRunningLoopSubtaskConversationTabId(
@@ -3201,7 +3135,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     {
       getTabs: () => ensureConversationTabs().tabs,
       resolveContext: (tab) => resolveLoopSubtaskConversationContext(tab.cli, tab.id),
-      isTabRunActive,
+      isTabRunActive: isLoopSubtaskTabRunActive,
     },
   ),
   revealPanelView,
@@ -3318,7 +3252,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     }
     const ask = () => askLoopMainModelSession({
       question,
-      modelPrompt: t("loopGroupChatChat.askModelPrompt", { question }),
+      modelPrompt: [t("loopGroupChatChat.askModelPrompt", { question }), runningSubtaskTabsPrompt(getRunningSubtaskTabs(task.id))].join("\n"),
       target,
       isTabRunActive,
       readMessages: (promptTarget) => {
@@ -3672,7 +3606,6 @@ function isTabRunActive(tabId: string | null): boolean {
 }
 
 function isLoopSubtaskTabRunActive(tabId: string): boolean {
-  if (loopSubtaskTabStartupTracker.isStarting(tabId)) return true;
   if (promptAutoRepairController.isRepairing(tabId)) return true;
   const interactive = interactiveRunsByTabId.get(tabId);
   if (interactive) return !interactive.stopped && !interactive.terminal;
@@ -3689,7 +3622,27 @@ function getLiveLoopSubtaskRuns(taskId: string) {
   const primaryTabId = getPrimaryRunTabId();
   const primary = primaryPromptRunController.activeTaskRun;
   return primaryTabId && primary?.taskRole === "subtask" && primary.loopTaskId === taskId && isLoopSubtaskTabRunActive(primaryTabId)
-    ? [primary, ...runs] : runs;
+    ? [{ ...primary, tabId: primaryTabId }, ...runs] : runs;
+}
+
+function getRunningSubtaskTabs(taskId: string): RunningSubtaskTab[] {
+  const tabs = ensureConversationTabs().tabs;
+  const byId = new Map(tabs.filter(tab => !tab.loopReview).map(tab => [tab.id, tab]));
+  const result = new Map<string, RunningSubtaskTab>();
+  for (const run of getLiveLoopSubtaskRuns(taskId)) {
+    const tab = byId.get(run.tabId);
+    const context = tab ? resolveLoopSubtaskConversationContext(tab.cli, tab.id) : null;
+    if (run.loopSubtaskId && context?.taskId === taskId && context.subtaskId === run.loopSubtaskId
+      && context.attemptId === run.loopAttemptId) {
+      result.set(run.tabId, { tabId: run.tabId, subtaskId: run.loopSubtaskId, attemptId: run.loopAttemptId });
+    }
+  }
+  for (const tab of byId.values()) {
+    if (result.has(tab.id) || !promptAutoRepairController.isRepairing(tab.id)) continue;
+    const context = resolveLoopSubtaskConversationContext(tab.cli, tab.id);
+    if (context?.taskId === taskId) result.set(tab.id, { tabId: tab.id, subtaskId: context.subtaskId, attemptId: context.attemptId });
+  }
+  return [...result.values()];
 }
 
 function hasActiveLoopSubtasks(taskId: string): boolean {
@@ -4480,7 +4433,7 @@ async function awaitCurrentCloneReviewBinding(
       if (signal?.aborted) { report("binding-refresh-cancelled"); return false; }
       if (!root || resolveWorkspaceCwd() !== root) { report("permit-workspace-changed"); return false; }
       if (isExtensionDeactivating) { report("host-deactivating"); return false; }
-      if (readToolSettings().loopPlusCloneReviewEnabled === false) { report("disabled"); return false; }
+      if (!owner.reviewEnabledAtTrigger && readToolSettings().loopPlusCloneReviewEnabled === false) { report("disabled"); return false; }
       if (interactiveRunnerManager.getCodexRunner(session) !== runner) {
         report("runner-replaced");
         return false;
@@ -4525,7 +4478,7 @@ async function refreshMainReviewBinding(owner: CloneReviewOwner, report?: Bindin
   const current = () => {
     if (signal?.aborted) { report?.("binding-refresh-cancelled"); return undefined; }
     if (isExtensionDeactivating) { report?.("host-deactivating"); return undefined; }
-    if (readToolSettings().loopPlusCloneReviewEnabled === false) { report?.("disabled"); return undefined; }
+    if (!owner.reviewEnabledAtTrigger && readToolSettings().loopPlusCloneReviewEnabled === false) { report?.("disabled"); return undefined; }
     let missing: CloneReviewBindingDiagnosticReason = "task-read-unavailable";
     const task = readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true,
       onUnavailable: reason => { missing = reviewTaskReadFailure(reason); } });
@@ -4635,9 +4588,10 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       getOpenTabCount: () => conversationTabStore.tabs.length,
       hasActiveSubtasks: hasActiveLoopSubtasks,
       hasActiveSubtask: hasActiveLoopSubtask,
+      getRunningSubtaskTabs,
       hasRunningSubtaskTab: (taskId, subtaskId, attemptId) => Boolean(findRunningLoopSubtaskConversationTabId(
         { taskId, subtaskId, attemptId }, { getTabs: () => ensureConversationTabs().tabs,
-          resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive })),
+          resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive })),
       deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
       getActiveConfigIdForCli,
       assertNewTaskModeAvailable: () => assertModeAvailable("loop_plus", readToolSettings()),

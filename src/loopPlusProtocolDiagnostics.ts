@@ -95,6 +95,13 @@ export function classifyLoopPlusResponse(content: string | null | undefined): {
 
 export const FORMAT_ERROR_HINTS: Readonly<Record<string, string>> = {
   DecisionReceiptUnavailable: "请用本轮给出的完整 build 参数重新生成，并提交 stdout 中的短回执。",
+  DecisionReceiptMultipleCandidates: "本轮回复包含多个决策或回执候选。请只提交本轮 build 输出的一个短回执。",
+  DecisionReceiptReferenceInvalid: "回执引用格式无效。请使用本轮 build 输出的短回执，不要手工修改引用。",
+  DecisionReceiptMissing: "本轮回执文件不存在或不可用。请按当前提示重新运行 build 并提交新生成的短回执。",
+  DecisionReceiptUnreadable: "本轮回执文件无法读取。请按当前提示重新运行 build 并提交新生成的短回执。",
+  MixedDecisionInvalid: "混合提交中的完整决策未通过本轮字段和冻结上下文校验。请按当前提示修正决策后重新运行 build，只提交新的短回执。",
+  DecisionReceiptSnapshotMismatch: "混合提交中的回执正文与当前冻结上下文不匹配或无法通过校验。请按当前提示重新生成决策和回执，只提交新的短回执。",
+  DecisionReceiptDecisionMismatch: "同一回复中的完整决策与回执正文不一致。请保留一份完整决策，重新运行本轮 build，并只提交新生成的短回执。",
   EmptyResponse: "请返回一个完整的决策 JSON 对象，不要返回空回复。",
   ObjectNotFound: "未找到可解析的 JSON 对象；请返回完整的决策对象。",
   InvalidObject: "请修正 JSON 语法并返回一个完整的对象。",

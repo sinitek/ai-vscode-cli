@@ -15,8 +15,10 @@ import { readGrokReviewProvider, type GrokReviewIdentity } from "../interactive/
 import type { CloneReviewRoute } from "../loopplusclonereview";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
 import type { VerifiedCloneReviewTransport } from "./loopplusclonereviewrunner";
-import { readBounded, grokResponseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic } from "./loopPlusReviewProvider";
+import { readBounded, grokResponseText, ReviewProviderReadError, exceptionDiagnostic, type ReportProviderDiagnostic,
+  type ReviewProviderRequest } from "./loopPlusReviewProvider";
 import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
+import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE } from "../loopplusclonereview";
 
 const WIRE_LIMIT = 4 * 1024 * 1024;
 
@@ -91,7 +93,8 @@ async function nativeTurn(process: GrokReviewProcess, args: string[], session: s
   }
 }
 
-export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader): VerifiedCloneReviewTransport {
+export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader,
+  providerRequest?: ReviewProviderRequest): VerifiedCloneReviewTransport {
   return {
     async openVerifiedSession(route, signal, report) {
       if (signal.aborted || route.cli !== "grok" || route.configId !== expected.configId || route.model !== identity.model
@@ -115,7 +118,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const lifetime = new AbortController();
       const closed = lifetime.signal;
       const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
-      let turn: { prompt: string; history: string[]; review: boolean; reportCount: number; claimed: boolean;
+      let turn: { prompt: string; history: string[]; phase: "local" | "ready" | "review"; reportCount: number; claimed: boolean;
         slot?: EvidenceSlot; answer?: string } | undefined;
       const server = createServer(async (request, response) => {
         let failure: ReviewDiagnosticReason = "relay-input-invalid";
@@ -178,7 +181,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
               throw new Error("Grok 验收分叉历史或模型绑定不匹配。");
             }
             active.claimed = true;
-            if (active.review) {
+            if (active.phase !== "local") {
               failure = "provider-unexpected-error";
               failureDetail = { protocol: "grok-relay", phase: "relay", field: "review.response",
                 expected: "completed reviewer response", actual: "unclassified internal failure" };
@@ -190,9 +193,11 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
                   failureDetail = Object.freeze({ ...detail, providerCall });
                   if (providerCall > 1 && !closed.aborted) report?.(reason, undefined, failureDetail);
                 };
-                return grokResponseText(provider, identity.responseModel, prompt, identity.effort, closed, reportProvider, count);
+                return grokResponseText(provider, identity.responseModel, prompt, identity.effort, closed, reportProvider, count,
+                  providerRequest);
               };
-              answer = await reviewWithEvidence(active.prompt, sendReview, active.slot, readEvidence);
+              answer = active.phase === "ready" ? await sendReview(active.prompt, 1)
+                : await reviewWithEvidence(active.prompt, sendReview, active.slot, readEvidence);
             }
             active.answer = answer;
           }
@@ -222,9 +227,10 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         server.closeAllConnections();
         void Promise.resolve(running).catch(() => undefined).then(() => rm(root, { recursive: true, force: true, maxRetries: 3 })).catch(() => report?.("failed"));
       };
-      const run = async (args: string[], id: string, prompt: string, history: string[], review: boolean, reportCount = 1,
+      const run = async (args: string[], id: string, prompt: string, history: string[], phase: "local" | "ready" | "review", reportCount = 1,
         slot?: EvidenceSlot) => {
-        turn = { prompt, history, review, reportCount, claimed: false, slot };
+        turn = { prompt, history, phase, reportCount, claimed: false, slot };
+        if (phase === "ready") stage = "ready-turn-response";
         running = nativeTurn(process, args, id, prompt);
         const result = await running;
         if (!turn.claimed || result !== turn.answer) throw new Error("Grok 验收回执与当前分叉不匹配。");
@@ -246,9 +252,13 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
         if (!config.ok) throw new Error("Grok 验收临时配置无效。");
         await writeFile(join(env.GROK_HOME!, "config.toml"), config.content, { mode: 0o600 });
         stage = "thread-seed-start";
-        await run(["--session-id", seed], seed, seedPrompt, [], false);
+        await run(["--session-id", seed], seed, seedPrompt, [], "local");
         stage = "thread-fork";
-        await run(["--resume", seed, "--fork-session", "--session-id", sessionId], sessionId, forkPrompt, [seedPrompt], false);
+        await run(["--resume", seed, "--fork-session", "--session-id", sessionId], sessionId, forkPrompt, [seedPrompt], "local");
+        stage = "ready-turn-start";
+        const ready = await run(["--resume", sessionId], sessionId, CLONE_REVIEW_READY_PROMPT,
+          [seedPrompt, forkPrompt], "ready");
+        if (ready.trim() !== CLONE_REVIEW_READY_RESPONSE) throw new Error("Grok reviewer did not confirm provider readiness");
         let used = false;
         return { sessionId, route, lifecycle: "fresh-ephemeral", confinement: "frozen-input-only/no-writes", approvals: "never", dispose,
           async *finalResponse(prompt, turnSignal, reportCount, slot) {
@@ -262,7 +272,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
                 report?.("identity-changed");
                 throw new Error("主任务的 Grok 验收配置已变化。");
               }
-              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt], true, reportCount, slot));
+              yield Buffer.from(await run(["--resume", sessionId], sessionId, prompt, [seedPrompt, forkPrompt, CLONE_REVIEW_READY_PROMPT], "review", reportCount, slot));
             } finally {
               turnSignal.removeEventListener("abort", abort);
               dispose();

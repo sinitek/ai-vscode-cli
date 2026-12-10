@@ -1,4 +1,4 @@
-import { verifyFrozenReviewExchange } from "../extensionHost/loopPlusReviewWireFixture";
+import { verifyLiveReviewExchange } from "../extensionHost/loopPlusReviewWireFixture";
 import * as assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -6,18 +6,32 @@ import { realpath } from "node:fs/promises";
 import { getLoopPlusDefaultAcceptanceCheckNames } from "../../loopPlusAcceptancePlan";
 import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { parseCloneReviewReceipts } from "../../extensionHost/loopPlusReviewReceipts";
-import { isCloneReviewId, type CloneReviewRoute } from "../../loopplusclonereview";
+import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE, isCloneReviewId, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
-  codexReviewExecutableIdentity, codexReviewExecutableLaunch, createCodexReviewTransport, readCodexReviewTurn,
+  codexReviewExecutableIdentity, codexReviewExecutableLaunch, createCodexReviewTransport as createCodexReviewTransportCore, readCodexReviewTurn,
   type CodexReviewBinding,
 } from "../../extensionHost/loopplusclonereviewcodextransport";
 import type { ProviderResponseDiagnostic } from "../../loopPlusReviewProviderReasons";
-import { responseText } from "../../extensionHost/loopPlusReviewProvider";
+import { responseText, type ReviewProviderRequest } from "../../extensionHost/loopPlusReviewProvider";
 import { reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import type { FrozenCloneReviewRequest } from "../../loopplusclonereview";
 
 const executable = process.env.CODEX_REVIEW_TEST_EXECUTABLE;
 const actualCodexProtocol = executable ? test : test.skip;
+
+const testProviderRequest: ReviewProviderRequest = async (url, init) => {
+  const body = JSON.parse(init.body) as { model?: string; input?: Array<{ content?: Array<{ text?: string }> }> };
+  if (body.input?.[0]?.content?.[0]?.text === CLONE_REVIEW_READY_PROMPT) {
+    return Response.json({ model: body.model, status: "completed", output: [{ type: "message", role: "assistant",
+      status: "completed", content: [{ type: "output_text", text: CLONE_REVIEW_READY_RESPONSE }] }] });
+  }
+  return globalThis.fetch(url, { ...init, redirect: "error" } as RequestInit);
+};
+
+function createCodexReviewTransport(binding: CodexReviewBinding,
+  options: Parameters<typeof createCodexReviewTransportCore>[1]) {
+  return createCodexReviewTransportCore(binding, { ...options, providerRequest: options.providerRequest ?? testProviderRequest });
+}
 
 test("Codex Responses receives one correction for an explicitly bound malformed report", async t => {
   const event = { eventId: "event", subtaskId: "subtask", attemptId: "attempt" };
@@ -37,7 +51,7 @@ test("Codex Responses receives one correction for an explicitly bound malformed 
   const prompt = buildCloneReviewPrompt(request, [material]);
   const answer = await reviewWithEvidence(prompt, text => responseText({
     apiKey: "fixture", model: "fixture-model", responseModel: "fixture-model", responseUrl: "https://fixture.invalid/v1/responses",
-  }, text, "low", request.signal), slot);
+  }, text, "low", request.signal, undefined, undefined, 1, testProviderRequest), slot);
   assert.equal(sent.length, 2);
   const body = sent[0] as { input: Array<{ content: Array<{ text: string }> }>; tools: unknown[] };
   assert.equal(body.input[0].content[0].text, prompt);
@@ -117,7 +131,7 @@ actualCodexProtocol("real Codex app-server enforces a fresh, isolated synthetic-
   const relayErrors: unknown[] = [];
   const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async request => {
     received.push({ model: request.model, effort: request.effort, prompt: request.prompt });
-    return { model: request.model, effort: request.effort, text: syntheticText };
+    return { model: request.model, effort: request.effort, text: request.prompt === CLONE_REVIEW_READY_PROMPT ? CLONE_REVIEW_READY_RESPONSE : syntheticText };
   }, onProbeError: error => probeErrors.push(error), onRelayError: error => relayErrors.push(error) });
   const session = await transport.openVerifiedSession(route, new AbortController().signal);
   assert.deepEqual(probeErrors, [], `Codex fork seed failed: ${JSON.stringify(probeErrors)}`);
@@ -137,30 +151,36 @@ actualCodexProtocol("real Codex app-server enforces a fresh, isolated synthetic-
   session.dispose();
   assert.equal(Buffer.concat(chunks).toString(), syntheticText);
   assert.deepEqual(relayErrors, []);
-  assert.deepEqual(received.map(({ model, effort }) => ({ model, effort })), [{ model: "gpt-6.1-sol", effort: "high" }]);
-  assert.match(received[0].prompt, /^Only synthetic frozen evidence$/);
+  assert.deepEqual(received.map(({ model, effort, prompt }) => ({ model, effort, prompt })), [
+    { model: "gpt-6.1-sol", effort: "high", prompt: CLONE_REVIEW_READY_PROMPT },
+    { model: "gpt-6.1-sol", effort: "high", prompt: "Only synthetic frozen evidence" },
+  ]);
 });
 
 actualCodexProtocol("sends only the frozen prompt as a Responses input message on the provider path", { timeout: 30_000 }, async (t) => {
   const { binding, route } = await setup("low");
   const prompt = "Evaluate this frozen fixture.";
-  const requests: unknown[] = [];
+  const requests: Array<{ input: Array<{ content: Array<{ text: string }> }>; tools: unknown[]; tool_choice: string }> = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, options: RequestInit) => {
-    requests.push(JSON.parse(String(options.body)));
+    const body = JSON.parse(String(options.body));
+    requests.push(body);
+    const promptText = body.input[0].content[0].text;
     return Response.json({ model: "provider-canonical-model", status: "completed", output: [
-      { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "fixture result" }] },
+      { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text",
+        text: promptText === CLONE_REVIEW_READY_PROMPT ? CLONE_REVIEW_READY_RESPONSE : "fixture result" }] },
     ] });
   });
   const signal = new AbortController().signal;
-  const session = await createCodexReviewTransport(binding, { beforeFork: async () => true }).openVerifiedSession(route, signal);
+  const session = await createCodexReviewTransport(binding, { beforeFork: async () => true,
+    providerRequest: (url, init) => globalThis.fetch(url, { ...init, redirect: "error" } as RequestInit) }).openVerifiedSession(route, signal);
   assert.ok(session);
   t.after(() => session.dispose());
   const chunks: Uint8Array[] = [];
   for await (const chunk of session.finalResponse(prompt, signal)) chunks.push(chunk);
   assert.equal(Buffer.concat(chunks).toString(), "fixture result");
-  assert.deepEqual(requests, [{ model: binding.model, input: [{ type: "message", role: "user",
-    content: [{ type: "input_text", text: prompt }] }], tools: [], tool_choice: "none", store: false, stream: true,
-    reasoning: { effort: "low" }, max_output_tokens: 8_192 }]);
+  assert.deepEqual(requests.map((body: { input: Array<{ content: Array<{ text: string }> }> }) => body.input[0].content[0].text),
+    [CLONE_REVIEW_READY_PROMPT, prompt]);
+  assert.ok(requests.every((body: { tools: unknown[]; tool_choice: string }) => body.tools.length === 0 && body.tool_choice === "none"));
 });
 
 actualCodexProtocol("reads the completed Responses event across split UTF-8 and CRLF before closing the stream", { timeout: 30_000 }, async t => {
@@ -327,7 +347,7 @@ actualCodexProtocol("checks the current binding independently before each native
       await new Promise(resolve => setTimeout(resolve, 10_500));
       return !signal.aborted;
     },
-    syntheticUpstream: async request => ({ model: request.model, effort: request.effort, text: '[{"verdict":"inconclusive","checks":[]}]' }),
+    syntheticUpstream: async request => ({ model: request.model, effort: request.effort, text: request.prompt === CLONE_REVIEW_READY_PROMPT ? CLONE_REVIEW_READY_RESPONSE : '[{"verdict":"inconclusive","checks":[]}]' }),
   });
   const sessions = await Promise.all(Array.from({ length: 3 }, () => transport.openVerifiedSession(route, new AbortController().signal)));
   assert.equal(checks.length, 3);
@@ -362,7 +382,8 @@ actualCodexProtocol("cancellation interrupts an in-flight synthetic review and r
   const { binding, route } = await setup();
   const entered = new AbortController();
   let cancelled = false;
-  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async ({ signal }) => {
+  const transport = createCodexReviewTransport(binding, { beforeFork: async () => true, syntheticUpstream: async ({ signal, model, effort, prompt }) => {
+    if (prompt === CLONE_REVIEW_READY_PROMPT) return { model, effort, text: CLONE_REVIEW_READY_RESPONSE };
     entered.abort();
     return new Promise<never>((_resolve, reject) => {
       const stop = () => { cancelled = true; reject(new Error("synthetic cancellation")); };
@@ -389,16 +410,34 @@ actualCodexProtocol("configuration identity does not depend on credentials or ex
   assert.equal(JSON.stringify(route).includes(binding.apiKey), false);
 });
 
-actualCodexProtocol("checks punctuated paths and truncated FIFO reports in one native Codex request", async t => {
+actualCodexProtocol("reads hidden paths, full references and current contents through a native Codex session", async t => {
   const { binding, route } = await setup("low");
-  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model);
+  await verifyLiveReviewExchange(t, route, (readEvidence, providerRequest) => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence, providerRequest }), binding.model);
 });
 
 actualCodexProtocol("one Codex fork corrects a missing delivery criterion and settles both FIFO reports", async t => {
   const { binding, route } = await setup("low");
-  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model, "repair-scope");
+  await verifyLiveReviewExchange(t, route, (readEvidence, providerRequest) => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence, providerRequest }), binding.model, "repair-scope");
 });
 actualCodexProtocol("valid and missing Markdown line links with a valid sibling in one Codex request", async t => {
   const { binding, route } = await setup("low");
-  await verifyFrozenReviewExchange(t, route, readEvidence => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence }), binding.model, "line-links");
+  await verifyLiveReviewExchange(t, route, (readEvidence, providerRequest) => createCodexReviewTransport(binding, { beforeFork: async () => true, readEvidence, providerRequest }), binding.model, "line-links");
+});
+
+actualCodexProtocol("a native Codex reviewer must confirm readiness through its provider before opening", { timeout: 30_000 }, async () => {
+  const { binding, route } = await setup("low");
+  const prompts: string[] = [];
+  const reasons: string[] = [];
+  const session = await createCodexReviewTransportCore(binding, {
+    beforeFork: async () => true,
+    providerRequest: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      prompts.push(body.input[0].content[0].text);
+      return Response.json({ model: binding.model, status: "completed", output: [{ type: "message", role: "assistant", status: "completed",
+        content: [{ type: "output_text", text: "仍在初始化" }] }] });
+    },
+  }).openVerifiedSession(route, new AbortController().signal, reason => reasons.push(reason));
+  assert.equal(session, undefined);
+  assert.deepEqual(prompts, [CLONE_REVIEW_READY_PROMPT]);
+  assert.ok(reasons.includes("ready-turn-response"));
 });

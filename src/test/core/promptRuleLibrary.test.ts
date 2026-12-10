@@ -31,6 +31,8 @@ test("清单、规则正文和安装摘要一致，不保留已退役的选择�
     .flatMap(({ name }) => fs.readdirSync(path.join(library.root, name)).filter((file) => file.endsWith(".md"))
       .map((file) => `${name}/${file.slice(0, -3)}`));
   assert.deepEqual(bodyIds.sort(), [...library.rules.keys()].sort());
+  assert.match(library.rules.get("loop/main")!.body, /尽量补满宿主给出的当前可派名额/u);
+  assert.match(library.rules.get("loop/dispatch")!.body, /工作足够时用满宿主给出的当前可派名额/u);
   assert.ok([...library.rules.keys()].every((id) => !id.startsWith("department/")));
   assert.equal(configurePromptRuleIndex(root, "indexed"), true);
   assert.match(renderPromptRuleIndex("经典 Loop", ["loop/main"], ["loop/blocked"])!, /按需 loop\/blocked\.md — 经典 Loop 主任务/);

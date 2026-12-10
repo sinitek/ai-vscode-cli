@@ -109,6 +109,9 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
   assert.match(prompt, /启动 1~10 个子任务/);
   assert.match(prompt, /每批最多 10 个子任务/);
   assert.match(prompt, /数组长度 1~10/);
+  assert.match(prompt, /可独立推进的工作足够时，必须用满当前可派名额/u);
+  assert.match(prompt, /helper 模板和 JSON 示例中的子任务数量只用于展示结构/u);
+  assert.match(prompt, /首轮拆分和每次补派都先梳理全部当前可执行的剩余工作/u);
   const helperExamples = prompt.split("\n").filter((line) => line.startsWith('{"status":"'));
   assert.equal(helperExamples.length, 5);
   for (const example of helperExamples) {
@@ -143,6 +146,8 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     await host.runClassicLoopMainDecision(options);
     assert.match(prompts[3], /必读 loop\/main.md/);
     assert.match(prompts[3], /1–1 个自包含子任务/);
+    assert.match(prompts[3], /可独立推进的工作足够时，必须用满当前可派名额/u);
+    assert.match(prompts[3], /helper 模板和 JSON 示例中的子任务数量只用于展示结构/u);
     assert.match(prompts[3], /补派和继续等待都要按已交付工作重估总体进度/u);
     assert.doesNotMatch(prompts[3], /loop-plus\/review/);
   } finally { configurePromptRuleIndex(install, "full"); }

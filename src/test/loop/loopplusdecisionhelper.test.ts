@@ -1593,3 +1593,46 @@ for (const maximum of [1, 21, 30]) {
     assert.notEqual(invalid.status, 0);
   }));
 }
+
+test("stdin syntax failures report strict JSON diagnostics without echoing input", () => withHome(home => {
+  const malformed = [
+    '{"context":{},"fields":{"SECRET_JSON_BODY_PRIVATE":}}',
+    '{\n  "context": {},\n  "fields": { "broken": }\n}',
+    '{"context":{"private":"TRUNCATED_SECRET',
+    '{"context":{}, /* comment */ "fields":{}}',
+    '{"context":{},"fields":{},}',
+  ];
+  const results = malformed.map(input => invokeRaw(home, ["template", "--status", "wait"], input));
+
+  for (const result of results) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /JSON 语法错误（[A-Za-z]+/);
+    assert.equal(result.stderr.includes("SECRET"), false);
+    assert.equal(result.stderr.includes("private"), false);
+  }
+  assert.match(results[1].stderr, /第 3 行第 \d+ 列/);
+  const logged = readLogs(home);
+  assert.equal(logged.includes("SECRET_JSON_BODY_PRIVATE"), false);
+  assert.equal(logged.includes("TRUNCATED_SECRET"), false);
+}));
+
+test("stdin JSON keeps empty, non-object, and valid input behavior", () => withHome(home => {
+  for (const input of ["", " \n\t"]) {
+    const empty = invokeRaw(home, ["template", "--status", "wait"], input);
+    assert.equal(empty.status, 1);
+    assert.match(empty.stderr, /不是 UTF-8 JSON 对象/);
+    assert.doesNotMatch(empty.stderr, /JSON 语法错误/);
+  }
+
+  const nonObject = invokeRaw(home, ["template", "--status", "wait"], "[]");
+  assert.equal(nonObject.status, 1);
+  assert.match(nonObject.stderr, /顶层必须是对象/);
+
+  const valid = invokeRaw(home, ["template", "--status", "wait"], JSON.stringify({
+    context: context({ reportEventIds: [] }),
+    fields: {},
+  }));
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(JSON.parse(valid.stdout).status, "wait");
+}));
