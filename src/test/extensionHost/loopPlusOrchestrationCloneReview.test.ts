@@ -1,12 +1,16 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
 import timers = require("node:timers/promises");
+import fs = require("node:fs");
+import os = require("node:os");
+import path = require("node:path");
 import {
   createLoopPlusOrchestrationHost,
   type LoopPlusAttemptRequest,
   type LoopPlusAttemptResult,
   type LoopPlusMainRequest,
   type LoopPlusOrchestrationCloneReview,
+  type LoopPlusOrchestrationDeps,
 } from "../../extensionHost/loopPlusOrchestration";
 import { reviewWithEvidence } from "../../extensionHost/loopPlusReviewEvidence";
 import type { NativeReviewPermit } from "../../extensionHost/loopPlusReviewPermit";
@@ -198,6 +202,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     priorFailureCount?: number;
     firstRepairWaived?: boolean;
     rejectVerdictWrite?: boolean;
+    reportStore?: Pick<LoopPlusOrchestrationDeps, "archiveReviewerReport" | "writeReviewReport">;
     cli?: "codex" | "grok"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
     activeSubtaskIds?: readonly string[];
   } = {}) {
@@ -295,7 +300,11 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     },
     createTask: () => assert.fail("Fixture resumes an existing running task"),
     updateTask: (taskId, patch) => taskId === record.id ? save(patch) : null,
-    writeReviewReport: (_taskId, eventId, report) => { savedReviewReports.set(eventId, report); return eventId; },
+    archiveReviewerReport: (taskId, eventId, report) => {
+      options.reportStore?.archiveReviewerReport?.(taskId, eventId, report);
+      savedReviewReports.set(eventId, report);
+    },
+    writeReviewReport: options.reportStore?.writeReviewReport,
     appendMessage: (_target, message) => { notices.push(message); },
     appendSubtaskChat: (_target, notice) => { notices.push(notice); },
     appendAcceptancePlanChat: (_taskId, section) => { notices.push(section); },
@@ -1670,6 +1679,99 @@ test("a supplemental requirement lets the main withdraw pending deliveries befor
   assert.ok(env.state().seenAttempts.filter(item => item.acceptance === "cancelled")
     .every(item => item.acceptanceReason === reason && !item.repairRequired));
 });
+
+function isolatedReviewReportStore(t: test.TestContext) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-review-report-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const modulePath = require.resolve("../../loopTaskStore");
+  const cached = require.cache[modulePath];
+  const home = t.mock.method(os, "homedir", () => directory);
+  delete require.cache[modulePath];
+  try {
+    const store = require(modulePath) as typeof import("../../loopTaskStore");
+    assert.ok(store.getLoopCommunicationPaths("probe").dir.startsWith(directory + path.sep));
+    return store;
+  } finally {
+    home.mock.restore();
+    if (cached) require.cache[modulePath] = cached;
+    else delete require.cache[modulePath];
+  }
+}
+
+for (const committedStorage of ["available", "unwritable"] as const) {
+  test(`main-approved repair uses the committed report after early reviewer archival: ${committedStorage}`, async t => {
+    const store = isolatedReviewReportStore(t);
+    let archivePath: string | undefined;
+    let committedPath: string | undefined;
+    const env = await hostWithReviewers("verified", {
+      completedIds: ["beta"], finalReports: true, policyVerdict: () => "fail",
+      reportStore: {
+        archiveReviewerReport(taskId, eventId, body) {
+          archivePath = store.archiveLoopPlusReviewerReport(taskId, eventId, body);
+        },
+        writeReviewReport(taskId, eventId, body) {
+          committedPath = store.ensureLoopPlusReviewReport(taskId, eventId, body);
+          return committedPath;
+        },
+      },
+    });
+    t.after(env.stop);
+    const [eventId] = env.eventIds;
+    const communication = store.getLoopCommunicationPaths(env.taskId).dir;
+    const legacyPath = path.join(communication, "reviews", Buffer.from(eventId).toString("base64url") + ".md");
+    fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
+    fs.writeFileSync(legacyPath, "升级前留存的 reviewer 正文");
+    if (committedStorage === "unwritable") {
+      fs.writeFileSync(path.join(communication, "reviews", "committed"), "文件占用目录位置");
+    }
+    assert.equal(env.host.submitSupplementalRequirement(env.taskId, "按新契约修复和复验"), "live");
+    env.responses.resolve();
+    await until(() => env.mainCalls.length === 2, "main verdict after archived reviewer results");
+    assert.ok(archivePath);
+    const archivedBody = fs.readFileSync(archivePath, "utf8");
+    assert.match(archivedBody, /补上契约用例并交付复验结果/u);
+    assert.equal(committedPath, undefined);
+    assert.equal(env.state().seenAttempts.find(row => row.attemptId === "beta-attempt")?.disposition, "finished");
+    const main = env.mainCalls[1];
+    assert.match(main.request.modelPrompt, /按新契约修复和复验/u);
+    const guidance = "重新实现新契约要求，并执行新契约用例";
+    const result = withDecisionHelperHome(home => {
+      const context = helperContextFromPrompt(main.request.modelPrompt);
+      return invokeDecisionHelper(home, ["build", "--status", "accept"], { context, fields: {
+        reviews: [{
+          reviewEventId: eventId, acceptance: "failed", reason: "交付与新契约不符", repairGuidance: guidance,
+          checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "缺少新契约用例" } }),
+        }],
+        reportEventIds: context.reportEventIds,
+        remainingGoalAssessment: { requirements: [], noRemainingReason: "只需返修当前交付" },
+        progressEstimate: { delivered: 0, implementation: 1, verification: 1, rework: 1 },
+      } });
+    });
+    assert.equal(result.status, 0, result.stderr);
+    main.respond(result.stdout);
+    await until(() => env.attempts.length === 1, "one repair launch");
+    const accepted = env.state().seenAttempts.find(row => row.attemptId === "beta-attempt");
+    assert.equal(accepted?.acceptance, "failed");
+    assert.equal(accepted.parallelReviewed, undefined);
+    assert.equal(accepted.repairGuidance, guidance);
+    const body = accepted.reviewReport!;
+    assert.ok(body.includes(guidance));
+    assert.equal(fs.readFileSync(archivePath, "utf8"), archivedBody);
+    assert.equal(fs.readFileSync(legacyPath, "utf8"), "升级前留存的 reviewer 正文");
+    const repairPrompt = env.attempts[0].request.modelPrompt;
+    if (committedStorage === "available") {
+      assert.ok(committedPath);
+      assert.ok(repairPrompt.includes(committedPath));
+      assert.equal(fs.readFileSync(committedPath, "utf8"), body);
+    } else {
+      assert.equal(committedPath, undefined);
+      assert.ok(repairPrompt.includes(body));
+    }
+    assert.ok(!repairPrompt.includes(archivePath));
+    assert.ok(!repairPrompt.includes(legacyPath));
+    assert.ok(!repairPrompt.includes("补上契约用例并交付复验结果"));
+  });
+}
 
 for (const cli of ["codex", "grok"] as const) {
   test(`${cli} automatically starts every verified failure above capacity and replays legacy reservations once`, async t => {

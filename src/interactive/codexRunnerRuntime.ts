@@ -14,6 +14,7 @@ import {
 } from "./codexAppServerEvents";
 import {
   extractCodexAgentMessageText,
+  codexAssistantItemIdentity,
   extractDelta,
   extractItemErrorMessage,
   extractReasoningText,
@@ -57,6 +58,8 @@ export type CodexRuntimeTraceMeta = {
 export type CodexAssistantDeltaMeta = {
   codexFinalAnswer?: boolean;
   assistantItemId?: string;
+  assistantItemIdentity?: string;
+  assistantItemSnapshot?: boolean;
   kind?: "thinking";
   reasoningItemId?: string;
 };
@@ -213,6 +216,7 @@ export function createCodexTurnAssistantObserver(
   let lastPhase: CodexAgentMessagePhase | null = null;
   let toolActivityAfterLastAgentMessage = false;
   let lastAssistantItemId: string | undefined;
+  let lastAssistantItemIdentity: string | undefined;
 
   const emit: CodexRuntimeItemEventHandlers["onAssistantDelta"] = (chunk, meta) => {
     if (meta?.kind === "thinking") {
@@ -223,6 +227,7 @@ export function createCodexTurnAssistantObserver(
       observedNonEmptyText = true;
     }
     lastAssistantItemId = meta?.assistantItemId;
+    lastAssistantItemIdentity = meta?.assistantItemIdentity;
     if (meta?.codexFinalAnswer === true) {
       observedFinalAnswer = true;
       lastPhase = "final_answer";
@@ -259,6 +264,7 @@ export function createCodexTurnAssistantObserver(
       onAssistantDelta("", {
         codexFinalAnswer: true,
         ...(lastAssistantItemId ? { assistantItemId: lastAssistantItemId } : {}),
+        ...(lastAssistantItemIdentity ? { assistantItemIdentity: lastAssistantItemIdentity } : {}),
       });
       return true;
     },
@@ -803,7 +809,9 @@ export function handleCodexItemEvent(options: {
   rawItem: unknown;
   threadId?: string;
   primaryThreadId?: string;
+  turnId?: string;
   assistantBuffers: Map<string, string>;
+  completedAssistantItems?: Set<string>;
   reasoningBuffers?: Map<string, CodexReasoningBufferState>;
   emittedTraceContents: Map<string, string>;
   handlers: CodexRuntimeItemEventHandlers;
@@ -815,7 +823,9 @@ export function handleCodexItemEvent(options: {
     rawItem,
     threadId,
     primaryThreadId,
+    turnId,
     assistantBuffers,
+    completedAssistantItems,
     reasoningBuffers,
     emittedTraceContents,
     handlers,
@@ -842,12 +852,15 @@ export function handleCodexItemEvent(options: {
     if (itemType === "agent_message" && eventType === "item.completed") {
       const nextText = extractCodexAgentMessageText(item);
       const previousText = bufferKey ? (assistantBuffers.get(bufferKey) ?? "") : "";
+      const itemIdentity = codexAssistantItemIdentity(normalizedThreadId, turnId, itemId);
+      if (itemIdentity && completedAssistantItems?.has(itemIdentity)) return;
       const delta = extractDelta(previousText, nextText);
       handlers.onSubagentUpdate?.({
         threadId: normalizedThreadId,
         status: "running",
         ...(delta ? { delta } : {}),
       });
+      if (itemIdentity) completedAssistantItems?.add(itemIdentity);
       if (bufferKey) {
         assistantBuffers.delete(bufferKey);
       }
@@ -872,18 +885,36 @@ export function handleCodexItemEvent(options: {
     if (eventType === "item.completed") {
       const itemId = String(item.id || "").trim();
       const nextText = extractCodexAgentMessageText(item);
-      const previousText = itemId ? (assistantBuffers.get(itemId) ?? "") : "";
-      const delta = extractDelta(previousText, nextText);
+      const itemIdentity = codexAssistantItemIdentity(normalizedThreadId || primaryThreadId, turnId, itemId);
+      if (itemIdentity && completedAssistantItems?.has(itemIdentity)) return;
+      const previousText = itemIdentity
+        ? (assistantBuffers.get(itemIdentity) ?? "")
+        : itemId ? (assistantBuffers.get(itemId) ?? "") : "";
       const codexFinalAnswer = isCodexFinalAnswerAgentMessage(item);
-      if (delta || (codexFinalAnswer && Boolean(nextText.trim() || previousText.trim()))) {
-        handlers.onAssistantDelta(delta, {
+      const shouldEmitSnapshot = itemId
+        ? Boolean((nextText || previousText) && nextText !== previousText)
+        : Boolean(nextText);
+      if (shouldEmitSnapshot) {
+        handlers.onAssistantDelta(nextText, {
           ...(itemId ? { assistantItemId: itemId } : {}),
+          ...(itemIdentity ? { assistantItemIdentity: itemIdentity } : {}),
+          assistantItemSnapshot: true,
           ...(codexFinalAnswer ? { codexFinalAnswer: true } : {}),
         });
+      } else if (codexFinalAnswer && itemId && previousText.trim()) {
+        handlers.onAssistantDelta("", {
+          assistantItemId: itemId,
+          ...(itemIdentity ? { assistantItemIdentity: itemIdentity } : {}),
+          codexFinalAnswer: true,
+        });
       }
+      if (itemIdentity) completedAssistantItems?.add(itemIdentity);
       handlers.onPrimaryAgentMessageCompleted?.(item.phase ?? null);
       if (itemId) {
-        assistantBuffers.delete(itemId);
+        assistantBuffers.set(itemId, nextText);
+      }
+      if (itemIdentity) {
+        assistantBuffers.set(itemIdentity, nextText);
       }
     }
     return;

@@ -122,8 +122,8 @@ function createOneShotRuntimeHarness(options: {
       }
     },
     appendTraceLines: () => undefined,
-    appendTraceMessage: (content) => {
-      panelMessages.push({ type: "trace", content });
+    appendTraceMessage: (content, kind, options) => {
+      panelMessages.push({ type: "trace", content, kind, taskListItems: options?.taskListItems });
     },
     applyProcessTitle: () => undefined,
     applyThinkingWorkspaceFiles: () => undefined,
@@ -301,11 +301,10 @@ function createOneShotRuntimeHarness(options: {
 test("one-shot runtime host completes a successful OpenCode run", async () => {
   const harness = createOneShotRuntimeHarness();
   const replies: string[] = [];
-  const stdout = `${JSON.stringify({
-    type: "text",
-    sessionID: "ses_success",
-    part: { type: "text", text: "[final_answer] completed" },
-  })}\n`;
+  const stdout = [
+    { type: "tool_use", part: { type: "tool", tool: "todowrite", state: { input: { todos: [] } } } },
+    { type: "text", sessionID: "ses_success", part: { type: "text", text: "[final_answer] completed" } },
+  ].map((record) => JSON.stringify(record) + "\n").join("");
 
   await withRunCliStreamStub(createAsyncRunCliStreamStub((handlers) => {
     handlers.onStdout(stdout);
@@ -328,6 +327,10 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
   assert.ok(assistantMessage);
   assert.equal(assistantMessage.content, "[final_answer] completed");
   assert.deepEqual(replies, ["[final_answer] completed"]);
+  assert.deepEqual(harness.panelMessages.filter((message) => message.type === "trace" || message.type === "taskListUpdate"), [
+    { type: "taskListUpdate", items: [], source: "primary-stream" },
+    { type: "trace", content: "tool todowrite", kind: "tool-use", taskListItems: [] },
+  ]);
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
 });
 
@@ -767,6 +770,37 @@ test("one-shot automatic repair retry does not retry transient failures again", 
   assert.equal(attempts, 1);
   assert.equal(harness.activeRunId, undefined);
 });
+
+for (const [status, message, expectedAttempts] of [
+  [402, "unexpected status 402 Payment Required", 1],
+  [429, "unexpected status 429 Too Many Requests", 6],
+] as const) {
+  test(`one-shot applies the retry policy to stdout-only OpenCode HTTP ${status}`, async () => {
+    const retry = require("../../promptRetry") as typeof import("../../promptRetry");
+    const originalWait = retry.waitForHiddenRetryDelay;
+    retry.waitForHiddenRetryDelay = async () => true;
+    const harness = createOneShotRuntimeHarness();
+    const stdout = JSON.stringify({ type: "error", error: { data: { message } } }) + "\n";
+    let attempts = 0;
+    try {
+      await withRunCliStreamStub(createAsyncRunCliStreamStub((handlers) => {
+        attempts += 1;
+        handlers.onStdout(stdout);
+        handlers.onExit(1);
+      }), () => harness.host.runPromptOneShot(
+        { displayPrompt: "执行", modelPrompt: "执行", contextTags: [] },
+        { tabId: "billing-tab", cli: "opencode", sessionId: null },
+      ));
+    } finally {
+      retry.waitForHiddenRetryDelay = originalWait;
+    }
+    assert.equal(attempts, expectedAttempts);
+    assert.deepEqual(harness.completionStatuses, ["error"]);
+    assert.deepEqual(harness.statusEvents.map((event) => event.status), ["start", "error"]);
+    assert.ok(harness.statusEvents.at(-1)?.message?.includes(message));
+    assert.equal(harness.activeRunId, undefined);
+  });
+}
 
 function contextStep(sessionID: string, input: number): string {
   return JSON.stringify({

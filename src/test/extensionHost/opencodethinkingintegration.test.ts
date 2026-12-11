@@ -177,27 +177,27 @@ test("refreshes heartbeat snapshots when OpenCode role overrides change", async 
   let posted = 0;
   const coordinator = createConfigHeartbeatCoordinator({
     intervalMs: 1000,
+    prepareWorkspace: () => undefined,
     getCurrentCli: () => "opencode",
     getWorkspaceKey: () => "workspace",
-    loadConfigState: async () => configState,
-    getLastConfigStateLoadError: () => null,
+    loadConfigState: async () => ({ state: configState, error: null, commit: () => undefined }),
+    readSharedSelection: async () => null,
+    getModelStore: () => store,
     readNormalizedModelStoreFromDisk: () => store,
     setModelStore: () => undefined,
     resolveModelConfigIdForCli,
-    buildPanelStateWithConfigState: async () => ({} as PanelState),
+    preparePanelState: async () => () => ({ currentCli: "opencode", configState } as PanelState),
     postState: () => { posted += 1; },
     syncConfigManagerPanel: () => undefined,
-    logDebug: () => undefined,
-    logEssential: () => undefined,
     logError: () => undefined,
     createDisposable: (dispose) => ({ dispose }),
   });
   const initialSnapshot = buildConfigHeartbeatSnapshot("opencode", configState, store, { resolveModelConfigIdForCli });
-  coordinator.updateSnapshot("opencode", configState, store);
+  await coordinator.publish();
   assert.deepEqual(coordinator.getSnapshot(), initialSnapshot);
   store = require("../../modelSelectionStore").setOpenCodeRoleModelInStore(store, "config-a", "small", "gateway/small");
   await coordinator.poll();
-  assert.equal(posted, 1);
+  assert.equal(posted, 2);
   assert.equal(coordinator.getSnapshot()?.openCodeSmallModelSelected, "gateway/small");
   assert.equal(shouldRefreshConfigHeartbeat(initialSnapshot, coordinator.getSnapshot()!), true);
 });

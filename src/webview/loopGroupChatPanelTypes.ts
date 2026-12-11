@@ -156,6 +156,7 @@ export type LoopGroupChatPanelState = {
     canContinue: boolean;
     canStop: boolean;
   };
+  completionReportMarkdown?: string;
   rounds: LoopGroupChatPanelRound[];
   chatMarkdown: string;
   historyLoading?: boolean;

@@ -24,6 +24,7 @@ import {
 import {
   buildAppServerRequestResolution,
   buildForwardedRawEvent,
+  codexAssistantItemIdentity,
   extractCodexAgentMessageText,
   buildTurnFailureMessage,
   type JsonRpcResolution,
@@ -243,6 +244,7 @@ type CodexRunnerOperation = {
   abortGeneration: number;
   disposeGeneration: number;
   assistantBuffers: Map<string, string>;
+  completedAssistantItems: Set<string>;
   reasoningBuffers: Map<string, CodexReasoningBufferState>;
   emittedTraceContents: Map<string, string>;
   rawResponseToolNames: Map<string, string>;
@@ -748,8 +750,32 @@ export class CodexInteractiveRunner {
 
   public async runForText(prompt: string): Promise<{ threadId: string | null; text: string }> {
     const chunks: string[] = [];
+    const assistantItemIndexes = new Map<string, number>();
     const handlers: CodexStreamHandlers = {
-      onAssistantDelta: (chunk) => chunks.push(chunk),
+      onAssistantDelta: (chunk, meta) => {
+        const itemIdentity = String(meta?.assistantItemIdentity || "").trim();
+        if (!itemIdentity) {
+          if (chunk) chunks.push(chunk);
+          return;
+        }
+        const existingIndex = assistantItemIndexes.get(itemIdentity);
+        if (meta?.assistantItemSnapshot === true) {
+          if (existingIndex === undefined) {
+            assistantItemIndexes.set(itemIdentity, chunks.length);
+            chunks.push(chunk);
+          } else {
+            chunks[existingIndex] = chunk;
+          }
+          return;
+        }
+        if (!chunk) return;
+        if (existingIndex === undefined) {
+          assistantItemIndexes.set(itemIdentity, chunks.length);
+          chunks.push(chunk);
+        } else {
+          chunks[existingIndex] += chunk;
+        }
+      },
       onTrace: () => {},
       onTaskListUpdate: () => {},
       onThreadId: () => {},
@@ -1425,6 +1451,7 @@ export class CodexInteractiveRunner {
       abortGeneration,
       disposeGeneration,
       assistantBuffers: new Map<string, string>(),
+      completedAssistantItems: new Set<string>(),
       reasoningBuffers: new Map<string, CodexReasoningBufferState>(),
       emittedTraceContents: new Map<string, string>(),
       rawResponseToolNames: new Map<string, string>(),
@@ -1966,6 +1993,14 @@ export class CodexInteractiveRunner {
     const itemId = String(params.itemId || "").trim();
     const delta = String(params.delta || "");
     const isSubagentDelta = isCodexSubagentThreadEvent(eventThreadId, this.options.threadId);
+    const itemIdentity = codexAssistantItemIdentity(
+      eventThreadId || this.options.threadId,
+      eventTurnId || operation.activeTurnId,
+      itemId,
+    );
+    if (itemIdentity && operation.completedAssistantItems.has(itemIdentity)) {
+      return;
+    }
     if (!isSubagentDelta && delta.trim()) {
       operation.sawPrimaryAssistantOutput = true;
     }
@@ -1973,6 +2008,9 @@ export class CodexInteractiveRunner {
     if (bufferKey) {
       const text = `${operation.assistantBuffers.get(bufferKey) ?? ""}${delta}`;
       operation.assistantBuffers.set(bufferKey, text);
+      if (!isSubagentDelta && itemIdentity) {
+        operation.assistantBuffers.set(itemIdentity, text);
+      }
       if (!isSubagentDelta && (!operation.handlers.loopPlusMain || this.ownedMode)) {
         if (isCodexFinalAnswerPhase(params.phase) || containsFinalAnswerTextMarker(text)) {
           operation.finalAnswerItemId = itemId;
@@ -1991,6 +2029,7 @@ export class CodexInteractiveRunner {
           delta,
           {
             ...(itemId ? { assistantItemId: itemId } : {}),
+            ...(itemIdentity ? { assistantItemIdentity: itemIdentity } : {}),
             ...(isCodexFinalAnswerPhase(params.phase) ? { codexFinalAnswer: true } : {}),
           },
         );
@@ -2192,7 +2231,9 @@ export class CodexInteractiveRunner {
       rawItem: params.item,
       threadId: String(params.threadId || params.thread_id || "").trim(),
       primaryThreadId: this.options.threadId ?? undefined,
+      turnId: extractCodexEventTurnId(params) || operation.activeTurnId,
       assistantBuffers: operation.assistantBuffers,
+      completedAssistantItems: operation.completedAssistantItems,
       reasoningBuffers: operation.reasoningBuffers,
       emittedTraceContents: operation.emittedTraceContents,
       handlers: {

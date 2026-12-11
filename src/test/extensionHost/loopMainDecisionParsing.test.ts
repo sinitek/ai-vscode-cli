@@ -218,6 +218,85 @@ test("classic Loop supplies the installed helper and retries an invalid JSON res
   assert.equal(removedDecisionCount, 1, "只移除非法回复，保留修正后的有效 JSON 气泡");
 });
 
+test("classic main accepts the selected real helper receipt through the latest task-state gate", async () => {
+  const { runLoopMainDecisionHelper } = require("../../loopMainDecisionHelper") as typeof import("../../loopMainDecisionHelper");
+  const { inspectClassicDecisionSubmission } = require("../../loopMainDecisionReceipt") as typeof import("../../loopMainDecisionReceipt");
+  let stored: LoopTaskRecord = {
+    ...createNeedsReviewTask(), status: "running", currentRound: 1,
+    activeSubtaskId: "active-child", activeSubtaskIds: ["active-child"],
+    subTasks: [{ id: "active-child", title: "等待中的子任务", status: "running" }],
+  };
+  let response: string | null = null;
+  let runCount = 0;
+  let decisionContext: import("../../loopMainDecisionReceipt").ClassicDecisionContext | undefined;
+  let submissionStatus: string | undefined;
+  let displayedDecision: string | undefined;
+  let failureMessage: string | undefined;
+  let lastLog: unknown;
+  const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 1,
+    loadedExtensionInstallPath: () => "/opt/sinitek extension",
+    getLoopCommunicationPaths: () => ({ dir: os.tmpdir(), mainFile: path.join(os.tmpdir(), "classic-receipt-main.md"), subtasksDir: os.tmpdir() }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => stored,
+    updateLoopTaskRecord: (_id, patch) => (stored = { ...stored, ...patch }),
+    getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async input => {
+      runCount++;
+      const contextMatch = /本轮完整校验上下文：([^\n]+)/u.exec(input.modelPrompt);
+      assert.ok(contextMatch);
+      decisionContext = JSON.parse(contextMatch[1]) as typeof decisionContext;
+      const getArgv = (command: string) => {
+        const match = new RegExp(`${command} argv：([^\\n]+)`, "u").exec(input.modelPrompt);
+        assert.ok(match, `missing ${command} argv`);
+        return JSON.parse(match[1]) as string[];
+      };
+      const templateArgv = getArgv("template");
+      templateArgv[4] = "waiting";
+      let template = "";
+      assert.equal(runLoopMainDecisionHelper({ argv: templateArgv.slice(2), stdout: text => { template += text; }, stderr: text => assert.fail(text) }), 0);
+      const buildArgv = getArgv("build");
+      buildArgv[4] = "waiting";
+      const receiptDirectoryIndex = buildArgv.indexOf("--receipt-dir");
+      assert.notEqual(receiptDirectoryIndex, -1, JSON.stringify(buildArgv));
+      const receiptDirectory = buildArgv[receiptDirectoryIndex + 1];
+      let output = "";
+      assert.equal(runLoopMainDecisionHelper({
+        argv: buildArgv.slice(2), readInput: () => template,
+        stdout: text => { output += text; }, stderr: text => assert.fail(text),
+      }), 0);
+      response = output;
+      const submission = inspectClassicDecisionSubmission(response, decisionContext!, receiptDirectory);
+      submissionStatus = submission.decision?.status;
+    },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_id, record) => { stored = { ...stored, rounds: [...stored.rounds, record] }; },
+    buildLoopRoundSummary: () => "主任务等待",
+    getLastLoopAssistantContent: () => response,
+    removeLoopMainDecisionMessage: () => undefined,
+    replaceLoopMainDecisionResponse: (_target, _taskId, _round, _response, replacement) => { displayedDecision = replacement; },
+    markLoopTaskInterrupted: (_id, _status, _target, details) => { failureMessage = details?.failureMessage ?? undefined; },
+    errorToMessage: error => String(error),
+    logError: (_event, payload) => { lastLog = payload; },
+  });
+  const result = await host.runClassicLoopMainDecision({
+    input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
+    target: { tabId: "receipt-main", cli: "codex", sessionId: null }, task: stored, round: 1,
+  });
+  assert.equal(result.status, "waiting", `${failureMessage ?? JSON.stringify(lastLog)}`);
+  assert.equal(runCount, 1, "receipt submission commits once without a model correction");
+  assert.ok(decisionContext);
+  assert.equal(JSON.parse(response!).classicDecisionReceipt.split(".")[0].length, 22);
+  assert.equal(submissionStatus, "waiting");
+  assert.equal(JSON.parse(displayedDecision!).status, "waiting", "replace the receipt bubble with its validated full decision JSON");
+});
+
 test("classic Loop reviews every already-reported child together in one main call", async (context) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "classic-loop-report-bundle-"));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -315,7 +394,12 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     refreshOpenLoopGroupChatPanelForTask: () => undefined,
     resolvePromptRunModelForRole: () => undefined,
     resolvePromptRunThinkingModeForRole: () => undefined,
-    runPrompt: async input => { prompts.push(input.modelPrompt); await onRun(prompts.length); },
+    runPrompt: async (input, options) => {
+      const prompt = options?.prepareModelPrompt ? await options.prepareModelPrompt() : input.modelPrompt;
+      if (prompt === null) return;
+      prompts.push(prompt);
+      await onRun(prompts.length);
+    },
     resolveLoopTaskSessionId: () => null,
     getLoopRoundRunStatus: () => "end",
     appendLoopRound: (_id, record) => { stored = { ...stored, rounds: [...stored.rounds, record] }; },
@@ -463,9 +547,12 @@ test("classic Loop queues late reports without cancelling or discarding the acti
   const env = queuedClassicReportsHarness();
   env.patch({ activeSubtaskIds: ["b", "c", "d"], subTasks: [...env.task().subTasks, { id: "d", title: "工作 D", status: "running" }] });
   let finishMain!: () => void;
-  env.onRun(() => new Promise<void>(resolve => { finishMain = resolve; }));
+  let started!: () => void;
+  const startedMain = new Promise<void>(resolve => { started = resolve; });
+  env.onRun(() => new Promise<void>(resolve => { finishMain = resolve; started(); }));
   let returned = false;
   const run = env.run().then(result => { returned = true; return result; });
+  await startedMain;
   env.finish("b");
   env.finish("c");
   env.host.wakeClassicLoop(env.task().id);
@@ -481,6 +568,46 @@ test("classic Loop queues late reports without cancelling or discarding the acti
   assert.equal((await env.run(2)).status, "waiting");
   assert.match(env.prompts[1], /本轮新增汇报：b、c。/);
   assert.equal(env.task().loopProgressReportAt, 4);
+});
+
+test("classic Loop cancels an active JSON decision when a supplemental requirement arrives", async () => {
+  let release!: () => void;
+  let cancelled = false;
+  const running = new Promise<void>(resolve => { release = resolve; });
+  const env = queuedClassicReportsHarness({
+    cancelClassicMainInvocation: () => { cancelled = true; release(); return true; },
+    runPrompt: async (input, options) => {
+      assert.ok(await options?.prepareModelPrompt?.() ?? input.modelPrompt);
+      options?.onStarted?.();
+      await running;
+    },
+  });
+  const task = env.task();
+  const decision = env.host.runClassicLoopMainDecision({
+    input: { displayPrompt: task.rootPrompt, modelPrompt: task.rootPrompt, contextTags: [] },
+    target: { tabId: "queued-main", cli: "codex", sessionId: null }, task, round: 1,
+  });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  env.patch({ supplementalRequirements: ["新增要求"] });
+  const delivery = env.host.appendSupplementToCurrentMain(task.id, "新增要求", async () => true);
+  assert.equal(await delivery, true);
+  assert.equal((await decision).status, "pending-requirements");
+  assert.equal(cancelled, true);
+});
+
+test("classic Loop defers completion when a child wake arrives during JSON decision", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: env.task().subTasks.map((item, index) => ({
+    ...item, status: "completed", progressReportedAt: 2 + index,
+  })) });
+  env.reply({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
+    batchDelivery: "all", finalSummary: "完成", answerConclusion: "完成" });
+  env.onRun(() => { env.host.wakeClassicLoop(env.task().id); });
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.task().status, "running");
+  env.onRun(() => undefined);
+  assert.equal((await env.run(2)).status, "completed");
 });
 
 for (const arrivalCall of [1, 2]) {
@@ -599,6 +726,62 @@ test("classic Loop still invalidates a reply for new requirements and respects u
     assert.equal(env.task().loopProgressReportAt, 1);
     assert.equal(env.decisions.length, 0);
   }
+});
+
+test("classic Loop refreshes requirements, reports and helper capacity after preparation waits", async () => {
+  let releasePreparation!: () => void;
+  const preparation = new Promise<void>(resolve => { releasePreparation = resolve; });
+  let enteredPreparation!: () => void;
+  const entered = new Promise<void>(resolve => { enteredPreparation = resolve; });
+  let dispatchedPrompt = "";
+  const env = queuedClassicReportsHarness({
+    buildLoopSupplementalRequirementsLines: task => task.supplementalRequirements ?? [],
+    runPrompt: async (input, options) => {
+      assert.doesNotMatch(input.modelPrompt, /更正为大写 JAVA_HOME/);
+      enteredPreparation();
+      await preparation;
+      assert.ok(options?.prepareModelPrompt);
+      dispatchedPrompt = await options.prepareModelPrompt() ?? "";
+    },
+  });
+  env.patch({ supplementalRequirements: ["启动包使用 java_home"] });
+  env.reply({ status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 2, verification: 0, rework: 0 }, batchDelivery: "all",
+    subtasks: [{ id: "new", title: "独立工作", prompt: "根据最新 JAVA_HOME 要求完成交付并汇报结果。".repeat(30), progressWeightPercent: 10, writeFiles: ["src/new.ts"] }],
+  });
+  const run = env.run();
+  await entered;
+  env.patch({ supplementalRequirements: ["启动包使用 java_home", "更正为大写 JAVA_HOME"] });
+  env.finish("b");
+  releasePreparation();
+  const result = await run;
+  assert.equal(result.status, "continue");
+  assert.equal("subtasks" in result && result.subtasks[0].id, "new");
+  assert.match(dispatchedPrompt, /更正为大写 JAVA_HOME/);
+  assert.match(dispatchedPrompt, /本轮新增汇报：a、b。/);
+  const context = JSON.parse(/本轮完整校验上下文：(\{[^\n]+\})/u.exec(dispatchedPrompt)![1]);
+  assert.equal(context.subtaskMax, 2);
+  assert.deepEqual(context.controllableSubtaskIds, ["c"]);
+  assert.equal(env.task().loopProgressReportAt, 3);
+  assert.equal(env.removed(), 0);
+});
+
+test("classic Loop abandons a correction when new requirements arrive during preparation", async () => {
+  let calls = 0;
+  let correctionsDispatched = 0;
+  const env = queuedClassicReportsHarness({
+    runPrompt: async (_input, options) => {
+      if (++calls === 2) env.patch({ supplementalRequirements: ["更正为大写 JAVA_HOME"] });
+      const prompt = await options?.prepareModelPrompt?.();
+      if (calls === 2 && prompt !== null) correctionsDispatched++;
+    },
+  });
+  env.reply({ status: "waiting" });
+  assert.equal((await env.run()).status, "pending-requirements");
+  assert.equal(calls, 2);
+  assert.equal(correctionsDispatched, 0);
+  assert.equal(env.task().loopProgressReportAt, 1);
+  assert.equal(env.decisions.length, 0);
 });
 
 test("classic blocked-only recovery settles by evidence and then completes the parent", async () => {
@@ -1185,6 +1368,7 @@ for (const limit of [1, 21, 30]) {
         return { status: transition.status, task: saved, subtasks: transition.subtasks };
       },
       getLoopCommunicationPaths: () => ({ dir: "comm", mainFile: "main.md", subtasksDir: "subtasks" }),
+      appendSystemMessageForLoop: () => undefined,
       normalizeLoopContinuePromptForPrompt: () => null,
       buildLoopSupplementalRequirementsLines: () => [],
       isLoopTaskExecutionInterrupted: () => false,

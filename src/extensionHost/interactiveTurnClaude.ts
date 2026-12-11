@@ -71,7 +71,7 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           if (content.trim().length > 0 && kind !== "thinking") {
             port.attemptHadNormalReply = true;
           }
-          port.appendTraceMessageForTab(content, kind ?? "normal", {
+          port.appendTraceMessageForTab(content, kind, {
             ...meta,
             forceTraceBubble: kind === "thinking",
           });

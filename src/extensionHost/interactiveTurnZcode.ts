@@ -146,18 +146,14 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
             port.appendTraceMessageForTab(text, "thinking");
           }
         },
-        onTrace: (text, kind, meta) => {
+        onTrace: (text, _kind, meta) => {
           if (port.isCurrentRunActive()) {
             let id: string | undefined;
             if (meta?.toolCallId) {
               id = zcodeToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
               zcodeToolMessageIds.set(meta.toolCallId, id);
             }
-            port.appendTraceMessageForTab(
-              text,
-              kind === "error" ? "normal" : "tool-use",
-              { id, merge: false },
-            );
+            port.appendTraceMessageForTab(text, undefined, { id, merge: false });
           }
         },
         onEvent: (event) => {

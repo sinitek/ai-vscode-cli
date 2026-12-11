@@ -33,6 +33,7 @@ rl.on("line", (line) => {
     result: { turn: { id: "parent-turn", status: "inProgress", items: [] } },
   });
   setImmediate(() => {
+    const replacement = JSON.stringify(message.params).includes("replace-final");
     send({
       jsonrpc: "2.0",
       method: "thread/started",
@@ -90,8 +91,7 @@ rl.on("line", (line) => {
         threadId: "parent-thread",
         turnId: "parent-turn",
         itemId: "parent-message",
-        delta: "parent final",
-        phase: "final_answer",
+        delta: replacement ? "parent " : "parent final",
       },
     });
     send({
@@ -162,6 +162,7 @@ test("Codex runner streams child bubbles without completing or replacing the par
   fs.chmodSync(commandPath, 0o755);
 
   const parentChunks: string[] = [];
+  const parentFinalAnswerFlags: boolean[] = [];
   const threadIds: string[] = [];
   const subagentUpdates: Array<{ status: string; delta?: string }> = [];
   const completedTurns: Array<{ threadId: string; turnId: string; status: string }> = [];
@@ -175,7 +176,10 @@ test("Codex runner streams child bubbles without completing or replacing the par
 
   try {
     await runner.runStreamed("test", {
-      onAssistantDelta: (chunk) => parentChunks.push(chunk),
+      onAssistantDelta: (chunk, meta) => {
+        parentChunks.push(chunk);
+        parentFinalAnswerFlags.push(meta?.codexFinalAnswer === true);
+      },
       onSubagentUpdate: (update) => subagentUpdates.push(update),
       onTrace: () => {},
       onTaskListUpdate: () => {},
@@ -184,6 +188,7 @@ test("Codex runner streams child bubbles without completing or replacing the par
     });
 
     assert.equal(parentChunks.join(""), "parent final");
+    assert.equal(parentFinalAnswerFlags.includes(true), true);
     assert.deepEqual(threadIds, ["parent-thread"]);
     assert.equal(runner.getThreadId(), "parent-thread");
     assert.deepEqual(completedTurns, [{ threadId: "parent-thread", turnId: "parent-turn", status: "completed" }]);
@@ -220,6 +225,28 @@ test("Codex compact uses app-server compact protocol and accepts intentional SIG
       threadId: "thread-before-compact",
     });
     assert.equal(runner.getThreadId(), "thread-before-compact");
+  } finally {
+    runner.dispose();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Codex runForText replaces a partial item delta with its complete final snapshot", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-run-for-text-"));
+  const commandPath = path.join(tempDir, "mock-codex");
+  fs.writeFileSync(commandPath, MOCK_APP_SERVER, "utf8");
+  fs.chmodSync(commandPath, 0o755);
+  const runner = new CodexInteractiveRunner({
+    command: commandPath,
+    args: [],
+    thinkingMode: "medium",
+    interactiveMode: "coding",
+    threadId: null,
+  });
+
+  try {
+    const result = await runner.runForText("replace-final");
+    assert.equal(result.text, "parent final");
   } finally {
     runner.dispose();
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -59,6 +59,51 @@ async function openGroupChat(context, initialState = state, viewport) {
   return { page, deliver, refresh, requests, button: page.locator('[data-action="continueTask"]'), dialog: page.locator("#continueDialogBackdrop") };
 }
 
+for (const mode of ["Loop", "Loop+"]) {
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px supplement history tabs preserve drafts and update`, async (context) => {
+      const initialState = {
+        ...state,
+        task: { ...task, status: "running" },
+        loopPlus: mode === "Loop+" ? state.loopPlus : undefined,
+        chatMarkdown: "## 补充需求\n- 时间：2026-07-10T08:00:00.000Z\n历史需求",
+      };
+      const { page, deliver } = await openGroupChat(context, initialState, { width, height: 900 });
+      await page.evaluate(() => {
+        const tokens = {
+          foreground: "#d4d4d4", "editor-background": "#1e1e1e", "editor-foreground": "#d4d4d4",
+          "sideBar-background": "#252526", "widget-border": "#454545", "panel-border": "#454545",
+          "editorWidget-background": "#252526", "editorWidget-border": "#454545", descriptionForeground: "#cccccc",
+          "input-background": "#3c3c3c", "input-foreground": "#ffffff", "button-background": "#0e639c",
+          "button-foreground": "#ffffff", "button-hoverBackground": "#1177bb", "focusBorder": "#007fd4",
+        };
+        for (const [name, value] of Object.entries(tokens)) document.body.style.setProperty(`--vscode-${name}`, value);
+      });
+      await page.locator('[data-action="supplementTask"]').click();
+      const input = page.locator("#continueDialogInput");
+      const submit = page.locator("#continueDialogConfirm");
+      await input.fill("保留的草稿");
+      await page.locator("#supplementHistoryTab").click();
+      assert.equal(await page.locator("#supplementHistoryPanel time").getAttribute("datetime"), "2026-07-10T08:00:00.000Z");
+      assert.match(await page.locator("#supplementHistoryPanel").innerText(), /历史需求/u);
+      assert.equal(await submit.isVisible(), false);
+      await deliver(buildLoopGroupChatPanelContentPatch({ ...initialState, chatMarkdown: initialState.chatMarkdown + "\n\n## 补充需求\n新需求" }, 2));
+      await page.locator("#supplementHistoryPanel").getByText("新需求", { exact: true }).waitFor();
+      assert.equal(await page.locator("#supplementHistoryPanel .supplement-history-item").count(), 2);
+      if (process.env.LOOP_SUPPLEMENT_HISTORY_EVIDENCE_DIR) {
+        fs.mkdirSync(process.env.LOOP_SUPPLEMENT_HISTORY_EVIDENCE_DIR, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.LOOP_SUPPLEMENT_HISTORY_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}.png`) });
+      }
+      await page.locator("#supplementHistoryTab").press("ArrowLeft");
+      assert.equal(await input.inputValue(), "保留的草稿");
+      assert.equal(await submit.isVisible(), true);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await submit.click();
+      assert.equal(await page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:supplementTask").at(-1)?.prompt), "保留的草稿");
+    });
+  }
+}
+
 for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }], ["Loop+", state]]) {
   for (const width of [260, 1280]) {
     test(`${mode} ${width}px stopped chat exposes only new-task continuation for ask/supplement`, async (context) => {

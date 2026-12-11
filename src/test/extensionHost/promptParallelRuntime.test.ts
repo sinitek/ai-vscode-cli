@@ -3,7 +3,6 @@ import assert = require("node:assert/strict");
 import { installVscodeMock } from "../vscodeMock";
 
 import type { RunProcess } from "../../cli/commandRunner";
-import type { CliAttemptResult } from "../../panelDiagnostics";
 import type { TaskRunRecord, TaskRunStatus } from "../../promptRunState";
 import type { SubagentProgressStatus } from "../../subagentProgress";
 import type { ChatMessage } from "../../webview/types";
@@ -21,6 +20,13 @@ const {
   createOpenCodeTabStreamState,
 } = require("../../openCodeTabStream") as typeof import("../../openCodeTabStream");
 const { appendBoundedUtf8Text } = require("../../boundedText") as typeof import("../../boundedText");
+const { parseOpenCodeRunOutput } = require("../../cli/commandRunner") as typeof import("../../cli/commandRunner");
+const {
+  getAttemptFailureMessage,
+  HIDDEN_RETRY_MAX_RETRIES,
+  isHiddenRetryEligibleAttempt,
+} = require("../../promptRetry") as typeof import("../../promptRetry");
+const { resetHiddenRetryCountOnRecoveredReply } = require("../../hiddenRetry") as typeof import("../../hiddenRetry");
 
 type PromptParallelRuntimeDeps = Parameters<typeof createPromptParallelRuntimeHost>[0];
 type RunCliStream = NonNullable<PromptParallelRuntimeDeps["runCliStream"]>;
@@ -109,7 +115,6 @@ function createParallelRuntimeHarness(options: {
   runCliStream: RunCliStream;
   deps?: PromptParallelRuntimeDeps;
   maxRetries?: number;
-  retryEligible?: boolean;
   parseOpenCodeRunOutput?: (stdout: string, stderr: string) => OpenCodeRunOutput;
 } = {
   runCliStream: createAsyncRunCliStreamStub((handlers) => handlers.onExit(0)),
@@ -183,21 +188,13 @@ function createParallelRuntimeHarness(options: {
       getMessage: () => null,
     }),
     extractSessionId: () => undefined,
-    getAttemptFailureMessage: (attemptResult: CliAttemptResult, resultErrorText) => {
-      if (resultErrorText) {
-        return resultErrorText;
-      }
-      if (attemptResult.type === "error") {
-        return attemptResult.error.message;
-      }
-      return `exit ${attemptResult.code ?? "null"}`;
-    },
+    getAttemptFailureMessage,
     getEffectiveThinkingMode: () => "medium",
     getGlobalHumanInteractionEnabled: () => false,
     getHiddenRetryDelayMs: () => 0,
     getPendingSessionDraft: () => ({ messages }),
     hasAssistantFinalConclusionAfterMessage: () => true,
-    isHiddenRetryEligibleAttempt: () => options.retryEligible ?? false,
+    isHiddenRetryEligibleAttempt,
     isLocalSessionId: () => false,
     loadSessionMessages: () => messages,
     logDebug: async () => undefined,
@@ -207,7 +204,6 @@ function createParallelRuntimeHarness(options: {
     maybePersistLongTermMemoryFromRun: ({ status }) => {
       memoryPersistStatuses.push(status);
     },
-    normalizeTraceContentForDisplay: (content) => ({ content, shouldPersist: true }),
     parallelRunsByTabId: parallelRunsByTabId as PromptParallelRuntimeDeps["parallelRunsByTabId"],
     parseOpenCodeRunOutput: options.parseOpenCodeRunOutput ?? (() => ({
       finalText: "[final_answer] done",
@@ -232,11 +228,9 @@ function createParallelRuntimeHarness(options: {
       status: "completed",
       values: {},
     }),
-    resetHiddenRetryCountOnRecoveredReply: (count) => count,
+    resetHiddenRetryCountOnRecoveredReply,
     resolveCliSessionIdForResume: (_cli, sessionId) => sessionId,
     resolveOpenCodeSuccessfulExitOutcome: () => "complete",
-    resolveTraceKind: (_content, kind) => kind,
-    resolveTraceMerge: () => false,
     resolveWorkspaceCwd: () => process.cwd(),
     runCliStream: options.runCliStream,
     sendOpenCodeTaskListUpdate: (items, sendOptions) => {
@@ -288,6 +282,33 @@ test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
     onLoopPlusAssistantReply: (content) => replies.push(content),
   }), createTarget());
   assert.deepEqual(replies, ["[final_answer] done\n"]);
+});
+
+test("parallel OpenCode projects tool traces and preserves explicit task-list clearing", async () => {
+  const harness = createParallelRuntimeHarness({
+    runCliStream: (_cli, _prompt, handlers) => {
+      setImmediate(() => {
+        const tool = { type: "tool_use", part: { type: "tool", tool: "todowrite", state: { input: { todos: [] } } } };
+        handlers.onStdout(JSON.stringify(tool) + "\n");
+        handlers.onExit(0);
+      });
+      return { kill: () => true };
+    },
+  });
+  await harness.host.runPromptParallel(createPromptInput(), createTarget());
+  const traces = harness.messages.filter((message) => message.role === "trace");
+  assert.equal(traces.length, 1);
+  assert.deepEqual(
+    { content: traces[0].content, kind: traces[0].kind, merge: traces[0].merge },
+    { content: "tool todowrite", kind: "tool-use", merge: false },
+  );
+  assert.deepEqual(harness.panelMessages.filter((message) => message.type === "taskListUpdate" || message.type === "traceSegment"), [
+    { type: "taskListUpdate", items: [], source: "parallel-stream", tabId: TAB_ID },
+    {
+      type: "traceSegment", tabId: TAB_ID, taskListItems: [], id: traces[0].id, createdAt: traces[0].createdAt,
+      sequence: traces[0].sequence, content: traces[0].content, kind: traces[0].kind, merge: traces[0].merge,
+    },
+  ]);
 });
 
 for (const disposition of ["completed", "aborted", "timedOut"] as const) {
@@ -409,7 +430,6 @@ test("parallel automatic repair retry has no further transient error retries", a
   let attempts = 0;
   const harness = createParallelRuntimeHarness({
     maxRetries: 3,
-    retryEligible: true,
     runCliStream: createAsyncRunCliStreamStub((handlers) => {
       attempts += 1;
       handlers.onError(new Error("temporary provider failure"));
@@ -419,6 +439,36 @@ test("parallel automatic repair retry has no further transient error retries", a
   assert.equal(attempts, 1);
   assert.equal(harness.parallelRunsByTabId.has(TAB_ID), false);
 });
+
+for (const [status, message, expectedAttempts] of [
+  [402, "unexpected status 402 Payment Required", 1],
+  [429, "unexpected status 429 Too Many Requests", 6],
+] as const) {
+  test(`parallel applies the retry policy to stdout-only OpenCode HTTP ${status}`, async () => {
+    const stdout = JSON.stringify({ type: "error", error: { data: { message } } }) + "\n";
+    let attempts = 0;
+    const harness = createParallelRuntimeHarness({
+      maxRetries: HIDDEN_RETRY_MAX_RETRIES,
+      parseOpenCodeRunOutput,
+      runCliStream: createAsyncRunCliStreamStub((handlers) => {
+        attempts += 1;
+        handlers.onStdout(stdout);
+        handlers.onExit(1);
+      }),
+    });
+    const otherRun = {};
+    harness.parallelRunsByTabId.set("another-tab", otherRun);
+    await harness.host.runPromptParallel(createPromptInput(), createTarget());
+    assert.equal(attempts, expectedAttempts);
+    assert.deepEqual(harness.taskRuns.map((record) => record.status), ["error"]);
+    const errors = harness.runStatusEvents.filter((event) => event.status === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0]?.tabId, TAB_ID);
+    assert.ok(errors[0]?.options?.message?.includes(message));
+    assert.equal(harness.parallelRunsByTabId.has(TAB_ID), false);
+    assert.equal(harness.parallelRunsByTabId.get("another-tab"), otherRun);
+  });
+}
 
 // Controlled Owner transports publish onExit only when their physical/consumer
 // drain is released. These are parser/tab-state tests, not native CLI receipts.

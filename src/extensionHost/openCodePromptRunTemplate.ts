@@ -160,17 +160,13 @@ export type OpenCodePromptMissingConclusionRetry = {
   hiddenRetryCount: number;
 };
 
-export type OpenCodePromptFailureAttempt = {
+type OpenCodePromptFailureAttempt = {
   attemptResult: OpenCodePromptAttemptResult;
-  rawStdout: string;
-  rawStderr: string;
-  attemptHadNormalReply: boolean;
+  openCodeOutput: OpenCodePromptRunOutput;
+  failureMessage: string;
   hiddenRetryCount: number;
-};
-
-export type OpenCodePromptFailureEvaluation = {
-  hiddenRetryCount: number;
-  shouldRetry: boolean;
+  stdoutLength: number;
+  stderrLength: number;
 };
 
 export type OpenCodePromptSuccessCompletion = {
@@ -300,7 +296,10 @@ export type OpenCodePromptRunPorts = {
     durationMs: number | null | undefined,
     options?: LoopMainAutoCompactRequest,
   ) => Promise<void>;
-  evaluateFailedAttempt: (context: OpenCodePromptFailureAttempt) => OpenCodePromptFailureEvaluation;
+  getAttemptFailureMessage: typeof import("../promptRetry").getAttemptFailureMessage;
+  buildOpenCodeFailureMessage: (output: OpenCodePromptRunOutput, fallbackMessage: string) => string;
+  isHiddenRetryEligibleAttempt: typeof import("../promptRetry").isHiddenRetryEligibleAttempt;
+  resetHiddenRetryCountOnRecoveredReply: typeof import("../hiddenRetry").resetHiddenRetryCountOnRecoveredReply;
   recordFailedAttemptRetry: (context: OpenCodePromptFailureAttempt) => void;
   finalizeFailedAttempt: (context: OpenCodePromptFailureAttempt) => Promise<void>;
 };
@@ -392,9 +391,7 @@ export async function runOpenCodePromptTemplate(
   }
   ports.finishRunActivation(prepared, identity);
 
-  // An Owner invocation has one final grant. Its consumer must never replay it,
-  // even when a host evaluator classifies the failure as retryable.
-  const maxHiddenRetries = ports.maxHiddenRetries;
+  const maxHiddenRetries = input.cliCommandRepairAttempted ? 0 : ports.maxHiddenRetries;
   let hiddenRetryCount = 0;
   const isLoopMainRun = Boolean(input.loopTaskId && input.taskRole === "main");
   let freshSessionRecoveryPending = false;
@@ -642,32 +639,28 @@ export async function runOpenCodePromptTemplate(
       return;
     }
 
-    const failure = ports.evaluateFailedAttempt({
+    const openCodeOutput = ports.parseOpenCodeRunOutput(stream.rawStdout, stream.rawStderr);
+    const fallbackMessage = ports.getAttemptFailureMessage(attemptResult, stream.rawStderr);
+    const retryEvidence = openCodeOutput.errorText
+      ? `${openCodeOutput.errorText}\n${fallbackMessage}`
+      : fallbackMessage;
+    hiddenRetryCount = ports.resetHiddenRetryCountOnRecoveredReply(hiddenRetryCount, stream.attemptHadNormalReply);
+    const failure: OpenCodePromptFailureAttempt = {
       attemptResult,
-      rawStdout: stream.rawStdout,
-      rawStderr: stream.rawStderr,
-      attemptHadNormalReply: stream.attemptHadNormalReply,
+      openCodeOutput,
+      failureMessage: attemptResult.type === "error" && !openCodeOutput.errorText
+        ? fallbackMessage
+        : ports.buildOpenCodeFailureMessage(openCodeOutput, fallbackMessage),
       hiddenRetryCount,
-    });
-    hiddenRetryCount = failure.hiddenRetryCount;
-    if (failure.shouldRetry && hiddenRetryCount < maxHiddenRetries) {
-      ports.recordFailedAttemptRetry({
-        attemptResult,
-        rawStdout: stream.rawStdout,
-        rawStderr: stream.rawStderr,
-        attemptHadNormalReply: stream.attemptHadNormalReply,
-        hiddenRetryCount,
-      });
+      stdoutLength: stream.rawStdout.length,
+      stderrLength: stream.rawStderr.length,
+    };
+    if (hiddenRetryCount < maxHiddenRetries && ports.isHiddenRetryEligibleAttempt(attemptResult, retryEvidence)) {
+      ports.recordFailedAttemptRetry(failure);
       hiddenRetryCount += 1;
       continue;
     }
-    await ports.finalizeFailedAttempt({
-      attemptResult,
-      rawStdout: stream.rawStdout,
-      rawStderr: stream.rawStderr,
-      attemptHadNormalReply: stream.attemptHadNormalReply,
-      hiddenRetryCount,
-    });
+    await ports.finalizeFailedAttempt(failure);
     return;
   }
 }

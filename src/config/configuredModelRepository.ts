@@ -73,94 +73,123 @@ export class ConfiguredModelRepository {
     return config;
   }
 
-  async refreshCodexConfigModel(configId: string | null): Promise<void> {
+  private async readCodexConfigModel(): Promise<string | null> {
     try {
       const current = await this.reader.getCurrentConfig("codex");
-      this.codexModelByConfigId.set(configId, parseCodexConfigModel(current.configContent ?? current.content ?? ""));
+      return parseCodexConfigModel(current.configContent ?? current.content ?? "");
     } catch (error) {
-      this.codexModelByConfigId.set(configId, null);
       void this.logError("codex-config-model-read-failed", { error: errorToMessage(error) });
+      return null;
     }
   }
 
   async refreshGrokConfigModels(configId: string | null): Promise<void> {
+    this.cacheGrokConfigModels(configId, await this.readGrokModels());
+  }
+
+  private async readGrokModels(): Promise<GrokConfigModels> {
     try {
-      this.cacheGrokConfigModels(configId, parseGrokConfigModels(await this.reader.readGrokConfigText()));
+      return parseGrokConfigModels(await this.reader.readGrokConfigText());
     } catch (error) {
-      this.cacheGrokConfigModels(configId, { models: [], labels: {}, defaultModel: null, error: errorToMessage(error) });
-      void this.logError("grok-config-models-read-failed", { error: errorToMessage(error) });
+      const message = errorToMessage(error);
+      void this.logError("grok-config-models-read-failed", { error: message });
+      return { models: [], labels: {}, defaultModel: null, error: message };
     }
   }
 
   async refreshDshConfigModels(configId: string | null): Promise<void> {
+    this.cacheDshConfigModels(configId, await this.readDshModels(configId));
+  }
+
+  private async readDshModels(configId: string | null): Promise<DshConfigModels> {
     try {
       const profile = configId
         ? await this.reader.getConfigById("dsh", configId)
         : await this.reader.getCurrentConfig("dsh");
-      this.cacheDshConfigModels(configId, profile
+      return profile
         ? parseDshConfigModels(profile.content ?? profile.configContent ?? "")
-        : emptyDshModels("DSH profile was not found."));
+        : emptyDshModels("DSH profile was not found.");
     } catch (error) {
-      this.cacheDshConfigModels(configId, emptyDshModels(errorToMessage(error)));
-      void this.logError("dsh-config-models-read-failed", { error: errorToMessage(error) });
+      const message = errorToMessage(error);
+      void this.logError("dsh-config-models-read-failed", { error: message });
+      return emptyDshModels(message);
     }
   }
 
   async refreshKimiCodeConfigModels(configId: string | null): Promise<void> {
+    this.cacheKimiCodeConfigModels(configId, await this.readKimiCodeModels());
+  }
+
+  private async readKimiCodeModels(): Promise<KimiCodeConfigModels> {
     try {
       const current = await this.reader.getCurrentConfig("kimi-code");
-      this.cacheKimiCodeConfigContent(configId, current.content ?? "");
+      return parseKimiCodeConfigModels(current.content ?? "");
     } catch (error) {
-      this.cacheKimiCodeConfigModels(configId, {
-        models: [], labels: {}, defaultModel: null, thinkingEffort: null, permissionMode: null, error: errorToMessage(error),
-      });
-      void this.logError("kimi-code-config-models-read-failed", { error: errorToMessage(error) });
+      const message = errorToMessage(error);
+      void this.logError("kimi-code-config-models-read-failed", { error: message });
+      return { models: [], labels: {}, defaultModel: null, thinkingEffort: null, permissionMode: null, error: message };
     }
   }
 
   async refreshZcodeConfigModels(configId: string | null): Promise<void> {
+    this.zcodeModelsByConfigId.set(configId, await this.readZcodeModels());
+  }
+
+  private async readZcodeModels(): Promise<ZcodeConfigModels> {
     try {
       const current = await this.reader.getCurrentConfig("zcode");
-      this.zcodeModelsByConfigId.set(configId, readZcodeConfigModels(current.content ?? ""));
+      return readZcodeConfigModels(current.content ?? "");
     } catch (error) {
-      this.zcodeModelsByConfigId.set(configId, { models: [], labels: {}, defaultModel: null, error: errorToMessage(error) });
-      void this.logError("zcode-config-models-read-failed", { error: errorToMessage(error) });
+      const message = errorToMessage(error);
+      void this.logError("zcode-config-models-read-failed", { error: message });
+      return { models: [], labels: {}, defaultModel: null, error: message };
     }
   }
 
-  async resolveGrokModelForRun(selectedModel: string | null, getActiveConfigId: () => string | null): Promise<string> {
+  async prepareRefresh(configIds: Record<ConfiguredModelCli, string | null>): Promise<() => void> {
+    const { codex, grok, dsh, "kimi-code": kimiCode, zcode } = configIds;
+    const [codexModel, grokModels, kimiCodeModels, zcodeModels, dshModels] = await Promise.all([
+      this.readCodexConfigModel(),
+      this.readGrokModels(),
+      this.readKimiCodeModels(),
+      this.readZcodeModels(),
+      this.readDshModels(dsh),
+    ]);
+    return () => {
+      this.codexModelByConfigId.set(codex, codexModel);
+      this.cacheGrokConfigModels(grok, grokModels);
+      this.cacheKimiCodeConfigModels(kimiCode, kimiCodeModels);
+      this.zcodeModelsByConfigId.set(zcode, zcodeModels);
+      this.cacheDshConfigModels(dsh, dshModels);
+    };
+  }
+
+  async resolveGrokModelForRun(selectedModel: string | null): Promise<string> {
     const config = parseGrokConfigModels(await this.reader.readGrokConfigText());
     if (config.error) throw new Error(t("grok.invalidConfig"));
-    this.cacheGrokConfigModels(getActiveConfigId(), config);
     const model = resolveGrokConfigModel(config, selectedModel);
     if (!model) throw new Error(t("grok.noConfiguredModels"));
     return model;
   }
 
-  async resolveKimiCodeModelForRun(selectedModel: string | null, getActiveConfigId: () => string | null): Promise<string> {
+  async resolveKimiCodeModelForRun(selectedModel: string | null): Promise<string> {
     const config = parseKimiCodeConfigModels((await this.reader.getCurrentConfig("kimi-code")).content ?? "");
     if (config.error) throw new Error(t("kimi.invalidConfig"));
-    this.cacheKimiCodeConfigModels(getActiveConfigId(), config);
     const model = resolveKimiCodeConfigModel(config, selectedModel);
     if (!model) throw new Error(t("kimi.noConfiguredModels"));
     return model;
   }
 
-  async resolveZcodeModelWireForRun(selectedModel: string | null, getActiveConfigId: () => string | null): Promise<string> {
+  async resolveZcodeModelWireForRun(selectedModel: string | null): Promise<string> {
     const content = (await this.reader.getCurrentConfig("zcode")).content ?? "";
-    const configId = getActiveConfigId();
-    const parsed = parseZcodeModelConfig(content);
-    this.zcodeModelsByConfigId.set(configId, parsed.config);
-    return resolveParsedZcodeModelWireForRun(parsed, selectedModel);
+    return resolveParsedZcodeModelWireForRun(parseZcodeModelConfig(content), selectedModel);
   }
 
   private async readDshConfigForRun(configId: string | null): Promise<DshConfigModels> {
     if (!configId) throw new Error("DSH profile is not active.");
     const profile = await this.reader.getConfigById("dsh", configId);
     if (!profile) throw new Error("DSH profile was not found.");
-    const config = parseDshConfigModels(profile.content ?? profile.configContent ?? "");
-    this.cacheDshConfigModels(configId, config);
-    return config;
+    return parseDshConfigModels(profile.content ?? profile.configContent ?? "");
   }
 
   async resolveDshModelForRun(selectedModel: string | null, configId: string | null): Promise<string> {

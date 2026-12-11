@@ -156,6 +156,7 @@ function createDshEditorHarness(options: { active?: boolean; baseURL?: string; c
     exampleKey: "",
     N: (value: string) => { sandbox.exampleKey = value; },
     saved: false,
+    renderSkillsManagerButton: () => jsx("Button", { children: "Skills" }),
     saveDshConfigCard: () => { sandbox.saved = true; },
     setDshVisual: (value: unknown) => { sandbox.dshVisual = value; },
     setDshText: (value: string) => { sandbox.dshText = value; },
@@ -587,7 +588,7 @@ test("DSH editor edits the same JSON in text and visual modes without an activat
     "vendor/second-model",
   ]));
   assert.equal(harness.sandbox.dshVisual.acpModel, "vendor/second-model");
-  harness.find("className", "config-standard-action-button").props.onClick();
+  harness.find("children", "保存").props.onClick();
   assert.equal(harness.sandbox.saved, true);
 
   const draftModeHarness = createDshEditorHarness({ active: true });
@@ -601,13 +602,13 @@ test("DSH editor edits the same JSON in text and visual modes without an activat
 
   const busy = createDshEditorHarness({ busy: true });
   busy.sandbox.switchDshEditorMode("visual");
-  assert.equal(busy.find("className", "config-standard-action-button").props.disabled, true);
+  assert.equal(busy.find("children", "保存").props.disabled, true);
   assert.equal(busy.find("data-testid", "dsh-model-id").props.disabled, true);
   const idle = createDshEditorHarness({ active: false, validated: false });
   assert.equal(JSON.stringify(idle.render()).includes("dsh-activation-status"), false);
   idle.sandbox.dshEditorMode = "visual";
   assert.equal(idle.find("data-testid", "dsh-model-empty").props.children, "尚无模型，请先添加。");
-  assert.equal(idle.find("className", "config-standard-action-button").props.disabled, false);
+  assert.equal(idle.find("children", "保存").props.disabled, false);
 
   const ui = read(uiPath);
   const listStart = ui.indexOf("// Config list panel");

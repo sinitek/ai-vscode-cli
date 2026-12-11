@@ -143,7 +143,9 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
       assert.equal(applied?.finalSummary, completeBlock.finalSummary);
     } else {
       assert.equal(result.status, "needs-review");
-      assert.match(stored.finalSummary ?? "", /协议纠错后仍未返回有效的 Loop 决策 JSON/u);
+      assert.match(stored.finalSummary ?? "", /主任务经历 3 次纠错后仍无法提交有效决策/u);
+      assert.match(stored.finalSummary ?? "", /失败阶段：决策内容校验/u);
+      assert.match(stored.finalSummary ?? "", /恢复条件：/u);
     }
   }
 });

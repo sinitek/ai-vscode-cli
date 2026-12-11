@@ -7,6 +7,8 @@ import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { createVibeCompactionQueueFixture } from "./fixtures/vibeCompactionQueueFixture";
 import { configurePromptRuleIndex, renderPromptRuleIndex } from "../../promptRuleIndex";
+import { getAttemptFailureMessage, isHiddenRetryEligibleAttempt } from "../../promptRetry";
+import { resetHiddenRetryCountOnRecoveredReply } from "../../hiddenRetry";
 
 type RecordedPort = OpenCodePromptRunPorts & {
   events: string[];
@@ -217,10 +219,12 @@ function createRecordingPorts(events: string[], overrides: Partial<OpenCodePromp
       events.push("maybeAutoCompactContextAfterPromptSuccess");
     },
     publishSuccessfulCompletion: () => { events.push("publishSuccessfulCompletion"); },
-    evaluateFailedAttempt: () => call("evaluateFailedAttempt", {
-      hiddenRetryCount: 0,
-      shouldRetry: false,
-    }),
+    getAttemptFailureMessage,
+    buildOpenCodeFailureMessage: (output, fallbackMessage) => output.errorText ?? fallbackMessage,
+    isHiddenRetryEligibleAttempt: (result, evidence) => (
+      call("isHiddenRetryEligibleAttempt", isHiddenRetryEligibleAttempt(result, evidence))
+    ),
+    resetHiddenRetryCountOnRecoveredReply,
     recordFailedAttemptRetry: () => {
       events.push("recordFailedAttemptRetry");
     },
@@ -511,7 +515,7 @@ test("skips stdout and stderr ports when the run is no longer active", async () 
   assert.ok(events.indexOf("runCliStream") < events.indexOf("finishStreamAttempt"));
 });
 
-test("retries a failed attempt before parsing a later successful exit", async () => {
+test("parses each failed attempt once before retrying and consuming a later successful exit", async () => {
   const events: string[] = [];
   let attempts = 0;
   const prompts: string[] = [];
@@ -524,18 +528,15 @@ test("retries a failed attempt before parsing a later successful exit", async ()
       handlers.onExit(attemptIndex === 0 ? 1 : 0);
       return { kill: () => false };
     },
-    evaluateFailedAttempt: () => {
-      events.push("evaluateFailedAttempt");
-      return { hiddenRetryCount: 0, shouldRetry: true };
-    },
   });
 
   await runOpenCodePromptTemplate(createInput(), createTarget(), { cwd: "/workspace" }, ports);
 
   assert.deepEqual(prompts, ["thinking", "hidden-retry"]);
-  const retryEvents = events.slice(events.indexOf("evaluateFailedAttempt"));
-  assert.deepEqual(retryEvents.slice(0, 6), [
-    "evaluateFailedAttempt",
+  const retryEvents = events.slice(events.indexOf("parseOpenCodeRunOutput"));
+  assert.deepEqual(retryEvents.slice(0, 7), [
+    "parseOpenCodeRunOutput",
+    "isHiddenRetryEligibleAttempt",
     "recordFailedAttemptRetry",
     "takeContinuationPrompt",
     "getHiddenRetryDelayMs",
@@ -544,7 +545,54 @@ test("retries a failed attempt before parsing a later successful exit", async ()
   ]);
   assert.ok(retryEvents.includes("publishSystem"));
   assert.ok(retryEvents.includes("logHiddenRetry"));
+  assert.equal(events.filter((event) => event === "parseOpenCodeRunOutput").length, 2);
   assert.equal(events.includes("finalizeFailedAttempt"), false);
+});
+
+test("keeps stderr as retry evidence even when OpenCode's display message is a status line", async () => {
+  const events: string[] = [];
+  const ports = createRecordingPorts(events, {
+    runCliStream: (_cli, _prompt, handlers) => {
+      handlers.onStderr("unexpected status 402 Payment Required");
+      handlers.onExit(1);
+      return { kill: () => false };
+    },
+    parseOpenCodeRunOutput: () => ({
+      finalText: null, errorText: null, statusText: "build · model", hasStructuredFinalAnswer: false,
+    }),
+    buildOpenCodeFailureMessage: (output) => output.statusText ?? "",
+    finalizeFailedAttempt: async ({ attemptResult, failureMessage }) => {
+      assert.deepEqual(attemptResult, { type: "exit", code: 1 });
+      assert.equal(failureMessage, "build · model");
+      events.push("finalizeFailedAttempt");
+    },
+  });
+
+  await runOpenCodePromptTemplate(createInput(), createTarget(), {}, ports);
+
+  assert.ok(events.includes("finalizeFailedAttempt"));
+  assert.equal(events.includes("recordFailedAttemptRetry"), false);
+});
+
+test("a normal reply restores the retry budget for a subsequent failed OpenCode attempt", async () => {
+  const events: string[] = [];
+  const prompts: string[] = [];
+  const ports = createRecordingPorts(events, {
+    runCliStream: (_cli, prompt, handlers) => {
+      prompts.push(prompt);
+      handlers.onExit(prompts.length < 3 ? 1 : 0);
+      return { kill: () => false };
+    },
+    finishStreamAttempt: ({ stream }) => {
+      stream.attemptHadNormalReply = prompts.length === 2;
+      return true;
+    },
+  });
+
+  await runOpenCodePromptTemplate(createInput(), createTarget(), {}, ports);
+
+  assert.deepEqual(prompts, ["thinking", "hidden-retry", "hidden-retry"]);
+  assert.ok(events.includes("finalizeSuccessfulExit"));
 });
 
 
@@ -614,25 +662,23 @@ test("fills the execution model on a preloaded OpenCode prompt without duplicati
   assert.deepEqual(replacements, [message]);
 });
 
-test("zero-budget ordinary stream cannot retry despite a positive failure evaluation", async () => {
-    const events: string[] = [];
-    let attempts = 0;
-    const ports = createRecordingPorts(events, {
-      maxHiddenRetries: 0,
-      runCliStream: (_cli, _prompt, handlers) => {
-        attempts++;
-        assert.equal(attempts, 1, "no invocation replay");
-        handlers.onExit(1);
-        return { kill: () => false };
-      },
-      evaluateFailedAttempt: () => ({ hiddenRetryCount: 0, shouldRetry: true }),
-    });
-    await runOpenCodePromptTemplate(createInput(), createTarget(), {}, ports);
-    assert.equal(attempts, 1);
-    assert.ok(events.includes("finalizeFailedAttempt"));
-    for (const event of ["recordFailedAttemptRetry", "waitForHiddenRetryDelay", "prepareHiddenRetry", "publishSystem", "logHiddenRetry"]) {
-      assert.equal(events.includes(event), false, event);
-    }
+test("zero-budget ordinary stream finalizes without evaluating retry eligibility", async () => {
+  const events: string[] = [];
+  let attempts = 0;
+  const ports = createRecordingPorts(events, {
+    maxHiddenRetries: 0,
+    runCliStream: (_cli, _prompt, handlers) => {
+      assert.equal(++attempts, 1, "no invocation replay");
+      handlers.onExit(1);
+      return { kill: () => false };
+    },
+  });
+  await runOpenCodePromptTemplate(createInput(), createTarget(), {}, ports);
+  assert.equal(attempts, 1);
+  assert.ok(events.includes("finalizeFailedAttempt"));
+  for (const event of ["isHiddenRetryEligibleAttempt", "recordFailedAttemptRetry", "waitForHiddenRetryDelay", "prepareHiddenRetry", "publishSystem", "logHiddenRetry"]) {
+    assert.equal(events.includes(event), false, event);
+  }
 });
 
 test("ordinary Loop main stream with no conclusion cannot recover a fresh session without retry budget", async () => {

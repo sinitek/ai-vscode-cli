@@ -68,7 +68,7 @@ export type LoopPlusRuntimeFixture = {
   publish: (input: PromptRunInput, tabId: string, options?: PublishOptions) => void;
   getMessages: (tabId: string) => ChatMessage[];
   completionSubscriptionCount: () => number;
-  seedHistory: (input: PromptRunInput, tabId: string, options: { content: string; status: TaskRunStatus; prompt?: string; assistantId?: string }) => void;
+  seedHistory: (input: PromptRunInput, tabId: string, options: { content: string; status: TaskRunStatus; prompt?: string; assistantId?: string; sessionId?: string }) => void;
   parkedSubtaskIds: () => string[];
   parkedAttempts: () => Array<{ subtaskId: string; tabId: string; input: PromptRunInput }>;
   peekParked: (subtaskId: string) => { input: PromptRunInput; tabId: string } | null;
@@ -647,11 +647,12 @@ export function createLoopPlusRuntimeFixture(options: {
         loopTaskId: input.loopTaskId,
         loopRound: input.loopRound ?? 1,
         loopSubtaskId: input.loopSubtaskId,
+        loopAttemptId: input.loopAttemptId,
       });
       runs.push({
         id: nextId("old-run"),
         cli: "codex",
-        sessionId: target.sessionId,
+        sessionId: options.sessionId ?? target.sessionId,
         prompt: options.prompt ?? input.displayPrompt,
         startedAt: createdAt,
         endedAt: createdAt,
@@ -661,6 +662,7 @@ export function createLoopPlusRuntimeFixture(options: {
         loopTaskId: input.loopTaskId,
         loopRound: input.loopRound ?? 1,
         loopSubtaskId: input.loopSubtaskId,
+        loopAttemptId: input.loopAttemptId,
       });
     },
     parkedSubtaskIds: () => Array.from(parked.keys()),

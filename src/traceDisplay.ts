@@ -66,8 +66,8 @@ export function isThinkingTrace(content: string): boolean {
   return trimmed.startsWith("thinking") || trimmed.startsWith("思考");
 }
 
-export function resolveTraceKind(content: string, kind: TraceMessageKind): TraceMessageKind {
-  if (kind === "thinking" || isThinkingTrace(content)) {
+function resolveLegacyTraceKind(content: string): TraceMessageKind {
+  if (isThinkingTrace(content)) {
     return "thinking";
   }
   if (isToolUseTrace(content)) {
@@ -76,10 +76,7 @@ export function resolveTraceKind(content: string, kind: TraceMessageKind): Trace
   return "normal";
 }
 
-export function resolveTraceMerge(content: string, merge?: boolean): boolean {
-  if (merge !== undefined) {
-    return merge;
-  }
+function resolveLegacyTraceMerge(content: string): boolean {
   // Structured trace events keep an independent bubble so tags, style and collapse state stay stable.
   return !(
     isCommandExecutionTrace(content)
@@ -91,21 +88,18 @@ export function resolveTraceMerge(content: string, merge?: boolean): boolean {
   );
 }
 
-export function formatCodexExecSegmentForDisplay(
-  content: string,
-  cli: CliName | null
-): TraceDisplayResult {
+function normalizeTraceContentForDisplay(content: string, cli: CliName | null): string {
   if (cli !== "codex" && !isOpenCodeCli(cli)) {
-    return { content, shouldPersist: true };
+    return content;
   }
   const lines = content.split("\n");
   const firstLineIndex = lines.findIndex((line) => line.trim());
   if (firstLineIndex === -1) {
-    return { content, shouldPersist: true };
+    return content;
   }
   const firstLine = lines[firstLineIndex].trim();
   if (!firstLine.startsWith("exec") && !firstLine.startsWith("【执行命令】")) {
-    return { content, shouldPersist: true };
+    return content;
   }
 
   let commandLine = firstLine;
@@ -133,7 +127,7 @@ export function formatCodexExecSegmentForDisplay(
 
   const trailingLines = lines.slice(consumedLineIndex + 1);
   const merged = [commandLine, ...trailingLines].join("\n").trimEnd();
-  return { content: merged || commandLine, shouldPersist: true };
+  return merged || commandLine;
 }
 
 export function isLegacyGeminiNoiseTraceLine(trimmed: string): boolean {
@@ -202,18 +196,16 @@ export function formatLegacyGeminiTraceSegmentForDisplay(
   return { content: normalizedContent, shouldPersist: true };
 }
 
-export function formatTraceSegmentForDisplay(
+/** A supplied kind is authoritative. Untyped traces retain the legacy text classification. */
+export function projectTraceMessage(
   content: string,
-  cli: CliName | null
-): TraceDisplayResult {
-  return { content, shouldPersist: true };
-}
-
-export function normalizeTraceContentForDisplay(content: string, cli: CliName | null): TraceDisplayResult {
-  const { content: execContent, shouldPersist: execShouldPersist } =
-    formatCodexExecSegmentForDisplay(content, cli);
-  const { content: displayContent, shouldPersist } = formatTraceSegmentForDisplay(execContent, cli);
-  return { content: displayContent, shouldPersist: shouldPersist && execShouldPersist };
+  cli: CliName | null,
+  options: { kind?: TraceMessageKind; merge?: boolean } = {},
+): { content: string; kind: TraceMessageKind; merge?: false } {
+  const displayContent = normalizeTraceContentForDisplay(content, cli);
+  const kind = options.kind ?? resolveLegacyTraceKind(displayContent);
+  const merge = options.merge ?? (kind !== "tool-use" && resolveLegacyTraceMerge(displayContent));
+  return { content: displayContent, kind, ...(merge ? {} : { merge: false }) };
 }
 
 export function isTraceSegmentStart(line: string): boolean {

@@ -789,11 +789,16 @@ for (const [finalBoundary, nativeFinalPhase] of finalMessageBoundaries.flatMap((
     crossSpawn.spawn = fakeCodexSpawn(() => child);
     const { CodexInteractiveRunner } = loadCodexRunner();
     const runner = new CodexInteractiveRunner({ command: process.execPath, args: [], thinkingMode: "medium", interactiveMode: "coding", threadId: null });
-    const assistant: Array<{ chunk: string; itemId?: string }> = [];
+    const assistant: Array<{ chunk: string; itemId?: string; snapshot?: boolean; final?: boolean }> = [];
     const traces: string[] = [];
     const handlers = {
       ...createHandlers(),
-      onAssistantDelta: (chunk: string, meta?: CodexAssistantDeltaMeta) => assistant.push({ chunk, itemId: meta?.assistantItemId }),
+      onAssistantDelta: (chunk: string, meta?: CodexAssistantDeltaMeta) => assistant.push({
+        chunk,
+        itemId: meta?.assistantItemId,
+        snapshot: meta?.assistantItemSnapshot,
+        final: meta?.codexFinalAnswer,
+      }),
       onTrace: (content: string) => traces.push(content),
     };
     try {
@@ -828,15 +833,27 @@ for (const [finalBoundary, nativeFinalPhase] of finalMessageBoundaries.flatMap((
       } else {
         send("error", { ...primary, willRetry: true, error: { message: "Reconnecting... 1/5" } });
       }
-      send("item/agentMessage/delta", { ...primary, itemId: "late", delta: "不应继续输出" });
+      send("item/agentMessage/delta", {
+        ...primary,
+        itemId: finalBoundary === "completed" ? "answer" : "late",
+        delta: "不应继续输出",
+      });
       send("item/started", { ...primary, item: { id: "late-tool", type: "command_execution", command: "ignored" } });
       await new Promise<void>((resolve, reject) => {
         const completionTimeout = setTimeout(() => reject(new Error("final answer did not settle")), 1_500);
         run.then(() => { clearTimeout(completionTimeout); resolve(); }, (error) => { clearTimeout(completionTimeout); reject(error); });
       });
+      const expectedDeltas = [prefix, suffix].map((chunk) => ({
+        chunk,
+        itemId: "answer",
+        snapshot: undefined,
+        final: nativeFinalPhase ? true : undefined,
+      }));
+      if (finalBoundary === "completed" && nativeFinalPhase) {
+        expectedDeltas.push({ chunk: "", itemId: "answer", snapshot: undefined, final: true });
+      }
+      assert.deepEqual(assistant, expectedDeltas);
       assert.equal(assistant.map((entry) => entry.chunk).join(""), text);
-      assert.ok(assistant.every((entry) => entry.itemId === "answer"));
-      assert.deepEqual(assistant.filter((entry) => entry.chunk).map((entry) => entry.itemId), ["answer", "answer"]);
       assert.deepEqual(traces, []);
       assert.equal(requests.filter((request) => request.method === "turn/interrupt").length, 1);
       assert.deepEqual(requests.find((request) => request.method === "turn/interrupt")?.params, primary);
@@ -850,7 +867,10 @@ for (const [finalBoundary, nativeFinalPhase] of finalMessageBoundaries.flatMap((
       send("turn/completed", { threadId: "parent-thread", turn: { id: turns[1], status: "completed" } });
       await nextRun;
       assert.equal(assistant.map((entry) => entry.chunk).join(""), text + "下一轮完整答复");
-      assert.deepEqual(assistant.filter((entry) => entry.chunk).map((entry) => entry.itemId), ["answer", "answer", "next-answer"]);
+      assert.deepEqual(assistant, [
+        ...expectedDeltas,
+        { chunk: "下一轮完整答复", itemId: "next-answer", snapshot: undefined, final: true },
+      ]);
     } finally {
       runner.dispose();
       crossSpawn.spawn = originalSpawn;
@@ -970,17 +990,19 @@ for (const fixture of loopPlusExitCases) {
     const runner = new CodexInteractiveRunner({
       command: process.execPath, args: [], thinkingMode: "medium", interactiveMode: "coding", threadId: primaryTurn.threadId,
     });
-    const chunks: string[] = [];
+    const chunks: Array<{ text: string; snapshot?: boolean }> = [];
     let nativeCompletions = 0;
     try {
       const run = runner.runStreamed("task", {
         ...createHandlers(), loopPlusMain: {},
-        onAssistantDelta: (chunk) => chunks.push(chunk),
+        onAssistantDelta: (chunk, meta) => chunks.push({ text: chunk, snapshot: meta?.assistantItemSnapshot }),
         onTurnCompleted: () => { nativeCompletions += 1; },
       });
       if (fixture.outcome === "completed") {
         await run;
-        assert.match(chunks.join(""), /^(?:\[final_answer\] )?complete answer$/u);
+        let finalText = "";
+        chunks.forEach((chunk) => { finalText = chunk.snapshot ? chunk.text : finalText + chunk.text; });
+        assert.match(finalText, /^(?:\[final_answer\] )?complete answer$/u);
       } else {
         await assert.rejects(run, (error: unknown) => {
           if (fixture.outcome === "interrupted") {

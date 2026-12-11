@@ -152,6 +152,8 @@ test("extension captures Vibe and Loop main summaries without summarizing intern
   const correlated = runtime.preloadUserMessageForPrompt(input, target, { messageId: "submission-request" });
   assert.equal(correlated.preloadedUserMessageId, "submission-request");
   assert.equal(draft.messages.filter((message) => message.id === "submission-request").length, 1);
+  runtime.preloadUserMessageForPrompt({ ...input }, target, { captureTaskSummary: false, messageId: "submission-request" });
+  assert.equal(draft.messages.filter((message) => message.id === "submission-request").length, 1);
   submissions.remember(tab, "workspace", draft, () => undefined, true);
   const recoveredSnapshot = runtime.rememberConversationTaskSummarySubmission(internal, target);
   assert.equal(recoveredSnapshot?.requirement, "旧 Loop 根需求");

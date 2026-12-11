@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { formatClaudeToolResultMessage, formatClaudeToolUseMessage } from "../trace/claudeToolFormat";
+import { projectTraceMessage } from "../traceDisplay";
 import { ChatMessage } from "../webview/types";
 
 const CLAUDE_PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
@@ -140,10 +141,8 @@ function buildTranscriptMessages(transcriptPath: string): ChatMessage[] {
           );
           pushMessage({
             role: "trace",
-            content,
             createdAt,
-            kind: "normal",
-            merge: false,
+            ...projectTraceMessage(content, "claude", { kind: "normal", merge: false }),
           });
         }
       }
@@ -180,10 +179,8 @@ function buildTranscriptMessages(transcriptPath: string): ChatMessage[] {
         const content = formatClaudeToolUseMessage(block.name, block.input);
         pushMessage({
           role: "trace",
-          content,
           createdAt,
-          kind: "tool-use",
-          merge: false,
+          ...projectTraceMessage(content, "claude", { kind: "tool-use" }),
         });
       }
     }

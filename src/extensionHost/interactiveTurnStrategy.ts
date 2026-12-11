@@ -34,6 +34,8 @@ export type InteractiveTraceMessageOptions = {
 export type InteractiveAssistantChunkOptions = {
   codexFinalAnswer?: boolean;
   assistantItemId?: string;
+  assistantItemIdentity?: string;
+  assistantItemSnapshot?: boolean;
   reasoningItemId?: string;
 };
 
@@ -89,6 +91,7 @@ export type InteractiveTurnAttemptPort = {
     kind?: ChatMessage["kind"],
     options?: InteractiveAssistantChunkOptions,
   ): void;
+  /** Supply a known message kind. Leave it undefined for legacy text classification. */
   appendTraceMessageForTab(
     content: string,
     kind?: TraceMessageKind,

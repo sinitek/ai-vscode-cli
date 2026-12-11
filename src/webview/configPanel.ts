@@ -13,6 +13,7 @@ import {
   ConfigReadyMessage,
 } from "./configProtocol";
 import * as configService from "../config/configService";
+import { getCliDisplayName } from "../cli/installer";
 import { createConfigProfileRequestHandlers } from "./configRequestHandlers/profiles";
 import { createConfigSkillRequestHandlers } from "./configRequestHandlers/skills";
 import { routeConfigRequest, type ConfigRequestHandlers } from "./configRequestRouter";
@@ -73,15 +74,10 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
         },
         pickSkillPlatforms: async () => {
           const selectedPlatforms = await vscode.window.showQuickPick(
-            [
-              { label: "Claude", platform: "claude" },
-              { label: "Codex", platform: "codex" },
-              { label: "OpenCode", platform: "opencode" },
-              { label: "Grok", platform: "grok" },
-              { label: "DSH", platform: "dsh" },
-              { label: "Kimi Code", platform: "kimi-code" },
-              { label: "ZCode", platform: "zcode" },
-            ],
+            configService.CLI_GLOBAL_SKILL_PLATFORMS.map((platform) => ({
+              label: platform === "kimi-code" ? "Kimi Code" : getCliDisplayName(platform),
+              platform,
+            })),
             {
               canPickMany: true,
               title: "选择安装目标 CLI",

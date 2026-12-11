@@ -392,6 +392,8 @@ export type LoopGroupChatPanelContentPatch = {
   taskPanelHtml: string;
   rosterPanelHtml: string;
   timelineHtml: string;
+  completionReportHtml: string;
+  supplementHistoryHtml: string;
   clarificationHtml: string;
   clarificationInteractionId: string;
   modelSwitchHtml: string;
@@ -430,6 +432,8 @@ export function buildLoopGroupChatPanelContentPatch(
     taskPanelHtml: renderTaskPanel(state, strings, roster),
     rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
     timelineHtml,
+    completionReportHtml: renderCompletionReport(state, strings),
+    supplementHistoryHtml: renderSupplementHistory(state, transcript.segments),
     clarificationHtml: renderOrchestratorClarificationDialog(
       state.clarification,
       { requiredTemplate: strings.clarificationRequired },
@@ -438,6 +442,21 @@ export function buildLoopGroupChatPanelContentPatch(
     clarificationInteractionId: state.clarification?.interactionId ?? "",
     modelSwitchHtml: renderLoopModelSwitchFields(state.modelSwitch),
   };
+}
+
+function renderCompletionReport(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
+  if (state.task.status !== "completed") return "";
+  return renderMessageBody(state.completionReportMarkdown?.trim() || "暂无完成报告。", strings);
+}
+
+function renderSupplementHistory(state: LoopGroupChatPanelState, segments: readonly LoopGroupChatSegment[]): string {
+  if (state.historyLoading) return '<p class="supplement-history-status">正在加载历史记录…</p>';
+  if (state.error) return `<p class="supplement-history-status">历史记录加载失败：${escapeHtml(state.error)}</p>`;
+  const entries = segments.filter((segment) => segment.kind === "user-message" && segment.heading === "补充需求");
+  if (!entries.length) return '<p class="supplement-history-status">暂无补充需求。</p>';
+  return entries.slice().reverse().map((entry) => `<article class="supplement-history-item">${entry.timestamp
+    ? `<time datetime="${escapeAttribute(entry.timestamp)}">${escapeHtml(formatBubbleTimestamp(entry.timestamp))}</time>`
+    : ""}<div class="supplement-history-text">${escapeHtml(entry.body)}</div></article>`).join("");
 }
 
 export function buildLoopGroupChatPanelHtml(
@@ -492,8 +511,17 @@ ${renderPanelDialog({
         titleHtml: `<h2 id="continueDialogTitle" class="dialog-title">${escapeHtml(strings.continueDialogTitle)}</h2>`,
         descriptionHtml: `<p id="continueDialogDescription" class="dialog-description">${escapeHtml(strings.continueDialogDescription)}</p>`,
         close: { id: "continueDialogCancel", label: strings.continueCancel, className: "icon-button" },
-        bodyHtml: `<div class="dialog-body"><label class="dialog-label" for="continueDialogInput">${escapeHtml(strings.continuePromptLabel)}</label><textarea id="continueDialogInput" class="dialog-textarea" spellcheck="true">${escapeHtml(strings.continuePromptDefault)}</textarea><div id="supplementUploadStatus" class="dialog-upload-status" role="status" aria-live="polite" hidden></div><div id="continueDialogError" class="dialog-error" aria-live="polite"></div></div>`,
+        bodyHtml: `<div class="dialog-body"><div id="supplementTabs" class="supplement-tabs" role="tablist" aria-label="补充需求" hidden><button id="supplementSubmitTab" class="supplement-tab active" type="button" role="tab" aria-selected="true" aria-controls="supplementSubmitPanel" tabindex="0">提交</button><button id="supplementHistoryTab" class="supplement-tab" type="button" role="tab" aria-selected="false" aria-controls="supplementHistoryPanel" tabindex="-1">历史</button></div><div id="supplementSubmitPanel"><label class="dialog-label" for="continueDialogInput">${escapeHtml(strings.continuePromptLabel)}</label><textarea id="continueDialogInput" class="dialog-textarea" spellcheck="true">${escapeHtml(strings.continuePromptDefault)}</textarea><div id="supplementUploadStatus" class="dialog-upload-status" role="status" aria-live="polite" hidden></div><div id="continueDialogError" class="dialog-error" aria-live="polite"></div></div><div id="supplementHistoryPanel" class="supplement-history" role="tabpanel" aria-labelledby="supplementHistoryTab" hidden>${patch.supplementHistoryHtml}</div></div>`,
         actionsHtml: renderModalActions("dialog-actions", `<button id="continueDialogConfirm" class="button primary" type="button">${escapeHtml(strings.continueConfirm)}</button>`),
+      })}
+      ${renderPanelDialog({
+        backdropId: "completionReportBackdrop",
+        backdropAttributes: [["aria-hidden", "true"]],
+        dialogClassName: "dialog completion-report-dialog",
+        labelledBy: "completionReportTitle",
+        titleHtml: '<h2 id="completionReportTitle" class="dialog-title">完成报告</h2>',
+        close: { id: "completionReportClose", label: "关闭", className: "icon-button" },
+        bodyHtml: `<div id="completionReportContent" class="dialog-body completion-report-body" tabindex="0">${patch.completionReportHtml}</div>`,
       })}
 ${renderPanelDialog({
         backdropId: "modelSwitchBackdrop",
@@ -600,7 +628,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        for (const [slot, html] of [...deferredChatCopySlots]) replaceHtml(slot, html);
             requestOlderMessages();
 	      });
-      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot").forEach((slot) => {
+	      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #completionReportContent").forEach((slot) => {
 	        renderedSlotHtml.set(slot, { initial: slot.innerHTML });
 	      });
 	      const clarificationSlot = document.getElementById("clarificationSlot");
@@ -642,6 +670,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const filePreviewError = document.getElementById("filePreviewError");
 	      const filePreviewContent = document.getElementById("filePreviewContent");
 	      const filePreviewClose = document.getElementById("filePreviewClose");
+	      const completionReportBackdrop = document.getElementById("completionReportBackdrop");
+	      const completionReportClose = document.getElementById("completionReportClose");
+	      const panelActions = document.getElementById("panelActions");
 	      let autoRefreshTimer = undefined;
 	      let suppressScrollButtonUntil = 0;
 	      let continueDialogOpen = false;
@@ -667,6 +698,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      let communicationPreviewOpen = false;
 	      let communicationPreviewOpener = null;
 	      let communicationPreviewSeq = 0;
+	      let completionReportOpen = false;
 
 	      function setSidebarOpen(open, restoreFocus = false) {
 	        sidebarOpen = narrowSidebarQuery.matches && open;
@@ -729,6 +761,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	            open: continueDialogOpen,
 	            mode: continueDialogMode,
 	            prompt: continueDialogInput ? continueDialogInput.value : existingDialog.prompt,
+	            tab: continueDialogMode === "supplement" && document.getElementById("supplementHistoryTab")?.getAttribute("aria-selected") === "true" ? "history" : "submit",
 	          },
 	        });
 	      }
@@ -946,6 +979,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        setContinueDialogError("");
 	        continueDialogOpen = true;
 	        continueDialogMode = "continue";
+	        setSupplementTab("submit", false, false);
 	        continueDialogInput.value = typeof preservedPrompt === "string" ? preservedPrompt : "${escapeJsString(strings.continuePromptDefault)}";
 	        continueDialogBackdrop.classList.add("visible");
 	        continueDialogBackdrop.setAttribute("aria-hidden", "false");
@@ -980,6 +1014,34 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        setContinueDialogError("");
 	        setSupplementUploadStatus("");
 	        clearDialogState();
+	      }
+
+	      function setSupplementTab(tab, focusTab = false, showTabs = true) {
+	        const tabs = document.getElementById("supplementTabs");
+	        const submitTab = document.getElementById("supplementSubmitTab");
+	        const historyTab = document.getElementById("supplementHistoryTab");
+	        const submitPanel = document.getElementById("supplementSubmitPanel");
+	        const historyPanel = document.getElementById("supplementHistoryPanel");
+	        if (!tabs || !submitTab || !historyTab || !submitPanel || !historyPanel) return;
+	        const showHistory = showTabs && tab === "history";
+	        tabs.hidden = !showTabs;
+	        submitPanel.hidden = showHistory;
+	        historyPanel.hidden = !showHistory;
+	        if (showTabs) {
+	          submitPanel.setAttribute("role", "tabpanel");
+	          submitPanel.setAttribute("aria-labelledby", "supplementSubmitTab");
+	        } else {
+	          submitPanel.removeAttribute("role");
+	          submitPanel.removeAttribute("aria-labelledby");
+	        }
+	        for (const [element, selected] of [[submitTab, !showHistory], [historyTab, showHistory]]) {
+	          element.classList.toggle("active", selected);
+	          element.setAttribute("aria-selected", String(selected));
+	          element.tabIndex = selected ? 0 : -1;
+	        }
+	        if (continueDialogConfirm) continueDialogConfirm.hidden = showHistory;
+	        if (focusTab) (showHistory ? historyTab : submitTab).focus();
+	        saveDialogState();
 	      }
 
 	      function nextRequestId(prefix) {
@@ -1058,6 +1120,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        supplementUploadsInProgress = 0;
 	        supplementUploadError = "";
 	        continueDialogMode = "supplement";
+	        setSupplementTab("submit");
 	        const titleElement = document.getElementById("continueDialogTitle");
 	        const descriptionElement = document.getElementById("continueDialogDescription");
 	        const labelElement = document.querySelector('label[for="continueDialogInput"]');
@@ -1383,6 +1446,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        const preservedPrompt = typeof dialog.prompt === "string" ? dialog.prompt : undefined;
 	        if (dialog.mode === "supplement") {
 	          openSupplementDialog(preservedPrompt, false);
+	          if (dialog.tab === "history") setSupplementTab("history");
 	        } else if (dialog.mode === "continue") {
 	          openContinueDialog(preservedPrompt, false);
 	        } else {
@@ -1491,6 +1555,24 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          return;
 	        }
 	        openCommunicationFilePreview(stored.path, false);
+	      }
+
+	      function openCompletionReport() {
+	        completionReportOpen = true;
+	        panelActions.inert = true;
+	        layoutElement.inert = true;
+	        completionReportBackdrop.classList.add("visible");
+	        completionReportBackdrop.setAttribute("aria-hidden", "false");
+	        completionReportClose.focus();
+	      }
+
+	      function closeCompletionReport() {
+	        completionReportOpen = false;
+	        completionReportBackdrop.classList.remove("visible");
+	        completionReportBackdrop.setAttribute("aria-hidden", "true");
+	        layoutElement.inert = false;
+	        panelActions.inert = false;
+	        actionButton("viewCompletionReport")?.focus({ preventScroll: true });
 	      }
 
 	      function applyCommunicationFilePreview(message) {
@@ -1762,6 +1844,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        // A partially prepended timeline no longer matches the original recent-message HTML.
 	        if (mainElement && receivedHistoryHtml.length) renderedSlotHtml.delete(timelineSlot);
 	        replaceHtml(timelineSlot, message.timelineHtml);
+	        replaceHtml(document.getElementById("completionReportContent"), message.completionReportHtml);
+	        replaceHtml(document.getElementById("supplementHistoryPanel"), message.supplementHistoryHtml);
 	        if (mainElement) {
               receivedHistoryHtml = [];
               olderMessages = message.olderMessages || 0;
@@ -1806,6 +1890,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
         const action = target.getAttribute("data-action");
         if (action === "refresh") {
           requestRefresh();
+          return;
+        }
+        if (action === "viewCompletionReport") {
+          openCompletionReport();
           return;
         }
 	        if (action === "openMainConversation") {
@@ -2040,6 +2128,25 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          submitContinueDialog();
 	        });
 	      }
+	      ["supplementSubmitTab", "supplementHistoryTab"].forEach((id, index) => {
+	        const tab = document.getElementById(id);
+	        if (!tab) return;
+	        tab.addEventListener("click", () => setSupplementTab(index === 0 ? "submit" : "history"));
+	        tab.addEventListener("keydown", (event) => {
+	          if (event.key === "Escape") {
+	            event.preventDefault();
+	            closeContinueDialog();
+	            return;
+	          }
+	          let target;
+	          if (event.key === "ArrowLeft" || event.key === "ArrowRight") target = index === 0 ? "history" : "submit";
+	          else if (event.key === "Home") target = "submit";
+	          else if (event.key === "End") target = "history";
+	          else return;
+	          event.preventDefault();
+	          setSupplementTab(target, true);
+	        });
+	      });
 	      if (continueDialogInput) {
 	        continueDialogInput.addEventListener("paste", (event) => {
 	          if (continueDialogMode !== "supplement") return;
@@ -2087,6 +2194,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          closeCommunicationFilePreview();
 	        });
 	      }
+	      completionReportBackdrop.addEventListener("click", (event) => {
+	        if (event.target === completionReportBackdrop) closeCompletionReport();
+	      });
+	      completionReportClose.addEventListener("click", closeCompletionReport);
 	      if (askChatMessages) {
 	        askChatMessages.addEventListener("load", scrollAskToBottom, true);
 	      }
@@ -2140,6 +2251,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        if (event.key === "Escape" && communicationPreviewOpen) {
 	          event.preventDefault();
 	          closeCommunicationFilePreview();
+	          return;
+	        }
+	        if (event.key === "Escape" && completionReportOpen) {
+	          event.preventDefault();
+	          closeCompletionReport();
 	        }
 	      });
 	      if (sidebarElement) {
@@ -2212,6 +2328,9 @@ function renderProgressControls(
 }
 
 function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupChatPanelStrings): string {
+  if (state.task.status === "completed") {
+    return '<button class="button" type="button" data-action="viewCompletionReport" aria-haspopup="dialog">查看完成报告</button>';
+  }
   return [
     state.task.canSupplement && state.task.status !== "stopped"
       ? `<button class="button primary" type="button" data-action="supplementTask" title="${escapeAttribute(strings.supplementTaskTitle)}">${escapeHtml(strings.supplementTask)}</button>`
@@ -2219,12 +2338,10 @@ function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupCh
     state.task.canSupplement && state.task.status !== "stopped"
       ? `<button class="button" type="button" data-action="askMainModel" title="${escapeAttribute(strings.askMainModelTitle)}">${escapeHtml(strings.askMainModel)}</button>`
       : "",
-    hasGroupAcceptancePlan(state) && state.task.status !== "completed"
+    hasGroupAcceptancePlan(state)
       ? `<button class="button" type="button" data-action="acceptancePlan" title="${escapeAttribute(strings.acceptancePlanTitle)}">${escapeHtml(strings.acceptancePlan)}</button>`
       : "",
-    state.task.status !== "completed"
-      ? `<button class="button" type="button" data-action="switchModels"${state.historyLoading ? " disabled" : ""} title="切换当前任务的主、子模型">切模型</button>`
-      : "",
+    `<button class="button" type="button" data-action="switchModels"${state.historyLoading ? " disabled" : ""} title="切换当前任务的主、子模型">切模型</button>`,
   ].join("");
 }
 
@@ -2483,7 +2600,7 @@ type ParticipantStatusPresentation = {
 
 const participantStatusPresentations = {
   running: { label: (_context) => _context.strings.loopPlusStatusRunning, className: "member-status-running", rosterGroup: "active" },
-  awaiting_patrol: { label: "等待巡检", className: "member-status-pending", rosterGroup: "active" },
+  awaiting_patrol: { label: "等待中", className: "member-status-pending", rosterGroup: "active" },
   reporting: { label: "汇报中", className: "member-status-pending", rosterGroup: "active" },
   repairing: { label: "修复中", className: "member-status-repairing", rosterGroup: "active" },
   waiting_repair: { label: "等待返修", className: "member-status-pending", rosterGroup: "active" },
@@ -2584,8 +2701,8 @@ function renderDispatchLimitControl(state: LoopGroupChatPanelState): string {
   const ready = limit && Number.isInteger(limit.effective) && limit.effective >= 1 && limit.effective <= 30;
   const value = ready ? limit.effective : undefined;
   return `<div class="dispatch-limit-control" data-task-id="${escapeAttribute(state.task.id)}" data-effective="${value ?? ""}" data-overridden="${ready && limit.overridden === true}">
-    <div class="dispatch-limit-heading"><label for="taskDispatchLimit">派发上限</label><output id="taskDispatchLimitValue" for="taskDispatchLimit">${value ?? "读取中"}</output></div>
-    <input id="taskDispatchLimit" type="range" min="1" max="30" step="1" aria-label="任务派发上限" aria-describedby="taskDispatchLimitSource"${ready ? ` value="${value}" aria-valuetext="${value}"` : ' disabled aria-busy="true"'}>
+    <div class="dispatch-limit-heading"><label for="taskDispatchLimit">子任务并行上限</label><output id="taskDispatchLimitValue" for="taskDispatchLimit">${value ?? "读取中"}</output></div>
+    <input id="taskDispatchLimit" type="range" min="1" max="30" step="1" aria-label="子任务并行上限" aria-describedby="taskDispatchLimitSource"${ready ? ` value="${value}" aria-valuetext="${value}"` : ' disabled aria-busy="true"'}>
     <div class="dispatch-limit-scale" aria-hidden="true"><span>1</span><span>30</span></div>
     <div id="taskDispatchLimitSource" class="dispatch-limit-source">${ready ? (limit.overridden ? "当前任务设置" : "继承全局设置") : "正在读取任务设置"}</div>
   </div>`;
@@ -2603,16 +2720,13 @@ function renderRosterPanel(
   const blockingLabelsBySubtask = new Map(state.loopPlus?.ok
     ? state.loopPlus.pending.map((item) => [item.subtaskId, item.blockingDependencyLabels] as const)
     : []);
-  const activeRepairIds = new Set(state.loopPlus
-    ? resolveLoopPlusDisplayPhase({ projection: state.loopPlus }).openRepairSubtaskIds
-    : []);
   const mainRows: string[] = [];
   const activeRows: string[] = [];
   const finishedRows: string[] = [];
   for (const participant of roster) {
     const anchor = participant.role === "subtask" ? acceptanceAnchors.get(participant.id) : undefined;
-    const opensConversation = participant.role === "subtask" && (participant.status === "running"
-      || (participant.status === "repairing" && activeRepairIds.has(participant.id)));
+    const opensConversation = participant.role === "subtask"
+      && (participant.status === "running" || participant.status === "repairing");
     const blockingLabels = participant.role === "subtask"
       ? participant.blockingDependencyLabels ?? blockingLabelsBySubtask.get(participant.id)
       : undefined;

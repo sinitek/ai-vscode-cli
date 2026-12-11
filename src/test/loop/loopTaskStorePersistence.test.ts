@@ -33,13 +33,15 @@ test.after(() => {
 });
 
 test.beforeEach(() => fs.rmSync(path.join(testHome, ".sinitek_cli", "loop-task-identities"), { recursive: true, force: true }));
-test("repair handoff reuses the written review report for each event", () => {
-  const path = store.ensureLoopPlusReviewReport("handoff", "first", "第一次验收");
-  assert.equal(store.ensureLoopPlusReviewReport("handoff", "first", "重复交接"), path);
-  assert.equal(fs.readFileSync(path, "utf8"), "第一次验收");
-  const next = store.ensureLoopPlusReviewReport("handoff", "second", "返工后复验");
-  assert.notEqual(next, path);
-  assert.equal(fs.readFileSync(next, "utf8"), "返工后复验");
+test("repair handoff reuses matching report content and distinguishes events", () => {
+  const first = store.ensureLoopPlusReviewReport("handoff", "first", "第一次验收");
+  assert.equal(store.ensureLoopPlusReviewReport("handoff", "first", "第一次验收"), first);
+  const revised = store.ensureLoopPlusReviewReport("handoff", "first", "正式复核");
+  const next = store.ensureLoopPlusReviewReport("handoff", "second", "正式复核");
+  assert.equal(new Set([first, revised, next]).size, 3);
+  assert.equal(fs.readFileSync(first, "utf8"), "第一次验收");
+  assert.equal(fs.readFileSync(revised, "utf8"), "正式复核");
+  assert.equal(fs.readFileSync(next, "utf8"), "正式复核");
 });
 
 let sequence = 0;
@@ -163,6 +165,51 @@ test("Loop+ 巡检提交拒绝过期版本和已手动中止的任务", () => {
   assert.equal(wake(interrupted)?.status, "running");
   const stopped = store.updateLoopTaskRecord(task.id, { status: "stopped", userStopSource: "ai-panel" })!;
   assert.equal(wake(stopped), null);
+});
+
+test("经典 Loop 熔断恢复资格保留旧记录并集中判断任务级准入条件", () => {
+  const task: LoopTaskRecord = { ...createTask(), status: "needs-review", schedulingMode: "classic", mainAiFailureCount: 0,
+    finalSummary: "### 当前结论\n任务已熔断。" };
+  assert.equal(store.isClassicLoopNeedsReviewRecoveryEligible(task), true);
+  assert.equal(store.isClassicLoopNeedsReviewRecoveryEligible({ ...task, schedulingMode: undefined }), true,
+    "旧记录缺少调度模式时仍按经典 Loop 处理");
+
+  for (const patch of [
+    { schedulingMode: "event_driven" as const },
+    { status: "running" as const },
+    { finalSummary: "用户拒绝了主任务澄清，任务已暂停。" },
+    { userStopSource: "ai-panel" as const },
+    { runtimeInterrupted: true },
+    { pendingClarification: { interactionId: "pending" } as never },
+    { mainAiFailureCount: 5 },
+    { mainAiFailureLimitReached: true },
+  ]) {
+    assert.equal(store.isClassicLoopNeedsReviewRecoveryEligible({ ...task, ...patch }), false, JSON.stringify(patch));
+  }
+});
+
+test("经典 Loop 熔断巡检仅能从仍有效的 needs-review 版本原子恢复", () => {
+  const task: LoopTaskRecord = { ...createTask(), status: "needs-review", mainAiFailureCount: 0,
+    finalSummary: "### 当前结论\n任务已熔断。" };
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  const wake = (expected: LoopTaskRecord) => store.updateLoopTaskRecord(task.id, {
+    status: "running", runtimeInterrupted: undefined, userStopSource: undefined,
+  }, {
+    expectedOrdinaryRun: { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, wakeFrom: "needs-review" },
+  });
+  const blocked = store.readLoopTaskRecord(task.id)!;
+  assert.equal(wake(blocked)?.status, "running");
+  assert.equal(wake(blocked), null, "并发或重复巡检不能二次取得同一 blocked 版本");
+
+  const stopped = { ...task, userStopSource: "ai-panel" as const };
+  store.writeLoopTaskStore(stopped.taskStoreFile, { tasks: [stopped] });
+  assert.equal(wake(stopped), null, "存储门禁仍拒绝业务上不可恢复的任务");
+
+  const stale = { ...task, ...createTask(), status: "needs-review" as const };
+  store.writeLoopTaskStore(stale.taskStoreFile, { tasks: [stale] });
+  assert.equal(store.updateLoopTaskRecord(stale.id, { status: "running" }, {
+    expectedOrdinaryRun: { taskStoreFile: stale.taskStoreFile, updatedAt: stale.updatedAt - 1, wakeFrom: "needs-review" },
+  }), null);
 });
 
 test("中断时间跨重载保留；写入新回执不刷新时间，显式继续后下次中断重新计时", () => {
@@ -1754,4 +1801,31 @@ test("需求12 classic attempt、共享完成回执和待投递补充跨重载�
     expectedOrdinaryRun: { taskStoreFile: restarted.taskStoreFile, updatedAt: restarted.updatedAt },
   });
   assert.equal(ack?.loopOrphanNotices?.[0].delivered, true);
+});
+
+
+test("Loop+ preserves historical and archived reports while materializing committed report content", t => {
+  const taskId = "review-report-ownership";
+  const eventId = "finish:任务:attempt";
+  const oldBody = "历史验收报告";
+  const archiveBody = "并行验收的初始意见";
+  const committedBody = "主任务确认的修复与复验要求";
+  const legacy = path.join(store.getLoopCommunicationPaths(taskId).dir, "reviews", Buffer.from(eventId).toString("base64url") + ".md");
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, oldBody);
+  const archived = store.archiveLoopPlusReviewerReport(taskId, eventId, archiveBody);
+  const committed = store.ensureLoopPlusReviewReport(taskId, eventId, committedBody);
+  assert.equal(new Set([legacy, archived, committed]).size, 3);
+  assert.equal(fs.readFileSync(legacy, "utf8"), oldBody);
+  assert.equal(fs.readFileSync(archived, "utf8"), archiveBody);
+  assert.equal(fs.readFileSync(committed, "utf8"), committedBody);
+
+  const rename = t.mock.method(fs, "renameSync");
+  assert.equal(store.archiveLoopPlusReviewerReport(taskId, eventId, archiveBody), archived);
+  assert.equal(store.ensureLoopPlusReviewReport(taskId, eventId, committedBody), committed);
+  assert.equal(rename.mock.callCount(), 0);
+  fs.writeFileSync(committed, "被替换的正文");
+  assert.equal(store.ensureLoopPlusReviewReport(taskId, eventId, committedBody), committed);
+  assert.equal(rename.mock.callCount(), 1);
+  assert.equal(fs.readFileSync(committed, "utf8"), committedBody);
 });

@@ -278,8 +278,10 @@ test("executes due tasks for the active workspace and records success or failure
       writes.push(next);
     },
     getWorkspaceKey: () => "workspace-a",
-    executeTask: async (task) => {
+    executeTask: async (task, onHandedOff) => {
       executed.push(task.id);
+      onHandedOff();
+      return "handed-off";
     },
     onChanged: () => changes.push(changes.length + 1),
     now: () => now,
@@ -324,7 +326,7 @@ test("limits the next timer delay to one minute and reschedules after changes", 
     readStore: () => store,
     writeStore: (next) => { store = next; },
     getWorkspaceKey: () => "workspace-a",
-    executeTask: async () => undefined,
+    executeTask: async (_task, onHandedOff) => { onHandedOff(); return "handed-off"; },
     now: () => NOW,
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
@@ -336,4 +338,100 @@ test("limits the next timer delay to one minute and reschedules after changes", 
   assert.equal(timers.cleared.length, 1);
   scheduler.stop();
   assert.equal(timers.cleared.length, 2);
+});
+
+test("does not dispatch a due task after the scheduler is stopped during its running-state update", () => {
+  let store: ScheduledTaskStore = { tasks: [createTask("due", { scheduledAt: NOW - 1 })] };
+  const executed: string[] = [];
+  let scheduler: ScheduledTaskScheduler;
+  scheduler = new ScheduledTaskScheduler({
+    readStore: () => store,
+    writeStore: (next) => { store = next; },
+    getWorkspaceKey: () => "workspace-a",
+    executeTask: async (task) => { executed.push(task.id); return "handed-off"; },
+    onChanged: () => {
+      if (store.tasks[0]?.status === "running") {
+        scheduler.stop();
+      }
+    },
+    now: () => NOW,
+    setTimeout: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    clearTimeout: () => undefined,
+  });
+
+  scheduler.start();
+
+  assert.deepEqual(executed, []);
+  assert.equal(store.tasks[0]?.status, "pending");
+});
+
+test("persists a handoff before waiting for execution and stops before dispatching the next due task", async () => {
+  let store: ScheduledTaskStore = {
+    tasks: [
+      createTask("first", { scheduledAt: NOW + DAY_MS }),
+      createTask("second", { scheduledAt: NOW + DAY_MS + 1 }),
+    ],
+  };
+  const executed: string[] = [];
+  let resolveFirst!: () => void;
+  let signalFirstStarted!: () => void;
+  const firstStarted = new Promise<void>((resolve) => { signalFirstStarted = resolve; });
+  const firstCanFinish = new Promise<void>((resolve) => { resolveFirst = resolve; });
+  const scheduler = new ScheduledTaskScheduler({
+    readStore: () => store,
+    writeStore: (next) => { store = next; },
+    getWorkspaceKey: () => "workspace-a",
+    executeTask: async (task, onHandedOff) => {
+      executed.push(task.id);
+      if (task.id === "first") {
+        onHandedOff();
+        signalFirstStarted();
+        await firstCanFinish;
+      }
+      return "handed-off";
+    },
+    now: () => NOW,
+    setTimeout: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    clearTimeout: () => undefined,
+  });
+  scheduler.start();
+  store.tasks.forEach((task) => { task.scheduledAt = NOW - 1; });
+
+  const run = scheduler.runDueTasks();
+  await firstStarted;
+  assert.equal(store.tasks.find((task) => task.id === "first")?.status, "completed");
+  scheduler.stop();
+  resolveFirst();
+  await run;
+
+  assert.deepEqual(executed, ["first"]);
+  assert.equal(store.tasks.find((task) => task.id === "second")?.status, "pending");
+});
+
+test("keeps a task pending and defers retry when execution returns before handoff", async () => {
+  const timers = createFakeTimer();
+  let store: ScheduledTaskStore = { tasks: [createTask("not-started", { scheduledAt: NOW - 1 })] };
+  let resolvePendingUpdate!: () => void;
+  const pendingUpdate = new Promise<void>((resolve) => { resolvePendingUpdate = resolve; });
+  const scheduler = new ScheduledTaskScheduler({
+    readStore: () => store,
+    writeStore: (next) => { store = next; },
+    getWorkspaceKey: () => "workspace-a",
+    executeTask: async () => "not-started",
+    onChanged: () => {
+      if (store.tasks[0]?.status === "pending") {
+        resolvePendingUpdate();
+      }
+    },
+    now: () => NOW,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+
+  scheduler.start();
+  await pendingUpdate;
+
+  assert.equal(store.tasks[0]?.status, "pending");
+  assert.equal(timers.scheduled.at(-1)?.delayMs, 60 * 1000);
+  scheduler.stop();
 });

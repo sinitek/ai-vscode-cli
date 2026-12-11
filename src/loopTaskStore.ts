@@ -25,7 +25,7 @@ import {
   isLegacyLoopTaskStorePath,
   migrateLegacyLoopJson,
 } from "./loopLegacyMigration";
-import { normalizeLoopMainAiFailureCount } from "./loopMainFailure";
+import { isLoopMainAiFailureLimitReached, normalizeLoopMainAiFailureCount } from "./loopMainFailure";
 import {
   normalizeLoopPlusAcceptancePlanSnapshotForStorage,
   type LoopPlusAcceptancePlanSnapshot,
@@ -445,6 +445,7 @@ export function loopTaskReadUnavailableReason(reason: unknown): LoopTaskReadUnav
 export type OrdinaryLoopTaskVersion = Pick<LoopTaskRecord, "taskStoreFile" | "updatedAt"> & {
   retainedStatus?: Extract<LoopTaskStatus, "stopped" | "error" | "needs-review">;
   wakeFrom?: LoopTaskStatus;
+  explicitResumeFrom?: LoopTaskStatus;
 };
 
 type LoopTaskUpdateOptions = {
@@ -896,12 +897,29 @@ export function getLoopCommunicationPaths(taskId: string): LoopCommunicationPath
   };
 }
 
+export function archiveLoopPlusReviewerReport(taskId: string, eventId: string, body: string): string {
+  return materializeLoopPlusReviewReport(taskId, eventId, "archive", body);
+}
+
 export function ensureLoopPlusReviewReport(taskId: string, eventId: string, body: string): string {
-  const encoded = Buffer.from(eventId, "utf8").toString("base64url") || "empty";
-  const segments = encoded.match(/.{1,180}/gu) ?? ["empty"];
-  const fileName = `${segments.pop()}.md`;
-  const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", ...segments, fileName);
-  if (!fs.existsSync(file)) writeFileAtomicallySync(file, body);
+  return materializeLoopPlusReviewReport(taskId, eventId, "committed", body);
+}
+
+function materializeLoopPlusReviewReport(taskId: string, eventId: string, kind: "archive" | "committed", body: string): string {
+  const eventKey = createHash("sha256").update(eventId).digest("hex");
+  const expected = Buffer.from(body, "utf8");
+  const digest = createHash("sha256").update(expected).digest("hex");
+  // Version the path by content so concurrent writers cannot publish different bodies at it.
+  const file = path.join(getLoopCommunicationPaths(taskId).dir, "reviews", kind, eventKey, `${digest}.md`);
+  try {
+    if (fs.readFileSync(file).equals(expected)) return file;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  writeFileAtomicallySync(file, body);
+  if (!fs.readFileSync(file).equals(expected)) {
+    throw new Error("Loop+ review report content could not be confirmed");
+  }
   return file;
 }
 
@@ -1071,6 +1089,13 @@ export function updateLoopTaskRecord(
   }
 }
 
+export function isClassicLoopNeedsReviewRecoveryEligible(task: LoopTaskRecord): boolean {
+  return task.schedulingMode !== "event_driven" && task.status === "needs-review"
+    && task.finalSummary?.trim().startsWith("### 当前结论") === true
+    && !task.userStopSource && !task.runtimeInterrupted && !task.pendingClarification
+    && !isLoopMainAiFailureLimitReached(task);
+}
+
 function updateLoopTaskRecordOnce(
   taskId: string,
   patch: Partial<LoopTaskRecord>,
@@ -1106,8 +1131,11 @@ function updateLoopTaskRecordOnce(
   const existing = store.tasks[index];
   if (existing.department !== undefined || existing.departmentInvalid) return null;
   const expected = options.expectedOrdinaryRun;
-  if (expected && (existing.status !== (expected.wakeFrom ?? expected.retainedStatus ?? "running")
-    || (expected.wakeFrom && (!isLoopPlusWakeEnabled(existing) || patch.status !== "running"))
+  const classicNeedsReviewWake = patch.status === "running" && isClassicLoopNeedsReviewRecoveryEligible(existing);
+  if (expected && (existing.status !== (expected.explicitResumeFrom ?? expected.wakeFrom ?? expected.retainedStatus ?? "running")
+    || (expected.wakeFrom && (!(isLoopPlusWakeEnabled(existing) || classicNeedsReviewWake) || patch.status !== "running"))
+    || (expected.explicitResumeFrom && (existing.schedulingMode !== "event_driven" || existing.status === "completed"
+      || patch.status !== "running" || patch.userStopSource !== undefined))
     || (expected.retainedStatus && patch.status !== undefined && patch.status !== expected.retainedStatus)
     || existing.updatedAt !== expected.updatedAt || storeFile !== expected.taskStoreFile)) return null;
   if ("department" in patch || "departmentInvalid" in patch || "departmentDeliveries" in patch || "executionSession" in patch || "executionSessionInvalid" in patch) {
@@ -1191,20 +1219,25 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
     const before = existing.loopPlus as LoopPlusSchedulerSnapshot | undefined;
     const after = patch.loopPlus as LoopPlusSchedulerSnapshot | undefined;
     const open = (snapshot: LoopPlusSchedulerSnapshot | undefined, subtaskId: string, attemptId: string) =>
-      snapshot && !snapshot.parentStopped && !snapshot.completed
+      snapshot && !snapshot.completed
       && snapshot.running.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId)
       && snapshot.seenAttempts.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId && item.disposition === "open");
+    const awaitingInterruptedReview = (subtaskId: string, attemptId: string) =>
+      before && (before.parentStopped || existing.userStopSource || existing.runtimeInterrupted)
+      && [before.currentReview, ...before.reviewQueue].some(item => item?.subtaskId === subtaskId && item.attemptId === attemptId
+        && (item.outcome === "stopped" || item.outcome === "unconfirmed"));
     if (existing.id !== recovery.id || existing.taskStoreFile !== recovery.taskStoreFile
       || existing.updatedAt !== recovery.updatedAt || existing.status !== recovery.status
       || (patch.id !== undefined && patch.id !== existing.id)
       || (patch.taskStoreFile !== undefined && patch.taskStoreFile !== existing.taskStoreFile)
-      || existing.status === "completed" || existing.userStopSource || patch.status !== "running"
+      || existing.status === "completed" || patch.status !== "running" || after?.parentStopped
+      || (existing.userStopSource && (!Object.prototype.hasOwnProperty.call(patch, "userStopSource") || patch.userStopSource !== undefined))
       || recovery.attempts.some(({ subtaskId, attemptId }) => {
         const original = existing.subTasks.find(item => item.id === subtaskId)?.launchReservation;
         const incoming = patch.subTasks?.find(item => item.id === subtaskId)?.launchReservation;
         return original?.attemptId !== attemptId || original.state !== "claimed"
           || incoming?.attemptId !== attemptId || incoming.state !== "waiting"
-          || !open(before, subtaskId, attemptId) || !open(after, subtaskId, attemptId)
+          || (!open(before, subtaskId, attemptId) && !awaitingInterruptedReview(subtaskId, attemptId)) || !open(after, subtaskId, attemptId)
           || existing.loopPlusAttemptCompletionReceipts?.some(item => item.subtaskId === subtaskId && item.attemptId === attemptId);
       })) throw new OrdinaryUpdateVersionChanged("Cold attempt recovery no longer matches the open task version");
     for (const attempt of recovery.attempts) recoveredAttempts.add(attempt.subtaskId);

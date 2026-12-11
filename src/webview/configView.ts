@@ -4,12 +4,22 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { t } from "../i18n";
-import { getCliInstallCommands } from "../cli/installer";
+import { getCliDisplayName, getCliInstallCommands } from "../cli/installer";
+import { CLI_GLOBAL_SKILL_PLATFORMS, type CliGlobalSkillPlatform } from "../config/cliGlobalSkills";
 import { CLI_LIST } from "../cli/types";
 import { DISABLED_BUTTON_STYLES } from "./viewContentStyles/disabledButtons";
 import { MODAL_CLOSE_ICON_PATH } from "./modalComponents";
 
 const ASSETS_DIR = ["media", "config", "assets"];
+
+const SKILLS_MARKET_PRIORITY: Partial<Record<CliGlobalSkillPlatform, number>> = {
+  claude: 0,
+  opencode: 1,
+  grok: 2,
+};
+const SKILLS_WEBVIEW_TARGETS = [...CLI_GLOBAL_SKILL_PLATFORMS]
+  .sort((left, right) => (SKILLS_MARKET_PRIORITY[left] ?? 3) - (SKILLS_MARKET_PRIORITY[right] ?? 3))
+  .map((id) => ({ id, label: getCliDisplayName(id) }));
 
 export type ConfigViewHostMode = "native-modal" | "window";
 
@@ -393,6 +403,7 @@ export function getConfigViewHtml(
       const configBase = ${JSON.stringify(configBaseUri)};
       const downloadsDir = ${JSON.stringify(downloadsDir)};
       window.sinitekCliInstallCommands = ${JSON.stringify(getCliInstallCommands())};
+      window.sinitekGlobalSkillTargets = ${JSON.stringify(SKILLS_WEBVIEW_TARGETS)};
       try {
         history.replaceState(null, "", configBase + "/index.html");
       } catch (error) {

@@ -727,6 +727,10 @@ test("shows an in-place failed-acceptance repair without creating another member
   assert.equal(countValue(page, "running"), "0");
   assert.match(page, /data-action="openSubtaskConversation" data-subtask-id="A"/u);
   assert.match(page, /\.member-status-repairing[\s\S]*--vscode-editorWarning-foreground/u);
+  assert.ok(state.loopPlus?.ok);
+  state.loopPlus.running[0].repairing = false;
+  const staleRepairProjectionPage = html(state);
+  assert.match(staleRepairProjectionPage, /data-action="openSubtaskConversation" data-subtask-id="A"/u);
   const waiting = build(scheduler.snapshot(), {
     subTasks: [{ id: "A", title: "Alpha", status: "running", updatedAt: 22, launchReservation: { attemptId: "a-2", state: "waiting" } }],
   });
@@ -1800,7 +1804,8 @@ test("Loop+ shares the native task dispatch limit and authoritative inherited va
     const patch = buildLoopGroupChatPanelContentPatch(state, 2);
     for (const source of [html, patch.rosterPanelHtml]) {
       assert.match(source, new RegExp(`type="range" min="1" max="30" step="1"[^>]*value="${effective}"`));
-      assert.match(source, /aria-label="任务派发上限"/u);
+      assert.match(source, /<label for="taskDispatchLimit">子任务并行上限<\/label>/u);
+      assert.match(source, /aria-label="子任务并行上限"/u);
       assert.match(source, effective === 12 ? /继承全局设置/u : /当前任务设置/u);
       assert.ok(source.indexOf('class="member-name"') < source.indexOf('class="dispatch-limit-control"'));
     }

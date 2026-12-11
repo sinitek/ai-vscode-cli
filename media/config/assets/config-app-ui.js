@@ -2613,15 +2613,7 @@ function Ik(e, { maxDepth: t = 1e3, numbersAsFloat: n = !1 } = {}) {
 `
     : r;
 }
-const CLI_GLOBAL_SKILL_TARGETS = [
-  { id: "claude", label: "Claude" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "grok", label: "Grok" },
-  { id: "codex", label: "Codex" },
-  { id: "dsh", label: "DSH" },
-  { id: "kimi-code", label: "KimiCode" },
-  { id: "zcode", label: "ZCode" },
-];
+const CLI_GLOBAL_SKILL_TARGETS = window.sinitekGlobalSkillTargets ?? [];
 
 function skillsTitleByPlatform(platform) {
   const match = CLI_GLOBAL_SKILL_TARGETS.find((item) => item.id === platform);
@@ -7344,7 +7336,7 @@ const ConfigEditorPanel = () => {
       [skillsError, setSkillsError] = c.useState(""),
       [pendingSkillName, setPendingSkillName] = c.useState(""),
       skillsLoadGenerationRef = c.useRef(0),
-      skillsLoadTargetRef = c.useRef(""),
+      skillsLoadTargetRef = c.useRef(null),
       [claudeEditorMode, setClaudeEditorMode] = c.useState("json"),
       [claudeVisualState, setClaudeVisualState] = c.useState(() =>
         claudeVisualCreateState({}),
@@ -7412,13 +7404,6 @@ const ConfigEditorPanel = () => {
           (s(""),
           v(""),
           h(""),
-          setCliSkills([]),
-          setSkillsDirectory(""),
-          setSkillsDisplayDirectory(""),
-          setSkillsLoading(!1),
-          setSkillsError(""),
-          setPendingSkillName(""),
-          setSkillsModalOpen(!1),
           setClaudeEditorMode("json"),
           setClaudeVisualState(claudeVisualCreateState({})),
           setClaudeVisualError(""),
@@ -7567,19 +7552,21 @@ const ConfigEditorPanel = () => {
       }
       setGrokTextDraft(W.content), setGrokValidContent(W.content), setGrokVisualError("");
     }, [grokEditorMode, grokVisualState]);
-    const applyCliSkillsResult = (result) => {
+    const skillsPlatform = O && CLI_GLOBAL_SKILL_TARGETS.some(({ id }) => id === O.platform) ? O.platform : null;
+    const skillsTargetKey = skillsPlatform ? `${skillsPlatform}:${O.id}` : "";
+    const applyCliSkillsResult = c.useCallback((result) => {
       if (!result || typeof result !== "object") return;
       if (typeof result.directory === "string") setSkillsDirectory(result.directory);
       if (typeof result.displayDirectory === "string") setSkillsDisplayDirectory(result.displayDirectory);
       if (Array.isArray(result.skills)) setCliSkills(result.skills);
       setSkillsError("");
-    };
-    const loadCliSkills = c.useCallback(async (platform, generation) => {
+    }, []);
+    const loadCliSkills = c.useCallback(async (platform) => {
+      const generation = ++skillsLoadGenerationRef.current;
       setSkillsLoading(!0);
       try {
         const result = await fetchCliSkillsList(platform);
-        if (skillsLoadGenerationRef.current !== generation) return;
-        applyCliSkillsResult(result);
+        if (skillsLoadGenerationRef.current === generation) applyCliSkillsResult(result);
       } catch (error) {
         if (skillsLoadGenerationRef.current !== generation) return;
         const message = error instanceof Error ? error.message : String(error);
@@ -7587,77 +7574,90 @@ const ConfigEditorPanel = () => {
       } finally {
         if (skillsLoadGenerationRef.current === generation) setSkillsLoading(!1);
       }
-    }, []);
-    c.useEffect(() => {
-      const generation = skillsLoadGenerationRef.current + 1;
-      skillsLoadGenerationRef.current = generation;
-      if (!O || (O.platform !== "claude" && O.platform !== "codex" && O.platform !== "opencode" && O.platform !== "grok" && O.platform !== "kimi-code")) {
-        skillsLoadTargetRef.current = "";
-        setCliSkills([]), setSkillsDirectory(""), setSkillsDisplayDirectory(""), setSkillsError(""), setSkillsLoading(!1);
-        return;
+    }, [applyCliSkillsResult]);
+    c.useLayoutEffect(() => {
+      if ((skillsLoadTargetRef.current?.key ?? "") !== skillsTargetKey) {
+        skillsLoadTargetRef.current = skillsTargetKey ? { key: skillsTargetKey } : null;
+        setCliSkills([]);
+        setSkillsDirectory("");
+        setSkillsDisplayDirectory("");
+        setSkillsError("");
+        setSkillsLoading(!1);
+        setPendingSkillName("");
+        setSkillsModalOpen(!1);
       }
-      const targetKey = `${O.platform}:${O.id}`;
-      if (skillsLoadTargetRef.current !== targetKey) {
-        skillsLoadTargetRef.current = targetKey;
-        setCliSkills([]), setSkillsDirectory(""), setSkillsDisplayDirectory(""), setSkillsError("");
-      }
-      void loadCliSkills(O.platform, generation);
-    }, [O, loadCliSkills]);
-    c.useEffect(() => {
+      if (!skillsPlatform) return;
+      void loadCliSkills(skillsPlatform);
       const onInstalled = (event) => {
         const platforms = event?.detail?.platforms;
-        if (!O || !Array.isArray(platforms) || !platforms.includes(O.platform)) return;
-        const generation = skillsLoadGenerationRef.current + 1;
-        skillsLoadGenerationRef.current = generation;
-        void loadCliSkills(O.platform, generation);
+        if (Array.isArray(platforms) && platforms.includes(skillsPlatform)) void loadCliSkills(skillsPlatform);
       };
       window.addEventListener("sinitek-cli-skills-installed", onInstalled);
-      return () => window.removeEventListener("sinitek-cli-skills-installed", onInstalled);
-    }, [O, loadCliSkills]);
+      return () => {
+        ++skillsLoadGenerationRef.current;
+        window.removeEventListener("sinitek-cli-skills-installed", onInstalled);
+      };
+    }, [O, skillsPlatform, skillsTargetKey, loadCliSkills]);
+
+    const isCurrentSkillsTarget = (target) =>
+      target?.key === skillsTargetKey && skillsLoadTargetRef.current === target;
     const openSkillsDirectory = async () => {
-      if (!O) return;
+      const target = skillsLoadTargetRef.current;
+      if (!isCurrentSkillsTarget(target)) return;
       try {
-        const directory = await openCliSkillsDirectory(O.platform);
-        if (typeof directory === "string" && directory) {
+        const directory = await openCliSkillsDirectory(skillsPlatform);
+        if (isCurrentSkillsTarget(target) && typeof directory === "string" && directory) {
           window.sinitekConfigBridge?.openPath?.(directory);
         }
       } catch (error) {
+        if (!isCurrentSkillsTarget(target)) return;
         const message = error instanceof Error ? error.message : String(error);
         setSkillsError(message || "打开 Skills 目录失败");
       }
     };
     const copyCliSkillTo = async (skill, targetPlatform) => {
-      if (!O || !skill) return;
-      const sourceKey = `${O.platform}:${O.id}`;
-      setPendingSkillName(skill.name);
+      if (!skillsPlatform || !skill) return;
+      const source = skillsLoadTargetRef.current;
+      if (isCurrentSkillsTarget(source)) setPendingSkillName(skill.name);
       try {
-        const result = await copyCliSkill(O.platform, skill.name, targetPlatform);
-        if (skillsLoadTargetRef.current === sourceKey) applyCliSkillsResult(result);
+        const result = await copyCliSkill(skillsPlatform, skill.name, targetPlatform);
+        if (isCurrentSkillsTarget(source)) applyCliSkillsResult(result);
       } finally {
-        setPendingSkillName("");
+        if (isCurrentSkillsTarget(source)) setPendingSkillName("");
       }
     };
     const confirmDeleteCliSkill = (skill) => {
-      if (!O || !skill) return;
+      const source = skillsLoadTargetRef.current;
+      if (!skill || !isCurrentSkillsTarget(source)) return;
       showConfigConfirmation({
         title: `删除 ${skill.name}`,
         content: `只删除该 CLI 全局目录中的这个技能文件夹：${skill.name}`,
         okText: "删除",
         onOk: async () => {
+          if (!isCurrentSkillsTarget(source)) return;
           setPendingSkillName(skill.name);
           try {
-            const result = await deleteCliSkill(O.platform, skill.name);
-            applyCliSkillsResult(result);
+            const result = await deleteCliSkill(skillsPlatform, skill.name);
+            if (isCurrentSkillsTarget(source)) applyCliSkillsResult(result);
             Kt.success(`已删除 ${skill.name}`);
           } catch (error) {
+            if (!isCurrentSkillsTarget(source)) return;
             const message = error instanceof Error ? error.message : String(error);
             setSkillsError(message || "删除 Skill 失败");
           } finally {
-            setPendingSkillName("");
+            if (isCurrentSkillsTarget(source)) setPendingSkillName("");
           }
         },
       });
     };
+    const renderSkillsManagerButton = () => skillsPlatform
+      ? be.jsx(xn, {
+          className: "config-standard-action-button",
+          size: "small",
+          onClick: () => setSkillsModalOpen(!0),
+          children: "Skills",
+        })
+      : null;
     const _ = (W) => {
         try {
           return (JSON.parse(W), !0);
@@ -10546,15 +10546,18 @@ const ConfigEditorPanel = () => {
                   flexWrap: "wrap",
                   justifyContent: "flex-end",
                 },
-                children: be.jsx(xn, {
-                  className: "config-standard-action-button",
-                  type: "primary",
-                  size: "small",
-                  icon: be.jsx(Pv, {}),
-                  disabled: controlsDisabled,
-                  onClick: saveDshConfigCard,
-                  children: "保存",
-                }),
+                children: [
+                  renderSkillsManagerButton(),
+                  be.jsx(xn, {
+                    className: "config-standard-action-button",
+                    type: "primary",
+                    size: "small",
+                    icon: be.jsx(Pv, {}),
+                    disabled: controlsDisabled,
+                    onClick: saveDshConfigCard,
+                    children: "保存",
+                  }),
+                ],
               }),
             }),
             style: {
@@ -10902,7 +10905,7 @@ const ConfigEditorPanel = () => {
       });
     };
     // dsh profile editor
-    return O
+    const editor = O
       ? O.platform === "claude"
         ? be.jsxs("div", {
             className: "config-editor-shell config-editor-claude",
@@ -10947,12 +10950,7 @@ const ConfigEditorPanel = () => {
                         justifyContent: "flex-end",
                       },
                       children: [
-                                                be.jsx(xn, {
-                          className: "config-standard-action-button",
-                          size: "small",
-                          onClick: () => setSkillsModalOpen(!0),
-                          children: "Skills",
-                        }),
+                        renderSkillsManagerButton(),
                         be.jsx(xn, {
                           className: "config-standard-action-button",
                           type: "primary",
@@ -11074,20 +11072,6 @@ const ConfigEditorPanel = () => {
                                       ],
                 }),
               }),
-                                                        be.jsx(SkillsManagerModal, {
-                                                          open: skillsModalOpen,
-                                                          onClose: () => setSkillsModalOpen(!1),
-                                                          platform: O.platform,
-                                                          skills: cliSkills,
-                                                          directory: skillsDirectory,
-                                                          displayDirectory: skillsDisplayDirectory,
-                                                          loading: skillsLoading,
-                                                          errorText: skillsError,
-                                                          pendingName: pendingSkillName,
-                                                          onOpenDirectory: openSkillsDirectory,
-                                                          onCopy: copyCliSkillTo,
-                                                          onDelete: confirmDeleteCliSkill,
-                                                        }),
               B(),
               renderModelImportOverlay(),
             ],
@@ -11136,12 +11120,7 @@ const ConfigEditorPanel = () => {
                           justifyContent: "flex-end",
                         },
                         children: [
-                                                    be.jsx(xn, {
-                            className: "config-standard-action-button",
-                            size: "small",
-                            onClick: () => setSkillsModalOpen(!0),
-                            children: "Skills",
-                          }),
+                          renderSkillsManagerButton(),
                           be.jsx(xn, {
                             className: "config-standard-action-button",
                             type: "primary",
@@ -11254,20 +11233,6 @@ const ConfigEditorPanel = () => {
                     }),
                                       ],
                 }),
-                                                              be.jsx(SkillsManagerModal, {
-                                                                open: skillsModalOpen,
-                                                                onClose: () => setSkillsModalOpen(!1),
-                                                                platform: O.platform,
-                                                                skills: cliSkills,
-                                                                directory: skillsDirectory,
-                                                                displayDirectory: skillsDisplayDirectory,
-                                                                loading: skillsLoading,
-                                                                errorText: skillsError,
-                                                                pendingName: pendingSkillName,
-                                                                onOpenDirectory: openSkillsDirectory,
-                                                                onCopy: copyCliSkillTo,
-                                                                onDelete: confirmDeleteCliSkill,
-                                                              }),
                 B(),
                 renderModelImportOverlay(),
               ],
@@ -11315,12 +11280,7 @@ const ConfigEditorPanel = () => {
                           justifyContent: "flex-end",
                         },
                         children: [
-                          be.jsx(xn, {
-                            className: "config-standard-action-button",
-                            size: "small",
-                            onClick: () => setSkillsModalOpen(!0),
-                            children: "Skills",
-                          }),
+                          renderSkillsManagerButton(),
                           be.jsx(xn, {
                             className: "config-standard-action-button",
                             type: "primary",
@@ -11404,20 +11364,6 @@ const ConfigEditorPanel = () => {
                       ],
                     }),
                   }),
-                  be.jsx(SkillsManagerModal, {
-                    open: skillsModalOpen,
-                    onClose: () => setSkillsModalOpen(!1),
-                    platform: O.platform,
-                    skills: cliSkills,
-                    directory: skillsDirectory,
-                    displayDirectory: skillsDisplayDirectory,
-                    loading: skillsLoading,
-                    errorText: skillsError,
-                    pendingName: pendingSkillName,
-                    onOpenDirectory: openSkillsDirectory,
-                    onCopy: copyCliSkillTo,
-                    onDelete: confirmDeleteCliSkill,
-                  }),
                   B(),
                   renderModelImportOverlay(),
                 ],
@@ -11443,39 +11389,42 @@ const ConfigEditorPanel = () => {
                       children: be.jsx("div", {
                         className: "config-editor-fixed-action-row",
                         style: { display: "flex", gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" },
-                        children: be.jsx(xn, {
-                          className: "config-standard-action-button",
-                          type: "primary",
-                          size: "small",
-                          icon: be.jsx(Pv, {}),
-                          "data-testid": "zcode-save-config",
-                          disabled: configListLoading
-                            || (zcodeEditorMode === "visual" && !zcodeVisualState)
-                            || (zcodeEditorMode === "json" && !String(zcodeTextDraft || "").trim()),
-                          onClick: async () => {
-                            try {
-                            if (zcodeEditorMode === "json" && !validateConfigJsonForSave(zcodeTextDraft, "provider_config.json")) return;
-                            const serialized = zcodeEditorMode === "json"
-                              ? ZcodeConfigVisualEditorUtils.parseContent(zcodeTextDraft).ok
-                                ? { ok: true, content: zcodeTextDraft }
-                                : ZcodeConfigVisualEditorUtils.parseContent(zcodeTextDraft)
-                              : ZcodeConfigVisualEditorUtils.serializeState(zcodeVisualState);
-                            if (!serialized.ok) {
-                              setZcodeVisualError(serialized.error);
-                              showConfigSaveError(serialized.error);
-                              return;
-                            }
-                            await r(O.id, { content: serialized.content, configContent: serialized.content });
-                            setZcodeTextDraft(serialized.content);
-                            const parsed = ZcodeConfigVisualEditorUtils.parseContent(serialized.content);
-                            if (parsed.ok) setZcodeVisualState(parsed.state);
-                            Kt.success("保存成功");
-                            } catch (error) {
-                              showConfigSaveError(error);
-                            }
-                          },
-                          children: "保存",
-                        }),
+                        children: [
+                          renderSkillsManagerButton(),
+                          be.jsx(xn, {
+                            className: "config-standard-action-button",
+                            type: "primary",
+                            size: "small",
+                            icon: be.jsx(Pv, {}),
+                            "data-testid": "zcode-save-config",
+                            disabled: configListLoading
+                              || (zcodeEditorMode === "visual" && !zcodeVisualState)
+                              || (zcodeEditorMode === "json" && !String(zcodeTextDraft || "").trim()),
+                            onClick: async () => {
+                              try {
+                                if (zcodeEditorMode === "json" && !validateConfigJsonForSave(zcodeTextDraft, "provider_config.json")) return;
+                                const serialized = zcodeEditorMode === "json"
+                                  ? ZcodeConfigVisualEditorUtils.parseContent(zcodeTextDraft).ok
+                                    ? { ok: true, content: zcodeTextDraft }
+                                    : ZcodeConfigVisualEditorUtils.parseContent(zcodeTextDraft)
+                                  : ZcodeConfigVisualEditorUtils.serializeState(zcodeVisualState);
+                                if (!serialized.ok) {
+                                  setZcodeVisualError(serialized.error);
+                                  showConfigSaveError(serialized.error);
+                                  return;
+                                }
+                                await r(O.id, { content: serialized.content, configContent: serialized.content });
+                                setZcodeTextDraft(serialized.content);
+                                const parsed = ZcodeConfigVisualEditorUtils.parseContent(serialized.content);
+                                if (parsed.ok) setZcodeVisualState(parsed.state);
+                                Kt.success("保存成功");
+                              } catch (error) {
+                                showConfigSaveError(error);
+                              }
+                            },
+                            children: "保存",
+                          }),
+                        ],
                       }),
                     }),
                     style: { flex: 1, display: "flex", flexDirection: "column", minHeight: 0 },
@@ -11580,12 +11529,7 @@ const ConfigEditorPanel = () => {
                           justifyContent: "flex-end",
                         },
                         children: [
-                          be.jsx(xn, {
-                            className: "config-standard-action-button",
-                            size: "small",
-                            onClick: () => setSkillsModalOpen(!0),
-                            children: "Skills",
-                          }),
+                          renderSkillsManagerButton(),
                           be.jsx(xn, {
                             className: "config-standard-action-button",
                             type: "primary",
@@ -11669,20 +11613,6 @@ const ConfigEditorPanel = () => {
                       ],
                     }),
                   }),
-                  be.jsx(SkillsManagerModal, {
-                    open: skillsModalOpen,
-                    onClose: () => setSkillsModalOpen(!1),
-                    platform: O.platform,
-                    skills: cliSkills,
-                    directory: skillsDirectory,
-                    displayDirectory: skillsDisplayDirectory,
-                    loading: skillsLoading,
-                    errorText: skillsError,
-                    pendingName: pendingSkillName,
-                    onOpenDirectory: openSkillsDirectory,
-                    onCopy: copyCliSkillTo,
-                    onDelete: confirmDeleteCliSkill,
-                  }),
                   B(),
                   renderModelImportOverlay(),
                 ],
@@ -11734,12 +11664,7 @@ const ConfigEditorPanel = () => {
                           justifyContent: "flex-end",
                         },
                         children: [
-                                                    be.jsx(xn, {
-                            className: "config-standard-action-button",
-                            size: "small",
-                            onClick: () => setSkillsModalOpen(!0),
-                            children: "Skills",
-                          }),
+                          renderSkillsManagerButton(),
                           be.jsx(xn, {
                             className: "config-standard-action-button",
                             type: "primary",
@@ -11910,20 +11835,6 @@ const ConfigEditorPanel = () => {
                     }),
                                       ],
                 }),
-                                                              be.jsx(SkillsManagerModal, {
-                                                                open: skillsModalOpen,
-                                                                onClose: () => setSkillsModalOpen(!1),
-                                                                platform: O.platform,
-                                                                skills: cliSkills,
-                                                                directory: skillsDirectory,
-                                                                displayDirectory: skillsDisplayDirectory,
-                                                                loading: skillsLoading,
-                                                                errorText: skillsError,
-                                                                pendingName: pendingSkillName,
-                                                                onOpenDirectory: openSkillsDirectory,
-                                                                onCopy: copyCliSkillTo,
-                                                                onDelete: confirmDeleteCliSkill,
-                                                              }),
                 B(),
                 renderModelImportOverlay(),
               ],
@@ -11939,6 +11850,25 @@ const ConfigEditorPanel = () => {
           },
           children: "请从左侧选择一个配置",
         });
+    return be.jsxs(be.Fragment, {
+      children: [
+        editor,
+        skillsPlatform ? be.jsx(SkillsManagerModal, {
+          open: skillsModalOpen && skillsLoadTargetRef.current?.key === skillsTargetKey,
+          onClose: () => setSkillsModalOpen(!1),
+          platform: skillsPlatform,
+          skills: cliSkills,
+          directory: skillsDirectory,
+          displayDirectory: skillsDisplayDirectory,
+          loading: skillsLoading,
+          errorText: skillsError,
+          pendingName: pendingSkillName,
+          onOpenDirectory: openSkillsDirectory,
+          onCopy: copyCliSkillTo,
+          onDelete: confirmDeleteCliSkill,
+        }, skillsTargetKey) : null,
+      ],
+    });
   };
 
 const { Header: jk, Sider: zk, Content: Lk } = Li;

@@ -105,6 +105,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   createTask: LoopPlusOrchestrationDeps["createTask"];
   updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitOrdinaryRun?: LoopPlusOrchestrationDeps["commitOrdinaryRun"];
+  commitExplicitResume?: LoopPlusOrchestrationDeps["commitExplicitResume"];
   readMainRecoveryTask?: LoopPlusOrchestrationDeps["readMainRecoveryTask"];
   durableWake?: LoopPlusOrchestrationDeps["durableWake"];
   canAutoResumeMain?: LoopPlusOrchestrationDeps["canAutoResumeMain"];
@@ -116,6 +117,7 @@ export type LoopPlusRuntimeAdapterDeps = {
   onMainActivityChange?: (taskId: string) => void;
   onTaskCompleted?: LoopPlusOrchestrationDeps["onTaskCompleted"];
   appendSubtaskChat?: LoopPlusOrchestrationDeps["appendSubtaskChat"];
+  archiveReviewerReport?: LoopPlusOrchestrationDeps["archiveReviewerReport"];
   writeReviewReport?: LoopPlusOrchestrationDeps["writeReviewReport"];
   appendAcceptancePlanChat?: LoopPlusOrchestrationDeps["appendAcceptancePlanChat"];
   appendMainRetryChat?: LoopPlusOrchestrationDeps["appendMainRetryChat"];
@@ -1237,12 +1239,14 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         updateTask: (taskId, patch) => deps.updateTask(taskId, patch),
         commitOrdinaryRun: deps.commitOrdinaryRun,
         commitConfigLockResume: deps.commitConfigLockResume,
+        commitExplicitResume: deps.commitExplicitResume,
         appendMessage: deps.appendHostMessage,
         removeClarificationResponse: deps.removeClarificationResponse,
         replaceDecisionReceipt: deps.replaceDecisionReceipt,
         appendCompletionMessages: deps.appendCompletionMessages,
         onTaskCompleted: deps.onTaskCompleted,
         appendSubtaskChat: deps.appendSubtaskChat,
+        archiveReviewerReport: deps.archiveReviewerReport,
         writeReviewReport: deps.writeReviewReport,
         appendAcceptancePlanChat: deps.appendAcceptancePlanChat,
         appendMainRetryChat: deps.appendMainRetryChat,

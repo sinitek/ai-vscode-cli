@@ -178,6 +178,57 @@ export const LOOP_GROUP_CHAT_PANEL_STYLES = `      :root {
         );
       }
 ${DIALOG_SHELL_STYLES}
+      .completion-report-dialog {
+        width: min(860px, 90vw);
+      }
+      .completion-report-body {
+        display: block;
+      }
+      .completion-report-body .markdown-body {
+        overflow-wrap: anywhere;
+      }
+      .supplement-tabs[hidden], .supplement-history[hidden], #supplementSubmitPanel[hidden], #continueDialogConfirm[hidden] {
+        display: none;
+      }
+      .supplement-tabs {
+        display: flex;
+        flex: 0 0 auto;
+        gap: 4px;
+        margin: -12px -16px 12px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--vscode-panel-border);
+      }
+      .supplement-tab {
+        padding: 8px 10px;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        background: transparent;
+        color: var(--vscode-foreground);
+        font: inherit;
+        cursor: pointer;
+      }
+      .supplement-tab.active {
+        border-bottom-color: var(--vscode-button-background, var(--vscode-focusBorder));
+      }
+      .supplement-tab:focus-visible {
+        outline: 1px solid var(--vscode-focusBorder);
+        outline-offset: -1px;
+      }
+      .supplement-history-item {
+        padding: 10px 0;
+        border-bottom: 1px solid var(--vscode-panel-border);
+      }
+      .supplement-history-item time, .supplement-history-status {
+        color: var(--vscode-descriptionForeground);
+        font-size: 12px;
+      }
+      .supplement-history-status { margin: 8px 0; }
+      .supplement-history-text {
+        margin-top: 4px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        line-height: 1.5;
+      }
       .dialog-label {
         display: block;
         margin-bottom: 8px;

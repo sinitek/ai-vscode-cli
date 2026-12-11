@@ -91,7 +91,7 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 
 仓储的 `ConfiguredModelReadPort` 从 ConfigService 的真实返回签名提炼 `content` / `configContent`，只暴露当前配置、DSH 档案和 Grok 原生 TOML 三个读取能力。`configService` 只作 type-only 引用；运行时读取函数和非等待式错误报告函数由宿主注入。不传全量宿主 deps，不引入配置单例、VS Code、Webview 或 extension 组合根。保存、路径规范化、互斥/租约、配置应用与凭据处理仍属于既有服务。
 
-宿主保留 `loadedConfigStates`、`activeWorkspaceKey`、`resolveConfigModelId`、`getActiveConfigIdForCli` 和 `syncFromDeps` / `syncToDeps` / `wrap`。选择策略持有的 getter 每次读取仓储的最新值，不能在创建策略时捕获快照。原公开方法和签名不变；Grok/DSH/Kimi 显式缓存入口以及 Kimi 编辑后的解析都写入这一仓储。
+宿主提交 `loadedConfigStates` 时同时提交该批配置派生模型。选择策略的 getter 每次读取仓储的当前值。历史 Tab 恢复的 Grok、Kimi 校验按历史路由的明确档案 ID 读取，Kimi 编辑保存后用编辑目标的 ID 更新候选。两处继续复用同一个仓储。
 
 ## 手工管理模型的档案引用
 
@@ -99,7 +99,7 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 
 ## 刷新契约
 
-`refreshConfigModels` 先记录全部 CLI 的配置身份与偏好，再以原有 `Promise.all` 顺序并发刷新 Codex、Grok、Kimi Code、ZCode、DSH。每个刷新入口在读取前确定 configId；已处理的单 CLI 读取失败不会阻止其它 CLI 更新。
+主动刷新与心跳共用 `createConfigHeartbeatCoordinator` 的发布入口。每次请求捕获工作区、CLI 和窗口内序号。全量读取取得各 CLI 的档案 ID 和共享修订号，模型读取直接使用对应 CLI 的 ID。Codex、Grok、Kimi Code、ZCode、DSH 与 OpenCode 的角色数据先暂存。提交前复核共享档案 ID、修订号和本地配置写入代次，若变化则丢弃本批并重新读取一次。提交时核对窗口内请求仍有效，再同步提交工作区档案偏好、模型仓储和 OpenCode 角色状态，更新心跳基线并向 Webview 发布。心跳同时比较非当前 CLI 的共享修订号，同档案保存亦会刷新候选。聊天面板先收到新状态，再收到应用成功消息。
 
 | CLI | 读取源与字段顺序 | 读取失败缓存 |
 | --- | --- | --- |
@@ -109,22 +109,31 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 | Kimi Code | 当前配置的 `content ?? ""` | 同上，另有 `thinkingEffort: null` / `permissionMode: null` |
 | ZCode | 当前配置的 `content ?? ""` | 空 models/labels、defaultModel null、error |
 
-所有失败都替换旧缓存，不保留过期模型。DSH 缺失档案仍产生 `DSH profile was not found.` 的空模型状态，不回落当前配置。各 CLI 原错误事件名、Error 空消息格式化和不等待日志的语义保留；解析器返回错误状态不伪造读取失败日志。
+当前批提交时，各 CLI 的读取失败使用表中降级值，其他 CLI 继续刷新。DSH 缺失档案仍产生 `DSH profile was not found.` 的空模型状态。各 CLI 原错误事件名、Error 空消息格式化和异步日志行为沿用。
 
 ## 运行前新鲜读取与时序
 
-- DSH：宿主在读取前解析激活 configId，以值传入仓储。无激活档案、档案不存在、解析失败、无可执行选择仍失败，不回落其它 CLI 或缓存。解析后先写原 configId 缓存，再校验/resolve；wire 仍由 `readDshModelWireForRun` 验证并编码为原 provider tuple。
-- Grok / Kimi Code：每次执行重新读取当前配置，解析错误先抛出，不修改旧缓存，也不获取缓存身份。成功解析后才调用宿主传入的最小 `getActiveConfigId` 回调并写缓存，然后校验是否有模型。Grok 使用原配置模型 ID；Kimi 的 ACP model 仍是别名，不是 provider model 名。
-- ZCode：每次执行重新读取当前 `content`，读取成功后才调用身份回调。一次解析同时生成模型摘要和 wire 所需的推理选项；先按档案身份写入摘要，再用同次解析结果编码原生 wire，或抛出原解析错误／无模型错误。不回落 `configContent` 或旧缓存；推理选项不跨次复用，仓储与日志不保留凭据、配置原文或 provider view。`readZcodeConfigModels` 和 `resolveZcodeModelWireForRun` 的文本入口和行为不变。
-- 所有运行读取异常原样传播，不增加刷新日志；不改变 Claude/OpenCode、模型显示名/选择键、Loop 回退、档案隔离或推理力度规则。
+- DSH：宿主在读取前捕获激活档案 ID，仓储按该 ID 读取档案。同次解析用于选择和验证模型，wire 由 `readDshModelWireForRun` 编码为原 provider tuple。
+- Grok、Kimi Code、ZCode 每次执行重读原生配置。Grok 继续使用配置表键，Kimi Code 使用 ACP 模型别名，ZCode 以同次解析结果生成模型 wire 和推理选项。
+- 这些读取的成功或失败只影响当前执行，展示数据由刷新入口和明确指定档案的编辑或恢复动作提交。跨窗口仍按实际读取和最后一次写入生效。
 
 ## 可维护性、安全与性能
 
-配置数据契约集中在约 175 行无宿主副作用的模块，可直接用注入端口测试成功、错误和时序；宿主不再维护平行缓存。复用现有 parser/resolve，不复制模型规则，不使用 any 或通用注册框架。
+配置读取、解析和缓存提交集中在可用注入端口测试的仓储。宿主复用已有解析器和选择策略。
 
-仓储不解析路径、不开文件、不写配置、不读环境凭据；读取能力仍只由 ConfigService 承载。错误端口只接收既有事件与 `{ error }`，不新增配置内容或密钥日志。不新增网络、锁、定时器或额外缓存层，刷新及运行读取次数保持原样；Map 数量和键生命周期与原宿主相同，原缓存未设淘汰，本次不另增无界层。
+ConfigService 承担配置读写和平台路径解析。仓储错误端口只接收既有事件与 `{ error }`。一次实际面板刷新会额外比较已观察的共享选择版本，版本检查只读取选择元数据。
 
-上述配置模型仓储变更无 UI、样式、交互或消息协议变更，无需更新 FEATURE_INVENTORY；该部分浏览器/VS Code 可视化验证不适用。自动行为证据位于仓储测试和宿主选择策略测试；完整命令、结果和未验证项见 `.ch/docs/exec-plans/completed/2026-11/2026-11-06-docs-configured-model-repository.md`。
+回归入口为 `configuredModelRepository`、`currentConfigOwnership`、`cliModelSelectionStrategies` 和 `opencodethinkingintegration`。
+
+## Codex 完成快照与经典 Loop 决策回执（2026-12-11）
+
+Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON 编码身份及完整最终正文。`codexRunnerRuntime` 在 operation 生命周期内记录已完成身份，重复完成不重复发布，完成后的迟到增量被丢弃。宿主在 `promptInteractiveRuntime` 中定位身份对应消息并整体替换正文，继续使用既有消息持久化与 `replaceMessage` 面板事件；普通增量仍按追加语义，子 agent 不转为快照。
+
+经典 Loop 每次主模型调用通过 `createClassicDecisionContext` 冻结调用身份、当前字段要求、额度及可操作子任务 ID。helper 的 build 和宿主提交共用严格字段校验。回执模式将规范化 JSON 原子写入宿主创建的调用目录，stdout 返回调用 ID、随机文件引用和摘要；宿主只解析明确提交的回执或完整 JSON，核对候选唯一性、引用与摘要，并在现有提交门禁前重新验证当前任务容量。回执与内联 JSON 同时出现时，只有二者规范化结果相同才接受。成功回执气泡替换成验证过的完整 JSON，写回失败时 helper 仍可返回完整 JSON。提交失败会带阶段、错误码和字段诊断进入重新决策，语法位置在解析器可提供时包含行列及局部文本。
+
+经典主调用通过 `runPrompt` 的 `prepareModelPrompt` 在队列、会话接管、上下文压缩及配置等待完成后读取当前任务，统一刷新补充需求、报告水位、活动成员、派发容量和 helper 调用上下文，再生成实际执行提示词。准备期间新增的需求与汇报纳入本次判断。实际调用期间新增需求会设置本次决策失效标记并中止当前主调用，返回 `pending-requirements` 后由同轮重新决策，不能让旧 JSON 继续提交。子任务完成只设置待续跑标记，不中止主调用；若旧调用准备收口为 `completed` 或 `blocked`，宿主保留父任务运行态并立即唤醒下一轮 JSON 决策。JSON 纠错沿用首次实际调用的报告水位与 blocked ID，执行前复核需求。等待期间需求已变化时直接交回同轮重新决策。停止或目标失效时终止准备。
+
+调用链和回归位于 `src/extensionHost/loopOrchestration.ts`、`src/loopMainDecisionReceipt.ts`、`src/loopMainDecisionHelper.ts`、`src/shared/decisionReceiptFile.ts`、`src/shared/jsonFormatDiagnostic.ts`；相关定向证据由 2026-12-11 Loop 决策完整性计划及其子任务报告记录。helper 六种状态的 stdout 均在契约测试中通过 JSON 解析和严格宿主 validator。
 
 ## Tab 任务摘要（已实现）
 

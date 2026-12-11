@@ -427,6 +427,11 @@ const cliRuntimeConfigStrategies = createCliRuntimeConfigStrategies({
 
 const configApplyQueues = new Map<CurrentConfigPlatform, { tail: Promise<void>; pendingApplies: number }>();
 const localConfigApplications = new Map<CurrentConfigPlatform, { profileId: string }>();
+let configWriteGeneration = 0;
+
+export function getConfigWriteQueueState() {
+  return { generation: configWriteGeneration, pending: [...configApplyQueues.values()].map(({ tail }) => tail) };
+}
 
 export function isLocallyAppliedProfile(platform: LegacyConfigPlatformInput, profileId: string): boolean {
   const normalizedPlatform = normalizeConfigPlatform(platform);
@@ -445,6 +450,7 @@ function enqueueConfigApply(
   operation: () => Promise<void>,
   appliesRuntime: boolean,
 ): Promise<void> {
+  configWriteGeneration++;
   const queue = configApplyQueues.get(platform) ?? { tail: Promise.resolve(), pendingApplies: 0 };
   if (appliesRuntime) queue.pendingApplies++;
   const queued = queue.tail

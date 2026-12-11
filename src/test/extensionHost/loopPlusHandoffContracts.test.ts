@@ -69,7 +69,7 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
   beforeOrdinaryCommit?: (patch: Partial<LoopTaskRecord>, expected: LoopTaskRecord) => void;
   beforeUpdateTask?: (patch: Partial<LoopTaskRecord>) => void;
   beforeCompletionCommit?: () => void; retryDelay?: (ms: number) => Promise<void>;
-  acceptancePlan?: LoopTaskRecord["loopPlusAcceptancePlan"] } = {}) {
+  acceptancePlan?: LoopTaskRecord["loopPlusAcceptancePlan"]; persistReviewReports?: boolean } = {}) {
   const id = `handoff-${++sequence}`;
   const target = { cli: "codex" as const, tabId: `main-${id}`, sessionId: id };
   const input = { displayPrompt: options.temporaryRequirement ?? "完成交接契约", loopPlusAcceptancePlan: options.acceptancePlan };
@@ -129,6 +129,7 @@ function harness(options: { refresh?: () => void | Promise<void>; maxConcurrency
         refreshTaskSurfaces: () => undefined,
       })(missingUpdate ? "absent-contract-task" : id, patch);
     },
+    writeReviewReport: options.persistReviewReports ? store.ensureLoopPlusReviewReport : undefined,
     appendMessage: (_target, message) => { messages.push(message); },
     recordAttempt: ({ attemptId }) => options.recordAttempt?.(attemptId),
     log: (event, payload) => {
@@ -469,7 +470,8 @@ for (const failureAt of [
     const acceptancePlan: LoopTaskRecord["loopPlusAcceptancePlan"] = failureAt === "mixed-receipt-with-plan"
       ? { id: "performance", name: "性能", checks: ["performance"], otherText: "", systemDefault: false }
       : undefined;
-    const env = harness({ acceptancePlan, retryDelay: () => failureAt === "watchdog" ? Promise.resolve() : backoff.promise,
+    const env = harness({ acceptancePlan, persistReviewReports: true,
+      retryDelay: () => failureAt === "watchdog" ? Promise.resolve() : backoff.promise,
       beforeCompletionCommit: () => {
         if (failureAt === "final-write" && firstWrite) fs.writeFileSync(lock, "fixture", { flag: "wx" });
         firstWrite = false;
@@ -482,6 +484,8 @@ for (const failureAt of [
     const review = env.mains.at(-1)!;
     const before = env.read();
     const originalBytes = fs.readFileSync(before.taskStoreFile, "utf8");
+    const committedReports = path.join(store.getLoopCommunicationPaths(env.id).dir, "reviews", "committed");
+    assert.equal(fs.existsSync(committedReports), false);
     if (failureAt !== "final-write") fs.writeFileSync(lock, "fixture", { flag: "wx" });
     const finalReply = completed(review.request.reviewEventIds, acceptancePlan ? {
       acceptancePlanResults: [{ key: "performance", passed: true, reason: "验证耗时符合约束" }],
@@ -495,6 +499,7 @@ for (const failureAt of [
     }
     await flush();
     assert.ok(env.completionDiagnostics.some(entry => entry.result === "retry"), JSON.stringify(env.completionDiagnostics));
+    assert.equal(fs.existsSync(committedReports), false, "no formal file before the verdict is committed");
     assert.equal(fs.readFileSync(before.taskStoreFile, "utf8"), originalBytes);
     assert.deepEqual(env.completedNotices, []);
     assert.deepEqual(env.feedback, []);
@@ -545,7 +550,13 @@ for (const failureAt of [
       assert.equal(final.status, "completed");
       assert.equal(final.finalSummary, "全部完成");
       assert.equal(final.loopPlusProgressPercent, 100);
-      assert.equal(snapshot(final).seenAttempts[0].acceptance, "passed");
+      const accepted = snapshot(final).seenAttempts[0];
+      assert.equal(accepted.acceptance, "passed");
+      assert.match(accepted.reviewReport!, /整体验收结果/u);
+      const [eventKey] = fs.readdirSync(committedReports);
+      assert.ok(eventKey);
+      const [report] = fs.readdirSync(path.join(committedReports, eventKey));
+      assert.equal(fs.readFileSync(path.join(committedReports, eventKey, report), "utf8"), accepted.reviewReport);
       assert.deepEqual(env.completedNotices, [env.id]);
       if (acceptancePlan) {
         const accepted = snapshot(final).seenAttempts[0];
@@ -1494,7 +1505,7 @@ for (const parentStopped of [false, true]) {
       await flush();
       if (parentStopped) {
         env.host.stopParent(env.id);
-        env.attempts[0].resolve({ outcome: "stopped", detail: "A cancelled by user" });
+        env.attempts[0].resolve({ outcome: "completed", detail: "A delivered as the parent stopped" });
       } else {
         // A real finish-commit failure pauses the parent and parks its unstarted
         // successor, while retaining A's event and the actual live sibling.

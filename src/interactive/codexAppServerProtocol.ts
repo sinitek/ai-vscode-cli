@@ -98,6 +98,16 @@ export function extractDelta(previous: string, next: string): string {
   return next.slice(index);
 }
 
+export function codexAssistantItemIdentity(threadId: unknown, turnId: unknown, itemId: unknown): string {
+  const normalizedItemId = String(itemId || "").trim();
+  if (!normalizedItemId) return "";
+  return JSON.stringify([
+    String(threadId || "").trim(),
+    String(turnId || "").trim(),
+    normalizedItemId,
+  ]);
+}
+
 function collectReasoningFragments(value: unknown, output: string[]): void {
   if (typeof value === "string") {
     const normalized = value.trim();

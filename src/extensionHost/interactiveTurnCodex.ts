@@ -96,6 +96,8 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             port.appendAssistantChunkForTab(chunk, undefined, {
               codexFinalAnswer: meta?.codexFinalAnswer === true,
               assistantItemId: meta?.assistantItemId,
+              assistantItemIdentity: meta?.assistantItemIdentity,
+              assistantItemSnapshot: meta?.assistantItemSnapshot,
             });
             if (meta?.codexFinalAnswer === true) {
               port.setPromptAppenderReady?.(false);
@@ -123,7 +125,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             if (content.trim().length > 0 && isCodexRetryProgressTraceKind(kind)) {
               port.attemptHadNormalReply = true;
             }
-            port.appendTraceMessageForTab(content, kind === "thinking" ? "thinking" : "normal", meta);
+            port.appendTraceMessageForTab(content, kind === "thinking" ? "thinking" : undefined, meta);
             port.appendTraceLog(content);
           },
           onEvent: (event) => {

@@ -539,21 +539,6 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       });
     };
 
-    const buildRetryFailureMessage = (
-      attemptResult: { type: "exit"; code: number | null } | { type: "error"; error: Error },
-      rawStdout: string,
-      rawStderr: string,
-    ) => {
-      const openCodeOutput = parseOpenCodeRunOutput(rawStdout, rawStderr);
-      return {
-        openCodeOutput,
-        retryFailureMessage: buildOpenCodeFailureMessage(
-          openCodeOutput,
-          getAttemptFailureMessage(attemptResult, rawStderr || null),
-        ),
-      };
-    };
-
     await runOpenCodePromptTemplate(input, target, executionOptions, {
       guardRun: (runInput, runTarget) => {
         const displayPrompt = runInput.displayPrompt;
@@ -926,7 +911,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       buildProcessLabel,
       appendBoundedUtf8Text,
       maxRawOutputBytes: AI_TASK_RAW_OUTPUT_MAX_BYTES,
-      maxHiddenRetries: input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
+      maxHiddenRetries: HIDDEN_RETRY_MAX_RETRIES,
       onStdoutChunk: (chunk, stream) => {
         const activity = openCodeActivityTracker.updateStdout(chunk);
         if (activity.hasAssistantAnswer) {
@@ -1125,21 +1110,12 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       },
       publishSuccessfulCompletion: () => deps.sendRunStatusForTab(target.tabId, "end"),
       maybeAutoCompactContextAfterPromptSuccess,
-      evaluateFailedAttempt: (context) => {
-        const nextHiddenRetryCount = resetHiddenRetryCountOnRecoveredReply(
-          context.hiddenRetryCount,
-          context.attemptHadNormalReply,
-        );
-        const failure = buildRetryFailureMessage(context.attemptResult, context.rawStdout, context.rawStderr);
-        return {
-          hiddenRetryCount: nextHiddenRetryCount,
-          shouldRetry: !input.cliCommandRepairAttempted && nextHiddenRetryCount < HIDDEN_RETRY_MAX_RETRIES
-            && isHiddenRetryEligibleAttempt(context.attemptResult, failure.retryFailureMessage),
-        };
-      },
+      getAttemptFailureMessage,
+      buildOpenCodeFailureMessage,
+      isHiddenRetryEligibleAttempt,
+      resetHiddenRetryCountOnRecoveredReply,
       recordFailedAttemptRetry: (context) => {
-        const failure = buildRetryFailureMessage(context.attemptResult, context.rawStdout, context.rawStderr);
-        appendHiddenRetryErrorTraceMessage(activeMessageTarget, failure.retryFailureMessage, {
+        appendHiddenRetryErrorTraceMessage(activeMessageTarget, context.failureMessage, {
           taskRole: input.taskRole,
           loopTaskId: input.loopTaskId,
           loopRound: input.loopRound,
@@ -1147,72 +1123,51 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         }, { createMessageId, sendPanelMessage });
         appendSystemMessage(buildHiddenRetryQueuedMessage(context.hiddenRetryCount));
       },
-      finalizeFailedAttempt: async (context) => {
-        const failure = buildRetryFailureMessage(context.attemptResult, context.rawStdout, context.rawStderr);
-        const { openCodeOutput, retryFailureMessage } = failure;
-        let userMessageForThrow = retryFailureMessage;
-        if (context.attemptResult.type === "error") {
-          const error = context.attemptResult.error;
-          const errnoError = error as NodeJS.ErrnoException;
-          const isNotFound = errnoError?.code === "ENOENT";
-          const rawUserMessage = isNotFound
-            ? buildCliCommandNotFoundMessage(runCli, startupCommand, process.platform, t)
-            : error.message;
-          const userMessage = buildHiddenRetryFailureMessage({
-            hiddenRetryCount: context.hiddenRetryCount,
-            maxRetries: HIDDEN_RETRY_MAX_RETRIES,
-            retryLimitMessage: buildHiddenRetryLimitMessage(),
-            fallbackMessage: rawUserMessage,
-            lastFailureMessage: rawUserMessage,
-            lastFailurePrefix: t("run.hiddenRetryLastErrorPrefix"),
-          });
-          userMessageForThrow = userMessage;
+      finalizeFailedAttempt: async ({ attemptResult, failureMessage, hiddenRetryCount, openCodeOutput, stdoutLength, stderrLength }) => {
+        const isNotFound = attemptResult.type === "error" && (attemptResult.error as NodeJS.ErrnoException).code === "ENOENT";
+        const rawUserMessage = isNotFound
+          ? buildCliCommandNotFoundMessage(runCli, startupCommand, process.platform, t)
+          : failureMessage;
+        const userMessage = buildHiddenRetryFailureMessage({
+          hiddenRetryCount,
+          maxRetries: HIDDEN_RETRY_MAX_RETRIES,
+          retryLimitMessage: buildHiddenRetryLimitMessage(),
+          fallbackMessage: rawUserMessage,
+          lastFailureMessage: rawUserMessage,
+          lastFailurePrefix: t("run.hiddenRetryLastErrorPrefix"),
+        });
+        if (attemptResult.type === "error") {
           if (isNotFound) {
             showCliCommandNotFoundError(userMessage, runCli);
           }
           void logError("runPrompt-error", {
             cli: runCli,
-            error: isNotFound ? `${error.message} (ENOENT)` : error.message,
+            error: isNotFound ? `${attemptResult.error.message} (ENOENT)` : attemptResult.error.message,
           });
-          sendRunStatus("error", userMessage);
-          appendSystemMessage(userMessage);
         } else {
-          void logError("runPrompt-exit", { cli: runCli, code: context.attemptResult.code });
-          const lastFailureMessage = context.rawStderr.trim()
-            ? context.rawStderr.trim()
-            : t("run.exitCode", { code: context.attemptResult.code ?? "unknown" });
-          const finalFailureMessage = buildOpenCodeFailureMessage(openCodeOutput, lastFailureMessage);
-          const userMessage = buildHiddenRetryFailureMessage({
-            hiddenRetryCount: context.hiddenRetryCount,
-            maxRetries: HIDDEN_RETRY_MAX_RETRIES,
-            retryLimitMessage: buildHiddenRetryLimitMessage(),
-            fallbackMessage: finalFailureMessage,
-            lastFailureMessage: finalFailureMessage,
-            lastFailurePrefix: t("run.hiddenRetryLastErrorPrefix"),
-          });
-          userMessageForThrow = userMessage;
+          void logError("runPrompt-exit", { cli: runCli, code: attemptResult.code });
           void logError("runPrompt-opencode-final-failure", {
             cli: runCli,
-            code: context.attemptResult.code,
-            hiddenRetryCount: context.hiddenRetryCount,
+            code: attemptResult.code,
+            hiddenRetryCount,
             errorText: openCodeOutput.errorText,
             statusText: openCodeOutput.statusText,
-            stdoutLength: context.rawStdout.length,
-            stderrLength: context.rawStderr.length,
+            stdoutLength,
+            stderrLength,
           });
-          sendRunStatus("error", userMessage);
-          appendSystemMessage(userMessage);
         }
+        sendRunStatus("error", userMessage);
+        appendSystemMessage(userMessage);
         flushOpenCodeJsonlBuffer();
         flushTraceBuffer();
-        appendCompletionMessage("error", context.attemptResult.type === "error" ? retryFailureMessage : userMessageForThrow);
+        appendCompletionMessage("error", attemptResult.type === "error" ? failureMessage : userMessage);
         persistActiveMessages();
         clearActiveRun();
-        if (context.attemptResult.type === "error" && isCliCommandRepairableError(context.attemptResult.error)) {
-          throw context.attemptResult.error;
+        if (attemptResult.type === "error" && isCliCommandRepairableError(attemptResult.error)) {
+          throw attemptResult.error;
         }
         if (input.throwOnError) {
-          throw new Error(userMessageForThrow);
+          throw new Error(userMessage);
         }
       },
     });
@@ -1296,11 +1251,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       activeLoopPlusAssistantReply?.(event.content);
       return;
     }
-    appendTraceMessage(event.content, "tool-use", {
-      merge: false,
-      forceTraceBubble: true,
-      taskListItems: event.taskListItems,
-    });
+    appendTraceMessage(event.content, "tool-use", { taskListItems: event.taskListItems });
   }
 
   return { runPromptOneShot };

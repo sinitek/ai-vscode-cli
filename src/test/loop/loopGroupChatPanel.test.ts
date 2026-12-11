@@ -109,6 +109,56 @@ test("Loop and Loop+ show supplemental submission times in initial HTML and cont
   }
 });
 
+test("supplement history shows all current-task entries newest first and handles loading and empty states", () => {
+  for (const loopPlus of [undefined, { ok: false as const, schedulingMode: "event_driven" as const, error: "invalid" }]) {
+    const state = createState({ loopPlus, chatMarkdown: [
+      "## 补充需求\n- 时间：2026-07-10T08:00:00.000Z\n第一条 <需求>",
+      "## 主任务发言：第 1 轮\n主任务内容",
+      "## 补充需求\n旧格式需求\n第二行",
+    ].join("\n\n") });
+    const patch = buildLoopGroupChatPanelContentPatch(state, 1, { start: 100 });
+    assert.ok(patch.supplementHistoryHtml.indexOf("旧格式需求") < patch.supplementHistoryHtml.indexOf("第一条 &lt;需求&gt;"));
+    assert.match(patch.supplementHistoryHtml, /datetime="2026-07-10T08:00:00.000Z"/u);
+    assert.doesNotMatch(patch.supplementHistoryHtml, /主任务内容/u);
+    const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+    assert.match(html, /role="tab" aria-selected="true" aria-controls="supplementSubmitPanel"/u);
+    assert.match(html, /role="tab" aria-selected="false" aria-controls="supplementHistoryPanel"/u);
+    assert.match(html, /旧格式需求/u);
+  }
+  assert.match(buildLoopGroupChatPanelContentPatch(createState({ chatMarkdown: "" }), 1).supplementHistoryHtml, /暂无补充需求/u);
+  assert.match(buildLoopGroupChatPanelContentPatch(createState({ historyLoading: true }), 1).supplementHistoryHtml, /正在加载/u);
+  assert.match(buildLoopGroupChatPanelContentPatch(createState({ error: "读取失败 <错误>" }), 1).supplementHistoryHtml, /读取失败 &lt;错误&gt;/u);
+});
+
+test("completed Loop and Loop+ tasks expose a safely rendered completion report", () => {
+  const loopPlusStates = [
+    undefined,
+    { ok: false as const, schedulingMode: "event_driven" as const, activity: "invalid" as const, phase: "invalid" as const, error: "invalid" },
+  ];
+  const report = "### 问题回答结论\n\n已完成 `<检查>`。";
+  for (const loopPlus of loopPlusStates) {
+    const baseTask = createState().task;
+    const state = createState({
+      task: { ...baseTask, status: "completed", canContinue: false, canSupplement: false, canStop: false },
+      loopPlus,
+      completionReportMarkdown: report,
+    });
+    const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+    const patch = buildLoopGroupChatPanelContentPatch(state, 1);
+
+    assert.match(html, /data-action="viewCompletionReport"[^>]*>查看完成报告<\/button>/u);
+    assert.match(html, /id="completionReportBackdrop"[^]*aria-labelledby="completionReportTitle"/u);
+    assert.ok(html.includes(patch.completionReportHtml));
+    assert.ok(patch.completionReportHtml.includes('data-markdown-source="### 问题回答结论\n\n已完成 &#96;&lt;检查&gt;&#96;。"'));
+    assert.doesNotMatch(patch.actionsHtml, /supplementTask|askMainModel|acceptancePlan|switchModels/u);
+  }
+
+  const running = createState({ completionReportMarkdown: report });
+  const runningPatch = buildLoopGroupChatPanelContentPatch(running, 2);
+  assert.doesNotMatch(runningPatch.actionsHtml, /viewCompletionReport/u);
+  assert.equal(runningPatch.completionReportHtml, "");
+});
+
 test("renders the Loop task prompt before chat records exist", () => {
   const html = buildLoopGroupChatPanelHtml(
     { cspSource: "self" } as any,
@@ -582,6 +632,7 @@ test("refreshes the current runtime configuration immediately when the continue 
     continueRequestPending: false,
     setContinueDialogError: () => undefined,
     setContinueModelChoiceVisible: () => undefined,
+    setSupplementTab: () => undefined,
     saveDialogState: () => calls.push("save"),
     requestRefresh: () => calls.push("refresh"),
     document: { activeElement: null },
@@ -1375,6 +1426,7 @@ test("initial Markdown mounting yields between batches and completes every conne
 for (const { status, label, statusClass } of [
   { status: "running", label: "运行中", statusClass: "member-status-running" },
   { status: "waiting", label: "等待中", statusClass: "member-status-pending" },
+  { status: "awaiting_patrol", label: "等待中", statusClass: "member-status-pending" },
   { status: "pending", label: "待启动", statusClass: "member-status-pending" },
   { status: "completed", label: "已完成", statusClass: "member-status-passed" },
   { status: "skipped", label: "已跳过", statusClass: "member-status-inactive" },
@@ -2440,8 +2492,8 @@ test("classic Loop consumes authoritative dispatch limits below the main member 
     const patch = buildLoopGroupChatPanelContentPatch(state, 2);
     for (const source of [html, patch.rosterPanelHtml]) {
       assert.match(source, new RegExp(`type="range" min="1" max="30" step="1"[^>]*value="${effective}"`));
-      assert.match(source, /<label for="taskDispatchLimit">派发上限<\/label>/u);
-      assert.match(source, /aria-label="任务派发上限"/u);
+      assert.match(source, /<label for="taskDispatchLimit">子任务并行上限<\/label>/u);
+      assert.match(source, /aria-label="子任务并行上限"/u);
       assert.ok(source.indexOf('class="member-name">主任务') < source.indexOf('class="dispatch-limit-control"'));
       assert.ok(source.indexOf('class="dispatch-limit-control"') < source.indexOf('<h3>活动任务</h3>'));
       assert.match(source, overridden ? /当前任务设置/u : /继承全局设置/u);

@@ -111,6 +111,7 @@ function loadHtmlBridge(html = renderConfigHtml().html) {
     api: window.electronAPI.config as ReturnType<typeof import("../../webview/configWebviewBridge").createConfigWebviewBridge>["config"],
     controls: window.sinitekConfigBridge as ReturnType<typeof import("../../webview/configWebviewBridge").createConfigWebviewBridge>["bridge"],
     messages, events,
+    skillTargets: toPlain(window.sinitekGlobalSkillTargets) as Array<{ id: string; label: string }>,
     receive: (data: unknown) => listeners.forEach((listener) => listener({ data })),
   };
 }
@@ -2222,6 +2223,8 @@ test("configuration UI asset exposes platform switching, empty/error states, and
     7,
     "each config editor should render a fixed action area",
   );
+  assert.equal((editorPanel.match(/renderSkillsManagerButton\(\),/g) || []).length, 7);
+  assert.equal((editorPanel.match(/be\.jsx\(SkillsManagerModal,/g) || []).length, 1);
   assert.match(editorPanel, /const renderConfigEditorCardTitle =/);
   assert.equal(
     (editorPanel.match(/title: renderConfigEditorCardTitle\(/g) || []).length,
@@ -2411,16 +2414,18 @@ test("Codex, Claude, and OpenCode visual editor utilities expose stable observab
 test("skills copy and market install expose all seven CLI targets", async () => {
   const uiSource = readProjectFile("media/config/assets/config-app-ui.js");
   assert.equal(uiSource.split("const CLI_GLOBAL_SKILL_TARGETS =").length, 2);
-  const targetBlock = extractBetween(uiSource, "const CLI_GLOBAL_SKILL_TARGETS = [", "];");
-  assert.equal(targetBlock, `const CLI_GLOBAL_SKILL_TARGETS = [
-  { id: "claude", label: "Claude" },
-  { id: "opencode", label: "OpenCode" },
-  { id: "grok", label: "Grok" },
-  { id: "codex", label: "Codex" },
-  { id: "dsh", label: "DSH" },
-  { id: "kimi-code", label: "KimiCode" },
-  { id: "zcode", label: "ZCode" },
-`);
+  const { skillTargets } = loadHtmlBridge();
+  assert.deepEqual(skillTargets, [
+    { id: "claude", label: "Claude" },
+    { id: "opencode", label: "OpenCode" },
+    { id: "grok", label: "Grok" },
+    { id: "codex", label: "Codex" },
+    { id: "dsh", label: "DSH" },
+    { id: "kimi-code", label: "KimiCode" },
+    { id: "zcode", label: "ZCode" },
+  ]);
+  const { CLI_GLOBAL_SKILL_PLATFORMS } = require("../../config/cliGlobalSkills") as typeof import("../../config/cliGlobalSkills");
+  assert.deepEqual(new Set(skillTargets.map(({ id }) => id)), new Set(CLI_GLOBAL_SKILL_PLATFORMS));
   const copyModal = extractBetween(uiSource, "const SkillsCopyModal =", "const SkillsMarketModal =");
   const marketModal = extractBetween(uiSource, "const SkillsMarketModal =", "const renderSkillRows =");
   assert.match(copyModal, /const targets = CLI_GLOBAL_SKILL_TARGETS\.filter\(\(item\) => item\.id !== platform\)/);
@@ -2457,7 +2462,7 @@ test("skills copy and market install expose all seven CLI targets", async () => 
       installs.push(payload);
       return { targets: [{ platform: "dsh", name: "market-skill", status: "installed" }] };
     },
-    window: { dispatchEvent: () => undefined },
+    window: { sinitekGlobalSkillTargets: skillTargets, dispatchEvent: () => undefined },
     CustomEvent: class CustomEvent {
       type: string;
       constructor(type: string) {

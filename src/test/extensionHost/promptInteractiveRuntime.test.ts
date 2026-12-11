@@ -3,6 +3,9 @@ import assert = require("node:assert/strict");
 import { installVscodeMock } from "../vscodeMock";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
 import * as path from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 import type { CliName } from "../../cli/types";
 import type { CodexInteractiveRunner, CodexStreamHandlers } from "../../interactive/codexRunner";
@@ -19,11 +22,16 @@ import { withCodexIdentityFixture } from "../config/codexRuntimeConfigFixture";
 import { t as translate } from "../../i18n";
 import { buildTaskRunCompletionText } from "../../promptRunState";
 import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
+import { formatClaudeToolResultMessage, formatClaudeToolUseMessage } from "../../trace/claudeToolFormat";
+import { projectLoopAskThinking } from "../../loopAskThread";
+import { resolveSessionHealth } from "../../sessionHealth";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import * as logger from "../../logger";
 import { createVibeCompactionQueueFixture } from "./fixtures/vibeCompactionQueueFixture";
 import { createLoopPlusRuntimeFixture } from "./fixtures/loopPlusRuntimeFixture";
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+import { handleCodexItemEvent, createCodexTurnAssistantObserver } from "../../interactive/codexRunnerRuntime";
+import { codexAssistantItemIdentity } from "../../interactive/codexAppServerProtocol";
 
 
 installVscodeMock();
@@ -1633,6 +1641,100 @@ test("interactive runtime host reuses a final bubble when its native final phase
   assert.equal(harness.runStatusEvents.at(-1)?.status, "end");
 });
 
+test("Codex item completion snapshot reaches persisted Loop-visible assistant text exactly", async () => {
+  const expected = JSON.stringify({
+    action: "continue",
+    summary: "中段改写与缺失流片段均以完成快照为准。\n特殊字符：\\ \" \u0000",
+    tasks: [],
+  });
+  const streamed = `${expected.slice(0, 24)}BROKEN-MIDDLE${expected.slice(45, -8)}`;
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      const observer = createCodexTurnAssistantObserver(handlers.onAssistantDelta);
+      const assistantItemIdentity = codexAssistantItemIdentity("thread-snapshot", "turn-snapshot", "decision-item");
+      const assistantBuffers = new Map([[assistantItemIdentity, streamed]]);
+      const eventOptions = {
+        eventType: "item.completed" as const,
+        rawItem: { type: "agent_message", id: "decision-item", text: expected, phase: "final_answer" },
+        threadId: "thread-snapshot",
+        primaryThreadId: "thread-snapshot",
+        turnId: "turn-snapshot",
+        assistantBuffers,
+        completedAssistantItems: new Set<string>(),
+        emittedTraceContents: new Map<string, string>(),
+        handlers: {
+          onAssistantDelta: observer.emit,
+          onTrace: () => {},
+          onTaskListUpdate: () => {},
+          onPrimaryAgentMessageCompleted: observer.observeAgentMessagePhase,
+          onPrimaryToolActivity: observer.observeToolActivity,
+        },
+        onVisibleError: () => assert.fail("unexpected item error"),
+        formatCollabToolFailure: () => "unexpected collaboration failure",
+      };
+      // Simulate the normal delta notification arriving before the completed item.
+      observer.emit(streamed, {
+        assistantItemId: "decision-item",
+        assistantItemIdentity,
+      });
+      handleCodexItemEvent(eventOptions);
+      handleCodexItemEvent(eventOptions);
+    },
+  });
+
+  await harness.host.runPromptInteractive(createPromptInput(), createTarget());
+
+  const stored = (harness.messagesBySession.get("session-1") ?? []).find((message) => message.codexFinalAnswer);
+  assert.ok(stored);
+  assert.equal(stored.content, expected);
+  assert.deepEqual(JSON.parse(stored.content), JSON.parse(expected));
+  assert.ok(harness.persistedMessages.some((entry) => entry.sessionId === "session-1"
+    && entry.messages.some((message) => message.id === stored.id && message.content === expected)));
+  const replacements = harness.panelMessages.filter((message) => message.type === "replaceMessage"
+    && (message.message as ChatMessage)?.id === stored.id);
+  assert.equal(replacements.length, 1);
+  assert.ok(replacements.every((message) => (message.message as ChatMessage).content === expected));
+});
+
+test("Codex host keeps the original final marker and snapshot targets across turns with a reused item ID", async () => {
+  const threadId = "thread-snapshot";
+  const assistantItemId = "reused-item";
+  const firstIdentity = codexAssistantItemIdentity(threadId, "first-turn", assistantItemId);
+  const secondIdentity = codexAssistantItemIdentity(threadId, "second-turn", assistantItemId);
+  const firstText = "原回合的正文";
+  const secondText = "新回合的完整快照";
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      const observer = createCodexTurnAssistantObserver(handlers.onAssistantDelta);
+      observer.emit(firstText, { assistantItemId, assistantItemIdentity: firstIdentity });
+      observer.observeAgentMessagePhase(null);
+      assert.equal(observer.promoteUnspecifiedFinalOnCompletedTurn(), true);
+      observer.emit("新回合未完成的增量", { assistantItemId, assistantItemIdentity: secondIdentity });
+      observer.emit(secondText, { assistantItemId, assistantItemIdentity: secondIdentity, assistantItemSnapshot: true });
+      observer.emit("", { assistantItemId, assistantItemIdentity: secondIdentity, codexFinalAnswer: true });
+    },
+  });
+
+  await harness.host.runPromptInteractive(createPromptInput(), createTarget());
+
+  const replies = (harness.messagesBySession.get("session-1") ?? [])
+    .filter((message) => message.role === "assistant" && message.kind !== "thinking");
+  assert.deepEqual(replies.map(({ content, codexFinalAnswer }) => ({ content, codexFinalAnswer })), [
+    { content: firstText, codexFinalAnswer: true },
+    { content: secondText, codexFinalAnswer: true },
+  ]);
+  const persisted = harness.persistedMessages.filter((entry) => entry.sessionId === "session-1").at(-1);
+  assert.ok(persisted);
+  for (const reply of replies) {
+    assert.ok(persisted.messages.some((message) => message.id === reply.id
+      && message.content === reply.content && message.codexFinalAnswer === true));
+    assert.equal(harness.panelMessages.filter((message) => message.type === "assistantDelta"
+      && message.id === reply.id && message.codexFinalAnswer === true && message.content === "").length, 1);
+  }
+  assert.ok(harness.panelMessages.some((message) => message.type === "replaceMessage"
+    && (message.message as ChatMessage)?.id === replies[1].id));
+});
+
 test("interactive runtime host promotes a partial native message without splitting its text", async () => {
   const harness = createInteractiveRuntimeHarness({
     codexRunBehavior: async (_prompt, handlers) => {
@@ -2109,6 +2211,61 @@ for (const disposition of ["completed", "aborted", "disabled", "loop"] as const)
     assert.equal(harness.runStatusEvents.at(-1)?.status, disposition === "aborted" ? "stopped" : "end");
   });
 }
+
+test("projects the same Claude tools in the live host and recovered history", async (context) => {
+  const fixture = mkdtempSync(path.join(tmpdir(), "claude-trace-projection-"));
+  context.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const projects = path.join(fixture, ".claude", "projects", "trace-fixture");
+  mkdirSync(projects, { recursive: true });
+  const sessionId = "claude-trace-session";
+  const tools = [
+    { type: "tool_use", id: "use-bash", name: "Bash", input: { command: "pwd" } },
+    { type: "tool_use", id: "use-read", name: "Read", input: { file_path: "fixture.txt" } },
+  ];
+  const result = { type: "tool_result", tool_use_id: "use-read", content: "synthetic read output" };
+  const transcript = [
+    { type: "assistant", message: { role: "assistant", content: tools } },
+    { type: "user", message: { role: "user", content: [result] } },
+  ].map((entry) => JSON.stringify(entry)).join("\n");
+  writeFileSync(path.join(projects, `${sessionId}.jsonl`), transcript);
+  const recoveryModule = require.resolve("../../interactive/claudeTranscript");
+  const recovered: ChatMessage[] = JSON.parse(execFileSync(process.execPath, ["-e", `
+    const { recoverClaudeMessagesFromTranscript } = require(process.argv[1]);
+    process.stdout.write(JSON.stringify(recoverClaudeMessagesFromTranscript(process.argv[2])));
+  `, recoveryModule, sessionId], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: fixture, USERPROFILE: fixture },
+  }));
+
+  const harness = createInteractiveRuntimeHarness({
+    claudeRunBehavior: async (_prompt, handlers) => {
+      harness.setClaudeSessionId(sessionId);
+      handlers.onSessionId(sessionId);
+      for (const tool of tools) {
+        handlers.onTrace(formatClaudeToolUseMessage(tool.name, tool.input), "tool-use", { merge: false });
+      }
+      handlers.onTrace(formatClaudeToolResultMessage(result.content, "Read"), "normal", { merge: false });
+      handlers.onAssistantDelta("检查完成。");
+      handlers.onEvent?.({ type: "result", subtype: "success", is_error: false });
+    },
+  });
+  const tabId = "tab-claude-trace";
+  await harness.host.runPromptInteractive(createPromptInput(), createTarget({ cli: "claude", tabId, sessionId }));
+  const traces = harness.persistedMessages.at(-1)?.messages.filter((message) => message.role === "trace") ?? [];
+  const fields = ({ role, content, kind, merge }: ChatMessage) => ({ role, content, kind, merge });
+
+  assert.deepEqual(traces.map(fields), recovered.map(fields));
+  assert.deepEqual(traces.map((trace) => [trace.kind, trace.merge]), [
+    ["tool-use", false], ["tool-use", false], ["normal", false],
+  ]);
+  assert.equal(traces[0]?.content, "exec pwd");
+  assert.equal(traces[2]?.content, "工具结果: Read");
+  assert.equal(resolveSessionHealth(undefined, traces), "normal");
+  assert.deepEqual(projectLoopAskThinking([], traces), []);
+  const updates = harness.panelMessages.filter((message) => message.type === "traceSegment");
+  assert.deepEqual(updates.map(({ id, content, kind, merge, tabId }) => ({ id, content, kind, merge, tabId })),
+    traces.map(({ id, content, kind, merge }) => ({ id, content, kind, merge, tabId })));
+});
 
 test("interactive runtime host accepts a Claude greeting when the result succeeds", async () => {
   const harness = createInteractiveRuntimeHarness({

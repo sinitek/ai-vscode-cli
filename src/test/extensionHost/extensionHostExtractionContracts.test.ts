@@ -586,12 +586,12 @@ test("interactive prompt runtime source contract lives in extensionHost/promptIn
   assert.match(interactiveRuntimeSource, /rawStderr = appendBoundedUtf8Text\(rawStderr, normalized, AI_TASK_RAW_OUTPUT_MAX_BYTES\)\.text/);
   assert.match(interactiveRuntimeSource, /const appendMessageForTab = \(message: ChatMessage\): void => \{[\s\S]*schedulePersistForInteractiveRun\(\);/);
   assert.match(interactiveRuntimeSource, /const flushPersistForInteractiveRun = \(\): void => \{[\s\S]*persistMessagesForInteractiveRun\(\);/);
-  assert.match(interactiveRuntimeSource, /const stopFn = \(\): void => \{[\s\S]*sendRunStatusForTab\(tabId, "stopped"\)/);
+  assert.match(interactiveRuntimeSource, /const stopFn = \(reason\?: string\): void => \{[\s\S]*sendRunStatusForTab\(tabId, "stopped", \{ message: stopMessage \}\)/);
   assert.match(interactiveRuntimeSource, /interactiveRunsByTabId\.set\(tabId, \{/);
   assert.match(interactiveRuntimeSource, /return \{ runPromptInteractive \};/);
   assert.match(interactiveRuntimeSource, /interactive-runner-unsupported:/);
   assert.match(codexTurnSource, /onAssistantDelta: \(chunk, meta\) => \{[\s\S]*codexFinalAnswer: meta\?\.codexFinalAnswer === true/);
-  assert.match(codexTurnSource, /onTrace: \(content, kind, meta\) => \{[\s\S]*appendTraceMessageForTab\(content, kind === "thinking" \? "thinking" : "normal", meta\)/);
+  assert.match(codexTurnSource, /onTrace: \(content, kind, meta\) => \{[\s\S]*appendTraceMessageForTab\(content, kind === "thinking" \? "thinking" : undefined, meta\)/);
   assert.match(codexTurnSource, /onEvent: \(event\) => \{[\s\S]*type: "rawStreamDelta"[\s\S]*extractTaskListItemsFromForwardedCodexEvent/);
   assert.match(codexTurnSource, /onTaskListUpdate: \(items\) => \{[\s\S]*type: "taskListUpdate"/);
   assert.match(codexTurnSource, /onTokenUsageUpdate: \(update\) => \{[\s\S]*type: "contextTokenUsage"/);

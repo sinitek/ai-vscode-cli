@@ -256,7 +256,7 @@ function createHarness(options: {
     runPromptInteractive: dispatch,
     runPromptParallel: dispatch,
     runPromptOneShot: dispatch,
-  }) as (input: PromptRunInput, runOptions?: { isAborted?: () => boolean; onStarted?: () => void; isClassicMainParentInactive?: () => boolean }) => Promise<void>;
+  }) as (input: PromptRunInput, runOptions?: { isAborted?: () => boolean; onStarted?: () => void; isClassicMainParentInactive?: () => boolean; prepareModelPrompt?: () => Promise<string | null> }) => Promise<void>;
   return { runPrompt, events, dispatched, systemMessages, statuses, boundConfigs, tabs, errorLogs,
     questionQueue, terminalBindings,
     completedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
@@ -268,6 +268,51 @@ test("rejects a retired task before preparing a session or dispatching a runner"
   await assert.rejects(harness.runPrompt({ displayPrompt: "继续", modelPrompt: "继续", contextTags: [], loopTaskId: "retired" }),
     { message: RETIRED_DEPARTMENT_TASK_MESSAGE });
   assert.deepEqual(harness.events, []);
+});
+
+for (const runtime of ["interactive", "parallel", "one-shot"] as const) {
+  test(`prepares the model prompt after compaction and configuration waits for ${runtime}`, async () => {
+    const requirements = ["启动包使用 java_home"];
+    let prepared = 0;
+    let releaseCompaction!: () => void;
+    const compactionGate = new Promise<void>(resolve => { releaseCompaction = resolve; });
+    let enteredConfig!: () => void;
+    const configEntered = new Promise<void>(resolve => { enteredConfig = resolve; });
+    let releaseConfig!: () => void;
+    const configGate = new Promise<boolean>(resolve => { releaseConfig = () => resolve(true); });
+    const harness = createHarness({
+      cli: runtime === "interactive" ? "codex" : "opencode", runtime, health: "normal", loopSessionId: "main-session",
+      waitForConfigApply: () => { enteredConfig(); return configGate; },
+    });
+    const compact = harness.questionQueue.runCompaction("target-tab", () => compactionGate);
+    const run = harness.runPrompt({ displayPrompt: "继续", modelPrompt: "旧提示", contextTags: [], taskRole: "main", loopTaskId: "parent-loop" }, {
+      prepareModelPrompt: async () => { prepared++; return requirements.join("\n"); },
+    });
+    requirements.push("压缩期间更正为大写 JAVA_HOME");
+    assert.equal(prepared, 0);
+    assert.equal(harness.dispatched.length, 0);
+    releaseCompaction();
+    await compact;
+    await configEntered;
+    requirements.push("配置等待期间新增要求");
+    assert.equal(prepared, 0);
+    releaseConfig();
+    await run;
+    assert.equal(prepared, 1);
+    assert.equal(harness.dispatched.length, 1);
+    assert.equal(harness.dispatched[0].input.modelPrompt, requirements.join("\n"));
+  });
+}
+
+test("a rejected model prompt preparation prevents runner dispatch and start notification", async () => {
+  const harness = createHarness({ cli: "opencode", runtime: "one-shot", health: "normal" });
+  let starts = 0;
+  await harness.runPrompt({ displayPrompt: "继续", modelPrompt: "旧提示", contextTags: [] }, {
+    prepareModelPrompt: async () => null,
+    onStarted: () => { starts++; },
+  });
+  assert.equal(harness.dispatched.length, 0);
+  assert.equal(starts, 0);
 });
 
 test("dispatches a Vibe mode transition in the model prompt for every runtime reusing an orchestrated session", async () => {

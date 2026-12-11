@@ -587,7 +587,7 @@ test("visual editor keeps sensitive input and narrow layouts usable", () => {
   );
   assert.match(source, /flex: "1 1 360px"/, "model form should keep a flexible narrow-width basis");
   const visualRenderStart = source.indexOf("renderOpenCodeField =");
-  const visualRenderEnd = source.indexOf("\n    return O", visualRenderStart);
+  const visualRenderEnd = source.indexOf("// dsh profile editor", visualRenderStart);
   assert.notEqual(visualRenderStart, -1, "visual render start should exist");
   assert.notEqual(visualRenderEnd, -1, "visual render end should exist");
   assert.doesNotMatch(

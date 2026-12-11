@@ -482,6 +482,32 @@ test("经典 Loop 巡检不会复活停止、暂停、完成和澄清中的父�
   }
 });
 
+test("经典 Loop 巡检唤醒合格熔断任务并保留主 Tab 和活动子任务门禁", (t) => {
+  const recoveries: string[] = [];
+  let busy = false;
+  let subtasksActive = false;
+  let env!: ReturnType<typeof classicHarness>;
+  env = classicHarness(t, undefined, false, {
+    listPersistedTasks: () => [env.task()],
+    canInspectPersistedTask: () => true,
+    isTabRunActive: () => busy,
+    hasActiveSubtasks: () => subtasksActive,
+    recoverClassicNeedsReviewTask: task => { recoveries.push(task.id); },
+  });
+  env.setPersistedPatrol(true);
+  env.setTask({ status: "needs-review", finalSummary: "### 当前结论\n仍有未完成工作" });
+  env.host.checkWaitingTasks();
+  assert.deepEqual(recoveries, [env.task().id]);
+
+  busy = true;
+  env.host.checkWaitingTasks();
+  assert.deepEqual(recoveries, [env.task().id]);
+  busy = false;
+  subtasksActive = true;
+  env.host.checkWaitingTasks();
+  assert.deepEqual(recoveries, [env.task().id]);
+});
+
 test("经典 Loop 手动续跑成功后立即唤醒原批次，不等待下一次巡检", async (t) => {
   const env = classicHarness(t);
   const pending = env.run();

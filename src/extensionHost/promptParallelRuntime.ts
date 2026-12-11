@@ -27,7 +27,7 @@ import type { CliAttemptResult } from "../promptRetry";
 import { isVibeTaskRunRecord, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus } from "../promptRunState";
 import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import type { SubagentProgressLabels } from "../subagentProgress";
-import type { TraceMessageKind } from "../traceDisplay";
+import { projectTraceMessage } from "../traceDisplay";
 import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import type {
@@ -132,7 +132,6 @@ type PromptParallelRuntimeRequiredHostDeps = {
     loopSubtaskId?: string;
     skip?: boolean;
   }) => void;
-  normalizeTraceContentForDisplay: typeof import("../traceDisplay").normalizeTraceContentForDisplay;
   parallelRunsByTabId: Map<string, PromptParallelTabRun>;
   parseOpenCodeRunOutput: typeof import("../cli/commandRunner").parseOpenCodeRunOutput;
   persistMessagesForTab: (cli: CliName, sessionId: string | null, tabId: string, messages: ChatMessage[]) => void;
@@ -148,8 +147,6 @@ type PromptParallelRuntimeRequiredHostDeps = {
   resetHiddenRetryCountOnRecoveredReply: typeof import("../hiddenRetry").resetHiddenRetryCountOnRecoveredReply;
   resolveCliSessionIdForResume: (cli: CliName, sessionId: string | null) => string | null;
   resolveOpenCodeSuccessfulExitOutcome: typeof import("../openCodeRunCompletion").resolveOpenCodeSuccessfulExitOutcome;
-  resolveTraceKind: (content: string, kind: TraceMessageKind) => TraceMessageKind;
-  resolveTraceMerge: typeof import("../traceDisplay").resolveTraceMerge;
   resolveWorkspaceCwd: () => string | undefined;
   runCliStream: typeof import("../cli/commandRunner").runCliStream;
   sendOpenCodeTaskListUpdate: (items: readonly OpenCodeTaskListItem[], options: {
@@ -228,7 +225,6 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
     logInfo,
     maybeAutoCompactContextAfterPromptSuccess,
     maybePersistLongTermMemoryFromRun,
-    normalizeTraceContentForDisplay,
     parallelRunsByTabId,
     parseOpenCodeRunOutput,
     persistMessagesForTab,
@@ -240,8 +236,6 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
     resetHiddenRetryCountOnRecoveredReply,
     resolveCliSessionIdForResume,
     resolveOpenCodeSuccessfulExitOutcome,
-    resolveTraceKind,
-    resolveTraceMerge,
     resolveWorkspaceCwd,
     runCliStream,
     sendOpenCodeTaskListUpdate,
@@ -341,37 +335,25 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       content: string,
       taskListItems?: OpenCodeTaskListItem[],
     ): void => {
-      if (!content.trim()) {
+      const projection = projectTraceMessage(content, runCli, { kind: "tool-use" });
+      if (!projection.content.trim()) {
         return;
       }
-      const { content: displayContent, shouldPersist } = normalizeTraceContentForDisplay(content, runCli);
-      if (!displayContent.trim()) {
-        return;
-      }
-      const resolvedKind = resolveTraceKind(displayContent, "tool-use");
-      const shouldMerge = resolveTraceMerge(displayContent, false);
-      const mergePayload = shouldMerge ? {} : { merge: false };
       const message: ChatMessage = {
         id: createMessageId(),
         role: "trace",
-        content: displayContent,
         createdAt: Date.now(),
-        kind: resolvedKind,
-        ...mergePayload,
+        ...projection,
       };
-      if (shouldPersist) {
-        appendMessageToStore(resolveParallelMessageTarget(), message);
-      }
+      appendMessageToStore(resolveParallelMessageTarget(), message);
       sendPanelMessage({
         type: "traceSegment",
         id: message.id,
         createdAt: message.createdAt,
         sequence: message.sequence,
-        content: message.content,
-        kind: resolvedKind,
+        ...projection,
         tabId: target.tabId,
         ...(Array.isArray(taskListItems) ? { taskListItems } : {}),
-        ...mergePayload,
       });
     };
 
@@ -797,7 +779,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       buildProcessLabel,
       appendBoundedUtf8Text,
       maxRawOutputBytes: AI_TASK_RAW_OUTPUT_MAX_BYTES,
-      maxHiddenRetries: input.cliCommandRepairAttempted ? 0 : HIDDEN_RETRY_MAX_RETRIES,
+      maxHiddenRetries: HIDDEN_RETRY_MAX_RETRIES,
       onStdoutChunk: (chunk, stream) => {
         stream.sessionBuffer = updateSessionBuffer(stream.sessionBuffer, chunk);
         attemptSubagentMonitor?.setParentSessionId(extractSessionId(runCli, stream.sessionBuffer));
@@ -1008,22 +990,13 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       },
       maybeAutoCompactContextAfterPromptSuccess,
       publishSuccessfulCompletion: () => sendRunStatusForTab(target.tabId, "end"),
-      evaluateFailedAttempt: (context) => {
-        const lastFailureMessage = getAttemptFailureMessage(context.attemptResult, context.rawStderr || null);
-        const nextHiddenRetryCount = resetHiddenRetryCountOnRecoveredReply(
-          context.hiddenRetryCount,
-          context.attemptHadNormalReply,
-        );
-        return {
-          hiddenRetryCount: nextHiddenRetryCount,
-          shouldRetry: !input.cliCommandRepairAttempted && nextHiddenRetryCount < HIDDEN_RETRY_MAX_RETRIES
-            && isHiddenRetryEligibleAttempt(context.attemptResult, lastFailureMessage),
-        };
-      },
+      getAttemptFailureMessage,
+      buildOpenCodeFailureMessage,
+      isHiddenRetryEligibleAttempt,
+      resetHiddenRetryCountOnRecoveredReply,
       recordFailedAttemptRetry: (context) => {
-        const lastFailureMessage = getAttemptFailureMessage(context.attemptResult, context.rawStderr || null);
         const failureMessageTarget = resolveParallelMessageTarget();
-        appendHiddenRetryErrorTraceMessage(failureMessageTarget, lastFailureMessage, {
+        appendHiddenRetryErrorTraceMessage(failureMessageTarget, context.failureMessage, {
           tabId: target.tabId,
           taskRole: input.taskRole,
           loopTaskId: input.loopTaskId,
@@ -1040,11 +1013,9 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         appendMessageToStore(failureMessageTarget, systemMessage);
         sendPanelMessage({ type: "appendMessage", message: systemMessage, tabId: target.tabId });
       },
-      finalizeFailedAttempt: async (context) => {
-        const lastFailureMessage = getAttemptFailureMessage(context.attemptResult, context.rawStderr || null);
+      finalizeFailedAttempt: async ({ attemptResult, failureMessage, hiddenRetryCount, openCodeOutput }) => {
         const failureMessageTarget = resolveParallelMessageTarget();
         parallelRunsByTabId.delete(target.tabId);
-        const openCodeOutput = parseOpenCodeRunOutput(context.rawStdout, context.rawStderr);
         if (openCodeOutput.finalText) {
           const finalTextResult = appendOpenCodeFinalTextToTabStream(
             openCodeTabStreamState,
@@ -1054,15 +1025,14 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           openCodeTabStreamState = finalTextResult.state;
           applyOpenCodeTabStreamActions(finalTextResult.actions);
         }
-        const finalFailureMessage = buildOpenCodeFailureMessage(openCodeOutput, lastFailureMessage);
-        const taskRecord = buildParallelTaskRunRecord("error", finalFailureMessage);
+        const taskRecord = buildParallelTaskRunRecord("error", failureMessage);
         appendTaskRun(taskRecord);
         const userMessageText = buildHiddenRetryFailureMessage({
-          hiddenRetryCount: context.hiddenRetryCount,
+          hiddenRetryCount,
           maxRetries: HIDDEN_RETRY_MAX_RETRIES,
           retryLimitMessage: buildHiddenRetryLimitMessage(),
-          fallbackMessage: finalFailureMessage,
-          lastFailureMessage: finalFailureMessage,
+          fallbackMessage: failureMessage,
+          lastFailureMessage: failureMessage,
           lastFailurePrefix: t("run.hiddenRetryLastErrorPrefix"),
         });
         const systemMessage: ChatMessage = {
@@ -1083,8 +1053,8 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         appendMessageToStore(failureMessageTarget, completionMessage);
         sendPanelMessage({ type: "appendMessage", message: completionMessage, tabId: target.tabId });
         persistMessagesForTab(runCli, sessionId, target.tabId, failureMessageTarget);
-        if (context.attemptResult.type === "error" && isCliCommandRepairableError(context.attemptResult.error)) {
-          throw context.attemptResult.error;
+        if (attemptResult.type === "error" && isCliCommandRepairableError(attemptResult.error)) {
+          throw attemptResult.error;
         }
         if (input.throwOnError) {
           throw new Error(userMessageText);

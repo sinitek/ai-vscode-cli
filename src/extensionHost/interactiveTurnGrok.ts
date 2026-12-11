@@ -138,7 +138,7 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
               id = grokToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
               grokToolMessageIds.set(meta.toolCallId, id);
             }
-            port.appendTraceMessageForTab(content, kind === "tool-use" ? "tool-use" : "normal", { id, merge: false });
+            port.appendTraceMessageForTab(content, undefined, { id, merge: false });
             port.appendTraceLog(content);
           },
           onEvent: (event) => {

@@ -372,6 +372,7 @@ export type LoopPlusOrchestrationDeps = {
   }) => LoopTaskRecord;
   updateTask: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitOrdinaryRun?: (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>, retainedStatus?: OrdinaryLoopTaskVersion["retainedStatus"]) => LoopTaskRecord | null;
+  commitExplicitResume?: (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
   commitConfigLockResume?: LoopPlusOrchestrationDeps["updateTask"];
   appendMessage: (target: LoopPlusPromptTarget, message: string, taskId: string) => void;
   removeClarificationResponse?: (target: LoopPlusPromptTarget, taskId: string, response: string) => void;
@@ -397,6 +398,7 @@ export type LoopPlusOrchestrationDeps = {
   } | null;
   startAttempt: (request: LoopPlusAttemptRequest, parent?: LoopTaskRecord) => LoopPlusAttemptHandle;
   closeSubtaskTabs?: (taskId: string, subtaskId: string, attemptId?: string) => Promise<void>;
+  archiveReviewerReport?: (taskId: string, eventId: string, body: string) => void;
   writeReviewReport?: (taskId: string, eventId: string, body: string) => string;
   prepareCommunication?: (task: LoopTaskRecord, subtask: LoopSubtaskRecord, round: number) => string | null;
   recordAttempt?: (input: {
@@ -1023,30 +1025,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (source) recordStopIntent(task, source);
       return;
     }
-    if (source && deps.durableWake && deps.commitOrdinaryRun && task.status === "running") {
-      const saved = deps.commitOrdinaryRun(task, {
-        status: "stopped", userStopSource: source, finalSummary: stopSummary(source),
-        runtimeInterrupted: undefined, loopPlusNextStepPlan: undefined, loopPlus: scheduler.snapshot(),
-      });
-      if (saved?.userStopSource) manualStops.delete(task.id);
-      return;
-    }
     const recovered = new Map<string, LoopPlusAttemptCompletionReceipt>();
     replayCompletionReceipts(scheduler, task, (receipt) => recovered.set(receipt.subtaskId, receipt));
-    const lostAttempts = scheduler.snapshot().running.slice();
-    for (const attempt of lostAttempts) {
-      const result = scheduler.finish({ subtaskId: attempt.subtaskId, attemptId: attempt.attemptId,
-        outcome: "stopped", detail: "lost-process" });
-      if (!result.applied) throw new Error(`Loop+ stopped attempt reconciliation failed: ${result.reason}`);
-    }
     const snapshot = scheduler.snapshot();
-    const lostSubtasks = new Set(lostAttempts.map((attempt) => attempt.subtaskId));
+    const interrupted = new Set(snapshot.running.map(attempt => attempt.subtaskId));
     const subTasks = task.subTasks.map((subtask) => {
       const receipt = recovered.get(subtask.id);
       if (receipt) return { ...subtask, status: "completed" as const,
         summary: receipt.detail ?? subtask.summary, executionFailure: undefined, updatedAt: now() };
-      return lostSubtasks.has(subtask.id) ? { ...subtask, status: "blocked" as const, updatedAt: now() } : subtask;
+      return interrupted.has(subtask.id) ? { ...subtask, status: "blocked" as const, updatedAt: now() } : subtask;
     });
+    const receipts = task.loopPlusAttemptCompletionReceipts?.filter(receipt =>
+      recovered.get(receipt.subtaskId)?.attemptId !== receipt.attemptId);
     const updatedTask = updateTask(task.id, {
       status: "stopped",
       runtimeInterrupted: undefined,
@@ -1059,21 +1049,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       activeSubtaskIds: snapshot.running.map((attempt) => attempt.subtaskId),
       subTasks,
       ...(task.loopPlusAttemptCompletionReceipts ? {
-        loopPlusAttemptCompletionReceipts: undefined,
+        loopPlusAttemptCompletionReceipts: receipts?.length ? receipts : undefined,
       } : {}),
       updatedAt: now(),
     });
     if (updatedTask.userStopSource) manualStops.delete(task.id);
-    for (const attempt of lostAttempts) {
-      const subtask = task.subTasks.find((item) => item.id === attempt.subtaskId);
-      if (!subtask || !deps.recordAttempt) continue;
-      try {
-        deps.recordAttempt({ task: updatedTask, subtaskId: attempt.subtaskId, attemptId: attempt.attemptId,
-          outcome: "stopped", detail: "lost-process", communicationFile: subtask.communicationFile });
-      } catch (error) {
-        deps.log?.("loop-plus-report-failed", { taskId: task.id, attemptId: attempt.attemptId, error: errorText(error) });
-      }
-    }
   }
 
   function notifySubtaskContinuation(
@@ -1434,7 +1414,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
     const before = scheduler.snapshot();
     const resolved = new Map<string, AttemptFinish>();
-    const unstarted = new Set<string>();
     for (const record of before.running) {
       const { subtaskId, attemptId } = record;
       const subtask = task.subTasks.find(item => item.id === subtaskId);
@@ -1444,10 +1423,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (deps.hasActiveSubtask ? deps.hasActiveSubtask(task.id, subtaskId, attemptId) : deps.hasActiveSubtasks?.(task.id)) continue;
       if (handle && !handle.settled && handle.isActive?.() !== false) continue;
       const evidence = resolveWatchedAttemptOutcome(task, subtaskId, attemptId, handle?.readLostOutcome);
+      if (task.userStopSource || before.parentStopped || runtime?.stopRequested) {
+        if (evidence.outcome !== "completed") continue;
+      } else if (evidence.outcome === "stopped") {
+        if (runtime && handle && !handle.settled) {
+          discardLostAttempt(task.id, runtime, record, "stopped", "waiting-watchdog");
+          safeApplyFinish(runtime, { subtaskId, attemptId, ...evidence });
+        }
+        continue;
+      }
       if (evidence.outcome === "unconfirmed" && (deps.hasRunningSubtaskTab?.(task.id, subtaskId, attemptId)
         || (subtask?.lastStartedAt !== undefined && now() - subtask.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS))) continue;
       if (reservation?.attemptId === attemptId && reservation.state === "waiting" && evidence.outcome === "unconfirmed") {
-        if (task.userStopSource || before.parentStopped) unstarted.add(attemptId);
         continue;
       }
       const finish: AttemptFinish = { subtaskId, attemptId, outcome: evidence.outcome,
@@ -1466,8 +1453,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (runtime?.unstartedLaunchRecovery.has(attemptId) && evidence.outcome === "unconfirmed") continue;
       if (scheduler.finish({ ...finish, orphaned: evidence.outcome === "unconfirmed" }).applied) resolved.set(subtaskId, finish);
     }
-    const parked = new Set(scheduler.releaseUnstarted([...unstarted], { reconcileStopped: true }).released.map(item => item.subtaskId));
-    if (!resolved.size && !parked.size) return task;
+    if (!resolved.size) return task;
     const notices = task.status === "running" && !task.userStopSource
       ? [...resolved.values()].filter(finish => finish.outcome === "unconfirmed")
         .map(finish => loopOrphanNotice(task, finish.subtaskId, finish.attemptId)) : [];
@@ -1481,7 +1467,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       loopPlus: snapshot, activeSubtaskIds: snapshot.running.map(item => item.subtaskId), activeSubtaskId: snapshot.running[0]?.subtaskId ?? null,
       ...(task.loopPlusAttemptCompletionReceipts ? { loopPlusAttemptCompletionReceipts: receiptQueue?.length ? receiptQueue : undefined } : {}),
       subTasks: task.subTasks.map(subtask => {
-        if (parked.has(subtask.id)) return { ...subtask, status: "pending", executionFailure: undefined, updatedAt: now() };
         const finish = resolved.get(subtask.id);
         if (!finish) return subtask;
         return { ...subtask, launchReservation: undefined, status: finish.outcome === "completed" ? "completed" : "blocked",
@@ -1498,10 +1483,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       runtime.verifiedParentContext = saved;
     }
     for (const record of before.running) {
-      if (aligned && parked.has(record.subtaskId)) {
-        const meta = runtime.meta.get(record.subtaskId);
-        if (meta) { meta.executionStatus = "pending"; meta.executionFailure = undefined; }
-      }
       const finish = resolved.get(record.subtaskId);
       if (!finish) continue;
       discardLostAttempt(task.id, runtime, record, finish.outcome, "persisted-reconciliation");
@@ -1678,9 +1659,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const draft = createResumeDraft(runtime, fresh.scheduler);
     draft.meta = fresh.meta;
-    stageColdAttemptRecovery(draft);
     restoreInterruptedAttempts(draft, task);
-    const resumed = snapshot.parentStopped ? draft.scheduler.resumeParent() : draft.scheduler.promotePending();
+    const resumed = snapshot.parentStopped ? draft.scheduler.resumeParent(draft.coldAttemptRecovery) : draft.scheduler.promotePending();
     if (draft.scheduler.snapshot().parentStopped) {
       deps.log?.("loop-plus-main-wake-deferred", { taskId: task.id, reason: "stopping-subtasks" });
       if (!existing) wake.release(task.id);
@@ -1815,9 +1795,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const { scheduler } = runtime;
     const previousSnapshotSeq = (task.loopPlus as LoopPlusSchedulerSnapshot | undefined)?.seq;
     const migratedSnapshot = previousSnapshotSeq !== undefined && scheduler.snapshot().seq !== previousSnapshotSeq;
-    if (!scheduler.snapshot().parentStopped) stageColdAttemptRecovery(runtime);
+    if (!scheduler.snapshot().parentStopped && !explicitResume) stageColdAttemptRecovery(runtime);
     const hadRunning = scheduler.snapshot().running.length > 0;
-    const deferPublish = preparingResume || (explicitResume && runtime.ordinary && !scheduler.snapshot().parentStopped);
+    const deferPublish = preparingResume || (explicitResume && runtime.ordinary);
     const recoveredFinish = !deferPublish && restoreCompletionReceipts(runtime, task);
     if (recoveredFinish && !runtime.stopRequested && !runtime.autoPaused) {
       runtime.autoPaused = true;
@@ -1858,12 +1838,14 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (!meta) continue;
       const handle = runtime.attempts.get(attempt.attemptId);
       if (hasSubtaskOwner(runtime, attempt) || (handle && !handle.settled) || runtime.launching.has(attempt.attemptId) || runtime.finishes.has(attempt.attemptId)) {
+        runtime.unstartedLaunchRecovery.delete(attempt.attemptId);
+        runtime.coldAttemptRecovery.delete(attempt.attemptId);
         meta.executionStatus = "running";
         meta.executionFailure = undefined;
         continue;
       }
       meta.executionStatus = "blocked";
-      if (!snapshot.parentStopped && runtime.ordinary && !handle) {
+      if (runtime.ordinary) {
         // Stage only. The resume snapshot must commit before this reservation
         // can be claimed through the ordinary launch/admission path again.
         meta.executionFailure = undefined;
@@ -1888,7 +1870,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const handle = runtime.attempts.get(record.attemptId);
       if (handle && !handle.settled) continue;
       const evidence = resolveWatchedAttemptOutcome(task, record.subtaskId, record.attemptId, handle?.readLostOutcome);
-      if (evidence.outcome === "unconfirmed" && !handle) continue;
+      if (evidence.outcome === "unconfirmed" || evidence.outcome === "stopped"
+        || ((task.userStopSource || runtime.stopRequested || runtime.scheduler.snapshot().parentStopped)
+          && evidence.outcome !== "completed")) continue;
       const result = runtime.scheduler.finish({ ...record, ...evidence });
       if (!result.applied) continue;
       setFinishMetadata(runtime, { ...record, ...evidence });
@@ -1898,6 +1882,30 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     const stagedBefore = runtime.coldAttemptRecovery.size;
     stageColdAttemptRecovery(runtime);
     return restored || runtime.coldAttemptRecovery.size > stagedBefore;
+  }
+
+  function restoreLegacyInterruptedReviews(runtime: ParentRuntime, task: LoopTaskRecord): void {
+    const snapshot = runtime.scheduler.snapshot();
+    if (!snapshot.parentStopped && !task.userStopSource && !task.runtimeInterrupted) return;
+    for (const event of [...(snapshot.currentReview ? [snapshot.currentReview] : []), ...snapshot.reviewQueue]) {
+      const { subtaskId, attemptId, outcome, detail } = event;
+      const subtask = task.subTasks.find(item => item.id === subtaskId);
+      if (!subtask?.prompt || subtask.status !== "blocked" || hasSubtaskOwner(runtime, event)
+        || runtime.launching.has(attemptId) || runtime.finishes.has(attemptId) || runtime.attempts.get(attemptId)?.settled === false) continue;
+      if (task.loopPlusAttemptCompletionReceipts?.some(receipt => receipt.attemptId === attemptId)) continue;
+      const evidence = resolveWatchedAttemptOutcome(task, subtaskId, attemptId, undefined);
+      if (evidence.outcome === "completed" || evidence.outcome === "failed") continue;
+      const fromStop = Boolean(task.userStopSource || snapshot.parentStopped);
+      const knownInterruption = outcome === "stopped"
+        ? detail === "lost-process" || (detail === "stopped" && (fromStop || evidence.outcome === "stopped"))
+        : outcome === "unconfirmed" && fromStop && detail === loopOrphanNotice(task, subtaskId, attemptId).text
+          && !task.loopOrphanNotices?.some(notice => notice.attemptId === attemptId);
+      if (!knownInterruption) continue;
+      const attempt = snapshot.seenAttempts.find(item => item.attemptId === attemptId);
+      runtime.scheduler.restoreInterruptedReview({ subtaskId, attemptId, title: subtask.title,
+        conflictGroup: subtask.conflictGroup ?? null, writeFiles: subtask.writeFiles ?? [],
+        dependsOn: attempt?.dependsOn, requiresAcceptance: subtask.requiresAcceptance });
+    }
   }
 
   function createResumeDraft(runtime: ParentRuntime, scheduler: LoopPlusScheduler): ParentRuntime {
@@ -2062,38 +2070,22 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       releaseRuntime(runtime);
       return;
     }
-    if (runtime.scheduler.snapshot().parentStopped || runtime.stopRequested) {
-      const pausedBefore = runtime.autoPaused;
-      reconcileLostRunning(runtime);
-      if (!pausedBefore && runtime.autoPaused) {
-        settle(runtime);
-        return;
-      }
-      if (runtime.scheduler.snapshot().running.length > 0) {
-        try {
-          persist(runtime, { status: "stopped" });
-        } catch (error) {
-          logPersistenceFailure(runtime.taskId, "resume-blocked", error, runtime);
-        }
-        try {
-          deps.appendMessage(runtime.target, "loop-plus-resume-blocked", runtime.taskId);
-        } catch (error) {
-          deps.log?.("loop-plus-resume-blocked-failed", {
-            taskId: runtime.taskId,
-            error: errorText(error),
-          });
-        }
-        settle(runtime);
-        return;
-      }
-    }
     const task = deps.readTask(runtime.taskId);
     if (!task) throw new LoopPlusUpdateUnconfirmedError(runtime.taskId);
+    const before = runtime.scheduler.snapshot();
+    const draft = createResumeDraft(runtime, runtime.createScheduler({ snapshot: before }));
+    restoreLegacyInterruptedReviews(draft, task);
+    restoreInterruptedAttempts(draft, task);
+    const resumed = before.parentStopped ? draft.scheduler.resumeParent(draft.coldAttemptRecovery) : null;
+    if (resumed && !resumed.ok) {
+      deps.appendMessage(runtime.target, "loop-plus-resume-blocked", runtime.taskId);
+      settle(runtime);
+      return;
+    }
     if (runtime.autoPaused || runtime.stopRequested || runtime.lifecycle.settled) {
       cancelCloneReview(runtime);
       runtime.checkRecoveryBinding = true;
     }
-    runtime.autoPaused = false;
     if (runtime.protocolFailureCount > 0) {
       deps.log?.("loop-plus-protocol-recovery", {
         taskId: runtime.taskId,
@@ -2114,47 +2106,31 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (task.mainAiFailureCount || task.mainAiFailureLimitReached) {
       Object.assign(patch, buildResetLoopMainAiFailureState(), { mainAiLastFailureCode: undefined });
     }
-    const resumedPatch = { ...patch, finalSummary: undefined, loopPlusBlockerKind: undefined };
-    if (runtime.scheduler.snapshot().parentStopped || runtime.stopRequested) {
-      const before = runtime.scheduler.snapshot();
-      const resumed = runtime.scheduler.resumeParent();
-      persistResumeTransition(runtime, before, resumed.ok ? "running" : "stopped", { patch: resumed.ok ? resumedPatch : patch });
-      runtime.stopRequested = false;
-      launchAll(runtime, resumed.started);
-      deps.appendMessage(runtime.target, "loop-plus-resumed", runtime.taskId);
-      if (resumed.ok && (options.wakeMainOnResume || isIdle(runtime))) {
-        runtime.forcePrompt = true;
-      }
-      if (resumed.wake || hasReview(runtime) || hasReports(runtime) || runtime.forcePrompt
-        || before.seenAttempts.some(item => item.repairRequired) || isDependencyBlocked(runtime)) {
-        requestPump(runtime);
-      }
-      return;
-    }
-    reconcileLostRunning(runtime);
-    if (runtime.autoPaused || runtime.stopRequested || runtime.scheduler.snapshot().parentStopped) {
-      return;
-    }
-    const before = runtime.scheduler.snapshot();
-    const draft = createResumeDraft(runtime, runtime.createScheduler({ snapshot: before }));
-    restoreInterruptedAttempts(draft, task);
-    const promoted = draft.scheduler.promotePending();
-    if (runtime.autoPaused || runtime.stopRequested || runtime.scheduler.snapshot().parentStopped) {
-      return;
-    }
-    persistResumeTransition(runtime, before, "running", { draft, patch: resumedPatch });
+    const started = resumed?.started ?? draft.scheduler.promotePending().started;
+    persistResumeTransition(runtime, before, "running", {
+      draft, resumeExpected: task, patch: { ...patch, finalSummary: undefined, loopPlusBlockerKind: undefined },
+    });
+    runtime.autoPaused = false;
+    runtime.stopRequested = false;
     runtime.forcePrompt = options.wakeMainOnResume === true || isIdle(runtime);
-    launchAll(runtime, promoted.started);
+    launchAll(runtime, started);
+    relaunchUnstartedLaunchRecovery(runtime);
     deps.appendMessage(runtime.target, "loop-plus-resumed", runtime.taskId);
-    requestPump(runtime);
+    if (!resumed || resumed.wake || hasReview(runtime) || hasReports(runtime) || runtime.forcePrompt
+      || before.seenAttempts.some(item => item.repairRequired) || isDependencyBlocked(runtime)) requestPump(runtime);
   }
 
   function commitResumeWithSupplement(runtime: ParentRuntime, text: string, resumeMetadata?: LoopPlusRunOptions["resumeMetadata"]): void {
     const before = runtime.scheduler.snapshot();
     const staged = runtime.createScheduler({ snapshot: before, maxConcurrency: maxConcurrency(runtime.taskId) });
+    const task = deps.readTask(runtime.taskId);
+    if (!task) throw new LoopPlusUpdateUnconfirmedError(runtime.taskId);
+    const draft = createResumeDraft(runtime, staged);
+    restoreLegacyInterruptedReviews(draft, task);
+    restoreInterruptedAttempts(draft, task);
     let started: readonly LoopPlusExecutionRecord[] = [];
     if (staged.snapshot().parentStopped) {
-      const resumed = staged.resumeParent();
+      const resumed = staged.resumeParent(draft.coldAttemptRecovery);
       if (!resumed.ok) {
         throw new Error(`Loop+ resume blocked: ${resumed.reason}`);
       }
@@ -2164,12 +2140,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (!queued.queued) {
       throw new Error("Loop+ supplemental requirement could not be queued");
     }
-    const task = deps.readTask(runtime.taskId);
-    if (!task) throw new LoopPlusUpdateUnconfirmedError(runtime.taskId);
-    const draft = createResumeDraft(runtime, staged);
     draft.autoPaused = false;
     draft.stopRequested = false;
-    restoreInterruptedAttempts(draft, task);
     const patch: Partial<LoopTaskRecord> = {
       ...resumeMetadata?.(task),
       status: "running",
@@ -2183,7 +2155,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       mainAiLastFailureCode: undefined,
       updatedAt: now(),
     };
-    publishResume(runtime, () => updateTask(runtime.taskId, buildPersistencePatch(draft, task, patch)));
+    const resumeCommit = deps.commitExplicitResume;
+    publishResume(runtime, () => updateTask(runtime.taskId, buildPersistencePatch(draft, task, patch),
+      resumeCommit ? (_id, fields) => resumeCommit(task, fields) : undefined));
 
     if (runtime.autoPaused || runtime.stopRequested || runtime.lifecycle.settled) {
       cancelCloneReview(runtime);
@@ -2206,6 +2180,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     armLifecycle(runtime);
     supersedeMainRecovery(runtime);
     launchAll(runtime, started);
+    relaunchUnstartedLaunchRecovery(runtime);
     try {
       deps.appendMessage(runtime.target, "loop-plus-resumed", runtime.taskId);
     } catch (error) {
@@ -2222,22 +2197,25 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     runtime: ParentRuntime,
     before: LoopPlusSchedulerSnapshot,
     status: "running" | "stopped",
-    { store = deps, draft = runtime, patch, retryIdentityLock = false, preserveRuntimeOnCommitFailure = false }:
+    { store = deps, draft = runtime, patch, resumeExpected, retryIdentityLock = false, preserveRuntimeOnCommitFailure = false }:
       { store?: DecisionTaskStore; draft?: ParentRuntime; patch?: Partial<LoopTaskRecord>; retryIdentityLock?: boolean;
-        preserveRuntimeOnCommitFailure?: boolean } = {},
+        resumeExpected?: LoopTaskRecord; preserveRuntimeOnCommitFailure?: boolean } = {},
   ): void {
     try {
+      const resumeCommit = deps.commitExplicitResume;
+      const writer = resumeExpected && resumeCommit ? {
+        readTask: () => resumeExpected,
+        updateTask: (_id: string, fields: Partial<LoopTaskRecord>) => resumeCommit(resumeExpected, fields),
+      } : store;
       const commit = () => persist(draft, {
         ...patch, status, runtimeInterrupted: undefined,
         ...(status === "running" ? { userStopSource: undefined, loopPlusInterruptedAt: undefined } : {}),
-      }, store);
+      }, writer);
       if (status === "running") publishResume(runtime, commit);
       else commit();
       if (draft !== runtime) adoptResumeDraft(runtime, draft);
     } catch (error) {
-      // These reservations have not launched. Preserve pending attempts and the
-      // parent gate instead of later reconciling them as lost running processes.
-      // The snapshot is taken after reconciliation, retaining earlier finishes.
+      // Publish neither the resumed gate nor the staged launch reservations on failure.
       runtime.scheduler = runtime.createScheduler({ snapshot: before });
       if (preserveRuntimeOnCommitFailure) throw error;
       if (store !== deps || (retryIdentityLock && error instanceof OrdinaryUpdateIdentityLockBusy)) throw error;
@@ -2342,7 +2320,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return !hasSubtaskOwner(runtime, record);
   }
 
-  function hasSubtaskOwner(runtime: ParentRuntime, record: LoopPlusExecutionRecord): boolean {
+  function hasSubtaskOwner(runtime: ParentRuntime, record: Pick<LoopPlusExecutionRecord, "subtaskId" | "attemptId">): boolean {
     return Boolean(deps.hasActiveSubtask
       ? deps.hasActiveSubtask(runtime.taskId, record.subtaskId, record.attemptId)
       : deps.hasActiveSubtasks?.(runtime.taskId));
@@ -2379,6 +2357,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (ready.length === 0) return false;
     for (const record of ready) {
       runtime.unstartedLaunchRecovery.delete(record.attemptId);
+      runtime.attempts.delete(record.attemptId);
       const meta = runtime.meta.get(record.subtaskId);
       if (meta?.executionStatus === "blocked" && !meta.executionFailure) meta.executionStatus = "pending";
     }
@@ -2404,29 +2383,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
   }
 
-  function reconcileLostRunning(runtime: ParentRuntime): void {
-    const parentStopping = runtime.stopRequested || runtime.scheduler.snapshot().parentStopped;
-    const running = runtime.scheduler.snapshot().running.slice();
-    running.forEach((record) => {
-      const inFlight = runtime.attempts.get(record.attemptId);
-      if ((inFlight && !inFlight.settled) || hasSubtaskOwner(runtime, record) || runtime.finishes.has(record.attemptId)) {
-        return;
-      }
-      if (!parentStopping && (isInterruptedReservation(runtime, record) || runtime.unstartedLaunchRecovery.has(record.attemptId))) {
-        return;
-      }
-      if (runtime.launching.has(record.attemptId) && !parentStopping) {
-        return;
-      }
-      applyFinish(runtime, {
-        subtaskId: record.subtaskId,
-        attemptId: record.attemptId,
-        outcome: "stopped",
-        detail: "lost-process",
-      });
-    });
-  }
-
   function stopRuntime(runtime: ParentRuntime, source?: LoopTaskRecord["userStopSource"]): void {
     if (runtime.stopping || runtime.scheduler.snapshot().completed) {
       return;
@@ -2443,17 +2399,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     runtime.interruptedMain = null;
     runtime.claimedMainRecovery = null;
     runtime.scheduler.stopParent();
+    for (const attemptId of runtime.launching) nextLaunchEpoch(runtime, attemptId);
+    runtime.launching.clear();
     abortOrchestratorClarification(loopClarificationScope(runtime.taskId));
     const main = runtime.currentMain;
     runtime.currentMain = null;
     runtime.currentMainRequest = null;
     runtime.currentMainStep = null;
-    main?.abort();
-    Array.from(runtime.attempts.values()).forEach((attempt) => {
-      if (!attempt.settled) {
-        attempt.abort();
-      }
-    });
     try {
       const saved = persist(runtime, {
         status: "stopped",
@@ -2467,8 +2419,15 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     } catch (error) {
       logPersistenceFailure(runtime.taskId, "parent-stop", error, runtime);
     } finally {
-      runtime.stopping = false;
-      settle(runtime);
+      try {
+        main?.abort();
+        for (const attempt of runtime.attempts.values()) {
+          if (!attempt.settled) attempt.abort();
+        }
+      } finally {
+        runtime.stopping = false;
+        settle(runtime);
+      }
     }
     deps.appendMessage(runtime.target, "loop-plus-stopped", runtime.taskId);
     deps.log?.("loop-plus-stopped", { taskId: runtime.taskId });
@@ -2688,7 +2647,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (retained && step && !execution && !recovering && deps.commitOrdinaryRun
         && sameLoopPlusReportIds(retained.step.reportEventIds, step.reportEventIds)
         && retained.step.userMessageCount === step.userMessageCount) {
-        const staged = readyCompletion(runtime, step, retained.decision, retained.paused.loopPlusAcceptancePlan);
+        const staged = readyCompletion(runtime, step, retained.decision, retained.paused);
         if (staged) {
           const outcome = await commitReadyCompletion(runtime, step, retained.decision, staged, retained.paused, deps.commitOrdinaryRun);
           if (outcome === "stop") return;
@@ -3644,6 +3603,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       reviewStep.cloneReview = batch;
       await batch.start();
       await batch.confirmReports?.();
+      if (!isCurrentStep() || admission.signal.aborted) return "continue";
       const evidence = batch.readEvidence();
       const reviews = evidence?.flatMap(item => {
         const report = item.report ?? reviewFromCloneReceipt(item,
@@ -3657,7 +3617,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         const parent = deps.readTask(runtime.taskId, { waitForIdentityLock: true });
         for (const eventId of ids) {
           const report = personalReviewSection(runtime, decision, parent, eventId);
-          if (report) deps.writeReviewReport?.(runtime.taskId, eventId, report.body);
+          if (!report) continue;
+          try {
+            deps.archiveReviewerReport?.(runtime.taskId, eventId, report.body);
+          } catch (error) {
+            deps.log?.("loop-plus-reviewer-report-archive-failed", { taskId: runtime.taskId, eventId, error: errorText(error) });
+          }
         }
       }
     } catch (error) {
@@ -4209,7 +4174,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
                 ? { ...item, acceptance: "failed" as const, reason: coerced.reportReason,
                   checks: item.checks?.map(check => markLoopPlusTestsCheckFailed(check, coerced.testsCheckDetail)),
                   repairGuidance: coerced.reportRepairGuidance } : item) }
-              : decision, task, verdict.eventId);
+              : decision, task, verdict.eventId, decision.status === "completed");
             return {
               ...verdict,
               ...(reviewItem?.acceptancePolicyVersion !== undefined
@@ -4236,12 +4201,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           const result = runtime.scheduler.submitReviewBatch(eventIds, verdicts,
             verifiedFrozenBatch ? { eventIds: verifiedFrozenBatch, splitEventIds: step.splitReviewEventIds } : undefined);
           if (result.ok) {
+            let committed: LoopTaskRecord;
             try {
               const submittedIds = new Set(frozenItems.flatMap(item => item && eventIds.includes(item.eventId) ? [item.attemptId] : []));
               const reviewed = runtime.scheduler.snapshot();
               const passed = reviewed.seenAttempts.filter(item =>
                 submittedIds.has(item.attemptId) && item.disposition === "reviewed" && item.acceptance === "passed");
-              const committed = persist(runtime, parent => {
+              committed = persist(runtime, parent => {
                 return {
                   loopPlusBlockReview: undefined,
                   ...(typeof decision.estimatedRemainingRounds === "number"
@@ -4268,14 +4234,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               runtime.scheduler = runtime.createScheduler({ snapshot: before });
               throw error;
             }
-            if (Array.isArray(verdicts)) for (const verdict of verdicts) {
-              if (!verdict.reviewReport) continue;
-              try {
-                deps.writeReviewReport?.(runtime.taskId, verdict.eventId, verdict.reviewReport);
-              } catch (error) {
-                deps.log?.("loop-plus-personal-review-report-inline", { taskId: runtime.taskId, eventId: verdict.eventId, error: errorText(error) });
-              }
-            }
+            materializeCommittedReviewReports(committed, eventIds);
             runtime.reviewStep?.cloneReview?.abort.abort();
             const queued = runtime.queuedReviewStep;
             if (queued && !heldBatchIntact(runtime.scheduler.snapshot(), queued)) queued.cloneReview?.abort.abort();
@@ -4344,20 +4303,40 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     };
   }
 
-  function personalReviewSection(runtime: ParentRuntime, decision: LoopPlusDecision, task: LoopTaskRecord | null, eventId: string) {
+  function materializeReviewReport(taskId: string, eventId: string, body: string): string | undefined {
+    try {
+      return deps.writeReviewReport?.(taskId, eventId, body);
+    } catch (error) {
+      deps.log?.("loop-plus-personal-review-report-inline", { taskId, eventId, error: errorText(error) });
+      return undefined;
+    }
+  }
+
+  function materializeCommittedReviewReports(task: LoopTaskRecord, eventIds: readonly string[]): void {
+    if (!deps.writeReviewReport || !eventIds.length) return;
+    const submitted = new Set(eventIds);
+    const snapshot = task.loopPlus as LoopPlusSchedulerSnapshot | undefined;
+    for (const attempt of snapshot?.seenAttempts ?? []) {
+      if (attempt.disposition !== "reviewed" || !attempt.reviewReport) continue;
+      const eventId = buildLoopPlusFinishEventId(attempt.subtaskId, attempt.attemptId);
+      if (submitted.has(eventId)) materializeReviewReport(task.id, eventId, attempt.reviewReport);
+    }
+  }
+
+  function personalReviewSection(runtime: ParentRuntime, decision: LoopPlusDecision, task: LoopTaskRecord | null, eventId: string, includeBatchEvidence = false) {
     const attempt = runtime.scheduler.snapshot().seenAttempts.find(item => buildLoopPlusFinishEventId(item.subtaskId, item.attemptId) === eventId);
     if (!attempt) return null;
     const index = task?.subTasks.findIndex(subtask => subtask.id === attempt.subtaskId) ?? -1;
     const title = task && index >= 0 ? getLoopSubtaskDisplayTitle(index, task.subTasks[index]) : attempt.subtaskId;
     const review = decision.reviews?.find(item => item.reviewEventId === eventId);
-    const allowLegacyEvidence = decision.reviews?.length === 1;
+    const useBatchEvidence = includeBatchEvidence || decision.reviews?.length === 1;
     return buildLoopPlusAcceptanceFeedbackSection({
       snapshot: task?.loopPlusAcceptancePlan,
       subtaskTitles: [title],
       reviews: [{ eventId, acceptance: review?.acceptance ?? "passed", reason: review?.reason ?? decision.answerConclusion,
         repairGuidance: review?.repairGuidance,
-        checks: review?.checks ?? (allowLegacyEvidence ? decision.acceptance?.checks : undefined),
-        planResults: review?.acceptancePlanResults ?? (allowLegacyEvidence ? decision.acceptancePlanResults : undefined) }],
+        checks: review?.checks ?? (useBatchEvidence ? decision.acceptance?.checks : undefined),
+        planResults: review?.acceptancePlanResults ?? (useBatchEvidence ? decision.acceptancePlanResults : undefined) }],
     });
   }
 
@@ -4425,13 +4404,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   function readyCompletion(runtime: ParentRuntime, step: MainStep, decision: LoopPlusDecision,
-    acceptancePlan: LoopTaskRecord["loopPlusAcceptancePlan"]): LoopPlusScheduler | null {
+    task: LoopTaskRecord): LoopPlusScheduler | null {
     if (step.reportOnly || !sameLoopPlusReviewIds(confirmedLoopPlusReviewIds(decision), step.eventIds)) return null;
     const staged = runtime.createScheduler({ snapshot: runtime.scheduler.snapshot() });
     if (step.eventIds.length) {
       const snapshot = runtime.scheduler.snapshot();
       const frozenEvents = [snapshot.currentReview, ...snapshot.reviewQueue];
-      const expectedAcceptancePlanKeys = listLoopPlusAcceptancePlanFeedbackItems(acceptancePlan).map(item => item.key);
+      const expectedAcceptancePlanKeys = listLoopPlusAcceptancePlanFeedbackItems(task.loopPlusAcceptancePlan).map(item => item.key);
       const verdicts: LoopPlusReviewVerdict[] = [];
       for (const eventId of step.eventIds) {
         const frozenItem = frozenEvents.find((event) => event?.eventId === eventId);
@@ -4443,6 +4422,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         });
         if (completion.effect !== "record") return null;
         const acceptancePlanResults = decision.acceptancePlanResults ?? [];
+        const report = personalReviewSection(runtime, decision, task, eventId, true);
         verdicts.push({
           eventId,
           acceptance: completion.acceptance,
@@ -4455,6 +4435,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             expectedAcceptancePlanKeys,
           } : decision.acceptancePlanResults ? { acceptancePlanResults: decision.acceptancePlanResults } : {}),
           ...(decision.acceptance?.checks ? { checks: decision.acceptance.checks } : {}),
+          ...(report ? { reviewReport: report.body } : {}),
         });
       }
       if (!staged.submitReviewBatch(step.eventIds, verdicts).ok) return null;
@@ -4549,6 +4530,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       clearProtocolFailure(runtime);
       diagnostic("committed", stage, attempt);
       try {
+        materializeCommittedReviewReports(saved, step.eventIds);
         recordAcceptancePlanFeedback(runtime, decision, { readTask: () => saved });
       } finally {
         publishCompletion(runtime, saved);
@@ -4742,7 +4724,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (decision.status === "completed") {
       if (guardedParent && deps.commitOrdinaryRun) {
         // The commit loop handles temporary lock contention and revalidates the staged completion.
-        const staged = readyCompletion(runtime, step, decision, guardedParent.loopPlusAcceptancePlan);
+        const staged = readyCompletion(runtime, step, decision, guardedParent);
         if (staged) return commitReadyCompletion(runtime, step, decision, staged, guardedParent, deps.commitOrdinaryRun);
       }
       const currentTask = deps.readTask(runtime.taskId);
@@ -5658,7 +5640,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         const gate = launchGate(runtime, record, epoch, mainGeneration);
         if (gate === "stop") {
           restoreMeta();
-          abandonUnstarted(runtime, record);
           logLaunchPersist(runtime, record.attemptId, "launch-commit", "cancelled", "stopped", attempt);
           return false;
         }
@@ -5789,7 +5770,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         return;
       }
       if (runtime.stopRequested || runtime.scheduler.snapshot().parentStopped) {
-        abandonUnstarted(runtime, record);
         return;
       }
       if (runtime.autoPaused) {
@@ -5838,8 +5818,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
               logPersistenceFailure(runtime.taskId, "release-reservation", error, runtime, record.attemptId);
             }
           }
-        } else if (runtime.stopRequested || runtime.scheduler.snapshot().parentStopped) {
-          abandonUnstarted(runtime, record);
         }
         return;
       }
@@ -5880,7 +5858,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       const reservation = confirmed.subTasks.find(item => item.id === record.subtaskId)?.launchReservation;
       const guardedCommit = runtime.ordinary && reservation?.attemptId === record.attemptId ? deps.commitOrdinaryRun : undefined;
       if (!guardedCommit) notifyStarted();
-      const history = runtime.scheduler.snapshot().seenAttempts.filter(item => item.subtaskId === record.subtaskId);
+      const history = confirmed.loopPlus.seenAttempts.filter(item => item.subtaskId === record.subtaskId);
       const currentIndex = history.findIndex(item => item.attemptId === record.attemptId);
       const isReprompt = Boolean(history[currentIndex]?.replacesAttemptId);
       const source = findRepairReviewSource(history, currentIndex, decision.continueFromSubtaskId === record.subtaskId);
@@ -5892,12 +5870,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           planResults: source.acceptancePlanResults, repairGuidance: source.repairGuidance,
           snapshot: confirmed.loopPlusAcceptancePlan,
         });
-        let path: string | undefined;
-        try {
-          path = deps.writeReviewReport?.(runtime.taskId, eventId, body);
-        } catch (error) {
-          deps.log?.("loop-plus-personal-report-inline", { taskId: runtime.taskId, attemptId: source.attemptId, error: errorText(error) });
-        }
+        const path = materializeReviewReport(runtime.taskId, eventId, body);
         repairPrompt = [path ? `继续本子任务，按个人审查报告修复并复验：${path}` : "继续本子任务，按以下个人审查报告修复并复验。",
           ...(executionRole === "general" ? ["保持只读，仅补充调查和证据。"] : []),
           ...(!path ? ["", body] : [])].join("\n");
@@ -5979,6 +5952,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         }
         inFlight.settled = true;
         if (result.reservationUnconfirmed) {
+          if (runtime.stopRequested || runtime.scheduler.snapshot().parentStopped || runtime.released) return;
           if (resumingAttempt) {
             // No CLI was admitted. Keep the original attempt recoverable through
             // the existing patrol instead of manufacturing a terminal event.
@@ -6074,22 +6048,6 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       mode,
       summary: `mode=split backend=${formatSubtaskRouteSummary(task?.modelRouting?.subtask, "backend unrecorded")} frontend=${formatSubtaskRouteSummary(task?.modelRouting?.subtaskFrontend, "frontend unrecorded")} analysis=${analysis}`,
     };
-  }
-
-  function abandonUnstarted(runtime: ParentRuntime, record: LoopPlusExecutionRecord): void {
-    if (runtime.attempts.has(record.attemptId)) {
-      return;
-    }
-    const stillRunning = runtime.scheduler.snapshot().running.some((item) => item.attemptId === record.attemptId);
-    if (!stillRunning) {
-      return;
-    }
-    applyFinish(runtime, {
-      subtaskId: record.subtaskId,
-      attemptId: record.attemptId,
-      outcome: "stopped",
-      detail: "lost-process",
-    });
   }
 
   function safeApplyFinish(runtime: ParentRuntime, input: AttemptFinish): void {
@@ -6275,8 +6233,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         }
       },
     } : deps;
-    if (input.outcome === "stopped" && input.detail !== "lost-process"
-      && !runtime.stopRequested && !snapshot.parentStopped && openAttempt) {
+    if (openAttempt && ((input.outcome === "stopped" && input.detail !== "lost-process")
+      || ((runtime.stopRequested || snapshot.parentStopped) && input.outcome !== "completed"))) {
       // Keep the reservation until the subtask continuation reports a result.
       const meta = staged.meta.get(input.subtaskId);
       if (meta) {
@@ -6705,7 +6663,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       projectLaunchReservations(task, snapshot, subTasks);
       for (const record of snapshot.running) {
         if (!runtime.coldAttemptRecovery.has(record.attemptId) || hasSubtaskOwner(runtime, record)
-          || runtime.attempts.has(record.attemptId) || runtime.launching.has(record.attemptId)
+          || (runtime.attempts.get(record.attemptId)?.settled === false) || runtime.launching.has(record.attemptId)
           || runtime.finishes.has(record.attemptId)) continue;
         const subtask = subTasks.find(item => item.id === record.subtaskId);
         if (subtask) {

@@ -60,13 +60,10 @@ function fixture(logError?: (event: string, payload: { error: string }) => Promi
 }
 
 async function refreshAll(repository: ConfiguredModelRepository, configId: string | null): Promise<void> {
-  await Promise.all([
-    repository.refreshCodexConfigModel(configId),
-    repository.refreshGrokConfigModels(configId),
-    repository.refreshKimiCodeConfigModels(configId),
-    repository.refreshZcodeConfigModels(configId),
-    repository.refreshDshConfigModels(configId),
-  ]);
+  const commit = await repository.prepareRefresh({
+    codex: configId, grok: configId, dsh: configId, "kimi-code": configId, zcode: configId,
+  });
+  commit();
 }
 
 function snapshots(repository: ConfiguredModelRepository, configId: string | null | undefined) {
@@ -92,7 +89,7 @@ test("construction and all cache getters perform no I/O; undefined is never the 
   assert.equal(reads.length, 5);
 });
 
-test("five refresh methods retain their exact sources, parse helpers and field priority", async () => {
+test("the prepared refresh retains their exact sources, parse helpers and field priority", async () => {
   const { repository, current, state, profiles, reads, errors } = fixture();
   await refreshAll(repository, "profile");
   assert.deepEqual(reads, ["current:codex", "grok-text", "current:kimi-code", "current:zcode", "profile:dsh:profile"]);
@@ -205,12 +202,14 @@ test("read failures replace every stale cache with its original fallback and fir
   assert.ok(errors.every(({ payload }) => JSON.stringify(payload) === '{"error":"synthetic read failure"}'));
 });
 
-test("a synchronous error reporter failure still propagates after the fallback was cached", async () => {
+test("a synchronous reporter failure rejects preparation without changing existing entries", async () => {
   const reporterFailure = new Error("reporter failed");
   const { repository, state } = fixture(() => { throw reporterFailure; });
+  await refreshAll(repository, "profile");
+  const before = snapshots(repository, "profile");
   state.failure = new Error("reader failed");
-  await assert.rejects(repository.refreshGrokConfigModels("profile"), (error: unknown) => error === reporterFailure);
-  assert.equal(repository.getGrokConfigModels("profile")?.error, "reader failed");
+  await assert.rejects(refreshAll(repository, "profile"), (error: unknown) => error === reporterFailure);
+  assert.deepEqual(snapshots(repository, "profile"), before);
 });
 
 for (const failure of [new Error(""), "non-Error failure"]) {
@@ -255,7 +254,7 @@ test("DSH missing profile produces the original empty shape without current-conf
   assert.equal(repository.getDshConfigModels(null)?.defaultModel, "native-dsh");
 });
 
-test("concurrent refresh starts all five reads and a handled failure cannot stop other cache updates", async () => {
+test("concurrent preparation leaves all five cached values unpublished until it commits", async () => {
   const { port, reads } = fixture();
   let releaseCodex!: (value: Current) => void;
   const pendingCodex = new Promise<Current>((resolve) => { releaseCodex = resolve; });
@@ -268,115 +267,76 @@ test("concurrent refresh starts all five reads and a handled failure cannot stop
   await Promise.resolve();
   await Promise.resolve();
   assert.deepEqual(reads, ["failed-grok-text", "current:kimi-code", "current:zcode", "profile:dsh:profile"]);
-  assert.equal(repository.getCodexConfigModel("profile"), undefined);
+  assert.deepEqual(snapshots(repository, "profile"), Array(5).fill(undefined));
+  releaseCodex({ content: 'model = "late-codex"' });
+  await refreshing;
+  assert.equal(repository.getCodexConfigModel("profile"), "late-codex");
   assert.equal(repository.getGrokConfigModels("profile")?.error, "only Grok fails");
   assert.equal(repository.getKimiCodeConfigModels("profile")?.defaultModel, "kimi-alias");
   assert.ok(repository.getZcodeConfigModels("profile")?.models.length);
   assert.equal(repository.getDshConfigModels("profile")?.defaultModel, DSH_VERIFIED_MODEL_ID);
-  releaseCodex({ content: 'model = "late-codex"' });
-  await refreshing;
-  assert.equal(repository.getCodexConfigModel("profile"), "late-codex");
 });
 
-test("Grok execution reads fresh native TOML and obtains its cache identity only after reading", async () => {
-  const { repository, state, reads } = fixture();
-  await repository.refreshGrokConfigModels("before");
-  state.grok = grokText("fresh-grok");
-  let activeId = "before";
-  state.onRead = () => { activeId = "after"; };
-  const model = await repository.resolveGrokModelForRun("missing", () => {
-    reads.push(`identity:${activeId}`);
-    return activeId;
-  });
-  assert.equal(model, "fresh-grok");
-  assert.equal(repository.getGrokConfigModels("before")?.defaultModel, "grok-alias");
-  assert.equal(repository.getGrokConfigModels("after")?.defaultModel, "fresh-grok");
-  assert.deepEqual(reads, ["grok-text", "grok-text", "identity:after"]);
-});
-
-test("Kimi execution reads fresh content, uses aliases not provider model names, then resolves cache identity", async () => {
+test("Grok and Kimi execution read new native models and leave profile and native display caches intact", async () => {
   const { repository, current, state, reads } = fixture();
-  await repository.refreshKimiCodeConfigModels("before");
+  await refreshAll(repository, "profile");
+  await refreshAll(repository, null);
+  const profile = snapshots(repository, "profile");
+  const native = snapshots(repository, null);
+  reads.length = 0;
+  state.grok = grokText("fresh-grok");
   current["kimi-code"] = { content: kimiText("fresh-alias"), configContent: kimiText("wrong-field") };
-  let activeId = "before";
-  state.onRead = () => { activeId = "after"; };
-  assert.equal(await repository.resolveKimiCodeModelForRun(null, () => {
-    reads.push(`identity:${activeId}`);
-    return activeId;
-  }), "fresh-alias");
-  assert.equal(repository.getKimiCodeConfigModels("before")?.defaultModel, "kimi-alias");
-  assert.equal(repository.getKimiCodeConfigModels("after")?.defaultModel, "fresh-alias");
-  assert.deepEqual(reads, ["current:kimi-code", "current:kimi-code", "identity:after"]);
+  assert.equal(await repository.resolveGrokModelForRun("missing"), "fresh-grok");
+  assert.equal(await repository.resolveKimiCodeModelForRun(null), "fresh-alias");
+  assert.deepEqual(reads, ["grok-text", "current:kimi-code"]);
+  assert.deepEqual(snapshots(repository, "profile"), profile);
+  assert.deepEqual(snapshots(repository, null), native);
 });
 
-test("each ZCode run reads current content before identity and parses it once for both cache and wire", async (context) => {
-  const { repository, current, state, reads, errors } = fixture();
-  await repository.refreshZcodeConfigModels("before");
-  const previous = repository.getZcodeConfigModels("before");
+test("each ZCode run reads current content once and preserves its display cache", async (context) => {
+  const { repository, current, reads, errors } = fixture();
+  await repository.refreshZcodeConfigModels("profile");
+  const previous = repository.getZcodeConfigModels("profile");
   const content = zcodeText("synthetic-fresh-model");
   current.zcode = { content, configContent: "must not parse" };
-  let activeId = "before";
-  state.onRead = () => { activeId = "after"; };
-  const identity = () => {
-    reads.push(`identity:${activeId}`);
-    return activeId;
-  };
   const parseJson = JSON.parse;
   context.mock.method(JSON, "parse", (...args: Parameters<typeof JSON.parse>) => {
     if (args[0] === content) reads.push("parse:zcode");
     return parseJson(...args);
   });
 
-  const resolving = repository.resolveZcodeModelWireForRun(null, identity);
-  assert.deepEqual(reads, ["current:zcode", "current:zcode"]);
-  assert.equal(await resolving, "local-glm/synthetic-fresh-model$high");
-  assert.strictEqual(repository.getZcodeConfigModels("before"), previous);
-  assert.deepEqual(repository.getZcodeConfigModels("after"), {
-    models: ["local-glm/synthetic-fresh-model"],
-    labels: { "local-glm/synthetic-fresh-model": "synthetic-fresh-model" },
-    defaultModel: "local-glm/synthetic-fresh-model",
-    error: null,
-  });
-  assert.deepEqual(reads, ["current:zcode", "current:zcode", "identity:after", "parse:zcode"]);
-
-  assert.equal(await repository.resolveZcodeModelWireForRun(null, identity), "local-glm/synthetic-fresh-model$high");
-  assert.deepEqual(reads.slice(4), ["current:zcode", "identity:after", "parse:zcode"]);
+  assert.equal(await repository.resolveZcodeModelWireForRun(null), "local-glm/synthetic-fresh-model$high");
+  assert.equal(await repository.resolveZcodeModelWireForRun(null), "local-glm/synthetic-fresh-model$high");
+  assert.deepEqual(reads, ["current:zcode", "current:zcode", "parse:zcode", "current:zcode", "parse:zcode"]);
+  assert.strictEqual(repository.getZcodeConfigModels("profile"), previous);
   assert.deepEqual(errors, []);
 });
 
-test("runtime parse errors keep Grok/Kimi old caches but replace ZCode before throwing", async () => {
+test("runtime parse failures preserve the display snapshot and original errors", async () => {
   const { repository, current, state, errors } = fixture();
   await refreshAll(repository, "profile");
-  const grok = repository.getGrokConfigModels("profile");
-  const kimi = repository.getKimiCodeConfigModels("profile");
-  let identityReads = 0;
-  const identity = () => { identityReads += 1; return "profile"; };
+  const before = snapshots(repository, "profile");
   state.grok = "[";
   current["kimi-code"] = { content: "[" };
   current.zcode = { content: "{" };
-  await assert.rejects(repository.resolveGrokModelForRun(null, identity), { message: t("grok.invalidConfig") });
-  await assert.rejects(repository.resolveKimiCodeModelForRun(null, identity), { message: t("kimi.invalidConfig") });
-  assert.equal(identityReads, 0);
-  assert.equal(repository.getGrokConfigModels("profile"), grok);
-  assert.equal(repository.getKimiCodeConfigModels("profile"), kimi);
-  await assert.rejects(repository.resolveZcodeModelWireForRun(null, identity), { message: "ZCode provider config could not be parsed." });
-  assert.equal(identityReads, 1);
-  assert.deepEqual(repository.getZcodeConfigModels("profile"), readZcodeConfigModels("{"));
+  await assert.rejects(repository.resolveGrokModelForRun(null), { message: t("grok.invalidConfig") });
+  await assert.rejects(repository.resolveKimiCodeModelForRun(null), { message: t("kimi.invalidConfig") });
+  await assert.rejects(repository.resolveZcodeModelWireForRun(null), { message: "ZCode provider config could not be parsed." });
+  assert.deepEqual(snapshots(repository, "profile"), before);
   assert.deepEqual(errors, []);
 });
 
-test("runtime empty-model failures preserve their cache-write and error contracts", async () => {
+test("runtime empty-model failures preserve native display data and original errors", async () => {
   const { repository, current, state } = fixture();
   await refreshAll(repository, null);
+  const before = snapshots(repository, null);
   state.grok = "";
   current["kimi-code"] = { content: "" };
   current.zcode = { content: "" };
-  await assert.rejects(repository.resolveGrokModelForRun(null, () => null), { message: t("grok.noConfiguredModels") });
-  await assert.rejects(repository.resolveKimiCodeModelForRun(null, () => null), { message: t("kimi.noConfiguredModels") });
-  await assert.rejects(repository.resolveZcodeModelWireForRun(null, () => null), { message: "请先在 ZCode provider_config.json 中添加模型。" });
-  assert.deepEqual(repository.getGrokConfigModels(null), parseGrokConfigModels(""));
-  assert.deepEqual(repository.getKimiCodeConfigModels(null), parseKimiCodeConfigModels(""));
-  assert.deepEqual(repository.getZcodeConfigModels(null), readZcodeConfigModels(""));
+  await assert.rejects(repository.resolveGrokModelForRun(null), { message: t("grok.noConfiguredModels") });
+  await assert.rejects(repository.resolveKimiCodeModelForRun(null), { message: t("kimi.noConfiguredModels") });
+  await assert.rejects(repository.resolveZcodeModelWireForRun(null), { message: "请先在 ZCode provider_config.json 中添加模型。" });
+  assert.deepEqual(snapshots(repository, null), before);
 });
 
 test("runtime missing content keeps Kimi/ZCode content-only reads and DSH empty-profile parsing", async () => {
@@ -384,30 +344,26 @@ test("runtime missing content keeps Kimi/ZCode content-only reads and DSH empty-
   current["kimi-code"] = { configContent: kimiText("must-not-use") };
   current.zcode = { configContent: createZcodeExampleText() };
   profiles.set("profile", {});
-  await assert.rejects(repository.resolveKimiCodeModelForRun(null, () => null), { message: t("kimi.noConfiguredModels") });
-  await assert.rejects(repository.resolveZcodeModelWireForRun(null, () => null), { message: "请先在 ZCode provider_config.json 中添加模型。" });
+  await assert.rejects(repository.resolveKimiCodeModelForRun(null), { message: t("kimi.noConfiguredModels") });
+  await assert.rejects(repository.resolveZcodeModelWireForRun(null), { message: "请先在 ZCode provider_config.json 中添加模型。" });
   await assert.rejects(repository.resolveDshModelForRun(null, "profile"), { message: parseDshConfigModels("").error! });
-  assert.deepEqual(repository.getKimiCodeConfigModels(null), parseKimiCodeConfigModels(""));
-  assert.deepEqual(repository.getZcodeConfigModels(null), readZcodeConfigModels(""));
-  assert.deepEqual(repository.getDshConfigModels("profile"), parseDshConfigModels(""));
+  assert.deepEqual(snapshots(repository, null), Array(5).fill(undefined));
+  assert.deepEqual(snapshots(repository, "profile"), Array(5).fill(undefined));
 });
 
-test("runtime read errors propagate unchanged without identity reads, stale writes or refresh logging", async () => {
+test("runtime read errors propagate unchanged without stale writes or refresh logging", async () => {
   const { repository, state, errors } = fixture();
   await refreshAll(repository, "profile");
   const before = snapshots(repository, "profile");
   const failure = new Error("runtime read error");
   state.failure = failure;
-  let identityReads = 0;
-  const identity = () => { identityReads += 1; return "profile"; };
   for (const resolving of [
-    repository.resolveGrokModelForRun(null, identity),
-    repository.resolveKimiCodeModelForRun(null, identity),
-    repository.resolveZcodeModelWireForRun(null, identity),
+    repository.resolveGrokModelForRun(null),
+    repository.resolveKimiCodeModelForRun(null),
+    repository.resolveZcodeModelWireForRun(null),
     repository.resolveDshModelForRun(null, "profile"),
     repository.resolveDshModelWireForRun(null, "profile"),
   ]) await assert.rejects(resolving, (error: unknown) => error === failure);
-  assert.equal(identityReads, 0);
   assert.deepEqual(snapshots(repository, "profile"), before);
   assert.deepEqual(errors, []);
 });
@@ -434,7 +390,7 @@ test("DSH fresh profile resolution preserves captured identity, field precedence
   let activeId = "profile";
   state.onRead = () => { activeId = "changed-during-read"; };
   assert.equal(await repository.resolveDshModelForRun(null, activeId), "fresh-dsh");
-  assert.equal(repository.getDshConfigModels("profile")?.defaultModel, "fresh-dsh");
+  assert.equal(repository.getDshConfigModels("profile")?.defaultModel, DSH_VERIFIED_MODEL_ID);
   assert.equal(repository.getDshConfigModels(activeId), undefined);
   assert.equal(await repository.resolveDshModelWireForRun("fresh-dsh", "profile"), toDshModelWireValue("fresh-dsh"));
   await assert.rejects(repository.resolveDshModelForRun("removed", "profile"), { message: "DSH has no configured executable model." });
@@ -446,7 +402,7 @@ test("DSH fresh profile resolution preserves captured identity, field precedence
   const expectedError = parseDshConfigModels("{").error!;
   await assert.rejects(repository.resolveDshModelForRun(null, "profile"), { message: expectedError });
   await assert.rejects(repository.resolveDshModelWireForRun(null, "profile"), { message: expectedError });
-  assert.equal(repository.getDshConfigModels("profile")?.error, expectedError);
+  assert.equal(repository.getDshConfigModels("profile")?.error, null);
   assert.equal(reads.length, 9);
   assert.ok(reads.every((source) => source === "profile:dsh:profile"));
 });

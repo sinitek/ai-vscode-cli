@@ -1,7 +1,7 @@
 {
   "$schema": "../ontology.schema.json",
   "version": "1.0.0",
-  "as_of": "2026-11-19",
+  "as_of": "2026-12-11",
   "domain": {
     "id": "cli-plugin-runtime",
     "name": "VS Code CLI 插件运行时",
@@ -325,7 +325,7 @@
       "id": "plugin.config_profile",
       "name": "CLI 配置档案",
       "kind": "configuration",
-      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化复用 Codex 配置行、问号 tooltip 和主题语义色，只映射 models.default、models.default_reasoning_effort 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens，并保留未展示字段。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。配置中心不再提供 MCP 管理，也不会从配置页改写已有 MCP 配置。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 七个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 自动补思考声明，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。Skills 与市场目标是七个，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode。",
+      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化复用 Codex 配置行、问号 tooltip 和主题语义色，只映射 models.default、models.default_reasoning_effort 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens，并保留未展示字段。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。配置中心不再提供 MCP 管理，也不会从配置页改写已有 MCP 配置。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 七个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 自动补思考声明，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。全局 Skills 卡片、原生 ZIP 选择器、市场和复制目标均由服务平台集合派生。切换档案关闭旧弹层并阻止旧响应回写，安装完成只刷新当前匹配的 CLI。",
       "status": "active",
       "aliases": [
         "配置中心",
@@ -351,7 +351,8 @@
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
         },
         {
-          "path": "src/config/cliGlobalSkills.ts"
+          "path": "src/config/cliGlobalSkills.ts",
+          "anchor": "CLI_GLOBAL_SKILL_PLATFORMS"
         },
         {
           "path": "src/shared/userHomePaths.ts"
@@ -425,6 +426,14 @@
           "path": "src/webview/configView.ts"
         },
         {
+          "path": "media/config/assets/config-app-ui.js",
+          "anchor": "ConfigEditorPanel"
+        },
+        {
+          "path": "scripts/config_webview_bridge_smoke.cjs",
+          "anchor": "checkSkillsCards"
+        },
+        {
           "path": "src/test/config/modelimport.test.ts"
         },
         {
@@ -473,7 +482,7 @@
       "id": "plugin.loop_task",
       "name": "Loop 任务",
       "kind": "aggregate",
-      "description": "插件内采用主从多智能体的任务编排记录，包含主任务、子任务、群聊沟通文件、状态恢复和本地持久化。经典 Loop 主任务除每轮简单直办外负责拆分、派发、协调并信任子任务汇报判断完成，不亲自验收测试；用户或项目规则要求的验证优先复用子任务已通过且仍覆盖当前改动的结果，仅补缺失、失败或失效部分，明确要求独立验收或交叉复核时仍另派，均无要求时默认不做。经典子任务加载真实工作区规则并自主实施。经典同批子任务按 1 秒间隔错峰启动，互不冲突的任务仍可并行；局部中断或失败不会终止仍为 running 的父任务，等待期间尚未启动项标记 skipped；单项完成唤醒现有主循环按剩余名额评估补派，补派和等待均按本轮新增汇报重估进度。经典主任务用内置 classicLoopDecisionHelper.js 生成并校验 JSON 决策，与宿主共用字段校验；诊断错误会交回主任务同轮修正。主调用或 JSON 纠错期间的晚到子任务汇报按现有报告水位排队，不撤销当前有效回复；纠错冻结原汇报及 blocked ID，本轮仅消费调用开始时的汇报，blocked 处置不吞掉同期兄弟汇报。独立派发正常提交，同 ID 重派须先处理未读报告；晚到结果未处理时，waiting 不误暂停、completed/blocked 不提前结束，唤醒原主循环下一轮汇总。新补充需求仍使当前回复失效并重新决策。非完成决策需提交进度估算和本批交付类型，有效决策 JSON 气泡在主聊天和群聊中以 JSON 树展示。Loop+ 已派发工作保持事件驱动验收；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。用户停止统一停止父子任务；缺失或未知持久化 status 不得恢复为 running。 中断恢复先订阅完成事件再交接恢复所有权，活动 blocked 子任务仍占名额；群聊主任务成员状态按主模型调用态投影。",
+      "description": "插件内采用主从多智能体的任务编排记录，包含主任务、子任务、群聊沟通文件、状态恢复和本地持久化。经典 Loop 主任务除每轮简单直办外负责拆分、派发、协调并信任子任务汇报判断完成，不亲自验收测试；用户或项目规则要求的验证优先复用子任务已通过且仍覆盖当前改动的结果，仅补缺失、失败或失效部分，明确要求独立验收或交叉复核时仍另派，均无要求时默认不做。经典子任务加载真实工作区规则并自主实施。经典同批子任务按 1 秒间隔错峰启动，互不冲突的任务仍可并行；局部中断或失败不会终止仍为 running 的父任务，等待期间尚未启动项标记 skipped；单项完成设置待续跑标记并唤醒现有主循环按剩余名额评估补派，补派和等待均按本轮新增汇报重估进度；若当前 JSON 准备收口为 completed 或 blocked，宿主保持父任务运行并在本次调用结束后立即重新决策。经典主任务用内置 dist/loopMainDecisionHelper.js 生成并校验 JSON 决策。每次调用冻结 invocationId、当前字段要求、派发额度和子任务 ID 上下文，helper 与宿主共用严格校验；helper 可原子保存规范正文并返回短回执，宿主核验回执后在最新任务状态门禁前再次校验。完整 JSON 仍可直接提交，回执失败时给出阶段、错误码和字段诊断并进入同轮重新决策。主调用或 JSON 纠错期间的晚到子任务汇报按现有报告水位排队，不撤销当前有效回复；纠错冻结原汇报及 blocked ID，本轮仅消费调用开始时的汇报，blocked 处置不吞掉同期兄弟汇报。独立派发正常提交，同 ID 重派须先处理未读报告；晚到结果未处理时，waiting 不误暂停、completed/blocked 不提前结束，唤醒原主循环下一轮汇总。新补充需求仍使当前回复失效并重新决策。非完成决策需提交进度估算和本批交付类型，有效决策 JSON 气泡在主聊天和群聊中以 JSON 树展示。Loop+ 已派发工作保持事件驱动验收；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。用户停止统一停止父子任务；缺失或未知持久化 status 不得恢复为 running。 中断恢复先订阅完成事件再交接恢复所有权，活动 blocked 子任务仍占名额；群聊主任务成员状态按主模型调用态投影。",
       "status": "active",
       "aliases": [
         "Loop",
@@ -510,6 +519,19 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/loopMainDecisionReceipt.ts",
+          "anchor": "inspectClassicDecisionSubmission"
+        },
+        {
+          "path": "src/test/loop/loopMainDecisionHelperContract.test.ts"
+        },
+        {
+          "path": "src/test/loop/loopMainDecisionReceipt.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopMainDecisionParsing.test.ts"
         }
       ]
     },
@@ -517,7 +539,7 @@
       "id": "plugin.scheduled_task",
       "name": "AI 对话定时任务",
       "kind": "aggregate",
-      "description": "由 AI 对话面板创建的一次性提示词执行记录，绑定工作区、CLI、对话 Tab 和可选执行配置；创建时可选择 Vibe、Loop 或 Loop+，到期后由扩展宿主按任务选中的模式及该模式已保存配置路由执行链，旧任务缺少模式字段时回退到目标 CLI 当前 interactiveMode。状态按 pending、running、completed、failed、cancelled 流转，扩展重启时 running 恢复为 pending。",
+      "description": "由 AI 对话面板创建的一次性提示词执行记录，绑定工作区、CLI、对话 Tab 和可选执行配置；创建时可选择 Vibe、Loop 或 Loop+，到期后由扩展宿主按任务选中的模式及该模式已保存配置路由执行链，旧任务缺少模式字段时回退到目标 CLI 当前 interactiveMode。状态按 pending、running、completed、failed、cancelled 流转。到期后先记 running；Vibe 提示词运行接管或 Loop/Loop+ 主任务所有权接管时立即持久记 completed，防止宿主重启后重复派发。接管前停机的任务恢复为 pending，停机后不再启动同批后续任务。",
       "status": "active",
       "aliases": [
         "定时任务",
@@ -810,7 +832,7 @@
     {
       "id": "plugin.rule.codex_active_turn_steer",
       "name": "Codex 活动主回合原生追加",
-      "description": "普通 Codex Vibe 的运行冲突弹窗可不中断追加；经典 Loop 与 Loop+ 原“补充需求”入口也可向已确认具备能力、身份匹配且已就绪的活动主决策回合原生追加。普通 Vibe 按 Tab、session、startedAt、当前 appender 及活动 turn 就绪状态核对原运行，经同一连接的 turn/steer 与 expectedTurnId 并入活动回合，保留线程写入归属、模型与配置。按钮默认禁用，仅原生 turn 确认后启用；准备、自动重试和 attempt 收尾撤销可用状态，旧运行通知不得启用新运行。普通对话按本次请求身份判断，不以工作区模式选择代替当前运行身份。仅普通 Vibe 在原生确认后保存独立用户消息和执行快照，失败保留草稿，不自动停止、转队列、另开会话或重发。Loop 群聊先沿原路径持久化补充需求、沟通和历史，再后台尝试追加；能力缺失、身份不符、未就绪或原生报错自动沿用原补充流程，无需重输。经典 Loop 保留 requirementsAtStart/pending-requirements 完成边界；Loop+ 保留持久 userMessageQueue，只有原决策正常应用并确认覆盖的 FIFO 前缀才消费，追加回执不提前确认。子任务、reviewer、独立提问、压缩及已收尾回合不开放；attempt 收尾清除 appender。",
+      "description": "普通 Codex Vibe 的运行冲突弹窗可不中断追加；经典 Loop 与 Loop+ 原“补充需求”入口也可向已确认具备能力、身份匹配且已就绪的活动主决策回合原生追加。普通 Vibe 按 Tab、session、startedAt、当前 appender 及活动 turn 就绪状态核对原运行，经同一连接的 turn/steer 与 expectedTurnId 并入活动回合，保留线程写入归属、模型与配置。按钮默认禁用，仅原生 turn 确认后启用；准备、自动重试和 attempt 收尾撤销可用状态，旧运行通知不得启用新运行。普通对话按本次请求身份判断，不以工作区模式选择代替当前运行身份。仅普通 Vibe 在原生确认后保存独立用户消息和执行快照，失败保留草稿，不自动停止、转队列、另开会话或重发。Loop 群聊先沿原路径持久化补充需求、沟通和历史，再后台尝试追加；能力缺失、身份不符、未就绪或原生报错自动沿用原补充流程，无需重输。经典 Loop 在主模型实际生成期间收到新补充需求时中断该决策并同轮重新判断，准备阶段需求由执行前快照纳入；子任务完成只设置续跑标记，不中断当前决策，过期 completed/blocked 结论不能提前收口。Loop+ 保留持久 userMessageQueue，只有原决策正常应用并确认覆盖的 FIFO 前缀才消费，追加回执不提前确认。子任务、reviewer、独立提问、压缩及已收尾回合不开放；attempt 收尾清除 appender。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -3188,7 +3210,7 @@
     {
       "id": "plugin.rule.loop_group_shared_markdown",
       "name": "Loop 群聊复用普通 AI 对话的 Markdown 渲染",
-      "description": "Loop / Loop+ 群聊时间线、总结和提问回复复用普通 AI 对话的 Markdown 运行时、Marked / JSONFormatter 资源及主题样式；初始载入与增量补丁均支持标题、列表、表格、引用、代码、JSON 树、图片和 SVG。提问弹窗的用户、回复和系统气泡使用群聊同一 Markdown 挂载链路。定时刷新与宿主补丁跳过未变化内容，更新时保留气泡内部横纵滚动位置；群聊主时间线按是否接近底部跟随，提问弹窗新内容出现或重新打开时自动滚到底部并在下一帧校正，无变化刷新保留阅读位置，隐藏时不主动滚动。沟通文件保留原有受限预览入口，代码块路径不转换为预览按钮；思考动画及调度保持原行为。图片解析、预览、下载使用共享扩展宿主处理器，沿用地址和字节校验、过期页面保护及禁用预览脚本的安全边界，不执行原始 HTML。",
+      "description": "Loop / Loop+ 群聊时间线、总结和提问回复复用普通 AI 对话的 Markdown 运行时、Marked / JSONFormatter 资源及主题样式；初始载入与增量补丁均支持标题、列表、表格、引用、代码、JSON 树、图片和 SVG。提问弹窗的用户、回复和系统气泡使用群聊同一 Markdown 挂载链路。父任务为 completed 时，群聊顶部的完成报告弹窗使用这条链路展示当前任务记录生成的回答结论和完成摘要。定时刷新与宿主补丁跳过未变化内容，更新时保留气泡内部横纵滚动位置；群聊主时间线按是否接近底部跟随，提问弹窗新内容出现或重新打开时自动滚到底部并在下一帧校正，无变化刷新保留阅读位置，隐藏时不主动滚动。沟通文件保留原有受限预览入口，代码块路径不转换为预览按钮；思考动画及调度保持原行为。图片解析、预览、下载使用共享扩展宿主处理器，沿用地址和字节校验、过期页面保护及禁用预览脚本的安全边界，不执行原始 HTML。",
       "status": "active",
       "aliases": [
         "Loop",
@@ -3196,6 +3218,7 @@
         "群聊",
         "Markdown",
         "提问回复",
+        "完成报告",
         "增量渲染"
       ],
       "applies_to": [
@@ -4250,6 +4273,39 @@
       ]
     },
     {
+      "id": "plugin.rule.config_model_panel_publication",
+      "name": "配置档案与模型状态同步发布",
+      "kind": "business_rule",
+      "description": "同一窗口的主动刷新和心跳共用发布入口。捕获工作区、CLI、档案 ID 和共享修订号，读取各 CLI 的配置派生模型及 OpenCode 角色状态。当前请求核对已捕获的档案身份和修订号后，提交偏好和模型数据，推进心跳基线并推送面板。旧请求不能提交或发布。同一档案的内容更新也刷新模型候选。Grok、Kimi Code、ZCode、DSH 运行准备保持新鲜读取，结果仅用于本次执行。历史恢复和模型编辑继续使用明确档案 ID。显式空档案可加载原生配置。",
+      "status": "active",
+      "applies_to": [
+        "plugin.config_profile",
+        "plugin.chat_panel",
+        "plugin.extension_host"
+      ],
+      "source_refs": [
+        {
+          "path": "src/webviewCommandCoordinator.ts"
+        },
+        {
+          "path": "src/extension.ts"
+        },
+        {
+          "path": "src/extensionHost/modelSettings.ts"
+        },
+        {
+          "path": "src/config/configuredModelRepository.ts"
+        },
+        {
+          "path": "src/test/config/currentConfigOwnership.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "刷新契约"
+        }
+      ]
+    },
+    {
       "id": "plugin.rule.config_apply_serializes_runtime_writes",
       "name": "配置应用原子写入与读取时生效",
       "description": "同一扩展进程内按 CLI 串行显式应用，并保留应用后读回校验。插件管理的七种 CLI 运行配置复用同一公共原子写入，各平台用同目录临时文件重命名替换，单个文件替换失败时只清理临时文件，不删除目标原件。Claude 和 OpenCode 的配置仍跟随已有有效文件符号链接，并保留权限。配置选择快照可跨窗口共享，但不使用跨进程文件互斥或执行租约；任务启动忽略发送时携带的旧档案选择，按启动时读取到的当前配置运行。跨窗口并发编辑、应用和 Codex 信任写入不保证事务隔离，最后完成的写入生效。部分写入不自动回滚。runner 配置指纹仍仅用于连接复用隔离。",
@@ -4538,7 +4594,7 @@
     {
       "id": "plugin.rule.loop_supplement_queue",
       "name": "Loop 与 Loop+ 忙碌时可连续补充需求",
-      "description": "群聊补充需求弹窗独立于主模型运行锁，入口提交后不禁用且不等待增量补丁，可连续提交并按顺序持久化到任务记录和群聊。多行输入框支持粘贴图片和文件，通过既有普通附件上传校验及临时目录保存，并将带 @ 的路径插入原光标位置；含空格路径加引号，上传期间不可提交，失败保留正文，关闭弹窗后忽略迟到回执。Loop 与 Loop+ 的非空补充正文同时按任务所属 CLI 写入当前工作区历史提示词并立即刷新列表，沿用既有去重、复用置顶、收藏和保留规则；空白输入或任务不存在时不记录。Loop+ 复用持久化 userMessageQueue，忙碌时排队且不打断当前调用；经典 Loop 随下次判断读取，完成结论若未覆盖调用期间新到的需求则返回 pending-requirements，原轮次重新判断。弹窗关闭后的重复确认不提交，不改变终态任务与停止任务的恢复边界。",
+      "description": "群聊补充需求弹窗独立于主模型运行锁，入口提交后不禁用且不等待增量补丁，可连续提交并按顺序持久化到任务记录和群聊。弹窗提供提交与历史标签，历史从当前任务群聊转录展示完整补充需求及有效时间，最近提交在前，切换保留草稿并随群聊刷新。多行输入框支持粘贴图片和文件，通过既有普通附件上传校验及临时目录保存，并将带 @ 的路径插入原光标位置；含空格路径加引号，上传期间不可提交，失败保留正文，关闭弹窗后忽略迟到回执。Loop 与 Loop+ 的非空补充正文同时按任务所属 CLI 写入当前工作区历史提示词并立即刷新列表，沿用既有去重、复用置顶、收藏和保留规则；空白输入或任务不存在时不记录。Loop+ 复用持久化 userMessageQueue，忙碌时排队且不打断当前调用；经典 Loop 在队列、会话接管、压缩及配置等待结束后统一刷新需求、报告水位、容量及 helper 上下文并生成实际提示词，准备期间新增需求进入本次判断。实际调用期间新到需求使结果返回 pending-requirements，由原轮次重新判断。JSON 纠错执行前需求已变化时交回同轮重新判断，纠错报告水位与 blocked ID 沿用首次实际调用的快照。弹窗关闭后的重复确认不提交，不改变终态任务与停止任务的恢复边界。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -4916,7 +4972,7 @@
     {
       "id": "plugin.rule.loop_subtask_interruption_isolated",
       "name": "Loop 子任务中断与父任务状态隔离",
-      "description": "单个子任务停止或失败时只保留该子任务为待续跑状态，该子任务保留活动关联；同一批次按 1 秒间隔错峰启动，任务中断期间尚未启动的子任务标记为 skipped。成功汇报逐项唤醒现有主循环评估补派。经典 Loop 成员调用停止或重试耗尽、执行器退出并提交 blocked 后，立即从旧批次释放该次执行身份并唤醒主控制器；主任务可显式 continue 或以相同 ID 和来源常规派发续跑。waiting 决策漏处置已退出的 blocked ID 时由协议校验要求纠正。仍存活的成员继续占用原名额，用户停止整个任务仍禁止自动恢复。父控制器恢复时，冷宿主重启失联的开放子任务；当前宿主仍持有的活动子任务纳入恢复批次，由新主控制器等待原调用且不重复启动，父任务恢复为 running 并保留活动成员 ID。当前宿主通过一个共用的 5 分钟巡检时钟核对真实执行所有权和等待状态；经典 Loop 取消失联批次调用、保留未完成 blocked 子任务和原等待控制器，并将父任务标记为 stopped + runtimeInterrupted，使群聊“继续”可以续跑；普通 Loop+ 显式继续或巡检确认失联后，宿主优先恢复唯一匹配的完成回执，将其余结果以原 attempt 的 unconfirmed 事件交主任务核对报告和产物。缺少成员元数据的历史开放项同样可验收，主任务决定通过或沿原逻辑 ID 返工。waiting 预留按原流程启动。准备、来源/会话锁、压缩、隐藏重试与收尾保持活动，调用开始后的 5 分钟仅作为启动交接宽限，活动兄弟和手动续跑阻止误恢复；迟到回调不重复回报。经典 Loop 子任务调用停止并提交 blocked 后，批次立即将该中断交给仍运行的主控制器，读取失败证据后按原 ID 续跑、以证据结案或跳过；仍存活的兄弟任务不阻止主任务处理该中断，整任务停止、澄清和主任务失败熔断仍禁止自动唤醒。Loop+ 主任务意外退出恢复和协议纠错不设累计次数上限；自动重试在群聊显示序号和原因。主动停止、暂停、完成、澄清、身份不匹配或权威状态无法确认时仍不得自动复活，经典 Loop 继续按自身失败策略处理；普通 Loop+ 冷宿主主任务仅当原主 Tab 仍在 AI 助手面板打开且具备一小时内可靠的首次中断时间时自动恢复，否则须显式继续。用户从 Loop 群聊或主任务 Tab 停止整个任务时，父任务和活动子任务统一进入 stopped。中止请求绑定点击时的 tabId；经典 Loop 主标签停止先覆盖全部同父任务运行，内部抢占仍只取消当前模型调用。Loop+ 先关闭内存调度门并取消主、子调用，再持久化停止状态，不等待面板刷新。普通 Loop/Loop+ 宿主意外退出的运行核对另以 runtimeInterrupted 标记，保留活动子任务 ID 与 Loop+ 原快照，失去进程的 running 子任务转为 blocked。Loop+ 群聊按钮同时检查主模型忙闲与开放 attempt：父任务仍 running 且有非中断活动子任务时隐藏普通“继续执行”并保留“中止”；宿主确认既无控制器也无活动子调用时，群聊允许从遗留 running 或 blocked 记录继续验收。投影和宿主受理共用此门禁，保证两按钮互斥并拒绝过期消息；继续入口可用时隐藏中止入口，继续不可用时保留中止；切模型保留独立的主模型路由更新路径。恢复控制器纳入运行所有权，重复回报不重复启动或验收；主动停止、已完成任务和非法快照仍拒绝自动复活；经典 Loop 仍按其原失败限制处理。 经典 Loop 恢复批次交给新主控制器前先订阅逐项完成事件再释放恢复所有权；活动 ID 对应的 blocked 子任务继续占用并发名额；群聊主任务成员按主模型实际调用状态显示等待中或运行中。",
+      "description": "单个子任务停止或失败时只保留该子任务为待续跑状态，该子任务保留活动关联；同一批次按 1 秒间隔错峰启动，任务中断期间尚未启动的子任务标记为 skipped。成功汇报逐项唤醒现有主循环评估补派。经典 Loop 成员调用停止或重试耗尽、执行器退出并提交 blocked 后，立即从旧批次释放该次执行身份并唤醒主控制器；主任务可显式 continue 或以相同 ID 和来源常规派发续跑。waiting 决策漏处置已退出的 blocked ID 时由协议校验要求纠正。仍存活的成员继续占用原名额，用户停止整个任务仍禁止自动恢复。父控制器恢复时，冷宿主重启失联的开放子任务；当前宿主仍持有的活动子任务纳入恢复批次，由新主控制器等待原调用且不重复启动，父任务恢复为 running 并保留活动成员 ID。当前宿主通过一个共用的 5 分钟巡检时钟核对真实执行所有权和等待状态；经典 Loop 取消失联批次调用、保留未完成 blocked 子任务和原等待控制器，并将父任务标记为 stopped + runtimeInterrupted，使群聊“继续”可以续跑；普通 Loop+ 显式继续或巡检确认失联后，宿主优先恢复唯一匹配的完成回执，将其余结果以原 attempt 的 unconfirmed 事件交主任务核对报告和产物。缺少成员元数据的历史开放项同样可验收，主任务决定通过或沿原逻辑 ID 返工。waiting 预留按原流程启动。准备、来源/会话锁、压缩、隐藏重试与收尾保持活动，调用开始后的 5 分钟仅作为启动交接宽限，活动兄弟和手动续跑阻止误恢复；迟到回调不重复回报。经典 Loop 子任务调用停止并提交 blocked 后，批次立即将该中断交给仍运行的主控制器，读取失败证据后按原 ID 续跑、以证据结案或跳过；仍存活的兄弟任务不阻止主任务处理该中断，用户主动停止、等待澄清和宿主中断仍禁止自动唤醒。经典 Loop 主任务因业务 blocked 进入 needs-review 时，五分钟巡检在原工作区、主 Tab、CLI、会话与任务身份匹配且主 Tab 空闲后自动唤醒复核；主模型连续失败达到 5 次时仍等待显式恢复。恢复按任务文件和版本 CAS，重复巡检不重复启动。Loop+ 主任务意外退出恢复和协议纠错不设累计次数上限；自动重试在群聊显示序号和原因。主动停止、暂停、完成、澄清、身份不匹配或权威状态无法确认时仍不得自动复活，经典 Loop 继续按自身失败策略处理；普通 Loop+ 冷宿主主任务仅当原主 Tab 仍在 AI 助手面板打开且具备一小时内可靠的首次中断时间时自动恢复，否则须显式继续。用户从 Loop 群聊或主任务 Tab 停止整个任务时，父任务和活动子任务统一进入 stopped。中止请求绑定点击时的 tabId；经典 Loop 主标签停止先覆盖全部同父任务运行，内部抢占仍只取消当前模型调用。Loop+ 先关闭内存调度门并取消主、子调用，再持久化停止状态，不等待面板刷新。普通 Loop/Loop+ 宿主意外退出的运行核对另以 runtimeInterrupted 标记，保留活动子任务 ID 与 Loop+ 原快照，失去进程的 running 子任务转为 blocked。Loop+ 群聊按钮同时检查主模型忙闲与开放 attempt：父任务仍 running 且有非中断活动子任务时隐藏普通“继续执行”并保留“中止”；宿主确认既无控制器也无活动子调用时，群聊允许从遗留 running 或 blocked 记录继续验收。投影和宿主受理共用此门禁，保证两按钮互斥并拒绝过期消息；继续入口可用时隐藏中止入口，继续不可用时保留中止；切模型保留独立的主模型路由更新路径。恢复控制器纳入运行所有权，重复回报不重复启动或验收；主动停止、已完成任务和非法快照仍拒绝自动复活；经典 Loop 仍按其原失败限制处理。 经典 Loop 恢复批次交给新主控制器前先订阅逐项完成事件再释放恢复所有权；活动 ID 对应的 blocked 子任务继续占用并发名额；群聊主任务成员按主模型实际调用状态显示等待中或运行中。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -4960,6 +5016,9 @@
         },
         {
           "path": "src/test/extensionHost/loopModelSwitchResume.test.ts"
+        },
+        {
+          "path": "src/loopTaskStore.ts"
         }
       ]
     },
@@ -5088,7 +5147,7 @@
     {
       "id": "plugin.rule.loop_plus_waiting_review_watchdog",
       "name": "Loop/Loop+ 五分钟孤儿巡检、原主会话可靠提醒与恢复门禁",
-      "description": "需求12：复用共享五分钟时钟，当前工作区打开且身份匹配的主 Tab 和任务所有权限定候选。按 task/subtask/当前 attempt 精确检查活动标签及执行，旧 attempt 标签不能保护当前执行；活动但身份不明的 CLI 保守阻挡。经典持久 attempt 保存 launching/running/finishing；已启动的 running attempt 满五分钟且缺少匹配运行 Tab、活动 CLI、执行句柄、启动/收尾预留和完成回执，并在重读版本 CAS 后确认仍失联时转为 blocked，向原主任务持久通知核对与修复；不伪造成功摘要、报告或验收，父任务仍受原完成门禁约束。未启动派发恢复为 pending，冲突队列保留前置依赖并在前置完成后自动启动；脱离活动批次时通过可重试通知唤醒原主任务重评派发。Loop+ 热宿主复用唯一 unconfirmed 待验收事件。两者以稳定 attempt 键将结果未知的补充和 durable outbox 与结算同次保存，Loop+ 同时排入主任务消息队列；原主会话按消息 ID 去重、读回、唤醒后 CAS 确认。失败或宿主重建后独立于子任务状态重试，原主 Tab 关闭、父身份变化或所有权丢失时保留待投递记录，不跨会话写入。缺身份旧记录或无法核实状态保留原状。 每五分钟巡检只枚举当前 AI 助手面板仍打开的普通 Loop+ 主任务 Tab，不要求选中；CLI、主会话、任务身份须匹配。已关闭或缺失的主 Tab 不领取巡检、不写任务，也不由巡检创建；只有子任务 Tab 不构成候选。普通 Loop+ 宿主失联中断仅在可靠中断时间不超过一小时内自动恢复，超时或旧记录无可靠中断时间时保留快照、等待显式继续。符合准入时，按主任务 ID 取得执行权并核对持久版本及原主会话。两种所有权文件名都保护同一任务，其它任务持有旧版锁时，本任务仍可创建、续跑或恢复。本宿主的交互子任务只在执行者登记后报告已启动。登记前每次进入新的交互准备阶段都刷新期限，同一阶段停滞满五分钟且该 attempt 从未登记时，巡检取消准备并向原验收队列报告 failed 及阶段，匹配的完成回执优先。按逻辑子任务和 attempt 确认运行中、修复中成员失去执行 Tab 后，保留原 ID、已有汇报和匹配的回执，进入待验收。结果未知记录为 unconfirmed，由主任务决定通过或返工。待启动预留、执行中的同级和冻结批次保留各自身份。用户手动中止后仍可整理队列，显式继续后再执行主任务。澄清恢复原问题，存储或身份暂不能核实时下次再检查。恢复运行的状态提交清除上次中断说明。群聊按本次宿主失联标记显示恢复方式，手动停止沿用用户中止说明。其它宿主持有执行权时保留运行展示；中断写入核对判定失联时的父记录版本。运行、修复、验收均空闲时，巡检补充需求与消息队列同次提交。沿原 ID 续派可复用相容会话；兼容会话对应唯一空闲且身份匹配的子任务 Tab 时沿用原标签，否则新建；新 ID 接替时将关闭旧任务和派发合并提交。有前置依赖的验收等待依赖就绪。有管理员阻塞标记的任务不满足主任务自动唤醒条件；巡检可对账持久子任务结果但不调用主模型。群聊“继续执行”及管理员阻塞期间提交“补充需求”均可手动恢复；只有恢复状态成功提交才清除标记，忙碌等暂不可恢复情形下已保存补充继续排队。原主会话多行输入框执行也可恢复，需匹配工作区、CLI、会话和主任务 Tab；子任务或其它会话不会解除标记。主调用无法确认终态的 `LOOP_PLUS_RUN_UNCONFIRMED` 归为管理员介入阻塞。 热宿主巡检使用实时执行所有权处理刚失联的 attempt；冷宿主重建按持久化原 attempt 对账，不接管旧进程。自动恢复受打开且身份匹配的主 Tab 与可靠的一小时中断窗口限制；超时后可由群聊或原主会话显式恢复，并重新校验身份、快照、忙闲及停止/完成门禁。唯一匹配完成回执优先，其次仅采信绑定该 attempt 的明确持久终态；只有匹配终态才结算并生成对应验收/报告事件。冷启动恢复已准入但没有匹配终态的运行中或返修中开放 attempt，不生成 unconfirmed 验收事件，而是在恢复状态成功提交后沿原逻辑子任务及 attempt 续跑，保留运行/返修状态、历史、个人报告关联和沟通文件；重复扫描不重复启动。自动恢复不准入、身份/快照/存储无法核实时保留开放快照，等显式继续重新核验。热宿主即时失去执行者且无法确认终态仍按现有巡检路径记录 unconfirmed 并交主任务核验。无需验收的匹配成功报告留在 report 队列待主任务确认。用户主动停止后保留 stopped 门禁且不启动 CLI；唯一匹配回执按停止路径对账，其它开放 attempt 可保留为 unconfirmed 待验收项但不视为通过，验收与启动等显式恢复提交后继续；重复巡检按 attempt 与事件 ID 幂等。",
+      "description": "需求12：复用共享五分钟时钟，当前工作区打开且身份匹配的主 Tab 和任务所有权限定候选。按 task/subtask/当前 attempt 精确检查活动标签及执行，旧 attempt 标签不能保护当前执行；活动但身份不明的 CLI 保守阻挡。经典持久 attempt 保存 launching/running/finishing；已启动的 running attempt 满五分钟且缺少匹配运行 Tab、活动 CLI、执行句柄、启动/收尾预留和完成回执，并在重读版本 CAS 后确认仍失联时转为 blocked，向原主任务持久通知核对与修复；不伪造成功摘要、报告或验收，父任务仍受原完成门禁约束。未启动派发恢复为 pending，冲突队列保留前置依赖并在前置完成后自动启动；脱离活动批次时通过可重试通知唤醒原主任务重评派发。Loop+ 热宿主复用唯一 unconfirmed 待验收事件。两者以稳定 attempt 键将结果未知的补充和 durable outbox 与结算同次保存，Loop+ 同时排入主任务消息队列；原主会话按消息 ID 去重、读回、唤醒后 CAS 确认。失败或宿主重建后独立于子任务状态重试，原主 Tab 关闭、父身份变化或所有权丢失时保留待投递记录，不跨会话写入。缺身份旧记录或无法核实状态保留原状。 每五分钟巡检只枚举当前 AI 助手面板仍打开的普通 Loop+ 主任务 Tab，不要求选中；CLI、主会话、任务身份须匹配。已关闭或缺失的主 Tab 不领取巡检、不写任务，也不由巡检创建；只有子任务 Tab 不构成候选。普通 Loop+ 宿主失联中断仅在可靠中断时间不超过一小时内自动恢复，超时或旧记录无可靠中断时间时保留快照、等待显式继续。符合准入时，按主任务 ID 取得执行权并核对持久版本及原主会话。两种所有权文件名都保护同一任务，其它任务持有旧版锁时，本任务仍可创建、续跑或恢复。本宿主的交互子任务只在执行者登记后报告已启动。登记前每次进入新的交互准备阶段都刷新期限，同一阶段停滞满五分钟且该 attempt 从未登记时，巡检取消准备并向原验收队列报告 failed 及阶段，匹配的完成回执优先。按逻辑子任务和 attempt 确认运行中、修复中成员失去执行 Tab 后，保留原 ID、已有汇报和匹配的回执，进入待验收。结果未知记录为 unconfirmed，由主任务决定通过或返工。待启动预留、执行中的同级和冻结批次保留各自身份。用户手动中止后冻结验收和开放 attempt，显式继续后按原 ID 续跑。澄清恢复原问题，存储或身份暂不能核实时下次再检查。恢复运行的状态提交清除上次中断说明。群聊按本次宿主失联标记显示恢复方式，手动停止沿用用户中止说明。其它宿主持有执行权时保留运行展示；中断写入核对判定失联时的父记录版本。运行、修复、验收均空闲时，巡检补充需求与消息队列同次提交。沿原 ID 续派可复用相容会话；兼容会话对应唯一空闲且身份匹配的子任务 Tab 时沿用原标签，否则新建；新 ID 接替时将关闭旧任务和派发合并提交。有前置依赖的验收等待依赖就绪。有管理员阻塞标记的任务不满足主任务自动唤醒条件；巡检可对账持久子任务结果但不调用主模型。群聊“继续执行”及管理员阻塞期间提交“补充需求”均可手动恢复；只有恢复状态成功提交才清除标记，忙碌等暂不可恢复情形下已保存补充继续排队。原主会话多行输入框执行也可恢复，需匹配工作区、CLI、会话和主任务 Tab；子任务或其它会话不会解除标记。主调用无法确认终态的 `LOOP_PLUS_RUN_UNCONFIRMED` 归为管理员介入阻塞。 热宿主巡检使用实时执行所有权处理刚失联的 attempt；冷宿主重建按持久化原 attempt 对账，不接管旧进程。自动恢复受打开且身份匹配的主 Tab 与可靠的一小时中断窗口限制；超时后可由群聊或原主会话显式恢复，并重新校验身份、快照、忙闲及停止/完成门禁。唯一匹配完成回执优先，其次仅采信绑定该 attempt 的明确持久终态；只有匹配交付或真实失败才结算并生成对应验收/报告事件。宿主退出写入的 stopped 保留原 attempt。冷启动恢复已准入但没有匹配终态的运行中或返修中开放 attempt，不生成 unconfirmed 验收事件，而是在恢复状态成功提交后沿原逻辑子任务及 attempt 续跑，保留运行/返修状态、历史、个人报告关联和沟通文件；重复扫描不重复启动。自动恢复不准入、身份/快照/存储无法核实时保留开放快照，等显式继续重新核验。热宿主即时失去执行者且无法确认终态仍按现有巡检路径记录 unconfirmed 并交主任务核验。无需验收的匹配成功报告留在 report 队列待主任务确认。用户主动停止后保留 stopped 门禁且不启动 CLI；唯一匹配回执按停止路径对账，其它开放 attempt 保留原身份，验收与启动等显式恢复提交后继续；重复巡检按 attempt 与事件 ID 幂等。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"
@@ -6809,7 +6868,7 @@
     {
       "id": "plugin.rule.scheduled_task_one_shot_lifecycle",
       "name": "定时任务只执行一次并记录终态",
-      "description": "定时任务不支持 cron 或重复执行；到期后从 pending 进入 running，成功记录 completed，执行异常记录 failed 和错误文本，running 任务在扩展重启后降级为 pending 以便重试。",
+      "description": "定时任务不支持 cron 或重复执行；到期后从 pending 进入 running，Vibe 提示词运行接管或 Loop/Loop+ 主任务所有权接管时记录 completed，保证重启不重复派发已接管的任务。执行异常记录 failed 和错误文本；未接管而停机的 running 任务在扩展重启后降级为 pending 以便重试，停机不继续派发同批后续任务。",
       "status": "active",
       "applies_to": [
         "plugin.scheduled_task",
@@ -7106,7 +7165,7 @@
     {
       "id": "plugin.rule.classic_loop_report_driven",
       "name": "经典 Loop 信任汇报并复用有效验证结果",
-      "description": "除每轮简单直办外，经典 Loop 主任务负责拆分、派发、协调并依据子任务汇报判断目标完成，不检查实现细节、不亲自验收、不运行测试、构建或启动验证。用户或项目要求的测试、构建等验证可由实现子任务一并完成并汇报范围、命令或操作、结果与未完成项；已通过且仍覆盖当前改动的结果直接复用，仅补缺失、失败或后续改动影响的部分，未覆盖的实现后集成验证只补相应缺口。汇报不清时优先续接来源子任务补充说明，不因报告细节不足直接重测。明确要求独立验收或交叉复核时仍另派相应子任务，不能用实现自测替代；补充验证派发说明要求来源、已有结果、缺口和范围。用户未提不能忽略项目规则，两者均未要求时默认不增加验证。经典子任务首次派发与手动续跑均使用真实工作区加载项目规则，自主实施，不注入额外设计或强制实施流程。completed 只要求非空 finalSummary；acceptance、requirementCoverage 和 roundSummaries 可选兼容，不再是完成门槛。轻量总结不虚构验收通过。经典 Loop 的当前主任务决策使用 classicLoopDecisionHelper.js 的 template/build 和共享校验；非完成状态必须提交 progressEstimate 与 batchDelivery，校验诊断会触发同轮主任务纠错，有效决策保留为 JSON 树气泡。主轮次启动及收尾遇短时任务身份事务锁时，由原控制器在同一轮重试并复查停止状态。决策解析要求本次新建的终态运行记录。经典 Loop 主决策还可按当前 blocked ID 显式续跑原逻辑任务、基于明确成功证据结算 completed，或 skip；缺少证据、重复/未知/过期动作拒绝，运行器或等待批次存活时不可绕过完成门禁。Loop+ 已派发工作的隔离、验收、调度和管理员阻塞完成门槛不变；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。",
+      "description": "除每轮简单直办外，经典 Loop 主任务负责拆分、派发、协调并依据子任务汇报判断目标完成，不检查实现细节、不亲自验收、不运行测试、构建或启动验证。用户或项目要求的测试、构建等验证可由实现子任务一并完成并汇报范围、命令或操作、结果与未完成项；已通过且仍覆盖当前改动的结果直接复用，仅补缺失、失败或后续改动影响的部分，未覆盖的实现后集成验证只补相应缺口。汇报不清时优先续接来源子任务补充说明，不因报告细节不足直接重测。明确要求独立验收或交叉复核时仍另派相应子任务，不能用实现自测替代；补充验证派发说明要求来源、已有结果、缺口和范围。用户未提不能忽略项目规则，两者均未要求时默认不增加验证。经典子任务首次派发与手动续跑均使用真实工作区加载项目规则，自主实施，不注入额外设计或强制实施流程。completed 只要求非空 finalSummary；acceptance、requirementCoverage 和 roundSummaries 可选兼容，不再是完成门槛。轻量总结不虚构验收通过。经典 Loop 的当前主任务决策使用 dist/loopMainDecisionHelper.js 的 template/build 和共享校验；非完成状态必须提交 progressEstimate 与 batchDelivery，校验诊断会触发同轮主任务纠错，有效决策保留为 JSON 树气泡。主轮次启动及收尾遇短时任务身份事务锁时，由原控制器在同一轮重试并复查停止状态。决策解析要求本次新建的终态运行记录。经典 Loop 主决策还可按当前 blocked ID 显式续跑原逻辑任务、基于明确成功证据结算 completed，或 skip；缺少证据、重复/未知/过期动作拒绝，运行器或等待批次存活时不可绕过完成门禁。Loop+ 已派发工作的隔离、验收、调度和管理员阻塞完成门槛不变；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -8253,13 +8312,17 @@
     {
       "id": "plugin.rule.loop_plus_parallel_review_admission",
       "name": "Loop+ 并行验收接纳失败终态并修复回执",
-      "description": "主任务按当前冻结批次决定是否启动并行验收。 同时最多两批在途，各批分别取得精确事件序列的 parallel_review 授权，主模型单请求，合计共享三个 reviewer 席位，每席至多三项，每批至多九项。后批排除依赖和写入冲突，可提前运行并保存个人报告，结论和返工义务按批次原序提交。首批部分回退取消后批活动并保留事件，停止、方案变化和重启恢复重新核验及授权。主机校验最新 scheduler finished attempt、事件、依赖、任务和路由身份。成功终态还要求精确的原生完成凭据；失败、停止和未确认终态可依据持久化 attempt 和执行说明提供给 reviewer。共享 `tasks.json` 的运行记录通过跨进程文件锁追加并原子替换，retention 清理使用相同锁。failed 或 stopped 不能以通过结算；unconfirmed 可由 reviewer 按冻结证据复核。正式 reviewer 提交字段模板，扩展宿主运行固定 receipt helper 生成 JSON。字段、格式、身份、报告和数量错误将具体字段、校验原因及 JSON 行列反馈给同一 reviewer，并按冻结 eventId 定向补正一次。补正必须显式绑定事件；有效兄弟回执按 FIFO 保留，持续无效、无法判断或 reviewer 启动失败时回退主任务。一个逻辑子任务的旧 attempt 清理完成前，其标签不供新 attempt 复用；新 attempt 可继续兼容 CLI 会话并使用新标签，迟到清理只关闭原标签。",
+      "description": "主任务按当前冻结批次决定是否启动并行验收。 同时最多两批在途，各批分别取得精确事件序列的 parallel_review 授权，主模型单请求，合计共享三个 reviewer 席位，每席至多三项，每批至多九项。后批排除依赖和写入冲突，可提前运行并归档 reviewer 报告。结论、正式报告正文和返工义务按批次原序提交。正式文件由已提交 attempt 的 reviewReport 幂等生成。返工只引用与正式正文匹配的文件，无法核实时内联已提交正文。历史文件继续可读。首批部分回退取消后批活动并保留事件，停止、方案变化和重启恢复重新核验及授权。主机校验最新 scheduler finished attempt、事件、依赖、任务和路由身份。成功终态还要求精确的原生完成凭据；失败、停止和未确认终态可依据持久化 attempt 和执行说明提供给 reviewer。共享 `tasks.json` 的运行记录通过跨进程文件锁追加并原子替换，retention 清理使用相同锁。failed 或 stopped 不能以通过结算；unconfirmed 可由 reviewer 按冻结证据复核。正式 reviewer 提交字段模板，扩展宿主运行固定 receipt helper 生成 JSON。字段、格式、身份、报告和数量错误将具体字段、校验原因及 JSON 行列反馈给同一 reviewer，并按冻结 eventId 定向补正一次。补正必须显式绑定事件；有效兄弟回执按 FIFO 保留，持续无效、无法判断或 reviewer 启动失败时回退主任务。一个逻辑子任务的旧 attempt 清理完成前，其标签不供新 attempt 复用；新 attempt 可继续兼容 CLI 会话并使用新标签，迟到清理只关闭原标签。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
         "plugin.extension_host"
       ],
       "source_refs": [
+        {
+          "path": "src/loopTaskStore.ts",
+          "anchor": "ensureLoopPlusReviewReport"
+        },
         {
           "path": "src/loopPlusScheduler.ts",
           "anchor": "selectParallelReviewItems"
@@ -8331,6 +8394,46 @@
         {
           "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
           "anchor": "中断子任务就地续跑"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.codex_assistant_item_final_snapshot",
+      "name": "Codex assistant item 完成快照替换正文",
+      "kind": "business_rule",
+      "description": "Codex assistant item 完成事件携带 thread、turn、item 身份及完整最终正文。runner 在 operation 内以身份幂等处理完成并丢弃完成后的迟到增量；宿主按身份替换和持久化原消息，普通增量与子 agent 仍沿用既有追加语义。",
+      "status": "active",
+      "applies_to": [
+        "plugin.local_cli",
+        "plugin.extension_host",
+        "plugin.chat_panel"
+      ],
+      "source_refs": [
+        {
+          "path": "src/interactive/codexAppServerProtocol.ts",
+          "anchor": "codexAssistantItemIdentity"
+        },
+        {
+          "path": "src/interactive/codexRunnerRuntime.ts",
+          "anchor": "handleCodexItemEvent"
+        },
+        {
+          "path": "src/interactive/codexRunnerCore.ts",
+          "anchor": "completedAssistantItems"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts",
+          "anchor": "assistantItemSnapshot"
+        },
+        {
+          "path": "src/test/interactive/codexRunnerLifecycle.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/promptInteractiveRuntime.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Codex 完成快照与经典 Loop 决策回执"
         }
       ]
     }

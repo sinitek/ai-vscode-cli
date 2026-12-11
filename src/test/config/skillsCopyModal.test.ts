@@ -8,6 +8,12 @@ type ElementNode = { type: string; props: Record<string, any> };
 
 const uiSource = fs.readFileSync(path.join(process.cwd(), "media/config/assets/config-app-ui.js"), "utf8");
 const skill = { name: "example-skill", path: "/skills/example-skill" };
+const skillTargets = [
+  { id: "claude", label: "Claude" }, { id: "opencode", label: "OpenCode" },
+  { id: "grok", label: "Grok" }, { id: "codex", label: "Codex" },
+  { id: "dsh", label: "DSH" }, { id: "kimi-code", label: "KimiCode" },
+  { id: "zcode", label: "ZCode" },
+];
 
 function descendants(node: ElementNode): ElementNode[] {
   const children = [node.props.children].flat().filter((child) => child && typeof child === "object");
@@ -22,6 +28,7 @@ function createHarness(onCopy: (item: typeof skill, platform: string) => Promise
   const element = (type: string, props: Record<string, any>) => ({ type, props });
   const sandbox = {
     Error,
+    window: { sinitekGlobalSkillTargets: skillTargets },
     be: { jsx: element, jsxs: element },
     xr: "modal",
     xn: "button",
@@ -187,30 +194,63 @@ test("copy in progress blocks cancellation and duplicate submissions", async () 
   assert.equal(harness.closeCount, 1);
 });
 
-test("copy handler propagates host errors and never refreshes a different source", async () => {
-  const handlerSource = uiSource.slice(uiSource.indexOf("const copyCliSkillTo ="), uiSource.indexOf("const confirmDeleteCliSkill ="));
-  let fail = true;
-  let refreshCount = 0;
+test("copy and delete results stay with the source, including a switch away and back", async () => {
+  const handlerSource = uiSource.slice(uiSource.indexOf("const isCurrentSkillsTarget ="), uiSource.indexOf("const renderSkillsManagerButton ="));
+  let failCopy = true;
+  let finishCopy!: (value: object) => void;
+  let finishDelete!: (value: object) => void;
+  let confirmDelete!: () => Promise<void>;
+  let deleteCalls = 0;
+  const received: object[] = [];
   const pending: string[] = [];
+  const sourceKey = "dsh:source";
+  const target = { current: { key: sourceKey } };
   const sandbox = {
-    O: { platform: "claude", id: "source" },
-    skillsLoadTargetRef: { current: "claude:source" },
+    skillsPlatform: "dsh",
+    skillsTargetKey: sourceKey,
+    skillsLoadTargetRef: target,
     setPendingSkillName: (name: string) => pending.push(name),
-    copyCliSkill: async () => {
-      if (fail) throw new Error("host error");
-      return { skills: [] };
+    copyCliSkill: async (platform: string) => {
+      assert.equal(platform, "dsh");
+      if (failCopy) throw new Error("host error");
+      return new Promise<object>((resolve) => { finishCopy = resolve; });
     },
-    applyCliSkillsResult: () => refreshCount++,
+    deleteCliSkill: async (platform: string) => {
+      assert.equal(platform, "dsh");
+      deleteCalls++;
+      return new Promise<object>((resolve) => { finishDelete = resolve; });
+    },
+    showConfigConfirmation: ({ onOk }: { onOk: () => Promise<void> }) => { confirmDelete = onOk; },
+    Kt: { success: () => undefined },
+    applyCliSkillsResult: (result: object) => received.push(result),
   };
-  const copy = vm.runInNewContext(`${handlerSource}\ncopyCliSkillTo`, sandbox);
-  await assert.rejects(copy(skill, "codex"), /host error/);
+  const { copyCliSkillTo, confirmDeleteCliSkill } = vm.runInNewContext(
+    `${handlerSource}\n({ copyCliSkillTo, confirmDeleteCliSkill })`, sandbox,
+  );
+  await assert.rejects(copyCliSkillTo(skill, "codex"), /host error/);
   assert.deepEqual(pending, [skill.name, ""]);
-  fail = false;
-  await copy(skill, "codex");
-  assert.equal(refreshCount, 1);
-  sandbox.skillsLoadTargetRef.current = "grok:another";
-  await copy(skill, "codex");
-  assert.equal(refreshCount, 1);
+  failCopy = false;
+  const currentCopy = copyCliSkillTo(skill, "codex");
+  const currentSnapshot = { skills: [skill] };
+  finishCopy(currentSnapshot);
+  await currentCopy;
+  assert.deepEqual(received, [currentSnapshot]);
+
+  const lateCopy = copyCliSkillTo(skill, "codex");
+  confirmDeleteCliSkill(skill);
+  const lateDelete = confirmDelete();
+  target.current = { key: "zcode:other" };
+  target.current = { key: sourceKey };
+  finishCopy({ skills: [] });
+  finishDelete({ skills: [] });
+  await Promise.all([lateCopy, lateDelete]);
+  assert.deepEqual(received, [currentSnapshot]);
+  assert.equal(pending.at(-1), skill.name, "stale operations must not clear another card's busy state");
+
+  confirmDeleteCliSkill(skill);
+  target.current = { key: "zcode:other" };
+  await confirmDelete();
+  assert.equal(deleteCalls, 1, "stale confirmation must not issue deletion");
 });
 
 function targetLabels(nodes: ElementNode[]): string[] {
@@ -241,6 +281,7 @@ function createLocalImportHarness(install: () => Promise<unknown>) {
       warning: (message: string) => warnings.push(message),
     },
     window: {
+      sinitekGlobalSkillTargets: skillTargets,
       dispatchEvent: (event: { type: string; detail?: unknown }) => events.push(event),
     },
     CustomEvent: class CustomEvent {
@@ -355,7 +396,7 @@ test("local skills import prevents duplicate native file pickers while importing
 });
 
 test("shared copy targets include DSH, Kimi Code, and ZCode", async () => {
-  const targets = vm.runInNewContext(`${skillUiSlice()}\nCLI_GLOBAL_SKILL_TARGETS`, {});
+  const targets = vm.runInNewContext(`${skillUiSlice()}\nCLI_GLOBAL_SKILL_TARGETS`, { window: { sinitekGlobalSkillTargets: skillTargets } });
   assert.deepEqual(plain(targets), [
     { id: "claude", label: "Claude" },
     { id: "opencode", label: "OpenCode" },
@@ -427,6 +468,7 @@ function createMarketHarness(installResult: unknown) {
       return installResult;
     },
     window: {
+      sinitekGlobalSkillTargets: skillTargets,
       dispatchEvent(event: { type: string; detail?: unknown }) {
         events.push(event);
       },

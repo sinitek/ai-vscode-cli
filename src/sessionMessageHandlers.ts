@@ -96,7 +96,6 @@ export type PanelMessageHandlerDeps = {
     change: KimiCodeModelListChange,
     configId: string,
   ) => Promise<{ applied: boolean; model: string | null; config: KimiCodeConfigModels }>;
-  cacheKimiCodeConfigModels?: (configId: string, config: KimiCodeConfigModels) => void;
   addCliModel: (cli: CliName, model: string, configId?: string | null) => string | null;
   renameCliModel: (cli: CliName, previousModel: string, nextModel: string, configId?: string | null) => string | null;
   deleteCliModel: (cli: CliName, model: string, configId?: string | null) => void;

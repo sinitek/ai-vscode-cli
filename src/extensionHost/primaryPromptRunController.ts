@@ -30,7 +30,7 @@ export type PrimaryPromptRunStart = {
 
 export type PrimaryPromptRunController = {
   activeProcess: RunProcess | undefined;
-  activeInteractiveStop: (() => void) | null;
+  activeInteractiveStop: ((reason?: string) => void) | null;
   activeAssistantMessageId: string | undefined;
   activeTraceMessageId: string | undefined;
   activeTraceBuffer: string;
@@ -81,7 +81,7 @@ export function createPrimaryPromptRunController(): PrimaryPromptRunController {
     get activeInteractiveStop() {
       return state.interactiveStop;
     },
-    set activeInteractiveStop(value: (() => void) | null) {
+    set activeInteractiveStop(value: ((reason?: string) => void) | null) {
       state.interactiveStop = value;
     },
     get activeAssistantMessageId() {

@@ -10,7 +10,6 @@ const { parseKimiCodeConfigModels } = require("../../config/kimiCodeConfig") as 
 test("kimi model messages persist config changes and refresh panel state", async () => {
   const changes: unknown[] = [];
   let refreshed = 0;
-  let cached = "";
   let selected: unknown;
   const config = parseKimiCodeConfigModels('default_model = "next"\n[models.next]\nmodel = "next"\n');
   const handlers = createSessionPanelMessageHandlers({
@@ -19,7 +18,6 @@ test("kimi model messages persist config changes and refresh panel state", async
       changes.push({ change, configId });
       return { applied: true, model: "next", config };
     },
-    cacheKimiCodeConfigModels: (configId: string) => { cached = configId; },
     deleteCliModel: () => undefined,
     selectCliModel: (_cli: string, model: string) => { selected = model; },
     postPanelState: async () => { refreshed += 1; },
@@ -28,7 +26,6 @@ test("kimi model messages persist config changes and refresh panel state", async
   await handlers.deleteCliModel?.({ type: "deleteCliModel", cli: "kimi-code", model: "next" });
   assert.equal(changes.length, 2);
   assert.deepEqual(changes[0], { change: { type: "add", model: "next" }, configId: "cfg-kimi" });
-  assert.equal(cached, "cfg-kimi");
   assert.equal(selected, "next");
   assert.equal(refreshed, 2);
 });

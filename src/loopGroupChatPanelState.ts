@@ -73,6 +73,9 @@ export function buildLoopGroupChatPanelStateWithDeps(
     : null;
   return {
     ...(historyLoading ? { historyLoading } : {}),
+    ...(task.status === "completed"
+      ? { completionReportMarkdown: deps.buildLoopCompletedConclusionAndSummaryMarkdown(task) }
+      : {}),
     parsedHistory: { source: chatMarkdown, segments },
     ...(loopPlus ? { loopPlus } : {}),
     task: {

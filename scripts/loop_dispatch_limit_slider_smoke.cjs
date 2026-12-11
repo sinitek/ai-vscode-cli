@@ -73,7 +73,8 @@ async function main() {
       await page.locator("#groupChatLoading").waitFor({ state: "hidden" });
       await page.clock.install();
       await page.clock.pauseAt(new Date(Date.now() + 1000));
-      assert.equal(await page.getByRole("slider", { name: "任务派发上限", exact: true }).count(), 1);
+      assert.equal(await page.getByRole("slider", { name: "子任务并行上限", exact: true }).count(), 1);
+      assert.equal(await page.locator('label[for="taskDispatchLimit"]').textContent(), "子任务并行上限");
       assert.equal(await value(), "7");
       assert.equal(await page.locator("#taskDispatchLimitValue").textContent(), "7");
       assert.equal(await page.locator("#taskDispatchLimitSource").textContent(), "继承全局设置");

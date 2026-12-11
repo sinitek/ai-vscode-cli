@@ -550,17 +550,17 @@ function buildStandardOpenCodeThinkingState(
   };
 }
 
-async function refreshOpenCodeThinkingState(configState: PanelState["configState"]): Promise<void> {
-  const selectedCli = deps.getCurrentCli();
-  const stateBeforePublish = {
-    modelStore: cloneOperationValue(modelStore), thinking: cloneOperationValue(openCodeThinkingState),
-    smallThinking: cloneOperationValue(openCodeSmallThinkingState), models: cloneOperationValue(openCodeModelsState),
-    contextKey: openCodeThinkingContextKey, configId: openCodeThinkingConfigId,
-    exactModels: cloneOperationValue(openCodeThinkingExactModels), requestId: openCodeThinkingRequestId,
-  };
-  const publishIfChanged = (key: HostStateKey, before: unknown, after: unknown, setter: () => void) => {
-    if (!sameValue(before, after) && sameValue(readHostField(key), before)) setter();
-  };
+async function readOpenCodeModelConfig(configId: string | null) {
+  return configId
+    ? configService.getConfigById("opencode", configId)
+    : configService.getCurrentConfig("opencode");
+}
+
+function applyOpenCodeThinkingState(
+  selectedCli: CliName,
+  configId: string | null,
+  configContent: string,
+): boolean {
   if (selectedCli !== "opencode") {
     openCodeThinkingRequestId += 1;
     openCodeThinkingContextKey = `inactive:${selectedCli}`;
@@ -569,21 +569,9 @@ async function refreshOpenCodeThinkingState(configState: PanelState["configState
     openCodeThinkingState = buildDefaultOpenCodeThinkingState();
     openCodeSmallThinkingState = buildDefaultOpenCodeThinkingState();
     openCodeModelsState = undefined;
-    publishIfChanged("openCodeThinkingState", stateBeforePublish.thinking, openCodeThinkingState, () => deps.setOpenCodeThinkingState(openCodeThinkingState));
-    publishIfChanged("openCodeSmallThinkingState", stateBeforePublish.smallThinking, openCodeSmallThinkingState, () => deps.setOpenCodeSmallThinkingState(openCodeSmallThinkingState));
-    publishIfChanged("openCodeModelsState", stateBeforePublish.models, openCodeModelsState, () => deps.setOpenCodeModelsState(openCodeModelsState));
-    publishIfChanged("openCodeThinkingContextKey", stateBeforePublish.contextKey, openCodeThinkingContextKey, () => deps.setOpenCodeThinkingContextKey(openCodeThinkingContextKey));
-    publishIfChanged("openCodeThinkingConfigId", stateBeforePublish.configId, openCodeThinkingConfigId, () => deps.setOpenCodeThinkingConfigId(openCodeThinkingConfigId));
-    publishIfChanged("openCodeThinkingExactModels", stateBeforePublish.exactModels, openCodeThinkingExactModels, () => deps.setOpenCodeThinkingExactModels(openCodeThinkingExactModels));
-    publishIfChanged("openCodeThinkingRequestId", stateBeforePublish.requestId, openCodeThinkingRequestId, () => deps.setOpenCodeThinkingRequestId(openCodeThinkingRequestId));
-    return;
+    return false;
   }
 
-  const configId = deps.resolveModelConfigIdForCli("opencode", configState);
-  const activeConfig = configId
-    ? await configService.getConfigById("opencode", configId)
-    : await configService.getCurrentConfig("opencode");
-  const configContent = activeConfig?.content ?? "{}";
   const roleModels = resolveOpenCodeRoleModelsForConfig(configId, configContent);
   const command = getCliCommand("opencode");
   const configHash = createHash("sha256").update(configContent).digest("hex");
@@ -595,7 +583,7 @@ async function refreshOpenCodeThinkingState(configState: PanelState["configState
     roleModels.subtask ?? "",
   ].join("\u0000");
   if (contextKey === openCodeThinkingContextKey) {
-    return;
+    return false;
   }
 
   openCodeThinkingContextKey = contextKey;
@@ -617,17 +605,23 @@ async function refreshOpenCodeThinkingState(configState: PanelState["configState
   };
   refreshRoleThinking("main", roleModels.main);
   refreshRoleThinking("subtask", roleModels.subtask);
-  // Publish the complete refresh result before notifying the panel. `postPanelState` may
-  // synchronously re-enter host APIs while it builds the outgoing PanelState.
-  publishIfChanged("modelStore", stateBeforePublish.modelStore, modelStore, () => deps.setModelStore(modelStore));
-  publishIfChanged("openCodeThinkingState", stateBeforePublish.thinking, openCodeThinkingState, () => deps.setOpenCodeThinkingState(openCodeThinkingState));
-  publishIfChanged("openCodeSmallThinkingState", stateBeforePublish.smallThinking, openCodeSmallThinkingState, () => deps.setOpenCodeSmallThinkingState(openCodeSmallThinkingState));
-  publishIfChanged("openCodeModelsState", stateBeforePublish.models, openCodeModelsState, () => deps.setOpenCodeModelsState(openCodeModelsState));
-  publishIfChanged("openCodeThinkingContextKey", stateBeforePublish.contextKey, openCodeThinkingContextKey, () => deps.setOpenCodeThinkingContextKey(openCodeThinkingContextKey));
-  publishIfChanged("openCodeThinkingConfigId", stateBeforePublish.configId, openCodeThinkingConfigId, () => deps.setOpenCodeThinkingConfigId(openCodeThinkingConfigId));
-  publishIfChanged("openCodeThinkingExactModels", stateBeforePublish.exactModels, openCodeThinkingExactModels, () => deps.setOpenCodeThinkingExactModels(openCodeThinkingExactModels));
-  publishIfChanged("openCodeThinkingRequestId", stateBeforePublish.requestId, openCodeThinkingRequestId, () => deps.setOpenCodeThinkingRequestId(openCodeThinkingRequestId));
-  void postPanelState();
+  return true;
+}
+
+const commitOpenCodeThinkingState = wrap(applyOpenCodeThinkingState, [
+  "modelStore", "openCodeThinkingState", "openCodeSmallThinkingState", "openCodeModelsState",
+  "openCodeThinkingContextKey", "openCodeThinkingConfigId", "openCodeThinkingExactModels", "openCodeThinkingRequestId",
+]);
+
+async function refreshOpenCodeThinkingState(configState: PanelState["configState"]): Promise<void> {
+  const cli = deps.getCurrentCli();
+  const workspaceKey = deps.getActiveWorkspaceKey();
+  const configId = configState.activeConfigId;
+  const config = cli === "opencode" ? await readOpenCodeModelConfig(configId) : null;
+  if (cli === deps.getCurrentCli() && workspaceKey === deps.getActiveWorkspaceKey()
+      && commitOpenCodeThinkingState(cli, configId, config?.content ?? "{}")) {
+    void postPanelState();
+  }
 }
 
 function getOpenCodeVariantForRun(
@@ -1024,24 +1018,31 @@ function resolveConfigModelId(cli: CliName, configState: PanelState["configState
   return currentCli === cli ? deps.resolveModelConfigIdForCli(cli, configState) : getActiveConfigIdForCli(cli);
 }
 
-async function refreshConfigModels(states: Record<CliName, PanelState["configState"]>): Promise<void> {
-  loadedConfigStates = {
-    workspaceKey: activeWorkspaceKey,
-    states,
-    preferredIds: Object.fromEntries(CLI_LIST.map((cli) => [cli, deps.getWorkspacePreferredConfigIdForCli(cli)])),
+async function prepareConfigModels(
+  states: Record<CliName, PanelState["configState"]>,
+  workspaceKey: string,
+): Promise<() => void> {
+  const commitModels = await configuredModels.prepareRefresh({
+    codex: states.codex.activeConfigId,
+    grok: states.grok.activeConfigId,
+    dsh: states.dsh.activeConfigId,
+    "kimi-code": states["kimi-code"].activeConfigId,
+    zcode: states.zcode.activeConfigId,
+  });
+  return () => {
+    commitModels();
+    loadedConfigStates = {
+      workspaceKey,
+      states,
+      preferredIds: Object.fromEntries(CLI_LIST.map((cli) => [cli, deps.getWorkspacePreferredConfigIdForCli(cli)])),
+    };
   };
-  const currentState = states[currentCli];
-  await Promise.all([
-    refreshCodexConfigModel(currentState),
-    refreshGrokConfigModels(currentState),
-    refreshKimiCodeConfigModels(currentState),
-    refreshZcodeConfigModels(currentState),
-    refreshDshConfigModels(currentState),
-  ]);
 }
 
-async function refreshCodexConfigModel(configState: PanelState["configState"]): Promise<void> {
-  await configuredModels.refreshCodexConfigModel(resolveConfigModelId("codex", configState));
+async function refreshConfigModels(states: Record<CliName, PanelState["configState"]>): Promise<void> {
+  const workspaceKey = deps.getActiveWorkspaceKey();
+  const commit = await prepareConfigModels(states, workspaceKey);
+  if (workspaceKey === deps.getActiveWorkspaceKey()) commit();
 }
 
 function getSelectedCliModel(cli: CliName, configId: string | null = getActiveConfigIdForCli(cli)): string | null {
@@ -1073,7 +1074,7 @@ async function refreshKimiCodeConfigModels(configState: PanelState["configState"
 }
 
 async function resolveKimiCodeModelForRun(selectedModel: string | null): Promise<string> {
-  return configuredModels.resolveKimiCodeModelForRun(selectedModel, () => getActiveConfigIdForCli("kimi-code"));
+  return configuredModels.resolveKimiCodeModelForRun(selectedModel);
 }
 
 /**
@@ -1089,7 +1090,7 @@ async function refreshZcodeConfigModels(configState: PanelState["configState"]):
 }
 
 async function resolveZcodeModelWireForRun(selectedModel: string | null): Promise<string> {
-  return configuredModels.resolveZcodeModelWireForRun(selectedModel, () => getActiveConfigIdForCli("zcode"));
+  return configuredModels.resolveZcodeModelWireForRun(selectedModel);
 }
 
 async function resolveDshModelForRun(selectedModel: string | null): Promise<string> {
@@ -1101,7 +1102,7 @@ async function resolveDshModelWireForRun(selectedModel: string | null): Promise<
 }
 
 async function resolveGrokModelForRun(selectedModel: string | null): Promise<string> {
-  return configuredModels.resolveGrokModelForRun(selectedModel, () => getActiveConfigIdForCli("grok"));
+  return configuredModels.resolveGrokModelForRun(selectedModel);
 }
 
 function getModelDisplayName(cli: CliName, model: string | null): string | null {
@@ -1376,8 +1377,9 @@ function openCodeModelsFromParsed(
   parsed: ReturnType<typeof parseOpenCodeConfigModels>,
   configId: string | null,
 ): PanelState["openCodeModels"] {
-  const storedMain = getOpenCodeRoleModelFromStore(modelStore, configId, "main");
-  const storedSubtask = getOpenCodeRoleModelFromStore(modelStore, configId, "subtask");
+  const store = deps.getModelStore();
+  const storedMain = getOpenCodeRoleModelFromStore(store, configId, "main");
+  const storedSubtask = getOpenCodeRoleModelFromStore(store, configId, "subtask");
   const main = storedMain ?? parsed.mainModel?.ref ?? null;
   const subtask = storedSubtask ?? parsed.subtaskModel?.ref ?? null;
   return {
@@ -1403,33 +1405,39 @@ function openCodeModelsFromParsed(
   };
 }
 
-async function refreshLoopSubtaskOpenCodeModels(configState?: PanelState["configState"]): Promise<void> {
-  if (currentCli === "opencode" && openCodeModelsState) {
-    loopSubtaskOpenCodeModelsState = openCodeModelsState;
-    return;
-  }
-  const configId = configState ? configState.activeConfigId : getActiveConfigIdForCli("opencode");
+async function prepareLoopSubtaskOpenCodeModels(configId: string | null): Promise<() => PanelState["openCodeModels"]> {
   try {
-    const activeConfig = configId
-      ? await configService.getConfigById("opencode", configId)
-      : await configService.getCurrentConfig("opencode");
-    if (!activeConfig) {
-      loopSubtaskOpenCodeModelsState = {
-        models: [],
-        issues: [{ code: "provider-not-found", messageKey: "opencodeModels.issue.provider-not-found" }],
-      };
-      return;
+    const config = await readOpenCodeModelConfig(configId);
+    if (!config) {
+      return () => ({ models: [], issues: [{ code: "provider-not-found", messageKey: "opencodeModels.issue.provider-not-found" }] });
     }
-    loopSubtaskOpenCodeModelsState = openCodeModelsFromParsed(
-      parseOpenCodeConfigModels(activeConfig.content ?? "{}"),
-      configId,
-    );
+    const parsed = parseOpenCodeConfigModels(config.content ?? "{}");
+    return () => openCodeModelsFromParsed(parsed, configId);
   } catch {
-    loopSubtaskOpenCodeModelsState = {
-      models: [],
-      issues: [{ code: "metadata-unavailable", messageKey: "opencodeModels.issue.metadata-unavailable" }],
+    return () => ({ models: [], issues: [{ code: "metadata-unavailable", messageKey: "opencodeModels.issue.metadata-unavailable" }] });
+  }
+}
+
+async function prepareOpenCodeModels(cli: CliName, configId: string | null): Promise<() => void> {
+  if (cli === "opencode") {
+    const config = await readOpenCodeModelConfig(configId);
+    return () => {
+      commitOpenCodeThinkingState(cli, configId, config?.content ?? "{}");
+      loopSubtaskOpenCodeModelsState = deps.getOpenCodeModelsState();
     };
   }
+  const buildSubtaskModels = await prepareLoopSubtaskOpenCodeModels(configId);
+  return () => {
+    commitOpenCodeThinkingState(cli, configId, "{}");
+    loopSubtaskOpenCodeModelsState = buildSubtaskModels();
+  };
+}
+
+async function refreshLoopSubtaskOpenCodeModels(configState?: PanelState["configState"]): Promise<void> {
+  const configId = configState ? configState.activeConfigId : getActiveConfigIdForCli("opencode");
+  loopSubtaskOpenCodeModelsState = currentCli === "opencode" && openCodeModelsState
+    ? openCodeModelsState
+    : (await prepareLoopSubtaskOpenCodeModels(configId))();
 }
 
 function getLoopSubtaskOpenCodeModels(): PanelState["openCodeModels"] {
@@ -1655,6 +1663,8 @@ return {
   writeModelStore: wrap(writeModelStore, []),
   loadModelStore: wrap(loadModelStore, []),
   getActiveConfigIdForCli: wrap(getActiveConfigIdForCli, ['activeWorkspaceKey']),
+  prepareConfigModels,
+  prepareOpenCodeModels,
   refreshConfigModels: wrap(refreshConfigModels, ['currentCli', 'activeWorkspaceKey']),
   getSelectedCliModel: wrap(getSelectedCliModel, ['modelStore', 'activeWorkspaceKey']),
   getSelectedLoopCliModel: wrap(getSelectedLoopCliModel, ['modelStore', 'activeWorkspaceKey']),
@@ -1677,13 +1687,13 @@ return {
   getModelOptionsForCli: wrap(getModelOptionsForCli, ['modelStore', 'activeWorkspaceKey']),
   cacheGrokConfigModels: wrap(cacheGrokConfigModels, []),
   refreshGrokConfigModels: wrap(refreshGrokConfigModels, ['currentCli', 'activeWorkspaceKey']),
-  resolveGrokModelForRun: wrap(resolveGrokModelForRun, ['activeWorkspaceKey']),
+  resolveGrokModelForRun,
   cacheKimiCodeConfigModels: wrap(cacheKimiCodeConfigModels, []),
   refreshKimiCodeConfigModels: wrap(refreshKimiCodeConfigModels, ['currentCli', 'activeWorkspaceKey']),
-  resolveKimiCodeModelForRun: wrap(resolveKimiCodeModelForRun, ['activeWorkspaceKey']),
-  resolveKimiModelWireForRun: wrap(resolveKimiModelWireForRun, ['activeWorkspaceKey']),
+  resolveKimiCodeModelForRun,
+  resolveKimiModelWireForRun,
   refreshZcodeConfigModels: wrap(refreshZcodeConfigModels, ['currentCli', 'activeWorkspaceKey']),
-  resolveZcodeModelWireForRun: wrap(resolveZcodeModelWireForRun, ['activeWorkspaceKey']),
+  resolveZcodeModelWireForRun,
   cacheDshConfigModels: wrap(cacheDshConfigModels, []),
   refreshDshConfigModels: wrap(refreshDshConfigModels, ['currentCli', 'activeWorkspaceKey']),
   resolveDshModelForRun: wrap(resolveDshModelForRun, ['activeWorkspaceKey']),

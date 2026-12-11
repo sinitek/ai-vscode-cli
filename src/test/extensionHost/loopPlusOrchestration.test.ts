@@ -963,7 +963,7 @@ test("a stopped task with a failed resume supplement stays stopped and can retry
   await retried.done;
 });
 
-test("stopping Loop+ aborts live requests before persisting the stopped state", async () => {
+test("stopping Loop+ persists the stop gate before aborting live requests", async () => {
   const events: string[] = [];
   const main = deferred<string | null>();
   const env = harness({
@@ -983,7 +983,7 @@ test("stopping Loop+ aborts live requests before persisting the stopped state", 
 
   env.host.stopParent(run.taskId ?? "");
 
-  assert.deepEqual(events.slice(0, 2), ["abort-main", "persist-stopped"]);
+  assert.deepEqual(events.slice(0, 2), ["persist-stopped", "abort-main"]);
   await run.done;
 });
 
@@ -2164,24 +2164,24 @@ test("cold durable wake restarts open running and repairing attempts, while a us
     await flush();
     const saved = env.tasks.get(task.id)!;
     const snapshot = snapshotOf(saved);
-    assert.deepEqual(snapshot.running.map(item => item.attemptId), manuallyStopped ? ["live-1"] : ["repair-2", "live-1"]);
-    assert.deepEqual(saved.activeSubtaskIds, manuallyStopped ? ["live"] : ["repair", "live"]);
-    if (manuallyStopped) assert.deepEqual(snapshot.pending.map(item => item.attemptId), ["never-started"]);
+    assert.deepEqual(snapshot.running.map(item => item.attemptId), manuallyStopped
+      ? ["repair-2", "plain-1", "live-1", "never-started"] : ["repair-2", "live-1"]);
+    if (!manuallyStopped) assert.deepEqual(saved.activeSubtaskIds, ["repair", "live"]);
     assert.equal(saved.loopPlusAttemptCompletionReceipts, undefined);
     const events = [snapshot.currentReview, ...snapshot.reviewQueue].filter(item => item !== null);
     assert.deepEqual(events.map(item => [item.attemptId, item.outcome]), manuallyStopped
-      ? [["repair-2", "unconfirmed"], ["plain-1", "unconfirmed"]]
+      ? []
       : [["plain-1", "completed"]]);
     const lost = env.logs.filter(item => item.event === "loop-plus-attempt-lost")
       .map(item => item.payload as Record<string, unknown>);
     assert.deepEqual(lost.map(item => [item.attemptId, item.outcome]), manuallyStopped
-      ? [["repair-2", "unconfirmed"], ["plain-1", "unconfirmed"]]
+      ? []
       : [["plain-1", "completed"]]);
     assert.ok(lost.every(item => item.source === "persisted-reconciliation" && item.handleState === "missing"
       && item.closeRequested === false && item.stage === undefined && item.tabId === undefined && item.hostCpuMs === undefined));
     const after = projectLoopPlusPanel(saved);
     assert.ok(after?.ok);
-    if (manuallyStopped) assert.ok(after.running.every(item => !item.repairing) && after.visibleReviewCount === 2);
+    if (manuallyStopped) assert.equal(after.visibleReviewCount, 0);
     else {
       const repairMember = after.running.find(item => item.subtaskId === "repair");
       assert.equal(repairMember?.attemptId, "repair-2");
@@ -5217,7 +5217,7 @@ test("ignores duplicate and stale attempt callbacks", async () => {
   assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).running.map((item) => item.attemptId), runningBefore);
 });
 
-test("stops the parent gate before cancelling attempts and resumes without reviving them", async () => {
+test("stops the parent gate before cancelling attempts and resumes the originals", async () => {
   const env = harness({ maxConcurrency: 2 });
   const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
   await flush();
@@ -5244,7 +5244,8 @@ test("stops the parent gate before cancelling attempts and resumes without reviv
   assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).parentStopped, false);
   const revived = env.attempts.filter((item) => !beforeStop.includes(item.request.attemptId));
   assert.deepEqual(revived, []);
-  assert.equal(env.mains.filter((item) => item.request.kind === "review").length > 0, true);
+  assert.deepEqual(env.attempts.slice(2).map(item => item.request.attemptId), beforeStop);
+  assert.equal(env.mains.filter((item) => item.request.kind === "review").length, 0);
 });
 
 test("does not block an immediate review behind the launch throttle", async () => {
@@ -5302,7 +5303,7 @@ test("rejects a damaged event_driven snapshot without downgrading or clearing it
   assert.equal(env.tasks.get(missing.id)?.schedulingMode, "event_driven");
 });
 
-test("model switch sends interrupted attempts to review once while preserving running siblings", async () => {
+test("model switch resumes an interrupted attempt once while preserving running siblings", async () => {
   const env = harness();
   const run = env.host.tryRun({ displayPrompt: "实现功能" }, env.target, { schedulingMode: "event_driven" });
   await flush();
@@ -5317,12 +5318,12 @@ test("model switch sends interrupted attempts to review once while preserving ru
   env.host.resumeInterruptedSubtasks(taskId);
   env.host.resumeInterruptedSubtasks(taskId);
   await flush();
-  assert.equal(env.attempts.length, 2);
-  assert.deepEqual(snapshotOf(env.tasks.get(taskId)).running.map(item => item.subtaskId), ["beta"]);
+  assert.equal(env.attempts.length, 3);
+  assert.deepEqual(snapshotOf(env.tasks.get(taskId)).running.map(item => item.subtaskId), ["alpha", "beta"]);
   assert.equal(env.reports.length, 0);
-  assert.equal(snapshotOf(env.tasks.get(taskId)).currentReview?.attemptId, attemptId);
-  assert.equal(snapshotOf(env.tasks.get(taskId)).currentReview?.outcome, "unconfirmed");
-  assert.equal(env.mains[1].request.kind, "review");
+  assert.equal(env.attempts[2].request.attemptId, attemptId);
+  assert.equal(snapshotOf(env.tasks.get(taskId)).currentReview, null);
+  assert.equal(env.mains.length, 1);
   env.host.stopParent(taskId);
   await run.done;
 });
@@ -5707,20 +5708,18 @@ test("cold stop completion receipt rejects ambiguous and stale evidence and pres
   const stopped = env.tasks.get(task.id)!;
   const snapshot = snapshotOf(stopped);
   assert.equal(snapshot.parentStopped, true);
-  assert.deepEqual(snapshot.running, []);
+  assert.deepEqual(snapshot.running.map(item => item.subtaskId), ["duplicate", "ambiguous", "mismatch", "foreign"]);
   assert.deepEqual(snapshot.reportQueue?.map((item) => item.subtaskId), ["prior", "second", "first"]);
   assert.deepEqual([snapshot.currentReview, ...snapshot.reviewQueue].map((item) => [item?.subtaskId, item?.outcome, item?.detail]), [
     ["failed", "failed", "original failure"], ["stopped", "stopped", "original stop"],
-    ["duplicate", "stopped", "lost-process"], ["ambiguous", "stopped", "lost-process"],
-    ["mismatch", "stopped", "lost-process"], ["foreign", "stopped", "lost-process"],
   ]);
-  assert.equal(stopped.loopPlusAttemptCompletionReceipts, undefined);
+  assert.equal(stopped.loopPlusAttemptCompletionReceipts?.some(receipt => receipt.attemptId === "second-1"), false);
   assert.equal(env.tasks.get(other.id), other);
   assert.equal(env.mainCalls(), 0);
   assert.deepEqual(env.attempts, []);
 });
 
-test("原子任务与句柄已不存在时，显式继续结算残留预留并保留旧验收，允许重新派发", async () => {
+test("原成员记录缺失时保留开放预约和已有验收", async () => {
   const env = harness();
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
   scheduler.dispatch([
@@ -5737,32 +5736,13 @@ test("原子任务与句柄已不存在时，显式继续结算残留预留并�
   env.host.tryRun({ displayPrompt: "继续" }, env.target, { resumeTaskId: task.id, resumeRequested: true });
   await flush();
   const snapshot = snapshotOf(env.tasks.get(task.id));
-  assert.equal(snapshot.running.length, 0);
-  assert.equal(snapshot.parentStopped, false);
-  assert.equal(env.messages.includes("loop-plus-resume-blocked"), false);
-  const events = [snapshot.currentReview!, ...snapshot.reviewQueue];
-  assert.equal(events.length, 3);
-  assert.equal(events[0].detail, "原验收证据");
-  assert.deepEqual(events.slice(1).map((item) => [item.outcome, item.detail]), [["stopped", "lost-process"], ["stopped", "lost-process"]]);
-  env.mains[0].resolve(decisionJson({
-    status: "accept",
-    reviewEventIds: events.map((item) => item.eventId),
-    reviews: events.map((item) => item.outcome === "completed"
-      ? { reviewEventId: item.eventId, acceptance: "passed", reason: "原验收证据有效" }
-      : { reviewEventId: item.eventId, acceptance: "failed", reason: "原子任务句柄已丢失", repairGuidance: "按个人审查报告修复原逻辑任务并执行针对性复验。" }),
-    independentSubtaskIds: ["replacement"],
-    subtasks: [subtask("replacement", ["src/b.ts"])],
-  }));
-  await flush();
-  assert.equal(env.attempts.length, 0, "missing persisted source records prevent fabricated automatic repairs or independent dispatch");
-  assert.equal(env.mains.length, 2, "the invalid repair decision remains frozen for correction");
-  assert.deepEqual(env.mains[1].request.reviewEventIds, events.map((item) => item.eventId));
-  assert.deepEqual([snapshotOf(env.tasks.get(task.id)).currentReview?.eventId,
-    ...snapshotOf(env.tasks.get(task.id)).reviewQueue.map((item) => item.eventId)], events.map((item) => item.eventId));
-  assert.equal(snapshotOf(env.tasks.get(task.id)).seenAttempts.every((item) => item.disposition !== "reviewed"), true);
-  assert.equal(env.tasks.get(task.id)?.status, "running");
-  env.host.stopParent(task.id);
-  await flush();
+  assert.deepEqual(snapshot.running.map(item => item.attemptId), ["lost-2", "lost-3"]);
+  assert.equal(snapshot.parentStopped, true);
+  assert.equal(env.messages.includes("loop-plus-resume-blocked"), true);
+  assert.equal(snapshot.currentReview?.detail, "原验收证据");
+  assert.deepEqual(snapshot.reviewQueue, []);
+  assert.equal(env.attempts.length, 0);
+  assert.equal(env.mains.length, 0);
 });
 
 test("does not let a subtask continuation revive a finished attempt", async () => {
@@ -6564,7 +6544,7 @@ test("a synchronous attempt startup failure releases the first-reply gate for th
   await run.done;
 });
 
-test("rejects continue while a cancelled attempt is still aborting, then reviews it on the next explicit continue", async () => {
+test("rejects continue while a cancelled attempt is still aborting, then restarts it and preserves the existing review", async () => {
   const env = harness({ deferMainAbort: true, deferAttemptAbort: true, maxConcurrency: 2 });
   const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
   await flush();
@@ -6609,12 +6589,10 @@ test("rejects continue while a cancelled attempt is still aborting, then reviews
   beta.resolve({ outcome: "stopped", detail: "aborted late" });
   await flush();
   const queued = snapshotOf(env.tasks.get(run.taskId ?? ""));
-  assert.equal(queued.running.length, 0);
+  assert.deepEqual(queued.running.map(item => item.attemptId), [beta.request.attemptId]);
   assert.equal(queued.parentStopped, true);
   assert.equal(queued.currentReview?.eventId, alphaEventId);
-  assert.equal(queued.reviewQueue.length, 1);
-  assert.equal(queued.reviewQueue[0]?.subtaskId, "beta");
-  assert.equal(queued.reviewQueue[0]?.outcome, "stopped");
+  assert.equal(queued.reviewQueue.length, 0);
   assert.equal(env.mainCalls(), 2);
   assert.equal(env.attempts.length, 2);
   assert.equal(await isSettled(continued.done), true);
@@ -6630,9 +6608,10 @@ test("rejects continue while a cancelled attempt is still aborting, then reviews
   assert.equal(env.mainCalls(), 3);
   assert.equal(env.mains[2]?.request.kind, "review");
   assert.equal(env.mains[2]?.request.reviewEventId, alphaEventId);
-  assert.equal(env.attempts.length, 2);
+  assert.equal(env.attempts.length, 3);
   assert.equal(env.attempts.some((item) => item.request.subtaskId === "gamma"), false);
-  assert.equal(env.attempts.filter((item) => item.request.subtaskId === "beta").length, 1);
+  assert.deepEqual(env.attempts.filter((item) => item.request.subtaskId === "beta").map(item => item.request.attemptId),
+    [beta.request.attemptId, beta.request.attemptId]);
   assert.equal(await isSettled(again.done), false);
   assert.equal(env.tasks.get(run.taskId ?? "")?.currentRound ?? 0, 0);
   assert.equal(env.host.hasController(run.taskId ?? ""), true);
@@ -9095,7 +9074,7 @@ test("Loop+ 在子任务失联后唤醒原主任务，且只提交一次结果",
   assert.equal(env.tasks.get(run.taskId!)?.subTasks[0].status, "completed");
 });
 
-test("Loop+ 巡检记录有明确停止结果的 attempt，显式继续后验收", async () => {
+test("Loop+ 巡检保留有明确停止记录的 attempt，显式继续沿原 ID 启动", async () => {
   let active = true;
   const env = harness({ isAttemptActive: () => active, readLostOutcome: () => ({ outcome: "stopped", detail: "stopped" }) });
   const run = env.host.tryRun({ displayPrompt: "实现功能" }, env.target, { schedulingMode: "event_driven" });
@@ -9112,13 +9091,14 @@ test("Loop+ 巡检记录有明确停止结果的 attempt，显式继续后验收
   assert.equal(env.tasks.get(run.taskId!)?.subTasks[0]?.status, "blocked");
   assert.equal(env.host.resumeInterruptedSubtasks(run.taskId!), true);
   await flush();
-  assert.equal(env.attempts.length, 1);
-  assert.equal(env.mains[1].request.kind, "review");
-  assert.equal(snapshotOf(env.tasks.get(run.taskId!)).currentReview?.outcome, "stopped");
+  active = true;
+  assert.equal(env.attempts.length, 2);
+  assert.equal(env.attempts[1].request.attemptId, env.attempts[0].request.attemptId);
+  assert.equal(snapshotOf(env.tasks.get(run.taskId!)).currentReview, null);
   env.host.stopParent(run.taskId!);
   env.host.checkWaitingTasks();
   await flush();
-  assert.equal(env.mains.length, 2);
+  assert.equal(env.mains.length, 1);
   assert.equal(env.tasks.get(run.taskId!)?.status, "stopped");
   await run.done;
 });
@@ -10023,14 +10003,20 @@ test("review selection survives same-host stop/resume and watchdog recovery", as
   await env.run.done;
   const resumed = env.host.tryRun({ displayPrompt: "恢复待审任务" }, env.target, { resumeTaskId: env.taskId, resumeRequested: true });
   await flush();
+  const continuedSource = env.attempts.at(-1)!;
+  assert.equal(continuedSource.request.attemptId, env.source.request.attemptId);
+  const beforeDelivery = snapshotOf(env.tasks.get(env.taskId));
+  assert.deepEqual([beforeDelivery.currentReview, ...beforeDelivery.reviewQueue].filter(Boolean).map(item => item?.eventId),
+    [env.id(env.successor)]);
+  continuedSource.resolve({ outcome: "completed", detail: "前置任务续跑后交付" });
+  await flush();
   const review = env.mains.at(-1)!;
-  // Stop records a real stopped prerequisite event; it must precede the successor.
   assert.deepEqual(review.request.reviewEventIds, [env.id(env.source), env.id(env.successor)]);
   review.resolve(decisionJson({
     status: "accept",
     reviewEventIds: review.request.reviewEventIds,
     reviews: [
-      { reviewEventId: env.id(env.source), acceptance: "cancelled", reason: "后继交付已独立覆盖来源目标" },
+      { reviewEventId: env.id(env.source), acceptance: "passed", reason: "前置交付已完成" },
       { reviewEventId: env.id(env.successor), acceptance: "passed", reason: "后继交付已完成" },
     ],
     subtasks: [],

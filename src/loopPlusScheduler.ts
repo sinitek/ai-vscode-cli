@@ -463,7 +463,8 @@ export type LoopPlusScheduler = {
   wait: () => LoopPlusWaitResult;
   complete: () => LoopPlusCompleteResult;
   stopParent: () => LoopPlusStopResult;
-  resumeParent: () => LoopPlusResumeResult;
+  resumeParent: (recoverableAttemptIds?: ReadonlySet<string>) => LoopPlusResumeResult;
+  restoreInterruptedReview: (record: Omit<LoopPlusExecutionRecord, "state">) => boolean;
   requeueCurrentReview: () => LoopPlusRequeueResult;
   enqueueUserMessage: (text: string) => LoopPlusUserMessageResult;
   ackUserMessages: (count: number) => LoopPlusAckUserMessagesResult;
@@ -1087,14 +1088,14 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     return { stopped: true, alreadyStopped: false, reason: "stopped", view: view() };
   }
 
-  function resumeParent(): LoopPlusResumeResult {
+  function resumeParent(recoverableAttemptIds?: ReadonlySet<string>): LoopPlusResumeResult {
     if (completed) {
       return { ok: false, reason: "completed", started: [], wake: false, view: view() };
     }
     if (!parentStopped) {
       return { ok: false, reason: "not_stopped", started: [], wake: false, view: view() };
     }
-    if (running.length > 0) {
+    if (running.some(attempt => !recoverableAttemptIds?.has(attempt.attemptId))) {
       return { ok: false, reason: "running_outstanding", started: [], wake: false, view: view() };
     }
     parentStopped = false;
@@ -1110,6 +1111,26 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     const wake = latchWake();
     commit();
     return { ok: true, reason: "resumed", started, wake, view: view() };
+  }
+
+  function restoreInterruptedReview(record: Omit<LoopPlusExecutionRecord, "state">): boolean {
+    const restored = copyExecution({ ...record, state: "running" });
+    const seen = knownLatestAttempts(seenAttempts).get(record.subtaskId);
+    if (completed || seen?.attemptId !== record.attemptId || seen.disposition !== "finished" || seen.acceptance
+      || (seen.outcome !== "stopped" && seen.outcome !== "unconfirmed") || findConflict(restored, running)) return false;
+    const eventId = buildLoopPlusFinishEventId(record.subtaskId, record.attemptId);
+    if (currentReview?.eventId !== eventId && !reviewQueue.some(item => item.eventId === eventId)) return false;
+    if (currentReview?.eventId === eventId) currentReview = null;
+    reviewQueue = reviewQueue.filter(item => item.eventId !== eventId);
+    frozenCloneReviewEventIds = frozenCloneReviewEventIds?.filter(id => id !== eventId);
+    queuedCloneReviewEventIds = queuedCloneReviewEventIds?.filter(id => id !== eventId);
+    seen.disposition = "open";
+    delete seen.outcome;
+    if (record.requiresAcceptance === undefined) delete seen.requiresAcceptance;
+    else seen.requiresAcceptance = record.requiresAcceptance;
+    running.push(restored);
+    commit();
+    return true;
   }
 
   function releaseUnstarted(attemptIds: readonly string[], options?: { reconcileStopped?: boolean }): LoopPlusReleaseResult {
@@ -1605,6 +1626,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     complete,
     stopParent,
     resumeParent,
+    restoreInterruptedReview,
     requeueCurrentReview,
     enqueueUserMessage,
     ackUserMessages,

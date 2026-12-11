@@ -33,13 +33,13 @@ function scheduledTaskFixture(overrides: Partial<ExecutionDeps> = {}) {
     getSelectedCliModel: (_cli, configId) => `${configId}-model`,
     getSelectedLoopCliModel: (_cli, role, configId) => `${configId}-${role}`,
     resolvePromptRunTarget: (tabId) => ({ tabId, cli: "codex", sessionId: null }),
-    preloadUserMessageForPrompt: (input, target) => {
-      events.push(`preload:${target.tabId}`);
+    preloadUserMessageForPrompt: (input, target, messageId) => {
+      events.push(`preload:${target.tabId}:${messageId}`);
       return { ...input, preloadedUserMessageId: "preloaded" };
     },
     schedulingModeForInteractiveMode: (mode) => mode === "loop_plus" ? "event_driven" : undefined,
-    runPrompt: async () => { events.push("vibe"); },
-    runLoopPrompt: async () => { events.push("loop"); },
+    runPrompt: async (_input, options) => { events.push("vibe"); options.onTaskHandoff(); },
+    runLoopPrompt: async (_input, options) => { events.push("loop"); options.onTaskStarted(); },
     ...overrides,
   };
   return { execute: createScheduledTaskExecutor(deps), events };
@@ -58,10 +58,17 @@ test("scheduled tasks use their saved mode and current CLI profiles and models",
     const dispatches: unknown[] = [];
     const record = scheduledTaskFixture({
       getWorkspaceInteractiveMode: () => "loop_plus",
-      runPrompt: async (input, options) => { dispatches.push({ input, options, route: "vibe" }); },
-      runLoopPrompt: async (input, options) => { dispatches.push({ input, options, route: "loop" }); },
+      runPrompt: async (input, options) => {
+        options.onTaskHandoff();
+        dispatches.push({ input, options: { targetTabId: options.targetTabId }, route: "vibe" });
+      },
+      runLoopPrompt: async (input, options) => {
+        options.onTaskStarted();
+        const { onTaskStarted: _onTaskStarted, ...dispatchOptions } = options;
+        dispatches.push({ input, options: dispatchOptions, route: "loop" });
+      },
     });
-    await record.execute(scheduledTask(mode));
+    assert.equal(await record.execute(scheduledTask(mode)), "handed-off");
     const route = mode === "coding" ? "vibe" : "loop";
     const options = route === "vibe" ? { targetTabId: "tab" } : {
       targetTabId: "tab", resumeTaskId: null, resumeRequested: false,
@@ -84,16 +91,17 @@ test("scheduled execution creates a CLI-matched tab and restores the prior tab a
   task.attachments = [{ name: "attachment.txt", path: String.raw`C:\with space\a"b.txt` }];
   const fixture = scheduledTaskFixture({
     runPrompt: async (input, options) => {
-      assert.deepEqual(options, { targetTabId: "created" });
+      assert.equal(options.targetTabId, "created");
+      options.onTaskHandoff();
       assert.equal(input.displayPrompt, '执行\n\n@"C:/with space/a\\"b.txt"');
       assert.equal(input.imagePaths, undefined);
       assert.equal(input.preloadedUserMessageId, "preloaded");
     },
   });
-  await fixture.execute(task);
+  assert.equal(await fixture.execute(task), "handed-off");
   assert.deepEqual(fixture.events, [
     "add-tab:grok:null", "restore-tab:previous", "restore-cli:grok", "wait:grok", "context", "memory",
-    "preload:created",
+    "preload:created:scheduled-task:scheduled",
   ]);
 });
 
@@ -128,4 +136,9 @@ test("scheduled execution waits for configuration and rechecks mode after both w
   });
   await assert.rejects(changedWhilePreparing.execute(scheduledTask("loop_plus")), /已在工具设置中关闭/);
   assert.deepEqual(changedWhilePreparing.events, ["wait:codex", "context", "memory", "images"]);
+});
+
+test("reports a scheduled task as not started when the run returns before taking ownership", async () => {
+  const fixture = scheduledTaskFixture({ runPrompt: async () => undefined });
+  assert.equal(await fixture.execute(scheduledTask("coding")), "not-started");
 });

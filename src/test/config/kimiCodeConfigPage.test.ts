@@ -57,7 +57,6 @@ test("配置中心把 kimi-code 注册为一个完整平台（平台列表、标
   assert.match(ui, /function cliInstallCommand\(platform\)[\s\S]{0,300}window\.sinitekCliInstallCommands/);
   assert.doesNotMatch(ui, /DEFAULT_INSTALL_COMMANDS/);
   assert.match(ui, /platform === "kimi-code"[\s\S]{0,40}?"KimiCode"/);
-  assert.match(ui, /\{ id: "kimi-code", label: "KimiCode" \}/, "Skills 目标显示 KimiCode");
   assert.match(ui, /kimiCodeConfigs = c\.useMemo/, "侧边栏要有 Kimi Code 配置分组");
   assert.match(ui, /isConfigPlatformEnabled\("kimi-code", cliEnabledByName\)/);
   assert.match(ui, /"kimi-code-config": \{ title: "KimiCode config\.toml"/, "查看范例要能打开 kimi-code");

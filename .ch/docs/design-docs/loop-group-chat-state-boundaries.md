@@ -2,7 +2,7 @@
 
 ## 职责
 
-经典 Loop 的侧栏任务状态由 `loopGroupChatPanel.ts` 根据 `task.status`、成员列表和本宿主实际执行 Tab 的同一份去重投影渲染。存在 Tab 数据时，`running` 仅表示 taskId、subtaskId 与当前 attemptId 匹配的执行 Tab；新派发及冲突队列成员保持 `pending`，待登记 runner 后转为 `running`。无匹配 Tab 的已启动 attempt 显示“等待巡检”，正在收尾的 attempt 显示“汇报中”。成员跨轮重复时按 `updatedAt` 取最新项，主任务与子任务各计一次；额外的中断、复核、失败、停止标签只在有对应成员时出现。无成员时显示零计数，不推断执行完成。初始 HTML 和 `taskPanelHtml` 增量补丁共用此路径，复用现有主题标签及响应式侧栏，不引入 Loop+ 的验收或并行验收依赖。
+经典 Loop 的侧栏任务状态由 `loopGroupChatPanel.ts` 根据 `task.status`、成员列表和本宿主实际执行 Tab 的同一份去重投影渲染。存在 Tab 数据时，`running` 仅表示 taskId、subtaskId 与当前 attemptId 匹配的执行 Tab；新派发及冲突队列成员保持 `pending`，待登记 runner 后转为 `running`。无匹配 Tab 的已启动 attempt 显示“等待中”，正在收尾的 attempt 显示“汇报中”。成员跨轮重复时按 `updatedAt` 取最新项，主任务与子任务各计一次；额外的中断、复核、失败、停止标签只在有对应成员时出现。无成员时显示零计数，不推断执行完成。初始 HTML 和 `taskPanelHtml` 增量补丁共用此路径，复用现有主题标签及响应式侧栏，不引入 Loop+ 的验收或并行验收依赖。
 
 `loopPlusPanelProjection.ts` 把任务记录中的 Loop+ snapshot 变成只读 UI 投影。它仅通过 `createLoopPlusScheduler({ snapshot })` 建立读取副本，再从副本的 `snapshot()` 与 `wait().view` 生成展示状态；活动验收 eventId 由宿主只读查询传入，必须唯一且属于当前 FIFO 验收队列。宿主只报告已启动 reviewer 实际负责的事件，或已启动的主任务验收请求所覆盖的冻结事件。旧版回执交回主任务后，活动项只取当前主审请求。准备、尚未启动和回退等待主任务启动的事件不算活动项。无有效宿主元数据时不把整队列标成验收中；classic 模式返回 `null`，缺失或非法 snapshot 返回 invalid 投影。
 
@@ -15,7 +15,7 @@
 - review FIFO、current review 与 visible count 一致、blocked 任务的中断标记、历史 acceptance 推导及 paused/decomposing 判定保持原实现。活动成员和状态说明只依据宿主传入且通过唯一性、当前队列归属校验的 eventId；完整 review queue 继续用于等待成员和队列总数。
 - Loop+ 主任务提示与群聊提问上下文携带本宿主实际运行的子任务 Tab 身份。状态投影使用精确 task、subtask、attempt 身份；执行记录缺少匹配 Tab 时投影为待启动、退出运行计数并停止思考动画。该投影只读取状态，不改调度快照。
 - 经典 Loop 的冲突队列从当前等待批次的执行组生成前置标签。成员显示“待启动 依赖[前置子任务标题]”；前置完成并自动启动后，依赖标签随群聊刷新移除。
-- 经典子请求派生时清除父请求的 `preloadedUserMessageId`，在自身 Tab 创建带 task、subtask、round、attempt 身份的用户消息。原生会话绑定及首次助手输出之前即可据此查询运行成员，避免把实际执行中的 Tab 投影为等待巡检。
+- 经典子请求派生时清除父请求的 `preloadedUserMessageId`，在自身 Tab 创建带 task、subtask、round、attempt 身份的用户消息。原生会话绑定及首次助手输出之前即可据此查询运行成员，避免把实际执行中的 Tab 投影为等待中。
 - 成员开始时间遵循任务记录、round 和 transcript joined-at 的既有优先级；进度未完成不超过 99，完成为 100。
 - 经典 Loop 和 Loop+ 的成员面板固定主任务在首位，下方根据成员当前展示状态依次渲染「活动任务」「完结任务」，只展示非空组。各组按 `subTasks` 原始序号倒排。首次渲染和内容补丁沿用同一分组逻辑，返修、待验收及等待续跑成员使用当前状态归组。
 - 继续、停止和补充权限由原任务运行控制状态决定。
@@ -105,6 +105,10 @@ AI 主面板初次构建时仅投影当前会话 ID。用户打开历史记录�
 标识基于消息种类、成员、标题、有效时间及同身份出现序号，在完整 transcript 上计算后再筛选窗口；相同内容的多次发言也保持独立。追加消息、窗口截取及分批历史不重编号。Webview 本地记录展开、关闭和 summary 焦点，replaceHtml 及历史 prepend 恢复这些状态；未出现的新消息仍关闭。展开状态不写入任务或调度记录，整页重建重新默认关闭。验收导航先展开目标祖先和目标内的 disclosures，再 focus/scroll；目标尚在早期历史时沿用 pendingAcceptanceTarget 等待批次，不改变验收 details 和宿主协议。
 
 回归入口为两份群聊 panel 测试及 `scripts/loop_plus_acceptance_navigation_smoke.cjs`。浏览器脚本使用真实生成 HTML、隔离编译产物和模拟 VS Code 桥，在 280px / 1080px 检查加入、活动发言、权威完成、原生键盘与焦点、鼠标切换、刷新和历史展开恢复、溢出，并保留通过/失败验收及窗口推进导航检查。此证据不等同于已安装扩展内的人工实测。
+
+## 主任务完成报告
+
+当父任务记录的状态为 `completed`，状态构建器使用 `buildLoopCompletedConclusionAndSummaryMarkdown` 从当前任务记录读取回答结论与完成摘要，独立于群聊记录的加载和气泡窗口。首次页面与内容补丁共用报告正文的生成和群聊 Markdown 挂载链路。报告弹窗中的正文可滚动，关闭后焦点回到顶部入口。
 
 ## 任务派发上限滑块（2026-12-07）
 

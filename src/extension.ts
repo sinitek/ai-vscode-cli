@@ -142,7 +142,7 @@ import {
 } from "./loopAskThread";
 import { askLoopMainModelSession } from "./loopMainQuestion";
 import { createLoopMainQuestionQueue } from "./loopMainQuestionQueue";
-import { ensureLoopPlusReviewReport, appendLoopRound, appendLoopTaskRecord, bindLoopTaskToSession, bindLoopTaskToRuntimeTarget, buildLoopTaskStoreFile, buildLoopSubtaskCommunicationFile, cleanupLoopCommunicationRetention, cleanupLoopTaskStoreRetention, ensureLoopCommunicationFiles, getLoopCommunicationPaths, listLoopTaskStoreFiles, prepareLoopSubtaskCommunicationFile, readLoopTaskRecord, readLoopTaskStore, normalizeLoopTaskOriginProfile, updateLoopTaskRecord, type LoopTaskRecord, type OrdinaryLoopTaskVersion } from "./loopTaskStore";
+import { archiveLoopPlusReviewerReport, ensureLoopPlusReviewReport, appendLoopRound, appendLoopTaskRecord, bindLoopTaskToSession, bindLoopTaskToRuntimeTarget, buildLoopTaskStoreFile, buildLoopSubtaskCommunicationFile, cleanupLoopCommunicationRetention, cleanupLoopTaskStoreRetention, ensureLoopCommunicationFiles, getLoopCommunicationPaths, listLoopTaskStoreFiles, prepareLoopSubtaskCommunicationFile, readLoopTaskRecord, readLoopTaskStore, normalizeLoopTaskOriginProfile, updateLoopTaskRecord, type LoopTaskRecord, type OrdinaryLoopTaskVersion } from "./loopTaskStore";
 import { createLoopPlusScheduler } from "./loopPlusScheduler";
 import { loopModelRoutingFromPromptInput } from "./continueModelChoice";
 import { getSelectedLoopFrontendThinkingFromStore, getSelectedLoopFullstackThinkingFromStore } from "./modelSelectionStore";
@@ -193,7 +193,7 @@ import {
 } from "./contextCompactionRunner";
 import { buildHiddenRetryPrompt, buildThinkingPrompt, collectCodexImagePathsFromPrompt, resolveRecordedExecutionModel } from "./promptRuntime";
 import { configurePromptRuleIndex, type PromptRuleDelivery } from "./promptRuleIndex";
-import { createTraceLineFilterState, formatCodexExecSegmentForDisplay, formatTraceSegmentForDisplay, getTraceSegmentKind, isTraceSegmentStart, normalizeTraceContentForDisplay, resetTraceLineFilterState, resolveTraceKind, resolveTraceMerge, shouldIgnoreTraceLine, type TraceMessageKind } from "./traceDisplay";
+import { createTraceLineFilterState, getTraceSegmentKind, isTraceSegmentStart, projectTraceMessage, resetTraceLineFilterState, shouldIgnoreTraceLine, type TraceMessageKind } from "./traceDisplay";
 import { getSessionKey, writeSessionFile, type SessionStore } from "./sessionStore";
 import { createSessionTabsController, getConversationTabSessionIdForCli, isConversationTabExecutionLocked, resolveConversationTabAutoInteractiveMode, switchConversationTabCli, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft, type SessionTabsController } from "./sessionTabs";
 import {
@@ -284,7 +284,7 @@ import { readLoopTaskStoreResult, recoverLoopTaskStoreIdentityCatalog } from "./
 import { applyLoopInvocationModelRouting, applyLoopModelRoutingToPrompt, applyLoopPromptThinkingToOriginProfile, getLoopModelSwitchThinkingOptions, type LoopModelSwitchOption } from "./loopModelSwitch";
 import { createLoopModelSwitchResumeCoordinator, type ClassicLoopRecoveryBatch } from "./extensionHost/loopModelSwitchResume";
 import { createPanelDiagnosticsInspector } from "./panelDiagnostics";
-import { buildCliCommandNotFoundMessage, buildCodexImageSupportWarningKey, buildLoopCompletedConclusionAndSummaryMarkdown, buildLoopRoundSummary, buildLoopSupplementalRequirementsLines, createConfigHeartbeatCoordinator, getWorkspacePreferredConfigIdForCli as getWorkspacePreferredConfigIdForCliFromSettings, loadConfigStateWithDeps, loadConfigStateByCli, normalizeCliInstallStatus, normalizeLoopSupplementalRequirement, probeCodexImageSupportStatus, resolveLoopResumeRound, resolveModelConfigIdForCli as resolveModelConfigIdForCliFromConfigState, type CodexImageSupportStatus } from "./webviewCommandCoordinator";
+import { areConfigStateRevisionsCurrent, type ConfigPanelRefresh, type ConfigStateObservation, buildCliCommandNotFoundMessage, buildCodexImageSupportWarningKey, buildLoopCompletedConclusionAndSummaryMarkdown, buildLoopRoundSummary, buildLoopSupplementalRequirementsLines, createConfigHeartbeatCoordinator, getWorkspacePreferredConfigIdForCli as getWorkspacePreferredConfigIdForCliFromSettings, loadConfigStateWithDeps, loadConfigStateByCli, normalizeCliInstallStatus, normalizeLoopSupplementalRequirement, probeCodexImageSupportStatus, resolveLoopResumeRound, resolveModelConfigIdForCli as resolveModelConfigIdForCliFromConfigState, type CodexImageSupportStatus } from "./webviewCommandCoordinator";
 import { type PromptHistoryStore } from "./promptHistoryStore";
 import { appendAssistantChunkToStore, appendMessageToStore, appendTaskRunToStore, buildTaskRunCompletionText as buildTaskRunCompletionTextWithLabels, cleanupTaskStoreRetention as cleanupTaskStoreRetentionWithDeps, isInteractiveMode, isLoopTaskRole, isMacTaskShell, isThinkingMode, isLoopTaskCompleted, isVibeTaskRunRecord, normalizeVisibleInteractiveMode, normalizeRawStreamContent, readTaskStore as readTaskStoreWithDeps, sendPanelMessageWithActiveTab, writeTaskStore as writeTaskStoreWithDeps, type LoopTaskRole, type RunActivity, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "./promptRunState";
 let currentCli: CliName;
@@ -363,6 +363,7 @@ const loopPlusHostOwnership = createLoopPlusHostOwnership(path.join(DATA_DIR, "l
   void logLoopPlusRecoveryDiagnostic("loop-plus-host-ownership", { taskId, change, pid: process.pid }).catch(() => undefined);
 });
 const classicWatchdogClaims = new Set<string>();
+const classicBlockedWatchdogStarts = new Set<string>();
 const SESSION_DIR = path.join(DATA_DIR, "sessions");
 const MESSAGE_DIR_ROOT = path.join(DATA_DIR, "messages");
 const WORKSPACE_SETTINGS_DIR = path.join(DATA_DIR, "workspace-settings");
@@ -746,7 +747,7 @@ export function activate(context: vscode.ExtensionContext): void {
       getSelectedCliModel,
       getSelectedLoopCliModel,
       resolvePromptRunTarget,
-      preloadUserMessageForPrompt,
+      preloadUserMessageForPrompt: (input, target, messageId) => preloadUserMessageForPrompt(input, target, { messageId }),
       schedulingModeForInteractiveMode,
       runLoopPrompt,
       runPrompt,
@@ -1098,7 +1099,6 @@ async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: P
     seedLoopFullstackRole,
     updateOpenCodeRoleModel: updateOpenCodeRoleModelForConfig,
     manageKimiCodeModelList,
-    cacheKimiCodeConfigModels: modelSettingsHost.cacheKimiCodeConfigModels,
     addCliModel,
     renameCliModel,
     deleteCliModel,
@@ -1314,24 +1314,49 @@ async function persistCliCommand(cli: CliName, command: string): Promise<void> {
   }
 }
 
-async function buildPanelState(): Promise<PanelState> {
-  return buildPanelStateWithConfigState();
-}
-
-async function buildPanelStateWithConfigState(
-  configState?: PanelState["configState"]
-): Promise<PanelState> {
+async function preparePanelState(
+  refresh: ConfigPanelRefresh,
+  seed?: ConfigStateObservation,
+): Promise<(() => PanelState) | undefined> {
+  const { cli, workspaceKey, isCurrent } = refresh;
   const selectionRevision = conversationTabSelectionRevision;
-  ensureWorkspaceSessionStore();
-  const states = await loadConfigStateByCli(
-    loadConfigState,
-    configState ? { cli: currentCli, state: configState } : undefined,
-    (cli, error) => logError("panel-cli-config-state", { cli, error: errorToMessage(error) }),
-  );
-  await modelSettingsHost.refreshConfigModels(states);
-  await refreshOpenCodeThinkingState(states[currentCli]);
-  await refreshLoopSubtaskOpenCodeModels(states.opencode);
-  return buildPanelStateFromConfigState(states[currentCli], states, selectionRevision);
+  for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+    const queue = configService.getConfigWriteQueueState();
+    const applying = CLI_LIST.filter((targetCli) => configApplyQueue.isApplying(targetCli));
+    const writes = [...queue.pending, ...applying.map((targetCli) => configApplyQueue.waitForIdle(targetCli))];
+    if (writes.length) {
+      await Promise.allSettled(writes);
+      if (!isCurrent()) return;
+      seed = undefined;
+    }
+    const observations: ConfigStateObservation[] = [];
+    if (seed) observations.push(seed);
+    const states = await loadConfigStateByCli(async (targetCli) => {
+      const observation = await observeConfigState(targetCli);
+      observations.push(observation);
+      return observation.state;
+    }, seed ? { cli, state: seed.state } : undefined);
+    if (!isCurrent()) return;
+
+    const [commitModels, commitOpenCodeModels] = await Promise.all([
+      modelSettingsHost.prepareConfigModels(states, workspaceKey),
+      modelSettingsHost.prepareOpenCodeModels(cli, states.opencode.activeConfigId),
+    ]);
+    if (!isCurrent()) return;
+    const revisionsMatch = await areConfigStateRevisionsCurrent(states, (targetCli) => configService.readSharedConfigSelection(targetCli));
+    const latestQueue = configService.getConfigWriteQueueState();
+    if (revisionsMatch && latestQueue.generation === queue.generation && latestQueue.pending.length === 0
+        && !CLI_LIST.some((targetCli) => configApplyQueue.isApplying(targetCli))) {
+      return () => {
+        for (const observation of observations) observation.commit();
+        commitModels();
+        commitOpenCodeModels();
+        return buildPanelStateFromConfigState(states[cli], states, selectionRevision);
+      };
+    }
+    seed = undefined;
+  }
+  return undefined;
 }
 
 function buildPanelStateFromConfigState(
@@ -1411,11 +1436,7 @@ function buildDefaultOpenCodeThinkingState(
 
 
 async function postPanelState(): Promise<void> {
-  const state = await buildPanelState();
-  updateConfigHeartbeatSnapshot(state.currentCli, state.configState);
-  viewProvider?.postState(state);
-  replayOpenCodeTaskLists();
-  reconcileRunningConversationTabs();
+  await configHeartbeatCoordinator.publish();
 }
 
 function postEditorContextState(): void {
@@ -1607,9 +1628,9 @@ const promptRunRuntimeHost = createPromptRunRuntimeHost({
   getActiveWorkspaceKey: () => activeWorkspaceKey, getConversationTabById: (tabId) => getConversationTabById(tabId), getConversationTabs: () => ensureConversationTabs().tabs, createConversationTabId: () => createConversationTabId(), persistConversationTabsToWorkspaceSettings: () => persistConversationTabsToWorkspaceSettings(), postPanelState: () => postPanelState(), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), persistMessagesForTab: (cli, sessionId, tabId, messages) => persistMessagesForTab(cli, sessionId, tabId, messages), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), updatePendingSessionDraft: (tabId, patch, cli) => updatePendingSessionDraft(tabId, patch, cli), sendPanelMessage: (payload) => sendPanelMessage(payload), createMessageId: () => createMessageId(), readTaskStore: () => readTaskStore(), writeTaskStore: (store) => writeTaskStore(store), appendLoopMainSubChatMainDecision: (task, decision, subtasks) => appendLoopMainSubChatMainDecision(task, decision, subtasks), buildLoopGroupChatMessageAction: (taskId, round) => buildLoopGroupChatMessageAction(taskId, round), runLoopPrompt: (input, options) => runLoopPrompt(input, options), isTabRunActive: (tabId) => isTabRunActive(tabId), refreshOpenLoopGroupChatPanelForTask: (taskId) => refreshOpenLoopGroupChatPanelForTask(taskId), resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab), resolveLoopTaskSessionId: (target) => resolveLoopTaskSessionId(target), isLoopTaskBlockedByMainAiFailureLimit: (task) => isLoopTaskBlockedByMainAiFailureLimit(task), appendLoopMainSubChatSubtaskFinished: (task, subtask, runStatus, assistantContent) => appendLoopMainSubChatSubtaskFinished(task, subtask, runStatus, assistantContent), closeConversationTabAndRefreshPanel: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId), prepareSubtaskTabClose: prepareLoopSubtaskTabClose, handleLoopPlusSubtaskContinuation: (context, tabId) => handleLoopPlusSubtaskContinuation(context, tabId), stopLoopPlusParent: (taskId) => stopLoopPlusParent(taskId) });
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { updateLoopPlusDecisionResponse } = promptRunRuntimeHost;
-const { removeLoopMainDecisionMessage } = promptRunRuntimeHost;
+const { removeLoopMainDecisionMessage, replaceLoopMainDecisionResponse } = promptRunRuntimeHost;
 const modelSettingsHost = createModelSettingsHost({ getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getModelStore: () => modelStore, setModelStore: (store) => { modelStore = store; }, getWorkspaceSettings: () => workspaceSettings, setWorkspaceSettings: (settings) => { workspaceSettings = settings; }, getPromptHistoryStore: () => promptHistoryStore, setPromptHistoryStore: (store) => { promptHistoryStore = store; }, getModelSelectionStoreState: () => modelSelectionStoreState, getActiveWorkspaceKey: () => activeWorkspaceKey, getConfigHeartbeatSnapshot: () => configHeartbeatCoordinator.getSnapshot(), getOpenCodeThinkingState: () => openCodeThinkingState, setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; }, getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState, setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; }, getOpenCodeModelsState: () => openCodeModelsState, setOpenCodeModelsState: (state) => { openCodeModelsState = state; }, getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey, setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; }, getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId, setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; }, getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels, setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; }, getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId, setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; }, getWorkspacePreferredConfigIdForCli: (cli) => getWorkspacePreferredConfigIdForCli(cli), resolveModelConfigIdForCli: (cli, configState) => resolveModelConfigIdForCli(cli, configState), postPanelState: () => postPanelState(), resolveWorkspaceCwd: () => resolveWorkspaceCwd(), getExtensionUri: () => extensionUri, updateStatusBar: () => updateStatusBar(), getActiveConversationTab: () => getActiveConversationTab(), getActiveConversationTabId: () => getActiveConversationTabId(), getConversationTabById: (tabId) => getConversationTabById(tabId), isTabRunActive: (tabId) => isTabRunActive(tabId), preloadUserMessageForPrompt: (input, target) => preloadUserMessageForPrompt(input, target), resolvePromptRunTarget: (tabId) => resolvePromptRunTarget(tabId), runPrompt: (input, options) => runPrompt(input, options), sanitizeConversationTabRecord: (value) => sanitizeConversationTabRecord(value), logError: (event, payload) => logError(event, payload) });
-const { getOpenCodeThinkingStateForRole, setOpenCodeThinkingStateForRole, persistOpenCodeVariant, updateOpenCodeVariantForCurrentSelection, updateOpenCodeVariantForConfig, resolveOpenCodeRoleModelsForConfig, refreshOpenCodeThinkingState, getOpenCodeVariantForRun, resolvePromptRunTargetSessionId, resolveLoopTaskSessionId, isLoopTaskBlockedByMainAiFailureLimit, normalizeThinkingModeForCli, getWorkspaceThinkingMode, getCliModelThinkingKey, getStoredCliModelThinkingMode, setCliModelThinkingMode, getEffectiveThinkingMode, getWorkspaceInteractiveMode, setWorkspaceInteractiveModeForCli, getGlobalHumanInteractionEnabled, shouldRequireExplicitFinalAnswerForRun, buildLongTermMemoryRuntimeSettings, getLongTermMemoryDisabledReason, getEffectiveLongTermMemoryEnabled, getActiveWorkspaceMemoryPaths, ensureActiveWorkspaceHarnessScaffold, confirmAndInitializeWorkspaceHarness, createCodeGraphTerminal, installCodeGraphForWorkspace, isCodeGraphInstalling, buildArchitectureInitializationModelPrompt, maybePromptInitializeArchitectureWithAi, getGlobalAutoCompactContextAfterRun, getGlobalLoopPlusDecisionSubtaskMax, getModelStoreOptions, getWorkspaceSettingsStoreOptions, getPromptHistoryStoreOptions, errorToMessage, ensureCliModelStore, readModelStore, writeModelStore, loadModelStore, getActiveConfigIdForCli, getSelectedCliModel, getSelectedLoopCliModel, getSelectedLoopThinkingMode, getSelectedLoopSubtaskCli, getSelectedLoopFrontendCli, selectLoopSubtaskCli, selectLoopFrontendCli, selectLoopFullstackCli, getSelectedLoopFullstackCli, selectLoopSubtaskMode, getSelectedLoopSubtaskMode, setLoopRoleExplicitModel, setLoopRoleThinking, seedLoopFullstackRole, getLoopRoleExplicitModel, refreshLoopSubtaskOpenCodeModels, getLoopSubtaskOpenCodeModels, getManagedModelOptionsForCli, getModelOptionsForCli, selectCliModel: selectCliModelFromStore, selectCliLoopModel: selectCliLoopModelFromStore, setSelectedLoopThinkingMode, updateOpenCodeRoleModelForConfig: updateOpenCodeRoleModelForConfigFromStore, addCliModel, renameCliModel, deleteCliModel, moveCliModel, getEffectiveCliArgs, buildModelState, loadWorkspaceSettings, saveWorkspaceSettings, loadPromptHistoryStore, ensurePromptHistoryStore, buildPromptHistoryState, recordPromptHistory, setPromptHistoryFavorite, clearPromptHistory, setPromptHistoryGlobal, getPromptHistoryFilePath, readPromptHistoryFile, writePromptHistoryFile, deletePromptHistoryFile, cleanupPromptHistoryRetentionAcrossWorkspaces, collectWorkspaceKeysForPromptHistoryCleanup } = modelSettingsHost;
+const { getOpenCodeThinkingStateForRole, setOpenCodeThinkingStateForRole, persistOpenCodeVariant, updateOpenCodeVariantForCurrentSelection, updateOpenCodeVariantForConfig, resolveOpenCodeRoleModelsForConfig, getOpenCodeVariantForRun, resolvePromptRunTargetSessionId, resolveLoopTaskSessionId, isLoopTaskBlockedByMainAiFailureLimit, normalizeThinkingModeForCli, getWorkspaceThinkingMode, getCliModelThinkingKey, getStoredCliModelThinkingMode, setCliModelThinkingMode, getEffectiveThinkingMode, getWorkspaceInteractiveMode, setWorkspaceInteractiveModeForCli, getGlobalHumanInteractionEnabled, shouldRequireExplicitFinalAnswerForRun, buildLongTermMemoryRuntimeSettings, getLongTermMemoryDisabledReason, getEffectiveLongTermMemoryEnabled, getActiveWorkspaceMemoryPaths, ensureActiveWorkspaceHarnessScaffold, confirmAndInitializeWorkspaceHarness, createCodeGraphTerminal, installCodeGraphForWorkspace, isCodeGraphInstalling, buildArchitectureInitializationModelPrompt, maybePromptInitializeArchitectureWithAi, getGlobalAutoCompactContextAfterRun, getGlobalLoopPlusDecisionSubtaskMax, getModelStoreOptions, getWorkspaceSettingsStoreOptions, getPromptHistoryStoreOptions, errorToMessage, ensureCliModelStore, readModelStore, writeModelStore, loadModelStore, getActiveConfigIdForCli, getSelectedCliModel, getSelectedLoopCliModel, getSelectedLoopThinkingMode, getSelectedLoopSubtaskCli, getSelectedLoopFrontendCli, selectLoopSubtaskCli, selectLoopFrontendCli, selectLoopFullstackCli, getSelectedLoopFullstackCli, selectLoopSubtaskMode, getSelectedLoopSubtaskMode, setLoopRoleExplicitModel, setLoopRoleThinking, seedLoopFullstackRole, getLoopRoleExplicitModel, getLoopSubtaskOpenCodeModels, getManagedModelOptionsForCli, getModelOptionsForCli, selectCliModel: selectCliModelFromStore, selectCliLoopModel: selectCliLoopModelFromStore, setSelectedLoopThinkingMode, updateOpenCodeRoleModelForConfig: updateOpenCodeRoleModelForConfigFromStore, addCliModel, renameCliModel, deleteCliModel, moveCliModel, getEffectiveCliArgs, buildModelState, loadWorkspaceSettings, saveWorkspaceSettings, loadPromptHistoryStore, ensurePromptHistoryStore, buildPromptHistoryState, recordPromptHistory, setPromptHistoryFavorite, clearPromptHistory, setPromptHistoryGlobal, getPromptHistoryFilePath, readPromptHistoryFile, writePromptHistoryFile, deletePromptHistoryFile, cleanupPromptHistoryRetentionAcrossWorkspaces, collectWorkspaceKeysForPromptHistoryCleanup } = modelSettingsHost;
 const getEffectiveLoopPlusDecisionSubtaskMax = modelSettingsHost.getEffectiveLoopPlusDecisionSubtaskMax;
 
 function selectCliModel(cli: CliName, model: string | null, configId: string | null = getActiveConfigIdForCli(cli)): void {
@@ -1708,9 +1729,12 @@ loopOrchestrationHost = createLoopOrchestrationHost({
       const context = resolveConversationTabRunContext(tab);
       if (context.taskRole !== "main" || !context.loopTaskId) continue;
       const task = readLoopTaskRecord(context.loopTaskId);
+      const blockedRecovery = task?.status === "needs-review"
+        && task.finalSummary?.trim().startsWith("### 当前结论") && task.schedulingMode !== "event_driven"
+        && !isLoopTaskBlockedByMainAiFailureLimit(task);
       if (task && task.schedulingMode !== "event_driven" && task.workspaceKey === activeWorkspaceKey
-        && task.status === "running" && !task.userStopSource && !task.runtimeInterrupted
-        && !task.pendingClarification && resolveOrphanNoticeMainTarget(task)) {
+        && (task.status === "running" || blockedRecovery) && !task.userStopSource && !task.runtimeInterrupted
+        && !task.pendingClarification && resolveOrphanNoticeMainTarget(task, { allowNeedsReview: blockedRecovery })) {
         const alreadyOwned = loopPlusHostOwnership.owns(task.id);
         if (loopPlusHostOwnership.acquire(task.id)) {
           if (!alreadyOwned) classicWatchdogClaims.add(task.id);
@@ -1726,7 +1750,33 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     }
     return [...candidates.values()];
   },
-  canInspectPersistedTask: task => Boolean(resolveOrphanNoticeMainTarget(task) && loopPlusHostOwnership.owns(task.id)),
+  canInspectPersistedTask: task => Boolean(resolveOrphanNoticeMainTarget(task, {
+    allowNeedsReview: task.status === "needs-review" && Boolean(task.finalSummary?.trim().startsWith("### 当前结论"))
+      && !isLoopTaskBlockedByMainAiFailureLimit(task),
+  }) && loopPlusHostOwnership.owns(task.id)),
+  recoverClassicNeedsReviewTask: task => {
+    if (classicBlockedWatchdogStarts.has(task.id) || task.status !== "needs-review"
+      || !task.finalSummary?.trim().startsWith("### 当前结论") || task.schedulingMode === "event_driven"
+      || task.workspaceKey !== activeWorkspaceKey || task.userStopSource || task.runtimeInterrupted
+      || task.pendingClarification || isLoopTaskBlockedByMainAiFailureLimit(task)) return;
+    const target = resolveOrphanNoticeMainTarget(task, { allowNeedsReview: true });
+    if (!target || isTabRunActive(target.tabId) || loopOrchestrationOwnership.getCount(task.id) > 0) return;
+    classicBlockedWatchdogStarts.add(task.id);
+    const profile = task.originProfile;
+    const input = applyLoopModelRoutingToPrompt({
+      displayPrompt: "五分钟巡检恢复经典 Loop 熔断后的主任务复核。请读取已有结果和阻塞摘要，判断是否有新的可行推进路径。",
+      modelPrompt: task.rootPrompt,
+      contextTags: [],
+      loopMainThinkingMode: profile?.mainThinkingMode,
+      loopSubtaskThinkingMode: profile?.subtaskThinkingMode,
+    }, task.modelRouting, task.originProfile);
+    void runLoopPrompt(input, {
+      targetTabId: target.tabId,
+      resumeTaskId: task.id,
+      resumeRequested: true,
+      preserveLoopOrigin: true,
+    }).finally(() => { classicBlockedWatchdogStarts.delete(task.id); });
+  },
   deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
   resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: false }),
   resolveRunningSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
@@ -1734,6 +1784,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     { getTabs: () => ensureConversationTabs().tabs,
       resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive },
   ),
+  cancelClassicMainInvocation: (tabId) => cancelClassicMainInvocation(tabId),
   getLoopSubtaskDisplayTitle,
   isLoopTaskExecutionInterrupted,
   logError,
@@ -1742,6 +1793,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   markLoopTaskInterrupted,
   normalizeLoopContinuePromptForPrompt,
   removeLoopMainDecisionMessage,
+  replaceLoopMainDecisionResponse,
   persistLoopMessagesForTarget,
   prepareLoopSubtaskCommunicationFile,
   readLoopTaskRecord,
@@ -1805,7 +1857,6 @@ const { runPromptParallel, stopParallelRunForTab } = createPromptParallelRuntime
   logInfo,
   maybeAutoCompactContextAfterPromptSuccess,
   maybePersistLongTermMemoryFromRun,
-  normalizeTraceContentForDisplay,
   parallelRunsByTabId,
   parseOpenCodeRunOutput,
   persistMessagesForTab,
@@ -1817,8 +1868,6 @@ const { runPromptParallel, stopParallelRunForTab } = createPromptParallelRuntime
   resetHiddenRetryCountOnRecoveredReply,
   resolveCliSessionIdForResume,
   resolveOpenCodeSuccessfulExitOutcome,
-  resolveTraceKind,
-  resolveTraceMerge,
   resolveWorkspaceCwd,
   runCliStream,
   sendOpenCodeTaskListUpdate,
@@ -2017,18 +2066,22 @@ const inspectModelManagerState = createPanelDiagnosticsInspector({
 
 const configHeartbeatCoordinator = createConfigHeartbeatCoordinator({
   intervalMs: CONFIG_HEARTBEAT_INTERVAL_MS,
+  prepareWorkspace: ensureWorkspaceSessionStore,
   getCurrentCli: () => currentCli,
   getWorkspaceKey: () => activeWorkspaceKey,
-  loadConfigState,
-  getLastConfigStateLoadError: (cli) => lastConfigStateLoadErrorByCli[cli] ?? null,
+  loadConfigState: observeConfigState,
+  readSharedSelection: (cli) => configService.readSharedConfigSelection(cli),
+  getModelStore: () => modelStore,
   readNormalizedModelStoreFromDisk,
   setModelStore: (store) => { modelStore = store; },
   resolveModelConfigIdForCli,
-  buildPanelStateWithConfigState,
-  postState: (state) => viewProvider?.postState(state),
+  preparePanelState,
+  postState: (state) => {
+    viewProvider?.postState(state);
+    replayOpenCodeTaskLists();
+    reconcileRunningConversationTabs();
+  },
   syncConfigManagerPanel: () => configManagerPanel?.syncActiveConfig(),
-  logDebug: (event, payload) => void logDebug(event, payload),
-  logEssential: (event, payload) => void logEssential(event, payload),
   logError: (event, payload) => void logError(event, payload),
   createDisposable: (dispose) => new vscode.Disposable(dispose),
 });
@@ -2043,18 +2096,6 @@ function readNormalizedModelStoreFromDisk(): CliModelStore {
     return ensureCliModelStore(modelStore);
   }
   return ensureCliModelStore(diskStore);
-}
-
-function updateConfigHeartbeatSnapshot(
-  cli: CliName,
-  configState: PanelState["configState"],
-  store: CliModelStore = modelStore
-): void {
-  configHeartbeatCoordinator.updateSnapshot(cli, configState, store);
-}
-
-async function pollConfigHeartbeat(): Promise<void> {
-  await configHeartbeatCoordinator.poll();
 }
 
 function startConfigHeartbeat(context: vscode.ExtensionContext): void {
@@ -2514,24 +2555,42 @@ async function applyConfigById(
 }
 
 async function loadConfigState(cli: CliName): Promise<PanelState["configState"]> {
-  return loadConfigStateWithDeps(cli, {
-    workspaceSettings,
+  const observation = await observeConfigState(cli);
+  return observation.error
+    ? { ...observation.state, configurationError: observation.error }
+    : observation.state;
+}
+
+async function observeConfigState(cli: CliName): Promise<ConfigStateObservation> {
+  let nextPreference: string | null | undefined;
+  let error: string | null = null;
+  const preferred = getWorkspacePreferredConfigIdForCli(cli);
+  const state = await loadConfigStateWithDeps(cli, {
+    workspaceSettings: { activeConfigIdByCli: { [cli]: preferred ?? undefined } },
     getConfigList: (targetCli) => configService.getConfigList(targetCli),
     getConfigOrder: (targetCli) => configService.getConfigOrder(targetCli),
     getCurrentConfig: (targetCli) => configService.getCurrentConfig(targetCli),
     readSharedConfigSelection: configService.readSharedConfigSelection,
-    setWorkspaceActiveConfigId,
-    setLastConfigStateLoadError: (targetCli, message) => {
-      if (message) {
-        lastConfigStateLoadErrorByCli[targetCli] = message;
-      } else {
-        delete lastConfigStateLoadErrorByCli[targetCli];
-      }
-    },
+    setWorkspaceActiveConfigId: (_cli, configId) => { nextPreference = configId; },
+    setLastConfigStateLoadError: (_cli, message) => { error = message; },
     logInfo: (event, payload) => void logInfo(event, payload),
     logError: (event, payload) => void logError(event, payload),
     errorToMessage,
   });
+  return {
+    state,
+    error,
+    commit: () => {
+      if (nextPreference !== undefined && nextPreference !== getWorkspacePreferredConfigIdForCli(cli)) {
+        setWorkspaceActiveConfigId(cli, nextPreference);
+      }
+      if (error) {
+        lastConfigStateLoadErrorByCli[cli] = error;
+      } else {
+        delete lastConfigStateLoadErrorByCli[cli];
+      }
+    },
+  };
 }
 
 type OpenCodeRuntimePreparation = {
@@ -4197,6 +4256,19 @@ function stopLoopPlusInvocationRunner(tabId: string): boolean {
   return false;
 }
 
+function cancelClassicMainInvocation(tabId: string): boolean {
+  const reason = "收到补充需求，当前 JSON 决策已作废，正在重新判断。";
+  const interactiveRun = interactiveRunsByTabId.get(tabId);
+  if (interactiveRun) {
+    interactiveRun.stop(reason);
+    return true;
+  }
+  if (stopParallelRunForTab(tabId, reason)) return true;
+  if (getPrimaryRunTabId() !== tabId) return false;
+  stopActiveRun(reason);
+  return true;
+}
+
 function cancelLoopPlusInvocation(tabId: string | null): boolean {
   if (!tabId) {
     return false;
@@ -4697,6 +4769,8 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       updateTask: (taskId, patch) => persistLoopPlusTaskUpdate(taskId, patch),
       commitOrdinaryRun: (expected, patch, retainedStatus) => persistLoopPlusTaskUpdate(expected.id, patch, true,
         { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, retainedStatus }),
+      commitExplicitResume: (expected, patch) => persistLoopPlusTaskUpdate(expected.id, patch, true,
+        { taskStoreFile: expected.taskStoreFile, updatedAt: expected.updatedAt, explicitResumeFrom: expected.status }),
       commitConfigLockResume: (taskId, patch) => persistLoopPlusTaskUpdate(taskId, patch, true),
       appendHostMessage: (target, message, taskId) => {
         appendSystemMessageForLoop(target, loopPlusHostMessage(message, taskId), {
@@ -4720,6 +4794,7 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
       appendSubtaskChat: (target, notice) => {
         appendLoopPlusSubtaskChat(target, notice);
       },
+      archiveReviewerReport: archiveLoopPlusReviewerReport,
       writeReviewReport: ensureLoopPlusReviewReport,
       appendAcceptancePlanChat: appendLoopGroupChatSection,
       appendMainRetryChat: (taskId, attempt, reason) => appendLoopGroupChatSection(taskId, buildLoopMainRetryChatSection(attempt, reason)),
@@ -4990,8 +5065,12 @@ function loopPlusHostMessage(message: string, taskId: string): string {
 }
 
 /** A selected/visible tab is not required; the binding and native session are. */
-function resolveOrphanNoticeMainTarget(task: LoopTaskRecord): PromptRunTarget | null {
-  if (task.workspaceKey !== activeWorkspaceKey || task.status !== "running" || task.userStopSource
+function resolveOrphanNoticeMainTarget(
+  task: LoopTaskRecord,
+  options: { allowNeedsReview?: boolean } = {},
+): PromptRunTarget | null {
+  if (task.workspaceKey !== activeWorkspaceKey || (task.status !== "running"
+    && !(options.allowNeedsReview && task.status === "needs-review")) || task.userStopSource
     || task.runtimeInterrupted || task.pendingClarification || task.loopPlusBlockReview) return null;
   const target = resolveLoopMainPromptTarget(task, { createIfMissing: false });
   if (!target || target.cli !== task.cli || target.sessionId !== (task.sessionId ?? null)) return null;
@@ -5287,7 +5366,7 @@ async function runLoopPromptOrchestration(
       && (!isLoopTaskCompleted(existingTask) || shouldResumeCompletedWithoutCompletionMessages)
     ) {
       const resumeConfigId = getActiveConfigIdForCli(target.cli);
-      task = updateLoopTaskRecord(existingTask.id, {
+      const resumedTask = updateLoopTaskRecord(existingTask.id, {
         status: "running",
         runtimeInterrupted: undefined,
         userStopSource: undefined,
@@ -5297,7 +5376,18 @@ async function runLoopPromptOrchestration(
           ...(resumeConfigId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...existingTask.originProfile, configId: resumeConfigId }, input) } : {}),
         } : {}),
         updatedAt: Date.now(),
-      }, { allowCompletedToRunning: shouldResumeCompletedWithoutCompletionMessages }) ?? existingTask;
+      }, {
+        allowCompletedToRunning: shouldResumeCompletedWithoutCompletionMessages,
+        ...(existingTask.status === "needs-review" ? {
+          expectedOrdinaryRun: {
+            taskStoreFile: existingTask.taskStoreFile,
+            updatedAt: existingTask.updatedAt,
+            wakeFrom: "needs-review" as const,
+          },
+        } : {}),
+      });
+      if (!resumedTask) return;
+      task = resumedTask;
       round = resolveLoopResumeRound(task);
       appendSystemMessageForLoop(target, buildLoopTaskResumedText(task, round), (
         {
@@ -5679,8 +5769,11 @@ function preloadUserMessageForPrompt(input: PromptRunInput, target: PromptRunTar
   const messageTarget = target.sessionId
     ? loadSessionMessages(target.cli, target.sessionId)
     : getPendingSessionDraft(target.tabId, target.cli).messages;
-  appendMessageToStore(messageTarget, message);
-  sendPanelMessage({ type: "appendMessage", message, tabId: target.tabId });
+  const messageAlreadyPresent = messageTarget.some((existing) => existing.id === messageId);
+  if (!messageAlreadyPresent) {
+    appendMessageToStore(messageTarget, message);
+    sendPanelMessage({ type: "appendMessage", message, tabId: target.tabId });
+  }
   if (!target.sessionId) {
     updatePendingSessionDraft(target.tabId, { messages: messageTarget }, target.cli);
   }
@@ -5911,6 +6004,8 @@ async function closeLoopSubtaskTabAndRefreshPanel(tabId: string): Promise<void> 
 }
 
 type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
+  prepareModelPrompt?: () => Promise<string | null>;
+  onTaskHandoff?: () => void;
   isClassicMainParentInactive?: () => boolean;
   mainQueueOwned?: boolean;
   onLoopSubtaskSessionSettled?: (sessionId: string | null) => void;
@@ -6158,8 +6253,12 @@ async function runPromptNow(
             ? attemptInput.loopSubtaskConfigId
             : attemptInput.executionProfile?.configId
               ?? (attemptInput.loopTaskId ? readLoopTaskRecord(attemptInput.loopTaskId)?.originProfile?.configId : undefined);
-          const executionConfigId = firstMainExecution?.configId ?? configState?.activeConfigId ?? getActiveConfigIdForCli(attemptTarget.cli);
+          const executionConfigId = firstMainExecution?.configId
+            ?? (configState ? configState.activeConfigId : getActiveConfigIdForCli(attemptTarget.cli));
           if (configState?.configurationError) throw new Error("当前 CLI 配置读取失败，任务未启动。");
+          if (configState && executionConfigId !== getActiveConfigIdForCli(attemptTarget.cli)) {
+            await postPanelState();
+          }
           if (!firstMainExecution && previousConfigId && previousConfigId !== executionConfigId) {
             if (mainRecovery) return;
             const role = attemptInput.taskRole === "subtask" ? "subtask" : "main";
@@ -6198,7 +6297,6 @@ async function runPromptNow(
           if (executionOptions.isAborted()) {
             return;
           }
-          if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
           if (summarySubmission) {
             conversationTaskSummaries.request({
               tabId: attemptTarget.tabId,
@@ -6220,7 +6318,14 @@ async function runPromptNow(
           if (!firstMainExecution && !shouldUseInteractive && !await takeOverSessionForTab(attemptTarget, executionOptions.isAborted)) {
             return;
           }
+          if (options.prepareModelPrompt) {
+            const modelPrompt = await options.prepareModelPrompt();
+            if (modelPrompt === null || executionOptions.isAborted()) return;
+            currentAttemptInput = { ...currentAttemptInput, modelPrompt };
+          }
+          if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
           assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
+          options.onTaskHandoff?.();
           finishRunner = options.performanceTrace?.start("runner");
           if (firstMainExecution) {
             if (!shouldUseInteractive) throw new Error(firstMainExecution.unavailableMessage);
@@ -6380,35 +6485,27 @@ type TraceMessageOptions = {
 
 function appendTraceMessage(
   content: string,
-  kind: TraceMessageKind = "normal",
+  kind?: TraceMessageKind,
   options: TraceMessageOptions = {}
 ): void {
   if (!primaryPromptRunController.activeMessageTarget) {
     return;
   }
-  if (!content.trim()) {
+  const projection = projectTraceMessage(content, primaryPromptRunController.activeCliForRun, { kind, merge: options.merge });
+  if (!projection.content.trim()) {
     return;
   }
-  const { content: displayContent, shouldPersist } = normalizeTraceContentForDisplay(content, primaryPromptRunController.activeCliForRun);
-  if (!displayContent.trim()) {
+  if (projection.kind === "thinking" && options.forceTraceBubble !== true) {
+    appendAssistantChunk(`${projection.content}\n`, "thinking");
     return;
   }
-  const resolvedKind = resolveTraceKind(displayContent, kind);
-  if (resolvedKind === "thinking" && options.forceTraceBubble !== true) {
-    appendAssistantChunk(`${displayContent}\n`, "thinking");
-    return;
-  }
-  const shouldMerge = resolveTraceMerge(displayContent, options.merge);
-  const mergePayload = shouldMerge ? {} : { merge: false };
   const message: ChatMessage = {
     id: createMessageId(),
     role: "trace",
-    content: displayContent,
     createdAt: Date.now(),
-    kind: resolvedKind,
-    ...mergePayload,
+    ...projection,
   };
-  if (shouldPersist && options.persist !== false) {
+  if (options.persist !== false) {
     appendMessageToStore(primaryPromptRunController.activeMessageTarget, message);
   }
   sendPanelMessage({
@@ -6416,10 +6513,8 @@ function appendTraceMessage(
     id: message.id,
     createdAt: message.createdAt,
     sequence: message.sequence,
-    content: message.content,
-    kind: resolvedKind,
+    ...projection,
     ...(Array.isArray(options.taskListItems) ? { taskListItems: options.taskListItems } : {}),
-    ...mergePayload,
   });
 }
 
@@ -6822,19 +6917,19 @@ async function promptInstallMissingCli(cli: CliName, command: string): Promise<v
   }
 }
 
-function stopActiveRun(): void {
+function stopActiveRun(reason?: string): void {
   if (primaryPromptRunController.activeInteractiveStop) {
-    primaryPromptRunController.activeInteractiveStop();
+    primaryPromptRunController.activeInteractiveStop(reason);
     return;
   }
   if (!primaryPromptRunController.activeProcess) {
     return;
   }
   const removedPlaceholder = removeActiveAssistantPlaceholder();
-  appendStopMessageToStore();
+  appendStopMessageToStore(reason);
   primaryPromptRunController.activeProcess.kill();
   void logInfo("runPrompt-stopped", { cli: currentCli });
-  sendRunStatus("stopped", t("run.stoppedByUser"));
+  sendRunStatus("stopped", reason ?? t("run.stoppedByUser"));
   if (currentCli === "codex" || currentCli === "opencode") {
     flushTraceBuffer();
   }
@@ -6877,14 +6972,14 @@ function removeActiveAssistantPlaceholder(): boolean {
   return true;
 }
 
-function appendStopMessageToStore(): void {
+function appendStopMessageToStore(content = t("run.stoppedByUser")): void {
   if (!primaryPromptRunController.activeMessageTarget) {
     return;
   }
   appendMessageToStore(primaryPromptRunController.activeMessageTarget, {
     id: createMessageId(),
     role: "system",
-    content: t("run.stoppedByUser"),
+    content,
     createdAt: Date.now(),
   });
 }
@@ -6997,30 +7092,21 @@ function flushTraceSegment(): void {
     return;
   }
   const content = primaryPromptRunController.activeTraceSegmentLines.join("\n");
-  const { content: execDisplayContent, shouldPersist: execShouldPersist } =
-    formatCodexExecSegmentForDisplay(content, primaryPromptRunController.activeCliForRun);
-  const { content: displayContent, shouldPersist } = formatTraceSegmentForDisplay(
-    execDisplayContent,
-    primaryPromptRunController.activeCliForRun
-  );
-  const kind = getTraceSegmentKind(displayContent);
-  if (kind === "thinking") {
-    primaryPromptRunController.activeTraceSegmentLines = [];
-    appendAssistantChunk(`${displayContent}\n`, "thinking");
+  const projection = projectTraceMessage(content, primaryPromptRunController.activeCliForRun, {
+    kind: getTraceSegmentKind(content),
+  });
+  primaryPromptRunController.activeTraceSegmentLines = [];
+  if (projection.kind === "thinking") {
+    appendAssistantChunk(`${projection.content}\n`, "thinking");
     return;
   }
-  const shouldMerge = resolveTraceMerge(displayContent);
-  const mergePayload = shouldMerge ? {} : { merge: false };
   const message: ChatMessage = {
     id: createMessageId(),
     role: "trace",
-    content: displayContent,
     createdAt: Date.now(),
-    kind,
-    ...mergePayload,
+    ...projection,
   };
-  primaryPromptRunController.activeTraceSegmentLines = [];
-  if (primaryPromptRunController.activeMessageTarget && shouldPersist && execShouldPersist) {
+  if (primaryPromptRunController.activeMessageTarget) {
     appendMessageToStore(primaryPromptRunController.activeMessageTarget, message);
   }
   sendPanelMessage({
@@ -7028,9 +7114,7 @@ function flushTraceSegment(): void {
     id: message.id,
     createdAt: message.createdAt,
     sequence: message.sequence,
-    content: message.content,
-    kind,
-    ...mergePayload,
+    ...projection,
   });
 }
 

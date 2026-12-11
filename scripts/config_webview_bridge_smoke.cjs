@@ -10,10 +10,14 @@ const output = process.env.CONFIG_BRIDGE_EVIDENCE_DIR || path.join(os.homedir(),
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 require(path.join(build, "test/vscodeMock.js")).installVscodeMock();
 const { getConfigViewHtml } = require(path.join(build, "webview/configView.js"));
+const { fallbackDshProfileText } = require(path.join(build, "config/dshConfig.js"));
+const { createZcodeExampleText } = require(path.join(build, "config/zcodeConfig.js"));
 
 const fixture = [
   { id: "claude-fixture", name: "Claude 桥接配置", platform: "claude", content: "{}", mcpContent: "{}", createdAt: 1, updatedAt: 1 },
   { id: "codex-fixture", name: "Codex 桥接配置", platform: "codex", configContent: 'model = "fixture"\n', authContent: "{}", createdAt: 1, updatedAt: 1 },
+  { id: "dsh-fixture", name: "DSH 桥接配置", platform: "dsh", content: fallbackDshProfileText(), createdAt: 1, updatedAt: 1 },
+  { id: "zcode-fixture", name: "ZCode 桥接配置", platform: "zcode", content: createZcodeExampleText(), createdAt: 1, updatedAt: 1 },
 ];
 const mime = { ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff": "font/woff", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
 // VS Code normally supplies these variables; the standalone browser fixture supplies a light theme.
@@ -24,6 +28,92 @@ const theme = { "editor-background": "#ffffff", "editor-foreground": "#202020", 
   "input-foreground": "#202020", "input-border": "#aaaaaa", "textLink-foreground": "#005fb8",
   "font-family": "Arial, sans-serif", "font-size": "13px", "charts-green": "#246b2a" };
 const themeStyle = Object.entries(theme).map(([key, value]) => `--vscode-${key}:${value}`).join(";");
+
+async function openSkillsCard(page, platform, title) {
+  await page.evaluate((cli) => window.dispatchEvent(new MessageEvent("message", {
+    data: { type: "config:navigate", target: { cli, configId: cli + "-fixture" } },
+  })), platform);
+  const actions = page.locator(`.config-editor-${platform} .config-editor-fixed-action-row`);
+  const button = actions.getByRole("button", { name: "Skills", exact: true });
+  await button.waitFor();
+  const order = (await actions.getByRole("button").allTextContents()).map((item) => item.trim());
+  assert.deepEqual(order, ["Skills", "保存"]);
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: `${title} Skills`, exact: true });
+  await dialog.waitFor();
+  await page.waitForLoadState("networkidle");
+  return dialog;
+}
+
+async function checkSkillsCards(page, screenshotLabel) {
+  await page.evaluate(() => { window.holdDshSkills = true; });
+  const firstDsh = await openSkillsCard(page, "dsh", "DSH");
+  await firstDsh.getByText("Skills 加载中...", { exact: true }).first().waitFor();
+  const zcode = await openSkillsCard(page, "zcode", "ZCode");
+  await zcode.getByText("zcode-skill", { exact: true }).waitFor();
+  await zcode.getByText("~/.zcode/skills", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    const held = window.heldSkillResponses.splice(0);
+    if (held.length !== 1) throw new Error(`预期只挂起一次 DSH 请求，实际 ${held.length}`);
+    window.holdDshSkills = false;
+    for (const data of held) window.dispatchEvent(new MessageEvent("message", { data }));
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await zcode.getByText("dsh-skill", { exact: true }).count(), 0);
+  await page.screenshot({ path: path.join(output, `${screenshotLabel}-zcode-skills.png`), animations: "disabled" });
+
+  const dsh = await openSkillsCard(page, "dsh", "DSH");
+  await dsh.getByText("dsh-skill", { exact: true }).waitFor();
+  await dsh.getByText("~/.dsh/skills", { exact: true }).waitFor();
+  await dsh.getByRole("button", { name: "打开目录", exact: true }).click();
+  await page.waitForFunction(() => window.hostMessages.some((message) =>
+    message.type === "config:openPath" && message.path === "/fixture/dsh/skills"));
+  await page.screenshot({ path: path.join(output, `${screenshotLabel}-dsh-skills.png`) });
+
+  await dsh.getByRole("button", { name: "复制 dsh-skill 到", exact: true }).click();
+  const copy = page.getByRole("dialog", { name: "复制 Skill 到其他 CLI", exact: true });
+  await copy.waitFor();
+  assert.deepEqual((await copy.locator("label").allTextContents()).map((item) => item.trim()), [
+    "Claude", "OpenCode", "Grok", "Codex", "KimiCode", "ZCode",
+  ]);
+  await copy.getByRole("checkbox", { name: "ZCode", exact: true }).check();
+  await copy.getByRole("button", { name: /^复\s*制$/ }).click();
+  await copy.waitFor({ state: "hidden" });
+
+  await dsh.getByRole("button", { name: /^删\s*除$/ }).click();
+  const confirmation = page.getByRole("dialog").filter({ hasText: "删除 dsh-skill" });
+  await confirmation.getByRole("button", { name: /^删\s*除$/ }).click();
+  await dsh.getByText("该目录还没有 Skills", { exact: true }).waitFor();
+  await dsh.locator(".ant-modal-close").click();
+  await dsh.waitFor({ state: "hidden" });
+
+  const reloads = await page.evaluate(() => window.hostMessages.filter((message) =>
+    message.action === "getCliSkillsList" && message.platform === "dsh").length);
+  const directoryToggle = page.getByRole("button", { name: "打开配置目录", exact: true });
+  const narrow = await directoryToggle.isVisible();
+  if (narrow) await directoryToggle.click();
+  await page.getByRole("button", { name: "导入 skills", exact: true }).click();
+  if (narrow) await page.keyboard.press("Escape");
+  await page.waitForFunction((count) => window.hostMessages.filter((message) =>
+    message.action === "getCliSkillsList" && message.platform === "dsh").length > count, reloads);
+  await page.locator(".config-editor-dsh").getByRole("button", { name: "Skills", exact: true }).click();
+  await dsh.getByText("zip-skill", { exact: true }).waitFor();
+
+  const copiedTo = await openSkillsCard(page, "zcode", "ZCode");
+  await copiedTo.getByText("dsh-skill", { exact: true }).waitFor();
+  assert.equal(await copiedTo.getByText("zip-skill", { exact: true }).count(), 0);
+  await copiedTo.locator(".ant-modal-close").click();
+  await copiedTo.waitFor({ state: "hidden" });
+
+  const mutations = await page.evaluate(() => window.hostMessages.filter((message) =>
+    ["copyCliSkill", "deleteCliSkill", "pickAndInstallLocalSkillZip"].includes(message.action))
+    .map(({ requestId, type, ...request }) => request));
+  assert.deepEqual(mutations, [
+    { action: "copyCliSkill", platform: "dsh", name: "dsh-skill", targetPlatform: "zcode" },
+    { action: "deleteCliSkill", platform: "dsh", name: "dsh-skill" },
+    { action: "pickAndInstallLocalSkillZip" },
+  ]);
+}
 
 async function main() {
   fs.mkdirSync(output, { recursive: true });
@@ -62,9 +152,10 @@ async function main() {
   try {
     for (const [mode, width] of [["window", 1280], ["native-modal", 320]]) {
       const page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: "reduce" });
+      page.setDefaultTimeout(12_000);
       activePage = page;
       const label = `${mode}-${width}`;
-      page.on("pageerror", (error) => errors.push(`${label}: ${error.message}`));
+      page.on("pageerror", (error) => errors.push(`${label}: ${error.stack || error.message}`));
       page.on("console", (message) => { if (message.type() === "error") errors.push(`${label}: ${message.text()}`); });
       page.on("requestfailed", (request) => errors.push(`${label}: ${request.url()} ${request.failure()?.errorText}`));
       page.on("response", (response) => { if (response.status() >= 400) errors.push(`${label}: HTTP ${response.status()} ${response.url()}`); });
@@ -78,6 +169,16 @@ async function main() {
         window.hostMessages = [];
         window.heldResponses = [];
         window.holdCurrent = false;
+        window.holdDshSkills = false;
+        window.heldSkillResponses = [];
+        const skills = Object.fromEntries(["dsh", "zcode"].map((cli) => [
+          cli, [{ name: `${cli}-skill`, path: `/fixture/${cli}/skills/${cli}-skill` }],
+        ]));
+        const skillSnapshot = (cli) => ({
+          directory: `/fixture/${cli}/skills`,
+          displayDirectory: `~/.${cli}/skills`,
+          skills: skills[cli] ?? [],
+        });
         window.acquireVsCodeApi = () => ({ postMessage(message) {
           window.hostMessages.push(message);
           const send = (data) => window.dispatchEvent(new MessageEvent("message", { data }));
@@ -97,11 +198,31 @@ async function main() {
             case "getById": data = profiles.find((profile) => profile.id === message.id); break;
             case "save": data = message.config; break;
             case "backup": error = "模拟备份失败"; break;
+            case "getCliSkillsList": data = skillSnapshot(message.platform); break;
+            case "openCliSkillsDirectory": data = skillSnapshot(message.platform).directory; break;
+            case "copyCliSkill": {
+              const skill = skills[message.platform].find((item) => item.name === message.name);
+              if (skill) skills[message.targetPlatform].push(skill);
+              data = skillSnapshot(message.platform);
+              break;
+            }
+            case "deleteCliSkill": {
+              skills[message.platform] = skills[message.platform].filter((item) => item.name !== message.name);
+              data = skillSnapshot(message.platform);
+              break;
+            }
+            case "pickAndInstallLocalSkillZip": {
+              skills.dsh.push({ name: "zip-skill" });
+              data = { targets: [{ platform: "dsh", name: "zip-skill", status: "installed" }] };
+              break;
+            }
             default: error = `未准备的宿主动作：${message.action}`;
           }
           const response = { type: "config:response", requestId: message.requestId, success: !error, data, error };
           if (window.holdCurrent && message.action === "getCurrent") window.heldResponses.push(response);
-          else queueMicrotask(() => send(response));
+          else if (window.holdDshSkills && message.action === "getCliSkillsList" && message.platform === "dsh") {
+            window.heldSkillResponses.push(response);
+          } else queueMicrotask(() => send(response));
         } });
       }, fixture);
       await page.goto(`${origin}/fixture`);
@@ -110,6 +231,8 @@ async function main() {
       await page.waitForLoadState("networkidle");
       assert.equal(await page.locator(".config-app-sidebar-open").count(), 0, "navigation closes mobile directory");
       assert.ok((await page.evaluate(() => window.hostMessages)).some((message) => message.type === "config:request" && message.action === "getList"));
+
+      await checkSkillsCards(page, label);
 
       const requests = await page.evaluate(async (profile) => {
         const api = window.electronAPI.config;
@@ -142,8 +265,8 @@ async function main() {
       }
       assert.equal(await page.evaluate(() => window.hostMessages.at(-1).type), "config:close");
       await page.screenshot({ path: path.join(output, `${label}.png`), fullPage: true });
-      results.push({ mode, width, requests: requests.messages.filter((message) => message.type === "config:request").length,
-        checks: ["real resources and ready", "host navigation selects exact profile", "mobile directory closes", "concurrent reversed responses", "save payload", "failed response", "navigation event", "window/native close contract"] });
+      results.push({ mode, width, requests: await page.evaluate(() => window.hostMessages.filter((message) => message.type === "config:request").length),
+        checks: ["real resources and ready", "host navigation selects exact profile", "mobile directory closes", "concurrent reversed responses", "save payload", "failed response", "navigation event", "DSH/ZCode Skills buttons and lists", "late response after card switch", "open directory, copy, delete and ZIP refresh", "window/native close contract"] });
       await page.close();
       activePage = undefined;
     }

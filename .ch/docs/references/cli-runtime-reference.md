@@ -252,6 +252,7 @@ type ContextTokenUsageMessage = {
 - 同步传入当前模型、工作目录和 `user/project/local` settings
 - Loop+ 子任务隔离项目指令时仅加载 `user` settings，继续保留用户级 MCP / 搜索工具配置，并继续使用 `bypassPermissions`；普通会话及经典 Loop 子任务加载 `user/project/local`
 - 通过 SDK session 做会话续接
+- Claude 实时工具调用与 transcript 恢复复用宿主 trace 投影。Bash 在两处都记录为工具调用，正文沿用 `exec <命令>`，单独显示为命令气泡。Claude 结果沿用本地化的独立结果气泡。宿主保留调用方已确认的消息类别，文本 trace 继续按既有首行规则处理。
 - SDK 的 `allowedTools` 用于免审规则以及任务工具 opt-in，不是限制所有可用工具的白名单；不设置 `tools` 以保留 CLI 默认工具。执行模式使用 `bypassPermissions` 与 `allowDangerouslySkipPermissions: true`，plan 仍使用 `plan`；这些配置不能修复外部网络服务或让未暴露工具自动出现。
 - `src/cli/claudeToolPolicy.ts` 为 SDK 每轮输入和 CLI 单次调用统一附加兼容提示，保留原始需求；续聊、恢复和隔离子任务同样覆盖，原生 `/compact` 不追加提示。当前接入中 WebSearch 返回空结果，WebFetch 多站点域名检查失败；SDK `disallowedTools` 为 `WebSearch/WebFetch`，补充提示要求用 Bash/curl 查询公开网络，上海天气示例为 `curl -fSL --connect-timeout 10 --max-time 30 "https://wttr.in/Shanghai?format=j1"`，按 `weather[].date` 核对日期。PowerShell 用 `curl.exe`，失败须保留真实原因，不能把空结果或其他日期当成功。
 - 当前接入实测 Glob/Grep 未暴露；先用 ToolSearch 确认，再用 Bash 的 `rg --files` / `rg -n`，缺少 rg 时 Linux/macOS 使用 find/grep、PowerShell 使用 Get-ChildItem/Select-String。原生 Read/Write/Edit/Bash、任务跟踪和 Agent 经实际调用可用，继续优先使用；其他工具仅按实际失败做有授权的命令替代，不绕过权限或 plan，也不伪造子代理执行。
@@ -276,7 +277,8 @@ type ContextTokenUsageMessage = {
 - CLI child process 的 `cwd` 是当前 VS Code 工作区的权威执行目录，runner 同时将 child env `PWD` 设为同一路径。OpenCode 1.17.18 曾观测到内部请求读取 `PWD`：只设置 spawn cwd、继承旧 `PWD=/` 会把会话登记到 global project。此版本观测解释了 cwd/PWD 一致性要求；已绑定错误目录的历史 session 保留原目录，切到正确目录时新建 OpenCode 会话，不改写 OpenCode 数据库。
 - OpenCode 1.17.16 的 JSONL 顶层和 `part` 对象使用 camel-case `sessionID` 返回真实 `ses_*`；插件必须在首轮流式输出中接管该 ID，后续同一 tab 才能通过 `--session <ses_*>` 续接。`local_*` 仅是插件消息落盘占位 ID，禁止传给 OpenCode；历史 `local_*` tab 再次执行时先启动新底层会话，捕获真实 ID 后迁移插件消息和 tab 引用，不使用全局 `--continue` 猜测最近会话。
 - `--auto` 在用途上对应插件为 Claude 提供的 `--dangerously-skip-permissions` 和为 Codex 提供的 `--dangerously-bypass-approvals-and-sandbox`，但安全语义并不等价：它只自动批准仍处于 `ask` 的请求。默认 `external_directory: ask` 因而可以自动跨目录读写；用户配置、agent 配置或 OpenCode 默认规则中的显式 `deny` 仍优先，插件不会用运行时 overlay 强制改写为 `allow`
-- OpenCode 进程非零退出时也必须解析 stdout JSON `error` 事件；若事件中存在 `APIError` / `UnknownError`、HTTP status、provider message、server `ref`、`responseBody.error.code` 或请求 URL，错误气泡优先展示这些 provider/API 详情，仅在没有可解析错误时才回退 `CLI 退出码`
+- OpenCode one-shot 和并行执行使用同一模板解析每次失败的 stdout JSONL 与 stderr。错误气泡优先展示 provider/API 详情，包括 `APIError` / `UnknownError`、HTTP status、provider message、server `ref`、`responseBody.error.code` 或请求 URL，缺失时使用可用状态、进程错误或退出码。
+- 模板在排队隐藏重试前同时检查解析出的 provider 错误和原始失败信息。HTTP 402、明确余额或积分耗尽在首次失败后收口，即使错误只出现在 stdout JSONL。429 和连接中断等暂态错误继续使用原有退避和预算。启动命令自动修复成功后的单次重放使用零隐藏重试预算，启动 ENOENT 仍按原错误对象交给外层自动修复。
 - OpenCode one-shot 单次尝试只在启动阶段保留 60 秒空输出 watchdog：完全没有父 JSONL、`--print-logs` stderr 日志、error/status/progress 或子代理会话活动时才按 OpenCode 启动空输出错误收口并进入 hidden retry；首个有效父事件或子代理更新后立即解除 watchdog。后续不再用父 stdout/stderr 静默判断卡死，而由 SSE 加 60 秒子会话快照轮询持续提供进度。进程 `code=0` 退出但当前尝试没有非 thinking assistant 正文时，先用一次 `opencode export` 恢复；仍没有正文时，one-shot 与并行路径同样进入 hidden retry；Loop 后续轮次只认当前尝试的正文，不能借用初始用户消息之后的历史主任务 JSON 判成功。hidden retry 最终耗尽时必须追加可见 system 错误气泡、写入会话存档并记录日志，不允许只留下 trace 或运行态
 - 对 Loop 主任务，如果一个已有远端 session 的 `code=0` 空成功响应不含 OpenCode JSON provider error，插件只允许一次 fresh-session retry：不传旧 `--session`、重发完整主任务 prompt，捕获新 `sessionID` 后保留旧 session、复制 UI 消息记录、改绑 tab 与 `LoopTaskRecord` 的 session store。新 session 再次空响应或任意 provider error 继续走通常 hidden retry/错误语义，不能不断创建 session；`/compact` 不是 `opencode run --command` 的稳定恢复入口。
 - OpenCode `text` 事件可能把内部思考 wrapper 与最终正文放在同一个字符串中。运行时只识别 `<thinking>`、`<think>`、`<analysis>`、`<reasoning>` 四类 wrapper，按原顺序拆成 thinking / assistant 事件，并从最终正文中排除思考块；reasoning 与历史消息只去除 wrapper 标签，不能使用通用尖括号或 HTML 清洗破坏普通内容。
@@ -447,6 +449,14 @@ type ContextTokenUsageMessage = {
 映射数据通过 `src/interactive/metaStore.ts` 落盘，避免切换会话或重启 VS Code 后丢失续接能力。
 
 OpenCode 子模型通过随机 `OPENCODE_CONFIG` overlay 写入兼容字段 `small_model` 与子模型 reasoning effort；overlay 保留目标配置权限，不增加允许/拒绝，也不覆盖 `OPENCODE_CONFIG_CONTENT`。本段是插件当前实现契约，不绑定旧版 `1.17.18` CLI 观测。上下文用量和模型窗口依据见 [OpenCode 上下文占用与容量适配](opencode-context-usage.md)。
+
+## 经典 Loop 决策 JSON 提交与 Codex 完成正文
+
+经典主任务 helper 的每次调用使用独立上下文，冻结 `invocationId`、`requireCurrentFields`、最大派发数以及 blocked、resumable、controllable 子任务 ID。`template` 和 `build` 均使用该上下文。宿主创建回执目录并传给 build；成功时 helper 先用宿主同一字段校验器规范化决策，再原子写入完整正文，stdout 返回 `classicDecisionReceipt`。宿主核对本轮身份、随机文件引用和 SHA-256，读取并复验正文，然后按最新任务状态再次核验。只有一个完整 JSON 或一个回执候选可提交；混合提交仅在规范化决策相等时接受。回执失效、缺失、不可读、内容变化、歧义和内联不一致均给出阶段与错误码并触发纠错。文件写入失败时 helper 将完整规范化 JSON 写入 stdout，供兼容入口提交。成功回执消息最终显示完整 JSON，Webview 的通用 JSON 树负责展示。
+
+JSON 语法错误诊断由 `diagnoseJsonFormat` 提供解析器错误码、可用行列位置和有界附近文本。决策字段诊断指出字段路径、原因及有界实际值。协议/提交错误移除无效回复并基于当前调用冻结上下文重新决策；新的任务状态仍在宿主现有最新状态门禁处复核。helper 的真实成功 stdout 在 `loopMainDecisionHelperContract.test.ts` 中逐份经过 `JSON.parse` 和 `validateLoopMainDecisionText(..., requireCurrentFields=true)`，涵盖六种状态。
+
+Codex item 完成正文是带 thread、turn、item 身份的完整快照，宿主按该身份替换消息全文并持久化。重复完成不重复发布，已完成 item 的迟到增量忽略。普通 delta 仍追加，子 agent 仍用既有 delta 路径。证据见 `codexRunnerRuntime.test.ts`、`codexRunnerLifecycle.test.ts` 和 `promptInteractiveRuntime.test.ts`。真实 CLI、图形 Extension Development Host 和全仓回归由整体验收另行覆盖。
 
 ## 7. 当前平台注意事项
 

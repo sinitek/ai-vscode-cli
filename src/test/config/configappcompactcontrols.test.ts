@@ -131,10 +131,10 @@ test("config skills actions open, copy, and delete without MCP management", () =
   const editorPanel = extractSection(source, "const ConfigEditorPanel =", "// Config manager layout");
 
   assert.match(editorPanel, /const openSkillsDirectory = async \(\) =>/);
-  assert.match(editorPanel, /const directory = await openCliSkillsDirectory\(O\.platform\)/);
+  assert.match(editorPanel, /const directory = await openCliSkillsDirectory\(skillsPlatform\)/);
   assert.match(editorPanel, /window\.sinitekConfigBridge\?\.openPath\?\.\(directory\)/);
-  assert.match(editorPanel, /const result = await copyCliSkill\(O\.platform, skill\.name, targetPlatform\)/);
-  assert.match(editorPanel, /const result = await deleteCliSkill\(O\.platform, skill\.name\)/);
+  assert.match(editorPanel, /const result = await copyCliSkill\(skillsPlatform, skill\.name, targetPlatform\)/);
+  assert.match(editorPanel, /const result = await deleteCliSkill\(skillsPlatform, skill\.name\)/);
   assert.match(editorPanel, /只删除该 CLI 全局目录中的这个技能文件夹/);
   assert.doesNotMatch(editorPanel, /refreshMcpInstalledIds/);
   assert.doesNotMatch(editorPanel, /fetchMcpInstalledServerIds/);

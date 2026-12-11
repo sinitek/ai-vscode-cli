@@ -40,6 +40,8 @@ export type CodexSubagentUpdate = {
   status: CodexSubagentStatus;
   agentName?: string;
   delta?: string;
+  text?: string;
+  assistantItemIdentity?: string;
   error?: string;
 };
 

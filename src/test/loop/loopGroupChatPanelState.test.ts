@@ -137,6 +137,23 @@ test("ordinary stopped task refreshes transcript status and preserves its final 
   assert.match(state.chatMarkdown, /用户请求停止，已保留当前进度/u);
 });
 
+test("completed task state exposes the final conclusion Markdown for the report dialog", () => {
+  const source = task(undefined);
+  source.status = "completed";
+  const { deps } = dependencies();
+
+  const state = buildLoopGroupChatPanelStateWithDeps(source, {
+    ...deps,
+    buildLoopCompletedConclusionAndSummaryMarkdown: (completedTask) => `结论：${completedTask.id}`,
+  });
+
+  assert.equal(state.completionReportMarkdown, "结论：direct-panel-state");
+
+  source.status = "running";
+  const runningState = buildLoopGroupChatPanelStateWithDeps(source, deps);
+  assert.equal(runningState.completionReportMarkdown, undefined);
+});
+
 test("main activity stays visible beside a running child attempt", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const dispatched = scheduler.dispatch([{

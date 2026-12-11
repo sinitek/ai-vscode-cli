@@ -1,0 +1,167 @@
+import assert = require("node:assert/strict");
+import test = require("node:test");
+import { mkdirSync, rmSync } from "node:fs";
+import * as path from "node:path";
+import {
+  createClassicDecisionContext,
+  createClassicDecisionDirectory,
+  inspectClassicDecisionSubmission,
+  parseClassicDecisionContext,
+  removeClassicDecisionDirectory,
+} from "../../loopMainDecisionReceipt";
+import { LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
+import { runLoopMainDecisionHelper } from "../../loopMainDecisionHelper";
+import { validateLoopMainDecisionText } from "../../loopMainDecision";
+
+function harness() {
+  const context = createClassicDecisionContext({
+    subtaskMax: 1,
+    blockedSubtaskIds: [],
+    resumableSubtaskIds: [],
+    controllableSubtaskIds: ["active-child"],
+  });
+  const directory = createClassicDecisionDirectory(context);
+  const invoke = (command: "template" | "build", status: string, input?: string) => {
+    let stdout = "";
+    let stderr = "";
+    const code = runLoopMainDecisionHelper({
+      argv: [
+        command, "--status", status, "--max-subtasks", "1",
+        "--context", JSON.stringify(context), "--receipt-dir", directory,
+      ],
+      ...(input !== undefined ? { readInput: () => input } : {}),
+      stdout: value => { stdout += value; },
+      stderr: value => { stderr += value; },
+    });
+    return { code, stdout, stderr };
+  };
+  return { context, directory, invoke };
+}
+
+function failureCode(reply: ReturnType<typeof inspectClassicDecisionSubmission>): string | undefined {
+  return reply.decision ? undefined : reply.failure.code;
+}
+
+test("all six helper statuses write a receipt whose exact body passes the host validator", t => {
+  const { context, directory, invoke } = harness();
+  t.after(() => removeClassicDecisionDirectory(directory));
+  const states = ["completed", "continue", "waiting", "blocked", "clarify", "steer"] as const;
+  for (const status of states) {
+    const template = invoke("template", status);
+    assert.equal(template.code, 0, template.stderr);
+    const value = JSON.parse(template.stdout) as Record<string, unknown>;
+    if (status === "blocked") value.blocker = LOOP_BLOCKER_EXAMPLE;
+    const built = invoke("build", status, JSON.stringify(value));
+    assert.equal(built.code, 0, `${status}: ${built.stderr}`);
+    const reply = inspectClassicDecisionSubmission(built.stdout.trim(), context, directory);
+    assert.ok(reply.decision, `${status}: ${reply.decision ? "" : reply.failure.diagnostics.join("\n")}`);
+    const parsed = JSON.parse(reply.text);
+    assert.equal(validateLoopMainDecisionText(JSON.stringify(parsed), context).decision?.status, status);
+    assert.equal(reply.decision.status, status);
+  }
+});
+
+test("context is validated, frozen into helper input and rejects unknown active IDs", t => {
+  const { context, directory, invoke } = harness();
+  t.after(() => removeClassicDecisionDirectory(directory));
+  assert.deepEqual(parseClassicDecisionContext(JSON.stringify(context)), context);
+  assert.equal(parseClassicDecisionContext(JSON.stringify({ ...context, resumableSubtaskIds: ["unknown"] })), null);
+  const template = JSON.parse(invoke("template", "steer").stdout);
+  assert.equal(template.controls[0].id, "active-child");
+  const changed = { ...template, controls: [{ ...template.controls[0], id: "stale-child" }] };
+  const built = invoke("build", "steer", JSON.stringify(changed));
+  assert.equal(built.code, 1);
+  assert.match(built.stderr, /controls\[0\]\.id/u);
+  assert.match(built.stderr, /不在本次提示/u);
+});
+
+test("strict JSON diagnostics include parser code, line, column, and a controlled fragment", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 1, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: [],
+  });
+  const invalid = validateLoopMainDecisionText('{\n  "status": }', context);
+  assert.equal(invalid.decision, null);
+  assert.equal(invalid.issue?.code, "ValueExpected");
+  assert.deepEqual(invalid.issue?.position, { line: 2, column: 13 });
+  assert.match(invalid.diagnostics[0], /附近/u);
+});
+
+test("only a complete BOM or single-object code fence is unwrapped before strict validation", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 1, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: [],
+  });
+  const completed = JSON.stringify({
+    status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    answerConclusion: "已完成", finalSummary: "完成",
+  });
+  assert.equal(inspectClassicDecisionSubmission(`\uFEFF${completed}`, context).decision?.status, "completed");
+  assert.equal(inspectClassicDecisionSubmission(`\`\`\`json\n${completed}\n\`\`\``, context).decision?.status, "completed");
+  assert.equal(inspectClassicDecisionSubmission(`说明\n${completed}`, context).decision, null);
+});
+
+test("receipt references are invocation-bound and diagnose missing, unreadable, modified, mixed, and ambiguous submissions", t => {
+  const { context, directory, invoke } = harness();
+  t.after(() => removeClassicDecisionDirectory(directory));
+  const receiptReply = (input: object) => invoke("build", "completed", JSON.stringify(input)).stdout.trim();
+  const decision = { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "完成", finalSummary: "完成" };
+  const receipt = JSON.parse(receiptReply(decision));
+  assert.equal(inspectClassicDecisionSubmission(JSON.stringify(receipt), context, directory).decision?.status, "completed");
+  assert.equal(failureCode(inspectClassicDecisionSubmission(JSON.stringify(receipt), { ...context, invocationId: "AAAAAAAAAAAAAAAAAAAAAA" }, directory)), "ClassicReceiptExpired");
+  assert.equal(failureCode(inspectClassicDecisionSubmission(`{"classicDecisionReceipt":"${context.invocationId}.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`, context, directory)), "ClassicReceiptFileMissing");
+  assert.equal(failureCode(inspectClassicDecisionSubmission('{"classicDecisionReceipt":3}', context, directory)), "ClassicReceiptInvalidReference");
+  assert.equal(failureCode(inspectClassicDecisionSubmission('{"classicDecisionReceipt":"bad"} {}', context, directory)), "ClassicReceiptMultipleCandidates");
+  assert.equal(failureCode(inspectClassicDecisionSubmission(JSON.stringify({
+    ...decision, finalSummary: "different", classicDecisionReceipt: receipt.classicDecisionReceipt,
+  }), context, directory)), "ClassicReceiptInlineMismatch");
+  assert.equal(failureCode(inspectClassicDecisionSubmission(`{"classicDecisionReceipt":"${receipt.classicDecisionReceipt}","classicDecisionReceipt":"${receipt.classicDecisionReceipt}"}`, context, directory)), "ClassicReceiptMultipleCandidates");
+  const mismatch = JSON.stringify({ ...decision, finalSummary: "different" });
+  const rewritten = invoke("build", "completed", mismatch);
+  assert.equal(rewritten.code, 0);
+  const ref = JSON.parse(rewritten.stdout).classicDecisionReceipt.split(".").slice(1).join(".");
+  rmSync(path.join(directory, ref + ".json"));
+  assert.equal(failureCode(inspectClassicDecisionSubmission(rewritten.stdout, context, directory)), "ClassicReceiptFileMissing");
+  const unreadable = invoke("build", "completed", JSON.stringify({ ...decision, finalSummary: "different unreadable content" }));
+  const unreadableRef = JSON.parse(unreadable.stdout).classicDecisionReceipt.split(".").slice(1).join(".");
+  const unreadablePath = path.join(directory, unreadableRef + ".json");
+  rmSync(unreadablePath);
+  mkdirSync(unreadablePath);
+  assert.equal(failureCode(inspectClassicDecisionSubmission(unreadable.stdout, context, directory)), "ClassicReceiptFileUnreadable");
+});
+
+test("field failures carry the actual path, expected constraint, and received value", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 1, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: [],
+  });
+  const invalid = validateLoopMainDecisionText(JSON.stringify({
+    status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 0, verification: 0, rework: 0 },
+    batchDelivery: "none", subtasks: [{ id: "x", title: "工作", prompt: "短", progressWeightPercent: 1 }],
+  }), context);
+  assert.equal(invalid.issue?.path, "subtasks[0].prompt");
+  assert.match(invalid.diagnostics[0], /至少 .* 个字符/u);
+  assert.match(invalid.diagnostics[0], /实际值/u);
+});
+
+test("receipt write failure falls back to the full helper-validated JSON output", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 1, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: [],
+  });
+  const directory = createClassicDecisionDirectory(context);
+  const decision = {
+    status: "completed", estimatedRemainingRounds: 0, progressPercent: 100,
+    answerConclusion: "完成", finalSummary: "完成",
+  };
+  let stdout = "";
+  let stderr = "";
+  const code = runLoopMainDecisionHelper({
+    argv: ["build", "--status", "completed", "--max-subtasks", "1", "--context", JSON.stringify(context), "--receipt-dir", path.join(directory, "missing")],
+    readInput: () => JSON.stringify(decision),
+    stdout: value => { stdout += value; },
+    stderr: value => { stderr += value; },
+  });
+  removeClassicDecisionDirectory(directory);
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(stdout).status, "completed");
+  assert.match(stderr, /ReceiptWriteFailed/u);
+  assert.equal(validateLoopMainDecisionText(stdout, context).decision?.status, "completed");
+});

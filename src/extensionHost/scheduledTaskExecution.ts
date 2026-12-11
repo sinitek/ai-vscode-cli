@@ -26,15 +26,16 @@ type ScheduledTaskExecutionDeps = {
   getSelectedCliModel: (cli: CliName, configId: string | null) => string | null;
   getSelectedLoopCliModel: (cli: CliName, role: "main" | "subtask", configId: string | null) => string | null;
   resolvePromptRunTarget: (tabId: string) => PromptRunTarget | null;
-  preloadUserMessageForPrompt: (input: PromptRunInput, target: PromptRunTarget) => PromptRunInput;
+  preloadUserMessageForPrompt: (input: PromptRunInput, target: PromptRunTarget, messageId: string) => PromptRunInput;
   schedulingModeForInteractiveMode: (mode: InteractiveMode) => LoopSchedulingMode | undefined;
   runLoopPrompt: (input: PromptRunInput, options: {
     targetTabId: string;
     resumeTaskId: null;
     resumeRequested: false;
     schedulingMode?: LoopSchedulingMode;
+    onTaskStarted: () => void;
   }) => Promise<unknown>;
-  runPrompt: (input: PromptRunInput, options: { targetTabId: string }) => Promise<unknown>;
+  runPrompt: (input: PromptRunInput, options: { targetTabId: string; onTaskHandoff: () => void }) => Promise<unknown>;
 };
 
 function buildScheduledAttachmentPrompt(task: ScheduledTaskRecord): string {
@@ -63,7 +64,10 @@ export function createScheduledTaskExecutor(deps: ScheduledTaskExecutionDeps) {
     return targetTabId;
   }
 
-  return async function executeScheduledTask(task: ScheduledTaskRecord): Promise<void> {
+  return async function executeScheduledTask(
+    task: ScheduledTaskRecord,
+    onHandedOff: () => void = () => undefined,
+  ): Promise<"handed-off" | "not-started"> {
     if (task.workspaceKey !== deps.getWorkspaceKey()) {
       throw new Error("Scheduled task workspace is no longer active.");
     }
@@ -116,8 +120,16 @@ export function createScheduledTaskExecutor(deps: ScheduledTaskExecutionDeps) {
     if (!target) {
       throw new Error("Scheduled task conversation target is unavailable.");
     }
-    const preparedInput = deps.preloadUserMessageForPrompt(input, target);
+    const preparedInput = deps.preloadUserMessageForPrompt(input, target, `scheduled-task:${task.id}`);
     assertModeAvailable(executionConfig.interactiveMode, deps.readToolSettings());
+    let handedOff = false;
+    const markHandedOff = (): void => {
+      if (handedOff) {
+        return;
+      }
+      handedOff = true;
+      onHandedOff();
+    };
     if (executionConfig.interactiveMode === "loop" || executionConfig.interactiveMode === "loop_plus") {
       const loopPlusSchedulingMode = deps.schedulingModeForInteractiveMode(executionConfig.interactiveMode);
       await deps.runLoopPrompt(preparedInput, {
@@ -125,9 +137,11 @@ export function createScheduledTaskExecutor(deps: ScheduledTaskExecutionDeps) {
         resumeTaskId: null,
         resumeRequested: false,
         ...(loopPlusSchedulingMode ? { schedulingMode: loopPlusSchedulingMode } : {}),
+        onTaskStarted: markHandedOff,
       });
     } else {
-      await deps.runPrompt(preparedInput, { targetTabId });
+      await deps.runPrompt(preparedInput, { targetTabId, onTaskHandoff: markHandedOff });
     }
+    return handedOff ? "handed-off" : "not-started";
   };
 }

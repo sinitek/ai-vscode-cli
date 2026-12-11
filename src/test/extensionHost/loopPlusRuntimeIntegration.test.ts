@@ -283,7 +283,7 @@ for (const state of ["waiting", "claimed", "legacy"] as const) {
   });
 }
 
-test("父任务停止能结束来源会话等待，保留停止事件且不启动 CLI", { timeout: 3000 }, async () => {
+test("父任务停止能结束来源会话等待，保留开放预约且不启动 CLI", { timeout: 3000 }, async () => {
   const statuses: string[] = [];
   const fixture = createLoopPlusRuntimeFixture({ onSubtaskPreparationFailed: (_tabId, status) => { statuses.push(status); } });
   let release!: () => void;
@@ -304,11 +304,10 @@ test("父任务停止能结束来源会话等待，保留停止事件且不启�
     assert.equal(fixture.attemptCalls.length, 0);
     fixture.adapter.host().stopParent(taskId);
     await running;
-    await waitForLoopPlus(() => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot().running.length === 0, "cancelled reservation settled");
     const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();
     assert.equal(snapshot.parentStopped, true);
-    assert.equal(snapshot.reviewQueue.length, 1);
-    assert.equal(snapshot.reviewQueue[0].outcome, "stopped");
+    assert.equal(snapshot.reviewQueue.length, 0);
+    assert.equal(snapshot.running[0]?.subtaskId, "waiting-child");
     assert.equal(fixture.mainCalls.length, 1);
     assert.equal(fixture.attemptCalls.length, 0);
     assert.deepEqual(statuses, ["stopped"]);
@@ -342,13 +341,15 @@ test("子任务尚无 CLI 且启动准备未返回时，停止后仍能继续主
     const taskId = fixture.mainCalls[0].loopTaskId!;
     fixture.adapter.host().stopParent(taskId);
     await first;
-    await waitForLoopPlus(() => createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot().running.length === 0, "preparation cancelled");
+    const interrupted = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
+    const originalId = interrupted.running[0]?.attemptId;
+    assert.ok(originalId);
+    assert.deepEqual(interrupted.reviewQueue, []);
     fixture.queueMain(async (input, tabId) => {
       assert.match(input.displayPrompt, /Prompt kind: review/);
       fixture.publish(input, tabId, {
         status: "end", content: decision({ status: "accept", reviewEventId: currentEventId(input.displayPrompt), subtasks: [],
-          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", reason: "启动准备已取消",
-            repairGuidance: "重新启动同一子任务并复验交付。" }] }),
+          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "passed" }] }),
       });
     });
     fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "返工已完成" }));
@@ -363,12 +364,9 @@ test("子任务尚无 CLI 且启动准备未返回时，停止后仍能继续主
     assert.equal(fixture.hostMessages.includes("loop-plus-resume-blocked"), false);
     assert.equal(fixture.attemptCalls.length, 1);
     const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
-    const stopped = snapshot.seenAttempts.find((item) => item.outcome === "stopped");
-    const repaired = snapshot.seenAttempts.find((item) => item.repairOfAttemptId === stopped?.attemptId);
-    assert.ok(stopped);
-    assert.equal(stopped.acceptance, "failed");
-    assert.equal(repaired?.subtaskId, stopped.subtaskId);
-    assert.equal(repaired?.outcome, "completed");
+    assert.equal(fixture.attemptCalls[0]?.loopAttemptId, originalId);
+    assert.equal(snapshot.seenAttempts.length, 1);
+    assert.equal(snapshot.seenAttempts[0]?.outcome, "completed");
     release();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(fixture.attemptCalls.length, 1);
@@ -673,6 +671,9 @@ for (const { entry, productionMerge, failResetWrite } of [
   { entry: "显式继续", productionMerge: false, failResetWrite: false }, { entry: "激活", productionMerge: true, failResetWrite: false },
   { entry: "五分钟巡检", productionMerge: true, failResetWrite: false }, { entry: "显式继续", productionMerge: true, failResetWrite: false },
   { entry: "激活", productionMerge: true, failResetWrite: true },
+  { entry: "关窗后的停止记录", productionMerge: true, failResetWrite: false },
+  { entry: "群聊中止后重开", productionMerge: true, failResetWrite: false },
+  { entry: "旧版中断验收记录", productionMerge: true, failResetWrite: false },
 ] as const) {
   test(`同父开放成员冷恢复：${entry}${productionMerge ? "（生产合并）" : ""}${failResetWrite ? "写盘失败回滚后重试" : ""}沿两个原 ID 执行，分别确认普通报告和第二轮返修`, { timeout: 10000 }, async t => {
     const { startLoopWaitWatchdog, LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
@@ -759,18 +760,38 @@ for (const { entry, productionMerge, failResetWrite } of [
     };
     try {
       seedMainParent(fixture, taskId);
+      const manuallyStopped = entry === "群聊中止后重开" || entry === "旧版中断验收记录";
+      const previous = createLoopPlusScheduler({ snapshot: JSON.parse(coldDualSourceSnapshot) });
+      if (manuallyStopped) previous.stopParent();
+      if (entry === "旧版中断验收记录") {
+        previous.finish({ subtaskId: "ordinary", attemptId: "ordinary-original", outcome: "stopped", detail: "lost-process" });
+        previous.finish({ subtaskId: "repair", attemptId: "repair-original", outcome: "stopped", detail: "lost-process" });
+      }
       const communicationFiles = ["ordinary", "repair"].map(id => path.join(fixture.rootDir, `${id}-original.md`));
       communicationFiles.forEach((file, index) => fs.writeFileSync(file, `原始沟通 ${index}，保留已确认上下文\n`));
-      fixture.saveTask({ ...diskTask(), loopPlus: JSON.parse(coldDualSourceSnapshot), status: "stopped", runtimeInterrupted: true,
+      fixture.saveTask({ ...diskTask(), loopPlus: previous.snapshot(), status: "stopped", runtimeInterrupted: !manuallyStopped,
+        ...(manuallyStopped ? { userStopSource: "group-chat" as const } : {}),
         loopPlusInterruptedAt: Date.now(), currentRound: 3, activeSubtaskIds: ["ordinary", "repair"], activeSubtaskId: "ordinary",
-        subTasks: ["ordinary", "repair"].map((id, index) => ({ id, title: id, status: "running",
+        subTasks: ["ordinary", "repair"].map((id, index) => ({ id, title: id, status: manuallyStopped ? "blocked" : "running",
           prompt: longPrompt(id, `src/${id}.ts`), writeFiles: [`src/${id}.ts`], taskType: "backend",
+          requiresAcceptance: index !== 0,
           communicationFile: communicationFiles[index], summary: `${id} 原有执行摘要`,
           executionSession: { cli: "codex", configId: null, sessionId: `${id}-original-context` },
           ...(id === "repair" ? { repairSource } : {}),
           launchReservation: { attemptId: index ? "repair-original" : "ordinary-original", state: "claimed" },
         })) });
-      const originalHistory = snapshot().seenAttempts;
+      if (entry === "关窗后的停止记录") {
+        for (const id of ["ordinary", "repair"]) fixture.seedHistory({
+          ...prompt("退出时停止"), taskRole: "subtask", loopTaskId: taskId, loopSubtaskId: id, loopAttemptId: `${id}-original`,
+        }, `${id}-closing-tab`, { status: "stopped", content: "", sessionId: `${id}-original-context` });
+      }
+      if (manuallyStopped) {
+        host.checkDurableMainTasks("activation");
+        host.checkDurableMainTasks();
+        assert.equal(fixture.attemptCalls.length, 0);
+        assert.deepEqual(snapshot(), previous.snapshot());
+      }
+      const originalHistory = (JSON.parse(coldDualSourceSnapshot) as LoopPlusSchedulerSnapshot).seenAttempts;
       fixture.queueMain((input, tabId) => {
         assert.deepEqual(snapshot().reportQueue?.map(item => item.eventId), [ordinaryEventId]);
         assert.equal(snapshot().currentReview, null);
@@ -1421,7 +1442,8 @@ test("Loop+ automatically retries a failed CLI attempt on its original ID and ke
     const stoppedTask = fixture.readTask(taskId);
     const stoppedSnapshot = createLoopPlusScheduler({ snapshot: stoppedTask?.loopPlus }).snapshot();
     const stoppedAttempt = stoppedSnapshot.seenAttempts.find((item) => item.repairOfAttemptId === failedAttempts[0].attemptId);
-    assert.equal(stoppedAttempt?.outcome, "stopped");
+    assert.equal(stoppedAttempt?.disposition, "open");
+    assert.equal(stoppedAttempt?.outcome, undefined);
     const report = fs.readFileSync(stoppedTask?.subTasks[0]?.communicationFile ?? "", "utf8");
     assert.doesNotMatch(report, /synthetic-fixture-value|PARTIAL_OUTPUT_IS_NOT_A_CLI_ERROR/);
   } finally {
@@ -2898,7 +2920,7 @@ test("applying a plan during review and closeout restarts only those turns and c
   } finally { fixture.dispose(); }
 });
 
-test("adapter stop keeps resume state, blocks continue while cancellation is live, then reviews explicitly", { timeout: 8000 }, async () => {
+test("adapter stop waits for cancellation, then resumes the original attempt before reviewing delivery", { timeout: 8000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture({ taskPersistence: createMemoryTaskPersistence() });
   let taskId = "";
   let first: Promise<boolean> | null = null;
@@ -2918,7 +2940,7 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
     void first.then(() => { firstSettled = true; }, () => { firstSettled = true; });
     await waitForLoopPlus(() => fixture.parkedSubtaskIds().includes("A"), "A parked");
     taskId = fixture.mainCalls[0].loopTaskId ?? "";
-    fixture.adapter.host().stopParent(taskId);
+    fixture.adapter.host().stopParent(taskId, "ai-panel");
     assert.equal(firstSettled, false, "the first lifecycle remains live while the parked runner is unsettled");
     assert.equal(fixture.adapter.getLivePrompt(taskId)?.displayPrompt, "keep the saved prompt");
     assert.equal(fixture.parkedSubtaskIds().includes("A"), true);
@@ -2944,28 +2966,13 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
     assert.equal(await blocked, true, "the stopped task accepts an explicit continue only after runner settlement");
     assert.equal(firstSettled, true);
     assert.equal(blockedSettled, true);
-    const stoppedSnapshot = fixture.readTask(taskId)?.loopPlus as {
-      running?: unknown[];
-      reviewQueue?: Array<{ eventId: string; subtaskId: string; outcome: string }>;
-      seenAttempts?: Array<{ subtaskId: string; disposition: string; outcome?: string }>;
-    } | undefined;
-    assert.deepEqual(stoppedSnapshot?.running, []);
-    assert.equal(stoppedSnapshot?.seenAttempts?.some((item) => item.subtaskId === "A" && item.outcome === "stopped"), true);
-    fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "停止后的返工已完成" }));
-    fixture.queueMain(async (input, tabId) => {
-      assert.equal(input.displayPrompt.includes("Prompt kind: review"), true);
-      assert.equal(input.displayPrompt.includes("subtask=A"), true);
-      fixture.publish(input, tabId, {
-        status: "end",
-        content: decision({
-          status: "accept",
-          reviewEventId: currentEventId(input.displayPrompt),
-          subtasks: [],
-          reviews: [{ reviewEventId: currentEventId(input.displayPrompt), acceptance: "failed", reason: "父任务停止导致子任务结束",
-            repairGuidance: "在主任务恢复后重新执行同一子任务并复验。" }],
-        }),
-      });
-    });
+    const originalId = fixture.attemptCalls[0].loopAttemptId!;
+    const stoppedSnapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)?.loopPlus }).snapshot();
+    assert.deepEqual(stoppedSnapshot.running.map(item => item.attemptId), [originalId]);
+    assert.deepEqual(stoppedSnapshot.reviewQueue, []);
+    assert.equal(stoppedSnapshot.currentReview, null);
+    assert.equal(stoppedSnapshot.seenAttempts[0].disposition, "open");
+    fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "原子任务续跑后交付" }));
     fixture.queueMain(async (input, tabId) => {
       assert.equal(input.displayPrompt.includes("Prompt kind: review"), true);
       assert.equal(input.displayPrompt.includes("subtask=A"), true);
@@ -3001,33 +3008,23 @@ test("adapter stop keeps resume state, blocks continue while cancellation is liv
       resumeTaskId: taskId,
       resumeRequested: true,
     }, fixture.target);
-    assert.equal(fixture.mainCalls.length, 5);
+    assert.equal(fixture.mainCalls.length, 4);
     assert.equal(fixture.attemptCalls.length, 2);
+    assert.equal(fixture.attemptCalls[1].loopAttemptId, originalId);
     assert.equal(fixture.parkedSubtaskIds().includes("A"), false);
     const resumed = fixture.readTask(taskId);
-    const resumedSnapshot = resumed?.loopPlus as { running?: unknown[]; pending?: unknown[]; reviewQueue?: unknown[]; seenAttempts?: Array<{
-      subtaskId: string; attemptId: string; outcome?: string; acceptance?: string; repairOfAttemptId?: string;
-    }> } | undefined;
+    const resumedSnapshot = createLoopPlusScheduler({ snapshot: resumed?.loopPlus }).snapshot();
     assert.equal(resumed?.status, "needs-review");
     assert.equal(resumed?.schedulingMode, "event_driven");
     assert.equal(resumedSnapshot?.running?.length, 0);
     assert.equal(resumedSnapshot?.pending?.length, 0);
     assert.equal(resumedSnapshot?.reviewQueue?.length, 0);
-    const stoppedAttempt = resumedSnapshot?.seenAttempts?.find((item) => item.subtaskId === "A" && item.outcome === "stopped");
-    const repairAttempt = resumedSnapshot?.seenAttempts?.find((item) => item.repairOfAttemptId === stoppedAttempt?.attemptId);
-    assert.ok(stoppedAttempt);
-    assert.equal(stoppedAttempt.acceptance, "failed");
-    assert.equal(repairAttempt?.subtaskId, "A");
-    assert.equal(repairAttempt?.outcome, "completed");
-    assert.equal(repairAttempt?.acceptance, "passed");
-    const savedAttempt = (resumed?.loopPlus as { seenAttempts?: Array<{
-      subtaskId: string; attemptId: string; disposition: string; outcome?: string; acceptance?: string;
-    }> } | undefined)
-      ?.seenAttempts?.find((item) => item.subtaskId === "A");
+    assert.equal(resumedSnapshot.seenAttempts.length, 1);
+    const savedAttempt = resumedSnapshot.seenAttempts[0];
     assert.equal(savedAttempt?.disposition, "reviewed");
-    assert.equal(savedAttempt?.outcome, "stopped");
-    assert.equal(buildLoopPlusFinishEventId("A", savedAttempt?.attemptId ?? ""), currentEventId(fixture.mainCalls[1]?.displayPrompt ?? ""),
-      "the persisted stopped attempt is reviewed under its saved finish event");
+    assert.equal(savedAttempt.outcome, "completed");
+    assert.equal(savedAttempt.acceptance, "passed");
+    assert.equal(buildLoopPlusFinishEventId("A", originalId), currentEventId(fixture.mainCalls[1].displayPrompt));
     assert.equal(fixture.adapter.getLivePrompt(taskId)?.displayPrompt, "keep the saved prompt");
   } finally {
     fixture.setHoldAbort(false);
@@ -4424,16 +4421,39 @@ test("群聊按钮从历史配置锁 needs-review 快照续跑原 Loop+ 并保�
       removeAttribute: (key: string) => { attributes.delete(key); },
     };
     const input = { value: "", focus: () => undefined, select: () => undefined, removeAttribute: () => undefined };
+    const supplementElements = new Map<string, {
+      hidden: boolean;
+      tabIndex: number;
+      attributes: Map<string, string>;
+      active: boolean;
+      classList: { toggle: (token: string, active: boolean) => void };
+      setAttribute: (key: string, value: string) => void;
+      removeAttribute: (key: string) => void;
+      focus: () => void;
+    }>();
+    for (const id of ["supplementTabs", "supplementSubmitTab", "supplementHistoryTab", "supplementSubmitPanel", "supplementHistoryPanel"]) {
+      const element = {
+        hidden: false,
+        tabIndex: 0,
+        attributes: new Map<string, string>(),
+        active: false,
+        classList: { toggle: (_token: string, active: boolean) => { element.active = active; } },
+        setAttribute(key: string, value: string) { this.attributes.set(key, value); },
+        removeAttribute(key: string) { this.attributes.delete(key); },
+        focus() { this.active = true; },
+      };
+      supplementElements.set(id, element);
+    }
     const source = html.slice(html.indexOf("function openContinueDialog"), html.indexOf("function submitSupplementDialog"));
     const actions = vm.runInNewContext(`${source}\n({openContinueDialog, submitContinueDialog, applyContinueTaskSettled})`, {
       continueDialogBackdrop: { classList: { add: () => undefined, remove: () => undefined }, setAttribute: () => undefined },
-      continueDialogInput: input, continueDialogConfirm: { dataset: {}, removeAttribute: () => undefined }, continueDialogOpen: false,
+      continueDialogInput: input, continueDialogConfirm: { dataset: {}, hidden: false, removeAttribute: () => undefined }, continueDialogOpen: false,
       continueDialogMode: undefined, continueDialogOpener: null, continueRequestPending: false,
       supplementDialogGeneration: 0, pendingSupplementUploads: new Map(), supplementUploadsInProgress: 0, supplementUploadError: "",
       setSupplementUploadStatus: () => undefined,
       continueActionSlot: {}, continueAction: { html: "继续执行", canContinue: true }, replaceHtml: () => undefined,
       continueRequestId: null, requestSessionId: "fixture", requestSequence: 0,
-      actionButton: () => button, window: {}, document: { activeElement: button },
+      actionButton: () => button, window: {}, document: { activeElement: button, getElementById: (id: string) => supplementElements.get(id) ?? null },
       setContinueDialogError: () => undefined, saveDialogState: () => undefined, requestRefresh: () => undefined,
       clearDialogState: () => undefined,
       vscode: { postMessage: (payload: typeof message) => { runs.push(coordinator.handleMessage(taskId, payload, panel)); } },
@@ -4457,6 +4477,11 @@ test("群聊按钮从历史配置锁 needs-review 快照续跑原 Loop+ 并保�
       fixture.publish(input, tabId, { status: "end", content: completedDecision() });
     });
     actions.openContinueDialog();
+    assert.equal(supplementElements.get("supplementTabs")?.hidden, true);
+    assert.equal(supplementElements.get("supplementSubmitPanel")?.hidden, false);
+    assert.equal(supplementElements.get("supplementHistoryPanel")?.hidden, true);
+    assert.equal(supplementElements.get("supplementSubmitTab")?.active, true);
+    assert.equal(supplementElements.get("supplementHistoryTab")?.active, false);
     actions.submitContinueDialog();
     actions.submitContinueDialog();
     assert.equal(button.disabled, true);

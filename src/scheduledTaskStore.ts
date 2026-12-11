@@ -311,7 +311,10 @@ export type ScheduledTaskSchedulerDeps = {
   readStore: () => ScheduledTaskStore;
   writeStore: (store: ScheduledTaskStore) => void;
   getWorkspaceKey: () => string;
-  executeTask: (task: ScheduledTaskRecord) => Promise<void>;
+  executeTask: (
+    task: ScheduledTaskRecord,
+    onHandedOff: () => void,
+  ) => Promise<"handed-off" | "not-started">;
   onChanged?: () => void;
   now?: () => number;
   setTimeout?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
@@ -322,6 +325,7 @@ export class ScheduledTaskScheduler {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
   private processing = false;
+  private deferredRetryAt = 0;
 
   public constructor(private readonly deps: ScheduledTaskSchedulerDeps) {}
 
@@ -349,12 +353,16 @@ export class ScheduledTaskScheduler {
       return;
     }
     this.processing = true;
+    this.deferredRetryAt = 0;
     try {
       const store = this.deps.readStore();
       const dueTasks = store.tasks
         .filter((task) => task.status === "pending" && task.workspaceKey === this.deps.getWorkspaceKey() && task.scheduledAt <= now)
         .sort((left, right) => left.scheduledAt - right.scheduledAt);
       for (const task of dueTasks) {
+        if (!this.started) {
+          break;
+        }
         const currentStore = this.deps.readStore();
         const current = currentStore.tasks.find((candidate) => candidate.id === task.id);
         if (!current || current.status !== "pending" || current.workspaceKey !== this.deps.getWorkspaceKey()) {
@@ -365,14 +373,27 @@ export class ScheduledTaskScheduler {
         current.lastError = undefined;
         this.deps.writeStore(currentStore);
         this.deps.onChanged?.();
+        if (!this.started) {
+          this.returnTaskToPending(current.id);
+          break;
+        }
+        let handedOff = false;
         try {
-          await this.deps.executeTask(current);
-          this.updateTask(current.id, (next) => {
-            next.status = "completed";
-            next.executedAt = this.getNow();
-            next.updatedAt = this.getNow();
-            next.lastError = undefined;
+          const outcome = await this.deps.executeTask(current, () => {
+            if (handedOff) {
+              return;
+            }
+            handedOff = true;
+            this.markTaskCompleted(current.id);
           });
+          if (outcome === "handed-off" && !handedOff) {
+            this.markTaskCompleted(current.id);
+            handedOff = true;
+          } else if (!handedOff) {
+            this.returnTaskToPending(current.id);
+            this.deferredRetryAt = this.getNow() + MAX_TIMER_DELAY_MS;
+            break;
+          }
         } catch (error) {
           this.updateTask(current.id, (next) => {
             next.status = "failed";
@@ -398,6 +419,29 @@ export class ScheduledTaskScheduler {
     this.deps.onChanged?.();
   }
 
+  private markTaskCompleted(taskId: string): void {
+    this.updateTask(taskId, (task) => {
+      if (task.status === "completed") {
+        return;
+      }
+      task.status = "completed";
+      task.executedAt = this.getNow();
+      task.updatedAt = this.getNow();
+      task.lastError = undefined;
+    });
+  }
+
+  private returnTaskToPending(taskId: string): void {
+    this.updateTask(taskId, (task) => {
+      if (task.status !== "running") {
+        return;
+      }
+      task.status = "pending";
+      task.updatedAt = this.getNow();
+      task.lastError = undefined;
+    });
+  }
+
   private scheduleNext(): void {
     if (!this.started) {
       return;
@@ -410,7 +454,11 @@ export class ScheduledTaskScheduler {
     if (!next) {
       return;
     }
-    const delay = Math.max(0, Math.min(MAX_TIMER_DELAY_MS, next.scheduledAt - now));
+    const delay = Math.max(
+      0,
+      Math.min(MAX_TIMER_DELAY_MS, next.scheduledAt - now),
+      this.deferredRetryAt - now,
+    );
     const setTimeoutImpl = this.deps.setTimeout ?? setTimeout;
     this.timer = setTimeoutImpl(() => {
       void this.runDueTasks();

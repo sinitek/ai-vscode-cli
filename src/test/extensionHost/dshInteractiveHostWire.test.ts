@@ -334,7 +334,11 @@ test("DSH host maps assistant, thinking, tool, raw events, activity, and stop re
   assert.equal(thinking.map((message) => message.content).join(""), "consider");
   assert.equal(tools.length, 1);
   assert.equal(tools[0]?.content, "exec npm test\n2 passing");
-  assert.equal(harness.panelMessages.filter((message) => message.type === "traceSegment" && message.id === tools[0]?.id).length, 2);
+  assert.equal(tools[0]?.kind, "normal");
+  const toolUpdates = harness.panelMessages.filter((message) => message.type === "traceSegment" && message.id === tools[0]?.id);
+  assert.equal(toolUpdates.length, 2);
+  assert.deepEqual(toolUpdates.map(({ kind, merge, sequence, createdAt }) => ({ kind, merge, sequence, createdAt })),
+    [1, 2].map(() => ({ kind: "normal", merge: false, sequence: tools[0]?.sequence, createdAt: tools[0]?.createdAt })));
   assert.equal(harness.panelMessages.some((message) => message.type === "rawStreamDelta"), true);
   assert.equal(harness.panelMessages.some((message) => message.type === "runActivity"), true);
   assert.equal(stored.some((message) => String(message.content).includes("end_turn")), false);

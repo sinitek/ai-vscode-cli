@@ -909,9 +909,14 @@ test("opens the requested config for editing without applying it or switching CL
   assert.equal(harness.state.currentCli, "codex");
 });
 
-test("applies config successfully and notifies the webview", async (t) => {
+test("publishes the applied config and model state before notifying the webview", async (t) => {
   const harness = createHarness();
   t.after(harness.restore);
+  const refresh = harness.deps.postPanelState;
+  harness.deps.postPanelState = async () => {
+    assert.deepEqual(harness.calls.webviewMessages, []);
+    await refresh();
+  };
 
   await handlePanelMessageWithDeps({ type: "applyConfig", cli: "opencode", configId: "config-1" }, harness.deps);
 

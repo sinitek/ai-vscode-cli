@@ -3608,14 +3608,15 @@ test("trace updates replace only the changed bubble and keep its instruction gro
   api.state.onlyShowFinalResults = false;
   window.dispatchMessage({ type: "setMessages", tabId: "tab-1", messages: [
     { id: "user-1", role: "user", content: "检查全部输出" },
-    { id: "command-1", role: "trace", content: "exec first", merge: false },
-    { id: "command-2", role: "trace", content: "exec second", merge: false },
+    { id: "command-1", role: "trace", content: "exec first", kind: "tool-use", merge: false },
+    { id: "command-2", role: "trace", content: "exec second", kind: "tool-use", merge: false },
   ] });
   const userNode = api.findRenderedMessageElement("user-1");
   const firstCommand = api.findRenderedMessageElement("command-1");
   const secondCommand = api.findRenderedMessageElement("command-2");
   const group = document.getElementById("messages").querySelector("details.instruction-group");
-  window.dispatchMessage({ type: "traceSegment", tabId: "tab-1", id: "command-2", content: "exec changed", merge: false });
+  window.dispatchMessage({ type: "traceSegment", tabId: "tab-1", id: "command-2", content: "exec changed", kind: "tool-use", merge: false });
+  assert.match(api.findRenderedMessageElement("command-2")?.className ?? "", /trace-type-exec/);
   assert.equal(api.findRenderedMessageElement("user-1"), userNode);
   assert.equal(api.findRenderedMessageElement("command-1"), firstCommand);
   assert.notEqual(api.findRenderedMessageElement("command-2"), secondCommand);

@@ -299,15 +299,15 @@ test("client info resolves package version near command path and falls back", ()
   }
 });
 
-test("item event helper emits assistant deltas, traces, todos, and deduped command output", () => {
-  const assistant: Array<{ chunk: string; final?: boolean; kind?: string }> = [];
+test("item event helper emits completed assistant snapshots, traces, todos, and deduped command output", () => {
+  const assistant: Array<{ chunk: string; final?: boolean; snapshot?: boolean; kind?: string }> = [];
   const traces: Array<{ content: string; kind?: string }> = [];
   const todos: { text: string; done: boolean }[][] = [];
   const assistantBuffers = new Map<string, string>([["msg-1", "hello"]]);
   const emittedTraceContents = new Map<string, string>();
   const handlers = {
-    onAssistantDelta: (chunk: string, meta?: { codexFinalAnswer?: boolean; kind?: "thinking" }) => {
-      assistant.push({ chunk, final: meta?.codexFinalAnswer, kind: meta?.kind });
+    onAssistantDelta: (chunk: string, meta?: { codexFinalAnswer?: boolean; assistantItemSnapshot?: boolean; kind?: "thinking" }) => {
+      assistant.push({ chunk, final: meta?.codexFinalAnswer, snapshot: meta?.assistantItemSnapshot, kind: meta?.kind });
     },
     onTrace: (content: string, kind?: string) => {
       traces.push({ content, kind });
@@ -386,15 +386,128 @@ test("item event helper emits assistant deltas, traces, todos, and deduped comma
   });
 
   assert.deepEqual(assistant, [
-    { chunk: " world", final: true, kind: undefined },
-    { chunk: "Hi! I'm ready to help with the `sinitek-ai-vscode-cli` repo.", final: undefined, kind: undefined },
-    { chunk: "Think", final: undefined, kind: "thinking" },
+    { chunk: "hello world", final: true, snapshot: true, kind: undefined },
+    { chunk: "Hi! I'm ready to help with the `sinitek-ai-vscode-cli` repo.", final: undefined, snapshot: true, kind: undefined },
+    { chunk: "Think", final: undefined, snapshot: undefined, kind: "thinking" },
   ]);
-  assert.equal(assistantBuffers.has("msg-1"), false);
+  assert.equal(assistantBuffers.get("msg-1"), "hello world");
   assert.deepEqual(todos, [[{ text: "Ship", done: true }]]);
   assert.equal(traces.filter((trace) => trace.kind === "thinking").length, 0);
   assert.equal(traces.filter((trace) => trace.content.includes("npm test")).length, 1);
   assert.deepEqual(visibleErrors, []);
+});
+
+test("completed assistant snapshots skip unchanged identity text and preserve changed and independent items", () => {
+  const emitted: Array<{ text: string; identity?: string; snapshot?: boolean; final?: boolean }> = [];
+  const completedPhases: unknown[] = [];
+  const completedAssistantItems = new Set<string>();
+  const options = {
+    eventType: "item.completed" as const,
+    threadId: "thread-a",
+    primaryThreadId: "thread-a",
+    assistantBuffers: new Map<string, string>(),
+    completedAssistantItems,
+    emittedTraceContents: new Map<string, string>(),
+    handlers: {
+      onAssistantDelta: (text: string, meta?: { assistantItemIdentity?: string; assistantItemSnapshot?: boolean; codexFinalAnswer?: boolean }) => {
+        emitted.push({ text, identity: meta?.assistantItemIdentity, snapshot: meta?.assistantItemSnapshot, final: meta?.codexFinalAnswer });
+      },
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+      onPrimaryAgentMessageCompleted: (phase: unknown) => completedPhases.push(phase),
+    },
+    onVisibleError: () => assert.fail("unexpected item error"),
+    formatCollabToolFailure: () => "unexpected collaboration failure",
+  };
+  const items = [
+    { turnId: "turn-a", item: { type: "agent_message", id: "short", text: "x" } },
+    { turnId: "turn-a", item: { type: "agent_message", id: "rewrite", text: "prefix new middle suffix" } },
+    { turnId: "turn-a", item: { type: "agent_message", id: "unstreamed", text: "full snapshot only" } },
+    { turnId: "turn-a", item: { type: "agent_message", id: "same", text: "same", phase: "final_answer" } },
+    { turnId: "turn-b", item: { type: "agent_message", id: "same", text: "same" } },
+    { turnId: "turn-a", item: { type: "agent_message", id: "special", text: "雪😀\\\"\n" } },
+  ];
+  options.assistantBuffers.set("short", "previously longer");
+  options.assistantBuffers.set("rewrite", "prefix old middle suffix");
+  options.assistantBuffers.set("same", "same");
+  options.assistantBuffers.set(JSON.stringify(["thread-a", "turn-a", "same"]), "same");
+  items.forEach(({ turnId, item }) => handleCodexItemEvent({ ...options, turnId, rawItem: item }));
+
+  assert.deepEqual(emitted.map((event) => event.text), [
+    "x",
+    "prefix new middle suffix",
+    "full snapshot only",
+    "",
+    "same",
+    "雪😀\\\"\n",
+  ]);
+  assert.equal(emitted[0]?.identity, JSON.stringify(["thread-a", "turn-a", "short"]));
+  assert.equal(emitted[4]?.identity, JSON.stringify(["thread-a", "turn-b", "same"]));
+  assert.equal(emitted[3]?.snapshot, undefined);
+  assert.equal(emitted[3]?.final, true);
+  assert.equal(completedPhases[3], "final_answer");
+  assert.equal(completedAssistantItems.size, items.length);
+});
+
+test("completed assistant snapshots preserve text when item identity is unavailable", () => {
+  const emitted: Array<{ text: string; snapshot?: boolean; final?: boolean }> = [];
+  const completedPhases: unknown[] = [];
+  handleCodexItemEvent({
+    eventType: "item.completed",
+    rawItem: { type: "agent_message", phase: "final_answer", text: "final-only" },
+    threadId: "thread-without-item-id",
+    primaryThreadId: "thread-without-item-id",
+    turnId: "turn-without-item-id",
+    assistantBuffers: new Map(),
+    completedAssistantItems: new Set(),
+    emittedTraceContents: new Map(),
+    handlers: {
+      onAssistantDelta: (text, meta) => emitted.push({
+        text,
+        snapshot: meta?.assistantItemSnapshot,
+        final: meta?.codexFinalAnswer,
+      }),
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+      onPrimaryAgentMessageCompleted: (phase) => completedPhases.push(phase),
+    },
+    onVisibleError: () => assert.fail("unexpected item error"),
+    formatCollabToolFailure: () => "unexpected collaboration failure",
+  });
+
+  assert.deepEqual(emitted, [{ text: "final-only", snapshot: true, final: true }]);
+  assert.deepEqual(completedPhases, ["final_answer"]);
+});
+
+test("completed snapshots propagate final state without repeating an unchanged item", () => {
+  const emitted: Array<{ text: string; itemId?: string; snapshot?: boolean; final?: boolean }> = [];
+  const event = {
+    eventType: "item.completed" as const,
+    rawItem: { type: "agent_message", id: "answer", phase: "final_answer", text: "parent final" },
+    threadId: "thread-final-state",
+    primaryThreadId: "thread-final-state",
+    turnId: "turn-final-state",
+    assistantBuffers: new Map([[JSON.stringify(["thread-final-state", "turn-final-state", "answer"]), "parent final"]]),
+    completedAssistantItems: new Set<string>(),
+    emittedTraceContents: new Map(),
+    handlers: {
+      onAssistantDelta: (text: string, meta?: { assistantItemId?: string; assistantItemSnapshot?: boolean; codexFinalAnswer?: boolean }) => emitted.push({
+        text,
+        itemId: meta?.assistantItemId,
+        snapshot: meta?.assistantItemSnapshot,
+        final: meta?.codexFinalAnswer,
+      }),
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+    },
+    onVisibleError: () => assert.fail("unexpected item error"),
+    formatCollabToolFailure: () => "unexpected collaboration failure",
+  };
+  handleCodexItemEvent({ ...event, rawItem: { ...event.rawItem, id: "empty", text: "" } });
+  handleCodexItemEvent(event);
+  handleCodexItemEvent(event);
+
+  assert.deepEqual(emitted, [{ text: "", itemId: "answer", snapshot: undefined, final: true }]);
 });
 
 test("item event helper keeps child-thread output out of the parent assistant stream", () => {

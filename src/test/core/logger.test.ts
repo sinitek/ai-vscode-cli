@@ -124,13 +124,15 @@ test("Loop+ provider diagnosis persists its safe cause with debug logging disabl
       { type: "error", error: { type: "private_gateway_failure", code: "edge_timeout_4917",
         message: "upstream timeout PRIVATE_SENTINEL" } },
     ];
+    let currentUpstream;
+    const providerRequest = async (_url, _init) => new Response("data: " + JSON.stringify(currentUpstream) + "\\n\\n", { headers: {
+      "content-type": "text/event-stream", "x-request-id": "req_0123456789abcdef0123456789abcdef",
+    } });
     for (const [index, upstream] of upstreamErrors.entries()) {
-      globalThis.fetch = async () => new Response("data: " + JSON.stringify(upstream) + "\\n\\n", { headers: {
-        "content-type": "text/event-stream", "x-request-id": "req_0123456789abcdef0123456789abcdef",
-      } });
+      currentUpstream = upstream;
       await require("node:assert/strict").rejects(responseText({ model: "fixture", apiKey: "PRIVATE_SENTINEL" },
         "PRIVATE_SENTINEL", "low", new AbortController().signal, undefined, (reason, detail) =>
-          diagnostics.record("transport", reason, 3, 2, 1, undefined, { ...detail, providerCall: index + 2 })));
+          diagnostics.record("transport", reason, 3, 2, 1, undefined, { ...detail, providerCall: index + 2 }), 1, providerRequest));
     }
     await new Promise((resolve) => setImmediate(resolve));
   `);

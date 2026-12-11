@@ -69,7 +69,6 @@ type SessionPanelMessageDeps = Pick<
   | "applyConfigById"
   | "waitForConfigApply"
   | "manageKimiCodeModelList"
-  | "cacheKimiCodeConfigModels"
 >;
 
 export function createSessionPanelMessageHandlers(
@@ -478,12 +477,12 @@ export function createSessionPanelMessageHandlers(
         if (deps.waitForConfigApply) {
           await deps.waitForConfigApply(message.cli);
         }
+        await deps.postPanelState();
         deps.postWebviewMessage({
           type: "configApplyApplied",
           cli: message.cli,
           configId: message.configId,
         });
-        await deps.postPanelState();
         deps.getConfigManagerPanel()?.syncActiveConfig();
       } catch (error) {
         const detail = buildErrorDetail(error);
@@ -524,7 +523,6 @@ async function manageKimiCodeModel(
   try {
     const result = await deps.manageKimiCodeModelList(change, configId);
     if (!result.applied) return;
-    deps.cacheKimiCodeConfigModels?.(configId, result.config);
     if (change.type === "rename") {
       deps.renameCliModel("kimi-code", change.model, change.nextModel, configId);
     } else if (change.type === "delete") {

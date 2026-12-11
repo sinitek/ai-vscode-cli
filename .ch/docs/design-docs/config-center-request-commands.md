@@ -10,7 +10,7 @@
 
 本次采用局部静态 Command 表与显式依赖注入，目标是隔离可独立测试的请求处理职责，保持现有可观察行为。不建立通用命令框架、基类、DI 容器、动态插件发现或第二套协议。`src/extension.ts` 虽更大，但跨域接线改造风险高；CLI 参数、模型选择、配置运行时和模型导入已有策略，不以文件大小为由重做这些边界。
 
-本文记录当前生产依赖方向、动作边界与行为不变量。协议、配置服务及浏览器资产均未改变，不涉及 UI 设计或技术栈变更。
+本文记录当前生产依赖方向、动作边界与行为不变量。2026-11-07 的请求分发重构保持了当时的协议、配置服务和浏览器资产。后续全局 Skills 卡片修复已同步到下方 Skills 模块。
 
 ## 领域与事实来源
 
@@ -65,7 +65,13 @@
 | `installLobehubSkill` | `installLobehubSkill(message.payload)` | 服务结果 |
 | `pickAndInstallLocalSkillZip` | 先选 ZIP，再选平台；`installLocalSkillZipFromPath({ platforms }, zipPath)` | 取消为 `null`，否则服务结果 |
 
-ZIP 第一级取消时不得调用平台选择器；第二级返回 `null` 或空数组都视为取消，两级取消均不得安装。选择器拒绝或安装失败应原样向外抛出。宿主适配器保留原 ZIP 文件筛选、单文件限制、标题/提示，以及当前 ZIP 目标顺序 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode；不借重构统一其它 Skills 界面的既有顺序。
+ZIP 第一级取消时不得调用平台选择器；第二级返回 `null` 或空数组都视为取消，两级取消均不得安装。选择器拒绝或安装失败应原样向外抛出。宿主适配器保留原 ZIP 文件筛选、单文件限制及标题和提示。
+
+`src/config/cliGlobalSkills.ts` 导出的 `CLI_GLOBAL_SKILL_PLATFORMS` 是全局 Skills 的平台来源。原生 ZIP 选择器按 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode 排列。`src/webview/configView.ts` 从同一集合派生并注入浏览器目标，市场和复制多选沿用 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 的顺序，复制时排除来源 CLI。
+
+`media/config/assets/config-app-ui.js` 用注入的目标判断当前卡片是否显示管理入口和加载列表。七张卡片复用同一个弹层和按 CLI 持久化的请求，DSH 和 ZCode 可以查看列表、打开目录、复制和删除。切换档案会关闭旧弹层并使旧列表及操作响应的界面回写失效，旧删除确认也随之失效。安装完成事件只刷新当前卡片对应且出现在安装目标中的 CLI。
+
+`scripts/config_webview_bridge_smoke.cjs` 的 `checkSkillsCards` 在两种窗口宽度覆盖入口、列表、迟到响应、打开目录、复制、删除和 ZIP 刷新。命令参数见本文的浏览器复验说明，修复与证据见[全局 Skills 卡片修复归档](../exec-plans/completed/2026-12/2026-12-10-bugfix-config-card-skills-capabilities.md)。
 
 ## 生产面板与路由
 
@@ -161,7 +167,7 @@ profiles.ts 的 copy handler
 
 浏览器复验入口为 `scripts/config_webview_bridge_smoke.cjs`：标准 build 后以 `PLAYWRIGHT_MODULE` 指向现有 Playwright、可选 `CHROMIUM_PATH` 指向本机 Chromium，`CONFIG_BRIDGE_BUILD_DIR` 可指定编译目录，`CONFIG_BRIDGE_EVIDENCE_DIR` 指定证据目录。它模拟 VS Code 与 profile I/O，加载真实生成 HTML 和本地资源，在 1280px 窗口与 320px 原生模态形态下验证请求、失败、乱序、ready/导航、侧栏与关闭行为；严格检查 console/page/network 错误。独立浏览器页通过 Monaco 支持的 worker URL 端口加载真实本地 worker，以避免默认 blob worker 继承合成页面的 nonce-only script CSP；该夹具配置不改产品 CSP，不能证明真实 Extension Development Host 的 worker 行为。
 
-本次是内部结构重构，无用户功能/权限/行为变化，FEATURE_INVENTORY 无需调整。实施与验证证据留在 [归档执行计划](../exec-plans/completed/2026-12/2026-12-08-refactor-config-webview-bridge.md)。合并构建与全量回归已完成；`plugin.config_profile` 已补充桥与测试的来源路径，描述、业务关系与规则保持原契约。
+2026-12-08 的桥接重构保持了当时的用户行为、权限和业务契约。合并构建与全量回归记录见[桥接重构归档](../exec-plans/completed/2026-12/2026-12-08-refactor-config-webview-bridge.md)。`plugin.config_profile` 收录桥与测试的来源路径。
 
 ## 如何增加动作
 

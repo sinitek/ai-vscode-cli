@@ -58,12 +58,7 @@ import {
   type TaskRunStatus,
 } from "../promptRunState";
 import { createSubagentProgressController, type SubagentProgressLabels } from "../subagentProgress";
-import {
-  normalizeTraceContentForDisplay,
-  resolveTraceKind,
-  resolveTraceMerge,
-  type TraceMessageKind,
-} from "../traceDisplay";
+import { projectTraceMessage, type TraceMessageKind } from "../traceDisplay";
 import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import type { InteractiveTabRun, PromptRunExecutionOptions } from "./promptExecutionShared";
@@ -640,7 +635,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       kind?: ChatMessage["kind"],
       options: InteractiveAssistantChunkOptions & { forceNew?: boolean } = {}
     ): void => {
-      const assistantItemId = kind !== "thinking" ? String(options.assistantItemId || "").trim() : "";
+      const assistantItemId = kind !== "thinking"
+        ? String(options.assistantItemIdentity || options.assistantItemId || "").trim()
+        : "";
       const existingMessageId = assistantItemId ? assistantMessagesByItemId.get(assistantItemId) : undefined;
       const existingIndex = existingMessageId
         ? messageTarget.findIndex((message) => message.id === existingMessageId && message.role === "assistant")
@@ -705,7 +702,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (!chunk && !marksCodexFinalAnswer) {
         return;
       }
-      if (!chunk && options.assistantItemId && !assistantMessagesByItemId.has(options.assistantItemId)) {
+      const assistantItemKey = String(options.assistantItemIdentity || options.assistantItemId || "").trim();
+      if (!chunk && assistantItemKey && !assistantMessagesByItemId.has(assistantItemKey)) {
         return;
       }
       let assistantChunk = chunk;
@@ -754,12 +752,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       );
       const previousThinkingMessageId = activeThinkingMessageId;
       const previousThinkingItemId = activeThinkingItemId;
-      if (assistantChunk || (marksCodexFinalAnswer && options.assistantItemId
-        && assistantMessagesByItemId.has(options.assistantItemId))) {
+      if (assistantChunk || options.assistantItemSnapshot === true || (marksCodexFinalAnswer && assistantItemKey
+        && assistantMessagesByItemId.has(assistantItemKey))) {
         ensureAssistantMessage(kind, {
           forceNew: forceNewFinalAnswer,
           codexFinalAnswer: marksCodexFinalAnswer,
           assistantItemId: options.assistantItemId,
+          assistantItemIdentity: options.assistantItemIdentity,
           reasoningItemId: options.reasoningItemId,
         });
       }
@@ -786,18 +785,24 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (kind === "thinking") {
         message.kind = "thinking";
       }
-      if (assistantChunk) {
+      if (options.assistantItemSnapshot === true) {
+        message.content = chunk;
+      } else if (assistantChunk) {
         message.content += assistantChunk;
       }
-      sendPanelMessage({
-        type: "assistantDelta",
-        id: assistantMessageId,
-        content: assistantChunk,
-        kind,
-        tabId,
-        ...(marksCodexFinalAnswer ? { codexFinalAnswer: true } : {}),
-      });
-      input.onLoopPlusAssistantReply?.(assistantChunk);
+      if (options.assistantItemSnapshot === true) {
+        sendPanelMessage({ type: "replaceMessage", message, tabId });
+      } else {
+        sendPanelMessage({
+          type: "assistantDelta",
+          id: assistantMessageId,
+          content: assistantChunk,
+          kind,
+          tabId,
+          ...(marksCodexFinalAnswer ? { codexFinalAnswer: true } : {}),
+        });
+        input.onLoopPlusAssistantReply?.(assistantChunk);
+      }
       syncInteractiveRunEntry();
       schedulePersistForInteractiveRun();
     };
@@ -856,34 +861,26 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
     const appendTraceMessageForTab = (
       content: string,
-      kind: TraceMessageKind = "normal",
+      kind?: TraceMessageKind,
       options: TraceMessageOptions = {}
     ): void => {
-      if (!content.trim()) {
+      const projection = projectTraceMessage(content, cli, { kind, merge: options.merge });
+      if (!projection.content.trim()) {
         return;
       }
-      const { content: displayContent, shouldPersist } = normalizeTraceContentForDisplay(content, cli);
-      if (!displayContent.trim()) {
+      if (projection.kind === "thinking" && options.forceTraceBubble !== true) {
+        appendAssistantChunkForTab(`${projection.content}\n`, "thinking");
         return;
       }
-      const resolvedKind = resolveTraceKind(displayContent, kind);
-      if (resolvedKind === "thinking" && options.forceTraceBubble !== true) {
-        appendAssistantChunkForTab(`${displayContent}\n`, "thinking");
-        return;
-      }
-      const shouldMerge = resolveTraceMerge(displayContent, options.merge);
-      const mergePayload = shouldMerge ? {} : { merge: false };
       const existing = options.id ? messageTarget.find((message) => message.id === options.id && message.role === "trace") : undefined;
       const message: ChatMessage = {
         id: options.id ?? createMessageId(),
         role: "trace",
-        content: displayContent,
         createdAt: existing?.createdAt ?? Date.now(),
         ...(typeof existing?.sequence === "number" ? { sequence: existing.sequence } : {}),
-        kind: resolvedKind,
-        ...mergePayload,
+        ...projection,
       };
-      if (shouldPersist && options.persist !== false) {
+      if (options.persist !== false) {
         if (existing) {
           Object.assign(existing, message);
         } else {
@@ -896,11 +893,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         id: message.id,
         createdAt: message.createdAt,
         sequence: message.sequence,
-        content: message.content,
-        kind: resolvedKind,
+        ...projection,
         tabId,
         ...(Array.isArray(options.taskListItems) ? { taskListItems: options.taskListItems } : {}),
-        ...mergePayload,
       });
       syncInteractiveRunEntry();
     };
@@ -1130,7 +1125,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       });
     };
 
-    const stopFn = (): void => {
+    const stopFn = (reason?: string): void => {
       const entry = interactiveRunsByTabId.get(tabId);
       if (!entry || entry.runId !== runId || entry.stopped) {
         return;
@@ -1141,16 +1136,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       subagentProgress.finishRunning("interrupted");
       void logInfo("runPrompt-interactive-stop-requested", { cli, sessionId: uiSessionId, runId, tabId });
       const removedPlaceholder = removeAssistantPlaceholderForTab();
-      appendSystemMessageForTab(t("run.stoppedByUser"));
-      cancelHumanInteractionForTab(tabId, t("run.stoppedByUser"));
+      const stopMessage = reason || t("run.stoppedByUser");
+      appendSystemMessageForTab(stopMessage);
+      cancelHumanInteractionForTab(tabId, stopMessage);
       try {
         stopCurrentTurn?.();
       } catch {
         // ignore
       }
-      logInteractiveIo("stopped", t("run.stoppedByUser"));
-      sendRunStatusForTab(tabId, "stopped");
-      appendCompletionMessageForTab("stopped");
+      logInteractiveIo("stopped", stopMessage);
+      sendRunStatusForTab(tabId, "stopped", { message: stopMessage });
+      appendCompletionMessageForTab("stopped", stopMessage);
       if (removedPlaceholder && assistantMessageId) {
         sendPanelMessage({ type: "removeMessage", id: assistantMessageId, tabId });
       }

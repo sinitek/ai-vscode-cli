@@ -21,71 +21,123 @@ import {
   type ConfigHeartbeatSnapshot,
 } from "./configHeartbeatSnapshot";
 
-export type ConfigHeartbeatCoordinatorDeps = {
+type ConfigState = PanelState["configState"];
+
+export type ConfigStateObservation = {
+  state: ConfigState;
+  error: string | null;
+  commit: () => void;
+};
+
+export type ConfigPanelRefresh = {
+  cli: CliName;
+  workspaceKey: string;
+  isCurrent: () => boolean;
+};
+
+export async function areConfigStateRevisionsCurrent(
+  states: Partial<Record<CliName, ConfigState>>,
+  readSelection: (cli: CliName) => Promise<Pick<import("./config/sharedRuntimeConfig").SharedConfigSelection, "configId" | "revision"> | null>,
+): Promise<boolean> {
+  const matches = await Promise.all(CLI_LIST.map(async (cli) => {
+    const state = states[cli];
+    if (!state?.revision) return true;
+    try {
+      const latest = await readSelection(cli);
+      return latest?.revision === state.revision && latest.configId === state.activeConfigId;
+    } catch {
+      return false;
+    }
+  }));
+  return matches.every(Boolean);
+}
+
+type ConfigHeartbeatCoordinatorDeps = {
   intervalMs: number;
+  prepareWorkspace: () => void;
   getCurrentCli: () => CliName;
   getWorkspaceKey: () => string;
-  loadConfigState: (cli: CliName) => Promise<PanelState["configState"]>;
-  getLastConfigStateLoadError: (cli: CliName) => string | null;
+  loadConfigState: (cli: CliName) => Promise<ConfigStateObservation>;
+  readSharedSelection: Parameters<typeof areConfigStateRevisionsCurrent>[1];
+  getModelStore: () => CliModelStore;
   readNormalizedModelStoreFromDisk: () => CliModelStore;
   setModelStore: (store: CliModelStore) => void;
   resolveModelConfigIdForCli: (cli: CliName, configState?: PanelState["configState"]) => string | null;
-  buildPanelStateWithConfigState: (configState: PanelState["configState"]) => Promise<PanelState>;
+  preparePanelState: (refresh: ConfigPanelRefresh, seed?: ConfigStateObservation) => Promise<(() => PanelState) | undefined>;
   postState: (state: PanelState) => void;
   syncConfigManagerPanel: () => void;
-  logDebug: (event: string, payload?: unknown) => void;
-  logEssential: (event: string, payload?: unknown) => void;
   logError: (event: string, payload?: unknown) => void;
   createDisposable: (dispose: () => void) => vscode.Disposable;
 };
 
 export function createConfigHeartbeatCoordinator(deps: ConfigHeartbeatCoordinatorDeps) {
   let snapshot: ConfigHeartbeatSnapshot | null = null;
-  let running = false;
+  let snapshotWorkspaceKey: string | undefined;
+  let snapshotStates: PanelState["configStateByCli"];
+  let refreshId = 0;
+  let refreshing = false;
+  let latestRefresh: Promise<void>;
   let timer: NodeJS.Timeout | null = null;
 
-  const updateSnapshot = (cli: CliName, configState: PanelState["configState"], store: CliModelStore): void => {
-    snapshot = buildConfigHeartbeatSnapshot(cli, configState, store, deps);
+  const getSnapshot = () => snapshotWorkspaceKey === deps.getWorkspaceKey() ? snapshot : null;
+
+  const startRefresh = (heartbeat: boolean): Promise<void> => {
+    deps.prepareWorkspace();
+    const id = ++refreshId;
+    const cli = deps.getCurrentCli();
+    const workspaceKey = deps.getWorkspaceKey();
+    const isCurrent = () => id === refreshId && cli === deps.getCurrentCli() && workspaceKey === deps.getWorkspaceKey();
+    const refresh = async () => {
+      let seed: ConfigStateObservation | undefined;
+      if (heartbeat) {
+        seed = await deps.loadConfigState(cli);
+        if (!isCurrent()) return;
+        const previous = getSnapshot();
+        if (seed.error && previous?.cli === cli) {
+          deps.logError("config-heartbeat-skip-after-config-state-error", { workspaceKey, cli, error: seed.error });
+          return;
+        }
+        const store = deps.readNormalizedModelStoreFromDisk();
+        if (!shouldRefreshConfigHeartbeat(previous, buildConfigHeartbeatSnapshot(cli, seed.state, store, deps))
+          && (!snapshotStates || await areConfigStateRevisionsCurrent(snapshotStates, deps.readSharedSelection))) {
+          if (isCurrent()) deps.setModelStore(deps.readNormalizedModelStoreFromDisk());
+          return;
+        }
+        if (!isCurrent()) return;
+      }
+
+      const commit = await deps.preparePanelState({ cli, workspaceKey, isCurrent }, seed);
+      if (!commit || !isCurrent()) return;
+      if (heartbeat) deps.setModelStore(deps.readNormalizedModelStoreFromDisk());
+      const state = commit();
+      snapshot = buildConfigHeartbeatSnapshot(cli, state.configState, deps.getModelStore(), deps);
+      snapshotWorkspaceKey = workspaceKey;
+      snapshotStates = state.configStateByCli;
+      deps.postState(state);
+      if (heartbeat) deps.syncConfigManagerPanel();
+    };
+    refreshing = true;
+    latestRefresh = refresh().catch((error: unknown) => {
+      if (!isCurrent()) return;
+      if (!heartbeat) throw error;
+      deps.logError("config-heartbeat-failed", { error: error instanceof Error ? error.message : String(error) });
+    }).finally(() => {
+      if (id === refreshId) refreshing = false;
+    });
+    return latestRefresh;
+  };
+
+  const publish = async (): Promise<void> => {
+    let request = startRefresh(false);
+    for (;;) {
+      await request;
+      if (request === latestRefresh) return;
+      request = latestRefresh;
+    }
   };
 
   const poll = async (): Promise<void> => {
-    if (running) {
-      return;
-    }
-    running = true;
-    const targetCli = deps.getCurrentCli();
-    const workspaceKey = deps.getWorkspaceKey();
-    try {
-      const configState = await deps.loadConfigState(targetCli);
-      const configStateLoadError = deps.getLastConfigStateLoadError(targetCli);
-      if (configStateLoadError && snapshot?.cli === targetCli) {
-        deps.logError("config-heartbeat-skip-after-config-state-error", {
-          workspaceKey,
-          cli: targetCli,
-          error: configStateLoadError,
-        });
-        return;
-      }
-      const latestModelStore = deps.readNormalizedModelStoreFromDisk();
-      deps.setModelStore(latestModelStore);
-      if (targetCli !== deps.getCurrentCli()) {
-        return;
-      }
-      const nextSnapshot = buildConfigHeartbeatSnapshot(targetCli, configState, latestModelStore, deps);
-      if (!shouldRefreshConfigHeartbeat(snapshot, nextSnapshot)) {
-        return;
-      }
-      snapshot = nextSnapshot;
-      const state = await deps.buildPanelStateWithConfigState(configState);
-      deps.postState(state);
-      deps.syncConfigManagerPanel();
-    } catch (error) {
-      deps.logError("config-heartbeat-failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      running = false;
-    }
+    if (!refreshing) await startRefresh(true);
   };
 
   const start = (context: vscode.ExtensionContext): void => {
@@ -107,8 +159,8 @@ export function createConfigHeartbeatCoordinator(deps: ConfigHeartbeatCoordinato
   };
 
   return {
-    getSnapshot: (): ConfigHeartbeatSnapshot | null => snapshot,
-    updateSnapshot,
+    getSnapshot,
+    publish,
     poll,
     start,
   };

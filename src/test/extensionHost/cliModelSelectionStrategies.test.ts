@@ -921,7 +921,7 @@ test("separate model settings hosts do not share Grok cache or store updates", (
   assert.equal(second.host.getSelectedCliModel("grok", "profile"), "from-b");
 });
 
-test("host publishes identities before concurrent reads and isolates one CLI refresh failure", async (context) => {
+test("host commits captured identities and model data together after concurrent reads", async (context) => {
   const states = allCliConfigStates(true);
   const reads: string[] = [];
   const errors: string[] = [];
@@ -932,7 +932,7 @@ test("host publishes identities before concurrent reads and isolates one CLI ref
     logError: (event) => { errors.push(event); return new Promise<void>(() => undefined); },
   });
   const checkIdentity = (cli: CliName) => {
-    assert.equal(host.getActiveConfigIdForCli(cli), `${cli}-profile`);
+    assert.equal(host.getActiveConfigIdForCli(cli), null);
     reads.push(cli);
   };
   context.mock.method(configService, "getCurrentConfig", async (cli: CliName) => {
@@ -949,20 +949,63 @@ test("host publishes identities before concurrent reads and isolates one CLI ref
     assert.equal(configId, "dsh-profile");
     return { id: configId, name: cli, platform: cli, content: nativeConfigContent(cli), createdAt: 1, updatedAt: 1 };
   });
-  const refreshing = host.refreshConfigModels(states);
+  const refreshing = host.prepareConfigModels(states, "workspace");
   assert.deepEqual(reads, ["codex", "grok", "kimi-code", "zcode", "dsh"]);
   await Promise.resolve();
   await Promise.resolve();
   const partial = host.buildModelState();
   assert.deepEqual(partial.optionsByCli.codex, []);
-  assert.ok(partial.optionsByCli.dsh.length > 0);
-  assert.ok(partial.optionsByCli["kimi-code"].length > 0);
-  assert.ok(partial.optionsByCli.zcode.length > 0);
-  assert.match(partial.issuesByCli?.grok ?? "", /配置读取失败/);
+  assert.deepEqual(partial.optionsByCli.dsh, []);
+  assert.deepEqual(partial.optionsByCli["kimi-code"], []);
+  assert.deepEqual(partial.optionsByCli.zcode, []);
+  assert.equal(partial.issuesByCli?.grok, undefined);
   releaseCodex({ content: 'model = "late-model"' });
-  await refreshing;
+  const commit = await refreshing;
+  assert.equal(host.getActiveConfigIdForCli("codex"), null);
+  commit();
+  const published = host.buildModelState();
+  assert.ok(published.optionsByCli.dsh.length > 0);
+  assert.ok(published.optionsByCli["kimi-code"].length > 0);
+  assert.ok(published.optionsByCli.zcode.length > 0);
+  assert.match(published.issuesByCli?.grok ?? "", /配置读取失败/);
   assert.equal(host.getSelectedCliModel("codex"), "late-model");
   assert.deepEqual(errors, ["grok-config-models-read-failed"]);
+});
+
+test("a delayed Grok execution read cannot change the published candidate or role thinking of the new profile", async (context) => {
+  const store = ensureCliModelStore();
+  const states = allCliConfigStates(false);
+  const { host } = createHost({ store, currentCli: "grok", preferredConfigId: () => null });
+  const grokState = (id: string) => ({
+    configs: [{ id, name: id, platform: "grok" as const }],
+    activeConfigId: id,
+  });
+  states.grok = grokState("profile-a");
+  context.mock.method(configService, "getCurrentConfig", async (cli: CliName) => ({ content: nativeConfigContent(cli) }));
+  context.mock.method(modelSelectionStore, "writeModelStore", () => undefined);
+  let releaseRead!: (content: string) => void;
+  const readBeforeApply = new Promise<string>((resolve) => { releaseRead = resolve; });
+  let grokContents: string | Promise<string> = '[model.model_a]\nmodel = "Label A"';
+  context.mock.method(configService, "readGrokConfigText", async () => grokContents);
+  await host.refreshConfigModels(states);
+
+  grokContents = readBeforeApply;
+  const runningModel = host.resolveGrokModelForRun(null);
+  grokContents = '[model.model_b]\nmodel = "Label B"';
+  const next = { ...states, grok: grokState("profile-b") };
+  const commit = await host.prepareConfigModels(next, "workspace");
+  commit();
+  host.setSelectedLoopThinkingMode("grok", "main", "model_b", "high", "profile-b");
+  releaseRead('[model.model_a]\nmodel = "Label A"');
+  assert.equal(await runningModel, "model_a");
+
+  const panel = host.buildModelState();
+  assert.equal(panel.activeConfigIdByCli?.grok, "profile-b");
+  assert.deepEqual(panel.optionsByCli.grok, ["model_b"]);
+  assert.equal(panel.selectedByCli.grok, "model_b");
+  assert.deepEqual(panel.selectedLoopByCli?.grok, { main: "model_b", subtask: "model_b" });
+  assert.deepEqual(panel.selectedLoopThinkingByCli?.grok, { main: "high", subtask: null });
+  assert.equal(host.getSelectedCliModel("grok", "profile-a"), "model_a");
 });
 
 test("already-created host strategies observe repository cache refreshes and saved Kimi edits", async (context) => {

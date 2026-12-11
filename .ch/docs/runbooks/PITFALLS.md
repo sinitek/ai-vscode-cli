@@ -2,6 +2,10 @@
 
 按症状检索相关条目；每条应保留触发条件、判据、根因、处置和可用证据。历史版本与已下线模式见文末归档入口。
 
+## 经典 Loop 在压缩结束后用过期需求反复决策
+
+完整终态 JSON 通过校验却在同轮重新生成时，按任务 ID 对照补充需求时间、实际 stdin 和 `turn.completed`。准备队列、上下文压缩或配置等待期间需求发生变化，若提示词与 `requirementsAtStart` 已提前冻结，会消耗一次过期调用。经典主任务在 `prepareModelPrompt` 执行前读取最新任务并一起刷新需求、报告水位、容量及 helper 上下文。实际调用期间新增需求仍由 `pending-requirements` 交回同轮判断。回归位于 `loopMainDecisionParsing.test.ts` 与 `promptSessionHealth.test.ts`，实现边界见[运行时设计](../design-docs/vscode-cli-extension-runtime.md#codex-完成快照与经典-loop-决策回执2026-12-11)。
+
 ## 重启后的原群聊继续执行一直等待
 
 - 经典 Loop 与 Loop+ 群聊已保存工作区、任务 ID 和会话来源。宿主必须将 binding 传入权威来源读取，不能依赖主任务 Tab 预热位置缓存；任务暂不可读时，消息入口不能提前丢弃继续请求，必须提示原因并发送 `continueTaskSettled`。恢复与主任务入口并发时保留原编辑器，关闭临时副本。回归入口为 `loopGroupChatCoordinator.test.ts`，真实经典场景为 `--scenario=classic-group-continue-restart`。
@@ -72,6 +76,10 @@
 这个文件用于记录仍有行动价值的真实踩坑。starter 默认不预置条目，也不为空内容预建模块分片。
 
 历史复盘（已修复、已废弃、仅历史版本有效）先放在 [PITFALLS_HISTORY.md](./PITFALLS_HISTORY.md)。
+
+## 经典 Loop 补充需求和子任务完成的唤醒边界
+
+补充需求到达主模型调用期间时，必须使当前 JSON 决策失效并中止该主调用，交回同轮重新生成。只写入 `supplementalRequirements` 或仅依赖调用结束后的 `requirementsAtStart` 检查，会让过期 JSON 继续占用一次决策。子任务完成使用独立的待续跑标记，不中止正在生成的 JSON；若该 JSON 准备收口为 `completed` 或 `blocked`，保持父任务 `running`，在当前调用结束后立即再次决策。回归位于 `src/test/extensionHost/loopMainDecisionParsing.test.ts`，实现位于 `src/extensionHost/loopOrchestration.ts` 和 `src/extension.ts`。
 
 ## Loop+ 成功提交不能与展示刷新共用失败契约
 

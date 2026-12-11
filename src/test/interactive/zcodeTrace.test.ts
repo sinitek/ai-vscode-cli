@@ -1,6 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { resolveTraceKind, resolveTraceMerge } from "../../traceDisplay";
+import { projectTraceMessage } from "../../traceDisplay";
 import type { ZcodeSessionEvent } from "../../interactive/zcodeAppServerProtocol";
 import { ZcodeToolTraceProjector } from "../../interactive/zcodeTrace";
 
@@ -36,8 +36,9 @@ test("ZCode assembles streamed tool input and updates the same trace call with i
     toolCallId: "call_write_1",
     content: 'tool: Write\nInput:\n{\n  "file_path": "/tmp/bubble-sort.js",\n  "content": "function bubbleSort() {}"\n}',
   });
-  assert.equal(resolveTraceKind(input.content, "normal"), "tool-use");
-  assert.equal(resolveTraceMerge(input.content), false);
+  assert.deepEqual(projectTraceMessage(input.content, "zcode"), {
+    content: input.content, kind: "tool-use", merge: false,
+  });
 
   assert.equal(projector.project(makeEvent("model.streaming", {
     kind: "tool_call",
@@ -65,8 +66,9 @@ test("ZCode assembles streamed tool input and updates the same trace call with i
     toolCallId: "call_write_1",
     content: "tool result: Write\nOutput:\nWrote file successfully.",
   });
-  assert.equal(resolveTraceKind(result.content, "normal"), "tool-use");
-  assert.equal(resolveTraceMerge(result.content), false);
+  assert.deepEqual(projectTraceMessage(result.content, "zcode"), {
+    content: result.content, kind: "tool-use", merge: false,
+  });
   assert.equal(projector.project(makeEvent("tool.updated", {
     kind: "result",
     toolCallId: "call_write_1",
@@ -85,7 +87,9 @@ test("ZCode maps shell and web tools to the existing Codex-compatible trace form
     input: { command: "node /tmp/bubble-sort.js", description: "Run sorting check" },
   }));
   assert.equal(command?.content, "exec node /tmp/bubble-sort.js");
-  assert.equal(resolveTraceMerge(command!.content), false);
+  assert.deepEqual(projectTraceMessage(command!.content, "zcode"), {
+    content: command!.content, kind: "normal", merge: false,
+  });
 
   const commandResult = projector.project(makeEvent("tool.updated", {
     kind: "result",
@@ -101,7 +105,7 @@ test("ZCode maps shell and web tools to the existing Codex-compatible trace form
     input: { url: "https://weather.example", prompt: "Find today's forecast" },
   }));
   assert.equal(web?.content, 'tool: WebFetch\nInput:\n{\n  "url": "https://weather.example",\n  "prompt": "Find today\'s forecast"\n}');
-  assert.equal(resolveTraceKind(web!.content, "normal"), "tool-use");
+  assert.equal(projectTraceMessage(web!.content, "zcode").kind, "tool-use");
 
   const webResult = projector.project(makeEvent("tool.updated", {
     kind: "result",

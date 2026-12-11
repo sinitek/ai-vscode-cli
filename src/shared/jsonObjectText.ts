@@ -2,6 +2,14 @@ export function extractJsonObjectText(content: string): string | null {
   return extractJsonObjectTexts(content)[0] ?? null;
 }
 
+/** Strip only wrappers that enclose the entire submission. The caller still parses it strictly. */
+export function unwrapSingleJsonObjectText(content: string): string {
+  const withoutBom = content.replace(/^\uFEFF/u, "");
+  const fence = /^[ \t\r\n]*(`{3,}|~{3,})[ \t]*(?:json[ \t]*)?\r?\n([\s\S]*)\r?\n[ \t]*(`{3,}|~{3,})[ \t\r\n]*$/iu.exec(withoutBom);
+  if (!fence || fence[1][0] !== fence[3][0] || fence[3].length < fence[1].length) return withoutBom;
+  return fence[2];
+}
+
 export function extractJsonObjectTexts(content: string, options?: { allowComments?: boolean }): string[] {
   const objects: string[] = [];
   const allowComments = options?.allowComments === true;

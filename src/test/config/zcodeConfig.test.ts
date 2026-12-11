@@ -480,6 +480,7 @@ test("ZCode example drawer opens, closes and imports from the shared drawer in b
       setModelImportDraft: (draft: unknown) => { sandbox.modelImportDraft = draft; },
       setModelImportOpen: (open: boolean) => { sandbox.modelImportOpen = open; },
       renderConfigEditorCardTitle: () => null,
+      renderSkillsManagerButton: () => null,
       renderZcodeVisualEditor: () => null,
       renderCodexField: () => null, renderConfigSelect: () => null,
       Kt: { success: () => undefined },

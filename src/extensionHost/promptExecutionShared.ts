@@ -43,7 +43,7 @@ export type InteractiveTabRun = {
   sessionId: string | null;
   prompt: string;
   startedAt: number;
-  stop: () => void;
+  stop: (reason?: string) => void;
   messageTarget: ChatMessage[];
   stopped: boolean;
   terminal?: boolean;
