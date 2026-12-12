@@ -4992,6 +4992,35 @@
       ]
     },
     {
+      "id": "plugin.rule.classic_loop_child_completion_recovery",
+      "name": "经典 Loop 精确成功回执恢复",
+      "description": "等待中的任务记录暂时不可读时保留执行，不中止原批次。宿主失去执行所有权时，按当前 task/subtask/attempt 匹配成功 TaskRunRecord，running 或 finishing 阶段均可在五分钟宽限前结算；校验结束时间不早于宿主的启动记录以容忍 CLI 启动与宿主持久化之间的毫秒差。提交成功后清理匹配的空闲子任务 Tab 并唤醒原主循环。未确认成功的阻塞成员显示宿主失联和需核对的会话与报告。",
+      "status": "active",
+      "applies_to": [
+        "plugin.loop_task"
+      ],
+      "source_refs": [
+        {
+          "path": ".ch/docs/design-docs/loop-crash-recovery.md"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts"
+        },
+        {
+          "path": "src/extensionHost/loopSubtaskTabs.ts"
+        },
+        {
+          "path": "src/extensionHost/promptRunRuntime.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopWaitWatchdog.test.ts"
+        }
+      ]
+    },
+    {
       "id": "plugin.rule.loop_subtask_interruption_isolated",
       "name": "Loop 子任务中断与父任务状态隔离",
       "description": "单个子任务停止或失败时只保留该子任务为待续跑状态，该子任务保留活动关联；同一批次按 1 秒间隔错峰启动，任务中断期间尚未启动的子任务标记为 skipped。成功汇报逐项唤醒现有主循环评估补派。经典 Loop 成员调用停止或重试耗尽、执行器退出并提交 blocked 后，立即从旧批次释放该次执行身份并唤醒主控制器；主任务可显式 continue 或以相同 ID 和来源常规派发续跑。waiting 决策漏处置已退出的 blocked ID 时由协议校验要求纠正。仍存活的成员继续占用原名额，用户停止整个任务仍禁止自动恢复。父控制器恢复时，冷宿主重启失联的开放子任务；当前宿主仍持有的活动子任务纳入恢复批次，由新主控制器等待原调用且不重复启动，父任务恢复为 running 并保留活动成员 ID。当前宿主通过一个共用的 5 分钟巡检时钟核对真实执行所有权和等待状态；经典 Loop 取消失联批次调用、保留未完成 blocked 子任务和原等待控制器，并将父任务标记为 stopped + runtimeInterrupted，使群聊“继续”可以续跑；普通 Loop+ 显式继续或巡检确认失联后，宿主优先恢复唯一匹配的完成回执，将其余结果以原 attempt 的 unconfirmed 事件交主任务核对报告和产物。缺少成员元数据的历史开放项同样可验收，主任务决定通过或沿原逻辑 ID 返工。waiting 预留按原流程启动。准备、来源/会话锁、压缩、隐藏重试与收尾保持活动，调用开始后的 5 分钟仅作为启动交接宽限，活动兄弟和手动续跑阻止误恢复；迟到回调不重复回报。经典 Loop 子任务调用停止并提交 blocked 后，批次立即将该中断交给仍运行的主控制器，读取失败证据后按原 ID 续跑、以证据结案或跳过；仍存活的兄弟任务不阻止主任务处理该中断，用户主动停止、等待澄清和宿主中断仍禁止自动唤醒。经典 Loop 主任务因业务 blocked 进入 needs-review 时，五分钟巡检在原工作区、主 Tab、CLI、会话与任务身份匹配且主 Tab 空闲后自动唤醒复核；主模型连续失败达到 5 次时仍等待显式恢复。恢复按任务文件和版本 CAS，重复巡检不重复启动。Loop+ 主任务意外退出恢复和协议纠错不设累计次数上限；自动重试在群聊显示序号和原因。主动停止、暂停、完成、澄清、身份不匹配或权威状态无法确认时仍不得自动复活，经典 Loop 继续按自身失败策略处理；普通 Loop+ 冷宿主主任务仅当原主 Tab 仍在 AI 助手面板打开且具备一小时内可靠的首次中断时间时自动恢复，否则须显式继续。用户从 Loop 群聊或主任务 Tab 停止整个任务时，父任务和活动子任务统一进入 stopped。中止请求绑定点击时的 tabId；经典 Loop 主标签停止先覆盖全部同父任务运行，内部抢占仍只取消当前模型调用。Loop+ 先关闭内存调度门并取消主、子调用，再持久化停止状态，不等待面板刷新。普通 Loop/Loop+ 宿主意外退出的运行核对另以 runtimeInterrupted 标记，保留活动子任务 ID 与 Loop+ 原快照，失去进程的 running 子任务转为 blocked。Loop+ 群聊按钮同时检查主模型忙闲与开放 attempt：父任务仍 running 且有非中断活动子任务时隐藏普通“继续执行”并保留“中止”；宿主确认既无控制器也无活动子调用时，群聊允许从遗留 running 或 blocked 记录继续验收。投影和宿主受理共用此门禁，保证两按钮互斥并拒绝过期消息；继续入口可用时隐藏中止入口，继续不可用时保留中止；切模型保留独立的主模型路由更新路径。恢复控制器纳入运行所有权，重复回报不重复启动或验收；主动停止、已完成任务和非法快照仍拒绝自动复活；经典 Loop 仍按其原失败限制处理。 经典 Loop 恢复批次交给新主控制器前先订阅逐项完成事件再释放恢复所有权；活动 ID 对应的 blocked 子任务继续占用并发名额；群聊主任务成员按主模型实际调用状态显示等待中或运行中。",

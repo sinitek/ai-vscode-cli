@@ -1301,9 +1301,19 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     checkPersistedClassicNeedsReviewTasks();
     for (const waiting of [...waitingBatches.values()]) {
       try {
-        const task = readLoopTaskRecord(waiting.taskId);
+        let readUnavailableReason: string | undefined;
+        const task = readLoopTaskRecord(waiting.taskId, {
+          onUnavailable: reason => { readUnavailableReason = reason; },
+        });
         if (isHistoricalDepartmentTask(task)) {
           waiting.recover(false);
+          continue;
+        }
+        if (!task && readUnavailableReason !== "task-not-found") {
+          void logError("loop-wait-watchdog-task-read-deferred", {
+            taskId: waiting.taskId,
+            reason: readUnavailableReason ?? "unknown",
+          });
           continue;
         }
         if (task?.status === "stopped" && task.runtimeInterrupted === true) continue;
@@ -1449,14 +1459,15 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           const queued = !attemptId && !item.classicAttemptPhase && item.lastStartedAt === undefined
             && (item.status === "pending" || item.status === "running") && getActiveLoopSubtaskIds(candidate).includes(item.id);
           const started = item.status === "running" && attemptId && item.classicAttemptPhase === "running";
+          const finishing = item.status === "running" && attemptId && item.classicAttemptPhase === "finishing";
           const stalledLaunch = item.status === "pending" && item.classicAttemptPhase === "launching";
           const since = queued || stalledLaunch ? item.updatedAt : item.lastStartedAt;
-          if ((!queued && !started && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_WAIT_WATCHDOG_INTERVAL_MS) continue;
+          if ((!queued && !started && !finishing && !stalledLaunch) || since === undefined) continue;
           const batch = [...waitingBatches.values()].find(b => b.taskId === candidate.id && b.subtasks.some(child => child.id === item.id));
           if (queued && (batch?.executing || subtaskRuns.has(subtaskKey(candidate.id, item.id)))) continue;
           const receipt = deps.getLatestLoopRoundRunRecord?.(candidate.id, undefined, "subtask", item.id, attemptId);
-          const completedReceipt = Boolean(started && receipt?.status === "end"
-            && receipt.loopAttemptId === attemptId && receipt.startedAt >= since
+          const completedReceipt = Boolean((started || finishing) && receipt?.status === "end"
+            && receipt.loopAttemptId === attemptId && receipt.endedAt >= since
             && receipt.endedAt >= receipt.startedAt);
           if (completedReceipt) {
             const latest = readLoopTaskRecord(candidate.id);
@@ -1464,7 +1475,10 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             if (!latest || latest.updatedAt !== observed.updatedAt || !current
               || current.status !== item.status || current.classicAttemptId !== attemptId
               || current.classicAttemptPhase !== item.classicAttemptPhase
-              || current.updatedAt !== item.updatedAt) continue;
+              || current.updatedAt !== item.updatedAt || current.launchReservation
+              || subtaskRuns.has(subtaskKey(candidate.id, item.id))
+              || deps.isSubtaskRunActive?.(candidate.id, item.id, attemptId) !== false
+              || deps.resolveRunningSubtaskTabId(candidate, item.id, attemptId)) continue;
             // A successful TaskRunRecord is durable completion evidence. The
             // normal in-memory callback may have been lost during host reload.
             const report = markLoopSubtaskRunFinished(candidate.id, item.id, "end", null);
@@ -1486,9 +1500,18 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
                 wakeClassicLoop(saved.id);
                 refreshOpenLoopGroupChatPanelForTask(saved.id);
               }
+            } else {
+              void logError("loop-persisted-completion-recovery-deferred", {
+                taskId: candidate.id,
+                subtaskId: item.id,
+                attemptId,
+                report,
+              });
             }
             continue;
           }
+          if (finishing) continue;
+          if (Date.now() - since < LOOP_WAIT_WATCHDOG_INTERVAL_MS) continue;
           const safe = (task: LoopTaskRecord) => {
             const child = task.subTasks.find(row => row.id === item.id);
             if (!classicPatrolEligible(task) || !child || child.status !== item.status || child.classicAttemptId !== attemptId

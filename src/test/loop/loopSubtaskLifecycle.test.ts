@@ -87,6 +87,29 @@ test("does not close a tab when persisting the completion report fails", async (
   assert.deepEqual(harness.calls, []);
 });
 
+test("records a diagnostic when a completed child could not be committed", async t => {
+  const logger = require("../../logger") as typeof import("../../logger");
+  const errors: Array<{ event: string; data: unknown }> = [];
+  t.mock.method(logger, "logError", async (event: string, data: unknown) => { errors.push({ event, data }); });
+  const harness = createCompletionHarness();
+  harness.deps.markSubtaskRunFinished = (_taskId, _subtaskId, status) => {
+    harness.calls.push(`mark:${status}`);
+    return "unconfirmed";
+  };
+
+  await finalizeLoopSubtaskRun({
+    taskId: "task-1", round: 3, subtaskId: "child-1", attemptId: "attempt-1",
+    runStatus: "end", assistantContent: "completed result", tabId: "child-tab",
+  }, harness.deps);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.deepEqual(harness.calls, ["mark:end"]);
+  assert.equal(errors[0]?.event, "loop-subtask-completion-unconfirmed");
+  assert.deepEqual(errors[0]?.data, {
+    taskId: "task-1", round: 3, subtaskId: "child-1", attemptId: "attempt-1", report: "unconfirmed",
+  });
+});
+
 test("does not automatically close a successful Loop subtask without a tab id", async () => {
   const harness = createCompletionHarness();
 

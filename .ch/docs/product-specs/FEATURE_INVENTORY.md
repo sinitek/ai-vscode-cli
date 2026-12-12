@@ -896,6 +896,8 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 五分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，成员转为 `blocked`，并通过可重试的持久通知交回原主任务处理；没有启动的派发项恢复为 `pending`，清理活动子任务索引并持久唤醒主任务重新评估派发，不报告未知结果或伪造完成。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
 
+经典 Loop 主任务等待时遇到暂时不可读的任务记录，巡检保留等待和原子任务执行，不据此结束批次。失去宿主执行所有权后，匹配当前 attempt 的成功终态立即结算子任务，即使其 CLI 启动时间比宿主的启动记录早几毫秒；结算后清理同身份的空闲 Tab 并唤醒主任务。未能确认成功而被标记阻塞的子任务在群聊摘要中显示宿主状态丢失及需要核对的会话、运行记录和沟通报告。验证：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/extensionHost/loopCrashRecovery.test.ts`、`src/test/extensionHost/loopSubtaskTabs.test.ts`、`src/test/loop/loopSubtaskLifecycle.test.ts`。
+
 ### 经典 Loop 熔断任务五分钟自动复核
 
 经典 Loop 主任务因业务决策返回 `blocked` 而进入 `needs-review` 后，五分钟巡检会在原工作区中仍打开身份匹配、当前空闲的主任务 Tab 上恢复原任务，让主模型重新复核熔断摘要与未完成工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时不自动唤醒。恢复提交按任务文件及版本 CAS，重复巡检不能重复启动。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。

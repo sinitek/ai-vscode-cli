@@ -173,6 +173,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   };
   const active = new Set<string>();
   const calls: Array<{ input: PromptRunInput; start: () => void; finish: () => void; fail: () => void; isAborted: () => boolean }> = [];
+  let taskReadUnavailable = false;
   const messages: string[] = [];
   const wakes: string[] = [];
   const statuses: Array<{ tabId?: string; status?: string }> = [];
@@ -187,7 +188,13 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     resolveRunningSubtaskTabId: () => null,
     onClassicTaskWake: (taskId) => { wakes.push(taskId); },
     hasActiveSubtasks: () => manualActive,
-    readLoopTaskRecord: () => task,
+    readLoopTaskRecord: (_taskId, options) => {
+      if (taskReadUnavailable) {
+        options?.onUnavailable?.("store-read-rejected");
+        return null;
+      }
+      return task;
+    },
     updateLoopTaskRecord: (_id, patch) => { task = { ...task, ...patch }; return task; },
     getActiveLoopSubtaskIds: (candidate) => readActiveLoopSubtaskIds(candidate),
     isLoopTaskExecutionInterrupted: () => task.status !== "running",
@@ -246,6 +253,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   });
   return { host, active, calls, messages, statuses, wakes, run, task: () => task,
     setTask: (patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; },
+    setTaskReadUnavailable: (unavailable: boolean) => { taskReadUnavailable = unavailable; },
     setManualActive: (value: boolean) => { manualActive = value; },
     setPersistedPatrol: (value: boolean) => { includePersistedPatrol = value; },
     counts: () => ({ finalized, roundReports }),
@@ -659,8 +667,10 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   let conflict = false;
   let ackAvailable = true;
   let receipt: TaskRunRecord | null = null;
+  let completedTabId: string | null = null;
   let wakes = 0;
   let classicWakes = 0;
+  const closedTabs: string[] = [];
   const read = () => normalizeLoopTaskRecord(JSON.parse(fs.readFileSync(file, "utf8")))!;
   const save = (task: LoopTaskRecord) => fs.writeFileSync(file, JSON.stringify(task));
   const eligible = (task: LoopTaskRecord) => authority && task.workspaceKey === "workspace"
@@ -671,7 +681,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
     persistMessages: (_task, messages) => { if (deliveryAvailable) fs.writeFileSync(inbox, JSON.stringify(messages)); },
     wake: () => { if (!wakeAvailable || parentBusy) return false; wakes++; return true; },
   });
-  const createHost = () => classicHarness(t, undefined, false, {
+  const createHarness = (hostOverrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) => classicHarness(t, undefined, false, {
     listPersistedTasks: () => [read()],
     readLoopTaskRecord: () => read(),
     canInspectPersistedTask: eligible,
@@ -682,6 +692,8 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       return cliActive as boolean;
     },
     resolveRunningSubtaskTabId: (_task, _subtask, attempt) => attempt && tabAttempt === attempt ? "background-tab" : null,
+    resolveSubtaskTabId: () => completedTabId,
+    closeControlledSubtaskTab: async (_taskId, _subtaskId, tabId) => { closedTabs.push(tabId); },
     getLatestLoopRoundRunRecord: (_task, _round, _role, _subtask, attempt) => {
       assert.equal(attempt, allowUnstartedSubtask ? undefined : "attempt-current");
       return receipt;
@@ -705,7 +717,9 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
         || options?.expectedOrdinaryRun?.updatedAt !== current.updatedAt) return null;
       const next = { ...current, ...patch, updatedAt: current.updatedAt + 1 }; save(next); return read();
     },
-  }).host;
+    ...hostOverrides,
+  });
+  const createHost = (hostOverrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) => createHarness(hostOverrides).host;
   const seed = classicHarness(t).task();
   save({ ...seed, taskStoreFile: file, activeSubtaskId: "A", activeSubtaskIds: ["A"],
     subTasks: [{ ...seed.subTasks[0], status: "running", classicAttemptId: "attempt-current",
@@ -713,9 +727,10 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   return { read, save, createHost, inbox: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
     wakes: () => wakes,
     classicWakes: () => classicWakes,
+    createHarness,
     controls: (patch: { authority?: boolean; cliActive?: boolean | null; tabAttempt?: string; parentBusy?: boolean;
       deliveryAvailable?: boolean; wakeAvailable?: boolean; writesAvailable?: boolean; conflict?: boolean; ackAvailable?: boolean;
-      receipt?: TaskRunRecord }) => {
+      receipt?: TaskRunRecord; completedTabId?: string | null }) => {
       if (patch.authority !== undefined) authority = patch.authority;
       if (patch.cliActive !== undefined) cliActive = patch.cliActive === null ? undefined : patch.cliActive;
       if (patch.tabAttempt !== undefined) tabAttempt = patch.tabAttempt;
@@ -726,7 +741,9 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       if (patch.conflict !== undefined) conflict = patch.conflict;
       if (patch.ackAvailable !== undefined) ackAvailable = patch.ackAvailable;
       if (patch.receipt !== undefined) receipt = patch.receipt;
+      if ("completedTabId" in patch) completedTabId = patch.completedTabId ?? null;
     },
+    closedTabs: () => closedTabs,
   };
 }
 
@@ -792,6 +809,46 @@ test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async
   assert.equal(env.read().subTasks[0].status, "completed");
   assert.deepEqual(env.read().activeSubtaskIds, []);
   assert.equal(env.classicWakes(), 1);
+});
+
+test("需求12 classic: 收尾阶段的成功回执即使启动时间略早，也结算、关闭空闲标签并唤醒主任务", async t => {
+  t.mock.method(Date, "now", () => 2_000);
+  const env = persistedClassic(t);
+  const task = env.read();
+  env.save({ ...task, subTasks: task.subTasks.map(item => ({ ...item, classicAttemptPhase: "finishing" })) });
+  env.controls({
+    completedTabId: "completed-tab",
+    receipt: {
+      id: "completed-run", cli: "codex", prompt: "A", sessionId: "child-session",
+      startedAt: 999, endedAt: 2_000, durationMs: 1_001, status: "end",
+      loopTaskId: "classic-task", loopRound: 1, taskRole: "subtask", loopSubtaskId: "A",
+      loopAttemptId: "attempt-current",
+    },
+  });
+
+  env.createHost().checkWaitingTasks();
+  await flush();
+
+  assert.equal(env.read().subTasks[0].status, "completed");
+  assert.deepEqual(env.read().activeSubtaskIds, []);
+  assert.deepEqual(env.closedTabs(), ["completed-tab"]);
+  assert.equal(env.classicWakes(), 1);
+});
+
+test("经典 Loop 等待巡检的单次任务读取失败不会取消仍在运行的子任务", async t => {
+  t.mock.method(Date, "now", () => 1_000);
+  const harness = classicHarness(t, undefined, false, { getLoopRoundRunStatus: () => "end" });
+  const run = harness.run();
+  await flush();
+  assert.equal(harness.calls.length, 1);
+  harness.setTaskReadUnavailable(true);
+
+  harness.host.checkWaitingTasks();
+
+  assert.equal(harness.calls[0].isAborted(), false);
+  harness.setTaskReadUnavailable(false);
+  harness.calls[0].finish();
+  await run;
 });
 
 for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing", "launch-reservation", "receipt", "run-receipt",

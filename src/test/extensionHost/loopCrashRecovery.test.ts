@@ -129,6 +129,7 @@ test("disk recovery preserves classic child links and wakes the parent after bot
   assert.equal(env.read().runtimeInterrupted, true);
   assert.deepEqual(env.read().activeSubtaskIds, ["alpha", "beta"]);
   assert.deepEqual(env.read().subTasks.map((child) => child.status), ["blocked", "blocked"]);
+  assert.match(env.read().subTasks[0]?.summary ?? "", /扩展宿主失去此子任务的执行状态/);
   const restored = env.createHost();
   await env.finish("alpha", restored);
   const alphaReport = env.read().subTasks.find(item => item.id === "alpha")?.progressReportedAt;

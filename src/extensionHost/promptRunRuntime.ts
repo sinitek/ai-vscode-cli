@@ -987,7 +987,12 @@ function markLoopTaskStoppedAfterRuntimeEnded(task: LoopTaskRecord | null, owner
     ...(loopPlus ? { finalSummary: LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY, loopPlusInterruptedAt: task.loopPlusInterruptedAt ?? task.updatedAt } : {}),
     ...(loopPlus && phase ? { loopPlusInterruption: { phase, reason: "runtime-interrupted" as const } } : {}),
     subTasks: task.subTasks.map((subtask) => subtask.status === "running"
-      ? { ...subtask, status: "blocked", updatedAt: Date.now() }
+      ? {
+        ...subtask,
+        status: "blocked",
+        ...(!loopPlus ? { summary: "扩展宿主失去此子任务的执行状态，尚未核实当前 attempt 是否完成。请核对子任务会话、运行记录和沟通报告后继续。" } : {}),
+        updatedAt: Date.now(),
+      }
       : subtask),
     updatedAt: Date.now(),
   }, loopPlus ? { expectedOrdinaryRun: { taskStoreFile: task.taskStoreFile, updatedAt: task.updatedAt } } : {});

@@ -1,6 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
+import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findIdleLoopSubtaskConversationTabId, findRunningLoopSubtaskConversationTabId, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "../../extensionHost/loopSubtaskTabs";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 
@@ -52,6 +52,23 @@ test("does not resolve a finished or missing subtask tab", () => {
   };
   assert.equal(findRunningLoopSubtaskConversationTabId(context, deps), null);
   assert.equal(findRunningLoopSubtaskConversationTabId(context, { ...deps, getTabs: () => [] }), null);
+});
+
+test("finds only an idle tab matching the completed subtask attempt", () => {
+  const tabs = [tab("old"), tab("completed"), tab("active")];
+  const context = { taskId: "parent", subtaskId: "subtask", attemptId: "attempt-current" };
+  const contexts = new Map([
+    ["old", { ...context, attemptId: "attempt-old" }],
+    ["completed", context],
+    ["active", context],
+  ]);
+  const result = findIdleLoopSubtaskConversationTabId(context, {
+    getTabs: () => tabs,
+    resolveContext: candidate => contexts.get(candidate.id) ?? null,
+    isTabRunActive: id => id === "active",
+  });
+
+  assert.equal(result, "completed");
 });
 
 test("retries a failed subtask tab close once and reports whether it will retry", async () => {

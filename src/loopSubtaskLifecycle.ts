@@ -84,6 +84,15 @@ export async function finalizeLoopSubtaskRun(
   try {
     const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail);
     reported = runStatus === "end" && report === "committed";
+    if (runStatus === "end" && !reported) {
+      void logError("loop-subtask-completion-unconfirmed", {
+        taskId,
+        round,
+        subtaskId,
+        attemptId: attemptId ?? null,
+        report,
+      }).catch(() => undefined);
+    }
   } finally {
     cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);
   }

@@ -8,7 +8,7 @@ import type { LoopOrphanNotice } from "./loopOrphanNotice";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
-import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
+import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findIdleLoopSubtaskConversationTabId, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
 import { shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
 import { createConversationTaskSummaryCoordinator, createConversationTaskSummarySubmissions } from "./conversationTaskSummary";
 import { captureConversationTaskSummaryExecution } from "./extensionHost/conversationTaskSummary";
@@ -1794,7 +1794,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
   resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: true }),
   onClassicTaskWake: wakeClassicTaskFromPersistence,
-  resolveSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
+  resolveSubtaskTabId: (task, subtaskId, attemptId) => findIdleLoopSubtaskConversationTabId(
     { taskId: task.id, subtaskId, attemptId },
     { getTabs: () => ensureConversationTabs().tabs,
       resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive },
