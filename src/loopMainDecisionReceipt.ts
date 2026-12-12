@@ -23,6 +23,7 @@ export type ClassicDecisionContext = {
   blockedSubtaskIds: readonly string[];
   resumableSubtaskIds: readonly string[];
   controllableSubtaskIds: readonly string[];
+  startableSubtaskIds?: readonly string[];
 };
 
 type ReceiptFailureCode = keyof typeof receiptFailures;
@@ -74,15 +75,18 @@ export function parseClassicDecisionContext(text: string): ClassicDecisionContex
   }
   if (!isPlainObject(value) || typeof value.invocationId !== "string" || !CALL_ID.test(value.invocationId)
     || value.requireCurrentFields !== true || typeof value.subtaskMax !== "number"
-    || !Number.isSafeInteger(value.subtaskMax) || value.subtaskMax < 0
-    || Object.keys(value).length !== 3 + CONTEXT_ID_FIELDS.length) return null;
-  for (const key of CONTEXT_ID_FIELDS) {
+    || !Number.isSafeInteger(value.subtaskMax) || value.subtaskMax < 0) return null;
+  const idFields = Object.prototype.hasOwnProperty.call(value, "startableSubtaskIds")
+    ? [...CONTEXT_ID_FIELDS, "startableSubtaskIds"] as const : CONTEXT_ID_FIELDS;
+  if (Object.keys(value).length !== 3 + idFields.length) return null;
+  for (const key of idFields) {
     const ids = value[key];
     if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id.trim())
       || new Set(ids).size !== ids.length) return null;
   }
   const context = value as ClassicDecisionContext;
-  return context.resumableSubtaskIds.every(id => context.blockedSubtaskIds.includes(id)) ? context : null;
+  return context.resumableSubtaskIds.every(id => context.blockedSubtaskIds.includes(id))
+    && (context.startableSubtaskIds?.every(id => context.controllableSubtaskIds.includes(id)) ?? true) ? context : null;
 }
 
 export function createClassicDecisionDirectory(context: ClassicDecisionContext): string {

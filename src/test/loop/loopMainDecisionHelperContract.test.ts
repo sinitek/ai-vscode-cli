@@ -201,6 +201,18 @@ test("frozen context controls resumable and controllable IDs and rejects missing
   assert.equal(relativeContextFile.code, 2);
 });
 
+test("classic helper offers an orphan start control even when no dispatch slot is free", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 0, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: ["orphan"],
+    startableSubtaskIds: ["orphan"],
+  });
+  const value = template("steer", 0, context);
+  assert.deepEqual(value.controls, [{ id: "orphan", action: "start" }]);
+  const result = build("steer", value, 0, context);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(validateLoopMainDecisionText(result.stdout, context).decision?.controls?.[0]?.action, "start");
+});
+
 test("context-file and receipt-dir CLI path writes return a selected receipt accepted by the host", t => {
   const context = createClassicDecisionContext({
     subtaskMax: 1, blockedSubtaskIds: [], resumableSubtaskIds: [], controllableSubtaskIds: [],

@@ -403,6 +403,18 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       || [...waitingBatches.values()].some(batch => batch.taskId === taskId && batch.subtasks.some(item => item.id === id));
   }
 
+  function isDetachedClassicPending(task: LoopTaskRecord, item: LoopSubtaskRecord): boolean {
+    return task.schedulingMode !== "event_driven" && item.status === "pending"
+      && !getActiveLoopSubtaskIds(task).includes(item.id) && !ownsClassicMember(task.id, item.id)
+      && !deps.resolveRunningSubtaskTabId?.(task, item.id, item.classicAttemptId);
+  }
+
+  function matchesDetachedClassicPending(task: LoopTaskRecord, item: LoopSubtaskRecord, expected: LoopSubtaskRecord): boolean {
+    return isDetachedClassicPending(task, item) && item.updatedAt === expected.updatedAt
+      && item.classicAttemptId === expected.classicAttemptId && item.classicAttemptPhase === expected.classicAttemptPhase
+      && item.prompt === expected.prompt && item.title === expected.title;
+  }
+
   function getClassicLaunchDependencies(taskId: string): Map<string, string[]> {
     const blockers = new Map<string, string[]>();
     for (const batch of waitingBatches.values()) {
@@ -422,11 +434,14 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const blockedSubtaskIds = frozenOptions?.blockedSubtaskIds
       ?? (task.schedulingMode === "event_driven" ? [] : task.subTasks.filter(item => item.status === "blocked").map(item => item.id));
     const capacity = classicDispatchCapacity(task);
+    const startableSubtaskIds = frozenOptions?.startableSubtaskIds
+      ?? task.subTasks.filter(item => isDetachedClassicPending(task, item)).map(item => item.id);
     return {
       requireCurrentFields: true,
       subtaskMax: capacity.remaining + blockedSubtaskIds.length,
       controllableSubtaskIds: frozenOptions?.controllableSubtaskIds
-        ?? capacity.active.filter(item => item.status === "running" || item.status === "pending").map(item => item.id),
+        ?? [...new Set([...capacity.active.filter(item => item.status === "running" || item.status === "pending").map(item => item.id), ...startableSubtaskIds])],
+      startableSubtaskIds,
       blockedSubtaskIds,
       resumableSubtaskIds: frozenOptions?.resumableSubtaskIds ?? blockedSubtaskIds.filter(id => !ownsClassicMember(task.id, id)),
     };
@@ -502,7 +517,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       const batchInFlight = capacityAtStart.active.length > 0
         || [...waitingBatches.values()].some(batch => batch.taskId === current.id);
       const progressSnapshot = captureClassicProgress(inputTask, batchInFlight);
-      return { requirementsAtStart, inputTask, inputDecisionOptions, capacityAtStart, batchInFlight, progressSnapshot };
+      return { requirementsAtStart, inputTask, inputDecisionOptions, batchInFlight, progressSnapshot };
     }
     let snapshot = captureMainInput(task);
     const locallySettledReportIds = new Set<string>();
@@ -517,6 +532,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       round,
       classicDispatchCapacity(current),
       snapshot.inputDecisionOptions.controllableSubtaskIds ?? [],
+      snapshot.inputDecisionOptions.startableSubtaskIds ?? [],
       snapshot.progressSnapshot,
       input.loopContinuePrompt,
       helperInstruction,
@@ -533,6 +549,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         blockedSubtaskIds: optionsAtInvocation.blockedSubtaskIds ?? [],
         resumableSubtaskIds: optionsAtInvocation.resumableSubtaskIds ?? [],
         controllableSubtaskIds: optionsAtInvocation.controllableSubtaskIds ?? [],
+        ...(optionsAtInvocation.startableSubtaskIds?.length ? { startableSubtaskIds: optionsAtInvocation.startableSubtaskIds } : {}),
       });
       let directory: string | undefined;
       let contextFile: string | undefined;
@@ -845,9 +862,13 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     }
 
     const controlDecision = decision.status === "steer" ? decision : null;
+    const starts = new Map<string, { expected: LoopSubtaskRecord; control: ClassicLoopSubtaskControl }>();
+    const replacements: LoopSubtaskDecision[] = [];
+    const appliedControls: ClassicLoopSubtaskControl[] = [];
     if (controlDecision) {
-      const eligible = new Map(snapshot.capacityAtStart.active
-        .filter(item => item.status === "running" || item.status === "pending")
+      const startable = new Set(snapshot.inputDecisionOptions.startableSubtaskIds);
+      const eligible = new Map(snapshot.inputTask.subTasks
+        .filter(item => snapshot.inputDecisionOptions.controllableSubtaskIds?.includes(item.id))
         .map(item => [item.id, item]));
       const controls = controlDecision.controls ?? [];
       const readCurrent = () => retryClassicMainStorage(() => readClassicMainTask(task.id));
@@ -859,19 +880,21 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         deps.removeLoopMainDecisionMessage?.(target, task.id, round);
         return { status: "pending-requirements", task: current };
       }
-      const replacements: LoopSubtaskDecision[] = [];
-      const applied: ClassicLoopSubtaskControl[] = [];
       for (const control of controls) {
         const expected = eligible.get(control.id);
         if (!expected) continue;
+        if (control.action === "start") {
+          if (startable.has(control.id)) starts.set(control.id, { expected, control });
+          continue;
+        }
         const saved = await cancelClassicSubtask(task.id, control.id, {
-          control, expected, isCurrent: latest => !hasNewRequirements(latest),
+          control, expected, detached: startable.has(control.id), isCurrent: latest => !hasNewRequirements(latest),
         });
         if (!saved) {
           appendSystemMessageForLoop(target, `未执行对子任务 ${control.id} 的控制：该子任务已退出、身份已变化或其运行暂不可控制。`);
           continue;
         }
-        applied.push(control);
+        appliedControls.push(control);
         if (control.action === "reprompt") {
           replacements.push({
             id: control.id, title: control.title, prompt: control.prompt,
@@ -880,19 +903,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           });
         }
       }
-      const latest = await readCurrent() ?? current;
-      if (applied.length) appendMainDecisionGroupChat?.(latest, { ...controlDecision, controls: applied }, []);
-      if (!replacements.length) {
-        if (latest.status !== "running" || latest.userStopSource) return { status: "interrupted", task: latest, runStatus: "stopped" };
-        const updated = await retryClassicMainStorage(() => {
-          const current = readClassicMainTask(task.id);
-          if (!current || current.status !== "running" || current.userStopSource || hasNewRequirements(current)) return null;
-          const patch = classicReportProgressPatch(current, controlDecision, snapshot.progressSnapshot);
-          return updateLoopTaskRecord(task.id, patch, { expectedOrdinaryRun: current, throwOnIdentityLock: true });
-        });
-        return { status: "reconsider", task: updated ?? latest };
-      }
-      decision = { ...controlDecision, status: "continue", controls: undefined, subtask: replacements[0], subtasks: replacements };
     }
 
     const validated = decision;
@@ -914,6 +924,28 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       if (hasNewRequirements(latestAfterRun)) {
         deps.removeLoopMainDecisionMessage?.(target, task.id, round);
         return { status: "pending-requirements", task: latestAfterRun };
+      }
+      if (controlDecision) {
+        const dispatches = [...replacements];
+        for (const [id, { expected, control }] of starts) {
+          const item = latestAfterRun.subTasks.find(member => member.id === id);
+          if (!item || !matchesDetachedClassicPending(latestAfterRun, item, expected)) {
+            appendSystemMessageForLoop(target, `未启动子任务 ${id}：状态已变化，请重新判断。`);
+            continue;
+          }
+          dispatches.push({
+            id, title: item.title, prompt: item.prompt ?? item.title,
+            continueFromSubtaskId: item.continueFromSubtaskId ?? (item.executionSession ? id : undefined),
+            progressWeightPercent: item.progressWeightPercent, conflictGroup: item.conflictGroup, writeFiles: item.writeFiles,
+          });
+        }
+        if (!dispatches.length) {
+          if (appliedControls.length) appendMainDecisionGroupChat?.(latestAfterRun, { ...controlDecision, controls: appliedControls }, []);
+          const patch = classicReportProgressPatch(current, controlDecision, snapshot.progressSnapshot);
+          const saved = updateLoopTaskRecord(task.id, patch, writeOptions);
+          return saved ? { status: "reconsider", task: saved } : interrupted();
+        }
+        decision = { ...controlDecision, status: "continue", controls: undefined, subtask: dispatches[0], subtasks: dispatches };
       }
 
       const resumableIds = new Set(latestAfterRun.subTasks.filter(item => item.status === "blocked"
@@ -940,7 +972,10 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         if (proposed.length > remaining) {
           const deferred = proposed.slice(remaining).map(item => item.title);
           appendSystemMessageForLoop(target, `当前剩余 ${remaining} 个名额，以下子任务留待后续重新评估：${deferred.join("、")}。`);
-          if (!remaining) return waitWithProgress(decision);
+          if (!remaining) {
+            if (controlDecision && appliedControls.length) appendMainDecisionGroupChat?.(latestAfterRun, { ...controlDecision, controls: appliedControls }, []);
+            return waitWithProgress(decision);
+          }
           const subtasks = proposed.slice(0, remaining);
           decision = { ...decision, subtask: subtasks[0], subtasks };
         }
@@ -951,7 +986,13 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         const conflict = findLoopLiveDispatchConflict(active, candidates);
         if (conflict) {
           appendSystemMessageForLoop(target, `暂未增派 ${conflict.candidateId}：与尚未退出的子任务 ${conflict.activeId} 冲突，待结算后重新判断。`);
+          if (controlDecision && appliedControls.length) appendMainDecisionGroupChat?.(latestAfterRun, { ...controlDecision, controls: appliedControls }, []);
           return waitWithProgress(decision);
+        }
+        if (controlDecision) {
+          const selectedIds = new Set(candidates.map(item => item.id));
+          const accepted = [...appliedControls, ...[...starts].filter(([id]) => selectedIds.has(id)).map(([, value]) => value.control)];
+          if (accepted.length) appendMainDecisionGroupChat?.(latestAfterRun, { ...controlDecision, controls: accepted }, []);
         }
       }
       if (queuedReports.length && decision.status === "waiting") {
@@ -1523,6 +1564,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     request?: {
       control: ClassicLoopSubtaskControl;
       expected: LoopSubtaskRecord;
+      detached?: boolean;
       isCurrent: (task: LoopTaskRecord) => boolean;
     },
   ): Promise<boolean> {
@@ -1531,7 +1573,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const key = subtaskKey(taskId, subtaskId);
     if (!task || task.status !== "running" || task.userStopSource || isHistoricalDepartmentTask(task)
       || task.schedulingMode === "event_driven" || !subtask
-      || (!getActiveLoopSubtaskIds(task).includes(subtaskId) && !(request && ownsClassicMember(taskId, subtaskId)))
+      || (request?.detached
+        ? !matchesDetachedClassicPending(task, subtask, request.expected)
+        : !getActiveLoopSubtaskIds(task).includes(subtaskId) && !(request && ownsClassicMember(taskId, subtaskId)))
       || subtaskControlsInFlight.has(key) || request?.isCurrent(task) === false) return false;
     const expected = request?.expected;
     if (expected) {
@@ -1568,6 +1612,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         const current = latest?.subTasks.find(item => item.id === subtaskId);
         if (!latest || latest.status !== "running" || latest.userStopSource || !current
           || current.status === "completed" || current.status === "skipped"
+          || (request?.detached && (!request.isCurrent(latest) || !matchesDetachedClassicPending(latest, current, request.expected)))
           || (subtask.classicAttemptId !== undefined && current.classicAttemptId !== subtask.classicAttemptId)) return null;
         const activeIds = getActiveLoopSubtaskIds(latest);
         const ids = reprompt ? [...new Set([...activeIds, subtaskId])] : activeIds.filter(id => id !== subtaskId);
@@ -2323,6 +2368,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     round: number,
     capacity: ReturnType<typeof classicDispatchCapacity>,
     controllableSubtaskIds: readonly string[],
+    startableSubtaskIds: readonly string[],
     progressSnapshot: ClassicProgressSnapshot,
     continuePrompt?: string,
     helperInstruction?: string,
@@ -2345,10 +2391,21 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const currentHelperInstruction = helperInstruction ?? buildClassicLoopDecisionHelperPrompt(subtaskMax);
     const controlInstruction = [
       ...(deps.getRunningSubtaskTabs ? [runningSubtaskTabsPrompt(deps.getRunningSubtaskTabs(task.id))] : []),
-      "主任务可以控制运行中及已派待启动的子任务，即使并发名额已满。当前可控制的 ID：" +
+      "主任务可以控制运行中、已派待启动及孤立待启动的子任务。当前可控制的 ID：" +
         (controllableSubtaskIds.join("、") || "无") + "。",
       '仅提交控制时用 status=steer 和 controls。取消示例 {"id":"活动子任务ID","action":"close","reason":"说明任务为何无需继续"}。改派示例 {"id":"活动子任务ID","action":"reprompt","title":"调整后的子任务标题","prompt":"完整写明调整后的目标、范围、已取得的结果以及下一步要求"}。',
       `reprompt 的 prompt 至少 ${LOOP_SUBTASK_PROMPT_MIN_LENGTH} 个字符。宿主等旧调用停止后沿原 ID 重新派发，优先续用兼容会话，保留原写入范围和冲突组。需要换写入范围时先 close，再用 continue 派发。steer 同样填写进度及剩余轮次字段，移除 subtasks 和 blockedSubtaskActions。`,
+      ...(startableSubtaskIds.length ? [
+        "以下子任务显示待启动，但不在活动列表或执行批次中。先核对已有汇报，工作仍需执行时用 steer 的 controls 提交 {\"id\":\"子任务ID\",\"action\":\"start\"}，宿主沿原指令和 ID 按空闲名额及写入冲突派发；工作已完成或无需继续时用 close 并说明原因，即使名额已满也可取消。不要重复派发已有结果。",
+        ...task.subTasks.filter(item => startableSubtaskIds.includes(item.id)).map(item => {
+          const latestRound = task.rounds.filter(entry => entry.role === "subtask" && entry.subtaskId === item.id)
+            .reduce<LoopTaskRecord["rounds"][number] | undefined>((latest, entry) =>
+              !latest || entry.startedAt >= latest.startedAt ? entry : latest, undefined);
+          const history = latestRound ? `；最近执行：第 ${latestRound.round} 轮，状态 ${latestRound.status}；沟通文件线索：${item.communicationFile ?? buildLoopSubtaskCommunicationFile(task.id, item.id, latestRound.round, 0)}（如有重试也检查同轮重试报告）`
+            : item.communicationFile ? `；沟通文件：${item.communicationFile}` : "；无历史执行记录";
+          return `- 孤立待启动 ${item.id}｜${item.title}${history}`;
+        }),
+      ] : []),
     ].join("\n");
     const taskId = task.id;
     const taskFile = task.taskStoreFile;

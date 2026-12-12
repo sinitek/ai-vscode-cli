@@ -11,7 +11,7 @@ import { parseOrchestratorClarification } from "./orchestratorClarification";
 import { extractJsonObjectTexts } from "./shared/jsonObjectText";
 import { diagnoseJsonFormat, type JsonFormatDiagnostic } from "./shared/jsonFormatDiagnostic";
 
-export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[]; controllableSubtaskIds?: readonly string[] };
+export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[]; controllableSubtaskIds?: readonly string[]; startableSubtaskIds?: readonly string[] };
 export type LoopMainDecisionValidation = {
   decision: LoopMainDecision | null;
   diagnostics: string[];
@@ -134,9 +134,9 @@ function validateLoopMainDecisionValue(
   };
   if (status === "steer") {
     if (raw.subtasks !== undefined || raw.subtask !== undefined || raw.blockedSubtaskActions !== undefined) {
-      return invalid("controls", "steer 仅提交活动子任务操作，请移除 subtasks、subtask 和 blockedSubtaskActions。");
+      return invalid("controls", "steer 仅提交子任务操作，请移除 subtasks、subtask 和 blockedSubtaskActions。");
     }
-    const controls = readClassicSubtaskControls(raw.controls, options?.controllableSubtaskIds);
+    const controls = readClassicSubtaskControls(raw.controls, options);
     if (!Array.isArray(controls)) return invalidIssue(controls);
     return valid({ status, ...progress, controls, estimatedRemainingRounds, finalSummary: trimmed(raw.finalSummary) });
   }
@@ -205,24 +205,30 @@ function describeProgressIssue(raw: Record<string, unknown>): LoopMainDecisionIs
   return fieldIssue("progressEstimate", "四项工作量的总和必须是大于零的安全整数，请调整各项数值。", total);
 }
 
-function readClassicSubtaskControls(value: unknown, allowedIds?: readonly string[]): ClassicLoopSubtaskControl[] | LoopMainDecisionIssue {
-  if (!Array.isArray(value) || value.length === 0) return fieldIssue("controls", "请提供非空的活动子任务操作数组。", value);
+function readClassicSubtaskControls(value: unknown, options?: LoopMainDecisionParseOptions): ClassicLoopSubtaskControl[] | LoopMainDecisionIssue {
+  const allowedIds = options?.controllableSubtaskIds;
+  const startableIds = options?.startableSubtaskIds;
+  if (!Array.isArray(value) || value.length === 0) return fieldIssue("controls", "请提供非空的子任务操作数组。", value);
   const controls: ClassicLoopSubtaskControl[] = [];
   const seen = new Set<string>();
   for (const [index, item] of value.entries()) {
     const field = `controls[${index}]`;
     if (!isRecord(item)) return fieldIssue(field, "操作必须是对象。", item);
     const id = trimmed(item.id);
-    if (!id || seen.has(id)) return fieldIssue(`${field}.id`, "必须是唯一的活动子任务 ID。", item.id);
+    if (!id || seen.has(id)) return fieldIssue(`${field}.id`, "必须是唯一的子任务 ID。", item.id);
     if (allowedIds && !allowedIds.includes(id)) {
       return fieldIssue(`${field}.id`, "不在本次提示的可控制子任务中，请从本次上下文中选择。", id);
     }
     seen.add(id);
-    if (item.action === "close") {
+    if (item.action === "start") {
+      if (!startableIds?.includes(id)) return fieldIssue(`${field}.id`, "start 只适用于本轮列出的孤立待启动子任务。", id);
+      controls.push({ id, action: "start" });
+    } else if (item.action === "close") {
       const reason = trimmed(item.reason);
       if (!reason) return fieldIssue(`${field}.reason`, "必须说明取消原因。", item.reason);
       controls.push({ id, action: "close", reason });
     } else if (item.action === "reprompt") {
+      if (startableIds?.includes(id)) return fieldIssue(`${field}.action`, "孤立待启动子任务请使用 start 或 close。", item.action);
       const title = trimmed(item.title);
       const prompt = trimmed(item.prompt);
       if (!title) return fieldIssue(`${field}.title`, "必须提供调整后的子任务标题。", item.title);
@@ -231,7 +237,7 @@ function readClassicSubtaskControls(value: unknown, allowedIds?: readonly string
       }
       controls.push({ id, action: "reprompt", title, prompt });
     } else {
-      return fieldIssue(`${field}.action`, "必须为 close 或 reprompt。", item.action);
+      return fieldIssue(`${field}.action`, "必须为 start、close 或 reprompt。", item.action);
     }
   }
   return controls;

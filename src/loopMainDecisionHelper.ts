@@ -67,7 +67,9 @@ function buildTemplate(status: DecisionStatus, maximum: number, context?: Classi
   };
   if (status === "steer") return {
     status, estimatedRemainingRounds: 1, progressEstimate: progress.progressEstimate, batchDelivery: progress.batchDelivery,
-    controls: (context?.controllableSubtaskIds.length ? context.controllableSubtaskIds : ["active-subtask-id"])
+    controls: context?.startableSubtaskIds?.length
+      ? [{ id: context.startableSubtaskIds[0], action: "start" }]
+      : (context?.controllableSubtaskIds.length ? context.controllableSubtaskIds : ["active-subtask-id"])
       .slice(0, 1).map(id => ({ id, action: "close", reason: "说明为何取消该子任务" })),
   };
   if (status === "continue" && maximum === 0) {
@@ -138,6 +140,7 @@ function helperContext(context: ClassicDecisionContext): Parameters<typeof valid
     blockedSubtaskIds: context.blockedSubtaskIds,
     resumableSubtaskIds: context.resumableSubtaskIds,
     controllableSubtaskIds: context.controllableSubtaskIds,
+    startableSubtaskIds: context.startableSubtaskIds,
   };
 }
 
