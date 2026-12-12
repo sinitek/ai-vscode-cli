@@ -103,7 +103,7 @@ export async function createInterruptedPanelFixture(mode: "classic" | "plus") {
     },
     getLoopRoundRunStatus: () => "stopped", appendLoopRound: () => null, buildLoopRoundSummary: () => "中断",
     getLastLoopAssistantContent: () => null, mapLoopRunStatusToSubagentStatus: () => "interrupted",
-    finalizeLoopSubtaskRun: async () => undefined, logError: (_event, payload) => { warnings.push(JSON.stringify(payload)); },
+    finalizeLoopSubtaskRun: async () => "committed", logError: (_event, payload) => { warnings.push(JSON.stringify(payload)); },
     errorToMessage: String, t: () => "等待",
   });
   let taskId = "classic-panel-parent";

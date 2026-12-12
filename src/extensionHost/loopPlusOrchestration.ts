@@ -1089,6 +1089,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         || (attemptId !== undefined && openAttempt.attemptId !== attemptId)) {
         return skip("continuation-reservation-mismatch");
       }
+      if (attemptId === undefined && snapshot.seenAttempts.some((item) =>
+        item.subtaskId === subtaskId && item.attemptId !== openAttempt.attemptId)) {
+        return skip("continuation-attempt-identity-missing");
+      }
       // The old host's runners no longer belong to this controller. Keep every
       // other reservation open for manual continuation instead of emitting a
       // synthetic stopped result and allowing the parent to finish without it.
@@ -1108,9 +1112,14 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (!runtime || runtime.released || runtime.stopRequested || runtime.scheduler.snapshot().parentStopped || runtime.scheduler.snapshot().completed) {
       return skip("continuation-runtime-unavailable");
     }
-    const running = runtime.scheduler.snapshot().running.find((item) => item.subtaskId === subtaskId);
+    const snapshot = runtime.scheduler.snapshot();
+    const running = snapshot.running.find((item) => item.subtaskId === subtaskId);
     if (!running || (attemptId !== undefined && running.attemptId !== attemptId)) {
       return skip("continuation-attempt-mismatch");
+    }
+    if (attemptId === undefined && snapshot.seenAttempts.some((item) =>
+      item.subtaskId === subtaskId && item.attemptId !== running.attemptId)) {
+      return skip("continuation-attempt-identity-missing");
     }
     const inFlight = runtime.attempts.get(running.attemptId);
     if (inFlight && !inFlight.settled) {
@@ -1123,8 +1132,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       detail: detail ?? null,
       onCompleted,
     });
-    const snapshot = runtime.scheduler.snapshot();
-    return !runtime.autoPaused && !snapshot.running.some((item) => item.attemptId === running.attemptId);
+    const afterFinish = runtime.scheduler.snapshot();
+    return !runtime.autoPaused && !afterFinish.running.some((item) => item.attemptId === running.attemptId);
   }
 
   function hasController(taskId: string): boolean {

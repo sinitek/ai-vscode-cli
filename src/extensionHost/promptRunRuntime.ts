@@ -14,7 +14,7 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { t } from "../i18n";
 import { logError, logInfo, logLoopPlusRecoveryDiagnostic } from "../logger";
 import { LoopPlusUpdateUnconfirmedError } from "./loopPlusDiagnostics";
-import { buildNextLoopMainAiFailureState, buildResetLoopMainAiFailureState } from "../loopMainFailure";
+import { buildNextLoopMainAiFailureState, buildResetLoopMainAiFailureState, isLoopMainAiFailureLimitReached } from "../loopMainFailure";
 import {
   type ClassicProgressSnapshot,
   buildLoopSubtaskId,
@@ -44,8 +44,8 @@ import {
   normalizeSingleLoopRoundSummary,
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
-import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskReportIdentity, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
+import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, OrdinaryUpdateVersionChanged, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
 import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
@@ -345,7 +345,8 @@ export type PromptRunRuntimeHostDeps = {
   closeConversationTabAndRefreshPanel: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
   handleLoopPlusSubtaskContinuation?: (context: LoopSubtaskConversationContext, tabId: string) => Promise<void>;
-  resumeWaitingClassicBatch?: (taskId: string, subtaskId: string) => boolean;
+  resumeWaitingClassicBatch?: (taskId: string, subtaskId: string, attemptId: string | undefined,
+    legacyCompletion?: { round: number; updatedAt: number }) => boolean;
   stopLoopPlusParent?: (taskId: string) => void;
 };
 
@@ -360,6 +361,7 @@ const appendLoopMainSubChatSubtaskFinished = deps.appendLoopMainSubChatSubtaskFi
 const closeConversationTabAndRefreshPanel = deps.closeConversationTabAndRefreshPanel;
 const ensureConversationTabs = () => ({ tabs: deps.getConversationTabs() });
 const wakingLoopMainTasks = new Set<string>();
+const settlingClassicContinuations = new Set<string>();
 const buildLoopTaskNeedsReviewText = (task: LoopTaskRecord): string => buildLoopTaskNeedsReviewTextWithLimit(task, isLoopTaskBlockedByMainAiFailureLimit);
 function syncFromDeps(): void { activeWorkspaceKey = deps.getActiveWorkspaceKey(); }
 function wrap<T extends (...args: any[]) => any>(fn: T): T { return ((...args: Parameters<T>) => { syncFromDeps(); return fn(...args); }) as T; }
@@ -729,62 +731,157 @@ function upsertLoopSubtasks(
   return { records, nextSubtasks };
 }
 
+function canSettleClassicContinuation(task: LoopTaskRecord): boolean {
+  return task.schedulingMode !== "event_driven" && task.workspaceKey === activeWorkspaceKey
+    && (task.status === "running" || (task.status === "stopped" && task.runtimeInterrupted === true))
+    && !task.userStopSource && !task.pendingClarification && !isLoopMainAiFailureLimitReached(task);
+}
+
+function hasLegacyClassicIdentity(subtask: LoopSubtaskRecord): boolean {
+  return !subtask.classicAttemptId && !subtask.classicAttemptPhase && !subtask.launchReservation;
+}
+
+function matchesLegacyClassicRun(task: LoopTaskRecord, member: LoopSubtaskRecord, identity: LoopSubtaskReportIdentity): boolean {
+  const proof = identity.legacyContinuation;
+  if (!proof || task.currentRound !== identity.round || !hasLegacyClassicIdentity(member)
+    || member.updatedAt !== identity.expectedSubtaskUpdatedAt) return false;
+  const run = getLatestLoopRoundRunRecord(task.id, identity.round, "subtask", member.id);
+  const target = resolvePromptRunTarget(proof.tabId);
+  if (!run || run.id !== proof.runId || run.status !== "end" || run.loopAttemptId !== undefined
+    || !target || isTabRunActive(proof.tabId) || target.cli !== run.cli || !run.sessionId
+    || resolveLoopTaskSessionId(target) !== run.sessionId
+    || (member.lastStartedAt !== undefined && run.startedAt < member.lastStartedAt)) return false;
+  const binding = member.executionSession;
+  if (binding && (binding.cli !== run.cli || binding.sessionId !== run.sessionId)) return false;
+  const conversation = resolveLoopSubtaskConversationContext(run.cli, proof.tabId);
+  return conversation?.taskId === task.id && conversation.round === identity.round
+    && conversation.subtaskId === member.id && conversation.attemptId === undefined;
+}
+
 function markLoopSubtaskRunFinished(
   taskId: string,
   subtaskId: string,
   runStatus: TaskRunStatus,
   assistantContent: string | null,
   failureDetail?: string,
+  identity?: LoopSubtaskReportIdentity,
+  onCommitted?: (member: LoopSubtaskRecord) => void,
 ): LoopSubtaskReportResult {
-  const task = readLoopTaskRecord(taskId);
-  if (!task) return "missing";
-  const subtaskRecord = task.subTasks.find((item) => item.id === subtaskId);
-  if (!subtaskRecord) return "missing";
-  if (subtaskRecord.status === "skipped") return "skipped";
-  const now = Date.now();
+  if (!identity || identity.taskId !== taskId || identity.subtaskId !== subtaskId
+    || !Number.isSafeInteger(identity.round) || identity.round < 1) return "unconfirmed";
+  if (identity.source === "preflight" && runStatus === "end") return "unconfirmed";
   const executionFailure = runStatus === "error" ? normalizeLoopSubtaskFailure(failureDetail) : undefined;
   const summary = buildLoopSubtaskCompletionSummary(executionFailure ?? assistantContent);
-  const nextStatus: LoopSubtaskRecord["status"] = runStatus === "end" ? "completed" : "blocked";
-  const markProgressWeightObserved = task.schedulingMode !== "event_driven" && runStatus === "end"
-    && subtaskRecord.progressWeightPercent !== undefined && !subtaskRecord.progressCredited;
-  const subTasks = task.subTasks.map((item) => {
-    if (item.id !== subtaskId) {
-      return item;
+
+  for (let retry = 0; retry < 2; retry += 1) {
+    const task = readLoopTaskRecord(taskId);
+    if (!task) return "missing";
+    if (task.schedulingMode === "event_driven") return "unconfirmed";
+    const subtaskRecord = task.subTasks.find((item) => item.id === subtaskId);
+    if (!subtaskRecord) return "missing";
+    if (subtaskRecord.status === "skipped") return "skipped";
+    const isActiveMember = getActiveLoopSubtaskIds(task).includes(subtaskId);
+    const continuation = identity.source === "continuation";
+    if (continuation && !canSettleClassicContinuation(task)) return "unconfirmed";
+    const legacyContinuation = continuation && identity.attemptId === undefined;
+    const unboundLaunchFailure = Boolean(identity.source === "automatic" && runStatus !== "end" && identity.attemptId
+      && !subtaskRecord.classicAttemptId && !subtaskRecord.classicAttemptPhase && !subtaskRecord.launchReservation
+      && subtaskRecord.status === "pending" && isActiveMember
+      && identity.expectedSubtaskUpdatedAt !== undefined
+      && subtaskRecord.updatedAt === identity.expectedSubtaskUpdatedAt);
+    if (identity.attemptId && !unboundLaunchFailure) {
+      if (subtaskRecord.classicAttemptId !== identity.attemptId) return "replaced";
+      if (subtaskRecord.status === "completed" && runStatus === "end") return "replayed";
+      const blockedContinuation = identity.source === "continuation" && subtaskRecord.status === "blocked"
+        && isActiveMember;
+      const launchingAttempt = subtaskRecord.status === "pending" && subtaskRecord.classicAttemptPhase === "launching";
+      if (subtaskRecord.status !== "running" && !blockedContinuation && !launchingAttempt) return "unconfirmed";
+      if (!isActiveMember) return "replaced";
+    } else if (legacyContinuation) {
+      if (runStatus !== "end" || !isActiveMember
+        || (subtaskRecord.status !== "running" && subtaskRecord.status !== "blocked")
+        || !matchesLegacyClassicRun(task, subtaskRecord, identity)) return "replaced";
+    } else if (!identity.attemptId && identity.source === "preflight"
+      && !subtaskRecord.classicAttemptId && !subtaskRecord.classicAttemptPhase && !subtaskRecord.launchReservation
+      && (subtaskRecord.status === "pending" || (subtaskRecord.status === "running" && subtaskRecord.lastStartedAt === undefined))
+      && isActiveMember
+      && identity.expectedSubtaskUpdatedAt !== undefined
+      && subtaskRecord.updatedAt === identity.expectedSubtaskUpdatedAt) {
+      // A dispatched member may still be pending when route/configuration startup fails.
+    } else if (unboundLaunchFailure) {
+      // A CLI/session admission can fail after allocating a UUID but before its
+      // launching state reaches storage. Tie this failure to the dispatch snapshot.
+    } else {
+      return "replaced";
     }
-    return {
+    const interruptedResume = identity.source === "continuation" && task.status === "stopped"
+      && task.runtimeInterrupted === true && !task.userStopSource;
+    if ((!interruptedResume && task.status !== "running") || task.userStopSource || task.pendingClarification
+      || task.mainAiFailureLimitReached === true) return "unconfirmed";
+
+    const now = legacyContinuation
+      ? Math.max(Date.now(), task.updatedAt + 1, (subtaskRecord.updatedAt ?? 0) + 1)
+      : Date.now();
+    const nextStatus: LoopSubtaskRecord["status"] = runStatus === "end" ? "completed" : "blocked";
+    const markProgressWeightObserved = runStatus === "end" && subtaskRecord.progressWeightPercent !== undefined
+      && !subtaskRecord.progressCredited;
+    const subTasks = task.subTasks.map((item) => item.id !== subtaskId ? item : {
       ...item,
       status: nextStatus,
+      classicAttemptPhase: undefined,
+      ...(unboundLaunchFailure ? { classicAttemptId: identity.attemptId } : {}),
       ...(markProgressWeightObserved ? { progressCredited: true as const } : {}),
-      ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
+      progressReportedAt: nextClassicReportAt(task, now),
       executionFailure,
       summary: summary ?? (item.executionFailure ? undefined : item.summary),
       updatedAt: now,
-    };
-  });
-  const activeSubtaskIds = runStatus === "end"
-    ? getActiveLoopSubtaskIds(task).filter((id) => id !== subtaskId)
-    : getActiveLoopSubtaskIds(task);
-  const updated = updateLoopTaskRecord(taskId, {
-    subTasks,
-    activeSubtaskId: activeSubtaskIds[0] ?? null,
-    activeSubtaskIds,
-    updatedAt: now,
-  });
-  const committed = updated?.subTasks.some((item) => item.id === subtaskId && item.status === nextStatus) === true
-    && (runStatus !== "end" || (updated && !getActiveLoopSubtaskIds(updated).includes(subtaskId)));
-  if (committed || runStatus !== "end") {
-    appendLoopSubtaskCompletionAutoLog(task, subtaskRecord, runStatus, summary, assistantContent, executionFailure);
-    appendLoopMainSubChatSubtaskFinished(task, subtaskRecord, runStatus, executionFailure ? `CLI 执行错误：${executionFailure}` : assistantContent);
+    });
+    const activeSubtaskIds = runStatus === "end"
+      ? getActiveLoopSubtaskIds(task).filter((id) => id !== subtaskId)
+      : getActiveLoopSubtaskIds(task);
+    let updated: LoopTaskRecord | null = null;
+    try {
+      updated = updateLoopTaskRecord(taskId, {
+        subTasks, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds, updatedAt: now,
+      }, { expectedOrdinaryRun: {
+        taskStoreFile: task.taskStoreFile, updatedAt: task.updatedAt,
+        ...(interruptedResume ? { retainedStatus: "stopped" as const } : {}),
+      } });
+    } catch (error) {
+      if (error instanceof OrdinaryUpdateIdentityLockBusy) return "unconfirmed";
+      if (!(error instanceof OrdinaryUpdateVersionChanged)) throw error;
+    }
+    const savedSubtask = updated?.subTasks.find((item) => item.id === subtaskId);
+    const committed = savedSubtask?.status === nextStatus && savedSubtask.classicAttemptId === identity.attemptId
+      && (!legacyContinuation || (savedSubtask.updatedAt === now && hasLegacyClassicIdentity(savedSubtask)))
+      && (runStatus !== "end" || !getActiveLoopSubtaskIds(updated!).includes(subtaskId));
+    if (committed && updated && savedSubtask) {
+      onCommitted?.(savedSubtask);
+      appendLoopSubtaskCompletionAutoLog(task, subtaskRecord, runStatus, summary, assistantContent, executionFailure);
+      appendLoopMainSubChatSubtaskFinished(task, subtaskRecord, runStatus,
+        executionFailure ? `CLI 执行错误：${executionFailure}` : assistantContent);
+      if (runStatus === "end") refreshOpenLoopGroupChatPanelForTask(taskId);
+      return "committed";
+    }
+    const latest = readLoopTaskRecord(taskId);
+    const latestSubtask = latest?.subTasks.find((item) => item.id === subtaskId);
+    if (identity.attemptId && latestSubtask?.classicAttemptId !== identity.attemptId) return "replaced";
+    if (identity.attemptId && latestSubtask?.status === "completed" && runStatus === "end") return "replayed";
+    if (retry === 1 || !latest || latest.status !== task.status || latest.taskStoreFile !== task.taskStoreFile) return "unconfirmed";
   }
-  if (committed && task.schedulingMode !== "event_driven" && runStatus === "end") refreshOpenLoopGroupChatPanelForTask(taskId);
-  return committed ? "committed" : "unconfirmed";
+  return "unconfirmed";
 }
 
-async function finalizeLoopSubtaskRun(options: LoopSubtaskCompletionOptions): Promise<void> {
-  await finalizeLoopSubtaskRunWithDeps(options, {
-    markSubtaskRunFinished: markLoopSubtaskRunFinished,
+async function finalizeLoopSubtaskRun(options: LoopSubtaskCompletionOptions, completion?: {
+  onCommitted: (member: LoopSubtaskRecord) => void;
+  isCurrent: () => boolean;
+}): Promise<LoopSubtaskReportResult> {
+  return finalizeLoopSubtaskRunWithDeps(options, {
+    markSubtaskRunFinished: (taskId, subtaskId, status, content, failure, identity) =>
+      markLoopSubtaskRunFinished(taskId, subtaskId, status, content, failure, identity, completion?.onCommitted),
     closeSubtaskTab: closeConversationTabAndRefreshPanel,
     prepareSubtaskTabClose: deps.prepareSubtaskTabClose,
+    isCompletionCurrent: completion?.isCurrent,
     logSubtaskTabAutoClosed: (event) => { void logInfo("loop-subtask-tab-auto-closed", event); },
   });
 }
@@ -1149,76 +1246,110 @@ async function maybeWakeLoopMainAfterSubtaskContinuation(
     return;
   }
 
-  const loopPlusTask = readLoopTaskRecord(context.taskId);
-  if (shouldDelegateSubtaskContinuationToLoopPlus(loopPlusTask)) {
+  const task = readLoopTaskRecord(context.taskId);
+  if (shouldDelegateSubtaskContinuationToLoopPlus(task)) {
     await deps.handleLoopPlusSubtaskContinuation?.(context, options.tabId);
     return;
   }
-  if (wakingLoopMainTasks.has(context.taskId) && loopPlusTask
-    && !getActiveLoopSubtaskIds(loopPlusTask).includes(context.subtaskId)
-    && loopPlusTask.subTasks.some((item) => item.id === context.subtaskId && item.status === "completed")) {
-    return;
-  }
+  if (!task || !canSettleClassicContinuation(task) || latestRun.loopAttemptId !== context.attemptId) return;
+  const member = task.subTasks.find(item => item.id === context.subtaskId);
+  if (!member || (wakingLoopMainTasks.has(context.taskId) && member.status === "completed")) return;
 
-  const subtaskTarget = resolvePromptRunTarget(options.tabId);
-  const summary = subtaskTarget
-    ? getLastLoopAssistantContent(subtaskTarget, context.taskId, context.round, "subtask")
-    : null;
-  await finalizeLoopSubtaskRun({
-    taskId: context.taskId,
-    round: context.round,
-    subtaskId: context.subtaskId,
-    attemptId: context.attemptId,
-    runStatus: "end",
-    assistantContent: summary,
-    tabId: subtaskTarget?.tabId ?? null,
-  });
-
-  let latestTask = readLoopTaskRecord(context.taskId);
-  if (latestTask?.status === "stopped" && latestTask.runtimeInterrupted === true
-    && getActiveLoopSubtaskIds(latestTask).length === 0) {
-    latestTask = updateLoopTaskRecord(latestTask.id, { status: "running", runtimeInterrupted: undefined });
-  }
-  if (!latestTask || latestTask.status !== "running"
-    || isLoopTaskBlockedByMainAiFailureLimit(latestTask)
-    || !latestTask.subTasks.some(item => item.id === context.subtaskId && item.status === "completed")
-    || getActiveLoopSubtaskIds(latestTask).includes(context.subtaskId)) return;
-
-  if (deps.resumeWaitingClassicBatch?.(latestTask.id, context.subtaskId)) return;
-  if (latestTask.pendingClarification || !shouldWakeLoopMainAfterSubtaskCompletion(latestTask)) return;
-
-  const mainTarget = resolveLoopMainPromptTarget(latestTask);
-  if (!mainTarget || isTabRunActive(mainTarget.tabId) || wakingLoopMainTasks.has(latestTask.id)) {
-    return;
-  }
-
-  wakingLoopMainTasks.add(latestTask.id);
+  const legacyContinuation = context.attemptId === undefined
+    ? { tabId: options.tabId, runId: latestRun.id }
+    : undefined;
+  if (legacyContinuation && (!hasLegacyClassicIdentity(member) || !getActiveLoopSubtaskIds(task).includes(member.id))) return;
+  const settlementKey = JSON.stringify([context.taskId, context.subtaskId, context.round, context.attemptId, legacyContinuation?.runId]);
+  if (settlingClassicContinuations.has(settlementKey)) return;
+  settlingClassicContinuations.add(settlementKey);
   try {
-    const resumedSubtask = latestTask.subTasks.find((item) => item.id === context.subtaskId);
-    appendSystemMessageForLoop(
-      mainTarget,
-      buildLoopMainResumeText(latestTask.id, resolveLoopResumeRound(latestTask), resumedSubtask ? [resumedSubtask] : [])
-    );
-
-    const resumePrompt = t("run.hiddenContinuePrompt");
-    await runLoopPrompt({
-      displayPrompt: resumePrompt,
-      modelPrompt: resumePrompt,
-      contextTags: [],
-      model: options.model,
-      loopMainModel: options.loopMainModel,
-      loopSubtaskModel: options.loopSubtaskModel,
-      ...(options.loopSubtaskCli ? { loopSubtaskCli: options.loopSubtaskCli } : {}),
-      ...(options.loopSubtaskConfigId ? { loopSubtaskConfigId: options.loopSubtaskConfigId } : {}),
-      loopMainThinkingMode: options.loopMainThinkingMode,
-      loopSubtaskThinkingMode: options.loopSubtaskThinkingMode,
+    const subtaskTarget = resolvePromptRunTarget(options.tabId);
+    const summary = subtaskTarget
+      ? getLastLoopAssistantContent(subtaskTarget, context.taskId, context.round, "subtask")
+      : null;
+    let saved: { updatedAt: number | undefined } | undefined;
+    const currentCompletion = (candidate: LoopTaskRecord | null): candidate is LoopTaskRecord => {
+      if (!candidate || !saved || candidate.taskStoreFile !== task.taskStoreFile
+        || !canSettleClassicContinuation(candidate) || getActiveLoopSubtaskIds(candidate).includes(context.subtaskId)) return false;
+      const completed = candidate.subTasks.find(item => item.id === context.subtaskId);
+      return completed?.status === "completed" && completed.classicAttemptId === context.attemptId
+        && (!legacyContinuation || (candidate.currentRound === context.round && hasLegacyClassicIdentity(completed)
+          && completed.updatedAt === saved.updatedAt));
+    };
+    await finalizeLoopSubtaskRun({
+      taskId: context.taskId,
+      round: context.round,
+      subtaskId: context.subtaskId,
+      attemptId: context.attemptId,
+      source: "continuation",
+      runStatus: "end",
+      assistantContent: summary,
+      tabId: subtaskTarget?.tabId ?? null,
+      legacyContinuation,
+      expectedSubtaskUpdatedAt: legacyContinuation ? member.updatedAt : undefined,
     }, {
-      targetTabId: mainTarget.tabId,
-      resumeTaskId: latestTask.id,
-      resumeRequested: true,
+      onCommitted: completed => { saved = { updatedAt: completed.updatedAt }; },
+      isCurrent: () => currentCompletion(readLoopTaskRecord(context.taskId)),
     });
+
+    let latestTask = readLoopTaskRecord(context.taskId);
+    if (!currentCompletion(latestTask)) return;
+    const legacyCompletion = legacyContinuation && saved?.updatedAt !== undefined
+      ? { round: context.round, updatedAt: saved.updatedAt } : undefined;
+    const resumeWaitingBatch = (): boolean => context.attemptId === undefined
+      ? Boolean(legacyCompletion && deps.resumeWaitingClassicBatch?.(context.taskId, context.subtaskId, undefined, legacyCompletion))
+      : Boolean(deps.resumeWaitingClassicBatch?.(context.taskId, context.subtaskId, context.attemptId));
+    if (resumeWaitingBatch()) return;
+    latestTask = readLoopTaskRecord(context.taskId);
+    if (!currentCompletion(latestTask) || getActiveLoopSubtaskIds(latestTask).length !== 0) return;
+    if (latestTask.status === "stopped" && latestTask.runtimeInterrupted === true) {
+      // The store's retained-status condition preserves stopped during member commits.
+      // Use the existing classic parent transition after rechecking the whole batch.
+      try {
+        latestTask = updateLoopTaskRecord(latestTask.id, { status: "running", runtimeInterrupted: undefined },
+          { throwOnIdentityLock: true });
+      } catch (error) {
+        if (error instanceof OrdinaryUpdateIdentityLockBusy || error instanceof OrdinaryUpdateVersionChanged) return;
+        throw error;
+      }
+    }
+    if (!currentCompletion(latestTask) || !shouldWakeLoopMainAfterSubtaskCompletion(latestTask)) return;
+
+    const mainTarget = resolveLoopMainPromptTarget(latestTask);
+    if (!mainTarget || isTabRunActive(mainTarget.tabId) || wakingLoopMainTasks.has(latestTask.id)) {
+      return;
+    }
+
+    wakingLoopMainTasks.add(latestTask.id);
+    try {
+      const resumedSubtask = latestTask.subTasks.find((item) => item.id === context.subtaskId);
+      appendSystemMessageForLoop(
+        mainTarget,
+        buildLoopMainResumeText(latestTask.id, resolveLoopResumeRound(latestTask), resumedSubtask ? [resumedSubtask] : [])
+      );
+
+      const resumePrompt = t("run.hiddenContinuePrompt");
+      await runLoopPrompt({
+        displayPrompt: resumePrompt,
+        modelPrompt: resumePrompt,
+        contextTags: [],
+        model: options.model,
+        loopMainModel: options.loopMainModel,
+        loopSubtaskModel: options.loopSubtaskModel,
+        ...(options.loopSubtaskCli ? { loopSubtaskCli: options.loopSubtaskCli } : {}),
+        ...(options.loopSubtaskConfigId ? { loopSubtaskConfigId: options.loopSubtaskConfigId } : {}),
+        loopMainThinkingMode: options.loopMainThinkingMode,
+        loopSubtaskThinkingMode: options.loopSubtaskThinkingMode,
+      }, {
+        targetTabId: mainTarget.tabId,
+        resumeTaskId: latestTask.id,
+        resumeRequested: true,
+      });
+    } finally {
+      wakingLoopMainTasks.delete(latestTask.id);
+    }
   } finally {
-    wakingLoopMainTasks.delete(latestTask.id);
+    settlingClassicContinuations.delete(settlementKey);
   }
 }
 

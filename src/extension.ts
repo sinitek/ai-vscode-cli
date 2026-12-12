@@ -1619,11 +1619,9 @@ function cancelHumanInteractionForTab(tabId: string, statusText?: string): void 
 }
 
 const promptRunRuntimeHost = createPromptRunRuntimeHost({
-  resumeWaitingClassicBatch: (taskId, subtaskId) => {
+  resumeWaitingClassicBatch: (taskId, subtaskId, attemptId, legacyCompletion) => {
     const host = requireLoopOrchestrationHost();
-    if (!loopOrchestrationOwnership.getCount(taskId)) return false;
-    host.notifyClassicSubtaskSettled(taskId, subtaskId, "end");
-    return true;
+    return host.notifyClassicSubtaskSettled(taskId, subtaskId, "end", attemptId, false, legacyCompletion);
   },
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   isSharedLoopMainSessionBusy: (tabId, otherTaskId) => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)

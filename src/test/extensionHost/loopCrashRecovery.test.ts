@@ -90,6 +90,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
   const taskStore: TaskStore = { runs: [] };
   const reports: string[] = [];
   const wakeups: string[] = [];
+  const closedTabs: string[] = [];
   let releaseWake: (() => void) | undefined;
   const wakeGate = new Promise<void>((resolve) => { releaseWake = resolve; });
   let reconcileOnClose = false;
@@ -109,19 +110,162 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     resolveConversationTabLoopContext: (tab) => ({ taskRole: tab.id === "main" ? "main" : "subtask", loopTaskId: id }),
     resolveLoopTaskSessionId: (target) => target.sessionId, isLoopTaskBlockedByMainAiFailureLimit: () => false,
     appendLoopMainSubChatSubtaskFinished: (_task, child) => { reports.push(child.id); },
-    closeConversationTabAndRefreshPanel: async () => { if (reconcileOnClose) host.markLoopTaskStoppedAfterRuntimeEnded(store.readLoopTaskRecord(id)); },
+    closeConversationTabAndRefreshPanel: async (tabId) => {
+      closedTabs.push(tabId);
+      if (reconcileOnClose) host.markLoopTaskStoppedAfterRuntimeEnded(store.readLoopTaskRecord(id));
+    },
   });
   host = createHost();
   return {
-    id, task, reports, wakeups, createHost, read: () => store.readLoopTaskRecord(id)!, host,
+    id, task, reports, wakeups, closedTabs, messages, createHost, read: () => store.readLoopTaskRecord(id)!, host,
     reconcileOnClose: () => { reconcileOnClose = true; }, releaseWake: () => releaseWake!(),
-    finish: (child: string, runtime = host) => {
-      taskStore.runs.push({ id: `${child}-run`, cli: "codex", sessionId: child, prompt: "继续", startedAt: 10, endedAt: 20,
-        durationMs: 10, status: "end", taskRole: "subtask", loopTaskId: id, loopRound: 1, loopSubtaskId: child });
-      return runtime.maybeWakeLoopMainAfterSubtaskContinuation({ taskId: id, round: 1, subtaskId: child }, { tabId: child, previousRunEndedAt: 0 });
+    finish: (child: string, runtime = host, run?: { round: number; attemptId?: string; startedAt: number; endedAt: number }) => {
+      const { round, attemptId, startedAt, endedAt } = run ?? { round: 1, startedAt: 10, endedAt: 20 };
+      taskStore.runs.push({
+        id: `${child}-${endedAt}-run`, cli: "codex", sessionId: child, prompt: "继续", startedAt, endedAt,
+        durationMs: endedAt - startedAt, status: "end", taskRole: "subtask", loopTaskId: id, loopRound: round,
+        loopSubtaskId: child, ...(attemptId ? { loopAttemptId: attemptId } : {}),
+      });
+      return runtime.maybeWakeLoopMainAfterSubtaskContinuation({ taskId: id, round, subtaskId: child, attemptId },
+        { tabId: child, previousRunEndedAt: 0 });
     },
   };
 }
+
+for (const attemptId of ["alpha-previous", undefined]) {
+  test(`classic ${attemptId ? "replaced" : "unidentified"} completion leaves the current attempt open`, async (t) => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const env = harness();
+    const round = 2;
+    const previous = { round, attemptId, startedAt: now + 10, endedAt: now + 20 };
+    now += 40;
+    assert.ok(store.updateLoopTaskRecord(env.id, {
+      currentRound: 4, activeSubtaskId: "alpha", activeSubtaskIds: ["alpha"],
+      subTasks: env.read().subTasks.map(child => child.id === "alpha"
+        ? { ...child, classicAttemptId: "alpha-current", classicAttemptPhase: "running",
+          lastStartedAt: now - 10, updatedAt: now - 10, progressWeightPercent: 30 }
+        : { ...child, status: "completed", summary: "同级成员已交付" }),
+    }));
+    // The old handler retained the same tab ID after the session started its replacement.
+    env.messages.set("alpha", [
+      { id: "previous-reply", role: "assistant", content: "上一执行的结果", taskRole: "subtask",
+        loopTaskId: env.id, loopSubtaskId: "alpha", loopRound: round, loopAttemptId: attemptId },
+      { id: "current-prompt", role: "user", content: "新执行", taskRole: "subtask",
+        loopTaskId: env.id, loopSubtaskId: "alpha", loopRound: round, loopAttemptId: "alpha-current" },
+    ]);
+    const before = env.read();
+    env.releaseWake();
+    await env.host.finalizeLoopSubtaskRun({
+      taskId: env.id, subtaskId: "alpha", round, attemptId, tabId: "alpha",
+      runStatus: "end", assistantContent: "上一执行的结果",
+    });
+    const afterAutomatic = env.read().subTasks[0].status;
+    await env.finish("alpha", env.createHost(), previous);
+    const after = env.read();
+    assert.deepEqual({
+      afterAutomatic, alpha: after.subTasks[0], activeSubtaskId: after.activeSubtaskId,
+      activeSubtaskIds: after.activeSubtaskIds, reports: env.reports, closedTabs: env.closedTabs, wakeups: env.wakeups,
+    }, {
+      afterAutomatic: "running", alpha: before.subTasks[0], activeSubtaskId: "alpha",
+      activeSubtaskIds: ["alpha"], reports: [], closedTabs: [], wakeups: [],
+    });
+  });
+}
+
+test("classic completion credits the matching attempt once and still accepts a later dispatch of the same member", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const env = harness();
+  const first = {
+    taskId: env.id, subtaskId: "alpha", round: 2, attemptId: "alpha-first", tabId: null,
+    runStatus: "end" as const, assistantContent: "首次交付",
+  };
+  now += 40;
+  assert.ok(store.updateLoopTaskRecord(env.id, {
+    currentRound: 5, loopProgressReportAt: now - 30, loopProgressPercent: 40,
+    subTasks: env.read().subTasks.map(child => ({
+      ...child, classicAttemptId: child.id === "alpha" ? first.attemptId : "beta-first",
+      classicAttemptPhase: "finishing",
+      lastStartedAt: now - 20, updatedAt: now - 20, progressWeightPercent: child.id === "alpha" ? 30 : 20,
+    })),
+  }));
+  store.appendLoopRound(env.id, {
+    round: first.round, role: "subtask", subtaskId: "alpha", status: "end",
+    startedAt: now - 20, endedAt: now - 10, summary: first.assistantContent,
+  });
+  // Beta has its own terminal run on disk and is still active until its callback settles.
+  store.appendLoopRound(env.id, {
+    round: 3, role: "subtask", subtaskId: "beta", status: "end",
+    startedAt: now - 20, endedAt: now - 5, summary: "同级成员的执行结果",
+  });
+
+  const before = env.read();
+  await env.host.finalizeLoopSubtaskRun(first);
+  const committed = env.read();
+  const [alpha, beta] = committed.subTasks;
+  assert.equal(alpha.status, "completed");
+  assert.equal(alpha.summary, first.assistantContent);
+  assert.equal(alpha.progressCredited, true);
+  assert.equal(alpha.progressWeightPercent, 30);
+  const firstReportAt = alpha.progressReportedAt;
+  assert.ok(firstReportAt !== undefined && firstReportAt > now - 5);
+  assert.deepEqual(beta, before.subTasks[1]);
+  assert.deepEqual(committed.rounds, before.rounds);
+  assert.equal(committed.activeSubtaskId, "beta");
+  assert.deepEqual(committed.activeSubtaskIds, ["beta"]);
+  assert.deepEqual(env.reports, ["alpha"]);
+
+  // The main task has consumed the report. A replay must not make it unread again.
+  assert.ok(store.updateLoopTaskRecord(env.id, { loopProgressReportAt: firstReportAt }));
+  now += 1_000;
+  await env.createHost().finalizeLoopSubtaskRun(first);
+  const replayed = env.read();
+  const afterReplay = {
+    memberReportAt: replayed.subTasks[0].progressReportedAt,
+    consumedReportAt: replayed.loopProgressReportAt, progressPercent: replayed.loopProgressPercent,
+    credit: replayed.subTasks[0].progressCredited, weight: replayed.subTasks[0].progressWeightPercent,
+    summary: replayed.subTasks[0].summary, sibling: replayed.subTasks[1], rounds: replayed.rounds,
+    activeSubtaskId: replayed.activeSubtaskId, activeSubtaskIds: replayed.activeSubtaskIds,
+    reports: [...env.reports],
+  };
+
+  const next = { ...first, round: 4, attemptId: "alpha-next", assistantContent: "新一轮交付" };
+  now += 40;
+  assert.ok(store.updateLoopTaskRecord(env.id, {
+    activeSubtaskIds: ["beta", "alpha"],
+    subTasks: replayed.subTasks.map(child => child.id === "alpha"
+      ? { ...child, status: "running", classicAttemptId: next.attemptId, classicAttemptPhase: "finishing",
+        lastStartedAt: now - 20, updatedAt: now - 20, progressReportedAt: undefined, summary: undefined }
+      : child),
+  }));
+  store.appendLoopRound(env.id, {
+    round: next.round, role: "subtask", subtaskId: "alpha", status: "end",
+    startedAt: now - 20, endedAt: now - 10, summary: next.assistantContent,
+  });
+  const reportCount = env.reports.length;
+  const roundsBeforeRedispatchCompletion = env.read().rounds;
+  await env.host.finalizeLoopSubtaskRun(next);
+  const redispatched = env.read();
+  const nextAlpha = redispatched.subTasks[0];
+  assert.equal(nextAlpha.status, "completed");
+  assert.equal(nextAlpha.summary, next.assistantContent);
+  assert.equal(nextAlpha.progressCredited, true);
+  assert.equal(nextAlpha.progressWeightPercent, 30);
+  assert.ok((nextAlpha.progressReportedAt ?? 0) > firstReportAt);
+  assert.deepEqual(redispatched.subTasks[1], beta);
+  assert.deepEqual(redispatched.rounds, roundsBeforeRedispatchCompletion);
+  assert.equal(redispatched.activeSubtaskId, "beta");
+  assert.deepEqual(redispatched.activeSubtaskIds, ["beta"]);
+  assert.deepEqual(env.reports.slice(reportCount), ["alpha"]);
+  assert.equal(redispatched.currentRound, 5);
+
+  assert.deepEqual(afterReplay, {
+    memberReportAt: firstReportAt, consumedReportAt: firstReportAt, progressPercent: 40,
+    credit: true, weight: 30, summary: first.assistantContent, sibling: beta, rounds: before.rounds,
+    activeSubtaskId: "beta", activeSubtaskIds: ["beta"], reports: ["alpha"],
+  });
+});
 
 test("disk recovery preserves classic child links and wakes the parent after both manual continuations", async () => {
   const env = harness();
@@ -129,19 +273,25 @@ test("disk recovery preserves classic child links and wakes the parent after bot
   assert.equal(env.read().runtimeInterrupted, true);
   assert.deepEqual(env.read().activeSubtaskIds, ["alpha", "beta"]);
   assert.deepEqual(env.read().subTasks.map((child) => child.status), ["blocked", "blocked"]);
+  assert.ok(env.read().subTasks.every(child => child.classicAttemptId === undefined));
   assert.match(env.read().subTasks[0]?.summary ?? "", /扩展宿主失去此子任务的执行状态/);
   const restored = env.createHost();
   await env.finish("alpha", restored);
   const alphaReport = env.read().subTasks.find(item => item.id === "alpha")?.progressReportedAt;
   assert.ok(alphaReport, "manual completion commits its report before the parent resumes");
   assert.equal(env.read().status, "stopped");
+  assert.equal(env.read().runtimeInterrupted, true);
+  assert.deepEqual(env.read().subTasks.map(child => child.status), ["completed", "blocked"]);
   assert.deepEqual(env.read().activeSubtaskIds, ["beta"]);
+  assert.deepEqual(env.reports, ["alpha"]);
   assert.equal(env.wakeups.length, 0);
   const finished = env.finish("beta", restored);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(env.wakeups, [env.id]);
   assert.equal(env.read().status, "running");
   assert.equal(env.read().runtimeInterrupted, undefined);
+  assert.deepEqual(env.read().activeSubtaskIds, []);
+  assert.deepEqual(env.read().subTasks.map(child => child.status), ["completed", "completed"]);
   assert.deepEqual(env.reports, ["alpha", "beta"]);
   assert.ok((env.read().subTasks.find(item => item.id === "beta")?.progressReportedAt ?? 0) > alphaReport);
   env.releaseWake();
@@ -232,6 +382,8 @@ test("a manual child completion does not revive an explicitly stopped classic pa
   assert.equal(env.read().userStopSource, "group-chat");
   await env.finish("alpha");
   assert.equal(env.read().status, "stopped");
+  assert.equal(env.read().runtimeInterrupted, undefined);
+  assert.equal(env.read().userStopSource, "group-chat");
   assert.equal(env.wakeups.length, 0);
 });
 

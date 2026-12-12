@@ -5206,7 +5206,60 @@ test("ignores duplicate and stale attempt callbacks", async () => {
   await flush();
   const second = env.attempts[1];
   assert.notEqual(second.request.attemptId, first.request.attemptId);
+  second.resolve({ outcome: "stopped", detail: "等待无身份迟到通知" });
+  await flush();
   const runningBefore = snapshotOf(env.tasks.get(run.taskId ?? "")).running.map((item) => item.attemptId);
+  assert.deepEqual(runningBefore, [second.request.attemptId]);
+  const beforeMissingIdentity = snapshotOf(env.tasks.get(run.taskId ?? ""));
+  const reviewCountBeforeMissingIdentity = env.mains.filter((item) => item.request.kind === "review").length;
+  const cold = env.reloadHost();
+  assert.equal(cold.notifySubtaskContinuation(run.taskId ?? "", "alpha", "completed", "冷恢复的旧无身份通知", {
+    target: env.target,
+    input: { displayPrompt: "continue" },
+  }), false);
+  assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).seq, beforeMissingIdentity.seq);
+  assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).running.map((item) => item.attemptId), runningBefore);
+  assert.equal(env.reports.length, 1);
+  assert.equal(cold.hasController(run.taskId ?? ""), false);
+  let closedAfterMissingIdentity = false;
+  assert.equal(env.host.notifySubtaskContinuation(run.taskId ?? "", "alpha", "completed", "旧的无身份通知",
+    undefined, async () => { closedAfterMissingIdentity = true; }), false);
+  const afterMissingIdentity = snapshotOf(env.tasks.get(run.taskId ?? ""));
+  assert.equal(afterMissingIdentity.seq, beforeMissingIdentity.seq);
+  assert.deepEqual(afterMissingIdentity.reviewQueue, beforeMissingIdentity.reviewQueue);
+  assert.deepEqual(afterMissingIdentity.currentReview, beforeMissingIdentity.currentReview);
+  assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).running.map((item) => item.attemptId), runningBefore);
+  assert.equal(env.reports.length, 1);
+  assert.equal(env.closeTabAttemptIds.length, 0);
+  assert.equal(closedAfterMissingIdentity, false);
+  assert.equal(env.mains.filter((item) => item.request.kind === "review").length, reviewCountBeforeMissingIdentity);
+  let closedAfterMatchingIdentity = false;
+  assert.equal(env.host.notifySubtaskContinuation(run.taskId ?? "", "alpha", "completed", "当前 attempt 的有效续接",
+    undefined, async () => { closedAfterMatchingIdentity = true; }, second.request.attemptId), true);
+  await flush();
+  assert.equal(closedAfterMatchingIdentity, true);
+  assert.equal(env.reports.length, 2);
+  const afterMatchingIdentity = snapshotOf(env.tasks.get(run.taskId ?? ""));
+  assert.ok([afterMatchingIdentity.currentReview, ...afterMatchingIdentity.reviewQueue]
+    .some(item => item?.attemptId === second.request.attemptId));
+  const duplicateBefore = {
+    seq: afterMatchingIdentity.seq,
+    currentReview: afterMatchingIdentity.currentReview,
+    reviewQueue: afterMatchingIdentity.reviewQueue,
+    reports: env.reports.length,
+    mainCalls: env.mains.length,
+  };
+  let closedAfterDuplicate = false;
+  assert.equal(env.host.notifySubtaskContinuation(run.taskId ?? "", "alpha", "completed", "重复续接",
+    undefined, async () => { closedAfterDuplicate = true; }, second.request.attemptId), false);
+  await flush();
+  const duplicateAfter = snapshotOf(env.tasks.get(run.taskId ?? ""));
+  assert.equal(duplicateAfter.seq, duplicateBefore.seq);
+  assert.deepEqual(duplicateAfter.currentReview, duplicateBefore.currentReview);
+  assert.deepEqual(duplicateAfter.reviewQueue, duplicateBefore.reviewQueue);
+  assert.equal(env.reports.length, duplicateBefore.reports);
+  assert.equal(env.mains.length, duplicateBefore.mainCalls);
+  assert.equal(closedAfterDuplicate, false);
   env.host.reportAttempt(run.taskId ?? "", {
     subtaskId: "alpha",
     attemptId: first.request.attemptId,
@@ -5214,7 +5267,8 @@ test("ignores duplicate and stale attempt callbacks", async () => {
     detail: "stale",
   });
   await flush();
-  assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).running.map((item) => item.attemptId), runningBefore);
+  assert.deepEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).running, []);
+  assert.equal(env.reports.length, 2);
 });
 
 test("stops the parent gate before cancelling attempts and resumes the originals", async () => {
@@ -6779,7 +6833,11 @@ test("pauses recoverably when persisting a finish fails and keeps the completion
   assert.equal(snapshotOf(task).running.length, 0);
   assert.equal(snapshotOf(task).currentReview?.subtaskId, "alpha");
   assert.equal(snapshotOf(task).currentReview?.detail, "alpha done");
+  const retainedEventId = buildLoopPlusFinishEventId("alpha", env.attempts[0].request.attemptId);
+  assert.deepEqual([snapshotOf(task).currentReview, ...snapshotOf(task).reviewQueue]
+    .filter((item) => item?.eventId === retainedEventId).map((item) => item?.eventId), [retainedEventId]);
   assert.equal(env.mainCalls(), 1);
+  assert.equal(env.closeTabAttemptIds.length, 0, "a failed finish commit retains the subtask tab");
   assert.equal(env.messages.filter((item) => item === "loop-plus-persist-failed").length, 1);
   assert.equal(env.messages.filter((item) => item === "loop-plus-completed").length, 0);
   assert.equal(await isSettled(run.done), true);
@@ -6797,6 +6855,11 @@ test("pauses recoverably when persisting a finish fails and keeps the completion
   });
   await flush();
   assert.equal(env.reports.length, 1);
+  assert.deepEqual([snapshotOf(env.tasks.get(run.taskId ?? "")).currentReview,
+    ...snapshotOf(env.tasks.get(run.taskId ?? "")).reviewQueue]
+    .filter((item) => item?.eventId === retainedEventId).map((item) => item?.eventId), [retainedEventId]);
+  assert.equal(env.attempts.length, 1, "replaying a completed report does not relaunch the attempt");
+  assert.equal(env.closeTabAttemptIds.length, 0);
   assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).currentReview?.detail, "alpha done");
   assert.equal(env.mainCalls(), 1);
   const continued = env.host.tryRun({ displayPrompt: "continue" }, env.target, {
@@ -6808,6 +6871,11 @@ test("pauses recoverably when persisting a finish fails and keeps the completion
   assert.equal(env.tasks.get(run.taskId ?? "")?.loopPlusInterruption, undefined);
   assert.equal(env.mains[1]?.request.kind, "review");
   assert.equal(env.mains[1]?.request.reviewEventId, buildLoopPlusFinishEventId("alpha", env.attempts[0].request.attemptId));
+  assert.deepEqual([snapshotOf(env.tasks.get(run.taskId ?? "")).currentReview,
+    ...snapshotOf(env.tasks.get(run.taskId ?? "")).reviewQueue]
+    .filter((item) => item?.eventId === retainedEventId).map((item) => item?.eventId), [retainedEventId]);
+  assert.equal(env.reports.length, 1);
+  assert.equal(env.closeTabAttemptIds.length, 0);
   assert.equal(env.attempts.length, 1);
   assert.equal(await isSettled(continued.done), false);
   assert.equal(env.tasks.get(run.taskId ?? "")?.mainAiFailureCount ?? 0, 0);

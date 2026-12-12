@@ -5,13 +5,22 @@ import { loopSubtaskAutoCompactions } from "./loopSubtaskAutoCompact";
 import { logError } from "./logger";
 
 export type LoopSubtaskCompletionOptions = LoopSubtaskConversationContext & {
+  source?: LoopSubtaskReportIdentity["source"];
+  expectedSubtaskUpdatedAt?: number;
+  legacyContinuation?: LoopSubtaskReportIdentity["legacyContinuation"];
   runStatus: TaskRunStatus;
   assistantContent: string | null;
   failureDetail?: string;
   tabId: string | null;
 };
 
-export type LoopSubtaskReportResult = "committed" | "missing" | "skipped" | "unconfirmed";
+export type LoopSubtaskReportResult = "committed" | "replayed" | "missing" | "skipped" | "replaced" | "unconfirmed";
+
+export type LoopSubtaskReportIdentity = LoopSubtaskConversationContext & {
+  source: "automatic" | "continuation" | "recovery" | "preflight";
+  expectedSubtaskUpdatedAt?: number;
+  legacyContinuation?: { tabId: string; runId: string };
+};
 
 export type LoopSubtaskTabCloseOptions = { completed?: boolean; expected?: LoopSubtaskConversationContext };
 
@@ -26,9 +35,11 @@ export type LoopSubtaskCompletionDeps = {
     runStatus: TaskRunStatus,
     assistantContent: string | null,
     failureDetail?: string,
+    identity?: LoopSubtaskReportIdentity,
   ) => LoopSubtaskReportResult;
   closeSubtaskTab: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
+  isCompletionCurrent?: () => boolean;
   logSubtaskTabAutoClosed: (event: LoopSubtaskTabAutoClosedEvent) => void;
 };
 
@@ -50,7 +61,7 @@ export function shouldWakeLoopMainAfterSubtaskCompletion(
 export async function finalizeLoopSubtaskRun(
   options: LoopSubtaskCompletionOptions,
   deps: LoopSubtaskCompletionDeps,
-): Promise<void> {
+): Promise<LoopSubtaskReportResult> {
   const {
     taskId,
     round,
@@ -72,6 +83,7 @@ export async function finalizeLoopSubtaskRun(
   const closeCompletedTab = async (): Promise<void> => {
     if (!tabId || !closeTab) return;
     try {
+      if (deps.isCompletionCurrent?.() === false) return;
       await closeTab();
       deps.logSubtaskTabAutoClosed({ taskId, round, subtaskId, attemptId, tabId });
     } catch (error) {
@@ -79,12 +91,23 @@ export async function finalizeLoopSubtaskRun(
         error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     }
   };
-  let reported = false;
+  let shouldCleanUp = false;
+  let reportResult: LoopSubtaskReportResult = "unconfirmed";
   let cleanup: Promise<void> | undefined;
+  let finishTabCleanup: () => void = () => undefined;
+  const tabCleanup = options.source === "continuation" && closeTab
+    ? new Promise<void>(resolve => { finishTabCleanup = resolve; })
+    : undefined;
   try {
-    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail);
-    reported = runStatus === "end" && report === "committed";
-    if (runStatus === "end" && !reported) {
+    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail, {
+      taskId, round, subtaskId, attemptId, source: options.source ?? "automatic",
+      ...(options.expectedSubtaskUpdatedAt !== undefined ? { expectedSubtaskUpdatedAt: options.expectedSubtaskUpdatedAt } : {}),
+      ...(options.legacyContinuation ? { legacyContinuation: options.legacyContinuation } : {}),
+    });
+    reportResult = report;
+    shouldCleanUp = runStatus === "end"
+      && (report === "committed" || (report === "replayed" && options.source !== "continuation"));
+    if (runStatus === "end" && report !== "committed" && report !== "replayed") {
       void logError("loop-subtask-completion-unconfirmed", {
         taskId,
         round,
@@ -94,14 +117,19 @@ export async function finalizeLoopSubtaskRun(
       }).catch(() => undefined);
     }
   } finally {
-    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);
+    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, shouldCleanUp,
+      shouldCleanUp ? () => closeCompletedTab().finally(finishTabCleanup) : undefined, attemptId);
   }
 
   if (runStatus !== "end" || !tabId) {
-    return;
+    return reportResult;
   }
 
-  if (reported && !cleanup) await closeCompletedTab();
+  if (shouldCleanUp) {
+    if (!cleanup) await closeCompletedTab();
+    else if (tabCleanup) await tabCleanup;
+  }
+  return reportResult;
 }
 
 export function shouldDelegateSubtaskContinuationToLoopPlus(

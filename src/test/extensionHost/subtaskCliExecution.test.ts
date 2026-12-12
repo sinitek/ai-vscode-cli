@@ -491,7 +491,7 @@ test(`classic Loop ${focusScenario} focus while ${reuseSession ? "restoring a co
     getLoopRoundRunStatus: () => "end",
     appendLoopRound: () => undefined,
     buildLoopRoundSummary: () => "summary",
-    finalizeLoopSubtaskRun: async () => undefined,
+    finalizeLoopSubtaskRun: async () => "committed",
     resolvePromptRunTargetSessionId: () => null,
   } as never);
 
@@ -1002,7 +1002,8 @@ test("classic resolution and main steering drain live execution before replacing
         stored = { ...stored, activeSubtaskId: ids[0] ?? null, activeSubtaskIds: ids,
           subTasks: stored.subTasks.map(item => item.id === result.subtaskId ? { ...item,
             status: result.runStatus === "end" ? "completed" : "blocked", summary: result.assistantContent ?? "替代报告已完成",
-            progressReportedAt: Date.now(), updatedAt: Date.now() } : item) };
+            classicAttemptId: result.attemptId, progressReportedAt: Date.now(), updatedAt: Date.now() } : item) };
+        return "committed";
       },
       resolvePromptRunTargetSessionId: () => null,
       t: key => key,
@@ -1163,19 +1164,43 @@ test("classic resolution and main steering drain live execution before replacing
   }
 });
 
-test("classic Loop refuses a missing cross-CLI config instead of running the main CLI", async () => {
+test("classic Loop commits a missing cross-CLI config against the real pending dispatch", async context => {
+  const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+  const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
   const created: CliName[] = [];
-  const task = loopTask({
+  let task = loopTask({
+    updatedAt: 10,
+    activeSubtaskId: "sub-1",
+    activeSubtaskIds: ["sub-1"],
     modelRouting: {
       main: { model: "gpt-main" },
       subtask: { cli: "grok" },
     },
+    subTasks: [{ id: "sub-1", title: "Implement", prompt: "do the work", status: "pending", updatedAt: 10 }],
   });
   const messages: string[] = [];
+  context.mock.method(store, "readLoopTaskRecord", (taskId: string) => taskId === task.id ? task : null);
+  const updateTask: typeof store.updateLoopTaskRecord = (taskId, patch, options) => {
+    if (taskId !== task.id) return null;
+    const expected = options?.expectedOrdinaryRun;
+    if (expected && (expected.taskStoreFile !== task.taskStoreFile || expected.updatedAt !== task.updatedAt
+      || task.status !== (expected.retainedStatus ?? "running"))) return null;
+    task = store.mergeLoopTaskRecordPatch(task, patch, options);
+    return task;
+  };
+  context.mock.method(store, "updateLoopTaskRecord", updateTask);
+  const runtime = createPromptRunRuntimeHost({
+    getActiveWorkspaceKey: () => task.workspaceKey,
+    appendLoopMainSubChatSubtaskFinished: () => undefined,
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+  } as Partial<Parameters<typeof createPromptRunRuntimeHost>[0]> as Parameters<typeof createPromptRunRuntimeHost>[0]);
   const host = createLoopOrchestrationHost({
     appendSystemMessageForLoop: (_target: PromptRunTarget, message: string) => { messages.push(message); },
     readLoopTaskRecord: () => task,
-    markLoopSubtaskRunFinished: () => "committed",
+    updateLoopTaskRecord: updateTask,
+    getActiveLoopSubtaskIds: runtime.getActiveLoopSubtaskIds,
+    markLoopSubtaskRunFinished: runtime.markLoopSubtaskRunFinished,
+    getActiveConfigIdForCli: () => null,
     createLoopSubtaskRunTarget: (cli: CliName) => {
       created.push(cli);
       return { tabId: "should-not-run", cli, sessionId: null };
@@ -1186,11 +1211,16 @@ test("classic Loop refuses a missing cross-CLI config instead of running the mai
     target: { tabId: "main-tab", cli: "codex", sessionId: "main-session" },
     task,
     round: 1,
-    subtasks: [{ id: "sub-1", title: "Implement", prompt: "do the work", status: "pending" }],
+    subtasks: [{ id: "sub-1", title: "Implement", prompt: "do the work", status: "pending", updatedAt: 10 }],
   });
   assert.equal(status[0]?.status, "error");
   assert.deepEqual(created, []);
   assert.equal(messages.includes("目标 CLI 没有可用配置，不能派发子任务。"), true);
+  const failed = task.subTasks[0];
+  assert.equal(failed?.status, "blocked");
+  assert.match(failed?.executionFailure ?? "", /配置|CLI/u);
+  assert.ok(typeof failed?.progressReportedAt === "number");
+  assert.deepEqual(task.activeSubtaskIds, ["sub-1"]);
 });
 
 test("Loop+ attempt target uses the bound sub CLI while the main target stays unchanged", async () => {
@@ -1239,3 +1269,345 @@ test("Loop+ attempt target uses the bound sub CLI while the main target stays un
     fixture.dispose();
   }
 });
+
+test("classic terminal report revalidates after a version conflict and keeps sibling progress", async context => {
+  const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+  const logger = require("../../logger") as typeof import("../../logger");
+  const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
+  let stored = loopTask({
+    updatedAt: 20,
+    activeSubtaskIds: ["worker", "sibling"],
+    activeSubtaskId: "worker",
+    loopProgressReportAt: 10,
+    subTasks: [
+      { id: "worker", title: "Worker", status: "running", classicAttemptId: "attempt-current", classicAttemptPhase: "finishing",
+        progressWeightPercent: 40, progressReportedAt: 11, updatedAt: 20 },
+      { id: "sibling", title: "Sibling", status: "running", classicAttemptId: "sibling-attempt", updatedAt: 20 },
+    ],
+  });
+  let injectSiblingWrite = true;
+  let rejectWrites = false;
+  let appendCount = 0;
+  let refreshCount = 0;
+  const reports: unknown[] = [];
+  context.mock.method(store, "readLoopTaskRecord", (taskId: string) => taskId === stored.id ? stored : null);
+  context.mock.method(store, "updateLoopTaskRecord", (taskId: string, patch: Partial<LoopTaskRecord>, options?: Parameters<typeof store.updateLoopTaskRecord>[2]) => {
+    assert.equal(taskId, stored.id);
+    if (injectSiblingWrite) {
+      injectSiblingWrite = false;
+      stored = { ...stored, updatedAt: stored.updatedAt + 1,
+        subTasks: stored.subTasks.map(item => item.id === "sibling" ? { ...item, status: "completed", summary: "sibling committed" } : item) };
+      return null;
+    }
+    if (rejectWrites || options?.expectedOrdinaryRun?.taskStoreFile !== stored.taskStoreFile
+      || options?.expectedOrdinaryRun?.updatedAt !== stored.updatedAt) return null;
+    stored = store.mergeLoopTaskRecordPatch(stored, patch, options);
+    return stored;
+  });
+  context.mock.method(logger, "logError", async (event: string, data?: unknown) => { reports.push({ event, data }); });
+  const runtime = createPromptRunRuntimeHost({
+    getActiveWorkspaceKey: () => stored.workspaceKey,
+    appendLoopMainSubChatSubtaskFinished: () => { appendCount += 1; },
+    refreshOpenLoopGroupChatPanelForTask: () => { refreshCount += 1; },
+  } as Partial<Parameters<typeof createPromptRunRuntimeHost>[0]> as Parameters<typeof createPromptRunRuntimeHost>[0]);
+  const identity = { taskId: stored.id, subtaskId: "worker", round: 3, attemptId: "attempt-current", source: "automatic" as const };
+
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "worker complete", undefined, identity), "committed");
+  assert.equal(stored.subTasks.find(item => item.id === "sibling")?.summary, "sibling committed");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.classicAttemptId, "attempt-current");
+  assert.deepEqual(stored.activeSubtaskIds, ["sibling"]);
+  const waterline = stored.subTasks.find(item => item.id === "worker")?.progressReportedAt;
+  const reportCountAfterCommit = reports.length;
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "duplicate", undefined, identity), "replayed");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.progressReportedAt, waterline);
+  assert.equal(reports.length, reportCountAfterCommit);
+  assert.equal(appendCount, 1);
+  assert.equal(refreshCount, 1);
+
+  stored = { ...stored, updatedAt: stored.updatedAt + 1, subTasks: stored.subTasks.map(item => item.id === "worker"
+    ? { ...item, status: "running", classicAttemptId: "attempt-new", classicAttemptPhase: "running" } : item) };
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "late", undefined, identity), "replaced");
+  assert.equal(appendCount, 1);
+  assert.equal(refreshCount, 1);
+
+  stored = { ...stored, status: "stopped", runtimeInterrupted: true, userStopSource: undefined,
+    updatedAt: stored.updatedAt + 1, subTasks: stored.subTasks.map(item => item.id === "worker"
+      ? { ...item, status: "blocked", classicAttemptId: "resume-attempt", classicAttemptPhase: undefined } : item),
+    activeSubtaskIds: ["worker", "sibling"], activeSubtaskId: "worker" };
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "resumed", undefined, {
+    ...identity, attemptId: "resume-attempt", source: "continuation",
+  }), "committed");
+  assert.equal(stored.status, "stopped");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.status, "completed");
+
+  stored = { ...stored, status: "running", runtimeInterrupted: undefined, updatedAt: stored.updatedAt + 1,
+    subTasks: stored.subTasks.map(item => item.id === "worker"
+      ? { ...item, status: "pending", classicAttemptId: undefined, classicAttemptPhase: undefined, lastStartedAt: undefined } : item),
+    activeSubtaskIds: ["worker", "sibling"], activeSubtaskId: "worker" };
+  const launchSnapshot = stored.subTasks.find(item => item.id === "worker")!.updatedAt;
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "error", null, "session admission failed", {
+    taskId: stored.id, subtaskId: "worker", round: 5, attemptId: "allocated-before-start", source: "automatic",
+    expectedSubtaskUpdatedAt: launchSnapshot,
+  }), "committed");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.classicAttemptId, "allocated-before-start");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.status, "blocked");
+
+  stored = { ...stored, updatedAt: stored.updatedAt + 1, activeSubtaskId: "worker", activeSubtaskIds: ["worker"],
+    subTasks: stored.subTasks.map(item => item.id === "worker"
+      ? { ...item, status: "pending", classicAttemptId: "registered-before-start", classicAttemptPhase: "launching",
+        executionFailure: undefined, updatedAt: stored.updatedAt + 1 } : item) };
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "error", null, "runner admission failed", {
+    taskId: stored.id, subtaskId: "worker", round: 6, attemptId: "registered-before-start", source: "automatic",
+  }), "committed");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.classicAttemptId, "registered-before-start");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.classicAttemptPhase, undefined);
+  assert.match(stored.subTasks.find(item => item.id === "worker")?.executionFailure ?? "", /runner admission failed/u);
+
+  stored = { ...stored, updatedAt: stored.updatedAt + 1,
+    subTasks: stored.subTasks.map(item => item.id === "worker"
+      ? { ...item, status: "pending", classicAttemptId: undefined, classicAttemptPhase: undefined, updatedAt: stored.updatedAt + 1 } : item) };
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "error", null, "missing config", {
+    taskId: stored.id, subtaskId: "worker", round: 4, source: "preflight",
+    expectedSubtaskUpdatedAt: stored.subTasks.find(item => item.id === "worker")?.updatedAt,
+  }), "committed");
+  assert.equal(stored.subTasks.find(item => item.id === "worker")?.executionFailure, "missing config");
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "error", null, "stale preflight", {
+    taskId: stored.id, subtaskId: "worker", round: 4, source: "preflight",
+  }), "replaced");
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "legacy", undefined,
+    undefined), "unconfirmed");
+  const appendCountBeforeUnconfirmed = appendCount;
+  const refreshCountBeforeUnconfirmed = refreshCount;
+
+  stored = { ...stored, updatedAt: stored.updatedAt + 1, subTasks: stored.subTasks.map(item => item.id === "worker"
+    ? { ...item, status: "running", classicAttemptId: "attempt-new", classicAttemptPhase: "running" } : item) };
+  rejectWrites = true;
+  const current = stored;
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "uncertain", undefined,
+    { ...identity, attemptId: "attempt-new" }), "unconfirmed");
+  assert.equal(stored, current);
+  assert.equal(appendCount, appendCountBeforeUnconfirmed);
+  assert.equal(refreshCount, refreshCountBeforeUnconfirmed);
+});
+
+for (const attemptId of ["attempt-old", undefined]) {
+  test(`manual continuation with ${attemptId ? "a UUID" : "a legacy receipt"} rechecks its member after asynchronous tab cleanup`, async context => {
+    const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+    const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
+    let stored = loopTask({
+      currentRound: attemptId ? 8 : 3,
+      updatedAt: 20,
+      activeSubtaskId: "worker",
+      activeSubtaskIds: ["worker"],
+      sessionId: "parent-session",
+      subTasks: [{ id: "worker", title: "Worker", status: "running", classicAttemptId: attemptId,
+        classicAttemptPhase: attemptId ? "finishing" : undefined, updatedAt: 20 }],
+    });
+    const parentTab = { id: "main-tab", cli: "codex" as const, sessionId: "parent-session", sessionIdByCli: {}, createdAt: 1 };
+    const childTab = { id: "child-tab", cli: "codex" as const, sessionId: "child-session", sessionIdByCli: { codex: "child-session" }, createdAt: 2 };
+    let finishClose!: () => void;
+    let closeStarted!: () => void;
+    const closeStartedPromise = new Promise<void>(resolve => { closeStarted = resolve; });
+    const closePromise = new Promise<void>(resolve => { finishClose = resolve; });
+    let mainWakes = 0;
+    let reports = 0;
+    let refreshes = 0;
+    let closes = 0;
+    let receiptAttemptId = attemptId;
+    let receiptSessionId = "child-session";
+    let childRunning = false;
+    const handoffs: unknown[][] = [];
+    context.mock.method(store, "readLoopTaskRecord", (taskId: string) => taskId === stored.id ? stored : null);
+    context.mock.method(store, "updateLoopTaskRecord", (taskId: string, patch: Partial<LoopTaskRecord>, options?: Parameters<typeof store.updateLoopTaskRecord>[2]) => {
+      if (taskId !== stored.id) return null;
+      const expected = options?.expectedOrdinaryRun;
+      if (expected && (expected.taskStoreFile !== stored.taskStoreFile || expected.updatedAt !== stored.updatedAt
+        || stored.status !== (expected.retainedStatus ?? "running"))) return null;
+      stored = store.mergeLoopTaskRecordPatch(stored, patch, options);
+      return stored;
+    });
+    const host = createPromptRunRuntimeHost({
+      getActiveWorkspaceKey: () => stored.workspaceKey,
+      getConversationTabById: (id: string) => id === childTab.id ? childTab : id === parentTab.id ? parentTab : null,
+      getConversationTabs: () => [parentTab, childTab],
+      createConversationTabId: () => "unused-tab",
+      persistConversationTabsToWorkspaceSettings: () => undefined,
+      postPanelState: async () => undefined,
+      loadSessionMessages: () => [{ id: "child-message", role: "assistant", content: "done", taskRole: "subtask",
+        loopTaskId: stored.id, loopRound: 3, loopSubtaskId: "worker", loopAttemptId: attemptId }],
+      persistMessagesForTab: () => undefined,
+      getPendingSessionDraft: () => ({ messages: [] }),
+      resolveLoopTaskSessionId: (target: PromptRunTarget) => target.sessionId ?? null,
+      readTaskStore: () => ({ runs: [{ id: "run", cli: "codex", sessionId: receiptSessionId, prompt: "done", startedAt: 10,
+        endedAt: 30, durationMs: 20, status: "end", taskRole: "subtask", loopTaskId: stored.id, loopRound: 3,
+        loopSubtaskId: "worker", loopAttemptId: receiptAttemptId }] }),
+      updatePendingSessionDraft: () => undefined,
+      appendLoopMainSubChatSubtaskFinished: () => { reports += 1; },
+      appendLoopMainSubChatMainDecision: () => undefined,
+      buildLoopGroupChatMessageAction: () => ({ type: "openLoopGroupChat", taskId: stored.id }),
+      runLoopPrompt: async () => { mainWakes += 1; },
+      isTabRunActive: () => childRunning,
+      refreshOpenLoopGroupChatPanelForTask: () => { refreshes += 1; },
+      resolveConversationTabLoopContext: () => ({}),
+      isLoopTaskBlockedByMainAiFailureLimit: () => false,
+      closeConversationTabAndRefreshPanel: async () => undefined,
+      prepareSubtaskTabClose: () => async () => { closes += 1; closeStarted(); await closePromise; },
+      resumeWaitingClassicBatch: (...args: unknown[]) => { handoffs.push(args); return true; },
+    } as unknown as Parameters<typeof createPromptRunRuntimeHost>[0]);
+
+    const finish = () => host.maybeWakeLoopMainAfterSubtaskContinuation({
+      taskId: stored.id, subtaskId: "worker", round: 3, attemptId,
+    }, { tabId: "child-tab", previousRunEndedAt: 5 });
+    if (!attemptId) {
+      const initial = stored;
+      receiptAttemptId = "modern-receipt";
+      await finish();
+      assert.deepEqual(stored, initial);
+      receiptAttemptId = undefined;
+      stored = { ...initial, subTasks: initial.subTasks.map(item => ({ ...item, classicAttemptId: "modern-member" })) };
+      const modernMember = stored;
+      await finish();
+      assert.deepEqual(stored, modernMember);
+      stored = initial;
+      receiptSessionId = "other-session";
+      await finish();
+      assert.deepEqual(stored, initial);
+      receiptSessionId = "child-session";
+      childRunning = true;
+      await finish();
+      assert.deepEqual(stored, initial);
+      childRunning = false;
+      for (const patch of [
+        { currentRound: 4 },
+        { status: "stopped", userStopSource: "group-chat" },
+        { pendingClarification: { interactionId: "ask", title: "澄清", instruction: "补充", formFields: [], submitLabel: "提交", cancelLabel: "取消" } },
+        { mainAiFailureCount: 5 },
+      ] satisfies Partial<LoopTaskRecord>[]) {
+        const ineligible = { ...initial, ...patch };
+        stored = ineligible;
+        await finish();
+        assert.deepEqual(stored, ineligible);
+      }
+      assert.deepEqual([reports, refreshes, closes, handoffs.length, mainWakes], [0, 0, 0, 0, 0]);
+      stored = initial;
+    }
+    const continuation = finish();
+    await closeStartedPromise;
+    assert.equal(stored.subTasks[0]?.status, "completed");
+    const committed = stored;
+    await finish();
+    assert.deepEqual(stored, committed);
+    stored = { ...stored, updatedAt: stored.updatedAt + 1, activeSubtaskId: null, activeSubtaskIds: [],
+      subTasks: stored.subTasks.map(item => ({ ...item, classicAttemptId: attemptId ? "attempt-new" : undefined,
+        updatedAt: (item.updatedAt ?? 0) + 1 })) };
+    const replacement = stored;
+    finishClose();
+    await continuation;
+    assert.deepEqual(stored, replacement);
+    assert.deepEqual([reports, refreshes, closes, handoffs.length, mainWakes], [1, 1, 1, 0, 0]);
+
+    stored = { ...stored, activeSubtaskId: "worker", activeSubtaskIds: ["worker", "sibling"],
+      subTasks: [{ ...stored.subTasks[0], status: "running", classicAttemptId: attemptId },
+        { id: "sibling", title: "Sibling", status: "running" }] };
+    await finish();
+    assert.deepEqual(handoffs, [attemptId
+      ? [stored.id, "worker", attemptId]
+      : [stored.id, "worker", undefined, { round: 3, updatedAt: stored.subTasks[0]?.updatedAt }]]);
+    const handedOff = stored;
+    if (!attemptId) {
+      await finish();
+      assert.deepEqual(stored, handedOff);
+      assert.deepEqual([reports, refreshes, closes, handoffs.length, mainWakes], [2, 2, 2, 1, 0]);
+    }
+  });
+}
+
+for (const attemptId of ["alpha-attempt", undefined]) {
+  for (const keepChildTab of [false, true]) {
+    for (const hasController of [false, true]) {
+      const label = [attemptId ? "UUID" : "legacy", keepChildTab ? "retained tab" : "removed tab",
+        hasController ? "controller takes first handoff" : "no controller"].join(", ");
+      test(`classic manual continuation ignores serial replay (${label})`, async context => {
+        const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+        const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
+        let stored = loopTask({
+          activeSubtaskId: "alpha",
+          activeSubtaskIds: ["alpha"],
+          subTasks: [
+            { id: "alpha", title: "Alpha", status: "running", classicAttemptId: attemptId, updatedAt: 10 },
+            { id: "beta", title: "Beta", status: "completed", progressReportedAt: 9 },
+          ],
+        });
+        const mainTab = { id: "main-tab", cli: "codex" as const, sessionId: "main-session", sessionIdByCli: { codex: "main-session" }, createdAt: 1 };
+        const childTab = { id: "alpha-tab", cli: "codex" as const, sessionId: "alpha-session", sessionIdByCli: { codex: "alpha-session" }, createdAt: 2 };
+        let tabs = [mainTab, childTab];
+        const reports: string[] = [];
+        const closes: string[] = [];
+        const handoffs: string[] = [];
+        const wakes: string[] = [];
+        const receipt = { id: "alpha-run", cli: childTab.cli, sessionId: childTab.sessionId, prompt: "继续", startedAt: 20,
+          endedAt: 30, durationMs: 10, status: "end" as const, taskRole: "subtask" as const, loopTaskId: stored.id,
+          loopRound: 1, loopSubtaskId: "alpha", loopAttemptId: attemptId };
+        context.mock.method(store, "readLoopTaskRecord", (taskId: string) => taskId === stored.id ? stored : null);
+        context.mock.method(store, "updateLoopTaskRecord", (taskId: string, patch: Partial<LoopTaskRecord>, options?: Parameters<typeof store.updateLoopTaskRecord>[2]) => {
+          assert.equal(taskId, stored.id);
+          assert.equal(options?.expectedOrdinaryRun?.updatedAt, stored.updatedAt);
+          stored = store.mergeLoopTaskRecordPatch(stored, patch, options);
+          return stored;
+        });
+        const host = createPromptRunRuntimeHost({
+          getActiveWorkspaceKey: () => stored.workspaceKey,
+          getConversationTabs: () => tabs,
+          getConversationTabById: id => tabs.find(tab => tab.id === id) ?? null,
+          createConversationTabId: () => "restored-main",
+          persistConversationTabsToWorkspaceSettings: () => undefined,
+          postPanelState: async () => undefined,
+          loadSessionMessages: (_cli, sessionId) => sessionId === childTab.sessionId
+            ? [{ ...receipt, role: "assistant", content: "done" }] : [],
+          persistMessagesForTab: () => undefined,
+          getPendingSessionDraft: () => ({ messages: [] }),
+          updatePendingSessionDraft: () => undefined,
+          sendPanelMessage: () => undefined,
+          createMessageId: () => "resume-notice",
+          readTaskStore: () => ({ runs: [receipt] }),
+          writeTaskStore: () => undefined,
+          appendLoopMainSubChatMainDecision: () => undefined,
+          buildLoopGroupChatMessageAction: () => ({ type: "openLoopGroupChat", taskId: stored.id }),
+          runLoopPrompt: async (_input, options) => { wakes.push(options?.resumeTaskId ?? ""); },
+          isTabRunActive: () => false,
+          refreshOpenLoopGroupChatPanelForTask: () => undefined,
+          resolveConversationTabLoopContext: tab => tab.id === mainTab.id ? { taskRole: "main", loopTaskId: stored.id } : {},
+          resolveLoopTaskSessionId: target => target.sessionId,
+          isLoopTaskBlockedByMainAiFailureLimit: () => false,
+          appendLoopMainSubChatSubtaskFinished: (_task, member) => { reports.push(member.id); },
+          closeConversationTabAndRefreshPanel: async tabId => {
+            closes.push(tabId);
+            if (!keepChildTab) tabs = tabs.filter(tab => tab.id !== tabId);
+          },
+          ...(hasController ? { resumeWaitingClassicBatch: (_taskId, subtaskId) => handoffs.push(subtaskId) === 1 } : {}),
+        });
+
+        const finish = () => host.maybeWakeLoopMainAfterSubtaskContinuation({
+          taskId: stored.id, subtaskId: "alpha", round: 1, attemptId,
+        }, { tabId: childTab.id, previousRunEndedAt: 0 });
+        await finish();
+        const committed = stored;
+        const reportAt = committed.subTasks[0]?.progressReportedAt;
+        assert.ok(reportAt);
+        assert.deepEqual(committed.activeSubtaskIds, []);
+        assert.deepEqual([reports.length, closes.length, handoffs.length, wakes.length],
+          [1, 1, hasController ? 1 : 0, hasController ? 0 : 1]);
+
+        await finish();
+        assert.deepEqual(stored, committed);
+        assert.equal(stored.subTasks[0]?.progressReportedAt, reportAt);
+        assert.deepEqual({ reports, closes, handoffs, wakes }, {
+          reports: ["alpha"],
+          closes: [childTab.id],
+          handoffs: hasController ? ["alpha"] : [],
+          wakes: hasController ? [] : [stored.id],
+        });
+      });
+    }
+  }
+}

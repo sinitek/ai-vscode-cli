@@ -924,6 +924,313 @@ function currentEventId(promptText: string): string {
   return match[1];
 }
 
+test("S1.V ignores late completion after a same-ID repair starts", { timeout: 5000 }, async t => {
+  const records = createMemoryTaskPersistence();
+  const fixture = createLoopPlusRuntimeFixture({ taskPersistence: records, commitOrdinaryRun: records.commitOrdinaryRun });
+  const host = fixture.adapter.host();
+  const worker = subtask("A", "src/a.ts");
+  const reply = (content: string) => (input: PromptRunInput, tabId: string) =>
+    fixture.publish(input, tabId, { status: "end", content });
+  fixture.queueMain(reply(decision({ status: "dispatch", subtasks: [worker] })));
+  fixture.queueMain((input, tabId) => {
+    const reviewEventId = currentEventId(input.displayPrompt);
+    reply(decision({ status: "accept", reviewEventId, subtasks: [],
+      reviews: [{ reviewEventId, acceptance: "failed", reason: "first delivery needs repair",
+        repairGuidance: "Correct the first delivery and verify it." }] }))(input, tabId);
+  });
+  fixture.queueMain((input, tabId) => reply(completedDecision(currentEventId(input.displayPrompt)))(input, tabId));
+
+  const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+  const taskId = fixture.createdTaskIds[0];
+  const read = () => records.read(taskId)!;
+  const snapshot = () => createLoopPlusScheduler({ snapshot: read().loopPlus }).snapshot();
+  try {
+    await waitForLoopPlus(() => fixture.peekParked("A") !== null, "original worker parked");
+    const old = fixture.peekParked("A")!;
+    fixture.finishParked("A", { status: "error", failureDetail: "synthetic first execution failure" });
+    await waitForLoopPlus(() => fixture.attemptCalls.length === 2 && fixture.peekParked("A") !== null,
+      "failed original and same-ID repair parked");
+    const fresh = fixture.peekParked("A")!;
+    const oldId = old.input.loopAttemptId!;
+    const freshId = fresh.input.loopAttemptId!;
+    assert.notEqual(freshId, oldId);
+    assert.notEqual(fresh.tabId, old.tabId);
+    assert.deepEqual(snapshot().running.map(row => row.attemptId), [freshId]);
+    assert.deepEqual(read().activeSubtaskIds, ["A"]);
+    const before = read();
+    const effects = () => ({
+      mainCalls: fixture.mainCalls.length, cancelled: fixture.cancelledTabs.slice(),
+      closeAttempts: fixture.closeSubtaskTabAttempts.slice(), closed: fixture.closedSubtaskTabs.slice(),
+      rootsDisposed: fixture.rootsDisposed.length,
+    });
+    const beforeEffects = effects();
+    const stale = { subtaskId: "A", attemptId: oldId, outcome: "completed" as const, detail: "late old completion" };
+    host.reportAttempt(taskId, stale);
+    // Drain pump microtasks before measuring observable wake and cleanup.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(read(), before);
+    assert.deepEqual(effects(), beforeEffects);
+    assert.equal(fixture.peekParked("A")?.tabId, fresh.tabId);
+    fixture.finishParked("A", { status: "end", content: "verified repair delivery" });
+    await running;
+    await fixture.adapter.waitForTaskIdle(taskId);
+    const end = snapshot();
+    assert.equal(read().status, "completed");
+    assert.deepEqual(read().activeSubtaskIds, []);
+    assert.deepEqual(end.seenAttempts.map(row => [row.attemptId, row.outcome, row.acceptance]),
+      [[oldId, "failed", "failed"], [freshId, "completed", "passed"]]);
+    assert.deepEqual(fixture.closedSubtaskTabs, [fresh.tabId]);
+    assert.equal(fixture.mainCalls.length, beforeEffects.mainCalls + 1);
+    t.diagnostic(JSON.stringify({ stale, freshId, freshTab: fresh.tabId, activeBeforeAndAfter: before.activeSubtaskIds,
+      wakeSeqBeforeAndAfter: (before.loopPlus as LoopPlusSchedulerSnapshot).wakeSeq, beforeEffects, afterRepair: effects() }));
+  } finally {
+    host.dispose();
+    fixture.releaseParkedIfPresent("A");
+    await running;
+    fixture.dispose();
+  }
+});
+
+test("S1.V reverse sibling completions survive one write conflict and duplicate host reports", { timeout: 5000 }, async t => {
+  const records = createMemoryTaskPersistence();
+  const writes: Array<{ stage: "checkpoint" | "terminal"; attemptId: string; saved: boolean }> = [];
+  let rejectAttempt: string | undefined;
+  let rejectedRecord: LoopTaskRecord | undefined;
+  const fixture = createLoopPlusRuntimeFixture({
+    taskPersistence: records,
+    maxConcurrency: 2,
+    commitOrdinaryRun: (expected, patch) => {
+      const added = patch.loopPlusAttemptCompletionReceipts?.find(receipt =>
+        !expected.loopPlusAttemptCompletionReceipts?.some(previous => previous.attemptId === receipt.attemptId));
+      const terminal = patch.loopPlus ? expected.loopPlusAttemptCompletionReceipts?.find(receipt =>
+        !(patch.loopPlus as LoopPlusSchedulerSnapshot).running.some(row => row.attemptId === receipt.attemptId)) : undefined;
+      if (terminal && terminal.attemptId === rejectAttempt) {
+        rejectAttempt = undefined;
+        rejectedRecord = { ...expected, updatedAt: expected.updatedAt + 1 };
+        records.save(rejectedRecord);
+        writes.push({ stage: "terminal", attemptId: terminal.attemptId, saved: false });
+        return null;
+      }
+      const saved = records.commitOrdinaryRun(expected, patch);
+      if (added) writes.push({ stage: "checkpoint", attemptId: added.attemptId, saved: Boolean(saved) });
+      if (terminal) writes.push({ stage: "terminal", attemptId: terminal.attemptId, saved: Boolean(saved) });
+      return saved;
+    },
+  });
+  const host = fixture.adapter.host();
+  const reviewEntered = createDeferred();
+  const releaseReview = createDeferred();
+  fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end", content: decision({
+    status: "dispatch", subtasks: [{ ...subtask("A", "src/a.ts"), requiresAcceptance: false }, subtask("B", "src/b.ts")],
+  }) }));
+  fixture.queueMain(async (input, tabId) => {
+    reviewEntered.resolve();
+    await releaseReview.promise;
+    fixture.publish(input, tabId, { status: "end", content: decision({
+      status: "accept", reviewEventId: currentEventId(input.displayPrompt),
+    }) });
+  });
+  let reportId = "";
+  fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end",
+    content: decision({ status: "wait", reportEventIds: [reportId] }) }));
+  fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end", content: completedDecision() }));
+  const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
+  const taskId = fixture.createdTaskIds[0];
+  const read = () => records.read(taskId)!;
+  const snapshot = () => createLoopPlusScheduler({ snapshot: read().loopPlus }).snapshot();
+  try {
+    await waitForLoopPlus(() => fixture.parkedAttempts().length === 2, "both workers parked");
+    const a = fixture.peekParked("A")!;
+    const b = fixture.peekParked("B")!;
+    const aId = a.input.loopAttemptId!;
+    const bId = b.input.loopAttemptId!;
+    const reviewId = buildLoopPlusFinishEventId("B", bId);
+    reportId = buildLoopPlusFinishEventId("A", aId);
+    assert.deepEqual(fixture.attemptCalls.map(input => input.loopSubtaskId), ["A", "B"]);
+    fixture.finishParked("B", { status: "end", content: "B completed first" });
+    await waitForLoopPlus(() => fixture.mainCalls.length === 2, "B review reached the barrier");
+    await reviewEntered.promise;
+    assert.equal(snapshot().currentReview?.eventId, reviewId);
+    assert.deepEqual(read().activeSubtaskIds, ["A"]);
+    rejectAttempt = aId;
+    fixture.finishParked("A", { status: "end", content: "A completed second" });
+    await waitForLoopPlus(() => snapshot().reportQueue?.some(row => row.eventId === reportId) === true
+      && fixture.closedSubtaskTabs.length === 2, "A terminal retry and both tab closes");
+    const settled = read();
+    const beforeDuplicate = snapshot();
+    assert.ok(rejectedRecord);
+    assert.deepEqual(rejectedRecord.activeSubtaskIds, ["A"]);
+    assert.deepEqual(rejectedRecord.loopPlusAttemptCompletionReceipts,
+      [{ subtaskId: "A", attemptId: aId, detail: "A completed second" }]);
+    const atConflict = createLoopPlusScheduler({ snapshot: rejectedRecord.loopPlus }).snapshot();
+    assert.equal(atConflict.currentReview?.eventId, reviewId);
+    assert.deepEqual(atConflict.reportQueue ?? [], []);
+    assert.equal(beforeDuplicate.currentReview?.eventId, reviewId);
+    assert.deepEqual(beforeDuplicate.reviewQueue, []);
+    assert.deepEqual(beforeDuplicate.reportQueue?.map(row => row.eventId), [reportId]);
+    assert.deepEqual(beforeDuplicate.running, []);
+    assert.deepEqual(settled.activeSubtaskIds, []);
+    assert.deepEqual(settled.subTasks.map(row => [row.id, row.status, row.summary]).sort(),
+      [["A", "completed", "A completed second"], ["B", "completed", "B completed first"]]);
+    assert.deepEqual(settled.loopPlusAttemptCompletionReceipts ?? [], []);
+    assert.deepEqual(writes, [
+      { stage: "checkpoint", attemptId: bId, saved: true }, { stage: "terminal", attemptId: bId, saved: true },
+      { stage: "checkpoint", attemptId: aId, saved: true }, { stage: "terminal", attemptId: aId, saved: false },
+      { stage: "terminal", attemptId: aId, saved: true },
+    ]);
+    const effects = () => ({
+      writes: writes.length, calls: fixture.mainCalls.length, closes: fixture.closeSubtaskTabAttempts.slice(),
+      closed: fixture.closedSubtaskTabs.slice(), rootsDisposed: fixture.rootsDisposed.length, report: reportText(fixture.rootDir),
+    });
+    const beforeEffects = effects();
+    assert.deepEqual(beforeEffects.closes, [b.tabId, a.tabId]);
+    assert.equal(beforeEffects.rootsDisposed, 2);
+    for (const attemptId of [aId, bId]) {
+      assert.equal(beforeEffects.report.split("\n").filter(line => line === `- attempt: ${attemptId}`).length, 1);
+    }
+    for (const [subtaskId, attemptId, detail] of [
+      ["A", aId, "A completed second"], ["B", bId, "B completed first"],
+    ]) {
+      const report = { subtaskId, attemptId, outcome: "completed" as const, detail };
+      host.reportAttempt(taskId, report);
+      host.reportAttempt(taskId, report);
+    }
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(read(), settled);
+    assert.deepEqual(effects(), beforeEffects);
+    releaseReview.resolve();
+    await running;
+    await fixture.adapter.waitForTaskIdle(taskId);
+    assert.equal(read().status, "completed");
+    assert.deepEqual(snapshot().seenAttempts.map(row => [row.attemptId, row.disposition]).sort(),
+      [[aId, "reported"], [bId, "reviewed"]].sort());
+    assert.equal(fixture.mainCalls.length, 4);
+    assert.equal(fixture.completionMessages.length, 1);
+    t.diagnostic(JSON.stringify({ dispatch: [aId, bId], completion: [bId, aId], writes,
+      atConflict: { active: rejectedRecord.activeSubtaskIds, receipts: rejectedRecord.loopPlusAttemptCompletionReceipts },
+      active: settled.activeSubtaskIds, frozenReview: reviewId, reportQueue: [reportId], duplicateDeliveries: 4,
+      wakeSeqBeforeAndAfterReplay: beforeDuplicate.wakeSeq, tabCloses: beforeEffects.closed, rootsDisposed: 2,
+      mainCallsBeforeAndAfterReplay: beforeEffects.calls, mainCallsAtCompletion: fixture.mainCalls.length }));
+  } finally {
+    host.dispose();
+    releaseReview.resolve();
+    for (const id of fixture.parkedSubtaskIds()) fixture.releaseParked(id);
+    await running;
+    fixture.dispose();
+  }
+});
+
+test("S1.V fresh host consumes a persisted completion checkpoint exactly once", { timeout: 5000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "loop-plus-receipt-restart-"));
+  const file = path.join(directory, "parent.json");
+  const save = (task: LoopTaskRecord) => fs.writeFileSync(file, JSON.stringify(task));
+  const records = {
+    read: (id: string) => {
+      if (!fs.existsSync(file)) return null;
+      const task = JSON.parse(fs.readFileSync(file, "utf8")) as LoopTaskRecord;
+      return task.id === id ? task : null;
+    },
+    save,
+    create: (task: LoopTaskRecord) => { save(task); return task; },
+    remove: () => fs.rmSync(file, { force: true }),
+  };
+  const commit = (expected: LoopTaskRecord, patch: Partial<LoopTaskRecord>) => {
+    const current = records.read(expected.id);
+    if (!current || current.status !== expected.status || current.updatedAt !== expected.updatedAt) return null;
+    const next = { ...current, ...patch, updatedAt: current.updatedAt + 1 };
+    save(next);
+    return next;
+  };
+  let terminalRejections = 0;
+  const first = createLoopPlusRuntimeFixture({
+    taskPersistence: records,
+    commitOrdinaryRun: (expected, patch) => {
+      if (expected.loopPlusAttemptCompletionReceipts?.length && patch.loopPlus
+        && !(patch.loopPlus as LoopPlusSchedulerSnapshot).running.length) {
+        terminalRejections += 1;
+        save({ ...expected, updatedAt: expected.updatedAt + 1 });
+        return null;
+      }
+      return commit(expected, patch);
+    },
+  });
+  first.queueMain((input, tabId) => first.publish(input, tabId, { status: "end",
+    content: decision({ status: "dispatch", subtasks: [subtask("A", "src/a.ts")] }) }));
+  const running = first.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, first.target);
+  const taskId = first.createdTaskIds[0];
+  let rebuilt: ReturnType<typeof createLoopPlusRuntimeFixture> | undefined;
+  let recovered: Promise<boolean> | undefined;
+  const releaseReview = createDeferred();
+  try {
+    await waitForLoopPlus(() => first.peekParked("A") !== null, "first host worker parked");
+    const attemptId = first.peekParked("A")!.input.loopAttemptId!;
+    const eventId = buildLoopPlusFinishEventId("A", attemptId);
+    first.finishParked("A", { status: "end", content: "completion survived host exit" });
+    await waitForLoopPlus(() => first.logs.some(entry => entry.event === "loop-plus-finish-contention"
+      && (entry.detail as { result?: string }).result === "waiting-for-watchdog"), "terminal write held after durable checkpoint");
+    assert.ok(terminalRejections > 0);
+    const checkpoint = records.read(taskId)!;
+    const before = createLoopPlusScheduler({ snapshot: checkpoint.loopPlus }).snapshot();
+    assert.deepEqual(checkpoint.loopPlusAttemptCompletionReceipts,
+      [{ subtaskId: "A", attemptId, detail: "completion survived host exit" }]);
+    assert.deepEqual(before.running.map(row => row.attemptId), [attemptId]);
+    assert.equal(before.currentReview, null);
+    assert.deepEqual(checkpoint.activeSubtaskIds, ["A"]);
+    assert.deepEqual(first.closeSubtaskTabAttempts, []);
+    assert.equal(first.mainCalls.length, 1);
+    first.adapter.host().dispose();
+    await running;
+    assert.deepEqual(records.read(taskId), checkpoint);
+
+    const next = rebuilt = createLoopPlusRuntimeFixture({ taskPersistence: records, commitOrdinaryRun: commit });
+    next.queueMain(async (input, tabId) => {
+      await releaseReview.promise;
+      next.publish(input, tabId, { status: "end", content: completedDecision(currentEventId(input.displayPrompt)) });
+    });
+    recovered = next.adapter.runEventDriven(prompt("resume from persisted completion"), {
+      resumeTaskId: taskId, resumeRequested: true,
+    }, next.target);
+    await waitForLoopPlus(() => next.mainCalls.length === 1, "rebuilt host starts recovered review");
+    const restored = records.read(taskId)!;
+    const snapshot = createLoopPlusScheduler({ snapshot: restored.loopPlus }).snapshot();
+    assert.equal(currentEventId(next.mainCalls[0].displayPrompt), eventId);
+    assert.equal(snapshot.currentReview?.eventId, eventId);
+    assert.equal(snapshot.currentReview?.detail, "completion survived host exit");
+    assert.deepEqual(snapshot.reviewQueue, []);
+    assert.deepEqual(snapshot.running, []);
+    assert.deepEqual(restored.activeSubtaskIds, []);
+    assert.equal(restored.subTasks[0].status, "completed");
+    assert.deepEqual(restored.loopPlusAttemptCompletionReceipts ?? [], []);
+    assert.deepEqual(next.attemptCalls, []);
+    assert.deepEqual(next.closeSubtaskTabAttempts, []);
+    next.adapter.host().reportAttempt(taskId, { subtaskId: "A", attemptId, outcome: "completed", detail: "completion survived host exit" });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(records.read(taskId), restored);
+    assert.equal(next.mainCalls.length, 1);
+    releaseReview.resolve();
+    await recovered;
+    const end = records.read(taskId)!;
+    assert.equal(end.status, "completed");
+    assert.deepEqual(createLoopPlusScheduler({ snapshot: end.loopPlus }).snapshot().seenAttempts
+      .map(row => [row.attemptId, row.disposition, row.acceptance]), [[attemptId, "reviewed", "passed"]]);
+    assert.equal(next.completionMessages.length, 1);
+    assert.equal(next.mainCalls.length, 1);
+    t.diagnostic(JSON.stringify({ attemptId, eventId, terminalRejections, checkpoint: checkpoint.loopPlusAttemptCompletionReceipts,
+      before: { active: checkpoint.activeSubtaskIds, wakeSeq: before.wakeSeq, review: before.currentReview },
+      after: { active: restored.activeSubtaskIds, wakeSeq: snapshot.wakeSeq, extractedReview: snapshot.currentReview?.eventId },
+      initialMainCalls: first.mainCalls.length, recoveryMainCalls: next.mainCalls.length, recoveryRunners: next.attemptCalls.length,
+      initialCloses: first.closeSubtaskTabAttempts.length, recoveryCloses: next.closeSubtaskTabAttempts.length }));
+  } finally {
+    first.adapter.host().dispose();
+    first.releaseParkedIfPresent("A");
+    rebuilt?.adapter.host().dispose();
+    releaseReview.resolve();
+    await Promise.allSettled([running, recovered]);
+    rebuilt?.dispose();
+    first.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 test("Loop+ 在原主任务中修复验收 JSON，不重复执行已完成子任务", { timeout: 3000 }, async () => {
   const fixture = createLoopPlusRuntimeFixture();
   try {

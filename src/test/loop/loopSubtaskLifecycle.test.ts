@@ -2,6 +2,7 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import fs = require("node:fs");
 import path = require("node:path");
+import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 
 import {
   finalizeLoopSubtaskRun,
@@ -75,6 +76,22 @@ test("records success and closes the Loop subtask tab when no context compaction
   }]);
 });
 
+test("passes the originating classic execution identity through the shared completion boundary", async () => {
+  const harness = createCompletionHarness();
+  let identity!: Parameters<LoopSubtaskCompletionDeps["markSubtaskRunFinished"]>[5];
+  harness.deps.markSubtaskRunFinished = (_taskId, _subtaskId, _status, _content, _failure, received) => {
+    identity = received;
+    return "committed";
+  };
+  await finalizeLoopSubtaskRun({
+    taskId: "task", subtaskId: "worker", round: 7, attemptId: "attempt-7", source: "continuation",
+    runStatus: "end", assistantContent: "done", tabId: null,
+  }, harness.deps);
+  assert.deepEqual(identity, {
+    taskId: "task", subtaskId: "worker", round: 7, attemptId: "attempt-7", source: "continuation",
+  });
+});
+
 test("does not close a tab when persisting the completion report fails", async () => {
   const harness = createCompletionHarness();
   harness.deps.markSubtaskRunFinished = () => { throw new Error("report persistence failed"); };
@@ -85,6 +102,60 @@ test("does not close a tab when persisting the completion report fails", async (
   }, harness.deps), /report persistence failed/);
 
   assert.deepEqual(harness.calls, []);
+});
+
+test("only automatic completion can clean up after a replayed classic report", async t => {
+  const logger = require("../../logger") as typeof import("../../logger");
+  const diagnostics = t.mock.method(logger, "logError", async () => undefined);
+  for (const source of ["continuation", "automatic"] as const) {
+    const harness = createCompletionHarness();
+    harness.deps.markSubtaskRunFinished = () => "replayed";
+    const target = { tabId: "child-tab", cli: "codex" as const, sessionId: `replay-${source}` };
+    const taskId = "replay-task";
+    const subtaskId = "worker";
+    const attemptId = "worker-attempt";
+    loopSubtaskAutoCompactions.defer({
+      taskRole: "subtask", loopTaskId: taskId, loopSubtaskId: subtaskId, loopAttemptId: attemptId,
+      displayPrompt: "continue", modelPrompt: "continue", contextTags: [],
+    }, target, async () => { harness.calls.push("compact"); });
+
+    const report = await finalizeLoopSubtaskRun({ taskId, subtaskId, round: 1, attemptId, source,
+      runStatus: "end", assistantContent: "done", tabId: target.tabId }, harness.deps);
+    await loopSubtaskAutoCompactions.wait(target.cli, target.sessionId);
+    assert.equal(report, "replayed");
+    assert.deepEqual(harness.calls, source === "automatic" ? ["close:child-tab", "log:child-tab", "compact"] : []);
+  }
+  assert.equal(diagnostics.mock.callCount(), 0);
+});
+
+test("manual completion waits for deferred tab cleanup while compaction stays in the background", async () => {
+  const harness = createCompletionHarness();
+  const taskId = "deferred-classic-task";
+  const subtaskId = "worker";
+  const target = { tabId: "child-tab", cli: "codex" as const, sessionId: "deferred-child-session" };
+  let finishClose!: () => void;
+  let finishCompaction!: () => void;
+  const closeGate = new Promise<void>(resolve => { finishClose = resolve; });
+  const compactionGate = new Promise<void>(resolve => { finishCompaction = resolve; });
+  harness.deps.closeSubtaskTab = async () => { harness.calls.push("close"); await closeGate; };
+  loopSubtaskAutoCompactions.defer({ taskRole: "subtask", loopTaskId: taskId, loopSubtaskId: subtaskId,
+    displayPrompt: "continue", modelPrompt: "continue", contextTags: [] }, target, () => compactionGate);
+  let returned = false;
+  const report = finalizeLoopSubtaskRun({ taskId, subtaskId, round: 1, source: "continuation", runStatus: "end",
+    assistantContent: "done", tabId: target.tabId }, harness.deps).then(result => { returned = true; return result; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(harness.calls, ["mark:end", "close"]);
+    assert.equal(returned, false);
+    finishClose();
+    assert.equal(await report, "committed");
+    assert.deepEqual(harness.calls, ["mark:end", "close", "log:child-tab"]);
+    assert.equal(loopSubtaskAutoCompactions.has(target.cli, target.sessionId), true);
+  } finally {
+    finishClose();
+    finishCompaction();
+    await loopSubtaskAutoCompactions.wait(target.cli, target.sessionId);
+  }
 });
 
 test("records a diagnostic when a completed child could not be committed", async t => {
