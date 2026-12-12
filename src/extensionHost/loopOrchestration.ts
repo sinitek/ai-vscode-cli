@@ -183,6 +183,7 @@ type LoopOrchestrationRequiredHostDeps =
     resolveClassicMainTarget?: (task: LoopTaskRecord) => PromptRunTarget | null;
     recoverClassicNeedsReviewTask?: (task: LoopTaskRecord) => void;
     resolveRunningSubtaskTabId?: (task: LoopTaskRecord, subtaskId: string, attemptId?: string) => string | null;
+    resolveSubtaskTabId?: (task: LoopTaskRecord, subtaskId: string, attemptId?: string) => string | null;
     onClassicTaskWake?: (taskId: string) => void;
     cancelClassicMainInvocation?: (tabId: string) => boolean;
     getLatestLoopRoundRunRecord?: PromptRunRuntimeHostApi["getLatestLoopRoundRunRecord"];
@@ -1411,6 +1412,41 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           if ((!queued && !started && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_WAIT_WATCHDOG_INTERVAL_MS) continue;
           const batch = [...waitingBatches.values()].find(b => b.taskId === candidate.id && b.subtasks.some(child => child.id === item.id));
           if (queued && (batch?.executing || subtaskRuns.has(subtaskKey(candidate.id, item.id)))) continue;
+          const receipt = deps.getLatestLoopRoundRunRecord?.(candidate.id, undefined, "subtask", item.id, attemptId);
+          const completedReceipt = Boolean(started && receipt?.status === "end"
+            && receipt.loopAttemptId === attemptId && receipt.endedAt >= since
+            && receipt.endedAt >= receipt.startedAt);
+          if (completedReceipt) {
+            const latest = readLoopTaskRecord(candidate.id);
+            const current = latest?.subTasks.find(row => row.id === item.id);
+            if (!latest || latest.updatedAt !== observed.updatedAt || !current
+              || current.status !== item.status || current.classicAttemptId !== attemptId
+              || current.classicAttemptPhase !== item.classicAttemptPhase
+              || current.updatedAt !== item.updatedAt) continue;
+            // A successful TaskRunRecord is durable completion evidence. The
+            // normal in-memory callback may have been lost during host reload.
+            const report = markLoopSubtaskRunFinished(candidate.id, item.id, "end", null);
+            if (report === "committed") {
+              const saved = readLoopTaskRecord(candidate.id);
+              if (saved) {
+                observed = saved;
+                batch?.settled.set(item.id, { status: "end" });
+                if (batch && !batch.subtasks.length) batch.recover(true);
+                const tabId = deps.resolveSubtaskTabId?.(saved, item.id, attemptId);
+                if (tabId) {
+                  const close = deps.closeControlledSubtaskTab?.(saved.id, item.id, tabId, attemptId);
+                  void close?.catch(error => {
+                    void logError("loop-persisted-completed-subtask-tab-close-failed", {
+                      taskId: saved.id, subtaskId: item.id, attemptId, tabId, error: errorToMessage(error),
+                    });
+                  });
+                }
+                wakeClassicLoop(saved.id);
+                refreshOpenLoopGroupChatPanelForTask(saved.id);
+              }
+            }
+            continue;
+          }
           const safe = (task: LoopTaskRecord) => {
             const child = task.subTasks.find(row => row.id === item.id);
             if (!classicPatrolEligible(task) || !child || child.status !== item.status || child.classicAttemptId !== attemptId
@@ -1418,8 +1454,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
               || deps.isSubtaskRunActive?.(task.id, item.id, attemptId) !== false
               || deps.resolveRunningSubtaskTabId!(task, item.id, attemptId)
               || task.loopPlusAttemptCompletionReceipts?.some(receipt => receipt.subtaskId === item.id && (!attemptId || receipt.attemptId === attemptId))) return false;
-            const receipt = deps.getLatestLoopRoundRunRecord?.(task.id, undefined, "subtask", item.id, attemptId);
-            return !receipt || ((queued || stalledLaunch) && receipt.startedAt < since);
+            const currentReceipt = deps.getLatestLoopRoundRunRecord?.(task.id, undefined, "subtask", item.id, attemptId);
+            return !currentReceipt || ((queued || stalledLaunch) && currentReceipt.startedAt < since);
           };
           if (!safe(observed)) continue;
           const latest = readLoopTaskRecord(candidate.id);
@@ -1447,7 +1483,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           subtaskCancellations.get(subtaskKey(saved.id, item.id))?.abort();
           if (batch && !batch.subtasks.length) batch.recover(true);
           drainOrphanNotices(saved);
-          if (queued) wakeClassicLoop(saved.id);
+          wakeClassicLoop(saved.id);
           refreshOpenLoopGroupChatPanelForTask(saved.id);
         }
       } catch (error) {

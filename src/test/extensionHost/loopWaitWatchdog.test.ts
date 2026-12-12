@@ -660,6 +660,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   let ackAvailable = true;
   let receipt: TaskRunRecord | null = null;
   let wakes = 0;
+  let classicWakes = 0;
   const read = () => normalizeLoopTaskRecord(JSON.parse(fs.readFileSync(file, "utf8")))!;
   const save = (task: LoopTaskRecord) => fs.writeFileSync(file, JSON.stringify(task));
   const eligible = (task: LoopTaskRecord) => authority && task.workspaceKey === "workspace"
@@ -685,6 +686,17 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       assert.equal(attempt, allowUnstartedSubtask ? undefined : "attempt-current");
       return receipt;
     },
+    onClassicTaskWake: () => { classicWakes++; },
+    markLoopSubtaskRunFinished: (_taskId, subtaskId, status) => {
+      const current = read();
+      const activeSubtaskIds = (current.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
+      save({ ...current, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
+        subTasks: current.subTasks.map(item => item.id === subtaskId
+          ? { ...item, status: status === "end" ? "completed" : "blocked", classicAttemptId: undefined,
+            classicAttemptPhase: undefined, updatedAt: Date.now() } : item),
+        updatedAt: Date.now() });
+      return "committed";
+    },
     deliverOrphanNotice: receiver,
     updateLoopTaskRecord: (_id, patch, options) => {
       const current = read();
@@ -700,6 +712,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       classicAttemptPhase: "running", lastStartedAt: 1_000 }] });
   return { read, save, createHost, inbox: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
     wakes: () => wakes,
+    classicWakes: () => classicWakes,
     controls: (patch: { authority?: boolean; cliActive?: boolean | null; tabAttempt?: string; parentBusy?: boolean;
       deliveryAvailable?: boolean; wakeAvailable?: boolean; writesAvailable?: boolean; conflict?: boolean; ackAvailable?: boolean;
       receipt?: TaskRunRecord }) => {
@@ -763,6 +776,22 @@ test("需求12 classic: 五分钟边界、旧 attempt 标签、主任务修复�
   assert.match(env.inbox()[0].content, /结果未知[\s\S]*报告和产物/);
   assert.equal(env.read().supplementalRequirements?.length, 1);
   assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
+});
+
+test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async t => {
+  t.mock.method(Date, "now", () => 301_000);
+  const env = persistedClassic(t);
+  env.controls({ receipt: {
+    id: "completed-run", cli: "codex", prompt: "A", sessionId: "child-session",
+    startedAt: 1_000, endedAt: 2_000, durationMs: 1_000, status: "end",
+    loopTaskId: "classic-task", loopRound: 1, taskRole: "subtask", loopSubtaskId: "A",
+    loopAttemptId: "attempt-current",
+  } });
+  env.createHost().checkWaitingTasks();
+  await flush();
+  assert.equal(env.read().subTasks[0].status, "completed");
+  assert.deepEqual(env.read().activeSubtaskIds, []);
+  assert.equal(env.classicWakes(), 1);
 });
 
 for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing", "launch-reservation", "receipt", "run-receipt",

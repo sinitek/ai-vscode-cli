@@ -364,6 +364,7 @@ const loopPlusHostOwnership = createLoopPlusHostOwnership(path.join(DATA_DIR, "l
 });
 const classicWatchdogClaims = new Set<string>();
 const classicBlockedWatchdogStarts = new Set<string>();
+const classicRecoveryStarts = new Set<string>();
 const SESSION_DIR = path.join(DATA_DIR, "sessions");
 const MESSAGE_DIR_ROOT = path.join(DATA_DIR, "messages");
 const WORKSPACE_SETTINGS_DIR = path.join(DATA_DIR, "workspace-settings");
@@ -1724,25 +1725,36 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   getLoopRoundRunStatus,
   getLatestLoopRoundRunRecord,
   listPersistedTasks: () => {
-    // Inspect only currently open main bindings, not every workspace's history.
+    // Rebuild candidates from disk as well as open tabs. The main controller and
+    // its waiting batch are in-memory, so a host reload can leave a running
+    // task with no open binding even though its durable task record is valid.
     const candidates = new Map<string, LoopTaskRecord>();
+    const consider = (task: LoopTaskRecord | null): void => {
+      const blockedRecovery = task?.status === "needs-review"
+        && task.finalSummary?.trim().startsWith("### 当前结论") && task.schedulingMode !== "event_driven"
+        && !isLoopTaskBlockedByMainAiFailureLimit(task);
+      if (!task || task.schedulingMode === "event_driven" || task.workspaceKey !== activeWorkspaceKey
+        || (task.status !== "running" && !blockedRecovery) || task.userStopSource || task.runtimeInterrupted
+        || task.pendingClarification || loopPlusHostOwnership.hasForeignClaim(task.id)
+        || !resolveOrphanNoticeMainTarget(task, {
+          allowNeedsReview: blockedRecovery, createIfMissing: true,
+        })) return;
+      const alreadyOwned = loopPlusHostOwnership.owns(task.id);
+      if (loopPlusHostOwnership.acquire(task.id)) {
+        if (!alreadyOwned) classicWatchdogClaims.add(task.id);
+        candidates.set(task.id, task);
+      }
+    };
     for (const tab of ensureConversationTabs().tabs) {
       if (tab.loopSubtaskId || tab.loopReview) continue;
       const context = resolveConversationTabRunContext(tab);
       if (context.taskRole !== "main" || !context.loopTaskId) continue;
-      const task = readLoopTaskRecord(context.loopTaskId);
-      const blockedRecovery = task?.status === "needs-review"
-        && task.finalSummary?.trim().startsWith("### 当前结论") && task.schedulingMode !== "event_driven"
-        && !isLoopTaskBlockedByMainAiFailureLimit(task);
-      if (task && task.schedulingMode !== "event_driven" && task.workspaceKey === activeWorkspaceKey
-        && (task.status === "running" || blockedRecovery) && !task.userStopSource && !task.runtimeInterrupted
-        && !task.pendingClarification && resolveOrphanNoticeMainTarget(task, { allowNeedsReview: blockedRecovery })) {
-        const alreadyOwned = loopPlusHostOwnership.owns(task.id);
-        if (loopPlusHostOwnership.acquire(task.id)) {
-          if (!alreadyOwned) classicWatchdogClaims.add(task.id);
-          candidates.set(task.id, task);
-        }
-      }
+      consider(readLoopTaskRecord(context.loopTaskId));
+    }
+    for (const filePath of listLoopTaskStoreFiles()) {
+      let tasks: readonly LoopTaskRecord[];
+      try { tasks = readLoopTaskStore(filePath).tasks; } catch { continue; }
+      tasks.forEach(task => consider(task.taskStoreFile === filePath ? task : { ...task, taskStoreFile: filePath }));
     }
     for (const id of classicWatchdogClaims) {
       if (!candidates.has(id) && loopOrchestrationOwnership.getCount(id) === 0 && !hasActiveLoopSubtasks(id)) {
@@ -1780,7 +1792,13 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     }).finally(() => { classicBlockedWatchdogStarts.delete(task.id); });
   },
   deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
-  resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: false }),
+  resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: true }),
+  onClassicTaskWake: wakeClassicTaskFromPersistence,
+  resolveSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
+    { taskId: task.id, subtaskId, attemptId },
+    { getTabs: () => ensureConversationTabs().tabs,
+      resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive },
+  ),
   resolveRunningSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
     { taskId: task.id, subtaskId, attemptId },
     { getTabs: () => ensureConversationTabs().tabs,
@@ -5073,19 +5091,44 @@ function loopPlusHostMessage(message: string, taskId: string): string {
 }
 
 /** A selected/visible tab is not required; the binding and native session are. */
+function wakeClassicTaskFromPersistence(taskId: string): void {
+  if (classicRecoveryStarts.has(taskId) || loopOrchestrationOwnership.getCount(taskId) > 0) return;
+  const task = readLoopTaskRecord(taskId, { skipLegacyMigration: true });
+  if (!task || task.schedulingMode === "event_driven" || task.status !== "running"
+    || task.userStopSource || task.runtimeInterrupted || task.pendingClarification
+    || isLoopTaskBlockedByMainAiFailureLimit(task) || getActiveLoopSubtaskIds(task).length > 0) return;
+  const target = resolveLoopMainPromptTarget(task, { createIfMissing: true });
+  if (!target || isTabRunActive(target.tabId)) return;
+  classicRecoveryStarts.add(taskId);
+  const resumePrompt = t("run.hiddenContinuePrompt");
+  void runLoopPrompt(applyLoopModelRoutingToPrompt({
+    displayPrompt: resumePrompt,
+    modelPrompt: resumePrompt,
+    contextTags: [],
+  }, task.modelRouting, task.originProfile), {
+    targetTabId: target.tabId,
+    resumeTaskId: task.id,
+    resumeRequested: true,
+    preserveLoopOrigin: true,
+  }).catch(error => {
+    void logError("loop-classic-persisted-wake-failed", { taskId, error: errorToMessage(error) });
+  }).finally(() => { classicRecoveryStarts.delete(taskId); });
+}
+
 function resolveOrphanNoticeMainTarget(
   task: LoopTaskRecord,
-  options: { allowNeedsReview?: boolean } = {},
+  options: { allowNeedsReview?: boolean; createIfMissing?: boolean } = {},
 ): PromptRunTarget | null {
   if (task.workspaceKey !== activeWorkspaceKey || (task.status !== "running"
     && !(options.allowNeedsReview && task.status === "needs-review")) || task.userStopSource
     || task.runtimeInterrupted || task.pendingClarification || task.loopPlusBlockReview) return null;
-  const target = resolveLoopMainPromptTarget(task, { createIfMissing: false });
+  const target = resolveLoopMainPromptTarget(task, { createIfMissing: options.createIfMissing === true });
   if (!target || target.cli !== task.cli || target.sessionId !== (task.sessionId ?? null)) return null;
   const tab = getConversationTabById(target.tabId);
   if (!tab || tab.loopSubtaskId || tab.loopReview) return null;
   const context = resolveConversationTabRunContext(tab);
-  return context.taskRole === "main" && context.loopTaskId === task.id ? target : null;
+  if (context.taskRole === "main" && context.loopTaskId === task.id) return target;
+  return options.createIfMissing === true && tab.pendingLoopMainTaskId === task.id ? target : null;
 }
 
 async function deliverLoopOrphanNotice(task: LoopTaskRecord, notice: LoopOrphanNotice): Promise<boolean> {
