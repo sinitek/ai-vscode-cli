@@ -29,6 +29,7 @@ export type LoopMainDecisionContext = {
   task: LoopTaskRecord;
   decision: LoopMainDecision;
   progressSnapshot?: ClassicProgressSnapshot;
+  deferTerminalStatus?: boolean;
   now: number;
 };
 
@@ -552,6 +553,13 @@ export function classicReportProgressPatch(task: LoopTaskRecord, decision: LoopM
 export function transitionLoopMainDecision(context: LoopMainDecisionContext): LoopMainDecisionTransition {
   const transition = resolveLoopMainDecisionStrategy(context.decision.status)(context);
   if (context.task.schedulingMode === "event_driven" || !transition.appendDecisionMessages) {
+    return transition;
+  }
+  if (context.deferTerminalStatus && (context.decision.status === "completed" || context.decision.status === "blocked")) {
+    const snapshot = context.progressSnapshot ?? captureClassicProgress(context.task, false);
+    transition.patch.status = "running";
+    Object.assign(transition.patch, classicReportProgressPatch(context.task, context.decision, snapshot));
+    if (context.decision.status === "completed") transition.patch.loopProgressPercent = 100;
     return transition;
   }
   if (transition.status === "completed") {

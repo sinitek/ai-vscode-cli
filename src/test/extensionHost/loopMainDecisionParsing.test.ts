@@ -380,6 +380,7 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
   let removed = 0;
   const prompts: string[] = [];
   const decisions: LoopMainDecision[] = [];
+  const applied: LoopMainDecision[] = [];
   const runningOwners = new Set<string>();
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => 3,
@@ -408,8 +409,11 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     removeLoopMainDecisionMessage: () => { removed++; },
     appendLoopMainSubChatMainDecision: (_task, decision) => { decisions.push(decision); },
     appendSystemMessageForLoop: () => undefined,
-    applyLoopMainDecision: (_id, decision, progressSnapshot) => {
-      const result = transitionLoopMainDecision({ task: stored, decision, progressSnapshot, now: Date.now() });
+    applyLoopMainDecision: (_id, decision, progressSnapshot, _existing, options) => {
+      applied.push(decision);
+      const result = transitionLoopMainDecision({
+        task: stored, decision, progressSnapshot, deferTerminalStatus: options?.deferTerminalStatus, now: Date.now(),
+      });
       stored = { ...stored, ...result.patch };
       return { status: result.status, task: stored, subtasks: result.subtasks };
     },
@@ -417,7 +421,7 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     ...overrides,
   });
   return {
-    host, prompts, decisions, runningOwners, task: () => stored, removed: () => removed,
+    host, prompts, decisions, applied, runningOwners, task: () => stored, removed: () => removed,
     patch: (patch: Partial<LoopTaskRecord>) => { stored = { ...stored, ...patch }; },
     reply: (value: unknown) => { reply = value; },
     onRun: (handler: typeof onRun) => { onRun = handler; },
@@ -595,7 +599,7 @@ test("classic Loop cancels an active JSON decision when a supplemental requireme
   assert.equal(cancelled, true);
 });
 
-test("classic Loop defers completion when a child wake arrives during JSON decision", async () => {
+test("classic Loop applies completion when its child reports were already in the decision snapshot", async () => {
   const env = queuedClassicReportsHarness();
   env.patch({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: env.task().subTasks.map((item, index) => ({
     ...item, status: "completed", progressReportedAt: 2 + index,
@@ -604,11 +608,53 @@ test("classic Loop defers completion when a child wake arrives during JSON decis
     progressEstimate: { delivered: 1, implementation: 1, verification: 1, rework: 0 },
     batchDelivery: "all", finalSummary: "完成", answerConclusion: "完成" });
   env.onRun(() => { env.host.wakeClassicLoop(env.task().id); });
-  assert.equal((await env.run()).status, "waiting");
-  assert.equal(env.task().status, "running");
-  env.onRun(() => undefined);
-  assert.equal((await env.run(2)).status, "completed");
+  assert.equal((await env.run()).status, "completed");
+  assert.equal(env.task().status, "completed");
+  assert.equal(env.applied[0]?.status, "completed");
 });
+
+for (const status of ["completed", "blocked"] as const) {
+  test(`classic Loop commits a terminal decision before waking for a child report received during JSON generation (${status})`, async () => {
+    const env = queuedClassicReportsHarness();
+    env.patch({
+      clarificationCount: 3,
+      activeSubtaskId: "b",
+      activeSubtaskIds: ["b"],
+      subTasks: env.task().subTasks.filter(item => item.id !== "c"),
+    });
+    env.reply(status === "completed"
+      ? { status, estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "完成", finalSummary: "完成" }
+      : { status, estimatedRemainingRounds: 1, blocker: LOOP_BLOCKER_EXAMPLE,
+        progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 },
+        batchDelivery: "all", finalSummary: "阻塞" });
+    const observer = env.host.observeClassicLoop(env.task().id);
+    const revision = observer.revision();
+    env.onRun(() => {
+      env.finish("b");
+      env.host.wakeClassicLoop(env.task().id);
+    });
+    try {
+      const result = await env.run();
+      assert.equal(result.status, "waiting");
+      assert.equal(env.applied[0]?.status, status, "当前 JSON 决策先完成状态应用");
+      assert.equal(env.task().status, "running", "应用终态后保留主任务继续处理未读报告");
+      assert.equal(env.task().loopProgressReportAt, 2, "只确认生成当前决策时已读取的汇报");
+      assert.equal(env.task().subTasks.find(item => item.id === "b")?.progressReportedAt, 3);
+      assert.equal(env.removed(), 0, "保留主任务本轮的决策 JSON");
+      assert.ok(observer.revision() > revision, "待处理的子任务报告会唤醒原主控制器");
+    } finally {
+      observer.dispose();
+    }
+
+    env.reply({ status: "waiting", estimatedRemainingRounds: 1,
+      progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all" });
+    env.onRun(() => undefined);
+    assert.equal((await env.run(2)).status, "needs-review");
+    assert.match(env.prompts[1] ?? "", /本轮新增汇报：b。/);
+    assert.doesNotMatch(env.prompts[1] ?? "", /本轮新增汇报：a、b。/);
+    assert.equal(env.task().loopProgressReportAt, 3, "下一次决策确认处理晚到的子任务汇报");
+  });
+}
 
 for (const arrivalCall of [1, 2]) {
   test(`classic Loop preserves frozen reports when a sibling becomes blocked during call ${arrivalCall} of JSON correction`, async () => {

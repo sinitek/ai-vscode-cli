@@ -131,7 +131,7 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 
 经典 Loop 每次主模型调用通过 `createClassicDecisionContext` 冻结调用身份、当前字段要求、额度及可操作子任务 ID。helper 的 build 和宿主提交共用严格字段校验。回执模式将规范化 JSON 原子写入宿主创建的调用目录，stdout 返回调用 ID、随机文件引用和摘要；宿主只解析明确提交的回执或完整 JSON，核对候选唯一性、引用与摘要，并在现有提交门禁前重新验证当前任务容量。回执与内联 JSON 同时出现时，只有二者规范化结果相同才接受。成功回执气泡替换成验证过的完整 JSON，写回失败时 helper 仍可返回完整 JSON。提交失败会带阶段、错误码和字段诊断进入重新决策，语法位置在解析器可提供时包含行列及局部文本。
 
-经典主调用通过 `runPrompt` 的 `prepareModelPrompt` 在队列、会话接管、上下文压缩及配置等待完成后读取当前任务，统一刷新补充需求、报告水位、活动成员、派发容量和 helper 调用上下文，再生成实际执行提示词。准备期间新增的需求与汇报纳入本次判断。实际调用期间新增需求会设置本次决策失效标记并中止当前主调用，返回 `pending-requirements` 后由同轮重新决策，不能让旧 JSON 继续提交。子任务完成只设置待续跑标记，不中止主调用；若旧调用准备收口为 `completed` 或 `blocked`，宿主保留父任务运行态并立即唤醒下一轮 JSON 决策。JSON 纠错沿用首次实际调用的报告水位与 blocked ID，执行前复核需求。等待期间需求已变化时直接交回同轮重新决策。停止或目标失效时终止准备。
+经典主调用通过 `runPrompt` 的 `prepareModelPrompt` 在队列、会话接管、上下文压缩及配置等待完成后读取当前任务，统一刷新补充需求、报告水位、活动成员、派发容量和 helper 调用上下文，再生成实际执行提示词。准备期间新增的需求与汇报纳入本次判断。实际调用期间新增需求会设置本次决策失效标记并中止当前主调用，返回 `pending-requirements` 后由同轮重新决策，不能让旧 JSON 继续提交。子任务完成只唤醒等待者，不中止当前主调用。当前有效 JSON 先经校验，并将决策结论与本轮冻结的报告水位一起提交；若仍有晚到未读汇报，终态决策在同一原子写入中保留其业务结论并让父任务维持运行，原控制器随即处理队列。最终状态和群聊收束仅在后续决策确认无未读汇报时提交。已纳入本轮提示的完成事件不会触发重复决策。JSON 纠错沿用首次实际调用的报告水位与 blocked ID，执行前复核需求。等待期间需求已变化时直接交回同轮重新决策。停止或目标失效时终止准备。
 
 调用链和回归位于 `src/extensionHost/loopOrchestration.ts`、`src/loopMainDecisionReceipt.ts`、`src/loopMainDecisionHelper.ts`、`src/shared/decisionReceiptFile.ts`、`src/shared/jsonFormatDiagnostic.ts`；相关定向证据由 2026-12-11 Loop 决策完整性计划及其子任务报告记录。helper 六种状态的 stdout 均在契约测试中通过 JSON 解析和严格宿主 validator。
 

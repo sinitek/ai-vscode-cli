@@ -531,12 +531,14 @@ function applyLoopMainDecision(
   decision: LoopMainDecision,
   progressSnapshot: ClassicProgressSnapshot,
   existing: LoopTaskRecord,
+  options: { deferTerminalStatus?: boolean } = {},
 ): { status: "completed" | "continue" | "blocked" | "clarify"; task: LoopTaskRecord; subtasks?: LoopSubtaskRecord[] } | null {
   if (existing.status !== "running" || existing.userStopSource) return null;
   const transition = transitionLoopMainDecision({
     task: existing,
     decision,
     progressSnapshot,
+    deferTerminalStatus: options.deferTerminalStatus,
     now: Date.now(),
   });
   const task = updateLoopTaskRecord(taskId, {

@@ -357,13 +357,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   } = requiredDeps;
 
   function wakeClassicLoop(taskId: string): boolean {
-    const active = activeMainDecisions.get(taskId);
-    if (active) {
-      const current = readLoopTaskRecord(taskId);
-      const watermark = current?.loopProgressReportAt ?? 0;
-      if (current?.subTasks.some(item => item.status === "completed"
-        && (item.progressReportedAt ?? 0) > watermark)) active.wakePending = true;
-    }
     deps.onClassicTaskWake?.(taskId);
     const wake = wakeListeners.get(taskId);
     wake?.();
@@ -444,7 +437,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     round: number;
     promptPrepared: boolean;
     invalidated: boolean;
-    wakePending: boolean;
     cancel?: () => void;
   }>();
 
@@ -465,7 +457,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   }
 
   async function runClassicLoopMainDecision(options: Parameters<typeof runClassicLoopMainDecisionImpl>[0]): Promise<LoopMainDecisionRunResult> {
-    const active = { target: { ...options.target }, round: options.round, promptPrepared: false, invalidated: false, wakePending: false };
+    const active = { target: { ...options.target }, round: options.round, promptPrepared: false, invalidated: false };
     activeMainDecisions.set(options.task.id, active);
     try {
       return await runClassicLoopMainDecisionImpl(options);
@@ -904,7 +896,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     }
 
     const validated = decision;
-    return retryClassicMainStorage(() => {
+    return retryClassicMainStorage(async () => {
       const current = readClassicMainTask(task.id);
       if (!current || current.status !== "running" || current.userStopSource) {
         return { status: "interrupted", task: current ?? task, runStatus: "stopped" };
@@ -919,9 +911,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         return { status: "interrupted", task: latest ?? current, runStatus: "stopped" };
       };
       let decision = validated;
-      if (activeDecision?.wakePending && (decision.status === "completed" || decision.status === "blocked")) {
-        return { status: "waiting", task: latestAfterRun, decision };
-      }
       if (hasNewRequirements(latestAfterRun)) {
         deps.removeLoopMainDecisionMessage?.(target, task.id, round);
         return { status: "pending-requirements", task: latestAfterRun };
@@ -936,7 +925,6 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       if (queuedReports.length) wakeClassicLoop(task.id);
       const continuations = requested.filter(item => item.id && item.continueFromSubtaskId === item.id && resumableIds.has(item.id));
       const { active, remaining } = classicDispatchCapacity(latestAfterRun, continuations.map(item => item.continueFromSubtaskId!));
-      const hasWaitingBatch = [...waitingBatches.values()].some((batch) => batch.taskId === task.id);
       function waitWithProgress(waitDecision: LoopMainDecision): LoopMainDecisionRunResult {
         const patch = classicReportProgressPatch(latestAfterRun, waitDecision, snapshot.progressSnapshot);
         const updated = patch.loopProgressReportAt !== undefined ? updateLoopTaskRecord(task.id, patch, writeOptions) : null;
@@ -966,23 +954,35 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           return waitWithProgress(decision);
         }
       }
-      if (queuedReports.length && (decision.status === "waiting" || decision.status === "completed" || decision.status === "blocked")) {
+      if (queuedReports.length && decision.status === "waiting") {
         return waitWithProgress(decision);
       }
-      if ((active.length || hasWaitingBatch) && (decision.status === "waiting" || decision.status === "completed" || decision.status === "blocked")) {
+      if (active.length && (decision.status === "waiting" || decision.status === "completed" || decision.status === "blocked")) {
         if (decision.status === "waiting") return waitWithProgress(decision);
         appendMainDecisionGroupChat?.(latestAfterRun, decision, []);
         return { status: "waiting", task: latestAfterRun, decision };
       }
       if (decision.status === "waiting") {
-        const paused = updateLoopTaskRecord(task.id, { status: "needs-review", finalSummary: "当前没有可等待的活动子任务，请复核后继续。" }, writeOptions);
+        const progressPatch = classicReportProgressPatch(latestAfterRun, decision, snapshot.progressSnapshot);
+        const paused = updateLoopTaskRecord(task.id, {
+          ...progressPatch,
+          status: "needs-review",
+          finalSummary: "当前没有可等待的活动子任务，请复核后继续。",
+        }, writeOptions);
         if (!paused) return interrupted();
         appendMainDecisionGroupChat?.(paused, decision, []);
         return { status: "needs-review", task: paused, decision };
       }
       const decisionToApply = prepareBlockerRecoveryDecision(latestAfterRun, decision);
-      const result = applyLoopMainDecisionForRun(latestAfterRun, decisionToApply, snapshot.progressSnapshot);
+      const deferTerminalStatus = queuedReports.length > 0 && active.length === 0
+        && (decisionToApply.status === "completed" || decisionToApply.status === "blocked");
+      const result = applyLoopMainDecisionForRun(latestAfterRun, decisionToApply, snapshot.progressSnapshot, deferTerminalStatus);
       if (result.status === "interrupted") return interrupted();
+      if (deferTerminalStatus) {
+        // Persist this valid decision and the frozen report watermark without
+        // exposing a terminal parent state while its wake queue is non-empty.
+        return { status: "waiting", task: result.task, decision: decisionToApply };
+      }
       if (result.task.loopProgressPercent !== latestAfterRun.loopProgressPercent) refreshOpenLoopGroupChatPanelForTask(task.id);
       return result;
     });
@@ -1003,12 +1003,13 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     task: LoopTaskRecord,
     decision: LoopMainDecision,
     progressSnapshot: ClassicProgressSnapshot,
+    deferTerminalStatus: boolean,
   ): LoopMainDecisionRunResult {
     if (decision.status === "blocked") {
       decision = { ...decision, finalSummary: appendLoopSubtaskFailureEvidence(decision.finalSummary,
         getLoopSubtaskFailureLines(task.subTasks)) };
     }
-    const decisionResult = applyLoopMainDecision(task.id, decision, progressSnapshot, task);
+    const decisionResult = applyLoopMainDecision(task.id, decision, progressSnapshot, task, { deferTerminalStatus });
     if (!decisionResult) return { status: "interrupted", task, runStatus: "stopped" };
     if (decisionResult.status === "completed") {
       return { status: "completed", task: decisionResult.task, decision };
@@ -1110,7 +1111,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       `主任务发言：第 ${round} 轮${formatLoopGroupChatMemberName(mainTitle)}`,
       JSON.stringify(decision),
     );
-    if (decision.status === "completed") {
+    if (decision.status === "completed" && task.status === "completed") {
       appendLoopMainSubChatSection(task, "群聊收束", buildLoopCompletedConclusionAndSummaryMarkdown(task, decision));
     }
   }
@@ -1414,7 +1415,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           if (queued && (batch?.executing || subtaskRuns.has(subtaskKey(candidate.id, item.id)))) continue;
           const receipt = deps.getLatestLoopRoundRunRecord?.(candidate.id, undefined, "subtask", item.id, attemptId);
           const completedReceipt = Boolean(started && receipt?.status === "end"
-            && receipt.loopAttemptId === attemptId && receipt.endedAt >= since
+            && receipt.loopAttemptId === attemptId && receipt.startedAt >= since
             && receipt.endedAt >= receipt.startedAt);
           if (completedReceipt) {
             const latest = readLoopTaskRecord(candidate.id);
