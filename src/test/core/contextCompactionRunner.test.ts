@@ -1461,6 +1461,25 @@ test("Grok compaction keeps the mapped session, selected model and silent status
   assert.deepEqual(calls.claudeRunnerOptions, []);
 });
 
+test("silent Grok compaction keeps the main review route and the current configuration fingerprint", async () => {
+  const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+  const { deps, calls } = createStrategySelectionDeps({ cli: "grok", selectedModel: "default-model" });
+  deps.getActiveConfigIdForCli = () => "review-profile";
+  deps.readReviewTurnSelection = (cli, session, configId) => {
+    assert.deepEqual([cli, session, configId], ["grok", "session-1", "review-profile"]);
+    return { model: "main-review-model", thinkingMode: "low" };
+  };
+  deps.readRuntimeConfigFingerprint = async (cli, configId, cwd) => {
+    assert.deepEqual([cli, configId, cwd], ["grok", "review-profile", "/workspace"]);
+    return "current-fingerprint";
+  };
+  assert.equal(await runContextCompactionWithDeps(deps, { silent: true }), true);
+  assert.deepEqual(calls.grokRunnerOptions, [{
+    sessionId: "session-1", configFingerprint: "current-fingerprint", command: "grok", agentArgs: [], cwd: "/workspace",
+    thinkingMode: "low", interactiveMode: "coding", model: "main-review-model", localSessionId: "mapped-1",
+  }]);
+});
+
 test("Grok manual compaction uses a real ACP session id without requiring a mapping", async () => {
   const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
   const { deps, calls } = createStrategySelectionDeps({ cli: "grok", currentSessionId: "real-acp-session", mappedId: null });

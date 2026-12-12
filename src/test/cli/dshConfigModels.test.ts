@@ -16,12 +16,24 @@ import {
   toDshModelWireValue,
 } from "../../cli/dshConfigModels";
 import { installVscodeMock } from "../vscodeMock";
+import { commitDshDocument as commitDshProfileDocument, serializeDshProfile } from "../../cli/dshProfileDocument";
 
 installVscodeMock();
 
 const { readExplicitDshPatchArgs } = require("../../cli/config") as typeof import("../../cli/config");
 
 const EXAMPLE = createDshExampleProfileText();
+
+test("profile codec normalization matches the compatibility facade", () => {
+  const codec = commitDshProfileDocument(EXAMPLE);
+  const facade = commitDshDocument(EXAMPLE);
+  assert.equal(codec.ok, true);
+  assert.equal(facade.ok, true);
+  if (!codec.ok || !facade.ok) return;
+  assert.deepEqual(codec.document, facade.document);
+  assert.equal(codec.content, serializeDshProfile(codec.document));
+  assert.deepEqual(parseDshConfigModels(codec.content), parseDshConfigModels(facade.content));
+});
 
 test("accepts only the three API protocols supported by custom DSH providers", () => {
   assert.deepEqual(DSH_SUPPORTED_APIS, ["openai-completions", "openai-responses", "anthropic-messages"]);

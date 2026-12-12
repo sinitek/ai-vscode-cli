@@ -517,7 +517,7 @@ export type ContextCompactionRunDeps = {
   resolveWorkspaceCwd: () => string | undefined;
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   getSelectedCliModel: (cli: CliName, configId?: string | null) => string | null;
-  readCodexReviewTurnSelection?: (session: string, configId: string | null) => { model: string; thinkingMode: ThinkingMode } | undefined;
+  readReviewTurnSelection?: (cli: CliName, session: string, configId: string | null) => { model: string; thinkingMode: ThinkingMode } | undefined;
   getEffectiveThinkingMode: (cli: CliName, model: string | null) => ThinkingMode;
   getWorkspaceInteractiveMode: (cli: CliName) => InteractiveMode;
   applyThinkingWorkspaceFiles: (cli: CliName, thinkingMode: ThinkingMode, cwd?: string) => void;
@@ -668,7 +668,10 @@ async function executeGrokContextCompaction(
     deps.appendSystemMessage(t("rules.compactNoSession"));
     return false;
   }
+  const configFingerprint = deps.readRuntimeConfigFingerprint
+    ? await hooks.withCompactionTimeout(deps.readRuntimeConfigFingerprint(run.cli, run.activeConfigId, run.cwd)) : undefined;
   const runner = deps.interactiveRunnerManager.getOrCreateGrokRunner({
+    ...(configFingerprint === undefined ? {} : { configFingerprint }),
     sessionId: run.sessionId,
     command: run.command,
     agentArgs: run.args,
@@ -1142,7 +1145,7 @@ export async function runContextCompactionWithDeps(
 
   const cwd = deps.resolveWorkspaceCwd();
   const activeConfigId = deps.getActiveConfigIdForCli(cli);
-  const reviewTurn = cli === "codex" && options.silent ? deps.readCodexReviewTurnSelection?.(sessionId, activeConfigId) : undefined;
+  const reviewTurn = options.silent ? deps.readReviewTurnSelection?.(cli, sessionId, activeConfigId) : undefined;
   const selectedModel = reviewTurn?.model ?? deps.getSelectedCliModel(cli, activeConfigId);
   const thinkingMode = reviewTurn?.thinkingMode ?? deps.getEffectiveThinkingMode(cli, selectedModel);
   const interactiveMode = deps.getWorkspaceInteractiveMode(cli);

@@ -122,6 +122,41 @@ test("balances up to nine events across three sessions and returns FIFO findings
   }
 });
 
+test("finishes batch startup after every slot starts or fails while valid reviewers are still working", async () => {
+  let finishOpening!: () => void;
+  let sendReceipt!: () => void;
+  let finishStartup!: () => void;
+  const lastOpening = new Promise<void>(resolve => { finishOpening = resolve; });
+  const receipt = new Promise<void>(resolve => { sendReceipt = resolve; });
+  const startup = new Promise<void>(resolve => { finishStartup = resolve; });
+  let opened = 0;
+  let startupCount = 0;
+  const runner = new LoopPlusCloneReviewRunner({
+    isCurrent: () => true,
+    onStartupComplete: () => { startupCount++; finishStartup(); },
+    transport: { async openVerifiedSession(route) {
+      const slot = ++opened;
+      if (slot === 2) return undefined;
+      if (slot === 3) await lastOpening;
+      return session(route, `reviewer-${slot}`, { async *finalResponse(prompt) {
+        await receipt;
+        yield Buffer.from(JSON.stringify(receivePrompt(prompt)));
+      } });
+    } },
+  });
+  const run = runner.run(input(3));
+  await setImmediate();
+  assert.equal(opened, 3);
+  assert.equal(startupCount, 0);
+  finishOpening();
+  await startup;
+  assert.equal(startupCount, 1);
+  sendReceipt();
+  const result = findings(await run);
+  assert.deepEqual(result.map(row => row.sessionId), ["reviewer-1", undefined, "reviewer-3"]);
+  assert.equal(startupCount, 1);
+});
+
 test("reviewer transport keeps its full assigned prompt while tab metadata omits it", async () => {
   const started: CloneReviewTabRun[] = [];
   const sentPrompts = new Map<string, string>();

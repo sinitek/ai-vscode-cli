@@ -26,6 +26,7 @@ export type PromptRunInput = {
   loopPlusFinalAssistantHandoff?: (handoff: LoopPlusFinalAssistantHandoff) => void;
   loopPlusReviewScope?: import("./loopPlusReviewScope").LoopPlusReviewScope;
   loopPlusReviewBinding?: true;
+  loopPlusReviewCreation?: Promise<void>;
   loopPlusMainRuntime?: {
     onUnexpectedExit: (nativeSessionId: string) => void;
     recovery?: {

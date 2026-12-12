@@ -219,7 +219,7 @@ async function run() {
   const repairScope = process.argv.includes("--repair-scope");
   const live = freshLive || process.argv.includes("--live-review");
   const observationMs = live ? 600_000 : 45_000;
-  const compactBeforeReview = process.argv.includes("--compact-before-review");
+  const compactAfterReviewStarts = process.argv.includes("--compact-after-review-starts");
   const activeMain = process.argv.includes("--active-main");
   const automaticWake = process.argv.includes("--watchdog");
   const frozen = !process.argv.includes("--queued");
@@ -237,8 +237,8 @@ async function run() {
   const slotSizes = reportEvidence || recoverNextBatch || count === 1 ? [count] : mixed ? Array(count - unconfirmedCount).fill(1) : count === 4 ? [2, 1, 1] : [3, 3, 3];
   const parallelCount = recoverNextBatch ? 1 : count - unconfirmedCount;
   const patrolDelayMs = automaticWake ? 315000 : 0;
-  // Completing the review decision starts native auto-compaction at the same time as fork admission.
-  const reviewDecisionDelayMs = compactBeforeReview ? 301000 : 0;
+  // Cross the production auto-compaction threshold on the authorizing main turn.
+  const reviewDecisionDelayMs = compactAfterReviewStarts ? 301000 : 0;
   assert.ok(archive && destination && native && fs.existsSync(native), "Pass a VSIX, an evidence directory and CODEX_REVIEW_TEST_EXECUTABLE");
   const temporaryRoot = path.join(require("node:os").homedir(), "work", "tmp", new Date().toISOString().slice(0, 10).replaceAll("-", ""));
   fs.mkdirSync(temporaryRoot, { recursive: true });
@@ -329,7 +329,8 @@ async function run() {
         return;
       }
       assert.equal(body.model, model);
-      if (compactBeforeReview && request.url === "/v1/responses/compact") {
+      if (compactAfterReviewStarts && request.url === "/v1/responses/compact") {
+        assert.equal(state.groups.length, slotSizes.length, "native compaction must follow all reviewer starts");
         state.phases.push("native-compact");
         await pause(1200);
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ output: [
@@ -499,7 +500,7 @@ async function run() {
         }
       } else {
         // Some Codex versions ask for a compaction summary on the regular Responses endpoint.
-        const compacting = compactBeforeReview && state.parallelReviewDecisions.length > 0 && !state.groups.length;
+        const compacting = compactAfterReviewStarts && state.groups.length === slotSizes.length && !state.phases.includes("native-compact");
         if (compacting) delayMs = 1200;
         state.phases.push(compacting ? "native-compact" : "seed");
         reply = "测试会话已就绪。";
@@ -533,7 +534,7 @@ async function run() {
     const configContent = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8");
     write(path.join(codexDir, "__config", profileId + ".json"), { id: profileId, name: "隔离恢复测试", platform: cli,
       content: configContent, configContent, authContent: fs.readFileSync(path.join(codexDir, "auth.json"), "utf8"), createdAt: Date.now(), updatedAt: Date.now() });
-    write(path.join(home, ".sinitek_cli/settings.json"), { currentCli: cli, autoCompactContextAfterRun: compactBeforeReview,
+    write(path.join(home, ".sinitek_cli/settings.json"), { currentCli: cli, autoCompactContextAfterRun: compactAfterReviewStarts,
       humanInteractionEnabled: false, memoryAutoExtractAfterLoopTask: false, loopPlusDecisionSubtaskMax: 10 });
     write(path.join(userData, "User/settings.json"), { "window.restoreWindows": "none", "extensions.autoCheckUpdates": false,
       "extensions.autoUpdate": false, "update.mode": "none", "telemetry.telemetryLevel": "off", "security.workspace.trust.enabled": false,
@@ -738,6 +739,11 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       await pause(receiptDelayMs);
       note.receiptWaitMs = Math.round(performance.now() - started);
       assert.equal(state.mainRead.length, 0);
+    }
+    if (compactAfterReviewStarts) {
+      await until("native compaction finished while reviewer receipts are held", () => readReviewLogs(home).hostLogs.some(line =>
+        line.includes("] auto-context-compact-after-run-finished |")
+          && dataFor(line).sessionId === nativeSession && dataFor(line).compacted), 45000);
     }
     releaseReview();
     if (reconnectNextBatch) {
@@ -980,20 +986,24 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
     assert.ok(reasons.lastIndexOf("reviewer-started") < reasons.indexOf("verified"));
     assert.ok(reasons.lastIndexOf("verified") < reasons.indexOf("reports-read"));
     write(path.join(destination, "installed-continue.log"), successful.join("\n") + "\n");
-    if (compactBeforeReview) {
+    if (compactAfterReviewStarts) {
       const compact = hostLogs.filter(line => /\] (?:auto-context-compact-after-run-overlap-loop-dispatch|context-compact-codex-complete|auto-context-compact-after-run-finished) \|/u.test(line)
         && Object.values(dataFor(line)).includes(nativeSession));
       write(path.join(destination, "compaction.log"), compact.join("\n") + "\n");
       assert.ok(compact.some(line => line.includes("] context-compact-codex-complete |")), "native compaction completed on the restored session");
       const finished = compact.find(line => line.includes("] auto-context-compact-after-run-finished |") && dataFor(line).compacted);
-      const opening = successful.find(line => dataFor(line).reason === "opening");
+      const started = successful.filter(line => dataFor(line).reason === "reviewer-started");
+      const receipts = successful.filter(line => dataFor(line).reason === "verified");
       const timestamp = line => Date.parse(line.slice(1, line.indexOf("]")));
-      assert.ok(finished && opening && timestamp(finished) <= timestamp(opening), "the recovered thread finished compacting before fork");
-      const waitedAtAdmission = successful.some(line => dataFor(line).reason === "binding-refreshed"
-        && dataFor(line).bindingTiming?.phase === "admission" && dataFor(line).bindingTiming.steps.compaction?.durationMs > 0)
-        && successful.some(line => dataFor(line).reason === "compaction-finished");
-      note.compaction = { finishedBeforeFork: true, waitedAtAdmission };
-      assert.ok(waitedAtAdmission, "fork admission waited for the original thread to finish compacting");
+      assert.equal(started.length, slotSizes.length);
+      assert.ok(finished && started.every(line => timestamp(line) < timestamp(finished)), "all reviewer slots started before compaction completed");
+      assert.ok(receipts.length && receipts.every(line => timestamp(finished) < timestamp(line)), "receipts were verified after compaction");
+      assert.ok(!successful.some(line => dataFor(line).reason === "compaction-finished"
+        && ["admission", "start", "fork"].includes(dataFor(line).bindingTiming?.phase)), "review startup did not wait for its queued compaction");
+      const nativeSpawns = hostLogs.filter(line => line.includes("] codex-app-server-spawn-runner |")
+        && dataFor(line).threadId === nativeSession && timestamp(line) <= timestamp(finished));
+      assert.equal(nativeSpawns.length, 1, "review startup and compaction reused the original main app-server");
+      note.compaction = { startsAfterAllReviewers: true, finishedBeforeReceipts: true, nativeMainConnections: nativeSpawns.length };
     }
     Object.assign(note, { batch, taskRef, reviewed: snapshot.seenAttempts.length, wireApiConfigured: /wire_api\s*=\s*"responses"/u.test(fs.readFileSync(path.join(codexDir, "config.toml"), "utf8")), passed: true });
     assert.ok(note.wireApiConfigured);
@@ -1009,10 +1019,15 @@ runner.refreshCloneReviewBindingForReview = function(thread, report, guard) {
       try { await until("isolated application exit", () => app.exitCode !== null || app.signalCode, 5000); }
       catch { app.kill(); }
     }
+    if (compactAfterReviewStarts) {
+      note.isolatedHostExit = app?.exitCode ?? null;
+      note.passed &&= note.isolatedHostExit === 0;
+    }
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     write(path.join(destination, "installed-continue.json"), note);
     console.log(JSON.stringify({ root, phases: state.phases, errors: state.errors, passed: note.passed === true }));
+    if (compactAfterReviewStarts && note.compaction) assert.equal(note.isolatedHostExit, 0, "isolated VS Code exited normally");
   }
 }
 if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });

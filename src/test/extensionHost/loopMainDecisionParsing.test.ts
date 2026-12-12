@@ -1030,6 +1030,41 @@ test("explicit main-member navigation restores the existing task session in ever
   }
 });
 
+test("显式继续可复用较新 Loop 用过的空闲主会话", () => {
+  const task = { ...createNeedsReviewTask(), status: "stopped" as const, sessionId: "original-session" };
+  const { tabs, deps } = missingMainTabFixture();
+  const tab = { id: "restored-tab", cli: task.cli, sessionId: task.sessionId,
+    sessionIdByCli: { [task.cli]: task.sessionId }, createdAt: 1 };
+  tabs.push(tab);
+  let busy = false;
+  let role: "main" | "subtask" = "main";
+  const checked: string[][] = [];
+  const host = createPromptRunRuntimeHost({
+    ...deps,
+    resolveConversationTabLoopContext: () => ({ taskRole: role, loopTaskId: "newer-loop" }),
+    isSharedLoopMainSessionBusy: (tabId, taskId) => { checked.push([tabId, taskId]); return busy; },
+  });
+
+  assert.equal(host.prepareLoopOriginContinuationTarget(task), null);
+  assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), null);
+  const expected = { tabId: tab.id, cli: task.cli, sessionId: task.sessionId };
+  const explicit = { reuseSharedMainSession: true };
+  assert.deepEqual(host.prepareLoopOriginContinuationTarget(task, explicit), expected);
+  assert.deepEqual(host.resolveLoopMainPromptTarget(task, { ...explicit, createIfMissing: true }), expected);
+  assert.deepEqual(checked, [[tab.id, "newer-loop"], [tab.id, "newer-loop"]]);
+  assert.deepEqual(tabs, [tab]);
+
+  busy = true;
+  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
+  busy = false;
+  role = "subtask";
+  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
+  role = "main";
+  assert.equal(host.prepareLoopOriginContinuationTarget({ ...task, workspaceKey: "foreign" }, explicit), null);
+  tabs.push({ ...tab, id: "duplicate-session" });
+  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
+});
+
 test("旧任务丢失主标签和会话字段时，根据同一主执行及消息恢复", () => {
   const task = { ...createNeedsReviewTask(), sessionId: null };
   const { tabs, deps } = missingMainTabFixture();

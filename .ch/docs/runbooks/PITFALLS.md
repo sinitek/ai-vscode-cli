@@ -14,6 +14,8 @@
 
 ## Loop+ 主会话压缩后整批转主审
 
+- 主任务的长回合授权并行验收时，按同一批次确认全部 `reviewer-started` 先于原生压缩请求。再核对主线程的 `codex-app-server-spawn-runner` 和压缩后的 `verified`。如果线程 ID 保持、进程却替换且回执报 `stale`，核对配置指纹是否把验收探测补写的 `wire_api = "responses"` 当作配置变化。安装包回归会省略该默认值并暂扣回执，覆盖补写、压缩和压缩后提交的完整时序。
+
 - 在同一 `batch` 中查看 `bindingTiming.steps`。只有 `compaction`、`task-identity` 等步骤时，拒绝发生在原生 fork 之前。旧版的 `identity-mismatch` 汇总了标签对象、任务、会话及模型多项比较，无法据此推断账号变化。
 - 主任务身份以运行中的任务、工作区、Tab ID、会话和原生线程为准。同一标签重载、原生连接返回相同配置时可继续验收。定位新失败时按群聊原因码查看变化的维度，再用各槽的 `reviewer-started`、`verified` 和 attempt 的 `parallelReviewed` 核对实际结算。[并行验收诊断](../../../docs/LOOP_PLUS_PARALLEL_CLONE_REVIEW.md#本地诊断)
 

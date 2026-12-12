@@ -119,6 +119,14 @@ async function readCodexRuntimeConfigSnapshot(workingDirectory?: string, codexHo
     throw new Error("Codex 运行配置格式无效，已停止复用连接。");
   }
   await effectiveProjectConfig(config, workingDirectory);
+  const providers = config.model_providers;
+  const provider = typeof config.model_provider === "string" && isPlainObject(providers)
+    && Object.prototype.hasOwnProperty.call(providers, config.model_provider) ? providers[config.model_provider] : undefined;
+  if (isPlainObject(provider) && provider.wire_api === undefined) {
+    // Codex defaults the selected custom provider to Responses. A verified
+    // review probe may persist that default without changing the running route.
+    provider.wire_api = "responses";
+  }
   // Preserve configured source and symlink target identity even for equal values.
   const sources = await readSources();
   if (initialSources?.some((source, index) => source[1] !== sources[index][1])) {

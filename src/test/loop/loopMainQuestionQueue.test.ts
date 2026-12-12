@@ -51,6 +51,50 @@ test("the finishing main turn queues compaction before pending questions and rev
   assert.deepEqual(calls, ["handoff", "compact", "child", "question", "review"]);
 });
 
+test("compaction queued by a main decision is invisible to its reviewer until creation is done", async () => {
+  const queue = createLoopMainQuestionQueue();
+  const creation = deferred();
+  const compactStarted = deferred();
+  const compactDone = deferred();
+  const calls: string[] = [];
+  const main = queue.runMain("main", async () => {
+    void queue.runCompaction("main", async () => {
+      calls.push("compact");
+      compactStarted.resolve();
+      await compactDone.promise;
+    }, creation.promise);
+  });
+  const question = queue.runQuestion("main", { canRun: () => true }, async () => { calls.push("question"); });
+  await main;
+  await queue.runMain("child", async () => { calls.push("child"); });
+  assert.ok(queue.getCompaction("main"));
+  assert.equal(queue.getActiveCompaction("main"), undefined);
+  assert.deepEqual(calls, ["child"]);
+  creation.resolve();
+  await compactStarted.promise;
+  assert.equal(queue.getActiveCompaction("main"), queue.getCompaction("main"));
+  assert.deepEqual(calls, ["child", "compact"]);
+  compactDone.resolve();
+  await question;
+  assert.equal(queue.getActiveCompaction("main"), undefined);
+  assert.deepEqual(calls, ["child", "compact", "question"]);
+});
+
+test("stopping a compaction waiting for reviewer creation releases the tab without a late start", async () => {
+  const queue = createLoopMainQuestionQueue();
+  const creation = deferred();
+  const compact = queue.runCompaction("main", async () => assert.fail("cancelled compaction ran"), creation.promise);
+  const flight = queue.getCompaction("main")!;
+  const next = queue.runMain("main", async () => "next decision");
+  queue.cancelCompaction("main");
+  assert.equal(await flight.ready, false);
+  assert.equal(await next, "next decision");
+  creation.resolve();
+  await compact;
+  assert.equal(queue.getActiveCompaction("main"), undefined);
+  assert.equal(queue.isBusy("main"), false);
+});
+
 test("stopping queued maintenance cancels its continuation and a failed compaction releases the tab", async () => {
   const queue = createLoopMainQuestionQueue();
   const active = deferred();

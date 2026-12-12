@@ -311,6 +311,11 @@ export async function withLoopPlusExecutionRoot<TRoot extends { dispose: () => v
 }
 
 
+export type LoopMainTargetOptions = {
+  createIfMissing?: boolean;
+  reuseSharedMainSession?: boolean;
+};
+
 export type PromptRunRuntimeHostDeps = {
   decisionSubtaskMax?: (taskId?: string) => number;
   getActiveWorkspaceKey: () => string;
@@ -331,6 +336,7 @@ export type PromptRunRuntimeHostDeps = {
   buildLoopGroupChatMessageAction: (taskId: string, round?: number) => ChatMessageAction;
   runLoopPrompt: (input: PromptRunInput, options?: { targetTabId?: string | null; resumeTaskId?: string; resumeRequested?: boolean; schedulingMode?: "classic" | "event_driven" }) => Promise<void>;
   isTabRunActive: (tabId: string | null) => boolean;
+  isSharedLoopMainSessionBusy?: (tabId: string, otherTaskId: string) => boolean;
   refreshOpenLoopGroupChatPanelForTask: (taskId: string) => void;
   resolveConversationTabLoopContext: (tab: ConversationTabRecord) => { taskRole?: LoopTaskRole | null; loopTaskId?: string | null };
   resolveLoopTaskSessionId: (target: PromptRunTarget) => string | null;
@@ -1021,14 +1027,38 @@ function alignConversationTabToLoopTask(tab: ConversationTabRecord, task: LoopTa
   }
 }
 
-function prepareLoopOriginContinuationTarget(task: LoopTaskRecord): PromptRunTarget | null {
-  const chosen = findConversationTabForLoopResume(ensureConversationTabs().tabs, task, resolveConversationTabLoopContext);
+function findLoopMainContinuationTab(
+  tabs: readonly ConversationTabRecord[],
+  task: LoopTaskRecord,
+  options: LoopMainTargetOptions,
+): ConversationTabRecord | null {
+  const original = findConversationTabForLoopResume(tabs, task, resolveConversationTabLoopContext);
+  if (original || !options.reuseSharedMainSession || !task.sessionId || task.workspaceKey !== activeWorkspaceKey) {
+    return original;
+  }
+
+  // The last main message identifies the most recent task in the conversation.
+  // An explicit continuation already has its own task and persisted session.
+  const matching = tabs.filter(tab => getConversationTabSessionIdForCli(tab, task.cli) === task.sessionId);
+  if (matching.length !== 1) return null;
+  const [tab] = matching;
+  if (tab.loopSubtaskId || tab.loopReview || tab.pendingLoopMainTaskId || (tab.loopTaskId && tab.loopTaskId !== task.id)) return null;
+  const context = tab.cli === task.cli
+    ? resolveConversationTabLoopContext(tab)
+    : resolveLoopConversationTabContextFromMessages(loadSessionMessages(task.cli, task.sessionId));
+  if (context.taskRole !== "main" || !context.loopTaskId
+    || deps.isSharedLoopMainSessionBusy?.(tab.id, context.loopTaskId) !== false) return null;
+  return tab;
+}
+
+function prepareLoopOriginContinuationTarget(task: LoopTaskRecord, options: LoopMainTargetOptions = {}): PromptRunTarget | null {
+  const chosen = findLoopMainContinuationTab(ensureConversationTabs().tabs, task, options);
   if (chosen) {
     alignConversationTabToLoopTask(chosen, task);
     persistConversationTabsToWorkspaceSettings();
     return resolvePromptRunTargetFromConversationTab(chosen);
   }
-  return resolveLoopMainPromptTarget(task, { createIfMissing: true });
+  return resolveLoopMainPromptTarget(task, { ...options, createIfMissing: true });
 }
 
 function shouldCreateMissingLoopMainTab(
@@ -1046,10 +1076,10 @@ function shouldCreateMissingLoopMainTab(
 
 function resolveLoopMainPromptTarget(
   task: LoopTaskRecord,
-  options: { createIfMissing?: boolean } = {},
+  options: LoopMainTargetOptions = {},
 ): PromptRunTarget | null {
   const state = ensureConversationTabs();
-  const chosen = findConversationTabForLoopResume(state.tabs.filter((tab) => tab.cli === task.cli), task, resolveConversationTabLoopContext);
+  const chosen = findLoopMainContinuationTab(state.tabs.filter((tab) => tab.cli === task.cli), task, options);
   if (chosen) return resolvePromptRunTargetFromConversationTab(chosen);
 
   if (!shouldCreateMissingLoopMainTab(task, options)) {

@@ -343,6 +343,7 @@
         "src/shared/userHomePaths.ts",
         "src/extensionHost/cliModelSelectionStrategies.ts",
         "src/config/dshConfig.ts",
+        "src/cli/dshProfileDocument.ts",
         "src/cli/dshConfigModels.ts",
         "src/webview/configWebviewBridge.ts"
       ],
@@ -394,6 +395,9 @@
         },
         {
           "path": "src/config/dshConfig.ts"
+        },
+        {
+          "path": "src/cli/dshProfileDocument.ts"
         },
         {
           "path": "src/cli/dshConfigModels.ts"
@@ -2288,6 +2292,10 @@
           "anchor": "配置页字段分区"
         },
         {
+          "path": "src/cli/dshProfileDocument.ts",
+          "anchor": "commitDshDocument"
+        },
+        {
           "path": "src/cli/dshConfigModels.ts"
         },
         {
@@ -2343,6 +2351,10 @@
           "path": "media/config/assets/config-app-ui.js"
         },
         {
+          "path": "src/cli/dshProfileDocument.ts",
+          "anchor": "parseDshProfileDocument"
+        },
+        {
           "path": "src/cli/dshConfigModels.ts"
         },
         {
@@ -2373,6 +2385,9 @@
         },
         {
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/cli/dshProfileDocument.ts"
         },
         {
           "path": "src/cli/dshConfigModels.ts"
@@ -4702,7 +4717,7 @@
     {
       "id": "plugin.rule.loop_continuation_recovery",
       "name": "Loop 续跑复用就绪原档案并明确收尾请求",
-      "description": "Loop 与 Loop+ 续跑在启动准备阶段读取当前共享档案，不持有跨窗口互斥锁或执行租约，不因档案已切换或旧快照拒绝。显式应用、原生配置写入与读回校验保留各自既有规则。重启后，群聊按工作区和完整任务 ID 恢复，继续执行定位原任务主标签。缺少绑定时由用户从当前工作区明确选择。已有绑定但暂不可读时只按原完整 ID 重试。恢复页面后由用户显式执行。普通交互式主任务取得原生会话即持久绑定，首条回复前中断也可重建原会话标签。旧任务会话字段缺失时可交叉核对主执行记录与主消息。续跑提前拒绝、恢复失败和启动异常都发送 continueTaskSettled 回执。群聊进度刷新保留可继续按钮的节点和焦点，按最新可用状态同步按钮。待收尾请求可在刷新时按原 requestId 补收宿主回执。前端防止弹窗关闭后的重复确认，宿主按任务去重正在处理的续跑请求。 经典 Loop 与 Loop+ 恢复面板将持久绑定传给普通任务权威来源读取，经过身份门禁并恢复位置缓存，无需先激活主任务 Tab。记录不可读的继续请求仍须可见提示并结算回执。任务 Tab 和 serializer 并发打开时原恢复编辑器优先，释放临时面板加载等待并丢弃旧消息及异步结果；后续入口激活并刷新原面板。",
+      "description": "Loop 与 Loop+ 续跑在启动准备阶段读取当前共享档案，不持有跨窗口互斥锁或执行租约，不因档案已切换或旧快照拒绝。显式应用、原生配置写入与读回校验保留各自既有规则。重启后，群聊按工作区和完整任务 ID 恢复，继续执行定位原任务主标签。缺少绑定时由用户从当前工作区明确选择。已有绑定但暂不可读时只按原完整 ID 重试。恢复页面后由用户显式执行。普通交互式主任务取得原生会话即持久绑定，首条回复前中断也可重建原会话标签。旧任务会话字段缺失时可交叉核对主执行记录与主消息。续跑提前拒绝、恢复失败和启动异常都发送 continueTaskSettled 回执。群聊进度刷新保留可继续按钮的节点和焦点，按最新可用状态同步按钮。待收尾请求可在刷新时按原 requestId 补收宿主回执。前端防止弹窗关闭后的重复确认，宿主按任务去重正在处理的续跑请求。 群聊显式继续可按持久化的工作区、CLI 和会话 ID 复用历史中已被另一主任务使用的唯一空闲标签。新任务继续必须创建独立主标签和新会话，只复制原任务执行快照，不复用原主任务会话。另一任务仍有执行权、标签处于准备或调用状态、标签属于子任务或验收时不复用。自动恢复和配置锁恢复沿用精确任务身份。 经典 Loop 与 Loop+ 恢复面板将持久绑定传给普通任务权威来源读取，经过身份门禁并恢复位置缓存，无需先激活主任务 Tab。记录不可读的继续请求仍须可见提示并结算回执。任务 Tab 和 serializer 并发打开时原恢复编辑器优先，释放临时面板加载等待并丢弃旧消息及异步结果；后续入口激活并刷新原面板。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -4721,6 +4736,10 @@
         {
           "path": "src/extension.ts",
           "anchor": "restoreOriginalLoopRuntime"
+        },
+        {
+          "path": "src/extensionHost/promptRunRuntime.ts",
+          "anchor": "findLoopMainContinuationTab"
         },
         {
           "path": "src/loopGroupChatBinding.ts",
@@ -7277,7 +7296,7 @@
     {
       "id": "plugin.rule.loop_main_compact_overlaps_dispatch",
       "name": "Loop 主任务压缩与子任务派发并行",
-      "description": "Loop 与 Loop+ 主任务成功结束并触发执行后自动压缩时，压缩与独立会话的子任务派发并行；自动压缩作为本轮收尾进入主标签页队列，随后执行该页的提问和主调用。普通 Loop / Loop+ 群聊续跑遇到压缩时保留一次点击，压缩结束后重新核对任务、工作区和会话再续跑；显式中止取消等待。自动执行或显式续跑的子任务成功交接持久化后，先清理完成时捕获且身份仍匹配的旧 Tab，不等同会话前序压缩；随后在独立运行状态中后台压缩，按会话串行。原 Tab 或新 Tab 续接同一子会话时等待压缩，主任务与独立会话不等待后台压缩。回报或完成事件提交失败保留 Tab，不放行成功压缩。经典 Loop 的每次自动重试生成新 attemptId，收尾沿用本次调用身份。defer 快照保存 loopAttemptId，notify 仅消费身份完全相等的 pending，无身份通知只兼容无身份旧 pending；不匹配或重复通知不消费 pending，也不触发其回调。过期 attempt 不能放行新 attempt 的压缩或标签清理。Loop+ 完成回报提交后若宿主关页异常，可在保留 attempt、会话、工作区和活动运行守卫的前提下有界重试一次；仍失败则保留标签并记录关闭诊断。CLI 终态提示不代表报告已提交或标签已关闭。压缩按启动时读取的当前配置运行，配置档案切换、失败、超时或跳过不撤销已提交结果。成功且超过五分钟的触发条件与普通对话策略不变；三分钟只限制压缩，不限制关页。",
+      "description": "Loop 与 Loop+ 主任务成功结束并触发执行后自动压缩时，压缩与独立会话的子任务派发并行；自动压缩作为本轮收尾进入主标签页队列。Loop+ 允许并行验收的回合先校验决策，有效授权使同批槽位先完成 reviewer 创建或结束失败的启动，再开始压缩。reviewer 取证可与压缩并行。绑定核验只等待已经开始的压缩。压缩结束后执行该页的提问和主调用。普通 Loop / Loop+ 群聊续跑遇到压缩时保留一次点击，压缩结束后重新核对任务、工作区和会话再续跑；显式中止取消等待。自动执行或显式续跑的子任务成功交接持久化后，先清理完成时捕获且身份仍匹配的旧 Tab，不等同会话前序压缩；随后在独立运行状态中后台压缩，按会话串行。原 Tab 或新 Tab 续接同一子会话时等待压缩，主任务与独立会话不等待后台压缩。回报或完成事件提交失败保留 Tab，不放行成功压缩。经典 Loop 的每次自动重试生成新 attemptId，收尾沿用本次调用身份。defer 快照保存 loopAttemptId，notify 仅消费身份完全相等的 pending，无身份通知只兼容无身份旧 pending；不匹配或重复通知不消费 pending，也不触发其回调。过期 attempt 不能放行新 attempt 的压缩或标签清理。Loop+ 完成回报提交后若宿主关页异常，可在保留 attempt、会话、工作区和活动运行守卫的前提下有界重试一次；仍失败则保留标签并记录关闭诊断。CLI 终态提示不代表报告已提交或标签已关闭。压缩按启动时读取的当前配置运行，配置档案切换、失败、超时或跳过不撤销已提交结果。成功且超过五分钟的触发条件与普通对话策略不变；三分钟只限制压缩，不限制关页。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"

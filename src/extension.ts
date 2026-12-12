@@ -279,7 +279,7 @@ import { buildEditorContextState, buildLoopMainResumeText, buildLoopSubtaskBatch
 import { appendHiddenRetryErrorTraceMessage, buildHiddenRetryLimitMessage, buildHiddenRetryQueuedMessage, buildHiddenRetryStartedMessage, getAttemptFailureMessage, getErrorInfo, HIDDEN_RETRY_MAX_RETRIES, isAbortErrorInfo, isHiddenRetryEligibleAttempt, waitForHiddenRetryDelay } from "./promptRetry";
 import { isLoopResumePrompt, normalizeLoopResumePrompt } from "./loopTaskMessagePolicy";
 import { hasRetiredDepartmentIdentity, isRetiredDepartmentTab, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
-import { createLoopGroupChatPanelCoordinator, type ConfigLockResumeRequest } from "./extensionHost/loopGroupChatPanelCoordinator";
+import { createLoopGroupChatPanelCoordinator, type ConfigLockResumeRequest, type LoopOriginRestoreOptions } from "./extensionHost/loopGroupChatPanelCoordinator";
 import { readLoopTaskStoreResult, recoverLoopTaskStoreIdentityCatalog } from "./loopTaskStore";
 import { applyLoopInvocationModelRouting, applyLoopModelRoutingToPrompt, applyLoopPromptThinkingToOriginProfile, getLoopModelSwitchThinkingOptions, type LoopModelSwitchOption } from "./loopModelSwitch";
 import { createLoopModelSwitchResumeCoordinator, type ClassicLoopRecoveryBatch } from "./extensionHost/loopModelSwitchResume";
@@ -1625,6 +1625,8 @@ const promptRunRuntimeHost = createPromptRunRuntimeHost({
     return true;
   },
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
+  isSharedLoopMainSessionBusy: (tabId, otherTaskId) => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)
+    || loopMainQuestionQueue.isBusy(tabId) || collectRunningLoopTaskIds().has(otherTaskId) || loopPlusHostOwnership.hasForeignClaim(otherTaskId),
   getActiveWorkspaceKey: () => activeWorkspaceKey, getConversationTabById: (tabId) => getConversationTabById(tabId), getConversationTabs: () => ensureConversationTabs().tabs, createConversationTabId: () => createConversationTabId(), persistConversationTabsToWorkspaceSettings: () => persistConversationTabsToWorkspaceSettings(), postPanelState: () => postPanelState(), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), persistMessagesForTab: (cli, sessionId, tabId, messages) => persistMessagesForTab(cli, sessionId, tabId, messages), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), updatePendingSessionDraft: (tabId, patch, cli) => updatePendingSessionDraft(tabId, patch, cli), sendPanelMessage: (payload) => sendPanelMessage(payload), createMessageId: () => createMessageId(), readTaskStore: () => readTaskStore(), writeTaskStore: (store) => writeTaskStore(store), appendLoopMainSubChatMainDecision: (task, decision, subtasks) => appendLoopMainSubChatMainDecision(task, decision, subtasks), buildLoopGroupChatMessageAction: (taskId, round) => buildLoopGroupChatMessageAction(taskId, round), runLoopPrompt: (input, options) => runLoopPrompt(input, options), isTabRunActive: (tabId) => isTabRunActive(tabId), refreshOpenLoopGroupChatPanelForTask: (taskId) => refreshOpenLoopGroupChatPanelForTask(taskId), resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab), resolveLoopTaskSessionId: (target) => resolveLoopTaskSessionId(target), isLoopTaskBlockedByMainAiFailureLimit: (task) => isLoopTaskBlockedByMainAiFailureLimit(task), appendLoopMainSubChatSubtaskFinished: (task, subtask, runStatus, assistantContent) => appendLoopMainSubChatSubtaskFinished(task, subtask, runStatus, assistantContent), closeConversationTabAndRefreshPanel: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId), prepareSubtaskTabClose: prepareLoopSubtaskTabClose, handleLoopPlusSubtaskContinuation: (context, tabId) => handleLoopPlusSubtaskContinuation(context, tabId), stopLoopPlusParent: (taskId) => stopLoopPlusParent(taskId) });
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { updateLoopPlusDecisionResponse } = promptRunRuntimeHost;
@@ -2991,7 +2993,7 @@ function isConfigLockResumeSessionAvailable(task: LoopTaskRecord, restoredTabId?
     && isOriginalSession(run.sessionId));
 }
 
-async function restoreOriginalLoopRuntime(task: LoopTaskRecord, options?: { configLockRecovery: true; originalTabId?: string }): Promise<{
+async function restoreOriginalLoopRuntime(task: LoopTaskRecord, options?: LoopOriginRestoreOptions): Promise<{
   ok: boolean;
   target?: { tabId: string | null; cli: CliName };
   isOriginalTargetCurrent?: () => boolean;
@@ -3027,7 +3029,8 @@ async function restoreOriginalLoopRuntime(task: LoopTaskRecord, options?: { conf
     }
     const prepared = options?.configLockRecovery
       ? options.originalTabId ? resolvePromptRunTarget(options.originalTabId) : resolveLoopMainPromptTarget(task, { createIfMissing: true })
-      : prepareLoopOriginContinuationTarget(task);
+      : options?.newTaskTabId ? resolvePromptRunTarget(options.newTaskTabId)
+      : prepareLoopOriginContinuationTarget(task, { reuseSharedMainSession: options?.reuseSharedMainSession });
     if (!prepared?.tabId) {
       return { ok: false, message: t("loopGroupChatChat.continueUnavailable") };
     }
@@ -3189,6 +3192,11 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   setParallelReviewEnabled: enabled => updateStoredToolSettings({ loopPlusCloneReviewEnabled: enabled }),
   buildCompletedConclusionAndSummaryMarkdown: buildLoopCompletedConclusionAndSummaryMarkdown,
   resolveMainPromptTarget: resolveLoopMainPromptTarget,
+  createNewMainPromptTarget: (cli) => {
+    addConversationTab(cli, null);
+    const tabId = getActiveConversationTabId();
+    return tabId ? resolvePromptRunTarget(tabId) : null;
+  },
   resolveSubtaskConversationTabId: (task, subtaskId) => findRunningLoopSubtaskConversationTabId(
     { taskId: task.id, subtaskId },
     {
@@ -4485,7 +4493,7 @@ async function awaitCurrentCloneReviewBinding(
     const thread = resolveInteractiveMappedId("codex", session) ?? session;
     const root = expected?.root ?? resolveWorkspaceCwd();
     const result = await trace.measure("compaction", () => waitForLoopPlusReviewCompaction(
-      () => loopMainQuestionQueue.getCompaction(owner.target.tabId), signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS));
+      () => loopMainQuestionQueue.getActiveCompaction(owner.target.tabId), signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS));
     if (result) {
       report(result);
       if (result !== "compaction-finished") return undefined;
@@ -4544,7 +4552,7 @@ async function awaitCurrentCloneReviewBinding(
 async function refreshMainReviewBinding(owner: CloneReviewOwner, report?: BindingReporter, signal?: AbortSignal) {
   if (owner.target.cli === "codex") return awaitCurrentCloneReviewBinding(owner, report, signal);
   if (owner.target.cli !== "grok") return undefined;
-  const wait = await waitForLoopPlusReviewCompaction(() => loopMainQuestionQueue.getCompaction(owner.target.tabId),
+  const wait = await waitForLoopPlusReviewCompaction(() => loopMainQuestionQueue.getActiveCompaction(owner.target.tabId),
     signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS);
   if (wait) { report?.(wait); if (wait !== "compaction-finished") return undefined; }
   const current = () => {
@@ -6643,9 +6651,18 @@ async function runContextCompaction(
     resolveWorkspaceCwd,
     getActiveConfigIdForCli,
     getSelectedCliModel,
-    readCodexReviewTurnSelection: (session, configId) => {
-      if (interactiveRunnerManager.getCodexRunnerSelection(session)?.configId !== configId) return undefined;
-      return interactiveRunnerManager.getCodexRunner(session)?.readCloneReviewTurnSelection(resolveInteractiveMappedId("codex", session) ?? session);
+    readReviewTurnSelection: (cli, session, configId) => {
+      if (cli === "codex") {
+        if (interactiveRunnerManager.getCodexRunnerSelection(session)?.configId !== configId) return undefined;
+        return interactiveRunnerManager.getCodexRunner(session)?.readCloneReviewTurnSelection(resolveInteractiveMappedId(cli, session) ?? session);
+      }
+      if (cli === "grok") {
+        const entry = interactiveRunnerManager.getGrokReviewEntry(session);
+        if (!entry || (entry.configId ?? null) !== configId) return undefined;
+        const identity = entry.runner.readReviewIdentity(resolveInteractiveMappedId(cli, session) ?? session);
+        if (identity) return { model: identity.model, thinkingMode: entry.thinkingMode };
+      }
+      return undefined;
     },
     getEffectiveThinkingMode,
     getWorkspaceInteractiveMode,
@@ -6866,7 +6883,7 @@ async function maybeAutoCompactContextAfterPromptSuccess(
         if (isExtensionDeactivating || activeWorkspaceKey !== workspace || !tab || getConversationTabById(target.tabId) !== tab
           || tab.cli !== target.cli || getConversationTabSessionIdForCli(tab, target.cli) !== sessionId) return;
         await run();
-      }).catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
+      }, options.afterReviewCreation).catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
     },
   });
 }

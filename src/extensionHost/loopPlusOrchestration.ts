@@ -242,6 +242,7 @@ export type LoopPlusMainRequest = {
   reviewEventId: string | null;
   /** Eligible deliveries waiting on this native recovery turn. The turn consumes none of them. */
   reviewPermitEventIds?: readonly string[];
+  reviewCreation?: Promise<void>;
   reviewEventIds?: string[];
   reportEventIds?: string[];
   reportOnly?: boolean;
@@ -644,6 +645,7 @@ type Lifecycle = {
 };
 
 type ParentRuntime = {
+  releaseMainReviewCreation?: () => void;
   notifiedParallelAttempts?: Set<string>;
   taskId: string;
   ordinary: boolean;
@@ -2502,6 +2504,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       if (runtime.consumer !== consumer) {
         return;
       }
+      releaseMainReviewCreation(runtime);
       runtime.consumer = null;
       runtime.preparingMain = undefined;
       if (recovery && runtime.claimedMainRecovery === recovery) runtime.claimedMainRecovery = null;
@@ -2593,11 +2596,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return deps.commitOrdinaryRun ? Boolean(deps.commitOrdinaryRun(task, patch)) : Boolean(updateTask(task.id, patch));
   }
 
+  function releaseMainReviewCreation(runtime: ParentRuntime): void {
+    const release = runtime.releaseMainReviewCreation;
+    runtime.releaseMainReviewCreation = undefined;
+    release?.();
+  }
+
   async function runConsumer(runtime: ParentRuntime, adoptCommittedLifecycle: () => void, firstMainExecution?: FirstLoopMainExecution, resumeUserMessage?: string, recovery?: InterruptedMain): Promise<void> {
     if (recovery) await Promise.resolve();
     let executionRetryReason: string | null = null;
     let retryStartedAt: number | undefined;
     while ((firstMainExecution || !runtime.autoPaused) && !runtime.stopRequested && !runtime.scheduler.snapshot().parentStopped) {
+      releaseMainReviewCreation(runtime);
       const retryReason = !firstMainExecution && !recovery
         ? executionRetryReason ?? (runtime.protocolFailureCount > 0 ? runtime.protocolFailureReason : null) : null;
       if (retryReason) {
@@ -2771,6 +2781,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           executionRetryReason = null;
         }
         prepareDecisionSubmission(request);
+        if (step?.allowParallelReview && supportsLoopPlusCloneReview(request.target.cli)) {
+          request.reviewCreation = new Promise<void>((resolve) => { runtime.releaseMainReviewCreation = resolve; });
+        }
         handle = deps.runMain(request);
         runtime.currentMainRequest = request;
         runtime.currentMainStep = step;
@@ -2957,6 +2970,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         parsed = parseLoopPlusDecisionForFrozenInput(receiptContent ?? content, frozenParseInput);
       }
       const decision = parsed.decision;
+      if (decision?.status !== "parallel_review") releaseMainReviewCreation(runtime);
       if (decision?.status === "clarify") {
         const outcome = await waitForLoopPlusClarification(runtime, step, decision, content ?? "");
         if (outcome === "stop") {
@@ -3090,7 +3104,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   async function prepareParallelReview(runtime: ParentRuntime, capability: LoopPlusOrchestrationCloneReview,
-    abort: AbortController, before: LoopPlusSchedulerSnapshot, candidates: readonly LoopPlusReviewItem[]): Promise<{
+    abort: AbortController, before: LoopPlusSchedulerSnapshot, candidates: readonly LoopPlusReviewItem[],
+    onStartupComplete?: () => void): Promise<{
       clone?: CloneReviewBatch; progress: (items: readonly string[]) => CloneReviewProgress; reason: ReviewDiagnosticReason;
     }> {
     const nativePermit = runtime.nativeReviewPermit;
@@ -3222,7 +3237,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return false;
     };
     const integration = new LoopPlusCloneReviewIntegration({
-      diagnostics, acquireSlot: runtime.acquireReviewSlot, onFallback: code => {
+      diagnostics, acquireSlot: runtime.acquireReviewSlot, onStartupComplete, onFallback: code => {
         if (reason === "stale") setReason(slotFailures[0]?.reason ?? code);
       },
       onSlotFallback: (eventIds, reason) => { slotFailures.push({ eventIds, reason }); },
@@ -3520,10 +3535,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       parallelReviewProgressPercent: decision.progressPercent };
     if (queued) runtime.queuedReviewStep = reviewStep;
     else runtime.reviewStep = reviewStep;
-    void executeParallelReview(runtime, reviewStep, decision).catch(error => {
+    const release = runtime.releaseMainReviewCreation;
+    runtime.releaseMainReviewCreation = undefined;
+    void executeParallelReview(runtime, reviewStep, decision, release).catch(error => {
       reviewStep.parallelReviewFailure = `并行验收执行失败（${errorText(error)}），改由主任务验收。`;
       reviewStep.cloneReview?.abort.abort();
     }).finally(() => {
+      release?.();
       reviewStep.reviewRunning = false;
       try { deps.onParallelReviewActivityChange?.(runtime.taskId); } catch {}
       if (runtime.currentMainStep?.kind === "review" && runtime.currentMainStep !== reviewStep) {
@@ -3543,7 +3561,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return "continue";
   }
 
-  async function executeParallelReview(runtime: ParentRuntime, step: MainStep, decision: LoopPlusDecision): Promise<LoopPlusDecisionOutcome> {
+  async function executeParallelReview(runtime: ParentRuntime, step: MainStep, decision: LoopPlusDecision,
+    onStartupComplete?: () => void): Promise<LoopPlusDecisionOutcome> {
     const exactIds = decision.reviewEventIds ?? (decision.reviewEventId ? [decision.reviewEventId] : []);
     const before = runtime.scheduler.snapshot();
     if (step.kind !== "review" || !sameLoopPlusReportIds(exactIds, step.eventIds)
@@ -3578,7 +3597,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     runtime.reviewAdmission = admission;
     let batch: CloneReviewBatch | undefined;
     try {
-      const selection = await prepareParallelReview(runtime, capability, admission, before, items);
+      const selection = await prepareParallelReview(runtime, capability, admission, before, items, onStartupComplete);
       if (!isCurrentStep()) return "continue";
       if (!selection.clone && !step.retriedMissingBinding && !admission.signal.aborted
         && runtime.reviewStep === reviewStep

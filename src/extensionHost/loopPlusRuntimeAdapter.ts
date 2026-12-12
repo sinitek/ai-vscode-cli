@@ -526,6 +526,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       if (!firstMainExecution) {
         promptInput.loopPlusMainAdmission = admission;
       }
+      promptInput.loopPlusReviewCreation = request.reviewCreation;
       const observedMain = !firstMainExecution && promptInput.taskRole === "main" && !promptInput.loopSubtaskId
         && task?.schedulingMode === "event_driven"
         && request.target.cli === "codex";

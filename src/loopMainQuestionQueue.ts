@@ -13,6 +13,8 @@ type Work = {
   detach: () => void;
 };
 
+type Compaction = { controller: AbortController; done: Promise<void>; ready: Promise<boolean> };
+
 type SessionQueue = {
   pending: Work[];
   running: boolean;
@@ -21,7 +23,8 @@ type SessionQueue = {
 
 export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number } = {}) {
   const sessions = new Map<string, SessionQueue>();
-  const compactions = new Map<string, { controller: AbortController; done: Promise<void>; ready: Promise<boolean> }>();
+  const compactions = new Map<string, Compaction>();
+  const activeCompactions = new Map<string, Compaction>();
 
   function pump(tabId: string, queue: SessionQueue): void {
     if (queue.running) {
@@ -104,14 +107,26 @@ export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number }
     return enqueue(tabId, execute, admission);
   }
 
-  function runCompaction(tabId: string, execute: () => Promise<void>): Promise<void> {
+  function runCompaction(tabId: string, execute: () => Promise<void>, afterReviewCreation?: Promise<void>): Promise<void> {
     const previous = compactions.get(tabId);
     const controller = previous && !previous.controller.signal.aborted ? previous.controller : new AbortController();
     const { signal } = controller;
+    let canRun = !afterReviewCreation;
+    void afterReviewCreation?.then(() => {
+      canRun = true;
+      const queue = sessions.get(tabId);
+      if (queue) pump(tabId, queue);
+    });
     const run = enqueue(tabId, async () => {
       await Promise.resolve();
-      if (!signal.aborted) await execute();
-    }, { canRun: () => true, signal }, true);
+      if (signal.aborted) return;
+      activeCompactions.set(tabId, flight);
+      try {
+        await execute();
+      } finally {
+        activeCompactions.delete(tabId);
+      }
+    }, { canRun: () => canRun, signal }, true);
     const done = run.then(() => undefined, () => undefined).finally(() => {
       if (compactions.get(tabId)?.done === done) compactions.delete(tabId);
     });
@@ -123,13 +138,16 @@ export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number }
         resolve(!signal.aborted);
       });
     });
-    compactions.set(tabId, { controller, done, ready });
+    const flight = { controller, done, ready };
+    compactions.set(tabId, flight);
     return run;
   }
 
   return {
     isBusy: (tabId: string): boolean => sessions.has(tabId),
     getCompaction: (tabId: string | null | undefined) => tabId ? compactions.get(tabId) : undefined,
+    // A reviewer must never await the queued compaction that is waiting for its creation.
+    getActiveCompaction: (tabId: string): Compaction | undefined => activeCompactions.get(tabId),
     cancelCompaction: (tabId: string) => compactions.get(tabId)?.controller.abort(),
     runCompaction,
     runMain,

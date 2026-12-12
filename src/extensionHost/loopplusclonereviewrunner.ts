@@ -56,6 +56,7 @@ export type CloneReviewTab = {
 };
 
 type RunOptions = Readonly<{
+  onStartupComplete?: () => void;
   acquireSlot?: (signal: AbortSignal) => Promise<(() => void) | undefined>;
   diagnostics?: CloneReviewDiagnostics;
   onReviewerStarted?: (review: CloneReviewTabRun) => CloneReviewTab | void;
@@ -176,7 +177,20 @@ export class LoopPlusCloneReviewRunner {
     request.signal.addEventListener("abort", cancel, { once: true });
     try {
       const assignments = assignCloneReviewMaterials(request.snapshot.materials);
-      const outcomes = await Promise.all(assignments.map((materials, index) => this.reviewSession(request, run, materials, index + 1)));
+      let pendingStartup = assignments.length;
+      const outcomes = await Promise.all(assignments.map(async (materials, index) => {
+        let startedOrFinished = false;
+        const settleStartup = () => {
+          if (startedOrFinished) return;
+          startedOrFinished = true;
+          if (--pendingStartup === 0) this.options.onStartupComplete?.();
+        };
+        try {
+          return await this.reviewSession(request, run, materials, index + 1, settleStartup);
+        } finally {
+          settleStartup();
+        }
+      }));
       const batchReason = this.batchReason(request, run) ?? (run.abort.signal.aborted ? "timeout" : undefined);
       for (const [index, outcome] of outcomes.entries()) {
         const reason = batchReason ?? (outcome.sessionId && run.collisions.has(outcome.sessionId) ? "duplicate" : outcome.reason);
@@ -267,12 +281,13 @@ export class LoopPlusCloneReviewRunner {
 
   private reviewSession(
     request: FrozenCloneReviewRequest, run: ReviewRun, materials: readonly CloneReviewMaterial[], slot: number,
+    settleStartup: () => void,
   ): Promise<SessionResult> {
-    if (!this.options.acquireSlot) return this.runReviewSession(request, run, materials, slot);
+    if (!this.options.acquireSlot) return this.runReviewSession(request, run, materials, slot, settleStartup);
     return this.options.acquireSlot(run.abort.signal).then(async (release): Promise<SessionResult> => {
       if (!release) return { reason: "cancelled" };
       try {
-        return await this.runReviewSession(request, run, materials, slot);
+        return await this.runReviewSession(request, run, materials, slot, settleStartup);
       } finally {
         release();
       }
@@ -281,6 +296,7 @@ export class LoopPlusCloneReviewRunner {
 
   private runReviewSession(
     request: FrozenCloneReviewRequest, run: ReviewRun, materials: readonly CloneReviewMaterial[], slot: number,
+    settleStartup: () => void,
   ): Promise<SessionResult> {
     const sessionAbort = new AbortController();
     const signal = sessionAbort.signal;
@@ -392,6 +408,7 @@ export class LoopPlusCloneReviewRunner {
           tab = this.options.onReviewerStarted?.({ taskId: request.parentTaskId, route: request.route, sessionId, events,
             stop: () => finish({ sessionId, reason: "cancelled" }) });
           if (settled) { tab?.close("stopped"); return; }
+          settleStartup();
           for await (const chunk of response) {
             if (settled) {
               this.options.diagnostics?.record("late", "late", request.events.length, slot);

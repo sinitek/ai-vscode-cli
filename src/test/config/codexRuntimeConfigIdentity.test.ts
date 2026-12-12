@@ -56,6 +56,20 @@ test("effective permissions, provider, unknown config, array order, authenticati
   });
 });
 
+test("materializing the selected Codex provider's Responses default preserves the runner identity", async () => {
+  await withCodexIdentityFixture(async (f) => {
+    const base = 'model_provider="fixture"\n[model_providers.fixture]\nbase_url="https://example.test/v1"\nrequires_openai_auth=true\n';
+    await f.writeConfig(base);
+    const before = await f.fingerprint("codex", "profile", f.a);
+    await f.writeConfig(base + 'wire_api="responses"\n');
+    assert.equal(await f.fingerprint("codex", "profile", f.a), before);
+    await f.writeConfig(base + 'wire_api="chat"\n');
+    assert.notEqual(await f.fingerprint("codex", "profile", f.a), before);
+    await f.writeConfig(base.replace("example.test", "new.example.test") + 'wire_api="responses"\n');
+    assert.notEqual(await f.fingerprint("codex", "profile", f.a), before);
+  });
+});
+
 test("only the exact startup trust override is normalized; ancestors and context-free trust remain visible", async () => {
   await withCodexIdentityFixture(async (f) => {
     const realA = await fs.realpath(f.a);

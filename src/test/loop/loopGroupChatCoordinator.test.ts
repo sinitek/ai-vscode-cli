@@ -82,6 +82,7 @@ function createContinuationRecoveryHarness() {
     getActiveSubtaskIds: () => [],
     buildCompletedConclusionAndSummaryMarkdown: () => "",
     resolveMainPromptTarget: () => ({ tabId: "main-tab", cli: "codex" }),
+    createNewMainPromptTarget: () => ({ tabId: "new-main-tab", cli: "codex", sessionId: null }),
     revealPanelView: async () => undefined,
     switchVisibleConversationTabForLoop: async () => undefined,
     isTabRunActive: () => false,
@@ -105,6 +106,11 @@ function createContinuationRecoveryHarness() {
 test("new-task continuation confirms, preserves Loop mode and copies the original model configuration", async () => {
   for (const mode of ["classic", "event_driven"] as const) {
     const env = createContinuationRecoveryHarness();
+    env.deps.createNewMainPromptTarget = cli => ({ tabId: "new-main-tab", cli, sessionId: null });
+    env.deps.restoreOriginalLoopRuntime = async (_task, options) => ({
+      ok: options?.newTaskTabId === "new-main-tab",
+      target: { tabId: "new-main-tab", cli: "codex", sessionId: null },
+    });
     env.task.schedulingMode = mode;
     env.task.loopSubtaskMode = mode === "event_driven" ? "split" : undefined;
     env.task.originProfile = {
@@ -138,7 +144,7 @@ test("new-task continuation confirms, preserves Loop mode and copies the origina
     assert.equal(calls[0]?.input.loopSubtaskFullstackModel, "original-fullstack");
     assert.equal(calls[0]?.input.loopMainThinkingMode, "high");
     assert.equal(calls[0]?.input.loopSubtaskFrontendThinkingMode, "xhigh");
-    assert.equal(calls[0]?.options.targetTabId, "main-tab");
+    assert.equal(calls[0]?.options.targetTabId, "new-main-tab");
     assert.equal(calls[0]?.options.schedulingMode, mode);
     assert.equal(Object.prototype.hasOwnProperty.call(calls[0]?.options ?? {}, "resumeTaskId"), false);
     assert.deepEqual(calls[0]?.options.newTaskExecutionSnapshot, {
@@ -147,6 +153,43 @@ test("new-task continuation confirms, preserves Loop mode and copies the origina
       loopSubtaskMode: env.task.loopSubtaskMode,
     });
   }
+});
+
+test("new-task continuation creates an isolated main tab and preserves the old task", async () => {
+  const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = undefined;
+  const panel = env.deps.panelsByTaskId.get(env.task.id)!;
+  Object.assign(panel, {
+    binding: { taskId: env.task.id, workspaceKey: env.task.workspaceKey, cli: env.task.cli, sessionId: env.task.sessionId },
+    getState: () => ({
+      task: { ...env.task, canContinue: true, canSupplement: false, canStop: false },
+      rounds: [],
+      chatMarkdown: "",
+    }),
+  });
+  let newTargetCalls = 0;
+  const restoreTargets: string[] = [];
+  const runOptions: Array<{ targetTabId: string | null; resumeTaskId?: string }> = [];
+  env.deps.createNewMainPromptTarget = cli => {
+    newTargetCalls += 1;
+    assert.equal(cli, env.task.cli);
+    return { tabId: "brand-new-main", cli, sessionId: null };
+  };
+  env.deps.restoreOriginalLoopRuntime = async (_task, options) => {
+    restoreTargets.push(options?.newTaskTabId ?? "");
+    return { ok: options?.newTaskTabId === "brand-new-main", target: { tabId: "brand-new-main", cli: "codex", sessionId: null } };
+  };
+  env.deps.confirmNewTaskContinue = async () => true;
+  env.deps.runLoopPrompt = async (_input, options) => { runOptions.push(options); };
+
+  await env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:newTaskContinue" }, panel);
+
+  assert.equal(newTargetCalls, 1);
+  assert.deepEqual(restoreTargets, ["brand-new-main"]);
+  assert.deepEqual(runOptions.map(({ targetTabId, resumeTaskId }) => [targetTabId, resumeTaskId]),
+    [["brand-new-main", undefined]]);
+  assert.equal(env.task.status, "stopped");
+  assert.deepEqual(env.warnings, []);
 });
 
 test("new-task continuation honors cancellation and rechecks that the original task is still stopped", async () => {

@@ -41,6 +41,7 @@ type IntegrationOptions = Readonly<{
   diagnostics?: CloneReviewDiagnostics;
   onFallback?: (reason: ReviewDiagnosticReason) => void;
   onReviewerStarted?: ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["onReviewerStarted"];
+  onStartupComplete?: () => void;
   onSlotFallback?: (eventIds: readonly string[], reason: ReviewDiagnosticReason) => void;
   beforeSend?: NonNullable<ConstructorParameters<typeof LoopPlusCloneReviewRunner>[0]["beforeSend"]>;
   readGate: (report?: ReportReason) => LoopPlusCloneReviewGate;
@@ -196,7 +197,7 @@ export class LoopPlusCloneReviewIntegration {
     this.runner = new LoopPlusCloneReviewRunner({
       transport: options.transport, diagnostics: options.diagnostics, timeoutMs: options.timeoutMs, isCurrent: (request) => this.isCurrent(request),
       onReviewerStarted: options.onReviewerStarted, onSlotFallback: options.onSlotFallback, beforeSend: options.beforeSend,
-      acquireSlot: options.acquireSlot,
+      acquireSlot: options.acquireSlot, onStartupComplete: options.onStartupComplete,
     });
   }
 

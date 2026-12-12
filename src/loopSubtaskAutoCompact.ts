@@ -112,6 +112,7 @@ export async function scheduleAutoCompactAfterPrompt(
   let started = false;
   await run({
     overlapLoopDispatch: shouldOverlapLoopMainContextCompaction(input),
+    ...(input.loopPlusReviewCreation ? { afterReviewCreation: input.loopPlusReviewCreation } : {}),
     ...(!input.loopTaskId ? { onStarted: () => { started = true; } } : {}),
   });
   return started;

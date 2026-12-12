@@ -57,7 +57,7 @@ Loop 调用方必须核对目标运行与任务归属；Promise 只在该原生�
 - notLoaded 状态确认仅是补充证据，不以 loaded/list 单页或完整列表缺失推断 writer 释放。上游 [0.162.1 thread_processor.rs](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server/src/request_processors/thread_processor.rs) 区分三种状态；同版本 thread_state.rs 在已不订阅时先返回，重复 notSubscribed 不会重置闲置卸载计时。通知未观测到时可安全收敛不代表用户平台故障已全部定位。
 - 最后一个 listener 释放后，逻辑连接关闭仍保留会话占用记录，直到子进程 `exit` / `close`；Windows `taskkill` 启动或返回成功不是进程已退出的证明。`taskkill` 启动失败/非零退出有错误监听和本进程句柄终止兜底。
 - 未完成交接返回 `CODEX_THREAD_HANDOFF_FAILED` 和 diagnostic（connectionId、threadId、stage/reason、RPC 方法/代码及安全原因分类），中文区分等待加载、卸载请求失败/未返回、等待关闭、等待实际退出；只有 JSON-RPC -32601 才归为协议明确不支持，普通超时不这样归因。取消保留既有 AbortError。未知 active writer 返回 `CODEX_THREAD_WRITER_CONFLICT`。两者及 busy 均停止隐式重试，不删锁、不自动换会话、不终止共享或外部进程。跨 VS Code 扩展宿主不共享此内存协调器，外部占用只明确报错；诊断不包含服务器原始敏感文本或用户回答。
-- Codex 原生压缩透传配置指纹，并沿用当前连接的结构化提问启动能力，但重新核对其它连接身份字段；真实配置变化仍切换连接，不以热缓存绕过隔离。
+- Codex 原生压缩沿用当前连接的结构化提问启动能力，并重新核对配置指纹及其它连接身份字段。选中自定义 Provider 省略 `wire_api` 时按 Codex 的 `responses` 默认值计算指纹，验收探测补齐该值后仍可复用连接。配置来源、认证和有效配置变化仍需重新核对连接。
 - 生命周期日志记录 connection ID / PID、thread、RPC 方法/请求 ID及 key 变化字段名，不输出 key 全文或配置凭据。回归入口：`node --test dist/test/interactive/codexThreadHandoff.test.js dist/test/interactive/codexRunnerProcess.test.js dist/test/interactive/codexRunnerReuse.test.js dist/test/core/promptRetry.test.js dist/test/core/contextCompactionRunner.test.js`。
 - 无付费模型的真实验证：构建后执行 `node scripts/verify_codex_thread_handoff.js --live`；使用临时 HOME/workspace 和本机 HTTP 错误响应创建真实持久会话，先复现跨进程写锁，再验证交接恢复同一 thread、其它会话保留，最后仅清理本次进程和临时目录。可用 `CODEX_COMMAND` 指定可执行文件；`SINITEK_CODEX_HANDOFF_MODULE_ROOT` 可指向独立临时编译目录（绝对路径），供并行开发时避免读取共享 dist。
 - 重复验收入口：`node scripts/verify_codex_thread_handoff_acceptance.js --live --runs 3` 自动重新构建、执行 Codex/生命周期/压缩/重试相关回归，再重复上述隔离真实验证。每轮必须先复现冲突、再完成原会话交接并保留其它会话，且子进程正常退出（包含清理）；仅输出 `writer_conflict_reproduced` 不算通过。最终以 `acceptance_completed.passed=true`、完成轮数与请求轮数一致及退出码 0 判定隔离验收成功。默认报告存系统临时目录，可用 `--report` 指定；记录平台、CLI 版本、commit、工作区是否有改动和每轮证据，不读取用户会话。该入口不等于真实 VS Code 多窗口 Loop+ 或模型端到端通过。
@@ -317,7 +317,7 @@ type ContextTokenUsageMessage = {
 - 运行中每次同会话 `response_completed` 使用最近一次响应的 `input_tokens + cache_read_input_tokens + cache_creation_input_tokens + output_tokens` 提前刷新；Grok 缓存输入独立计数、推理包含在输出内，已与 1.0.62 最终原生 `context_tokens` 对照。逐响应值直接替换，不累计 `turn_completed` / `turn_usage`，结束后仍由原生状态快照校准。相同 token 与窗口上限的通知合并，不增加轮询；单次模型响应/工具尚未结束期间保留最近读数。
 - 状态快照可能晚于 `session/prompt` 的 RPC result。runner 缓存当前会话的最新用量，保留轻量用量回调至下次 prompt、取消或销毁，冷恢复后的首个 prompt 可回放最新快照。宿主在执行中校验 runId，结束后仅允许仍绑定原 Tab / Grok 会话 / runner 且没有新执行的末尾更新；不把完整状态中的路径等元数据额外加入回放。Webview 共用 `contextTokenUsage` 事件、Codex 标签、占位和悬停详情，合法零值与压缩后的下降均直接显示。
 
-- Grok 手动压缩复用 Codex 的“常用指令 → 压缩上下文”弹窗和消息通道 `runCommonCommand/compactContext`；压缩时显示“压缩中”、禁用再次触发并保留“中止”，结束/失败/停止恢复入口。Grok 同时加入全局 `autoCompactContextAfterRun`，仅成功且超过 5 分钟的已有会话触发，3 分钟超时停止，沿用 Loop 主任务并行规则。
+- Grok 主会话自动压缩在同一配置下沿用已核验的验收模型和思考档，并传递当前配置指纹，以复用同一 ACP 运行器。Grok 手动压缩复用 Codex 的“常用指令 → 压缩上下文”弹窗和消息通道 `runCommonCommand/compactContext`；压缩时显示“压缩中”、禁用再次触发并保留“中止”，结束/失败/停止恢复入口。Grok 同时加入全局 `autoCompactContextAfterRun`，仅成功且超过 5 分钟的已有会话触发，3 分钟超时停止，沿用 Loop 主任务并行规则。
 - 原生压缩由当前 ACP 会话的 `session/prompt` 发送 `/compact`，不生成插件摘要或切换新会话；冷启动必须成功 `session/load` 原 ID，失败不得回退新建。严格等待当前会话 `_x.ai/session_notification` 中的 `auto_compact_completed` 与 prompt 成功结果，失败、取消、异会话通知或只有普通回复均不算完成。保留原映射，停止/超时释放当前 runner，下一轮可恢复原会话。
 - 2026-10-18 在隔离 `GROK_HOME`、Grok 1.0.62、`gpt-6.1-sol`（`chat_completions`、`low`）完成五轮对话 → 释放进程 → 恢复原会话 → 原生压缩 → 续聊验证：上下文由 31432 降至 10825 token，验证口令仍可正确回忆。短会话也可能原生完成但 token 不下降，是否缩减由 CLI 决定；不据此伪造失败或删除会话历史。
 

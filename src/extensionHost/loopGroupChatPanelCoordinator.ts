@@ -37,6 +37,7 @@ import type { LoopMainModelAnswerResult, LoopMainModelQuestionProgress } from ".
 import type { LoopPlusAcceptancePlan, LoopPlusAcceptancePlanSnapshot } from "../loopPlusAcceptancePlan";
 import type { LoopPlusAcceptancePlanMutationResult } from "./loopPlusAcceptancePlanHost";
 import type { ClassicLoopRecoveryBatch, ResumeClassicLoopMain } from "./loopModelSwitchResume";
+import type { LoopMainTargetOptions } from "./promptRunRuntime";
 import type { ChatMessageAction } from "../webview/types";
 import {
   LoopGroupChatPanel,
@@ -79,6 +80,13 @@ type LoopGroupChatCommands = {
 type LoopPromptRunInput = Pick<PromptRunInput, "displayPrompt" | "modelPrompt" | "contextTags">
   & Partial<PromptRunInput>
   & { loopContinuePrompt: string };
+
+export type LoopOriginRestoreOptions = {
+  configLockRecovery?: true;
+  originalTabId?: string;
+  reuseSharedMainSession?: boolean;
+  newTaskTabId?: string;
+};
 
 type LoopPromptRunOptions = {
   targetTabId: string | null;
@@ -155,8 +163,9 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   buildCompletedConclusionAndSummaryMarkdown: (task: LoopTaskRecord) => string;
   resolveMainPromptTarget: (
     task: LoopTaskRecord,
-    options?: { createIfMissing?: boolean },
+    options?: LoopMainTargetOptions,
   ) => LoopPromptTarget | null;
+  createNewMainPromptTarget?: (cli: CliName) => LoopPromptTarget | null;
   revealPanelView: () => Promise<void>;
   resolveSubtaskConversationTabId?: (task: LoopTaskRecord, subtaskId: string) => string | null;
   switchVisibleConversationTabForLoop: (tabId: string | null) => Promise<void>;
@@ -188,7 +197,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
     subtaskFrontendThinkingMode?: ThinkingMode;
     subtaskFullstackThinkingMode?: ThinkingMode;
   }) => LoopTaskOriginProfile | null;
-  restoreOriginalLoopRuntime?: (task: LoopTaskRecord, options?: { configLockRecovery: true; originalTabId?: string }) => Promise<LoopOriginRestoreResult>;
+  restoreOriginalLoopRuntime?: (task: LoopTaskRecord, options?: LoopOriginRestoreOptions) => Promise<LoopOriginRestoreResult>;
   isConfigLockResumeSessionAvailable?: (task: LoopTaskRecord, restoredTabId?: string) => boolean;
   runLoopPrompt: (input: LoopPromptRunInput, options: LoopPromptRunOptions) => Promise<void>;
   confirmNewTaskContinue?: (message: string) => Promise<boolean>;
@@ -703,6 +712,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   type ContinuationOptions = {
     resumeIdle?: boolean;
     resumeFromClassicChildren?: boolean;
+    reuseSharedMainSession?: boolean;
     recoveredClassicBatch?: ClassicLoopRecoveryBatch;
     resumeSubtasks?: boolean;
     resumeStoredUserMessages?: boolean;
@@ -749,6 +759,8 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const trace = continueTrace(task.id, options.requestId, pathName);
     const runningTaskIds = deps.collectRunningTaskIds();
     const controlState = resolveLoopTaskRunControlState(task, runningTaskIds);
+    const reuseSharedMainSession = Boolean(options.panel || options.reuseSharedMainSession);
+    const sharedSessionOptions = reuseSharedMainSession ? { reuseSharedMainSession } : undefined;
     const availabilityTarget = deps.resolveMainPromptTarget(task, { createIfMissing: false });
     const isLoopPlus = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven";
     const mainFailureLimited = isLoopMainAiFailureLimitReached(task);
@@ -845,7 +857,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const resumeSubtasks = async (): Promise<boolean> => {
       if (isLoopPlus || options.resumeSubtasks === false) return false;
       const resumeMain: ResumeClassicLoopMain = (onTaskStarted) => continueTask(task.id, resumePrompt, undefined, {
-        resumeIdle: true, resumeSubtasks: false, resumeFromClassicChildren: true, onTaskStarted,
+        resumeIdle: true, resumeSubtasks: false, resumeFromClassicChildren: true, reuseSharedMainSession, onTaskStarted,
       });
       const result = await deps.resumeLoopSubtasks?.(task.id, resumeMain);
       if (result && typeof result === "object") recoveredBatch = result;
@@ -869,7 +881,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         deps.showWarningMessage(deps.t("loopGroupChatChat.originalRuntimeUnavailable"));
         return;
       }
-      const restored = await trace("restore_original_runtime", () => deps.restoreOriginalLoopRuntime!(original, configLockRecovery ? { configLockRecovery: true, originalTabId } : undefined), (value) => (
+      const restored = await trace("restore_original_runtime", () => deps.restoreOriginalLoopRuntime!(original, configLockRecovery
+        ? { configLockRecovery: true, originalTabId }
+        : sharedSessionOptions), (value) => (
         !value.ok || !value.target?.tabId ? { result: "rejected", reason: "original_runtime_unavailable" } : null
       ));
       const restoredTarget = restored.target;
@@ -937,7 +951,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return;
     }
 
-    const target = deps.resolveMainPromptTarget(task, { createIfMissing: true });
+    const target = deps.resolveMainPromptTarget(task, { createIfMissing: true, ...sharedSessionOptions });
     if (!target) {
       logContinue("loop-group-chat-continue-rejected", { taskId: task.id, requestId: options.requestId, reason: "main_prompt_target_unavailable" });
       deps.showWarningMessage(deps.t("loopGroupChatChat.continueUnavailable"));
@@ -1104,16 +1118,19 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         deps.showInformationMessage("当前任务状态已变化，请刷新群聊后重试。");
         return;
       }
-      let target: LoopPromptTarget | null;
+      const newTarget = deps.createNewMainPromptTarget?.(current.cli);
+      if (!newTarget?.tabId) {
+        deps.showWarningMessage("无法创建新的主任务会话，请刷新后重试。");
+        return;
+      }
+      let target: LoopPromptTarget | null = newTarget;
       if (current.originProfile?.configId) {
-        const restored = await deps.restoreOriginalLoopRuntime?.(current);
+        const restored = await deps.restoreOriginalLoopRuntime?.(current, { newTaskTabId: newTarget.tabId });
         if (!restored?.ok || !restored.target?.tabId) {
           deps.showWarningMessage(restored?.message || deps.t("loopGroupChatChat.originalRuntimeUnavailable"));
           return;
         }
         target = restored.target;
-      } else {
-        target = deps.resolveMainPromptTarget(current, { createIfMissing: true });
       }
       current = deps.readTaskRecord(normalizedTaskId, binding);
       if (!unchangedStoppedTask(current) || !scopeValid()

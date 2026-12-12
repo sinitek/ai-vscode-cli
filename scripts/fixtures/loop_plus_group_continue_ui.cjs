@@ -339,6 +339,24 @@ function taskMessageIds(home, task, sessionId) {
     || (message.loopTaskId === task.id && message.taskRole === "main")).map((message) => message.id);
 }
 
+function seedLaterStoppedMain(home, task, sessionId) {
+  const root = path.join(home, ".sinitek_cli");
+  const file = path.join(root, task.file);
+  const store = readJson(file);
+  const parent = store.tasks.find(item => item.id === task.id);
+  const id = `${task.id}-later-main`;
+  const communicationDir = path.join(root, "loop-communications", id);
+  const createdAt = Date.now();
+  store.tasks.push({ ...parent, id, sessionId, communicationDir, mainCommunicationFile: path.join(communicationDir, "main-task.md"),
+    createdAt, updatedAt: createdAt, currentRound: 1, activeSubtaskId: null, activeSubtaskIds: [], subTasks: [], rounds: [] });
+  fs.writeFileSync(file, JSON.stringify(store));
+  const messageFile = path.join(root, "messages", task.workspaceKey, task.cli, `${sessionId}.json`);
+  const messages = readJson(messageFile);
+  messages.messages.push({ id, role: "user", content: "同一会话中的后续 Loop", createdAt, taskRole: "main", loopTaskId: id, loopRound: 1 });
+  fs.writeFileSync(messageFile, JSON.stringify(messages));
+  return id;
+}
+
 function boundedLines(text, pattern, limit = 20) {
   return text.split("\n").filter((line) => pattern.test(line)).slice(-limit);
 }
@@ -1042,6 +1060,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     })()`), "enabled continue button", 20000);
     let restartSettingsFile;
     let closedControl;
+    let laterMainId;
     if (restoreEditor) {
       const settingsDir = path.join(home, ".sinitek_cli", "workspace-settings");
       restartSettingsFile = path.join(settingsDir, fs.readdirSync(settingsDir).find((name) => name.endsWith(".json")));
@@ -1072,6 +1091,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
             closedControl = seedWatchdogAttempts(candidate, home, stored);
             fs.writeFileSync(path.join(root, "await-watchdog"), String(Date.now()));
           }
+          if (classicLoop) laterMainId = seedLaterStoppedMain(home, report.task, sessionId);
           if (!dropMainTab) return;
           const settings = readJson(restartSettingsFile);
           settings.conversationTabs.tabs = settings.conversationTabs.tabs.filter((tab) => tab.id !== mainTabId);
@@ -1095,7 +1115,8 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       }
       assert.equal(readFixtureLedger(root).continueCalls, 0);
       assert.equal(readJson(restartSettingsFile).conversationTabs.activeTabId, otherTabId);
-      report.restart = { mainTabId, sessionId, originalMessageIds, setupSessions, otherTabId, beforePid: activation.pid, afterPid: after.pid };
+      report.restart = { mainTabId, sessionId, originalMessageIds, setupSessions, otherTabId, beforePid: activation.pid, afterPid: after.pid,
+        ...(laterMainId ? { laterMainId } : {}) };
     }
     if (automaticWake) {
       const startedAt = Number(fs.readFileSync(path.join(root, "await-watchdog"), "utf8"));
@@ -1212,6 +1233,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       assert.deepEqual(afterRepeat.continueSessions, [sessionId], "CLI must receive the request in the restored main tab's session");
       if (!report.restart.sessionId.startsWith("local_")) assert.equal(sessionId, report.restart.sessionId);
       for (const originalSession of report.restart.setupSessions) assert.equal(sessionId, originalSession);
+      if (laterMainId) assert.equal(listTasks(home).find(item => item.id === laterMainId)?.status, "stopped");
       const messageIds = taskMessageIds(home, task, sessionId);
       assert.ok(report.restart.originalMessageIds.every((id) => messageIds.includes(id)), "restored session must retain the original main messages");
       report.restart.resumedSessionId = sessionId;
