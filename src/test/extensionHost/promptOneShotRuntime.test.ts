@@ -151,7 +151,7 @@ function createOneShotRuntimeHarness(options: {
       loopRound: input.loopRound,
       loopSubtaskId: input.loopSubtaskId,
     }),
-    captureSessionFromBuffer: options.captureSessionFromBuffer ?? (() => true),
+    captureSessionFromBuffer: options.captureSessionFromBuffer ?? (() => undefined),
     cancelHumanInteractionForTab: (tabId, statusText) => {
       canceledHumanInteractionTabs.push({ tabId, statusText });
     },
@@ -332,30 +332,6 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
     { type: "trace", content: "tool todowrite", kind: "tool-use", taskListItems: [] },
   ]);
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
-});
-
-test("one-shot OpenCode recovery preserves the newline after streamed text", async (context) => {
-  const harness = createOneShotRuntimeHarness();
-  context.mock.method(commandRunner, "recoverOpenCodeMissingAssistantOutput", async () => {
-    assert.deepEqual(harness.assistantChunks, ["答复"]);
-    return {
-      finalText: "答复\n补充结论",
-      errorText: null,
-      statusText: null,
-      hasStructuredFinalAnswer: true,
-    };
-  });
-
-  await withRunCliStreamStub(createAsyncRunCliStreamStub((handlers) => {
-    handlers.onStdout(`${JSON.stringify({ type: "text", part: { type: "text", text: "答复" } })}\n`);
-    handlers.onExit(0);
-  }), () => harness.host.runPromptOneShot(
-    { displayPrompt: "run", modelPrompt: "run", contextTags: [] },
-    { tabId: "tab-recovery", cli: "opencode", sessionId: null },
-  ));
-
-  const assistantMessages = harness.messages.filter((message) => message.role === "assistant");
-  assert.deepEqual(assistantMessages.map((message) => message.content), ["答复\n补充结论\n"]);
 });
 
 for (const status of ["completed", "aborted"] as const) {
@@ -646,12 +622,11 @@ test("one-shot runtime host refreshes OpenCode session target before natural cla
     captureSessionFromBuffer: (_cli, buffer) => {
       const sessionId = buffer.match(/"sessionID":"([^"]+)"/)?.[1];
       if (!sessionId || adoptedSession) {
-        return false;
+        return;
       }
       adoptedSession = true;
       sessionMessagesById.set(sessionId, harness.messages.slice());
       harness.messages.splice(1);
-      return true;
     },
     humanInteractionSubmission: (request) => ({
       interactionId: request.interactionId,

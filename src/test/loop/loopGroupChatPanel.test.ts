@@ -1427,7 +1427,6 @@ for (const { status, label, statusClass } of [
   { status: "running", label: "运行中", statusClass: "member-status-running" },
   { status: "waiting", label: "等待中", statusClass: "member-status-pending" },
   { status: "awaiting_patrol", label: "等待中", statusClass: "member-status-pending" },
-  { status: "reporting", label: "等待中", statusClass: "member-status-pending" },
   { status: "pending", label: "待启动", statusClass: "member-status-pending" },
   { status: "completed", label: "已完成", statusClass: "member-status-passed" },
   { status: "skipped", label: "已跳过", statusClass: "member-status-inactive" },

@@ -14,7 +14,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       const MESSAGE_RENDER_BATCH_SIZE = 48;
       var messageRenderGeneration = 0;
       var messageRenderPending = false;
-      var messageRenderPendingConversationKey = "";
       var thinkingBubbleResizeObserver = typeof ResizeObserver === "function"
         ? new ResizeObserver((entries) => entries.forEach((entry) => syncThinkingBubbleViewport(entry.target, false)))
         : null;
@@ -1180,13 +1179,12 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           const generation = ++messageRenderGeneration;
           const conversationKey = getMessageConversationKey();
           const restoredView = activateRenderedConversation(conversationKey);
-          const pendingConversationKey = messageRenderPendingConversationKey;
+          const wasRendering = messageRenderPending;
           messageRenderPending = false;
-          messageRenderPendingConversationKey = "";
           const visibleMessages = getVisibleMessages();
           const visibleIds = visibleMessages.map((entry) => entry.message.id).filter(Boolean);
           const reuseMessages = options.incremental === true
-            && pendingConversationKey !== conversationKey
+            && !wasRendering
             && renderedConversationKey === conversationKey
             && new Set(visibleIds).size === visibleIds.length;
           const chatSearchAnchored = typeof isChatSearchAnchored === "function" && isChatSearchAnchored();
@@ -1226,7 +1224,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
             && (!reuseMessages || visibleMessages.length - renderedMessageCount > MESSAGE_RENDER_BATCH_SIZE)) {
             showConversationMessagesLoading();
             messageRenderPending = true;
-            messageRenderPendingConversationKey = conversationKey;
             renderedConversationKey = conversationKey;
             renderedMessageCount = 0;
             renderedMessagesById.clear();
@@ -1281,7 +1278,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
                 finishInstructionRun();
                 elements.messages.replaceChildren(fragment);
                 messageRenderPending = false;
-                messageRenderPendingConversationKey = "";
                 clearConversationMessagesLoading();
                 renderedConversationKey = conversationKey;
                 renderedMessageCount = visibleMessages.length;
@@ -1350,7 +1346,6 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       function handleMessageRenderFailure(error) {
         messageRenderGeneration += 1;
         messageRenderPending = false;
-        messageRenderPendingConversationKey = "";
         clearConversationMessagesLoading();
         renderedMessagesById.clear();
         renderedInstructionGroupsByKey.clear();

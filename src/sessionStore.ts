@@ -49,7 +49,6 @@ type MessageIoOptions = MessagePathOptions & {
   logError?: LogError;
   retentionPruned?: boolean;
   onRetentionPruned?: () => void;
-  atomic?: boolean;
 };
 
 export function ensureSessionStore(
@@ -406,22 +405,15 @@ export function getMessageFile(
   return path.join(getMessageDir(workspaceKey, options), cli, `${sessionId}.json`);
 }
 
-type MessageFileReadResult =
-  | { status: "missing" | "error" }
-  | { status: "valid"; messages: ChatMessage[]; retentionPruned: boolean };
-
-export function readMessageFileResult(cli: CliName, sessionId: string, options: MessageIoOptions): MessageFileReadResult {
+export function readMessageFile(cli: CliName, sessionId: string, options: MessageIoOptions): ChatMessage[] {
   const key = getSessionKey(options.activeWorkspaceKey, cli, sessionId);
-  const filePath = getMessageFile(cli, sessionId, options.activeWorkspaceKey, options);
   options.loadErrors?.delete(key);
-  let raw: string;
   try {
-    try {
-      raw = fs.readFileSync(filePath, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
-      throw error;
+    const filePath = getMessageFile(cli, sessionId, options.activeWorkspaceKey, options);
+    if (!fs.existsSync(filePath)) {
+      return [];
     }
+    const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.messages)) {
       const detail = [
@@ -431,27 +423,23 @@ export function readMessageFileResult(cli: CliName, sessionId: string, options: 
         `file: ${filePath}`,
       ].join("\n");
       options.loadErrors?.set(key, detail);
-      return { status: "error" };
+      return [];
     }
-    return { status: "valid", messages: parsed.messages, retentionPruned: parsed.retentionPruned === true };
+    if (parsed.retentionPruned === true) {
+      options.onRetentionPruned?.();
+    }
+    return parsed.messages as ChatMessage[];
   } catch (error) {
     const detail = options.buildErrorDetail ? options.buildErrorDetail(error) : String(error);
     options.loadErrors?.set(key, detail);
     options.logError?.("session-messages-read-error", {
       cli,
       sessionId,
-      filePath,
+      filePath: getMessageFile(cli, sessionId, options.activeWorkspaceKey, options),
       error: detail,
     });
-    return { status: "error" };
+    return [];
   }
-}
-
-export function readMessageFile(cli: CliName, sessionId: string, options: MessageIoOptions): ChatMessage[] {
-  const result = readMessageFileResult(cli, sessionId, options);
-  if (result.status !== "valid") return [];
-  if (result.retentionPruned) options.onRetentionPruned?.();
-  return result.messages;
 }
 
 export function writeMessageFile(
@@ -467,7 +455,7 @@ export function writeMessageFile(
     }
     const filePath = getMessageFile(cli, sessionId, options.activeWorkspaceKey, options);
     const content = JSON.stringify({ messages, ...(options.retentionPruned ? { retentionPruned: true } : {}) }, null, 2);
-    if (options.atomic || options.retentionPruned) {
+    if (options.retentionPruned) {
       writeFileAtomicallySync(filePath, content);
     } else {
       fs.writeFileSync(filePath, content, "utf8");

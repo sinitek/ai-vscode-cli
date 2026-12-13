@@ -161,9 +161,7 @@ test("进程退出须等待一轮巡检，已消费退出的 OpenCode 重试不�
 });
 
 function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, includeExecutionPlan = false, overrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) {
-  const tempRoot = path.join(os.homedir(), "work/tmp/20261213");
-  fs.mkdirSync(tempRoot, { recursive: true });
-  const rootDir = fs.mkdtempSync(path.join(tempRoot, "loop-wait-classic-"));
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "loop-wait-classic-"));
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   let task: LoopTaskRecord = {
     id: "classic-task", cli: "codex", workspaceKey: "workspace", taskStoreFile: path.join(rootDir, "loop-tasks.json"),
@@ -175,7 +173,6 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   };
   const active = new Set<string>();
   const calls: Array<{ input: PromptRunInput; start: () => void; finish: () => void; fail: () => void; isAborted: () => boolean }> = [];
-  let taskReadUnavailable = false;
   const messages: string[] = [];
   const wakes: string[] = [];
   const statuses: Array<{ tabId?: string; status?: string }> = [];
@@ -190,13 +187,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     resolveRunningSubtaskTabId: () => null,
     onClassicTaskWake: (taskId) => { wakes.push(taskId); },
     hasActiveSubtasks: () => manualActive,
-    readLoopTaskRecord: (_taskId, options) => {
-      if (taskReadUnavailable) {
-        options?.onUnavailable?.("store-read-rejected");
-        return null;
-      }
-      return task;
-    },
+    readLoopTaskRecord: () => task,
     updateLoopTaskRecord: (_id, patch) => { task = { ...task, ...patch }; return task; },
     getActiveLoopSubtaskIds: (candidate) => readActiveLoopSubtaskIds(candidate),
     isLoopTaskExecutionInterrupted: () => task.status !== "running",
@@ -238,16 +229,10 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     mapLoopRunStatusToSubagentStatus: () => "interrupted",
     finalizeLoopSubtaskRun: async (result) => {
       finalized++;
-      const activeSubtaskIds = (task.activeSubtaskIds ?? []).filter(id => result.runStatus !== "end" || id !== result.subtaskId);
-      if (result.runStatus !== "end") {
+      if (result.runStatus === "error") {
         task = { ...task, subTasks: task.subTasks.map((item) => item.id === result.subtaskId
-          ? { ...item, status: "blocked", executionFailure: result.failureDetail, classicAttemptId: result.attemptId } : item) };
-      } else {
-        task = { ...task, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
-          subTasks: task.subTasks.map(item => item.id === result.subtaskId
-            ? { ...item, status: "completed", classicAttemptId: result.attemptId } : item) };
+          ? { ...item, status: "blocked", executionFailure: result.failureDetail } : item) };
       }
-      return "committed";
     },
     logError: () => undefined,
     errorToMessage: String,
@@ -261,164 +246,11 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   });
   return { host, active, calls, messages, statuses, wakes, run, task: () => task,
     setTask: (patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; },
-    setTaskReadUnavailable: (unavailable: boolean) => { taskReadUnavailable = unavailable; },
     setManualActive: (value: boolean) => { manualActive = value; },
     setPersistedPatrol: (value: boolean) => { includePersistedPatrol = value; },
     counts: () => ({ finalized, roundReports }),
   };
 }
-
-test("经典子任务交接只由仍绑定当前父任务轮次和成员版本的等待批次接手", async t => {
-  const env = classicHarness(t);
-  const task = env.task();
-  const observer = env.host.observeClassicLoop(task.id);
-  t.after(observer.dispose);
-  env.setTask({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: task.subTasks.map(item => item.id === "A"
-    ? { ...item, status: "completed", classicAttemptId: "attempt-current", updatedAt: 20 }
-    : item) });
-
-  assert.equal(env.host.notifyClassicSubtaskSettled(task.id, "A", "end", "attempt-current"), false);
-  assert.equal(env.wakes.length, 0);
-  assert.equal(observer.revision(), 0);
-  assert.equal(env.host.notifyClassicSubtaskSettled(task.id, "A", "end", undefined, false, { round: 1, updatedAt: 20 }), false);
-  assert.equal(env.wakes.length, 0);
-  assert.equal(observer.revision(), 0);
-});
-
-test("匹配的经典等待批次接收现代成员回执且重复回报不重复唤醒", async t => {
-  const env = classicHarness(t);
-  env.active.add("main");
-  const observer = env.host.observeClassicLoop(env.task().id);
-  t.after(observer.dispose);
-  const pending = env.run();
-  await flush();
-  assert.equal(env.calls.length, 1);
-  env.calls[0].start();
-  const running = env.task();
-  const member = running.subTasks.find(item => item.id === "A")!;
-  assert.ok(member.classicAttemptId);
-  env.setTask({ currentRound: 2, activeSubtaskId: null, activeSubtaskIds: [], subTasks: running.subTasks.map(item => item.id === "A"
-    ? { ...item, status: "completed", updatedAt: (item.updatedAt ?? 0) + 1 }
-    : item) });
-
-  assert.equal(env.host.notifyClassicSubtaskSettled(running.id, "A", "end", "wrong-attempt"), false);
-  assert.equal(env.wakes.length, 0);
-  assert.equal(observer.revision(), 0);
-  assert.equal(env.host.notifyClassicSubtaskSettled(running.id, "A", "end", member.classicAttemptId), true);
-  assert.equal(env.host.notifyClassicSubtaskSettled(running.id, "A", "end", member.classicAttemptId), true);
-  assert.equal(env.wakes.length, 1);
-  assert.equal(observer.revision(), 1);
-
-  env.calls[0].finish();
-  await pending;
-});
-
-test("旧成员凭轮次和提交版本只交回对应的经典等待批次", async t => {
-  let env!: ReturnType<typeof classicHarness>;
-  const handoffs: boolean[] = [];
-  env = classicHarness(t, undefined, false, {
-    getLoopRoundRunStatus: () => "end",
-    runPrompt: async () => undefined,
-    updateLoopTaskRecord: (_taskId, patch) => {
-      const launching = patch.subTasks?.find(item => item.id === "A" && item.classicAttemptPhase === "launching");
-      if (launching) {
-        const current = env.task();
-        env.setTask({ currentRound: 2, activeSubtaskId: null, activeSubtaskIds: [], subTasks: current.subTasks.map(item => item.id === "A"
-          ? { ...item, status: "completed", classicAttemptId: undefined, classicAttemptPhase: undefined, updatedAt: 20 }
-          : item), updatedAt: 20 });
-        handoffs.push(env.host.notifyClassicSubtaskSettled(current.id, "A", "end", undefined, false, { round: 2, updatedAt: 20 }));
-        handoffs.push(env.host.notifyClassicSubtaskSettled(current.id, "A", "end", undefined, false, { round: 1, updatedAt: 19 }));
-        handoffs.push(env.host.notifyClassicSubtaskSettled(current.id, "A", "end", undefined, false, { round: 1, updatedAt: 20 }));
-        return env.task();
-      }
-      env.setTask({ ...patch, updatedAt: env.task().updatedAt + 1 });
-      return env.task();
-    },
-  });
-  env.setTask({ subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, updatedAt: 10 } : item) });
-  const observer = env.host.observeClassicLoop(env.task().id);
-  t.after(observer.dispose);
-  const pending = env.run();
-  const results = await pending;
-
-  assert.deepEqual(handoffs, [false, false, true]);
-  assert.equal(observer.revision(), 1);
-  assert.equal(results[0]?.status, "end");
-});
-
-test("父轮次推进后受控取消只交回原 attempt 的等待批次一次", async t => {
-  const env = classicHarness(t, undefined, true, { finalizeLoopSubtaskRun: async () => "unconfirmed" });
-  const observer = env.host.observeClassicLoop(env.task().id);
-  t.after(observer.dispose);
-  const batch = env.run([env.task().subTasks[0]]);
-  await flush();
-  assert.equal(env.calls.length, 1);
-  env.calls[0].start();
-  const original = env.task().subTasks.find(item => item.id === "A")!;
-  assert.ok(original.classicAttemptId);
-  env.setTask({ currentRound: 2 });
-
-  const canceling = env.host.cancelClassicSubtask(env.task().id, "A", {
-    control: { id: "A", action: "close", reason: "不再需要" },
-    expected: original,
-    isCurrent: () => true,
-  });
-  await flush();
-  env.calls[0].finish();
-
-  assert.equal(await canceling, true);
-  assert.equal(env.task().subTasks.find(item => item.id === "A")?.status, "skipped");
-  assert.equal(env.wakes.length, 1);
-  assert.equal(observer.revision(), 1);
-  assert.deepEqual((await batch).map(item => item.status), ["stopped"]);
-});
-
-test("换代成员的受控取消不由仍等待兄弟的旧批次消费", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
-  const env = classicHarness(t, undefined, true, { getLoopRoundRunStatus: () => "end" });
-  const observer = env.host.observeClassicLoop(env.task().id);
-  t.after(observer.dispose);
-  const batch = env.run(env.task().subTasks);
-  await flush();
-  assert.equal(env.calls.length, 1);
-  env.calls[0].start();
-  env.calls[0].finish();
-  await flush();
-  t.mock.timers.tick(1000);
-  await flush();
-  assert.equal(env.calls.length, 2);
-  env.calls[1].start();
-  const wakesBeforeReplacementCancel = env.wakes.length;
-  const revisionBeforeReplacementCancel = observer.revision();
-  const original = env.task().subTasks.find(item => item.id === "A")!;
-  env.setTask({ activeSubtaskId: "A", activeSubtaskIds: ["A", "B"], subTasks: env.task().subTasks.map(item => item.id === "A"
-    ? { ...item, classicAttemptId: "replacement-attempt", updatedAt: (item.updatedAt ?? 0) + 1 }
-    : item) });
-  const replacement = env.task().subTasks.find(item => item.id === "A")!;
-  assert.ok(original.classicAttemptId);
-  env.setTask({ activeSubtaskId: "A", activeSubtaskIds: ["A", "B"], subTasks: env.task().subTasks.map(item => item.id === "A"
-    ? { ...item, status: "running" }
-    : item) });
-  const replacementCancellation = env.host.cancelClassicSubtask(env.task().id, "A", {
-    control: { id: "A", action: "close", reason: "取消新 attempt" },
-    expected: replacement,
-    isCurrent: () => true,
-  });
-  assert.equal(await replacementCancellation, true);
-  assert.equal(env.task().subTasks.find(item => item.id === "A")?.status, "skipped");
-  const committedUpdatedAt = env.task().subTasks.find(item => item.id === "A")?.updatedAt ?? -1;
-  assert.equal(env.host.notifyClassicSubtaskSettled(env.task().id, "A", "stopped", undefined, true, undefined, {
-    round: 1, attemptId: original.classicAttemptId, originalUpdatedAt: original.updatedAt,
-    committedUpdatedAt,
-  }), false, "旧 attempt 身份不能认领新成员的取消提交版本");
-  assert.equal((env.task().activeSubtaskIds ?? []).includes("B"), true);
-  assert.equal(env.wakes.length, wakesBeforeReplacementCancel);
-  assert.equal(observer.revision(), revisionBeforeReplacementCancel);
-  env.calls[1].finish();
-  const results = await batch;
-  assert.deepEqual(results.map(item => item.status), ["end", "end"]);
-  assert.ok(original.classicAttemptId);
-});
 
 
 test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", async (t) => {
@@ -454,7 +286,7 @@ test("经典 Loop 自动重试使用新 attempt 并以成功调用的身份收�
   let status: "error" | "end" = "error";
   const env = classicHarness(t, undefined, false, {
     getLoopRoundRunStatus: () => status,
-    finalizeLoopSubtaskRun: async (result) => { completed.push(result.attemptId); return "committed"; },
+    finalizeLoopSubtaskRun: async (result) => { completed.push(result.attemptId); },
   });
   const pending = env.run();
   await flush();
@@ -475,46 +307,6 @@ test("经典 Loop 自动重试使用新 attempt 并以成功调用的身份收�
   retry.finish();
   assert.equal((await pending)[0].status, "end");
   assert.deepEqual(completed, [retry.input.loopAttemptId]);
-});
-
-test("旧执行的未确认或已换代结果不结算同 ID 的新 blocked attempt", async t => {
-  for (const report of ["unconfirmed", "replaced"] as const) {
-    let currentTask: LoopTaskRecord | null = null;
-    let wakeCount = 0;
-    const env = classicHarness(t, undefined, false, {
-      isTabRunActive: undefined,
-      readLoopTaskRecord: () => currentTask,
-      updateLoopTaskRecord: (_id, patch) => {
-        assert.ok(currentTask);
-        currentTask = { ...currentTask, ...patch, updatedAt: currentTask.updatedAt + 1 };
-        return currentTask;
-      },
-      getLoopRoundRunStatus: () => "end",
-      onClassicTaskWake: () => { wakeCount += 1; },
-      finalizeLoopSubtaskRun: async options => {
-        assert.ok(options.attemptId);
-        assert.ok(currentTask);
-        currentTask = { ...currentTask, updatedAt: currentTask.updatedAt + 1,
-          subTasks: currentTask.subTasks.map(item => item.id === options.subtaskId
-            ? { ...item, status: "blocked", classicAttemptId: "replacement-attempt", classicAttemptPhase: undefined } : item) };
-        return report;
-      },
-    });
-    currentTask = env.task();
-    const pending = env.run([currentTask.subTasks[0]]);
-    await flush();
-    const call = env.calls[0];
-    assert.ok(call);
-    call.start();
-    call.finish();
-    const results = await pending;
-    assert.equal(results[0]?.status, "stopped");
-    assert.equal(results[0]?.completionReport?.result, report);
-    assert.equal(results[0]?.interruptionReported, undefined);
-    assert.equal(currentTask.subTasks[0]?.classicAttemptId, "replacement-attempt");
-    assert.equal(currentTask.subTasks[0]?.status, "blocked");
-    assert.equal(wakeCount, 0);
-  }
 });
 
 test("同批成员停止并提交 blocked 后立即唤醒主任务，保留活动兄弟和原批次回执", async (t) => {
@@ -645,44 +437,8 @@ test("经典 Loop 在 CLI 启动前停止会清除派发时的运行状态", asy
   assert.equal(env.statuses.length, 1);
 });
 
-test("经典 Loop 在 runner 注册前失败仍以 launching attempt 提交失败诊断", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
-  let invocations = 0;
-  let observedFailure: { status: string; phase?: string; attemptId?: string } | undefined;
-  const env = classicHarness(t, undefined, false, {
-    runPrompt: async () => { invocations++; throw new Error("runner admission failed"); },
-    getLoopRoundRunStatus: () => "error",
-    finalizeLoopSubtaskRun: async result => {
-      const current = env.task().subTasks.find(item => item.id === result.subtaskId);
-      observedFailure = { status: current?.status ?? "missing", phase: current?.classicAttemptPhase,
-        attemptId: current?.classicAttemptId };
-      assert.equal(result.runStatus, "error");
-      assert.match(result.failureDetail ?? "", /runner admission failed/u);
-      env.setTask({ subTasks: env.task().subTasks.map(item => item.id === result.subtaskId
-        ? { ...item, status: "blocked", executionFailure: result.failureDetail, classicAttemptPhase: undefined } : item) });
-      return "committed";
-    },
-  });
-
-  const pending = env.run([env.task().subTasks[0]]);
-  for (let retry = 0; retry <= LOOP_SUBTASK_RETRY_MAX_RETRIES; retry++) {
-    await flush();
-    assert.equal(invocations, retry + 1);
-    if (retry < LOOP_SUBTASK_RETRY_MAX_RETRIES) t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
-  }
-  const results = await pending;
-
-  assert.equal(observedFailure?.status, "pending");
-  assert.equal(observedFailure?.phase, "launching");
-  assert.ok(observedFailure?.attemptId);
-  assert.equal(results[0]?.status, "error");
-  assert.match(env.task().subTasks[0]?.executionFailure ?? "", /runner admission failed/u);
-});
-
 test("经典 Loop 已主动停止的批次等待其它活动子任务，随后保留续跑入口", async (t) => {
-  const env = classicHarness(t, undefined, false, {
-    finalizeLoopSubtaskRun: async () => "unconfirmed",
-  });
+  const env = classicHarness(t);
   const pending = env.run();
   await flush();
   env.calls[0].start();
@@ -698,7 +454,7 @@ test("经典 Loop 已主动停止的批次等待其它活动子任务，随后�
   assert.equal(results[0].status, "stopped");
   assert.equal(env.task().runtimeInterrupted, true);
   assert.equal(env.task().subTasks[0].status, "blocked");
-  assert.equal(env.counts().finalized, 0);
+  assert.equal(env.counts().finalized, 1);
 });
 
 test("经典 Loop 巡检不会复活停止、暂停、完成和澄清中的父任务", async (t) => {
@@ -753,12 +509,18 @@ test("经典 Loop 巡检唤醒合格熔断任务并保留主 Tab 和活动子任
 });
 
 test("经典 Loop 手动续跑成功后立即唤醒原批次，不等待下一次巡检", async (t) => {
-  const env = classicHarness(t, undefined, false, { getLoopRoundRunStatus: () => "end" });
+  const env = classicHarness(t);
   const pending = env.run();
   await flush();
   env.calls[0].start();
   env.calls[0].finish();
   await flush();
+  assert.equal(env.host.resumeWaitingBatch(env.task().id), false);
+  env.setTask({
+    activeSubtaskId: null, activeSubtaskIds: [],
+    subTasks: env.task().subTasks.map((item) => item.id === "A" ? { ...item, status: "completed" } : item),
+  });
+  assert.equal(env.host.resumeWaitingBatch(env.task().id), true);
   assert.equal(env.host.resumeWaitingBatch(env.task().id), false);
   const results = await pending;
   assert.equal(results[0].status, "end");
@@ -844,9 +606,9 @@ test("经典 Loop 五分钟巡检保留冲突等待项及依赖，并在前置�
   assert.deepEqual((await pending).map(item => item.status), ["end", "end"]);
 });
 
-test("经典 Loop 手动完成一个成员即唤醒；批次只按确认的执行身份交回", async (t) => {
+test("经典 Loop 手动完成一个成员即唤醒；旧批次结算保留已交回和已取消的结果", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] } as never);
-  const env = classicHarness(t, undefined, true, { getLoopRoundRunStatus: () => "end" });
+  const env = classicHarness(t, undefined, true);
   env.setTask({ activeSubtaskId: "A", activeSubtaskIds: ["A", "B"],
     subTasks: env.task().subTasks.map(item => ({ ...item, status: "running" })) });
   const observer = env.host.observeClassicLoop(env.task().id);
@@ -860,75 +622,27 @@ test("经典 Loop 手动完成一个成员即唤醒；批次只按确认的执�
   env.calls.forEach(call => call.start());
   env.calls[0].finish();
   await flush();
-  assert.equal(observer.revision(), revision + 1, "成功的当前 attempt 交回原批次");
+  assert.equal(observer.revision(), revision, "中断不能当作成功完成");
+  env.setTask({ activeSubtaskId: "B", activeSubtaskIds: ["B"],
+    subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, status: "completed" } : item) });
+  env.host.notifyClassicSubtaskSettled(env.task().id, "A", "end");
+  assert.equal(observer.revision(), revision + 1);
   // 同一逻辑 ID 已经获得新的工作，旧批次只消费本次执行的结果。
   env.setTask({ activeSubtaskId: "B", activeSubtaskIds: ["B", "A"],
     subTasks: env.task().subTasks.map(item => item.id === "A" ? { ...item, status: "running" } : item) });
   env.calls[1].finish();
   await flush();
+  assert.equal(await env.host.cancelClassicSubtask(env.task().id, "B"), true);
   const results = await batch;
   assert.deepEqual(results.map(item => [item.subtask.id, item.status, Boolean(item.skipped)]),
-    [["A", "end", false], ["B", "end", false]]);
+    [["A", "end", false], ["B", "stopped", true]]);
   assert.deepEqual(env.task().activeSubtaskIds, ["A"]);
-});
-
-test("旧 waiting batch 巡检不释放同 ID 的新 blocked attempt", async t => {
-  const env = classicHarness(t, undefined, false, {
-    getLoopRoundRunStatus: () => "end",
-    finalizeLoopSubtaskRun: async result => {
-      env.setTask({ activeSubtaskId: result.subtaskId, activeSubtaskIds: [result.subtaskId],
-        subTasks: env.task().subTasks.map(item => item.id === result.subtaskId
-          ? { ...item, status: "blocked", classicAttemptId: "replacement-attempt", classicAttemptPhase: undefined,
-            executionFailure: "新 attempt 失败" } : item) });
-      return "replaced";
-    },
-  });
-  const oldBatch = env.run([env.task().subTasks[0]]);
-  await flush();
-  env.calls[0].start();
-  env.calls[0].finish();
-  const original = await Promise.race([oldBatch, new Promise<"pending">(resolve => setTimeout(() => resolve("pending"), 10))]);
-  assert.equal(original, "pending", "旧批次保持等待，直至巡检确认归属");
-  const before = env.task();
-
-  env.host.checkWaitingTasks();
-
-  assert.equal(env.task().subTasks[0]?.status, "blocked");
-  assert.equal(env.task().subTasks[0]?.classicAttemptId, "replacement-attempt");
-  assert.deepEqual(env.task().activeSubtaskIds, ["A"]);
-  assert.equal(env.task().status, "running");
-  assert.deepEqual(env.wakes, []);
-  assert.equal(env.task().subTasks[0]?.executionFailure, before.subTasks[0]?.executionFailure);
-});
-
-test("旧批次结束时不借用同 ID 后来 completed attempt 的状态", async t => {
-  const env = classicHarness(t, undefined, false, {
-    getLoopRoundRunStatus: () => "end",
-    finalizeLoopSubtaskRun: async result => {
-      env.setTask({ subTasks: env.task().subTasks.map(item => item.id === result.subtaskId
-        ? { ...item, status: "blocked", classicAttemptId: "replacement-attempt" } : item) });
-      return "replaced";
-    },
-  });
-  const oldBatch = env.run([env.task().subTasks[0]]);
-  await flush();
-  env.calls[0].start();
-  env.calls[0].finish();
-  await flush();
-  env.setTask({ status: "stopped", subTasks: env.task().subTasks.map(item => ({
-    ...item, status: "completed", classicAttemptId: "later-completed-attempt",
-  })) });
-
-  env.host.checkWaitingTasks();
-
-  const results = await oldBatch;
-  assert.equal(results[0]?.status, "stopped");
 });
 
 // Disk snapshots and the production receiver exercise the commit/delivery gap;
 // no user task store or external CLI is used by this fixture.
 function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
-  const base = path.join(os.homedir(), "work/tmp/20261213");
+  const base = path.join(os.homedir(), "work/tmp/20261210");
   fs.mkdirSync(base, { recursive: true });
   const dir = fs.mkdtempSync(path.join(base, "orphan-watchdog-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -945,10 +659,8 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   let conflict = false;
   let ackAvailable = true;
   let receipt: TaskRunRecord | null = null;
-  let completedTabId: string | null = null;
   let wakes = 0;
   let classicWakes = 0;
-  const closedTabs: string[] = [];
   const read = () => normalizeLoopTaskRecord(JSON.parse(fs.readFileSync(file, "utf8")))!;
   const save = (task: LoopTaskRecord) => fs.writeFileSync(file, JSON.stringify(task));
   const eligible = (task: LoopTaskRecord) => authority && task.workspaceKey === "workspace"
@@ -959,7 +671,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
     persistMessages: (_task, messages) => { if (deliveryAvailable) fs.writeFileSync(inbox, JSON.stringify(messages)); },
     wake: () => { if (!wakeAvailable || parentBusy) return false; wakes++; return true; },
   });
-  const createHarness = (hostOverrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) => classicHarness(t, undefined, false, {
+  const createHost = () => classicHarness(t, undefined, false, {
     listPersistedTasks: () => [read()],
     readLoopTaskRecord: () => read(),
     canInspectPersistedTask: eligible,
@@ -970,21 +682,18 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       return cliActive as boolean;
     },
     resolveRunningSubtaskTabId: (_task, _subtask, attempt) => attempt && tabAttempt === attempt ? "background-tab" : null,
-    resolveSubtaskTabId: () => completedTabId,
-    closeControlledSubtaskTab: async (_taskId, _subtaskId, tabId) => { closedTabs.push(tabId); },
     getLatestLoopRoundRunRecord: (_task, _round, _role, _subtask, attempt) => {
       assert.equal(attempt, allowUnstartedSubtask ? undefined : "attempt-current");
       return receipt;
     },
     onClassicTaskWake: () => { classicWakes++; },
-    markLoopSubtaskRunFinished: (_taskId, subtaskId, status, _content, _failure, identity) => {
+    markLoopSubtaskRunFinished: (_taskId, subtaskId, status) => {
       const current = read();
       const activeSubtaskIds = (current.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
       save({ ...current, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
         subTasks: current.subTasks.map(item => item.id === subtaskId
-          ? { ...item, status: status === "end" ? "completed" : "blocked",
-            classicAttemptId: identity?.attemptId ?? item.classicAttemptId, classicAttemptPhase: undefined,
-            updatedAt: Date.now() } : item),
+          ? { ...item, status: status === "end" ? "completed" : "blocked", classicAttemptId: undefined,
+            classicAttemptPhase: undefined, updatedAt: Date.now() } : item),
         updatedAt: Date.now() });
       return "committed";
     },
@@ -996,9 +705,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
         || options?.expectedOrdinaryRun?.updatedAt !== current.updatedAt) return null;
       const next = { ...current, ...patch, updatedAt: current.updatedAt + 1 }; save(next); return read();
     },
-    ...hostOverrides,
-  });
-  const createHost = (hostOverrides: Partial<Parameters<typeof createLoopOrchestrationHost>[0]> = {}) => createHarness(hostOverrides).host;
+  }).host;
   const seed = classicHarness(t).task();
   save({ ...seed, taskStoreFile: file, activeSubtaskId: "A", activeSubtaskIds: ["A"],
     subTasks: [{ ...seed.subTasks[0], status: "running", classicAttemptId: "attempt-current",
@@ -1006,10 +713,9 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   return { read, save, createHost, inbox: () => JSON.parse(fs.readFileSync(inbox, "utf8")) as ChatMessage[],
     wakes: () => wakes,
     classicWakes: () => classicWakes,
-    createHarness,
     controls: (patch: { authority?: boolean; cliActive?: boolean | null; tabAttempt?: string; parentBusy?: boolean;
       deliveryAvailable?: boolean; wakeAvailable?: boolean; writesAvailable?: boolean; conflict?: boolean; ackAvailable?: boolean;
-      receipt?: TaskRunRecord; completedTabId?: string | null }) => {
+      receipt?: TaskRunRecord }) => {
       if (patch.authority !== undefined) authority = patch.authority;
       if (patch.cliActive !== undefined) cliActive = patch.cliActive === null ? undefined : patch.cliActive;
       if (patch.tabAttempt !== undefined) tabAttempt = patch.tabAttempt;
@@ -1020,23 +726,11 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
       if (patch.conflict !== undefined) conflict = patch.conflict;
       if (patch.ackAvailable !== undefined) ackAvailable = patch.ackAvailable;
       if (patch.receipt !== undefined) receipt = patch.receipt;
-      if ("completedTabId" in patch) completedTabId = patch.completedTabId ?? null;
     },
-    closedTabs: () => closedTabs,
   };
 }
 
-function attachPersistedClassicReport(
-  env: ReturnType<typeof persistedClassic>,
-  body = "### 完成情况\n当前子任务工作已完成并记录结果。",
-): void {
-  const task = env.read();
-  const reportFile = path.join(path.dirname(task.taskStoreFile), "subtask-report.md");
-  fs.writeFileSync(reportFile, `# 子任务沟通文件\n## 执行报告\n\n${body}\n## 待主任务确认\n- 当前状态：无\n`);
-  env.save({ ...task, subTasks: task.subTasks.map(item => ({ ...item, communicationFile: reportFile })) });
-}
-
-test("需求12 classic: 无当前报告的收尾 attempt 在五分钟边界恢复执行并唤醒主任务", async t => {
+test("需求12 classic: 五分钟边界、旧 attempt 标签、主任务修复通知投递失败及重建宿主重试", async t => {
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   const clock = mockWatchdogClock(t);
@@ -1054,19 +748,39 @@ test("需求12 classic: 无当前报告的收尾 attempt 在五分钟边界恢�
   stop();
   const settled = env.read();
   assert.equal(settled.status, "running");
-  assert.equal(settled.subTasks[0].status, "pending");
-  assert.equal(settled.subTasks[0].classicAttemptId, undefined);
+  assert.equal(settled.subTasks[0].status, "blocked");
   assert.equal(settled.subTasks[0].summary, undefined);
   assert.equal(settled.rounds.length, 0, "没有伪造完成证据");
-  assert.equal(settled.loopOrphanNotices?.length ?? 0, 0);
+  assert.equal(settled.loopOrphanNotices?.length, 1);
+  assert.equal(settled.loopOrphanNotices?.[0].delivered, undefined);
   assert.equal(env.inbox().length, 0);
-  assert.equal(env.classicWakes(), 1, "无报告时唤醒主任务沿原 ID 续跑");
+  // New host, same disk, completed child: receiver persists once even when wake
+  // and acknowledgement each fail once. Original session remains authoritative.
+  const restarted = env.createHost();
+  env.controls({ deliveryAvailable: true });
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.wakes(), 0);
+  env.controls({ wakeAvailable: true, ackAvailable: false });
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, undefined);
+  env.controls({ ackAvailable: true });
+  restarted.checkWaitingTasks(); await flush();
+  const accepted = env.wakes();
+  restarted.checkWaitingTasks(); await flush();
+  assert.equal(env.wakes(), accepted, "确认后不再重复唤醒");
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.inbox()[0].id, settled.loopOrphanNotices![0].key);
+  assert.equal(env.inbox()[0].loopTaskId, settled.id);
+  assert.match(env.inbox()[0].content, /taskId: classic-task\nsubtaskId: A\nattemptId: attempt-current/);
+  assert.match(env.inbox()[0].content, /结果未知[\s\S]*报告和产物/);
+  assert.equal(env.read().supplementalRequirements?.length, 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
 });
 
 test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async t => {
   t.mock.method(Date, "now", () => 301_000);
   const env = persistedClassic(t);
-  attachPersistedClassicReport(env);
   env.controls({ receipt: {
     id: "completed-run", cli: "codex", prompt: "A", sessionId: "child-session",
     startedAt: 1_000, endedAt: 2_000, durationMs: 1_000, status: "end",
@@ -1078,180 +792,6 @@ test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async
   assert.equal(env.read().subTasks[0].status, "completed");
   assert.deepEqual(env.read().activeSubtaskIds, []);
   assert.equal(env.classicWakes(), 1);
-});
-
-test("需求12 classic: 收尾阶段的成功回执即使启动时间略早，也结算、关闭空闲标签并唤醒主任务", async t => {
-  t.mock.method(Date, "now", () => 2_000);
-  const env = persistedClassic(t);
-  const task = env.read();
-  attachPersistedClassicReport(env);
-  env.save({ ...env.read(), subTasks: task.subTasks.map(item => ({ ...item, communicationFile: env.read().subTasks[0].communicationFile,
-    classicAttemptPhase: "finishing" })) });
-  env.controls({
-    completedTabId: "completed-tab",
-    receipt: {
-      id: "completed-run", cli: "codex", prompt: "A", sessionId: "child-session",
-      startedAt: 999, endedAt: 2_000, durationMs: 1_001, status: "end",
-      loopTaskId: "classic-task", loopRound: 1, taskRole: "subtask", loopSubtaskId: "A",
-      loopAttemptId: "attempt-current",
-    },
-  });
-
-  env.createHost().checkWaitingTasks();
-  await flush();
-
-  assert.equal(env.read().subTasks[0].status, "completed");
-  assert.deepEqual(env.read().activeSubtaskIds, []);
-  assert.deepEqual(env.closedTabs(), ["completed-tab"]);
-  assert.equal(env.classicWakes(), 1);
-});
-
-test("经典 Loop 收尾成员有当前沟通报告时按完成结算并唤醒主任务", async t => {
-  t.mock.method(Date, "now", () => 2_000);
-  const env = persistedClassic(t);
-  const task = env.read();
-  const reportFile = path.join(path.dirname(task.taskStoreFile), "subtask-report.md");
-  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n\n### 完成情况\n当前执行已完成，结果已记录。\n## 待主任务确认\n- 当前状态：无\n");
-  env.save({ ...task, subTasks: task.subTasks.map(item => ({ ...item,
-    communicationFile: reportFile, classicAttemptPhase: "finishing" })) });
-
-  env.createHost().checkWaitingTasks();
-  await flush();
-
-  assert.equal(env.read().subTasks[0].status, "completed");
-  assert.deepEqual(env.read().activeSubtaskIds, []);
-  assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
-  assert.equal(env.classicWakes(), 1);
-});
-
-test("经典 Loop 收尾成员没有当前报告时恢复待启动并唤醒主任务续跑", async t => {
-  t.mock.method(Date, "now", () => 2_000);
-  const env = persistedClassic(t);
-  const task = env.read();
-  const reportFile = path.join(path.dirname(task.taskStoreFile), "subtask-template.md");
-  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n请在本节写清：完成情况、实际修改/操作、结果和遗留问题。\n## 待主任务确认\n- 当前状态：无\n");
-  env.save({ ...task, subTasks: task.subTasks.map(item => ({ ...item,
-    communicationFile: reportFile, classicAttemptPhase: "finishing" })) });
-  env.controls({ receipt: {
-    id: "finished-without-report", cli: "codex", prompt: "A", sessionId: "child-session",
-    startedAt: 1_000, endedAt: 1_500, durationMs: 500, status: "end",
-    loopTaskId: "classic-task", loopRound: 1, taskRole: "subtask", loopSubtaskId: "A",
-    loopAttemptId: "attempt-current",
-  } });
-
-  env.createHost().checkWaitingTasks();
-  await flush();
-
-  assert.equal(env.read().subTasks[0].status, "pending");
-  assert.equal(env.read().subTasks[0].classicAttemptId, undefined);
-  assert.equal(env.read().subTasks[0].classicAttemptPhase, undefined);
-  assert.equal(env.read().subTasks[0].executionFailure, undefined);
-  assert.deepEqual(env.read().activeSubtaskIds, []);
-  assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
-  assert.equal(env.classicWakes(), 1);
-});
-
-test("经典 Loop 没有结束回执或报告的收尾成员立即恢复待启动", async t => {
-  t.mock.method(Date, "now", () => 1_000);
-  const env = persistedClassic(t);
-  const task = env.read();
-  env.save({ ...task, subTasks: task.subTasks.map(item => ({ ...item, classicAttemptPhase: "finishing" })) });
-  const host = env.createHost();
-  host.checkWaitingTasks();
-  await flush();
-
-  assert.equal(env.read().subTasks[0].status, "pending");
-  assert.equal(env.read().subTasks[0].classicAttemptId, undefined);
-  assert.equal(env.read().subTasks[0].classicAttemptPhase, undefined);
-  assert.deepEqual(env.read().activeSubtaskIds, []);
-  assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
-  assert.equal(env.classicWakes(), 1);
-});
-
-test("经典 Loop 实时子任务完成即唤醒当前主循环，不等待巡检", async t => {
-  const env = classicHarness(t, undefined, false, { getLoopRoundRunStatus: () => "end" });
-  const observer = env.host.observeClassicLoop(env.task().id);
-  t.after(observer.dispose);
-  const subtask = env.task().subTasks[0];
-  const pending = env.host.runLoopSubtaskWithRetry({
-    input: { displayPrompt: env.task().rootPrompt, modelPrompt: env.task().rootPrompt, contextTags: [] },
-    target: { tabId: "main", cli: "codex", sessionId: "parent" },
-    task: env.task(), round: 1, subtask, switchVisible: false,
-  });
-  await flush();
-  assert.equal(env.calls.length, 1);
-  env.calls[0].start();
-  env.calls[0].finish();
-
-  assert.equal(await pending, "end");
-  assert.equal(env.task().subTasks[0].status, "completed");
-  assert.equal(observer.revision(), 1);
-  assert.deepEqual(env.wakes, [env.task().id]);
-});
-
-test("经典 Loop 会从已完成但未消费的最新报告唤醒主任务", t => {
-  const env = persistedClassic(t);
-  const task = env.read();
-  env.save({ ...task, activeSubtaskId: null, activeSubtaskIds: [], loopProgressReportAt: 1_000,
-    subTasks: task.subTasks.map(item => ({ ...item, status: "completed", progressReportedAt: 1_001 })) });
-
-  env.createHost().checkWaitingTasks();
-
-  assert.equal(env.classicWakes(), 1);
-});
-
-test("成功回执巡检提交后若成员已换 attempt，不交回批次、不关页也不唤醒", async t => {
-  t.mock.method(Date, "now", () => 2_000);
-  const env = persistedClassic(t);
-  const task = env.read();
-  attachPersistedClassicReport(env);
-  env.save({ ...env.read(), subTasks: task.subTasks.map(item => ({ ...item,
-    communicationFile: env.read().subTasks[0].communicationFile, classicAttemptPhase: "finishing" })) });
-  env.controls({
-    completedTabId: "stale-completed-tab",
-    receipt: {
-      id: "completed-run", cli: "codex", prompt: "A", sessionId: null,
-      startedAt: 999, endedAt: 2_000, durationMs: 1_001, status: "end",
-      loopTaskId: "classic-task", loopRound: 1, taskRole: "subtask", loopSubtaskId: "A",
-      loopAttemptId: "attempt-current",
-    },
-  });
-  const host = env.createHost({
-    markLoopSubtaskRunFinished: (_taskId, subtaskId) => {
-      const current = env.read();
-      env.save({ ...current, updatedAt: current.updatedAt + 1,
-        activeSubtaskId: subtaskId, activeSubtaskIds: [subtaskId],
-        subTasks: current.subTasks.map(item => item.id === subtaskId
-          ? { ...item, status: "blocked", classicAttemptId: "replacement-attempt", classicAttemptPhase: undefined,
-            executionFailure: "新 attempt 失败", updatedAt: current.updatedAt + 1 } : item) });
-      return "committed";
-    },
-  });
-
-  host.checkWaitingTasks();
-  await flush();
-
-  assert.equal(env.read().subTasks[0]?.status, "blocked");
-  assert.equal(env.read().subTasks[0]?.classicAttemptId, "replacement-attempt");
-  assert.deepEqual(env.read().activeSubtaskIds, ["A"]);
-  assert.deepEqual(env.closedTabs(), []);
-  assert.equal(env.classicWakes(), 0);
-});
-
-test("经典 Loop 等待巡检的单次任务读取失败不会取消仍在运行的子任务", async t => {
-  t.mock.method(Date, "now", () => 1_000);
-  const harness = classicHarness(t, undefined, false, { getLoopRoundRunStatus: () => "end" });
-  const run = harness.run();
-  await flush();
-  assert.equal(harness.calls.length, 1);
-  harness.setTaskReadUnavailable(true);
-
-  harness.host.checkWaitingTasks();
-
-  assert.equal(harness.calls[0].isAborted(), false);
-  harness.setTaskReadUnavailable(false);
-  harness.calls[0].finish();
-  await run;
 });
 
 for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing", "launch-reservation", "receipt", "run-receipt",
@@ -1281,26 +821,32 @@ for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing
     if (gate === "version-conflict") env.controls({ conflict: true });
     env.save(task);
     env.createHost().checkWaitingTasks(); await flush();
-    const resumeWithoutReport = gate === "finishing";
-    assert.equal(env.read().subTasks[0].status, resumeWithoutReport ? "pending" : "running");
+    assert.equal(env.read().subTasks[0].status, "running");
     assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
     assert.equal(env.inbox().length, 0);
-    assert.equal(env.classicWakes(), resumeWithoutReport ? 1 : 0);
+    assert.equal(env.wakes(), 0);
     if (gate === "version-conflict") assert.equal(env.read().finalSummary, "concurrent write");
   });
 }
 
-test("经典 Loop 主任务忙碌时也接收无报告 attempt 的续跑唤醒", async t => {
+test("需求12 classic: 主任务忙碌时巡检失联 attempt 并重试通知", async t => {
   t.mock.method(Date, "now", () => 301_000);
   const env = persistedClassic(t);
   env.controls({ parentBusy: true, deliveryAvailable: true, wakeAvailable: true });
   env.createHost().checkWaitingTasks(); await flush();
 
   assert.equal(env.read().status, "running");
-  assert.equal(env.read().subTasks[0].status, "pending");
-  assert.equal(env.read().loopOrphanNotices?.length ?? 0, 0);
-  assert.equal(env.inbox().length, 0);
-  assert.equal(env.classicWakes(), 1);
+  assert.equal(env.read().subTasks[0].status, "blocked");
+  assert.equal(env.read().loopOrphanNotices?.length, 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(env.inbox().length, 1);
+  assert.equal(env.wakes(), 0);
+
+  env.controls({ parentBusy: false });
+  env.createHost().checkWaitingTasks(); await flush();
+  assert.equal(env.inbox().length, 1, "重复巡检复用已有消息");
+  assert.equal(env.wakes(), 1);
+  assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
 });
 
 test("需求12 classic: 脱离内存批次的未启动子任务恢复 pending 并可靠唤醒主任务", async t => {

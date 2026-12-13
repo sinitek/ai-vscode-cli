@@ -1,4 +1,3 @@
-import * as fs from "fs";
 import type { TaskRunStatus } from "./promptRunState";
 import type { LoopTaskRecord } from "./loopTaskStore";
 import type { LoopSubtaskConversationContext } from "./loopConversationPresentation";
@@ -6,52 +5,19 @@ import { loopSubtaskAutoCompactions } from "./loopSubtaskAutoCompact";
 import { logError } from "./logger";
 
 export type LoopSubtaskCompletionOptions = LoopSubtaskConversationContext & {
-  source?: LoopSubtaskReportIdentity["source"];
-  expectedSubtaskUpdatedAt?: number;
-  legacyContinuation?: LoopSubtaskReportIdentity["legacyContinuation"];
   runStatus: TaskRunStatus;
   assistantContent: string | null;
   failureDetail?: string;
   tabId: string | null;
 };
 
-export type LoopSubtaskReportResult = "committed" | "replayed" | "missing" | "skipped" | "replaced" | "unconfirmed";
-
-export type LoopSubtaskReportIdentity = LoopSubtaskConversationContext & {
-  source: "automatic" | "continuation" | "recovery" | "preflight";
-  expectedSubtaskUpdatedAt?: number;
-  legacyContinuation?: { tabId: string; runId: string };
-};
+export type LoopSubtaskReportResult = "committed" | "missing" | "skipped" | "unconfirmed";
 
 export type LoopSubtaskTabCloseOptions = { completed?: boolean; expected?: LoopSubtaskConversationContext };
 
 export type LoopSubtaskTabAutoClosedEvent = LoopSubtaskConversationContext & {
   tabId: string;
 };
-
-export function hasLoopSubtaskExecutionReport(content: string | null | undefined): boolean {
-  if (typeof content !== "string") return false;
-  const sectionHeader = /^## 执行报告[ \t]*$/mu.exec(content);
-  if (!sectionHeader) return false;
-  const sectionStart = sectionHeader.index + sectionHeader[0].length;
-  const followingHeading = /^##[ \t]+/mu.exec(content.slice(sectionStart));
-  const sectionEnd = followingHeading ? sectionStart + followingHeading.index : content.length;
-  const section = content.slice(sectionStart, sectionEnd);
-  return section.split(/\r?\n/u).some(line => {
-    const trimmed = line.trim();
-    return trimmed.length > 0 && !trimmed.startsWith("#") && !trimmed.startsWith("请在本节写清：");
-  });
-}
-
-export function hasCurrentLoopSubtaskExecutionReport(filePath: string | undefined, startedAt: number | undefined): boolean {
-  if (!filePath || !Number.isFinite(startedAt)) return false;
-  try {
-    const content = fs.readFileSync(filePath, "utf8");
-    return hasLoopSubtaskExecutionReport(content) && fs.statSync(filePath).mtimeMs >= startedAt!;
-  } catch {
-    return false;
-  }
-}
 
 export type LoopSubtaskCompletionDeps = {
   markSubtaskRunFinished: (
@@ -60,11 +26,9 @@ export type LoopSubtaskCompletionDeps = {
     runStatus: TaskRunStatus,
     assistantContent: string | null,
     failureDetail?: string,
-    identity?: LoopSubtaskReportIdentity,
   ) => LoopSubtaskReportResult;
   closeSubtaskTab: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
-  isCompletionCurrent?: () => boolean;
   logSubtaskTabAutoClosed: (event: LoopSubtaskTabAutoClosedEvent) => void;
 };
 
@@ -86,7 +50,7 @@ export function shouldWakeLoopMainAfterSubtaskCompletion(
 export async function finalizeLoopSubtaskRun(
   options: LoopSubtaskCompletionOptions,
   deps: LoopSubtaskCompletionDeps,
-): Promise<LoopSubtaskReportResult> {
+): Promise<void> {
   const {
     taskId,
     round,
@@ -108,7 +72,6 @@ export async function finalizeLoopSubtaskRun(
   const closeCompletedTab = async (): Promise<void> => {
     if (!tabId || !closeTab) return;
     try {
-      if (deps.isCompletionCurrent?.() === false) return;
       await closeTab();
       deps.logSubtaskTabAutoClosed({ taskId, round, subtaskId, attemptId, tabId });
     } catch (error) {
@@ -116,45 +79,20 @@ export async function finalizeLoopSubtaskRun(
         error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     }
   };
-  let shouldCleanUp = false;
-  let reportResult: LoopSubtaskReportResult = "unconfirmed";
+  let reported = false;
   let cleanup: Promise<void> | undefined;
-  let finishTabCleanup: () => void = () => undefined;
-  const tabCleanup = options.source === "continuation" && closeTab
-    ? new Promise<void>(resolve => { finishTabCleanup = resolve; })
-    : undefined;
   try {
-    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail, {
-      taskId, round, subtaskId, attemptId, source: options.source ?? "automatic",
-      ...(options.expectedSubtaskUpdatedAt !== undefined ? { expectedSubtaskUpdatedAt: options.expectedSubtaskUpdatedAt } : {}),
-      ...(options.legacyContinuation ? { legacyContinuation: options.legacyContinuation } : {}),
-    });
-    reportResult = report;
-    shouldCleanUp = runStatus === "end"
-      && (report === "committed" || (report === "replayed" && options.source !== "continuation"));
-    if (runStatus === "end" && report !== "committed" && report !== "replayed") {
-      void logError("loop-subtask-completion-unconfirmed", {
-        taskId,
-        round,
-        subtaskId,
-        attemptId: attemptId ?? null,
-        report,
-      }).catch(() => undefined);
-    }
+    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail);
+    reported = runStatus === "end" && report === "committed";
   } finally {
-    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, shouldCleanUp,
-      shouldCleanUp ? () => closeCompletedTab().finally(finishTabCleanup) : undefined, attemptId);
+    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);
   }
 
   if (runStatus !== "end" || !tabId) {
-    return reportResult;
+    return;
   }
 
-  if (shouldCleanUp) {
-    if (!cleanup) await closeCompletedTab();
-    else if (tabCleanup) await tabCleanup;
-  }
-  return reportResult;
+  if (reported && !cleanup) await closeCompletedTab();
 }
 
 export function shouldDelegateSubtaskContinuationToLoopPlus(

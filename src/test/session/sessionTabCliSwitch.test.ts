@@ -146,7 +146,7 @@ function createHost(initial: {
     resolveAutoInteractiveModeForConversationTab: (tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding",
     extractSessionId: () => null,
     isLocalSessionId: () => false,
-    migrateLocalSessionToTargetSession: () => true,
+    migrateLocalSessionToTargetSession: () => undefined,
     adoptSessionId: () => undefined,
     getActiveTaskRunMutable: () => null,
     resolveConversationTabLoopContext: contextFor,

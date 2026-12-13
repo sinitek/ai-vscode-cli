@@ -83,14 +83,15 @@ function dispatchProcessTreeStop(
     catch { return false; }
   };
   if (ports.platform === "win32") {
+    const logFailure = options.onTaskkillFailure;
     let handledFailure = false;
     try {
-      ports.taskkill(pid, () => {
+      ports.taskkill(pid, logFailure && (() => {
         if (handledFailure || !canSignal() || child.pid !== pid) return;
         handledFailure = true;
+        logFailure();
         signalChild();
-        options.onTaskkillFailure?.();
-      });
+      }));
       return true;
     } catch { return false; }
   }

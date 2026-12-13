@@ -11,7 +11,7 @@ import {
 } from "./interactive/metaStore";
 import type { CodexRunSelection } from "./interactive/codexThreadSelection";
 import { createSessionMessageRepository } from "./sessionMessageRepository";
-import { createSessionMigrationService, type SessionMigrationOptions } from "./sessionMigrationService";
+import { createSessionMigrationService } from "./sessionMigrationService";
 import { buildSessionMessagePruningPlan } from "./sessionMessagePruningPolicy";
 import { isLocalSessionId } from "./interactive/sessionHistoryRepair";
 import {
@@ -115,7 +115,10 @@ function getSessionIdPatterns(cli: CliName): RegExp[] {
   return base;
 }
 
-export type SessionPromotionOptions = SessionMigrationOptions;
+export type SessionPromotionOptions = {
+  notifyPanel?: boolean;
+  source?: "activation" | "workspace-switch" | "resume" | "history-repair" | "session-adoption";
+};
 
 export function createSessionLifecycleController(deps: {
   activeWorkspaceKey: () => string;
@@ -181,7 +184,7 @@ export function createSessionLifecycleController(deps: {
   loadSessionMessages: (cli: CliName, sessionId: string) => ChatMessage[];
   loadSessionStore: () => SessionStore;
   cleanupSessionRetentionAcrossWorkspaces: () => Promise<void>;
-  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string, options?: SessionPromotionOptions) => boolean;
+  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string, options?: SessionPromotionOptions) => void;
   repairSupersededLocalSession: (cli: CliName, sessionId: string, options?: SessionPromotionOptions) => string;
   repairSupersededLocalSessions: (options?: SessionPromotionOptions) => void;
   persistActiveMessages: () => void;
@@ -524,38 +527,15 @@ export function createSessionLifecycleController(deps: {
   const sessionMigration = createSessionMigrationService({
     sessionStore: deps.sessionStore,
     readSessionMetaStore: () => deps.readSessionMetaStore(),
-    getLiveSourceMessages: (cli, sessionId) => {
-      const primary = deps.getPrimaryRunSessionState();
-      if (primary.cli === cli && primary.sessionId === sessionId && primary.messageTarget?.length) {
-        return primary.messageTarget;
-      }
-      return deps.getRuntimeSessionReferences().find((run) =>
-        run.cli === cli && run.sessionId === sessionId && run.messageTarget.length > 0)?.messageTarget;
-    },
+    loadMessages,
+    saveMessages,
     messageRepository,
-    commitSessionMigrationIndex: (store) => writeSessionFile(store, deps.activeWorkspaceKey(), sessionPathOptions()),
-    cleanupCommittedSource: (store, cli, sourceId, targetId) => {
-      const workspace = deps.activeWorkspaceKey();
-      const key = deps.getSessionStoreKey(workspace);
-      const confirmsMigration = (index: SessionStore | undefined) => {
-        const records = index?.[cli]?.sessions;
-        return records?.some((record) => record.id === targetId)
-          && !records.some((record) => record.id === sourceId);
-      };
-      const updateBackup = async (): Promise<void> => {
-        await deps.globalStateUpdate(key, structuredClone(store));
-        // A stale backup can bring back the source record on restart.
-        if (deps.activeWorkspaceKey() !== workspace || !confirmsMigration(deps.sessionStore())
-          || !confirmsMigration(deps.globalStateGet<SessionStore>(key))) return;
-        const disk = readSessionFileResult(workspace, sessionPathOptions());
-        if (disk.status === "valid" && confirmsMigration(disk.store)) deleteArtifacts(cli, sourceId);
-      };
-      void updateBackup().catch((error: unknown) => {
-        deps.logError("session-migration-cleanup-deferred", { workspace, cli, sourceId, targetId, error: String(error) });
-      });
-    },
+    getCurrentSessionId: deps.getCurrentSessionId,
+    setCurrentSession: deps.setCurrentSession,
     replaceTabSessionReferences,
     replaceRuntimeSessionReferences,
+    deleteArtifacts,
+    persistSessionStore: deps.persistSessionStore,
     postPanelState: deps.postPanelState,
     logEssential: deps.logEssential,
   });

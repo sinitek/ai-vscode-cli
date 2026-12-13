@@ -1,7 +1,4 @@
 import assert = require("node:assert/strict");
-import fs = require("node:fs");
-import os = require("node:os");
-import path = require("node:path");
 import test = require("node:test");
 
 const {
@@ -223,41 +220,6 @@ test("经典 Loop 只把匹配活动 Tab 的执行项显示为运行中，并给
   });
   assert.equal(missingTabState.rounds[0]?.participants.find((item) => item.id === "front")?.status, "awaiting_patrol");
   assert.equal(missingTabState.rounds[0]?.participants.find((item) => item.id === "later")?.status, "pending");
-});
-
-test("经典 Loop 收尾状态按当前沟通报告投影为已完成或待启动", t => {
-  const root = path.join(os.homedir(), "work/tmp/20261213");
-  fs.mkdirSync(root, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(root, "loop-panel-finishing-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const reportFile = path.join(dir, "report.md");
-  const emptyFile = path.join(dir, "empty.md");
-  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n\n### 完成情况\n已完成并记录结果。\n## 待主任务确认\n- 当前状态：无\n");
-  fs.writeFileSync(emptyFile, "# 子任务沟通文件\n## 执行报告\n请在本节写清：完成情况、实际修改/操作、结果和遗留问题。\n## 待主任务确认\n- 当前状态：无\n");
-  const reportStartedAt = fs.statSync(reportFile).mtimeMs - 1;
-  const emptyStartedAt = fs.statSync(emptyFile).mtimeMs + 1;
-  const source = task(undefined);
-  source.schedulingMode = "classic";
-  source.activeSubtaskIds = [];
-  source.subTasks = [
-    { id: "reported", title: "已有报告", status: "running", communicationFile: reportFile,
-      classicAttemptId: "reported-attempt", classicAttemptPhase: "finishing", lastStartedAt: reportStartedAt },
-    { id: "unreported", title: "尚无报告", status: "running", communicationFile: emptyFile,
-      classicAttemptId: "unreported-attempt", classicAttemptPhase: "finishing", lastStartedAt: emptyStartedAt },
-  ];
-  const { deps } = dependencies();
-  const state = buildLoopGroupChatPanelStateWithDeps(source, { ...deps, runningSubtaskTabs: [] });
-  const participants = state.rounds[0]?.participants;
-
-  assert.equal(participants?.find(item => item.id === "reported")?.status, "completed");
-  assert.equal(participants?.find(item => item.id === "unreported")?.status, "pending");
-  assert.ok(participants?.every(item => item.status !== "reporting" && item.status !== "blocked"));
-
-  const inactiveHostState = buildLoopGroupChatPanelStateWithDeps(source, {
-    ...deps, localExecutionInactive: true, runningSubtaskTabs: [],
-  });
-  assert.equal(inactiveHostState.rounds[0]?.participants.find(item => item.id === "reported")?.status, "completed");
-  assert.equal(inactiveHostState.rounds[0]?.participants.find(item => item.id === "unreported")?.status, "pending");
 });
 
 test("Loop+ 执行记录缺少匹配 Tab 时投影为待启动", () => {

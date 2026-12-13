@@ -100,7 +100,6 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 - 后台跨工作区历史清理、旧标签配置恢复完成或失败后，不回退用户在等待期间切换的 CLI，也不覆盖较新的会话存储。历史查询使用当前存储；读取、清理及加载方法不隐式提交全局 CLI 或替换会话存储。
 - 显式切换与会话更新沿用原有保存路径；活动标签变化后，旧配置恢复不重发旧正文。运行与主任务关闭保护、最后标签规则、消息先展示再恢复配置的顺序保持。实现与回归见 [Tab 运行状态与配置协调](../design-docs/vscode-cli-extension-runtime.md#tab-运行状态与配置协调)。
-- 本地会话接管或修复到原生 ID 时，目标历史和磁盘会话索引保存成功后才切换。任一历史不可读或保存失败时保留本地会话和映射供重试。旧历史在索引备份确认后清理，重试合并保留原顺序与永久裁剪标记。实现与回归见 [普通会话本地 ID 迁移](../design-docs/vscode-cli-extension-runtime.md#普通会话本地-id-迁移)。
 
 ## 按需查阅本地运行记录
 
@@ -463,8 +462,6 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 Loop / Loop+ 的参数隔离覆盖七种 CLI，不只修复 Codex：支持模型选择的 CLI 保存各自角色模型和思考快照；Claude 仍按能力使用默认模型。OpenCode 启动前水合不覆盖已绑定子模型，角色思考力度进入实际 variant，未指定时沿用原角色 variant；xhigh/max/ultra 不被通用归一化降档。DSH 的 medium 与 ZCode 原生档位正确保留。OpenCode、Claude 布局的全栈/前端思考下拉及 OpenCode 全栈模型下拉均响应修改并随任务发送。既有子任务思考上限不变。实现见 `src/extensionHost/promptRunModels.ts`、`src/sessionMessageActions.ts`、`src/extensionHost/modelSettings.ts`、`src/extensionHost/openCodePromptRunTemplate.ts`；回归见 `src/test/extensionHost/loopModelRouting.test.ts`、`src/test/extensionHost/openCodePromptRunTemplate.test.ts`。真实双模型门禁命令为 `npm run build && node scripts/verify_loop_model_routing.js --live`，该命令调用真实模型并产生费用；只有完整任务完成且 session 参数与产物均验证通过才报告成功。
 
 Loop / Loop+ 主、子模型属于同一个 CLI 时仍独立执行各自绑定的模型。经典 Loop 新建和续接子会话均应用已解析的子模型及思考力度；Loop+ 全栈、前端提交完整 CLI/config/model 快照，与下拉显示一致。命名角色尚未独立选择模型时使用下拉显示的已有子模型，显式选择 CLI 默认则不补该子模型；独立“切模型”提交遵循相同解析规则。跨 CLI 路由和配置缺失拒绝策略不变。实现见 `src/extensionHost/loopOrchestration.ts`、`src/webview/viewContentScript/taskListAndUi.ts`、`src/continueModelChoice.ts`；回归见 `src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/webview/loopPlusFullstackMode.test.ts`、`src/test/loop/continueModelChoice.test.ts`。
-
-在群聊「切模型」中为已绑定的 Codex 或 Claude 子任务选择「默认」后，下次交互执行使用该 CLI 的默认模型。普通对话面板的模型选择只用于未指定执行模型且需要继承的请求。
 
 Loop / Loop+ 连续子任务会话复用：主模型用 `continueFromSubtaskId` 选择来源；Loop+ 验收失败的关联修补项自动继承原子任务，控制重派复用原线程。关闭 Tab 后仍可按持久化 CLI/config/session 绑定恢复，同一来源或会话串行执行；独立任务新会话，缺失或不兼容绑定记录原因后新建。经典汇报驱动和 Loop+ 验收规则不变。实现见 `src/loopSubtaskSession.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`；回归见 `src/test/loop/loopSubtaskSession.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`；规则见 `.ch/docs/design-docs/loop-subtask-session-reuse.md`。 Loop+ 已验收的身份基础设施将 `request.attemptId` 映射为运行输入、运行记录与消息的可选 `loopAttemptId`；显式 attempt 查询严格匹配，候选缺失或不匹配时不按提示词、时间或轮次回退，旧无字段流程兼容。实现还见 `src/promptRunTypes.ts`、`src/promptRunState.ts`、`src/loopConversationPresentation.ts`，回归入口为 `src/test/extensionHost/loopPlusAttemptIdentity.test.ts`。停止、reprompt、续接通知和自动压缩尝试隔离的生产接线与相关单测已落地：`notifySubtaskContinuation` 在原 `onCompleted` 后追加可选 `attemptId`，extension 传 `context.attemptId`，唤醒前运行查询也按身份过滤；显式身份必须匹配开放 reservation，冷恢复在状态写入前拒绝不匹配，旧无身份调用兼容且不猜测或生成身份。压缩 defer 保存 `loopAttemptId` 快照，notify 只消费身份匹配的 pending，无身份通知只匹配无身份旧 pending；完成结果先持久化，再放行对应压缩及标签清理，迟到或重复通知不能结算或关闭替代 attempt。同会话串行、独立会话推进、停止与真实执行所有权边界保留。生命周期三文件 186/186、压缩库 14/14、入口路由 2/2 的既有结果按各自范围复用；真实 Extension Development Host 身份检查已通过并获主审接受，覆盖旧身份零写入拒绝、匹配完成先持久化再压缩清理、重复通知幂等及替代 Tab 保留；不代表完整 UI、浏览器或真实 CLI 验证。原全量 4,221 项（4,172 通过、46 失败、3 跳过）与 Python 88 通过、1 跳过已执行，全部 46 项失败已分别定向修复并获主审接受；最新 socket 轮构建覆盖全部源码修复，没有另跑一次全量全绿。round-24 文档最终审阅已获主任务接受；实施提交 `1b3dfb1f1ce68da4d09fb1c7f38764b2f2710958` 已推送并核对 `origin/master`，两份计划标记 completed 并按 2026-11 归档。阶段证据与实施 Git 结果见 `.ch/docs/exec-plans/completed/2026-11/2026-11-15-bugfix-loop-plus-attempt-identity-handoff.md`；归档收尾提交及推送结果见 round-25-loop-plus-final-git-delivery.md 报告。
 
@@ -891,15 +888,13 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 经典 Loop 的父任务记录在主模型等待活动子任务期间保持 `running`，作为当前编排所有权的生命周期状态；群聊主任务成员按主模型实际调用状态显示“运行中”或“等待中”。中断后继续时，恢复子任务交接给主控制器前先订阅唤醒事件，任何一个子任务提交成功汇报后都可触发主任务重新评估补派或等待。活动 ID 对应的 `blocked` 子任务仍占用并发名额，防止恢复期间重复补派。群聊补充需求写入后同样唤醒等待中的经典主循环。
 
-经典 Loop 主模型可用 `steer` 启动、取消或调整孤立待启动及运行中子任务。提示列出脱离活动列表和执行批次的 pending 成员、最近执行轮次与沟通报告路径；主模型先核对报告，再用 `start` 沿原 ID 和指令进入常规容量及写入冲突门禁，或用 `close` 将不再需要的成员记为跳过。活动任务的取消和调整保持原有流程。调整等待旧调用退出后沿原子任务 ID 使用新标题和提示词重新派发，优先续用兼容的 CLI 会话并保留原写入范围。群聊决策统计记录关闭和重派。
+经典 Loop 主模型可用 `steer` 取消或调整运行中、已派待启动的子任务，并发满额时仍可执行。可从群聊「补充需求」告知主任务要取消哪项工作，或提供调整后的目标。取消只将目标子任务记为跳过，其他任务继续。调整时宿主等待旧调用退出，沿原子任务 ID 使用新标题和提示词重新派发，优先续用兼容的 CLI 会话。新指令保留原并发写入范围。群聊决策统计显示关闭和重派记录。
 
 ## 2026-12-10 Loop 与 Loop+ 实际运行 Tab 巡检
 
 经典 Loop 子任务拥有自身 Tab 的首条任务消息，携带父任务、子任务、轮次与 attempt 身份。即使 CLI 尚未输出助手内容，运行 Tab 查询与群聊状态也能匹配实际执行者。
 
-Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 五分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动且仍处于 `running` 执行阶段的 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，沿原失联路径转为 `blocked` 并通过可重试通知交回主任务；没有启动的派发项恢复为 `pending` 并唤醒主任务重新评估派发。处于 `finishing` 的 attempt 已结束 CLI，宿主按当前 attempt 的沟通报告分流：报告的 `## 执行报告` 章节有本次启动后写入的非模板内容时结算为 `completed`，没有当前报告时立即清除旧 attempt 并恢复 `pending`，两种情况均唤醒原主任务。执行器完成回调和主任务每轮决策都会处理该状态，巡检补充处理宿主重建后的记录，不等待五分钟。群聊中有报告的收尾成员显示已完成，无报告显示待启动，不显示“汇报中”或按此状态标记阻塞。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
-
-经典 Loop 主任务等待时遇到暂时不可读的任务记录，巡检保留等待和原子任务执行，不据此结束批次。失去宿主执行所有权后，匹配当前 attempt 的成功终态立即结算子任务，即使其 CLI 启动时间比宿主的启动记录早几毫秒；结算后清理同身份的空闲 Tab 并唤醒主任务。未能确认成功而被标记阻塞的子任务在群聊摘要中显示宿主状态丢失及需要核对的会话、运行记录和沟通报告。验证：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/extensionHost/loopCrashRecovery.test.ts`、`src/test/extensionHost/loopSubtaskTabs.test.ts`、`src/test/loop/loopSubtaskLifecycle.test.ts`。
+Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 五分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，成员转为 `blocked`，并通过可重试的持久通知交回原主任务处理；没有启动的派发项恢复为 `pending`，清理活动子任务索引并持久唤醒主任务重新评估派发，不报告未知结果或伪造完成。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
 
 ### 经典 Loop 熔断任务五分钟自动复核
 

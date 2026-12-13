@@ -190,7 +190,7 @@ function createHostHarness(options: {
     logCliStartup: () => undefined,
     maybeAutoCompactContextAfterPromptSuccess: async () => undefined,
     maybePersistLongTermMemoryFromRun: () => undefined,
-    migrateLocalSessionToTargetSession: () => true,
+    migrateLocalSessionToTargetSession: () => undefined,
     persistMessagesForTab: () => undefined,
     preparePendingLabel: () => undefined,
     resolveClaudeInteractiveEntrypoint: () => undefined,

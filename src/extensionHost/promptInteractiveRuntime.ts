@@ -123,9 +123,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
     loopSubtaskId?: string;
     skip?: boolean;
   }) => void;
-  migrateLocalSessionToTargetSession: (
-    cli: CliName, localSessionId: string, targetSessionId: string, options?: { sourceMessages?: ChatMessage[] }
-  ) => boolean;
+  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string) => void;
   persistMessagesForTab: (cli: CliName, sessionId: string | null, tabId: string, messages: ChatMessage[]) => void;
   preparePendingLabel: (cli: CliName, tabId: string, prompt: string) => void;
   resolveClaudeInteractiveEntrypoint?: (command: string | undefined) => string | undefined;
@@ -266,7 +264,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     assertOriginalConfigCurrent();
     const requestedModel = prepareOriginalSession ? input.model ?? null : input.executionProfile
       ? input.executionProfile.model
-      : input.useCliDefaultModel ? null : input.model || getSelectedCliModel(cli, activeConfigId);
+      : input.model || getSelectedCliModel(cli, activeConfigId);
 
     input.onLoopPlusInteractiveStage?.("resolve-model");
     const selectedModel = launchStrategy.resolveModel
@@ -1101,26 +1099,24 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         : (isLocalSessionId(uiSessionId) ? uiSessionId : null);
 
       if (!uiSessionId || localSessionIdToPromote) {
-        if (localSessionIdToPromote && localSessionIdToPromote !== newId
-          && !migrateLocalSessionToTargetSession(cli, localSessionIdToPromote, newId, {
-            sourceMessages: uiSessionId === localSessionIdToPromote ? messageTarget : undefined,
-          })) return;
-
         adoptSessionId(cli, newId, tabId);
         upsertInteractiveMapping(cli, newId, newId, {
           freezePrevious: options.freezePrevious ?? undefined,
           codexSelection: options.codexSelection,
         });
-        const originalDraft = !uiSessionId ? executionOptions.loopMainDraftSessionId : undefined;
-        uiSessionId = newId;
-        refreshMessageTargetFromSession();
+        if (localSessionIdToPromote && localSessionIdToPromote !== newId) {
+          migrateLocalSessionToTargetSession(cli, localSessionIdToPromote, newId);
+        }
         if (input.taskRole === "main" && input.loopTaskId && !isLocalSessionId(newId)
           && deps.getWorkspaceKey?.() === preparingWorkspace && getConversationTabById(tabId) === preparingTab) {
-          if (originalDraft && originalDraft !== localSessionIdToPromote
-            && !migrateLocalSessionToTargetSession(cli, originalDraft, newId)) return;
-          if (originalDraft && originalDraft !== localSessionIdToPromote) refreshMessageTargetFromSession();
+          const originalDraft = !uiSessionId ? executionOptions.loopMainDraftSessionId : undefined;
+          if (originalDraft && originalDraft !== localSessionIdToPromote) {
+            migrateLocalSessionToTargetSession(cli, originalDraft, newId);
+          }
           deps.bindOrdinaryLoopMainSession?.(input.loopTaskId, cli, originalDraft ?? localSessionIdToPromote ?? null, newId);
         }
+        uiSessionId = newId;
+        refreshMessageTargetFromSession();
         return;
       }
       upsertInteractiveMapping(cli, uiSessionId, newId, {

@@ -193,7 +193,6 @@ export type LoopSubtaskDecision = {
 };
 
 export type ClassicLoopSubtaskControl =
-  | { id: string; action: "start" }
   | { id: string; action: "close"; reason: string }
   | { id: string; action: "reprompt"; title: string; prompt: string };
 

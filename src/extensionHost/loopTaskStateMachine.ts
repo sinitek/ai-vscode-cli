@@ -129,7 +129,6 @@ export function upsertLoopTransitionSubtask(
   const id = subtask.id && subtask.id.trim() ? subtask.id.trim() : buildLoopSubtaskId(subtask.title);
   const nextSubtasks = [...task.subTasks];
   const existingIndex = nextSubtasks.findIndex((item) => item.id === id);
-  const existing = existingIndex >= 0 ? nextSubtasks[existingIndex] : undefined;
   const record: LoopSubtaskRecord = {
     id,
     title: subtask.title,
@@ -139,15 +138,14 @@ export function upsertLoopTransitionSubtask(
     conflictGroup: subtask.conflictGroup,
     writeFiles: subtask.writeFiles,
     status: task.schedulingMode === "event_driven" ? "running" : "pending",
-    updatedAt: task.schedulingMode !== "event_driven" && existing
-      ? Math.max(now, (existing.updatedAt ?? 0) + 1)
-      : now,
+    updatedAt: now,
   };
   if (existingIndex >= 0) {
-    if (existing && task.schedulingMode === "event_driven") {
+    const existing = nextSubtasks[existingIndex];
+    if (task.schedulingMode === "event_driven") {
       const { skillIds: _skillIds, skillGuidance: _skillGuidance, ...previous } = existing;
       nextSubtasks[existingIndex] = { ...previous, ...record, status: existing.status === "completed" ? "completed" : "running" };
-    } else if (existing) {
+    } else {
       // A stable ID can resume its CLI session, but this dispatch gets a fresh result and report file.
       if (existing.executionSession) record.executionSession = existing.executionSession;
       record.progressWeightPercent = existing.progressWeightPercent ?? subtask.progressWeightPercent;

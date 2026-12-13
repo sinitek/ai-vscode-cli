@@ -42,7 +42,6 @@ export type PromptRunInput = {
   executionModel?: string | null;
   executionProfile?: ConversationExecutionProfile;
   model?: string;
-  useCliDefaultModel?: true;
   loopMainModel?: string;
   loopSubtaskModel?: string;
   loopSubtaskCli?: CliName;

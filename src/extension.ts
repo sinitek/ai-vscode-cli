@@ -8,7 +8,7 @@ import type { LoopOrphanNotice } from "./loopOrphanNotice";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
-import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findIdleLoopSubtaskConversationTabId, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
+import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
 import { shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
 import { createConversationTaskSummaryCoordinator, createConversationTaskSummarySubmissions } from "./conversationTaskSummary";
 import { captureConversationTaskSummaryExecution } from "./extensionHost/conversationTaskSummary";
@@ -1619,9 +1619,11 @@ function cancelHumanInteractionForTab(tabId: string, statusText?: string): void 
 }
 
 const promptRunRuntimeHost = createPromptRunRuntimeHost({
-  resumeWaitingClassicBatch: (taskId, subtaskId, attemptId, legacyCompletion) => {
+  resumeWaitingClassicBatch: (taskId, subtaskId) => {
     const host = requireLoopOrchestrationHost();
-    return host.notifyClassicSubtaskSettled(taskId, subtaskId, "end", attemptId, false, legacyCompletion);
+    if (!loopOrchestrationOwnership.getCount(taskId)) return false;
+    host.notifyClassicSubtaskSettled(taskId, subtaskId, "end");
+    return true;
   },
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   isSharedLoopMainSessionBusy: (tabId, otherTaskId) => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)
@@ -1792,7 +1794,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
   resolveClassicMainTarget: (task) => resolveLoopMainPromptTarget(task, { createIfMissing: true }),
   onClassicTaskWake: wakeClassicTaskFromPersistence,
-  resolveSubtaskTabId: (task, subtaskId, attemptId) => findIdleLoopSubtaskConversationTabId(
+  resolveSubtaskTabId: (task, subtaskId, attemptId) => findRunningLoopSubtaskConversationTabId(
     { taskId: task.id, subtaskId, attemptId },
     { getTabs: () => ensureConversationTabs().tabs,
       resolveContext: tab => resolveLoopSubtaskConversationContext(tab.cli, tab.id), isTabRunActive: isLoopSubtaskTabRunActive },
@@ -6318,7 +6320,6 @@ async function runPromptNow(
             currentAttemptInput = {
               ...attemptInput,
               model: model ?? undefined,
-              useCliDefaultModel: undefined,
               ...(attemptInput.taskRole === "main" ? { loopMainModel: model ?? undefined, loopMainThinkingMode: undefined } : {}),
               thinkingModeOverride: undefined,
               executionProfile: undefined,
@@ -7443,9 +7444,9 @@ function migrateLocalSessionToTargetSession(
   cli: CliName,
   localSessionId: string,
   targetSessionId: string,
-  options: SessionPromotionOptions = {}
-): boolean {
-  return sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
+  options: { notifyPanel?: boolean } = {}
+): void {
+  sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
 }
 
 function findSupersedingLocalSessionTarget(cli: CliName, sessionId: string): string | null {

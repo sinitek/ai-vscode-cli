@@ -5,7 +5,6 @@ import os = require("node:os");
 import path = require("node:path");
 import { installVscodeMock } from "../vscodeMock";
 import type { LoopMainDecision, LoopTaskRecord } from "../../loopTaskStore";
-import type { TaskRunRecord } from "../../promptRunState";
 import { LOOP_BLOCKER_EXAMPLE, buildLoopBlockerSummary } from "../../loopBlocker";
 import { validateLoopMainDecisionText } from "../../loopMainDecision";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
@@ -24,21 +23,6 @@ test("classic blocked child actions require a current known unique ID and eviden
   assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [{ subtaskId: "unknown", action: "complete", evidence: "evidence" }] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
   assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [{ subtaskId: "blocked-1", action: "complete" }] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
   assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...completed, blockedSubtaskActions: [completed.blockedSubtaskActions[0], completed.blockedSubtaskActions[0]] }), { requireCurrentFields: true, blockedSubtaskIds: ["blocked-1"] }).decision, null);
-});
-
-test("classic steer can start or close only the frozen orphan pending IDs", () => {
-  const options = {
-    requireCurrentFields: true, controllableSubtaskIds: ["active-child", "orphan-child"],
-    startableSubtaskIds: ["orphan-child"],
-  };
-  const base = {
-    status: "steer", estimatedRemainingRounds: 1,
-    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
-  };
-  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...base, controls: [{ id: "orphan-child", action: "start" }] }), options).decision?.controls?.[0]?.action, "start");
-  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...base, controls: [{ id: "active-child", action: "start" }] }), options).decision, null);
-  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...base, controls: [{ id: "orphan-child", action: "reprompt", title: "更新", prompt: "自包含指令。".repeat(20) }] }), options).decision, null);
-  assert.equal(validateLoopMainDecisionText(JSON.stringify({ ...base, controls: [{ id: "orphan-child", action: "close", reason: "报告显示已完成" }] }), options).decision?.controls?.[0]?.action, "close");
 });
 
 const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
@@ -90,11 +74,10 @@ test("classic blocked decisions preserve diagnostic gaps and render complete str
   assert.equal(host.parseLoopMainDecision(JSON.stringify({ status: "waiting", finalSummary: "等待组长汇报" }))?.status, "waiting");
 });
 
-test("classic Loop main prompt reflects dispatch limits and reconciles a finishing report before deciding", async t => {
+test("classic Loop main prompt reflects only the configured per-dispatch limit", async () => {
   let maximum = 10;
   const task: LoopTaskRecord = { ...createNeedsReviewTask(), status: "running" };
   let persisted = task;
-  let terminalReceipt: TaskRunRecord | null = null;
   const prompts: string[] = [];
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => maximum,
@@ -108,20 +91,6 @@ test("classic Loop main prompt reflects dispatch limits and reconciles a finishi
     resolvePromptRunModelForRole: () => undefined,
     resolvePromptRunThinkingModeForRole: () => undefined,
     runPrompt: async (input) => { prompts.push(input.modelPrompt); },
-    listPersistedTasks: () => [persisted],
-    canInspectPersistedTask: () => true,
-    resolveClassicMainTarget: candidate => ({ tabId: "tab-limit", cli: candidate.cli, sessionId: candidate.sessionId ?? null }),
-    resolveRunningSubtaskTabId: () => null,
-    isSubtaskRunActive: () => false,
-    getLatestLoopRoundRunRecord: () => terminalReceipt,
-    markLoopSubtaskRunFinished: (_taskId, subtaskId, _status, _content, _failure, identity) => {
-      persisted = { ...persisted, activeSubtaskId: null, activeSubtaskIds: [], updatedAt: Date.now(),
-        subTasks: persisted.subTasks.map(item => item.id === subtaskId ? {
-          ...item, status: "completed", classicAttemptPhase: undefined, progressReportedAt: Date.now(),
-          classicAttemptId: identity?.attemptId, updatedAt: Date.now(),
-        } : item) };
-      return "committed";
-    },
     resolveLoopTaskSessionId: () => null,
     getLoopRoundRunStatus: () => "stopped",
     appendLoopRound: () => null,
@@ -182,37 +151,6 @@ test("classic Loop main prompt reflects dispatch limits and reconciles a finishi
     assert.match(prompts[3], /补派和继续等待都要按已交付工作重估总体进度/u);
     assert.doesNotMatch(prompts[3], /loop-plus\/review/);
   } finally { configurePromptRuleIndex(install, "full"); }
-
-  const tempRoot = path.join(os.homedir(), "work/tmp/20261213");
-  fs.mkdirSync(tempRoot, { recursive: true });
-  const reportDirectory = fs.mkdtempSync(path.join(tempRoot, "classic-main-finishing-report-"));
-  t.after(() => fs.rmSync(reportDirectory, { recursive: true, force: true }));
-  const reportFile = path.join(reportDirectory, "subtask.md");
-  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n### 完成情况\n当前 attempt 已完成并提交结果。\n## 待主任务确认\n- 当前状态：无\n");
-  persisted = { ...task, status: "running", currentRound: 1, sessionId: null, activeSubtaskId: null, activeSubtaskIds: [],
-    subTasks: [{ id: "finishing-child", title: "收尾子任务", status: "running", classicAttemptId: "finishing-attempt",
-      classicAttemptPhase: "finishing", lastStartedAt: fs.statSync(reportFile).mtimeMs - 1, communicationFile: reportFile }] };
-  await host.runClassicLoopMainDecision({ ...options, task: persisted, round: 1 });
-  assert.equal(persisted.subTasks[0]?.status, "completed");
-  assert.match(prompts.at(-1) ?? "", /当前 attempt 已完成并提交结果/u);
-
-  const startedAt = Date.now() - 1_000;
-  persisted = { ...task, status: "running", currentRound: 1, sessionId: null, activeSubtaskId: null, activeSubtaskIds: [],
-    subTasks: [{ id: "finishing-child", title: "收尾子任务", status: "running", classicAttemptId: "finishing-attempt",
-      classicAttemptPhase: "finishing", lastStartedAt: startedAt,
-      communicationFile: path.join(reportDirectory, "missing-report.md") }] };
-  terminalReceipt = {
-    id: "finishing-child-terminal", cli: "codex", prompt: "child", sessionId: "child-session",
-    startedAt, endedAt: Date.now(), durationMs: 1, status: "end",
-    loopTaskId: persisted.id, loopRound: 1, taskRole: "subtask", loopSubtaskId: "finishing-child",
-    loopAttemptId: "finishing-attempt",
-  };
-  await host.runClassicLoopMainDecision({ ...options, task: persisted, round: 1 });
-  assert.equal(persisted.subTasks[0]?.status, "pending");
-  assert.equal(persisted.subTasks[0]?.classicAttemptId, undefined);
-  assert.deepEqual(persisted.activeSubtaskIds, []);
-  assert.match(prompts.at(-1) ?? "", /孤立待启动 finishing-child/u);
-  assert.doesNotMatch(prompts.at(-1) ?? "", /阻塞中|汇报中/u);
 });
 
 test("classic Loop supplies the installed helper and retries an invalid JSON response without removing the valid decision", async () => {
@@ -451,7 +389,6 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     getActiveLoopSubtaskIds: task => task.activeSubtaskIds ?? [],
     isSubtaskRunActive: (_taskId, id) => runningOwners.has(id),
     getLoopCommunicationPaths: () => ({ dir: os.tmpdir(), mainFile: path.join(os.tmpdir(), "queued-classic-main.md"), subtasksDir: os.tmpdir() }),
-    buildLoopSubtaskCommunicationFile: (_taskId, subtaskId, round) => path.join(os.tmpdir(), `round-${round}-${subtaskId}.md`),
     normalizeLoopContinuePromptForPrompt: () => null,
     buildLoopSupplementalRequirementsLines: () => [],
     isLoopTaskExecutionInterrupted: () => stored.status === "stopped",
@@ -1597,77 +1534,6 @@ test("classic main can close and reprompt active children at the dispatch limit"
   assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "skipped");
   assert.equal(env.task().subTasks.find(item => item.id === "a")?.status, "completed");
   assert.equal(env.decisions[0]?.controls?.length, 2);
-});
-
-test("classic main can restart a detached pending child under the original ID and conflict metadata", async () => {
-  const env = queuedClassicReportsHarness({ decisionSubtaskMax: () => 3 });
-  const orphan = {
-    id: "orphan", title: "继续原工作", prompt: "按原目标继续执行并报告结果。",
-    status: "pending" as const, updatedAt: 10, progressWeightPercent: 12,
-    executionSession: { cli: "codex" as const, configId: null, sessionId: "orphan-session" },
-    conflictGroup: "reports", writeFiles: ["src/report.ts"],
-  };
-  env.patch({
-    subTasks: [...env.task().subTasks, orphan],
-    rounds: [...env.task().rounds, { round: 3, role: "subtask", subtaskId: "orphan", status: "end", startedAt: 2, endedAt: 8, summary: "旧执行结束" }],
-  });
-  env.reply({ status: "steer", estimatedRemainingRounds: 1,
-    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
-    controls: [{ id: "orphan", action: "start" }],
-  });
-  const result = await env.run();
-  assert.match(env.prompts[0]!, /孤立待启动 orphan/u);
-  assert.match(env.prompts[0]!, /最近执行：第 3 轮/u);
-  assert.equal(result.status, "continue");
-  assert.equal(result.subtasks[0]?.id, "orphan");
-  assert.equal(result.subtasks[0]?.prompt, orphan.prompt);
-  assert.equal(result.subtasks[0]?.continueFromSubtaskId, "orphan");
-  assert.equal(result.subtasks[0]?.executionSession?.sessionId, "orphan-session");
-  assert.equal(result.subtasks[0]?.conflictGroup, "reports");
-  assert.deepEqual(result.subtasks[0]?.writeFiles, ["src/report.ts"]);
-  assert.deepEqual(env.task().activeSubtaskIds, ["b", "c", "orphan"]);
-});
-
-test("classic main can close a detached pending child without a live runner", async () => {
-  const env = queuedClassicReportsHarness();
-  const orphan = { id: "orphan", title: "无需继续", prompt: "已完成。", status: "pending" as const, updatedAt: 10 };
-  env.patch({ subTasks: [...env.task().subTasks, orphan] });
-  env.reply({ status: "steer", estimatedRemainingRounds: 1,
-    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
-    controls: [{ id: "orphan", action: "close", reason: "已有成功报告，无需重复执行" }],
-  });
-  assert.equal((await env.run()).status, "reconsider");
-  assert.equal(env.task().subTasks.find(item => item.id === "orphan")?.status, "skipped");
-  assert.equal(env.task().activeSubtaskIds?.includes("orphan"), false);
-});
-
-test("classic main rejects a detached pending start after the member changes during the decision", async () => {
-  const env = queuedClassicReportsHarness();
-  const orphan = { id: "orphan", title: "待启动", prompt: "原始指令。", status: "pending" as const, updatedAt: 10 };
-  env.patch({ subTasks: [...env.task().subTasks, orphan] });
-  env.reply({ status: "steer", estimatedRemainingRounds: 1,
-    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
-    controls: [{ id: "orphan", action: "start" }],
-  });
-  env.onRun(() => {
-    env.patch({ subTasks: env.task().subTasks.map(item => item.id === "orphan" ? { ...item, updatedAt: 11 } : item) });
-  });
-  assert.equal((await env.run()).status, "reconsider");
-  assert.equal(env.task().subTasks.find(item => item.id === "orphan")?.updatedAt, 11);
-  assert.equal(env.task().activeSubtaskIds?.includes("orphan"), false);
-});
-
-test("classic main leaves a detached pending child pending when the dispatch slots are full", async () => {
-  const env = queuedClassicReportsHarness({ decisionSubtaskMax: () => 2 });
-  const orphan = { id: "orphan", title: "等待名额", prompt: "沿原任务继续执行。", status: "pending" as const, updatedAt: 10 };
-  env.patch({ subTasks: [...env.task().subTasks, orphan] });
-  env.reply({ status: "steer", estimatedRemainingRounds: 1,
-    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
-    controls: [{ id: "orphan", action: "start" }],
-  });
-  assert.equal((await env.run()).status, "waiting");
-  assert.equal(env.task().subTasks.find(item => item.id === "orphan")?.status, "pending");
-  assert.equal(env.task().activeSubtaskIds?.includes("orphan"), false);
 });
 
 test("classic main reconsiders after a close and keeps a report that arrived during the decision", async () => {
