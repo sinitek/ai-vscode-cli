@@ -23,6 +23,7 @@ import { buildErrorDetail, showErrorWithActions } from "../errorDisplay";
 import { expandHomePath } from "../shared/userHomePaths";
 import { normalizeCliEnabledByName, readToolSettings } from "../toolSettings";
 import type { CliName } from "../cli/types";
+import { saveCliEnabledSetting } from "../settingMessageHandlers/preferences";
 import {
   applyModelImport,
   discoverImportModels,
@@ -32,6 +33,7 @@ import {
 type ConfigManagerHandlers = {
   onConfigChanged?: () => void | Promise<void>;
   getActiveConfigId?: (cli: CliName) => Promise<string | null>;
+  onCliEnabledChanged?: (cli: CliName, enabled: boolean) => Promise<boolean>;
 };
 
 const CONFIG_MANAGER_VIEW_TYPE = "sinitek-cli-tools.configManager";
@@ -281,6 +283,7 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
           | ConfigCloseMessage
           | ConfigReadyMessage
           | { type: "config:debug"; payload?: unknown }
+          | { type: "config:updateCliEnabled"; cli: string; enabled: boolean }
       ) => {
         if (message && message.type === "config:ready") {
           this.viewReady = true;
@@ -293,6 +296,10 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
           return;
         }
         if (message && message.type === "config:debug") {
+          return;
+        }
+        if (message && message.type === "config:updateCliEnabled") {
+          void this.updateCliEnabled(message.cli, message.enabled);
           return;
         }
         if (message && message.type === "config:openPath") {
@@ -340,6 +347,16 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
       return;
     }
     void this.panel.webview.postMessage({ type: "config:syncActive" });
+  }
+
+  private async updateCliEnabled(value: unknown, enabled: unknown): Promise<void> {
+    if (typeof value !== "string" || typeof enabled !== "boolean" || !this.handlers.onCliEnabledChanged) return;
+    const cli = value.trim();
+    const saved = await this.handlers.onCliEnabledChanged(cli as CliName, enabled);
+    if (!saved) {
+      void vscode.window.showErrorMessage("保存 CLI 工具设置失败，请重试。");
+      this.postCliEnabled();
+    }
   }
 
   public postCliEnabled(): void {

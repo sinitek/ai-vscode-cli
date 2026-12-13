@@ -9,7 +9,7 @@ export type PiSessionBinding = {
 };
 
 export type PiSessionOptionsChange = { model: string } | { level: string };
-export type PiLaunchSelection = { model?: string; thinking?: PiThinkingLevel };
+export type PiLaunchSelection = { model?: string; thinking?: import("../config/piConfig").PiThinkingPreference };
 export type PiPendingSelection = PiLaunchSelection & { applied: () => void };
 
 type RunnerSession = {
@@ -64,6 +64,7 @@ export function syncPiSessionOptions(
   isCurrent: () => boolean,
   publish: (message: Record<string, unknown>) => void,
   change?: PiSessionOptionsChange,
+  rememberThinking?: (model: string, level: string) => void,
 ): Promise<void> {
   const session = sessions.get(runner);
   if (!session || session.configId !== binding.configId) return Promise.resolve();
@@ -98,6 +99,9 @@ export function syncPiSessionOptions(
         if (!levels.includes(change.level)) throw new Error("Pi 当前模型未公告所选思考力度。");
         assertCurrent();
         await runner.setThinkingLevel(change.level);
+        const selectedModel = await runner.getState();
+        assertCurrent();
+        if (selectedModel.model) rememberThinking?.(modelRef(selectedModel.model), change.level);
       }
     } catch (error) {
       if (isCurrent()) await snapshot().catch(() => undefined);

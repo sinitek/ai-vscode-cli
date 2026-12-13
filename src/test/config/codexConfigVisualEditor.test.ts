@@ -67,7 +67,7 @@ test("visual parser loads TOML fields and provider mapping", () => {
   assert.equal(parsed.state.autoCompactTokenLimit, "100000");
   assert.equal(parsed.state.approvalPolicy, "on-request");
   assert.equal(parsed.state.sandboxMode, "workspace-write");
-  assert.equal(parsed.state.reasoningEffort, "high");
+  assert.equal(parsed.state.reasoningEffort, undefined);
   assert.equal(parsed.state.reasoningSummary, "detailed");
   assert.equal(parsed.state.webSearch, "cached");
   assert.equal(parsed.state.features.fast_mode, true);
@@ -143,46 +143,24 @@ test("Codex visual state round-trips developer instructions, verbosity, and web 
   assert.equal(cleared.web_search, undefined);
 });
 
-test("Codex visual state accepts and serializes the product ultra reasoning value", () => {
+test("Codex keeps native reasoning effort in TOML without exposing a visual control", () => {
   const utils = loadVisualUtils();
   let state = utils.createState('model_reasoning_effort = "ultra"\n', "");
-
-  assert.equal(state.reasoningEffort, "ultra");
+  assert.equal(state.reasoningEffort, undefined);
   let serialized = utils.serializeState(state);
   assert.equal(serialized.ok, true);
   assert.equal(utils.parseToml(serialized.content).model_reasoning_effort, "ultra");
 
-  state = utils.updateState(utils.createState("", ""), { reasoningEffort: "ultra" });
+  state = utils.updateState(state, { reasoningEffort: "high" });
   serialized = utils.serializeState(state);
   assert.equal(serialized.ok, true);
   assert.equal(utils.parseToml(serialized.content).model_reasoning_effort, "ultra");
-});
 
-test("Codex visual max option follows xhigh and serializes for new configs", () => {
-  const utils = loadVisualUtils();
-  assert.deepEqual(Array.from(utils.reasoningEffortOptions), [
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-  ]);
-  const state = utils.updateState(utils.createState("", ""), { reasoningEffort: "max" });
-  const serialized = utils.serializeState(state);
+  state = utils.updateState(utils.createState("", ""), { reasoningEffort: "max" });
+  serialized = utils.serializeState(state);
   assert.equal(serialized.ok, true);
-  assert.equal(utils.parseToml(serialized.content).model_reasoning_effort, "max");
-
-  const source = loadUiSource();
-  assert.match(
-    source,
-    /\[state\.reasoningEffort, CODEX_VISUAL_REASONING_EFFORT_OPTIONS,/,
-  );
-  assert.match(
-    source,
-    /"model_reasoning_effort"[\s\S]*?\["", \.\.\.CODEX_VISUAL_REASONING_EFFORT_OPTIONS\]\.map/,
-  );
+  assert.equal(utils.parseToml(serialized.content).model_reasoning_effort, undefined);
+  assert.doesNotMatch(loadUiSource(), /model_reasoning_effort|reasoningEffortOptions/);
 });
 
 test("Codex visual serializes current root parameters and feature switches", () => {
@@ -348,10 +326,7 @@ test("visual labels expose tooltip help and enum values", () => {
   assert.match(source, /"read-only"/);
   assert.match(source, /"workspace-write"/);
   assert.match(source, /"danger-full-access"/);
-  assert.match(
-    source,
-    /"model_reasoning_effort"[\s\S]*?\["", \.\.\.CODEX_VISUAL_REASONING_EFFORT_OPTIONS\]\.map/,
-  );
+  assert.doesNotMatch(source, /model_reasoning_effort|reasoningEffortOptions/);
   assert.match(source, /CODEX_VISUAL_WEB_SEARCH_OPTIONS/);
   assert.match(source, /model_context_window/);
   assert.match(source, /model_auto_compact_token_limit/);

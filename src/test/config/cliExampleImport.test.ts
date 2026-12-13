@@ -268,7 +268,7 @@ test("七类 CLI 的八个范例入口按结构替换全部模型引用、地址
   for (const key of ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"]) {
     assert.equal(claude.env[key], values.model);
   }
-  assert.equal(claude.effortLevel, "high");
+  assert.equal(claude.effortLevel, undefined);
   assert.equal(claude.language, "zh-CN");
 
   for (const exampleKey of ["codex-config", "codex-auth"]) {
@@ -277,7 +277,8 @@ test("七类 CLI 的八个范例入口按结构替换全部模型引用、地址
     assert.equal(codex.model, values.model);
     assert.equal(codex.model_providers.codex.base_url, values.base_url);
     assert.equal(codex.model_providers.codex.wire_api, "responses");
-    assert.equal(codex.model_reasoning_effort, "high");
+    assert.equal(codex.model_reasoning_effort, undefined);
+    assert.equal(codex.model_reasoning_summary, "detailed");
     assert.equal(JSON.parse(imported.authContent).OPENAI_API_KEY, values.api_key);
   }
 
@@ -297,7 +298,8 @@ test("七类 CLI 的八个范例入口按结构替换全部模型引用、地址
   assert.equal(grok.model[values.model].base_url, values.base_url);
   assert.equal(grok.model[values.model].api_key, values.api_key);
   assert.equal(grok.model[values.model].api_backend, "responses");
-  assert.equal(grok.models.default_reasoning_effort, "high");
+  assert.equal(grok.models.default_reasoning_effort, undefined);
+  assert.equal(grok.model[values.model].reasoning_summary, "auto");
 
   const dsh = JSON.parse(utils.build("dsh-config", values).content);
   assert.equal(dsh.baseURL, values.base_url);
@@ -317,7 +319,7 @@ test("七类 CLI 的八个范例入口按结构替换全部模型引用、地址
 
   const zcode = JSON.parse(utils.build("zcode-config", values).content).config;
   assert.equal(zcode.defaultModelSelection.modelId, values.model);
-  assert.equal(zcode.defaultModelSelection.options.reasoningLevel, "high");
+  assert.equal(zcode.defaultModelSelection.options, undefined);
   const provider = zcode.providerConfigRules.providerRules[0].config;
   assert.equal(provider.api.baseUrl, values.base_url);
   assert.equal(provider.access.apiKey, values.api_key);

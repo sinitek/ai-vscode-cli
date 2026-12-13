@@ -449,7 +449,6 @@ test("Grok visual mode maps only the documented config.toml fields and keeps hid
   const visual = uiSource.slice(visualStart, visualEnd);
   for (const field of [
     "models.default",
-    "models.default_reasoning_effort",
     "model.model",
     "model.base_url",
     "model.api_key",
@@ -473,6 +472,7 @@ test("Grok visual mode maps only the documented config.toml fields and keeps hid
   assert.match(visual, /API Key/);
   assert.match(visual, /写入 \[model\.<id>\]\.api_key/);
   assert.match(visual, /renderCodexField\(/);
+  assert.doesNotMatch(visual, /default_reasoning_effort|默认思考档|Default reasoning effort/);
   assert.match(visual, /renderCodexSelect\(/);
   assert.match(visual, /renderConfigFieldLabel|renderCodexField/);
   assert.match(uiSource, /disabled: grokSaveDisabled/);
@@ -514,7 +514,6 @@ trust_level = "trusted"
   assert.match(updated.fieldError, /env_key/);
   const valid = utils.updateState(parsed.state, {
     defaultModel: "grok-4.7",
-    defaultReasoningEffort: "xhigh",
     apiBackend: "messages",
     envKey: "XAI_API_KEY",
   });
@@ -526,6 +525,7 @@ trust_level = "trusted"
   assert.match(serialized.content || "", /trust_level = "trusted"/);
   assert.match(serialized.content || "", /api_backend = "messages"/);
   assert.match(serialized.content || "", /api_key = ""/);
+  assert.match(serialized.content || "", /default_reasoning_effort = "low"/);
   assert.doesNotMatch(serialized.content || "", /wire_api|requires_openai_auth|disable_response_storage/);
 
   const empty = utils.parseContent(" \n");

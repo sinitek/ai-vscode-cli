@@ -32,6 +32,13 @@ type PendingRequest = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+export class PiRpcTimeoutError extends Error {
+  constructor(readonly method: string) {
+    super(`Pi RPC ${method} timed out.`);
+    this.name = "PiRpcTimeoutError";
+  }
+}
+
 function asError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value));
 }
@@ -79,12 +86,13 @@ export class PiRpcClient {
       pending.reject = reject;
       pending.timer = this.setTimer(() => {
         if (!this.pending.delete(id)) return;
-        reject(new Error(`Pi RPC ${method} timed out.`));
+        reject(new PiRpcTimeoutError(method));
       }, timeoutMs);
     });
     this.pending.set(id, pending);
     const line = `${JSON.stringify({ id, type: method, ...params })}\n`;
     this.writeChain = this.writeChain.then(async () => {
+      if (this.failed || !this.pending.has(id)) return;
       const stdin = this.ports.child.stdin;
       if (!stdin || stdin.destroyed || stdin.writableEnded) throw new Error("Pi RPC stdin is closed.");
       if (!stdin.write(line)) await new Promise<void>((resolve, reject) => {

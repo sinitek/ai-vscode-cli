@@ -1,4 +1,33 @@
 // Icons
+const CLI_VISIBILITY_OPTIONS = [
+  ["claude", "Claude"], ["codex", "Codex"], ["opencode", "OpenCode"], ["grok", "Grok"],
+  ["dsh", "DSH"], ["kimi-code", "KimiCode"], ["zcode", "ZCode"], ["pi", "Pi"],
+];
+function CliVisibilityControl() {
+  const [enabled, setEnabled] = c.useState({});
+  const [open, setOpen] = c.useState(false);
+  const root = c.useRef(null);
+  c.useEffect(() => {
+    const apply = (value) => setEnabled(value && typeof value === "object" ? value : {});
+    const onSync = (event) => apply(event && event.detail);
+    const onPointer = (event) => { if (root.current && !root.current.contains(event.target)) setOpen(false); };
+    const onKey = (event) => { if (event.key === "Escape") setOpen(false); };
+    window.addEventListener("sinitek-cli-enabled", onSync);
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    const read = window.electronAPI && window.electronAPI.config && window.electronAPI.config.getCliEnabled;
+    if (typeof read === "function") Promise.resolve(read()).then((data) => apply(data && data.cliEnabledByName ? data.cliEnabledByName : data)).catch(() => apply({}));
+    return () => {
+      window.removeEventListener("sinitek-cli-enabled", onSync);
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, []);
+  return be.jsxs("div", { className: "config-cli-visibility", ref: root, children: [
+    be.jsx("button", { type: "button", className: "config-cli-visibility-button", title: "配置 CLI 可见性", "aria-label": "配置 CLI 可见性", "aria-expanded": open, onClick: () => setOpen((value) => !value), children: be.jsx("svg", { viewBox: "0 0 24 24", width: "16", height: "16", fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", children: [be.jsx("path", { d: "M4 7h16M4 12h16M4 17h16", key: "lines" }), be.jsx("circle", { cx: "8", cy: "7", r: "2", fill: "var(--clay-surface)", key: "one" }), be.jsx("circle", { cx: "15", cy: "12", r: "2", fill: "var(--clay-surface)", key: "two" }), be.jsx("circle", { cx: "10", cy: "17", r: "2", fill: "var(--clay-surface)", key: "three" })] }) }),
+    open ? be.jsx("div", { className: "config-cli-visibility-popover", role: "group", "aria-label": "显示的 CLI 工具", children: CLI_VISIBILITY_OPTIONS.map(([cli, label]) => be.jsx("label", { className: "config-cli-visibility-option", children: [be.jsx("input", { type: "checkbox", checked: enabled[cli] !== false, onChange: (event) => { const value = event.target.checked; setEnabled((current) => ({ ...current, [cli]: value })); window.sinitekUpdateCliEnabled && window.sinitekUpdateCliEnabled(cli, value); } }), label] }, cli)) }) : null,
+  ] });
+}
 const GH = (e, t) => c.createElement(Qr, ip({}, e, { ref: t, icon: UH })),
   KH = c.forwardRef(GH);
 
@@ -738,10 +767,6 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
       [importItems, setImportItems] = c.useState(null),
       [importError, setImportError] = c.useState(""),
       [isImporting, setIsImporting] = c.useState(!1),
-      [skillsMarketOpen, setSkillsMarketOpen] = c.useState(!1),
-      [skillsImporting, setSkillsImporting] = c.useState(!1),
-      [skillsImportErrors, setSkillsImportErrors] = c.useState([]),
-      skillsImportingRef = c.useRef(!1),
       [cliEnabledByName, setCliEnabledByName] = c.useState(() =>
         window.sinitekCliEnabledByName && typeof window.sinitekCliEnabledByName === "object"
           ? window.sinitekCliEnabledByName
@@ -1367,27 +1392,18 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                 children: "×",
               }),
             }),
-            be.jsx(xn, { size: "small", onClick: openExportModal, children: "导出" }),
-            be.jsx(xn, { size: "small", onClick: openImportModal, children: "导入" }),
-            be.jsx(xn, { size: "small", onClick: () => setSkillsMarketOpen(!0), children: "Skills 市场" }),
-            be.jsx(xn, {
-              size: "small",
-              disabled: skillsImporting,
-              onClick: () => void installLocalSkillsFromZip({
-                setErrors: setSkillsImportErrors,
-                setImporting: setSkillsImporting,
-                importingRef: skillsImportingRef,
-              }),
-              children: skillsImporting ? "导入中..." : "导入 skills",
+            be.jsxs("div", {
+              className: "config-toolbar-actions",
+              role: "group",
+              "aria-label": "配置导入导出",
+              children: [
+                be.jsx(xn, { size: "small", onClick: openExportModal, children: "导出" }),
+                be.jsx(xn, { size: "small", onClick: openImportModal, children: "导入" }),
+                be.jsx(CliVisibilityControl, {}),
+              ],
             }),
           ],
         }),
-        skillsImportErrors.length > 0 ? be.jsx("div", {
-          className: "skills-copy-errors",
-          role: "alert",
-          children: skillsImportErrors.join("\n"),
-        }) : null,
-        skillsMarketOpen ? be.jsx(SkillsMarketModal, { onClose: () => setSkillsMarketOpen(!1) }) : null,
         newConfigPlatform ? be.jsx(CliExampleImportModal, {
           key: `cli-example-import-${newConfigPlatform}`,
           platform: newConfigPlatform,
@@ -3318,7 +3334,6 @@ const openCodeVisualCreateState = (config) => {
           return {
             id: modelId,
             name: typeof model.name === "string" ? model.name : "",
-            reasoning: model.reasoning === !0,
             context: openCodeVisualReadOptionalNumber(limit.context),
             source: openCodeVisualClone(model),
           };
@@ -3496,11 +3511,6 @@ const openCodeVisualSerializeState = (state) => {
     (provider.models || []).forEach((model) => {
       const modelValue = openCodeVisualClone(model.source) || {};
       model.name.trim() ? (modelValue.name = model.name.trim()) : delete modelValue.name;
-      if (model.reasoning === !0 || Object.prototype.hasOwnProperty.call(modelValue, "reasoning")) {
-        modelValue.reasoning = model.reasoning === !0;
-      } else {
-        delete modelValue.reasoning;
-      }
       if (openCodeVisualIsRecord(modelValue.limit)) {
         const modelLimit = { ...modelValue.limit };
         openCodeVisualSetOptionalNumber(modelLimit, "context", model.context);
@@ -3584,7 +3594,7 @@ const openCodeVisualAddModel = (state, providerId) => {
   const provider = state.providers.find((item) => item.id === providerId);
   if (!provider) return state;
   const id = openCodeVisualUniqueId(provider.models, "model"),
-    model = { id, name: "新模型", reasoning: !1, context: "", source: {} };
+    model = { id, name: "新模型", context: "", source: { reasoning: true } };
   return {
     ...state,
     providers: state.providers.map((item) =>
@@ -3732,13 +3742,11 @@ const claudeVisualCreateState = (config) => {
     model: typeof source.model === "string" ? source.model : "",
     fallbackModels: claudeVisualReadList(source.fallbackModel),
     availableModels: claudeVisualReadList(source.availableModels),
-    effortLevel: claudeVisualReadEnum(source.effortLevel),
     language: typeof source.language === "string" ? source.language : "",
     outputStyle: typeof source.outputStyle === "string" ? source.outputStyle : "",
     autoUpdatesChannel: claudeVisualReadEnum(source.autoUpdatesChannel),
     cleanupPeriodDays:
       typeof source.cleanupPeriodDays === "number" ? String(source.cleanupPeriodDays) : "",
-    alwaysThinkingEnabled: claudeVisualReadOptionalBoolean(source.alwaysThinkingEnabled),
     autoCompactEnabled: claudeVisualReadOptionalBoolean(source.autoCompactEnabled),
     autoMemoryEnabled: claudeVisualReadOptionalBoolean(source.autoMemoryEnabled),
     fileCheckpointingEnabled: claudeVisualReadOptionalBoolean(source.fileCheckpointingEnabled),
@@ -3781,7 +3789,6 @@ const claudeVisualValidateState = (state) => {
   const source = claudeVisualIsRecord(state.source) ? state.source : {},
     sourcePermissions = claudeVisualIsRecord(source.permissions) ? source.permissions : {},
     enumValidation = [
-      [state.effortLevel, ["low", "medium", "high", "xhigh", "ultra"], source.effortLevel, "推理强度"],
       [state.autoUpdatesChannel, ["stable", "latest"], source.autoUpdatesChannel, "自动更新通道"],
       [state.editorMode, ["normal", "vim"], source.editorMode, "编辑模式"],
       [state.viewMode, ["default", "verbose", "focus"], source.viewMode, "视图模式"],
@@ -3803,7 +3810,6 @@ const claudeVisualValidateState = (state) => {
       return `${label}必须是 ${allowedValues.join("、")} 之一`;
   }
   for (const [key, label] of [
-    ["alwaysThinkingEnabled", "默认扩展思考"],
     ["autoCompactEnabled", "自动压缩"],
     ["autoMemoryEnabled", "自动记忆"],
     ["fileCheckpointingEnabled", "文件检查点"],
@@ -3848,7 +3854,6 @@ const claudeVisualSerializeState = (state) => {
   ["model", "language", "outputStyle"].forEach(
     (key) => claudeVisualSetString(config, key, state[key]),
   );
-  claudeVisualSetEnum(config, "effortLevel", state.effortLevel);
   claudeVisualSetEnum(config, "autoUpdatesChannel", state.autoUpdatesChannel);
   claudeVisualSetEnum(config, "editorMode", state.editorMode);
   claudeVisualSetEnum(config, "viewMode", state.viewMode);
@@ -3862,11 +3867,6 @@ const claudeVisualSerializeState = (state) => {
   state.cleanupPeriodDays
     ? (config.cleanupPeriodDays = Number(state.cleanupPeriodDays))
     : delete config.cleanupPeriodDays;
-  claudeVisualSetOptionalBoolean(
-    config,
-    "alwaysThinkingEnabled",
-    state.alwaysThinkingEnabled,
-  );
   ["autoCompactEnabled", "autoMemoryEnabled", "fileCheckpointingEnabled", "verbose"].forEach(
     (key) => claudeVisualSetOptionalBoolean(config, key, state[key]),
   );
@@ -3929,7 +3929,6 @@ const codexVisualManagedRootKeys = Object.freeze([
   "features",
   "approval_policy",
   "sandbox_mode",
-  "model_reasoning_effort",
   "model_reasoning_summary",
   "model_verbosity",
   "developer_instructions",
@@ -3937,16 +3936,6 @@ const codexVisualManagedRootKeys = Object.freeze([
   "disable_response_storage",
   "hide_agent_reasoning",
   "model_supports_reasoning_summaries",
-]);
-
-const CODEX_VISUAL_REASONING_EFFORT_OPTIONS = Object.freeze([
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
 ]);
 
 const CODEX_VISUAL_APPROVAL_POLICY_OPTIONS = Object.freeze(["on-request", "never"]);
@@ -4252,7 +4241,6 @@ const codexVisualCreateState = (configContent) => {
     features: codexVisualClone(source.features ?? {}),
     approvalPolicy: source.approval_policy ?? "",
     sandboxMode: source.sandbox_mode ?? "",
-    reasoningEffort: codexVisualReadEnum(source.model_reasoning_effort),
     reasoningSummary: codexVisualReadEnum(source.model_reasoning_summary),
     verbosity: codexVisualReadEnum(source.model_verbosity),
     developerInstructions: codexVisualReadText(source.developer_instructions),
@@ -4299,7 +4287,6 @@ const codexVisualValidateState = (state) => {
     if (typeof enabled !== "boolean") return `features.${name} 必须是布尔值 true 或 false`;
   }
   for (const [value, allowedValues, sourceValue, label] of [
-    [state.reasoningEffort, CODEX_VISUAL_REASONING_EFFORT_OPTIONS, source.model_reasoning_effort, "model_reasoning_effort"],
     [state.verbosity, ["low", "medium", "high"], source.model_verbosity, "model_verbosity"],
   ]) {
     const error = codexVisualValidateEnum(value, allowedValues, sourceValue, label);
@@ -4341,7 +4328,6 @@ const codexVisualSerializeState = (state) => {
   }
   Object.keys(state.features).length ? (config.features = codexVisualClone(state.features)) : delete config.features;
   codexVisualSetEnum(config, "approval_policy", state.approvalPolicy);
-  codexVisualSetEnum(config, "model_reasoning_effort", state.reasoningEffort);
   codexVisualSetEnum(config, "model_reasoning_summary", state.reasoningSummary);
   codexVisualSetEnum(config, "model_verbosity", state.verbosity);
   codexVisualSetText(config, "developer_instructions", state.developerInstructions);
@@ -4424,7 +4410,6 @@ const codexVisualDeleteProvider = (state, providerId) => {
 const CodexConfigVisualEditorUtils = Object.freeze({
   managedRootKeys: codexVisualManagedRootKeys,
   managedProviderKeys: codexVisualManagedProviderKeys,
-  reasoningEffortOptions: CODEX_VISUAL_REASONING_EFFORT_OPTIONS,
   featureOptions: CODEX_VISUAL_FEATURE_OPTIONS,
   parseToml: codexVisualParseToml,
   stringifyToml: codexVisualStringifyToml,
@@ -4822,7 +4807,6 @@ function validateConfigJsonForSave(source, file, jsonc = false) {
 
 const GROK_VISUAL_FIELD_IDS = Object.freeze([
   "models.default",
-  "models.default_reasoning_effort",
   "model.model",
   "model.base_url",
   "model.api_key",
@@ -4982,7 +4966,6 @@ const grokVisualParseContent = (content) => {
         source,
         selectedModelId,
         defaultModel: grokVisualReadString(models.default),
-        defaultReasoningEffort: grokVisualReadString(models.default_reasoning_effort),
         ...grokVisualReadModelFields(source, selectedModelId),
         fieldError: grokVisualValidateSource(source),
       },
@@ -5021,9 +5004,6 @@ const grokVisualUpdateState = (state, patch) => {
   const models = grokVisualIsTable(source.models) ? { ...source.models } : {};
   if (Object.prototype.hasOwnProperty.call(patch, "defaultModel")) {
     grokVisualWriteOptionalString(models, "default", patch.defaultModel);
-  }
-  if (Object.prototype.hasOwnProperty.call(patch, "defaultReasoningEffort")) {
-    grokVisualWriteOptionalString(models, "default_reasoning_effort", patch.defaultReasoningEffort);
   }
   if (Object.keys(models).length) source.models = models;
   else delete source.models;
@@ -5079,9 +5059,6 @@ const grokVisualUpdateState = (state, patch) => {
         source,
         selectedModelId,
         defaultModel: grokVisualReadString(grokVisualIsTable(source.models) ? source.models.default : ""),
-        defaultReasoningEffort: grokVisualReadString(
-          grokVisualIsTable(source.models) ? source.models.default_reasoning_effort : "",
-        ),
         ...readback,
         contextWindow: contextError ? String(nextFields.contextWindow || "") : readback.contextWindow,
         compactionAtTokens: compactionError
@@ -5096,9 +5073,6 @@ const grokVisualUpdateState = (state, patch) => {
     source,
     selectedModelId,
     defaultModel: grokVisualReadString(grokVisualIsTable(source.models) ? source.models.default : ""),
-    defaultReasoningEffort: grokVisualReadString(
-      grokVisualIsTable(source.models) ? source.models.default_reasoning_effort : "",
-    ),
     ...readback,
     fieldError: grokVisualValidateSource(source),
   };
@@ -5264,9 +5238,6 @@ const kimiCodeVisualReadModelFields = (source, modelAlias) => {
     wireModel: kimiCodeVisualReadString(model.model),
     displayName: kimiCodeVisualReadString(model.display_name),
     maxContextSize: kimiCodeVisualReadInteger(model.max_context_size),
-    defaultEffort: kimiCodeVisualReadString(model.default_effort),
-    capabilities: kimiCodeVisualReadStringList(model.capabilities),
-    supportEfforts: kimiCodeVisualReadStringList(model.support_efforts),
     providerType: kimiCodeVisualReadString(provider.type),
     baseUrl: kimiCodeVisualReadString(provider.base_url),
     apiKey: kimiCodeVisualReadString(provider.api_key),
@@ -5399,7 +5370,6 @@ const kimiCodeVisualParseContent = (content) => {
   try {
     const source = g1(String(content));
     const selectedModelId = kimiCodeVisualPickModelId(source);
-    const thinking = kimiCodeVisualIsTable(source.thinking) ? source.thinking : {};
     const loopControl = kimiCodeVisualIsTable(source.loop_control) ? source.loop_control : {};
     return {
       ok: true,
@@ -5408,9 +5378,6 @@ const kimiCodeVisualParseContent = (content) => {
         selectedModelId,
         defaultModel: kimiCodeVisualReadString(source.default_model),
         defaultPermissionMode: kimiCodeVisualReadString(source.default_permission_mode),
-        thinkingEnabled: thinking.enabled === true,
-        thinkingEnabledExplicit: Object.prototype.hasOwnProperty.call(thinking, "enabled"),
-        thinkingEffort: kimiCodeVisualReadString(thinking.effort),
         reservedContextSize: kimiCodeVisualReadInteger(loopControl.reserved_context_size),
         ...kimiCodeVisualReadModelFields(source, selectedModelId),
         fieldError: kimiCodeVisualValidateSource(source),
@@ -5455,16 +5422,12 @@ const kimiCodeVisualEnsureTable = (target, key) => {
 };
 
 const kimiCodeVisualRebuildState = (source, selectedModelId) => {
-  const thinking = kimiCodeVisualIsTable(source.thinking) ? source.thinking : {};
   const loopControl = kimiCodeVisualIsTable(source.loop_control) ? source.loop_control : {};
   return {
     source,
     selectedModelId,
     defaultModel: kimiCodeVisualReadString(source.default_model),
     defaultPermissionMode: kimiCodeVisualReadString(source.default_permission_mode),
-    thinkingEnabled: thinking.enabled === true,
-    thinkingEnabledExplicit: Object.prototype.hasOwnProperty.call(thinking, "enabled"),
-    thinkingEffort: kimiCodeVisualReadString(thinking.effort),
     reservedContextSize: kimiCodeVisualReadInteger(loopControl.reserved_context_size),
     ...kimiCodeVisualReadModelFields(source, selectedModelId),
     fieldError: kimiCodeVisualValidateSource(source),
@@ -5481,16 +5444,6 @@ const kimiCodeVisualUpdateState = (state, patch) => {
     kimiCodeVisualWriteOptionalString(source, "default_permission_mode", patch.defaultPermissionMode);
   }
   let integerError = "";
-  if (Object.prototype.hasOwnProperty.call(patch, "thinkingEffort")) {
-    const thinking = kimiCodeVisualEnsureTable(source, "thinking");
-    kimiCodeVisualWriteOptionalString(thinking, "effort", patch.thinkingEffort);
-    if (thinking.enabled === void 0) thinking.enabled = true;
-    if (!Object.keys(thinking).length) delete source.thinking;
-  }
-  if (Object.prototype.hasOwnProperty.call(patch, "thinkingEnabled")) {
-    const thinking = kimiCodeVisualEnsureTable(source, "thinking");
-    thinking.enabled = patch.thinkingEnabled === true;
-  }
   if (Object.prototype.hasOwnProperty.call(patch, "reservedContextSize")) {
     const loopControl = kimiCodeVisualEnsureTable(source, "loop_control");
     integerError = kimiCodeVisualWriteOptionalInteger(
@@ -5508,9 +5461,6 @@ const kimiCodeVisualUpdateState = (state, patch) => {
     "wireModel",
     "displayName",
     "maxContextSize",
-    "defaultEffort",
-    "capabilities",
-    "supportEfforts",
   ];
   const providerPatchKeys = ["providerType", "baseUrl", "apiKey", "apiKeyEnv"];
   const editsModel = modelPatchKeys.some((key) => Object.prototype.hasOwnProperty.call(patch, key));
@@ -5529,17 +5479,6 @@ const kimiCodeVisualUpdateState = (state, patch) => {
       "max_context_size",
       merged.maxContextSize,
     ) || integerError;
-    kimiCodeVisualWriteOptionalString(current, "default_effort", merged.defaultEffort);
-    // capabilities / support_efforts 留空表示“保持原样”，避免一次保存把 ACP 公布
-    // 思考档位所需的声明删掉；写了非法值则交给 validateSource 报中文错误。
-    if (Object.prototype.hasOwnProperty.call(patch, "capabilities")) {
-      const capabilities = kimiCodeVisualParseStringList(patch.capabilities);
-      if (capabilities.length) current.capabilities = capabilities;
-    }
-    if (Object.prototype.hasOwnProperty.call(patch, "supportEfforts")) {
-      const supportEfforts = kimiCodeVisualParseStringList(patch.supportEfforts);
-      if (supportEfforts.length) current.support_efforts = supportEfforts;
-    }
     if (Object.keys(current).length) models[selectedModelId] = current;
     else delete models[selectedModelId];
     if (!Object.keys(models).length) delete source.models;
@@ -5607,8 +5546,7 @@ const kimiCodeVisualCompleteConfigText = (content) => {
   const models = kimiCodeVisualIsTable(source.models) ? source.models : {};
   for (const model of Object.values(models)) {
     if (!kimiCodeVisualIsTable(model)) continue;
-    const capabilities = Array.isArray(model.capabilities) ? [...model.capabilities] : [];
-    if (!capabilities.includes("thinking")) capabilities.unshift("thinking");
+    const capabilities = model.capabilities === void 0 ? ["thinking"] : [...model.capabilities];
     model.capabilities = capabilities;
     if (model.support_efforts === void 0) {
       model.support_efforts = [...KIMI_CODE_VISUAL_EFFORTS];
@@ -5688,8 +5626,6 @@ const KimiCodeConfigVisualEditorUtils = Object.freeze({
   fieldIds: KIMI_CODE_VISUAL_FIELD_IDS,
   providerTypes: KIMI_CODE_VISUAL_PROVIDER_TYPES,
   permissionModes: KIMI_CODE_VISUAL_PERMISSION_MODES,
-  efforts: KIMI_CODE_VISUAL_EFFORTS,
-  capabilities: KIMI_CODE_VISUAL_CAPABILITIES,
   parseContent: kimiCodeVisualParseContent,
   createState: kimiCodeVisualCreateState,
   updateState: kimiCodeVisualUpdateState,
@@ -5755,20 +5691,19 @@ const zcodeVisualCreateState = (document) => {
     const modelConfig = zcodeVisualIsRecord(configured?.config) ? configured.config : {};
     const properties = zcodeVisualIsRecord(modelConfig.properties) ? modelConfig.properties : {};
     const optionSpecs = zcodeVisualIsRecord(modelConfig.optionSpecs) ? modelConfig.optionSpecs : {};
-    const reasoning = zcodeVisualIsRecord(optionSpecs.reasoningLevel) ? optionSpecs.reasoningLevel : {};
+    const maxOutputTokens = zcodeVisualIsRecord(optionSpecs.maxOutputTokens) ? optionSpecs.maxOutputTokens : {};
+    const inputFormat = zcodeVisualIsRecord(properties.inputFormat) ? properties.inputFormat : {};
     return {
       id,
       sourceId: id,
       contextWindow: typeof properties.contextWindow === "number" ? String(properties.contextWindow) : "",
-      reasoningLevels: Array.isArray(reasoning.values) ? reasoning.values.filter((item) => typeof item === "string").join(", ") : "",
+      supportsImage: typeof inputFormat.supportsImage === "boolean" ? inputFormat.supportsImage : null,
+      maxOutputTokens: typeof maxOutputTokens.max === "number" ? String(maxOutputTokens.max) : "",
     };
   });
   const selection = zcodeVisualIsRecord(document.config.defaultModelSelection) ? document.config.defaultModelSelection : {};
-  const selectionOptions = zcodeVisualIsRecord(selection.options) ? selection.options : {};
   const defaultModelId = selection.providerId === rule.providerId && typeof selection.modelId === "string"
     ? selection.modelId : (models[0]?.id || "");
-  const defaultModel = models.find((model) => model.id === defaultModelId);
-  const defaultLevels = String(defaultModel?.reasoningLevels || "").split(",").map((item) => item.trim()).filter(Boolean);
   return {
     source: document,
     providerId: typeof rule.providerId === "string" ? rule.providerId : "local-glm",
@@ -5780,9 +5715,6 @@ const zcodeVisualCreateState = (document) => {
     models,
     selectedModelId: models[0]?.id || "",
     defaultModelId,
-    defaultReasoningLevel: selection.providerId === rule.providerId && typeof selectionOptions.reasoningLevel === "string"
-      ? selectionOptions.reasoningLevel
-      : defaultLevels[0] || (/^glm-5\.3-flash(?:_sub-coco)?$/.test(defaultModelId) ? "max" : ""),
     fieldError: "",
   };
 };
@@ -5804,16 +5736,27 @@ const zcodeVisualValidateState = (state) => {
     if (!id) return "模型 ID 不能为空。";
     if (ids.has(id)) return `模型 ID “${id}” 重复。`;
     ids.add(id);
+    const sourceModelId = model.sourceId || model.id;
+    const manualRule = state.source?.config?.modelConfigRules?.manualProviderModelRules?.find((rule) =>
+      rule?.providerId === state.providerId && rule?.modelId === sourceModelId);
+    const manualConfig = zcodeVisualIsRecord(manualRule?.config) ? manualRule.config : {};
+    const manualProperties = zcodeVisualIsRecord(manualConfig.properties) ? manualConfig.properties : {};
+    const manualInputFormat = zcodeVisualIsRecord(manualProperties.inputFormat) ? manualProperties.inputFormat : {};
+    const manualOptionSpecs = zcodeVisualIsRecord(manualConfig.optionSpecs) ? manualConfig.optionSpecs : {};
+    const manualMaxSpec = zcodeVisualIsRecord(manualOptionSpecs.maxOutputTokens) ? manualOptionSpecs.maxOutputTokens : {};
+    if (typeof manualProperties.contextWindow === "number" && !String(model.contextWindow || "").trim()) return `模型 “${id}” 的 ZCode 手动规则必须保留上下文窗口；如需继承，请在 JSON 中移除该手动规则。`;
+    if (typeof manualInputFormat.supportsImage === "boolean" && model.supportsImage === null) return `模型 “${id}” 的 ZCode 手动规则必须明确图片能力；如需继承，请在 JSON 中移除该手动规则。`;
+    if (typeof manualMaxSpec.max === "number" && !String(model.maxOutputTokens || "").trim()) return `模型 “${id}” 的 ZCode 手动规则必须保留最大输出 Token；如需继承，请在 JSON 中移除该手动规则。`;
     if (String(model.contextWindow || "").trim()) {
       const context = Number(model.contextWindow);
       if (!Number.isInteger(context) || context <= 0) return `模型 “${id}” 的上下文窗口必须是正整数。`;
     }
+    if (String(model.maxOutputTokens || "").trim()) {
+      const maxOutputTokens = Number(model.maxOutputTokens);
+      if (!Number.isInteger(maxOutputTokens) || maxOutputTokens <= 0) return `模型 “${id}” 的最大输出 Token 必须是正整数。`;
+    }
   }
   if (state.models?.length && !ids.has(state.defaultModelId)) return "请选择列表中的默认模型。";
-  const defaultModel = state.models?.find((model) => model.id === state.defaultModelId);
-  const requiresReasoning = /^glm-5\.3-flash(?:_sub-coco)?$/.test(state.defaultModelId)
-    || String(defaultModel?.reasoningLevels || "").trim();
-  if (requiresReasoning && !String(state.defaultReasoningLevel || "").trim()) return "默认思考力度不能为空，请填写模型支持的档位。";
   return "";
 };
 
@@ -5854,22 +5797,70 @@ const zcodeVisualSerializeState = (state) => {
     providerRules: nextRules,
   };
   const modelRules = zcodeVisualIsRecord(source.config.modelConfigRules) ? source.config.modelConfigRules : {};
-  const preserveModelRules = (rules) => (Array.isArray(rules) ? rules : []).flatMap((rule) => {
+  const preserveModelRules = (rules, ruleType) => (Array.isArray(rules) ? rules : []).flatMap((rule) => {
     if (!zcodeVisualIsRecord(rule) || rule.providerId !== providerId) return [rule];
     const model = state.models.find((item) => (item.sourceId || item.id) === rule.modelId);
-    return model ? [{ ...rule, modelId: model.id.trim() }] : [];
+    if (!model) return [];
+    const config = zcodeVisualIsRecord(rule.config) ? rule.config : {};
+    const properties = zcodeVisualIsRecord(config.properties) ? config.properties : {};
+    const inputFormat = zcodeVisualIsRecord(properties.inputFormat) ? properties.inputFormat : {};
+    const optionSpecs = zcodeVisualIsRecord(config.optionSpecs) ? config.optionSpecs : {};
+    const maxTokensSpec = zcodeVisualIsRecord(optionSpecs.maxOutputTokens) ? optionSpecs.maxOutputTokens : {};
+    const nextProperties = { ...properties };
+    const contextWindow = String(model.contextWindow || "").trim();
+    if (contextWindow) nextProperties.contextWindow = Number(contextWindow);
+    else if (ruleType !== "provider-model") delete nextProperties.contextWindow;
+    const nextInputFormat = { ...inputFormat };
+    if (model.supportsImage === true) nextInputFormat.supportsImage = true;
+    else if (model.supportsImage === false) nextInputFormat.supportsImage = false;
+    else delete nextInputFormat.supportsImage;
+    if (Object.keys(nextInputFormat).length) nextProperties.inputFormat = nextInputFormat;
+    else delete nextProperties.inputFormat;
+    const nextOptionSpecs = { ...optionSpecs };
+    const maxOutputTokens = String(model.maxOutputTokens || "").trim();
+    if (maxOutputTokens) nextOptionSpecs.maxOutputTokens = { ...maxTokensSpec, max: Number(maxOutputTokens) };
+    else if (Object.prototype.hasOwnProperty.call(maxTokensSpec, "max")) delete nextOptionSpecs.maxOutputTokens.max;
+    if (nextOptionSpecs.maxOutputTokens && !Object.keys(nextOptionSpecs.maxOutputTokens).length) delete nextOptionSpecs.maxOutputTokens;
+    const nextConfig = { ...config };
+    if (Object.keys(nextProperties).length) nextConfig.properties = nextProperties;
+    else if (ruleType !== "provider-model") delete nextConfig.properties;
+    if (Object.keys(nextOptionSpecs).length) nextConfig.optionSpecs = nextOptionSpecs;
+    else if (ruleType !== "provider-model") delete nextConfig.optionSpecs;
+    return [{ ...rule, modelId: model.id.trim(), config: nextConfig }];
   });
+  const providerModelRules = preserveModelRules(modelRules.providerModelRules, "provider-model");
+  const manualProviderModelRules = preserveModelRules(modelRules.manualProviderModelRules, "manual-provider-model");
+  const existingIds = new Set([...providerModelRules, ...manualProviderModelRules]
+    .filter((rule) => rule.providerId === providerId).map((rule) => rule.modelId));
+  for (const model of state.models) {
+    if (existingIds.has(model.id)) continue;
+    const properties = {};
+    const contextWindow = String(model.contextWindow || "").trim();
+    if (contextWindow) properties.contextWindow = Number(contextWindow);
+    if (model.supportsImage === true || model.supportsImage === false) properties.inputFormat = { supportsImage: model.supportsImage };
+    const optionSpecs = {};
+    const maxOutputTokens = String(model.maxOutputTokens || "").trim();
+    if (maxOutputTokens) optionSpecs.maxOutputTokens = { max: Number(maxOutputTokens) };
+    if (Object.keys(properties).length || Object.keys(optionSpecs).length) providerModelRules.push({
+      providerId, modelId: model.id.trim(), config: {
+        ...(Object.keys(properties).length ? { properties } : {}),
+        ...(Object.keys(optionSpecs).length ? { optionSpecs } : {}),
+      },
+    });
+  }
   source.config.modelConfigRules = {
     ...modelRules,
-    providerModelRules: preserveModelRules(modelRules.providerModelRules),
-    manualProviderModelRules: preserveModelRules(modelRules.manualProviderModelRules),
+    providerModelRules,
+    manualProviderModelRules,
   };
   if (state.defaultModelId) {
     const selection = zcodeVisualIsRecord(source.config.defaultModelSelection) ? source.config.defaultModelSelection : {};
     const options = { ...(zcodeVisualIsRecord(selection.options) ? selection.options : {}) };
-    const reasoningLevel = String(state.defaultReasoningLevel || "").trim();
-    if (reasoningLevel) options.reasoningLevel = reasoningLevel;
-    else delete options.reasoningLevel;
+    const defaultModel = state.models.find((model) => model.id === state.defaultModelId);
+    // Preserve a native selection on rename, but never carry it over to a different model.
+    if (selection.providerId !== providerId || selection.modelId !== (defaultModel?.sourceId || state.defaultModelId)) {
+      delete options.reasoningLevel;
+    }
     source.config.defaultModelSelection = {
       ...selection,
       providerId,
@@ -5887,7 +5878,7 @@ const zcodeVisualAddModel = (state, rawId) => {
   const id = String(rawId || "").trim();
   if (!id) return { ok: false, error: "invalid-id", state };
   if ((state.models || []).some((model) => model.id === id)) return { ok: false, error: "duplicate-id", state };
-  const models = [...state.models, { id, contextWindow: "", reasoningLevels: "" }];
+  const models = [...state.models, { id, contextWindow: "", supportsImage: null, maxOutputTokens: "" }];
   return { ok: true, state: { ...state, models, selectedModelId: id, defaultModelId: state.defaultModelId || id } };
 };
 
@@ -5911,7 +5902,7 @@ const ZcodeConfigVisualEditorUtils = Object.freeze({
   createExampleText: () => JSON.stringify({
     schemaVersion: 1,
     config: {
-      defaultModelSelection: { providerId: "local-glm", modelId: ZCODE_VISUAL_EXAMPLE_MODEL, options: { reasoningLevel: "high" } },
+      defaultModelSelection: { providerId: "local-glm", modelId: ZCODE_VISUAL_EXAMPLE_MODEL },
       providerConfigRules: {
         providerRules: [{
           providerId: "local-glm",
@@ -5943,20 +5934,18 @@ const renderZcodeVisualEditor = (state, setState, options = {}) => {
   }
   const models = Array.isArray(state.models) ? state.models : [];
   const selected = models.find((model) => model.id === state.selectedModelId) || null;
-  const defaultModel = models.find((model) => model.id === state.defaultModelId);
-  const configuredLevels = String(defaultModel?.reasoningLevels || "").split(",").map((item) => item.trim()).filter(Boolean);
-  const reasoningLevels = configuredLevels.length ? configuredLevels
-    : /^glm-5\.3-flash(?:_sub-coco)?$/.test(state.defaultModelId) ? ["low", "high", "max"] : [];
   const updateModel = (patch) => {
     const current = models.find((model) => model.id === state.selectedModelId);
     if (!current) return;
     const idChanged = Object.prototype.hasOwnProperty.call(patch, "id") && patch.id !== current.id;
+    const nextModels = models.map((model) => (model.id === current.id ? { ...model, ...patch } : model));
+    const nextDefaultModelId = idChanged && state.defaultModelId === current.id ? patch.id : state.defaultModelId;
     setState({
       ...state,
-      models: models.map((model) => (model.id === current.id ? { ...model, ...patch } : model)),
+      models: nextModels,
       ...(idChanged ? {
         selectedModelId: state.selectedModelId === current.id ? patch.id : state.selectedModelId,
-        defaultModelId: state.defaultModelId === current.id ? patch.id : state.defaultModelId,
+        defaultModelId: nextDefaultModelId,
       } : {}),
     });
   };
@@ -5989,15 +5978,6 @@ const renderZcodeVisualEditor = (state, setState, options = {}) => {
                 models.map((model) => ({ value: model.id, label: model.id })),
                 { disabled: controlsDisabled || models.length === 0 },
               ),
-              reasoningLevels.length
-                ? renderSelect(
-                  "默认思考力度",
-                  state.defaultReasoningLevel,
-                  (value) => setState({ ...state, defaultReasoningLevel: value }),
-                  reasoningLevels.map((value) => ({ value, label: value })),
-                  { disabled: controlsDisabled || models.length === 0 },
-                )
-                : renderField("默认思考力度", state.defaultReasoningLevel, (value) => setState({ ...state, defaultReasoningLevel: value }), "可选；仅推理模型需要填写", { disabled: controlsDisabled || models.length === 0 }),
             ],
           }),
         ],
@@ -6082,7 +6062,12 @@ const renderZcodeVisualEditor = (state, setState, options = {}) => {
             children: selected
               ? [
                 renderField("模型 ID", selected.id, (value) => updateModel({ id: value }), "glm-5.3-flash", { disabled: controlsDisabled }),
-                be.jsx("p", { className: "dsh-common-parameter-note", children: "上下文和可用思考档位由 ZCode 自动识别，其他参数可在 JSON 中配置。" }),
+                renderField("上下文窗口（tokens）", selected.contextWindow, (value) => updateModel({ contextWindow: value }), "例如：128000", { disabled: controlsDisabled, type: "number", min: 1, step: 1 }),
+                renderSelect("支持图片输入", selected.supportsImage === true ? "true" : selected.supportsImage === false ? "false" : "inherit", (value) => updateModel({ supportsImage: value === "true" ? true : value === "false" ? false : null }), [
+                  { value: "inherit", label: "继承（模型目录）" }, { value: "false", label: "否" }, { value: "true", label: "是" },
+                ], { disabled: controlsDisabled }),
+                renderField("最大输出 Token", selected.maxOutputTokens, (value) => updateModel({ maxOutputTokens: value }), "例如：8192", { disabled: controlsDisabled, type: "number", min: 1, step: 1 }),
+                be.jsx("p", { className: "dsh-common-parameter-note", children: "新模型能力按目录覆写保存，未填写项继承模型目录。ZCode 手动规则的必填字段不可清空；如需恢复继承，请在 JSON 中移除对应手动规则。图片输入可选继承。" }),
               ]
               : [be.jsx("div", {
                 role: "status",
@@ -6102,11 +6087,16 @@ const PI_UI_QUICK_PROVIDER = "sinitek-custom";
 const PI_UI_DEFAULT_API = "openai-responses";
 const PI_UI_DISCOVERY_APIS = [PI_UI_DEFAULT_API, "openai-completions", "anthropic-messages", "google-generative-ai"];
 
-function createPiExampleProfile(baseUrl, apiKey, api, id, reasoning = false) {
+const piUiNewReasoningModel = (model) => {
+  const next = { ...model, reasoning: true };
+  delete next.thinkingLevelMap;
+  return next;
+};
+function createPiExampleProfile(baseUrl, apiKey, api, id) {
   return {
     schemaVersion: 2,
     settings: { defaultProvider: PI_UI_QUICK_PROVIDER, defaultModel: id },
-    models: { providers: { [PI_UI_QUICK_PROVIDER]: { baseUrl, apiKey, models: [{ id, api, reasoning }] } } },
+    models: { providers: { [PI_UI_QUICK_PROVIDER]: { baseUrl, apiKey, models: [piUiNewReasoningModel({ id, api })] } } },
   };
 }
 
@@ -6114,7 +6104,6 @@ const ps = {
     claude: {
       settings: `{
   "model": "claude-sonnet-5",
-  "effortLevel": "high",
   "language": "zh-CN",
   "env": {
     "ANTHROPIC_AUTH_TOKEN": "your_apikey",
@@ -6129,7 +6118,6 @@ const ps = {
     codex: {
       config: `model_provider = "codex"
 model = "gpt-5.1-codex"
-model_reasoning_effort = "high"
 model_reasoning_summary = "detailed"
 model_verbosity = "high"
 model_supports_reasoning_summaries = true
@@ -6182,7 +6170,6 @@ requires_openai_auth = true`,
     grok: {
       config: `[models]
 default = "grok-4.7"
-default_reasoning_effort = "high"
 
 [model."grok-4.7"]
 model = "grok-4.7"
@@ -6376,7 +6363,7 @@ const buildCliExampleImport = (exampleKey, values) => {
       return { content: JSON.stringify(document, null, 2) };
     }
     case "pi-config":
-      return { content: JSON.stringify(createPiExampleProfile(baseUrl, apiKey, protocolValue, model, values.reasoning === true), null, 2) };
+      return { content: JSON.stringify(createPiExampleProfile(baseUrl, apiKey, protocolValue, model), null, 2) };
     default:
       throw new Error("不支持的配置范例");
   }
@@ -6825,18 +6812,6 @@ const CliExampleImportModal = ({ onClose, onImport, onSkip, platform, exampleKey
           ],
         }),
         renderModelField(),
-        currentExampleKey === "pi-config" ? be.jsxs("label", {
-          className: "config-visual-field",
-          children: [
-            be.jsx("input", {
-              type: "checkbox",
-              checked: targetReady && values.reasoning === true,
-              disabled: submitting || !targetReady,
-              onChange: (event) => updateValue("reasoning", event.target.checked),
-            }),
-            " 支持思考",
-          ],
-        }) : null,
         errors.import ? be.jsx("div", {
           role: "alert",
           className: "grok-model-action-error",
@@ -7384,7 +7359,7 @@ const ModelImportModal = ({ platform, draft, configIdentity, getCurrentDraft, ge
 const PI_UI_DOCUMENT_FILES = { models: "models.json", settings: "settings.json" };
 const PI_UI_APIS = [
   "openai-completions", "openai-responses", "anthropic-messages", "bedrock-converse-stream",
-  "mistral-conversations", "google-generative-ai", "typesafe-system-one", "openai-codex-responses",
+  "mistral-conversations", "google-generative-ai", "typesafe-system-one",
 ];
 function renderGrokModelWorkspace(sidebar, detail) {
   return be.jsxs("div", {
@@ -7554,7 +7529,7 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
     if (!piUiValidId(modelId) || modelId.length > 256 || nextModels.some((entry) => entry.id === modelId)) {
       throw new Error("模型 ID 无效或重复。");
     }
-    const nextModel = modelTemplate ? { ...modelTemplate, id: modelId } : { id: modelId };
+    const nextModel = piUiNewReasoningModel({ ...modelTemplate, id: modelId });
     const nextProvider = { ...provider, models: [...nextModels, nextModel] };
     changeDocument("models", { ...document, providers: { ...providers, [providerId]: nextProvider } });
     setSelectedProvider(providerId);
@@ -7632,6 +7607,7 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
     const provider = providerId ? providers[providerId] : null;
     const models = Array.isArray(provider?.models) ? provider.models : [];
     const model = models.find((entry) => entry.id === selected?.id);
+    const usesLegacyCodexApi = model?.api === "openai-codex-responses";
     const updateProvider = (key, value) => {
       const next = piUiSetField(provider || { models: [] }, key, value);
       change({ ...profile, models: { ...document, providers: { ...providers, [providerId]: next } } });
@@ -7639,18 +7615,6 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
     const updateModel = (key, value, currentProfile = profile) => {
       const nextModels = models.map((entry) => entry === model ? piUiSetField(model, key, value) : entry);
       change({ ...currentProfile, models: { ...document, providers: { ...providers, [providerId]: { ...provider, models: nextModels } } } });
-    };
-    const renderExtendedThinking = (level) => {
-      const levelMap = model.thinkingLevelMap || {};
-      const mapped = levelMap[level];
-      const choices = [["default", "跟随 Pi 默认"], ["enabled", "启用"], ["disabled", "禁用"]];
-      if (typeof mapped === "string" && mapped !== level) choices.push(["custom", `映射为 ${mapped}`]);
-      const value = mapped === undefined ? "default" : mapped === null ? "disabled" : mapped === level ? "enabled" : "custom";
-      return select(`${level} 思考档位`, value, choices, (next) => {
-        if (next === "custom") return;
-        const updated = piUiSetField(levelMap, level, next === "default" ? "" : next === "disabled" ? null : level);
-        updateModel("thinkingLevelMap", Object.keys(updated).length ? updated : "");
-      });
     };
     const updateModelInteger = (key, value) => {
       if (value === "") {
@@ -7721,9 +7685,8 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
             placeholder: "留空时使用公共 Base URL",
             help: "仅此模型使用该地址；留空时继承公共参数中的 Base URL。",
           }),
-          select("API", model.api || "", [["", "沿用 provider 默认"], ...PI_UI_APIS.map((api) => [api,
-            api === "openai-codex-responses" ? `${api} (官 key)` : api])],
-            (value) => updateModel("api", value), { allowCustomValue: true }),
+          select("API", model.api || "", [["", "沿用 provider 默认"], ...PI_UI_APIS.map((api) => [api, api])],
+            (value) => updateModel("api", value), { allowCustomValue: !usesLegacyCodexApi, strict: usesLegacyCodexApi }),
           (model.api || provider.api) === "openai-codex-responses" && String(provider.apiKey || "").trim()
             ? be.jsx("p", {
               className: "dsh-common-parameter-note",
@@ -7733,8 +7696,6 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
             : null,
           field("上下文窗口", model.contextWindow, (value) => updateModelInteger("contextWindow", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
           field("最大输出 Token", model.maxTokens, (value) => updateModelInteger("maxTokens", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
-          select("支持思考", model.reasoning === true ? "true" : model.reasoning === false ? "false" : "", [["", "跟随 Pi 默认"], ["true", "支持"], ["false", "不支持"]], (value) => updateModel("reasoning", value === "" ? "" : value === "true")),
-          ...(model.reasoning === true ? [renderExtendedThinking("xhigh"), renderExtendedThinking("max")] : []),
           actions([button("删除模型", () => deleteModel(selected), { danger: true })]),
         ],
       })),
@@ -8763,8 +8724,6 @@ const ConfigEditorPanel = () => {
       configFieldHelpMap = Object.freeze({
         "默认模型 model": "会话默认模型，可填写 sonnet、opus、haiku 或供应商模型 ID。",
         "Default model": "Default session model; use sonnet, opus, haiku, or a provider model ID.",
-        "推理强度 effortLevel": "控制 Claude Code 的推理预算。",
-        "Effort level": "Controls the Claude Code reasoning budget.",
         "回退模型 fallbackModel": "主模型不可用时按顺序尝试的回退模型，每行一个，最多 3 个。",
         "Fallback models": "Fallback models tried in order when the primary model is unavailable; one per line, up to 3.",
         "可选模型 availableModels": "限制 UI 或命令中可选择的模型范围，每行一个别名或完整模型名。",
@@ -8784,8 +8743,6 @@ const ConfigEditorPanel = () => {
         "Auto-update channel": "Selects the Claude Code auto-update channel.",
         会话保留天数: "会话清理保留天数，需为大于等于 1 的整数。",
         "Session retention days": "Session cleanup retention in days; must be an integer of at least 1.",
-        默认启用扩展思考: "是否默认启用扩展思考。",
-        "Extended thinking by default": "Whether extended thinking is enabled by default.",
         "自动压缩 autoCompactEnabled": "是否自动压缩上下文。",
         "Automatic compaction": "Whether to compact context automatically.",
         "自动记忆 autoMemoryEnabled": "是否自动保存和使用 Claude Code 记忆。",
@@ -8832,7 +8789,6 @@ const ConfigEditorPanel = () => {
         sandbox_mode: "控制 Codex CLI 文件系统沙箱范围。",
         model_context_window: "模型上下文窗口的 token 数；写入 config.toml 根级，不属于 model_providers。留空沿用 Codex 自动识别值。",
         model_auto_compact_token_limit: "触发自动压缩的 token 阈值；写入 config.toml 根级。留空沿用 Codex 默认值，不自动按上下文窗口推算。",
-        model_reasoning_effort: "控制模型推理强度。",
         model_reasoning_summary: "控制推理摘要展示方式。",
         model_verbosity: "控制模型输出详略程度；仅适用于支持该能力的模型与 Responses 模式。",
         developer_instructions: "为 Codex 追加 developer instructions；多行内容会按 TOML 字符串往返保存。",
@@ -9102,7 +9058,7 @@ const ConfigEditorPanel = () => {
               ),
             }),
             renderClaudeSection(
-              claudeText("模型与推理", "Models and reasoning"),
+              claudeText("模型", "Models"),
               claudeText(
                 "model 是会话默认模型；fallbackModel 最多三个；availableModels 限制可选择模型。",
                 "model sets the session default; fallbackModel supports up to three entries; availableModels restricts selection.",
@@ -9116,15 +9072,6 @@ const ConfigEditorPanel = () => {
                     claudeVisualState.model,
                     (W) => updateClaudeVisualState({ model: W }),
                     "sonnet / opus / haiku / vendor-model-id",
-                  ),
-                  renderClaudeSelect(
-                    claudeText("推理强度 effortLevel", "Effort level"),
-                    claudeVisualState.effortLevel,
-                    (W) => updateClaudeVisualState({ effortLevel: W }),
-                    [
-                      { value: "", label: claudeText("跟随默认", "Use default") },
-                      ...["low", "medium", "high", "xhigh", "ultra"].map((W) => ({ value: W, label: W })),
-                    ],
                   ),
                   renderClaudeListField(
                     claudeText("回退模型 fallbackModel", "Fallback models"),
@@ -9246,12 +9193,6 @@ const ConfigEditorPanel = () => {
                     (W) => updateClaudeVisualState({ cleanupPeriodDays: W }),
                     "30",
                     { type: "number", min: 1, step: 1 },
-                  ),
-                  renderClaudeSelect(
-                    claudeText("默认启用扩展思考", "Extended thinking by default"),
-                    claudeVisualState.alwaysThinkingEnabled,
-                    (W) => updateClaudeVisualState({ alwaysThinkingEnabled: W }),
-                    booleanOptions,
                   ),
                   renderClaudeSelect(
                     claudeText("自动压缩 autoCompactEnabled", "Automatic compaction"),
@@ -9812,27 +9753,6 @@ const ConfigEditorPanel = () => {
                                     ),
                                   ],
                                 }),
-                                be.jsxs("div", {
-                                  style: {
-                                    display: "flex",
-                                    flexWrap: "wrap",
-                                    gap: "8px",
-                                    marginTop: "14px",
-                                  },
-                                  children: [
-                                    be.jsxs("label", {
-                                      style: { display: "inline-flex", alignItems: "center", gap: 3 },
-                                      children: [
-                                        be.jsx("input", {
-                                          type: "checkbox",
-                                          checked: H.reasoning,
-                                          onChange: (L) => updateSelectedOpenCodeModel({ reasoning: L.target.checked }),
-                                        }),
-                                        "启用 reasoning",
-                                      ],
-                                    }),
-                                  ],
-                                }),
                               ]
                             : [
                                 be.jsx("div", {
@@ -10019,13 +9939,6 @@ const ConfigEditorPanel = () => {
                   (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { defaultModel: W }) : H)),
                   [blankOption, ...Array.from(new Set([...modelIds, grokVisualState.defaultModel].filter(Boolean))).map((value) => ({ value, label: value }))],
                   { help: claudeText("写入 [models].default。", "Writes [models].default.") },
-                ),
-                renderCodexSelect(
-                  claudeText("默认思考档", "Default reasoning effort"),
-                  grokVisualState.defaultReasoningEffort,
-                  (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { defaultReasoningEffort: W }) : H)),
-                  [blankOption, ...GROK_VISUAL_REASONING_EFFORTS.map((W) => ({ value: W, label: W }))],
-                  { help: claudeText("只允许 none、minimal、low、medium、high、xhigh、max。", "Only none, minimal, low, medium, high, xhigh, or max.") },
                 ),
               ],
             }),
@@ -10586,12 +10499,6 @@ const ConfigEditorPanel = () => {
                   (L) => updateCodexVisualState({ sandboxMode: L }),
                   ["", ...CODEX_VISUAL_SANDBOX_MODE_OPTIONS].map((L) => ({ value: L, label: L || "跟随默认" })),
                   { strict: !0 },
-                ),
-                renderCodexSelect(
-                  "model_reasoning_effort",
-                  codexVisualState.reasoningEffort,
-                  (L) => updateCodexVisualState({ reasoningEffort: L }),
-                  ["", ...CODEX_VISUAL_REASONING_EFFORT_OPTIONS].map((L) => ({ value: L, label: L || "跟随默认" })),
                 ),
                 renderCodexSelect(
                   "web_search",
@@ -12385,6 +12292,42 @@ const shouldOpenConfigMobileNavigationInitially = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia(CONFIG_MOBILE_NAVIGATION_MEDIA_QUERY).matches;
 
+const ConfigContentToolbar = () => {
+  const [skillsMarketOpen, setSkillsMarketOpen] = c.useState(!1);
+  const [skillsImporting, setSkillsImporting] = c.useState(!1);
+  const [skillsImportErrors, setSkillsImportErrors] = c.useState([]);
+  const skillsImportingRef = c.useRef(!1);
+  return be.jsxs("section", {
+    className: "config-content-tools",
+    children: [
+      be.jsxs("div", {
+        className: "config-content-toolbar config-toolbar-actions",
+        role: "group",
+        "aria-label": "Skills 工具",
+        children: [
+          be.jsx(xn, { size: "small", onClick: () => setSkillsMarketOpen(!0), children: "Skills 市场" }),
+          be.jsx(xn, {
+            size: "small",
+            disabled: skillsImporting,
+            onClick: () => void installLocalSkillsFromZip({
+              setErrors: setSkillsImportErrors,
+              setImporting: setSkillsImporting,
+              importingRef: skillsImportingRef,
+            }),
+            children: skillsImporting ? "导入中..." : "导入 Skill",
+          }),
+        ],
+      }),
+      skillsImportErrors.length > 0 ? be.jsx("div", {
+        className: "skills-copy-errors",
+        role: "alert",
+        children: skillsImportErrors.join("\n"),
+      }) : null,
+      skillsMarketOpen ? be.jsx(SkillsMarketModal, { onClose: () => setSkillsMarketOpen(!1) }) : null,
+    ],
+  });
+};
+
 // Config manager layout
 const ConfigManagerLayout = () => {
     const { loadConfigs: e, initDefaultConfigs: t } = useConfigStore(),
@@ -12495,10 +12438,10 @@ const ConfigManagerLayout = () => {
                 onMobileClose: closeMobileNavigation,
               }),
             }),
-            be.jsx(Lk, {
+            be.jsxs(Lk, {
               className: "config-app-content",
               style: { background: "var(--bg-color)" },
-              children: be.jsx(ConfigEditorPanel, {}),
+              children: [be.jsx(ConfigContentToolbar, {}), be.jsx(ConfigEditorPanel, {})],
             }),
           ],
         }),

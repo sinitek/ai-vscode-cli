@@ -67,7 +67,6 @@ trust_level = "trusted"
   assert.match(merged.content, /\[model\."grok-4\.7"\]/);
   assert.deepEqual(GROK_VISUAL_FIELDS.map((field) => field.id), [
     "models.default",
-    "models.default_reasoning_effort",
     "model.model",
     "model.base_url",
     "model.api_key",

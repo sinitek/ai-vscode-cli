@@ -117,7 +117,7 @@ support_efforts = ["low", "medium", "high", "xhigh", "max"]
 - 默认配置与范例只带运行所需的思考能力声明和五档支持列表，不生成 `[thinking]`、显示名、默认思考档或 `loop_control` 等可选字段。
 - 未在 `models` 里声明的模型不能被插件执行。
 
-可视化编辑器只覆盖常用字段：全局 `default_model`、`default_permission_mode`，所选模型的 `provider`/`model`/`max_context_size`，以及 provider 的 `type`/`base_url`/`api_key`/`api_key_env`。已有 `display_name` 仍用于模型下拉显示；思考、Loop、能力声明和其它未展示字段只能在 TOML 源码中维护。保存时会自动补齐缺失的 `thinking` 能力和五档 `support_efforts`，已有值不覆盖。空文本或非法 TOML 不会覆盖上一份有效内容。
+可视化编辑器只覆盖常用字段：全局 `default_model`、`default_permission_mode`，所选模型的 `provider`/`model`/`max_context_size`，以及 provider 的 `type`/`base_url`/`api_key`/`api_key_env`。已有 `display_name` 仍用于模型下拉显示；思考设置、Loop、能力声明和其它未展示字段只能在 TOML 源码中维护。保存时仅为缺少字段的模型补充 `capabilities = ["thinking"]` 和五档 `support_efforts`；显式声明（包括空数组）按原值保留，不会因隐藏控件而被覆盖。空文本或非法 TOML 不会覆盖上一份有效内容。
 
 ## 5. 免审批模式
 
@@ -164,7 +164,7 @@ ACP 会话只广告当前模型允许的值。以下是本机隔离 `KIMI_CODE_H
 
 结论：**只有模型表声明 `capabilities` 且包含 `thinking` 时，ACP 才会公布思考选项**；要拿到完整五档，还要显式写 `support_efforts`。
 
-插件保存配置时会自动补齐思考声明；需要限制模型可用档位或声明其它能力时，可在 TOML 源码中显式维护：
+插件保存配置时只为缺少字段的模型补齐思考声明；需要限制模型可用档位或声明其它能力时，可在 TOML 源码中显式维护。显式 `capabilities = ["tool_use"]` 或 `capabilities = []` 不会被当作缺失字段并强行开启思考；显式 `support_efforts`（包括空数组）同样保留：
 
 ```toml
 [models."kimi-k3.1-pro"]
@@ -177,7 +177,7 @@ capabilities = ["thinking", "tool_use"]
 support_efforts = ["low", "medium", "high", "xhigh", "max"]
 ```
 
-默认配置与范例已包含 `capabilities = ["thinking"]` 和完整五档 `support_efforts`。从旧配置保存时，缺少 `thinking` 的模型会自动补上该能力，缺少 `support_efforts` 时自动补五档；已有能力顺序、显式档位列表（包括显式空数组）保持不变。可视化编辑器不展示这些高级字段，写入未知能力会直接报 `capabilities 含未知能力`。
+默认配置与范例已包含 `capabilities = ["thinking"]` 和完整五档 `support_efforts`。保存旧配置时，仅当模型表缺少 `capabilities` 键时才补默认思考能力，仅当缺少 `support_efforts` 键时才补五档；显式能力列表（即使不包含 `thinking` 或为空）及显式档位列表（包括空数组）保持不变。可视化编辑器不展示这些高级字段，写入未知能力会直接报 `capabilities 含未知能力`。
 
 插件只下发 ACP 当真广告过的值：`ultra` 不会被改写为 `max`，`off` 也不会被改成 `medium`；广告里没有的值直接报错并保留服务端确认值，不伪造档位。
 
@@ -225,7 +225,7 @@ provider 声明的凭据不可用。检查 `api_key` 是否为空、`api_key_env
 `api_key` 与 `api_key_env` 都没写。补一个即可。
 
 **`thinking "medium" is not advertised; available: (none)`**
-旧配置的模型表缺少 `capabilities` / `support_efforts`。在配置中心重新保存一次即可自动补齐；字段规则见第 6 节。
+旧配置中缺少 `capabilities` 或 `support_efforts` 键的模型，在配置中心重新保存时会只补齐对应缺失字段；显式列表（包括空数组）不会被覆盖。字段规则见第 6 节。
 
 **模型下拉为空 / `请先在 Kimi Code 配置文件...中添加模型`**
 当前激活的 `config.toml` 没有可解析的 `[models."<别名>"]` 表，或者文件不是合法 TOML。先用 `kimi doctor config` 确认，再回到配置中心保存。

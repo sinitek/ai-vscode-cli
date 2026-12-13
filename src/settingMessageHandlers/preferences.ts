@@ -1,3 +1,4 @@
+import type { CliName } from "../cli/types";
 import { getDebugLogging } from "../cli/config";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "../chatMessageLimit";
 import { setDebugLogging } from "../logger";
@@ -31,6 +32,22 @@ export type PreferenceSettingDeps = Pick<
   | "retargetDisabledLoopSubtaskSelections"
   | "publishCliEnabled"
 >;
+
+export async function saveCliEnabledSetting(
+  cli: CliName,
+  enabled: boolean,
+  deps: Pick<PreferenceSettingDeps, "updateStoredToolSettings" | "readStoredToolSettings"
+    | "getCurrentCli" | "setCurrentCli" | "retargetDisabledLoopSubtaskSelections" | "publishCliEnabled">,
+): Promise<boolean> {
+  const patch: CliEnabledByName = { [cli]: enabled };
+  if (!deps.updateStoredToolSettings({ cliEnabledByName: patch })) return false;
+  const nextMap = deps.readStoredToolSettings?.()?.cliEnabledByName ?? patch;
+  const nextCli = resolveNextEnabledCli(deps.getCurrentCli(), { cliEnabledByName: nextMap });
+  if (nextCli && nextCli !== deps.getCurrentCli()) await deps.setCurrentCli(nextCli);
+  deps.retargetDisabledLoopSubtaskSelections?.(nextCli);
+  deps.publishCliEnabled?.(nextMap);
+  return true;
+}
 
 const command = settingCommand<PreferenceSettingDeps>;
 const prefixCommand = prefixedSettingCommand<PreferenceSettingDeps>;
@@ -143,16 +160,8 @@ export const preferenceSettingCommands: readonly SettingCommand<PreferenceSettin
     if (!deps.isCliName(cliValue) || typeof message.value !== "boolean") {
       return;
     }
-    const patch: CliEnabledByName = { [cliValue]: message.value };
-    const saved = deps.updateStoredToolSettings({ cliEnabledByName: patch });
-    if (saved) {
-      const nextMap = deps.readStoredToolSettings?.()?.cliEnabledByName ?? patch;
-      const nextCli = resolveNextEnabledCli(deps.getCurrentCli(), { cliEnabledByName: nextMap });
-      if (nextCli && nextCli !== deps.getCurrentCli()) {
-        await deps.setCurrentCli(nextCli);
-      }
-      deps.retargetDisabledLoopSubtaskSelections?.(nextCli);
-      deps.publishCliEnabled?.(nextMap);
+    if (!await saveCliEnabledSetting(cliValue, message.value, deps)) {
+      deps.showWebviewError(WEBVIEW_STRINGS.toolSettingsTitle, "保存 CLI 工具设置失败，请重试。");
     }
   }),
 ];

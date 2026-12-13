@@ -1,6 +1,45 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { projectPiToolCompletion, projectPiToolInstruction } from "../../interactive/piReplay";
+import { projectPiReplayEvent, projectPiToolCompletion, projectPiToolInstruction } from "../../interactive/piReplay";
+
+test("Pi replay bounds large tool results while retaining status metadata and redacting secrets", () => {
+  const replay = projectPiReplayEvent({
+    type: "tool_execution_end",
+    toolCallId: "large-result",
+    isError: false,
+    durationMs: 37,
+    result: {
+      content: [{ type: "text", text: `${"😀output ".repeat(4000)} token=private-value` }],
+      structuredContent: { exit_code: 0, output: "repeated tool output ".repeat(4000), truncated: true },
+      details: { fullOutputPath: "/tmp/pi-output.txt", truncation: { totalBytes: 90000 } },
+      apiKey: "private-key",
+    },
+  });
+
+  assert.equal(replay?.type, "tool_execution_end");
+  assert.equal(replay?.isError, false);
+  assert.equal(replay?.durationMs, 37);
+  assert.equal((replay?.result as Record<string, unknown>).apiKey, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(replay), "utf8") < 7 * 1024);
+  assert.ok(JSON.stringify(replay).includes("…[truncated]"));
+  assert.ok(!JSON.stringify(replay).includes("private-value"));
+  assert.ok(!JSON.stringify(replay).includes("private-key"));
+});
+
+test("Pi replay leaves small tool results unchanged", () => {
+  assert.deepEqual(projectPiReplayEvent({
+    type: "tool_execution_end",
+    toolCallId: "small-result",
+    isError: false,
+    result: { content: ["done"], structuredContent: { exit_code: 0 } },
+  }), {
+    type: "tool_execution_end",
+    toolCallId: "small-result",
+    isError: false,
+    result: { content: ["done"], structuredContent: { exit_code: 0 } },
+  });
+});
+
 
 test("Pi projects a complete shell instruction and updates it with execution status", () => {
   const instruction = projectPiToolInstruction({

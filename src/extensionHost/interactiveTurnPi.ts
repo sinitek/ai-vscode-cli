@@ -14,9 +14,10 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       if (session?.fork && session.sessionPath) args.push("--fork", session.sessionPath);
       if (session?.newSessionId) args.push("--session-id", session.newSessionId);
       const manager = port.interactiveRunnerManager;
+      await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
       const runner = manager.getOrCreatePiRunner({
         sessionId: uiSessionIdAtStart ?? port.runId,
-        configFingerprint: port.configFingerprint,
+        configFingerprint: port.piProfile?.globalRulesFingerprint ?? "",
         command: port.commandForRunner,
         args,
         cwd: port.cwd ?? process.cwd(),
@@ -26,6 +27,7 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         sessionPath,
         env: { ...process.env, ...(port.piEnvOverrides ?? {}) },
       });
+      await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
 
       let started = false;
       let sawAssistantText = false;
@@ -40,9 +42,11 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           && tab?.cli === "pi" && tab.sessionId === port.uiSessionId
           && (!port.uiSessionId || manager.hasPiRunner(port.uiSessionId, runner));
       };
+      let usageRequestSequence = 0;
       const sendUsage = async (): Promise<void> => {
+        const sequence = ++usageRequestSequence;
         const usage = await runner.getContextUsage().catch(() => null);
-        if (!isCurrent()) return;
+        if (sequence !== usageRequestSequence || !isCurrent()) return;
         port.sendPanelMessage({
           type: "contextTokenUsage", tabId: port.tabId,
           tokensInContextWindow: usage?.tokens ?? null,
@@ -112,6 +116,15 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           port.setPromptAppenderReady?.(false);
           thinkingContentByIndex.clear();
           toolInstructions.clear();
+        }
+        if (event.type === "message_end") {
+          const message = event.message as Record<string, unknown> | undefined;
+          if (message?.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error") {
+            void sendUsage();
+          }
+        }
+        if (event.type === "compaction_end" && event.result && event.aborted !== true && !event.errorMessage) {
+          void sendUsage();
         }
         if (event.type === "message_start" && (event.message as Record<string, unknown> | undefined)?.role === "assistant") {
           assistantMessageSequence += 1;

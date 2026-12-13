@@ -80,7 +80,7 @@ test("Kimi Code 用户指南明确标注不支持的能力与已知缺口，不�
   assert.match(guide, /support_efforts/);
   assert.match(guide, /capabilities = \["thinking"/);
   assert.match(guide, /默认配置与范例已包含 `capabilities = \["thinking"\]`/);
-  assert.match(guide, /重新保存一次即可自动补齐/);
+  assert.match(guide, /保存时仅为缺少字段的模型补充/);
   assert.match(guide, /已知缺口/);
   assert.match(guide, /kimiThinkingOptions/);
   assert.match(guide, /kimi-config-window/);

@@ -1,6 +1,9 @@
 import { spawn } from "cross-spawn";
 import type { PiRpcRecord } from "./piRpcClient";
-import { PiRpcClient, type PiRpcChild } from "./piRpcClient";
+import { PiRpcClient, PiRpcTimeoutError, type PiRpcChild } from "./piRpcClient";
+
+const PI_STOP_TIMEOUT_MS = 10000;
+const PI_FORCE_EXIT_TIMEOUT_MS = 1000;
 
 export type PiSpawn = (command: string, args: readonly string[], options: {
   cwd: string;
@@ -18,7 +21,9 @@ export type PiRunnerOptions = {
   spawnImpl?: PiSpawn;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** Limit for prompt admission only; an accepted run has no execution timeout here. */
   promptTimeoutMs?: number;
+  stopTimeoutMs?: number;
   compactionTimeoutMs?: number;
   shutdownTimeoutMs?: number;
   setTimer?: typeof setTimeout;
@@ -62,6 +67,8 @@ export class PiCompactionTimeoutError extends Error {
 }
 
 type Deferred = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
+type PromptDisposition = "started" | "handled";
+type ActivePrompt = { completion: Deferred; admission: Promise<PromptDisposition> };
 
 function deferred(): Deferred {
   let resolve!: () => void;
@@ -109,7 +116,8 @@ export class PiInteractiveRunner {
   private startPromise: Promise<PiState> | null = null;
   private disposePromise: Promise<void> | null = null;
   private childStopPromise: Promise<void> | null = null;
-  private activeTurn: Deferred | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private activeTurn: ActivePrompt | null = null;
   private activeTurnError: Error | null = null;
   private activeCompaction: Deferred | null = null;
   private activeCompactionError: Error | null = null;
@@ -130,8 +138,10 @@ export class PiInteractiveRunner {
   }
 
   start(): Promise<PiState> {
+    if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") {
+      return Promise.reject(new Error(`Pi runner cannot start from ${this.statusValue.kind}.`));
+    }
     if (this.startPromise) return this.startPromise;
-    if (this.statusValue.kind !== "new") return Promise.reject(new Error(`Pi runner cannot start from ${this.statusValue.kind}.`));
     this.statusValue = { kind: "starting" };
     this.startPromise = this.startChild();
     return this.startPromise;
@@ -155,13 +165,13 @@ export class PiInteractiveRunner {
       });
       const response = await this.client.request("get_state");
       const state = asState(dataOf(response));
-      if (this.statusValue.kind === "failed") throw new Error(this.statusValue.error ?? "Pi process failed during startup.");
+      if (this.statusValue.kind !== "starting") throw new Error(this.statusValue.error ?? "Pi process stopped during startup.");
       this.statusValue = { kind: "ready" };
       return state;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       this.fail(failure);
-      await this.stopChild();
+      await this.stopChild().catch(() => undefined);
       throw failure;
     }
   }
@@ -223,23 +233,45 @@ export class PiInteractiveRunner {
     await this.request("set_thinking_level", { level });
   }
 
-  async prompt(message: string): Promise<{ disposition: string }> {
+  async prompt(message: string): Promise<{ disposition: PromptDisposition }> {
     if (this.activeTurn) throw new Error("Pi already has an active prompt.");
-    const turn = deferred();
-    this.activeTurn = turn;
+    if (this.stopPromise) throw new Error("Pi is still stopping the previous operation.");
+    const completion = deferred();
     this.activeTurnError = null;
+    const admission = this.request("prompt", { message }, this.options.promptTimeoutMs ?? 120000).then((value) => {
+      const disposition = (value.data as PiRpcRecord | undefined)?.disposition;
+      if (disposition !== "started" && disposition !== "handled") {
+        const error = new Error("Pi prompt response omitted a valid disposition.");
+        this.fail(error);
+        throw error;
+      }
+      if (disposition === "handled") completion.resolve();
+      return disposition;
+    }, (error: Error) => {
+      // No reply, or a busy reply with no local owner, means that the native writer
+      // may still be running. Never send a second prompt to that process or replay this one.
+      if (error instanceof PiRpcTimeoutError) {
+        const failure = new Error(error.message);
+        failure.name = "PiPromptAdmissionTimeoutError";
+        this.fail(failure);
+        throw failure;
+      }
+      if (error.message.startsWith("Agent is already processing.")) {
+        error.name = "PiRunnerBusyError";
+        this.fail(error);
+      }
+      throw error;
+    });
+    const turn = { completion, admission };
+    this.activeTurn = turn;
     try {
-      const [disposition] = await Promise.all([
-        this.request("prompt", { message }).then((value) => {
-          const { disposition } = dataOf(value);
-          if (typeof disposition !== "string") throw new Error("Pi prompt response omitted its disposition.");
-          if (disposition === "handled") turn.resolve();
-          return disposition;
-        }),
-        turn.promise,
-      ]);
+      const [disposition] = await Promise.all([admission, completion.promise]);
       return { disposition };
     } finally {
+      // Do not let the host's invocation drain on agent_settled alone: abort may
+      // still be in flight. The pause handoff separately confirms release failures.
+      const stopPromise = this.stopPromise as Promise<void> | null;
+      if (stopPromise) await stopPromise.catch(() => undefined);
       if (this.activeTurn === turn) this.activeTurn = null;
     }
   }
@@ -258,17 +290,66 @@ export class PiInteractiveRunner {
     return data.disposition;
   }
 
-  async abort(): Promise<void> { await this.request("abort"); }
+  abort(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") return this.stopChild();
+    const stop = this.stopOperation(this.activeTurn).finally(() => { this.stopPromise = null; });
+    this.stopPromise = stop;
+    return stop;
+  }
+
+  /** Used by the Tab handoff after the stopped invocation has drained. */
+  async waitForStop(): Promise<void> {
+    await this.stopPromise;
+    if (this.childStopPromise) await this.childStopPromise;
+    if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") await this.stopChild();
+  }
+
+  private async stopOperation(turn: ActivePrompt | null): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = this.setTimer(() => reject(new Error("Pi native stop timed out.")), this.options.stopTimeoutMs ?? PI_STOP_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([this.confirmNativeStop(turn), timeout]);
+    } catch (cause) {
+      this.fail(cause instanceof Error ? cause : new Error(String(cause)));
+      // Resume via the native session file only after the old writer is gone.
+      await this.stopChild();
+    } finally {
+      if (timer) this.clearTimer(timer);
+    }
+  }
+
+  private async confirmNativeStop(turn: ActivePrompt | null): Promise<void> {
+    // An abort sent before prompt admission can return while input/auth hooks are
+    // still preparing that prompt. Stop the accepted run, or retire on timeout.
+    if (turn && await turn.admission.catch(() => null) !== "started") {
+      if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") await this.stopChild();
+      return;
+    }
+    await this.request("abort");
+    await turn?.completion.promise.catch(() => undefined);
+    const state = await this.getState();
+    if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) {
+      throw new Error("Pi remained busy after abort.");
+    }
+  }
 
   async getSessionStats(): Promise<PiSessionStats> {
     const data = dataOf(await this.request("get_session_stats"));
     const usage = data.contextUsage;
-    if (usage === null || usage === undefined || typeof usage !== "object") return { ...data, contextUsage: null };
-    const context = usage as PiRpcRecord;
-    const tokens = typeof context.tokens === "number" ? context.tokens : null;
-    const contextWindow = typeof context.contextWindow === "number" ? context.contextWindow : 0;
-    const percent = typeof context.percent === "number" ? context.percent : null;
-    return { ...data, contextUsage: { tokens, contextWindow, percent } };
+    if (!usage || typeof usage !== "object" || Array.isArray(usage)) return { ...data, contextUsage: null };
+    const { tokens, contextWindow, percent } = usage as PiRpcRecord;
+    if (typeof contextWindow !== "number" || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) {
+      return { ...data, contextUsage: null };
+    }
+    const validTokens = typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0 ? tokens : null;
+    return { ...data, contextUsage: {
+      tokens: validTokens,
+      contextWindow,
+      percent: validTokens !== null && typeof percent === "number" && Number.isFinite(percent) && percent >= 0 ? percent : null,
+    } };
   }
 
   async getContextUsage(): Promise<PiContextUsage | null> {
@@ -332,8 +413,10 @@ export class PiInteractiveRunner {
     this.statusValue = { kind: "disposed" };
     const failure = new Error("Pi runner disposed.");
     this.client?.dispose(failure);
-    this.activeTurn?.reject(failure);
+    this.activeTurn?.completion.reject(failure);
     this.activeTurn = null;
+    this.activeCompaction?.reject(failure);
+    this.activeCompaction = null;
     this.disposePromise = this.stopChild();
     return this.disposePromise;
   }
@@ -364,19 +447,20 @@ export class PiInteractiveRunner {
       this.activeCompaction = null;
     }
     if (event.type === "agent_settled" && this.activeTurn) {
-      if (this.activeTurnError) this.activeTurn.reject(this.activeTurnError);
-      else this.activeTurn.resolve();
+      if (this.activeTurnError) this.activeTurn.completion.reject(this.activeTurnError);
+      else this.activeTurn.completion.resolve();
     }
   }
 
   private fail(error: Error): void {
     if (this.statusValue.kind === "disposed" || this.statusValue.kind === "failed") return;
     this.statusValue = { kind: "failed", error: error.message };
-    this.activeTurn?.reject(error);
+    this.client?.dispose(error);
+    this.activeTurn?.completion.reject(error);
     this.activeTurn = null;
     this.activeCompaction?.reject(error);
     this.activeCompaction = null;
-    void this.stopChild();
+    void this.stopChild().catch(() => undefined);
   }
 
   private stopChild(): Promise<void> {
@@ -388,28 +472,35 @@ export class PiInteractiveRunner {
   private async stopChildProcess(): Promise<void> {
     const child = this.child;
     if (!child) return;
+    const exited = () => child.exitCode !== null || child.signalCode != null;
+    if (exited()) return;
     const close = deferred();
-    child.once("close", () => close.resolve());
-    if (child.exitCode !== null) {
-      close.resolve();
-    } else {
-      try { child.stdin?.end(); } catch { /* Process signals below still bound teardown. */ }
-    }
+    child.once("close", close.resolve);
     let term: ReturnType<typeof setTimeout> | undefined;
     let force: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<void>((resolve) => {
-      term = this.setTimer(() => {
-        if (child.exitCode !== null) { resolve(); return; }
-        try { child.kill("SIGTERM"); } catch { /* Continue to the bounded force-kill step. */ }
-        force = this.setTimer(() => {
-          if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch { /* Best-effort shutdown. */ } }
-          resolve();
-        }, 500);
-      }, this.options.shutdownTimeoutMs ?? 1500);
-    });
-    await Promise.race([close.promise, timeout]);
-    if (term) this.clearTimer(term);
-    if (force) this.clearTimer(force);
-    this.child = null;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    try {
+      try { child.stdin?.end(); } catch { /* Process signals below still bound teardown. */ }
+      const timeout = new Promise<void>((resolve, reject) => {
+        term = this.setTimer(() => {
+          if (exited()) { resolve(); return; }
+          try { child.kill("SIGTERM"); } catch { /* Continue to the bounded force-kill step. */ }
+          force = this.setTimer(() => {
+            if (exited()) { resolve(); return; }
+            try { child.kill("SIGKILL"); } catch { /* Do not treat a signal attempt as process exit. */ }
+            deadline = this.setTimer(() => {
+              if (exited()) resolve();
+              else reject(new Error("无法确认旧 Pi 进程已退出，不能继续向该会话发送。"));
+            }, PI_FORCE_EXIT_TIMEOUT_MS);
+          }, 500);
+        }, this.options.shutdownTimeoutMs ?? 1500);
+      });
+      await Promise.race([close.promise, timeout]);
+      this.child = null;
+    } finally {
+      if (term) this.clearTimer(term);
+      if (force) this.clearTimer(force);
+      if (deadline) this.clearTimer(deadline);
+    }
   }
 }

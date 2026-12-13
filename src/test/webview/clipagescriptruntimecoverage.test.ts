@@ -1186,6 +1186,24 @@ test("configuration button forwards the selected CLI and profile rather than the
   assert.deepEqual(posted.at(-1), { type: "openConfig", cli: "zcode", configId: null });
 });
 
+test("CLI 全局工具开关保持配置同步与会话分组联动", () => {
+  const { document, window, posted, api } = createRuntimeHarness();
+  window.dispatchMessage({ type: "state", payload: createPanelState({
+    cliEnabledByName: { codex: true, claude: true },
+    conversationTabs: { activeTabId: "codex-tab", tabs: [
+      { id: "codex-tab", cli: "codex" },
+      { id: "claude-tab", cli: "claude" },
+    ] },
+  }) });
+  const claudeCheckbox = document.getElementById("cliEnabled-claude");
+  claudeCheckbox.checked = false;
+  claudeCheckbox.dispatchEvent({ type: "change" });
+  assert.equal(api.state.cliEnabledByName.claude, false);
+  assert.deepEqual(posted.filter((message) => message.type === "updateSetting").at(-1), {
+    type: "updateSetting", key: "cliEnabled.claude", value: false,
+  });
+});
+
 test("opens the Loop group chat when the main task tab is clicked", () => {
   const { document, window, posted } = createRuntimeHarness();
   const tabs = {
@@ -7143,17 +7161,22 @@ test("Pi enables native model and thinking choices and keeps the accepted values
   updatePanel(binding.sessionId, binding.configId);
   const modelSelect = document.getElementById("modelSelect");
   const thinking = document.getElementById("thinkingMode");
+  const modelChoices = () => Array.from(modelSelect.options).map((option) => {
+    const { value, textContent } = option as FakeElement;
+    return [value, textContent];
+  });
   assert.equal(modelSelect.style.display, "");
-  assert.equal(modelSelect.disabled, false, "模型配置管理入口可在 Pi 会话选项加载前打开");
-  assert.equal(thinking.disabled, true);
+  const assertPendingOptions = () => {
+    assert.equal(modelSelect.disabled, true);
+    assert.deepEqual(modelChoices(), [["", "正在读取 Pi 模型…"]]);
+    assert.equal(thinking.disabled, true);
+  };
+  assertPendingOptions();
   assert.ok(posted.some((message) => message.type === "getPiSessionOptions" && message.sessionId === binding.sessionId));
 
   announce("off");
   assert.equal(modelSelect.disabled, false);
-  assert.deepEqual(Array.from(modelSelect.options).map((option) => {
-    const { value, textContent } = option as FakeElement;
-    return [value, textContent];
-  }), [[model, "GPT 6.1 Sol"], [otherModel, "team/model"], ["__manage__", "管理"]]);
+  assert.deepEqual(modelChoices(), [[model, "GPT 6.1 Sol"], [otherModel, "team/model"]]);
   assert.equal(modelSelect.value, model);
   modelSelect.value = otherModel;
   modelSelect.dispatchEvent({ type: "change", target: modelSelect });
@@ -7183,12 +7206,10 @@ test("Pi enables native model and thinking choices and keeps the accepted values
 
   updatePanel(binding.sessionId, "cfg-2");
   announce("low");
-  assert.equal(modelSelect.disabled, false, "配置管理入口不依赖当前会话绑定");
-  assert.equal(thinking.disabled, true);
+  assertPendingOptions();
   updatePanel("pi-other", binding.configId);
   announce("low");
-  assert.equal(modelSelect.disabled, false, "配置管理入口不依赖当前会话绑定");
-  assert.equal(thinking.disabled, true);
+  assertPendingOptions();
 });
 
 test("Pi reuses Codex thinking choices and confirms ultra through native max", () => {
@@ -7243,26 +7264,37 @@ test("Pi reuses Codex thinking choices and confirms ultra through native max", (
   assert.equal(posted.length, count, "不能下发隐藏值或禁用的档位");
 });
 
-test("Pi native context footer renders explicit unknown state and refreshes only from native usage", () => {
-  const { api, document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+test("Pi native context footer shows only positive counts and hides again after unknown usage", () => {
+  const { document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
   window.dispatchMessage({
     type: "state",
     payload: createPanelState({ currentCli: "pi", conversationTabs: {
       activeTabId: "pi-tab", tabs: [{ id: "pi-tab", cli: "pi", sessionId: "pi-session" }],
     } }),
   });
-  assert.equal((api.state.conversationTabs.tabs[0] as { sessionId?: string }).sessionId, "pi-session");
-  assert.equal((api.state.conversationTabs.tabs[0] as { cli?: string }).cli, "pi");
   const label = document.getElementById("runContextTokens");
-  window.dispatchMessage({ type: "contextTokenUsage", tabId: "pi-tab", tokensInContextWindow: null,
-    modelContextWindow: null, contextWindowSource: "pi-native" });
-  assert.equal(api.getConversationRuntimeState("pi-tab").contextUsageUnknown, true);
-  assert.equal(label.textContent, "—");
-  assert.match(String(label.getAttribute("title")), /Pi 尚未提供/);
-  window.dispatchMessage({ type: "contextTokenUsage", tabId: "pi-tab", tokensInContextWindow: 1000,
-    modelContextWindow: 32000, contextWindowSource: "pi-native" });
-  assert.equal(api.getConversationRuntimeState("pi-tab").contextUsageUnknown, false);
+  const sendUsage = (tokensInContextWindow: number | null) => window.dispatchMessage({
+    type: "contextTokenUsage", tabId: "pi-tab", tokensInContextWindow,
+    modelContextWindow: 32000, contextWindowSource: "pi-native",
+  });
+  const assertHidden = () => {
+    assert.equal(label.style.display, "none");
+    assert.equal(label.textContent, "");
+    assert.equal(label.getAttribute("title"), null);
+    assert.equal(label.getAttribute("aria-label"), null);
+  };
+  sendUsage(null);
+  assertHidden();
+  sendUsage(0);
+  assertHidden();
+  sendUsage(40);
+  assert.equal(label.style.display, "inline-flex");
+  assert.equal(label.textContent, "40");
+  sendUsage(1000);
   assert.equal(label.textContent, "1k");
+  assert.match(String(label.getAttribute("title")), /1000.*32000/);
+  sendUsage(null);
+  assertHidden();
 });
 
 test("context sources and compaction states stay isolated across tabs and session replacement", () => {

@@ -306,15 +306,95 @@ body,
   scrollbar-gutter: stable;
 }
 
+.config-list-toolbar,
+.config-content-toolbar {
+  background: var(--clay-surface-glass);
+  border-bottom: 1px dashed var(--clay-border);
+}
+
 .config-list-toolbar {
   position: sticky;
   top: -8px;
   z-index: 4;
+  align-items: center;
   margin: -8px -8px 7px !important;
   padding: 7px 8px 6px;
-  background: var(--clay-surface-glass);
-  border-bottom: 1px dashed var(--clay-border);
   backdrop-filter: blur(12px);
+}
+
+.config-cli-visibility {
+  position: relative;
+  display: inline-flex;
+}
+
+.config-cli-visibility-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  padding: 3px;
+  border: 1px solid var(--clay-border);
+  border-radius: 6px;
+  color: var(--text-color);
+  background: var(--clay-surface);
+  cursor: pointer;
+}
+
+.config-cli-visibility-button:hover,
+.config-cli-visibility-button[aria-expanded="true"] {
+  background: var(--clay-surface-glass);
+}
+
+.config-cli-visibility-popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 5px);
+  right: 0;
+  min-width: 160px;
+  padding: 6px;
+  border: 1px solid var(--clay-border);
+  border-radius: 8px;
+  color: var(--text-color);
+  background: var(--clay-surface);
+  box-shadow: var(--clay-shadow);
+}
+
+.config-cli-visibility-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.config-cli-visibility-option:hover {
+  background: var(--clay-surface-glass);
+}
+
+.config-cli-visibility-option input {
+  accent-color: var(--vscode-checkbox-foreground);
+}
+
+.config-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+}
+
+.config-content-tools {
+  flex: 0 0 auto;
+}
+
+.config-content-toolbar {
+  padding: 7px 8px 6px;
+}
+
+.config-content-tools > .skills-copy-errors {
+  padding: 4px 8px;
 }
 
 .config-sidebar-panel > .ant-card {
@@ -1531,6 +1611,10 @@ input[type="file"]::file-selector-button {
   .config-list-toolbar {
     top: -6px;
     margin: -6px -6px 6px !important;
+    padding: 6px;
+  }
+
+  .config-content-toolbar {
     padding: 6px;
   }
 

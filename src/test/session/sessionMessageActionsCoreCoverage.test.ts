@@ -1124,6 +1124,7 @@ test("does not switch, retarget, or publish CLI availability when persistence fa
   deps.readStoredToolSettings = () => ({ cliEnabledByName: previous as unknown as CliEnabledByName });
   deps.updateStoredToolSettings = (patch) => { calls.toolSettings.push(patch); return false; };
   deps.setCurrentCli = async (...args) => { sideEffects.push(args); };
+  deps.showWebviewError = () => undefined;
   deps.retargetDisabledLoopSubtaskSelections = (...args) => { sideEffects.push(args); };
   deps.publishCliEnabled = (...args) => { sideEffects.push(args); };
   await handleUpdateSettingMessage({ type: "updateSetting", key: "cliEnabled.codex", value: false }, deps);

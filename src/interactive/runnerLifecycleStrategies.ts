@@ -568,12 +568,15 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
   canReuse(entry, prepared) {
     return entry.command === prepared.options.command && entry.cwd === prepared.options.cwd
       && entry.sessionPath === (prepared.options.sessionPath ?? null)
+      && entry.configFingerprint === prepared.options.configFingerprint
       && (entry.env?.PI_CODING_AGENT_DIR ?? "") === (prepared.options.env?.PI_CODING_AGENT_DIR ?? "")
-      && sameStringList(entry.args, prepared.options.args) && entry.runner.status.kind !== "disposed";
+      && sameStringList(entry.args, prepared.options.args)
+      && entry.runner.status.kind !== "failed" && entry.runner.status.kind !== "disposed";
   },
   applyReuse(entry, prepared) {
     Object.assign(entry, { command: prepared.options.command, args: copyArgs(prepared.options.args), cwd: prepared.options.cwd,
-      sessionPath: prepared.options.sessionPath ?? null, thinkingMode: prepared.options.thinkingMode,
+      sessionPath: prepared.options.sessionPath ?? null, configFingerprint: prepared.options.configFingerprint,
+      thinkingMode: prepared.options.thinkingMode,
       interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, env: prepared.options.env });
   },
   createRunner(prepared) {
@@ -584,7 +587,7 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
     return { cli: "pi", sessionId: prepared.sessionId, runner, thinkingMode: prepared.options.thinkingMode,
       interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, command: prepared.options.command,
       args: copyArgs(prepared.options.args), cwd: prepared.options.cwd, sessionPath: prepared.options.sessionPath ?? null,
-      env: prepared.options.env };
+      configFingerprint: prepared.options.configFingerprint, env: prepared.options.env };
   },
   applySetMetadata(entry, input) { entry.sessionId = input.sessionId; entry.thinkingMode = input.thinkingMode;
     entry.interactiveMode = input.interactiveMode; entry.model = input.model; entry.env = input.options.env; },

@@ -309,16 +309,18 @@ function createLocalImportHarness(install: () => Promise<unknown>) {
   };
 }
 
-test("local skills import appears immediately after the market button and leaves the market dialog", () => {
+test("config and Skills actions are separated into their own toolbars", () => {
   const listPanel = uiSource.slice(uiSource.indexOf("const ConfigListPanel ="), uiSource.indexOf("const CLI_GLOBAL_SKILL_TARGETS ="));
-  const toolbar = listPanel.slice(listPanel.indexOf('className: "config-list-toolbar"'), listPanel.indexOf("skillsMarketOpen ?"));
+  const toolbar = uiSource.slice(uiSource.indexOf("const ConfigContentToolbar ="), uiSource.indexOf("// Config manager layout"));
+  assert.match(listPanel, /"aria-label": "配置导入导出"[\s\S]*?onClick: openExportModal[\s\S]*?onClick: openImportModal/);
+  assert.doesNotMatch(listPanel, /Skills 市场|导入 Skill|installLocalSkillsFromZip/);
+  assert.match(uiSource, /className: "config-app-content",[\s\S]*?children: \[be\.jsx\(ConfigContentToolbar, \{\}\), be\.jsx\(ConfigEditorPanel, \{\}\)\]/);
   assert.match(toolbar, /children: "Skills 市场" \}\),\s+be\.jsx\(xn, \{/);
   assert.match(toolbar, /onClick: \(\) => void installLocalSkillsFromZip\(\{/);
   assert.match(toolbar, /disabled: skillsImporting/);
-  assert.match(toolbar, /children: skillsImporting \? "导入中\.\.\." : "导入 skills"/);
-  assert.match(toolbar, /flexWrap: "wrap"/);
+  assert.match(toolbar, /children: skillsImporting \? "导入中\.\.\." : "导入 Skill"/);
   assert.match(toolbar, /skillsImportErrors\.length > 0[\s\S]*role: "alert"/);
-  const market = skillUiSlice().slice(skillUiSlice().indexOf("const SkillsMarketModal ="));
+  const market = uiSource.slice(uiSource.indexOf("const SkillsMarketModal ="), uiSource.indexOf("const ConfigEditorPanel ="));
   assert.doesNotMatch(market, /installLocalSkillZip|上传 ZIP|本地 ZIP|uploadErrors/);
 });
 

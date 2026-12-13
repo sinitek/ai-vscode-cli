@@ -228,11 +228,10 @@ function completeKimiCodeThinkingDeclarations(document: GrokTomlTable): GrokToml
     if (!isGrokTomlTable(value)) {
       continue;
     }
-    const capabilities = Array.isArray(value.capabilities) ? [...value.capabilities] : [];
-    if (!capabilities.includes("thinking")) {
-      capabilities.unshift("thinking");
+    // Only absent declarations receive defaults; an explicit empty or restricted list is native intent.
+    if (value.capabilities === undefined) {
+      value.capabilities = ["thinking"];
     }
-    value.capabilities = capabilities;
     if (value.support_efforts === undefined) {
       value.support_efforts = [...KIMI_CODE_EFFORTS];
     }
@@ -406,7 +405,6 @@ export function serializeKimiCodeDocument(
 export type KimiCodeVisualPatch = {
   defaultModel?: string;
   defaultPermissionMode?: string;
-  thinkingEffort?: string;
   reservedContextSize?: string;
   model?: {
     alias: string;
@@ -414,7 +412,6 @@ export type KimiCodeVisualPatch = {
     model?: string;
     displayName?: string;
     maxContextSize?: string;
-    defaultEffort?: string;
   };
 };
 
@@ -432,17 +429,6 @@ export function applyKimiCodeVisualPatch(
       return { ok: false, error };
     }
     setOptionalString(next, "default_permission_mode", patch.defaultPermissionMode);
-  }
-  if (patch.thinkingEffort !== undefined) {
-    const error = validateChoice(patch.thinkingEffort, KIMI_CODE_EFFORTS, "thinking.effort");
-    if (error) {
-      return { ok: false, error };
-    }
-    const thinking = ensureTable(next, "thinking");
-    setOptionalString(thinking, "effort", patch.thinkingEffort);
-    if (thinking.enabled === undefined) {
-      thinking.enabled = true;
-    }
   }
   if (patch.reservedContextSize !== undefined) {
     const parsed = parseNonNegativeInteger(patch.reservedContextSize);
@@ -473,13 +459,6 @@ export function applyKimiCodeVisualPatch(
         return { ok: false, error: `models.${alias}.max_context_size 必须是非负整数。` };
       }
       existing.max_context_size = parsed;
-    }
-    if (patch.model.defaultEffort !== undefined) {
-      const error = validateChoice(patch.model.defaultEffort, KIMI_CODE_EFFORTS, `models.${alias}.default_effort`);
-      if (error) {
-        return { ok: false, error };
-      }
-      setOptionalString(existing, "default_effort", patch.model.defaultEffort);
     }
     models[alias] = existing;
   }

@@ -239,7 +239,6 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
                   runtimeState.tokensInContextWindow = null;
                   runtimeState.modelContextWindow = null;
                   runtimeState.contextWindowSource = null;
-              runtimeState.contextUsageUnknown = false;
                 }
               }
               resetTaskListForRunStart(targetTabId);
@@ -353,7 +352,6 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
                 : data.contextWindowSource === "opencode-model-window"
                 ? "opencode-model-window"
                 : null;
-              runtimeState.contextUsageUnknown = data.contextWindowSource === "pi-native" && tokens === null;
             }
             if (!shouldHandleTabScopedEvent(data)) {
               return;

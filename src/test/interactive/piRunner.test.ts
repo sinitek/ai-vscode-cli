@@ -23,6 +23,9 @@ class FakePi extends EventEmitter {
     steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", autoCompactionEnabled: true,
     messageCount: 2, pendingMessageCount: 0, model: { provider: "test", id: "model" } };
   holdPrompt = false;
+  holdPromptAdmission = false;
+  pendingPromptAdmission: Request | null = null;
+  holdAbort = false;
   holdCompact = false;
   failCompactEvent = false;
   promptDisposition = "started";
@@ -52,6 +55,10 @@ class FakePi extends EventEmitter {
     }
     if (request.type === "prompt") {
       this.state.isStreaming = true;
+      if (this.holdPromptAdmission) {
+        this.pendingPromptAdmission = request;
+        return;
+      }
       if (!this.holdPrompt) {
         this.write({ type: "message_update", usage: { totalTokens: 1 },
           assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "嗨 你好 Pi" } });
@@ -69,18 +76,27 @@ class FakePi extends EventEmitter {
       this.write({ id: request.id, type: "response", command: "compact", success: true, data: { result } });
       return;
     }
-    if (request.type === "abort") this.settle();
+    if (request.type === "abort") {
+      if (this.holdAbort) return;
+      this.settle();
+    }
     const data = request.type === "steer" || request.type === "follow_up" ? { disposition: "queued" }
       : request.type === "get_state" ? this.state
       : request.type === "get_available_models" ? { models: [{ provider: "test", id: "model" }] }
         : request.type === "get_available_thinking_levels" ? { levels: ["low", "high"] }
           : request.type === "set_model" ? { provider: request.provider, id: request.modelId }
-            : request.type === "get_session_stats" ? { contextUsage: this.contextUsage } : {};
+            : request.type === "get_session_stats" ? { tokens: { total: 9999 }, contextUsage: this.contextUsage } : {};
     const response = { id: request.id, type: "response", command: request.type, success: true, data };
     if (this.reverseDiscoveryReplies && request.type === "get_available_models") setTimeout(() => this.write(response), 5);
     else this.write(response);
   }
 
+  releasePromptAdmission(): void {
+    const request = this.pendingPromptAdmission;
+    this.pendingPromptAdmission = null;
+    if (request) this.write({ id: request.id, type: "response", command: "prompt", success: true,
+      data: { disposition: this.promptDisposition } });
+  }
   write(value: unknown): void { this.stdout.write(`${JSON.stringify(value)}\n`); }
   settle(): void { this.state.isStreaming = false; this.emitEvent({ type: "agent_end", messages: [] }); this.emitEvent({ type: "agent_settled", aborted: false }); }
   emitEvent(event: PiRpcRecord): void { this.events.push(event); this.write(event); }
@@ -217,6 +233,22 @@ test("Pi reports missing and null context usage as unknown after compaction", as
   }
 });
 
+test("Pi only uses valid positive native context counts and never lifetime totals", async () => {
+  const { child, runner } = setup();
+  try {
+    await runner.start();
+    assert.deepEqual(await runner.getContextUsage(), { tokens: 40, contextWindow: 1000, percent: 4 });
+    for (const tokens of [null, undefined, 0, -1, 0.5, "40", Number.MAX_SAFE_INTEGER + 1]) {
+      child.contextUsage = { tokens, contextWindow: 1000, percent: 4 };
+      assert.deepEqual(await runner.getContextUsage(), { tokens: null, contextWindow: 1000, percent: null });
+    }
+    child.contextUsage = { tokens: 40, contextWindow: 0, percent: 4 };
+    assert.equal(await runner.getContextUsage(), null);
+    child.failMethod = "get_session_stats";
+    await assert.rejects(runner.getContextUsage(), /provider setup rejected/);
+  } finally { await runner.dispose(); }
+});
+
 test("Pi compact requires a successful native compaction_end event and preserves RPC errors", async () => {
   const { child, runner } = setup();
   try {
@@ -276,6 +308,60 @@ test("Pi does not treat a retryable provider failure as final turn failure", asy
     child.emitEvent({ type: "agent_end", willRetry: false, messages: [] });
     child.emitEvent({ type: "agent_settled", aborted: false });
     assert.equal((await prompt).disposition, "started");
+  } finally { await runner.dispose(); }
+});
+
+test("Pi pause waits for prompt admission before aborting the native run", async () => {
+  const { child, runner } = setup((candidate) => { candidate.holdPromptAdmission = true; });
+  try {
+    await runner.start();
+    const prompt = runner.prompt("continue only after native admission");
+    const stopped = runner.abort();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(child.requests.some((request) => request.type === "abort"), false);
+    child.releasePromptAdmission();
+    await Promise.all([prompt, stopped]);
+    assert.deepEqual(child.requests.filter((request) => ["prompt", "abort"].includes(request.type)).map(({ type }) => type),
+      ["prompt", "abort"]);
+    await runner.waitForStop();
+  } finally { await runner.dispose(); }
+});
+
+test("Pi prompt admission timeout retires the native process and marks the runner failed", async () => {
+  const child = new FakePi();
+  child.holdPromptAdmission = true;
+  const runner = new PiInteractiveRunner({ command: "pi", args: [], cwd: "/workspace", spawnImpl: () => child,
+    promptTimeoutMs: 15, requestTimeoutMs: 1000, shutdownTimeoutMs: 5 });
+  try {
+    await runner.start();
+    await assert.rejects(runner.prompt("never replay automatically"), (error: Error & { code?: string }) => {
+      assert.equal(error.name, "PiPromptAdmissionTimeoutError");
+      assert.equal(error.message, "Pi RPC prompt timed out.");
+      return true;
+    });
+    await runner.waitForStop();
+    assert.equal(runner.status.kind, "failed");
+    assert.deepEqual(child.signals, ["SIGTERM"]);
+    assert.equal(child.requests.some((request) => request.type === "abort"), false);
+  } finally { await runner.dispose(); }
+});
+
+test("Pi terminates its process when native abort cannot be confirmed", async () => {
+  const child = new FakePi();
+  child.holdAbort = true;
+  const runner = new PiInteractiveRunner({ command: "pi", args: [], cwd: "/workspace", spawnImpl: () => child,
+    promptTimeoutMs: 1000, stopTimeoutMs: 15, shutdownTimeoutMs: 5 });
+  try {
+    await runner.start();
+    child.holdPrompt = true;
+    child.autoSettle = false;
+    const prompt = runner.prompt("long turn");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const stopped = runner.abort();
+    await Promise.all([assert.rejects(prompt, /Pi native stop timed out/), stopped]);
+    await runner.waitForStop();
+    assert.equal(runner.status.kind, "failed");
+    assert.deepEqual(child.signals, ["SIGTERM"]);
   } finally { await runner.dispose(); }
 });
 

@@ -58,7 +58,6 @@ export type GrokVisualModelPatch = {
 
 export type GrokVisualPatch = {
   defaultModel?: string;
-  defaultReasoningEffort?: string;
   model?: GrokVisualModelPatch;
 };
 
@@ -72,15 +71,6 @@ export const GROK_VISUAL_FIELDS: readonly GrokVisualFieldSpec[] = [
     section: "models",
     label: { zh: "默认模型", en: "Default model" },
     tooltip: { zh: "写入 [models].default。", en: "Writes [models].default." },
-  },
-  {
-    id: "models.default_reasoning_effort",
-    section: "models",
-    label: { zh: "默认思考档", en: "Default reasoning effort" },
-    tooltip: {
-      zh: "只允许 none、minimal、low、medium、high、xhigh、max。",
-      en: "Only none, minimal, low, medium, high, xhigh, or max.",
-    },
   },
   {
     id: "model.model",
@@ -203,13 +193,6 @@ export function applyGrokVisualPatch(
   if (patch.defaultModel !== undefined) {
     setOptionalString(ensureTable(next, "models"), "default", patch.defaultModel);
   }
-  if (patch.defaultReasoningEffort !== undefined) {
-    const error = validateChoice(patch.defaultReasoningEffort, GROK_REASONING_EFFORTS, "default_reasoning_effort");
-    if (error) {
-      return { ok: false, error };
-    }
-    setOptionalString(ensureTable(next, "models"), "default_reasoning_effort", patch.defaultReasoningEffort);
-  }
   if (patch.model) {
     const modelError = applyModelPatch(next, patch.model);
     if (modelError) {
@@ -286,7 +269,6 @@ export function mergeGrokKedayaProfile(existingContent: string): GrokTextCommit 
   const existingModel = readGrokVisualModel(base.document, GROK_KEDAYA_PROFILE.modelId);
   const patched = applyGrokVisualPatch(base.document, {
     defaultModel: GROK_KEDAYA_PROFILE.modelId,
-    defaultReasoningEffort: GROK_KEDAYA_PROFILE.reasoningEffort,
     model: {
       id: GROK_KEDAYA_PROFILE.modelId,
       model: GROK_KEDAYA_PROFILE.modelId,
@@ -300,11 +282,13 @@ export function mergeGrokKedayaProfile(existingContent: string): GrokTextCommit 
   if (!patched.ok) {
     return { ok: false, reason: "invalid", content: existingContent, error: patched.error };
   }
-  const serialized = serializeGrokDocument(patched.document);
+  const profileDocument = patched.document;
+  setOptionalString(ensureTable(profileDocument, "models"), "default_reasoning_effort", GROK_KEDAYA_PROFILE.reasoningEffort);
+  const serialized = serializeGrokDocument(profileDocument);
   if (!serialized.ok) {
     return { ok: false, reason: "invalid", content: existingContent, error: serialized.error };
   }
-  return { ok: true, reason: "updated", content: serialized.content, document: patched.document };
+  return { ok: true, reason: "updated", content: serialized.content, document: profileDocument };
 }
 
 export async function applyGrokKedayaProfile(options: {
@@ -478,13 +462,6 @@ function ensureTable(document: GrokTomlTable, key: string): GrokTomlTable {
   const created: GrokTomlTable = {};
   document[key] = created;
   return created;
-}
-
-function validateChoice(value: string, allowed: readonly string[], label: string): string | null {
-  if (!value.trim()) {
-    return null;
-  }
-  return allowed.includes(value.trim()) ? null : `${label} 无效。`;
 }
 
 function isAllowed(value: GrokTomlValue, allowed: readonly string[]): boolean {

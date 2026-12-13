@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createPiInteractiveTurnStrategy } from "../../extensionHost/interactiveTurnPi";
 import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
 
-test("Pi turn sends streamed output, reports unknown usage, and routes queued appends through follow_up", async () => {
+test("Pi turn refreshes native usage before settling, ignores stale stats, and routes queued appends through follow_up", async () => {
   const events: Record<string, unknown>[] = [];
   const debugEvents: string[] = [];
   const appended: string[] = [];
@@ -19,6 +19,7 @@ test("Pi turn sends streamed output, reports unknown usage, and routes queued ap
   let active = true;
   let sessionId = "local-session";
   let statsRequests = 0;
+  let finishCompactionStats!: (value: { tokens: null; contextWindow: number; percent: null }) => void;
   const launch = [] as string[];
   const selectedModel = { provider: "gateway", id: "team/model" };
   let appliedModel: typeof selectedModel | undefined;
@@ -34,7 +35,15 @@ test("Pi turn sends streamed output, reports unknown usage, and routes queued ap
     setThinkingLevel: async (level: string) => { thinkingLevel = level; launch.push(level); },
     setAutoCompaction: async (enabled: boolean) => { assert.equal(enabled, true); },
     getSessionStats: async () => ({ contextUsage: null }),
-    getContextUsage: async () => { statsRequests += 1; return null; },
+    getContextUsage: async () => {
+      statsRequests += 1;
+      if (statsRequests === 1) return null;
+      if (statsRequests === 2) {
+        return new Promise<{ tokens: null; contextWindow: number; percent: null }>((resolve) => { finishCompactionStats = resolve; });
+      }
+      if (statsRequests === 4) throw new Error("stats unavailable");
+      return { tokens: 1200, contextWindow: 32000, percent: 3.75 };
+    },
     onEvent: (listener: (event: Record<string, unknown>) => void) => { eventListener = listener; return () => { eventListener = undefined; }; },
     prompt: async () => new Promise<void>((resolve) => { resolvePrompt = resolve; launch.push("prompt"); }),
     followUp: async (prompt: string) => { appended.push(`follow_up:${prompt}`); return "queued"; },
@@ -43,6 +52,7 @@ test("Pi turn sends streamed output, reports unknown usage, and routes queued ap
   };
   const manager = {
     getOrCreatePiRunner: (options: Record<string, unknown>) => { runnerOptions.push(options); return runner; },
+    waitForPendingDisposal: async () => undefined,
     hasPiRunner: (_id: string | null, candidate: unknown) => candidate === runner,
     detachRunner: () => undefined,
     setRunner: (_cli: string, id: string) => { sessionId = id; },
@@ -117,11 +127,21 @@ test("Pi turn sends streamed output, reports unknown usage, and routes queued ap
     result: { tokensBefore: 1000, estimatedTokensAfter: 200, summary: "duplicated context" } });
   eventListener?.({ type: "message_end", message: { role: "assistant", stopReason: "stop",
     content: [{ type: "thinking", thinking: "Reasoning detail" }, { type: "text", text: "hello back" }] } });
+  const contextSnapshots = () => events.filter((event) => event.type === "contextTokenUsage");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200]);
+  assert.deepEqual(contextSnapshots().at(-1), {
+    type: "contextTokenUsage", tabId: "tab-1", tokensInContextWindow: 1200,
+    modelContextWindow: 32000, contextWindowSource: "pi-native",
+  });
+  finishCompactionStats({ tokens: null, contextWindow: 32000, percent: null });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(contextSnapshots().length, 2, "迟到的压缩快照不覆盖最新用量");
   eventListener?.({ type: "agent_end" });
   eventListener?.({ type: "agent_settled" });
   resolvePrompt();
   await pending;
-  assert.ok(events.some((event) => event.type === "contextTokenUsage" && event.tokensInContextWindow === null));
+  assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200, null]);
   assert.deepEqual(appended, ["follow_up:extra", "steer:live steer", "assistant:Reasoning det", "assistant:Reasoning detail", "assistant:hello back"]);
   assert.equal(port.observedPiFinalAnswer, true);
   assert.deepEqual(assistantChunks.at(-1), {
@@ -151,6 +171,44 @@ test("Pi turn sends streamed output, reports unknown usage, and routes queued ap
   active = false;
 });
 
+test("Pi turn does not start a replacement runner when the previous process release is unconfirmed", async () => {
+  let waits = 0;
+  let getOrCreateCalls = 0;
+  let started = false;
+  let prompted = false;
+  const runner = {
+    start: async () => { started = true; return { sessionId: "native" }; },
+    prompt: async () => { prompted = true; },
+  };
+  const manager = {
+    waitForPendingDisposal: async () => {
+      waits += 1;
+      if (waits === 2) throw new Error("previous Pi process release unconfirmed");
+    },
+    getOrCreatePiRunner: () => { getOrCreateCalls += 1; return runner; },
+  };
+  const port = {
+    piProfile: { globalRulesFingerprint: "rules" },
+    uiSessionId: "same-session",
+    piSession: null,
+    args: [],
+    runId: "run-1",
+    commandForRunner: "pi",
+    cwd: "/workspace",
+    thinkingMode: "medium",
+    interactiveMode: "coding",
+    selectedModel: null,
+    piEnvOverrides: null,
+    interactiveRunnerManager: manager,
+  } as unknown as InteractiveTurnAttemptPort;
+
+  await assert.rejects(createPiInteractiveTurnStrategy().runAttempt(port), /release unconfirmed/);
+  assert.equal(waits, 2, "recheck the disposal barrier after replacing an unhealthy runner");
+  assert.equal(getOrCreateCalls, 1);
+  assert.equal(started, false, "do not open the resumed native session while its predecessor may still run");
+  assert.equal(prompted, false, "never send the prompt without confirmed predecessor exit");
+});
+
 test("Pi turn hides fabricated model and thinking options when no model is authenticated", async () => {
   let eventListener: ((event: Record<string, unknown>) => void) | undefined;
   const messages: Record<string, unknown>[] = [];
@@ -166,7 +224,8 @@ test("Pi turn hides fabricated model and thinking options when no model is authe
     onEvent: (listener: (event: Record<string, unknown>) => void) => { eventListener = listener; return () => undefined; },
     prompt: async () => new Promise<void>((resolve) => { finish = resolve; }), abort: async () => undefined,
   };
-  const manager = { getOrCreatePiRunner: () => runner, hasPiRunner: () => true, detachRunner: () => undefined, setRunner: () => undefined };
+  const manager = { getOrCreatePiRunner: () => runner, waitForPendingDisposal: async () => undefined,
+    hasPiRunner: () => true, detachRunner: () => undefined, setRunner: () => undefined };
   const entry = { runId: "r", sessionId, configId: null };
   const port = {
     cli: "pi", tabId: "t", runId: "r", attemptPrompt: "hello", command: "pi", commandForRunner: "pi", args: [], grokAgentArgs: [],

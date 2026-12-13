@@ -7,6 +7,11 @@ export { parsePiNativeDocument, type PiNativeDocument, type PiJsonObject } from 
 
 export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+export type PiThinkingPreference = PiThinkingLevel | "ultra";
+
+export function isPiThinkingPreference(value: unknown): value is PiThinkingPreference {
+  return value === "ultra" || isPiThinkingLevel(value);
+}
 
 export function isPiThinkingLevel(value: unknown): value is PiThinkingLevel {
   return typeof value === "string" && PI_THINKING_LEVELS.some((level) => level === value);
@@ -36,6 +41,8 @@ function getPiProfileThinkingLevels(model: PiProfileModel): PiThinkingLevel[] {
   });
 }
 
+export function toPiNativeThinkingLevel(level: PiThinkingPreference): PiThinkingLevel;
+export function toPiNativeThinkingLevel(level: string): string;
 export function toPiNativeThinkingLevel(level: string): string {
   return level === "ultra" ? "max" : level;
 }
@@ -55,18 +62,24 @@ function getPiProfileDefaultModel(profile: PiProfileConfig, models: ReturnType<t
     ?? models[0];
 }
 
-export function resolvePiProfileOptions(profile: PiProfileConfig, selection: { model?: string; thinking?: PiThinkingLevel }) {
+export function resolvePiProfileOptions(
+  profile: PiProfileConfig,
+  selection: { model?: string; thinking?: PiThinkingPreference },
+  getRememberedThinking?: (model: string) => PiThinkingPreference | undefined,
+): { models: Array<{ value: string; provider: string; id: string; label: string }>; currentModel: string | null; thinkingLevels: PiThinkingLevel[]; currentThinking: PiThinkingPreference | string } {
   const models = getPiProfileModels(profile);
   const selected = models.find((model) => model.value === selection.model) ?? getPiProfileDefaultModel(profile, models);
   const settings = profile.settings;
   const thinkingLevels = selected ? getPiProfileThinkingLevels(selected) : [];
   const perModelThinking = selected && (settings?.modelThinkingLevels as PiJsonObject | undefined)?.[selected.value];
-  const requestedThinking = selection.thinking ?? profile.thinking ?? perModelThinking ?? settings?.defaultThinkingLevel ?? "medium";
+  const preferred = selection.thinking ?? (selected && getRememberedThinking?.(selected.value));
+  const requestedThinking = preferred && thinkingLevels.includes(toPiNativeThinkingLevel(preferred))
+    ? preferred : profile.thinking ?? perModelThinking ?? settings?.defaultThinkingLevel ?? "medium";
   return {
     models: models.map(({ value, provider, id, name }) => ({ value, provider, id, label: name || id })),
     currentModel: selected?.value ?? null,
     thinkingLevels,
-    currentThinking: isPiThinkingLevel(requestedThinking) && thinkingLevels.includes(requestedThinking)
+    currentThinking: isPiThinkingPreference(requestedThinking) && thinkingLevels.includes(toPiNativeThinkingLevel(requestedThinking))
       ? requestedThinking : thinkingLevels[0] ?? "",
   };
 }
@@ -91,6 +104,7 @@ export type PiLoopModels = ReturnType<typeof projectPiLoopModels>;
 export type ResolvedPiProfile = {
   agentDir: string;
   sessionDir: string;
+  globalRulesFingerprint?: string;
   model?: string;
   thinking?: PiThinkingLevel;
 };

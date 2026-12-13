@@ -291,7 +291,7 @@
       "id": "plugin.cli_session",
       "name": "CLI 会话状态",
       "kind": "aggregate",
-      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。Pi runner 启动参数可包含 --session <path>，Pi CLI 管理原生 session file 与 sessionId；普通聊天面板已接入 profile launch/turn、session 恢复、模型/thinking、steer/follow_up、上下文统计和手动 compact。Pi 使用 canonical CLI 1.10.0，原生 session file 与 session ID 由 Pi 管理；流式正文仅在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段，agent_end 是阶段事件。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。abort() 的 RPC response 本身不表示 prompt 已结束；compact 的 RPC response 与 compaction_end 事件分属命令响应和压缩结束。Pi stats 的 contextUsage 缺失或 null 按未知处理，Pi 不属于插件自动压缩候选。正常 Extension Development Host 联调仍待 PI-08。",
+      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。Pi runner 启动参数可包含 --session <path>，Pi CLI 管理原生 session file 与 sessionId；普通聊天面板已接入 profile launch/turn、session 恢复、模型/thinking、steer/follow_up、上下文统计和手动 compact。Pi 使用 canonical CLI 1.10.0，原生 session file 与 session ID 由 Pi 管理；流式正文仅在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段，agent_end 是阶段事件。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。abort() 的 RPC response 本身不表示 prompt 已结束；Pi「暂停并发送」先等 prompt 准入再 abort，避免准备中的提示词在停止请求后迟到启动；已启动时等待 agent_settled 并以 get_state 确认原生空闲。准入超时、Pi 报忙或停止/空闲无法确认时淘汰旧 runner，不自动重放原输入；后续同会话调用等待旧进程实际退出后复用原生 session file，无法证明退出时保留草稿并拒绝发送。compact 的 RPC response 与 compaction_end 事件分属命令响应和压缩结束。Pi stats 的 contextUsage 缺失或 null 按未知处理，Pi 不属于插件自动压缩候选。正常 Extension Development Host 联调仍待 PI-08。",
       "status": "active",
       "aliases": [
         "session",
@@ -339,6 +339,14 @@
         },
         {
           "path": "src/interactive/piRunner.ts"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "pausePromptForTab"
+        },
+        {
+          "path": "src/promptRetry.ts",
+          "anchor": "isHiddenRetryEligibleErrorInfo"
         },
         {
           "path": "src/interactive/piRpcClient.ts"
@@ -390,7 +398,7 @@
       "id": "plugin.config_profile",
       "name": "CLI 配置档案",
       "kind": "configuration",
-      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode、Pi；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化复用 Codex 配置行、问号 tooltip 和主题语义色，只映射 models.default、models.default_reasoning_effort 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens，并保留未展示字段。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。Pi 配置中心只编辑模型与设置，旧档案的 MCP 文档随档案保留，项目 trust 由 Pi 管理。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi 八个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。Pi 使用相应 Agent 的 skills/，选中档案用于查看或删除，安装目标用当前激活档案。Pi 原生源码、可视化和宿主共用原生文档校验，非法源码保留上一份有效草稿，编辑保留未展示字段。Pi 可视化复用 Grok 的公共字段、模式页签、左侧模型列表与右侧详情布局和新增模型弹窗。Agent 目录、provider 共享 API Key 和公共 Base URL 位于公共参数区，下面为模型列表与详情；不显示 provider ID、独立 provider 配置区、默认模型、默认 thinking 或模型名称字段。左侧只显示模型 ID，provider ID、模型名称和既有默认值仍按原生 JSON 保留，新增 provider ID 由配置流程写入。当前 provider 的 API Key 和 Base URL 供多个模型共享；API 类型位于模型详情，允许各模型单独设置并按 Pi 原生规则继承 provider 默认值；模型仅可选覆盖 baseUrl，优先于公共 Base URL，留空时继承。模型不单独配置 API Key，认证使用 provider 共享凭据或 Pi 原生凭据。openai-codex-responses 要求含 chatgpt_account_id 的 ChatGPT/Codex OAuth JWT，普通 API Key 应选 openai-responses，模型详情在共享 API Key 存在时显示兼容说明。旧档案含多个 provider 时，公共参数编辑目标随所选模型切换。可视化同时编辑 models.json 和 settings.json，源码模式可逐文件修改，两种模式共用档案草稿。新增模型仍归属原生 provider；新增 provider 时在新增流程配置 Pi 原生连接信息。新增配置复用共享的模型解析快捷弹窗，创建包含 Pi provider、API、凭据和模型的原生档案，provider ID 由配置流程写入。Pi 卡片的执行按钮复制 pi 启动命令。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 自动补思考声明，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。全局 Skills 卡片、原生 ZIP 选择器、市场和复制目标均由服务平台集合派生。切换档案关闭旧弹层并阻止旧响应回写，安装完成只刷新当前匹配的 CLI。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0。v2 档案保存原生 settings、models、MCP 文档和可选 Agent 目录，兼容 v1 的 model 和 thinking 覆盖。Agent 缺省为 ~/.pi/agent。旧 sessionDir 忽略，宿主固定使用 ~/.pi/session 分区。thinking 可配置 off、minimal、low、medium、high、xhigh、max，运行时再按 Pi 当前模型实际广告值约束。Pi 对话下拉复用 Codex 的 low、medium、high、xhigh、max、ultra 六档，隐藏 off/minimal 并禁用原生不支持的档位；普通对话和 Loop 将 ultra 映射为原生 max，普通对话在回执确认后保留 ultra 显示。Pi 登录认证由原生 Agent 管理。PI-10 的两个隔离 RPC 真实调用已成功，Extension Development Host 联调仍待 PI-08。",
+      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode、Pi；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化只映射 models.default 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens；原生 models.default_reasoning_effort 不提供编辑入口，已有值随其它字段保存保留。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。Pi 配置中心只编辑模型与设置，旧档案的 MCP 文档随档案保留，项目 trust 由 Pi 管理。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi 八个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。Pi 使用相应 Agent 的 skills/，选中档案用于查看或删除，安装目标用当前激活档案。Agent 全局规则遵循 Pi 上下文优先级，保存在当前生效档案 Agent 目录首个存在的规则文件（`AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD`）；原生覆盖档案按上下文文件内容生成修订快照，源 Agent 的有效规则内容参与 runner 复用指纹，变化后同会话下一回合等待旧 runner 释放并重新启动，运行中回合不热更新。Pi 原生源码、可视化和宿主共用原生文档校验，非法源码保留上一份有效草稿，编辑保留未展示字段。Pi 可视化复用 Grok 的公共字段、模式页签、左侧模型列表与右侧详情布局和新增模型弹窗。配置中心不再提供 reasoning 开关或 thinkingLevelMap 档位编辑；保存保留已有原生映射，新模型默认启用 reasoning 但不复制 provider-specific 映射。Agent 目录、provider 共享 API Key 和公共 Base URL 位于公共参数区，下面为模型列表与详情；不显示 provider ID、独立 provider 配置区、默认模型、默认 thinking 或模型名称字段。左侧只显示模型 ID，provider ID、模型名称和既有默认值仍按原生 JSON 保留，新增 provider ID 由配置流程写入。当前 provider 的 API Key 和 Base URL 供多个模型共享；API 类型位于模型详情，允许各模型单独设置并按 Pi 原生规则继承 provider 默认值；模型仅可选覆盖 baseUrl，优先于公共 Base URL，留空时继承。模型不单独配置 API Key，认证使用 provider 共享凭据或 Pi 原生凭据。Pi 模型 API 下拉候选排除 openai-codex-responses，原生 JSON 保留旧档案中的值。旧配置使用该 API 且设有共享 API Key 时，模型详情提示其需要含 chatgpt_account_id 的 ChatGPT/Codex OAuth JWT，普通 API Key 应选 openai-responses。旧档案含多个 provider 时，公共参数编辑目标随所选模型切换。可视化同时编辑 models.json 和 settings.json，源码模式可逐文件修改，两种模式共用档案草稿。新增模型仍归属原生 provider；新增 provider 时在新增流程配置 Pi 原生连接信息。新增配置复用共享的模型解析快捷弹窗，创建包含 Pi provider、API、凭据和模型的原生档案，provider ID 由配置流程写入。Pi 卡片的执行按钮复制 pi 启动命令。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 仅为各模型补充缺失的 capabilities 与 support_efforts 字段；显式值（含空数组）原样保留，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。全局 Skills 卡片、原生 ZIP 选择器、市场和复制目标均由服务平台集合派生。切换档案关闭旧弹层并阻止旧响应回写，安装完成只刷新当前匹配的 CLI。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0。v2 档案保存原生 settings、models、MCP 文档和可选 Agent 目录，兼容 v1 的 model 和 thinking 覆盖。Agent 缺省为 ~/.pi/agent。旧 sessionDir 忽略，宿主固定使用 ~/.pi/session 分区。thinking 可配置 off、minimal、low、medium、high、xhigh、max，运行时再按 Pi 当前模型实际广告值约束。Pi 对话下拉复用 Codex 的 low、medium、high、xhigh、max、ultra 六档，隐藏 off/minimal 并禁用原生不支持的档位；普通对话和 Loop 将 ultra 映射为原生 max，普通对话在回执确认后保留 ultra 显示。Pi 登录认证由原生 Agent 管理。PI-10 的两个隔离 RPC 真实调用已成功，Extension Development Host 联调仍待 PI-08。",
       "status": "active",
       "aliases": [
         "配置中心",
@@ -2626,7 +2634,7 @@
     {
       "id": "plugin.rule.kimi_thinking_capability_gated",
       "name": "Kimi 思考力度只按 ACP 广告值下发",
-      "description": "Kimi Code 的 thinking 是 ACP configOption，广告集合由 config.toml 的模型表决定：没有 capabilities（或空数组）时不广告 thinking；capabilities = [\"thinking\"] 且无 support_efforts 时广告 off/on/high；显式 support_efforts 时是该数组的子集；always_thinking 时不广告 off；只走 KIMI_MODEL_* 环境变量通道时只有 off/on。createKimiCodeDefaultConfigText 与配置页 createKimiCodeVisualExampleText 生成 capabilities = [\"thinking\"] 和完整五档 support_efforts；所有保存经 commitKimiCodeText 给每个模型补缺失的 thinking 能力和五档列表，不覆盖已有能力或显式档位限制。高级字段不进入可视化表单，validateKimiCodeDocument 拒绝未知能力。插件只下发当前 ACP 广告过的值，ultra 不改写为 max，off 不改写为 medium，广告里没有就报错并保留服务端确认值，不伪造档位。Webview 通过 windowMessageDispatch.ts 消费 kimiThinkingOptions/kimiModeUpdate，按 tabId 隔离、过滤非法值、只从广告集合选当前值，只有 off/on 时禁用下拉，切换标签页或 CLI 清空广告集合。",
+      "description": "Kimi Code 的 thinking 是 ACP configOption，广告集合由 config.toml 的模型表决定：没有 capabilities（或空数组）时不广告 thinking；capabilities = [\"thinking\"] 且无 support_efforts 时广告 off/on/high；显式 support_efforts 时是该数组的子集；always_thinking 时不广告 off；只走 KIMI_MODEL_* 环境变量通道时只有 off/on。createKimiCodeDefaultConfigText 与配置页 createKimiCodeVisualExampleText 生成 capabilities = [\"thinking\"] 和完整五档 support_efforts；所有保存经 commitKimiCodeText 仅在模型表缺少 capabilities 或 support_efforts 字段时补充默认值；显式能力与档位值（包括空数组）保留不变。高级字段不进入可视化表单，validateKimiCodeDocument 拒绝未知能力。插件只下发当前 ACP 广告过的值，ultra 不改写为 max，off 不改写为 medium，广告里没有就报错并保留服务端确认值，不伪造档位。Webview 通过 windowMessageDispatch.ts 消费 kimiThinkingOptions/kimiModeUpdate，按 tabId 隔离、过滤非法值、只从广告集合选当前值，只有 off/on 时禁用下拉，切换标签页或 CLI 清空广告集合。",
       "status": "active",
       "aliases": [
         "Kimi thinking",
@@ -2776,7 +2784,7 @@
     {
       "id": "plugin.rule.zcode_protocol",
       "name": "ZCode 走独立协议，不伪装成 ACP",
-      "description": "ZCode 0.17.0 的交互入口是 zcode app-server --stdio。消息是 {id, method, params}，拒绝 jsonrpc 字段。免审批使用 --mode yolo，不套用其它 CLI 的危险绕过参数。session/create 与 session/resume 恢复 sess_ 会话。只有订阅、模式和模型设置全部完成才允许复用，初始化失败不可作为健康会话；健康 runner 的 start 幂等返回现有会话、当前设置与最新用量，连续任务不重复启动、创建或订阅；已退出、失败或释放的 runner 拒绝重启。发送前挂接回合监听，同时等待发送确认与终态，避免提前到达的正文、完成或失败事件丢失，发送失败清理监听。兼容旧 session/event 的 part.delta，当前正文、思考和工具输入通过 model.streaming，工具生命周期通过 tool.updated。工具输入按 toolCallId 聚合，scheduled、started 和 result 更新同一条复用 Codex trace renderer 的工具气泡。交互宿主必须接入 ZCode 模型解析器，推理模型选择提供 model.options.reasoningLevel；默认配置通过 defaultModelSelection.options.reasoningLevel 选择档位，显式选择优先于兼容的旧能力列表顺序，其他模型不继承。创建会话先用配置档位；每回合含复用与恢复都重新应用模型及档位，快照 advertised 的用户 UI 选择优先于配置默认值，原生设置回包确认实际档位与能力，切换模型不继承旧能力；面板按 Tab 消费 zcodeThinkingOptions，保留合法选择，切换 Tab、模型、档案或 CLI 清除旧广告；不支持的 medium 不下发，max 不通用降级，ultra 不改写成 max。旧版两种 GLM 模型引用缺少档位时兼容 max；非推理模型无需思考参数。原生回合失败提取嵌套错误并脱敏展示。session/compact 是原生压缩，返回 accepted 或 already_running。上下文用量读取 projection.contextUsed 与 contextWindow，来源标记为 zcode-projection。一键安装与配置页复制命令统一为 npm install -g zcode-app-cli@latest；配置页只复制不执行。已有桌面应用附带的 zcode 命令仍可使用。GLM 供应商范例使用 openai-responses，已有配置协议不自动改写；范例模型为 glm-5.3-flash，默认档位 high，实际模型 ID 以服务提供的名称为准；保留 group 与两个必需空模型规则数组，不要求填写上下文、能力覆写、显示名或排序；示例凭据只写 your_apikey。配置页首次打开、切换档案和导入均为 JSON，可视化保留未展示字段。应用配置替换所涉供应商的模型规则快照，不修改其他供应商。",
+      "description": "ZCode 0.17.0 的交互入口是 zcode app-server --stdio。消息是 {id, method, params}，拒绝 jsonrpc 字段。免审批使用 --mode yolo，不套用其它 CLI 的危险绕过参数。session/create 与 session/resume 恢复 sess_ 会话。只有订阅、模式和模型设置全部完成才允许复用，初始化失败不可作为健康会话；健康 runner 的 start 幂等返回现有会话、当前设置与最新用量，连续任务不重复启动、创建或订阅；已退出、失败或释放的 runner 拒绝重启。发送前挂接回合监听，同时等待发送确认与终态，避免提前到达的正文、完成或失败事件丢失，发送失败清理监听。兼容旧 session/event 的 part.delta，当前正文、思考和工具输入通过 model.streaming，工具生命周期通过 tool.updated。工具输入按 toolCallId 聚合，scheduled、started 和 result 更新同一条复用 Codex trace renderer 的工具气泡。交互宿主必须接入 ZCode 模型解析器，推理模型选择提供 model.options.reasoningLevel；默认配置通过 defaultModelSelection.options.reasoningLevel 选择档位，显式选择优先于兼容的旧能力列表顺序，其他模型不继承。创建会话先用配置档位；每回合含复用与恢复都重新应用模型及档位，快照 advertised 的用户 UI 选择优先于配置默认值，原生设置回包确认实际档位与能力，切换模型不继承旧能力；面板按 Tab 消费 zcodeThinkingOptions，保留合法选择，切换 Tab、模型、档案或 CLI 清除旧广告；不支持的 medium 不下发，max 不通用降级，ultra 不改写成 max。旧版两种 GLM 模型引用缺少档位时兼容 max；非推理模型无需思考参数。原生回合失败提取嵌套错误并脱敏展示。session/compact 是原生压缩，返回 accepted 或 already_running。上下文用量读取 projection.contextUsed 与 contextWindow，来源标记为 zcode-projection。一键安装与配置页复制命令统一为 npm install -g zcode-app-cli@latest；配置页只复制不执行。已有桌面应用附带的 zcode 命令仍可使用。GLM 供应商范例使用 openai-responses，已有配置协议不自动改写；范例模型为 glm-5.3-flash，默认档位 high，实际模型 ID 以服务提供的名称为准；保留 group 与两个必需空模型规则数组，不要求填写上下文、能力覆写、显示名或排序；示例凭据只写 your_apikey。配置页首次打开、切换档案和导入均为 JSON，可视化不编辑默认思考力度、模型 reasoning 能力或档位映射，已有原生 reasoningLevel 仅保留在 JSON 且切换默认模型不沿用旧模型档位；未展示字段往返保存。应用配置替换所涉供应商的模型规则快照，不修改其他供应商。",
       "status": "active",
       "aliases": [
         "ZCode Protocol",
@@ -2820,8 +2828,8 @@
     },
     {
       "id": "plugin.rule.pi_task_replay",
-      "name": "Pi 任务回放保留完整回复和关键执行事件",
-      "description": "Pi 宿主为当前 Tab 发送筛选后的回放事件并供调试日志复用。保留完成的回复、工具调用参数与结果、重试、压缩状态和终态，过滤流式分片及整轮快照。实时面板从非空 thinking_delta / thinking_end 创建思考气泡，并从完整 toolcall_end 参数创建工具指令 trace，执行结束后按 toolCallId 更新同一 trace；过滤工具参数片段和工具输出正文，空 thinking 不产生占位气泡。即时正文、追加与结算仍接收原生事件。",
+      "name": "Pi 任务回放保留关键事件并限制大型结果",
+      "description": "Pi 宿主为当前 Tab 发送筛选后的回放事件并供调试日志复用。保留完成的回复、工具调用参数与结果、重试、压缩状态和终态，过滤流式分片及整轮快照。单个参数/结果投影最多约 6 KiB，优先保留小型状态与结构化元数据，大型输出正文脱敏、截短并标记省略；不改写 Pi 原生会话、工具执行结果或实时聊天。实时面板从非空 thinking_delta / thinking_end 创建思考气泡，并从完整 toolcall_end 参数创建工具指令 trace，执行结束后按 toolCallId 更新同一 trace；过滤工具参数片段和工具输出正文，空 thinking 不产生占位气泡。即时正文、追加与结算仍接收原生事件。",
       "status": "active",
       "aliases": [
         "Pi 回放",
@@ -3803,7 +3811,7 @@
     {
       "id": "plugin.rule.context_usage_panel_contract",
       "name": "上下文面板来源与既有压缩入口契约",
-      "description": "contextTokenUsage 保留 type、tabId、tokensInContextWindow:number、modelContextWindow:number|null 与可选 contextWindowSource。面板按 Tab 与会话隔离，Claude/OpenCode/Kimi/ZCode 缺测量不造初始化占位，不补未知容量；窗口来源进入中文 title 和 aria。沿用布局、主题及 runCommonCommand/compactContext，OpenCode 和具备交互能力的 Kimi 开放既有压缩入口，DSH 隐藏；运行中禁重复触发、允许中止并在结束恢复。Kimi 后台身份隔离及中文反馈已通过修复后复验；真实 Extension Development Host 点击仍未验证。OpenCode 无可信压缩后新测量时等待下一主回合，即时刷新未实现，后续增强以取得可靠新测量为条件；证据边界见归档计划。",
+      "description": "contextTokenUsage 保留 type、tabId、tokensInContextWindow:number、modelContextWindow:number|null 与可选 contextWindowSource。面板按 Tab 与会话隔离，Claude/OpenCode/Kimi/ZCode 缺测量不造初始化占位，不补未知容量；Pi 只显示原生统计中的有效正用量，零值、缺失、无效窗口及压缩后未知均隐藏标签和读屏文字，不显示「0k」或「—」，低于 50 tokens 时显示精确数量以避免格式化舍入为 0k；运行中及时刷新并丢弃旧快照。窗口来源进入中文 title 和 aria。沿用布局、主题及 runCommonCommand/compactContext，OpenCode 和具备交互能力的 Kimi 开放既有压缩入口，DSH 隐藏；运行中禁重复触发、允许中止并在结束恢复。Kimi 后台身份隔离及中文反馈已通过修复后复验；真实 Extension Development Host 点击仍未验证。OpenCode 无可信压缩后新测量时等待下一主回合，即时刷新未实现，后续增强以取得可靠新测量为条件；证据边界见归档计划。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -8571,6 +8579,64 @@
           "anchor": "Codex 完成快照与经典 Loop 决策回执"
         }
       ]
-    }
-  ]
+    },
+    {
+      "id": "plugin.rule.cli_config_thinking_defaults_native_only",
+    "name": "CLI 配置中心思考默认值遵循原生能力",
+    "kind": "business_rule",
+    "description": "八个 CLI 的配置中心不提供手工思考开关、默认档位或支持档位编辑；其它字段的可视化修改必须保留源码中已有的原生思考值，原生校验不放宽。新增 OpenCode 模型默认 reasoning=true；Pi 新模型默认启用 reasoning，但不复制 provider-specific thinkingLevelMap，无原生映射时只投影 low/medium/high；ZCode 切换默认模型不继承旧模型 reasoningLevel；DSH 仅为已验证模型 ID 使用默认能力，不推测任意自定义端点能力；Kimi Code 只为缺失的 capabilities/support_efforts 字段补默认值，显式值包括空数组均保留。Claude、Codex 与 Grok 隐藏的原生值仍由源码契约校验并往返保留。普通对话与 Loop/Loop+ 的本轮档位选择继续保留，执行侧只允许实际原生能力支持的值。",
+    "status": "active",
+    "applies_to": [
+      "plugin.config_profile",
+      "plugin.chat_panel",
+      "plugin.loop_task"
+    ],
+    "source_refs": [
+      {
+        "path": "media/config/assets/config-app-ui.js",
+        "anchor": "piUiNewReasoningModel"
+      },
+      {
+        "path": "src/config/kimiCodeConfig.ts",
+        "anchor": "commitKimiCodeText"
+      },
+      {
+        "path": "src/config/piConfig.ts"
+      },
+      {
+        "path": "src/config/zcodeConfig.ts"
+      },
+      {
+        "path": "src/cli/dshProfileDocument.ts"
+      },
+      {
+        "path": "src/test/config/claudeConfigVisualEditor.test.ts"
+      },
+      {
+        "path": "src/test/config/codexConfigVisualEditor.test.ts"
+      },
+      {
+        "path": "src/test/config/openCodeConfigVisualEditor.test.ts"
+      },
+      {
+        "path": "src/test/config/grokConfigPage.test.ts"
+      },
+      {
+        "path": "src/test/config/kimiCodeConfig.test.ts"
+      },
+      {
+        "path": "src/test/config/piConfigPage.test.ts"
+      },
+      {
+        "path": "src/test/config/zcodeConfig.test.ts"
+      },
+      {
+        "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+      },
+      {
+        "path": ".ch/docs/exec-plans/completed/2026-12/2026-12-13-feature-cli-config-thinking-defaults.md"
+      }
+    ]
+  }
+]
 }

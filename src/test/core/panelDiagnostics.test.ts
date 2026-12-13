@@ -19,6 +19,11 @@ test("does not retry deterministic Grok Responses stream incompatibility", () =>
   assert.equal(isHiddenRetryEligibleErrorInfo({ message: "Internal error" }), true);
 });
 
+test("does not replay Pi prompts when native admission or busy state is uncertain", () => {
+  assert.equal(isHiddenRetryEligibleErrorInfo({ name: "PiPromptAdmissionTimeoutError", message: "Pi RPC prompt timed out." }), false);
+  assert.equal(isHiddenRetryEligibleErrorInfo({ name: "PiRunnerBusyError", message: "Agent is already processing." }), false);
+});
+
 test("rejects HTTP 402 and exhausted billing errors from hidden retry", () => {
   const terminalErrors = [
     { message: "unexpected status 402 Payment Required" },

@@ -530,6 +530,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         rulesSaveKimiCode: document.getElementById("rulesSaveKimiCode"),
         rulesSaveZcodeOption: document.getElementById("rulesSaveZcodeOption"),
         rulesSaveZcode: document.getElementById("rulesSaveZcode"),
+        rulesSavePiOption: document.getElementById("rulesSavePiOption"),
+        rulesSavePi: document.getElementById("rulesSavePi"),
         saveRules: document.getElementById("saveRules"),
         rulesHint: document.getElementById("rulesHint"),
         rulesPath: document.getElementById("rulesPath"),

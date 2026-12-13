@@ -129,6 +129,8 @@ function createRulesHelpers(cliNames = ["codex", "claude", "opencode", "grok"]) 
     rulesSaveKimiCodeOption: { style: { display: "" } },
     rulesSaveZcode: { checked: false },
     rulesSaveZcodeOption: { style: { display: "" } },
+    rulesSavePi: { checked: false },
+    rulesSavePiOption: { style: { display: "" } },
     scopeGlobal: { className: "", setAttribute() { return undefined; } },
     scopeProject: { className: "", setAttribute() { return undefined; } },
   };
@@ -165,6 +167,9 @@ test("global rules loader includes an independent grok file option", () => {
   assert.match(selectHtml, /aria-label="加载规则文件"/);
   assert.match(selectHtml, /<option value="grok">Grok<\/option>/);
   assert.match(html, /<label id="rulesSaveGrokOption"><input type="checkbox" id="rulesSaveGrok" \/> Grok<\/label>/);
+  assert.match(html, /<label id="rulesSavePiOption"><input type="checkbox" id="rulesSavePi" \/> Pi<\/label>/);
+  assert.match(VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP, /rulesSavePi: document\.getElementById\("rulesSavePi"\)/);
+  assert.match(VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP, /rulesSavePiOption: document\.getElementById\("rulesSavePiOption"\)/);
   assert.match(html, /<span id="rulesSaveCodexLabel">Codex<\/span>/);
   assert.match(html, /<span id="rulesSaveClaudeLabel">Claude<\/span>/);
   assert.match(html, /class="rules-checkboxes" role="group" aria-labelledby="rulesSaveLabel"/);
@@ -198,6 +203,15 @@ test("global rules loader includes an independent grok file option", () => {
   assert.equal(elements.rulesPath.textContent, "路径：/state/global/grok/AGENTS.md");
 });
 
+test("Pi is an independent global rule target and is excluded from project saves", () => {
+  const { elements, helpers } = createRulesHelpers(["codex", "pi"]);
+  elements.rulesSavePi.checked = true;
+  assert.deepEqual(helpers.collectRuleTargets(), ["pi"]);
+  helpers.updateRulesScope("project");
+  assert.equal(elements.rulesSavePiOption.style.display, "none");
+  assert.equal(elements.rulesSavePi.checked, false);
+  assert.deepEqual(helpers.collectRuleTargets(), []);
+});
 test("project scope keeps one shared AGENTS target and does not submit grok separately", () => {
   const { elements, helpers } = createRulesHelpers();
   elements.rulesSaveCodex.checked = true;

@@ -177,7 +177,7 @@ test("commitKimiCodeText keeps the previous text on invalid input and rejects em
   assert.match(updated.content, /effort = "max"/);
 });
 
-test("commitKimiCodeText fills missing thinking declarations without replacing explicit restrictions", () => {
+test("commitKimiCodeText fills missing thinking declarations without replacing explicit declarations", () => {
   const minimal = `[models.one]\nmodel = "one"\n\n[models.two]\nmodel = "two"\ncapabilities = ["tool_use"]\nsupport_efforts = ["high"]\n\n[models.three]\nmodel = "three"\ncapabilities = []\nsupport_efforts = []\n`;
   const committed = commitKimiCodeText("", minimal);
   assert.equal(committed.ok, true);
@@ -185,21 +185,23 @@ test("commitKimiCodeText fills missing thinking declarations without replacing e
   const models = committed.document.models as Record<string, Record<string, unknown>>;
   assert.deepEqual(models.one.capabilities, ["thinking"]);
   assert.deepEqual(models.one.support_efforts, [...KIMI_CODE_EFFORTS]);
-  assert.deepEqual(models.two.capabilities, ["thinking", "tool_use"]);
+  assert.deepEqual(models.two.capabilities, ["tool_use"]);
   assert.deepEqual(models.two.support_efforts, ["high"]);
-  assert.deepEqual(models.three.capabilities, ["thinking"]);
+  assert.deepEqual(models.three.capabilities, []);
   assert.deepEqual(models.three.support_efforts, [], "显式空数组是用户保留的限制，不自动放开");
   assert.match(committed.content, /capabilities = \[\s*"thinking"\s*\]/);
+  assert.match(committed.content, /capabilities = \[\s*\]/, "显式空能力列表保持不变");
 });
 
 test("visual patch rewrites only the targeted fields and keeps unknown keys", () => {
   const parsed = parseGrokToml(VALID_TOML);
   assert.equal(parsed.ok, true);
   if (!parsed.ok) return;
+  const originalModels = parsed.value.models as Record<string, Record<string, unknown>>;
+  originalModels["subcoco/kimi-k3.1-max"].default_effort = "xhigh";
   const patched = applyKimiCodeVisualPatch(parsed.value, {
     defaultModel: "subcoco/kimi-k3.1-max",
     defaultPermissionMode: "manual",
-    thinkingEffort: "medium",
     reservedContextSize: "32768",
     model: {
       alias: "subcoco/kimi-k3.1-max",
@@ -207,7 +209,6 @@ test("visual patch rewrites only the targeted fields and keeps unknown keys", ()
       model: "kimi-k3.1-max",
       displayName: "Kimi K3.1 Max",
       maxContextSize: "1048576",
-      defaultEffort: "xhigh",
     },
   });
   assert.equal(patched.ok, true);
@@ -215,7 +216,7 @@ test("visual patch rewrites only the targeted fields and keeps unknown keys", ()
   assert.equal(patched.document.default_model, "subcoco/kimi-k3.1-max");
   assert.equal(patched.document.default_permission_mode, "manual");
   const thinking = patched.document.thinking as Record<string, unknown>;
-  assert.equal(thinking.effort, "medium");
+  assert.equal(thinking.effort, "high", "可视化 patch 不改写原生思考档位");
   assert.equal(thinking.enabled, true);
   const loopControl = patched.document.loop_control as Record<string, unknown>;
   assert.equal(loopControl.reserved_context_size, 32768);
@@ -223,7 +224,7 @@ test("visual patch rewrites only the targeted fields and keeps unknown keys", ()
   const model = models["subcoco/kimi-k3.1-max"];
   assert.equal(model.display_name, "Kimi K3.1 Max");
   assert.equal(model.max_context_size, 1048576);
-  assert.equal(model.default_effort, "xhigh");
+  assert.equal(model.default_effort, "xhigh", "可视化 patch 保留已有模型默认档位");
   assert.equal(model.model, "kimi-k3.1-max", "别名与真实模型 ID 分开保存");
   // 其他模型的未展示字段保留
   assert.deepEqual(
@@ -252,9 +253,10 @@ test("visual patch adds a missing model table but validates every written value"
   assert.equal(badMode.ok, false);
   if (!badMode.ok) assert.match(badMode.error, /default_permission_mode 无效/);
 
-  const badEffort = applyKimiCodeVisualPatch(parsed.value, { thinkingEffort: "off" });
-  assert.equal(badEffort.ok, false);
-  if (!badEffort.ok) assert.match(badEffort.error, /thinking\.effort 无效/);
+  const invalidThinking = parseGrokToml(VALID_TOML.replace('[thinking]\nenabled = true\neffort = "high"', '[thinking]\nenabled = true\neffort = "off"'));
+  assert.equal(invalidThinking.ok, true);
+  if (!invalidThinking.ok) return;
+  assert.match(validateKimiCodeDocument(invalidThinking.value) ?? "", /thinking\.effort 无效/);
 
   const badReserved = applyKimiCodeVisualPatch(parsed.value, { reservedContextSize: "-5" });
   assert.equal(badReserved.ok, false);

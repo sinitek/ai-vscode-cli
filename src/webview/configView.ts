@@ -420,6 +420,7 @@ export function getConfigViewHtml(
       });
       const requestConfig = configWebviewBridge.requestConfig;
       window.sinitekConfigBridge = configWebviewBridge.bridge;
+      window.sinitekUpdateCliEnabled = (cli, enabled) => vscode.postMessage({ type: "config:updateCliEnabled", cli, enabled });
       window.electronAPI = { config: configWebviewBridge.config };
 
       function postConfigDebug(payload) {

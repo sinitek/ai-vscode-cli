@@ -18,6 +18,7 @@ const {
   dshRunnerLifecycleStrategy,
   grokRunnerLifecycleStrategy,
   kimiCodeRunnerLifecycleStrategy,
+  piRunnerLifecycleStrategy,
   zcodeRunnerLifecycleStrategy,
   runnerLifecycleStrategies,
   stopManagedRunner,
@@ -76,6 +77,25 @@ function grokOptions(sessionId = "session-grok", overrides: Partial<GrokOptions>
     ...overrides,
   };
 }
+
+test("Pi runner lifecycle invalidates a session when its global rules fingerprint changes", () => {
+  const options = {
+    sessionId: "pi-session", configFingerprint: "rules-1", command: "pi", args: [], cwd: "/workspace",
+    thinkingMode: "medium" as const, interactiveMode: "coding" as const, model: null,
+    env: { PI_CODING_AGENT_DIR: "/agent" },
+  };
+  const prepared = piRunnerLifecycleStrategy.prepare(options);
+  const entry = {
+    cli: "pi" as const, sessionId: "pi-session", runner: { status: { kind: "ready" } },
+    thinkingMode: "medium" as const, interactiveMode: "coding" as const, model: null,
+    command: "pi", args: [], cwd: "/workspace", sessionPath: null,
+    configFingerprint: "rules-1", env: options.env,
+  } as unknown as RunnerEntryByCli["pi"];
+  assert.equal(piRunnerLifecycleStrategy.canReuse(entry, prepared), true);
+  assert.equal(piRunnerLifecycleStrategy.canReuse({ ...entry, runner: { status: { kind: "failed", error: "stuck" } } as unknown as typeof entry.runner }, prepared), false);
+  assert.equal(piRunnerLifecycleStrategy.canReuse({ ...entry, runner: { status: { kind: "disposed" } } as unknown as typeof entry.runner }, prepared), false);
+  assert.equal(piRunnerLifecycleStrategy.canReuse(entry, piRunnerLifecycleStrategy.prepare({ ...options, configFingerprint: "rules-2" })), false);
+});
 
 test("lifecycle strategy modules do not import the manager facade", () => {
   for (const relativePath of [

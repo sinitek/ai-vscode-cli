@@ -118,9 +118,9 @@ api key: your_apikey
 
 范例名称不代表本地网关一定配置了同名模型。若服务提示 `Model 'glm-5.3-flash' not configured`，请使用该服务模型列表里的实际 ID；本机此次验证可用的是 `glm-5.3-flash_sub-coco`，保存的默认档案已与实际配置统一，范例仍保留 `glm-5.3-flash`。
 
-思考力度通过 `defaultModelSelection.options.reasoningLevel` 选择，不能用能力列表 `optionSpecs.reasoningLevel.values` 代替。范例默认 `high`；本机两种 GLM 模型实际公布 `low`、`high`、`max`。无需手填上下文窗口、能力档位、显示名称、启用标记或供应商顺序；已有的高级覆写在可视化保存时保留。空模型规则数组和 `group` 是原生配置结构的一部分，不能因精简删除。
+思考力度由原生 `defaultModelSelection.options.reasoningLevel` 选择，不能用能力列表 `optionSpecs.reasoningLevel.values` 代替。范例源码默认 `high`；本机两种 GLM 模型实际公布 `low`、`high`、`max`。上下文窗口、图片输入和最大输出 Token 等 Pi 与 ZCode 均支持的非思考属性可在可视化中编辑；思考能力和档位仅能在 JSON 源码中维护。新增非思考能力写入 ZCode 的部分覆写 `providerModelRules`，由模型目录继承未填写的原生字段和映射；已有 `manualProviderModelRules` 保留原类别及映射，必填项不能清空。
 
-配置页默认打开 JSON，切换档案及抽屉导入也保持 JSON；可视化只展示连接信息、默认模型／思考力度和模型 ID，继续复用现有双栏组件。导入范例不会自动保存。应用配置只替换该供应商的模型规则，保留其他供应商。
+配置页默认打开 JSON，切换档案及抽屉导入也保持 JSON；可视化只展示连接信息、默认模型、模型 ID，以及上下文窗口、图片输入、最大输出 Token 等非思考模型属性，不提供默认思考力度、模型思考能力或思考档位入口。已有 `defaultModelSelection.options.reasoningLevel` 与模型映射在 JSON 源码维护；保存其它字段时保留原值，切换默认模型不会继承旧模型档位。未展示的 ZCode 能力及 option map 映射仍可在 JSON 编辑并在可视化保存时保留。导入范例不会自动保存。应用配置只替换该供应商的模型规则，保留其他供应商。
 
 创建会话先使用配置选定的档位。会话快照返回后，每个回合（含复用与恢复）都重新应用当前模型及档位：用户 UI 选择的合法档位优先于配置默认值。配置 `max`、UI 选择 `high` 时，实际模型选择和 `thoughtLevel` 都必须是 `high`。修改设置后读取原生返回快照确认，不仅更新插件缓存；切换模型后使用新模型公布的档位，不继承上一模型的能力。面板保留合法的 UI 选择，不把 `max` 自动降为 `high`，也不让配置回报覆盖已选择的 `high`。只有模型公布的思考档位才可下发：例如全局继承 `medium`、模型只公布 `low/high/max` 时，保留配置的 `max`，不把 `medium` 发给模型，也不把 `max` 自动降为 `high`。未声明思考能力的其他模型无需填写思考字段，留空时不序列化该参数。
 

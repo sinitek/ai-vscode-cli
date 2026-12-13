@@ -1126,6 +1126,9 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         if (elements.rulesSaveZcode && elements.rulesSaveZcode.checked && enabled.indexOf("zcode") >= 0) {
           targets.push("zcode");
         }
+        if (elements.rulesSavePi && elements.rulesSavePi.checked && enabled.indexOf("pi") >= 0) {
+          targets.push("pi");
+        }
         return targets;
       }
 
@@ -1212,16 +1215,18 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           elements.rulesSaveZcode,
           isGlobal && enabled.indexOf("zcode") >= 0,
         );
+        setRuleOptionVisible(
+          elements.rulesSavePiOption,
+          elements.rulesSavePi,
+          isGlobal && enabled.indexOf("pi") >= 0,
+        );
       }
 
       function syncCliEnabledControls() {
-        const names = Array.isArray(CLI_NAMES) ? CLI_NAMES : ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode"];
+        const names = Array.isArray(CLI_NAMES) ? CLI_NAMES : ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"];
         names.forEach((name) => {
           const input = document.getElementById("cliEnabled-" + name);
-          if (!input) {
-            return;
-          }
-          input.checked = !state.cliEnabledByName || state.cliEnabledByName[name] !== false;
+          if (input) input.checked = !state.cliEnabledByName || state.cliEnabledByName[name] !== false;
         });
       }
 
@@ -1238,24 +1243,18 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
       }
 
       function bindCliEnabledToggles() {
-        const names = Array.isArray(CLI_NAMES) ? CLI_NAMES : ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode"];
+        const names = Array.isArray(CLI_NAMES) ? CLI_NAMES : ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"];
         names.forEach((name) => {
           const input = document.getElementById("cliEnabled-" + name);
-          if (!input || input.getAttribute("data-cli-enabled-bound") === "true") {
-            return;
-          }
+          if (!input || input.getAttribute("data-cli-enabled-bound") === "true") return;
           input.setAttribute("data-cli-enabled-bound", "true");
           input.addEventListener("change", () => {
-            if (!state.cliEnabledByName || typeof state.cliEnabledByName !== "object") {
-              state.cliEnabledByName = {};
-            }
+            if (!state.cliEnabledByName || typeof state.cliEnabledByName !== "object") state.cliEnabledByName = {};
             state.cliEnabledByName[name] = Boolean(input.checked);
+            syncCliEnabledControls();
             syncCliChoiceControls();
-            vscode.postMessage({
-              type: "updateSetting",
-              key: "cliEnabled." + name,
-              value: Boolean(input.checked),
-            });
+            if (typeof renderConversationTabs === "function") renderConversationTabs();
+            vscode.postMessage({ type: "updateSetting", key: "cliEnabled." + name, value: Boolean(input.checked) });
           });
         });
       }

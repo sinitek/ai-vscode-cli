@@ -6,12 +6,12 @@ const sensitivePiToolArgumentKey = /(?:api.?key|authorization|credential|passwor
 const bulkyPiToolArgumentKey = /^(?:content|data|diff|newText|oldText|patch|text)$/i;
 const shellToolNames = new Set(["bash", "shell", "terminal"]);
 
-function redactPiToolText(value: string): string {
+function redactPiToolText(value: string, maxLength = 2000): string {
   return value
     .replace(/\b(?:Bearer\s+)[A-Za-z0-9._~+/-]{8,}/gi, "Bearer [redacted]")
     .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
     .replace(/((?:api[-_]?key|token|secret|password)\s*(?:=|:)\s*)([^\s,;&]+)/gi, "$1[redacted]")
-    .slice(0, 2000);
+    .slice(0, maxLength);
 }
 
 function safePiToolArguments(value: unknown, depth = 0): unknown {
@@ -25,15 +25,73 @@ function safePiToolArguments(value: unknown, depth = 0): unknown {
     .map(([key, item]) => [key, safePiToolArguments(item, depth + 1)]));
 }
 
-function safePiReplayValue(value: unknown, depth = 0): unknown {
-  if (typeof value === "string") return redactPiToolText(value);
-  if (!value || typeof value !== "object") return value;
-  if (depth >= 8) return "[nested value omitted]";
-  if (Array.isArray(value)) return value.map((item) => safePiReplayValue(item, depth + 1));
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+const PI_REPLAY_VALUE_MAX_BYTES = 6 * 1024;
+const PI_REPLAY_COLLECTION_MAX_ITEMS = 30;
+const PI_REPLAY_TRUNCATION_MARKER = "…[truncated]";
+const PI_REPLAY_OMITTED_ITEMS_MARKER = "[additional items omitted]";
+const bulkyPiReplayValueKey = /^(?:content|data|diff|newText|oldText|output|patch|stderr|stdout|text)$/i;
+type PiReplayBudget = { remainingBytes: number };
+
+function safePiReplayValue(
+  value: unknown,
+  depth = 0,
+  budget: PiReplayBudget = { remainingBytes: PI_REPLAY_VALUE_MAX_BYTES },
+): unknown {
+  if (typeof value === "string") {
+    const safe = redactPiToolText(value, Number.POSITIVE_INFINITY);
+    const serializedBytes = Buffer.byteLength(JSON.stringify(safe), "utf8");
+    const availableBytes = Math.max(0, budget.remainingBytes);
+    if (serializedBytes <= availableBytes) {
+      budget.remainingBytes -= serializedBytes;
+      return safe;
+    }
+    const markerBytes = Buffer.byteLength(JSON.stringify(PI_REPLAY_TRUNCATION_MARKER), "utf8");
+    const textBudget = Math.max(0, availableBytes - markerBytes);
+    let preview = "";
+    let previewBytes = 0;
+    for (const character of safe) {
+      const characterBytes = Buffer.byteLength(JSON.stringify(character).slice(1, -1), "utf8");
+      if (previewBytes + characterBytes > textBudget) break;
+      preview += character;
+      previewBytes += characterBytes;
+    }
+    budget.remainingBytes = 0;
+    return `${preview}${PI_REPLAY_TRUNCATION_MARKER}`;
+  }
+  if (!value || typeof value !== "object") {
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8"));
+    return value;
+  }
+  if (depth >= 8 || budget.remainingBytes <= 0) return "[nested value omitted]";
+  if (Array.isArray(value)) {
+    const items = value.slice(0, PI_REPLAY_COLLECTION_MAX_ITEMS)
+      .map((item) => safePiReplayValue(item, depth + 1, budget));
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - items.length - 2);
+    if (value.length > items.length && budget.remainingBytes > PI_REPLAY_OMITTED_ITEMS_MARKER.length) {
+      items.push(PI_REPLAY_OMITTED_ITEMS_MARKER);
+      budget.remainingBytes -= PI_REPLAY_OMITTED_ITEMS_MARKER.length;
+    }
+    return items;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
     .filter(([key]) => !sensitivePiToolArgumentKey.test(key))
-    .map(([key, item]) => [key, safePiReplayValue(item, depth + 1)]));
+    .sort(([left], [right]) => Number(bulkyPiReplayValueKey.test(left)) - Number(bulkyPiReplayValueKey.test(right)))
+    .slice(0, PI_REPLAY_COLLECTION_MAX_ITEMS);
+  const result: Record<string, unknown> = {};
+  for (const [key, item] of entries) {
+    const keyBytes = Buffer.byteLength(key, "utf8");
+    if (budget.remainingBytes <= keyBytes + 4) break;
+    result[key] = safePiReplayValue(item, depth + 1, budget);
+    budget.remainingBytes = Math.max(0, budget.remainingBytes - keyBytes - 4);
+  }
+  if (Object.keys(value as Record<string, unknown>).length > entries.length
+    && budget.remainingBytes > PI_REPLAY_OMITTED_ITEMS_MARKER.length + 8) {
+    result._omitted = PI_REPLAY_OMITTED_ITEMS_MARKER;
+  }
+  budget.remainingBytes = Math.max(0, budget.remainingBytes - Object.keys(result).length - 2);
+  return result;
 }
+
 
 function formatPiToolInstruction(toolName: string, args: unknown): string {
   const name = toolName.trim() || "tool";

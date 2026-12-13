@@ -35,7 +35,6 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           tokensInContextWindow: null,
           modelContextWindow: null,
           contextWindowSource: null,
-          contextUsageUnknown: false,
           // Kimi Code 的 ACP 会话模式（default/plan/auto/yolo），仅用于状态同步，不新增 UI。
           kimiAcpModeId: null,
           runStreamRecordCounter: 0,

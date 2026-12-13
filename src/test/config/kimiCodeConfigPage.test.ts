@@ -107,13 +107,15 @@ test("Kimi Code 可视化编辑器可以解析、往返序列化并保留未展�
   assert.equal(parsed.state.fieldError, "");
   assert.equal(parsed.state.selectedModelId, "kimi-k3.1-pro");
   assert.equal(parsed.state.defaultPermissionMode, "auto");
-  assert.equal(parsed.state.thinkingEffort, "");
+  assert.equal("thinkingEnabled" in parsed.state, false);
+  assert.equal("thinkingEffort" in parsed.state, false);
+  assert.equal("capabilities" in parsed.state, false);
+  assert.equal("supportEfforts" in parsed.state, false);
   assert.equal(parsed.state.baseUrl, "http://127.0.0.1:33391/v1");
   assert.equal(parsed.state.providerType, "openai");
   assert.equal(parsed.state.providerId, "default");
   assert.equal(parsed.state.apiKey, "your_apikey");
-  assert.equal(parsed.state.capabilities, "thinking");
-  assert.equal(parsed.state.supportEfforts, "low, medium, high, xhigh, max");
+  assert.equal(parsed.state.apiKeyEnv, "");
 
   const serialized = kimi.serializeState(parsed.state);
   assert.equal(serialized.ok, true);
@@ -126,9 +128,17 @@ test("Kimi Code 可视化编辑器可以解析、往返序列化并保留未展�
   const completed = kimi.completeText(withoutDeclarations);
   assert.equal(completed.ok, true);
   const completedState = kimi.parseContent(completed.content).state;
-  assert.equal(completedState.capabilities, "thinking");
-  assert.equal(completedState.supportEfforts, "low, medium, high, xhigh, max");
+  assert.deepEqual(Array.from(completedState.source.models["kimi-k3.1-pro"].capabilities), ["thinking"]);
+  assert.deepEqual(Array.from(completedState.source.models["kimi-k3.1-pro"].support_efforts), ["low", "medium", "high", "xhigh", "max"]);
   assert.deepEqual(kimi.completeText(completed.content), completed, "重复保存必须幂等");
+
+  const explicitEmpty = example
+    .replace(/capabilities = \[\s*"thinking"\s*\]/, "capabilities = []")
+    .replace(/support_efforts = \[[\s\S]*?\]/, "support_efforts = []");
+  const keptEmpty = kimi.completeText(explicitEmpty);
+  assert.equal(keptEmpty.ok, true);
+  assert.match(keptEmpty.content, /capabilities = \[\s*\]/, "显式空能力声明保留");
+  assert.match(keptEmpty.content, /support_efforts = \[\s*\]/, "显式空档位声明保留");
 
   // 官方 schema：[[permission.rules]] 需要 decision + pattern
   const kept = kimi.parseContent(`${serialized.content}
@@ -149,16 +159,22 @@ test("Kimi Code 可视化编辑器拒绝非法取值并给出中文提示", () =
   assert.match(badMode.fieldError, /default_permission_mode 无效/);
   assert.equal(kimi.serializeState(badMode).ok, false);
 
-  const withThinking = kimi.updateState(state, { thinkingEffort: "high", reservedContextSize: "16384", capabilities: "thinking, tool_use", supportEfforts: "high" });
-  const badEffort = kimi.updateState(withThinking, { thinkingEffort: "off" });
-  assert.match(badEffort.fieldError, /thinking\.effort 无效/);
+  const invalidThinking = kimi.createState(`${kimi.createExampleText()}\n[thinking]\neffort = "off"\n`);
+  assert.match(invalidThinking.fieldError, /thinking\.effort 无效/);
 
-  const badReserved = kimi.updateState(withThinking, { reservedContextSize: "abc" });
+  const invalidSupportEfforts = kimi.createState(
+    kimi.createExampleText().replace(/support_efforts = \[[\s\S]*?\]/, 'support_efforts = ["ultra"]'),
+  );
+  assert.match(invalidSupportEfforts.fieldError, /support_efforts 含无效档位/);
+
+  const invalidCapability = kimi.createState(
+    kimi.createExampleText().replace(/capabilities = \[\s*"thinking"\s*\]/, 'capabilities = ["telepathy"]'),
+  );
+  assert.match(invalidCapability.fieldError, /capabilities 含未知能力/);
+  assert.equal(kimi.serializeState(invalidCapability).ok, false);
+
+  const badReserved = kimi.updateState(state, { reservedContextSize: "abc" });
   assert.match(badReserved.fieldError, /reserved_context_size 必须是非负整数/);
-
-  const badCapability = kimi.updateState(withThinking, { capabilities: "thinking, telepathy" });
-  assert.match(badCapability.fieldError, /capabilities 含未知能力/);
-  assert.equal(kimi.serializeState(badCapability).ok, false);
 
   const badToml = kimi.parseContent("[models\n");
   assert.equal(badToml.ok, false);
@@ -201,26 +217,19 @@ test("Kimi Code 可视化编辑器修改 provider 字段会真正写回 TOML", (
   assert.match(keyWinsText, /api_key = "sk-second"/);
   assert.doesNotMatch(keyWinsText, /api_key_env/);
 
-  const advanced = kimi.updateState(state, {
-    displayName: "高级模型",
-    capabilities: "thinking, tool_use",
-    supportEfforts: "high",
-    thinkingEffort: "high",
-    reservedContextSize: "16384",
-  });
-  // 精简表单不再展示高级字段，但保存仍必须保留已有配置
-  const preserve = kimi.updateState(advanced, { maxContextSize: "262144" });
+  const example = kimi.createExampleText() as string;
+  const withNativeFields = kimi.createState(`${example
+    .replace(/capabilities = \[\s*"thinking"\s*\]/, "capabilities = []")
+    .replace(/support_efforts = \[[\s\S]*?\]/, "support_efforts = []")
+    .replace(/(max_context_size = \d+\n)/, '$1default_effort = "high"\n')}\n[thinking]\nenabled = false\neffort = "high"\n`);
+  const preserve = kimi.updateState(withNativeFields, { maxContextSize: "262144" });
   const preserveText = kimi.serializeState(preserve).content;
-  assert.match(preserveText, /capabilities = /, "保存时不得删除能力声明");
-  assert.match(preserveText, /support_efforts = /, "保存时不得删除档位声明");
-  const preserveRoundTrip = kimi.parseContent(preserveText);
-  assert.equal(preserveRoundTrip.state.capabilities, "thinking, tool_use");
-
-  // 留空不清空：避免误删后 ACP 不再公布 thinking
-  const blanked = kimi.updateState(advanced, { capabilities: "", supportEfforts: "" });
-  const blankedText = kimi.serializeState(blanked).content;
-  assert.match(blankedText, /capabilities = /);
-  assert.match(blankedText, /support_efforts = /);
+  assert.match(preserveText, /capabilities = \[\s*\]/, "保存时不得改写显式空能力声明");
+  assert.match(preserveText, /support_efforts = \[\s*\]/, "保存时不得改写显式空档位声明");
+  assert.match(preserveText, /default_effort = "high"/, "保存时保留原生模型默认档位");
+  assert.match(preserveText, /enabled = false\s+effort = "high"/, "保存时保留原生思考开关与档位");
+  assert.equal("thinkingEffort" in preserve, false, "思考档位不进入可视化状态");
+  assert.equal("supportEfforts" in preserve, false, "支持档位不进入可视化状态");
 
   // 只改模型字段时 provider 必须原样保留
   const modelOnly = kimi.updateState(state, { displayName: "改名", maxContextSize: "8000" });
@@ -234,8 +243,7 @@ test("Kimi Code 可视化编辑器新增/删除模型时保持别名与真实模
   const kimi = loadKimiVisualUtils();
   const state = kimi.createState(kimi.createExampleText());
 
-  const withCapabilities = kimi.updateState(state, { capabilities: "thinking, tool_use", supportEfforts: "high" });
-  const added = kimi.addModel(withCapabilities, "kimi-k3.1-max");
+  const added = kimi.addModel(state, "kimi-k3.1-max");
   assert.equal(added.ok, true);
   assert.equal(added.state.selectedModelId, "kimi-k3.1-max");
   assert.equal(added.state.wireModel, "kimi-k3.1-max");
@@ -246,10 +254,10 @@ test("Kimi Code 可视化编辑器新增/删除模型时保持别名与真实模
   assert.equal(duplicate.error, "duplicate-id");
 
   const addedText = kimi.serializeState(added.state).content;
-  assert.match(addedText, /capabilities = \[\s*"thinking",\s*"tool_use"\s*\]/, "新增模型继承能力声明");
-  assert.match(addedText, /support_efforts = \[\s*"high"\s*\]/);
+  assert.match(addedText, /capabilities = \[\s*"thinking"\s*\]/, "新增模型复制原生 thinking 声明");
+  assert.match(addedText, /support_efforts = \[[\s\S]*?"max"[\s\S]*?\]/, "新增模型复制原生档位声明");
   const addedRoundTrip = kimi.parseContent(addedText);
-  assert.equal(addedRoundTrip.state.capabilities, "thinking, tool_use");
+  assert.equal("capabilities" in addedRoundTrip.state, false, "原生能力声明不进入可视化状态");
 
   const removedDefault = kimi.deleteModel(state, "kimi-k3.1-pro");
   assert.equal(removedDefault.defaultModel, "");
@@ -336,11 +344,11 @@ test("Kimi Code 可视化渲染函数暴露稳定字段与删除确认", () => {
   ]) {
     assert.match(fieldIds, new RegExp(id.replace(".", "\\.")), `缺少字段 ${id}`);
   }
-  for (const id of ["thinking.effort", "loop_control.reserved_context_size", "model.display_name", "model.default_effort", "model.capabilities", "model.support_efforts"]) {
+  for (const id of ["thinking.enabled", "thinking.effort", "loop_control.reserved_context_size", "model.display_name", "model.default_effort", "model.capabilities", "model.support_efforts"]) {
     assert.doesNotMatch(fieldIds, new RegExp(id.replace(".", "\\.")), `不应展示高级字段 ${id}`);
   }
   const labels = editorNodes(root).map((node) => node.props.label).filter(Boolean);
-  for (const label of ["思考档位", "压缩预留上下文", "显示名称", "默认思考档", "能力声明", "可用思考档位"]) {
+  for (const label of ["思考开关", "思考档位", "压缩预留上下文", "显示名称", "默认思考档", "能力声明", "可用思考档位"]) {
     assert.equal(labels.includes(label), false, `不应渲染 ${label}`);
   }
 

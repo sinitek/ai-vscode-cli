@@ -1,5 +1,6 @@
 import { hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions, type PiLaunchSelection, type PiSessionOptionsChange } from "./extensionHost/piSessionOptions";
-import { isPiThinkingLevel } from "./config/piConfig";
+import { isPiThinkingLevel, isPiThinkingPreference, resolvePiAgentDirectory, type PiThinkingPreference } from "./config/piConfig";
+import { resolvePiGlobalRulesPath } from "./config/piAgentConfig";
 import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
@@ -173,6 +174,7 @@ import {
   type ToolSettingsState,
   updateToolSettings,
 } from "./toolSettings";
+import { saveCliEnabledSetting } from "./settingMessageHandlers/preferences";
 import { captureClassicProgress } from "./extensionHost/loopTaskStateMachine";
 import { readKnownOrdinaryLoopTaskRecord, type LoopSubtaskRecord, type LoopTaskUserStopSource } from "./loopTaskStore";
 import { initializeLoopTaskLockRecovery, inspectLoopTaskIdentityOwnership, retryExitedLoopTaskLock } from "./loopTaskIdentityCatalog";
@@ -438,7 +440,7 @@ const CLI_RULE_PATHS_GLOBAL: Record<CliName, string> = {
   // Kimi Code 全局指令文件：<KIMI_CODE_HOME>/AGENTS.md（默认 ~/.kimi-code/AGENTS.md）。
   "kimi-code": resolveKimiCodeGlobalRulesPath(),
   zcode: resolveZcodeGlobalRulesPath(),
-  pi: path.join(os.homedir(), ".pi", "agent", "AGENTS.md"),
+  pi: path.join(resolvePiAgentDirectory(), "AGENTS.md"),
 };
 const CLI_RULE_FILENAMES_PROJECT: Record<CliName, string> = {
   codex: "AGENTS.md",
@@ -451,12 +453,13 @@ const CLI_RULE_FILENAMES_PROJECT: Record<CliName, string> = {
   pi: "AGENTS.md",
 };
 
-function currentGlobalRulePaths(): Record<CliName, string> {
+function currentGlobalRulePaths(piGlobalRulesPath?: string): Record<CliName, string> {
   return {
     ...CLI_RULE_PATHS_GLOBAL,
     dsh: resolveDshGlobalRulesPath(),
     "kimi-code": resolveKimiCodeGlobalRulesPath(),
     zcode: resolveZcodeGlobalRulesPath(),
+    pi: piGlobalRulesPath ?? path.join(resolvePiAgentDirectory(), "AGENTS.md"),
   };
 }
 const PROMPT_HISTORY_LIMIT = 200;
@@ -682,6 +685,19 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
     getActiveConfigId: async (cli) => (await loadConfigState(cli)).activeConfigId,
+    onCliEnabledChanged: async (cli, enabled) => {
+      if (!isCliName(cli)) return false;
+      const saved = await saveCliEnabledSetting(cli, enabled, {
+        updateStoredToolSettings,
+        readStoredToolSettings: () => readToolSettings(),
+        getCurrentCli: () => currentCli,
+        setCurrentCli,
+        retargetDisabledLoopSubtaskSelections,
+        publishCliEnabled: () => configManagerPanel?.postCliEnabled(),
+      });
+      if (saved) await postPanelState();
+      return saved;
+    },
   });
   const configEditorRegistration = configManagerPanel.registerCustomEditorProvider();
   if (configEditorRegistration) {
@@ -1081,6 +1097,10 @@ function deleteScheduledTask(id: string): boolean {
   return true;
 }
 
+function getPiThinkingStoreKey(configId: string | null, model: string): string {
+  return `${configId ?? "__default__"}:${model}`;
+}
+
 const piLaunchSelections = new WeakMap<object, PiLaunchSelection & { configId: string; sessionId: string | null }>();
 const piSelectionChanges = new WeakMap<object, Promise<void>>();
 
@@ -1118,7 +1138,8 @@ async function handlePiSessionOptions(
   const runner = getRunner();
   if (runner && hasPiSessionOptions(runner, configId)) {
     await syncPiSessionOptions(runner, binding, () => isCurrent()
-      && interactiveRunnerManager?.hasPiRunner(sessionId, runner) === true, sendPanelMessage, change);
+      && interactiveRunnerManager?.hasPiRunner(sessionId, runner) === true, sendPanelMessage, change,
+      (model, level) => setCliModelThinkingMode("pi", getPiThinkingStoreKey(configId, model), level as ThinkingMode));
     return;
   }
   if (!configId) return;
@@ -1132,8 +1153,11 @@ async function handlePiSessionOptions(
     sendPanelMessage({ type: "piSessionOptions", ...binding, source: "profile", error: "无法读取 Pi 模型，请检查档案。" });
     return;
   }
-  let selection = getPiLaunchSelection(tab, sessionId, configId) ?? {};
-  const options = resolvePiProfileOptions(profile, selection);
+  let selection: PiLaunchSelection = getPiLaunchSelection(tab, sessionId, configId) ?? {};
+  const options = resolvePiProfileOptions(profile, selection, (model) => {
+    const remembered = getStoredCliModelThinkingMode("pi", getPiThinkingStoreKey(configId, model));
+    return remembered && isPiThinkingPreference(remembered) ? remembered : undefined;
+  });
   if (change) {
     if ("model" in change) {
       if (!options.models.some((model) => model.value === change.model)) throw new Error("所选模型不在 Pi 档案中。");
@@ -1142,7 +1166,7 @@ async function handlePiSessionOptions(
       if (!isPiThinkingLevel(change.level) || !options.thinkingLevels.includes(change.level)) {
         throw new Error("所选思考力度不可用。");
       }
-      selection = { ...selection, thinking: change.level };
+      selection = { ...selection, model: selection.model ?? options.currentModel ?? undefined, thinking: change.level };
     }
     piLaunchSelections.set(tab, { ...selection, configId, sessionId });
   }
@@ -1235,6 +1259,7 @@ async function handlePanelMessage(
       const tab = getConversationTabById(tabId);
       const cli = tab?.cli;
       const sessionId = tab && cli ? getConversationTabSessionIdForCli(tab, cli) : null;
+      const runnerSessionId = sessionId ?? interactiveRunsByTabId.get(tabId)?.runId ?? null;
       const isCurrent = (): boolean => {
         const current = getConversationTabById(tabId);
         return !isExtensionDeactivating && workspaceKey === activeWorkspaceKey && !!tab && current === tab
@@ -1242,6 +1267,14 @@ async function handlePanelMessage(
       };
       await promptRunHandoff.pause(tabId, () => stopRunForTab(tabId, null), isCurrent, async (isStillCurrent) => {
         if (cli === "codex") await interactiveRunnerManager?.waitForCodexSessionStopped(sessionId, isStillCurrent);
+        if (cli === "pi") {
+          if (!isStillCurrent()) throw new Error("目标会话已变化，补充任务未发送，输入已保留。");
+          const piRunner = interactiveRunnerManager?.getPiRunner(runnerSessionId);
+          if (piRunner) await piRunner.waitForStop();
+          else if (runnerSessionId && interactiveRunsByTabId.has(tabId)) {
+            throw new Error("无法确认 Pi 原任务已完全暂停，补充任务未发送，输入已保留。");
+          }
+        }
       });
     },
     appendPromptToRunningTab: (message) => appendPromptToRunningTab(message, {
@@ -1436,11 +1469,13 @@ async function preparePanelState(
     const latestQueue = configService.getConfigWriteQueueState();
     if (revisionsMatch && latestQueue.generation === queue.generation && latestQueue.pending.length === 0
         && !CLI_LIST.some((targetCli) => configApplyQueue.isApplying(targetCli))) {
+      const piAgentDir = await configService.getPiSkillsAgentDirectory(states.pi.activeConfigId);
+      const piGlobalRulesPath = await resolvePiGlobalRulesPath(piAgentDir);
       return () => {
         for (const observation of observations) observation.commit();
         commitModels();
         commitOpenCodeModels();
-        return buildPanelStateFromConfigState(states[cli], states, selectionRevision);
+        return buildPanelStateFromConfigState(states[cli], states, selectionRevision, piGlobalRulesPath);
       };
     }
     seed = undefined;
@@ -1452,6 +1487,7 @@ function buildPanelStateFromConfigState(
   configState: PanelState["configState"],
   configStateByCli: PanelState["configStateByCli"],
   selectionRevision: number,
+  piGlobalRulesPath?: string,
 ): PanelState {
   return buildPanelStateWithDeps({
     currentCli,
@@ -1462,7 +1498,7 @@ function buildPanelStateFromConfigState(
     codeGraphInstalled: isCodeGraphWorkspaceIndexed(resolveWorkspaceCwd() ?? null),
     codeGraphInstalling: isCodeGraphInstalling(),
     processPlatform: process.platform,
-    cliRulePathsGlobal: currentGlobalRulePaths(),
+    cliRulePathsGlobal: currentGlobalRulePaths(piGlobalRulesPath),
     getWorkspaceConfiguration: () => vscode.workspace.getConfiguration("sinitek-cli-tools"),
     getAutoAddEditorContextTags,
     getEffectiveLongTermMemoryEnabled,
@@ -2029,9 +2065,26 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
     await piSelectionChanges.get(tab);
     if (getConversationTabById(tabId) !== tab || tab.sessionId !== sessionId) return;
     const selection = getPiLaunchSelection(tab, sessionId, configId);
-    if (!selection) return;
+    if (!selection) {
+      if (!configId) return;
+      const profile = await configService.readPiProfileModelConfig(configId);
+      if (getConversationTabById(tabId) !== tab || tab.sessionId !== sessionId) return;
+      const rememberedThinking = (model: string) => {
+        const level = getStoredCliModelThinkingMode("pi", getPiThinkingStoreKey(configId, model));
+        return level && isPiThinkingPreference(level) ? level : undefined;
+      };
+      const options = resolvePiProfileOptions(profile, {}, rememberedThinking);
+      if (!options.currentModel) return;
+      const rememberedLevel = rememberedThinking(options.currentModel);
+      if (!rememberedLevel) return;
+      return { thinking: rememberedLevel, applied: () => undefined };
+    }
     return { model: selection.model, thinking: selection.thinking, applied: () => {
       if (piLaunchSelections.get(tab) === selection) piLaunchSelections.delete(tab);
+      const model = selection.model ?? getSelectedCliModel("pi", configId);
+      if (selection.thinking && model) {
+        setCliModelThinkingMode("pi", getPiThinkingStoreKey(configId, model), selection.thinking as ThinkingMode);
+      }
     } };
   },
   getModelDisplayName: (cli, model) => modelSettingsHost.getModelDisplayName(cli, model),
@@ -2444,13 +2497,22 @@ function getProjectRulePaths(): Record<CliName, string | null> {
   };
 }
 
-async function readCliRules(cli: CliName, scope: "global" | "project"): Promise<string> {
-  const targetPath = scope === "global"
-    ? currentGlobalRulePaths()[cli]
-    : getProjectRulePaths()[cli];
-  if (!targetPath) {
-    throw new Error("no-workspace");
+async function resolveCliRulePath(cli: CliName, scope: "global" | "project"): Promise<string> {
+  if (scope === "project") {
+    const targetPath = getProjectRulePaths()[cli];
+    if (!targetPath) throw new Error("no-workspace");
+    return targetPath;
   }
+  if (cli === "pi") {
+    const profileId = getWorkspacePreferredConfigIdForCli("pi");
+    const agentDir = await configService.getPiSkillsAgentDirectory(profileId ?? null);
+    return resolvePiGlobalRulesPath(agentDir);
+  }
+  return currentGlobalRulePaths()[cli];
+}
+
+async function readCliRules(cli: CliName, scope: "global" | "project"): Promise<string> {
+  const targetPath = await resolveCliRulePath(cli, scope);
   try {
     return await fs.promises.readFile(targetPath, "utf8");
   } catch (error) {
@@ -2466,12 +2528,7 @@ async function writeCliRules(
   scope: "global" | "project",
   content: string
 ): Promise<void> {
-  const targetPath = scope === "global"
-    ? currentGlobalRulePaths()[cli]
-    : getProjectRulePaths()[cli];
-  if (!targetPath) {
-    throw new Error("no-workspace");
-  }
+  const targetPath = await resolveCliRulePath(cli, scope);
   await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
   await fs.promises.writeFile(targetPath, content, "utf8");
 }

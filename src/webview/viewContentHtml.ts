@@ -582,6 +582,7 @@ ${renderChatModal({
               <label id="rulesSaveDshOption"><input type="checkbox" id="rulesSaveDsh" /> ${getCliDisplayName("dsh")}</label>
               <label id="rulesSaveKimiCodeOption"><input type="checkbox" id="rulesSaveKimiCode" /> ${getCliDisplayName("kimi-code")}</label>
               <label id="rulesSaveZcodeOption"><input type="checkbox" id="rulesSaveZcode" /> ${getCliDisplayName("zcode")}</label>
+              <label id="rulesSavePiOption"><input type="checkbox" id="rulesSavePi" /> ${getCliDisplayName("pi")}</label>
             </div>
           </div>
           <div class="rules-hint" id="rulesHint"></div>`,

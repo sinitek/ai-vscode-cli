@@ -164,7 +164,7 @@ timeout = 5
 
 因此“插件支持五档”成立的前提是配置文件显式声明 `support_efforts`。`ultra` 不在任何广告集合里，插件不改写。
 
-插件已按这条事实落地：只下发真实广告值。`src/config/kimiCodeConfig.ts` 的默认配置文本与 `media/config/assets/config-app-ui.js` 的配置页范例生成 `capabilities = ["thinking"]` 和完整五档 `support_efforts`。所有保存统一经过 `commitKimiCodeText()`，自动补缺失的能力与档位声明，不覆盖已有能力或显式档位限制。此前使用显式声明配置的隔离 `KIMI_CODE_HOME` 实测广告 `off`、`low`、`medium`、`high`、`xhigh`、`max`，且一轮 `session/prompt` 正常返回 `stopReason: "end_turn"`。
+插件已按这条事实落地：只下发真实广告值。`src/config/kimiCodeConfig.ts` 的默认配置文本与 `media/config/assets/config-app-ui.js` 的配置页范例生成 `capabilities = ["thinking"]` 和完整五档 `support_efforts`。所有保存统一经过 `commitKimiCodeText()`，仅在模型表缺少 `capabilities` 或 `support_efforts` 键时补入对应默认值；显式值（包括空数组）均保留，显式不含 `thinking` 的能力列表不会被自动扩展。此前使用显式声明配置的隔离 `KIMI_CODE_HOME` 实测广告 `off`、`low`、`medium`、`high`、`xhigh`、`max`，且一轮 `session/prompt` 正常返回 `stopReason: "end_turn"`。
 
 ## 8. 上下文用量
 
@@ -192,7 +192,7 @@ timeout = 5
 | 安装入口 | 脚本（推荐）+ npm | 只用 npm，文案已说明脚本存在但不使用 | 已对齐，文档写明两者 |
 | 免审批 | `--auto` / `--yolo` 或配置字段 | 只能配置字段（`-p` 互斥） | 已对齐并写入文档 |
 | 压缩 | CLI 支持自动压缩，`/compact` 斜杠命令经 `session/prompt` 可触发；后台异步，以普通助手文本通知开始、完成、取消或阻塞；无 `session/compact` 方法 | `compactSession()` 绑定原会话，确认命令广告后发送 `/compact`；等待同操作开始、完成和正常 prompt 结果，取消、失败、停止、退出、超时不成功；加入既有全局执行后自动压缩（成功且超过 5 分钟、已有会话、3 分钟超时），不作为最终答复 | 2.5.2 隔离 CLI 生命周期证据保留；修复后身份隔离/中文反馈及模拟桥回归已通过；真实宿主点击与模型质量未验证 |
-| 思考档位 | 由 `capabilities` / `support_efforts` 决定 | 默认配置与范例生成五档声明；保存自动补缺失字段并保留已有值，可视化不展示高级字段 | 已对齐：`src/config/kimiCodeConfig.ts`、`media/config/assets/config-app-ui.js` |
+| 思考档位 | 由 `capabilities` / `support_efforts` 决定 | 默认配置与范例生成五档声明；保存仅补缺少的字段，显式能力与档位值（含空数组）保留，可视化不展示高级字段 | 已对齐：`src/config/kimiCodeConfig.ts`、`media/config/assets/config-app-ui.js` |
 | 上下文窗口来源 | 模型目录 `max_context_size` | `contextWindowSource = "kimi-config-window"`，悬停文案说明取自配置 | 已对齐：`src/extensionHost/interactiveTurnKimi.ts`、`src/webview/viewContentScript/taskListAndUi.ts` |
 | 思考档下拉的数据源 | ACP `config_option_update` / `configOptions` | Webview 消费 `kimiThinkingOptions` 与 `kimiModeUpdate`，按 tabId 隔离 | 已对齐：`src/webview/viewContentScript/windowMessageDispatch.ts` |
 | 配置页默认模式与范例导入 | TOML 是完整配置事实来源 | 打开档案默认进入 TOML 源码；`kimi-code-config` 一键导入调用 `syncKimiCodeVisualContent(..., "toml")` 更新当前草稿，保存后才应用 | 已对齐：`media/config/assets/config-app-ui.js`、`src/test/config/kimiCodeConfigPage.test.ts` |

@@ -739,7 +739,7 @@ export async function getPiProfileForRun(
   profileId: string | null,
   options: PiPathOptions = {},
 ): Promise<ResolvedPiProfile> {
-  if (!profileId) return resolvePiProfileConfig('{"schemaVersion":1}', options);
+  if (!profileId) return preparePiAgentConfig('{"schemaVersion":1}', null, options);
   const profile = await getConfigById("pi", profileId);
   if (!profile) throw new Error("Pi profile was not found.");
   return preparePiAgentConfig(getCanonicalConfigContent(profile), profileId, options);

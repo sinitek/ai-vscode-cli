@@ -42,6 +42,10 @@ test("Pi options can be built from a saved profile before any runner exists", ()
   const unspecified = resolvePiProfileOptions(profile, { model: "gateway/unspecified", thinking: "high" });
   assert.deepEqual(unspecified.thinkingLevels, ["off"]);
   assert.equal(unspecified.currentThinking, "off");
+  const remembered = resolvePiProfileOptions(profile, {}, () => "ultra");
+  assert.equal(remembered.currentThinking, "ultra");
+  const unsupportedRemembered = resolvePiProfileOptions(profile, { model: "gateway/standard" }, () => "high");
+  assert.equal(unsupportedRemembered.currentThinking, "off");
   assert.equal(resolvePiProfileOptions(profile, { model: "missing", thinking: "minimal" }).currentThinking, "minimal");
 });
 
@@ -84,6 +88,7 @@ function fixture() {
   let current = true;
   const calls: string[] = [];
   const messages: Record<string, unknown>[] = [];
+  const remembered: Array<[string, string]> = [];
   const runner = {
     status: { kind: "ready" },
     async getState() {
@@ -97,16 +102,18 @@ function fixture() {
   } as unknown as PiInteractiveRunner;
   bindPiSessionOptions(runner, binding.configId);
   const sync = (change?: { model: string } | { level: string }) =>
-    syncPiSessionOptions(runner, binding, () => current, (message) => messages.push(message), change);
-  return { binding, runner, sync, messages, calls, stale: () => { current = false; } };
+    syncPiSessionOptions(runner, binding, () => current, (message) => messages.push(message), change,
+      (modelRef, level) => remembered.push([modelRef, level]));
+  return { binding, runner, sync, messages, calls, remembered, stale: () => { current = false; } };
 }
 
 test("Pi session serializes mutations and publishes native values before the next turn reads options", async () => {
-  const { binding, runner, sync, messages, calls } = fixture();
+  const { binding, runner, sync, messages, calls, remembered } = fixture();
   assert.equal(hasPiSessionOptions(runner, binding.configId), true);
   assert.equal(hasPiSessionOptions(runner, null), false);
   await Promise.all([sync({ model: "provider/team/model" }), sync({ level: "low" }), sync()]);
-  assert.deepEqual(calls, ["model", "state", "low", "state", "state"]);
+  assert.deepEqual(calls, ["model", "state", "low", "state", "state", "state"]);
+  assert.deepEqual(remembered, [["provider/team/model", "low"]]);
   assert.deepEqual(messages.map((value) => value.currentThinking), ["off", "low", "low"]);
   assert.deepEqual(messages.at(-1), {
     type: "piSessionOptions", ...binding,

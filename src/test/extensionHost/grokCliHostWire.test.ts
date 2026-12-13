@@ -457,7 +457,6 @@ test("Grok config platform reads and writes TOML while keeping unshown fields", 
     assert.deepEqual(Object.keys(parsed.value.model), ["grok-4.7"]);
     const patched = applyGrokVisualPatch(parsed.value, {
       defaultModel: "grok-4.7",
-      defaultReasoningEffort: "xhigh",
       model: { id: "grok-4.7", model: "gpt-6.1-sol" },
     });
     assert.equal(patched.ok, true);
@@ -472,6 +471,7 @@ test("Grok config platform reads and writes TOML while keeping unshown fields", 
     await applyConfig("grok", { content: serialized.content });
     const current = await getCurrentConfig("grok");
     assert.match(current.content ?? "", /model = "gpt-6.1-sol"/);
+    assert.match(current.content ?? "", /default_reasoning_effort = "xhigh"/, "未展示的原生默认思考档位应保留");
     assert.match(current.content ?? "", /name = "legacy-grok-display"/);
     assert.match(current.content ?? "", /kept_note = "leave-me"/);
     assert.match(current.content ?? "", /\[custom\]/);

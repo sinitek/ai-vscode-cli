@@ -109,14 +109,14 @@
     {
       "id": "scenario.pi_profile_to_native_session",
       "name": "Pi profile 到原生会话与面板运行",
-      "description": "Pi 1.10.0 通过 schemaVersion 2 profile 解析 Agent、原生 settings/models/MCP 文档及旧启动覆盖，按工作区和对话或任务隔离会话，宿主以 Pi JSONL RPC 管理流式 turn、原生 session、stats、追加和手动 compact。Pi 原生 provider/auth 由 Agent 配置管理，插件自动压缩不接管 Pi。PI-10 的隔离原生模型调用已验证，完整 Extension Development Host 面板联调仍待 PI-08。",
+      "description": "Pi 1.10.0 通过 schemaVersion 2 profile 解析 Agent、原生 settings/models/MCP 文档及旧启动覆盖，按工作区和对话或任务隔离会话，宿主以 Pi JSONL RPC 管理流式 turn、原生 session、stats、追加和手动 compact。Vibe 已确认的思考力度按 Pi 档案和精确 provider/model 保存在本机模型偏好中，新对话会先核对模型能力再应用。Pi 原生 provider/auth 由 Agent 配置管理，插件自动压缩不接管 Pi。原生 contextUsage 仅在有效正数时展示，零值、缺失或无效统计均隐藏；使用量随 assistant 响应和压缩结束刷新，迟到快照不得回退新值。PI-10 的隔离原生模型调用已验证，完整 Extension Development Host 面板联调仍待 PI-08。",
       "status": "active",
       "domains": [
         "cli-plugin-runtime",
         "harness-governance"
       ],
       "trigger": "用户选择 Pi profile 并在对话面板启动或恢复 Pi 会话。",
-      "outcome": "Pi CLI 使用对应 Agent 和 ~/.pi/session 分区运行。Vibe 面板在会话启动前读取当前档案的模型和思考力度，启动后先应用显式选择再发送提示词，由原生 RPC 投影实际能力、消息和用量。未观察到原生 contextUsage 时显示未知。认证由 Pi 原生认证来源管理。",
+      "outcome": "Pi CLI 使用对应 Agent 和 ~/.pi/session 分区运行。Vibe 面板在会话启动前读取当前档案的模型和思考力度；已确认的思考选择按档案和 provider/model 恢复，并于首次 prompt 前通过 RPC 应用，由原生 RPC 投影实际能力、消息和用量。未观察到原生 contextUsage 时显示未知。认证由 Pi 原生认证来源管理。",
       "source_refs": [
         {
           "path": "src/config/piConfig.ts",

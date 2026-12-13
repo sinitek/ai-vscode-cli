@@ -14,15 +14,9 @@ import { t } from "../../i18n";
 
 import { createZip, skillMarkdown, withTempHome, zipResponse } from "./skillArchiveFixtures";
 
-test("config page exposes local skills import to the right of the LobeHub market", () => {
+test("config page wires the Skills market and local ZIP import to the host", () => {
   const uiSource = fs.readFileSync(path.join(process.cwd(), "media/config/assets/config-app-ui.js"), "utf8");
   const apiSource = fs.readFileSync(path.join(process.cwd(), "media/config/assets/config-app-api.js"), "utf8");
-  const importAt = uiSource.indexOf('onClick: openImportModal, children: "导入"');
-  const marketAt = uiSource.indexOf('children: "Skills 市场"');
-  const skillsImportAt = uiSource.indexOf('children: skillsImporting ? "导入中..." : "导入 skills"');
-  assert.ok(importAt >= 0);
-  assert.ok(marketAt > importAt);
-  assert.ok(skillsImportAt > marketAt);
   assert.match(uiSource, /searchLobehubSkills\(\{ query: nextQuery, page: nextPage \}\)/);
   assert.match(uiSource, /installLobehubSkill\(\{[\s\S]*?identifier: selected\.identifier/);
   assert.match(uiSource, /installLocalSkillZip\(\)/);

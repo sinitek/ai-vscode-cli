@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { preparePiAgentConfig, preparePiSession } from "../../config/piAgentConfig";
+import { preparePiAgentConfig, preparePiSession, resolvePiGlobalRulesPath } from "../../config/piAgentConfig";
 import {
   parsePiConfigContent, parsePiNativeDocument, resolvePiProfileConfig,
   resolvePiSessionBinding, resolvePiSessionRoot, serializePiConfigContent,
@@ -101,6 +101,38 @@ test("Pi task scope is stable across execution directory changes and rejects ano
   }
 });
 
+test("Pi global context rules stay in the native Agent directory and fingerprint effective precedence", async () => {
+  const homeDir = await createTemporaryHome("pi-global-rules-");
+  try {
+    const agentDir = path.join(homeDir, "agent");
+    await fs.mkdir(agentDir);
+    const profile = JSON.stringify({ schemaVersion: 2, agentDir });
+    const first = await preparePiAgentConfig(profile, "profile-a", { homeDir });
+    assert.equal(first.agentDir, agentDir);
+    assert.equal(await resolvePiGlobalRulesPath(agentDir), path.join(agentDir, "AGENTS.md"));
+    await fs.writeFile(path.join(agentDir, "AGENTS.md"), "第一版");
+    const second = await preparePiAgentConfig(profile, "profile-a", { homeDir });
+    assert.equal(second.agentDir, agentDir);
+    assert.notEqual(second.globalRulesFingerprint, first.globalRulesFingerprint);
+    assert.equal(await resolvePiGlobalRulesPath(agentDir), path.join(agentDir, "AGENTS.md"));
+    await fs.writeFile(path.join(agentDir, "AGENTS.override.md"), "优先生效");
+    const override = await preparePiAgentConfig(profile, "profile-a", { homeDir });
+    assert.notEqual(override.globalRulesFingerprint, second.globalRulesFingerprint);
+    assert.equal(await resolvePiGlobalRulesPath(agentDir), path.join(agentDir, "AGENTS.override.md"));
+    await fs.rm(path.join(agentDir, "AGENTS.override.md"));
+    await fs.rm(path.join(agentDir, "AGENTS.md"));
+    await fs.writeFile(path.join(agentDir, "AGENTS.MD"), "大写规则");
+    assert.equal(await resolvePiGlobalRulesPath(agentDir), path.join(agentDir, process.platform === "darwin" ? "AGENTS.md" : "AGENTS.MD"));
+    const uppercase = await preparePiAgentConfig(profile, "profile-a", { homeDir });
+    assert.notEqual(uppercase.globalRulesFingerprint, override.globalRulesFingerprint);
+    await fs.writeFile(path.join(agentDir, "CLAUDE.md"), "较低优先级规则");
+    assert.equal((await preparePiAgentConfig(profile, "profile-a", { homeDir })).globalRulesFingerprint,
+      uppercase.globalRulesFingerprint, "editing a lower-priority file must not restart Pi");
+  } finally {
+    await fs.rm(homeDir, { recursive: true, force: true });
+  }
+});
+
 test("Pi materializes independent native config revisions and leaves source Agent files intact", async () => {
   const homeDir = await createTemporaryHome("pi-agent-config-");
   try {
@@ -108,6 +140,7 @@ test("Pi materializes independent native config revisions and leaves source Agen
     await fs.mkdir(agentDir);
     await fs.writeFile(path.join(agentDir, "models.json"), '{"providers":{"openai":{}}}');
     await fs.writeFile(path.join(agentDir, "settings.json"), '{"theme":"dark"}');
+    await fs.writeFile(path.join(agentDir, "AGENTS.md"), "第一版全局规则");
     await fs.writeFile(path.join(agentDir, "auth.json"), '{}');
     const first = JSON.stringify({ schemaVersion: 2, agentDir, models: { providers: {
       openai: { models: [{ id: "gpt-5.1" }] },
@@ -125,7 +158,10 @@ test("Pi materializes independent native config revisions and leaves source Agen
     assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(path.join(b.agentDir, "models.json"), "utf8")).providers), ["anthropic"]);
     assert.equal(await fs.readFile(path.join(agentDir, "models.json"), "utf8"), '{"providers":{"openai":{}}}');
     assert.equal(await fs.readFile(path.join(a.agentDir, "settings.json"), "utf8"), '{"theme":"dark"}');
-    assert.equal((await fs.stat(path.join(a.agentDir, "auth.json"))).ino, (await fs.stat(path.join(agentDir, "auth.json"))).ino);
+    assert.equal(await fs.readFile(path.join(a.agentDir, "AGENTS.md"), "utf8"), "第一版全局规则");
+    assert.notEqual(await fs.realpath(path.join(a.agentDir, "AGENTS.md")), await fs.realpath(path.join(agentDir, "AGENTS.md")));
+    assert.equal((await fs.stat(path.join(a.agentDir, "auth.json")).catch(() => fs.stat(path.join(agentDir, "auth.json")))).ino,
+      (await fs.stat(path.join(agentDir, "auth.json"))).ino);
 
     const revisionParent = path.dirname(a.agentDir);
     const revisionDirectories = async () => (await fs.readdir(revisionParent, { withFileTypes: true }))
@@ -162,6 +198,11 @@ test("Pi materializes independent native config revisions and leaves source Agen
     const updated = await preparePiAgentConfig(first, "a", { homeDir });
     assert.notEqual(updated.agentDir, withoutSkills.agentDir);
     assert.equal(await fs.readFile(path.join(updated.agentDir, "settings.json"), "utf8"), '{"theme":"light"}');
+
+    await fs.writeFile(path.join(agentDir, "AGENTS.md"), "修改后的全局规则");
+    const changedRules = await preparePiAgentConfig(first, "a", { homeDir });
+    assert.notEqual(changedRules.agentDir, updated.agentDir);
+    assert.equal(await fs.readFile(path.join(changedRules.agentDir, "AGENTS.md"), "utf8"), "修改后的全局规则");
 
     const changedOverride = JSON.stringify({ schemaVersion: 2, agentDir, models: { providers: {
       openai: { models: [{ id: "gpt-5.2" }] },

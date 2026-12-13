@@ -278,12 +278,12 @@ test("visual editor reuses shared fields and keeps the common parameters above t
   assert.equal(parsed.ok, true);
   const visualExample = JSON.parse(utils.createExampleText());
   assert.equal(visualExample.config.defaultModelSelection.modelId, ZCODE_EXAMPLE_MODEL_ID);
-  assert.deepEqual(visualExample, JSON.parse(createZcodeExampleText()));
+  assert.equal(visualExample.config.defaultModelSelection.options, undefined);
   const serialized = utils.serializeState(parsed.state);
   assert.equal(serialized.ok, true);
   const serializedDocument = JSON.parse(serialized.content);
   assert.deepEqual(serializedDocument.config.modelConfigRules.manualProviderModelRules, []);
-  assert.deepEqual(serializedDocument, JSON.parse(createZcodeExampleText()));
+  assert.equal(serializedDocument.config.defaultModelSelection.options.reasoningLevel, "high");
 
   let currentState = parsed.state;
   const update = (next: AnyRecord | ((previous: AnyRecord) => AnyRecord)) => {
@@ -312,6 +312,12 @@ test("visual editor reuses shared fields and keeps the common parameters above t
   assert.ok(findNode(tree, (node) => node.props?.["data-testid"] === "zcode-delete-model"));
   assert.ok(findNode(tree, (node) => node.props?.["data-testid"] === "zcode-model-detail"));
   assert.ok(findNode(tree, (node) => node.type === "select" && node.props.label === "默认模型"));
+  const imageControl = findNode(tree, (node) => node.type === "select" && node.props.label === "支持图片输入");
+  assert.ok(imageControl);
+  assert.equal(imageControl.props.value, "inherit");
+  assert.deepEqual(Array.from(imageControl.props.options, (option: AnyRecord) => option.value), ["inherit", "false", "true"]);
+  imageControl.props.onChange("false");
+  assert.equal(currentState.models[0].supportsImage, false);
 
   const modelIdField = findNode(tree, (node) => node.type === "field" && node.props.label === "模型 ID");
   assert.ok(modelIdField);
@@ -319,6 +325,20 @@ test("visual editor reuses shared fields and keeps the common parameters above t
   assert.equal(currentState.models[0].id, "renamed-model");
   assert.equal(currentState.defaultModelId, "renamed-model");
   assert.equal(currentState.selectedModelId, "renamed-model");
+
+  const reasoningState = utils.addModel(parsed.state, "custom-reasoning").state;
+  reasoningState.defaultModelId = "custom-reasoning";
+  reasoningState.selectedModelId = "custom-reasoning";
+  let updatedReasoningState = reasoningState;
+  const reasoningTree = render(reasoningState, (next: AnyRecord) => { updatedReasoningState = next; }, {
+    renderField: (label: string, value: unknown, onChange: (next: string) => void) => ({ type: "field", props: { label, value, onChange } }),
+    renderSelect: (label: string, value: unknown, onChange: (next: string) => void, options: AnyRecord[]) => ({ type: "select", props: { label, value, onChange, options } }),
+    Button: "AntButton",
+  });
+  assert.equal(findNode(reasoningTree, (node) => /思考档位|思考力度/.test(String(node.props?.label || ""))), undefined);
+  assert.equal("defaultReasoningLevel" in updatedReasoningState, false);
+  assert.equal("reasoningLevels" in updatedReasoningState.models[1], false);
+
 
   const deleteTree = render(currentState, update, {
     renderField: (label: string, value: unknown, onChange: (next: string) => void, placeholder: string, options: AnyRecord) => ({
@@ -359,6 +379,101 @@ test("visual editor reuses shared fields and keeps the common parameters above t
   assert.equal(findNode(disabledTree, (node) => node.type === "AntButton")?.props.disabled, true);
 });
 
+test("visual editor reads and writes Pi-compatible model metadata supported by ZCode", () => {
+  const { utils } = loadZcodeVisualUi();
+  const document = JSON.parse(createZcodeExampleText());
+  document.config.providerConfigRules.providerRules[0].config.personalModelIds.push("provider-model", "provider-inherited-image");
+  document.config.modelConfigRules.providerModelRules = [{
+    providerId: "local-glm", modelId: "provider-model",
+    config: {
+      enabled: true,
+      properties: {
+        requiresMfjsToolSchema: false, contextWindow: 32768,
+        inputFormat: { supportsText: true, supportsImage: false, supportsVideo: false, supportsAudio: false, supportsPdf: false },
+        outputFormat: { supportsText: true }, supportsToolCall: true,
+        supportsJsonSchemaOutput: false, supportsNativeWebSearch: false, supportsMidConversationSystem: false,
+      },
+      optionSpecs: { reasoningLevel: { values: ["low"], map: "{}" }, maxOutputTokens: { max: 4096, map: "{}" } },
+    },
+  }, {
+    providerId: "local-glm", modelId: "provider-inherited-image",
+    config: { enabled: true, properties: { inputFormat: { supportsText: true } }, optionSpecs: {} },
+  }];
+  document.config.modelConfigRules.manualProviderModelRules = [{
+    providerId: "local-glm", modelId: ZCODE_EXAMPLE_MODEL_ID,
+    config: {
+      properties: { contextWindow: 196608, inputFormat: { supportsImage: true } },
+      optionSpecs: {
+        maxOutputTokens: { max: 16384, map: '{"max_tokens": maxOutputTokens}' },
+        reasoningLevel: { values: ["low", "high", "max"], map: '{"reasoning_effort": reasoningLevel}' },
+      },
+    },
+  }];
+  const parsed = utils.parseContent(JSON.stringify(document));
+  const model = parsed.state.models[0];
+  assert.equal(model.contextWindow, "196608");
+  assert.equal(model.supportsImage, true);
+  assert.equal(model.maxOutputTokens, "16384");
+  assert.equal(model.reasoningLevels, undefined);
+  assert.equal(parsed.state.models[2].supportsImage, null);
+
+  model.contextWindow = "262144";
+  model.supportsImage = false;
+  model.maxOutputTokens = "32768";
+  const serialized = utils.serializeState(parsed.state);
+  assert.equal(serialized.ok, true);
+  const saved = JSON.parse(serialized.content).config.modelConfigRules.manualProviderModelRules[0].config;
+  assert.deepEqual(saved, {
+    properties: { contextWindow: 262144, inputFormat: { supportsImage: false } },
+    optionSpecs: {
+      maxOutputTokens: { max: 32768, map: '{"max_tokens": maxOutputTokens}' },
+      reasoningLevel: { values: ["low", "high", "max"], map: '{"reasoning_effort": reasoningLevel}' },
+    },
+  });
+  assert.deepEqual(saved.optionSpecs, {
+    maxOutputTokens: { max: 32768, map: '{"max_tokens": maxOutputTokens}' },
+    reasoningLevel: { values: ["low", "high", "max"], map: '{"reasoning_effort": reasoningLevel}' },
+  });
+  assert.match(utils.validateState({ ...parsed.state, models: [{ ...parsed.state.models[0], maxOutputTokens: "" }] }), /手动规则必须保留最大输出 Token/);
+  assert.match(utils.validateState({ ...parsed.state, models: [{ ...parsed.state.models[0], supportsImage: null }] }), /手动规则必须明确图片能力/);
+  const cleared = utils.parseContent(JSON.stringify(document)).state;
+  cleared.models[0].maxOutputTokens = "";
+  const clearedResult = utils.serializeState(cleared);
+  assert.equal(clearedResult.ok, false);
+  if (!clearedResult.ok) assert.match(clearedResult.error, /手动规则必须保留最大输出 Token/);
+  const fullConfig = JSON.parse(serialized.content).config.modelConfigRules.providerModelRules[0].config;
+  assert.deepEqual(fullConfig.properties, {
+    requiresMfjsToolSchema: false, contextWindow: 32768,
+    inputFormat: { supportsText: true, supportsImage: false, supportsVideo: false, supportsAudio: false, supportsPdf: false },
+    outputFormat: { supportsText: true }, supportsToolCall: true,
+    supportsJsonSchemaOutput: false, supportsNativeWebSearch: false, supportsMidConversationSystem: false,
+  });
+  assert.deepEqual(fullConfig.optionSpecs, { reasoningLevel: { values: ["low"], map: "{}" }, maxOutputTokens: { max: 4096, map: "{}" } });
+  assert.equal(JSON.parse(serialized.content).config.modelConfigRules.providerModelRules[1].config.properties.inputFormat.supportsImage, undefined);
+
+  const added = utils.addModel(parsed.state, "pi-compatible").state;
+  added.models[3].contextWindow = "128000";
+  added.models[3].supportsImage = true;
+  added.models[3].maxOutputTokens = "8192";
+  const addedResult = utils.serializeState(added);
+  assert.equal(addedResult.ok, true);
+  const addedDocument = JSON.parse(addedResult.content);
+  assert.deepEqual(addedDocument.config.modelConfigRules.providerModelRules[2], {
+    providerId: "local-glm", modelId: "pi-compatible",
+    config: { properties: { contextWindow: 128000, inputFormat: { supportsImage: true } }, optionSpecs: { maxOutputTokens: { max: 8192 } } },
+  });
+  assert.equal(addedDocument.config.modelConfigRules.manualProviderModelRules.length, 1);
+  assert.match(utils.validateState({ ...added, models: [{ ...added.models[0], maxOutputTokens: "1.5" }] }), /最大输出 Token/);
+});
+
+test("visual editor exposes ZCode-native common Pi model fields", () => {
+  const source = loadZcodeUiSource();
+  const renderer = extractBetween(source, "const renderZcodeVisualEditor = ", "// ZCODE_VISUAL_EDITOR_UTILS_END");
+  for (const label of ["上下文窗口（tokens）", "支持图片输入", "最大输出 Token"]) assert.ok(renderer.includes(label));
+  assert.doesNotMatch(renderer, /支持的思考档位|默认思考力度|reasoningLevel/);
+  assert.match(renderer, /继承（模型目录）/);
+});
+
 test("visual simplification preserves hidden provider and model overrides, including renamed manual models", () => {
   const { utils } = loadZcodeVisualUi();
   const document = JSON.parse(createZcodeExampleText());
@@ -370,11 +485,10 @@ test("visual simplification preserves hidden provider and model overrides, inclu
     config: { enabled: false, properties: { contextWindow: 123456 }, optionSpecs: { reasoningLevel: { values: ["low", "high", "max"] } } },
   };
   document.config.modelConfigRules.manualProviderModelRules = [rule];
-  document.config.defaultModelSelection.options.maxOutputTokens = 1024;
+  document.config.defaultModelSelection.options = { reasoningLevel: "high", maxOutputTokens: 1024 };
   const parsed = utils.parseContent(JSON.stringify(document));
   parsed.state.models[0].id = "renamed-model";
   parsed.state.defaultModelId = "renamed-model";
-  parsed.state.defaultReasoningLevel = "high";
   const serialized = utils.serializeState(parsed.state);
   assert.equal(serialized.ok, true);
   const saved = JSON.parse(serialized.content);
@@ -382,17 +496,28 @@ test("visual simplification preserves hidden provider and model overrides, inclu
   assert.deepEqual(saved.config.modelConfigRules.manualProviderModelRules, [{ ...rule, modelId: "renamed-model" }]);
   assert.deepEqual(saved.config.modelConfigRules.providerModelRules, []);
   assert.deepEqual(saved.config.defaultModelSelection.options, { reasoningLevel: "high", maxOutputTokens: 1024 });
-  assert.equal(utils.validateState({ ...parsed.state, defaultReasoningLevel: "" }).includes("思考力度"), true);
+  assert.equal("defaultReasoningLevel" in parsed.state, false);
+  assert.equal(utils.validateState(parsed.state), "");
 });
 
-test("visual editor does not require or serialize unused reasoning parameters for other models", () => {
+test("visual editor clears an old native effort only when selecting a different default model", () => {
+  const { utils } = loadZcodeVisualUi();
+  const parsed = utils.parseContent(createZcodeExampleText());
+  assert.equal(parsed.ok, true);
+  const added = utils.addModel(parsed.state, "new-model").state;
+  added.defaultModelId = "new-model";
+  const serialized = utils.serializeState(added);
+  assert.equal(serialized.ok, true);
+  assert.equal(JSON.parse(serialized.content).config.defaultModelSelection.options, undefined);
+});
+test("visual editor preserves hidden native reasoning parameters without requiring them for other models", () => {
   const { utils } = loadZcodeVisualUi();
   const document = JSON.parse(createZcodeExampleText());
   document.config.defaultModelSelection.modelId = "plain-model";
   delete document.config.defaultModelSelection.options;
   document.config.providerConfigRules.providerRules[0].config.personalModelIds = ["plain-model"];
   const parsed = utils.parseContent(JSON.stringify(document));
-  assert.equal(parsed.state.defaultReasoningLevel, "");
+  assert.equal("defaultReasoningLevel" in parsed.state, false);
   assert.equal(utils.validateState(parsed.state), "");
   const serialized = utils.serializeState(parsed.state);
   assert.equal(serialized.ok, true);
@@ -400,7 +525,7 @@ test("visual editor does not require or serialize unused reasoning parameters fo
   parsed.state.source.config.defaultModelSelection.options = { maxOutputTokens: 1024, reasoningLevel: "old" };
   const preserved = utils.serializeState(parsed.state);
   assert.equal(preserved.ok, true);
-  assert.deepEqual(JSON.parse(preserved.content).config.defaultModelSelection.options, { maxOutputTokens: 1024 });
+  assert.deepEqual(JSON.parse(preserved.content).config.defaultModelSelection.options, { maxOutputTokens: 1024, reasoningLevel: "old" });
 });
 
 test("ZCode editor defaults to JSON on initial load, profile changes and example imports", () => {
@@ -422,8 +547,8 @@ test("ZCode editor defaults to JSON on initial load, profile changes and example
   vm.runInNewContext(loadBranch, sandbox);
   assert.deepEqual(modes, ["json"]);
   const renderer = extractBetween(source, "const renderZcodeVisualEditor = ", "// ZCODE_VISUAL_EDITOR_UTILS_END");
-  assert.doesNotMatch(renderer, /renderField\("(?:Provider ID|显示名称|上下文窗口（tokens）|思考档位)"/);
-  assert.match(renderer, /"默认思考力度"/);
+  assert.doesNotMatch(renderer, /renderField\("(?:Provider ID|显示名称|思考档位)"/);
+  assert.doesNotMatch(renderer, /默认思考力度|支持的思考档位/);
 });
 
 test("ZCode editor uses the shared card header and imports its example into JSON mode", () => {

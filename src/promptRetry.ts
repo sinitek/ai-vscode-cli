@@ -163,7 +163,8 @@ export function isHiddenRetryEligibleErrorInfo(info: ErrorInfo): boolean {
   if (info.code === GROK_RESPONSES_STREAM_INCOMPATIBLE) {
     return false;
   }
-  if (info.name === "AbortError" || info.code === "RUNNER_DISPOSED" || !info.message || isAbortErrorInfo(info)) {
+  if (info.name === "AbortError" || info.name === "PiPromptAdmissionTimeoutError" || info.name === "PiRunnerBusyError"
+    || info.code === "RUNNER_DISPOSED" || !info.message || isAbortErrorInfo(info)) {
     return false;
   }
   if (isNonRetryableBillingErrorInfo(info)) {

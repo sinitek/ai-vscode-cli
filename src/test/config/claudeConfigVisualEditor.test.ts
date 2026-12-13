@@ -27,22 +27,6 @@ function loadVisualUtils(): any {
   return sandbox.__utils;
 }
 
-function loadLegacyMaxCompatibilityOptionOrderer(): any {
-  const source = loadUiSource();
-  const startMarker = "insertLegacyMaxCompatibilityOption = ";
-  const endMarker = ",\n      renderConfigSelect";
-  const start = source.indexOf(startMarker);
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(start, -1, "legacy max compatibility orderer should exist");
-  assert.notEqual(end, -1, "legacy max compatibility orderer should terminate before select rendering");
-  const sandbox: Record<string, unknown> = {};
-  vm.runInNewContext(
-    `globalThis.__orderer = ${source.slice(start + startMarker.length, end)};`,
-    sandbox,
-  );
-  return sandbox.__orderer;
-}
-
 function extractClaudeExample(): string {
   const source = loadUiSource();
   const marker = 'claude: {\n      settings: `';
@@ -74,7 +58,10 @@ test("loads official core fields and three default model mappings", () => {
   assert.equal(parsed.state.model, "sonnet");
   assert.equal(parsed.state.fallbackModels, "opus\nhaiku");
   assert.equal(parsed.state.availableModels, "sonnet\nopus\nhaiku");
-  assert.equal(parsed.state.effortLevel, "high");
+  assert.equal(parsed.state.effortLevel, undefined);
+  assert.equal(parsed.state.alwaysThinkingEnabled, undefined);
+  const serialized = JSON.parse(utils.serializeState(parsed.state).content);
+  assert.equal(serialized.effortLevel, "high");
   assert.equal(parsed.state.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "vendor-haiku");
   assert.equal(parsed.state.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "vendor-sonnet");
   assert.equal(parsed.state.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "vendor-opus");
@@ -83,6 +70,8 @@ test("loads official core fields and three default model mappings", () => {
 test("serializes visual edits without dropping unknown settings", () => {
   const utils = loadVisualUtils();
   let state = utils.createState({
+    effortLevel: "high",
+    alwaysThinkingEnabled: true,
     customVendorSetting: { enabled: true },
     env: { CUSTOM_ENV: "keep", ANTHROPIC_BASE_URL: "https://old.example" },
     permissions: { additionalDirectories: ["../shared"], deny: ["Bash(rm:*)"] },
@@ -92,12 +81,10 @@ test("serializes visual edits without dropping unknown settings", () => {
     model: "vendor-sonnet",
     fallbackModels: "vendor-opus, vendor-haiku",
     availableModels: "vendor-sonnet\nvendor-opus",
-    effortLevel: "high",
     language: "zh-CN",
     outputStyle: "Explanatory",
     autoUpdatesChannel: "stable",
     cleanupPeriodDays: "45",
-    alwaysThinkingEnabled: "true",
     autoCompactEnabled: "true",
     autoMemoryEnabled: "false",
     fileCheckpointingEnabled: "true",
@@ -211,25 +198,29 @@ test("Claude visual fields serialize complete permission modes and support inher
   assert.equal(cleared.verbose, undefined);
 });
 
-test("Claude preserves legacy enums and deprecated attribution fields without creating max", () => {
+test("Claude keeps native thinking fields from source without exposing visual controls", () => {
   const utils = loadVisualUtils();
-  let state = utils.createState({
+  const source = {
     effortLevel: "max",
+    alwaysThinkingEnabled: false,
     permissions: { defaultMode: "manual" },
     includeCoAuthoredBy: false,
     attribution: { commit: "Generated with Claude Code" },
-  });
-  state = utils.updateState(state, { verbose: "true" });
-  const legacy = JSON.parse(utils.serializeState(state).content);
-  assert.equal(legacy.effortLevel, "max");
-  assert.equal(legacy.permissions.defaultMode, "manual");
-  assert.equal(legacy.includeCoAuthoredBy, false);
-  assert.deepEqual(legacy.attribution, { commit: "Generated with Claude Code" });
+  };
+  const state = utils.createState(source);
+  assert.equal(state.effortLevel, undefined);
+  assert.equal(state.alwaysThinkingEnabled, undefined);
+  const native = JSON.parse(utils.serializeState(state).content);
+  assert.equal(native.effortLevel, "max");
+  assert.equal(native.alwaysThinkingEnabled, false);
+  assert.equal(native.permissions.defaultMode, "manual");
+  assert.equal(native.includeCoAuthoredBy, false);
+  assert.deepEqual(native.attribution, { commit: "Generated with Claude Code" });
 
-  const newState = utils.updateState(utils.createState({}), { effortLevel: "max" });
-  const rejected = utils.serializeState(newState);
-  assert.equal(rejected.ok, false);
-  assert.match(rejected.error, /推理强度/);
+  const edited = utils.updateState(state, { effortLevel: "ultra", alwaysThinkingEnabled: true });
+  const unchanged = JSON.parse(utils.serializeState(edited).content);
+  assert.equal(unchanged.effortLevel, "max");
+  assert.equal(unchanged.alwaysThinkingEnabled, false);
 
   let unknownModeState = utils.createState({ permissions: { defaultMode: "future-mode" } });
   unknownModeState = utils.updateState(unknownModeState, { verbose: "true" });
@@ -237,43 +228,17 @@ test("Claude preserves legacy enums and deprecated attribution fields without cr
   assert.equal(unknownMode.permissions.defaultMode, "future-mode");
 });
 
-test("Claude visual state accepts and serializes the product ultra effort value", () => {
-  const utils = loadVisualUtils();
-  let state = utils.createState({ effortLevel: "ultra" });
-
-  assert.equal(state.effortLevel, "ultra");
-  let serialized = utils.serializeState(state);
-  assert.equal(serialized.ok, true);
-  assert.equal(JSON.parse(serialized.content).effortLevel, "ultra");
-
-  state = utils.updateState(utils.createState({}), { effortLevel: "ultra" });
-  serialized = utils.serializeState(state);
-  assert.equal(serialized.ok, true);
-  assert.equal(JSON.parse(serialized.content).effortLevel, "ultra");
-});
-
-test("Claude visual legacy max select keeps max immediately before ultra", () => {
-  const orderer = loadLegacyMaxCompatibilityOptionOrderer();
-  const fixedOptions = ["", "low", "medium", "high", "xhigh", "ultra"].map((value) => ({
-    value,
-    label: value || "Use default",
-  }));
-
-  assert.deepEqual(
-    Array.from(orderer(fixedOptions, "max", { value: "max", label: "max" }), (option: any) => option.value),
-    ["", "low", "medium", "high", "xhigh", "max", "ultra"],
-  );
-  assert.deepEqual(
-    Array.from(orderer(fixedOptions, "future-effort", { value: "future-effort", label: "future-effort" }), (option: any) => option.value),
-    ["", "low", "medium", "high", "xhigh", "ultra", "future-effort"],
-  );
+test("Claude example and visual editor omit manual thinking configuration", () => {
+  const exampleContent = extractClaudeExample();
+  const example = JSON.parse(exampleContent);
+  assert.equal(example.model, "claude-sonnet-5");
+  assert.equal(example.language, "zh-CN");
+  assert.equal(example.effortLevel, undefined);
+  assert.equal(example.alwaysThinkingEnabled, undefined);
+  assert.doesNotMatch(exampleContent, /sk-[A-Za-z0-9]+/);
 
   const source = loadUiSource();
-  const selectStart = source.indexOf("renderClaudeSelect =");
-  const selectEnd = source.indexOf(",\n      renderClaudeListField", selectStart);
-  assert.notEqual(selectStart, -1, "Claude select renderer should exist");
-  assert.notEqual(selectEnd, -1, "Claude select renderer should terminate before list rendering");
-  assert.match(source.slice(selectStart, selectEnd), /insertLegacyMaxCompatibilityOption\(L, H,/);
+  assert.doesNotMatch(source, /默认启用扩展思考|推理强度 effortLevel|Extended thinking by default|Effort level/);
 });
 
 test("rejects invalid JSON and invalid constrained visual values", () => {
@@ -308,7 +273,6 @@ test("official example and editor expose visual plus JSON modes", () => {
   const example = JSON.parse(exampleContent);
   assert.deepEqual(example, {
     model: "claude-sonnet-5",
-    effortLevel: "high",
     language: "zh-CN",
     env: {
       ANTHROPIC_AUTH_TOKEN: "your_apikey",
@@ -345,8 +309,7 @@ test("official example and editor expose visual plus JSON modes", () => {
   );
   assert.match(source, /Model mapping/);
   assert.match(source, /Advanced JSON mode preserves every Claude Code field/);
-  assert.match(source, /\.\.\.\["low", "medium", "high", "xhigh", "ultra"\]\.map/);
-  assert.doesNotMatch(source, /\.\.\.\["low", "medium", "high", "xhigh", "ultra", "max"\]\.map/);
+  assert.doesNotMatch(source, /effortLevel|alwaysThinkingEnabled/);
 });
 
 test("visual labels expose tooltip help and visual mode is never hidden", () => {

@@ -97,6 +97,7 @@ function renderPiConfigListHarness(source: string) {
     c: react,
     be: { jsx, jsxs: jsx },
     useConfigStore: Object.assign(() => store, { getState: () => store }),
+    CliVisibilityControl: genericComponent,
     Bs: Object.assign(genericComponent, { Item: genericComponent }),
     aa: genericComponent,
     $s: genericComponent,
@@ -151,7 +152,10 @@ function createPiEditorHarness(configContent: string) {
   const source = readUi();
   const start = source.indexOf("const PI_UI_DOCUMENT_FILES =");
   const end = source.indexOf("const ConfigEditorPanel =", start);
+  const newReasoningModelStart = source.indexOf("const piUiNewReasoningModel = ");
+  const newReasoningModelEnd = source.indexOf("function createPiExampleProfile", newReasoningModelStart);
   assert.ok(start >= 0 && end > start, "找不到 Pi 实际配置编辑器");
+  assert.ok(newReasoningModelStart >= 0 && newReasoningModelEnd > newReasoningModelStart, "找不到 Pi 新模型默认能力助手");
   const makeHooks = () => {
     const values: unknown[] = [];
     let index = 0;
@@ -204,6 +208,7 @@ function createPiEditorHarness(configContent: string) {
   };
   vm.runInNewContext([
     "const validatePiNativeDocument = (" + validatePiNativeDocument.toString() + ");",
+    source.slice(newReasoningModelStart, newReasoningModelEnd),
     source.slice(start, end),
     "globalThis.__editor = PiConfigEditor;",
   ].join("\n"), context);
@@ -231,7 +236,7 @@ function findElement(tree: unknown, predicate: (props: Record<string, any>, type
     .find((item) => Boolean(item.props && predicate(item.props, item.type))) as { type: unknown; props: Record<string, any> } | undefined;
 }
 
-test("Pi 可视化保存高档思考映射并更新对话和 Loop 的可用选项", async () => {
+test("Pi 可视化隐藏档位映射表单但保留已配置的原生映射", async () => {
   const page = createPiEditorHarness(JSON.stringify({
     schemaVersion: 2,
     settings: { defaultProvider: "gateway", defaultModel: "reasoning" },
@@ -240,25 +245,69 @@ test("Pi 可视化保存高档思考映射并更新对话和 Loop 的可用选�
       { id: "plain", reasoning: false },
     ] } } },
   }));
-  const control = (label: string) => findElement(page.render(), (props) => props.label === label)?.props;
-  assert.equal(control("xhigh 思考档位")?.value, "default");
-  assert.equal(control("max 思考档位")?.value, "custom");
-  control("xhigh 思考档位")?.onChange("enabled");
-  await findElement(page.render(), (props) => props.children === "保存")?.props.onClick();
-  const enabled = parsePiConfigContent(page.saves[0].payload.content);
-  assert.match(page.saves[0].payload.content, /"max": "xhigh"/);
-  assert.deepEqual(resolvePiProfileOptions(enabled, {}).thinkingLevels, ["off", "low", "medium", "high", "xhigh", "max"]);
-  assert.deepEqual(projectPiLoopModels(enabled).thinkingOptionsByModel, {
-    "gateway/reasoning": ["low", "medium", "high", "xhigh", "max", "ultra"],
+  const tree = page.render();
+  assert.equal(findElement(tree, (props) => /思考档位/.test(String(props.label || ""))), undefined);
+  await findElement(tree, (props) => props.children === "保存")?.props.onClick();
+  const saved = parsePiConfigContent(page.saves[0].payload.content);
+  const gateway = (saved.models?.providers as Record<string, { models?: Array<{ thinkingLevelMap?: unknown }> }> | undefined)?.gateway;
+  assert.deepEqual(gateway?.models?.[0].thinkingLevelMap, { minimal: null, max: "xhigh" });
+
+  assert.deepEqual(resolvePiProfileOptions(saved, {}).thinkingLevels, ["off", "low", "medium", "high", "max"]);
+  assert.deepEqual(projectPiLoopModels(saved).thinkingOptionsByModel, {
+    "gateway/reasoning": ["low", "medium", "high", "max", "ultra"],
     "gateway/plain": [],
   });
-  control("xhigh 思考档位")?.onChange("default");
-  control("max 思考档位")?.onChange("disabled");
-  await findElement(page.render(), (props) => props.children === "保存")?.props.onClick();
-  const disabled = parsePiConfigContent(page.saves[1].payload.content);
-  assert.deepEqual(projectPiLoopModels(disabled).thinkingOptionsByModel["gateway/reasoning"], ["low", "medium", "high"]);
-  assert.match(page.saves[1].payload.content, /"max": null/);
-  assert.doesNotMatch(page.saves[1].payload.content, /"xhigh"/);
+});
+
+test("Pi newly added models enable native reasoning without inheriting provider-specific effort maps", () => {
+  const source = readUi();
+  const start = source.indexOf("const piUiNewReasoningModel = ");
+  const end = source.indexOf("function createPiExampleProfile", start);
+  assert.ok(start >= 0 && end > start);
+  const sandbox: Record<string, unknown> = {};
+  vm.runInNewContext(`${source.slice(start, end)}\nglobalThis.__addModel = piUiNewReasoningModel;`, sandbox);
+  const added = (sandbox.__addModel as (model: Record<string, unknown>) => Record<string, unknown>)({
+    id: "new-model",
+    reasoning: false,
+    thinkingLevelMap: { max: "ultra" },
+  });
+  assert.equal(added.reasoning, true);
+  assert.equal(added.thinkingLevelMap, undefined);
+  const capabilities = projectPiLoopModels({
+    schemaVersion: 2,
+    models: { providers: { gateway: { models: [added] } } },
+  });
+  assert.deepEqual(capabilities.thinkingOptionsByModel["gateway/new-model"], ["low", "medium", "high"]);
+});
+
+test("Pi API 下拉候选移除 Codex Responses，保存时保留旧模型的 API", async () => {
+  const legacyApi = "openai-codex-responses";
+  const page = createPiEditorHarness(JSON.stringify({
+    schemaVersion: 2,
+    settings: {},
+    models: { providers: { gateway: {
+      baseUrl: "https://pi.example/v1", apiKey: "$PI_KEY",
+      models: [{ id: "legacy", api: legacyApi }, { id: "standard", api: "openai-responses" }],
+    } } },
+  }));
+
+  const tree = page.render();
+  const modelApi = findElement(tree, (props) => props.label === "API");
+  assert.ok(modelApi);
+  assert.equal(modelApi.props.value, legacyApi);
+  const modelApiOptions = modelApi.props.options as Array<{ value: string; label: string }>;
+  assert.ok(modelApiOptions.some(({ value }) => value === "openai-responses"));
+  assert.ok(!modelApiOptions.some(({ value }) => value === legacyApi));
+  assert.equal(modelApi.props.settings.strict, true, "旧值不应被共用下拉组件补回候选项");
+  assert.equal(modelApi.props.settings.allowCustomValue, false, "关闭下拉时不应清空旧值");
+
+  const sharedKey = findElement(tree, (props) => props.label === "API Key");
+  assert.ok(sharedKey);
+  sharedKey.props.onChange("$PI_NEW_KEY");
+  const save = findElement(page.render(), (props) => props.children === "保存");
+  assert.ok(save);
+  await save.props.onClick();
+  assert.equal(JSON.parse(page.saves[0].payload.content).models.providers.gateway.models[0].api, legacyApi);
 });
 
 test("Pi 可视化使用共享 provider 凭据、模型 URL 覆盖及 Grok 双栏交互", async () => {
@@ -310,9 +359,6 @@ test("Pi 可视化使用共享 provider 凭据、模型 URL 覆盖及 Grok 双�
   const modelUrl = findElement(tree, (props) => props.label === "Base URL 覆盖");
   const modelApi = findElement(tree, (props) => props.label === "API");
   assert.ok(sharedKey && sharedUrl && modelUrl && modelApi);
-  const modelApiOptions = modelApi.props.options as Array<{ value: string; label: string }>;
-  assert.equal(modelApiOptions.at(-1)?.value, "openai-codex-responses");
-  assert.equal(modelApiOptions.at(-1)?.label, "openai-codex-responses (官 key)");
   (sharedKey.props.onChange as (value: string) => void)("shared-updated-key");
   tree = page.render();
   const updatedModelApi = findElement(tree, (props) => props.label === "API");

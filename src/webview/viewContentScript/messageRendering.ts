@@ -2334,9 +2334,10 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       function renderConversationTabs() {
         syncConversationTabRunningFlowWatch();
         syncAutoInteractiveModeForActiveTab();
-        const tabs = state.conversationTabs && Array.isArray(state.conversationTabs.tabs)
+        const allTabs = state.conversationTabs && Array.isArray(state.conversationTabs.tabs)
           ? state.conversationTabs.tabs
           : [];
+        const tabs = allTabs.filter((tab) => isCliChoiceEnabled(tab && tab.cli));
         if (elements.runningTabCount) {
           elements.runningTabCount.textContent = t("runningTabCount", {
             count: String(tabs.filter(isConversationTabRunning).length),

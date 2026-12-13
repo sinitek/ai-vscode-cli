@@ -95,11 +95,11 @@ Provider "subcoco" declares api_key_env = "KIMI_CODE_API_KEY"
 
 ### 4.3 启动报 `thinking "medium" is not advertised; available: (none)`
 
-原因：模型表缺 `capabilities` / `support_efforts`，ACP 不广告 `thinking`，插件又只下发广告值。
+原因：模型表没有 `capabilities` 声明，或当前模型明确没有 thinking 能力；ACP 不广告 `thinking`，插件又只下发广告值。注意：显式 `capabilities = []` 或不含 `thinking` 的列表会按原样保留。
 
-处置：在配置中心重新保存一次，统一提交链路会给每个模型补缺失的 `thinking` 能力和五档 `support_efforts`；已有能力及显式档位限制不会被覆盖。
+处置：缺少 `capabilities` 或 `support_efforts` 键时，在配置中心重新保存会仅补齐对应默认字段；显式声明（包括空数组）不会被覆盖。若显式能力列表不含 `thinking` 或显式档位列表限制了当前选择，请按服务契约在 TOML 源码中明确修改。
 
-当前 `src/config/kimiCodeConfig.ts` 的默认配置和 `media/config/assets/config-app-ui.js` 的范例都带这些声明；`commitKimiCodeText()` 同时负责旧配置保存时的缺失字段补齐。可视化编辑器不展示高级字段，已有 `capabilities` / `support_efforts` 不会被覆盖。
+当前 `src/config/kimiCodeConfig.ts` 的默认配置和 `media/config/assets/config-app-ui.js` 的范例都带这些声明；`commitKimiCodeText()` 只为缺少字段的模型补默认值。可视化编辑器不展示高级字段；显式 `capabilities` / `support_efforts`（包括空数组）均保留。
 
 ### 4.4 思考下拉没有档位 / 显示了但选不动
 

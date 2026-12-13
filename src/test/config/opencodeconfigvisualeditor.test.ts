@@ -50,7 +50,7 @@ test("visual parser loads current myAPI example and roles", () => {
   assert.equal(provider.id, "myAPI");
   assert.equal(provider.npm, "@ai-sdk/openai-compatible");
   assert.deepEqual(
-    Array.from(provider.models, (model: any) => [model.id, model.name, model.reasoning, model.context]),
+    Array.from(provider.models, (model: any) => [model.id, model.name, model.source.reasoning, model.context]),
     [
       ["main-chat-model", "Main Chat Model", true, "128000"],
       ["small-task-model", "Small Task Model", true, "32768"],
@@ -143,10 +143,11 @@ test("provider and model operations add edit delete and preserve selection", () 
     apiKey: "{env:API_KEY}",
   });
   state = utils.addModel(state, providerId);
-  const modelId = state.providers[0].models[0].id;
+  const addedModel = state.providers[0].models[0];
+  const modelId = addedModel.id;
+  assert.equal(addedModel.source.reasoning, true);
   state = utils.updateModel(state, providerId, modelId, {
     name: "Gateway Model",
-    reasoning: true,
   });
   assert.equal(state.providers[0].name, "Gateway");
   assert.equal(state.providers[0].models[0].name, "Gateway Model");

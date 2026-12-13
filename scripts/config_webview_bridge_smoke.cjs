@@ -45,6 +45,42 @@ async function openSkillsCard(page, platform, title) {
   return dialog;
 }
 
+async function checkToolbars(page) {
+  const content = page.locator(".config-app-content");
+  const skills = content.getByRole("group", { name: "Skills 工具" });
+  assert.deepEqual((await skills.getByRole("button").allTextContents()).map((text) => text.trim()), ["Skills 市场", "导入 Skill"]);
+  const toolbarBox = await skills.boundingBox();
+  const editorBox = await content.locator(".config-editor-shell").boundingBox();
+  assert.ok(toolbarBox && editorBox && toolbarBox.y + toolbarBox.height <= editorBox.y, "Skills 工具栏应位于编辑区上方");
+  for (const button of await skills.getByRole("button").all()) {
+    const box = await button.boundingBox();
+    assert.ok(box && box.x >= toolbarBox.x && box.x + box.width <= toolbarBox.x + toolbarBox.width, "Skills 按钮应位于工具栏内");
+  }
+
+  const marketButton = skills.getByRole("button", { name: "Skills 市场", exact: true });
+  await marketButton.focus();
+  await page.keyboard.press("Enter");
+  const market = page.getByRole("dialog", { name: "Skills 市场", exact: true });
+  await market.getByText("没有匹配的 Skills").waitFor();
+  await market.locator(".ant-modal-close").click();
+  await market.waitFor({ state: "hidden" });
+
+  const directoryToggle = page.getByRole("button", { name: "打开配置目录", exact: true });
+  const narrow = await directoryToggle.isVisible();
+  if (narrow) await directoryToggle.click();
+  const sidebar = page.locator("#config-directory-panel");
+  const config = sidebar.getByRole("group", { name: "配置导入导出" });
+  await config.waitFor();
+  const toolbarButtons = config.getByRole("button");
+  assert.deepEqual((await toolbarButtons.allTextContents()).map((text) => text.replace(/\s/g, "")), ["导出", "导入", ""]);
+  assert.equal(await config.getByRole("button", { name: "配置 CLI 可见性", exact: true }).count(), 1);
+  assert.equal(await sidebar.getByRole("button", { name: /Skill/ }).count(), 0);
+  if (narrow) {
+    await sidebar.getByRole("button", { name: "关闭配置目录", exact: true }).click();
+    await sidebar.waitFor({ state: "hidden" });
+  }
+}
+
 async function checkSkillsCards(page, screenshotLabel) {
   await page.evaluate(() => { window.holdDshSkills = true; });
   const firstDsh = await openSkillsCard(page, "dsh", "DSH");
@@ -74,7 +110,7 @@ async function checkSkillsCards(page, screenshotLabel) {
   const copy = page.getByRole("dialog", { name: "复制 Skill 到其他 CLI", exact: true });
   await copy.waitFor();
   assert.deepEqual((await copy.locator("label").allTextContents()).map((item) => item.trim()), [
-    "Claude", "OpenCode", "Grok", "Codex", "KimiCode", "ZCode",
+    "Claude", "OpenCode", "Grok", "Codex", "KimiCode", "ZCode", "Pi",
   ]);
   await copy.getByRole("checkbox", { name: "ZCode", exact: true }).check();
   await copy.getByRole("button", { name: /^复\s*制$/ }).click();
@@ -89,11 +125,14 @@ async function checkSkillsCards(page, screenshotLabel) {
 
   const reloads = await page.evaluate(() => window.hostMessages.filter((message) =>
     message.action === "getCliSkillsList" && message.platform === "dsh").length);
-  const directoryToggle = page.getByRole("button", { name: "打开配置目录", exact: true });
-  const narrow = await directoryToggle.isVisible();
-  if (narrow) await directoryToggle.click();
-  await page.getByRole("button", { name: "导入 skills", exact: true }).click();
-  if (narrow) await page.keyboard.press("Escape");
+  const toolbar = page.getByRole("group", { name: "Skills 工具" });
+  await toolbar.getByRole("button", { name: "导入 Skill", exact: true }).click();
+  await toolbar.getByRole("button", { name: "导入中...", exact: true }).waitFor();
+  assert.equal(await toolbar.getByRole("button", { name: "导入中...", exact: true }).isDisabled(), true);
+  await page.evaluate(() => {
+    window.dispatchEvent(new MessageEvent("message", { data: window.heldZipResponse }));
+  });
+  await toolbar.getByRole("button", { name: "导入 Skill", exact: true }).waitFor();
   await page.waitForFunction((count) => window.hostMessages.filter((message) =>
     message.action === "getCliSkillsList" && message.platform === "dsh").length > count, reloads);
   await page.locator(".config-editor-dsh").getByRole("button", { name: "Skills", exact: true }).click();
@@ -211,6 +250,7 @@ async function main() {
               data = skillSnapshot(message.platform);
               break;
             }
+            case "searchLobehubSkills": data = { items: [], currentPage: 1, totalPages: 0 }; break;
             case "pickAndInstallLocalSkillZip": {
               skills.dsh.push({ name: "zip-skill" });
               data = { targets: [{ platform: "dsh", name: "zip-skill", status: "installed" }] };
@@ -219,7 +259,8 @@ async function main() {
             default: error = `未准备的宿主动作：${message.action}`;
           }
           const response = { type: "config:response", requestId: message.requestId, success: !error, data, error };
-          if (window.holdCurrent && message.action === "getCurrent") window.heldResponses.push(response);
+          if (message.action === "pickAndInstallLocalSkillZip") window.heldZipResponse = response;
+          else if (window.holdCurrent && message.action === "getCurrent") window.heldResponses.push(response);
           else if (window.holdDshSkills && message.action === "getCliSkillsList" && message.platform === "dsh") {
             window.heldSkillResponses.push(response);
           } else queueMicrotask(() => send(response));
@@ -232,6 +273,7 @@ async function main() {
       assert.equal(await page.locator(".config-app-sidebar-open").count(), 0, "navigation closes mobile directory");
       assert.ok((await page.evaluate(() => window.hostMessages)).some((message) => message.type === "config:request" && message.action === "getList"));
 
+      await checkToolbars(page);
       await checkSkillsCards(page, label);
 
       const requests = await page.evaluate(async (profile) => {
@@ -266,7 +308,7 @@ async function main() {
       assert.equal(await page.evaluate(() => window.hostMessages.at(-1).type), "config:close");
       await page.screenshot({ path: path.join(output, `${label}.png`), fullPage: true });
       results.push({ mode, width, requests: await page.evaluate(() => window.hostMessages.filter((message) => message.type === "config:request").length),
-        checks: ["real resources and ready", "host navigation selects exact profile", "mobile directory closes", "concurrent reversed responses", "save payload", "failed response", "navigation event", "DSH/ZCode Skills buttons and lists", "late response after card switch", "open directory, copy, delete and ZIP refresh", "window/native close contract"] });
+        checks: ["real resources and ready", "host navigation selects exact profile", "mobile directory closes", "separate config and Skills toolbars", "concurrent reversed responses", "save payload", "failed response", "navigation event", "DSH/ZCode Skills buttons and lists", "late response after card switch", "open directory, copy, delete and ZIP refresh", "window/native close contract"] });
       await page.close();
       activePage = undefined;
     }

@@ -17,12 +17,17 @@ installVscodeMock();
 
 const repoRoot = process.cwd();
 
-test("importable configuration examples use high for independent reasoning levels", () => {
+test("importable configuration examples leave optional reasoning levels to the native CLI", () => {
   const source = readProjectFile("media/config/assets/config-app-ui.js");
   const examples = extractBetween(source, "const ps =", "const Nk =");
-  const assignments = Array.from(examples.matchAll(/(?:effortLevel|model_reasoning_effort|default_reasoning_effort)["']?\s*[:=]\s*["']([^"']+)["']/g));
-  assert.equal(assignments.length, 3);
-  assert.deepEqual(assignments.map((match) => match[1]), ["high", "high", "high"]);
+  const claude = extractBetween(examples, "claude: {", "codex: {");
+  const codex = extractBetween(examples, "codex: {", "opencode: {");
+  const grok = extractBetween(examples, "grok: {", "dsh: {");
+  assert.doesNotMatch(claude, /"effortLevel"\s*:/);
+  assert.doesNotMatch(codex, /^\s*model_reasoning_effort\s*=/m);
+  assert.doesNotMatch(grok, /^\s*default_reasoning_effort\s*=/m);
+  assert.match(codex, /^model_reasoning_summary\s*=/m);
+  assert.match(grok, /^reasoning_summary\s*=/m);
 });
 
 type AnyRecord = Record<string, any>;
@@ -2184,17 +2189,30 @@ test("disposed configuration UI does not acknowledge readiness after asynchronou
   assert.equal(harness.listeners.size, 0);
 });
 
+test("configuration UI asset places the shared CLI visibility control beside import and export", () => {
+  const source = readProjectFile("media/config/assets/config-app-ui.js");
+  const view = readProjectFile("src/webview/configView.ts");
+  const panel = readProjectFile("src/webview/configPanel.ts");
+  assert.match(source, /onClick: openImportModal, children: "导入" \}\),\s*be\.jsx\(CliVisibilityControl/);
+  assert.match(source, /配置 CLI 可见性/);
+  assert.match(source, /sinitekUpdateCliEnabled && window\.sinitekUpdateCliEnabled\(cli, value\)/);
+  assert.match(view, /type: "config:updateCliEnabled", cli, enabled/);
+  assert.match(panel, /message\.type === "config:updateCliEnabled"[\s\S]*?this\.updateCliEnabled\(message\.cli, message\.enabled\)/);
+});
+
 test("configuration UI asset exposes platform switching, empty/error states, and compact selectors", () => {
   const uiSource = readProjectFile("media/config/assets/config-app-ui.js");
   const cssSource = readProjectFile(`media/config/assets/${findAsset(".css")}`);
   const listPanel = extractBetween(uiSource, "// Config list panel", "const CLI_GLOBAL_SKILL_TARGETS =");
+  const contentToolbar = extractBetween(uiSource, "const ConfigContentToolbar =", "// Config manager layout");
   const editorPanel = extractBetween(uiSource, "const ConfigEditorPanel =", "const { Header: jk");
   const layout = extractBetween(uiSource, "const CONFIG_MOBILE_NAVIGATION_MEDIA_QUERY", "const readConfigVscodeColor =");
 
   assert.match(listPanel, /H\("claude", \$\)/);
   assert.match(listPanel, /isConfigPlatformEnabled\("claude", cliEnabledByName\) \? H\("claude", \$\)/);
   assert.match(listPanel, /children: "没有已启用的 CLI"/);
-  assert.match(listPanel, /children: "Skills 市场"/);
+  assert.doesNotMatch(listPanel, /children: "Skills 市场"/);
+  assert.match(contentToolbar, /children: "Skills 市场"/);
   assert.match(listPanel, /H\("codex", w\)/);
   assert.match(listPanel, /H\("opencode", O\)/);
   assert.match(listPanel, /H\("grok", grokConfigs\)/);
@@ -2218,7 +2236,6 @@ test("configuration UI asset exposes platform switching, empty/error states, and
   assert.match(editorPanel, /O\.platform === "pi"\s*\? be.jsx\(PiConfigEditor/);
   assert.match(uiSource, /"Agent 目录（PI_CODING_AGENT_DIR）", profile.agentDir/);
   assert.doesNotMatch(editorPanel, /"Session 目录"/);
-  assert.match(uiSource, /"设为默认模型"/);
   assert.match(editorPanel, /"data-testid": "dsh-model-id"/);
   assert.match(editorPanel, /DSH_UI_MODEL_ID/);
   assert.match(layout, /config-mobile-directory-button/);
@@ -2393,9 +2410,8 @@ test("Codex, Claude, and OpenCode visual editor utilities expose stable observab
   assert.match(codexSerialized.content, /model = "gpt-5\.1-codex"/);
   assert.match(codexSerialized.content, /approval_policy = "never"/);
 
-  const claudeState = claude.updateState(claude.createState({}), {
+  const claudeState = claude.updateState(claude.createState({ effortLevel: "high" }), {
     model: "sonnet",
-    effortLevel: "high",
     autoCompactEnabled: "true",
   });
   const claudeSerialized = JSON.parse(claude.serializeState(claudeState).content);

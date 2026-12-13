@@ -829,17 +829,17 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         const tokens = activeRuntime && Number.isFinite(activeRuntime.tokensInContextWindow)
           ? activeRuntime.tokensInContextWindow
           : null;
+        const cli = getActiveConversationCli();
         const hasValue = tokens !== null && tokens >= 0
-          && (!["claude", "opencode", "kimi-code", "zcode"].includes(getActiveConversationCli()) || tokens > 0);
-        const pending = Boolean(state.isRunning && ["codex", "grok"].includes(getActiveConversationCli()) && !hasValue);
-        const unknown = Boolean(activeRuntime && activeRuntime.contextUsageUnknown);
-        if (!hasValue && !pending && !unknown) {
+          && (!["claude", "opencode", "kimi-code", "zcode", "pi"].includes(cli) || tokens > 0);
+        const pending = Boolean(state.isRunning && ["codex", "grok"].includes(cli) && !hasValue);
+        if (!hasValue && !pending) {
           hideContextTokenUsage();
           return;
         }
-        if (pending || unknown) {
-          const title = unknown ? "Pi 尚未提供当前会话的上下文用量" : t("runContextTokensPendingTitle");
-          const aria = unknown ? "上下文用量未知" : t("runContextTokensPendingAria");
+        if (pending) {
+          const title = t("runContextTokensPendingTitle");
+          const aria = t("runContextTokensPendingAria");
           elements.runContextTokens.textContent = t("runContextTokensLabel", { value: "—" });
           elements.runContextTokens.title = title;
           elements.runContextTokens.setAttribute("title", title);
@@ -847,8 +847,9 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           elements.runContextTokens.style.display = "inline-flex";
           return;
         }
-        const value = formatTokensInContextWindowK(tokens);
         const used = String(Math.round(tokens));
+        // Pi may report a real count too small to round to a nonzero value in k.
+        const value = cli === "pi" && tokens < 50 ? used : formatTokensInContextWindowK(tokens);
         const windowSize = activeRuntime && Number.isFinite(activeRuntime.modelContextWindow) && activeRuntime.modelContextWindow > 0
           ? String(Math.round(activeRuntime.modelContextWindow))
           : "";
