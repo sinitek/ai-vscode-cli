@@ -47,12 +47,12 @@
 | 功能 | Codex | Claude Code | OpenCode | Grok Build | DeepSeek Harness | Kimi Code | ZCode | Pi Agent |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 普通 Vibe 对话 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
-| 经典 Loop | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 部分支持 |
-| Loop+ 与主任务普通验收 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 部分支持 |
+| 经典 Loop | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
+| Loop+ 与主任务普通验收 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | Loop / Loop+ 面板独立选主、子模型 | 支持 | 部分支持 | 支持 | 支持 | 支持 | 支持 | 支持 | 支持 |
 | Loop+ 并行验收 | 支持 | 不支持 | 不支持 | 支持 | 不支持 | 不支持 | 不支持 | 不支持 |
 
-- **主、子模型**：Claude 作为主 CLI 时，主模型由档案指定，面板仍可配置子任务路由。OpenCode 从当前档案读取主、子模型，并在运行时应用子模型配置。Pi 支持按角色或跨 CLI 选择档案、模型及思考力度，Pi 作为主 CLI 时，派发保留子任务路由仍有专项修复和验收记录。[主、子模型入口](../src/webview/viewContentScript/modelManager.ts) · [Pi 主任务派发修复计划](../.ch/docs/exec-plans/active/2026-12-13-bugfix-pi-loop-dispatch-routing.md)
+- Claude 作为主 CLI 时，主模型由档案指定，面板仍可配置子任务路由。OpenCode 从当前档案读取主、子模型，并在运行时应用子模型配置。Pi 支持按角色或跨 CLI 选择档案、模型及思考力度。经典 Loop 已验证派发、执行和收尾，Loop+ 已验证全栈和前后端分离两种配置下的交付与 Pi 主任务普通验收。[主、子模型入口](../src/webview/viewContentScript/modelManager.ts) · [Pi 派发与普通验收验证](../.ch/docs/exec-plans/completed/2026-12/2026-12-13-bugfix-pi-loop-dispatch-routing.md)
 - **并行验收**：按 Loop+ 当前**主任务 CLI** 判定。Codex 和 Grok 在开关开启、当前验收批次取得授权且运行连接就绪时使用独立 reviewer。普通子任务可以并行执行。使用其他 CLI 的 Loop+ 主任务由主任务普通验收，Codex 或 Grok 的并行验收路径失败时也可回退普通验收。[并行验收判定](../src/loopplusclonereview.ts) · [并行验收行为](../.ch/docs/product-specs/FEATURE_INVENTORY.md#工具设置按模式显示相关配置2026-11-24)
 
 聊天历史、提示词历史与收藏、Markdown 渲染、任务通知等插件共用功能见 [插件功能清单](插件功能清单.md)。
