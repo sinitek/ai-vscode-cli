@@ -116,6 +116,31 @@ async function writeSkill(root: string, name: string, description?: string): Pro
 }
 
 test.describe("cli global skills", { concurrency: false }, () => {
+  test("Pi lists and mutates the selected Agent skills directory independently", async () => {
+    await withTempHome(async (home) => {
+      const agentA = path.join(home, "pi-profile-a");
+      const agentB = path.join(home, "pi-profile-b");
+      const directoryA = await openCliSkillsDirectory("pi", agentA);
+      const directoryB = await openCliSkillsDirectory("pi", agentB);
+      assert.equal(directoryA, path.join(agentA, "skills"));
+      assert.equal(directoryB, path.join(agentB, "skills"));
+      const project = path.join(home, "project", ".pi");
+      const linkedAgent = path.join(home, "project-alias");
+      await fs.promises.mkdir(project, { recursive: true });
+      await fs.promises.symlink(project, linkedAgent, "junction");
+      await assert.rejects(openCliSkillsDirectory("pi", linkedAgent), /工作区 .pi/);
+      await assert.rejects(fs.promises.stat(path.join(project, "skills")), { code: "ENOENT" });
+      await writeSkill(directoryA, "pi-scope", "Agent A fixture");
+      assert.deepEqual((await getCliSkillsList("pi", agentA)).skills.map((skill) => skill.name), ["pi-scope"]);
+      assert.deepEqual((await getCliSkillsList("pi", agentB)).skills, []);
+      assert.equal((await getCliSkillsList("pi")).directory, path.join(home, ".pi", "agent", "skills"));
+      await copyCliSkill("pi", "pi-scope", "codex", agentA);
+      await deleteCliSkill("pi", "pi-scope", agentA);
+      assert.deepEqual((await getCliSkillsList("pi", agentA)).skills, []);
+      assert.deepEqual((await getCliSkillsList("codex")).skills.map((skill) => skill.name), ["pi-scope"]);
+    });
+  });
+
   test("returns an empty list for an empty global skills directory", async () => {
     await withTempHome(async (homeDir) => {
       const directory = path.join(homeDir, ".claude", "skills");

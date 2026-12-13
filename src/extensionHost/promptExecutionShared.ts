@@ -41,6 +41,7 @@ export type InteractiveTabRun = {
   tabId: string;
   cli: CliName;
   sessionId: string | null;
+  configId?: string | null;
   prompt: string;
   startedAt: number;
   stop: (reason?: string) => void;

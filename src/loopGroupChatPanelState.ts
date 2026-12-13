@@ -21,7 +21,6 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   parallelReviewPhase?: import("./loopplusclonereview").CloneReviewPhase;
   parallelReviewEnabled?: boolean;
   parallelReviewSupported?: boolean;
-  parallelReviewUnsupported?: boolean;
   mainModelRunning?: boolean;
   localExecutionInactive?: boolean;
   runningSubtaskTabs?: readonly RunningSubtaskTab[];
@@ -55,7 +54,6 @@ export function buildLoopGroupChatPanelStateWithDeps(
     if (loopPlus.parallelReviewPhase && deps.parallelReviewProgress) loopPlus.parallelReviewProgress = deps.parallelReviewProgress;
     loopPlus.parallelReviewEnabled = deps.parallelReviewEnabled !== false;
     if (deps.parallelReviewSupported) loopPlus.parallelReviewSupported = true;
-    if (deps.parallelReviewUnsupported) loopPlus.parallelReviewUnsupported = true;
   }
   const historyLoading = history === "deferred";
   const chatFile = historyLoading ? buildLoopMainSubChatTranscriptFile(task.communicationDir) : ensureLoopMainSubChatTranscriptWithDeps(task, deps);

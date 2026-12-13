@@ -12,7 +12,7 @@ import {
   type ModelImportPlatform,
 } from "../../config/modelimport";
 
-const PLATFORMS: ModelImportPlatform[] = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"];
+const PLATFORMS: ModelImportPlatform[] = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"];
 
 const claudeDraft = (): ModelImportDraft => ({ content: JSON.stringify({
   model: "old",
@@ -72,6 +72,14 @@ const DRAFTS: Record<ModelImportPlatform, () => ModelImportDraft> = {
   dsh: dshDraft,
   "kimi-code": kimiDraft,
   zcode: zcodeDraft,
+  pi: () => ({ content: JSON.stringify({
+    schemaVersion: 2,
+    settings: { defaultProvider: "gateway", defaultModel: "old", keep: true },
+    models: { providers: { gateway: {
+      baseUrl: "https://pi.example/v1", api: "openai-responses", apiKey: "pi-secret",
+      models: [{ id: "old", custom: { keep: true } }],
+    } } },
+  }) }),
 };
 
 function readSource(fileName: string): string {
@@ -93,7 +101,7 @@ test("registers one complete strategy per model import platform", () => {
   }
 });
 
-test("exposes only the public provider contract for all seven platforms", () => {
+test("exposes only public provider fields for every model import platform", () => {
   for (const platform of PLATFORMS) {
     const draft = DRAFTS[platform]();
     const providers = getModelImportProviders({ platform, draft }, { env: { CODEX_KEY: "codex-secret" } }).providers;
@@ -104,7 +112,7 @@ test("exposes only the public provider contract for all seven platforms", () => 
       }
       assert.match(provider.id, /^provider-[a-f0-9]{20}$/);
     }
-    assert.doesNotMatch(JSON.stringify(providers), /claude-secret|codex-secret|opencode-secret|grok-secret|dsh-secret|kimi-secret|zcode-secret/);
+    assert.doesNotMatch(JSON.stringify(providers), /claude-secret|codex-secret|opencode-secret|grok-secret|dsh-secret|kimi-secret|zcode-secret|pi-secret/);
   }
 });
 
@@ -122,6 +130,38 @@ test("returns the documented result shapes for discovery and apply", async () =>
   const parsed = JSON.parse(applied.draft.configContent ?? "{}") as any;
   assert.deepEqual(parsed.provider.gateway.models.new, { name: "new" });
   assert.deepEqual(parsed.provider.gateway.models.existing, { name: "Existing" });
+});
+
+test("discovers and imports Pi models while retaining provider, defaults, and hidden fields", async () => {
+  const draft = DRAFTS.pi();
+  const provider = getModelImportProviders({ platform: "pi", draft }).providers[0];
+  assert.equal(provider.protocol, "openai-responses");
+  assert.equal(provider.mode, "multi");
+  assert.equal(provider.baseUrl, "https://pi.example/v1");
+  assert.deepEqual(provider, {
+    id: provider.id,
+    label: "Pi · gateway",
+    baseUrl: "https://pi.example/v1",
+    protocol: "openai-responses",
+    mode: "multi",
+  });
+  const discovered = await discoverImportModels({ platform: "pi", providerId: provider.id, draft }, {
+    fetch: async (url, init) => {
+      assert.equal(url.toString(), "https://pi.example/v1/models");
+      assert.equal(new Headers(init?.headers).get("authorization"), "Bearer pi-secret");
+      return new Response(JSON.stringify({ data: [{ id: "new-model" }, { id: "old" }] }), { status: 200 });
+    },
+  });
+  assert.deepEqual(discovered.models.map((model) => model.id), ["new-model", "old"]);
+  assert.deepEqual(discovered.existingModelIds, ["old"]);
+  const applied = await applyModelImport({ platform: "pi", providerId: provider.id, draft, selectedModelIds: ["new-model"] });
+  const profile = JSON.parse(applied.draft.content ?? "{}");
+  assert.equal(applied.draft.content, applied.draft.configContent);
+  assert.deepEqual(profile.settings, { defaultProvider: "gateway", defaultModel: "old", keep: true });
+  assert.deepEqual(profile.models.providers.gateway.models, [
+    { id: "old", custom: { keep: true } }, { id: "new-model" },
+  ]);
+  assert.deepEqual(draft, DRAFTS.pi());
 });
 
 test("treats already imported models as an equivalent cloned draft without mutating the input", async () => {
@@ -227,7 +267,7 @@ test("writes Codex through the single-model root setting only", async () => {
 
 test("keeps the facade table-driven and the lower layers free of facade imports", () => {
   const facade = readSource("modelimport.ts");
-  assert.doesNotMatch(facade, /case "(?:claude|codex|opencode|grok|dsh|kimi-code|zcode)"/);
+  assert.doesNotMatch(facade, /case "(?:claude|codex|opencode|grok|dsh|kimi-code|zcode|pi)"/);
   assert.doesNotMatch(facade, /payload\.platform ===/);
   for (const layer of ["modelimporttypes.ts", "modelimportshared.ts", "modelimportedits.ts", "modelimportdiscovery.ts", "modelimportplatformstrategies.ts"]) {
     const source = readSource(layer);
@@ -273,7 +313,8 @@ test("derives the facade platform whitelist from the strategy registry", async (
   assert.doesNotMatch(facade, /const MODEL_IMPORT_PLATFORMS = \[/);
   assert.match(facade, /Object\.keys\(MODEL_IMPORT_PLATFORM_STRATEGIES\)/);
   for (const platform of PLATFORMS) {
-    assert.ok(getModelImportProviders({ platform, draft: DRAFTS[platform]() }).providers.length > 0, platform);
+    const providers = getModelImportProviders({ platform, draft: DRAFTS[platform]() }).providers;
+    assert.ok(providers.length > 0, platform);
   }
   assert.throws(() => getModelImportProviders({ platform: "gemini" as ModelImportPlatform, draft: {} }), /platform is unsupported/);
 });

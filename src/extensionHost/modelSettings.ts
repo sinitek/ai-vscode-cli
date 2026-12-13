@@ -119,6 +119,7 @@ const configuredModels = new ConfiguredModelRepository({
   getCurrentConfig: (cli) => configService.getCurrentConfig(cli),
   getConfigById: (cli, configId) => configService.getConfigById(cli, configId),
   readGrokConfigText: () => configService.readGrokConfigText(),
+  readPiProfileModelConfig: (configId) => configService.readPiProfileModelConfig(configId),
 }, (event, payload) => logError(event, payload));
 let loadedConfigStates: {
   workspaceKey: string;
@@ -126,6 +127,7 @@ let loadedConfigStates: {
   preferredIds: Partial<Record<CliName, string | null>>;
 } | null = null;
 const cliModelSelectionStrategies = createCliModelSelectionStrategies({
+  getPiLoopModels: (configId) => configuredModels.getPiLoopModels(configId),
   getCodexConfigModel(configId) {
     return configuredModels.getCodexConfigModel(configId);
   },
@@ -672,7 +674,7 @@ function normalizeThinkingModeForCli(cli: CliName, mode: ThinkingMode): Thinking
   if (cli === "dsh" && mode === "off") {
     return "high";
   }
-  if (cli === "grok" || cli === "dsh" || cli === "zcode" || cli === "opencode") {
+  if (cli === "grok" || cli === "dsh" || cli === "zcode" || cli === "opencode" || cli === "pi") {
     return mode;
   }
   if (cli === "kimi-code") {
@@ -1028,6 +1030,7 @@ async function prepareConfigModels(
     dsh: states.dsh.activeConfigId,
     "kimi-code": states["kimi-code"].activeConfigId,
     zcode: states.zcode.activeConfigId,
+    pi: states.pi.activeConfigId,
   });
   return () => {
     commitModels();
@@ -1130,6 +1133,10 @@ function getSelectedLoopThinkingMode(
     model,
     cliModelSelectionStrategies[cli].resolveStoreConfigKey(configId),
   );
+  if (cli === "pi") {
+    const options = model ? configuredModels.getPiLoopModels(configId)?.thinkingOptionsByModel[model] : undefined;
+    return selected && options?.includes(selected) ? selected : null;
+  }
   if (cli !== "dsh" || !selected) {
     return selected;
   }
@@ -1170,6 +1177,8 @@ function setSelectedLoopThinkingMode(
   thinkingMode: ThinkingMode | null,
   configId: string | null = getActiveConfigIdForCli(cli),
 ): void {
+  if (cli === "pi" && thinkingMode && (!model
+    || !configuredModels.getPiLoopModels(configId)?.thinkingOptionsByModel[model]?.includes(thinkingMode))) return;
   const dshOptions = cli === "dsh"
     ? configuredModels.getDshConfigModels(configId)?.reasoningOptionsByModelId
     : undefined;
@@ -1517,6 +1526,23 @@ function buildModelState(
     }
   }
   const dshConfigId = resolvedIds.dsh ?? null;
+  const piConfigId = resolvedIds.pi ?? null;
+  const piModels = configuredModels.getPiLoopModels(piConfigId);
+  if (piModels) {
+    state.optionsByCli.pi = piModels.models;
+    labelsByCli.pi = piModels.labels;
+    loopOptionsByCli.pi = { main: piModels.models, subtask: piModels.models };
+    const main = getSelectedLoopCliModel("pi", "main", piConfigId);
+    const subtask = getSelectedLoopCliModel("pi", "subtask", piConfigId);
+    selectedLoopByCli.pi = { main, subtask };
+    selectedLoopThinkingByCli.pi = {
+      main: getSelectedLoopThinkingMode("pi", "main", main, piConfigId),
+      subtask: getSelectedLoopThinkingMode("pi", "subtask", subtask, piConfigId),
+    };
+  } else if (configuredModels.getPiLoopModelError(piConfigId)) {
+    issues.pi = "无法读取 Pi 档案，请检查配置。";
+  }
+  state.piLoopThinkingOptionsByModel = piModels?.thinkingOptionsByModel ?? {};
   const dshSelectedModel = state.selectedByCli.dsh;
   state.dshReasoningOptions = dshSelectedModel
     ? [...(configuredModels.getDshConfigModels(dshConfigId)?.reasoningOptionsByModelId[dshSelectedModel] ?? [])]

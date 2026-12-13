@@ -16,6 +16,8 @@ function loadConfigFactory() {
   const examplesStart = ui.indexOf("const ps = {");
   const examplesEnd = ui.indexOf("const Nk = {", examplesStart);
   assert.ok(examplesStart >= 0 && examplesEnd > examplesStart, "找不到配置范例");
+  const piExamplesStart = ui.indexOf("const PI_UI_QUICK_PROVIDER");
+  assert.ok(piExamplesStart >= 0 && examplesStart > piExamplesStart, "找不到 Pi 快捷配置范例");
   const zcodeStart = ui.indexOf("// ZCODE_VISUAL_EDITOR_UTILS_START");
   const zcodeEnd = ui.indexOf("// ZCODE_VISUAL_EDITOR_UTILS_END", zcodeStart);
   assert.ok(zcodeStart >= 0 && zcodeEnd > zcodeStart, "找不到 ZCode 配置工具");
@@ -30,7 +32,7 @@ function loadConfigFactory() {
     createKimiCodeVisualExampleText: () => 'default_model = "kimi-k3.1-pro"\n',
   };
   vm.runInNewContext(
-    `${ui.slice(zcodeStart, zcodeEnd)}\n${ui.slice(examplesStart, examplesEnd)}\n${store.slice(factoryStart, factoryEnd).replace(/,\s*$/, ";")}\nglobalThis.__create = createConfigFromExample; globalThis.__examples = ps;`,
+    `${ui.slice(zcodeStart, zcodeEnd)}\n${ui.slice(piExamplesStart, examplesStart)}\n${ui.slice(examplesStart, examplesEnd)}\n${store.slice(factoryStart, factoryEnd).replace(/,\s*$/, ";")}\nglobalThis.__create = createConfigFromExample; globalThis.__examples = ps;`,
     sandbox,
   );
   return { create: sandbox.__create, examples: sandbox.__examples };
@@ -40,7 +42,7 @@ function plain<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-test("七个 CLI 配置工厂保留对应范例与初始字段", () => {
+test("八个 CLI 配置工厂保留对应范例与初始字段", () => {
   const { create, examples } = loadConfigFactory();
 
   assert.deepEqual(plain(create("Claude 测试", "claude")), {
@@ -87,6 +89,12 @@ test("七个 CLI 配置工厂保留对应范例与初始字段", () => {
     content: examples.zcode.config,
     configContent: examples.zcode.config,
   });
+  assert.deepEqual(plain(create("Pi 测试", "pi")), {
+    name: "Pi 测试",
+    platform: "pi",
+    content: examples.pi.config,
+    configContent: examples.pi.config,
+  });
 });
 
 test("新增配置工厂拒绝未知平台", () => {
@@ -107,7 +115,7 @@ function loadNewConfigFlow(platform: string, saveError?: Error) {
   const messages: string[] = [];
   const { create } = loadConfigFactory();
   const sandbox: Record<string, any> = {
-    URL, Error,
+    URL, Error, e: [],
     createConfigFromExample: create,
     newConfigPlatform: null,
     setNewConfigPlatform: (next: string | null) => { sandbox.newConfigPlatform = next; },
@@ -131,15 +139,15 @@ function loadNewConfigFlow(platform: string, saveError?: Error) {
     section("const DSH_UI_PROVIDER", "const CONFIG_FIELD_HELP_TOOLTIP_TITLE_FALLBACK_DELAY_MS"),
     section("// OPENCODE_VISUAL_EDITOR_UTILS_START", "// CODEX_VISUAL_EDITOR_UTILS_END"),
     section("const GROK_VISUAL_FIELD_IDS", "// Config editor panel"),
-    `const ${section("I = (platform) => setNewConfigPlatform(platform),", "      R = async (k, L) =>").replace(/,\s*$/, ";")}`,
+    `const ${section("createBlankProfile = (platform,", "      R = async (k, L) =>").replace(/,\s*$/, ";")}`,
     "globalThis.handlers = { open: I, submit: addImportedConfig, skip: skipImportedConfig, build: buildCliExampleImport };",
   ].join("\n"), sandbox);
   sandbox.handlers.open(platform);
   return { sandbox, saved, selected, messages };
 }
 
-test("七个 CLI 可跳过导入并选择未保存的空白草稿", () => {
-  for (const platform of ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"]) {
+test("八个 CLI 可跳过导入并选择未保存的空白草稿", () => {
+  for (const platform of ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"]) {
     const { sandbox, saved, selected } = loadNewConfigFlow(platform);
     sandbox.handlers.skip({ name: "  我的草稿  " });
     assert.equal(sandbox.draft.name, "我的草稿");
@@ -154,6 +162,26 @@ test("七个 CLI 可跳过导入并选择未保存的空白草稿", () => {
   const { sandbox } = loadNewConfigFlow("codex");
   sandbox.handlers.skip({ name: " " });
   assert.match(sandbox.draft.name, /^Codex 配置 \d+$/);
+});
+
+test("Pi 快捷添加沿用共享必填弹窗并生成原生多模型配置", async () => {
+  const { sandbox, saved, selected, messages } = loadNewConfigFlow("pi");
+  await sandbox.handlers.submit({ name: "  Personal Gateway  ", base_url: "https://pi.example/v1",
+    api_key: "pi-test-secret", api: "openai-responses", model: "gpt-6.1-sol", reasoning: true });
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].name, "Personal Gateway");
+  assert.deepEqual(selected, [["created-profile", "pi"]]);
+  assert.deepEqual(messages, ["添加成功"]);
+  const imported = sandbox.handlers.build("pi-config", { name: "Personal Gateway",
+    base_url: "https://pi.example/v1", api_key: "pi-test-secret", api: "openai-responses", model: "gpt-6.1-sol", reasoning: true });
+  const profile = JSON.parse(imported.content);
+  assert.equal(profile.models.providers["sinitek-custom"].baseUrl, "https://pi.example/v1");
+  assert.equal(profile.models.providers["sinitek-custom"].apiKey, "pi-test-secret");
+  assert.equal(profile.models.providers["sinitek-custom"].api, "openai-responses");
+  assert.deepEqual(profile.models.providers["sinitek-custom"].models, [{ id: "gpt-6.1-sol", reasoning: true }]);
+  assert.equal(profile.settings.defaultModel, "gpt-6.1-sol");
+  assert.deepEqual(JSON.parse(saved[0].content), profile);
+  assert.equal(saved[0].content, saved[0].configContent);
 });
 
 test("空白草稿仅在成功保存后持久化，失败可重试且删除不请求宿主", async () => {

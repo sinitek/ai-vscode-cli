@@ -551,7 +551,14 @@ test("群聊区分主模型能力、并行验收运行和主任务验收", async
   enabled = true;
   mainCli = "claude";
   await update();
-  assert.equal(await capability.textContent(), "当前 CLI 暂不支持并行验收，仍由主任务照常验收。");
+  assert.equal(await reviewSwitch.count(), 0);
+  assert.equal(await capability.count(), 0);
+  assert.equal(await panel.getByText("当前 CLI 暂不支持并行验收", { exact: false }).count(), 0);
+  assert.match(await activity.textContent(), /^验收中/);
+
+  mainCli = "codex";
+  await update();
+  assert.equal(await reviewSwitch.isChecked(), true);
 });
 
 for (const width of [260, 1280]) {
@@ -1225,7 +1232,7 @@ test("同一群聊页面随子任务续跑、再次中断和待验收更新成�
 for (const width of [260, 1280]) {
   test(`${width}px 并行验收开关支持点击、键盘、刷新及保存失败恢复`, async context => {
     const initial = { ...state, task: { ...task, status: "running" }, loopPlus: { ...state.loopPlus,
-      activity: "reviewing", phase: "reviewing", parallelReviewPhase: "running" } };
+      activity: "reviewing", phase: "reviewing", parallelReviewPhase: "running", parallelReviewSupported: true } };
     const { page, deliver } = await openGroupChat(context, initial, { width, height: 900 });
     await page.evaluate(() => {
       const tokens = {

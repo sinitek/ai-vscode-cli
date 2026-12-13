@@ -54,6 +54,7 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type LobehubSkillMarketOptions = {
   fetchImpl?: FetchLike;
   maxZipBytes?: number;
+  piAgentDir?: string;
 };
 
 function normalizeQuery(value: unknown): string {
@@ -292,6 +293,7 @@ export async function installLobehubSkill(
     zipBytes,
     maxZipBytes,
     tempPrefix: "sinitek-lobehub-skill-",
+    piAgentDir: options.piAgentDir,
     platforms,
     resolvePackages: async (tempRoot) => {
       const packages = await findSkillPackages(tempRoot, identifier);

@@ -944,13 +944,17 @@ test("host commits captured identities and model data together after concurrent 
     checkIdentity("grok");
     throw new Error("synthetic Grok failure");
   });
+  context.mock.method(configService, "readPiProfileModelConfig", async () => {
+    checkIdentity("pi");
+    return { schemaVersion: 2, models: { providers: { fixture: { models: [{ id: "Pi-Model" }] } } } };
+  });
   context.mock.method(configService, "getConfigById", async (cli: CliName, configId: string) => {
     checkIdentity(cli);
     assert.equal(configId, "dsh-profile");
     return { id: configId, name: cli, platform: cli, content: nativeConfigContent(cli), createdAt: 1, updatedAt: 1 };
   });
   const refreshing = host.prepareConfigModels(states, "workspace");
-  assert.deepEqual(reads, ["codex", "grok", "kimi-code", "zcode", "dsh"]);
+  assert.deepEqual(reads, ["codex", "grok", "kimi-code", "zcode", "dsh", "pi"]);
   await Promise.resolve();
   await Promise.resolve();
   const partial = host.buildModelState();
@@ -958,6 +962,7 @@ test("host commits captured identities and model data together after concurrent 
   assert.deepEqual(partial.optionsByCli.dsh, []);
   assert.deepEqual(partial.optionsByCli["kimi-code"], []);
   assert.deepEqual(partial.optionsByCli.zcode, []);
+  assert.deepEqual(partial.optionsByCli.pi, []);
   assert.equal(partial.issuesByCli?.grok, undefined);
   releaseCodex({ content: 'model = "late-model"' });
   const commit = await refreshing;
@@ -967,6 +972,7 @@ test("host commits captured identities and model data together after concurrent 
   assert.ok(published.optionsByCli.dsh.length > 0);
   assert.ok(published.optionsByCli["kimi-code"].length > 0);
   assert.ok(published.optionsByCli.zcode.length > 0);
+  assert.deepEqual(published.loopOptionsByCli?.pi, { main: ["fixture/Pi-Model"], subtask: ["fixture/Pi-Model"] });
   assert.match(published.issuesByCli?.grok ?? "", /配置读取失败/);
   assert.equal(host.getSelectedCliModel("codex"), "late-model");
   assert.deepEqual(errors, ["grok-config-models-read-failed"]);

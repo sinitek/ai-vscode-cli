@@ -36,6 +36,7 @@ const entryRunners: {
   dsh: (entry) => entry.runner,
   "kimi-code": (entry) => entry.runner,
   zcode: (entry) => entry.runner,
+  pi: (entry) => entry.runner,
 };
 
 export class InteractiveRunnerManager {
@@ -116,6 +117,7 @@ export class InteractiveRunnerManager {
       case "dsh": return dispatch(runnerLifecycleStrategies.dsh);
       case "kimi-code": return dispatch(runnerLifecycleStrategies["kimi-code"]);
       case "zcode": return dispatch(runnerLifecycleStrategies.zcode);
+      case "pi": return dispatch(runnerLifecycleStrategies.pi);
     }
   }
 
@@ -141,6 +143,20 @@ export class InteractiveRunnerManager {
 
   public getOrCreateZcodeRunner(options: RunnerCreateOptionsByCli["zcode"]): RunnerByCli["zcode"] {
     return this.getOrCreateRunner("zcode", options);
+  }
+
+  public getOrCreatePiRunner(options: RunnerCreateOptionsByCli["pi"]): RunnerByCli["pi"] {
+    return this.getOrCreateRunner("pi", options);
+  }
+
+  public hasPiRunner(sessionId: string | null, runner: RunnerByCli["pi"]): boolean {
+    const entry = this.getEntry("pi", sessionId);
+    return Boolean(entry?.cli === "pi" && entry.runner === runner);
+  }
+
+  public getPiRunner(sessionId: string | null): RunnerByCli["pi"] | null {
+    const entry = this.getEntry("pi", sessionId);
+    return entry?.cli === "pi" ? entry.runner : null;
   }
 
   private getOrCreateRunner<TCli extends InteractiveRunnerCli>(
@@ -325,7 +341,7 @@ export class InteractiveRunnerManager {
   }
 
   private isInteractiveRunnerCli(cli: CliName): cli is InteractiveRunnerCli {
-    return cli === "codex" || cli === "claude" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode";
+    return cli === "codex" || cli === "claude" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode" || cli === "pi";
   }
 
   private disposeEntry(key: string): void {

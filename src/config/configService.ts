@@ -49,6 +49,9 @@ import {
 import { commitDshDocument } from "../cli/dshConfigModels";
 import { assertConfigSourceFormat } from "./configSourceValidation";
 import { getCanonicalConfigContent, normalizeConfigProfileFields } from "./configprofilenormalization";
+import { parsePiConfigContent, resolvePiAgentDirectory, resolvePiProfileConfig, type PiPathOptions, type ResolvedPiProfile } from "./piConfig";
+import { preparePiAgentConfig, readPiAgentConfig } from "./piAgentConfig";
+export { readPiAgentConfig };
 import { assertConfigCopyAllowed, buildConfigCopy, createConfigCopyName } from "./configCopy";
 import {
   activateDshProfile,
@@ -214,6 +217,9 @@ export async function readRuntimeConfigFingerprint(
     case "zcode":
       content = await readZcodeProviderConfigText();
       break;
+    case "pi":
+      content = configId ? (await getConfigById("pi", configId))?.configContent : null;
+      break;
   }
   return createHash("sha256").update(JSON.stringify([cli, configId, content])).digest("hex");
 }
@@ -276,7 +282,7 @@ type BackupPlatformSpec = {
   readFiles: () => Promise<BackupFileSpec[]>;
 };
 
-type BackupRegistryPlatform = Exclude<CurrentConfigPlatform, "zcode">;
+type BackupRegistryPlatform = Exclude<CurrentConfigPlatform, "zcode" | "pi">;
 
 function writeBackupFile(spec: BackupFileSpec, backupPath: string): Promise<void> {
   if (spec.mode === undefined) {
@@ -423,6 +429,7 @@ const cliRuntimeConfigStrategies = createCliRuntimeConfigStrategies({
     backupZcodeConfig: () => backupZcodeProviderConfig(),
     createDefaultConfigText: createZcodeExampleText,
   },
+  pi: {},
 });
 
 const configApplyQueues = new Map<CurrentConfigPlatform, { tail: Promise<void>; pendingApplies: number }>();
@@ -466,9 +473,10 @@ function enqueueConfigApply(
 }
 
 export async function getBackupList(platform: LegacyConfigPlatformInput): Promise<string[]> {
+  const normalizedPlatform = normalizeConfigPlatform(platform);
+  if (normalizedPlatform === "pi") return [];
   await ensureDir(BACKUP_DIR);
   const files = await fs.readdir(BACKUP_DIR);
-  const normalizedPlatform = normalizeConfigPlatform(platform);
   const prefix = getBackupPrefix(normalizedPlatform);
   return files.filter((file) => file.startsWith(prefix)).sort().reverse();
 }
@@ -538,7 +546,7 @@ export async function getConfigList(platform: LegacyConfigPlatformInput): Promis
 
 type LegacyConfigOrder = ConfigOrder & { gemini?: string[] };
 
-const DEFAULT_CONFIG_ORDER: ConfigOrder = { claude: [], codex: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [] };
+const DEFAULT_CONFIG_ORDER: ConfigOrder = { claude: [], codex: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [], pi: [] };
 
 function normalizeConfigOrder(order: LegacyConfigOrder): ConfigOrder {
   return {
@@ -549,6 +557,7 @@ function normalizeConfigOrder(order: LegacyConfigOrder): ConfigOrder {
     dsh: Array.isArray(order.dsh) ? [...order.dsh] : [],
     "kimi-code": Array.isArray(order["kimi-code"]) ? [...order["kimi-code"]] : [],
     zcode: Array.isArray(order.zcode) ? [...order.zcode] : [],
+    pi: Array.isArray(order.pi) ? [...order.pi] : [],
   };
 }
 
@@ -717,6 +726,34 @@ export async function getConfigById(
   } catch {
     return null;
   }
+}
+
+export async function getPiSkillsAgentDirectory(profileId: string | null): Promise<string> {
+  if (!profileId) return resolvePiAgentDirectory();
+  const profile = await getConfigById("pi", profileId);
+  if (!profile) throw new Error("找不到所选 Pi 档案。");
+  return resolvePiAgentDirectory(parsePiConfigContent(getCanonicalConfigContent(profile)).agentDir);
+}
+
+export async function getPiProfileForRun(
+  profileId: string | null,
+  options: PiPathOptions = {},
+): Promise<ResolvedPiProfile> {
+  if (!profileId) return resolvePiProfileConfig('{"schemaVersion":1}', options);
+  const profile = await getConfigById("pi", profileId);
+  if (!profile) throw new Error("Pi profile was not found.");
+  return preparePiAgentConfig(getCanonicalConfigContent(profile), profileId, options);
+}
+
+export async function readPiProfileModelConfig(profileId: string) {
+  const item = await getConfigById("pi", profileId);
+  if (!item) throw new Error("找不到所选 Pi 档案。");
+  const profile = parsePiConfigContent(getCanonicalConfigContent(item));
+  const inherited = profile.models && profile.settings ? {} : await readPiAgentConfig(profile.agentDir, {
+    models: profile.models === undefined,
+    settings: profile.settings === undefined,
+  });
+  return { ...inherited, ...profile };
 }
 
 function generateId(): string {

@@ -744,7 +744,81 @@ test("routes Codex Loop with explicit main and subtask model payload fields", as
   });
 });
 
-for (const cli of ["codex", "grok", "dsh", "kimi-code", "zcode"] as const) {
+for (const childCli of ["pi", "codex"] as const) {
+  for (const mode of ["fullstack", "split"] as const) {
+    test(`Pi Loop+ forwards the ${mode} route to ${childCli} without a backend CLI override`, async () => {
+      const { deps, calls } = createSendPromptHarness("pi");
+      const roleFields = mode === "fullstack"
+        ? {
+          loopSubtaskFullstackCli: childCli,
+          loopSubtaskFullstackConfigId: "child-profile",
+          loopSubtaskFullstackModel: "provider/child",
+          loopSubtaskFullstackThinkingMode: "max" as const,
+        }
+        : {
+          loopSubtaskFrontendCli: childCli,
+          loopSubtaskFrontendConfigId: "child-profile",
+          loopSubtaskFrontendModel: "provider/child",
+          loopSubtaskFrontendThinkingMode: "max" as const,
+        };
+
+      await handlePanelMessageWithDeps({
+        type: "sendPrompt",
+        prompt: "派发编写工作区文件的子任务",
+        interactiveMode: "loop_plus",
+        tabId: "tab-opencode-smoke",
+        cli: "pi",
+        loopSubtaskMode: mode,
+        loopMainModel: "provider/main",
+        loopMainThinkingMode: "xhigh",
+        loopSubtaskModel: "provider/backend",
+        loopSubtaskThinkingMode: "medium",
+        ...roleFields,
+      }, deps);
+
+      assert.equal(calls.runLoopPrompt.length, 1);
+      const { input } = calls.runLoopPrompt[0];
+      assert.equal(input.model, "provider/main");
+      assert.equal(input.loopSubtaskMode, mode);
+      assert.equal(input.loopMainThinkingMode, "xhigh");
+      assert.equal(input.loopSubtaskModel, "provider/backend");
+      assert.equal(input.loopSubtaskThinkingMode, "medium");
+      for (const [key, expected] of Object.entries(roleFields)) {
+        assert.equal(input[key as keyof PromptRunInputForPanel], expected, key);
+      }
+    });
+  }
+}
+
+test("Loop+ normalizes frontend thinking for the Pi child CLI", async () => {
+  const { deps, calls } = createSendPromptHarness("codex");
+  const resolvedClis: string[] = [];
+  deps.normalizeThinkingModeForCli = (cli, mode) => {
+    resolvedClis.push(cli);
+    return cli === "pi" ? mode : "high";
+  };
+  await handlePanelMessageWithDeps({
+    type: "sendPrompt",
+    prompt: "验证 Pi 前端路由",
+    interactiveMode: "loop_plus",
+    cli: "codex",
+    tabId: "tab-opencode-smoke",
+    loopSubtaskMode: "split",
+    loopSubtaskFrontendCli: "pi",
+    loopSubtaskFrontendConfigId: "pi-profile",
+    loopSubtaskFrontendModel: "provider/frontend",
+    loopSubtaskFrontendThinkingMode: "xhigh",
+  }, deps);
+  assert.equal(calls.runLoopPrompt.length, 1);
+  const { input } = calls.runLoopPrompt[0];
+  assert.equal(input.loopSubtaskFrontendCli, "pi");
+  assert.equal(input.loopSubtaskFrontendConfigId, "pi-profile");
+  assert.equal(input.loopSubtaskFrontendModel, "provider/frontend");
+  assert.equal(input.loopSubtaskFrontendThinkingMode, "xhigh");
+  assert.deepEqual(resolvedClis, ["pi"]);
+});
+
+for (const cli of ["codex", "grok", "dsh", "kimi-code", "zcode", "pi"] as const) {
   for (const interactiveMode of ["loop", "loop_plus"] as const) {
     test(`${cli} ${interactiveMode} retains separate role model and thinking snapshots`, async () => {
       const { deps, calls } = createSendPromptHarness(cli);

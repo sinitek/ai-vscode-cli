@@ -429,6 +429,7 @@ function browserScript(): string {
     [VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "isOpenCodeRoleModelMode"],
     [VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getLoopRoleModelsForCli"],
     [VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getSelectedLoopRoleModelForCli"],
+    [VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "syncPiModelControls"],
     [VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "syncModelSelectorByInteractiveMode"],
     [VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "normalizeModelSelection"],
     [VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "normalizeThinkingModeSelection"],

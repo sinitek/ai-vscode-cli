@@ -207,6 +207,7 @@ test("copy and delete results stay with the source, including a switch away and 
   const target = { current: { key: sourceKey } };
   const sandbox = {
     skillsPlatform: "dsh",
+    skillsProfileId: undefined,
     skillsTargetKey: sourceKey,
     skillsLoadTargetRef: target,
     setPendingSkillName: (name: string) => pending.push(name),

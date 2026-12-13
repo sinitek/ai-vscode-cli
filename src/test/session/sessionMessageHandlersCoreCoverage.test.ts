@@ -893,10 +893,16 @@ test("opens the requested config for editing without applying it or switching CL
   const harness = createHarness();
   t.after(harness.restore);
   const targets: unknown[] = [];
+  const restorers: Array<(() => void) | undefined> = [];
+  const restoreFocus = () => undefined;
+  harness.deps.restoreConfigFocus = restoreFocus;
   let syncs = 0;
   let applies = 0;
   harness.deps.getConfigManagerPanel = () => ({
-    show: (target: unknown) => targets.push(target),
+    show: (target: unknown, restore?: () => void) => {
+      targets.push(target);
+      restorers.push(restore);
+    },
     syncActiveConfig: () => { syncs += 1; },
   } as unknown as ReturnType<PanelMessageHandlerDeps["getConfigManagerPanel"]>);
   harness.deps.applyConfigById = async () => { applies += 1; return "applied"; };
@@ -904,6 +910,7 @@ test("opens the requested config for editing without applying it or switching CL
   await handlePanelMessageWithDeps({ type: "openConfig", cli: "codex", configId: null }, harness.deps);
   await handlePanelMessageWithDeps({ type: "openConfig" }, harness.deps);
   assert.deepEqual(targets, [{ cli: "claude", configId: "selected" }, undefined, undefined]);
+  assert.deepEqual(restorers, [restoreFocus, restoreFocus, restoreFocus]);
   assert.equal(syncs, 3);
   assert.equal(applies, 0);
   assert.equal(harness.state.currentCli, "codex");

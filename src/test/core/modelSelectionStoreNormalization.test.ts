@@ -166,17 +166,19 @@ test("model projections normalize once without changing multi-config, role, lega
     selectedLoopFullstackCliByConfigId: {},
   } as unknown as CliModelStore;
   const configIds = {
-    codex: "alpha", claude: "beta", opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null,
-  };
+    codex: "alpha", claude: "beta", opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null, pi: null,
+  } satisfies Record<CliName, string | null>;
   const state = buildModelState(raw, (cli) => configIds[cli] ?? null, { ...configIds, claude: null });
 
   assert.deepEqual(state.selectedByCli, {
-    codex: "Selected", claude: null, opencode: null, grok: "Selected", dsh: null, "kimi-code": "legacy-selected", zcode: null,
+    codex: "Selected", claude: null, opencode: null, grok: "Selected", dsh: null, "kimi-code": "legacy-selected", zcode: null, pi: null,
   });
   assert.deepEqual(state.optionsByCli.codex, ["Alpha", "Beta", "Selected"]);
   assert.deepEqual(state.managedByCli.codex, ["Alpha", "Beta"]);
+  assert.deepEqual(state.optionsByCli.pi, []);
+  assert.deepEqual(state.managedByCli.pi, []);
   assert.deepEqual(state.activeConfigIdByCli, {
-    codex: "alpha", claude: null, opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null,
+    codex: "alpha", claude: null, opencode: "alpha", grok: "alpha", dsh: "beta", "kimi-code": "gamma", zcode: null, pi: null,
   });
   assert.deepEqual(state.selectedLoopByCli, {
     codex: { main: "Selected", subtask: "Selected" },

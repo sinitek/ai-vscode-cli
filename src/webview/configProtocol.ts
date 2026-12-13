@@ -30,6 +30,7 @@ export const CONFIG_ACTIONS = [
   "copy",
   "delete",
   "getCurrent",
+  "readPiAgentConfig",
   "apply",
   "backup",
   "getBackups",
@@ -59,14 +60,15 @@ export type ConfigRequestPayload =
   | { action: "copy"; payload: CopyConfigPayload }
   | { action: "delete"; platform: ConfigPlatform; id: string }
   | { action: "getCurrent"; platform: ConfigPlatform }
+  | { action: "readPiAgentConfig"; agentDir?: string }
   | { action: "apply"; platform: ConfigPlatform; payload: ApplyPayload }
   | { action: "backup"; platform: ConfigPlatform }
   | { action: "getBackups"; platform: ConfigPlatform }
   | { action: "initDefault"; platform: ConfigPlatform }
-  | { action: "getCliSkillsList"; platform: string }
-  | { action: "openCliSkillsDirectory"; platform: string }
-  | { action: "deleteCliSkill"; platform: string; name: string }
-  | { action: "copyCliSkill"; platform: string; name: string; targetPlatform: string }
+  | { action: "getCliSkillsList"; platform: string; profileId?: string }
+  | { action: "openCliSkillsDirectory"; platform: string; profileId?: string }
+  | { action: "deleteCliSkill"; platform: string; profileId?: string; name: string }
+  | { action: "copyCliSkill"; platform: string; profileId?: string; name: string; targetPlatform: string }
   | { action: "searchLobehubSkills"; payload?: { query?: string; page?: number } }
   | { action: "installLobehubSkill"; payload?: { identifier?: string; platforms?: string[] } }
   | { action: "pickAndInstallLocalSkillZip" }

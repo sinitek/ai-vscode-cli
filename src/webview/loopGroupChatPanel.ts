@@ -2419,8 +2419,7 @@ function renderLoopPlusPanels(
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
     ${renderLoopPlusStatusSummary(state, strings)}
     ${projection.parallelReviewProgress ? renderParallelReviewProgress(projection.parallelReviewProgress) : ""}
-    <label class="loop-plus-review-toggle" title="全局设置，从下次触发验收时生效"><span>并行验收</span><input type="checkbox" role="switch" data-parallel-review-toggle aria-label="并行验收" ${projection.parallelReviewEnabled !== false ? "checked" : ""} /></label>
-    ${projection.parallelReviewUnsupported ? `<div class="loop-plus-review-capability" data-loop-plus-field="parallel-review-capability">${escapeHtml(strings.loopPlusParallelReviewUnsupported)}</div>` : ""}
+    ${projection.parallelReviewSupported ? `<label class="loop-plus-review-toggle" title="全局设置，从下次触发验收时生效"><span>并行验收</span><input type="checkbox" role="switch" data-parallel-review-toggle aria-label="并行验收" ${projection.parallelReviewEnabled !== false ? "checked" : ""} /></label>` : ""}
   </section>`;
 }
 

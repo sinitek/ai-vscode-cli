@@ -26,6 +26,9 @@ type SessionPanelMessageDeps = Pick<
   | "syncCurrentSessionWithActiveTab"
   | "getActiveConfigIdForCli"
   | "selectCliModel"
+  | "getPiSessionOptions"
+  | "setPiSessionModel"
+  | "setPiThinkingLevel"
   | "selectCliLoopModel"
   | "selectLoopSubtaskCli"
   | "updateOpenCodeRoleModel"
@@ -66,6 +69,7 @@ type SessionPanelMessageDeps = Pick<
   | "readStoredToolSettings"
   | "resetConversationTabSession"
   | "getConfigManagerPanel"
+  | "restoreConfigFocus"
   | "applyConfigById"
   | "waitForConfigApply"
   | "manageKimiCodeModelList"
@@ -103,6 +107,26 @@ export function createSessionPanelMessageHandlers(
         : deps.getActiveConfigIdForCli(message.cli);
       deps.selectCliModel(message.cli, message.model ?? null, configId);
       await deps.postPanelState();
+    },
+
+    getPiSessionOptions: async (message) => {
+      await deps.getPiSessionOptions?.(message.tabId, message.sessionId, message.configId).catch(() => undefined);
+    },
+
+    setPiSessionModel: async (message) => {
+      try {
+        await deps.setPiSessionModel?.(message.tabId, message.sessionId, message.configId, message.model);
+      } catch (error) {
+        deps.showWebviewError("Pi 模型切换失败", error);
+      }
+    },
+
+    setPiThinkingLevel: async (message) => {
+      try {
+        await deps.setPiThinkingLevel?.(message.tabId, message.sessionId, message.configId, message.level);
+      } catch (error) {
+        deps.showWebviewError("Pi 思考力度切换失败", error);
+      }
     },
 
     selectCliLoopModel: async (message) => {
@@ -460,12 +484,14 @@ export function createSessionPanelMessageHandlers(
     },
 
     openConfig: (message) => {
-      deps.getConfigManagerPanel()?.show(
+      const manager = deps.getConfigManagerPanel();
+      manager?.show(
         message.cli && message.configId
           ? { cli: message.cli, configId: message.configId }
           : undefined,
+        deps.restoreConfigFocus,
       );
-      deps.getConfigManagerPanel()?.syncActiveConfig();
+      manager?.syncActiveConfig();
     },
 
     applyConfig: async (message) => {

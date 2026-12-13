@@ -34,6 +34,10 @@ import { CliName, InteractiveMode, ThinkingMode } from "./cli/types";
 import { ChatMessage } from "./webview/types";
 import { appendBoundedUtf8Text } from "./boundedText";
 import { getErrorInfo } from "./promptRetry";
+import * as path from "path";
+import * as fs from "fs/promises";
+import { readPiSessionCwd } from "./config/piAgentConfig";
+import { PiCompactionTimeoutError } from "./interactive/piRunner";
 
 type GeminiStreamJsonState = {
   remainder: string;
@@ -500,7 +504,7 @@ export type ContextCompactionRunStatus = "end" | "error" | "stopped";
 export type ContextCompactionRunnerManager = Pick<
   InteractiveRunnerManager,
   "beginActiveRun" | "endActiveRun" | "getOrCreateCodexRunner" | "getOrCreateClaudeRunner" | "getOrCreateGrokRunner" | "getOrCreateKimiCodeRunner" | "hasKimiCodeRunner" | "getOrCreateZcodeRunner" | "hasZcodeRunner" | "waitForPendingDisposal" | "setRunner"
->;
+> & Partial<Pick<InteractiveRunnerManager, "getPiRunner">>;
 
 export type ContextCompactionRunDeps = {
   getCurrentCli: () => CliName;
@@ -578,9 +582,9 @@ export type ContextCompactionRunDeps = {
     | {
       type: "contextTokenUsage";
       tabId?: string;
-      tokensInContextWindow: number;
-      modelContextWindow: number;
-      contextWindowSource: "zcode-projection" | "kimi-config-window";
+      tokensInContextWindow: number | null;
+      modelContextWindow: number | null;
+      contextWindowSource: "zcode-projection" | "kimi-config-window" | "pi-native";
     }
   ) => void;
   updateProcessTitle: (cli: CliName, sessionId: string) => void;
@@ -947,7 +951,60 @@ const contextCompactionStrategyRegistry: ContextCompactionStrategyRegistry = {
     cli: "zcode",
     execute: executeZcodeContextCompaction,
   },
+  pi: {
+    cli: "pi",
+    execute: executePiContextCompaction,
+  },
 };
+
+export async function executePiContextCompaction(
+  deps: ContextCompactionRunDeps,
+  run: ContextCompactionPreparedRun,
+  hooks: ContextCompactionStrategyHooks,
+): Promise<boolean> {
+  const manager = deps.interactiveRunnerManager;
+  const runner = manager.getPiRunner?.(run.sessionId);
+  if (!runner || runner.status.kind !== "ready") throw new Error("Pi compaction refused: runner");
+  const originalTab = run.tabId ? deps.getContextCompactionTabState?.(run.tabId) : undefined;
+  const compactionRunId = deps.getActiveRunId();
+  const current = (): boolean => {
+    if (deps.getActiveRunId() !== compactionRunId
+      || deps.getActiveConfigIdForCli("pi") !== run.activeConfigId) return false;
+    if (run.tabId && deps.getContextCompactionTabState) {
+      const tab = deps.getContextCompactionTabState(run.tabId);
+      if (!originalTab || !tab || tab.cli !== "pi" || tab.sessionId !== run.sessionId
+        || tab.runRevision !== originalTab.runRevision) return false;
+    }
+    return manager.getPiRunner?.(run.sessionId) === runner;
+  };
+  return withActiveCompactionRunner(manager, run, async () => {
+    const state = await hooks.withCompactionTimeout(runner.getState());
+    if (!current()) return false;
+    const mappedSessionPath = deps.resolveInteractiveMappedId("pi", run.sessionId);
+    const sessionCwd = state.sessionFile ? await readPiSessionCwd(state.sessionFile) : null;
+    const [recordedCwd, activeCwd] = sessionCwd
+      ? await Promise.all([fs.realpath(sessionCwd), fs.realpath(run.cwd ?? process.cwd())])
+      : [null, null];
+    if (state.sessionId !== run.sessionId) throw new Error("Pi compaction refused: session-id");
+    if (!state.sessionFile || !mappedSessionPath
+      || (mappedSessionPath !== state.sessionId
+        && (!path.isAbsolute(mappedSessionPath) || path.resolve(mappedSessionPath) !== path.resolve(state.sessionFile)))) {
+      throw new Error("Pi compaction refused: session-path");
+    }
+    if (recordedCwd !== activeCwd) throw new Error("Pi compaction refused: cwd");
+    if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error("Pi compaction refused: busy");
+    hooks.setStopCurrentTurn(() => { void runner.abort().catch(() => undefined); });
+    await hooks.withCompactionTimeout(runner.compact());
+    if (!current()) return false;
+    const usage = await hooks.withCompactionTimeout(runner.getContextUsage().catch(() => null));
+    if (!current()) return false;
+    deps.sendPanelMessage({ type: "contextTokenUsage", tabId: run.tabId ?? undefined,
+      tokensInContextWindow: usage?.tokens ?? null, modelContextWindow: usage?.contextWindow || null,
+      contextWindowSource: "pi-native" });
+    deps.appendSystemMessage("Pi 当前会话上下文压缩已完成。");
+    return true;
+  });
+}
 
 async function executeKimiContextCompaction(
   deps: ContextCompactionRunDeps,
@@ -1101,8 +1158,8 @@ async function executeZcodeContextCompaction(
   });
 }
 
-function resolveContextCompactionStrategy(cli: CliName): ContextCompactionStrategy | undefined {
-  if (!isAutoContextCompactionCli(cli)) {
+function resolveManualContextCompactionStrategy(cli: CliName): ContextCompactionStrategy | undefined {
+  if (cli === "dsh") {
     return undefined;
   }
   return contextCompactionStrategyRegistry[cli];
@@ -1118,7 +1175,10 @@ export async function runContextCompactionWithDeps(
   const timeoutMs = typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? Math.floor(options.timeoutMs)
     : null;
-  if (!canHostContextCompaction(cli, deps.isInteractiveSupported(cli))) {
+  const strategy = resolveManualContextCompactionStrategy(cli);
+  const interactiveHostAvailable = deps.isInteractiveSupported(cli);
+  const isPiNativeManualCompaction = strategy?.cli === "pi" && interactiveHostAvailable;
+  if (!canHostContextCompaction(cli, interactiveHostAvailable) && !isPiNativeManualCompaction) {
     if (!silent) {
       deps.appendSystemMessageForCli(cli, deps.getCurrentSessionId(cli), t("rules.compactUnsupported"));
     }
@@ -1130,14 +1190,16 @@ export async function runContextCompactionWithDeps(
     }
     return false;
   }
-  const currentSessionId = options.sessionId ?? deps.getCurrentSessionId(cli);
+  const currentSessionId = options.sessionId ?? (cli === "pi" && tabId && deps.getContextCompactionTabState
+    ? deps.getContextCompactionTabState(tabId)?.sessionId ?? null
+    : deps.getCurrentSessionId(cli));
   if (!currentSessionId) {
     if (!silent) {
       deps.appendSystemMessageForCli(cli, currentSessionId, t("rules.compactNoSession"));
     }
     return false;
   }
-  const resolvedSessionId = await deps.resolveInteractiveSessionForResume(cli, currentSessionId, tabId);
+  const resolvedSessionId = cli === "pi" ? currentSessionId : await deps.resolveInteractiveSessionForResume(cli, currentSessionId, tabId);
   if (resolvedSessionId === undefined || !resolvedSessionId) {
     return false;
   }
@@ -1241,7 +1303,6 @@ export async function runContextCompactionWithDeps(
   };
 
   try {
-    const strategy = resolveContextCompactionStrategy(cli);
     const compacted = strategy
       ? await strategy.execute(deps, {
         cli,
@@ -1281,7 +1342,9 @@ export async function runContextCompactionWithDeps(
     }
     if (!silent) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      deps.appendSystemMessage(cli === "opencode" && errorMessage ? errorMessage : t("compact.failException"));
+      deps.appendSystemMessage(cli === "pi"
+        ? error instanceof PiCompactionTimeoutError ? "Pi 上下文压缩超时，可以重试。" : "Pi 上下文压缩失败，可以重试。"
+        : cli === "opencode" && errorMessage ? errorMessage : t("compact.failException"));
     }
     void logError("context-compact-command-failed", {
       cli,
@@ -1289,7 +1352,10 @@ export async function runContextCompactionWithDeps(
       sessionId,
       runId,
       activity: "contextCompaction",
-      error: error instanceof Error ? error.message : String(error),
+      error: cli === "pi" ? (error instanceof PiCompactionTimeoutError ? "timeout"
+        : error instanceof Error && /^Pi compaction refused: (?:runner|session-id|session-path|cwd|busy)$/.test(error.message)
+          ? error.message.slice("Pi compaction refused: ".length) : "failed")
+        : error instanceof Error ? error.message : String(error),
       errorCode: getErrorInfo(error).code,
       silent,
     });

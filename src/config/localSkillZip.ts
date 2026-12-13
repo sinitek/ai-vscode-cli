@@ -88,6 +88,7 @@ async function resolveLocalSkillPackage(
 async function installLocalSkillArchive(
   options: LocalSkillZipOptions,
   platforms: CliGlobalSkillPlatform[],
+  piAgentDir?: string,
 ): Promise<SkillArchiveInstallResult> {
   if (typeof options.fileName !== "string" || !/\.zip$/i.test(path.basename(options.fileName))) {
     throw new SkillMarketError(t("skill.market.invalidLocalZip"));
@@ -96,6 +97,7 @@ async function installLocalSkillArchive(
     zipBytes: options.zipBytes,
     maxZipBytes: MAX_SKILL_ZIP_BYTES,
     tempPrefix: "sinitek-local-skill-",
+    piAgentDir,
     platforms,
     resolvePackages: (tempRoot) => resolveLocalSkillPackage(tempRoot, options.fileName),
   });
@@ -104,16 +106,17 @@ async function installLocalSkillArchive(
 export async function installLocalSkillZip(
   input: unknown,
   options: LocalSkillZipOptions,
+  piAgentDir?: string,
 ): Promise<SkillArchiveInstallResult> {
   const record = asRecord(input) ?? {};
   const platforms = normalizePlatforms(record.platforms);
   if (!options || !Buffer.isBuffer(options.zipBytes) || typeof options.fileName !== "string") {
     throw new SkillMarketError(t("skill.market.invalidLocalZip"));
   }
-  return installLocalSkillArchive(options, platforms);
+  return installLocalSkillArchive(options, platforms, piAgentDir);
 }
 
-export async function installLocalSkillZipFromPath(input: unknown, filePath: string): Promise<SkillArchiveInstallResult> {
+export async function installLocalSkillZipFromPath(input: unknown, filePath: string, piAgentDir?: string): Promise<SkillArchiveInstallResult> {
   if (typeof filePath !== "string" || !/\.zip$/i.test(path.basename(filePath))) {
     throw new SkillMarketError(t("skill.market.invalidLocalZip"));
   }
@@ -125,5 +128,5 @@ export async function installLocalSkillZipFromPath(input: unknown, filePath: str
     throw new SkillMarketError(t("skill.market.tooLarge"));
   }
   const zipBytes = await fs.readFile(filePath);
-  return installLocalSkillZip(input, { fileName: path.basename(filePath), zipBytes });
+  return installLocalSkillZip(input, { fileName: path.basename(filePath), zipBytes }, piAgentDir);
 }

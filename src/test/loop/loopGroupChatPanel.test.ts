@@ -1139,16 +1139,19 @@ test("classic completion replaces earlier dispatches by ID and preserves other o
   assert.match(timeline(), /普通发言/u);
 });
 
-test("shows a user-facing main-review fallback for unsupported Loop+ CLIs", () => {
+test("omits the Loop+ review switch and hint when the CLI lacks parallel review", () => {
   const projection = projectLoopPlusPanel({
     schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
   });
   assert.ok(projection);
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any,
-    createState({ loopPlus: { ...projection, parallelReviewUnsupported: true } }));
+  const state = createState({ loopPlus: projection });
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const patch = buildLoopGroupChatPanelContentPatch(state, 2);
 
-  assert.match(html, /data-loop-plus-field="parallel-review-capability">当前 CLI 暂不支持并行验收，仍由主任务照常验收。<\/div>/u);
-  assert.doesNotMatch(html, /data-loop-plus-field="parallel-review-capability">支持并行验收<\/div>/u);
+  for (const source of [html, patch.taskPanelHtml]) {
+    assert.doesNotMatch(source, /role="switch" data-parallel-review-toggle/u);
+    assert.doesNotMatch(source, /当前 CLI 暂不支持并行验收/u);
+  }
 });
 
 test("labels only valid Loop+ parallel-review decision bubbles as parallel review", () => {
@@ -2521,13 +2524,16 @@ test("Loop+ review switch defaults on and retains its off state in content patch
     schedulingMode: "event_driven", loopPlus: createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot(), status: "running",
   });
   assert.ok(projection?.ok);
-  const initial = createState({ loopPlus: projection });
+  const initial = createState({ loopPlus: { ...projection, parallelReviewSupported: true } });
   const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, initial);
   assert.match(html, /role="switch" data-parallel-review-toggle aria-label="并行验收" checked/u);
   assert.match(html, /全局设置，从下次触发验收时生效/u);
   assert.match(html, /loopGroupChatChat:setParallelReviewEnabled/u);
   assert.match(html, /loopGroupChatChat:parallelReviewEnabledSettled/u);
-  const off = buildLoopGroupChatPanelContentPatch({ ...initial, loopPlus: { ...projection, parallelReviewEnabled: false } }, 2);
+  const off = buildLoopGroupChatPanelContentPatch({
+    ...initial,
+    loopPlus: { ...projection, parallelReviewSupported: true, parallelReviewEnabled: false },
+  }, 2);
   assert.match(off.taskPanelHtml, /role="switch" data-parallel-review-toggle/u);
   assert.doesNotMatch(off.taskPanelHtml, /checked/u);
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(createState(), 3).taskPanelHtml, /data-parallel-review-toggle/u);

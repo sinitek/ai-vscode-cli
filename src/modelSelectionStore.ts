@@ -417,7 +417,7 @@ function loopThinkingStorageKey(cli: CliName, model: string | null | undefined):
 }
 
 function supportsLoopRoleThinkingStorage(cli: CliName): boolean {
-  return supportsLoopRoleModelStorage(cli) || cli === "claude" || cli === "dsh";
+  return supportsLoopRoleModelStorage(cli) || cli === "claude" || cli === "dsh" || cli === "pi";
 }
 
 export function getSelectedLoopThinkingModeFromStore(
@@ -432,7 +432,7 @@ export function getSelectedLoopThinkingModeFromStore(
     return null;
   }
   const roleThinking = store?.loopThinkingByConfigId?.[configId]?.[role];
-  const matchedKey = findCaseInsensitiveRecordKey(roleThinking, normalizedModel);
+  const matchedKey = cli === "pi" ? normalizedModel : findCaseInsensitiveRecordKey(roleThinking, normalizedModel);
   if (!matchedKey) {
     return null;
   }
@@ -457,7 +457,7 @@ export function setSelectedLoopThinkingModeInStore(
   const nextByRole: Partial<Record<LoopTaskRoleForModelSelection, Record<string, ThinkingMode>>> = { ...currentByRole };
   const currentByModel = nextByRole[role] ?? {};
   const nextByModel = { ...currentByModel };
-  const matchedKey = findCaseInsensitiveRecordKey(nextByModel, normalizedModel);
+  const matchedKey = cli === "pi" ? normalizedModel : findCaseInsensitiveRecordKey(nextByModel, normalizedModel);
   const targetKey = matchedKey ?? normalizedModel;
   if (thinkingMode && isKnownThinkingMode(thinkingMode)) {
     nextByModel[targetKey] = thinkingMode;

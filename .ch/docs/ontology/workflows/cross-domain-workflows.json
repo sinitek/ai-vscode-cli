@@ -105,6 +105,86 @@
           "result": "harness.execution_plan"
         }
       ]
+    },
+    {
+      "id": "scenario.pi_profile_to_native_session",
+      "name": "Pi profile 到原生会话与面板运行",
+      "description": "Pi 1.10.0 通过 schemaVersion 2 profile 解析 Agent、原生 settings/models/MCP 文档及旧启动覆盖，按工作区和对话或任务隔离会话，宿主以 Pi JSONL RPC 管理流式 turn、原生 session、stats、追加和手动 compact。Pi 原生 provider/auth 由 Agent 配置管理，插件自动压缩不接管 Pi。PI-10 的隔离原生模型调用已验证，完整 Extension Development Host 面板联调仍待 PI-08。",
+      "status": "active",
+      "domains": [
+        "cli-plugin-runtime",
+        "harness-governance"
+      ],
+      "trigger": "用户选择 Pi profile 并在对话面板启动或恢复 Pi 会话。",
+      "outcome": "Pi CLI 使用对应 Agent 和 ~/.pi/session 分区运行。Vibe 面板在会话启动前读取当前档案的模型和思考力度，启动后先应用显式选择再发送提示词，由原生 RPC 投影实际能力、消息和用量。未观察到原生 contextUsage 时显示未知。认证由 Pi 原生认证来源管理。",
+      "source_refs": [
+        {
+          "path": "src/config/piConfig.ts",
+          "anchor": "resolvePiProfileConfig"
+        },
+        {
+          "path": "src/config/piAgentConfig.ts",
+          "anchor": "preparePiAgentConfig"
+        },
+        {
+          "path": "src/interactive/piRpcClient.ts",
+          "anchor": "PiRpcClient"
+        },
+        {
+          "path": "src/interactive/piRunner.ts",
+          "anchor": "PiInteractiveRunner"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "createPiInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/contextCompactionRunner.ts",
+          "anchor": "executePiContextCompaction"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "Pi CLI profile 与原生 RPC runner"
+        },
+        {
+          "path": ".ch/docs/references/cli-runtime-reference.md",
+          "anchor": "Pi 当前 canonical 包 1.10.0"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Pi profile 与原生 Runner 责任"
+        }
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "actor": "plugin.config_profile",
+          "action": "校验 v2 档案并准备或复用其 Agent 修订，沿用 Pi 项目信任",
+          "object": "plugin.config_profile",
+          "result": "plugin.local_cli"
+        },
+        {
+          "order": 2,
+          "actor": "plugin.extension_host",
+          "action": "依据档案、工作区和对话或任务选择固定根目录的会话分区，以当前执行目录启动 Pi JSONL RPC",
+          "object": "plugin.local_cli",
+          "result": "plugin.cli_session"
+        },
+        {
+          "order": 3,
+          "actor": "plugin.extension_host",
+          "action": "按当前 Tab、profile 和 runner 归属校验原生事件，并将流式消息、session、stats、追加及手动 compact 状态投影到面板",
+          "object": "plugin.cli_session",
+          "result": "plugin.chat_panel"
+        },
+        {
+          "order": 4,
+          "actor": "plugin.local_cli",
+          "action": "由 Pi Agent 配置提供 provider/auth，插件 profile 不保存凭据",
+          "object": "plugin.config_profile",
+          "result": "plugin.local_cli"
+        }
+      ]
     }
   ]
 }

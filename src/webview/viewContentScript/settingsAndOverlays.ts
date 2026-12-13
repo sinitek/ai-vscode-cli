@@ -689,10 +689,30 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
 
       function openCommonCommands() {
         elements.commonCommandsOverlay.classList.add("visible");
+        elements.closeCommonCommands.focus({ preventScroll: true });
       }
 
       function closeCommonCommands() {
         elements.commonCommandsOverlay.classList.remove("visible");
+        elements.commonCommandButton.focus({ preventScroll: true });
+      }
+
+      function handleCommonCommandsKeydown(event) {
+        if (!elements.commonCommandsOverlay.classList.contains("visible")) {
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeCommonCommands();
+        } else if (event.key === "Tab") {
+          const buttons = [elements.closeCommonCommands, elements.commandCompact].filter((button) => !button.disabled);
+          const current = buttons.indexOf(document.activeElement);
+          const next = current + (event.shiftKey ? -1 : 1);
+          const wrapped = next < 0 ? buttons.length - 1 : next % buttons.length;
+          event.preventDefault();
+          buttons[wrapped].focus({ preventScroll: true });
+        }
       }
 
       function normalizeHumanInteractionText(value, fallback) {
@@ -1417,6 +1437,7 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           closeCommonCommands();
         }
       });
+      document.addEventListener("keydown", handleCommonCommandsKeydown, true);
 
       elements.commandCompact.addEventListener("click", () => {
         if (elements.commandCompact.disabled) {

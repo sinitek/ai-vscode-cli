@@ -9,6 +9,7 @@ const CLI_NPM_INSTALL_COMMANDS: Record<Exclude<CliName, "grok">, string> = {
   dsh: "npm install -g @deepseek-ai/dsh",
   "kimi-code": "npm install -g @moonshot-ai/kimi-code@latest",
   zcode: "npm install -g zcode-app-cli@latest",
+  pi: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest",
 };
 
 const GROK_INSTALL_COMMANDS: Record<"windows" | "unix", string> = {
@@ -24,6 +25,7 @@ const CLI_DISPLAY_NAMES: Record<CliName, string> = {
   dsh: "DSH",
   "kimi-code": "KimiCode",
   zcode: "ZCode",
+  pi: "Pi",
 };
 
 const CODEGRAPH_INSTALL_STEP_COMMANDS = {

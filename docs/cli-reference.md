@@ -1,6 +1,6 @@
 # CLI 助手调用手册
 
-本文档是兼容入口。当前插件行为、支持矩阵、运行参数、会话续接和平台差异请从[参考资料索引](../.ch/docs/references/index.md)进入；公共运行时契约见[CLI 接入参考](../.ch/docs/references/cli-runtime-reference.md)。
+逐项比较各 CLI 的功能，请查看 [CLI 功能支持程度对照表](cli-feature-support.md)。运行参数、会话续接和平台差异见 [CLI 接入参考](../.ch/docs/references/cli-runtime-reference.md)及[参考资料索引](../.ch/docs/references/index.md)。
 
 按协议或证据类型直接定位：
 

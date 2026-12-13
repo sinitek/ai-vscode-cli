@@ -15,15 +15,17 @@ import { createKimiCodeDefaultConfigText } from "../../config/kimiCodeConfig";
 import { createZcodeExampleText } from "../../config/zcodeConfig";
 import type { ConfigItem, CurrentConfigPlatform } from "../../config/types";
 
-const platforms: CurrentConfigPlatform[] = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"];
+const platforms: CurrentConfigPlatform[] = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"];
 const metadata: ConfigCopyMetadata = Object.freeze({ id: "fixed-copy", name: "固定副本", createdAt: 123, updatedAt: 456 });
 const skill = Object.freeze({ name: "合成技能", path: "/synthetic/skill", enabled: true });
 const skills = [skill];
+const piConfig = '{"schemaVersion":1,"model":"fixture/model","thinking":"low"}';
 
 function profile(platform: CurrentConfigPlatform, fields: Record<string, unknown> = {}): ConfigItem {
   return {
     id: "source", name: "原档案", platform, createdAt: 10, updatedAt: 20,
-    content: "legacy", configContent: "canonical", authContent: "auth", mcpContent: "mcp", envContent: "env",
+    content: "legacy", configContent: platform === "pi" ? piConfig : "canonical",
+    authContent: "auth", mcpContent: "mcp", envContent: "env",
     claudeSkills: skills, codexSkills: skills, openCodeSkills: skills, grokSkills: skills,
     sourcePlatform: "codex", sourceId: "old", sourceName: "old", migrationVersion: "old",
     ...fields,
@@ -46,7 +48,7 @@ test("copy naming preserves suffixes, numbering gaps, case and input names", () 
   assert.deepEqual(names, original);
 });
 
-test("all 49 platform pairs preserve allowed paths, exact rejection messages and priority", () => {
+test("all platform pairs preserve allowed paths, exact rejection messages and priority", () => {
   const restrictions: [CurrentConfigPlatform, string][] = [
     ["opencode", "OpenCode configs can only be copied as OpenCode configs; Claude/Codex configs are not converted."],
     ["dsh", "DSH configs can only be copied as DSH configs."],
@@ -80,6 +82,7 @@ for (const platform of platforms) {
       dsh: { content: "canonical", configContent: "canonical" },
       "kimi-code": { content: "canonical", configContent: "canonical" },
       zcode: { content: "canonical", configContent: "canonical" },
+      pi: { content: piConfig, configContent: piConfig },
     };
     assert.deepEqual(result, { ...base(platform), ...fields[platform] });
     assert.equal(JSON.stringify(source), snapshot);

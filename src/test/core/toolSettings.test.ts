@@ -349,8 +349,8 @@ test("ignores retired implicit-subagents settings without affecting other settin
 });
 
 test("keeps CLI enable flags default-on and persists only explicit booleans", () => {
-  assert.deepEqual(listEnabledClis({}), ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode"]);
-  assert.deepEqual(listEnabledClis(null), ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode"]);
+  assert.deepEqual(listEnabledClis({}), ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"]);
+  assert.deepEqual(listEnabledClis(null), ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"]);
   assert.equal(isCliEnabled("codex", {}), true);
   assert.equal(isCliEnabled("zcode", {}), true);
   assert.equal(isCliEnabled("zcode", { cliEnabledByName: { zcode: false } }), false);
@@ -362,12 +362,12 @@ test("keeps CLI enable flags default-on and persists only explicit booleans", ()
   });
   assert.deepEqual(
     listEnabledClis({ cliEnabledByName: { codex: false } }),
-    ["claude", "opencode", "grok", "dsh", "kimi-code", "zcode"],
+    ["claude", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"],
   );
   assert.equal(resolveNextEnabledCli("codex", { cliEnabledByName: { codex: false } }), "claude");
   assert.equal(resolveNextEnabledCli("grok", { cliEnabledByName: { grok: true } }), "grok");
   assert.equal(resolveNextEnabledCli("codex", {
-    cliEnabledByName: { codex: false, claude: false, opencode: false, grok: false, dsh: false, "kimi-code": false, zcode: false },
+    cliEnabledByName: { codex: false, claude: false, opencode: false, grok: false, dsh: false, "kimi-code": false, zcode: false, pi: false },
   }), null);
   assert.equal(normalizeCliEnabledByName(["codex"]), undefined);
   assert.equal(normalizeCliEnabledByName({ codex: 1, claude: null }), undefined);

@@ -8,6 +8,8 @@ import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
 import { prepareDshIsolatedLaunch, type DshInteractiveLaunch } from "./dshInteractiveLaunch";
 import { prepareKimiInteractiveLaunch, type KimiInteractiveLaunch } from "./kimiInteractiveLaunch";
 import { prepareZcodeInteractiveLaunch, type ZcodeInteractiveLaunch } from "./zcodeInteractiveLaunch";
+import { buildPiRunArgs, buildPiRunEnvOverrides, isPiThinkingLevel, toPiNativeThinkingLevel, type PiSessionScope, type ResolvedPiProfile } from "../config/piConfig";
+import { preparePiSession, type PiSessionLaunch } from "../config/piAgentConfig";
 
 export type InteractiveLaunchCli = {
   [Cli in CliName]: typeof CLI_EXECUTION_POLICY[Cli]["modes"]["interactive"] extends true ? Cli : never;
@@ -26,6 +28,9 @@ type LaunchInput = {
   isolateProjectInstructions?: boolean;
   sessionId: string | null;
   tabId: string;
+  activeConfigId?: string | null;
+  piSessionScope?: PiSessionScope;
+  explicitThinking?: boolean;
 };
 
 export type InteractiveLaunchDeps = {
@@ -38,6 +43,7 @@ export type InteractiveLaunchDeps = {
   prepareDshInteractiveLaunch?: (input: { sessionKey: string }) => Promise<DshLaunch>;
   prepareKimiInteractiveLaunch?: (input: { interactiveMode: InteractiveMode; selectedModel: string | null; thinkingMode: ThinkingMode }) => Promise<KimiLaunch>;
   prepareZcodeInteractiveLaunch?: typeof prepareZcodeInteractiveLaunch;
+  getPiProfileForRun?: (profileId: string | null) => Promise<ResolvedPiProfile>;
 };
 
 type LaunchDetails = {
@@ -47,6 +53,7 @@ type LaunchDetails = {
   dsh: { dshModelWire: string; dshLaunch: DshLaunch };
   "kimi-code": { kimiModelWire: string; kimiLaunch: KimiLaunch };
   zcode: { zcodeModelWire: string; zcodeLaunch: ZcodeLaunch };
+  pi: { piProfile: ResolvedPiProfile; piEnvOverrides: Record<string, string>; piSession: PiSessionLaunch | null };
 };
 
 type LaunchBase = {
@@ -180,6 +187,23 @@ export function createInteractiveLaunchStrategies(deps: InteractiveLaunchDeps): 
         const args = [...zcodeLaunch.agentArgs];
         const command = getZcodeCommand();
         return { cli: "zcode", command, commandForRunner: command, args, zcodeModelWire, zcodeLaunch };
+      },
+    },
+    pi: {
+      async prepare(input) {
+        if (!deps.getPiProfileForRun) throw new Error("Pi profile resolver is not configured.");
+        const thinking = toPiNativeThinkingLevel(input.thinkingMode);
+        const baseProfile = await deps.getPiProfileForRun(input.activeConfigId ?? null);
+        const piSession = input.piSessionScope ? await preparePiSession(input.piSessionScope) : null;
+        const piProfile = {
+          ...baseProfile,
+          ...(piSession ? { sessionDir: piSession.sessionDir } : {}),
+          ...(input.selectedModel ? { model: input.selectedModel } : {}),
+          ...(input.explicitThinking && isPiThinkingLevel(thinking) ? { thinking } : {}),
+        };
+        const args = buildPiRunArgs(piProfile);
+        const command = getCliCommand("pi");
+        return { cli: "pi", command, commandForRunner: command, args, piProfile, piSession, piEnvOverrides: buildPiRunEnvOverrides(piProfile) };
       },
     },
   };

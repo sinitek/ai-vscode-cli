@@ -5,6 +5,7 @@ import { parseDshConfigModels, readDshModelWireForRun, resolveDshConfigModel, ty
 import { parseKimiCodeConfigModels, resolveKimiCodeConfigModel, type KimiCodeConfigModels } from "./kimiCodeConfig";
 import { parseZcodeModelConfig, readZcodeConfigModels, resolveParsedZcodeModelWireForRun, type ZcodeConfigModels } from "./zcodeConfig";
 import { t } from "../i18n";
+import { projectPiLoopModels, type PiLoopModels } from "./piConfig";
 
 type ConfiguredModelCli = "codex" | "grok" | "dsh" | "kimi-code" | "zcode";
 type ConfigContent = Pick<Awaited<ReturnType<typeof ConfigService.getCurrentConfig>>, "content" | "configContent">;
@@ -14,6 +15,7 @@ export interface ConfiguredModelReadPort {
   getCurrentConfig(cli: ConfiguredModelCli): Promise<ConfigContent>;
   getConfigById(cli: "dsh", configId: string): Promise<ProfileContent | null>;
   readGrokConfigText(): ReturnType<typeof ConfigService.readGrokConfigText>;
+  readPiProfileModelConfig?: typeof ConfigService.readPiProfileModelConfig;
 }
 
 export type ConfiguredModelErrorPort = (event: string, payload: { error: string }) => Promise<void> | void;
@@ -32,6 +34,7 @@ export class ConfiguredModelRepository {
   private readonly dshModelsByConfigId = new Map<string | null, DshConfigModels>();
   private readonly kimiCodeModelsByConfigId = new Map<string | null, KimiCodeConfigModels>();
   private readonly zcodeModelsByConfigId = new Map<string | null, ZcodeConfigModels>();
+  private piModels: { configId: string | null; models?: PiLoopModels; error?: string } = { configId: null };
 
   constructor(private readonly reader: ConfiguredModelReadPort, private readonly logError: ConfiguredModelErrorPort) {}
 
@@ -53,6 +56,25 @@ export class ConfiguredModelRepository {
 
   getZcodeConfigModels(configId: string | null | undefined): ZcodeConfigModels | undefined {
     return configId === undefined ? undefined : this.zcodeModelsByConfigId.get(configId);
+  }
+
+  getPiLoopModels(configId: string | null | undefined) {
+    return configId && this.piModels.configId === configId ? this.piModels.models : undefined;
+  }
+
+  getPiLoopModelError(configId: string | null) {
+    return configId && this.piModels.configId === configId ? this.piModels.error : undefined;
+  }
+
+  private async readPiModels(configId: string | null) {
+    if (!configId || !this.reader.readPiProfileModelConfig) return { configId };
+    try {
+      return { configId, models: projectPiLoopModels(await this.reader.readPiProfileModelConfig(configId)) };
+    } catch (error) {
+      const message = errorToMessage(error);
+      void this.logError("pi-profile-models-read-failed", { error: message });
+      return { configId, error: message };
+    }
   }
 
   cacheGrokConfigModels(configId: string | null, config: GrokConfigModels): void {
@@ -146,14 +168,15 @@ export class ConfiguredModelRepository {
     }
   }
 
-  async prepareRefresh(configIds: Record<ConfiguredModelCli, string | null>): Promise<() => void> {
+  async prepareRefresh(configIds: Record<ConfiguredModelCli, string | null> & { pi?: string | null }): Promise<() => void> {
     const { codex, grok, dsh, "kimi-code": kimiCode, zcode } = configIds;
-    const [codexModel, grokModels, kimiCodeModels, zcodeModels, dshModels] = await Promise.all([
+    const [codexModel, grokModels, kimiCodeModels, zcodeModels, dshModels, piModels] = await Promise.all([
       this.readCodexConfigModel(),
       this.readGrokModels(),
       this.readKimiCodeModels(),
       this.readZcodeModels(),
       this.readDshModels(dsh),
+      this.readPiModels(configIds.pi ?? null),
     ]);
     return () => {
       this.codexModelByConfigId.set(codex, codexModel);
@@ -161,6 +184,7 @@ export class ConfiguredModelRepository {
       this.cacheKimiCodeConfigModels(kimiCode, kimiCodeModels);
       this.zcodeModelsByConfigId.set(zcode, zcodeModels);
       this.cacheDshConfigModels(dsh, dshModels);
+      this.piModels = piModels;
     };
   }
 

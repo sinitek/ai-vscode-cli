@@ -186,6 +186,11 @@ function buildZcodeConfigCopy(source: ConfigItem): Partial<ConfigItem> {
   return { content, configContent: content };
 }
 
+function buildPiConfigCopy(source: ConfigItem): Partial<ConfigItem> {
+  const content = source.platform === "pi" ? getCanonicalConfigContent(source) : '{"schemaVersion":2}';
+  return { content, configContent: content };
+}
+
 const strategies: Record<CurrentConfigPlatform, ConfigCopyStrategy> = {
   claude: buildClaudeConfigCopy,
   codex: buildCodexConfigCopy,
@@ -194,6 +199,7 @@ const strategies: Record<CurrentConfigPlatform, ConfigCopyStrategy> = {
   dsh: buildDshConfigCopy,
   "kimi-code": buildKimiCodeConfigCopy,
   zcode: buildZcodeConfigCopy,
+  pi: buildPiConfigCopy,
 };
 
 export function buildConfigCopy(

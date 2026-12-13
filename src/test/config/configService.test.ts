@@ -61,6 +61,55 @@ function normalizationProfile(platform: CurrentConfigPlatform, fields: Record<st
   return { id: "normalization", name: "特征档案", platform, createdAt: 20, updatedAt: 30, ...fields };
 }
 
+test("fresh configuration manager can initialize default Pi and DSH profiles", async () => {
+  await withProfileFixture(async ({ service, file }) => {
+    const pi = await service.initDefaultConfig("pi");
+    assert.ok(pi?.configContent);
+    assert.deepEqual(JSON.parse(pi.configContent), { schemaVersion: 2 });
+    assert.equal((await service.getConfigById("pi", pi.id))?.configContent, pi.configContent);
+    assert.equal(await service.initDefaultConfig("pi"), null);
+    await assert.rejects(fs.stat(path.join(path.dirname(path.dirname(file("pi", pi.id))), "settings.json")), { code: "ENOENT" });
+
+    const dsh = await service.initDefaultConfig("dsh");
+    assert.ok(dsh?.configContent);
+    assert.equal((await service.getConfigById("dsh", dsh.id))?.configContent, dsh.configContent);
+    assert.equal(await service.initDefaultConfig("dsh"), null);
+  });
+});
+
+test("Pi profiles and their configured order survive saves and service reloads", async () => {
+  await withProfileFixture(async ({ service }) => {
+    const first = normalizationProfile("pi", {
+      id: "pi-profile-first",
+      content: JSON.stringify({ schemaVersion: 1, model: "provider/model-a", thinking: "high" }),
+    });
+    const second = normalizationProfile("pi", {
+      id: "pi-profile-second",
+      configContent: JSON.stringify({ schemaVersion: 1, model: "provider/model-b", thinking: "minimal" }),
+    });
+    await service.saveConfig(first);
+    await service.saveConfig(second);
+
+    await assert.rejects(service.saveConfig({ ...first, configContent: '{"schemaVersion":2,"mcp":{' }), /有效的 JSON/);
+    await service.setConfigOrder("pi", { pi: [second.id, first.id] });
+    assert.deepEqual((await service.getConfigOrder("pi")).pi, [second.id, first.id]);
+    assert.deepEqual((await service.getConfigList("pi")).map((profile) => profile.id).sort(), [first.id, second.id]);
+    assert.equal((await service.getConfigById("pi", first.id))?.configContent, '{\n  "schemaVersion": 2,\n  "model": "provider/model-a",\n  "thinking": "high"\n}');
+
+    const { CONFIG_PATHS } = require("../../config/configPaths") as typeof import("../../config/configPaths");
+    const piSettings = '{"auth":{"preserved":"secret"},"provider":"user-owned"}';
+    await fs.mkdir(path.dirname(CONFIG_PATHS.pi.config), { recursive: true });
+    await fs.writeFile(CONFIG_PATHS.pi.config, piSettings);
+    await service.applyConfig("pi", { profileId: first.id });
+    assert.equal(await fs.readFile(CONFIG_PATHS.pi.config, "utf8"), piSettings);
+    assert.deepEqual(await service.getBackupList("pi"), []);
+
+    const reloaded = loadConfigService();
+    assert.deepEqual((await reloaded.getConfigOrder("pi")).pi, [second.id, first.id]);
+    assert.deepEqual((await reloaded.getConfigList("pi")).map((profile) => profile.id).sort(), [first.id, second.id]);
+  });
+});
+
 test("profile list/read preserve phase-specific fields across all seven platforms", async () => {
   await withProfileFixture(async ({ service, write }) => {
     const skills = [{ name: "fixture", path: "/synthetic/skill", enabled: true }];
@@ -163,11 +212,13 @@ test("profile save preserves caller and source text while persisting platform cl
     const { createZcodeExampleText } = require("../../config/zcodeConfig") as typeof import("../../config/zcodeConfig");
     const toml = '# keep comment\nmodel = "fixture"\n';
     const jsonc = '{\n // keep comment\n "provider": {},\n}\n';
+    const piDocument = { schemaVersion: 2, model: "fixture/model", thinking: "low" };
     const sources = {
       claude: '{"env":{}}', codex: toml, grok: toml, opencode: jsonc,
       dsh: createDshExampleProfileText(), "kimi-code": createKimiCodeDefaultConfigText(),
       zcode: JSON.stringify(JSON.parse(createZcodeExampleText())),
-    };
+      pi: JSON.stringify(piDocument),
+    } satisfies Record<CurrentConfigPlatform, string>;
     const legacySkills = [{ name: "legacy", path: "/synthetic/legacy", enabled: true }];
     for (const platform of Object.keys(sources) as CurrentConfigPlatform[]) {
       const input = normalizationProfile(platform, {
@@ -196,17 +247,21 @@ test("profile save preserves caller and source text while persisting platform cl
         if (platform !== "opencode") assert.equal(saved.configContent, sources[platform]);
       }
       if (platform === "opencode") assert.deepEqual(saved.openCodeSkills, legacySkills);
-      if (platform === "grok" || platform === "dsh" || platform === "kimi-code" || platform === "zcode") {
+      if (platform === "grok" || platform === "dsh" || platform === "kimi-code" || platform === "zcode" || platform === "pi") {
         assert.equal("authContent" in saved, false);
         assert.equal("mcpContent" in saved, false);
       }
-      if (platform === "dsh" || platform === "kimi-code" || platform === "zcode") {
+      if (platform === "dsh" || platform === "kimi-code" || platform === "zcode" || platform === "pi") {
         for (const field of ["claudeSkills", "codexSkills", "openCodeSkills", "grokSkills"]) assert.equal(field in saved, false);
       }
       if (platform === "zcode") {
         assert.equal(saved.configContent, sources.zcode);
         assert.equal(saved.content, JSON.stringify(JSON.parse(sources.zcode), null, 2));
         assert.notEqual(saved.content, saved.configContent);
+      }
+      if (platform === "pi") {
+        assert.equal(saved.content, JSON.stringify(piDocument, null, 2));
+        assert.equal(saved.configContent, saved.content);
       }
       if (process.platform !== "win32") {
         assert.equal((await fs.stat(file(platform, input.id))).mode & 0o777, 0o600);
@@ -321,7 +376,7 @@ async function withTempHome<T>(run: (homeDir: string) => Promise<T>): Promise<T>
   }
 }
 
-test("runtime configuration for every CLI preserves the original on a rejected replacement", async (context) => {
+test("runtime config writers preserve the original on a rejected replacement", async (context) => {
   await withProfileFixture(async ({ service }) => {
     const { CLI_LIST } = require("../../cli/types") as typeof import("../../cli/types");
     const { CONFIG_PATHS } = require("../../config/configPaths") as typeof import("../../config/configPaths");
@@ -347,6 +402,7 @@ test("runtime configuration for every CLI preserves the original on a rejected r
       ],
       "kimi-code": [[CONFIG_PATHS["kimi-code"].config, () => service.writeKimiCodeConfigTextToDisk(createKimiCodeDefaultConfigText())]],
       zcode: [[CONFIG_PATHS.zcode.config, () => writeZcodeProviderConfigText("{}")]],
+      pi: [], // Applying a Pi profile only selects per-run options.
     } satisfies Record<CurrentConfigPlatform, ReadonlyArray<readonly [string, () => Promise<void>]>>;
 
     for (const cli of CLI_LIST) {
@@ -1634,7 +1690,7 @@ test("DSH profile storage keeps only root apiKey, drops skill toggles, and accep
       assert.equal(loaded?.grokSkills, undefined);
       assert.deepEqual(
         [...configService.CLI_GLOBAL_SKILL_PLATFORMS],
-        ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"],
+        ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"],
       );
       assert.equal(configService.readDshUnsupportedCapability("explicitSkillsApi").supported, false);
       assert.equal(configService.readDshUnsupportedCapability("nativeCompaction").supported, false);

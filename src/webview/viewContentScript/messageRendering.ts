@@ -2434,7 +2434,15 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           tabItem.setAttribute("aria-label", labelText);
           const label = document.createElement("span");
           label.className = "conversation-tab-label";
-          label.textContent = labelText;
+          const labelTextElement = document.createElement("span");
+          labelTextElement.className = "conversation-tab-label-text";
+          labelTextElement.textContent = labelText;
+          const widthReference = document.createElement("span");
+          widthReference.className = "conversation-tab-label-width";
+          widthReference.setAttribute("aria-hidden", "true");
+          widthReference.textContent = formatConversationTabCliLabel("codex");
+          label.appendChild(labelTextElement);
+          label.appendChild(widthReference);
           tabItem.appendChild(label);
 
           if (tabs.length > 1) {

@@ -1,5 +1,5 @@
 // Config API
-const CONFIG_MANAGER_PLATFORMS = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"];
+const CONFIG_MANAGER_PLATFORMS = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"];
 const DSH_PROFILE_SECRET = /(?:^|[\s,{])(?:SINITEK_DSH_API_KEY|DEEPSEEK_API_KEY|API_KEY|TOKEN|SECRET|PASSWORD)\s*[:=]\s*\S+/i;
 const DSH_PROFILE_TOKEN = /\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}\b/;
 const stripDshDirectApiKey = (text) => {
@@ -104,34 +104,35 @@ const detectConfigApiMode = () =>
   },
   configApiMode = detectConfigApiMode(),
   configApi = configApiMode === "ipc" ? getIpcConfigApi() : httpConfigApi,
-  fetchCliSkillsList = async (platform) => {
+  fetchPiAgentConfig = async (agentDir) => configApi.readPiAgentConfig(agentDir),
+  fetchCliSkillsList = async (platform, profileId) => {
     if (!configApi.getCliSkillsList) throw new Error("当前模式不支持读取 Skills");
     try {
-      return configApi.getCliSkillsList(platform);
+      return configApi.getCliSkillsList(platform, profileId);
     } catch (error) {
       throw (console.error("获取 Skills 失败:", error), error);
     }
   },
-  openCliSkillsDirectory = async (platform) => {
+  openCliSkillsDirectory = async (platform, profileId) => {
     if (!configApi.openCliSkillsDirectory) throw new Error("当前模式不支持打开 Skills 目录");
     try {
-      return configApi.openCliSkillsDirectory(platform);
+      return configApi.openCliSkillsDirectory(platform, profileId);
     } catch (error) {
       throw (console.error("打开 Skills 目录失败:", error), error);
     }
   },
-  deleteCliSkill = async (platform, name) => {
+  deleteCliSkill = async (platform, name, profileId) => {
     if (!configApi.deleteCliSkill) throw new Error("当前模式不支持删除 Skills");
     try {
-      return configApi.deleteCliSkill(platform, name);
+      return configApi.deleteCliSkill(platform, name, profileId);
     } catch (error) {
       throw (console.error("删除 Skill 失败:", error), error);
     }
   },
-  copyCliSkill = async (platform, name, targetPlatform) => {
+  copyCliSkill = async (platform, name, targetPlatform, profileId) => {
     if (!configApi.copyCliSkill) throw new Error("当前模式不支持复制 Skills");
     try {
-      return configApi.copyCliSkill(platform, name, targetPlatform);
+      return configApi.copyCliSkill(platform, name, targetPlatform, profileId);
     } catch (error) {
       throw (console.error("复制 Skill 失败:", error), error);
     }

@@ -152,6 +152,10 @@ const CONFIG_STORAGE_KEYS = {
       const content = ps.zcode.config;
       return { ...base, content, configContent: content };
     }
+    if (platform === "pi") {
+      const content = ps.pi.config;
+      return { ...base, content, configContent: content };
+    }
     throw new Error(`不支持的配置平台: ${platform}`);
   },
   resolveSameCliCopyName = (requestedName, existingNames) => {

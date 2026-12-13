@@ -9,9 +9,9 @@ import {
   selectCliExecutionMode,
 } from "../../cli/cliExecutionPolicy";
 
-test("execution policy exhaustively preserves all seven CLI capabilities", () => {
+test("execution policy exhaustively preserves all registered CLI capabilities", () => {
   assert.deepEqual(Object.keys(CLI_EXECUTION_POLICY).sort(), [...CLI_LIST].sort());
-  const interactive = ["codex", "claude", "grok", "dsh", "kimi-code", "zcode"];
+  const interactive = ["codex", "claude", "grok", "dsh", "kimi-code", "zcode", "pi"];
   const automaticCompaction = ["codex", "claude", "opencode", "grok", "kimi-code", "zcode"];
   for (const cli of CLI_LIST) {
     assert.equal(isInteractiveCli(cli), interactive.includes(cli), cli);
@@ -36,7 +36,7 @@ test("invalid compaction candidate values fail closed", () => {
 test("execution mode selection preserves interactive, parallel, one-shot and first-main-run constraints", () => {
   const select = (cli: CliName, hasOtherTabRun: boolean, firstMainRun = false) =>
     selectCliExecutionMode(cli, { hasOtherTabRun, firstMainRun });
-  for (const cli of ["codex", "claude", "grok", "dsh", "kimi-code", "zcode"] as const) {
+  for (const cli of ["codex", "claude", "grok", "dsh", "kimi-code", "zcode", "pi"] as const) {
     assert.equal(select(cli, false), "interactive");
     assert.equal(select(cli, true), "interactive");
     assert.equal(select(cli, false, true), "interactive");

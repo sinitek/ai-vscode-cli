@@ -2,6 +2,7 @@ import { resolveDshConfigModel, type DshConfigModels } from "../cli/dshConfigMod
 import { resolveGrokConfigModel, type GrokConfigModels } from "../cli/grokConfigModels";
 import { resolveKimiCodeConfigModel, type KimiCodeConfigModels } from "../config/kimiCodeConfig";
 import { resolveZcodeConfigModel, type ZcodeConfigModels } from "../config/zcodeConfig";
+import type { PiLoopModels } from "../config/piConfig";
 import type { CliName } from "../cli/types";
 import {
   getManagedModelOptionsForCliFromStore,
@@ -26,6 +27,7 @@ export type CliModelSelectionStrategyDeps = {
   resolveDefaultKimiCodeStoreKey?: () => string;
   getZcodeConfigModels?: (configId: string | null | undefined) => ZcodeConfigModels | undefined;
   resolveDefaultZcodeStoreKey?: () => string;
+  getPiLoopModels?: (configId: string | null | undefined) => PiLoopModels | undefined;
 };
 
 export type CliModelSelectionStrategy = {
@@ -294,5 +296,29 @@ export function createCliModelSelectionStrategies(
     dsh: createDshCliModelSelectionStrategy(deps),
     "kimi-code": createKimiCodeCliModelSelectionStrategy(deps),
     zcode: createZcodeCliModelSelectionStrategy(deps),
+    pi: {
+      ...createStoreBackedCliModelSelectionStrategy("pi"),
+      getSelectedLoopModel(store, role, configId) {
+        const config = deps.getPiLoopModels?.(configId);
+        const selected = configId ? store.selectedLoopByConfigId?.[configId]?.[role] : undefined;
+        return selected && config?.models.includes(selected) ? selected : config?.defaultModel ?? null;
+      },
+      getModelOptions(_store, configId) {
+        return deps.getPiLoopModels?.(configId)?.models ?? [];
+      },
+      selectLoopModel(store, role, model, configId) {
+        if (!configId || !model || !deps.getPiLoopModels?.(configId)?.models.includes(model)) return store;
+        return {
+          ...store,
+          selectedLoopByConfigId: {
+            ...store.selectedLoopByConfigId,
+            [configId]: { ...store.selectedLoopByConfigId?.[configId], [role]: model },
+          },
+        };
+      },
+      getModelDisplayName(model, configId) {
+        return model ? deps.getPiLoopModels?.(configId)?.labels[model] ?? model : null;
+      },
+    },
   };
 }

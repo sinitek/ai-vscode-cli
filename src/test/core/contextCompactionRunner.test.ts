@@ -1,5 +1,8 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
+import fs = require("node:fs");
+import path = require("node:path");
+import os = require("node:os");
 
 import type { ContextCompactionRunDeps } from "../../contextCompactionRunner";
 import type { CliName, InteractiveMode, ThinkingMode } from "../../cli/types";
@@ -42,6 +45,9 @@ function createSilentCodexCompactionDeps(options: SilentCodexCompactionOptions =
     appendStopMessageToStore: 0,
     killActiveProcess: 0,
     stopAndRebuild: 0,
+    piCompactionCalls: 0,
+    panelMessages: [] as unknown[],
+    systemMessages: [] as string[],
   };
 
   const runner = {
@@ -115,15 +121,19 @@ function createSilentCodexCompactionDeps(options: SilentCodexCompactionOptions =
       getOrCreateZcodeRunner: () => {
         throw new Error("ZCode runner should not be used in this test");
       },
+      getPiRunner: () => null,
       setRunner: () => {},
     },
     resolveInteractiveMappedId: (cli: CliName) => cli === "codex" ? "thread-before-compact" : null,
-    appendSystemMessage: () => {
+    appendSystemMessage: (message) => {
       calls.appendSystemMessage += 1;
+      calls.systemMessages.push(message);
     },
     upsertInteractiveMapping: () => {},
     sendRawStreamDelta: () => {},
-    sendPanelMessage: () => {},
+    sendPanelMessage: (message) => {
+      calls.panelMessages.push(message);
+    },
     updateProcessTitle: () => {},
     appendTraceMessage: () => {},
     prepareGeminiRunProfile: (selectedModel) => ({ runtimeModel: selectedModel }),
@@ -1563,6 +1573,47 @@ test("DSH compaction uses the unsupported status and does not start a compact pr
   messages.length = 0;
   assert.equal(await runContextCompactionWithDeps(deps, { cli: "dsh", silent: true }), false);
   assert.deepEqual(messages, []);
+});
+
+test("Pi native manual compaction reaches its strategy from the normal entry point", async () => {
+  const { runContextCompactionWithDeps, isAutoContextCompactionCli } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+  const { deps, calls } = createSilentCodexCompactionDeps();
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-compact-test-"));
+  const sessionPath = path.join(directory, "native.jsonl");
+  fs.writeFileSync(sessionPath, JSON.stringify({ type: "session", cwd: process.cwd(), id: "session-pi" }) + "\n");
+  const runner = {
+    status: { kind: "ready" as const },
+    getState: async () => ({ sessionId: "session-pi", sessionFile: sessionPath, isStreaming: false, isCompacting: false, pendingMessageCount: 0 }),
+    compact: async () => { calls.piCompactionCalls += 1; return { compacted: true }; },
+    getContextUsage: async () => null,
+    abort: async () => undefined,
+  };
+  deps.getCurrentCli = () => "pi";
+  deps.getActiveConfigIdForCli = () => "profile-pi";
+  deps.getCliCommand = () => "pi";
+  deps.resolveInteractiveMappedId = () => sessionPath;
+  deps.interactiveRunnerManager.getPiRunner = () => runner as never;
+
+  assert.equal(isAutoContextCompactionCli("pi"), false);
+  assert.equal(await runContextCompactionWithDeps(deps, { cli: "pi", sessionId: "session-pi" }), true);
+  assert.equal(calls.piCompactionCalls, 1);
+  assert.deepEqual(calls.panelMessages.map((message) => (message as { tokensInContextWindow: number | null }).tokensInContextWindow), [null]);
+  assert.match(calls.systemMessages[0], /压缩已完成/);
+  assert.deepEqual(calls.sendRunStatuses.map((status) => status.status), ["start", "end"]);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test("Pi manual compaction remains unavailable when its interactive host is unavailable", async () => {
+  const { runContextCompactionWithDeps } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+  const { deps, calls } = createSilentCodexCompactionDeps();
+  const messages: string[] = [];
+  deps.isInteractiveSupported = () => false;
+  deps.appendSystemMessageForCli = (_cli, _sessionId, content) => messages.push(content);
+  deps.getCliCommand = () => { throw new Error("must not prepare Pi compact without an interactive host"); };
+
+  assert.equal(await runContextCompactionWithDeps(deps, { cli: "pi", sessionId: "session-pi" }), false);
+  assert.deepEqual(messages, ["当前 CLI 不支持上下文压缩。"]);
+  assert.deepEqual(calls.sendRunStatuses, []);
 });
 
 for (const ending of ["release", "stop", "timeout", "replaced", "rejection"] as const) {

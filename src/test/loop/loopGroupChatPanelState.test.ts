@@ -238,16 +238,14 @@ test("Loop+ 执行记录缺少匹配 Tab 时投影为待启动", () => {
   assert.equal(state.rounds[0]?.participants.find((participant) => participant.id === "child")?.status, "pending");
 });
 
-test("projects the explicit ordinary-review fallback when a CLI lacks parallel-review support", () => {
+test("projects parallel-review capability only for supported CLIs", () => {
   const snapshot = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
   const source = task(snapshot);
   const { deps } = dependencies();
-  const state = buildLoopGroupChatPanelStateWithDeps(source, { ...deps, parallelReviewUnsupported: true });
-
-  assert.equal(state.loopPlus?.ok, true);
-  if (state.loopPlus?.ok) {
-    assert.equal(state.loopPlus.parallelReviewUnsupported, true);
-    assert.equal(state.loopPlus.parallelReviewSupported, undefined);
+  for (const supported of [true, false, undefined]) {
+    const state = buildLoopGroupChatPanelStateWithDeps(source, { ...deps, parallelReviewSupported: supported });
+    assert.ok(state.loopPlus?.ok);
+    assert.equal(state.loopPlus.parallelReviewSupported, supported ? true : undefined);
   }
 });
 

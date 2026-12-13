@@ -239,6 +239,7 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
       .conversation-tab {
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 3px;
         min-height: 22px;
         margin-bottom: -1px;
@@ -251,7 +252,6 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         cursor: pointer;
         position: relative;
         white-space: nowrap;
-        min-width: 0;
         z-index: 0;
       }
       .conversation-tab:first-child {
@@ -308,15 +308,27 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         z-index: 3;
       }
       .conversation-tab-label {
-        display: flex;
+        text-align: center;
+        display: grid;
+        grid-template-columns: minmax(min-content, auto);
         align-items: center;
-        gap: 3px;
-        min-width: 0;
-        max-width: 100%;
-        overflow: hidden;
         font-size: 12px;
       }
+      .conversation-tab-label-text,
+      .conversation-tab-label-width {
+        grid-area: 1 / 1;
+      }
+      .conversation-tab-label-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .conversation-tab-label-width {
+        visibility: hidden;
+        font-weight: 700;
+      }
       .conversation-tab-close {
+        flex: none;
         border: none;
         background: transparent;
         color: inherit;

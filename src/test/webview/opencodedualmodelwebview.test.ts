@@ -225,6 +225,7 @@ function buildVisibilityHarness() {
     "isLoopRoleModelMode",
     "isOpenCodeRoleModelMode",
     "syncCliSelectAvailability",
+    "syncPiModelControls",
     "syncModelSelectorByInteractiveMode",
   ]
     .map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, name))

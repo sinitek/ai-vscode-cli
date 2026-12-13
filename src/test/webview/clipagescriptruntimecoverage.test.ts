@@ -600,6 +600,7 @@ function createRuntimeHarness(
         state,
         elements,
         appendRunRawStream,
+        appendCodexThinkingOptions,
         applyExternalTaskListUpdate,
         buildInsertText,
         buildPromptPayload,
@@ -1049,7 +1050,7 @@ function childValueTextPairs(element: FakeElement): Array<[string, string]> {
 function conversationTabByLabel(document: { getElementById(id: string): FakeElement }, label: string): FakeElement | undefined {
   return document.getElementById("conversationTabs")
     .querySelectorAll(".conversation-tab")
-    .find((item) => item.querySelector(".conversation-tab-label")?.textContent === label);
+    .find((item) => item.querySelector(".conversation-tab-label-text")?.textContent === label);
 }
 
 function postedTabActions(posted: Array<{ type?: string }>, start: number): Array<{ type?: string }> {
@@ -2989,8 +2990,8 @@ test("SVG common-command buttons support Enter and Space without an HTMLElement 
   assert.equal(clicks, 2);
 });
 
-test("assembled runtime declares common-command state synchronization exactly once", () => {
-  assert.match(WEBVIEW_STRINGS.commonCommandCompactDesc, /OpenCode.*Kimi/);
+test("common-command compaction description includes Pi and runtime state synchronization is declared once", () => {
+  assert.match(WEBVIEW_STRINGS.commonCommandCompactDesc, /OpenCode.*Kimi.*、Pi，/);
   assert.doesNotMatch(WEBVIEW_STRINGS.commonCommandCompactDesc, /DSH/);
   const script = buildWebviewRuntimeScript({
     i18n: WEBVIEW_STRINGS,
@@ -3002,6 +3003,65 @@ test("assembled runtime declares common-command state synchronization exactly on
     1,
     "a later runtime part must not shadow common-command capability and state synchronization",
   );
+});
+
+test("Pi common commands keep keyboard focus in the modal and restore it on close", () => {
+  const { document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  window.dispatchMessage({ type: "state", payload: createPanelState({
+    currentCli: "pi",
+    interactive: { supported: true, enabled: true },
+    interactiveMode: "coding",
+    conversationTabs: { activeTabId: "tab-compact", tabs: [{ id: "tab-compact", cli: "pi" }] },
+  }) });
+  const trigger: FakeElement = document.getElementById("commonCommandButton");
+  const overlay: FakeElement = document.getElementById("commonCommandsOverlay");
+  const close: FakeElement = document.getElementById("closeCommonCommands");
+  const compact: FakeElement = document.getElementById("commandCompact");
+  for (const button of [trigger, close, compact]) {
+    button.focus = () => { document.activeElement = button; };
+  }
+  const open = () => {
+    trigger.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(overlay.classList.contains("visible"), true);
+    assert.equal(document.activeElement, close);
+  };
+  const press = (key: string, shiftKey = false) => {
+    const event = normalizeEvent({ type: "keydown", key, shiftKey }, document.activeElement);
+    document.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+  };
+
+  trigger.focus();
+  open();
+  press("Tab");
+  assert.equal(document.activeElement, compact);
+  press("Tab");
+  assert.equal(document.activeElement, close);
+  press("Tab", true);
+  assert.equal(document.activeElement, compact);
+  press("Tab", true);
+  assert.equal(document.activeElement, close);
+  press("Escape");
+  assert.equal(overlay.classList.contains("visible"), false);
+  assert.equal(document.activeElement, trigger);
+
+  open();
+  close.click();
+  assert.equal(overlay.classList.contains("visible"), false);
+  assert.equal(document.activeElement, trigger);
+  open();
+  overlay.dispatchEvent({ type: "click", target: overlay });
+  assert.equal(overlay.classList.contains("visible"), false);
+  assert.equal(document.activeElement, trigger);
+
+  open();
+  press("Tab");
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-compact", status: "start", activity: "contextCompaction" });
+  assert.equal(compact.disabled, true);
+  press("Tab");
+  assert.equal(document.activeElement, close);
+  press("Tab", true);
+  assert.equal(document.activeElement, close);
 });
 
 for (const cli of CLI_LIST.filter((name) => name !== "dsh")) {
@@ -3024,7 +3084,8 @@ test(`${cli} exposes the same common-command compaction interaction and running 
   assert.equal(overlay.classList.contains("visible"), true);
   overlay.dispatchEvent({ type: "click", target: overlay });
   assert.equal(overlay.classList.contains("visible"), false);
-  button.click();
+  button.dispatchEvent({ type: "keydown", key: "Enter" });
+  assert.equal(overlay.classList.contains("visible"), true);
   compact.click();
   assert.equal(overlay.classList.contains("visible"), false);
   assert.deepEqual(posted.filter((message) => message.type === "runCommonCommand"), [{ type: "runCommonCommand", command: "compactContext" }]);
@@ -3035,6 +3096,8 @@ test(`${cli} exposes the same common-command compaction interaction and running 
   assert.equal(button.tabIndex, -1);
   assert.equal(compact.disabled, true);
   button.click();
+  button.dispatchEvent({ type: "keydown", key: "Enter" });
+  button.dispatchEvent({ type: "keydown", key: " " });
   compact.click();
   assert.equal(posted.filter((message) => message.type === "runCommonCommand").length, 1);
   assert.equal(overlay.classList.contains("visible"), false);
@@ -3048,6 +3111,9 @@ test(`${cli} exposes the same common-command compaction interaction and running 
     assert.equal(button.tabIndex, 0);
     assert.equal(compact.disabled, false);
     assert.equal(document.getElementById("runStatusText").classList.contains("compacting"), false);
+    button.dispatchEvent({ type: "keydown", key: " " });
+    assert.equal(overlay.classList.contains("visible"), true);
+    document.getElementById("closeCommonCommands").click();
   }
   window.dispatchMessage({ type: "runStatus", tabId: "tab-compact", status: "start" });
   assert.equal(button.getAttribute("aria-disabled"), "true");
@@ -3059,7 +3125,7 @@ test(`${cli} exposes the same common-command compaction interaction and running 
 
 for (const cli of CLI_LIST) {
 test(`${cli} common-command visibility follows its capability rather than interactive mode alone`, () => {
-  const { document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  const { document, window, posted } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
   for (const supported of [false, true]) {
   window.dispatchMessage({ type: "state", payload: createPanelState({
     currentCli: cli, interactive: { supported, enabled: false },
@@ -3071,7 +3137,14 @@ test(`${cli} common-command visibility follows its capability rather than intera
   assert.equal(button.disabled, !visible);
   assert.equal(button.getAttribute("aria-disabled"), String(!visible));
   assert.equal(button.tabIndex, visible ? 0 : -1);
-  assert.equal(document.getElementById("commandCompact").disabled, !visible);
+  const compact = document.getElementById("commandCompact");
+  assert.equal(compact.disabled, !visible);
+  if (!visible) {
+    button.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(document.getElementById("commonCommandsOverlay").classList.contains("visible"), false);
+    compact.click();
+    assert.equal(posted.some((message) => message.type === "runCommonCommand"), false);
+  }
   }
 });
 }
@@ -4415,7 +4488,7 @@ test("keeps the owning conversation tab errored for error bubbles through append
 
   const tab = (cli: CliName) => document.getElementById("conversationTabs")
     .querySelectorAll(".conversation-tab")
-    .find((item: FakeElement) => item.querySelector(".conversation-tab-label")?.textContent === getCliDisplayName(cli));
+    .find((item: FakeElement) => item.querySelector(".conversation-tab-label-text")?.textContent === getCliDisplayName(cli));
   window.dispatchMessage({
     type: "appendMessage",
     tabId: "tab-1",
@@ -6089,7 +6162,10 @@ test("routes window message handler branches without a real webview", () => {
     () => calls.push("taskList"),
     () => calls.push("rulesHint"),
     (_scope: string, target: string) => target,
-    { rulesInput: { value: "" } },
+    {
+      rulesInput: { value: "" },
+      openConfig: { focus: ({ preventScroll }: { preventScroll: boolean }) => calls.push(preventScroll ? "configFocus" : "unexpectedScroll") },
+    },
     (key: string) => key,
     console,
     () => calls.push("error"),
@@ -6116,6 +6192,7 @@ test("routes window message handler branches without a real webview", () => {
     { type: "historySessionMessages" },
     { type: "historySessionExportResult" },
     { type: "configApplyError", error: "bad" },
+    { type: "restoreConfigFocus" },
     { type: "taskListUpdate", items: [] },
     { type: "rulesContent", content: "rules", scope: "project", cli: "codex" },
     { type: "rulesSaved", scope: "global", targets: ["codex"] },
@@ -6137,6 +6214,7 @@ test("routes window message handler branches without a real webview", () => {
   assert.ok(calls.includes("historyMessages"));
   assert.ok(calls.includes("historyExport"));
   assert.ok(calls.includes("configError"));
+  assert.ok(calls.includes("configFocus"));
   assert.ok(calls.includes("taskList"));
 
   handler({ data: { type: "state", payload: { fail: true } } });
@@ -6382,6 +6460,53 @@ test("ZCode model selectors follow interaction modes and recover after CLI switc
     assert.notEqual(document.getElementById("modelSelect").style.display, "none");
   }
   assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
+});
+
+test("Pi Loop and Loop+ let each role choose a profile model and submit only supported thinking levels", () => {
+  const plain = "fixture/Plain";
+  const reason = "fixture/Team/Reason";
+  for (const [mode, role, field] of [
+    ["loop", "Subtask", "loopSubtask"],
+    ["loop_plus", "Fullstack", "loopSubtaskFullstack"],
+    ["loop_plus", "Frontend", "loopSubtaskFrontend"],
+  ]) {
+    const { document, window, posted, api } = createRuntimeHarness(undefined, undefined, ["pi"]);
+    const payload = createPanelState({
+      currentCli: "pi", interactiveMode: mode,
+      conversationTabs: { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "pi" }] },
+      sessionState: { currentSessionId: null, sessions: [] },
+    });
+    Object.assign(payload.modelState as Record<string, unknown>, {
+      activeConfigIdByCli: { pi: "cfg-1" },
+      optionsByCli: { pi: [plain, reason] },
+      labelsByCli: { pi: { [plain]: "Plain", [reason]: "Reason" } },
+      loopOptionsByCli: { pi: { main: [plain, reason], subtask: [plain, reason] } },
+      selectedLoopByCli: { pi: { main: reason, subtask: plain } },
+      selectedLoopThinkingByCli: { pi: { main: "xhigh" } },
+      selectedLoopSubtaskModeByConfigId: { "cfg-1": role === "Frontend" ? "split" : "fullstack" },
+      piLoopThinkingOptionsByModel: { [plain]: [], [reason]: ["low", "medium", "high", "xhigh", "max", "ultra"] },
+    });
+    window.dispatchMessage({ type: "state", payload });
+    const main = document.getElementById("codexLoopMainModelSelect");
+    const child = document.getElementById("codexLoop" + role + "ModelSelect");
+    const thinking = document.getElementById("codexLoop" + role + "ThinkingMode");
+    assert.deepEqual(childValueTextPairs(main), [[plain, "Plain"], [reason, "Reason"]]);
+    assert.equal(main.value, reason);
+    assert.equal(child.value, plain);
+    assert.equal(thinking.disabled, true);
+    child.value = reason;
+    child.dispatchEvent({ type: "change" });
+    assert.equal(thinking.disabled, false);
+    assert.deepEqual(childValueTextPairs(thinking).map(([value]) => value), ["low", "medium", "high", "xhigh", "max", "ultra"]);
+    thinking.value = "ultra";
+    thinking.dispatchEvent({ type: "change" });
+    assert.equal(api.dispatchPrompt({ prompt: "检查 Pi 路由", interactiveMode: mode }), true);
+    const request = posted.filter((message) => message.type === "sendPrompt").at(-1);
+    assert.equal(request?.loopMainModel, reason);
+    assert.equal(request?.loopMainThinkingMode, "xhigh");
+    assert.equal(request?.[field + "Model"], reason);
+    assert.equal(request?.[field + "ThinkingMode"], "ultra");
+  }
 });
 
 test("Loop and Loop+ reuse model management for the selected role's CLI and profile", () => {
@@ -6914,6 +7039,231 @@ test(`${cli} never fabricates a context placeholder for absent or invalid usage`
   }
 });
 }
+
+test("Pi exposes saved profile choices before the native session exists", () => {
+  const { document, window, posted } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  const binding = { tabId: "pi-draft", sessionId: null, configId: "cfg-1" };
+  window.dispatchMessage({ type: "state", payload: createPanelState({
+    currentCli: "pi", interactiveMode: "coding",
+    configState: { activeConfigId: binding.configId, configs: [{ id: binding.configId, name: "Pi" }] },
+    conversationTabs: { activeTabId: binding.tabId, tabs: [{ id: binding.tabId, cli: "pi", sessionId: null }] },
+  }) });
+  assert.ok(posted.some((message) => message.type === "getPiSessionOptions" && message.sessionId === null));
+  const value = "gateway/new-model";
+  window.dispatchMessage({ type: "piSessionOptions", ...binding, source: "profile",
+    models: [{ value, label: "New Model" }], currentModel: value,
+    thinkingLevels: ["off", "minimal", "high"], currentThinking: "high",
+  });
+  const model = document.getElementById("modelSelect");
+  const thinking = document.getElementById("thinkingMode");
+  assert.equal(model.value, value);
+  assert.equal(model.disabled, false);
+  assert.equal(thinking.value, "high");
+  assert.equal(thinking.disabled, false);
+  assert.deepEqual(Array.from(thinking.options).map((option) => (option as FakeElement).value),
+    ["low", "medium", "high", "xhigh", "max", "ultra"]);
+  thinking.value = "high";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  assert.deepEqual(posted.at(-1), { type: "setPiThinkingLevel", ...binding, level: "high" });
+});
+
+test("Pi requests model options after the host confirms optimistic tab creation and selection", () => {
+  const { document, window, posted } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  const configId = "pi-profile";
+  const firstTab = { id: "pi-first", cli: "pi", sessionId: "pi-session" };
+  const snapshot = (activeTabId: string, tabs: Array<{ id: string; cli: string; sessionId: string | null }> = [firstTab], selectionRevision = 0) => window.dispatchMessage({
+    type: "state", payload: createPanelState({
+      currentCli: "pi", interactiveMode: "coding",
+      configState: { activeConfigId: configId, configs: [{ id: configId, name: "Pi" }] },
+      conversationTabs: { activeTabId, tabs, selectionRevision },
+    }),
+  });
+  const requests = () => posted.filter((message) => message.type === "getPiSessionOptions");
+  const requestFor = (tab: { id: string; sessionId: string | null }) => ({
+    type: "getPiSessionOptions", tabId: tab.id, sessionId: tab.sessionId, configId,
+  });
+  const announce = (tab: { id: string; sessionId: string | null }, value: string) => window.dispatchMessage({
+    ...requestFor(tab), type: "piSessionOptions", source: "profile",
+    models: [{ value, label: value }], currentModel: value,
+  });
+  snapshot(firstTab.id);
+  assert.deepEqual(requests(), [requestFor(firstTab)]);
+  announce(firstTab, "provider/first");
+  const modelSelect = document.getElementById("modelSelect");
+  assert.equal(modelSelect.value, "provider/first");
+
+  document.getElementById("newSession").click();
+  const draftId = String(posted.find((message) => message.type === "newSession")?.tabId);
+  const draft = { id: draftId, cli: "pi", sessionId: null };
+  snapshot(firstTab.id);
+  assert.deepEqual(requests(), [requestFor(firstTab)]);
+  const tabs = [firstTab, draft];
+  snapshot(draft.id, tabs);
+  snapshot(draft.id, tabs);
+  assert.deepEqual(requests(), [requestFor(firstTab), requestFor(draft)]);
+  announce(firstTab, "provider/stale");
+  assert.equal(Array.from(modelSelect.options).some((option) => (option as FakeElement).value === "provider/stale"), false);
+  announce(draft, "provider/draft");
+  assert.equal(modelSelect.value, "provider/draft");
+  window.dispatchMessage({ type: "conversationTabCreateSettled", tabId: draft.id, ready: true });
+
+  const firstTabButton = conversationTabByLabel(document, "Pi");
+  assert.ok(firstTabButton);
+  firstTabButton.click();
+  const selection = posted.find((message) => message.type === "selectConversationTab");
+  assert.equal(selection?.tabId, firstTab.id);
+  snapshot(draft.id, tabs);
+  assert.equal(requests().length, 2, "stale selection revision cannot request options");
+  snapshot(firstTab.id, tabs, Number(selection?.selectionRevision));
+  assert.deepEqual(requests(), [requestFor(firstTab), requestFor(draft), requestFor(firstTab)]);
+  announce(firstTab, "provider/first");
+  assert.equal(modelSelect.value, "provider/first");
+});
+
+test("Pi enables native model and thinking choices and keeps the accepted values across panel state", () => {
+  const { document, window, posted } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  const binding = { tabId: "pi-tab", sessionId: "pi-session", configId: "cfg-1" };
+  const updatePanel = (sessionId: string, configId: string) => window.dispatchMessage({
+    type: "state", payload: createPanelState({
+      currentCli: "pi", interactiveMode: "coding", thinkingMode: "off",
+      configState: { activeConfigId: configId, configs: [{ id: configId, name: "Pi" }] },
+      conversationTabs: { activeTabId: binding.tabId, tabs: [{ id: binding.tabId, cli: "pi", sessionId }] },
+    }),
+  });
+  const model = "codex-proxy/gpt-6.1-sol";
+  const otherModel = "gateway/team/model";
+  const models = [
+    { value: model, provider: "codex-proxy", id: "gpt-6.1-sol", label: "GPT 6.1 Sol" },
+    { value: otherModel, provider: "gateway", id: "team/model", label: "team/model" },
+  ];
+  const announce = (currentThinking: string, currentModel = model) => window.dispatchMessage({
+    type: "piSessionOptions", ...binding, models, currentModel,
+    thinkingLevels: ["off", "low"], currentThinking,
+  });
+  updatePanel(binding.sessionId, binding.configId);
+  const modelSelect = document.getElementById("modelSelect");
+  const thinking = document.getElementById("thinkingMode");
+  assert.equal(modelSelect.style.display, "");
+  assert.equal(modelSelect.disabled, false, "模型配置管理入口可在 Pi 会话选项加载前打开");
+  assert.equal(thinking.disabled, true);
+  assert.ok(posted.some((message) => message.type === "getPiSessionOptions" && message.sessionId === binding.sessionId));
+
+  announce("off");
+  assert.equal(modelSelect.disabled, false);
+  assert.deepEqual(Array.from(modelSelect.options).map((option) => {
+    const { value, textContent } = option as FakeElement;
+    return [value, textContent];
+  }), [[model, "GPT 6.1 Sol"], [otherModel, "team/model"], ["__manage__", "管理"]]);
+  assert.equal(modelSelect.value, model);
+  modelSelect.value = otherModel;
+  modelSelect.dispatchEvent({ type: "change", target: modelSelect });
+  assert.deepEqual(posted.at(-1), { type: "setPiSessionModel", ...binding, model: otherModel });
+  assert.equal(modelSelect.value, model);
+  announce("off", otherModel);
+  assert.equal(modelSelect.value, otherModel);
+
+  assert.equal(thinking.style.display, "");
+  assert.equal(thinking.disabled, false);
+  assert.deepEqual(Array.from(thinking.options).map((option) => (option as FakeElement).value),
+    ["low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.deepEqual(Array.from(thinking.options).filter((option) => !(option as FakeElement).disabled)
+    .map((option) => (option as FakeElement).value), ["low"]);
+  const count = posted.length;
+  thinking.value = "high";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  assert.equal(posted.length, count);
+  thinking.value = "low";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  assert.deepEqual(posted.at(-1), { type: "setPiThinkingLevel", ...binding, level: "low" });
+  assert.equal(thinking.value, "");
+  announce("low", otherModel);
+  updatePanel(binding.sessionId, binding.configId);
+  assert.equal(modelSelect.value, otherModel);
+  assert.equal(thinking.value, "low");
+
+  updatePanel(binding.sessionId, "cfg-2");
+  announce("low");
+  assert.equal(modelSelect.disabled, false, "配置管理入口不依赖当前会话绑定");
+  assert.equal(thinking.disabled, true);
+  updatePanel("pi-other", binding.configId);
+  announce("low");
+  assert.equal(modelSelect.disabled, false, "配置管理入口不依赖当前会话绑定");
+  assert.equal(thinking.disabled, true);
+});
+
+test("Pi reuses Codex thinking choices and confirms ultra through native max", () => {
+  const { api, document, window, posted } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  const binding = { tabId: "pi-thinking", sessionId: "pi-session", configId: "cfg-1" };
+  window.dispatchMessage({ type: "state", payload: createPanelState({
+    currentCli: "pi", interactiveMode: "coding",
+    configState: { activeConfigId: binding.configId, configs: [{ id: binding.configId, name: "Pi" }] },
+    conversationTabs: { activeTabId: binding.tabId, tabs: [{ id: binding.tabId, cli: "pi", sessionId: binding.sessionId }] },
+  }) });
+  const thinking = document.getElementById("thinkingMode");
+  const announce = (currentThinking: string, thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) => {
+    window.dispatchMessage({ type: "piSessionOptions", ...binding,
+      models: [{ value: "provider/model", label: "model" }], currentModel: "provider/model",
+      thinkingLevels, currentThinking,
+    });
+  };
+  announce("high");
+  const codex = document.createElement("select");
+  api.appendCodexThinkingOptions(codex);
+  const choices = (element: FakeElement) => Array.from(element.options).map((option) => {
+    const { value, textContent } = option as FakeElement;
+    return [value, textContent];
+  });
+  assert.deepEqual(choices(thinking), choices(codex));
+  assert.equal(Array.from(thinking.options).some((option) => (option as FakeElement).disabled), false);
+  thinking.value = "ultra";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  assert.deepEqual(posted.at(-1), { type: "setPiThinkingLevel", ...binding, level: "max" });
+  assert.equal(thinking.value, "high", "等待宿主确认");
+  announce("max");
+  assert.equal(thinking.value, "ultra");
+  announce("max");
+  assert.equal(thinking.value, "ultra", "后续刷新保留已确认的别名");
+  thinking.value = "max";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  announce("max");
+  assert.equal(thinking.value, "max");
+  thinking.value = "ultra";
+  thinking.dispatchEvent({ type: "change", target: thinking });
+  announce("high");
+  assert.equal(thinking.value, "high", "失败回读恢复实际值");
+  announce("off", ["off"]);
+  assert.equal(thinking.disabled, true);
+  assert.equal(thinking.value, "");
+  assert.deepEqual(choices(thinking), choices(codex));
+  const count = posted.length;
+  for (const value of ["off", "minimal", "ultra", "bogus"]) {
+    thinking.value = value;
+    thinking.dispatchEvent({ type: "change", target: thinking });
+  }
+  assert.equal(posted.length, count, "不能下发隐藏值或禁用的档位");
+});
+
+test("Pi native context footer renders explicit unknown state and refreshes only from native usage", () => {
+  const { api, document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);
+  window.dispatchMessage({
+    type: "state",
+    payload: createPanelState({ currentCli: "pi", conversationTabs: {
+      activeTabId: "pi-tab", tabs: [{ id: "pi-tab", cli: "pi", sessionId: "pi-session" }],
+    } }),
+  });
+  assert.equal((api.state.conversationTabs.tabs[0] as { sessionId?: string }).sessionId, "pi-session");
+  assert.equal((api.state.conversationTabs.tabs[0] as { cli?: string }).cli, "pi");
+  const label = document.getElementById("runContextTokens");
+  window.dispatchMessage({ type: "contextTokenUsage", tabId: "pi-tab", tokensInContextWindow: null,
+    modelContextWindow: null, contextWindowSource: "pi-native" });
+  assert.equal(api.getConversationRuntimeState("pi-tab").contextUsageUnknown, true);
+  assert.equal(label.textContent, "—");
+  assert.match(String(label.getAttribute("title")), /Pi 尚未提供/);
+  window.dispatchMessage({ type: "contextTokenUsage", tabId: "pi-tab", tokensInContextWindow: 1000,
+    modelContextWindow: 32000, contextWindowSource: "pi-native" });
+  assert.equal(api.getConversationRuntimeState("pi-tab").contextUsageUnknown, false);
+  assert.equal(label.textContent, "1k");
+});
 
 test("context sources and compaction states stay isolated across tabs and session replacement", () => {
   const { api, document, window } = createRuntimeHarness(undefined, undefined, [...CLI_LIST]);

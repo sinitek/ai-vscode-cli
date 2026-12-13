@@ -44,12 +44,13 @@ function installConfiguration(values: Record<string, unknown>): () => void {
 
 test("registers exactly the current CLI platforms", () => {
   const strategies = createCliRunArgStrategies();
-  assert.deepEqual(Object.keys(strategies).sort(), ["claude", "codex", "dsh", "grok", "kimi-code", "opencode", "zcode"]);
+  assert.deepEqual(Object.keys(strategies).sort(), ["claude", "codex", "dsh", "grok", "kimi-code", "opencode", "pi", "zcode"]);
   assert.equal(strategies.opencode.includeThinkingArgs, false);
   assert.equal(strategies.claude.includeThinkingArgs, true);
   assert.equal(strategies.codex.includeThinkingArgs, true);
   assert.equal(strategies.grok.includeThinkingArgs, true);
   assert.equal(strategies["kimi-code"].includeThinkingArgs, false);
+  assert.equal(strategies.pi.includeThinkingArgs, false);
 });
 
 test("keeps the public arg builders exported from commandRunner", () => {

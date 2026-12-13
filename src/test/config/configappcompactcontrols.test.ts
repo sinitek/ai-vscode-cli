@@ -32,7 +32,8 @@ test("renders a leftmost radio group for activation without changing config acti
   assert.match(activationRadioSource, /config-activate-radio-active/);
   assert.match(activationRadioSource, /name: `config-active-\$\{k\}`/);
   assert.match(activationRadioSource, /checked: Y/);
-  assert.match(activationRadioSource, /disabled: Boolean\(p\)/);
+  assert.match(activationRadioSource, /disabled: F\.isDraft \|\| \(F\.platform !== "pi" && Boolean\(p\)\)/);
+  assert.match(activationRadioSource, /"aria-disabled": F\.platform === "pi" && Boolean\(p\) \? true : undefined/);
   assert.match(activationRadioSource, /if \(!Y && !p\) B\(ae, F\)/);
   assert.match(listPanel, /role: "radiogroup"/);
   assert.doesNotMatch(listPanel, /config-activate-button/);
@@ -41,7 +42,7 @@ test("renders a leftmost radio group for activation without changing config acti
 
   assert.match(listPanel, /onClick: \(\) => I\(k\),\s+children: "添加"/);
   assert.match(listPanel, /onClick: \(\) => R\(T, "安装命令"\),\s+children: "安装"/);
-  assert.match(listPanel, /onClick: \(\) => R\(U, "启动命令"\),\s+children: "执行"/);
+  assert.match(listPanel, /disabled: !U,\s+title: U \? "复制启动命令" : "暂无可用的启动命令",\s+onClick: U \? \(\) => R\(U, "启动命令"\) : undefined,\s+children: "执行"/);
   assert.match(listPanel, /icon: be\.jsx\(zH, \{\}\),\s+onClick: \(ae\) => V\(ae, F\),\s+title: "复制配置"/);
   assert.match(listPanel, /title: "复制配置"[\s\S]*?htmlFor: "copy-config-name-input"[\s\S]*?children: "配置名称"/);
   assert.match(listPanel, /id: "copy-config-name-input"[\s\S]*?placeholder: "请输入复制后的配置名称"[\s\S]*?defaultValue: suggestedName/);
@@ -126,15 +127,15 @@ test("opens the configuration list initially when the config page starts narrow"
   assert.match(managerLayout, /onClick: closeMobileNavigation/);
 });
 
-test("config skills actions open, copy, and delete without MCP management", () => {
+test("config skills actions open, copy, and delete through the selected profile", () => {
   const source = loadUiSource();
   const editorPanel = extractSection(source, "const ConfigEditorPanel =", "// Config manager layout");
 
   assert.match(editorPanel, /const openSkillsDirectory = async \(\) =>/);
-  assert.match(editorPanel, /const directory = await openCliSkillsDirectory\(skillsPlatform\)/);
+  assert.match(editorPanel, /const directory = await openCliSkillsDirectory\(skillsPlatform, skillsProfileId\)/);
   assert.match(editorPanel, /window\.sinitekConfigBridge\?\.openPath\?\.\(directory\)/);
-  assert.match(editorPanel, /const result = await copyCliSkill\(skillsPlatform, skill\.name, targetPlatform\)/);
-  assert.match(editorPanel, /const result = await deleteCliSkill\(skillsPlatform, skill\.name\)/);
+  assert.match(editorPanel, /const result = await copyCliSkill\(skillsPlatform, skill\.name, targetPlatform, skillsProfileId\)/);
+  assert.match(editorPanel, /const result = await deleteCliSkill\(skillsPlatform, skill\.name, skillsProfileId\)/);
   assert.match(editorPanel, /只删除该 CLI 全局目录中的这个技能文件夹/);
   assert.doesNotMatch(editorPanel, /refreshMcpInstalledIds/);
   assert.doesNotMatch(editorPanel, /fetchMcpInstalledServerIds/);

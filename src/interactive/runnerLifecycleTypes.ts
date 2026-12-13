@@ -6,8 +6,9 @@ import type { DshInteractiveRunner } from "./dshRunner";
 import type { KimiInteractiveRunner } from "./kimiRunner";
 import type { ZcodeInteractiveRunner } from "./zcodeRunner";
 import type { GrokInteractiveRunner } from "./grokRunner";
+import type { PiInteractiveRunner } from "./piRunner";
 
-export type InteractiveRunnerCli = "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode";
+export type InteractiveRunnerCli = "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode" | "pi";
 
 /** Only a CLI's actual asynchronous release evidence, never a wrapped void dispose. */
 export type RunnerRelease = Promise<void> | undefined;
@@ -100,6 +101,19 @@ export type ZcodeRunnerEntry = {
   env?: NodeJS.ProcessEnv;
 } & RunnerLifecycleFields;
 
+export type PiRunnerEntry = {
+  cli: "pi"; sessionId: string; runner: PiInteractiveRunner; thinkingMode: ThinkingMode;
+  interactiveMode: InteractiveMode; model: string | null; command: string; args: string[];
+  cwd: string; sessionPath: string | null;
+  env?: NodeJS.ProcessEnv;
+} & RunnerLifecycleFields;
+export type PiRunnerCreateOptions = {
+  configFingerprint?: string; sessionId: string; command: string; args: string[]; cwd: string;
+  thinkingMode: ThinkingMode; interactiveMode: InteractiveMode; model: string | null;
+  sessionPath?: string | null; env?: NodeJS.ProcessEnv;
+};
+export type PreparedPiCreate = { sessionId: string; options: PiRunnerCreateOptions };
+
 export type ZcodeRunnerCreateOptions = {
   configFingerprint?: string;
   sessionId: string;
@@ -120,7 +134,7 @@ export type PreparedZcodeCreate = {
   options: ZcodeRunnerCreateOptions;
 };
 
-export type RunnerEntry = CodexRunnerEntry | ClaudeRunnerEntry | GrokRunnerEntry | DshRunnerEntry | KimiCodeRunnerEntry | ZcodeRunnerEntry;
+export type RunnerEntry = CodexRunnerEntry | ClaudeRunnerEntry | GrokRunnerEntry | DshRunnerEntry | KimiCodeRunnerEntry | ZcodeRunnerEntry | PiRunnerEntry;
 
 export type RunnerEntryByCli = {
   codex: CodexRunnerEntry;
@@ -129,6 +143,7 @@ export type RunnerEntryByCli = {
   dsh: DshRunnerEntry;
   "kimi-code": KimiCodeRunnerEntry;
   zcode: ZcodeRunnerEntry;
+  pi: PiRunnerEntry;
 };
 
 export type RunnerByCli = {
@@ -289,6 +304,7 @@ export type RunnerCreateOptionsByCli = {
   dsh: DshRunnerCreateOptions;
   "kimi-code": KimiCodeRunnerCreateOptions;
   zcode: ZcodeRunnerCreateOptions;
+  pi: PiRunnerCreateOptions;
 };
 
 export type PreparedByCli = {
@@ -298,6 +314,7 @@ export type PreparedByCli = {
   dsh: PreparedDshCreate;
   "kimi-code": PreparedKimiCodeCreate;
   zcode: PreparedZcodeCreate;
+  pi: PreparedPiCreate;
 };
 
 export type StrategyForCli<TCli extends InteractiveRunnerCli> = RunnerLifecycleStrategy<

@@ -857,7 +857,7 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         const targetTabId = tabId || getActiveConversationTabId();
         const tab = getConversationTabSummary(targetTabId);
         const runtime = getConversationRuntimeState(targetTabId, { create: false });
-        return Boolean(tab && tab.cli === "codex" && !tab.loopReview && tab.sessionId
+        return Boolean(tab && (tab.cli === "codex" || tab.cli === "pi") && !tab.loopReview && tab.sessionId
           && canQueuePrompt(payload, targetTabId) && isTabRunning(targetTabId)
           && getTabRunStartedAt(targetTabId) > 0 && runtime && !runtime.promptSubmission
           && !runtime.promptAppendRequest && runtime.activeRunActivity !== "contextCompaction"

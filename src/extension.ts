@@ -1,3 +1,5 @@
+import { hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions, type PiLaunchSelection, type PiSessionOptionsChange } from "./extensionHost/piSessionOptions";
+import { isPiThinkingLevel } from "./config/piConfig";
 import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
@@ -436,6 +438,7 @@ const CLI_RULE_PATHS_GLOBAL: Record<CliName, string> = {
   // Kimi Code 全局指令文件：<KIMI_CODE_HOME>/AGENTS.md（默认 ~/.kimi-code/AGENTS.md）。
   "kimi-code": resolveKimiCodeGlobalRulesPath(),
   zcode: resolveZcodeGlobalRulesPath(),
+  pi: path.join(os.homedir(), ".pi", "agent", "AGENTS.md"),
 };
 const CLI_RULE_FILENAMES_PROJECT: Record<CliName, string> = {
   codex: "AGENTS.md",
@@ -445,6 +448,7 @@ const CLI_RULE_FILENAMES_PROJECT: Record<CliName, string> = {
   dsh: DSH_WORKSPACE_RULES_FILE_NAME,
   "kimi-code": KIMI_CODE_WORKSPACE_RULES_FILE_NAME,
   zcode: "AGENTS.md",
+  pi: "AGENTS.md",
 };
 
 function currentGlobalRulePaths(): Record<CliName, string> {
@@ -491,6 +495,7 @@ const cliInstallStatuses: Record<CliName, CliInstallStatus | null> = {
   dsh: null,
   "kimi-code": null,
   zcode: null,
+  pi: null,
 };
 let openCodeThinkingState = buildDefaultOpenCodeThinkingState();
 let openCodeSmallThinkingState = buildDefaultOpenCodeThinkingState();
@@ -669,7 +674,13 @@ export function activate(context: vscode.ExtensionContext): void {
   }).catch(() => undefined);
   setDebugLogging(getDebugLogging());
   configManagerPanel = new ConfigManagerPanel(extensionUri, {
-    onConfigChanged: () => postPanelState(),
+    onConfigChanged: async () => {
+      await postPanelState();
+      const tab = getActiveConversationTab();
+      if (tab?.cli === "pi") {
+        await handlePiSessionOptions(tab.id, tab.sessionId, getActiveConfigIdForCli("pi")).catch(() => undefined);
+      }
+    },
     getActiveConfigId: async (cli) => (await loadConfigState(cli)).activeConfigId,
   });
   const configEditorRegistration = configManagerPanel.registerCustomEditorProvider();
@@ -700,8 +711,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const dispatchPanelMessage = createPanelMessageDispatcher();
   viewProvider = new CliBridgeViewProvider(extensionUri, {
     onResetRuntimeState: () => { hasPendingPromptQueue = false; },
-    onMessage: async (message) => {
-      await handlePanelMessage(message, dispatchPanelMessage);
+    onMessage: async (message, restoreConfigFocus) => {
+      await handlePanelMessage(message, dispatchPanelMessage, restoreConfigFocus);
     },
     onRequestHumanInteractionHistory: () => readHumanInteractionHistory(getHumanInteractionHistoryOptions()),
     onNotificationAuthorization: (request) => humanInteractionAttention!.notificationAuthorization(request),
@@ -1070,7 +1081,80 @@ function deleteScheduledTask(id: string): boolean {
   return true;
 }
 
-async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: PanelMessageDispatcher): Promise<void> {
+const piLaunchSelections = new WeakMap<object, PiLaunchSelection & { configId: string; sessionId: string | null }>();
+const piSelectionChanges = new WeakMap<object, Promise<void>>();
+
+function getPiLaunchSelection(tab: object | null, sessionId: string | null, configId: string | null) {
+  const selection = tab && piLaunchSelections.get(tab);
+  return selection && selection.configId === configId && selection.sessionId === sessionId ? selection : undefined;
+}
+
+function changePiSessionOptions(
+  tabId: string, sessionId: string | null, configId: string | null, change: PiSessionOptionsChange,
+): Promise<void> {
+  const tab = getConversationTabById(tabId);
+  if (!tab) return Promise.reject(new Error("Pi 会话已变化，请在当前会话重试。"));
+  const pending = (piSelectionChanges.get(tab) ?? Promise.resolve())
+    .then(() => handlePiSessionOptions(tabId, sessionId, configId, change));
+  piSelectionChanges.set(tab, pending.catch(() => undefined));
+  return pending;
+}
+
+async function handlePiSessionOptions(
+  tabId: string,
+  sessionId: string | null,
+  configId: string | null,
+  change?: PiSessionOptionsChange,
+): Promise<void> {
+  const tab = getConversationTabById(tabId);
+  const isCurrent = () => tab?.cli === "pi" && tab.sessionId === sessionId && getConversationTabById(tabId) === tab
+    && getActiveConversationTabId() === tabId && getActiveConfigIdForCli("pi") === configId;
+  if (!tab || !isCurrent()) {
+    if (change) throw new Error("Pi 会话已变化，请在当前会话重试。");
+    return;
+  }
+  const binding = { tabId, sessionId, configId };
+  const getRunner = () => sessionId ? interactiveRunnerManager?.getPiRunner(sessionId) : null;
+  const runner = getRunner();
+  if (runner && hasPiSessionOptions(runner, configId)) {
+    await syncPiSessionOptions(runner, binding, () => isCurrent()
+      && interactiveRunnerManager?.hasPiRunner(sessionId, runner) === true, sendPanelMessage, change);
+    return;
+  }
+  if (!configId) return;
+  const profile = await configService.readPiProfileModelConfig(configId).catch((error: unknown) => {
+    if (change) throw error;
+    return null;
+  });
+  const currentRunner = getRunner();
+  if (!isCurrent() || (currentRunner && hasPiSessionOptions(currentRunner, configId))) return;
+  if (!profile) {
+    sendPanelMessage({ type: "piSessionOptions", ...binding, source: "profile", error: "无法读取 Pi 模型，请检查档案。" });
+    return;
+  }
+  let selection = getPiLaunchSelection(tab, sessionId, configId) ?? {};
+  const options = resolvePiProfileOptions(profile, selection);
+  if (change) {
+    if ("model" in change) {
+      if (!options.models.some((model) => model.value === change.model)) throw new Error("所选模型不在 Pi 档案中。");
+      selection = { model: change.model };
+    } else {
+      if (!isPiThinkingLevel(change.level) || !options.thinkingLevels.includes(change.level)) {
+        throw new Error("所选思考力度不可用。");
+      }
+      selection = { ...selection, thinking: change.level };
+    }
+    piLaunchSelections.set(tab, { ...selection, configId, sessionId });
+  }
+  sendPanelMessage({ type: "piSessionOptions", ...binding, source: "profile",
+    ...(change ? resolvePiProfileOptions(profile, selection) : options) });
+}
+
+async function handlePanelMessage(
+  message: PanelMessage,
+  dispatchPanelMessage: PanelMessageDispatcher,
+  restoreConfigFocus?: () => void,
+): Promise<void> {
   await dispatchPanelMessage(message, {
     updatePendingPromptQueueState: (hasPendingPrompts) => { hasPendingPromptQueue = hasPendingPrompts; },
     ensureWorkspaceSessionStore,
@@ -1090,6 +1174,9 @@ async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: P
     getActiveConfigIdForCli,
     isRetiredDepartmentTab: isRetiredDepartmentContinuation,
     selectCliModel,
+    getPiSessionOptions: (tabId, sessionId, configId) => handlePiSessionOptions(tabId, sessionId, configId),
+    setPiSessionModel: (tabId, sessionId, configId, model) => changePiSessionOptions(tabId, sessionId, configId, { model }),
+    setPiThinkingLevel: (tabId, sessionId, configId, level) => changePiSessionOptions(tabId, sessionId, configId, { level }),
     selectCliLoopModel,
     selectLoopSubtaskCli,
     selectLoopFrontendCli,
@@ -1140,6 +1227,7 @@ async function handlePanelMessage(message: PanelMessage, dispatchPanelMessage: P
     setWorkspaceInteractiveModeForCli,
     resetConversationTabSession,
     getConfigManagerPanel: () => configManagerPanel,
+    restoreConfigFocus,
     applyConfigById,
     waitForConfigApply: (cli) => configApplyQueue.waitForIdle(cli),
     pausePromptForTab: async (tabId) => {
@@ -1934,6 +2022,18 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
   resolveDshModelWireForRun: (model) => modelSettingsHost.resolveDshModelWireForRun(model),
   resolveKimiModelWireForRun: (model) => modelSettingsHost.resolveKimiModelWireForRun(model),
   resolveZcodeModelWireForRun: (model) => modelSettingsHost.resolveZcodeModelWireForRun(model),
+  getPiProfileForRun: configService.getPiProfileForRun,
+  preparePiSelection: async (tabId, sessionId, configId) => {
+    const tab = getConversationTabById(tabId);
+    if (!tab) return;
+    await piSelectionChanges.get(tab);
+    if (getConversationTabById(tabId) !== tab || tab.sessionId !== sessionId) return;
+    const selection = getPiLaunchSelection(tab, sessionId, configId);
+    if (!selection) return;
+    return { model: selection.model, thinking: selection.thinking, applied: () => {
+      if (piLaunchSelections.get(tab) === selection) piLaunchSelections.delete(tab);
+    } };
+  },
   getModelDisplayName: (cli, model) => modelSettingsHost.getModelDisplayName(cli, model),
   loadSessionMessages,
   logCliStartup,
@@ -1952,6 +2052,7 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
   sendPanelMessage,
   sendRunStatusForTab,
   shouldAutoCompactContextAfterRunForTarget,
+  getPiAutoCompactionEnabled: () => getGlobalAutoCompactContextAfterRun(),
   shouldRequireExplicitFinalAnswerForRun,
   t,
   updateProcessTitle,
@@ -2328,6 +2429,7 @@ function getProjectRulePaths(): Record<CliName, string | null> {
       dsh: null,
       "kimi-code": null,
       zcode: null,
+      pi: null,
     };
   }
   return {
@@ -2338,6 +2440,7 @@ function getProjectRulePaths(): Record<CliName, string | null> {
     dsh: path.join(root, CLI_RULE_FILENAMES_PROJECT.dsh),
     "kimi-code": path.join(root, CLI_RULE_FILENAMES_PROJECT["kimi-code"]),
     zcode: path.join(root, CLI_RULE_FILENAMES_PROJECT.zcode),
+    pi: path.join(root, CLI_RULE_FILENAMES_PROJECT.pi),
   };
 }
 
@@ -3262,6 +3365,10 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   },
   getSelectedLoopThinkingMode,
   getLoopModelSwitchThinkingOptions: (cli, model, configId) => {
+    if (cli === "pi") {
+      return (buildModelState({ pi: configId }).piLoopThinkingOptionsByModel?.[model] ?? [])
+        .map((value) => ({ value, label: value }));
+    }
     if (cli === "dsh") {
       return (buildModelState({ [cli]: configId }).dshReasoningOptionsByModel?.[model] ?? [])
         .map((value) => ({ value, label: value }));
@@ -3862,7 +3969,15 @@ function collectRunningLoopTaskIds(): Set<string> {
 
 function reconcileUnownedLoopTask(task: LoopTaskRecord, source: "group-chat" | "tab-state"): LoopTaskRecord | null {
   if (task.status !== "running") return task;
-  if (task.schedulingMode !== "event_driven") return markLoopTaskStoppedAfterRuntimeEnded(task);
+  if (task.schedulingMode !== "event_driven") {
+    const activeSubtaskIds = getActiveLoopSubtaskIds(task);
+    loopOrchestrationHost?.checkWaitingTasks();
+    const reconciled = readLoopTaskRecord(task.id);
+    if (reconciled?.status === "running" && activeSubtaskIds.length > 0
+      && activeSubtaskIds.every(id => reconciled.subTasks.some(item => item.id === id && item.status === "completed"))
+      && getActiveLoopSubtaskIds(reconciled).length === 0) return reconciled;
+    return markLoopTaskStoppedAfterRuntimeEnded(reconciled ?? task);
+  }
   if (loopPlusHostOwnership.owns(task.id)) return markLoopTaskStoppedAfterRuntimeEnded(task, { source, alreadyOwned: true });
   if (!loopPlusHostOwnership.acquire(task.id)) {
     const owner = loopPlusHostOwnership.describe(task.id);
@@ -3980,7 +4095,7 @@ const restoreConversationTabConfiguration = createConversationTabConfigurationRe
       modelSettingsHost.cacheKimiCodeConfigModels(configId, parsed);
       return parsed.models;
     }
-    return role === "vibe"
+    return role === "vibe" || cli === "pi"
       ? getModelOptionsForCli(cli, configId)
       : getLoopModelOptionsForCliFromStore(modelStore, cli, role, configId);
   },

@@ -9,7 +9,7 @@ import type { ApplyPayload, CurrentConfigPlatform } from "../../config/types";
 import { createKimiCodeDefaultConfigText } from "../../config/kimiCodeConfig";
 import { createZcodeExampleText } from "../../config/zcodeConfig";
 
-test("every CLI checks before writing, skips equal content and rejects unreadable or unapplied files", async (context) => {
+test("runtime config writers check before writing, skip equal content and reject unreadable or unapplied files", async (context) => {
   for (const cli of ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"] as const) {
     await context.test(cli, async () => {
       const ports = createPorts();
@@ -132,6 +132,7 @@ function createPorts(): CliRuntimeConfigIoPorts {
       backupZcodeConfig: unused("backupZcodeConfig"),
       createDefaultConfigText: () => "",
     },
+    pi: {},
   };
 }
 
@@ -149,6 +150,7 @@ test("strategy registration covers every config platform without calling IO", ()
     "grok",
     "kimi-code",
     "opencode",
+    "pi",
     "zcode",
   ]);
 });
@@ -590,7 +592,7 @@ test("Grok read errors propagate and do not write", async () => {
   assert.equal(writes, 0);
 });
 
-test("every platform backup delegates to its own port in return order", async () => {
+test("platform backups preserve port return order and Pi returns no backups", async () => {
   const expected: Record<CurrentConfigPlatform, string[]> = {
     claude: ["/claude/settings", "/claude/mcp"],
     codex: ["/codex/config", "/codex/auth"],
@@ -599,6 +601,7 @@ test("every platform backup delegates to its own port in return order", async ()
     dsh: ["/dsh/config"],
     "kimi-code": ["/kimi-code/config"],
     zcode: ["/zcode/provider"],
+    pi: [],
   };
   const ports = createPorts();
   ports.claude.backupClaudeConfig = async () => expected.claude;

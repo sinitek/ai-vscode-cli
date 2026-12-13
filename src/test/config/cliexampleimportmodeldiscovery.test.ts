@@ -533,10 +533,12 @@ test("快捷添加两项连接信息都失焦后只自动解析一次，成功�
     await harness.field(last)!.props.onBlur();
     assert.deepEqual(harness.calls, { providers: 1, discover: 1 });
     const model = harness.field("模型名称")!;
-    assert.equal(model.props.type, "text");
+    assert.equal(model.props.mode, "combobox");
     assert.equal(model.props.value, values.model);
-    assert.ok(nodes(harness.render()).some((node) => node.type === "datalist" && node.props.id === model.props.list));
-    model.props.onChange({ target: { value: "custom-model" } });
+    assert.equal(model.props.listHeight, 240);
+    assert.ok(Array.isArray(model.props.options));
+    assert.ok(!nodes(harness.render()).some((node) => node.type === "datalist"));
+    model.props.onChange("custom-model");
     await harness.render().props.onOk();
     assert.equal(harness.imported[0].model, "custom-model");
   }
@@ -667,7 +669,7 @@ test("目标切换后按新目标初始化协议默认值，新发现可提交�
   assert.equal(harness.field("API 协议类型")!.props.value, "responses");
   harness.connect();
   await harness.resolveButton().props.onClick();
-  assert.equal(harness.field("模型名称")!.props.list, "cli-example-model-options");
+  assert.ok(Array.isArray(harness.field("模型名称")!.props.options));
   harness.setProps({ platform: "grok" });
   const protocolField = harness.field("API 协议类型")!;
   assert.equal(protocolField.props.value, "responses");

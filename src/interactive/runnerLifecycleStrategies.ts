@@ -5,12 +5,14 @@ import { DshInteractiveRunner } from "./dshRunner";
 import { KimiInteractiveRunner } from "./kimiRunner";
 import { ZcodeInteractiveRunner } from "./zcodeRunner";
 import { GrokInteractiveRunner } from "./grokRunner";
+import { PiInteractiveRunner } from "./piRunner";
 import type {
   CodexRunnerEntry,
   DshRunnerCreateOptions,
   DshRunnerEntry,
   RunnerEntry,
   RunnerRelease,
+  PiRunnerCreateOptions,
   RunnerLifecycleStrategy,
   RunnerSetOptions,
   SetRunnerMetadataInput,
@@ -556,6 +558,43 @@ export const zcodeRunnerLifecycleStrategy: StrategyForCli<"zcode"> = {
   },
 };
 
+export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
+  cli: "pi",
+  prepare(options) {
+    const sessionId = options.sessionId.trim();
+    if (!sessionId) throw Object.assign(new Error("empty pi session"), { reason: "empty" });
+    return { sessionId, options: { ...options, sessionId, args: copyArgs(options.args), sessionPath: options.sessionPath ?? null } };
+  },
+  canReuse(entry, prepared) {
+    return entry.command === prepared.options.command && entry.cwd === prepared.options.cwd
+      && entry.sessionPath === (prepared.options.sessionPath ?? null)
+      && (entry.env?.PI_CODING_AGENT_DIR ?? "") === (prepared.options.env?.PI_CODING_AGENT_DIR ?? "")
+      && sameStringList(entry.args, prepared.options.args) && entry.runner.status.kind !== "disposed";
+  },
+  applyReuse(entry, prepared) {
+    Object.assign(entry, { command: prepared.options.command, args: copyArgs(prepared.options.args), cwd: prepared.options.cwd,
+      sessionPath: prepared.options.sessionPath ?? null, thinkingMode: prepared.options.thinkingMode,
+      interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, env: prepared.options.env });
+  },
+  createRunner(prepared) {
+    return new PiInteractiveRunner({ command: prepared.options.command, args: prepared.options.args, cwd: prepared.options.cwd,
+      sessionPath: prepared.options.sessionPath, env: prepared.options.env });
+  },
+  createRegistration(prepared, runner) {
+    return { cli: "pi", sessionId: prepared.sessionId, runner, thinkingMode: prepared.options.thinkingMode,
+      interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, command: prepared.options.command,
+      args: copyArgs(prepared.options.args), cwd: prepared.options.cwd, sessionPath: prepared.options.sessionPath ?? null,
+      env: prepared.options.env };
+  },
+  applySetMetadata(entry, input) { entry.sessionId = input.sessionId; entry.thinkingMode = input.thinkingMode;
+    entry.interactiveMode = input.interactiveMode; entry.model = input.model; entry.env = input.options.env; },
+  createSetRegistration(input) { return { cli: "pi", sessionId: input.sessionId, runner: input.runner,
+    thinkingMode: input.thinkingMode, interactiveMode: input.interactiveMode, model: input.model,
+    command: input.options.command ?? "", args: copyArgs(input.options.args ?? []), cwd: input.options.cwd ?? process.cwd(),
+    sessionPath: input.options.localSessionId ?? null, env: input.options.env }; },
+  stop(runner) { void runner.abort().catch(() => undefined); },
+};
+
 export const runnerLifecycleStrategies: StrategyRegistry = {
   codex: codexRunnerLifecycleStrategy,
   claude: claudeRunnerLifecycleStrategy,
@@ -563,6 +602,7 @@ export const runnerLifecycleStrategies: StrategyRegistry = {
   dsh: dshRunnerLifecycleStrategy,
   "kimi-code": kimiCodeRunnerLifecycleStrategy,
   zcode: zcodeRunnerLifecycleStrategy,
+  pi: piRunnerLifecycleStrategy,
 };
 
 export function stopManagedRunner(entry: RunnerEntry): void {
@@ -570,6 +610,9 @@ export function stopManagedRunner(entry: RunnerEntry): void {
 }
 
 export function disposeManagedRunner(entry: RunnerEntry): RunnerRelease {
+  if (entry.cli === "pi") {
+    return entry.runner.dispose();
+  }
   if (entry.cli === "zcode") {
     return entry.runner.dispose();
   }

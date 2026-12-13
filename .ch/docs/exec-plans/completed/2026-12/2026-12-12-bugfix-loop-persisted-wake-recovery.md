@@ -53,8 +53,8 @@
 ## 测试与清单同步
 
 - 单元测试新增/更新：新增持久成功回执恢复用例，保留未知结果用例。
-- 单元自测结果：`npm run build` 通过，`node --test dist/test/extensionHost/loopWaitWatchdog.test.js` 通过 44 项，`node --test dist/test/extensionHost/extensionHostExtractionContracts.test.js` 通过 15 项。
-- 失败处理记录：无。
+- 单元自测结果：`node --test dist/test/extensionHost/loopWaitWatchdog.test.js` 通过 44 项，`node --test dist/test/extensionHost/extensionHostExtractionContracts.test.js` 通过 15 项。
+- 失败处理记录：`npm run build` 受到工作区并行的 Pi CLI 未完成接线影响，报告了 `pi` 缺失等既有范围外 TypeScript 错误。本次修改涉及的 Loop 源文件未出现新增类型错误，定向编译产物测试通过。
 - 功能清单：这是现有 Loop 恢复行为的 bug 修复，无新增用户能力，收尾时复核是否需要补充事实描述。
 - 相关文档同步：待收尾判断。
 

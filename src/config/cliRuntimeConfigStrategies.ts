@@ -4,6 +4,7 @@ import { mergeOpenCodeSkillsConfig } from "./geminiSkills";
 import { commitDshDocument, createDshExampleProfileText } from "../cli/dshConfigModels";
 import { commitGrokText, validateGrokDocument } from "./grokConfig";
 import { commitKimiCodeText } from "./kimiCodeConfig";
+import { serializePiConfigContent } from "./piConfig";
 import { mergeZcodeProviderConfigText } from "./zcodeConfig";
 import { mergeGrokSkillsConfig } from "./grokSkills";
 import { applyRuntimeConfigIfNeeded, assertRuntimeConfigApplied, runtimeConfigMatches } from "./runtimeConfigVerification";
@@ -90,6 +91,7 @@ export type CliRuntimeConfigIoPorts = {
   dsh: DshRuntimeConfigIo;
   "kimi-code": KimiCodeRuntimeConfigIo;
   zcode: ZcodeRuntimeConfigIo;
+  pi: Record<string, never>;
 };
 
 type LegacyGeminiApplyPayload = ApplyPayload & {
@@ -310,9 +312,10 @@ function createDshRuntimeConfigStrategy(io: DshRuntimeConfigIo): CliRuntimeConfi
     },
     async readInitialFields() {
       const config = await io.readDshConfigText();
+      const content = config.trim() ? config : createDshExampleProfileText();
       return {
-        content: config,
-        configContent: config,
+        content,
+        configContent: content,
       };
     },
     fallbackInitialFields() {
@@ -410,6 +413,27 @@ function createKimiCodeRuntimeConfigStrategy(io: KimiCodeRuntimeConfigIo): CliRu
   };
 }
 
+function createPiRuntimeConfigStrategy(): CliRuntimeConfigStrategy {
+  const content = serializePiConfigContent({ schemaVersion: 2 });
+  return {
+    async readCurrent() {
+      return { content, configContent: content };
+    },
+    async apply() {
+      // Pi profiles select per-run options and never rewrite Pi-owned settings or credentials.
+    },
+    async backup() {
+      return [];
+    },
+    async readInitialFields() {
+      return { content, configContent: content };
+    },
+    fallbackInitialFields() {
+      return { content, configContent: content };
+    },
+  };
+}
+
 export function createCliRuntimeConfigStrategies(
   ports: CliRuntimeConfigIoPorts,
 ): Record<CurrentConfigPlatform, CliRuntimeConfigStrategy> {
@@ -421,5 +445,6 @@ export function createCliRuntimeConfigStrategies(
     dsh: createDshRuntimeConfigStrategy(ports.dsh),
     "kimi-code": createKimiCodeRuntimeConfigStrategy(ports["kimi-code"]),
     zcode: createZcodeRuntimeConfigStrategy(ports.zcode),
+    pi: createPiRuntimeConfigStrategy(),
   };
 }

@@ -11,6 +11,7 @@ const DEFAULT_RUN_COMMANDS = {
     // 官方 CLI 的 --auto / --yolo 不能与 -p 同用；免审批靠 config.toml 的 default_permission_mode。
     "kimi-code": "kimi",
     zcode: "zcode",
+    pi: "pi",
   };
 
 function cliInstallCommand(platform) {
@@ -88,6 +89,8 @@ const configPlatformLabel = (platform) =>
               ? "KimiCode"
               : platform === "zcode"
                 ? "ZCode"
+                : platform === "pi"
+                  ? "Pi"
                 : "OpenCode";
 
 function dshUiContainsSecret(value) {
@@ -751,6 +754,7 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
       dshConfigs = c.useMemo(() => e.filter((k) => k.platform === "dsh"), [e]),
       kimiCodeConfigs = c.useMemo(() => e.filter((k) => k.platform === "kimi-code"), [e]),
       zcodeConfigs = c.useMemo(() => e.filter((k) => k.platform === "zcode"), [e]),
+      piConfigs = c.useMemo(() => e.filter((k) => k.platform === "pi"), [e]),
       exportSelectedCount = c.useMemo(
         () => e.reduce((k, L) => k + (!L.isDraft && exportSelection[L.id] ? 1 : 0), 0),
         [e, exportSelection],
@@ -758,13 +762,17 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
       exportableConfigs = e.filter((item) => !item.isDraft),
       exportAllChecked = exportableConfigs.length > 0 && exportSelectedCount === exportableConfigs.length,
       exportAnySelected = exportSelectedCount > 0,
+      createBlankProfile = (platform, requestedName = "") => {
+        const generatedName = `${configPlatformLabel(platform)} 配置 ${e.filter((item) => item.platform === platform).length + 1}`;
+        const name = String(requestedName || "").trim() || generatedName;
+        const draft = addBlankConfig(name, platform);
+        o(draft.id, draft.platform);
+        onMobileClose?.();
+      },
       I = (platform) => setNewConfigPlatform(platform),
       skipImportedConfig = (values) => {
-        const name = String(values.name || "").trim() || `${configPlatformLabel(newConfigPlatform)} 配置 ${Date.now()}`;
-        const draft = addBlankConfig(name, newConfigPlatform);
-        o(draft.id, draft.platform);
+        createBlankProfile(newConfigPlatform, values.name);
         setNewConfigPlatform(null);
-        onMobileClose?.();
       },
       addImportedConfig = async (values) => {
         const platform = newConfigPlatform;
@@ -797,7 +805,7 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
           Kt.error("复制失败，请手动复制");
         }
       },
-      P = (k) => (k === "claude" ? $ : k === "codex" ? w : k === "grok" ? grokConfigs : k === "dsh" ? dshConfigs : k === "kimi-code" ? kimiCodeConfigs : k === "zcode" ? zcodeConfigs : O),
+      P = (k) => (k === "claude" ? $ : k === "codex" ? w : k === "grok" ? grokConfigs : k === "dsh" ? dshConfigs : k === "kimi-code" ? kimiCodeConfigs : k === "zcode" ? zcodeConfigs : k === "pi" ? piConfigs : O),
       _ = (k) => {
         x(k);
       },
@@ -863,6 +871,12 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                       profileId: L.id,
                     })
                 : L.platform === "kimi-code" || L.platform === "zcode"
+                  ? await applyConfigItem(L.platform, {
+                      profileId: L.id,
+                      content: L.configContent || L.content || "",
+                      configContent: L.configContent || L.content || "",
+                    })
+                : L.platform === "pi"
                   ? await applyConfigItem(L.platform, {
                       profileId: L.id,
                       content: L.configContent || L.content || "",
@@ -1165,7 +1179,9 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                     }),
                     be.jsx(xn, {
                       size: "small",
-                      onClick: () => R(U, "启动命令"),
+                      disabled: !U,
+                      title: U ? "复制启动命令" : "暂无可用的启动命令",
+                      onClick: U ? () => R(U, "启动命令") : undefined,
                       children: "执行",
                     }),
                   ],
@@ -1199,12 +1215,15 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                   K = n === F.id && r === F.platform,
                   Q = p === F.id,
                   J = S === F.id;
+                const selectProfile = () => {
+                  o(F.id, F.platform);
+                  onMobileClose?.();
+                };
+                const profileName = F.isDraft ? `${F.name}（未保存）` : F.name;
                 return be.jsx(Bs.Item, {
                   className: K ? "config-list-item config-list-item-selected" : "config-list-item",
                   draggable: !F.isDraft,
-                  onClick: () => {
-                    (o(F.id, F.platform), onMobileClose?.());
-                  },
+                  onClick: selectProfile,
                   onDragStart: () => _(F.id),
                   onDragOver: (ae) => {
                     (ae.stopPropagation(), N(ae, F.id));
@@ -1260,7 +1279,8 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                           : "config-activate-radio",
                         name: `config-active-${k}`,
                         checked: Y,
-                        disabled: Boolean(p) || F.isDraft,
+                        disabled: F.isDraft || (F.platform !== "pi" && Boolean(p)),
+                        "aria-disabled": F.platform === "pi" && Boolean(p) ? true : undefined,
                         "aria-label": "激活",
                         title: "激活",
                         onClick: (ae) => {
@@ -1269,11 +1289,23 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
                         },
                         onChange: () => {},
                       }),
-                      be.jsx("span", {
-                        className: "config-name",
-                        style: { fontWeight: K ? 600 : 500 },
-                        children: F.isDraft ? `${F.name}（未保存）` : F.name,
-                      }),
+                      F.platform === "pi"
+                        ? be.jsx("button", {
+                            type: "button",
+                            className: "config-name",
+                            "aria-current": K ? "true" : undefined,
+                            onClick: (event) => {
+                              event.stopPropagation();
+                              selectProfile();
+                            },
+                            style: { background: "none", border: 0, padding: 0, font: "inherit", fontWeight: K ? 600 : 500, textAlign: "start", cursor: "pointer" },
+                            children: profileName,
+                          })
+                        : be.jsx("span", {
+                            className: "config-name",
+                            style: { fontWeight: K ? 600 : 500 },
+                            children: profileName,
+                          }),
                       Y &&
                         be.jsx("span", {
                           className: "config-active-tag",
@@ -1370,7 +1402,8 @@ const ConfigListPanel = ({ onMobileClose } = {}) => {
         isConfigPlatformEnabled("dsh", cliEnabledByName) ? H("dsh", dshConfigs) : null,
         isConfigPlatformEnabled("kimi-code", cliEnabledByName) ? H("kimi-code", kimiCodeConfigs) : null,
         isConfigPlatformEnabled("zcode", cliEnabledByName) ? H("zcode", zcodeConfigs) : null,
-        ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"].every((platform) => !isConfigPlatformEnabled(platform, cliEnabledByName))
+        isConfigPlatformEnabled("pi", cliEnabledByName) ? H("pi", piConfigs) : null,
+        ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"].every((platform) => !isConfigPlatformEnabled(platform, cliEnabledByName))
           ? be.jsx("div", {
               className: "config-empty-state",
               style: {
@@ -6065,6 +6098,18 @@ const renderZcodeVisualEditor = (state, setState, options = {}) => {
 // ZCODE_VISUAL_EDITOR_UTILS_END
 
 
+const PI_UI_QUICK_PROVIDER = "sinitek-custom";
+const PI_UI_DEFAULT_API = "openai-responses";
+const PI_UI_DISCOVERY_APIS = [PI_UI_DEFAULT_API, "openai-completions", "anthropic-messages", "google-generative-ai"];
+
+function createPiExampleProfile(baseUrl, apiKey, api, id, reasoning = false) {
+  return {
+    schemaVersion: 2,
+    settings: { defaultProvider: PI_UI_QUICK_PROVIDER, defaultModel: id },
+    models: { providers: { [PI_UI_QUICK_PROVIDER]: { baseUrl, apiKey, api, models: [{ id, reasoning }] } } },
+  };
+}
+
 const ps = {
     claude: {
       settings: `{
@@ -6159,6 +6204,9 @@ compaction_at_tokens = 450000
 	    zcode: {
 	      config: ZcodeConfigVisualEditorUtils.createExampleText(),
 	    },
+    pi: {
+      config: JSON.stringify(createPiExampleProfile("https://api.example.com/v1", "your_apikey", PI_UI_DEFAULT_API, "example-model"), null, 2),
+    },
 	  };
 
 const Nk = {
@@ -6176,6 +6224,7 @@ const Nk = {
 	    "dsh-config": { title: "DSH profile JSON", content: ps.dsh.config },
     "kimi-code-config": { title: "KimiCode config.toml", content: ps["kimi-code"].config },
     "zcode-config": { title: "ZCode provider_config.json", content: ps.zcode.config },
+    "pi-config": { title: "Pi 配置范例", content: ps.pi.config },
   };
 
 const getCliExampleImportProtocol = (exampleKey) => {
@@ -6202,6 +6251,8 @@ const getCliExampleImportProtocol = (exampleKey) => {
     }
     case "zcode-config":
       return { field: "api.type", defaultValue: JSON.parse(Nk[exampleKey].content).config.providerConfigRules.providerRules[0].config.api.type, options: optionsFor(ZCODE_VISUAL_API_TYPES) };
+    case "pi-config":
+      return { field: "api", defaultValue: PI_UI_DEFAULT_API, options: optionsFor(PI_UI_DISCOVERY_APIS), allowCustomValue: true };
     default:
       return null;
   }
@@ -6324,6 +6375,8 @@ const buildCliExampleImport = (exampleKey, values) => {
       }
       return { content: JSON.stringify(document, null, 2) };
     }
+    case "pi-config":
+      return { content: JSON.stringify(createPiExampleProfile(baseUrl, apiKey, protocolValue, model, values.reasoning === true), null, 2) };
     default:
       throw new Error("不支持的配置范例");
   }
@@ -6338,6 +6391,7 @@ const CLI_EXAMPLE_IMPORT_PLATFORMS = Object.freeze({
   "dsh-config": "dsh",
   "kimi-code-config": "kimi-code",
   "zcode-config": "zcode",
+  "pi-config": "pi",
 });
 
 const CLI_EXAMPLE_IMPORT_DISCOVERY_MODEL = "sinitek-discovery-probe";
@@ -6607,14 +6661,14 @@ const CliExampleImportModal = ({ onClose, onImport, onSkip, platform, exampleKey
         : platform ? "地址和密钥填好后自动解析" : "填写地址和密钥后可解析模型";
   const renderModelField = () => {
     const discoveryFailed = activeDiscovery.status === "failure";
-    const suggestionsId = platform && activeDiscovery.status === "success" ? "cli-example-model-options" : void 0;
+    const modelIsDiscovered = activeDiscovery.models.some(({ value }) => value === modelValue);
     const shared = {
       "aria-label": "模型名称",
       "aria-required": !0,
       "aria-invalid": Boolean(errors.model),
       "aria-describedby": errors.model ? "cli-example-model-error" : !platform || discoveryFailed ? "cli-example-model-hint" : void 0,
     };
-    if (!platform && activeDiscovery.status === "success") return be.jsxs("label", {
+    if (activeDiscovery.status === "success") return be.jsxs("label", {
       className: "config-visual-field",
       style: { display: "flex", flexDirection: "column", gap: 5, minWidth: 0 },
       children: [
@@ -6623,13 +6677,17 @@ const CliExampleImportModal = ({ onClose, onImport, onSkip, platform, exampleKey
           ...shared,
           value: modelValue || void 0,
           options: activeDiscovery.models,
+          mode: platform ? $l.SECRET_COMBOBOX_MODE_DO_NOT_USE : void 0,
           showSearch: !0,
           allowClear: !0,
           optionFilterProp: "label",
+          listHeight: 240,
+          filterOption: platform ? (query, option) =>
+            modelIsDiscovered || [option?.value, option?.label].some((text) => String(text || "").toLowerCase().includes(query.toLowerCase()))
+            : void 0,
           placeholder: "选择模型",
           disabled: submitting || discoveryPending,
           status: errors.model ? "error" : void 0,
-          getPopupContainer: (trigger) => trigger.parentElement || document.body,
           style: { width: "100%" },
           onChange: (value) => updateValue("model", cliExampleImportModelText(value)),
         }),
@@ -6653,16 +6711,11 @@ const CliExampleImportModal = ({ onClose, onImport, onSkip, platform, exampleKey
           placeholder: platform ? "请输入模型名称" : "例如 got-6.1-sol",
           required: !0,
           disabled: submitting,
-          list: suggestionsId,
           autoComplete: "off",
           spellCheck: !1,
           status: errors.model ? "error" : void 0,
           onChange: (event) => updateValue("model", cliExampleImportModelText(event?.target ? event.target.value : event)),
         }),
-        suggestionsId ? be.jsx("datalist", {
-          id: suggestionsId,
-          children: activeDiscovery.models.map(({ value, label }) => be.jsx("option", { value, label }, value)),
-        }) : null,
         discoveryFailed ? be.jsx("div", {
           id: "cli-example-model-hint",
           className: "grok-model-copy-hint",
@@ -6772,6 +6825,18 @@ const CliExampleImportModal = ({ onClose, onImport, onSkip, platform, exampleKey
           ],
         }),
         renderModelField(),
+        currentExampleKey === "pi-config" ? be.jsxs("label", {
+          className: "config-visual-field",
+          children: [
+            be.jsx("input", {
+              type: "checkbox",
+              checked: targetReady && values.reasoning === true,
+              disabled: submitting || !targetReady,
+              onChange: (event) => updateValue("reasoning", event.target.checked),
+            }),
+            " 支持思考",
+          ],
+        }) : null,
         errors.import ? be.jsx("div", {
           role: "alert",
           className: "grok-model-action-error",
@@ -6823,7 +6888,7 @@ const modelImportCredentialStatus = (provider) => provider?.disabledReason
 
 const modelImportContentForPlatform = (platform, importedDraft) => {
   if (!importedDraft || typeof importedDraft !== "object") return void 0;
-  if (platform === "opencode" || platform === "codex") {
+  if (platform === "opencode" || platform === "codex" || platform === "pi") {
     return typeof importedDraft.configContent === "string" ? importedDraft.configContent : importedDraft.content;
   }
   return typeof importedDraft.content === "string" ? importedDraft.content : importedDraft.configContent;
@@ -7316,6 +7381,501 @@ const ModelImportModal = ({ platform, draft, configIdentity, getCurrentDraft, ge
   });
 };
 
+const PI_UI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function renderGrokModelWorkspace(sidebar, detail) {
+  return be.jsxs("div", {
+    className: "grok-model-workspace",
+    children: [sidebar, be.jsx("div", { className: "grok-model-detail", children: detail })],
+  });
+}
+
+const PI_UI_DOCUMENT_FILES = { models: "models.json", settings: "settings.json" };
+const PI_UI_APIS = [
+  "openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages",
+  "bedrock-converse-stream", "mistral-conversations", "google-generative-ai", "typesafe-system-one",
+];
+function piUiValidId(id) {
+  return typeof id === "string" && id.trim() === id && id && !/[\r\n\0]/.test(id);
+}
+
+function piUiParseDocument(key, source) {
+  let value;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    throw new Error("请输入有效的 JSON。");
+  }
+  return validatePiNativeDocument(key, value);
+}
+
+function piUiReadProfile(config) {
+  if (config.isDraft) return { schemaVersion: 2 };
+  const { sessionDir, ...profile } = JSON.parse(config.configContent || config.content || '{"schemaVersion":2}');
+  return { ...profile, schemaVersion: 2 };
+}
+
+function piUiSetField(object, key, value) {
+  const result = { ...object };
+  if (value === "") delete result[key];
+  else result[key] = value;
+  return result;
+}
+
+function piUiModelRefs(profile) {
+  return Object.entries(profile.models?.providers || {}).flatMap(([provider, entry]) =>
+    (entry.models || []).map((model) => ({ provider, id: model.id, label: model.name || model.id })));
+}
+
+function PiProviderModelAddModal({ disabled, open, providers, providerId, onAdd, onClose, templateModel, templateProviderId, templateModelConfig, renderSelect }) {
+  const [modelId, setModelId] = c.useState("");
+  const [providerChoice, setProviderChoice] = c.useState("");
+  const [newProviderId, setNewProviderId] = c.useState("");
+  const [baseUrl, setBaseUrl] = c.useState("");
+  const [api, setApi] = c.useState(PI_UI_DEFAULT_API);
+  const [apiKey, setApiKey] = c.useState("");
+  const [error, setError] = c.useState("");
+  const inputRef = c.useRef(null);
+  const submit = () => {
+    try {
+      const selectedProvider = providerChoice || providerId || providers[0] || "__new__";
+      const targetProvider = selectedProvider === "__new__" ? newProviderId.trim() : selectedProvider;
+      if (!piUiValidId(targetProvider) || targetProvider.includes("/") || targetProvider.length > 128
+        || ["__proto__", "constructor", "prototype"].includes(targetProvider)) {
+        throw new Error("供应商 ID 无效。");
+      }
+      if (selectedProvider === "__new__" && Object.prototype.hasOwnProperty.call(providers, targetProvider)) {
+        throw new Error("供应商 ID 已存在，请选择已有供应商。");
+      }
+      const modelTemplate = selectedProvider === templateProviderId && templateModelConfig
+        ? JSON.parse(JSON.stringify(templateModelConfig)) : undefined;
+      if (modelTemplate) delete modelTemplate.name;
+      onAdd(targetProvider, modelId.trim(), selectedProvider === "__new__" ? {
+        ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+        ...(api ? { api } : {}),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      } : {}, modelTemplate);
+      setModelId("");
+      setProviderChoice("");
+      setNewProviderId("");
+      setBaseUrl("");
+      setApiKey("");
+      setError("");
+      onClose();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "模型 ID 无效或重复。");
+    }
+  };
+  return be.jsx(xr, {
+    title: "添加模型",
+    open,
+    width: 400,
+    rootClassName: "grok-add-model-modal",
+    destroyOnClose: true,
+    afterOpenChange: (visible) => { if (visible) { inputRef.current?.focus(); setProviderChoice(""); } },
+    onCancel: () => { setModelId(""); setProviderChoice(""); setNewProviderId(""); setBaseUrl(""); setApiKey(""); setError(""); onClose(); },
+    onOk: submit,
+    okText: "添加",
+    okButtonProps: { disabled: disabled || !modelId.trim() },
+    footer: (_, { OkBtn }) => be.jsx(OkBtn, {}),
+    children: be.jsxs("div", {
+      className: "grok-model-dialog-content",
+      children: [
+        providers.length
+          ? renderSelect("供应商", providerChoice || providerId || providers[0], setProviderChoice, [
+              ...providers.map((id) => ({ value: id, label: id })), { value: "__new__", label: "新增供应商" },
+            ], { disabled })
+          : null,
+        (providerChoice || providerId || providers[0] || "__new__") === "__new__"
+          ? be.jsxs("div", { className: "config-visual-form-grid", children: [
+              be.jsx("label", { className: "config-visual-field", children: [
+                be.jsx("span", { children: "供应商 ID" }),
+                be.jsx(zi, { value: newProviderId, disabled, placeholder: "例如 openai-compatible",
+                  onChange: (event) => { setNewProviderId(event.target.value); setError(""); } }),
+              ] }),
+              be.jsx("label", { className: "config-visual-field", children: [
+                be.jsx("span", { children: "接口地址" }),
+                be.jsx(zi, { value: baseUrl, disabled, placeholder: "https://api.example.com/v1",
+                  onChange: (event) => { setBaseUrl(event.target.value); setError(""); } }),
+              ] }),
+              renderSelect("Pi API", api, (value) => setApi(value),
+                PI_UI_APIS.map((value) => ({ value, label: value })), { disabled, allowCustomValue: true }),
+              be.jsx("label", { className: "config-visual-field", children: [
+                be.jsx("span", { children: "API Key" }),
+                be.jsx(zi, { type: "password", autoComplete: "off", value: apiKey, disabled, placeholder: "API Key",
+                  onChange: (event) => { setApiKey(event.target.value); setError(""); } }),
+              ] }),
+            ] })
+          : null,
+        be.jsx("label", { className: "config-visual-field", children: [
+          be.jsx("span", { children: "模型 ID" }),
+          be.jsx(zi, { ref: inputRef, value: modelId, disabled, placeholder: "例如 gpt-6.1-sol",
+            "aria-invalid": Boolean(error), onChange: (event) => { setModelId(event.target.value); setError(""); },
+            onPressEnter: (event) => { if (!event.nativeEvent?.isComposing) submit(); } }),
+        ] }),
+        error ? be.jsx("div", { role: "alert", className: "grok-model-action-error", children: error }) : null,
+        be.jsx("div", { className: "grok-model-copy-hint", children: templateModel && (providerChoice || providerId || providers[0]) === templateProviderId
+          ? `新增模型将使用“${templateModel}”中的模型参数作为起点，随后可逐项调整。`
+          : "请填写模型参数；接口和凭据由目标供应商提供。" }),
+      ],
+    }),
+  });
+}
+
+function piUiReplaceModelRef(profile, previousProvider, previousId, nextProvider, nextId, inheritedSettings) {
+  const legacy = profile.model;
+  const legacyMatches = typeof legacy === "string" && (previousId === undefined
+    ? legacy.startsWith(previousProvider + "/") : legacy === previousProvider + "/" + previousId);
+  if (legacyMatches) profile = piUiSetField(profile, "model", nextProvider
+    ? nextProvider + "/" + (nextId ?? legacy.slice(previousProvider.length + 1)) : "");
+  const current = profile.settings ?? inheritedSettings;
+  if (current?.defaultProvider !== previousProvider ||
+    (previousId !== undefined && current.defaultModel !== previousId)) return profile;
+  const settings = { ...current };
+  if (nextProvider) {
+    settings.defaultProvider = nextProvider;
+    if (nextId !== undefined) settings.defaultModel = nextId;
+  } else {
+    delete settings.defaultProvider;
+    delete settings.defaultModel;
+  }
+  return { ...profile, settings };
+}
+
+function PiConfigEditor({ config, loading, save, skillsButton, renderField, renderSelect, renderSection, renderCardTitle, DeleteIcon, confirmDelete }) {
+  const [profile, setProfile] = c.useState(() => piUiReadProfile(config));
+  const [mode, setMode] = c.useState("visual");
+  const [section, setSection] = c.useState("models");
+  const [invalidSource, setInvalidSource] = c.useState(null);
+  const [editError, setEditError] = c.useState("");
+  const [requestError, setRequestError] = c.useState("");
+  const [busy, setBusy] = c.useState("");
+  const [agentFiles, setAgentFiles] = c.useState(null);
+  const [agentReload, setAgentReload] = c.useState(0);
+  const [selectedProvider, setSelectedProvider] = c.useState("");
+  const [selectedModel, setSelectedModel] = c.useState("");
+  const [addModelOpen, setAddModelOpen] = c.useState(false);
+  const request = c.useRef("");
+  const agentName = profile.agentDir || "";
+  const inherited = agentFiles?.agent === agentName ? agentFiles : null;
+  const needsAgent = (mode === "visual" ? Object.keys(PI_UI_DOCUMENT_FILES) : [section])
+    .some((key) => profile[key] === undefined);
+  const disabled = Boolean(busy || loading);
+  const nativeDocument = (key) => profile[key] ?? inherited?.files?.[key] ?? {};
+  c.useEffect(() => {
+    let current = true;
+    const timer = window.setTimeout(() => {
+      fetchPiAgentConfig(agentName || undefined).then(
+        (files) => { if (current) setAgentFiles({ agent: agentName, files }); },
+        () => { if (current) setAgentFiles({ agent: agentName, error: true }); },
+      );
+    }, 200);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [agentName, agentReload]);
+  const button = (label, onClick, options = {}) => be.jsx(xn, {
+    className: "config-standard-action-button", size: "small", autoInsertSpace: false, disabled, onClick, ...options, children: label,
+  });
+  const field = (label, value, onChange, options = {}) => renderField(label, value, onChange, options.placeholder || "", {
+    disabled, ...options,
+  });
+  const select = (label, value, choices, onChange, options = {}) => renderSelect(label, value, onChange,
+    choices.map(([key, text]) => ({ value: key, label: text })), { disabled, ...options });
+  const stack = (children) => be.jsx("div", {
+    style: { display: "flex", flexDirection: "column", gap: "10px", minWidth: 0 }, children,
+  });
+  const actions = (children) => be.jsx("div", {
+    className: "config-editor-fixed-action-row",
+    style: { display: "flex", gap: "6px", flexWrap: "wrap", minWidth: 0 }, children,
+  });
+
+  function change(next) {
+    setProfile(next);
+    setRequestError("");
+    setEditError("");
+  }
+
+  function changeDocument(key, replacement) {
+    change({ ...profile, [key]: replacement });
+  }
+
+  function addProviderModel(providerId, modelId, providerDetails, modelTemplate) {
+    const document = nativeDocument("models");
+    const providers = document.providers || {};
+    const provider = providers[providerId] || { ...providerDetails, models: [] };
+    const nextModels = Array.isArray(provider.models) ? provider.models : [];
+    if (!piUiValidId(modelId) || modelId.length > 256 || nextModels.some((entry) => entry.id === modelId)) {
+      throw new Error("模型 ID 无效或重复。");
+    }
+    const nextModel = modelTemplate ? { ...modelTemplate, id: modelId } : { id: modelId };
+    const nextProvider = { ...provider, models: [...nextModels, nextModel] };
+    changeDocument("models", { ...document, providers: { ...providers, [providerId]: nextProvider } });
+    setSelectedProvider(providerId);
+    setSelectedModel(modelId);
+  }
+
+  function changeSource(text) {
+    try {
+      changeDocument(section, piUiParseDocument(section, text));
+      setInvalidSource({ text, error: "" });
+    } catch (error) {
+      setInvalidSource({ text, error: error.message });
+    }
+  }
+
+  function switchMode(next) {
+    if (invalidSource?.error && next !== "source") return;
+    setMode(next);
+    setInvalidSource(null);
+  }
+
+  function switchSection(next) {
+    if (invalidSource?.error) return;
+    setSection(next);
+    setInvalidSource(null);
+    setEditError("");
+  }
+
+  async function perform(operation, action, fallback) {
+    if (request.current || loading) return;
+    request.current = operation;
+    setBusy(operation);
+    setRequestError("");
+    try {
+      await action();
+    } catch {
+      setRequestError(fallback);
+    } finally {
+      request.current = "";
+      setBusy("");
+    }
+  }
+
+  const saveProfile = () => perform("save", async () => {
+    for (const key of Object.keys(PI_UI_DOCUMENT_FILES)) {
+      if (profile[key] !== undefined) validatePiNativeDocument(key, profile[key]);
+    }
+    const content = JSON.stringify(profile, null, 2);
+    await save(config.id, { content, configContent: content });
+    Kt.success("保存成功");
+  }, "保存失败，修改已保留。请检查配置或重试。");
+
+  const modeTabs = [
+    { value: "visual", label: "可视化", active: mode === "visual",
+      disabled: disabled || Boolean(invalidSource?.error), onClick: () => switchMode("visual") },
+    { value: "source", label: "JSON 源码", active: mode === "source",
+      disabled, onClick: () => switchMode("source") },
+  ];
+
+  const agentField = field("Agent 目录（PI_CODING_AGENT_DIR）", profile.agentDir, (value) =>
+    change(piUiSetField(profile, "agentDir", value)), { placeholder: "~/.pi/agent" });
+
+  function error(text) {
+    setEditError(text);
+    return false;
+  }
+
+  function renderModels() {
+    const document = nativeDocument("models");
+    const providers = document.providers || {};
+    const references = piUiModelRefs({ models: document });
+    const selected = references.find((entry) => entry.provider === selectedProvider && entry.id === selectedModel) || references[0];
+    const providerId = selected?.provider || "";
+    const provider = providerId ? providers[providerId] : null;
+    const models = Array.isArray(provider?.models) ? provider.models : [];
+    const model = models.find((entry) => entry.id === selected?.id);
+    const defaultModel = nativeDocument("settings");
+    const updateProvider = (key, value) => {
+      const next = piUiSetField(provider, key, value);
+      change({ ...profile, models: { ...document, providers: { ...providers, [providerId]: next } } });
+    };
+    const updateModel = (key, value, currentProfile = profile) => {
+      const nextModels = models.map((entry) => entry === model ? piUiSetField(model, key, value) : entry);
+      change({ ...currentProfile, models: { ...document, providers: { ...providers, [providerId]: { ...provider, models: nextModels } } } });
+    };
+    const renderExtendedThinking = (level) => {
+      const levelMap = model.thinkingLevelMap || {};
+      const mapped = levelMap[level];
+      const choices = [["default", "跟随 Pi 默认"], ["enabled", "启用"], ["disabled", "禁用"]];
+      if (typeof mapped === "string" && mapped !== level) choices.push(["custom", `映射为 ${mapped}`]);
+      const value = mapped === undefined ? "default" : mapped === null ? "disabled" : mapped === level ? "enabled" : "custom";
+      return select(`${level} 思考档位`, value, choices, (next) => {
+        if (next === "custom") return;
+        const updated = piUiSetField(levelMap, level, next === "default" ? "" : next === "disabled" ? null : level);
+        updateModel("thinkingLevelMap", Object.keys(updated).length ? updated : "");
+      });
+    };
+    const updateModelInteger = (key, value) => {
+      if (value === "") {
+        updateModel(key, "");
+        return;
+      }
+      if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+        return error("上下文窗口和最大输出必须是正整数。");
+      }
+      setEditError("");
+      updateModel(key, Number(value));
+    };
+    const deleteModel = (reference) => confirmDelete({
+      title: "删除模型配置",
+      content: `确定删除 ${reference.provider} / ${reference.id}？其他模型和未展示字段会保留。`,
+      okText: "删除",
+      onOk: () => {
+        const sourceProviders = nativeDocument("models").providers || {};
+        const sourceProvider = sourceProviders[reference.provider] || {};
+        const remaining = (sourceProvider.models || []).filter((entry) => entry.id !== reference.id);
+        const nextProviders = { ...sourceProviders, [reference.provider]: { ...sourceProvider, models: remaining } };
+        const nextSelection = piUiModelRefs({ models: { providers: nextProviders } })[0];
+        const updatedProfile = piUiReplaceModelRef(profile, reference.provider, reference.id,
+          nextSelection?.provider, nextSelection?.id, nativeDocument("settings"));
+        change({ ...updatedProfile, models: { ...nativeDocument("models"), providers: nextProviders } });
+        if (selected?.provider === reference.provider && selected?.id === reference.id) {
+          setSelectedProvider(nextSelection?.provider || "");
+          setSelectedModel(nextSelection?.id || "");
+        }
+      },
+    });
+    const addButton = be.jsx(xn, { size: "small", disabled: disabled || Boolean(profileError), onClick: () => setAddModelOpen(true), children: "新增" });
+    const sidebar = be.jsxs("aside", {
+      className: "grok-model-sidebar",
+      "aria-label": "模型管理",
+      children: [
+        be.jsxs("div", { className: "grok-model-list-header", children: [be.jsx("strong", { children: "模型列表" }), addButton] }),
+        be.jsx("div", { className: "grok-model-list", role: "group", "aria-label": "模型列表", children: references.map((reference) => {
+          const key = JSON.stringify([reference.provider, reference.id]);
+          const selectedItem = selected?.provider === reference.provider && selected?.id === reference.id;
+          return be.jsxs("div", { className: "grok-model-row", children: [
+            be.jsx(xn, { className: "grok-model-select", type: selectedItem ? "primary" : "default",
+              "aria-pressed": selectedItem, title: reference.provider + " / " + reference.label,
+              onClick: () => { setSelectedProvider(reference.provider); setSelectedModel(reference.id); },
+              children: reference.provider + " / " + reference.label }),
+            be.jsx(xn, { className: "grok-model-delete", type: "text", size: "small", danger: true,
+              icon: be.jsx(DeleteIcon, {}), "aria-label": `删除模型 ${reference.provider} / ${reference.id}`,
+              onClick: (event) => { event.stopPropagation(); deleteModel(reference); } }),
+          ] }, key);
+        }) }),
+        references.length ? null : be.jsx("div", { role: "status", children: "尚无模型，请先添加。" }),
+      ],
+    });
+    const detail = model && provider ? be.jsxs(be.Fragment, { children: [
+      renderSection("供应商配置", "同一供应商下的模型共用连接与凭据；模型可单独覆盖。", be.jsxs("div", {
+        className: "config-visual-form-grid",
+        children: [
+          field("供应商 ID", providerId, () => {}, { disabled: true }),
+          field("供应商名称", provider.name, (value) => updateProvider("name", value)),
+          field("Base URL", provider.baseUrl, (value) => updateProvider("baseUrl", value), { placeholder: "https://api.example.com/v1" }),
+          select("默认 API", provider.api || "", PI_UI_APIS.map((api) => [api, api]), (value) => updateProvider("api", value), { allowCustomValue: true }),
+          field("API Key", provider.apiKey, (value) => updateProvider("apiKey", value), {
+            type: "password", autoComplete: "off", placeholder: "也可引用 $ENV_NAME 或 !command",
+          }),
+        ],
+      })),
+      renderSection(`${providerId} / ${model.name || model.id}`, "未展示的 Pi 原生模型参数会保留。", be.jsxs("div", {
+        className: "config-visual-form-grid",
+        children: [
+          field("模型 ID", model.id, (value) => {
+            if (!piUiValidId(value) || value.length > 256 || models.some((entry) => entry !== model && entry.id === value.trim())) {
+              return error("模型 ID 无效或重复。");
+            }
+            const updatedProfile = piUiReplaceModelRef(profile, providerId, model.id, providerId, value.trim(), nativeDocument("settings"));
+            updateModel("id", value.trim(), updatedProfile);
+            setSelectedModel(value.trim());
+            setEditError("");
+          }, { onBlur: (event) => { if (event.target.value.trim() !== model.id) event.target.value = model.id; } }),
+          field("模型名称", model.name, (value) => updateModel("name", value)),
+          field("模型 Base URL", model.baseUrl, (value) => updateModel("baseUrl", value), { placeholder: "留空时使用供应商地址" }),
+          select("模型 API", model.api || "", [["", "跟随供应商"], ...PI_UI_APIS.map((api) => [api, api])], (value) => updateModel("api", value), { allowCustomValue: true }),
+          field("模型 API Key", model.apiKey, (value) => updateModel("apiKey", value), { type: "password", autoComplete: "off", placeholder: "留空时使用供应商凭据" }),
+          field("上下文窗口", model.contextWindow, (value) => updateModelInteger("contextWindow", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
+          field("最大输出 Token", model.maxTokens, (value) => updateModelInteger("maxTokens", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
+          select("支持思考", model.reasoning === true ? "true" : model.reasoning === false ? "false" : "", [["", "跟随 Pi 默认"], ["true", "支持"], ["false", "不支持"]], (value) => updateModel("reasoning", value === "" ? "" : value === "true")),
+          ...(model.reasoning === true ? [renderExtendedThinking("xhigh"), renderExtendedThinking("max")] : []),
+          actions([
+            button("设为默认模型", () => change({ ...profile, model: undefined,
+              settings: { ...defaultModel, defaultProvider: providerId, defaultModel: model.id } })),
+            button("删除模型", () => deleteModel(selected), { danger: true }),
+          ]),
+        ],
+      })),
+    ] }) : be.jsx("div", { role: "status", children: "从左侧添加模型，开始配置。" });
+    const providersForDialog = Object.keys(providers);
+    return stack([
+      be.jsxs("section", { className: "cli-common-parameters", "data-testid": "pi-common-parameters", children: [
+        be.jsx("strong", { children: "公共参数" }),
+        select("默认模型", defaultModel.defaultProvider && defaultModel.defaultModel
+          ? JSON.stringify([defaultModel.defaultProvider, defaultModel.defaultModel]) : "",
+          [["", "Pi 自动选择"], ...references.map((item) => [JSON.stringify([item.provider, item.id]), item.provider + " / " + item.label])],
+          (value) => { const [providerValue = "", modelValue = ""] = value ? JSON.parse(value) : []; change({ ...profile, model: undefined,
+            settings: piUiSetField(piUiSetField(defaultModel, "defaultProvider", providerValue), "defaultModel", modelValue) }); }),
+        select("默认思考档位", profile.thinking || defaultModel.defaultThinkingLevel || "",
+          [["", "Pi 自动选择"], ...PI_UI_THINKING_LEVELS.map((level) => [level, level])],
+          (value) => change({ ...profile, thinking: undefined, settings: piUiSetField(defaultModel, "defaultThinkingLevel", value) })),
+        profile.model ? field("旧档案启动模型", profile.model, (value) => change(piUiSetField(profile, "model", value))) : null,
+      ] }),
+      renderGrokModelWorkspace(sidebar, detail),
+      be.jsx(PiProviderModelAddModal, { disabled: disabled || Boolean(profileError || sourceError), open: addModelOpen,
+        providers: providersForDialog, providerId: selected?.provider || "", onAdd: addProviderModel,
+        onClose: () => setAddModelOpen(false), templateModel: selected?.id || "",
+        templateProviderId: selected?.provider || "", templateModelConfig: model, renderSelect }),
+    ]);
+  }
+
+  const sourceError = invalidSource?.error || "";
+  let profileError = "";
+  try {
+    for (const key of Object.keys(PI_UI_DOCUMENT_FILES)) {
+      if (profile[key] !== undefined) validatePiNativeDocument(key, profile[key]);
+    }
+  } catch (validation) {
+    profileError = validation.message;
+  }
+
+  return be.jsx("div", {
+    className: "config-editor-shell config-editor-grok pi-config-editor", "data-testid": "pi-profile-editor",
+    style: { height: "100%", padding: "8px", minHeight: 0, minWidth: 0 },
+    children: be.jsx(aa, {
+      title: renderCardTitle("编辑配置：" + config.name, modeTabs, {
+        "data-testid": "pi-editor-mode", "data-mode": mode,
+      }),
+      extra: be.jsx("div", { className: "config-editor-fixed-actions", children: [skillsButton, button(loading ? "加载中…" : busy === "save" ? "保存中…" : "保存", saveProfile, {
+        type: "primary", disabled: disabled || Boolean(sourceError || profileError), loading: busy === "save",
+      })] }),
+      style: { height: "100%", display: "flex", flexDirection: "column", minWidth: 0 },
+      bodyStyle: { flex: 1, overflow: "auto", minHeight: 0, minWidth: 0, padding: "12px" },
+      children: stack([
+        renderSection("Pi Agent", "配置文件和 Skills 使用此用户级 Agent 目录。", agentField),
+        mode === "source" ? actions(Object.entries(PI_UI_DOCUMENT_FILES).map(([key, filename]) => button(filename, () => switchSection(key), {
+          key, type: key === section ? "primary" : "default", "aria-pressed": key === section, disabled: disabled || Boolean(sourceError),
+        }))) : null,
+        mode === "source" ? actions([
+          profile[section] === undefined
+            ? button("从 Agent 复制到档案", () => changeDocument(section, nativeDocument(section)), {
+                disabled: disabled || !inherited || Boolean(inherited.error || sourceError),
+              })
+            : button("恢复继承", () => {
+              change(piUiSetField(profile, section, ""));
+              setInvalidSource(null);
+            }, { disabled: Boolean(sourceError) }),
+          sourceError ? button("放弃无效源码", () => setInvalidSource(null)) : null,
+        ]) : null,
+        mode === "source" && profile[section] === undefined ? be.jsx("span", { className: "dsh-common-parameter-note", children: "继承 Agent 原生文件。编辑后保存至当前档案。" }) : null,
+        sourceError || editError || requestError || profileError ? be.jsx("div", {
+          role: "alert", style: { color: "var(--error-color)", overflowWrap: "anywhere" },
+          children: sourceError || editError || requestError || profileError,
+        }) : null,
+        needsAgent && !inherited ? be.jsx("div", { role: "status", children: "正在读取 Agent 原生配置…" })
+          : needsAgent && inherited?.error ? stack([
+            be.jsx("div", { role: "alert", children: "读取 Agent 原生配置失败。" }),
+            button("重试读取", () => { setAgentFiles(null); setAgentReload(agentReload + 1); }, { disabled: Boolean(sourceError) || disabled }),
+          ])
+          : mode === "source" ? be.jsx(ConfigSourceEditor, {
+          key: section, format: "json", rows: 12, "aria-label": PI_UI_DOCUMENT_FILES[section] + " 源码",
+          disabled, value: invalidSource?.text ?? JSON.stringify(nativeDocument(section), null, 2),
+          onChange: (event) => changeSource(event.target.value), style: { minWidth: 0 },
+        }) : renderModels(),
+      ]),
+    }),
+  });
+}
+
 const ConfigEditorPanel = () => {
     const {
         selectedConfigId: e,
@@ -7500,6 +8060,8 @@ const ConfigEditorPanel = () => {
             setDshEditorMode("json");
           }
         }
+      } else if (O.platform === "pi") {
+        s(""), v(""), h("");
       } else {
         const W = O.configContent || "",
           H = codexVisualParseContent(W);
@@ -7553,6 +8115,7 @@ const ConfigEditorPanel = () => {
       setGrokTextDraft(W.content), setGrokValidContent(W.content), setGrokVisualError("");
     }, [grokEditorMode, grokVisualState]);
     const skillsPlatform = O && CLI_GLOBAL_SKILL_TARGETS.some(({ id }) => id === O.platform) ? O.platform : null;
+    const skillsProfileId = skillsPlatform === "pi" && !O.isDraft ? O.id : undefined;
     const skillsTargetKey = skillsPlatform ? `${skillsPlatform}:${O.id}` : "";
     const applyCliSkillsResult = c.useCallback((result) => {
       if (!result || typeof result !== "object") return;
@@ -7561,11 +8124,11 @@ const ConfigEditorPanel = () => {
       if (Array.isArray(result.skills)) setCliSkills(result.skills);
       setSkillsError("");
     }, []);
-    const loadCliSkills = c.useCallback(async (platform) => {
+    const loadCliSkills = c.useCallback(async (platform, profileId) => {
       const generation = ++skillsLoadGenerationRef.current;
       setSkillsLoading(!0);
       try {
-        const result = await fetchCliSkillsList(platform);
+        const result = await fetchCliSkillsList(platform, profileId);
         if (skillsLoadGenerationRef.current === generation) applyCliSkillsResult(result);
       } catch (error) {
         if (skillsLoadGenerationRef.current !== generation) return;
@@ -7587,17 +8150,17 @@ const ConfigEditorPanel = () => {
         setSkillsModalOpen(!1);
       }
       if (!skillsPlatform) return;
-      void loadCliSkills(skillsPlatform);
+      void loadCliSkills(skillsPlatform, skillsProfileId);
       const onInstalled = (event) => {
         const platforms = event?.detail?.platforms;
-        if (Array.isArray(platforms) && platforms.includes(skillsPlatform)) void loadCliSkills(skillsPlatform);
+        if (Array.isArray(platforms) && platforms.includes(skillsPlatform)) void loadCliSkills(skillsPlatform, skillsProfileId);
       };
       window.addEventListener("sinitek-cli-skills-installed", onInstalled);
       return () => {
         ++skillsLoadGenerationRef.current;
         window.removeEventListener("sinitek-cli-skills-installed", onInstalled);
       };
-    }, [O, skillsPlatform, skillsTargetKey, loadCliSkills]);
+    }, [O, skillsPlatform, skillsTargetKey, skillsProfileId, loadCliSkills]);
 
     const isCurrentSkillsTarget = (target) =>
       target?.key === skillsTargetKey && skillsLoadTargetRef.current === target;
@@ -7605,7 +8168,7 @@ const ConfigEditorPanel = () => {
       const target = skillsLoadTargetRef.current;
       if (!isCurrentSkillsTarget(target)) return;
       try {
-        const directory = await openCliSkillsDirectory(skillsPlatform);
+        const directory = await openCliSkillsDirectory(skillsPlatform, skillsProfileId);
         if (isCurrentSkillsTarget(target) && typeof directory === "string" && directory) {
           window.sinitekConfigBridge?.openPath?.(directory);
         }
@@ -7620,7 +8183,7 @@ const ConfigEditorPanel = () => {
       const source = skillsLoadTargetRef.current;
       if (isCurrentSkillsTarget(source)) setPendingSkillName(skill.name);
       try {
-        const result = await copyCliSkill(skillsPlatform, skill.name, targetPlatform);
+        const result = await copyCliSkill(skillsPlatform, skill.name, targetPlatform, skillsProfileId);
         if (isCurrentSkillsTarget(source)) applyCliSkillsResult(result);
       } finally {
         if (isCurrentSkillsTarget(source)) setPendingSkillName("");
@@ -7637,7 +8200,7 @@ const ConfigEditorPanel = () => {
           if (!isCurrentSkillsTarget(source)) return;
           setPendingSkillName(skill.name);
           try {
-            const result = await deleteCliSkill(skillsPlatform, skill.name);
+            const result = await deleteCliSkill(skillsPlatform, skill.name, skillsProfileId);
             if (isCurrentSkillsTarget(source)) applyCliSkillsResult(result);
             Kt.success(`已删除 ${skill.name}`);
           } catch (error) {
@@ -9524,10 +10087,7 @@ const ConfigEditorPanel = () => {
                 ),
               ],
             }),
-            be.jsxs("div", {
-              className: "grok-model-workspace",
-              children: [
-            be.jsxs("aside", {
+            renderGrokModelWorkspace(be.jsxs("aside", {
               className: "grok-model-sidebar",
               "aria-label": claudeText("模型管理", "Model management"),
               children: [
@@ -9593,7 +10153,79 @@ const ConfigEditorPanel = () => {
                   children: claudeText("尚无模型，请先添加。", "No models yet. Add a model to get started."),
                 }) : null,
               ],
-            }),
+            }), selectedId ? renderCodexSection(
+              selectedId,
+              claudeText("编辑此模型的参数；未展示的 TOML 字段会保留。", "Edit this model's settings; hidden TOML fields are preserved."),
+              be.jsxs("div", {
+                className: "config-visual-form-grid",
+                style: gridStyle,
+                children: [
+                  renderCodexField(
+                    claudeText("模型 ID", "API model ID"),
+                    grokVisualState.model,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { model: W }) : H)),
+                    "model",
+                    { help: claudeText("写入 [model.<id>].model。", "Writes [model.<id>].model.") },
+                  ),
+                  renderCodexField(
+                    claudeText("接口地址", "Base URL"),
+                    grokVisualState.baseUrl,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { baseUrl: W }) : H)),
+                    "https://api.example.com/v1",
+                    { help: claudeText("写入 [model.<id>].base_url。", "Writes [model.<id>].base_url.") },
+                  ),
+                  renderCodexField(
+                    "API Key",
+                    grokVisualState.apiKey,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { apiKey: W }) : H)),
+                    claudeText("留空", "Leave empty"),
+                    { help: claudeText("写入 [model.<id>].api_key。这是密钥本身；不知道时留空，不从 Codex auth.json 复制。", "Writes [model.<id>].api_key. Leave empty if unknown; never copy Codex auth.json.") },
+                  ),
+                  renderCodexSelect(
+                    claudeText("接口协议", "API backend"),
+                    grokVisualState.apiBackend,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { apiBackend: W }) : H)),
+                    [blankOption, ...GROK_VISUAL_API_BACKENDS.map((W) => ({ value: W, label: W }))],
+                    { help: claudeText("只允许 chat_completions、responses、messages。若 Grok 报 response.metadata 解析错误，请选服务支持的 chat_completions。", "Only chat_completions, responses, or messages. If Grok cannot parse response.metadata, use chat_completions when supported by your service.") },
+                  ),
+                  renderCodexField(
+                    claudeText("环境变量名", "Environment variable"),
+                    grokVisualState.envKey,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { envKey: W }) : H)),
+                    "XAI_API_KEY",
+                    { help: claudeText("只写环境变量名，不写密钥值。", "Environment variable name only, never the secret value.") },
+                  ),
+                  renderCodexField(
+                    claudeText("上下文窗口", "Context window"),
+                    grokVisualState.contextWindow,
+                    (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { contextWindow: W }) : H)),
+                    "500000",
+                    { help: claudeText("非负整数 token 上限。", "Non-negative integer token limit.") },
+                  ),
+                  renderCodexSelect(
+                    claudeText("思考摘要", "Reasoning summary"),
+                    grokVisualState.reasoningSummary,
+                    (W) =>
+                      setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { reasoningSummary: W }) : H)),
+                    [blankOption, ...GROK_VISUAL_REASONING_SUMMARIES.map((W) => ({ value: W, label: W }))],
+                    { help: claudeText("只允许 none、auto、concise、detailed。", "Only none, auto, concise, or detailed.") },
+                  ),
+                  renderCodexField(
+                    claudeText("压缩阈值", "Compaction threshold"),
+                    grokVisualState.compactionAtTokens,
+                    (W) =>
+                      setGrokVisualState((H) =>
+                        H ? grokVisualUpdateState(H, { compactionAtTokens: W }) : H,
+                      ),
+                    "450000",
+                    { help: claudeText("非负整数 token 阈值。", "Non-negative integer token threshold.") },
+                  ),
+                ],
+              }),
+            ) : be.jsx("div", {
+              role: "status",
+              children: claudeText("从左侧添加模型，开始配置。", "Add a model on the left to get started."),
+            })),
             be.jsx(xr, {
               title: claudeText("添加模型", "Add model"),
               open: grokAddModelOpen,
@@ -9642,86 +10274,7 @@ const ConfigEditorPanel = () => {
                 ],
               }),
             }),
-            be.jsxs("div", {
-              className: "grok-model-detail",
-              children: [
-                selectedId ? renderCodexSection(
-                  selectedId,
-                  claudeText("编辑此模型的参数；未展示的 TOML 字段会保留。", "Edit this model's settings; hidden TOML fields are preserved."),
-                  be.jsxs("div", {
-                    className: "config-visual-form-grid",
-                    style: gridStyle,
-                    children: [
-                      renderCodexField(
-                        claudeText("模型 ID", "API model ID"),
-                        grokVisualState.model,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { model: W }) : H)),
-                        "model",
-                        { help: claudeText("写入 [model.<id>].model。", "Writes [model.<id>].model.") },
-                      ),
-                      renderCodexField(
-                        claudeText("接口地址", "Base URL"),
-                        grokVisualState.baseUrl,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { baseUrl: W }) : H)),
-                        "https://api.example.com/v1",
-                        { help: claudeText("写入 [model.<id>].base_url。", "Writes [model.<id>].base_url.") },
-                      ),
-                      renderCodexField(
-                        "API Key",
-                        grokVisualState.apiKey,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { apiKey: W }) : H)),
-                        claudeText("留空", "Leave empty"),
-                        { help: claudeText("写入 [model.<id>].api_key。这是密钥本身；不知道时留空，不从 Codex auth.json 复制。", "Writes [model.<id>].api_key. Leave empty if unknown; never copy Codex auth.json.") },
-                      ),
-                      renderCodexSelect(
-                        claudeText("接口协议", "API backend"),
-                        grokVisualState.apiBackend,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { apiBackend: W }) : H)),
-                        [blankOption, ...GROK_VISUAL_API_BACKENDS.map((W) => ({ value: W, label: W }))],
-                        { help: claudeText("只允许 chat_completions、responses、messages。若 Grok 报 response.metadata 解析错误，请选服务支持的 chat_completions。", "Only chat_completions, responses, or messages. If Grok cannot parse response.metadata, use chat_completions when supported by your service.") },
-                      ),
-                      renderCodexField(
-                        claudeText("环境变量名", "Environment variable"),
-                        grokVisualState.envKey,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { envKey: W }) : H)),
-                        "XAI_API_KEY",
-                        { help: claudeText("只写环境变量名，不写密钥值。", "Environment variable name only, never the secret value.") },
-                      ),
-                      renderCodexField(
-                        claudeText("上下文窗口", "Context window"),
-                        grokVisualState.contextWindow,
-                        (W) => setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { contextWindow: W }) : H)),
-                        "500000",
-                        { help: claudeText("非负整数 token 上限。", "Non-negative integer token limit.") },
-                      ),
-                      renderCodexSelect(
-                        claudeText("思考摘要", "Reasoning summary"),
-                        grokVisualState.reasoningSummary,
-                        (W) =>
-                          setGrokVisualState((H) => (H ? grokVisualUpdateState(H, { reasoningSummary: W }) : H)),
-                        [blankOption, ...GROK_VISUAL_REASONING_SUMMARIES.map((W) => ({ value: W, label: W }))],
-                        { help: claudeText("只允许 none、auto、concise、detailed。", "Only none, auto, concise, or detailed.") },
-                      ),
-                      renderCodexField(
-                        claudeText("压缩阈值", "Compaction threshold"),
-                        grokVisualState.compactionAtTokens,
-                        (W) =>
-                          setGrokVisualState((H) =>
-                            H ? grokVisualUpdateState(H, { compactionAtTokens: W }) : H,
-                          ),
-                        "450000",
-                        { help: claudeText("非负整数 token 阈值。", "Non-negative integer token threshold.") },
-                      ),
-                    ],
-                  }),
-                ) : be.jsx("div", {
-                  role: "status",
-                  children: claudeText("从左侧添加模型，开始配置。", "Add a model on the left to get started."),
-                }),
-              ],
-            }),
-              ],
-            }),
+
           ],
         });
       },
@@ -10319,10 +10872,10 @@ const ConfigEditorPanel = () => {
         className: "config-editor-fixed-mode-switch",
         size: "small",
         activeKey: W.find((H) => H.active)?.value || W[0]?.value,
-        items: W.map((H) => ({ key: H.value, label: H.label })),
+        items: W.map((H) => ({ key: H.value, label: H.label, disabled: H.disabled })),
         onChange: (H) => {
           const k = W.find((L) => L.value === H);
-          k?.onClick?.();
+          if (!k?.disabled) k?.onClick?.();
         },
         tabBarStyle: { margin: 0 },
         style: {
@@ -11621,6 +12174,17 @@ const ConfigEditorPanel = () => {
             ? be.jsxs(be.Fragment, {
                 children: [renderDshProfileEditor(), B(), renderModelImportOverlay()],
               })
+          : O.platform === "pi"
+            ? be.jsx(PiConfigEditor, {
+                config: O, loading: configListLoading, save: r,
+                skillsButton: O.isDraft ? null : renderSkillsManagerButton(),
+                renderField: renderCodexField,
+                renderSelect: renderCodexSelect,
+                renderSection: renderCodexSection,
+                renderCardTitle: renderConfigEditorCardTitle,
+                DeleteIcon: AH,
+                confirmDelete: showConfigConfirmation,
+              }, O.id)
           : be.jsxs("div", {
               className: "config-editor-shell config-editor-codex",
               style: {

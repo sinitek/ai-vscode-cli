@@ -2,6 +2,9 @@
 export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEventListener("message", (event) => {
         try {
           const data = event.data;
+          if (data.type === "restoreConfigFocus") {
+            elements.openConfig.focus({ preventScroll: true });
+          }
           if (data.type === "promptAppendResult") {
             applyPromptAppendResult(data);
           }
@@ -236,6 +239,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
                   runtimeState.tokensInContextWindow = null;
                   runtimeState.modelContextWindow = null;
                   runtimeState.contextWindowSource = null;
+              runtimeState.contextUsageUnknown = false;
                 }
               }
               resetTaskListForRunStart(targetTabId);
@@ -349,6 +353,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
                 : data.contextWindowSource === "opencode-model-window"
                 ? "opencode-model-window"
                 : null;
+              runtimeState.contextUsageUnknown = data.contextWindowSource === "pi-native" && tokens === null;
             }
             if (!shouldHandleTabScopedEvent(data)) {
               return;
@@ -356,6 +361,24 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             if (typeof updateContextTokenUsage === "function") {
               updateContextTokenUsage(runtimeState);
             }
+          }
+          if (data.type === "piSessionOptions") {
+            const binding = getPiSessionBinding();
+            if (!matchesPiSessionBinding(binding, data)) return;
+            const previous = getCurrentPiSessionOptions();
+            const selectedThinking = previous?.requestedThinking || previous?.currentThinking;
+            const nativeThinking = selectedThinking === "ultra" ? "max" : selectedThinking;
+            state.piSessionOptions = {
+              ...binding,
+              source: data.source,
+              error: data.error,
+              models: Array.isArray(data.models) ? data.models : [],
+              thinkingLevels: Array.isArray(data.thinkingLevels) ? data.thinkingLevels : [],
+              currentModel: data.currentModel,
+              currentThinking: nativeThinking === data.currentThinking ? selectedThinking : data.currentThinking,
+            };
+            if (typeof updateModelSelectOptions === "function") updateModelSelectOptions();
+            if (typeof syncThinkingOptions === "function") syncThinkingOptions();
           }
           if (data.type === "kimiCompactionUpdate") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : null;

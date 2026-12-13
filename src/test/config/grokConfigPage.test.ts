@@ -129,7 +129,9 @@ enabled = true
 model = "other-api"
 `).state;
   assert.ok(start >= 0 && end > start);
-  vm.runInContext(`const ${source.slice(start, end).replace(/,\s*$/, ";")}\nglobalThis.__render = renderGrokVisualEditor;`, sandbox);
+  const workspaceStart = source.indexOf("function renderGrokModelWorkspace(");
+  const workspaceEnd = source.indexOf("\n}\n", workspaceStart) + 3;
+  vm.runInContext(`${source.slice(workspaceStart, workspaceEnd)}\nconst ${source.slice(start, end).replace(/,\s*$/, ";")}\nglobalThis.__render = renderGrokVisualEditor;`, sandbox);
   const render = () => sandbox.__render() as EditorNode;
   const find = (property: string, value: unknown) => {
     const node = editorNodes(render()).find((candidate) => candidate.props[property] === value);
@@ -333,9 +335,9 @@ enabled = true
 test("Grok visual editor uses a model list beside details instead of a selected-model dropdown", () => {
   const source = read(uiPath);
   const editor = source.slice(source.indexOf("renderGrokVisualEditor ="), source.indexOf("renderCodexVisualEditor ="));
-  assert.match(editor, /className: "grok-model-workspace"/);
+  assert.match(editor, /renderGrokModelWorkspace\(/);
   assert.match(editor, /className: "grok-model-sidebar"/);
-  assert.match(editor, /className: "grok-model-detail"/);
+  assert.match(source, /className: "grok-model-detail"/);
   assert.match(editor, /"data-grok-model-id": modelId/);
   assert.match(editor, /"aria-pressed": modelId === selectedId/);
   assert.doesNotMatch(editor, /claudeText\("当前模型", "Selected model"\)/);

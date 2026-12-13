@@ -69,7 +69,7 @@ ZIP 第一级取消时不得调用平台选择器；第二级返回 `null` 或�
 
 `src/config/cliGlobalSkills.ts` 导出的 `CLI_GLOBAL_SKILL_PLATFORMS` 是全局 Skills 的平台来源。原生 ZIP 选择器按 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode 排列。`src/webview/configView.ts` 从同一集合派生并注入浏览器目标，市场和复制多选沿用 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 的顺序，复制时排除来源 CLI。
 
-`media/config/assets/config-app-ui.js` 用注入的目标判断当前卡片是否显示管理入口和加载列表。七张卡片复用同一个弹层和按 CLI 持久化的请求，DSH 和 ZCode 可以查看列表、打开目录、复制和删除。切换档案会关闭旧弹层并使旧列表及操作响应的界面回写失效，旧删除确认也随之失效。安装完成事件只刷新当前卡片对应且出现在安装目标中的 CLI。
+`media/config/assets/config-app-ui.js` 用注入的目标判断当前卡片是否显示管理入口和加载列表。八张卡片复用同一个弹层和按 CLI 持久化的请求，DSH 和 ZCode 可以查看列表、打开目录、复制和删除。切换档案会关闭旧弹层并使旧列表及操作响应的界面回写失效，旧删除确认也随之失效。安装完成事件只刷新当前卡片对应且出现在安装目标中的 CLI。
 
 `scripts/config_webview_bridge_smoke.cjs` 的 `checkSkillsCards` 在两种窗口宽度覆盖入口、列表、迟到响应、打开目录、复制、删除和 ZIP 刷新。命令参数见本文的浏览器复验说明，修复与证据见[全局 Skills 卡片修复归档](../exec-plans/completed/2026-12/2026-12-10-bugfix-config-card-skills-capabilities.md)。
 
@@ -152,7 +152,7 @@ profiles.ts 的 copy handler
 
 ## 浏览器桥：类型化 Adapter（2026-12-08）
 
-`src/webview/configWebviewBridge.ts#createConfigWebviewBridge` 承接浏览器的 24 个请求适配、实例级 pending map、requestId 应答关联和旧字段映射。`configView.ts` 将该工厂编译函数的 `toString()` 放入既有 nonce script，并传入 `postMessage`、requestId 工厂、下载路径和本地化失败文案；只导入 type 的桥模块不依赖 VS Code、文件、浏览器全局或 CommonJS 运行时闭包。单测同时执行工厂和脱离模块的序列化函数，生成 HTML 的 VM/Chromium 检查实际安装路径。
+`src/webview/configWebviewBridge.ts#createConfigWebviewBridge` 承接浏览器的 26 个请求适配、实例级 pending map、requestId 应答关联和旧字段映射。`configView.ts` 将该工厂编译函数的 `toString()` 放入既有 nonce script，并传入 `postMessage`、requestId 工厂、下载路径和本地化失败文案；只导入 type 的桥模块不依赖 VS Code、文件、浏览器全局或 CommonJS 运行时闭包。单测同时执行工厂和脱离模块的序列化函数，生成 HTML 的 VM/Chromium 检查实际安装路径。
 
 请求函数直接接收 `ConfigRequestPayload` 判别联合；每个 API 包装器的参数类型从对应 `Extract` 推导，静态 `satisfies` 映射检查动作方法完整性，ZIP 方法沿用 `installLocalSkillZip` → `pickAndInstallLocalSkillZip` 别名。没有新增请求协议或响应 schema，`data` 仍是 `unknown`。新增动作时同步此 Adapter 的方法；正常 build 检查遗漏方法和错误 payload，类型负例使用 `@ts-expect-error` 验证边界没有退化。
 
@@ -184,3 +184,5 @@ profiles.ts 的 copy handler
 此次是纯内部行为保持重构，未改变功能、权限、流程或用户承诺，因此 `FEATURE_INVENTORY.md` 无需修改。配置档案概念、关系与业务规则不变；`ARCHITECTURE.md` 增加简短导航，ontology 仅补实际来源路径，不改变语义。
 
 回滚仅撤回本次命令抽取/接线与相应结构断言迁移，恢复原 switch 入口；不迁移数据、不回滚用户文件、不改协议。不覆盖其他并行任务修改，不写热区记忆或 `ROLLING_SUMMARY.md`；执行计划在全部验收和文档校验通过后归档。
+
+Pi 的 `readPiAgentConfig` 与 `checkPiMcpStatus` 复用配置请求桥。状态请求仅返回原生服务名和枚举，技能管理请求可携带已保存的 Pi 档案 ID。

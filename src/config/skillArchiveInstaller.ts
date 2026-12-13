@@ -30,6 +30,7 @@ export type SkillArchiveInstallerOptions = {
   zipBytes: Buffer;
   maxZipBytes: number;
   tempPrefix: string;
+  piAgentDir?: string;
   platforms: CliGlobalSkillPlatform[];
   resolvePackages: (tempRoot: string) => Promise<{ identifier: string; packages: SkillArchivePackage[] }>;
 };
@@ -216,7 +217,7 @@ export async function installSkillArchive(options: SkillArchiveInstallerOptions)
     for (const skill of packages) {
       for (const platform of options.platforms) {
         try {
-          const status = await installCliSkillDirectory(platform, skill.name, skill.directory);
+          const status = await installCliSkillDirectory(platform, skill.name, skill.directory, options.piAgentDir);
           targets.push({ platform, name: skill.name, status });
         } catch (error) {
           targets.push({

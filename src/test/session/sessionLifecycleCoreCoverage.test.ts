@@ -14,7 +14,7 @@ const {
   resolveCliSessionIdForResume,
 } = require("../../sessionLifecycle") as typeof import("../../sessionLifecycle");
 
-import { CLI_LIST, type CliName } from "../../cli/types";
+import { CLI_LIST, createCliRecord, type CliName } from "../../cli/types";
 import type { SessionMetaStore } from "../../interactive/metaStore";
 import type { SessionRecord, SessionStore } from "../../sessionStore";
 import type { ConversationTabRecord, PendingSessionDraft } from "../../sessionTabs";
@@ -60,15 +60,7 @@ type LifecycleHarness = {
 };
 
 function createEmptyStore(): SessionStore {
-  return {
-    codex: { currentId: null, sessions: [] },
-    claude: { currentId: null, sessions: [] },
-    opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-    dsh: { currentId: null, sessions: [] },
-    "kimi-code": { currentId: null, sessions: [] },
-    zcode: { currentId: null, sessions: [] },
-  };
+  return createCliRecord(() => ({ currentId: null, sessions: [] }));
 }
 
 function createMessage(id: string, role: ChatMessage["role"], content: string): ChatMessage {
@@ -681,13 +673,14 @@ test("restores and normalizes the persisted session store from workspace state",
         currentId: "missing-id",
         sessions: [{ ...createRecord("codex-1", ""), firstPrompt: " First prompt " }],
       },
-    } as SessionStore);
+    } satisfies Partial<SessionStore>);
 
     const restored = harness.controller.loadSessionStore();
 
     assert.equal(restored.codex.currentId, "codex-1");
     assert.equal(restored.codex.sessions[0].label, "First prompt");
     assert.equal(restored.claude.sessions.length, 0);
+    assert.deepEqual(restored.pi, { currentId: null, sessions: [] });
     assert.equal(harness.state.store, restored);
     assert.equal(harness.calls.persistedStores, 1);
   } finally {
@@ -1300,14 +1293,9 @@ test("cleans expired workspace artifacts and contains malformed session-message 
     const staleMessageDir = path.join(harness.paths.messageDirRoot, expiredWorkspace, "codex");
     harness.state.isTimestampWithinHistoryRetention = () => false;
     harness.state.globalState.set(`session-store:${expiredWorkspace}`, {
+      ...createEmptyStore(),
       codex: { currentId: staleId, sessions: [{ ...createRecord(staleId), lastUsedAt: 1 }] },
-      claude: { currentId: null, sessions: [] },
-      opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-      dsh: { currentId: null, sessions: [] },
-      "kimi-code": { currentId: null, sessions: [] },
-      zcode: { currentId: null, sessions: [] },
-    } as SessionStore);
+    });
     harness.state.meta = {
       byCli: { codex: { [staleId]: { threadId: "thread-1", frozenThreadIds: [], updatedAt: 1 } } },
     } as SessionMetaStore;
@@ -1338,14 +1326,9 @@ test("cleans expired workspace artifacts and contains malformed session-message 
 
     harness.state.isTimestampWithinHistoryRetention = () => false;
     harness.state.globalState.set("session-store:claude-only-stale", {
-      codex: { currentId: null, sessions: [] },
+      ...createEmptyStore(),
       claude: { currentId: "stale-claude", sessions: [{ ...createRecord("stale-claude"), lastUsedAt: 1 }] },
-      opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-      dsh: { currentId: null, sessions: [] },
-      "kimi-code": { currentId: null, sessions: [] },
-      zcode: { currentId: null, sessions: [] },
-    } as SessionStore);
+    });
     harness.state.meta = {
       byCli: {
         claude: { "stale-claude": { sessionId: "stale-session", frozenSessionIds: [], updatedAt: 1 } },
@@ -1398,14 +1381,10 @@ test("writes pruned session metadata when retained mappings remain", async () =>
     const workspace = "mixed-retention-workspace";
     harness.state.isTimestampWithinHistoryRetention = (timestamp) => timestamp === 999;
     harness.state.globalState.set(`session-store:${workspace}`, {
+      ...createEmptyStore(),
       codex: { currentId: "stale-codex", sessions: [{ ...createRecord("stale-codex"), lastUsedAt: 1 }] },
       claude: { currentId: "kept-claude", sessions: [{ ...createRecord("kept-claude"), lastUsedAt: 999 }] },
-      opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-      dsh: { currentId: null, sessions: [] },
-      "kimi-code": { currentId: null, sessions: [] },
-      zcode: { currentId: null, sessions: [] },
-    } as SessionStore);
+    });
     harness.state.meta = {
       byCli: {
         codex: { "stale-codex": { threadId: "thread-stale", frozenThreadIds: [], updatedAt: 1 } },
@@ -1675,14 +1654,9 @@ test("covers retained stores, deletion, no-op drafts, local promotion, and fallb
     assert.equal(harness.controller.loadSessionMessages("codex", "remote-created")[0]?.id, "persisted");
 
     harness.state.globalState.set("session-store:retained-workspace", {
+      ...createEmptyStore(),
       codex: { currentId: "kept", sessions: [createRecord("kept")] },
-      claude: { currentId: null, sessions: [] },
-      opencode: { currentId: null, sessions: [] },
-      grok: { currentId: null, sessions: [] },
-      dsh: { currentId: null, sessions: [] },
-      "kimi-code": { currentId: null, sessions: [] },
-      zcode: { currentId: null, sessions: [] },
-    } as SessionStore);
+    });
     await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
     assert.ok(harness.state.globalState.get("session-store:retained-workspace"));
   } finally {

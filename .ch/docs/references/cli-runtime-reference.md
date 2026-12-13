@@ -116,18 +116,19 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 | DeepSeek Harness | 长驻 ACP `dsh --profile acp` | ACP UUID 用 `session/resume` 续接。不发送 `session/load`。插件 `local_` id 不是恢复 id；每个会话的 ACP 持久化目录按稳定会话标识复用，不能按关闭后变化的 Tab ID 隔离 | `src/interactive/dshRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/interactiveTurnDsh.ts`、`src/extensionHost/dshInteractiveLaunch.ts`、`src/config/dshConfig.ts` |
 | Kimi Code | 长驻 ACP `kimi acp` | 通过 `session/resume` 续接；不发送 `session/load`、`session/fork`、`session/delete` | `src/interactive/kimiRunner.ts`、`src/extensionHost/interactiveTurnKimi.ts`；完整版本/协议事实见 Kimi 专题 |
 | ZCode | 长驻 ZCode Protocol 1 `zcode app-server --stdio --mode yolo` | 使用 `session/create` / `session/resume` 与 `session/close` | `src/interactive/zcodeRunner.ts`、`src/extensionHost/interactiveTurnZcode.ts` |
+| Pi | CLI/profile 注册及普通聊天面板 launch/turn 已接入 JSONL RPC runner；模型/thinking、用量、追加和手动 native compact 已连接 | runner 接受显式 `--session <path>`；Pi CLI 管理 session 文件与 ID，插件按当前 profile 隔离恢复 | `src/config/piConfig.ts`、`src/interactive/piRpcClient.ts`、`src/interactive/piRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/interactiveTurnPi.ts`、`src/contextCompactionRunner.ts` |
 
 ### 分组切换安装检查
 
-- 切换到 Codex、Claude、OpenCode、Grok、DSH、KimiCode 或 ZCode 分组时检查目标命令；命令不可用时直接弹出 VS Code 模态安装确认（`showWarningMessage` 的 `{ modal: true }`），而不是仅发送可能收进铃铛的普通通知。
+- 切换到 Codex、Claude、OpenCode、Grok、DSH、KimiCode、ZCode 或 Pi 分组时检查目标命令；命令不可用时直接弹出 VS Code 模态安装确认（`showWarningMessage` 的 `{ modal: true }`），而不是仅发送可能收进铃铛的普通通知。
 - 对话框提供“一键安装”“打开设置”和取消；只有选择安装才显示 VS Code 终端并运行对应安装命令。已安装时不出现缺失安装提示，取消不执行命令；上下文切换确认不替代安装确认。
-- 除 Grok 外均使用各自 npm 包，ZCode 为 `npm install -g zcode-app-cli@latest`；官方 Grok Build 没有走 npm 安装，Windows 执行 `irm https://x.ai/cli/install.ps1 | iex`，macOS/Linux 执行 `curl -fsSL https://x.ai/cli/install.sh | bash`。
+- 除 Grok 外均使用各自 npm 包，ZCode 为 `npm install -g zcode-app-cli@latest`，Pi 为 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`；官方 Grok Build 没有走 npm 安装，Windows 执行 `irm https://x.ai/cli/install.ps1 | iex`，macOS/Linux 执行 `curl -fsSL https://x.ai/cli/install.sh | bash`。
 - 配置中心每个 CLI 分组的「安装」按钮只复制 `getCliInstallCommand` 按当前系统解析出的同一条命令，不在配置页执行安装。
 - 取消安装不会撤销分组切换；自定义命令路径仍沿用现有命令解析与设置修复入口。排查“没有提示”时，先区分命令未检测、普通通知已进入铃铛和真正未发送提示，避免仅根据弹出与否判断检测失效。
 
 ### 交互 Runner 生命周期
 
-- `InteractiveRunnerManager` 管理 Codex、Claude、Grok、DSH、Kimi Code、ZCode。键是 `${cli}:${sessionId}`。OpenCode 不进入这张表。缺少 sessionId，或 CLI 不在上述六项时，查询返回 false 或 null，释放和活动标记无操作。
+- `InteractiveRunnerManager` 管理 Codex、Claude、Grok、DSH、Kimi Code、ZCode 和 Pi。键是 `${cli}:${sessionId}`。OpenCode 不进入这张表。缺少 sessionId，或 CLI 不在上述平台时，查询返回 false 或 null，释放和活动标记无操作。
 - Grok、DSH、Kimi Code、ZCode 的 `getOrCreate` 会 trim sessionId。空白 session 在写入缓存前抛出对应 CLI 的 empty session 错误，`reason` 为 `empty`。其它方法不 trim，也不规范化 command、cwd 或路径分隔符。
 - 各平台 `getOrCreate` 先严格比较配置指纹，再判断平台自己的复用条件；指纹改变即重建。
 - Codex 复用只比较 command、cwd 和规范化后的 configId。model、thinking、interactive、args、threadId 变化时保留 runner，并调用既有 `updateOptions`。模型与 config 仍走 `codexThreadSelection.ts`。
@@ -367,6 +368,19 @@ type ContextTokenUsageMessage = {
 - 当前 CLI id 为 `kimi-code`，默认可执行命令为 `kimi`；ACP 入口为 `kimi acp`，只允许 `--login` 与 `--region <mainland-cn|global>`。插件本机安装路径使用 `npm install -g @moonshot-ai/kimi-code@latest`；`2.3.2` 是本机记录版本，不代表未来 `latest` 固定版本。
 - `~/.kimi-code/config.toml`（可由 `KIMI_CODE_HOME` 改写）承载 provider、凭据和模型。`session/resume` 是恢复路径，不发送 `session/load`、`session/fork`、`session/delete`；每轮通过 `session/set_config_option` 应用已配置并被 ACP 广告的模型/思考选项。
 - 完整字段、默认值、平台安装差异、版本日期、权限/ACP 矩阵、`usage_update` 与 `kimi-config-window` 来源见 [Kimi Code 官方资料与插件接入对照](kimi-code-official-reference.md)。
+
+### Pi 当前 canonical 包 1.10.0（2026-12-12）
+
+- CLI 安装统一使用 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`，当前安装及 registry 交付证据为 `@earendil-works/pi-coding-agent` 1.10.0。`pi --version`、Pi 帮助、发布包元数据和安装器均已核对。此前关于 `@mariozechner/pi-coding-agent` 0.73.1 的记录不是当前 canonical 包，应以本节和当前安装契约为准。
+- Pi 档案 v2 保存可选 Agent 目录、旧档案启动覆盖以及三个完整原生 JSON 文档。未覆盖的文件从原 Agent 继承。修改的文档安排到按档案和版本隔离的 `~/.pi/sinitek-agents/` 原生目录，通过 `PI_CODING_AGENT_DIR` 传给 Pi。该目录使用原 Agent 的 Pi 认证来源和原生资源，也允许独立保存当前档案设置。配置中心不读取或编辑 `auth.json` 内容。
+- 启动为 `pi --session-dir <scope> [--model <provider/model>] [--thinking <level>] --mode rpc`。会话根固定为 `~/.pi/session`。恢复通常追加 `--session <path>`。若同一 Loop attempt 的工作目录重建，使用 `--fork <path>`，由 Pi 将还原历史放入同一档案/工作区/任务分区并采用当前执行目录。原 schemaVersion 1 的 `sessionDir` 忽略。首次普通对话以 `--session-id` 预留其原生会话 ID，供插件维持同一分区。
+- 配置中心 Pi 卡片的「执行」复制交互式终端启动命令 `pi`。宿主为面板启动补充原生 RPC 参数和档案环境。
+- Pi Skills 位于 Agent 的 `skills/`。Agent MCP 配置使用 `mcpServers` 原生结构，支持 stdio 或 streamable HTTP。MCP 由 Pi 原生管理，已保存的档案 MCP 文档继续兼容。Pi 工作区 MCP、扩展和技能继续遵守 Pi project trust。
+- Pi 1.10.0 同样原生发现 `extensions/`、`prompts/`、`themes/` 以及 `settings.json` 声明的资源。配置中心保留这些文件与设置，专门管理页暂缓。Extensions 可执行代码且有 Pi 自己的加载生命周期，prompt templates 使用 Pi 原生 Markdown/slash command 流程，themes 面向 Pi 终端界面。当前 VS Code 配置中心已有 Skills 管理与原生 JSON 编辑可复用。
+- `src/interactive/piRpcClient.ts` 在 stdin/stdout 使用逐行 JSONL，以字符串 ID 和 command 关联响应，并把异步记录转发为事件。`message_update` 的正文位于 `assistantMessageEvent.type === "text_delta"` 的 `delta` 字段。Pi turn 只把该正文增量送入 assistant 文本，不把 thinking 或 tool-call 增量拼入正文。`prompt` 回执为 `handled` 时直接完成。已启动的任务等待 `agent_settled`，即使工具执行或模型响应超过 120 秒也继续接收原回合的事件。`compaction_end` 只结束压缩，后续自动续跑仍属于原任务。RPC 命令回执单独计时。`agent_end` 仅表示阶段结束，`abort` command response 本身不代表 prompt 已结束。`steer` 和 `follow_up` 接受 Pi 的 `handled` 或 `queued` 回执，回执表示已接受，不证明模型已消费追加内容。
+- `get_state`、`get_available_models` 和 `get_available_thinking_levels` 驱动面板模型与 thinking 选择。 Loop 的显式或已保存 Pi 原生档位可覆盖档案默认。缺省或仅适用于其它 CLI 的档位继承 Pi 档案设置。`get_session_stats.contextUsage` 缺失或 null 表示未知，不按消息文本推算窗口。手动 compact 使用 Pi 原生 `compact`，RPC command response 和 `compaction_end` 是不同阶段，结束事件触发 stats 刷新。Pi 自身可由 `set_auto_compaction` 设置自动压缩，插件自动压缩策略不把 Pi 当候选。
+- PI-10 的隔离模型配置将当前 Codex Responses 配置映射到 Pi 原生 `openai-responses` provider/auth，测试模型为 `codex-proxy/gpt-6.1-sol`。两个新建 Pi 1.10.0 RPC 进程均成功完成带唯一标记的真实模型调用，并取得正常结束事件及原生 stats。实测 thinking 档位为 `off`、`minimal`、`low`、`medium`、`high`。`contextWindow=128000` 是 Pi 对未显式配置窗口的自定义模型所用默认 metadata，服务端上限未知。价格未验证。文档不包含密钥、私有 endpoint 或其它运行数据。
+- 已验证的离线/原生 CLI 行为包括 CLI 与 profile 启动、JSONL RPC 查询、原生 session 恢复、模型配置调用、thinking 广告与原生 stats。测试覆盖 JSONL runner、host turn、模型/thinking 选择、上下文状态和手动 compact。真实 VS Code Extension Development Host 面板链路尚待 PI-08 验证，包含面板真实调用、会话恢复、追加被模型消费、context/compact 和选项切换。验证命令与结果包括 `npm run build`（退出 0）、`node --test dist/test/cli/installer.test.js dist/test/cli/piConfig.test.js dist/test/config/piConfig.test.js`（14/14）、`node --test dist/test/interactive/piRunner.test.js dist/test/extensionHost/interactiveTurnPi.test.js dist/test/core/contextCompactionRunner.test.js dist/test/core/piContextCompaction.test.js dist/test/extensionHost/piContextCompactionCommand.test.js`（95/95）、`node --test dist/test/config/cliPageConfigCoverage.test.js dist/test/config/piConfigPage.test.js`（59/59）、`npm run test:page`（579/579）和 `node /Users/fangjiawei/work/tmp/20261212/pi-model-setup/smoke.cjs`（两个 Pi RPC 进程调用成功，退出码 0）。
 
 ## 3.5 工具设置存储
 

@@ -49,6 +49,7 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
   private panel: vscode.WebviewPanel | undefined;
   private viewReady = false;
   private pendingNavigation: ConfigNavigationTarget | undefined;
+  private restoreFocusOnClose: (() => void) | undefined;
   private customEditorRegistration: vscode.Disposable | undefined;
   private nativeModalOpenTask: Promise<void> | undefined;
   private nativeModalUnavailable = false;
@@ -61,7 +62,13 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
   ) {
     this.requestHandlers = {
       ...createConfigProfileRequestHandlers(configService, this.handlers),
+      readPiAgentConfig: async (message, response) => {
+        response.data = await configService.readPiAgentConfig(message.agentDir);
+      },
       ...createConfigSkillRequestHandlers(configService, {
+        resolvePiSkillsAgentDir: async (id) => configService.getPiSkillsAgentDirectory(
+          id ?? await this.handlers.getActiveConfigId?.("pi") ?? null,
+        ),
         pickLocalSkillZip: async () => {
           const selectedFiles = await vscode.window.showOpenDialog({
             title: "选择 Skills ZIP 包",
@@ -165,10 +172,11 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
     this.attachPanel(webviewPanel, "native-modal");
   }
 
-  public show(target?: ConfigNavigationTarget): void {
+  public show(target?: ConfigNavigationTarget, restoreFocusOnClose?: () => void): void {
     this.pendingNavigation = target;
     if (this.panel) {
       if (this.panelMode === "native-modal") {
+        this.restoreFocusOnClose = restoreFocusOnClose;
         void this.openNativeModal();
       } else {
         this.panel.reveal(this.panel.viewColumn, false);
@@ -179,6 +187,7 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
     }
 
     if (!this.nativeModalUnavailable && this.customEditorRegistration) {
+      this.restoreFocusOnClose = restoreFocusOnClose;
       void this.openNativeModal();
       return;
     }
@@ -228,6 +237,7 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
   }
 
   private openWindowPanel(): void {
+    this.restoreFocusOnClose = undefined;
     const panel = this.panel ?? vscode.window.createWebviewPanel(
       CONFIG_MANAGER_VIEW_TYPE,
       t("config.panelTitle"),
@@ -310,6 +320,9 @@ export class ConfigManagerPanel implements vscode.CustomReadonlyEditorProvider {
       this.panel = undefined;
       this.viewReady = false;
       this.pendingNavigation = undefined;
+      const restoreFocus = this.panelMode === "native-modal" ? this.restoreFocusOnClose : undefined;
+      this.restoreFocusOnClose = undefined;
+      restoreFocus?.();
     });
   }
 

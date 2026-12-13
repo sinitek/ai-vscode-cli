@@ -38,11 +38,24 @@ for (const cli of CLI_LIST) {
           loopSubtaskThinkingMode: thinkingMode,
           ...(crossCli ? { loopSubtaskCli: cli } : {}),
         };
-        assert.equal(host.resolvePromptRunThinkingModeForRole(input, cli, "subtask", "child-model"), thinkingMode);
+        const expected = cli === "pi"
+          ? thinkingMode === "ultra" ? "max" : thinkingMode === "on" ? undefined : thinkingMode
+          : thinkingMode;
+        assert.equal(host.resolvePromptRunThinkingModeForRole(input, cli, "subtask", "child-model"), expected);
       }
     }
   });
 }
+
+test("Pi Loop 无显式或已保存档位时继承 Pi 默认设置", () => {
+  const host = modelsHost({ getSelectedLoopThinkingMode: () => null });
+  assert.equal(host.resolvePromptRunThinkingModeForRole(baseInput, "pi", "subtask", "child-model"), undefined);
+  const stored = modelsHost({ getSelectedLoopThinkingMode: () => "max" });
+  assert.equal(stored.resolvePromptRunThinkingModeForRole(baseInput, "pi", "subtask", "child-model"), "max");
+  const ultra = modelsHost({ getSelectedLoopThinkingMode: () => "ultra" });
+  assert.equal(ultra.resolvePromptRunThinkingModeForRole(baseInput, "pi", "subtask", "child-model"), "max");
+  assert.equal(host.resolvePromptRunThinkingModeForRole({ ...baseInput, loopMainThinkingMode: "ultra" }, "pi", "main", "main-model"), "max");
+});
 
 test("主任务不继承子任务力度，配置档案选择的高档力度不被截断", () => {
   const host = modelsHost({

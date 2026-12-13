@@ -31,6 +31,28 @@ test("refreshing native configuration cannot change or invent the user's profile
   }
 });
 
+test("Pi uses its first saved profile until a shared profile is explicitly selected", async () => {
+  const observe = (configId: string | null) => loadConfigStateWithDeps("pi", {
+    workspaceSettings: {},
+    getConfigList: async () => ["first", "second"].map((id) => ({
+      id, name: id, platform: "pi", configContent: '{"schemaVersion":2}', createdAt: 1, updatedAt: 1,
+    })),
+    getConfigOrder: async () => ({ pi: ["second", "first"] }),
+    getCurrentConfig: async () => ({ content: '{"schemaVersion":2}' }),
+    readSharedConfigSelection: async () => ({ configId, revision: configId ?? "empty", profileDigest: null, ready: true }),
+    setWorkspaceActiveConfigId: () => undefined,
+    setLastConfigStateLoadError: () => undefined,
+    logInfo: () => undefined,
+    logError: () => undefined,
+    errorToMessage: String,
+  });
+  const fallback = await observe(null);
+  assert.equal(fallback.activeConfigId, "second");
+  assert.equal(await areConfigStateRevisionsCurrent({ pi: fallback }, async () => ({ configId: null, revision: "empty" })), true);
+  assert.equal(await areConfigStateRevisionsCurrent({ pi: fallback }, async () => ({ configId: "first", revision: "first" })), false);
+  assert.equal((await observe("first")).activeConfigId, "first");
+});
+
 test("heartbeat follows another window's committed selection instead of the stale local preference or disk match", async () => {
   const commits: (string | null)[] = [];
   const state = await loadConfigStateWithDeps("claude", {

@@ -99,7 +99,7 @@ export function parseToml(text: string, label: string): GrokTomlTable {
 
 export function protocolFor(value: unknown): { kind: WireProtocol | null; label: string } {
   const normalized = stringValue(value).toLowerCase().replace(/[_ ]/g, "-");
-  if (["responses", "openai-responses", "response"].includes(normalized)) {
+  if (["responses", "openai-responses", "openai-codex-responses", "azure-openai-responses", "response"].includes(normalized)) {
     return { kind: "openai-responses", label: "openai-responses" };
   }
   if (["chat", "completions", "openai-completions", "chat-completions", "openai-chat-completions"].includes(normalized)) {

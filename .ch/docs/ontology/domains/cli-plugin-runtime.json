@@ -1,7 +1,7 @@
 {
   "$schema": "../ontology.schema.json",
   "version": "1.0.0",
-  "as_of": "2026-12-11",
+  "as_of": "2026-12-13",
   "domain": {
     "id": "cli-plugin-runtime",
     "name": "VS Code CLI 插件运行时",
@@ -172,7 +172,7 @@
       "id": "plugin.local_cli",
       "name": "本地 AI CLI",
       "kind": "resource",
-      "description": "插件调用的本地命令行 AI 工具，包括 Codex、Claude、OpenCode、官方 Grok Build、DeepSeek-Harness、Kimi Code 和 ZCode；命令、参数、会话和输出解析由服务层处理。CLI_LIST 顺序为 codex、claude、opencode、grok、dsh、kimi-code、zcode。ZCode 0.17.0 走独立 ZCode Protocol（zcode app-server --stdio），不是 ACP，也不是 JSON-RPC 2.0；免审批是 --mode yolo；思考只下发 session 快照 advertised 的 thoughtLevel；session/compact 是原生压缩。GLM 自定义供应商使用 openai-chat-completions 与调用方给定的模型 ID、Base URL。配置页「安装」只复制 getCliInstallCommand 的同一条命令，不在配置页执行安装。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。",
+      "description": "插件调用的本地命令行 AI 工具，包括 Codex、Claude、OpenCode、官方 Grok Build、DeepSeek-Harness、Kimi Code、ZCode 和 Pi；命令、参数、会话和输出解析由服务层处理。CLI_LIST 顺序为 codex、claude、opencode、grok、dsh、kimi-code、zcode、pi。ZCode 0.17.0 走独立 ZCode Protocol（zcode app-server --stdio），不是 ACP，也不是 JSON-RPC 2.0；免审批是 --mode yolo；思考只下发 session 快照 advertised 的 thoughtLevel；session/compact 是原生压缩。GLM 自定义供应商使用 openai-chat-completions 与调用方给定的模型 ID、Base URL。配置页「安装」只复制 getCliInstallCommand 的同一条命令，不在配置页执行安装。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0，安装命令为 npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest。Pi 通过 PI_CODING_AGENT_DIR 选择 Agent 目录、--session-dir 选择 Session 目录，并以 JSONL RPC 管理原生会话、模型与 thinking。profile schemaVersion 2 支持原生 models.json、settings.json、mcp.json 与 Agent 目录，保留旧 model/thinking 启动覆盖并忽略旧 sessionDir。认证由 Pi 原生文件管理。宿主固定 ~/.pi/session，按档案、工作区、对话或任务/attempt 分区。 Loop 采用显式或已保存的 Pi 原生 thinking 档位，缺省继承 Pi 档案。面板流式正文在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。stats 缺少 contextUsage 时保持未知。原生 compact 和 Pi 自身 auto-compaction 与插件自动压缩分开，Pi 不进入插件自动压缩候选。PI-10 复用 Codex 当前 Responses 配置映射到 Pi 原生 openai-responses provider/auth，模型为 codex-proxy/gpt-6.1-sol，两个隔离 RPC 进程真实模型调用成功。实测 thinking 为 off/minimal/low/medium/high。128000 contextWindow 是 Pi 自定义模型默认 metadata，服务端上限和价格未验证。Pi 原生 CLI 与离线验证已完成，Extension Development Host 正常面板验证仍归 PI-08。",
       "status": "active",
       "aliases": [
         "codex",
@@ -234,6 +234,56 @@
         },
         {
           "path": "src/interactive/kimiAppServerProtocol.ts"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/interactive/piRpcClient.ts"
+        },
+        {
+          "path": "src/interactive/piRunner.ts"
+        },
+        {
+          "path": "src/interactive/manager.ts"
+        },
+        {
+          "path": "src/config/piConfig.ts"
+        },
+        {
+          "path": "src/test/interactive/piRunner.test.ts"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnPi.test.ts"
+        },
+        {
+          "path": "src/test/core/piContextCompaction.test.ts"
+        },
+        {
+          "path": "src/test/core/contextCompactionRunner.test.ts"
+        },
+        {
+          "path": "src/cli/installer.ts",
+          "anchor": "CLI_NPM_INSTALL_COMMANDS"
+        },
+        {
+          "path": "src/config/piConfig.ts",
+          "anchor": "resolvePiProfileConfig"
+        },
+        {
+          "path": "src/interactive/piRunner.ts",
+          "anchor": "PiInteractiveRunner"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "createPiInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/contextCompactionRunner.ts",
+          "anchor": "executePiContextCompaction"
         }
       ]
     },
@@ -241,7 +291,7 @@
       "id": "plugin.cli_session",
       "name": "CLI 会话状态",
       "kind": "aggregate",
-      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。",
+      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。Pi runner 启动参数可包含 --session <path>，Pi CLI 管理原生 session file 与 sessionId；普通聊天面板已接入 profile launch/turn、session 恢复、模型/thinking、steer/follow_up、上下文统计和手动 compact。Pi 使用 canonical CLI 1.10.0，原生 session file 与 session ID 由 Pi 管理；流式正文仅在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段，agent_end 是阶段事件。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。abort() 的 RPC response 本身不表示 prompt 已结束；compact 的 RPC response 与 compaction_end 事件分属命令响应和压缩结束。Pi stats 的 contextUsage 缺失或 null 按未知处理，Pi 不属于插件自动压缩候选。正常 Extension Development Host 联调仍待 PI-08。",
       "status": "active",
       "aliases": [
         "session",
@@ -280,6 +330,21 @@
         {
           "path": "src/sessionLifecycle.ts",
           "anchor": "loadSessionStore"
+        },
+        {
+          "path": ".ch/docs/references/cli-runtime-reference.md"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md"
+        },
+        {
+          "path": "src/interactive/piRunner.ts"
+        },
+        {
+          "path": "src/interactive/piRpcClient.ts"
+        },
+        {
+          "path": "src/test/interactive/piRunner.test.ts"
         }
       ]
     },
@@ -325,7 +390,7 @@
       "id": "plugin.config_profile",
       "name": "CLI 配置档案",
       "kind": "configuration",
-      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化复用 Codex 配置行、问号 tooltip 和主题语义色，只映射 models.default、models.default_reasoning_effort 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens，并保留未展示字段。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。配置中心不再提供 MCP 管理，也不会从配置页改写已有 MCP 配置。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode 七个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 自动补思考声明，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。全局 Skills 卡片、原生 ZIP 选择器、市场和复制目标均由服务平台集合派生。切换档案关闭旧弹层并阻止旧响应回写，安装完成只刷新当前匹配的 CLI。",
+      "description": "插件管理 Codex、Claude、OpenCode、Grok Build 等本地配置、全局 Skills 和模型/思考力度设置的编辑与持久化边界。配置页平台顺序是 Claude、Codex、OpenCode、Grok、DSH、Kimi Code、ZCode、Pi；空顺序为 []，空 active id 为 null，旧存档缺少 grok 时补空且不打乱原顺序。Grok 用户配置是 $GROK_HOME/config.toml，默认为 ~/.grok/config.toml。文本模式编辑完整 TOML，空文本和非法 TOML 不覆盖上一份有效内容。可视化复用 Codex 配置行、问号 tooltip 和主题语义色，只映射 models.default、models.default_reasoning_effort 以及 model.<id> 的 model、base_url、api_key、api_backend、env_key、context_window、reasoning_summary、compaction_at_tokens，并保留未展示字段。api_key 是密钥本身，不知道时保留空字符串，不从 Codex auth.json 复制；env_key 只是环境变量名。内容为空、加载中、解析错误或无效时禁用保存。不读取 ~/.grok/settings.json。Pi 配置中心只编辑模型与设置，旧档案的 MCP 文档随档案保留，项目 trust 由 Pi 管理。配置页可从 LobeHub Skills 市场搜索并下载技能，多选后用 yauzl 安装到 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi 八个全局 skills 目录，顺序保持 Claude、OpenCode、Grok、Codex、DSH、Kimi Code、ZCode、Pi，同名目录会先删除再安装；各 CLI 弹层仍可打开、删除和复制这些目录。OpenCode 使用 ${XDG_CONFIG_HOME:-~/.config}/opencode/skills 而不是 ~/.opencode/skills，Grok 使用 ${GROK_HOME:-~/.grok}/skills 且不包含 bundled skills；DSH 使用 ${DSH_HOME:-~/.dsh}/skills，Kimi Code 使用 ${KIMI_CODE_HOME:-~/.kimi-code}/skills，ZCode 默认为 ~/.zcode/skills。Pi 使用相应 Agent 的 skills/，选中档案用于查看或删除，安装目标用当前激活档案。Pi 原生源码、可视化和宿主共用原生文档校验，非法源码保留上一份有效草稿，编辑保留未展示字段。Pi 可视化复用 Grok 的公共字段、模式页签、左侧模型列表与右侧详情布局和新增模型弹窗。可视化同时编辑 models.json 和 settings.json，源码模式可逐文件修改，两种模式共用档案草稿。新增配置复用共享的模型解析快捷弹窗，创建包含 Pi provider、API、凭据、模型及默认值的原生档案。Pi 卡片的执行按钮复制 pi 启动命令。复制按钮打开目标 CLI 多选弹窗，排除当前 CLI，复用单目标复制接口；目标同名技能直接替换整个目录，无需额外确认；部分失败仅重试失败目标，不重复复制成功目标。配置列表「复制配置」只在当前 CLI 内创建副本，弹窗输入可修改的新名称，默认使用原名称加「_副本」并避开重名；空名称和同 CLI 重名拒绝创建，不选择目标 CLI。 Grok 模型候选唯一来自当前 config.toml 的 model.<配置名> 表，普通及 Loop/Loop+ 角色下拉显示各项 model 字段（缺失、空白或非字符串时回退配置表键），不使用 name，不含默认或管理；选择与执行仍用配置表键，相同 model 的配置不合并。模型下拉无刷新图标；保存激活档案并成功应用到磁盘后，等待 onConfigChanged 重新读取文件并推送模型与显示名，再返回成功应答；保存未激活档案不改运行配置，应用失败不通知成功。运行前复核配置。可视化采用左侧模型列表、右侧参数编辑，支持新增、编辑和删除多个模型；新增通过单名称弹窗输入，model 与表键默认使用该名称，复制当前项除可选 name 外的其他全部参数；name 非必需，不提供可视化输入或范例，新项不生成，旧模型原值保留，取消或输入无效不新增；每行名称右侧删除 SVG 确认后仅删除该行，删除未选中项保留当前选择。新增仅替换 model 并省略新项的 name，无当前项时回退默认或首项、无模型时用空模板，管理默认引用并保留隐藏字段；模型选择按配置档案隔离，无档案时按配置文件路径隔离。DSH 配置页在 Grok 之后。JSON 与可视化编辑同一份完整 JSON，无效 JSON 不覆盖有效可视化状态。已接受的额外顶层字段和模型对象字段会保留。未验证字段、密钥字段和 retryPolicy 未建模键在验证阶段拒绝。运行 patch 只写已验证字段。provider 只读。baseURL、模型 id 和 apiKeyEnv 可编辑；apiKeyEnv 只能是 SINITEK_DSH_API_KEY，密钥值拒绝且不落盘。配置范例模型 id 默认是 deepseek-v4.1-flash；模型 id 按 endpoint 要求原样使用，不自动迁移、增删前缀。models 按已安装 schema 保持有序数组，支持新增、编辑、删除和当前 acpModel 选择。详情区不显示激活状态，激活动作仍走 activateDshProfile。不改 settings.yaml、.credentials.yaml 和 config.toml。Kimi Code 配置页在 DSH 之后，用户配置是 $KIMI_CODE_HOME/config.toml（默认 ~/.kimi-code/config.toml），打开档案默认使用 TOML 源码模式；查看范例后一键导入会更新当前 TOML 草稿，用户保存后才应用。可视化字段集只含 default_model、default_permission_mode、model.provider、model.model、model.max_context_size、provider.type、provider.base_url、provider.api_key、provider.api_key_env；思考、Loop、显示名和能力声明不进入表单。保存经 commitKimiCodeText 自动补思考声明，其它未展示字段原样保留，非法 TOML 或空文本不覆盖上一份有效内容。全局 Skills 卡片、原生 ZIP 选择器、市场和复制目标均由服务平台集合派生。切换档案关闭旧弹层并阻止旧响应回写，安装完成只刷新当前匹配的 CLI。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0。v2 档案保存原生 settings、models、MCP 文档和可选 Agent 目录，兼容 v1 的 model 和 thinking 覆盖。Agent 缺省为 ~/.pi/agent。旧 sessionDir 忽略，宿主固定使用 ~/.pi/session 分区。thinking 可配置 off、minimal、low、medium、high、xhigh、max，运行时再按 Pi 当前模型实际广告值约束。Pi 对话下拉复用 Codex 的 low、medium、high、xhigh、max、ultra 六档，隐藏 off/minimal 并禁用原生不支持的档位；普通对话和 Loop 将 ultra 映射为原生 max，普通对话在回执确认后保留 ultra 显示。Pi 登录认证由原生 Agent 管理。PI-10 的两个隔离 RPC 真实调用已成功，Extension Development Host 联调仍待 PI-08。",
       "status": "active",
       "aliases": [
         "配置中心",
@@ -446,6 +511,22 @@
         },
         {
           "path": "src/test/config/configWebviewBridge.test.ts"
+        },
+        {
+          "path": "src/config/piNativeDocument.ts",
+          "anchor": "validatePiNativeDocument"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md"
+        },
+        {
+          "path": "src/config/piConfig.ts"
+        },
+        {
+          "path": "src/test/config/piConfig.test.ts"
+        },
+        {
+          "path": "src/test/config/piConfigPage.test.ts"
         }
       ]
     },
@@ -1894,8 +1975,8 @@
     },
     {
       "id": "plugin.rule.cli_example_import_inputs",
-      "name": "七类 CLI 范例导入必填与模型引用一致性",
-      "description": "共享范例抽屉的一键导入先打开必填 base_url、api_key、模型名称弹窗，密钥输入遮蔽，取消或校验失败不修改草稿，关闭后清空输入。支持协议选择的 CLI 还展示 API 协议类型，候选复用可视化下拉、默认读取当前范例：Codex Provider wire_api 仅 responses，OpenCode Provider npm 支持自定义包，Grok 模型 api_backend，DSH 根级 api，KimiCode Provider type，ZCode 供应商 api.type；Claude 不显示或新增协议字段。选择写入对应 JSON/TOML 层级，显式空值和非法协议阻止生成，保存中禁用下拉，失败保留选择，重开恢复范例默认值。确认后按 CLI 的 JSON/TOML 结构更新地址、密钥、模型定义键与默认和辅助引用。Codex config/auth 两个范例入口均同时更新两个文件；OpenCode 主模型与 small_model 指向同一输入模型并仅生成一份定义；Claude 包含各档默认模型与子代理模型；Grok、KimiCode 同步表键和默认引用；DSH 同步 acpModel；ZCode 同步默认选择和供应商模型列表。导入成功后统一切到源码页签：Claude、OpenCode、DSH、ZCode 为 JSON，Codex（含 auth 范例入口）、Grok、KimiCode 为 TOML。保留范例其他参数，抽屉导入不自动保存或激活。七类 CLI 配置目录点击添加直接复用同一导入弹窗，并提供可编辑的必填配置名称；校验通过后才生成、保存并选中新档案，不自动激活。取消或校验失败不创建档案，异步保存中禁止重复提交和关闭，失败保留输入供重试。快捷添加在 base_url、api_key 与协议有效且焦点离开两个连接字段后自动解析，不随输入或反复失焦重复请求，保留手动解析与重试；模型始终可手填，成功提供建议且不覆盖手填值，提交不依赖解析完成。范例抽屉仍需手动点击解析，成功使用单选下拉，失败允许手填，解析中禁用模型控件和确认。两者均复用 buildCliExampleImport 生成临时草稿，经宿主 getModelImportProviders 与 discoverImportModels 解析；八个 exampleKey 显式映射七平台，临时种子不进入用户草稿、候选或提交负载，同名真实模型不被排除。地址、密钥、协议变化或关闭、卸载时作废旧请求，迟到结果不覆盖新状态。失败提示手填与重试，手动输入仍走最终校验；状态、候选、错误和日志不含密钥。",
+      "name": "八类 CLI 范例导入必填与模型引用一致性",
+      "description": "共享范例抽屉的一键导入先打开必填 base_url、api_key、模型名称弹窗，密钥输入遮蔽，取消或校验失败不修改草稿，关闭后清空输入。支持协议选择的 CLI 还展示 API 协议类型，候选复用可视化下拉、默认读取当前范例：Codex Provider wire_api 仅 responses，OpenCode Provider npm 支持自定义包，Grok 模型 api_backend，DSH 根级 api，KimiCode Provider type，ZCode 供应商 api.type，Pi provider api 支持已知值和自定义值；Claude 不显示或新增协议字段。选择写入对应 JSON/TOML 层级，显式空值和非法协议阻止生成，保存中禁用下拉，失败保留选择，重开恢复范例默认值。确认后按 CLI 的 JSON/TOML 结构更新地址、密钥、模型定义键与默认和辅助引用。Codex config/auth 两个范例入口均同时更新两个文件；OpenCode 主模型与 small_model 指向同一输入模型并仅生成一份定义；Claude 包含各档默认模型与子代理模型；Grok、KimiCode 同步表键和默认引用；DSH 同步 acpModel；ZCode 同步默认选择和供应商模型列表。导入成功后统一切到源码页签：Claude、OpenCode、DSH、ZCode 为 JSON，Codex（含 auth 范例入口）、Grok、KimiCode 为 TOML。保留范例其他参数，抽屉导入不自动保存或激活。八类 CLI 配置目录点击添加直接复用同一导入弹窗，并提供可编辑的必填配置名称；校验通过后才生成、保存并选中新档案，不自动激活。取消或校验失败不创建档案，异步保存中禁止重复提交和关闭，失败保留输入供重试。快捷添加在 base_url、api_key 与协议有效且焦点离开两个连接字段后自动解析，不随输入或反复失焦重复请求，保留手动解析与重试；模型始终可手填，成功提供建议且不覆盖手填值，提交不依赖解析完成。范例抽屉仍需手动点击解析，成功使用单选下拉，失败允许手填，解析中禁用模型控件和确认。两者均复用 buildCliExampleImport 生成临时草稿，经宿主 getModelImportProviders 与 discoverImportModels 解析；八个 exampleKey 显式映射八平台，临时种子不进入用户草稿、候选或提交负载，同名真实模型不被排除。地址、密钥、协议变化或关闭、卸载时作废旧请求，迟到结果不覆盖新状态。失败提示手填与重试，手动输入仍走最终校验；状态、候选、错误和日志不含密钥。",
       "status": "active",
       "aliases": [
         "范例导入弹窗",
@@ -2126,7 +2207,7 @@
     {
       "id": "plugin.rule.missing_cli_install_dialog",
       "name": "缺失 CLI 使用模态安装确认",
-      "description": "切换到命令不可用的 Codex、Claude、OpenCode、Grok、DSH、KimiCode 或 ZCode 分组时，共享安装入口使用 VS Code 模态对话框，避免普通通知只进入铃铛。对话框提供一键安装、打开设置和取消，仅明确选择安装后才显示终端并执行平台对应命令；取消不执行命令，已安装时不出现缺失安装提示。上下文切换确认与安装确认独立，检测和命令注册规则保持不变。",
+      "description": "切换到命令不可用的 Codex、Claude、OpenCode、Grok、DSH、KimiCode、ZCode 或 Pi 分组时，共享安装入口使用 VS Code 模态对话框，避免普通通知只进入铃铛。对话框提供一键安装、打开设置和取消，仅明确选择安装后才显示终端并执行平台对应命令；取消不执行命令，已安装时不出现缺失安装提示。上下文切换确认与安装确认独立，检测和命令注册规则保持不变。",
       "status": "active",
       "aliases": [
         "CLI 安装弹窗",
@@ -2734,6 +2815,28 @@
         {
           "path": "src/webview/configView.ts",
           "anchor": "sinitekCliInstallCommands"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.pi_task_replay",
+      "name": "Pi 任务回放保留完整回复和关键执行事件",
+      "description": "Pi 宿主为当前 Tab 发送筛选后的回放事件并供调试日志复用。保留完成的回复、工具调用参数与结果、重试、压缩状态和终态，过滤流式分片及整轮快照。实时面板从非空 thinking_delta / thinking_end 创建思考气泡，并从完整 toolcall_end 参数创建工具指令 trace，执行结束后按 toolCallId 更新同一 trace；过滤工具参数片段和工具输出正文，空 thinking 不产生占位气泡。即时正文、追加与结算仍接收原生事件。",
+      "status": "active",
+      "aliases": ["Pi 回放", "Pi 事件日志"],
+      "applies_to": ["plugin.local_cli", "plugin.chat_panel"],
+      "source_refs": [
+        {
+          "path": "src/interactive/piReplay.ts"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnPi.test.ts"
+        },
+        {
+          "path": "src/test/interactive/piReplay.test.ts"
         }
       ]
     },
@@ -4674,7 +4777,7 @@
     {
       "id": "plugin.rule.loop_continue_model_choice",
       "name": "Loop 与 Loop+ 独立切模型及停止任务续跑",
-      "description": "Loop 与 Loop+ 群聊按钮栏通过独立切模型选择各角色模型和思考力度；继续执行只填写继续说明，补充需求和我要提问不选择模型来源。各角色保持任务绑定 CLI，从该 CLI 当前激活配置复用已有下拉选项；经典 Loop 为主子，Loop+ 全栈为主和全栈，分离为主、后端和前端。力度随模型能力更新，无支持时禁用。提交整体校验并写回任务 modelRouting、配置身份与 originProfile 各角色 ThinkingMode，不改模式及全局模型偏好；旧消息未携带力度时保留原值。当前调用不打断，后续主子调用、重试和复核读取最新路由及力度，启动边界刷新 thinkingModeOverride，避免旧提示覆盖；独立提问不受影响。停止的未完成主子执行自动续跑，活跃同级不重启。群聊继续执行在恢复原配置后也复用同一子任务恢复协调器，保留已保存的模型、配置和思考力度及继续说明；经典 Loop 等已中止的控制器收尾后重读任务，再在恢复子任务前登记宿主执行权，群聊与主标签在子任务启动和主任务交接期间识别父任务为运行中；恢复失败或再次中止时释放。经典子任务完成后的回调只继续主任务，不重复恢复子任务，Loop+ 继续说明进入现有用户消息队列。Loop+ 中断子项复用原 attempt 和会话，经典 Loop 等待原控制器安全收尾后再唤醒主任务。刷新保留同配置有效模型、力度与焦点，取消不写入，非法选项不落盘。默认模型是有效路由，不能补成主模型。 停止态新建接续任务时，群聊隐藏「我要提问」和「补充需求」，只在原任务 `stopped` 时显示最右侧「新任务继续」。用户确认后宿主再次校验原任务仍停止、群聊绑定未变化且无活动执行；取消、过期状态和重复请求均不创建任务。成功后按原 `schedulingMode` 新建 Loop 或 Loop+ 任务，提示词包含原任务 ID 和对应模式，不传原任务 ID 作为恢复目标，并将原任务 `modelRouting`、`originProfile` 与 Loop+ `loopSubtaskMode` 快照传入新任务创建链路。",
+      "description": "Loop 与 Loop+ 群聊按钮栏通过独立切模型选择各角色模型和思考力度；继续执行只填写继续说明，补充需求和我要提问不选择模型来源。各角色保持任务绑定 CLI，从该 CLI 当前激活配置复用已有下拉选项；经典 Loop 为主子，Loop+ 全栈为主和全栈，分离为主、后端和前端。力度随模型能力更新，无支持时禁用。Pi 的各角色从绑定档案提取模型候选并保留完整 provider/model 引用，按模型能力选择力度，ultra 在原生启动时映射为 max。提交整体校验并写回任务 modelRouting、配置身份与 originProfile 各角色 ThinkingMode，不改模式及全局模型偏好；旧消息未携带力度时保留原值。当前调用不打断，后续主子调用、重试和复核读取最新路由及力度，启动边界刷新 thinkingModeOverride，避免旧提示覆盖；独立提问不受影响。停止的未完成主子执行自动续跑，活跃同级不重启。群聊继续执行在恢复原配置后也复用同一子任务恢复协调器，保留已保存的模型、配置和思考力度及继续说明；经典 Loop 等已中止的控制器收尾后重读任务，再在恢复子任务前登记宿主执行权，群聊与主标签在子任务启动和主任务交接期间识别父任务为运行中；恢复失败或再次中止时释放。经典子任务完成后的回调只继续主任务，不重复恢复子任务，Loop+ 继续说明进入现有用户消息队列。Loop+ 中断子项复用原 attempt 和会话，经典 Loop 等待原控制器安全收尾后再唤醒主任务。刷新保留同配置有效模型、力度与焦点，取消不写入，非法选项不落盘。默认模型是有效路由，不能补成主模型。 停止态新建接续任务时，群聊隐藏「我要提问」和「补充需求」，只在原任务 `stopped` 时显示最右侧「新任务继续」。用户确认后宿主再次校验原任务仍停止、群聊绑定未变化且无活动执行；取消、过期状态和重复请求均不创建任务。成功后按原 `schedulingMode` 新建 Loop 或 Loop+ 任务，提示词包含原任务 ID 和对应模式，不传原任务 ID 作为恢复目标，并将原任务 `modelRouting`、`originProfile` 与 Loop+ `loopSubtaskMode` 快照传入新任务创建链路。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -4890,7 +4993,7 @@
     {
       "id": "plugin.rule.loop_plus_role_model_routing",
       "name": "Loop+ 按全栈或拆分模式绑定子模型",
-      "description": "Loop+ 只有一个 loopSubtaskMode：fullstack 或 split。新界面和新任务缺省 fullstack。fullstack 下 backend、frontend 和未归类编码都使用子-全栈的 CLI、configId、模型和思考力度；split 下 frontend 使用子-前端，backend 及其它编码使用子-后端。同 CLI 的主子模型仍独立绑定，全栈和前端请求及运行时提示保留完整 CLI/config/model；未设置独立模型时快照与下拉显示的已有子模型一致，显式 CLI 默认不补已有子模型。已有前端模型或档案但省略 CLI 的历史快照按任务主 CLI 解析，独立档案优先，仅同 CLI 缺档案时沿用任务原档案；仅思考档不构成路由，非法 CLI 或跨 CLI 缺档案仍拒绝。主模型默认自行完成普通拆分、仓库推理和只读思考；只有规模大、至少能拆成两个相互独立且各自需要充分调查的分析方向，并且并行能显著缩短耗时或扩大覆盖时，才一次派发多个主模型 general 子任务；小/中型思考或单一分析方向不使用 general。不符合简单直办条件的代码、测试、文档、配置和脚本等写入任务优先按互不冲突且可分别验收的交付边界并行派发多个编码子任务；共享文件或有强依赖时保持单任务，不为增加数量而拆分。general 读取主模型完整配置，不能携带编码交付；纯回答/只读请求可由主模型直接完成。三套配置分别保存，切换模式不覆盖。首次缺少全栈角色时从原子模型初始化一次。没有模式且没有独立前端子路由的旧任务按 fullstack 沿用原子模型；已有前后端独立配置但没有模式的记录按 split 恢复。未知非空模式或分类拒绝。子配置失败不回退主模型编码。主模型除每轮简单直办外仍负责编排和验收。",
+      "description": "Loop+ 只有一个 loopSubtaskMode：fullstack 或 split。新界面和新任务缺省 fullstack。fullstack 下 backend、frontend 和未归类编码都使用子-全栈的 CLI、configId、模型和思考力度；split 下 frontend 使用子-前端，backend 及其它编码使用子-后端。同 CLI 的主子模型仍独立绑定，全栈和前端请求及运行时提示保留完整 CLI/config/model。Pi 主任务沿用同一快照，跨 CLI 前端的思考力度按前端 CLI 解析；未设置独立模型时快照与下拉显示的已有子模型一致，显式 CLI 默认不补已有子模型。已有前端模型或档案但省略 CLI 的历史快照按任务主 CLI 解析，独立档案优先，仅同 CLI 缺档案时沿用任务原档案；仅思考档不构成路由，非法 CLI 或跨 CLI 缺档案仍拒绝。主模型默认自行完成普通拆分、仓库推理和只读思考；只有规模大、至少能拆成两个相互独立且各自需要充分调查的分析方向，并且并行能显著缩短耗时或扩大覆盖时，才一次派发多个主模型 general 子任务；小/中型思考或单一分析方向不使用 general。不符合简单直办条件的代码、测试、文档、配置和脚本等写入任务优先按互不冲突且可分别验收的交付边界并行派发多个编码子任务；共享文件或有强依赖时保持单任务，不为增加数量而拆分。general 读取主模型完整配置，不能携带编码交付；纯回答/只读请求可由主模型直接完成。三套配置分别保存，切换模式不覆盖。首次缺少全栈角色时从原子模型初始化一次。没有模式且没有独立前端子路由的旧任务按 fullstack 沿用原子模型；已有前后端独立配置但没有模式的记录按 split 恢复。未知非空模式或分类拒绝。子配置失败不回退主模型编码。主模型除每轮简单直办外仍负责编排和验收。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -4907,6 +5010,10 @@
         },
         {
           "path": "src/webview/viewContentScript/taskListAndUi.ts"
+        },
+        {
+          "path": "src/sessionMessageActions.ts",
+          "anchor": "handleSendPromptMessage"
         },
         {
           "path": "src/test/webview/loopPlusFullstackMode.test.ts"
@@ -6403,7 +6510,7 @@
     {
       "id": "plugin.rule.loop_plus_parallel_review_status",
       "name": "Loop+ 群聊与子任务标签展示并行验收活动",
-      "description": "Loop+ 任务状态底部提供默认开启的并行验收开关，复用全局工具设置并持久化。每个新验收批次读取开关，关闭时由主任务验收。已触发批次沿用触发时的开启值完成审核，设置切换从下次验收生效。群聊按验收方式统一命名。并行 reviewer 执行及宿主核验回执显示「并行验收」。普通验收及失败回退显示「验收中」，主任务复核已核验回执时显示「补充需求」。活动事件只取已启动 reviewer 实际负责的事件，或已启动主任务验收请求覆盖的冻结事件。准备中、未启动及回退后等待主任务启动的事件显示「待验收」，不计入活动数。面板分别显示交付项数和已启动/计划会话数，并显示回退项数与原因。每个实际运行的 reviewer 独占一个 🏥 子任务标签，展示本次负责的交付与回执进度。单标签停止仅中断对应的验收会话；会话结束后回收临时标签。",
+      "description": "当前主任务 CLI 支持并行验收时，Loop+ 任务状态底部显示默认开启的并行验收开关，复用全局工具设置并持久化。当前主任务 CLI 不支持时，群聊隐藏开关，由主任务验收。每个新验收批次读取开关，关闭时由主任务验收。已触发批次沿用触发时的开启值完成审核，设置切换从下次验收生效。群聊按验收方式统一命名。并行 reviewer 执行及宿主核验回执显示「并行验收」。普通验收及失败回退显示「验收中」，主任务复核已核验回执时显示「补充需求」。活动事件只取已启动 reviewer 实际负责的事件，或已启动主任务验收请求覆盖的冻结事件。准备中、未启动及回退后等待主任务启动的事件显示「待验收」，不计入活动数。面板分别显示交付项数和已启动/计划会话数，并显示回退项数与原因。每个实际运行的 reviewer 独占一个 🏥 子任务标签，展示本次负责的交付与回执进度。单标签停止仅中断对应的验收会话；会话结束后回收临时标签。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6956,7 +7063,7 @@
     {
       "id": "plugin.rule.cli_group_install_check",
       "name": "CLI 分组切换安装检查",
-      "description": "切换到 Codex、Claude、OpenCode、Grok 或 DSH 分组时检测目标命令，不可用时提示安装但不阻止分组切换。用户确认后在终端执行安装命令；Codex、Claude、OpenCode 和 DSH 使用 npm 包，Grok Build 按 Windows 或 macOS/Linux 选择官方安装脚本。",
+      "description": "分组切换时的命令可用性检查由本规则触发，不阻止分组切换。CLI 适用范围、确认方式和安装命令统一以 plugin.rule.missing_cli_install_dialog 为准，不另维护分组安装名单。",
       "status": "active",
       "applies_to": [
         "plugin.local_cli",

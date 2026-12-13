@@ -643,7 +643,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         syncResetSessionAvailability();
         renderConversationTabs();
         elements.stopRun.disabled = !isRunning;
-        elements.thinkingMode.disabled = false;
+        if (state.currentCli !== "pi") elements.thinkingMode.disabled = false;
         if (elements.openCodePrimaryThinkingMode) {
           elements.openCodePrimaryThinkingMode.disabled = false;
         }
@@ -832,13 +832,14 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         const hasValue = tokens !== null && tokens >= 0
           && (!["claude", "opencode", "kimi-code", "zcode"].includes(getActiveConversationCli()) || tokens > 0);
         const pending = Boolean(state.isRunning && ["codex", "grok"].includes(getActiveConversationCli()) && !hasValue);
-        if (!hasValue && !pending) {
+        const unknown = Boolean(activeRuntime && activeRuntime.contextUsageUnknown);
+        if (!hasValue && !pending && !unknown) {
           hideContextTokenUsage();
           return;
         }
-        if (pending) {
-          const title = t("runContextTokensPendingTitle");
-          const aria = t("runContextTokensPendingAria");
+        if (pending || unknown) {
+          const title = unknown ? "Pi 尚未提供当前会话的上下文用量" : t("runContextTokensPendingTitle");
+          const aria = unknown ? "上下文用量未知" : t("runContextTokensPendingAria");
           elements.runContextTokens.textContent = t("runContextTokensLabel", { value: "—" });
           elements.runContextTokens.title = title;
           elements.runContextTokens.setAttribute("title", title);
@@ -945,7 +946,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
       }
 
       function shouldIncludeCodexLoopRoleModels(targetCli, targetInteractiveMode, targetTab) {
-        if (targetCli !== "codex" && targetCli !== "grok" && targetCli !== "dsh" && targetCli !== "kimi-code" && targetCli !== "zcode") {
+        if (targetCli !== "codex" && targetCli !== "grok" && targetCli !== "dsh" && targetCli !== "kimi-code" && targetCli !== "zcode" && targetCli !== "pi") {
           return false;
         }
         if (
@@ -999,18 +1000,18 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           const explicit = typeof readExplicitRoleModel === "function"
             ? readExplicitRoleModel(route.subtaskConfigId || route.mainConfigId, role)
             : null;
-          const model = explicit ?? (typeof readLoopSubtaskModelSelection === "function"
-            ? readLoopSubtaskModelSelection(route)
-            : "");
+          const model = route.subtaskCli === "pi"
+            ? readLoopNamedModelSelection(route, role)
+            : explicit ?? (typeof readLoopSubtaskModelSelection === "function" ? readLoopSubtaskModelSelection(route) : "");
           if (model) {
             next[prefix + "Model"] = model;
           }
           const thinkingMap = role === "fullstack" ? state.selectedLoopFullstackThinkingByConfigId : state.selectedLoopFrontendThinkingByConfigId;
           const configId = route.subtaskConfigId || route.mainConfigId;
           const thinking = thinkingMap && configId && thinkingMap[configId]
-            ? thinkingMap[configId][explicit || "__default__"]
+            ? thinkingMap[configId][(route.subtaskCli === "pi" ? model : explicit) || "__default__"]
             : "";
-          if (thinking) {
+          if (thinking && (route.subtaskCli !== "pi" || getPiLoopThinkingOptions(model).includes(thinking))) {
             next[prefix + "ThinkingMode"] = thinking;
           }
         });
@@ -1359,7 +1360,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         }
         if (elements.appendPrompt) {
           const tab = getConversationTabSummary(getActiveConversationTabId());
-          const supported = Boolean(tab && tab.cli === "codex" && !tab.loopReview && canQueuePrompt(payload));
+          const supported = Boolean(tab && (tab.cli === "codex" || tab.cli === "pi") && !tab.loopReview && canQueuePrompt(payload));
           const pending = Boolean(runtimeState && runtimeState.promptAppendRequest);
           elements.appendPrompt.hidden = !supported;
           elements.appendPrompt.disabled = pending || !canAppendPrompt(payload);

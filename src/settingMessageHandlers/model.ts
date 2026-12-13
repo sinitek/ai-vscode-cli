@@ -140,7 +140,7 @@ export const modelSettingCommands: readonly SettingCommand<ModelSettingDeps>[] =
     const [, cliValue, roleValue] = message.key.split(".");
     const cli = typeof cliValue === "string" && deps.isCliName(cliValue) ? cliValue : null;
     if (
-      (cli === "codex" || cli === "grok" || cli === "claude" || cli === "dsh" || cli === "kimi-code")
+      (cli === "codex" || cli === "grok" || cli === "claude" || cli === "dsh" || cli === "kimi-code" || cli === "pi")
       && (roleValue === "main" || roleValue === "subtask")
     ) {
       const configId = deps.getActiveConfigIdForCli(cli);

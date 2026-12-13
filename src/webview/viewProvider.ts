@@ -11,7 +11,7 @@ import type { DesktopNotificationAuthorization } from "../desktopNotificationAut
 type ViewHandlers = {
   getPromptInputHeight?: () => number | undefined;
   onResetRuntimeState?: () => void;
-  onMessage: (message: PanelMessage) => void;
+  onMessage: (message: PanelMessage, restoreConfigFocus?: () => void) => void;
   onRequestHumanInteractionHistory?: () => Record<string, unknown>[];
   onNotificationAuthorization?: (request: boolean) => Promise<DesktopNotificationAuthorization>;
 };
@@ -101,6 +101,15 @@ export class CliBridgeViewProvider implements vscode.WebviewViewProvider {
         return;
       }
       if (message.type === "refreshPromptHistory") this.historyOpen = true;
+      if (message.type === "openConfig") {
+        this.handlers.onMessage(message, () => {
+          if (this.view === webviewView) {
+            webviewView.show(false);
+            this.postMessage({ type: "restoreConfigFocus" });
+          }
+        });
+        return;
+      }
       this.handlers.onMessage(message);
       if (message.type === "requestState") {
         this.webviewReady = true;

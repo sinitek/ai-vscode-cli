@@ -2,7 +2,7 @@
 export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget = null;
 
       function cliUsesConfigDeclaredModels(cli = state.currentCli) {
-        return cli === "grok" || cli === "kimi-code" || cli === "zcode" || cli === "dsh"
+        return cli === "grok" || cli === "kimi-code" || cli === "zcode" || cli === "dsh" || cli === "pi"
           || (cli === "codex" && Boolean(state.configuredDefaultModelsByCli && state.configuredDefaultModelsByCli.codex));
       }
 
@@ -23,6 +23,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function getNoConfiguredModelLabel(cli) {
+        if (cli === "pi") return "当前 Pi 配置无可用模型";
         if (cli === "dsh") {
           return t("dshNoConfiguredModel");
         }
@@ -40,7 +41,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function cliSupportsModelSelection(cli = state.currentCli) {
-        return cliSupportsManagedModelSelection(cli) || cli === "dsh" || cli === "zcode";
+        return cliSupportsManagedModelSelection(cli) || cli === "dsh" || cli === "zcode" || cli === "pi";
       }
 
       function canOpenModelManagerDialog(cli = state.currentCli) {
@@ -77,6 +78,25 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         }
       }
 
+      function getPiSessionBinding() {
+        if (state.currentCli !== "pi") return null;
+        const tabId = getActiveConversationTabId();
+        const tab = getConversationTabSummary(tabId);
+        return tab?.cli === "pi"
+          ? { tabId, sessionId: tab.sessionId || null, configId: state.configState?.activeConfigId || null }
+          : null;
+      }
+
+      function matchesPiSessionBinding(binding, candidate) {
+        return Boolean(binding && candidate && binding.tabId === candidate.tabId
+          && binding.sessionId === candidate.sessionId && binding.configId === candidate.configId);
+      }
+
+      function getCurrentPiSessionOptions() {
+        const options = state.piSessionOptions;
+        return matchesPiSessionBinding(getPiSessionBinding(), options) ? options : null;
+      }
+
       function handleModelSelectChange(value) {
         if (value === MODEL_MANAGE_OPTION_VALUE) {
           updateModelSelectOptions();
@@ -84,6 +104,14 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           return;
         }
         const model = typeof value === "string" ? value : "";
+        if (state.currentCli === "pi") {
+          const options = getCurrentPiSessionOptions();
+          if (!options?.models.some((candidate) => candidate.value === model)) return;
+          elements.modelSelect.value = options.currentModel || "";
+          const { tabId, sessionId, configId } = options;
+          vscode.postMessage({ type: "setPiSessionModel", tabId, sessionId, configId, model });
+          return;
+        }
         state.selectedModel = model;
         if (state.selectedModelsByCli) {
           state.selectedModelsByCli[state.currentCli] = model;
@@ -258,8 +286,29 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         if (!elements.modelSelect) {
           return;
         }
-        const availableModels = getModelsForCurrentCli();
         elements.modelSelect.innerHTML = "";
+        if (state.currentCli === "pi") {
+          const options = getCurrentPiSessionOptions();
+          const models = options?.models || [];
+          if (!models.length) {
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = options?.error || (options ? "当前 Pi 配置无可用模型"
+              : getPiSessionBinding()?.configId ? "正在读取 Pi 模型…" : "请选择 Pi 配置");
+            elements.modelSelect.appendChild(placeholder);
+          }
+          models.forEach((model) => {
+            const option = document.createElement("option");
+            option.value = model.value;
+            option.textContent = model.label;
+            elements.modelSelect.appendChild(option);
+          });
+          elements.modelSelect.value = options?.currentModel || "";
+          syncPiModelControls();
+          return;
+        }
+        const availableModels = getModelsForCurrentCli();
+        elements.modelSelect.disabled = false;
 
         if (!cliUsesConfigDeclaredModels() || availableModels.length === 0) {
           const configDeclared = cliUsesConfigDeclaredModels();
@@ -288,7 +337,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function cliSupportsLoopRoleModelSelection(cli = state.currentCli) {
-        return cli === "codex" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode";
+        return cli === "codex" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode" || cli === "pi";
       }
 
       function isLoopRoleModelMode(cli = state.currentCli, interactiveMode = state.interactiveMode) {
@@ -598,6 +647,14 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         return typeof bucket[role] === "string" ? bucket[role] : "";
       }
 
+      function readLoopNamedModelSelection(route, role) {
+        const explicit = readExplicitRoleModel(route.subtaskConfigId || route.mainConfigId, role);
+        if (route.subtaskCli === "pi" && !getLoopRoleModelsForCli("pi", "subtask").includes(explicit)) {
+          return readLoopSubtaskModelSelection(route);
+        }
+        return explicit ?? readLoopSubtaskModelSelection(route);
+      }
+
       function handleLoopNamedCliChange(role, nextCli) {
         const mainConfigId = getActiveConfigIdForStateCli(state.currentCli);
         if (!mainConfigId || !nextCli) {
@@ -639,6 +696,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         const current = state.loopRoleExplicitModelByConfigId[configId] || {};
         current[role] = value;
         state.loopRoleExplicitModelByConfigId[configId] = current;
+        if (route.subtaskCli === "pi") updateLoopSubtaskTargetControls();
         vscode.postMessage({
           type: "updateSetting",
           key: "loopRoleExplicitModel",
@@ -654,7 +712,8 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         const value = normalizeSubtaskThinkingValue(route.subtaskCli, rawValue) || "medium";
         const configId = route.subtaskConfigId || route.mainConfigId;
         const explicit = readExplicitRoleModel(configId, role);
-        const model = explicit == null ? "" : explicit;
+        const model = route.subtaskCli === "pi" ? readLoopNamedModelSelection(route, role) : explicit ?? "";
+        if (route.subtaskCli === "pi" && !getPiLoopThinkingOptions(model).includes(value)) return;
         const thinkingMap = role === "fullstack" ? "selectedLoopFullstackThinkingByConfigId" : "selectedLoopFrontendThinkingByConfigId";
         if (!state[thinkingMap] || typeof state[thinkingMap] !== "object") {
           state[thinkingMap] = {};
@@ -781,6 +840,17 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           return;
         }
         selectElement.innerHTML = "";
+        if (route.subtaskCli === "pi") {
+          const namedRole = route.role;
+          const model = namedRole ? readLoopNamedModelSelection(route, namedRole) : readLoopSubtaskModelSelection(route);
+          const configId = route.subtaskConfigId || route.mainConfigId;
+          const map = namedRole === "fullstack" ? state.selectedLoopFullstackThinkingByConfigId : state.selectedLoopFrontendThinkingByConfigId;
+          const selected = namedRole ? map?.[configId]?.[model] : readLoopSubtaskThinkingSelection(route);
+          populatePiLoopThinkingSelect(selectElement, model, selected);
+          selectElement.title = getCliLoopThinkingAria("pi", "subtask");
+          selectElement.setAttribute("aria-label", selectElement.title);
+          return;
+        }
         if (route.subtaskCli === "dsh") {
           const model = readLoopSubtaskModelSelection(route);
           const options = typeof getDshReasoningOptionsForModel === "function"
@@ -908,7 +978,9 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
             populateSubtaskModelSelect(row.model, activeRoute);
             if ((row.role === "frontend" || row.role === "fullstack") && row.model && !isSelectFocused(row.model)) {
               const explicit = readExplicitRoleModel(activeRoute.subtaskConfigId || activeRoute.mainConfigId, row.role);
-              if (explicit != null) {
+              if (activeRoute.subtaskCli === "pi") {
+                row.model.value = readLoopNamedModelSelection(activeRoute, row.role);
+              } else if (explicit != null) {
                 row.model.value = explicit;
               }
             }
@@ -917,7 +989,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           }
           if (roleShowThinking) {
             populateSubtaskThinkingSelect(row.thinking, activeRoute);
-            if ((row.role === "frontend" || row.role === "fullstack") && row.thinking && !isSelectFocused(row.thinking)) {
+            if (activeRoute.subtaskCli !== "pi" && (row.role === "frontend" || row.role === "fullstack") && row.thinking && !isSelectFocused(row.thinking)) {
               const configId = activeRoute.subtaskConfigId || activeRoute.mainConfigId;
               const explicit = readExplicitRoleModel(configId, row.role);
               const thinkingMap = row.role === "fullstack" ? state.selectedLoopFullstackThinkingByConfigId : state.selectedLoopFrontendThinkingByConfigId;
@@ -930,12 +1002,13 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
             }
           }
           setRouteControlVisible(row.model, roleShowModel);
+          const piThinkingDisabled = activeRoute.subtaskCli === "pi" && row.thinking?.disabled;
           setRouteControlVisible(row.thinking, roleShowThinking);
           if (row.model) {
             row.model.disabled = !roleShowModel || Boolean(activeRoute.unavailableReason);
           }
           if (row.thinking) {
-            row.thinking.disabled = !roleShowThinking || Boolean(activeRoute.unavailableReason);
+            row.thinking.disabled = !roleShowThinking || Boolean(activeRoute.unavailableReason) || Boolean(piThinkingDisabled);
           }
           if (row.role === "frontend" && row.model && typeof t === "function") {
             row.model.title = t("loopPlusFrontendModelSelectAria");
@@ -1015,6 +1088,13 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         state.loopFrontendRoute = frontendRoute;
       }
 
+      function syncPiModelControls(cli = state.currentCli) {
+        const options = cli === "pi" && !isLoopRoleModelMode(cli) ? getCurrentPiSessionOptions() : null;
+        if (cli === "pi" && elements.modelSelect) {
+          elements.modelSelect.disabled = !options?.models.length;
+        }
+      }
+
       function syncModelSelectorByInteractiveMode(cli = state.currentCli) {
         if (typeof syncCliSelectAvailability === "function") {
           syncCliSelectAvailability();
@@ -1065,6 +1145,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         if (elements.modelSelect) {
           elements.modelSelect.style.display = showSingleModelSelect ? "" : "none";
           elements.modelSelect.disabled = !showSingleModelSelect;
+          syncPiModelControls(cli);
         }
         if (typeof updateLoopSubtaskTargetControls === "function") {
           updateLoopSubtaskTargetControls();
@@ -1209,6 +1290,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
         }
         if (normalized === "off") {
+          if (cli === "pi") return "";
           return cli === "grok" || cli === "claude" ? "off" : "low";
         }
         return ["low", "medium", "high", "xhigh", "max", "ultra"].indexOf(normalized) >= 0 ? normalized : "";
@@ -1235,6 +1317,9 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           && state.selectedLoopThinkingByCli[route.subtaskCli]
           ? state.selectedLoopThinkingByCli[route.subtaskCli].subtask
           : "";
+        if (route.subtaskCli === "pi") {
+          return getPiLoopThinkingOptions(readLoopSubtaskModelSelection(route)).includes(stored) ? stored : "";
+        }
         return normalizeSubtaskThinkingValue(route.subtaskCli, stored)
           || (state.thinkingModeByCli
             ? normalizeSubtaskThinkingValue(route.subtaskCli, state.thinkingModeByCli[route.subtaskCli])
@@ -1324,6 +1409,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           main: normalizeSubtaskThinkingValue(route.subtaskCli, existingThinking.main),
           subtask: "",
         };
+        if (route.subtaskCli === "pi") updateLoopSubtaskTargetControls();
         vscode.postMessage({
           type: "selectCliLoopModel",
           cli: route.subtaskCli,
@@ -1365,6 +1451,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         if (route.subtaskCli === "dsh" && !getDshReasoningOptionsForModel(readLoopSubtaskModelSelection(route)).includes(value)) {
           return;
         }
+        if (route.subtaskCli === "pi" && !getPiLoopThinkingOptions(readLoopSubtaskModelSelection(route)).includes(value)) return;
         if (!state.selectedLoopThinkingByCli || typeof state.selectedLoopThinkingByCli !== "object") {
           state.selectedLoopThinkingByCli = {};
         }
@@ -1526,7 +1613,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
 
       function handleCodexLoopRoleThinkingChange(role, rawValue) {
         const cli = state.currentCli;
-        const value = cli === "dsh"
+        const value = cli === "dsh" || cli === "pi"
           ? normalizeLoopRoleThinkingSelection(cli, role, rawValue)
           : normalizeThinkingModeSelection(rawValue) || "medium";
         if (!value) {

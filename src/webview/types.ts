@@ -40,6 +40,9 @@ export type PanelMessage =
   | { type: "pendingPromptQueueChanged"; hasPendingPrompts: boolean }
   | { type: "selectCli"; cli: CliName }
   | { type: "selectCliModel"; cli: CliName; model: string | null; configId?: string | null }
+  | { type: "getPiSessionOptions"; tabId: string; sessionId: string | null; configId: string | null }
+  | { type: "setPiSessionModel"; tabId: string; sessionId: string | null; configId: string | null; model: string }
+  | { type: "setPiThinkingLevel"; tabId: string; sessionId: string | null; configId: string | null; level: string }
   | { type: "selectCliLoopModel"; cli: CliName; role: "main" | "subtask"; model: string | null; configId?: string | null }
   | { type: "selectLoopSubtaskCli"; cli: CliName; configId?: string | null }
   | { type: "addCliModel"; cli: CliName; model: string; configId?: string | null }
@@ -474,6 +477,7 @@ export type PanelState = {
       thinkingModeByCli?: Partial<Record<CliName, ThinkingMode>>;
       dshReasoningOptions?: DshReasoningOption[];
       dshReasoningOptionsByModel?: Partial<Record<string, DshReasoningOption[]>>;
+      piLoopThinkingOptionsByModel?: Record<string, string[]>;
       kimiThinkingOptions?: string[];
     };
   editorContext: EditorContextState;

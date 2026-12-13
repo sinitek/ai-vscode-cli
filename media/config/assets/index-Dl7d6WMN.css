@@ -1773,3 +1773,34 @@ input[type="file"]::file-selector-button {
     transition-duration: 0.01ms !important;
   }
 }
+
+.pi-config-editor .ant-input {
+  font: inherit;
+}
+
+@media (max-width: 480px) {
+  .pi-config-editor > .ant-card > .ant-card-head .ant-card-head-wrapper {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .pi-config-editor > .ant-card > .ant-card-head .ant-card-head-title,
+  .pi-config-editor > .ant-card > .ant-card-head .ant-card-extra {
+    box-sizing: border-box;
+    width: 100%;
+  }
+
+  .pi-config-editor > .ant-card > .ant-card-head .ant-card-head-title {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .pi-config-editor > .ant-card > .ant-card-head .ant-card-extra {
+    margin-inline-start: 0;
+    padding-block: 0 8px;
+  }
+
+  .pi-config-editor .config-editor-fixed-title {
+    overflow-wrap: anywhere;
+  }
+}

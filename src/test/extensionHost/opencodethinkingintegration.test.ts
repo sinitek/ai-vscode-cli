@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { installVscodeMock } from "../vscodeMock";
-import { CLI_LIST, type CliName } from "../../cli/types";
+import { createCliRecord, type CliName } from "../../cli/types";
 
 installVscodeMock();
 
@@ -60,11 +60,10 @@ test("does not migrate legacy ThinkingMode values into OpenCode variants", () =>
 });
 
 test("serializes dynamic OpenCode thinking state into PanelState", async (context) => {
-  const configStateByCli = Object.fromEntries(CLI_LIST.map((cli) => [cli, {
-    configs: [] as PanelState["configState"]["configs"],
-    activeConfigId: cli === "opencode" ? "config-a" : `${cli}-config`,
-  }])) as Record<CliName, PanelState["configState"]>;
-  configStateByCli.zcode.activeConfigId = null;
+  const configStateByCli = createCliRecord<PanelState["configState"]>((cli) => ({
+    configs: [],
+    activeConfigId: cli === "opencode" ? "config-a" : cli === "zcode" || cli === "pi" ? null : `${cli}-config`,
+  }));
   let modelConfigIds: Partial<Record<CliName, string | null>> = {};
   const openCodeThinking: OpenCodeThinkingState & { configuredDefaultVariant: string | null } = {
     providerId: "gateway",
@@ -84,7 +83,7 @@ test("serializes dynamic OpenCode thinking state into PanelState", async (contex
     configStateByCli,
     workspaceSettings: {},
     processPlatform: "linux",
-    cliRulePathsGlobal: { codex: "", claude: "", opencode: "", grok: "", dsh: "", "kimi-code": "", zcode: "" },
+    cliRulePathsGlobal: createCliRecord(() => ""),
     getWorkspaceConfiguration: () => ({ get: <T>(_key: string, fallback?: T) => fallback }),
     getAutoAddEditorContextTags: () => false,
     getEffectiveLongTermMemoryEnabled: () => false,
@@ -104,16 +103,16 @@ test("serializes dynamic OpenCode thinking state into PanelState", async (contex
     },
     getWorkspaceInteractiveMode: () => "coding",
     isInteractiveSupported: () => false,
-    getProjectRulePaths: () => ({ codex: null, claude: null, opencode: null, grok: null, dsh: null, "kimi-code": null, zcode: null }),
+    getProjectRulePaths: () => createCliRecord(() => null),
     buildSessionState: () => ({ currentSessionId: null, sessions: [] }),
     buildConversationTabsState: () => ({ activeTabId: null, tabs: [] }),
     buildPromptHistoryState: () => [],
     buildModelState: (activeConfigIdByCli) => {
       modelConfigIds = activeConfigIdByCli ?? {};
       return {
-      selectedByCli: { codex: null, claude: null, opencode: "gateway/model", grok: null, dsh: null, "kimi-code": null, zcode: null },
-      optionsByCli: { codex: [], claude: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [] },
-      managedByCli: { codex: [], claude: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [] },
+        selectedByCli: createCliRecord((cli) => cli === "opencode" ? "gateway/model" : null),
+        optionsByCli: createCliRecord(() => []),
+        managedByCli: createCliRecord(() => []),
       };
     },
     buildEditorContextState: () => ({ filePath: null, fileLabel: null, hasSelection: false, selectionLabel: null }),

@@ -52,6 +52,12 @@ export const CLI_EXECUTION_POLICY = {
     modes: { interactive: true, "one-shot": false, parallel: false },
     compactionRequiresInteractiveHost: true,
   },
+  pi: {
+    interactive: true,
+    automaticContextCompaction: false,
+    modes: { interactive: true, "one-shot": false, parallel: false },
+    compactionRequiresInteractiveHost: true,
+  },
 } satisfies Record<CliName, CliExecutionPolicy>;
 
 export function isInteractiveCli(cli: CliName): boolean {

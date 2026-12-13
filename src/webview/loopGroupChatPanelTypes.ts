@@ -117,7 +117,6 @@ export type LoopPlusPanelProjection = {
   parallelReviewPhase?: import("../loopplusclonereview").CloneReviewPhase;
   parallelReviewEnabled?: boolean;
   parallelReviewSupported?: true;
-  parallelReviewUnsupported?: true;
   currentReviewCount: number;
   reviewQueueCount: number;
   visibleReviewCount: number;

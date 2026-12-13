@@ -9,7 +9,8 @@ import type { ConfigItem, CopyConfigPayload, CurrentConfigPlatform } from "../..
 
 installVscodeMock();
 
-const platforms: readonly CurrentConfigPlatform[] = ["claude", "codex", "grok", "opencode", "dsh", "kimi-code", "zcode"];
+const platforms: readonly CurrentConfigPlatform[] = ["claude", "codex", "grok", "opencode", "dsh", "kimi-code", "zcode", "pi"];
+const crossCopyPlatforms: readonly CurrentConfigPlatform[] = ["claude", "codex", "grok", "pi"];
 const claudeDocument = { env: { CONTRACT_MODE: "synthetic" } };
 const claudeMcp = { mcpServers: { fixture: { command: "synthetic-tool", args: ["--fixture"] } } };
 const codexText = '# synthetic contract\nmodel = "synthetic-model"\n[mcp_servers.fixture]\ncommand = "synthetic-tool"\nargs = ["--fixture"]\nenabled = true\n';
@@ -32,6 +33,7 @@ const zcodeDocument = {
     modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
   },
 };
+const piDocument = { schemaVersion: 2, model: "fixture/synthetic-model", thinking: "low" };
 const openCodeText = '{\n// synthetic JSONC source\n"provider": {"fixture": {"models": {"synthetic-model": {},},},},\n"mcpServers": {"fixture": {"command": "synthetic-tool", "args": ["--fixture"],},},\n}\n';
 const openCodeDocument = {
   provider: { fixture: { models: { "synthetic-model": {} } } },
@@ -60,6 +62,7 @@ function fixtureProfiles(root: string): Record<CurrentConfigPlatform, ConfigItem
     dsh: profile("dsh", { content: JSON.stringify(dshDocument) }),
     "kimi-code": profile("kimi-code", { content: kimiText }),
     zcode: profile("zcode", { content: JSON.stringify(zcodeDocument) }),
+    pi: profile("pi", { configContent: JSON.stringify(piDocument) }),
   };
 }
 
@@ -198,6 +201,13 @@ function assertCopyFields(copied: ConfigItem, source: ConfigItem, target: Curren
     assert.deepEqual(JSON.parse(copied.content ?? "null"), openCodeDocument);
     assert.deepEqual(copied.openCodeSkills, source.openCodeSkills);
     assert.equal(copied.configContent, undefined);
+  } else if (target === "pi") {
+    const expected = source.platform === "pi" ? piDocument : { schemaVersion: 2 };
+    const text = JSON.stringify(expected, null, source.platform !== "pi" && phase === "returned" ? undefined : 2);
+    assert.equal(copied.content, text);
+    assert.equal(copied.configContent, text);
+    assert.equal(copied.authContent, undefined);
+    assert.equal(copied.mcpContent, undefined);
   } else {
     assert.equal(copied.content, target === "zcode" && phase === "stored" ? JSON.stringify(zcodeDocument, null, 2) : source.configContent);
     assert.equal(copied.configContent, source.configContent);
@@ -213,13 +223,13 @@ function assertCopyFields(copied: ConfigItem, source: ConfigItem, target: Curren
 }
 
 test("copyConfig public compatibility contract", { concurrency: false }, async (context) => {
-  await context.test("all 49 platform pairs use real save validation without activation", async (matrix) => {
+  await context.test("all platform pairs use real save validation without activation", async (matrix) => {
     await withFixture(async (fixture) => {
       for (const sourcePlatform of platforms) {
         for (const targetPlatform of platforms) {
           await matrix.test(`${sourcePlatform} -> ${targetPlatform}`, async () => {
             const payload: CopyConfigPayload = { sourcePlatform, sourceId: fixture.profiles[sourcePlatform].id, targetPlatform, name: `matrix-${sourcePlatform}-${targetPlatform}` };
-            if (sourcePlatform === targetPlatform || (["claude", "codex", "grok"].includes(sourcePlatform) && ["claude", "codex", "grok"].includes(targetPlatform))) {
+            if (sourcePlatform === targetPlatform || (crossCopyPlatforms.includes(sourcePlatform) && crossCopyPlatforms.includes(targetPlatform))) {
               const { copied, stored, read } = await copyAndCheck(fixture, payload);
               assert.equal(copied.name, payload.name);
               assertCopyFields(copied, fixture.profiles[sourcePlatform], targetPlatform, "returned");
@@ -241,7 +251,7 @@ test("copyConfig public compatibility contract", { concurrency: false }, async (
     });
   });
 
-  await context.test("missing source wins over compatibility rejection in all 49 pairs", async (missing) => {
+  await context.test("missing source wins over compatibility rejection for every platform pair", async (missing) => {
     await withFixture(async (fixture) => {
       for (const sourcePlatform of platforms) {
         for (const targetPlatform of platforms) {

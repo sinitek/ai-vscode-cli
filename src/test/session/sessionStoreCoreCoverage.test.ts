@@ -65,6 +65,7 @@ function createStore(overrides: Partial<SessionStore> = {}): SessionStore {
     dsh: { currentId: null, sessions: [] },
     "kimi-code": { currentId: null, sessions: [] },
     zcode: { currentId: null, sessions: [] },
+    pi: { currentId: null, sessions: [] },
     ...overrides,
   } as SessionStore;
 }
@@ -172,6 +173,7 @@ test("normalizes retained sessions, stale current IDs, and basic store helpers",
     dsh: [],
     "kimi-code": [],
     zcode: [],
+    pi: [],
   });
   assert.deepEqual(collectStaleSessionIds(source, retained, cliList), {
     codex: ["expired"],
@@ -181,6 +183,7 @@ test("normalizes retained sessions, stale current IDs, and basic store helpers",
     dsh: [],
     "kimi-code": [],
     zcode: [],
+    pi: [],
   });
 
   const fallbackOnly = ensureSessionStore({
@@ -220,7 +223,7 @@ test("normalizes retained sessions, stale current IDs, and basic store helpers",
   assert.ok(Number.isFinite(fallbackOnly.codex.sessions[1]?.lastUsedAt));
   assert.deepEqual(
     collectStaleSessionIds(source, { codex: retained.codex } as unknown as SessionStore, cliList),
-    { codex: ["expired"], claude: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [] },
+    { codex: ["expired"], claude: [], opencode: [], grok: [], dsh: [], "kimi-code": [], zcode: [], pi: [] },
   );
 });
 

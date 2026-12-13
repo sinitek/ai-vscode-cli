@@ -1,3 +1,5 @@
+import { realpath } from "fs/promises";
+import { randomUUID } from "crypto";
 import {
   buildPromptHumanInteractionContinuation,
   buildPromptHumanInteractionSubmissionMessage,
@@ -93,6 +95,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
   getGlobalHumanInteractionEnabled: () => boolean;
   getPendingSessionDraft: (tabId: string, cli: CliName) => { messages: ChatMessage[] };
   getSelectedCliModel: (cli: CliName, configId?: string | null) => string | null;
+  preparePiSelection?: (tabId: string, sessionId: string | null, configId: string | null) => Promise<import("./piSessionOptions").PiPendingSelection | undefined>;
   readRuntimeConfigFingerprint?: (cli: CliName, configId: string | null, workingDirectory?: string, codexEvidence?: CodexRuntimeConfigEvidence) => Promise<string>;
   getModelDisplayName?: (cli: CliName, model: string | null) => string | null;
   getWorkspaceInteractiveMode: (cli: CliName) => InteractiveMode;
@@ -140,6 +143,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
     startedAt?: number;
   }) => void;
   shouldAutoCompactContextAfterRunForTarget: (target: PromptRunTarget) => boolean;
+  getPiAutoCompactionEnabled?: () => boolean;
   shouldRequireExplicitFinalAnswerForRun: (input: PromptRunInput) => boolean;
   t: (key: I18nKey, params?: Record<string, string | number | boolean>) => string;
   updateProcessTitle: (cli: CliName, sessionId: string) => void;
@@ -196,6 +200,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     sendPanelMessage,
     sendRunStatusForTab,
     shouldAutoCompactContextAfterRunForTarget,
+    getPiAutoCompactionEnabled,
     shouldRequireExplicitFinalAnswerForRun,
     t,
     updateProcessTitle,
@@ -246,7 +251,10 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
     const interactiveRunnerManager = getInteractiveRunnerManager();
 
-    const cwd = executionOptions.cwd ?? resolveWorkspaceCwd();
+    const workspaceCwd = resolveWorkspaceCwd();
+    const executionCwd = executionOptions.cwd ?? workspaceCwd;
+    const cwd = cli === "pi" && executionCwd ? await realpath(executionCwd) : executionCwd;
+    const piWorkspace = cli === "pi" && workspaceCwd ? await realpath(workspaceCwd) : workspaceCwd;
     const activeConfigId = prepareOriginalSession?.configId ?? getActiveConfigIdForCli(cli);
     const isExecutionConfigCurrent = () => prepareOriginalSession
       ? prepareOriginalSession.isConfigCurrent()
@@ -262,6 +270,10 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const configFingerprint = await deps.readRuntimeConfigFingerprint?.(cli, activeConfigId, cwd, prepareOriginalSession?.codexConfigEvidence);
     if (isPreparationAborted()) return;
     assertOriginalConfigCurrent();
+    let piSelection = cli === "pi" && !input.loopTaskId && !input.executionProfile
+      && getWorkspaceInteractiveMode(cli) === "coding"
+      ? await deps.preparePiSelection?.(target.tabId, target.sessionId, activeConfigId) : undefined;
+    if (isPreparationAborted()) return;
     const requestedModel = prepareOriginalSession ? input.model ?? null : input.executionProfile
       ? input.executionProfile.model
       : input.model || getSelectedCliModel(cli, activeConfigId);
@@ -302,6 +314,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     });
     const debugLogging = getDebugLogging();
     input.onLoopPlusInteractiveStage?.("prepare-launch");
+    const newPiSessionId = cli === "pi" && (!uiSessionId || isLocalSessionId(uiSessionId)) ? randomUUID() : undefined;
     const preparation = launchStrategy.prepare({
       requestedModel,
       selectedModel,
@@ -311,6 +324,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       isolateProjectInstructions: executionOptions.isolateProjectInstructions,
       sessionId: uiSessionId,
       tabId,
+      activeConfigId,
+      explicitThinking: input.thinkingModeOverride != null,
+      piSessionScope: cli === "pi" ? {
+        profileId: activeConfigId,
+        cwd: cwd ?? process.cwd(),
+        workspace: piWorkspace,
+        task: input.loopTaskId ? [input.loopTaskId, input.taskRole ?? "", input.loopSubtaskId ?? "", input.loopAttemptId ?? ""] : undefined,
+        conversationId: newPiSessionId ?? uiSessionId ?? tabId,
+        newSessionId: newPiSessionId,
+        mappedSessionPath: uiSessionId ? resolveInteractiveMappedId("pi", uiSessionId) : null,
+      } : undefined,
     });
     const launch = preparation instanceof Promise ? await preparation : preparation;
     const { command, commandForRunner, args } = launch;
@@ -418,6 +442,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let observedDshFinalAnswer = false;
     let observedKimiFinalAnswer = false;
     let observedZcodeFinalAnswer = false;
+    let observedPiFinalAnswer = false;
     let observedFinalAssistantMessage: ChatMessage | null = null;
     let latestAssistantMessage: ChatMessage | null = null;
     let attemptStartedAt = startedAt;
@@ -1245,13 +1270,14 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const loopMain = input.taskRole === "main" && Boolean(input.loopTaskId?.trim());
       const ordinaryVibe = !input.taskRole && !input.loopTaskId && !loopPlusMainRuntime;
       // Workspace mode is a selection for the next request, not its ownership.
-      const eligible = cli === "codex" && (loopMain || ordinaryVibe) && !input.loopAsk
+      const eligible = (cli === "codex" || cli === "pi") && (loopMain || ordinaryVibe) && !input.loopAsk
         && !input.loopSubtaskId && !input.loopAttemptId && interactiveMode !== "department"
         && !executionOptions.registerQuestionRun;
       const checkIdentity = (sessionId: string | null): boolean => {
         const tab = getConversationTabById(tabId);
         return deps.getWorkspaceKey?.() === preparingWorkspace && tab === preparingTab
           && tab?.cli === cli && tab.sessionId === sessionId && uiSessionId === sessionId
+          && getActiveConfigIdForCli(cli) === activeConfigId && entry.configId === activeConfigId
           && interactiveRunsByTabId.get(tabId) === entry && entry.sessionId === sessionId
           && entry.taskRole === input.taskRole && entry.loopTaskId === input.loopTaskId
           && entry.loopSubtaskId === input.loopSubtaskId && entry.loopAttemptId === input.loopAttemptId
@@ -1286,6 +1312,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         tabId,
         cli,
         sessionId: uiSessionId,
+        configId: activeConfigId,
         prompt,
         startedAt,
         stop: stopFn,
@@ -1368,7 +1395,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       },
     } : undefined;
 
-    const settleInteractiveAttempt = async (cli: "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode"): Promise<"continue" | "return"> => {
+    const settleInteractiveAttempt = async (cli: "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode" | "pi"): Promise<"continue" | "return"> => {
       const supplement = !ruleSupplementSent && !recovery && !prepareOriginalSession && isCurrentRunActive()
         && promptRuleSupplement(interactiveInput, latestAssistantMessage?.content ?? "");
       if (supplement) {
@@ -1392,7 +1419,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         return "return";
       }
       const observedNativeFinal = observedCodexFinalAnswer || observedClaudeFinalAnswer || observedGrokFinalAnswer
-        || observedDshFinalAnswer || observedKimiFinalAnswer || observedZcodeFinalAnswer;
+        || observedDshFinalAnswer || observedKimiFinalAnswer || observedZcodeFinalAnswer || observedPiFinalAnswer;
       if (input.taskRole === "subtask" && input.loopTaskId && input.loopSubtaskId && input.loopAttemptId
         && observedNativeFinal && isCurrentRunActive() && observedFinalAssistantMessage?.content.trim() && observedFinalAssistantMessage === latestAssistantMessage) {
         nativeSubtaskDelivery = true;
@@ -1437,6 +1464,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         observedCodexPrimaryTurnCompleted = false;
       }
       observedClaudeFinalAnswer = false;
+      observedPiFinalAnswer = false;
       observedFinalAssistantMessage = null;
 
       if (hiddenRetryCount > 0) {
@@ -1474,6 +1502,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           kimiLaunch: launch.cli === "kimi-code" ? launch.kimiLaunch : null,
           zcodeModelWire: launch.cli === "zcode" ? launch.zcodeModelWire : null,
           zcodeLaunch: launch.cli === "zcode" ? launch.zcodeLaunch : null,
+          piProfile: launch.cli === "pi" ? launch.piProfile : null,
+          piEnvOverrides: launch.cli === "pi" ? launch.piEnvOverrides : null,
+          piSession: launch.cli === "pi" ? launch.piSession : null,
+          piSelection: piSelection && { ...piSelection, applied: () => {
+            piSelection?.applied();
+            piSelection = undefined;
+          } },
           claudeEntrypoint: launch.cli === "claude" ? launch.claudeEntrypoint : undefined,
           tabId,
           runId,
@@ -1481,6 +1516,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           cwd,
           workspaceCwd: executionOptions.isolateProjectInstructions ? resolveWorkspaceCwd() : undefined,
           grokLoopResumeSessionId: input.grokLoopResumeSessionId,
+          autoCompactionEnabled: cli === "pi" ? getPiAutoCompactionEnabled?.() === true : shouldAutoCompactAfterRun,
           thinkingMode,
           interactiveMode,
           selectedModel,
@@ -1578,6 +1614,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
             observedZcodeFinalAnswer = value;
             captureObservedFinalAssistantMessage(value);
           },
+          get observedPiFinalAnswer() { return observedPiFinalAnswer; },
+          set observedPiFinalAnswer(value: boolean) {
+            observedPiFinalAnswer = value;
+            captureObservedFinalAssistantMessage(value);
+          },
           settleInteractiveAttempt,
           appendAssistantChunkForTab,
           appendTraceMessageForTab,
@@ -1624,6 +1665,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           loopPlusMain: loopPlusMainRuntime ? { recovery: recoveryTurn } : undefined,
           loopPlusReviewBinding: input.loopPlusReviewBinding,
           resolveCodexInteractiveSelection,
+          upsertInteractiveMapping,
           getConversationTabById,
           createMessageId,
           logInfo,

@@ -999,8 +999,9 @@ test("config manager coalesces native modal opens and navigates to the latest re
   harness.nativeOpenHook = () => new Promise<void>((resolve) => { releaseOpen = resolve; });
   const manager = new ConfigManagerPanel({ fsPath: repoRoot } as any);
   manager.registerCustomEditorProvider();
-  manager.show({ cli: "codex", configId: "profile-a" });
-  manager.show({ cli: "claude", configId: "profile-b" });
+  const restoredOpeners: string[] = [];
+  manager.show({ cli: "codex", configId: "profile-a" }, () => restoredOpeners.push("first"));
+  manager.show({ cli: "claude", configId: "profile-b" }, () => restoredOpeners.push("latest"));
   await delay(0);
   assert.equal(harness.commandCalls.length, 1);
   releaseOpen?.();
@@ -1008,6 +1009,10 @@ test("config manager coalesces native modal opens and navigates to the latest re
   harness.messageHandler?.({ type: "config:ready" });
   const navigations = harness.panel.webview.postedMessages.filter((message) => (message as AnyRecord).type === "config:navigate");
   assert.deepEqual(navigations, [{ type: "config:navigate", target: { cli: "claude", configId: "profile-b" } }]);
+  assert.deepEqual(restoredOpeners, []);
+  harness.disposeHandler?.();
+  harness.disposeHandler?.();
+  assert.deepEqual(restoredOpeners, ["latest"]);
 });
 
 test("config manager falls back to a VS Code window for unavailable, disabled, failed or unresolved modals", async () => {
@@ -1020,7 +1025,8 @@ test("config manager falls back to a VS Code window for unavailable, disabled, f
     if (failureMode === "unresolved") harness.skipNativeResolve = true;
     const manager = new ConfigManagerPanel({ fsPath: repoRoot } as any);
     manager.registerCustomEditorProvider();
-    manager.show({ cli: "codex", configId: "profile-a" });
+    let restored = 0;
+    manager.show({ cli: "codex", configId: "profile-a" }, () => { restored++; });
     await delay(0);
     assert.equal(harness.createCalls.length, 1, failureMode);
     assert.match(harness.panel.webview.html, /<body data-config-host="window">/);
@@ -1030,8 +1036,10 @@ test("config manager falls back to a VS Code window for unavailable, disabled, f
     harness.messageHandler?.({ type: "config:ready" });
     assert.ok(harness.panel.webview.postedMessages.some((message) => (message as AnyRecord).type === "config:navigate"));
     harness.panel.viewColumn = 2;
-    manager.show();
+    manager.show(undefined, () => { restored++; });
     assert.deepEqual(harness.commandCalls[harness.commandCalls.length - 1], ["reveal", 2, false]);
+    harness.disposeHandler?.();
+    assert.equal(restored, 0, failureMode);
   }
 });
 
@@ -1333,7 +1341,7 @@ test("Grok save applies disk config and awaits model refresh before acknowledgin
     assert.equal(responses.at(-1)?.success, false);
     assert.equal(snapshots.length, 2);
     assert.equal(await configService.readGrokConfigText(), updated);
-    assert.match(readProjectFile("src/extension.ts"), /onConfigChanged: \(\) => postPanelState\(\)/);
+    assert.match(readProjectFile("src/extension.ts"), /onConfigChanged: async \(\) => \{\s+await postPanelState\(\)/);
   } finally {
     releaseRefresh();
     if (previousHome === undefined) delete process.env.GROK_HOME;
@@ -1825,7 +1833,7 @@ test("panel ZIP picker preserves options and order, and both cancellation stages
         { label: "Claude", platform: "claude" }, { label: "Codex", platform: "codex" },
         { label: "OpenCode", platform: "opencode" }, { label: "Grok", platform: "grok" },
         { label: "DSH", platform: "dsh" }, { label: "Kimi Code", platform: "kimi-code" },
-        { label: "ZCode", platform: "zcode" },
+        { label: "ZCode", platform: "zcode" }, { label: "Pi", platform: "pi" },
       ]);
       assert.deepEqual(options, { canPickMany: true, title: "选择安装目标 CLI", placeHolder: "可多选 Skills 安装位置" });
       return selectedPlatforms;
@@ -1934,6 +1942,7 @@ test("config protocol declarations stay aligned with the production registry and
     "copy",
     "delete",
     "getCurrent",
+    "readPiAgentConfig",
     "apply",
     "backup",
     "getBackups",
@@ -2190,6 +2199,7 @@ test("configuration UI asset exposes platform switching, empty/error states, and
   assert.match(listPanel, /H\("opencode", O\)/);
   assert.match(listPanel, /H\("grok", grokConfigs\)/);
   assert.match(listPanel, /H\("dsh", dshConfigs\)/);
+  assert.match(listPanel, /H\("pi", piConfigs\)/);
   assert.ok(listPanel.indexOf('H("claude"') < listPanel.indexOf('H("codex"'));
   assert.ok(listPanel.indexOf('H("codex"') < listPanel.indexOf('H("opencode"'));
   assert.ok(listPanel.indexOf('H("opencode"') < listPanel.indexOf('H("grok"'));
@@ -2205,6 +2215,10 @@ test("configuration UI asset exposes platform switching, empty/error states, and
   assert.match(editorPanel, /className: "config-editor-shell config-editor-opencode"/);
   assert.match(editorPanel, /className: "config-editor-shell config-editor-codex"/);
   assert.match(editorPanel, /className: "config-editor-shell config-editor-dsh"/);
+  assert.match(editorPanel, /O\.platform === "pi"\s*\? be.jsx\(PiConfigEditor/);
+  assert.match(uiSource, /"Agent 目录（PI_CODING_AGENT_DIR）", profile.agentDir/);
+  assert.doesNotMatch(editorPanel, /"Session 目录"/);
+  assert.match(uiSource, /"设为默认模型"/);
   assert.match(editorPanel, /"data-testid": "dsh-model-id"/);
   assert.match(editorPanel, /DSH_UI_MODEL_ID/);
   assert.match(layout, /config-mobile-directory-button/);
@@ -2223,7 +2237,7 @@ test("configuration UI asset exposes platform switching, empty/error states, and
     7,
     "each config editor should render a fixed action area",
   );
-  assert.equal((editorPanel.match(/renderSkillsManagerButton\(\),/g) || []).length, 7);
+  assert.equal((editorPanel.match(/renderSkillsManagerButton\(\),/g) || []).length, 8);
   assert.equal((editorPanel.match(/be\.jsx\(SkillsManagerModal,/g) || []).length, 1);
   assert.match(editorPanel, /const renderConfigEditorCardTitle =/);
   assert.equal(
@@ -2240,7 +2254,7 @@ test("configuration UI asset exposes platform switching, empty/error states, and
   assert.match(editorPanel, /children: \[[\s\S]*?be\.jsx\("div", \{ children: W \}\)[\s\S]*?renderFixedEditorModeTabs\(H\)/);
   assert.match(editorPanel, /be\.jsx\(nh, \{[\s\S]*?className: "config-editor-fixed-mode-switch"/);
   assert.match(editorPanel, /activeKey: W\.find\(\(H\) => H\.active\)\?\.value \|\| W\[0\]\?\.value/);
-  assert.match(editorPanel, /items: W\.map\(\(H\) => \(\{ key: H\.value, label: H\.label \}\)\)/);
+  assert.match(editorPanel, /items: W\.map\(\(H\) => \(\{ key: H\.value, label: H\.label, disabled: H\.disabled \}\)\)/);
   assert.match(editorPanel, /onChange: \(H\) => \{[\s\S]*?const k = W\.find\(\(L\) => L\.value === H\);[\s\S]*?k\?\.onClick\?\.\(\);/);
   assert.match(editorPanel, /tabBarStyle: \{ margin: 0 \}/);
   assert.match(editorPanel, /alignSelf: "flex-start"/);
@@ -2411,7 +2425,7 @@ test("Codex, Claude, and OpenCode visual editor utilities expose stable observab
   assert.equal(Object.keys(openCodeSerialized.config.provider).length, 1);
 });
 
-test("skills copy and market install expose all seven CLI targets", async () => {
+test("skills copy and market install expose all eight CLI targets", async () => {
   const uiSource = readProjectFile("media/config/assets/config-app-ui.js");
   assert.equal(uiSource.split("const CLI_GLOBAL_SKILL_TARGETS =").length, 2);
   const { skillTargets } = loadHtmlBridge();
@@ -2423,6 +2437,7 @@ test("skills copy and market install expose all seven CLI targets", async () => 
     { id: "dsh", label: "DSH" },
     { id: "kimi-code", label: "KimiCode" },
     { id: "zcode", label: "ZCode" },
+    { id: "pi", label: "Pi" },
   ]);
   const { CLI_GLOBAL_SKILL_PLATFORMS } = require("../../config/cliGlobalSkills") as typeof import("../../config/cliGlobalSkills");
   assert.deepEqual(new Set(skillTargets.map(({ id }) => id)), new Set(CLI_GLOBAL_SKILL_PLATFORMS));
@@ -2503,7 +2518,7 @@ test("skills copy and market install expose all seven CLI targets", async () => 
   const copyLabels = descendants(copyModalNode)
     .filter((node) => node.type === "label")
     .map((node) => node.props.children[1].props.children);
-  assert.deepEqual(copyLabels, ["OpenCode", "Grok", "Codex", "DSH", "KimiCode", "ZCode"]);
+  assert.deepEqual(copyLabels, ["OpenCode", "Grok", "Codex", "DSH", "KimiCode", "ZCode", "Pi"]);
   const dshCopy = descendants(copyModalNode).find((node) => node.type === "label" && node.props.children[1].props.children === "DSH");
   assert.ok(dshCopy);
   dshCopy.props.children[0].props.onChange({ target: { checked: true } });
@@ -2535,7 +2550,7 @@ test("skills copy and market install expose all seven CLI targets", async () => 
   const marketLabels = descendants(selected)
     .filter((node) => node.type === "label" && node.props.className === "skills-copy-target")
     .map((node) => node.props.children[1].props.children);
-  assert.deepEqual(marketLabels, ["Claude", "OpenCode", "Grok", "Codex", "DSH", "KimiCode", "ZCode"]);
+  assert.deepEqual(marketLabels, ["Claude", "OpenCode", "Grok", "Codex", "DSH", "KimiCode", "ZCode", "Pi"]);
   const dshInstall = descendants(selected).find((node) => node.type === "label" && node.props.children[1].props.children === "DSH");
   assert.ok(dshInstall);
   dshInstall.props.children[0].props.onChange({ target: { checked: true } });

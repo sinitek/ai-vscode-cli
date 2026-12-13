@@ -3,6 +3,7 @@ import { isPlainObject } from "../shared/jsonObject";
 import { commitDshDocument } from "../cli/dshConfigModels";
 import { validateGrokDocument } from "./grokConfig";
 import { validateKimiCodeDocument } from "./kimiCodeConfig";
+import { parsePiConfigContent } from "./piConfig";
 import { appendJsoncObjectProperties, appendTomlTable, jsoncEdit, replaceTomlRootString } from "./modelimportedits";
 import {
   addModels,
@@ -363,6 +364,36 @@ function writeCodexDraft(payload: ApplyModelImportPayload): ModelImportDraft {
   return { ...cloneDraft(payload.draft), configContent: content };
 }
 
+function piProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): InternalProvider[] {
+  const profile = parsePiConfigContent(configText(draft, "pi"));
+  return Object.entries(record(profile.models?.providers) ?? {}).filter(([id]) => safeIdentifier(id)).map(([id, raw]) => {
+    const value = record(raw) ?? {};
+    const apiKey = stringValue(value.apiKey);
+    // Discovery shares the draft-only credential resolver. Pi resolves command
+    // credentials itself when running a model.
+    const credentials = /^[!]|\$\$|\$!/.test(apiKey) ? {} : resolveCredential(apiKey, undefined, env);
+    const item = provider(id, `Pi · ${id}`, value.baseUrl, value.api, "multi", value, credentials);
+    const models = Array.isArray(value.models) ? value.models : [];
+    item.existingModelIds = models.map((model) => stringValue(record(model)?.id)).filter((id) => visibleModelId(id, item));
+    if (!item.baseUrl) return disabled(item, "Pi 供应商未配置接口地址。");
+    if (!item.protocolKind) return disabled(item, "此 Pi 接口协议暂不支持解析模型。");
+    return item;
+  });
+}
+
+function writePiDraft(payload: ApplyModelImportPayload, item: InternalProvider): ModelImportDraft {
+  const profile = parsePiConfigContent(configText(payload.draft, "pi"));
+  const providers = record(profile.models?.providers) ?? {};
+  const current = record(providers[item.sourceId]) ?? {};
+  const models = Array.isArray(current.models) ? current.models : [];
+  const additions = payload.selectedModelIds.filter((id) => !item.existingModelIds.includes(id)).map((id) => ({ id }));
+  const content = JSON.stringify({
+    ...profile,
+    models: { ...profile.models, providers: { ...providers, [item.sourceId]: { ...current, models: [...models, ...additions] } } },
+  }, null, 2);
+  return { ...cloneDraft(payload.draft), content, configContent: content };
+}
+
 const MODEL_IMPORT_PLATFORM_TABLE = {
   claude: {
     providers: claudeProviders,
@@ -377,6 +408,7 @@ const MODEL_IMPORT_PLATFORM_TABLE = {
   dsh: { providers: dshProviders, writeDraft: writeDshDraft },
   "kimi-code": { providers: kimiProviders, writeDraft: writeKimiDraft },
   zcode: { providers: zcodeProviders, writeDraft: writeZcodeDraft },
+  pi: { providers: piProviders, writeDraft: writePiDraft },
 } as const satisfies Record<ModelImportPlatform, ModelImportPlatformStrategy>;
 
 export const MODEL_IMPORT_PLATFORM_STRATEGIES: Record<ModelImportPlatform, ModelImportPlatformStrategy> = MODEL_IMPORT_PLATFORM_TABLE;

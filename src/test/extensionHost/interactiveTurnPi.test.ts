@@ -1,0 +1,201 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { createPiInteractiveTurnStrategy } from "../../extensionHost/interactiveTurnPi";
+import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
+
+test("Pi turn sends streamed output, reports unknown usage, and routes queued appends through follow_up", async () => {
+  const events: Record<string, unknown>[] = [];
+  const debugEvents: string[] = [];
+  const appended: string[] = [];
+  const traces: Array<{ content: string; options?: Record<string, unknown> }> = [];
+  const assistantChunks: Array<{ content: string; kind?: string; options?: Record<string, unknown> }> = [];
+  const activity: Record<string, unknown>[] = [];
+  let eventListener: ((event: Record<string, unknown>) => void) | undefined;
+  let append: ((prompt: string, imagePaths: string[], onAccepted: () => void) => Promise<void>) | undefined;
+  let accepted = false;
+  let pendingMessageCount = 1;
+  const runnerOptions: Record<string, unknown>[] = [];
+  let resolvePrompt!: () => void;
+  let active = true;
+  let sessionId = "local-session";
+  let statsRequests = 0;
+  const launch = [] as string[];
+  const selectedModel = { provider: "gateway", id: "team/model" };
+  let appliedModel: typeof selectedModel | undefined;
+  let thinkingLevel = "medium";
+  const runner = {
+    status: { kind: "ready" },
+    start: async () => ({ sessionId: "native-session", sessionFile: "/profile/sessions/native.jsonl", thinkingLevel: "medium" }),
+    getState: async () => ({ sessionId, model: appliedModel, thinkingLevel, isStreaming: true, isCompacting: false,
+      steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 1, pendingMessageCount }),
+    getAvailableModels: async () => [selectedModel],
+    getAvailableThinkingLevels: async () => ["off", "minimal", "low", "medium"],
+    setModel: async (value: typeof selectedModel) => { appliedModel = value; launch.push("set model"); },
+    setThinkingLevel: async (level: string) => { thinkingLevel = level; launch.push(level); },
+    setAutoCompaction: async (enabled: boolean) => { assert.equal(enabled, true); },
+    getSessionStats: async () => ({ contextUsage: null }),
+    getContextUsage: async () => { statsRequests += 1; return null; },
+    onEvent: (listener: (event: Record<string, unknown>) => void) => { eventListener = listener; return () => { eventListener = undefined; }; },
+    prompt: async () => new Promise<void>((resolve) => { resolvePrompt = resolve; launch.push("prompt"); }),
+    followUp: async (prompt: string) => { appended.push(`follow_up:${prompt}`); return "queued"; },
+    steer: async (prompt: string) => { appended.push(`steer:${prompt}`); return "handled"; },
+    abort: async () => undefined,
+  };
+  const manager = {
+    getOrCreatePiRunner: (options: Record<string, unknown>) => { runnerOptions.push(options); return runner; },
+    hasPiRunner: (_id: string | null, candidate: unknown) => candidate === runner,
+    detachRunner: () => undefined,
+    setRunner: (_cli: string, id: string) => { sessionId = id; },
+  };
+  const runEntry = { runId: "run-1", sessionId, configId: "profile-1" };
+  const port = {
+    cli: "pi", tabId: "tab-1", runId: "run-1", attemptPrompt: "hello", commandForRunner: "pi", command: "pi", args: [],
+    grokAgentArgs: [], dshModelWire: null, dshLaunch: null, kimiModelWire: null, kimiLaunch: null, zcodeModelWire: null,
+    zcodeLaunch: null, piProfile: { agentDir: "/profile/agent", sessionDir: "/profile/sessions" },
+    piSelection: { model: "gateway/team/model", thinking: "minimal", applied: () => launch.push("applied") },
+    piEnvOverrides: { PI_CODING_AGENT_DIR: "/profile/agent" }, cwd: "/workspace",
+    thinkingMode: "medium", interactiveMode: "coding", selectedModel: null, activeConfigId: "profile-1",
+    configFingerprint: "fingerprint-1", claudeEntrypoint: undefined, isolateProjectInstructions: false,
+    originalSessionId: null, get uiSessionId() { return sessionId; }, stopFn: () => undefined,
+    interactiveRunnerManager: manager, interactiveRunsByTabId: new Map([["tab-1", runEntry]]), autoCompactionEnabled: true,
+    attemptHadNormalReply: false, claudeSawAssistantText: false, claudeToolAfterAssistantText: false, claudeResultFailed: false,
+    claudeSawSuccessfulResult: false, claudeSawEndTurn: false, observedCodexFinalAnswer: false, observedCodexPrimaryTurnCompleted: false,
+    observedClaudeFinalAnswer: false, observedGrokFinalAnswer: false, observedDshFinalAnswer: false, observedKimiFinalAnswer: false,
+    observedZcodeFinalAnswer: false, observedPiFinalAnswer: false,
+    settleInteractiveAttempt: async () => "return", appendAssistantChunkForTab: (text: string, kind?: string, options?: Record<string, unknown>) => {
+      appended.push(`assistant:${text}`);
+      assistantChunks.push({ content: text, kind, options });
+    },
+    appendTraceMessageForTab: (content: string, _kind?: string, options?: Record<string, unknown>) => traces.push({ content, options }),
+    appendDebugStdout: () => undefined, appendTraceLog: () => undefined,
+    appendDebugEvent: (event: string) => debugEvents.push(event), appendSystemMessageForTab: () => undefined,
+    sendPanelMessage: (message: Record<string, unknown>) => { events.push(message); }, updateSessionForNewRun: (id: string) => { sessionId = id; runEntry.sessionId = id; },
+    syncInteractiveRunEntry: () => undefined, isCurrentRunActive: () => active, setStopCurrentTurn: () => undefined,
+    setPromptAppender: (next?: typeof append) => { append = next; }, setPromptAppenderReady: (ready: boolean) => { events.push({ type: "appendReady", ready }); },
+    updateProcessTitle: () => undefined, updateSubagentProgress: () => undefined, handleStructuredHumanInteractionRequest: async () => null,
+    canHandleStructuredHumanInteractionRequest: () => false, resolveInteractiveMappedId: () => "/other-profile/native.jsonl", upsertInteractiveMapping: () => undefined,
+    resolveCodexInteractiveSelection: () => null, getConversationTabById: () => ({ cli: "pi", sessionId }), createMessageId: () => "message",
+    logInfo: () => undefined, t: (key: string) => key,
+  } as unknown as InteractiveTurnAttemptPort;
+  const strategy = createPiInteractiveTurnStrategy();
+  const pending = strategy.runAttempt(port);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(append);
+  assert.deepEqual(launch, ["set model", "minimal", "applied", "prompt"]);
+  assert.equal(events.find((event) => event.type === "piSessionOptions")?.currentThinking, "minimal");
+  assert.equal(runnerOptions[0].sessionPath, null);
+  assert.equal((runnerOptions[0].env as NodeJS.ProcessEnv).PI_CODING_AGENT_DIR, "/profile/agent");
+  eventListener?.({ type: "agent_start" });
+  assert.ok(events.findIndex((event) => event.type === "piSessionOptions") < events.findIndex((event) => event.type === "appendReady" && event.ready === true));
+  await append!("extra", [], () => { accepted = true; });
+  assert.equal(accepted, true);
+  pendingMessageCount = 0;
+  await append!("live steer", [], () => { accepted = true; });
+  assert.equal(accepted, true);
+  assert.deepEqual(appended, ["follow_up:extra", "steer:live steer"]);
+  assert.equal(statsRequests, 1);
+  eventListener?.({ type: "message_start", message: { role: "assistant" } });
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "" } });
+  assert.equal(assistantChunks.length, 0);
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 1, delta: "Reasoning det" } });
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 1, content: "Reasoning detail" } });
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "toolcall_delta", delta: "partial arguments" } });
+  eventListener?.({ type: "message_update", assistantMessageEvent: { type: "toolcall_end",
+    toolCall: { id: "call-1", name: "bash", arguments: { command: "echo token=private-value" } } } });
+  eventListener?.({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash",
+    args: { command: "echo token=private-value" } });
+  eventListener?.({ type: "tool_execution_update", toolCallId: "call-1", partialResult: { content: ["partial result"] } });
+  eventListener?.({ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash",
+    result: { content: ["final result"] }, isError: false, durationMs: 34 });
+  eventListener?.({ type: "message_start", message: { role: "assistant" } });
+  eventListener?.({ type: "message_update", usage: { totalTokens: 2 },
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello back" } });
+  eventListener?.({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, errorMessage: "private URL" });
+  eventListener?.({ type: "auto_retry_end", attempt: 1, success: true });
+  eventListener?.({ type: "compaction_end", reason: "manual", aborted: false,
+    result: { tokensBefore: 1000, estimatedTokensAfter: 200, summary: "duplicated context" } });
+  eventListener?.({ type: "message_end", message: { role: "assistant", stopReason: "stop",
+    content: [{ type: "thinking", thinking: "Reasoning detail" }, { type: "text", text: "hello back" }] } });
+  eventListener?.({ type: "agent_end" });
+  eventListener?.({ type: "agent_settled" });
+  resolvePrompt();
+  await pending;
+  assert.ok(events.some((event) => event.type === "contextTokenUsage" && event.tokensInContextWindow === null));
+  assert.deepEqual(appended, ["follow_up:extra", "steer:live steer", "assistant:Reasoning det", "assistant:Reasoning detail", "assistant:hello back"]);
+  assert.equal(port.observedPiFinalAnswer, true);
+  assert.deepEqual(assistantChunks.at(-1), {
+    content: "hello back", kind: undefined, options: undefined,
+  });
+  assert.deepEqual(assistantChunks.slice(0, 2).map(({ content, kind, options }) => ({ content, kind, options })), [
+    { content: "Reasoning det", kind: "thinking", options: { reasoningItemId: "pi:1:1" } },
+    { content: "Reasoning detail", kind: "thinking", options: { reasoningItemId: "pi:1:1", assistantItemSnapshot: true } },
+  ]);
+  assert.deepEqual(traces, [
+    { content: "exec echo token=[redacted]", options: { id: "pi-tool:call-1", merge: false } },
+    { content: "exec echo token=[redacted]\nstatus: completed\nduration: 34 ms",
+      options: { id: "pi-tool:call-1", merge: false } },
+  ]);
+  const replay = events.filter((event) => event.type === "rawStreamDelta").map((event) => String(event.content).trim());
+  assert.deepEqual(replay, debugEvents);
+  assert.deepEqual(replay.map((line) => JSON.parse(line).type), [
+    "agent_start", "tool_execution_start", "tool_execution_end", "auto_retry_start", "auto_retry_end",
+    "compaction_end", "message_end", "agent_settled",
+  ]);
+  assert.deepEqual(JSON.parse(replay[1]).args, { command: "echo token=[redacted]" });
+  assert.deepEqual(JSON.parse(replay[2]).result, { content: ["final result"] });
+  assert.equal(JSON.parse(replay[5]).estimatedTokensAfter, 200);
+  assert.deepEqual(JSON.parse(replay[6]).message.content, [{ type: "text", text: "hello back" }]);
+  assert.ok(!replay.join("\n").includes("private URL"));
+  assert.ok(!replay.join("\n").includes("private-value"));
+  active = false;
+});
+
+test("Pi turn hides fabricated model and thinking options when no model is authenticated", async () => {
+  let eventListener: ((event: Record<string, unknown>) => void) | undefined;
+  const messages: Record<string, unknown>[] = [];
+  let finish!: () => void;
+  let sessionId = "native";
+  const runner = {
+    status: { kind: "ready" },
+    start: async () => ({ sessionId, thinkingLevel: "off" }),
+    getState: async () => ({ sessionId, thinkingLevel: "off", isStreaming: true, isCompacting: false,
+      steeringMode: "all", followUpMode: "all", autoCompactionEnabled: false, messageCount: 0, pendingMessageCount: 0 }),
+    getAvailableModels: async () => [], getAvailableThinkingLevels: async () => { throw new Error("no model should produce no thinking query"); },
+    setAutoCompaction: async () => undefined, getSessionStats: async () => ({ contextUsage: null }), getContextUsage: async () => null,
+    onEvent: (listener: (event: Record<string, unknown>) => void) => { eventListener = listener; return () => undefined; },
+    prompt: async () => new Promise<void>((resolve) => { finish = resolve; }), abort: async () => undefined,
+  };
+  const manager = { getOrCreatePiRunner: () => runner, hasPiRunner: () => true, detachRunner: () => undefined, setRunner: () => undefined };
+  const entry = { runId: "r", sessionId, configId: null };
+  const port = {
+    cli: "pi", tabId: "t", runId: "r", attemptPrompt: "hello", command: "pi", commandForRunner: "pi", args: [], grokAgentArgs: [],
+    dshModelWire: null, dshLaunch: null, kimiModelWire: null, kimiLaunch: null, zcodeModelWire: null, zcodeLaunch: null,
+    piProfile: { agentDir: "/agent", sessionDir: "/sessions" }, cwd: "/", thinkingMode: "off", interactiveMode: "coding",
+    selectedModel: null, activeConfigId: null, originalSessionId: null, get uiSessionId() { return sessionId; }, stopFn: () => undefined,
+    interactiveRunnerManager: manager, interactiveRunsByTabId: new Map([["t", entry]]), autoCompactionEnabled: false,
+    attemptHadNormalReply: false, claudeSawAssistantText: false, claudeToolAfterAssistantText: false, claudeResultFailed: false,
+    claudeSawSuccessfulResult: false, claudeSawEndTurn: false, observedCodexFinalAnswer: false, observedCodexPrimaryTurnCompleted: false,
+    observedClaudeFinalAnswer: false, observedGrokFinalAnswer: false, observedDshFinalAnswer: false, observedKimiFinalAnswer: false,
+    observedZcodeFinalAnswer: false, observedPiFinalAnswer: false, settleInteractiveAttempt: async () => "return",
+    appendAssistantChunkForTab: () => undefined, appendTraceMessageForTab: () => undefined, appendDebugStdout: () => undefined,
+    appendTraceLog: () => undefined, appendDebugEvent: () => undefined, appendSystemMessageForTab: () => undefined,
+    sendPanelMessage: (message: Record<string, unknown>) => messages.push(message), updateSessionForNewRun: () => undefined,
+    syncInteractiveRunEntry: () => undefined, isCurrentRunActive: () => true, setStopCurrentTurn: () => undefined,
+    setPromptAppender: () => undefined, setPromptAppenderReady: () => undefined, updateProcessTitle: () => undefined,
+    updateSubagentProgress: () => undefined, handleStructuredHumanInteractionRequest: async () => null,
+    canHandleStructuredHumanInteractionRequest: () => false, resolveInteractiveMappedId: () => null, upsertInteractiveMapping: () => undefined,
+    resolveCodexInteractiveSelection: () => null, getConversationTabById: () => ({ cli: "pi", sessionId }), createMessageId: () => "m",
+    logInfo: () => undefined, t: (key: string) => key,
+  } as unknown as InteractiveTurnAttemptPort;
+  const pending = createPiInteractiveTurnStrategy().runAttempt(port);
+  await new Promise((resolve) => setImmediate(resolve));
+  const options = messages.find((message) => message.type === "piSessionOptions");
+  assert.deepEqual(options?.models, []);
+  assert.deepEqual(options?.thinkingLevels, []);
+  eventListener?.({ type: "agent_start" });
+  eventListener?.({ type: "agent_end" });
+  eventListener?.({ type: "agent_settled" });
+  finish();
+  await pending;
+});

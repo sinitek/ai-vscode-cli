@@ -26,6 +26,7 @@ test("launch registry is exhaustive for interactive CLIs and excludes OpenCode",
   const resolved: string[] = [];
   const strategies = createInteractiveLaunchStrategies({
     getEffectiveCliArgs: (cli) => [`configured-${cli}`],
+    getPiProfileForRun: async () => ({ agentDir: "/profile/agent", sessionDir: "/profile/sessions", model: "provider/model", thinking: "high" }),
     resolveGrokModelForRun: async (model) => { resolved.push(`grok:${model}`); return "grok-wire"; },
     resolveDshModelWireForRun: async (model) => { resolved.push(`dsh:${model}`); return "dsh-wire"; },
     prepareDshInteractiveLaunch: async () => ({ agentArgs: ["--dsh"], env: { DSH: "1" }, isolatedHome: "/tmp/dsh" }),
@@ -34,7 +35,7 @@ test("launch registry is exhaustive for interactive CLIs and excludes OpenCode",
     resolveZcodeModelWireForRun: async (model) => { resolved.push(`zcode:${model}`); return "zcode-wire"; },
     prepareZcodeInteractiveLaunch: async () => ({ agentArgs: ["--zcode"], env: { ZCODE: "1" }, modeId: "yolo", modelRef: "zcode-wire", thinkingValue: null }),
   });
-  assert.deepEqual(Object.keys(strategies).sort(), ["claude", "codex", "dsh", "grok", "kimi-code", "zcode"]);
+  assert.deepEqual(Object.keys(strategies).sort(), ["claude", "codex", "dsh", "grok", "kimi-code", "pi", "zcode"]);
   assert.equal(isInteractiveLaunchCli("opencode", strategies), false);
   assert.deepEqual(await strategies.codex.prepare(input), {
     cli: "codex", command: "codex", commandForRunner: "codex", args: ["--model", "selected-model", "--skip-git-repo-check", "--image", "/tmp/prompt.png"],
@@ -60,7 +61,30 @@ test("launch registry is exhaustive for interactive CLIs and excludes OpenCode",
   const zcode = await strategies.zcode.prepare(input);
   assert.deepEqual(zcode.args, ["--zcode"]);
   assert.equal(zcode.zcodeModelWire, "zcode-wire");
+  const pi = await strategies.pi.prepare({ ...input, activeConfigId: "profile-1" });
+  assert.equal(pi.cli, "pi");
+  assert.deepEqual(pi.args, ["--session-dir", "/profile/sessions", "--model", "selected-model", "--thinking", "high"]);
+  assert.deepEqual(pi.piEnvOverrides, { PI_CODING_AGENT_DIR: "/profile/agent" });
   assert.deepEqual(resolved, ["grok:requested-model", "dsh:requested-model", "kimi:requested-model", "zcode:requested-model"]);
+});
+
+test("Pi launch scopes native session arguments to host workspace and Loop task identity", async () => {
+  const strategies = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    getPiProfileForRun: async () => ({ agentDir: "/pi-agent", sessionDir: "/unused-profile-path" }),
+  });
+  const chat = { cwd: "/project", workspace: "/project", profileId: "profile-a", conversationId: "chat-a" };
+  const first = await strategies.pi.prepare({ ...input, selectedModel: null, piSessionScope: chat });
+  assert.ok(first.piSession?.sessionDir.includes(".pi"));
+  assert.deepEqual(first.args, ["--session-dir", first.piSession!.sessionDir]);
+  const loop = { ...chat, cwd: "/loop-run-a", task: ["loop", "subtask", "a", "attempt"] };
+  const second = await strategies.pi.prepare({ ...input, explicitThinking: true, piSessionScope: loop });
+  const resumed = await strategies.pi.prepare({ ...input, piSessionScope: { ...loop, cwd: "/loop-run-b" } });
+  assert.notEqual(first.piSession?.sessionDir, second.piSession?.sessionDir);
+  assert.equal(second.piSession?.sessionDir, resumed.piSession?.sessionDir);
+  assert.deepEqual(second.args.slice(-2), ["--thinking", "off"]);
+  const ultra = await strategies.pi.prepare({ ...input, explicitThinking: true, thinkingMode: "ultra", piSessionScope: loop });
+  assert.deepEqual(ultra.args.slice(-2), ["--thinking", "max"]);
 });
 
 test("Claude bundled entrypoint is selected only for Windows cmd and bat commands", () => {

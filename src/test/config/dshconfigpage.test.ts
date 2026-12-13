@@ -924,7 +924,7 @@ globalThis.__api = { saveConfigItem, applyConfigItem, CONFIG_MANAGER_PLATFORMS }
   const api = sandbox.__api;
   assert.deepEqual(
     JSON.parse(JSON.stringify(api.CONFIG_MANAGER_PLATFORMS)),
-    ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"],
+    ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"],
   );
   const secretConfig = {
     platform: "dsh",

@@ -181,6 +181,7 @@ test("restores Loop+, posts the setting, and keeps role selectors in sync", () =
       "cliSupportsLoopRoleModelSelection",
       "isLoopRoleModelMode",
       "isOpenCodeRoleModelMode",
+      "syncPiModelControls",
       "syncModelSelectorByInteractiveMode",
     ].map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, name)),
   ].join("\n");
@@ -335,6 +336,7 @@ test("switches classic and Loop+ main tabs from loopSchedulingMode without cross
         "cliSupportsLoopRoleModelSelection",
         "isLoopRoleModelMode",
         "isOpenCodeRoleModelMode",
+        "syncPiModelControls",
         "syncModelSelectorByInteractiveMode",
       ].map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, name)),
       "function getLoopMetaForTabSummary(tab) {",
@@ -440,6 +442,7 @@ test("restores each main tab mode from its summary after a fresh page load", () 
           "cliSupportsLoopRoleModelSelection",
           "isLoopRoleModelMode",
           "isOpenCodeRoleModelMode",
+          "syncPiModelControls",
           "syncModelSelectorByInteractiveMode",
         ].map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, name)),
         "function getLoopMetaForTabSummary(tab) {",

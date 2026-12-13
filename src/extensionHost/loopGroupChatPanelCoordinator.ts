@@ -284,8 +284,6 @@ export function buildLoopGroupChatPanelState(
     parallelReviewPhase: deps.getParallelReviewPhase?.(task.id),
     parallelReviewEnabled,
     parallelReviewSupported: supportsParallelReview === true,
-    parallelReviewUnsupported: !retiredIdentity
-      && deps.supportsParallelReview !== undefined && supportsParallelReview === false,
     mainModelRunning: mainModelBusy,
     readOnlyTranscript: source === "snapshot" || hasRetiredDepartmentIdentity(task),
     taskStatusLabel: taskStatusLabel(displayTask.status),

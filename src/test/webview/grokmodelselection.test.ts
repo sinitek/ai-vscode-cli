@@ -418,6 +418,7 @@ test("Grok uses role model rows in Loop and Loop+, and the single select in codi
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "cliSupportsLoopRoleModelSelection"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "isLoopRoleModelMode"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "isOpenCodeRoleModelMode"),
+    extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "syncPiModelControls"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "syncModelSelectorByInteractiveMode"),
     "return { syncModelSelectorByInteractiveMode, cliSupportsManagedModelSelection, cliSupportsModelSelection, isLoopRoleModelMode, hideCount: () => hidden };",
   ].join("\n");

@@ -557,7 +557,9 @@ test("原线程主决策在提交登记后才安装追加端口，准备阶段�
   context.mock.method(CodexInteractiveRunner.prototype, "steer", async (prompt: string, _images: string[], onAccepted?: () => void) => {
     sent.push(prompt); onAccepted?.();
   });
+  let activeConfigId = "original-profile";
   const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getActiveConfigIdForCli: () => activeConfigId,
     resolveInteractiveMappedId: () => "original-thread", readRuntimeConfigFingerprint: async () => "original-fingerprint",
   } });
   const running = h.host.runPromptInteractive(createPromptInput({ taskRole: "main", loopTaskId: "original-task" }), createTarget(), {
@@ -572,6 +574,10 @@ test("原线程主决策在提交登记后才安装追加端口，准备阶段�
   assert.equal(run.appendPromptReady, true);
   await run.appendPrompt!(createPromptInput({ modelPrompt: "原线程同轮补充" }), "owner-original");
   assert.deepEqual(sent, ["原线程同轮补充"]);
+  activeConfigId = "another-profile";
+  await assert.rejects(run.appendPrompt!(createPromptInput({ modelPrompt: "错误归属" }), "wrong-owner"), /归属已变化/u);
+  assert.deepEqual(sent, ["原线程同轮补充"]);
+  activeConfigId = "original-profile";
   assert.equal(run.messageTarget.some(m => m.id === "owner-original"), false);
   finish.resolve(); await running;
   assert.equal(run.appendPromptReady, false); assert.equal(run.appendPrompt, undefined);

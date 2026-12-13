@@ -619,6 +619,7 @@ test("strategy registry exposes one entry per supported CLI with matching metada
     ["dsh", "dsh"],
     ["kimi-code", "kimi-code"],
     ["zcode", "zcode"],
+    ["pi", "pi"],
   ];
   assert.deepEqual(Object.keys(runnerLifecycleStrategies), expected.map(([key]) => key));
   for (const [key, cli] of expected) {

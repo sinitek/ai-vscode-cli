@@ -2,6 +2,7 @@ import type { CliName, ThinkingMode } from "../cli/types";
 import type { LoopTaskRole } from "../promptRunState";
 import type { PromptRunInput, ResolvedOpenCodeRoleModels } from "../promptRunTypes";
 import * as configService from "../config/configService";
+import { isPiThinkingLevel, toPiNativeThinkingLevel } from "../config/piConfig";
 import { normalizeCliModelName } from "../modelSelectionStore";
 import { parseCliName } from "../subtaskCliRoute";
 
@@ -56,6 +57,11 @@ export function createPromptRunModelsHost(deps: PromptRunModelsHostDeps) {
     const explicitThinkingMode = role === "subtask"
       ? input.loopSubtaskThinkingMode
       : input.loopMainThinkingMode;
+    if (cli === "pi") {
+      const requested = explicitThinkingMode ?? deps.getSelectedLoopThinkingMode(cli, role, roleModel, options.configId);
+      const mode = requested && toPiNativeThinkingLevel(requested);
+      return isPiThinkingLevel(mode) && mode !== "minimal" ? mode : undefined;
+    }
     const usesLoopRoleThinking = cli === "codex" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode" || cli === "opencode"
       || (cli === "claude" && role === "subtask");
     const roleThinkingMode = usesLoopRoleThinking && deps.isThinkingMode(explicitThinkingMode)

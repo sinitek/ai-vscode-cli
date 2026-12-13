@@ -2,6 +2,8 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { t } from "../i18n";
+import { resolvePiAgentDirectory } from "./piConfig";
+import { resolvePiUserLocation } from "./piAgentConfig";
 import {
   formatHomeDisplayPath,
   resolveClaudeHomeDir,
@@ -18,7 +20,7 @@ import {
   skillDescriptionStrategies,
 } from "./skillDiscovery";
 
-export const CLI_GLOBAL_SKILL_PLATFORMS = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode"] as const;
+export const CLI_GLOBAL_SKILL_PLATFORMS = ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"] as const;
 
 export type CliGlobalSkillPlatform = (typeof CLI_GLOBAL_SKILL_PLATFORMS)[number];
 
@@ -96,7 +98,7 @@ function assertSkillName(name: unknown): string {
   return name;
 }
 
-export function resolveCliGlobalSkillsDirectory(platform: CliGlobalSkillPlatform): string {
+export function resolveCliGlobalSkillsDirectory(platform: CliGlobalSkillPlatform, piAgentDir?: string): string {
   switch (platform) {
     case "claude":
       return path.join(resolveClaudeHomeDir(), "skills");
@@ -113,12 +115,19 @@ export function resolveCliGlobalSkillsDirectory(platform: CliGlobalSkillPlatform
       return path.join(resolveZcodeHomeDir(), "skills");
     case "codex":
       return path.join(resolveCodexHomeDir(), "skills");
+    case "pi":
+      return path.join(resolvePiAgentDirectory(piAgentDir), "skills");
     default: {
       const unexpected: never = platform;
       void unexpected;
       throw new Error(t("skill.global.invalidPlatform"));
     }
   }
+}
+
+async function resolveManagedSkillsDirectory(platform: CliGlobalSkillPlatform, piAgentDir?: string): Promise<string> {
+  const directory = path.resolve(resolveCliGlobalSkillsDirectory(platform, piAgentDir));
+  return platform === "pi" ? resolvePiUserLocation(directory) : directory;
 }
 
 function toDisplayDirectory(directory: string): string {
@@ -190,8 +199,8 @@ async function requireListedSkill(directory: string, name: string): Promise<stri
   return skillPath;
 }
 
-export async function getCliSkillsList(platform: unknown): Promise<CliGlobalSkillsSnapshot> {
-  const directory = path.resolve(resolveCliGlobalSkillsDirectory(assertPlatform(platform)));
+export async function getCliSkillsList(platform: unknown, piAgentDir?: string): Promise<CliGlobalSkillsSnapshot> {
+  const directory = await resolveManagedSkillsDirectory(assertPlatform(platform), piAgentDir);
   return {
     directory,
     displayDirectory: toDisplayDirectory(directory),
@@ -199,15 +208,15 @@ export async function getCliSkillsList(platform: unknown): Promise<CliGlobalSkil
   };
 }
 
-export async function openCliSkillsDirectory(platform: unknown): Promise<string> {
-  const directory = path.resolve(resolveCliGlobalSkillsDirectory(assertPlatform(platform)));
+export async function openCliSkillsDirectory(platform: unknown, piAgentDir?: string): Promise<string> {
+  const directory = await resolveManagedSkillsDirectory(assertPlatform(platform), piAgentDir);
   await fs.mkdir(directory, { recursive: true });
   return directory;
 }
 
-export async function deleteCliSkill(platform: unknown, name: unknown): Promise<CliGlobalSkillsSnapshot> {
+export async function deleteCliSkill(platform: unknown, name: unknown, piAgentDir?: string): Promise<CliGlobalSkillsSnapshot> {
   const sourcePlatform = assertPlatform(platform);
-  const directory = path.resolve(resolveCliGlobalSkillsDirectory(sourcePlatform));
+  const directory = await resolveManagedSkillsDirectory(sourcePlatform, piAgentDir);
   const skillName = assertSkillName(name);
   const skillPath = await requireListedSkill(directory, skillName);
   try {
@@ -223,23 +232,24 @@ export async function deleteCliSkill(platform: unknown, name: unknown): Promise<
     }
     throw new Error(t("skill.global.deleteFailed", { error: errorMessage(error) }));
   }
-  return getCliSkillsList(sourcePlatform);
+  return getCliSkillsList(sourcePlatform, piAgentDir);
 }
 
 export async function copyCliSkill(
   platform: unknown,
   name: unknown,
   targetPlatform: unknown,
+  piAgentDir?: string,
 ): Promise<CliGlobalSkillsSnapshot> {
   const sourcePlatform = assertPlatform(platform);
   const destinationPlatform = assertPlatform(targetPlatform);
   if (sourcePlatform === destinationPlatform) {
     throw new Error(t("skill.global.samePlatform"));
   }
-  const sourceDirectory = path.resolve(resolveCliGlobalSkillsDirectory(sourcePlatform));
+  const sourceDirectory = await resolveManagedSkillsDirectory(sourcePlatform, piAgentDir);
   const skillName = assertSkillName(name);
   const sourcePath = await requireListedSkill(sourceDirectory, skillName);
-  const targetDirectory = path.resolve(resolveCliGlobalSkillsDirectory(destinationPlatform));
+  const targetDirectory = await resolveManagedSkillsDirectory(destinationPlatform, piAgentDir);
   const targetPath = path.resolve(targetDirectory, skillName);
   assertInsideDirectory(targetDirectory, targetPath);
   try {
@@ -256,7 +266,7 @@ export async function copyCliSkill(
   } catch (error) {
     throw new Error(t("skill.global.copyFailed", { error: errorMessage(error) }));
   }
-  return getCliSkillsList(sourcePlatform);
+  return getCliSkillsList(sourcePlatform, piAgentDir);
 }
 
 async function assertNoSymlinks(directory: string): Promise<void> {
@@ -316,6 +326,7 @@ export async function installCliSkillDirectory(
   platform: unknown,
   name: unknown,
   sourceDirectory: unknown,
+  piAgentDir?: string,
 ): Promise<"installed"> {
   const destinationPlatform = assertPlatform(platform);
   const skillName = assertSkillName(name);
@@ -343,7 +354,7 @@ export async function installCliSkillDirectory(
     throw new Error(t("skill.global.notFound", { name: skillName }));
   }
   await assertNoSymlinks(sourcePath);
-  const targetDirectory = path.resolve(resolveCliGlobalSkillsDirectory(destinationPlatform));
+  const targetDirectory = await resolveManagedSkillsDirectory(destinationPlatform, piAgentDir);
   await fs.mkdir(targetDirectory, { recursive: true });
   const targetPath = path.resolve(targetDirectory, skillName);
   assertInsideDirectory(targetDirectory, targetPath);

@@ -83,6 +83,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
             return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
           }
           if (normalized === "off") {
+            if (targetCli === "pi") return "";
             return targetCli === "grok" || targetCli === "claude" ? "off" : "low";
           }
           return ["low", "medium", "high", "xhigh", "max", "ultra"].includes(normalized)
@@ -105,7 +106,12 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           : [];
       }
 
+      function getPiLoopThinkingOptions(model) {
+        return state.piLoopThinkingOptionsByModel?.[model] || [];
+      }
+
       function getLoopRoleThinkingOptionsForCli(cli, role) {
+        if (cli === "pi") return getPiLoopThinkingOptions(getSelectedLoopRoleModelForCli(cli, role));
         if (cli === "dsh") {
           const model = typeof getSelectedLoopRoleModelForCli === "function"
             ? getSelectedLoopRoleModelForCli(cli, role)
@@ -329,7 +335,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
 
         CLI_NAMES.forEach((cli) => {
           // Grok / Kimi Code 的模型名直接来自 config 文件别名，大小写有意义。
-          const keepModelCase = cli === "grok" || cli === "kimi-code" || cli === "zcode";
+          const keepModelCase = cli === "grok" || cli === "kimi-code" || cli === "zcode" || cli === "pi";
           const incomingModels = normalizeModelNameList(modelState.optionsByCli && modelState.optionsByCli[cli], keepModelCase);
           const incomingManagedModels = normalizeModelNameList(modelState.managedByCli && modelState.managedByCli[cli]);
           const previousModels = normalizeModelNameList(state.modelsByCli && state.modelsByCli[cli], keepModelCase);
@@ -374,6 +380,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         state.loopModelsByCli = nextLoopModelsByCli;
         state.selectedLoopModelsByCli = nextSelectedLoopModelsByCli;
         state.selectedLoopThinkingByCli = nextSelectedLoopThinkingByCli;
+        state.piLoopThinkingOptionsByModel = modelState.piLoopThinkingOptionsByModel || {};
         state.dshReasoningOptions = panelCurrentCli === "dsh" && Array.isArray(modelState.dshReasoningOptions)
           ? modelState.dshReasoningOptions.filter((option) => typeof option === "string" && option.trim())
           : panelCurrentCli === "dsh" ? [] : state.dshReasoningOptions;
@@ -692,6 +699,19 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           elements.rulesLoadCli.value = panelState.currentCli;
         }
         updateRulesScope(state.ruleScope);
+        const piBinding = getPiSessionBinding();
+        if (!piBinding) state.piSessionOptionsRequestedBinding = null;
+        if (!matchesPiSessionBinding(piBinding, state.piSessionOptions)) state.piSessionOptions = null;
+        const confirmedPiTab = piBinding
+          && panelState.currentCli === "pi"
+          && panelState.conversationTabs?.activeTabId === piBinding.tabId
+          && Array.isArray(panelState.conversationTabs.tabs)
+          && panelState.conversationTabs.tabs.some((tab) => tab.id === piBinding.tabId
+            && tab.cli === "pi" && (tab.sessionId || null) === piBinding.sessionId);
+        if (confirmedPiTab && !matchesPiSessionBinding(piBinding, state.piSessionOptionsRequestedBinding)) {
+          state.piSessionOptionsRequestedBinding = piBinding;
+          vscode.postMessage({ type: "getPiSessionOptions", ...piBinding });
+        }
         syncThinkingOptions();
         if (elements.modelSelect) {
           updateModelSelectOptions();
@@ -836,14 +856,16 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
       }
 
       function getSelectedLoopRoleThinkingModeForCli(cli, role) {
-        return state.selectedLoopThinkingByCli
+        const stored = state.selectedLoopThinkingByCli
           && state.selectedLoopThinkingByCli[cli]
           ? normalizeThinkingModeSelection(state.selectedLoopThinkingByCli[cli][role])
           : "";
+        return cli === "pi" && !getLoopRoleThinkingOptionsForCli(cli, role).includes(stored) ? "" : stored;
       }
 
       function getVisibleLoopRoleThinkingModeForCli(cli, role) {
         const selected = getSelectedLoopRoleThinkingModeForCli(cli, role);
+        if (cli === "pi") return selected;
         if (cli === "dsh" || cli === "kimi-code") {
           const options = getLoopRoleThinkingOptionsForCli(cli, role);
           return options.includes(selected)
@@ -875,15 +897,28 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         appendThinkingOption(selectElement, "ultra", "ultra");
       }
 
+      function populatePiLoopThinkingSelect(selectElement, model, selected) {
+        const options = getPiLoopThinkingOptions(model);
+        appendCodexThinkingOptions(selectElement);
+        Array.from(selectElement.options).forEach((option) => { option.disabled = !options.includes(option.value); });
+        selectElement.disabled = options.length === 0;
+        selectElement.value = options.includes(selected) ? selected : "";
+      }
+
       function updateCodexLoopRoleThinkingSelect(selectElement, role) {
         if (!selectElement || (typeof isSelectFocused === "function" && isSelectFocused(selectElement))) {
           return;
         }
         selectElement.innerHTML = "";
         const options = getLoopRoleThinkingOptionsForCli(state.currentCli, role);
-        options.forEach((option) => appendThinkingOption(selectElement, option, option));
-        selectElement.disabled = options.length === 0;
-        selectElement.value = getVisibleLoopRoleThinkingModeForCli(state.currentCli, role);
+        const selected = getVisibleLoopRoleThinkingModeForCli(state.currentCli, role);
+        if (state.currentCli === "pi") {
+          populatePiLoopThinkingSelect(selectElement, getSelectedLoopRoleModelForCli("pi", role), selected);
+        } else {
+          options.forEach((option) => appendThinkingOption(selectElement, option, option));
+          selectElement.disabled = options.length === 0;
+          selectElement.value = selected;
+        }
         selectElement.title = getCliLoopThinkingAria(state.currentCli, role);
         if (typeof selectElement.setAttribute === "function") {
           selectElement.setAttribute("aria-label", selectElement.title);
@@ -918,6 +953,23 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
       }
 
       function syncGenericThinkingOptions() {
+        if (state.currentCli === "pi") {
+          const options = getCurrentPiSessionOptions();
+          const levels = options?.thinkingLevels || [];
+          elements.thinkingMode.innerHTML = "";
+          elements.thinkingMode.title = t("thinkingModeAria");
+          appendCodexThinkingOptions(elements.thinkingMode);
+          const choices = Array.from(elements.thinkingMode.options);
+          choices.forEach((option) => {
+            const nativeLevel = option.value === "ultra" ? "max" : option.value;
+            option.disabled = !levels.includes(nativeLevel);
+          });
+          elements.thinkingMode.disabled = choices.every((option) => option.disabled);
+          elements.thinkingMode.value = choices.some((option) => !option.disabled && option.value === options?.currentThinking)
+            ? options.currentThinking : "";
+          if (elements.thinkingMode.disabled) elements.thinkingMode.title = "当前模型的思考力度不可用";
+          return;
+        }
         if (state.currentCli === "zcode" && Array.isArray(state.zcodeThinkingOptions)) {
           const advertised = state.zcodeThinkingOptions;
           elements.thinkingMode.innerHTML = "";
@@ -1087,7 +1139,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         }
         const supported = Boolean(state.interactive && state.interactive.supported);
         const visible = state.currentCli === "opencode"
-          || (supported && ["claude", "codex", "grok", "zcode", "kimi-code"].includes(state.currentCli));
+          || (supported && ["claude", "codex", "grok", "zcode", "kimi-code", "pi"].includes(state.currentCli));
         const disabled = !visible || state.isRunning;
         elements.commonCommandButton.style.display = visible ? "inline-flex" : "none";
         elements.commonCommandButton.disabled = disabled;

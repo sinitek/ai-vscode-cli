@@ -123,7 +123,6 @@ const STRINGS = {
     loopPlusStatusReviewingReceipts: "补充需求",
     loopPlusStatusParallelReviewing: "并行验收",
     loopPlusParallelReviewSupported: "支持并行验收",
-    loopPlusParallelReviewUnsupported: "当前 CLI 暂不支持并行验收，仍由主任务照常验收。",
     loopPlusStatusQueued: "待验收",
     loopPlusAcceptancePassed: "验收成功",
     loopPlusAcceptanceFailed: "验收失败",

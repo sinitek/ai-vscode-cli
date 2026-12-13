@@ -47,6 +47,7 @@ function actionCases(api: Adapter["config"]): Array<[() => Promise<unknown>, Con
     [() => api.copy(copy), { action: "copy", payload: copy }],
     [() => api.delete("claude", "profile"), { action: "delete", platform: "claude", id: "profile" }],
     [() => api.getCurrent("codex"), { action: "getCurrent", platform: "codex" }],
+    [() => api.readPiAgentConfig("~/agent"), { action: "readPiAgentConfig", agentDir: "~/agent" }],
     [() => api.apply("codex", apply), { action: "apply", platform: "codex", payload: apply }],
     [() => api.backup("codex"), { action: "backup", platform: "codex" }],
     [() => api.getBackups("codex"), { action: "getBackups", platform: "codex" }],
@@ -83,7 +84,7 @@ for (const serialized of [false, true]) {
       reply(message.requestId, data);
       assert.deepEqual(plain(await promise), data);
     }
-    assert.equal(new Set(messages.map((message) => message.type === "config:request" && message.requestId)).size, 24);
+    assert.equal(new Set(messages.map((message) => message.type === "config:request" && message.requestId)).size, CONFIG_ACTIONS.length);
   });
 
   test(`${runtime}: concurrent and out-of-order responses are isolated and settle only once`, async () => {

@@ -4,6 +4,7 @@ import { applyModelArg } from "./modelArgs";
 import type { CliName, ThinkingMode } from "./types";
 import { buildClaudePrompt } from "./claudeToolPolicy";
 import { buildOpenCodeRunArgs } from "./openCodeRunArgs";
+import { buildPiRunArgs, type ResolvedPiProfile } from "../config/piConfig";
 
 /**
  * Fields the platform strategies read. Spawn and overlay fields stay out of this type.
@@ -17,6 +18,7 @@ export type CliRunArgOptions = {
   imagePaths?: readonly unknown[];
   sessionId?: string | null;
   openCodeServerUrl?: string;
+  piProfile?: ResolvedPiProfile;
 };
 
 /**
@@ -191,6 +193,21 @@ function createZcodeRunArgStrategy(): CliRunArgStrategy {
   };
 }
 
+function createPiRunArgStrategy(): CliRunArgStrategy {
+  return {
+    includeThinkingArgs: false,
+    applyIsolation(args) {
+      return copyArgs(args);
+    },
+    applyBeforePrompt(args, options) {
+      return options.piProfile ? [...args, ...buildPiRunArgs(options.piProfile)] : copyArgs(args);
+    },
+    appendPrompt(args, _options, prompt) {
+      return appendPromptOnly(args, prompt);
+    },
+  };
+}
+
 function createKimiCodeRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
@@ -218,6 +235,7 @@ export function createCliRunArgStrategies(): Record<CliName, CliRunArgStrategy> 
     dsh: createDshRunArgStrategy(),
     "kimi-code": createKimiCodeRunArgStrategy(),
     zcode: createZcodeRunArgStrategy(),
+    pi: createPiRunArgStrategy(),
   };
 }
 

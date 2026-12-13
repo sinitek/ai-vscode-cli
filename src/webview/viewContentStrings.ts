@@ -363,7 +363,7 @@ export const WEBVIEW_STRINGS = {
     commonCommandsTitle: "常用指令",
     commonCommandsClose: "关闭",
     commonCommandCompactTitle: "压缩上下文",
-    commonCommandCompactDesc: "适用于 Codex、Claude、OpenCode、Grok、Kimi、ZCode，压缩当前会话上下文。",
+    commonCommandCompactDesc: "适用于 Codex、Claude、OpenCode、Grok、Kimi、ZCode、Pi，压缩当前会话上下文。",
     runConflictTitle: "任务执行中",
     runConflictClose: "关闭",
     runConflictBody: "检测到当前任务仍在执行，要如何处理这条消息？",

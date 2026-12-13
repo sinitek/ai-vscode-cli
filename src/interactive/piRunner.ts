@@ -1,0 +1,415 @@
+import { spawn } from "cross-spawn";
+import type { PiRpcRecord } from "./piRpcClient";
+import { PiRpcClient, type PiRpcChild } from "./piRpcClient";
+
+export type PiSpawn = (command: string, args: readonly string[], options: {
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  stdio: "pipe";
+  windowsHide: boolean;
+}) => PiRpcChild;
+
+export type PiRunnerOptions = {
+  command: string;
+  args: readonly string[];
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  sessionPath?: string | null;
+  spawnImpl?: PiSpawn;
+  startupTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  promptTimeoutMs?: number;
+  compactionTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
+  setTimer?: typeof setTimeout;
+  clearTimer?: typeof clearTimeout;
+};
+
+export type PiModel = {
+  provider: string;
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  reasoning?: boolean;
+  [key: string]: unknown;
+};
+
+export type PiState = {
+  model?: PiModel;
+  thinkingLevel: string;
+  isStreaming: boolean;
+  isCompacting: boolean;
+  steeringMode: "all" | "one-at-a-time";
+  followUpMode: "all" | "one-at-a-time";
+  sessionFile?: string;
+  sessionId: string;
+  autoCompactionEnabled: boolean;
+  messageCount: number;
+  pendingMessageCount: number;
+  [key: string]: unknown;
+};
+
+export type PiContextUsage = { tokens: number | null; contextWindow: number; percent: number | null };
+export type PiSessionStats = PiRpcRecord & { contextUsage?: PiContextUsage | null };
+export type PiRunnerEvent = PiRpcRecord;
+export type PiRunnerStatus = { kind: "new" | "starting" | "ready" | "failed" | "disposed"; error?: string };
+
+export class PiCompactionTimeoutError extends Error {
+  constructor() {
+    super("Pi native compaction timed out.");
+    this.name = "PiCompactionTimeoutError";
+  }
+}
+
+type Deferred = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function dataOf(response: PiRpcRecord): PiRpcRecord {
+  const data = response.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Pi RPC response omitted its data.");
+  return data as PiRpcRecord;
+}
+
+function asState(value: PiRpcRecord): PiState {
+  if (typeof value.sessionId !== "string" || typeof value.isStreaming !== "boolean"
+    || typeof value.isCompacting !== "boolean" || typeof value.thinkingLevel !== "string") {
+    throw new Error("Pi RPC returned an invalid session state.");
+  }
+  return value as PiState;
+}
+
+function eventError(event: PiRpcRecord): Error | null {
+  if (event.type === "message_end") {
+    const message = event.message as PiRpcRecord | undefined;
+    if (message?.role === "assistant" && message.stopReason === "error") {
+      return new Error(typeof message.errorMessage === "string" ? message.errorMessage : "Pi provider request failed.");
+    }
+  }
+  if (event.type === "agent_end") {
+    const messages = Array.isArray(event.messages) ? event.messages as PiRpcRecord[] : [];
+    const failed = messages.find((message) => message.role === "assistant" && message.stopReason === "error");
+    if (failed) return new Error(typeof failed.errorMessage === "string" ? failed.errorMessage : "Pi provider request failed.");
+  }
+  if (event.type === "compaction_end" && event.aborted !== true && typeof event.errorMessage === "string") {
+    return new Error(event.errorMessage);
+  }
+  return null;
+}
+
+export class PiInteractiveRunner {
+  private child: PiRpcChild | null = null;
+  private client: PiRpcClient | null = null;
+  private statusValue: PiRunnerStatus = { kind: "new" };
+  private startPromise: Promise<PiState> | null = null;
+  private disposePromise: Promise<void> | null = null;
+  private childStopPromise: Promise<void> | null = null;
+  private activeTurn: Deferred | null = null;
+  private activeTurnError: Error | null = null;
+  private activeCompaction: Deferred | null = null;
+  private activeCompactionError: Error | null = null;
+  private readonly listeners = new Set<(event: PiRunnerEvent) => void>();
+  private readonly setTimer: typeof setTimeout;
+  private readonly clearTimer: typeof clearTimeout;
+
+  constructor(private readonly options: PiRunnerOptions) {
+    this.setTimer = options.setTimer ?? setTimeout;
+    this.clearTimer = options.clearTimer ?? clearTimeout;
+  }
+
+  get status(): PiRunnerStatus { return this.statusValue; }
+
+  onEvent(listener: (event: PiRunnerEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  start(): Promise<PiState> {
+    if (this.startPromise) return this.startPromise;
+    if (this.statusValue.kind !== "new") return Promise.reject(new Error(`Pi runner cannot start from ${this.statusValue.kind}.`));
+    this.statusValue = { kind: "starting" };
+    this.startPromise = this.startChild();
+    return this.startPromise;
+  }
+
+  private async startChild(): Promise<PiState> {
+    try {
+      const args = [...this.options.args, "--mode", "rpc"];
+      if (this.options.sessionPath) args.push("--session", this.options.sessionPath);
+      const child = (this.options.spawnImpl ?? (spawn as unknown as PiSpawn))(
+        this.options.command, args, { cwd: this.options.cwd, env: this.options.env, stdio: "pipe", windowsHide: true },
+      );
+      this.child = child;
+      this.client = new PiRpcClient({
+        child,
+        requestTimeoutMs: this.options.requestTimeoutMs ?? this.options.startupTimeoutMs ?? 10000,
+        setTimer: this.setTimer,
+        clearTimer: this.clearTimer,
+        onEvent: (event) => this.receiveEvent(event),
+        onFailure: (error) => this.fail(error),
+      });
+      const response = await this.client.request("get_state");
+      const state = asState(dataOf(response));
+      if (this.statusValue.kind === "failed") throw new Error(this.statusValue.error ?? "Pi process failed during startup.");
+      this.statusValue = { kind: "ready" };
+      return state;
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.fail(failure);
+      await this.stopChild();
+      throw failure;
+    }
+  }
+
+  async getState(): Promise<PiState> {
+    return asState(dataOf(await this.request("get_state")));
+  }
+
+  async getMcpStatus(): Promise<{ available: boolean; invalidConfig: boolean; servers: { name: string; state: string }[] }> {
+    const { commands } = dataOf(await this.request("get_commands"));
+    const available = Array.isArray(commands) && commands.some((command) =>
+      command?.name === "mcp" && command.source === "extension" && command.sourceInfo?.path === "builtin:mcp");
+    if (!available) return { available: false, invalidConfig: false, servers: [] };
+
+    const servers: { name: string; state: string }[] = [];
+    let invalidConfig = false;
+    let received = false;
+    const unsubscribe = this.onEvent((event) => {
+      if (event.type !== "extension_ui_request" || event.method !== "notify"
+        || event.notifyType !== "info" || typeof event.message !== "string") return;
+      for (const line of event.message.split("\n")) {
+        if (line.startsWith("No MCP servers configured.")) received = true;
+        if (line.startsWith("config error: ")) {
+          received = true;
+          invalidConfig = true;
+        }
+        const match = /^([a-zA-Z0-9_-]+): (needs sign-in|connecting|connected|disconnected|failed|closed|disabled|starting)(?=[ ,(]|$)/.exec(line);
+        if (match) {
+          received = true;
+          servers.push({ name: match[1], state: match[2] });
+        }
+      }
+    });
+    try {
+      const result = dataOf(await this.request("prompt", { message: "/mcp" }));
+      if (result.disposition !== "handled" || !received) throw new Error("Pi did not return MCP status.");
+      return { available, invalidConfig, servers };
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  async getAvailableModels(): Promise<PiModel[]> {
+    const data = dataOf(await this.request("get_available_models"));
+    return Array.isArray(data.models) ? data.models as PiModel[] : [];
+  }
+
+  async getAvailableThinkingLevels(): Promise<string[]> {
+    const data = dataOf(await this.request("get_available_thinking_levels"));
+    return Array.isArray(data.levels) ? data.levels.filter((level): level is string => typeof level === "string") : [];
+  }
+
+  async setModel(model: Pick<PiModel, "provider" | "id">): Promise<PiModel> {
+    const data = dataOf(await this.request("set_model", { provider: model.provider, modelId: model.id }));
+    return data as PiModel;
+  }
+
+  async setThinkingLevel(level: string): Promise<void> {
+    await this.request("set_thinking_level", { level });
+  }
+
+  async prompt(message: string): Promise<{ disposition: string }> {
+    if (this.activeTurn) throw new Error("Pi already has an active prompt.");
+    const turn = deferred();
+    this.activeTurn = turn;
+    this.activeTurnError = null;
+    try {
+      const [disposition] = await Promise.all([
+        this.request("prompt", { message }).then((value) => {
+          const { disposition } = dataOf(value);
+          if (typeof disposition !== "string") throw new Error("Pi prompt response omitted its disposition.");
+          if (disposition === "handled") turn.resolve();
+          return disposition;
+        }),
+        turn.promise,
+      ]);
+      return { disposition };
+    } finally {
+      if (this.activeTurn === turn) this.activeTurn = null;
+    }
+  }
+
+  async steer(message: string): Promise<string> {
+    return this.queueInput("steer", message);
+  }
+
+  async followUp(message: string): Promise<string> {
+    return this.queueInput("follow_up", message);
+  }
+
+  private async queueInput(method: "steer" | "follow_up", message: string): Promise<string> {
+    const data = dataOf(await this.request(method, { message }));
+    if (data.disposition !== "handled" && data.disposition !== "queued") throw new Error(`Pi ${method} returned an invalid disposition.`);
+    return data.disposition;
+  }
+
+  async abort(): Promise<void> { await this.request("abort"); }
+
+  async getSessionStats(): Promise<PiSessionStats> {
+    const data = dataOf(await this.request("get_session_stats"));
+    const usage = data.contextUsage;
+    if (usage === null || usage === undefined || typeof usage !== "object") return { ...data, contextUsage: null };
+    const context = usage as PiRpcRecord;
+    const tokens = typeof context.tokens === "number" ? context.tokens : null;
+    const contextWindow = typeof context.contextWindow === "number" ? context.contextWindow : 0;
+    const percent = typeof context.percent === "number" ? context.percent : null;
+    return { ...data, contextUsage: { tokens, contextWindow, percent } };
+  }
+
+  async getContextUsage(): Promise<PiContextUsage | null> {
+    return (await this.getSessionStats()).contextUsage ?? null;
+  }
+
+  async compact(customInstructions?: string): Promise<PiRpcRecord> {
+    if (this.activeCompaction) throw new Error("Pi is already compacting.");
+    const completion = deferred();
+    this.activeCompaction = completion;
+    this.activeCompactionError = null;
+    const timeoutMs = this.options.compactionTimeoutMs ?? 120000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = this.setTimer(() => reject(new PiCompactionTimeoutError()), timeoutMs);
+    });
+    try {
+      const [result] = await Promise.all([
+        this.request("compact", customInstructions ? { customInstructions } : {}, timeoutMs + 1).then((response) => {
+          return dataOf(response);
+        }),
+        Promise.race([completion.promise, timeout]),
+      ]);
+      if (this.activeCompactionError) throw this.activeCompactionError;
+      return result;
+    } catch (error) {
+      if (this.activeCompaction === completion) this.activeCompaction = null;
+      throw this.activeCompactionError ?? error;
+    } finally {
+      if (timer) this.clearTimer(timer);
+      if (this.activeCompaction === completion) this.activeCompaction = null;
+    }
+  }
+
+  async setAutoCompaction(enabled: boolean): Promise<void> {
+    await this.request("set_auto_compaction", { enabled });
+  }
+
+  async waitForIdle(timeoutMs = this.options.promptTimeoutMs ?? 120000): Promise<void> {
+    const done = deferred();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = this.onEvent((event) => {
+      if (event.type === "agent_settled" || event.type === "compaction_end") void this.getState().then((state) => {
+        if (!state.isStreaming && !state.isCompacting) done.resolve();
+      }).catch(done.reject);
+    });
+    const timed = new Promise<never>((_resolve, reject) => {
+      timer = this.setTimer(() => reject(new Error("Timed out waiting for Pi to become idle.")), timeoutMs);
+    });
+    try {
+      const current = await this.getState();
+      if (!current.isStreaming && !current.isCompacting) return;
+      await Promise.race([done.promise, timed]);
+    }
+    finally { unsubscribe(); if (timer) this.clearTimer(timer); }
+  }
+
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    if (this.statusValue.kind === "disposed") return Promise.resolve();
+    this.statusValue = { kind: "disposed" };
+    const failure = new Error("Pi runner disposed.");
+    this.client?.dispose(failure);
+    this.activeTurn?.reject(failure);
+    this.activeTurn = null;
+    this.disposePromise = this.stopChild();
+    return this.disposePromise;
+  }
+
+  private request(method: string, params: PiRpcRecord = {}, timeoutMs?: number): Promise<PiRpcRecord> {
+    if (this.statusValue.kind !== "ready" && !(this.statusValue.kind === "starting" && method === "get_state")) {
+      return Promise.reject(new Error(`Pi runner is ${this.statusValue.kind}.`));
+    }
+    if (!this.client) return Promise.reject(new Error("Pi RPC is not connected."));
+    return this.client.request(method, params, timeoutMs);
+  }
+
+  private receiveEvent(event: PiRpcRecord): void {
+    const failure = eventError(event);
+    if (this.activeTurn && event.type === "agent_end" && event.willRetry === true) this.activeTurnError = null;
+    else if (failure && this.activeTurn) this.activeTurnError = failure;
+    for (const listener of [...this.listeners]) {
+      try { listener(event); } catch { /* Consumer listeners cannot break protocol draining. */ }
+    }
+    if (event.type === "compaction_end" && this.activeCompaction) {
+      if (event.aborted === true || typeof event.errorMessage === "string" || event.result == null) {
+        this.activeCompactionError = new Error(typeof event.errorMessage === "string"
+          ? event.errorMessage : "Pi native compaction did not complete.");
+        this.activeCompaction.reject(this.activeCompactionError);
+      } else {
+        this.activeCompaction.resolve();
+      }
+      this.activeCompaction = null;
+    }
+    if (event.type === "agent_settled" && this.activeTurn) {
+      if (this.activeTurnError) this.activeTurn.reject(this.activeTurnError);
+      else this.activeTurn.resolve();
+    }
+  }
+
+  private fail(error: Error): void {
+    if (this.statusValue.kind === "disposed" || this.statusValue.kind === "failed") return;
+    this.statusValue = { kind: "failed", error: error.message };
+    this.activeTurn?.reject(error);
+    this.activeTurn = null;
+    this.activeCompaction?.reject(error);
+    this.activeCompaction = null;
+    void this.stopChild();
+  }
+
+  private stopChild(): Promise<void> {
+    if (this.childStopPromise) return this.childStopPromise;
+    this.childStopPromise = this.stopChildProcess();
+    return this.childStopPromise;
+  }
+
+  private async stopChildProcess(): Promise<void> {
+    const child = this.child;
+    if (!child) return;
+    const close = deferred();
+    child.once("close", () => close.resolve());
+    if (child.exitCode !== null) {
+      close.resolve();
+    } else {
+      try { child.stdin?.end(); } catch { /* Process signals below still bound teardown. */ }
+    }
+    let term: ReturnType<typeof setTimeout> | undefined;
+    let force: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      term = this.setTimer(() => {
+        if (child.exitCode !== null) { resolve(); return; }
+        try { child.kill("SIGTERM"); } catch { /* Continue to the bounded force-kill step. */ }
+        force = this.setTimer(() => {
+          if (child.exitCode === null) { try { child.kill("SIGKILL"); } catch { /* Best-effort shutdown. */ } }
+          resolve();
+        }, 500);
+      }, this.options.shutdownTimeoutMs ?? 1500);
+    });
+    await Promise.race([close.promise, timeout]);
+    if (term) this.clearTimer(term);
+    if (force) this.clearTimer(force);
+    this.child = null;
+  }
+}

@@ -44,7 +44,8 @@ export async function areConfigStateRevisionsCurrent(
     if (!state?.revision) return true;
     try {
       const latest = await readSelection(cli);
-      return latest?.revision === state.revision && latest.configId === state.activeConfigId;
+      return latest?.revision === state.revision && (latest.configId === state.activeConfigId
+        || (cli === "pi" && latest.configId === null && state.activeConfigId === state.configs[0]?.id));
     } catch {
       return false;
     }
@@ -476,7 +477,10 @@ export async function loadConfigStateWithDeps(
     const matchedActive = preferredActive && matchesActiveConfig(cli, preferredActive, current);
     const initial = matchedActive ? preferredActive : orderedConfigs.find((config) => matchesActiveConfig(cli, config, current));
     const shared = await deps.readSharedConfigSelection?.(cli, initial?.id ?? null);
-    const activeConfigId = shared ? shared.configId : preferredActive?.id ?? null;
+    // Pi has no applied global settings to match. With no shared selection,
+    // use the same first profile the chat panel shows as its default.
+    const activeConfigId = (shared ? shared.configId : preferredActive?.id)
+      ?? (cli === "pi" ? orderedConfigs[0]?.id : null) ?? null;
     if (shared && activeConfigId && !orderedConfigs.some((config) => config.id === activeConfigId)) {
       throw new Error("共享选择的配置档案无法读取，请刷新并重新应用配置。");
     }

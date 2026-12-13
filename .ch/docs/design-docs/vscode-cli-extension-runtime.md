@@ -32,7 +32,11 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 模型路由及思考力度在调用启动边界读取，而不是在循环启动时永久缓存。经典 Loop 每轮、子任务重试和 Loop+ 角色适配器读取最新持久化路由与 `originProfile`；最终 `runPromptNow` 在配置队列就绪后再次刷新本次角色模型与 `thinkingModeOverride`，避免排队期间旧 prompt 覆盖新选择。前端、后端、全栈与通用分析使用各自已有角色解析，通用分析沿用主模型力度；普通对话与独立群聊提问不受影响。已开始的调用不打断。
 
-`src/extensionHost/loopModelSwitchResume.ts` 恢复停止的未完成执行。经典 Loop 仅启动不在执行的开放子任务，复用原子会话和现有重试/收尾链路，等待原控制器退出后按活跃子任务门禁唤醒主任务；Loop+ 复用调度器的开放 attempt，不重启活跃同级。冷宿主通过显式恢复重建控制器，必须从子任务记录保留 `taskType` 和 `codingDelivery`，避免分离模式的前端任务恢复成后端路由；群聊“继续执行”在恢复原配置后也调用同一协调器，自动恢复中断开放项，保持已保存的模型与思考力度；经典子任务完成后的回调仅继续主任务，避免再次恢复子任务，Loop+ 的继续说明进入现有用户消息队列。
+Pi 的 Loop 角色在配置快照中读取档案模型及逐模型思考档位。普通会话仍读取原生 RPC 的当前模型，Loop 使用各角色的档案标识及完整模型引用，并在启动边界将界面的 `ultra` 转为原生 `max`。
+
+新任务从 `handleSendPromptMessage` 保存面板提交的角色配置。Pi 担任主任务时沿用主子模型快照，保留经典 Loop 的子路由及 Loop+ 的全栈、分离模式和对应角色。跨 CLI 前端角色使用其绑定 CLI 解析思考力度，该规则也适用于 Pi 执行前端任务。
+
+`src/extensionHost/loopModelSwitchResume.ts` 恢复停止的未完成执行。经典 Loop 仅启动不在执行的开放子任务，复用原子会话和现有重试/收尾链路，等待原控制器退出后按活跃子任务门禁唤醒主任务；Loop+ 复用调度器的开放 attempt，不重启活跃同级。冷宿主通过显式恢复重建控制器，必须从子任务记录保留 `taskType` 和 `codingDelivery`，避免分离模式的前端任务恢复成后端路由；群聊“继续执行”在恢复原配置后也调用同一协调器，自动恢复中断开放项，保持已保存的模型与思考力度；经典子任务完成后的回调仅继续主任务，不重复恢复子任务，Loop+ 的继续说明进入现有用户消息队列。
 
 ## Codex thread 写入者所有权
 
@@ -115,7 +119,26 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 
 - DSH：宿主在读取前捕获激活档案 ID，仓储按该 ID 读取档案。同次解析用于选择和验证模型，wire 由 `readDshModelWireForRun` 编码为原 provider tuple。
 - Grok、Kimi Code、ZCode 每次执行重读原生配置。Grok 继续使用配置表键，Kimi Code 使用 ACP 模型别名，ZCode 以同次解析结果生成模型 wire 和推理选项。
+- Pi canonical 包为 `@earendil-works/pi-coding-agent` 1.10.0，统一安装命令为 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`。profile 由配置服务保存与选择，`resolvePiProfileConfig` / `buildPiRunArgs` 生成设置：Agent 目录通过 `PI_CODING_AGENT_DIR` 传入，Session 目录通过 `--session-dir` 传入，模型和 thinking 是可选参数。默认目录分别为 `~/.pi/agent` 和所选 Agent 目录下的 `sessions`。插件 profile 不持有 provider 凭据或认证字段，Pi 原生 Agent 配置负责认证。`PiInteractiveRunner` 追加 `--mode rpc`，恢复时可传 `--session <path>`，session file 和 native session ID 由 Pi 管理。面板已接入 profile launch/turn、steer/follow_up、模型/thinking、原生 stats 与手动 compact，Pi 不属于插件自动压缩候选。PI-10 已在两个隔离 Pi 进程中通过原生 RPC 完成模型调用。正常 Extension Development Host 面板联调仍由 PI-08 验证。
 - 这些读取的成功或失败只影响当前执行，展示数据由刷新入口和明确指定档案的编辑或恢复动作提交。跨窗口仍按实际读取和最后一次写入生效。
+
+## Pi profile 与原生 Runner 责任
+
+普通 Pi 对话在启动前由宿主读取当前档案模型和原生默认设置。无共享选中项时使用配置目录顺序中的首个档案。用户在启动前做的显式选择与当前 Tab、会话和档案绑定，宿主在 runner 启动后、提交 prompt 前通过原生 RPC 应用一次。会话随后按 Pi 公告的模型与思考档位更新界面，启动前的选择不改变后续复用 runner 的启动参数。
+
+Pi v2 档案允许按文件覆盖完整的原生 settings、models 和 MCP 文档。宿主从现有 profile CRUD 保存原子快照，有覆盖时在独立 Agent 修订目录构建原生文件，未覆盖的资源来自指定的 Pi Agent。修订按档案配置、来源 Agent 目录状态和继承的 settings 定位，已发布的同一修订直接复用。Pi 登录文件继续由 Pi 管理。配置中心的统一表单同时编辑模型/供应商和默认项，源码模式可逐文件编辑 models.json 和 settings.json。两种模式共用同一份档案草稿。旧档案的原生 MCP 文档随档案保留。配置页通过现有 nonce 脚本加载宿主同一原生文档校验函数，非法源码单独显示错误并保留最后有效草稿。PI-11 至 PI-13 的当前约定见 [CLI 运行时参考](../references/cli-runtime-reference.md#pi-当前-canonical-包-1100-2026-12-12)。
+
+Pi JSONL RPC client 管理管道、逐行 framing、请求 ID、响应 command 匹配和事件分发。`PiInteractiveRunner` 用原生 `--mode rpc` 启动、初始化 `get_state`、管理 prompt 和 runner 生命周期。面板的 assistant 文本只投影 `message_update.assistantMessageEvent` 中 `type === "text_delta"` 的 `delta`。`prompt` 回执为 `handled` 时直接完成。已启动的任务等待 `agent_settled`，即使工具执行或模型响应超过 120 秒也继续接收原回合的事件。`compaction_end` 只结束压缩，后续自动续跑仍属于原任务。RPC 命令回执单独计时。`agent_end` 是阶段事件，`abort()` 返回本身不等价于 prompt 结束。运行中追加先检查 Tab、会话与运行身份，再分别调用 Pi 原生 `steer` 或 `follow_up`。命令回执 `handled` 或 `queued` 表示接受，不证明模型已消费输入。
+
+Pi 回放与调试事件日志使用同一份经过字段过滤的事件。回放从完成的 assistant 消息提取正文，工具参数和结果分别取执行开始和结束事件，重试、压缩状态、用量变化及执行终态保留。实时聊天还把非空 `thinking_delta` / `thinking_end` 映射为 thinking 气泡，把完整 `toolcall_end` 参数映射为工具指令 trace，并按 `toolCallId` 用结束状态更新同一气泡；工具参数片段与工具输出正文不进入面板。空 thinking 内容不会生成占位气泡。流式文本仍只用于即时聊天与运行状态消费。
+
+2026-12-13 在 VS Code 1.149.0 隔离 Extension Development Host 中用 Pi 1.10.0 和 `codex-proxy/gpt-6.1-sol` 执行了一次真实面板请求。`printf` 工具指令先显示，执行后同一 trace 更新为 completed 并在展开时显示耗时，最终答复正常渲染，页面错误为 0，宿主和 Pi 进程自然退出。该运行覆盖 Pi 气泡投影，不代替 PI-08 对会话恢复、追加、上下文及压缩的整套矩阵。此前本机 Pi 日志中的 thinking 块为空时没有生成占位思考气泡。
+
+Pi 管理 session file 和 native session ID。宿主以固定 `~/.pi/session` 根目录按档案、工作区、对话或 Loop task/attempt 绑定原生文件。普通对话的 cwd 来自当前工作区，Loop 的 cwd 优先采用执行上下文。恢复时宿主检查分区并按记录的 cwd 决定使用 `--session` 或原生 `--fork`，然后按当前 Tab 与 runner 更新插件映射。context stats 只采用原生 `contextUsage`，缺失或 null 保留未知。手动 compact 使用 Pi 原生 RPC。command response 与 `compaction_end` 是不同阶段，宿主在结束事件后刷新 stats。`set_auto_compaction` 控制 Pi 自己的自动压缩，插件 automatic compaction candidate 明确排除 Pi。
+
+Canonical CLI 是 `@earendil-works/pi-coding-agent` 1.10.0。PI-10 的 Pi 原生模型配置复用当前 Codex Responses provider/auth 映射，测试模型为 `codex-proxy/gpt-6.1-sol`，配置值仅记录在本地隔离 Agent，不进入插件 profile 或文档。两个原生 RPC 进程真实调用成功。实测 thinking 档位为 `off`、`minimal`、`low`、`medium`、`high`。stats 中 `contextWindow=128000` 来源于 Pi 自定义模型缺省 metadata，远端服务实际窗口上限未知。插件正常入口尚未从 Extension Development Host 验证，真实面板调用、会话、追加消费、context/compact 和模型/thinking 仍归 PI-08。
+
+现有代码与回归入口包括 `src/config/piConfig.ts`、`src/interactive/piRpcClient.ts`、`src/interactive/piRunner.ts`、`src/extensionHost/interactiveTurnPi.ts`、`src/contextCompactionRunner.ts`、`src/extension.ts`、`src/webview/viewContentScript/modelManager.ts` 和 `src/webview/viewContentScript/modelAndPanelState.ts`。runner 与 turn 测试验证协议生命周期，context compaction 测试验证正常入口和未知用量。原生离线 CLI 检查另确认 profile 启动和 session restore。
 
 ## 可维护性、安全与性能
 
@@ -162,3 +185,5 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 前端只消费字段，不因 hover 或焦点发起 AI。鼠标连续停留或键盘聚焦 300 毫秒后显示一段正文的轻量浮层；离开/失焦、选择/切换、关闭、分页和 Escape 均清理计时并隐藏。单一 body 级浮层以 `textContent`、`role="tooltip"` 和 `aria-describedby` 安全展示，沿用 `.header-hover-tooltip` 主题语义；重绘保留有效停留时间/焦点，窄视口换行、边界钳制及向上翻转不越界。无摘要、生成中、失败无占位；原 Tab 尺寸、分页、运行/错误状态、角色和关闭行为不变，无新增配置、语言包或开关。
 
 运行时与 UI 护栏分别在 `src/test/session/conversationTaskSummary.test.ts`、会话存储/生命周期回归及 `src/test/webview/conversationtabsummarytooltip.test.ts`。初次交付主审合并代码构建与相关测试 299/299；真实隔离 Codex 调用生成 22 码点摘要，6348 毫秒并清除临时目录；完整生成 Webview 在 960×720、280×640 与深浅主题四组合通过 Chromium 验证，另有 UI 相关 41/41 回归（与主审测试重叠，不相加），证据见原归档计划。后续任务级刷新改进重新执行构建、相关回归 280/280、ontology 校验与真实 Chromium 四组合验证，验证已显示浮层随连续任务更新且布局不变；发现的 57 项历史 VM 夹具失败已用修改前源码复现，证据见刷新改进计划。该轮未重跑真实 CLI/provider，没有完整 VS Code 扩展宿主端到端、确定性繁简转换或无关全量测试。
+
+Pi 对话面板的思考下拉复用 `appendCodexThinkingOptions` 六档与顺序，`off` / `minimal` 仅保留原生兼容。按会话公告禁用不受支持的选择。普通对话的 `ultra` 发送原生 `max`，回执确认后保留界面别名；失败回读与会话绑定变化清除过期选择。Loop 角色经 `resolvePromptRunThinkingModeForRole` 同样映射 `ultra` 为 `max`。

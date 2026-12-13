@@ -14,6 +14,7 @@ import { CliBridgeViewProvider } from "../../webview/viewProvider";
 
 function createViewHarness() {
   const posted: unknown[] = [];
+  const showCalls: Array<boolean | undefined> = [];
   let messageHandler: (message: PanelMessage) => void | Promise<void> = () => undefined;
   let disposeHandler: () => void = () => undefined;
   const view = {
@@ -34,11 +35,12 @@ function createViewHarness() {
       disposeHandler = handler;
       return { dispose: () => undefined };
     },
-    show: () => undefined,
+    show(preserveFocus?: boolean) { showCalls.push(preserveFocus); },
   } as unknown as vscode.WebviewView;
   return {
     view,
     posted,
+    showCalls,
     receive: (message: PanelMessage) => messageHandler(message),
     dispose: () => disposeHandler(),
   };
@@ -143,6 +145,35 @@ test("notification authorization failures report recoverable state and disposed 
   env.dispose();
   await pending;
   assert.equal(env.posted.length, 1);
+});
+
+test("config close focuses the originating chat view and ignores a replaced or disposed view", async () => {
+  const restorers: Array<() => void> = [];
+  const provider = new CliBridgeViewProvider({ fsPath: process.cwd() } as vscode.Uri, {
+    onMessage: (message, restoreFocus) => {
+      assert.equal(message.type, "openConfig");
+      assert.ok(restoreFocus);
+      restorers.push(restoreFocus);
+    },
+  });
+  const first = createViewHarness();
+  provider.resolveWebviewView(first.view);
+  await first.receive({ type: "openConfig" });
+  assert.deepEqual(first.showCalls, []);
+  restorers[0]();
+  assert.deepEqual(first.showCalls, [false]);
+  assert.deepEqual(first.posted, [{ type: "restoreConfigFocus" }]);
+
+  const next = createViewHarness();
+  provider.resolveWebviewView(next.view);
+  restorers[0]();
+  assert.equal(first.showCalls.length, 1);
+  assert.deepEqual(next.posted, []);
+  await next.receive({ type: "openConfig" });
+  next.dispose();
+  restorers[1]();
+  assert.deepEqual(next.showCalls, []);
+  assert.deepEqual(next.posted, []);
 });
 
 test("buffers references before the view and script are ready and flushes only once", () => {

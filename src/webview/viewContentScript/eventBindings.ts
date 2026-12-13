@@ -258,6 +258,17 @@ export const VIEW_CONTENT_SCRIPT_EVENT_BINDINGS = `      if (elements.messages) 
           handleOpenCodeThinkingModeChange("main", rawValue);
           return;
         }
+        if (state.currentCli === "pi") {
+          const options = getCurrentPiSessionOptions();
+          const choice = Array.from(elements.thinkingMode.options).find((option) => option.value === rawValue);
+          const nativeLevel = rawValue === "ultra" ? "max" : rawValue;
+          if (!choice || choice.disabled || !options?.thinkingLevels.includes(nativeLevel)) return;
+          options.requestedThinking = rawValue;
+          syncGenericThinkingOptions();
+          const { tabId, sessionId, configId } = options;
+          vscode.postMessage({ type: "setPiThinkingLevel", tabId, sessionId, configId, level: nativeLevel });
+          return;
+        }
         const nextMode = rawValue || "off";
         state.thinkingMode = nextMode;
         vscode.postMessage({

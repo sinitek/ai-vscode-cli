@@ -18,6 +18,15 @@ test("ZCode uses the confirmed npm package on every supported platform", () => {
   }
 });
 
+test("Pi installs the current official npm package", () => {
+  assert.equal(getCliDisplayName("pi"), "Pi");
+  for (const platform of ["win32", "darwin", "linux"] as const) {
+    const command = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest";
+    assert.equal(getCliInstallCommand("pi", platform), command);
+    assert.equal(getCliInstallCommands(platform).pi, command);
+  }
+});
+
 test("CLI groups use the requested display names", () => {
   assert.deepEqual(CLI_LIST.map(getCliDisplayName), [
     "Codex",
@@ -27,6 +36,7 @@ test("CLI groups use the requested display names", () => {
     "DSH",
     "KimiCode",
     "ZCode",
+    "Pi",
   ]);
 });
 

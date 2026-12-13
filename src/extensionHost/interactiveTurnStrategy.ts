@@ -18,6 +18,7 @@ import { createDshInteractiveTurnStrategy } from "./interactiveTurnDsh";
 import { createKimiCodeInteractiveTurnStrategy } from "./interactiveTurnKimi";
 import { createZcodeInteractiveTurnStrategy } from "./interactiveTurnZcode";
 import { createGrokInteractiveTurnStrategy } from "./interactiveTurnGrok";
+import { createPiInteractiveTurnStrategy } from "./interactiveTurnPi";
 
 export type InteractiveTurnCli = InteractiveLaunchCli;
 
@@ -57,6 +58,11 @@ export type InteractiveTurnAttemptPort = {
   readonly kimiLaunch: Pick<KimiInteractiveLaunch, "agentArgs" | "env" | "modeId" | "modelAlias" | "thinkingValue"> | null;
   readonly zcodeModelWire: string | null;
   readonly zcodeLaunch: Pick<ZcodeInteractiveLaunch, "agentArgs" | "env" | "modeId" | "modelRef" | "thinkingValue"> | null;
+  readonly piSession?: import("../config/piAgentConfig").PiSessionLaunch | null;
+  readonly piSelection?: import("./piSessionOptions").PiPendingSelection;
+  readonly piProfile: import("../config/piConfig").ResolvedPiProfile | null;
+  readonly piEnvOverrides: Record<string, string> | null;
+  readonly autoCompactionEnabled: boolean;
   readonly cwd: string | undefined;
   readonly workspaceCwd?: string;
   readonly grokLoopResumeSessionId?: string | null;
@@ -85,6 +91,7 @@ export type InteractiveTurnAttemptPort = {
   observedDshFinalAnswer: boolean;
   observedKimiFinalAnswer: boolean;
   observedZcodeFinalAnswer: boolean;
+  observedPiFinalAnswer: boolean;
   settleInteractiveAttempt(cli: InteractiveTurnCli): Promise<InteractiveAttemptDisposition>;
   appendAssistantChunkForTab(
     chunk: string,
@@ -116,6 +123,7 @@ export type InteractiveTurnAttemptPort = {
   handleStructuredHumanInteractionRequest: NonNullable<CodexStreamHandlers["onRequest"]>;
   canHandleStructuredHumanInteractionRequest(): boolean;
   resolveInteractiveMappedId(cli: CliName, sessionId: string): string | null;
+  upsertInteractiveMapping(cli: CliName, localSessionId: string, mappedSessionId: string): void;
   resolveCodexInteractiveSelection(sessionId: string): CodexRunSelection | null;
   getConversationTabById(tabId: string): { sessionId?: string | null; cli?: CliName } | null | undefined;
   createMessageId(): string;
@@ -145,5 +153,6 @@ export function createInteractiveTurnStrategies(): InteractiveTurnRegistry {
     dsh: createDshInteractiveTurnStrategy(),
     "kimi-code": createKimiCodeInteractiveTurnStrategy(),
     zcode: createZcodeInteractiveTurnStrategy(),
+    pi: createPiInteractiveTurnStrategy(),
   };
 }

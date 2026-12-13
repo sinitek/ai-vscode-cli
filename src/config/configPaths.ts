@@ -1,5 +1,6 @@
 import * as os from "os";
 import * as path from "path";
+import { resolvePiAgentDirectory } from "./piConfig";
 import type { CliName } from "../cli/types";
 import {
   resolveClaudeHomeDir,
@@ -55,6 +56,10 @@ export type ConfigPathMap = {
     config: string;
     configDir: string;
   };
+  pi: {
+    config: string;
+    configDir: string;
+  };
 };
 
 export function normalizeConfigPlatform(platform: LegacyConfigPlatformInput): ConfigPathPlatform {
@@ -78,6 +83,9 @@ export function normalizeConfigPlatform(platform: LegacyConfigPlatformInput): Co
   }
   if (platform === "zcode") {
     return "zcode";
+  }
+  if (platform === "pi") {
+    return "pi";
   }
   throw new Error(`Unsupported config platform: ${String(platform)}`);
 }
@@ -119,6 +127,10 @@ export function createConfigPaths(
     zcode: {
       config: path.join(resolveZcodeHomeDir(env, homeDir), "v2", "provider_config.json"),
       configDir: path.join(resolveZcodeHomeDir(env, homeDir), CONFIG_DIR_NAME),
+    },
+    pi: {
+      config: path.join(resolvePiAgentDirectory(undefined, { homeDir }), "settings.json"),
+      configDir: path.join(resolvePiAgentDirectory(undefined, { homeDir }), CONFIG_DIR_NAME),
     },
   };
 }

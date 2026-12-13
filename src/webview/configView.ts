@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import { t } from "../i18n";
 import { getCliDisplayName, getCliInstallCommands } from "../cli/installer";
 import { CLI_GLOBAL_SKILL_PLATFORMS, type CliGlobalSkillPlatform } from "../config/cliGlobalSkills";
+import { validatePiNativeDocument } from "../config/piNativeDocument";
 import { CLI_LIST } from "../cli/types";
 import { DISABLED_BUTTON_STYLES } from "./viewContentStyles/disabledButtons";
 import { MODAL_CLOSE_ICON_PATH } from "./modalComponents";
@@ -404,6 +405,7 @@ export function getConfigViewHtml(
       const downloadsDir = ${JSON.stringify(downloadsDir)};
       window.sinitekCliInstallCommands = ${JSON.stringify(getCliInstallCommands())};
       window.sinitekGlobalSkillTargets = ${JSON.stringify(SKILLS_WEBVIEW_TARGETS)};
+      const validatePiNativeDocument = (${validatePiNativeDocument.toString()});
       try {
         history.replaceState(null, "", configBase + "/index.html");
       } catch (error) {
