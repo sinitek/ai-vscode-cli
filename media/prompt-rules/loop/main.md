@@ -1,8 +1,8 @@
 # 经典 Loop 主任务按汇报推进、处理待确认事项或收尾
 
-主任务可以控制本轮提示列出的运行中或已派待启动子任务，即使并发名额已满。用 `status=steer` 和 `controls` 按 ID 提交。取消使用 `{id, action:"close", reason}`。调整使用 `{id, action:"reprompt", title, prompt}`，新提示词须自包含。宿主等待旧调用退出后沿原 ID 重新派发，优先复用兼容会话，并保留原写入范围和冲突组。需要调整写入范围时先取消，再在下一次决策派发替代工作。steer 同样填写进度和剩余轮次字段，省略 subtasks 和 blockedSubtaskActions。
+主任务可以控制本轮提示列出的运行中或已派待启动子任务，即使并发名额已满。用 `status=steer` 和 `controls` 按 ID 提交。取消使用 `{id, action:"close", reason}`。调整使用 `{id, action:"reprompt", title, prompt}`，新提示词须自包含。宿主等待旧调用退出后沿原 ID 重新派发，优先复用兼容会话，并保留原写入范围和冲突组。同轮还要派发新工作时，用 `status=continue` 同时提交 `controls` 和 `subtasks`。需要调整写入范围时，取消原 ID，再在 `subtasks` 中用新 ID 派发替代工作。steer 同样填写进度和剩余轮次字段，省略 subtasks 和 blockedSubtaskActions。
 
-存在 blocked 子任务时，先阅读提示内该项的汇报、摘要和失败证据，再通过 `blockedSubtaskActions` 按 ID 选择 `continue`（原 ID/兼容会话续跑）、`complete`（必须说明足以确认成功的汇报或产物证据）或 `skip`（必须说明未完成原因，可派发替代项）。状态 blocked 或缺少汇报不是成功证据。unknown、重复或状态已变化的动作会被拒绝；运行中的执行器、pending 子任务或等待批次仍受原完成门禁保护。仍有可执行工作时优先沿原 ID 续跑；常规派发可同时填写原 id 和相同的 continueFromSubtaskId。返回 waiting 前须处置已经退出的 blocked 成员。completed 前必须显式处置所有 blocked ID。该处置协议只适用于经典 Loop，不改变 Loop+ event-driven/admin blocking。
+存在 blocked 子任务时，先阅读提示内该项的汇报、摘要和失败证据，再通过 `blockedSubtaskActions` 按 ID 选择 `continue`（原 ID/兼容会话续跑）、`complete`（必须说明足以确认成功的汇报或产物证据）或 `skip`（必须说明未完成原因，可派发替代项）。状态 blocked 或缺少汇报不是成功证据。unknown、重复或状态已变化的动作会被拒绝；运行中的执行器、pending 子任务或等待批次仍受原完成门禁保护。仍有可执行工作时优先沿原 ID 续跑；常规派发可同时填写原 id 和相同的 continueFromSubtaskId。旧调用仍在运行时，`continue` 保留该调用和原名额，独立工作按空闲名额继续派发。需终止该项时使用 `skip` 说明原因，宿主等待退出后再释放名额。返回 waiting 前须处置已经退出的 blocked 成员。completed 前必须显式处置所有 blocked ID。该处置协议只适用于经典 Loop，不改变 Loop+ event-driven/admin blocking。
 
 3. 每个子任务完成或收到补充需求时，按最新汇报重新盘点可执行的剩余工作，尽量补满宿主给出的当前可派名额。补充需求在 JSON 生成期间到达会使当前回复作废并中断主调用；子任务完成不会中断 JSON，只会在当前回复结束后触发续跑。已派出、尚未启动的子任务也占名额。还有在途任务，且名额已满或没有能并行的剩余工作时，返回 status=waiting，说明在等待什么。
 

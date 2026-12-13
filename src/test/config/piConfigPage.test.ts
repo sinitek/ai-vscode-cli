@@ -17,7 +17,7 @@ function readUi(): string {
 
 function loadPiPageUtils() {
   const source = readUi();
-  const start = source.indexOf("const PI_UI_THINKING_LEVELS =");
+  const start = source.indexOf("const PI_UI_DOCUMENT_FILES =");
   const end = source.indexOf("function PiConfigEditor", start);
   assert.ok(start >= 0 && end > start);
   const sandbox: Record<string, unknown> = { URL };
@@ -149,7 +149,7 @@ function renderPiConfigListHarness(source: string) {
 
 function createPiEditorHarness(configContent: string) {
   const source = readUi();
-  const start = source.indexOf("const PI_UI_THINKING_LEVELS =");
+  const start = source.indexOf("const PI_UI_DOCUMENT_FILES =");
   const end = source.indexOf("const ConfigEditorPanel =", start);
   assert.ok(start >= 0 && end > start, "找不到 Pi 实际配置编辑器");
   const makeHooks = () => {
@@ -261,15 +261,16 @@ test("Pi 可视化保存高档思考映射并更新对话和 Loop 的可用选�
   assert.doesNotMatch(page.saves[1].payload.content, /"xhigh"/);
 });
 
-test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换交互", async () => {
+test("Pi 可视化使用共享 provider 凭据、模型 URL 覆盖及 Grok 双栏交互", async () => {
   const config = {
     schemaVersion: 2,
     agentDir: "~/.pi/agent",
     settings: { defaultProvider: "gateway", defaultModel: "old", defaultThinkingLevel: "high" },
     models: { providers: { gateway: {
-      baseUrl: "https://pi.example/v1", api: "openai-responses", apiKey: "$PI_KEY",
+      baseUrl: "https://pi.example/v1", api: "openai-codex-responses", apiKey: "$PI_KEY",
       models: [
-        { id: "old", name: "旧模型", contextWindow: 32000, maxTokens: 8192, reasoning: true, hidden: { keep: true } },
+        { id: "old", name: "旧模型", api: "openai-completions", baseUrl: "https://model.pi.example/v1",
+          contextWindow: 32000, maxTokens: 8192, reasoning: true, hidden: { keep: true } },
         { id: "fallback", name: "备用模型", hidden: { keep: true } },
       ],
     } } },
@@ -284,17 +285,72 @@ test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换�
   assert.equal(workspace?.props.children[0].props.className, "grok-model-sidebar");
   assert.equal(workspace?.props.children[1].props.className, "grok-model-detail");
   assert.equal(findElement(tree, (props) => props.className === "grok-model-sidebar")?.props["aria-label"], "模型管理");
-  assert.equal(findElement(tree, (props) => props.title === "供应商配置")?.props.description, "同一供应商下的模型共用连接与凭据；模型可单独覆盖。");
-  assert.ok(findElement(tree, (props) => props.label === "默认思考档位"), "Pi 默认思考力度复用共享可视字段");
+  assert.equal(findElement(tree, (props) => props.title === "Pi Agent"), undefined);
+  assert.equal(findElement(tree, (props) => props.title === "供应商配置"), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "供应商名称"), undefined);
+  const common = findElement(tree, (props) => props["data-testid"] === "pi-common-parameters");
+  assert.ok(common);
+  assert.ok(findElement(common, (props) => props.label === "Agent 目录（PI_CODING_AGENT_DIR）"));
+  assert.equal(findElement(common, (props) => props.label === "API Key")?.props.value, "$PI_KEY");
+  assert.equal(findElement(common, (props) => props.label === "Base URL")?.props.value, "https://pi.example/v1");
+  assert.equal(findElement(common, (props) => props.label === "API"), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "API")?.props.value, "openai-completions");
+  assert.equal(findElement(tree, (props) => props.label === "模型 API Key"), undefined,
+    "同一 provider 的模型共享 API Key");
+  assert.equal(findElement(tree, (props) => props.label === "Base URL 覆盖")?.props.value, "https://model.pi.example/v1");
+  assert.equal(findElement(tree, (props) => props.label === "默认模型"), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "默认思考档位"), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "模型名称"), undefined);
+  assert.equal(findElement(tree, (props) => props.children === "gateway / old"), undefined);
+  assert.ok(findElement(tree, (props) => props.children === "old"));
+  assert.equal(findElement(tree, (props) => props.children === "设为默认模型"), undefined);
+
+  const sharedKey = findElement(common, (props) => props.label === "API Key");
+  const sharedUrl = findElement(common, (props) => props.label === "Base URL");
+  const modelUrl = findElement(tree, (props) => props.label === "Base URL 覆盖");
+  const modelApi = findElement(tree, (props) => props.label === "API");
+  assert.ok(sharedKey && sharedUrl && modelUrl && modelApi);
+  const modelApiOptions = modelApi.props.options as Array<{ value: string; label: string }>;
+  assert.equal(modelApiOptions.at(-1)?.value, "openai-codex-responses");
+  assert.equal(modelApiOptions.at(-1)?.label, "openai-codex-responses (官 key)");
+  (sharedKey.props.onChange as (value: string) => void)("shared-updated-key");
+  tree = page.render();
+  const updatedModelApi = findElement(tree, (props) => props.label === "API");
+  assert.ok(updatedModelApi);
+  (updatedModelApi.props.onChange as (value: string) => void)("openai-codex-responses");
+  tree = page.render();
+  assert.equal(findElement(tree, (props) => props["data-testid"] === "pi-codex-api-key-note")?.props.children,
+    "openai-codex-responses 要求凭据是包含 chatgpt_account_id 的 ChatGPT/Codex OAuth JWT。普通 API Key 请改选 openai-responses。");
+  const codexApi = findElement(tree, (props) => props.label === "API");
+  assert.ok(codexApi);
+  (codexApi.props.onChange as (value: string) => void)("anthropic-messages");
+  tree = page.render();
+  assert.equal(findElement(tree, (props) => props["data-testid"] === "pi-codex-api-key-note"), undefined,
+    "其它模型 API 不显示 Codex OAuth 凭据说明");
+  const anthropicApi = findElement(tree, (props) => props.label === "API");
+  assert.equal(anthropicApi?.props.value, "anthropic-messages");
+  (anthropicApi?.props.onChange as (value: string) => void)("");
+  tree = page.render();
+  assert.ok(findElement(tree, (props) => props["data-testid"] === "pi-codex-api-key-note"),
+    "API 类型留空并继承 Codex Responses 时仍显示凭据说明");
+  const inheritedCodexApi = findElement(tree, (props) => props.label === "API");
+  assert.ok(inheritedCodexApi);
+  (inheritedCodexApi.props.onChange as (value: string) => void)("anthropic-messages");
+  tree = page.render();
+  const updatedModelUrl = findElement(tree, (props) => props.label === "Base URL 覆盖");
+  assert.ok(updatedModelUrl);
+  (updatedModelUrl.props.onChange as (value: string) => void)("https://model-override.example/v1");
+  tree = page.render();
+  assert.equal(findElement(tree, (props) => props.label === "Base URL 覆盖")?.props.value, "https://model-override.example/v1");
+
   let editorTitle = findElement(tree, (props) => props["data-testid"] === "pi-editor-mode");
   assert.equal(editorTitle?.props["data-mode"], "visual");
   assert.deepEqual(Array.from(editorTitle?.props.tabs, (tab: { value: string }) => tab.value), ["visual", "source"]);
-  assert.equal(findElement(tree, (props) => props.label === "默认模型")?.props.value, JSON.stringify(["gateway", "old"]));
-  assert.ok(findElement(tree, (props) => props.label === "模型 ID"));
-  assert.equal(findElement(tree, (props) => typeof props.children === "string" && props.children.endsWith(".json")), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "旧档案启动模型"), undefined);
   editorTitle?.props.tabs[1].onClick();
   tree = page.render();
   assert.equal(findElement(tree, (props) => props["data-testid"] === "pi-editor-mode")?.props["data-mode"], "source");
+  assert.ok(findElement(tree, (props) => props.label === "Agent 目录（PI_CODING_AGENT_DIR）"));
   assert.ok(findElement(tree, (props) => props["aria-label"] === "models.json 源码"));
   findElement(tree, (props) => props.children === "settings.json")?.props.onClick();
   tree = page.render();
@@ -306,9 +362,7 @@ test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换�
   findElement(tree, (props) => props["data-testid"] === "pi-editor-mode")?.props.tabs[0].onClick();
 
   tree = page.render();
-  const openAdd = findElement(tree, (props) => props.children === "新增");
-  assert.ok(openAdd);
-  openAdd.props.onClick();
+  findElement(tree, (props) => props.children === "新增")?.props.onClick();
   tree = page.render();
   const modalElement = findElement(tree, (_props, type) => typeof type === "function" && (type as Function).name === "PiProviderModelAddModal");
   assert.ok(modalElement);
@@ -316,8 +370,8 @@ test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换�
   page.context.c = modalHooks.runtime;
   const renderModal = () => { modalHooks.reset(); return (modalElement.type as (props: Record<string, any>) => unknown)(modalElement.props); };
   let modal = renderModal();
-  const providerChoice = findElement(modal, (props) => props.label === "供应商");
-  assert.ok(providerChoice);
+  assert.equal(findElement(modal, (props) => props.label === "供应商"), undefined);
+  assert.equal(findElement(modal, (props) => props.label === "API Key"), undefined);
   let modelInput = findElement(modal, (props) => props.placeholder === "例如 gpt-6.1-sol");
   assert.ok(modelInput);
   assert.match(JSON.stringify(modal), /old.*参数作为起点/);
@@ -327,35 +381,7 @@ test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换�
   page.context.c = page.editorRuntime;
 
   tree = page.render();
-  assert.ok(findElement(tree, (props) => props.children === "gateway / copied-model"), "添加到现有供应商时复制模型参数");
-  findElement(tree, (props) => props.children === "新增")?.props.onClick();
-  tree = page.render();
-  const newProviderModalElement = findElement(tree, (_props, type) => typeof type === "function" && (type as Function).name === "PiProviderModelAddModal");
-  assert.ok(newProviderModalElement);
-  const newProviderHooks = page.createHooks();
-  page.context.c = newProviderHooks.runtime;
-  const renderNewProviderModal = () => { newProviderHooks.reset(); return (newProviderModalElement.type as (props: Record<string, any>) => unknown)(newProviderModalElement.props); };
-  modal = renderNewProviderModal();
-  const newProviderChoice = findElement(modal, (props) => props.label === "供应商");
-  assert.ok(newProviderChoice);
-  (newProviderChoice.props.onChange as (value: string) => void)("__new__");
-  modal = renderNewProviderModal();
-  assert.match(JSON.stringify(modal), /目标供应商提供/);
-  const providerInput = findElement(modal, (props) => props.placeholder === "例如 openai-compatible");
-  const baseUrlInput = findElement(modal, (props) => props.placeholder === "https://api.example.com/v1");
-  const keyInput = findElement(modal, (props) => props.placeholder === "API Key");
-  modelInput = findElement(modal, (props) => props.placeholder === "例如 gpt-6.1-sol");
-  assert.ok(providerInput && baseUrlInput && keyInput && modelInput);
-  (providerInput.props.onChange as (event: unknown) => void)({ target: { value: "custom-gateway" } });
-  (baseUrlInput.props.onChange as (event: unknown) => void)({ target: { value: "https://custom.example/v1" } });
-  (keyInput.props.onChange as (event: unknown) => void)({ target: { value: "test-key" } });
-  (modelInput.props.onChange as (event: unknown) => void)({ target: { value: "new-model" } });
-  modal = renderNewProviderModal();
-  (modal as { props: Record<string, any> }).props.onOk();
-  page.context.c = page.editorRuntime;
-
-  tree = page.render();
-  assert.ok(findElement(tree, (props) => props.children === "custom-gateway / new-model"), "新增模型加入 Grok 样式列表");
+  assert.ok(findElement(tree, (props) => props.children === "copied-model"));
   findElement(tree, (props) => props.children === "新增")?.props.onClick();
   tree = page.render();
   const duplicateModalElement = findElement(tree, (_props, type) => typeof type === "function" && (type as Function).name === "PiProviderModelAddModal");
@@ -366,42 +392,54 @@ test("Pi 可视化复用 Grok 双栏、字段、弹窗、确认与模式切换�
   let retryModal = renderRetryModal();
   const retryInput = findElement(retryModal, (props) => props.placeholder === "例如 gpt-6.1-sol");
   assert.ok(retryInput);
-  (retryInput.props.onChange as (event: unknown) => void)({ target: { value: "new-model" } });
+  (retryInput.props.onChange as (event: unknown) => void)({ target: { value: "copied-model" } });
   retryModal = renderRetryModal();
   (retryModal as { props: Record<string, any> }).props.onOk();
   retryModal = renderRetryModal();
   assert.ok(findElement(retryModal, (props) => props.role === "alert" && props.children === "模型 ID 无效或重复。"));
   assert.equal((duplicateModalElement.props as Record<string, any>).open, true);
   const correctedInput = findElement(retryModal, (props) => props.placeholder === "例如 gpt-6.1-sol");
-  (correctedInput?.props.onChange as (event: unknown) => void)({ target: { value: "new-model-2" } });
+  (correctedInput?.props.onChange as (event: unknown) => void)({ target: { value: "new-model" } });
   retryModal = renderRetryModal();
   (retryModal as { props: Record<string, any> }).props.onOk();
   page.context.c = page.editorRuntime;
+
   tree = page.render();
-  assert.ok(findElement(tree, (props) => props.children === "custom-gateway / new-model-2"));
-  const deleteModel = findElement(tree, (props) => props["aria-label"] === "删除模型 gateway / old");
+  assert.ok(findElement(tree, (props) => props.children === "new-model"));
+  const deleteModel = findElement(tree, (props) => props["aria-label"] === "删除模型 old");
   assert.ok(deleteModel);
   deleteModel.props.onClick({ stopPropagation: () => undefined });
   assert.equal(page.confirmations.length, 1);
   assert.equal(page.confirmations[0].title, "删除模型配置");
   page.confirmations[0].onOk();
   tree = page.render();
-  assert.equal(findElement(tree, (props) => props.label === "默认模型")?.props.value, JSON.stringify(["gateway", "fallback"]));
-  const thinking = findElement(tree, (props) => props.label === "默认思考档位");
-  assert.ok(thinking);
-  (thinking.props.onChange as (value: string) => void)("xhigh");
+  assert.equal(findElement(tree, (props) => props.label === "Base URL 覆盖")?.props.placeholder,
+    "留空时使用公共 Base URL");
+  assert.equal(findElement(tree, (props) => props.label === "默认思考档位"), undefined);
+  assert.equal(findElement(tree, (props) => props.label === "模型名称"), undefined);
   const save = findElement(page.render(), (props) => props.children === "保存");
   assert.ok(save);
   await save.props.onClick();
   const saved = JSON.parse(page.saves[0].payload.content);
-  assert.equal(saved.settings.defaultThinkingLevel, "xhigh");
+  assert.equal(saved.settings.defaultThinkingLevel, "high");
+  assert.equal(saved.settings.defaultModel, "fallback");
   assert.equal(saved.settings.quietStartup, true);
   assert.deepEqual(saved.mcp, config.mcp);
   assert.deepEqual(saved.models.providers.gateway.models[0].hidden, { keep: true });
   const copiedModel = saved.models.providers.gateway.models.find((entry: { id: string }) => entry.id === "copied-model");
   assert.equal(copiedModel.contextWindow, 32000);
+  assert.equal(copiedModel.baseUrl, "https://model-override.example/v1");
   assert.deepEqual(copiedModel.hidden, { keep: true });
-  assert.deepEqual(saved.models.providers["custom-gateway"].models, [{ id: "new-model" }, { id: "new-model-2" }]);
+  assert.equal(saved.models.providers.gateway.baseUrl, config.models.providers.gateway.baseUrl);
+  assert.equal(saved.models.providers.gateway.api, config.models.providers.gateway.api);
+  assert.equal(saved.models.providers.gateway.apiKey, "shared-updated-key");
+  const newModel = saved.models.providers.gateway.models.find((entry: { id: string }) => entry.id === "new-model");
+  assert.equal(newModel.baseUrl, "https://model-override.example/v1");
+  assert.equal(newModel.contextWindow, 32000);
+  assert.equal(newModel.apiKey, undefined);
+  assert.equal(newModel.name, undefined);
+  assert.equal(copiedModel.api, "anthropic-messages");
+  assert.equal(saved.models.providers.gateway.models.find((entry: { id: string }) => entry.id === "fallback").api, undefined);
 });
 
 test("actual Pi profile list creates, selects, reloads, and activates profiles independently", async () => {

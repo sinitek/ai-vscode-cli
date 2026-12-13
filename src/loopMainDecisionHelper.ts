@@ -70,7 +70,8 @@ function buildTemplate(status: DecisionStatus, maximum: number, context?: Classi
     controls: (context?.controllableSubtaskIds.length ? context.controllableSubtaskIds : ["active-subtask-id"])
       .slice(0, 1).map(id => ({ id, action: "close", reason: "说明为何取消该子任务" })),
   };
-  if (status === "continue" && maximum === 0) {
+  const closeForDispatch = maximum === 0 ? context?.controllableSubtaskIds[0] : undefined;
+  if (status === "continue" && maximum === 0 && !closeForDispatch) {
     return {
       status,
       available: false,
@@ -82,13 +83,14 @@ function buildTemplate(status: DecisionStatus, maximum: number, context?: Classi
       status,
       estimatedRemainingRounds: 1,
       ...progress,
+      ...(closeForDispatch ? { controls: [{ id: closeForDispatch, action: "close", reason: "说明为何取消该子任务以释放名额" }] } : {}),
       subtasks: [{
         id: "stable-readable-id",
         title: "子任务标题",
         progressWeightPercent: 50,
         writeFiles: ["src/example.ts"],
         prompt: "说明用户需求的背景、目标、范围和适用的项目要求。子任务在独立会话中执行，应在指令中提供完成工作所需的上下文，避免依赖主会话历史。描述预期交付并如实汇报实际修改、验证命令与结果以及尚未解决的事项，并明确需要向主任务交回哪些决策信息。",
-      }].slice(0, maximum),
+      }],
     };
   }
   const blockedActions = { blockedSubtaskActions: context

@@ -13,9 +13,9 @@ import { LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 import { runLoopMainDecisionHelper } from "../../loopMainDecisionHelper";
 import { validateLoopMainDecisionText } from "../../loopMainDecision";
 
-function harness() {
+function harness(subtaskMax = 1) {
   const context = createClassicDecisionContext({
-    subtaskMax: 1,
+    subtaskMax,
     blockedSubtaskIds: [],
     resumableSubtaskIds: [],
     controllableSubtaskIds: ["active-child"],
@@ -26,7 +26,7 @@ function harness() {
     let stderr = "";
     const code = runLoopMainDecisionHelper({
       argv: [
-        command, "--status", status, "--max-subtasks", "1",
+        command, "--status", status, "--max-subtasks", String(subtaskMax),
         "--context", JSON.stringify(context), "--receipt-dir", directory,
       ],
       ...(input !== undefined ? { readInput: () => input } : {}),
@@ -164,4 +164,37 @@ test("receipt write failure falls back to the full helper-validated JSON output"
   assert.equal(JSON.parse(stdout).status, "completed");
   assert.match(stderr, /ReceiptWriteFailed/u);
   assert.equal(validateLoopMainDecisionText(stdout, context).decision?.status, "completed");
+});
+
+test("continue helper issues a receipt for closing and dispatching at full capacity", t => {
+  const { context, directory, invoke } = harness(0);
+  t.after(() => removeClassicDecisionDirectory(directory));
+  const template = invoke("template", "continue");
+  assert.equal(template.code, 0, template.stderr);
+  const value = JSON.parse(template.stdout);
+  assert.equal(value.controls[0].id, "active-child");
+  const built = invoke("build", "continue", JSON.stringify(value));
+  assert.equal(built.code, 0, built.stderr);
+  const reply = inspectClassicDecisionSubmission(built.stdout.trim(), context, directory);
+  assert.deepEqual(reply.decision?.controls, value.controls);
+  assert.equal(reply.decision?.subtasks?.[0].id, "stable-readable-id");
+
+  const tooMany = invoke("build", "continue", JSON.stringify({
+    ...value, subtasks: [...value.subtasks, { ...value.subtasks[0], id: "extra" }],
+  }));
+  assert.equal(tooMany.code, 1);
+  assert.match(tooMany.stderr, /DispatchCapacity/u);
+
+  const sameId = invoke("build", "continue", JSON.stringify({
+    ...value, subtasks: [{ ...value.subtasks[0], id: "active-child" }],
+  }));
+  assert.equal(sameId.code, 1);
+  assert.match(sameId.stderr, /controls\[0\]\.id/u);
+
+  const reprompt = invoke("build", "continue", JSON.stringify({
+    ...value,
+    controls: [{ id: "active-child", action: "reprompt", title: "更新旧任务", prompt: value.subtasks[0].prompt }],
+  }));
+  assert.equal(reprompt.code, 1);
+  assert.match(reprompt.stderr, /DispatchCapacity/u);
 });

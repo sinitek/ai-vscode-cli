@@ -6106,7 +6106,7 @@ function createPiExampleProfile(baseUrl, apiKey, api, id, reasoning = false) {
   return {
     schemaVersion: 2,
     settings: { defaultProvider: PI_UI_QUICK_PROVIDER, defaultModel: id },
-    models: { providers: { [PI_UI_QUICK_PROVIDER]: { baseUrl, apiKey, api, models: [{ id, reasoning }] } } },
+    models: { providers: { [PI_UI_QUICK_PROVIDER]: { baseUrl, apiKey, models: [{ id, api, reasoning }] } } },
   };
 }
 
@@ -7381,19 +7381,17 @@ const ModelImportModal = ({ platform, draft, configIdentity, getCurrentDraft, ge
   });
 };
 
-const PI_UI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const PI_UI_DOCUMENT_FILES = { models: "models.json", settings: "settings.json" };
+const PI_UI_APIS = [
+  "openai-completions", "openai-responses", "anthropic-messages", "bedrock-converse-stream",
+  "mistral-conversations", "google-generative-ai", "typesafe-system-one", "openai-codex-responses",
+];
 function renderGrokModelWorkspace(sidebar, detail) {
   return be.jsxs("div", {
     className: "grok-model-workspace",
     children: [sidebar, be.jsx("div", { className: "grok-model-detail", children: detail })],
   });
 }
-
-const PI_UI_DOCUMENT_FILES = { models: "models.json", settings: "settings.json" };
-const PI_UI_APIS = [
-  "openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages",
-  "bedrock-converse-stream", "mistral-conversations", "google-generative-ai", "typesafe-system-one",
-];
 function piUiValidId(id) {
   return typeof id === "string" && id.trim() === id && id && !/[\r\n\0]/.test(id);
 }
@@ -7426,39 +7424,16 @@ function piUiModelRefs(profile) {
     (entry.models || []).map((model) => ({ provider, id: model.id, label: model.name || model.id })));
 }
 
-function PiProviderModelAddModal({ disabled, open, providers, providerId, onAdd, onClose, templateModel, templateProviderId, templateModelConfig, renderSelect }) {
+function PiProviderModelAddModal({ disabled, open, providerId, onAdd, onClose, templateModel, templateModelConfig }) {
   const [modelId, setModelId] = c.useState("");
-  const [providerChoice, setProviderChoice] = c.useState("");
-  const [newProviderId, setNewProviderId] = c.useState("");
-  const [baseUrl, setBaseUrl] = c.useState("");
-  const [api, setApi] = c.useState(PI_UI_DEFAULT_API);
-  const [apiKey, setApiKey] = c.useState("");
   const [error, setError] = c.useState("");
   const inputRef = c.useRef(null);
   const submit = () => {
     try {
-      const selectedProvider = providerChoice || providerId || providers[0] || "__new__";
-      const targetProvider = selectedProvider === "__new__" ? newProviderId.trim() : selectedProvider;
-      if (!piUiValidId(targetProvider) || targetProvider.includes("/") || targetProvider.length > 128
-        || ["__proto__", "constructor", "prototype"].includes(targetProvider)) {
-        throw new Error("供应商 ID 无效。");
-      }
-      if (selectedProvider === "__new__" && Object.prototype.hasOwnProperty.call(providers, targetProvider)) {
-        throw new Error("供应商 ID 已存在，请选择已有供应商。");
-      }
-      const modelTemplate = selectedProvider === templateProviderId && templateModelConfig
-        ? JSON.parse(JSON.stringify(templateModelConfig)) : undefined;
+      const modelTemplate = templateModelConfig ? JSON.parse(JSON.stringify(templateModelConfig)) : undefined;
       if (modelTemplate) delete modelTemplate.name;
-      onAdd(targetProvider, modelId.trim(), selectedProvider === "__new__" ? {
-        ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
-        ...(api ? { api } : {}),
-        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-      } : {}, modelTemplate);
+      onAdd(providerId, modelId.trim(), {}, modelTemplate);
       setModelId("");
-      setProviderChoice("");
-      setNewProviderId("");
-      setBaseUrl("");
-      setApiKey("");
       setError("");
       onClose();
     } catch (failure) {
@@ -7471,8 +7446,8 @@ function PiProviderModelAddModal({ disabled, open, providers, providerId, onAdd,
     width: 400,
     rootClassName: "grok-add-model-modal",
     destroyOnClose: true,
-    afterOpenChange: (visible) => { if (visible) { inputRef.current?.focus(); setProviderChoice(""); } },
-    onCancel: () => { setModelId(""); setProviderChoice(""); setNewProviderId(""); setBaseUrl(""); setApiKey(""); setError(""); onClose(); },
+    afterOpenChange: (visible) => { if (visible) inputRef.current?.focus(); },
+    onCancel: () => { setModelId(""); setError(""); onClose(); },
     onOk: submit,
     okText: "添加",
     okButtonProps: { disabled: disabled || !modelId.trim() },
@@ -7480,32 +7455,6 @@ function PiProviderModelAddModal({ disabled, open, providers, providerId, onAdd,
     children: be.jsxs("div", {
       className: "grok-model-dialog-content",
       children: [
-        providers.length
-          ? renderSelect("供应商", providerChoice || providerId || providers[0], setProviderChoice, [
-              ...providers.map((id) => ({ value: id, label: id })), { value: "__new__", label: "新增供应商" },
-            ], { disabled })
-          : null,
-        (providerChoice || providerId || providers[0] || "__new__") === "__new__"
-          ? be.jsxs("div", { className: "config-visual-form-grid", children: [
-              be.jsx("label", { className: "config-visual-field", children: [
-                be.jsx("span", { children: "供应商 ID" }),
-                be.jsx(zi, { value: newProviderId, disabled, placeholder: "例如 openai-compatible",
-                  onChange: (event) => { setNewProviderId(event.target.value); setError(""); } }),
-              ] }),
-              be.jsx("label", { className: "config-visual-field", children: [
-                be.jsx("span", { children: "接口地址" }),
-                be.jsx(zi, { value: baseUrl, disabled, placeholder: "https://api.example.com/v1",
-                  onChange: (event) => { setBaseUrl(event.target.value); setError(""); } }),
-              ] }),
-              renderSelect("Pi API", api, (value) => setApi(value),
-                PI_UI_APIS.map((value) => ({ value, label: value })), { disabled, allowCustomValue: true }),
-              be.jsx("label", { className: "config-visual-field", children: [
-                be.jsx("span", { children: "API Key" }),
-                be.jsx(zi, { type: "password", autoComplete: "off", value: apiKey, disabled, placeholder: "API Key",
-                  onChange: (event) => { setApiKey(event.target.value); setError(""); } }),
-              ] }),
-            ] })
-          : null,
         be.jsx("label", { className: "config-visual-field", children: [
           be.jsx("span", { children: "模型 ID" }),
           be.jsx(zi, { ref: inputRef, value: modelId, disabled, placeholder: "例如 gpt-6.1-sol",
@@ -7513,9 +7462,9 @@ function PiProviderModelAddModal({ disabled, open, providers, providerId, onAdd,
             onPressEnter: (event) => { if (!event.nativeEvent?.isComposing) submit(); } }),
         ] }),
         error ? be.jsx("div", { role: "alert", className: "grok-model-action-error", children: error }) : null,
-        be.jsx("div", { className: "grok-model-copy-hint", children: templateModel && (providerChoice || providerId || providers[0]) === templateProviderId
+        be.jsx("div", { className: "grok-model-copy-hint", children: templateModel
           ? `新增模型将使用“${templateModel}”中的模型参数作为起点，随后可逐项调整。`
-          : "请填写模型参数；接口和凭据由目标供应商提供。" }),
+          : "新增模型将使用公共参数中的接口地址、协议和 API Key。" }),
       ],
     }),
   });
@@ -7676,15 +7625,15 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
   function renderModels() {
     const document = nativeDocument("models");
     const providers = document.providers || {};
+    const defaultModel = nativeDocument("settings");
     const references = piUiModelRefs({ models: document });
     const selected = references.find((entry) => entry.provider === selectedProvider && entry.id === selectedModel) || references[0];
-    const providerId = selected?.provider || "";
+    const providerId = selected?.provider || defaultModel.defaultProvider || Object.keys(providers)[0] || "custom";
     const provider = providerId ? providers[providerId] : null;
     const models = Array.isArray(provider?.models) ? provider.models : [];
     const model = models.find((entry) => entry.id === selected?.id);
-    const defaultModel = nativeDocument("settings");
     const updateProvider = (key, value) => {
-      const next = piUiSetField(provider, key, value);
+      const next = piUiSetField(provider || { models: [] }, key, value);
       change({ ...profile, models: { ...document, providers: { ...providers, [providerId]: next } } });
     };
     const updateModel = (key, value, currentProfile = profile) => {
@@ -7744,31 +7693,19 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
           const selectedItem = selected?.provider === reference.provider && selected?.id === reference.id;
           return be.jsxs("div", { className: "grok-model-row", children: [
             be.jsx(xn, { className: "grok-model-select", type: selectedItem ? "primary" : "default",
-              "aria-pressed": selectedItem, title: reference.provider + " / " + reference.label,
+              "aria-pressed": selectedItem, title: reference.id,
               onClick: () => { setSelectedProvider(reference.provider); setSelectedModel(reference.id); },
-              children: reference.provider + " / " + reference.label }),
+              children: reference.id }),
             be.jsx(xn, { className: "grok-model-delete", type: "text", size: "small", danger: true,
-              icon: be.jsx(DeleteIcon, {}), "aria-label": `删除模型 ${reference.provider} / ${reference.id}`,
+              icon: be.jsx(DeleteIcon, {}), "aria-label": `删除模型 ${reference.id}`,
               onClick: (event) => { event.stopPropagation(); deleteModel(reference); } }),
           ] }, key);
         }) }),
         references.length ? null : be.jsx("div", { role: "status", children: "尚无模型，请先添加。" }),
       ],
     });
-    const detail = model && provider ? be.jsxs(be.Fragment, { children: [
-      renderSection("供应商配置", "同一供应商下的模型共用连接与凭据；模型可单独覆盖。", be.jsxs("div", {
-        className: "config-visual-form-grid",
-        children: [
-          field("供应商 ID", providerId, () => {}, { disabled: true }),
-          field("供应商名称", provider.name, (value) => updateProvider("name", value)),
-          field("Base URL", provider.baseUrl, (value) => updateProvider("baseUrl", value), { placeholder: "https://api.example.com/v1" }),
-          select("默认 API", provider.api || "", PI_UI_APIS.map((api) => [api, api]), (value) => updateProvider("api", value), { allowCustomValue: true }),
-          field("API Key", provider.apiKey, (value) => updateProvider("apiKey", value), {
-            type: "password", autoComplete: "off", placeholder: "也可引用 $ENV_NAME 或 !command",
-          }),
-        ],
-      })),
-      renderSection(`${providerId} / ${model.name || model.id}`, "未展示的 Pi 原生模型参数会保留。", be.jsxs("div", {
+    const detail = model && provider ? be.jsx(be.Fragment, { children: [
+      renderSection(model.id, "模型可单独指定 API 类型和 Base URL；API Key 由当前 provider 下模型共享。", be.jsxs("div", {
         className: "config-visual-form-grid",
         children: [
           field("模型 ID", model.id, (value) => {
@@ -7780,41 +7717,46 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
             setSelectedModel(value.trim());
             setEditError("");
           }, { onBlur: (event) => { if (event.target.value.trim() !== model.id) event.target.value = model.id; } }),
-          field("模型名称", model.name, (value) => updateModel("name", value)),
-          field("模型 Base URL", model.baseUrl, (value) => updateModel("baseUrl", value), { placeholder: "留空时使用供应商地址" }),
-          select("模型 API", model.api || "", [["", "跟随供应商"], ...PI_UI_APIS.map((api) => [api, api])], (value) => updateModel("api", value), { allowCustomValue: true }),
-          field("模型 API Key", model.apiKey, (value) => updateModel("apiKey", value), { type: "password", autoComplete: "off", placeholder: "留空时使用供应商凭据" }),
+          field("Base URL 覆盖", model.baseUrl, (value) => updateModel("baseUrl", value), {
+            placeholder: "留空时使用公共 Base URL",
+            help: "仅此模型使用该地址；留空时继承公共参数中的 Base URL。",
+          }),
+          select("API", model.api || "", [["", "沿用 provider 默认"], ...PI_UI_APIS.map((api) => [api,
+            api === "openai-codex-responses" ? `${api} (官 key)` : api])],
+            (value) => updateModel("api", value), { allowCustomValue: true }),
+          (model.api || provider.api) === "openai-codex-responses" && String(provider.apiKey || "").trim()
+            ? be.jsx("p", {
+              className: "dsh-common-parameter-note",
+              "data-testid": "pi-codex-api-key-note",
+              children: "openai-codex-responses 要求凭据是包含 chatgpt_account_id 的 ChatGPT/Codex OAuth JWT。普通 API Key 请改选 openai-responses。",
+            })
+            : null,
           field("上下文窗口", model.contextWindow, (value) => updateModelInteger("contextWindow", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
           field("最大输出 Token", model.maxTokens, (value) => updateModelInteger("maxTokens", value), { type: "number", min: 1, step: 1, placeholder: "Pi 默认值" }),
           select("支持思考", model.reasoning === true ? "true" : model.reasoning === false ? "false" : "", [["", "跟随 Pi 默认"], ["true", "支持"], ["false", "不支持"]], (value) => updateModel("reasoning", value === "" ? "" : value === "true")),
           ...(model.reasoning === true ? [renderExtendedThinking("xhigh"), renderExtendedThinking("max")] : []),
-          actions([
-            button("设为默认模型", () => change({ ...profile, model: undefined,
-              settings: { ...defaultModel, defaultProvider: providerId, defaultModel: model.id } })),
-            button("删除模型", () => deleteModel(selected), { danger: true }),
-          ]),
+          actions([button("删除模型", () => deleteModel(selected), { danger: true })]),
         ],
       })),
     ] }) : be.jsx("div", { role: "status", children: "从左侧添加模型，开始配置。" });
-    const providersForDialog = Object.keys(providers);
     return stack([
       be.jsxs("section", { className: "cli-common-parameters", "data-testid": "pi-common-parameters", children: [
         be.jsx("strong", { children: "公共参数" }),
-        select("默认模型", defaultModel.defaultProvider && defaultModel.defaultModel
-          ? JSON.stringify([defaultModel.defaultProvider, defaultModel.defaultModel]) : "",
-          [["", "Pi 自动选择"], ...references.map((item) => [JSON.stringify([item.provider, item.id]), item.provider + " / " + item.label])],
-          (value) => { const [providerValue = "", modelValue = ""] = value ? JSON.parse(value) : []; change({ ...profile, model: undefined,
-            settings: piUiSetField(piUiSetField(defaultModel, "defaultProvider", providerValue), "defaultModel", modelValue) }); }),
-        select("默认思考档位", profile.thinking || defaultModel.defaultThinkingLevel || "",
-          [["", "Pi 自动选择"], ...PI_UI_THINKING_LEVELS.map((level) => [level, level])],
-          (value) => change({ ...profile, thinking: undefined, settings: piUiSetField(defaultModel, "defaultThinkingLevel", value) })),
-        profile.model ? field("旧档案启动模型", profile.model, (value) => change(piUiSetField(profile, "model", value))) : null,
+        be.jsx("div", { style: { gridColumn: "1 / -1" }, children: agentField }),
+        field("API Key", provider?.apiKey, (value) => updateProvider("apiKey", value), {
+          type: "password", autoComplete: "off", placeholder: "Pi Agent 共享凭据",
+          help: "此凭据由当前 provider 下的模型共享；API 类型可在各模型详情中单独配置。Pi 原生登录凭据在此档案之外管理。",
+        }),
+        field("Base URL", provider?.baseUrl, (value) => updateProvider("baseUrl", value), {
+          placeholder: "https://api.example.com/v1",
+          help: "当前 provider 下模型共用的默认地址；单个模型可在详情中填写覆盖。",
+        }),
       ] }),
       renderGrokModelWorkspace(sidebar, detail),
       be.jsx(PiProviderModelAddModal, { disabled: disabled || Boolean(profileError || sourceError), open: addModelOpen,
-        providers: providersForDialog, providerId: selected?.provider || "", onAdd: addProviderModel,
+        providerId, onAdd: addProviderModel,
         onClose: () => setAddModelOpen(false), templateModel: selected?.id || "",
-        templateProviderId: selected?.provider || "", templateModelConfig: model, renderSelect }),
+        templateModelConfig: selected && selected.provider === providerId ? model : null }),
     ]);
   }
 
@@ -7841,7 +7783,7 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
       style: { height: "100%", display: "flex", flexDirection: "column", minWidth: 0 },
       bodyStyle: { flex: 1, overflow: "auto", minHeight: 0, minWidth: 0, padding: "12px" },
       children: stack([
-        renderSection("Pi Agent", "配置文件和 Skills 使用此用户级 Agent 目录。", agentField),
+        mode === "source" ? renderSection("Pi Agent", "配置文件和 Skills 使用此用户级 Agent 目录。", agentField) : null,
         mode === "source" ? actions(Object.entries(PI_UI_DOCUMENT_FILES).map(([key, filename]) => button(filename, () => switchSection(key), {
           key, type: key === section ? "primary" : "default", "aria-pressed": key === section, disabled: disabled || Boolean(sourceError),
         }))) : null,

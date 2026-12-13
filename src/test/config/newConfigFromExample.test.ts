@@ -177,8 +177,10 @@ test("Pi 快捷添加沿用共享必填弹窗并生成原生多模型配置", as
   const profile = JSON.parse(imported.content);
   assert.equal(profile.models.providers["sinitek-custom"].baseUrl, "https://pi.example/v1");
   assert.equal(profile.models.providers["sinitek-custom"].apiKey, "pi-test-secret");
-  assert.equal(profile.models.providers["sinitek-custom"].api, "openai-responses");
-  assert.deepEqual(profile.models.providers["sinitek-custom"].models, [{ id: "gpt-6.1-sol", reasoning: true }]);
+  assert.equal(profile.models.providers["sinitek-custom"].api, undefined);
+  assert.deepEqual(profile.models.providers["sinitek-custom"].models, [
+    { id: "gpt-6.1-sol", api: "openai-responses", reasoning: true },
+  ]);
   assert.equal(profile.settings.defaultModel, "gpt-6.1-sol");
   assert.deepEqual(JSON.parse(saved[0].content), profile);
   assert.equal(saved[0].content, saved[0].configContent);

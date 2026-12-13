@@ -543,7 +543,7 @@ Vibe 对话面板在首次发送前读取当前 Pi 档案的模型和默认思�
 
 Pi 使用 canonical 包 `@earendil-works/pi-coding-agent`，当前交付版本为 1.10.0。安装提示使用 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`。PI-11 的档案 v2 在原配置中心提供可视化与原生 JSON 双模式，同时编辑 `models.json` 和 `settings.json`。模型列表支持多个供应商和模型，可增删改并选择默认模型。可视化编辑保留未展示字段，无效源码保留最后有效草稿并阻止保存。旧档案在读取时迁移，保留 Agent 目录及启动模型和 thinking 覆盖。 Loop 运行尊重已选择的 Pi 原生思考档位，未选择时继承 Pi 档案。
 
-PI-14 配置页与 Grok 复用公共字段渲染、JSON/TOML 模式页签、公共参数区、左侧模型列表和右侧详情表单、添加及删除确认弹窗的布局和交互；模型数据仍分别使用 Pi 原生 JSON 和 Grok TOML。默认模型与 thinking 和模型列表在同一个可视化编辑器中。JSON 源码模式可切换 models.json 和 settings.json，保存时提交两份文件的修改。新增已有 Pi provider 下的模型时，复制所选模型的其它参数，使用输入的 ID，并省略可选显示名；新增 provider 则从空模型起步。Pi 快捷添加复用范例模型解析弹窗，按 Pi provider 的 `baseUrl`、`apiKey`、`api`、模型 ID 和默认引用生成配置。现有 Pi provider 可安全解析 OpenAI、Anthropic 和 Google 兼容模型；未知 API 保留自定义配置入口。
+PI-14 配置页与 Grok 复用公共字段渲染、JSON/TOML 模式页签、公共参数区、左侧模型列表和右侧详情表单、添加及删除确认弹窗的布局和交互；模型数据仍分别使用 Pi 原生 JSON 和 Grok TOML。可视化公共参数区提供 Agent 目录、provider 共享 API Key 和默认 Base URL，下方为模型列表与详情，不展示 provider ID、独立 provider 配置区、默认模型或默认 thinking 控件。左侧只显示模型 ID，模型详情不编辑模型名称；provider ID、模型名称及既有默认模型/思考设置仍按原生 JSON 保留，新增 provider ID 由配置流程写入。公共 API Key 和 Base URL 供当前 provider 下多个模型共享；API 类型在模型详情中按模型单独配置，留空时继承 Pi 原生 provider API。模型详情可选覆盖 `baseUrl`，设置时优先于公共 Base URL，留空时继承。模型没有单独 API Key，认证使用 provider 共享凭据或 Pi 原生凭据。选择 openai-codex-responses 时，凭据必须是含 chatgpt_account_id 的 ChatGPT/Codex OAuth JWT；普通 API Key 应选择 openai-responses，可视化详情在共享 API Key 存在时提示此兼容要求。公共连接参数绑定当前所选模型的 provider；编辑旧的多 provider 档案时切换模型会切换公共参数的编辑目标。新增模型归属当前 provider，复制所选模型的其它参数并使用输入 ID，不生成可选显示名。JSON 源码模式可切换 `models.json` 和 `settings.json`，保存时提交两份文件的修改，Agent 目录仍可编辑。Pi 快捷添加复用范例模型解析弹窗，按 Pi provider 的 `baseUrl`、`apiKey`、模型 API 和模型 ID 生成配置。现有 Pi provider 可安全解析 OpenAI、Anthropic 和 Google 兼容模型；未知 API 保留自定义配置入口。
 
 配置列表 Pi 卡片的「执行」将终端启动命令 `pi` 复制到剪贴板。
 
@@ -918,7 +918,7 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 经典 Loop 的父任务记录在主模型等待活动子任务期间保持 `running`，作为当前编排所有权的生命周期状态；群聊主任务成员按主模型实际调用状态显示“运行中”或“等待中”。中断后继续时，恢复子任务交接给主控制器前先订阅唤醒事件，任何一个子任务提交成功汇报后都可触发主任务重新评估补派或等待。活动 ID 对应的 `blocked` 子任务仍占用并发名额，防止恢复期间重复补派。群聊补充需求写入后同样唤醒等待中的经典主循环。
 
-经典 Loop 主模型可用 `steer` 取消或调整运行中、已派待启动的子任务，并发满额时仍可执行。可从群聊「补充需求」告知主任务要取消哪项工作，或提供调整后的目标。取消只将目标子任务记为跳过，其他任务继续。调整时宿主等待旧调用退出，沿原子任务 ID 使用新标题和提示词重新派发，优先续用兼容的 CLI 会话。新指令保留原并发写入范围。群聊决策统计显示关闭和重派记录。
+经典 Loop 主模型可用 `steer` 取消或调整运行中、已派待启动的子任务，并发满额时仍可执行。可从群聊「补充需求」告知主任务要取消哪项工作，或提供调整后的目标。取消只将目标子任务记为跳过，其他任务继续。调整时宿主等待旧调用退出，沿原子任务 ID 使用新标题和提示词重新派发，优先续用兼容的 CLI 会话。新指令保留原并发写入范围。群聊决策统计显示关闭和重派记录。`continue` 可同时提交 `controls` 和 `subtasks`。宿主确认目标退出后按实际剩余名额派发替代或独立任务。仍在执行的 blocked 成员收到续接指令时保留当前调用，其它独立任务可同轮启动。要取消该 blocked 成员，可提交带理由的 `blockedSubtaskActions.skip`。
 
 ## 2026-12-10 Loop 与 Loop+ 实际运行 Tab 巡检
 

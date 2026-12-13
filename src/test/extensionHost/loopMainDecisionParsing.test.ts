@@ -107,8 +107,9 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
   await host.runClassicLoopMainDecision(options);
   const prompt = prompts[0];
   assert.match(prompt, /启动 1~10 个子任务/);
-  assert.match(prompt, /每批最多 10 个子任务/);
+  assert.match(prompt, /普通派发最多 10 个子任务/);
   assert.match(prompt, /数组长度 1~10/);
+  assert.match(prompt, /同轮 close 可按释放的名额增加 subtasks/u);
   assert.match(prompt, /可独立推进的工作足够时，必须用满当前可派名额/u);
   assert.match(prompt, /helper 模板和 JSON 示例中的子任务数量只用于展示结构/u);
   assert.match(prompt, /首轮拆分和每次补派都先梳理全部当前可执行的剩余工作/u);
@@ -121,7 +122,7 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
   maximum = 1;
   await host.runClassicLoopMainDecision(options);
   const limited = prompts[1];
-  assert.match(limited, /每批最多 1 个子任务/);
+  assert.match(limited, /普通派发最多 1 个子任务/);
   assert.doesNotMatch(limited, /子任务轮次：|轮次额度已用尽|已用 \d+\/\d+/);
   const examples = limited.split("\n")
     .filter((line) => line.startsWith('{"status":"continue"'))
@@ -1553,4 +1554,138 @@ test("classic main reconsiders after a close and keeps a report that arrived dur
   env.reply({ status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, finalSummary: "已读取子任务报告。" });
   assert.equal((await env.run(2)).status, "completed");
   assert.match(env.prompts[1]!, /晚到汇报 b/u);
+});
+
+const replacementPrompt = "独立完成当前子任务的实现及必要验证。保存实际证据，并汇报完成情况和未解决的问题。".repeat(4);
+
+test("classic continue waits for the canceled CLI before reusing its capacity and write scope", { timeout: 5000 }, async () => {
+  let cancellationRequested = () => {};
+  const canceled = new Promise<void>(resolve => { cancellationRequested = resolve; });
+  let tabActive = true;
+  const closed: string[] = [];
+  const env = queuedClassicReportsHarness({
+    decisionSubtaskMax: () => 3,
+    resolveRunningSubtaskTabId: (_task, id) => id === "b" ? "b-tab" : null,
+    isTabRunActive: tab => tab === "b-tab" && tabActive,
+    cancelSubtaskInvocation: tab => {
+      assert.equal(tab, "b-tab");
+      cancellationRequested();
+      return true;
+    },
+    closeControlledSubtaskTab: async (_task, id) => { closed.push(id); },
+  });
+  env.patch({ subTasks: env.task().subTasks.map(item => item.id === "b"
+    ? { ...item, classicAttemptId: "b-attempt", writeFiles: ["src/replacement.ts"] } : item) });
+  env.reply({
+    status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 2, verification: 0, rework: 0 }, batchDelivery: "all",
+    controls: [{ id: "b", action: "close", reason: "拆成独立交付" }],
+    subtasks: [
+      { id: "d", title: "替代工作", prompt: replacementPrompt, progressWeightPercent: 10, writeFiles: ["src/replacement.ts"] },
+      { id: "e", title: "独立工作", prompt: replacementPrompt, progressWeightPercent: 10, writeFiles: ["src/independent.ts"] },
+    ],
+  });
+  const run = env.run();
+  try {
+    await canceled;
+    assert.equal(env.applied.length, 0);
+    assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "running");
+  } finally {
+    tabActive = false;
+  }
+  const result = await run;
+  assert.equal(result.status, "continue");
+  assert.deepEqual(result.subtasks.map(item => item.id), ["d", "e"]);
+  assert.deepEqual(closed, ["b"]);
+  assert.deepEqual(env.task().activeSubtaskIds, ["c", "d", "e"]);
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "skipped");
+  assert.equal(env.task().subTasks.find(item => item.id === "c")?.status, "running");
+  assert.deepEqual(env.applied[0]?.controls?.map(control => control.id), ["b"]);
+});
+
+test("classic continue does not count a failed cancellation as a released slot", async () => {
+  const env = queuedClassicReportsHarness({
+    decisionSubtaskMax: () => 2,
+    resolveRunningSubtaskTabId: () => "live-tab",
+    isTabRunActive: () => true,
+    cancelSubtaskInvocation: () => false,
+  });
+  env.reply({
+    status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    controls: [{ id: "b", action: "close", reason: "替换工作" }],
+    subtasks: [{ id: "d", title: "替代工作", prompt: replacementPrompt, progressWeightPercent: 10 }],
+  });
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.applied.length, 0);
+  assert.equal(env.decisions[0]?.controls, undefined);
+  assert.deepEqual(env.task().activeSubtaskIds, ["b", "c"]);
+});
+
+test("classic blocked continuation keeps the original live invocation and dispatches independent work", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ subTasks: env.task().subTasks.map(item => item.id === "b"
+    ? { ...item, status: "blocked", classicAttemptId: "b-attempt", writeFiles: ["src/b.ts"] } : item) });
+  env.runningOwners.add("b");
+  env.reply({
+    status: "continue", estimatedRemainingRounds: 3, progressPercent: 78,
+    progressEstimate: { delivered: 82, implementation: 10, verification: 8, rework: 4 }, batchDelivery: "none",
+    blockedSubtaskActions: [{ subtaskId: "b", action: "continue" }],
+    subtasks: [
+      { id: "b", continueFromSubtaskId: "b", title: "续接工作", prompt: replacementPrompt, progressWeightPercent: 2.5 },
+      { id: "d", title: "独立工作", prompt: replacementPrompt, progressWeightPercent: 2.5, writeFiles: ["src/d.ts"] },
+    ],
+  });
+  const result = await env.run();
+  assert.equal(result.status, "continue");
+  assert.deepEqual(result.subtasks.map(item => item.id), ["d"]);
+  assert.deepEqual(env.task().activeSubtaskIds, ["b", "c", "d"]);
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.classicAttemptId, "b-attempt");
+});
+
+test("classic continue can skip a live blocked member before dispatching its replacement", async () => {
+  let tabActive = true;
+  const env = queuedClassicReportsHarness({
+    decisionSubtaskMax: () => 2,
+    resolveRunningSubtaskTabId: (_task, id) => id === "b" ? "blocked-tab" : null,
+    isTabRunActive: () => tabActive,
+    cancelSubtaskInvocation: tab => {
+      assert.equal(tab, "blocked-tab");
+      tabActive = false;
+      return true;
+    },
+  });
+  env.patch({ subTasks: env.task().subTasks.map(item => item.id === "b" ? { ...item, status: "blocked" } : item) });
+  env.runningOwners.add("b");
+  env.reply({
+    status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    blockedSubtaskActions: [{ subtaskId: "b", action: "skip", evidence: "原工作改为独立交付" }],
+    subtasks: [{ id: "d", title: "替代工作", prompt: replacementPrompt, progressWeightPercent: 10 }],
+  });
+  const result = await env.run();
+  assert.equal(result.status, "continue");
+  assert.deepEqual(result.subtasks.map(item => item.id), ["d"]);
+  assert.deepEqual(env.task().activeSubtaskIds, ["c", "d"]);
+  assert.match(env.task().subTasks.find(item => item.id === "b")?.summary ?? "", /原工作改为独立交付/u);
+});
+
+test("classic continue preserves a natural completion that races its control and dispatches into the free slot", async () => {
+  const env = queuedClassicReportsHarness({
+    decisionSubtaskMax: () => 2,
+    cancelSubtaskInvocation: () => assert.fail("already completed"),
+  });
+  env.reply({
+    status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "all",
+    controls: [{ id: "b", action: "close", reason: "目标已调整" }],
+    subtasks: [{ id: "d", title: "独立工作", prompt: replacementPrompt, progressWeightPercent: 10 }],
+  });
+  env.onRun(() => env.finish("b"));
+  const result = await env.run();
+  assert.equal(result.status, "continue");
+  assert.deepEqual(result.subtasks.map(item => item.id), ["d"]);
+  assert.equal(env.applied[0]?.controls, undefined);
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "completed");
+  assert.ok(env.task().loopProgressReportAt! < env.task().subTasks.find(item => item.id === "b")!.progressReportedAt!);
 });

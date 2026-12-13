@@ -140,7 +140,7 @@ function validateLoopMainDecisionValue(
     if (!Array.isArray(controls)) return invalidIssue(controls);
     return valid({ status, ...progress, controls, estimatedRemainingRounds, finalSummary: trimmed(raw.finalSummary) });
   }
-  if (raw.controls !== undefined) return invalid("controls", "仅 steer 决策可以提交 controls，请移除本字段或选择 steer。", raw.controls);
+  if (raw.controls !== undefined && status !== "continue") return invalid("controls", "仅 steer 和 continue 决策可以提交 controls。", raw.controls);
   const blockedSubtaskActions = readBlockedSubtaskActions(raw.blockedSubtaskActions, options);
   if (blockedSubtaskActions && !Array.isArray(blockedSubtaskActions)) return invalidIssue(blockedSubtaskActions);
   if (status === "waiting") {
@@ -177,10 +177,18 @@ function validateLoopMainDecisionValue(
     return clarification ? valid({ status, ...progress, ...summary, clarification, estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) })
       : invalid("clarification.formFields", "表单必须包含 1 至 8 个有效字段，选择题须提供选项。");
   }
-  const subtasks = readSubtasks(raw, options);
+  const controls = raw.controls === undefined ? [] : readClassicSubtaskControls(raw.controls, options?.controllableSubtaskIds);
+  if (!Array.isArray(controls)) return invalidIssue(controls);
+  const closeCount = controls.filter(control => control.action === "close").length;
+  const subtasks = readSubtasks(raw, options, closeCount);
   if (!Array.isArray(subtasks)) return invalidIssue(subtasks);
+  for (const [index, control] of controls.entries()) {
+    if (subtasks.some(item => item.id === control.id) || blockedSubtaskActions?.some(item => item.subtaskId === control.id)) {
+      return invalid(`controls[${index}].id`, "控制目标不能同时出现在 subtasks 或 blockedSubtaskActions 中。沿原 ID 调整请使用 reprompt。", control.id);
+    }
+  }
   const acceptance = normalizeLoopAcceptance(raw.acceptance);
-  return valid({ status, ...progress, ...(acceptance ? { acceptance } : {}),
+  return valid({ status, ...progress, ...(acceptance ? { acceptance } : {}), ...(controls.length ? { controls } : {}),
     subtask: subtasks[0], subtasks, parallelReason: trimmed(raw.parallelReason), estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
 }
 
@@ -264,13 +272,13 @@ export function normalizeLoopMainDecision(value: unknown, options?: LoopMainDeci
   return validateLoopMainDecisionValue(value, options, true).decision;
 }
 
-function readSubtasks(raw: { subtasks?: unknown; subtask?: unknown }, options?: LoopMainDecisionParseOptions): LoopSubtaskDecision[] | LoopMainDecisionIssue {
+function readSubtasks(raw: { subtasks?: unknown; subtask?: unknown }, options?: LoopMainDecisionParseOptions, closeCount = 0): LoopSubtaskDecision[] | LoopMainDecisionIssue {
   const hasArray = Array.isArray(raw.subtasks);
   if (options?.requireCurrentFields && raw.subtasks !== undefined && !Array.isArray(raw.subtasks)) {
     return fieldIssue("subtasks", "请提交子任务数组。", raw.subtasks);
   }
   const values = Array.isArray(raw.subtasks) ? raw.subtasks : raw.subtask ? [raw.subtask] : [];
-  const limit = options?.subtaskMax ?? 200;
+  const limit = Math.min(200, (options?.subtaskMax ?? 200) + closeCount);
   if (!values.length) return fieldIssue("subtasks", "continue 决策必须提供至少一个子任务。", raw.subtasks);
   if (!Number.isSafeInteger(limit) || limit < 0 || values.length > limit) {
     return fieldIssue("subtasks", `当前可派发 ${limit} 个子任务，本次提交了 ${values.length} 个。请按当前名额选择任务。`, values.length, "DispatchCapacity");

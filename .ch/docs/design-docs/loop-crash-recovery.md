@@ -4,7 +4,7 @@
 
 ### 经典 Loop blocked 子任务处置
 
-经典 Loop 中持久化为 `blocked` 且仍挂在活动 ID 下的成员会占用派发名额，主任务不能直接 completed。主任务提示附带 blocked 项的摘要、执行失败信息和可读取沟通报告；`blockedSubtaskActions` 按当前 blocked ID 明确请求 `continue`、`complete` 或 `skip`。续跑复用原逻辑 ID 和兼容的来源会话。`complete` 必须引用已读取的成功报告或产物证据，宿主重读任务并确认状态仍为 blocked，且该项没有运行器、活进程或等待批次后才提交 completed；原执行失败与 rounds 保留。`skip` 保留 skipped 语义，不代表交付完成。活动取消继续走 abort、等待进程退出、等待执行 Promise、重读最新记录再提交 skipped 的现有顺序。所有 blocked 项明确处置后，普通 running/pending 成员及真实等待批次仍按原完成门禁收敛。此协议只用于 `schedulingMode !== event_driven`；Loop+ 管理员阻塞和验收状态不变。
+经典 Loop 中持久化为 `blocked` 且仍挂在活动 ID 下的成员会占用派发名额，主任务不能直接 completed。主任务提示附带 blocked 项的摘要、执行失败信息和可读取沟通报告；`blockedSubtaskActions` 按当前 blocked ID 明确请求 `continue`、`complete` 或 `skip`。续跑复用原逻辑 ID 和兼容的来源会话。旧执行器仍存活时，`continue` 保留该调用和原名额，余下独立任务按实际可用名额同轮派发。`complete` 必须引用已读取的成功报告或产物证据，宿主重读任务并确认状态仍为 blocked，且该项没有运行器、活进程或等待批次后才提交 completed；原执行失败与 rounds 保留。`skip` 保留 skipped 语义，不代表交付完成。活动取消继续走 abort、等待进程退出、等待执行 Promise、重读最新记录再提交 skipped 的现有顺序。所有 blocked 项明确处置后，普通 running/pending 成员及真实等待批次仍按原完成门禁收敛。此协议只用于 `schedulingMode !== event_driven`；Loop+ 管理员阻塞和验收状态不变。
 
 经典 Loop 成员停止或重试耗尽、调用退出且已提交 blocked 时，批次将该次中断交给原主控制器。同批兄弟仍在运行时立即唤醒主任务，最后一名成员则通过批次结算唤醒。主任务可通过 blocked 处置动作或同 ID、同来源的常规派发续接。宿主复用该成员预留的名额，继续核对真实执行权及其它成员的冲突。旧批次记录原调用的结果。仅返回 waiting 且遗漏已退出的 blocked 成员会触发决策纠错。
 

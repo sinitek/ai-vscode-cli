@@ -1728,6 +1728,13 @@ input[type="file"]::file-selector-button {
   text-overflow: ellipsis;
 }
 
+.pi-config-editor .grok-model-select.ant-btn {
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .grok-model-delete.ant-btn {
   width: 28px;
   min-width: 28px;
