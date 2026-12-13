@@ -389,7 +389,7 @@ scheduler 的 `dispatch` 返回值把 pending 原因归为运行中 `writeFiles`
 
 手写 JSON 提前关闭验收数组时，诊断优先保留第一个含有效协议状态的对象所报的字段错误。批次声明与验收行数不一致时指出 `accept.reviews`。
 
-`deriveLoopPlusDecisionContract` 从本次 step 冻结的验收和报告 ID、调度视图、空槽、欠返工及消息前缀只读派生示例。`buildLoopPlusMainModelPrompt` 使用该投影选择 JSON 形状。解析器校验字段和归属，宿主在应用时复核当前批次、依赖、容量和控制目标，调度器持有实际队列和完成门禁。
+`deriveLoopPlusDecisionContract` 从本次 step 冻结的验收和报告 ID、调度视图、空槽、欠返工及消息前缀派生允许的状态。`buildLoopPlusMainModelPrompt` 把有限的冻结数据传给 `src/extensionHost/loopPlusProtocolExamples.ts` 的状态工厂。工厂按契约顺序构造所需示例，共用验收证据生成逻辑。解析器校验字段和归属，宿主在应用时复核当前批次、依赖、容量和控制目标，调度器持有实际队列和完成门禁。
 
 - 开放验收批次时优先展示 `accept`。单事件使用 `reviewEventId`，多事件按冻结顺序使用 `reviewEventIds`，`reviews` 按相同顺序逐项保留真实结论。`accept.subtasks` 中每项恰好归属一个 `reviews[].subtaskIds` 或 `independentSubtaskIds`，后者适用于独立交付。失败或停止的结果不能标为通过。需返工时沿原逻辑 ID 创建新 attempt，待新结果复验。
 - 冻结验收期间只接受该批次允许的决策。单独返回 `dispatch` 时给出 `state.review_batch_open.dispatch_forbidden`，原冻结项与报告前缀保留。

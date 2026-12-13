@@ -240,6 +240,7 @@
 - 现象与根因：使用 `extractFunctionSource`、`new Function` 或 VM 拼装局部 Webview 流程时，业务函数新增的同作用域 helper 和宿主桥接不会自动进入夹具。配置快照新增 `readVisibleConfigSelections` 后，旧 Loop+ 派发及队列夹具报 ReferenceError；历史弹窗增加 `vscode.postMessage` 后，旧加载动画夹具同样失败。
 - 长期规避：优先把依赖的真实 helper 加入抽取列表，并提供符合当前契约的配置修订号、宿主桥接与消息收集器；断言配置快照在排队后不被新配置替换、历史打开确实请求刷新。不要删除真实行为或用无语义的空函数掩盖缺失依赖。
 - 2026-11-18 全量回归：群聊按钮夹具补入 `syncPromptSubmissionWait`；会话摘要和 Loop+ 验收弹窗夹具分别接入 `isConversationTabBusy`、`isCreatingConversationTab`，验证提示词提交期间禁用关闭、关闭请求立即移除标签，以及标签创建期间保留草稿、不打开验收弹窗。
+- 当 Tab 渲染相关用例报 `isCliChoiceEnabled is not defined` 时，检查 VM 是否载入 `src/webview/viewContentScript/coreBootstrap.ts` 中的真实 CLI 过滤函数。`conversationtabsummarytooltip.test.ts` 覆盖了这个依赖及分页后的标签文字。
 - 验证方式：`npm run build && node --test dist/test/webview/loopPlusModeEntry.test.js dist/test/webview/looppluswebviewintegration.test.js dist/test/webview/runPromptHistoryWebview.test.js`，再运行 `npm run test:unit`。
 
 ## 同 CLI 切换配置必须核对交互进程身份

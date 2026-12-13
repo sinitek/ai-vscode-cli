@@ -130,7 +130,7 @@ Pi v2 档案允许按文件覆盖完整的原生 settings、models 和 MCP 文�
 
 Pi JSONL RPC client 管理管道、逐行 framing、请求 ID、响应 command 匹配和事件分发。`PiInteractiveRunner` 用原生 `--mode rpc` 启动、初始化 `get_state`、管理 prompt 和 runner 生命周期。面板的 assistant 文本只投影 `message_update.assistantMessageEvent` 中 `type === "text_delta"` 的 `delta`。`prompt` 回执为 `handled` 时直接完成。已启动的任务等待 `agent_settled`，即使工具执行或模型响应超过 120 秒也继续接收原回合的事件。`compaction_end` 只结束压缩，后续自动续跑仍属于原任务。RPC 命令回执单独计时。`agent_end` 是阶段事件，`abort()` 返回本身不等价于 prompt 结束。Pi 的「暂停并发送」必须先等当前 prompt 准入（`started` / `handled`），避免 preflight 在 abort 后迟到启动；已启动时再发原生 abort，等待原回合 `agent_settled` 并用 `get_state` 确认空闲。准入超时或报忙、abort/空闲状态不能确认时，runner 失败并淘汰旧进程，禁止隐藏重试原输入；下一次相同会话启动必须等旧进程实际退出并沿用原生 session file。停止交接超时或旧进程退出不能确认时保留草稿、不发送后续提示。运行中追加先检查 Tab、会话与运行身份，再分别调用 Pi 原生 `steer` 或 `follow_up`。命令回执 `handled` 或 `queued` 表示接受，不证明模型已消费输入。
 
-Pi 回放与调试事件日志使用同一份经过字段过滤的事件。回放从完成的 assistant 消息提取正文，工具参数和结果分别取执行开始和结束事件，重试、压缩状态、用量变化及执行终态保留。单个参数/结果投影最多约 6 KiB，优先保留小型状态、退出码和结构化元数据，大型正文脱敏后截短并标记省略；流式碎片、重复快照和敏感字段不进入回放。该投影上限不改写 Pi 原生会话记录、工具执行结果或实时聊天。实时聊天还把非空 `thinking_delta` / `thinking_end` 映射为 thinking 气泡，把完整 `toolcall_end` 参数映射为工具指令 trace，并按 `toolCallId` 用结束状态更新同一气泡；工具参数片段与工具输出正文不进入面板。空 thinking 内容不会生成占位气泡。流式文本仍只用于即时聊天与运行状态消费。
+Pi 回放与调试事件日志使用同一份经过字段过滤的事件。回放从完成的 assistant 消息提取正文，工具参数和结果分别取执行开始和结束事件，重试、压缩状态、用量变化及执行终态保留。成功工具调用在同一回放窗口内合并开始与完成记录，最多 16 项或 32 KiB、250 ms 刷新一次；用一个 `tool_execution_batch` JSON 行承载多项工具记录。失败工具及非工具状态仍单独按序落行，未完成调用会在窗口超时后先写入开始记录。单个参数/结果投影最多约 6 KiB，优先保留小型状态、退出码和结构化元数据，大型正文脱敏后截短并标记省略；流式碎片、重复快照和敏感字段不进入回放。该投影上限不改写 Pi 原生会话记录、工具执行结果或实时聊天。实时聊天还把非空 `thinking_delta` / `thinking_end` 映射为 thinking 气泡，把完整 `toolcall_end` 参数映射为工具指令 trace，并按 `toolCallId` 用结束状态更新同一气泡；工具参数片段与工具输出正文不进入面板。空 thinking 内容不会生成占位气泡。流式文本仍只用于即时聊天与运行状态消费。
 
 2026-12-13 在 VS Code 1.149.0 隔离 Extension Development Host 中用 Pi 1.10.0 和 `codex-proxy/gpt-6.1-sol` 执行了一次真实面板请求。`printf` 工具指令先显示，执行后同一 trace 更新为 completed 并在展开时显示耗时，最终答复正常渲染，页面错误为 0，宿主和 Pi 进程自然退出。该运行覆盖 Pi 气泡投影，不代替 PI-08 对会话恢复、追加、上下文及压缩的整套矩阵。此前本机 Pi 日志中的 thinking 块为空时没有生成占位思考气泡。
 
@@ -142,7 +142,7 @@ Canonical CLI 是 `@earendil-works/pi-coding-agent` 1.10.0。PI-10 的 Pi 原生
 
 ## 可维护性、安全与性能
 
-配置读取、解析和缓存提交集中在可用注入端口测试的仓储。宿主复用已有解析器和选择策略。
+配置读取、解析和缓存提交集中在可用注入端口测试的仓储。类型化刷新策略为每个 CLI 配对读取器和缓存发布端口，单项与批量刷新使用同一准备流程。批量并行读取，缓存直到同步提交才更新。Pi 发布单一活动档案快照，执行时的 resolver 仍直接读取 native/profile 来源。宿主复用已有解析器和选择策略。
 
 ConfigService 承担配置读写和平台路径解析。仓储错误端口只接收既有事件与 `{ error }`。一次实际面板刷新会额外比较已观察的共享选择版本，版本检查只读取选择元数据。
 
@@ -164,7 +164,7 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 
 2026-11-11 起，以下 AI 摘要生成和 30 码点限制适用于 Vibe 与 Loop/Loop+ 主任务；主任务状态投影保留已有 AI 摘要，不用固定“主任务”角色名覆盖。只有子任务在 `src/extensionHost/sessionTabs.ts` 的状态投影中复用 `getLoopSubtaskDisplayTitle`，显示“子任务 N：完整标题”，不限制成员标题长度。新派发标签通过当前运行时记录立即提供父任务/子任务身份，不等待消息或会话加载；历史标签仍优先按当前消息身份定位，无消息身份时通过匹配 CLI/session 的 `executionSession` 恢复，不能用其他任务或成员兜底。宿主活动执行状态随首次标签投影提供；启动事件在标签状态发布后补发，避免 Webview 在新标签登记前清理运行标记。找不到子任务成员时移除本次投影中的旧 AI 摘要。`rememberConversationTaskSummarySubmission` 仅跳过子任务；主任务新提交捕获用户需求，内部轮次复用同次快照，缺少快照时使用 `rootPrompt` 而非调度协议归纳摘要。浮层渲染、现有停留时间和键盘交互保持不变。回归入口为 `src/test/session/loopTabMemberTooltip.test.ts` 与既有摘要、浮层测试。
 
-`src/extension.ts` 捕获每次新的用户可见任务提交并接入摘要协调器，`src/conversationTaskSummary.ts` 承载归纳提示、结果归一化和有界队列，`src/extensionHost/conversationTaskSummary.ts` 捕获配置快照并执行隔离调用。`src/webview/types.ts` 的 `ConversationTabSummary` 投影给 `src/webview/viewContentScript/messageRendering.ts` 的 `renderConversationTabs`；Tab、会话保存与绑定由 `src/sessionTabs.ts`、`src/sessionStore.ts`、`src/sessionLifecycle.ts`、`src/workspaceSettingsStore.ts` 及既有宿主 `src/extensionHost/sessionTabs.ts` 承接。原 `preparePendingLabel` 提示词标签行为保留，不等于 AI 摘要。用户行为见能力分册 §3.4；初次交付目标见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-feature-conversation-tab-summary.md`，关联文档见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-docs-conversation-tab-summary.md`；原测试开发与证据按来源 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-conversation-tab-summary.md` 在[测试计划删除审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)中定位。后续任务刷新缺陷修复见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-bugfix-conversation-tab-summary-refresh.md`，其原测试来源 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-conversation-tab-summary-refresh.md` 的删除审计记录亦见[此审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)。
+`src/extension.ts` 捕获每次新的用户可见任务提交并接入摘要协调器，`src/conversationTaskSummary.ts` 承载归纳提示、结果归一化和有界队列，`src/extensionHost/conversationTaskSummary.ts` 管理隔离执行生命周期，`src/extensionHost/conversationTaskSummaryStrategies.ts` 按 CLI 配对配置快照和 runner。`src/webview/types.ts` 的 `ConversationTabSummary` 投影给 `src/webview/viewContentScript/messageRendering.ts` 的 `renderConversationTabs`；Tab、会话保存与绑定由 `src/sessionTabs.ts`、`src/sessionStore.ts`、`src/sessionLifecycle.ts`、`src/workspaceSettingsStore.ts` 及既有宿主 `src/extensionHost/sessionTabs.ts` 承接。原 `preparePendingLabel` 提示词标签行为保留，不等于 AI 摘要。用户行为见能力分册 §3.4；初次交付目标见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-feature-conversation-tab-summary.md`，关联文档见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-docs-conversation-tab-summary.md`；原测试开发与证据按来源 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-conversation-tab-summary.md` 在[测试计划删除审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)中定位。后续任务刷新缺陷修复见 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-bugfix-conversation-tab-summary-refresh.md`，其原测试来源 `.ch/docs/exec-plans/completed/2026-11/2026-11-07-conversation-tab-summary-refresh.md` 的删除审计记录亦见[此审计](../exec-plans/migrations/test-plan-removals/2026-11-11-nov-active.json)。
 
 ### 数据与任务级触发
 
@@ -178,7 +178,7 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 
 - 请求捕获工作区、准确 Tab 对象、草稿对象、提交快照与唯一请求代际；写回和执行前检查有效性，活动请求每 100 毫秒检查身份。新任务请求取消该 Tab 的旧在途请求；新任务替换、关闭、重置、工作区切换后丢弃迟到结果，新请求不与旧请求冲突；原生绑定迁移仍写入同一任务当前绑定的 session，成功更新同步保存 Tab/草稿/session 并发布面板状态。
 - 队列并发 2、总容量 32（含活动与待执行），活动调用超时 20 秒；输入最多 6000 码点、助手输出最多 4096 个 UTF-16 单元，OpenCode 结构流另限 128 KiB。更新期间及失败/超时/溢出保留上次有效摘要（从未成功则缺失），同次提交不重试；取消、清理和扩展退出释放 runner/进程、计时器和隔离临时目录。
-- 七种 CLI 复用现有 runner/配置助手，以独立 session 和受限权限执行，不续接原 thread、不执行原任务工具。Codex/Grok/DSH/Kimi/ZCode 使用原生 app-server/ACP，Claude 使用 SDK，OpenCode 使用已验证的 `run --format json`，不新增手写 HTTP 或服务。`src/cli/cliRunArgStrategies.ts` 对 DSH/Kimi/ZCode 的 one-shot prompt 禁令保持；不可用或无效结果保留上次有效摘要（从未成功则缺失），不影响主任务、不回落提示词截断。
+- 按 CLI 选中的策略在捕获时冻结 provider 配置，并返回使用该快照的执行闭包。宿主管理隔离目录、环境、文件权限、取消、runner 和进程句柄。各策略复用现有 runner 与配置助手，在独立 session 中按受限权限运行。Codex/Grok/DSH/Kimi/ZCode 使用原生 app-server/ACP，Claude 使用 SDK，OpenCode 使用 `run --format json`，Pi 沿用 OpenCode 摘要路由。`src/cli/cliRunArgStrategies.ts` 保留 DSH/Kimi/ZCode 的 one-shot prompt 禁令。调用失败或结果无效时保留上次有效摘要，从未成功则缺失，主任务继续执行。
 
 ### UI 消费与验证边界
 

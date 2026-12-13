@@ -277,6 +277,70 @@ test("concurrent preparation leaves all five cached values unpublished until it 
   assert.equal(repository.getDshConfigModels("profile")?.defaultModel, DSH_VERIFIED_MODEL_ID);
 });
 
+test("Pi models publish only at commit and a profile switch or clear hides the previous snapshot", async () => {
+  const { repository, port } = fixture();
+  let profile: { schemaVersion: 2; models: { providers: Record<string, { models: Array<{ id: string }> }> } } = {
+    schemaVersion: 2, models: { providers: { fixture: { models: [{ id: "first" }] } } },
+  };
+  port.readPiProfileModelConfig = async () => profile;
+  const firstCommit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: "first-profile",
+  });
+  assert.equal(repository.getPiLoopModels("first-profile"), undefined);
+  firstCommit();
+  assert.deepEqual(repository.getPiLoopModels("first-profile")?.models, ["fixture/first"]);
+
+  profile = { schemaVersion: 2, models: { providers: { fixture: { models: [{ id: "second" }] } } } };
+  const switchCommit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: "second-profile",
+  });
+  assert.deepEqual(repository.getPiLoopModels("first-profile")?.models, ["fixture/first"]);
+  assert.equal(repository.getPiLoopModels("second-profile"), undefined);
+  switchCommit();
+  assert.equal(repository.getPiLoopModels("first-profile"), undefined);
+  assert.deepEqual(repository.getPiLoopModels("second-profile")?.models, ["fixture/second"]);
+
+  const clearCommit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: null,
+  });
+  assert.deepEqual(repository.getPiLoopModels("second-profile")?.models, ["fixture/second"]);
+  clearCommit();
+  assert.equal(repository.getPiLoopModels("second-profile"), undefined);
+});
+
+test("Pi refresh without a read port clears the active snapshot at commit", async () => {
+  const { repository, port } = fixture();
+  port.readPiProfileModelConfig = async () => ({
+    schemaVersion: 2, models: { providers: { fixture: { models: [{ id: "active" }] } } },
+  });
+  const initialCommit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: "active-profile",
+  });
+  initialCommit();
+  delete port.readPiProfileModelConfig;
+  const withoutPortCommit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: "next-profile",
+  });
+  assert.deepEqual(repository.getPiLoopModels("active-profile")?.models, ["fixture/active"]);
+  withoutPortCommit();
+  assert.equal(repository.getPiLoopModels("active-profile"), undefined);
+  assert.equal(repository.getPiLoopModels("next-profile"), undefined);
+  assert.equal(repository.getPiLoopModelError("next-profile"), undefined);
+});
+
+test("Pi read failures preserve the active profile identity and expose its error only after commit", async () => {
+  const { repository, port, errors } = fixture();
+  port.readPiProfileModelConfig = async () => { throw new Error("Pi profile read failed"); };
+  const commit = await repository.prepareRefresh({
+    codex: null, grok: null, dsh: null, "kimi-code": null, zcode: null, pi: "broken-profile",
+  });
+  assert.equal(repository.getPiLoopModelError("broken-profile"), undefined);
+  commit();
+  assert.equal(repository.getPiLoopModels("broken-profile"), undefined);
+  assert.equal(repository.getPiLoopModelError("broken-profile"), "Pi profile read failed");
+  assert.deepEqual(errors, [{ event: "pi-profile-models-read-failed", payload: { error: "Pi profile read failed" } }]);
+});
+
 test("Grok and Kimi execution read new native models and leave profile and native display caches intact", async () => {
   const { repository, current, state, reads } = fixture();
   await refreshAll(repository, "profile");

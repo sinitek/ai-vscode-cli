@@ -159,13 +159,13 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   const replay = events.filter((event) => event.type === "rawStreamDelta").map((event) => String(event.content).trim());
   assert.deepEqual(replay, debugEvents);
   assert.deepEqual(replay.map((line) => JSON.parse(line).type), [
-    "agent_start", "tool_execution_start", "tool_execution_end", "auto_retry_start", "auto_retry_end",
+    "agent_start", "tool_execution_end", "auto_retry_start", "auto_retry_end",
     "compaction_end", "message_end", "agent_settled",
   ]);
   assert.deepEqual(JSON.parse(replay[1]).args, { command: "echo token=[redacted]" });
-  assert.deepEqual(JSON.parse(replay[2]).result, { content: ["final result"] });
-  assert.equal(JSON.parse(replay[5]).estimatedTokensAfter, 200);
-  assert.deepEqual(JSON.parse(replay[6]).message.content, [{ type: "text", text: "hello back" }]);
+  assert.deepEqual(JSON.parse(replay[1]).result, { content: ["final result"] });
+  assert.equal(JSON.parse(replay[4]).estimatedTokensAfter, 200);
+  assert.deepEqual(JSON.parse(replay[5]).message.content, [{ type: "text", text: "hello back" }]);
   assert.ok(!replay.join("\n").includes("private URL"));
   assert.ok(!replay.join("\n").includes("private-value"));
   active = false;

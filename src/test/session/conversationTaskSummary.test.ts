@@ -554,7 +554,7 @@ test("DSH, Kimi, ZCode and Grok use new native sessions, frozen configs and deni
       prototype.prompt = async function (prompt, handlers) {
         assert.equal(started, true, adapter.cli);
         assert.match(prompt, /最初用户需求/);
-        handlers.onAssistantDelta?.("整理项目任务");
+        handlers.onAssistantDelta?.(adapter.cli === "zcode" ? "流中的任务片段" : "整理项目任务");
         return { stopReason: "end_turn", text: "整理项目任务", usage: null };
       };
       prototype.dispose = () => { disposed += 1; };
@@ -612,6 +612,72 @@ test("OpenCode captures the verified run interface and denies all tools, plugins
     assert.equal(called, true);
   } finally {
     execution.dispose();
+    commandRunner.runCliStream = original;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Pi preserves the OpenCode stream route, process cleanup and failure contract", async () => {
+  const commandRunner = require("../../cli/commandRunner") as typeof import("../../cli/commandRunner");
+  const original = commandRunner.runCliStream;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "summary-pi-adapter-"));
+  try {
+    const configDir = path.join(root, ".opencode");
+    fs.mkdirSync(configDir);
+    fs.writeFileSync(path.join(configDir, "config.json"), JSON.stringify({
+      model: "test/model",
+      provider: { test: { npm: "@ai-sdk/openai-compatible", models: { model: { name: "model" } } } },
+    }));
+    for (const outcome of ["abort", "overflow", "invalid"] as const) {
+      const execution = captureConversationTaskSummaryExecution({ cli: "pi", model: "test/model",
+        requirement: "归纳任务", thinkingMode: "off", homeDir: root, parentEnv: {} });
+      try {
+        const abort = new AbortController();
+        const rootPresentAtKill: boolean[] = [];
+        let stream: Parameters<typeof commandRunner.runCliStream>[2] | undefined;
+        commandRunner.runCliStream = (cli, _prompt, handlers, options) => {
+          assert.equal(cli, "opencode");
+          assert.equal(options?.commandOverride, "pi");
+          const args = options?.argsOverride ?? [];
+          const formatIndex = args.indexOf("--format");
+          assert.equal(args[0], "run");
+          assert.ok(formatIndex > 0);
+          assert.equal(args[formatIndex + 1], "json");
+          assert.deepEqual(JSON.parse(options?.openCodeConfigContent ?? "{}").permission, { "*": "deny" });
+          stream = handlers;
+          return { kill: () => { rootPresentAtKill.push(fs.existsSync(execution.root)); } };
+        };
+        const result = execution.run(abort.signal);
+        assert.ok(stream);
+        if (outcome === "abort") {
+          abort.abort();
+          assert.deepEqual(rootPresentAtKill, [true]);
+          stream.onStdout(JSON.stringify({ type: "text", part: { type: "text", text: "已取消的摘要", time: { end: 1 } } }) + "\n");
+          stream.onExit(0);
+          assert.equal(await result, undefined);
+        } else if (outcome === "overflow") {
+          stream.onStdout("x".repeat(128 * 1024));
+          assert.deepEqual(rootPresentAtKill, []);
+          stream.onStdout("x");
+          await assert.rejects(result, /Summary stream limit/);
+        } else {
+          stream.onStdout("没有结构化记录的摘要\n");
+          stream.onExit(0);
+          await assert.rejects(result, /Summary failed/);
+        }
+        abort.abort();
+        const killsBeforeDispose = outcome === "invalid" ? [] : [true];
+        assert.deepEqual(rootPresentAtKill, killsBeforeDispose);
+        assert.ok(fs.existsSync(execution.root));
+        execution.dispose();
+        execution.dispose();
+        assert.deepEqual(rootPresentAtKill, [...killsBeforeDispose, true]);
+        assert.equal(fs.existsSync(execution.root), false);
+      } finally {
+        execution.dispose();
+      }
+    }
+  } finally {
     commandRunner.runCliStream = original;
     fs.rmSync(root, { recursive: true, force: true });
   }

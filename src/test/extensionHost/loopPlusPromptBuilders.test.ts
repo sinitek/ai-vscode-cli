@@ -657,7 +657,7 @@ function escapeRegExp(value: string): string {
 
 function extractProtocolExamples(prompt: string): Map<string, string> {
   const examples = new Map<string, string>();
-  const pattern = /LOOP_PLUS_PROTOCOL_EXAMPLE ([a-z]+)\n```json\n([\s\S]*?)\n```/g;
+  const pattern = /LOOP_PLUS_PROTOCOL_EXAMPLE ([a-z_]+)\n```json\n([\s\S]*?)\n```/g;
   for (const match of prompt.matchAll(pattern)) {
     examples.set(match[1], match[2]);
   }
@@ -867,6 +867,81 @@ test("generated protocol examples satisfy the current parser and live event id",
     assert.notEqual(raw.status, "continue");
   });
   assert.equal(parseLoopPlusDecision(`Decision follows.\n\`\`\`json\n${examples.get("accept")}\n\`\`\``, { acceptancePolicyVersion: 5 })?.status, "accept");
+});
+
+test("protocol examples preserve frozen batch order, FIFO reports, cancellation, and serialized fields", () => {
+  const first = { ...review("event-first", "first"), outcome: "stopped" as const };
+  const second = { ...review("event-second", "second"), outcome: "failed" as const };
+  const prompt = buildLoopPlusMainModelPrompt(mainContext({
+    kind: "review",
+    allowParallelReview: true,
+    acceptanceEventIds: [second.eventId, first.eventId],
+    reportEventIds: ["report-old", "report-new"],
+    reportQueue: [
+      { eventId: "report-old", subtaskId: "report-old-task", attemptId: "report-old-attempt", outcome: "completed", detail: "old report" },
+      { eventId: "report-new", subtaskId: "report-new-task", attemptId: "report-new-attempt", outcome: "completed", detail: "new report" },
+    ],
+    currentEventId: first.eventId,
+    view: view({ currentReview: first, reviewQueue: [second], visibleReviewCount: 2 }),
+  }));
+  const examples = extractProtocolExamples(prompt);
+
+  assert.deepEqual([...examples.keys()], ["parallel_review", "accept", "blocked", "clarify"]);
+  assert.equal(examples.get("parallel_review"),
+    '{"status":"parallel_review","reviewEventIds":["event-second","event-first"],"progressEstimate":{"delivered":3,"implementation":4,"verification":2,"rework":1}}');
+  assert.equal(examples.get("accept"),
+    '{"status":"accept","reviewEventIds":["event-second","event-first"],"reviews":[{"reviewEventId":"event-second","acceptance":"cancelled","reason":"用户已明确撤销本批全部交付。"},{"reviewEventId":"event-first","acceptance":"cancelled","reason":"用户已明确撤销本批全部交付。"}],"progressEstimate":{"delivered":3,"implementation":4,"verification":2,"rework":1},"reportEventIds":["report-old","report-new"]}');
+  for (const status of ["accept", "blocked", "clarify"]) {
+    const value = JSON.parse(examples.get(status) ?? "{}") as Record<string, unknown>;
+    assert.deepEqual(value.reportEventIds, ["report-old", "report-new"]);
+  }
+});
+
+test("protocol examples preserve interrupted replacement and control references", () => {
+  const interrupted = { ...execution("interrupted-task", "running"), dependsOn: ["prerequisite"] };
+  const prompt = buildLoopPlusMainModelPrompt(mainContext({
+    maxConcurrency: 1,
+    interruptedSubtaskIds: [interrupted.subtaskId],
+    view: view({ running: [interrupted] }),
+  }));
+  const examples = extractProtocolExamples(prompt);
+
+  assert.deepEqual([...examples.keys()], ["dispatch", "steer", "blocked", "clarify"]);
+  assert.equal(examples.get("dispatch"),
+    '{"status":"dispatch","subtasks":[{"id":"interrupted-task-replacement","title":"Example backend coding subtask","prompt":"Implement this independent change; preserve the agreed contract. Suggested scope: src/example-backend.ts, not a hard limit; explain necessary edits elsewhere. Run relevant checks and report changes, results, and gaps.","progressWeightPercent":10,"taskType":"backend","requiresAcceptance":true,"dependsOn":["prerequisite"],"conflictGroup":"example-backend-scope","writeFiles":["src/example-backend.ts"]}],"controls":[{"id":"interrupted-task","action":"close","reason":"已核对后继依赖，本轮新任务接替剩余交付。"}],"progressEstimate":{"delivered":3,"implementation":4,"verification":2,"rework":1}}');
+  const steer = JSON.parse(examples.get("steer") ?? "{}") as LoopPlusDecision;
+  assert.deepEqual(steer.controls, [{
+    id: "interrupted-task",
+    action: "reprompt",
+    title: "接续未完成的工作并验证",
+    prompt: "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。运行针对性检查，在沟通文件记录产物和验收证据。",
+  }]);
+});
+
+test("protocol example acceptance evidence retains every frozen policy-version shape", () => {
+  const failed = { ...review("event-failed", "failed-owner"), outcome: "failed" as const };
+  for (const acceptancePolicyVersion of [1, 2, 3, 4, 5] as const) {
+    const prompt = buildLoopPlusMainModelPrompt(mainContext({
+      kind: "review",
+      currentEventId: failed.eventId,
+      acceptancePolicyVersion,
+      acceptanceEventIds: [failed.eventId],
+      view: view({ currentReview: failed, visibleReviewCount: 1 }),
+    }));
+    const accept = JSON.parse(extractProtocolExamples(prompt).get("accept") ?? "{}") as LoopPlusDecision;
+    const check = accept.reviews?.[0]?.checks?.[0];
+    assert.ok(check, `missing acceptance evidence for v${acceptancePolicyVersion}`);
+    assert.deepEqual(Object.keys(check), acceptancePolicyVersion === 1
+      ? ["name", "passed", "detail"]
+      : acceptancePolicyVersion === 2
+        ? ["name", "passed", "detail", "criteria"]
+        : ["name", "criteria"]);
+    if (acceptancePolicyVersion > 1) {
+      assert.deepEqual(Object.keys(check.criteria?.[0] ?? {}), ["id", "priority", "passed", "detail"]);
+      const testsCheck = accept.reviews?.[0]?.checks?.find((item) => item.name === "tests");
+      assert.equal(testsCheck?.criteria?.some((criterion) => criterion.priority === "high" && !criterion.passed), true);
+    }
+  }
 });
 
 test("stripping required completed fields from the generated example is rejected", () => {

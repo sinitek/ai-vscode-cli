@@ -2,11 +2,10 @@ import { CLONE_REVIEW_EVENT_MAX,
   type CloneReviewReceipt, type CloneReviewSource } from "../loopplusclonereview";
 import { LOOP_PLUS_DELIVERY_EVIDENCE_RULE } from "../loopPlusReviewScope";
 import * as path from "path";
-import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION, type LoopProgressEstimate } from "../loopProgressEstimate";
+import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
 import {
   LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
   resolveLoopRuntimeDecisionSubtaskMax,
-  type LoopPlusDecision,
 } from "../loopPlusDecision";
 import {
   LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
@@ -17,7 +16,7 @@ import { LOOP_DIRECT_EXECUTION_RULE_EN } from "../loopDirectExecutionPolicy";
 import { SUBTASK_DESIGN_KEY_POINT_RULE_EN } from "../subtaskDesignBriefPolicy";
 import { buildStructuredSvgSummaryPromptInstruction } from "../finalAnswerProtocol";
 import { LOOP_PLUS_BLOCKED_SUMMARY_INSTRUCTION } from "../loopBlockedSummary";
-import { buildLoopBlockerSummary, LOOP_PLUS_BLOCKER_EXAMPLE, type LoopBlocker } from "../loopBlocker";
+import type { LoopBlocker } from "../loopBlocker";
 import type { LoopPlusExecutionRecord, LoopPlusReviewItem, LoopPlusSchedulerView } from "../loopPlusScheduler";
 import type { LoopPlusNextStepPlan } from "../loopPlusNextStepPlan";
 import type { LoopSubtaskMode } from "../loopPlusSubtaskMode";
@@ -32,7 +31,6 @@ import {
 import {
   deriveLoopPlusAcceptanceItemPassed,
   getLoopPlusAdditionalAcceptanceCriteria,
-  getLoopPlusDefaultAcceptanceCriteria,
   usesLoopPlusAcceptanceCriteria,
   buildLoopPlusAcceptancePriorityPromptLines,
 } from "../loopPlusAcceptancePolicy";
@@ -41,6 +39,12 @@ import type { LoopPlusDecisionHelperContext } from "../loopPlusDecisionHelper";
 import { LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION, LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION, requiresLoopPlusRepairAnalysis, requiresLoopPlusRepairSplit, type LoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
 import { activePromptRuleDelivery, renderPromptRuleIndex } from "../promptRuleIndex";
 import { buildLoopPlusPromptReviewContext, laterLoopPlusPromptReviews, type LoopPlusPromptReviewContext } from "./loopPlusPromptReviewContext";
+import {
+  createLoopPlusProtocolExamples,
+  createLoopPlusExampleCriteria,
+  LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES,
+  LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT,
+} from "./loopPlusProtocolExamples";
 
 export type LoopPlusVerifiedCloneReviewEvidence = Pick<CloneReviewReceipt, "eventId" | "attemptId" | "checks"> & {
   readonly recommendation: CloneReviewReceipt["verdict"];
@@ -107,21 +111,6 @@ function loopPlusDependencyAdmissionCondition(requireAcceptedDependencies: boole
     ? "each prerequisite's latest attempt completes and passes acceptance, or completes with requiresAcceptance=false and its report is acknowledged."
     : "each prerequisite's latest attempt completes successfully (outcome completed) and is not closed. Acceptance or report acknowledgement is not required for execution admission.";
 }
-
-const LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT = [
-  "Implement this independent change; preserve the agreed contract.",
-  "Suggested scope: src/example-backend.ts, not a hard limit; explain necessary edits elsewhere.",
-  "Run relevant checks and report changes, results, and gaps.",
-].join(" ");
-
-const LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES: Record<string, string> = {
-  "dispatched work": "交付结果覆盖本任务的派发要求",
-  contracts: "该历史任务的调用方仍符合原约定",
-  tests: "报告记录导出用例通过",
-  artifacts: "启动记录显示服务已就绪",
-  "unauthorized changes": "历史交付没有超出授权范围",
-  "omissions and regressions": "历史任务适用场景验证通过",
-};
 
 function formatExecution(record: LoopPlusExecutionRecord): string {
   const files = record.writeFiles.length > 0 ? record.writeFiles.join(", ") : "(none)";
@@ -258,15 +247,6 @@ function buildLoopPlusProtocolExamples(
   reportEventIds: readonly string[] = [],
 ): string {
   const priorityPolicy = usesLoopPlusAcceptanceCriteria(context.acceptancePolicyVersion);
-  const exampleCriteria = (definitions: ReturnType<typeof getLoopPlusDefaultAcceptanceCriteria>, failHigh = false) => {
-    let failedHigh = false;
-    return definitions.map((criterion) => {
-      const passed = criterion.priority === "high" && !(failHigh && !failedHigh);
-      if (criterion.priority === "high" && !passed) failedHigh = true;
-      return { id: criterion.id, priority: criterion.priority, passed,
-        detail: `示例证据：${criterion.label}${criterion.priority === "high" ? "" : "（未通过仅作建议）"}` };
-    });
-  };
   const planReasons = {
     maintainability: "沿用现有模块，无重复实现",
     performance: "未引入无界或重复工作",
@@ -275,7 +255,9 @@ function buildLoopPlusProtocolExamples(
     security: "输入与路径已校验，无敏感信息泄露",
   };
   const planResults = listLoopPlusAcceptancePlanFeedbackItems(acceptancePlan).map((item) => {
-    const criteria = priorityPolicy ? exampleCriteria(getLoopPlusAdditionalAcceptanceCriteria(item.key, context.acceptancePolicyVersion)) : undefined;
+    const criteria = priorityPolicy
+      ? createLoopPlusExampleCriteria(getLoopPlusAdditionalAcceptanceCriteria(item.key, context.acceptancePolicyVersion))
+      : undefined;
     return {
       key: item.key,
       passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : true,
@@ -285,201 +267,26 @@ function buildLoopPlusProtocolExamples(
       ...(criteria ? { criteria } : {}),
     };
   });
-  const planFeedback = planResults.length > 0 ? { acceptancePlanResults: planResults } : {};
-  const subtask: LoopSubtaskDecision = {
-    id: "example-subtask",
-    title: "Example backend coding subtask",
-    prompt: LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT,
-    progressWeightPercent: 10,
-    taskType: "backend",
-    requiresAcceptance: true,
-    dependsOn: [],
-    conflictGroup: "example-backend-scope",
-    writeFiles: ["src/example-backend.ts"],
-  };
-  const parallelFrontendSubtask: LoopSubtaskDecision = {
-    id: "example-frontend-subtask",
-    title: "Example independent frontend coding subtask",
-    prompt: [
-      "Implement this independent frontend change; preserve the UI contract and avoid the backend scope.",
-      "Suggested scope: src/example-frontend.ts, not a hard limit; explain necessary edits elsewhere and report check results.",
-    ].join(" "),
-    progressWeightPercent: 10,
-    taskType: "frontend",
-    requiresAcceptance: true,
-    conflictGroup: "example-frontend-scope",
-    writeFiles: ["src/example-frontend.ts"],
-  };
-  const parallelSupportSubtasks: LoopSubtaskDecision[] = [
-    {
-      id: "example-local-log-subtask",
-      title: "Example low-risk local log edit",
-      prompt: "Add the fixed, non-sensitive message with the existing logger in src/example-worker.ts; don't log payloads or change control flow. Check the diff and report verification.",
-      progressWeightPercent: 10,
-      taskType: "backend",
-      requiresAcceptance: false,
-      conflictGroup: "example-worker-scope",
-      writeFiles: ["src/example-worker.ts"],
-    },
-    {
-      id: "example-verification-report-subtask",
-      title: "Example bounded verification report",
-      prompt: "Run the named check only; don't edit files. Report the command, scope, result, and gaps.",
-      progressWeightPercent: 10,
-      taskType: "general",
-      requiresAcceptance: false,
-      conflictGroup: "example-report-scope",
-      writeFiles: [],
-    },
-  ];
-  const completed: LoopPlusDecision = {
-    status: "completed",
-    answerConclusion: "The main decision and any required work meet the original request.",
-    finalSummary: "Describe the actual regression checks, coverage and results for the complete delivery.",
-    ...(eventIds.length === 1 ? {
-      reviewEventId: eventIds[0],
-      acceptance: {
-        passed: true,
-        summary: "All acceptance checks passed.",
-        checks: getLoopPlusDefaultAcceptanceCheckNames(context.acceptancePolicyVersion ?? 1).map((name) => {
-          const criteria = priorityPolicy ? exampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion)) : undefined;
-          return { name, passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : true,
-            detail: LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name] ?? "该项符合冻结验收策略的历史结论",
-            ...(criteria ? { criteria } : {}) };
-        }),
-      },
-      requirementCoverage: [
-        {
-          name: "root request",
-          passed: true,
-          detail: "Each original requirement is covered with passing evidence.",
-        },
-      ],
-      ...planFeedback,
-    } : {}),
-  };
-  const acceptEventIds = eventIds.slice();
-  const acceptConfirmation = eventIds.length > 1
-    ? { reviewEventIds: acceptEventIds }
-    : { reviewEventId: acceptEventIds[0] };
-  const acceptExampleCount = Math.min(2, dispatchExampleCount);
-  const acceptSubtasks = [
-    parallelFrontendSubtask,
-    ...parallelSupportSubtasks,
-  ].slice(0, acceptExampleCount);
-  const independentSubtaskIds = acceptSubtasks.map((item) => item.id!);
-  const acceptReviews: NonNullable<LoopPlusDecision["reviews"]> = acceptEventIds.map((reviewEventId, index) => {
-    const executionFailed = [context.view.currentReview, ...context.view.reviewQueue]
-      .some((item) => item?.eventId === reviewEventId && (item.outcome === "failed" || item.outcome === "stopped"));
-    return {
-      reviewEventId,
-      acceptance: executionFailed ? "failed" : "passed",
-      reason: executionFailed ? "执行未完成，需按失败检查修复" : "实现符合需求且验证证据通过",
-      ...(executionFailed ? { repairGuidance: "读取本事件报告，修复失败检查指出的问题并执行对应复验。" } : {}),
-      checks: getLoopPlusDefaultAcceptanceCheckNames(context.acceptancePolicyVersion ?? 1).map((name) => {
-        const criteria = priorityPolicy ? exampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, context.acceptancePolicyVersion), executionFailed && name === "tests") : undefined;
-        return { name, passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : !(executionFailed && name === "tests"),
-          detail: executionFailed && name === "tests" ? "导出用例断言失败"
-            : LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name] ?? "该项符合冻结验收策略的历史结论",
-          ...(criteria ? { criteria } : {}) };
-      }),
-      ...(planResults.length > 0 ? { acceptancePlanResults: planResults } : {}),
-    };
-  });
-  const interruptedId = context.interruptedSubtaskIds?.[0];
-  const reprompt = interruptedId
-    ? "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。运行针对性检查，在沟通文件记录产物和验收证据。"
-    : "Fix the failed branch without changing the public contract; run the targeted check and report the result.";
-  const controlTarget = interruptedId ?? context.view.running[0]?.subtaskId ?? context.view.pending[0]?.subtaskId;
-  const replacement = !eventIds.length && dispatchExampleCount === 0 ? context.view.running.find(record => record.subtaskId === interruptedId) : undefined;
-  const allExamples: Array<{ status: LoopPlusDecision["status"]; value: LoopPlusDecision & { progressEstimate?: LoopProgressEstimate } }> = [
-    {
-      status: "dispatch", value: {
-        status: "dispatch",
-        subtasks: replacement ? [{ ...subtask, id: `${replacement.subtaskId}-replacement`, dependsOn: [...(replacement.dependsOn ?? [])] }]
-          : [subtask, parallelFrontendSubtask, ...parallelSupportSubtasks].slice(0, dispatchExampleCount),
-        ...(replacement ? { controls: [{ id: replacement.subtaskId, action: "close", reason: "已核对后继依赖，本轮新任务接替剩余交付。" }] } : {}),
-      },
-    },
-    {
-      status: "accept", value: context.allowParallelReview ? {
-        status: "accept", ...acceptConfirmation,
-        reviews: acceptEventIds.map(reviewEventId => ({ reviewEventId, acceptance: "cancelled", reason: "用户已明确撤销本批全部交付。" })),
-      } : {
-        status: "accept",
-        progressEstimate: { delivered: 3, implementation: 4, verification: 2, rework: 1 },
-        ...acceptConfirmation,
-        reviews: acceptReviews,
-        subtasks: acceptSubtasks,
-        ...(independentSubtaskIds.length > 0 ? { independentSubtaskIds } : {}),
-      },
-    },
-    {
-      status: "parallel_review", value: {
-        status: "parallel_review",
-        ...(eventIds.length === 1 ? { reviewEventId: eventIds[0] } : { reviewEventIds: [...eventIds] }),
-      },
-    },
-    {
-      status: "wait", value: { status: "wait" },
-    },
-    {
-      status: "steer", value: {
-        status: "steer",
-        controls: [{ id: controlTarget, action: "reprompt", title: "接续未完成的工作并验证", prompt: reprompt }],
-      },
-    },
-    {
-      status: "blocked", value: {
-        status: "blocked",
-        blocker: LOOP_PLUS_BLOCKER_EXAMPLE,
-        finalSummary: buildLoopBlockerSummary(LOOP_PLUS_BLOCKER_EXAMPLE, "event_driven"),
-      },
-    },
-    {
-      status: "clarify", value: {
-        status: "clarify",
-        finalSummary: "The root request is ambiguous, so the user must choose the scope before dispatch.",
-        clarification: {
-          interactionId: "example-scope-clarification",
-          title: "Confirm the scope",
-          instruction: "This choice changes the plan. Submit the form and the main task will continue.",
-          submitLabel: "Submit",
-          cancelLabel: "Reject",
-          formFields: [{
-            id: "scope",
-            label: "Scope",
-            type: "radio",
-            required: true,
-            options: [
-              { label: "API only", value: "api" },
-              { label: "API and callers", value: "api-and-callers" },
-            ],
-          }],
-        },
-      },
-    },
-    {
-      status: "completed", value: completed,
-    },
-  ];
-  const examples = contract.statuses.map((status) => {
-    const example = allExamples.find((item) => item.status === status)!;
-    return {
-      ...example,
-      value: {
-        ...example.value,
-        progressEstimate: example.value.progressEstimate ?? { delivered: 3, implementation: 4, verification: 2, rework: 1 },
-      },
-    };
+  const examples = createLoopPlusProtocolExamples({
+    statuses: contract.statuses,
+    eventIds,
+    reportEventIds,
+    reportOnly: context.reportOnly === true,
+    allowParallelReview: context.allowParallelReview === true,
+    acceptancePolicyVersion: context.acceptancePolicyVersion,
+    acceptancePlanResults: planResults,
+    dispatchCount: dispatchExampleCount,
+    executionFailedEventIds: new Set([context.view.currentReview, ...context.view.reviewQueue]
+      .filter((item): item is LoopPlusReviewItem => item !== null && (item.outcome === "failed" || item.outcome === "stopped"))
+      .map((item) => item.eventId)),
+    interruptedSubtaskId: context.interruptedSubtaskIds?.[0],
+    controlTarget: context.interruptedSubtaskIds?.[0] ?? context.view.running[0]?.subtaskId ?? context.view.pending[0]?.subtaskId,
+    running: context.view.running,
   });
   return examples.map((example) => [
     `LOOP_PLUS_PROTOCOL_EXAMPLE ${example.status}`,
     "```json",
-    JSON.stringify({
-      ...example.value,
-      ...(example.status !== "parallel_review" && (reportEventIds.length > 0 || context.reportOnly) ? { reportEventIds } : {}),
-    }, (_key, value) => {
+    JSON.stringify(example, (_key, value) => {
       if ((context.acceptancePolicyVersion ?? 0) < 3 || !Array.isArray(value?.criteria)) return value;
       if (value.name) return { name: value.name, criteria: value.criteria };
       if (value.key) return { key: value.key, criteria: value.criteria };

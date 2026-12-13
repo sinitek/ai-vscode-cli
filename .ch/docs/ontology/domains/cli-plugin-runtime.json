@@ -1532,6 +1532,10 @@
           "anchor": "buildLoopPlusMainModelPrompt"
         },
         {
+          "path": "src/extensionHost/loopPlusProtocolExamples.ts",
+          "anchor": "createLoopPlusProtocolExamples"
+        },
+        {
           "path": "src/extensionHost/loopPlusOrchestration.ts",
           "anchor": "applyDispatchBeforeReview"
         },
@@ -1868,6 +1872,10 @@
         {
           "path": "src/extensionHost/conversationTaskSummary.ts",
           "anchor": "captureConversationTaskSummaryExecution"
+        },
+        {
+          "path": "src/extensionHost/conversationTaskSummaryStrategies.ts",
+          "anchor": "conversationTaskSummaryStrategies"
         },
         {
           "path": "src/test/session/conversationTaskSummary.test.ts"
@@ -2829,7 +2837,7 @@
     {
       "id": "plugin.rule.pi_task_replay",
       "name": "Pi 任务回放保留关键事件并限制大型结果",
-      "description": "Pi 宿主为当前 Tab 发送筛选后的回放事件并供调试日志复用。保留完成的回复、工具调用参数与结果、重试、压缩状态和终态，过滤流式分片及整轮快照。单个参数/结果投影最多约 6 KiB，优先保留小型状态与结构化元数据，大型输出正文脱敏、截短并标记省略；不改写 Pi 原生会话、工具执行结果或实时聊天。实时面板从非空 thinking_delta / thinking_end 创建思考气泡，并从完整 toolcall_end 参数创建工具指令 trace，执行结束后按 toolCallId 更新同一 trace；过滤工具参数片段和工具输出正文，空 thinking 不产生占位气泡。即时正文、追加与结算仍接收原生事件。",
+      "description": "Pi 宿主为当前 Tab 发送筛选后的回放事件并供调试日志复用。保留完成的回复、工具调用参数与结果、重试、压缩状态和终态，过滤流式分片及整轮快照。成功工具调用在同一窗口内按 toolCallId 合并开始与完成记录，回放以最多 16 项或 32 KiB、250 ms 刷新一次的 tool_execution_batch JSONL 行承载；失败工具、非工具状态按序单独落行，未完成调用超时后仍保留开始记录。单个参数/结果投影最多约 6 KiB，优先保留小型状态与结构化元数据，大型输出正文脱敏、截短并标记省略；不改写 Pi 原生会话、工具执行结果或实时聊天。实时面板从非空 thinking_delta / thinking_end 创建思考气泡，并从完整 toolcall_end 参数创建工具指令 trace，执行结束后按 toolCallId 更新同一 trace；过滤工具参数片段和工具输出正文，空 thinking 不产生占位气泡。即时正文、追加与结算仍接收原生事件。",
       "status": "active",
       "aliases": [
         "Pi 回放",

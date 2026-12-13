@@ -2,6 +2,7 @@ import * as assert from "node:assert/strict";
 import { test } from "node:test";
 import * as vm from "node:vm";
 
+import { VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP } from "../../webview/viewContentScript/coreBootstrap";
 import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
 import { HEADER_TABS_STYLES } from "../../webview/viewContentStyles/headerTabs";
 
@@ -177,11 +178,11 @@ function createHarness(tabs: Tab[] = [
     },
   };
   vm.createContext(sandbox);
-  const helperStart = source.indexOf("      function getLoopMetaForTabSummary(");
-  const helperEnd = source.indexOf("      function getConversationTabPageCount(", helperStart);
-  assert.ok(helperStart >= 0 && helperEnd > helperStart && tabsStart === helperEnd);
-  vm.runInContext(source.slice(busyStart, busyEnd)
-    + source.slice(tabsStart), sandbox);
+  const enabledCliStart = VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP.indexOf("      function isCliChoiceEnabled(");
+  const enabledCliEnd = VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP.indexOf("      function getEnabledCliNames(");
+  assert.ok(enabledCliStart >= 0 && enabledCliEnd > enabledCliStart);
+  vm.runInContext(VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP.slice(enabledCliStart, enabledCliEnd)
+    + source.slice(busyStart, busyEnd) + source.slice(tabsStart), sandbox);
   const render = () => vm.runInContext("renderConversationTabs()", sandbox);
   render();
   const tab = (id: string): ElementDouble => {
@@ -512,7 +513,7 @@ test("paging away dismisses a visible tooltip without changing the selected tab"
   harness.root.querySelector(".conversation-tabs-nav-next")?.dispatch("click");
   assert.equal(harness.visible(), false);
   assert.equal(harness.state.conversationTabs.activeTabId, "0");
-  assert.equal(harness.tab("3").querySelector(".conversation-tab-label")?.textContent, "codex4");
+  assert.equal(harness.tab("3").querySelector(".conversation-tab-label-text")?.textContent, "codex4");
   assert.deepEqual(harness.posted, []);
 });
 

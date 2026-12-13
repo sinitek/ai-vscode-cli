@@ -1,5 +1,5 @@
 import { applyPiPendingSelection, bindPiSessionOptions, syncPiSessionOptions } from "./piSessionOptions";
-import { projectPiReplayEvent, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
+import { createPiReplayStream, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
 import type { InteractiveTurnAttemptPort, InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 
 export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
@@ -95,17 +95,18 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       await runner.setAutoCompaction(port.autoCompactionEnabled);
       await sendUsage();
 
+      const replay = createPiReplayStream((event) => {
+        if (!isCurrent()) return;
+        const diagnostic = JSON.stringify(event, (key, value: unknown) => {
+          if (/^(?:authorization|headers|baseUrl|endpoint|apiKey|token|secret|errorMessage|finalError)$/i.test(key)) return undefined;
+          return value;
+        });
+        port.sendPanelMessage({ type: "rawStreamDelta", content: diagnostic + "\n", stream: "event", tabId: port.tabId });
+        port.appendDebugEvent(diagnostic);
+      });
       const unsubscribe = runner.onEvent((event) => {
         if (!isCurrent()) return;
-        const replay = projectPiReplayEvent(event);
-        if (replay) {
-          const diagnostic = JSON.stringify(replay, (key, value: unknown) => {
-            if (/^(?:authorization|headers|baseUrl|endpoint|apiKey|token|secret|errorMessage|finalError)$/i.test(key)) return undefined;
-            return value;
-          });
-          port.sendPanelMessage({ type: "rawStreamDelta", content: diagnostic + "\n", stream: "event", tabId: port.tabId });
-          port.appendDebugEvent(diagnostic);
-        }
+        replay.push(event);
         if (event.type === "agent_start") {
           started = true;
           thinkingContentByIndex.clear();
@@ -198,7 +199,10 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         unsubscribe();
         port.setPromptAppender?.();
         port.setPromptAppenderReady?.(false);
-        if (isCurrent()) await sendUsage();
+        if (isCurrent()) {
+          replay.flush();
+          await sendUsage();
+        }
       }
       if (sawAssistantText) port.observedPiFinalAnswer = true;
       port.setStopCurrentTurn(() => undefined);

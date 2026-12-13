@@ -8,6 +8,11 @@ import { t } from "../i18n";
 import { projectPiLoopModels, type PiLoopModels } from "./piConfig";
 
 type ConfiguredModelCli = "codex" | "grok" | "dsh" | "kimi-code" | "zcode";
+type ConfiguredModelRefreshStrategy = { prepare(): Promise<() => void> };
+type ConfiguredModelRefreshValue<T> = {
+  read(): Promise<T>;
+  publish(value: T): void;
+};
 type ConfigContent = Pick<Awaited<ReturnType<typeof ConfigService.getCurrentConfig>>, "content" | "configContent">;
 type ProfileContent = Pick<NonNullable<Awaited<ReturnType<typeof ConfigService.getConfigById>>>, "content" | "configContent">;
 
@@ -37,6 +42,20 @@ export class ConfiguredModelRepository {
   private piModels: { configId: string | null; models?: PiLoopModels; error?: string } = { configId: null };
 
   constructor(private readonly reader: ConfiguredModelReadPort, private readonly logError: ConfiguredModelErrorPort) {}
+
+  private createRefreshStrategy<T>({ read, publish }: ConfiguredModelRefreshValue<T>): ConfiguredModelRefreshStrategy {
+    return {
+      async prepare() {
+        const value = await read();
+        return () => publish(value);
+      },
+    };
+  }
+
+  private async prepareStrategies(strategies: ConfiguredModelRefreshStrategy[]): Promise<() => void> {
+    const commits = await Promise.all(strategies.map((strategy) => strategy.prepare()));
+    return () => commits.forEach((commit) => commit());
+  }
 
   getCodexConfigModel(configId: string | null | undefined): string | null | undefined {
     return configId === undefined ? undefined : this.codexModelByConfigId.get(configId);
@@ -106,7 +125,15 @@ export class ConfiguredModelRepository {
   }
 
   async refreshGrokConfigModels(configId: string | null): Promise<void> {
-    this.cacheGrokConfigModels(configId, await this.readGrokModels());
+    const commit = await this.prepareStrategies([this.grokRefreshStrategy(configId)]);
+    commit();
+  }
+
+  private grokRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readGrokModels(),
+      publish: (models) => this.cacheGrokConfigModels(configId, models),
+    });
   }
 
   private async readGrokModels(): Promise<GrokConfigModels> {
@@ -120,7 +147,15 @@ export class ConfiguredModelRepository {
   }
 
   async refreshDshConfigModels(configId: string | null): Promise<void> {
-    this.cacheDshConfigModels(configId, await this.readDshModels(configId));
+    const commit = await this.prepareStrategies([this.dshRefreshStrategy(configId)]);
+    commit();
+  }
+
+  private dshRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readDshModels(configId),
+      publish: (models) => this.cacheDshConfigModels(configId, models),
+    });
   }
 
   private async readDshModels(configId: string | null): Promise<DshConfigModels> {
@@ -139,7 +174,15 @@ export class ConfiguredModelRepository {
   }
 
   async refreshKimiCodeConfigModels(configId: string | null): Promise<void> {
-    this.cacheKimiCodeConfigModels(configId, await this.readKimiCodeModels());
+    const commit = await this.prepareStrategies([this.kimiCodeRefreshStrategy(configId)]);
+    commit();
+  }
+
+  private kimiCodeRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readKimiCodeModels(),
+      publish: (models) => this.cacheKimiCodeConfigModels(configId, models),
+    });
   }
 
   private async readKimiCodeModels(): Promise<KimiCodeConfigModels> {
@@ -154,7 +197,15 @@ export class ConfiguredModelRepository {
   }
 
   async refreshZcodeConfigModels(configId: string | null): Promise<void> {
-    this.zcodeModelsByConfigId.set(configId, await this.readZcodeModels());
+    const commit = await this.prepareStrategies([this.zcodeRefreshStrategy(configId)]);
+    commit();
+  }
+
+  private zcodeRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readZcodeModels(),
+      publish: (models) => this.zcodeModelsByConfigId.set(configId, models),
+    });
   }
 
   private async readZcodeModels(): Promise<ZcodeConfigModels> {
@@ -169,23 +220,28 @@ export class ConfiguredModelRepository {
   }
 
   async prepareRefresh(configIds: Record<ConfiguredModelCli, string | null> & { pi?: string | null }): Promise<() => void> {
-    const { codex, grok, dsh, "kimi-code": kimiCode, zcode } = configIds;
-    const [codexModel, grokModels, kimiCodeModels, zcodeModels, dshModels, piModels] = await Promise.all([
-      this.readCodexConfigModel(),
-      this.readGrokModels(),
-      this.readKimiCodeModels(),
-      this.readZcodeModels(),
-      this.readDshModels(dsh),
-      this.readPiModels(configIds.pi ?? null),
+    return this.prepareStrategies([
+      this.codexRefreshStrategy(configIds.codex),
+      this.grokRefreshStrategy(configIds.grok),
+      this.kimiCodeRefreshStrategy(configIds["kimi-code"]),
+      this.zcodeRefreshStrategy(configIds.zcode),
+      this.dshRefreshStrategy(configIds.dsh),
+      this.piRefreshStrategy(configIds.pi ?? null),
     ]);
-    return () => {
-      this.codexModelByConfigId.set(codex, codexModel);
-      this.cacheGrokConfigModels(grok, grokModels);
-      this.cacheKimiCodeConfigModels(kimiCode, kimiCodeModels);
-      this.zcodeModelsByConfigId.set(zcode, zcodeModels);
-      this.cacheDshConfigModels(dsh, dshModels);
-      this.piModels = piModels;
-    };
+  }
+
+  private codexRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readCodexConfigModel(),
+      publish: (model) => this.codexModelByConfigId.set(configId, model),
+    });
+  }
+
+  private piRefreshStrategy(configId: string | null): ConfiguredModelRefreshStrategy {
+    return this.createRefreshStrategy({
+      read: () => this.readPiModels(configId),
+      publish: (models) => { this.piModels = models; },
+    });
   }
 
   async resolveGrokModelForRun(selectedModel: string | null): Promise<string> {
