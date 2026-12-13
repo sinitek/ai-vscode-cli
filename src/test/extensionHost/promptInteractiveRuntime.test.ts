@@ -26,6 +26,8 @@ import { formatClaudeToolResultMessage, formatClaudeToolUseMessage } from "../..
 import { projectLoopAskThinking } from "../../loopAskThread";
 import { resolveSessionHealth } from "../../sessionHealth";
 import type { ConversationTabRecord } from "../../sessionTabs";
+import type { LoopTaskRecord } from "../../loopTaskStore";
+import { applyLoopInvocationModelRouting } from "../../loopModelSwitch";
 import * as logger from "../../logger";
 import { createVibeCompactionQueueFixture } from "./fixtures/vibeCompactionQueueFixture";
 import { createLoopPlusRuntimeFixture } from "./fixtures/loopPlusRuntimeFixture";
@@ -103,6 +105,7 @@ function createInteractiveRuntimeHarness(options: {
   const processTitles: Array<{ cli: CliName; sessionId: string }> = [];
   const codexPrompts: string[] = [];
   const runnerFingerprints: (string | undefined)[] = [];
+  const codexRunnerModels: Array<string | null | undefined> = [];
   const humanInteractionRequests: HumanInteractionRequest[] = [];
   const canceledHumanInteractionTabs: Array<{ tabId: string; statusText?: string }> = [];
   let idCounter = 0;
@@ -157,6 +160,7 @@ function createInteractiveRuntimeHarness(options: {
     hasCodexRunner: () => false,
     getOrCreateCodexRunner: (input: Parameters<InteractiveRunnerManager["getOrCreateCodexRunner"]>[0]) => {
       runnerFingerprints.push(input.configFingerprint);
+      codexRunnerModels.push(input.model);
       codexRunnerCreateCalls += 1;
       return codexRunner;
     },
@@ -236,6 +240,7 @@ function createInteractiveRuntimeHarness(options: {
     },
     migrateLocalSessionToTargetSession: (cli, localSessionId, targetSessionId) => {
       migratedSessions.push({ cli, localSessionId, targetSessionId });
+      return true;
     },
     persistMessagesForTab: (cli, sessionId, tabId, messages) => {
       persistedMessages.push({ cli, sessionId, tabId, messages: cloneMessages(messages) });
@@ -314,6 +319,7 @@ function createInteractiveRuntimeHarness(options: {
     processTitles,
     codexPrompts,
     runnerFingerprints,
+    codexRunnerModels,
     humanInteractionRequests,
     canceledHumanInteractionTabs,
     get codexRunnerCreateCalls() {
@@ -587,6 +593,31 @@ test("only successful Vibe execution records the completion marker for tab resto
   await loopSubtask.host.runPromptInteractive(createPromptInput({ taskRole: "subtask", loopTaskId: "parent" }), createTarget());
   assert.equal(loopSubtask.persistedMessages.flatMap((entry) => entry.messages).some((message) => message.vibeTaskCompleted), false);
 
+});
+
+test("interactive native detection keeps saving to the local history when migration fails", async () => {
+  const target = createTarget({ sessionId: "local_pending_native" });
+  const attempts: string[] = [];
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onThreadId("new-native");
+      handlers.onAssistantDelta("[final_answer] 完成", { codexFinalAnswer: true });
+    },
+    runtimeDeps: {
+      migrateLocalSessionToTargetSession: (_cli, source, native, options) => {
+        assert.equal(source, target.sessionId);
+        assert.ok(options?.sourceMessages?.some((message) => message.role === "user"));
+        attempts.push(native);
+        return false;
+      },
+    },
+  });
+  await harness.host.runPromptInteractive(createPromptInput(), target);
+  assert.deepEqual(attempts, ["new-native"]);
+  assert.equal(harness.tabs.get(target.tabId)?.sessionId, target.sessionId);
+  assert.equal(harness.persistedMessages.at(-1)?.sessionId, target.sessionId);
+  assert.ok(harness.persistedMessages.at(-1)?.messages.some((message) => message.content.includes("完成")));
+  assert.equal(harness.mappingUpserts.some((entry) => entry.sessionId === "new-native"), false);
 });
 
 for (const activeDraft of [null, "local_display-draft"] as const) {
@@ -2775,6 +2806,38 @@ test("host-pinned CLI default and Claude off do not inherit a different visible 
   await claude.host.runPromptInteractive(createPromptInput({ model: "claude-model", thinkingModeOverride: "off",
     executionProfile: { configId: "config-1", model: "claude-model", thinkingMode: "off" } }), { ...createTarget(), cli: "claude" });
   assert.equal(claude.persistedMessages.at(-1)?.messages.find((message) => message.role === "user")?.executionProfile?.thinkingMode, "off");
+});
+
+test("interactive model selection distinguishes a bound Loop default, an explicit model and ordinary inheritance", async (t) => {
+  for (const [name, subtask, expected] of [
+    ["bound CLI default", { cli: "codex", configId: "config-main" }, null],
+    ["bound explicit model", { cli: "codex", configId: "config-main", model: "child-model" }, "child-model"],
+    ["legacy unbound child", {}, "panel-model"],
+    ["ordinary prompt", undefined, "panel-model"],
+  ] as const) {
+    await t.test(name, async () => {
+      const harness = createInteractiveRuntimeHarness({ selectedModel: "panel-model" });
+      const task: LoopTaskRecord | null = subtask ? {
+        id: "model-choice", cli: "codex", status: "running", workspaceKey: "workspace", taskStoreFile: "/tmp/tasks.json",
+        rootPrompt: "验证模型选择", createdAt: 1, updatedAt: 1, maxRounds: 10, currentRound: 1,
+        communicationDir: "/tmp/comm", mainCommunicationFile: "/tmp/comm/main.md", subTasks: [], rounds: [],
+        completionRoundSummaries: [], completionRequirementCoverage: [],
+        modelRouting: { main: { model: "main-model" }, subtask },
+        originProfile: { configId: "config-main", subtaskThinkingMode: "high" },
+      } : null;
+      const input = task
+        ? applyLoopInvocationModelRouting(createPromptInput({
+          taskRole: "subtask", loopTaskId: task.id, model: "old-child",
+          executionProfile: { configId: "config-main", model: "old-child", thinkingMode: "medium" },
+        }), task)
+        : createPromptInput();
+      await harness.host.runPromptInteractive(input, createTarget());
+      assert.deepEqual(harness.codexRunnerModels, [expected]);
+      const userMessage = harness.persistedMessages.at(-1)?.messages.find((message) => message.role === "user");
+      assert.equal(userMessage?.executionProfile?.model, expected);
+      assert.equal(userMessage?.executionProfile?.thinkingMode, subtask ? "high" : "medium");
+    });
+  }
 });
 
 test("ordinary local-only Codex history still requires the shared resume check", async () => {

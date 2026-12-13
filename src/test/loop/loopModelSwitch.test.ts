@@ -60,15 +60,33 @@ test("invocation boundary refreshes split frontend models", () => {
 
 test("invocation boundary preserves explicit default child instead of inheriting the main model", () => {
   const record = task();
-  record.modelRouting!.subtask = { cli: "codex", configId: "codex-current" };
+  record.modelRouting!.subtask = { cli: "codex", model: "old-child" };
+  const switched = resolveLoopModelSwitch(record, buildLoopModelSwitchState(record, deps), {
+    main: "codex-main", subtask: "",
+  });
+  assert.equal(switched.ok, true);
+  if (!switched.ok) return;
+  record.modelRouting = switched.modelRouting;
+  assert.deepEqual(record.modelRouting.subtask, { cli: "codex", configId: "codex-current" });
   const result = applyLoopInvocationModelRouting({
     displayPrompt: "继续", modelPrompt: "继续", contextTags: [], taskRole: "subtask", loopTaskId: record.id,
-    model: "cached-model", loopSubtaskModel: "cached-child", loopMainModelFallback: "cached-fallback",
+    loopSubtaskModel: "cached-child", loopMainModelFallback: "cached-fallback",
+    executionProfile: { configId: "codex-current", model: "cached-model", thinkingMode: "medium" },
   }, record);
   assert.equal(result.model, undefined);
+  assert.equal(result.useCliDefaultModel, true);
+  assert.equal(result.executionProfile, undefined);
   assert.equal(result.loopSubtaskModel, undefined);
   assert.equal(result.loopSubtaskCli, "codex");
   assert.equal(result.loopMainModelFallback, undefined);
+  assert.equal(applyLoopInvocationModelRouting(result, record).useCliDefaultModel, true);
+
+  const legacy = { ...record, modelRouting: { ...record.modelRouting, subtask: {} } };
+  assert.equal(applyLoopInvocationModelRouting(result, legacy).useCliDefaultModel, undefined);
+  record.modelRouting.subtask.model = "new-child";
+  const rebound = applyLoopInvocationModelRouting(result, record);
+  assert.equal(rebound.model, "new-child");
+  assert.equal(rebound.useCliDefaultModel, undefined);
 });
 
 test("ordinary prompts and group chat questions retain their independently selected model", () => {

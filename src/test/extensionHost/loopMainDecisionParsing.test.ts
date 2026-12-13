@@ -5,6 +5,7 @@ import os = require("node:os");
 import path = require("node:path");
 import { installVscodeMock } from "../vscodeMock";
 import type { LoopMainDecision, LoopTaskRecord } from "../../loopTaskStore";
+import type { TaskRunRecord } from "../../promptRunState";
 import { LOOP_BLOCKER_EXAMPLE, buildLoopBlockerSummary } from "../../loopBlocker";
 import { validateLoopMainDecisionText } from "../../loopMainDecision";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
@@ -89,10 +90,11 @@ test("classic blocked decisions preserve diagnostic gaps and render complete str
   assert.equal(host.parseLoopMainDecision(JSON.stringify({ status: "waiting", finalSummary: "等待组长汇报" }))?.status, "waiting");
 });
 
-test("classic Loop main prompt reflects only the configured per-dispatch limit", async () => {
+test("classic Loop main prompt reflects dispatch limits and reconciles a finishing report before deciding", async t => {
   let maximum = 10;
   const task: LoopTaskRecord = { ...createNeedsReviewTask(), status: "running" };
   let persisted = task;
+  let terminalReceipt: TaskRunRecord | null = null;
   const prompts: string[] = [];
   const host = createLoopOrchestrationHost({
     decisionSubtaskMax: () => maximum,
@@ -106,6 +108,20 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     resolvePromptRunModelForRole: () => undefined,
     resolvePromptRunThinkingModeForRole: () => undefined,
     runPrompt: async (input) => { prompts.push(input.modelPrompt); },
+    listPersistedTasks: () => [persisted],
+    canInspectPersistedTask: () => true,
+    resolveClassicMainTarget: candidate => ({ tabId: "tab-limit", cli: candidate.cli, sessionId: candidate.sessionId ?? null }),
+    resolveRunningSubtaskTabId: () => null,
+    isSubtaskRunActive: () => false,
+    getLatestLoopRoundRunRecord: () => terminalReceipt,
+    markLoopSubtaskRunFinished: (_taskId, subtaskId, _status, _content, _failure, identity) => {
+      persisted = { ...persisted, activeSubtaskId: null, activeSubtaskIds: [], updatedAt: Date.now(),
+        subTasks: persisted.subTasks.map(item => item.id === subtaskId ? {
+          ...item, status: "completed", classicAttemptPhase: undefined, progressReportedAt: Date.now(),
+          classicAttemptId: identity?.attemptId, updatedAt: Date.now(),
+        } : item) };
+      return "committed";
+    },
     resolveLoopTaskSessionId: () => null,
     getLoopRoundRunStatus: () => "stopped",
     appendLoopRound: () => null,
@@ -166,6 +182,37 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
     assert.match(prompts[3], /补派和继续等待都要按已交付工作重估总体进度/u);
     assert.doesNotMatch(prompts[3], /loop-plus\/review/);
   } finally { configurePromptRuleIndex(install, "full"); }
+
+  const tempRoot = path.join(os.homedir(), "work/tmp/20261213");
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const reportDirectory = fs.mkdtempSync(path.join(tempRoot, "classic-main-finishing-report-"));
+  t.after(() => fs.rmSync(reportDirectory, { recursive: true, force: true }));
+  const reportFile = path.join(reportDirectory, "subtask.md");
+  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n### 完成情况\n当前 attempt 已完成并提交结果。\n## 待主任务确认\n- 当前状态：无\n");
+  persisted = { ...task, status: "running", currentRound: 1, sessionId: null, activeSubtaskId: null, activeSubtaskIds: [],
+    subTasks: [{ id: "finishing-child", title: "收尾子任务", status: "running", classicAttemptId: "finishing-attempt",
+      classicAttemptPhase: "finishing", lastStartedAt: fs.statSync(reportFile).mtimeMs - 1, communicationFile: reportFile }] };
+  await host.runClassicLoopMainDecision({ ...options, task: persisted, round: 1 });
+  assert.equal(persisted.subTasks[0]?.status, "completed");
+  assert.match(prompts.at(-1) ?? "", /当前 attempt 已完成并提交结果/u);
+
+  const startedAt = Date.now() - 1_000;
+  persisted = { ...task, status: "running", currentRound: 1, sessionId: null, activeSubtaskId: null, activeSubtaskIds: [],
+    subTasks: [{ id: "finishing-child", title: "收尾子任务", status: "running", classicAttemptId: "finishing-attempt",
+      classicAttemptPhase: "finishing", lastStartedAt: startedAt,
+      communicationFile: path.join(reportDirectory, "missing-report.md") }] };
+  terminalReceipt = {
+    id: "finishing-child-terminal", cli: "codex", prompt: "child", sessionId: "child-session",
+    startedAt, endedAt: Date.now(), durationMs: 1, status: "end",
+    loopTaskId: persisted.id, loopRound: 1, taskRole: "subtask", loopSubtaskId: "finishing-child",
+    loopAttemptId: "finishing-attempt",
+  };
+  await host.runClassicLoopMainDecision({ ...options, task: persisted, round: 1 });
+  assert.equal(persisted.subTasks[0]?.status, "pending");
+  assert.equal(persisted.subTasks[0]?.classicAttemptId, undefined);
+  assert.deepEqual(persisted.activeSubtaskIds, []);
+  assert.match(prompts.at(-1) ?? "", /孤立待启动 finishing-child/u);
+  assert.doesNotMatch(prompts.at(-1) ?? "", /阻塞中|汇报中/u);
 });
 
 test("classic Loop supplies the installed helper and retries an invalid JSON response without removing the valid decision", async () => {

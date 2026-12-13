@@ -9,6 +9,7 @@ function fixture(platform: NodeJS.Platform = "linux", pid: number | undefined = 
   const groupSignals: Array<[number, NodeJS.Signals | number]> = [];
   const childSignals: Array<NodeJS.Signals | number | undefined> = [];
   const taskkills: number[] = [];
+  const taskkillFailures: Array<(() => void) | undefined> = [];
   let now = 0, created = 0, unrefs = 0;
   let groupFails = false, childFails = false, childResult = true;
   const timers = new Map<NodeJS.Timeout, { callback: () => void; due: number }>();
@@ -28,7 +29,10 @@ function fixture(platform: NodeJS.Platform = "linux", pid: number | undefined = 
       groupSignals.push([target, signal]);
       if (groupFails) throw new Error("group-signal-failed");
     },
-    taskkill: (target) => { taskkills.push(target); },
+    taskkill: (target, onFailure) => {
+      taskkills.push(target);
+      taskkillFailures.push(onFailure);
+    },
     setTimer: (callback, delay) => {
       assert.equal(delay, 2000);
       created += 1;
@@ -40,7 +44,7 @@ function fixture(platform: NodeJS.Platform = "linux", pid: number | undefined = 
     clearTimer: (timer) => { timers.delete(timer); },
   });
   return {
-    child, controller, groupSignals, childSignals, taskkills, timers, callbacks,
+    child, controller, groupSignals, childSignals, taskkills, taskkillFailures, timers, callbacks,
     get created() { return created; },
     get unrefs() { return unrefs; },
     failGroup: () => { groupFails = true; },
@@ -253,3 +257,35 @@ test("Windows natural close before any stop prevents even the first taskkill", (
   assert.equal(f.controller.kill(), false);
   assert.deepEqual(f.taskkills, []);
 });
+
+test("Windows tree stop failure falls back to the child handle once without logging", () => {
+  const f = fixture("win32");
+  f.child.emit("spawn");
+  assert.equal(f.controller.kill(), true);
+  assert.deepEqual(f.childSignals, []);
+  const reportFailure = f.taskkillFailures[0];
+  assert.ok(reportFailure);
+  reportFailure();
+  reportFailure();
+  f.controller.kill("SIGKILL");
+  assert.deepEqual(f.taskkills, [314159]);
+  assert.deepEqual(f.childSignals, ["SIGTERM"]);
+  assert.equal(f.created, 0);
+});
+
+for (const event of ["exit", "close", "pid-change"] as const) {
+  test(`Windows tree stop failure after ${event} does not signal the child`, () => {
+    const f = fixture("win32");
+    f.child.emit("spawn");
+    assert.equal(f.controller.kill(), true);
+    const reportFailure = f.taskkillFailures[0];
+    assert.ok(reportFailure);
+    if (event === "pid-change") {
+      f.child.pid = 314160;
+    } else {
+      f.child.emit(event, 0, null);
+    }
+    reportFailure();
+    assert.deepEqual(f.childSignals, []);
+  });
+}

@@ -87,21 +87,20 @@ function controlledRuntime(t: TestContext, platform: NodeJS.Platform) {
   const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { ...descriptor, value: platform });
   t.after(() => Object.defineProperty(process, "platform", descriptor));
+  const childSignals: Array<NodeJS.Signals | number | undefined> = [];
   const child = Object.assign(new EventEmitter(), {
     pid: 271828 as number | undefined,
     stdin: null, stdout: null, stderr: null,
-    kill: () => { throw new Error("unexpected-child-fallback"); },
+    kill: (signal?: NodeJS.Signals | number) => { childSignals.push(signal); return true; },
   });
   const signals: unknown[][] = [];
   const taskkills: unknown[][] = [];
+  const taskkillProcess = new EventEmitter();
   const crossSpawn = require("cross-spawn") as { spawn: (...args: unknown[]) => unknown };
   t.mock.method(crossSpawn, "spawn", (...args: unknown[]) => {
     if (args[0] === "taskkill") {
       taskkills.push(args);
-      const killer = new EventEmitter();
-      // A missing taskkill executable must not become an unhandled error.
-      queueMicrotask(() => killer.emit("error", new Error("taskkill ENOENT")));
-      return killer;
+      return taskkillProcess;
     }
     return child;
   });
@@ -114,7 +113,7 @@ function controlledRuntime(t: TestContext, platform: NodeJS.Platform) {
     return timer;
   });
   t.mock.method(global, "clearTimeout", (timer: NodeJS.Timeout) => { timers.delete(timer); });
-  return { child, signals, taskkills, timers, advance: (milliseconds: number) => {
+  return { child, childSignals, signals, taskkills, taskkillProcess, timers, advance: (milliseconds: number) => {
     now += milliseconds;
     for (const [timer, entry] of timers) {
       if (entry.due > now) continue;
@@ -140,6 +139,7 @@ for (const platform of ["linux", "win32"] as const) {
     assert.deepEqual(exits, [0]);
     assert.deepEqual(f.signals, []);
     assert.deepEqual(f.taskkills, []);
+    assert.deepEqual(f.childSignals, []);
     assert.equal(f.timers.size, 0);
   });
 
@@ -152,9 +152,14 @@ for (const platform of ["linux", "win32"] as const) {
     if (platform === "win32") {
       assert.deepEqual(f.taskkills, [["taskkill", ["/PID", "271828", "/T", "/F"], { windowsHide: true, stdio: "ignore" }]]);
       assert.equal(f.timers.size, 0);
+      assert.deepEqual(f.childSignals, []);
+      f.taskkillProcess.emit("error", new Error("taskkill ENOENT"));
+      f.taskkillProcess.emit("close", -1);
+      assert.deepEqual(f.childSignals, ["SIGTERM"]);
     } else {
       assert.deepEqual(f.signals, [[-271828, "SIGTERM"]]);
       assert.equal(f.timers.size, 1);
+      assert.deepEqual(f.childSignals, []);
     }
     f.child.emit("close", 0, null);
     assert.equal(f.timers.size, 0);
@@ -164,6 +169,24 @@ for (const platform of ["linux", "win32"] as const) {
     await rejected;
   });
 }
+
+test("Windows run cancellation uses the child handle when taskkill exits nonzero", async (t) => {
+  const f = controlledRuntime(t, "win32");
+  const exits: Array<number | null> = [];
+  const handle = runCliProcess({ command: process.execPath, args: [] }, {
+    onExit: (code) => exits.push(code),
+  });
+  f.child.emit("spawn");
+  assert.equal(handle.kill(), true);
+  assert.equal(f.taskkills.length, 1);
+  assert.deepEqual(f.childSignals, []);
+  f.taskkillProcess.emit("close", 1);
+  assert.deepEqual(f.childSignals, ["SIGTERM"]);
+  assert.deepEqual(exits, []);
+  f.child.emit("close", null, "SIGTERM");
+  assert.equal((await handle.lifecycle)?.processTerminal.status, "confirmed");
+  assert.deepEqual(exits, [null]);
+});
 
 test("a spawn error preserves runtime callbacks and prevents later stop dispatch", async (t) => {
   const f = controlledRuntime(t, "linux");

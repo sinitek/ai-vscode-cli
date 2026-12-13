@@ -2601,7 +2601,7 @@ type ParticipantStatusPresentation = {
 const participantStatusPresentations = {
   running: { label: (_context) => _context.strings.loopPlusStatusRunning, className: "member-status-running", rosterGroup: "active" },
   awaiting_patrol: { label: "等待中", className: "member-status-pending", rosterGroup: "active" },
-  reporting: { label: "汇报中", className: "member-status-pending", rosterGroup: "active" },
+  reporting: { label: "等待中", className: "member-status-pending", rosterGroup: "active" },
   repairing: { label: "修复中", className: "member-status-repairing", rosterGroup: "active" },
   waiting_repair: { label: "等待返修", className: "member-status-pending", rosterGroup: "active" },
   waiting_split: { label: "等待拆分", className: "member-status-pending", rosterGroup: "active" },

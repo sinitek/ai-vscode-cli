@@ -58,7 +58,7 @@ export type ExtensionSessionTabsHostDeps = {
   postConversationTabClosed: (tabId: string, activeTabId: string | null) => void;
   getInteractiveSessionBindingsForTab: (tab: ConversationTabRecord) => unknown[]; disposeInteractiveRunnerIfUnused: (binding: unknown) => void; setWorkspaceInteractiveModeForCli: (cli: CliName, mode: InteractiveMode) => boolean;
   resolveAutoInteractiveModeForConversationTab: (tab: ConversationTabRecord | null) => InteractiveMode;
-  extractSessionId: (cli: CliName, buffer: string) => string | null; isLocalSessionId: (sessionId: string) => boolean; migrateLocalSessionToTargetSession: (cli: CliName, from: string, to: string, options?: { notifyPanel?: boolean }) => void; adoptSessionId: (cli: CliName, sessionId: string, tabId?: string | null) => void;
+  extractSessionId: (cli: CliName, buffer: string) => string | null; isLocalSessionId: (sessionId: string) => boolean; migrateLocalSessionToTargetSession: (cli: CliName, from: string, to: string, options?: { notifyPanel?: boolean }) => boolean; adoptSessionId: (cli: CliName, sessionId: string, tabId?: string | null) => void;
   getActiveTaskRunMutable: () => { cli?: CliName; loopTaskId?: string; sessionId?: string | null } | null; logInfo: (event: string, payload?: unknown) => void; activeData: { WORKSPACE_KEY_FALLBACK: string; LEGACY_SESSION_FILE: string; SESSION_DIR: string; SESSION_BUFFER_LIMIT: number };
 };
 
@@ -604,12 +604,12 @@ async function resetConversationTabSession(): Promise<void> {
   });
 }
 
-function captureSessionFromBuffer(cli: CliName, buffer: string, draftSessionId?: string): void {
+function captureSessionFromBuffer(cli: CliName, buffer: string, draftSessionId?: string): boolean {
   const sessionId = extractSessionId(cli, buffer);
   if (!sessionId) {
-    return;
+    return false;
   }
-  adoptDetectedSessionId(cli, sessionId, deps.getActiveTabIdForRun(), deps.getActiveSessionId() ?? draftSessionId ?? null);
+  return adoptDetectedSessionId(cli, sessionId, deps.getActiveTabIdForRun(), deps.getActiveSessionId() ?? draftSessionId ?? null);
 }
 
 function adoptDetectedSessionId(
@@ -617,17 +617,18 @@ function adoptDetectedSessionId(
   sessionId: string,
   tabId: string | null,
   previousSessionId: string | null,
-): void {
+): boolean {
   if (previousSessionId === sessionId) {
-    return;
+    return true;
   }
   if (previousSessionId && !isLocalSessionId(previousSessionId)) {
-    return;
+    return false;
   }
-  if (previousSessionId) {
-    migrateLocalSessionToTargetSession(cli, previousSessionId, sessionId, { notifyPanel: false });
+  if (previousSessionId && !migrateLocalSessionToTargetSession(cli, previousSessionId, sessionId, { notifyPanel: false })) {
+    return false;
   }
   adoptSessionId(cli, sessionId, tabId);
+  return true;
 }
 
 function adoptFreshOpenCodeLoopRecoverySession(options: {

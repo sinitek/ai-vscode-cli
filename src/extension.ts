@@ -6318,6 +6318,7 @@ async function runPromptNow(
             currentAttemptInput = {
               ...attemptInput,
               model: model ?? undefined,
+              useCliDefaultModel: undefined,
               ...(attemptInput.taskRole === "main" ? { loopMainModel: model ?? undefined, loopMainThinkingMode: undefined } : {}),
               thinkingModeOverride: undefined,
               executionProfile: undefined,
@@ -7442,9 +7443,9 @@ function migrateLocalSessionToTargetSession(
   cli: CliName,
   localSessionId: string,
   targetSessionId: string,
-  options: { notifyPanel?: boolean } = {}
-): void {
-  sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
+  options: SessionPromotionOptions = {}
+): boolean {
+  return sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
 }
 
 function findSupersedingLocalSessionTarget(cli: CliName, sessionId: string): string | null {

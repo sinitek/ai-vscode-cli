@@ -35,7 +35,9 @@ Repository 不接受任意外部 Set/WeakSet，也不将集合暴露给 lifecycl
 | --- | --- |
 | `persistPrunedMessages` | 对已授权的剩余集合调用原写入函数，携带 `retentionPruned: true`，返回 boolean，不先动缓存或标记 |
 | `markPrunedArray` | 在成功删除后记录一个原地修改数组的来源；草稿无磁盘会话时也使用此端口 |
-| `inheritPruning` | 新数组从明确列出的来源数组继承裁剪来源，用于草稿拼接和 `mergeSessionMessages` 结果 |
+| `inheritPruning` | 草稿拼接从明确列出的来源数组继承裁剪来源 |
+| `readMigrationHistory` | 检查消息文件可读性，区分文件缺失与读取失败，取得消息和裁剪标记 |
+| `persistMigrationHistory` | 规范化并原子写入目标历史，返回消息和延后发布缓存的操作 |
 | `rememberPrunedSession` | 成功删除后关联会话标记并缓存原 live 数组 |
 | `evictSession` | 按显式 workspace 或当前 workspace 删除缓存及会话标记；只有过期清理传 `clearLoadError` |
 | `clearCachedSessions` | 保持原 clear-all 范围：清 Map/Set，保留 WeakSet 来源及 loadErrors |
@@ -44,9 +46,9 @@ Repository 不接受任意外部 Set/WeakSet，也不将集合暴露给 lifecycl
 
 草稿绑定仍由 lifecycle 创建合并数组，并通过 repository 的 `inheritPruning` 保留草稿来源。local→target 会话迁移及 superseding-session 查找由 lifecycle 构造时只创建一次的 `SessionMigrationService` 执行；service 使用同一个 `SessionMessageRepository` 的 `inheritPruning`，不创建另一个 repository、controller 或缓存。每次迁移仍通过 repository 闭包在操作时读取当前 workspace，而不是在构造时固定 workspace。
 
-迁移事务顺序保持为：读取 local 与 target 消息 → `mergeSessionMessages(target, local)` → 从两个输入数组继承 pruning provenance → 保存合并后的 target 消息 → 合并 target/local session records（或把 local record 转为 target id）并移除 local record → 若当前 CLI session 指向 local 则更新当前 session → 替换 Tab session 引用 → 替换 runtime session 引用 → 删除 local 消息、缓存及映射等 artifacts → 持久化 session store → 按选项通知 panel → 发出 `session-local-promoted` essential log。service 只拥有迁移/repair 顺序，Tab 草稿绑定、生命周期 Facade 的其它职责和 repository 私有裁剪集合仍在各自原有边界内。保存时裁剪来源继续沿现有会话键和规范化结果传播，磁盘标记由 sessionStore 原有 JSON 格式写入，重启读取后继续阻止 transcript 复活；没有额外序列化格式或裁剪业务规则副本。
+迁移读取 local 与 target 历史，按既有顺序合并消息，并从任一侧继承永久裁剪标记。目标文件和含目标记录的磁盘索引依次原子写入。索引提交后发布目标缓存、当前会话、标签和运行引用，并记录 `session-local-promoted`。索引备份确认后复核会话和工作区，再删除旧消息与映射。备份失败时保留旧来源，重启若合并出了旧记录，可通过原映射重试。写盘或索引提交失败保留来源和原运行引用，后续重试可直接合并已落盘的目标消息。永久裁剪标记随现有 JSON 格式保存，重启后继续阻止 transcript 恢复已裁剪的历史。
 
-## 兼容性证据与限制
+## 初次仓库拆分的验证记录
 
 静态 AST 核对公开工厂参数及返回类型与 HEAD 相同，三个迁出函数除健康回调限定外正文相同；sessionStore 和与平台失败有关的旧测试/模块未修改。
 

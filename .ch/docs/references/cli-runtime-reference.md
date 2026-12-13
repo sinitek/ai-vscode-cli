@@ -67,6 +67,8 @@ Loop 调用方必须核对目标运行与任务归属；Promise 只在该原生�
 
 manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生取消，dispose 删除本宿主登记，登记删除不是 writer 释放证据。普通对话、Loop/Loop+ 均通过对应 runner，原生压缩沿用该 runner 的入口。本次源码审查边界如下；原生平台/CLI 实机验证不由 Codex 单轮代替。
 
+Windows 通过共享进程终止层取消运行或处理捕获超时时，优先请求 `taskkill /T /F`。若 `taskkill` 异步启动失败或非零退出，且原子进程尚未退出、PID 仍匹配，则最多通过原句柄尝试停止一次直接子进程。日志回调可选。句柄兜底不覆盖后代进程，停止请求与实际退出、资源释放分别确认。
+
 | CLI | 停止、恢复和迁移边界 |
 | --- | --- |
 | Codex | turn/interrupt 保留热连接；迁移与压缩经 withThread 对完整操作保护；仅确定释放后 resume。 |

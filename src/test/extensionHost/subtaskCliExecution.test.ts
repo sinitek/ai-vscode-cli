@@ -1390,6 +1390,50 @@ test("classic terminal report revalidates after a version conflict and keeps sib
   assert.equal(refreshCount, refreshCountBeforeUnconfirmed);
 });
 
+test("classic terminal recovery accepts only a current report after the finishing member leaves its active list", context => {
+  const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
+  const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
+  const root = path.join(os.homedir(), "work/tmp/20261213");
+  fs.mkdirSync(root, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(root, "classic-detached-report-"));
+  context.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const reportFile = path.join(dir, "report.md");
+  fs.writeFileSync(reportFile, "# 子任务沟通文件\n## 执行报告\n\n### 完成情况\n当前 attempt 的实际工作已经完成。\n## 待主任务确认\n- 当前状态：无\n");
+  const startedAt = fs.statSync(reportFile).mtimeMs - 1;
+  let stored = loopTask({ updatedAt: 20, activeSubtaskId: null, activeSubtaskIds: [],
+    subTasks: [{ id: "worker", title: "Worker", status: "running", classicAttemptId: "attempt-current",
+      classicAttemptPhase: "finishing", communicationFile: reportFile, lastStartedAt: startedAt, updatedAt: 20 }] });
+  let notifications = 0;
+  context.mock.method(store, "readLoopTaskRecord", (taskId: string) => taskId === stored.id ? stored : null);
+  context.mock.method(store, "updateLoopTaskRecord", (taskId: string, patch: Partial<LoopTaskRecord>, options?: Parameters<typeof store.updateLoopTaskRecord>[2]) => {
+    if (taskId !== stored.id || options?.expectedOrdinaryRun?.updatedAt !== stored.updatedAt) return null;
+    stored = store.mergeLoopTaskRecordPatch(stored, { ...patch, updatedAt: stored.updatedAt + 1 }, options);
+    return stored;
+  });
+  const runtime = createPromptRunRuntimeHost({
+    getActiveWorkspaceKey: () => stored.workspaceKey,
+    appendLoopMainSubChatSubtaskFinished: () => { notifications++; },
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+  } as Partial<Parameters<typeof createPromptRunRuntimeHost>[0]> as Parameters<typeof createPromptRunRuntimeHost>[0]);
+  const identity = { taskId: stored.id, subtaskId: "worker", round: 3, attemptId: "attempt-current", source: "automatic" as const };
+
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "completed", undefined, identity), "committed");
+  assert.equal(stored.subTasks[0]?.status, "completed");
+  assert.deepEqual(stored.activeSubtaskIds, []);
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "duplicate", undefined, identity), "replayed");
+  assert.equal(notifications, 1);
+
+  stored = { ...stored, updatedAt: stored.updatedAt + 1, subTasks: stored.subTasks.map(item => ({
+    ...item, status: "running", classicAttemptId: "attempt-without-report", classicAttemptPhase: "finishing",
+    communicationFile: path.join(dir, "missing.md"), lastStartedAt: startedAt,
+  })) };
+  assert.equal(runtime.markLoopSubtaskRunFinished(stored.id, "worker", "end", "must resume", undefined, {
+    ...identity, attemptId: "attempt-without-report",
+  }), "replaced");
+  assert.equal(stored.subTasks[0]?.status, "running");
+  assert.equal(notifications, 1);
+});
+
 for (const attemptId of ["attempt-old", undefined]) {
   test(`manual continuation with ${attemptId ? "a UUID" : "a legacy receipt"} rechecks its member after asynchronous tab cleanup`, async context => {
     const store = require("../../loopTaskStore") as typeof import("../../loopTaskStore");

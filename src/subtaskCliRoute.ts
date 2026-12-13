@@ -49,6 +49,7 @@ export type ResolvedSubtaskExecution = {
   cli: CliName;
   configId: string | null;
   model?: string;
+  useCliDefaultModel?: true;
   thinkingMode?: ThinkingMode;
   crossCli: boolean;
   unavailableReason?: string;
@@ -95,6 +96,21 @@ export function normalizeRouteModel(value: unknown): string | undefined {
   }
   const normalized = value.trim();
   return normalized || undefined;
+}
+
+function resolveSubtaskModelSelection(
+  routeCli: CliName | undefined,
+  routeConfigId: unknown,
+  routeModel: string | undefined,
+  promptModel: string | undefined,
+): Pick<ResolvedSubtaskExecution, "model" | "useCliDefaultModel"> {
+  const model = routeCli ? routeModel : promptModel ?? routeModel;
+  if (model) return { model };
+  // The switch dialog stores an explicit default as a bound route without a model.
+  if ((routeCli === "codex" || routeCli === "claude") && normalizeRouteConfigId(routeConfigId)) {
+    return { useCliDefaultModel: true };
+  }
+  return {};
 }
 
 export function normalizeRouteThinkingMode(value: unknown): ThinkingMode | undefined {
@@ -191,17 +207,18 @@ export function resolveStoredSubtaskExecution(input: {
       unavailableReason: "目标 CLI 没有可用配置，不能派发子任务。",
     };
   }
-  const routeModel = normalizeRouteModel(input.route?.model);
-  const promptModel = normalizeRouteModel(input.prompt?.loopSubtaskModel);
-  const model = input.route?.cli
-    ? routeModel
-    : (promptModel ?? routeModel);
+  const modelSelection = resolveSubtaskModelSelection(
+    routeCli.cli,
+    input.route?.configId,
+    normalizeRouteModel(input.route?.model),
+    normalizeRouteModel(input.prompt?.loopSubtaskModel),
+  );
   const thinkingMode = normalizeRouteThinkingMode(input.originThinkingMode)
     ?? normalizeRouteThinkingMode(input.prompt?.loopSubtaskThinkingMode);
   return {
     cli,
     configId: crossCli ? configId : (configId ?? null),
-    ...(model ? { model } : {}),
+    ...modelSelection,
     ...(thinkingMode ? { thinkingMode } : {}),
     crossCli,
   };
@@ -491,13 +508,13 @@ function resolveFrontendRoleExecution(input: {
       unavailableReason: FRONTEND_ROUTE_MISSING,
     };
   }
-  const model = input.frontendRoute?.cli ? routeModel : (promptModel ?? routeModel);
+  const modelSelection = resolveSubtaskModelSelection(routeCli.cli, input.frontendRoute?.configId, routeModel, promptModel);
   const thinkingMode = normalizeRouteThinkingMode(input.originProfile?.subtaskFrontendThinkingMode)
     ?? normalizeRouteThinkingMode(input.prompt?.loopSubtaskFrontendThinkingMode);
   return {
     cli,
     configId,
-    ...(model ? { model } : {}),
+    ...modelSelection,
     ...(thinkingMode ? { thinkingMode } : {}),
     crossCli,
   };

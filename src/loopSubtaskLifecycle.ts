@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import type { TaskRunStatus } from "./promptRunState";
 import type { LoopTaskRecord } from "./loopTaskStore";
 import type { LoopSubtaskConversationContext } from "./loopConversationPresentation";
@@ -27,6 +28,30 @@ export type LoopSubtaskTabCloseOptions = { completed?: boolean; expected?: LoopS
 export type LoopSubtaskTabAutoClosedEvent = LoopSubtaskConversationContext & {
   tabId: string;
 };
+
+export function hasLoopSubtaskExecutionReport(content: string | null | undefined): boolean {
+  if (typeof content !== "string") return false;
+  const sectionHeader = /^## 执行报告[ \t]*$/mu.exec(content);
+  if (!sectionHeader) return false;
+  const sectionStart = sectionHeader.index + sectionHeader[0].length;
+  const followingHeading = /^##[ \t]+/mu.exec(content.slice(sectionStart));
+  const sectionEnd = followingHeading ? sectionStart + followingHeading.index : content.length;
+  const section = content.slice(sectionStart, sectionEnd);
+  return section.split(/\r?\n/u).some(line => {
+    const trimmed = line.trim();
+    return trimmed.length > 0 && !trimmed.startsWith("#") && !trimmed.startsWith("请在本节写清：");
+  });
+}
+
+export function hasCurrentLoopSubtaskExecutionReport(filePath: string | undefined, startedAt: number | undefined): boolean {
+  if (!filePath || !Number.isFinite(startedAt)) return false;
+  try {
+    const content = fs.readFileSync(filePath, "utf8");
+    return hasLoopSubtaskExecutionReport(content) && fs.statSync(filePath).mtimeMs >= startedAt!;
+  } catch {
+    return false;
+  }
+}
 
 export type LoopSubtaskCompletionDeps = {
   markSubtaskRunFinished: (

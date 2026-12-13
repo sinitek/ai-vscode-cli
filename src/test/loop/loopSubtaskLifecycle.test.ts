@@ -1,11 +1,14 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import fs = require("node:fs");
+import os = require("node:os");
 import path = require("node:path");
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 
 import {
   finalizeLoopSubtaskRun,
+  hasCurrentLoopSubtaskExecutionReport,
+  hasLoopSubtaskExecutionReport,
   shouldDelegateSubtaskContinuationToLoopPlus,
   shouldWakeLoopMainAfterSubtaskCompletion,
   type LoopSubtaskCompletionDeps,
@@ -19,6 +22,39 @@ type CompletionHarness = {
   deps: LoopSubtaskCompletionDeps;
   calls: string[];
 };
+
+test("经典子任务报告识别会忽略空模板并要求当前执行写入", t => {
+  const template = [
+    "# 子任务沟通文件",
+    "## 执行报告",
+    "请在本节写清：完成情况、实际修改/操作、涉及文件、结果、遗留问题和给主任务的建议。",
+    "## 待主任务确认",
+    "- 当前状态：无",
+  ].join("\n");
+  assert.equal(hasLoopSubtaskExecutionReport(template), false);
+  assert.equal(hasLoopSubtaskExecutionReport(`${template}\n`), false);
+  assert.equal(hasLoopSubtaskExecutionReport(template.replace(
+    "请在本节写清：完成情况、实际修改/操作、涉及文件、结果、遗留问题和给主任务的建议。",
+    "### 完成情况",
+  )), false);
+  assert.equal(hasLoopSubtaskExecutionReport("# 子任务沟通文件\n没有执行报告章节"), false);
+
+  const root = path.join(os.homedir(), "work/tmp/20261213");
+  fs.mkdirSync(root, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(root, "loop-subtask-report-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "subtask.md");
+  const report = template.replace(
+    "请在本节写清：完成情况、实际修改/操作、涉及文件、结果、遗留问题和给主任务的建议。",
+    "### 完成情况\n已完成实现并记录实际结果。",
+  );
+  fs.writeFileSync(file, report);
+  const mtime = fs.statSync(file).mtimeMs;
+  assert.equal(hasLoopSubtaskExecutionReport(fs.readFileSync(file, "utf8")), true);
+  assert.equal(hasCurrentLoopSubtaskExecutionReport(file, mtime - 1), true);
+  assert.equal(hasCurrentLoopSubtaskExecutionReport(file, mtime + 1), false);
+  assert.equal(hasCurrentLoopSubtaskExecutionReport(path.join(dir, "missing.md"), mtime), false);
+});
 
 function createCompletionHarness(): CompletionHarness {
   const calls: string[] = [];

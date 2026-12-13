@@ -7,6 +7,7 @@ import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
 import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview/loopGroupChatPanelTypes";
 
 import { matchesRunningSubtaskTab, type RunningSubtaskTab } from "./loopSubtaskActivity";
+import { hasCurrentLoopSubtaskExecutionReport } from "./loopSubtaskLifecycle";
 
 export type LoopGroupChatPanelStateBuilderDeps = {
   collectRunningLoopTaskIds: () => ReadonlySet<string>;
@@ -226,12 +227,15 @@ function buildLoopMainSubChatPanelRound(
     lastStartedAt: mainMemberLastStartedAt(recordedStarts.get(undefined), mainStatus, task.updatedAt),
   };
   const classicSubtaskStatus = (subtask: LoopTaskRecord["subTasks"][number]): string => {
+    if (subtask.status === "running" && subtask.classicAttemptPhase === "finishing") {
+      return hasCurrentLoopSubtaskExecutionReport(subtask.communicationFile, subtask.lastStartedAt)
+        ? "completed" : "pending";
+    }
     const interrupted = (subtask.status === "running" && deps.localExecutionInactive)
       || (subtask.status === "blocked" && activeSubtaskIds.includes(subtask.id));
     if (interrupted) return "waiting_continuation";
     if (deps.runningSubtaskTabs && (subtask.status === "running" || subtask.status === "pending")) {
       if (matchesRunningSubtaskTab(deps.runningSubtaskTabs, subtask.id, subtask.classicAttemptId)) return "running";
-      if (subtask.classicAttemptPhase === "finishing") return "reporting";
       return subtask.classicAttemptPhase === "running" ? "awaiting_patrol" : "pending";
     }
     return subtask.status;

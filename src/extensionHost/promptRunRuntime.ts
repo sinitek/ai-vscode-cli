@@ -44,7 +44,7 @@ import {
   normalizeSingleLoopRoundSummary,
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
-import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskReportIdentity, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
+import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, hasCurrentLoopSubtaskExecutionReport, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskReportIdentity, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
 import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, OrdinaryUpdateVersionChanged, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
@@ -796,7 +796,10 @@ function markLoopSubtaskRunFinished(
         && isActiveMember;
       const launchingAttempt = subtaskRecord.status === "pending" && subtaskRecord.classicAttemptPhase === "launching";
       if (subtaskRecord.status !== "running" && !blockedContinuation && !launchingAttempt) return "unconfirmed";
-      if (!isActiveMember) return "replaced";
+      const detachedFinishingReport = runStatus === "end" && subtaskRecord.status === "running"
+        && subtaskRecord.classicAttemptPhase === "finishing" && !isActiveMember
+        && hasCurrentLoopSubtaskExecutionReport(subtaskRecord.communicationFile, subtaskRecord.lastStartedAt);
+      if (!isActiveMember && !detachedFinishingReport) return "replaced";
     } else if (legacyContinuation) {
       if (runStatus !== "end" || !isActiveMember
         || (subtaskRecord.status !== "running" && subtaskRecord.status !== "blocked")

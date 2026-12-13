@@ -4052,6 +4052,135 @@ test("switching tabs during a history render cancels obsolete batches and preser
   assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
 });
 
+test("a background tab batch does not invalidate a complete cached conversation", () => {
+  const { api, document, window, posted } = createRuntimeHarness(undefined, undefined, undefined, true);
+  const tabs = [
+    { id: "tab-a", cli: "codex", sessionId: "a" },
+    { id: "tab-b", cli: "codex", sessionId: "b" },
+  ];
+  const select = (activeTabId: string) => window.dispatchMessage({ type: "state", payload: createPanelState({
+    conversationTabs: { activeTabId, tabs },
+  }) });
+  select("tab-a");
+  api.state.onlyShowFinalResults = false;
+  const historyA = Array.from({ length: 97 }, (_, index) => ({
+    id: `a-${index}`,
+    role: index < 3 ? "trace" : "user",
+    content: index < 3 ? `exec instruction-${index}` : `A history ${index}`,
+    ...(index === 3 ? { createdAt: "2026-12-13T00:00:00.000Z" } : {}),
+  }));
+  const historyB = Array.from({ length: 120 }, (_, index) => ({
+    id: `b-${index}`, role: "user", content: `B history ${index}`,
+  }));
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-a", messages: historyA });
+  runRenderTimers(window);
+
+  const messages = document.getElementById("messages");
+  const chatArea = document.getElementById("chatArea");
+  chatArea.scrollHeight = 2000;
+  chatArea.clientHeight = 400;
+  chatArea.scrollTop = 120;
+  window.animationFrames.clear();
+  const originalNodes = historyA.map((message) => api.findRenderedMessageElement(message.id));
+  const group = messages.querySelector("details.instruction-group");
+  group.querySelector("summary").click();
+  assert.equal(group.open, true);
+
+  select("tab-b");
+  chatArea.scrollTop = 2000;
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-b", messages: [
+    { id: "b-seed", role: "user", content: "B seed" },
+  ] });
+  const staleFrames = Array.from(window.animationFrames.values()) as Listener[];
+  assert.ok(staleFrames.length > 0);
+  chatArea.scrollTop = 120;
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-b", messages: historyB });
+  runNextRenderTimer(window);
+  assert.equal(api.renderedMessageCacheSize(), 48);
+  assert.equal(messages.getAttribute("aria-busy"), "true");
+
+  select("tab-a");
+  assert.equal(messages.querySelector(".conversation-messages-loading"), null);
+  assert.equal(messages.getAttribute("aria-busy"), null);
+  assert.equal(messages.querySelectorAll(".message").length, 97);
+  historyA.forEach((message, index) => assert.equal(api.findRenderedMessageElement(message.id), originalNodes[index]));
+  assert.equal(messages.querySelector("details.instruction-group"), group);
+  assert.equal(group.open, true);
+  assert.equal(chatArea.scrollTop, 120);
+
+  runRenderTimers(window);
+  staleFrames.forEach((frame) => frame());
+  window.animationFrames.clear();
+  assert.equal(messages.querySelectorAll(".message").length, 97);
+  historyA.forEach((message, index) => assert.equal(api.findRenderedMessageElement(message.id), originalNodes[index]));
+  assert.equal(messages.querySelector("details.instruction-group"), group);
+  assert.equal(group.open, true);
+  assert.equal(chatArea.scrollTop, 120);
+
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-a", messages: structuredClone(historyA) });
+  assert.equal(messages.querySelector("details.instruction-group"), group);
+  assert.equal(group.open, true);
+  assert.equal(chatArea.scrollTop, 120);
+
+  const changedBody = { ...historyA[10], content: "A changed body" };
+  const changedMetadata = { ...historyA[11], createdAt: "2026-12-13T01:00:00.000Z" };
+  const changed = historyA.map((message, index) => index === 10 ? changedBody : index === 11 ? changedMetadata : message);
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-a", messages: changed });
+  historyA.forEach((message, index) => {
+    if (index === 10 || index === 11) {
+      assert.notEqual(api.findRenderedMessageElement(message.id), originalNodes[index]);
+    } else {
+      assert.equal(api.findRenderedMessageElement(message.id), originalNodes[index]);
+    }
+  });
+  assert.equal(messages.querySelector("details.instruction-group"), group);
+  assert.equal(group.open, true);
+  assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
+});
+
+test("returning to a partially rendered conversation falls back safely and keeps expanded groups", () => {
+  const { api, document, window, posted } = createRuntimeHarness();
+  const tabs = [
+    { id: "tab-a", cli: "codex", sessionId: "a" },
+    { id: "tab-b", cli: "codex", sessionId: "b" },
+  ];
+  const select = (activeTabId: string) => window.dispatchMessage({ type: "state", payload: createPanelState({
+    conversationTabs: { activeTabId, tabs },
+  }) });
+  select("tab-a");
+  api.state.onlyShowFinalResults = false;
+  const historyA = Array.from({ length: 97 }, (_, index) => ({
+    id: `partial-a-${index}`,
+    role: index < 3 ? "trace" : "user",
+    content: index < 3 ? `exec instruction-${index}` : `A history ${index}`,
+  }));
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-a", messages: historyA });
+  runNextRenderTimer(window);
+  assert.equal(api.renderedMessageCacheSize(), 48);
+  const messages = document.getElementById("messages");
+  assert.equal(messages.getAttribute("aria-busy"), "true");
+
+  select("tab-b");
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-b", messages: [
+    { id: "partial-b", role: "user", content: "B" },
+  ] });
+  select("tab-a");
+  assert.equal(messages.querySelectorAll(".message").length, 0);
+  assert.ok(messages.querySelector(".conversation-messages-loading"));
+  runRenderTimers(window);
+  assert.equal(messages.querySelectorAll(".message").length, historyA.length);
+  const group = messages.querySelector("details.instruction-group");
+  group.querySelector("summary").click();
+  assert.equal(group.open, true);
+  const nodes = historyA.map((message) => api.findRenderedMessageElement(message.id));
+
+  window.dispatchMessage({ type: "setMessages", tabId: "tab-a", messages: structuredClone(historyA) });
+  assert.equal(messages.querySelector("details.instruction-group"), group);
+  assert.equal(group.open, true);
+  historyA.forEach((message, index) => assert.equal(api.findRenderedMessageElement(message.id), nodes[index]));
+  assert.deepEqual(posted.filter((message) => message.type === "webviewError"), []);
+});
+
 test("long instruction runs yield between batches while keeping their group and standalone instructions", () => {
   const { api, document, window, posted } = createRuntimeHarness();
   window.dispatchMessage({ type: "state", payload: createPanelState() });

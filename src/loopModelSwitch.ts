@@ -51,6 +51,7 @@ export function applyLoopInvocationModelRouting(input: PromptRunInput, task: Loo
   let cli = task.cli;
   let configId = task.modelRouting.main.configId;
   let model = task.modelRouting.main.model;
+  let useCliDefaultModel: true | undefined;
   let thinkingMode = task.originProfile?.mainThinkingMode ?? routed.loopMainThinkingMode;
   if (input.taskRole === "subtask") {
     const subtask = task.subTasks.find((item) => item.id === input.loopSubtaskId);
@@ -74,17 +75,22 @@ export function applyLoopInvocationModelRouting(input: PromptRunInput, task: Loo
     cli = execution.cli;
     configId = execution.configId ?? undefined;
     model = execution.model;
+    useCliDefaultModel = execution.useCliDefaultModel;
     thinkingMode = execution.thinkingMode;
     routed.loopSubtaskCli = cli;
     routed.loopSubtaskConfigId = configId;
     routed.loopSubtaskModel = model;
     if (thinkingMode) routed.loopSubtaskThinkingMode = thinkingMode;
   }
+  const snapshotModel = input.executionProfile ? input.executionProfile.model : input.executionModel;
+  const modelChanged = input.model !== model
+    || (useCliDefaultModel && typeof snapshotModel === "string");
   return {
     ...routed,
     model,
+    useCliDefaultModel,
     ...(thinkingMode ? { thinkingModeOverride: thinkingMode } : {}),
-    ...(input.model !== model ? { executionModel: undefined, executionProfile: undefined } : {}),
+    ...(modelChanged ? { executionModel: undefined, executionProfile: undefined } : {}),
   };
 }
 

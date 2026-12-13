@@ -25,20 +25,13 @@ function getFirstUserPrompt(messages: ChatMessage[]): string {
   return first ? normalizeText(first.content) : "";
 }
 
-function buildMessageStableKey(message: ChatMessage, index: number): string {
-  const id = typeof message.id === "string" ? message.id.trim() : "";
-  if (id) {
-    return `id:${id}`;
-  }
-  return [
-    "fallback",
+function buildLegacyMessageKey(message: ChatMessage): string {
+  return JSON.stringify([
     message.role,
-    String(message.createdAt ?? ""),
-    String(message.sequence ?? ""),
-    String(message.kind ?? ""),
-    String(message.content ?? ""),
-    String(index),
-  ].join(":");
+    message.createdAt,
+    message.kind,
+    message.content,
+  ]);
 }
 
 function getMessageCreatedAtRank(message: ChatMessage, index: number): number {
@@ -62,8 +55,18 @@ export function mergeSessionMessages(primary: ChatMessage[], secondary: ChatMess
   const seen = new Set<string>();
 
   const pushMessages = (messages: ChatMessage[]): void => {
+    const legacyOccurrences = new Map<string, number>();
     messages.forEach((message, index) => {
-      const key = buildMessageStableKey(message, index);
+      const id = typeof message.id === "string" ? message.id.trim() : "";
+      let key = `id:${id}`;
+      if (!id) {
+        // A previous commit attempt can renumber a legacy message. Match repeated
+        // identical entries one for one across histories using their original data.
+        const legacyKey = buildLegacyMessageKey(message);
+        const occurrence = (legacyOccurrences.get(legacyKey) ?? 0) + 1;
+        legacyOccurrences.set(legacyKey, occurrence);
+        key = `fallback:${legacyKey}:${occurrence}`;
+      }
       if (seen.has(key)) {
         return;
       }
