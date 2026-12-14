@@ -36,7 +36,7 @@ test("shared acceptance-plan dialog keeps the fixed baseline first and 其它 la
     saveNameConfirm: strings.acceptancePlanSaveNameConfirm,
   });
   const baselineIndex = html.indexOf("acceptancePlanBaselineCheck");
-  assert.equal(strings.acceptancePlanBaselineTitle, "实现完整性＋测试验证");
+  assert.equal(strings.acceptancePlanBaselineTitle, "实现完整性");
   assert.doesNotMatch(html, /产物可运行性/u);
   const labels = ["acceptancePlanCheckMaintainability", "acceptancePlanCheckPerformance", "acceptancePlanCheckUi", "acceptancePlanCheckSecurity", "acceptancePlanCheckOther"];
   assert.ok(baselineIndex >= 0 && baselineIndex < html.indexOf(labels[0]));

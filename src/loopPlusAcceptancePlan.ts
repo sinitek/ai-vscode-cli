@@ -11,6 +11,7 @@ import { buildLoopGroupChatAcceptanceMetadata } from "./loopGroupChatAcceptance"
 import type { LoopPlusAcceptanceCriterionResult } from "./loopPlusAcceptancePolicy";
 import {
   LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES,
+  V5_ACCEPTANCE_CHECKS,
   V4_ACCEPTANCE_CHECKS,
   LEGACY_ACCEPTANCE_CHECKS,
   getLoopPlusDefaultAcceptanceCheckNames,
@@ -26,7 +27,6 @@ type DefaultCheckName = (typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number
 
 export const DEFAULT_ACCEPTANCE_CHECK_LABELS: Readonly<Record<DefaultCheckName, string>> = {
   "dispatched work": "实现完整性",
-  tests: "测试验证",
 };
 
 export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
@@ -34,11 +34,6 @@ export const LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS = [
     label: DEFAULT_ACCEPTANCE_CHECK_LABELS["dispatched work"],
     checks: ["dispatched work"],
     guidance: "Inspect the actual delivery against this subtask's assigned requirements. Confirm that the requested functionality and deliverables are complete.",
-  },
-  {
-    label: DEFAULT_ACCEPTANCE_CHECK_LABELS.tests,
-    checks: ["tests"],
-    guidance: "Use the smallest check that demonstrates the requested behavior, plus all user/project-required checks. Record the actual commands and results.",
   },
 ] as const satisfies ReadonlyArray<{ label: string; checks: readonly DefaultCheckName[]; guidance: string }>;
 
@@ -591,16 +586,16 @@ function groupDefaultAcceptanceFeedback(checks: readonly LoopPlusAcceptanceFeedb
     && LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.every(name => names.includes(name));
   const isLegacy = checks.length === LEGACY_ACCEPTANCE_CHECKS.length
     && LEGACY_ACCEPTANCE_CHECKS.every(name => names.includes(name));
-  const isV4 = checks.length === V4_ACCEPTANCE_CHECKS.length
-    && V4_ACCEPTANCE_CHECKS.every(name => names.includes(name));
-  if (!isCurrent && !isV4 && !isLegacy) return null;
+  const previous = [V4_ACCEPTANCE_CHECKS, V5_ACCEPTANCE_CHECKS].find(baseline =>
+    checks.length === baseline.length && baseline.every(name => names.includes(name)));
+  if (!isCurrent && !previous && !isLegacy) return null;
   const byName = new Map(checks.map((check) => [check.name, check]));
   const rows: AcceptanceFeedbackRow[] = [];
   const groups = isLegacy ? [
     { label: "交付与范围", checks: ["dispatched work", "unauthorized changes"] as const },
     { label: "契约与回归", checks: ["contracts", "omissions and regressions"] as const },
     { label: "验证与运行", checks: ["tests", "artifacts"] as const },
-  ] : isV4 ? V4_ACCEPTANCE_CHECKS.map(name => ({ label: resolveLoopPlusAcceptanceCheckLabel(name)!, checks: [name] }))
+  ] : previous ? previous.map(name => ({ label: resolveLoopPlusAcceptanceCheckLabel(name)!, checks: [name] }))
     : LOOP_PLUS_DEFAULT_ACCEPTANCE_GROUPS;
   for (const group of groups) {
     const members: AcceptanceFeedbackRow[] = [];
@@ -662,7 +657,7 @@ export function buildLoopPlusAcceptanceFeedbackSection(
     }
     const suggestions = (checks ?? []).flatMap((check) => (check.criteria ?? [])
       .filter((criterion) => !criterion.passed && criterion.priority !== "high")
-      .map((criterion) => ({ content: `建议（不阻断）：${DEFAULT_ACCEPTANCE_CHECK_LABELS[check.name as DefaultCheckName] ?? check.name} / ${criterion.id}`,
+      .map((criterion) => ({ content: `建议（不阻断）：${resolveLoopPlusAcceptanceCheckLabel(check.name) ?? check.name} / ${criterion.id}`,
         passed: false, recommendation: true, reason: `${criterion.detail}（该条件为${criterion.priority}优先级建议，不影响验收结论。）` })));
     return [...defaultRows, ...additionalRows, ...suggestions];
   };

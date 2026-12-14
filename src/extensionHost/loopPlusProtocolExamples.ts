@@ -7,14 +7,14 @@ import {
   getLoopPlusDefaultAcceptanceCriteria,
   usesLoopPlusAcceptanceCriteria,
 } from "../loopPlusAcceptancePolicy";
-import { getLoopPlusDefaultAcceptanceCheckNames } from "../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames, loopPlusExecutionFailureCheck } from "../loopPlusSchedulerRules";
 import type { LoopSubtaskDecision } from "../loopTaskStore";
 import type { LoopPlusExecutionRecord, LoopPlusReviewItem } from "../loopPlusScheduler";
 
 export const LOOP_PLUS_EXAMPLE_SUBTASK_PROMPT = [
   "Implement this independent change; preserve the agreed contract.",
   "Suggested scope: src/example-backend.ts, not a hard limit; explain necessary edits elsewhere.",
-  "Run relevant checks and report changes, results, and gaps.",
+  "Review the diff against the contract and report changes and gaps.",
 ].join(" ");
 
 export const LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES: Record<string, string> = {
@@ -61,16 +61,17 @@ export function createLoopPlusExampleCriteria(
   });
 }
 
-function acceptanceChecks(input: LoopPlusProtocolExampleInput, failedTests = false) {
+function acceptanceChecks(input: LoopPlusProtocolExampleInput, executionFailed = false) {
   const priorityPolicy = usesLoopPlusAcceptanceCriteria(input.acceptancePolicyVersion);
   return getLoopPlusDefaultAcceptanceCheckNames(input.acceptancePolicyVersion ?? 1).map((name) => {
+    const failed = executionFailed && name === loopPlusExecutionFailureCheck(input.acceptancePolicyVersion);
     const criteria = priorityPolicy
-      ? createLoopPlusExampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, input.acceptancePolicyVersion), failedTests && name === "tests")
+      ? createLoopPlusExampleCriteria(getLoopPlusDefaultAcceptanceCriteria(name, input.acceptancePolicyVersion), failed)
       : undefined;
     return {
       name,
-      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : !(failedTests && name === "tests"),
-      detail: failedTests && name === "tests" ? "导出用例断言失败"
+      passed: criteria ? deriveLoopPlusAcceptanceItemPassed(criteria) : !failed,
+      detail: failed ? (name === "tests" ? "导出用例断言失败" : "执行未完成，缺少导出功能")
         : LOOP_PLUS_ACCEPTANCE_REASON_EXAMPLES[name] ?? "该项符合冻结验收策略的历史结论",
       ...(criteria ? { criteria } : {}),
     };
@@ -167,7 +168,7 @@ function acceptExample(input: LoopPlusProtocolExampleInput): ExampleDecision {
     return {
       reviewEventId,
       acceptance: executionFailed ? "failed" as const : "passed" as const,
-      reason: executionFailed ? "执行未完成，需按失败检查修复" : "实现符合需求且验证证据通过",
+      reason: executionFailed ? "执行未完成，需按失败检查修复" : "实现与派单要求一致，已核对交付物",
       ...(executionFailed ? { repairGuidance: "读取本事件报告，修复失败检查指出的问题并执行对应复验。" } : {}),
       checks: acceptanceChecks(input, executionFailed),
       ...(input.acceptancePlanResults.length > 0 ? { acceptancePlanResults: [...input.acceptancePlanResults] } : {}),
@@ -220,8 +221,8 @@ const STATUS_FACTORIES: Record<LoopPlusDecisionStatus, StatusFactory> = {
       action: "reprompt",
       title: "接续未完成的工作并验证",
       prompt: input.interruptedSubtaskId
-        ? "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。运行针对性检查，在沟通文件记录产物和验收证据。"
-        : "Fix the failed branch without changing the public contract; run the targeted check and report the result.",
+        ? "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。核对改动，在沟通文件记录产物和验收证据。"
+        : "Fix the failed branch without changing the public contract; review the diff and report the result.",
     } as NonNullable<LoopPlusDecision["controls"]>[number]],
   }),
   blocked: () => ({

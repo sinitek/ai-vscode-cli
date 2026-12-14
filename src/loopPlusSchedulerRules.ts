@@ -167,11 +167,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // Stable acceptance versions and frozen-prefix limits; legacy entry modules re-export these.
-export const LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES = [
-  "dispatched work",
-  "tests",
-] as const;
-
+export const LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES = ["dispatched work"] as const;
+export const V5_ACCEPTANCE_CHECKS = ["dispatched work", "tests"] as const;
 export const V4_ACCEPTANCE_CHECKS = ["dispatched work", "tests", "artifacts"] as const;
 
 export const LEGACY_ACCEPTANCE_CHECKS = [
@@ -179,8 +176,13 @@ export const LEGACY_ACCEPTANCE_CHECKS = [
 ] as const;
 
 export function getLoopPlusDefaultAcceptanceCheckNames(policyVersion: number = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION): readonly string[] {
-  return policyVersion >= 5 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
+  return policyVersion >= 6 ? LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES
+    : policyVersion === 5 ? V5_ACCEPTANCE_CHECKS
     : policyVersion === 4 ? V4_ACCEPTANCE_CHECKS : LEGACY_ACCEPTANCE_CHECKS;
+}
+
+export function loopPlusExecutionFailureCheck(policyVersion = 1): string {
+  return getLoopPlusDefaultAcceptanceCheckNames(policyVersion).includes("tests") ? "tests" : "dispatched work";
 }
 
 export const CLONE_REVIEW_SESSION_MAX = 3;

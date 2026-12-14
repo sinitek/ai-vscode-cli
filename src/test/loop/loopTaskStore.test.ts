@@ -262,7 +262,7 @@ test("classic and Loop+ reports retain mode-specific review duties and reusable 
       assert.match(content, /执行目标、实际修改\/操作、涉及文件、验证覆盖范围、命令或操作与结果、未执行或未覆盖项/u);
       assert.match(content, /验证后可能使结果失效的改动/u);
       assert.match(content, /主任务直接复用仍覆盖当前改动的执行结果，不为重新证明结果而重跑/u);
-      assert.match(content, /已选附加审查仍由主任务判断，不能以自测通过替代验收审查/u);
+      assert.match(content, /已选附加审查仍由主任务判断，开发阶段默认无需测试或构建，明确要求的验证仍按派单交付，收尾统一回归/u);
       assert.doesNotMatch(content, /没有相关要求时不额外增加验收或测试/u);
       assert.doesNotMatch(content, /便于主任务复用|补充验证只完成/u);
     } else {

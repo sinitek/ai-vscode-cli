@@ -165,7 +165,7 @@ test("execution result reuse preserves event-level code review and every selecte
       assert.match(prompt, /需要独立检查的集成路径仍须检查/);
       const completed = parseExample(extractProtocolExamples(prompt), "completed");
       assert.deepEqual(completed.acceptance?.checks.map((check) => check.name), [
-        "dispatched work", "tests",
+        "dispatched work",
       ]);
       assert.deepEqual(completed.acceptancePlanResults?.map((result) => result.key), [
         "maintainability", "performance", "ui_aesthetics", "security", "other",
@@ -220,7 +220,7 @@ test("unselected UX review is omitted even when the user requests a distinctive 
     assert.match(prompt, /For all remaining cases include a result for every selected key: security\./);
     const completed = parseExample(extractProtocolExamples(prompt), "completed");
     assert.deepEqual(completed.acceptance?.checks.map((check) => check.name), [
-      "dispatched work", "tests",
+      "dispatched work",
     ]);
     assert.deepEqual(completed.acceptancePlanResults?.map((result) => result.key), ["security"]);
   }
@@ -406,8 +406,8 @@ test("Loop+ subtask prompts require applicable self-checks and evidence for main
       assert.match(prompt, /^Loop\+ subtask self-check before reporting$/m);
       assert.match(prompt, /each requested deliverable meets the original subtask instructions and applicable design constraints/);
       assert.match(prompt, /Check affected caller behavior and relevant edge cases that demonstrate the assigned deliverable/);
-      assert.match(prompt, /Run the smallest relevant checks that cover the delivery and any checks required by the task or project/);
-      assert.match(prompt, /Record the exact commands used\. Explicitly identify failed and unverified checks and explain why/);
+      assert.match(prompt, /Defer tests and builds to final regression unless explicitly required for this attempt/);
+      assert.match(prompt, /Record commands actually run and explain any unmet explicit checks/);
       assert.match(prompt, /Include task- or project-required runtime checks in test verification/);
       assert.match(prompt, /Reuse still-valid test results that already cover runtime behavior/);
       assert.match(prompt, /do not perform a separate startup solely to provide duplicate evidence/);
@@ -469,7 +469,7 @@ test("Loop+ bounded blocked review uses an authorized local replacement instead 
 });
 
 function parseLoopPlusDecision(content: Parameters<typeof parseDecision>[0], options?: Parameters<typeof parseDecision>[1]) {
-  return parseDecision(content, { acceptancePolicyVersion: 5, ...options });
+  return parseDecision(content, { acceptancePolicyVersion: 6, ...options });
 }
 
 function execution(subtaskId: string, state: LoopPlusExecutionRecord["state"]): LoopPlusExecutionRecord {
@@ -522,7 +522,7 @@ function mainContext(overrides: Partial<LoopPlusMainPromptContext> = {}): LoopPl
     currentEventId: null,
     supplementalRequirements: [],
     maxConcurrency: 6,
-    acceptancePolicyVersion: 5,
+    acceptancePolicyVersion: 6,
     ...overrides,
   };
 }
@@ -667,7 +667,7 @@ function extractProtocolExamples(prompt: string): Map<string, string> {
 function parseExample(examples: Map<string, string>, status: string): LoopPlusDecision {
   const jsonText = examples.get(status);
   assert.equal(typeof jsonText, "string", `missing generated ${status} example`);
-  const decision = parseLoopPlusDecision(jsonText, { acceptancePolicyVersion: 5 });
+  const decision = parseLoopPlusDecision(jsonText, { acceptancePolicyVersion: 6 });
   assert.ok(decision, `generated ${status} example was rejected`);
   assert.equal(decision?.status, status);
   return decision as LoopPlusDecision;
@@ -739,15 +739,15 @@ test("all acceptance examples satisfy strict feedback for default and custom pla
         const parsed = parseLoopPlusDecision(examples.get(status), {
           requireAcceptanceFeedback: true,
           acceptancePlanKeys: acceptancePlan ? ["security", "other"] : [],
-          acceptancePolicyVersion: 5,
+          acceptancePolicyVersion: 6,
         });
         assert.equal(parsed?.status, status);
       }
       if (eventIds.length > 1) {
         const accepted = parseExample(examples, "accept");
         assert.equal(accepted.reviews?.length, eventIds.length);
-        assert.equal(accepted.reviews?.every((item) => item.checks?.length === 2), true);
-        assert.equal(accepted.reviews?.some((item) => item.checks?.some((check) => check.name === "tests" && !check.passed)), true);
+        assert.equal(accepted.reviews?.every((item) => item.checks?.length === 1), true);
+        assert.equal(accepted.reviews?.some((item) => item.checks?.some((check) => check.name === "dispatched work" && !check.passed)), true);
       }
     }
   }
@@ -816,7 +816,7 @@ test("generated protocol examples satisfy the current parser and live event id",
   assert.equal(accept.reviews?.[0]?.acceptance, "failed");
   assert.equal(accept.reviews?.[0]?.repairGuidance, "读取本事件报告，修复失败检查指出的问题并执行对应复验。");
   assert.equal(accept.reviews?.[0]?.subtaskIds, undefined);
-  assert.equal(accept.reviews?.[0]?.checks?.length, 2);
+  assert.equal(accept.reviews?.[0]?.checks?.length, 1);
   assert.equal(accept.acceptance, undefined);
   assert.ok(!accept.subtasks || accept.subtasks.length <= LOOP_PLUS_DECISION_SUBTASK_MAX);
 
@@ -866,7 +866,7 @@ test("generated protocol examples satisfy the current parser and live event id",
     });
     assert.notEqual(raw.status, "continue");
   });
-  assert.equal(parseLoopPlusDecision(`Decision follows.\n\`\`\`json\n${examples.get("accept")}\n\`\`\``, { acceptancePolicyVersion: 5 })?.status, "accept");
+  assert.equal(parseLoopPlusDecision(`Decision follows.\n\`\`\`json\n${examples.get("accept")}\n\`\`\``, { acceptancePolicyVersion: 6 })?.status, "accept");
 });
 
 test("protocol examples preserve frozen batch order, FIFO reports, cancellation, and serialized fields", () => {
@@ -908,19 +908,19 @@ test("protocol examples preserve interrupted replacement and control references"
 
   assert.deepEqual([...examples.keys()], ["dispatch", "steer", "blocked", "clarify"]);
   assert.equal(examples.get("dispatch"),
-    '{"status":"dispatch","subtasks":[{"id":"interrupted-task-replacement","title":"Example backend coding subtask","prompt":"Implement this independent change; preserve the agreed contract. Suggested scope: src/example-backend.ts, not a hard limit; explain necessary edits elsewhere. Run relevant checks and report changes, results, and gaps.","progressWeightPercent":10,"taskType":"backend","requiresAcceptance":true,"dependsOn":["prerequisite"],"conflictGroup":"example-backend-scope","writeFiles":["src/example-backend.ts"]}],"controls":[{"id":"interrupted-task","action":"close","reason":"已核对后继依赖，本轮新任务接替剩余交付。"}],"progressEstimate":{"delivered":3,"implementation":4,"verification":2,"rework":1}}');
+    '{"status":"dispatch","subtasks":[{"id":"interrupted-task-replacement","title":"Example backend coding subtask","prompt":"Implement this independent change; preserve the agreed contract. Suggested scope: src/example-backend.ts, not a hard limit; explain necessary edits elsewhere. Review the diff against the contract and report changes and gaps.","progressWeightPercent":10,"taskType":"backend","requiresAcceptance":true,"dependsOn":["prerequisite"],"conflictGroup":"example-backend-scope","writeFiles":["src/example-backend.ts"]}],"controls":[{"id":"interrupted-task","action":"close","reason":"已核对后继依赖，本轮新任务接替剩余交付。"}],"progressEstimate":{"delivered":3,"implementation":4,"verification":2,"rework":1}}');
   const steer = JSON.parse(examples.get("steer") ?? "{}") as LoopPlusDecision;
   assert.deepEqual(steer.controls, [{
     id: "interrupted-task",
     action: "reprompt",
     title: "接续未完成的工作并验证",
-    prompt: "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。运行针对性检查，在沟通文件记录产物和验收证据。",
+    prompt: "核对上次 attempt 的报告和已有产物，从最后确认的进度继续剩余交付。核对改动，在沟通文件记录产物和验收证据。",
   }]);
 });
 
 test("protocol example acceptance evidence retains every frozen policy-version shape", () => {
   const failed = { ...review("event-failed", "failed-owner"), outcome: "failed" as const };
-  for (const acceptancePolicyVersion of [1, 2, 3, 4, 5] as const) {
+  for (const acceptancePolicyVersion of [1, 2, 3, 4, 5, 6] as const) {
     const prompt = buildLoopPlusMainModelPrompt(mainContext({
       kind: "review",
       currentEventId: failed.eventId,
@@ -938,8 +938,9 @@ test("protocol example acceptance evidence retains every frozen policy-version s
         : ["name", "criteria"]);
     if (acceptancePolicyVersion > 1) {
       assert.deepEqual(Object.keys(check.criteria?.[0] ?? {}), ["id", "priority", "passed", "detail"]);
-      const testsCheck = accept.reviews?.[0]?.checks?.find((item) => item.name === "tests");
-      assert.equal(testsCheck?.criteria?.some((criterion) => criterion.priority === "high" && !criterion.passed), true);
+      const failureName = acceptancePolicyVersion === 6 ? "dispatched work" : "tests";
+      const failedCheck = accept.reviews?.[0]?.checks?.find((item) => item.name === failureName);
+      assert.equal(failedCheck?.criteria?.some((criterion) => criterion.priority === "high" && !criterion.passed), true);
     }
   }
 });
@@ -1181,7 +1182,7 @@ test("parallel examples obey single-decision and scheduler limits including a on
     const prompt = buildLoopPlusMainModelPrompt(mainContext({ subtaskMax, maxConcurrency }));
     const examples = extractProtocolExamples(prompt);
     for (const [status, jsonText] of examples) {
-      const parsed = parseLoopPlusDecision(jsonText, { subtaskMax, acceptancePolicyVersion: 5 });
+      const parsed = parseLoopPlusDecision(jsonText, { subtaskMax, acceptancePolicyVersion: 6 });
       assert.equal(parsed?.status, status);
     }
     const dispatch = parseExample(examples, "dispatch");
@@ -1273,7 +1274,7 @@ test("single and batched accept examples combine a focused repair with independe
           reviewQueue: eventIds.slice(1).map((id) => review(id, "example-source-last")), visibleReviewCount: eventIds.length }),
       }));
       const json = extractProtocolExamples(prompt).get("accept");
-      const decision = parseLoopPlusDecision(json, { subtaskMax: capacity, requireAcceptanceFeedback: true, requireProgressPercent: true, acceptancePolicyVersion: 5 });
+      const decision = parseLoopPlusDecision(json, { subtaskMax: capacity, requireAcceptanceFeedback: true, requireProgressPercent: true, acceptancePolicyVersion: 6 });
       assert.ok(decision);
       assert.equal(decision.subtasks?.length, Math.min(2, capacity));
       const failedReviews = decision.reviews?.filter((item) => item.acceptance === "failed") ?? [];
@@ -1282,7 +1283,7 @@ test("single and batched accept examples combine a focused repair with independe
       assert.equal(failedReviews[0].subtaskIds, undefined);
       assert.deepEqual(decision.independentSubtaskIds ?? [], decision.subtasks!.map((item) => item.id));
       assert.equal(new Set(decision.subtasks?.map((item) => item.conflictGroup)).size, decision.subtasks!.length);
-      assert.equal(failedReviews[0].checks?.find((check) => check.name === "tests")?.passed, false);
+      assert.equal(failedReviews[0].checks?.find((check) => check.name === "dispatched work")?.passed, false);
       assert.match(prompt, /judge real events from evidence/);
     }
   }
@@ -1319,7 +1320,7 @@ test("frozen review mapping gives failed events to host-owned, same-id repairs",
   for (const [batchIndex, item] of batch.entries()) {
     assert.ok(section.includes(JSON.stringify({ eventId: item.eventId, subtaskId: item.subtaskId, outcome: item.outcome })));
   }
-  assert.equal(parseLoopPlusDecision(extractProtocolExamples(prompt).get("accept"), { acceptancePolicyVersion: 5 })?.status, "accept");
+  assert.equal(parseLoopPlusDecision(extractProtocolExamples(prompt).get("accept"), { acceptancePolicyVersion: 6 })?.status, "accept");
 });
 
 test("completed executions still offer mixed failed dispositions, and empty or late batches stay out", () => {
@@ -1363,7 +1364,7 @@ test("failed reviews require guidance and cannot link model-authored repair subt
   const passed = (reviewEventId: string) => ({ reviewEventId, acceptance: "passed" as const, reason: "证据通过", checks: loopPlusAcceptanceChecksFixture() });
   const failed = (reviewEventId: string, reason: string, repairGuidance: string) => ({
     reviewEventId, acceptance: "failed" as const, reason, repairGuidance,
-    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: reason } }),
+    checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: reason } }),
   });
   const base = {
     status: "accept" as const,
@@ -1471,7 +1472,7 @@ test("a multi-event acceptance batch is confirmed in order and includes the user
   const accept = JSON.parse(examples.get("accept") ?? "{}") as Record<string, unknown>;
   assert.deepEqual(accept.reviewEventIds, ["event-live-42", "event-queued-7"]);
   assert.equal(Object.prototype.hasOwnProperty.call(accept, "reviewEventId"), false);
-  const parsed = parseLoopPlusDecision(JSON.stringify(accept), { acceptancePolicyVersion: 5 });
+  const parsed = parseLoopPlusDecision(JSON.stringify(accept), { acceptancePolicyVersion: 6 });
   assert.deepEqual(parsed?.reviewEventIds, ["event-live-42", "event-queued-7"]);
   assert.deepEqual(parsed?.reviews?.map((item) => ({
     reviewEventId: item.reviewEventId,
@@ -1479,10 +1480,10 @@ test("a multi-event acceptance batch is confirmed in order and includes the user
     reason: item.reason,
     repairGuidance: item.repairGuidance,
   })), [
-    { reviewEventId: "event-live-42", acceptance: "passed", reason: "实现符合需求且验证证据通过", repairGuidance: undefined },
+    { reviewEventId: "event-live-42", acceptance: "passed", reason: "实现与派单要求一致，已核对交付物", repairGuidance: undefined },
     { reviewEventId: "event-queued-7", acceptance: "failed", reason: "执行未完成，需按失败检查修复", repairGuidance: "读取本事件报告，修复失败检查指出的问题并执行对应复验。" },
   ]);
-  assert.equal(parsed?.reviews?.every((item) => item.checks?.length === 2), true);
+  assert.equal(parsed?.reviews?.every((item) => item.checks?.length === 1), true);
   assert.equal(parseLoopPlusDecision(JSON.stringify({
     ...accept,
     reviewEventId: "event-live-42",
@@ -1586,7 +1587,7 @@ test("hides generated Loop+ protocol prompts but not ordinary or mid-sentence te
 });
 
 
-test("reviews two current baseline checks and retains end-of-task regression guidance", () => {
+test("reviews delivery only and retains end-of-task regression guidance", () => {
   const prompt = buildLoopPlusMainModelPrompt(mainContext({
     currentEventId: "event-live-42",
     view: view({
@@ -1596,7 +1597,8 @@ test("reviews two current baseline checks and retains end-of-task regression gui
   }));
   assert.match(prompt, /For each non-cancelled event, review all baseline checks for its frozen policy version\. Read shared evidence once/);
   assert.match(prompt, /dispatched work: required_delivery \[high\] 实现完整性/);
-  assert.match(prompt, /tests: required_verification \[high\] 测试验证/);
+  assert.doesNotMatch(prompt, /tests: required_verification/);
+  assert.match(prompt, /开发阶段不因未跑测试或构建判失败/);
   assert.doesNotMatch(prompt, /artifacts: explicit_runtime_evidence|产物可运行性/);
   assert.match(prompt, /After all subtasks finish and their reviews and reports are processed, arrange a regression check across the complete delivery before finishing the task/);
   assert.match(prompt, /accept\.reviews is required/);

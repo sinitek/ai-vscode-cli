@@ -368,9 +368,9 @@ function defaultAcceptancePromptLines(context: LoopPlusMainPromptContext): strin
 }
 
 const REVIEW_BACKLOG_DISPATCH_RULE = "调度优先级为拆分、自动返修、就绪验收、派发新任务。普通执行名额已满时，同 ID 返修仍可启动，并计入运行数。写入冲突和前置依赖解除后自动续跑。随 accept 登记的新任务在就绪验收处理完且有空槽后启动。";
-const DISPATCH_CHECKLIST_RULE = "派发或改派时，在 prompt 内按需求 ID 为可独立验证的行为编号（如 R1-A1、R1-A2），写清目标、主要范围、验证命令或操作与预期结果。简单任务可只列一项，沿用未变项编号，不扩展需求。";
+const DISPATCH_CHECKLIST_RULE = "派发或改派时，在 prompt 内按需求 ID 为可独立验证的行为编号（如 R1-A1、R1-A2），写清目标、主要范围、核对方法与预期结果。开发阶段默认用源码和交付物核对，测试与构建留到整体回归，用户或项目明确要求本项执行的除外。简单任务可只列一项，沿用未变项编号，不扩展需求。";
 const LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION = [
-  "在主沟通文件维护需求归属表：每条原始需求和补充需求都有稳定 ID、期望结果、owner 子任务 ID、交付物及可观察的验证命令/操作和预期结果。新增补充需求必须派给新 owner，或用原逻辑 ID 的 controls.reprompt 明确更新任务范围、需求 ID 和验证，并同步归属表；不得隐式并入已有 attempt。",
+  "在主沟通文件维护需求归属表：每条原始需求和补充需求都有稳定 ID、期望结果、owner 子任务 ID、交付物及可观察的核对方法和预期结果。新增补充需求必须派给新 owner，或用原逻辑 ID 的 controls.reprompt 明确更新任务范围、需求 ID 和验证，并同步归属表；不得隐式并入已有 attempt。",
   "每个 attempt 仅对其最新派发/reprompt 明确冻结的本地范围负责。验收不要把其它 owner 的根需求算作当前 attempt 漏项；也不要降低本地验收标准。最终整体验收另行逐项确认所有根需求和补充需求均有 owner、交付及验证证据。",
 ].join("\n");
 
@@ -792,7 +792,7 @@ function loopPlusModeRuleLines(context: LoopPlusMainPromptContext): string[] {
 
 export function loopPlusAttemptReportInstructions(communicationFile?: string): string {
   const contents = "本次改动或调查发现、相关文件、验证范围、实际命令或操作、结果和未验证项";
-  const selfCheck = "交付前按派单编号逐项自检，旧派单无编号时按原要求核对。返工以最新派单范围为准，结合个人审查报告保留已通过行为。授权范围内能补的实现或验证在本轮补齐，复用仍有效的证据，改动影响的项须复验。受外部阻断、超出权限或确实无法继续时，记录原因、证据和剩余工作后结束，不重复无效尝试。";
+  const selfCheck = "交付前按派单编号逐项自检，旧派单无编号时按原要求核对。开发阶段默认阅读源码和差异核对交付，测试与构建留到整体回归。只执行用户、项目或本次派单明确要求本项完成的验证。返工以最新派单范围为准，结合个人审查报告保留已通过行为。授权范围内能补的实现或验证在本轮补齐，复用仍有效的证据，改动影响的项须复验。受外部阻断、超出权限或确实无法继续时，记录原因、证据和剩余工作后结束，不重复无效尝试。";
   const requirementEvidence = "用简短核对表按项标明编号（如有）、自检状态与证据。对本 attempt 范围内每项需求 ID 分别记录实现位置（文件及相关符号/区域，未实现或不适用时说明）、完整命令或实际操作、观察结果（如退出码、通过/失败数量或可见行为）和稳定可读取的证据路径；区分实现缺陷、验证失败与证据缺失，不得用缺证据推断实现缺陷。";
   return [
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
@@ -860,7 +860,7 @@ export function buildLoopPlusSubtaskModelPrompt(context: LoopPlusSubtaskPromptCo
     "",
     "Loop+ subtask self-check before reporting",
     "- Confirm that each requested deliverable meets the original subtask instructions and applicable design constraints. Check affected caller behavior and relevant edge cases that demonstrate the assigned deliverable.",
-    "- Run the smallest relevant checks that cover the delivery and any checks required by the task or project. Record the exact commands used. Explicitly identify failed and unverified checks and explain why.",
+    "- Check the delivery against the assigned scope. Defer tests and builds to final regression unless explicitly required for this attempt. Record commands actually run and explain any unmet explicit checks.",
     "- Include task- or project-required runtime checks in test verification. Reuse still-valid test results that already cover runtime behavior; do not perform a separate startup solely to provide duplicate evidence.",
     "- If this attempt changes files, review your own diff for unrelated changes. Explain each necessary change outside the suggested scope with its path and reason in the attempt report.",
     "",

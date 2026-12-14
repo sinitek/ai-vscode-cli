@@ -3,11 +3,12 @@ export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 = 2 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3 = 3 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4 = 4 as const;
 export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V5 = 5 as const;
-export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V5;
+export const LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V6 = 6 as const;
+export const LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION = LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V6;
 /** 主任务每次普通验收可提交的最大事件数。 */
 export const LOOP_PLUS_ACCEPTANCE_BATCH_MAX = 4;
 
-export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3 | 4 | 5;
+export type LoopPlusAcceptancePolicyVersion = 1 | 2 | 3 | 4 | 5 | 6;
 export type LoopPlusAcceptancePriority = "high" | "medium" | "low";
 
 export type LoopPlusAcceptanceCriterionDefinition = {
@@ -166,9 +167,16 @@ const V5_BASELINE_CRITERIA: CriteriaTable = {
   tests: V4_BASELINE_CRITERIA.tests,
 };
 
-export function usesLoopPlusAcceptanceCriteria(version: unknown): version is 2 | 3 | 4 | 5 {
+const V6_BASELINE_CRITERIA: CriteriaTable = {
+  "dispatched work": [
+    { ...V5_BASELINE_CRITERIA["dispatched work"][0], guidance: "按本次派单核对功能和产物，可依据源码、差异及交付物判断。开发阶段不因未跑测试或构建判失败。明确要求本项交付的测试或验证结果仍须核对，整体回归留到收尾。" },
+  ],
+};
+
+export function usesLoopPlusAcceptanceCriteria(version: unknown): version is Exclude<LoopPlusAcceptancePolicyVersion, 1> {
   return version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V2 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V3
-    || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V5;
+    || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V4 || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V5
+    || version === LOOP_PLUS_ACCEPTANCE_POLICY_VERSION_V6;
 }
 
 export function isLoopPlusAcceptancePolicyVersion(value: unknown): value is LoopPlusAcceptancePolicyVersion {
@@ -178,7 +186,7 @@ export function isLoopPlusAcceptancePolicyVersion(value: unknown): value is Loop
 export function getLoopPlusDefaultAcceptanceCriteria(
   name: string, version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ): readonly LoopPlusAcceptanceCriterionDefinition[] {
-  const criteria = version === 5 ? V5_BASELINE_CRITERIA : version === 4 ? V4_BASELINE_CRITERIA
+  const criteria = version === 6 ? V6_BASELINE_CRITERIA : version === 5 ? V5_BASELINE_CRITERIA : version === 4 ? V4_BASELINE_CRITERIA
     : version === 3 ? BASELINE_CRITERIA : V2_BASELINE_CRITERIA;
   return criteria[name] ?? [];
 }

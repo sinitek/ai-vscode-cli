@@ -1,4 +1,4 @@
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, getLoopPlusDefaultAcceptanceCheckNames } from "../loopPlusAcceptancePlan";
+import { LEGACY_ACCEPTANCE_CHECKS, getLoopPlusDefaultAcceptanceCheckNames } from "../loopPlusSchedulerRules";
 import {
   LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
   getLoopPlusAdditionalAcceptanceCriteria,
@@ -9,7 +9,7 @@ import {
 type AcceptRecord = Record<string, unknown>;
 
 export function loopPlusAcceptanceChecksFixture(
-  overrides: Partial<Record<(typeof LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES)[number], { passed?: boolean; detail?: string }>> = {},
+  overrides: Partial<Record<(typeof LEGACY_ACCEPTANCE_CHECKS)[number], { passed?: boolean; detail?: string }>> = {},
   version: LoopPlusAcceptancePolicyVersion = LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
 ) {
   return getLoopPlusDefaultAcceptanceCheckNames(version).map((name) => {

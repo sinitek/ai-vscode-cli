@@ -439,7 +439,7 @@ test("acceptance feedback includes full default and per-event evidence", () => {
     subtaskTitles: ["修复空输入处理"],
     reviews: [{ eventId: "event-a", acceptance: "failed", reason: "测试断言失败，需先修复",
       repairGuidance: "补齐空输入分支，并重跑相关回归测试。" }],
-    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "测试断言失败" } }),
+    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "测试断言失败" } }, 5),
     snapshot: {
       id: "plan-a",
       name: "上线前加严",
@@ -494,7 +494,7 @@ test("acceptance feedback always presents failed work as automatic repair with s
 test("acceptance feedback preserves the chosen reason language without translation", () => {
   const section = buildLoopPlusAcceptanceFeedbackSection({
     reviews: [{ eventId: "event-a", acceptance: "failed", reason: "The empty-input regression still fails." }],
-    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "Empty-input assertion fails." } }),
+    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "Empty-input assertion fails." } }, 5),
   });
   assert.match(section?.body ?? "", /\n\n❌ The empty-input regression still fails\.\n\n/u);
   assert.match(section?.body ?? "", /\| 测试验证 \| ❌ Empty-input assertion fails\./u);
@@ -502,7 +502,7 @@ test("acceptance feedback preserves the chosen reason language without translati
 
 test("acceptance feedback keeps one evidence table per subtask and escapes task titles", () => {
   const frontChecks = loopPlusAcceptanceChecksFixture();
-  const backChecks = loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "后端契约断言失败" } });
+  const backChecks = loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "后端契约断言失败" } });
   const snapshot: LoopPlusAcceptancePlanSnapshot = { id: "security", name: "安全", checks: ["security"], otherText: "", systemDefault: false };
   const section = buildLoopPlusAcceptanceFeedbackSection({
     snapshot,
@@ -541,7 +541,7 @@ test("acceptance feedback keeps one evidence table per subtask and escapes task 
 test("task-only acceptance derives the overall result from default and optional checks", () => {
   for (const passed of [true, false]) {
     const section = buildLoopPlusAcceptanceFeedbackSection({
-      checks: loopPlusAcceptanceChecksFixture({ tests: { detail: "回归通过" } }),
+      checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { detail: "回归通过" } }),
       snapshot: { id: "security", name: "安全", checks: ["security"], otherText: "", systemDefault: false },
       planResults: [{ key: "security", passed, reason: passed ? "输入边界已校验" : "日志包含敏感信息" }],
     });
@@ -551,11 +551,11 @@ test("task-only acceptance derives the overall result from default and optional 
   assert.equal(buildLoopPlusAcceptanceFeedbackSection({ subtaskTitles: ["无结果"] }), null);
 });
 
-test("two default conclusions independently reflect delivery and tests", () => {
+test("frozen V5 conclusions independently reflect delivery and tests", () => {
   const names = ["dispatched work", "tests"] as const;
   const labels = ["实现完整性", "测试验证"];
   for (const failedName of names) {
-    const checks = loopPlusAcceptanceChecksFixture({ [failedName]: { passed: false, detail: "缺少该项证据" } }).reverse();
+    const checks = loopPlusAcceptanceChecksFixture({ [failedName]: { passed: false, detail: "缺少该项证据" } }, 5).reverse();
     const section = buildLoopPlusAcceptanceFeedbackSection({ checks });
     assert.ok(section);
     const rows = section.body.split("\n").filter((line) => /^\| [^|]+ \| [✅❌]/u.test(line));
@@ -566,7 +566,7 @@ test("two default conclusions independently reflect delivery and tests", () => {
   }
   const sameEvidence = buildLoopPlusAcceptanceFeedbackSection({ checks: loopPlusAcceptanceChecksFixture({
     tests: { detail: "这次冒烟覆盖断言和启动" },
-  }) });
+  }, 5) });
   assert.match(sameEvidence?.body ?? "", /\| 测试验证 \| ✅ 这次冒烟覆盖断言和启动 \|/u);
   assert.doesNotMatch(sameEvidence?.body ?? "", /产物可运行性/u);
 });
@@ -583,7 +583,7 @@ test("frozen V4 feedback retains its runtime conclusion", () => {
 test("incomplete, duplicate or unknown default checks produce no partial conclusion", () => {
   const checks = loopPlusAcceptanceChecksFixture();
   const reviews = [{ eventId: "one", acceptance: "passed" as const, reason: "交付通过" }];
-  for (const incomplete of [undefined, [], checks.slice(1), [checks[1], ...checks.slice(1)],
+  for (const incomplete of [undefined, [], [{ ...checks[0], name: "tests" }],
     [{ ...checks[0], name: "unknown" }, ...checks.slice(1)], [...checks, checks[0]]]) {
     assert.equal(buildLoopPlusAcceptanceFeedbackSection({ checks: incomplete, reviews }), null);
   }
@@ -593,17 +593,18 @@ test("default acceptance feedback works without optional reviews and rejects inv
   for (const snapshot of [undefined, buildSystemLoopPlusAcceptancePlanSnapshot()]) {
     const section = buildLoopPlusAcceptanceFeedbackSection({
       snapshot,
-      checks: loopPlusAcceptanceChecksFixture({ tests: { detail: "提示词回归通过" } }),
+      checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { detail: "源码已覆盖派单范围" } }),
     });
-    assert.match(section?.body ?? "", /\| 测试验证 \| ✅ 提示词回归通过 \|/u);
+    assert.match(section?.body ?? "", /\| 实现完整性 \| ✅ 源码已覆盖派单范围 \|/u);
+    assert.doesNotMatch(section?.body ?? "", /测试验证/u);
   }
   for (const reason of [undefined, "  "]) {
     assert.equal(buildLoopPlusAcceptanceFeedbackSection({
-      checks: loopPlusAcceptanceChecksFixture().map((check) => check.name === "tests" ? { ...check, detail: reason } : check),
+      checks: loopPlusAcceptanceChecksFixture().map((check) => ({ ...check, detail: reason })),
     }), null);
   }
   assert.ok(buildLoopPlusAcceptanceFeedbackSection({
-    checks: loopPlusAcceptanceChecksFixture({ tests: { detail: "😀".repeat(50) } }),
+    checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { detail: "😀".repeat(50) } }),
   }));
 });
 
@@ -611,7 +612,7 @@ test("feedback never writes a partial bubble or fabricates reasons for selected 
   const snapshot: LoopPlusAcceptancePlanSnapshot = {
     id: "plan-a", name: "加严", checks: ["security", "performance"], otherText: "", systemDefault: false,
   };
-  const checks = loopPlusAcceptanceChecksFixture({ tests: { detail: "回归用例通过" } });
+  const checks = loopPlusAcceptanceChecksFixture({ "dispatched work": { detail: "回归用例通过" } });
   for (const planResults of [
     undefined,
     [{ key: "security", passed: true, reason: "输入已校验" }],

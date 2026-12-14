@@ -394,7 +394,7 @@ test("reviewer receives report and source content in one request", async () => {
   assert.equal(result, '[{"verdict":"failed"}]');
 });
 
-function reportMaterial(eventId: string, version: 1 | 2 | 3 | 4 | 5 = 5): CloneReviewMaterial {
+function reportMaterial(eventId: string, version: 1 | 2 | 3 | 4 | 5 | 6 = 5): CloneReviewMaterial {
   return { event: { eventId, subtaskId: "sub-" + eventId, attemptId: "attempt-" + eventId }, reportPolicyVersion: version,
     criteria: [...getLoopPlusDefaultAcceptanceCheckNames(version).map(name => ({ id: name.replace(/ /gu, "-"), text: name })),
       { id: "security", text: "专项证据" }], evidence: [{ id: "proof", kind: "test", text: "冻结结果" }] };
@@ -413,7 +413,7 @@ const quotedEvidence = String.raw`接口返回 {"path":"C:\tmp\x"}，引号与�
 function reportLines(material: CloneReviewMaterial, failed = false) {
   const lines = ["acceptance " + (failed ? "failed" : "passed"), "reason " + quotedEvidence];
   for (const { id } of material.criteria) {
-    const result = failed && id === "tests" ? "fail" : "pass";
+    const result = failed && id === (material.reportPolicyVersion === 6 ? "dispatched-work" : "tests") ? "fail" : "pass";
     if ((material.reportPolicyVersion ?? 1) < 3) lines.push(`${id} ${result} ${quotedEvidence}`);
     if (material.reportPolicyVersion !== 1) {
       for (const criterion of cloneReviewDefinitions(id, material.reportPolicyVersion)) {
@@ -469,9 +469,11 @@ test("passes delivery paths to the reviewer without classifying incidental repor
 });
 
 test("并行首次验收按派单核查场景，并在原有返工字段交接范围与证据", () => {
-  const material = reportMaterial("event", 5);
+  const material = reportMaterial("event", 6);
   const slot = reviewSlot([material]);
   const prompt = buildCloneReviewPrompt(slot.request, [material]);
+  assert.doesNotMatch(prompt, /required_verification/u);
+  assert.match(prompt, /开发阶段不因未跑测试或构建判失败/u);
   assert.match(prompt, /范围外阻断写明影响和复验条件，不要求本子任务越界修复/u);
   assert.match(prompt, /测试总数不能证明具体场景已覆盖.*遇到阻断仍核对/u);
   assert.match(prompt, /repairGuidance.*原目标与范围限制.*各必要项状态.*可复用证据/u);
@@ -485,8 +487,8 @@ test("并行首次验收按派单核查场景，并在原有返工字段交接�
   assert.doesNotMatch(buildCloneReviewPrompt(slot.request, [legacy]), /repairGuidance/u);
 });
 
-test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 report through the ordinary validator", async () => {
-  for (const version of [1, 2, 3, 4, 5] as const) {
+test("the script fields round-trip quotes, frozen identity and the V1–V6 report through the ordinary validator", async () => {
+  for (const version of [1, 2, 3, 4, 5, 6] as const) {
     const material = { ...reportMaterial("event", version), priorAcceptanceFailures: 4 };
     const slot = reviewSlot([material]);
     const fields = reportLines(material);

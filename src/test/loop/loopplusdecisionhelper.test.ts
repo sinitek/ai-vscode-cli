@@ -618,7 +618,7 @@ test("a previously failing event can submit a passed draft while a repeat failur
   });
 });
 
-for (const version of [1, 2, 3, 4, 5]) {
+for (const version of [1, 2, 3, 4, 5, 6]) {
   test(`accept fieldsDraft round-trips real evidence under V${version} without defaulting verdicts`, () => {
     withHome(home => {
       const snapshot = context({

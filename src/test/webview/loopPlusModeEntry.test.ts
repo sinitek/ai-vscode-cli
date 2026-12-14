@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { getWebviewStrings, WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 import { VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE } from "../../webview/viewContentScript/coreRuntimeState";
+import { VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP } from "../../webview/viewContentScript/coreBootstrap";
 import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
@@ -329,6 +330,7 @@ test("switches classic and Loop+ main tabs from loopSchedulingMode without cross
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "applyAutoInteractiveModeForTab"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "autoInteractiveModeTabKey"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "syncAutoInteractiveModeForActiveTab"),
+      extractFunctionSource(VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP, "isCliChoiceEnabled"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "renderConversationTabs"),
       ...[
         "cliSupportsManagedModelSelection",
@@ -435,6 +437,7 @@ test("restores each main tab mode from its summary after a fresh page load", () 
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "applyAutoInteractiveModeForTab"),
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "autoInteractiveModeTabKey"),
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "syncAutoInteractiveModeForActiveTab"),
+        extractFunctionSource(VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP, "isCliChoiceEnabled"),
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "renderConversationTabs"),
         ...[
           "cliSupportsManagedModelSelection",

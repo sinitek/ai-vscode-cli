@@ -1,4 +1,4 @@
-import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS } from "../loopPlusAcceptancePlan";
+import { getLoopPlusDefaultAcceptanceCheckNames, LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS } from "../loopPlusAcceptancePlan";
 import { readLoopPlusProtocolDiagnostic } from "../loopPlusProtocolDiagnostics";
 import type { LoopPlusDecisionFormatDiagnostic } from "../loopPlusJsonFormat";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -127,9 +127,10 @@ export class CloneReviewDiagnostics {
 
 const receiptFields = new Set(["fields", "acceptance", "reason", "evidenceScope", "repairGuidance", "requirementGap", "failedApproach", "verification",
   "eventId", "subtaskId", "attemptId", "parentTaskId", "reviewRunId", "snapshotId", "reviewEventId"]);
-for (const group of [...LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.map(name => name.replace(/ /gu, "-")), ...LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS]) {
-  receiptFields.add(group);
-  for (const version of [2, 3] as const) {
+for (const version of [2, 3, 4, 5, 6] as const) {
+  const baseline = getLoopPlusDefaultAcceptanceCheckNames(version).map(name => name.replace(/ /gu, "-"));
+  for (const group of [...baseline, ...LOOP_PLUS_ACCEPTANCE_PLAN_CHECK_KEYS]) {
+    receiptFields.add(group);
     for (const { id } of cloneReviewDefinitions(group, version)) receiptFields.add(group + "/" + id);
   }
 }

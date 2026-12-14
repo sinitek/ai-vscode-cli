@@ -164,7 +164,7 @@ test("Loop+ acceptance feedback renders as a two-column review table", () => {
   assert.equal((html.match(/<tr>/gu) ?? []).length, 1 + checks.length + nonBlockingSuggestions);
   assert.doesNotMatch(html, /<td>(?:验收事件|整体验收结果)/u);
   assert.doesNotMatch(html, /<ul>|<li>/u);
-  const pipedChecks = loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "断言含 | 竖线" } });
+  const pipedChecks = loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "断言含 | 竖线" } }, 5);
   const piped = buildLoopPlusAcceptanceFeedbackSection({ checks: pipedChecks });
   assert.ok(piped);
   const pipedHtml = render(piped.body);

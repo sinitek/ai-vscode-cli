@@ -1740,7 +1740,7 @@ for (const committedStorage of ["available", "unwritable"] as const) {
       return invokeDecisionHelper(home, ["build", "--status", "accept"], { context, fields: {
         reviews: [{
           reviewEventId: eventId, acceptance: "failed", reason: "交付与新契约不符", repairGuidance: guidance,
-          checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "缺少新契约用例" } }),
+          checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "缺少新契约用例" } }),
         }],
         reportEventIds: context.reportEventIds,
         remainingGoalAssessment: { requirements: [], noRemainingReason: "只需返修当前交付" },
@@ -2010,7 +2010,7 @@ test("decided parallel personal reports are committed before notification and su
   checkNotice(env.mainCalls[1].request);
   const reports = env.state().seenAttempts.filter(row => row.parallelReviewed);
   assert.equal(reports.length, 5);
-  assert.ok(reports.every(row => row.disposition === "reviewed" && row.checks?.length === 2 && row.reviewReport?.includes("交付满足本项派发")));
+  assert.ok(reports.every(row => row.disposition === "reviewed" && row.checks?.length === 1 && row.reviewReport?.includes("交付满足本项派发")));
   const resumed = await hostFixture("verified", { finalReports: true, policyVerdict: () => "pass", saved: env.record(), resumeCommittedRepairs: true });
   t.after(resumed.stop);
   assert.equal(resumed.mainCalls.length, 0);
@@ -2087,7 +2087,7 @@ test("third failed parallel receipt leaves the split decision to main and settle
     { eventId: env.eventIds[0], attemptId: "beta-attempt" },
   ]);
   assert.equal(reviewEvidence[0].report?.acceptance, "failed");
-  assert.equal(reviewEvidence[0].report?.checks?.length, 2);
+  assert.equal(reviewEvidence[0].report?.checks?.length, 1);
   assert.equal(reviewEvidence[0].report?.repairAnalysis?.requirementGap, "本轮仍缺少目标字段。");
   assert.equal(env.state().seenAttempts.filter(item => item.acceptance === "passed").length, env.eventIds.length - 1);
   assert.equal(env.attempts.length, 0);

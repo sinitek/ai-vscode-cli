@@ -46,7 +46,7 @@ import {
   compareLoopPlusRepairOrder,
   classifyLoopPlusFailedExecutionAcceptance,
   createLoopPlusScheduler,
-  markLoopPlusTestsCheckFailed,
+  markLoopPlusExecutionCheckFailed,
   previewCloneReviewItems,
   selectParallelReviewItems,
   type LoopPlusDependencyBlock,
@@ -4180,6 +4180,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             const review = decision.reviews?.find(item => item.reviewEventId === verdict.eventId);
             const coerced = classifyLoopPlusFailedExecutionAcceptance({
               stage: "submit_review",
+              policyVersion: reviewItem?.acceptancePolicyVersion,
               outcome: source?.outcome,
               declaredAcceptance: verdict.acceptance,
               repairGuidance: verdict.repairGuidance,
@@ -4191,7 +4192,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             const report = personalReviewSection(runtime, coerced.effect === "coerce_verdict"
               ? { ...decision, reviews: decision.reviews?.map(item => item.reviewEventId === verdict.eventId
                 ? { ...item, acceptance: "failed" as const, reason: coerced.reportReason,
-                  checks: item.checks?.map(check => markLoopPlusTestsCheckFailed(check, coerced.testsCheckDetail)),
+                  checks: item.checks?.map(check => markLoopPlusExecutionCheckFailed(check, coerced.failureDetail, coerced.failureCheck)),
                   repairGuidance: coerced.reportRepairGuidance } : item) }
               : decision, task, verdict.eventId, decision.status === "completed");
             return {
@@ -4211,7 +4212,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
                 repairRequired: true as const,
                 reason: coerced.reason,
                 ...(verdict.checks ? { checks: verdict.checks.map((check: LoopAcceptanceCheck) =>
-                  markLoopPlusTestsCheckFailed(check, coerced.testsCheckDetail)) } : {}),
+                  markLoopPlusExecutionCheckFailed(check, coerced.failureDetail, coerced.failureCheck)) } : {}),
                 repairGuidance: coerced.verdictRepairGuidance,
               } : {}),
               ...(report ? { reviewReport: report.body } : {}),

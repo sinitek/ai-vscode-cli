@@ -7,7 +7,7 @@ import {
   classifyLoopPlusFailedExecutionAcceptance,
   createLoopPlusScheduler,
   LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
-  markLoopPlusTestsCheckFailed,
+  markLoopPlusExecutionCheckFailed,
   previewCloneReviewItems,
   selectParallelReviewItems,
   type LoopPlusExecutionRecord,
@@ -147,7 +147,7 @@ for (const boundary of ["restore input", "snapshot output"] as const) {
 
 function schedulerWithMixedReviewPolicies(
   order: readonly string[],
-  versions: Readonly<Record<string, 1 | 2 | 3 | 4 | 5>>,
+  versions: Readonly<Record<string, 1 | 2 | 3 | 4 | 5 | 6>>,
   dependencies: Readonly<Record<string, readonly string[]>> = {},
 ): LoopPlusScheduler {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: order.length });
@@ -234,7 +234,7 @@ test("a nine-item freeze preserves nine of ten FIFO items across restore and rej
   assert.equal(restored.submitReviewBatch(ids.slice(0, 2), "passed").ok, false);
   assert.deepEqual(restored.prepareReviewBatch(4).items.map(({ subtaskId }) => subtaskId), names.slice(0, 9));
   assert.equal(restored.submitReviewBatch(ids, ids.map(eventId => ({ eventId, acceptance: "passed",
-    acceptancePolicyVersion: 5, checks: loopPlusAcceptanceChecksFixture(), expectedAcceptancePlanKeys: [], acceptancePlanResults: [] }))).ok, true);
+    acceptancePolicyVersion: 6, checks: loopPlusAcceptanceChecksFixture(), expectedAcceptancePlanKeys: [], acceptancePlanResults: [] }))).ok, true);
   assert.deepEqual(restored.prepareReviewBatch(4).items.map(item => item.subtaskId), names.slice(9));
 });
 
@@ -2034,8 +2034,8 @@ test("撤销验收持久保存原因、保持批次顺序且不放行依赖", ()
   }
   const reason = "最新确认的需求已不再包含这次交付。".repeat(5);
   const verdicts = [
-    { eventId: ids[0], acceptance: "cancelled" as const, acceptancePolicyVersion: 5 as const, reason },
-    { eventId: ids[1], acceptance: "passed" as const, acceptancePolicyVersion: 5 as const,
+    { eventId: ids[0], acceptance: "cancelled" as const, acceptancePolicyVersion: 6 as const, reason },
+    { eventId: ids[1], acceptance: "passed" as const, acceptancePolicyVersion: 6 as const,
       checks: loopPlusAcceptanceChecksFixture(), acceptancePlanResults: [], expectedAcceptancePlanKeys: [] },
   ];
   assert.equal(scheduler.submitReviewBatch(ids, verdicts).ok, true);
@@ -2138,7 +2138,13 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
   assert.equal(missingGuidance.reportRepairGuidance, "检查本任务实际产物，完成尚未交付的部分并运行针对性复验。");
   assert.equal(missingGuidance.reason, "lost-process，必须修复并复验。");
   assert.equal(missingGuidance.reportReason, "报告原因");
-  assert.equal(missingGuidance.markTestsCheckFailed, true);
+  assert.equal(missingGuidance.failureCheck, "tests");
+  const current = classifyLoopPlusFailedExecutionAcceptance({ stage: "submit_review", policyVersion: 6,
+    outcome: "failed", declaredAcceptance: "passed", eventDetail: "执行中断" });
+  assert.ok(current.effect === "coerce_verdict");
+  const failed = markLoopPlusExecutionCheckFailed(loopPlusAcceptanceChecksFixture()[0], current.failureDetail, current.failureCheck);
+  assert.equal(failed.passed, false);
+  assert.equal(failed.criteria?.[0].detail, "执行中断");
   assert.equal(missingGuidance.repairRequired, true);
   const keptGuidance = classifyLoopPlusFailedExecutionAcceptance({
     stage: "submit_review",
@@ -2249,10 +2255,10 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
     declaredAcceptance: "passed",
   }).effect, "record");
 
-  const tests = markLoopPlusTestsCheckFailed({ name: "tests", passed: true, detail: "ok", criteria: [{
+  const tests = markLoopPlusExecutionCheckFailed({ name: "tests", passed: true, detail: "ok", criteria: [{
     id: "explicit_verification", priority: "high", passed: true, detail: "ok",
-  }] }, "lost-process");
-  const contracts = markLoopPlusTestsCheckFailed({ name: "contracts", passed: true, detail: "ok" }, "lost-process");
+  }] }, "lost-process", "tests");
+  const contracts = markLoopPlusExecutionCheckFailed({ name: "contracts", passed: true, detail: "ok" }, "lost-process", "tests");
   assert.equal(tests.passed, false);
   assert.equal(tests.detail, "lost-process");
   assert.equal(tests.criteria?.[0]?.passed, false);
@@ -2266,7 +2272,7 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
   assert.equal(scheduler.submitReviewBatch([eventId], [{
     eventId,
     acceptance: "passed",
-    acceptancePolicyVersion: 5,
+    acceptancePolicyVersion: 6,
     checks: loopPlusAcceptanceChecksFixture(),
     acceptancePlanResults: [],
     expectedAcceptancePlanKeys: [],
@@ -2277,14 +2283,14 @@ test("failed or stopped execution keeps reject, coerce, invalid submission, and 
 });
 
 
-test("restored V4 work and new V5 work retain distinct checks after persistence", () => {
-  let scheduler = schedulerWithMixedReviewPolicies(["old", "new"], { old: 4, new: 5 });
-  for (const version of [4, 5] as const) {
+test("restored V4, V5 and new V6 work retain distinct checks after persistence", () => {
+  let scheduler = schedulerWithMixedReviewPolicies(["old", "previous", "new"], { old: 4, previous: 5, new: 6 });
+  for (const version of [4, 5, 6] as const) {
     const resumed = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
     const [event] = resumed.prepareReviewBatch(4).items;
     assert.equal(event.acceptancePolicyVersion, version);
     const checks = loopPlusAcceptanceChecksFixture({}, version);
-    assert.equal(checks.length, version === 4 ? 3 : 2);
+    assert.equal(checks.length, version === 4 ? 3 : version === 5 ? 2 : 1);
     assert.equal(resumed.submitReviewBatch([event.eventId], [{ eventId: event.eventId,
       acceptance: "passed", acceptancePolicyVersion: version, checks,
       expectedAcceptancePlanKeys: [], acceptancePlanResults: [],
@@ -2292,11 +2298,11 @@ test("restored V4 work and new V5 work retain distinct checks after persistence"
     scheduler = createLoopPlusScheduler({ snapshot: resumed.snapshot() });
   }
   const restored = createLoopPlusScheduler({ snapshot: scheduler.snapshot() }).snapshot();
-  assert.deepEqual(restored.seenAttempts.map(item => item.checks?.length), [3, 2]);
+  assert.deepEqual(restored.seenAttempts.map(item => item.checks?.length), [3, 2, 1]);
 });
 
-test("restored V2 work and new V5 work submit independently with their original schemas", () => {
-  const scheduler = schedulerWithMixedReviewPolicies(["old", "new"], { old: 2, new: 5 });
+test("restored V2 work and new V6 work submit independently with their original schemas", () => {
+  const scheduler = schedulerWithMixedReviewPolicies(["old", "new"], { old: 2, new: 6 });
   const old = scheduler.prepareReviewBatch(4, true).items;
   assert.deepEqual(old.map(item => item.subtaskId), ["old"]);
   const resumed = createLoopPlusScheduler({ snapshot: scheduler.snapshot() });
@@ -2305,11 +2311,11 @@ test("restored V2 work and new V5 work submit independently with their original 
   assert.throws(() => resumed.submitReviewBatch([verdict.eventId], [{ ...verdict, checks: loopPlusAcceptanceChecksFixture() }]), /review.checks/u);
   assert.equal(resumed.submitReviewBatch([verdict.eventId], [{ ...verdict, checks: v2PassingChecks() }]).ok, true);
   const next = resumed.prepareReviewBatch(4).items[0];
-  assert.equal(next.acceptancePolicyVersion, 5);
-  assert.equal(resumed.submitReviewBatch([next.eventId], [{ ...verdict, eventId: next.eventId, acceptancePolicyVersion: 5,
+  assert.equal(next.acceptancePolicyVersion, 6);
+  assert.equal(resumed.submitReviewBatch([next.eventId], [{ ...verdict, eventId: next.eventId, acceptancePolicyVersion: 6,
     checks: loopPlusAcceptanceChecksFixture() }]).ok, true);
   const restored = createLoopPlusScheduler({ snapshot: resumed.snapshot() }).snapshot();
-  assert.deepEqual(restored.seenAttempts.map(item => item.checks?.flatMap(check => check.criteria ?? []).length), [47, 2]);
+  assert.deepEqual(restored.seenAttempts.map(item => item.checks?.flatMap(check => check.criteria ?? []).length), [47, 1]);
 });
 
 test("two frozen review batches persist authorization and advance only in FIFO order", () => {

@@ -2,6 +2,7 @@ import {
   LOOP_PLUS_SCHEDULER_VERSION,
   CLONE_REVIEW_EVENT_MAX,
   getLoopPlusDefaultAcceptanceCheckNames,
+  loopPlusExecutionFailureCheck,
   buildLoopPlusFinishEventId,
   findConflict,
   ordinaryRunningCount,
@@ -1749,8 +1750,8 @@ export type LoopPlusFailedExecutionAcceptanceEffect =
       reportRepairGuidance: string;
       reason: string;
       reportReason: string;
-      testsCheckDetail: string;
-      markTestsCheckFailed: true;
+      failureDetail: string;
+      failureCheck: string;
     }
   | { effect: "invalid_submission" }
   | {
@@ -1859,8 +1860,8 @@ function classifySubmitReview(input: LoopPlusFailedExecutionAcceptanceInput): Lo
     reportRepairGuidance: input.reportRepairGuidance ?? LOOP_PLUS_FAILED_EXECUTION_REPAIR_GUIDANCE,
     reason: input.reason ?? `${detail}，必须修复并复验。`,
     reportReason: input.reviewReason ?? detail,
-    testsCheckDetail: detail,
-    markTestsCheckFailed: true,
+    failureDetail: detail,
+    failureCheck: loopPlusExecutionFailureCheck(input.policyVersion),
   };
 }
 
@@ -1902,18 +1903,18 @@ function classifyPersist(input: LoopPlusFailedExecutionAcceptanceInput): LoopPlu
   });
 }
 
-export function markLoopPlusTestsCheckFailed(check: {
+export function markLoopPlusExecutionCheckFailed(check: {
   name: string;
   passed: boolean;
   detail?: string;
   criteria?: LoopPlusAcceptanceCriterionResult[];
-}, detail: string): {
+}, detail: string, failureCheck: string): {
   name: string;
   passed: boolean;
   detail?: string;
   criteria?: LoopPlusAcceptanceCriterionResult[];
 } {
-  if (check.name !== "tests") return check;
+  if (check.name !== failureCheck) return check;
   let failedHighCriterion = false;
   const criteria = check.criteria?.map((criterion) => {
     if (criterion.priority !== "high" || failedHighCriterion) return criterion;

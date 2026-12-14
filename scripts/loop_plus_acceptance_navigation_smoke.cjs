@@ -448,7 +448,7 @@ async function main() {
         assert.equal(await table.count(), 1);
         const rows = table.locator("tbody tr");
         assert.deepEqual(await rows.locator("td:first-child").allTextContents(), [
-          "实现完整性", "测试验证", ...(withSecurity ? ["附加审查：安全审查"] : []),
+          "实现完整性", ...(withSecurity ? ["附加审查：安全审查"] : []),
         ]);
         assert.match(await rows.first().locator("td").last().textContent(), acceptance === "failed" ? /^❌/u : /^✅/u);
         if (withSecurity) assert.equal(await rows.last().locator("td").last().textContent(), "✅ 输入边界已校验");

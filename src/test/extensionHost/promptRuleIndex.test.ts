@@ -283,7 +283,7 @@ test("Vibe 和 Loop+ 执行保留普通规则，不选择已移除的部门规�
 test("普通 Loop+ 执行内联正文；安装缺件时主任务回退完整协议", () => {
   assert.equal(configurePromptRuleIndex(root, "inline"), true);
   const inline = buildLoopPlusSubtaskModelPrompt({ subtask: { title: "调查", prompt: "核对交付" }, communicationFile: "report.md" });
-  assert.match(inline, /正常入口实际启动/);
+  assert.match(inline, /测试与构建留到整体回归/);
   assert.match(inline, /最终回复简述本次结论/);
   assert.doesNotMatch(inline, /sha-?256|十六进制摘要/iu);
   assert.doesNotMatch(inline, /规则根目录/);

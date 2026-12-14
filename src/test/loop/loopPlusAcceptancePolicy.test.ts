@@ -191,15 +191,19 @@ test("V2 parser passes suggestion-only failures and blocks high failures; V1 rem
 });
 
 
-test("V5 has two checks while V4 and V3 keep their frozen baselines", () => {
-  assert.equal(LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, 5);
+test("V6 only checks delivery and keeps the previous frozen baselines", () => {
+  assert.equal(LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, 6);
   assert.equal(isLoopPlusAcceptancePolicyVersion(5), true);
-  assert.equal(isLoopPlusAcceptancePolicyVersion(6), false);
-  assert.deepEqual(LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, ["dispatched work", "tests"]);
+  assert.equal(isLoopPlusAcceptancePolicyVersion(6), true);
+  assert.equal(isLoopPlusAcceptancePolicyVersion(7), false);
+  assert.deepEqual(LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES, ["dispatched work"]);
+  assert.deepEqual(getLoopPlusDefaultAcceptanceCheckNames(5), ["dispatched work", "tests"]);
+  assert.deepEqual(getLoopPlusDefaultAcceptanceCriteria("tests", 5).map(row => row.id), ["required_verification"]);
+  assert.deepEqual(getLoopPlusDefaultAcceptanceCriteria("tests"), []);
   assert.deepEqual(getLoopPlusDefaultAcceptanceCheckNames(), LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES);
   assert.deepEqual(getLoopPlusDefaultAcceptanceCheckNames(4), ["dispatched work", "tests", "artifacts"]);
   assert.deepEqual(LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES.flatMap(name => getLoopPlusDefaultAcceptanceCriteria(name))
-    .map(row => row.id), ["required_delivery", "required_verification"]);
+    .map(row => row.id), ["required_delivery"]);
   assert.deepEqual(getLoopPlusDefaultAcceptanceCriteria("artifacts"), []);
   const baseline = getLoopPlusDefaultAcceptanceCheckNames(4).flatMap(name => getLoopPlusDefaultAcceptanceCriteria(name, 4));
   assert.deepEqual(baseline.map(row => row.id), ["required_delivery", "required_verification", "explicit_runtime_evidence"]);
@@ -220,7 +224,8 @@ test("compact personal reports derive group evidence once and reject missing, re
     criteria: getLoopPlusDefaultAcceptanceCriteria(name).map(({ id, priority }) => ({ id, priority, passed: true, detail: id + " 已核对" })),
   }));
   const report = { reviewEventId: "event", reason: "交付证据已核对", acceptance: "passed", checks };
-  const read = (rows: typeof checks) => readLoopPlusPersonalReview({ ...report, checks: rows }, "event", 5, []);
+  const read = (rows: typeof checks) => readLoopPlusPersonalReview({ ...report, checks: rows }, "event", 6, []);
+  assert.equal(readLoopPlusPersonalReview(report, "event", 5, []), undefined);
   assert.equal(read(checks)?.checks?.[0].detail, checks[0].criteria[0].detail);
   assert.equal(readLoopPlusPersonalReview(report, "event", 3, []), undefined);
   assert.equal(readLoopPlusPersonalReview(report, "event", 4, []), undefined);
@@ -233,7 +238,7 @@ test("compact personal reports derive group evidence once and reject missing, re
       criterion.detail = "检查未通过";
       criterion.passed = false;
       assert.equal(read(checks), undefined, criterion.id);
-      const failed = readLoopPlusPersonalReview({ ...report, acceptance: "failed", repairGuidance: "修复后复验" }, "event", 5, []);
+      const failed = readLoopPlusPersonalReview({ ...report, acceptance: "failed", repairGuidance: "修复后复验" }, "event", 6, []);
       assert.equal(failed?.checks?.find(check => check.name === row.name)?.passed, false);
       criterion.passed = true;
     }

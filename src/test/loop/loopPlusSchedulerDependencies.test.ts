@@ -3,7 +3,7 @@ import assert = require("node:assert/strict");
 
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
 import { LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
-import { deriveLoopPlusAcceptanceItemPassed, getLoopPlusDefaultAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
+import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION, deriveLoopPlusAcceptanceItemPassed, getLoopPlusDefaultAcceptanceCriteria } from "../../loopPlusAcceptancePolicy";
 
 const event = (id: string, attempt = `${id}-1`) => buildLoopPlusFinishEventId(id, attempt);
 const task = (subtaskId: string, attemptId = `${subtaskId}-1`, dependsOn?: string[], requiresAcceptance?: boolean) => ({
@@ -35,7 +35,7 @@ function submit(
   const queue = [snapshot.currentReview, ...snapshot.reviewQueue].filter((item) => item !== null);
   const verdicts = reviews.map((review) => {
     if (review.acceptance === "cancelled") {
-      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: 5 as const };
+      return { ...review, reason: review.reason ?? "该交付不再需要验收。", acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION };
     }
     const event = queue.find((item) => item.eventId === review.eventId);
     const failedExecution = event?.outcome === "failed" || event?.outcome === "stopped";
@@ -52,7 +52,7 @@ function submit(
     const effectiveFailure = failedExecution || failedCriterion !== undefined;
     return {
       ...review,
-      acceptancePolicyVersion: 5 as const,
+      acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
       acceptanceEvidenceVersion: 1 as const,
       checks,
       acceptancePlanResults: [],

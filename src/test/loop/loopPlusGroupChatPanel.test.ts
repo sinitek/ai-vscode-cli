@@ -1348,7 +1348,7 @@ test("renders short default and optional acceptance reasons in the group chat bu
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const section = buildLoopPlusAcceptanceFeedbackSection({
     subtaskTitles: ["修复空值分支"],
-    checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "新增断言失败，需要修复空值分支" } }),
+    checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: "新增断言失败，需要修复空值分支" } }),
     snapshot: { id: "plan-a", name: "安全加严", checks: ["security"], otherText: "", systemDefault: false },
     planResults: [{ key: "security", passed: true, reason: "输入边界已校验，日志不含令牌" }],
   });
@@ -1358,7 +1358,7 @@ test("renders short default and optional acceptance reasons in the group chat bu
   assert.match(page, /\*\*修复空值分支\*\*[\s\S]*\*\*整体验收结果：❌ 未通过\*\*[\s\S]*\| 审查内容/u);
   assert.doesNotMatch(page, /\*\*子任务：修复空值分支\*\*/u);
   assert.doesNotMatch(page, /\| 验收事件|\| 整体验收结果/u);
-  assert.match(page, /\| 测试验证 \| ❌ 新增断言失败，需要修复空值分支 \|/u);
+  assert.match(page, /\| 实现完整性 \| ❌ 新增断言失败，需要修复空值分支 \|/u);
   assert.match(page, /\| 附加审查：安全审查 \| ✅ 输入边界已校验，日志不含令牌 \|/u);
   assert.doesNotMatch(page, /\*\*附加审查\*\*/u);
 });

@@ -29,10 +29,24 @@ export function withDecisionHelperHome<T>(run: (home: string) => T): T {
 }
 
 export function invokeDecisionHelper(home: string, args: string[], input: unknown) {
-  return spawnSync(process.execPath, [decisionHelperEntry, ...args], {
-    input: typeof input === "string" ? input : JSON.stringify(input),
-    encoding: "utf8",
+  const text = typeof input === "string" ? input : JSON.stringify(input);
+  const options = {
+    encoding: "utf8" as const,
     timeout: 20000,
     env: { ...process.env, HOME: home, USERPROFILE: home },
-  });
+  };
+  const argv = [decisionHelperEntry, ...args];
+  // macOS 上 spawnSync 通过管道传入大段 UTF-8 文本时偶发超时。保留完整输入和真实 CLI。
+  if (process.platform === "darwin" && Buffer.byteLength(text) > 64 * 1024) {
+    const file = path.join(home, "decision-stdin.json");
+    fs.writeFileSync(file, text);
+    const fd = fs.openSync(file, "r");
+    try {
+      return spawnSync(process.execPath, argv, { ...options, stdio: [fd, "pipe", "pipe"] });
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(file);
+    }
+  }
+  return spawnSync(process.execPath, argv, { ...options, input: text });
 }

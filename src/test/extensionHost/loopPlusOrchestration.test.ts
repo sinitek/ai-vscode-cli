@@ -3491,7 +3491,7 @@ test("accept feedback requires evidence but commits long and unordered selected 
     env.attempts[0].resolve({ outcome: "completed", detail: "用例命令及结果已写入报告" });
     await flush();
     const eventId = env.mains[1].request.reviewEventId;
-    const checks = loopPlusAcceptanceChecksFixture({ tests: {
+    const checks = loopPlusAcceptanceChecksFixture({ "dispatched work": {
       passed, detail: passed ? "报告中的回归用例全部通过" : "报告中的回归断言失败",
     } });
     const performanceReason = "对照变更前后调用链，确认没有新增请求、写入和重复扫描。".repeat(4);
@@ -3525,8 +3525,8 @@ test("accept feedback requires evidence but commits long and unordered selected 
     assert.equal(feedback.heading, "验收结果");
     assert.equal(readLoopGroupChatAcceptanceTime(feedback.body), feedbackTime);
     assert.match(feedback.body, passed
-      ? /\| 测试验证 \| ✅ 报告中的回归用例全部通过/u
-      : /\| 测试验证 \| ❌ 报告中的回归断言失败/u);
+      ? /\| 实现完整性 \| ✅ 报告中的回归用例全部通过/u
+      : /\| 实现完整性 \| ❌ 报告中的回归断言失败/u);
     assert.match(feedback.body, passed
       ? /\n\n✅ 回归通过且实现符合需求\n\n/
       : /\n\n❌ 回归断言失败，尚未满足需求\n\n/);
@@ -4499,7 +4499,7 @@ test("旧版 Loop+ 同批待验收，自动返工只发个人报告且再次失�
     assert.equal(reviewEventIds.length, 2);
     const verdict = (eventId: string, label: string) => ({ reviewEventId: eventId, acceptance: "failed",
       reason: `${label}失败原因`, repairGuidance: `${label}修法和复验`,
-      checks: loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: `${label}基础证据` } }),
+      checks: loopPlusAcceptanceChecksFixture({ "dispatched work": { passed: false, detail: `${label}基础证据` } }),
       acceptancePlanResults: [{ key: "performance", passed: false, reason: `${label}附加证据` }],
     });
     env.mains[0].resolve(decisionJson({ status: "accept", reviewEventIds,
