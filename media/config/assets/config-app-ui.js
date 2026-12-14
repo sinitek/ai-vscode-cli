@@ -7748,15 +7748,12 @@ function PiConfigEditor({ config, loading, save, skillsButton, renderField, rend
         mode === "source" ? actions(Object.entries(PI_UI_DOCUMENT_FILES).map(([key, filename]) => button(filename, () => switchSection(key), {
           key, type: key === section ? "primary" : "default", "aria-pressed": key === section, disabled: disabled || Boolean(sourceError),
         }))) : null,
-        mode === "source" ? actions([
+        mode === "source" && (profile[section] === undefined || sourceError) ? actions([
           profile[section] === undefined
             ? button("从 Agent 复制到档案", () => changeDocument(section, nativeDocument(section)), {
                 disabled: disabled || !inherited || Boolean(inherited.error || sourceError),
               })
-            : button("恢复继承", () => {
-              change(piUiSetField(profile, section, ""));
-              setInvalidSource(null);
-            }, { disabled: Boolean(sourceError) }),
+            : null,
           sourceError ? button("放弃无效源码", () => setInvalidSource(null)) : null,
         ]) : null,
         mode === "source" && profile[section] === undefined ? be.jsx("span", { className: "dsh-common-parameter-note", children: "继承 Agent 原生文件。编辑后保存至当前档案。" }) : null,

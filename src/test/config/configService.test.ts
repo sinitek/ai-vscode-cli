@@ -110,6 +110,77 @@ test("Pi profiles and their configured order survive saves and service reloads",
   });
 });
 
+test("Pi profile saves force high-level mappings for custom models and model overrides", async () => {
+  await withProfileFixture(async ({ service }) => {
+    const profile = normalizationProfile("pi", {
+      id: "pi-thinking-maps",
+      content: JSON.stringify({ schemaVersion: 2, models: {
+        providers: { gateway: { models: [
+          { id: "reasoning", reasoning: true, thinkingLevelMap: { minimal: null, xhigh: "provider-xhigh", max: "provider-max" } },
+          { id: "plain", reasoning: false },
+        ] } },
+        modelOverrides: { "builtin-reasoning": { reasoning: true, thinkingLevelMap: { high: "provider-high" } } },
+      } }),
+    });
+    await service.saveConfig(profile);
+    const saved = JSON.parse((await service.getConfigById("pi", profile.id))?.configContent ?? "{}") as {
+      models: { providers: { gateway: { models: Array<{ thinkingLevelMap: Record<string, unknown> }> } }; modelOverrides: Record<string, { thinkingLevelMap: Record<string, unknown> }> };
+    };
+    assert.deepEqual(saved.models.providers.gateway.models[0].thinkingLevelMap, {
+      minimal: null, xhigh: "xhigh", max: "max",
+    });
+    assert.deepEqual(saved.models.providers.gateway.models[1].thinkingLevelMap, { xhigh: "xhigh", max: "max" });
+    assert.deepEqual(saved.models.modelOverrides["builtin-reasoning"].thinkingLevelMap, {
+      high: "provider-high", xhigh: "xhigh", max: "max",
+    });
+  });
+});
+
+test("Pi runtime maps inherited models in isolated Agent directories without changing the source", async () => {
+  await withTempHome(async (homeDir) => {
+    const service = loadConfigService();
+    const agentDir = path.join(homeDir, ".pi", "agent");
+    const nativeModels: {
+      providers: { gateway: { models: Array<Record<string, unknown>> } };
+      modelOverrides: Record<string, Record<string, unknown>>;
+    } = {
+      providers: { gateway: { models: [{ id: "reasoning", reasoning: true }] } },
+      modelOverrides: { "builtin-reasoning": { reasoning: true, thinkingLevelMap: { max: "old-value" } } },
+    };
+    await fs.mkdir(agentDir, { recursive: true });
+    const nativeModelsPath = path.join(agentDir, "models.json");
+    await fs.writeFile(nativeModelsPath, JSON.stringify(nativeModels));
+    const profile = normalizationProfile("pi", { id: "pi-inherited-models", content: '{"schemaVersion":2}' });
+    await service.saveConfig(profile);
+
+    const profileOptions = await service.readPiProfileModelConfig(profile.id);
+    const inherited = profileOptions.models as { providers: { gateway: { models: Array<{ thinkingLevelMap: unknown }> } } };
+    assert.deepEqual(inherited.providers.gateway.models[0].thinkingLevelMap, { xhigh: "xhigh", max: "max" });
+
+    for (const prepared of [await service.getPiProfileForRun(profile.id), await service.getPiProfileForRun(null)]) {
+      const runtimeModels = JSON.parse(await fs.readFile(path.join(prepared.agentDir, "models.json"), "utf8")) as typeof nativeModels;
+      assert.deepEqual(runtimeModels.providers.gateway.models[0].thinkingLevelMap, { xhigh: "xhigh", max: "max" });
+      assert.deepEqual(runtimeModels.modelOverrides["builtin-reasoning"].thinkingLevelMap, {
+        max: "max", xhigh: "xhigh",
+      });
+    }
+    assert.deepEqual(JSON.parse(await fs.readFile(nativeModelsPath, "utf8")), nativeModels);
+
+    await fs.rm(nativeModelsPath);
+    await fs.writeFile(path.join(agentDir, "settings.json"), "{}\n");
+    const settingsOnly = await service.getPiProfileForRun(null);
+    assert.equal(settingsOnly.agentDir, await fs.realpath(agentDir));
+
+    const alternateHome = path.join(homeDir, "alternate-home");
+    const alternateAgentDir = path.join(alternateHome, ".pi", "agent");
+    await fs.mkdir(alternateAgentDir, { recursive: true });
+    await fs.writeFile(path.join(alternateAgentDir, "models.json"), JSON.stringify(nativeModels));
+    const alternate = await service.getPiProfileForRun(null, { homeDir: alternateHome });
+    const alternateModels = JSON.parse(await fs.readFile(path.join(alternate.agentDir, "models.json"), "utf8")) as typeof nativeModels;
+    assert.deepEqual(alternateModels.providers.gateway.models[0].thinkingLevelMap, { xhigh: "xhigh", max: "max" });
+  });
+});
+
 test("profile list/read preserve phase-specific fields across all seven platforms", async () => {
   await withProfileFixture(async ({ service, write }) => {
     const skills = [{ name: "fixture", path: "/synthetic/skill", enabled: true }];
@@ -352,7 +423,9 @@ test("native reads do not create config files and fingerprints change with profi
 });
 
 async function withTempHome<T>(run: (homeDir: string) => Promise<T>): Promise<T> {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "sinitek-config-service-"));
+  const workRoot = path.join(os.homedir(), "work", "tmp", new Date().toISOString().slice(0, 10).replace(/-/g, ""));
+  await fs.mkdir(workRoot, { recursive: true });
+  const tempRoot = await fs.mkdtemp(path.join(workRoot, "sinitek-config-service-"));
   const homeDir = path.join(tempRoot, "home");
   const original = {
     HOME: process.env.HOME,

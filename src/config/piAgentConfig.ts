@@ -61,9 +61,10 @@ export async function resolvePiUserLocation(directory: string, options: PiPathOp
 export async function readPiAgentConfig(
   agentDir: string | undefined,
   documents: Record<"models" | "settings", boolean> = { models: true, settings: true },
+  options: PiPathOptions = {},
 ): Promise<Partial<PiProfileConfig>> {
   try {
-    const dir = await resolvePiUserLocation(resolvePiAgentDirectory(agentDir));
+    const dir = await resolvePiUserLocation(resolvePiAgentDirectory(agentDir, options), options);
     const result: Partial<PiProfileConfig> = {};
     await Promise.all((["models", "settings"] as const).map(async (key) => {
       if (!documents[key]) return;

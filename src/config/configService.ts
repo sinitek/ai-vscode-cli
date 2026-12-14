@@ -49,7 +49,7 @@ import {
 import { commitDshDocument } from "../cli/dshConfigModels";
 import { assertConfigSourceFormat } from "./configSourceValidation";
 import { getCanonicalConfigContent, normalizeConfigProfileFields } from "./configprofilenormalization";
-import { parsePiConfigContent, resolvePiAgentDirectory, resolvePiProfileConfig, type PiPathOptions, type ResolvedPiProfile } from "./piConfig";
+import { ensurePiThinkingLevelMaps, parsePiConfigContent, resolvePiAgentDirectory, resolvePiProfileConfig, type PiPathOptions, type ResolvedPiProfile } from "./piConfig";
 import { preparePiAgentConfig, readPiAgentConfig } from "./piAgentConfig";
 export { readPiAgentConfig };
 import { assertConfigCopyAllowed, buildConfigCopy, createConfigCopyName } from "./configCopy";
@@ -739,10 +739,22 @@ export async function getPiProfileForRun(
   profileId: string | null,
   options: PiPathOptions = {},
 ): Promise<ResolvedPiProfile> {
-  if (!profileId) return preparePiAgentConfig('{"schemaVersion":1}', null, options);
+  if (!profileId) {
+    const inherited = await readPiAgentConfig(undefined, { models: true, settings: true }, options);
+    if (!inherited.models) return preparePiAgentConfig('{"schemaVersion":1}', null, options);
+    const effective = { schemaVersion: 2 as const, ...inherited, models: ensurePiThinkingLevelMaps(inherited.models) };
+    return preparePiAgentConfig(JSON.stringify(effective), "__default__", options);
+  }
   const profile = await getConfigById("pi", profileId);
   if (!profile) throw new Error("Pi profile was not found.");
-  return preparePiAgentConfig(getCanonicalConfigContent(profile), profileId, options);
+  const parsed = parsePiConfigContent(getCanonicalConfigContent(profile));
+  const inherited = parsed.models && parsed.settings ? {} : await readPiAgentConfig(parsed.agentDir, {
+    models: parsed.models === undefined,
+    settings: parsed.settings === undefined,
+  }, options);
+  const effective = { ...inherited, ...parsed };
+  if (effective.models) effective.models = ensurePiThinkingLevelMaps(effective.models);
+  return preparePiAgentConfig(JSON.stringify(effective), profileId, options);
 }
 
 export async function readPiProfileModelConfig(profileId: string) {
@@ -753,7 +765,9 @@ export async function readPiProfileModelConfig(profileId: string) {
     models: profile.models === undefined,
     settings: profile.settings === undefined,
   });
-  return { ...inherited, ...profile };
+  const effective = { ...inherited, ...profile };
+  if (effective.models) effective.models = ensurePiThinkingLevelMaps(effective.models);
+  return effective;
 }
 
 function generateId(): string {

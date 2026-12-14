@@ -1,5 +1,5 @@
 import type { ConfigItem, CurrentConfigPlatform } from "./types";
-import { parsePiConfigContent, serializePiConfigContent } from "./piConfig";
+import { ensurePiThinkingLevelMaps, parsePiConfigContent, serializePiConfigContent } from "./piConfig";
 
 export type ConfigProfileNormalizationPhase = "list" | "read" | "save";
 
@@ -31,9 +31,11 @@ function normalizeSingleDocumentProfile(profile: ConfigItem): void {
   delete profile.grokSkills;
 }
 
-function normalizePiProfile(profile: ConfigItem): void {
+function normalizePiProfile(profile: ConfigItem, phase: ConfigProfileNormalizationPhase): void {
   const source = getCanonicalConfigContent(profile);
-  const content = serializePiConfigContent(parsePiConfigContent(source.trim() ? source : '{"schemaVersion":2}'));
+  const config = parsePiConfigContent(source.trim() ? source : '{"schemaVersion":2}');
+  if (phase === "save" && config.models) config.models = ensurePiThinkingLevelMaps(config.models);
+  const content = serializePiConfigContent(config);
   profile.content = content;
   profile.configContent = content;
   removeSeparateConfigFields(profile);

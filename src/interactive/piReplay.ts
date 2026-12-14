@@ -197,76 +197,37 @@ export function projectPiReplayEvent(event: PiRpcRecord): PiRpcRecord | undefine
   }
 }
 
-const PI_REPLAY_TOOL_BATCH_TYPE = "tool_execution_batch";
-const PI_REPLAY_TOOL_BATCH_MAX_EVENTS = 16;
-const PI_REPLAY_TOOL_BATCH_MAX_BYTES = 32 * 1024;
-const PI_REPLAY_TOOL_BATCH_DELAY_MS = 250;
-const PI_REPLAY_TOOL_BATCH_OVERHEAD = Buffer.byteLength(JSON.stringify({ type: PI_REPLAY_TOOL_BATCH_TYPE, events: [] }));
-
-function isBatchablePiToolEvent(event: PiRpcRecord): boolean {
-  if (event.type === "tool_execution_start") return true;
-  if (event.type !== "tool_execution_end" || event.isError !== false) return false;
-  const result = asReplayRecord(event.result);
-  const exitCode = asReplayRecord(result?.structuredContent)?.exit_code;
-  return result?.isError !== true && !(typeof exitCode === "number" && exitCode !== 0);
-}
-
 export function createPiReplayStream(emit: (event: PiRpcRecord) => void) {
-  let pending: PiRpcRecord[] = [];
-  const pendingStarts = new Map<string, number>();
-  let pendingBytes = PI_REPLAY_TOOL_BATCH_OVERHEAD;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const pendingStarts = new Map<string, PiRpcRecord>();
   const flush = () => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-    const events = pending;
-    pending = [];
-    pendingStarts.clear();
-    pendingBytes = PI_REPLAY_TOOL_BATCH_OVERHEAD;
-    if (events.length === 1) emit(events[0]);
-    else if (events.length > 1) emit({ type: PI_REPLAY_TOOL_BATCH_TYPE, events });
+    for (const [toolCallId, start] of pendingStarts) {
+      pendingStarts.delete(toolCallId);
+      emit(start);
+    }
   };
   return {
     push(event: PiRpcRecord): void {
       const replay = projectPiReplayEvent(event);
       if (!replay) return;
-      if (!isBatchablePiToolEvent(event)) {
-        // Failures and non-tool events are standalone, in order with the buffered tools.
-        flush();
-        emit(replay);
-        return;
-      }
-      const previousIndex = typeof replay.toolCallId === "string" ? pendingStarts.get(replay.toolCallId) : undefined;
-      const previous = previousIndex === undefined ? undefined : pending[previousIndex];
-      const merge = replay.type === "tool_execution_end" && previous?.type === "tool_execution_start"
-        && typeof replay.toolCallId === "string" && !!replay.toolCallId && previous.toolCallId === replay.toolCallId
-        && typeof replay.toolName === "string" && previous.toolName === replay.toolName;
-      const next = merge ? { ...previous, ...replay } : replay;
-      // Count the serialized bytes, including a conservative extra comma per event.
-      const nextBytes = Buffer.byteLength(JSON.stringify(next)) + 1;
-      const replacedBytes = merge ? Buffer.byteLength(JSON.stringify(previous)) + 1 : 0;
-      if (pendingBytes - replacedBytes + nextBytes > PI_REPLAY_TOOL_BATCH_MAX_BYTES) {
-        flush();
-        // Keep oversized events standalone instead of making the whole JSON batch too large.
-        emit(replay);
-        return;
-      }
-      pendingBytes += nextBytes - replacedBytes;
-      if (merge && previousIndex !== undefined) {
-        pending[previousIndex] = next;
-        pendingStarts.delete(String(replay.toolCallId));
-      } else {
-        const index = pending.push(next) - 1;
-        if (replay.type === "tool_execution_start" && typeof replay.toolCallId === "string" && replay.toolCallId) {
-          pendingStarts.set(replay.toolCallId, index);
+      const toolCallId = replay.toolCallId;
+      if (typeof toolCallId === "string" && toolCallId) {
+        if (replay.type === "tool_execution_start") {
+          pendingStarts.set(toolCallId, replay);
+          return;
+        }
+        if (replay.type === "tool_execution_end") {
+          const start = pendingStarts.get(toolCallId);
+          if (start && typeof replay.toolName === "string" && start.toolName === replay.toolName) {
+            pendingStarts.delete(toolCallId);
+            emit({ ...start, ...replay, args: start.args });
+            return;
+          }
         }
       }
-      if (pending.length >= PI_REPLAY_TOOL_BATCH_MAX_EVENTS) flush();
-      // Anchor to the first pending event so continuous activity never extends the wait.
-      else if (!timer) {
-        timer = setTimeout(flush, PI_REPLAY_TOOL_BATCH_DELAY_MS);
-        timer.unref();
-      }
+      // Keep calls without a completion visible before the terminal record. The
+      // host also flushes on teardown if the process exits without settling.
+      if (replay.type === "agent_settled") flush();
+      emit(replay);
     },
     flush,
   };

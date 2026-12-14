@@ -44,90 +44,88 @@ test("Pi replay leaves small tool results unchanged", () => {
     result: { content: ["done"], structuredContent: { exit_code: 0 } },
   });
 });
-test("Pi replay coalesces successful tool events into a bounded batch", () => {
+test("Pi replay emits one record per successful concurrent tool call in completion order", () => {
   const events: PiRpcRecord[] = [];
   const replay = createPiReplayStream((event) => events.push(event));
-  const r1 = { type: "tool_execution_start", toolCallId: "r1", toolName: "read", args: { path: "src/app.ts" } };
-  const r2 = { type: "tool_execution_start", toolCallId: "r2", toolName: "bash", args: { command: "npm test" } };
-  replay.push(r1);
-  replay.push(r2);
-  replay.push({ type: "tool_execution_end", toolCallId: "r1", toolName: "read", isError: false, durationMs: 7,
-    result: { ...repeatedToolText("file contents"), details: { truncation: { totalBytes: 90000 } } } });
-  replay.push({ type: "tool_execution_end", toolCallId: "r2", toolName: "bash", isError: false, durationMs: 12,
-    result: { ...repeatedToolText("test output"), structuredContent: { exit_code: 0, output: "test output" } } });
+  const readArgs = { path: "src/app.ts" };
+  const bashArgs = { command: "npm test" };
+  replay.push({ type: "tool_execution_start", toolCallId: "r1", toolName: "read", args: readArgs });
+  replay.push({ type: "tool_execution_start", toolCallId: "r2", toolName: "bash", args: bashArgs });
+  assert.deepEqual(events, []);
+  const bashResult = { exit_code: 0, output: "test output" };
+  const bashEnd = { type: "tool_execution_end", toolCallId: "r2", toolName: "bash", isError: false, durationMs: 12,
+    result: { ...repeatedToolText(bashResult.output), structuredContent: bashResult } };
+  replay.push(bashEnd);
+  const bashRecord = { ...bashEnd, args: bashArgs, result: { structuredContent: bashResult } };
+  assert.deepEqual(events, [bashRecord]);
+  const details = { truncation: { totalBytes: 90000 } };
+  const readEnd = { type: "tool_execution_end", toolCallId: "r1", toolName: "read", isError: false, durationMs: 7,
+    result: { ...repeatedToolText("file contents"), details } };
+  replay.push(readEnd);
   replay.flush();
-  assert.equal(events.length, 1);
-  assert.equal(events[0].type, "tool_execution_batch");
-  const batch = events[0].events as PiRpcRecord[];
-  assert.deepEqual(batch.map((event) => event.toolCallId), ["r1", "r2"]);
-  assert.equal(batch[0].type, "tool_execution_end");
-  assert.deepEqual(batch[0].result, { details: { truncation: { totalBytes: 90000 } }, outputOmitted: true });
-  assert.equal(batch[1].type, "tool_execution_end");
-  assert.equal((batch[1].result as PiRpcRecord).content, undefined);
-  assert.equal(((batch[1].result as PiRpcRecord).structuredContent as PiRpcRecord).output, "test output");
+  assert.deepEqual(events, [bashRecord, { ...readEnd, args: readArgs, result: { details, outputOmitted: true } }]);
 });
 
-test("Pi replay bounds tool batches by event count and serialized bytes", () => {
+test("Pi replay keeps a failed tool's arguments, status and diagnostics together", () => {
   const events: PiRpcRecord[] = [];
   const replay = createPiReplayStream((event) => events.push(event));
-  for (let index = 0; index < 17; index += 1) {
-    replay.push({ type: "tool_execution_start", toolCallId: `short-${index}`, toolName: "read", args: { path: `${index}.txt` } });
-  }
-  for (let index = 0; index < 30; index += 1) {
-    replay.push({ type: "tool_execution_start", toolCallId: `large-${index}`, toolName: "read", args: { path: `${"x".repeat(2000)}-${index}` } });
-  }
-  replay.flush();
-  const batchItems = events.flatMap((event): PiRpcRecord[] => event.type === "tool_execution_batch"
-    ? Array.isArray(event.events) ? event.events as PiRpcRecord[] : [] : [event]);
-  assert.deepEqual(batchItems.map((event) => event.toolCallId), [
-    ...Array.from({ length: 17 }, (_, index) => `short-${index}`),
-    ...Array.from({ length: 30 }, (_, index) => `large-${index}`),
-  ]);
-  assert.ok(events.every((event) => {
-    const items = Array.isArray(event.events) ? event.events as PiRpcRecord[] : undefined;
-    return (!items || items.length <= 16) && Buffer.byteLength(JSON.stringify(event), "utf8") <= 32 * 1024;
-  }));
-  assert.ok(events.filter((event) => event.type === "tool_execution_batch").length >= 3);
+  const readArgs = { path: "missing.txt" };
+  const bashArgs = { command: "exit 1" };
+  replay.push({ type: "tool_execution_start", toolCallId: "r1", toolName: "read", args: readArgs });
+  replay.push({ type: "tool_execution_start", toolCallId: "r2", toolName: "bash", args: bashArgs });
+  const failedRead = { type: "tool_execution_end", toolCallId: "r1", toolName: "read", isError: true, result: repeatedToolText("not found") };
+  const failedBash = { type: "tool_execution_end", toolCallId: "r2", toolName: "bash", isError: false,
+    result: { content: [{ type: "text", text: "failed" }], structuredContent: { exit_code: 1, output: "failed" } } };
+  replay.push(failedRead);
+  replay.push(failedBash);
+  assert.deepEqual(events, [{ ...failedRead, args: readArgs }, { ...failedBash, args: bashArgs }]);
 });
 
-test("Pi replay emits a long-running tool start after the bounded batch delay", (context) => {
-  context.mock.timers.enable();
-  const events: PiRpcRecord[] = [];
-  const replay = createPiReplayStream((event) => events.push(event));
-  const start = { type: "tool_execution_start", toolCallId: "slow", toolName: "bash", args: { command: "sleep 2" } };
-  replay.push(start);
-  assert.equal(events.length, 0);
-  context.mock.timers.tick(250);
-  assert.deepEqual(events, [start]);
-  replay.push({ type: "tool_execution_end", toolCallId: "slow", toolName: "bash", isError: false, result: { content: ["done"] } });
-  replay.flush();
-  assert.equal(events.length, 2);
-  assert.equal(events[1].type, "tool_execution_end");
-});
-
-test("Pi replay keeps failed tools standalone and preserves incomplete calls", () => {
-  const events: PiRpcRecord[] = [];
-  const replay = createPiReplayStream((event) => events.push(event));
-  const start = { type: "tool_execution_start", toolCallId: "r1", toolName: "read", args: { path: "missing.txt" } };
-  const failed = { type: "tool_execution_end", toolCallId: "r1", toolName: "read", isError: true, result: repeatedToolText("not found") };
-  replay.push(start);
-  replay.push(failed);
-  replay.push({ type: "tool_execution_start", toolCallId: "r2", toolName: "read", args: { path: "pending.txt" } });
-  replay.flush();
-  assert.deepEqual(events, [start, failed, { type: "tool_execution_start", toolCallId: "r2", toolName: "read", args: { path: "pending.txt" } }]);
-});
-
-test("Pi replay keeps nonduplicate successful results and flushes before retry state", () => {
+test("Pi replay keeps pending arguments across retry and compaction events", () => {
   const events: PiRpcRecord[] = [];
   const replay = createPiReplayStream((event) => events.push(event));
   const start = { type: "tool_execution_start", toolCallId: "r1", toolName: "read", args: { path: "custom.txt" } };
   const custom = { type: "tool_execution_end", toolCallId: "r1", toolName: "read", isError: false,
     result: { ...repeatedToolText("preview"), structuredContent: "different" } };
+  const retry = { type: "auto_retry_start", attempt: 1 };
+  const compaction = { type: "compaction_start", reason: "threshold" };
   replay.push(start);
+  replay.push(retry);
+  replay.push(compaction);
+  replay.push({ type: "agent_end" });
+  assert.deepEqual(events, [retry, compaction]);
   replay.push(custom);
-  replay.push({ type: "auto_retry_start", attempt: 1 });
+  assert.deepEqual(events, [retry, compaction, { ...custom, args: start.args }]);
+});
+
+test("Pi replay emits unfinished calls once before settlement or when flushed without settlement", () => {
+  for (const settled of [false, true]) {
+    const events: PiRpcRecord[] = [];
+    const replay = createPiReplayStream((event) => events.push(event));
+    const start = { type: "tool_execution_start", toolCallId: "pending", toolName: "read", args: { path: "pending.txt" } };
+    const terminal = { type: "agent_settled", aborted: true };
+    replay.push(start);
+    assert.deepEqual(events, []);
+    if (settled) replay.push(terminal);
+    replay.flush();
+    replay.flush();
+    assert.deepEqual(events, settled ? [start, terminal] : [start]);
+  }
+});
+
+test("Pi replay emits unpaired tool results without taking another tool's arguments", () => {
+  const events: PiRpcRecord[] = [];
+  const replay = createPiReplayStream((event) => events.push(event));
+  const start = { type: "tool_execution_start", toolCallId: "pending", toolName: "read", args: { path: "pending.txt" } };
+  const mismatchedName = { type: "tool_execution_end", toolCallId: "pending", toolName: "bash", isError: false, result: { content: ["done"] } };
+  const end = { type: "tool_execution_end", toolCallId: "other", toolName: "read", isError: false, result: { content: ["done"] } };
+  const noId = { type: "tool_execution_end", toolName: "read", isError: false, result: { content: ["done"] } };
+  replay.push(start);
+  replay.push(mismatchedName);
+  replay.push(end);
+  replay.push(noId);
   replay.flush();
-  assert.deepEqual(events, [{ ...custom, args: start.args, result: custom.result }, { type: "auto_retry_start", attempt: 1 }]);
+  assert.deepEqual(events, [mismatchedName, end, noId, start]);
 });
 
 test("Pi replay keeps one bounded preview of successful bash output and preserves failure diagnostics", () => {

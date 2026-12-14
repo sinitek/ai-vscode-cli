@@ -118,6 +118,9 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   eventListener?.({ type: "tool_execution_update", toolCallId: "call-1", partialResult: { content: ["partial result"] } });
   eventListener?.({ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash",
     result: { content: ["final result"] }, isError: false, durationMs: 34 });
+  eventListener?.({ type: "tool_execution_start", toolCallId: "call-2", toolName: "read", args: { path: "example.txt" } });
+  eventListener?.({ type: "tool_execution_end", toolCallId: "call-2", toolName: "read",
+    result: { content: [{ type: "text", text: "file contents" }], structuredContent: "file contents" }, isError: false });
   eventListener?.({ type: "message_start", message: { role: "assistant" } });
   eventListener?.({ type: "message_update", usage: { totalTokens: 2 },
     assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello back" } });
@@ -155,17 +158,22 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
     { content: "exec echo token=[redacted]", options: { id: "pi-tool:call-1", merge: false } },
     { content: "exec echo token=[redacted]\nstatus: completed\nduration: 34 ms",
       options: { id: "pi-tool:call-1", merge: false } },
+    { content: 'tool: read\nInput:\n{\n  "path": "example.txt"\n}', options: { id: "pi-tool:call-2", merge: false } },
+    { content: 'tool: read\nInput:\n{\n  "path": "example.txt"\n}\nstatus: completed', options: { id: "pi-tool:call-2", merge: false } },
   ]);
   const replay = events.filter((event) => event.type === "rawStreamDelta").map((event) => String(event.content).trim());
   assert.deepEqual(replay, debugEvents);
-  assert.deepEqual(replay.map((line) => JSON.parse(line).type), [
-    "agent_start", "tool_execution_end", "auto_retry_start", "auto_retry_end",
+  const records = replay.map((line) => JSON.parse(line));
+  assert.deepEqual(records.map((record) => record.type), [
+    "agent_start", "tool_execution_end", "tool_execution_end", "auto_retry_start", "auto_retry_end",
     "compaction_end", "message_end", "agent_settled",
   ]);
-  assert.deepEqual(JSON.parse(replay[1]).args, { command: "echo token=[redacted]" });
-  assert.deepEqual(JSON.parse(replay[1]).result, { content: ["final result"] });
-  assert.equal(JSON.parse(replay[4]).estimatedTokensAfter, 200);
-  assert.deepEqual(JSON.parse(replay[5]).message.content, [{ type: "text", text: "hello back" }]);
+  assert.deepEqual(records[1].args, { command: "echo token=[redacted]" });
+  assert.deepEqual(records[1].result, { content: ["final result"] });
+  assert.deepEqual(records[2], { type: "tool_execution_end", toolCallId: "call-2", toolName: "read",
+    args: { path: "example.txt" }, isError: false, result: { outputOmitted: true } });
+  assert.equal(records[5].estimatedTokensAfter, 200);
+  assert.deepEqual(records[6].message.content, [{ type: "text", text: "hello back" }]);
   assert.ok(!replay.join("\n").includes("private URL"));
   assert.ok(!replay.join("\n").includes("private-value"));
   active = false;

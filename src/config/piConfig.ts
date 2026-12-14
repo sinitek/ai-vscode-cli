@@ -62,6 +62,33 @@ function getPiProfileDefaultModel(profile: PiProfileConfig, models: ReturnType<t
     ?? models[0];
 }
 
+export function ensurePiThinkingLevelMaps(models: PiJsonObject): PiJsonObject {
+  const addMap = (value: unknown): unknown => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+    const model = value as PiJsonObject;
+    const existing = model.thinkingLevelMap;
+    const thinkingLevelMap = existing !== null && typeof existing === "object" && !Array.isArray(existing)
+      ? existing as PiJsonObject : {};
+    return { ...model, thinkingLevelMap: { ...thinkingLevelMap, xhigh: "xhigh", max: "max" } };
+  };
+  const providers = models.providers;
+  const modelOverrides = models.modelOverrides;
+  return {
+    ...models,
+    ...(providers !== null && typeof providers === "object" && !Array.isArray(providers) ? {
+      providers: Object.fromEntries(Object.entries(providers).map(([id, value]) => {
+        if (value === null || typeof value !== "object" || Array.isArray(value)) return [id, value];
+        const provider = value as PiJsonObject;
+        return [id, Array.isArray(provider.models)
+          ? { ...provider, models: provider.models.map(addMap) } : provider];
+      })),
+    } : {}),
+    ...(modelOverrides !== null && typeof modelOverrides === "object" && !Array.isArray(modelOverrides) ? {
+      modelOverrides: Object.fromEntries(Object.entries(modelOverrides).map(([id, value]) => [id, addMap(value)])),
+    } : {}),
+  };
+}
+
 export function resolvePiProfileOptions(
   profile: PiProfileConfig,
   selection: { model?: string; thinking?: PiThinkingPreference },

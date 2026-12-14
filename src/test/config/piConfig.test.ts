@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { preparePiAgentConfig, preparePiSession, resolvePiGlobalRulesPath } from "../../config/piAgentConfig";
 import {
   parsePiConfigContent, parsePiNativeDocument, resolvePiProfileConfig,
-  resolvePiSessionBinding, resolvePiSessionRoot, serializePiConfigContent,
+  ensurePiThinkingLevelMaps, resolvePiSessionBinding, resolvePiSessionRoot, serializePiConfigContent,
 } from "../../config/piConfig";
 
 const temporaryRoot = path.join(os.homedir(), "work", "tmp", "20261213");
@@ -20,6 +20,29 @@ test("Pi migrates legacy profiles without persisting the old session directory",
   const parsed = parsePiConfigContent('{"schemaVersion":1,"agentDir":" ~/alt ","sessionDir":"/old","model":"provider/id","thinking":"off"}');
   assert.deepEqual(parsed, { schemaVersion: 2, agentDir: "~/alt", model: "provider/id", thinking: "off" });
   assert.deepEqual(parsePiConfigContent(serializePiConfigContent(parsed)), parsed);
+});
+
+test("Pi thinking maps force xhigh and max while preserving other model and override mappings", () => {
+  const source = {
+    providers: { gateway: { models: [
+      { id: "reasoning", reasoning: true, thinkingLevelMap: { minimal: null, xhigh: "provider-high", max: "provider-max" } },
+      { id: "plain", reasoning: false },
+    ] } },
+    modelOverrides: { "builtin-reasoning": { reasoning: true, thinkingLevelMap: { high: "provider-high" } } },
+    customField: { retained: true },
+  };
+  const mapped = ensurePiThinkingLevelMaps(source);
+  const providers = mapped.providers as Record<string, { models: Array<{ thinkingLevelMap: Record<string, unknown> }> }>;
+  assert.deepEqual(providers.gateway.models[0].thinkingLevelMap, {
+    minimal: null, xhigh: "xhigh", max: "max",
+  });
+  assert.deepEqual(providers.gateway.models[1].thinkingLevelMap, { xhigh: "xhigh", max: "max" });
+  assert.deepEqual((mapped.modelOverrides as Record<string, { thinkingLevelMap: Record<string, unknown> }>)
+    ["builtin-reasoning"].thinkingLevelMap, { high: "provider-high", xhigh: "xhigh", max: "max" });
+  assert.deepEqual(mapped.customField, { retained: true });
+  assert.deepEqual(source.providers.gateway.models[0].thinkingLevelMap, {
+    minimal: null, xhigh: "provider-high", max: "provider-max",
+  });
 });
 
 test("Pi round-trips native models, settings and MCP while preserving unmapped fields", () => {

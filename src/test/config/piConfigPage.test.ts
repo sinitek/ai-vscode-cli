@@ -252,11 +252,39 @@ test("Pi 可视化隐藏档位映射表单但保留已配置的原生映射", as
   const gateway = (saved.models?.providers as Record<string, { models?: Array<{ thinkingLevelMap?: unknown }> }> | undefined)?.gateway;
   assert.deepEqual(gateway?.models?.[0].thinkingLevelMap, { minimal: null, max: "xhigh" });
 
+
   assert.deepEqual(resolvePiProfileOptions(saved, {}).thinkingLevels, ["off", "low", "medium", "high", "max"]);
   assert.deepEqual(projectPiLoopModels(saved).thinkingOptionsByModel, {
     "gateway/reasoning": ["low", "medium", "high", "max", "ultra"],
     "gateway/plain": [],
   });
+});
+
+test("Pi JSON 源码不提供恢复继承，仍可放弃无效编辑", () => {
+  const page = createPiEditorHarness(JSON.stringify({ schemaVersion: 2, models: { providers: {} }, settings: {} }));
+  const sourceTab = findElement(page.render(), (props) => props["data-testid"] === "pi-editor-mode")
+    ?.props.tabs.find((tab: { value: string }) => tab.value === "source");
+  assert.ok(sourceTab);
+  sourceTab.onClick();
+
+  for (const filename of ["models.json", "settings.json"]) {
+    const tab = findElement(page.render(), (props) => props.children === filename);
+    assert.ok(tab);
+    tab.props.onClick();
+    const tree = page.render();
+    assert.equal(findElement(tree, (props) => props.children === "恢复继承"), undefined, filename);
+    const editor = findElement(tree, (props) => props["aria-label"] === `${filename} 源码`);
+    assert.ok(editor);
+    editor.props.onChange({ target: { value: "{" } });
+    const withError = page.render();
+    assert.equal(findElement(withError, (props) => props.children === "保存")?.props.disabled, true);
+    const discard = findElement(withError, (props) => props.children === "放弃无效源码");
+    assert.ok(discard);
+    discard.props.onClick();
+    const restored = page.render();
+    assert.equal(findElement(restored, (props) => props["aria-label"] === `${filename} 源码`)?.props.value, editor.props.value);
+    assert.equal(findElement(restored, (props) => props.children === "保存")?.props.disabled, false);
+  }
 });
 
 test("Pi newly added models enable native reasoning without inheriting provider-specific effort maps", () => {
