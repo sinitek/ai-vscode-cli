@@ -78,7 +78,7 @@ export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: Rev
   const selection = deps.selection(sessionId);
   if (!selection) return rejectBinding(report, "runner-unavailable");
   if ((selection.configId ?? undefined) !== (route?.configId ?? task.originProfile?.configId ?? undefined)
-    || selection.model !== route?.model) return rejectBinding(report, "route-changed");
+    || selection.model !== (target.cli === "pi" ? route?.model ?? null : route?.model)) return rejectBinding(report, "route-changed");
   return { sessionId, thread, model: selection.model };
 }
 

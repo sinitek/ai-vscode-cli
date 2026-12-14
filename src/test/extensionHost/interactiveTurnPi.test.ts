@@ -15,6 +15,8 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   let accepted = false;
   let pendingMessageCount = 1;
   const runnerOptions: Record<string, unknown>[] = [];
+  const registrations: Array<{ id: string; options: Record<string, unknown> }> = [];
+  const mappedFiles: string[] = [];
   let resolvePrompt!: () => void;
   let active = true;
   let sessionId = "local-session";
@@ -24,10 +26,11 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   const selectedModel = { provider: "gateway", id: "team/model" };
   let appliedModel: typeof selectedModel | undefined;
   let thinkingLevel = "medium";
+  let sessionFile: string | undefined;
   const runner = {
-    status: { kind: "ready" },
-    start: async () => ({ sessionId: "native-session", sessionFile: "/profile/sessions/native.jsonl", thinkingLevel: "medium" }),
-    getState: async () => ({ sessionId, model: appliedModel, thinkingLevel, isStreaming: true, isCompacting: false,
+    status: { kind: "new" },
+    start: async () => ({ sessionId: "native-session", thinkingLevel: "medium" }),
+    getState: async () => ({ sessionId, sessionFile, model: appliedModel, thinkingLevel, isStreaming: true, isCompacting: false,
       steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 1, pendingMessageCount }),
     getAvailableModels: async () => [selectedModel],
     getAvailableThinkingLevels: async () => ["off", "minimal", "low", "medium"],
@@ -55,13 +58,17 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
     waitForPendingDisposal: async () => undefined,
     hasPiRunner: (_id: string | null, candidate: unknown) => candidate === runner,
     detachRunner: () => undefined,
-    setRunner: (_cli: string, id: string) => { sessionId = id; },
+    setRunner: (_cli: string, id: string, _runner: unknown, _thinking: string, _mode: string, _model: null, options: Record<string, unknown>) => {
+      sessionId = id;
+      registrations.push({ id, options });
+    },
   };
   const runEntry = { runId: "run-1", sessionId, configId: "profile-1" };
   const port = {
     cli: "pi", tabId: "tab-1", runId: "run-1", attemptPrompt: "hello", commandForRunner: "pi", command: "pi", args: [],
     grokAgentArgs: [], dshModelWire: null, dshLaunch: null, kimiModelWire: null, kimiLaunch: null, zcodeModelWire: null,
-    zcodeLaunch: null, piProfile: { agentDir: "/profile/agent", sessionDir: "/profile/sessions" },
+    zcodeLaunch: null, piProfile: { agentDir: "/profile/agent", sessionDir: "/profile/sessions", globalRulesFingerprint: "rules-1" },
+    piSession: { sessionPath: null, newSessionId: "native-session" },
     piSelection: { model: "gateway/team/model", thinking: "minimal", applied: () => launch.push("applied") },
     piEnvOverrides: { PI_CODING_AGENT_DIR: "/profile/agent" }, cwd: "/workspace",
     thinkingMode: "medium", interactiveMode: "coding", selectedModel: null, activeConfigId: "profile-1",
@@ -83,7 +90,8 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
     syncInteractiveRunEntry: () => undefined, isCurrentRunActive: () => active, setStopCurrentTurn: () => undefined,
     setPromptAppender: (next?: typeof append) => { append = next; }, setPromptAppenderReady: (ready: boolean) => { events.push({ type: "appendReady", ready }); },
     updateProcessTitle: () => undefined, updateSubagentProgress: () => undefined, handleStructuredHumanInteractionRequest: async () => null,
-    canHandleStructuredHumanInteractionRequest: () => false, resolveInteractiveMappedId: () => "/other-profile/native.jsonl", upsertInteractiveMapping: () => undefined,
+    canHandleStructuredHumanInteractionRequest: () => false, resolveInteractiveMappedId: () => "/other-profile/native.jsonl",
+    upsertInteractiveMapping: (_cli: string, id: string, file: string) => { assert.equal(id, "native-session"); mappedFiles.push(file); },
     resolveCodexInteractiveSelection: () => null, getConversationTabById: () => ({ cli: "pi", sessionId }), createMessageId: () => "message",
     logInfo: () => undefined, t: (key: string) => key,
   } as unknown as InteractiveTurnAttemptPort;
@@ -94,7 +102,12 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   assert.deepEqual(launch, ["set model", "minimal", "applied", "prompt"]);
   assert.equal(events.find((event) => event.type === "piSessionOptions")?.currentThinking, "minimal");
   assert.equal(runnerOptions[0].sessionPath, null);
+  assert.deepEqual(runnerOptions[0].args, ["--session-id", "native-session"]);
   assert.equal((runnerOptions[0].env as NodeJS.ProcessEnv).PI_CODING_AGENT_DIR, "/profile/agent");
+  assert.deepEqual(JSON.parse(String(runnerOptions[0].configFingerprint)), ["fingerprint-1", "rules-1"]);
+  assert.deepEqual(registrations[0].options.args, []);
+  assert.equal(registrations[0].options.configFingerprint, runnerOptions[0].configFingerprint);
+  assert.equal(registrations[0].options.localSessionId, null);
   eventListener?.({ type: "agent_start" });
   assert.ok(events.findIndex((event) => event.type === "piSessionOptions") < events.findIndex((event) => event.type === "appendReady" && event.ready === true));
   await append!("extra", [], () => { accepted = true; });
@@ -142,8 +155,14 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   assert.equal(contextSnapshots().length, 2, "迟到的压缩快照不覆盖最新用量");
   eventListener?.({ type: "agent_end" });
   eventListener?.({ type: "agent_settled" });
+  sessionFile = "/profile/sessions/native.jsonl";
   resolvePrompt();
   await pending;
+  assert.equal(registrations.length, 2);
+  assert.equal(registrations[1].id, "native-session");
+  assert.equal(registrations[1].options.configFingerprint, runnerOptions[0].configFingerprint);
+  assert.equal(registrations[1].options.localSessionId, sessionFile);
+  assert.deepEqual(mappedFiles, [sessionFile]);
   assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200, null]);
   assert.deepEqual(appended, ["follow_up:extra", "steer:live steer", "assistant:Reasoning det", "assistant:Reasoning detail", "assistant:hello back"]);
   assert.equal(port.observedPiFinalAnswer, true);

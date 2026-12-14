@@ -1004,6 +1004,26 @@ test("session adoption reuses its lifecycle repository and preserves pruned draf
   }
 });
 
+test("persists the Pi native session file separately from UI session identity", () => {
+  const harness = createLifecycleHarness();
+  try {
+    const uiSessionId = "pi-ui-session";
+    const sessionFile = path.join(harness.paths.root, "native", "pi-session.jsonl");
+    harness.controller.upsertInteractiveMapping("pi", uiSessionId, sessionFile);
+
+    // Match the JSON round trip used by the extension on reload.
+    harness.state.meta = JSON.parse(JSON.stringify(harness.state.meta));
+    const restarted = harness.restart();
+    assert.equal(restarted.resolveInteractiveMappedId("pi", uiSessionId), sessionFile);
+    assert.equal(restarted.resolveInteractiveMappedId("codex", uiSessionId), uiSessionId);
+
+    restarted.deleteInteractiveMapping("pi", uiSessionId);
+    assert.equal(harness.restart().resolveInteractiveMappedId("pi", uiSessionId), uiSessionId);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("keeps interactive mappings CLI-specific and recovers from Claude transcript errors", () => {
   const harness = createLifecycleHarness();
   try {

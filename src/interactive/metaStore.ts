@@ -22,6 +22,7 @@ export type SessionMetaStore = {
   byCli?: {
     codex?: Record<string, CodexSessionMeta>;
     claude?: Record<string, ClaudeSessionMeta>;
+    pi?: Record<string, { sessionFile: string; updatedAt: number }>;
   };
 };
 
@@ -59,6 +60,10 @@ export function getMappedThreadId(meta: SessionMetaStore, cli: CliName, sessionI
     return meta.byCli?.claude?.[sessionId]?.sessionId ?? null;
   }
   return null;
+}
+
+export function getPiMappedSessionFile(meta: SessionMetaStore, sessionId: string): string | null {
+  return meta.byCli?.pi?.[sessionId]?.sessionFile ?? null;
 }
 
 export function getCodexMappedSelection(meta: SessionMetaStore, sessionId: string): CodexRunSelection | null {
@@ -142,6 +147,11 @@ export function upsertMapping(
       updatedAt: now,
     };
     return next;
+  }
+
+  if (cli === "pi") {
+    next.byCli.pi = next.byCli.pi ?? {};
+    next.byCli.pi[sessionId] = { sessionFile: mappedId, updatedAt: now };
   }
 
   return next;

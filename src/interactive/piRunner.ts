@@ -388,6 +388,15 @@ export class PiInteractiveRunner {
     await this.request("set_auto_compaction", { enabled });
   }
 
+  async setAutoRetry(enabled: boolean): Promise<void> {
+    await this.request("set_auto_retry", { enabled });
+  }
+
+  async cloneSession(): Promise<void> {
+    const result = dataOf(await this.request("clone"));
+    if (result.cancelled !== false) throw new Error("Pi 未确认会话分支创建成功。");
+  }
+
   async waitForIdle(timeoutMs = this.options.promptTimeoutMs ?? 120000): Promise<void> {
     const done = deferred();
     let timer: ReturnType<typeof setTimeout> | undefined;

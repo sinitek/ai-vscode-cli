@@ -589,8 +589,15 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
       args: copyArgs(prepared.options.args), cwd: prepared.options.cwd, sessionPath: prepared.options.sessionPath ?? null,
       configFingerprint: prepared.options.configFingerprint, env: prepared.options.env };
   },
-  applySetMetadata(entry, input) { entry.sessionId = input.sessionId; entry.thinkingMode = input.thinkingMode;
-    entry.interactiveMode = input.interactiveMode; entry.model = input.model; entry.env = input.options.env; },
+  applySetMetadata(entry, input) {
+    entry.sessionId = input.sessionId;
+    entry.thinkingMode = input.thinkingMode;
+    entry.interactiveMode = input.interactiveMode;
+    entry.model = input.model;
+    entry.env = input.options.env;
+    if (input.options.args !== undefined) entry.args = copyArgs(input.options.args);
+    if (input.options.localSessionId !== undefined) entry.sessionPath = input.options.localSessionId;
+  },
   createSetRegistration(input) { return { cli: "pi", sessionId: input.sessionId, runner: input.runner,
     thinkingMode: input.thinkingMode, interactiveMode: input.interactiveMode, model: input.model,
     command: input.options.command ?? "", args: copyArgs(input.options.args ?? []), cwd: input.options.cwd ?? process.cwd(),

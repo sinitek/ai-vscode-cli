@@ -1,6 +1,7 @@
 import { applyPiPendingSelection, bindPiSessionOptions, syncPiSessionOptions } from "./piSessionOptions";
 import { createPiReplayStream, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
 import type { InteractiveTurnAttemptPort, InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import { piCompletedAssistantText, recordPiReviewBinding } from "./loopPlusPiReviewTransport";
 
 export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
@@ -14,23 +15,27 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       if (session?.fork && session.sessionPath) args.push("--fork", session.sessionPath);
       if (session?.newSessionId) args.push("--session-id", session.newSessionId);
       const manager = port.interactiveRunnerManager;
+      const configFingerprint = JSON.stringify([port.configFingerprint, profile.globalRulesFingerprint]);
+      const cwd = port.cwd ?? process.cwd();
+      const env = { ...process.env, ...(port.piEnvOverrides ?? {}) };
       await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
       const runner = manager.getOrCreatePiRunner({
         sessionId: uiSessionIdAtStart ?? port.runId,
-        configFingerprint: port.piProfile?.globalRulesFingerprint ?? "",
+        configFingerprint,
         command: port.commandForRunner,
         args,
-        cwd: port.cwd ?? process.cwd(),
+        cwd,
         thinkingMode: port.thinkingMode,
         interactiveMode: port.interactiveMode,
         model: port.selectedModel,
         sessionPath,
-        env: { ...process.env, ...(port.piEnvOverrides ?? {}) },
+        env,
       });
       await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
 
       let started = false;
       let sawAssistantText = false;
+      let completedAssistantText = false;
       let lastActivityAt = 0;
       let assistantMessageSequence = 0;
       const thinkingContentByIndex = new Map<string, string>();
@@ -68,25 +73,27 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       });
       port.syncInteractiveRunEntry(port.stopFn);
 
-      const state = await runner.start();
+      const state = runner.status.kind === "ready" ? await runner.getState() : await runner.start();
       if (state.sessionId !== uiSessionIdAtStart) {
         port.updateSessionForNewRun(state.sessionId);
       }
       const activeSessionId = port.uiSessionId ?? state.sessionId;
       const managerSessionId = uiSessionIdAtStart ?? port.runId;
       if (managerSessionId !== activeSessionId) manager.detachRunner("pi", managerSessionId, runner);
-      manager.setRunner("pi", activeSessionId, runner, port.thinkingMode, port.interactiveMode, port.selectedModel, {
-        configFingerprint: port.configFingerprint,
-        command: port.commandForRunner,
-        args: port.args,
-        cwd: port.cwd ?? process.cwd(),
-        localSessionId: state.sessionFile ?? null,
-        env: { ...process.env, ...(port.piEnvOverrides ?? {}) },
-      });
+      const bindSession = (file: string | null) => {
+        // The live process has already consumed the one-time --fork / --session-id arguments.
+        manager.setRunner("pi", activeSessionId, runner, port.thinkingMode, port.interactiveMode, port.selectedModel, {
+          configFingerprint,
+          command: port.commandForRunner,
+          args: port.args,
+          cwd,
+          localSessionId: file,
+          env,
+        });
+        if (port.uiSessionId && file) port.upsertInteractiveMapping("pi", port.uiSessionId, file);
+      };
       const nativeSessionPath = state.sessionFile || null;
-      if (port.uiSessionId && nativeSessionPath) {
-        port.upsertInteractiveMapping("pi", port.uiSessionId, nativeSessionPath);
-      }
+      bindSession(nativeSessionPath);
       if (port.piSelection) await applyPiPendingSelection(runner, port.piSelection, isCurrent);
       bindPiSessionOptions(runner, port.activeConfigId);
       await syncPiSessionOptions(runner, {
@@ -120,8 +127,9 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }
         if (event.type === "message_end") {
           const message = event.message as Record<string, unknown> | undefined;
-          if (message?.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error") {
-            void sendUsage();
+          if (message?.role === "assistant") {
+            completedAssistantText = !!piCompletedAssistantText(message).trim();
+            if (message.stopReason !== "aborted" && message.stopReason !== "error") void sendUsage();
           }
         }
         if (event.type === "compaction_end" && event.result && event.aborted !== true && !event.errorMessage) {
@@ -189,11 +197,17 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           }
         }
       });
+      let nativeFinal = false;
+      let mappedSessionPath = nativeSessionPath;
       try {
-        await runner.prompt(port.attemptPrompt);
-        if (!nativeSessionPath && port.uiSessionId) {
+        const result = await runner.prompt(port.attemptPrompt);
+        nativeFinal = result?.disposition === "started" && completedAssistantText;
+        if (!nativeSessionPath && isCurrent()) {
           const completed = await runner.getState();
-          if (completed.sessionFile) port.upsertInteractiveMapping("pi", port.uiSessionId, completed.sessionFile);
+          if (isCurrent() && completed.sessionId === state.sessionId && completed.sessionFile) {
+            mappedSessionPath = completed.sessionFile;
+            bindSession(mappedSessionPath);
+          }
         }
       } finally {
         unsubscribe();
@@ -204,7 +218,13 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           await sendUsage();
         }
       }
-      if (sawAssistantText) port.observedPiFinalAnswer = true;
+      if (port.loopPlusReviewBinding && nativeFinal && isCurrent()) {
+        await recordPiReviewBinding(runner, {
+          command: port.commandForRunner, cwd, agentDir: profile.agentDir,
+          configId: port.activeConfigId, selectedModel: port.selectedModel, thinkingMode: port.thinkingMode,
+        }, { uiSessionId: activeSessionId, nativeSessionId: state.sessionId, sessionFile: mappedSessionPath }, isCurrent);
+      }
+      if (sawAssistantText && (!port.loopPlusReviewBinding || nativeFinal) && isCurrent()) port.observedPiFinalAnswer = true;
       port.setStopCurrentTurn(() => undefined);
       return port.settleInteractiveAttempt("pi");
     },

@@ -143,9 +143,12 @@ export function createLoopPlusReviewMaterials(history?: RecoveryHistory, communi
     if (signed.route.mainSessionId !== route.mainSessionId) return reject("thread-mismatch");
     if (owner.target.cli !== route.cli || task.cli !== route.cli || signed.route.cli !== route.cli
       || signed.route.model !== route.model || signed.route.thinking !== route.thinking) return reject("route-changed");
-    // Reconnecting Codex gives the current configuration a new opaque binding ID.
-    // A new batch can obtain a fresh permit from its own native main turn.
-    if (signed.route.configId !== route.configId) return reject(renewForNewBatch && route.cli === "codex" ? "permit-binding-changed" : "route-changed");
+    // Codex/Pi can reconnect the same native session under a new opaque binding.
+    // Only a new batch can ask its own native main turn to issue a fresh permit.
+    if (signed.route.configId !== route.configId) {
+      const canReissue = renewForNewBatch && (route.cli === "codex" || route.cli === "pi");
+      return reject(canReissue ? "permit-binding-changed" : "route-changed");
+    }
     const queued = snapshot.queuedCloneReviewEventIds;
     const next = queued && request.events.length > 0 && request.events.every(event => queued.includes(event.eventId));
     const items = next

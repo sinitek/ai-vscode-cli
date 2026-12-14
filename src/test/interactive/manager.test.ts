@@ -9,6 +9,27 @@ installVscodeMock();
 
 const { InteractiveRunnerManager } = require("../../interactive/manager") as typeof import("../../interactive/manager");
 
+test("Pi runner reuse follows the adopted session file after one-time startup arguments", () => {
+  const manager = new InteractiveRunnerManager();
+  const options = {
+    sessionId: "pi-session", configFingerprint: "profile-and-rules", command: "pi", args: ["--session-dir", "/sessions"],
+    cwd: "/workspace", thinkingMode: "medium" as const, interactiveMode: "coding" as const, model: null,
+    env: { PI_CODING_AGENT_DIR: "/agent" },
+  };
+  try {
+    const runner = manager.getOrCreatePiRunner({ ...options, args: [...options.args, "--fork", "/old/source.jsonl"] });
+    const sessionPath = "/sessions/adopted.jsonl";
+    manager.setRunner("pi", options.sessionId, runner, options.thinkingMode, options.interactiveMode, options.model, {
+      ...options, localSessionId: sessionPath,
+    });
+    assert.equal(manager.getOrCreatePiRunner({ ...options, sessionPath }), runner);
+    assert.notEqual(manager.getOrCreatePiRunner({ ...options, sessionPath, configFingerprint: "changed-rules" }), runner);
+    assert.equal(runner.status.kind, "disposed");
+  } finally {
+    manager.disposeAll();
+  }
+});
+
 function claudeOptions(overrides: Record<string, unknown> = {}) {
   return {
     sessionId: "session-claude",

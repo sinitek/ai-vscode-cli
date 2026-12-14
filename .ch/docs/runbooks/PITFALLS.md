@@ -69,6 +69,14 @@
 - 核对完成事件是否已持久化，以及当前标签仍否对应完成时捕获的任务、子任务、attempt 和会话。若标签已换绑，不关闭新标签。
 - 宿主回归分别断言完成事件和标签是否实际移除；只检查群聊终态或验收结论会漏掉关页问题。诊断见[子任务完成但标签仍保留](loop-plus-stop-diagnosis.md#子任务完成但标签仍保留)。
 
+## Pi 并行验收准入报 `thread-mismatch`
+
+安装版 1.11.1 的 Pi 主回合已取得原生会话文件，但会话元数据没有保存 Pi 的文件路径。准入读取 UI 会话 ID 后与原生文件路径比较，两者不可能匹配。诊断时按 `taskRef` 查 `loop-plus-clone-review-admission` 和群聊状态，`startedSlots:0` 表示尚未启动验收分支。复测应从实际 VS Code 面板提交任务，检查原生分支和持久化回执，单独运行 Pi RPC `clone` 无法覆盖会话元数据读取链路。见 [Pi 运行时参考](../references/cli-runtime-reference.md#pi-当前-canonical-包-1102026-12-12)。
+
+## Pi reviewer 启动后回执失效，后续批次报 `route-changed`
+
+按 `taskRef` 将 `reviewer-started`、主 Tab 后续的 `runPrompt-interactive-start` 和 `receipt` 的 `stale` 连起来看。`runner-unavailable` 表示验收检查时暂缺原绑定，后续 `route-changed` 也可能来自已替换进程的新绑定编号。子任务自动关页可能与失败同一时刻发生。真实复测要让第二个交付在首个 reviewer 运行时到达，并断言两个批次各自持久化 `parallelReviewed` 和 `reviewReport`，仅验证单批出回执无法覆盖主进程复用。
+
 ## 暂停通知先于真实任务和配置租约收尾
 
 - “暂停并发送”不能在收到 `stopped` 或运行 Map 删除后立即启动下一笔请求；停止回调可能先结算本地调用，而配置租约释放、CLI 中断仍在进行。真实日志已出现同一 Vibe Tab 先释放超时、随后获取超时。

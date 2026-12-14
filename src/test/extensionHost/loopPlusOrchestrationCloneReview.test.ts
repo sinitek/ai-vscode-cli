@@ -203,7 +203,7 @@ async function hostFixture(mode: "verified" | "off" | "unsupported" | "missing-m
     firstRepairWaived?: boolean;
     rejectVerdictWrite?: boolean;
     reportStore?: Pick<LoopPlusOrchestrationDeps, "archiveReviewerReport" | "writeReviewReport">;
-    cli?: "codex" | "grok"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
+    cli?: "codex" | "grok" | "pi"; recovered?: boolean; interruptFirstMain?: boolean; deliveriesOnly?: boolean;
     activeSubtaskIds?: readonly string[];
   } = {}) {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
@@ -565,7 +565,7 @@ for (const cli of ["codex", "grok"] as const) {
   });
 }
 
-for (const cli of ["codex", "grok"] as const) {
+for (const cli of ["codex", "grok", "pi"] as const) {
   test(`${cli} main JSON decision starts three reviewer slots in one frozen batch and then advances the FIFO`, async t => {
     const completedIds = Array.from({ length: CLONE_REVIEW_EVENT_MAX + 1 }, (_, index) => `delivery-${index}`);
     const env = await hostFixture("verified", {

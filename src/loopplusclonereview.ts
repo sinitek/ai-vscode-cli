@@ -18,7 +18,7 @@ export function cloneReviewDefinitions(groupId: string, version?: LoopPlusAccept
 }
 
 export function supportsLoopPlusCloneReview(cli: CliName): boolean {
-  return cli === "codex" || cli === "grok";
+  return cli === "codex" || cli === "grok" || cli === "pi";
 }
 
 // A slot can return three complete, graded personal reports.

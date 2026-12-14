@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { CLI_LIST } from "../../cli/types";
 import { CloneReviewDiagnostics, type ReviewDiagnosticSink } from "../../extensionHost/loopplusclonereviewdiagnostics";
-import { CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_READY_TIMEOUT_MS, CLONE_REVIEW_TIME_MAX_MS,
+import { CLONE_REVIEW_OUTPUT_MAX_BYTES, CLONE_REVIEW_READY_TIMEOUT_MS, CLONE_REVIEW_TIME_MAX_MS, supportsLoopPlusCloneReview,
   type CloneReviewRequest, type CloneReviewRoute } from "../../loopplusclonereview";
 import {
   LoopPlusCloneReviewRunner, type CloneReviewResult, type CloneReviewTabRun, type VerifiedCloneReviewSession,
@@ -52,7 +52,8 @@ test("unproven CLI or route and missing snapshot are denied before transferring 
         async *finalResponse() { prompted++; } });
     } },
   });
-  for (const cli of CLI_LIST.filter((candidate) => candidate !== "codex" && candidate !== "grok")) {
+  assert.deepEqual(CLI_LIST.filter(supportsLoopPlusCloneReview), ["codex", "grok", "pi"]);
+  for (const cli of CLI_LIST.filter((candidate) => !supportsLoopPlusCloneReview(candidate))) {
     assert.deepEqual(await runner.run({ ...input(), route: { ...input().route, cli } }),
       { kind: "unsupported", cli, reason: "unverified-cli" });
   }
@@ -198,7 +199,7 @@ test("rejects a ten-event clone request before opening any session", async () =>
 });
 
 test("reviewer tabs follow individual native sessions through stop, failure and completion", async () => {
-  for (const cli of ["codex", "grok"] as const) {
+  for (const cli of ["codex", "grok", "pi"] as const) {
     const tabs: CloneReviewTabRun[] = [];
     const closed: string[] = [];
     const checked: string[] = [];

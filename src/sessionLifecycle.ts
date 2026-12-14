@@ -5,6 +5,7 @@ import { buildErrorDetail } from "./errorDisplay";
 import {
   getCodexMappedSelection,
   getMappedThreadId,
+  getPiMappedSessionFile,
   readSessionMeta,
   upsertMapping,
   writeSessionMeta,
@@ -459,19 +460,11 @@ export function createSessionLifecycleController(deps: {
   };
 
   const deleteMapping = (cli: CliName, sessionId: string): void => {
-    const meta = deps.readSessionMetaStore() as any;
-    if (!meta?.byCli) {
-      return;
-    }
-    if (cli === "codex" && meta.byCli.codex && meta.byCli.codex[sessionId]) {
-      delete meta.byCli.codex[sessionId];
-      deps.writeSessionMetaStore(meta);
-      return;
-    }
-    if (cli === "claude" && meta.byCli.claude && meta.byCli.claude[sessionId]) {
-      delete meta.byCli.claude[sessionId];
-      deps.writeSessionMetaStore(meta);
-    }
+    const meta = deps.readSessionMetaStore();
+    const mappings = cli === "codex" || cli === "claude" || cli === "pi" ? meta.byCli?.[cli] : undefined;
+    if (!mappings?.[sessionId]) return;
+    delete mappings[sessionId];
+    deps.writeSessionMetaStore(meta);
   };
 
   const deleteArtifacts = (cli: CliName, sessionId: string): void => {
@@ -884,7 +877,7 @@ export function createSessionLifecycleController(deps: {
     },
     resolveInteractiveMappedId: (cli, sessionId) => {
       const meta = deps.readSessionMetaStore();
-      const mapped = getMappedThreadId(meta, cli, sessionId);
+      const mapped = cli === "pi" ? getPiMappedSessionFile(meta, sessionId) : getMappedThreadId(meta, cli, sessionId);
       if (mapped) {
         return mapped;
       }

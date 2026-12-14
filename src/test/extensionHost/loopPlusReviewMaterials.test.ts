@@ -19,6 +19,40 @@ import { cloneReviewDefinitions, freezeCloneReviewRequest, type CloneReviewRoute
 import type { TaskRunRecord } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 
+test("a new Pi batch can request authorization for a replaced runner, but a frozen batch cannot", async () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const subtaskId = "delivery", attemptId = "delivery-1";
+  scheduler.dispatch([{ subtaskId, attemptId, writeFiles: [] }]);
+  scheduler.finish({ subtaskId, attemptId, outcome: "completed", detail: "已交付" });
+  scheduler.prepareReviewBatch(1, true);
+  const task = { id: "parent", cli: "pi", status: "running", workspaceKey: "workspace", sessionId: "ui-session",
+    subTasks: [{ id: subtaskId, status: "completed", executionSession: { cli: "pi", sessionId: "child-session" } }],
+    loopPlus: scheduler.snapshot() } as unknown as LoopTaskRecord;
+  const owner = { taskId: task.id, target: { cli: "pi" as const, sessionId: "ui-session", tabId: "main" } };
+  const route: CloneReviewRoute = { cli: "pi", mainSessionId: "native-session", configId: "original-binding", model: "fixture/model", thinking: "low" };
+  const replacement = { ...route, configId: "replacement-binding" };
+  const request = { parentTaskId: task.id, route, signal: new AbortController().signal, reviewRunId: "review",
+    events: [{ subtaskId, attemptId, eventId: buildLoopPlusFinishEventId(subtaskId, attemptId) }], expiresAt: null };
+  const root = "/workspace";
+  const service = createLoopPlusReviewMaterials({ readRuns: () => [{ id: "run", cli: "pi", taskRole: "subtask", status: "end",
+    loopTaskId: task.id, loopSubtaskId: subtaskId, loopAttemptId: attemptId, sessionId: "child-session", loopRound: 1,
+    prompt: "", startedAt: 1, endedAt: 2, durationMs: 1, loopPlusNativeFinal: true }], readMessages: () => [] }, () => "/communication");
+  const scope = captureReviewOutputScope([], "system_default")!;
+  assert.equal(service.issue(task, "main", root, route, scope), "permit-issued");
+  assert.equal(await service.observeVersion(request, owner, task, root), true);
+  const reasons: string[] = [];
+  const report = (reason: string) => { reasons.push(reason); };
+  const next = { ...request, route: replacement, signal: new AbortController().signal, reviewRunId: "next" };
+  assert.equal(await service.observeVersion(next, owner, task, root, report), false);
+  assert.equal(reasons.pop(), "permit-binding-changed");
+  assert.equal(await service.observeVersion({ ...next, route: { ...replacement, model: "other/model" } }, owner, task, root, report), false);
+  assert.equal(reasons.pop(), "route-changed");
+  assert.equal(await service.observeVersion({ ...request, route: replacement }, owner, task, root, report), false);
+  assert.equal(reasons.pop(), "route-changed");
+  assert.equal(service.issue(task, "main", root, replacement, scope), "permit-issued");
+  assert.equal(await service.observeVersion(next, owner, task, root), true);
+});
+
 test("cold recovery binds nine deliveries and reads current files on demand independent of write scopes", async t => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "loopplus-recover-materials-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
