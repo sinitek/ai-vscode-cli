@@ -69,6 +69,12 @@ export class PiCompactionTimeoutError extends Error {
 type Deferred = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
 type PromptDisposition = "started" | "handled";
 type ActivePrompt = { completion: Deferred; admission: Promise<PromptDisposition> };
+type ActiveCompaction = {
+  started: Deferred;
+  completion: Deferred;
+  response: Promise<PiRpcRecord>;
+  error?: Error;
+};
 
 function deferred(): Deferred {
   let resolve!: () => void;
@@ -119,8 +125,7 @@ export class PiInteractiveRunner {
   private stopPromise: Promise<void> | null = null;
   private activeTurn: ActivePrompt | null = null;
   private activeTurnError: Error | null = null;
-  private activeCompaction: Deferred | null = null;
-  private activeCompactionError: Error | null = null;
+  private activeCompaction: ActiveCompaction | null = null;
   private readonly listeners = new Set<(event: PiRunnerEvent) => void>();
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
@@ -236,6 +241,7 @@ export class PiInteractiveRunner {
   async prompt(message: string): Promise<{ disposition: PromptDisposition }> {
     if (this.activeTurn) throw new Error("Pi already has an active prompt.");
     if (this.stopPromise) throw new Error("Pi is still stopping the previous operation.");
+    if (this.activeCompaction) throw new Error("Pi is already compacting.");
     const completion = deferred();
     this.activeTurnError = null;
     const admission = this.request("prompt", { message }, this.options.promptTimeoutMs ?? 120000).then((value) => {
@@ -293,7 +299,7 @@ export class PiInteractiveRunner {
   abort(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") return this.stopChild();
-    const stop = this.stopOperation(this.activeTurn).finally(() => { this.stopPromise = null; });
+    const stop = this.stopOperation(this.activeTurn, this.activeCompaction).finally(() => { this.stopPromise = null; });
     this.stopPromise = stop;
     return stop;
   }
@@ -305,13 +311,13 @@ export class PiInteractiveRunner {
     if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") await this.stopChild();
   }
 
-  private async stopOperation(turn: ActivePrompt | null): Promise<void> {
+  private async stopOperation(turn: ActivePrompt | null, compaction: ActiveCompaction | null): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = this.setTimer(() => reject(new Error("Pi native stop timed out.")), this.options.stopTimeoutMs ?? PI_STOP_TIMEOUT_MS);
     });
     try {
-      await Promise.race([this.confirmNativeStop(turn), timeout]);
+      await Promise.race([this.confirmNativeStop(turn, compaction), timeout]);
     } catch (cause) {
       this.fail(cause instanceof Error ? cause : new Error(String(cause)));
       // Resume via the native session file only after the old writer is gone.
@@ -321,14 +327,23 @@ export class PiInteractiveRunner {
     }
   }
 
-  private async confirmNativeStop(turn: ActivePrompt | null): Promise<void> {
+  private async confirmNativeStop(turn: ActivePrompt | null, compaction: ActiveCompaction | null): Promise<void> {
     // An abort sent before prompt admission can return while input/auth hooks are
     // still preparing that prompt. Stop the accepted run, or retire on timeout.
     if (turn && await turn.admission.catch(() => null) !== "started") {
       if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") await this.stopChild();
       return;
     }
+    const compactResponse = compaction?.response.then(() => undefined, (error: unknown) => {
+      if (error instanceof PiRpcTimeoutError) throw error;
+    });
+    if (compaction) {
+      // Pi's compact command first awaits its own abort. An earlier external
+      // abort could acknowledge idle before native compaction has started.
+      await Promise.race([compaction.started.promise, compactResponse]);
+    }
     await this.request("abort");
+    await compactResponse;
     await turn?.completion.promise.catch(() => undefined);
     const state = await this.getState();
     if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) {
@@ -357,30 +372,36 @@ export class PiInteractiveRunner {
   }
 
   async compact(customInstructions?: string): Promise<PiRpcRecord> {
+    if (this.activeTurn || this.stopPromise) throw new Error("Pi has an active or stopping prompt.");
     if (this.activeCompaction) throw new Error("Pi is already compacting.");
-    const completion = deferred();
-    this.activeCompaction = completion;
-    this.activeCompactionError = null;
     const timeoutMs = this.options.compactionTimeoutMs ?? 120000;
+    const compaction: ActiveCompaction = {
+      started: deferred(),
+      completion: deferred(),
+      response: this.request("compact", customInstructions ? { customInstructions } : {},
+        timeoutMs + (this.options.stopTimeoutMs ?? PI_STOP_TIMEOUT_MS) + 1),
+    };
+    this.activeCompaction = compaction;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = this.setTimer(() => reject(new PiCompactionTimeoutError()), timeoutMs);
     });
     try {
-      const [result] = await Promise.all([
-        this.request("compact", customInstructions ? { customInstructions } : {}, timeoutMs + 1).then((response) => {
-          return dataOf(response);
-        }),
-        Promise.race([completion.promise, timeout]),
+      const [response] = await Promise.race([
+        Promise.all([compaction.response, compaction.completion.promise]),
+        timeout,
       ]);
-      if (this.activeCompactionError) throw this.activeCompactionError;
-      return result;
+      if (compaction.error) throw compaction.error;
+      return dataOf(response);
     } catch (error) {
-      if (this.activeCompaction === completion) this.activeCompaction = null;
-      throw this.activeCompactionError ?? error;
+      if (error instanceof PiCompactionTimeoutError) {
+        await this.abort().catch(() => undefined);
+        throw error;
+      }
+      throw compaction.error ?? error;
     } finally {
       if (timer) this.clearTimer(timer);
-      if (this.activeCompaction === completion) this.activeCompaction = null;
+      if (this.activeCompaction === compaction) this.activeCompaction = null;
     }
   }
 
@@ -424,7 +445,7 @@ export class PiInteractiveRunner {
     this.client?.dispose(failure);
     this.activeTurn?.completion.reject(failure);
     this.activeTurn = null;
-    this.activeCompaction?.reject(failure);
+    this.activeCompaction?.completion.reject(failure);
     this.activeCompaction = null;
     this.disposePromise = this.stopChild();
     return this.disposePromise;
@@ -445,15 +466,16 @@ export class PiInteractiveRunner {
     for (const listener of [...this.listeners]) {
       try { listener(event); } catch { /* Consumer listeners cannot break protocol draining. */ }
     }
-    if (event.type === "compaction_end" && this.activeCompaction) {
-      if (event.aborted === true || typeof event.errorMessage === "string" || event.result == null) {
-        this.activeCompactionError = new Error(typeof event.errorMessage === "string"
-          ? event.errorMessage : "Pi native compaction did not complete.");
-        this.activeCompaction.reject(this.activeCompactionError);
-      } else {
-        this.activeCompaction.resolve();
+    const compaction = this.activeCompaction;
+    if (event.reason === "manual" && compaction) {
+      if (event.type === "compaction_start") compaction.started.resolve();
+      if (event.type === "compaction_end") {
+        if (event.aborted === true || typeof event.errorMessage === "string" || event.result == null) {
+          compaction.error = new Error(typeof event.errorMessage === "string"
+            ? event.errorMessage : "Pi native compaction did not complete.");
+        }
+        compaction.completion.resolve();
       }
-      this.activeCompaction = null;
     }
     if (event.type === "agent_settled" && this.activeTurn) {
       if (this.activeTurnError) this.activeTurn.completion.reject(this.activeTurnError);
@@ -467,7 +489,7 @@ export class PiInteractiveRunner {
     this.client?.dispose(error);
     this.activeTurn?.completion.reject(error);
     this.activeTurn = null;
-    this.activeCompaction?.reject(error);
+    this.activeCompaction?.completion.reject(error);
     this.activeCompaction = null;
     void this.stopChild().catch(() => undefined);
   }

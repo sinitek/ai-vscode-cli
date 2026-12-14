@@ -1,4 +1,5 @@
 import test = require("node:test");
+import type { TestContext } from "node:test";
 import assert = require("node:assert/strict");
 import { installVscodeMock } from "../vscodeMock";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
@@ -18,6 +19,8 @@ import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
 import type { HumanInteractionRequest, HumanInteractionSubmission } from "../../humanInteraction";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
+import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
+import { resolvePiProfileConfig } from "../../config/piConfig";
 import { withCodexIdentityFixture } from "../config/codexRuntimeConfigFixture";
 import { t as translate } from "../../i18n";
 import { buildTaskRunCompletionText } from "../../promptRunState";
@@ -1274,12 +1277,24 @@ test("host uses execution cwd for ordinary and Loop turns, reuses semantic ident
   });
 });
 
-for (const cli of ["codex", "opencode"] as const) test(`Loop main queue holds the next invocation until ${cli} compaction settles`, { timeout: 2000 }, async () => {
-  const fixture = createVibeCompactionQueueFixture(cli);
+function createPiCompactionFixture(context: TestContext, isolated = false) {
+  const directory = mkdtempSync(path.join(tmpdir(), "pi-vibe-compact-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, "native.jsonl");
+  const cwd = isolated ? directory : process.cwd();
+  writeFileSync(sessionPath, JSON.stringify({ type: "session", cwd, id: "session-1" }) + "\n");
+  return { directory, sessionPath, cwd, fixture: createVibeCompactionQueueFixture("pi", sessionPath, isolated ? "loop" : "vibe") };
+}
+
+for (const cli of ["codex", "opencode", "pi"] as const) test(`Loop main queue holds the next invocation until ${cli} compaction settles`, { timeout: 2000 }, async (context) => {
+  const fixture = cli === "pi" ? createPiCompactionFixture(context).fixture : createVibeCompactionQueueFixture(cli);
   const target = { tabId: "tab-1", sessionId: "session-1", cli };
   let nextStarted = false;
   const main = fixture.mainQueue.runMain(target.tabId, () => fixture.maybeAutoCompactContextAfterPromptSuccess(
-    target, target.sessionId, fixture.minDuration + 1, { overlapLoopDispatch: true },
+    target, target.sessionId, fixture.minDuration + 1, {
+      overlapLoopDispatch: true,
+      ...(cli === "pi" ? { piRun: { cwd: process.cwd(), isCurrent: () => true } } : {}),
+    },
   ));
   const next = fixture.mainQueue.runMain(target.tabId, async () => { nextStarted = true; });
   try {
@@ -1294,6 +1309,142 @@ for (const cli of ["codex", "opencode"] as const) test(`Loop main queue holds th
   await next;
   assert.equal(nextStarted, true);
 });
+
+for (const outcome of ["end", "compact-stopped", "prompt-stopped", "prompt-failed", "subtask", "stopped-subtask", "stale-subtask"] as const) {
+  test(`Interactive host settles a long Pi turn (${outcome})`, { timeout: 2000 }, async (context) => {
+    const isSubtask = outcome === "subtask" || outcome === "stopped-subtask" || outcome === "stale-subtask";
+    const { directory, sessionPath, cwd, fixture } = createPiCompactionFixture(context, isSubtask);
+    context.mock.method(require("node:os"), "homedir", () => directory);
+    const target = createTarget({ cli: "pi" });
+    const profile = resolvePiProfileConfig(JSON.stringify({ schemaVersion: 2, agentDir: directory }), { homeDir: directory });
+    const promptStarted = createDeferred();
+    const finishPrompt = createDeferred();
+    const promptFailure = Object.assign(new Error("Pi prompt rejected"), { name: "PiRunnerBusyError" });
+    let emit: ((event: Record<string, unknown>) => void) | undefined;
+    let promptStops = 0;
+    let scheduled = 0;
+    let revision = {};
+    let now = Date.now();
+    context.mock.method(Date, "now", () => now);
+    const runner = Object.assign(fixture.piRunner!, {
+      getAvailableModels: async () => [],
+      setAutoCompaction: async () => undefined,
+      onEvent: (listener: typeof emit) => { emit = listener; return () => { emit = undefined; }; },
+      prompt: async () => {
+        now += fixture.minDuration + 1;
+        promptStarted.resolve();
+        await finishPrompt.promise;
+        if (outcome === "prompt-failed") throw promptFailure;
+        emit?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "[final_answer] 已完成" } });
+        return { disposition: "started" };
+      },
+    });
+    const abort = runner.abort;
+    runner.abort = async () => {
+      if (outcome === "prompt-stopped") { promptStops += 1; finishPrompt.resolve(); }
+      else await abort();
+    };
+    const harness = createInteractiveRuntimeHarness({ autoCompactAfterRun: true, runtimeDeps: {
+      getPiProfileForRun: async () => profile,
+      resolveInteractiveMappedId: () => sessionPath,
+      getInteractiveRunnerManager: () => ({
+        waitForPendingDisposal: async () => undefined,
+        getOrCreatePiRunner: () => runner,
+        getPiRunner: () => runner,
+        hasPiRunner: () => true,
+        setRunner: () => undefined,
+      } as unknown as InteractiveRunnerManager),
+      maybeAutoCompactContextAfterPromptSuccess: (...args) => {
+        scheduled += 1;
+        return fixture.maybeAutoCompactContextAfterPromptSuccess(...args);
+      },
+      getTabRunRevision: () => revision,
+      sendRunStatusForTab: (tabId, status, options) => fixture.publish({ tabId, status, ...options }),
+    } });
+    const taskId = `pi-${outcome}`;
+    const subtaskId = "child";
+    const input = isSubtask ? createPromptInput({ taskRole: "subtask", loopTaskId: taskId, loopSubtaskId: subtaskId }) : createPromptInput();
+    const run = harness.host.runPromptInteractive(input, target, { cwd });
+    try {
+      assert.equal(await Promise.race([promptStarted.promise.then(() => "started"), run.then(() => "finished")]), "started");
+      if (outcome === "prompt-stopped") harness.activeRunsByTabId.get(target.tabId)?.stop();
+      finishPrompt.resolve();
+      if (outcome === "end" || outcome === "compact-stopped") {
+        await fixture.assertSettlement(outcome === "end" ? "end" : "stopped", run, () => {
+          assert.equal(harness.taskRecords.at(-1)?.status, "end");
+        });
+        assert.equal(scheduled, 1);
+      } else if (isSubtask) {
+        await run;
+        assert.equal(harness.taskRecords.at(-1)?.status, "end");
+        assert.equal(scheduled, 0);
+        assert.equal(loopSubtaskAutoCompactions.has("pi", target.sessionId), true);
+        if (outcome === "stale-subtask") revision = {};
+        const events: string[] = [];
+        let continued = false;
+        const sessionWait = loopSubtaskAutoCompactions.wait("pi", target.sessionId).then(() => { continued = true; });
+        if (outcome === "stale-subtask") fixture.closeTab();
+        await finalizeLoopSubtaskRun({ taskId, subtaskId, round: 1, runStatus: "end", assistantContent: "已完成", tabId: target.tabId }, {
+          markSubtaskRunFinished: () => { events.push("reported"); return "committed"; },
+          closeSubtaskTab: async () => { events.push("closed"); fixture.closeTab(); },
+          logSubtaskTabAutoClosed: () => undefined,
+        });
+        assert.equal(await Promise.race([fixture.nativeStarted.then(() => "compacting"), sessionWait.then(() => "settled")]),
+          outcome === "stale-subtask" ? "settled" : "compacting");
+        if (outcome !== "stale-subtask") {
+          await loopSubtaskAutoCompactions.wait("pi", "another-session");
+          assert.deepEqual(events, ["reported"]);
+          if (outcome === "stopped-subtask") {
+            fixture.holdNativeAbort();
+            fixture.stopTab();
+            assert.equal(fixture.nativeStops(), 1);
+            fixture.assertStopped();
+            fixture.finishNative();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            assert.deepEqual(events, ["reported"]);
+            assert.equal(continued, false);
+            assert.equal(loopSubtaskAutoCompactions.has("pi", target.sessionId), true);
+            fixture.finishAbort();
+          } else {
+            fixture.finishNative();
+          }
+        }
+        await sessionWait;
+        assert.deepEqual(events, ["reported", "closed"]);
+        assert.equal(fixture.piCompleted(), outcome === "subtask");
+        assert.equal(scheduled, 1);
+      } else {
+        if (outcome === "prompt-failed") await assert.rejects(run, (error) => error === promptFailure);
+        else await run;
+        assert.equal(harness.taskRecords.at(-1)?.status, outcome === "prompt-failed" ? "error" : "stopped");
+        assert.equal(promptStops, outcome === "prompt-stopped" ? 1 : 0);
+        assert.equal(scheduled, 0);
+        assert.equal(fixture.piCompleted(), false);
+      }
+    } finally {
+      finishPrompt.resolve();
+      fixture.finishNative();
+      fixture.finishAbort();
+      if (isSubtask) loopSubtaskAutoCompactions.notify(taskId, subtaskId, false);
+    }
+  });
+}
+
+for (const [label, durationMs] of [["exactly five minutes", 300_000], ["short tasks", 299_999], ["unknown duration", null]] as const) {
+  test(`Pi after-run compaction skips ${label}`, { timeout: 2000 }, async (context) => {
+    const { fixture } = createPiCompactionFixture(context);
+    const target = createTarget({ cli: "pi" });
+    try {
+      const run = fixture.maybeAutoCompactContextAfterPromptSuccess(target, target.sessionId, durationMs, {
+        piRun: { cwd: process.cwd(), isCurrent: () => true },
+      });
+      assert.equal(await Promise.race([run.then(() => "skipped"), fixture.nativeStarted.then(() => "compacting")]), "skipped");
+      assert.equal(fixture.piCompleted(), false);
+    } finally {
+      fixture.finishNative();
+    }
+  });
+}
 
 for (const outcome of ["end", "stopped", "skipped"] as const) test(`Interactive Vibe host compaction queue settlement (${outcome})`, { timeout: 2000 }, async (context) => {
   const fixture = createVibeCompactionQueueFixture("codex");

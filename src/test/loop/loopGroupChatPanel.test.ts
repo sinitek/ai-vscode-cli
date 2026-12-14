@@ -1786,15 +1786,17 @@ test("renders five progress bands beside stop and keeps subtitles limited to the
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 0).progressControlsHtml, /data-action="stopTask"/u);
 });
 
-test("hides stop whenever the group chat offers continuation", () => {
+test("shows the stop action beside continuation when main compaction can be cancelled", () => {
   const state = createState();
   state.task.canContinue = true;
-  state.task.canStop = true;
+  const continuationOnly = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.match(continuationOnly, /data-action="continueTask"/u);
+  assert.doesNotMatch(continuationOnly, /data-action="stopTask"/u);
 
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
-
-  assert.match(html, /data-action="continueTask"/u);
-  assert.doesNotMatch(html, /data-action="stopTask"/u);
+  state.task.canStopMainCompaction = true;
+  const bothActions = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.match(bothActions, /data-action="continueTask"/u);
+  assert.match(bothActions, /data-action="stopTask"/u);
 });
 
 test("shows Loop-style execution animation for Loop+ runtime work without reusing a classic active speaker", () => {

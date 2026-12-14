@@ -311,7 +311,7 @@ export type LoopPlusAttemptHandle = {
     tabId?: string; stage: string; stageElapsedMs: number; attemptElapsedMs: number;
     hostCpuMs: number;
   };
-  /** Called after the successful finish event has been committed, before optional compaction. */
+  /** Closes the completed Tab once its finish is committed and any Pi compaction has settled. */
   onCompleted?: () => Promise<void>;
   /** 准备和收尾仍算活动；已启动调用则以宿主执行所有权为准。 */
   isActive?: () => boolean;
@@ -5964,6 +5964,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       void handle.promise.then((result) => {
         releaseStartupGate();
         if (inFlight.settled) {
+          loopSubtaskAutoCompactions.notify(runtime.taskId, record.subtaskId, false, undefined, record.attemptId);
           deps.log?.("loop-plus-subtask-close-decision", {
             taskId: runtime.taskId, subtaskId: record.subtaskId, attemptId: record.attemptId,
             outcome: result.outcome, reason: "attempt-already-settled",
@@ -6137,8 +6138,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         stage: delivery.stage, currentAttemptId: currentAttempt?.attemptId, reason,
       });
       if (deferred) logDecision(delivery.wake ? "waiting-for-watchdog" : "retry-finish");
-      else if (superseded) logDecision("attempt-replaced");
-      else {
+      else if (superseded) {
+        loopSubtaskAutoCompactions.notify(runtime.taskId, input.subtaskId, false, undefined, input.attemptId);
+        logDecision("attempt-replaced");
+      } else {
         const cleanup = completed ? input.onCompleted : undefined;
         const flight = loopSubtaskAutoCompactions.notify(runtime.taskId, input.subtaskId, completed, cleanup, input.attemptId);
         if (finishResult !== true) logDecision(finishResult);
@@ -7434,6 +7437,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function releaseRuntime(runtime: ParentRuntime): void {
     if (runtime.released) return;
     runtime.released = true;
+    for (const delivery of runtime.finishes.values()) {
+      const { subtaskId, attemptId } = delivery.input;
+      loopSubtaskAutoCompactions.notify(runtime.taskId, subtaskId, false, undefined, attemptId);
+    }
+    runtime.finishes.clear();
     runtime.startupReleases.forEach(release => release());
     cancelCloneReview(runtime);
     abortOrchestratorClarification(loopClarificationScope(runtime.taskId));

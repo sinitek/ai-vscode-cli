@@ -54,7 +54,7 @@ export const CLI_EXECUTION_POLICY = {
   },
   pi: {
     interactive: true,
-    automaticContextCompaction: false,
+    automaticContextCompaction: true,
     modes: { interactive: true, "one-shot": false, parallel: false },
     compactionRequiresInteractiveHost: true,
   },

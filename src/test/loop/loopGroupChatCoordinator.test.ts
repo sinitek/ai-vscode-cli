@@ -233,13 +233,13 @@ test("new-task continuation ignores duplicate clicks while confirmation is open"
   assert.equal(runCount, 1);
 });
 
-function createCompactionContinuationHarness() {
+function createCompactionContinuationHarness(compactionOwner?: string) {
   const harness = createContinuationRecoveryHarness();
   const queue = createLoopMainQuestionQueue();
   harness.task.status = "error";
   let finish!: () => void;
   const gate = new Promise<void>((resolve) => { finish = resolve; });
-  void queue.runCompaction("main-tab", () => gate);
+  void queue.runCompaction("main-tab", () => gate, undefined, compactionOwner ?? harness.task.id);
   let queued!: () => void;
   const waiting = new Promise<void>((resolve) => { queued = resolve; });
   harness.deps.showInformationMessage = (message) => { if (message.includes("已排队")) queued(); };
@@ -248,7 +248,11 @@ function createCompactionContinuationHarness() {
     const flight = queue.getCompaction(tabId);
     return flight && { ready: flight.ready, isTargetCurrent: () => true };
   };
-  harness.deps.cancelMainCompaction = queue.cancelCompaction;
+  harness.deps.hasMainCompactionForTask = queue.hasCompactionForTask;
+  harness.deps.stopRunsForTask = (taskId, compactionOnly) => {
+    assert.equal(compactionOnly, true);
+    queue.cancelCompactionsForTask(taskId);
+  };
   const click = (requestId: string) => harness.coordinator.handleMessage(harness.task.id, { type: "loopGroupChatChat:continueTask", requestId });
   return { harness, queue, finish, waiting, click };
 }
@@ -325,6 +329,52 @@ test("stopping, finishing, or rebinding the task while compaction runs invalidat
     await first;
     assert.equal(harness.runs, 0, change);
   }
+});
+
+test("stopping a queued continuation releases the request while another task keeps compacting", async () => {
+  const owner = "another-task";
+  const { harness, queue, finish, waiting, click } = createCompactionContinuationHarness(owner);
+  const first = click("continue-original");
+  try {
+    await waiting;
+    await harness.coordinator.handleMessage(harness.task.id, { type: "loopGroupChatChat:stopTask" });
+    assert.equal(await Promise.race([first.then(() => "settled"), delay(100, "still waiting", { ref: false })]), "settled");
+    assert.equal(queue.hasCompactionForTask(owner), true);
+    assert.equal(harness.runs, 0);
+    assert.deepEqual(harness.warnings, []);
+  } finally {
+    finish();
+    await first;
+  }
+});
+
+test("group chat stops active and queued main compaction for the selected task only", async () => {
+  const { harness, queue, finish } = createCompactionContinuationHarness();
+  await Promise.resolve();
+  const active = queue.getActiveCompaction("main-tab")!;
+  assert.ok(active);
+  const cancelled = queue.runCompaction("main-tab", async () => assert.fail("cancelled work ran"), undefined, harness.task.id);
+  const queued = queue.getCompaction("main-tab")!;
+  let otherRan = false;
+  const other = queue.runCompaction("main-tab", async () => { otherRan = true; }, undefined, "another-task");
+  let persistedStop = false;
+  harness.deps.markTaskStoppedByUser = () => { persistedStop = true; return null; };
+  const messages: string[] = [];
+  harness.deps.showInformationMessage = (message) => { messages.push(message); };
+
+  try {
+    await harness.coordinator.handleMessage(harness.task.id, { type: "loopGroupChatChat:stopTask" });
+    assert.equal(active.controller.signal.aborted, true);
+    assert.equal(await queued.ready, false);
+    assert.equal(queue.hasCompactionForTask("another-task"), true);
+    assert.equal(otherRan, false);
+    assert.equal(persistedStop, false);
+    assert.deepEqual(messages, ["已停止主会话上下文压缩。"]);
+  } finally {
+    finish();
+    await Promise.all([active.done, cancelled, other]);
+  }
+  assert.equal(otherRan, true);
 });
 
 function createRestoredEditor() {

@@ -5,7 +5,7 @@ export type InteractiveSessionBinding = {
   sessionId: string | null | undefined;
 };
 
-const INTERACTIVE_RUNNER_CLIS: readonly CliName[] = ["codex", "claude"];
+export const INTERACTIVE_RUNNER_CLIS: readonly CliName[] = ["codex", "claude", "pi"];
 
 export function buildInteractiveSessionKey(
   cli: CliName,

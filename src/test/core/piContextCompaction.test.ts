@@ -19,6 +19,8 @@ function createHarness(contextUsage: { tokens: number | null; contextWindow: num
   const runnerCalls: Record<string, unknown>[] = [];
   let revision = {};
   let mappedId = mappedSessionPath;
+  let tabOpen = true;
+  let runnerReleased = false;
   let activeRunId: string | undefined = "compact-run";
   const runner = {
     status: { kind: "ready" as const },
@@ -30,12 +32,12 @@ function createHarness(contextUsage: { tokens: number | null; contextWindow: num
   const deps = {
     getActiveConfigIdForCli: () => "profile-a",
     getActiveRunId: () => activeRunId,
-    getContextCompactionTabState: () => ({ cli: "pi", sessionId: "session-1", runId: activeRunId, runRevision: revision }),
+    getContextCompactionTabState: () => tabOpen ? { cli: "pi", sessionId: "session-1", runId: activeRunId, runRevision: revision } : undefined,
     resolveInteractiveMappedId: () => mappedId,
     interactiveRunnerManager: {
       beginActiveRun: () => undefined,
       endActiveRun: () => undefined,
-      getPiRunner: () => runner,
+      getPiRunner: () => runnerReleased ? null : runner,
     },
     setActiveInteractiveStop: () => undefined,
     isActiveInteractiveStop: () => true,
@@ -44,7 +46,8 @@ function createHarness(contextUsage: { tokens: number | null; contextWindow: num
     upsertInteractiveMapping: () => undefined,
   } as unknown as ContextCompactionRunDeps;
   return { deps, messages, systems, runnerCalls, sessionPath, directory, setMappedId: (value: string) => { mappedId = value; },
-    replaceTab: () => { revision = {}; }, stopRun: () => { activeRunId = undefined; } };
+    replaceTab: () => { revision = {}; }, closeTab: () => { tabOpen = false; }, releaseRunner: () => { runnerReleased = true; },
+    stopRun: () => { activeRunId = undefined; } };
 }
 
 const run = {
@@ -75,6 +78,21 @@ test("Pi compact reuses the active native runner and leaves absent usage unknown
   fs.rmSync(foreign.directory, { recursive: true, force: true });
 });
 
+for (const label of ["foreign", "empty", "relative"] as const) {
+  test(`Pi compact refuses a ${label} session cwd`, async (t) => {
+    const { executePiContextCompaction } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+    const harness = createHarness(null);
+    t.after(() => fs.rmSync(harness.directory, { recursive: true, force: true }));
+    const cwd = label === "foreign" ? harness.directory : label === "relative" ? "." : "";
+    fs.writeFileSync(harness.sessionPath, JSON.stringify({ type: "session", cwd, id: "session-1" }) + "\n");
+    await assert.rejects(executePiContextCompaction(harness.deps, run, {
+      withCompactionTimeout: (operation) => operation,
+      setStopCurrentTurn: () => undefined,
+    }), /Pi compaction refused: cwd/);
+    assert.deepEqual(harness.runnerCalls, []);
+  });
+}
+
 test("Pi native session ID mapping resolves to the runner's current session file", async () => {
   const { executePiContextCompaction } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
   const harness = createHarness(null);
@@ -99,20 +117,47 @@ test("Pi compact publishes usage only when a fresh native stat is available", as
   fs.rmSync(harness.directory, { recursive: true, force: true });
 });
 
-test("Pi compact drops completion after the conversation tab is replaced", async () => {
+for (const change of ["tab replaced", "tab closed", "runner released", "mapping replaced", "run stopped"] as const) {
+  test(`Pi compact refuses a stale session after cwd lookup (${change})`, async (t) => {
+    const { executePiContextCompaction } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+    const harness = createHarness(null);
+    t.after(() => fs.rmSync(harness.directory, { recursive: true, force: true }));
+    let checks = 0;
+    const compacted = await executePiContextCompaction(harness.deps, run, {
+      withCompactionTimeout: async (operation) => {
+        const result = await operation;
+        if (++checks === 3) {
+          if (change === "tab replaced") harness.replaceTab();
+          if (change === "tab closed") harness.closeTab();
+          if (change === "runner released") harness.releaseRunner();
+          if (change === "mapping replaced") harness.setMappedId(path.join(harness.directory, "replacement.jsonl"));
+          if (change === "run stopped") harness.stopRun();
+        }
+        return result;
+      },
+      setStopCurrentTurn: () => assert.fail("stale session must not start compaction"),
+    });
+    assert.equal(compacted, false);
+    assert.deepEqual(harness.runnerCalls, []);
+    assert.deepEqual(harness.messages, []);
+    assert.deepEqual(harness.systems, []);
+  });
+}
+
+test("Pi compact drops completion after the conversation tab is replaced", async (t) => {
   const { executePiContextCompaction } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
   const harness = createHarness(null);
-  let timeoutCalls = 0;
+  t.after(() => fs.rmSync(harness.directory, { recursive: true, force: true }));
   const compacted = await executePiContextCompaction(harness.deps, run, {
     withCompactionTimeout: async (operation) => {
       const result = await operation;
-      timeoutCalls += 1;
-      if (timeoutCalls === 2) harness.replaceTab();
+      if (harness.runnerCalls.length > 0) harness.replaceTab();
       return result;
     },
     setStopCurrentTurn: () => undefined,
   });
   assert.equal(compacted, false);
-  assert.equal(harness.systems.length, 0);
-  fs.rmSync(harness.directory, { recursive: true, force: true });
+  assert.deepEqual(harness.runnerCalls, [{ type: "compact" }]);
+  assert.deepEqual(harness.messages, []);
+  assert.deepEqual(harness.systems, []);
 });

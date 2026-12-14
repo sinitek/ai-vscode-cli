@@ -4,6 +4,7 @@ import type { I18nKey } from "../i18n";
 import type { CodexStreamHandlers } from "../interactive/codexRunner";
 import type { CodexRunSelection } from "../interactive/codexThreadSelection";
 import type { InteractiveRunnerManager } from "../interactive/manager";
+import type { PiInteractiveRunner } from "../interactive/piRunner";
 import type { SubagentProgressUpdate } from "../subagentProgress";
 import type { TraceMessageKind } from "../traceDisplay";
 import type { ChatMessage } from "../webview/types";
@@ -62,6 +63,7 @@ export type InteractiveTurnAttemptPort = {
   readonly piSelection?: import("./piSessionOptions").PiPendingSelection;
   readonly piProfile: import("../config/piConfig").ResolvedPiProfile | null;
   readonly piEnvOverrides: Record<string, string> | null;
+  capturePiCompactionRunner?(runner: PiInteractiveRunner): void;
   readonly autoCompactionEnabled: boolean;
   readonly cwd: string | undefined;
   readonly workspaceCwd?: string;

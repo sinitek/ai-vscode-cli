@@ -930,6 +930,7 @@ export function createLoopPlusExtensionStopHarness(options: {
     isLoopPlusWakeEnabled,
     shouldCloseLoopPlusParentGateBeforeAbort,
     loopMainQuestionQueue: createLoopMainQuestionQueue(),
+    piAutoCompactionRuns: new Map(),
     normalizeLoopTaskId,
     resolveLoopRunConversationTabContext,
     resolveLoopConversationTabContextFromMessages,

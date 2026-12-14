@@ -154,6 +154,7 @@ export type LoopGroupChatPanelState = {
     canSupplement: boolean;
     canContinue: boolean;
     canStop: boolean;
+    canStopMainCompaction?: boolean;
   };
   completionReportMarkdown?: string;
   rounds: LoopGroupChatPanelRound[];

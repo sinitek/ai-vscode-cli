@@ -11,6 +11,7 @@ import {
 import { createLoopPlusScheduler } from "../loopPlusScheduler";
 import { performance } from "perf_hooks";
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
+import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
 import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { describeLoopSubtaskError } from "../loopSubtaskFailure";
@@ -721,6 +722,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       }
     }
     let cleanupFailed = false;
+    let deferredRootCleanup: Promise<void> | undefined;
     let resolveCleaned!: () => void;
     let rejectCleaned!: (error: unknown) => void;
     const cleaned = new Promise<void>((resolve, reject) => { resolveCleaned = resolve; rejectCleaned = reject; });
@@ -804,8 +806,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         if (cleanupFailed) {
           rejectCleaned(cleanupFailure);
         } else {
-          try { lease?.release(); resolveCleaned(); }
-          catch (error) {
+          try {
+            lease?.release();
+            if (deferredRootCleanup) void deferredRootCleanup.then(resolveCleaned, rejectCleaned);
+            else resolveCleaned();
+          } catch (error) {
             rejectCleaned(error);
             result = { outcome: "failed", detail: [result.detail, `执行准入租约释放失败：${errorDetail(error)}`].filter(Boolean).join("\n") };
           }
@@ -916,7 +921,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         if (tab && tab.tabId === subtaskTarget?.tabId && !tab.cleanupPending) attemptTabs.delete(attemptKey);
       }
     };
-    void promise.then(removeHandle, removeHandle);
+    void Promise.allSettled([promise, cleaned]).then(removeHandle);
     return handle;
 
     function createTarget(): LoopPlusPromptTarget {
@@ -1040,11 +1045,26 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             workspaceCwd: root?.workspaceCwd,
             isolateProjectInstructions: root?.isolateProjectInstructions ?? Boolean(root),
             dispose: async () => {
-              try {
+              const dispose = async () => {
                 const disposed = await root?.dispose();
                 if (disposed?.ok === false) throw new Error(disposed.reason);
                 return disposed;
-              } catch (error) { failCleanup(error); throw error; }
+              };
+              const flight = root && request.targetCli === "pi" && loopSubtaskAutoCompactions.getPendingFlight(
+                request.taskId, request.subtaskId, request.attemptId,
+              );
+              if (flight) {
+                // The parent will accept or discard this finish after the invocation returns.
+                deferredRootCleanup = flight.finally(dispose).then(() => undefined, (error) => {
+                  failCleanup(error);
+                  observeLateFailure("loop-plus-execution-root-cleanup-failed", error);
+                  throw error;
+                });
+                void deferredRootCleanup.catch(() => undefined);
+                return;
+              }
+              try { return await dispose(); }
+              catch (error) { failCleanup(error); throw error; }
             },
           };
         },

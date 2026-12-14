@@ -43,15 +43,29 @@ export class LoopSubtaskAutoCompactions {
       start = (completed, onCompleted) => resolve({ completed, onCompleted });
     });
     const flight = notified.then(async ({ completed, onCompleted }) => {
-      if (completed && onCompleted) {
+      const close = async () => {
+        if (!onCompleted) return;
         try {
           await onCompleted();
         } catch (error) {
           this.onError(error, origin);
         }
+      };
+      if (!completed) {
+        await previous;
+        return;
       }
-      await previous;
-      if (completed) {
+      // Pi validates the live Tab throughout native compaction.
+      if (origin.cli === "pi") {
+        await previous;
+        try {
+          await run();
+        } finally {
+          await close();
+        }
+      } else {
+        await close();
+        await previous;
         await run();
       }
     }).catch((error) => this.onError(error, origin)).finally(() => {
@@ -74,6 +88,11 @@ export class LoopSubtaskAutoCompactions {
     this.pending.delete(taskKey);
     pending.start(completed, onCompleted);
     return pending.flight;
+  }
+
+  getPendingFlight(taskId: string, subtaskId: string, attemptId: string): Promise<void> | undefined {
+    const pending = this.pending.get(JSON.stringify([taskId, subtaskId]));
+    return pending?.attemptId === attemptId ? pending.flight : undefined;
   }
 
   async wait(cli: CliName, sessionId: string | null): Promise<void> {
@@ -110,8 +129,10 @@ export async function scheduleAutoCompactAfterPrompt(
     return false;
   }
   let started = false;
+  const overlapLoopDispatch = shouldOverlapLoopMainContextCompaction(input);
   await run({
-    overlapLoopDispatch: shouldOverlapLoopMainContextCompaction(input),
+    overlapLoopDispatch,
+    ...(overlapLoopDispatch ? { loopTaskId: input.loopTaskId } : {}),
     ...(input.loopPlusReviewCreation ? { afterReviewCreation: input.loopPlusReviewCreation } : {}),
     ...(!input.loopTaskId ? { onStarted: () => { started = true; } } : {}),
   });

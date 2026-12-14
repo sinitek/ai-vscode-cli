@@ -2,8 +2,10 @@ export type LoopMainAutoCompactRequest = {
   /** The enclosing Vibe run leaves terminal status publication to compaction. */
   onStarted?: () => void;
   overlapLoopDispatch?: boolean;
+  loopTaskId?: string;
   afterReviewCreation?: Promise<void>;
   isolatedRun?: boolean;
+  piRun?: { cwd: string; isCurrent: () => boolean };
 };
 
 export type LoopMainAutoCompactRunRequest = {
@@ -30,22 +32,23 @@ export async function settleAutoCompactAfterPrompt(options: {
   overlapLoopDispatch: boolean;
   canOverlap: () => boolean;
   onStarted?: () => void;
-  run: (request: LoopMainAutoCompactRunRequest) => Promise<void>;
+  run: (request: LoopMainAutoCompactRunRequest, signal?: AbortSignal) => Promise<void>;
   reserve: () => LoopMainAutoCompactReservation;
-  enqueue: (run: () => Promise<void>) => void;
+  enqueue: (run: (signal?: AbortSignal) => Promise<void>) => void;
 }): Promise<void> {
   if (!options.overlapLoopDispatch) {
     await options.run({ allowActiveRun: false, onStarted: options.onStarted });
     return;
   }
-  options.enqueue(async () => {
+  options.enqueue(async (signal) => {
+    if (signal?.aborted) return;
     if (!options.canOverlap()) {
-      await options.run({ allowActiveRun: false, onStarted: options.onStarted });
+      await options.run({ allowActiveRun: false, onStarted: options.onStarted }, signal);
       return;
     }
     const reservation = options.reserve();
     try {
-      await options.run({ allowActiveRun: true, onStopReady: reservation.adoptStop, onStarted: options.onStarted });
+      await options.run({ allowActiveRun: true, onStopReady: reservation.adoptStop, onStarted: options.onStarted }, signal);
     } finally {
       reservation.release();
     }

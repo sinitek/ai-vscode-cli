@@ -136,7 +136,7 @@ test("missing subtask identity or session keeps the existing synchronous path", 
   const options: unknown[] = [];
   await scheduleAutoCompactAfterPrompt(input({ taskRole: "main" }), target(), async (request) => { options.push(request); });
   await scheduleAutoCompactAfterPrompt(input({ taskRole: undefined }), target(), async (request) => { options.push(request); });
-  assert.deepEqual(options, [{ overlapLoopDispatch: true }, { overlapLoopDispatch: false }]);
+  assert.deepEqual(options, [{ overlapLoopDispatch: true, loopTaskId: "task" }, { overlapLoopDispatch: false }]);
 });
 
 test("classic Loop reports completion and closes the old tab before background compaction", { timeout: 2000 }, async () => {

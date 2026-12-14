@@ -103,6 +103,7 @@ import { type CodexRunSelection } from "./interactive/codexThreadSelection";
 import {
   collectInteractiveSessionKeys,
   collectReferencedInteractiveSessionKeys,
+  INTERACTIVE_RUNNER_CLIS,
   shouldDisposeInteractiveSession,
   type InteractiveSessionBinding,
 } from "./interactive/runnerRetention";
@@ -157,6 +158,7 @@ import {
   settleAutoCompactAfterPrompt,
   type LoopMainAutoCompactRequest,
   type LoopMainAutoCompactReservation,
+  type LoopMainAutoCompactRunRequest,
 } from "./loopMainAutoCompact";
 import { loopSubtaskAutoCompactions } from "./loopSubtaskAutoCompact";
 import { createIsolatedContextCompactionDeps } from "./extensionHost/isolatedContextCompaction";
@@ -349,6 +351,7 @@ const parallelRunsByTabId = new Map<string, ParallelTabRun>();
 const interactiveRunsByTabId = new Map<string, InteractiveTabRun>();
 const loopSubtaskTabStartupTracker = createLoopSubtaskTabStartupTracker();
 const conversationTabRunRevisions = new WeakMap<ConversationTabRecord, object>();
+const piAutoCompactionRuns = new Map<string, { stop: () => void; isolated: boolean; closingTab: boolean }>();
 const promptAutoRepairController = createPromptAutoRepairController();
 let isExtensionDeactivating = false;
 const loopOrchestrationOwnership = createLoopOrchestrationOwnershipTracker();
@@ -850,6 +853,7 @@ export async function deactivate(): Promise<void> {
 function stopAllRuns(): void {
   isExtensionDeactivating = true;
   promptAutoRepairController.cancelAll();
+  for (const { stop } of piAutoCompactionRuns.values()) stop();
   for (const [tabId, run] of Array.from(interactiveRunsByTabId.entries())) {
     try {
       run.stop();
@@ -2031,6 +2035,10 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
   activeRunsByTabId: interactiveRunsByTabId,
   takeOverSessionForTab,
   getWorkspaceKey: () => activeWorkspaceKey,
+  getTabRunRevision: (tabId) => {
+    const tab = getConversationTabById(tabId);
+    return tab ? conversationTabRunRevisions.get(tab) ?? tab : undefined;
+  },
   adoptSessionId,
   bindOrdinaryLoopMainSession: (taskId, cli, previousSessionId, sessionId) => {
     const task = readLoopTaskRecord(taskId);
@@ -2280,6 +2288,7 @@ function startConfigHeartbeat(context: vscode.ExtensionContext): void {
 
 function ensureWorkspaceSessionStore(): void {
   const workspaceKey = buildWorkspaceKey(resolveWorkspaceCwd());
+  pendingWorkspaceKey = null;
   if (workspaceKey === activeWorkspaceKey) {
     return;
   }
@@ -3401,7 +3410,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     return { ready: flight.ready, isTargetCurrent: () => !isExtensionDeactivating && activeWorkspaceKey === workspace
       && getConversationTabById(tabId) === tab && tab.cli === cli && getConversationTabSessionIdForCli(tab, cli) === sessionId };
   },
-  cancelMainCompaction: loopMainQuestionQueue.cancelCompaction,
+  hasMainCompactionForTask: loopMainQuestionQueue.hasCompactionForTask,
   getActiveConfigIdForCli,
   getSelectedCliModel,
   getSelectedLoopCliModel,
@@ -3461,7 +3470,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   },
   resumeLoopSubtasks: (taskId, resumeMain) => loopModelSwitchResumeCoordinator.resume(taskId, resumeMain),
   runLoopPrompt,
-  stopRunsForTask: (id) => stopLoopRunsForTask(id, "group-chat"),
+  stopRunsForTask: (id, compactionOnly) => stopLoopRunsForTask(id, "group-chat", compactionOnly),
   markTaskStoppedByUser: markLoopTaskStoppedByUser,
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
   submitLoopPlusSupplement: (taskId, text) => getLoopPlusOrchestrationHost().submitSupplementalRequirement(taskId, text),
@@ -3716,14 +3725,13 @@ function listLoopGroupChatTasks(): LoopTaskRecord[] {
   return loopGroupChatChatPanelCoordinator.listGroupChatTasks();
 }
 
-function stopLoopRunsForTask(taskId: string, source?: LoopTaskUserStopSource): void {
-  if (loopPlusRuntimeAdapter?.host().hasController(taskId) || readLoopTaskRecord(taskId)?.schedulingMode === "event_driven") {
+function stopLoopRunsForTask(taskId: string, source?: LoopTaskUserStopSource, compactionOnly = false): void {
+  if (!compactionOnly && (loopPlusRuntimeAdapter?.host().hasController(taskId)
+    || readLoopTaskRecord(taskId)?.schedulingMode === "event_driven")) {
     stopLoopPlusParent(taskId, source);
   }
-  const runningTaskIds = collectRunningLoopTaskIds();
-  if (!runningTaskIds.has(taskId)) {
-    return;
-  }
+  if (source) loopMainQuestionQueue.cancelCompactionsForTask(taskId);
+  if (compactionOnly || !collectRunningLoopTaskIds().has(taskId)) return;
 
   const parallelTabIds = Array.from(parallelRunsByTabId.entries())
     .filter(([, run]) => resolveLoopConversationTabContextFromParallelRun(run).loopTaskId === taskId)
@@ -3838,7 +3846,7 @@ function getPrimaryRunTabId(): string | null {
 
 function hasAnyTaskRunning(): boolean {
   return isPrimaryRunActive() || parallelRunsByTabId.size > 0 || interactiveRunsByTabId.size > 0
-    || conversationTabStore.tabs.some(tab => tab.loopReview?.running)
+    || piAutoCompactionRuns.size > 0 || conversationTabStore.tabs.some(tab => tab.loopReview?.running)
     || promptAutoRepairController.hasRepairingRuns();
 }
 
@@ -3846,6 +3854,8 @@ function tabRunActivity(tabId: string | null) {
   if (!tabId) return null;
   if (parallelRunsByTabId.has(tabId)) return "parallel";
   if (interactiveRunsByTabId.has(tabId)) return "interactive";
+  const piCompaction = piAutoCompactionRuns.get(tabId);
+  if (piCompaction && !piCompaction.closingTab) return "contextCompaction";
   if (promptAutoRepairController.isRepairing(tabId)) return "repair";
   return getPrimaryRunTabId() === tabId ? "primary" : null;
 }
@@ -3856,6 +3866,7 @@ function isTabRunActive(tabId: string | null): boolean {
 }
 
 function isLoopSubtaskTabRunActive(tabId: string): boolean {
+  // Post-run compaction keeps the Tab busy without owning a subtask invocation.
   if (promptAutoRepairController.isRepairing(tabId)) return true;
   const interactive = interactiveRunsByTabId.get(tabId);
   if (interactive) return !interactive.stopped && !interactive.terminal;
@@ -4250,7 +4261,7 @@ function getActiveConversationTabBinding(cli?: CliName): InteractiveSessionBindi
 }
 
 function getInteractiveSessionBindingsForTab(tab: ConversationTabRecord): InteractiveSessionBinding[] {
-  return (["codex", "claude"] as const).map((cli) => ({
+  return INTERACTIVE_RUNNER_CLIS.map((cli) => ({
     cli,
     sessionId: getConversationTabSessionIdForCli(tab, cli),
   }));
@@ -4484,7 +4495,11 @@ function stopRunForTab(tabId: string | null, source: LoopTaskUserStopSource | nu
     review.stop();
     return;
   }
-  if (source) loopMainQuestionQueue.cancelCompaction(tabId);
+  const piCompaction = piAutoCompactionRuns.get(tabId);
+  if (piCompaction?.isolated && !piCompaction.closingTab) {
+    piCompaction.stop();
+    return;
+  }
   const parentStop = resolveLoopPlusParentStopContext(tabId);
   const closeParentGate = parentStop && shouldCloseLoopPlusParentGateBeforeAbort({
     schedulingMode: parentStop.schedulingMode,
@@ -4494,6 +4509,8 @@ function stopRunForTab(tabId: string | null, source: LoopTaskUserStopSource | nu
   const loopTaskId = parentStop?.taskRole === "main" && (closeParentGate || parentStop.running) ? parentStop.taskId : null;
   try {
     if (closeParentGate) stopLoopPlusParent(parentStop.taskId, source ?? undefined);
+    if (source && !closeParentGate) loopMainQuestionQueue.cancelCompaction(tabId);
+    if (closeParentGate && source) loopMainQuestionQueue.cancelCompactionsForTask(parentStop.taskId);
     const wasRepairing = promptAutoRepairController.isRepairing(tabId);
     promptAutoRepairController.cancel(tabId);
     if (wasRepairing) sendRunStatusForTab(tabId, "stopped");
@@ -7077,18 +7094,51 @@ function reserveLoopMainAutoCompactRun(
 async function runAutoCompactContextAfterPromptSuccess(
   target: PromptRunTarget,
   sessionId: string,
-  request: { allowActiveRun: boolean; onStopReady?: (stop: () => void) => void; onStarted?: () => void; isolatedRun?: boolean },
+  request: LoopMainAutoCompactRunRequest & Pick<LoopMainAutoCompactRequest, "isolatedRun" | "piRun">,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const compacted = await runContextCompaction({
-    silent: true,
-    cli: target.cli,
-    tabId: target.tabId,
-    sessionId,
-    timeoutMs: AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS,
-    allowActiveRun: request.allowActiveRun,
-    onStopReady: request.onStopReady,
-    onStarted: request.onStarted,
-  }, request.isolatedRun);
+  const { tabId, cli } = target;
+  if (signal?.aborted || (cli === "pi" && (isExtensionDeactivating || !request.piRun?.isCurrent()))) return;
+  const isolatedPi = cli === "pi" && request.isolatedRun === true;
+  if (cli === "pi" && piAutoCompactionRuns.has(tabId)) return;
+  let compacted: boolean;
+  let stopCompaction: (() => void) | undefined;
+  const abortCompaction = () => stopCompaction?.();
+  try {
+    compacted = await runContextCompaction({
+      silent: true,
+      cli,
+      tabId,
+      sessionId,
+      piExecutionCwd: request.piRun?.cwd,
+      timeoutMs: AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS,
+      allowActiveRun: request.allowActiveRun,
+      onStopReady: (stop) => {
+        stopCompaction = stop;
+        if (cli === "pi") piAutoCompactionRuns.set(tabId, { stop, isolated: isolatedPi, closingTab: false });
+        if (!isolatedPi) request.onStopReady?.(stop);
+        if (signal?.aborted) stop();
+        else signal?.addEventListener("abort", abortCompaction, { once: true });
+      },
+      onStarted: request.onStarted,
+    }, request.isolatedRun);
+  } finally {
+    signal?.removeEventListener("abort", abortCompaction);
+    const piCompaction = piAutoCompactionRuns.get(tabId);
+    if (piCompaction && piCompaction.stop === stopCompaction) {
+      const release = () => {
+        piAutoCompactionRuns.delete(tabId);
+        applyPendingWorkspaceSessionStore();
+      };
+      if (isolatedPi) {
+        // Permit closing the old Tab, but hold workspace switches until the close settles.
+        piCompaction.closingTab = true;
+        void loopSubtaskAutoCompactions.wait(cli, sessionId).then(release);
+      } else {
+        release();
+      }
+    }
+  }
   void logInfo("auto-context-compact-after-run-finished", {
     cli: target.cli,
     tabId: target.tabId,
@@ -7133,16 +7183,22 @@ async function maybeAutoCompactContextAfterPromptSuccess(
     overlapLoopDispatch,
     canOverlap: () => !isPrimaryRunActive(),
     onStarted: options.onStarted,
-    run: (request) => runAutoCompactContextAfterPromptSuccess(target, sessionId, request),
+    run: (request, signal) => runAutoCompactContextAfterPromptSuccess(target, sessionId, { ...request, piRun: options.piRun }, signal),
     reserve: () => reserveLoopMainAutoCompactRun(target, sessionId),
     enqueue: (run) => {
       const workspace = activeWorkspaceKey;
       const tab = getConversationTabById(target.tabId);
-      void loopMainQuestionQueue.runCompaction(target.tabId, async () => {
+      const taskId = options.loopTaskId;
+      void loopMainQuestionQueue.runCompaction(target.tabId, async (signal) => {
         if (isExtensionDeactivating || activeWorkspaceKey !== workspace || !tab || getConversationTabById(target.tabId) !== tab
           || tab.cli !== target.cli || getConversationTabSessionIdForCli(tab, target.cli) !== sessionId) return;
-        await run();
-      }, options.afterReviewCreation).catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
+        await run(signal);
+      }, options.afterReviewCreation, taskId).catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
+      if (taskId) {
+        refreshOpenLoopGroupChatPanelForTask(taskId);
+        const flight = loopMainQuestionQueue.getCompaction(target.tabId);
+        void flight?.done.then(() => refreshOpenLoopGroupChatPanelForTask(taskId));
+      }
     },
   });
 }
@@ -7224,7 +7280,11 @@ function clearActiveRun(): void {
   restoreProcessTitle();
   primaryPromptRunController.clear();
   resetTraceLineFilterState(activeTraceLineFilterState);
-  if (pendingWorkspaceKey && !hasAnyTaskRunning()) {
+  applyPendingWorkspaceSessionStore();
+}
+
+function applyPendingWorkspaceSessionStore(): void {
+  if (!isExtensionDeactivating && pendingWorkspaceKey && !hasAnyTaskRunning()) {
     const nextKey = pendingWorkspaceKey;
     pendingWorkspaceKey = null;
     applyWorkspaceSessionStore(nextKey);

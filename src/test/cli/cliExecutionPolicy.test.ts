@@ -12,7 +12,7 @@ import {
 test("execution policy exhaustively preserves all registered CLI capabilities", () => {
   assert.deepEqual(Object.keys(CLI_EXECUTION_POLICY).sort(), [...CLI_LIST].sort());
   const interactive = ["codex", "claude", "grok", "dsh", "kimi-code", "zcode", "pi"];
-  const automaticCompaction = ["codex", "claude", "opencode", "grok", "kimi-code", "zcode"];
+  const automaticCompaction = ["codex", "claude", "opencode", "grok", "kimi-code", "zcode", "pi"];
   for (const cli of CLI_LIST) {
     assert.equal(isInteractiveCli(cli), interactive.includes(cli), cli);
     assert.equal(isAutomaticContextCompactionCandidate(cli), automaticCompaction.includes(cli), cli);

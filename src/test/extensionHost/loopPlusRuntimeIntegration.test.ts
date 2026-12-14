@@ -36,7 +36,7 @@ import { LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION } from "../../loopPlusAccep
 import { buildSystemLoopPlusAcceptancePlanSnapshot } from "../../loopPlusAcceptancePlan";
 import type { LoopPlusSchedulerSnapshot } from "../../loopPlusScheduler";
 import type { PromptRunInput } from "../../promptRunTypes";
-import { mergeLoopTaskRecordPatch, normalizeLoopTaskRecord, type LoopTaskRecord } from "../../loopTaskStore";
+import { mergeLoopTaskRecordPatch, normalizeLoopTaskRecord, OrdinaryUpdateIdentityLockBusy, type LoopTaskRecord } from "../../loopTaskStore";
 import { isLoopTaskPromptResumeCandidate } from "../../loopTaskMessagePolicy";
 import { LOOP_MAIN_AI_FAILURE_LIMIT } from "../../loopMainFailure";
 import { RUNTIME_CONFIG_LOCK_TIMEOUT, RUNTIME_CONFIG_LOCK_TIMEOUT_MESSAGE } from "../../loopMainFailure";
@@ -1904,6 +1904,96 @@ for (const compactFails of [false, true]) {
     } finally {
       release();
       await loopSubtaskAutoCompactions.wait("codex", sessionId);
+      fixture.dispose();
+    }
+  });
+}
+
+for (const outcome of ["completed", "compact-failed", "report-failed", "runtime-released", "no-compaction", "cleanup-failed"] as const) {
+  test(`Loop+ Pi execution root follows finish and compaction settlement (${outcome})`, { timeout: 4000 }, async () => {
+    const records = createMemoryTaskPersistence();
+    let executionCwd = "";
+    let finishCommitSeen = false;
+    let compactStarted = false;
+    let rootAtClose: boolean | undefined;
+    let taskId = "";
+    let finishCompaction!: () => void;
+    const compactionGate = new Promise<void>((resolve) => { finishCompaction = resolve; });
+    const sessionId = `pi-root-${outcome}`;
+    const fixture = createLoopPlusRuntimeFixture({
+      cli: "pi",
+      taskPersistence: records,
+      executionRootFactory: () => {
+        executionCwd = fs.mkdtempSync(path.join(fixture.rootDir, "pi-root-"));
+        return {
+          cwd: executionCwd,
+          dispose: () => {
+            if (outcome === "cleanup-failed") return { ok: false, reason: "受控清理失败" };
+            fs.rmdirSync(executionCwd);
+            return { ok: true, retainedDirectory: false };
+          },
+        };
+      },
+      commitOrdinaryRun: (expected, patch) => {
+        if (patch.loopPlusAttemptCompletionReceipts?.length) {
+          if (outcome !== "no-compaction") assert.equal(fs.existsSync(executionCwd), true);
+          finishCommitSeen = true;
+          if (outcome === "runtime-released") throw new OrdinaryUpdateIdentityLockBusy("test-finish");
+        }
+        return records.commitOrdinaryRun(expected, patch);
+      },
+      beforeCloseSubtaskTab: async () => { rootAtClose = fs.existsSync(executionCwd); },
+    });
+    let running: Promise<boolean> | undefined;
+    try {
+      if (outcome === "report-failed") fixture.setReportFailure("受控报告落盘失败");
+      fixture.queueMain((input, tabId) => {
+        taskId = input.loopTaskId!;
+        fixture.publish(input, tabId, { status: "end", content: decision({ status: "dispatch", subtasks: [subtask("A", "src/a.ts")] }) });
+      });
+      fixture.queueMain((input, tabId) => fixture.publish(input, tabId, {
+        status: "end", content: completedDecision(currentEventId(input.displayPrompt)),
+      }));
+      fixture.setAttemptAction((input, tabId) => {
+        const target = fixture.createdSubtaskTargets.find((item) => item.tabId === tabId)!;
+        assert.equal(target.cli, "pi");
+        target.sessionId = sessionId;
+        if (outcome !== "no-compaction") {
+          assert.equal(loopSubtaskAutoCompactions.defer(input, { ...target, sessionId }, async () => {
+            compactStarted = true;
+            await compactionGate;
+            if (outcome === "compact-failed") throw new Error("受控压缩失败");
+          }), true);
+        }
+        fixture.publish(input, tabId, { status: "end", content: "本轮子任务已完成" });
+      });
+      running = fixture.adapter.runEventDriven({ ...prompt(), loopSubtaskCli: "pi" }, { schedulingMode: "event_driven" }, fixture.target);
+      await waitForLoopPlus(() => finishCommitSeen, "Pi completion receipt reached commit");
+      if (outcome === "runtime-released") fixture.adapter.host().dispose();
+      const succeeds = outcome !== "runtime-released" && outcome !== "report-failed";
+      if (succeeds && outcome !== "no-compaction") {
+        await waitForLoopPlus(() => compactStarted, "Pi compaction began after finish commit");
+        assert.match(reportText(fixture.rootDir), /Attempt result/);
+        assert.equal(fixture.readTask(taskId)?.subTasks.find((item) => item.id === "A")?.status, "completed");
+        assert.equal(fs.existsSync(executionCwd), true);
+        assert.deepEqual(fixture.closedSubtaskTabs, []);
+        assert.deepEqual(fixture.rootsDisposed, []);
+      }
+      finishCompaction();
+      await waitForLoopPlus(() => fixture.rootsDisposed.length > 0, "Pi execution root disposed");
+      assert.deepEqual(fixture.rootsDisposed, [1]);
+      assert.equal(fs.existsSync(executionCwd), outcome === "cleanup-failed");
+      assert.equal(loopSubtaskAutoCompactions.has("pi", sessionId), false);
+      assert.equal(compactStarted, succeeds && outcome !== "no-compaction");
+      assert.deepEqual(fixture.closedSubtaskTabs, succeeds ? [fixture.createdSubtaskTargets[0].tabId] : []);
+      assert.equal(rootAtClose, succeeds ? outcome !== "no-compaction" : undefined);
+      if (succeeds) assert.equal(fixture.readTask(taskId)?.status, "completed");
+      if (outcome === "report-failed") assert.equal(fixture.readTask(taskId)?.status, "error");
+      if (outcome === "cleanup-failed") assert.ok(fixture.logs.some(({ event }) => event === "loop-plus-execution-root-cleanup-failed"));
+    } finally {
+      finishCompaction();
+      fixture.adapter.host().dispose();
+      await running?.catch(() => undefined);
       fixture.dispose();
     }
   });

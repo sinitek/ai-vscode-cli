@@ -656,7 +656,7 @@ type StrategySelectionOptions = {
 
 test("automatic compaction candidates preserve OpenCode eligibility and DSH rejection", () => {
   const { isAutoContextCompactionCli } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
-  for (const cli of ["codex", "claude", "opencode", "grok", "kimi-code", "zcode"]) assert.equal(isAutoContextCompactionCli(cli), true);
+  for (const cli of ["codex", "claude", "opencode", "grok", "kimi-code", "zcode", "pi"]) assert.equal(isAutoContextCompactionCli(cli), true);
   for (const cli of ["", "gemini", "dsh", "unknown"]) assert.equal(isAutoContextCompactionCli(cli), false);
 });
 
@@ -1591,10 +1591,12 @@ test("Pi native manual compaction reaches its strategy from the normal entry poi
   deps.getCurrentCli = () => "pi";
   deps.getActiveConfigIdForCli = () => "profile-pi";
   deps.getCliCommand = () => "pi";
+  const runRevision = {};
+  deps.getContextCompactionTabState = () => ({ cli: "pi", sessionId: "session-pi", runId: deps.getActiveRunId(), runRevision });
   deps.resolveInteractiveMappedId = () => sessionPath;
   deps.interactiveRunnerManager.getPiRunner = () => runner as never;
 
-  assert.equal(isAutoContextCompactionCli("pi"), false);
+  assert.equal(isAutoContextCompactionCli("pi"), true);
   assert.equal(await runContextCompactionWithDeps(deps, { cli: "pi", sessionId: "session-pi" }), true);
   assert.equal(calls.piCompactionCalls, 1);
   assert.deepEqual(calls.panelMessages.map((message) => (message as { tokensInContextWindow: number | null }).tokensInContextWindow), [null]);

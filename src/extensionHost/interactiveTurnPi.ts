@@ -225,6 +225,7 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }, { uiSessionId: activeSessionId, nativeSessionId: state.sessionId, sessionFile: mappedSessionPath }, isCurrent);
       }
       if (sawAssistantText && (!port.loopPlusReviewBinding || nativeFinal) && isCurrent()) port.observedPiFinalAnswer = true;
+      if (isCurrent()) port.capturePiCompactionRunner?.(runner);
       port.setStopCurrentTurn(() => undefined);
       return port.settleInteractiveAttempt("pi");
     },

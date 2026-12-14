@@ -236,7 +236,7 @@ test("the Webview compact command drives manual Pi compaction and rejects unsupp
     ...beforeFreshStats,
     ["status", "end", undefined],
   ]);
-  assert.equal(isAutoContextCompactionCli("pi"), false);
+  assert.equal(isAutoContextCompactionCli("pi"), true);
 
   for (const [cli, interactiveHostAvailable] of [["pi", false], ["dsh", true]] as const) {
     const blocked = createHarness(cli, interactiveHostAvailable);

@@ -90,6 +90,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   getConversationTabById: (tabId: string) => { sessionId?: string | null; cli?: CliName; sessionIdByCli?: Partial<Record<CliName, string>> } | null | undefined;
   getWorkspaceKey?: () => string;
+  getTabRunRevision?: (tabId: string) => object | undefined;
   takeOverSessionForTab?: (target: PromptRunTarget, isAborted?: () => boolean) => Promise<boolean>;
   getEffectiveThinkingMode: (cli: CliName, model?: string | null) => ThinkingMode;
   getGlobalHumanInteractionEnabled: () => boolean;
@@ -1063,6 +1064,26 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       return true;
     };
 
+    let completedPiRunner: ReturnType<InteractiveRunnerManager["getPiRunner"]> = null;
+    const capturePiCompactionRun = (): NonNullable<LoopMainAutoCompactRequest["piRun"]> => {
+      const sessionId = uiSessionId;
+      const revision = deps.getTabRunRevision?.(tabId);
+      const runner = completedPiRunner;
+      const mapped = sessionId ? resolveInteractiveMappedId("pi", sessionId) : null;
+      return {
+        cwd: cwd ?? process.cwd(),
+        isCurrent: () => {
+          const tab = getConversationTabById(tabId);
+          return Boolean(sessionId && mapped && revision && runner?.status.kind === "ready"
+            && tab === preparingTab && tab?.cli === "pi" && tab.sessionId === sessionId
+            && deps.getWorkspaceKey?.() === preparingWorkspace && isExecutionConfigCurrent()
+            && deps.getTabRunRevision?.(tabId) === revision && !interactiveRunsByTabId.has(tabId)
+            && interactiveRunnerManager.hasPiRunner(sessionId, runner)
+            && resolveInteractiveMappedId("pi", sessionId) === mapped);
+        },
+      };
+    };
+
     const cleanupAfterRun = async (status: TaskRunStatus, userMessage?: string, failureDetail = userMessage): Promise<void> => {
       if (!isCurrentRunActive()) {
         return;
@@ -1107,8 +1128,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       let compactionStarted = false;
       if (status === "end" && shouldAutoCompactAfterRun) {
         const compactTarget = { ...target, sessionId: uiSessionId };
+        const piRun = cli === "pi" ? capturePiCompactionRun() : undefined;
         compactionStarted = await scheduleAutoCompactAfterPrompt({ ...input, model: selectedModel ?? undefined, thinkingModeOverride: thinkingMode }, compactTarget, (options) =>
-          maybeAutoCompactContextAfterPromptSuccess(compactTarget, compactTarget.sessionId, taskRecord?.durationMs ?? null, options));
+          maybeAutoCompactContextAfterPromptSuccess(compactTarget, compactTarget.sessionId, taskRecord?.durationMs ?? null, { ...options, ...(piRun ? { piRun } : {}) }));
       }
       if (deferEndStatus && !compactionStarted) {
         sendRunStatusForTab(tabId, "end");
@@ -1504,6 +1526,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           zcodeLaunch: launch.cli === "zcode" ? launch.zcodeLaunch : null,
           piProfile: launch.cli === "pi" ? launch.piProfile : null,
           piEnvOverrides: launch.cli === "pi" ? launch.piEnvOverrides : null,
+          capturePiCompactionRunner: (runner) => { completedPiRunner = runner; },
           piSession: launch.cli === "pi" ? launch.piSession : null,
           piSelection: piSelection && { ...piSelection, applied: () => {
             piSelection?.applied();

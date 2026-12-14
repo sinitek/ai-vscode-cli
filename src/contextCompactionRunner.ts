@@ -492,6 +492,8 @@ export type ContextCompactionOptions = {
   cli?: CliName;
   tabId?: string | null;
   sessionId?: string | null;
+  /** Original execution directory of a completed Pi turn. */
+  piExecutionCwd?: string;
   timeoutMs?: number;
   /** Caller already reserved the primary run and still wants compaction to proceed. */
   allowActiveRun?: boolean;
@@ -965,39 +967,51 @@ export async function executePiContextCompaction(
   const manager = deps.interactiveRunnerManager;
   const runner = manager.getPiRunner?.(run.sessionId);
   if (!runner || runner.status.kind !== "ready") throw new Error("Pi compaction refused: runner");
-  const originalTab = run.tabId ? deps.getContextCompactionTabState?.(run.tabId) : undefined;
+  const getTabState = deps.getContextCompactionTabState;
+  const originalTab = run.tabId ? getTabState?.(run.tabId) : undefined;
   const compactionRunId = deps.getActiveRunId();
+  if (!run.tabId || !originalTab || !getTabState || !compactionRunId) return false;
+  const tabId = run.tabId;
   const current = (): boolean => {
     if (deps.getActiveRunId() !== compactionRunId
       || deps.getActiveConfigIdForCli("pi") !== run.activeConfigId) return false;
-    if (run.tabId && deps.getContextCompactionTabState) {
-      const tab = deps.getContextCompactionTabState(run.tabId);
-      if (!originalTab || !tab || tab.cli !== "pi" || tab.sessionId !== run.sessionId
-        || tab.runRevision !== originalTab.runRevision) return false;
-    }
-    return manager.getPiRunner?.(run.sessionId) === runner;
+    const tab = getTabState(tabId);
+    return tab?.cli === "pi" && tab.sessionId === run.sessionId
+      && tab.runId === originalTab.runId && tab.runRevision === originalTab.runRevision
+      && manager.getPiRunner?.(run.sessionId) === runner && runner.status.kind === "ready";
   };
+  const mappedSessionPath = deps.resolveInteractiveMappedId("pi", run.sessionId);
+  const ownsMappedSession = () => current() && deps.resolveInteractiveMappedId("pi", run.sessionId) === mappedSessionPath;
+  if (!ownsMappedSession()) return false;
   return withActiveCompactionRunner(manager, run, async () => {
     const state = await hooks.withCompactionTimeout(runner.getState());
-    if (!current()) return false;
-    const mappedSessionPath = deps.resolveInteractiveMappedId("pi", run.sessionId);
-    const sessionCwd = state.sessionFile ? await readPiSessionCwd(state.sessionFile) : null;
-    const [recordedCwd, activeCwd] = sessionCwd
-      ? await Promise.all([fs.realpath(sessionCwd), fs.realpath(run.cwd ?? process.cwd())])
-      : [null, null];
+    if (!ownsMappedSession()) return false;
     if (state.sessionId !== run.sessionId) throw new Error("Pi compaction refused: session-id");
-    if (!state.sessionFile || !mappedSessionPath
+    if (!state.sessionFile || !path.isAbsolute(state.sessionFile) || !mappedSessionPath
       || (mappedSessionPath !== state.sessionId
         && (!path.isAbsolute(mappedSessionPath) || path.resolve(mappedSessionPath) !== path.resolve(state.sessionFile)))) {
       throw new Error("Pi compaction refused: session-path");
     }
+    const sessionCwd = await hooks.withCompactionTimeout(readPiSessionCwd(state.sessionFile));
+    if (!sessionCwd.trim() || !path.isAbsolute(sessionCwd)) throw new Error("Pi compaction refused: cwd");
+    const [recordedCwd, activeCwd] = await hooks.withCompactionTimeout(
+      Promise.all([fs.realpath(sessionCwd), fs.realpath(run.cwd ?? process.cwd())]),
+    );
     if (recordedCwd !== activeCwd) throw new Error("Pi compaction refused: cwd");
+    if (!ownsMappedSession()) return false;
     if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error("Pi compaction refused: busy");
-    hooks.setStopCurrentTurn(() => { void runner.abort().catch(() => undefined); });
-    await hooks.withCompactionTimeout(runner.compact());
-    if (!current()) return false;
+    let stopping: Promise<void> | undefined;
+    const stop = () => { stopping ??= runner.abort().catch(() => undefined); };
+    hooks.setStopCurrentTurn(stop);
+    try {
+      await hooks.withCompactionTimeout(runner.compact());
+    } finally {
+      // Do not release a same-session continuation while Pi is confirming abort.
+      await stopping;
+    }
+    if (!ownsMappedSession()) return false;
     const usage = await hooks.withCompactionTimeout(runner.getContextUsage().catch(() => null));
-    if (!current()) return false;
+    if (!ownsMappedSession()) return false;
     deps.sendPanelMessage({ type: "contextTokenUsage", tabId: run.tabId ?? undefined,
       tokensInContextWindow: usage?.tokens ?? null, modelContextWindow: usage?.contextWindow || null,
       contextWindowSource: "pi-native" });
@@ -1176,9 +1190,7 @@ export async function runContextCompactionWithDeps(
     ? Math.floor(options.timeoutMs)
     : null;
   const strategy = resolveManualContextCompactionStrategy(cli);
-  const interactiveHostAvailable = deps.isInteractiveSupported(cli);
-  const isPiNativeManualCompaction = strategy?.cli === "pi" && interactiveHostAvailable;
-  if (!canHostContextCompaction(cli, interactiveHostAvailable) && !isPiNativeManualCompaction) {
+  if (!canHostContextCompaction(cli, deps.isInteractiveSupported(cli))) {
     if (!silent) {
       deps.appendSystemMessageForCli(cli, deps.getCurrentSessionId(cli), t("rules.compactUnsupported"));
     }
@@ -1205,7 +1217,7 @@ export async function runContextCompactionWithDeps(
   }
   const sessionId = resolvedSessionId;
 
-  const cwd = deps.resolveWorkspaceCwd();
+  const cwd = cli === "pi" && options.piExecutionCwd !== undefined ? options.piExecutionCwd : deps.resolveWorkspaceCwd();
   const activeConfigId = deps.getActiveConfigIdForCli(cli);
   const reviewTurn = options.silent ? deps.readReviewTurnSelection?.(cli, sessionId, activeConfigId) : undefined;
   const selectedModel = reviewTurn?.model ?? deps.getSelectedCliModel(cli, activeConfigId);

@@ -264,14 +264,66 @@ test("Pi compact requires a successful native compaction_end event and preserves
   } finally { await runner.dispose(); }
 });
 
-test("Pi compact reports timeout when its native completion event is missing", async () => {
+test("Pi compact times out and retires a writer whose native start or response cannot be confirmed", async () => {
   const child = new FakePi();
   child.holdCompact = true;
   const runner = new PiInteractiveRunner({ command: "/opt/pi", args: [], cwd: "/workspace",
-    spawnImpl: () => child, requestTimeoutMs: 1000, compactionTimeoutMs: 20, shutdownTimeoutMs: 20 });
+    spawnImpl: () => child, compactionTimeoutMs: 15, stopTimeoutMs: 15, shutdownTimeoutMs: 5 });
   try {
     await runner.start();
     await assert.rejects(runner.compact(), /Pi native compaction timed out/);
+    assert.equal(runner.status.kind, "failed");
+    assert.deepEqual(child.signals, ["SIGTERM"]);
+  } finally { await runner.dispose(); }
+});
+
+for (const first of ["event", "response"] as const) {
+  test(`Pi compact owns the runner when the manual ${first} arrives first`, async () => {
+    const { child, runner } = setup((candidate) => { candidate.holdCompact = true; });
+    try {
+      await runner.start();
+      let completed = false;
+      const compact = runner.compact().then(() => { completed = true; });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const request = child.requests.find((entry) => entry.type === "compact");
+      assert.ok(request);
+      const result = { summary: "summary" };
+      child.emitEvent({ type: "compaction_end", reason: "threshold", result, aborted: false });
+      const event = () => child.emitEvent({ type: "compaction_end", reason: "manual", result, aborted: false });
+      const response = () => child.write({ id: request.id, type: "response", command: "compact", success: true, data: { result } });
+      (first === "event" ? event : response)();
+      await assert.rejects(runner.prompt("wait for compaction"), /already compacting/);
+      await assert.rejects(runner.compact(), /already compacting/);
+      assert.equal(completed, false);
+      (first === "event" ? response : event)();
+      await compact;
+    } finally { await runner.dispose(); }
+  });
+}
+
+test("Pi abort waits for native compact admission and both RPC acknowledgements", async () => {
+  const { child, runner } = setup((candidate) => { candidate.holdCompact = true; candidate.holdAbort = true; });
+  try {
+    await runner.start();
+    const compact = runner.compact();
+    const failed = assert.rejects(compact, /Pi native compaction did not complete/);
+    const stopped = runner.abort();
+    assert.equal(runner.abort(), stopped);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const request = child.requests.find((entry) => entry.type === "compact");
+    assert.ok(request);
+    assert.equal(child.requests.filter((entry) => entry.type === "abort").length, 0);
+    child.emitEvent({ type: "compaction_start", reason: "manual" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const abort = child.requests.filter((entry) => entry.type === "abort");
+    assert.equal(abort.length, 1);
+    child.emitEvent({ type: "compaction_end", reason: "manual", aborted: true });
+    child.write({ id: abort[0].id, type: "response", command: "abort", success: true });
+    await assert.rejects(runner.prompt("wait for the compact response"), /still stopping/);
+    child.write({ id: request.id, type: "response", command: "compact", success: false, error: "Compaction cancelled" });
+    await Promise.all([failed, stopped]);
+    assert.equal(runner.status.kind, "ready");
+    await runner.prompt("resume");
   } finally { await runner.dispose(); }
 });
 

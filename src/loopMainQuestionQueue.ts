@@ -13,7 +13,7 @@ type Work = {
   detach: () => void;
 };
 
-type Compaction = { controller: AbortController; done: Promise<void>; ready: Promise<boolean> };
+type Compaction = { taskId?: string; controller: AbortController; done: Promise<void>; ready: Promise<boolean> };
 
 type SessionQueue = {
   pending: Work[];
@@ -23,7 +23,7 @@ type SessionQueue = {
 
 export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number } = {}) {
   const sessions = new Map<string, SessionQueue>();
-  const compactions = new Map<string, Compaction>();
+  const compactions = new Map<string, Set<Compaction>>();
   const activeCompactions = new Map<string, Compaction>();
 
   function pump(tabId: string, queue: SessionQueue): void {
@@ -107,9 +107,10 @@ export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number }
     return enqueue(tabId, execute, admission);
   }
 
-  function runCompaction(tabId: string, execute: () => Promise<void>, afterReviewCreation?: Promise<void>): Promise<void> {
-    const previous = compactions.get(tabId);
-    const controller = previous && !previous.controller.signal.aborted ? previous.controller : new AbortController();
+  function runCompaction(tabId: string, execute: (signal: AbortSignal) => Promise<void>, afterReviewCreation?: Promise<void>, taskId?: string): Promise<void> {
+    const queued = compactions.get(tabId) ?? new Set<Compaction>();
+    compactions.set(tabId, queued);
+    const controller = new AbortController();
     const { signal } = controller;
     let canRun = !afterReviewCreation;
     void afterReviewCreation?.then(() => {
@@ -122,13 +123,14 @@ export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number }
       if (signal.aborted) return;
       activeCompactions.set(tabId, flight);
       try {
-        await execute();
+        await execute(signal);
       } finally {
         activeCompactions.delete(tabId);
       }
     }, { canRun: () => canRun, signal }, true);
     const done = run.then(() => undefined, () => undefined).finally(() => {
-      if (compactions.get(tabId)?.done === done) compactions.delete(tabId);
+      queued.delete(flight);
+      if (!queued.size) compactions.delete(tabId);
     });
     const ready = new Promise<boolean>((resolve) => {
       const cancel = () => resolve(false);
@@ -138,17 +140,27 @@ export function createLoopMainQuestionQueue(options: { pollIntervalMs?: number }
         resolve(!signal.aborted);
       });
     });
-    const flight = { controller, done, ready };
-    compactions.set(tabId, flight);
+    const flight = { taskId, controller, done, ready };
+    queued.add(flight);
     return run;
+  }
+
+  function taskCompactions(taskId: string): Compaction[] {
+    return [...compactions.values()].flatMap((queued) => [...queued])
+      .filter((flight) => flight.taskId === taskId && !flight.controller.signal.aborted);
   }
 
   return {
     isBusy: (tabId: string): boolean => sessions.has(tabId),
-    getCompaction: (tabId: string | null | undefined) => tabId ? compactions.get(tabId) : undefined,
+    getCompaction: (tabId: string | null | undefined): Compaction | undefined => {
+      const queued = tabId ? [...(compactions.get(tabId) ?? [])] : [];
+      return queued[queued.length - 1];
+    },
     // A reviewer must never await the queued compaction that is waiting for its creation.
     getActiveCompaction: (tabId: string): Compaction | undefined => activeCompactions.get(tabId),
-    cancelCompaction: (tabId: string) => compactions.get(tabId)?.controller.abort(),
+    cancelCompaction: (tabId: string) => compactions.get(tabId)?.forEach((flight) => flight.controller.abort()),
+    hasCompactionForTask: (taskId: string) => taskCompactions(taskId).length > 0,
+    cancelCompactionsForTask: (taskId: string) => taskCompactions(taskId).forEach((flight) => flight.controller.abort()),
     runCompaction,
     runMain,
     runQuestion: <Result>(tabId: string, question: AdmissionOptions, execute: () => Promise<Result>) => (

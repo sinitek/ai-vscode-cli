@@ -53,6 +53,7 @@ import {
   readLoopCommunicationFilePreview,
 } from "../loopCommunicationFilePreview";
 import { readLoopPlusInterruptionSource } from "../loopPlusInterruptionSource";
+import { waitForLoopInvocation } from "../loopWaitWatchdog";
 import { readLoopGroupChatBinding, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { resolveLoopSchedulingMode, type LoopTaskOriginProfile, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
 import { isCloneReviewInProgress, type CloneReviewPhase } from "../loopplusclonereview";
@@ -171,7 +172,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   switchVisibleConversationTabForLoop: (tabId: string | null) => Promise<void>;
   isTabRunActive: (tabId: string | null) => boolean;
   getMainCompaction?: (tabId: string | null) => { ready: Promise<boolean>; isTargetCurrent: () => boolean } | undefined;
-  cancelMainCompaction?: (tabId: string) => void;
+  hasMainCompactionForTask?: (taskId: string) => boolean;
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   getSelectedCliModel: (cli: CliName, configId?: string | null) => string | null;
   getSelectedLoopCliModel?: (cli: CliName, role: "main" | "subtask", configId?: string | null) => string | null;
@@ -201,7 +202,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   isConfigLockResumeSessionAvailable?: (task: LoopTaskRecord, restoredTabId?: string) => boolean;
   runLoopPrompt: (input: LoopPromptRunInput, options: LoopPromptRunOptions) => Promise<void>;
   confirmNewTaskContinue?: (message: string) => Promise<boolean>;
-  stopRunsForTask: (taskId: string) => void;
+  stopRunsForTask: (taskId: string, compactionOnly?: boolean) => void;
   markTaskStoppedByUser: (taskId: string, source: LoopTaskUserStopSource) => LoopTaskRecord | null;
   postPanelState: () => Promise<void>;
   getActiveConversationTaskId: () => string | null;
@@ -323,6 +324,7 @@ export function buildLoopGroupChatPanelState(
       ...state.task,
       canContinue,
       canStop: canStop && !canContinue,
+      canStopMainCompaction: deps.hasMainCompactionForTask?.(task.id) === true,
     },
     ...acceptancePlanState,
     messageLimit: deps.getMessageLimit?.(),
@@ -564,7 +566,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   }>();
   const lastParallelReviewPanelDiagnostics = new Map<string, string>();
   const continuingTaskIds = new Set<string>();
-  const waitingCompactionTabs = new Map<string, string>();
+  const waitingCompactionContinuations = new Map<string, AbortController>();
   let askSerial = 0;
 
   const syncAskThread = (
@@ -644,7 +646,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       || (workspaceKey && task.workspaceKey !== workspaceKey)) return false;
     panel.setAskThread(ensureAskThread(task, !record));
     const state = buildLoopGroupChatPanelState(task, deps, record ? "record" : "snapshot", history);
-    if (waitingCompactionTabs.has(task.id)) state.task = { ...state.task, canContinue: false, canStop: true };
+    if (waitingCompactionContinuations.has(task.id)) state.task = { ...state.task, canContinue: false, canStop: true };
     panel.update(state);
     return true;
   };
@@ -804,11 +806,16 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       const compaction = deps.getMainCompaction?.(target.tabId);
       if (!compaction) return;
       const previous = { ...task };
-      waitingCompactionTabs.set(task.id, target.tabId);
+      const controller = new AbortController();
+      waitingCompactionContinuations.set(task.id, controller);
       deps.showInformationMessage("续跑已排队，主会话压缩结束后会自动继续。");
       void refresh(task.id).catch(warnRefreshFailure);
       return trace("wait_main_compaction", async () => {
-        if (!await compaction.ready || !compaction.isTargetCurrent()) return false;
+        const ready = await waitForLoopInvocation(compaction.ready, controller.signal).catch((error) => {
+          if (controller.signal.aborted) return false;
+          throw error;
+        });
+        if (!ready || controller.signal.aborted || !compaction.isTargetCurrent()) return false;
         const current = deps.readTaskRecord(task.id);
         if (!current || current.id !== previous.id || current.createdAt !== previous.createdAt || current.cli !== previous.cli
           || current.workspaceKey !== previous.workspaceKey || current.taskStoreFile !== previous.taskStoreFile
@@ -818,10 +825,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         const bound = deps.resolveMainPromptTarget(current, { createIfMissing: false });
         return bound?.tabId === target.tabId && bound.cli === target.cli;
       }, (valid) => valid ? null : { result: "rejected", reason: "obsolete_request" }).then((valid) => {
-        if (valid && waitingCompactionTabs.delete(task.id)) return runContinuation(task.id, prompt, options);
+        if (valid && !controller.signal.aborted) {
+          waitingCompactionContinuations.delete(task.id);
+          return runContinuation(task.id, prompt, options);
+        }
         return undefined;
       }).finally(() => {
-        waitingCompactionTabs.delete(task.id);
+        if (waitingCompactionContinuations.get(task.id) === controller) waitingCompactionContinuations.delete(task.id);
       });
     };
     const queued = continueAfterCompaction(availabilityTarget);
@@ -1417,20 +1427,21 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return;
     }
 
-    const waitingTab = waitingCompactionTabs.get(normalizedTaskId);
-    if (waitingTab) {
-      waitingCompactionTabs.delete(normalizedTaskId);
-      deps.cancelMainCompaction?.(waitingTab);
-    }
+    const waiting = waitingCompactionContinuations.get(normalizedTaskId);
+    waiting?.abort();
+    waitingCompactionContinuations.delete(normalizedTaskId);
     const task = deps.readTaskRecord(normalizedTaskId);
     if (!task) {
       deps.showWarningMessage(deps.t("loopGroupChatChat.taskMissing", { taskId: normalizedTaskId }));
       return;
     }
 
-    if (canContinueLoopTaskWithDeps(task, deps) || !canStopLoopTaskWithRunningTaskIds(task, deps.collectRunningTaskIds())) {
+    if (waiting || task.status === "completed" || canContinueLoopTaskWithDeps(task, deps) || !canStopLoopTaskWithRunningTaskIds(task, deps.collectRunningTaskIds())) {
+      const compacting = deps.hasMainCompactionForTask?.(task.id) === true;
+      if (compacting) deps.stopRunsForTask(task.id, true);
       await refresh(normalizedTaskId);
-      deps.showInformationMessage(waitingTab ? "已取消排队中的主任务续跑。" : deps.t("loopGroupChatChat.stopUnavailable"));
+      deps.showInformationMessage(waiting ? "已取消排队中的主任务续跑。"
+        : compacting ? "已停止主会话上下文压缩。" : deps.t("loopGroupChatChat.stopUnavailable"));
       return;
     }
 

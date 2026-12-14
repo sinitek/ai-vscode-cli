@@ -2320,7 +2320,7 @@ function renderProgressControls(
   const progressBand = Math.min(4, Math.floor(progressPercent / 20));
   return [
     `<div class="progress-controls"><span class="task-progress" data-progress-band="${progressBand}" role="progressbar" aria-label="总体进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progressPercent}">${progressPercent}%</span>`,
-    state.task.canStop && !state.task.canContinue
+    state.task.canStopMainCompaction || (state.task.canStop && !state.task.canContinue)
       ? `<button class="button danger" type="button" data-action="stopTask" title="${escapeAttribute(strings.stopTaskTitle)}">${escapeHtml(strings.stopTask)}</button>`
       : "",
     "</div>",
