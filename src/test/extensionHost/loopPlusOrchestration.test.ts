@@ -4514,8 +4514,13 @@ test("旧版 Loop+ 同批待验收，自动返工只发个人报告且再次失�
       assert.doesNotMatch(report, new RegExp(`证据${1 - index}`));
       const request = env.attempts.find(call => call.request.subtaskId === `finished-${index}`)!.request;
       assert.equal(request.continueFromSubtaskId, request.subtaskId);
-      assert.ok(request.modelPrompt.includes(`/reviews/${eventId}.md`));
-      assert.ok(!request.modelPrompt.includes(`/reviews/${reviewEventIds[1 - index]}.md`));
+      for (const prompt of [request.modelPrompt, request.freshSessionModelPrompt!]) {
+        assert.match(prompt, /按派单编号逐项自检/);
+        assert.match(prompt, /本轮补齐.*复用仍有效的证据.*复验/);
+        assert.match(prompt, /受外部阻断.*剩余工作后结束/);
+        assert.ok(prompt.includes(`/reviews/${eventId}.md`));
+        assert.ok(!prompt.includes(`/reviews/${reviewEventIds[1 - index]}.md`));
+      }
     }
     const first = env.attempts.find(call => call.request.subtaskId === "finished-0")!;
     first.resolve({ outcome: "completed", detail: "第一次修改" });

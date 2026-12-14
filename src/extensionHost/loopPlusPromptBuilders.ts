@@ -36,7 +36,7 @@ import {
 } from "../loopPlusAcceptancePolicy";
 import { deriveLoopPlusDecisionContract, type LoopPlusDecisionContract } from "../loopPlusDecisionContract";
 import type { LoopPlusDecisionHelperContext } from "../loopPlusDecisionHelper";
-import { LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION, LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION, requiresLoopPlusRepairAnalysis, requiresLoopPlusRepairSplit, type LoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
+import { LOOP_PLUS_REVIEW_HANDOFF_INSTRUCTION, LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION, LOOP_PLUS_REPAIR_SPLIT_INSTRUCTION, requiresLoopPlusRepairAnalysis, requiresLoopPlusRepairSplit, type LoopPlusReviewHistory } from "../loopPlusRepairAnalysis";
 import { activePromptRuleDelivery, renderPromptRuleIndex } from "../promptRuleIndex";
 import { buildLoopPlusPromptReviewContext, laterLoopPlusPromptReviews, type LoopPlusPromptReviewContext } from "./loopPlusPromptReviewContext";
 import {
@@ -368,6 +368,7 @@ function defaultAcceptancePromptLines(context: LoopPlusMainPromptContext): strin
 }
 
 const REVIEW_BACKLOG_DISPATCH_RULE = "调度优先级为拆分、自动返修、就绪验收、派发新任务。普通执行名额已满时，同 ID 返修仍可启动，并计入运行数。写入冲突和前置依赖解除后自动续跑。随 accept 登记的新任务在就绪验收处理完且有空槽后启动。";
+const DISPATCH_CHECKLIST_RULE = "派发或改派时，在 prompt 内按需求 ID 为可独立验证的行为编号（如 R1-A1、R1-A2），写清目标、主要范围、验证命令或操作与预期结果。简单任务可只列一项，沿用未变项编号，不扩展需求。";
 const LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION = [
   "在主沟通文件维护需求归属表：每条原始需求和补充需求都有稳定 ID、期望结果、owner 子任务 ID、交付物及可观察的验证命令/操作和预期结果。新增补充需求必须派给新 owner，或用原逻辑 ID 的 controls.reprompt 明确更新任务范围、需求 ID 和验证，并同步归属表；不得隐式并入已有 attempt。",
   "每个 attempt 仅对其最新派发/reprompt 明确冻结的本地范围负责。验收不要把其它 owner 的根需求算作当前 attempt 漏项；也不要降低本地验收标准。最终整体验收另行逐项确认所有根需求和补充需求均有 owner、交付及验证证据。",
@@ -406,6 +407,7 @@ function indexedMainRules(context: LoopPlusMainPromptContext, helper: LoopPlusDe
       ? "先看本轮冻结映射和并行回执，按需查 attempt 报告、主沟通文件和最新任务记录来补证或推进其它工作。"
       : "按本轮待审或待确认的事件查阅 attempt 报告，结合主沟通文件和最新任务记录处理剩余工作。",
     "主任务做计划与普通调查。符合直办条件的独立小事可直接处理，简式完成仍需宿主许可。其余实现、验证及有实质风险的事项派发。独立可交付的工作按写入边界并行，扣除已占槽位与即将启动的 pending。只派返工或留有空槽，在主沟通文件记录原因。每个新会话收到自包含的目标、范围、设计约束与验证方法。",
+    DISPATCH_CHECKLIST_RULE,
     REVIEW_BACKLOG_DISPATCH_RULE,
     `编码路由 ${context.loopSubtaskMode === "fullstack" ? "fullstack，所有编码使用全栈子模型" : "split，前端用前端子模型，其余编码用后端子模型"}。taskType 为 backend、frontend 或 general。general 只读，省略 writeFiles、codingDelivery，仅派给能明显受益于并行的至少两个独立大型分析方向。每个新建子任务都填写 progressWeightPercent，表示该逻辑子任务预计占用的总体工作量比例，范围 0.1 到 100.0，精确到一位小数，作为工作量估算参考。宿主不会按首次验收通过自动增加进度。每次派发或 reprompt 重新判断 requiresAcceptance，缺省 true。`,
     `执行依赖准入：${loopPlusDependencyAdmissionCondition(context.requireAcceptedDependencies ?? false)} 只看最新 attempt，验收选序由宿主另行决定。`,
@@ -493,7 +495,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     : batchIds.length === 1
       ? "- The accept example copies the one open acceptance-batch event. Do not replace it."
       : "- There is no frozen acceptance event in this request.";
-  const reviewChecklist = batchIds.length ? defaultAcceptancePromptLines(context) : [];
+  const reviewChecklist = batchIds.length ? [LOOP_PLUS_REVIEW_HANDOFF_INSTRUCTION, ...defaultAcceptancePromptLines(context)] : [];
   const acceptancePlanLines = context.acceptancePlan
     ? buildLoopPlusAcceptancePlanPromptLines(normalizeLoopPlusAcceptancePlanSnapshot(context.acceptancePlan), batchIds.length > 0)
     : [];
@@ -661,7 +663,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     ] : []),
     "The Acceptance batch listed at request start is frozen and is the only batch to confirm in this decision, including protocol repair, retries, prompt refresh, and same-host recovery. Its event ids and order do not change when this prompt is refreshed. Read the latest task record before choosing a status: it may contain later finish events in the review queue, including late-arriving prerequisites, but those belong to the next batch. Never reorder or expand the frozen batch from the latest record. Never add them to or otherwise change the reviewEventId or reviewEventIds captured for this request. Later events do not abort this request or invalidate an otherwise valid answer. Only the captured New user messages prefix is consumed; later messages wait for the next decision. The host submits this batch first, then checks its latest state: later events or messages, running or pending work, and open continuations prevent parent completion even when you return completed. Your JSON does not mutate scheduling state.",
     "Rules:",
-    ...(!context.reportOnly ? [REVIEW_BACKLOG_DISPATCH_RULE] : []),
+    ...(!context.reportOnly ? [DISPATCH_CHECKLIST_RULE, REVIEW_BACKLOG_DISPATCH_RULE] : []),
     "- " + LOOP_MAIN_STALE_TASK_LIST_RULE_EN,
     "- " + LOOP_DIRECT_EXECUTION_RULE_EN,
     "After all subtasks finish and their reviews and reports are processed, arrange a regression check across the complete delivery before finishing the task. Record the actual commands or operations, coverage, and results. Repair any failures and verify again.",
@@ -790,13 +792,16 @@ function loopPlusModeRuleLines(context: LoopPlusMainPromptContext): string[] {
 
 export function loopPlusAttemptReportInstructions(communicationFile?: string): string {
   const contents = "本次改动或调查发现、相关文件、验证范围、实际命令或操作、结果和未验证项";
-  const requirementEvidence = "对本 attempt 范围内每项需求 ID 分别记录实现位置（文件及相关符号/区域，未实现或不适用时说明）、完整命令或实际操作、观察结果（如退出码、通过/失败数量或可见行为）和稳定可读取的证据路径；区分实现缺陷、验证失败与证据缺失，不得用缺证据推断实现缺陷。";
-  if (!communicationFile) return `本轮未提供报告路径，请在最终回复中写明${contents}。${requirementEvidence}${LOOP_PLUS_DELIVERY_EVIDENCE_RULE}`;
+  const selfCheck = "交付前按派单编号逐项自检，旧派单无编号时按原要求核对。返工以最新派单范围为准，结合个人审查报告保留已通过行为。授权范围内能补的实现或验证在本轮补齐，复用仍有效的证据，改动影响的项须复验。受外部阻断、超出权限或确实无法继续时，记录原因、证据和剩余工作后结束，不重复无效尝试。";
+  const requirementEvidence = "用简短核对表按项标明编号（如有）、自检状态与证据。对本 attempt 范围内每项需求 ID 分别记录实现位置（文件及相关符号/区域，未实现或不适用时说明）、完整命令或实际操作、观察结果（如退出码、通过/失败数量或可见行为）和稳定可读取的证据路径；区分实现缺陷、验证失败与证据缺失，不得用缺证据推断实现缺陷。";
   return [
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
+    selfCheck,
     requirementEvidence,
-    `Attempt report file: ${communicationFile}`,
-    `在该报告写明${contents}。已有明细放在单独文件时，写清其用途并给出工作区路径或本任务沟通目录内的文件链接，主任务和验收标签可按需读取。最终回复简述本次结论。如报告未能写入，在最终回复中说明原因并附上这些要点。`,
+    ...(communicationFile ? [
+      `Attempt report file: ${communicationFile}`,
+      `在该报告写明${contents}。已有明细放在单独文件时，写清其用途并给出工作区路径或本任务沟通目录内的文件链接，主任务和验收标签可按需读取。最终回复简述本次结论。如报告未能写入，在最终回复中说明原因并附上这些要点。`,
+    ] : [`本轮未提供报告路径，请在最终回复中写明${contents}。`]),
   ].join("\n");
 }
 

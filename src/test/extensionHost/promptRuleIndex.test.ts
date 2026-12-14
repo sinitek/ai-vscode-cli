@@ -47,6 +47,7 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
       assert.deepEqual(helpers(indexed).statuses, ["wait"]);
       assert.deepEqual(helpers(indexed).reportEventIds, ["r2", "r1"]);
       assert.doesNotMatch(indexed, /loop-plus\/(review|repair|dispatch)\.md/);
+      assert.doesNotMatch(indexed, /派发或改派时|从首次验收起/);
       assert.match(indexed, /即使无运行项/);
     }
   }
@@ -58,6 +59,28 @@ test("各提示模式的 Loop+ 主任务都能读到返修及就绪验收优先�
     const prompt = buildLoopPlusMainModelPrompt(context());
     assert.match(rules(prompt), /拆分、自动返修、就绪验收、派发新任务/);
     assert.match(rules(prompt), /就绪验收处理完且有空槽后启动/);
+  }
+});
+
+test("派发、旧派单自检和首次普通验收在各提示模式下保留逐项要求", () => {
+  const firstReview = context({ kind: "review", currentEventId: review.eventId, acceptanceEventIds: [review.eventId],
+    acceptancePolicyVersion: 5, view: { ...context().view, currentReview: review, visibleReviewCount: 1 } });
+  for (const mode of ["indexed", "inline", "full"] as const) {
+    configurePromptRuleIndex(root, mode);
+    const initial = buildLoopPlusMainModelPrompt(context());
+    assert.match(initial, /prompt 内按需求 ID.*R1-A1、R1-A2.*预期结果/);
+    assert.doesNotMatch(initial, /从首次验收起/);
+    const attempt = buildLoopPlusSubtaskModelPrompt({ communicationFile: "",
+      subtask: { title: "核对报告", prompt: "查明测试覆盖范围", taskType: "general" } });
+    assert.match(attempt, /旧派单无编号时按原要求核对/);
+    assert.match(attempt, /自检状态与证据/);
+    assert.match(attempt, /本轮未提供报告路径/);
+    const prompt = buildLoopPlusMainModelPrompt(firstReview);
+    assert.match(prompt, /缺少编号或自检表本身不判失败/);
+    assert.match(prompt, /范围外阻断写明影响和复验条件，不要求本子任务越界修复/);
+    assert.match(prompt, /遇到阻断仍核对.*实现缺陷、验证缺口和外部阻断/);
+    assert.match(prompt, /repairGuidance.*原目标与范围限制.*须保留的已通过行为.*最小复验/);
+    assert.deepEqual(helpers(prompt).reviews.map((row: { eventId: string }) => row.eventId), [review.eventId]);
   }
 });
 

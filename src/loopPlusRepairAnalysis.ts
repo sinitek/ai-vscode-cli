@@ -89,6 +89,11 @@ export type LoopPlusRepairAnalysis = {
   verification: string;
 };
 
+export const LOOP_PLUS_REVIEW_HANDOFF_INSTRUCTION = [
+  "从首次验收起，逐项对照本事件的冻结派单（有编号就沿用），缺少编号或自检表本身不判失败。测试总数不能证明具体场景已覆盖。遇到阻断仍核对可查的源码、范围和证据，一次列全已确认的问题，区分实现缺陷、验证缺口和外部阻断。范围外阻断写明影响和复验条件，不要求本子任务越界修复。复验发现真实遗漏仍须指出。",
+  "判 failed 时，在个人报告的 repairGuidance 中简述原目标与范围限制、各必要项状态、本轮修复重点、须保留的已通过行为及可复用证据、最小复验方法和预期。只写本事件，不引入新要求，不复制整段派单或历史报告。",
+].join("\n");
+
 export const LOOP_PLUS_REPAIR_ANALYSIS_INSTRUCTION = [
   "同一逻辑子任务已有至少一次正式验收失败时，主任务必须亲自对照原始派发、补充要求、该子任务历次个人审查和当前实际产物，核实子任务是否理解错误、前次修复为什么没有解决问题。",
   "本次判 failed 时，repairAnalysis 与 repairGuidance 都必须填写。repairAnalysis.requirementGap（需求理解与证据）写明要求、实际行为的具体差异及可核对证据。",

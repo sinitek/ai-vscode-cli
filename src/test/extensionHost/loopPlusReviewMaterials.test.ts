@@ -468,6 +468,23 @@ test("passes delivery paths to the reviewer without classifying incidental repor
   assert.equal(JSON.parse(receipt)[0].report.acceptance, "passed");
 });
 
+test("并行首次验收按派单核查场景，并在原有返工字段交接范围与证据", () => {
+  const material = reportMaterial("event", 5);
+  const slot = reviewSlot([material]);
+  const prompt = buildCloneReviewPrompt(slot.request, [material]);
+  assert.match(prompt, /范围外阻断写明影响和复验条件，不要求本子任务越界修复/u);
+  assert.match(prompt, /测试总数不能证明具体场景已覆盖.*遇到阻断仍核对/u);
+  assert.match(prompt, /repairGuidance.*原目标与范围限制.*各必要项状态.*可复用证据/u);
+  const guidance = "仅改扫描逻辑。R1-A1 已通过，保留缓存复用。R1-A2 缺目录变更断言，补测后应找到新目录。";
+  const fields = reportLines(material, true).replace(/^repairGuidance .*$/mu, `repairGuidance ${guidance}`);
+  const receipt = buildCloneReviewReceipt(slot.request, material, fields);
+  assert.ok("json" in receipt);
+  const parsed = parseCloneReviewReceipts(slot.request, [material], `[${receipt.json}]`);
+  assert.equal(parsed?.[0].report?.repairGuidance, guidance);
+  const { reportPolicyVersion, ...legacy } = material;
+  assert.doesNotMatch(buildCloneReviewPrompt(slot.request, [legacy]), /repairGuidance/u);
+});
+
 test("the script fields round-trip quotes, frozen identity and the V1/V2/V3/V4 report through the ordinary validator", async () => {
   for (const version of [1, 2, 3, 4, 5] as const) {
     const material = { ...reportMaterial("event", version), priorAcceptanceFailures: 4 };
