@@ -7467,7 +7467,7 @@ function piUiReplaceModelRef(profile, previousProvider, previousId, nextProvider
 
 function PiConfigEditor({ config, loading, save, skillsButton, renderField, renderSelect, renderSection, renderCardTitle, DeleteIcon, confirmDelete }) {
   const [profile, setProfile] = c.useState(() => piUiReadProfile(config));
-  const [mode, setMode] = c.useState("visual");
+  const [mode, setMode] = c.useState("source");
   const [section, setSection] = c.useState("models");
   const [invalidSource, setInvalidSource] = c.useState(null);
   const [editError, setEditError] = c.useState("");

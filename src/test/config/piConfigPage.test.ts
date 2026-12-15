@@ -236,6 +236,14 @@ function findElement(tree: unknown, predicate: (props: Record<string, any>, type
     .find((item) => Boolean(item.props && predicate(item.props, item.type))) as { type: unknown; props: Record<string, any> } | undefined;
 }
 
+function openPiVisualEditor(page: ReturnType<typeof createPiEditorHarness>) {
+  const modes = findElement(page.render(), (props) => props["data-testid"] === "pi-editor-mode");
+  const visualTab = modes?.props.tabs.find((tab: { value: string }) => tab.value === "visual");
+  assert.ok(visualTab);
+  visualTab.onClick();
+  return page.render();
+}
+
 test("Pi 可视化隐藏档位映射表单但保留已配置的原生映射", async () => {
   const page = createPiEditorHarness(JSON.stringify({
     schemaVersion: 2,
@@ -245,7 +253,7 @@ test("Pi 可视化隐藏档位映射表单但保留已配置的原生映射", as
       { id: "plain", reasoning: false },
     ] } } },
   }));
-  const tree = page.render();
+  const tree = openPiVisualEditor(page);
   assert.equal(findElement(tree, (props) => /思考档位/.test(String(props.label || ""))), undefined);
   await findElement(tree, (props) => props.children === "保存")?.props.onClick();
   const saved = parsePiConfigContent(page.saves[0].payload.content);
@@ -260,12 +268,12 @@ test("Pi 可视化隐藏档位映射表单但保留已配置的原生映射", as
   });
 });
 
-test("Pi JSON 源码不提供恢复继承，仍可放弃无效编辑", () => {
+test("Pi 默认打开 models.json 源码，且可在两个 JSON 文件中放弃无效编辑", () => {
   const page = createPiEditorHarness(JSON.stringify({ schemaVersion: 2, models: { providers: {} }, settings: {} }));
-  const sourceTab = findElement(page.render(), (props) => props["data-testid"] === "pi-editor-mode")
-    ?.props.tabs.find((tab: { value: string }) => tab.value === "source");
-  assert.ok(sourceTab);
-  sourceTab.onClick();
+  const initial = page.render();
+  assert.equal(findElement(initial, (props) => props["data-testid"] === "pi-editor-mode")?.props["data-mode"], "source");
+  assert.ok(findElement(initial, (props) => props["aria-label"] === "models.json 源码"));
+  assert.equal(findElement(initial, (props) => props["aria-label"] === "settings.json 源码"), undefined);
 
   for (const filename of ["models.json", "settings.json"]) {
     const tab = findElement(page.render(), (props) => props.children === filename);
@@ -319,7 +327,7 @@ test("Pi API 下拉候选移除 Codex Responses，保存时保留旧模型的 AP
     } } },
   }));
 
-  const tree = page.render();
+  const tree = openPiVisualEditor(page);
   const modelApi = findElement(tree, (props) => props.label === "API");
   assert.ok(modelApi);
   assert.equal(modelApi.props.value, legacyApi);
@@ -354,7 +362,7 @@ test("Pi 可视化使用共享 provider 凭据、模型 URL 覆盖及 Grok 双�
     mcp: { mcpServers: { existing: { command: "existing-mcp" } } },
   };
   const page = createPiEditorHarness(JSON.stringify(config));
-  let tree = page.render();
+  let tree = openPiVisualEditor(page);
   const root = findElement(tree, (props) => typeof props.className === "string" && props.className.includes("pi-config-editor"));
   assert.ok(root);
   assert.match(root.props.className, /config-editor-grok/);
