@@ -1,3 +1,6 @@
+export const CONVERSATION_TAB_STRIP_PADDING = 16;
+export const CONVERSATION_TAB_PAGER_WIDTH = 22;
+
 export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
       .header {
         display: flex;
@@ -210,7 +213,7 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         display: none;
         align-items: flex-end;
         gap: 0;
-        padding: 8px 16px 0;
+        padding: 8px ${CONVERSATION_TAB_STRIP_PADDING}px 0;
         overflow: hidden;
         border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-input-border));
       }
@@ -225,7 +228,9 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         min-width: 0;
       }
       .conversation-tabs-nav {
-        width: 22px;
+        flex: none;
+        box-sizing: border-box;
+        width: ${CONVERSATION_TAB_PAGER_WIDTH}px;
         height: 22px;
         margin-bottom: 4px;
         padding: 0;
@@ -236,11 +241,20 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         line-height: 1;
         font-size: 12px;
       }
+      .conversation-tabs-nav:disabled {
+        cursor: default;
+        opacity: 0.4;
+        background: var(--vscode-editor-background);
+      }
       .conversation-tab {
         display: inline-flex;
+        flex: 1 1 0;
+        box-sizing: border-box;
         align-items: center;
         justify-content: center;
         gap: 3px;
+        min-width: 0;
+        max-width: 86px;
         min-height: 22px;
         margin-bottom: -1px;
         margin-left: -1px;
@@ -308,9 +322,10 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         z-index: 3;
       }
       .conversation-tab-label {
-        text-align: center;
+        width: 100%;
+        min-width: 0;
         display: grid;
-        grid-template-columns: minmax(min-content, auto);
+        grid-template-columns: minmax(0, 1fr);
         align-items: center;
         font-size: 12px;
       }
@@ -319,11 +334,12 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         grid-area: 1 / 1;
       }
       .conversation-tab-label-text {
-        min-width: 0;
+        justify-self: center;
+        max-width: 100%;
         overflow: hidden;
-        text-overflow: ellipsis;
       }
       .conversation-tab-label-width {
+        overflow: hidden;
         visibility: hidden;
         font-weight: 700;
       }

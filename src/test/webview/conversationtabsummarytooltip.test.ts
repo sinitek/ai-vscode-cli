@@ -147,7 +147,7 @@ function createHarness(tabs: Tab[] = [
   const source = VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING;
   const busyStart = source.indexOf("      function isConversationTabBusy(");
   const busyEnd = source.indexOf("      function isLoopMainConversationTabRunning(", busyStart);
-  const tabsStart = source.indexOf("      function getConversationTabPageCount(");
+  const tabsStart = source.indexOf("      function getConversationTabPageSize(");
   assert.ok(busyStart >= 0 && busyEnd > busyStart && tabsStart > busyEnd);
   const getConversationTabSummary = (id: string) => state.conversationTabs.tabs.find((tab) => tab.id === id);
   const sandbox = {
@@ -515,6 +515,42 @@ test("paging away dismisses a visible tooltip without changing the selected tab"
   assert.equal(harness.state.conversationTabs.activeTabId, "0");
   assert.equal(harness.tab("3").querySelector(".conversation-tab-label-text")?.textContent, "codex4");
   assert.deepEqual(harness.posted, []);
+});
+
+test("conversation tabs keep both pagers visible while resizing and paging", () => {
+  const harness = createHarness(Array.from({ length: 5 }, (_item, index) => ({
+    id: String(index), cli: "codex",
+  })));
+  const pager = (direction: "prev" | "next") => {
+    const button = harness.root.querySelector(".conversation-tabs-nav-" + direction);
+    assert.ok(button);
+    return button;
+  };
+  const visibleIds = () => harness.root.querySelector(".conversation-tabs-track")?.children
+    .map((tab) => tab.dataset.conversationTabId);
+  const resize = (width: number) => {
+    harness.window.innerWidth = width;
+    harness.window.fire("resize", { target: harness.root, preventDefault() {}, stopPropagation() {} });
+  };
+
+  resize(320);
+  assert.deepEqual(visibleIds(), ["0", "1", "2"]);
+  assert.equal(pager("prev").disabled, true);
+  pager("next").dispatch("click");
+  assert.deepEqual(visibleIds(), ["3", "4"]);
+  assert.equal(pager("next").disabled, true);
+  assert.equal(pager("prev").disabled, false);
+  assert.equal(harness.state.conversationTabs.activeTabId, "0");
+
+  resize(180);
+  assert.deepEqual(visibleIds(), ["0", "1"]);
+  pager("next").dispatch("click");
+  assert.deepEqual(visibleIds(), ["2", "3"]);
+  assert.equal(pager("prev").disabled, false);
+  assert.equal(pager("next").disabled, false);
+  pager("prev").dispatch("click");
+  assert.deepEqual(visibleIds(), ["0", "1"]);
+  assert.equal(pager("prev").disabled, true);
 });
 
 test("tiny viewports clamp vertically; hidden or zero-sized anchors cannot schedule", () => {

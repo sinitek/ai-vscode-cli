@@ -1,4 +1,5 @@
 import { buildChatBubbleRetentionRuntimeSource } from "../chatBubbleRetention";
+import { CONVERSATION_TAB_PAGER_WIDTH, CONVERSATION_TAB_STRIP_PADDING } from "../viewContentStyles/headerTabs";
 
 // Message rendering and conversation tab helpers.
 export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRetentionRuntimeSource()}
@@ -1899,56 +1900,28 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         syncConversationControlsForActiveTab();
       }
 
-      function getConversationTabPageCount(totalCount) {
-        const normalizedCount = Number.isFinite(totalCount) ? Math.max(0, Math.floor(totalCount)) : 0;
-        return Math.max(1, Math.ceil(normalizedCount / getConversationTabPageSize()));
-      }
-
-      function getConversationTabPageSize() {
-        return typeof window !== "undefined" && window.innerWidth <= 360
-          ? 1
-          : CONVERSATION_TAB_PAGE_SIZE;
-      }
-
-      function clampConversationTabPageIndex(nextPageIndex, totalCount) {
-        const pageCount = getConversationTabPageCount(totalCount);
-        const normalized = Number.isFinite(nextPageIndex) ? Math.floor(nextPageIndex) : 0;
-        if (normalized < 0) {
-          return 0;
+      function getConversationTabPageSize(totalCount) {
+        const stripWidth = elements.conversationTabs.clientWidth || window.innerWidth;
+        if (!stripWidth) {
+          return CONVERSATION_TAB_PAGE_SIZE;
         }
-        if (normalized >= pageCount) {
-          return pageCount - 1;
+        // Keep room for the close button and a short label before reducing the page size.
+        const minTabWidth = 44;
+        const contentWidth = stripWidth - ${2 * CONVERSATION_TAB_STRIP_PADDING};
+        const unpagedCapacity = Math.floor(contentWidth / minTabWidth);
+        if (totalCount <= Math.min(unpagedCapacity, CONVERSATION_TAB_PAGE_SIZE)) {
+          return totalCount;
         }
-        return normalized;
+        const pagedCapacity = Math.floor((contentWidth - ${2 * CONVERSATION_TAB_PAGER_WIDTH}) / minTabWidth);
+        return Math.max(1, Math.min(pagedCapacity, CONVERSATION_TAB_PAGE_SIZE));
       }
 
-      function getConversationTabPageForTabIndex(tabIndex) {
-        if (!Number.isFinite(tabIndex) || tabIndex < 0) {
-          return 0;
-        }
-        return Math.floor(tabIndex / getConversationTabPageSize());
-      }
-
-      function setConversationTabPageIndex(nextPageIndex, totalCount) {
-        conversationTabPageIndex = clampConversationTabPageIndex(nextPageIndex, totalCount);
-        return conversationTabPageIndex;
-      }
-
-      function shouldShowConversationTabPagerButton(direction, pageIndex, pageCount) {
-        if (pageCount <= 1) {
-          return false;
-        }
-        if (direction === "prev") {
-          return pageIndex > 0;
-        }
-        return direction === "next" && pageIndex < pageCount - 1;
-      }
-
-      function createConversationTabPagerButton(direction, onClick) {
+      function createConversationTabPagerButton(direction, disabled, onClick) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "icon-button conversation-tabs-nav conversation-tabs-nav-" + direction;
         button.textContent = direction === "prev" ? "<" : ">";
+        button.disabled = disabled;
         const ariaKey = direction === "prev" ? "conversationTabsPrevPage" : "conversationTabsNextPage";
         const ariaLabel = t(ariaKey);
         button.title = ariaLabel;
@@ -1956,7 +1929,15 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         button.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
+          const hadFocus = document.activeElement === button;
           onClick();
+          if (hadFocus) {
+            const root = elements.conversationTabs;
+            const replacement = root.querySelector(".conversation-tabs-nav-" + direction);
+            const focusTarget = replacement && !replacement.disabled
+              ? replacement : root.querySelector(".conversation-tabs-nav:not(:disabled)");
+            focusTarget?.focus({ preventScroll: true });
+          }
         });
         return button;
       }
@@ -2366,24 +2347,23 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         }
         const activeTabIndex = tabs.findIndex((tab) => tab && tab.id === activeTabId);
         const activeTabChanged = activeTabId !== conversationTabPageAnchorTabId;
-        const pageSize = getConversationTabPageSize();
+        const pageSize = getConversationTabPageSize(tabs.length);
+        const pageCount = Math.ceil(tabs.length / pageSize);
         if (activeTabChanged || pageSize !== conversationTabRenderedPageSize) {
-          const activePageIndex = getConversationTabPageForTabIndex(activeTabIndex);
-          setConversationTabPageIndex(activePageIndex, tabs.length);
-        } else {
-          setConversationTabPageIndex(conversationTabPageIndex, tabs.length);
+          conversationTabPageIndex = Math.max(0, Math.floor(activeTabIndex / pageSize));
         }
+        conversationTabPageIndex = Math.min(conversationTabPageIndex, pageCount - 1);
         conversationTabRenderedPageSize = pageSize;
         conversationTabPageAnchorTabId = activeTabId;
-        const pageCount = getConversationTabPageCount(tabs.length);
         const pageStartIndex = conversationTabPageIndex * pageSize;
         const pageEndIndex = pageStartIndex + pageSize;
 
-        if (shouldShowConversationTabPagerButton("prev", conversationTabPageIndex, pageCount)) {
+        if (pageCount > 1) {
           const prevButton = createConversationTabPagerButton(
             "prev",
+            conversationTabPageIndex === 0,
             () => {
-              setConversationTabPageIndex(conversationTabPageIndex - 1, tabs.length);
+              conversationTabPageIndex -= 1;
               renderConversationTabs();
             },
           );
@@ -2497,11 +2477,12 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           tabTrack.appendChild(tabItem);
         });
         elements.conversationTabs.appendChild(tabTrack);
-        if (shouldShowConversationTabPagerButton("next", conversationTabPageIndex, pageCount)) {
+        if (pageCount > 1) {
           const nextButton = createConversationTabPagerButton(
             "next",
+            conversationTabPageIndex === pageCount - 1,
             () => {
-              setConversationTabPageIndex(conversationTabPageIndex + 1, tabs.length);
+              conversationTabPageIndex += 1;
               renderConversationTabs();
             },
           );

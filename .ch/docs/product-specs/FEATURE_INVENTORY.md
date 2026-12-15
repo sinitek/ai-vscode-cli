@@ -604,6 +604,8 @@ macOS VS Code 1.149.0 的隔离开发宿主用 Pi 1.10.0 和本机模型夹具�
 
 ## 对话标签执行配置恢复
 
+AI 对话标签最大宽度为 86 px，足够完整显示 `Claude10`。面板变窄时，标签按可用宽度收缩，名称可截短。空间继续减少时，每页自动减少标签数量。需要分页时，左右翻页箭头始终可见，首尾页禁用对应方向。
+
 点击“重置会话”仅替换当前会话标签、清空新会话消息，不重置当前 CLI 分组所选的有效配置；配置应用尚未完成或刷新仍携带旧配置时，也保留用户选择及待应用状态。重置意图只用于同 CLI 的旧标签被空白新标签替换，后续普通标签切换仍恢复目标标签配置。实现见 `src/webview/viewContentScript/eventBindings.ts`、`src/webview/viewContentScript/modelAndPanelState.ts`；回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`、`src/test/session/sessionTabCliSwitch.test.ts`。
 
 切换 AI 对话标签、自动切换到其他标签或打开已有会话时，底部配置随目标标签恢复：Loop / Loop+ 主标签沿用对应调度模式，恢复任务当前绑定的主配置、主模型、子 CLI、子配置和子模型；关闭当前标签并自动切换到相邻标签时也恢复目标标签配置；子标签使用 Vibe，并恢复该标签实际执行的模型。新用户消息持久化配置 ID、原始模型 ID、思考力度和 OpenCode variant 快照，普通会话也可恢复，不用历史展示名反推模型。已删除的配置或模型、缺少可靠快照的旧记录保持对应当前选择；模型不可用时不改其思考力度。快速切换或切换工作区时丢弃过期的模型恢复及消息刷新。实现见 `src/conversationTabConfiguration.ts`、`src/panelMessageHandlers/session.ts`、`src/extensionHost/sessionTabs.ts`；回归见 `src/test/session/conversationTabConfiguration.test.ts`、`src/test/session/sessionMessageHandlersCoreCoverage.test.ts`、`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/extensionHost/openCodePromptRunTemplate.test.ts`。

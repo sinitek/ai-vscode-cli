@@ -56,7 +56,7 @@ async function waitForReviewTabs(panel, expected, pageLimit) {
     const tabs = await panel(`(() => {
       for (let page = 1; page < ${pageLimit}; page++) {
         const previous = document.querySelector(".conversation-tabs-nav-prev");
-        if (!previous) break;
+        if (!previous || previous.disabled) break;
         previous.click();
       }
       const tabs = new Map();
@@ -67,7 +67,7 @@ async function waitForReviewTabs(panel, expected, pageLimit) {
             active: tab.classList.contains("active"), closeLocked: tab.querySelector(".conversation-tab-close")?.disabled });
         }
         const next = document.querySelector(".conversation-tabs-nav-next");
-        if (!next) break;
+        if (!next || next.disabled) break;
         next.click();
       }
       return [...tabs.values()];
