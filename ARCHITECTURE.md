@@ -120,7 +120,7 @@ cli / interactive / config 服务层
 
 #### Loop 生命周期状态转移
 
-- `loopWaitWatchdog.ts` 为当前宿主的经典 Loop / Loop+ 等待控制器提供统一 5 分钟巡检时钟。host 核对真实执行所有权、准备阶段和父任务恢复门禁，无活动子任务时唤醒现有主任务；失联项保留异常语义，Loop+ 继续验收及修复流程。详见 [等待巡检](.ch/docs/design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
+- `loopWaitWatchdog.ts` 为当前宿主的经典 Loop / Loop+ 等待控制器提供统一 10 分钟巡检时钟。host 核对真实执行所有权、准备阶段和父任务恢复门禁，无活动子任务时唤醒现有主任务；失联项保留异常语义，Loop+ 继续验收及修复流程。详见 [等待巡检](.ch/docs/design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
 - 宿主崩溃恢复以持久化任务和 Loop+ 快照为依据，区分宿主中断与用户停止，保留活动子任务关联并恢复完成回报；详见 [Loop / Loop+ 宿主中断后的完成回报](.ch/docs/design-docs/loop-crash-recovery.md)。
 

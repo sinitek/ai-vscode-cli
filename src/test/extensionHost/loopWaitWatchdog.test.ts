@@ -6,7 +6,7 @@ import path = require("node:path");
 import type { TestContext } from "node:test";
 import { createLoopOrchestrationHost, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
 import type { TaskRunRecord } from "../../promptRunState";
-import { startLoopWaitWatchdog, waitForLoopInvocation } from "../../loopWaitWatchdog";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, startLoopWaitWatchdog, waitForLoopInvocation } from "../../loopWaitWatchdog";
 import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess, recordLoopSubtaskProcessResult } from "../../loopSubtaskProcessActivity";
 import type { RunProcess } from "../../cli/commandRunner";
@@ -35,7 +35,7 @@ function mockWatchdogClock(t: TestContext) {
   };
 }
 
-test("全部 Loop/Loop+ 巡检共用五分钟周期，释放后均停止", (t) => {
+test("全部 Loop/Loop+ 巡检共用十分钟周期，释放后均停止", (t) => {
   const clock = mockWatchdogClock(t);
   const counts = { main: 0, classic: 0, plus: 0 };
   const stop = startLoopWaitWatchdog([
@@ -44,18 +44,18 @@ test("全部 Loop/Loop+ 巡检共用五分钟周期，释放后均停止", (t) =
     () => { counts.plus++; },
   ], failOnWatchdogError);
   assert.deepEqual(counts, { main: 0, classic: 0, plus: 0 });
-  clock.tick(299_999);
+  clock.tick(599_999);
   assert.deepEqual(counts, { main: 0, classic: 0, plus: 0 });
   clock.tick(1);
   assert.deepEqual(counts, { main: 1, classic: 1, plus: 1 });
-  for (let minute = 0; minute < 4; minute++) clock.tick(300_000);
+  for (let tick = 0; tick < 4; tick++) clock.tick(600_000);
   assert.deepEqual(counts, { main: 5, classic: 5, plus: 5 });
   stop();
-  clock.tick(300_000);
+  clock.tick(600_000);
   assert.deepEqual(counts, { main: 5, classic: 5, plus: 5 });
 });
 
-test("长时间漏拍后只补一次全量巡检，并恢复五分钟周期", (t) => {
+test("长时间漏拍后只补一次全量巡检，并恢复十分钟周期", (t) => {
   const clock = mockWatchdogClock(t);
   const counts = { main: 0, wait: 0 };
   const stop = startLoopWaitWatchdog([
@@ -63,15 +63,15 @@ test("长时间漏拍后只补一次全量巡检，并恢复五分钟周期", (t
     () => { counts.wait++; },
   ], failOnWatchdogError);
   t.after(stop);
-  clock.tick(300_000);
+  clock.tick(600_000);
   assert.deepEqual(counts, { main: 1, wait: 1 });
-  clock.tick(1_020_500, 300_000);
+  clock.tick(2_040_500, 600_000);
   assert.deepEqual(counts, { main: 2, wait: 2 });
-  for (let minute = 0; minute < 4; minute++) {
-    clock.tick(300_000);
-    assert.deepEqual(counts, { main: 3 + minute, wait: 3 + minute });
+  for (let tick = 0; tick < 4; tick++) {
+    clock.tick(600_000);
+    assert.deepEqual(counts, { main: 3 + tick, wait: 3 + tick });
   }
-  clock.tick(299_999);
+  clock.tick(599_999);
   assert.deepEqual(counts, { main: 6, wait: 6 });
   clock.tick(1);
   assert.deepEqual(counts, { main: 7, wait: 7 });
@@ -89,25 +89,25 @@ test("每项巡检的异常分别上报，其它检查继续执行", (t) => {
     if (++main === 5) throw mainError;
   }, () => { throw classicError; }, () => { plus++; }, () => { reviews++; }], (error) => { errors.push(error); });
   t.after(stop);
-  for (let minute = 0; minute < 5; minute++) clock.tick(300_000);
+  for (let tick = 0; tick < 5; tick++) clock.tick(600_000);
   assert.equal(errors.length, 6);
   assert.ok(errors.includes(mainError));
   assert.ok(errors.includes(classicError));
   assert.equal(reviews, 5);
   assert.equal(plus, 5);
-  clock.tick(300_000);
+  clock.tick(600_000);
   assert.equal(main, 6);
   assert.equal(errors.length, 7);
   assert.equal(plus, 6);
 });
 
-test("宿主只注册一个五分钟 interval 并调用 unref", (t) => {
+test("宿主只注册一个十分钟 interval 并调用 unref", (t) => {
   const interval = t.mock.method(globalThis, "setInterval");
   const stop = startLoopWaitWatchdog([assert.fail], failOnWatchdogError);
   try {
     assert.equal(interval.mock.callCount(), 1);
     const [call] = interval.mock.calls;
-    assert.equal(call.arguments[1], 300_000);
+    assert.equal(call.arguments[1], 600_000);
     assert.equal(call.result?.hasRef(), false);
   } finally {
     stop();
@@ -122,8 +122,8 @@ test("同一拍释放看门狗后不执行余下的检查", (t) => {
   const stop = startLoopWaitWatchdog([() => {
     if (++main === 5) stop();
   }, () => { reviews++; }, () => { tail++; }], failOnWatchdogError);
-  for (let minute = 0; minute < 5; minute++) clock.tick(300_000);
-  clock.tick(300_000);
+  for (let tick = 0; tick < 5; tick++) clock.tick(600_000);
+  clock.tick(600_000);
   assert.equal(main, 5);
   assert.equal(reviews, 4);
   assert.equal(tail, 4);
@@ -152,7 +152,7 @@ test("进程退出须等待一轮巡检，已消费退出的 OpenCode 重试不�
     temp: { status: "not-applicable", reason: "none" } });
   await flush();
   assert.equal(isLoopSubtaskProcessLost(process), false);
-  now += 299_999;
+  now += 599_999;
   assert.equal(isLoopSubtaskProcessLost(process), false);
   now += 1;
   assert.equal(isLoopSubtaskProcessLost(process), true);
@@ -554,7 +554,7 @@ test("经典 Loop 冲突队列等待前置子任务并在完成后自动派发",
   assert.deepEqual((await pending).map(item => item.status), ["end", "end"]);
 });
 
-test("经典 Loop 五分钟巡检保留冲突等待项及依赖，并在前置完成后自动启动", async (t) => {
+test("经典 Loop 十分钟巡检保留冲突等待项及依赖，并在前置完成后自动启动", async (t) => {
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] } as never);
@@ -578,8 +578,8 @@ test("经典 Loop 五分钟巡检保留冲突等待项及依赖，并在前置�
 
   const stop = startLoopWaitWatchdog([env.host.checkWaitingTasks], failOnWatchdogError);
   t.after(stop);
-  now += 300_000;
-  t.mock.timers.tick(300_000);
+  now += LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+  t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   await flush();
 
   const afterPatrol = env.task();
@@ -730,7 +730,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
   };
 }
 
-test("需求12 classic: 五分钟边界、旧 attempt 标签、主任务修复通知投递失败及重建宿主重试", async t => {
+test("需求12 classic: 五分钟启动宽限、旧 attempt 标签、主任务修复通知投递失败及重建宿主重试", async t => {
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
   const clock = mockWatchdogClock(t);
@@ -743,7 +743,7 @@ test("需求12 classic: 五分钟边界、旧 attempt 标签、主任务修复�
   assert.equal(env.read().subTasks[0].status, "running");
   const stop = startLoopWaitWatchdog([first.checkWaitingTasks], failOnWatchdogError);
   now++;
-  clock.tick(300_000);
+  clock.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   await flush();
   stop();
   const settled = env.read();

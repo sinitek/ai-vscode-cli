@@ -100,8 +100,8 @@ const SCENARIOS = [
   {
     id: "idle-supplement-extension-host",
     lane: "extension-host",
-    timeoutMs: 390000,
-    input: "在隔离的扩展宿主运行普通 Loop+，最后一个子任务中断后等待真实五分钟巡检。",
+    timeoutMs: 690000,
+    input: "在隔离的扩展宿主运行普通 Loop+，最后一个子任务中断后等待真实十分钟巡检。",
     expected: "主任务收到已保存的补充需求，按原逻辑 ID 续派一次，收到新报告后验收完成。",
     failure: "漏发或重复唤醒、续派身份变化、验收未完成或宿主异常退出。",
   },
@@ -170,9 +170,9 @@ const SCENARIOS = [
     failure: "原进程归属或退出未确认、其它进程仍存活、任务或会话变化、自动启动或重复派发。",
   },
   {
-    id: "group-watchdog-crash", lane: "group-continue-host", timeoutMs: 450000,
+    id: "group-watchdog-crash", lane: "group-continue-host", timeoutMs: 750000,
     input: "隔离宿主在主调用期间退出，同一工作区保留普通执行和返工各一项，重开后等待共享巡检。",
-    expected: "首个五分钟巡检将两个原 attempt 交给原主会话验收，唤醒一次，群聊中止后记录用户停止来源。",
+    expected: "首个十分钟巡检将两个原 attempt 交给原主会话验收，唤醒一次，群聊中止后记录用户停止来源。",
     failure: "自动续跑次数、原会话、巡检时间或中止记录不符。",
   },
 ];

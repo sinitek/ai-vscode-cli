@@ -86,7 +86,7 @@ export function buildLoopGroupChatFinalStatusSection(task: {
       terminalStatus: "interrupted",
       body: buildLoopGroupChatFinalStatusBody(
         task,
-        task.loopPlusBlockerKind === "admin_required" ? "等待 Loop+ 管理员介入，五分钟巡检不会自动继续。处理完成后请手动继续。"
+        task.loopPlusBlockerKind === "admin_required" ? "等待 Loop+ 管理员介入，十分钟巡检不会自动继续。处理完成后请手动继续。"
           : isLoopPlusWakeEnabled(task) ? `${LOOP_PLUS_AUTO_RECOVERY_HINT}也可手动继续。`
           : status === "needs-review" ? "任务已暂停，整体任务尚未完成。" : "任务已中断，需要人工复核或继续。",
         status === "needs-review" ? "### 暂停说明" : "### 中断说明",

@@ -13,7 +13,7 @@ import { performance } from "perf_hooks";
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
-import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
+import { LOOP_SUBTASK_STARTUP_GRACE_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { describeLoopSubtaskError } from "../loopSubtaskFailure";
 import { getErrorInfo } from "../promptRetry";
 import type { ThinkingMode } from "../cli/types";
@@ -646,7 +646,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       reconcileInactiveRunner: () => {
         if (aborted || lostInvocation.signal.aborted || !runnerActive || (firstMainExecution && !firstMainExecution.admitted)) return;
         if (deps.isInvocationActive?.(request.target.tabId) === false) {
-          lostInvocation.abort(new Error("五分钟巡检确认主任务 Tab 已结束，结束通知尚未送达。"));
+          lostInvocation.abort(new Error("十分钟巡检确认主任务 Tab 已结束，结束通知尚未送达。"));
         }
       },
       wasCancelled: () => aborted || cancelled,
@@ -849,10 +849,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       isActive: () => {
         if (settled) return false;
         if (!invocationFinished && interactivePreparationDeadline !== undefined) return now() < interactivePreparationDeadline;
-        if (!invocationStarted) return now() < startupStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+        if (!invocationStarted) return now() < startupStartedAt + LOOP_SUBTASK_STARTUP_GRACE_MS;
         if (invocationFinished || !subtaskTarget) return false;
         if (deps.isInvocationActive?.(subtaskTarget.tabId) !== false) return true;
-        return invocationStartedAt === null || now() < invocationStartedAt + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+        return invocationStartedAt === null || now() < invocationStartedAt + LOOP_SUBTASK_STARTUP_GRACE_MS;
       },
       readLostDiagnostics: () => {
         const time = performance.now();
@@ -1115,7 +1115,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
               promptInput.onLoopPlusInteractiveStage = (next) => {
                 if (next === stage || aborted) return;
                 markStage(next);
-                interactivePreparationDeadline = next === "run-registered" ? undefined : now() + LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+                interactivePreparationDeadline = next === "run-registered" ? undefined : now() + LOOP_SUBTASK_STARTUP_GRACE_MS;
               };
               promptInput.onLoopPlusAssistantReply = observeAssistantReply;
               const execution = await runInvocation(promptInput, target, "subtask", {

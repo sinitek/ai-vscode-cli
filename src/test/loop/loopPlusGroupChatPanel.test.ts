@@ -1222,11 +1222,11 @@ test("renders a paused Loop+ review separately from active review and restores i
   const heldPage = html(held);
   assert.match(heldPage, /data-loop-plus-status="paused"/u);
   assert.match(heldPage, /data-loop-plus-phase="reviewing"/u);
-  assert.match(heldPage, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
+  assert.match(heldPage, /任务已暂停。十分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
   const erroredPage = html(build(snapshot, { status: "error" }));
   assert.match(erroredPage, /data-loop-plus-status="paused"/u);
   assert.match(erroredPage, /data-loop-plus-phase="reviewing"/u);
-  assert.match(erroredPage, /上次执行遇到错误。五分钟巡检/u);
+  assert.match(erroredPage, /上次执行遇到错误。十分钟巡检/u);
   for (const page of [heldPage, erroredPage]) {
   assert.match(page, /<div class="member-name">子任务 1：Alpha<\/div>\s*<div class="member-meta"[^>]*>(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/u);
   assert.match(page, /<div class="member-name">子任务 2：Bravo<\/div>\s*<div class="member-meta"[^>]*>(?:<span class="member-status-pending">)?待验收(?:<\/span>)?<\/div>/u);
@@ -1271,7 +1271,7 @@ test("renders a paused Loop+ review separately from active review and restores i
   assert.equal(JSON.stringify(queueSnapshot), queueBefore);
   assert.match(queuedPage, /data-loop-plus-status="paused"/u);
   assert.match(queuedPage, /data-loop-plus-phase="review_ready"/u);
-  assert.match(queuedPage, /上次执行遇到错误。五分钟巡检/u);
+  assert.match(queuedPage, /上次执行遇到错误。十分钟巡检/u);
   assert.equal(countValue(queuedPage, "queue"), "1");
   assert.equal(countValue(queuedPage, "reviewing"), "0");
   assertLoopPlusDetailCardsHidden(queuedPage);
@@ -1322,7 +1322,7 @@ test("renders an interrupted idle Loop+ task as paused with explicit continuatio
   const page = html(state);
   assert.match(page, /data-loop-plus-status="paused"/u);
   assert.match(page, /data-loop-plus-phase="idle"/u);
-  assert.match(page, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
+  assert.match(page, /任务已暂停。十分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
   assert.match(page, /<button[^>]*data-action="continueTask"/u);
   assert.doesNotMatch(page, /<button[^>]*data-action="stopTask"/u);
 });
@@ -1705,7 +1705,7 @@ test("interrupted open subtasks wait for continuation without thinking bubbles o
   assert.equal(state.loopPlus.visibleReviewCount, 0);
   const rendered = html(state);
   assert.match(rendered, /已中断，等待续跑/);
-  assert.match(rendered, /五分钟巡检会把失去执行 Tab 的子任务交给主任务验收/);
+  assert.match(rendered, /十分钟巡检会把失去执行 Tab 的子任务交给主任务验收/);
   assert.doesNotMatch(rendered, /data-thinking-id=/);
   assert.doesNotMatch(rendered, /data-loop-plus-count="reviewed"/u);
   assert.equal(countValue(rendered, "running"), "0");

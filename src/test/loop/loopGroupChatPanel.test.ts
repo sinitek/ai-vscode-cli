@@ -1943,7 +1943,7 @@ test("keeps a paused Loop+ review from looking active while a running subtask st
     assert.doesNotMatch(page, /data-thinking-kind="main"|Main task 思考中|member-status-reviewing">验收中|验收中（/u);
     assert.match(page, /<button[^>]*data-action="continueTask"/u);
     assert.doesNotMatch(page, /<button[^>]*data-action="stopTask"/u);
-    assert.match(page, /任务已暂停。五分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
+    assert.match(page, /任务已暂停。十分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复/u);
     assert.match(page, /任务已暂停，未完成/u);
   }
 });

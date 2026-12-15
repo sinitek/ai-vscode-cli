@@ -157,7 +157,7 @@ function assessGroupContinuePass(input) {
   if (input.sampleFailed === true) problems.push("process sample failed");
   if (input.ledgerMissing === true || input.ledgerCorrupt === true) problems.push("continue ledger is missing or corrupt");
   if (input.automaticWake) {
-    if (!(input.automaticWake.elapsedMs >= 300000) || input.automaticWake.stopSource !== "group-chat") problems.push("watchdog interval or manual stop not confirmed");
+    if (!(input.automaticWake.elapsedMs >= 600_000) || input.automaticWake.stopSource !== "group-chat") problems.push("watchdog interval or manual stop not confirmed");
   } else {
     if (repeat.before?.disabled !== true && repeat.before?.replacedByStop !== true) problems.push("repeat click left the continue action available or the running controls missing");
     if (repeat.openedAfterRepeat !== false || repeat.dialogStillOpen !== false) problems.push("repeat click reopened the continue dialog");
@@ -1120,7 +1120,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     }
     if (automaticWake) {
       const startedAt = Number(fs.readFileSync(path.join(root, "await-watchdog"), "utf8"));
-      await waitUntil(() => readFixtureLedger(root).continueCalls === 1, "automatic main invocation", 335000);
+      await waitUntil(() => readFixtureLedger(root).continueCalls === 1, "automatic main invocation", 635_000);
       const elapsedMs = Date.now() - startedAt;
       assert.deepEqual(readJson(closedControl.closedFile).tasks[0], closedControl.closedParent, "closed parent was modified by the watchdog");
       assert.ok(!readJson(restartSettingsFile).conversationTabs.tabs.some(tab => tab.sessionId === closedControl.closedSession), "watchdog recreated the closed main tab");

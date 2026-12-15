@@ -236,7 +236,7 @@ async function run() {
   const count = reportEvidence || recoverNextBatch ? (reportEvidence ? 1 : 2) : missingEvidence || process.argv.includes("--single") ? 1 : closeAndContinue || mixed || brokenSlot ? 4 : 9;
   const slotSizes = reportEvidence || recoverNextBatch || count === 1 ? [count] : mixed ? Array(count - unconfirmedCount).fill(1) : count === 4 ? [2, 1, 1] : [3, 3, 3];
   const parallelCount = recoverNextBatch ? 1 : count - unconfirmedCount;
-  const patrolDelayMs = automaticWake ? 315000 : 0;
+  const patrolDelayMs = automaticWake ? 615_000 : 0;
   // Cross the production auto-compaction threshold on the authorizing main turn.
   const reviewDecisionDelayMs = compactAfterReviewStarts ? 301000 : 0;
   assert.ok(archive && destination && native && fs.existsSync(native), "Pass a VSIX, an evidence directory and CODEX_REVIEW_TEST_EXECUTABLE");

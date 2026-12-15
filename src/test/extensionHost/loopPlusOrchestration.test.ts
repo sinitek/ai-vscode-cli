@@ -46,7 +46,7 @@ import { writeLoopPlusDecisionReceipt } from "../../loopPlusDecisionReceipt";
 import { loopPlusAcceptanceChecksFixture, loopPlusReviewVerdictFixture, withLoopPlusAcceptReviews } from "../loopPlusAcceptFixture";
 import { helperContextFromPrompt, invokeDecisionHelper, withDecisionHelperHome } from "../loopPlusDecisionHelperFixture";
 import { loopSubtaskAutoCompactions, scheduleAutoCompactAfterPrompt } from "../../loopSubtaskAutoCompact";
-import { startLoopWaitWatchdog } from "../../loopWaitWatchdog";
+import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, startLoopWaitWatchdog } from "../../loopWaitWatchdog";
 import { createLoopOrphanNoticeReceiver } from "../../extensionHost/loopOrphanNoticeReceiver";
 import type { ChatMessage } from "../../webview/types";
 import { createRunStatusHarness } from "../webview/tabRunStatusHarness";
@@ -2073,7 +2073,7 @@ test("durable wake replays the uncommitted frozen review, preserves a late sibli
   assert.equal(env.tasks.get(taskId)?.loopPlusAttemptCompletionReceipts?.[0].detail, "经过确认的同级交付");
   context.mock.timers.enable({ apis: ["setInterval"] } as never);
   context.after(startLoopWaitWatchdog([host.checkDurableMainTasks], error => { throw error; }));
-  context.mock.timers.tick(299_999);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
   assert.equal(env.mains.length, 2);
   context.mock.timers.tick(1);
   await flush();
@@ -2440,11 +2440,11 @@ test("each three-minute tick admits one interrupted main retry with one notice a
   env.tasks.set(taskId, { ...env.tasks.get(taskId)!, loopPlusMainRecoveryFailureCount: 99 });
   assert.equal(env.mainCalls(), 1);
   assert.equal(env.retryNotices.length, 0);
-  t.mock.timers.tick(299_999);
+  t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
   await flush();
   assert.equal(env.mainCalls(), 1);
   for (let retry = 1; retry <= 6; retry += 1) {
-    t.mock.timers.tick(retry === 1 ? 1 : 300_000);
+    t.mock.timers.tick(retry === 1 ? 1 : LOOP_WAIT_WATCHDOG_INTERVAL_MS);
     await flush();
     assert.equal(env.mainCalls(), retry + 1);
     assert.equal(env.retryNotices.length, retry);
@@ -2457,7 +2457,7 @@ test("each three-minute tick admits one interrupted main retry with one notice a
   }
   env.host.stopParent(taskId);
   await run.done;
-  t.mock.timers.tick(300_000);
+  t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   await flush();
   assert.equal(env.retryNotices.length, 6);
   assert.equal(new Set(frozenPrompts).size, 1);
@@ -2465,7 +2465,7 @@ test("each three-minute tick admits one interrupted main retry with one notice a
 });
 
 for (const sibling of ["运行中", "已中断"] as const) {
-  test(`五分钟巡检补唤醒已入队但漏通知的验收，同级任务${sibling}`, async (t) => {
+  test(`十分钟巡检补唤醒已入队但漏通知的验收，同级任务${sibling}`, async (t) => {
     const missedWake = new Error("模拟完成入队后缺少唤醒");
     const env = harness({
       maxConcurrency: 2,
@@ -2503,13 +2503,13 @@ for (const sibling of ["运行中", "已中断"] as const) {
     assert.equal(parked.currentReview?.eventId, eventId);
     assert.deepEqual(parked.running.map(({ subtaskId }) => subtaskId), ["running"]);
     env.host.checkWaitingTasks();
-    t.mock.timers.tick(299_999);
+    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
     assert.equal(env.mainCalls(), 1);
     t.mock.timers.tick(1);
     await flush();
     assert.equal(env.mainCalls(), 2);
     assert.deepEqual(env.mains[1].request.reviewEventIds, [eventId]);
-    t.mock.timers.tick(300_000);
+    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
     await flush();
     assert.equal(env.mainCalls(), 2);
     assert.equal(env.maxMains(), 1);
@@ -2519,18 +2519,18 @@ for (const sibling of ["运行中", "已中断"] as const) {
     assert.equal(snapshotOf(env.tasks.get(taskId)).seenAttempts.find(item => item.attemptId === ready.attemptId)?.acceptance, "passed");
     const callsAfterReview = env.mainCalls();
     if (sibling === "运行中") {
-      t.mock.timers.tick(300_000);
+      t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
       await flush();
       assert.equal(env.mainCalls(), callsAfterReview);
     }
     env.host.stopParent(taskId);
     await run.done;
-    t.mock.timers.tick(300_000);
+    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
     assert.equal(env.mainCalls(), callsAfterReview);
   });
 }
 
-test("五分钟巡检将三项为零作为补充需求提交，主任务按原 ID 续派并验收", async (context) => {
+test("十分钟巡检将三项为零作为补充需求提交，主任务按原 ID 续派并验收", async (context) => {
   const env = harness();
   context.mock.timers.enable({ apis: ["setInterval"] } as never);
   context.after(startLoopWaitWatchdog([
@@ -2546,7 +2546,7 @@ test("五分钟巡检将三项为零作为补充需求提交，主任务按原 I
   await flush();
   const parent = env.tasks.get(taskId)!;
   env.tasks.set(taskId, { ...parent, runtimeInterrupted: true, supplementalRequirements: ["保留历史报告"] });
-  context.mock.timers.tick(299_999);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
   assert.equal(env.mainCalls(), 1);
   context.mock.timers.tick(1);
   await flush();
@@ -2560,7 +2560,7 @@ test("五分钟巡检将三项为零作为补充需求提交，主任务按原 I
   assert.equal(saved.runtimeInterrupted, undefined);
   assert.equal(env.mains[1].request.kind, "user");
   assert.ok(env.mains[1].invocationModelPrompt.includes(requirement));
-  context.mock.timers.tick(300_000);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   assert.equal(env.mainCalls(), 2);
   assert.equal(env.attempts.length, 1);
   env.mains[1].resolve(decisionJson({ status: "steer", controls: [
@@ -2571,17 +2571,17 @@ test("五分钟巡检将三项为零作为补充需求提交，主任务按原 I
   assert.equal(resumed.request.subtaskId, "report");
   assert.notEqual(resumed.request.attemptId, original.request.attemptId);
   assert.equal(resumed.request.continueFromSubtaskId, "report");
-  context.mock.timers.tick(300_000);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   assert.equal(env.mainCalls(), 2);
   resumed.resolve({ outcome: "completed", detail: "已生成报告" });
   await flush();
   const review = env.mains[2];
   assert.deepEqual(review.request.reviewEventIds, [buildLoopPlusFinishEventId("report", resumed.request.attemptId)]);
-  context.mock.timers.tick(300_000);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   assert.equal(env.mainCalls(), 3);
   review.resolve(completedDecision({ reviewEventIds: review.request.reviewEventIds }));
   await run.done;
-  context.mock.timers.tick(300_000);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   assert.equal(env.tasks.get(taskId)?.status, "completed");
   assert.equal(env.tasks.get(taskId)?.supplementalRequirements?.length, 2);
   assert.equal(env.maxMains(), 1);
@@ -2742,7 +2742,7 @@ test("主任务可在同级验收中派新 ID 接替中断任务，两次交付�
     [["old", "closed"], ["ready", "reviewed"], ["replacement", "reviewed"]]);
 });
 
-test("验收等待的前置返工中断后，五分钟巡检唤醒处置并保留后继验收", async () => {
+test("验收等待的前置返工中断后，十分钟巡检唤醒处置并保留后继验收", async () => {
   const env = harness();
   const run = env.host.tryRun({ displayPrompt: "先完成前置，再验证后继" }, env.target, { schedulingMode: "event_driven" });
   const taskId = run.taskId!;
@@ -7068,7 +7068,7 @@ test("parks a pending successor when persisting a finish fails", async () => {
   assert.equal(env.messages.filter((item) => item === "loop-plus-completed").length, 0);
 });
 
-test("五分钟巡检在阻塞复核转为等待后重提可验收批次，保留同级执行", async (context) => {
+test("十分钟巡检在阻塞复核转为等待后重提可验收批次，保留同级执行", async (context) => {
   const gates: Array<() => void> = [];
   const env = harness({
     maxConcurrency: 2,
@@ -7108,7 +7108,7 @@ test("五分钟巡检在阻塞复核转为等待后重提可验收批次，保�
   assert.equal(stored()?.loopPlusBlockReview, undefined);
   assert.deepEqual(snapshotOf(stored()).running.map((item) => item.attemptId), [parkedId]);
   assert.equal(snapshotOf(stored()).currentReview?.eventId, review.request.reviewEventId);
-  context.mock.timers.tick(299_999);
+  context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
   await flush();
   assert.equal(env.mains.length, 3);
   context.mock.timers.tick(1);
@@ -12140,7 +12140,7 @@ test("two Loop+ task IDs in one workspace inherit global changes independently o
   await Promise.all([first.done, second.done]);
 });
 
-test("需求12 Loop+ durable: 五分钟匹配标签门禁与唯一待验收、补充及接收确认重试", async t => {
+test("需求12 Loop+ durable: 五分钟启动宽限与匹配标签门禁与唯一待验收、补充及接收确认重试", async t => {
   let now = 1_000;
   let activeTabAttempt = "";
   let deliver = false;
@@ -12184,7 +12184,7 @@ test("需求12 Loop+ durable: 五分钟匹配标签门禁与唯一待验收、�
   activeTabAttempt = "old-attempt";
   t.mock.timers.enable({ apis: ["setInterval"] } as never);
   const stop = startLoopWaitWatchdog([controller.checkWaitingTasks], error => { throw error; });
-  t.mock.timers.tick(300_000);
+  t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   await flush(); stop();
   const saved = env.tasks.get(taskId)!;
   const snapshot = snapshotOf(saved);

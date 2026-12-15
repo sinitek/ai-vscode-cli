@@ -130,19 +130,19 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ### Loop+ 冷启动恢复与在宿主巡检的边界
 
-- 热宿主每五分钟按实时执行权及任务、逻辑子任务、attempt 核对子任务 Tab；运行或修复中的成员失去执行者后进入原主任务待验收队列，缺少终态证据记录 `unconfirmed`，主任务再依据报告和产物决定通过或返工。仍在执行、启动交接、收尾和活动同级沿用当前调用；用户停止父任务后的开放成员等待显式继续。
+- 热宿主每十分钟按实时执行权及任务、逻辑子任务、attempt 核对子任务 Tab；运行或修复中的成员失去执行者后进入原主任务待验收队列，缺少终态证据记录 `unconfirmed`，主任务再依据报告和产物决定通过或返工。仍在执行、启动交接、收尾和活动同级沿用当前调用；用户停止父任务后的开放成员等待显式继续。
 - 冷宿主重建没有旧执行器，不接管旧 CLI 进程。自动恢复要求原主 Tab 仍打开、CLI/会话/任务身份及快照匹配，并处于可靠首次中断时间的一小时窗口；否则保留快照，等群聊“继续执行”或原主会话显式续跑。显式入口另核对工作区、主会话忙闲和主动停止/完成门禁。重复巡检与重建按原 attempt、任务版本和事件 ID 幂等处理。
 - 冷重建先判定恢复准入，再判断原 attempt 是否有匹配终态。唯一完成回执优先；其次只采信绑定原 attempt 的带最终回复的 `end` 或明确失败读回。关窗清理写入的 `stopped` 保留开放 attempt。匹配终态才按原 attempt 结算，并沿原冻结批次/报告队列处理。没有匹配终态的运行中或返修中开放 attempt 不生成 `unconfirmed` 验收事件：在冷恢复准入成功后，沿原逻辑子任务及 attempt 继续执行，保留运行/返修状态、历史、个人报告关联和沟通文件；重复巡检按原 ID 幂等，不重复启动。没有自动恢复资格或身份、快照、存储不能核实时，保留开放快照等待显式继续；显式继续成功提交后才恢复原 attempt。无需完整验收的成功报告仍在 report 队列等待主任务确认。
 - 用户主动停止时保留父任务停止门禁和原开放 attempt。显式点「继续执行」并成功提交后，运行中或返修中的成员以原 ID 和兼容会话续跑。返修轮次、报告和已有真实验收事件保留。重复继续或巡检不会重复启动。已误入验收的旧记录仅在能核对中断来源、尚未裁决且没有真实交付时恢复。
 - 详细规则见[冷启动恢复与在宿主巡检的边界](../design-docs/loop-crash-recovery.md#loop-冷启动恢复与在宿主巡检的边界)和[宿主仍存活时的等待巡检](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
 - Loop+ 按主任务 ID 领取执行权。其它任务持有旧版锁时仍可创建或继续本任务；同一任务在新旧窗口间保持互斥。
-- 需求 12：Loop 与 Loop+ 共用五分钟失联巡检，按父任务、子任务、当前 attempt 和实际运行态核对标签，选中与可见状态不影响判断。活动 CLI、启动/收尾、完成回执、父身份、所有权、停止/暂停与版本竞争均保护原状态。经典确定孤儿标记已完成且结果待主任务核查，不伪造成功；Loop+ 进入待验收（unconfirmed），不视为成功。补充说明与结算同次持久化，包含三项身份、结果未知及检查报告/产物建议；稳定通知键和 durable outbox 支持投递失败、已完成成员及宿主重建后的重试，原主会话只追加一次通知并被唤醒。旧记录身份不足时跳过，关闭原主 Tab 不自动重建或转投。
+- 需求 12：Loop 与 Loop+ 共用十分钟失联巡检，按父任务、子任务、当前 attempt 和实际运行态核对标签，选中与可见状态不影响判断。活动 CLI、启动/收尾、完成回执、父身份、所有权、停止/暂停与版本竞争均保护原状态。经典确定孤儿标记已完成且结果待主任务核查，不伪造成功；Loop+ 进入待验收（unconfirmed），不视为成功。补充说明与结算同次持久化，包含三项身份、结果未知及检查报告/产物建议；稳定通知键和 durable outbox 支持投递失败、已完成成员及宿主重建后的重试，原主会话只追加一次通知并被唤醒。旧记录身份不足时跳过，关闭原主 Tab 不自动重建或转投。
 - 普通 Loop+ 交互子任务登记执行者后才算启动。登记前允许读取配置、解析模型或会话等阶段持续推进。若本宿主确认该次子任务从未登记，且同一准备阶段停滞满五分钟，巡检取消准备，原主任务会收到附具体阶段的启动失败。精确匹配的完成回执优先用于验收。
 - Loop+ 沿原逻辑 ID 启动新 attempt 时，兼容会话若对应唯一空闲、消息归属及任务身份均匹配的子任务 Tab，则复用原标签和会话。标签忙碌、身份不符或候选不唯一时新建标签。
 - 普通 Loop+ 主任务等待时，若运行中、修复中、验收中均为零，分钟巡检向当前宿主持有的任务提交一条系统补充需求。补充记录与主任务消息同次保存，群聊沟通中可查看。“已中断，等待续跑”由主任务处置。主任务可沿原任务续用相容会话，缺少可复用绑定时开新会话。需要新子任务接替时，将关闭旧任务和派出接替者一起提交。有后继依赖原任务时沿原 ID 续派。主任务根据接续交付验收或确认报告，满足全部条件后结案。用户中止、暂停和等待澄清遵循原恢复门禁。
-- 每五分钟巡检 AI 助手面板中仍打开的普通 Loop+ 主任务 Tab（不要求选中）；已关闭或缺失的主 Tab、只有子任务 Tab 的任务不进入自动巡检、不改任务记录，也不自动重建主 Tab。热宿主按实时执行所有权处理失联 attempt，无法确认时可将其交原主任务核验；宿主冷重建按准入与持久化原 attempt 分别处置：匹配终态才结算，没有终态则恢复原开放工作，不得写成待验收。用户主动停止仍只整理待验收项并保留 stopped 门禁，验收执行等显式继续。
-- 扩展宿主以一个共享的 5 分钟巡检时钟检查经典 Loop、已打开主 Tab 的 Loop+ 子任务失联及主任务恢复，并刷新已打开的群聊面板。Loop+ 主任务须保持主 Tab 打开，且中断不超过一小时才自动恢复；关闭 Tab 或超过窗口后仅可显式继续。失联后唤醒原主任务检查已有汇报和产物，由其决定验收还是沿原身份继续，不把进程退出推断为成功。
+- 每十分钟巡检 AI 助手面板中仍打开的普通 Loop+ 主任务 Tab（不要求选中）；已关闭或缺失的主 Tab、只有子任务 Tab 的任务不进入自动巡检、不改任务记录，也不自动重建主 Tab。热宿主按实时执行所有权处理失联 attempt，无法确认时可将其交原主任务核验；宿主冷重建按准入与持久化原 attempt 分别处置：匹配终态才结算，没有终态则恢复原开放工作，不得写成待验收。用户主动停止仍只整理待验收项并保留 stopped 门禁，验收执行等显式继续。
+- 扩展宿主以一个共享的 10 分钟巡检时钟检查经典 Loop、已打开主 Tab 的 Loop+ 子任务失联及主任务恢复，并刷新已打开的群聊面板。Loop+ 主任务须保持主 Tab 打开，且中断不超过一小时才自动恢复；关闭 Tab 或超过窗口后仅可显式继续。失联后唤醒原主任务检查已有汇报和产物，由其决定验收还是沿原身份继续，不把进程退出推断为成功。
 - 经典 Loop 按成员处理失联并保留活动同级和批次门禁，批次就绪后唤醒原主循环。普通 Loop+ 将失联的开放 attempt 交回原验收队列。主任务按已有报告和产物验收，可通过或沿原逻辑 ID 安排返工。用户停止父任务时仍单独对账，已停止的结果保留停止语义。启动准备、隐藏重试、收尾和活动同级保留原执行身份。
 - 经典 Loop 每完成一个子任务或收到补充需求，就唤醒同一主循环。唤醒时已经提交且尚未核对的多份子任务汇报会在同一次主调用中汇总审阅，主任务据此按剩余名额决定是否补派；主调用或 JSON 纠错期间新到的汇报排队留给下一次调用，不中止当前主模型。当前有效 JSON 决策完成校验后仍会写入决策结论和本轮已读报告水位；若有晚到未读汇报，`completed` 或 `blocked` 的业务字段和群聊发言保留，但任务状态在同一原子更新中保持运行，避免过早发布终态或群聊收束。原控制器随即唤醒，并由下一次主调用集中读取队列；只有队列处理完后才可最终结束。晚到汇报保持未读至下一次判断；同 ID 重派须先处理该项未读报告。补充需求会使当前决策失效并中止主模型调用，返回 `pending-requirements` 后同轮重新决策。未读报告处理前不因 `waiting` 误暂停；仍在执行或待启动的子任务继续占用名额。仅增派与在途工作写入范围、冲突组及续接来源均无冲突的任务，无需补派时返回 `waiting`。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。
 - 经典 Loop 唤醒主任务时遇到短时任务身份事务锁，保留当前轮次并在锁释放后自动继续。已返回的主模型决策保留到写入成功，避免重复发起模型调用。等待期间已保存的停止操作仍然生效。
@@ -248,7 +248,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 - 仅调整状态展示，不改变任务状态、调度、验收或权限语义，无需更新 ontology。实现：`src/webview/loopGroupChatPanel.ts`、`src/webview/loopGroupChatPanelRenderer.ts`、`src/webview/loopGroupChatPanelStyles.ts`；回归：`src/test/loop/loopGroupChatPanel.test.ts`、`src/test/loop/loopPlusGroupChatPanel.test.ts`。
 - 普通 Loop+ 群聊在「待启动」和「等待返修」后显示当前未满足的前置依赖，例如「等待返修 依赖[子任务 1]」。编号与成员列表一致，前置满足后随刷新移除。只因写入冲突排队的返修显示「等待返修」。[调度快照与阻塞原因](../design-docs/loop-plus-scheduling.md#阻塞观测与恢复)
 - 普通 Loop+ 的待启动子任务在所有直接前置的最新尝试执行成功后自动参与调度。有可用并发名额且无写入冲突时立即启动。验收或免验收报告确认继续按原流程处理。详见[前置满足条件](../design-docs/loop-plus-scheduling.md#前置满足条件)。
-- 经典 Loop 派发先持久化为“待启动”，运行 Tab 和执行器登记后才写为“运行中”。冲突组后续成员展示依赖的前置子任务标题，前置成功后批次自动启动后继；前置失败时后续工作返回主任务重新评估。Loop 与 Loop+ 的主任务提示均列出本宿主当前执行 Tab 的子任务及 attempt 身份。经典 Loop 已启动的 attempt 暂无匹配运行 Tab 时显示“等待中”，每五分钟核对持久状态与活动执行 Tab，确认失联后向原主任务发送可恢复通知，主任务可沿原子任务 ID 续派；Loop+ 无匹配 Tab 的执行项投影为“待启动”。
+- 经典 Loop 派发先持久化为“待启动”，运行 Tab 和执行器登记后才写为“运行中”。冲突组后续成员展示依赖的前置子任务标题，前置成功后批次自动启动后继；前置失败时后续工作返回主任务重新评估。Loop 与 Loop+ 的主任务提示均列出本宿主当前执行 Tab 的子任务及 attempt 身份。经典 Loop 已启动的 attempt 暂无匹配运行 Tab 时显示“等待中”，每十分钟核对持久状态与活动执行 Tab，确认失联后向原主任务发送可恢复通知，主任务可沿原子任务 ID 续派；Loop+ 无匹配 Tab 的执行项投影为“待启动”。
 
 ## Loop / Loop+ 中止任务日志导出
 
@@ -426,7 +426,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 ## Loop / Loop+ 中断后继续执行
 
-- Loop+ 主任务因宿主中断而记录为 `stopped` + `runtimeInterrupted` 时，群聊显示保留进度。只有主任务 Tab 仍打开且中断在一小时内，五分钟巡检才自动恢复；否则用户可显式继续。继续入口可用时隐藏中止入口，两按钮互斥。自动恢复仍遵守原会话身份和执行权核验。
+- Loop+ 主任务因宿主中断而记录为 `stopped` + `runtimeInterrupted` 时，群聊显示保留进度。只有主任务 Tab 仍打开且中断在一小时内，十分钟巡检才自动恢复；否则用户可显式继续。继续入口可用时隐藏中止入口，两按钮互斥。自动恢复仍遵守原会话身份和执行权核验。
 - 经典 Loop 的父控制器退出但当前宿主仍持有开放子任务调用时，群聊继续会恢复父任务并把该调用交给新的主控制器等待；恢复批次复用同一调用，不重复启动子任务。
 - 子任务停止或失败时仍保留 Tab；重新执行并成功完成后，自动清理同一父任务、同一子任务的当前及更早闲置 Tab，不删除 CLI 会话和聊天记录，不关闭运行中或更新的替代 Tab。Loop+ 主模型 `close` / `reprompt` 可以升级此前停止请求；恢复后缺少旧 attempt 句柄时仍清理对应旧 Tab。实现：`src/extensionHost/loopSubtaskTabs.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`、`src/extensionHost/loopPlusOrchestration.ts`；回归：`src/test/session/sessionTabCliSwitch.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。
 - 普通 Loop / Loop+ 续跑在准备时读取配置，并使用原生会话绑定及 runner 指纹匹配会话。历史的配置锁超时续跑方案见已归档计划。
@@ -946,11 +946,11 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 经典 Loop 子任务拥有自身 Tab 的首条任务消息，携带父任务、子任务、轮次与 attempt 身份。即使 CLI 尚未输出助手内容，运行 Tab 查询与群聊状态也能匹配实际执行者。
 
-Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 五分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，成员转为 `blocked`，并通过可重试的持久通知交回原主任务处理；没有启动的派发项恢复为 `pending`，清理活动子任务索引并持久唤醒主任务重新评估派发，不报告未知结果或伪造完成。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
+Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 十分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，成员转为 `blocked`，并通过可重试的持久通知交回原主任务处理；没有启动的派发项恢复为 `pending`，清理活动子任务索引并持久唤醒主任务重新评估派发，不报告未知结果或伪造完成。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
 
 ### 经典 Loop 熔断任务五分钟自动复核
 
-经典 Loop 主任务因业务决策返回 `blocked` 而进入 `needs-review` 后，五分钟巡检会在原工作区中仍打开身份匹配、当前空闲的主任务 Tab 上恢复原任务，让主模型重新复核熔断摘要与未完成工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时不自动唤醒。恢复提交按任务文件及版本 CAS，重复巡检不能重复启动。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。
+经典 Loop 主任务因业务决策返回 `blocked` 而进入 `needs-review` 后，十分钟巡检会在原工作区中仍打开身份匹配、当前空闲的主任务 Tab 上恢复原任务，让主模型重新复核熔断摘要与未完成工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时不自动唤醒。恢复提交按任务文件及版本 CAS，重复巡检不能重复启动。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。
 
 实现：`src/extensionHost/loopModelSwitchResume.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/extension.ts`、`src/loopGroupChatPanelState.ts`、`src/webview/loopGroupChatPanel.ts`；回归：`src/test/extensionHost/loopModelSwitchResume.test.ts`、`src/test/extensionHost/loopCrashRecovery.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/loop/loopGroupChatCoordinator.test.ts`、`src/test/loop/loopGroupChatPanelState.test.ts`、`src/test/loop/loopGroupChatPanel.test.ts`。
 
@@ -1064,7 +1064,7 @@ Loop 与 Loop+ 共用中文熔断摘要的展示结构。Loop+ 开头说明受�
 
 业务 `blocked` 在主聊天、群聊摘要和暂停记录中统一显示为“熔断”。Loop+ 说明哪个交付因何受阻，已尝试哪些办法，以及仍需满足的恢复条件。主模型调用失败和调度协议错误分别显示执行和协议诊断，历史摘要仍可阅读。
 
-普通 Loop+ 成功续跑时清除上次暂停说明。若宿主后来失去主任务调度器，中断卡显示此次失联和五分钟巡检的恢复方式。另一个窗口仍持有任务执行权时，本窗口没有运行 Tab 不会把任务显示为已停止。先前的业务熔断可在群聊历史中查看。
+普通 Loop+ 成功续跑时清除上次暂停说明。若宿主后来失去主任务调度器，中断卡显示此次失联和十分钟巡检的恢复方式。另一个窗口仍持有任务执行权时，本窗口没有运行 Tab 不会把任务显示为已停止。先前的业务熔断可在群聊历史中查看。
 
 ## 2026-11-23 Loop / Loop+ 可恢复熔断方案澄清
 
@@ -1076,13 +1076,13 @@ Loop+ 主任务改派正在返工的子任务时，子任务会同时收到最�
 
 普通 Loop+ 的子任务已返回结果、父任务记录暂时被锁时，宿主保留这次交付，锁释放后继续保存。正在进行的验收保持原批次，群聊只收到一次回报。宿主已确认用户中止时，保存迟到结果仍保留中止状态。详见[子任务回报遇到存储竞争](../design-docs/loop-plus-scheduling.md#子任务回报遇到存储竞争)。
 
-普通 Loop+ 收到可结案的 `completed` 回复时，`src/extensionHost/loopPlusOrchestration.ts` 将冻结批次的确认和任务完成状态一起保存。遇到明确的任务身份锁竞争时，当前宿主保留已校验的回复，先短暂退避，再由五分钟巡检唤醒同一等待者。重试时重新核对当前任务和快照，处理用户中止及晚到的补充需求。完成提交确认成功后才发布完成通知。详见[完成回复遇到任务存储锁](../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁)。
+普通 Loop+ 收到可结案的 `completed` 回复时，`src/extensionHost/loopPlusOrchestration.ts` 将冻结批次的确认和任务完成状态一起保存。遇到明确的任务身份锁竞争时，当前宿主保留已校验的回复，先短暂退避，再由十分钟巡检唤醒同一等待者。重试时重新核对当前任务和快照，处理用户中止及晚到的补充需求。完成提交确认成功后才发布完成通知。详见[完成回复遇到任务存储锁](../design-docs/loop-plus-scheduling.md#完成回复遇到任务存储锁)。
 
 普通 Loop+ 验收和派发返工时遇到短暂身份锁，会保留已提交的结论并在核对持久化调度快照后从被锁挡住的步骤继续，不重放已提交派发。消费者失败会记录脱敏的决策阶段与快照诊断；暂停写入持续退避重试，直至确认持久化或发现父任务身份/快照已变化。主任务暂停后，即使其它子任务还在收尾，也可以从群聊点击“继续执行”，或在原主任务 Tab 发送“继续”。已有子任务继续受关页保护，主调用执行中或发送正在等待确认时仍有并发保护。详见[验收写入和暂停续跑](../design-docs/loop-plus-scheduling.md#验收写入和暂停续跑)。
 
 Loop+ 每个子任务的每个验收 attempt 单独形成个人审查报告：一张表合并六项基础检查和全部选定附加审查，并附失败原因、修改归纳及复验方式。群聊逐事件显示报告；失败时宿主持久化显式返工义务并自动以原逻辑 ID 续接相兼容的子任务会话，返工提示只交付该成员个人报告。旧版没有独立报告文件时依据该事件已保存的证据重建；证据不足则显式说明，不拆分批次公共表。已有旧版同 ID 排队返工以自身 `continueFromSubtaskId` 和最近一条未免返工的失败事件定位报告；历史失败不自动复活，旧版 `noRepairReason` 保留免返工语义。没有兼容会话时保留原子任务指令与个人报告上下文。修复派发后仍须再次验收，并以最新报告继续下一轮；停止、暂停、身份锁及 CLI/配置会话兼容性保护保持有效。实现见 `src/extensionHost/loopPlusOrchestration.ts`、`src/loopPlusScheduler.ts`、`src/loopPlusAcceptancePlan.ts` 和 `src/loopPlusDecision.ts`。
 
-当前宿主通过共享的 5 分钟巡检时钟检查普通 Codex Loop+ 已发送回合的明确意外退出；累计次数没有上限，但同一次中断最多自动续跑一小时，后续自动续跑再次意外退出沿用首次中断时间，不刷新期限。可重试的 CLI 或协议错误先重试一次，连续失败时每个巡检周期最多再试一次。群聊显示重试序号和脱敏原因。重发及宿主重启恢复均核对原主 Tab 仍在 AI 助手面板打开、任务状态、会话和线程；原 Tab 关闭或缺失时不巡检、不重建，超过一小时或旧记录缺少可靠中断时间时保留任务等待显式继续。启动交接宽限与巡检周期分别计算。
+当前宿主通过共享的 10 分钟巡检时钟检查普通 Codex Loop+ 已发送回合的明确意外退出；累计次数没有上限，但同一次中断最多自动续跑一小时，后续自动续跑再次意外退出沿用首次中断时间，不刷新期限。可重试的 CLI 或协议错误先重试一次，连续失败时每个巡检周期最多再试一次。群聊显示重试序号和脱敏原因。重发及宿主重启恢复均核对原主 Tab 仍在 AI 助手面板打开、任务状态、会话和线程；原 Tab 关闭或缺失时不巡检、不重建，超过一小时或旧记录缺少可靠中断时间时保留任务等待显式继续。启动交接宽限与巡检周期分别计算。
 
 主模型协议纠错与主任务意外退出恢复均不设累计次数上限。验收通过或无需验收的成功报告确认时可清理旧版 `loopPlusMainRecoveryFailureCount`。AI 面板与群聊分别持久记录中止来源 `ai-panel`、`group-chat`。身份、快照或退出原因不明时结束旧回合的重发资格，后续巡检重新核对持久任务。见[恢复规则](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
@@ -1092,7 +1092,7 @@ Loop+ 每个子任务的每个验收 attempt 单独形成个人审查报告：�
 
 ## 2026-12-01 Loop+ 管理员介入型阻塞
 
-事件驱动 Loop+ 的结构化阻塞支持 `admin_required`：仅在主任务确认必须由 Loop+ 管理员处理、无法在现有权限内安全推进时使用，并要求记录阻塞依据、管理员动作和恢复条件。宿主将该类型与 `needs-review` 同次持久化；五分钟巡检及冷启动恢复不得自动重发主任务，但仍可安全对账子任务结果。群聊“继续执行”、群聊提交“补充需求”、原主会话多行输入框执行均可手动恢复；只有恢复状态写入成功才清除标记，补充内容随原任务处理。其他会话不会据此解除标记。宿主无法确认已打开主调用的终态时，以 `LOOP_PLUS_RUN_UNCONFIRMED` 分类为管理员介入，避免不确定调用被巡检重复发送。经典 Loop 与普通可恢复阻塞保持原行为。
+事件驱动 Loop+ 的结构化阻塞支持 `admin_required`：仅在主任务确认必须由 Loop+ 管理员处理、无法在现有权限内安全推进时使用，并要求记录阻塞依据、管理员动作和恢复条件。宿主将该类型与 `needs-review` 同次持久化；十分钟巡检及冷启动恢复不得自动重发主任务，但仍可安全对账子任务结果。群聊“继续执行”、群聊提交“补充需求”、原主会话多行输入框执行均可手动恢复；只有恢复状态写入成功才清除标记，补充内容随原任务处理。其他会话不会据此解除标记。宿主无法确认已打开主调用的终态时，以 `LOOP_PLUS_RUN_UNCONFIRMED` 分类为管理员介入，避免不确定调用被巡检重复发送。经典 Loop 与普通可恢复阻塞保持原行为。
 
 实现：`src/loopBlocker.ts`、`src/loopPlusDecision.ts`、`src/loopPlusInterruptionSource.ts`、`src/loopTaskStore.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/loopFinalSummary.ts`、`src/loopGroupChatPanelState.ts`；回归：`src/test/loop/loopBlocker.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`、`src/test/extensionHost/loopPlusRuntimeIntegration.test.ts`。
 

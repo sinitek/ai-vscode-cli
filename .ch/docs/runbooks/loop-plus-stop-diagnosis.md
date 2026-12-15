@@ -25,7 +25,7 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 ## 管理员介入型阻塞
 
-若摘要明确提示等待 Loop+ 管理员，任务记录含 `loopPlusBlockerKind=admin_required`。五分钟巡检和宿主重建不会自动重新调用主任务；它仍可整理已知子任务结果，但不会据此绕过阻塞。管理员完成摘要列出的操作并核对恢复条件后，可以点击群聊“继续执行”、提交“补充需求”，或在 AI 对话面板的原主会话多行输入框中执行。宿主仅在恢复状态写入成功后清除标记；群聊补充若暂不能恢复仍保持待处理。若原因是 `LOOP_PLUS_RUN_UNCONFIRMED`，先人工核对原主调用是否已结束及其结果，再使用任一入口继续，避免重复发送不确定的调用。
+若摘要明确提示等待 Loop+ 管理员，任务记录含 `loopPlusBlockerKind=admin_required`。十分钟巡检和宿主重建不会自动重新调用主任务；它仍可整理已知子任务结果，但不会据此绕过阻塞。管理员完成摘要列出的操作并核对恢复条件后，可以点击群聊“继续执行”、提交“补充需求”，或在 AI 对话面板的原主会话多行输入框中执行。宿主仅在恢复状态写入成功后清除标记；群聊补充若暂不能恢复仍保持待处理。若原因是 `LOOP_PLUS_RUN_UNCONFIRMED`，先人工核对原主调用是否已结束及其结果，再使用任一入口继续，避免重复发送不确定的调用。
 
 该标记只适用于事件驱动 Loop+。普通 `recoverable` 阻塞沿现有复核和续跑流程处理；经典 Loop 不识别该类型。可用 `src/test/extensionHost/loopPlusOrchestration.test.ts` 的“管理员介入阻塞需经主任务复核，巡检不续跑，手动恢复可处理已保存的补充需求”及“多行指令与管理员阻塞恢复同次提交”回归核对巡检隔离、补充排队、恢复消息和写入失败时标记保留。
 
@@ -39,7 +39,7 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 回归：`src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。旧任务只保存 `finalSummary`，仍可展示；新决策的 `blocker` 不完整会被要求补齐。
 
-## Loop+ 五分钟巡检没有恢复主任务
+## Loop+ 十分钟巡检没有恢复主任务
 
 从 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 按父任务 `taskId` 和时间顺序核对以下事件。这组恢复诊断即使关闭调试日志也会记录；相同任务、阶段和原因在 15 分钟内限频。
 

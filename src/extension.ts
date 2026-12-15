@@ -1910,7 +1910,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     classicBlockedWatchdogStarts.add(task.id);
     const profile = task.originProfile;
     const input = applyLoopModelRoutingToPrompt({
-      displayPrompt: "五分钟巡检恢复经典 Loop 熔断后的主任务复核。请读取已有结果和阻塞摘要，判断是否有新的可行推进路径。",
+      displayPrompt: "十分钟巡检恢复经典 Loop 熔断后的主任务复核。请读取已有结果和阻塞摘要，判断是否有新的可行推进路径。",
       modelPrompt: task.rootPrompt,
       contextTags: [],
       loopMainThinkingMode: profile?.mainThinkingMode,

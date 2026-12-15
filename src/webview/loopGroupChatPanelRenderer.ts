@@ -122,7 +122,7 @@ const STRINGS = {
     loopPlusWakeYes: "是",
     loopPlusWakeNo: "否",
     loopPlusActivityWaiting: "等待执行结束。主任务没有在生成。",
-    loopPlusActivityAwaitingContinuation: "部分子任务已中断。五分钟巡检会把失去执行 Tab 的子任务交给主任务验收。",
+    loopPlusActivityAwaitingContinuation: "部分子任务已中断。十分钟巡检会把失去执行 Tab 的子任务交给主任务验收。",
     loopPlusActivityReviewPending: "已有子任务排队等待验收，当前验收尚未开始。任务不能视为已完成。",
     loopPlusActivityReviewing: "{status}（{subtask}）。当前验收不表示其它执行已经结束。",
     loopPlusActivityStopped: "用户已中止主任务。待验收项已保留，点击继续执行后恢复验收。",

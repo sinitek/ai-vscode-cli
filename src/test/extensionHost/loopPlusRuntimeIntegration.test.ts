@@ -249,7 +249,7 @@ test("普通 Loop+ 新派发先保存 waiting，准入后只认领并启动一�
 });
 
 for (const state of ["waiting", "claimed", "legacy"] as const) {
-  test(`宿主重建后五分钟巡检按 ${state} 记录恢复同一开放 attempt`, { timeout: 5000 }, async () => {
+  test(`宿主重建后十分钟巡检按 ${state} 记录恢复同一开放 attempt`, { timeout: 5000 }, async () => {
     const records = createMemoryTaskPersistence();
     const fixture = createLoopPlusRuntimeFixture({ taskPersistence: records, commitOrdinaryRun: records.commitOrdinaryRun });
     const taskId = `restart-${state}`;
@@ -667,9 +667,9 @@ function coldDualMemberSnapshot(): LoopPlusSchedulerSnapshot {
 const coldDualSourceSnapshot = JSON.stringify(coldDualMemberSnapshot());
 
 for (const { entry, productionMerge, failResetWrite } of [
-  { entry: "激活", productionMerge: false, failResetWrite: false }, { entry: "五分钟巡检", productionMerge: false, failResetWrite: false },
+  { entry: "激活", productionMerge: false, failResetWrite: false }, { entry: "十分钟巡检", productionMerge: false, failResetWrite: false },
   { entry: "显式继续", productionMerge: false, failResetWrite: false }, { entry: "激活", productionMerge: true, failResetWrite: false },
-  { entry: "五分钟巡检", productionMerge: true, failResetWrite: false }, { entry: "显式继续", productionMerge: true, failResetWrite: false },
+  { entry: "十分钟巡检", productionMerge: true, failResetWrite: false }, { entry: "显式继续", productionMerge: true, failResetWrite: false },
   { entry: "激活", productionMerge: true, failResetWrite: true },
   { entry: "关窗后的停止记录", productionMerge: true, failResetWrite: false },
   { entry: "群聊中止后重开", productionMerge: true, failResetWrite: false },
@@ -677,7 +677,7 @@ for (const { entry, productionMerge, failResetWrite } of [
 ] as const) {
   test(`同父开放成员冷恢复：${entry}${productionMerge ? "（生产合并）" : ""}${failResetWrite ? "写盘失败回滚后重试" : ""}沿两个原 ID 执行，分别确认普通报告和第二轮返修`, { timeout: 10000 }, async t => {
     const { startLoopWaitWatchdog, LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
-    if (entry === "五分钟巡检") t.mock.timers.enable({ apis: ["setInterval"] } as never);
+    if (entry === "十分钟巡检") t.mock.timers.enable({ apis: ["setInterval"] } as never);
     const taskId = "cold-dual-members";
     let fixture!: ReturnType<typeof createLoopPlusRuntimeFixture>;
     let owner: string | undefined;
@@ -755,7 +755,7 @@ for (const { entry, productionMerge, failResetWrite } of [
     const repairSource = { subtaskId: "repair", attemptId: "repair-1", finishEventId: buildLoopPlusFinishEventId("repair", "repair-1") };
     const trigger = () => {
       if (entry === "激活") host.checkDurableMainTasks("activation");
-      else if (entry === "五分钟巡检") t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
+      else if (entry === "十分钟巡检") t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
       else invocations.push(fixture.adapter.runEventDriven(prompt("继续原任务"), { resumeTaskId: taskId, resumeRequested: true }, fixture.target));
     };
     try {
@@ -806,7 +806,7 @@ for (const { entry, productionMerge, failResetWrite } of [
         fixture.publish(input, tabId, { status: "end", content: decision({ status: "accept", reviewEventId: repairEventId }) });
       });
       fixture.queueMain((input, tabId) => fixture.publish(input, tabId, { status: "end", content: completedDecision() }));
-      if (entry === "五分钟巡检") {
+      if (entry === "十分钟巡检") {
         stopWatchdog = startLoopWaitWatchdog([host.checkDurableMainTasks], error => { throw error; });
         t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
         assert.deepEqual(fixture.attemptCalls, []);
@@ -911,7 +911,7 @@ for (const { entry, productionMerge, failResetWrite } of [
       host.dispose();
       await new Promise(resolve => setImmediate(resolve));
       fixture.dispose();
-      if (entry === "五分钟巡检") t.mock.timers.reset();
+      if (entry === "十分钟巡检") t.mock.timers.reset();
     }
   });
 }
@@ -5086,11 +5086,11 @@ test("主任务执行 Tab 退出且结束通知丢失时，共享巡检释放原
     const running = fixture.adapter.runEventDriven(prompt(), { schedulingMode: "event_driven" }, fixture.target);
     await waitForLoopPlus(() => fixture.mainCalls.length === 1, "原主调用已启动");
     const host = fixture.adapter.host();
-    const { startLoopWaitWatchdog } = await import("../../loopWaitWatchdog");
+    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS, startLoopWaitWatchdog } = await import("../../loopWaitWatchdog");
     context.after(startLoopWaitWatchdog([host.checkWaitingTasks], error => { throw error; }));
     host.checkWaitingTasks();
     active = false;
-    context.mock.timers.tick(299_999);
+    context.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
     assert.equal(fixture.mainCalls.length, 1);
     context.mock.timers.tick(1);
     await waitForLoopPlus(() => fixture.mainCalls.length === 2, "失联主调用由原任务接续");
@@ -5106,7 +5106,7 @@ test("主任务执行 Tab 退出且结束通知丢失时，共享巡检释放原
 });
 
 test("登记前的交互准备按实际进度巡检，停滞只报告一次启动失败", { timeout: 5000 }, async () => {
-  const { LOOP_WAIT_WATCHDOG_INTERVAL_MS: interval } = await import("../../loopWaitWatchdog");
+  const { LOOP_SUBTASK_STARTUP_GRACE_MS: interval } = await import("../../loopWaitWatchdog");
   const entered = createDeferred<PromptRunInput>();
   const release = createDeferred();
   const preparationStatuses: string[] = [];
@@ -5173,7 +5173,7 @@ test("登记前的交互准备按实际进度巡检，停滞只报告一次启�
 });
 
 test("登记前在超时边界主动中止，巡检保留停止结果", { timeout: 3000 }, async () => {
-  const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+  const { LOOP_SUBTASK_STARTUP_GRACE_MS } = await import("../../loopWaitWatchdog");
   const entered = createDeferred();
   const release = createDeferred();
   let now = Date.now();
@@ -5186,7 +5186,7 @@ test("登记前在超时边界主动中止，巡检保留停止结果", { timeou
     const attempt = fixture.adapter.startAttempt({ taskId: "parent", subtaskId: "worker", attemptId: "lp1-worker",
       title: "worker", prompt: "执行", modelPrompt: "执行", writeFiles: [], round: 1, targetCli: "codex" });
     await entered.promise;
-    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS;
+    now += LOOP_SUBTASK_STARTUP_GRACE_MS;
     attempt.abort();
     assert.equal(attempt.readLostOutcome?.()?.outcome, "stopped");
     assert.equal((await attempt.promise).outcome, "stopped");
@@ -5217,17 +5217,17 @@ test("runner 交接后延迟登记 process owner 时保留 attempt，正常启�
     await attemptEntered.promise;
     const taskId = fixture.mainCalls[0].loopTaskId!;
     const host = fixture.adapter.host();
-    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+    const { LOOP_SUBTASK_STARTUP_GRACE_MS } = await import("../../loopWaitWatchdog");
 
     host.checkWaitingTasks();
     assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
-    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
+    now += LOOP_SUBTASK_STARTUP_GRACE_MS - 1;
     host.checkWaitingTasks();
     assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
     assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
 
     active = true;
-    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS * 2;
+    now += LOOP_SUBTASK_STARTUP_GRACE_MS * 2;
     host.checkWaitingTasks();
     assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
     assert.equal(fixture.logs.filter(item => item.event === "loop-plus-wait-watchdog-recovered").length, 0);
@@ -5273,10 +5273,10 @@ test("子任务卡在启动准备超过五分钟后由巡检回收并放行下�
     await waitForLoopPlus(() => preparing, "首个子任务停在启动准备");
     const taskId = fixture.mainCalls[0].loopTaskId!;
     const host = fixture.adapter.host();
-    const { LOOP_WAIT_WATCHDOG_INTERVAL_MS } = await import("../../loopWaitWatchdog");
+    const { LOOP_SUBTASK_STARTUP_GRACE_MS } = await import("../../loopWaitWatchdog");
 
     host.checkWaitingTasks();
-    now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
+    now += LOOP_SUBTASK_STARTUP_GRACE_MS - 1;
     host.checkWaitingTasks();
     assert.equal(fixture.createdSubtaskTargets.length, 1);
     assert.equal(fixture.attemptCalls.length, 0);
@@ -5296,7 +5296,7 @@ test("子任务卡在启动准备超过五分钟后由巡检回收并放行下�
   }
 });
 
-test("本机子进程异常退出且完成 Promise 丢失时，五分钟巡检交回原主任务", { timeout: 5000 }, async (t) => {
+test("本机子进程异常退出且完成 Promise 丢失时，十分钟巡检交回原主任务", { timeout: 5000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] } as never);
   const { spawn } = require("node:child_process") as typeof import("node:child_process");
   let active = true;
@@ -5353,11 +5353,11 @@ test("本机子进程异常退出且完成 Promise 丢失时，五分钟巡检�
     t.after(startLoopWaitWatchdog([fixture.adapter.host().checkWaitingTasks], error => { throw error; }));
     assert.equal(fixture.mainCalls.length, 1);
     now += LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1;
-    fixture.adapter.host().checkWaitingTasks();
+    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS - 1);
     assert.equal(fixture.mainCalls.length, 1);
     assert.equal(createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot().running.length, 1);
     now += 1;
-    t.mock.timers.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
+    t.mock.timers.tick(1);
     await waitForLoopPlus(() => fixture.rootsDisposed.length === 1, "失联调用释放执行根");
     await waitForLoopPlus(() => fixture.mainCalls.length === 2, "原主任务验收失联子任务");
     const snapshot = createLoopPlusScheduler({ snapshot: fixture.readTask(taskId)!.loopPlus }).snapshot();

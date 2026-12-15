@@ -49,7 +49,7 @@ import {
   type ClassicDecisionContext,
   type ClassicDecisionSubmission,
 } from "../loopMainDecisionReceipt";
-import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
+import { LOOP_SUBTASK_STARTUP_GRACE_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isLoopMainAiFailureLimitReached } from "../loopMainFailure";
 import { appendLoopSubtaskFailureEvidence, describeLoopSubtaskError, getLoopSubtaskFailureLines } from "../loopSubtaskFailure";
 import { getErrorInfo } from "../promptRetry";
@@ -1318,7 +1318,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           }
           const execution = subtaskExecutions.get(subtaskKey(task.id, subtask.id));
           if (!execution) continue;
-          if (execution.startedAt === null || Date.now() - execution.startedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
+          if (execution.startedAt === null || Date.now() - execution.startedAt < LOOP_SUBTASK_STARTUP_GRACE_MS
             || !execution.tabId || isInvocationActive?.(execution.tabId) !== false) {
             active = true;
             continue;
@@ -1440,7 +1440,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           const started = item.status === "running" && attemptId && item.classicAttemptPhase === "running";
           const stalledLaunch = item.status === "pending" && item.classicAttemptPhase === "launching";
           const since = queued || stalledLaunch ? item.updatedAt : item.lastStartedAt;
-          if ((!queued && !started && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_WAIT_WATCHDOG_INTERVAL_MS) continue;
+          if ((!queued && !started && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_SUBTASK_STARTUP_GRACE_MS) continue;
           const batch = [...waitingBatches.values()].find(b => b.taskId === candidate.id && b.subtasks.some(child => child.id === item.id));
           if (queued && (batch?.executing || subtaskRuns.has(subtaskKey(candidate.id, item.id)))) continue;
           const receipt = deps.getLatestLoopRoundRunRecord?.(candidate.id, undefined, "subtask", item.id, attemptId);

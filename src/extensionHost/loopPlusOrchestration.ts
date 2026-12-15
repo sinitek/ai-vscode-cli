@@ -3,7 +3,7 @@ import type { LoopMainActivity } from "../loopConversationPresentation";
 import { findConflict } from "../loopPlusSchedulerRules";
 import { runningSubtaskTabsPrompt, type ReadRunningSubtaskTabs } from "../loopSubtaskActivity";
 import { createLoopOrphanNoticeDrainer, loopOrphanNotice, orphanNoticePatch, type LoopOrphanNotice } from "../loopOrphanNotice";
-import { LOOP_WAIT_WATCHDOG_INTERVAL_MS } from "../loopWaitWatchdog";
+import { LOOP_SUBTASK_STARTUP_GRACE_MS } from "../loopWaitWatchdog";
 import type { BindingReporter } from "../interactive/codexReviewBindingTrace";
 import { createHash, randomUUID } from "crypto";
 import { t } from "../i18n";
@@ -1364,7 +1364,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             || deps.hasRunningSubtaskTab?.(runtime.taskId, record.subtaskId, record.attemptId)) return false;
           const attempt = runtime.attempts.get(record.attemptId);
           const child = task.subTasks.find(item => item.id === record.subtaskId);
-          if (child?.lastStartedAt !== undefined && now() - child.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
+          if (child?.lastStartedAt !== undefined && now() - child.lastStartedAt < LOOP_SUBTASK_STARTUP_GRACE_MS
             && resolveWatchedAttemptOutcome(task, record.subtaskId, record.attemptId, attempt?.readLostOutcome).outcome === "unconfirmed") return false;
           if (attempt && !attempt.settled) return attempt.isActive?.() === false;
           return !attempt || Boolean(deps.durableWake);
@@ -1436,7 +1436,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         continue;
       }
       if (evidence.outcome === "unconfirmed" && (deps.hasRunningSubtaskTab?.(task.id, subtaskId, attemptId)
-        || (subtask?.lastStartedAt !== undefined && now() - subtask.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS))) continue;
+        || (subtask?.lastStartedAt !== undefined && now() - subtask.lastStartedAt < LOOP_SUBTASK_STARTUP_GRACE_MS))) continue;
       if (reservation?.attemptId === attemptId && reservation.state === "waiting" && evidence.outcome === "unconfirmed") {
         continue;
       }
@@ -1449,7 +1449,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         if (!runtime?.ordinary || !runtime.verifiedParentContext || task.status !== "running"
           || !sameLoopPlusMainParent(runtime.verifiedParentContext, task)
           || !deps.getRunningSubtaskTabs || !deps.hasActiveSubtask || !deps.durableWake?.owns?.(task.id)
-          || subtask?.lastStartedAt === undefined || now() - subtask.lastStartedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
+          || subtask?.lastStartedAt === undefined || now() - subtask.lastStartedAt < LOOP_SUBTASK_STARTUP_GRACE_MS
           || runtime.coldAttemptRecovery.has(attemptId) || runtime.stopRequested || runtime.autoPaused
           || runtime.released || task.runtimeInterrupted || task.pendingClarification || task.loopPlusBlockReview) continue;
       }
@@ -1698,7 +1698,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     armLifecycle(runtime);
     runtimes.set(task.id, runtime);
     deps.log?.("loop-plus-main-woken", { taskId: task.id, from: task.status, phase: snapshot.phase });
-    appendMainRetryNotice(runtime, source === "activation" ? "插件已从保存的进度恢复主任务，并续接未完成的子任务。" : "五分钟巡检已从已保存的任务进度恢复主任务。");
+    appendMainRetryNotice(runtime, source === "activation" ? "插件已从保存的进度恢复主任务，并续接未完成的子任务。" : "十分钟巡检已从已保存的任务进度恢复主任务。");
     launchAll(runtime, resumed.started);
     relaunchUnstartedLaunchRecovery(runtime);
     if (task.pendingClarification) {
@@ -2437,7 +2437,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   }
 
   function invalidSnapshotSummary(reason: string): string {
-    return `主任务调度快照${reason === "missing" ? "缺失" : `校验失败（${reason}）`}。已保留原任务记录，五分钟巡检将再次核对。`;
+    return `主任务调度快照${reason === "missing" ? "缺失" : `校验失败（${reason}）`}。已保留原任务记录，十分钟巡检将再次核对。`;
   }
 
   function rejectSnapshot(task: LoopTaskRecord, reason: string): void {
