@@ -116,6 +116,8 @@ test("Kimi Code 可视化编辑器可以解析、往返序列化并保留未展�
   assert.equal(parsed.state.providerId, "default");
   assert.equal(parsed.state.apiKey, "your_apikey");
   assert.equal(parsed.state.apiKeyEnv, "");
+  assert.equal(parsed.state.modelBaseUrl, "");
+  assert.equal(parsed.state.modelApiKey, "");
 
   const serialized = kimi.serializeState(parsed.state);
   assert.equal(serialized.ok, true);
@@ -175,6 +177,25 @@ test("Kimi Code 可视化编辑器拒绝非法取值并给出中文提示", () =
 
   const badReserved = kimi.updateState(state, { reservedContextSize: "abc" });
   assert.match(badReserved.fieldError, /reserved_context_size 必须是非负整数/);
+
+  const badModelUrlText = kimi.createExampleText().replace(
+    /^model = "kimi-k3.1-pro"$/m,
+    'model = "kimi-k3.1-pro"' + String.fromCharCode(10) + "base_url = 42",
+  );
+  const badModelUrl = kimi.createState(badModelUrlText);
+  assert.match(badModelUrl.fieldError, /models\.kimi-k3\.1-pro\.base_url 必须是字符串/);
+
+  const conflictingCredentialsText = [
+    kimi.createExampleText(),
+    '[models."kimi-k3.1-pro".oauth]',
+    'storage = "file"',
+    'key = "test"',
+  ].join(String.fromCharCode(10)) + String.fromCharCode(10);
+  const conflictingCredentials = kimi.createState(conflictingCredentialsText.replace(
+    /^model = "kimi-k3.1-pro"$/m,
+    'model = "kimi-k3.1-pro"' + String.fromCharCode(10) + 'api_key = "sk-model"',
+  ));
+  assert.match(conflictingCredentials.fieldError, /api_key 不能与 oauth 同时配置/);
 
   const badToml = kimi.parseContent("[models\n");
   assert.equal(badToml.ok, false);
@@ -237,6 +258,86 @@ test("Kimi Code 可视化编辑器修改 provider 字段会真正写回 TOML", (
   assert.match(modelOnlyText, /display_name = "改名"/);
   assert.match(modelOnlyText, /max_context_size = 8000/);
   assert.match(modelOnlyText, /api_key = "your_apikey"/);
+});
+
+test("Kimi Code 可视化编辑器写入模型级 URL 和 API Key 覆盖并支持清空继承", () => {
+  const kimi = loadKimiVisualUtils();
+  const initial = kimi.createState(kimi.createExampleText());
+
+  const overridden = kimi.updateState(initial, {
+    modelBaseUrl: "https://model.example.test/v1",
+    modelApiKey: "sk-model-only",
+  });
+  assert.equal(overridden.modelBaseUrl, "https://model.example.test/v1");
+  assert.equal(overridden.modelApiKey, "sk-model-only");
+
+  const serialized = kimi.serializeState(overridden);
+  assert.equal(serialized.ok, true);
+  assert.match(serialized.content, /base_url = "https:\/\/model\.example\.test\/v1"/);
+  assert.match(serialized.content, /api_key = "sk-model-only"/);
+  assert.match(serialized.content, /api_key = "your_apikey"/, "模型覆盖不改写公共 Provider 凭据");
+
+  const reparsed = kimi.parseContent(serialized.content);
+  const model = reparsed.state.source.models["kimi-k3.1-pro"];
+  const provider = reparsed.state.source.providers.default;
+  assert.equal(model.base_url, "https://model.example.test/v1");
+  assert.equal(model.api_key, "sk-model-only");
+  assert.equal(provider.base_url, "http://127.0.0.1:33391/v1");
+  assert.equal(provider.api_key, "your_apikey");
+
+  const changedProvider = kimi.updateState(reparsed.state, {
+    baseUrl: "http://127.0.0.1:9999/v1",
+    apiKey: "sk-provider-next",
+  });
+  const changedProviderSource = kimi.parseContent(kimi.serializeState(changedProvider).content).state.source;
+  assert.equal(changedProviderSource.models["kimi-k3.1-pro"].base_url, "https://model.example.test/v1");
+  assert.equal(changedProviderSource.models["kimi-k3.1-pro"].api_key, "sk-model-only");
+  assert.equal(changedProviderSource.providers.default.base_url, "http://127.0.0.1:9999/v1");
+  assert.equal(changedProviderSource.providers.default.api_key, "sk-provider-next");
+
+  const inherited = kimi.updateState(changedProvider, { modelBaseUrl: "", modelApiKey: "" });
+  const inheritedText = kimi.serializeState(inherited).content;
+  const inheritedSource = kimi.parseContent(inheritedText).state.source;
+  assert.equal("base_url" in inheritedSource.models["kimi-k3.1-pro"], false);
+  assert.equal("api_key" in inheritedSource.models["kimi-k3.1-pro"], false);
+  assert.equal(inheritedSource.providers.default.base_url, "http://127.0.0.1:9999/v1");
+  assert.equal(inheritedSource.providers.default.api_key, "sk-provider-next");
+
+  const envBacked = kimi.createState(
+    kimi.createExampleText().replace(/api_key = "your_apikey"/, 'api_key_env = "KIMI_CODE_API_KEY"'),
+  );
+  const envModelOverride = kimi.updateState(envBacked, { modelApiKey: "sk-model-over-env" });
+  const envOverrideText = kimi.serializeState(envModelOverride).content;
+  assert.match(envOverrideText, /api_key_env = "KIMI_CODE_API_KEY"/);
+  assert.match(envOverrideText, /api_key = "sk-model-over-env"/);
+  const envOverrideSource = kimi.parseContent(envOverrideText).state.source;
+  assert.equal(envOverrideSource.providers.default.api_key, undefined);
+  assert.equal(envOverrideSource.providers.default.api_key_env, "KIMI_CODE_API_KEY");
+  const envInherited = kimi.updateState(envModelOverride, { modelApiKey: "" });
+  const envInheritedSource = kimi.parseContent(kimi.serializeState(envInherited).content).state.source;
+  assert.equal(envInheritedSource.models["kimi-k3.1-pro"].api_key, undefined);
+  assert.equal(envInheritedSource.providers.default.api_key_env, "KIMI_CODE_API_KEY");
+
+  const multiProvider = kimi.createState(`${kimi.createExampleText()}
+[providers.secondary]
+type = "anthropic"
+base_url = "https://secondary.example.test"
+api_key = "sk-secondary"
+
+[models.secondary-model]
+provider = "secondary"
+model = "claude-sonnet"
+max_context_size = 200000
+`);
+  const updatedSecondary = kimi.updateState(multiProvider, {
+    selectedModelId: "secondary-model",
+    baseUrl: "https://secondary-next.example.test",
+  });
+  const secondarySource = kimi.parseContent(kimi.serializeState(updatedSecondary).content).state.source;
+  assert.equal(secondarySource.providers.default.base_url, "http://127.0.0.1:33391/v1");
+  assert.equal(secondarySource.providers.secondary.base_url, "https://secondary-next.example.test");
+  assert.equal(secondarySource.providers.secondary.api_key, "sk-secondary");
+  assert.equal(secondarySource.models["kimi-k3.1-pro"].base_url, undefined);
 });
 
 test("Kimi Code 可视化编辑器新增/删除模型时保持别名与真实模型 ID 分离", () => {
@@ -329,16 +430,27 @@ test("Kimi Code 可视化渲染函数暴露稳定字段与删除确认", () => {
   assert.equal(editorNodes(root).some((node) => node.props.className === "kimi-code-provider-hint"), false);
   assert.equal(editorNodes(root).some((node) => node.props.children === "Providers"), false);
   const commonLabels = editorNodes(sections[0]).map((node) => node.props.label).filter(Boolean);
-  assert.deepEqual(commonLabels, ["\u9ed8\u8ba4\u6a21\u578b", "\u514d\u5ba1\u6279\u6a21\u5f0f"]);
+  assert.deepEqual(commonLabels, [
+    "\u9ed8\u8ba4\u6a21\u578b",
+    "\u514d\u5ba1\u6279\u6a21\u5f0f",
+    "\u63a5\u53e3\u534f\u8bae",
+    "\u516c\u5171\u63a5\u53e3\u5730\u5740",
+    "\u516c\u5171 API Key",
+    "API Key \u73af\u5883\u53d8\u91cf\u540d",
+  ]);
+  assert.equal(find("label", "\u6a21\u578b\u63a5\u53e3\u5730\u5740").props.placeholder, "留空使用 Provider 公共接口地址");
+  assert.equal(find("label", "\u6a21\u578b API Key").props.type, "password");
   const parameterSections = editorNodes(workspaceColumns[1]).filter((node) => node.type === "Section");
   assert.equal(parameterSections[0].props.title, "kimi-k3.1-pro");
-  assert.equal(parameterSections[1].props.title, "\u8fde\u63a5\u53c2\u6570");
+  assert.equal(parameterSections[1].props.title, "\u6a21\u578b\u8fde\u63a5\u8986\u76d6");
   const fieldIds = String(root.props["data-kimi-code-fields"] ?? "");
   for (const id of [
     "default_model",
     "default_permission_mode",
     "model.model",
     "model.max_context_size",
+    "model.base_url",
+    "model.api_key",
     "provider.api_key",
     "provider.base_url",
   ]) {

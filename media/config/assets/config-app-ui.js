@@ -5151,6 +5151,8 @@ const KIMI_CODE_VISUAL_FIELD_IDS = Object.freeze([
   "model.provider",
   "model.model",
   "model.max_context_size",
+  "model.base_url",
+  "model.api_key",
   "provider.type",
   "provider.base_url",
   "provider.api_key",
@@ -5238,6 +5240,8 @@ const kimiCodeVisualReadModelFields = (source, modelAlias) => {
     wireModel: kimiCodeVisualReadString(model.model),
     displayName: kimiCodeVisualReadString(model.display_name),
     maxContextSize: kimiCodeVisualReadInteger(model.max_context_size),
+    modelBaseUrl: kimiCodeVisualReadString(model.base_url),
+    modelApiKey: kimiCodeVisualReadString(model.api_key),
     providerType: kimiCodeVisualReadString(provider.type),
     baseUrl: kimiCodeVisualReadString(provider.base_url),
     apiKey: kimiCodeVisualReadString(provider.api_key),
@@ -5287,6 +5291,14 @@ const kimiCodeVisualValidateSource = (source) => {
       }
       if (value.display_name !== void 0 && typeof value.display_name !== "string") {
         return `models.${alias}.display_name 必须是字符串。`;
+      }
+      for (const key of ["base_url", "api_key"]) {
+        if (value[key] !== void 0 && typeof value[key] !== "string") {
+          return `models.${alias}.${key} 必须是字符串。`;
+        }
+      }
+      if (typeof value.api_key === "string" && value.api_key.trim() && value.oauth !== void 0) {
+        return `models.${alias}.api_key 不能与 oauth 同时配置。`;
       }
       for (const key of ["max_context_size", "max_input_size", "max_output_size"]) {
         if (
@@ -5461,6 +5473,8 @@ const kimiCodeVisualUpdateState = (state, patch) => {
     "wireModel",
     "displayName",
     "maxContextSize",
+    "modelBaseUrl",
+    "modelApiKey",
   ];
   const providerPatchKeys = ["providerType", "baseUrl", "apiKey", "apiKeyEnv"];
   const editsModel = modelPatchKeys.some((key) => Object.prototype.hasOwnProperty.call(patch, key));
@@ -5474,6 +5488,8 @@ const kimiCodeVisualUpdateState = (state, patch) => {
     kimiCodeVisualWriteOptionalString(current, "provider", merged.providerId);
     kimiCodeVisualWriteOptionalString(current, "model", merged.wireModel);
     kimiCodeVisualWriteOptionalString(current, "display_name", merged.displayName);
+    kimiCodeVisualWriteOptionalString(current, "base_url", merged.modelBaseUrl);
+    kimiCodeVisualWriteOptionalString(current, "api_key", merged.modelApiKey);
     integerError = kimiCodeVisualWriteOptionalInteger(
       current,
       "max_context_size",
@@ -10210,6 +10226,57 @@ const ConfigEditorPanel = () => {
                           help: "写入 default_permission_mode。auto/yolo 免审批；两者的 --auto/--yolo 命令行参数不能与 -p 同用，因此必须写进配置文件。",
                         },
                       ),
+                      selectedId
+                        ? renderCodexSelect(
+                            "接口协议",
+                            kimiCodeVisualState.providerType,
+                            (value) => update({ providerType: value }),
+                            [
+                              blankOption,
+                              ...KIMI_CODE_VISUAL_PROVIDER_TYPES.map((value) => ({
+                                value,
+                                label: value,
+                              })),
+                            ],
+                            {
+                              help: "写入当前模型所引用的 providers.<名称>.type。同一 Provider 下的模型共享协议。",
+                            },
+                          )
+                        : null,
+                      selectedId
+                        ? renderCodexField(
+                            "公共接口地址",
+                            kimiCodeVisualState.baseUrl,
+                            (value) => update({ baseUrl: value }),
+                            KIMI_CODE_EXAMPLE_BASE_URL,
+                            {
+                              help: "写入当前模型所引用的 Provider base_url，供引用该 Provider 的模型共用。模型另填 base_url 时优先使用模型值。",
+                            },
+                          )
+                        : null,
+                      selectedId
+                        ? renderCodexField(
+                            "公共 API Key",
+                            kimiCodeVisualState.apiKey,
+                            (value) => update({ apiKey: value }),
+                            "<your-kimi-api-key>",
+                            {
+                              type: "password",
+                              help: "写入当前模型所引用的 Provider api_key，供引用该 Provider 的模型共用。模型另填 api_key 时优先使用模型值。",
+                            },
+                          )
+                        : null,
+                      selectedId
+                        ? renderCodexField(
+                            "API Key 环境变量名",
+                            kimiCodeVisualState.apiKeyEnv,
+                            (value) => update({ apiKeyEnv: value }),
+                            "KIMI_CODE_API_KEY",
+                            {
+                              help: "与公共 API Key 二选一。只写环境变量名，不写密钥值；该变量必须存在于 VS Code 进程环境中。",
+                            },
+                          )
+                        : null,
                     ],
                   }),
               ],
@@ -10337,51 +10404,29 @@ const ConfigEditorPanel = () => {
                     }),
                 selectedId
                   ? renderCodexSection(
-                      "连接参数",
-                      "写入当前模型引用的 [providers.<名称>]；未展示的字段会保留在 TOML 源码中。",
+                      "模型连接覆盖",
+                      "选填，写入当前 models.<别名>；留空后 Kimi Code 使用所属 Provider 的公共参数。",
                       be.jsxs("div", {
                         className: "config-visual-form-grid",
                         style: gridStyle,
                         children: [
-                          renderCodexSelect(
-                            "接口协议",
-                            kimiCodeVisualState.providerType,
-                            (value) => update({ providerType: value }),
-                            [
-                              blankOption,
-                              ...KIMI_CODE_VISUAL_PROVIDER_TYPES.map((value) => ({
-                                value,
-                                label: value,
-                              })),
-                            ],
+                          renderCodexField(
+                            "模型接口地址",
+                            kimiCodeVisualState.modelBaseUrl,
+                            (value) => update({ modelBaseUrl: value }),
+                            "留空使用 Provider 公共接口地址",
                             {
-                              help: "写入 providers.<名称>.type。本机代理通常用 openai（Chat Completions）或 openai_responses（Responses）。",
+                              help: "写入 models.<别名>.base_url。模型地址优先于 Provider base_url。",
                             },
                           ),
                           renderCodexField(
-                            "接口地址",
-                            kimiCodeVisualState.baseUrl,
-                            (value) => update({ baseUrl: value }),
-                            KIMI_CODE_EXAMPLE_BASE_URL,
-                            { help: "写入 providers.<名称>.base_url，需要包含 /v1。" },
-                          ),
-                          renderCodexField(
-                            "API Key",
-                            kimiCodeVisualState.apiKey,
-                            (value) => update({ apiKey: value }),
-                            "<your-kimi-api-key>",
+                            "模型 API Key",
+                            kimiCodeVisualState.modelApiKey,
+                            (value) => update({ modelApiKey: value }),
+                            "留空使用 Provider 公共凭据",
                             {
                               type: "password",
-                              help: "API Key 直接写在 ~/.kimi-code/config.toml 的 providers.<名称>.api_key；KimiCode 不需要 Codex 那样的第二个 auth.json。以 0600 权限保存，不想写入明文时可改用下面的环境变量名。",
-                            },
-                          ),
-                          renderCodexField(
-                            "环境变量名",
-                            kimiCodeVisualState.apiKeyEnv,
-                            (value) => update({ apiKeyEnv: value }),
-                            "KIMI_CODE_API_KEY",
-                            {
-                              help: "与 API Key 二选一。只写环境变量名，不写密钥值；该变量必须在 VS Code 进程的环境里存在，否则 KimiCode 会报 no credential configured。",
+                              help: "写入 models.<别名>.api_key。模型密钥优先于 Provider 的 api_key 或 api_key_env。",
                             },
                           ),
                         ],

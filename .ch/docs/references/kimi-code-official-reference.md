@@ -65,6 +65,10 @@ error: Cannot combine --yolo with --auto.
 - 路径：`~/.kimi-code/config.toml`；`KIMI_CODE_HOME` 改变整个数据根目录，配置文件随之变为 `$KIMI_CODE_HOME/config.toml`。
 - provider 的 `api_key` / `api_key_env` 也在这一文件中；Kimi 没有 Codex 风格的第二个 `auth.json`。插件以 `0600` 权限保存可能包含明文 API Key 的配置。
 - 键名一律 snake_case；键里含 `.` 时用引号，如 `[models."gpt-4.1"]`。
+
+### 模型级 URL 与 API Key（本机 CLI 2.8.1 核对，2026-12-15）
+
+已安装的官方 `@moonshot-ai/kimi-code@2.8.1` 配置 schema 在 `models.<别名>` 支持可选 `base_url` 和 `api_key`。运行时 `resolveEndpointBaseUrl` 先取模型 `baseUrl`，缺省时回退 provider `baseUrl`；`resolveModelAuthMaterial` 先取模型 `apiKey`，缺省时再读取 provider 凭据。因此可将 provider 的 URL 与凭据作为共享值，并让模型显式覆盖。非空模型 `api_key` 与模型 `oauth` 同时存在时，原生运行时拒绝凭据冲突。使用合成 Provider 与模型覆盖字段执行 `kimi doctor config <path>` 通过。
 - 项目级本地配置：`<项目根>/.kimi-code/local.toml`（`[workspace] additional_dir`），与插件无关。
 
 官方完整示例中的重要字段（原文照录语义）：
