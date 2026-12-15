@@ -1984,7 +1984,7 @@ test("renders actual Loop+ main-model activity beside a running subtask", () => 
   );
 
   assert.match(page, /data-loop-plus-status="running"/u);
-  assert.match(page, /主任务正在处理。/u);
+  assert.match(page, /data-loop-plus-field="activity">[^\n]*class="meta-value">运行中<\/div>/u);
   assert.match(page, /data-thinking-kind="main" data-thinking-id="main"/u);
   assert.match(page, /data-thinking-kind="subtask" data-thinking-id="D" data-thinking-attempt="d-1"/u);
   assert.match(page, /Delta 思考中[\s\S]*主任务 思考中/u);

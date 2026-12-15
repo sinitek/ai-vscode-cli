@@ -154,6 +154,20 @@ test("completed task state exposes the final conclusion Markdown for the report 
   assert.equal(runningState.completionReportMarkdown, undefined);
 });
 
+test("主任务只投影本次运行阶段，空闲、已停止和无效快照不沿用上次决策", () => {
+  const { deps } = dependencies();
+  const active = { ...deps, mainModelRunning: true, mainActivity: "deciding" as const };
+  for (const schedulingMode of ["classic", "event_driven"] as const) {
+    const source = task(createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot());
+    source.schedulingMode = schedulingMode;
+    assert.equal(buildLoopGroupChatPanelStateWithDeps(source, active).mainActivity, "deciding");
+    assert.equal(buildLoopGroupChatPanelStateWithDeps(source, { ...active, mainModelRunning: false }).mainActivity, undefined);
+    assert.equal(buildLoopGroupChatPanelStateWithDeps(source, { ...active, localExecutionInactive: true }).mainActivity, undefined);
+    assert.equal(buildLoopGroupChatPanelStateWithDeps({ ...source, status: "stopped" }, active).mainActivity, undefined);
+  }
+  assert.equal(buildLoopGroupChatPanelStateWithDeps(task(null), active).mainActivity, undefined);
+});
+
 test("main activity stays visible beside a running child attempt", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const dispatched = scheduler.dispatch([{
@@ -187,6 +201,7 @@ test("经典 Loop 子任务运行而主模型空闲时显示主任务等待中",
   const participants = state.rounds[0]?.participants;
 
   assert.equal(participants?.find((participant) => participant.id === "main")?.status, "waiting");
+  assert.equal(state.mainActivity, "waiting_subtasks");
   assert.equal(participants?.find((participant) => participant.id === "child")?.status, "running");
 });
 

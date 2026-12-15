@@ -1,4 +1,5 @@
 import { createLoopPlusReviewSlots } from "./loopPlusReviewSlots";
+import type { LoopMainActivity } from "../loopConversationPresentation";
 import { findConflict } from "../loopPlusSchedulerRules";
 import { runningSubtaskTabsPrompt, type ReadRunningSubtaskTabs } from "../loopSubtaskActivity";
 import { createLoopOrphanNoticeDrainer, loopOrphanNotice, orphanNoticePatch, type LoopOrphanNotice } from "../loopOrphanNotice";
@@ -7493,6 +7494,21 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     hasController,
     collectRunningTaskIds,
     findRunningOrdinaryMainTaskId,
+    getActiveMainActivity(taskId: string, tabId: string): LoopMainActivity | undefined {
+      const runtime = runtimes.get(taskId);
+      const request = runtime?.currentMainRequest;
+      if (!runtime || runtime.released || runtime.stopRequested || runtime.autoPaused || request?.target.tabId !== tabId
+        || runtime.currentMain?.hasStarted?.() !== true) return;
+      if (runtime.currentMainStep?.restoreReviewBinding || request.interruptedNativeSessionId) return "restoring";
+      if (runtime.protocolFailureReason) return "correcting";
+      switch (request.kind) {
+        case "initial": return "decomposing";
+        case "user": return "processing_supplement";
+        case "closeout": return "closing";
+        case "review": return runtime.currentMainStep?.allowParallelReview ? "deciding" : undefined;
+        case "continue": return request.reportEventIds?.length ? "processing_reports" : "deciding";
+      }
+    },
     getActiveSplitEventId(taskId: string) {
       const runtime = runtimes.get(taskId);
       if (!runtime || runtime.released || runtime.stopRequested || runtime.autoPaused || runtime.currentMain?.hasStarted?.() !== true) return;

@@ -628,6 +628,7 @@ test("no-acceptance completion wakes the main task to read its report and contin
   const reportDecision = env.mains[1];
   const firstReportId = buildLoopPlusFinishEventId("report-a", firstAttemptId);
   assert.equal(reportDecision.request.kind, "continue");
+  assert.equal(env.host.getActiveMainActivity(reportDecision.request.taskId, env.target.tabId), "processing_reports");
   assert.deepEqual(reportDecision.request.reportEventIds, [firstReportId]);
   assert.match(reportDecision.request.prompt, /npm test 通过；未覆盖真实宿主集成/);
   assert.equal(snapshotOf(env.tasks.get(run.taskId ?? "")).reportQueue?.length, 1);
@@ -848,6 +849,7 @@ test("simple supplemental work is handled during live work and after earlier acc
   await flush();
   const supplemental = env.mains[1];
   assert.equal(supplemental.request.kind, "user");
+  assert.equal(env.host.getActiveMainActivity(supplemental.request.taskId, env.target.tabId), "processing_supplement");
   assert.match(supplemental.request.prompt, /Direct completion available: no/);
   assert.match(supplemental.request.prompt, /directly handle eligible independent trivial work first/);
   supplemental.resolve(decisionJson({ status: "wait" }));
@@ -3887,6 +3889,7 @@ test("accept confirms every event before one closeout and writes one feedback se
   assert.equal(env.tasks.get(task.id)?.status, "running");
   const closeout = env.mains.at(-1)!;
   assert.equal(closeout.request.kind, "closeout");
+  assert.equal(env.host.getActiveMainActivity(task.id, env.target.tabId), "closing");
   closeout.resolve(completedDecision());
   await flush();
   assert.equal(env.tasks.get(task.id)?.status, "completed");
@@ -4119,6 +4122,8 @@ test("keeps the main task decomposing until the initial Loop+ decision is accept
   const run = env.host.tryRun({ displayPrompt: "ship the feature" }, env.target, { schedulingMode: "event_driven" });
   await flush();
   assert.equal(env.mains[0]?.request.kind, "initial");
+  assert.equal(env.host.getActiveMainActivity(run.taskId!, env.target.tabId), "decomposing");
+  assert.equal(env.host.getActiveMainActivity(run.taskId!, "other"), undefined);
   assert.equal(env.tasks.get(run.taskId ?? "")?.loopPlusMainPhase, "decomposing");
   env.mains[0].resolve(decisionJson({
     status: "dispatch",
@@ -4127,6 +4132,7 @@ test("keeps the main task decomposing until the initial Loop+ decision is accept
   await flush();
   assert.equal(env.attempts.length, 1);
   assert.equal(env.tasks.get(run.taskId ?? "")?.loopPlusMainPhase, undefined);
+  assert.equal(env.host.getActiveMainActivity(run.taskId!, env.target.tabId), undefined);
   assert.notEqual(snapshotOf(env.tasks.get(run.taskId ?? "")).phase, "idle");
 });
 
@@ -7668,6 +7674,7 @@ test("keeps correcting structured Loop+ validation failures without dispatching 
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "running");
   assert.equal(env.mains[1]?.request.kind, "continue");
   assert.match(env.mains[1].request.prompt, /validation\.status\.invalid/);
+  assert.equal(env.host.getActiveMainActivity(run.taskId!, env.target.tabId), "correcting");
 
   const nextMainIndex = await continueProtocolRejections(env, run, 0, decisionJson({ status: "unknown", subtasks: [] }), true);
   assert.equal(env.logs.filter((item) => item.event === "loop-plus-protocol-miss").length, 6);

@@ -664,7 +664,10 @@ ${DIALOG_SHELL_STYLES}
         width: 100%;
         padding: 4px;
       }
-      .loop-plus-activity { margin-bottom: 8px; }
+      .loop-plus-activity {
+        grid-template-columns: max-content minmax(0, 1fr);
+        margin-bottom: 8px;
+      }
       .loop-plus-status-summary {
         display: flex;
         flex-wrap: wrap;

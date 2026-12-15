@@ -4,6 +4,9 @@ import { isLoopAskChatMessage } from "./historySessionTaskRole";
 
 export type LoopConversationTabContext = { taskRole: "main" | "subtask" | null; loopTaskId: string | null };
 
+export type LoopMainActivity = "decomposing" | "deciding" | "processing_reports" | "processing_supplement"
+  | "closing" | "diagnosing" | "correcting" | "restoring" | "compacting" | "waiting_subtasks";
+
 export function resolveLoopConversationTabContextFromMessages(messages: readonly ChatMessage[]): LoopConversationTabContext {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];

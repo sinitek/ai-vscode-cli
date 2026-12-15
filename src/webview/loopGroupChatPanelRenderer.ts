@@ -1,5 +1,23 @@
 import type { LoopGroupChatPanelState } from "./loopGroupChatPanelTypes";
+import type { LoopMainActivity } from "../loopConversationPresentation";
 import { LOOP_PLUS_AUTO_RECOVERY_HINT } from "../loopPlusInterruptionSource";
+
+const mainActivityLabels: Record<LoopMainActivity, string> = {
+  decomposing: "拆解子任务",
+  deciding: "决策中",
+  processing_reports: "处理子任务汇报",
+  processing_supplement: "处理补充需求",
+  closing: "收尾中",
+  diagnosing: "诊断阻塞原因",
+  correcting: "修正决策",
+  restoring: "恢复主会话",
+  compacting: "压缩上下文",
+  waiting_subtasks: "等待子任务",
+};
+
+export function mainActivityLabel(state: LoopGroupChatPanelState): string | undefined {
+  return state.task.status === "running" && state.mainActivity ? mainActivityLabels[state.mainActivity] : undefined;
+}
 
 const STRINGS = {
     title: "Loop 群聊",
@@ -101,14 +119,12 @@ const STRINGS = {
     loopPlusWakeYes: "是",
     loopPlusWakeNo: "否",
     loopPlusActivityWaiting: "等待执行结束。主任务没有在生成。",
-    loopPlusActivityRunning: "主任务正在处理。",
     loopPlusActivityAwaitingContinuation: "部分子任务已中断。五分钟巡检会把失去执行 Tab 的子任务交给主任务验收。",
     loopPlusActivityReviewPending: "已有子任务排队等待验收，当前验收尚未开始。任务不能视为已完成。",
     loopPlusActivityReviewing: "{status}（{subtask}）。当前验收不表示其它执行已经结束。",
     loopPlusActivityStopped: "用户已中止主任务。待验收项已保留，点击继续执行后恢复验收。",
     loopPlusActivityCompleted: "Loop+ 已全部收口。",
     loopPlusActivityIdle: "没有运行、待启动或待验收项。任务尚未标记完成。",
-    loopPlusActivityDecomposing: "主任务正在分解子任务。",
     loopPlusActivityPaused: `上次执行遇到错误。${LOOP_PLUS_AUTO_RECOVERY_HINT}`,
     loopPlusActivityTaskPaused: `任务已暂停。${LOOP_PLUS_AUTO_RECOVERY_HINT}也可手动继续。`,
     loopPlusInvalid: "Loop+ 快照缺失或损坏（{reason}）。不能把该任务显示成空队列或已完成。",
@@ -132,7 +148,7 @@ const STRINGS = {
     loopPlusStatusAwaitingContinuation: "已中断，等待续跑",
     loopPlusStatusCompleted: "已收口",
     loopPlusStatusIdle: "空闲",
-    loopPlusStatusDecomposing: "分解子任务",
+    loopPlusStatusDecomposing: mainActivityLabels.decomposing,
     loopPlusStatusPaused: "任务已暂停，未完成",
     loopPlusStatusInvalid: "快照不可用",
     loopPlusStatusExecutionCompleted: "执行结束，尚未验收",

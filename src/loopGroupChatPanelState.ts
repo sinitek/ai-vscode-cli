@@ -1,5 +1,5 @@
 import { buildLoopGroupChatFinalStatusSection, buildLoopMainSubChatTranscriptFile, buildLoopMainSubSubtaskTurnBody, formatLoopGroupChatMemberName, LOOP_MAIN_SUB_CHAT_ROUND_KEY, latestLoopGroupChatSubtaskStartedAt, parseLoopGroupChatTranscript, resolveLoopTaskRunControlState } from "./loopGroupChat";
-import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
+import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle, type LoopMainActivity } from "./loopConversationPresentation";
 import { normalizeLoopPlusProgressPercent, normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
 import { type LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
 import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
@@ -22,6 +22,7 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   parallelReviewEnabled?: boolean;
   parallelReviewSupported?: boolean;
   mainModelRunning?: boolean;
+  mainActivity?: LoopMainActivity;
   localExecutionInactive?: boolean;
   runningSubtaskTabs?: readonly RunningSubtaskTab[];
   classicLaunchDependencies?: ReadonlyMap<string, string[]>;
@@ -66,6 +67,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
   const rounds = [buildLoopMainSubChatPanelRound(
     task, loopPlus ? "Loop+ 群聊" : "主从群聊", deps, loopPlus, chatFile, latestLoopGroupChatSubtaskStartedAt(segments),
   )];
+  const mainActivity = resolveMainActivity(task, rounds[0], deps);
   const error = !historyLoading && !content && !chatMarkdown.trim()
     ? deps.t("loopGroupChatChat.transcriptMissing", { path: chatFile })
     : null;
@@ -76,6 +78,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
       : {}),
     parsedHistory: { source: chatMarkdown, segments },
     ...(loopPlus ? { loopPlus } : {}),
+    ...(mainActivity ? { mainActivity } : {}),
     task: {
       id: task.id,
       cli: task.cli,
@@ -96,6 +99,18 @@ export function buildLoopGroupChatPanelStateWithDeps(
     error,
     ...(task.pendingClarification ? { clarification: task.pendingClarification } : {}),
   };
+}
+
+function resolveMainActivity(task: LoopTaskRecord, round: LoopGroupChatPanelRound, deps: LoopGroupChatPanelStateBuilderDeps): LoopMainActivity | undefined {
+  if (task.status !== "running" || deps.localExecutionInactive || task.userStopSource) return;
+  const status = round.participants.find(member => member.role === "main")?.status;
+  if (status === "decomposing") return deps.activeSplitEventId ? "decomposing" : deps.mainActivity ?? "decomposing";
+  if (status === "running") return deps.mainModelRunning ? deps.mainActivity : undefined;
+  if (status !== "waiting" && status !== "idle") return;
+  if (deps.mainActivity === "compacting") return "compacting";
+  const waitingForChildren = status === "waiting" && round.participants.some(member => member.role === "subtask"
+    && (member.status === "running" || member.status === "repairing" || member.status === "reporting"));
+  return waitingForChildren ? "waiting_subtasks" : undefined;
 }
 
 function renderLoopGroupChatFinalStatusMarkdown(task: LoopTaskRecord, statusLabel: string): string {

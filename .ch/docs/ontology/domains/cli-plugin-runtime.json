@@ -6292,7 +6292,7 @@
     {
       "id": "plugin.rule.classic_loop_group_chat_status_summary",
       "name": "经典 Loop 群聊任务状态面板",
-      "description": "经典 Loop 群聊在侧栏左上角显示任务状态与成员状态汇总。状态行取任务当前状态；主任务和子任务使用成员列表同一份按 updatedAt 去重的最新状态，各计一次。固定显示运行中、待启动、已阻塞、已完成、已跳过，空成员计零；中断等待续跑、待复核、执行失败、已停止仅在有对应成员时出现。初始与增量渲染一致，复用主题与窄屏侧栏，不显示验收状态或并行验收能力，不改变调度。",
+      "description": "经典 Loop 群聊在侧栏左上角显示任务状态与成员状态汇总。状态行优先展示可确认的主任务活动。主任务和子任务使用成员列表同一份按 updatedAt 去重的最新状态，各计一次。固定显示运行中、待启动、已阻塞、已完成、已跳过，空成员计零。中断等待续跑、待复核、执行失败、已停止仅在有对应成员时出现。初始与增量渲染一致，复用主题与窄屏侧栏，不显示验收状态或并行验收能力，不改变调度。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6314,6 +6314,21 @@
         {
           "path": "src/test/loop/loopGroupChatPanel.test.ts"
         }
+      ]
+    },
+    {
+      "id": "plugin.rule.loop_group_chat_main_activity",
+      "name": "Loop 与 Loop+ 群聊主任务活动",
+      "description": "按任务和主标签核对当前调用，已启动的主决策可细分为拆解、决策、处理汇报、处理补充需求、纠错、诊断、恢复或收尾。活动压缩和等待子任务按各自的实时依据显示。主任务成员行和任务状态行共享展示信息，保留验收和终态，未知运行阶段显示运行中。展示信息随调用结束清除，不改变持久化、汇总或控制权限。",
+      "status": "active",
+      "applies_to": ["plugin.loop_task", "plugin.chat_panel"],
+      "source_refs": [
+        { "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md", "anchor": "必须保持的行为" },
+        { "path": "src/extensionHost/loopOrchestration.ts", "anchor": "getActiveMainActivity" },
+        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "getActiveMainActivity" },
+        { "path": "src/loopGroupChatPanelState.ts", "anchor": "resolveMainActivity" },
+        { "path": "src/webview/loopGroupChatPanelRenderer.ts", "anchor": "mainActivityLabel" },
+        { "path": "src/test/loop/loopPlusGroupChatPanel.test.ts" }
       ]
     },
     {

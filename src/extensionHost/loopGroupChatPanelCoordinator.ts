@@ -25,6 +25,7 @@ import { buildLoopMainSubChatTranscriptFile, isLoopTaskRunOrphaned, resolveLoopT
 import { isLoopMainAiFailureLimitReached, isLoopMainStartupConfigLockTimeout } from "../loopMainFailure";
 import { createLoopPlusScheduler } from "../loopPlusScheduler";
 import { projectLiveLoopSubtasks, type LiveLoopSubtaskRun } from "../loopSubtaskActivity";
+import type { LoopMainActivity } from "../loopConversationPresentation";
 import type { PromptRunInput } from "../promptRunTypes";
 import {
   beginLoopAskTurn,
@@ -152,6 +153,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   getActiveSubtaskIds: (task: LoopTaskRecord) => string[];
   getRunningSubtaskTabs?: import("../loopSubtaskActivity").ReadRunningSubtaskTabs;
   getClassicLaunchDependencies?: (taskId: string) => ReadonlyMap<string, string[]> | undefined;
+  getActiveMainActivity?: (task: LoopTaskRecord, tabId: string) => LoopMainActivity | undefined;
   getLiveSubtaskRuns?: (taskId: string) => readonly LiveLoopSubtaskRun[];
   getWaitingSplitEventIds?: (taskId: string) => readonly string[];
   getActiveSplitEventId?: (taskId: string) => string | undefined;
@@ -286,6 +288,7 @@ export function buildLoopGroupChatPanelState(
     parallelReviewEnabled,
     parallelReviewSupported: supportsParallelReview === true,
     mainModelRunning: mainModelBusy,
+    mainActivity: target?.tabId && displayTask.status === "running" ? deps.getActiveMainActivity?.(displayTask, target.tabId) : undefined,
     readOnlyTranscript: source === "snapshot" || hasRetiredDepartmentIdentity(task),
     taskStatusLabel: taskStatusLabel(displayTask.status),
     buildLoopCompletedConclusionAndSummaryMarkdown: deps.buildCompletedConclusionAndSummaryMarkdown,

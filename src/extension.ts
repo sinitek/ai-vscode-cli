@@ -3370,6 +3370,13 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
   getLiveSubtaskRuns: getLiveLoopSubtaskRuns,
   getRunningSubtaskTabs,
   getClassicLaunchDependencies: id => loopOrchestrationHost?.getClassicLaunchDependencies(id),
+  getActiveMainActivity: (task, tabId) => {
+    const compaction = loopMainQuestionQueue.getActiveCompaction(tabId);
+    if (compaction?.taskId === task.id && !compaction.controller.signal.aborted) return "compacting";
+    return task.schedulingMode === "event_driven"
+      ? loopPlusRuntimeAdapter?.host().getActiveMainActivity(task.id, tabId)
+      : loopOrchestrationHost?.getActiveMainActivity(task.id, tabId);
+  },
   getWaitingSplitEventIds: (taskId) => loopPlusRuntimeAdapter?.host().getWaitingSplitEventIds(taskId) ?? [],
   getActiveSplitEventId: (taskId) => loopPlusRuntimeAdapter?.host().getActiveSplitEventId(taskId),
   getActiveReviewEventIds: (taskId) => loopPlusRuntimeAdapter?.host().getActiveReviewEventIds(taskId) ?? [],

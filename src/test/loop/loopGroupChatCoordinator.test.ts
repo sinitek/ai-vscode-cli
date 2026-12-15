@@ -1318,7 +1318,9 @@ test("Loop+ 面板只在主模型空闲时显示继续入口，即使后台控�
   assert.equal(idle.task.canStop, false);
 
   env.deps.isTabRunActive = () => true;
+  env.deps.getActiveMainActivity = (task, tabId) => task.id === env.task.id && tabId === "main-tab" ? "deciding" : undefined;
   const busy = buildLoopGroupChatPanelState(env.task, env.deps);
+  assert.equal(busy.mainActivity, "deciding");
   assert.equal(busy.mainModelBusy, true);
   assert.equal(busy.task.canContinue, false);
   assert.equal(busy.loopPlus?.activity, "running");

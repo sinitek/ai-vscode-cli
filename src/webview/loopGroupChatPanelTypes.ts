@@ -1,4 +1,5 @@
 import type { LoopModelSwitchState } from "../loopModelSwitch";
+import type { LoopMainActivity } from "../loopConversationPresentation";
 import type { LoopPlusStatusSummary } from "../loopPlusStatusSummary";
 import type { LoopPlusAcceptancePlan, LoopPlusAcceptancePlanSnapshot } from "../loopPlusAcceptancePlan";
 
@@ -138,6 +139,7 @@ export type LoopGroupChatPanelState = {
   dispatchLimit?: { effective: number; overridden: boolean };
   messageLimit?: number;
   mainModelBusy?: boolean;
+  mainActivity?: LoopMainActivity;
   loopPlus?: LoopPlusPanelProjection;
   modelSwitch?: LoopModelSwitchState;
   task: {

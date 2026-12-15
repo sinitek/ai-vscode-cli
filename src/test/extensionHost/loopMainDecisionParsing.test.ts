@@ -440,6 +440,24 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
   };
 }
 
+test("经典 Loop 的拆解和决策只在匹配的主调用启动后显示，结束时清除", async () => {
+  for (const round of [1, 2]) {
+    const seen: Array<string | undefined> = [];
+    const env = queuedClassicReportsHarness({
+      runPrompt: async (input, options) => {
+        const taskId = input.loopTaskId!;
+        seen.push(env.host.getActiveMainActivity(taskId, "queued-main"));
+        options?.onStarted?.();
+        seen.push(env.host.getActiveMainActivity(taskId, "queued-main"), env.host.getActiveMainActivity(taskId, "other"));
+      },
+    });
+    if (round === 1) env.patch({ subTasks: [], activeSubtaskIds: [], activeSubtaskId: undefined });
+    await env.run(round);
+    assert.deepEqual(seen.slice(0, 3), [undefined, round === 1 ? "decomposing" : "deciding", undefined]);
+    assert.equal(env.host.getActiveMainActivity(env.task().id, "queued-main"), undefined);
+  }
+});
+
 test("classic main resumes the same round after an identity lock interrupts admission and receipt writes", async () => {
   const { OrdinaryUpdateIdentityLockBusy } = require("../../loopTaskStore") as typeof import("../../loopTaskStore");
   let currentRun: ReturnType<NonNullable<Parameters<typeof createLoopOrchestrationHost>[0]["getLatestLoopRoundRunRecord"]>> = null;

@@ -40,6 +40,7 @@ import {
   buildLoopGroupChatPanelHeading,
   buildLoopGroupChatPanelSubtitle,
   getStrings,
+  mainActivityLabel,
   type LoopGroupChatPanelStrings,
 } from "./loopGroupChatPanelRenderer";
 import type {
@@ -2392,9 +2393,10 @@ function renderClassicLoopPanel(
     const tone = count === 0 ? "empty" : statusTone;
     return [`<span class="loop-plus-status-tag"${tone ? ` data-loop-plus-tone="${tone}"` : ""} data-loop-count="${status}">${escapeHtml(formatParticipantStatus(state, status, strings))} ${count}</span>`];
   }).join("");
+  const activity = mainActivityLabel(state) ?? formatParticipantStatus(state, state.task.status, strings);
   return `<section class="panel" data-loop-mode="classic" data-loop-status="${escapeAttribute(state.task.status)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
-    <div class="meta-row loop-plus-activity" data-loop-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(formatParticipantStatus(state, state.task.status, strings))}</div></div>
+    <div class="meta-row loop-plus-activity" data-loop-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
     <div class="loop-plus-status-summary" role="group" aria-label="任务状态汇总">${tags}</div>
   </section>`;
 }
@@ -2536,11 +2538,12 @@ function loopPlusActivityText(
   }
   switch (projection.activity) {
     case "running":
-      return strings.loopPlusActivityRunning;
+    case "decomposing":
+      return mainActivityLabel(state) ?? formatParticipantStatus(state, projection.activity, strings);
     case "waiting":
       return copy?.awaitingContinuation
         ? strings.loopPlusActivityAwaitingContinuation
-        : strings.loopPlusActivityWaiting;
+        : mainActivityLabel(state) ?? strings.loopPlusActivityWaiting;
     case "review_pending":
       return strings.loopPlusActivityReviewPending;
     case "reviewing":
@@ -2555,9 +2558,7 @@ function loopPlusActivityText(
     case "completed":
       return strings.loopPlusActivityCompleted;
     case "idle":
-      return strings.loopPlusActivityIdle;
-    case "decomposing":
-      return strings.loopPlusActivityDecomposing;
+      return mainActivityLabel(state) ?? strings.loopPlusActivityIdle;
     case "paused":
       if (copy?.pauseReason === "user-stop") return strings.loopPlusActivityStopped;
       return copy?.pauseReason === "error"
@@ -2664,11 +2665,12 @@ function renderParticipantStatus(
         ? reviewItem?.repairRound ?? 0
         : 0;
   const suffix = repairRound > 1 ? ` x${repairRound}` : "";
-  const text = status === "reviewing" && participant.role === "main"
-    ? loopPlusReviewStatusLabel(state, strings)
-    : isLoopPlusParallelReviewParticipant(state, participant)
-      ? strings.loopPlusStatusParallelReviewing
-      : formatParticipantStatus(state, status, strings);
+  let text = formatParticipantStatus(state, status, strings);
+  if (participant.role === "main") {
+    text = status === "reviewing" ? loopPlusReviewStatusLabel(state, strings) : mainActivityLabel(state) ?? text;
+  } else if (isLoopPlusParallelReviewParticipant(state, participant)) {
+    text = strings.loopPlusStatusParallelReviewing;
+  }
   const label = escapeHtml(`${text}${suffix}`);
   const statusClass = participantStatusClass(status);
   if (!statusClass) {

@@ -6,6 +6,7 @@ import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
 import { renderPromptRuleIndex } from "../promptRuleIndex";
 import * as path from "path";
 import type { CliName, ThinkingMode } from "../cli/types";
+import type { LoopMainActivity } from "../loopConversationPresentation";
 import type { I18nKey } from "../i18n";
 import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
@@ -437,6 +438,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   const activeMainDecisions = new Map<string, {
     target: PromptRunTarget;
     round: number;
+    activity?: LoopMainActivity;
     promptPrepared: boolean;
     invalidated: boolean;
     cancel?: () => void;
@@ -551,6 +553,11 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     let invocation = openDecisionInvocation();
     const baseModelPrompt = buildCurrentModelPrompt(task, invocation.prompt);
     const activeDecision = activeMainDecisions.get(task.id);
+    function showMainActivity(activity: LoopMainActivity) {
+      if (!activeDecision || activeDecision.invalidated || activeMainDecisions.get(task.id) !== activeDecision) return;
+      activeDecision.activity = activity;
+      refreshOpenLoopGroupChatPanelForTask(task.id);
+    }
     let mainStatus: TaskRunStatus;
     try {
       mainStatus = await runLoopRound({
@@ -579,6 +586,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           if (activeDecision && activeMainDecisions.get(task.id) === activeDecision) {
             activeDecision.cancel = () => Boolean(deps.cancelClassicMainInvocation?.(target.tabId));
             if (activeDecision.invalidated) activeDecision.cancel();
+            const initial = round === 1 && !snapshot.inputTask.subTasks.length && !input.loopContinuePrompt;
+            showMainActivity(options.blockedDiagnostic ? "diagnosing" : initial ? "decomposing" : "deciding");
           }
         },
       });
@@ -692,6 +701,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           role: "main",
           displayPrompt: "Loop 正在修正主任务决策 JSON。",
           modelPrompt: buildCorrectionPrompt(latestAfterRun),
+          onStarted: () => showMainActivity("correcting"),
           prepareModelPrompt: async () => {
             const current = await retryClassicMainStorage(() => readClassicMainTask(task.id));
             if (!current || current.status !== "running" || current.userStopSource) return null;
@@ -2094,6 +2104,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const { input, target, task, round, role, displayPrompt, modelPrompt, subtaskId } = options;
     assertClassicLoopTask(task);
     const main = role === "main";
+    const mainDecision = main ? activeMainDecisions.get(task.id) : undefined;
     const prepare = () => {
       const current = main ? readClassicMainTask(task.id) : readLoopTaskRecord(task.id);
       assertClassicLoopTask(current);
@@ -2197,6 +2208,10 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       if (main) await retryClassicMainStorage(invoke);
       else await invoke();
     } finally {
+      if (mainDecision?.activity && activeMainDecisions.get(task.id) === mainDecision) {
+        mainDecision.activity = undefined;
+        refreshOpenLoopGroupChatPanelForTask(task.id);
+      }
       if (role === "subtask" && options.attemptId && !options.signal?.aborted) {
         const parent = readLoopTaskRecord(task.id);
         if (parent?.status === "running" && !parent.userStopSource) updateLoopTaskRecord(task.id, {
@@ -2542,6 +2557,10 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
 
   return {
     appendSupplementToCurrentMain,
+    getActiveMainActivity(taskId: string, tabId: string): LoopMainActivity | undefined {
+      const active = activeMainDecisions.get(taskId);
+      return active && !active.invalidated && active.target.tabId === tabId ? active.activity : undefined;
+    },
     checkWaitingTasks,
     resumeWaitingBatch,
     notifyClassicSubtaskSettled,

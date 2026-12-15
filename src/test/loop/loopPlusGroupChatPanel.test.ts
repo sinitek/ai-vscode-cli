@@ -566,7 +566,7 @@ test("renders waiting, a non-empty queue with zero running work, and a damaged s
   assert.equal(waitingScheduler.dispatch([spec("D", "d-1")]).started.length, 1);
   const waiting = html(build(waitingScheduler.snapshot()));
   assert.match(waiting, /data-loop-plus-status="waiting"/u);
-  assert.match(waiting, /等待执行结束。主任务没有在生成。/u);
+  assert.match(waiting, /class="meta-value">等待子任务<\/div>/u);
   assert.equal(countValue(waiting, "running"), "1");
   assert.equal(countValue(waiting, "reviewing"), "0");
   assert.match(waiting, /data-thinking-kind="subtask" data-thinking-id="D" data-thinking-attempt="d-1"/u);
@@ -1333,7 +1333,7 @@ test("shows one execution animation for every running Loop+ subtask without pret
   assert.deepEqual(dispatched.started.map((item) => item.subtaskId), ["D", "E"]);
   const page = html(build(scheduler.snapshot()));
   assert.match(page, /data-loop-plus-status="waiting"/u);
-  assert.match(page, /等待执行结束。主任务没有在生成。/u);
+  assert.match(page, /class="meta-value">等待子任务<\/div>/u);
   const delta = page.indexOf('data-thinking-kind="subtask" data-thinking-id="D" data-thinking-attempt="d-1"');
   const echo = page.indexOf('data-thinking-kind="subtask" data-thinking-id="E" data-thinking-attempt="e-1"');
   assert.ok(delta >= 0 && echo > delta);
@@ -1579,6 +1579,27 @@ test("recovers distinct historical start times from subtask join events", () => 
   }
 });
 
+test("Loop 与 Loop+ 的主任务阶段在状态行和成员行同步更新，汇总仍按运行中计数", () => {
+  const snapshot = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  for (const schedulingMode of ["classic", "event_driven"] as const) {
+    const plus = schedulingMode === "event_driven";
+    const state = buildWithChat(plus ? snapshot : undefined, { schedulingMode, subTasks: [] }, "# 群聊\n", [], undefined, true);
+    const initial = html({ ...state, mainActivity: "decomposing" });
+    assert.match(initial, /class="meta-value">拆解子任务<\/div>/u);
+    assert.match(initial, /class="member-status-running">拆解子任务<\/span>/u);
+    for (const [mainActivity, label] of [
+      ["deciding", "决策中"], ["processing_reports", "处理子任务汇报"], ["processing_supplement", "处理补充需求"],
+      ["closing", "收尾中"], ["correcting", "修正决策"], ["compacting", "压缩上下文"], [undefined, "运行中"],
+    ] as const) {
+      const patch = buildLoopGroupChatPanelContentPatch({ ...state, mainActivity }, 2);
+      assert.ok(patch.taskPanelHtml.includes(`class="meta-value">${label}</div>`));
+      assert.ok(patch.rosterPanelHtml.includes(`class="member-status-running">${label}</span>`));
+      assert.ok(patch.taskPanelHtml.includes(`data-loop${plus ? "-plus" : ""}-count="running">运行中 1</span>`));
+      assert.match(patch.timelineHtml, /data-thinking-kind="main"/u);
+    }
+  }
+});
+
 test("shows the main task as decomposing subtasks while Loop+ is just starting", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
   const snapshot = scheduler.snapshot();
@@ -1593,14 +1614,14 @@ test("shows the main task as decomposing subtasks while Loop+ is just starting",
   assert.equal(JSON.stringify(snapshot), before);
   assert.match(starting, /data-loop-plus-status="decomposing"/u);
   assert.match(starting, /data-loop-plus-phase="idle"/u);
-  assert.match(starting, /主任务正在分解子任务。/u);
-  assert.match(starting, /<div class="member-name">主任务 0%<\/div>\s*<div class="member-meta"[^>]*>分解子任务<\/div>/u);
+  assert.match(starting, /class="meta-value">拆解子任务<\/div>/u);
+  assert.match(starting, /<div class="member-name">主任务 0%<\/div>\s*<div class="member-meta"[^>]*>拆解子任务<\/div>/u);
   assert.match(starting, /data-thinking-kind="main" data-thinking-id="main"/u);
   assert.match(starting, /主任务 0% 思考中/u);
   assert.equal(countValue(starting, "running"), "1");
   const beforeStart = html(buildWithChat(snapshot, initial, "# Loop chat\n", []));
   assert.match(beforeStart, /data-loop-plus-status="idle"/u);
-  assert.doesNotMatch(beforeStart, /分解子任务|data-thinking-kind="main"/u);
+  assert.doesNotMatch(beforeStart, /拆解子任务|data-thinking-kind="main"/u);
   const interrupted = html(buildWithChat(snapshot, { ...initial, status: "stopped", runtimeInterrupted: true }, "# Loop chat\n", []));
   assert.match(interrupted, /data-loop-plus-status="paused"/u);
 
@@ -1612,11 +1633,11 @@ test("shows the main task as decomposing subtasks while Loop+ is just starting",
   assert.match(idle, /data-loop-plus-status="idle"/u);
   assert.match(idle, /<div class="member-name">主任务 0%<\/div>\s*<div class="member-meta"[^>]*>空闲<\/div>/u);
   assert.equal(countValue(idle, "running"), "0");
-  assert.doesNotMatch(idle, /分解子任务|data-thinking-kind="main"|主任务 0% 思考中/u);
+  assert.doesNotMatch(idle, /拆解子任务|data-thinking-kind="main"|主任务 0% 思考中/u);
 
   const stale = html(build(snapshot, { loopPlusMainPhase: "decomposing" }));
   assert.match(stale, /data-loop-plus-status="idle"/u);
-  assert.doesNotMatch(stale, /分解子任务|data-thinking-kind="main"/u);
+  assert.doesNotMatch(stale, /拆解子任务|data-thinking-kind="main"/u);
 });
 
 test("labels historical acceptance results by exact attempt attribution from the Loop+ projection", () => {
