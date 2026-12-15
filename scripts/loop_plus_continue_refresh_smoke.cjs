@@ -123,6 +123,36 @@ for (const [mode, initialState] of [["Loop", { ...state, loopPlus: undefined }],
         await page.screenshot({ path: path.join(process.env.LOOP_NEW_TASK_CONTINUE_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}.png`) });
       }
     });
+    test(`${mode} ${width}px stopped log export is keyboard accessible and follows state`, async (context) => {
+      const { page, deliver, refresh } = await openGroupChat(context, initialState, { width, height: 900 });
+      const button = page.getByRole("button", { name: "导出日志", exact: true });
+      const requests = () => page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:exportLogs"));
+      assert.ok(await button.isVisible());
+      await button.press("Enter");
+      const busy = page.getByRole("button", { name: "正在导出…", exact: true });
+      assert.ok(await busy.isDisabled());
+      assert.equal((await requests()).length, 1);
+      await refresh(2, { updatedAt: 300 });
+      assert.ok(await busy.isDisabled());
+      await deliver({ type: "loopGroupChatChat:exportLogsSettled", taskId: "other-task" });
+      assert.ok(await busy.isDisabled());
+      await deliver({ type: "loopGroupChatChat:exportLogsSettled", taskId: initialState.task.id });
+      assert.ok(await button.isEnabled());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (process.env.LOOP_LOG_EXPORT_EVIDENCE_DIR) {
+        const name = mode === "Loop+" ? "loop-plus" : "loop";
+        await page.screenshot({ path: path.join(process.env.LOOP_LOG_EXPORT_EVIDENCE_DIR, `${name}-${width}.png`) });
+      }
+      await button.click();
+      assert.equal((await requests()).length, 2);
+      await refresh(3, { status: "running" });
+      assert.equal(await page.locator('[data-action="exportLogs"]').count(), 0);
+      await deliver({ type: "loopGroupChatChat:exportLogsSettled", taskId: initialState.task.id });
+      await refresh(4, { status: "completed" });
+      assert.equal(await page.locator('[data-action="exportLogs"]').count(), 0);
+      await refresh(5, { status: "stopped" });
+      assert.ok(await button.isEnabled());
+    });
   }
 }
 

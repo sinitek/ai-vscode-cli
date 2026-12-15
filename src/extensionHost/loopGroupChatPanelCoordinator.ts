@@ -66,7 +66,7 @@ import { loopPlusReviewBatchRef, loopPlusReviewTaskRef } from "./loopplusclonere
 
 type LoopGroupChatCommandMessage = Exclude<LoopGroupChatPanelMessage,
   | ChatImageMessage | ChatLinkMessage
-  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" | "loopGroupChatChat:parallelReviewEnabledSettled" | "loopGroupChatChat:uploadFiles" | "loopGroupChatChat:uploadResult" }
+  | { type: "loopGroupChatChat:domReady" | "loopGroupChatChat:loadingReady" | "loopGroupChatChat:copyText" | "loopGroupChatChat:copyTooLarge" | "loopGroupChatChat:olderMessages" | "loopGroupChatChat:resumeInterruptedSubtaskSettled" | "loopGroupChatChat:dispatchLimitSettled" | "loopGroupChatChat:parallelReviewEnabledSettled" | "loopGroupChatChat:uploadFiles" | "loopGroupChatChat:uploadResult" | "loopGroupChatChat:exportLogsSettled" }
 >;
 
 type LoopGroupChatCommand<Type extends LoopGroupChatCommandMessage["type"] = LoopGroupChatCommandMessage["type"]> = (
@@ -204,6 +204,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   isConfigLockResumeSessionAvailable?: (task: LoopTaskRecord, restoredTabId?: string) => boolean;
   runLoopPrompt: (input: LoopPromptRunInput, options: LoopPromptRunOptions) => Promise<void>;
   confirmNewTaskContinue?: (message: string) => Promise<boolean>;
+  exportTaskLogs?: (task: LoopTaskRecord, readCurrentTask: () => LoopTaskRecord | null) => Promise<void>;
   stopRunsForTask: (taskId: string, compactionOnly?: boolean) => void;
   markTaskStoppedByUser: (taskId: string, source: LoopTaskUserStopSource) => LoopTaskRecord | null;
   postPanelState: () => Promise<void>;
@@ -1595,6 +1596,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       // Continue owns its read failure feedback and request settlement. Dropping it
       // here leaves the restored page permanently waiting for an acknowledgement.
       && message.type !== "loopGroupChatChat:continueTask"
+      && message.type !== "loopGroupChatChat:exportLogs"
       && !deps.readTaskRecord(taskId, sourcePanel?.binding)) return;
     const type = message.type;
     if (!Object.prototype.hasOwnProperty.call(commands, type)) return;
@@ -1613,6 +1615,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
 
   const resumingSubtaskKeys = new Set<string>();
+  const exportingPanels = new Map<string, LoopGroupChatPanel>();
   const commands: LoopGroupChatCommands = {
     "loopGroupChatChat:setParallelReviewEnabled": async (taskId, message) => {
       if (typeof message.value !== "boolean") return;
@@ -1747,6 +1750,42 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       });
     },
     "loopGroupChatChat:newTaskContinue": (taskId, _message, sourcePanel) => continueAsNewTask(taskId, sourcePanel),
+    "loopGroupChatChat:exportLogs": async (taskId, _message, panel) => {
+      const binding = panel?.binding;
+      if (!panel || !binding) return;
+      const settled = { type: "loopGroupChatChat:exportLogsSettled", taskId } as const;
+      const exporting = exportingPanels.get(taskId);
+      if (exporting) {
+        if (exporting !== panel) {
+          deps.showInformationMessage("该任务的日志正在导出，请稍后重试。");
+          panel.post(settled);
+        }
+        return;
+      }
+      exportingPanels.set(taskId, panel);
+      const readStoppedTask = (): LoopTaskRecord | null => {
+        if (!scopeValid()) return null;
+        const task = deps.readTaskRecord(taskId, binding);
+        return task?.status === "stopped" && task.id === taskId && task.workspaceKey === binding.workspaceKey
+          && !hasRetiredDepartmentIdentity(task) ? task : null;
+      };
+      try {
+        const original = readStoppedTask();
+        if (!original || !deps.exportTaskLogs) {
+          deps.showWarningMessage("当前中止任务无法读取，请刷新群聊后重试。");
+          return;
+        }
+        await deps.exportTaskLogs(original, () => {
+          const current = readStoppedTask();
+          return current?.createdAt === original.createdAt ? current : null;
+        });
+      } catch {
+        deps.showWarningMessage("导出日志失败，请检查保存位置后重试。");
+      } finally {
+        exportingPanels.delete(taskId);
+        panel.post(settled);
+      }
+    },
     "loopGroupChatChat:switchModels": (taskId, message) => switchModels(taskId, message.models, message.thinkingModes),
     "loopGroupChatChat:supplementTask": (taskId, message) => supplementTask(taskId, message.prompt),
     "loopGroupChatChat:askMainModel": (taskId, message) => {

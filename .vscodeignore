@@ -23,6 +23,8 @@ node_modules/@anthropic-ai/claude-agent-sdk/bun.lock
 !node_modules/shebang-regex/**
 !node_modules/which/**
 !node_modules/yauzl/**
+!node_modules/yazl/**
+!node_modules/buffer-crc32/**
 !node_modules/pend/**
 !node_modules/zod/**
 *.vsix

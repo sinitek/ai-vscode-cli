@@ -1,15 +1,20 @@
 import { promises as fs } from "fs";
 import * as path from "path";
 import * as os from "os";
+import { createHash } from "node:crypto";
 import { getHistoryRetentionCutoff } from "./historyRetention";
 import { DEBUG_LOGGING_DEFAULT, normalizeHistoryRetentionDays, readToolSettingsFromDisk } from "./toolSettings";
 import type { PerformanceEntry } from "./performanceLog";
 import type { ReviewDiagnosticSink } from "./extensionHost/loopplusclonereviewdiagnostics";
+import type { TaskRunDraft } from "./promptRunState";
 
 let logsDirPath: string | undefined;
 let debugLoggingEnabled = DEBUG_LOGGING_DEFAULT;
 let logRetentionCleanupPromise: Promise<void> | null = null;
 const logWriteQueues = new Map<string, Promise<void>>();
+const loopReplayBatches = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout }>();
+const LOOP_REPLAY_BATCH_BYTES = 64 * 1024;
+const LOOP_REPLAY_BATCH_INTERVAL_MS = 100;
 
 const ENV_REDACT_PATTERN = /(KEY|TOKEN|SECRET|PASSWORD|PASS|AUTH)/i;
 const MAX_LOG_FILE_SIZE_BYTES = 10 * 1024 * 1024;
@@ -32,9 +37,6 @@ const LOOP_PLUS_RECOVERY_FIELDS = new Set([
 
 export async function initLogger(): Promise<void> {
   const logsDir = resolveLogsDir();
-  if (!logsDir) {
-    return;
-  }
   await fs.mkdir(logsDir, { recursive: true });
   logsDirPath = logsDir;
 }
@@ -140,6 +142,57 @@ export async function writePerformanceLog(entry: PerformanceEntry): Promise<void
   const { traceId, mode, cli, role, phase, outcome, durationMs } = entry;
   await appendToSegmentedLog(`sinitek-cli.performance.${formatLocalDate(now)}.log`,
     `${JSON.stringify({ time: now.toISOString(), traceId, mode, cli, role, phase, outcome, durationMs })}\n`);
+}
+
+export function loopReplayLogPrefix(workspaceKey: string, taskId: string): string {
+  return `loop-replay.${createHash("sha256").update(JSON.stringify([workspaceKey, taskId])).digest("hex")}.`;
+}
+
+type LoopReplayRun = Pick<TaskRunDraft,
+  "cli" | "sessionId" | "taskRole" | "loopRound" | "loopSubtaskId" | "loopAttemptId"> & ({ runId: string } | { id: string });
+
+export function logLoopReplay(
+  workspaceKey: string,
+  taskId: string,
+  run: LoopReplayRun,
+  tabId: string,
+  source: "stdout" | "stderr" | "event",
+  content: string,
+): void {
+  if (!logsDirPath || !content) return;
+  const now = new Date();
+  const file = `${loopReplayLogPrefix(workspaceKey, taskId)}${formatLocalDate(now)}.log`;
+  const line = JSON.stringify({
+    createdAt: now.getTime(), taskId, tabId, runId: "runId" in run ? run.runId : run.id, cli: run.cli, sessionId: run.sessionId,
+    role: run.taskRole, round: run.loopRound, subtaskId: run.loopSubtaskId, attemptId: run.loopAttemptId, source, content,
+  }) + "\n";
+  let batch = loopReplayBatches.get(file);
+  if (!batch) {
+    const timer = setTimeout(() => { void flushLoopReplayBatch(file); }, LOOP_REPLAY_BATCH_INTERVAL_MS);
+    timer.unref();
+    batch = { lines: [], bytes: 0, timer };
+    loopReplayBatches.set(file, batch);
+  }
+  batch.lines.push(line);
+  batch.bytes += Buffer.byteLength(line);
+  if (batch.bytes >= LOOP_REPLAY_BATCH_BYTES) void flushLoopReplayBatch(file);
+}
+
+function flushLoopReplayBatch(file: string): Promise<void> | undefined {
+  const batch = loopReplayBatches.get(file);
+  if (!batch) return logWriteQueues.get(file);
+  clearTimeout(batch.timer);
+  loopReplayBatches.delete(file);
+  return appendToSegmentedLog(file, batch.lines.join("")).catch(() => {
+    // Keep logging failures independent from the live conversation and its replay UI.
+    void logError("loop-replay-write-failed").catch(() => undefined);
+  });
+}
+
+export async function flushLoopReplayLogs(task?: { workspaceKey: string; id: string }): Promise<void> {
+  const prefix = task ? loopReplayLogPrefix(task.workspaceKey, task.id) : "loop-replay.";
+  const files = new Set([...loopReplayBatches.keys(), ...logWriteQueues.keys()]);
+  await Promise.allSettled([...files].filter((file) => file.startsWith(prefix)).map(flushLoopReplayBatch));
 }
 
 export async function logAssistantRaw(
@@ -457,11 +510,11 @@ function formatData(data?: unknown): string {
   }
 }
 
-function resolveLogsDir(): string | undefined {
+export function resolveLogsDir(): string {
   return path.join(os.homedir(), ".sinitek_cli", "logs");
 }
 
-function formatLocalDate(date: Date): string {
+export function formatLocalDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");

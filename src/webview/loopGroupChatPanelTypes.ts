@@ -194,6 +194,8 @@ export type LoopGroupChatPanelBaseMessage =
   | { type: "loopGroupChatChat:copyTooLarge" }
   | { type: "loopGroupChatChat:continueTask"; prompt?: string; requestId?: string }
   | { type: "loopGroupChatChat:newTaskContinue" }
+  | { type: "loopGroupChatChat:exportLogs" }
+  | { type: "loopGroupChatChat:exportLogsSettled"; taskId: string }
   | { type: "loopGroupChatChat:switchModels"; models?: Record<string, string>; thinkingModes?: Record<string, string> }
   | { type: "loopGroupChatChat:supplementTask"; prompt?: string }
   | { type: "loopGroupChatChat:askMainModel"; prompt?: string; requestId?: string }

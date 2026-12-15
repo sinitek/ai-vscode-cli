@@ -103,6 +103,46 @@ function createContinuationRecoveryHarness() {
     get runs() { return runs; }, get refreshes() { return refreshes; } };
 }
 
+test("group chat exports only the bound stopped task and settles after stale state or write failure", async () => {
+  const env = createContinuationRecoveryHarness();
+  const panel = env.deps.panelsByTaskId.get(env.task.id)!;
+  Object.assign(panel, {
+    binding: { taskId: env.task.id, workspaceKey: env.task.workspaceKey, cli: env.task.cli, sessionId: env.task.sessionId },
+  });
+  const exportRequest = { type: "loopGroupChatChat:exportLogs" } as const;
+  let calls = 0;
+  let finishChoosing!: () => void;
+  const choosing = new Promise<void>((resolve) => { finishChoosing = resolve; });
+  env.deps.exportTaskLogs = async (task, readCurrent) => {
+    assert.equal(task, env.task);
+    calls += 1;
+    await choosing;
+    assert.equal(readCurrent(), null, "a status change during the save dialog invalidates the snapshot");
+  };
+
+  const first = env.coordinator.handleMessage(env.task.id, exportRequest, panel);
+  await env.coordinator.handleMessage(env.task.id, exportRequest, panel);
+  assert.equal(calls, 1);
+  assert.equal(env.messages.length, 0);
+  env.task.status = "running";
+  finishChoosing();
+  await first;
+  await env.coordinator.handleMessage(env.task.id, exportRequest, panel);
+  assert.equal(calls, 1, "running tasks cannot open the save dialog");
+  assert.equal(env.warnings.length, 1);
+
+  env.task.status = "stopped";
+  env.deps.exportTaskLogs = async () => { throw new Error("write error"); };
+  await env.coordinator.handleMessage(env.task.id, exportRequest, panel);
+  assert.match(env.warnings[env.warnings.length - 1]!, /导出日志失败/u);
+  env.deps.exportTaskLogs = async (_, readCurrent) => { assert.equal(readCurrent(), env.task); calls += 1; };
+  await env.coordinator.handleMessage(env.task.id, exportRequest, panel);
+  assert.equal(calls, 2);
+  assert.deepEqual(env.messages, Array.from({ length: 4 }, () => ({
+    type: "loopGroupChatChat:exportLogsSettled", taskId: env.task.id,
+  })));
+});
+
 test("new-task continuation confirms, preserves Loop mode and copies the original model configuration", async () => {
   for (const mode of ["classic", "event_driven"] as const) {
     const env = createContinuationRecoveryHarness();

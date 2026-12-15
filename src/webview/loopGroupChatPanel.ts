@@ -642,6 +642,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const continueDialogCancel = document.getElementById("continueDialogCancel");
 	      const continueActionSlot = document.getElementById("continueActionSlot");
 	      let continueAction = ${embedJson(patch.continueAction)};
+	      let exportLogsPending = false;
 	      let appliedPatchGeneration = PANEL_GENERATION;
           let olderMessages = 0;
           let receivedHistoryHtml = [];
@@ -655,6 +656,12 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
           }
 	      function actionButton(action) {
 	        return document.querySelector('[data-action="' + action + '"]');
+	      }
+	      function syncExportLogsButton() {
+	        const button = actionButton("exportLogs");
+	        if (!button) return;
+	        button.disabled = exportLogsPending;
+	        button.textContent = exportLogsPending ? "${escapeJsString(strings.exportingLogs)}" : "${escapeJsString(strings.exportLogs)}";
 	      }
 	      const askChatBackdrop = document.getElementById("askChatBackdrop");
 	      const askChatMessages = document.getElementById("askChatMessages");
@@ -1833,6 +1840,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        if (typeof message.tabTitle === "string") document.title = message.tabTitle;
 	        replaceHtml(document.getElementById("progressControlsSlot"), message.progressControlsHtml);
 	        replaceHtml(document.getElementById("taskActionsSlot"), message.actionsHtml);
+        syncExportLogsButton();
 	        if (message.continueAction) {
 	          continueAction = message.continueAction;
 	          syncContinueAction();
@@ -1973,6 +1981,13 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
           vscode.postMessage({ type: "loopGroupChatChat:newTaskContinue" });
           return;
         }
+        if (action === "exportLogs") {
+          if (exportLogsPending) return;
+          exportLogsPending = true;
+          syncExportLogsButton();
+          vscode.postMessage({ type: "loopGroupChatChat:exportLogs" });
+          return;
+        }
 	        if (action === "acceptancePlan") {
 	          saveScrollState();
 	          if (typeof openAcceptancePlanDialog === "function") {
@@ -2009,6 +2024,12 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
+            if (message.type === "loopGroupChatChat:exportLogsSettled") {
+              if (message.taskId !== document.body.dataset.taskId) return;
+              exportLogsPending = false;
+              syncExportLogsButton();
+              return;
+            }
             if (message.type === "loopGroupChatChat:parallelReviewEnabledSettled") {
               const control = document.querySelector("[data-parallel-review-toggle]");
               if (control && message.taskId === document.body.dataset.taskId && typeof message.value === "boolean") control.checked = message.value;
@@ -2343,6 +2364,9 @@ function renderPanelActions(state: LoopGroupChatPanelState, strings: LoopGroupCh
       ? `<button class="button" type="button" data-action="acceptancePlan" title="${escapeAttribute(strings.acceptancePlanTitle)}">${escapeHtml(strings.acceptancePlan)}</button>`
       : "",
     `<button class="button" type="button" data-action="switchModels"${state.historyLoading ? " disabled" : ""} title="切换当前任务的主、子模型">切模型</button>`,
+    state.task.status === "stopped"
+      ? `<button class="button" type="button" data-action="exportLogs" title="${escapeAttribute(strings.exportLogsTitle)}">${escapeHtml(strings.exportLogs)}</button>`
+      : "",
   ].join("");
 }
 

@@ -2314,6 +2314,7 @@ test("live busy patches and an active question still allow consecutive queued su
     mainElement: null,
     document: { getElementById: () => null },
     replaceHtml: () => undefined,
+    syncExportLogsButton: () => undefined,
     replaceRosterHtml: () => undefined,
     isNearBottom: () => true,
     applyClarificationPatch: () => undefined,

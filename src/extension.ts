@@ -72,7 +72,9 @@ import { t } from "./i18n";
 import { CliBridgeViewProvider } from "./webview/viewProvider";
 import { buildWorkspacePathItems, removeScheduledTaskAttachments, saveScheduledTaskAttachments, startTempCleanup } from "./webview/panelFileActions";
 import { ChatMessage, ChatMessageAction, PanelMessage, PanelState } from "./webview/types";
-import { initLogger, logDebug, logEssential, logError, logInfo, logLoopPlusRecoveryDiagnostic, logLoopPlusCloneReviewDiagnostic, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
+import { flushLoopReplayLogs, initLogger, logDebug, logEssential, logError, logInfo, logLoopPlusRecoveryDiagnostic, logLoopPlusCloneReviewDiagnostic, logLoopReplay, scheduleLogRetentionCleanup, setDebugLogging } from "./logger";
+import { exportLoopTaskLogArchive } from "./extensionHost/loopTaskLogExport";
+import { sanitizePathSegment } from "./shared/pathSegments";
 import { createPerformanceTrace, type PerformanceTrace } from "./performanceLog";
 import { showErrorWithActions } from "./errorDisplay";
 import { appendBoundedUtf8Text } from "./boundedText";
@@ -849,6 +851,7 @@ export async function deactivate(): Promise<void> {
   stopAllRuns();
   loopPlusRuntimeAdapter?.host().dispose();
   loopPlusHostOwnership.dispose();
+  await flushLoopReplayLogs();
 }
 function stopAllRuns(): void {
   isExtensionDeactivating = true;
@@ -3306,6 +3309,31 @@ const appendLoopSupplementToRun = createLoopSupplementAppender({
   workspaceKey: () => activeWorkspaceKey,
 });
 const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
+  exportTaskLogs: async (task, readCurrentTask) => {
+    const prefix = task.schedulingMode === "event_driven" ? "Loop-plus" : "Loop";
+    const taskName = sanitizePathSegment(task.id, "task").slice(0, 64);
+    const selection = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), `${prefix}-${taskName}-日志.zip`)),
+      title: "导出任务日志",
+      saveLabel: "导出",
+      filters: { "ZIP 压缩包": ["zip"] },
+    });
+    if (!selection) return;
+    const current = readCurrentTask();
+    if (!current) {
+      void vscode.window.showWarningMessage("任务状态或群聊已变化，请刷新后重新导出。");
+      return;
+    }
+    if (selection.scheme !== "file") {
+      void vscode.window.showWarningMessage("请选择本地文件位置保存日志。");
+      return;
+    }
+    const destination = selection.fsPath;
+    const { replay } = await exportLoopTaskLogArchive(current, readTaskStore().runs, destination);
+    const replayNote = replay === "recorded" ? ""
+      : replay === "historical" ? "。回放来自仍留存的历史 CLI 日志" : "。当前没有可导出的回放记录";
+    void vscode.window.showInformationMessage(`任务日志已导出到 ${destination}${replayNote}`);
+  },
   getGlobalDispatchLimit: () => getGlobalLoopPlusDecisionSubtaskMax(),
   notifyDispatchLimitChanged: (taskId) => {
     loopPlusRuntimeAdapter?.host().notifyDispatchLimitChanged(taskId);
@@ -7587,7 +7615,19 @@ function sendRawStreamDelta(
 }
 
 function sendPanelMessage(payload: Record<string, unknown>): void {
-  sendPanelMessageWithActiveTab(payload, primaryPromptRunController.activeTabIdForRun, (message) => viewProvider?.postMessage(message));
+  const activeTabId = primaryPromptRunController.activeTabIdForRun;
+  sendPanelMessageWithActiveTab(payload, activeTabId, (message) => {
+    if (message.type === "rawStreamDelta" && typeof message.tabId === "string" && typeof message.content === "string"
+      && (message.stream === "event" || message.stream === "stdout" || message.stream === "stderr")) {
+      const tabId = message.tabId;
+      const run = interactiveRunsByTabId.get(tabId) ?? parallelRunsByTabId.get(tabId)
+        ?? (tabId === activeTabId ? primaryPromptRunController.activeTaskRun : null);
+      if (run?.loopTaskId && run.taskRole) {
+        logLoopReplay(activeWorkspaceKey, run.loopTaskId, run, tabId, message.stream, message.content);
+      }
+    }
+    viewProvider?.postMessage(message);
+  });
 }
 
 function finalizeTaskRun(runId: string | undefined, status: TaskRunStatus, options: { notifyCompletion?: boolean; failureDetail?: string } = {}): TaskRunRecord | null {

@@ -3360,6 +3360,21 @@
       ]
     },
     {
+      "id": "plugin.rule.loop_stopped_task_log_export",
+      "name": "已中止的 Loop 群聊导出任务日志和回放",
+      "description": "Loop / Loop+ 父任务处于 stopped 时可由已绑定的群聊导出本地诊断 ZIP。宿主校验工作区与任务身份，并在用户选择保存位置后重新校验。ZIP 包含本任务的记录、沟通、可关联诊断及可用回放。新回放按工作区与任务保存并沿用日志分段和留存；历史 CLI 输出按运行会话与时间窗归属。",
+      "status": "active",
+      "aliases": ["Loop", "Loop+", "群聊", "中止", "导出日志", "回放"],
+      "applies_to": ["plugin.chat_panel", "plugin.loop_task"],
+      "source_refs": [
+        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md" },
+        { "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md", "anchor": "中止任务的日志导出" },
+        { "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts" },
+        { "path": "src/extensionHost/loopTaskLogExport.ts" },
+        { "path": "src/logger.ts" }
+      ]
+    },
+    {
       "id": "plugin.rule.loop_group_shared_markdown",
       "name": "Loop 群聊复用普通 AI 对话的 Markdown 渲染",
       "description": "Loop / Loop+ 群聊时间线、总结和提问回复复用普通 AI 对话的 Markdown 运行时、Marked / JSONFormatter 资源及主题样式；初始载入与增量补丁均支持标题、列表、表格、引用、代码、JSON 树、图片和 SVG。提问弹窗的用户、回复和系统气泡使用群聊同一 Markdown 挂载链路。父任务为 completed 时，群聊顶部的完成报告弹窗使用这条链路展示当前任务记录生成的回答结论和完成摘要。定时刷新与宿主补丁跳过未变化内容，更新时保留气泡内部横纵滚动位置；群聊主时间线按是否接近底部跟随，提问弹窗新内容出现或重新打开时自动滚到底部并在下一帧校正，无变化刷新保留阅读位置，隐藏时不主动滚动。沟通文件保留原有受限预览入口，代码块路径不转换为预览按钮；思考动画及调度保持原行为。图片解析、预览、下载使用共享扩展宿主处理器，沿用地址和字节校验、过期页面保护及禁用预览脚本的安全边界，不执行原始 HTML。",
