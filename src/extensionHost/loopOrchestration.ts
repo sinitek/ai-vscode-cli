@@ -1,6 +1,6 @@
 import { runningSubtaskTabsPrompt, type ReadRunningSubtaskTabs } from "../loopSubtaskActivity";
 import * as fs from "fs";
-import { createLoopOrphanNoticeDrainer, loopOrphanNotice, loopUnstartedSubtaskNotice, orphanNoticePatch, type LoopOrphanNotice } from "../loopOrphanNotice";
+import { createLoopOrphanNoticeDrainer, getUnresolvedLoopUnstartedNotices, loopOrphanNotice, loopUnstartedSubtaskNotice, orphanNoticePatch, type LoopOrphanNotice } from "../loopOrphanNotice";
 import { randomUUID } from "crypto";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
 import { renderPromptRuleIndex } from "../promptRuleIndex";
@@ -13,7 +13,7 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { resolveStoredSubtaskExecution } from "../subtaskCliRoute";
 import { applyLoopModelRoutingToPrompt } from "../loopModelSwitch";
 import type { SubagentProgressController, SubagentProgressLabels, SubagentProgressUpdate } from "../subagentProgress";
-import type { LoopTaskRole, TaskRunStatus } from "../promptRunState";
+import type { LoopTaskRole, TaskRunRecord, TaskRunStatus } from "../promptRunState";
 import {
   isClassicLoopNeedsReviewRecoveryEligible,
   OrdinaryUpdateIdentityLockBusy,
@@ -49,7 +49,7 @@ import {
   type ClassicDecisionContext,
   type ClassicDecisionSubmission,
 } from "../loopMainDecisionReceipt";
-import { LOOP_SUBTASK_STARTUP_GRACE_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
+import { LOOP_SUBTASK_STARTUP_GRACE_MS, LOOP_WAIT_WATCHDOG_INTERVAL_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
 import { isLoopMainAiFailureLimitReached } from "../loopMainFailure";
 import { appendLoopSubtaskFailureEvidence, describeLoopSubtaskError, getLoopSubtaskFailureLines } from "../loopSubtaskFailure";
 import { getErrorInfo } from "../promptRetry";
@@ -994,10 +994,14 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       }
       if (decision.status === "waiting") {
         const progressPatch = classicReportProgressPatch(latestAfterRun, decision, snapshot.progressSnapshot);
+        const unresolvedNotices = getUnresolvedLoopUnstartedNotices(latestAfterRun);
+        const finalSummary = unresolvedNotices.length
+          ? `当前没有可等待的活动子任务，请复核后继续。仍待处置的未启动子任务 ID：${unresolvedNotices.map(notice => notice.subtaskId).join("、")}。`
+          : "当前没有可等待的活动子任务，请复核后继续。";
         const paused = updateLoopTaskRecord(task.id, {
           ...progressPatch,
           status: "needs-review",
-          finalSummary: "当前没有可等待的活动子任务，请复核后继续。",
+          finalSummary,
         }, writeOptions);
         if (!paused) return interrupted();
         appendMainDecisionGroupChat?.(paused, decision, []);
@@ -1438,25 +1442,26 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           const queued = !attemptId && !item.classicAttemptPhase && item.lastStartedAt === undefined
             && (item.status === "pending" || item.status === "running") && getActiveLoopSubtaskIds(candidate).includes(item.id);
           const started = item.status === "running" && attemptId && item.classicAttemptPhase === "running";
+          const finishing = item.status === "running" && attemptId && item.classicAttemptPhase === "finishing";
           const stalledLaunch = item.status === "pending" && item.classicAttemptPhase === "launching";
           const since = queued || stalledLaunch ? item.updatedAt : item.lastStartedAt;
-          if ((!queued && !started && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_SUBTASK_STARTUP_GRACE_MS) continue;
+          if ((!queued && !started && !finishing && !stalledLaunch) || since === undefined || Date.now() - since < LOOP_WAIT_WATCHDOG_INTERVAL_MS) continue;
           const batch = [...waitingBatches.values()].find(b => b.taskId === candidate.id && b.subtasks.some(child => child.id === item.id));
-          if (queued && (batch?.executing || subtaskRuns.has(subtaskKey(candidate.id, item.id)))) continue;
+          if (queued && getClassicLaunchDependencies(candidate.id).has(item.id)) continue;
           const receipt = deps.getLatestLoopRoundRunRecord?.(candidate.id, undefined, "subtask", item.id, attemptId);
-          const completedReceipt = Boolean(started && receipt?.status === "end"
-            && receipt.loopAttemptId === attemptId && receipt.startedAt >= since
+          const completedReceipt = Boolean((started || finishing || stalledLaunch) && receipt?.status === "end"
+            && receipt.loopAttemptId === attemptId && receipt.endedAt >= since
             && receipt.endedAt >= receipt.startedAt);
           if (completedReceipt) {
             const latest = readLoopTaskRecord(candidate.id);
             const current = latest?.subTasks.find(row => row.id === item.id);
-            if (!latest || latest.updatedAt !== observed.updatedAt || !current
+            if (!latest || !classicPatrolEligible(latest) || latest.updatedAt !== observed.updatedAt || !current
               || current.status !== item.status || current.classicAttemptId !== attemptId
               || current.classicAttemptPhase !== item.classicAttemptPhase
               || current.updatedAt !== item.updatedAt) continue;
             // A successful TaskRunRecord is durable completion evidence. The
             // normal in-memory callback may have been lost during host reload.
-            const report = markLoopSubtaskRunFinished(candidate.id, item.id, "end", null);
+            const report = markLoopSubtaskRunFinished(candidate.id, item.id, "end", null, undefined, attemptId);
             if (report === "committed") {
               const saved = readLoopTaskRecord(candidate.id);
               if (saved) {
@@ -1478,6 +1483,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             }
             continue;
           }
+          if (finishing) continue;
           const safe = (task: LoopTaskRecord) => {
             const child = task.subTasks.find(row => row.id === item.id);
             if (!classicPatrolEligible(task) || !child || child.status !== item.status || child.classicAttemptId !== attemptId
@@ -1808,13 +1814,15 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
   async function runLoopSubtaskWithRetry(options: LoopSubtaskRetryOptions): Promise<TaskRunStatus> {
     assertClassicLoopTask(options.task);
     const latestTask = readLoopTaskRecord(options.task.id);
+    if (!latestTask) return "stopped";
     assertClassicLoopTask(latestTask);
     const batch = waitingBatches.get(batchKey(options.task.id, options.round));
     const key = subtaskKey(options.task.id, options.subtask.id);
     if (batch?.settled.get(options.subtask.id)?.skipped || subtaskControlsInFlight.has(key)) return "stopped";
     const existing = subtaskRuns.get(key);
     if (existing) return existing;
-    if (latestTask?.subTasks.find((item) => item.id === options.subtask.id)?.status === "skipped") return "stopped";
+    const currentSubtask = latestTask?.subTasks.find((item) => item.id === options.subtask.id);
+    if (currentSubtask?.status === "skipped" || currentSubtask?.status === "completed") return "stopped";
     const cancellation = new AbortController();
     subtaskCancellations.set(key, cancellation);
     const signal = options.signal ? AbortSignal.any([options.signal, cancellation.signal]) : cancellation.signal;
@@ -1844,7 +1852,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     executionState: SubtaskExecution,
   ): Promise<TaskRunStatus> {
     const { input, target, task, round, subtask } = options;
-    const latestTask = readLoopTaskRecord(task.id) ?? task;
+    const latestTask = readLoopTaskRecord(task.id);
+    if (!latestTask) return "stopped";
     let execution = resolveStoredSubtaskExecution({
       mainCli: target.cli,
       route: latestTask.modelRouting?.subtask,
@@ -1929,7 +1938,11 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           terminalProgressStatus = "interrupted";
           return "stopped";
         }
-        const currentTask = readLoopTaskRecord(task.id) ?? task;
+        const currentTask = readLoopTaskRecord(task.id);
+        if (!currentTask) {
+          terminalProgressStatus = "interrupted";
+          return "stopped";
+        }
         execution = resolveStoredSubtaskExecution({
           mainCli: target.cli,
           route: currentTask.modelRouting?.subtask,
@@ -1944,7 +1957,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           return "error";
         }
         if (!subtaskTarget) {
-          const continuation = resolveLoopSubtaskSession(readLoopTaskRecord(task.id) ?? task, subtask, execution.cli, execution.configId);
+          const continuation = resolveLoopSubtaskSession(currentTask, subtask, execution.cli, execution.configId);
           subtaskTarget = createLoopSubtaskRunTarget(execution.cli, {
             sessionId: continuation.sessionId,
             loopTaskId: task.id,
@@ -1966,9 +1979,14 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           target,
           buildLoopSubtaskStartedText(task.id, subtask, round, communicationFile, retryCount)
         );
-        appendLoopMainSubChatSubtaskStarted(task, subtask, round, communicationFile, retryCount);
         if (shouldSwitchVisible && (!deps.getActiveConversationTabId || deps.getActiveConversationTabId() === mainTabId)) {
-          await switchVisibleConversationTabForLoop(subtaskTarget.tabId);
+          try {
+            await switchVisibleConversationTabForLoop(subtaskTarget.tabId);
+          } catch (error) {
+            void logError("loop-subtask-tab-focus-failed", {
+              taskId: task.id, subtaskId: subtask.id, tabId: subtaskTarget.tabId, error: errorToMessage(error),
+            });
+          }
         }
 
         const attemptId = randomUUID();
@@ -2002,7 +2020,26 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
               boundThinkingMode: execution.thinkingMode,
               crossCli: execution.crossCli,
               signal: options.signal,
-              onStarted: () => { invocationStarted = true; executionState.startedAt = Date.now(); },
+              onStarted: () => {
+                invocationStarted = true;
+                executionState.startedAt = Date.now();
+                appendTextFileEnsuringDir(communicationFile, [
+                  "",
+                  "## 执行记录",
+                  `- 子任务启动：${new Date(executionState.startedAt).toISOString()}`,
+                  `- 轮次：${round}`,
+                  `- attempt：${attemptId}`,
+                  "",
+                ].join("\n"));
+                try {
+                  appendLoopMainSubChatSubtaskStarted(task, subtask, round, communicationFile, retryCount);
+                } catch (error) {
+                  void logError("loop-subtask-group-join-event-failed", {
+                    taskId: task.id, subtaskId: subtask.id, round, attemptId,
+                    error: error instanceof Error ? error.message : String(error),
+                  });
+                }
+              },
               onFailure: (detail) => { failureDetail = detail; },
             });
           }, { taskId: task.id, subtaskId: subtask.id, sourceSubtaskId: subtask.continueFromSubtaskId, signal: options.signal });
@@ -2010,43 +2047,98 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           executionState.startedAt = null;
           const sessionId = resolvePromptRunTargetSessionId(subtaskTarget);
           if (sessionId) {
-            const latest = readLoopTaskRecord(task.id) ?? task;
-            const recorded = latest.subTasks.find((item) => item.id === subtask.id)?.executionSession;
-            const configId = recorded?.cli === execution.cli && recorded.sessionId === sessionId ? recorded.configId : execution.configId ?? null;
-            updateLoopTaskRecord(task.id, { subTasks: bindLoopSubtaskSession(latest.subTasks, subtask.id, { cli: execution.cli, sessionId, configId }) });
+            try {
+              const latest = readLoopTaskRecord(task.id);
+              const current = latest?.subTasks.find((item) => item.id === subtask.id);
+              if (latest?.status === "running" && current?.classicAttemptId === attemptId
+                && (current.status === "pending" || current.status === "running")) {
+                const recorded = current.executionSession;
+                const configId = recorded?.cli === execution.cli && recorded.sessionId === sessionId
+                  ? recorded.configId : execution.configId ?? null;
+                updateLoopTaskRecord(task.id, {
+                  subTasks: bindLoopSubtaskSession(latest.subTasks, subtask.id, { cli: execution.cli, sessionId, configId }),
+                });
+              }
+            } catch (error) {
+              void logError("loop-subtask-session-bind-failed-after-run", {
+                taskId: task.id, round, subtaskId: subtask.id, attemptId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
           }
         } catch (error) {
           if (options.signal?.aborted) return "stopped";
           executionState.startedAt = null;
-          status = "error";
-          failureDetail ??= describeLoopSubtaskError(getErrorInfo(error));
-          void logError("loop-subtask-run-error", {
-            taskId: task.id,
-            round,
-            subtaskId: subtask.id,
-            retryCount,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          let receipt: TaskRunRecord | null | undefined;
+          try {
+            receipt = deps.getLatestLoopRoundRunRecord?.(task.id, round, "subtask", subtask.id, attemptId);
+          } catch (receiptError) {
+            void logError("loop-subtask-post-run-receipt-read-failed", {
+              taskId: task.id, round, subtaskId: subtask.id, attemptId,
+              error: receiptError instanceof Error ? receiptError.message : String(receiptError),
+            });
+          }
+          if (receipt?.loopAttemptId === attemptId && receipt.status === "end") {
+            status = "end";
+            void logError("loop-subtask-post-run-bookkeeping-failed", {
+              taskId: task.id, round, subtaskId: subtask.id, attemptId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          } else {
+            status = "error";
+            failureDetail ??= describeLoopSubtaskError(getErrorInfo(error));
+            void logError("loop-subtask-run-error", {
+              taskId: task.id,
+              round,
+              subtaskId: subtask.id,
+              retryCount,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         } finally {
           if (!options.signal?.aborted) progressMonitor.sync();
           if (shouldSwitchVisible && !options.signal?.aborted && currentSubtaskTarget
             && (!deps.getActiveConversationTabId || deps.getActiveConversationTabId() === currentSubtaskTarget.tabId)) {
-            await switchVisibleConversationTabForLoop(mainTabId);
+            try {
+              await switchVisibleConversationTabForLoop(mainTabId);
+            } catch (error) {
+              void logError("loop-main-tab-restore-after-subtask-failed", {
+                taskId: task.id, subtaskId: subtask.id, tabId: mainTabId, error: errorToMessage(error),
+              });
+            }
           }
         }
 
         if (status !== "error" || retryCount >= LOOP_SUBTASK_RETRY_MAX_RETRIES) {
-          const summary = status === "error" ? null : getLastLoopAssistantContent(subtaskTarget, task.id, round, "subtask");
-          await finalizeLoopSubtaskRun({
-            taskId: task.id,
-            round,
-            subtaskId: subtask.id,
-            attemptId,
-            runStatus: status,
-            assistantContent: summary,
-            ...(status === "error" ? { failureDetail: failureDetail ?? "CLI 调用失败，未捕获具体错误。" } : {}),
-            tabId: subtaskTarget.tabId,
-          });
+          let summary: string | null = null;
+          if (status !== "error") {
+            try {
+              summary = getLastLoopAssistantContent(subtaskTarget, task.id, round, "subtask");
+            } catch (error) {
+              void logError("loop-subtask-summary-read-failed-after-run", {
+                taskId: task.id, round, subtaskId: subtask.id, attemptId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          try {
+            await finalizeLoopSubtaskRun({
+              taskId: task.id,
+              round,
+              subtaskId: subtask.id,
+              attemptId,
+              runStatus: status,
+              assistantContent: summary,
+              ...(status === "error" ? { failureDetail: failureDetail ?? "CLI 调用失败，未捕获具体错误。" } : {}),
+              tabId: subtaskTarget.tabId,
+            });
+          } catch (error) {
+            void logError("loop-subtask-settlement-failed-after-run", {
+              taskId: task.id, round, subtaskId: subtask.id, attemptId, runStatus: status,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (status === "error") throw error;
+          }
           terminalProgressStatus = mapLoopRunStatusToSubagentStatus(status);
           return status;
         }
@@ -2108,6 +2200,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     const prepare = () => {
       const current = main ? readClassicMainTask(task.id) : readLoopTaskRecord(task.id);
       assertClassicLoopTask(current);
+      if (!main && !current) return null;
       if (main && (!current || current.status !== "running" || current.userStopSource || current.schedulingMode === "event_driven")) return null;
       if (!main && isLoopTaskExecutionInterrupted(task.id)) return null;
       const latest = current ?? task;
@@ -2161,8 +2254,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       const run = readRoundRun?.();
       return run && run.id !== previousRunId ? run : null;
     };
+    let runnerRegistered = false;
     const invoke = async () => {
-      let runnerRegistered = false;
       let admissionBusy: OrdinaryUpdateIdentityLockBusy | undefined;
       const isClassicMainParentInactive = main ? () => {
         if (admissionBusy) return true;
@@ -2191,15 +2284,27 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         ...(role === "subtask" ? { throwOnError: true } : {}),
         thinkingModeOverride,
       }, { targetTabId: target.tabId, isAborted: () => options.signal?.aborted === true, isClassicMainParentInactive, prepareModelPrompt: options.prepareModelPrompt, onStarted: () => {
+        runnerRegistered = true;
         if (role === "subtask" && options.attemptId) {
-          const parent = readLoopTaskRecord(task.id);
-          if (parent?.status === "running" && !parent.userStopSource) updateLoopTaskRecord(task.id, {
-            subTasks: parent.subTasks.map(row => row.id === subtaskId && row.classicAttemptId === options.attemptId
-              ? { ...startClassicLoopSubtask(row, Date.now()), classicAttemptPhase: "running" } : row), updatedAt: Date.now(),
-          });
+          try {
+            const parent = readLoopTaskRecord(task.id);
+            const current = parent?.subTasks.find(row => row.id === subtaskId);
+            if (parent?.status === "running" && !parent.userStopSource && current?.status === "pending"
+              && current.classicAttemptId === options.attemptId && current.classicAttemptPhase === "launching") {
+              const startedAt = Date.now();
+              updateLoopTaskRecord(task.id, {
+                subTasks: parent.subTasks.map(row => row.id === subtaskId && row.classicAttemptId === options.attemptId
+                  ? { ...startClassicLoopSubtask(row, startedAt), classicAttemptPhase: "running" } : row), updatedAt: startedAt,
+              });
+            }
+          } catch (error) {
+            void logError("loop-subtask-start-phase-persist-failed", {
+              taskId: task.id, subtaskId, attemptId: options.attemptId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
         if (role === "subtask") refreshOpenLoopGroupChatPanelForTask(task.id);
-        runnerRegistered = true;
         options.onStarted?.();
       } }), options.signal);
       if (admissionBusy && !runnerRegistered && !getCurrentRun()) throw admissionBusy;
@@ -2213,19 +2318,32 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         refreshOpenLoopGroupChatPanelForTask(task.id);
       }
       if (role === "subtask" && options.attemptId && !options.signal?.aborted) {
-        const parent = readLoopTaskRecord(task.id);
-        if (parent?.status === "running" && !parent.userStopSource) updateLoopTaskRecord(task.id, {
-          subTasks: parent.subTasks.map(row => row.id === subtaskId && row.classicAttemptId === options.attemptId
-            ? { ...row, classicAttemptPhase: "finishing" } : row), updatedAt: Date.now(),
-        });
+        try {
+          const parent = readLoopTaskRecord(task.id);
+          const current = parent?.subTasks.find(row => row.id === subtaskId);
+          if (parent?.status === "running" && !parent.userStopSource && current?.classicAttemptId === options.attemptId
+            && current.classicAttemptPhase === "running") {
+            const finishedAt = Date.now();
+            updateLoopTaskRecord(task.id, {
+              subTasks: parent.subTasks.map(row => row.id === subtaskId && row.classicAttemptId === options.attemptId
+                ? { ...row, classicAttemptPhase: "finishing" } : row), updatedAt: finishedAt,
+            });
+          }
+        } catch (error) {
+          void logError("loop-subtask-finish-phase-persist-failed", {
+            taskId: task.id, subtaskId, attemptId: options.attemptId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
 
     const currentRun = getCurrentRun();
     if (main && readRoundRun && !currentRun) return "stopped";
+    const legacyRunStatus = currentRun ? undefined : getLoopRoundRunStatus(task.id, round, role, subtaskId);
     const roundStatus = options.signal?.aborted ? "stopped"
-      : readRoundRun ? currentRun?.status ?? "error"
-      : getLoopRoundRunStatus(task.id, round, role, subtaskId) ?? (main ? "stopped" : "end");
+      : readRoundRun ? currentRun?.status ?? (runnerRegistered && legacyRunStatus === "end" ? "end" : "error")
+      : legacyRunStatus ?? (main ? "stopped" : "end");
     if (roundStatus === "error" && currentRun?.failureDetail) options.onFailure?.(currentRun.failureDetail);
     const record = {
       round,

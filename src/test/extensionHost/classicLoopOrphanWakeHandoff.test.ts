@@ -1,0 +1,352 @@
+import test = require("node:test");
+import assert = require("node:assert/strict");
+import fs = require("node:fs");
+import path = require("node:path");
+import vm = require("node:vm");
+import ts = require("typescript");
+import * as noticeHost from "../../extensionHost/loopOrphanNoticeReceiver";
+import { resolveLoopTaskAtCreationBoundary } from "../../extensionHost/loopOrchestration";
+import { createLoopOrphanNoticeDrainer, loopUnstartedSubtaskNotice } from "../../loopOrphanNotice";
+import { createLoopOrchestrationOwnershipTracker } from "../../loopOrchestrationOwnership";
+import type { LoopTaskRecord } from "../../loopTaskStore";
+import type { TaskRunStatus } from "../../promptRunState";
+import type { ChatMessage } from "../../webview/types";
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function handoffFixture() {
+  const source = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
+  const ast = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.Latest, true);
+  const names = new Set([
+    "wakeClassicTaskFromPersistence", "handOffClassicOrphanWakeAfterExit", "resolveOrphanNoticeMainTarget", "deliverLoopOrphanNotice",
+    "runLoopPrompt", "runLoopPromptOrchestration", "runClassicLoopPromptWithOrphanWake", "reconcileUnownedLoopTask",
+  ]);
+  const snippets = ast.statements.filter(node => ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text))
+    .map(node => node.getText(ast).replace("function runLoopPromptOrchestration(", "function runRecoveredOrchestration("));
+  assert.equal(snippets.length, names.size);
+  const task = {
+    id: "parent", cli: "codex", workspaceKey: "workspace", sessionId: "original-session", status: "running",
+    rootPrompt: "原目标", taskStoreFile: "fixture.json", createdAt: 1, subTasks: [],
+  } as unknown as LoopTaskRecord;
+  const target = { tabId: "main", cli: task.cli, sessionId: task.sessionId };
+  const notice = loopUnstartedSubtaskNotice(task, "git", "dispatch-1");
+  task.loopOrphanNotices = [notice];
+  task.supplementalRequirements = [notice.text];
+  const messages: ChatMessage[] = [];
+  const liveMessages: ChatMessage[] = [];
+  const prompts: string[] = [];
+  const oldController = deferred();
+  const recovery = deferred();
+  const claims = createLoopOrchestrationOwnershipTracker();
+  let listener = false;
+  let owner = true;
+  let busy = false;
+  let signals = 0;
+  let recoveryStarts = 0;
+  let resumed = 0;
+  let receipt: { id: string; status: TaskRunStatus; cli: string; sessionId: string | null | undefined } | undefined;
+  let outcome: TaskRunStatus | null = "end";
+  let currentInvocation: ReturnType<typeof deferred> | undefined;
+  const promptPrepared = deferred();
+  const context = vm.createContext({
+    ...noticeHost,
+    classicLoopOrphanWake: noticeHost.createClassicLoopOrphanWakeHandoff(),
+    activeWorkspaceKey: task.workspaceKey,
+    isExtensionDeactivating: false,
+    classicRecoveryStarts: new Set<string>(),
+    loopOrchestrationOwnership: claims,
+    loopPlusHostOwnership: {
+      owns: () => owner,
+      hasForeignClaim: () => false,
+      acquire: () => { owner = true; return true; },
+      release: () => { owner = false; },
+    },
+    readLoopTaskRecord: () => task,
+    isLoopTaskBlockedByMainAiFailureLimit: () => false,
+    getActiveLoopSubtaskIds: () => task.activeSubtaskIds ?? [],
+    resolveLoopMainPromptTarget: () => target,
+    getConversationTabById: () => ({ id: target.tabId, cli: target.cli, sessionId: target.sessionId }),
+    resolveConversationTabRunContext: () => ({ taskRole: "main", loopTaskId: task.id }),
+    getLiveMessagesForTab: () => listener ? liveMessages : null,
+    getLoopMessagesForTarget: () => messages,
+    persistLoopMessagesForTarget: (_target: unknown, next: ChatMessage[]) => { messages.splice(0, messages.length, ...next); },
+    sendPanelMessage: () => undefined,
+    isTabRunActive: () => busy,
+    promptRunHandoff: { isBusy: () => false },
+    requireLoopOrchestrationHost: () => ({
+      wakeClassicLoop: () => {
+        context.wakeClassicTaskFromPersistence(task.id);
+        if (listener) signals++;
+        return listener;
+      },
+      observeClassicLoop: () => ({ revision: () => 0, dispose: () => undefined }),
+    }),
+    recoverLoopTaskStoreIdentityCatalog: () => undefined,
+    applyLoopModelRoutingToPrompt: (input: unknown) => input,
+    resolvePromptRunTarget: () => target,
+    isRetiredDepartmentContinuation: () => false,
+    isRetiredDepartmentTaskId: () => false,
+    hasRetiredDepartmentIdentity: () => false,
+    runEventDrivenLoopPrompt: async () => false,
+    resolveLoopTaskSessionId: () => target.sessionId,
+    isLoopTaskCompatibleWithTarget: () => true,
+    isLoopTaskCompleted: (record: LoopTaskRecord) => record.status === "completed",
+    hasCompleteLoopCompletionMessagesForTask: () => false,
+    configApplyQueue: { waitForIdle: async () => { await recovery.promise; return true; } },
+    resolveLoopTaskAtCreationBoundary,
+    resolveLoopResumeRound: () => 2,
+    buildLoopTaskResumedText: () => "恢复",
+    buildLoopTaskNeedsReviewText: () => "待复核",
+    buildLoopGroupChatMessageAction: () => ({}),
+    appendSystemMessageForLoop: (_target: unknown, message: string) => { if (message === "恢复") resumed++; },
+    openLoopGroupChatPanel: async () => undefined,
+    postPanelState: async () => undefined,
+    logError: (event: string) => { throw new Error(event); },
+    t: (key: string) => key,
+    getLatestLoopRoundRunRecord: () => receipt,
+    runPrompt: async (_input: unknown, options: { prepareModelPrompt: () => Promise<string | null> }) => {
+      const prompt = await options.prepareModelPrompt();
+      if (prompt === null) return;
+      promptPrepared.resolve();
+      if (currentInvocation) await currentInvocation.promise;
+      prompts.push(prompt);
+      if (outcome) receipt = { id: String(prompts.length), status: outcome, cli: target.cli, sessionId: target.sessionId };
+    },
+    runClassicLoopMainDecision: async () => {
+      await context.runClassicLoopPromptWithOrphanWake(
+        { taskRole: "main", loopTaskId: task.id, loopRound: 2 },
+        { prepareModelPrompt: async () => task.supplementalRequirements?.join("\n") ?? "" },
+      );
+      return { status: "needs-review", task };
+    },
+    updateLoopTaskRecord: () => { throw new Error("自动唤醒不应重写任务状态"); },
+    runLoopPromptOrchestration: async (
+      input: { displayPrompt: string },
+      options: unknown,
+      acquire: (taskId: string, target: unknown) => void,
+    ) => {
+      if (input.displayPrompt === "旧控制器") {
+        acquire(task.id, target);
+        listener = true;
+        await oldController.promise;
+        listener = false;
+      } else {
+        recoveryStarts++;
+        await context.runRecoveredOrchestration(input, options, acquire);
+      }
+    },
+  });
+  const js = ts.transpileModule(snippets.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  vm.runInContext(js, context);
+  return {
+    task, messages, prompts, notice, recovery, recoveryStarts: () => recoveryStarts,
+    flushLiveMessages: () => messages.splice(0, messages.length, ...liveMessages),
+    signals: () => signals, resumed: () => resumed,
+    setOutcome: (status: TaskRunStatus | null) => { outcome = status; },
+    setBusy: (value: boolean) => { busy = value; },
+    holdCurrentInvocation: () => {
+      currentInvocation = deferred();
+      return { prepared: promptPrepared.promise, finish: currentInvocation.resolve };
+    },
+    runOldController: () => context.runLoopPrompt({ displayPrompt: "旧控制器" }) as Promise<void>,
+    endOldController: () => oldController.resolve(),
+    wakeFromPersistence: () => context.wakeClassicTaskFromPersistence(task.id),
+    deliver: () => context.deliverLoopOrphanNotice(task, notice) as Promise<boolean>,
+    runInOldController: (prompt: string) => context.runClassicLoopPromptWithOrphanWake(
+      { taskRole: "main", loopTaskId: task.id, loopRound: 2 }, { prepareModelPrompt: async () => prompt },
+    ) as Promise<void>,
+    reconcileWhileDelivering: () => {
+      let delivery: Promise<boolean> | undefined;
+      context.loopOrchestrationHost = {
+        checkWaitingTasks: () => { delivery = context.deliverLoopOrphanNotice(task, notice); },
+      };
+      context.markLoopTaskStoppedAfterRuntimeEnded = () => { task.status = "stopped"; return task; };
+      context.reconcileUnownedLoopTask(task, "tab-state");
+      assert.ok(delivery);
+      return delivery;
+    },
+  };
+}
+
+test("旧控制器收到通知后直接退出时，仍交接一次原任务恢复", async () => {
+  const env = handoffFixture();
+  const old = env.runOldController();
+  const delivery = env.deliver();
+  try {
+    assert.equal(env.recoveryStarts(), 0, "旧主调用仍在收尾，不能并行启动");
+    env.endOldController();
+    await old;
+    assert.equal(env.recoveryStarts(), 1, "已经发出的唤醒要交接给原任务恢复入口");
+    assert.equal(env.prompts.length, 0, "仍在准备时没有主调用");
+    env.recovery.resolve();
+    assert.equal(await delivery, true);
+    assert.deepEqual(env.prompts, [env.notice.text]);
+  } finally {
+    env.endOldController();
+    env.recovery.resolve();
+    await delivery;
+  }
+});
+
+test("无监听器时，通用持久唤醒和通知投递共用一次主任务恢复", async () => {
+  const env = handoffFixture();
+  const delivery = env.deliver();
+  try {
+    assert.equal(env.recoveryStarts(), 1);
+    assert.equal(env.messages.length, 1);
+    const repeated = env.deliver();
+    env.recovery.resolve();
+    assert.deepEqual(await Promise.all([delivery, repeated]), [true, true]);
+    assert.equal(env.recoveryStarts(), 1);
+    assert.equal(env.messages.length, 1);
+  } finally {
+    env.recovery.resolve();
+    await delivery;
+  }
+});
+
+test("通用恢复启动的控制器退出时，把运行期间收到的通知交给下一次恢复", async () => {
+  const env = handoffFixture();
+  env.task.loopOrphanNotices = [];
+  env.task.supplementalRequirements = [];
+  const invocation = env.holdCurrentInvocation();
+  env.recovery.resolve();
+  env.wakeFromPersistence();
+  await invocation.prepared;
+  env.task.loopOrphanNotices = [env.notice];
+  env.task.supplementalRequirements = [env.notice.text];
+  const delivery = env.deliver();
+  assert.equal(env.recoveryStarts(), 1);
+  invocation.finish();
+  assert.equal(await delivery, true);
+  assert.equal(env.recoveryStarts(), 2);
+  assert.deepEqual(env.prompts, ["", env.notice.text]);
+});
+
+test("在途主调用的旧提示未含通知，原控制器下一次调用处理后才确认", async () => {
+  const env = handoffFixture();
+  const old = env.runOldController();
+  try {
+    const delivery = env.deliver();
+    assert.equal(env.signals(), 1);
+    let delivered = false;
+    void delivery.then(value => { delivered = value; });
+    await env.runInOldController("旧提示");
+    assert.equal(delivered, false);
+    env.flushLiveMessages();
+    assert.equal(env.messages.filter(message => message.id === env.notice.key).length, 1,
+      "在途运行的旧消息数组再次持久化时仍保留通知");
+    await env.runInOldController(env.notice.text);
+    assert.equal(await delivery, true);
+    assert.equal(await env.deliver(), true, "重试确认复用本宿主收到的真实调用回执");
+    assert.equal(env.signals(), 1);
+    assert.equal(env.recoveryStarts(), 0);
+    assert.equal(env.messages.length, 1);
+  } finally {
+    env.endOldController();
+    env.recovery.resolve();
+    await old;
+  }
+});
+
+test("在途主调用的已准备提示包含通知，继续等待原回执且不再发唤醒", async () => {
+  const env = handoffFixture();
+  const old = env.runOldController();
+  const invocation = env.holdCurrentInvocation();
+  const call = env.runInOldController(env.notice.text);
+  try {
+    await invocation.prepared;
+    const delivery = env.deliver();
+    assert.equal(env.signals(), 0);
+    invocation.finish();
+    await call;
+    assert.equal(await delivery, true);
+    assert.deepEqual(env.prompts, [env.notice.text]);
+  } finally {
+    invocation.finish();
+    env.endOldController();
+    env.recovery.resolve();
+    await old;
+  }
+});
+
+test("outbox 只在包含通知的主调用成功后写回 delivered", async () => {
+  const env = handoffFixture();
+  const old = env.runOldController();
+  const committed = deferred();
+  const drain = createLoopOrphanNoticeDrainer({
+    read: () => env.task,
+    eligible: task => task.status === "running",
+    deliver: env.deliver,
+    commit: (_task, patch) => { Object.assign(env.task, patch); committed.resolve(); return env.task; },
+    onError: error => assert.fail(String(error)),
+  });
+  try {
+    drain(env.task);
+    drain(env.task);
+    assert.equal(env.messages.length, 1);
+    assert.equal(env.signals(), 1);
+    await env.runInOldController("旧提示");
+    assert.equal(env.task.loopOrphanNotices?.[0].delivered, undefined);
+    await env.runInOldController(env.notice.text);
+    await committed.promise;
+    assert.equal(env.task.loopOrphanNotices?.[0].delivered, true);
+    assert.equal(env.recoveryStarts(), 0);
+  } finally {
+    env.endOldController();
+    env.recovery.resolve();
+    await old;
+  }
+});
+
+for (const status of ["stopped", "completed"] as const) {
+  test(`配置等待中任务变为 ${status} 时不恢复，也不确认投递`, async () => {
+    const env = handoffFixture();
+    const delivery = env.deliver();
+    env.task.status = status;
+    if (status === "stopped") env.task.userStopSource = "ai-panel";
+    env.recovery.resolve();
+    assert.equal(await delivery, false);
+    assert.equal(env.task.status, status);
+    assert.equal(env.prompts.length, 0);
+    assert.equal(env.resumed(), 0);
+  });
+}
+
+test("旧控制器退出时原会话已变化，不把通知交给新会话", async () => {
+  const env = handoffFixture();
+  const old = env.runOldController();
+  const delivery = env.deliver();
+  env.task.sessionId = "different-session";
+  env.endOldController();
+  env.recovery.resolve();
+  await old;
+  assert.equal(await delivery, false);
+  assert.equal(env.recoveryStarts(), 0);
+});
+
+test("主 Tab 忙时保留去重消息供重试，空闲但无成功回执时仍不确认", async () => {
+  const env = handoffFixture();
+  env.setBusy(true);
+  assert.equal(await env.deliver(), false);
+  assert.equal(env.recoveryStarts(), 0);
+  env.setBusy(false);
+  env.setOutcome(null);
+  env.recovery.resolve();
+  assert.equal(await env.deliver(), false);
+  assert.equal(env.recoveryStarts(), 1);
+  assert.equal(env.messages.length, 1);
+});
+
+test("面板核对同步触发巡检后，保留刚开始准备恢复的主任务", async () => {
+  const env = handoffFixture();
+  const delivery = env.reconcileWhileDelivering();
+  assert.equal(env.task.status, "running");
+  assert.equal(env.recoveryStarts(), 1);
+  env.recovery.resolve();
+  assert.equal(await delivery, true);
+});

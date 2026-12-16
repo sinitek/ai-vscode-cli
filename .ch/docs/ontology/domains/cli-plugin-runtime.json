@@ -4823,7 +4823,7 @@
     {
       "id": "plugin.rule.loop_continue_model_choice",
       "name": "Loop 与 Loop+ 独立切模型及停止任务续跑",
-      "description": "Loop 与 Loop+ 群聊按钮栏通过独立切模型选择各角色模型和思考力度；继续执行只填写继续说明，补充需求和我要提问不选择模型来源。各角色保持任务绑定 CLI，从该 CLI 当前激活配置复用已有下拉选项；经典 Loop 为主子，Loop+ 全栈为主和全栈，分离为主、后端和前端。力度随模型能力更新，无支持时禁用。Pi 的各角色从绑定档案提取模型候选并保留完整 provider/model 引用，按模型能力选择力度，ultra 在原生启动时映射为 max。提交整体校验并写回任务 modelRouting、配置身份与 originProfile 各角色 ThinkingMode，不改模式及全局模型偏好；旧消息未携带力度时保留原值。当前调用不打断，后续主子调用、重试和复核读取最新路由及力度，启动边界刷新 thinkingModeOverride，避免旧提示覆盖；独立提问不受影响。停止的未完成主子执行自动续跑，活跃同级不重启。群聊继续执行在恢复原配置后也复用同一子任务恢复协调器，保留已保存的模型、配置和思考力度及继续说明；经典 Loop 等已中止的控制器收尾后重读任务，再在恢复子任务前登记宿主执行权，群聊与主标签在子任务启动和主任务交接期间识别父任务为运行中；恢复失败或再次中止时释放。经典子任务完成后的回调只继续主任务，不重复恢复子任务，Loop+ 继续说明进入现有用户消息队列。Loop+ 中断子项复用原 attempt 和会话，经典 Loop 等待原控制器安全收尾后再唤醒主任务。刷新保留同配置有效模型、力度与焦点，取消不写入，非法选项不落盘。默认模型是有效路由，不能补成主模型。 停止态新建接续任务时，群聊隐藏「我要提问」和「补充需求」，只在原任务 `stopped` 时显示最右侧「新任务继续」。用户确认后宿主再次校验原任务仍停止、群聊绑定未变化且无活动执行；取消、过期状态和重复请求均不创建任务。成功后按原 `schedulingMode` 新建 Loop 或 Loop+ 任务，提示词包含原任务 ID 和对应模式，不传原任务 ID 作为恢复目标，并将原任务 `modelRouting`、`originProfile` 与 Loop+ `loopSubtaskMode` 快照传入新任务创建链路。",
+      "description": "Loop 与 Loop+ 群聊按钮栏通过独立切模型选择各角色模型和思考力度；继续执行只填写继续说明，补充需求和我要提问不选择模型来源。各角色保持任务绑定 CLI，从该 CLI 当前激活配置复用已有下拉选项；经典 Loop 为主子，Loop+ 全栈为主和全栈，分离为主、后端和前端。力度随模型能力更新，无支持时禁用。Pi 的各角色从绑定档案提取模型候选并保留完整 provider/model 引用，按模型能力选择力度，ultra 在原生启动时映射为 max。提交整体校验并写回任务 modelRouting、配置身份与 originProfile 各角色 ThinkingMode，不改模式及全局模型偏好；旧消息未携带力度时保留原值。当前调用不打断，后续主子调用、重试和复核读取最新路由及力度，启动边界刷新 thinkingModeOverride，避免旧提示覆盖；独立提问不受影响。停止的未完成主子执行自动续跑，活跃同级不重启。群聊继续执行在恢复原配置后也复用同一子任务恢复协调器，保留已保存的模型、配置和思考力度及继续说明；经典 Loop 等已中止的控制器收尾后重读任务，再在恢复子任务前登记宿主执行权，群聊与主标签在子任务启动和主任务交接期间识别父任务为运行中；恢复失败或再次中止时释放。经典子任务完成后的回调只继续主任务，不重复恢复子任务，Loop+ 继续说明进入现有用户消息队列。Loop+ 中断子项复用原 attempt 和会话，经典 Loop 等待原控制器安全收尾后再唤醒主任务。刷新保留同配置有效模型、力度与焦点，取消不写入，非法选项不落盘。默认模型是有效路由，不能补成主模型。 停止态新建接续任务时，群聊隐藏「我要提问」和「补充需求」，只在原任务 `stopped` 时显示最右侧「新任务继续」。用户确认后宿主再次校验原任务仍停止、群聊绑定未变化且无活动执行；若旧执行仍在短暂收尾，同一请求最多等待 5 秒，并重读来源身份与停止状态，核验本机执行权、原主会话活动、Tab 忙闲及适用的 Loop+ 外部 claim。来源身份按任务 ID、创建时间、工作区、存储来源、CLI、原会话、调度模式及模型/配置快照核对。同一停止任务的普通收尾写回可推进 updatedAt，该时间戳变化本身不视为身份改变；其余身份或停止状态真正变化时结束请求并允许重试。持续繁忙时允许重试，不清理旧执行权、不依据残留成员字段阻挡，也不复活原任务；异步恢复后再次核验这些条件及新目标忙闲。取消、过期状态和重复请求均不创建任务。成功后按原 `schedulingMode` 新建 Loop 或 Loop+ 任务，提示词包含原任务 ID 和对应模式，不传原任务 ID 作为恢复目标，并将原任务 `modelRouting`、`originProfile` 与 Loop+ `loopSubtaskMode` 快照传入新任务创建链路。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -4863,6 +4863,12 @@
         },
         {
           "path": "src/test/extensionHost/loopPlusOrchestration.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/classicLoopStoppedNewSession.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-crash-recovery.md"
         }
       ]
     },
@@ -5332,6 +5338,9 @@
           "path": "src/test/extensionHost/loopOrphanNoticeDelivery.test.ts"
         },
         {
+          "path": "src/test/extensionHost/classicLoopOrphanWakeHandoff.test.ts"
+        },
+        {
           "path": "src/test/loop/loopTaskStorePersistence.test.ts"
         },
         {
@@ -5451,13 +5460,16 @@
         {
           "path": "src/test/extensionHost/loopPlusRuntimeIntegration.test.ts",
           "anchor": "冷启动激活从磁盘恢复开放 attempt 一次，交付后才进入对应验收"
+        },
+        {
+          "path": "src/test/loop/classicSubtaskStuckRecoveryRegression.test.ts"
         }
       ]
     },
     {
       "id": "plugin.rule.classic_loop_live_dispatch_and_child_cancel",
       "name": "经典 Loop 运行中增派与子任务取消",
-      "description": "经典 Loop 首轮拆分及每次子任务汇报或补充需求唤醒后，主任务先盘点就绪工作，按真实写入、冲突组、依赖、续接来源和独占资源冲突尽量填满当前空闲名额；在途及已派待启动成员均占名额，空余名额需由实际限制解释，不为凑数制造微任务。helper 示例仅展示决策结构。宿主保留容量与冲突准入。经典子请求清除父请求的预加载消息 ID，在独立 Tab 创建携带 task、subtask、round、attempt 身份的首条用户消息，首次助手输出前即可匹配实际运行 Tab。经典 Loop 子任务批次运行期间，每个子任务成功交回或补充需求持久化后唤醒同一串行主循环。一次主调用开始时，将所有已持久化且尚未核对的子任务报告及可用沟通内容一并提供，主任务在同一次调用中综合决定补派或等待；调用期间到达的报告留给下一次调用，当前有效 JSON 不因这类报告作废；若 completed 或 blocked 提交时仍有晚到未读汇报，宿主在同次写入中保持父任务 running、不发布群聊收束并唤醒原控制器，报告水位仍只确认本次提示开始时冻结的报告。复用成员 ID 时保留会话绑定，以本次派发重建运行状态并在新结果结算后唤醒。按配置上限扣除在途和已派待启动成员后补派，可返回 waiting 等待下一次事件；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。群聊成员面板不提供子任务取消按钮。宿主处理单个活动子任务的取消请求时，先取消目标 CLI 并等待真实运行退出，再标记 skipped；主任务通过 steer 或 continue 的 controls 对提示中列出的运行中或已派待启动成员发出 close 或 reprompt，满额时仍可控制。continue 同时提交 subtasks，待实际关闭和旧执行权释放后重新计算本轮的可用名额并校验冲突。宿主核对当前调用身份并等待旧执行释放，close 记为 skipped，reprompt 先持久化新标题和提示词，再沿原 ID 按现有容量和冲突规则续跑，优先复用兼容 CLI 会话。迟到汇报与其他子任务沿原流程处理。",
+      "description": "经典 Loop 首轮拆分及每次子任务汇报或补充需求唤醒后，主任务先盘点就绪工作，按真实写入、冲突组、依赖、续接来源和独占资源冲突尽量填满当前空闲名额；在途及已派待启动成员均占名额，空余名额需由实际限制解释，不为凑数制造微任务。helper 示例仅展示决策结构。宿主保留容量与冲突准入。经典子请求清除父请求的预加载消息 ID，在独立 Tab 创建携带 task、subtask、round、attempt 身份的首条用户消息，首次助手输出前即可匹配实际运行 Tab。经典 Loop 子任务批次运行期间，每个子任务成功交回或补充需求持久化后唤醒同一串行主循环。一次主调用开始时，将所有已持久化且尚未核对的子任务报告及可用沟通内容一并提供，主任务在同一次调用中综合决定补派或等待；调用期间到达的报告留给下一次调用，当前有效 JSON 不因这类报告作废；若 completed 或 blocked 提交时仍有晚到未读汇报，宿主在同次写入中保持父任务 running、不发布群聊收束并唤醒原控制器，报告水位仍只确认本次提示开始时冻结的报告。复用成员 ID 时保留会话绑定，以本次派发重建运行状态并在新结果结算后唤醒。按配置上限扣除在途和已派待启动成员后补派，可返回 waiting 等待下一次事件；现有批次继续受后台 Promise 和失联巡检管理。主任务仅在新任务写入范围、冲突组及连续来源均不与活动任务冲突时增量派发；completed、waiting、blocked 不能绕过在途任务收尾。 经典 Loop 最新的未启动通知只有在对应成员仍是有效的 inactive pending 成员时才进入处置门禁：成员必须为 pending、没有活动子任务 ID、没有 classicAttemptId、没有 classicAttemptPhase 且没有 lastStartedAt；同一成员只取最新通知，已 redispatched 的通知、历史通知、已完成成员、新 attempt 和 Loop+ 不参与。通知已 delivered 只表示系统消息写入并接受唤醒，不表示已处置。主决策返回 completed 时转 needs-review 并在摘要列出仍待处置的子任务 ID；返回 waiting 时同样保留通知，无活动成员则转 needs-review 并列出 ID，有活动成员则继续等待下一事件。同 ID continue 只有在状态补丁成功提交并记录 redispatched 后才解除该通知。群聊成员面板不提供子任务取消按钮。宿主处理单个活动子任务的取消请求时，先取消目标 CLI 并等待真实运行退出，再标记 skipped；主任务通过 steer 或 continue 的 controls 对提示中列出的运行中或已派待启动成员发出 close 或 reprompt，满额时仍可控制。continue 同时提交 subtasks，待实际关闭和旧执行权释放后重新计算本轮的可用名额并校验冲突。宿主核对当前调用身份并等待旧执行释放，close 记为 skipped，reprompt 先持久化新标题和提示词，再沿原 ID 按现有容量和冲突规则续跑，优先复用兼容 CLI 会话。迟到汇报与其他子任务沿原流程处理。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -5493,6 +5505,12 @@
         },
         {
           "path": "src/test/extensionHost/loopMainDecisionParsing.test.ts"
+        },
+        {
+          "path": "src/loopOrphanNotice.ts"
+        },
+        {
+          "path": "src/test/loop/classicLoopNotStartedDisposition.test.ts"
         }
       ]
     },
@@ -6307,7 +6325,7 @@
     {
       "id": "plugin.rule.classic_loop_group_chat_status_summary",
       "name": "经典 Loop 群聊任务状态面板",
-      "description": "经典 Loop 群聊在侧栏左上角显示任务状态与成员状态汇总。状态行优先展示可确认的主任务活动。主任务和子任务使用成员列表同一份按 updatedAt 去重的最新状态，各计一次。固定显示运行中、待启动、已阻塞、已完成、已跳过，空成员计零。中断等待续跑、待复核、执行失败、已停止仅在有对应成员时出现。初始与增量渲染一致，复用主题与窄屏侧栏，不显示验收状态或并行验收能力，不改变调度。",
+      "description": "经典 Loop 群聊在侧栏左上角显示任务状态与成员状态汇总。状态行优先展示可确认的主任务活动。主任务和子任务使用成员列表同一份按 updatedAt 去重的最新状态，各计一次。活动子成员按当前 attempt 核对运行 Tab。无 attempt 的旧调用按同任务、同成员和同轮次核对执行器。侧栏区分待启动、等待巡检、汇报中和停止，最后启动取执行证据。汇总固定显示运行中、待启动、已阻塞、已完成、已跳过，空成员计零。中断等待续跑、待复核、执行失败、已停止仅在有对应成员时出现。初始与增量渲染一致，复用主题与窄屏侧栏，调度独立运行。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -6325,6 +6343,10 @@
         {
           "path": "src/webview/loopGroupChatPanel.ts",
           "anchor": "renderClassicLoopPanel"
+        },
+        {
+          "path": "src/loopGroupChatPanelState.ts",
+          "anchor": "buildLoopMainSubChatPanelRound"
         },
         {
           "path": "src/test/loop/loopGroupChatPanel.test.ts"
@@ -8273,7 +8295,7 @@
     {
       "id": "plugin.rule.loop_store_confirmed_contributions",
       "name": "任务存储确认后发布贡献并保留迁移目标权威",
-      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁或目录不可用时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容。保留未知身份拒绝、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程的所有场景或全部平台已通过；冷恢复仅由隔离故障注入回归覆盖。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。 身份目录停在 ready=false 时，启动在同一跨宿主锁内严格扫描当前、旧版和已登记受控任务存储，完整校验后重建贡献并保留受控历史身份及 ordinaryMoves。事务预先保存新 catalog 与任务文件摘要；重启按摘要选择已提交的新目录，或仅在旧贡献完整匹配时恢复旧目录。损坏、重复 ID、未知文件或来源不可读保持拒绝。经典 Loop 和 Loop+ 共用恢复入口。宿主执行权使用排他文件创建，不依赖文件系统硬链接。",
+      "description": "普通严格 write/update/append 的真实读写失败传播原异常及 errno，void 正常返回表示提交确认；boolean try 未提交返回 false，真实缺失任务保留 null/no-op，身份与输入拒绝不放宽。提交读取拒绝坏 JSON/shape/记录，完整索引不把消失文件当空库；原子替换 rename 前失败保留旧字节并尝试清理 stage，持久写入及 catalog 发布确认后才发布成功贡献/缓存，失败使来源失效。普通迁移完整校验 source/target 并保留兄弟，以目标持久写入及 catalog 发布为 commit；其后源重写/删除失败属于维护失败，保留材料但仍返回已提交身份，不撤销目标权威。可选 ordinaryMoves 保存精确普通目标及旧源链，兼容无字段旧 snapshot。执行读取在同一 writer gate 内服从已提交目标，无 move 才用精确已知来源。群聊展示可以固定已发布的 catalog 文件，在读取已知普通来源后校验目录文件身份与版本。目标或目录无法确认时返回 null。归属与文件内任务 ID 映射相同时，普通内容更新在锁外暂存文件，核对版本后在短写锁内原子替换。普通 retention 以单文件为批次，在同一 gate/当前 snapshot 内完整校验、分类及提交，每文件一次 catalog 读取；锁未知、目录损坏/未发布整文件保留，不据未知删除，不跨调用缓存或视为全库原子快照。普通 update 仅在确认提交前锁争用时有界重试，重新解析所有权和迁移目标并读取最新记录，在写锁内复核权威来源及文件版本。整档 append 在读取并合并后核对源文件版本，发现并发改写时有界重读最新整档并重放 append，避免覆盖其它任务或成员的并发状态；boolean try append 持续冲突返回 false。持续争用返回未提交，写入结果不明继续按失败处理。普通任务更新遭遇身份目录锁或目录不可用时，默认日志记录固定拒绝阶段与原因、PID 和文件名；Loop+ 持久化失败另记录调度阶段/序号/队列计数，不记录异常正文、任务/会话身份或提示词。真实无 catalog 的首次普通安装兼容。保留未知身份拒绝、最终文件 symlink 拒绝、合法目录别名及同文件别名保留已知位置、显式 recover/完整 rebuild 保护。此合同不证明外部 writer、真实多进程的所有场景或全部平台已通过；冷恢复仅由隔离故障注入回归覆盖。readLoopTaskRecord 只在该次调用返回 null 时，通过该次 options.onUnavailable 同步给出白名单失败分类，无法区分则为 unknown；不跨调用保留最后一次错误，成功不回调。task-not-found 只在同一次候选发现完成且确认缺失时使用。目录扫描的非 ENOENT 记为 candidate-scan-unavailable；候选存储读失败且不能按已提交迁移目标确认时记为 store-read-rejected 或其他白名单安全类别。发现不完整时不返回可能过期的副本。旧任务目录扫描遇到非 ENOENT 时，在迁移、空目录清理或其它存储变更之前停止。缓存命中只复查这次目录发现是否完整；位置仍有效时不为此再解析全部候选存储。若这次发现提交了迁移目标，无论之前有没有缓存，退回普通候选前都用原有迁移记录按 taskId 校验该目标：目标可读且含该任务则直接返回，不解析无关候选；目标不可用则按 committed-move-target-unavailable 拒绝，不回退旧源。没有已确认目标时才使用已完成候选。目录发现不完整时仍保守拒绝。throwOnError 的同一次旧目录扫描传播原始异常，不改报 task-not-found，也不在扫描失败后迁移或清理。日志只有固定分类，不含错误正文、路径或私有标识。 身份目录停在 ready=false 时，启动在同一跨宿主锁内严格扫描当前、旧版和已登记受控任务存储，完整校验后重建贡献并保留受控历史身份及 ordinaryMoves。事务预先保存新 catalog 与任务文件摘要；重启按摘要选择已提交的新目录，或仅在旧贡献完整匹配时恢复旧目录。损坏、重复 ID、未知文件或来源不可读保持拒绝。经典 Loop 和 Loop+ 共用恢复入口。宿主执行权使用排他文件创建，不依赖文件系统硬链接。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task"

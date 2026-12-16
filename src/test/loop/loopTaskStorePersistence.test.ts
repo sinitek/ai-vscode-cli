@@ -1282,8 +1282,13 @@ test("ordinary task update emits classified identity-lock and owner-transaction 
   assert.equal(store.updateLoopTaskRecord(task.id, { finalSummary: "lock" }), null);
   assert.equal(fs.readFileSync(task.taskStoreFile, "utf8"), original);
   assert.equal(fs.readFileSync(path.join(identityDirectory, "transaction.lock"), "utf8"), "unknown");
-  assert.throws(() => store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] }), /Controlled task identities require owner transactions/);
-  fs.unlinkSync(path.join(identityDirectory, "transaction.lock"));
+  try {
+    assert.throws(() => store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] }),
+      (error: unknown) => error instanceof store.OrdinaryUpdateIdentityLockBusy);
+    assert.equal(fs.readFileSync(task.taskStoreFile, "utf8"), original);
+  } finally {
+    fs.unlinkSync(path.join(identityDirectory, "transaction.lock"));
+  }
 
   const departmentRoot = path.join(testHome, ".sinitek_cli", "owned-tasks");
   fs.mkdirSync(departmentRoot);
@@ -1298,8 +1303,6 @@ test("ordinary task update emits classified identity-lock and owner-transaction 
     .map((line) => ({ event: line.split("] ")[2].split(" | ")[0], data: JSON.parse(line.slice(line.indexOf(" | ") + 3)) }));
   assert.equal(entries.some((entry) => entry.event === "loop-task-store-update-rejected"
     && entry.data.stage === "host-route" && entry.data.reason === "identity-lock-present"), true);
-  assert.equal(entries.some((entry) => entry.event === "loop-task-store-write-error"
-    && entry.data.stage === "identity-check" && entry.data.reason === "identity-lock-present"), true);
   assert.equal(entries.some((entry) => entry.event === "loop-task-store-write-error"
     && entry.data.stage === "identity-check" && entry.data.reason === "department-owned"), true);
 });

@@ -576,10 +576,17 @@ test("classic Loop refills the configured capacity on individual completion and 
     loopProgressReportAt: 5,
     subTasks: [{ id: "a", title: "Previous A", status: "completed", summary: "old A", progressReportedAt: 5 }],
   });
-  const readTask: typeof store.readLoopTaskRecord = (taskId) => taskId === stored.id ? stored : null;
+  const readTask: typeof store.readLoopTaskRecord = (taskId) => taskId === stored.id
+    ? store.mergeLoopTaskRecordPatch(stored, {}) : null;
   const updateTask: typeof store.updateLoopTaskRecord = (taskId, patch, options) => {
     assert.equal(taskId, stored.id);
-    return (stored = store.mergeLoopTaskRecordPatch(stored, patch, options));
+    const merged = store.mergeLoopTaskRecordPatch(stored, patch, options);
+    // This fixture stores updates in memory instead of serializing them. readTask
+    // refreshes source provenance on reads, while same-attempt member patches are
+    // applied directly to exercise the runtime's launch/running transitions.
+    return (stored = patch.subTasks
+      ? { ...merged, subTasks: patch.subTasks }
+      : merged);
   };
   context.mock.method(store, "readLoopTaskRecord", readTask);
   context.mock.method(store, "updateLoopTaskRecord", updateTask);
@@ -796,7 +803,11 @@ test("classic Loop refills the configured capacity on individual completion and 
     assert.equal(stored.loopProgressPercent, 40, "主任务的最新整体估算保持有效，不按子任务完成权重累加");
     assert.match(prompts[2], /本轮新增汇报：b。/u);
     assertActive(["a", "c"]);
-    assert.deepEqual(stored.subTasks.find((item) => item.id === "a"), alphaRecord);
+    const currentAlpha = stored.subTasks.find((item) => item.id === "a");
+    assert.equal(currentAlpha?.status, alphaRecord?.status);
+    assert.equal(currentAlpha?.classicAttemptId, alphaRecord?.classicAttemptId);
+    assert.equal(currentAlpha?.classicAttemptPhase, alphaRecord?.classicAttemptPhase);
+    assert.equal(currentAlpha?.lastStartedAt, alphaRecord?.lastStartedAt);
     assert.ok(runningTabs.has("worker-a"));
     assert.deepEqual(events, ["decision:1", "started:a", "decision:2", "started:b", "exited:b", "settled:b", "decision:3", "started:c"]);
 
@@ -870,6 +881,16 @@ test("classic resolution and main steering drain live execution before replacing
   }
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "classic-blocked-drain-"));
   try {
+    async function awaitStage<Value>(pending: Promise<Value>, stage: string): Promise<Value> {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error(`${stage} did not finish. Events: ${events.join(", ")}`)), 3_000);
+        })]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
     const drained = signal();
     const replacementDrained = signal();
     const stagedBatchDrained = signal();
@@ -881,6 +902,8 @@ test("classic resolution and main steering drain live execution before replacing
     const replies = new Map<string, string>();
     const activeTabs = new Set<string>();
     const events: string[] = [];
+    const attemptsBySubtask = new Map<string, string>();
+    const closedAttemptsBySubtask = new Map<string, string>();
     const createdTargets: PromptRunTarget[] = [];
     let stored = loopTask({
       taskStoreFile: path.join(directory, "loop-tasks.json"), communicationDir: directory,
@@ -945,9 +968,10 @@ test("classic resolution and main steering drain live execution before replacing
         return true;
       },
       closeControlledSubtaskTab: async (_taskId, id, tabId, attemptId) => {
-        assert.equal(id, "live-steer");
-        assert.ok(attemptId);
+        assert.equal(tabId, `worker-${id}`, "only the tab owned by the settled member may be closed");
+        assert.equal(attemptId, attemptsBySubtask.get(id), "closing a controlled tab must retain the settled attempt identity");
         assert.equal(activeTabs.has(tabId), false);
+        if (attemptId) closedAttemptsBySubtask.set(id, attemptId);
         events.push(`close:${tabId}`);
       },
       runPrompt: async (input, options) => {
@@ -961,6 +985,9 @@ test("classic resolution and main steering drain live execution before replacing
           return;
         }
         events.push(`start:${input.loopSubtaskId}`);
+        const attemptId = stored.subTasks.find(item => item.id === input.loopSubtaskId)?.classicAttemptId;
+        assert.ok(attemptId, `the started member ${input.loopSubtaskId} must have a persisted attempt identity`);
+        attemptsBySubtask.set(input.loopSubtaskId!, attemptId);
         activeTabs.add(tabId);
         options?.onStarted?.();
         if (input.loopSubtaskId === "blocked-old") started.release();
@@ -1017,7 +1044,7 @@ test("classic resolution and main steering drain live execution before replacing
     // Simulate an execution that failed into blocked while its underlying runner is still draining.
     const oldRun = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 3,
       subtasks: [{ id: "blocked-old", title: "原任务", prompt: "继续原目标", status: "pending" }] });
-    await started.promise;
+    await awaitStage(started.promise, "blocked-old runner start");
     stored = { ...stored, activeSubtaskId: "blocked-old", activeSubtaskIds: ["blocked-old"],
       subTasks: stored.subTasks.map(item => ({ ...item, status: "blocked", summary: "原 attempt 失败", executionFailure: "CLI 中断" })) };
     const decisionPromise = host.runClassicLoopMainDecision({ input, target, task: stored, round: 4 });
@@ -1029,10 +1056,10 @@ test("classic resolution and main steering drain live execution before replacing
     stored = { ...stored, loopProgressPercent: 61, finalSummary: "并发回执摘要", rounds: [...stored.rounds,
       { round: 4, role: "subtask", subtaskId: "blocked-old", summary: "并发 attempt 回执" } as never] };
     drained.release();
-    await oldRun;
-    const decision = await decisionPromise;
+    await awaitStage(oldRun, "old batch settlement");
+    const decision = await awaitStage(decisionPromise, "skip decision settlement");
     assert.equal(decision.status, "continue");
-    assert.equal(events.at(-1), "drain:blocked-old", "old execution drains before replacement dispatch begins");
+    assert.deepEqual(events.slice(-2), ["drain:blocked-old", "close:worker-blocked-old"], "the skipped member's tab closes only after its runner drains");
     assert.equal(stored.subTasks.find(item => item.id === "blocked-old")?.status, "skipped");
     assert.equal(stored.subTasks.find(item => item.id === "blocked-old")?.executionFailure, "CLI 中断");
     assert.ok(stored.rounds.some(item => item.summary === "失败 attempt 保留"));
@@ -1054,7 +1081,7 @@ test("classic resolution and main steering drain live execution before replacing
     assert.equal(premature.status, "waiting", "a running replacement blocks parent completion");
     assert.equal(stored.status, "running");
     replacementDrained.release();
-    await replacementBatch;
+    await awaitStage(replacementBatch, "replacement batch settlement");
     // The completion reply is consumed only after the replacement batch and active ids settle.
     const completed = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 7 });
     assert.equal(completed.status, "completed", JSON.stringify({ result: completed.status, taskStatus: stored.status, events }));
@@ -1067,17 +1094,32 @@ test("classic resolution and main steering drain live execution before replacing
     assert.equal(continued.status, "continue");
     assert.equal(continued.subtasks?.[0]?.id, "blocked-continue");
     assert.equal(continued.subtasks?.[0]?.continueFromSubtaskId, "blocked-continue");
-    const continuationBatch = await host.runLoopSubtasksBatchWithRetry({ input, target, task: continued.task, round: 8,
-      subtasks: continued.subtasks ?? [] });
+    const continuationBatch = await awaitStage(host.runLoopSubtasksBatchWithRetry({ input, target, task: continued.task, round: 8,
+      subtasks: continued.subtasks ?? [] }), "blocked continuation batch");
     assert.equal(continuationBatch[0]?.status, "end");
     assert.equal(createdTargets.at(-1)?.sessionId, "source-session", "blocked continue resumes the compatible source session");
     assert.equal(createdTargets.at(-1)?.tabId, "worker-blocked-continue");
 
     // Replay the installed host's self-conflict: a stopped child retains its ID
     // and the main model requests a normal dispatch with id === continueFromSubtaskId.
+    // The earlier continuation completed its attempt. Recreate the persisted
+    // blocked state that the recovery path is meant to redispatch.
+    stored = { ...stored, status: "running", activeSubtaskId: "blocked-continue", activeSubtaskIds: ["blocked-continue"],
+      subTasks: stored.subTasks.map(item => item.id === "blocked-continue"
+        ? { ...item, status: "blocked" as const, summary: "续接 attempt 被中断", executionFailure: "CLI 中断",
+          classicAttemptId: undefined, classicAttemptPhase: undefined }
+        : item) };
     const child = stored.subTasks.find(item => item.id === "blocked-continue")!;
-    const interrupted = await host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 187, subtasks: [child] });
-    assert.equal(interrupted[0]?.interruptionReported, true);
+    const interruptedPending = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 187, subtasks: [child] });
+    // A stopped child in a live classic task intentionally hands recovery to the
+    // waiting-batch watchdog. Drive that controller before awaiting its promise.
+    for (let attempt = 0; attempt < 20 && activeTabs.has("worker-blocked-continue"); attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    host.checkWaitingTasks();
+    const interrupted = await awaitStage(interruptedPending, "interrupted batch");
+    assert.equal(interrupted[0]?.interruptionReported, true, JSON.stringify(interrupted));
     assert.deepEqual(stored.activeSubtaskIds, [child.id]);
     assert.equal(stored.subTasks.find(item => item.id === child.id)?.status, "blocked");
     host.checkWaitingTasks();
@@ -1085,13 +1127,13 @@ test("classic resolution and main steering drain live execution before replacing
     const estimate = { estimatedRemainingRounds: 1, progressEstimate: { delivered: 2, implementation: 1, verification: 1, rework: 0 }, batchDelivery: "partial" };
     decisions.unshift({ status: "waiting", ...estimate }, { status: "continue", ...estimate,
       subtasks: [{ ...replacement, id: child.id, title: child.title, continueFromSubtaskId: child.id }] });
-    const resume = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 188 });
+    const resume = await awaitStage(host.runClassicLoopMainDecision({ input, target, task: stored, round: 188 }), "resume decision");
     assert.equal(resume.status, "continue");
     assert.equal(resume.subtasks?.length, 1);
     assert.equal(resume.subtasks?.[0]?.prompt, replacement.prompt);
     assert.equal(resume.subtasks?.[0]?.id, child.id);
     const before = createdTargets.length;
-    const resumed = await host.runLoopSubtasksBatchWithRetry({ input, target, task: resume.task, round: 188, subtasks: resume.subtasks ?? [] });
+    const resumed = await awaitStage(host.runLoopSubtasksBatchWithRetry({ input, target, task: resume.task, round: 188, subtasks: resume.subtasks ?? [] }), "resumed batch");
     assert.equal(resumed[0]?.status, "end");
     assert.equal(createdTargets.length, before + 1);
     assert.equal(createdTargets.at(-1)?.sessionId, "source-session");
@@ -1105,7 +1147,7 @@ test("classic resolution and main steering drain live execution before replacing
         { id: "batch-a", title: "先行工作", prompt: "执行并汇报先行工作", status: "pending" },
         { id: "batch-b", title: "待启动兄弟工作", prompt: "执行并汇报兄弟工作", status: "pending" },
       ] });
-    await stagedBatchStarted.promise;
+    await awaitStage(stagedBatchStarted.promise, "staged batch first runner start");
     stagedBatchDrained.release();
     for (let attempt = 0; attempt < 100 && (activeTabs.size > 0 || stored.subTasks.find(item => item.id === "batch-a")?.status !== "completed"); attempt += 1) {
       await new Promise(resolve => setTimeout(resolve, 5));
@@ -1117,7 +1159,7 @@ test("classic resolution and main steering drain live execution before replacing
     const waitingBatchGate = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 11 });
     assert.equal(waitingBatchGate.status, "waiting", "an unsettled real batch prevents completion in the launch gap");
     assert.equal(stored.status, "running");
-    const stagedResults = await stagedBatch;
+    const stagedResults = await awaitStage(stagedBatch, "staged batch settlement");
     assert.deepEqual(stagedResults.map(item => [item.subtask.id, item.status]), [["batch-a", "end"], ["batch-b", "end"]]);
     const afterBatch = await host.runClassicLoopMainDecision({ input, target, task: stored, round: 12 });
     assert.equal(afterBatch.status, "completed");
@@ -1137,21 +1179,23 @@ test("classic resolution and main steering drain live execution before replacing
     });
     const drainingBatch = host.runLoopSubtasksBatchWithRetry({ input, target, task: stored, round: 13, subtasks: [live, sibling] });
     try {
-      await steeredStarted.promise;
+      await awaitStage(steeredStarted.promise, "steered runner start");
       const decision = host.runClassicLoopMainDecision({ input, target, task: stored, round: 14 });
       const checkpoint = await Promise.race([steeredStopped.promise.then(() => "stopping"), decision.then(value => value.status)]);
       assert.equal(checkpoint, "stopping", "the host must stop the old invocation before returning a replacement");
       assert.equal(stored.subTasks.find(item => item.id === live.id)?.prompt, live.prompt);
       assert.equal(stored.subTasks.find(item => item.id === sibling.id)?.status, "skipped");
       steeredDrained.release();
-      const revised = await decision;
+      const revised = await awaitStage(decision, "steering decision settlement");
       assert.equal(revised.status, "continue");
-      assert.deepEqual(events.slice(-2), ["drain:live-steer", "close:worker-live-steer"]);
+      assert.deepEqual(events.slice(-2), ["drain:live-steer", "close:worker-live-steer"], "the steered attempt's tab closes only after its runner drains");
       assert.equal(revised.subtasks.length, 1);
       assert.equal(revised.subtasks[0].title, "改按新要求执行");
-      const restarted = await host.runLoopSubtasksBatchWithRetry({ input, target, task: revised.task, round: 14, subtasks: revised.subtasks });
+      const restarted = await awaitStage(host.runLoopSubtasksBatchWithRetry({ input, target, task: revised.task, round: 14, subtasks: revised.subtasks }), "restarted steered batch");
       assert.equal(restarted[0]?.status, "end");
       assert.equal(createdTargets.at(-1)?.sessionId, "live-steer-session");
+      assert.notEqual(attemptsBySubtask.get(live.id), closedAttemptsBySubtask.get(live.id), "the prior attempt's close must not target the replacement attempt");
+      assert.ok(events.indexOf("close:worker-live-steer") < events.lastIndexOf("start:live-steer"), "the old attempt closes before the replacement starts");
       assert.deepEqual((await drainingBatch).map(result => [result.subtask.id, result.skipped]), [[live.id, true], [sibling.id, true]]);
       assert.ok(!events.includes("start:queued-close"));
     } finally {

@@ -192,11 +192,12 @@ test("经典 Loop 子任务运行而主模型空闲时显示主任务等待中",
   source.schedulingMode = "classic";
   source.activeSubtaskId = "child";
   source.activeSubtaskIds = ["child"];
-  source.subTasks = [{ id: "child", title: "子任务", status: "running" }];
+  source.subTasks = [{ id: "child", title: "子任务", status: "running", classicAttemptId: "child-attempt" }];
   const { deps } = dependencies();
   const state = buildLoopGroupChatPanelStateWithDeps(source, {
     ...deps,
     getActiveLoopSubtaskIds: () => ["child"],
+    runningSubtaskTabs: [{ tabId: "child-tab", subtaskId: "child", attemptId: "child-attempt" }],
   });
   const participants = state.rounds[0]?.participants;
 
@@ -356,5 +357,47 @@ test("repairing member status follows the live phase instead of pending or histo
   const { deps } = dependencies();
   const state = buildLoopGroupChatPanelStateWithDeps(classic, deps);
   assert.equal(state.loopPlus, undefined);
-  assert.equal(state.rounds[0]?.participants.find((item) => item.id === "classic-child")?.status, "running");
+  assert.equal(state.rounds[0]?.participants.find((item) => item.id === "classic-child")?.status, "pending");
+});
+
+test("经典 Loop 保留旧群聊加入气泡，但仅用执行证据显示最后启动", () => {
+  const source = { ...task(undefined), schedulingMode: "classic" as const };
+  source.subTasks = [
+    { id: "queued", title: "仅加入", status: "pending" },
+    { id: "previous", title: "已重派", status: "pending" },
+    { id: "started", title: "已停止的调用", status: "blocked", lastStartedAt: 25 },
+    { id: "failed", title: "准备失败", status: "blocked" },
+  ];
+  source.rounds = [
+    { round: 1, role: "subtask", subtaskId: "previous", status: "end", startedAt: 10, endedAt: 20 },
+    { round: 2, role: "subtask", subtaskId: "previous", status: "error", startedAt: 30, endedAt: 40 },
+    { round: 2, role: "subtask", subtaskId: "started", status: "stopped", startedAt: 21, endedAt: 40 },
+    { round: 2, role: "subtask", subtaskId: "failed", status: "error", startedAt: 30, endedAt: 40 },
+  ];
+  const { deps } = dependencies(true, [
+    "## 子任务加入：子任务 1（queued）",
+    "- 时间：2026-12-15T00:00:00.000Z",
+    "- 状态：running",
+    "",
+    "## 子任务加入：【子任务 2：已重派】",
+    "- 成员 ID：previous",
+    "- 时间：2026-12-15T00:01:00.000Z",
+    "- 状态：running",
+  ].join("\n"));
+  const state = buildLoopGroupChatPanelStateWithDeps(source, deps);
+  assert.deepEqual(state.rounds[0].participants.slice(1).map(row => [row.title, row.lastStartedAt]), [
+    ["子任务 1：仅加入", null], ["子任务 2：已重派", 10], ["子任务 3：已停止的调用", 25], ["子任务 4：准备失败", null],
+  ]);
+  assert.deepEqual(state.parsedHistory?.segments.filter(segment => segment.kind === "subtask-joined").map(segment => segment.actorId),
+    ["queued", "previous"]);
+});
+
+test("Loop+ 仍可把群聊加入时间用作历史启动时间", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const source = task(scheduler.snapshot());
+  source.subTasks = [{ id: "child", title: "旧子任务", status: "completed" }];
+  const joinedAt = "2026-12-15T00:00:00.000Z";
+  const { deps } = dependencies(true, `## 子任务加入：旧子任务（child）\n- 时间：${joinedAt}\n- 状态：running`);
+  const state = buildLoopGroupChatPanelStateWithDeps(source, deps);
+  assert.equal(state.rounds[0].participants[1].lastStartedAt, Date.parse(joinedAt));
 });

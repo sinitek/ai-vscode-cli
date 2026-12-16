@@ -6,7 +6,7 @@ import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
 import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
 import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview/loopGroupChatPanelTypes";
 
-import { matchesRunningSubtaskTab, type RunningSubtaskTab } from "./loopSubtaskActivity";
+import { matchesRunningSubtaskTab, projectLiveLoopSubtasks, type LiveLoopSubtaskRun, type RunningSubtaskTab } from "./loopSubtaskActivity";
 
 export type LoopGroupChatPanelStateBuilderDeps = {
   collectRunningLoopTaskIds: () => ReadonlySet<string>;
@@ -25,6 +25,7 @@ export type LoopGroupChatPanelStateBuilderDeps = {
   mainActivity?: LoopMainActivity;
   localExecutionInactive?: boolean;
   runningSubtaskTabs?: readonly RunningSubtaskTab[];
+  classicLiveSubtaskRuns?: readonly LiveLoopSubtaskRun[];
   classicLaunchDependencies?: ReadonlyMap<string, string[]>;
   readOnlyTranscript?: boolean;
   taskStatusLabel?: string;
@@ -65,7 +66,8 @@ export function buildLoopGroupChatPanelStateWithDeps(
     : renderLoopGroupChatFinalStatusMarkdown(task, statusLabel);
   const segments = parseLoopGroupChatTranscript(chatMarkdown).segments;
   const rounds = [buildLoopMainSubChatPanelRound(
-    task, loopPlus ? "Loop+ 群聊" : "主从群聊", deps, loopPlus, chatFile, latestLoopGroupChatSubtaskStartedAt(segments),
+    task, loopPlus ? "Loop+ 群聊" : "主从群聊", deps, loopPlus, chatFile,
+    loopPlus ? latestLoopGroupChatSubtaskStartedAt(segments) : undefined,
   )];
   const mainActivity = resolveMainActivity(task, rounds[0], deps);
   const error = !historyLoading && !content && !chatMarkdown.trim()
@@ -173,17 +175,19 @@ function buildLoopMainSubChatPanelRound(
   deps: LoopGroupChatPanelStateBuilderDeps,
   loopPlus: LoopPlusPanelProjection | null,
   chatFile: string,
-  joinedAtBySubtaskId: ReadonlyMap<string, number>,
+  joinedAtBySubtaskId?: ReadonlyMap<string, number>,
 ): LoopGroupChatPanelRound {
   const recordedStarts = new Map<string | undefined, number>();
   for (const round of task.rounds) {
     if (!Number.isFinite(round.startedAt) || (round.role !== "main" && !round.subtaskId)) continue;
+    // A failed or stopped classic round may have ended during launch preparation.
+    if (!loopPlus && round.role === "subtask" && round.status !== "end") continue;
     const key = round.role === "main" ? undefined : round.subtaskId;
     recordedStarts.set(key, Math.max(recordedStarts.get(key) ?? -Infinity, round.startedAt));
   }
   const subtaskStart = (subtask: LoopTaskRecord["subTasks"][number]) =>
     typeof subtask.lastStartedAt === "number" && Number.isFinite(subtask.lastStartedAt)
-      ? subtask.lastStartedAt : recordedStarts.get(subtask.id) ?? joinedAtBySubtaskId.get(subtask.id) ?? null;
+      ? subtask.lastStartedAt : recordedStarts.get(subtask.id) ?? joinedAtBySubtaskId?.get(subtask.id) ?? null;
   if (loopPlus) {
     const progressPercent = resolveLoopPanelProgressPercent(task, loopPlus);
     const mainTitle = `${getLoopMainSubChatMainTitle()} ${progressPercent}%`;
@@ -225,7 +229,10 @@ function buildLoopMainSubChatPanelRound(
       ],
     };
   }
-  const activeSubtaskIds = deps.getActiveLoopSubtaskIds(task);
+  const activeSubtaskIds = new Set(deps.getActiveLoopSubtaskIds(task));
+  const executionAvailable = !deps.localExecutionInactive && !task.userStopSource;
+  const liveRuns = executionAvailable ? deps.classicLiveSubtaskRuns : undefined;
+  const resumedMembers = projectLiveLoopSubtasks(task, liveRuns).subTasks;
   const mainTitle = `${getLoopMainSubChatMainTitle()} ${resolveLoopPanelProgressPercent(task)}%`;
   const mainStatus = task.status === "running" && !deps.mainModelRunning ? "waiting" : task.status;
   const mainParticipant: LoopGroupChatPanelRound["participants"][number] = {
@@ -238,29 +245,44 @@ function buildLoopMainSubChatPanelRound(
     updatedAt: task.updatedAt,
     lastStartedAt: mainMemberLastStartedAt(recordedStarts.get(undefined), mainStatus, task.updatedAt),
   };
-  const classicSubtaskStatus = (subtask: LoopTaskRecord["subTasks"][number]): string => {
-    const interrupted = (subtask.status === "running" && deps.localExecutionInactive)
-      || (subtask.status === "blocked" && activeSubtaskIds.includes(subtask.id));
-    if (interrupted) return "waiting_continuation";
-    if (deps.runningSubtaskTabs && (subtask.status === "running" || subtask.status === "pending")) {
-      if (matchesRunningSubtaskTab(deps.runningSubtaskTabs, subtask.id, subtask.classicAttemptId)) return "running";
-      if (subtask.classicAttemptPhase === "finishing") return "reporting";
-      return subtask.classicAttemptPhase === "running" ? "awaiting_patrol" : "pending";
-    }
-    return subtask.status;
-  };
   const memberTitles = new Map(task.subTasks.map((member, index) => [member.id, getLoopSubtaskDisplayTitle(index, member)]));
-  const subtaskParticipants = task.subTasks.map((subtask, index) => ({
-    id: subtask.id,
-    title: getLoopSubtaskDisplayTitle(index, subtask),
-    role: "subtask",
-    status: classicSubtaskStatus(subtask),
-    blockingDependencyLabels: deps.classicLaunchDependencies?.get(subtask.id)?.map(id => memberTitles.get(id) ?? id),
-    sessionId: null,
-    summary: subtask.summary,
-    updatedAt: subtask.updatedAt,
-    lastStartedAt: subtaskStart(subtask),
-  }));
+  const subtaskParticipants = task.subTasks.map((subtask, index) => {
+    const active = activeSubtaskIds.has(subtask.id);
+    const attemptId = subtask.classicAttemptId;
+    const liveRun = active ? liveRuns?.find(run => run.taskRole === "subtask" && !run.stopped
+      && run.loopTaskId === task.id && run.loopSubtaskId === subtask.id && run.loopAttemptId === attemptId
+      && (attemptId !== undefined || run.loopRound === task.currentRound)) : undefined;
+    const resumed = resumedMembers[index];
+    let status: string = subtask.status;
+    if (subtask.status === "blocked") {
+      if (resumed.status === "running") status = "running";
+      else if (active) status = "waiting_continuation";
+    } else if (subtask.status === "running" || subtask.status === "pending") {
+      if (task.status !== "running" || task.userStopSource) status = "stopped";
+      else if (deps.localExecutionInactive && subtask.status === "running") status = "waiting_continuation";
+      else if (subtask.classicAttemptPhase === "finishing") {
+        status = active && attemptId && subtask.status === "running" ? "reporting" : "pending";
+      } else if (executionAvailable && active && (attemptId
+        ? matchesRunningSubtaskTab(deps.runningSubtaskTabs ?? [], subtask.id, attemptId)
+        : subtask.status === "running" && liveRun)) {
+        status = "running";
+      } else {
+        status = subtask.classicAttemptPhase === "running" ? "awaiting_patrol" : "pending";
+      }
+    }
+    return {
+      id: subtask.id,
+      title: getLoopSubtaskDisplayTitle(index, subtask),
+      role: "subtask" as const,
+      status,
+      blockingDependencyLabels: deps.classicLaunchDependencies?.get(subtask.id)?.map(id => memberTitles.get(id) ?? id),
+      sessionId: null,
+      summary: subtask.summary,
+      updatedAt: subtask.updatedAt,
+      lastStartedAt: status === "running" && liveRun && Number.isFinite(liveRun.startedAt)
+        ? liveRun.startedAt : subtaskStart(resumed),
+    };
+  });
   return {
     key: LOOP_MAIN_SUB_CHAT_ROUND_KEY,
     kind: "execution",
@@ -268,7 +290,7 @@ function buildLoopMainSubChatPanelRound(
     loopRound: Math.max(1, task.currentRound || 1),
     status: task.status,
     chatFile,
-    activeSpeaker: deps.localExecutionInactive ? undefined : buildLoopMainSubChatActiveSpeaker(task, deps),
+    activeSpeaker: executionAvailable ? buildLoopMainSubChatActiveSpeaker(task, subtaskParticipants, deps.mainModelRunning) : undefined,
     startedAt: task.createdAt,
     completedAt: task.status === "completed" ? task.updatedAt : undefined,
     participants: [mainParticipant, ...subtaskParticipants],
@@ -277,27 +299,22 @@ function buildLoopMainSubChatPanelRound(
 
 function buildLoopMainSubChatActiveSpeaker(
   task: LoopTaskRecord,
-  deps: LoopGroupChatPanelStateBuilderDeps,
+  subtasks: LoopGroupChatPanelRound["participants"],
+  mainModelRunning?: boolean,
 ): LoopGroupChatPanelRound["activeSpeaker"] {
   if (task.status !== "running") {
     return undefined;
   }
-  const activeSubtaskIds = deps.getActiveLoopSubtaskIds(task);
-  const activeSubtask = task.subTasks.find((subtask) => (
-    activeSubtaskIds.includes(subtask.id)
-    && subtask.status === "running"
-    && (!deps.runningSubtaskTabs || matchesRunningSubtaskTab(deps.runningSubtaskTabs, subtask.id, subtask.classicAttemptId))
-  ));
+  const activeSubtask = subtasks.find(subtask => subtask.status === "running");
   if (activeSubtask) {
-    const index = task.subTasks.findIndex((subtask) => subtask.id === activeSubtask.id);
     return {
       kind: "subtask",
       id: activeSubtask.id,
-      title: getLoopSubtaskDisplayTitle(index, activeSubtask),
+      title: activeSubtask.title,
       updatedAt: activeSubtask.updatedAt ?? task.updatedAt,
     };
   }
-  if (deps.mainModelRunning) {
+  if (mainModelRunning) {
     return {
       kind: "main",
       id: "main",

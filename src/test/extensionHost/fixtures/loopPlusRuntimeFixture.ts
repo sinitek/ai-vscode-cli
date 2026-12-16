@@ -852,6 +852,9 @@ export function createLoopPlusExtensionStopHarness(options: {
   const {
     shouldCloseLoopPlusParentGateBeforeAbort,
   } = require("../../../extensionHost/promptRunRuntime") as typeof import("../../../extensionHost/promptRunRuntime");
+  const {
+    createClassicLoopOrphanWakeHandoff,
+  } = require("../../../extensionHost/loopOrphanNoticeReceiver") as typeof import("../../../extensionHost/loopOrphanNoticeReceiver");
   const interactiveRunsByTabId = new Map<string, LoopPlusStopRunner>();
   const parallelRunsByTabId = new Map<string, LoopPlusStopRunner>();
   const contexts = new Map<string, LoopPlusStopContext>();
@@ -959,6 +962,8 @@ export function createLoopPlusExtensionStopHarness(options: {
     loopOrchestrationOwnership: {
       collectTaskIds: (): string[] => [],
     },
+    classicRecoveryStarts: new Set<string>(),
+    classicLoopOrphanWake: createClassicLoopOrphanWakeHandoff(),
     loopModelSwitchResumeCoordinator: { collectRunningTaskIds: () => new Set<string>() },
     loopPlusRuntimeAdapter: null,
     parentStopIds,

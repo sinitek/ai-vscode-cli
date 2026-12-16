@@ -1,0 +1,275 @@
+import test = require("node:test");
+import assert = require("node:assert/strict");
+import * as path from "node:path";
+import * as os from "node:os";
+import { createLoopOrchestrationHost, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
+import type { LoopMainDecision, LoopTaskRecord } from "../../loopTaskStore";
+import type { TaskRunRecord, TaskRunStatus } from "../../promptRunState";
+import type { TestContext } from "node:test";
+import type { PromptRunInput } from "../../promptRunTypes";
+
+function classicTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
+  return {
+    id: "classic-recovery", cli: "codex", workspaceKey: "workspace", taskStoreFile: path.join(os.tmpdir(), "classic-recovery.json"),
+    rootPrompt: "执行任务", status: "running", createdAt: 1, updatedAt: 1,
+    maxRounds: 5, currentRound: 1, communicationDir: os.tmpdir(), mainCommunicationFile: path.join(os.tmpdir(), "classic-main.md"),
+    sessionId: "parent-session", activeSubtaskId: "child", activeSubtaskIds: ["child"],
+    subTasks: [{ id: "child", title: "子任务", prompt: "完成子任务", status: "running", writeFiles: ["src/child.ts"],
+      classicAttemptId: "attempt-1", classicAttemptPhase: "running", lastStartedAt: 1_000, updatedAt: 1_000 }],
+    rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
+    ...overrides,
+  };
+}
+
+function patrolHost(
+  initial: LoopTaskRecord,
+  receipt: TaskRunRecord | null,
+  options: { runnerActive?: boolean; runningTab?: string | null } = {},
+) {
+  let task = initial;
+  let completions = 0;
+  const host = createLoopOrchestrationHost({
+    listPersistedTasks: () => [task],
+    canInspectPersistedTask: () => true,
+    resolveClassicMainTarget: (current: LoopTaskRecord) => ({ tabId: "parent-tab", cli: current.cli, sessionId: current.sessionId ?? null }),
+    resolveRunningSubtaskTabId: () => options.runningTab ?? null,
+    isSubtaskRunActive: () => options.runnerActive ?? false,
+    getLatestLoopRoundRunRecord: () => receipt,
+    readLoopTaskRecord: () => task,
+    updateLoopTaskRecord: (_id: string, patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; return task; },
+    getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
+    markLoopSubtaskRunFinished: (_taskId: string, subtaskId: string, status: TaskRunStatus) => {
+      completions++;
+      const activeSubtaskIds = (task.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
+      task = { ...task, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
+        subTasks: task.subTasks.map(item => item.id === subtaskId ? { ...item, status: status === "end" ? "completed" : "blocked" } : item) };
+      return "committed";
+    },
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    sendPanelMessage: () => undefined,
+    logError: () => undefined,
+    errorToMessage: String,
+    t: () => "",
+  } as never);
+  return { host, task: () => task, completions: () => completions };
+}
+
+function waitingSummaryHost(initial: LoopTaskRecord) {
+  let task = initial;
+  let mainCalls = 0;
+  let subtaskDispatches = 0;
+  let wakes = 0;
+  const decision: LoopMainDecision = {
+    status: "waiting",
+    estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 },
+    batchDelivery: "all",
+    finalSummary: "等待后续事项",
+  };
+  const host = createLoopOrchestrationHost({
+    decisionSubtaskMax: () => 3,
+    getLoopCommunicationPaths: () => ({ dir: "comm", mainFile: "main.md", subtasksDir: "subtasks" }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => task,
+    updateLoopTaskRecord: (_taskId: string, patch: Partial<LoopTaskRecord>) => (task = { ...task, ...patch }),
+    getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async (input: PromptRunInput) => {
+      if (input.loopSubtaskId) subtaskDispatches++;
+      else mainCalls++;
+    },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "end",
+    appendLoopRound: (_taskId: string, record: LoopTaskRecord["rounds"][number]) => {
+      task = { ...task, rounds: [...task.rounds, record], currentRound: record.round };
+    },
+    buildLoopRoundSummary: () => "主任务等待",
+    getLastLoopAssistantContent: () => JSON.stringify(decision),
+    onClassicTaskWake: () => { wakes++; },
+  } as never);
+  return {
+    host,
+    task: () => task,
+    mainCalls: () => mainCalls,
+    subtaskDispatches: () => subtaskDispatches,
+    wakes: () => wakes,
+  };
+}
+
+function waitingSummaryTask(notices: NonNullable<LoopTaskRecord["loopOrphanNotices"]>): LoopTaskRecord {
+  return classicTask({
+    activeSubtaskId: null,
+    activeSubtaskIds: [],
+    subTasks: [
+      { id: "not-started", title: "待启动工作", prompt: "原始工作", status: "pending" },
+      { id: "finished", title: "已完成工作", prompt: "已完成", status: "completed" },
+    ],
+    loopOrphanNotices: notices,
+  });
+}
+
+function deliveredUnstartedNotice(subtaskId: string, attemptId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    key: `loop-unstarted:["classic-recovery","${subtaskId}","${attemptId}"]`,
+    subtaskId,
+    attemptId,
+    sessionId: "parent-session",
+    text: "未启动通知",
+    state: "not-started" as const,
+    delivered: true as const,
+    ...overrides,
+  };
+}
+
+test("经典 Loop 用同 attempt 的完成回执收敛 detached running 和 launching 成员", () => {
+  const run = {
+    id: "run-1", cli: "codex", prompt: "执行", sessionId: "child-session",
+    startedAt: 999, endedAt: 2_000, durationMs: 1_001, status: "end",
+    loopTaskId: "classic-recovery", loopRound: 1, taskRole: "subtask", loopSubtaskId: "child", loopAttemptId: "attempt-1",
+  } as TaskRunRecord;
+  for (const item of [
+    { status: "running" as const, classicAttemptPhase: "running" as const, lastStartedAt: 1_000 },
+    { status: "pending" as const, classicAttemptPhase: "launching" as const, lastStartedAt: undefined },
+  ]) {
+    const env = patrolHost(classicTask({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: [{
+      ...classicTask().subTasks[0], ...item,
+    }] }), run);
+
+    env.host.checkWaitingTasks();
+
+    assert.equal(env.completions(), 1, item.status);
+    assert.equal(env.task().subTasks[0].status, "completed", item.status);
+    assert.deepEqual(env.task().activeSubtaskIds, [], item.status);
+  }
+});
+
+test("经典 Loop 真实 runner 或当前 attempt 标签存在时保留 running 子任务", () => {
+  for (const options of [{ runnerActive: true }, { runningTab: "child-tab" }]) {
+    const env = patrolHost(classicTask(), null, options);
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0);
+    assert.equal(env.task().subTasks[0].status, "running");
+  }
+});
+
+test("无活动成员的 waiting 快捷分支列出有效未启动通知并保留待办", async () => {
+  const currentNotice = deliveredUnstartedNotice("not-started", "dispatch-current");
+  const expiredNotice = deliveredUnstartedNotice("finished", "dispatch-finished");
+  const env = waitingSummaryHost(waitingSummaryTask([currentNotice, expiredNotice]));
+
+  const result = await env.host.runClassicLoopMainDecision({
+    input: { displayPrompt: "执行任务", modelPrompt: "执行任务", contextTags: [] },
+    target: { tabId: "parent-tab", cli: "codex", sessionId: "parent-session" },
+    task: env.task(),
+    round: 2,
+  });
+
+  assert.equal(result.status, "needs-review");
+  assert.match(env.task().finalSummary ?? "", /not-started/u);
+  assert.doesNotMatch(env.task().finalSummary ?? "", /finished/u);
+  assert.deepEqual(env.task().loopOrphanNotices, [currentNotice, expiredNotice]);
+  assert.equal(env.mainCalls(), 1);
+  assert.equal(env.subtaskDispatches(), 0);
+  assert.equal(env.wakes(), 0);
+});
+
+test("无有效未启动通知时 waiting 快捷分支保留原复核摘要", async () => {
+  const historicalNotice = deliveredUnstartedNotice("not-started", "legacy", { state: undefined });
+  const env = waitingSummaryHost(waitingSummaryTask([historicalNotice]));
+
+  const result = await env.host.runClassicLoopMainDecision({
+    input: { displayPrompt: "执行任务", modelPrompt: "执行任务", contextTags: [] },
+    target: { tabId: "parent-tab", cli: "codex", sessionId: "parent-session" },
+    task: env.task(),
+    round: 2,
+  });
+
+  assert.equal(result.status, "needs-review");
+  assert.equal(env.task().finalSummary, "当前没有可等待的活动子任务，请复核后继续。");
+  assert.deepEqual(env.task().loopOrphanNotices, [historicalNotice]);
+  assert.equal(env.subtaskDispatches(), 0);
+  assert.equal(env.wakes(), 0);
+});
+
+test("runner 登记前失败会沿 retry 收敛为 blocked 并唤醒主任务", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  let task = classicTask({
+    activeSubtaskId: null,
+    activeSubtaskIds: [],
+    subTasks: [{ id: "child", title: "子任务", prompt: "完成子任务", status: "blocked", writeFiles: ["src/child.ts"] }],
+  });
+  const invocations: PromptRunInput[] = [];
+  let wakeCount = 0;
+  const host = createLoopOrchestrationHost({
+    readLoopTaskRecord: () => task,
+    updateLoopTaskRecord: (_id: string, patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; return task; },
+    getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
+    isLoopTaskExecutionInterrupted: () => false,
+    isTabRunActive: () => false,
+    createLoopSubtaskRunTarget: () => ({ tabId: "child-tab", cli: "codex", sessionId: null }),
+    prepareLoopSubtaskCommunicationFile: () => path.join(os.tmpdir(), "classic-loop-retry-report.md"),
+    ensureLoopMainSubChatTranscript: () => path.join(os.tmpdir(), "classic-loop-main-chat.md"),
+    appendTextFileEnsuringDir: () => undefined,
+    buildLoopSubtaskStartedText: () => "子任务启动",
+    buildLoopSubtaskRetryText: () => "重试子任务",
+    appendSystemMessageForLoop: () => undefined,
+    getLoopSubtaskDisplayTitle: (_index: number, subtask: LoopTaskRecord["subTasks"][number]) => subtask.title,
+    formatLoopGroupChatMemberName: (title: string) => title,
+    createMessageId: () => "progress",
+    getLoopMessagesForTarget: () => [],
+    appendMessageToStore: () => undefined,
+    persistLoopMessagesForTarget: () => undefined,
+    sendPanelMessage: () => undefined,
+    buildSubagentProgressLabels: () => ({} as never),
+    createSubagentProgressController: () => ({ getMessage: () => null, update: () => undefined } as never),
+    createLoopSubtaskProgressMonitor: () => ({ start: () => undefined, sync: () => undefined, finish: () => undefined } as never),
+    mapLoopRunStatusToSubagentStatus: () => "failed",
+    switchVisibleConversationTabForLoop: async () => { throw new Error("tab switch failed"); },
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    resolvePromptRunTargetSessionId: () => null,
+    runPrompt: async (input: PromptRunInput) => {
+      invocations.push(input);
+      throw new Error("runner registration failed");
+    },
+    getLatestLoopRoundRunRecord: () => null,
+    getLoopRoundRunStatus: () => null,
+    finalizeLoopSubtaskRun: async ({ subtaskId, runStatus, failureDetail }: { subtaskId: string; runStatus: TaskRunStatus; failureDetail?: string }) => {
+      const activeSubtaskIds = (task.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
+      task = { ...task, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
+        subTasks: task.subTasks.map(item => item.id === subtaskId ? {
+          ...item, status: runStatus === "error" ? "blocked" : "pending", executionFailure: failureDetail,
+        } : item) };
+    },
+    onClassicTaskWake: () => { wakeCount++; },
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    logError: () => undefined,
+    errorToMessage: String,
+    t: () => "等待",
+  } as never);
+
+  const pending = host.runLoopSubtasksBatchWithRetry({
+    input: { displayPrompt: task.rootPrompt, modelPrompt: task.rootPrompt, contextTags: [] },
+    target: { tabId: "parent-tab", cli: "codex", sessionId: "parent-session" },
+    task,
+    round: 2,
+    subtasks: [task.subTasks[0]],
+  });
+  for (let retry = 0; retry < LOOP_SUBTASK_RETRY_MAX_RETRIES; retry++) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
+  }
+  const results = await pending;
+
+  assert.equal(invocations.length, LOOP_SUBTASK_RETRY_MAX_RETRIES + 1);
+  assert.ok(invocations.every(input => input.loopSubtaskId === "child" && input.loopAttemptId));
+  assert.equal(new Set(invocations.map(input => input.loopAttemptId)).size, invocations.length);
+  assert.equal(results[0].status, "error");
+  assert.equal(task.subTasks[0].status, "blocked");
+  assert.match(task.subTasks[0].executionFailure ?? "", /runner registration failed/u);
+  assert.equal(wakeCount, 1);
+});

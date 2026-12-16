@@ -18,6 +18,7 @@ import { buildNextLoopMainAiFailureState, buildResetLoopMainAiFailureState } fro
 import {
   type ClassicProgressSnapshot,
   buildLoopSubtaskId,
+  buildLoopSubtaskTerminalUpdate,
   getActiveLoopSubtaskIds,
   getLoopDecisionSubtasks,
   loopInterruptFailureLimitPatch,
@@ -735,44 +736,49 @@ function markLoopSubtaskRunFinished(
   runStatus: TaskRunStatus,
   assistantContent: string | null,
   failureDetail?: string,
+  attemptId?: string,
 ): LoopSubtaskReportResult {
   const task = readLoopTaskRecord(taskId);
   if (!task) return "missing";
   const subtaskRecord = task.subTasks.find((item) => item.id === subtaskId);
   if (!subtaskRecord) return "missing";
   if (subtaskRecord.status === "skipped") return "skipped";
+  if (attemptId && subtaskRecord.classicAttemptId && subtaskRecord.classicAttemptId !== attemptId) return "unconfirmed";
+  if (runStatus === "end" && subtaskRecord.status === "completed") {
+    const settled = buildLoopSubtaskTerminalUpdate(task, subtaskId, attemptId, "completed", {});
+    if (settled.status !== "committed") return "unconfirmed";
+    const updated = updateLoopTaskRecord(taskId, {
+      subTasks: settled.subTasks,
+      activeSubtaskId: settled.activeSubtaskId,
+      activeSubtaskIds: settled.activeSubtaskIds,
+      updatedAt: Date.now(),
+    });
+    return updated?.subTasks.some((item) => item.id === subtaskId && item.status === "completed")
+      && !getActiveLoopSubtaskIds(updated).includes(subtaskId) ? "committed" : "unconfirmed";
+  }
   const now = Date.now();
   const executionFailure = runStatus === "error" ? normalizeLoopSubtaskFailure(failureDetail) : undefined;
   const summary = buildLoopSubtaskCompletionSummary(executionFailure ?? assistantContent);
   const nextStatus: LoopSubtaskRecord["status"] = runStatus === "end" ? "completed" : "blocked";
   const markProgressWeightObserved = task.schedulingMode !== "event_driven" && runStatus === "end"
     && subtaskRecord.progressWeightPercent !== undefined && !subtaskRecord.progressCredited;
-  const subTasks = task.subTasks.map((item) => {
-    if (item.id !== subtaskId) {
-      return item;
-    }
-    return {
-      ...item,
-      status: nextStatus,
-      ...(markProgressWeightObserved ? { progressCredited: true as const } : {}),
-      ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
-      executionFailure,
-      summary: summary ?? (item.executionFailure ? undefined : item.summary),
-      updatedAt: now,
-    };
+  const terminal = buildLoopSubtaskTerminalUpdate(task, subtaskId, attemptId, nextStatus, {
+    ...(markProgressWeightObserved ? { progressCredited: true as const } : {}),
+    ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
+    executionFailure,
+    summary: summary ?? (subtaskRecord.executionFailure ? undefined : subtaskRecord.summary),
+    updatedAt: now,
   });
-  const activeSubtaskIds = runStatus === "end"
-    ? getActiveLoopSubtaskIds(task).filter((id) => id !== subtaskId)
-    : getActiveLoopSubtaskIds(task);
+  if (terminal.status !== "committed") return "unconfirmed";
   const updated = updateLoopTaskRecord(taskId, {
-    subTasks,
-    activeSubtaskId: activeSubtaskIds[0] ?? null,
-    activeSubtaskIds,
+    subTasks: terminal.subTasks,
+    activeSubtaskId: terminal.activeSubtaskId,
+    activeSubtaskIds: terminal.activeSubtaskIds,
     updatedAt: now,
   });
   const committed = updated?.subTasks.some((item) => item.id === subtaskId && item.status === nextStatus) === true
     && (runStatus !== "end" || (updated && !getActiveLoopSubtaskIds(updated).includes(subtaskId)));
-  if (committed || runStatus !== "end") {
+  if (committed && !terminal.alreadyCommitted || runStatus !== "end") {
     appendLoopSubtaskCompletionAutoLog(task, subtaskRecord, runStatus, summary, assistantContent, executionFailure);
     appendLoopMainSubChatSubtaskFinished(task, subtaskRecord, runStatus, executionFailure ? `CLI 执行错误：${executionFailure}` : assistantContent);
   }

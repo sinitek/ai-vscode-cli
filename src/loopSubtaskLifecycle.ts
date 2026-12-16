@@ -26,6 +26,7 @@ export type LoopSubtaskCompletionDeps = {
     runStatus: TaskRunStatus,
     assistantContent: string | null,
     failureDetail?: string,
+    attemptId?: string,
   ) => LoopSubtaskReportResult;
   closeSubtaskTab: (tabId: string) => Promise<void>;
   prepareSubtaskTabClose?: (tabId: string, options?: LoopSubtaskTabCloseOptions) => () => Promise<void>;
@@ -82,7 +83,7 @@ export async function finalizeLoopSubtaskRun(
   let reported = false;
   let cleanup: Promise<void> | undefined;
   try {
-    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail);
+    const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail, attemptId);
     reported = runStatus === "end" && report === "committed";
   } finally {
     cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);

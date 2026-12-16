@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createHash, randomBytes } from "crypto";
+import { isDeepStrictEqual } from "node:util";
 import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, recoverLoopTaskIdentityCatalog, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
 import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
@@ -1011,7 +1012,7 @@ export function readLoopTaskRecord(taskId: string, options: LoopTaskStoreReadOpt
   for (let attempt = 0; ; attempt++) {
     const read: { reason: LoopTaskReadUnavailableReason } = { reason: "unknown" };
     const task = readLoopTaskRecordOnce(taskId, options, reason => { read.reason = loopTaskReadUnavailableReason(reason); });
-    if (task) return task;
+    if (task) return rememberClassicSubtaskSource(task);
     if (!options.waitForIdentityLock || read.reason !== "identity-lock-present" || attempt >= LOOP_TASK_IDENTITY_UPDATE_RETRIES
       || !waitForLoopTaskIdentityUpdateRetry(deadline)) {
       options.onUnavailable?.(read.reason);
@@ -1058,7 +1059,7 @@ export function readKnownOrdinaryLoopTaskRecord(taskId: string, source?: Pick<Lo
     const task = matches.length === 1 ? matches[0] : null;
     if (!task || (source && task.workspaceKey !== source.workspaceKey)) return null;
     if (source && !displayOnly) loopTaskStoreFileCache.set(taskId, captured.file);
-    return { ...task, taskStoreFile: captured.file };
+    return rememberClassicSubtaskSource({ ...task, taskStoreFile: captured.file });
   } catch {
     reportLoopTaskStoreReadFailure(captured.file);
     return null;
@@ -1179,14 +1180,14 @@ function updateLoopTaskRecordOnce(
     } catch (error) {
       void logError("loop-task-store-move-cleanup-error", { taskId, filePath: storeFile, targetFile: targetStoreFile, error: String(error) });
     }
-    return next;
+    return rememberClassicSubtaskSource(next);
   }
   // A lexical/case/directory alias still refers to the known physical store.
   next.taskStoreFile = storeFile;
   store.tasks[index] = next;
   commitLoopTaskStore(storeFile, store, undefined, { taskId, file: storeFile, assertUnchanged: assertSourceUnchanged });
   loopTaskStoreFileCache.set(taskId, storeFile);
-  return next;
+  return rememberClassicSubtaskSource(next);
 }
 
 // An in-memory conditional write instruction, never part of the persisted task.
@@ -1212,7 +1213,15 @@ export function withLoopPlusColdAttemptRecovery(
 }
 
 /** Shared update semantics; persistence and identity checks belong to the caller. */
-export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partial<LoopTaskRecord>, options: { allowCompletedToRunning?: boolean } = {}): LoopTaskRecord {
+export function mergeLoopTaskRecordPatch(
+  existing: LoopTaskRecord,
+  incoming: Partial<LoopTaskRecord>,
+  options: Pick<LoopTaskUpdateOptions, "allowCompletedToRunning" | "expectedOrdinaryRun"> = {},
+): LoopTaskRecord {
+  const patch = !options.expectedOrdinaryRun && existing.schedulingMode !== "event_driven" && !existing.loopPlus
+    && incoming.schedulingMode !== "event_driven" && !incoming.loopPlus
+    ? rebaseClassicSubtaskPatch(existing, incoming)
+    : incoming;
   const recovery = (patch as ColdAttemptRecoveryPatch)[coldAttemptRecoveryWrite];
   const recoveredAttempts = new Set<string>();
   if (recovery) {
@@ -1287,7 +1296,133 @@ export function mergeLoopTaskRecordPatch(existing: LoopTaskRecord, patch: Partia
       return task;
     });
   }
-  return next;
+  return rememberClassicSubtaskSource(next);
+}
+
+const classicSubtaskSource = Symbol("classicSubtaskSource");
+type ClassicSubtaskSource = {
+  taskId: string;
+  version: number;
+  members: ReadonlyMap<string, LoopSubtaskRecord>;
+  activeIds: readonly string[];
+};
+type SourcedClassicSubtask = LoopSubtaskRecord & { [classicSubtaskSource]?: ClassicSubtaskSource };
+
+function classicActiveIds(task: Partial<Pick<LoopTaskRecord, "activeSubtaskIds" | "activeSubtaskId">>): readonly string[] {
+  const ids = task.activeSubtaskIds ?? [];
+  return task.activeSubtaskId && !ids.includes(task.activeSubtaskId) ? [task.activeSubtaskId, ...ids] : ids;
+}
+
+/** Keep the read snapshot through callers' object spreads without adding fields to stored JSON. */
+function rememberClassicSubtaskSource(task: LoopTaskRecord): LoopTaskRecord {
+  if (task.schedulingMode === "event_driven" || !task.subTasks.length) return task;
+  const source: ClassicSubtaskSource = {
+    taskId: task.id,
+    version: task.updatedAt,
+    members: new Map(structuredClone(task.subTasks).map(row => [row.id, row])),
+    activeIds: [...classicActiveIds(task)],
+  };
+  return { ...task, subTasks: task.subTasks.map(row => ({ ...row, [classicSubtaskSource]: source })) };
+}
+
+function classicSubtaskState(row: LoopSubtaskRecord) {
+  const { [classicSubtaskSource]: _source, executionSession, communicationFile, updatedAt, ...state } = row as SourcedClassicSubtask;
+  return {
+    executionSession, communicationFile, updatedAt,
+    state: Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined)),
+  };
+}
+
+function isSameClassicDispatch(current: LoopSubtaskRecord, original: LoopSubtaskRecord): boolean {
+  return current.classicAttemptId === original.classicAttemptId
+    && (current.classicAttemptId !== undefined || current.status !== "pending"
+      || (original.status === "pending" && current.updatedAt === original.updatedAt));
+}
+
+/** Commit compatible metadata independently and keep each execution result as a unit. */
+function mergeClassicSubtaskChange(current: LoopSubtaskRecord, base: LoopSubtaskRecord, incoming: LoopSubtaskRecord): LoopSubtaskRecord {
+  if (!isSameClassicDispatch(current, base)) return current;
+  const original = classicSubtaskState(base);
+  const latest = classicSubtaskState(current);
+  const proposed = classicSubtaskState(incoming);
+  const stateUnchanged = isDeepStrictEqual(latest.state, original.state);
+
+  const executionSession = isDeepStrictEqual(latest.executionSession, original.executionSession)
+    ? proposed.executionSession : latest.executionSession;
+  const communicationFile = latest.communicationFile === original.communicationFile
+    ? proposed.communicationFile : latest.communicationFile;
+  const accepted = stateUnchanged || !isDeepStrictEqual(executionSession, latest.executionSession)
+    || communicationFile !== latest.communicationFile;
+  const updatedAt = accepted && proposed.updatedAt !== undefined
+    ? Math.max(latest.updatedAt ?? proposed.updatedAt, proposed.updatedAt) : latest.updatedAt;
+  return { ...(stateUnchanged ? incoming : current), executionSession, communicationFile, updatedAt };
+}
+
+function mergeUntrackedClassicSubtaskChange(current: LoopSubtaskRecord, incoming: LoopSubtaskRecord): LoopSubtaskRecord {
+  const sourceIsNotNewer = incoming.updatedAt === undefined || current.updatedAt === undefined
+    || incoming.updatedAt <= current.updatedAt;
+  if (!sourceIsNotNewer) return incoming;
+  return {
+    ...current,
+    executionSession: current.executionSession ?? incoming.executionSession,
+    communicationFile: current.communicationFile ?? incoming.communicationFile,
+  };
+}
+
+function rebaseClassicSubtaskPatch(existing: LoopTaskRecord, patch: Partial<LoopTaskRecord>): Partial<LoopTaskRecord> {
+  const incoming = patch.subTasks;
+  if (!Array.isArray(incoming) || !incoming.length) return patch;
+  const latest = new Map(existing.subTasks.map(row => [row.id, row]));
+  const sourceOf = (row: SourcedClassicSubtask) => {
+    const source = row[classicSubtaskSource];
+    return source?.taskId === existing.id ? source : undefined;
+  };
+  const staleSource = incoming.map(sourceOf).find(source => source && source.version !== existing.updatedAt);
+  const subTasks = incoming.flatMap(row => {
+    const current = latest.get(row.id);
+    const source = sourceOf(row);
+    const base = source?.members.get(row.id);
+    if (base && source?.version !== existing.updatedAt) {
+      return current ? [mergeClassicSubtaskChange(current, base, row)] : [];
+    }
+    // JSON copies lose in-memory provenance. With no newer member timestamp,
+    // accept only independent metadata and retain the committed execution result.
+    if (!source && current) {
+      return [mergeUntrackedClassicSubtaskChange(current, row)];
+    }
+    return [row];
+  });
+  if (!staleSource && incoming.every(row => !!sourceOf(row))) return { ...patch, subTasks };
+
+  const selected = new Map(subTasks.map(row => [row.id, row]));
+  for (const current of existing.subTasks) {
+    if (selected.has(current.id)) continue;
+    const original = staleSource?.members.get(current.id);
+    if (!original || !isDeepStrictEqual(classicSubtaskState(current), classicSubtaskState(original))) {
+      subTasks.push(current);
+      selected.set(current.id, current);
+    }
+  }
+  if (!staleSource || !Array.isArray(patch.activeSubtaskIds) || (patch.status && patch.status !== "running")) return { ...patch, subTasks };
+
+  const originalIds = new Set(staleSource.activeIds);
+  const proposedIds = new Set(classicActiveIds(patch));
+  const activeIds = new Set(classicActiveIds(existing));
+  const canChangeActivity = (id: string) => {
+    const current = latest.get(id);
+    const original = staleSource.members.get(id);
+    return !current || !!original && isSameClassicDispatch(current, original);
+  };
+  for (const id of originalIds) {
+    if (!proposedIds.has(id) && canChangeActivity(id)) activeIds.delete(id);
+  }
+  for (const id of proposedIds) {
+    const merged = selected.get(id);
+    if (!originalIds.has(id) && merged && merged.status !== "completed" && merged.status !== "skipped"
+      && canChangeActivity(id)) activeIds.add(id);
+  }
+  const activeSubtaskIds = [...activeIds];
+  return { ...patch, subTasks, activeSubtaskIds, activeSubtaskId: activeSubtaskIds[0] ?? null };
 }
 
 /** Shared round replacement key: round + role + subtaskId. */
@@ -1318,42 +1453,56 @@ export function ensureLoopTaskMaxRoundsAtLeast(
 
 /** Confirmed append port for hosts that must observe persistence failure. */
 export function tryAppendLoopRound(taskId: string, round: LoopRoundRecord): boolean {
-  const storeFile = resolveLoopTaskStoreFileForTask(taskId);
-  if (!storeFile) return false;
-  const read = readLoopTaskStoreResult(storeFile, true, true);
-  if (!read.ok) return false;
-  const index = read.store.tasks.findIndex((task) => task.id === taskId);
-  if (index < 0) return false;
-  const existing = read.store.tasks[index];
-  const next = mergeLoopTaskRound(existing, round);
-  next.updatedAt = Math.max(next.updatedAt, existing.updatedAt + 1);
-  read.store.tasks[index] = next;
-  return tryWriteLoopTaskStore(storeFile, read.store);
+  for (let attempt = 0; attempt <= LOOP_TASK_IDENTITY_UPDATE_RETRIES; attempt += 1) {
+    const storeFile = resolveLoopTaskStoreFileForTask(taskId);
+    if (!storeFile) return false;
+    const sourceVersion = loopTaskUpdateFileVersion(storeFile);
+    const read = readLoopTaskStoreResult(storeFile, true, true);
+    if (!read.ok) return false;
+    const index = read.store.tasks.findIndex((task) => task.id === taskId);
+    if (index < 0) return false;
+    const existing = read.store.tasks[index];
+    const next = mergeLoopTaskRound(existing, round);
+    next.updatedAt = Math.max(next.updatedAt, existing.updatedAt + 1);
+    read.store.tasks[index] = next;
+    try {
+      commitLoopTaskStore(storeFile, read.store, undefined, {
+        taskId, file: storeFile, assertUnchanged: () => assertLoopTaskUpdateFileVersion(storeFile, sourceVersion),
+      });
+      return true;
+    } catch (error) {
+      if (!(error instanceof OrdinaryUpdateVersionChanged) || attempt === LOOP_TASK_IDENTITY_UPDATE_RETRIES) return false;
+    }
+  }
+  return false;
 }
 
 /** Strict commit entry point; only a genuinely missing task is a no-op. */
 export function appendLoopRound(taskId: string, round: LoopRoundRecord, options: { throwOnIdentityLock?: boolean } = {}): void {
-  const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true }, reason => {
-    if (options.throwOnIdentityLock && reason === "identity-lock-present") {
-      throw new OrdinaryUpdateIdentityLockBusy("round-store-resolution");
-    }
-  });
-  if (!storeFile) return;
-  const sourceVersion = options.throwOnIdentityLock ? loopTaskUpdateFileVersion(storeFile) : undefined;
-  const read = readLoopTaskStoreResult(storeFile, true, true, false, true);
-  if (!read.ok) return;
-  const index = read.store.tasks.findIndex((task) => task.id === taskId);
-  if (index < 0) return;
-  const existing = read.store.tasks[index];
-  const next = mergeLoopTaskRound(existing, round);
-  next.updatedAt = Math.max(next.updatedAt, existing.updatedAt + 1);
-  read.store.tasks[index] = next;
-  if (sourceVersion !== undefined) {
-    commitLoopTaskStore(storeFile, read.store, undefined, {
-      taskId, file: storeFile, assertUnchanged: () => assertLoopTaskUpdateFileVersion(storeFile, sourceVersion),
+  for (let attempt = 0; ; attempt += 1) {
+    const storeFile = resolveLoopTaskStoreFileForTask(taskId, { throwOnError: true }, reason => {
+      if (options.throwOnIdentityLock && reason === "identity-lock-present") {
+        throw new OrdinaryUpdateIdentityLockBusy("round-store-resolution");
+      }
     });
-  } else {
-    writeLoopTaskStore(storeFile, read.store);
+    if (!storeFile) return;
+    const sourceVersion = loopTaskUpdateFileVersion(storeFile);
+    const read = readLoopTaskStoreResult(storeFile, true, true, false, true);
+    if (!read.ok) return;
+    const index = read.store.tasks.findIndex((task) => task.id === taskId);
+    if (index < 0) return;
+    const existing = read.store.tasks[index];
+    const next = mergeLoopTaskRound(existing, round);
+    next.updatedAt = Math.max(next.updatedAt, existing.updatedAt + 1);
+    read.store.tasks[index] = next;
+    try {
+      commitLoopTaskStore(storeFile, read.store, undefined, {
+        taskId, file: storeFile, assertUnchanged: () => assertLoopTaskUpdateFileVersion(storeFile, sourceVersion),
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof OrdinaryUpdateVersionChanged) || attempt >= LOOP_TASK_IDENTITY_UPDATE_RETRIES) throw error;
+    }
   }
 }
 
@@ -1531,7 +1680,7 @@ function commitLoopTaskStore(filePath: string, store: LoopTaskStore,
     for (const task of store.tasks) {
       const ownership = inspectLoopTaskIdentityOwnership(task.id);
       if (ownership === "ordinary") continue;
-      if (updateSource && ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy(stage);
+      if (ownership === "identity-lock-present") throw new OrdinaryUpdateIdentityLockBusy(stage);
       reason = ownership;
       throw new OrdinaryIdentityNotWritable("Controlled task identities require owner transactions");
     }

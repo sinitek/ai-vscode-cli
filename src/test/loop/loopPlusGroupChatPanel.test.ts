@@ -1520,7 +1520,7 @@ test("shows each subtask's own last execution start instead of a shared update t
   assert.match(page, /子任务 3：Charlie[\s\S]*最后启动：未启动/u);
 });
 
-test("recovers distinct historical start times from subtask join events", () => {
+test("only Loop+ recovers historical start times from subtask join events", () => {
   const sharedUpdatedAt = Date.UTC(2026, 8, 29, 10, 58, 54);
   const alphaStartedAt = Date.parse("2026-09-29T05:59:34.578Z");
   const bravoRestartedAt = Date.parse("2026-09-29T07:27:25.803Z");
@@ -1569,8 +1569,8 @@ test("recovers distinct historical start times from subtask join events", () => 
     const execution = state.rounds.find((round) => round.kind === "execution");
     assert.ok(execution);
     const startedAtById = new Map(execution.participants.map((item) => [item.id, item.lastStartedAt]));
-    assert.equal(startedAtById.get("A"), alphaStartedAt);
-    assert.equal(startedAtById.get("B"), bravoRestartedAt);
+    assert.equal(startedAtById.get("A"), loopPlus ? alphaStartedAt : null);
+    assert.equal(startedAtById.get("B"), loopPlus ? bravoRestartedAt : null);
     assert.equal(startedAtById.get("C"), null);
     assert.equal(startedAtById.get("D"), deltaRecordedAt);
     assert.equal(startedAtById.get("E"), echoRoundStartedAt);

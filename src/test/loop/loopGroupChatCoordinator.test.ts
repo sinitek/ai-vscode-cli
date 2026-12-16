@@ -1682,16 +1682,23 @@ test("rejects an unavailable question with the original request ID", async () =>
 for (const failureStage of ["restore", "run"] as const) {
   test(`unexpected ${failureStage} errors settle continuation and remain retryable`, async () => {
     const harness = createContinuationRecoveryHarness();
-    const failure = async (): Promise<never> => { throw new Error("续跑启动异常"); };
+    const { restoreOriginalLoopRuntime, runLoopPrompt } = harness.deps;
+    const error = "续跑启动异常";
+    const settlement = { type: "loopGroupChatChat:continueTaskSettled", canContinue: true };
+    const failure = async (): Promise<never> => { throw new Error(error); };
     if (failureStage === "restore") harness.deps.restoreOriginalLoopRuntime = failure;
     else harness.deps.runLoopPrompt = failure;
     await harness.coordinator.continueTask(harness.task.id, "继续执行", "original");
-    assert.deepEqual(harness.warnings, ["续跑启动异常"]);
-    assert.deepEqual(harness.messages, [{ type: "loopGroupChatChat:continueTaskSettled", canContinue: true }]);
-    harness.deps.restoreOriginalLoopRuntime = async () => ({ ok: true, target: { tabId: "main-tab", cli: "codex" } });
-    harness.deps.runLoopPrompt = async () => undefined;
+    assert.deepEqual(harness.warnings, [error]);
+    assert.deepEqual(harness.messages, [settlement]);
+    assert.equal(harness.runs, 0);
+    assert.equal(harness.refreshes, 1);
+
+    harness.deps.restoreOriginalLoopRuntime = restoreOriginalLoopRuntime;
+    harness.deps.runLoopPrompt = runLoopPrompt;
     await harness.coordinator.continueTask(harness.task.id, "再次继续", "original");
-    assert.equal(harness.messages.length, 2);
+    assert.equal(harness.runs, 1);
+    assert.deepEqual(harness.messages.slice(1), [settlement]);
   });
 }
 
@@ -1742,6 +1749,65 @@ test("duplicate continuation requests cannot start a task twice while original r
   await first;
   assert.equal(harness.runs, 1);
   assert.equal(harness.messages.length, 1);
+test("经典 Loop 群聊用当前执行身份投影同 ID 重派与父任务停止", () => {
+  const { task, deps } = createContinuationRecoveryHarness();
+  task.schedulingMode = "classic";
+  task.status = "running";
+  const child: LoopTaskRecord["subTasks"][number] = { id: "child", title: "重派成员", status: "pending" };
+  task.subTasks = [child];
+  deps.getActiveSubtaskIds = () => task.activeSubtaskIds ?? [];
+  deps.isTabRunActive = tabId => tabId === "presented"; // 建 Tab 时也可能显示启动中。
+  deps.fileExists = () => true;
+  deps.readTextFileIfNonEmpty = () => "## 子任务加入：重派成员（child）\n- 时间：2026-12-15T00:00:00Z\n- 状态：running";
+  const live = { taskRole: "subtask" as const, loopTaskId: task.id, loopSubtaskId: child.id, loopRound: task.currentRound, startedAt: 50 };
+  const oldRun = { ...live, loopAttemptId: "old" };
+  deps.getLiveSubtaskRuns = () => [oldRun, live];
+  const oldTab = { tabId: "old-tab", subtaskId: child.id, attemptId: "old" };
+  deps.getRunningSubtaskTabs = () => [oldTab, { tabId: "legacy-tab", subtaskId: child.id }];
+  const render = () => {
+    const original = structuredClone(task);
+    const state = buildLoopGroupChatPanelState(task, deps);
+    assert.deepEqual(task, original);
+    return state.rounds[0];
+  };
+  const check = (status: string, lastStartedAt: number | null, activeSpeaker?: string) => {
+    const round = render();
+    assert.deepEqual(round.participants.slice(1).map(row => [row.title, row.status, row.lastStartedAt]),
+      [["子任务 1：重派成员", status, lastStartedAt]]);
+    assert.equal(round.activeSpeaker?.id, activeSpeaker);
+  };
+
+  task.activeSubtaskIds = [child.id];
+  check("pending", null);
+  child.status = "running";
+  check("running", 50, child.id);
+  deps.getLiveSubtaskRuns = () => [oldRun, { ...live, loopRound: task.currentRound - 1 }];
+  check("pending", null);
+  child.status = "pending";
+  Object.assign(child, { classicAttemptId: "new", classicAttemptPhase: "launching" });
+  check("pending", null);
+  child.classicAttemptPhase = "finishing";
+  check("pending", null);
+  Object.assign(child, { status: "running", classicAttemptPhase: "running", lastStartedAt: 51 });
+  check("awaiting_patrol", 51);
+
+  deps.getRunningSubtaskTabs = () => [oldTab, { tabId: "current-tab", subtaskId: child.id, attemptId: "new" }];
+  check("running", 51, child.id);
+  task.activeSubtaskIds = [];
+  check("awaiting_patrol", 51);
+  task.activeSubtaskIds = [child.id];
+  child.classicAttemptPhase = "finishing";
+  check("reporting", 51);
+  task.activeSubtaskIds = [];
+  check("pending", 51);
+  task.activeSubtaskIds = [child.id];
+  task.status = "needs-review";
+  check("stopped", 51);
+  task.status = "stopped";
+  task.userStopSource = "group-chat";
+  check("stopped", 51);
+});
+
 });
 
 test("continuation stages identify an open loop wait and a rejected restore", async () => {
@@ -1900,6 +1966,7 @@ for (const originalMode of ["split", "fullstack"] as const) {
       subtaskFullstack: { cli: "grok", model: "original-fullstack" },
     };
     const currentMode = originalMode === "split" ? "fullstack" : "split";
+
     const state = buildLoopGroupChatPanelState(task, {
       getExtensionUri: () => ({ fsPath: "/extension" } as any),
       panelsByTaskId: new Map(),

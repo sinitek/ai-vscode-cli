@@ -13,6 +13,7 @@ import {
 } from "../loopMainFailure";
 import { ORCHESTRATOR_CLARIFICATION_LIMIT } from "../orchestratorClarification";
 import { buildLoopBatchProgressPatch, countLoopProgressRequirements } from "../loopProgressEstimate";
+import { getUnresolvedLoopUnstartedNotices } from "../loopOrphanNotice";
 import type {
   LoopMainDecision,
   LoopSchedulingMode,
@@ -121,6 +122,41 @@ export function getActiveLoopSubtaskIds(task: Pick<LoopTaskRecord, "activeSubtas
   return Array.from(new Set(normalized));
 }
 
+export type LoopSubtaskTerminalUpdate = {
+  status: "committed" | "stale";
+  subTasks: LoopSubtaskRecord[];
+  activeSubtaskIds: string[];
+  activeSubtaskId: string | null;
+  alreadyCommitted: boolean;
+};
+
+/** Settles one classic attempt against the latest parent snapshot without reviving or overwriting a reused ID. */
+export function buildLoopSubtaskTerminalUpdate(
+  task: LoopTaskRecord,
+  subtaskId: string,
+  attemptId: string | undefined,
+  status: LoopSubtaskRecord["status"],
+  update: Partial<Pick<LoopSubtaskRecord, "summary" | "executionFailure" | "progressCredited" | "progressReportedAt" | "updatedAt">>,
+): LoopSubtaskTerminalUpdate {
+  const member = task.subTasks.find((item) => item.id === subtaskId);
+  const isCurrentAttempt = !attemptId || member?.classicAttemptId === attemptId;
+  if (!member || !isCurrentAttempt) {
+    const activeSubtaskIds = getActiveLoopSubtaskIds(task);
+    return { status: "stale", subTasks: task.subTasks, activeSubtaskIds,
+      activeSubtaskId: activeSubtaskIds[0] ?? null, alreadyCommitted: false };
+  }
+
+  const alreadyCommitted = member.status === status && status === "completed";
+  const subTasks = alreadyCommitted ? task.subTasks : task.subTasks.map((item) => item.id === subtaskId
+    ? { ...item, ...update, status }
+    : item);
+  const activeSubtaskIds = status === "completed"
+    ? getActiveLoopSubtaskIds(task).filter((id) => id !== subtaskId)
+    : getActiveLoopSubtaskIds(task);
+  return { status: "committed", subTasks, activeSubtaskIds,
+    activeSubtaskId: activeSubtaskIds[0] ?? null, alreadyCommitted };
+}
+
 export function upsertLoopTransitionSubtask(
   task: LoopTaskRecord,
   subtask: LoopSubtaskDecision,
@@ -197,13 +233,22 @@ function clearedActiveSubtasks(): Pick<LoopTaskRecord, "activeSubtaskId" | "acti
 }
 
 function applyCompletedLoopMainDecision(context: LoopMainDecisionContext): LoopMainDecisionTransition {
-  if (context.task.schedulingMode !== "event_driven" && context.task.subTasks.some(item => item.status === "blocked")) {
+  const unresolvedNotices = getUnresolvedLoopUnstartedNotices(context.task);
+  const hasBlockedMembers = context.task.schedulingMode !== "event_driven"
+    && context.task.subTasks.some(item => item.status === "blocked");
+  if (hasBlockedMembers || unresolvedNotices.length > 0) {
+    const reasons = [
+      ...(hasBlockedMembers ? ["经典 Loop 尚有未处置的 blocked 子任务，不能完成。"] : []),
+      ...(unresolvedNotices.length
+        ? [`未启动子任务 ${unresolvedNotices.map(notice => notice.subtaskId).join("、")} 尚未重新派发或处置，通知仍保留为待办。`]
+        : []),
+    ];
     return {
       status: "blocked",
       appendDecisionMessages: true,
       patch: {
         status: "needs-review",
-        finalSummary: "经典 Loop 尚有未处置的 blocked 子任务，不能完成。",
+        finalSummary: reasons.join(" "),
         updatedAt: context.now,
       },
     };
@@ -256,13 +301,17 @@ function applyClarifyLoopMainDecision(context: LoopMainDecisionContext): LoopMai
 }
 
 function applyBlockedLoopMainDecision(context: LoopMainDecisionContext): LoopMainDecisionTransition {
+  const unresolvedNotices = getUnresolvedLoopUnstartedNotices(context.task);
+  const summary = normalizeLoopBlockedSummary(context.decision.finalSummary);
   return {
     status: "blocked",
     appendDecisionMessages: true,
     patch: {
       status: "needs-review",
       ...clearedActiveSubtasks(),
-      finalSummary: normalizeLoopBlockedSummary(context.decision.finalSummary),
+      finalSummary: unresolvedNotices.length
+        ? `${summary}\n未启动子任务 ${unresolvedNotices.map(notice => notice.subtaskId).join("、")} 仍保留为待办，等待明确依赖或按原 ID 重新派发。`
+        : summary,
       ...(typeof context.decision.estimatedRemainingRounds === "number"
         ? { estimatedRemainingRounds: context.decision.estimatedRemainingRounds }
         : {}),
@@ -294,6 +343,15 @@ function applyContinueLoopMainDecision(context: LoopMainDecisionContext): LoopMa
   const persistedActive = getActiveLoopSubtaskIds(context.task).filter((id) => context.task.subTasks.some((item) =>
     item.id === id && (item.status === "running" || item.status === "pending" || item.status === "blocked")));
   const activeSubtaskIds = [...new Set([...persistedActive, ...batch.records.map((item) => item.id)])];
+  const selectedIds = new Set(batch.records.map(item => item.id));
+  const resolvedNoticeKeys = new Set(getUnresolvedLoopUnstartedNotices(context.task)
+    .filter(notice => selectedIds.has(notice.subtaskId))
+    .map(notice => notice.key));
+  const loopOrphanNotices = resolvedNoticeKeys.size
+    ? context.task.loopOrphanNotices?.map(notice => resolvedNoticeKeys.has(notice.key)
+      ? { ...notice, disposition: "redispatched" as const }
+      : notice)
+    : undefined;
   return {
     status: "continue",
     appendDecisionMessages: true,
@@ -303,6 +361,7 @@ function applyContinueLoopMainDecision(context: LoopMainDecisionContext): LoopMa
       activeSubtaskId: activeSubtaskIds[0] ?? null,
       activeSubtaskIds,
       subTasks: batch.nextSubtasks,
+      ...(loopOrphanNotices ? { loopOrphanNotices } : {}),
       ...(typeof context.decision.estimatedRemainingRounds === "number"
         ? { estimatedRemainingRounds: context.decision.estimatedRemainingRounds }
         : {}),

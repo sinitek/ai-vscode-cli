@@ -9,7 +9,31 @@ export type LoopOrphanNotice = {
   text: string;
   state?: "not-started";
   delivered?: true;
+  disposition?: "redispatched";
 };
+
+export function getUnresolvedLoopUnstartedNotices(task: Pick<LoopTaskRecord,
+  "schedulingMode" | "activeSubtaskId" | "activeSubtaskIds" | "subTasks" | "loopOrphanNotices">): LoopOrphanNotice[] {
+  if (task.schedulingMode === "event_driven") return [];
+
+  const latestBySubtask = new Map<string, LoopOrphanNotice>();
+  for (const notice of task.loopOrphanNotices ?? []) {
+    if (notice.state === "not-started") latestBySubtask.set(notice.subtaskId, notice);
+  }
+
+  const activeIds = new Set(task.activeSubtaskIds ?? []);
+  if (task.activeSubtaskId) activeIds.add(task.activeSubtaskId);
+  const members = new Map(task.subTasks.map(member => [member.id, member]));
+  return [...latestBySubtask.values()].filter(notice => {
+    const member = members.get(notice.subtaskId);
+    return notice.disposition !== "redispatched"
+      && member?.status === "pending"
+      && !activeIds.has(notice.subtaskId)
+      && member.classicAttemptId === undefined
+      && member.classicAttemptPhase === undefined
+      && member.lastStartedAt === undefined;
+  });
+}
 
 export function loopOrphanNotice(task: LoopTaskRecord, subtaskId: string, attemptId: string): LoopOrphanNotice {
   const key = `loop-orphan:${JSON.stringify([task.id, subtaskId, attemptId])}`;
@@ -43,7 +67,8 @@ export function normalizeLoopOrphanNotices(value: unknown): LoopOrphanNotice[] |
       || (raw.state !== undefined && raw.state !== "not-started")) continue;
     result.set(raw.key, { key: raw.key, subtaskId: raw.subtaskId, attemptId: raw.attemptId,
       text: raw.text, sessionId: raw.sessionId, ...(raw.state === "not-started" ? { state: "not-started" } : {}),
-      ...(raw.delivered === true ? { delivered: true } : {}) });
+      ...(raw.delivered === true ? { delivered: true } : {}),
+      ...(raw.disposition === "redispatched" ? { disposition: "redispatched" } : {}) });
   }
   return [...result.values()];
 }

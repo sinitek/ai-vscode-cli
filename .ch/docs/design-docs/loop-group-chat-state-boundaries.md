@@ -2,7 +2,9 @@
 
 ## 职责
 
-经典 Loop 的侧栏任务状态由 `loopGroupChatPanel.ts` 根据 `task.status`、成员列表和本宿主实际执行 Tab 的同一份去重投影渲染。存在 Tab 数据时，`running` 仅表示 taskId、subtaskId 与当前 attemptId 匹配的执行 Tab；新派发及冲突队列成员保持 `pending`，待登记 runner 后转为 `running`。无匹配 Tab 的已启动 attempt 显示“等待中”，正在收尾的 attempt 显示“汇报中”。成员跨轮重复时按 `updatedAt` 取最新项，主任务与子任务各计一次；额外的中断、复核、失败、停止标签只在有对应成员时出现。无成员时显示零计数，不推断执行完成。初始 HTML 和 `taskPanelHtml` 增量补丁共用此路径，复用现有主题标签及响应式侧栏，不引入 Loop+ 的验收或并行验收依赖。
+经典 Loop 的侧栏任务状态由 `loopGroupChatPanel.ts` 根据 `task.status` 和同一份去重成员投影渲染。活动成员显示“运行中”要求本宿主执行 Tab 匹配当前 attempt。旧版无 attempt 的在途成员需核实同任务、同成员、同轮次的无 attempt 执行器。新派发及冲突队列成员保持“待启动”，无匹配执行 Tab 且仍记录为已启动的 attempt 显示“等待中”，已进入执行且正在收尾时显示“汇报中”。父任务退出运行或被中止后，残留的待启动、运行记录显示“已停止”，原有阻塞、终态及经核实的中断后单成员续跑仍按自身状态显示。成员跨轮重复时按 `updatedAt` 取最新项，主任务与子任务各计一次。初始 HTML 和 `taskPanelHtml` 增量补丁共用此路径。
+
+经典 Loop 的“最后启动”采用匹配的实时执行、成员记录的启动时间或成功轮次的历史时间。旧版“子任务加入”气泡继续显示，加入时间不再参与经典成员的启动时间投影。失败或停止轮次可能止于启动准备，单凭其轮次时间无法确认开始执行。
 
 `loopPlusPanelProjection.ts` 把任务记录中的 Loop+ snapshot 变成只读 UI 投影。它仅通过 `createLoopPlusScheduler({ snapshot })` 建立读取副本，再从副本的 `snapshot()` 与 `wait().view` 生成展示状态；活动验收 eventId 由宿主只读查询传入，必须唯一且属于当前 FIFO 验收队列。宿主只报告已启动 reviewer 实际负责的事件，或已启动的主任务验收请求所覆盖的冻结事件。旧版回执交回主任务后，活动项只取当前主审请求。准备、尚未启动和回退等待主任务启动的事件不算活动项。无有效宿主元数据时不把整队列标成验收中；classic 模式返回 `null`，缺失或非法 snapshot 返回 invalid 投影。
 

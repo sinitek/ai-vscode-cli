@@ -2254,6 +2254,74 @@ rm -r "$result_directory"
 - `src/test/session/conversationTabLock.test.ts`
 - `src/test/loop/loopGroupChat.test.ts`
 
+## 经典 Loop 子任务身份锁争用与等待巡检排障
+
+- 状态：身份锁、待启动、attempt 回执、finishing 成功结算恢复及并发补位夹具修正已有构建和定向回归证据；真实宿主联调仍待验证。历史卡滞任务的具体因果仍待现场对时。
+- 适用范围：经典 Loop 普通子任务身份目录持久写、待启动成员巡检及 attempt 结束回执识别。
+
+### 排查判据
+
+- 单独出现 `identity-lock-present` 不能证明该任务受控或必须使用 owner 事务。先核对身份类别与写入阶段。普通身份锁争用应归类为 `OrdinaryUpdateIdentityLockBusy` 并进行有界持久写重试；受控身份仍拒绝普通写入。不要手工删锁或改任务文件。
+- 对长期“待启动”成员，分别确认派发/排队占位与真实 runner、执行批次。内存中的启动依赖或队列占位不能单独作为 runner 正在执行的证据。
+- 对长期“等待中”成员，按任务 ID 和 `attemptId` 对齐最新执行记录。有效的同 attempt `end` 回执可能早于成员更新时间启动；核对回执结束时间不早于成员时间戳且不早于该回执的开始时间，不能只用开始时间与成员更新时间比较来拒绝回执。
+- 历史失败复现是 CLI 已为精确 task/subtask/round/attempt 写入成功 `TaskRunRecord`，随后 `finalizeLoopSubtaskRun` 抛错，成员进入 `finishing` 而巡检未结算。当前修复已让巡检对 `running/finishing` 成员按成功回执对账，仅匹配 attempt 的回执进入带 attempt 校验的终态写回。
+- 匹配成功结算会清理活动成员 ID、推进持久版本且不重复运行 CLI；缺失或不匹配回执继续保留 `finishing`，用户停止优先。仍需区分该项结算恢复与中止后新会话的执行权、外部 claim 及真实宿主交接门禁。
+- 并发补位若只在内存测试中偶发 `pending`，先核对 `onStarted` 是否已为该 attempt 提交 `running`，再检查夹具 `updateTask` 是否把不含持久化来源标记的成员快照重复传入 `mergeLoopTaskRecordPatch`。若 runner 已启动且生产 `onStarted` 已提交 `running`，但夹具二次合并又保留旧 `pending`，应归类为夹具与来源标记契约不匹配；按真实存储路径保留任务级合并，并让该内存夹具使用传入的完整成员快照。不要因此放宽生产存储保护。只有真实存储读写或宿主运行也观察到状态未推进，才按调度失败继续追踪，并按 task ID、成员及 attempt 对齐派发、runner、持久写入和通知时间线。
+- 新会话的外部 claim 释放后仅派发一次、持续占用超时不创建，以及配置恢复期间目标 Tab 转忙不派发，已有隔离协调器回归 8/8 和隔离构建证据。该测试证明受控夹具覆盖的入口分支，不能代替 Extension Development Host、真实 CLI 或跨进程 claim 联调；真实宿主验证仍是开放项。
+- 把实际任务因果建立在同任务 ID、attempt、任务记录迁移与 runner/回执时间线上。当前这些回归发现不能反推某个未提供记录的历史任务由其中任一原因导致。
+
+### 验证与关联资料
+
+- `src/test/loop/loopTaskStoreIdentityTransactionSafety.test.ts`：身份事务安全新增回归 2 项通过。
+- `src/test/loop/loopTaskSubtaskArrayMerge.test.ts`：旧成员数组合并及 attempt 保护回归 7/7 通过。
+- `src/test/extensionHost/loopOrchestrationClassicRecovery.test.ts`：经典恢复定向回归 6/6 通过，包含成功回执、无 runner 待启动和结算异常隔离。
+- `src/test/loop/classicSubtaskStuckRecoveryRegression.test.ts`、`src/test/extensionHost/loopOrchestrationClassicRecovery.test.ts`、`src/test/extensionHost/loopWaitWatchdog.test.ts`：修复报告执行 `node --test dist/test/loop/classicSubtaskStuckRecoveryRegression.test.js dist/test/extensionHost/loopOrchestrationClassicRecovery.test.js dist/test/extensionHost/loopWaitWatchdog.test.js`，53/53 通过。
+- `src/test/loop/loopSubtaskTerminalWritebackRecovery.test.ts`：修复报告执行 `node --test dist/test/loop/loopSubtaskTerminalWritebackRecovery.test.js`，9/9 通过。
+- 相关实现：`src/loopTaskStore.ts`、`src/extensionHost/loopOrchestration.ts`。
+- 修复报告中的 `npm run build` 通过，且 `staleSource` 类型错误未再出现；完整 `npm run test:unit` 和真实 CLI/扩展宿主集成尚未执行。并发补位失败仍单独调查，真实宿主联调及新会话交接边界也未被本项合成回归覆盖。
+- 并发补位夹具问题由第 23 轮定位并仅修正 `subtaskCliExecution.test.ts` 内存 `updateTask` mock。目标用例连续 10 次通过，文件回归 147/147，通知处置回归 7/7，`npm run build` 通过。夹具保留任务级合并并使用完整成员快照，生产来源标记及存储保护未改动。
+- 第 25 轮新会话隔离入口测试 8/8、隔离构建通过，覆盖 Loop+ 外部占用释放后只派发一次、持续占用超时不创建，以及恢复配置期间目标 Tab 转忙不派发，且旧任务保持停止、没有写入。真实 Extension Development Host/CLI 联调与跨进程 claim 仍待完成。上述第 23、25 轮结果来自各自沟通报告，本轮文档同步没有重复运行测试。
+
+## 经典 Loop 巡检通知已送达却没有后续主调用
+
+- 状态：已交付，真实宿主联调待完成。
+
+- 旧版 `delivered` 表示通知已写入原会话且宿主接受唤醒。诊断时按任务、会话和通知键对齐上一次主调用结束、控制器释放与下一次实际运行回执。仅看到监听器已接收或控制器启动，无法确认通知进入了主模型提示词。
+- 以可控收尾夹具核对两条路径。旧监听器应能在退出前处理通知，或在释放执行权后把待处理通知交给唯一恢复入口。无监听器时只走同一入口。消息已存且缺少新回执时保留原通知键，在途 runner 再次写盘也应保留该消息。
+- 回归入口为 `src/test/extensionHost/classicLoopOrphanWakeHandoff.test.ts`。流程见[宿主等待巡检](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
+
+## 经典 Loop 中止后新会话执行过早命中收尾门禁
+
+- 状态：已规避，需宿主联调和历史现场对时复核。
+- 适用范围：经典 Loop 群聊停止、“新任务继续”入口、`runLoopPrompt` 编排所有权及 Loop+ 外部 claim 检查。
+
+### 现象与根因
+
+- 用户停止后任务记录立即显示 `stopped`，Webview 也立即显示“新任务继续”。旧编排 Promise 仍可能在等待 CLI 中止、子任务回报或其它收尾，`runLoopPrompt` 的 `finally` 尚未释放 `loopOrchestrationOwnership`。入口随后调用 `collectRunningTaskIds()` 仍能看到原任务，于是提示“当前任务状态已变化或仍在收尾”。
+- 这是防止旧调用与新任务重叠的并发门禁。`userStopSource` 只说明停止来源，不能证明旧执行权已经释放，也不能作为绕过条件。现场记录没有把 UI 点击、拒绝事件和执行权快照绑定起来时，不得把该提示归因到某个历史任务或认定 runner 长期卡住。
+
+### 现场证据边界
+
+- 第一例历史任务的定向快照显示父任务 `stopped`、`userStopSource=group-chat`、`activeSubtaskIds=[]`，但没有新会话点击/拒绝事件或对应时刻的执行权记录。已有成员完成与关 Tab 记录不足以证明中止时仍有执行器收尾。
+- 第二例历史任务的最新快照仍为 `running`，活动成员仍在，定向日志和消息中没有停止或拒绝事件。因此两例都不能单独证明用户报告的提示来自该任务。
+
+### 长期规避与安全验收
+
+- 新会话入口在确认后最多等待 5 秒，每 50ms 重新读取并核验原任务身份仍相同、状态仍为用户 `stopped`、当前面板仍有效、本地没有活动执行、目标 Tab 属于原 CLI 且空闲，并在 Loop+ 任务上检查适用的外部 claim，再创建独立新任务。5 秒是实现选取的上限，不是历史现场测量值。
+- 回归覆盖 stopped 但旧执行权尚未释放时不抢跑、释放后同一请求只启动一次、等待期间状态或 session 身份变化仍拒绝，以及 Loop+ 外部 claim 保持拒绝。持久旧成员残留不能替代真实执行权，真实执行权持续占用才会超时并允许用户重试。首次身份读取必须深拷贝，避免共享对象变更绕过复核。现场核对还需按 task ID 对齐停止事件、按钮点击、拒绝处理和执行权释放时间。
+- `npm run build` 及入口/协调器定向回归 123/123 通过。真实 Extension Development Host、CLI 联调和两例历史现场的点击/拒绝对时仍待完成。
+- 本次真实宿主观察范围为 macOS arm64、VS Code 1.149.0。隔离 user-data 路径过长时出现 `listen EINVAL`，主进程 socket 创建失败；缩短路径后宿主可启动。此观察只记录该环境中的启动条件，不据此推断其它系统或版本的路径限制。
+- 使用 `--extensionTestsPath` 启动时观察到 `DialogService: refused to show dialog in tests`。去掉该参数的启动驱动可显示原生确认框，但工作台与 Webview DOM 均未包含该弹窗。因此测试模式拒绝显示、原生对话框出现、DOM 未发现弹窗分别是不同观测，不能单独证明用户已经确认或新会话已派发。
+- 验证新会话流程时应分别取证扩展已激活、确认界面确实显示、确认已被接受、独立新会话实际创建并派发这四个阶段。实际派发需由新的会话/Tab 身份及启动或 runner 证据确认。进程退出码、替身控制的占用释放时间、确认尚未完成时观察到零次启动，都不能单独作为产品通过或失败的结论。尚未有证据验证的弹窗恢复方式或测试替代路径不要写成已确认的修复方案。
+- 关联入口：`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/extensionHost/loopTaskStateMachine.ts`、`src/extension.ts`；计划见[已归档执行计划](../exec-plans/completed/2026-12/2026-12-15-bugfix-classic-loop-stuck-subtask-recovery.md)。
+
+## 经典 Loop 成员成功后回到待启动或运行中
+
+- 状态：已交付，历史写入因果仍待日志对时。若同一 attempt 已成功汇报、自动关 Tab，持久成员却显示 `pending` 或 `running`，并且已脱离 `activeSubtaskIds`，检查之后同一父任务是否有兄弟成员绑定会话或提交成员状态。
+- 当兄弟成员绑定会话时暂时读不到父记录，调用方可从旧批次记录构造整份 `subTasks`。存储即使随后重读了最新父记录，也可能用旧数组替换成员，同时保留最新活动名单，使已完成成员回退并丢失汇报字段。身份目录锁争用是可能的读空条件。写端重试如果继续使用原数组，仍可能把旧成员写回。
+- 按父任务、成员和 attempt 对齐成功报告、关 Tab、兄弟会话绑定和状态写入。对照前后快照中的状态、`updatedAt`、汇报字段、attempt 身份和活动名单。单条 `identity-lock-present` 无法定位覆盖写入，合法同 ID 重派应有新 attempt 并重新进入活动名单。
+- 修复已在存储事务内基于最新父记录应用目标成员变更及 attempt 校验。`loopTaskSubtaskArrayMerge.test.ts` 定向回归 7/7 通过，覆盖两种旧状态、合法绑定、同 ID 重派及旧 attempt 拒绝。两个历史任务的具体写入因果仍待日志对时。调用链、复现边界及交付记录见[已归档执行计划](../exec-plans/completed/2026-12/2026-12-15-bugfix-classic-loop-stuck-subtask-recovery.md#旧成员数组覆盖证据第-8-轮纳入)。
+
 ## 经典 Loop 主任务等待状态按真实主模型调用投影
 
 若主任务等待且成员全部显示完成，按成员 ID 对照最近启动、各轮结束及当前 CLI 消息。旧版复用成员时继承过上次的完成状态，后续补派还可能遗漏仍在执行的同级成员。该成员在新会话轮次产生消息时，十分钟巡检应保留其执行。

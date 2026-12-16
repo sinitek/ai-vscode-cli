@@ -265,21 +265,24 @@ export function buildLoopGroupChatPanelState(
 ): LoopGroupChatPanelState {
   const runningTaskIds = deps.collectRunningTaskIds();
   const observedTask = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
-  const displayTask = projectLiveLoopSubtasks(observedTask, deps.getLiveSubtaskRuns?.(task.id));
+  const liveSubtaskRuns = deps.getLiveSubtaskRuns?.(task.id);
+  const displayTask = projectLiveLoopSubtasks(observedTask, liveSubtaskRuns);
+  const isLoopPlus = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven";
   const target = deps.resolveMainPromptTarget(task, { createIfMissing: false });
   const mainModelBusy = Boolean(target && deps.isTabRunActive(target.tabId));
   const mainCli = target?.cli ?? task.modelRouting?.main.cli ?? task.cli;
   const retiredIdentity = hasRetiredDepartmentIdentity(task);
   const supportsParallelReview = !retiredIdentity && deps.supportsParallelReview?.(mainCli);
   const parallelReviewEnabled = deps.parallelReviewEnabled?.() !== false;
-  const state = buildLoopGroupChatPanelStateWithDeps(displayTask, {
+  const state = buildLoopGroupChatPanelStateWithDeps(isLoopPlus ? displayTask : observedTask, {
     collectRunningLoopTaskIds: () => runningTaskIds,
     readTextFileIfNonEmpty: deps.readTextFileIfNonEmpty,
     fileExists: deps.fileExists,
     writeTextFileEnsuringDir: deps.writeTextFileEnsuringDir,
     getActiveLoopSubtaskIds: deps.getActiveSubtaskIds,
-    runningSubtaskTabs: task.status === "running" && !deps.hasForeignLoopPlusClaim?.(task.id)
+    runningSubtaskTabs: task.status === "running" && (!isLoopPlus || !deps.hasForeignLoopPlusClaim?.(task.id))
       ? deps.getRunningSubtaskTabs?.(task.id) : undefined,
+    classicLiveSubtaskRuns: isLoopPlus ? undefined : liveSubtaskRuns,
     classicLaunchDependencies: deps.getClassicLaunchDependencies?.(task.id),
     waitingSplitEventIds: deps.getWaitingSplitEventIds?.(task.id),
     activeSplitEventId: deps.getActiveSplitEventId?.(task.id),
@@ -311,7 +314,7 @@ export function buildLoopGroupChatPanelState(
         : participant;
     }),
   }));
-  const acceptancePlanState = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
+  const acceptancePlanState = isLoopPlus
     ? {
       acceptancePlans: deps.readLoopPlusAcceptancePlans?.() ?? [],
       acceptancePlanSelection: deps.readLoopPlusAcceptancePlanSelection?.() ?? "system_default",
@@ -320,7 +323,7 @@ export function buildLoopGroupChatPanelState(
     : {};
   const canContinue = canContinueLoopTaskWithDeps(displayTask, deps, displayTask !== observedTask, { runningTaskIds, target });
   const canStop = state.task.canStop
-    || (task.status === "running" && resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
+    || (task.status === "running" && isLoopPlus
       && (mainModelBusy || hasLoopPlusRunningSubtasks(displayTask, "active")));
   return {
     ...state,
@@ -1085,10 +1088,12 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (sourcePanel && panel !== sourcePanel) return;
     newTaskContinuationIds.add(normalizedTaskId);
     const binding = panel?.binding;
+    let original: LoopTaskRecord | null = null;
+    let isLoopPlus = false;
+    // Compare stable source identity while allowing finalization to advance updatedAt.
     const taskIdentity = (task: LoopTaskRecord) => ({
       id: task.id,
       createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
       workspaceKey: task.workspaceKey,
       taskStoreFile: task.taskStoreFile,
       cli: task.cli,
@@ -1098,16 +1103,56 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       originProfile: task.originProfile,
       loopSubtaskMode: task.loopSubtaskMode,
     });
-    const original = deps.readTaskRecord(normalizedTaskId, binding);
-    const isLoopPlus = resolveLoopSchedulingMode(original?.schedulingMode) === "event_driven";
+    let originalIdentity: ReturnType<typeof taskIdentity> | null = null;
     const unchangedStoppedTask = (current: LoopTaskRecord | null): current is LoopTaskRecord => Boolean(
-      current && current.status === "stopped" && isDeepStrictEqual(taskIdentity(current), taskIdentity(original!))
-      && !deps.collectRunningTaskIds().has(normalizedTaskId)
-      && (!isLoopPlus || !deps.hasForeignLoopPlusClaim?.(normalizedTaskId)),
+      current && originalIdentity && current.status === "stopped" && isDeepStrictEqual(taskIdentity(current), originalIdentity),
     );
+    const isCurrentRequest = (): boolean => scopeValid()
+      && (!sourcePanel || deps.panelsByTaskId.get(normalizedTaskId) === sourcePanel);
+    const readCurrentTask = (): LoopTaskRecord | null => deps.readTaskRecord(normalizedTaskId, binding);
+    const isLocallyActive = (current: LoopTaskRecord): boolean => {
+      const target = deps.resolveMainPromptTarget(current, { createIfMissing: false });
+      return deps.collectRunningTaskIds().has(normalizedTaskId)
+        || Boolean(target?.tabId && (deps.isTabRunActive(target.tabId) || deps.getActiveMainActivity?.(current, target.tabId)));
+    };
+    const hasForeignClaim = (): boolean => isLoopPlus && deps.hasForeignLoopPlusClaim?.(normalizedTaskId) === true;
+    const waitForIdle = async (): Promise<
+      | { kind: "ready"; task: LoopTaskRecord }
+      | { kind: "busy" | "changed" | "unavailable" | "obsolete" }
+    > => {
+      const timeoutMs = 5000;
+      const pollIntervalMs = 50;
+      const deadline = Date.now() + timeoutMs;
+      while (true) {
+        if (!isCurrentRequest()) return { kind: "obsolete" };
+        let current: LoopTaskRecord | null;
+        try {
+          current = readCurrentTask();
+        } catch {
+          return { kind: "unavailable" };
+        }
+        if (!unchangedStoppedTask(current)) return { kind: "changed" };
+        if (!isLocallyActive(current) && !hasForeignClaim()) return { kind: "ready", task: current };
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) return { kind: "busy" };
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)));
+      }
+    };
+
     try {
-      if (!original || original.status !== "stopped" || deps.collectRunningTaskIds().has(normalizedTaskId)
-        || (isLoopPlus && deps.hasForeignLoopPlusClaim?.(normalizedTaskId))) {
+      try {
+        original = deps.readTaskRecord(normalizedTaskId, binding);
+        originalIdentity = original ? structuredClone(taskIdentity(original)) : null;
+        isLoopPlus = resolveLoopSchedulingMode(original?.schedulingMode) === "event_driven";
+      } catch {
+        deps.showWarningMessage("原任务暂时无法读取或安全核验，请刷新群聊后重试。");
+        return;
+      }
+      if (!original) {
+        deps.showInformationMessage("原任务暂时无法读取或安全核验，请刷新群聊后重试。");
+        return;
+      }
+      if (original.status !== "stopped") {
         deps.showInformationMessage("当前任务状态已变化或仍在收尾，暂时不能新建接续任务。");
         return;
       }
@@ -1123,12 +1168,28 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       const confirmed = await deps.confirmNewTaskContinue(
         `将新建一个 ${modeLabel} 任务，并接续当前任务继续完成。是否继续？`,
       );
-      if (!confirmed || !scopeValid() || (sourcePanel && deps.panelsByTaskId.get(normalizedTaskId) !== sourcePanel)) return;
+      if (!confirmed || !isCurrentRequest()) return;
 
-      let current = deps.readTaskRecord(normalizedTaskId, binding);
+      let current: LoopTaskRecord | null;
+      try {
+        current = readCurrentTask();
+      } catch {
+        deps.showWarningMessage("原任务暂时无法读取或安全核验，请刷新群聊后重试。");
+        return;
+      }
       if (!unchangedStoppedTask(current)) {
         deps.showInformationMessage("当前任务状态已变化，请刷新群聊后重试。");
         return;
+      }
+      if (isLocallyActive(current) || hasForeignClaim()) {
+        const waitResult = await waitForIdle();
+        if (waitResult.kind !== "ready") {
+          if (waitResult.kind === "busy") deps.showInformationMessage("当前任务状态已变化或仍在收尾，暂时不能新建接续任务。");
+          else if (waitResult.kind === "changed") deps.showInformationMessage("当前任务状态已变化，请刷新群聊后重试。");
+          else if (waitResult.kind === "unavailable") deps.showWarningMessage("原任务暂时无法读取或安全核验，请刷新群聊后重试。");
+          return;
+        }
+        current = waitResult.task;
       }
       const newTarget = deps.createNewMainPromptTarget?.(current.cli);
       if (!newTarget?.tabId) {
@@ -1144,9 +1205,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         }
         target = restored.target;
       }
-      current = deps.readTaskRecord(normalizedTaskId, binding);
-      if (!unchangedStoppedTask(current) || !scopeValid()
-        || (sourcePanel && deps.panelsByTaskId.get(normalizedTaskId) !== sourcePanel)) {
+      try {
+        current = readCurrentTask();
+      } catch {
+        deps.showWarningMessage("原任务暂时无法读取或安全核验，请刷新群聊后重试。");
+        return;
+      }
+      if (!unchangedStoppedTask(current) || !isCurrentRequest()) {
         deps.showInformationMessage("当前任务已发生变化，未创建新任务。");
         return;
       }
@@ -1155,6 +1220,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         return;
       }
 
+      if (isLocallyActive(current) || hasForeignClaim()) {
+        deps.showInformationMessage("原任务仍在收尾，请稍后重试。");
+        return;
+      }
       const prompt = `${current.id} 请继续这个任务 (${modeLabel}) 执行，完成任务。`;
       const profile = current.originProfile;
       const input = applyLoopModelRoutingToPrompt({
