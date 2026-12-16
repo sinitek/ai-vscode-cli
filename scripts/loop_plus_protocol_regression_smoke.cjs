@@ -146,6 +146,48 @@ const SCENARIOS = [
     failure: "任务未恢复、续跑次数或原会话不符、重复群聊、页面异常、插件报错或宿主未自然退出。",
   },
   {
+    id: "classic-group-continue-crash-auto-restore",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 主调用期间强制终止隔离 VS Code，重启后只观察 VS Code 对原群聊编辑器的自动恢复，不主动按任务 ID 打开群聊。",
+    expected: "报告恢复路径为 vscode-auto-restore，原任务、主会话与群聊页面保持一致，恢复可继续后只发起一次原会话续跑，进程组排空。",
+    failure: "自动恢复未复用原群聊、退化到要求主任务 Tab 的提示、任务/会话/页面变化、重复续跑或进程未清理。",
+  },
+  {
+    id: "classic-group-continue-crash-task-id",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 主调用期间强制终止隔离 VS Code，重启后由夹具直接按持久任务 ID 打开群聊。",
+    expected: "报告恢复路径为 task-id-direct，原任务、主会话与页面状态一致，点击后只发起一次原会话续跑，进程组排空。",
+    failure: "任务 ID 打开失败或要求先打开主任务 Tab、任务/会话/页面变化、重复续跑或进程未清理。",
+  },
+  {
+    id: "classic-group-continue-host-only-auto-restore",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 主调用期间只终止隔离工作台中的扩展宿主进程，保持 VS Code 工作台存活并等待扩展宿主自动恢复。",
+    expected: "应用 PID 保持不变，扩展宿主 PID 改变，原群聊直接恢复并沿原主会话恰好续跑一次。",
+    failure: "工作台退出、扩展宿主未恢复、原群聊或任务身份变化、要求先打开主任务 Tab、续跑次数或会话不符。",
+  },
+  {
+    id: "classic-group-continue-host-only-explicit-reconnect",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 主调用期间只终止隔离工作台中的扩展宿主进程。保留原 iframe，等待其显示重新连接入口，以可信 Enter 显式重连后继续原任务。",
+    expected: "工作台存活且无关对话保留。旧 iframe 被替换为唯一精确原任务群聊；重连前后 DSH 续跑为零，显式继续后原会话恰好续跑一次。",
+    failure: "工作台/宿主交接不符、重连身份或唯一群聊断言失败、重连前发生续跑、重复操作增调、原任务/会话/账本不符或进程未清理。",
+  },
+  {
+    id: "classic-group-continue-crash-missing-main-auto-restore",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 主调用期间终止隔离 VS Code。进程组排空后移除原主任务标签记录，保留原群聊、原生会话及消息。若启动时提前重建标签，从侧栏关闭该空闲标签。",
+    expected: "点击前原会话确实没有标签。直接从恢复的原群聊继续，为原生会话重建唯一标签并恰好续跑一次。",
+    failure: "主 Tab 未缺失、原生身份证据不完整、产生重复标签或群聊、回退要求打开主 Tab 或续跑账本不符。",
+  },
+  {
+    id: "classic-group-continue-crash-missing-shadowed-main-auto-restore",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "经典 Loop 强崩溃后移除原主标签，在同一原生会话保留原任务精确 main 标记和较新的已停止任务主标记。若启动时提前重建标签，从侧栏关闭该空闲标签。",
+    expected: "点击前只有原群聊，无关对话仍选中，原生会话的标签数为零，原任务主标记早于已停止对照。继续后只重建一个原会话标签，原任务恰好续跑一次，重复操作不增调，对照仍停止。",
+    failure: "主标签缺失或遮蔽证据不符、原运行环境恢复被拒绝、续跑目标或次数不符、对照状态变化、重复群聊或进程未清理。",
+  },
+  {
     id: "group-continue-restart",
     lane: "group-continue-host",
     timeoutMs: 210000,
@@ -444,10 +486,19 @@ async function multiFailureLineCorrelation(session) {
     progressEstimate: { delivered: 1, implementation: 0, verification: 1, rework: 2 },
     reviews: frozen.map(reviewEventId => ({
       reviewEventId, acceptance: "failed", reason: "交付报告缺少复验结果",
-      checks: loadRuntime().loopPlusAcceptanceChecksFixture({ tests: { passed: false, detail: "报告中缺少该交付的复验结果" } }),
+      checks: loadRuntime().loopPlusAcceptanceChecksFixture({
+        "dispatched work": { passed: false, detail: `${reviewEventId} 报告中缺少该交付要求的复验结果` },
+      }),
       acceptancePlanResults: [],
     })),
   };
+  for (const review of failedBatch.reviews) {
+    assert.ok(
+      review.checks.some(check => !check.passed
+        && check.criteria.some(criterion => criterion.priority === "high" && !criterion.passed)),
+      `${review.reviewEventId} must contain failed high-priority evidence`,
+    );
+  }
   // Send the wire JSON directly. The shared fixture fills missing repairGuidance.
   batch.reply(undefined, JSON.stringify(failedBatch));
   const second = await missingBoth();
@@ -756,32 +807,45 @@ function selectedScenarios(options) {
 async function runFixtureScenario(scenario) {
   const started = Date.now();
   console.log(`[loop-plus-protocol-regression] START scenario=${scenario.id} lane=${scenario.lane} timeoutMs=${scenario.timeoutMs}`);
-  const session = createSession();
+  let session;
   let timer;
-  let observation;
+  const result = { id: scenario.id, lane: scenario.lane, result: "pass", elapsedMs: 0 };
   try {
+    session = createSession();
     await Promise.race([
       FIXTURE_RUNNERS[scenario.id](session),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timeout ${scenario.timeoutMs}ms`)), scenario.timeoutMs);
       }),
     ]);
-    const elapsedMs = Date.now() - started;
-    console.log(`[loop-plus-protocol-regression] PASS scenario=${scenario.id} lane=${scenario.lane} elapsedMs=${elapsedMs}`);
-    return { id: scenario.id, lane: scenario.lane, result: "pass", elapsedMs };
   } catch (error) {
     const elapsedMs = Date.now() - started;
     console.error(`[loop-plus-protocol-regression] FAIL scenario=${scenario.id} lane=${scenario.lane} timeoutMs=${scenario.timeoutMs} elapsedMs=${elapsedMs}`);
     console.error(`[loop-plus-protocol-regression] failureCriterion=${scenario.failure}`);
     console.error(error && error.stack ? error.stack : String(error));
+    result.result = "fail";
+    result.error = error && error.stack ? error.stack : String(error);
     try {
-      console.error(`[loop-plus-protocol-regression] scenario=${scenario.id} recentProtocolMisses=${JSON.stringify(protocolMisses(session).slice(-4))}`);
+      result.recentProtocolMisses = session ? protocolMisses(session).slice(-4) : [];
+      console.error(`[loop-plus-protocol-regression] scenario=${scenario.id} recentProtocolMisses=${JSON.stringify(result.recentProtocolMisses)}`);
     } catch { /* 失败输出保持场景 ID，不因诊断读取再次掩盖原始错误。 */ }
-    return { id: scenario.id, lane: scenario.lane, result: "fail", elapsedMs, error: error && error.stack ? error.stack : String(error) };
   } finally {
     clearTimeout(timer);
-    try { observation = await settle(session); } catch (error) { observation = { settleError: String(error) }; }
+    if (session) {
+      try {
+        result.observation = await settle(session);
+      } catch (error) {
+        result.result = "fail";
+        result.settleError = error && error.stack ? error.stack : String(error);
+        console.error(`[loop-plus-protocol-regression] FAIL scenario=${scenario.id} cleanup=${result.settleError}`);
+      }
+    }
+    result.elapsedMs = Date.now() - started;
   }
+  if (result.result === "pass") {
+    console.log(`[loop-plus-protocol-regression] PASS scenario=${scenario.id} lane=${scenario.lane} elapsedMs=${result.elapsedMs}`);
+  }
+  return result;
 }
 
 function vscodeExecutable() {
@@ -990,16 +1054,25 @@ async function launchGroupContinueHost(scenario) {
   const started = Date.now();
   console.log(`[loop-plus-protocol-regression] START scenario=${scenario.id} lane=${scenario.lane} timeoutMs=${scenario.timeoutMs}`);
   const { runGroupContinueHost } = require("./fixtures/loop_plus_group_continue_ui.cjs");
+  const hostOnly = scenario.id === "classic-group-continue-host-only-auto-restore";
+  const explicitReconnectAfterHostCrash = scenario.id === "classic-group-continue-host-only-explicit-reconnect";
+  const shadowMissingMain = scenario.id === "classic-group-continue-crash-missing-shadowed-main-auto-restore";
+  const classicMissingMain = shadowMissingMain || scenario.id === "classic-group-continue-crash-missing-main-auto-restore";
   let report;
   try {
     report = await runGroupContinueHost({
       product,
       reloadWindow: scenario.id === "group-continue-reload",
-      classicLoop: scenario.id === "classic-group-continue-restart",
-      restartApplication: ["classic-group-continue-restart", "group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
-      crashApplication: ["group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      classicLoop: scenario.id.startsWith("classic-group-continue-"),
+      restartApplication: classicMissingMain || ["classic-group-continue-restart", "classic-group-continue-crash-auto-restore", "classic-group-continue-crash-task-id", "group-continue-restart", "group-continue-restart-missing-main", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      crashApplication: classicMissingMain || ["classic-group-continue-crash-auto-restore", "classic-group-continue-crash-task-id", "group-continue-crash", "group-watchdog-crash"].includes(scenario.id),
+      crashExtensionHostOnly: hostOnly || explicitReconnectAfterHostCrash,
+      explicitReconnectAfterHostCrash,
+      recoveryMode: scenario.id.endsWith("auto-restore") || explicitReconnectAfterHostCrash ? "auto-restore" : "task-id",
+      scenarioName: scenario.id,
       automaticWake: scenario.id === "group-watchdog-crash",
-      dropMainTab: scenario.id === "group-continue-restart-missing-main",
+      dropMainTab: classicMissingMain || scenario.id === "group-continue-restart-missing-main",
+      shadowMissingMain,
       timeoutMs: scenario.timeoutMs,
       evidenceDir: path.join(product, ".tmp/loop-plus-protocol-regression"),
     });
@@ -1014,6 +1087,7 @@ async function launchGroupContinueHost(scenario) {
       fingerprint: report.fingerprint,
       exit: report.exit,
       assertions: report.assertions,
+      recoveryPath: report.recoveryPath,
       host: report.host,
       cli: report.cli,
     };
@@ -1195,7 +1269,14 @@ async function main() {
     node: process.version,
     dist,
     failed,
-    results: results.map(({ id, lane, result, elapsedMs }) => ({ id, lane, result, elapsedMs })),
+    results: results.map(({ id, lane, result, elapsedMs, recoveryPath, error, recentProtocolMisses, observation, settleError }) => ({
+      id, lane, result, elapsedMs,
+      ...(recoveryPath ? { recoveryPath } : {}),
+      ...(error ? { error } : {}),
+      ...(recentProtocolMisses ? { recentProtocolMisses } : {}),
+      ...(observation ? { observation } : {}),
+      ...(settleError ? { settleError } : {}),
+    })),
     tabCloseOwnedBy: "lp495 round-495-loopplus-noaccept-tab-identity-20261127",
     finalCandidateHostVerification: "separately assigned",
   };
@@ -1206,7 +1287,7 @@ async function main() {
   if (!summary.ok) process.exitCode = 1;
 }
 
-module.exports = { SCENARIOS, runExtensionHostScenario, launchExtensionHost,
+module.exports = { SCENARIOS, selectedScenarios, runExtensionHostScenario, launchExtensionHost,
   createSession, child, waitParked, finishDelivery, waitUntil, snapshotOf, activeReviews, taskRecord, settle };
 
 if (require.main === module) {

@@ -7,6 +7,8 @@ import ts = require("typescript");
 import * as noticeHost from "../../extensionHost/loopOrphanNoticeReceiver";
 import { resolveLoopTaskAtCreationBoundary } from "../../extensionHost/loopOrchestration";
 import { createLoopOrphanNoticeDrainer, loopUnstartedSubtaskNotice } from "../../loopOrphanNotice";
+import { settleAutoCompactAfterPrompt } from "../../loopMainAutoCompact";
+import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { createLoopOrchestrationOwnershipTracker } from "../../loopOrchestrationOwnership";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import type { TaskRunStatus } from "../../promptRunState";
@@ -340,6 +342,76 @@ test("主 Tab 忙时保留去重消息供重试，空闲但无成功回执时仍
   assert.equal(await env.deliver(), false);
   assert.equal(env.recoveryStarts(), 1);
   assert.equal(env.messages.length, 1);
+});
+
+test("压缩占用主 Tab 时持久唤醒留待巡检重试，空闲后原任务恰好恢复一次", async () => {
+  const env = handoffFixture();
+  const queue = createLoopMainQuestionQueue();
+  const compactStarted = deferred();
+  const finishCompact = deferred();
+  const committed = deferred();
+  const deliveryResults: boolean[] = [];
+  const drain = createLoopOrphanNoticeDrainer({
+    read: () => env.task,
+    eligible: task => task.status === "running",
+    deliver: async (task, notice) => {
+      const delivered = await env.deliver();
+      deliveryResults.push(delivered);
+      return delivered;
+    },
+    commit: (_expected, patch) => {
+      Object.assign(env.task, patch);
+      committed.resolve();
+      return env.task;
+    },
+    onError: error => assert.fail(String(error)),
+  });
+
+  const mainTurn = queue.runMain("main", async () => {
+    await settleAutoCompactAfterPrompt({
+      overlapLoopDispatch: true,
+      canOverlap: () => true,
+      run: async request => {
+        assert.equal(request.allowActiveRun, true);
+        compactStarted.resolve();
+        await finishCompact.promise;
+      },
+      reserve: () => {
+        env.setBusy(true);
+        return { adoptStop: () => undefined, release: () => env.setBusy(false) };
+      },
+      enqueue: run => { void queue.runCompaction("main", signal => run(signal), undefined, env.task.id); },
+    });
+  });
+  await mainTurn;
+  await compactStarted.promise;
+
+  // This drain invocation is the periodic checkWaitingTasks retry path.
+  drain(env.task);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(deliveryResults, [false]);
+  assert.equal(env.task.loopOrphanNotices?.[0].delivered, undefined);
+  assert.equal(env.recoveryStarts(), 0);
+  assert.equal(env.messages.filter(message => message.id === env.notice.key).length, 1);
+
+  const flight = queue.getCompaction("main");
+  assert.ok(flight);
+  finishCompact.resolve();
+  await flight.done;
+  assert.deepEqual(deliveryResults, [false], "releasing compaction alone does not immediately retry the outbox");
+
+  env.recovery.resolve();
+  drain(env.task);
+  await committed.promise;
+  assert.deepEqual(deliveryResults, [false, true]);
+  assert.equal(env.recoveryStarts(), 1);
+  assert.deepEqual(env.prompts, [env.notice.text]);
+  assert.equal(env.task.loopOrphanNotices?.[0].delivered, true);
+  assert.equal(env.messages.filter(message => message.id === env.notice.key).length, 1);
+
+  drain(env.task);
+  assert.deepEqual(deliveryResults, [false, true], "a committed outbox item cannot start a duplicate controller");
+  assert.equal(env.recoveryStarts(), 1);
 });
 
 test("面板核对同步触发巡检后，保留刚开始准备恢复的主任务", async () => {

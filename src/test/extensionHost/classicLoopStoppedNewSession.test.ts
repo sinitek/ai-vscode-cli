@@ -44,12 +44,23 @@ function createHarness() {
   const notices: string[] = [];
   const createdTargetTabs: string[] = [];
   const dispatched: Array<{ options: Record<string, unknown> }> = [];
+  const loadingErrors: string[] = [];
+  let panelState: { task: { canContinue: boolean } } | undefined = { task: { canContinue: true } };
+  const binding = { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId };
   const panel = {
-    getState: () => undefined,
+    getState: () => panelState,
     setAskThread: () => undefined,
-    update: () => undefined,
+    update: (state: typeof panelState) => { panelState = state; },
     post: () => undefined,
-    binding: { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId },
+    showLoading: async () => true,
+    showLoadingError: (error: unknown) => { loadingErrors.push(error instanceof Error ? error.message : String(error)); },
+    updateSessionBinding: (previous: typeof binding, sessionId: string) => {
+      if (binding.taskId !== previous.taskId || binding.workspaceKey !== previous.workspaceKey
+        || binding.cli !== previous.cli || binding.sessionId !== previous.sessionId || binding.sessionId === sessionId) return false;
+      binding.sessionId = sessionId;
+      return true;
+    },
+    binding,
   };
   type Deps = Parameters<typeof createLoopGroupChatPanelCoordinator>[0];
   const deps: Deps = {
@@ -60,7 +71,11 @@ function createHarness() {
     appendSupplementalRequirement: existing => [...(existing ?? [])],
     appendSupplementalRequirementToCommunication: () => undefined,
     recordPromptHistory: () => undefined,
-    readTaskRecord: () => structuredClone(task),
+    readTaskRecord: (_taskId, requestedBinding) => {
+      if (requestedBinding && (requestedBinding.taskId !== task.id || requestedBinding.workspaceKey !== task.workspaceKey
+        || requestedBinding.cli !== task.cli || requestedBinding.sessionId !== (task.sessionId ?? null))) return null;
+      return structuredClone(task);
+    },
     updateTaskRecord: () => task,
     listTaskStoreFiles: () => [],
     readTaskStoreTasks: () => [],
@@ -92,7 +107,8 @@ function createHarness() {
     pickTask: async () => task,
     t: ((key: string) => key) as Deps["t"],
   };
-  return { task, ownership, notices, createdTargetTabs, dispatched, panel, deps, coordinator: createLoopGroupChatPanelCoordinator(deps) };
+  return { task, ownership, notices, createdTargetTabs, dispatched, loadingErrors, panel, getPanelState: () => panelState,
+    deps, coordinator: createLoopGroupChatPanelCoordinator(deps) };
 }
 
 function deferred<T>() {
@@ -263,6 +279,7 @@ test("中止收尾写回父任务时间戳后仍接受同一停止来源的新�
 for (const invalidation of ["status", "session"] as const) {
   test(`等待收尾期间原任务${invalidation === "status" ? "状态" : "来源身份"}失效时不创建新会话`, async () => {
     const env = createHarness();
+    await env.coordinator.open(env.task.id);
     const release = env.ownership.acquire(env.task.id);
     const waiting = observeWaitForIdle(env);
     const request = env.coordinator.handleMessage(env.task.id, { type: "loopGroupChatChat:newTaskContinue" }, env.panel as never);
@@ -273,7 +290,14 @@ for (const invalidation of ["status", "session"] as const) {
     await request;
 
     assert.equal(env.dispatched.length, 0);
+    assert.deepEqual(env.createdTargetTabs, [], "失效的原任务身份不得创建新的主会话");
     assert.deepEqual(env.notices, ["当前任务状态已变化，请刷新群聊后重试。"]);
+    if (invalidation === "session") {
+      assert.equal(env.getPanelState()?.task.canContinue, false, "原任务来源无法核实时，群聊应关闭继续入口");
+      assert.deepEqual(env.loadingErrors, [], "来源失效应由状态反馈处理，不能把测试替身异常伪装成加载错误");
+    } else {
+      assert.deepEqual(env.loadingErrors, [], "仅任务状态变化不应把页面刷新错误冒充来源身份失效");
+    }
     assert.deepEqual([...env.ownership.collectTaskIds()], []);
   });
 }

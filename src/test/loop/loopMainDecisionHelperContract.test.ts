@@ -9,12 +9,13 @@ import {
   inspectClassicDecisionSubmission,
   removeClassicDecisionDirectory,
   writeClassicDecisionContextFile,
+  writeClassicDecisionReceipt,
 } from "../../loopMainDecisionReceipt";
 import { LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 import { runLoopMainDecisionHelper } from "../../loopMainDecisionHelper";
 import { validateLoopMainDecisionText } from "../../loopMainDecision";
 
-const prompt = "这是一条包含背景、目标、范围、约束和验收方式的自包含子任务指令，执行后需要报告真实修改、验证命令、结果和未完成事项。";
+const prompt = "这是一条包含背景、目标、范围、约束和验收方式的自包含子任务指令，执行后需要报告真实修改、验证命令、结果和未完成事项。请逐项核对计划交付的文件和验证范围，并记录每条命令的退出状态。";
 const statuses = ["completed", "continue", "waiting", "blocked", "clarify", "steer"] as const;
 type Status = typeof statuses[number];
 
@@ -225,6 +226,99 @@ test("context-file and receipt-dir CLI path writes return a selected receipt acc
   ], JSON.stringify(value));
   assert.equal(noReceipt.code, 2);
   assert.match(noReceipt.stderr, /用法/u);
+});
+
+test("packaged build reports all frozen same-ID conflicts before writing a receipt and accepts the corrected batch", t => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 11,
+    controllableSubtaskIds: ["running-child", "pending-child", "another-running-child"],
+    blockedSubtaskIds: ["blocked-owned", "blocked-exited"],
+    resumableSubtaskIds: ["blocked-exited"],
+  });
+  const directory = createClassicDecisionDirectory(context);
+  t.after(() => removeClassicDecisionDirectory(directory));
+  const contextFile = writeClassicDecisionContextFile(directory, context);
+  const helper = path.resolve(__dirname, "../../loopMainDecisionHelper.js");
+  const submit = (value: unknown) => spawnSync(process.execPath, [
+    helper, "build", "--status", "continue", "--context-file", contextFile, "--receipt-dir", directory,
+  ], { encoding: "utf8", input: JSON.stringify(value) });
+  const ids = [
+    "running-child", "independent-1", "pending-child", "independent-2", "another-running-child",
+    "blocked-exited", "finished-and-read", "independent-3", "independent-4", "independent-5", "independent-6",
+  ];
+  const subtasks = ids.map(id => ({
+    id, title: id, prompt, progressWeightPercent: 5,
+    ...(id.startsWith("independent-") ? {} : { continueFromSubtaskId: id }),
+  }));
+  const value = {
+    ...template("continue", 11, context), subtasks, subtask: subtasks[0],
+    blockedSubtaskActions: [{ subtaskId: "blocked-exited", action: "continue" }],
+  };
+  const rejected = submit(value);
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /subtasks\[0\]\.id：.*运行或已派待启动.*"running-child".*\[DispatchIdConflict\]/u);
+  assert.match(rejected.stderr, /subtasks\[2\]\.id：.*"pending-child".*\[DispatchIdConflict\]/u);
+  assert.match(rejected.stderr, /subtasks\[4\]\.id：.*"another-running-child".*\[DispatchIdConflict\]/u);
+  assert.equal(rejected.stderr.trim().split("\n").length, 3);
+  assert.deepEqual(fs.readdirSync(directory), ["context.json"]);
+  const oversized = submit({ ...value, subtasks: [...subtasks, { ...subtasks[1], id: "twelfth" }] });
+  assert.equal(oversized.status, 1);
+  assert.equal(oversized.stdout, "");
+  assert.match(oversized.stderr, /当前可派发 11 个子任务，本次提交了 12 个.*\[DispatchCapacity\]/u);
+  assert.deepEqual(fs.readdirSync(directory), ["context.json"]);
+
+  const corrected = subtasks.filter(item => !context.controllableSubtaskIds.includes(item.id));
+  const accepted = submit({ ...value, subtasks: corrected });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stderr, "");
+  const submission = inspectClassicDecisionSubmission(accepted.stdout, context, directory);
+  assert.ok(submission.decision, submission.decision ? "" : submission.failure.diagnostics.join("\n"));
+  assert.deepEqual(submission.decision.subtasks?.map(item => item.id), corrected.map(item => item.id));
+  assert.deepEqual(submission.decision.subtask, submission.decision.subtasks?.[0]);
+  assert.equal(submission.decision.subtasks?.find(item => item.id === "blocked-exited")?.continueFromSubtaskId, "blocked-exited");
+  assert.equal(submission.decision.subtasks?.find(item => item.id === "finished-and-read")?.continueFromSubtaskId, "finished-and-read");
+
+  // A legacy helper receipt or direct JSON still reaches the host's live admission gate.
+  const legacyBody = JSON.stringify(value);
+  const legacyReceipt = writeClassicDecisionReceipt(directory, context, legacyBody);
+  for (const text of [legacyBody, legacyReceipt]) {
+    assert.equal(inspectClassicDecisionSubmission(text, context, directory).decision?.subtasks?.length, 11);
+  }
+});
+
+test("build distinguishes owned blocked dispatch from explicit blocked actions and active controls", () => {
+  const context = createClassicDecisionContext({
+    subtaskMax: 2, blockedSubtaskIds: ["blocked-owned", "blocked-exited"],
+    resumableSubtaskIds: ["blocked-exited"], controllableSubtaskIds: ["active-child", "blocked-owned"],
+  });
+  const value = template("continue", 2, context);
+  const child = { id: "blocked-owned", title: "沿原 ID 继续", prompt, progressWeightPercent: 10, continueFromSubtaskId: "blocked-owned" };
+  const independent = { id: "independent", title: "独立工作", prompt, progressWeightPercent: 10 };
+  const rejected = build("continue", { ...value, subtasks: undefined, subtask: child, blockedSubtaskActions: [] }, 2, context);
+  assert.equal(rejected.code, 1);
+  assert.equal(rejected.stdout, "");
+  assert.match(rejected.stderr, /subtask\.id：.*仍有执行所有者.*"blocked-owned".*\[DispatchIdConflict\]/u);
+
+  const exited = { ...child, id: "blocked-exited", continueFromSubtaskId: "blocked-exited" };
+  const resumed = build("continue", { ...value, subtasks: undefined, subtask: exited, blockedSubtaskActions: [] }, 2, context);
+  assert.equal(resumed.code, 0, resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).subtask.continueFromSubtaskId, exited.id);
+
+  const blockedAction = build("continue", {
+    ...value, subtasks: [child, independent], blockedSubtaskActions: [{ subtaskId: child.id, action: "continue" }],
+  }, 2, context);
+  assert.equal(blockedAction.code, 0, blockedAction.stderr);
+  assert.deepEqual(JSON.parse(blockedAction.stdout).subtasks.map((item: { id: string }) => item.id), [child.id, independent.id]);
+
+  const control = { id: "active-child", action: "reprompt", title: "调整目标", prompt };
+  const mixedControl = build("continue", { ...value, subtasks: [independent], blockedSubtaskActions: [], controls: [control] }, 2, context);
+  assert.equal(mixedControl.code, 0, mixedControl.stderr);
+  const collision = build("continue", {
+    ...value, subtasks: [{ ...independent, id: control.id }], blockedSubtaskActions: [], controls: [control],
+  }, 2, context);
+  assert.equal(collision.code, 1);
+  assert.match(collision.stderr, /controls\[0\]\.id：.*不能同时出现在/u);
 });
 
 test("packaged CLI emits the same strict JSON contract for a legal template/build cycle", () => {

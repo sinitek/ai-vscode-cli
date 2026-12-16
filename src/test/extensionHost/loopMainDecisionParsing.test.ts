@@ -1,5 +1,6 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
+import { createHash } from "node:crypto";
 import fs = require("node:fs");
 import os = require("node:os");
 import path = require("node:path");
@@ -219,6 +220,12 @@ test("classic Loop supplies the installed helper and retries an invalid JSON res
   assert.equal(removedDecisionCount, 1, "只移除非法回复，保留修正后的有效 JSON 气泡");
 });
 
+function classicHelperArgv(prompt: string, command: "template" | "build"): string[] {
+  const match = new RegExp(`${command} argv：([^\\n]+)`, "u").exec(prompt);
+  assert.ok(match, `missing ${command} argv`);
+  return JSON.parse(match[1]) as string[];
+}
+
 test("classic main accepts the selected real helper receipt through the latest task-state gate", async () => {
   const { runLoopMainDecisionHelper } = require("../../loopMainDecisionHelper") as typeof import("../../loopMainDecisionHelper");
   const { inspectClassicDecisionSubmission } = require("../../loopMainDecisionReceipt") as typeof import("../../loopMainDecisionReceipt");
@@ -252,16 +259,11 @@ test("classic main accepts the selected real helper receipt through the latest t
       const contextMatch = /本轮完整校验上下文：([^\n]+)/u.exec(input.modelPrompt);
       assert.ok(contextMatch);
       decisionContext = JSON.parse(contextMatch[1]) as typeof decisionContext;
-      const getArgv = (command: string) => {
-        const match = new RegExp(`${command} argv：([^\\n]+)`, "u").exec(input.modelPrompt);
-        assert.ok(match, `missing ${command} argv`);
-        return JSON.parse(match[1]) as string[];
-      };
-      const templateArgv = getArgv("template");
+      const templateArgv = classicHelperArgv(input.modelPrompt, "template");
       templateArgv[4] = "waiting";
       let template = "";
       assert.equal(runLoopMainDecisionHelper({ argv: templateArgv.slice(2), stdout: text => { template += text; }, stderr: text => assert.fail(text) }), 0);
-      const buildArgv = getArgv("build");
+      const buildArgv = classicHelperArgv(input.modelPrompt, "build");
       buildArgv[4] = "waiting";
       const receiptDirectoryIndex = buildArgv.indexOf("--receipt-dir");
       assert.notEqual(receiptDirectoryIndex, -1, JSON.stringify(buildArgv));
@@ -380,6 +382,7 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
   let onRun: (call: number) => void | Promise<void> = () => undefined;
   let removed = 0;
   const prompts: string[] = [];
+  const systemMessages: string[] = [];
   const decisions: LoopMainDecision[] = [];
   const applied: LoopMainDecision[] = [];
   const runningOwners = new Set<string>();
@@ -409,7 +412,7 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     getLastLoopAssistantContent: () => JSON.stringify(reply),
     removeLoopMainDecisionMessage: () => { removed++; },
     appendLoopMainSubChatMainDecision: (_task, decision) => { decisions.push(decision); },
-    appendSystemMessageForLoop: () => undefined,
+    appendSystemMessageForLoop: (_target, message) => { systemMessages.push(message); },
     applyLoopMainDecision: (_id, decision, progressSnapshot, _existing, options) => {
       applied.push(decision);
       const result = transitionLoopMainDecision({
@@ -422,7 +425,7 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
     ...overrides,
   });
   return {
-    host, prompts, decisions, applied, runningOwners, task: () => stored, removed: () => removed,
+    host, prompts, systemMessages, decisions, applied, runningOwners, task: () => stored, removed: () => removed,
     patch: (patch: Partial<LoopTaskRecord>) => { stored = { ...stored, ...patch }; },
     reply: (value: unknown) => { reply = value; },
     onRun: (handler: typeof onRun) => { onRun = handler; },
@@ -438,6 +441,24 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
       target: { tabId: "queued-main", cli: "codex", sessionId: null }, task: stored, round,
     }),
   };
+}
+
+function captureClassicDispatchLogs(context: import("node:test").TestContext) {
+  const logger = require("../../logger") as typeof import("../../logger");
+  const entries: unknown[] = [];
+  context.mock.method(logger, "logInfo", async (event: string, data?: unknown) => {
+    if (event === "loop-main-dispatch") entries.push(data);
+  });
+  return entries;
+}
+
+function classicDispatchLogIdentity(env: ReturnType<typeof queuedClassicReportsHarness>, round: number) {
+  assert.equal(env.prompts.length, 1, "本次派发只对应一次主调用");
+  const context = /本轮完整校验上下文：(\{[^\n]+\})/u.exec(env.prompts[0]);
+  assert.ok(context, "主调用提示包含冻结的回执上下文");
+  const { invocationId } = JSON.parse(context[1]) as { invocationId: string };
+  const key = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 24);
+  return { taskKey: key(env.task().id), round, invocationKey: key(invocationId) };
 }
 
 test("经典 Loop 的拆解和决策只在匹配的主调用启动后显示，结束时清除", async () => {
@@ -762,6 +783,147 @@ test("classic Loop does not overwrite an unread late report when the decision re
   assert.equal(env.task().loopProgressReportAt, 2);
 });
 
+for (const unrelatedLateReport of [false, true]) {
+  const title = unrelatedLateReport
+    ? "classic Loop logs 11 pending candidates when a late report is unrelated to the batch"
+    : "classic Loop applies 11 independent candidates at capacity 21 while retaining 10 active members";
+  test(title, async (context) => {
+    const logs = captureClassicDispatchLogs(context);
+    const { runLoopMainDecisionHelper } = require("../../loopMainDecisionHelper") as typeof import("../../loopMainDecisionHelper");
+    const promptMarker = "SYNTHETIC_PRIVATE_ROOT_PROMPT";
+    const bodyMarker = "SYNTHETIC_PRIVATE_DECISION_BODY";
+    const writePath = "src/synthetic-private-path";
+    const env = queuedClassicReportsHarness({
+      decisionSubtaskMax: () => 21,
+      loadedExtensionInstallPath: () => path.resolve(__dirname, "../../.."),
+    });
+    const activeIds = ["b", "c", ...Array.from({ length: 8 }, (_, index) => `active-${index + 1}`)];
+    env.patch({
+      rootPrompt: promptMarker,
+      activeSubtaskId: activeIds[0],
+      activeSubtaskIds: activeIds,
+      subTasks: [
+        ...env.task().subTasks,
+        ...activeIds.slice(2).map(id => ({ id, title: `在途 ${id}`, status: "running" as const })),
+      ],
+    });
+    const candidateIds = Array.from({ length: 11 }, (_, index) => `candidate-${index + 1}`);
+    const decision = { status: "continue", estimatedRemainingRounds: 1, parallelReason: bodyMarker,
+      progressEstimate: { delivered: 1, implementation: 11, verification: 0, rework: 0 }, batchDelivery: "all",
+      subtasks: candidateIds.map((id, index) => ({
+        id, title: `独立候选 ${index + 1}`, prompt: "独立完成当前交付并汇报结果。".repeat(60),
+        progressWeightPercent: 1, writeFiles: [`${writePath}-${index + 1}.ts`],
+      })),
+    };
+    let receipt = "";
+    let receiptDirectory = "";
+    env.onRun(call => {
+      assert.equal(call, 1);
+      const argv = classicHelperArgv(env.prompts[0], "build");
+      argv[4] = "continue";
+      const directoryIndex = argv.indexOf("--receipt-dir");
+      assert.notEqual(directoryIndex, -1);
+      receiptDirectory = argv[directoryIndex + 1];
+      assert.equal(runLoopMainDecisionHelper({
+        argv: argv.slice(2), readInput: () => JSON.stringify(decision),
+        stdout: text => { receipt += text; }, stderr: text => assert.fail(text),
+      }), 0);
+      env.reply(JSON.parse(receipt));
+      if (unrelatedLateReport) env.finish("b");
+    });
+
+    const result = await env.run(4);
+
+    assert.equal(result.status, "continue");
+    assert.deepEqual(result.subtasks.map(item => item.id), candidateIds, "11 个无冲突候选按决策原序进入待启动批次");
+    const retainedIds = unrelatedLateReport ? activeIds.slice(1) : activeIds;
+    assert.deepEqual(env.task().activeSubtaskIds, [...retainedIds, ...candidateIds]);
+    assert.equal(env.applied.length, 1);
+    assert.equal(env.applied[0].parallelReason, bodyMarker);
+    assert.ok(env.prompts[0].includes(promptMarker));
+    const pending = env.task().subTasks.filter(item => candidateIds.includes(item.id) && item.status === "pending");
+    assert.equal(pending.length, 11);
+    assert.ok(pending.every(item => item.classicAttemptPhase === undefined && item.lastStartedAt === undefined));
+    const memberB = env.task().subTasks.find(item => item.id === "b");
+    assert.equal(memberB?.status, unrelatedLateReport ? "completed" : "running");
+    assert.equal(memberB?.summary, unrelatedLateReport ? "晚到汇报 b" : undefined);
+    assert.equal(env.task().loopProgressReportAt, 2, "无关汇报留给下一次主调用");
+
+    const identity = classicDispatchLogIdentity(env, 4);
+    const counts = {
+      candidateCount: 11, capacity: 21, activeCount: retainedIds.length, remaining: 21 - retainedIds.length,
+      lateUnreadReportCount: unrelatedLateReport ? 1 : 0, lateUnreadCandidateCount: 0, activeCandidateCount: 0,
+    };
+    assert.deepEqual(logs, [
+      { ...identity, ...counts, stage: "review", result: "validated", invocationLimit: 11,
+        validationBaseLimit: counts.remaining, plannedCloseCount: 0 },
+      { ...identity, ...counts, stage: "outcome", result: "committed", capacityDeferredCount: 0,
+        admittedCandidateCount: 11, enqueuedCount: pending.length },
+    ]);
+    const serialized = JSON.stringify(logs);
+    const receiptRef = JSON.parse(receipt).classicDecisionReceipt as string;
+    assert.ok(receiptRef && receiptDirectory);
+    for (const marker of [promptMarker, bodyMarker, writePath, receiptRef, receiptDirectory]) {
+      assert.equal(serialized.includes(marker), false, "派发诊断不应包含合成私密数据");
+    }
+  });
+}
+
+test("classic Loop logs late unread deferral before an active conflict in the same batch", async (context) => {
+  const logs = captureClassicDispatchLogs(context);
+  const env = queuedClassicReportsHarness({ decisionSubtaskMax: () => 21 });
+  const activeIds = ["b", "c", ...Array.from({ length: 8 }, (_, index) => `active-${index + 1}`)];
+  env.patch({
+    activeSubtaskId: activeIds[0],
+    activeSubtaskIds: activeIds,
+    subTasks: [
+      ...env.task().subTasks,
+      ...activeIds.slice(2).map(id => ({ id, title: `在途 ${id}`, status: "running" as const })),
+    ],
+  });
+  const candidateIds = ["c", "b", ...Array.from({ length: 9 }, (_, index) => `candidate-${index + 1}`)];
+  env.reply({ status: "continue", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 11, verification: 0, rework: 0 }, batchDelivery: "all",
+    subtasks: candidateIds.map((id, index) => ({
+      id, title: `混合批次候选 ${index + 1}`, prompt: "独立完成当前交付并汇报结果。".repeat(60),
+      progressWeightPercent: 1, writeFiles: [`src/mixed-${index + 1}.ts`],
+    })),
+  });
+  env.onRun(() => env.finish("b"));
+  const result = await env.run(5);
+
+  assert.equal(result.status, "waiting", "同 ID 未读汇报冲突时暂缓整批候选");
+  assert.equal(env.applied.length, 0, "冲突批次没有提交应用");
+  assert.equal("subtasks" in result ? result.subtasks : undefined, undefined, "waiting 结果不向调度方交付候选任务");
+  assert.deepEqual(env.task().subTasks.filter(item => candidateIds.slice(2).includes(item.id)), [], "不写入或派发批次中的新候选");
+  assert.deepEqual(env.task().activeSubtaskIds, activeIds.slice(1));
+  assert.equal(env.task().subTasks.find(item => item.id === "c")?.status, "running");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.status, "completed", "迟到汇报的完成状态保留");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.summary, "晚到汇报 b", "迟到汇报内容保留");
+  assert.equal(env.task().subTasks.find(item => item.id === "b")?.progressReportedAt, 3);
+  assert.equal(env.task().loopProgressReportAt, 2);
+  assert.ok(env.systemMessages.some(message => /暂缓|留待|重新评估/u.test(message) && /\bb\b/u.test(message)),
+    "宿主应说明本批暂缓并指出冲突的已汇报成员 ID");
+  const identity = classicDispatchLogIdentity(env, 5);
+  const counts = {
+    candidateCount: 11, capacity: 21, activeCount: 9, remaining: 12,
+    lateUnreadReportCount: 1, lateUnreadCandidateCount: 1, activeCandidateCount: 1,
+  };
+  assert.deepEqual(logs, [
+    { ...identity, ...counts, stage: "review", result: "validated", invocationLimit: 11,
+      validationBaseLimit: 12, plannedCloseCount: 0 },
+    { ...identity, ...counts, stage: "outcome", result: "deferred_late_unread",
+      capacityDeferredCount: 0, firstLateUnreadPosition: 2, enqueuedCount: 0 },
+  ]);
+
+  env.onRun(() => undefined);
+  env.reply({ status: "waiting", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 }, batchDelivery: "partial" });
+  assert.equal((await env.run(6)).status, "waiting", "保留的汇报仍可由后续主决策评估");
+  assert.match(env.prompts[1], /本轮新增汇报：b/u);
+  assert.equal(env.task().loopProgressReportAt, 3);
+});
+
 test("classic Loop blocked settlement does not consume a late sibling report", async () => {
   const env = queuedClassicReportsHarness();
   env.patch({ subTasks: env.task().subTasks.map(item => item.id === "c" ? { ...item, status: "blocked" } : item) });
@@ -1032,6 +1194,7 @@ test("classic Loop resumes at the recorded round even past legacy maxRounds", ()
 
 function missingMainTabFixture() {
   const tabs: import("../../sessionTabs").ConversationTabRecord[] = [];
+  const messages: import("../../webview/types").ChatMessage[] = [];
   const deps: Parameters<typeof createPromptRunRuntimeHost>[0] = {
     getActiveWorkspaceKey: () => "workspace",
     getConversationTabById: (tabId) => tabs.find((tab) => tab.id === tabId) ?? null,
@@ -1039,7 +1202,7 @@ function missingMainTabFixture() {
     createConversationTabId: () => "reopened-tab",
     persistConversationTabsToWorkspaceSettings: () => undefined,
     postPanelState: async () => undefined,
-    loadSessionMessages: () => [],
+    loadSessionMessages: () => messages,
     persistMessagesForTab: () => undefined,
     getPendingSessionDraft: () => ({ messages: [] }),
     updatePendingSessionDraft: () => undefined,
@@ -1058,13 +1221,14 @@ function missingMainTabFixture() {
     appendLoopMainSubChatSubtaskFinished: () => undefined,
     closeConversationTabAndRefreshPanel: async () => undefined,
   };
-  return { tabs, deps };
+  return { tabs, deps, messages };
 }
 
 test("terminal Loop tasks do not regain a main tab unless continuation explicitly creates one", () => {
-  const { tabs, deps } = missingMainTabFixture();
+  const { tabs, deps, messages } = missingMainTabFixture();
   const host = createPromptRunRuntimeHost(deps);
   const task = createNeedsReviewTask();
+  messages.push({ id: "main-message", role: "user", content: task.rootPrompt, taskRole: "main", loopTaskId: task.id });
 
   assert.equal(host.resolveLoopMainPromptTarget(task), null);
   assert.equal(tabs.length, 0);
@@ -1076,9 +1240,10 @@ test("terminal Loop tasks do not regain a main tab unless continuation explicitl
 
 test("explicit main-member navigation restores the existing task session in every task status", () => {
   for (const status of ["running", "needs-review", "error", "stopped", "completed"] as const) {
-    const { tabs, deps } = missingMainTabFixture();
+    const { tabs, deps, messages } = missingMainTabFixture();
     const host = createPromptRunRuntimeHost(deps);
     const task = { ...createNeedsReviewTask(), status };
+    messages.push({ id: "main-message", role: "user", content: task.rootPrompt, taskRole: "main", loopTaskId: task.id });
 
     const target = host.resolveLoopMainPromptTarget(task, { createIfMissing: true });
     assert.equal(target?.tabId, "reopened-tab");
@@ -1095,55 +1260,58 @@ test("explicit main-member navigation restores the existing task session in ever
   }
 });
 
-test("显式继续可复用较新 Loop 用过的空闲主会话", () => {
+test("共享会话中的历史主消息不能覆盖其他任务占用或不明的最新身份", () => {
   const task = { ...createNeedsReviewTask(), status: "stopped" as const, sessionId: "original-session" };
-  const { tabs, deps } = missingMainTabFixture();
-  const tab = { id: "restored-tab", cli: task.cli, sessionId: task.sessionId,
-    sessionIdByCli: { [task.cli]: task.sessionId }, createdAt: 1 };
-  tabs.push(tab);
-  let busy = false;
-  let role: "main" | "subtask" = "main";
-  const checked: string[][] = [];
-  const host = createPromptRunRuntimeHost({
-    ...deps,
-    resolveConversationTabLoopContext: () => ({ taskRole: role, loopTaskId: "newer-loop" }),
-    isSharedLoopMainSessionBusy: (tabId, taskId) => { checked.push([tabId, taskId]); return busy; },
-  });
+  const cases: Array<{
+    name: string;
+    tabOwnership?: string;
+    latestMessage: import("../../webview/types").ChatMessage;
+  }> = [
+    {
+      name: "另一任务的主消息在末尾且标签仍由另一任务占用",
+      tabOwnership: "newer-loop",
+      latestMessage: { id: "newer-main-message", role: "user", content: "较新 Loop 主任务", taskRole: "main", loopTaskId: "newer-loop" },
+    },
+    {
+      name: "最新普通消息没有可确认的任务身份",
+      latestMessage: { id: "unattributed-message", role: "user", content: "未标记来源的消息" },
+    },
+    {
+      name: "同一任务 ID 的子角色消息不能证明主会话身份",
+      latestMessage: { id: "same-id-subtask-message", role: "user", content: "同 ID 子任务消息", taskRole: "subtask", loopTaskId: task.id },
+    },
+  ];
 
-  assert.equal(host.prepareLoopOriginContinuationTarget(task), null);
-  assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), null);
-  const expected = { tabId: tab.id, cli: task.cli, sessionId: task.sessionId };
-  const explicit = { reuseSharedMainSession: true };
-  assert.deepEqual(host.prepareLoopOriginContinuationTarget(task, explicit), expected);
-  assert.deepEqual(host.resolveLoopMainPromptTarget(task, { ...explicit, createIfMissing: true }), expected);
-  assert.deepEqual(checked, [[tab.id, "newer-loop"], [tab.id, "newer-loop"]]);
-  assert.deepEqual(tabs, [tab]);
+  for (const scenario of cases) {
+    const { tabs, deps, messages } = missingMainTabFixture();
+    const tab = { id: "restored-tab", cli: task.cli, sessionId: task.sessionId,
+      sessionIdByCli: { [task.cli]: task.sessionId }, createdAt: 1,
+      ...(scenario.tabOwnership ? { loopTaskId: scenario.tabOwnership } : {}) };
+    tabs.push(tab);
+    messages.push(
+      { id: "original-main-message", role: "user", content: task.rootPrompt, taskRole: "main", loopTaskId: task.id },
+      scenario.latestMessage,
+    );
+    const host = createPromptRunRuntimeHost(deps);
 
-  busy = true;
-  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
-  busy = false;
-  role = "subtask";
-  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
-  role = "main";
-  assert.equal(host.prepareLoopOriginContinuationTarget({ ...task, workspaceKey: "foreign" }, explicit), null);
-  tabs.push({ ...tab, id: "duplicate-session" });
-  assert.equal(host.prepareLoopOriginContinuationTarget(task, explicit), null);
+    assert.equal(host.prepareLoopOriginContinuationTarget(task), null, scenario.name);
+    assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), null, scenario.name);
+    assert.deepEqual(tabs, [tab], `${scenario.name}: 拒绝接管时不应创建重复标签`);
+  }
 });
 
 test("旧任务丢失主标签和会话字段时，根据同一主执行及消息恢复", () => {
   const task = { ...createNeedsReviewTask(), sessionId: null };
-  const { tabs, deps } = missingMainTabFixture();
-  let messageTaskId = "another";
+  const { tabs, deps, messages } = missingMainTabFixture();
   const host = createPromptRunRuntimeHost({
     ...deps,
     getActiveWorkspaceKey: () => task.workspaceKey,
     readTaskStore: () => ({ runs: [{ id: "main-run", prompt: "继续", status: "stopped", endedAt: task.createdAt + 1, durationMs: 1,
       loopTaskId: task.id, taskRole: "main", cli: task.cli, sessionId: "original-native", startedAt: task.createdAt }] }),
-    loadSessionMessages: () => [{ id: "message", role: "user", content: "继续", taskRole: "main", loopTaskId: messageTaskId }],
   });
   assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), null);
   assert.equal(tabs.length, 0);
-  messageTaskId = task.id;
+  messages.push({ id: "message", role: "user", content: "继续", taskRole: "main", loopTaskId: task.id });
   assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true })?.sessionId, "original-native");
   tabs[0].loopSubtaskId = "other-subtask";
   assert.equal(host.resolveLoopMainPromptTarget(task, { createIfMissing: true }), null);
@@ -1621,7 +1789,8 @@ test("classic continue waits for the canceled CLI before reusing its capacity an
   assert.deepEqual(env.applied[0]?.controls?.map(control => control.id), ["b"]);
 });
 
-test("classic continue does not count a failed cancellation as a released slot", async () => {
+test("classic continue does not count a failed cancellation as a released slot", async (context) => {
+  const logs = captureClassicDispatchLogs(context);
   const env = queuedClassicReportsHarness({
     decisionSubtaskMax: () => 2,
     resolveRunningSubtaskTabId: () => "live-tab",
@@ -1638,6 +1807,17 @@ test("classic continue does not count a failed cancellation as a released slot",
   assert.equal(env.applied.length, 0);
   assert.equal(env.decisions[0]?.controls, undefined);
   assert.deepEqual(env.task().activeSubtaskIds, ["b", "c"]);
+  assert.equal(env.task().subTasks.some(item => item.id === "d"), false);
+  const identity = classicDispatchLogIdentity(env, 1);
+  const counts = {
+    candidateCount: 1, capacity: 2, activeCount: 2, remaining: 0,
+    lateUnreadReportCount: 0, lateUnreadCandidateCount: 0, activeCandidateCount: 0,
+  };
+  assert.deepEqual(logs, [
+    { ...identity, ...counts, stage: "review", result: "validated", invocationLimit: 0,
+      validationBaseLimit: 0, plannedCloseCount: 1 },
+    { ...identity, ...counts, stage: "outcome", result: "deferred_capacity", capacityDeferredCount: 1, enqueuedCount: 0 },
+  ]);
 });
 
 test("classic blocked continuation keeps the original live invocation and dispatches independent work", async () => {

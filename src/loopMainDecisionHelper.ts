@@ -140,6 +140,7 @@ function helperContext(context: ClassicDecisionContext): Parameters<typeof valid
     blockedSubtaskIds: context.blockedSubtaskIds,
     resumableSubtaskIds: context.resumableSubtaskIds,
     controllableSubtaskIds: context.controllableSubtaskIds,
+    preflightDispatchIds: true,
   };
 }
 

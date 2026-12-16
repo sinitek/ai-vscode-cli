@@ -1,6 +1,8 @@
 import { spawn } from "cross-spawn";
-import type { PiRpcRecord } from "./piRpcClient";
-import { PiRpcClient, PiRpcTimeoutError, type PiRpcChild } from "./piRpcClient";
+import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import type { PiPromptLifecycleEvent, PiPromptRequestTrace, PiRpcRecord } from "./piRpcClient";
+import { PiRpcClient, PiRpcTimeoutError, readPiPromptDisposition, type PiRpcChild } from "./piRpcClient";
 
 const PI_STOP_TIMEOUT_MS = 10000;
 const PI_FORCE_EXIT_TIMEOUT_MS = 1000;
@@ -68,7 +70,16 @@ export class PiCompactionTimeoutError extends Error {
 
 type Deferred = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
 type PromptDisposition = "started" | "handled";
-type ActivePrompt = { completion: Deferred; admission: Promise<PromptDisposition> };
+type PiPromptLifecycleListener = (event: PiPromptLifecycleEvent) => void | Promise<void>;
+type PromptTrace = PiPromptRequestTrace & { listener: PiPromptLifecycleListener };
+type ActivePrompt = {
+  completion: Deferred;
+  admission: Promise<PromptDisposition>;
+  lastAssistantStopReason?: string;
+  lastStopElapsedMs?: number;
+  error?: Error;
+  trace?: PromptTrace;
+};
 type ActiveCompaction = {
   started: Deferred;
   completion: Deferred;
@@ -97,22 +108,65 @@ function asState(value: PiRpcRecord): PiState {
   return value as PiState;
 }
 
-function eventError(event: PiRpcRecord): Error | null {
+function safeStopReason(value: string | undefined): PiPromptLifecycleEvent["stopReason"] {
+  if (value === undefined) return undefined;
+  return value === "stop" || value === "aborted" || value === "error" || value === "length" || value === "toolUse" ? value : "unknown";
+}
+
+function safeCompactionReason(value: unknown): PiPromptLifecycleEvent["reason"] {
+  return value === "manual" || value === "threshold" || value === "overflow" ? value : "unknown";
+}
+
+function reportLifecycle(trace: PromptTrace | undefined, event: PiPromptLifecycleEvent): void {
+  try { void trace?.listener(event)?.catch(() => undefined); } catch { /* Diagnostics cannot affect Pi. */ }
+}
+
+function reportPromptEvent(trace: PromptTrace | undefined, event: PiPromptLifecycleEvent): void {
+  if (!trace) return;
+  reportLifecycle(trace, { ...event, correlationId: trace.correlationId,
+    elapsedMs: event.elapsedMs ?? Math.round(performance.now() - trace.startedAt) });
+}
+
+function lastAssistantMessage(event: PiRpcRecord): PiRpcRecord | undefined {
   if (event.type === "message_end") {
     const message = event.message as PiRpcRecord | undefined;
-    if (message?.role === "assistant" && message.stopReason === "error") {
-      return new Error(typeof message.errorMessage === "string" ? message.errorMessage : "Pi provider request failed.");
+    return message?.role === "assistant" ? message : undefined;
+  }
+  if (event.type === "agent_end" && Array.isArray(event.messages)) {
+    for (let index = event.messages.length - 1; index >= 0; index--) {
+      const message = event.messages[index] as PiRpcRecord | undefined;
+      if (message?.role === "assistant") return message;
     }
   }
-  if (event.type === "agent_end") {
-    const messages = Array.isArray(event.messages) ? event.messages as PiRpcRecord[] : [];
-    const failed = messages.find((message) => message.role === "assistant" && message.stopReason === "error");
-    if (failed) return new Error(typeof failed.errorMessage === "string" ? failed.errorMessage : "Pi provider request failed.");
+  return undefined;
+}
+
+function recordPromptOutcome(turn: ActivePrompt, event: PiRpcRecord): void {
+  const message = lastAssistantMessage(event);
+  if (message && typeof message.stopReason === "string") {
+    // agent_end repeats the previous message on native Pi. Keep the first
+    // observation of that stop when it was already seen in message_end.
+    if (turn.trace && (event.type === "message_end" || message.stopReason !== turn.lastAssistantStopReason)) {
+      turn.lastStopElapsedMs = Math.round(performance.now() - turn.trace.startedAt);
+    }
+    turn.lastAssistantStopReason = message.stopReason;
+    if (message.stopReason === "error") {
+      turn.error = new Error(typeof message.errorMessage === "string" ? message.errorMessage : "Pi provider request failed.");
+    } else if (message.stopReason === "stop") {
+      turn.error = undefined;
+    }
   }
-  if (event.type === "compaction_end" && event.aborted !== true && typeof event.errorMessage === "string") {
-    return new Error(event.errorMessage);
+  if (event.type === "agent_end" && event.willRetry === true) {
+    turn.error = undefined;
   }
-  return null;
+  // Pi can compact before admitting a prompt or after a completed response.
+  // Post-run overflow recovery matters when the current response still needs to continue.
+  const stopReason = turn.lastAssistantStopReason;
+  if (event.type === "compaction_end" && event.reason === "overflow"
+    && event.aborted !== true && typeof event.errorMessage === "string"
+    && stopReason !== undefined && stopReason !== "stop" && stopReason !== "aborted") {
+    turn.error = new Error(event.errorMessage);
+  }
 }
 
 export class PiInteractiveRunner {
@@ -124,11 +178,12 @@ export class PiInteractiveRunner {
   private childStopPromise: Promise<void> | null = null;
   private stopPromise: Promise<void> | null = null;
   private activeTurn: ActivePrompt | null = null;
-  private activeTurnError: Error | null = null;
   private activeCompaction: ActiveCompaction | null = null;
   private readonly listeners = new Set<(event: PiRunnerEvent) => void>();
   private readonly setTimer: typeof setTimeout;
   private readonly clearTimer: typeof clearTimeout;
+  private retiringPromptTrace?: PromptTrace;
+  private teardownStarted = false;
 
   constructor(private readonly options: PiRunnerOptions) {
     this.setTimer = options.setTimer ?? setTimeout;
@@ -140,6 +195,18 @@ export class PiInteractiveRunner {
   onEvent(listener: (event: PiRunnerEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  private reportRpcLifecycle(event: PiPromptLifecycleEvent): void {
+    const trace = this.activeTurn?.trace ?? this.retiringPromptTrace;
+    if (event.phase === "unmatched-response") {
+      // The frame may belong to a previous turn. Keep it unassociated.
+      reportLifecycle(trace, event);
+    } else if (event.phase === "process-exit" || event.phase === "process-error") {
+      reportPromptEvent(trace, { ...event, teardownStarted: this.teardownStarted });
+    } else {
+      reportPromptEvent(trace, event);
+    }
   }
 
   start(): Promise<PiState> {
@@ -167,6 +234,7 @@ export class PiInteractiveRunner {
         clearTimer: this.clearTimer,
         onEvent: (event) => this.receiveEvent(event),
         onFailure: (error) => this.fail(error),
+        onLifecycle: event => this.reportRpcLifecycle(event),
       });
       const response = await this.client.request("get_state");
       const state = asState(dataOf(response));
@@ -238,15 +306,15 @@ export class PiInteractiveRunner {
     await this.request("set_thinking_level", { level });
   }
 
-  async prompt(message: string): Promise<{ disposition: PromptDisposition }> {
+  async prompt(message: string, listener?: PiPromptLifecycleListener): Promise<{ disposition: PromptDisposition }> {
     if (this.activeTurn) throw new Error("Pi already has an active prompt.");
     if (this.stopPromise) throw new Error("Pi is still stopping the previous operation.");
     if (this.activeCompaction) throw new Error("Pi is already compacting.");
     const completion = deferred();
-    this.activeTurnError = null;
-    const admission = this.request("prompt", { message }, this.options.promptTimeoutMs ?? 120000).then((value) => {
-      const disposition = (value.data as PiRpcRecord | undefined)?.disposition;
-      if (disposition !== "started" && disposition !== "handled") {
+    const trace = listener ? { correlationId: randomUUID(), startedAt: performance.now(), listener } : undefined;
+    const admission = this.request("prompt", { message }, this.options.promptTimeoutMs ?? 120000, trace).then((value) => {
+      const disposition = readPiPromptDisposition(value);
+      if (disposition === "invalid") {
         const error = new Error("Pi prompt response omitted a valid disposition.");
         this.fail(error);
         throw error;
@@ -263,21 +331,27 @@ export class PiInteractiveRunner {
         throw failure;
       }
       if (error.message.startsWith("Agent is already processing.")) {
+        reportPromptEvent(trace, { method: "prompt", phase: "rpc-failure", errorKind: "busy" });
         error.name = "PiRunnerBusyError";
         this.fail(error);
       }
       throw error;
     });
-    const turn = { completion, admission };
+    const turn: ActivePrompt = { completion, admission, trace };
     this.activeTurn = turn;
+    let succeeded = false;
     try {
       const [disposition] = await Promise.all([admission, completion.promise]);
+      succeeded = true;
       return { disposition };
     } finally {
       // Do not let the host's invocation drain on agent_settled alone: abort may
       // still be in flight. The pause handoff separately confirms release failures.
       const stopPromise = this.stopPromise as Promise<void> | null;
       if (stopPromise) await stopPromise.catch(() => undefined);
+      reportPromptEvent(trace, { method: "prompt", phase: "settled",
+        result: succeeded ? "success" : "error", stopReason: safeStopReason(turn.lastAssistantStopReason),
+        lastStopElapsedMs: turn.lastStopElapsedMs });
       if (this.activeTurn === turn) this.activeTurn = null;
     }
   }
@@ -441,6 +515,7 @@ export class PiInteractiveRunner {
     if (this.disposePromise) return this.disposePromise;
     if (this.statusValue.kind === "disposed") return Promise.resolve();
     this.statusValue = { kind: "disposed" };
+    this.retiringPromptTrace ??= this.activeTurn?.trace;
     const failure = new Error("Pi runner disposed.");
     this.client?.dispose(failure);
     this.activeTurn?.completion.reject(failure);
@@ -451,18 +526,30 @@ export class PiInteractiveRunner {
     return this.disposePromise;
   }
 
-  private request(method: string, params: PiRpcRecord = {}, timeoutMs?: number): Promise<PiRpcRecord> {
+  private request(method: string, params: PiRpcRecord = {}, timeoutMs?: number, trace?: PiPromptRequestTrace): Promise<PiRpcRecord> {
     if (this.statusValue.kind !== "ready" && !(this.statusValue.kind === "starting" && method === "get_state")) {
       return Promise.reject(new Error(`Pi runner is ${this.statusValue.kind}.`));
     }
     if (!this.client) return Promise.reject(new Error("Pi RPC is not connected."));
-    return this.client.request(method, params, timeoutMs);
+    return this.client.request(method, params, timeoutMs, trace);
   }
 
   private receiveEvent(event: PiRpcRecord): void {
-    const failure = eventError(event);
-    if (this.activeTurn && event.type === "agent_end" && event.willRetry === true) this.activeTurnError = null;
-    else if (failure && this.activeTurn) this.activeTurnError = failure;
+    const turn = this.activeTurn;
+    if (turn) recordPromptOutcome(turn, event);
+    if (turn?.trace && (event.type === "compaction_start" || event.type === "compaction_end")) {
+      const result = event.type === "compaction_start" ? "started"
+        : event.aborted === true ? "aborted"
+        : typeof event.errorMessage === "string" ? "error"
+        : event.result == null ? "missing-result" : "success";
+      reportPromptEvent(turn.trace, { method: "compact", phase: "event",
+        reason: safeCompactionReason(event.reason), result });
+    }
+    if (turn?.trace && event.type === "agent_settled") reportPromptEvent(turn.trace, {
+      method: "prompt", phase: "agent-settled", stopReason: safeStopReason(turn.lastAssistantStopReason),
+      lastStopElapsedMs: turn.lastStopElapsedMs,
+      aborted: typeof event.aborted === "boolean" ? event.aborted : undefined,
+    });
     for (const listener of [...this.listeners]) {
       try { listener(event); } catch { /* Consumer listeners cannot break protocol draining. */ }
     }
@@ -478,7 +565,7 @@ export class PiInteractiveRunner {
       }
     }
     if (event.type === "agent_settled" && this.activeTurn) {
-      if (this.activeTurnError) this.activeTurn.completion.reject(this.activeTurnError);
+      if (this.activeTurn.error) this.activeTurn.completion.reject(this.activeTurn.error);
       else this.activeTurn.completion.resolve();
     }
   }
@@ -486,6 +573,7 @@ export class PiInteractiveRunner {
   private fail(error: Error): void {
     if (this.statusValue.kind === "disposed" || this.statusValue.kind === "failed") return;
     this.statusValue = { kind: "failed", error: error.message };
+    this.retiringPromptTrace = this.activeTurn?.trace;
     this.client?.dispose(error);
     this.activeTurn?.completion.reject(error);
     this.activeTurn = null;
@@ -511,6 +599,7 @@ export class PiInteractiveRunner {
     let force: ReturnType<typeof setTimeout> | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
+      this.teardownStarted = true;
       try { child.stdin?.end(); } catch { /* Process signals below still bound teardown. */ }
       const timeout = new Promise<void>((resolve, reject) => {
         term = this.setTimer(() => {

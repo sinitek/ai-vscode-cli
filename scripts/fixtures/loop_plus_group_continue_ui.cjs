@@ -15,6 +15,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
+const { fileURLToPath } = require("node:url");
 const { smokeSecretStorageArgs } = require("./vscode_smoke_args.cjs");
 
 const CONTINUE_MARKER = "SYNTHETIC_GROUP_CONTINUE_PANEL";
@@ -83,6 +84,46 @@ function freePort() {
 
 function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; }
+}
+
+function serializedEditorInputs(node) {
+  if (node?.type === "leaf") return node.data?.editors || [];
+  if (node?.type === "branch") return node.data.flatMap(serializedEditorInputs);
+  return [];
+}
+
+function readGroupEditorCheckpoint(root, extensionId, task) {
+  const storage = path.join(root, "user-data", "User", "workspaceStorage");
+  const workspace = fs.realpathSync(path.join(root, "workspace"));
+  const workspaceId = fs.readdirSync(storage).find(id => {
+    const uri = readJson(path.join(storage, id, "workspace.json"))?.folder;
+    return uri?.startsWith("file:") && fileURLToPath(uri) === workspace;
+  });
+  if (!workspaceId) return { workspaceId: null, layoutSaved: false, groupEditors: 0, binding: null };
+  const checkpoint = { workspaceId, layoutSaved: false, groupEditors: 0, binding: null };
+  const databaseFile = path.join(storage, workspaceId, "state.vscdb");
+  if (!fs.existsSync(databaseFile)) return checkpoint;
+  const { DatabaseSync } = require("node:sqlite");
+  const database = new DatabaseSync(databaseFile, { readOnly: true, timeout: 250 });
+  try {
+    const row = database.prepare("SELECT CAST(value AS TEXT) AS value FROM ItemTable WHERE key = ?")
+      .get("memento/workbench.parts.editor");
+    const layout = row && JSON.parse(row.value)["editorpart.state"];
+    checkpoint.layoutSaved = Boolean(layout);
+    for (const input of serializedEditorInputs(layout?.serializedGrid?.root)) {
+      if (input.id !== "workbench.editors.webviewInput") continue;
+      const editor = JSON.parse(input.value);
+      if (editor.extensionId !== extensionId || editor.providedId !== "sinitek-cli-tools.loopGroupChatChat") continue;
+      checkpoint.groupEditors += 1;
+      const binding = editor.state && JSON.parse(editor.state).loopGroupChat;
+      if (binding?.taskId === task.id && binding.workspaceKey === task.workspaceKey && binding.cli === task.cli) {
+        checkpoint.binding = binding;
+      }
+    }
+    return checkpoint;
+  } finally {
+    database.close();
+  }
 }
 
 function sampleProcesses() {
@@ -188,6 +229,15 @@ function planCleanupAction(input) {
   return { signal: "SIGTERM", retain: true, result: "signaled", reason: "SIGTERM" };
 }
 
+function sameGroupPage(before, after, taskId) {
+  return before.taskId === taskId && after.taskId === taskId
+    && before.groupChatTabs.length === 1 && after.groupChatTabs.length === 1
+    && Number.isInteger(before.groupChatTabs[0].viewColumn)
+    && before.groupChatTabs[0].viewColumn === after.groupChatTabs[0].viewColumn
+    && before.groupWebviewTargetIds.length === 1 && after.groupWebviewTargetIds.length === 1
+    && before.groupWebviewTargetIds[0] === after.groupWebviewTargetIds[0];
+}
+
 function runRound747SyntheticChecks() {
   const errors = [];
   const check = (condition, message) => { if (!condition) errors.push(message); };
@@ -219,8 +269,14 @@ function runRound747SyntheticChecks() {
   const replaced = [{ pid: 2, ppid: 10, pgid: 70 }];
   const escalation = planEscalationFromConfirmed(confirmed, { ok: true, rows: replaced }, { ok: true, rows: replaced }, 70);
   check(ownershipStable(replaced, replaced, 70) === true && escalation.signal === null && escalation.retain === true, "a replaced member must not be signaled when later snapshots agree");
+  const page = { taskId: "original", groupChatTabs: [{ label: "Loop 群聊", viewColumn: 1 }], groupWebviewTargetIds: ["original-frame"] };
+  check(sameGroupPage(page, { ...page, groupChatTabs: [{ label: "Loop 群聊 · session", viewColumn: 1 }] }, "original"), "a title suffix must preserve the exact task and frame identity");
+  check(!sameGroupPage(page, { ...page, taskId: "other" }, "original"), "a different task must fail page identity");
+  check(!sameGroupPage(page, { ...page, groupChatTabs: [...page.groupChatTabs, ...page.groupChatTabs] }, "original"), "a duplicate editor must fail page identity");
+  check(!sameGroupPage(page, { ...page, groupWebviewTargetIds: ["other-frame"] }, "original"), "a replacement frame must fail page continuity during continue");
+  check(!sameGroupPage(page, { ...page, groupWebviewTargetIds: ["original-frame", "other-frame"] }, "original"), "a duplicate frame must fail page identity");
   if (errors.length) throw new Error(errors.join("; "));
-  return { ok: true, checks: 7 };
+  return { ok: true, checks: 12 };
 }
 
 function runSyntheticGateSelfCheck() {
@@ -288,6 +344,7 @@ function listTasks(home) {
           workspaceKey: task.workspaceKey,
           cli: task.cli,
           sessionId: task.sessionId,
+          runtimeInterrupted: task.runtimeInterrupted,
           mainAiFailureCount: task.mainAiFailureCount ?? 0,
           userStopSource: task.userStopSource,
           mainAiFailureLimitReached: task.mainAiFailureLimitReached === true,
@@ -299,6 +356,55 @@ function listTasks(home) {
     }
   }
   return tasks;
+}
+
+function writeJsonAtomically(file, value) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  const mode = fs.statSync(file).mode;
+  fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode });
+  fs.renameSync(temporary, file);
+}
+
+function changeSyntheticTaskWorkspaceBinding(home, task, expectedWorkspaceKey, nextWorkspaceKey) {
+  const root = path.join(home, ".sinitek_cli");
+  const file = path.join(root, task.file);
+  const store = readJson(file);
+  assert.ok(store && Array.isArray(store.tasks), "synthetic task store must remain readable");
+  const matches = store.tasks.filter(item => item.id === task.id);
+  assert.equal(matches.length, 1, "synthetic task must have one authoritative record in its store");
+  const record = matches[0];
+  assert.equal(record.workspaceKey, expectedWorkspaceKey, "synthetic task workspace binding changed unexpectedly");
+  assert.equal(record.cli, task.cli, "synthetic task CLI identity changed unexpectedly");
+  assert.equal(record.sessionId, task.sessionId, "synthetic task session identity changed unexpectedly");
+  record.workspaceKey = nextWorkspaceKey;
+  writeJsonAtomically(file, store);
+  return { file, taskId: task.id, cli: task.cli, sessionId: task.sessionId };
+}
+
+function beginExplicitReconnectFallback(home, task) {
+  const temporaryWorkspaceKey = `${task.workspaceKey}_fixture-unavailable`;
+  return {
+    ...changeSyntheticTaskWorkspaceBinding(home, task, task.workspaceKey, temporaryWorkspaceKey),
+    originalWorkspaceKey: task.workspaceKey,
+    temporaryWorkspaceKey,
+    restored: false,
+  };
+}
+
+function restoreExplicitReconnectFallback(home, fallback) {
+  if (!fallback || fallback.restored) return fallback;
+  const store = readJson(fallback.file);
+  assert.ok(store && Array.isArray(store.tasks), "synthetic task store must remain readable during binding restoration");
+  const matches = store.tasks.filter(item => item.id === fallback.taskId);
+  assert.equal(matches.length, 1, "synthetic task must still have one authoritative record during binding restoration");
+  const record = matches[0];
+  assert.equal(record.cli, fallback.cli, "synthetic task CLI identity changed before binding restoration");
+  assert.equal(record.sessionId, fallback.sessionId, "synthetic task session identity changed before binding restoration");
+  assert.equal(record.workspaceKey, fallback.temporaryWorkspaceKey, "synthetic task binding changed before safe restoration");
+  record.workspaceKey = fallback.originalWorkspaceKey;
+  writeJsonAtomically(fallback.file, store);
+  fallback.restored = true;
+  return fallback;
 }
 
 function seedWatchdogAttempts(candidate, home, task) {
@@ -333,10 +439,38 @@ function seedWatchdogAttempts(candidate, home, task) {
   return { closedFile, closedSession, contents, closedParent };
 }
 
-function taskMessageIds(home, task, sessionId) {
+function readTaskSessionMessages(home, task, sessionId) {
   const file = path.join(home, ".sinitek_cli", "messages", task.workspaceKey, task.cli, `${sessionId}.json`);
-  return (readJson(file)?.messages || []).filter((message) => message.id === task.id
+  return readJson(file)?.messages;
+}
+
+function taskMessageIds(home, task, sessionId) {
+  return (readTaskSessionMessages(home, task, sessionId) || []).filter((message) => message.id === task.id
     || (message.loopTaskId === task.id && message.taskRole === "main")).map((message) => message.id);
+}
+
+function readClassicMainMessageEvidence(home, task, restart) {
+  const messages = readTaskSessionMessages(home, task, task.sessionId);
+  if (!Array.isArray(messages)) return { messagesReadable: false };
+  const originalMain = messages.findLastIndex(message => message?.taskRole === "main" && message.loopTaskId === task.id);
+  const laterMain = restart.laterMainId
+    ? messages.findLastIndex(message => message?.taskRole === "main" && message.loopTaskId === restart.laterMainId)
+    : -1;
+  const laterTask = listTasks(home).find(item => item.id === restart.laterMainId
+    && item.workspaceKey === task.workspaceKey && item.cli === task.cli && item.sessionId === task.sessionId);
+  return {
+    messagesReadable: true,
+    originalMessagesPresent: restart.sessionId === task.sessionId
+      ? restart.originalMessageIds.every(id => messages.some(message => message?.id === id))
+      : null,
+    originalMainMarkerPresent: originalMain >= 0,
+    ...(restart.laterMainId ? {
+      laterControlMainMarkerPresent: laterMain >= 0,
+      laterControlStopped: laterTask?.status === "stopped",
+      laterControlFollowsOriginalMainMarker: originalMain >= 0 && laterMain >= 0 ? laterMain > originalMain : null,
+      laterControlIsLatestMainMarker: laterMain >= 0 && laterMain === messages.findLastIndex(message => message?.taskRole === "main"),
+    } : {}),
+  };
 }
 
 function seedLaterStoppedMain(home, task, sessionId) {
@@ -347,7 +481,7 @@ function seedLaterStoppedMain(home, task, sessionId) {
   const id = `${task.id}-later-main`;
   const communicationDir = path.join(root, "loop-communications", id);
   const createdAt = Date.now();
-  store.tasks.push({ ...parent, id, sessionId, communicationDir, mainCommunicationFile: path.join(communicationDir, "main-task.md"),
+  store.tasks.push({ ...parent, id, sessionId, status: "stopped", communicationDir, mainCommunicationFile: path.join(communicationDir, "main-task.md"),
     createdAt, updatedAt: createdAt, currentRound: 1, activeSubtaskId: null, activeSubtaskIds: [], subTasks: [], rounds: [] });
   fs.writeFileSync(file, JSON.stringify(store));
   const messageFile = path.join(root, "messages", task.workspaceKey, task.cli, `${sessionId}.json`);
@@ -513,7 +647,7 @@ setInterval(() => {
 `;
 }
 
-function testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication, automaticWake, traceStartup = false }) {
+function testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication, automaticWake, recoveryMode = "task-id", traceStartup = false, classicTaskIdCrash = false }) {
   return `"use strict";
 const fs = require("node:fs");
 const os = require("node:os");
@@ -548,26 +682,42 @@ exports.run = async () => {
     await vscode.commands.executeCommand("sinitek-cli-tools.openPanel");
   }
   const crashTaskFile = path.join(root, "crash-task.json");
+  const groupEditors = () => vscode.window.tabGroups.all.flatMap(group => group.tabs)
+    .filter(tab => /^Loop\\+? 群聊/.test(tab.label));
   if (restored && fs.existsSync(crashTaskFile)) {
     await vscode.commands.executeCommand("sinitek-cli-tools.openPanel");
     const taskId = JSON.parse(fs.readFileSync(crashTaskFile, "utf8")).taskId;
-    if (!${Boolean(automaticWake)}) await vscode.commands.executeCommand("sinitek-cli-tools.openLoopGroupChat", taskId);
+    if (!${Boolean(automaticWake)} && ${JSON.stringify(recoveryMode)} === "task-id") {
+      const existingGroupEditors = ${classicTaskIdCrash} ? groupEditors().length : 0;
+      if (existingGroupEditors === 0) await vscode.commands.executeCommand("sinitek-cli-tools.openLoopGroupChat", taskId);
+      if (${classicTaskIdCrash}) {
+        fs.writeFileSync(path.join(root, "task-id-opened.json"), JSON.stringify({ taskId, existingGroupEditors }));
+      }
+    }
   }
   const writeFocus = () => {
     const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => ({
-      label: tab.label, isActive: tab.isActive,
+      label: tab.label, isActive: tab.isActive, viewColumn: group.viewColumn,
     })));
     const latest = { at: Date.now(), tabs, count: tabs.length, groupChat: tabs.filter((tab) => /^Loop\\+? 群聊/.test(String(tab.label || ""))) };
     fs.writeFileSync(path.join(root, "workbench-focus.json"), JSON.stringify({ latest }, null, 2));
   };
   writeFocus();
   const timer = setInterval(writeFocus, 200);
-  let opened = restored && !${Boolean(automaticWake)};
+  let opened = restored && (!${Boolean(automaticWake)} || ${JSON.stringify(recoveryMode)} === "auto-restore");
   fs.writeFileSync(path.join(root, "host-ready.json"), JSON.stringify({
     vscode: vscode.version, extensionId: extension.id, extensionPath: extension.extensionPath, isActive: extension.isActive, home: expectedHome, pid: process.pid,
   }));
   const until = Date.now() + ${Math.max(30000, timeoutMs - 20000)};
+  let groupClosed = false;
   while (Date.now() < until && !fs.existsSync(path.join(root, "host-finish.signal"))) {
+    if (${classicTaskIdCrash} && !restored && !groupClosed && fs.existsSync(path.join(root, "close-group-before-crash"))) {
+      if (!groupEditors().length || !await vscode.window.tabGroups.close(groupEditors(), true) || groupEditors().length) {
+        throw new Error("Could not close the group editor before the task-ID crash");
+      }
+      groupClosed = true;
+      fs.writeFileSync(path.join(root, "group-closed-before-crash"), "closed");
+    }
     if (!restored && fs.existsSync(path.join(root, "reload-request")) && !fs.existsSync(path.join(root, "reload-started"))) {
       fs.writeFileSync(path.join(root, "reload-started"), String(process.pid));
       await vscode.commands.executeCommand(${JSON.stringify(restartApplication ? "workbench.action.quit" : "workbench.action.reloadWindow")});
@@ -963,7 +1113,11 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, crashApplication, automaticWake, evidenceDir, classicLoop = false }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, shadowMissingMain, crashApplication, crashExtensionHostOnly, explicitReconnectAfterHostCrash, automaticWake, recoveryMode = "task-id", evidenceDir, classicLoop = false }) {
+  const crashes = crashApplication || crashExtensionHostOnly;
+  const classicAutoRestore = classicLoop && crashApplication && recoveryMode === "auto-restore";
+  const classicTaskIdCrash = classicLoop && crashApplication && recoveryMode === "task-id";
+  const verifyMainTab = crashExtensionHostOnly || (classicAutoRestore && dropMainTab);
   const readyDeadline = Date.now() + 70000;
   while (Date.now() < readyDeadline && !fs.existsSync(path.join(root, "host-ready.json"))) {
     if (report.exit) throw new Error(`VS Code exited before ready: ${JSON.stringify(report.exit)}`);
@@ -1037,7 +1191,7 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     if (restoreEditor) {
       await waitUntil(() => readFixtureLedger(root).setupSessions?.length, "original main CLI session", 20000);
     }
-    if (crashApplication) {
+    if (crashes) {
       report.task = listTasks(home).find((item) => item.id === task.id);
       assert.equal(report.task?.status, "running");
       assert.deepEqual(readFixtureLedger(root).setupSessions, [report.task.sessionId]);
@@ -1054,13 +1208,14 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       }, "stopped synthetic task", 20000).then((current) => { report.task = current; });
       fs.writeFileSync(path.join(root, "release-setup"), "stopped\n");
     }
-    if (!crashApplication) await waitUntil(async () => groupEvaluate(`(() => {
+    if (!crashes) await waitUntil(async () => groupEvaluate(`(() => {
       const button = document.querySelector('[data-action="continueTask"]');
       return Boolean(button && !button.disabled);
     })()`), "enabled continue button", 20000);
     let restartSettingsFile;
     let closedControl;
     let laterMainId;
+    let checkRestoredMainTab;
     if (restoreEditor) {
       const settingsDir = path.join(home, ".sinitek_cli", "workspace-settings");
       restartSettingsFile = path.join(settingsDir, fs.readdirSync(settingsDir).find((name) => name.endsWith(".json")));
@@ -1078,20 +1233,53 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
         const current = readJson(restartSettingsFile)?.conversationTabs;
         return current?.tabs.length === 2 && current.activeTabId !== mainTabId && current.activeTabId;
       }, "unrelated conversation tab selected", 10000);
-      if (crashApplication) {
+      if (crashes) {
+        if (classicTaskIdCrash) {
+          fs.writeFileSync(path.join(root, "close-group-before-crash"), "close");
+          await waitUntil(() => fs.existsSync(path.join(root, "group-closed-before-crash")), "group editor closed before task-ID crash", 10000);
+          await waitUntil(() => {
+            const layout = readGroupEditorCheckpoint(root, extensionId, task);
+            return layout.layoutSaved && layout.groupEditors === 0;
+          }, "VS Code to persist the closed group editor before task-ID crash", 90000);
+          assert.equal(listTasks(home).find(item => item.id === task.id)?.status, "running");
+          assert.equal(readJson(restartSettingsFile).conversationTabs.activeTabId, otherTabId);
+        }
+        if (classicAutoRestore) {
+          // The workbench flushes its editor layout on its own schedule. A
+          // rendered Webview can still be absent from a fresh profile's database.
+          const startedAt = Date.now();
+          await waitUntil(() => {
+            const current = readGroupEditorCheckpoint(root, extensionId, task);
+            report.editorCheckpoint = {
+              ...current,
+              elapsedMs: Date.now() - startedAt,
+              nativeSessionMatches: current.binding?.sessionId === report.task.sessionId,
+            };
+            return current.binding;
+          }, "VS Code to persist the original group editor before SIGKILL", 90000);
+          assert.equal(listTasks(home).find(item => item.id === task.id)?.status, "running");
+          assert.deepEqual(readFixtureLedger(root).setupSessions, [report.task.sessionId]);
+        }
         fs.writeFileSync(path.join(root, "crash-task.json"), JSON.stringify({ taskId: task.id }));
         fs.writeFileSync(path.join(root, "reload-started"), String(activation.pid));
       } else fs.writeFileSync(path.join(root, "reload-request"), "reload");
       if (relaunch) {
+        if (explicitReconnectAfterHostCrash) report.preCrashGroupTargetId = groupTargetId;
         browser.close();
         await relaunch(() => {
+          if (report.editorCheckpoint) {
+            const saved = readGroupEditorCheckpoint(root, extensionId, task);
+            report.editorCheckpoint.afterCrash = saved;
+            assert.equal(saved.workspaceId, report.editorCheckpoint.workspaceId);
+            assert.deepEqual(saved.binding, report.editorCheckpoint.binding);
+          }
           if (automaticWake) {
             const stored = listTasks(home).find(item => item.id === task.id);
             assert.ok(stored, "isolated parent must survive the crashed host");
             closedControl = seedWatchdogAttempts(candidate, home, stored);
             fs.writeFileSync(path.join(root, "await-watchdog"), String(Date.now()));
           }
-          if (classicLoop) laterMainId = seedLaterStoppedMain(home, report.task, sessionId);
+          if (classicLoop && crashes && (!verifyMainTab || shadowMissingMain)) laterMainId = seedLaterStoppedMain(home, report.task, sessionId);
           if (!dropMainTab) return;
           const settings = readJson(restartSettingsFile);
           settings.conversationTabs.tabs = settings.conversationTabs.tabs.filter((tab) => tab.id !== mainTabId);
@@ -1106,17 +1294,197 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
         return next && next.pid !== activation.pid && next;
       }, "new extension host for the same workspace", 40000);
       assert.equal(after.extensionPath, activation.extensionPath);
+      assert.equal(after.home, activation.home);
+      if (explicitReconnectAfterHostCrash) {
+        assert.equal(report.extensionHostCrash?.workbenchStillAlive, true);
+        assert.notEqual(report.extensionHostCrash?.extensionHostPidBefore, report.extensionHostCrash?.extensionHostPidAfter);
+        assert.equal(after.pid, report.extensionHostCrash.extensionHostPidAfter);
+      assert.equal(report.extensionHostCrash.applicationPid, report.pid);
+      }
+      report.restart = { mainTabId, sessionId, originalMessageIds, setupSessions, otherTabId, beforePid: activation.pid, afterPid: after.pid,
+        ...(laterMainId ? { laterMainId } : {}) };
       if (!automaticWake) {
-        const revived = await bindGroupEditor(browser, port, extensionId, task.id, groupTargetId);
+        let revived;
+        if (explicitReconnectAfterHostCrash) {
+          const stale = await bindGroupEditor(browser, port, extensionId, task.id);
+          assert.equal(stale.target.id, groupTargetId, "the retained iframe must be the pre-crash group chat");
+          report.recoveryPath = "host-only-explicit-reconnect";
+          report.reconnect = await stale.evaluate(`(() => ({
+            taskId: document.body?.dataset.taskId || "",
+            link: document.querySelector("#groupChatReconnect a")?.textContent?.trim() || "",
+            visible: Boolean(document.querySelector("#groupChatReconnect a")?.getClientRects().length),
+            title: document.title,
+          }))()`);
+          report.reconnect.before = {
+            targetId: stale.target.id,
+            workbench: readJson(path.join(root, "workbench-focus.json"))?.latest ?? null,
+          };
+          assert.equal(report.reconnect.taskId, task.id);
+          assert.equal(report.reconnect.link, "重新连接群聊");
+          assert.equal(report.reconnect.before?.workbench?.groupChat?.length, 1);
+          await waitUntil(async () => stale.evaluate(`Boolean(document.querySelector("#groupChatReconnect a")?.getClientRects().length)`),
+            "stale group page to expose the explicit reconnect link", 35000);
+          assert.equal(readFixtureLedger(root).continueCalls, 0, "reconnect must not continue the task");
+          assert.equal(report.reconnect.before.workbench.tabs.some(tab => tab.label === "unrelated.txt"), true);
+          await stale.evaluate(`document.querySelector("#groupChatReconnect a")?.focus()`);
+          assert.equal(await stale.evaluate(`document.activeElement?.textContent?.trim() || ""`), "重新连接群聊");
+          report.reconnect.oldPageErrors = pageErrors(stale.session);
+          assert.deepEqual(report.reconnect.oldPageErrors, []);
+          await browser.send("Input.dispatchKeyEvent", {
+            type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 36, text: "\\r",
+          }, stale.session.sessionId);
+          await browser.send("Input.dispatchKeyEvent", {
+            type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 36,
+          }, stale.session.sessionId);
+          await waitUntil(async () => {
+            const targets = (await listTargets(port)).filter(item => item.type === "iframe" && item.url.includes(extensionId)
+              && !item.url.includes("purpose=webviewView"));
+            return targets.length === 1 && targets[0].id !== groupTargetId ? targets[0] : null;
+          }, "trusted Enter to replace the stale group-chat iframe", 20000);
+          revived = await bindGroupEditor(browser, port, extensionId, task.id, groupTargetId);
+          groupSession = revived.session;
+          groupEvaluate = revived.evaluate;
+          await pause(300);
+          const pages = readJson(path.join(root, "workbench-focus.json"))?.latest;
+          report.reconnect.after = {
+            targetId: revived.target.id,
+            taskId: await groupEvaluate("document.body?.dataset.taskId || \"\""),
+            oldTargetReplaced: revived.target.id !== groupTargetId,
+            groupEditorCount: pages?.groupChat?.length ?? null,
+            groupTabs: pages?.groupChat || [],
+            sameEditorGroup: pages?.groupChat?.[0]?.viewColumn === report.reconnect.before.workbench.groupChat[0].viewColumn,
+            unrelatedEditorRetained: pages?.tabs?.some(tab => tab.label === "unrelated.txt") ?? null,
+            unrelatedConversationSelected: readJson(restartSettingsFile)?.conversationTabs?.activeTabId === report.restart.otherTabId,
+            continueCalls: readFixtureLedger(root).continueCalls,
+          };
+          assert.equal(report.reconnect.after.taskId, task.id);
+          assert.equal(report.reconnect.after.oldTargetReplaced, true);
+          assert.equal(report.reconnect.after.groupEditorCount, 1);
+          assert.equal(report.reconnect.after.groupTabs.length, 1);
+          assert.equal(report.reconnect.after.sameEditorGroup, true);
+          assert.equal(report.reconnect.after.unrelatedEditorRetained, true);
+          assert.equal(report.reconnect.after.unrelatedConversationSelected, true);
+          assert.equal(report.reconnect.after.continueCalls, 0);
+        } else if (recoveryMode === "auto-restore") {
+          try {
+            revived = await bindGroupEditor(browser, port, extensionId, task.id, crashExtensionHostOnly ? undefined : groupTargetId);
+            report.recoveryPath = "vscode-auto-restore";
+          } catch (error) {
+            const log = fs.existsSync(path.join(root, "vscode.log")) ? fs.readFileSync(path.join(root, "vscode.log"), "utf8") : "";
+            const tabs = readJson(path.join(root, "workbench-focus.json"))?.latest;
+            report.afterRestartEditorTabs = tabs ?? null;
+            report.recoveryPath = /主任务标签重新打开群聊/u.test(log) ? "main-tab-fallback"
+              : tabs?.groupChat?.length ? "group-editor-restored-page-unavailable" : "group-chat-not-restored";
+            throw new Error(`自动恢复群聊失败，检测到恢复路径 ${report.recoveryPath}: ${error.message}`);
+          }
+        } else {
+          try {
+            if (classicTaskIdCrash) {
+              report.taskIdOpen = readJson(path.join(root, "task-id-opened.json"));
+              assert.deepEqual(report.taskIdOpen, { taskId: task.id, existingGroupEditors: 0 });
+            }
+            revived = await bindGroupEditor(browser, port, extensionId, task.id, groupTargetId);
+            report.recoveryPath = "task-id-direct";
+          } catch (error) {
+            const log = fs.existsSync(path.join(root, "vscode.log")) ? fs.readFileSync(path.join(root, "vscode.log"), "utf8") : "";
+            report.recoveryPath = /主任务标签重新打开群聊/u.test(log) ? "main-tab-fallback" : "task-id-open-failed";
+            throw new Error(`按任务 ID 恢复群聊失败，检测到恢复路径 ${report.recoveryPath}: ${error.message}`);
+          }
+        }
         groupSession = revived.session;
         groupEvaluate = revived.evaluate;
-        await waitUntil(() => groupEvaluate(`!!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "restored original group chat", 20000);
+        if (report.editorCheckpoint) {
+          report.editorCheckpoint.restored = {
+            workspaceId: readGroupEditorCheckpoint(root, extensionId, task).workspaceId,
+            tabs: readJson(path.join(root, "workbench-focus.json"))?.latest?.groupChat,
+            task: listTasks(home).find(item => item.id === task.id),
+            unrelatedConversationSelected: readJson(restartSettingsFile)?.conversationTabs?.activeTabId === otherTabId,
+          };
+        }
+        if (verifyMainTab) {
+          const sidebar = await waitForTarget(port, item => item.type === "iframe" && item.url.includes("purpose=webviewView") && item.url.includes(extensionId), 15000);
+          const evaluate = await bindFrame(browser, await attach(browser, sidebar));
+          const readVisibleTabs = () => evaluate(`Array.from(document.querySelectorAll(".conversation-tab"), tab => ({
+              id: tab.dataset.conversationTabId, selected: tab.getAttribute("aria-selected") === "true"
+            }))`);
+          await waitUntil(async () => {
+            const tabs = await readVisibleTabs();
+            return tabs.some(tab => tab.selected && tab.id === otherTabId) && tabs;
+          }, "unrelated conversation visible and selected after host recovery", 15000);
+          const stored = readJson(restartSettingsFile).conversationTabs;
+          const startupTargets = stored.tabs.filter(tab => tab.cli === task.cli && tab.sessionId === sessionId);
+          if (dropMainTab && startupTargets.length) {
+            // Startup may recover the original session before the user asks to
+            // resume. Use the normal close button to exercise a genuinely
+            // missing conversation at the point of the group-chat click.
+            assert.equal(startupTargets.length, 1);
+            const [replacement] = startupTargets;
+            assert.notEqual(replacement.id, mainTabId);
+            assert.notEqual(replacement.id, otherTabId);
+            report.startupRecreatedMainTab = true;
+            await waitUntil(() => evaluate(`(() => {
+              const tab = Array.from(document.querySelectorAll(".conversation-tab")).find(
+                item => item.dataset.conversationTabId === ${JSON.stringify(replacement.id)});
+              const close = tab?.querySelector(".conversation-tab-close:not(:disabled)");
+              if (!close || tab.getAttribute("aria-selected") === "true") return false;
+              close.click();
+              return true;
+            })()`), "close the idle main conversation created during startup", 20000);
+            await waitUntil(() => {
+              const tabs = readJson(restartSettingsFile)?.conversationTabs;
+              return tabs?.tabs.length === 1 && tabs.activeTabId === otherTabId && tabs;
+            }, "persist closure of the startup-created main conversation", 10000);
+            await waitUntil(async () => {
+              const tabs = await readVisibleTabs();
+              return tabs.length === 1 && tabs[0].id === otherTabId && tabs[0].selected && tabs;
+            }, "show only the unrelated conversation after closing the main conversation", 10000);
+          }
+          checkRestoredMainTab = async () => {
+            const visible = await readVisibleTabs();
+            const current = readJson(restartSettingsFile).conversationTabs;
+            report.mainTabBeforeContinue = {
+              originalTabInSidebar: visible.some(tab => tab.id === mainTabId),
+              originalTabInStore: current.tabs.some(tab => tab.id === mainTabId),
+              originalSessionTabCount: current.tabs.filter(tab => tab.cli === task.cli && tab.sessionId === sessionId).length,
+              visibleTabCount: visible.length,
+              unrelatedSelected: current.activeTabId === otherTabId && visible.some(tab => tab.id === otherTabId && tab.selected),
+            };
+            assert.deepEqual(report.mainTabBeforeContinue, {
+              originalTabInSidebar: !dropMainTab, originalTabInStore: !dropMainTab,
+              originalSessionTabCount: dropMainTab ? 0 : 1, visibleTabCount: dropMainTab ? 1 : 2, unrelatedSelected: true,
+            });
+          };
+          await checkRestoredMainTab();
+        }
+        if (verifyMainTab) report.nativeMainMessageEvidence = readClassicMainMessageEvidence(home, report.task, report.restart);
+        try {
+          await waitUntil(() => groupEvaluate(`!!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "enabled continue on the restored original group chat", 20000);
+        } catch (error) {
+          if (verifyMainTab) {
+            report.recoveredGroupControls = await groupEvaluate(`({
+              taskMatches: document.body?.dataset.taskId === ${JSON.stringify(task.id)},
+              continueDisabled: document.querySelector('[data-action="continueTask"]')?.disabled ?? null,
+              hasStop: Boolean(document.querySelector('[data-action="stopTask"]'))
+            })`).catch(() => null);
+          }
+          throw error;
+        }
+        if (classicTaskIdCrash || verifyMainTab) {
+          const interrupted = listTasks(home).find(item => item.id === task.id);
+          assert.equal(interrupted?.status, "stopped");
+          assert.equal(interrupted.runtimeInterrupted, true);
+          assert.equal(interrupted.workspaceKey, task.workspaceKey);
+          assert.equal(interrupted.cli, task.cli);
+          assert.equal(interrupted.sessionId, sessionId);
+          if (verifyMainTab) assert.equal(interrupted.userStopSource, undefined);
+          report.continuableTask = { status: interrupted.status, runtimeInterrupted: interrupted.runtimeInterrupted, sessionMatches: true };
+        }
         await groupEvaluate('document.body.dataset.restartSmoke = "restored"');
       }
       assert.equal(readFixtureLedger(root).continueCalls, 0);
       assert.equal(readJson(restartSettingsFile).conversationTabs.activeTabId, otherTabId);
-      report.restart = { mainTabId, sessionId, originalMessageIds, setupSessions, otherTabId, beforePid: activation.pid, afterPid: after.pid,
-        ...(laterMainId ? { laterMainId } : {}) };
     }
     if (automaticWake) {
       const startedAt = Number(fs.readFileSync(path.join(root, "await-watchdog"), "utf8"));
@@ -1160,10 +1528,34 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     const pagesBefore = readJson(path.join(root, "workbench-focus.json"))?.latest || null;
     const targetsBefore = (await listTargets(port)).filter((item) => item.type === "iframe" && /webview/i.test(item.url) && !String(item.url).includes("purpose=webviewView"));
     report.pagesBefore = {
+      taskId: identity.taskId,
       editorTabs: pagesBefore?.count ?? null,
       groupChatTabs: pagesBefore?.groupChat || [],
       groupWebviewTargets: targetsBefore.length,
+      groupWebviewTargetIds: targetsBefore.map(target => target.id),
     };
+    if (classicTaskIdCrash || verifyMainTab) {
+      assert.equal(identity.taskId, task.id);
+      assert.equal(report.pagesBefore.groupChatTabs.length, 1);
+      assert.equal(report.pagesBefore.groupWebviewTargets, 1);
+    }
+    if (shadowMissingMain) await checkRestoredMainTab();
+    if (verifyMainTab || ((classicAutoRestore || classicTaskIdCrash) && report.restart?.laterMainId)) {
+      report.nativeMainMessageEvidence = readClassicMainMessageEvidence(home, report.task, report.restart);
+      if (verifyMainTab) {
+        const evidence = report.nativeMainMessageEvidence;
+        assert.equal(evidence.messagesReadable, true);
+        assert.equal(evidence.originalMessagesPresent, true);
+        assert.equal(evidence.originalMainMarkerPresent, true);
+        if (shadowMissingMain) {
+          assert.equal(evidence.laterControlMainMarkerPresent, true, "later control must have its own exact main marker");
+          assert.equal(evidence.laterControlStopped, true, "later control must be stopped in the same workspace, CLI and session");
+          assert.equal(evidence.laterControlFollowsOriginalMainMarker, true, "original main marker must precede the later control");
+          assert.equal(evidence.laterControlIsLatestMainMarker, true, "later control must shadow the original main marker");
+        }
+      }
+    }
+    const taskBeforeContinue = listTasks(home).find(item => item.id === task.id);
     const first = await groupEvaluate(`(() => {
       const button = document.querySelector('[data-action="continueTask"]');
       if (!button || button.disabled) return { ok: false, reason: "continue-unavailable" };
@@ -1192,12 +1584,39 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       };
     })()`);
     report.firstRequest = first;
-    await waitUntil(async () => {
-      const state = readFixtureLedger(root);
-      return state.continueCalls >= 1 ? state : null;
-    }, "first continue main call", 30000);
+    try {
+      await waitUntil(async () => {
+        const state = readFixtureLedger(root);
+        return state.continueCalls >= 1 ? state : null;
+      }, "first continue main call", 30000);
+    } catch (error) {
+      throw new Error(`恢复路径 ${report.recoveryPath || "unknown"} 未向原主会话发出续跑: ${error.message}`);
+    }
     await pause(500);
     const during = readFixtureLedger(root);
+    const taskAfterFirstContinue = listTasks(home).find(item => item.id === task.id);
+    assert.equal(during.setupSessions.length, 1, "the fixture must identify one original native session");
+    assert.deepEqual(during.continueSessions, during.setupSessions, "continue must target only the original native session");
+    assert.equal(taskAfterFirstContinue?.status, "running", "the original task must be running while the stub holds continue");
+    assert.equal(taskAfterFirstContinue.workspaceKey, task.workspaceKey);
+    assert.equal(taskAfterFirstContinue.cli, task.cli);
+    const originalNativeSession = report.restart?.sessionId || during.setupSessions[0];
+    report.taskLifecycle = {
+      beforeContinue: taskBeforeContinue ? { status: taskBeforeContinue.status, runtimeInterrupted: taskBeforeContinue.runtimeInterrupted } : null,
+      afterFirstContinueDispatch: taskAfterFirstContinue ? {
+        status: taskAfterFirstContinue.status,
+        runtimeInterrupted: taskAfterFirstContinue.runtimeInterrupted,
+        sessionMatches: taskAfterFirstContinue.sessionId ? taskAfterFirstContinue.sessionId === originalNativeSession : null,
+      } : null,
+      continueLedger: { calls: during.continueCalls, sessions: during.continueSessions },
+      taskEventsAfterDispatch: productLoopLines(home).filter(line => line.includes(task.id)),
+    };
+    if (verifyMainTab) {
+      const resumed = listTasks(home).find(item => item.id === task.id);
+      assert.equal(resumed?.status, "running");
+      assert.equal(resumed.sessionId, report.restart.sessionId);
+      report.resumedTask = { originalTask: true, originalSession: true, status: resumed.status };
+    }
     const repeat = await groupEvaluate(`(() => {
       const button = document.querySelector('[data-action="continueTask"]');
       const before = {
@@ -1233,7 +1652,16 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       assert.deepEqual(afterRepeat.continueSessions, [sessionId], "CLI must receive the request in the restored main tab's session");
       if (!report.restart.sessionId.startsWith("local_")) assert.equal(sessionId, report.restart.sessionId);
       for (const originalSession of report.restart.setupSessions) assert.equal(sessionId, originalSession);
-      if (laterMainId) assert.equal(listTasks(home).find(item => item.id === laterMainId)?.status, "stopped");
+      if (verifyMainTab) {
+        const matching = current.tabs.filter(tab => tab.cli === task.cli && tab.sessionId === sessionId);
+        assert.deepEqual(matching.map(tab => tab.id), [current.activeTabId]);
+        report.mainTabAfterContinue = { originalSessionTabCount: matching.length, originalTabReused: current.activeTabId === report.restart.mainTabId };
+      }
+      if (laterMainId) {
+        const laterControl = listTasks(home).find(item => item.id === laterMainId);
+        assert.equal(laterControl?.status, "stopped");
+        if (shadowMissingMain) report.laterControlAfterContinue = { status: laterControl.status };
+      }
       const messageIds = taskMessageIds(home, task, sessionId);
       assert.ok(report.restart.originalMessageIds.every((id) => messageIds.includes(id)), "restored session must retain the original main messages");
       report.restart.resumedSessionId = sessionId;
@@ -1257,9 +1685,11 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     report.repeat = repeat;
     report.identityAfter = identityAfter;
     report.pagesAfter = {
+      taskId: identityAfter.taskId,
       editorTabs: pagesAfterRaw?.count ?? null,
       groupChatTabs: pagesAfterRaw?.groupChat || [],
       groupWebviewTargets: targetsAfter.length,
+      groupWebviewTargetIds: targetsAfter.map(target => target.id),
     };
     report.webviewErrors = pageErrors(groupSession);
     // The stub intentionally returns invalid text when released. Stop the real
@@ -1284,13 +1714,24 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     assert.equal(report.shutdownStop, true, "active main conversation must expose stop");
     await waitUntil(() => listTasks(home).some(item => item.id === task.id && item.status === "stopped"
       && item.userStopSource === "ai-panel"), "committed main stop before releasing the stub", 15000);
+    const stoppedTask = listTasks(home).find(item => item.id === task.id);
+    report.taskLifecycle.afterExplicitStop = stoppedTask ? {
+      status: stoppedTask.status,
+      runtimeInterrupted: stoppedTask.runtimeInterrupted,
+      userStopSource: stoppedTask.userStopSource,
+      sessionMatches: stoppedTask.sessionId ? stoppedTask.sessionId === originalNativeSession : null,
+    } : null;
     fs.writeFileSync(path.join(root, "release-continue"), "release\n");
     const settled = await waitForLedgerWriters(root);
+    report.taskLifecycle.settledEvents = productLoopLines(home).filter(line => line.includes(task.id));
     const finalLedger = settled.ledger || readFixtureLedger(root);
+    assert.deepEqual(finalLedger.continueSessions, during.setupSessions, "the final ledger must retain exactly one continue to the original native session");
     report.mainCalls = { during, afterRepeat, final: finalLedger };
-    const sameGroup = report.pagesBefore.groupChatTabs.length === 1
-      && report.pagesAfter.groupChatTabs.length === 1
-      && report.pagesBefore.groupChatTabs[0].label === report.pagesAfter.groupChatTabs[0].label;
+    if (shadowMissingMain) {
+      assert.deepEqual([during.continueCalls, afterRepeat.continueCalls], [1, 1]);
+      assert.deepEqual(finalLedger.continueSessions, [report.restart.sessionId]);
+    }
+    const sameGroup = sameGroupPage(report.pagesBefore, report.pagesAfter, task.id);
     report.blockSignal = identity.taskId !== task.id || identityAfter.taskId !== task.id || !sameGroup;
     const repeatGate = assessGroupContinuePass({
       checkExit: false,
@@ -1306,15 +1747,20 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
     if (first.afterBusy !== "true" || first.afterDisabled !== true) problems.push(`first request feedback was ${JSON.stringify({ busy: first.afterBusy, disabled: first.afterDisabled, label: first.afterLabel })}`);
     if (!String(first.afterLabel).includes("正在启动续跑")) problems.push("first request did not show 正在启动续跑");
     if (identity.taskId !== task.id || identityAfter.taskId !== task.id) problems.push("group chat task identity changed or did not match the synthetic task");
+    const expectedRecoveryPath = explicitReconnectAfterHostCrash ? "host-only-explicit-reconnect"
+      : recoveryMode === "auto-restore" ? "vscode-auto-restore" : "task-id-direct";
+    if (restoreEditor && report.recoveryPath !== expectedRecoveryPath) problems.push(`recovery path was ${report.recoveryPath}, expected ${expectedRecoveryPath}`);
     if (!sameGroup || report.pagesBefore.groupWebviewTargets !== 1 || report.pagesAfter.groupWebviewTargets !== 1) problems.push("group chat page count did not stay on the original page");
     if (report.pagesBefore.editorTabs !== report.pagesAfter.editorTabs) problems.push("editor page count changed during the repeated continue");
     if (report.webviewErrors.length) problems.push(`webview errors: ${report.webviewErrors.slice(0, 3).join(" | ")}`);
     report.problems = problems;
     report.assertions = {
       passed: problems.length === 0,
+      recoveryPath: report.recoveryPath,
       originalTaskId: task.id,
       originalGroupTitle: identity.title,
       groupChatPages: report.pagesAfter.groupChatTabs.length,
+      sameEditorGroup: sameGroup,
       editorPages: report.pagesAfter.editorTabs,
       firstFeedback: { busy: first.afterBusy, disabled: first.afterDisabled, label: first.afterLabel, dialogOpened: first.dialogOpened },
       repeatFeedback: repeat,
@@ -1485,23 +1931,27 @@ function productLoopLines(home) {
 async function runGroupContinueHost(options) {
   assert.equal(process.platform, "darwin", "group-continue-panel is macOS Extension Development Host evidence");
   const product = options.product;
-  const restoreEditor = options.reloadWindow || options.restartApplication;
+  const restoreEditor = options.reloadWindow || options.restartApplication || options.crashExtensionHostOnly;
   const timeoutMs = options.timeoutMs || 210000;
   const code = vscodeExecutable();
   assert.ok(fs.existsSync(code), `未找到 VS Code：${code}`);
   runRound747SyntheticChecks();
   const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()).replaceAll("-", "");
-  const temporaryRoot = options.temporaryRoot || path.join(os.homedir(), "work", "tmp", date);
+  const temporaryRoot = options.temporaryRoot || process.env.SINITEK_LOOP_CONTINUE_TEMP_ROOT || path.join(os.homedir(), "work", "tmp", date);
   fs.mkdirSync(temporaryRoot, { recursive: true });
   const root = fs.mkdtempSync(path.join(temporaryRoot, "gc-"));
-  const candidate = path.join(root, "candidate");
+  const extensions = path.join(root, "extensions");
+  const sourceManifest = readJson(path.join(product, "package.json"));
+  const candidate = options.crashExtensionHostOnly
+    ? path.join(extensions, `${sourceManifest.publisher}.${sourceManifest.name}-${sourceManifest.version}`)
+    : path.join(root, "candidate");
   const fingerprint = copyCandidateExtension(product, candidate);
   const manifest = JSON.parse(fs.readFileSync(path.join(candidate, "package.json"), "utf8"));
   const extensionId = `${manifest.publisher}.${manifest.name}`;
   const tmp = path.join(root, "t");
+  const temporaryDirectory = process.env.SINITEK_LOOP_CONTINUE_TMPDIR || tmp;
   const home = path.join(root, "home");
   const userData = path.join(root, "user-data");
-  const extensions = path.join(root, "extensions");
   const workspace = path.join(root, "workspace");
   for (const dir of [tmp, path.join(home, ".sinitek_cli"), path.join(userData, "User"), extensions, workspace]) {
     fs.mkdirSync(dir, { recursive: true });
@@ -1562,7 +2012,9 @@ async function runGroupContinueHost(options) {
   }, null, 2));
   const port = await freePort();
   const testEntry = path.join(root, "extension-host-test.js");
-  const entrySource = testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication: options.restartApplication, automaticWake: options.automaticWake });
+  const recoveryMode = options.recoveryMode || "task-id";
+  const classicTaskIdCrash = options.classicLoop && options.crashApplication && recoveryMode === "task-id";
+  const entrySource = testEntrySource({ root, home, candidate, extensionId, timeoutMs, restartApplication: options.restartApplication, automaticWake: options.automaticWake, recoveryMode, classicTaskIdCrash: Boolean(classicTaskIdCrash) });
   if (restoreEditor) {
     const driver = path.join(extensions, "fixture.loop-reload-driver-1.0.0");
     fs.mkdirSync(driver, { recursive: true });
@@ -1579,9 +2031,9 @@ async function runGroupContinueHost(options) {
   Object.assign(env, {
     HOME: home,
     USERPROFILE: home,
-    TMPDIR: tmp,
-    TMP: tmp,
-    TEMP: tmp,
+    TMPDIR: temporaryDirectory,
+    TMP: temporaryDirectory,
+    TEMP: temporaryDirectory,
     APPDATA: path.join(home, "AppData/Roaming"),
     LOCALAPPDATA: path.join(home, "AppData/Local"),
     CODEX_HOME: path.join(home, ".codex"),
@@ -1592,7 +2044,10 @@ async function runGroupContinueHost(options) {
     "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
     `--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--remote-allow-origins=${debugAllowOrigin(port)}`,
     `--user-data-dir=${userData}`, `--extensions-dir=${extensions}`,
-    `--extensionDevelopmentPath=${candidate}`, ...(restoreEditor ? [] : [`--extensionTestsPath=${testEntry}`]), workspace,
+    // Development windows close on an extension-host crash. Use the normal
+    // installed-extension path to exercise VS Code's local host restart.
+    ...(options.crashExtensionHostOnly ? [] : [`--extensionDevelopmentPath=${candidate}`]),
+    ...(restoreEditor ? [] : [`--extensionTestsPath=${testEntry}`]), workspace,
   ];
   const report = {
     ok: false,
@@ -1600,7 +2055,7 @@ async function runGroupContinueHost(options) {
     candidateCopied: true,
     fingerprint,
     extensionId,
-    host: "real-extension-development-host",
+    host: options.crashExtensionHostOnly ? "isolated-workbench-installed-extension" : "real-extension-development-host",
     cli: "local-dsh-jsonrpc-stub",
     command: code,
     args: args.map((arg) => arg.replace(root, "<run-root>")),
@@ -1618,7 +2073,65 @@ async function runGroupContinueHost(options) {
     return instance;
   };
   let child = launch();
+  let explicitReconnectFallback = null;
   const relaunch = async (whileStopped) => {
+    if (options.crashExtensionHostOnly) {
+      const hostPid = readJson(path.join(root, "host-ready.json"))?.pid;
+      const workbench = await waitForTarget(port, target => target.type === "page" && target.url.includes("workbench"), 10000);
+      const first = sampleProcesses();
+      await pause(150);
+      const second = sampleProcesses();
+      assert.ok(first.ok && second.ok, "could not sample owned VS Code processes before the extension-host crash");
+      const app = second.rows.find(row => row.pid === child.pid);
+      const host = second.rows.find(row => row.pid === hostPid);
+      assert.ok(app && app.ppid === process.pid && app.pgid === child.pid, "isolated VS Code workbench process is not owned by the fixture");
+      assert.ok(host && host.pid !== app.pid && host.pgid === app.pgid, "extension host is outside the fixture process group");
+      assert.ok(membersMatchConfirmed(first.rows, [app, host], child.pid), "extension host or application ownership changed before SIGKILL");
+      assert.equal(report.exit, undefined, "workbench exited before the extension-host-only crash");
+      report.extensionHostCrash = { applicationPid: child.pid, extensionHostPidBefore: hostPid, signal: "SIGKILL" };
+      process.kill(hostPid, "SIGKILL");
+      if (options.explicitReconnectAfterHostCrash) {
+        const crashedTask = readJson(path.join(root, "crash-task.json"));
+        const taskRecord = listTasks(home).find(item => item.id === crashedTask?.taskId);
+        assert.ok(taskRecord, "synthetic task must remain available for the explicit reconnect fallback");
+        assert.equal(taskRecord.status, "running");
+        explicitReconnectFallback = beginExplicitReconnectFallback(home, taskRecord);
+        report.explicitReconnectFallback = {
+          startedAfterExtensionHostExit: true,
+          taskId: explicitReconnectFallback.taskId,
+          originalWorkspaceKey: explicitReconnectFallback.originalWorkspaceKey,
+          temporaryWorkspaceKey: explicitReconnectFallback.temporaryWorkspaceKey,
+          restored: false,
+        };
+      }
+      whileStopped();
+      const restarted = await waitUntil(() => {
+        if (report.exit) throw new Error("isolated workbench exited after the extension-host-only crash");
+        const next = readJson(path.join(root, "host-ready.json"));
+        return next && next.pid !== hostPid && next;
+      }, "extension host to restart while the workbench remains alive", 40000);
+      const afterSample = sampleProcesses();
+      assert.ok(afterSample.ok && afterSample.rows.some(row => row.pid === child.pid && row.ppid === app.ppid && row.pgid === app.pgid));
+      assert.ok(!afterSample.rows.some(row => row.pid === hostPid), "original extension-host PID is still present");
+      assert.ok(afterSample.rows.some(row => row.pid === restarted.pid && row.pgid === app.pgid), "replacement host is outside the fixture process group");
+      assert.ok((await listTargets(port)).some(target => target.id === workbench.id && target.url === workbench.url), "original workbench page did not survive");
+      report.extensionHostCrash.extensionHostPidAfter = restarted.pid;
+      report.extensionHostCrash.workbenchStillAlive = true;
+      if (explicitReconnectFallback) {
+        await pause(1300);
+        const current = listTasks(home).find(item => item.id === explicitReconnectFallback.taskId);
+        assert.equal(current?.workspaceKey, explicitReconnectFallback.temporaryWorkspaceKey,
+          "startup scan must observe the parseable but mismatched synthetic workspace binding");
+        const groupTargets = (await listTargets(port)).filter(target => target.type === "iframe"
+          && target.url.includes(extensionId) && !target.url.includes("purpose=webviewView"));
+        assert.deepEqual(groupTargets.map(target => target.id), [report.preCrashGroupTargetId],
+          "automatic recovery must leave the original synthetic group-chat iframe available for explicit reconnect");
+        restoreExplicitReconnectFallback(home, explicitReconnectFallback);
+        report.explicitReconnectFallback.restoredAfterMs = 1300;
+        report.explicitReconnectFallback.restored = explicitReconnectFallback.restored;
+      }
+      return;
+    }
     if (options.crashApplication) {
       const owned = ownedRows(sampleProcesses(), child.pid);
       const hostPid = readJson(path.join(root, "host-ready.json"))?.pid;
@@ -1645,7 +2158,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication ? relaunch : undefined, dropMainTab: options.dropMainTab, crashApplication: options.crashApplication, automaticWake: options.automaticWake, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication || options.crashExtensionHostOnly ? relaunch : undefined, dropMainTab: options.dropMainTab, shadowMissingMain: options.shadowMissingMain, crashApplication: options.crashApplication, crashExtensionHostOnly: options.crashExtensionHostOnly, explicitReconnectAfterHostCrash: options.explicitReconnectAfterHostCrash, automaticWake: options.automaticWake, recoveryMode, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop });
     report.ok = true;
   } catch (error) {
     report.ok = false;
@@ -1660,8 +2173,34 @@ async function runGroupContinueHost(options) {
         .map((line) => line.replace(/\/Users\/[^ "']+/g, "<path>").slice(0, 400));
     }
   } finally {
+    if (explicitReconnectFallback && !explicitReconnectFallback.restored) {
+      try {
+        restoreExplicitReconnectFallback(home, explicitReconnectFallback);
+        report.explicitReconnectFallback = {
+          ...report.explicitReconnectFallback,
+          restored: true,
+          restoredDuringCleanup: true,
+        };
+      } catch (error) {
+        report.explicitReconnectFallback = {
+          ...report.explicitReconnectFallback,
+          restored: false,
+          restoreError: String(error.message || error),
+        };
+        report.blockSignal = true;
+      }
+    }
     try { fs.writeFileSync(path.join(root, "host-finish.signal"), "finish\n"); } catch { /* host already gone */ }
     await cleanupLaunch(child, report);
+    if ((options.crashExtensionHostOnly || (options.classicLoop && options.dropMainTab))
+      && fs.existsSync(path.join(root, "fixture-events.jsonl"))) {
+      const settled = await waitForLedgerWriters(root);
+      report.cliWritersDrained = settled.ok;
+      if (!settled.ok) {
+        report.ok = false;
+        report.cleanup.retain = true;
+      }
+    }
     report.hostNotes = collectHostNotes(home, userData);
     const knownWarnings = (report.hostNotes.notes || []).filter((line) => /EINVAL|AgentHost/i.test(line));
     report.knownHostWarnings = knownWarnings.slice(-5);
@@ -1688,7 +2227,7 @@ async function runGroupContinueHost(options) {
     const evidenceDir = options.evidenceDir || path.join(product, ".tmp/loop-plus-protocol-regression");
     fs.mkdirSync(evidenceDir, { recursive: true });
     const portable = { ...report, root: retain ? "<retained>" : "removed" };
-    const scenario = options.automaticWake ? "group-watchdog-crash" : options.crashApplication ? "group-continue-crash" : options.dropMainTab ? "group-continue-restart-missing-main" : options.restartApplication ? "group-continue-restart" : options.reloadWindow ? "group-continue-reload" : "group-continue";
+    const scenario = options.scenarioName || (options.automaticWake ? "group-watchdog-crash" : options.crashApplication ? "group-continue-crash" : options.dropMainTab ? "group-continue-restart-missing-main" : options.restartApplication ? "group-continue-restart" : options.reloadWindow ? "group-continue-reload" : "group-continue");
     fs.writeFileSync(path.join(evidenceDir, `${scenario}-last.json`), `${JSON.stringify(portable, null, 2)}\n`);
     if (!retain) fs.rmSync(root, { recursive: true, force: true });
     report.rootRemoved = !fs.existsSync(root);

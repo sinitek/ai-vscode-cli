@@ -113,13 +113,47 @@ export async function logLoopPlusRecoveryDiagnostic(event: string, data: Record<
   await appendLog("INFO", event, fields, true);
 }
 
+const PI_LIFECYCLE_FIELDS = {
+  method: new Set(["prompt", "compact", "unknown"]),
+  phase: new Set(["written", "ack", "timeout", "late-response", "unmatched-response", "command-mismatch",
+    "event", "agent-settled", "settled", "process-exit", "process-error", "rpc-failure"]),
+  reason: new Set(["manual", "threshold", "overflow", "unknown"]),
+  result: new Set(["started", "success", "aborted", "error", "missing-result"]),
+  disposition: new Set(["started", "handled", "invalid"]),
+  stopReason: new Set(["stop", "aborted", "error", "length", "toolUse", "unknown"]),
+  errorKind: new Set(["timeout", "rpc-rejected", "process-error", "stdout-ended", "stdout-error", "stdin-write",
+    "invalid-frame", "frame-limit", "busy"]),
+};
+
+/** Fixed-field Pi lifecycle telemetry. Raw protocol values, errors and identifiers never pass through. */
+export async function logPiPromptLifecycle(data: Readonly<Record<string, unknown>>): Promise<void> {
+  const fields: Record<string, string | number | boolean> = {};
+  for (const [key, values] of Object.entries(PI_LIFECYCLE_FIELDS)) {
+    const value = data[key];
+    if (typeof value === "string" && values.has(value)) fields[key] = value;
+  }
+  if (!fields.method || !fields.phase) return;
+  if (typeof data.correlationId === "string" && /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/iu.test(data.correlationId)) {
+    fields.correlationId = data.correlationId;
+  }
+  for (const key of ["elapsedMs", "lastStopElapsedMs", "exitCode"] as const) {
+    const value = data[key];
+    if (typeof value === "number" && Number.isSafeInteger(value)) fields[key] = value;
+  }
+  if (typeof data.signal === "string" && Object.prototype.hasOwnProperty.call(os.constants.signals, data.signal)) fields.signal = data.signal;
+  for (const key of ["aborted", "teardownStarted"] as const) {
+    if (typeof data[key] === "boolean") fields[key] = data[key];
+  }
+  await appendLog("INFO", "pi-prompt-lifecycle", fields, true);
+}
+
 /** Bounded correlation data for tracing a tab even when verbose CLI logging is off. */
 export async function logSubtaskTabDiagnostic(phase: string, data: unknown): Promise<void> {
   if (!data || typeof data !== "object") return;
   const fields: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(data)) {
     switch (key) {
-      case "taskId": case "subtaskId": case "attemptId": case "currentAttemptId": case "tabId":
+      case "taskKey": case "subtaskKey": case "taskId": case "subtaskId": case "attemptId": case "currentAttemptId": case "tabId":
       case "sessionId": case "runId": case "messageId": case "viewId": case "reason": case "cli":
       case "runStatus": case "outcome": case "errorCode": case "source": case "stage":
         if (typeof value === "string" && value.length <= 256 && /^[\p{L}\p{N}_.:#-]+$/u.test(value)) fields[key] = value;

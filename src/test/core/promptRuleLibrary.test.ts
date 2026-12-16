@@ -45,18 +45,19 @@ test("清单、规则正文和安装摘要一致，不保留已退役的选择�
 });
 
 test("只补发本轮所选正文；普通内联保留执行与阻塞协议", () => {
+  const requiredVerificationEvidence = /用户、项目或派单明确要求本项执行验证时，记录实际命令、观察结果和未覆盖项/u;
   assert.equal(configurePromptRuleIndex(root, "indexed"), true);
   const prompt = renderPromptRuleIndex("执行", ["loop-plus/attempt"], ["loop-plus/attempt"])!;
   const marker = prompt.match(/RULES_UNREADABLE:[a-f0-9]+/)![0];
   assert.equal(prompt.match(/loop-plus\/attempt\.md/g)?.length, 1);
-  assert.match(promptRuleSupplement(prompt, marker)!, /正常入口实际启动/);
+  assert.match(promptRuleSupplement(prompt, marker)!, requiredVerificationEvidence);
   assert.equal(promptRuleSupplement("用户提供的路径", marker), null);
   assert.equal(promptRuleSupplement(prompt, `${marker}\n../其它文件`), null);
   assert.doesNotMatch(inlineSingleSendRules(prompt), /先只回 RULES_UNREADABLE/);
 
   assert.equal(configurePromptRuleIndex(root, "inline"), true);
   const inline = renderPromptRuleIndex("执行", ["loop-plus/attempt"], [])!;
-  assert.match(inline, /正常入口实际启动/);
+  assert.match(inline, requiredVerificationEvidence);
   assert.doesNotMatch(inline, /规则根目录|RULES_UNREADABLE/);
   const blocked = renderPromptRuleIndex("经典 Loop", ["loop/blocked"], [])!;
   assert.match(blocked, /status=blocked.*finalSummary/);

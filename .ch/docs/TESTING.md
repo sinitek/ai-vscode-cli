@@ -26,7 +26,48 @@
 - 普通 Loop+ 定向检查（先构建）：`node scripts/loop_plus_protocol_regression_smoke.cjs --fixture-only` 验证派发及续跑协议；`node --test scripts/loop_plus_continue_refresh_smoke.cjs` 使用 Playwright/Chromium 验证群聊刷新、续跑按钮和宽窄屏状态标签。这两项都是合成输入；后者渲染真实生成的 HTML，但不启动扩展宿主。macOS 的隔离真实扩展宿主入口用同一协议脚本显式指定 `--scenario=group-continue-restart` 或 `--scenario=group-continue-crash`，模型仍由本地替身提供。
 - Loop+ 双模型真实门禁：`npm run build && node scripts/verify_loop_model_routing.js --live`。该命令使用真实 Codex runner 调用 `gpt-6.1-sol` / high 与 `gpt-6.1-terra` / low，会产生模型费用，使用系统临时工作区和隔离任务存储；只有完整派发、子任务执行、验收收口、session 参数及产物都通过才成功。429 等上游错误必须保持失败，不能用参数正确替代完整真实验收；此脚本不发布扩展。
 
-经典 Loop 群聊完整重启入口：`node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`。与 Loop+ 的 `group-continue-restart` 复用隔离真实 Extension Development Host、本地 DSH stdio 替身、原生会话等待、重复请求和原群聊复用断言；首轮与末轮应用均须正常退出，强制清理不能计作通过。夹具运行根默认位于 `~/work/tmp/YYYYMMDD/`；CLI 入口会在运行副本内写证据，应从该日期目录下的独立源码/构建副本运行。亦可直接调用 `runGroupContinueHost` 并传入绝对 `evidenceDir`。Windows/Linux 原生与真实模型不在此 macOS 证据范围。
+### 经典 Loop 1.11.5 宿主回归
+
+两个独立入口都应从短路径下的源码副本运行，避免影响当前工作区。可在仓库根目录准备副本，依赖复用本地 `node_modules`：
+
+```sh
+REPO_ROOT="$PWD"
+SHORT_ROOT="$HOME/work/tmp/YYYYMMDD/c107"
+mkdir -p "$SHORT_ROOT/source"
+rsync -a --delete --exclude='.git' --exclude='dist' --exclude='.codegraph' --exclude='.tmp' --exclude='node_modules' "$REPO_ROOT/" "$SHORT_ROOT/source/"
+ln -s "$REPO_ROOT/node_modules" "$SHORT_ROOT/source/node_modules"
+cd "$SHORT_ROOT/source"
+```
+
+macOS 下过长的 `user-data` 路径可能使 VS Code 创建单实例 socket 时返回 `listen EINVAL`，宿主未必已启动。保持源码副本、`--temporary-root` 和证据目录在 `~/work/tmp/YYYYMMDD/` 下的短路径。出现该错误时先按环境路径问题判断，不能当作产品回归结果。
+
+- **缺失主标签后的空闲判定**。`node scripts/verify_classic_loop_session_idle_host.js` 不接收参数。入口自行复制源码、安装仅用于探测的隔离补丁、在副本内运行 `npm run build`，然后运行 `busy` 和 `unknown` 两个真实 Extension Development Host 场景。两者向空闲谓词注入合成的活动记录或合成不可读状态，用来确认拒绝路径，不代表真实 CLI 活动或原生文件读取故障。真实宿主空闲判断正例可结合 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-crash-missing-shadowed-main-auto-restore` 的既有验证记录判读。对照观察空闲判定是否实际进入、返回值、是否重建原会话标签、原任务和停止对照的持久状态，以及 DSH 续跑计数。按钮可见或可用不是会话空闲证据。
+- **派发启动日志**。保持上面的 shell 会话，在副本执行 `npm run build` 后运行以下入口。三个选项均必需，参数值必须是绝对路径。
+
+  ```sh
+  npm run build
+  node scripts/verify_classic_loop_startup_observability_host.js \
+    --product="$SHORT_ROOT/source" \
+    --temporary-root="$SHORT_ROOT/r" \
+    --evidence-dir="$SHORT_ROOT/e"
+  ```
+
+  判读时按同一 `taskKey`、`subtaskKey`、`attemptId` 和 `tabId` 关联宿主事件。`waiting-lease`、`lease-acquired`、`attempt-reserved` 与 `interactive-runner-registered` 分别说明等待、取租、宿主预留和 runner 登记；再核对持久任务终态的 `classicAttemptId` 与该 `attemptId` 一致。仅看到某子任务 `completed`，若没有相同 attempt 的预留和 runner 登记序列，不能据此补齐完整启动链。`localStubDispatchObserved` 只证明合成 prompt 到达本地 DSH 替身；`opencode-process-handle` 只证明观察到进程句柄。这些证据不代表外部 CLI 原生 ACK 或第三方服务受理。日志中的 attempt 预留、runner 登记、本地替身收件、持久终态和外部 CLI 接受应分别报告，不把它们合并成同一种证据。
+
+经典 Loop 群聊重启和强崩溃入口包括 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`、`--scenario=classic-group-continue-crash-auto-restore` 与 `--scenario=classic-group-continue-crash-task-id`。场景复用隔离的 Extension Development Host、HOME、任务存储和本地 DSH stdio 替身。正常重启场景要求首轮和末轮自然退出。强崩溃验收检查原任务 ID、原主会话、页面状态、重复请求去重和恰好一次续跑，并要求末轮自然退出及测试进程排空。Windows/Linux 原生与真实模型不在此 macOS 证据范围。
+
+- **运行隔离**。在 `~/work/tmp/YYYYMMDD/` 下使用独立的短路径源码和构建副本（例如 `r13/p`），宿主运行根也用短路径。CLI 入口会把证据写进运行副本。直接调用 `runGroupContinueHost` 时可用 `temporaryRoot` 指定短路径运行根，并用绝对 `evidenceDir` 指定证据目录。确认测试进程排空后清理专用目录。
+- **强杀前置条件**。两种强崩溃场景均确认原任务仍为 `running`，通过 `node:sqlite` 只读轮询隔离工作区 `state.vscdb` 中的 `memento/workbench.parts.editor`，最多等待 90 秒，等 VS Code 自然保存各场景所需的布局后才执行 `SIGKILL`。布局等待超时属于强杀前的夹具准备失败。
+- **自动恢复**。保留原群聊编辑器，确认落盘绑定匹配原任务 ID、工作区和 CLI，记录绑定会话是否与原生会话一致，并确认替身已收到原生会话的初始调用。首轮进程组退出后，核对同一工作区存储 ID 和原绑定仍在。新宿主应自行恢复原编辑器和页面，全程无需补开群聊或先激活主任务 Tab。恢复超时后查看群聊标签快照。未见编辑器记为 `group-chat-not-restored`。已有编辑器但页面无法绑定时记为 `group-editor-restored-page-unavailable`，结合 serializer、HTML 提交和 CDP iframe 定位中断环节。
+- **按任务 ID 打开**。强杀前关闭群聊编辑器，等 VS Code 自然保存无群聊的布局。仅关闭界面就强杀可能让旧布局自动恢复，混入按 ID 路径并出现同名双编辑器。重启后须确认执行 `sinitek-cli-tools.openLoopGroupChat` 命令前群聊编辑器数量为 0，打开后只有一个群聊编辑器和一个群聊 Webview，页面 `data-task-id` 精确匹配原任务。无关对话保留并在点击继续前保持选中，期间未先激活主任务 Tab。
+- **续跑判读**。打开阶段出现“先打开主任务标签”的回退时记为 `main-tab-fallback` 并判失败。已确认 `task-id-direct` 后，若续跑等待超时，保留该恢复路径并报告续跑阶段失败。按钮可用只证明页面已允许操作。点击后须由替身账本确认原生会话收到恰好一次续跑，并满足其余验收断言，才算场景通过。
+- **仅扩展宿主崩溃**。运行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-host-only-auto-restore`。候选装入隔离工作台的扩展目录，以便 VS Code 在扩展宿主退出后自动重启宿主。两次确认进程归属后只终止该宿主 PID。要求应用 PID 和工作台 CDP 页面保持原样、宿主 PID 更换、无关对话保持选中。原群聊仍在但继续按钮未启用时，分别记录持久任务状态和页面控件状态。
+- **仅扩展宿主崩溃后的显式重连**。运行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-host-only-explicit-reconnect`。该入口复用仅扩展宿主退出的隔离工作台，等待原 iframe 的「重新连接群聊」链接，再由 CDP `Input.dispatchKeyEvent` 聚焦后发送可信 Enter。合成 DOM click 不满足此门禁。重连前后 DSH 账本必须为零，旧 iframe 必须被替换为同组唯一、任务 ID 精确匹配的群聊，无关编辑器和未选中的对话保留。随后按原群聊显式继续，原任务及原生会话只续跑一次，重复操作不增调，错误、退出和进程排空断言仍与其它宿主场景相同。该场景不能替代自动恢复入口。
+
+  新宿主启动扫描可能先自动重建群聊并替换旧 iframe，使显式回退入口无法触发。此夹具仅对本轮隔离合成任务暂时写入可解析但不匹配的 `workspaceKey`，观察新宿主启动且旧 iframe 仍唯一后，原子恢复该任务记录，再从旧页进行可信 Enter 重连。身份校验和自动接回成功场景不变；若恢复前任务身份或临时绑定已变化，夹具拒绝覆盖并保留运行证据。复现命令仍为上方标准场景选择器；可设置 `SINITEK_LOOP_CONTINUE_TEMP_ROOT` 指向 `~/work/tmp/YYYYMMDD/<短目录>`，并将 `SINITEK_LOOP_CONTINUE_TMPDIR` 指向经验证足够短的临时目录，规避 macOS Unix socket 路径限制。
+- **原主 Tab 缺失，原会话无遮蔽**。运行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-crash-missing-main-auto-restore`。首轮应用退出并排空后移除合成主标签记录，保留原群聊和原生会话消息。启动若提前重建了主标签，通过侧栏关闭该空闲标签。点击前要求侧栏和持久记录都无原标签、原会话标签数为零，且精确原任务主消息仍在。点击后核对唯一新标签、原任务和原生会话，以及重复操作后的最终账本。
+- **原主 Tab 缺失，原会话被较新停止任务遮蔽**。从独立构建副本运行 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-crash-missing-shadowed-main-auto-restore`。沿用缺失标签的准备步骤，在首轮进程组排空后写入独立的合成停止对照和对应主标记，保留原任务消息与顺序。点击前重新确认侧栏和持久记录均无旧标签、原会话标签数为零、无关对话仍选中、原群聊编辑器和 Webview 各一个且任务 ID 精确。要求同工作区、CLI 和原生会话的对照记录为 `stopped`，对照的精确 `main` 标记晚于原任务的精确 `main` 标记，且 `laterControlIsLatestMainMarker` 为真。继续后须只重建一个原会话标签，原任务恢复运行，对照仍停止。重复操作前后均须为一次续跑，最终 `continueSessions` 仅含原生主会话。
+- **原生主消息身份与续跑账本**。在首次点击前读取 `nativeMainMessageEvidence`。`originalMessagesPresent` 仅表示先前记录的消息 ID 仍存在，不单独证明消息属于原任务 main。身份依据是 `messagesReadable` 为真且 `originalMainMarkerPresent` 为真，该标记按原任务的 `loopTaskId` 与 `taskRole: "main"` 精确匹配。再核对 `laterControlMainMarkerPresent`、`laterControlStopped` 和 `laterControlFollowsOriginalMainMarker`，确认同会话中较新的停止对照。顺序字段为 `null` 或消息不可读时，顺序未知，不能当作身份/顺序通过；证据字段缺失也不算通过。此身份取证不表示已经续跑。点击后的原生会话替身账本须完整且无损坏，`continueCalls` 恰为 1，`continueSessions` 恰为只含原主会话 ID 的数组；缺失、损坏或空值不满足恰好一次投递。
 
 ## 最近一次 Loop+/Codex 原生源码验证
 

@@ -387,6 +387,48 @@ type ContextTokenUsageMessage = {
 - PI-10 的隔离模型配置将当前 Codex Responses 配置映射到 Pi 原生 `openai-responses` provider/auth，测试模型为 `codex-proxy/gpt-6.1-sol`。两个新建 Pi 1.10.0 RPC 进程均成功完成带唯一标记的真实模型调用，并取得正常结束事件及原生 stats。Pi 1.10.0 对未设置 `thinkingLevelMap` 的自定义模型只公告 `off`、`minimal`、`low`、`medium`、`high`；`set_thinking_level` 接受 `xhigh`/`max` 命令却静默回读为 `high`。在隔离模型配置写入 `xhigh: "xhigh"` 和 `max: "max"` 后，RPC 公告与状态回读均可确认 `xhigh`、`max`。此映射是请求档位的必要配置，不代表远端 provider 实际执行能力已验证。`contextWindow=128000` 是 Pi 对未显式配置窗口的自定义模型所用默认 metadata，服务端上限未知。价格未验证。文档不包含密钥、私有 endpoint 或其它运行数据。
 - 已验证的离线/原生 CLI 行为包括 CLI 与 profile 启动、JSONL RPC 查询、原生 session 恢复、模型配置调用、thinking 广告与原生 stats。测试覆盖 JSONL runner、host turn、模型/thinking 选择、上下文状态和手动 compact。[PI-08 开发宿主验证](../exec-plans/completed/2026-12/2026-12-12-feature-pi-cli-integration.md#当前结论)覆盖正常面板调用、会话恢复、追加被模型消费、用量刷新、手动压缩，以及单个公告模型和 thinking 的应用。[Vibe 自动压缩宿主实测](../exec-plans/completed/2026-12/2026-12-14-feature-pi-auto-compaction.md#测试与清单同步)覆盖真实时长门槛、同会话压缩和排队交接。验证命令与结果包括 `npm run build`（退出 0）、`node --test dist/test/cli/installer.test.js dist/test/cli/piConfig.test.js dist/test/config/piConfig.test.js`（14/14）、`node --test dist/test/interactive/piRunner.test.js dist/test/extensionHost/interactiveTurnPi.test.js dist/test/core/contextCompactionRunner.test.js dist/test/core/piContextCompaction.test.js dist/test/extensionHost/piContextCompactionCommand.test.js`（95/95）、`node --test dist/test/config/cliPageConfigCoverage.test.js dist/test/config/piConfigPage.test.js`（59/59）、`npm run test:page`（579/579）和 `node /Users/fangjiawei/work/tmp/20261212/pi-model-setup/smoke.cjs`（两个 Pi RPC 进程调用成功，退出码 0）。
 
+#### Windows 经典 Loop 中断时查看 Pi 请求诊断
+
+扩展日志初始化后，带诊断接线的 Pi 交互调用会把 `pi-prompt-lifecycle` 写入 `%USERPROFILE%\.sinitek_cli\logs\sinitek-cli.YYYY-MM-DD.log`。关闭「调试日志」时仍会写入。每行格式为 `[UTC 时间] [INFO] pi-prompt-lifecycle | {JSON}`，文件名按本地日期分组，滚动文件追加数字段，如 `sinitek-cli.2026-12-16.1.log`。JSON 仅保留请求关联 UUID 和有限的状态、耗时及退出字段，省略提示词、回复、错误原文及私密路径。
+
+在运行 VS Code 的 Windows 用户下打开 PowerShell。把示例的起止时间改为故障前后时间，写明本地时区偏移，范围尽量包含请求写入到结算或退出。先从 `written` 记录找候选 UUID，再把示例 UUID 替换成要检查的 `correlationId`。若时间相近的候选有多个，逐个核对各自的事件顺序。命令按本地日期、滚动文件编号和文件内行序读取，只输出排障字段。
+
+```powershell
+$from = [DateTimeOffset]'2026-12-16T23:58:00+08:00'
+$until = [DateTimeOffset]'2026-12-17T00:04:00+08:00'
+$logs = Join-Path $env:USERPROFILE '.sinitek_cli\logs'
+$pattern = '^\[(?<time>[^\]]+)\] \[INFO\] pi-prompt-lifecycle \| (?<json>\{.*\})$'
+$events = for ($day = $from.LocalDateTime.Date; $day -le $until.LocalDateTime.Date; $day = $day.AddDays(1)) {
+    $files = Get-ChildItem -LiteralPath $logs -File -Filter ("sinitek-cli.{0:yyyy-MM-dd}*.log" -f $day) |
+        Sort-Object { if ($_.Name -match '\.(\d+)\.log$') { [int]$Matches[1] } else { 0 } }
+    foreach ($file in $files) {
+        foreach ($entry in (Select-String -LiteralPath $file.FullName -Pattern $pattern -Encoding UTF8)) {
+            $groups = $entry.Matches[0].Groups
+            $time = $groups['time'].Value
+            $stamp = [DateTimeOffset]$time
+            if ($stamp -ge $from -and $stamp -lt $until) {
+                $groups['json'].Value | ConvertFrom-Json |
+                    Select-Object @{n = 'time'; e = { $time }}, correlationId, method, phase,
+                        elapsedMs, reason, result, disposition, errorKind, exitCode, signal, teardownStarted
+            }
+        }
+    }
+}
+$events | Where-Object phase -eq 'written' | Select-Object time, correlationId
+$id = '80ace0ab-4d0e-485b-9c40-4bc876ce0783'
+$events | Where-Object correlationId -eq $id | ConvertTo-Csv -NoTypeInformation
+```
+
+同一 UUID 的 `written` 表示宿主调用 stdin 写入。匹配的 `ack` 带 `disposition: started` 或 `handled` 才确认 Pi 受理。比较这些记录与 `method: compact`、`phase: event` 的行序，判断压缩发生在受理前还是受理后。
+
+- **压缩失败后正常结算**。压缩记录从 `result: started` 到 `result: error`，同一请求随后仍可收到 `agent-settled`，并记录 `phase: settled`、`result: success`。用最终的 `settled` 判定请求结果。
+- **受理超时**。同一请求出现 `phase: timeout`、`errorKind: timeout` 和失败结算。若清退期间收到该请求的匹配回执，它记录为 `late-response`，该次请求仍保持失败，宿主清退旧进程时不会重发原请求。
+- **进程异常退出**。同一 UUID 的 `process-exit` 带 `teardownStarted: false` 表示宿主观察到退出时尚未发起清退。用该记录与成功 `ack` 的先后区分受理前和受理后退出，并核对 `exitCode` 或 `signal`（若有）和失败结算。超时后的退出若带 `teardownStarted: true`，退出发生在宿主发起清退之后。
+
+没有 `correlationId` 的 `unmatched-response` 可能是旧回执，时间相邻不足以把它归入当前请求。历史日志若缺少该诊断或关键阶段，只能记录证据不足，无法据此反推中断根因。
+
+请求时序、关联和脱敏沿用 macOS arm64 上通过的 59 项合成回归，范围包括 Pi runner、回放、宿主回合、验收传输和 logger。上面的命令已在 macOS PowerShell 7.2.24 中用合成日志验证跨午夜、滚动文件排序和 UUID 筛选。Windows 原生 Pi 中断和 Windows PowerShell 执行尚未验证。
+
 ## 3.5 工具设置存储
 
 - 通知与窗口提醒的全局开关同样写入 `~/.sinitek_cli/settings.json`；打开工具设置时同时重读全局文件和当前工作区文件，回显跨窗口修改。全局和工作区字段更新均按最新磁盘文档合并并原子保存，旧版 VS Code 应用级通知值仅在新文件缺少对应字段时迁移一次。

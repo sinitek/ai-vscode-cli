@@ -63,6 +63,11 @@ export class InteractiveRunnerManager {
     }
   }
 
+  public hasPendingDisposal(cli: CliName, sessionId: string | null): boolean {
+    const key = this.buildKeyForCli(cli, sessionId);
+    return key ? this.pendingDisposals.has(key) : false;
+  }
+
   public disposeIfMatches(cli: CliName, sessionId: string | null): void {
     if (!sessionId) {
       return;

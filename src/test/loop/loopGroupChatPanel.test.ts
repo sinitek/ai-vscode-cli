@@ -6,7 +6,9 @@ import * as vm from "node:vm";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler } from "../../loopPlusScheduler";
 import { CLONE_REVIEW_EVENT_MAX } from "../../loopplusclonereview";
 import { projectLoopPlusPanel } from "../../loopPlusPanelProjection";
+import { buildLoopMainSubChatTranscriptFile } from "../../loopGroupChat";
 import { buildLoopGroupChatAcceptanceMetadata } from "../../loopGroupChatAcceptance";
+import type { LoopTaskRecord } from "../../loopTaskStore";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -15,6 +17,7 @@ const {
   buildLoopGroupChatPanelHtml: buildLoopGroupChatPanelHtmlImpl,
   buildLoopGroupChatPanelContentPatch,
   LoopGroupChatPanel,
+  RECONNECT_CLASSIC_GROUP_CHAT_COMMAND,
 } = require("../../webview/loopGroupChatPanel") as typeof import("../../webview/loopGroupChatPanel");
 const {
   buildLoopGroupChatPanelTitle,
@@ -661,6 +664,7 @@ function createPanelHarness() {
       webview: {
         cspSource: "self",
         html: "",
+        options: {},
         postMessage(message: unknown) {
           harness.messages.push(message);
         },
@@ -680,10 +684,172 @@ function createPanelHarness() {
   };
   vscode.window.createWebviewPanel = (...args: unknown[]) => {
     harness.createCalls.push(args);
+    const { retainContextWhenHidden, ...options } = args[3] as import("vscode").WebviewPanelOptions & import("vscode").WebviewOptions;
+    harness.panel.webview.options = options;
     return harness.panel;
   };
   return harness;
 }
+
+test("classic group reconnect link is initially hidden and only enables its dedicated command", async () => {
+  const harness = createPanelHarness();
+  const token = "credential-for-this-editor";
+  const state = createState();
+  const received: unknown[] = [];
+  const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, {
+    onMessage: (message) => { received.push(message); },
+  }, { taskId: state.task.id, workspaceKey: "workspace", cli: "codex", sessionId: "original-session" }, token);
+  panel.show(state);
+  assert.deepEqual(harness.createCalls[0][3].enableCommandUris, [RECONNECT_CLASSIC_GROUP_CHAT_COMMAND]);
+  const href = harness.panel.webview.html.match(/id="groupChatReconnect" hidden><a href="([^"]+)"/u)?.[1];
+  assert.ok(href);
+  const [command, args] = href.split("?");
+  assert.equal(command, "command:" + RECONNECT_CLASSIC_GROUP_CHAT_COMMAND);
+  assert.deepEqual(JSON.parse(decodeURIComponent(args)), [state.task.id, token]);
+  const refresh = { type: "loopGroupChatChat:refresh" };
+  await harness.messageHandler(refresh);
+  assert.deepEqual(harness.messages, [{ type: "loopGroupChatChat:refreshReceived" }]);
+  assert.deepEqual(received, [refresh]);
+  const ordinary = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const loopPlus = buildLoopGroupChatPanelHtmlImpl({ cspSource: "self" } as any, createState({
+    loopPlus: { ok: false, schedulingMode: "event_driven", activity: "invalid", phase: "invalid", error: "missing" },
+  }), undefined, 0, undefined, { reconnectToken: token });
+  for (const html of [ordinary, loopPlus]) assert.doesNotMatch(html, /id="groupChatReconnect"/u);
+});
+
+test("classic group chat keeps its committed binding when delivery fails and resends it on DOM ready", async (context) => {
+  const harness = createPanelHarness();
+  const state = createState();
+  const binding = { taskId: state.task.id, workspaceKey: "workspace", cli: "codex" as const, sessionId: null };
+  const panel = new LoopGroupChatPanel({ fsPath: "/extension" } as any, { onMessage: () => undefined }, binding);
+  panel.show(state);
+  const sessionId = "native-session";
+  for (const previous of [
+    { ...binding, taskId: "other-task" },
+    { ...binding, workspaceKey: "other-workspace" },
+    { ...binding, cli: "dsh" as const },
+  ]) {
+    assert.equal(panel.updateSessionBinding(previous, sessionId), false);
+  }
+  assert.equal(panel.binding, binding);
+  assert.deepEqual(harness.messages, []);
+
+  context.mock.method(harness.panel.webview, "postMessage", async (message: unknown) => {
+    harness.messages.push(message);
+    if (harness.messages.length === 1) throw new Error("document no longer available");
+    return true;
+  });
+  const committedBinding = { ...binding, sessionId };
+  assert.equal(panel.updateSessionBinding(binding, sessionId), true);
+  assert.equal(panel.updateSessionBinding(committedBinding, sessionId), false);
+  assert.deepEqual(panel.binding, committedBinding);
+  const publication = { type: "loopGroupChatChat:sessionBinding", binding: committedBinding };
+  assert.deepEqual(harness.messages, [publication]);
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await harness.messageHandler({ type: "loopGroupChatChat:domReady", generation: 1 });
+  assert.deepEqual(harness.messages.filter((message: { type: string }) => message.type === publication.type), [
+    publication, publication,
+  ]);
+});
+
+test("classic group chat revokes reconnect authorization when saving its credential fails", async (context) => {
+  const vscode = require("vscode") as typeof import("vscode");
+  const { createLoopGroupChatPanelCoordinator } = require("../../extensionHost/loopGroupChatPanelCoordinator") as
+    typeof import("../../extensionHost/loopGroupChatPanelCoordinator");
+  const originalCreate = vscode.window.createWebviewPanel;
+  const originalRegister = vscode.commands.registerCommand;
+  context.after(() => {
+    vscode.window.createWebviewPanel = originalCreate;
+    vscode.commands.registerCommand = originalRegister;
+  });
+  const harness = createPanelHarness();
+  vscode.commands.registerCommand = () => ({ dispose: () => undefined });
+
+  const extensionUri = vscode.Uri.file("/extension");
+  const task: LoopTaskRecord = {
+    id: "task-credential-failure", workspaceKey: "workspace", cli: "codex", sessionId: "original-session",
+    rootPrompt: "凭据写入失败后仍加载原群聊", status: "stopped", schedulingMode: "classic",
+    taskStoreFile: "/tmp/loop-tasks.json", communicationDir: "/tmp/group-chat",
+    mainCommunicationFile: "/tmp/group-chat/main.md",
+    createdAt: 1, updatedAt: 2, maxRounds: 20, currentRound: 1,
+    activeSubtaskId: null, subTasks: [], rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
+  };
+  const binding = { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId };
+  const chatFile = buildLoopMainSubChatTranscriptFile(task.communicationDir);
+  const transcript = "# Loop 主从群聊记录\n\n## 补充需求\n- 时间：2026-12-16T10:00:00.000Z\n\n保留原有群聊消息";
+  const panelsByTaskId = new Map<string, InstanceType<typeof LoopGroupChatPanel>>();
+  const coordinator = createLoopGroupChatPanelCoordinator({
+    panelsByTaskId,
+    getExtensionUri: () => extensionUri,
+    groupChatRecovery: { workspaceKey: () => task.workspaceKey, confirm: async () => false },
+    normalizeTaskId: (value) => typeof value === "string" ? value : null,
+    normalizeSupplementalRequirement: () => null,
+    appendSupplementalRequirement: (existing) => [...(existing ?? [])],
+    appendSupplementalRequirementToCommunication: () => undefined,
+    recordPromptHistory: () => undefined,
+    readTaskRecord: (id) => id === task.id ? task : null,
+    updateTaskRecord: () => assert.fail("opening the group chat must not update the task"),
+    listTaskStoreFiles: () => [],
+    readTaskStoreTasks: () => [],
+    collectRunningTaskIds: () => new Set(),
+    readTextFileIfNonEmpty: (file) => file === chatFile ? transcript : null,
+    fileExists: (file) => file === chatFile,
+    writeTextFileEnsuringDir: () => assert.fail("opening the group chat must not write its transcript"),
+    getActiveSubtaskIds: () => [],
+    buildCompletedConclusionAndSummaryMarkdown: () => "",
+    resolveMainPromptTarget: () => null,
+    revealPanelView: async () => undefined,
+    switchVisibleConversationTabForLoop: async () => undefined,
+    isTabRunActive: () => false,
+    getActiveConfigIdForCli: () => null,
+    getSelectedCliModel: () => null,
+    runLoopPrompt: async () => assert.fail("opening the group chat must not resume execution"),
+    stopRunsForTask: () => undefined,
+    markTaskStoppedByUser: () => null,
+    postPanelState: async () => undefined,
+    getActiveConversationTaskId: () => null,
+    showInformationMessage: (message) => assert.fail(message),
+    showWarningMessage: (message) => assert.fail(message),
+    pickTask: async () => null,
+    t: (key) => key,
+  });
+  let rejectSave!: (reason: Error) => void;
+  const save = new Promise<void>((_, reject) => { rejectSave = reject; });
+  const attempted: Array<{ key: string; entry: unknown }> = [];
+  const registration = coordinator.registerReconnectCommand({
+    get: <T>(_key: string, fallback?: T) => fallback as T,
+    keys: () => [],
+    update: (key, entry) => { attempted.push({ key, entry }); return save; },
+  });
+  context.after(() => registration.dispose());
+
+  const opening = coordinator.open(task.id);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(attempted.length, 1);
+  assert.equal(attempted[0].key, `classicLoopGroupChat.reconnect.${task.id}`);
+  const entry = attempted[0].entry as { token: string; loopGroupChat: typeof binding };
+  assert.ok(entry.token);
+  assert.deepEqual(entry.loopGroupChat, binding);
+  assert.match(harness.panel.webview.html, /正在加载群聊/u);
+  assert.doesNotMatch(harness.panel.webview.html, /id="groupChatReconnect"/u);
+
+  rejectSave(new Error("workspace state write failed"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(harness.panel.webview.options.enableCommandUris ?? [], []);
+  assert.equal(harness.panel.webview.options.enableScripts, true);
+  assert.deepEqual(harness.panel.webview.options.localResourceRoots, [extensionUri]);
+  await harness.messageHandler({ type: "loopGroupChatChat:loadingReady" });
+  await opening;
+
+  assert.equal(harness.createCalls.length, 1);
+  assert.deepEqual(panelsByTaskId.get(task.id)?.binding, binding);
+  assert.equal(panelsByTaskId.get(task.id)?.getState()?.task.id, task.id);
+  assert.match(harness.panel.webview.html, /保留原有群聊消息/u);
+  assert.doesNotMatch(harness.panel.webview.html, /id="groupChatReconnect"/u);
+  assert.equal(harness.panel.webview.html.includes(`command:${RECONNECT_CLASSIC_GROUP_CHAT_COMMAND}`), false);
+  assert.deepEqual(harness.panel.webview.options.enableCommandUris ?? [], []);
+});
 
 test("Loop 群聊的粘贴附件请求复用普通上传保存并返回带任务身份的路径", async (context) => {
   const harness = createPanelHarness();

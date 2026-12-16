@@ -2,6 +2,7 @@ import { applyPiPendingSelection, bindPiSessionOptions, syncPiSessionOptions } f
 import { createPiReplayStream, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
 import type { InteractiveTurnAttemptPort, InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 import { piCompletedAssistantText, recordPiReviewBinding } from "./loopPlusPiReviewTransport";
+import { logPiPromptLifecycle } from "../logger";
 
 export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
@@ -200,7 +201,7 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       let nativeFinal = false;
       let mappedSessionPath = nativeSessionPath;
       try {
-        const result = await runner.prompt(port.attemptPrompt);
+        const result = await runner.prompt(port.attemptPrompt, logPiPromptLifecycle);
         nativeFinal = result?.disposition === "started" && completedAssistantText;
         if (!nativeSessionPath && isCurrent()) {
           const completed = await runner.getState();

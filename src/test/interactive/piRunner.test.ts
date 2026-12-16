@@ -1,10 +1,14 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
 import { EventEmitter } from "node:events";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { PiRpcRecord } from "../../interactive/piRpcClient";
+import type { PiPromptLifecycleEvent, PiRpcRecord } from "../../interactive/piRpcClient";
 import { PI_RPC_MAX_FRAME_BYTES, PiRpcClient } from "../../interactive/piRpcClient";
 import { PiInteractiveRunner, type PiSpawn } from "../../interactive/piRunner";
+import { initLogger, logPiPromptLifecycle, setDebugLogging } from "../../logger";
 
 type Request = { id: string; type: string; message?: string; [key: string]: unknown };
 
@@ -126,6 +130,49 @@ function setup(configure: (child: FakePi) => void = () => {}) {
     env: { PI_TEST: "1" }, sessionPath: "/sessions/existing.jsonl", spawnImpl, requestTimeoutMs: 1000,
     promptTimeoutMs: 1000, shutdownTimeoutMs: 20 });
   return { child, runner, launch };
+}
+
+async function capturePromptLifecycle(context: test.TestContext) {
+  const home = await mkdtemp(join(tmpdir(), "pi-prompt-lifecycle-"));
+  const writes: Promise<void>[] = [];
+  context.after(async () => {
+    await Promise.allSettled(writes);
+    await rm(home, { recursive: true, force: true });
+  });
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const originalHome = process.env[homeVariable];
+  process.env[homeVariable] = home;
+  try { await initLogger(); }
+  finally {
+    if (originalHome === undefined) delete process.env[homeVariable];
+    else process.env[homeVariable] = originalHome;
+  }
+  setDebugLogging(false);
+  const log = (event: PiPromptLifecycleEvent) => {
+    const write = logPiPromptLifecycle(event);
+    void write.catch(() => undefined);
+    writes.push(write);
+  };
+  const read = async () => {
+    await Promise.all(writes);
+    const dir = join(home, ".sinitek_cli", "logs");
+    const files = (await readdir(dir)).filter((file) => file.endsWith(".log")).sort();
+    const lines = (await Promise.all(files.map((file) => readFile(join(dir, file), "utf8")))).join("\n").split("\n");
+    const prefix = "[INFO] pi-prompt-lifecycle | ";
+    return lines.flatMap((line): PiRpcRecord[] => {
+      const index = line.indexOf(prefix);
+      return index < 0 ? [] : [JSON.parse(line.slice(index + prefix.length)) as PiRpcRecord];
+    });
+  };
+  return { log, read };
+}
+
+function promptWriteIds(entries: PiRpcRecord[]): string[] {
+  return entries.filter(({ method, phase }) => method === "prompt" && phase === "written").map(({ correlationId }) => {
+    assert.ok(typeof correlationId === "string");
+    assert.match(correlationId, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
+    return correlationId;
+  });
 }
 
 test("Pi starts in RPC mode, discovers models, preserves LF-only Unicode frames, and settles after agent_end", async () => {
@@ -379,23 +426,70 @@ test("Pi pause waits for prompt admission before aborting the native run", async
   } finally { await runner.dispose(); }
 });
 
-test("Pi prompt admission timeout retires the native process and marks the runner failed", async () => {
+test("Pi ignores a stale prompt ACK during compaction and times out without resending", async (context) => {
+  context.mock.timers.enable();
   const child = new FakePi();
-  child.holdPromptAdmission = true;
+  child.promptDisposition = "handled";
+  child.holdPrompt = true;
   const runner = new PiInteractiveRunner({ command: "pi", args: [], cwd: "/workspace", spawnImpl: () => child,
     promptTimeoutMs: 15, requestTimeoutMs: 1000, shutdownTimeoutMs: 5 });
   try {
+    const lifecycle = await capturePromptLifecycle(context);
     await runner.start();
-    await assert.rejects(runner.prompt("never replay automatically"), (error: Error & { code?: string }) => {
+    assert.deepEqual(await runner.prompt("previous request", lifecycle.log), { disposition: "handled" });
+    const previous = child.requests.find((request) => request.type === "prompt");
+    assert.ok(previous);
+    child.holdPromptAdmission = true;
+    const prompt = runner.prompt("never replay automatically", lifecycle.log);
+    assert.equal((await runner.getState()).isStreaming, true);
+    assert.ok(child.pendingPromptAdmission);
+    assert.notEqual(child.pendingPromptAdmission.id, previous.id);
+    child.emitEvent({ type: "compaction_start", reason: "threshold" });
+    child.write({ id: previous.id, type: "response", command: "prompt", success: true,
+      data: { disposition: "handled", detail: "private stale ACK body" } });
+    child.emitEvent({ type: "compaction_end", reason: "threshold", aborted: false, willRetry: false,
+      errorMessage: "synthetic compaction provider error" });
+
+    const rejected = assert.rejects(prompt, (error: Error) => {
       assert.equal(error.name, "PiPromptAdmissionTimeoutError");
       assert.equal(error.message, "Pi RPC prompt timed out.");
       return true;
     });
+    context.mock.timers.tick(15);
+    await rejected;
+    // A response for the actual request can still arrive while the failed process is shutting down.
+    child.releasePromptAdmission();
+    context.mock.timers.tick(5);
     await runner.waitForStop();
     assert.equal(runner.status.kind, "failed");
     assert.deepEqual(child.signals, ["SIGTERM"]);
     assert.equal(child.requests.some((request) => request.type === "abort"), false);
-  } finally { await runner.dispose(); }
+    assert.deepEqual(child.requests.filter((request) => request.type === "prompt").map((request) => request.message),
+      ["previous request", "never replay automatically"]);
+
+    const entries = await lifecycle.read();
+    const ids = promptWriteIds(entries);
+    assert.equal(ids.length, 2);
+    assert.notEqual(ids[0], ids[1]);
+    assert.deepEqual(entries.filter(({ method, phase }) => method === "prompt" && phase === "ack")
+      .map(({ correlationId, disposition }) => [correlationId, disposition]), [[ids[0], "handled"]]);
+    const stale = entries.find(({ phase }) => phase === "unmatched-response");
+    assert.ok(stale);
+    assert.equal(stale.correlationId, undefined);
+    const current = entries.filter(({ correlationId }) => correlationId === ids[1]);
+    const timeout = current.find(({ phase }) => phase === "timeout");
+    assert.ok(timeout);
+    assert.ok(entries.indexOf(stale) < entries.indexOf(timeout));
+    assert.deepEqual(current.map(({ phase, result, errorKind, disposition }) => [phase, result ?? errorKind ?? disposition]), [
+      ["written", undefined], ["event", "started"], ["event", "error"], ["timeout", "timeout"],
+      ["settled", "error"], ["late-response", "handled"], ["process-exit", undefined],
+    ]);
+    assert.equal(current.at(-1)?.teardownStarted, true);
+    assert.doesNotMatch(JSON.stringify(entries), /previous request|never replay automatically|private stale ACK body|synthetic compaction provider error/);
+  } finally {
+    if (child.exitCode === null) child.finish();
+    await runner.dispose();
+  }
 });
 
 test("Pi terminates its process when native abort cannot be confirmed", async () => {
@@ -480,24 +574,163 @@ test("Pi automatic compaction does not release a prompt before the continuation 
   } finally { await runner.dispose(); }
 });
 
+test("Pi keeps a successful prompt result when native compaction fails", async (context) => {
+  for (const reason of ["threshold", "overflow"]) {
+    for (const timing of ["before admission", "after reply"]) {
+      await context.test(`${reason} ${timing}`, async (scenario) => {
+        const beforeAdmission = timing === "before admission";
+        const { child, runner } = setup((candidate) => {
+          candidate.holdPrompt = true;
+          candidate.holdPromptAdmission = true;
+        });
+        try {
+          const lifecycle = await capturePromptLifecycle(scenario);
+          await runner.start();
+          const received: PiRpcRecord[] = [];
+          runner.onEvent((event) => received.push(event));
+          const promptText = "synthetic prompt for compaction regression";
+          const prompt = runner.prompt(promptText, lifecycle.log);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          const request = child.requests.find((entry) => entry.type === "prompt");
+          assert.ok(request);
+          assert.equal(request.message, promptText);
+          assert.equal(child.pendingPromptAdmission, request);
+          const message = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Synthetic final reply" }] };
+          const sessionFile = String.raw`C:\Users\synthetic-private\session.jsonl`;
+          const compaction = { type: "compaction_end", reason, aborted: false, willRetry: false,
+            errorMessage: `synthetic compaction error at ${sessionFile}`, sessionFile };
+          if (beforeAdmission) {
+            child.emitEvent({ type: "compaction_start", reason });
+            child.emitEvent(compaction);
+          }
+          child.releasePromptAdmission();
+          child.emitEvent({ type: "agent_start" });
+          child.emitEvent({ type: "message_end", message });
+          child.emitEvent({ type: "agent_end", messages: [message], willRetry: false });
+          if (!beforeAdmission) {
+            child.emitEvent({ type: "compaction_start", reason });
+            child.emitEvent(compaction);
+          }
+          await assert.rejects(runner.prompt("duplicate"), /active prompt/);
+          child.emitEvent({ type: "agent_settled", aborted: false });
+          assert.deepEqual(await prompt, { disposition: "started" });
+          assert.deepEqual(received.find((event) => event.type === "compaction_end"), compaction);
+          assert.equal(child.requests.filter((request) => request.type === "prompt").length, 1);
+
+          const entries = await lifecycle.read();
+          const ids = promptWriteIds(entries);
+          assert.equal(ids.length, 1);
+          const [id] = ids;
+          assert.notEqual(id, request.id);
+          const milestones = entries.filter(({ method, phase }) => method === "compact"
+            || (method === "prompt" && ["written", "ack", "agent-settled", "settled"].includes(String(phase))));
+          for (const entry of milestones) assert.equal(entry.correlationId, id);
+          const compacted = [["event", "started"], ["event", "error"]];
+          const ack = ["ack", "started"];
+          assert.deepEqual(milestones.map(({ phase, result, disposition }) => [phase, result ?? disposition]), [
+            ["written", undefined], ...(beforeAdmission ? [...compacted, ack] : [ack, ...compacted]),
+            ["agent-settled", undefined], ["settled", "success"],
+          ]);
+          assert.deepEqual(milestones.filter(({ method }) => method === "compact").map((entry) => entry.reason), [reason, reason]);
+          assert.equal(milestones.at(-1)?.stopReason, "stop");
+          assert.doesNotMatch(JSON.stringify(entries), /synthetic prompt for compaction regression|Synthetic final reply|synthetic compaction error|synthetic-private|\/sessions\/existing\.jsonl|\/workspace/);
+        } finally { await runner.dispose(); }
+      });
+    }
+  }
+});
+
+test("Pi reports genuine turn failures across native compaction", async (context) => {
+  for (const { message, reason, expected } of [
+    { message: { role: "assistant", stopReason: "error", errorMessage: "model unavailable" },
+      reason: "threshold", expected: /model unavailable/ },
+    { message: { role: "assistant", stopReason: "length" },
+      reason: "overflow", expected: /summary request timed out/ },
+  ]) {
+    await context.test(reason, async () => {
+      const { child, runner } = setup((candidate) => { candidate.holdPrompt = true; });
+      try {
+        await runner.start();
+        const rejected = assert.rejects(runner.prompt("finish this turn"), expected);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        child.emitEvent({ type: "agent_start" });
+        child.emitEvent({ type: "message_end", message });
+        child.emitEvent({ type: "agent_end", messages: [message], willRetry: false });
+        child.emitEvent({ type: "compaction_end", reason, aborted: false, willRetry: false,
+          errorMessage: "summary request timed out" });
+        child.emitEvent({ type: "agent_settled", aborted: false });
+        await rejected;
+      } finally { await runner.dispose(); }
+    });
+  }
+});
+
+test("Pi clears a failed overflow recovery when a native continuation completes", async () => {
+  const { child, runner } = setup((candidate) => { candidate.holdPrompt = true; });
+  try {
+    await runner.start();
+    const prompt = runner.prompt("finish this turn");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const truncated = { role: "assistant", stopReason: "length" };
+    child.emitEvent({ type: "agent_start" });
+    child.emitEvent({ type: "message_end", message: truncated });
+    child.emitEvent({ type: "agent_end", messages: [truncated], willRetry: false });
+    child.emitEvent({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: false,
+      errorMessage: "summary request timed out" });
+    // Queued input can start another native run before the session settles.
+    child.emitEvent({ type: "agent_start" });
+    const complete = { role: "assistant", stopReason: "stop" };
+    child.emitEvent({ type: "message_end", message: complete });
+    child.emitEvent({ type: "agent_end", messages: [complete], willRetry: false });
+    child.emitEvent({ type: "agent_settled", aborted: false });
+    assert.deepEqual(await prompt, { disposition: "started" });
+  } finally { await runner.dispose(); }
+});
+
 test("Pi prompt handled disposition completes without waiting for agent_settled", async () => {
   const { runner } = setup((candidate) => { candidate.promptDisposition = "handled"; candidate.holdPrompt = true; });
   try { await runner.start(); assert.equal((await runner.prompt("/command")).disposition, "handled"); }
   finally { await runner.dispose(); }
 });
 
-test("Pi unexpected exit and malformed protocol reject requests and cleanup the child", async () => {
-  const { child, runner } = setup();
-  await runner.start();
-  child.holdPrompt = true;
-  child.autoSettle = false;
-  const prompt = runner.prompt("running");
-  const rejected = assert.rejects(prompt, /process exited/);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  child.exitCode = 9; child.stdout.end(); child.emit("exit", 9, null); child.emit("close", 9, null);
-  await rejected;
-  await runner.dispose();
-  assert.equal(runner.status.kind, "disposed");
+test("Pi rejects a prompt on child exit during compaction", async (context) => {
+  for (const timing of ["before admission", "after admission"]) {
+    await context.test(timing, async (scenario) => {
+      const { child, runner } = setup((candidate) => {
+        candidate.holdPrompt = true;
+        candidate.holdPromptAdmission = true;
+      });
+      try {
+        const lifecycle = await capturePromptLifecycle(scenario);
+        await runner.start();
+        const rejected = assert.rejects(runner.prompt("synthetic prompt interrupted by exit", lifecycle.log), /process exited/);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.ok(child.pendingPromptAdmission);
+        if (timing === "after admission") child.releasePromptAdmission();
+        child.emitEvent({ type: "compaction_start", reason: "threshold" });
+        child.exitCode = 9;
+        child.emit("exit", 9, null);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 9, null);
+        await rejected;
+        assert.equal(runner.status.kind, "failed");
+        assert.equal(child.requests.filter((request) => request.type === "prompt").length, 1);
+
+        const entries = await lifecycle.read();
+        const ids = promptWriteIds(entries);
+        assert.equal(ids.length, 1);
+        const [id] = ids;
+        const milestones = entries.filter(({ correlationId }) => correlationId === id);
+        assert.deepEqual(milestones.map(({ phase, result, disposition, exitCode }) => [phase, result ?? disposition ?? exitCode]), [
+          ["written", undefined], ...(timing === "after admission" ? [["ack", "started"]] : []),
+          ["event", "started"], ["process-exit", 9], ["settled", "error"],
+        ]);
+        assert.equal(milestones.find(({ phase }) => phase === "process-exit")?.teardownStarted, false);
+      } finally { await runner.dispose(); }
+      assert.equal(runner.status.kind, "disposed");
+    });
+  }
 });
 
 test("Pi malformed JSON rejects all outstanding RPC requests", async () => {

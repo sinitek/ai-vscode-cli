@@ -14,10 +14,17 @@ export type LoopPlusFinalAssistantHandoff = {
   content: string;
 };
 
+export type ClassicLoopMainReply = {
+  messageId: string;
+  sessionId: string | null;
+  content: string;
+};
+
 export type LoopPlusInteractiveStartupStage = "take-over-target" | "read-config" | "resolve-model"
   | "resolve-session" | "prepare-launch" | "take-over-session" | "register-run" | "run-registered";
 
 export type PromptRunInput = {
+  onClassicLoopMainReply?: (reply: ClassicLoopMainReply | null) => void;
   onLoopPlusInteractiveStage?: (stage: LoopPlusInteractiveStartupStage) => void;
   onLoopPlusAssistantReply?: (text: string) => void;
   loopPlusMainAdmission?: { isParentInactive: () => boolean; onRunOpened: () => void };

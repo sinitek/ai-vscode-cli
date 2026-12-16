@@ -12,6 +12,12 @@
 - `loop-task-identities/catalog.json.ready=false` 表示索引尚未完整提交，事务中断可能留下该状态。扩展启动和 Loop 提示词启动会在事务锁内核验并重建普通、历史及已登记受控任务来源，成功时保留退役身份并恢复可读性。损坏、重复 ID、未知文件或来源不可读时会保留拒绝状态并写 `loop-task-identity-recovery-rejected` 固定诊断；不要手工改成 true、删除目录或清理未知锁。查看错误提示和诊断后修复来源可读性，再重启重试。实现与故障注入边界见[崩溃恢复规则](../design-docs/loop-crash-recovery.md)。Windows 执行权不再依赖硬链接，原生 Windows 测试仍需在 Windows 机器运行。
 - 强杀应用还可能遗留独立的 `tasks.json.lock` 空锁。它不是身份目录的 ready 标记，缺少所有者证明时不能自动删除。正常重启与硬杀场景分别记录，详见[验收和未覆盖边界](../exec-plans/completed/2026-12/2026-12-08-bugfix-loop-group-chat-restart.md#真实模拟与失败分类)。
 
+## 经典 Loop 强杀后的群聊恢复与续跑失败
+
+- 按实际到达的阶段定位。按 ID 场景在强杀前须等关闭群聊的布局落盘，重启命令前群聊编辑器应为零。若整应用崩溃前等待布局持久化出现 `workspaceId=null`、`layoutSaved=false`，已验证的原因是隔离运行根通过符号链接传入后，VS Code 保存的工作区 URI 与夹具解析出的实体路径不一致。对此使用短实体运行根，并保留短 `TMPDIR` 后通过；不要把符号链接短别名当作布局场景的通用解法。若尚未到布局保存阶段，先检查扩展宿主是否启动，不要把该布局诊断套用到 socket 错误。若已重启，分别检查原群聊编辑器是否恢复、Webview 是否完成绑定，以及精确匹配原任务后是否写回 `stopped + runtimeInterrupted:true`。两条路径的布局与页面判据见[测试基线](../TESTING.md#当前定位)。
+- 点击后停在 `restore_original_runtime` 且报告 `original_runtime_unavailable` 时，分别核对原配置和原主标签准备结果。`originalMessagesPresent` 只证明先前记录的消息 ID 留存。主角色身份需要原会话内同一条消息同时携带 `taskRole=main` 和精确的原任务 `loopTaskId`。若较新的同会话任务遮蔽该标记，按权威记录核对较新任务状态、两条标记的顺序、目标标签的归属与空闲情况。字段缺失时保留未知。[显式恢复准入](../design-docs/loop-crash-recovery.md#恢复边界)
+- 按钮启用、点击送达或恢复目标成功各有对应证据。实际投递以替身账本为准，排空写入后 `continueCalls` 须恰为 1，`continueSessions` 须只含原会话，重复请求后计数保持不变，较新对照仍为 `stopped`。同一 macOS 候选已用本地 DSH 替身在自动恢复和按 ID 打开两条路径验证这些判据。[强崩溃验收](../TESTING.md#当前定位)
+
 ## Loop+ 主会话压缩后整批转主审
 
 - 主任务的长回合授权并行验收时，按同一批次确认全部 `reviewer-started` 先于原生压缩请求。再核对主线程的 `codex-app-server-spawn-runner` 和压缩后的 `verified`。如果线程 ID 保持、进程却替换且回执报 `stale`，核对配置指纹是否把验收探测补写的 `wire_api = "responses"` 当作配置变化。安装包回归会省略该默认值并暂扣回执，覆盖补写、压缩和压缩后提交的完整时序。
@@ -2269,7 +2275,20 @@ rm -r "$result_directory"
 ### 排查判据
 
 - 单独出现 `identity-lock-present` 不能证明该任务受控或必须使用 owner 事务。先核对身份类别与写入阶段。普通身份锁争用应归类为 `OrdinaryUpdateIdentityLockBusy` 并进行有界持久写重试；受控身份仍拒绝普通写入。不要手工删锁或改任务文件。
+- 排查群聊显示继续但新成员未启动时，可查 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 中的 `loop-main-dispatch`。这条 `INFO` 记录仅在 logger 已初始化且调试日志开启时写入，默认开关为开启；文件超过 10 MiB 后滚动为 `.1.log`、`.2.log` 等，需同时查当日分段。`taskKey` 是任务 ID 的 SHA-256 前 24 位十六进制，`invocationKey` 同样由该次主调用的 invocation ID 计算；在本机用 Node 对任务 ID 计算 `taskKey` 后，按 `taskKey + round + invocationKey` 配对 `review` 和 `outcome`，不要把同一 `round` 的不同 `invocationKey` 合并。例如合成的 `round=7` 中，调用 A 的 `review/validated` 与同键 `outcome/deferred_late_unread` 表示校验通过但整批暂缓；调用 B 即使也是 `round=7`，也要独立按自己的键判读。日志缺失不能倒推历史分支，可能是开关关闭、初始化前、保留期清理或该版本尚未记录。
+- `review/validated` 只表示候选通过当时的校验，不证明入队。`review/rejected_invocation_capacity`、`rejected_capacity`、`rejected_current_state` 分别表示调用额度、当前容量或当前状态门禁拒绝。看 `outcome` 才能判断后续：`deferred_capacity`、`deferred_late_unread`、`deferred_active_conflict` 是整批暂缓；`committed` 且 `capacityDeferredCount > 0` 表示部分提交；`commit_rejected`、`identity_lock_retry_exhausted`、`version_retry_exhausted` 或 `commit_unconfirmed` 表示提交未确认或被拒绝，须与任务快照交叉核对。`enqueuedCount` 缺失与 `enqueuedCount: 0` 不同：正常返回的 outcome 会写出数字，0 表示没有确认到新 pending 成员；异常收尾时若提交结果尚未确定，该字段会省略。review 阶段省略此字段是正常的。
+- `activeCandidateCount: 0` 只表示活动 ID 与候选 ID 没有直接交集，不能排除 `deferred_active_conflict`。活动成员也可能通过续接来源、相同 `conflictGroup` 或重叠 `writeFiles` 与候选冲突；结合 `firstConflictPosition`、系统提示及任务快照判读。`committed` 仅证明对应成员已持久化为活动索引中的 `pending`，不证明 executor / runner 已启动；继续按成员 ID 核对 attempt、Tab/runner 启动记录和成员状态，才可区分排队、启动后退出与界面显示滞后。
+- 启动诊断已接入共享 `src/extensionHost/loopOrchestration.ts`、`src/logger.ts` 和 `src/extension.ts` 宿主回调。当前工作区 `package.json` 版本为 `1.11.5`，这只标识工作区快照，不代表某个版本已发布或现场宿主已加载该实现；排查时仍应核对实际运行产物含有诊断写入和 logger 字段白名单。事件写为 `INFO loop-subtask-tab`，字段 `phase=classic-attempt-startup`，即使调试日志关闭也会尝试持久化，但要求 logger 已初始化。查询 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及同日滚动分段 `.1.log`、`.2.log` 等。文件按 10 MiB 分段，日志保留清理也可能移除旧文件。
+- `taskKey` 和 `subtaskKey` 都是对应原始任务 ID 或成员 ID 的 SHA-256 前 24 位十六进制。用合成占位 ID 计算两键后，可按任务、成员过滤启动阶段：`hash_id() { node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.argv[1]).digest("hex").slice(0,24))' "$1"; }; task_key=$(hash_id '<任务 ID>'); subtask_key=$(hash_id '<成员 ID>'); rg 'loop-subtask-tab' "$HOME"/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD*.log | rg 'classic-attempt-startup' | rg "$task_key" | rg "$subtask_key"`。再按 `round`、`tabId` 和 `attemptId` 对照任务快照及成员终态。这里的占位符不是现场数据。
+- `preparing` 只有 `taskKey + subtaskKey + round`；`tab-ready` 还带 `tabId`，但二者都没有 `attemptId`，因此不能可靠分配到某次启动。进入 `waiting-lease` 后会为该次尝试生成独立 `attemptId`，并和 `tabId` 一起用于后续 `lease-acquired`、`attempt-reserved`、runner 证据及终态关联。同一成员同轮再次启动会使用新 `attemptId`，即使复用了同一 Tab 也应分开；不同成员则以不同 `subtaskKey` 分开。`attempt-reserved` 仅在任务写回后读到相同成员的 `classicAttemptId` 和 `classicAttemptPhase=launching` 才记录，证明该 attempt 已持久化预留。
+- `interactive-runner-registered` 证明宿主登记了交互 runner。`opencode-process-handle` 只对非托管 OpenCode 在取得有效进程句柄时记录，证明进程交接，不证明 CLI 已接受提示；日志顶层 `pid` 是 Extension Host 进程号，不是该 CLI 子进程句柄。两种事件都不能替代匹配原生 ACK。Pi 请求 UUID 和 ACK 需按其独立参考查询。`exited-before-confirmation` 若带 `attemptId`，其 `outcome=cancelled`、`exception`、`returned` 分别表示确认前取消、抛错或未见确认信号便返回；若该事件没有 `attemptId`，它只标记准备阶段退出，不能挂到某个 attempt。`exception-after-confirmation` 表示已有 runner/进程观察后又发生异常，不等同于原生请求受理。
+- 合成判读时，成员 A 的同一轮 `waiting-lease(attempt-A1, tab-X)`、`attempt-reserved(attempt-A1, tab-X)`、`interactive-runner-registered(attempt-A1, tab-X)` 是一次启动链；之后成员 A 在同一 Tab 出现 `waiting-lease(attempt-A2, tab-X)` 属于另一次启动，不能把 A1 的 runner 证据拼给 A2。成员 B 即使同轮且共用相同 CLI，也以自己的 `subtaskKey` 和 attempt 独立对照。与任务存储的当前 `classicAttemptId`、状态和结束回执匹配后，才能判定哪个 attempt 落入终态。
+- 若手头只有宿主验证器或导出摘要，应先确认采集时间窗、筛选规则和行数/字符截断。旧摘要中缺少一行只说明该摘要未保留该行；它和完整原始日志中没有该事件不是同一证据。即使保留的原始日志没有启动事件，也要考虑运行版本、logger 初始化和日志保留情况，不能单凭缺失认定成员未启动或归因历史现场。合成替身收到请求只证明到达本地替身；宿主 runner 登记、有效进程句柄和原生 CLI ACK 是不同证据层级。
+- 本机可用合成查询如下。以 `task_key=$(node -p "require('node:crypto').createHash('sha256').update(process.argv[1]).digest('hex').slice(0,24)" '<任务 ID>')` 计算 `taskKey`，再用 `rg 'loop-main-dispatch' "$HOME"/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD*.log | rg "$task_key"` 查看当日各段。对同一 `taskKey` 按 round 和 invocationKey 分组；例如 `candidateCount: 4`、`result: committed`、`capacityDeferredCount: 2`、`enqueuedCount: 2` 是部分提交，随后仅这两个成员出现 attempt/启动记录才证明已启动。示例标识均为占位，不据日志缺失归因现场。
 - 对长期“待启动”成员，分别确认派发/排队占位与真实 runner、执行批次。内存中的启动依赖或队列占位不能单独作为 runner 正在执行的证据。
+- 群聊展示 `continue` 或 helper 生成回执只证明决策表达/签发，不证明成员已提交或启动。带冻结上下文的新 helper 会在签发前一次列出全部 `DispatchIdConflict`；提交方应从候选中移除这些同 ID 冲突并保留独立项。`subtasks` 是批次计数依据，兼容单项别名 `subtask` 表示首项，不额外计为第二项；纠正首项时同步或省略别名，避免旧冲突残留。即使收到旧回执或直接 JSON，宿主仍按实时活动成员、当前未读汇报和执行权复核。候选 ID 命中主调用期间新到的未读汇报时，宿主可暂缓整批、保留汇报并说明原因；对照系统提示、汇报水位和成员 ID 判断，不要改 ID 抢用原会话或手改持久状态。
+- 区分宿主暂缓与提交时，比较同一任务的前后快照及主沟通记录。正常 `continue` 提交通过当前调用/版本门禁后，在任务记录中一起持久化 `estimatedRemainingRounds` 与新 `pending` 成员，再写主沟通及群聊决策；因此仅有群聊 `continue` JSON 或 helper 回执不足以证明提交。暂缓分支可保留父任务运行、写入进度或确认已读汇报水位，却不更新预计剩余数或候选成员；`estimatedRemainingRounds` 是估算值，单独不表示候选数量或是否启动。查看同一批成员是否进入任务快照、同一时点是否出现暂缓系统提示，以及汇报 ID 是否仍未读。
+- 区分已提交与实际启动，按成员 ID 对齐任务快照、主沟通、子任务沟通文件、attempt/启动记录和 Tab/runner。新成员已持久化为 `pending` 表示已提交，排队占位仍不代表执行器已启动；出现匹配 attempt 和 runner/Tab 启动记录后，若很快终止，再按同一 attempt 的结束回执和成员终态判断为启动后退出。只看面板状态、`continue` 文案或剩余轮次不能区分这些阶段；缺少后续记录时保留未知，不据此重派。
 - 没有 attempt、启动时间且不在活动索引中的 `pending` 也可能已经成功交付。按 task/subtask 定向查运行回执、结束回合和自动关闭 Tab 日志，避免把显示状态当成从未启动的证明。有派发后的成功回执和唯一匹配结束回合，且没有活动执行或后续同 ID 派发时，巡检可按 CAS 补回原 attempt 到 `finishing` 并复用完成结算。证据不足保留原状，不手工改真实任务文件或重跑已交付工作。
 - 核对“最新代码”时同时检查宿主实际使用的安装产物与工作区构建。版本号相同也可能缺少最后一次源码改动。普通存储更新返回的成员仍需携带 `rememberClassicSubtaskSource` 来源信息，供后续并发写入合并。升级不会自动修复此前已经回退且无法通过原巡检条件的历史快照。
 - 对长期“等待中”成员，按任务 ID 和 `attemptId` 对齐最新执行记录。有效的同 attempt `end` 回执可能早于成员更新时间启动；核对回执结束时间不早于成员时间戳且不早于该回执的开始时间，不能只用开始时间与成员更新时间比较来拒绝回执。
@@ -2296,8 +2315,10 @@ rm -r "$result_directory"
 - 状态：已交付，真实宿主联调待完成。
 
 - 旧版 `delivered` 表示通知已写入原会话且宿主接受唤醒。诊断时按任务、会话和通知键对齐上一次主调用结束、控制器释放与下一次实际运行回执。仅看到监听器已接收或控制器启动，无法确认通知进入了主模型提示词。
+- 对当前经典 Loop，先按任务 ID、工作区、CLI、原主会话及主 Tab 绑定核对通知归属和执行权，再检查任务仍为 `running`、没有 `userStopSource`、`runtimeInterrupted`、澄清等待、控制器或活动成员，且主 Tab 与提示交接均空闲。任一身份或恢复门禁不满足时保留待确认通知，不创建替代任务或改用新会话。原主会话中已有通知消息只证明消息已写入；当前 outbox 的 `delivered` 要等包含该通知的主调用成功回执后才确认。
+- 自动压缩占用原主 Tab 时，巡检可把通知消息写入原会话，但该次唤醒会因 Tab 忙返回失败，通知仍未确认。压缩释放本身不会立即重试；下一次 Loop / Loop+ 共用巡检会以同一通知键重试，周期为 10 分钟。通知键同时作为消息 ID，重试复用原消息并避免重复恢复；10 分钟是巡检周期，不是固定恢复时限。
 - 以可控收尾夹具核对两条路径。旧监听器应能在退出前处理通知，或在释放执行权后把待处理通知交给唯一恢复入口。无监听器时只走同一入口。消息已存且缺少新回执时保留原通知键，在途 runner 再次写盘也应保留该消息。
-- 回归入口为 `src/test/extensionHost/classicLoopOrphanWakeHandoff.test.ts`。流程见[宿主等待巡检](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
+- 回归入口为 `src/test/extensionHost/classicLoopOrphanWakeHandoff.test.ts`，既有 12/12 项结果覆盖自动压缩占用及下一次通知处理恢复；检查通知消息只出现一次、原通知在成功回执前未确认、原主提示包含通知，且恢复恰好一次。本次复用该结果，未重跑测试。流程见[宿主等待巡检](../design-docs/loop-crash-recovery.md#宿主仍存活时的等待巡检)。
 
 ## 经典 Loop 中止后新会话执行过早命中收尾门禁
 
@@ -2319,7 +2340,7 @@ rm -r "$result_directory"
 - 新会话入口在确认后最多等待 5 秒，每 50ms 重新读取并核验原任务身份仍相同、状态仍为用户 `stopped`、当前面板仍有效、本地没有活动执行、目标 Tab 属于原 CLI 且空闲，并在 Loop+ 任务上检查适用的外部 claim，再创建独立新任务。5 秒是实现选取的上限，不是历史现场测量值。
 - 回归覆盖 stopped 但旧执行权尚未释放时不抢跑、释放后同一请求只启动一次、等待期间状态或 session 身份变化仍拒绝，以及 Loop+ 外部 claim 保持拒绝。持久旧成员残留不能替代真实执行权，真实执行权持续占用才会超时并允许用户重试。首次身份读取必须深拷贝，避免共享对象变更绕过复核。现场核对还需按 task ID 对齐停止事件、按钮点击、拒绝处理和执行权释放时间。
 - `npm run build` 及入口/协调器定向回归 123/123 通过。真实 Extension Development Host、CLI 联调和两例历史现场的点击/拒绝对时仍待完成。
-- 本次真实宿主观察范围为 macOS arm64、VS Code 1.149.0。隔离 user-data 路径过长时出现 `listen EINVAL`，主进程 socket 创建失败；缩短路径后宿主可启动。此观察只记录该环境中的启动条件，不据此推断其它系统或版本的路径限制。
+- 本次真实宿主观察范围为 macOS arm64、VS Code 1.149.0。若扩展激活前出现 `listen EINVAL` 且宿主 socket 创建失败，已验证原因是隔离宿主 socket 路径过长；为这类启动错误缩短隔离路径别名及 `TMPDIR` 后宿主可启动。它与整应用崩溃前 `workspaceId=null`、`layoutSaved=false` 的布局持久化问题发生在不同阶段，后者应使用短实体运行根并保留短 `TMPDIR`。按错误出现阶段选择对应处理方式；这两种隔离夹具问题都不能据此归为插件崩溃，也不能推断为历史 Pi 中断的根因。
 - 使用 `--extensionTestsPath` 启动时观察到 `DialogService: refused to show dialog in tests`。去掉该参数的启动驱动可显示原生确认框，但工作台与 Webview DOM 均未包含该弹窗。因此测试模式拒绝显示、原生对话框出现、DOM 未发现弹窗分别是不同观测，不能单独证明用户已经确认或新会话已派发。
 - 验证新会话流程时应分别取证扩展已激活、确认界面确实显示、确认已被接受、独立新会话实际创建并派发这四个阶段。实际派发需由新的会话/Tab 身份及启动或 runner 证据确认。进程退出码、替身控制的占用释放时间、确认尚未完成时观察到零次启动，都不能单独作为产品通过或失败的结论。尚未有证据验证的弹窗恢复方式或测试替代路径不要写成已确认的修复方案。
 - 关联入口：`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/extensionHost/loopTaskStateMachine.ts`、`src/extension.ts`；计划见[已归档执行计划](../exec-plans/completed/2026-12/2026-12-15-bugfix-classic-loop-stuck-subtask-recovery.md)。

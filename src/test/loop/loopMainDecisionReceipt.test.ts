@@ -1,6 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import {
   createClassicDecisionContext,
@@ -59,6 +59,39 @@ test("all six helper statuses write a receipt whose exact body passes the host v
     assert.equal(validateLoopMainDecisionText(JSON.stringify(parsed), context).decision?.status, status);
     assert.equal(reply.decision.status, status);
   }
+});
+
+test("classic continue rejects twelve subtasks and accepts a corrected eleven-subtask receipt in the same invocation", t => {
+  const { context, directory, invoke } = harness(11);
+  t.after(() => removeClassicDecisionDirectory(directory));
+  const template = invoke("template", "continue");
+  assert.equal(template.code, 0, template.stderr);
+  const value = JSON.parse(template.stdout);
+  const ids = Array.from({ length: 11 }, (_, index) => `child-${11 - index}`);
+  const subtasks = ids.map(id => ({ ...value.subtasks[0], id }));
+  const tooMany = invoke("build", "continue", JSON.stringify({
+    ...value, subtasks: [{ ...subtasks[0], id: "extra-child" }, ...subtasks],
+  }));
+
+  assert.equal(tooMany.code, 1);
+  assert.match(tooMany.stderr, /DispatchCapacity/u);
+  assert.match(tooMany.stderr, /当前可派发 11 个子任务，本次提交了 12 个/u);
+  assert.equal(tooMany.stdout, "");
+  assert.deepEqual(readdirSync(directory), [], "a rejected build must leave no receipt behind");
+  assert.equal(inspectClassicDecisionSubmission(tooMany.stdout, context, directory).decision, null);
+
+  const built = invoke("build", "continue", JSON.stringify({ ...value, subtasks }));
+  assert.equal(built.code, 0, built.stderr);
+  assert.equal(typeof JSON.parse(built.stdout).classicDecisionReceipt, "string", "build must emit a receipt reference");
+  const reply = inspectClassicDecisionSubmission(built.stdout, context, directory);
+  assert.ok(reply.decision, reply.decision ? "" : reply.failure.diagnostics.join("\n"));
+  assert.equal(reply.decision.status, "continue");
+
+  const receiptBody = JSON.parse(reply.text);
+  assert.deepEqual(receiptBody.subtasks.map((item: { id: string }) => item.id), ids);
+  assert.deepEqual(receiptBody.subtask, receiptBody.subtasks[0]);
+  assert.deepEqual(reply.decision.subtasks?.map(item => item.id), ids);
+  assert.deepEqual(reply.decision.subtask, reply.decision.subtasks?.[0]);
 });
 
 test("context is validated, frozen into helper input and rejects unknown active IDs", t => {

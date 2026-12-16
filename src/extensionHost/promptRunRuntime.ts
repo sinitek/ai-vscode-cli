@@ -10,7 +10,7 @@ import type { CliName, ThinkingMode } from "../cli/types";
 import { parseCliName } from "../subtaskCliRoute";
 import { resolveStoredLoopSubtaskMode } from "../loopPlusSubtaskMode";
 import type { ChatMessage, ChatMessageAction } from "../webview/types";
-import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
+import type { ClassicLoopMainReply, PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import { t } from "../i18n";
 import { logError, logInfo, logLoopPlusRecoveryDiagnostic } from "../logger";
 import { LoopPlusUpdateUnconfirmedError } from "./loopPlusDiagnostics";
@@ -315,6 +315,7 @@ export async function withLoopPlusExecutionRoot<TRoot extends { dispose: () => v
 export type LoopMainTargetOptions = {
   createIfMissing?: boolean;
   reuseSharedMainSession?: boolean;
+  recoverInterruptedTaskMainSession?: boolean;
 };
 
 export type PromptRunRuntimeHostDeps = {
@@ -338,6 +339,8 @@ export type PromptRunRuntimeHostDeps = {
   runLoopPrompt: (input: PromptRunInput, options?: { targetTabId?: string | null; resumeTaskId?: string; resumeRequested?: boolean; schedulingMode?: "classic" | "event_driven" }) => Promise<void>;
   isTabRunActive: (tabId: string | null) => boolean;
   isSharedLoopMainSessionBusy?: (tabId: string, otherTaskId: string) => boolean;
+  isLoopMainSessionIdle?: (cli: CliName, sessionId: string, otherTaskId: string) => boolean;
+  isStoppedLoopTaskForSession?: (taskId: string, workspaceKey: string, cli: CliName, sessionId: string) => boolean;
   refreshOpenLoopGroupChatPanelForTask: (taskId: string) => void;
   resolveConversationTabLoopContext: (tab: ConversationTabRecord) => { taskRole?: LoopTaskRole | null; loopTaskId?: string | null };
   resolveLoopTaskSessionId: (target: PromptRunTarget) => string | null;
@@ -477,8 +480,10 @@ function getLastLoopAssistantContent(
   target: PromptRunTarget,
   taskId: string,
   round: number,
-  role: LoopTaskRole
+  role: LoopTaskRole,
 ): string | null {
+  // A classic main reply is handed off by its runner, including when the body is missing.
+  if (role === "main") return null;
   const messages = getLoopMessagesForTarget(target);
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
@@ -1035,28 +1040,80 @@ function alignConversationTabToLoopTask(tab: ConversationTabRecord, task: LoopTa
   }
 }
 
+function hasLoopMainSessionIdentity(
+  task: LoopTaskRecord,
+  sessionId: string | null | undefined,
+  options: { recoverInterruptedTaskMainSession?: boolean; tabId?: string } = {},
+): boolean {
+  if (!sessionId) return false;
+  const messages = loadSessionMessages(task.cli, sessionId);
+  const context = resolveLoopConversationTabContextFromMessages(messages);
+  if (context.taskRole === "main" && context.loopTaskId === task.id) return true;
+  if (!options.recoverInterruptedTaskMainSession || task.schedulingMode === "event_driven"
+    || task.status !== "stopped" || task.runtimeInterrupted !== true || task.userStopSource
+    || task.workspaceKey !== activeWorkspaceKey
+    || !context.loopTaskId || context.taskRole !== "main" || context.loopTaskId === task.id
+    || deps.isStoppedLoopTaskForSession?.(context.loopTaskId, task.workspaceKey, task.cli, sessionId) !== true) return false;
+  const idleProven = options.tabId
+    ? deps.isSharedLoopMainSessionBusy?.(options.tabId, context.loopTaskId) === false
+    : deps.isLoopMainSessionIdle?.(task.cli, sessionId, context.loopTaskId) === true;
+  if (!idleProven) return false;
+  let laterControlIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message?.loopAsk && message?.taskRole === "main" && message.loopTaskId === context.loopTaskId) {
+      laterControlIndex = index;
+      break;
+    }
+    if (message?.role === "user" && String(message.content || "").trim()) break;
+  }
+  return laterControlIndex > 0 && messages.slice(0, laterControlIndex)
+    .some((message) => message.taskRole === "main" && message.loopTaskId === task.id);
+}
+
 function findLoopMainContinuationTab(
   tabs: readonly ConversationTabRecord[],
   task: LoopTaskRecord,
   options: LoopMainTargetOptions,
 ): ConversationTabRecord | null {
-  const original = findConversationTabForLoopResume(tabs, task, resolveConversationTabLoopContext);
-  if (original || !options.reuseSharedMainSession || !task.sessionId || task.workspaceKey !== activeWorkspaceKey) {
-    return original;
+  if (task.schedulingMode === "event_driven") {
+    const original = findConversationTabForLoopResume(tabs, task, resolveConversationTabLoopContext);
+    if (original || !options.reuseSharedMainSession || !task.sessionId || task.workspaceKey !== activeWorkspaceKey) {
+      return original;
+    }
+    const matching = tabs.filter(tab => getConversationTabSessionIdForCli(tab, task.cli) === task.sessionId);
+    if (matching.length !== 1) return null;
+    const [tab] = matching;
+    if (tab.loopSubtaskId || tab.loopReview || tab.pendingLoopMainTaskId || (tab.loopTaskId && tab.loopTaskId !== task.id)) return null;
+    const context = tab.cli === task.cli
+      ? resolveConversationTabLoopContext(tab)
+      : resolveLoopConversationTabContextFromMessages(loadSessionMessages(task.cli, task.sessionId));
+    if (context.taskRole !== "main" || !context.loopTaskId
+      || deps.isSharedLoopMainSessionBusy?.(tab.id, context.loopTaskId) !== false) return null;
+    return tab;
   }
 
-  // The last main message identifies the most recent task in the conversation.
-  // An explicit continuation already has its own task and persisted session.
-  const matching = tabs.filter(tab => getConversationTabSessionIdForCli(tab, task.cli) === task.sessionId);
-  if (matching.length !== 1) return null;
-  const [tab] = matching;
-  if (tab.loopSubtaskId || tab.loopReview || tab.pendingLoopMainTaskId || (tab.loopTaskId && tab.loopTaskId !== task.id)) return null;
-  const context = tab.cli === task.cli
-    ? resolveConversationTabLoopContext(tab)
-    : resolveLoopConversationTabContextFromMessages(loadSessionMessages(task.cli, task.sessionId));
-  if (context.taskRole !== "main" || !context.loopTaskId
-    || deps.isSharedLoopMainSessionBusy?.(tab.id, context.loopTaskId) !== false) return null;
-  return tab;
+  if (task.workspaceKey !== activeWorkspaceKey) return null;
+
+  const matchingTaskTabs = tabs.filter((tab) => {
+    const sessionId = getConversationTabSessionIdForCli(tab, task.cli);
+    return (!task.sessionId || sessionId === task.sessionId)
+      && (!options.recoverInterruptedTaskMainSession || tab.cli === task.cli)
+      && !tab.loopSubtaskId
+      && !tab.loopReview
+      && (!tab.loopTaskId || tab.loopTaskId === task.id)
+      && (!tab.pendingLoopMainTaskId || tab.pendingLoopMainTaskId === task.id)
+      && hasLoopMainSessionIdentity(task, sessionId, {
+        recoverInterruptedTaskMainSession: options.recoverInterruptedTaskMainSession,
+        tabId: tab.id,
+      });
+  });
+  if (matchingTaskTabs.length > 1) return null;
+
+  return findConversationTabForLoopResume(matchingTaskTabs, task, (tab) => ({
+    taskRole: "main",
+    loopTaskId: task.id,
+  }));
 }
 
 function prepareLoopOriginContinuationTarget(task: LoopTaskRecord, options: LoopMainTargetOptions = {}): PromptRunTarget | null {
@@ -1086,6 +1143,7 @@ function resolveLoopMainPromptTarget(
   task: LoopTaskRecord,
   options: LoopMainTargetOptions = {},
 ): PromptRunTarget | null {
+  if (task.schedulingMode !== "event_driven" && task.workspaceKey !== activeWorkspaceKey) return null;
   const state = ensureConversationTabs();
   const chosen = findLoopMainContinuationTab(state.tabs.filter((tab) => tab.cli === task.cli), task, options);
   if (chosen) return resolvePromptRunTargetFromConversationTab(chosen);
@@ -1096,7 +1154,6 @@ function resolveLoopMainPromptTarget(
 
   let sessionId = task.sessionId;
   if (!sessionId && options.createIfMissing) {
-    if (task.workspaceKey !== activeWorkspaceKey) return null;
     const runs = readTaskStore().runs;
     for (let index = runs.length - 1; index >= 0; index -= 1) {
       const run = runs[index];
@@ -1110,6 +1167,9 @@ function resolveLoopMainPromptTarget(
       break;
     }
   }
+  if (task.schedulingMode !== "event_driven" && sessionId && !hasLoopMainSessionIdentity(task, sessionId, {
+    recoverInterruptedTaskMainSession: options.recoverInterruptedTaskMainSession,
+  })) return null;
   if (sessionId && state.tabs.some((tab) => getConversationTabSessionIdForCli(tab, task.cli) === sessionId)) return null;
   const newTab: ConversationTabRecord = {
     id: createConversationTabId(),
@@ -1233,47 +1293,51 @@ function persistLoopMessagesForTarget(target: PromptRunTarget, messages: ChatMes
   persistMessagesForTab(target.cli, sessionId, target.tabId, messages);
 }
 
+function findClassicLoopMainReply(
+  target: PromptRunTarget,
+  taskId: string,
+  round: number,
+  reply?: ClassicLoopMainReply | null,
+) {
+  if (!reply) return null;
+  const sessionId = reply.sessionId ?? getLoopTargetSessionId(target);
+  const messages = sessionId
+    ? loadSessionMessages(target.cli, sessionId)
+    : getPendingSessionDraft(target.tabId, target.cli).messages;
+  const index = messages.findIndex(message => message.id === reply.messageId && message.role === "assistant"
+    && message.taskRole === "main" && message.loopTaskId === taskId && message.loopRound === round);
+  return index < 0 ? null : { sessionId, messages, index };
+}
+
 function removeLoopMainDecisionMessage(
   target: PromptRunTarget,
   taskId: string,
   round: number,
+  reply?: ClassicLoopMainReply | null,
 ): void {
-  const messages = getLoopMessagesForTarget(target);
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message.role === "assistant"
-      && message.taskRole === "main"
-      && message.loopTaskId === taskId
-      && message.loopRound === round
-    ) {
-      messages.splice(index, 1);
-      persistLoopMessagesForTarget(target, messages);
-      sendPanelMessage({ type: "removeMessage", id: message.id, tabId: target.tabId });
-      return;
-    }
-  }
+  const match = findClassicLoopMainReply(target, taskId, round, reply);
+  if (!match) return;
+  const { sessionId, messages, index } = match;
+  const [message] = messages.splice(index, 1);
+  persistMessagesForTab(target.cli, sessionId, target.tabId, messages);
+  sendPanelMessage({ type: "removeMessage", id: message.id, tabId: target.tabId });
 }
 
 function replaceLoopMainDecisionResponse(
   target: PromptRunTarget,
   taskId: string,
   round: number,
-  response: string,
+  _response: string,
   replacement: string,
+  reply?: ClassicLoopMainReply | null,
 ): void {
-  const messages = getLoopMessagesForTarget(target);
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message.role === "assistant" && message.taskRole === "main" && message.loopTaskId === taskId
-      && message.loopRound === round && message.content === response) {
-      const nextMessage = { ...message, content: replacement, merge: false };
-      messages[index] = nextMessage;
-      persistLoopMessagesForTarget(target, messages);
-      sendPanelMessage({ type: "replaceMessage", message: nextMessage, tabId: target.tabId });
-      return;
-    }
-  }
+  const match = findClassicLoopMainReply(target, taskId, round, reply);
+  if (!match) return;
+  const { sessionId, messages, index } = match;
+  const message = { ...messages[index], content: replacement, merge: false };
+  messages[index] = message;
+  persistMessagesForTab(target.cli, sessionId, target.tabId, messages);
+  sendPanelMessage({ type: "replaceMessage", message, tabId: target.tabId });
 }
 
 function updateLoopPlusDecisionResponse(

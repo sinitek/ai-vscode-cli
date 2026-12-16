@@ -4,7 +4,7 @@ import fs = require("node:fs");
 import os = require("node:os");
 import path = require("node:path");
 import type { TestContext } from "node:test";
-import { createLoopOrchestrationHost, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
+import { createLoopOrchestrationHost, LOOP_SUBTASK_LAUNCH_INTERVAL_MS, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
 import type { TaskRunRecord } from "../../promptRunState";
 import { LOOP_WAIT_WATCHDOG_INTERVAL_MS, startLoopWaitWatchdog, waitForLoopInvocation } from "../../loopWaitWatchdog";
 import { buildLoopSubtaskExecutionPlan } from "../../loopParallel";
@@ -16,6 +16,11 @@ import { getActiveLoopSubtaskIds as readActiveLoopSubtaskIds } from "../../exten
 import { normalizeLoopTaskRecord } from "../../loopTaskStore";
 import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput } from "../../promptRunTypes";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { withLoopSubtaskSession } from "../../loopSubtaskSession";
+import type { ClassicSubtaskRunnerEvidence } from "../../extensionHost/promptExecutionShared";
+import logger = require("../../logger");
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 30; index++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -172,7 +177,14 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     rounds: [], completionRoundSummaries: [], completionRequirementCoverage: [],
   };
   const active = new Set<string>();
-  const calls: Array<{ input: PromptRunInput; start: () => void; finish: () => void; fail: () => void; isAborted: () => boolean }> = [];
+  const calls: Array<{
+    input: PromptRunInput;
+    start: () => void;
+    observe: (evidence: ClassicSubtaskRunnerEvidence) => void;
+    finish: () => void;
+    fail: () => void;
+    isAborted: () => boolean;
+  }> = [];
   const messages: string[] = [];
   const wakes: string[] = [];
   const statuses: Array<{ tabId?: string; status?: string }> = [];
@@ -219,7 +231,11 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     resolvePromptRunThinkingModeForRole: () => undefined,
     refreshOpenLoopGroupChatPanelForTask: () => undefined,
     runPrompt: (input, options) => new Promise<void>((resolve, reject) => {
-      calls.push({ input, start: () => options?.onStarted?.(), finish: resolve, fail: () => reject(new Error("迟到失败")), isAborted: options?.isAborted ?? (() => false) });
+      calls.push({
+        input, start: () => options?.onStarted?.(),
+        observe: (evidence) => options?.onClassicSubtaskRunnerObserved?.(evidence),
+        finish: resolve, fail: () => reject(new Error("迟到失败")), isAborted: options?.isAborted ?? (() => false),
+      });
     }),
     getLoopRoundRunStatus: () => "stopped",
     getLatestLoopRoundRunRecord: readRun,
@@ -307,6 +323,240 @@ test("经典 Loop 自动重试使用新 attempt 并以成功调用的身份收�
   retry.finish();
   assert.equal((await pending)[0].status, "end");
   assert.deepEqual(completed, [retry.input.loopAttemptId]);
+});
+
+const startupLogTest = "经典 Loop 启动诊断落盘关联重试并过滤敏感数据";
+test(startupLogTest, { timeout: 15_000 }, async (t) => {
+  const childHome = process.env.SINITEK_TEST_CLASSIC_STARTUP_LOG_HOME;
+  if (!childHome) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "classic-startup-log-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, HOME: home, USERPROFILE: home, SINITEK_TEST_CLASSIC_STARTUP_LOG_HOME: home,
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ["--test", "--test-name-pattern", startupLogTest, __filename],
+      { env, encoding: "utf8", timeout: 12_000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+    return;
+  }
+
+  assert.equal(os.homedir(), childHome);
+  await logger.initLogger();
+  logger.setDebugLogging(false);
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const { host, calls, task, setTask } = classicHarness(t, undefined, false, {
+    getLoopRoundRunStatus: () => "end",
+  });
+  const subtask = {
+    id: "PRIVATE_MEMBER_TOKEN", title: "PRIVATE_TITLE", prompt: "PRIVATE_PROMPT", status: "pending" as const,
+  };
+  setTask({ subTasks: [subtask] });
+  const pending = host.runLoopSubtaskWithRetry({
+    input: { displayPrompt: "PRIVATE_COMMAND", modelPrompt: "PRIVATE_PROMPT", contextTags: [] },
+    task: task(), subtask, round: 4, target: { tabId: "main", cli: "codex", sessionId: "PRIVATE_SESSION" },
+  });
+
+  await flush();
+  const first = calls[0];
+  assert.ok(first);
+  first.fail();
+  await flush();
+  first.observe("interactive-runner-registered");
+  t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
+  await flush();
+  const retry = calls[1];
+  assert.ok(retry);
+  assert.notEqual(first.input.loopAttemptId, retry.input.loopAttemptId);
+  retry.observe("interactive-runner-registered");
+  retry.observe("interactive-runner-registered");
+  retry.start();
+  retry.finish();
+  assert.equal(await pending, "end");
+
+  await logger.logError("flush-classic-startup-log");
+  const logDir = logger.resolveLogsDir();
+  const log = fs.readdirSync(logDir).map(file => fs.readFileSync(path.join(logDir, file), "utf8")).join("\n");
+  assert.doesNotMatch(log, /PRIVATE_|迟到失败|loop-wait-classic-/u);
+  const rows = log.split("\n").filter(line => line.includes("loop-subtask-tab | "))
+    .map(line => JSON.parse(line.split(" | ")[1]));
+  const key = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 24);
+  assert.deepEqual(rows.map(row => row.stage), [
+    "preparing", "tab-ready", "waiting-lease", "lease-acquired", "attempt-reserved", "exited-before-confirmation",
+    "preparing", "waiting-lease", "lease-acquired", "attempt-reserved", "interactive-runner-registered",
+  ]);
+  for (const row of rows) {
+    assert.equal(row.phase, "classic-attempt-startup");
+    assert.equal(row.taskKey, key(task().id));
+    assert.equal(row.subtaskKey, key(subtask.id));
+    assert.equal(row.round, 4);
+  }
+  assert.deepEqual(rows.slice(0, 6).map(row => row.attemptId),
+    [undefined, undefined, ...Array(4).fill(first.input.loopAttemptId)]);
+  assert.deepEqual(rows.slice(6).map(row => row.attemptId),
+    [undefined, ...Array(4).fill(retry.input.loopAttemptId)]);
+  assert.equal(rows[5].outcome, "exception");
+  assert.equal(rows[10].tabId, rows[1].tabId);
+});
+
+const multiMemberStartupLogTest = "经典 Loop 同批成员的启动日志按成员和 attempt 分别落盘";
+test(multiMemberStartupLogTest, { timeout: 15_000 }, async (t) => {
+  const childHome = process.env.SINITEK_TEST_CLASSIC_MULTI_MEMBER_LOG_HOME;
+  if (!childHome) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "classic-startup-multi-member-log-"));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, HOME: home, USERPROFILE: home, SINITEK_TEST_CLASSIC_MULTI_MEMBER_LOG_HOME: home,
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ["--test", "--test-name-pattern", multiMemberStartupLogTest, __filename],
+      { env, encoding: "utf8", timeout: 12_000 });
+    assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+    return;
+  }
+
+  assert.equal(os.homedir(), childHome);
+  await logger.initLogger();
+  logger.setDebugLogging(false);
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const finalized: Array<{ subtaskId: string; attemptId?: string }> = [];
+  const { host, calls, task, run, setTask } = classicHarness(t, undefined, true, {
+    getLoopRoundRunStatus: () => "end",
+    finalizeLoopSubtaskRun: async (result) => {
+      finalized.push({ subtaskId: result.subtaskId, attemptId: result.attemptId });
+    },
+  });
+  const members = task().subTasks.map(member => ({ ...member, id: `PRIVATE_${member.id}`, title: `PRIVATE_${member.title}` }));
+  setTask({ subTasks: members });
+  const pending = run(members);
+
+  await flush();
+  const firstMemberAttempt = calls[0];
+  assert.ok(firstMemberAttempt);
+  t.mock.timers.tick(LOOP_SUBTASK_LAUNCH_INTERVAL_MS);
+  await flush();
+  const secondMemberAttempt = calls[1];
+  assert.ok(secondMemberAttempt);
+  assert.notEqual(firstMemberAttempt.input.loopSubtaskId, secondMemberAttempt.input.loopSubtaskId);
+  assert.deepEqual([firstMemberAttempt.input.loopSubtaskId, secondMemberAttempt.input.loopSubtaskId], members.map(member => member.id));
+
+  firstMemberAttempt.observe("interactive-runner-registered");
+  secondMemberAttempt.observe("interactive-runner-registered");
+  firstMemberAttempt.fail();
+  await flush();
+  t.mock.timers.tick(LOOP_SUBTASK_RETRY_DELAY_MS);
+  await flush();
+  const retry = calls[2];
+  assert.ok(retry);
+  assert.equal(retry.input.loopSubtaskId, firstMemberAttempt.input.loopSubtaskId);
+  assert.notEqual(retry.input.loopAttemptId, firstMemberAttempt.input.loopAttemptId);
+  retry.observe("interactive-runner-registered");
+  retry.start();
+  retry.finish();
+  await flush();
+  assert.deepEqual(finalized, [{ subtaskId: retry.input.loopSubtaskId!, attemptId: retry.input.loopAttemptId }]);
+
+  secondMemberAttempt.start();
+  secondMemberAttempt.finish();
+  assert.deepEqual((await pending).map(result => result.status), ["end", "end"]);
+  assert.deepEqual(finalized.map(result => result.subtaskId), members.map(member => member.id));
+  assert.equal(finalized[0]?.attemptId, retry.input.loopAttemptId);
+  assert.equal(finalized[1]?.attemptId, secondMemberAttempt.input.loopAttemptId);
+
+  await logger.logError("flush-classic-multi-member-startup-log");
+  const logDir = logger.resolveLogsDir();
+  const log = fs.readdirSync(logDir).map(file => fs.readFileSync(path.join(logDir, file), "utf8")).join("\n");
+  assert.doesNotMatch(log, /PRIVATE_|实现功能|迟到失败/u);
+  const rows = log.split("\n").filter(line => line.includes("loop-subtask-tab | "))
+    .map(line => JSON.parse(line.split(" | ")[1]))
+    .filter(row => row.phase === "classic-attempt-startup");
+  const key = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 24);
+  assert.ok(rows.length > 0, "生产 logger 应写出经典启动诊断事件");
+  assert.ok(rows.every(row => row.taskKey === key(task().id) && row.round === 1));
+  assert.equal(new Set(rows.map(row => row.subtaskKey)).size, 2);
+  for (const member of members) {
+    const memberRows = rows.filter(row => row.subtaskKey === key(member.id));
+    assert.ok(memberRows.length > 0, `成员 ${key(member.id)} 应有落盘事件`);
+    assert.equal(new Set(memberRows.map(row => row.attemptId).filter(Boolean)).size, member.id === members[0].id ? 2 : 1);
+    assert.ok(memberRows.some(row => row.stage === "attempt-reserved"));
+    assert.ok(memberRows.some(row => row.stage === "interactive-runner-registered"));
+  }
+  assert.ok(rows.some(row => row.attemptId === firstMemberAttempt.input.loopAttemptId && row.stage === "exception-after-confirmation"));
+  for (const attemptId of [firstMemberAttempt.input.loopAttemptId, retry.input.loopAttemptId, secondMemberAttempt.input.loopAttemptId]) {
+    const attemptRows = rows.filter(row => row.attemptId === attemptId);
+    for (const stage of ["waiting-lease", "lease-acquired", "attempt-reserved", "interactive-runner-registered"]) {
+      assert.ok(attemptRows.some(row => row.stage === stage), `${attemptId} 应记录 ${stage}`);
+    }
+  }
+  assert.equal(finalized.some(result => result.attemptId === firstMemberAttempt.input.loopAttemptId), false);
+  for (const attemptId of [retry.input.loopAttemptId, secondMemberAttempt.input.loopAttemptId]) {
+    assert.ok(finalized.some(result => result.attemptId === attemptId));
+  }
+  assert.ok(finalized.findIndex(result => result.attemptId === retry.input.loopAttemptId)
+    < finalized.findIndex(result => result.attemptId === secondMemberAttempt.input.loopAttemptId),
+  "第一个成员快速结束应先于较晚结束的兄弟成员");
+});
+
+test("经典 Loop 启动诊断区分租约等待取消与回调前返回", async (t) => {
+  const events: Array<Record<string, unknown>> = [];
+  t.mock.method(logger, "logSubtaskTabDiagnostic", (_phase: string, row: Record<string, unknown>) => {
+    events.push(row);
+    return Promise.reject(new Error("synthetic log write failure"));
+  });
+  const { host, calls, task } = classicHarness(t);
+  const abort = new AbortController();
+  const runOptions: Parameters<typeof host.runLoopSubtaskWithRetry>[0] = {
+    input: { displayPrompt: "fixture", modelPrompt: "fixture", contextTags: [] },
+    task: task(), subtask: task().subTasks[0], round: 1,
+    target: { tabId: "main", cli: "codex", sessionId: null },
+  };
+  let release!: () => void;
+  const holdLease = new Promise<void>(resolve => { release = resolve; });
+  const owner = withLoopSubtaskSession("codex", null, () => holdLease,
+    { taskId: task().id, subtaskId: runOptions.subtask.id });
+  try {
+    await flush();
+    const waiting = host.runLoopSubtaskWithRetry({ ...runOptions, signal: abort.signal });
+    await flush();
+    assert.deepEqual(events.map(event => event.stage), ["preparing", "tab-ready", "waiting-lease"]);
+    abort.abort(new Error("synthetic abort reason"));
+    assert.equal(await waiting, "stopped");
+    assert.equal(calls.length, 0);
+    assert.equal(events.at(-1)?.outcome, "cancelled");
+  } finally {
+    release();
+    await owner;
+  }
+
+  const returned = host.runLoopSubtaskWithRetry(runOptions);
+  await flush();
+  assert.ok(calls[0]);
+  // Even if the legacy callback ran, it supplies no independent diagnostic evidence.
+  calls[0].start();
+  calls[0].finish();
+  assert.equal(await returned, "stopped");
+  assert.deepEqual(events.slice(-6).map(event => event.stage),
+    ["preparing", "tab-ready", "waiting-lease", "lease-acquired", "attempt-reserved", "exited-before-confirmation"]);
+  assert.equal(events.at(-1)?.outcome, "returned");
+  assert.notEqual(events[2].attemptId, events.at(-1)?.attemptId);
+});
+
+test("经典 Loop 启动诊断只记录已保存的 attempt 预留", async (t) => {
+  const events: Array<Record<string, unknown>> = [];
+  t.mock.method(logger, "logSubtaskTabDiagnostic", async (_phase: string, row: Record<string, unknown>) => {
+    events.push(row);
+  });
+  const { host, calls, task } = classicHarness(t, undefined, false, { updateLoopTaskRecord: () => null });
+  const status = await host.runLoopSubtaskWithRetry({
+    input: { displayPrompt: "fixture", modelPrompt: "fixture", contextTags: [] },
+    task: task(), subtask: task().subTasks[0], round: 1,
+    target: { tabId: "main", cli: "codex", sessionId: null },
+  });
+  assert.equal(status, "stopped");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(events.map(event => event.stage),
+    ["preparing", "tab-ready", "waiting-lease", "lease-acquired", "exited-before-confirmation"]);
+  assert.equal(events.at(-1)?.outcome, "returned");
 });
 
 test("同批成员停止并提交 blocked 后立即唤醒主任务，保留活动兄弟和原批次回执", async (t) => {

@@ -255,6 +255,14 @@ macOS 自动化模拟宿主（含 VSIX 安装后的首次打开和重启）使�
 
 该诊断从包含改动的扩展运行实例加载后才生效；源码构建或另一窗口加载的版本不能补记既往事件。
 
+### Pi 请求中断诊断
+
+在本机 `~/.sinitek_cli/logs/sinitek-cli.YYYY-MM-DD.log` 及同日分卷中查找 `pi-prompt-lifecycle`。扩展初始化日志后，Pi 交互主请求即使关闭调试日志也会写入这些事件。先按日志 UTC 时间定位调用，再按随机 `correlationId` 和同一请求的 `elapsedMs` 对照时序。事件只包含固定分类和有界字段。
+
+- `written` 表示插件调用了 stdin 写入，Pi 是否读取要看匹配的 `ack`。`timeout` 表示截止前未获得匹配回执。仅在管道仍能读取对应响应时记录 `late-response`。`unmatched-response` 没有请求关联，每个 prompt 至多记录一条。`command-mismatch` 表示响应 ID 对应的命令不符。
+- 压缩事件记录 `reason` 和 `result`。普通自动压缩失败可与后续正常答复同时出现。`agent-settled` 记录原生结算，`settled` 记录插件调用结果。`lastStopElapsedMs` 是插件观察到最后一个助手停止原因时的相对耗时。
+- `process-error` 和 `process-exit` 记录关联进程事件。`teardownStarted` 表示插件在该事件前已开始清理子进程，是否由清理导致仍需结合本链的超时、流关闭和退出情况判断。
+
 ### Webview 调试
 
 在 VS Code 或开发主机中执行：

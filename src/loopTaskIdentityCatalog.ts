@@ -551,17 +551,20 @@ export function retainOrdinaryLoopTaskIdentities(
   });
 }
 
-/** Exact known-source fallback follows a committed move; it never enumerates stores or
- * falls back to stale source bytes. Identity classification and disk read share the gate.
+/** The selected file and proof of the binding's old source use the same publication.
+ * Reads never enumerate stores or fall back to stale source bytes.
  */
 export function readKnownOrdinaryLoopTaskIdentity<T>(
-  taskId: string, knownFile: string | undefined, readFile: (file: string) => T | null,
-  displayOnly = false,
+  taskId: string, knownFile: string | undefined, readFile: (file: string, isCommittedSource: boolean) => T | null,
+  displayOnly = false, bindingFile?: string,
 ): T | null {
   const capture = (snapshot: Snapshot | null): T | null => {
-    const file = snapshot?.ordinaryMoves?.[taskId]?.file ?? knownFile;
+    const move = snapshot?.ordinaryMoves?.[taskId];
+    const file = move?.file ?? knownFile;
     if (!file || (snapshot && (ownsIdentity(snapshot, taskId) || snapshot.roots.some(root => inside(root, path.resolve(file)))))) return null;
-    return readFile(file);
+    const isCommittedSource = Boolean(bindingFile && move?.sources?.includes(path.resolve(bindingFile))
+      && snapshot?.files[file]?.includes(taskId));
+    return readFile(file, isCommittedSource);
   };
   try {
     if (displayOnly && fs.existsSync(catalogFile)) {

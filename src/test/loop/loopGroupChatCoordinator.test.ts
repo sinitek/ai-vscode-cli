@@ -6,6 +6,8 @@ import * as path from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
+import { buildLoopTaskStoreFile } from "../../loopTaskStore";
+import { LOOP_GROUP_CHAT_VIEW_TYPE } from "../../loopGroupChatBinding";
 import {
   loadPromptHistoryStore,
   recordPromptHistoryInStore,
@@ -17,6 +19,7 @@ installVscodeMock();
 
 const { buildLoopGroupChatPanelState, createLoopGroupChatPanelCoordinator } = require("../../panelDiagnostics") as typeof import("../../panelDiagnostics");
 import type { LoopTaskRecord } from "../../loopTaskStore";
+import type { LoopGroupChatPanel } from "../../webview/loopGroupChatPanel";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { createLoopPlusScheduler } from "../../loopPlusScheduler";
 import { loopPlusReviewVerdictFixture } from "../loopPlusAcceptFixture";
@@ -432,6 +435,398 @@ function createRestoredEditor() {
   return { editor, posted, native: editor as unknown as import("vscode").WebviewPanel, send: (message: unknown) => receive(message) };
 }
 
+test("explicit reconnect verifies the original classic editor and saved binding before replacing it", async () => {
+  const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
+  env.task.runtimeInterrupted = true;
+  env.task.sessionId = null;
+  env.deps.panelsByTaskId.clear();
+  let workspaceKey = env.task.workspaceKey;
+  env.deps.groupChatRecovery = { workspaceKey: () => workspaceKey, confirm: async () => false };
+  const vscode = require("vscode") as typeof import("vscode");
+  const original = createRestoredEditor();
+  const replacement = createRestoredEditor();
+  const values = new Map<string, unknown>();
+  const memento: import("vscode").Memento = {
+    get: <T>(key: string, fallback?: T) => (values.has(key) ? values.get(key) : fallback) as T,
+    keys: () => [...values.keys()],
+    update: async (key, value) => {
+      if (value === undefined) values.delete(key);
+      else values.set(key, value);
+    },
+  };
+  class TabInputWebview {
+    constructor(readonly viewType: string) {}
+  }
+  const group = { viewColumn: 2, tabs: [] as unknown[], activeTab: undefined as unknown };
+  const closed: unknown[] = [];
+  const tabGroups = {
+    activeTabGroup: group, all: [group],
+    close: async (tab: unknown) => { closed.push(tab); return true; },
+  };
+  let reconnect: (taskId: unknown, token: unknown) => Promise<void> = async () => assert.fail("command unregistered");
+  const originalCreate = vscode.window.createWebviewPanel;
+  const originalRegister = vscode.commands.registerCommand;
+  const originalTabGroups = vscode.window.tabGroups;
+  const originalTabClass = vscode.TabInputWebview;
+  Object.assign(vscode, { TabInputWebview });
+  Object.assign(vscode.window, { tabGroups });
+  vscode.commands.registerCommand = (_command, callback) => {
+    reconnect = callback;
+    return { dispose: () => undefined };
+  };
+  vscode.window.createWebviewPanel = () => original.native;
+  try {
+    env.coordinator.registerReconnectCommand(memento);
+    const opening = env.coordinator.open(env.task.id);
+    await delay(0);
+    original.send({ type: "loopGroupChatChat:loadingReady" });
+    await opening;
+    const token = [...values.values()].map((entry) => (entry as { token: string }).token)[0];
+    assert.ok(token);
+    const stale = { group, input: new TabInputWebview(`mainThreadWebview-${LOOP_GROUP_CHAT_VIEW_TYPE}`), label: original.native.title };
+    group.tabs = [stale];
+    group.activeTab = stale;
+
+    const newSession = "committed-native-session";
+    let canRead = false;
+    const bindings: unknown[] = [];
+    const fresh = createLoopGroupChatPanelCoordinator({
+      ...env.deps,
+      panelsByTaskId: new Map(),
+      readTaskRecord: (_taskId, binding) => {
+        assert.ok(binding);
+        bindings.push(binding.sessionId);
+        return canRead ? { ...env.task, sessionId: newSession } : null;
+      },
+    });
+    fresh.registerReconnectCommand(memento);
+    vscode.window.createWebviewPanel = (_type, _title, options) => {
+      assert.deepEqual(options, { viewColumn: 2, preserveFocus: false });
+      return replacement.native;
+    };
+
+    await reconnect(env.task.id, "another-token");
+    await reconnect("different-task", token);
+    workspaceKey = "another-workspace";
+    await reconnect(env.task.id, token);
+    workspaceKey = env.task.workspaceKey;
+    group.activeTab = { ...stale, input: {} };
+    await reconnect(env.task.id, token);
+    group.activeTab = { ...stale, input: new TabInputWebview("unrelated-webview") };
+    await reconnect(env.task.id, token);
+    group.activeTab = stale;
+    group.tabs.push({ ...stale });
+    await reconnect(env.task.id, token);
+    group.tabs.pop();
+    assert.deepEqual(bindings, []);
+    await reconnect(env.task.id, token);
+    assert.deepEqual(bindings, [null]);
+    assert.deepEqual(closed, []);
+
+    canRead = true;
+    const recovering = reconnect(env.task.id, token);
+    await reconnect(env.task.id, token);
+    await delay(0);
+    replacement.send({ type: "loopGroupChatChat:loadingReady" });
+    await recovering;
+    assert.deepEqual(closed, [stale]);
+    assert.deepEqual(bindings, [null, null, newSession]);
+    assert.match(replacement.editor.webview.html, /data-action="continueTask"/u);
+    assert.equal(env.runs, 0);
+    await reconnect(env.task.id, token);
+    assert.deepEqual(closed, [stale]);
+    replacement.send({ type: "loopGroupChatChat:continueTask", requestId: "after-reconnect", prompt: "继续" });
+    replacement.send({ type: "loopGroupChatChat:continueTask", requestId: "duplicate", prompt: "继续" });
+    await delay(0);
+    assert.equal(env.runs, 1);
+    assert.ok(bindings.slice(2).every((session) => session === newSession));
+  } finally {
+    original.editor.dispose();
+    replacement.editor.dispose();
+    Object.assign(vscode, { TabInputWebview: originalTabClass });
+    Object.assign(vscode.window, { tabGroups: originalTabGroups, createWebviewPanel: originalCreate });
+    vscode.commands.registerCommand = originalRegister;
+  }
+});
+
+test("activation reconnects a uniquely bound surviving classic group-chat editor without resuming the task", async () => {
+  const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
+  env.task.runtimeInterrupted = true;
+  env.deps.panelsByTaskId.clear();
+  env.deps.groupChatRecovery = { workspaceKey: () => env.task.workspaceKey, confirm: async () => false };
+  const values = new Map<string, unknown>();
+  const memento: import("vscode").Memento = {
+    get: <T>(key: string, fallback?: T) => (values.has(key) ? values.get(key) : fallback) as T,
+    keys: () => [...values.keys()],
+    update: async (key, value) => { if (value === undefined) values.delete(key); else values.set(key, value); },
+  };
+  const original = createRestoredEditor();
+  const replacement = createRestoredEditor();
+  const vscode = require("vscode") as typeof import("vscode");
+  class TabInputWebview { constructor(readonly viewType: string) {} }
+  const group = { viewColumn: 3, tabs: [] as unknown[], activeTab: undefined as unknown };
+  const originalTabGroups = vscode.window.tabGroups;
+  const originalTabClass = vscode.TabInputWebview;
+  const originalCreate = vscode.window.createWebviewPanel;
+  const originalRegister = vscode.commands.registerCommand;
+  let restoring = false;
+  const closed: unknown[] = [];
+  Object.assign(vscode, { TabInputWebview });
+  Object.assign(vscode.window, {
+    tabGroups: { activeTabGroup: group, all: [group], close: async (tab: unknown) => { closed.push(tab); return true; } },
+    createWebviewPanel: (_type: string, _title: string, options: { viewColumn: number; preserveFocus: boolean }) => {
+      if (!restoring) return original.native;
+      assert.deepEqual(options, { viewColumn: 3, preserveFocus: true });
+      return replacement.native;
+    },
+  });
+  vscode.commands.registerCommand = () => ({ dispose: () => undefined });
+  try {
+    const registration = env.coordinator.registerReconnectCommand(memento);
+    const opening = env.coordinator.open(env.task.id);
+    await delay(0);
+    original.send({ type: "loopGroupChatChat:loadingReady" });
+    await opening;
+    const stale = { group, input: new TabInputWebview(`mainThreadWebview-${LOOP_GROUP_CHAT_VIEW_TYPE}`), label: original.native.title, isActive: false };
+    group.tabs = [stale];
+    restoring = true;
+
+    const restoredPanels = new Map();
+    const fresh = createLoopGroupChatPanelCoordinator({ ...env.deps, panelsByTaskId: restoredPanels });
+    const freshRegistration = fresh.registerReconnectCommand(memento);
+    const recovering = fresh.reconnectOrphanedClassicGroupChats();
+    await delay(0);
+    assert.deepEqual(closed, [stale]);
+    assert.equal(env.runs, 0);
+    replacement.send({ type: "loopGroupChatChat:loadingReady" });
+    await recovering;
+    assert.equal(restoredPanels.has(env.task.id), true);
+    assert.equal(env.runs, 0);
+    assert.match(replacement.editor.webview.html, /data-action="continueTask"/u);
+    freshRegistration.dispose();
+    registration.dispose();
+  } finally {
+    original.editor.dispose();
+    replacement.editor.dispose();
+    Object.assign(vscode, { TabInputWebview: originalTabClass });
+    Object.assign(vscode.window, { tabGroups: originalTabGroups, createWebviewPanel: originalCreate });
+    vscode.commands.registerCommand = originalRegister;
+  }
+});
+
+async function createOrphanReconnectScenario(options: {
+  readTaskRecord?: (input: {
+    task: LoopTaskRecord;
+    panels: Map<string, InstanceType<typeof LoopGroupChatPanel>>;
+  }) => LoopTaskRecord | null;
+  closeTab?: (tab: unknown, tabs: unknown[]) => Promise<boolean>;
+} = {}) {
+  const env = createContinuationRecoveryHarness();
+  env.task.schedulingMode = "classic";
+  env.task.runtimeInterrupted = true;
+  env.deps.panelsByTaskId.clear();
+  env.deps.groupChatRecovery = { workspaceKey: () => env.task.workspaceKey, confirm: async () => false };
+
+  const values = new Map<string, unknown>();
+  const memento: import("vscode").Memento = {
+    get: <T>(key: string, fallback?: T) => (values.has(key) ? values.get(key) : fallback) as T,
+    keys: () => [...values.keys()],
+    update: async (key, value) => { if (value === undefined) values.delete(key); else values.set(key, value); },
+  };
+  const original = createRestoredEditor();
+  const replacement = createRestoredEditor();
+  const vscode = require("vscode") as typeof import("vscode");
+  class TabInputWebview { constructor(readonly viewType: string) {} }
+  const group = { viewColumn: 4, tabs: [] as unknown[], activeTab: undefined as unknown };
+  let closeAttempts = 0;
+  const tabGroups = {
+    activeTabGroup: group,
+    all: [group],
+    close: async (tab: unknown) => {
+      closeAttempts += 1;
+      if (options.closeTab) return options.closeTab(tab, group.tabs);
+      const index = group.tabs.indexOf(tab);
+      if (index < 0) return false;
+      group.tabs.splice(index, 1);
+      return true;
+    },
+  };
+  const originalTabGroups = vscode.window.tabGroups;
+  const originalTabClass = vscode.TabInputWebview;
+  const originalCreate = vscode.window.createWebviewPanel;
+  const originalRegister = vscode.commands.registerCommand;
+  let restoring = false;
+  let createCalls = 0;
+  Object.assign(vscode, { TabInputWebview });
+  Object.assign(vscode.window, {
+    tabGroups,
+    createWebviewPanel: () => {
+      if (!restoring) return original.native;
+      createCalls += 1;
+      return replacement.native;
+    },
+  });
+  vscode.commands.registerCommand = () => ({ dispose: () => undefined });
+
+  const originalRegistration = env.coordinator.registerReconnectCommand(memento);
+  const opening = env.coordinator.open(env.task.id);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  original.send({ type: "loopGroupChatChat:loadingReady" });
+  await opening;
+  const entry = [...values.values()][0] as { token: string; loopGroupChat: import("../../loopGroupChatBinding").LoopGroupChatBinding };
+  const stale = {
+    group,
+    input: new TabInputWebview(`mainThreadWebview-${LOOP_GROUP_CHAT_VIEW_TYPE}`),
+    label: original.native.title,
+    isActive: false,
+  };
+  group.tabs = [stale];
+  group.activeTab = stale;
+  restoring = true;
+
+  const panels = new Map<string, InstanceType<typeof LoopGroupChatPanel>>();
+  let reconnect: (taskId: unknown, token: unknown) => Promise<void> = async () => assert.fail("command unregistered");
+  vscode.commands.registerCommand = (_command, callback) => {
+    reconnect = callback;
+    return { dispose: () => undefined };
+  };
+  const fresh = createLoopGroupChatPanelCoordinator({
+    ...env.deps,
+    panelsByTaskId: panels as Parameters<typeof createLoopGroupChatPanelCoordinator>[0]["panelsByTaskId"],
+    readTaskRecord: (_taskId, binding) => {
+      assert.ok(binding);
+      return options.readTaskRecord ? options.readTaskRecord({ task: env.task, panels }) : env.task;
+    },
+  });
+  const freshRegistration = fresh.registerReconnectCommand(memento);
+
+  return {
+    env, vscode, group, memento, stale, original, replacement, panels, fresh, entry, reconnect,
+    originalRegistration, freshRegistration,
+    get createCalls() { return createCalls; },
+    get closeAttempts() { return closeAttempts; },
+    scan: () => fresh.reconnectOrphanedClassicGroupChats(),
+    cleanup: () => {
+      original.editor.dispose();
+      replacement.editor.dispose();
+      originalRegistration.dispose();
+      freshRegistration.dispose();
+      Object.assign(vscode, { TabInputWebview: originalTabClass });
+      Object.assign(vscode.window, { tabGroups: originalTabGroups, createWebviewPanel: originalCreate });
+      vscode.commands.registerCommand = originalRegister;
+    },
+  };
+}
+
+test("automatic reconnect preserves a serializer-owned panel that appears during authoritative task lookup", async () => {
+  let scenario: Awaited<ReturnType<typeof createOrphanReconnectScenario>> | undefined;
+  const serializerPanel = {
+    binding: undefined,
+    getState: () => undefined,
+    setAskThread: () => undefined,
+    update: () => undefined,
+    showLoadingError: () => undefined,
+  };
+  const serializerPanels = new Map<string, InstanceType<typeof LoopGroupChatPanel>>();
+  try {
+    scenario = await createOrphanReconnectScenario({
+      readTaskRecord: ({ task, panels }) => {
+        serializerPanels.set(task.id, serializerPanel as unknown as LoopGroupChatPanel);
+        return null;
+      },
+    });
+    const recovering = scenario.scan();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    scenario.replacement.send({ type: "loopGroupChatChat:loadingReady" });
+    await recovering;
+    assert.equal(serializerPanels.get(scenario.env.task.id), serializerPanel);
+    assert.equal(scenario.group.tabs.includes(scenario.stale), true);
+    assert.equal(scenario.createCalls, 0);
+    assert.equal(scenario.env.runs, 0);
+  } finally {
+    scenario?.cleanup();
+  }
+});
+
+test("automatic reconnect leaves a closed or replaced orphan tab and unrelated editors untouched", async (context) => {
+  for (const change of ["closed", "replaced"] as const) {
+    await context.test(change, async () => {
+      let scenario: Awaited<ReturnType<typeof createOrphanReconnectScenario>> | undefined;
+      const closeCalls: unknown[] = [];
+      scenario = await createOrphanReconnectScenario({
+        readTaskRecord: ({ task }) => {
+          const unrelated = { label: "unrelated.txt" };
+          const replacementTarget = { label: "replacement-editor" };
+          scenario!.group.tabs = change === "closed" ? [unrelated] : [replacementTarget, unrelated];
+          return task;
+        },
+        closeTab: async (tab, tabs) => { closeCalls.push({ tab, current: [...tabs] }); return false; },
+      });
+      try {
+        const unrelated = { label: "unrelated.txt" };
+        scenario.group.tabs = [scenario.stale, unrelated];
+        const replacementTarget = { label: "replacement-editor" };
+        if (change === "replaced") scenario.group.tabs.push(replacementTarget);
+        await scenario.scan();
+        assert.deepEqual(scenario.group.tabs, change === "closed" ? [unrelated] : [replacementTarget, unrelated]);
+        assert.deepEqual(closeCalls, []);
+        assert.equal(scenario.createCalls, 0);
+        assert.equal(scenario.env.runs, 0);
+      } finally {
+        scenario.cleanup();
+      }
+    });
+  }
+});
+
+test("explicit reconnect arriving during automatic reconnect does not close or rebuild the panel twice", async () => {
+  let finishClose!: (closed: boolean) => void;
+  const closePending = new Promise<boolean>((resolve) => { finishClose = resolve; });
+  let scenario: Awaited<ReturnType<typeof createOrphanReconnectScenario>> | undefined;
+  try {
+    scenario = await createOrphanReconnectScenario({ closeTab: async () => closePending });
+    const automatic = scenario.scan();
+    assert.deepEqual(await Promise.race([automatic.then(() => "settled"), new Promise<string>((resolve) => setImmediate(() => resolve("pending")))]), "pending");
+    await scenario.reconnect(scenario.env.task.id, scenario.entry.token);
+    assert.equal(scenario.createCalls, 0);
+    assert.equal(scenario.closeAttempts, 1);
+    finishClose(true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    scenario.replacement.send({ type: "loopGroupChatChat:loadingReady" });
+    await automatic;
+    assert.equal(scenario.createCalls, 1);
+    assert.equal(scenario.panels.has(scenario.env.task.id), true);
+    assert.equal(scenario.env.runs, 0);
+  } finally {
+    finishClose(false);
+    scenario?.cleanup();
+  }
+});
+
+test("automatic reconnect rejects unknown binding sources and duplicate matching tabs", async (context) => {
+  for (const reason of ["unreadable", "duplicate"] as const) {
+    await context.test(reason, async () => {
+      let scenario: Awaited<ReturnType<typeof createOrphanReconnectScenario>> | undefined;
+      scenario = await createOrphanReconnectScenario({
+        readTaskRecord: ({ task }) => reason === "unreadable" ? null : task,
+      });
+      try {
+        const duplicate = { ...scenario.stale };
+        if (reason === "duplicate") scenario.group.tabs.push(duplicate);
+        const initialTabs = [...scenario.group.tabs];
+        await scenario.scan();
+        assert.deepEqual(scenario.group.tabs, initialTabs);
+        assert.equal(scenario.createCalls, 0);
+        assert.equal(scenario.env.runs, 0);
+      } finally {
+        scenario.cleanup();
+      }
+    });
+  }
+});
+
 // Run the current composition-root port: a coordinator-only mock would miss a dropped binding.
 function readTaskPortFromExtension(sandbox: Record<string, unknown>) {
   const file = path.join(process.cwd(), "src/extension.ts");
@@ -460,11 +855,13 @@ for (const mode of ["classic", "event_driven"] as const) {
     env.task.schedulingMode = mode;
     env.deps.panelsByTaskId.clear();
     const binding = { workspaceKey: env.task.workspaceKey, taskId: env.task.id, cli: env.task.cli, sessionId: env.task.sessionId ?? null };
+    const newerTask = { ...env.task, id: "newer-task-in-same-session", updatedAt: env.task.updatedAt + 1 };
+    env.deps.getActiveConversationTaskId = () => newerTask.id;
     const knownReads: unknown[] = [];
     let discovered = false;
     env.deps.readTaskRecord = readTaskPortFromExtension({
       activeWorkspaceKey: env.task.workspaceKey,
-      readLoopTaskRecord: () => discovered ? env.task : null,
+      readLoopTaskRecord: (id: string) => id === newerTask.id ? newerTask : discovered && id === env.task.id ? env.task : null,
       readKnownOrdinaryLoopTaskRecord: (id: string, source: unknown, displayOnly?: boolean) => {
         assert.equal(id, env.task.id);
         assert.deepEqual(source, binding);
@@ -474,18 +871,31 @@ for (const mode of ["classic", "event_driven"] as const) {
         return env.task;
       },
     });
-    env.deps.readDisplaySnapshot = () => env.task;
+    env.deps.readDisplaySnapshot = (id) => id === env.task.id ? env.task : id === newerTask.id ? newerTask : null;
+    env.deps.restoreOriginalLoopRuntime = async (task, options) => {
+      assert.equal(task.id, binding.taskId);
+      assert.equal(task.sessionId, binding.sessionId);
+      assert.equal(options?.reuseSharedMainSession, true);
+      return { ok: true, target: { tabId: "main-tab", cli: task.cli } };
+    };
+    const dispatches: Array<{ taskId: string | undefined; tabId: string | null; prompt: string }> = [];
+    env.deps.runLoopPrompt = async (input, options) => {
+      dispatches.push({ taskId: options.resumeTaskId, tabId: options.targetTabId, prompt: input.displayPrompt });
+    };
     const original = createRestoredEditor();
     try {
       env.coordinator.restore(original.native, { loopGroupChat: binding }, env.task.workspaceKey);
       original.send({ type: "loopGroupChatChat:loadingReady" });
       await delay(0);
       original.send({ type: "loopGroupChatChat:continueTask", requestId: "cold-continue", prompt: "继续原任务" });
+      original.send({ type: "loopGroupChatChat:continueTask", requestId: "duplicate", prompt: "重复继续" });
       await delay(0);
-      assert.equal(env.runs, 1);
+      assert.deepEqual(dispatches, [{ taskId: env.task.id, tabId: "main-tab", prompt: "继续原任务" }]);
       assert.ok(knownReads.length > 0);
       assert.deepEqual(env.warnings, []);
-      assert.ok(original.posted.some((value: any) => value.type === "loopGroupChatChat:continueTaskSettled"));
+      for (const requestId of ["cold-continue", "duplicate"]) {
+        assert.equal(original.posted.filter((value: any) => value.type === "loopGroupChatChat:continueTaskSettled" && value.requestId === requestId).length, 1);
+      }
       const panel = env.deps.panelsByTaskId.get(env.task.id);
       await env.coordinator.open(env.task.id, { focus: true });
       assert.equal(env.deps.panelsByTaskId.get(env.task.id), panel);
@@ -734,10 +1144,21 @@ test(`${mode}: 锁竞争时群聊用原绑定恢复并刷新已提交快照，�
   const harness = createContinuationRecoveryHarness();
   const { coordinator, deps, task } = harness;
   task.schedulingMode = mode;
+  if (mode === "classic") task.status = "running";
   deps.panelsByTaskId.clear();
   const binding = { workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null };
   let busy = true;
   let knownSource = false;
+  const owners = new Set<string>();
+  deps.collectRunningTaskIds = () => new Set(owners);
+  deps.reconcileInterruptedTask = (observed) => {
+    assert.equal(observed.id, task.id);
+    assert.equal(busy, false);
+    assert.equal(owners.has(task.id), false);
+    task.status = "stopped";
+    task.runtimeInterrupted = true;
+    return task;
+  };
   deps.readTaskRecord = (id, source) => {
     if (busy || id !== task.id) return null;
     if (source?.workspaceKey === binding.workspaceKey && source.cli === binding.cli && source.sessionId === binding.sessionId) knownSource = true;
@@ -757,19 +1178,36 @@ test(`${mode}: 锁竞争时群聊用原绑定恢复并刷新已提交快照，�
     await delay(0);
     const panel = deps.panelsByTaskId.get(task.id);
     assert.equal(panel?.getState()?.task.id, task.id);
+    const canContinueBeforeRetry = panel?.getState()?.task.canContinue;
     task.rootPrompt = "已提交的新进度";
     await coordinator.refresh(task.id);
     assert.equal(panel?.getState()?.task.rootPrompt, task.rootPrompt);
     original.send({ type: "loopGroupChatChat:continueTask", requestId: "busy-continue" });
     await delay(0);
     assert.equal(harness.runs, 0);
+    if (mode === "classic") assert.equal(panel?.getState()?.task.canContinue, false);
     assert.match(harness.warnings.at(-1) ?? "", /暂时无法确认任务归属/);
     assert.match(harness.warnings.at(-1) ?? "", /任务身份目录尚未提交/);
-    assert.ok(original.posted.some((value: any) => value.type === "loopGroupChatChat:continueTaskSettled" && value.requestId === "busy-continue"));
+    const unavailableSettlement = original.posted.find((value: any) => value.type === "loopGroupChatChat:continueTaskSettled" && value.requestId === "busy-continue");
     busy = false;
+    if (mode === "classic") {
+      owners.add(task.id);
+      original.send({ type: "loopGroupChatChat:continueTask", requestId: "owned-continue" });
+      await delay(0);
+      assert.equal(harness.runs, 0);
+      assert.ok(original.posted.some((value: any) => value.type === "loopGroupChatChat:continueTaskSettled"
+        && value.requestId === "owned-continue" && value.canContinue === false));
+      owners.delete(task.id);
+    }
     original.send({ type: "loopGroupChatChat:continueTask", requestId: "released-continue" });
     await delay(0);
-    assert.equal(harness.runs, 1);
+    assert.deepEqual({ canContinueBeforeRetry, unavailableSettlement, runsAfterRetry: harness.runs }, {
+      canContinueBeforeRetry: mode !== "classic",
+      unavailableSettlement: { type: "loopGroupChatChat:continueTaskSettled", requestId: "busy-continue", canContinue: mode !== "classic" },
+      runsAfterRetry: 1,
+    });
+    assert.equal(deps.panelsByTaskId.get(task.id), panel);
+    assert.equal(original.editor.disposed, false);
   } finally { original.editor.dispose(); }
 });
 }
@@ -786,7 +1224,7 @@ test("persisted-source port refuses a foreign workspace or task without discover
   assert.equal(read(task.id, { ...binding, taskId: "other-task" }), null);
 });
 
-test("missing, legacy, foreign-workspace and mismatched restore identities cannot bind a different task", () => {
+test("missing, legacy, foreign-workspace and mismatched restore identities cannot bind a different task", async () => {
   const { coordinator, deps, task, warnings } = createContinuationRecoveryHarness();
   deps.panelsByTaskId.clear();
   deps.getActiveConversationTaskId = () => assert.fail("no implicit task");
@@ -800,6 +1238,7 @@ test("missing, legacy, foreign-workspace and mismatched restore identities canno
   deps.readTaskRecord = () => null;
   const missing = createRestoredEditor();
   coordinator.restore(missing.native, { loopGroupChat: binding }, task.workspaceKey);
+  await delay(350);
   assert.equal(missing.editor.disposed, true);
   assert.equal(deps.panelsByTaskId.size, 0);
   assert.equal(warnings.length, 6);
@@ -849,7 +1288,7 @@ test("原任务暂不可读时只重试绑定的完整任务，切换工作区�
       return outcome !== "cancel";
     }, retryLock: () => { assert.equal(outcome, "retry"); readable = true; } };
     coordinator.restore(restored.native, { loopGroupChat: { workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId } }, workspaceKey);
-    await delay(0);
+    await delay(350);
     assert.equal(deps.panelsByTaskId.has(task.id), outcome === "retry");
     if (outcome === "retry") {
       restored.send({ type: "loopGroupChatChat:loadingReady" });
@@ -868,12 +1307,270 @@ test("restoring an ordinary editor reconciles only its lost runtime before accep
     const reconciled: string[] = [];
     deps.reconcileInterruptedTask = (observed) => { reconciled.push(observed.id); task.status = "stopped"; task.runtimeInterrupted = true; return task; };
     const { editor, native, send } = createRestoredEditor();
-    coordinator.restore(native, { loopGroupChat: { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: null } }, task.workspaceKey);
+    coordinator.restore(native, { loopGroupChat: { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId ?? null } }, task.workspaceKey);
     send({ type: "loopGroupChatChat:loadingReady" });
     await delay(0);
     assert.deepEqual(reconciled, live ? [] : [task.id]);
     assert.equal(deps.panelsByTaskId.get(task.id)?.getState()?.task.status, live ? "running" : "stopped");
     editor.dispose();
+  }
+});
+
+for (const obstacle of ["task-record", "execution-claim"] as const) {
+test(`按任务 ID 打开经典群聊在 ${obstacle} 暂不可用后刷新原页`, async () => {
+  const vscode = require("vscode") as typeof import("vscode");
+  const previousCreateWebviewPanel = vscode.window.createWebviewPanel;
+  const editor = createRestoredEditor();
+  vscode.window.createWebviewPanel = (() => editor.native) as typeof vscode.window.createWebviewPanel;
+  const { task, deps, coordinator } = createContinuationRecoveryHarness();
+  task.status = "running";
+  task.schedulingMode = "classic";
+  deps.panelsByTaskId.clear();
+  deps.getActiveConversationTaskId = () => assert.fail("显式任务 ID 不得依赖主任务标签");
+  deps.readDisplaySnapshot = (taskId) => taskId === task.id ? task : null;
+  let blocked = true;
+  let taskReads = 0;
+  deps.readTaskRecord = () => {
+    taskReads += 1;
+    return blocked && obstacle === "task-record" ? null : task;
+  };
+  let reconcileCalls = 0;
+  deps.reconcileInterruptedTask = (observed) => {
+    assert.equal(observed.id, task.id);
+    reconcileCalls += 1;
+    if (blocked) return observed;
+    task.status = "stopped";
+    task.runtimeInterrupted = true;
+    return task;
+  };
+
+  try {
+    const opening = coordinator.open(task.id);
+    await delay(0);
+    editor.send({ type: "loopGroupChatChat:loadingReady" });
+    await opening;
+    const panel = deps.panelsByTaskId.get(task.id);
+    assert.ok(panel);
+    assert.equal(panel.getState()?.task.status, "running");
+    assert.equal(panel.getState()?.task.canContinue, false);
+    assert.equal(taskReads, 1);
+    const firstPaintChecks = obstacle === "execution-claim" ? 1 : 0;
+    assert.equal(reconcileCalls, firstPaintChecks);
+    blocked = false;
+
+    await delay(700);
+    assert.equal(deps.panelsByTaskId.get(task.id), panel);
+    const refreshed = panel.getState()?.task;
+    assert.equal(taskReads, 2);
+    assert.equal(reconcileCalls, firstPaintChecks + 1);
+    assert.equal(refreshed?.status, "stopped");
+    assert.equal(task.runtimeInterrupted, true);
+    assert.equal(refreshed?.canContinue, true);
+  } finally {
+    editor.editor.dispose();
+    vscode.window.createWebviewPanel = previousCreateWebviewPanel;
+  }
+});
+}
+
+test("有本地执行者的权威 running 记录不触发失联核对或短时重试", async () => {
+  const vscode = require("vscode") as typeof import("vscode");
+  const previousCreateWebviewPanel = vscode.window.createWebviewPanel;
+  const editor = createRestoredEditor();
+  vscode.window.createWebviewPanel = (() => editor.native) as typeof vscode.window.createWebviewPanel;
+  const { task, deps, coordinator } = createContinuationRecoveryHarness();
+  task.status = "running";
+  task.schedulingMode = "classic";
+  deps.panelsByTaskId.clear();
+  deps.getActiveConversationTaskId = () => assert.fail("显式任务 ID 不应查询主任务 Tab");
+  deps.readDisplaySnapshot = () => task;
+  let taskReads = 0;
+  deps.readTaskRecord = () => { taskReads += 1; return task; };
+  deps.collectRunningTaskIds = () => new Set([task.id]);
+  deps.reconcileInterruptedTask = () => assert.fail("有执行者的任务无需核对");
+
+  try {
+    const opening = coordinator.open(task.id);
+    await delay(0);
+    editor.send({ type: "loopGroupChatChat:loadingReady" });
+    await opening;
+    await delay(700);
+    const displayed = deps.panelsByTaskId.get(task.id)?.getState()?.task;
+    assert.equal(taskReads, 1);
+    assert.equal(displayed?.status, "running");
+    assert.equal(displayed?.canContinue, false);
+  } finally {
+    editor.editor.dispose();
+    vscode.window.createWebviewPanel = previousCreateWebviewPanel;
+  }
+});
+
+test("按 ID 打开和 serializer 在没有快照时重试暂时不可读的原任务", async () => {
+  const vscode = require("vscode") as typeof import("vscode");
+  const previousCreateWebviewPanel = vscode.window.createWebviewPanel;
+  const directEditor = createRestoredEditor();
+  vscode.window.createWebviewPanel = (() => directEditor.native) as typeof vscode.window.createWebviewPanel;
+  const direct = createContinuationRecoveryHarness();
+  direct.task.schedulingMode = "classic";
+  direct.deps.panelsByTaskId.clear();
+  direct.deps.readDisplaySnapshot = () => null;
+  let directReads = 0;
+  direct.deps.readTaskRecord = () => ++directReads === 1 ? null : direct.task;
+  try {
+    const directOpening = direct.coordinator.open(direct.task.id);
+    await delay(150);
+    directEditor.send({ type: "loopGroupChatChat:loadingReady" });
+    await directOpening;
+    assert.ok(directReads >= 2);
+    assert.equal(direct.deps.panelsByTaskId.get(direct.task.id)?.getState()?.task.id, direct.task.id);
+  } finally {
+    directEditor.editor.dispose();
+    vscode.window.createWebviewPanel = previousCreateWebviewPanel;
+  }
+
+  const restored = createRestoredEditor();
+  const serializer = createContinuationRecoveryHarness();
+  serializer.task.schedulingMode = "classic";
+  serializer.deps.panelsByTaskId.clear();
+  serializer.deps.readDisplaySnapshot = () => null;
+  let serializerReads = 0;
+  serializer.deps.readTaskRecord = () => ++serializerReads === 1 ? null : serializer.task;
+  serializer.coordinator.restore(restored.native, { loopGroupChat: {
+    taskId: serializer.task.id,
+    workspaceKey: serializer.task.workspaceKey,
+    cli: serializer.task.cli,
+    sessionId: serializer.task.sessionId ?? null,
+  } }, serializer.task.workspaceKey);
+  await delay(150);
+  restored.send({ type: "loopGroupChatChat:loadingReady" });
+  await delay(0);
+  assert.ok(serializerReads >= 2);
+  assert.equal(serializer.deps.panelsByTaskId.get(serializer.task.id)?.getState()?.task.id, serializer.task.id);
+  assert.equal(restored.editor.disposed, false);
+  restored.editor.dispose();
+});
+
+test("旧群聊绑定只在权威记录证明已提交会话迁移后更新", async () => {
+  const task = createStoppedTask();
+  task.schedulingMode = "classic";
+  task.cli = "dsh";
+  const oldBinding = { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: null };
+  const nextSessionId = "dsh-native-session";
+  const nextStoreFile = buildLoopTaskStoreFile(task.cli, task.workspaceKey, nextSessionId, task.id);
+  const currentTask = { ...task, sessionId: nextSessionId, taskStoreFile: nextStoreFile };
+  const { deps, coordinator } = createContinuationRecoveryHarness();
+  deps.panelsByTaskId.clear();
+  deps.getActiveConversationTaskId = () => assert.fail("恢复必须使用编辑器绑定");
+  deps.readDisplaySnapshot = () => null;
+  const boundReads: unknown[] = [];
+  deps.readTaskRecord = readTaskPortFromExtension({
+    activeWorkspaceKey: task.workspaceKey,
+    readLoopTaskRecord: () => assert.fail("serializer must preserve its source binding"),
+    readKnownOrdinaryLoopTaskRecord: (taskId: string, binding: unknown) => {
+      assert.equal(taskId, task.id);
+      boundReads.push(binding);
+      return currentTask;
+    },
+  });
+  const restored = createRestoredEditor();
+
+  coordinator.restore(restored.native, { loopGroupChat: oldBinding }, task.workspaceKey);
+  restored.send({ type: "loopGroupChatChat:loadingReady" });
+  await delay(0);
+  assert.deepEqual(boundReads, [oldBinding, { ...oldBinding, sessionId: nextSessionId }]);
+  assert.equal(deps.panelsByTaskId.get(task.id)?.binding?.sessionId, nextSessionId);
+  assert.equal(deps.panelsByTaskId.get(task.id)?.getState()?.task.id, task.id);
+  assert.equal(restored.editor.disposed, false);
+  restored.editor.dispose();
+
+  const reused = createRestoredEditor();
+  const reusable = createContinuationRecoveryHarness();
+  reusable.task.schedulingMode = "classic";
+  reusable.task.sessionId = null;
+  reusable.task.cli = task.cli;
+  const reusableBinding = {
+    taskId: reusable.task.id,
+    workspaceKey: reusable.task.workspaceKey,
+    cli: reusable.task.cli,
+    sessionId: reusable.task.sessionId ?? null,
+  };
+  reusable.deps.panelsByTaskId.clear();
+  reusable.deps.readTaskRecord = () => reusable.task;
+  reusable.deps.readDisplaySnapshot = () => reusable.task;
+  reusable.coordinator.restore(reused.native, { loopGroupChat: reusableBinding }, reusable.task.workspaceKey);
+  await delay(0);
+  reused.send({ type: "loopGroupChatChat:loadingReady" });
+  await delay(0);
+  const existingPanel = reusable.deps.panelsByTaskId.get(reusable.task.id);
+  assert.ok(existingPanel);
+  Object.assign(reusable.task, { sessionId: nextSessionId, taskStoreFile: nextStoreFile });
+  reusable.deps.readTaskRecord = (_taskId, binding) => {
+    assert.ok(binding, "restored panel reads must retain their original binding");
+    return reusable.task;
+  };
+  reusable.deps.readDisplaySnapshot = () => null;
+  await reusable.coordinator.refresh(reusable.task.id);
+  assert.equal(reusable.deps.panelsByTaskId.get(reusable.task.id), existingPanel);
+  assert.equal(existingPanel.binding?.sessionId, nextSessionId);
+  assert.ok(reused.posted.some((message: any) => message.type === "loopGroupChatChat:sessionBinding"
+    && message.binding.sessionId === nextSessionId));
+  let readable = true;
+  let loseRecordDuringRestore = true;
+  const resumedSessions: Array<string | null | undefined> = [];
+  const continueReads: unknown[] = [];
+  reusable.deps.readTaskRecord = (_taskId, binding) => {
+    if (binding) continueReads.push(binding);
+    return readable ? reusable.task : null;
+  };
+  reusable.deps.restoreOriginalLoopRuntime = async (task) => {
+    resumedSessions.push(task.sessionId);
+    if (loseRecordDuringRestore) readable = false;
+    return { ok: true, target: { tabId: "main-tab", cli: task.cli } };
+  };
+  const continueOriginal = (requestId: string) => reusable.coordinator.handleMessage(reusable.task.id,
+    { type: "loopGroupChatChat:continueTask", requestId }, existingPanel);
+  await continueOriginal("record-unavailable");
+  assert.equal(reusable.runs, 0);
+  assert.equal(existingPanel.getState()?.task.canContinue, false);
+  readable = true;
+  loseRecordDuringRestore = false;
+  await Promise.all([continueOriginal("retry"), continueOriginal("duplicate-retry")]);
+  assert.equal(reusable.runs, 1);
+  assert.deepEqual(resumedSessions, [nextSessionId, nextSessionId]);
+  assert.ok(continueReads.length > 0);
+  for (const binding of continueReads) assert.deepEqual(binding, { ...reusableBinding, sessionId: nextSessionId });
+  reused.editor.dispose();
+});
+
+test("旧群聊绑定不会把 null 当通配符或接受未证明的任务身份", async () => {
+  for (const mismatch of ["task-id", "workspace", "cli", "unproven", "unreadable"] as const) {
+    const task = createStoppedTask();
+    task.schedulingMode = "classic";
+    const binding = { taskId: task.id, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: null };
+    const migrated = {
+      ...task,
+      ...(mismatch === "task-id" ? { id: "another-task" } : {}),
+      ...(mismatch === "workspace" ? { workspaceKey: "another-workspace" } : {}),
+      ...(mismatch === "cli" ? { cli: "dsh" as const } : {}),
+      sessionId: "dsh-native-session",
+      taskStoreFile: buildLoopTaskStoreFile(mismatch === "cli" ? "dsh" : task.cli, task.workspaceKey, "dsh-native-session", task.id),
+    };
+    const { deps, coordinator } = createContinuationRecoveryHarness();
+    deps.panelsByTaskId.clear();
+    deps.readDisplaySnapshot = () => mismatch === "unproven" ? migrated : null;
+    const sources: unknown[] = [];
+    deps.readTaskRecord = (_taskId, source) => {
+      sources.push(source);
+      if (mismatch === "unreadable" || (mismatch === "unproven" && source)) return null;
+      return migrated;
+    };
+    const restored = createRestoredEditor();
+    coordinator.restore(restored.native, { loopGroupChat: binding }, task.workspaceKey);
+    await delay(350);
+    assert.equal(deps.panelsByTaskId.has(task.id), false, mismatch);
+    assert.equal(restored.editor.disposed, true, mismatch);
+    assert.ok(sources.length > 0);
+    for (const source of sources) assert.deepEqual(source, binding, mismatch);
   }
 });
 

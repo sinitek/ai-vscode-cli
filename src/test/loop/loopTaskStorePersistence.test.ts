@@ -1025,18 +1025,95 @@ for (const release of ["before-acquire", "after-refusal"]) {
 
 test("a cold group chat can recover a pending or established ordinary source without store enumeration", () => {
   checkOrdinaryAuthority(`
-    const pending = task('pending'), established = task('established');
-    established.sessionId = 'original-session';
+    const pending = task('pending');
+    const established = { ...task('established'), schedulingMode: 'classic', sessionId: 'original-session' };
     established.taskStoreFile = store.buildLoopTaskStoreFile(established.cli, established.workspaceKey, established.sessionId, established.id);
-    for (const record of [pending, established]) store.writeLoopTaskStore(record.taskStoreFile, {tasks:[record]});
+    const newer = { ...established, id: 'newer-task', status: 'completed', updatedAt: established.updatedAt + 1 };
+    store.writeLoopTaskStore(pending.taskStoreFile, { tasks: [pending] });
+    store.writeLoopTaskStore(established.taskStoreFile, { tasks: [newer, established] });
     delete require.cache[require.resolve(${JSON.stringify(storeModulePath)})];
     const cold = require(${JSON.stringify(storeModulePath)});
     fs.readdirSync = () => assert.fail('no store enumeration');
-    for (const record of [pending, established]) {
+    for (const record of [pending, established, newer]) {
       assert.equal(cold.readKnownOrdinaryLoopTaskRecord(record.id), null);
       assert.equal(cold.readKnownOrdinaryLoopTaskRecord(record.id, {...record, workspaceKey:'foreign'}), null);
-      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(record.id, record).taskStoreFile, record.taskStoreFile);
+      const binding = { taskId: record.id, workspaceKey: record.workspaceKey, cli: record.cli, sessionId: record.sessionId };
+      const recovered = cold.readKnownOrdinaryLoopTaskRecord(record.id, binding);
+      assert.equal(recovered.id, record.id);
+      assert.equal(recovered.status, record.status);
+      assert.equal(recovered.taskStoreFile, record.taskStoreFile);
       assert.equal(cold.readKnownOrdinaryLoopTaskRecord(record.id).id, record.id);
+    }
+    assert.equal(cold.readKnownOrdinaryLoopTaskRecord('missing', { ...established, id: 'missing' }), null);
+  `);
+});
+
+test("a cold pending binding reaches its native session only through a committed ordinary migration", () => {
+  checkOrdinaryAuthority(`
+    const pending = { ...task('pending-migration'), schedulingMode: 'classic' };
+    const binding = { workspaceKey: pending.workspaceKey, cli: pending.cli, sessionId: null };
+    const nativeSession = 'native-session';
+    const target = store.buildLoopTaskStoreFile(pending.cli, pending.workspaceKey, nativeSession, pending.id);
+    const unlinked = { ...pending, id: 'native-only', sessionId: nativeSession, taskStoreFile: target };
+    store.writeLoopTaskStore(pending.taskStoreFile, { tasks: [pending] });
+    store.writeLoopTaskStore(target, { tasks: [unlinked] });
+    const moved = store.bindLoopTaskToSession(pending.id, nativeSession);
+    assert.equal(moved?.taskStoreFile, target);
+    assert.equal(fs.existsSync(pending.taskStoreFile), false);
+    assert.deepEqual(catalog.locateOrdinaryLoopTaskMove(pending.id), { available: true, file: target });
+    assert.deepEqual(catalog.locateOrdinaryLoopTaskMove(unlinked.id), { available: true, file: undefined });
+
+    delete require.cache[require.resolve(${JSON.stringify(storeModulePath)})];
+    const cold = require(${JSON.stringify(storeModulePath)});
+    fs.readdirSync = () => assert.fail('the old binding must not enumerate stores');
+    delete require.cache[require.resolve(${JSON.stringify(storeModulePath)})];
+    const displayOnlyCold = require(${JSON.stringify(storeModulePath)});
+    const displayed = displayOnlyCold.readKnownOrdinaryLoopTaskRecord(pending.id, binding, true);
+    assert.equal(displayed?.taskStoreFile, target);
+    const catalogSnapshot = fs.readFileSync(catalogFile, 'utf8');
+    const catalogState = JSON.parse(catalogSnapshot);
+    catalogState.ready = false;
+    fs.writeFileSync(catalogFile, JSON.stringify(catalogState));
+    assert.equal(displayOnlyCold.readKnownOrdinaryLoopTaskRecord(pending.id), null,
+      'a display-only migration lookup must not establish an execution-path cache entry');
+    fs.writeFileSync(catalogFile, catalogSnapshot);
+    for (const displayOnly of [true, false]) {
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(unlinked.id, binding, displayOnly), null,
+        'a task in the same native file needs its own migration');
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, workspaceKey: 'foreign' }, displayOnly), null);
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, cli: 'opencode' }, displayOnly), null);
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, sessionId: 'unrelated' }, displayOnly), null);
+      const recovered = cold.readKnownOrdinaryLoopTaskRecord(pending.id, binding, displayOnly);
+      assert.equal(recovered?.id, pending.id);
+      assert.equal(recovered?.cli, pending.cli);
+      assert.equal(recovered?.sessionId, nativeSession);
+      assert.equal(recovered?.taskStoreFile, target);
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, sessionId: nativeSession }, displayOnly)?.id, pending.id);
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(unlinked.id, { ...binding, sessionId: nativeSession }, displayOnly)?.id, unlinked.id);
+      assert.equal(cold.readKnownOrdinaryLoopTaskRecord(unlinked.id, binding, displayOnly), null,
+        'a cached location does not prove a pending binding');
+    }
+  `);
+});
+
+test("committed old session paths prove only unambiguous bindings across multiple moves", () => {
+  checkOrdinaryAuthority(`
+    const pending = task('move-chain');
+    const binding = { workspaceKey: pending.workspaceKey, cli: pending.cli };
+    store.writeLoopTaskStore(pending.taskStoreFile, { tasks: [pending] });
+    for (const sessionId of ['original-native', 'shared_name', 'last-native']) {
+      assert.equal(store.bindLoopTaskToSession(pending.id, sessionId)?.sessionId, sessionId);
+    }
+    delete require.cache[require.resolve(${JSON.stringify(storeModulePath)})];
+    const cold = require(${JSON.stringify(storeModulePath)});
+    fs.readdirSync = () => assert.fail('the old binding must not enumerate stores');
+    for (const displayOnly of [true, false]) {
+      for (const sessionId of [null, 'original-native', 'last-native']) {
+        assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, sessionId }, displayOnly)?.sessionId, 'last-native');
+      }
+      for (const sessionId of ['shared_name', 'shared/name', 'unrelated']) {
+        assert.equal(cold.readKnownOrdinaryLoopTaskRecord(pending.id, { ...binding, sessionId }, displayOnly), null);
+      }
     }
   `);
 });
@@ -1260,6 +1337,11 @@ test("ordinary update never replays an uncertain write even when publication thr
     assert.equal(JSON.parse(fs.readFileSync(target,'utf8')).tasks[0].status,'completed');
     assert.equal(JSON.parse(fs.readFileSync(catalogFile,'utf8')).ready,false);
     assert.equal(store.readLoopTaskRecord(current.id),null);
+    const binding = { workspaceKey: current.workspaceKey, cli: current.cli, sessionId: null };
+    delete require.cache[require.resolve(${JSON.stringify(storeModulePath)})];
+    const cold = require(${JSON.stringify(storeModulePath)});
+    assert.equal(cold.readKnownOrdinaryLoopTaskRecord(current.id, binding, true), null, 'an unpublished target is unavailable for display');
+    assert.equal(cold.readKnownOrdinaryLoopTaskRecord(current.id, binding), null, 'an unpublished target cannot authorize continuation');
   `);
 });
 

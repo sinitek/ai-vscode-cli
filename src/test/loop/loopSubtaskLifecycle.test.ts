@@ -198,7 +198,7 @@ test("uses the same completion lifecycle for automatic retries and manual subtas
     "getLoopTargetSessionId",
   );
 
-  assert.match(automaticSubtaskEntrySource, /executeLoopSubtaskWithRetry\(\{ \.\.\.options, signal \}, execution\)/);
+  assert.match(automaticSubtaskEntrySource, /executeLoopSubtaskWithRetry\(\{ \.\.\.options, signal \}, execution, startup\)/);
   assert.match(automaticSubtaskRetrySource, /await finalizeLoopSubtaskRun\(\{[\s\S]*tabId: subtaskTarget\.tabId/);
   assert.match(automaticRetrySource, /markUndispatchedLoopSubtasksSkipped\(task, executionPlan\.groups\.slice\(groupIndex \+ 1\)\)/);
   assert.match(automaticRetrySource, /await waitForLoopSubtaskLaunchDelay\(launchDelayMs\)/);

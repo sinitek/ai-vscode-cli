@@ -5,6 +5,7 @@ import { installVscodeMock } from "../vscodeMock";
 import type { RunProcess } from "../../cli/commandRunner";
 import type { HumanInteractionRequest, HumanInteractionSubmission } from "../../humanInteraction";
 import type { TaskRunDraft, TaskRunStatus } from "../../promptRunState";
+import type { ClassicLoopMainReply } from "../../promptRunTypes";
 import type { ChatMessage } from "../../webview/types";
 
 installVscodeMock();
@@ -76,7 +77,7 @@ function createOneShotRuntimeHarness(options: {
   let idCounter = 0;
   let prepareRuntimeCalls = 0;
 
-  const appendAssistantChunkToActiveTarget = (chunk: string, kind?: ChatMessage["kind"]): void => {
+  const appendAssistantChunkToActiveTarget = (chunk: string, kind?: ChatMessage["kind"]): ChatMessage | undefined => {
     assistantChunks.push(chunk);
     if (!activeMessageTarget) {
       return;
@@ -88,6 +89,9 @@ function createOneShotRuntimeHarness(options: {
         role: "assistant",
         content: "",
         createdAt: Date.now(),
+        taskRole: activeTaskRun?.taskRole,
+        loopTaskId: activeTaskRun?.loopTaskId,
+        loopRound: activeTaskRun?.loopRound,
         ...(kind ? { kind } : {}),
       };
       activeMessageTarget.push(assistantMessage);
@@ -97,6 +101,7 @@ function createOneShotRuntimeHarness(options: {
     if (current) {
       current.content += chunk;
     }
+    return current;
   };
 
   const deps: PromptOneShotRuntimeDeps = {
@@ -332,6 +337,41 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
     { type: "trace", content: "tool todowrite", kind: "tool-use", taskListItems: [] },
   ]);
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
+});
+
+test("one-shot OpenCode hands off the current classic Loop reply after a same-text old reply arrives", async () => {
+  const harness = createOneShotRuntimeHarness();
+  const sessionId = "ses_classic_main";
+  const content = "[final_answer] completed";
+  const oldReplyId = "old-classic-main-reply";
+  const replies: Array<ClassicLoopMainReply | null> = [];
+  let currentReply: ChatMessage | undefined;
+
+  await withRunCliStreamStub(createAsyncRunCliStreamStub((handlers) => {
+    handlers.onStdout(`${JSON.stringify({
+      type: "text", sessionID: sessionId, part: { type: "text", text: content },
+    })}\n`);
+    currentReply = harness.messages.find((message) => message.role === "assistant");
+    if (currentReply) {
+      harness.messages.push({ ...currentReply, id: oldReplyId, createdAt: 1 });
+    }
+    handlers.onExit(0);
+  }), () => harness.host.runPromptOneShot({
+    displayPrompt: "complete this",
+    modelPrompt: "complete this",
+    contextTags: [],
+    taskRole: "main",
+    loopTaskId: "loop-task",
+    loopRound: 1,
+    onClassicLoopMainReply: (reply) => replies.push(reply),
+  }, { tabId: "tab-1", cli: "opencode", sessionId }));
+
+  assert.ok(currentReply);
+  assert.deepEqual(
+    harness.messages.filter((message) => message.role === "assistant").map(({ id, content }) => ({ id, content })),
+    [{ id: currentReply.id, content }, { id: oldReplyId, content }],
+  );
+  assert.deepEqual(replies, [{ messageId: currentReply.id, sessionId, content }]);
 });
 
 for (const status of ["completed", "aborted"] as const) {
@@ -727,6 +767,24 @@ test("one-shot runtime host keeps empty and unsupported prompts inside its bound
     ),
     /one-shot-run-unsupported:codex/,
   );
+});
+
+test("one-shot startup evidence ignores a placeholder returned after synchronous launch failure", async () => {
+  const harness = createOneShotRuntimeHarness();
+  const observed: string[] = [];
+  const error = Object.assign(new Error("synthetic ENOENT"), { code: "ENOENT" });
+  await withRunCliStreamStub((_cli, _prompt, handlers) => {
+    handlers.onError(error);
+    handlers.onExit(1);
+    return { kill: () => false };
+  }, async () => {
+    await harness.host.runPromptOneShot({
+      displayPrompt: "fixture", modelPrompt: "fixture", contextTags: [],
+      taskRole: "subtask", loopTaskId: "task", loopSubtaskId: "member", loopAttemptId: "attempt",
+    }, { tabId: "tab-1", cli: "opencode", sessionId: null },
+    { onClassicSubtaskRunnerObserved: evidence => observed.push(evidence) });
+  });
+  assert.deepEqual(observed, []);
 });
 
 test("one-shot runtime finalizes and propagates ENOENT for task-level automatic repair", async () => {

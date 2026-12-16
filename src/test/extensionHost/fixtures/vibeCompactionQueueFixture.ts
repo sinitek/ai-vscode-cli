@@ -9,6 +9,7 @@ import type { ContextCompactionOptions, ContextCompactionRunDeps } from "../../.
 import { createIsolatedContextCompactionDeps } from "../../../extensionHost/isolatedContextCompaction";
 import { settleAutoCompactAfterPrompt } from "../../../loopMainAutoCompact";
 import { createLoopMainQuestionQueue } from "../../../loopMainQuestionQueue";
+import { createLoopMainSessionActivityTracker } from "../../../extensionHost/loopMainSessionIdle";
 import type { LoopMainAutoCompactRequest } from "../../../loopMainAutoCompact";
 import type { PromptRunTarget } from "../../../promptRunTypes";
 import { VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE } from "../../../webview/viewContentScript/coreRuntimeState";
@@ -129,6 +130,7 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode" | "pi
   } : null;
 
   const host = vm.runInNewContext(`${hostScript}\n({ maybeAutoCompactContextAfterPromptSuccess, stopRunForTab, minDuration: AUTO_COMPACT_AFTER_RUN_MIN_DURATION_MS });`, {
+    loopMainSessionActivity: createLoopMainSessionActivityTracker(),
     piAutoCompactionRuns: new Map(), applyPendingWorkspaceSessionStore: noop, refreshOpenLoopGroupChatPanelForTask: noop,
     isAutoContextCompactionCli, settleAutoCompactAfterPrompt, loopMainQuestionQueue: mainQueue,
     isExtensionDeactivating: false, activeWorkspaceKey: "workspace", getConversationTabSessionIdForCli: () => sessionId,

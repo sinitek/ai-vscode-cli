@@ -8,9 +8,12 @@ import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput } from "../promptRunTypes";
 import type { PreparedLoopMainExecution } from "./promptRunHandoff";
 
+export type ClassicSubtaskRunnerEvidence = "interactive-runner-registered" | "opencode-process-handle";
+
 export type PromptRunExecutionOptions = {
   loopMainDraftSessionId?: string;
   onRunRegistered?: () => void;
+  onClassicSubtaskRunnerObserved?: (evidence: ClassicSubtaskRunnerEvidence) => void;
   registerQuestionRun?: (runId: string) => void;
   requireOriginalSession?: boolean;
   prepareOriginalSession?: {

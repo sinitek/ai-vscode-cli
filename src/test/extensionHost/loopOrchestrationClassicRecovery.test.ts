@@ -1,5 +1,6 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { createLoopOrchestrationHost, LOOP_SUBTASK_RETRY_DELAY_MS, LOOP_SUBTASK_RETRY_MAX_RETRIES } from "../../extensionHost/loopOrchestration";
@@ -279,6 +280,106 @@ test("经典 Loop 真实 runner 或当前 attempt 标签存在时保留 running 
     assert.equal(env.completions(), 0);
     assert.equal(env.task().subTasks[0].status, "running");
   }
+});
+
+test("崩溃后巡检先结算完成回执并保留未结成员及已有报告，再唤醒原主任务", t => {
+  t.mock.method(Date, "now", () => 700_000);
+  const temporaryBase = path.join(os.homedir(), "work/tmp/20261216");
+  fs.mkdirSync(temporaryBase, { recursive: true });
+  const root = fs.mkdtempSync(path.join(temporaryBase, "classic-recovery-handoff-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, "task.json");
+  const openReport = "未完成成员已有的进度报告";
+  const completedReport = "完成成员已有的最终报告";
+  const completionReceipt = completedDispatchReceipt({
+    id: "completed-child-run",
+    loopSubtaskId: "finished",
+    loopAttemptId: "attempt-finished",
+    sessionId: "finished-session",
+    startedAt: 1_500,
+    endedAt: 2_000,
+  });
+  const initial = classicTask({
+    activeSubtaskId: "open",
+    activeSubtaskIds: ["open", "finished"],
+    updatedAt: 1_000,
+    subTasks: [
+      { id: "open", title: "未结成员", prompt: "继续未完成工作", status: "running", summary: openReport,
+        classicAttemptId: "attempt-open", classicAttemptPhase: "running", lastStartedAt: 1_000, updatedAt: 1_000 },
+      { id: "finished", title: "已完成成员", prompt: "完成工作", status: "running", summary: completedReport,
+        classicAttemptId: "attempt-finished", classicAttemptPhase: "running", lastStartedAt: 1_000, updatedAt: 1_000,
+        executionSession: { cli: "codex", sessionId: "finished-session", configId: null } },
+    ],
+  });
+  fs.writeFileSync(file, JSON.stringify(initial));
+  let settlements = 0;
+  let mainWakes = 0;
+  let subtaskRuns = 0;
+  const read = (): LoopTaskRecord => JSON.parse(fs.readFileSync(file, "utf8")) as LoopTaskRecord;
+  const save = (task: LoopTaskRecord): LoopTaskRecord => {
+    fs.writeFileSync(file, JSON.stringify(task));
+    return read();
+  };
+  const host = createLoopOrchestrationHost({
+    listPersistedTasks: () => [read()],
+    canInspectPersistedTask: () => true,
+    resolveClassicMainTarget: (current: LoopTaskRecord) => ({ tabId: "parent-tab", cli: current.cli, sessionId: current.sessionId ?? null }),
+    resolveRunningSubtaskTabId: () => null,
+    isSubtaskRunActive: () => false,
+    getLatestLoopRoundRunRecord: (_taskId: string, _round?: number, _role?: string, subtaskId?: string) =>
+      subtaskId === "finished" ? completionReceipt : null,
+    readLoopTaskRecord: read,
+    updateLoopTaskRecord: (_taskId: string, patch: Partial<LoopTaskRecord>, options?: { expectedOrdinaryRun?: { updatedAt?: number } }) => {
+      const current = read();
+      if (options?.expectedOrdinaryRun?.updatedAt !== current.updatedAt) return null;
+      return save({ ...current, ...patch });
+    },
+    getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
+    markLoopSubtaskRunFinished: (_taskId: string, subtaskId: string, status: TaskRunStatus) => {
+      settlements++;
+      const current = read();
+      const activeSubtaskIds = (current.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
+      save({ ...current, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
+        subTasks: current.subTasks.map(item => item.id === subtaskId
+          ? { ...item, status: status === "end" ? "completed" : "blocked", classicAttemptId: undefined,
+            classicAttemptPhase: undefined, updatedAt: Date.now() } : item), updatedAt: Date.now() });
+      return "committed";
+    },
+    onClassicTaskWake: () => { mainWakes++; },
+    runPrompt: async (input: PromptRunInput) => { if (input.loopSubtaskId) subtaskRuns++; },
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    sendPanelMessage: () => undefined,
+    logError: () => undefined,
+    errorToMessage: String,
+    t: () => "",
+  } as never);
+
+  host.checkWaitingTasks();
+  const recovered = read();
+  assert.equal(recovered.status, "running", "仍有未结工作时父任务保持可恢复状态");
+  assert.deepEqual(recovered.subTasks.map(item => [item.id, item.status, item.summary]), [
+    ["open", "blocked", openReport],
+    ["finished", "completed", completedReport],
+  ]);
+  assert.ok(recovered.subTasks.find(item => item.id === "open")?.executionFailure);
+  assert.deepEqual(recovered.activeSubtaskIds, []);
+  assert.equal(recovered.activeSubtaskId, null);
+  assert.equal(recovered.loopOrphanNotices?.length, 1, "未结成员保留为可供原主任务处理的恢复通知");
+  assert.equal(recovered.loopOrphanNotices?.[0].subtaskId, "open");
+  assert.equal(recovered.loopOrphanNotices?.[0].attemptId, "attempt-open");
+  assert.deepEqual(recovered.rounds, initial.rounds, "巡检保留已存在的轮次报告");
+  assert.equal(settlements, 1, "有权威成功回执的成员只结算一次");
+  assert.equal(mainWakes > 0, true, "巡检变化唤醒原主任务交接");
+  assert.equal(subtaskRuns, 0, "巡检只对账，不重跑未结成员");
+
+  const wakesAfterRecovery = mainWakes;
+  host.checkWaitingTasks();
+  assert.equal(settlements, 1, "重复巡检不重复结算完成成员");
+  assert.equal(mainWakes, wakesAfterRecovery, "已收敛记录不会重复唤醒主任务");
+  assert.deepEqual(read().subTasks.map(item => [item.id, item.status, item.summary]), [
+    ["open", "blocked", openReport],
+    ["finished", "completed", completedReport],
+  ]);
 });
 
 test("无活动成员的 waiting 快捷分支列出有效未启动通知并保留待办", async () => {

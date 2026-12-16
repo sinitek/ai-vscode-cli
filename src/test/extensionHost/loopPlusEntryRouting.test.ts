@@ -10,6 +10,7 @@ import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { askLoopMainModelSession } from "../../loopMainQuestion";
 import { runningSubtaskTabsPrompt } from "../../loopSubtaskActivity";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
+import { createLoopMainSessionActivityTracker } from "../../extensionHost/loopMainSessionIdle";
 import { resolveCompletedLoopSubtaskTabBinding, usesCompletedLoopSubtaskTabCleanup } from "../../extensionHost/loopSubtaskTabs";
 
 installVscodeMock();
@@ -159,7 +160,12 @@ test("production ask uses Tab occupancy and shared FIFO (ordinary Loop+)", async
     isExtensionDeactivating: false,
     activeWorkspaceKey: task.workspaceKey,
     completedLoopSubtaskTabs: { bindPrompt: () => undefined },
+    loopMainSessionActivity: createLoopMainSessionActivityTracker(),
     readLoopTaskRecord: () => { taskReads += 1; return latestTask; },
+    resolvePromptRunTarget: (tabId: string) => {
+      assert.equal(tabId, target.tabId);
+      return { ...target };
+    },
     resolveLoopMainPromptTarget: () => ({ ...target }),
     resolveConversationTabLoopContext: () => ({ taskRole: "main", loopTaskId: contextTaskId }),
     isTabRunActive: () => active,

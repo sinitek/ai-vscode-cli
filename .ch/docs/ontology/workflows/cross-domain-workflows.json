@@ -109,7 +109,7 @@
     {
       "id": "scenario.pi_profile_to_native_session",
       "name": "Pi profile 到原生会话与面板运行",
-      "description": "Pi 1.10.0 通过 schemaVersion 2 profile 解析 Agent、原生 settings/models/MCP 文档及旧启动覆盖，按工作区和对话或任务隔离会话，宿主以 Pi JSONL RPC 管理流式 turn、原生 session、stats、追加和 compact。Vibe 已确认的思考力度按 Pi 档案和精确 provider/model 保存在本机模型偏好中，新对话会先核对模型能力再应用。Pi 原生 provider/auth 由 Agent 配置管理。Pi 自身临近上限压缩由 set_auto_compaction 控制。插件手动压缩和成功后自动压缩都在已核验的原生会话发出 compact，并等待 RPC 响应和手动 compaction_end。插件自动压缩按全局开关、成功且严格超过 5 分钟触发，宿主超时为 3 分钟。普通模型提问和权限请求未接入插件表单。原生 contextUsage 仅在有效正数时展示，零值、缺失或无效统计均隐藏；使用量随 assistant 响应和压缩结束刷新，迟到快照不得回退新值。PI-10 的隔离原生模型调用已验证，完整 Extension Development Host 面板联调仍待 PI-08。",
+      "description": "Pi 1.10.0 通过 schemaVersion 2 profile 解析 Agent、原生 settings/models/MCP 文档及旧启动覆盖，按工作区和对话或任务隔离会话，宿主以 Pi JSONL RPC 管理流式 turn、原生 session、stats、追加和 compact。Vibe 已确认的思考力度按 Pi 档案和精确 provider/model 保存在本机模型偏好中，新对话会先核对模型能力再应用。Pi 原生 provider/auth 由 Agent 配置管理。Pi 自身临近上限压缩由 set_auto_compaction 控制。插件手动压缩和成功后自动压缩都在已核验的原生会话发出 compact，并等待 RPC 响应和手动 compaction_end。插件自动压缩按全局开关、成功且严格超过 5 分钟触发，宿主超时为 3 分钟。普通模型提问和权限请求未接入插件表单。原生 contextUsage 仅在有效正数时展示，零值、缺失或无效统计均隐藏；使用量随 assistant 响应和压缩结束刷新，迟到快照不得回退新值。插件在本地常规日志记录脱敏的 prompt RPC 写入、回执/超时、压缩阶段、assistant stopReason、agent_settled 和进程退出事件，使用随机回合关联标识且不记录正文、原始事件、原始错误或原生会话标识。PI-10 的隔离原生模型调用已验证，完整 Extension Development Host 面板联调仍待 PI-08。",
       "status": "active",
       "domains": [
         "cli-plugin-runtime",
@@ -137,6 +137,10 @@
         {
           "path": "src/extensionHost/interactiveTurnPi.ts",
           "anchor": "createPiInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/logger.ts",
+          "anchor": "logPiPromptLifecycle"
         },
         {
           "path": "src/contextCompactionRunner.ts",

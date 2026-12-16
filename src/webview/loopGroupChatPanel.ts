@@ -18,6 +18,7 @@ import { getMarkdownStyles } from "./viewContentStyles/markdown";
 import { orchestratorClarificationDialogScript, renderOrchestratorClarificationDialog } from "./orchestratorClarificationDialog";
 import { createEmptyLoopAskThread, type LoopAskThread } from "../loopAskThread";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "../loopGroupChatBinding";
+import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
 import { renderLoopGroupChatMessageText } from "../loopCommunicationFilePreview";
 import { saveUploadedFiles, UPLOAD_MAX_FILE_BYTES, UPLOAD_MAX_FILES } from "./panelFileActions";
 import { parseLoopGroupChatTranscript, type LoopGroupChatSegment } from "../loopGroupChat";
@@ -97,6 +98,13 @@ function isLoopPlusReviewingState(state: LoopGroupChatPanelState | undefined): b
   return state?.loopPlus?.ok === true && state.loopPlus.phase === "reviewing";
 }
 
+export const RECONNECT_CLASSIC_GROUP_CHAT_COMMAND = "sinitek-cli-tools._reconnectClassicLoopGroupChat";
+
+export function classicGroupChatReconnectTabTitle(taskId: string, token: string): string {
+  // The task prefix alone is shared by editors opened at nearly the same time.
+  return `${getStrings().title}: ${taskId.slice(0, 12)} · ${token.slice(-12)}`;
+}
+
 export class LoopGroupChatPanel {
   private panel: vscode.WebviewPanel | undefined;
   private state: LoopGroupChatPanelState | undefined;
@@ -107,6 +115,7 @@ export class LoopGroupChatPanel {
   private renderGeneration = 0;
   private loadingReady: Promise<boolean> | undefined;
   private resolveLoadingReady: ((ready: boolean) => void) | undefined;
+  private sessionBindingChanged = false;
   private readonly bubbleWindow: LoopGroupChatBubbleWindow = { start: 0 };
   private documentNonce = getNonce();
   private readonly imageHost = new ChatImageHost(() => this.panel?.webview);
@@ -114,15 +123,47 @@ export class LoopGroupChatPanel {
   public constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly handlers: LoopGroupChatPanelHandlers,
-    readonly binding?: LoopGroupChatBinding,
+    private panelBinding?: LoopGroupChatBinding,
+    private reconnectToken?: string,
   ) {}
 
-  private revealOrCreate(title: string, preserveFocus = true, restoredPanel?: vscode.WebviewPanel): void {
+  public disableReconnect(): void {
+    this.reconnectToken = undefined;
+    if (this.panel) this.panel.webview.options = { ...this.panel.webview.options, enableCommandUris: [] };
+  }
+
+  public get binding(): LoopGroupChatBinding | undefined {
+    return this.panelBinding;
+  }
+
+  public updateSessionBinding(previous: LoopGroupChatBinding, sessionId: string): boolean {
+    const binding = this.panelBinding;
+    if (!this.panel || !binding || binding.taskId !== previous.taskId || binding.workspaceKey !== previous.workspaceKey
+      || binding.cli !== previous.cli || binding.sessionId !== previous.sessionId || binding.sessionId === sessionId) return false;
+    this.panelBinding = { ...binding, sessionId };
+    this.sessionBindingChanged = true;
+    this.publishSessionBinding();
+    return true;
+  }
+
+  private publishSessionBinding(): void {
+    if (!this.sessionBindingChanged || !this.panel) return;
+    // Delivery can miss a document being installed or hidden. Ready and refresh retry it.
+    void this.panel.webview.postMessage({ type: "loopGroupChatChat:sessionBinding", binding: this.panelBinding })
+      .then(undefined, () => undefined);
+  }
+
+  private revealOrCreate(title: string, preserveFocus = true, restoredPanel?: vscode.WebviewPanel, column?: vscode.ViewColumn): void {
     if (!this.panel) {
-      const options = { enableScripts: true, localResourceRoots: [this.extensionUri] };
+      const options: vscode.WebviewOptions = {
+        enableScripts: true,
+        localResourceRoots: [this.extensionUri],
+        ...(this.reconnectToken ? { enableCommandUris: [RECONNECT_CLASSIC_GROUP_CHAT_COMMAND] } : {}),
+      };
       if (restoredPanel) restoredPanel.webview.options = options;
       this.panel = restoredPanel ?? vscode.window.createWebviewPanel(
-        LOOP_GROUP_CHAT_VIEW_TYPE, title, vscode.ViewColumn.Active, { ...options, retainContextWhenHidden: true },
+        LOOP_GROUP_CHAT_VIEW_TYPE, title, column === undefined ? vscode.ViewColumn.Active : { viewColumn: column, preserveFocus },
+        { ...options, retainContextWhenHidden: true },
       );
       const panel = this.panel;
       this.panel.webview.onDidReceiveMessage(async (message: LoopGroupChatPanelMessage) => {
@@ -163,6 +204,7 @@ export class LoopGroupChatPanel {
           return;
         }
         if (message?.type === "loopGroupChatChat:loadingReady") {
+          this.publishSessionBinding();
           this.resolveLoadingReady?.(true);
           this.resolveLoadingReady = undefined;
           return;
@@ -177,6 +219,9 @@ export class LoopGroupChatPanel {
           this.handleDomReady(typeof message.generation === "number" ? message.generation : 0);
           return;
         }
+        if (this.reconnectToken && message?.type === "loopGroupChatChat:refresh") {
+          this.post({ type: "loopGroupChatChat:refreshReceived" });
+        }
         this.handlers.onMessage(message);
       });
       this.panel.onDidDispose(() => {
@@ -189,6 +234,7 @@ export class LoopGroupChatPanel {
         this.state = undefined;
         this.domReady = false;
         this.htmlInstalled = false;
+        this.sessionBindingChanged = false;
         this.renderGeneration = 0;
         this.olderBubbles = [];
         this.bubbleWindow.start = 0;
@@ -199,13 +245,13 @@ export class LoopGroupChatPanel {
     }
   }
 
-  public showLoading(taskId: string, loopPlus: boolean, preserveFocus = true, restoredPanel?: vscode.WebviewPanel): Promise<boolean> {
+  public showLoading(taskId: string, loopPlus: boolean, preserveFocus = true, restoredPanel?: vscode.WebviewPanel, column?: vscode.ViewColumn): Promise<boolean> {
     const title = loopPlus ? getStrings().titleLoopPlus : getStrings().title;
-    this.revealOrCreate(`${title}: ${taskId.slice(0, 12)}`, preserveFocus, restoredPanel);
+    this.revealOrCreate(`${title}: ${taskId.slice(0, 12)}`, preserveFocus, restoredPanel, column);
     if (this.htmlInstalled) return Promise.resolve(true);
     if (!this.loadingReady) {
       this.loadingReady = new Promise((resolve) => { this.resolveLoadingReady = resolve; });
-      this.panel!.webview.html = buildLoopGroupChatLoadingHtml(this.panel!.webview, taskId, title, this.binding);
+      this.panel!.webview.html = buildLoopGroupChatLoadingHtml(this.panel!.webview, taskId, title, this.binding, loopPlus);
     }
     return this.loadingReady;
   }
@@ -228,7 +274,10 @@ export class LoopGroupChatPanel {
     if (!this.panel) {
       return;
     }
-    this.panel.title = buildLoopGroupChatPanelTitle(state, getStrings());
+    this.publishSessionBinding();
+    this.panel.title = this.reconnectToken
+      ? classicGroupChatReconnectTabTitle(state.task.id, this.reconnectToken)
+      : buildLoopGroupChatPanelTitle(state, getStrings());
     this.renderGeneration += 1;
     if (!this.htmlInstalled) {
       this.panel.webview.html = buildLoopGroupChatPanelHtml(
@@ -237,7 +286,7 @@ export class LoopGroupChatPanel {
         this.askThread,
         this.renderGeneration,
         this.bubbleWindow,
-        { nonce: this.documentNonce, binding: this.binding },
+        { nonce: this.documentNonce, binding: this.binding, reconnectToken: this.reconnectToken },
       );
       this.htmlInstalled = true;
       if (isLoopPlusReviewingState(state)) this.handlers.onLoopPlusReviewPanelUpdate?.(state, "html-installed");
@@ -258,6 +307,7 @@ export class LoopGroupChatPanel {
     }
     const firstReady = !this.domReady;
     this.domReady = true;
+    this.publishSessionBinding();
     if (this.renderGeneration !== generation) {
       this.postContentPatch();
     }
@@ -343,11 +393,36 @@ function renderGroupChatLoading(): string {
   </div>`;
 }
 
-function persistPanelBindingScript(binding?: LoopGroupChatBinding): string {
-  return binding ? `vscode.setState({ ...vscode.getState(), loopGroupChat: ${embedJson(binding)} });` : "";
+function persistPanelBindingScript(binding: LoopGroupChatBinding | undefined, loopPlus: boolean): string {
+  if (!binding) return "";
+  if (loopPlus || (binding.sessionId !== null && !isLocalSessionId(binding.sessionId))) {
+    return `vscode.setState({ ...vscode.getState(), loopGroupChat: ${embedJson(binding)} });`;
+  }
+  return `
+      const initialBinding = ${embedJson(binding)};
+      function matchesPanelBinding(binding) {
+        return binding?.taskId === initialBinding.taskId && binding.workspaceKey === initialBinding.workspaceKey
+          && binding.cli === initialBinding.cli;
+      }
+      {
+        const state = vscode.getState();
+        const saved = state?.loopGroupChat;
+        // Recreating a document from provisional HTML can replay its original script after migration.
+        if (!matchesPanelBinding(saved) || typeof saved.sessionId !== "string" || !saved.sessionId) {
+          vscode.setState({ ...state, loopGroupChat: initialBinding });
+        }
+      }
+      window.addEventListener("message", ({ data }) => {
+        if (data?.type !== "loopGroupChatChat:sessionBinding") return;
+        const binding = data.binding;
+        if (!matchesPanelBinding(binding) || typeof binding.sessionId !== "string" || !binding.sessionId) return;
+        const state = vscode.getState();
+        const saved = state?.loopGroupChat;
+        if (!matchesPanelBinding(saved) || saved.sessionId !== binding.sessionId) vscode.setState({ ...state, loopGroupChat: binding });
+      });`;
 }
 
-export function buildLoopGroupChatLoadingHtml(webview: vscode.Webview, taskId: string, title: string, binding?: LoopGroupChatBinding): string {
+export function buildLoopGroupChatLoadingHtml(webview: vscode.Webview, taskId: string, title: string, binding?: LoopGroupChatBinding, loopPlus = false): string {
   const nonce = getNonce();
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
@@ -357,7 +432,7 @@ export function buildLoopGroupChatLoadingHtml(webview: vscode.Webview, taskId: s
     ${renderGroupChatLoading()}
     <script nonce="${nonce}">
       const vscode = acquireVsCodeApi();
-      ${persistPanelBindingScript(binding)}
+      ${persistPanelBindingScript(binding, loopPlus)}
       const retry = document.getElementById("groupChatLoadingRetry");
       window.addEventListener("message", ({ data }) => {
         if (data?.type !== "loopGroupChatChat:loadingError") return;
@@ -466,12 +541,15 @@ export function buildLoopGroupChatPanelHtml(
   askThread: LoopAskThread = createEmptyLoopAskThread(),
   generation = 0,
   bubbleWindow?: LoopGroupChatBubbleWindow,
-  options: { nonce?: string; binding?: LoopGroupChatBinding } = {},
+  options: { nonce?: string; binding?: LoopGroupChatBinding; reconnectToken?: string } = {},
 ): string {
   const nonce = options.nonce ?? getNonce();
   const strings = getStrings();
   const patch = buildLoopGroupChatPanelContentPatch(state, generation, bubbleWindow);
   const heading = patch.headingText;
+  const reconnectHref = !state.loopPlus && options.reconnectToken
+    ? `command:${RECONNECT_CLASSIC_GROUP_CHAT_COMMAND}?${encodeURIComponent(JSON.stringify([state.task.id, options.reconnectToken]))}`
+    : undefined;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -502,6 +580,7 @@ ${ACCEPTANCE_REVIEW_TABLE_STYLES}
           <div class="action-slot" id="progressControlsSlot">${patch.progressControlsHtml}</div>
           <div class="action-slot" id="taskActionsSlot">${patch.actionsHtml}</div>
           <div class="action-slot" id="continueActionSlot">${patch.continueAction.html}</div>
+          ${reconnectHref ? `<span id="groupChatReconnect" hidden><a href="${escapeAttribute(reconnectHref)}" title="重新打开此任务群聊，保留任务和会话">重新连接群聊</a></span>` : ""}
         </div>
       </header>
 ${renderPanelDialog({
@@ -593,7 +672,7 @@ ${renderPanelDialog({
 	    <script nonce="${nonce}">${neutralizeInlineScriptEndTags(getJsonFormatterScript())}</script>
 	    <script nonce="${nonce}">
 	      const vscode = acquireVsCodeApi();
-          ${persistPanelBindingScript(options.binding)}
+          ${persistPanelBindingScript(options.binding, state.loopPlus !== undefined)}
           const escapeHtml = askEscape;
 ${neutralizeInlineScriptEndTags(CHAT_MARKDOWN_SCRIPT)}
 ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
@@ -1873,10 +1952,17 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
 	        autoRefreshTimer = window.setInterval(() => {
 	          if (shouldAutoRefresh()) {
+              checkRefreshConnection();
 	            requestRefresh();
 	          }
 	        }, AUTO_REFRESH_INTERVAL_MS);
 	      }
+
+          const reconnectControl = document.getElementById("groupChatReconnect");
+          let unansweredRefreshes = 0;
+          function checkRefreshConnection() {
+            if (reconnectControl && ++unansweredRefreshes >= 2) reconnectControl.hidden = false;
+          }
 
 	      document.addEventListener("change", (event) => {
             const control = event.target;
@@ -2024,6 +2110,11 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
+            if (message.type === "loopGroupChatChat:refreshReceived") {
+              unansweredRefreshes = 0;
+              if (reconnectControl) reconnectControl.hidden = true;
+              return;
+            }
             if (message.type === "loopGroupChatChat:exportLogsSettled") {
               if (message.taskId !== document.body.dataset.taskId) return;
               exportLogsPending = false;

@@ -82,7 +82,7 @@ type PromptOneShotRuntimeHostDeps = {
     messageTarget: ChatMessage[];
     loopTaskId: string;
   }) => ChatMessage[];
-  appendAssistantChunk: (chunk: string, kind?: ChatMessage["kind"]) => void;
+  appendAssistantChunk: (chunk: string, kind?: ChatMessage["kind"]) => ChatMessage | void;
   appendCompletionMessage: (status: TaskRunStatus, failureDetail?: string) => void;
   appendMessageToStore: (target: ChatMessage[], message: ChatMessage) => void;
   appendSystemMessage: (content: string) => void;
@@ -306,6 +306,15 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     let messageTarget: ChatMessage[] = [];
     let executionModel: string | null = null;
     let runId = "";
+    let classicMainReply: { message: ChatMessage; sessionId: string | null } | undefined;
+    const appendOpenCodeAssistantChunk = (content: string): void => {
+      const message = appendAssistantChunk(content);
+      if (input.onClassicLoopMainReply && message) classicMainReply = { message, sessionId: activeSessionId };
+    };
+    const handOffClassicMainReply = (message: ChatMessage | undefined, sessionId: string | null): void => {
+      input.onClassicLoopMainReply?.(message?.content.trim()
+        ? { messageId: message.id, sessionId, content: message.content } : null);
+    };
     let userMessageId = "";
     let userCreatedAt = 0;
     let thinkingMode: ThinkingMode = "off";
@@ -750,6 +759,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       },
       resolveCliSessionIdForResume,
       beginStreamAttempt: () => {
+        classicMainReply = undefined;
         openCodeActivityTracker = createOpenCodeStreamActivityTracker();
         activeOpenCodeJsonlBuffer = "";
         activeOpenCodeRecordConsumer = undefined;
@@ -921,7 +931,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
           activity.hasAssistantAnswer || activity.hasError || activity.hasStatus || activity.hasProgress,
         );
         sendRawStreamDelta(chunk, { stream: "stdout" });
-        appendOpenCodeJsonlEvents(chunk);
+        appendOpenCodeJsonlEvents(chunk, appendOpenCodeAssistantChunk);
         stream.sessionBuffer = updateSessionBuffer(stream.sessionBuffer, chunk);
         syncDetectedSessionTargetFromBuffer(stream.sessionBuffer, "stdout");
         attemptSubagentMonitor?.setParentSessionId(extractSessionId(runCli, stream.sessionBuffer));
@@ -950,6 +960,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       },
       finishStreamAttempt: async (context) => {
         if (getActiveRunId() !== runId) {
+          if (classicMainReply) handOffClassicMainReply(classicMainReply.message, classicMainReply.sessionId);
           return false;
         }
         const currentUsageAttempt = usageAttempt;
@@ -958,10 +969,11 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
           usageAttempt += 1;
           latestContextUsage = null;
         }
-        flushOpenCodeJsonlBuffer();
+        flushOpenCodeJsonlBuffer(appendOpenCodeAssistantChunk);
         if (context.attemptResult.type === "exit" && context.attemptResult.code === 0) {
           await contextWindowPromise;
           if (getActiveRunId() !== runId || currentUsageAttempt !== usageAttempt) {
+            if (classicMainReply) handOffClassicMainReply(classicMainReply.message, classicMainReply.sessionId);
             return false;
           }
           publishContextUsage();
@@ -1019,7 +1031,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
           cli: runCli,
           code: context.attemptResult.type === "exit" ? context.attemptResult.code : null,
         });
-        flushOpenCodeJsonlBuffer();
+        flushOpenCodeJsonlBuffer(appendOpenCodeAssistantChunk);
         flushTraceBuffer();
       },
       parseOpenCodeRunOutput,
@@ -1039,7 +1051,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       appendParsedOutput: (openCodeOutput) => {
         let finalMessageTarget = activeMessageTarget ?? messageTarget;
         if (openCodeOutput.finalText) {
-          appendOpenCodeFinalText(openCodeOutput.finalText);
+          appendOpenCodeFinalText(openCodeOutput.finalText, appendOpenCodeAssistantChunk);
           finalMessageTarget = activeMessageTarget ?? finalMessageTarget;
         }
         return finalMessageTarget;
@@ -1087,9 +1099,14 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
           throw new Error(userMessageText);
         }
       },
-      finalizeSuccessfulExit: async () => {
+      finalizeSuccessfulExit: async ({ finalMessageTarget }) => {
         appendCompletionMessage("end");
         persistActiveMessages();
+        if (input.onClassicLoopMainReply) {
+          const replyId = classicMainReply?.message.id;
+          const reply = finalMessageTarget.find(message => message.id === replyId);
+          handOffClassicMainReply(reply, activeSessionId);
+        }
         maybePersistLongTermMemoryFromRun({
           status: "end",
           cli: runCli,
@@ -1158,7 +1175,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         }
         sendRunStatus("error", userMessage);
         appendSystemMessage(userMessage);
-        flushOpenCodeJsonlBuffer();
+        flushOpenCodeJsonlBuffer(appendOpenCodeAssistantChunk);
         flushTraceBuffer();
         appendCompletionMessage("error", attemptResult.type === "error" ? failureMessage : userMessage);
         persistActiveMessages();
@@ -1173,7 +1190,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     });
   }
 
-  function appendOpenCodeFinalText(finalText: string): void {
+  function appendOpenCodeFinalText(finalText: string, appendAssistant: (content: string) => void): void {
     if (isOpenCodePlaceholderText(finalText)) {
       return;
     }
@@ -1185,16 +1202,16 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     if (displayedText && finalText.startsWith(displayedText)) {
       const remainingText = finalText.slice(displayedText.length).trim();
       if (remainingText) {
-        appendAssistantChunk(`${remainingText}\n`);
+        appendAssistant(`${remainingText}\n`);
       }
       activeOpenCodeDisplayedFinalText = finalText;
       return;
     }
-    appendAssistantChunk(`${finalText}\n`);
+    appendAssistant(`${finalText}\n`);
     activeOpenCodeDisplayedFinalText = finalText;
   }
 
-  function appendOpenCodeJsonlEvents(chunk: string): boolean {
+  function appendOpenCodeJsonlEvents(chunk: string, appendAssistant: (content: string) => void): boolean {
     let hasVisibleEvent = false;
     activeOpenCodeJsonlBuffer = consumeOpenCodeJsonlChunk(
       activeOpenCodeJsonlBuffer,
@@ -1202,18 +1219,18 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       false,
       (event) => {
         hasVisibleEvent = true;
-        appendOpenCodeVisibleEvent(event);
+        appendOpenCodeVisibleEvent(event, appendAssistant);
       },
     );
     return hasVisibleEvent;
   }
 
-  function flushOpenCodeJsonlBuffer(): void {
+  function flushOpenCodeJsonlBuffer(appendAssistant: (content: string) => void): void {
     activeOpenCodeJsonlBuffer = consumeOpenCodeJsonlChunk(
       activeOpenCodeJsonlBuffer,
       "",
       true,
-      appendOpenCodeVisibleEvent,
+      event => appendOpenCodeVisibleEvent(event, appendAssistant),
     );
   }
 
@@ -1233,7 +1250,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
     return nextBuffer;
   }
 
-  function appendOpenCodeVisibleEvent(event: OpenCodeVisibleStreamEvent): void {
+  function appendOpenCodeVisibleEvent(event: OpenCodeVisibleStreamEvent, appendAssistant: (content: string) => void): void {
     if (Array.isArray(event.taskListItems)) {
       sendOpenCodeTaskListUpdate(event.taskListItems, { source: "primary-stream" });
     }
@@ -1241,7 +1258,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       if (isOpenCodePlaceholderText(event.content)) {
         return;
       }
-      appendAssistantChunk(event.content);
+      appendAssistant(event.content);
       activeLoopPlusAssistantReply?.(event.content);
       activeOpenCodeDisplayedFinalText = `${activeOpenCodeDisplayedFinalText ?? ""}${event.content}`;
       return;

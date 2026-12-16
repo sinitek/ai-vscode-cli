@@ -6,7 +6,7 @@ import type { RunProcess } from "../../cli/commandRunner";
 import type { TaskRunRecord, TaskRunStatus } from "../../promptRunState";
 import type { SubagentProgressStatus } from "../../subagentProgress";
 import type { ChatMessage } from "../../webview/types";
-import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
+import type { ClassicLoopMainReply, PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import type { HumanInteractionRequest, HumanInteractionSubmission } from "../../humanInteraction";
 
 installVscodeMock();
@@ -275,6 +275,23 @@ test("rejects unsupported parallel runtime CLIs before starting a run", async ()
   assert.equal(harness.parallelRunsByTabId.has(TAB_ID), false);
 });
 
+test("parallel startup evidence observes a real process handle before OpenCode output", async () => {
+  const observed: string[] = [];
+  const harness = createParallelRuntimeHarness({
+    runCliStream: (_cli, _prompt, handlers) => {
+      setImmediate(() => {
+        assert.deepEqual(observed, ["opencode-process-handle"]);
+        handlers.onExit(0);
+      });
+      return { pid: 42, kill: () => true };
+    },
+  });
+  await harness.host.runPromptParallel(createPromptInput({ loopAttemptId: "attempt" }), createTarget(), {
+    onClassicSubtaskRunnerObserved: evidence => observed.push(evidence),
+  });
+  assert.deepEqual(observed, ["opencode-process-handle"]);
+});
+
 test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
   const replies: string[] = [];
   const harness = createParallelRuntimeHarness();
@@ -282,6 +299,40 @@ test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
     onLoopPlusAssistantReply: (content) => replies.push(content),
   }), createTarget());
   assert.deepEqual(replies, ["[final_answer] done\n"]);
+});
+
+test("parallel OpenCode hands off the current classic Loop reply after a same-text old reply arrives", async () => {
+  const sessionId = "ses_classic_main";
+  const content = "[final_answer] completed";
+  const oldReplyId = "old-classic-main-reply";
+  const replies: Array<ClassicLoopMainReply | null> = [];
+  let currentReply: ChatMessage | undefined;
+  const harness = createParallelRuntimeHarness({
+    parseOpenCodeRunOutput,
+    runCliStream: createAsyncRunCliStreamStub((handlers) => {
+      handlers.onStdout(`${JSON.stringify({
+        type: "text", sessionID: sessionId, part: { type: "text", text: content },
+      })}\n`);
+      currentReply = harness.messages.find((message) => message.role === "assistant");
+      if (currentReply) {
+        harness.messages.push({ ...currentReply, id: oldReplyId, createdAt: 1 });
+      }
+      handlers.onExit(0);
+    }),
+  });
+
+  await harness.host.runPromptParallel(createPromptInput({
+    taskRole: "main",
+    loopSubtaskId: undefined,
+    onClassicLoopMainReply: (reply) => replies.push(reply),
+  }), createTarget({ sessionId }));
+
+  assert.ok(currentReply);
+  assert.deepEqual(
+    harness.messages.filter((message) => message.role === "assistant").map(({ id, content }) => ({ id, content })),
+    [{ id: currentReply.id, content }, { id: oldReplyId, content }],
+  );
+  assert.deepEqual(replies, [{ messageId: currentReply.id, sessionId, content }]);
 });
 
 test("parallel OpenCode projects tool traces and preserves explicit task-list clearing", async () => {

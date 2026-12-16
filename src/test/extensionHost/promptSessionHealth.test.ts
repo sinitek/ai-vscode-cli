@@ -12,6 +12,7 @@ import { isCliShellCommandNotFoundError } from "../../cli/cliCommandRepair";
 import { CLI_LIST } from "../../cli/types";
 import { planBoundSubtaskConfigApply } from "../../subtaskCliRoute";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
+import { createLoopMainSessionActivityTracker } from "../../extensionHost/loopMainSessionIdle";
 import { applyLoopInvocationModelRouting } from "../../loopModelSwitch";
 import type { LoopTaskModelRouting } from "../../loopTaskStore";
 import type { PromptRunExecutionOptions } from "../../extensionHost/promptExecutionShared";
@@ -131,6 +132,7 @@ function createHarness(options: {
     isRetiredDepartmentContinuation: () => false,
     isRetiredDepartmentTaskId: (taskId: string) => taskId === options.retiredTaskId,
     isExtensionDeactivating: false,
+    loopMainSessionActivity: createLoopMainSessionActivityTracker(),
     // The completed-tab binding is the product import, not a constant stub.
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",

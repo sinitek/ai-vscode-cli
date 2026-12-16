@@ -446,6 +446,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let observedPiFinalAnswer = false;
     let observedFinalAssistantMessage: ChatMessage | null = null;
     let latestAssistantMessage: ChatMessage | null = null;
+    let classicMainReplyId: string | undefined;
     let attemptStartedAt = startedAt;
     let naturalLanguageHumanInteractionCount = 0;
     let pendingHumanInteractionContinuationPrompt: string | null = null;
@@ -571,6 +572,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       attemptStartedAt = Date.now();
       observedFinalAssistantMessage = null;
       latestAssistantMessage = null;
+      classicMainReplyId = undefined;
       didLogInteractiveStart = false;
       didLogInteractiveIo = false;
       interactiveInput = input;
@@ -797,6 +799,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         return;
       }
       latestAssistantMessage = message;
+      if (input.onClassicLoopMainReply && kind !== "thinking" && message.kind !== "thinking") {
+        classicMainReplyId = message.id;
+      }
       if (kind === "thinking" && message.id === previousThinkingMessageId) {
         assistantChunk = separateCodexReasoningItemDelta({
           previousContent: message.content,
@@ -931,6 +936,12 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         return null;
       }
       completionSent = true;
+      if (input.onClassicLoopMainReply) {
+        const finalId = status === "end" ? observedFinalAssistantMessage?.id ?? classicMainReplyId : classicMainReplyId;
+        const reply = messageTarget.find(message => message.id === finalId);
+        input.onClassicLoopMainReply(reply?.content.trim()
+          ? { messageId: reply.id, sessionId: uiSessionId, content: reply.content } : null);
+      }
       const endedAt = Date.now();
       const taskRecord: TaskRunRecord = {
         id: runId,

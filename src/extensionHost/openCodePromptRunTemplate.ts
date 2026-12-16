@@ -785,6 +785,11 @@ async function runOpenCodePromptAttemptStream(options: {
       },
     );
     if (settled) recordLoopSubtaskProcessResult(runProcess);
+    // A missing command or a rejected overlay can return a placeholder handle.
+    // A real handle is evidence of process handoff, not native prompt acceptance.
+    if (!managed && !settled && runProcess.pid !== undefined && runProcess.pid > 0) {
+      executionOptions.onClassicSubtaskRunnerObserved?.("opencode-process-handle");
+    }
     ports.onAttemptProcessStarted(runProcess, runtimeSessionId);
   });
 }

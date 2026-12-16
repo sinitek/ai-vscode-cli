@@ -24,6 +24,7 @@ import { abortOrchestratorClarification, formatOrchestratorClarificationAnswer, 
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
+import { createLoopMainSessionActivityTracker, isLoopMainSessionIdle } from "./extensionHost/loopMainSessionIdle";
 import { createHash } from "crypto";
 import { PromptRunHandoff, type FirstLoopMainExecution } from "./extensionHost/promptRunHandoff";
 import {
@@ -148,7 +149,7 @@ import {
 } from "./loopAskThread";
 import { askLoopMainModelSession } from "./loopMainQuestion";
 import { createLoopMainQuestionQueue } from "./loopMainQuestionQueue";
-import { archiveLoopPlusReviewerReport, ensureLoopPlusReviewReport, appendLoopRound, appendLoopTaskRecord, bindLoopTaskToSession, bindLoopTaskToRuntimeTarget, buildLoopTaskStoreFile, buildLoopSubtaskCommunicationFile, cleanupLoopCommunicationRetention, cleanupLoopTaskStoreRetention, ensureLoopCommunicationFiles, getLoopCommunicationPaths, listLoopTaskStoreFiles, prepareLoopSubtaskCommunicationFile, readLoopTaskRecord, readLoopTaskStore, normalizeLoopTaskOriginProfile, updateLoopTaskRecord, type LoopTaskRecord, type OrdinaryLoopTaskVersion } from "./loopTaskStore";
+import { archiveLoopPlusReviewerReport, ensureLoopPlusReviewReport, appendLoopRound, appendLoopTaskRecord, bindLoopTaskToSession, bindLoopTaskToRuntimeTarget, buildLoopTaskStoreFile, buildLoopSubtaskCommunicationFile, cleanupLoopCommunicationRetention, cleanupLoopTaskStoreRetention, ensureLoopCommunicationFiles, getLoopCommunicationPaths, listLoopTaskStoreFiles, listLoopTaskStoreFilesStrict, prepareLoopSubtaskCommunicationFile, readLoopTaskRecord, readLoopTaskStore, normalizeLoopTaskOriginProfile, updateLoopTaskRecord, type LoopTaskRecord, type OrdinaryLoopTaskVersion } from "./loopTaskStore";
 import { createLoopPlusScheduler } from "./loopPlusScheduler";
 import { loopModelRoutingFromPromptInput } from "./continueModelChoice";
 import { getSelectedLoopFrontendThinkingFromStore, getSelectedLoopFullstackThinkingFromStore } from "./modelSelectionStore";
@@ -229,7 +230,7 @@ import {
 import { bindLoopSubtaskSession } from "./loopSubtaskSession";
 import { normalizeLoopSubtaskSession } from "./loopSubtaskSession";
 import { resolveLoopSubtaskConversationContextFromMessages } from "./loopConversationPresentation";
-import { shouldUseClassicLoopProjectInstructions, type InteractiveTabRun } from "./extensionHost/promptExecutionShared";
+import { shouldUseClassicLoopProjectInstructions, type InteractiveTabRun, type PromptRunExecutionOptions } from "./extensionHost/promptExecutionShared";
 import { appendPromptToRunningTab } from "./extensionHost/promptAppend";
 import { createLoopSupplementAppender } from "./extensionHost/loopSupplementAppend";
 import {
@@ -303,6 +304,7 @@ let extensionUri: vscode.Uri;
 let viewProvider: CliBridgeViewProvider | undefined;
 let interactiveRunnerManager: InteractiveRunnerManager;
 const promptRunHandoff = new PromptRunHandoff();
+const loopMainSessionActivity = createLoopMainSessionActivityTracker();
 const activeTraceLineFilterState = createTraceLineFilterState();
 const primaryPromptRunController = createPrimaryPromptRunController();
 let activeProcessTitleRunId: string | null = null;
@@ -746,10 +748,17 @@ export function activate(context: vscode.ExtensionContext): void {
         loopGroupChatChatPanelCoordinator.restore(panel, state, activeWorkspaceKey);
       },
     }),
+    loopGroupChatChatPanelCoordinator.registerReconnectCommand(context.workspaceState),
     vscode.window.registerWebviewViewProvider(CliBridgeViewProvider.viewId, viewProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     })
   );
+  const reconnectTimer = setTimeout(() => {
+    if (!isExtensionDeactivating) {
+      void loopGroupChatChatPanelCoordinator.reconnectOrphanedClassicGroupChats();
+    }
+  }, 500);
+  reconnectTimer.unref();
   scheduledTaskScheduler = new ScheduledTaskScheduler({
     readStore: readScheduledTasks,
     writeStore: writeScheduledTasks,
@@ -1274,7 +1283,7 @@ async function handlePanelMessage(
         return !isExtensionDeactivating && workspaceKey === activeWorkspaceKey && !!tab && current === tab
           && current.cli === cli && getConversationTabSessionIdForCli(current, current.cli) === sessionId;
       };
-      await promptRunHandoff.pause(tabId, () => stopRunForTab(tabId, null), isCurrent, async (isStillCurrent) => {
+      await loopMainSessionActivity.track(cli ? { cli, sessionId } : null, () => promptRunHandoff.pause(tabId, () => stopRunForTab(tabId, null), isCurrent, async (isStillCurrent) => {
         if (cli === "codex") await interactiveRunnerManager?.waitForCodexSessionStopped(sessionId, isStillCurrent);
         if (cli === "pi") {
           if (!isStillCurrent()) throw new Error("目标会话已变化，补充任务未发送，输入已保留。");
@@ -1284,7 +1293,7 @@ async function handlePanelMessage(
             throw new Error("无法确认 Pi 原任务已完全暂停，补充任务未发送，输入已保留。");
           }
         }
-      });
+      }));
     },
     appendPromptToRunningTab: (message) => appendPromptToRunningTab(message, {
       runs: interactiveRunsByTabId,
@@ -1761,6 +1770,12 @@ const promptRunRuntimeHost = createPromptRunRuntimeHost({
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   isSharedLoopMainSessionBusy: (tabId, otherTaskId) => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId)
     || loopMainQuestionQueue.isBusy(tabId) || collectRunningLoopTaskIds().has(otherTaskId) || loopPlusHostOwnership.hasForeignClaim(otherTaskId),
+  isLoopMainSessionIdle: proveMissingClassicLoopMainSessionIdle,
+  isStoppedLoopTaskForSession: (taskId, workspaceKey, cli, sessionId) => {
+    const task = readLoopTaskRecord(taskId);
+    return task?.status === "stopped" && task.workspaceKey === workspaceKey
+      && task.cli === cli && task.sessionId === sessionId;
+  },
   getActiveWorkspaceKey: () => activeWorkspaceKey, getConversationTabById: (tabId) => getConversationTabById(tabId), getConversationTabs: () => ensureConversationTabs().tabs, createConversationTabId: () => createConversationTabId(), persistConversationTabsToWorkspaceSettings: () => persistConversationTabsToWorkspaceSettings(), postPanelState: () => postPanelState(), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), persistMessagesForTab: (cli, sessionId, tabId, messages) => persistMessagesForTab(cli, sessionId, tabId, messages), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), updatePendingSessionDraft: (tabId, patch, cli) => updatePendingSessionDraft(tabId, patch, cli), sendPanelMessage: (payload) => sendPanelMessage(payload), createMessageId: () => createMessageId(), readTaskStore: () => readTaskStore(), writeTaskStore: (store) => writeTaskStore(store), appendLoopMainSubChatMainDecision: (task, decision, subtasks) => appendLoopMainSubChatMainDecision(task, decision, subtasks), buildLoopGroupChatMessageAction: (taskId, round) => buildLoopGroupChatMessageAction(taskId, round), runLoopPrompt: (input, options) => runLoopPrompt(input, options), isTabRunActive: (tabId) => isTabRunActive(tabId), refreshOpenLoopGroupChatPanelForTask: (taskId) => refreshOpenLoopGroupChatPanelForTask(taskId), resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab), resolveLoopTaskSessionId: (target) => resolveLoopTaskSessionId(target), isLoopTaskBlockedByMainAiFailureLimit: (task) => isLoopTaskBlockedByMainAiFailureLimit(task), appendLoopMainSubChatSubtaskFinished: (task, subtask, runStatus, assistantContent) => appendLoopMainSubChatSubtaskFinished(task, subtask, runStatus, assistantContent), closeConversationTabAndRefreshPanel: (tabId) => closeLoopSubtaskTabAndRefreshPanel(tabId), prepareSubtaskTabClose: prepareLoopSubtaskTabClose, handleLoopPlusSubtaskContinuation: (context, tabId) => handleLoopPlusSubtaskContinuation(context, tabId), stopLoopPlusParent: (taskId) => stopLoopPlusParent(taskId) });
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { updateLoopPlusDecisionResponse } = promptRunRuntimeHost;
@@ -1890,7 +1905,8 @@ loopOrchestrationHost = createLoopOrchestrationHost({
       tasks.forEach(task => consider(task.taskStoreFile === filePath ? task : { ...task, taskStoreFile: filePath }));
     }
     for (const id of classicWatchdogClaims) {
-      if (!candidates.has(id) && loopOrchestrationOwnership.getCount(id) === 0 && !hasActiveLoopSubtasks(id)) {
+      if (!candidates.has(id) && !classicRecoveryStarts.has(id)
+        && loopOrchestrationOwnership.getCount(id) === 0 && !hasActiveLoopSubtasks(id)) {
         loopPlusHostOwnership.release(id);
         classicWatchdogClaims.delete(id);
       }
@@ -2050,6 +2066,11 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
       || task.cli !== cli || (task.sessionId && (task.sessionId !== previousSessionId || !isLocalSessionId(task.sessionId)))) return;
     const bound = updateLoopTaskRecord(taskId, { sessionId, taskStoreFile: buildLoopTaskStoreFile(cli, task.workspaceKey, sessionId, taskId) }, { expectedOrdinaryRun: task });
     if (!bound || bound.sessionId !== sessionId) throw new Error("主任务会话未能保存，请从原任务群聊重试。");
+    if (bound.schedulingMode === "event_driven" || bound.loopPlus) return;
+    const panel = loopGroupChatChatPanelsByTaskId.get(taskId);
+    if (panel?.updateSessionBinding({ taskId, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId ?? null }, bound.sessionId)) {
+      refreshOpenLoopGroupChatPanelForTask(taskId);
+    }
   },
   applyProcessTitle,
   applyThinkingWorkspaceFiles,
@@ -3165,6 +3186,64 @@ function captureLoopOriginProfile(input: {
   });
 }
 
+function proveMissingClassicLoopMainSessionIdle(cli: CliName, sessionId: string, otherTaskId: string): boolean {
+  if (isExtensionDeactivating || pendingWorkspaceKey) return false;
+  return isLoopMainSessionIdle(cli, sessionId, otherTaskId, {
+    readSessionMeta: () => {
+      try {
+        return JSON.parse(fs.readFileSync(getSessionMetaFilePath(), "utf8"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+        throw error;
+      }
+    },
+    getTabs: () => ensureConversationTabs().tabs,
+    isTabBusy: tabId => isTabRunActive(tabId) || promptRunHandoff.isBusy(tabId) || loopMainQuestionQueue.isBusy(tabId),
+    hasPendingRunnerDisposal: (runnerCli, id) => interactiveRunnerManager.hasPendingDisposal(runnerCli, id),
+    getActiveSessions: function* () {
+      yield* interactiveRunsByTabId.values();
+      yield* parallelRunsByTabId.values();
+      yield* loopMainSessionActivity.activeSessions();
+      if (primaryPromptRunController.activeRunId) yield {
+        cli: primaryPromptRunController.activeCliForRun,
+        sessionId: primaryPromptRunController.activeSessionId,
+      };
+    },
+    hasAutoCompaction: id => loopSubtaskAutoCompactions.has(cli, id),
+    getSessionMainTaskIds: () => loadSessionMessages(cli, sessionId).flatMap(message => {
+      const taskId = !message.loopAsk && message.taskRole === "main" ? normalizeLoopTaskId(message.loopTaskId) : null;
+      return taskId ? [taskId] : [];
+    }),
+    getSessionRecordTaskIds: id => {
+      const directory = path.dirname(buildLoopTaskStoreFile(cli, activeWorkspaceKey, id, otherTaskId));
+      const files = listLoopTaskStoreFilesStrict().filter(file => path.dirname(file) === directory);
+      const taskIds = new Set<string>();
+      for (const file of files) {
+        const result = readLoopTaskStoreResult(file, true, true, true, true);
+        if (!result.ok) throw new Error("无法读取原会话的 Loop 任务记录。");
+        for (const record of result.store.tasks) {
+          if (record.workspaceKey !== activeWorkspaceKey || record.cli !== cli || record.sessionId !== id) {
+            throw new Error("原会话的 Loop 任务记录身份不匹配。");
+          }
+          if (!normalizeLoopTaskId(record.id)) throw new Error("原会话的 Loop 任务记录身份不完整。");
+          taskIds.add(record.id);
+        }
+      }
+      return taskIds;
+    },
+    getActiveLoopTaskIds: () => [
+      ...loopOrchestrationOwnership.collectTaskIds(),
+      ...classicRecoveryStarts,
+      ...classicBlockedWatchdogStarts,
+      ...loopModelSwitchResumeCoordinator.collectRunningTaskIds(),
+      ...(loopPlusRuntimeAdapter?.host().collectRunningTaskIds() ?? []),
+    ],
+    readTask: taskId => readLoopTaskRecord(taskId, { skipLegacyMigration: true }),
+    isTaskClaimed: taskId => loopPlusHostOwnership.owns(taskId) || loopPlusHostOwnership.hasForeignClaim(taskId)
+      || loopPlusRuntimeAdapter?.host().hasController(taskId) === true || loopMainQuestionQueue.hasCompactionForTask(taskId),
+  });
+}
+
 function isConfigLockResumeSessionAvailable(task: LoopTaskRecord, restoredTabId?: string): boolean {
   if (isExtensionDeactivating || task.workspaceKey !== activeWorkspaceKey || !task.sessionId) return false;
   const nativeSessionId = resolveInteractiveMappedId(task.cli, task.sessionId)
@@ -3222,7 +3301,10 @@ async function restoreOriginalLoopRuntime(task: LoopTaskRecord, options?: LoopOr
     const prepared = options?.configLockRecovery
       ? options.originalTabId ? resolvePromptRunTarget(options.originalTabId) : resolveLoopMainPromptTarget(task, { createIfMissing: true })
       : options?.newTaskTabId ? resolvePromptRunTarget(options.newTaskTabId)
-      : prepareLoopOriginContinuationTarget(task, { reuseSharedMainSession: options?.reuseSharedMainSession });
+      : prepareLoopOriginContinuationTarget(task, {
+        reuseSharedMainSession: options?.reuseSharedMainSession,
+        recoverInterruptedTaskMainSession: task.status === "stopped" && task.runtimeInterrupted === true && !task.userStopSource,
+      });
     if (!prepared?.tabId) {
       return { ok: false, message: t("loopGroupChatChat.continueUnavailable") };
     }
@@ -3605,7 +3687,8 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     if (!target) {
       return ask();
     }
-    return await loopMainQuestionQueue.runQuestion(target.tabId, {
+    return await loopMainSessionActivity.track({ cli: target.cli, sessionId: target.sessionId }, async () => {
+      const result = await loopMainQuestionQueue.runQuestion(target.tabId, {
       isAborted,
       signal,
       canRun: () => {
@@ -3627,7 +3710,9 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
         }
         return true;
       },
-    }, ask) ?? { status: "stopped" };
+      }, ask);
+      return result ?? { status: "stopped" };
+    });
   },
   readAskThread: (task) => {
     const dir = task.communicationDir.trim();
@@ -4079,16 +4164,60 @@ function collectRunningLoopTaskIds(): Set<string> {
 function reconcileUnownedLoopTask(task: LoopTaskRecord, source: "group-chat" | "tab-state"): LoopTaskRecord | null {
   if (task.status !== "running") return task;
   if (task.schedulingMode !== "event_driven") {
-    const activeSubtaskIds = getActiveLoopSubtaskIds(task);
-    loopOrchestrationHost?.checkWaitingTasks();
-    const reconciled = readLoopTaskRecord(task.id);
-    // The synchronous patrol can have reserved a recovery after the caller's
-    // running-task snapshot was taken.
-    if (reconciled?.status === "running" && (classicRecoveryStarts.has(task.id)
-      || (activeSubtaskIds.length > 0
-        && activeSubtaskIds.every(id => reconciled.subTasks.some(item => item.id === id && item.status === "completed"))
-        && getActiveLoopSubtaskIds(reconciled).length === 0))) return reconciled;
-    return markLoopTaskStoppedAfterRuntimeEnded(reconciled ?? task);
+    const taskId = task.id;
+    if (isExtensionDeactivating || task.workspaceKey !== activeWorkspaceKey || hasRetiredDepartmentIdentity(task)
+      || classicRecoveryStarts.has(taskId) || loopOrchestrationOwnership.getCount(taskId)) return task;
+
+    const alreadyOwned = loopPlusHostOwnership.owns(taskId);
+    let releaseClaim = false;
+    const readCurrent = () => readLoopTaskRecord(taskId, { skipLegacyMigration: true });
+    try {
+      if (!alreadyOwned) {
+        // Acquisition can reclaim a marker only when its recorded host process has exited.
+        if (!loopPlusHostOwnership.acquire(taskId)) return task;
+        releaseClaim = true;
+      }
+      const current = readCurrent();
+      if (!current || !isSameLoopOrphanNoticeTask(task, current)) return task;
+      if (current.status !== "running" || current.updatedAt !== task.updatedAt || current.userStopSource) return current;
+
+      // Let the existing patrol settle receipts and reserve its wake before interrupting the parent.
+      loopOrchestrationHost?.checkWaitingTasks();
+      const latest = readCurrent();
+      if (!latest || !isSameLoopOrphanNoticeTask(current, latest)) return current;
+      if (latest.status !== "running" || latest.updatedAt !== current.updatedAt || latest.userStopSource
+        || classicRecoveryStarts.has(taskId) || classicLoopOrphanWake.hasPendingFor(latest) || collectRunningLoopTaskIds().has(taskId)
+        || !loopPlusHostOwnership.owns(taskId) || (alreadyOwned && !classicWatchdogClaims.has(taskId))
+        || latest.subTasks.some(subtask => loopOrchestrationHost?.isSubtaskRunning(taskId, subtask.id))
+        || ensureConversationTabs().tabs.some(tab => (isTabRunActive(tab.id) || promptRunHandoff.isBusy(tab.id))
+          && resolveConversationTabLoopContext(tab).loopTaskId === taskId)) return latest;
+
+      const now = Date.now();
+      const stopped = updateLoopTaskRecord(taskId, {
+        status: "stopped",
+        runtimeInterrupted: true,
+        subTasks: latest.subTasks.map(subtask => subtask.status === "running"
+          ? { ...subtask, status: "blocked", updatedAt: now }
+          : subtask),
+        updatedAt: now,
+      }, { expectedOrdinaryRun: latest });
+      if (stopped) {
+        releaseClaim = classicWatchdogClaims.delete(taskId) || releaseClaim;
+        void logInfo("loop-task-runtime-state-reconciled", {
+          taskId, source, previousStatus: "running", nextStatus: stopped.status, reason: "runtime-owner-missing",
+        });
+        return stopped;
+      }
+    } catch (error) {
+      void logError("loop-classic-runtime-reconcile-failed", { taskId, source, error: errorToMessage(error) });
+    } finally {
+      // The patrol may have passed this claim to an asynchronous main wake.
+      if (releaseClaim && !classicRecoveryStarts.has(taskId) && !loopOrchestrationOwnership.getCount(taskId)) {
+        loopPlusHostOwnership.release(taskId);
+      }
+    }
+    const latest = readCurrent();
+    return latest && isSameLoopOrphanNoticeTask(task, latest) ? latest : task;
   }
   if (loopPlusHostOwnership.owns(task.id)) return markLoopTaskStoppedAfterRuntimeEnded(task, { source, alreadyOwned: true });
   if (!loopPlusHostOwnership.acquire(task.id)) {
@@ -5515,6 +5644,7 @@ async function runLoopPrompt(
   options: LoopPromptOptions = {}
 ): Promise<void> {
   let preflightClassicTaskId: string | null = null;
+  let reservedClassicStart = false;
   const ownership: {
     taskId: string | null;
     target: PromptRunTarget | null;
@@ -5530,11 +5660,18 @@ async function runLoopPrompt(
       const parent = readLoopTaskRecord(options.resumeTaskId);
       if (options.automaticClassicWake && (!parent || !options.automaticClassicWake(parent))) return;
       if (parent && parent.schedulingMode !== "event_driven") {
+        if (!options.automaticClassicWake && classicRecoveryStarts.has(parent.id)) return;
         if (!loopPlusHostOwnership.acquire(parent.id)) return;
         preflightClassicTaskId = parent.id;
+        if (!options.automaticClassicWake) {
+          classicRecoveryStarts.add(parent.id);
+          reservedClassicStart = true;
+        }
       }
     }
     await runLoopPromptOrchestration(input, { ...options, onTaskCreated: (taskId, target) => {
+      // Publish the new classic task only after its host owns the start.
+      if (!loopPlusHostOwnership.acquire(taskId)) throw new Error("另一个宿主持有此 Loop 任务执行权。");
       ownership.taskId = taskId;
       ownership.target = target;
     } }, (taskId, target) => {
@@ -5550,6 +5687,10 @@ async function runLoopPrompt(
       }
       ownership.target = target;
       ownership.release = loopOrchestrationOwnership.acquire(taskId);
+      if (reservedClassicStart && preflightClassicTaskId === taskId) {
+        classicRecoveryStarts.delete(taskId);
+        reservedClassicStart = false;
+      }
       const tab = target.tabId && getConversationTabById(target.tabId);
       if (tab && tab.cli === target.cli && !tab.sessionId && !tab.loopSubtaskId && tab.pendingLoopMainTaskId !== taskId) {
         tab.pendingLoopMainTaskId = taskId;
@@ -5594,6 +5735,7 @@ async function runLoopPrompt(
     }
   } finally {
     ownership.release?.();
+    if (reservedClassicStart && preflightClassicTaskId) classicRecoveryStarts.delete(preflightClassicTaskId);
     if (preflightClassicTaskId && loopOrchestrationOwnership.getCount(preflightClassicTaskId) === 0) {
       loopPlusHostOwnership.release(preflightClassicTaskId);
     }
@@ -5840,8 +5982,10 @@ async function runLoopPromptOrchestration(
     },
     createTask: () => {
       const initialSessionId = resolveLoopTaskSessionId(target);
-      let createdTask = createLoopTaskRecord(target.cli, input.displayPrompt, { sessionId: initialSessionId });
-      options.onTaskCreated?.(createdTask.id, target);
+      let createdTask = createLoopTaskRecord(target.cli, input.displayPrompt, {
+        sessionId: initialSessionId,
+        beforePersist: taskId => options.onTaskCreated?.(taskId, target),
+      });
       const modelRouting = options.newTaskExecutionSnapshot?.modelRouting
         ?? loopModelRoutingFromPromptInput(input, { mainCli: target.cli });
       const originProfile = options.newTaskExecutionSnapshot?.originProfile ?? captureLoopOriginProfile({
@@ -6398,6 +6542,7 @@ async function closeLoopSubtaskTabAndRefreshPanel(tabId: string): Promise<void> 
 }
 
 type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
+  onClassicSubtaskRunnerObserved?: PromptRunExecutionOptions["onClassicSubtaskRunnerObserved"];
   prepareModelPrompt?: () => Promise<string | null>;
   onTaskHandoff?: () => void;
   isClassicMainParentInactive?: () => boolean;
@@ -6488,10 +6633,12 @@ async function runPromptQueued(
   options: RunPromptOptions = {},
 ): Promise<void> {
   const tabId = options.targetTabId ?? getActiveConversationTabId();
-  if (options.firstMainExecution) return runPromptNow(input, options);
+  const target = options.firstMainExecution?.target ?? resolvePromptRunTarget(tabId);
+  const track = (run: () => Promise<void>) => loopMainSessionActivity.track(target, run);
+  if (options.firstMainExecution) return track(() => runPromptNow(input, options));
   if (input.taskRole === "main" && input.loopTaskId && !input.loopAsk && tabId) {
     const taskId = input.loopTaskId;
-    return loopMainQuestionQueue.runMain(tabId, () => promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
+    const enqueue = () => loopMainQuestionQueue.runMain(tabId, () => promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
       ...options,
       mainQueueOwned: true,
       targetTabId: tabId,
@@ -6499,14 +6646,15 @@ async function runPromptQueued(
         || (input.loopPlusMainAdmission?.isParentInactive() ?? options.isClassicMainParentInactive?.()
           ?? (readLoopTaskRecord(taskId)?.status !== "running")),
     })));
+    return track(enqueue);
   }
   if (tabId) {
-    await promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
+    const run = () => promptRunHandoff.run(tabId, (isAborted) => runPromptNow(input, {
       ...options, targetTabId: tabId, isAborted: () => isAborted() || options.isAborted?.() === true,
     }));
-  } else {
-    await runPromptNow(input, options);
+    return track(run);
   }
+  return runPromptNow(input, options);
 }
 
 async function runPromptNow(
@@ -6645,7 +6793,11 @@ async function runPromptNow(
   try {
     const executionOptions = {
       loopMainDraftSessionId,
-      onRunRegistered: notifyAtRegistration ? options.onStarted : undefined,
+      onRunRegistered: notifyAtRegistration ? () => {
+        options.onClassicSubtaskRunnerObserved?.("interactive-runner-registered");
+        options.onStarted?.();
+      } : undefined,
+      onClassicSubtaskRunnerObserved: options.onClassicSubtaskRunnerObserved,
       registerQuestionRun: options.registerQuestionRun,
       requireOriginalSession: requiresOriginalTarget,
       isAborted: () => firstMainExecution?.admitted
@@ -7170,7 +7322,7 @@ async function runContextCompaction(
     appendAssistantChunk,
     adoptSessionId,
   };
-  return runContextCompactionWithDeps(isolatedRun ? createIsolatedContextCompactionDeps(deps, {
+  const port = isolatedRun ? createIsolatedContextCompactionDeps(deps, {
     saveMessages: saveSessionMessages,
     publishMessage: (message, tabId) => sendPanelMessage({ type: "appendMessage", message, tabId: tabId ?? undefined }),
     publishPanelMessage: sendPanelMessage,
@@ -7184,7 +7336,10 @@ async function runContextCompaction(
         activity: status === "start" ? runOptions?.activity : undefined,
       });
     },
-  }) : deps, options);
+  }) : deps;
+  const cli = options.cli ?? currentCli;
+  const sessionId = options.sessionId ?? (cli === "pi" && tabId ? deps.getContextCompactionTabState?.(tabId)?.sessionId ?? null : getCurrentSessionId(cli));
+  return loopMainSessionActivity.track({ cli, sessionId }, () => runContextCompactionWithDeps(port, options));
 }
 
 function shouldAutoCompactContextAfterRunForTarget(target: PromptRunTarget): boolean {
@@ -7337,11 +7492,13 @@ async function maybeAutoCompactContextAfterPromptSuccess(
       const workspace = activeWorkspaceKey;
       const tab = getConversationTabById(target.tabId);
       const taskId = options.loopTaskId;
-      void loopMainQuestionQueue.runCompaction(target.tabId, async (signal) => {
+      const compact = () => loopMainQuestionQueue.runCompaction(target.tabId, async (signal) => {
         if (isExtensionDeactivating || activeWorkspaceKey !== workspace || !tab || getConversationTabById(target.tabId) !== tab
           || tab.cli !== target.cli || getConversationTabSessionIdForCli(tab, target.cli) !== sessionId) return;
         await run(signal);
-      }, options.afterReviewCreation, taskId).catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
+      }, options.afterReviewCreation, taskId);
+      void loopMainSessionActivity.track({ cli: target.cli, sessionId }, compact)
+        .catch((error) => logError("loop-main-auto-compact-failed", { cli: target.cli, error: errorToMessage(error) }));
       if (taskId) {
         refreshOpenLoopGroupChatPanelForTask(taskId);
         const flight = loopMainQuestionQueue.getCompaction(target.tabId);
@@ -7476,7 +7633,7 @@ function hasSameAssistantKind(message: ChatMessage | undefined, kind?: ChatMessa
   return normalizeAssistantKind(message?.kind) === normalizeAssistantKind(kind);
 }
 
-function appendAssistantChunk(chunk: string, kind?: ChatMessage["kind"]): void {
+function appendAssistantChunk(chunk: string, kind?: ChatMessage["kind"]): ChatMessage | undefined {
   ensureAssistantMessage(kind);
   if (!primaryPromptRunController.activeAssistantMessageId) {
     return;
@@ -7488,6 +7645,8 @@ function appendAssistantChunk(chunk: string, kind?: ChatMessage["kind"]): void {
     kind,
   });
   appendAssistantChunkToStore(primaryPromptRunController.activeMessageTarget, primaryPromptRunController.activeMessageIndex, chunk, kind);
+  const index = primaryPromptRunController.activeMessageIndex;
+  return index === null ? undefined : primaryPromptRunController.activeMessageTarget?.[index];
 }
 
 function ensureAssistantMessage(kind?: ChatMessage["kind"]): void {
@@ -7799,7 +7958,7 @@ function createLoopTaskRecord(
   rootPrompt: string,
   options: {
     sessionId?: string | null;
-    /** Assemble a complete owned record without publishing an ordinary intermediate task. */
+    beforePersist?: (taskId: string) => void;
   } = {}
 ): LoopTaskRecord {
   const now = Date.now();
@@ -7833,6 +7992,7 @@ function createLoopTaskRecord(
     completionRoundSummaries: [],
     completionRequirementCoverage: [],
   };
+  options.beforePersist?.(id);
   appendLoopTaskRecord(taskStoreFile, record);
   return record;
 }

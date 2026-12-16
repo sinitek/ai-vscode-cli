@@ -152,6 +152,10 @@ const configuredClis = ["grok", "kimi-code", "zcode", "dsh"] as const;
 
 test("configured CLI panel projections preserve managed policy, selections, thinking and independent snapshots", async (context) => {
   const store = ensureCliModelStore();
+  context.mock.method(configService, "readPiProfileModelConfig", async () => ({
+    schemaVersion: 2,
+    models: { providers: { fixture: { models: [{ id: "pi-model", name: "Pi 合成模型", reasoning: true }] } } },
+  }));
   const host = createHostFixture({
     getModelStore: () => store,
     getWorkspacePreferredConfigIdForCli: (cli) => `${cli}-profile`,
@@ -212,6 +216,10 @@ test("configured CLI panel projections preserve managed policy, selections, thin
   assert.deepEqual(state.optionsByCli.opencode, []);
   assert.deepEqual(state.selectedLoopByCli?.opencode, { main: "provider/main", subtask: "provider/small" });
   assert.equal(state.thinkingModeByCli?.opencode, "off");
+  assert.deepEqual(state.optionsByCli.pi, ["fixture/pi-model"]);
+  assert.deepEqual(state.labelsByCli?.pi, { "fixture/pi-model": "Pi 合成模型" });
+  assert.deepEqual(state.loopOptionsByCli?.pi, { main: ["fixture/pi-model"], subtask: ["fixture/pi-model"] });
+  assert.deepEqual(state.selectedLoopByCli?.pi, { main: "fixture/pi-model", subtask: "fixture/pi-model" });
   for (const cli of configuredClis) {
     const models = cli === "zcode" ? ["provider/first", "provider/second"] : ["first", "second"];
     const labels = cli === "zcode" ? { "provider/first": "first", "provider/second": "second" } : sharedLabels;

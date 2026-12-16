@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createPiInteractiveTurnStrategy } from "../../extensionHost/interactiveTurnPi";
 import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
 
-test("Pi turn refreshes native usage before settling, ignores stale stats, and routes queued appends through follow_up", async () => {
+test("Pi turn delivers its final answer after compaction failure, ignores stale stats, and routes queued appends through follow_up", async () => {
   const events: Record<string, unknown>[] = [];
   const debugEvents: string[] = [];
   const appended: string[] = [];
@@ -141,11 +141,16 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   eventListener?.({ type: "auto_retry_end", attempt: 1, success: true });
   eventListener?.({ type: "compaction_end", reason: "manual", aborted: false,
     result: { tokensBefore: 1000, estimatedTokensAfter: 200, summary: "duplicated context" } });
+  assert.equal(statsRequests, 2, "successful native compaction requests an intermediate usage refresh");
+  eventListener?.({ type: "compaction_end", reason: "threshold", aborted: false, errorMessage: "synthetic compaction failure",
+    result: { tokensBefore: 1000, estimatedTokensAfter: 200, summary: "duplicated context" } });
+  assert.equal(statsRequests, 2, "failed native compaction does not request an intermediate usage refresh");
   eventListener?.({ type: "message_end", message: { role: "assistant", stopReason: "stop",
     content: [{ type: "thinking", thinking: "Reasoning detail" }, { type: "text", text: "hello back" }] } });
   const contextSnapshots = () => events.filter((event) => event.type === "contextTokenUsage");
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200]);
+  assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200],
+    "successful native compaction keeps its usage refresh while the failed event adds none");
   assert.deepEqual(contextSnapshots().at(-1), {
     type: "contextTokenUsage", tabId: "tab-1", tokensInContextWindow: 1200,
     modelContextWindow: 32000, contextWindowSource: "pi-native",
@@ -165,6 +170,7 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   assert.deepEqual(mappedFiles, [sessionFile]);
   assert.deepEqual(contextSnapshots().map((event) => event.tokensInContextWindow), [null, 1200, null]);
   assert.deepEqual(appended, ["follow_up:extra", "steer:live steer", "assistant:Reasoning det", "assistant:Reasoning detail", "assistant:hello back"]);
+  assert.equal(port.attemptHadNormalReply, true, "a completed Pi assistant body remains available to the current Loop main call after compaction failure");
   assert.equal(port.observedPiFinalAnswer, true);
   assert.deepEqual(assistantChunks.at(-1), {
     content: "hello back", kind: undefined, options: undefined,
@@ -185,14 +191,15 @@ test("Pi turn refreshes native usage before settling, ignores stale stats, and r
   const records = replay.map((line) => JSON.parse(line));
   assert.deepEqual(records.map((record) => record.type), [
     "agent_start", "tool_execution_end", "tool_execution_end", "auto_retry_start", "auto_retry_end",
-    "compaction_end", "message_end", "agent_settled",
+    "compaction_end", "compaction_end", "message_end", "agent_settled",
   ]);
   assert.deepEqual(records[1].args, { command: "echo token=[redacted]" });
   assert.deepEqual(records[1].result, { content: ["final result"] });
   assert.deepEqual(records[2], { type: "tool_execution_end", toolCallId: "call-2", toolName: "read",
     args: { path: "example.txt" }, isError: false, result: { outputOmitted: true } });
   assert.equal(records[5].estimatedTokensAfter, 200);
-  assert.deepEqual(records[6].message.content, [{ type: "text", text: "hello back" }]);
+  assert.equal(records[6].reason, "threshold");
+  assert.deepEqual(records[7].message.content, [{ type: "text", text: "hello back" }]);
   assert.ok(!replay.join("\n").includes("private URL"));
   assert.ok(!replay.join("\n").includes("private-value"));
   active = false;

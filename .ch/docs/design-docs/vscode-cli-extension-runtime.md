@@ -128,7 +128,7 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 
 Pi v2 档案允许按文件覆盖完整的原生 settings、models 和 MCP 文档。宿主从现有 profile CRUD 保存原子快照，有覆盖时在独立 Agent 修订目录构建原生文件，未覆盖的资源来自指定的 Pi Agent。运行配置先合并档案和用户 Agent 的有效原生 models/settings；保存档案时以及运行时继承模型时，均为 `models.providers.*.models` 与 `models.modelOverrides` 中的模型强制设置 `thinkingLevelMap.xhigh = "xhigh"`、`thinkingLevelMap.max = "max"`，覆盖同名旧映射并保留其它映射。运行时写入仅发生在隔离修订目录，不修改用户原始 Agent 文件；model maps 的变化随配置修订产生新目录。修订按档案配置、来源 Agent 目录状态和继承的 settings 定位，已发布的同一修订直接复用。启用档案隔离且存在原生覆盖时 Agent 上下文文件按内容参与修订指纹并快照到修订目录；源 Agent 的有效上下文内容也参与 runner 复用判定。规则编辑器按 Pi 上下文优先级读取和保存当前生效档案 Agent 的首个存在规则文件（`AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD`）；变化后同一会话下一回合等待旧 runner 释放后重新启动，运行中回合不热更新。Pi 登录文件继续由 Pi 管理。配置中心的统一表单同时编辑模型/供应商和默认项，源码模式可逐文件编辑 models.json 和 settings.json。两种模式共用同一份档案草稿。旧档案的原生 MCP 文档随档案保留。配置页通过现有 nonce 脚本加载宿主同一原生文档校验函数，非法源码单独显示错误并保留最后有效草稿。PI-11 至 PI-13 的当前约定见 [CLI 运行时参考](../references/cli-runtime-reference.md#pi-当前-canonical-包-1100-2026-12-12)。
 
-Pi JSONL RPC client 管理管道、逐行 framing、请求 ID、响应 command 匹配和事件分发。`PiInteractiveRunner` 用原生 `--mode rpc` 启动、初始化 `get_state`、管理 prompt 和 runner 生命周期。面板的 assistant 文本只投影 `message_update.assistantMessageEvent` 中 `type === "text_delta"` 的 `delta`。`prompt` 回执为 `handled` 时直接完成。已启动的任务等待 `agent_settled`，即使工具执行或模型响应超过 120 秒也继续接收原回合的事件。`compaction_end` 只结束压缩，后续自动续跑仍属于原任务。RPC 命令回执单独计时。`agent_end` 是阶段事件，`abort()` 返回本身不等价于 prompt 结束。Pi 的「暂停并发送」必须先等当前 prompt 准入（`started` / `handled`），避免 preflight 在 abort 后迟到启动；已启动时再发原生 abort，等待原回合 `agent_settled` 并用 `get_state` 确认空闲。准入超时或报忙、abort/空闲状态不能确认时，runner 失败并淘汰旧进程，禁止隐藏重试原输入；下一次相同会话启动必须等旧进程实际退出并沿用原生 session file。停止交接超时或旧进程退出不能确认时保留草稿、不发送后续提示。运行中追加先检查 Tab、会话与运行身份，再分别调用 Pi 原生 `steer` 或 `follow_up`。命令回执 `handled` 或 `queued` 表示接受，不证明模型已消费输入。
+Pi JSONL RPC client 管理管道、逐行 framing、请求 ID、响应 command 匹配和事件分发。`PiInteractiveRunner` 用原生 `--mode rpc` 启动、初始化 `get_state`、管理 prompt 和 runner 生命周期。面板的 assistant 文本只投影 `message_update.assistantMessageEvent` 中 `type === "text_delta"` 的 `delta`。`prompt` 回执为 `handled` 时直接完成。已启动的任务等待 `agent_settled`，即使工具执行或模型响应超过 120 秒也继续接收原回合的事件。`compaction_end` 只结束压缩，后续自动续跑仍属于原任务。Pi 可在 prompt 准入前或正常答复后执行自动压缩。阈值压缩失败只报告压缩结果。溢出压缩失败且当前答复仍需恢复时记录回合错误，后续原生续跑正常完成时清除先前错误。手动 compact 的失败沿原 RPC 路径返回。RPC 命令回执单独计时。`agent_end` 是阶段事件，`abort()` 返回本身不等价于 prompt 结束。Pi 的「暂停并发送」必须先等当前 prompt 准入（`started` / `handled`），避免 preflight 在 abort 后迟到启动；已启动时再发原生 abort，等待原回合 `agent_settled` 并用 `get_state` 确认空闲。准入超时或报忙、abort/空闲状态不能确认时，runner 失败并淘汰旧进程，禁止隐藏重试原输入；下一次相同会话启动必须等旧进程实际退出并沿用原生 session file。停止交接超时或旧进程退出不能确认时保留草稿、不发送后续提示。运行中追加先检查 Tab、会话与运行身份，再分别调用 Pi 原生 `steer` 或 `follow_up`。命令回执 `handled` 或 `queued` 表示接受，不证明模型已消费输入。
 
 Pi 回放与调试事件日志使用同一份经过字段过滤的事件。回放从完成的 assistant 消息提取正文，并保留重试、压缩状态、用量变化及执行终态。收到工具结束事件时，无论成功或失败，都按 `toolCallId` 合并开始事件的参数和结束事件的结果，立即输出一条记录，不打包多次调用。未收到结束事件的调用在 `agent_settled` 前保留单独的开始记录；没有终态时由宿主收尾补记。单个参数/结果投影最多约 6 KiB，优先保留小型状态、退出码和结构化元数据，大型正文脱敏后截短并标记省略；流式碎片、重复快照和敏感字段不进入回放。该投影上限不改写 Pi 原生会话记录、工具执行结果或实时聊天。实时聊天还把非空 `thinking_delta` / `thinking_end` 映射为 thinking 气泡，把完整 `toolcall_end` 参数映射为工具指令 trace，并按 `toolCallId` 用结束状态更新同一气泡；工具参数片段与工具输出正文不进入面板。空 thinking 内容不会生成占位气泡。流式文本仍只用于即时聊天与运行状态消费。
 
@@ -139,6 +139,18 @@ Pi 管理 session file 和 native session ID。宿主以固定 `~/.pi/session` �
 Canonical CLI 是 `@earendil-works/pi-coding-agent` 1.10.0。PI-10 的 Pi 原生模型配置复用当前 Codex Responses provider/auth 映射，测试模型为 `codex-proxy/gpt-6.1-sol`，配置值仅记录在本地隔离 Agent，不进入插件 profile 或文档。两个原生 RPC 进程真实调用成功。Pi 1.10.0 对未设置 `thinkingLevelMap` 的自定义模型只公告 `off`、`minimal`、`low`、`medium`、`high`，设置 `xhigh`/`max` 后虽接受命令但静默降为 `high`；写入同名映射后 RPC 公告与状态回读均确认两档正确生效。该事实验证的是原生档位映射，不代表远端 provider 实际执行已验证。stats 中 `contextWindow=128000` 来源于 Pi 自定义模型缺省 metadata，远端服务实际窗口上限未知。面板调用、会话恢复、追加、用量刷新、手动压缩及模型与 thinking 应用见 [PI-08 开发宿主验证](../exec-plans/completed/2026-12/2026-12-12-feature-pi-cli-integration.md#当前结论)。Vibe 成功后同会话压缩及同一 Tab 的排队交接见[自动压缩宿主实测](../exec-plans/completed/2026-12/2026-12-14-feature-pi-auto-compaction.md#测试与清单同步)。
 
 现有代码与回归入口包括 `src/config/piConfig.ts`、`src/interactive/piRpcClient.ts`、`src/interactive/piRunner.ts`、`src/extensionHost/interactiveTurnPi.ts`、`src/contextCompactionRunner.ts`、`src/extension.ts`、`src/webview/viewContentScript/modelManager.ts` 和 `src/webview/viewContentScript/modelAndPanelState.ts`。runner 与 turn 测试验证协议生命周期，context compaction 测试验证正常入口和未知用量。原生离线 CLI 检查另确认 profile 启动和 session restore。
+
+### Pi 请求诊断
+
+扩展宿主通过 `runner.prompt` 传入 `logPiPromptLifecycle`。日志初始化后，`pi-prompt-lifecycle` 以 INFO 写入扩展的本地按日分段日志，关闭普通调试日志时仍会写入。经典 Loop 的 [`loop-main-dispatch`](#经典-loop-派发诊断) 受调试日志开关控制。Pi 诊断记录失败不影响请求处理。
+
+- 每个接入诊断的 prompt 使用独立的随机 UUID `correlationId`，将写入、匹配回执、回合内压缩、原生 `agent-settled` 和 runner 的 `settled` 串在一起。观察到进程异常或退出时，可沿用活动或正在清退的请求 UUID。`written` 表示宿主调用 stdin 写入。`ack` 要求 RPC 请求 ID 和 command 同时匹配，成功且 `disposition` 为 `started` 或 `handled` 才确认 Pi 受理。不能归属的旧回执可记为 `unmatched-response`，不带 UUID。准入超时后，清退期间仍读到的匹配回执以原 UUID 记为 `late-response`，失败结算保持有效，原请求不自动重发。
+- 普通原生自动压缩失败时记录压缩结果，若该回合正常作答则照常交付，无需提示任务失败。真实模型错误和未能恢复的上下文溢出按实际终态处理。进程事件中的 `teardownStarted` 表示观察到事件前宿主是否已发起清退，仅提供时序证据。历史现场缺少关联事件时，Windows Pi 中断原因仍未确定。
+- 日志仅保留随机关联 UUID、允许的阶段与状态分类、耗时、退出码、已知信号和有限的布尔状态。提示词、答复、原始 RPC 帧与请求 ID、错误原文、凭据、路径以及原始任务、运行和会话标识均不进入该事件。
+
+中止任务 ZIP 的 `logs/runtime.log` 只筛选创建时间及以后的共享日志行。行内非空的原始任务标识 `taskId`、`loopTaskId` 都须精确匹配。两者均缺省时才匹配归属该任务的 `runId`。若提供工作区键，也须匹配。当前筛选不解析 Pi 的 `correlationId`，也不映射经典 Loop 派发事件的 `taskKey` 或 `invocationKey`，因此这两类本地事件不会被该入口自动带入 ZIP。任务回放和历史 CLI 输出沿用[各自的导出归属规则](loop-group-chat-state-boundaries.md#中止任务的日志导出)。
+
+实现与定向回归见 `src/interactive/piRpcClient.ts`、`src/interactive/piRunner.ts`、`src/extensionHost/interactiveTurnPi.ts`、`src/logger.ts`、`src/test/interactive/piRunner.test.ts` 和 `src/test/extensionHost/interactiveTurnPi.test.ts`。ZIP 筛选见 `src/extensionHost/loopTaskLogExport.ts` 和 `src/test/loop/loopTaskLogExport.test.ts`。
 
 ## 可维护性、安全与性能
 
@@ -154,9 +166,47 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 
 经典 Loop 每次主模型调用通过 `createClassicDecisionContext` 冻结调用身份、当前字段要求、额度及可操作子任务 ID。helper 的 build 和宿主提交共用严格字段校验。回执模式将规范化 JSON 原子写入宿主创建的调用目录，stdout 返回调用 ID、随机文件引用和摘要；宿主只解析明确提交的回执或完整 JSON，核对候选唯一性、引用与摘要，并在现有提交门禁前重新验证当前任务容量。回执与内联 JSON 同时出现时，只有二者规范化结果相同才接受。成功回执气泡替换成验证过的完整 JSON，写回失败时 helper 仍可返回完整 JSON。提交失败会带阶段、错误码和字段诊断进入重新决策，语法位置在解析器可提供时包含行列及局部文本。
 
+冻结上下文还携带 blocked、可续接及可控制成员 ID。带回执目录的 helper `build` 在签发回执前逐项预检派发 ID：运行中或已派待启动成员 ID，以及仍有执行所有者的 blocked ID，不能作为普通新派发 ID。`DispatchIdConflict` 诊断包含冲突字段路径、原因和纠正方式，且该次失败不会写入回执；保留独立候选并在同次模型调用中修正后可重提。退出且可恢复的 blocked 成员允许按原 ID 续接；持有 owner 的 blocked 成员需通过显式 blocked action 续跑。活动成员的调整或取消使用 `controls`，控制目标不能同时作为普通派发候选；`reprompt` 沿原 ID 重派并复用名额。该冻结检查不替代组批约束，也不代替宿主提交门禁。宿主对旧回执和直接 JSON 均按最新任务状态复核容量和活动成员冲突，并核对决策期间到达的同 ID 未读汇报；命中时整批候选暂缓，汇报保留以供后续评估。无关 ID 的晚到汇报不会阻断整批。回归来源包括 `src/test/loop/loopMainDecisionHelperContract.test.ts` 与 `src/test/extensionHost/loopMainDecisionParsing.test.ts`。
+
+主调用及同轮纠错各自通过运行回调携带本次 assistant 回复的消息 ID、session 和正文。宿主在对应会话中按消息 ID 定位，并再次核对 assistant 角色、`taskRole=main`、当前 `loopTaskId` 与轮次；清理错误回复及用规范 JSON 替换回执气泡只作用于该消息。迟到旧回复即使位于消息末尾或正文与当前纠错相同，也不能被归给当前调用；归属不依赖正文相等或消息顺序。当前主调用未回传可读正文时按本轮 `body` 缺失进入重新决策，若纠错用尽则保留既有缺正文失败处理，不读取先前有效回复。回执的 `invocationId`、随机引用和正文摘要检查是独立的提交校验层，不构成主调用消息归属证明。回归来源包括 `src/test/extensionHost/loopMainDecisionMessageIdentity.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/loop/loopMainDecisionReceipt.test.ts` 与 `src/test/loop/loopMainDecisionHelperContract.test.ts`。
+
 经典主调用通过 `runPrompt` 的 `prepareModelPrompt` 在队列、会话接管、上下文压缩及配置等待完成后读取当前任务，统一刷新补充需求、报告水位、活动成员、派发容量和 helper 调用上下文，再生成实际执行提示词。准备期间新增的需求与汇报纳入本次判断。实际调用期间新增需求会设置本次决策失效标记并中止当前主调用，返回 `pending-requirements` 后由同轮重新决策，不能让旧 JSON 继续提交。子任务完成只唤醒等待者，不中止当前主调用。当前有效 JSON 先经校验，并将决策结论与本轮冻结的报告水位一起提交；若仍有晚到未读汇报，终态决策在同一原子写入中保留其业务结论并让父任务维持运行，原控制器随即处理队列。最终状态和群聊收束仅在后续决策确认无未读汇报时提交。已纳入本轮提示的完成事件不会触发重复决策。JSON 纠错沿用首次实际调用的报告水位与 blocked ID，执行前复核需求。等待期间需求已变化时直接交回同轮重新决策。停止或目标失效时终止准备。
 
 调用链和回归位于 `src/extensionHost/loopOrchestration.ts`、`src/loopMainDecisionReceipt.ts`、`src/loopMainDecisionHelper.ts`、`src/shared/decisionReceiptFile.ts`、`src/shared/jsonFormatDiagnostic.ts`；相关定向证据由 2026-12-11 Loop 决策完整性计划及其子任务报告记录。helper 六种状态的 stdout 均在契约测试中通过 JSON 解析和严格宿主 validator。
+
+### 经典 Loop 派发诊断
+
+启用本地调试日志后，扩展宿主通过 `loop-main-dispatch` 记录经典 Loop 的候选复核与提交结果。用 `taskKey`、`round` 和 `invocationKey` 关联同次调用的 `review` 与 `outcome`。两个键分别取任务 ID 和调用 ID 的 SHA-256 前 24 位十六进制字符。同轮纠错的调用键随调用更新。日志只带脱敏键、轮次、阶段、固定结果码及适用的计数或候选位置，不包含原始任务或调用 ID、提示词、决策正文、工作区路径或回执引用。日志写入异步进行，记录失败不影响调度。
+
+- `review` 记录冻结调用额度拒绝（`rejected_invocation_capacity`），或记录通过回执或 JSON 检查后的当前状态复核结果（`validated`、`rejected_capacity`、`rejected_current_state`）。适用时附带候选数、容量、在途数、剩余名额、候选冲突计数和计划关闭数。`validated` 只确认本次复核通过，此时尚未提交，日志省略 `enqueuedCount`。进入纠错前的复核拒绝可能只有 `review`。
+- `outcome` 记录提交阶段的结果。最新容量只能容纳部分候选时，先为合法续跑保留其名额，再截取可容纳的候选，记录超出容量数 `capacityDeferredCount`。没有名额时整批暂缓（`deferred_capacity`）。截取后的候选命中同 ID 晚到未读汇报时，保留汇报并整批暂缓（`deferred_late_unread`）。该检查先于仍在途成员的实时冲突检查（`deferred_active_conflict`）。无关 ID 的晚到汇报仍留给后续评估。超过容量的候选留待重新评估，只有通过实时复核的批次才进入持久化提交，`admittedCandidateCount` 记录这一步的候选数。群聊中的 `continue` 决策展示也可出现在暂缓路径。
+- `enqueuedCount` 统计提交返回的任务记录中，同时属于本批返回成员、活动 ID 集合且状态为 `pending` 的去重成员。`committed` 表示确认有成员持久化为待启动。复核拒绝、明确暂缓、明确拒绝写入（`commit_rejected`）或无待启动成员（`no_pending_members`）时，`enqueuedCount: 0` 表示该批未入队。提交抛错且无法确认写入结果时，省略该字段，例如 `commit_unconfirmed` 或身份锁、版本重试耗尽且尚未得到入队数。实际启动须另有对应子任务执行开始的证据。
+
+实现入口见[派发编排](../../../src/extensionHost/loopOrchestration.ts)和[本地日志](../../../src/logger.ts)。回归在宿主编排夹具中捕获日志调用，覆盖脱敏与调用关联、独立候选入队、无关晚到汇报、同 ID 未读汇报优先于在途冲突的整批暂缓，以及未成功关闭成员时无空位的暂缓。合成场景的结果范围止于编排和待启动记录，现场原因仍需同次调用的证据。[派发回归](../../../src/test/extensionHost/loopMainDecisionParsing.test.ts)
+
+### 经典 Loop 子任务启动诊断
+
+共享源码已接入经典 Loop 成员启动诊断，执行器经组合根透传观测回调，日志出口保留脱敏关联字段。共享快照的隔离构建与定向回归已覆盖生产 logger 在普通调试日志关闭时的实际落盘及脱敏。该证据覆盖模拟运行器下的宿主观测链路，真实 CLI 的受理仍须核对对应协议回执。
+
+群聊展示的派发决定、`loop-main-dispatch` 的候选复核、提交后的持久待启动记录、成员启动尝试和原生受理各有独立证据。`enqueuedCount` 的范围止于持久待启动成员。启动诊断复用 `loop-subtask-tab` 事件，固定 `phase=classic-attempt-startup`，继续追踪成员尝试。
+
+| 启动阶段 | 可确认的事实 |
+| --- | --- |
+| `preparing`、`tab-ready` | 已进入成员准备，或已取得本次执行目标 Tab。重试可以复用该 Tab，`tab-ready` 在创建执行目标时记录。 |
+| `waiting-lease`、`lease-acquired` | 已生成本次 attempt 并等待子会话租约，或已取得租约。后续仍须检查取消与任务中断状态。 |
+| `attempt-reserved` | 更新成功，且返回的持久任务记录中该成员的 `classicAttemptId` 匹配本 attempt、`classicAttemptPhase=launching`。未确认保存时省略此阶段。 |
+| `interactive-runner-registered` | 交互式执行路由已在宿主登记 runner。原生受理须继续核对对应协议的成功回执。 |
+| `opencode-process-handle` | 非托管 OpenCode 的 one-shot/parallel 路由返回正 PID 的有效进程句柄，且调用尚未结算。同步启动失败后的占位句柄跳过此阶段，托管 OpenCode 的进程证据另待覆盖。原生受理仍须相应协议证据。 |
+| `exited-before-confirmation` | 准备或尝试结束时尚未观察到上述 runner 登记或有效进程句柄，`outcome` 按取消信号、异常、正常返回分别记录 `cancelled`、`exception`、`returned`，可用时附 `runStatus`。 |
+| `exception-after-confirmation` | 已观察到 runner 登记或有效句柄后发生异常，且当时未取消。此处的 confirmation 指启动观测门槛，原生 ACK 另行核对。 |
+
+每次自动重试生成新的 UUID `attemptId`，沿执行输入的 `loopAttemptId` 和持久成员的 `classicAttemptId` 关联本次调用。等待租约前已有 attempt 身份，准备和新建 Tab 事件可先于身份生成。同成员、同轮次或同 Tab 的多次尝试须按 attempt 区分。每次尝试至多记录一次 runner 证据，已结束或取消的尝试忽略迟到证据。原有 `onStarted` 继续承担运行状态与群聊事件更新，诊断使用独立回调取证。
+
+启动诊断以任务、成员 ID 的 SHA-256 前 24 位十六进制字符生成 `taskKey`、`subtaskKey`，附轮次、随机 attempt、Tab 标识、固定阶段和有限结果，日志出口附宿主 `pid`。任务键与派发诊断可关联，成员键用于区分同任务内成员。正文、标题、命令、路径、配置、原始任务/成员/会话标识和异常原文均排除。日志初始化后，通过 `logSubtaskTabDiagnostic` 的字段白名单强制写入本地 INFO 日志，关闭普通调试日志仍记录，与现有 `pi-prompt-lifecycle` 一致。`loop-main-dispatch` 仍受普通调试开关控制。同步或异步日志失败均在记录器边界消化，启动和重试继续执行。日志缺失时需结合其它执行证据判断尝试状态。
+
+Pi 的 `correlationId` 标识一次 prompt 诊断请求，Pi RPC 成功回执的 `started` 或 `handled` 才提供该请求的原生受理证据。当前 Pi 事件字段没有经典成员 attempt 的映射，跨事件关联需要显式身份桥接证据。相同 UUID 外形、正文或日志相邻顺序均不足以将两者归为同一调用。现有任务 ZIP 筛选也未映射启动诊断的 `taskKey`、`subtaskKey`、`attemptId`，本地启动诊断的写入与 ZIP 的任务归属筛选需分别核对。[Pi 请求诊断与导出边界](#pi-请求诊断)
+
+接线位置为 `runLoopSubtaskWithRetry` / `runLoopRound`、组合根 `runPromptNow`、`PromptRunExecutionOptions` 和 `runOpenCodePromptAttemptStream`，日志出口为 `logSubtaskTabDiagnostic`。共享回归覆盖生产日志脱敏落盘、重试身份、租约取消、确认前返回、预留未保存及 OpenCode 有效/占位句柄。托管 OpenCode 的进程交接、各真实 CLI 的原生受理及历史现场原因仍需对应证据。[执行器](../../../src/extensionHost/loopOrchestration.ts) · [组合根](../../../src/extension.ts) · [执行选项](../../../src/extensionHost/promptExecutionShared.ts) · [OpenCode 模板](../../../src/extensionHost/openCodePromptRunTemplate.ts) · [日志出口](../../../src/logger.ts) · [执行器回归位置](../../../src/test/extensionHost/loopWaitWatchdog.test.ts) · [one-shot 回归位置](../../../src/test/extensionHost/promptOneShotRuntime.test.ts) · [parallel 回归位置](../../../src/test/extensionHost/promptParallelRuntime.test.ts)
 
 ## Tab 任务摘要（已实现）
 

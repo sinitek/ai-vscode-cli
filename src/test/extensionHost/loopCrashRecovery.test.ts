@@ -3,6 +3,8 @@ import assert = require("node:assert/strict");
 import fs = require("node:fs");
 import os = require("node:os");
 import path = require("node:path");
+import vm = require("node:vm");
+import ts = require("typescript");
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { installVscodeMock } from "../vscodeMock";
@@ -11,6 +13,9 @@ import type { LoopTaskRecord } from "../../loopTaskStore";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { TaskStore } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
+import type { LoopGroupChatPanelMessage, LoopGroupChatPanelState } from "../../webview/loopGroupChatPanelTypes";
+import { readLoopGroupChatBinding, type LoopGroupChatBinding } from "../../loopGroupChatBinding";
+import { isLocalSessionId } from "../../interactive/sessionHistoryRepair";
 
 installVscodeMock();
 const taskHome = fs.mkdtempSync(path.join(os.tmpdir(), "loop-crash-recovery-"));
@@ -21,8 +26,10 @@ homeMock.mock.restore();
 const { createLoopPlusOrchestrationHost } = require("../../extensionHost/loopPlusOrchestration") as typeof import("../../extensionHost/loopPlusOrchestration");
 const { createLoopPlusScheduler, buildLoopPlusFinishEventId } = require("../../loopPlusScheduler") as typeof import("../../loopPlusScheduler");
 const { projectLoopPlusPanel } = require("../../loopPlusPanelProjection") as typeof import("../../loopPlusPanelProjection");
+const { LoopGroupChatPanel } = require("../../webview/loopGroupChatPanel") as typeof import("../../webview/loopGroupChatPanel");
 const { createLoopModelSwitchResumeCoordinator } = require("../../extensionHost/loopModelSwitchResume") as typeof import("../../extensionHost/loopModelSwitchResume");
 const { isLoopTaskRunOrphaned } = require("../../loopGroupChat") as typeof import("../../loopGroupChat");
+const { resolveLoopConversationTabContextFromMessages } = require("../../loopConversationPresentation") as typeof import("../../loopConversationPresentation");
 test.after(() => fs.rmSync(taskHome, { recursive: true, force: true }));
 
 let sequence = 0;
@@ -83,6 +90,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     id: tabId, cli: "codex", sessionId: tabId, sessionIdByCli: { codex: tabId }, createdAt: 1,
   }));
   const messages = new Map<string, ChatMessage[]>();
+  messages.set("main", [{ id, role: "user", content: task.rootPrompt, taskRole: "main", loopTaskId: id }]);
   for (const child of ["alpha", "beta"]) messages.set(child, [{
     id: child, role: "assistant", content: `${child} 已完成，修改和结果已写入沟通文件。`,
     taskRole: "subtask", loopTaskId: id, loopRound: 1, loopSubtaskId: child,
@@ -94,7 +102,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
   const wakeGate = new Promise<void>((resolve) => { releaseWake = resolve; });
   let reconcileOnClose = false;
   let host: ReturnType<typeof createPromptRunRuntimeHost>;
-  const createHost = () => createPromptRunRuntimeHost({
+  const createHost = (overrides?: Partial<Parameters<typeof createPromptRunRuntimeHost>[0]>) => createPromptRunRuntimeHost({
     resumeWaitingClassicBatch,
     getActiveWorkspaceKey: () => "workspace", getConversationTabById: (tabId) => tabs.find((tab) => tab.id === tabId) ?? null,
     getConversationTabs: () => tabs, createConversationTabId: () => "restored-main", persistConversationTabsToWorkspaceSettings: () => undefined,
@@ -110,10 +118,11 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     resolveLoopTaskSessionId: (target) => target.sessionId, isLoopTaskBlockedByMainAiFailureLimit: () => false,
     appendLoopMainSubChatSubtaskFinished: (_task, child) => { reports.push(child.id); },
     closeConversationTabAndRefreshPanel: async () => { if (reconcileOnClose) host.markLoopTaskStoppedAfterRuntimeEnded(store.readLoopTaskRecord(id)); },
+    ...overrides,
   });
   host = createHost();
   return {
-    id, task, reports, wakeups, createHost, read: () => store.readLoopTaskRecord(id)!, host,
+    id, task, tabs, messages, reports, wakeups, createHost, read: () => store.readLoopTaskRecord(id)!, host,
     reconcileOnClose: () => { reconcileOnClose = true; }, releaseWake: () => releaseWake!(),
     finish: (child: string, runtime = host) => {
       taskStore.runs.push({ id: `${child}-run`, cli: "codex", sessionId: child, prompt: "继续", startedAt: 10, endedAt: 20,
@@ -122,6 +131,454 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     },
   };
 }
+
+function loadMainSessionMigration(scope: Record<string, unknown>) {
+  const file = path.resolve(__dirname, "../../../src/extension.ts");
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  let callback: ts.Expression | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(source).includes("createPromptInteractiveRuntimeHost")) {
+      const options = node.arguments[0];
+      assert.ok(ts.isObjectLiteralExpression(options));
+      const property = options.properties.find(item => ts.isPropertyAssignment(item) && item.name.getText(source) === "bindOrdinaryLoopMainSession");
+      if (property && ts.isPropertyAssignment(property)) callback = property.initializer;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  assert.ok(callback);
+  return vm.runInNewContext(`(${callback.getText(source)})`, scope) as
+    (taskId: string, cli: string, previousSessionId: string | null, sessionId: string) => void;
+}
+
+function loadOriginalLoopRuntimeRestorer(scope: Record<string, unknown>) {
+  const file = path.resolve(__dirname, "../../../src/extension.ts");
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  const restore = source.statements.find((statement): statement is ts.FunctionDeclaration =>
+    ts.isFunctionDeclaration(statement) && statement.name?.text === "restoreOriginalLoopRuntime");
+  assert.ok(restore);
+  const javascript = ts.transpileModule(`${restore.getText(source)}\n({ restoreOriginalLoopRuntime });`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  return vm.runInNewContext(javascript, scope) as {
+    restoreOriginalLoopRuntime: (task: LoopTaskRecord) => Promise<{ ok: boolean; target?: { tabId: string | null; cli: string }; message?: string }>;
+  };
+}
+
+function loadStoppedLoopTaskForSessionCheck(readLoopTaskRecord: (taskId: string) => LoopTaskRecord | null) {
+  const file = path.resolve(__dirname, "../../../src/extension.ts");
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  const runtime = source.statements.filter(ts.isVariableStatement).flatMap(statement => statement.declarationList.declarations)
+    .find(declaration => declaration.name.getText(source) === "promptRunRuntimeHost")?.initializer;
+  assert.ok(runtime && ts.isCallExpression(runtime));
+  const options = runtime.arguments[0];
+  assert.ok(ts.isObjectLiteralExpression(options));
+  const check = options.properties.filter(ts.isPropertyAssignment)
+    .find(property => property.name.getText(source) === "isStoppedLoopTaskForSession");
+  assert.ok(check);
+  return vm.runInNewContext(`(${check.initializer.getText(source)})`, { readLoopTaskRecord }) as
+    NonNullable<Parameters<typeof createPromptRunRuntimeHost>[0]["isStoppedLoopTaskForSession"]>;
+}
+
+test("显式恢复可定位被较新已停止主任务消息覆盖的原任务 session，普通推断仍拒绝", async () => {
+  const env = harness();
+  const original = {
+    ...env.read(),
+    cli: "dsh" as const,
+    sessionId: "dsh-native-session",
+    status: "stopped" as const,
+    runtimeInterrupted: true,
+    originProfile: { configId: "dsh-profile" },
+    modelRouting: { main: { cli: "dsh" as const, model: "main-model" }, subtask: { cli: "dsh" as const, model: "subtask-model" } },
+  };
+  const mainTab = env.tabs[0];
+  mainTab.cli = "dsh";
+  mainTab.sessionId = original.sessionId;
+  mainTab.sessionIdByCli = { dsh: original.sessionId };
+  env.messages.set(original.sessionId, []);
+  let newerTaskStopped = true;
+  const newerTaskId = `${original.id}-newer`;
+  const runtime = env.createHost({
+    isStoppedLoopTaskForSession: (taskId, workspaceKey, cli, sessionId) => newerTaskStopped
+      && taskId === newerTaskId && workspaceKey === original.workspaceKey
+      && cli === original.cli && sessionId === original.sessionId,
+    isSharedLoopMainSessionBusy: () => false,
+  });
+  const configApplications: string[] = [];
+  const restorer = loadOriginalLoopRuntimeRestorer({
+    normalizeLoopTaskOriginProfile: (profile: unknown) => profile,
+    configService: { getConfigById: async (_cli: string, configId: string) => ({ id: configId }) },
+    applyConfigById: async (cli: string, configId: string) => {
+      configApplications.push(`${cli}:${configId}`);
+      return "applied";
+    },
+    prepareLoopOriginContinuationTarget: (task: LoopTaskRecord, options: unknown) =>
+      runtime.prepareLoopOriginContinuationTarget(task, options as { reuseSharedMainSession?: boolean }),
+    getConversationTabById: (tabId: string) => env.tabs.find((tab) => tab.id === tabId),
+    resolveInteractiveMappedId: () => null,
+    switchVisibleConversationTabForLoop: async () => undefined,
+    activeWorkspaceKey: "workspace",
+    t: (key: string) => key,
+    errorToMessage: (error: Error) => error.message,
+  });
+
+  const missingIdentity = await restorer.restoreOriginalLoopRuntime(original);
+  assert.deepEqual(configApplications, ["dsh:dsh-profile"]);
+  assert.equal(missingIdentity.ok, false);
+  assert.equal(missingIdentity.message, "loopGroupChatChat.continueUnavailable");
+  assert.equal(env.tabs[0].sessionId, original.sessionId);
+
+  const originalMainMessage = {
+    id: "main-task-marker", role: "system", content: "Loop 主任务已启动", taskRole: "main", loopTaskId: original.id,
+  } satisfies ChatMessage;
+  const newerMainMessage = {
+    id: "newer-main-task-marker", role: "user", content: "较新任务", taskRole: "main", loopTaskId: newerTaskId,
+  } satisfies ChatMessage;
+  env.messages.set(original.sessionId, [originalMainMessage, newerMainMessage]);
+  assert.equal(runtime.prepareLoopOriginContinuationTarget(original), null,
+    "ordinary session inference follows the newer main-task identity");
+  assert.deepEqual(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), {
+    tabId: "main", cli: original.cli, sessionId: original.sessionId,
+  });
+  const restored = await restorer.restoreOriginalLoopRuntime(original);
+  assert.ok(restored.ok, restored.message);
+  assert.equal(restored.target?.tabId, "main");
+  assert.equal(restored.target?.cli, original.cli);
+  assert.equal(configApplications.length, 2);
+
+  newerTaskStopped = false;
+  assert.equal(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), null,
+    "a later task that is not stopped cannot authorize reuse");
+  newerTaskStopped = true;
+  mainTab.loopTaskId = newerTaskId;
+  assert.equal(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), null,
+    "a tab explicitly owned by another task cannot be borrowed");
+  mainTab.loopTaskId = undefined;
+  env.messages.set(original.sessionId, [newerMainMessage]);
+  assert.equal(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), null,
+    "the later control message without the exact original main identity remains insufficient");
+});
+
+test("显式恢复在共享会话占用或停止记录无法精确确认时不借用或新建主标签", () => {
+  const env = harness();
+  const original = {
+    ...env.read(),
+    cli: "dsh" as const,
+    sessionId: "dsh-native-session",
+    status: "stopped" as const,
+    runtimeInterrupted: true,
+  };
+  const [mainTab, ...otherTabs] = env.tabs;
+  mainTab.cli = original.cli;
+  mainTab.sessionId = original.sessionId;
+  mainTab.sessionIdByCli = { [original.cli]: original.sessionId };
+  assert.equal(mainTab.loopTaskId, undefined);
+  assert.equal(mainTab.pendingLoopMainTaskId, undefined);
+
+  const newerTaskId = `${original.id}-newer`;
+  const matchingRecord: LoopTaskRecord = { ...original, id: newerTaskId, runtimeInterrupted: undefined };
+  env.messages.set(original.sessionId, [
+    { id: `${original.id}-main`, role: "system", content: "原任务主消息", taskRole: "main", loopTaskId: original.id },
+    { id: `${newerTaskId}-main`, role: "user", content: "较新任务主消息", taskRole: "main", loopTaskId: newerTaskId },
+  ]);
+
+  const options = { recoverInterruptedTaskMainSession: true };
+  for (const { name, record, busy } of [
+    { name: "shared-busy", record: matchingRecord, busy: true },
+    { name: "shared-idle-unknown", record: matchingRecord, busy: undefined },
+    { name: "stopped-record-unreadable", record: null, busy: false },
+    { name: "stopped-record-workspace-mismatch", record: { ...matchingRecord, workspaceKey: "other-workspace" }, busy: false },
+    { name: "stopped-record-cli-mismatch", record: { ...matchingRecord, cli: "codex" as const }, busy: false },
+    { name: "stopped-record-session-mismatch", record: { ...matchingRecord, sessionId: "other-native-session" }, busy: false },
+  ]) {
+    const isStoppedLoopTaskForSession = loadStoppedLoopTaskForSessionCheck((taskId) => {
+      assert.equal(taskId, newerTaskId, name);
+      return record;
+    });
+    const runtime = env.createHost({
+      isStoppedLoopTaskForSession,
+      // Keep the missing-tab idle gate open when testing invalid stopped-task records.
+      isLoopMainSessionIdle: busy === false ? () => true : undefined,
+      isSharedLoopMainSessionBusy: busy === undefined ? undefined : (tabId, taskId) => {
+        assert.equal(tabId, mainTab.id, name);
+        assert.equal(taskId, newerTaskId, name);
+        return busy;
+      },
+    });
+
+    assert.equal(runtime.prepareLoopOriginContinuationTarget(original, options), null, `${name}: reject the existing unowned tab`);
+    assert.deepEqual(env.tabs, [mainTab, ...otherTabs], name);
+    env.tabs.shift();
+    assert.equal(runtime.prepareLoopOriginContinuationTarget(original, options), null, `${name}: reject creating a replacement tab`);
+    assert.deepEqual(env.tabs, otherTabs, name);
+    env.tabs.unshift(mainTab);
+  }
+});
+
+test("经典 Loop 主会话迁移提交后让原群聊写入 serializer 绑定", async (context) => {
+  for (const stage of ["display", "loading", "before-loading-ready", "before-dom-ready", "closed", "foreign-binding", "rejected-write", "loop-plus"] as const) {
+    await context.test(stage, async () => {
+      const env = harness(stage === "loop-plus" ? "event_driven" : "classic");
+      const original = { ...env.read(), id: `${env.id}-migration`, cli: "dsh" as const, sessionId: stage === "loading" ? "local_fixture" : null };
+      const sourceFile = store.buildLoopTaskStoreFile(original.cli, original.workspaceKey, original.sessionId, original.id);
+      store.writeLoopTaskStore(sourceFile, { tasks: [{ ...original, taskStoreFile: sourceFile }] });
+      const readSession = () => store.readLoopTaskRecord(original.id)?.sessionId ?? null;
+      const binding = { taskId: original.id, workspaceKey: original.workspaceKey, cli: original.cli, sessionId: original.sessionId };
+      const nativeSessionId = `native-${original.id}`;
+      const committedBinding = { ...binding, sessionId: nativeSessionId };
+      let receive!: (message: LoopGroupChatPanelMessage) => Promise<void>;
+      let dispose!: () => void;
+      let deliver: ((event: { data: unknown }) => void) | undefined;
+      let persisted: { loopGroupChat?: LoopGroupChatBinding; scrollTop: number } = { scrollTop: 42 };
+      let refreshes = 0;
+      let reveals = 0;
+      const publishedSessions: Array<string | null | undefined> = [];
+      const native = {
+        webview: { html: "", cspSource: "'self'", onDidReceiveMessage: (handler: typeof receive) => { receive = handler; },
+          postMessage: async (message: { type: string; binding?: LoopGroupChatBinding }) => {
+            if (message.type === "loopGroupChatChat:sessionBinding") {
+              publishedSessions.push(store.readKnownOrdinaryLoopTaskRecord(original.id, committedBinding)?.sessionId);
+            }
+            deliver?.({ data: message });
+            return deliver !== undefined;
+          },
+        },
+        reveal: () => { reveals += 1; },
+        onDidDispose: (handler: typeof dispose) => { dispose = handler; },
+      };
+      const panel = new LoopGroupChatPanel({ fsPath: process.cwd() } as import("vscode").Uri, { onMessage: () => undefined },
+        stage === "foreign-binding" ? { ...binding, sessionId: "other-session" } : binding);
+      const mount = (html: string) => {
+        const script = html.match(/const vscode = acquireVsCodeApi\(\);[\s\S]*?(?=const retry =|const escapeHtml = askEscape)/)?.[0];
+        assert.ok(script);
+        vm.runInNewContext(script, {
+          acquireVsCodeApi: () => ({ getState: () => persisted, setState: (state: typeof persisted) => { persisted = structuredClone(state); } }),
+          window: { addEventListener: (_type: string, listener: typeof deliver) => { deliver = listener; } },
+        });
+      };
+      const state: LoopGroupChatPanelState = {
+        task: { ...original, canSupplement: true, canContinue: false, canStop: true }, rounds: [], chatMarkdown: "",
+      };
+      const ready = panel.showLoading(original.id, stage === "loop-plus", true, native as unknown as import("vscode").WebviewPanel);
+      mount(native.webview.html);
+      const loading = stage === "loading" || stage === "before-loading-ready";
+      if (stage !== "before-loading-ready") {
+        await receive({ type: "loopGroupChatChat:loadingReady" });
+        assert.equal(await ready, true);
+      }
+      if (!loading) {
+        panel.update(state);
+        mount(native.webview.html);
+        if (stage !== "before-dom-ready") await receive({ type: "loopGroupChatChat:domReady", generation: 1 });
+      }
+      if (stage === "closed") dispose();
+      const originalBinding = panel.binding;
+      const initialHtml = native.webview.html;
+      const migrate = loadMainSessionMigration({
+        activeWorkspaceKey: original.workspaceKey, isLocalSessionId,
+        readLoopTaskRecord: store.readLoopTaskRecord, buildLoopTaskStoreFile: store.buildLoopTaskStoreFile,
+        updateLoopTaskRecord: stage === "rejected-write" ? () => null : store.updateLoopTaskRecord,
+        loopGroupChatChatPanelsByTaskId: new Map([[original.id, panel]]),
+        refreshOpenLoopGroupChatPanelForTask: (taskId: string) => {
+          assert.equal(taskId, original.id);
+          assert.deepEqual(panel.binding, committedBinding);
+          refreshes += 1;
+          if (!loading) panel.update(state);
+        },
+      });
+      if (stage === "rejected-write") {
+        assert.throws(() => migrate(original.id, original.cli, binding.sessionId, nativeSessionId), /主任务会话未能保存/u);
+        assert.equal(readSession(), binding.sessionId);
+      } else {
+        if (stage === "before-loading-ready" || stage === "before-dom-ready") deliver = undefined;
+        migrate(original.id, original.cli, binding.sessionId, nativeSessionId);
+        assert.equal(readSession(), nativeSessionId);
+      }
+      assert.equal(reveals, 0);
+      assert.equal(native.webview.html, initialHtml);
+      if (stage === "closed" || stage === "foreign-binding" || stage === "rejected-write" || stage === "loop-plus") {
+        assert.equal(refreshes, 0);
+        assert.deepEqual(publishedSessions, []);
+        assert.equal(panel.binding, originalBinding);
+        assert.deepEqual(readLoopGroupChatBinding(persisted, original.workspaceKey), originalBinding);
+        return;
+      }
+      if (!deliver) {
+        mount(initialHtml);
+        await receive(stage === "before-loading-ready"
+          ? { type: "loopGroupChatChat:loadingReady" } : { type: "loopGroupChatChat:domReady", generation: 1 });
+      }
+      assert.deepEqual(readLoopGroupChatBinding(persisted, original.workspaceKey), committedBinding);
+      assert.equal(refreshes, 1);
+      mount(initialHtml);
+      assert.deepEqual(readLoopGroupChatBinding(persisted, original.workspaceKey), committedBinding);
+      if (loading) {
+        panel.update(state);
+        mount(native.webview.html);
+        assert.deepEqual(readLoopGroupChatBinding(persisted, original.workspaceKey), committedBinding);
+      }
+      assert.equal(persisted.scrollTop, 42);
+      assert.ok(publishedSessions.length > 0);
+      assert.ok(publishedSessions.every(session => session === nativeSessionId));
+    });
+  }
+});
+
+test("经典 Loop 恢复缺失的主标签时沿用原会话，并遵守同会话新任务的执行权", () => {
+  const env = harness();
+  const original = env.read();
+  assert.ok(original.sessionId);
+  assert.equal(original.status, "running");
+  const newerTaskId = `${original.id}-newer`;
+  const mainHistory = env.messages.get(original.sessionId);
+  assert.ok(mainHistory);
+  env.tabs.shift();
+  const owners = new Set<string>();
+  const host = env.createHost({
+    resolveConversationTabLoopContext: (tab) => tab.sessionId === original.sessionId
+      ? resolveLoopConversationTabContextFromMessages(mainHistory) : { taskRole: "subtask", loopTaskId: original.id },
+    isSharedLoopMainSessionBusy: (_tabId, taskId) => owners.has(taskId),
+  });
+  const options = { reuseSharedMainSession: true };
+
+  assert.equal(host.resolveLoopMainPromptTarget(original, { createIfMissing: false }), null);
+  const restored = host.prepareLoopOriginContinuationTarget(original, options);
+  assert.deepEqual(restored, { tabId: "restored-main", cli: original.cli, sessionId: original.sessionId });
+  const matchingTabs = env.tabs.filter((tab) => tab.sessionId === original.sessionId);
+  assert.equal(matchingTabs.length, 1);
+  const [tab] = matchingTabs;
+  assert.equal(tab.sessionIdByCli?.[original.cli], original.sessionId);
+  assert.equal(tab.pendingLoopMainTaskId, undefined);
+
+  mainHistory.push({ id: newerTaskId, role: "user", content: "新任务", taskRole: "main", loopTaskId: newerTaskId });
+  owners.add(newerTaskId);
+  assert.equal(host.prepareLoopOriginContinuationTarget(original, options), null);
+  assert.deepEqual(env.tabs.filter((item) => item.sessionId === original.sessionId), [tab]);
+
+  env.tabs.splice(env.tabs.indexOf(tab), 1);
+  owners.delete(newerTaskId);
+  assert.equal(host.prepareLoopOriginContinuationTarget(original, options), null);
+  assert.equal(env.tabs.some((item) => item.sessionId === original.sessionId), false);
+  assert.deepEqual(env.read(), original);
+});
+
+test("原主标签缺失且主标记被较新已停止任务遮蔽时只重建原会话标签", async (context) => {
+  const env = harness();
+  const id = `${env.id}-native`;
+  const cli = "dsh";
+  const sessionId = `dsh-native-${env.id}`;
+  const taskStoreFile = store.buildLoopTaskStoreFile(cli, env.task.workspaceKey, sessionId, id);
+  const interruptedTask: LoopTaskRecord = {
+    ...env.task,
+    id, cli, sessionId, taskStoreFile,
+    status: "stopped",
+    runtimeInterrupted: true,
+    originProfile: { configId: "dsh-profile" },
+  };
+  const newerTaskId = `${id}-newer`;
+  const newerStoppedTask: LoopTaskRecord = {
+    ...interruptedTask,
+    id: newerTaskId,
+    createdAt: interruptedTask.updatedAt + 1,
+    updatedAt: interruptedTask.updatedAt + 1,
+    runtimeInterrupted: undefined,
+  };
+  store.writeLoopTaskStore(taskStoreFile, { tasks: [interruptedTask, newerStoppedTask] });
+  const original = store.readLoopTaskRecord(id);
+  const newer = store.readLoopTaskRecord(newerTaskId);
+  assert.ok(original && newer);
+  assert.equal(original.status, "stopped");
+  assert.equal(original.runtimeInterrupted, true);
+  assert.equal(original.userStopSource, undefined);
+  assert.equal(newer.status, "stopped");
+
+  env.tabs.shift();
+  const otherTabs = structuredClone(env.tabs);
+  const mainHistory = [
+    { id: `${id}-main`, role: "system", content: "原任务主消息", taskRole: "main", loopTaskId: id },
+    { id: `${newerTaskId}-main`, role: "user", content: "较新任务主消息", taskRole: "main", loopTaskId: newerTaskId },
+  ] satisfies ChatMessage[];
+  env.messages.set(sessionId, mainHistory);
+
+  type CheckSessionIdle = NonNullable<Parameters<typeof createPromptRunRuntimeHost>[0]["isLoopMainSessionIdle"]>;
+  const isStoppedLoopTaskForSession = loadStoppedLoopTaskForSessionCheck(store.readLoopTaskRecord);
+  const createRecovery = (isLoopMainSessionIdle?: CheckSessionIdle) => {
+    const createTabId = context.mock.fn(() => "restored-main");
+    const persistTabs = context.mock.fn(() => undefined);
+    const switchedTabs: string[] = [];
+    const runtime = env.createHost({
+      resolveConversationTabLoopContext: (tab) => resolveLoopConversationTabContextFromMessages(env.messages.get(tab.sessionId ?? "") ?? []),
+      isStoppedLoopTaskForSession,
+      isSharedLoopMainSessionBusy: () => false,
+      isLoopMainSessionIdle,
+      createConversationTabId: createTabId,
+      persistConversationTabsToWorkspaceSettings: persistTabs,
+    });
+    const restorer = loadOriginalLoopRuntimeRestorer({
+      normalizeLoopTaskOriginProfile: (profile: unknown) => profile,
+      configService: { getConfigById: async (_cli: string, configId: string) => ({ id: configId }) },
+      applyConfigById: async () => "applied",
+      prepareLoopOriginContinuationTarget: runtime.prepareLoopOriginContinuationTarget,
+      getConversationTabById: (tabId: string) => env.tabs.find((tab) => tab.id === tabId),
+      resolveInteractiveMappedId: () => null,
+      switchVisibleConversationTabForLoop: async (tabId: string) => { switchedTabs.push(tabId); },
+      activeWorkspaceKey: interruptedTask.workspaceKey,
+      t: (key: string) => key,
+      errorToMessage: (error: Error) => error.message,
+    });
+    return { runtime, restorer, createTabId, persistTabs, switchedTabs };
+  };
+
+  const idleCheckArgs = [cli, sessionId, newerTaskId];
+  const refusedCases: Array<[name: string, checkIdle?: CheckSessionIdle]> = [
+    ["无会话空闲回调"],
+    ["原会话忙碌", () => false],
+    // Simulate a wired callback that cannot establish the session's state.
+    ["原会话空闲未知", () => undefined as unknown as boolean],
+  ];
+  for (const [name, checkIdle] of refusedCases) {
+    await context.test(name, async (scenario) => {
+      const checkSessionIdle = checkIdle && scenario.mock.fn(checkIdle);
+      const { restorer, createTabId, persistTabs, switchedTabs } = createRecovery(checkSessionIdle);
+      const refused = await restorer.restoreOriginalLoopRuntime(original);
+      assert.equal(refused.ok, false);
+      assert.equal(refused.message, "loopGroupChatChat.continueUnavailable");
+      assert.equal(refused.target, undefined);
+      if (checkSessionIdle) assert.deepEqual(checkSessionIdle.mock.calls.map(call => call.arguments), [idleCheckArgs]);
+      assert.equal(createTabId.mock.callCount(), 0);
+      assert.equal(persistTabs.mock.callCount(), 0);
+      assert.deepEqual(switchedTabs, []);
+      assert.deepEqual(env.tabs, otherTabs);
+      assert.deepEqual(store.readLoopTaskRecord(id), original);
+      assert.deepEqual(store.readLoopTaskRecord(newerTaskId), newer);
+    });
+  }
+
+  const checkSessionIdle = context.mock.fn<CheckSessionIdle>(() => true);
+  const { runtime, restorer, createTabId, switchedTabs } = createRecovery(checkSessionIdle);
+  assert.deepEqual(resolveLoopConversationTabContextFromMessages(mainHistory), { taskRole: "main", loopTaskId: newerTaskId });
+  assert.equal(runtime.prepareLoopOriginContinuationTarget(original), null, "ordinary inference must not create a tab for the older task");
+  assert.equal(checkSessionIdle.mock.callCount(), 0);
+  assert.deepEqual(env.tabs, otherTabs);
+
+  const restored = await restorer.restoreOriginalLoopRuntime(original);
+  assert.ok(restored.ok, restored.message);
+  assert.deepEqual(checkSessionIdle.mock.calls.map(call => call.arguments), [idleCheckArgs]);
+  assert.equal(createTabId.mock.callCount(), 1);
+  assert.equal(restored.target?.tabId, "restored-main");
+  assert.equal(restored.target?.cli, cli);
+  assert.deepEqual(switchedTabs, ["restored-main"]);
+  const matchingTabs = env.tabs.filter((tab) => tab.sessionIdByCli?.[cli] === sessionId);
+  assert.equal(matchingTabs.length, 1);
+  const [restoredTab] = matchingTabs;
+  assert.equal(restoredTab.id, restored.target.tabId);
+  assert.equal(restoredTab.cli, cli);
+  assert.equal(restoredTab.sessionId, sessionId);
+  assert.deepEqual(env.tabs, [...otherTabs, restoredTab]);
+  assert.deepEqual(store.readLoopTaskRecord(id), original);
+  assert.deepEqual(store.readLoopTaskRecord(newerTaskId), newer);
+  assert.deepEqual(resolveLoopConversationTabContextFromMessages(env.messages.get(sessionId) ?? []), { taskRole: "main", loopTaskId: newerTaskId });
+});
 
 test("disk recovery preserves classic child links and wakes the parent after both manual continuations", async () => {
   const env = harness();

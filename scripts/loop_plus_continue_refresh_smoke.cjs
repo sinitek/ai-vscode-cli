@@ -37,20 +37,22 @@ let browser;
 before(async () => { browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH }); });
 after(async () => { await browser?.close(); });
 
-async function openGroupChat(context, initialState = state, viewport) {
+async function openGroupChat(context, initialState = state, viewport, options = {}) {
   const page = await browser.newPage({ reducedMotion: "reduce", ...(viewport ? { viewport } : {}) });
   const errors = [];
   context.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   page.on("requestfailed", (request) => errors.push(request.url()));
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, undefined, 1);
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, undefined, 1, undefined,
+    options.reconnectToken ? { reconnectToken: options.reconnectToken } : undefined);
   await page.route("https://group-chat.test/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }));
   await page.addInitScript(() => {
     let stored;
     window.posted = [];
     window.acquireVsCodeApi = () => ({ getState: () => stored, setState: (value) => { stored = value; }, postMessage: (message) => window.posted.push(message) });
   });
+  if (options.controlClock) await page.clock.install();
   await page.goto("https://group-chat.test/");
   await page.waitForFunction(() => window.posted.some((message) => message.type === "loopGroupChatChat:domReady"));
   const deliver = (data) => page.evaluate((message) => window.dispatchEvent(new MessageEvent("message", { data: message })), data);
@@ -58,6 +60,36 @@ async function openGroupChat(context, initialState = state, viewport) {
   const requests = () => page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:continueTask"));
   return { page, deliver, refresh, requests, button: page.locator('[data-action="continueTask"]'), dialog: page.locator("#continueDialogBackdrop") };
 }
+
+test("经典群聊重连入口在连续漏收两次刷新回执后显示，收执后隐藏并从零计数", async (context) => {
+  const reconnectToken = "refresh-reconnect-token";
+  const classicState = { ...state, loopPlus: undefined, task: { ...task, status: "running" } };
+  const { page, deliver } = await openGroupChat(context, classicState, undefined, { reconnectToken, controlClock: true });
+  const reconnect = page.locator("#groupChatReconnect");
+
+  assert.equal(await reconnect.count(), 1);
+  assert.equal(await reconnect.isHidden(), true);
+  await page.clock.runFor(5000);
+  assert.equal(await reconnect.isHidden(), true, "一次定时刷新未收到回执时入口保持隐藏");
+  assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:refresh").length), 1);
+
+  await page.clock.runFor(5000);
+  assert.equal(await reconnect.isVisible(), true, "连续两次无回执后显示入口");
+  assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:refresh").length), 2);
+
+  await deliver({ type: "loopGroupChatChat:refreshReceived" });
+  assert.equal(await reconnect.isHidden(), true, "收到宿主回执后重新隐藏入口");
+  await page.clock.runFor(5000);
+  assert.equal(await reconnect.isHidden(), true, "清零后下一次无回执仍保持隐藏");
+  await page.clock.runFor(5000);
+  assert.equal(await reconnect.isVisible(), true, "清零后连续两次无回执再次显示入口");
+
+  const loopPlusState = { ...state, task: { ...task, status: "running" } };
+  const loopPlus = await openGroupChat(context, loopPlusState, undefined, { reconnectToken, controlClock: true });
+  assert.equal(await loopPlus.page.locator("#groupChatReconnect").count(), 0, "Loop+ 不生成经典群聊重连入口");
+  await loopPlus.page.clock.runFor(10000);
+  assert.equal(await loopPlus.page.locator("#groupChatReconnect").count(), 0, "Loop+ 定时刷新不会生成重连入口");
+});
 
 for (const mode of ["Loop", "Loop+"]) {
   for (const width of [260, 1280]) {

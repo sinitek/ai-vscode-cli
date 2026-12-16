@@ -261,6 +261,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
     let messageTarget: ChatMessage[] = [];
     let executionModel: string | null = null;
     let runId = "";
+    let classicMainReplyId: string | undefined;
     let startedAt = 0;
     let userMessageId = "";
     let userCreatedAt = 0;
@@ -287,6 +288,12 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
     const isParallelRunActive = (): boolean => {
       const current = parallelRunsByTabId.get(target.tabId);
       return Boolean(current && current.runId === runId && !current.stopped);
+    };
+    const handOffClassicMainReply = (messages: readonly ChatMessage[]): void => {
+      if (!input.onClassicLoopMainReply) return;
+      const reply = messages.find(message => message.id === classicMainReplyId);
+      input.onClassicLoopMainReply(reply?.content.trim()
+        ? { messageId: reply.id, sessionId, content: reply.content } : null);
     };
 
     const resolveParallelMessageTarget = (): ChatMessage[] => {
@@ -393,6 +400,9 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           return;
         }
         message.content += action.content;
+        if (input.onClassicLoopMainReply && action.kind !== "thinking" && message.kind !== "thinking") {
+          classicMainReplyId = message.id;
+        }
         if (action.kind === "thinking") {
           message.kind = "thinking";
         }
@@ -718,7 +728,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         });
       },
       resolveCliSessionIdForResume,
-      beginStreamAttempt: () => {},
+      beginStreamAttempt: () => { classicMainReplyId = undefined; },
       prepareOpenCodeSubagentRuntime,
       shouldAnnounceSubagentMonitorUnavailable: (error, alreadyShown) => Boolean(error) && !alreadyShown,
       prepareSubagentMonitorUnavailableNotice: () => {},
@@ -808,16 +818,18 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         attemptSubagentMonitor?.setParentSessionId(runtimeSessionId);
       },
       finishStreamAttempt: () => {
-        if (isParallelRunActive()) {
-          const streamResult = consumeOpenCodeTabStreamChunk(
-            openCodeTabStreamState,
-            "",
-            true,
-            openCodeTabStreamContext,
-          );
-          openCodeTabStreamState = streamResult.state;
-          applyOpenCodeTabStreamActions(streamResult.actions);
+        if (!isParallelRunActive()) {
+          handOffClassicMainReply(messageTarget);
+          return false;
         }
+        const streamResult = consumeOpenCodeTabStreamChunk(
+          openCodeTabStreamState,
+          "",
+          true,
+          openCodeTabStreamContext,
+        );
+        openCodeTabStreamState = streamResult.state;
+        applyOpenCodeTabStreamActions(streamResult.actions);
         return isParallelRunActive();
       },
       adoptSession: (adoption) => {
@@ -972,6 +984,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         appendMessageToStore(finalMessageTarget, completionMessage);
         sendPanelMessage({ type: "appendMessage", message: completionMessage, tabId: target.tabId });
         persistMessagesForTab(runCli, sessionId, target.tabId, finalMessageTarget);
+        handOffClassicMainReply(finalMessageTarget);
         maybePersistLongTermMemoryFromRun({
           status: "end",
           cli: runCli,

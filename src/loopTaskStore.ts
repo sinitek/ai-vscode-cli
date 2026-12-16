@@ -1046,19 +1046,37 @@ function readLoopTaskRecordOnce(taskId: string, options: LoopTaskStoreReadOption
   return task;
 }
 
-/** Ordinary group-chat fallback at an already known physical source. Never discovers stores. */
+/** An explicit binding requires the current source or a committed move from that source. */
 export function readKnownOrdinaryLoopTaskRecord(taskId: string, source?: Pick<LoopTaskRecord, "workspaceKey" | "cli" | "sessionId">, displayOnly = false): LoopTaskRecord | null {
-  const knownFile = loopTaskStoreFileCache.get(taskId) ?? (source && buildLoopTaskStoreFile(source.cli, source.workspaceKey, source.sessionId ?? null, taskId));
-  const captured = readKnownOrdinaryLoopTaskIdentity(taskId, knownFile, (file) => {
+  const bindingFile = source
+    ? buildLoopTaskStoreFile(source.cli, source.workspaceKey, source.sessionId ?? null, taskId)
+    : undefined;
+  const knownFile = loopTaskStoreFileCache.get(taskId) ?? bindingFile;
+  const captured = readKnownOrdinaryLoopTaskIdentity(taskId, knownFile, (file, isCommittedSource) => {
     if (isControlledLoopTaskStorePath(canonicalRouteFile(file))) return null;
-    return { file, raw: fs.readFileSync(file, "utf8") };
-  }, displayOnly);
+    return { file, isCommittedSource, raw: fs.readFileSync(file, "utf8") };
+  }, displayOnly, bindingFile);
   if (!captured) return null;
   try {
     const matches = parseLoopTaskStoreBytes(captured.file, captured.raw, false, true).tasks.filter((task) => task.id === taskId);
     const task = matches.length === 1 ? matches[0] : null;
-    if (!task || (source && task.workspaceKey !== source.workspaceKey)) return null;
-    if (source && !displayOnly) loopTaskStoreFileCache.set(taskId, captured.file);
+    if (!task) return null;
+    if (source) {
+      if (task.workspaceKey !== source.workspaceKey || task.cli !== source.cli) return null;
+      const currentSessionId = task.sessionId ?? null;
+      const sourceSessionId = source.sessionId ?? null;
+      if (sourceSessionId !== currentSessionId) {
+        const currentFile = buildLoopTaskStoreFile(task.cli, task.workspaceKey, currentSessionId, taskId);
+        // Older catalog entries hold paths only. A sanitized session segment can
+        // represent several different IDs. Pending paths identify the exact task.
+        const identifiableSource = sourceSessionId === null
+          || (sanitizeLoopPathSegment(sourceSessionId, "session") === sourceSessionId
+            && !sourceSessionId.includes("_") && sourceSessionId !== "." && sourceSessionId !== "..");
+        if (!captured.isCommittedSource || !identifiableSource || bindingFile === currentFile
+          || path.resolve(captured.file) !== path.resolve(currentFile)) return null;
+      }
+      if (!displayOnly) loopTaskStoreFileCache.set(taskId, captured.file);
+    }
     return rememberClassicSubtaskSource({ ...task, taskStoreFile: captured.file });
   } catch {
     reportLoopTaskStoreReadFailure(captured.file);

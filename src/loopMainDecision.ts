@@ -11,7 +11,15 @@ import { parseOrchestratorClarification } from "./orchestratorClarification";
 import { extractJsonObjectTexts } from "./shared/jsonObjectText";
 import { diagnoseJsonFormat, type JsonFormatDiagnostic } from "./shared/jsonFormatDiagnostic";
 
-export type LoopMainDecisionParseOptions = { subtaskMax?: number; requireCurrentFields?: boolean; blockedSubtaskIds?: readonly string[]; resumableSubtaskIds?: readonly string[]; controllableSubtaskIds?: readonly string[] };
+export type LoopMainDecisionParseOptions = {
+  subtaskMax?: number;
+  requireCurrentFields?: boolean;
+  blockedSubtaskIds?: readonly string[];
+  resumableSubtaskIds?: readonly string[];
+  controllableSubtaskIds?: readonly string[];
+  /** Only helper build uses the frozen membership to preflight new dispatch candidates. */
+  preflightDispatchIds?: boolean;
+};
 export type LoopMainDecisionValidation = {
   decision: LoopMainDecision | null;
   diagnostics: string[];
@@ -32,15 +40,13 @@ function fieldIssue(path: string, reason: string, actual: unknown, code = "Inval
   return { path, reason, actual: describeValue(actual), code };
 }
 
-function invalidIssue(issue: LoopMainDecisionIssue): LoopMainDecisionValidation {
-  const { path, reason, actual, code, position, snippet } = issue;
-  const location = position ? ` 第 ${position.line} 行第 ${position.column} 列` : "";
-  const fragment = snippet === undefined ? "" : `，附近 ${JSON.stringify(snippet)}`;
-  return {
-    decision: null,
-    issue,
-    diagnostics: [`${path}：${reason}${actual === undefined ? "" : ` 实际值：${actual}。`} [${code}${location}]${fragment}`],
-  };
+function invalidIssue(issue: LoopMainDecisionIssue, related: readonly LoopMainDecisionIssue[] = []): LoopMainDecisionValidation {
+  const diagnostics = [issue, ...related].map(({ path, reason, actual, code, position, snippet }) => {
+    const location = position ? ` 第 ${position.line} 行第 ${position.column} 列` : "";
+    const fragment = snippet === undefined ? "" : `，附近 ${JSON.stringify(snippet)}`;
+    return `${path}：${reason}${actual === undefined ? "" : ` 实际值：${actual}。`} [${code}${location}]${fragment}`;
+  });
+  return { decision: null, issue, diagnostics };
 }
 
 function invalid(field: string, reason: string, actual: unknown = undefined): LoopMainDecisionValidation {
@@ -187,6 +193,24 @@ function validateLoopMainDecisionValue(
       return invalid(`controls[${index}].id`, "控制目标不能同时出现在 subtasks 或 blockedSubtaskActions 中。沿原 ID 调整请使用 reprompt。", control.id);
     }
   }
+  if (options?.preflightDispatchIds) {
+    const hasArray = Array.isArray(raw.subtasks);
+    const conflicts = subtasks.flatMap(({ id }, index) => {
+      const blocked = options.blockedSubtaskIds?.includes(id);
+      const controllable = !blocked && options.controllableSubtaskIds?.includes(id);
+      // Explicit blocked actions can retain or settle the existing invocation before dispatch.
+      const ownedBlocked = blocked && options.resumableSubtaskIds !== undefined
+        && !options.resumableSubtaskIds.includes(id)
+        && !blockedSubtaskActions?.some(action => action.subtaskId === id);
+      if (!controllable && !ownedBlocked) return [];
+      const field = hasArray ? `subtasks[${index}].id` : "subtask.id";
+      const reason = controllable
+        ? "本次主调用开始时，该 ID 的子任务正在运行或已派待启动。请保留独立候选，将此 ID 移出派发项。需要沿原 ID 调整时，可使用 controls 的 reprompt。"
+        : "本次主调用开始时，该 blocked 子任务仍有执行所有者。请保留独立候选，将此 ID 移出派发项。需要让原调用继续时，可使用 blockedSubtaskActions 的 continue。";
+      return [fieldIssue(field, reason, id, "DispatchIdConflict")];
+    });
+    if (conflicts.length) return invalidIssue(conflicts[0], conflicts.slice(1));
+  }
   const acceptance = normalizeLoopAcceptance(raw.acceptance);
   return valid({ status, ...progress, ...(acceptance ? { acceptance } : {}), ...(controls.length ? { controls } : {}),
     subtask: subtasks[0], subtasks, parallelReason: trimmed(raw.parallelReason), estimatedRemainingRounds, ...(blockedSubtaskActions ? { blockedSubtaskActions } : {}) });
@@ -272,7 +296,7 @@ export function normalizeLoopMainDecision(value: unknown, options?: LoopMainDeci
   return validateLoopMainDecisionValue(value, options, true).decision;
 }
 
-function readSubtasks(raw: { subtasks?: unknown; subtask?: unknown }, options?: LoopMainDecisionParseOptions, closeCount = 0): LoopSubtaskDecision[] | LoopMainDecisionIssue {
+function readSubtasks(raw: { subtasks?: unknown; subtask?: unknown }, options?: LoopMainDecisionParseOptions, closeCount = 0): (LoopSubtaskDecision & { id: string })[] | LoopMainDecisionIssue {
   const hasArray = Array.isArray(raw.subtasks);
   if (options?.requireCurrentFields && raw.subtasks !== undefined && !Array.isArray(raw.subtasks)) {
     return fieldIssue("subtasks", "请提交子任务数组。", raw.subtasks);
@@ -284,7 +308,7 @@ function readSubtasks(raw: { subtasks?: unknown; subtask?: unknown }, options?: 
     return fieldIssue("subtasks", `当前可派发 ${limit} 个子任务，本次提交了 ${values.length} 个。请按当前名额选择任务。`, values.length, "DispatchCapacity");
   }
   const ids = new Set<string>();
-  const subtasks: LoopSubtaskDecision[] = [];
+  const subtasks: (LoopSubtaskDecision & { id: string })[] = [];
   for (const [index, item] of values.entries()) {
     const field = hasArray ? `subtasks[${index}]` : "subtask";
     const subtask = readSubtask(item, field, options?.requireCurrentFields);
