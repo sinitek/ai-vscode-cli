@@ -24,7 +24,11 @@ function classicTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
 function patrolHost(
   initial: LoopTaskRecord,
   receipt: TaskRunRecord | null,
-  options: { runnerActive?: boolean; runningTab?: string | null } = {},
+  options: {
+    runnerActive?: boolean;
+    runningTab?: string | null;
+    reread?: (current: LoopTaskRecord) => LoopTaskRecord;
+  } = {},
 ) {
   let task = initial;
   let completions = 0;
@@ -35,7 +39,7 @@ function patrolHost(
     resolveRunningSubtaskTabId: () => options.runningTab ?? null,
     isSubtaskRunActive: () => options.runnerActive ?? false,
     getLatestLoopRoundRunRecord: () => receipt,
-    readLoopTaskRecord: () => task,
+    readLoopTaskRecord: () => (task = options.reread?.(task) ?? task),
     updateLoopTaskRecord: (_id: string, patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; return task; },
     getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
     markLoopSubtaskRunFinished: (_taskId: string, subtaskId: string, status: TaskRunStatus) => {
@@ -99,6 +103,127 @@ function waitingSummaryHost(initial: LoopTaskRecord) {
     wakes: () => wakes,
   };
 }
+
+function completedDispatchReceipt(overrides: Partial<TaskRunRecord> = {}): TaskRunRecord {
+  return {
+    id: "run-1", cli: "codex", prompt: "执行", sessionId: "child-session",
+    startedAt: 1_500, endedAt: 2_000, durationMs: 500, status: "end",
+    loopTaskId: "classic-recovery", loopRound: 1, taskRole: "subtask", loopSubtaskId: "child", loopAttemptId: "attempt-1",
+    ...overrides,
+  };
+}
+
+function completedDispatchTask(overrides: Partial<LoopTaskRecord> = {}): LoopTaskRecord {
+  return classicTask({
+    activeSubtaskId: null,
+    activeSubtaskIds: [],
+    subTasks: [{ id: "child", title: "子任务", prompt: "完成子任务", status: "pending", updatedAt: 1_000 }],
+    rounds: [{ round: 1, role: "subtask", subtaskId: "child", status: "end", startedAt: 1_200, endedAt: 2_100 }],
+    ...overrides,
+  });
+}
+
+test("经典 Loop 用派发后的成功回执和结束回合恢复丢失身份的 pending，重复巡检只结算一次", () => {
+  const env = patrolHost(completedDispatchTask(), completedDispatchReceipt());
+
+  env.host.checkWaitingTasks();
+  env.host.checkWaitingTasks();
+
+  assert.equal(env.completions(), 1);
+  assert.equal(env.task().subTasks[0].status, "completed");
+  assert.equal(env.task().subTasks[0].classicAttemptId, "attempt-1");
+  assert.equal(env.task().subTasks[0].lastStartedAt, 1_500);
+  assert.deepEqual(env.task().activeSubtaskIds, []);
+});
+
+test("历史 pending 缺少匹配完成证据或已有后续回合时不能结算", () => {
+  const cases: Array<{ name: string; task?: Partial<LoopTaskRecord>; receipt: TaskRunRecord | null }> = [
+    { name: "只有报告文本", task: { rounds: [], subTasks: [{ ...completedDispatchTask().subTasks[0], summary: "已完成" }] }, receipt: null },
+    { name: "只有结束回合", receipt: null },
+    { name: "只有运行回执", task: { rounds: [] }, receipt: completedDispatchReceipt() },
+    { name: "执行错误", receipt: completedDispatchReceipt({ status: "error" }) },
+    { name: "执行中止", receipt: completedDispatchReceipt({ status: "stopped" }) },
+    { name: "缺少 attempt", receipt: completedDispatchReceipt({ loopAttemptId: undefined }) },
+    { name: "缺少会话", receipt: completedDispatchReceipt({ sessionId: null }) },
+    { name: "任务身份不符", receipt: completedDispatchReceipt({ loopTaskId: "other-task" }) },
+    { name: "成员身份不符", receipt: completedDispatchReceipt({ loopSubtaskId: "other-child" }) },
+    { name: "角色不符", receipt: completedDispatchReceipt({ taskRole: "main" }) },
+    { name: "CLI 不符", receipt: completedDispatchReceipt({ cli: "claude" }) },
+    { name: "回合不符", receipt: completedDispatchReceipt({ loopRound: 2 }) },
+    { name: "回执开始早于派发", receipt: completedDispatchReceipt({ startedAt: 999 }) },
+    { name: "回执终态早于开始", receipt: completedDispatchReceipt({ endedAt: 1_499 }) },
+    { name: "回执不在回合内", receipt: completedDispatchReceipt({ endedAt: 2_101 }) },
+    { name: "回合终态不符", task: { rounds: [{ ...completedDispatchTask().rounds[0], status: "error" }] }, receipt: completedDispatchReceipt() },
+    { name: "存在后续回合", task: { rounds: [...completedDispatchTask().rounds,
+      { round: 2, role: "subtask", subtaskId: "child", status: "stopped", startedAt: 3_000, endedAt: 4_000 }] }, receipt: completedDispatchReceipt() },
+    { name: "重复回合证据", task: { rounds: [...completedDispatchTask().rounds, ...completedDispatchTask().rounds] }, receipt: completedDispatchReceipt() },
+  ];
+  for (const scenario of cases) {
+    const env = patrolHost(completedDispatchTask(scenario.task), scenario.receipt);
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0, scenario.name);
+    assert.equal(env.task().subTasks[0].status, "pending", scenario.name);
+    assert.equal(env.task().subTasks[0].classicAttemptId, undefined, scenario.name);
+  }
+});
+
+test("历史 pending 的同 ID 再派发、活动执行和停止门禁保护当前工作", () => {
+  const original = completedDispatchTask().subTasks[0];
+  for (const patch of [
+    { updatedAt: 1_501 },
+    { classicAttemptId: "attempt-new", classicAttemptPhase: "launching" as const },
+    { lastStartedAt: 1_501 },
+    { progressReportedAt: 1_501 },
+    { executionSession: { cli: "codex" as const, sessionId: "replacement-session", configId: null } },
+    { launchReservation: { attemptId: "attempt-new", state: "waiting" as const } },
+  ]) {
+    const env = patrolHost(completedDispatchTask({ subTasks: [{ ...original, ...patch }] }), completedDispatchReceipt());
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0);
+    assert.deepEqual(env.task().subTasks[0], { ...original, ...patch });
+  }
+  for (const options of [{ runnerActive: true }, { runningTab: "child-tab" }]) {
+    const env = patrolHost(completedDispatchTask(), completedDispatchReceipt(), options);
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0);
+    assert.equal(env.task().subTasks[0].status, "pending");
+  }
+  for (const patch of [
+    { status: "stopped" as const },
+    { schedulingMode: "event_driven" as const },
+    { userStopSource: "group-chat" as const },
+    { runtimeInterrupted: true },
+  ]) {
+    const env = patrolHost(completedDispatchTask(patch), completedDispatchReceipt());
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0);
+    assert.equal(env.task().subTasks[0].status, "pending");
+  }
+});
+
+test("历史 pending 在巡检交接宽限内保持原状", t => {
+  t.mock.method(Date, "now", () => 5_000);
+  const env = patrolHost(completedDispatchTask(), completedDispatchReceipt());
+  env.host.checkWaitingTasks();
+  assert.equal(env.completions(), 0);
+  assert.deepEqual(env.task(), completedDispatchTask());
+});
+
+test("历史 pending 恢复在重读发现新派发、父状态或身份变化时保留竞争后的记录", () => {
+  const initial = completedDispatchTask();
+  for (const change of [
+    { updatedAt: 2, subTasks: [{ ...initial.subTasks[0], updatedAt: 3_000 }] },
+    { updatedAt: 2, status: "stopped" as const },
+    { sessionId: "replacement-session" },
+    { taskStoreFile: path.join(os.tmpdir(), "other-task.json") },
+  ]) {
+    const env = patrolHost(initial, completedDispatchReceipt(), { reread: task => ({ ...task, ...change }) });
+    env.host.checkWaitingTasks();
+    assert.equal(env.completions(), 0);
+    assert.equal(env.task().subTasks[0].status, "pending");
+    assert.equal(env.task().subTasks[0].classicAttemptId, undefined);
+  }
+});
 
 function waitingSummaryTask(notices: NonNullable<LoopTaskRecord["loopOrphanNotices"]>): LoopTaskRecord {
   return classicTask({

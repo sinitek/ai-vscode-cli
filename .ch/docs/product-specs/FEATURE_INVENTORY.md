@@ -951,6 +951,10 @@ Loop / Loop+ 宿主崩溃恢复修复：重新打开后核对真实运行所有�
 
 Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查询真实运行 Tab，活动成员投影使用匹配的运行 Tab。经典 Loop 十分钟巡检在主任务 Tab 忙碌时仍核对已打开的主任务。已启动 attempt 满五分钟后确认失去匹配运行 Tab、执行句柄和完成回执时，成员转为 `blocked`，并通过可重试的持久通知交回原主任务处理；若仍为 `running/finishing` 的成员存在精确匹配 task/subtask/round/attempt 的成功 `TaskRunRecord`，巡检会按该回执结算为 `completed`、清理活动成员 ID 并唤醒主循环，不重新执行成功的 CLI；提交前复核任务身份、成员状态、attempt 和持久版本，用户停止优先。缺少匹配成功回执时保留 `finishing` 与活动身份，不进入通用失联回收。没有启动的派发项恢复为 `pending`，清理活动子任务索引并持久唤醒主任务重新评估派发，不报告未知结果或伪造完成。当前最新的未启动通知只有在对应成员仍为有效的 inactive pending 成员时才进入处置门禁。成员需为 `pending`，没有活动子任务 ID、`classicAttemptId`、`classicAttemptPhase` 或 `lastStartedAt`，同一成员只取最新通知。通知 `delivered` 只表示系统消息已写入并接受唤醒，不表示已处置。`completed` 或无活动成员的 `waiting` 会转为 `needs-review`，复核摘要列出仍待处置的子任务 ID；已有活动成员时 `waiting` 继续等待下一事件。沿同 ID `continue` 的状态补丁成功提交并记录 `redispatched` 后，才解除对应通知。新 attempt、已完成成员、历史通知和 Loop+ 不受此门禁影响。冲突队列成员保持 `pending`，群聊显示其依赖的前置子任务，前置完成后按原批次自动启动。验证：`npm run build`；`node --test dist/test/extensionHost/loopWaitWatchdog.test.js`；`node --test dist/test/loop/classicLoopNotStartedDisposition.test.js`；`node --test dist/test/extensionHost/loopTaskStateMachine.test.js dist/test/extensionHost/loopPlusRuntimeIntegration.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopGroupChatPanelState.test.js dist/test/loop/loopGroupChatPanel.test.js`。
 
+### 经典 Loop 历史待启动成员完成对账
+
+旧版并发快照覆盖可能使已经成功执行的成员退回 `pending` 并丢失 attempt、启动时间和活动索引。经典 Loop 巡检在原任务所有权和停止门禁内，以派发后的成功运行回执及唯一匹配的结束回合相互印证，确认没有活动执行、预留、等待批次或后续同 ID 派发后，按版本 CAS 补回原成功 attempt，再复用普通完成结算。结算写入失败时保留可继续对账的 `finishing` 身份。重复巡检不重复启动 CLI。证据不完整、父身份变化、用户停止或当前仍有执行者时保持原状。回归见 `src/test/extensionHost/loopOrchestrationClassicRecovery.test.ts` 和 `src/test/loop/classicSubtaskStuckRecoveryRegression.test.ts`。
+
 ### 经典 Loop 熔断任务五分钟自动复核
 
 经典 Loop 主任务因业务决策返回 `blocked` 而进入 `needs-review` 后，十分钟巡检会在原工作区中仍打开身份匹配、当前空闲的主任务 Tab 上恢复原任务，让主模型重新复核熔断摘要与未完成工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时不自动唤醒。恢复提交按任务文件及版本 CAS，重复巡检不能重复启动。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。

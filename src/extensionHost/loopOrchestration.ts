@@ -1423,6 +1423,56 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     onError: error => { void logError("loop-orphan-notice-delivery-failed", { error: errorToMessage(error) }); },
   });
 
+  function getCompletedClassicDispatchReceipt(task: LoopTaskRecord, item: LoopSubtaskRecord): TaskRunRecord | null {
+    if (!classicPatrolEligible(task) || item.status !== "pending" || item.classicAttemptId || item.classicAttemptPhase
+      || item.lastStartedAt !== undefined || item.progressReportedAt !== undefined || item.launchReservation
+      || item.updatedAt === undefined || !Number.isFinite(item.updatedAt)
+      || Date.now() - item.updatedAt < LOOP_WAIT_WATCHDOG_INTERVAL_MS
+      || getActiveLoopSubtaskIds(task).includes(item.id)
+      || [...waitingBatches.values()].some(batch => batch.taskId === task.id && batch.subtasks.some(child => child.id === item.id))
+      || getClassicLaunchDependencies(task.id).has(item.id)
+      || deps.isSubtaskRunActive?.(task.id, item.id) !== false
+      || deps.resolveRunningSubtaskTabId?.(task, item.id)
+      || task.loopPlusAttemptCompletionReceipts?.some(receipt => receipt.subtaskId === item.id)) return null;
+    const receipt = deps.getLatestLoopRoundRunRecord?.(task.id, undefined, "subtask", item.id);
+    if (!receipt || receipt.status !== "end" || receipt.taskRole !== "subtask" || receipt.loopTaskId !== task.id
+      || receipt.loopSubtaskId !== item.id || receipt.cli !== task.cli || !receipt.loopAttemptId || !receipt.sessionId
+      || receipt.loopRound === undefined || !Number.isInteger(receipt.loopRound) || receipt.loopRound < 1 || receipt.loopRound > task.currentRound
+      || !Number.isFinite(receipt.startedAt) || !Number.isFinite(receipt.endedAt)
+      || receipt.startedAt <= item.updatedAt || receipt.startedAt < task.createdAt
+      || receipt.endedAt < receipt.startedAt || receipt.endedAt > Date.now()
+      || (item.executionSession && (item.executionSession.cli !== receipt.cli || item.executionSession.sessionId !== receipt.sessionId))) return null;
+    const rounds = task.rounds.filter(round => round.role === "subtask" && round.subtaskId === item.id);
+    const matching = rounds.filter(round => round.round === receipt.loopRound);
+    const completed = matching[0];
+    if (matching.length !== 1 || completed.status !== "end" || !Number.isFinite(completed.startedAt) || !Number.isFinite(completed.endedAt)
+      || completed.startedAt < item.updatedAt || completed.startedAt > receipt.startedAt || completed.endedAt < receipt.endedAt
+      || completed.endedAt > Date.now()
+      || rounds.some(round => round.round > completed.round || round.startedAt > completed.startedAt)) return null;
+    return receipt;
+  }
+
+  function restoreCompletedClassicDispatch(task: LoopTaskRecord, item: LoopSubtaskRecord): LoopTaskRecord | null {
+    const receipt = getCompletedClassicDispatchReceipt(task, item);
+    if (!receipt) return null;
+    const latest = readLoopTaskRecord(task.id);
+    const current = latest?.subTasks.find(row => row.id === item.id);
+    if (!latest || !current || latest.updatedAt !== task.updatedAt || latest.createdAt !== task.createdAt
+      || latest.taskStoreFile !== task.taskStoreFile || latest.workspaceKey !== task.workspaceKey
+      || latest.cli !== task.cli || latest.sessionId !== task.sessionId || current.updatedAt !== item.updatedAt) return null;
+    const confirmed = getCompletedClassicDispatchReceipt(latest, current);
+    if (!confirmed || confirmed.id !== receipt.id || confirmed.loopAttemptId !== receipt.loopAttemptId
+      || confirmed.loopRound !== receipt.loopRound || confirmed.cli !== receipt.cli || confirmed.sessionId !== receipt.sessionId
+      || confirmed.startedAt !== receipt.startedAt || confirmed.endedAt !== receipt.endedAt) return null;
+    const saved = updateLoopTaskRecord(task.id, {
+      subTasks: latest.subTasks.map(row => row.id === item.id ? { ...row, status: "running",
+        classicAttemptId: receipt.loopAttemptId, classicAttemptPhase: "finishing", lastStartedAt: receipt.startedAt } : row),
+      updatedAt: Date.now(),
+    }, { expectedOrdinaryRun: { taskStoreFile: latest.taskStoreFile, updatedAt: latest.updatedAt } });
+    return saved?.subTasks.some(row => row.id === item.id && row.status === "running"
+      && row.classicAttemptId === receipt.loopAttemptId && row.classicAttemptPhase === "finishing") ? saved : null;
+  }
+
   function checkPersistedClassicOrphans(): void {
     if (!deps.listPersistedTasks || !deps.resolveClassicMainTarget || !deps.resolveRunningSubtaskTabId
       || !deps.getLatestLoopRoundRunRecord) return;
@@ -1437,7 +1487,12 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         // Outbox retries are independent of the member's current state.
         drainOrphanNotices(candidate);
         let observed = candidate;
-        for (const item of candidate.subTasks) {
+        for (let item of candidate.subTasks) {
+          const restored = restoreCompletedClassicDispatch(observed, item);
+          if (restored) {
+            observed = restored;
+            item = restored.subTasks.find(row => row.id === item.id)!;
+          }
           const attemptId = item.classicAttemptId;
           const queued = !attemptId && !item.classicAttemptPhase && item.lastStartedAt === undefined
             && (item.status === "pending" || item.status === "running") && getActiveLoopSubtaskIds(candidate).includes(item.id);

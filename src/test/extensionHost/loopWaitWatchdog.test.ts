@@ -742,7 +742,7 @@ test("需求12 classic: 五分钟启动宽限、旧 attempt 标签、主任务�
   first.checkWaitingTasks();
   assert.equal(env.read().subTasks[0].status, "running");
   const stop = startLoopWaitWatchdog([first.checkWaitingTasks], failOnWatchdogError);
-  now++;
+  now += LOOP_WAIT_WATCHDOG_INTERVAL_MS;
   clock.tick(LOOP_WAIT_WATCHDOG_INTERVAL_MS);
   await flush();
   stop();
@@ -779,7 +779,7 @@ test("需求12 classic: 五分钟启动宽限、旧 attempt 标签、主任务�
 });
 
 test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async t => {
-  t.mock.method(Date, "now", () => 301_000);
+  t.mock.method(Date, "now", () => 601_001);
   const env = persistedClassic(t);
   env.controls({ receipt: {
     id: "completed-run", cli: "codex", prompt: "A", sessionId: "child-session",
@@ -798,7 +798,7 @@ for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing
   "stopped", "paused", "completed", "user-stop", "interrupted", "clarification", "foreign-owner", "parent-session", "workspace",
   "old-record", "write-unconfirmed", "version-conflict"] as const) {
   test(`需求12 classic: ${gate} 保留子任务与补充队列`, async t => {
-    t.mock.method(Date, "now", () => 301_000);
+    t.mock.method(Date, "now", () => 601_001);
     const env = persistedClassic(t);
     const task = env.read();
     if (gate === "current-tab") env.controls({ tabAttempt: "attempt-current" });
@@ -830,7 +830,7 @@ for (const gate of ["current-tab", "cli", "unknown-cli", "launching", "finishing
 }
 
 test("需求12 classic: 主任务忙碌时巡检失联 attempt 并重试通知", async t => {
-  t.mock.method(Date, "now", () => 301_000);
+  t.mock.method(Date, "now", () => 601_001);
   const env = persistedClassic(t);
   env.controls({ parentBusy: true, deliveryAvailable: true, wakeAvailable: true });
   env.createHost().checkWaitingTasks(); await flush();
@@ -850,7 +850,7 @@ test("需求12 classic: 主任务忙碌时巡检失联 attempt 并重试通知",
 });
 
 test("需求12 classic: 脱离内存批次的未启动子任务恢复 pending 并可靠唤醒主任务", async t => {
-  t.mock.method(Date, "now", () => 301_000);
+  t.mock.method(Date, "now", () => 601_001);
   const env = persistedClassic(t, true);
   const task = env.read();
   task.activeSubtaskId = "A";

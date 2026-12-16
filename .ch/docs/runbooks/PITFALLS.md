@@ -2263,6 +2263,8 @@ rm -r "$result_directory"
 
 - 单独出现 `identity-lock-present` 不能证明该任务受控或必须使用 owner 事务。先核对身份类别与写入阶段。普通身份锁争用应归类为 `OrdinaryUpdateIdentityLockBusy` 并进行有界持久写重试；受控身份仍拒绝普通写入。不要手工删锁或改任务文件。
 - 对长期“待启动”成员，分别确认派发/排队占位与真实 runner、执行批次。内存中的启动依赖或队列占位不能单独作为 runner 正在执行的证据。
+- 没有 attempt、启动时间且不在活动索引中的 `pending` 也可能已经成功交付。按 task/subtask 定向查运行回执、结束回合和自动关闭 Tab 日志，避免把显示状态当成从未启动的证明。有派发后的成功回执和唯一匹配结束回合，且没有活动执行或后续同 ID 派发时，巡检可按 CAS 补回原 attempt 到 `finishing` 并复用完成结算。证据不足保留原状，不手工改真实任务文件或重跑已交付工作。
+- 核对“最新代码”时同时检查宿主实际使用的安装产物与工作区构建。版本号相同也可能缺少最后一次源码改动。普通存储更新返回的成员仍需携带 `rememberClassicSubtaskSource` 来源信息，供后续并发写入合并。升级不会自动修复此前已经回退且无法通过原巡检条件的历史快照。
 - 对长期“等待中”成员，按任务 ID 和 `attemptId` 对齐最新执行记录。有效的同 attempt `end` 回执可能早于成员更新时间启动；核对回执结束时间不早于成员时间戳且不早于该回执的开始时间，不能只用开始时间与成员更新时间比较来拒绝回执。
 - 历史失败复现是 CLI 已为精确 task/subtask/round/attempt 写入成功 `TaskRunRecord`，随后 `finalizeLoopSubtaskRun` 抛错，成员进入 `finishing` 而巡检未结算。当前修复已让巡检对 `running/finishing` 成员按成功回执对账，仅匹配 attempt 的回执进入带 attempt 校验的终态写回。
 - 匹配成功结算会清理活动成员 ID、推进持久版本且不重复运行 CLI；缺失或不匹配回执继续保留 `finishing`，用户停止优先。仍需区分该项结算恢复与中止后新会话的执行权、外部 claim 及真实宿主交接门禁。

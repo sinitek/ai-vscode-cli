@@ -205,6 +205,55 @@ test("经典 Loop 的无 runner 持久待启动成员会被巡检释放并唤醒
   assert.equal(recovered.loopOrphanNotices?.[0].state, "not-started");
 });
 
+test("经典 Loop 从磁盘 pending 和成功回执恢复原 attempt，结算写入失败后继续对账且不启动 CLI", t => {
+  const now = 602_001;
+  t.mock.method(Date, "now", () => now);
+  for (const failFirstCompletion of [false, true]) {
+    let rejectCompletion = failFirstCompletion;
+    const receipt: TaskRunRecord = {
+      id: "run-1", cli: "codex", sessionId: "child-session", prompt: "隔离回归",
+      startedAt: 1_500, endedAt: 2_000, durationMs: 500, status: "end", taskRole: "subtask",
+      loopTaskId: "classic-regression", loopSubtaskId: "child", loopRound: 27, loopAttemptId: "original-success-attempt",
+    };
+    const env = createHarness({
+      now: () => now,
+      getLatestLoopRoundRunRecord: () => receipt,
+      updateLoopTaskRecord: (_taskId, patch, commit) => {
+        if (rejectCompletion && patch.subTasks?.some(item => item.status === "completed")) {
+          rejectCompletion = false;
+          return null;
+        }
+        return commit(patch);
+      },
+    });
+    env.setTask({
+      currentRound: 27,
+      subTasks: [{ id: "child", title: "子任务", prompt: "隔离回归", status: "pending", updatedAt: 1_000 }],
+      rounds: [{ round: 27, role: "subtask", subtaskId: "child", status: "end", startedAt: 1_200, endedAt: 2_100 }],
+    });
+
+    env.host.checkWaitingTasks();
+    if (failFirstCompletion) {
+      const finishing = env.read().subTasks[0];
+      assert.equal(finishing.status, "running");
+      assert.equal(finishing.classicAttemptPhase, "finishing");
+      assert.equal(finishing.classicAttemptId, receipt.loopAttemptId);
+      assert.equal(env.wakes.length, 0);
+    }
+    env.host.checkWaitingTasks();
+    env.host.checkWaitingTasks();
+
+    const completed = env.read();
+    assert.equal(completed.subTasks[0].status, "completed");
+    assert.equal(completed.subTasks[0].classicAttemptId, receipt.loopAttemptId);
+    assert.equal(completed.subTasks[0].lastStartedAt, receipt.startedAt);
+    assert.equal(completed.activeSubtaskId, null);
+    assert.deepEqual(completed.activeSubtaskIds, []);
+    assert.equal(env.runnerCalls.length, 0);
+    assert.equal(env.wakes.length, 1);
+  }
+});
+
 test("经典 Loop 子任务成功回执提交时保留成员记录、移除活动槽位并记录群聊完成", async () => {
   const env = createHarness();
   const original = env.read();
