@@ -2,7 +2,7 @@
 
 - 日期：2026-12-10
 - 类型：bugfix
-- 关联计划：../../active/2026-12-10-feature-loop-plus-review-toggle.md 定义按批次生效的并行验收开关契约
+- 关联计划：[Loop+ 群聊并行验收开关](2026-12-10-feature-loop-plus-review-toggle.md)定义按批次生效的并行验收开关契约
 - 状态：completed
 - 负责人：Codex
 

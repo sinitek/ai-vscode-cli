@@ -241,11 +241,6 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         line-height: 1;
         font-size: 12px;
       }
-      .conversation-tabs-nav:disabled {
-        cursor: default;
-        opacity: 0.4;
-        background: var(--vscode-editor-background);
-      }
       .conversation-tab {
         display: inline-flex;
         flex: 1 1 0;

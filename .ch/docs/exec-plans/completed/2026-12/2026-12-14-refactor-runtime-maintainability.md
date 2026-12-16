@@ -2,7 +2,7 @@
 
 - 日期：2026-12-14
 - 类型：refactor
-- 关联计划：无实施依赖。`.ch/docs/exec-plans/active/2026-12-10-feature-loop-plus-review-toggle.md` 涉及相关调度契约，本计划以当前代码中的契约为基线。
+- 关联计划：无实施依赖。[Loop+ 群聊并行验收开关](2026-12-10-feature-loop-plus-review-toggle.md)涉及相关调度契约，本计划以当前代码中的契约为基线。
 - 状态：completed
 - 负责人：Loop+ 主审与子任务
 

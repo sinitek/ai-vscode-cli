@@ -118,7 +118,7 @@ test("conversation tabs use compact horizontal padding and close-button spacing"
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*padding:\s*2\.5px 5px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab-close\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tabs-nav\s*\{[^}]*flex:\s*none;[^}]*width:\s*22px;/);
-  assert.match(HEADER_TABS_STYLES, /\.conversation-tabs-nav:disabled\s*\{[^}]*opacity:\s*0\.4;/);
+  assert.doesNotMatch(HEADER_TABS_STYLES, /\.conversation-tabs-nav:disabled/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*flex:\s*1 1 0;[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*0;[^}]*max-width:\s*86px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab-label-text\s*\{[^}]*overflow:\s*hidden;/);
 });

@@ -517,14 +517,14 @@ test("paging away dismisses a visible tooltip without changing the selected tab"
   assert.deepEqual(harness.posted, []);
 });
 
-test("conversation tabs keep both pagers visible while resizing and paging", () => {
+test("conversation tabs hide unavailable pagers while resizing and paging", () => {
   const harness = createHarness(Array.from({ length: 5 }, (_item, index) => ({
     id: String(index), cli: "codex",
   })));
-  const pager = (direction: "prev" | "next") => {
-    const button = harness.root.querySelector(".conversation-tabs-nav-" + direction);
-    assert.ok(button);
-    return button;
+  const pager = (direction: "prev" | "next") =>
+    harness.root.querySelector(".conversation-tabs-nav-" + direction);
+  const assertPager = (direction: "prev" | "next", expected: boolean) => {
+    assert.equal(Boolean(pager(direction)), expected, `${direction} ${expected ? "visible" : "hidden"}`);
   };
   const visibleIds = () => harness.root.querySelector(".conversation-tabs-track")?.children
     .map((tab) => tab.dataset.conversationTabId);
@@ -535,22 +535,26 @@ test("conversation tabs keep both pagers visible while resizing and paging", () 
 
   resize(320);
   assert.deepEqual(visibleIds(), ["0", "1", "2"]);
-  assert.equal(pager("prev").disabled, true);
-  pager("next").dispatch("click");
+  assertPager("prev", false);
+  assertPager("next", true);
+  pager("next")?.dispatch("click");
   assert.deepEqual(visibleIds(), ["3", "4"]);
-  assert.equal(pager("next").disabled, true);
-  assert.equal(pager("prev").disabled, false);
+  assertPager("prev", true);
+  assertPager("next", false);
   assert.equal(harness.state.conversationTabs.activeTabId, "0");
 
   resize(180);
   assert.deepEqual(visibleIds(), ["0", "1"]);
-  pager("next").dispatch("click");
+  assertPager("prev", false);
+  assertPager("next", true);
+  pager("next")?.dispatch("click");
   assert.deepEqual(visibleIds(), ["2", "3"]);
-  assert.equal(pager("prev").disabled, false);
-  assert.equal(pager("next").disabled, false);
-  pager("prev").dispatch("click");
+  assertPager("prev", true);
+  assertPager("next", true);
+  pager("prev")?.dispatch("click");
   assert.deepEqual(visibleIds(), ["0", "1"]);
-  assert.equal(pager("prev").disabled, true);
+  assertPager("prev", false);
+  assertPager("next", true);
 });
 
 test("tiny viewports clamp vertically; hidden or zero-sized anchors cannot schedule", () => {

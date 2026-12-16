@@ -73,6 +73,13 @@
 
 安装版 1.11.1 的 Pi 主回合已取得原生会话文件，但会话元数据没有保存 Pi 的文件路径。准入读取 UI 会话 ID 后与原生文件路径比较，两者不可能匹配。诊断时按 `taskRef` 查 `loop-plus-clone-review-admission` 和群聊状态，`startedSlots:0` 表示尚未启动验收分支。复测应从实际 VS Code 面板提交任务，检查原生分支和持久化回执，单独运行 Pi RPC `clone` 无法覆盖会话元数据读取链路。见 [Pi 运行时参考](../references/cli-runtime-reference.md#pi-当前-canonical-包-1102026-12-12)。
 
+## 对话 Tab 翻页箭头在无翻页方向时仍显示为禁用
+
+- 现象：标签数超过一页后，第一页仍显示两个箭头，“上一页”是灰色禁用按钮而不是隐藏。
+- 触发条件/根因：改版分页时把渲染守卫从按方向判断改成 `pageCount > 1`，并给按钮传 `disabled`。方向不可用时按钮仍被创建，`conversation-tabs-nav:disabled` 只是变灰，破坏了“不可用方向直接隐藏”的产品约定。
+- 长期规避：翻页按钮的渲染条件由 `shouldShowConversationTabPagerButton(direction, pageIndex, pageCount)` 决定，只有 `pageCount > 1` 且该方向确实可翻时才创建 DOM；`pageCount <= 1` 时不渲染任何箭头，不要用 `disabled` 代替隐藏。
+- 验证：`npm run build && node --test dist/test/session/conversationTabPagination.test.js dist/test/webview/conversationtabsummarytooltip.test.js dist/test/webview/cliPageStaticRenderCoverage.test.js`；真实 Chromium 需渲染完整 Webview，在 340px/240px 宽下分别确认首页只有“下一页”、末页只有“上一页”、全部标签可容纳时无箭头且无横向溢出。
+
 ## Pi reviewer 启动后回执失效，后续批次报 `route-changed`
 
 按 `taskRef` 将 `reviewer-started`、主 Tab 后续的 `runPrompt-interactive-start` 和 `receipt` 的 `stale` 连起来看。`runner-unavailable` 表示验收检查时暂缺原绑定，后续 `route-changed` 也可能来自已替换进程的新绑定编号。子任务自动关页可能与失败同一时刻发生。真实复测要让第二个交付在首个 reviewer 运行时到达，并断言两个批次各自持久化 `parallelReviewed` 和 `reviewReport`，仅验证单批出回执无法覆盖主进程复用。

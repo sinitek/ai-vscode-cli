@@ -4,7 +4,7 @@
 - 类型为 perf
 - 状态为 completed
 - 负责人为 Codex
-- 关联计划为 ../../active/2026-12-10-feature-loop-plus-review-toggle.md，该计划提供全局并行验收开关
+- 关联计划为 [Loop+ 群聊并行验收开关](2026-12-10-feature-loop-plus-review-toggle.md)，该计划提供全局并行验收开关
 
 ## 背景与目标
 
