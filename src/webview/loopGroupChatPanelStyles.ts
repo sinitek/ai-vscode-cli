@@ -1,5 +1,6 @@
 import { CLARIFICATION_DIALOG_STYLES, DIALOG_SHELL_STYLES } from "./modalComponents";
 import { DISABLED_BUTTON_STYLES } from "./viewContentStyles/disabledButtons";
+import { getResponsiveMarkdownTableStyles } from "./viewContentStyles/markdown";
 import { ACCEPTANCE_PLAN_DIALOG_STYLES } from "./viewContentStyles/overlaysModals";
 
 /** 放在通用 Markdown 表格规则之后，避免验收表继续使用宽表横向滚动。 */
@@ -344,18 +345,7 @@ ${DIALOG_SHELL_STYLES}
       .ask-chat-bubble.markdown-body > :last-child {
         margin-bottom: 0;
       }
-      .ask-chat-bubble.markdown-body .markdown-table-wrap {
-        overflow: visible;
-      }
-      .ask-chat-bubble.markdown-body .markdown-table-wrap > table {
-        width: 100%;
-        table-layout: fixed;
-      }
-      .ask-chat-bubble.markdown-body th,
-      .ask-chat-bubble.markdown-body td {
-        padding-inline: min(10px, 1.5vw);
-        overflow-wrap: anywhere;
-      }
+${getResponsiveMarkdownTableStyles(".ask-chat-bubble.markdown-body")}
       .ask-chat-message.waiting {
         justify-content: flex-start;
       }

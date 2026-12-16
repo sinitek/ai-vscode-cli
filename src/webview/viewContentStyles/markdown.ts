@@ -2,6 +2,23 @@ export function getMarkdownStyles(selector: string): string {
   return MARKDOWN_STYLES.split(".message.assistant .bubble").join(selector);
 }
 
+export function getResponsiveMarkdownTableStyles(selector: string): string {
+  return `
+      ${selector} .markdown-table-wrap {
+        overflow: visible;
+      }
+      ${selector} .markdown-table-wrap > table {
+        width: 100%;
+        table-layout: fixed;
+      }
+      ${selector} th,
+      ${selector} td {
+        padding-inline: min(10px, 1.5vw);
+        overflow-wrap: anywhere;
+      }
+`;
+}
+
 export const MARKDOWN_STYLES = `      /* Markdown Styles */
       .message.assistant .bubble .chat-image {
         display: inline-flex;

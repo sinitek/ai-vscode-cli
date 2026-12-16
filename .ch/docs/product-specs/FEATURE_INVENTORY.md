@@ -498,7 +498,7 @@ AI 对话面板的“使用说明”弹窗展示模式说明，将 Markdown 内�
 
 AI 对话消息区在内容更新前距离底部不超过 75px 时自动置底；超过 75px 时保留当前阅读位置，可通过“回到底部”按钮恢复跟随。聊天搜索结果锚定时不自动置底。执行流面板保留独立的 50px 自动跟随阈值。
 
-AI 对话最终答复及普通助手气泡中的 Markdown 表格显示完整单元格边框、表头底色和斑马行，颜色使用 VS Code 主题变量；宽表在气泡内横向滚动。Loop / Loop+ 群聊复用同一套表格样式。实现见 `src/webview/viewContentStyles/markdown.ts`、`src/webview/chatMarkdown.ts`；回归见 `src/test/webview/chatMarkdown.test.ts`。
+AI 对话最终答复及普通助手气泡中的 Markdown 表格显示完整单元格边框、表头底色和斑马行，颜色使用 VS Code 主题变量。最终答复复用 Loop / Loop+ 群聊提问气泡的自适应规则，表格随气泡宽度缩放，表头、长链接、路径和行内代码在单元格内换行，表格无需横向滚动。普通助手气泡和群聊主时间线的普通宽表仍在表格区域内横向滚动。实现见 `src/webview/viewContentStyles/markdown.ts`、`src/webview/chatMarkdown.ts`；回归见 `src/test/webview/chatMarkdown.test.ts`、`scripts/loop_plus_continue_refresh_smoke.cjs`。
 
 Loop+ 群聊「验收结果」气泡里的「审查内容／审查结果」两列表在单元格内换行。标题列使用一致的 8em 固定宽度，结果列填满剩余宽度。长中文、连续英文、URL、路径和行内代码都留在单元格内。样式只作用于验收结果段落中的该表，覆盖有无定位锚点的历史消息与新消息，首次显示和增量刷新走同一挂载。同页普通 Markdown 宽表仍在表格区域内横向滚动。主题边框、表头、斑马行、链接和键盘焦点保持不变。验收表、所在气泡和页面不需要横向滚动。实现见 `src/webview/loopGroupChatPanel.ts`、`src/webview/loopGroupChatPanelStyles.ts`；回归见 `src/test/loop/loopGroupChatPanel.test.ts`。
 

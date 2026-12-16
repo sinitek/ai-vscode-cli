@@ -11,7 +11,7 @@ const { getMarkedScript } = require("../../webview/markdownAssets") as typeof im
 const { getWebviewHtml } = require("../../webview/viewContent") as typeof import("../../webview/viewContent");
 const { buildLoopGroupChatPanelHtml } = require("../../webview/loopGroupChatPanel") as typeof import("../../webview/loopGroupChatPanel");
 const { neutralizeInlineScriptEndTags } = require("../../webview/viewContentHtml") as typeof import("../../webview/viewContentHtml");
-const { getMarkdownStyles, MARKDOWN_STYLES } = require("../../webview/viewContentStyles/markdown") as typeof import("../../webview/viewContentStyles/markdown");
+const { getMarkdownStyles, getResponsiveMarkdownTableStyles, MARKDOWN_STYLES } = require("../../webview/viewContentStyles/markdown") as typeof import("../../webview/viewContentStyles/markdown");
 
 function loadRenderer(): (content: string, options?: { collapseJsonTree?: boolean }) => string {
   const source = `${getMarkedScript()}
@@ -45,6 +45,14 @@ test("shared renderer formats Markdown, code, SVG and JSON with the bundled pars
   assert.doesNotMatch(render('<script>alert("不执行")</script>'), /<script>/u);
   assert.doesNotMatch(render('![图片](javascript:alert(1))'), /<img/u);
   assert.match(render("```svg\n非 SVG 内容\n```"), /language-svg/u);
+});
+
+test("final answer tables fit the bubble and wrap cell content", () => {
+  const styles = getResponsiveMarkdownTableStyles(".message.assistant.message-final-summary .bubble");
+  assert.match(styles, /\.markdown-table-wrap \{\s*overflow: visible;/u);
+  assert.match(styles, /\.markdown-table-wrap > table \{\s*width: 100%;\s*table-layout: fixed;/u);
+  assert.match(styles, /\.bubble th,\s*\.message\.assistant\.message-final-summary \.bubble td \{[^}]*overflow-wrap: anywhere;/u);
+  assert.ok(getWebviewHtml({ cspSource: "self" }).includes(styles));
 });
 
 test("collapses only decision JSON trees to their root object row", () => {

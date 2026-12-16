@@ -10,7 +10,7 @@ import { BASE_STYLES } from "../../webview/viewContentStyles/base";
 import { CHAT_AREA_STYLES } from "../../webview/viewContentStyles/chatArea";
 import { HEADER_TABS_STYLES } from "../../webview/viewContentStyles/headerTabs";
 import { INPUT_CONTROLS_STYLES } from "../../webview/viewContentStyles/inputControls";
-import { MARKDOWN_STYLES } from "../../webview/viewContentStyles/markdown";
+import { getResponsiveMarkdownTableStyles, MARKDOWN_STYLES } from "../../webview/viewContentStyles/markdown";
 import { MESSAGE_BLOCK_STYLES } from "../../webview/viewContentStyles/messages";
 import { CLARIFICATION_DIALOG_STYLES, DIALOG_SHELL_STYLES, renderChatModal, renderModalActions, renderPanelDialog } from "../../webview/modalComponents";
 import { orchestratorClarificationDialogScript } from "../../webview/orchestratorClarificationDialog";
@@ -510,6 +510,7 @@ test("concatenates all static style modules and keeps key selectors available", 
     CHAT_AREA_STYLES,
     MESSAGE_BLOCK_STYLES,
     MARKDOWN_STYLES,
+    getResponsiveMarkdownTableStyles(".message.assistant.message-final-summary .bubble"),
     SYSTEM_TRACE_STYLES,
     TYPING_STATUS_STYLES,
     INPUT_CONTROLS_STYLES,
