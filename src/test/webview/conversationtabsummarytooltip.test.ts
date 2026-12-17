@@ -128,7 +128,7 @@ class DocumentDouble extends EventTargetDouble {
   elementFromPoint(): ElementDouble | null { return this.hit; }
 }
 
-type Tab = { id: string; cli: string; taskSummary?: unknown; running?: boolean; locked?: boolean; errored?: boolean; submitting?: boolean };
+type Tab = { id: string; cli: string; taskSummary?: unknown; running?: boolean; locked?: boolean; errored?: boolean; submitting?: boolean; errorBubbleHighlight?: boolean };
 
 function createHarness(tabs: Tab[] = [
   { id: "a", cli: "codex", taskSummary: "实现任务摘要悬浮提示" },
@@ -158,7 +158,11 @@ function createHarness(tabs: Tab[] = [
     formatConversationTabLabel: (_tab: Tab, label: string) => label,
     getActiveConversationTabId: () => state.conversationTabs.activeTabId,
     getConversationTabSummary,
-    getConversationRuntimeState: (id: string) => getConversationTabSummary(id)?.submitting ? { promptSubmission: {} } : null,
+    getConversationRuntimeState: (id: string) => {
+      const tab = getConversationTabSummary(id);
+      if (tab?.submitting) return { promptSubmission: {}, errorBubbleHighlight: tab.errorBubbleHighlight };
+      return tab?.errorBubbleHighlight ? { promptSubmission: null, errorBubbleHighlight: true } : null;
+    },
     isTabErrored: (id: string) => getConversationTabSummary(id)?.errored,
     isConversationTabRunning: (tab?: Tab) => Boolean(tab?.running),
     isLoopMainTabCloseLocked: (tab?: Tab) => Boolean(tab?.locked),
@@ -425,6 +429,21 @@ test("running tabs take precedence over an intermediate or stale error marker", 
   assert.doesNotMatch(harness.tab("a").className, /\berrored\b/);
   assert.match(harness.tab("b").className, /\berrored\b/);
   assert.doesNotMatch(harness.tab("b").className, /\brunning\b/);
+});
+
+test("error bubble highlights use the existing error class while the task remains busy", () => {
+  const harness = createHarness([
+    { id: "a", cli: "codex", running: true, errorBubbleHighlight: true },
+    { id: "b", cli: "claude", running: true },
+  ]);
+  assert.match(harness.tab("a").className, /\berrored\b/);
+  assert.doesNotMatch(harness.tab("a").className, /\brunning\b/);
+  assert.equal(harness.tab("a").querySelector(".conversation-tab-close")?.disabled, true);
+  assert.match(harness.tab("b").className, /\brunning\b/);
+  harness.state.conversationTabs.tabs[0].errorBubbleHighlight = false;
+  harness.render();
+  assert.match(harness.tab("a").className, /\brunning\b/);
+  assert.doesNotMatch(harness.tab("a").className, /\berrored\b/);
 });
 
 test("viewport invalidation dismisses visible and pending tooltips", () => {

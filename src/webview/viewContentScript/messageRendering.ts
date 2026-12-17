@@ -564,13 +564,38 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function syncTabErrorFromMessage(tabId, message, source) {
-        const runtimeState = getConversationRuntimeState(tabId, { create: false });
-        if (
-          isErrorMessage(message)
-          && !(runtimeState && runtimeState.lastRunStatus === "end")
-          && !isConversationTabRunning(getConversationTabSummary(tabId))
-        ) {
-          setTabErrored(tabId, true, source, message);
+        let runtimeState = getConversationRuntimeState(tabId, { create: false });
+        if (isErrorMessage(message)) {
+          const running = isConversationTabRunning(getConversationTabSummary(tabId));
+          if (runtimeState && runtimeState.lastRunStatus === "end" && !running) {
+            return;
+          }
+          if (running) {
+            runtimeState = getConversationRuntimeState(tabId);
+            clearConversationErrorHighlight(runtimeState);
+            runtimeState.errorBubbleHighlight = { until: Date.now() + 10000, timer: null };
+            renderConversationTabs();
+          } else {
+            setTabErrored(tabId, true, source, message);
+          }
+          return;
+        }
+        const highlight = runtimeState && runtimeState.errorBubbleHighlight;
+        if (!highlight || !message || !String(message.content || "").trim()
+          || isHiddenLoopPlusProtocolPrompt(message.content)
+          || shouldHideSystemRunStatusMessage(message)
+          || (typeof shouldHideParsedTaskListMessage === "function" && shouldHideParsedTaskListMessage(message))) {
+          return;
+        }
+        const remaining = highlight.until - Date.now();
+        if (remaining <= 0) {
+          clearConversationErrorHighlight(runtimeState);
+          renderConversationTabs();
+        } else if (highlight.timer === null) {
+          highlight.timer = window.setTimeout(() => {
+            clearConversationErrorHighlight(runtimeState);
+            renderConversationTabs();
+          }, remaining);
         }
       }
 
@@ -1811,7 +1836,9 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function isTabErrored(tabId) {
-        return Boolean(tabId && typeof tabId === "string" && erroredTabIds.has(tabId));
+        return Boolean(tabId && typeof tabId === "string" && (
+          erroredTabIds.has(tabId) || getConversationRuntimeState(tabId, { create: false })?.errorBubbleHighlight
+        ));
       }
 
       function setTabErrored(tabId, errored, source, message) {
@@ -2395,7 +2422,9 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
             tabItem.classList.add("active");
           }
           const mainTaskStatus = tab.loopTaskRole === "main" ? tab.loopTaskStatus : undefined;
-          if (isConversationTabRunning(tab)) {
+          if (getConversationRuntimeState(tab.id, { create: false })?.errorBubbleHighlight) {
+            tabItem.classList.add("errored");
+          } else if (isConversationTabRunning(tab)) {
             tabItem.classList.add("running");
           } else if (mainTaskStatus === "completed") {
             tabItem.classList.add("completed");

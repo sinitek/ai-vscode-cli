@@ -44,7 +44,7 @@ function harness() {
   };
   vm.createContext(context);
   vm.runInContext([
-    functions(core, ["syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState"]),
+    functions(core, ["syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState", "clearConversationErrorHighlight"]),
     functions(queue, ["canQueuePrompt", "canAppendPrompt", "applyPromptAppendAvailability", "clearPromptInputAfterSend", "queuePromptForLater", "updateQueueIndicator", "clearQueuedPromptIndex", "flushPendingPromptQueue"]),
     functions(ui, ["syncRunConflictOverlay", "closeRunConflictOverlay"]),
     functions(overlays, ["queueConflictPromptForLater", "appendConflictPrompt", "applyPromptAppendResult"]),

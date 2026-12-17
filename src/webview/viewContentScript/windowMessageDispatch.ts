@@ -152,6 +152,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           }
           if (data.type === "assistantDelta") {
             const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
+            syncTabErrorFromMessage(eventTabId, { role: "assistant", id: data.id, content: data.content }, data.type);
             if (String(data.content || "").trim()) {
               settlePromptSubmission(eventTabId, null, true);
               setTabErrored(eventTabId, false, data.type, data);

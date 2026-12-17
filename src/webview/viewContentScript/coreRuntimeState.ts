@@ -30,6 +30,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           currentRunPrompt: "",
           lastRunStatus: "",
           lastRunStatusMessage: "",
+          errorBubbleHighlight: null,
           vibeTaskCompleted: false,
           activeRunActivity: "",
           tokensInContextWindow: null,
@@ -87,6 +88,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         }
         Object.keys(conversationRuntimeByTabId).forEach((key) => {
           if (!validKeys.has(key)) {
+            clearConversationErrorHighlight(conversationRuntimeByTabId[key]);
             delete conversationRuntimeByTabId[key];
           }
         });
@@ -328,11 +330,19 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
 
       }
 
+      function clearConversationErrorHighlight(runtimeState) {
+        if (runtimeState.errorBubbleHighlight) {
+          window.clearTimeout(runtimeState.errorBubbleHighlight.timer);
+          runtimeState.errorBubbleHighlight = null;
+        }
+      }
+
       function resetConversationRuntimeState(tabId) {
         const runtimeState = getConversationRuntimeState(tabId, { create: false });
         if (!runtimeState) {
           return;
         }
+        clearConversationErrorHighlight(runtimeState);
         resetTaskListState(ensureRuntimeTaskList(runtimeState), 0);
         ensureRuntimeStateMessages(runtimeState).length = 0;
         runtimeState.messagesLoaded = true;

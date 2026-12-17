@@ -26,7 +26,7 @@ function element() {
   };
 }
 
-/** Runs production dispatch, status, error classification and activity logic; DOM/timers stay inert. */
+/** Runs production dispatch and status logic with an explicit clock and inert DOM. */
 export function createRunStatusHarness() {
   let listener: ((event: { data: Record<string, unknown> }) => void) | undefined;
   let activeTabId = "active";
@@ -35,6 +35,9 @@ export function createRunStatusHarness() {
   const renderedTraces: unknown[] = [];
   const tabSummaries = new Map<string, Record<string, unknown>>();
   const noop = () => {};
+  let now = 100000;
+  let timerId = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
   const elements = {
     sendPrompt: element(), promptInput: element(), newSession: element(), stopRun: element(),
     thinkingMode: element(), historyButton: element(), runWait: element(), runWaitTime: element(), runStatusText: element(),
@@ -45,7 +48,7 @@ export function createRunStatusHarness() {
       "flushPendingPromptQueue", "syncConversationControlsForActiveTab",
       "updateAppHeight", "scheduleAppHeightUpdate", "renderConversationTabs", "updateRunPromptButton",
       "syncRunPromptOverlay", "pruneRenderedConversationViews", "syncActiveMessagesFromRuntime", "resetTaskListState",
-      "setMessagesForTab", "postTabDiagnostic",
+      "setMessagesForTab", "postTabDiagnostic", "appendAssistantDelta", "appendRunRawStream",
       "syncResetSessionAvailability", "syncLongTermMemoryWorkspaceControl", "syncCodeGraphWorkspaceControl",
       "syncInteractiveOptions", "stopRunWaitTimer", "closeRunPromptOverlay", "closeRunStreamOverlay",
       "updateRunWaitTime", "updateRunStreamButton",
@@ -56,10 +59,16 @@ export function createRunStatusHarness() {
     appendMessage: (message: unknown) => { renderedMessages.push(message); },
     applyTraceSegment: (segment: unknown) => { renderedTraces.push(segment); },
     window: {
+      setTimeout(callback: () => void, delay: number) {
+        timers.set(++timerId, { at: now + delay, callback });
+        return timerId;
+      },
+      clearTimeout(id: number) { timers.delete(id); },
       addEventListener(type: string, handler: typeof listener) {
         if (type === "message") { listener = handler; }
       },
     },
+    Date: class extends Date { static now() { return now; } },
     vscode: { postMessage: noop },
     conversationRuntimeByTabId: Object.create(null),
     hydrationMessages: [] as Array<{ role: string; content: string }>,
@@ -82,6 +91,7 @@ export function createRunStatusHarness() {
     [VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE, [
       "createTaskListState", "createConversationRuntimeState", "resolveConversationRuntimeKey", "getConversationRuntimeState",
       "syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState", "normalizeRunActivity", "isRunStatusSummaryText",
+      "clearConversationErrorHighlight", "shouldHideSystemRunStatusMessage",
       "getActiveConversationRuntimeState", "ensureRuntimeStateMessages", "ensureRuntimeTaskList", "isRuntimeStateForActiveTab",
       "deriveLatestRunPromptFromMessages", "deriveLatestRunStatusMessageFromMessages", "deriveVibeTaskCompletionFromMessages",
       "hydrateRunArtifactsFromMessages",
@@ -122,6 +132,16 @@ export function createRunStatusHarness() {
   };
   return {
     context, erroredTabIds, send, run, message, tabState, elements, renderedMessages, renderedTraces,
+    advance: (milliseconds: number) => {
+      now += milliseconds;
+      for (const [id, timer] of timers) {
+        if (timer.at <= now) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    },
+    pendingTimerCount: () => timers.size,
     setTabSummary: (tabId: string, summary: Record<string, unknown>) => tabSummaries.set(tabId, { id: tabId, ...summary }),
     isTabBusy: (tabId: string) => {
       context.inspectTabId = tabId;

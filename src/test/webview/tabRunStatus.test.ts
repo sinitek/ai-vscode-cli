@@ -4,7 +4,6 @@ import {
   projectConversationTabRunningFlow,
   type ConversationTabRunningFlowCheck,
 } from "../../conversationTabRunningFlow";
-import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
 import { createRunStatusHarness } from "./tabRunStatusHarness";
 
 test("restored unfinished turns never inherit an earlier turn's completion summary", () => {
@@ -121,38 +120,105 @@ test("a fresh main snapshot wins over an earlier idle check and missing message 
   assert.equal(harness.tabState("background").running, false);
 });
 
-function createErrorSync() {
-  const source = VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING;
-  const start = source.indexOf("      function syncTabErrorFromMessage(");
-  const end = source.indexOf("\n      function ", start + 1);
-  assert.ok(start >= 0 && end > start);
-  const tabs = new Map([
-    ["active", { id: "active", running: true }],
-    ["background", { id: "background", running: true }],
-    ["idle", { id: "idle", running: false }],
-  ]);
-  const errored = new Set<string>();
-  const sync = new Function(
-    "isErrorMessage", "getConversationTabSummary", "isConversationTabRunning", "setTabErrored", "getConversationRuntimeState",
-    `${source.slice(start, end)}; return syncTabErrorFromMessage;`,
-  )(
-    (message: { role?: string; error?: boolean } | null) => Boolean(message?.error),
-    (tabId: string) => tabs.get(tabId) ?? null,
-    (tab: { running: boolean } | null) => Boolean(tab?.running),
-    (tabId: string, value: boolean) => { if (value) errored.add(tabId); else errored.delete(tabId); },
-    () => null,
-  ) as (tabId: string, message: unknown) => void;
-  return { tabs, errored, sync };
-}
-
-test("intermediate trace and system errors do not fail active or background running tabs", () => {
-  const { errored, sync } = createErrorSync();
+test("running error bubbles highlight only their owning tab across message entry points", () => {
   for (const tabId of ["active", "background"]) {
-    for (const role of ["trace", "system"]) {
-      sync(tabId, { role, error: true });
-      assert.equal(errored.has(tabId), false);
+    for (const type of ["appendMessage", "replaceMessage", "traceSegment"]) {
+      for (const role of ["trace", "system"]) {
+        const harness = createRunStatusHarness();
+        harness.run(tabId, "start");
+        if (type === "traceSegment") {
+          harness.send({ type, tabId, id: "error", content: "error: 流式错误" });
+        } else {
+          harness.message(tabId, type, role);
+        }
+        assert.equal(harness.tabState(tabId).errored, true, `${tabId}:${type}:${role}`);
+        assert.equal(harness.tabState(tabId).running, true);
+        assert.equal(harness.erroredTabIds.has(tabId), false);
+        assert.equal(harness.tabState(tabId === "active" ? "background" : "active").errored, false);
+      }
     }
   }
+});
+
+test("normal bubbles and assistant deltas release the border only after ten seconds", () => {
+  for (const tabId of ["active", "background"]) {
+    for (const type of ["appendMessage", "replaceMessage", "traceSegment", "assistantDelta"]) {
+      const harness = createRunStatusHarness();
+      harness.run(tabId, "start");
+      harness.message(tabId);
+      harness.advance(2000);
+      if (type === "appendMessage" || type === "replaceMessage") {
+        harness.message(tabId, type, "system", "恢复正常输出");
+      } else {
+        harness.send({ type, tabId, id: "normal", content: "恢复正常输出" });
+      }
+      harness.advance(7999);
+      assert.equal(harness.tabState(tabId).errored, true, `${tabId}:${type}`);
+      harness.advance(1);
+      assert.equal(harness.tabState(tabId).errored, false, `${tabId}:${type}`);
+      assert.equal(harness.tabState(tabId).running, true);
+    }
+  }
+});
+
+test("elapsed time, empty messages, raw output and run completion do not release an unrecovered border", () => {
+  const harness = createRunStatusHarness();
+  harness.run("active", "start");
+  harness.message("active");
+  harness.advance(20000);
+  harness.message("active", "appendMessage", "assistant", "  ");
+  harness.message("active", "appendMessage", "system", "任务已完成，执行 00:10");
+  harness.send({ type: "rawStreamDelta", tabId: "active", content: "协议输出" });
+  harness.run("active", "end");
+  assert.equal(harness.tabState("active").errored, true);
+  assert.equal(harness.pendingTimerCount(), 0);
+  harness.message("active", "appendMessage", "assistant", "正常回复");
+  assert.equal(harness.tabState("active").errored, false);
+});
+
+test("each new error starts another ten-second hold and waits for fresh recovery", () => {
+  const harness = createRunStatusHarness();
+  harness.run("active", "start");
+  harness.message("active");
+  harness.message("active", "appendMessage", "assistant", "恢复");
+  harness.advance(9000);
+  harness.message("active");
+  assert.equal(harness.pendingTimerCount(), 0);
+  harness.advance(1000);
+  assert.equal(harness.tabState("active").errored, true);
+  harness.message("active", "appendMessage", "trace", "工具正常输出");
+  harness.advance(8999);
+  assert.equal(harness.tabState("active").errored, true);
+  harness.advance(1);
+  assert.equal(harness.tabState("active").errored, false);
+});
+
+test("reset and tab pruning cancel pending error highlight timers", () => {
+  for (const cleanup of ["reset", "prune"]) {
+    const harness = createRunStatusHarness();
+    harness.run("background", "start");
+    harness.message("background");
+    harness.message("background", "appendMessage", "assistant", "恢复");
+    assert.equal(harness.pendingTimerCount(), 1);
+    if (cleanup === "reset") harness.reset("background");
+    else harness.prune([]);
+    assert.equal(harness.pendingTimerCount(), 0);
+    assert.equal(harness.tabState("background").errored, false);
+    harness.run("background", "start");
+    harness.message("background");
+    harness.advance(20000);
+    assert.equal(harness.tabState("background").errored, true);
+  }
+});
+
+test("a Loop main tab still highlights errors between CLI turns", () => {
+  const harness = createRunStatusHarness();
+  harness.setTabSummary("background", { loopTaskRole: "main", loopTaskRunning: true });
+  harness.run("background", "start");
+  harness.run("background", "end");
+  harness.message("background");
+  assert.equal(harness.tabState("background").errored, true);
+  assert.equal(harness.tabState("background").running, true);
 });
 
 for (const tabId of ["active", "background"]) {
@@ -247,13 +313,13 @@ test("new runs clear old failures but later real failures remain visible", () =>
 });
 
 test("an idle failure stays visible without letting unrelated or empty messages clear it", () => {
-  const { errored, sync } = createErrorSync();
-  sync("idle", { role: "system", error: true });
-  assert.equal(errored.has("idle"), true);
-  sync("idle", null);
-  sync("idle", { role: "trace", error: false });
-  assert.equal(errored.has("idle"), true);
-  assert.equal(errored.has("active"), false);
+  const harness = createRunStatusHarness();
+  harness.message("idle", "appendMessage", "system");
+  assert.equal(harness.tabState("idle").errored, true);
+  harness.message("idle", "appendMessage", "trace", "");
+  harness.message("idle", "appendMessage", "trace", "正常 trace");
+  assert.equal(harness.tabState("idle").errored, true);
+  assert.equal(harness.tabState("active").errored, false);
 });
 
 for (const tabId of ["active", "background"]) {
@@ -284,18 +350,21 @@ for (const tabId of ["active", "background"]) {
     for (const role of ["trace", "system"]) {
       view.message(tabId, "appendMessage", role, "error: CODEX_THREAD_HANDOFF_FAILED");
       view.message(tabId, "replaceMessage", role, "error: CODEX_THREAD_HANDOFF_FAILED");
-      assert.equal(view.tabState(tabId).errored, false);
+      assert.equal(view.tabState(tabId).errored, true);
     }
     view.send({ type: "traceSegment", tabId, content: "error: CODEX_THREAD_HANDOFF_FAILED" });
-    assert.equal(view.tabState(tabId).errored, false);
+    assert.equal(view.tabState(tabId).errored, true);
     view.run(tabId, "end");
     assert.equal(view.runtime(tabId).vibeTaskCompleted, true);
-    assert.deepEqual(view.tabState(tabId), { running: false, errored: false, activity: "", lastRunStatus: "end" });
+    assert.deepEqual(view.tabState(tabId), { running: false, errored: true, activity: "", lastRunStatus: "end" });
     for (const role of ["trace", "system"]) {
       view.message(tabId, "appendMessage", role, "error: late CODEX_THREAD_HANDOFF_FAILED");
       view.message(tabId, "replaceMessage", role, "error: late CODEX_THREAD_HANDOFF_FAILED");
     }
     view.send({ type: "traceSegment", tabId, content: "error: late CODEX_THREAD_HANDOFF_FAILED" });
+    assert.equal(view.tabState(tabId).errored, true);
+    view.advance(10000);
+    view.send({ type: "assistantDelta", tabId, id: "recovered", content: "正常输出" });
     assert.equal(view.tabState(tabId).errored, false);
     assert.equal(JSON.stringify(view.tabState("main-review")), parent);
     if (tabId === "active") {
