@@ -2,7 +2,7 @@
 memory_type: event_memory
 scope: project
 status: active
-last_verified_at: 2026-12-06
+last_verified_at: 2026-12-17
 source_of_truth: .ch/docs/memory/EVENT_MEMORY.md
 derived_from: []
 supersedes: []
@@ -41,6 +41,7 @@ related_paths: []
 
 | 日期 | 类型 | 事件 | 结果/原因 | 可复用结论 | 来源 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-17 | 失败原因 / 成功方案 | Loop 与 Loop+ 新任务在身份目录提交前报锁忙 | 两种模式共用的 `transaction.lock` 遗留 0 字节空锁且没有进程句柄；仓库原始锁逻辑在真实 UI 对照中保留空锁并未创建经典 Loop。空锁最初为何留下仍未证实 | 不删除锁保护；仅在确认是本机文件系统、系统句柄查询成功且无人持有，并复核文件身份不变后自动回收。修复后真实 UI 与本地 DSH 替身验证两种模式新任务启动 | [身份事务锁恢复计划](../exec-plans/completed/2026-12/2026-12-17-bugfix-loop-identity-lock-recovery.md)；[本地开发手册](../runbooks/local-development.md#共享文件锁恢复) |
 | 2026-12-11 | 失败原因 | 重启后旧 Loop 群聊继续执行被拒绝 | 同一 CLI 会话最近一轮属于后续任务，标签按消息归属被排除 | 显式续跑根据任务的持久会话绑定找回空闲标签，并核对后续任务执行权 | [宿主中断恢复](../design-docs/loop-crash-recovery.md) |
 | 2026-12-05 | 失败原因 | Loop+ 已打开验收 Tab，首份回执却被转交主审 | 宿主把执行规则和程序方法名当成缺失的交付文件 | 用原报告和当时的文件回放，核对最后保存的并行验收结论，并移走一个必需文件验证兜底 | [并行验收回执排查](../runbooks/PITFALLS.md#loop-并行验收回执解析失败) |
 | 2026-12-03 | 失败原因 / 成功方案 | Loop+ 生成器通过了三项验收，宿主却重复请求同一批次 | 模型重抄长 JSON 时提前关闭验收数组，后续片段又覆盖了字段诊断 | 用按调用隔离的短回执选择已校验正文，按冻结批次重新验证后提交 | [决策交接](../design-docs/loop-plus-scheduling.md#状态感知决策形状) |

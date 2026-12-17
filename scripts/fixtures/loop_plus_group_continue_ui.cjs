@@ -1113,7 +1113,7 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, shadowMissingMain, crashApplication, crashExtensionHostOnly, explicitReconnectAfterHostCrash, automaticWake, recoveryMode = "task-id", evidenceDir, classicLoop = false }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, shadowMissingMain, crashApplication, crashExtensionHostOnly, explicitReconnectAfterHostCrash, automaticWake, recoveryMode = "task-id", evidenceDir, classicLoop = false, seedUnownedEmptyIdentityLock = false }) {
   const crashes = crashApplication || crashExtensionHostOnly;
   const classicAutoRestore = classicLoop && crashApplication && recoveryMode === "auto-restore";
   const classicTaskIdCrash = classicLoop && crashApplication && recoveryMode === "task-id";
@@ -1136,6 +1136,13 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
   assert.equal(report.activation.homeIsolated, true);
   assert.equal(activation.isActive, true);
   assert.equal(activation.extensionId, extensionId);
+  if (seedUnownedEmptyIdentityLock) {
+    const lockFile = path.join(home, ".sinitek_cli", "loop-task-identities", "transaction.lock");
+    report.identityLockStartup = {
+      lockPresent: fs.existsSync(lockFile),
+      lockSize: fs.existsSync(lockFile) ? fs.statSync(lockFile).size : null,
+    };
+  }
   await waitForJson(port, readyDeadline);
   let browser = await connect(port);
   try {
@@ -1920,7 +1927,7 @@ function productLoopLines(home) {
     try { text = fs.readFileSync(path.join(dir, name), "utf8"); } catch { continue; }
     if (text.length > 1_500_000) text = text.slice(-1_500_000);
     for (const line of text.split("\n")) {
-      if (/^\[/.test(line) && /loop-plus-(started|protocol|main-terminal|main-interrupted|invocation)|loop-group-chat-continue|hiddenRetry|main-ai/i.test(line)) {
+      if (/^\[/.test(line) && /loop-plus-(started|protocol|main-terminal|main-interrupted|invocation)|loop-group-chat-continue|loop-task-store-(update-rejected|write-error)|hiddenRetry|main-ai/i.test(line)) {
         lines.push(line.replace(/\/Users\/[^ "']+/g, "<path>").slice(0, 360));
       }
     }
@@ -2010,6 +2017,17 @@ async function runGroupContinueHost(options) {
     activeConfigIdByCli: { dsh: activated.profileId },
     interactiveModeByCli: { dsh: "loop_plus" },
   }, null, 2));
+  let identityLockSeed;
+  if (options.seedUnownedEmptyIdentityLock) {
+    const identityDirectory = path.join(home, ".sinitek_cli", "loop-task-identities");
+    const lockFile = path.join(identityDirectory, "transaction.lock");
+    fs.mkdirSync(identityDirectory, { recursive: true });
+    fs.writeFileSync(path.join(identityDirectory, "catalog.json"), JSON.stringify({
+      version: 1, ready: true, roots: [], owned: {}, files: {},
+    }));
+    fs.writeFileSync(lockFile, "", { flag: "wx", mode: 0o600 });
+    identityLockSeed = { lockSize: fs.statSync(lockFile).size, catalogReady: true };
+  }
   const port = await freePort();
   const testEntry = path.join(root, "extension-host-test.js");
   const recoveryMode = options.recoveryMode || "task-id";
@@ -2057,6 +2075,7 @@ async function runGroupContinueHost(options) {
     extensionId,
     host: options.crashExtensionHostOnly ? "isolated-workbench-installed-extension" : "real-extension-development-host",
     cli: "local-dsh-jsonrpc-stub",
+    ...(identityLockSeed ? { identityLockSeed } : {}),
     command: code,
     args: args.map((arg) => arg.replace(root, "<run-root>")),
     node: process.version,
@@ -2158,7 +2177,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication || options.crashExtensionHostOnly ? relaunch : undefined, dropMainTab: options.dropMainTab, shadowMissingMain: options.shadowMissingMain, crashApplication: options.crashApplication, crashExtensionHostOnly: options.crashExtensionHostOnly, explicitReconnectAfterHostCrash: options.explicitReconnectAfterHostCrash, automaticWake: options.automaticWake, recoveryMode, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication || options.crashExtensionHostOnly ? relaunch : undefined, dropMainTab: options.dropMainTab, shadowMissingMain: options.shadowMissingMain, crashApplication: options.crashApplication, crashExtensionHostOnly: options.crashExtensionHostOnly, explicitReconnectAfterHostCrash: options.explicitReconnectAfterHostCrash, automaticWake: options.automaticWake, recoveryMode, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop, seedUnownedEmptyIdentityLock: options.seedUnownedEmptyIdentityLock });
     report.ok = true;
   } catch (error) {
     report.ok = false;

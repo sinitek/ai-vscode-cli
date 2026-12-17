@@ -130,6 +130,20 @@ const SCENARIOS = [
     failure: "超时、候选仍指向共享 dist、任务或群聊身份变化、页数变化、重复操作增加主调用、宿主插件报错，或进程组没有排空。",
   },
   {
+    id: "classic-group-continue-empty-identity-lock",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "在隔离 HOME 的身份目录中预置无人持有的 0 字节 transaction.lock，通过真实工作台 UI 创建经典 Loop，并完成一次本地 DSH 续跑。",
+    expected: "扩展启动时安全回收空锁，经典 Loop 持久化成功并进入本地 DSH；活锁场景另由锁恢复单测覆盖。",
+    failure: "空锁仍阻止创建、Loop 未进入本地 DSH、任务身份/群聊不稳定、插件报错或隔离进程组未排空。",
+  },
+  {
+    id: "loop-plus-group-continue-empty-identity-lock",
+    lane: "group-continue-host", timeoutMs: 240000,
+    input: "在隔离 HOME 的身份目录中预置无人持有的 0 字节 transaction.lock，通过真实工作台 UI 创建 Loop+，并完成一次本地 DSH 续跑。",
+    expected: "扩展启动时安全回收空锁，Loop+ 持久化成功并进入本地 DSH；活锁场景另由锁恢复单测覆盖。",
+    failure: "空锁仍阻止创建、Loop+ 未进入本地 DSH、任务身份/群聊不稳定、插件报错或隔离进程组未排空。",
+  },
+  {
     id: "group-continue-reload",
     lane: "group-continue-host",
     timeoutMs: 210000,
@@ -1070,11 +1084,12 @@ async function launchGroupContinueHost(scenario) {
       explicitReconnectAfterHostCrash,
       recoveryMode: scenario.id.endsWith("auto-restore") || explicitReconnectAfterHostCrash ? "auto-restore" : "task-id",
       scenarioName: scenario.id,
+      seedUnownedEmptyIdentityLock: scenario.id.endsWith("empty-identity-lock"),
       automaticWake: scenario.id === "group-watchdog-crash",
       dropMainTab: classicMissingMain || scenario.id === "group-continue-restart-missing-main",
       shadowMissingMain,
       timeoutMs: scenario.timeoutMs,
-      evidenceDir: path.join(product, ".tmp/loop-plus-protocol-regression"),
+      evidenceDir: process.env.SINITEK_LOOP_CONTINUE_EVIDENCE_DIR || path.join(product, ".tmp/loop-plus-protocol-regression"),
     });
     if (!report.ok) throw new Error(report.error || report.pluginError || report.cleanup?.reason || "group continue observation failed");
     const elapsedMs = Date.now() - started;
@@ -1280,7 +1295,7 @@ async function main() {
     tabCloseOwnedBy: "lp495 round-495-loopplus-noaccept-tab-identity-20261127",
     finalCandidateHostVerification: "separately assigned",
   };
-  const evidence = path.join(product, ".tmp/loop-plus-protocol-regression");
+  const evidence = process.env.SINITEK_LOOP_CONTINUE_EVIDENCE_DIR || path.join(product, ".tmp/loop-plus-protocol-regression");
   fs.mkdirSync(evidence, { recursive: true });
   fs.writeFileSync(path.join(evidence, "latest-report.json"), `${JSON.stringify(summary, null, 2)}\n`);
   console.log(`[loop-plus-protocol-regression] SUMMARY ${JSON.stringify(summary)}`);
