@@ -16,6 +16,18 @@
 - `loop-task-identities/catalog.json.ready=false` 表示索引尚未完整提交，事务中断可能留下该状态。扩展启动和 Loop 提示词启动会在事务锁内核验并重建普通、历史及已登记受控任务来源，成功时保留退役身份并恢复可读性。损坏、重复 ID、未知文件或来源不可读时会保留拒绝状态并写 `loop-task-identity-recovery-rejected` 固定诊断；不要手工改成 true、删除目录或清理未知锁。查看错误提示和诊断后修复来源可读性，再重启重试。实现与故障注入边界见[崩溃恢复规则](../design-docs/loop-crash-recovery.md)。Windows 执行权不再依赖硬链接，原生 Windows 测试仍需在 Windows 机器运行。
 - 强杀应用还可能遗留独立的 `tasks.json.lock` 空锁。它不是身份目录的 ready 标记，缺少所有者证明时不能自动删除。正常重启与硬杀场景分别记录，详见[验收和未覆盖边界](../exec-plans/completed/2026-12/2026-12-08-bugfix-loop-group-chat-restart.md#真实模拟与失败分类)。
 
+## 恢复后提问弹窗无法关闭且群聊一直加载
+
+2026-12-18 排查确认，已安装的 1.11.6 与修复前仓库 1.11.7 生成的群聊页面均存在初始化顺序缺陷。当前源码已修复，未发布或替换已安装插件。
+
+- 提问弹窗打开状态来自 Webview 的 `askDialog.open` 或沟通目录 `ask-thread.json` 的 `dialogOpen`。页面恢复时同步调用 `renderAskThread()`、`restoreDialogState()`。任一路径在初始化阶段显示提问弹窗，都会进入 `replaceHtml()`，读取尚未初始化的 `const timelineDisclosureStates` 并抛出 `ReferenceError: Cannot access 'timelineDisclosureStates' before initialization`。空提问历史也能触发。
+- 后续关闭按钮、遮罩和 Esc 事件均未完成绑定，`finishInitialRender()` 未执行，页面没有发送 `loopGroupChatChat:domReady`，加载层也未隐藏。此时不能根据“按钮无响应”推断主模型仍在运行或任务存储被锁住。宿主对遗留提问 `running` 的停止结算保留 `dialogOpen`，不会解决页面初始化错误。
+- 定向验证使用真实生成 HTML、合成提问状态和 headless Chromium。两个版本、Loop 与 Loop+ 共 32 个组合中，24 个带打开状态的组合复现同一异常，8 个初始关闭的对照正常。另在正常打开弹窗后保存状态并重载页面，两种模式均复现。仅在内存测试页提前初始化该 Map 后，恢复、草稿、关闭按钮、Esc、遮罩及增量补丁对照通过。以上没有强杀真实 VS Code，不构成某个用户任务的现场归因，也没有读取或修改真实任务数据。
+- 修复将首次渲染和弹窗恢复移至渲染状态初始化、关闭事件绑定之后，同时保持它们先于可见性刷新和卸载保存事件。新页面默认关闭提问弹窗，不再从任一旧打开标记或异步历史打开。保留草稿及提问历史，迁移旧草稿时优先采用当前格式草稿，包含用户已清空的空字符串。关闭不发送中止或重放请求，补充需求与继续说明保持原有恢复行为。
+- 修复前 235 项相关单测通过，说明局部脚本与 HTML 断言可能遗漏完整页面启动的执行顺序。现已在 `src/test/loop/loopGroupChatPanel.test.ts` 补充草稿迁移、默认关闭与初始化顺序断言，在 `scripts/loop_plus_continue_refresh_smoke.cjs` 使用真实生成 HTML 回归两种模式、宿主与 Webview 打开标记、空历史、异步历史、旧状态、重载、宽窄视口、三种关闭方式及其它弹窗恢复。实现入口为 `src/webview/loopGroupChatPanel.ts`，状态读取与中断结算见 `src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/loopAskThread.ts`。
+- 修复后本机 macOS 验证通过。`npm run build` 成功，`node --test dist/test/loop/loopGroupChatPanel.test.js dist/test/loop/loopGroupChatCoordinator.test.js dist/test/loop/loopAskThread.test.js` 通过 237 项，提问执行与队列两份测试另通过 19 项。`npm run test:page` 通过 596 项，其中包含面板测试，数量不累加。配置隔离的 `PLAYWRIGHT_MODULE` 和本机 Chrome `CHROMIUM_PATH` 后，`node --test scripts/loop_plus_continue_refresh_smoke.cjs` 通过 75 项，含新增的 24 项恢复场景，无页面、控制台或请求错误。Ontology 校验及 9 项 skill 单测通过。未执行真实 VS Code 强崩溃、真实模型、Windows/Linux 原生或全仓单测。
+- 浏览器整组首次运行在原有重连测试出现虚拟时钟边界失败，首次推进 5000ms 后尚无刷新。对照原有 helper 及加入时间观测后均通过，属于测试时钟仍随实时时间推进的边界不稳定。夹具在首屏就绪后先暂停到两个刷新周期之间，再推进完整周期，未改变产品刷新间隔。该项独立连续五次及最终 75 项整组均通过。
+
 ## 经典 Loop 强杀后的群聊恢复与续跑失败
 
 - 按实际到达的阶段定位。按 ID 场景在强杀前须等关闭群聊的布局落盘，重启命令前群聊编辑器应为零。若整应用崩溃前等待布局持久化出现 `workspaceId=null`、`layoutSaved=false`，已验证的原因是隔离运行根通过符号链接传入后，VS Code 保存的工作区 URI 与夹具解析出的实体路径不一致。对此使用短实体运行根，并保留短 `TMPDIR` 后通过；不要把符号链接短别名当作布局场景的通用解法。若尚未到布局保存阶段，先检查扩展宿主是否启动，不要把该布局诊断套用到 socket 错误。若已重启，分别检查原群聊编辑器是否恢复、Webview 是否完成绑定，以及精确匹配原任务后是否写回 `stopped + runtimeInterrupted:true`。两条路径的布局与页面判据见[测试基线](../TESTING.md#当前定位)。

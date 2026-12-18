@@ -44,21 +44,130 @@ async function openGroupChat(context, initialState = state, viewport, options = 
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   page.on("requestfailed", (request) => errors.push(request.url()));
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, undefined, 1, undefined,
+  page.on("response", (response) => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, options.askThread, 1, undefined,
     options.reconnectToken ? { reconnectToken: options.reconnectToken } : undefined);
   await page.route("https://group-chat.test/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }));
-  await page.addInitScript(() => {
-    let stored;
+  await page.addInitScript((initialStoredState) => {
+    let stored = JSON.parse(sessionStorage.getItem("group-chat-state")) ?? initialStoredState;
     window.posted = [];
-    window.acquireVsCodeApi = () => ({ getState: () => stored, setState: (value) => { stored = value; }, postMessage: (message) => window.posted.push(message) });
-  });
+    window.readStoredState = () => stored;
+    window.acquireVsCodeApi = () => ({ getState: () => stored, setState: (value) => {
+      stored = value;
+      sessionStorage.setItem("group-chat-state", JSON.stringify(value));
+    }, postMessage: (message) => window.posted.push(message) });
+  }, options.storedState);
   if (options.controlClock) await page.clock.install();
   await page.goto("https://group-chat.test/");
   await page.waitForFunction(() => window.posted.some((message) => message.type === "loopGroupChatChat:domReady"));
+  // Freeze between interval ticks before advancing complete refresh cycles.
+  if (options.controlClock) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
   const deliver = (data) => page.evaluate((message) => window.dispatchEvent(new MessageEvent("message", { data: message })), data);
   const refresh = (generation, changes) => deliver(buildLoopGroupChatPanelContentPatch({ ...initialState, task: { ...initialState.task, ...changes } }, generation));
   const requests = () => page.evaluate(() => window.posted.filter((message) => message.type === "loopGroupChatChat:continueTask"));
   return { page, deliver, refresh, requests, button: page.locator('[data-action="continueTask"]'), dialog: page.locator("#continueDialogBackdrop") };
+}
+
+for (const mode of ["Loop", "Loop+"]) {
+  const liveState = { ...state, task: { ...task, status: "running" }, loopPlus: mode === "Loop+" ? state.loopPlus : undefined };
+  const thread = { version: 1, dialogOpen: true, running: true, updatedAt: 1, messages: [
+    { id: "question", role: "user", content: "恢复前的问题", createdAt: 1 },
+    { id: "answer", role: "assistant", content: "恢复前的部分回答", createdAt: 2, streaming: true },
+  ] };
+  for (const scenario of [
+    { name: "宿主打开标记", askThread: thread },
+    { name: "空历史打开标记", askThread: { ...thread, running: false, messages: [] }, empty: true },
+    { name: "Webview 打开标记", storedState: { askDialog: { open: true, draft: "恢复的草稿" } } },
+    { name: "双侧打开标记", askThread: thread, storedState: { askDialog: { open: true, draft: "恢复的草稿" } } },
+    { name: "Webview 已关闭", askThread: thread, storedState: { askDialog: { open: false, draft: "关闭时的草稿" } } },
+    { name: "旧版提问状态", storedState: { dialog: { open: true, mode: "ask", prompt: "旧版草稿" } } },
+    { name: "异步历史宿主打开标记", deferred: true },
+    { name: "异步历史 Webview 打开标记", deferred: true, storedState: { askDialog: { open: true, draft: "恢复的草稿" } } },
+  ]) {
+    test(`${mode} 提问恢复默认关闭弹窗，${scenario.name}`, async (context) => {
+      const initialState = { ...liveState, historyLoading: Boolean(scenario.deferred) };
+      const { page, deliver } = await openGroupChat(context, initialState, undefined, scenario);
+      const dialog = page.locator("#askChatBackdrop");
+      const expectedDraft = scenario.storedState?.askDialog?.draft ?? scenario.storedState?.dialog?.prompt ?? "";
+      assert.equal(await dialog.isHidden(), true);
+      assert.equal(await dialog.getAttribute("aria-hidden"), "true");
+      assert.equal(await page.locator("#groupChatLoading").isHidden(), true);
+      assert.equal(await page.locator("#askChatInput").inputValue(), expectedDraft);
+      assert.equal(await page.evaluate(() => window.readStoredState().askDialog.open), false);
+      if (scenario.storedState?.dialog) assert.equal(await page.evaluate(() => window.readStoredState().dialog), undefined);
+
+      const recoveredThread = scenario.empty ? scenario.askThread : thread;
+      await deliver({ type: "loopGroupChatChat:askThread", thread: recoveredThread });
+      await deliver(buildLoopGroupChatPanelContentPatch(liveState, 2));
+      assert.equal(await dialog.isHidden(), true, "history and refresh cannot reopen the dialog");
+
+      for (const close of ["button", "escape", "backdrop"]) {
+        await page.getByRole("button", { name: "我要提问", exact: true }).click();
+        assert.equal(await dialog.isVisible(), true);
+        assert.equal(await page.locator("#askChatInput").inputValue(), expectedDraft);
+        if (scenario.empty) assert.match(await page.locator("#askChatMessages").innerText(), /还没有提问/u);
+        else assert.match(await page.locator("#askChatMessages").innerText(), /恢复前的问题[\s\S]*恢复前的部分回答/u);
+        if (close === "button") await page.locator("#askChatClose").click();
+        else if (close === "escape") await page.keyboard.press("Escape");
+        else await dialog.click({ position: { x: 2, y: 2 } });
+        assert.equal(await dialog.isHidden(), true);
+        await deliver({ type: "loopGroupChatChat:askThread", thread: recoveredThread });
+        assert.equal(await dialog.isHidden(), true, "reply updates respect the closed dialog");
+      }
+      assert.equal(await page.evaluate(() => window.posted.some(message => /abortMainModelQuestion|askMainModel$/.test(message.type))), false,
+        "recovery and closing do not replay or abort questions");
+    });
+  }
+
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px 提问打开后重载和重开默认关闭并保留草稿历史`, async (context) => {
+      const { page } = await openGroupChat(context, liveState, { width, height: 900 }, { askThread: thread });
+      await page.getByRole("button", { name: "我要提问", exact: true }).click();
+      await page.locator("#askChatInput").fill("打开时尚未发送的草稿");
+      const storedState = await page.evaluate(() => window.readStoredState());
+      assert.equal(storedState.askDialog.open, true);
+
+      // A new document receives the last saved state without requiring an unload event.
+      const reopened = await openGroupChat(context, liveState, { width, height: 900 }, { askThread: thread, storedState });
+      for (const current of [reopened.page, page]) {
+        if (current === page) {
+          await current.reload();
+          await current.waitForFunction(() => window.posted.some(message => message.type === "loopGroupChatChat:domReady"));
+        }
+        assert.equal(await current.locator("#askChatBackdrop").isHidden(), true);
+        assert.equal(await current.locator("#groupChatLoading").isHidden(), true);
+        await current.getByRole("button", { name: "我要提问", exact: true }).click();
+        assert.equal(await current.locator("#askChatInput").inputValue(), "打开时尚未发送的草稿");
+        assert.match(await current.locator("#askChatMessages").innerText(), /恢复前的问题[\s\S]*恢复前的部分回答/u);
+        await current.locator("#askChatClose").click();
+        assert.equal(await current.locator("#askChatBackdrop").isHidden(), true);
+        assert.equal(await current.evaluate(() => window.posted.some(message => /abortMainModelQuestion|askMainModel$/.test(message.type))), false);
+      }
+      if (process.env.LOOP_ASK_RECOVERY_EVIDENCE_DIR) {
+        fs.mkdirSync(process.env.LOOP_ASK_RECOVERY_EVIDENCE_DIR, { recursive: true });
+        await reopened.page.screenshot({ path: path.join(process.env.LOOP_ASK_RECOVERY_EVIDENCE_DIR, `${mode === "Loop+" ? "loop-plus" : "loop"}-${width}-closed.png`) });
+      }
+    });
+  }
+
+  for (const dialogMode of ["supplement", "continue"]) {
+    test(`${mode} 提问恢复关闭时仍恢复${dialogMode}弹窗`, async (context) => {
+      const { page, deliver } = await openGroupChat(context, liveState, undefined, { askThread: thread, storedState: {
+        askDialog: { open: true, draft: "保留提问草稿" },
+        dialog: { open: true, mode: dialogMode, prompt: "保留任务说明" },
+      } });
+      assert.equal(await page.locator("#askChatBackdrop").isHidden(), true);
+      assert.equal(await page.locator("#continueDialogBackdrop").isVisible(), true);
+      assert.equal(await page.locator("#continueDialogInput").inputValue(), "保留任务说明");
+      await deliver(buildLoopGroupChatPanelContentPatch(liveState, 2));
+      assert.equal(await page.locator("#continueDialogBackdrop").isVisible(), true);
+      assert.equal(await page.locator("#continueDialogInput").inputValue(), "保留任务说明");
+      await page.locator("#continueDialogCancel").click();
+      await page.getByRole("button", { name: "我要提问", exact: true }).click();
+      assert.equal(await page.locator("#askChatInput").inputValue(), "保留提问草稿");
+      await page.locator("#askChatClose").click();
+    });
+  }
 }
 
 test("经典群聊重连入口在连续漏收两次刷新回执后显示，收执后隐藏并从零计数", async (context) => {

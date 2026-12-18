@@ -589,7 +589,8 @@ test("ask, file preview and model switch dialogs restore focus without departmen
   assert.match(openAsk, /hideAskDialog\(\);[\s\S]*askDialogOpener\?\.isConnected\) askDialogOpener\.focus\(\{ preventScroll: true \}\)/u);
   assert.doesNotMatch(openAsk, /department|lifecycleManaged/u);
   const restoreAsk = html.slice(html.indexOf("function restoreAskDialogState"), html.indexOf("function restoreDialogState"));
-  assert.match(restoreAsk, /showAskDialog\(\)/u);
+  assert.match(restoreAsk, /hideAskDialog\(\)/u);
+  assert.doesNotMatch(restoreAsk, /showAskDialog\(\)/u);
   assert.doesNotMatch(restoreAsk, /department|\.focus\(/u,
     "restored ask state does not register an opener or take focus");
 
@@ -2555,7 +2556,8 @@ test("renders a persistent ask chat with a waiting indicator and can publish upd
       ],
     },
   );
-  assert.match(running, /ask-chat-backdrop visible/u);
+  assert.match(running, /id="askChatBackdrop" class="dialog-backdrop ask-chat-backdrop" aria-hidden="true"/u);
+  assert.match(running, /let askDialogOpen = false/u);
   assert.doesNotMatch(running, /id="askChatInput"[^>]*disabled/u);
   assert.doesNotMatch(running, /id="askChatSend"[^>]*disabled/u);
   assert.doesNotMatch(running, /id="askChatAbort"[^>]*hidden/u);
@@ -2586,6 +2588,56 @@ test("renders a persistent ask chat with a waiting indicator and can publish upd
     thread,
   });
   assert.equal(panel.getAskThread(), thread);
+});
+
+test("ask recovery preserves current and legacy drafts while clearing persisted visibility", () => {
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState());
+  const source = html.slice(html.indexOf("function restoreAskDialogState"), html.indexOf("function getStoredCommunicationFile"));
+  for (const stored of [
+    { askDialog: { open: true, draft: "未发送的问题" } },
+    { askDialog: { open: false, draft: "关闭后保留的草稿" } },
+    { askDialog: { draft: "无打开标记的草稿" } },
+    { dialog: { open: true, mode: "ask", prompt: "旧版草稿" } },
+    { dialog: { open: false, mode: "ask", prompt: "旧版已关闭草稿" } },
+    { askDialog: { open: true, draft: "新草稿" }, dialog: { open: true, mode: "ask", prompt: "过时草稿" } },
+    { askDialog: { open: true, draft: "" }, dialog: { open: true, mode: "ask", prompt: "已清空的旧草稿" } },
+    {},
+  ]) {
+    const current = stored as { askDialog?: { open?: boolean; draft?: string }; dialog?: { prompt?: string } };
+    const expectedDraft = current.askDialog?.draft ?? current.dialog?.prompt ?? "";
+    let saved = false;
+    const context = vm.createContext({
+      askDialogOpen: true,
+      dialogStateRestored: false,
+      askChatInput: { value: "" },
+      continueDialogInput: {},
+      getStoredAskDialogState: () => current.askDialog ?? {},
+      getStoredDialogState: () => current.dialog ?? {},
+      hideAskDialog: () => { context.askDialogOpen = false; },
+      clearDialogState: () => { delete current.dialog; },
+      saveAskDialogState: () => {
+        assert.equal(context.dialogStateRestored, true);
+        current.askDialog = { open: context.askDialogOpen, draft: context.askChatInput.value };
+        saved = true;
+      },
+    });
+    vm.runInContext(source + "restoreDialogState();", context);
+    assert.equal(context.askDialogOpen, false);
+    assert.equal(context.askChatInput.value, expectedDraft);
+    assert.deepEqual(current.askDialog, { open: false, draft: expectedDraft });
+    assert.equal(current.dialog, undefined, "legacy ask state is consumed once");
+    assert.equal(saved, true);
+  }
+});
+
+test("dialog recovery runs after render state initialization and close event binding", () => {
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, createState({ historyLoading: true }));
+  const restoreCall = html.lastIndexOf("restoreDialogState();");
+  assert.ok(restoreCall > html.indexOf("const timelineDisclosureStates = new Map();"));
+  assert.ok(restoreCall > html.indexOf('askChatClose.addEventListener("click"'));
+  assert.ok(restoreCall > html.indexOf('event.key === "Escape" && askDialogOpen'));
+  const applyThread = html.slice(html.indexOf("function applyAskThread"), html.indexOf("function rejectAskSubmission"));
+  assert.doesNotMatch(applyThread, /showAskDialog|openAskDialog/u, "async history cannot reopen the dialog");
 });
 
 test("acceptance result bubbles scope the review table while ordinary tables stay wide", () => {

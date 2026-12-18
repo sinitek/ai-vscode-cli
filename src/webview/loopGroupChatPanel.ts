@@ -616,8 +616,8 @@ ${renderPanelDialog({
       })}
       ${renderPanelDialog({
         backdropId: "askChatBackdrop",
-        backdropClassName: `dialog-backdrop ask-chat-backdrop${askThread.dialogOpen ? " visible" : ""}`,
-        backdropAttributes: [["aria-hidden", askThread.dialogOpen ? "false" : "true"]],
+        backdropClassName: "dialog-backdrop ask-chat-backdrop",
+        backdropAttributes: [["aria-hidden", "true"]],
         dialogClassName: "dialog ask-chat-dialog",
         labelledBy: "askChatTitle",
         describedBy: "askChatDescription",
@@ -773,9 +773,8 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const pendingSupplementUploads = new Map();
 	      let continueDialogOpener = null;
 	      let dialogStateRestored = false;
-	      let askDialogOpen = ${askThread.dialogOpen ? "true" : "false"};
+	      let askDialogOpen = false;
 	      let askDialogOpener = null;
-          let awaitingInitialAskThread = ${state.historyLoading === true};
 	      let askThread = ${embedJson(askThread)};
 	      const pendingAskTurns = new Map();
 	      let askSubmissionError = "";
@@ -1408,11 +1407,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          if (message?.role === "user") pendingAskTurns.delete(message.id);
 	        }
 	        askThread = thread;
-            if (awaitingInitialAskThread) {
-              awaitingInitialAskThread = false;
-              if (thread.dialogOpen && getStoredAskDialogState().open === undefined &&
-                  !document.querySelector(".dialog-backdrop.visible, .overlay.visible, dialog[open]")) showAskDialog();
-            }
 	        renderAskThread();
 	      }
 
@@ -1502,32 +1496,26 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 
 	      function restoreAskDialogState() {
 	        const stored = getStoredAskDialogState();
-	        if (!stored || stored.open !== true && stored.open !== false) {
-	          return;
-	        }
-	        if (stored.open) {
-	          showAskDialog();
-	          if (typeof stored.draft === "string" && askChatInput) {
-	            askChatInput.value = stored.draft;
-	          }
-	          return;
-	        }
 	        hideAskDialog();
+	        if (typeof stored.draft === "string" && askChatInput) {
+	          askChatInput.value = stored.draft;
+	        }
 	      }
 
 	      function restoreDialogState() {
 	        restoreAskDialogState();
 	        const dialog = getStoredDialogState();
 	        dialogStateRestored = true;
-	        if (!dialog.open || !continueDialogInput) {
-	          return;
-	        }
 	        if (dialog.mode === "ask") {
-	          showAskDialog();
-	          if (typeof dialog.prompt === "string" && askChatInput) {
+	          if (typeof getStoredAskDialogState().draft !== "string" && typeof dialog.prompt === "string" && askChatInput) {
 	            askChatInput.value = dialog.prompt;
 	          }
+	          clearDialogState();
 	          saveAskDialogState();
+	          return;
+	        }
+	        saveAskDialogState();
+	        if (!dialog.open || !continueDialogInput) {
 	          return;
 	        }
 	        const preservedPrompt = typeof dialog.prompt === "string" ? dialog.prompt : undefined;
@@ -1541,9 +1529,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
 	        saveDialogState();
 	      }
-
-	      renderAskThread();
-	      restoreDialogState();
 
 	      function getStoredCommunicationFile() {
 	        const stored = getStoredState().communicationFile;
@@ -2371,6 +2356,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	          closeCompletionReport();
 	        }
 	      });
+	      // Restore only after render state and close handlers have been initialized.
+	      renderAskThread();
+	      restoreDialogState();
 	      if (sidebarElement) {
 	        sidebarElement.addEventListener("scroll", () => {
 	          saveScrollState();
