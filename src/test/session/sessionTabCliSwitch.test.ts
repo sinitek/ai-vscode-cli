@@ -20,6 +20,7 @@ import { installVscodeMock } from "../vscodeMock";
 import { LoopPlusCloneReviewRunner } from "../../extensionHost/loopplusclonereviewrunner";
 import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { freezeCloneReviewRequest, type CloneReviewRequest } from "../../loopplusclonereview";
+import type { NewTaskInteractiveMode } from "../../toolSettings";
 
 installVscodeMock();
 import { createRunStatusHarness } from "../webview/tabRunStatusHarness";
@@ -28,6 +29,8 @@ function createHost(initial: {
   state: ConversationTabsState;
   currentCli: CliName;
   modes: Partial<Record<CliName, InteractiveMode>>;
+  newTaskInteractiveMode?: NewTaskInteractiveMode;
+  resolveAutoInteractiveModeForConversationTab?: (tab: ConversationTabRecord | null) => InteractiveMode;
   onRestore?: (tabId: string) => Promise<void>;
   runningTabIds?: ReadonlySet<string>;
   lockedTabIds?: ReadonlySet<string>;
@@ -78,7 +81,8 @@ function createHost(initial: {
     saveWorkspaceSettings: () => undefined,
     setCurrentSession: (_cli, sessionId) => { selectedSessions.push(sessionId); },
     setWorkspaceInteractiveModeForCli: (cli, mode) => { modes[cli] = mode; return true; },
-    resolveAutoInteractiveModeForConversationTab: (tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding",
+    resolveAutoInteractiveModeForConversationTab: initial.resolveAutoInteractiveModeForConversationTab
+      ?? ((tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding"),
     collectRunningLoopTaskIds: () => new Set(),
     readLoopTaskRunState: () => ({ isRunning: false, status: "running" }),
     getLoopTaskSchedulingMode: () => "event_driven",
@@ -143,7 +147,9 @@ function createHost(initial: {
     getInteractiveSessionBindingsForTab: (tab) => [tab.id],
     disposeInteractiveRunnerIfUnused: (binding) => { disposedTabIds.push(String(binding)); },
     setWorkspaceInteractiveModeForCli: (cli, mode) => { modes[cli] = mode; return true; },
-    resolveAutoInteractiveModeForConversationTab: (tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding",
+    resolveAutoInteractiveModeForConversationTab: initial.resolveAutoInteractiveModeForConversationTab
+      ?? ((tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding"),
+    getNewTaskInteractiveMode: () => initial.newTaskInteractiveMode,
     extractSessionId: () => null,
     isLocalSessionId: () => false,
     migrateLocalSessionToTargetSession: () => undefined,
@@ -1276,6 +1282,27 @@ for (const cli of CLI_LIST) {
     assert.deepEqual(env.postedClis, [cli]);
     assert.deepEqual(env.postedTabIds, [activeTab.id]);
     assert.deepEqual(env.closedTabs, []);
+  });
+}
+
+for (const mode of ["coding", "loop", "loop_plus"] as const) {
+  test(`重置 ${mode} 标签时使用保存的新建任务默认模式`, async () => {
+    const state: ConversationTabsState = {
+      activeTabId: "old-tab",
+      tabs: [{ id: "old-tab", cli: "codex", sessionId: "old-session", sessionIdByCli: { codex: "old-session" }, createdAt: 1 }],
+    };
+    const env = createHost({
+      state,
+      currentCli: "codex",
+      modes: { codex: "loop_plus" },
+      newTaskInteractiveMode: mode,
+      // 即使标签自动推断为 Loop+，重置仍必须使用已保存的默认模式。
+      resolveAutoInteractiveModeForConversationTab: () => "loop_plus",
+    });
+
+    await env.host.resetConversationTabSession();
+
+    assert.equal(env.modes.codex, mode);
   });
 }
 
