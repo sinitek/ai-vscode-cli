@@ -10,6 +10,7 @@
  */
 import * as fs from "fs";
 import { writeLoopPlusDecisionReceipt } from "./loopPlusDecisionReceipt";
+import { getLoopBlockerPauseIssue } from "./loopBlocker";
 import { isDeepStrictEqual } from "util";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "./loopProgressEstimate";
 import { getLoopPlusDefaultAcceptanceCheckNames } from "./loopPlusAcceptancePlan";
@@ -432,7 +433,7 @@ function decisionTemplateFields(context: LoopPlusDecisionHelperContext, status: 
   }
   if (status === "blocked") {
     return [
-      { path: "blocker", required: true, description: "填写 kind、cause、constraintSource（用户要求、项目规则、实际拒绝或技术事实）、affectedRequirements、evidence、attempts、nextSteps，以及恢复条件或替代方案。能自行处理的直接执行或派发；只有必须由 Loop+ 管理员介入才用 admin_required，写明管理员操作和 resumeCondition。" },
+      { path: "blocker", required: true, description: "填写 kind、cause、constraintSource、affectedRequirements、evidence、attempts、nextSteps，以及恢复条件或替代方案。最终熔断须附 externalPrerequisite，含 kind（environment 或 external_input）、实际核查动作 check 和观测结果 observed。可自行处理的直接执行或派发。只有必须由 Loop+ 管理员介入才用 admin_required，写明管理员操作和 resumeCondition。" },
       { path: "finalSummary", required: true, description: "填写非空熔断说明，并与 blocker 一并提交。" },
       compatibilityField(),
       ...reports,
@@ -1068,6 +1069,10 @@ export async function runLoopPlusDecisionHelper(io: RunIo = {}): Promise<number>
     }
     if (parsed.decision.status === "blocked" && !parsed.decision.blocker?.constraintSource) {
       fail(REASON.rejected, [issue("fields.blocker.constraintSource", "缺少阻塞依据。", "引用适用要求、项目规则、权限拒绝或实际技术限制。若能自行推进，请改用继续型决策。")]);
+    }
+    if (parsed.decision.status === "blocked" && !parsed.decision.blocker?.recoveryOptions?.length) {
+      const reason = getLoopBlockerPauseIssue(parsed.decision.blocker);
+      if (reason) fail(REASON.rejected, [issue("fields.blocker.externalPrerequisite", reason, "先执行实际核查或派发，取得结果后再决定。")]);
     }
     // 宿主读取时会把分析三项编入返工指导。线上协议只传原始步骤，避免再次展开。
     if (parsed.decision.status === "accept" && Array.isArray(candidate.reviews)) {

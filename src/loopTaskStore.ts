@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "crypto";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileAtomicallySync } from "./shared/atomicWrite";
 import { canMigrateOrdinaryLoopTaskIdentity, commitLoopTaskIdentities, inspectLoopTaskIdentityOwnership, locateOrdinaryLoopTaskMove, LOOP_TASK_IDENTITY_UPDATE_RETRIES, LOOP_TASK_IDENTITY_UPDATE_WAIT_MS, readKnownOrdinaryLoopTaskIdentity, recoverLoopTaskIdentityCatalog, retainOrdinaryLoopTaskIdentities, waitForLoopTaskIdentityUpdateRetry, withLoopTaskIdentityRetention } from "./loopTaskIdentityCatalog";
-import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
+import { readLoopBlockerRecoveryOptions, type LoopBlocker, type LoopExternalPrerequisite } from "./loopBlocker";
 import {
   CLI_LIST,
   createCliRecord,
@@ -268,6 +268,8 @@ export type LoopTaskRecord = {
   /** 记录里的模式是非法非空值。执行必须拒绝，不能猜成 fullstack 或 split。 */
   loopSubtaskModeInvalid?: boolean;
   status: LoopTaskStatus;
+  /** 当前业务熔断所欠的外部前置。旧暂停记录缺省，允许进入首次核查。 */
+  loopExternalPrerequisite?: LoopExternalPrerequisite;
   /** 宿主已失去运行所有权，保留子任务关联以供手动续跑回报。用户主动停止时清除。 */
   runtimeInterrupted?: boolean;
   loopPlusInterruptedAt?: number;
@@ -1115,6 +1117,10 @@ export function isClassicLoopNeedsReviewRecoveryEligible(task: LoopTaskRecord): 
     && !isLoopMainAiFailureLimitReached(task);
 }
 
+export function isClassicLoopBlockedReviewDue(task: LoopTaskRecord): boolean {
+  return isClassicLoopNeedsReviewRecoveryEligible(task) && !task.loopExternalPrerequisite;
+}
+
 function updateLoopTaskRecordOnce(
   taskId: string,
   patch: Partial<LoopTaskRecord>,
@@ -1150,10 +1156,10 @@ function updateLoopTaskRecordOnce(
   const existing = store.tasks[index];
   if (existing.department !== undefined || existing.departmentInvalid) return null;
   const expected = options.expectedOrdinaryRun;
-  const classicNeedsReviewWake = patch.status === "running" && isClassicLoopNeedsReviewRecoveryEligible(existing);
+  const classicNeedsReviewWake = patch.status === "running" && isClassicLoopBlockedReviewDue(existing);
   if (expected && (existing.status !== (expected.explicitResumeFrom ?? expected.wakeFrom ?? expected.retainedStatus ?? "running")
     || (expected.wakeFrom && (!(isLoopPlusWakeEnabled(existing) || classicNeedsReviewWake) || patch.status !== "running"))
-    || (expected.explicitResumeFrom && (existing.schedulingMode !== "event_driven" || existing.status === "completed"
+    || (expected.explicitResumeFrom && ((existing.schedulingMode !== "event_driven" && existing.status !== "needs-review") || existing.status === "completed"
       || patch.status !== "running" || patch.userStopSource !== undefined))
     || (expected.retainedStatus && patch.status !== undefined && patch.status !== expected.retainedStatus)
     || existing.updatedAt !== expected.updatedAt || storeFile !== expected.taskStoreFile)) return null;

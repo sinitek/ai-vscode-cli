@@ -188,6 +188,28 @@ test("经典 Loop 熔断恢复资格保留旧记录并集中判断任务级准�
   }
 });
 
+for (const mode of ["classic", "event_driven"] as const) {
+  test(`${mode} 保存外部前置，巡检原子提交受阻而显式继续可清除`, () => {
+    const task: LoopTaskRecord = {
+      ...createTask(), schedulingMode: mode, status: "needs-review",
+      finalSummary: "### 当前结论\n外部前置条件尚未满足，整体任务尚未完成。",
+      loopExternalPrerequisite: { kind: "external_input", check: "查看原公开接口契约。", observed: "仍缺目标版本的请求字段定义。" },
+    };
+    store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+    const stored = store.readLoopTaskRecord(task.id)!;
+    assert.deepEqual(stored.loopExternalPrerequisite, task.loopExternalPrerequisite);
+    const version = { taskStoreFile: stored.taskStoreFile, updatedAt: stored.updatedAt };
+    const patch = { status: "running" as const, loopExternalPrerequisite: undefined };
+    assert.equal(store.updateLoopTaskRecord(task.id, patch, {
+      expectedOrdinaryRun: { ...version, wakeFrom: "needs-review" },
+    }), null);
+    assert.equal(store.updateLoopTaskRecord(task.id, patch, {
+      expectedOrdinaryRun: { ...version, explicitResumeFrom: "needs-review" },
+    })?.status, "running");
+    assert.equal(store.readLoopTaskRecord(task.id)?.loopExternalPrerequisite, undefined);
+  });
+}
+
 test("经典 Loop 熔断巡检仅能从仍有效的 needs-review 版本原子恢复", () => {
   const task: LoopTaskRecord = { ...createTask(), status: "needs-review", mainAiFailureCount: 0,
     finalSummary: "### 当前结论\n任务已熔断。" };

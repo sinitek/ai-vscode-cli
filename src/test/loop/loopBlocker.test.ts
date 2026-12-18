@@ -1,10 +1,8 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
-import { buildLoopBlockerSummary, readDeliveredLoopBlockerCause, readLoopBlocker, readLoopBlockedDecisionFields, LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
+import { buildLoopBlockerSummary, buildLoopBlockReviewPrompt, getLoopBlockerPauseIssue, readDeliveredLoopBlockerCause, readLoopBlocker, readLoopBlockedDecisionFields, LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 import { parseLoopPlusDecision } from "../../loopPlusDecision";
 import { buildLoopBlockedPauseText } from "../../loopBlockedSummary";
-import { buildLoopBlockerRecoveryClarification } from "../../loopBlockerRecovery";
-import { formatOrchestratorClarificationAnswer, LOOP_RECOVERY_PLAN_FIELD } from "../../orchestratorClarification";
 
 test("软件依赖诊断只展示一条必要操作，并保留证据和续跑条件", () => {
   const blocker = {
@@ -124,7 +122,7 @@ test("两行 cause 原样投递，单行、经典摘要和协议纠正不混入�
   assert.equal(readDeliveredLoopBlockerCause(buildLoopBlockerSummary({ ...LOOP_BLOCKER_EXAMPLE, cause: single }, "event_driven")), single);
 
   const classic = buildLoopBlockerSummary(accepted.blocker!, "classic");
-  assert.match(classic, /子任务多次尝试仍无法解决问题/);
+  assert.match(classic, /外部前置条件尚未满足/);
   assert.ok(classic.includes(cause));
   assert.equal(readDeliveredLoopBlockerCause(classic), undefined);
 
@@ -149,18 +147,18 @@ test("两行 cause 原样投递，单行、经典摘要和协议纠正不混入�
   assert.equal(readLoopBlocker({ ...LOOP_BLOCKER_EXAMPLE, cause: " \n " }).blocker, undefined);
 });
 
-test("可恢复阻塞提供有界方案选择并排除已选方案", () => {
+test("读取旧阻塞诊断，但新业务熔断须有实际外部核查且没有待尝试方案", () => {
+  const legacy = readLoopBlocker({ ...LOOP_BLOCKER_EXAMPLE, externalPrerequisite: undefined });
+  assert.ok(legacy.blocker);
+  assert.match(getLoopBlockerPauseIssue(legacy.blocker) ?? "", /externalPrerequisite/);
+  assert.match(readLoopBlocker({
+    ...LOOP_BLOCKER_EXAMPLE, externalPrerequisite: { kind: "approval", check: "等待", observed: "" },
+  }).issue ?? "", /externalPrerequisite/);
+  assert.equal(getLoopBlockerPauseIssue(LOOP_BLOCKER_EXAMPLE), undefined);
   const blocker = { ...LOOP_BLOCKER_EXAMPLE, recoveryOptions: [
     { label: "使用项目自带工具", action: "切换到仓库已安装的工具。", verification: "在当前工作区运行版本检查。" },
-    { label: "请求环境维护者", action: "请维护者补齐隔离环境依赖。", verification: "在任务容器运行构建命令。" },
   ] };
-  const clarification = buildLoopBlockerRecoveryClarification(blocker);
-  assert.ok(clarification);
-  const field = clarification.formFields[0];
-  assert.equal(field.id, LOOP_RECOVERY_PLAN_FIELD);
-  assert.equal(field.defaultValue, "1");
-  const selected = formatOrchestratorClarificationAnswer({ interactionId: "", status: "completed", values: { [field.id]: "1" } }, [field]);
-  assert.deepEqual(buildLoopBlockerRecoveryClarification(blocker, [selected])?.formFields[0]?.options?.map((option) => option.value), ["2"]);
-  assert.equal(buildLoopBlockerRecoveryClarification({ ...blocker, kind: "impossible" }), undefined);
+  assert.match(getLoopBlockerPauseIssue(blocker) ?? "", /选择可行方案并实际验证/);
+  assert.match(buildLoopBlockReviewPrompt(blocker.cause, blocker.recoveryOptions), /在当前工作区运行版本检查/);
   assert.equal(readLoopBlocker({ ...blocker, recoveryOptions: [...blocker.recoveryOptions, ...blocker.recoveryOptions] }).blocker?.recoveryOptions, undefined);
 });

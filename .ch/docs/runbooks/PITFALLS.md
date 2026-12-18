@@ -2,6 +2,10 @@
 
 按症状检索相关条目；每条应保留触发条件、判据、根因、处置和可用证据。历史版本与已下线模式见文末归档入口。
 
+## Loop 巡检后很快再次熔断
+
+同一任务连续出现 `loop-task-resumed` 后再进入 `needs-review`，按时间对照主调用和本轮决策。若回放只有重复读旧汇报，定位主任务是否漏查原环境、登记或收件入口，以及是否遗漏可独立推进的工作。两种模式在最终业务暂停前核查实际外部前置。已留下 `loopExternalPrerequisite` 的任务等待补充或显式继续。详见[熔断排查](loop-plus-stop-diagnosis.md#熔断说明不完整或环境缺依赖)。
+
 ## 经典 Loop 在压缩结束后用过期需求反复决策
 
 完整终态 JSON 通过校验却在同轮重新生成时，按任务 ID 对照补充需求时间、实际 stdin 和 `turn.completed`。准备队列、上下文压缩或配置等待期间需求发生变化，若提示词与 `requirementsAtStart` 已提前冻结，会消耗一次过期调用。经典主任务在 `prepareModelPrompt` 执行前读取最新任务并一起刷新需求、报告水位、容量及 helper 上下文。实际调用期间新增需求仍由 `pending-requirements` 交回同轮判断。回归位于 `loopMainDecisionParsing.test.ts` 与 `promptSessionHealth.test.ts`，实现边界见[运行时设计](../design-docs/vscode-cli-extension-runtime.md#codex-完成快照与经典-loop-决策回执2026-12-11)。

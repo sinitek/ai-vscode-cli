@@ -355,7 +355,7 @@ test("子任务尚无 CLI 且启动准备未返回时，停止后仍能继续主
     fixture.setAttemptAction((input, tabId) => fixture.publish(input, tabId, { status: "end", content: "返工已完成" }));
     for (const boundedReview of [false, true]) {
       fixture.queueMain(async (input, tabId) => {
-        assert.equal(input.modelPrompt.includes("Bounded blocked review"), boundedReview);
+        assert.equal(input.modelPrompt.includes("熔断复核。旧结论"), boundedReview);
         fixture.publish(input, tabId, { status: "end", content: decision({ status: "blocked", finalSummary: "未启动的交付仍需主任务后续处理" }) });
       });
     }
@@ -3088,7 +3088,7 @@ test("adapter stop waits for cancellation, then resumes the original attempt bef
       });
     });
     fixture.queueMain(async (input, tabId) => {
-      assert.match(input.displayPrompt, /Bounded blocked review/);
+      assert.match(input.displayPrompt, /熔断复核。旧结论/);
       fixture.publish(input, tabId, {
         status: "end",
         content: decision({ status: "blocked", finalSummary: "all remaining work needs a person" }),

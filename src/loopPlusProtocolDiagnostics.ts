@@ -156,7 +156,7 @@ const BRANCH_DIAGNOSTICS = {
   "validation.accept.unlinked_subtasks": ["accept.subtasks 中与验收事件有关的任务须只关联至对应 reviews[i].subtaskIds；独立的剩余目标工作须列入 independentSubtaskIds。每个新增任务 ID 必须按合约恰好归属一处，不得把独立工作挂到失败项。", "subtasks"],
   "validation.accept.failed_repair_missing": ["失败验收由宿主按该事件的个人审查报告自动续接原会话。reviews[i] 必须填写精炼 repairGuidance，归纳失败项、修改建议和复验方式；不要创建返工子任务或填写 noRepairReason。独立剩余工作使用 independentSubtaskIds。"],
   "validation.steer.controls_required": ["steer 必须提供实际的控制操作。", "steer.controls"],
-  "validation.blocked.invalid_blocker": ["优先执行或派发授权内的可行方案。方案均不可行时把理由写入 attempts 并省略 recoveryOptions，补齐 blocker.constraintSource（具体要求、项目规则、权限拒绝或技术事实）、证据、影响和恢复条件。", "blocked.blocker"],
+  "validation.blocked.invalid_blocker": ["执行或派发任务范围内的修复与核查。仅在证实缺少确实无法自行取得的外部前置后才提交 blocked。补齐 blocker.constraintSource 和 externalPrerequisite（kind、check、observed），把已尝试路径写入 attempts，省略已无可行项的 recoveryOptions。", "blocked.blocker"],
   "state.review_batch_open.dispatch_forbidden": ["当前有开放验收批次，不能 dispatch；请用 accept 确认整批并在同一决策中派发后续任务。"],
   "state.review_batch_open.wait_forbidden": ["当前有开放验收批次，不能 wait；请用 accept 确认整批，或仅在满足全部完成门禁时使用 completed。"],
   "state.review_batch_open.steer_forbidden": ["先按当前验收形状确认整批；后续控制只能使用当前形状允许的 controls。"],

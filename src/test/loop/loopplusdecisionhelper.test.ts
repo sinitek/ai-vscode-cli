@@ -390,6 +390,7 @@ function recoverableBlocker(): LoopBlocker {
   return {
     kind: "recoverable",
     constraintSource: "用户要求通过外部接口的实际联验。",
+    externalPrerequisite: { kind: "external_input", check: "读取目标服务的已发布契约。", observed: "当前版本文档仍没有字段定义。" },
     cause: "接口联调缺少已确认的请求字段",
     affectedRequirements: ["接口约定"],
     evidence: ["文档没有必填字段"],
@@ -872,6 +873,7 @@ test("direct completion, dispatch, and blocked facts follow the host flags", () 
         kind: "recoverable",
         cause: "CAUSE_SENTINEL_do_not_log",
         constraintSource: "用户要求通过外部接口的实际联验。",
+        externalPrerequisite: { kind: "external_input", check: "读取目标服务的已发布契约。", observed: "当前版本文档仍没有字段定义。" },
         affectedRequirements: ["接口约定"],
         evidence: ["文档没有必填字段"],
         attempts: ["已查阅现有文档"],

@@ -181,7 +181,7 @@ import {
 } from "./toolSettings";
 import { saveCliEnabledSetting } from "./settingMessageHandlers/preferences";
 import { captureClassicProgress } from "./extensionHost/loopTaskStateMachine";
-import { readKnownOrdinaryLoopTaskRecord, type LoopSubtaskRecord, type LoopTaskUserStopSource } from "./loopTaskStore";
+import { isClassicLoopBlockedReviewDue, isClassicLoopNeedsReviewRecoveryEligible, readKnownOrdinaryLoopTaskRecord, type LoopSubtaskRecord, type LoopTaskUserStopSource } from "./loopTaskStore";
 import { initializeLoopTaskLockRecovery, inspectLoopTaskIdentityOwnership, retryExitedLoopTaskLock } from "./loopTaskIdentityCatalog";
 import { assertModeAvailable } from "./modeAvailability";
 import {
@@ -1878,9 +1878,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     // task with no open binding even though its durable task record is valid.
     const candidates = new Map<string, LoopTaskRecord>();
     const consider = (task: LoopTaskRecord | null): void => {
-      const blockedRecovery = task?.status === "needs-review"
-        && task.finalSummary?.trim().startsWith("### 当前结论") && task.schedulingMode !== "event_driven"
-        && !isLoopTaskBlockedByMainAiFailureLimit(task);
+      const blockedRecovery = task !== null && isClassicLoopBlockedReviewDue(task);
       if (!task || task.schedulingMode === "event_driven" || task.workspaceKey !== activeWorkspaceKey
         || (task.status !== "running" && !blockedRecovery) || task.userStopSource || task.runtimeInterrupted
         || task.pendingClarification || loopPlusHostOwnership.hasForeignClaim(task.id)
@@ -1914,20 +1912,17 @@ loopOrchestrationHost = createLoopOrchestrationHost({
     return [...candidates.values()];
   },
   canInspectPersistedTask: task => Boolean(resolveOrphanNoticeMainTarget(task, {
-    allowNeedsReview: task.status === "needs-review" && Boolean(task.finalSummary?.trim().startsWith("### 当前结论"))
-      && !isLoopTaskBlockedByMainAiFailureLimit(task),
+    allowNeedsReview: isClassicLoopBlockedReviewDue(task),
   }) && loopPlusHostOwnership.owns(task.id)),
   recoverClassicNeedsReviewTask: task => {
-    if (classicBlockedWatchdogStarts.has(task.id) || task.status !== "needs-review"
-      || !task.finalSummary?.trim().startsWith("### 当前结论") || task.schedulingMode === "event_driven"
-      || task.workspaceKey !== activeWorkspaceKey || task.userStopSource || task.runtimeInterrupted
-      || task.pendingClarification || isLoopTaskBlockedByMainAiFailureLimit(task)) return;
+    if (classicBlockedWatchdogStarts.has(task.id) || !isClassicLoopBlockedReviewDue(task)
+      || task.workspaceKey !== activeWorkspaceKey) return;
     const target = resolveOrphanNoticeMainTarget(task, { allowNeedsReview: true });
     if (!target || isTabRunActive(target.tabId) || loopOrchestrationOwnership.getCount(task.id) > 0) return;
     classicBlockedWatchdogStarts.add(task.id);
     const profile = task.originProfile;
     const input = applyLoopModelRoutingToPrompt({
-      displayPrompt: "十分钟巡检恢复经典 Loop 熔断后的主任务复核。请读取已有结果和阻塞摘要，判断是否有新的可行推进路径。",
+      displayPrompt: "十分钟巡检恢复经典 Loop。请核查上次阻塞条件的实际入口并继续推进。",
       modelPrompt: task.rootPrompt,
       contextTags: [],
       loopMainThinkingMode: profile?.mainThinkingMode,
@@ -1938,6 +1933,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
       resumeTaskId: task.id,
       resumeRequested: true,
       preserveLoopOrigin: true,
+      blockedReviewVersion: { taskStoreFile: task.taskStoreFile, updatedAt: task.updatedAt },
     }).finally(() => { classicBlockedWatchdogStarts.delete(task.id); });
   },
   deliverOrphanNotice: (task, notice) => deliverLoopOrphanNotice(task, notice),
@@ -5629,6 +5625,7 @@ type LoopPromptOptions = { targetTabId?: string | null; resumeTaskId?: string | 
   configLockRecovery?: ConfigLockResumeRequest;
   onTaskStarted?: () => void;
   automaticClassicWake?: (current: LoopTaskRecord) => boolean;
+  blockedReviewVersion?: Pick<LoopTaskRecord, "taskStoreFile" | "updatedAt">;
 };
 
 async function runEventDrivenLoopPrompt(
@@ -5824,6 +5821,7 @@ async function runLoopPromptOrchestration(
   const preserveLoopOrigin = options.preserveLoopOrigin === true;
 
   let task: LoopTaskRecord | null = null;
+  let blockedReviewSummary: string | undefined;
   let round = 1;
   let resumeReadUnavailableReason: string | undefined;
   const canTakeOverResumedChildren = (candidate: LoopTaskRecord) => shouldWakeLoopMainAfterSubtaskCompletion(candidate)
@@ -5838,6 +5836,9 @@ async function runLoopPromptOrchestration(
       skipLegacyMigration: true,
       onUnavailable: (reason) => { resumeReadUnavailableReason = reason; },
     });
+    if (options.blockedReviewVersion && (!existingTask || !isClassicLoopBlockedReviewDue(existingTask)
+      || existingTask.taskStoreFile !== options.blockedReviewVersion.taskStoreFile
+      || existingTask.updatedAt !== options.blockedReviewVersion.updatedAt)) return;
     // Resume can rebind/reset persisted state below; reject a foreign owner
     // before any of those writes, as well as at the execution handoff.
     if (existingTask && existingTask.schedulingMode !== "event_driven"
@@ -5893,8 +5894,10 @@ async function runLoopPromptOrchestration(
       && (!isLoopTaskCompleted(existingTask) || shouldResumeCompletedWithoutCompletionMessages)
     ) {
       const resumeConfigId = getActiveConfigIdForCli(target.cli);
+      blockedReviewSummary = isClassicLoopNeedsReviewRecoveryEligible(existingTask) ? existingTask.finalSummary : undefined;
       const resumedTask = updateLoopTaskRecord(existingTask.id, {
         status: "running",
+        ...(blockedReviewSummary !== undefined ? { finalSummary: undefined, loopExternalPrerequisite: undefined } : {}),
         runtimeInterrupted: undefined,
         userStopSource: undefined,
         ...(!options.recoveredClassicBatch ? { activeSubtaskId: null, activeSubtaskIds: [] } : {}),
@@ -5909,7 +5912,8 @@ async function runLoopPromptOrchestration(
           expectedOrdinaryRun: {
             taskStoreFile: existingTask.taskStoreFile,
             updatedAt: existingTask.updatedAt,
-            wakeFrom: "needs-review" as const,
+            ...(resumeRequested && !options.blockedReviewVersion
+              ? { explicitResumeFrom: "needs-review" as const } : { wakeFrom: "needs-review" as const }),
           },
         } : {}),
       });
@@ -6150,11 +6154,12 @@ async function runLoopPromptOrchestration(
     let decisionRunResult: Awaited<ReturnType<LoopOrchestrationHost["runClassicLoopMainDecision"]>>;
     try {
       decisionRunResult = await runClassicLoopMainDecision({
-            input,
-            target,
-            task: latest,
-            round,
-          });
+        input,
+        target,
+        task: latest,
+        round,
+        blockedReviewSummary,
+      });
     } catch (error) {
       void logError("loop-main-decision-run-error", {
         taskId: latest.id,
@@ -6167,6 +6172,7 @@ async function runLoopPromptOrchestration(
       });
       return;
     }
+    if (decisionRunResult.status !== "pending-requirements") blockedReviewSummary = undefined;
 
     if (decisionRunResult.status === "interrupted") {
       markLoopTaskInterrupted(decisionRunResult.task.id, decisionRunResult.runStatus, target, {

@@ -436,9 +436,9 @@ function queuedClassicReportsHarness(overrides: Parameters<typeof createLoopOrch
         subTasks: stored.subTasks.map(item => item.id === id ? { ...item, status, progressReportedAt: at, summary: `晚到汇报 ${id}` } : item),
       };
     },
-    run: (round = 1) => host.runClassicLoopMainDecision({
+    run: (round = 1, blockedReviewSummary?: string) => host.runClassicLoopMainDecision({
       input: { displayPrompt: stored.rootPrompt, modelPrompt: stored.rootPrompt, contextTags: [] },
-      target: { tabId: "queued-main", cli: "codex", sessionId: null }, task: stored, round,
+      target: { tabId: "queued-main", cli: "codex", sessionId: null }, task: stored, round, blockedReviewSummary,
     }),
   };
 }
@@ -637,6 +637,63 @@ test("classic Loop cancels an active JSON decision when a supplemental requireme
   assert.equal(await delivery, true);
   assert.equal((await decision).status, "pending-requirements");
   assert.equal(cancelled, true);
+});
+
+test("经典 Loop 拒绝未经核查的授权假设，复核后直接派发有用工作", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: [], loopProgressReportAt: undefined });
+  const progress = { estimatedRemainingRounds: 2, progressEstimate: { delivered: 0, implementation: 1, verification: 1, rework: 0 }, batchDelivery: "none" };
+  env.reply({ ...progress, status: "blocked", blocker: {
+    ...LOOP_BLOCKER_EXAMPLE, externalPrerequisite: undefined,
+    cause: "推测要等用户另外批准才能实施已明确要求的本地工作。",
+  } });
+  env.onRun(call => {
+    if (call !== 3) return;
+    env.reply({ ...progress, status: "continue", subtasks: [{
+      id: "repair", title: "修复已定位的本地实现问题", progressWeightPercent: 100,
+      prompt: "按照用户原始要求，在当前工作区排查并修复本地实现问题，复用已有校验逻辑。对照现有事实来源选择实际可行的实现路径，按本项目规则验证受影响的行为，汇报改动范围、验证步骤、观察结果以及仍未完成的事项。",
+    }] });
+  });
+  assert.equal((await env.run()).status, "continue");
+  assert.equal(env.prompts.length, 3);
+  assert.match(env.prompts[0], /规则未要求另行审批/);
+  assert.match(env.prompts[1], /在原执行环境检查前置条件的实际入口/);
+  assert.match(env.prompts[2], /externalPrerequisite/);
+  assert.deepEqual(env.applied.map(decision => decision.status), ["continue"]);
+  assert.equal(env.task().pendingClarification, undefined);
+  assert.equal(env.task().loopExternalPrerequisite, undefined);
+  assert.deepEqual(env.task().activeSubtaskIds, ["repair"]);
+});
+
+test("经典 Loop 自行处理恢复选项并在实际核查后保存外部阻塞", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: [] });
+  const blocked = { status: "blocked", estimatedRemainingRounds: 1,
+    progressEstimate: { delivered: 1, implementation: 0, verification: 1, rework: 0 }, batchDelivery: "none" };
+  env.reply({ ...blocked, blocker: { ...LOOP_BLOCKER_EXAMPLE, recoveryOptions: [
+    { label: "检查现有契约", action: "读取已配置环境中已发布的版本。", verification: "确认必填字段。" },
+  ] } });
+  env.onRun(call => {
+    if (call === 2) env.reply({ ...blocked, blocker: LOOP_BLOCKER_EXAMPLE });
+  });
+  assert.equal((await env.run()).status, "needs-review");
+  assert.equal(env.prompts.length, 2);
+  assert.match(env.prompts[1], /已配置环境中已发布的版本/);
+  assert.deepEqual(env.applied.map(decision => decision.status), ["blocked"]);
+  assert.equal(env.task().pendingClarification, undefined);
+  assert.deepEqual(env.task().loopExternalPrerequisite, LOOP_BLOCKER_EXAMPLE.externalPrerequisite);
+  assert.match(env.task().finalSummary ?? "", /本次前置条件核查/);
+});
+
+test("经典 Loop 恢复旧熔断记录后在首次调用就核查原入口", async () => {
+  const env = queuedClassicReportsHarness();
+  env.patch({ activeSubtaskId: null, activeSubtaskIds: [], subTasks: [] });
+  env.reply({ status: "blocked", estimatedRemainingRounds: 1, blocker: LOOP_BLOCKER_EXAMPLE,
+    progressEstimate: { delivered: 1, implementation: 0, verification: 1, rework: 0 }, batchDelivery: "none" });
+  assert.equal((await env.run(1, "上次怀疑没有兼容登记")).status, "needs-review");
+  assert.equal(env.prompts.length, 1);
+  assert.match(env.prompts[0], /服务、配置、登记或收件位置/);
+  assert.match(env.prompts[0], /上次怀疑没有兼容登记/);
 });
 
 test("classic Loop applies completion when its child reports were already in the decision snapshot", async () => {

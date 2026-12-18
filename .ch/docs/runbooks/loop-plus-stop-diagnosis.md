@@ -21,7 +21,9 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 - **历史累计决策暂停**：旧宿主的全局决策安全上限已移除，不要把旧摘要与当前连续协议拒绝预算混用。业务熔断由主模型比较修复证据和剩余工作后判断。
 - **停止后的继续被拒绝**：历史提示 `running executions are still live` 对应 `loop-plus-resume-blocked`，表示编排仍有未结算 attempt，并不证明模型调用失败或 CLI 一定存活。分别核对当前宿主句柄、真实执行与启动准备，不以 Tab 缺失或旧快照推定结果。
 
-当前调用链为 `applyBlockedDecision` → `loopPlusBlockReview=pending` → 带 `Bounded blocked review` 的一次主任务复核。若复核发现安全、独立的工作，继续派发并清除该复核状态；否则 `pauseForReview` → 编排宿主 `pause`，设置 `autoPaused`，持久化 `needs-review`、阻塞摘要与已复核状态，通知用户并记录到主任务沟通文件和群聊 transcript。该状态跨宿主重建保留；没有新的用户补充、派发或验收进展时，不会重复复核或自动发起相同阻塞调用。
+Loop+ 首次提出业务 `blocked` 后，宿主把剩余工作复核状态保存为 `loopPlusBlockReview=pending`。经典 Loop 在同一轮发起熔断复核。若发现可执行路径，主任务修复或派发，已有验收继续按原队列处理。最终业务暂停的任务记录含 `needs-review`、`loopExternalPrerequisite` 和摘要，群聊可查看核查的入口和结果。
+
+排障时将 `loop-task-resumed` 或 `loop-plus-main-recovery-started` 与随后主模型的决策配对。每次都成功唤醒但很快回到 `blocked` 时，核对模型是否在原环境验证了阻塞条件。只读取旧汇报时应转为定向检查或派发。新版本确认须等外部条件后，巡检跳过这类业务暂停。收到补充结果或显式继续后，主模型从原任务和旧诊断重新核查。
 
 ## 管理员介入型阻塞
 
@@ -31,13 +33,11 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 
 ## 熔断说明不完整或环境缺依赖
 
-业务 `blocked` 气泡统一显示“熔断”，说明子任务多次尝试仍无法解决问题，整体任务尚未完成。核对子任务报告是否有新证据、部分修复或可行的下一步，再核对主模型记录的原因、已尝试动作和恢复条件。主模型调用失败与协议错误各有独立说明，历史记录中的“受阻”“阻塞”原文仍可用于排查。
+先看 `blocker.constraintSource` 是否说明某项交付实际需要该外部条件，再核对 `externalPrerequisite.kind`、`check` 与 `observed`。关键是当前运行环境中的实际命令、服务响应或登记结果，以及仍缺什么和继续的条件。任务已明确交办、现行规则无需另行审批的操作直接执行。可自主修复的环境问题同样先修复或派发。
 
-先确认是否已经经过自动补充诊断：经典 Loop 同轮至多一次；Loop+ 先做一次剩余工作复核，缺失诊断时自动继续执行一次。最终说明应包含具体卡点、因果解释、未完成要求、证据、已尝试处理、首选解决方案、责任方、确认方式和恢复条件。“熔断诊断未补齐”表示主模型没有交付这些信息，不能据此推定业务无法完成；保留的原说明只作为待核实数据。
+缺依赖时，确认实际运行宿主、软件与版本，并区分未安装、PATH 不可见及版本不兼容。查原服务、登记或材料收件入口，避免用旧汇报推断仍无新材料。主模型调用失败与决策协议失败使用各自诊断，经典 Loop 决策纠错耗尽时保留失败阶段和校验原因。旧业务摘要没有结构化外部条件时，符合恢复门禁仍可复核。
 
-缺依赖时要明确缺的软件/包/版本和运行环境，区分未安装、PATH 不可见及版本不兼容。安装/配置步骤必须适用于已确认的平台、包管理器和授权，附验证命令和预期结果；未知信息明确列出，不猜包名或默认存在 brew/winget/sudo。检查实际执行任务的扩展宿主、远程环境或容器，另一个终端可用不能证明该环境可用。条件满足后继续同一任务，先确认解阻，只补未完成工作并复用有效结果。能在现有授权内安全修复的应继续执行或派发修复；确需用户选择/授权时使用 clarify，不把问题直接丢给用户。
-
-回归：`src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`。旧任务只保存 `finalSummary`，仍可展示；新决策的 `blocker` 不完整会被要求补齐。
+回归见 `src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts` 和 `src/test/extensionHost/loopPlusOrchestration.test.ts`。
 
 ## Loop+ 十分钟巡检没有恢复主任务
 
@@ -46,6 +46,7 @@ Loop+ 聊天出现“任务已完成”，群聊最后若干子任务验收通�
 - `loop-plus-host-lifecycle` 的 `action=activate` / `deactivate` 及 `pid` 用于判断扩展宿主是否重启或退出。
 - `loop-plus-main-recovery-patrol` 的 `reason=no-open-main-tabs` 表示该次巡检没有找到主任务标签。`tabsScanned`、`excludedSubtaskTabs`、`missingTaskIdentity`、`roleMismatch` 和 `staleTaskBinding` 说明标签扫描结果。`reason=target-scan-failed` 表示枚举或解析标签时抛出异常。
 - `loop-plus-main-recovery-deferred` 按 `taskId`、`stage` 和 `reason` 区分任务读取失败、候选身份/工作区不匹配、中断时间缺失或超期、未启用自动恢复、运行时占用、owner 竞争、快照无效、目标 Tab 忙及恢复提交异常。异常只记录类型，不记录正文。
+- `external-prerequisite-pending` 表示该任务已保存外部条件和核查结果，等待新补充或显式继续。可从暂停摘要查恢复条件。
 - `owner-busy` 可结合 `ownerClaimed`、`ownerPid` 和 `lockAgeMs` 判断另一宿主是否持有 owner 锁；锁日志不包含锁标记或 token。`loop-plus-host-ownership` 的 `change` 记录领取、释放、回收退出宿主以及领取被拒绝。
 - `loop-plus-main-recovery-started` 表示恢复状态已提交并开始重建运行时，不证明 CLI 已启动或已返回。随后应继续核对主调用、run 终态和协议诊断。`loop-plus-runtime-reconciled` 记录运行态缺少宿主归属时的停止重整及其来源。
 

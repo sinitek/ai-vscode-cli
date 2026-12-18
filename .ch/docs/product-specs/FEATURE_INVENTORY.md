@@ -186,7 +186,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 
 - 状态为 `active`（2026-11-24，源码实现）。宿主接收子任务失败回报供主模型判断，取消累计主决策次数的暂停门槛。同一子任务多次失败时，只要仍有具体修复进展或安全可行的下一步，主模型就继续推进。
 - 主任务自行选择并验证授权内的可逆做法。原路径缺少历史凭据时，先查该凭据是否为交付所必需，再考虑能满足同一验收要求的替代路径。
-- 首次 `blocked` 触发剩余工作复核。可执行的恢复建议交还主任务派发，仍有在途工作则等待真实结果。只在所有剩余目标均无可行路径且诊断给出限制来源、证据和恢复条件或替代方案时业务暂停。主模型调用失败和协议错误分别说明。
+- 首次 `blocked` 触发剩余工作复核。可执行的恢复建议交还主任务派发，仍有在途工作则等待真实结果。业务暂停按[熔断前核查](#loop-与-loop-熔断前核查)提交外部条件及本次证据。主模型调用失败和协议错误分别说明。
 
 ## Loop+ 活跃会话与完成状态隔离
 
@@ -966,9 +966,9 @@ Loop 与 Loop+ 主任务及群聊按 task、子任务和当前 attempt 身份查
 
 旧版并发快照覆盖可能使已经成功执行的成员退回 `pending` 并丢失 attempt、启动时间和活动索引。经典 Loop 巡检在原任务所有权和停止门禁内，以派发后的成功运行回执及唯一匹配的结束回合相互印证，确认没有活动执行、预留、等待批次或后续同 ID 派发后，按版本 CAS 补回原成功 attempt，再复用普通完成结算。结算写入失败时保留可继续对账的 `finishing` 身份。重复巡检不重复启动 CLI。证据不完整、父身份变化、用户停止或当前仍有执行者时保持原状。回归见 `src/test/extensionHost/loopOrchestrationClassicRecovery.test.ts` 和 `src/test/loop/classicSubtaskStuckRecoveryRegression.test.ts`。
 
-### 经典 Loop 熔断任务五分钟自动复核
+### 经典 Loop 旧熔断记录的十分钟复核
 
-经典 Loop 主任务因业务决策返回 `blocked` 而进入 `needs-review` 后，十分钟巡检会在原工作区中仍打开身份匹配、当前空闲的主任务 Tab 上恢复原任务，让主模型重新复核熔断摘要与未完成工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时不自动唤醒。恢复提交按任务文件及版本 CAS，重复巡检不能重复启动。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。
+经典 Loop 十分钟巡检可在原工作区和匹配会话上唤醒尚无外部前置核查记录的旧业务暂停，要求主模型检查实际入口和剩余工作。用户主动停止、等待澄清、宿主中断、身份无法确认或主模型连续失败达到 5 次时保持原状态。恢复提交按任务文件及版本 CAS。已核查且确实依赖外部条件的暂停等待补充或显式继续。回归：`src/test/extensionHost/loopWaitWatchdog.test.ts`、`src/test/loop/loopTaskStorePersistence.test.ts`。
 
 实现：`src/extensionHost/loopModelSwitchResume.ts`、`src/extensionHost/loopGroupChatPanelCoordinator.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/promptRunRuntime.ts`、`src/extension.ts`、`src/loopGroupChatPanelState.ts`、`src/webview/loopGroupChatPanel.ts`；回归：`src/test/extensionHost/loopModelSwitchResume.test.ts`、`src/test/extensionHost/loopCrashRecovery.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts`、`src/test/loop/loopGroupChatCoordinator.test.ts`、`src/test/loop/loopGroupChatPanelState.test.ts`、`src/test/loop/loopGroupChatPanel.test.ts`。
 
@@ -1086,15 +1086,21 @@ Loop+ 主任务可在有效继续型 JSON 决策中自愿返回 `nextStepPlan`�
 
 Loop 与 Loop+ 共用中文熔断摘要的展示结构。Loop+ 开头说明受阻的具体交付，列出实际限制及来源。“继续前需要解决的事项”只写必须由谁做什么，恢复条件另列。
 
-经典 Loop 缺少诊断时同轮补充一次。Loop+ 在剩余工作复核后持续按最新协议诊断纠正并补全，不设累计尝试上限；每次拒绝都保留最新协议原因和冻结验收事件。实现见 `src/loopBlocker.ts`、`src/loopBlockedSummary.ts` 及两种模式的决策编排。回归见 `src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts` 和 `src/test/extensionHost/loopPlusOrchestration.test.ts`。
+经典 Loop 使用当前轮次的决策纠错。Loop+ 在剩余工作复核后持续按最新协议诊断纠正并补全，保留最新协议原因和冻结验收事件。实现见 `src/loopBlocker.ts`、`src/loopBlockedSummary.ts` 及两种模式的决策编排。回归见 `src/test/loop/loopBlocker.test.ts`、`src/test/extensionHost/subtaskCliExecution.test.ts` 和 `src/test/extensionHost/loopPlusOrchestration.test.ts`。
 
-业务 `blocked` 在主聊天、群聊摘要和暂停记录中统一显示为“熔断”。Loop+ 说明哪个交付因何受阻，已尝试哪些办法，以及仍需满足的恢复条件。主模型调用失败和调度协议错误分别显示执行和协议诊断，历史摘要仍可阅读。
+业务暂停在主聊天、群聊摘要和暂停记录中展示受阻交付、已尝试路径、实际核查及恢复条件。主模型调用失败和调度协议错误分别显示执行和协议诊断，历史摘要仍可阅读。
 
 普通 Loop+ 成功续跑时清除上次暂停说明。若宿主后来失去主任务调度器，中断卡显示此次失联和十分钟巡检的恢复方式。另一个窗口仍持有任务执行权时，本窗口没有运行 Tab 不会把任务显示为已停止。先前的业务熔断可在群聊历史中查看。
 
-## 2026-11-23 Loop / Loop+ 可恢复熔断方案澄清
+## Loop 与 Loop+ 熔断前核查
 
-经典 Loop 可通过澄清表单给出 1–3 个带验证方法的恢复方案，超时按配置采用尚未选择的首选方案。Loop+ 把授权内的恢复方案直接交还主任务执行并验证。需要用户决定范围或明确授权时可单独发起澄清。普通澄清超时只记录无人作答，次数用尽后仍按已有要求重新决策。实际授权和正式验收各自核验。
+用户明确交办且规则未要求另行审批的工作直接执行。局部失败由主任务或子任务排查、修复、改用合适实现或拆分交付。两种模式在最终业务暂停前复核尚未完成的任务。授权范围内的恢复方案由主任务选择并验证，确需用户决定的范围或取舍仍可澄清。
+
+最终 `blocked` 须有 `constraintSource` 及 `externalPrerequisite`。后者记录当前无法自行解决的环境条件或外部材料，以及针对实际入口完成的检查和直接观测结果。缺少核查时应检查原环境或派发定向核查。宿主校验字段并要求回到可执行决策，主模型核实事实。在途子任务、未读汇报、冻结的验收和补充要求沿既有顺序处理。
+
+确认必须等待外部条件时，父任务保存该条件并显示核查结果。巡检跳过这种业务暂停。群聊补充或显式继续可按原身份恢复并再次核查。旧记录仍可读取，符合原巡检门禁的旧业务暂停进入首次针对实际入口的复核。CLI 失败、用户停止和管理员介入沿各自的门禁处理。
+
+回归见 `src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/extensionHost/loopPlusOrchestration.test.ts`、`src/test/extensionHost/loopWaitWatchdog.test.ts` 和 `src/test/loop/loopTaskStorePersistence.test.ts`。
 
 ## 2026-11-22 Loop+ 主任务意外退出续跑
 

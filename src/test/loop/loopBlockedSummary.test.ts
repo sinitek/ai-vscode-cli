@@ -46,7 +46,7 @@ test("both modes show the actual blocker and a single concise recovery prerequis
   for (const schedulingMode of [undefined, "classic", "event_driven"] as const) {
     const text = buildLoopBlockedPauseText({ schedulingMode, finalSummary: LOOP_BLOCKED_SUMMARY_EXAMPLE });
     assert.ok(text.startsWith(`${schedulingMode === "event_driven" ? "Loop+" : "Loop"} 已熔断`));
-    assert.match(text, /子任务多次尝试仍无法解决问题/);
+    assert.match(text, /外部前置条件尚未满足/);
     assert.match(text, /### 熔断原因与未完成事项/);
     assert.ok(text.includes(LOOP_BLOCKED_SUMMARY_EXAMPLE));
     assert.match(text, /### 继续前需要解决的事项\n接口负责人：确认接口必填请求字段。\n\n### 恢复条件/);
@@ -90,11 +90,28 @@ test("group interruption summaries preserve impossibility and avoid promising co
   const section = buildLoopGroupChatFinalStatusSection(pausedTask(impossibleSummary));
   assert.equal(section?.terminalStatus, "interrupted");
   const businessBlock = buildLoopGroupChatFinalStatusSection(pausedTask(LOOP_BLOCKED_SUMMARY_EXAMPLE));
-  assert.match(businessBlock?.body ?? "", /子任务多次尝试仍无法解决问题，触发熔断/);
+  assert.match(businessBlock?.body ?? "", /外部前置条件尚未满足/);
   assert.ok(section?.body.includes(impossibleSummary));
   assert.doesNotMatch(section?.body ?? "", /需要人工复核或继续|继续执行/);
   const missing = buildLoopGroupChatFinalStatusSection(pausedTask());
   assert.match(missing?.body ?? "", /未提供具体熔断原因/);
+});
+
+test("两种模式显示实际核查后的外部等待原因和恢复条件", () => {
+  for (const schedulingMode of ["classic", "event_driven"] as const) {
+    const task: LoopTaskRecord = {
+      ...pausedTask(LOOP_BLOCKED_SUMMARY_EXAMPLE, schedulingMode),
+      loopExternalPrerequisite: { kind: "external_input", check: "查询目标接口契约。", observed: "仍无必填字段定义。" },
+    };
+    const text = buildLoopBlockedPauseText(task);
+    assert.match(text, /因外部前置条件暂停/);
+    assert.match(text, /本次前置条件核查/);
+    const section = buildLoopGroupChatFinalStatusSection(task);
+    assert.match(section?.body ?? "", /当前交付受外部前置条件限制/);
+    assert.match(section?.body ?? "", /恢复条件/);
+    assert.doesNotMatch(section?.body ?? "", /十分钟巡检/);
+    assert.doesNotMatch(buildLoopGroupChatFinalStatusSection({ ...task, finalSummary: impossibleSummary })?.body ?? "", /继续执行/);
+  }
 });
 
 test("legacy main failure pauses rebuild the actual error for group and chat instead of a generic summary", () => {

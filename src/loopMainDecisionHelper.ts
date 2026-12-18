@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { validateLoopMainDecision } from "./loopMainDecision";
+import { getLoopBlockerPauseIssue, LOOP_BLOCKER_EXAMPLE } from "./loopBlocker";
 import { diagnoseJsonFormat } from "./shared/jsonFormatDiagnostic";
 import { unwrapSingleJsonObjectText } from "./shared/jsonObjectText";
 import { createClassicDecisionContext, parseClassicDecisionContext, writeClassicDecisionReceipt } from "./loopMainDecisionReceipt";
@@ -105,15 +106,7 @@ function buildTemplate(status: DecisionStatus, maximum: number, context?: Classi
       status,
       estimatedRemainingRounds: 1,
       ...progress,
-      blocker: {
-        kind: "recoverable",
-        cause: "当前无法继续的具体原因",
-        affectedRequirements: ["受影响的原始或补充要求"],
-        evidence: ["支持此判断的实际证据"],
-        attempts: ["已经尝试的动作"],
-        nextSteps: [{ owner: "责任方", action: "需要完成的动作", verification: "确认动作已完成的具体方法" }],
-        resumeCondition: "明确说明何种结果满足后可以恢复",
-      },
+      blocker: LOOP_BLOCKER_EXAMPLE,
     };
   }
   return {
@@ -179,6 +172,13 @@ export function runLoopMainDecisionHelper(io: HelperIo = {}): number {
   if (validation.decision.status !== args.status) {
     stderr(`status：模板请求的是 ${args.status}，决策实际返回 ${validation.decision.status}。请重新读取对应状态的模板后再提交。\n`);
     return 1;
+  }
+  if (validation.decision.status === "blocked" && !validation.decision.blocker?.recoveryOptions?.length) {
+    const issue = getLoopBlockerPauseIssue(validation.decision.blocker);
+    if (issue) {
+      stderr(`blocker：${issue}\n`);
+      return 1;
+    }
   }
   let output: string;
   try {

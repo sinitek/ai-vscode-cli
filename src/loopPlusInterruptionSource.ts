@@ -1,4 +1,5 @@
 import type { LoopPlusSchedulerPhase } from "./loopPlusScheduler";
+import type { LoopExternalPrerequisite } from "./loopBlocker";
 
 export const LOOP_PLUS_INTERRUPTION_PHASES = [
   "idle",
@@ -64,6 +65,13 @@ export function isRecentLoopPlusInterruption(interruptedAt: number, now: number)
 export const LOOP_PLUS_AUTO_RECOVERY_HINT = "十分钟巡检仅在 AI 助手中主任务标签仍打开且中断不超过一小时时自动恢复。";
 export const LOOP_PLUS_RUNTIME_INTERRUPTED_SUMMARY = `扩展宿主未检测到主任务调度器。已保留任务进度。${LOOP_PLUS_AUTO_RECOVERY_HINT}`;
 
-export function isLoopPlusWakeEnabled(task: { schedulingMode?: string | null; status: string; userStopSource?: string | null; loopPlusBlockerKind?: "admin_required" }): boolean {
-  return task.schedulingMode === "event_driven" && task.status !== "completed" && !task.userStopSource && task.loopPlusBlockerKind !== "admin_required";
+export function isLoopPlusWakeEnabled(task: {
+  schedulingMode?: string | null;
+  status: string;
+  userStopSource?: string | null;
+  loopPlusBlockerKind?: "admin_required";
+  loopExternalPrerequisite?: LoopExternalPrerequisite;
+}): boolean {
+  return task.schedulingMode === "event_driven" && task.status !== "completed" && !task.userStopSource
+    && task.loopPlusBlockerKind !== "admin_required" && !(task.status === "needs-review" && task.loopExternalPrerequisite);
 }

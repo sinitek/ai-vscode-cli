@@ -91,7 +91,7 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
     const responses = [
       JSON.stringify({ status: "blocked", finalSummary: "缺少工具" }),
       correctedResponse,
-      correctedResponse,
+      correction?.blocker?.recoveryOptions ? JSON.stringify(continueDecision) : correctedResponse,
       correctedResponse,
     ];
     const host = createLoopOrchestrationHost({
@@ -126,7 +126,8 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
       target: { tabId: "main-tab", cli: "codex", sessionId: null }, task: stored, round: 1,
     });
     const corrected = correction !== null && correction !== missingBlocker;
-    assert.equal(prompts.length, corrected ? 2 : 4, `correction response: ${JSON.stringify(correction)}`);
+    assert.equal(prompts.length, corrected ? (correction?.status === "blocked" ? 3 : 2) : 4,
+      `correction response: ${JSON.stringify(correction)}`);
     assert.equal(removed, prompts.length - 1, "每次纠错前移除上一条无效回复，只保留最后的有效决策");
     assert.match(prompts[1], /Helper \/ 宿主校验错误/u);
     assert.match(prompts[1], /blocker/u);
@@ -135,8 +136,10 @@ test("classic Loop uses helper diagnostics to correct invalid decisions before a
       assert.equal(result.status, "continue");
       assert.equal(applied?.subtasks?.[0].id, "repair");
     } else if (correction?.blocker?.recoveryOptions) {
-      assert.equal(result.status, "awaiting-input");
-      assert.equal(applied?.clarification?.formFields[0]?.options?.[0]?.label, "使用仓库工具");
+      assert.equal(result.status, "continue");
+      assert.match(prompts[2], /调用已有本地工具/);
+      assert.equal(applied?.clarification, undefined);
+      assert.equal(applied?.subtasks?.[0].id, "repair");
       assert.equal(stored.status, "running");
     } else if (correction?.blocker) {
       assert.equal(result.status, "needs-review");

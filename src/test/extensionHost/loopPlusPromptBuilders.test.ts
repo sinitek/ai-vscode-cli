@@ -447,7 +447,7 @@ test("all main prompt kinds require readable Chinese blockers with recovery or i
       assert.match(prompt, /必须用简体中文/);
       assert.match(prompt, /只列不做就无法继续的事项，一条能说清就只写一条/);
       assert.match(prompt, /按当前要求无法完成/);
-      assert.match(prompt, /能自行处理的继续执行或派发修复子任务/);
+      assert.match(prompt, /直接实施、修复和验证/);
       const blocked = parseExample(extractProtocolExamples(prompt), "blocked");
       assert.equal(blocked.finalSummary, buildLoopBlockerSummary(LOOP_PLUS_BLOCKER_EXAMPLE, "event_driven"));
     }
@@ -463,9 +463,9 @@ test("Loop+ bounded blocked review uses an authorized local replacement instead 
   }));
 
   assert.ok(prompt.includes(replacement));
-  assert.match(prompt, /Drop prerequisites introduced only by the plan or a subtask/);
-  assert.match(prompt, /regenerate scoped test outputs from repository templates/);
-  assert.match(prompt, /enforce any actual release permissions separately/);
+  assert.match(prompt, /剔除仅由旧计划或子任务提出的附加条件/);
+  assert.match(prompt, /用仓库模板重建指定产物/);
+  assert.match(prompt, /实际发布权限和必要验收仍按适用要求核查/);
 });
 
 function parseLoopPlusDecision(content: Parameters<typeof parseDecision>[0], options?: Parameters<typeof parseDecision>[1]) {

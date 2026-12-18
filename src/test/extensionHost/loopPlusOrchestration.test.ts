@@ -1082,7 +1082,7 @@ test("a proposed global block receives one bounded review and can dispatch indep
   assert.equal(current()?.status, "running");
   assert.equal(current()?.loopPlusBlockReview?.state, "pending");
   assert.equal(await isSettled(run.done), false);
-  assert.match(env.mains[1].request.prompt, /Bounded blocked review/);
+  assert.match(env.mains[1].request.prompt, /熔断复核。旧结论/);
   assert.match(env.mains[1].request.prompt, /SDK recovery needs external evidence/);
   assert.match(env.mains[1].request.prompt, /every unfinished root and supplemental requirement/);
   env.mains[1].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("launcher", ["start.py"])] }));
@@ -1144,7 +1144,7 @@ test("the main model confirms a stalled repair and pauses once without accepting
   await flush();
   assert.equal(env.tasks.get(taskId)?.loopPlusBlockReview?.state, "pending");
   assert.equal(pauses.length, 0);
-  assert.match(env.mains[3].request.prompt, /Bounded blocked review/);
+  assert.match(env.mains[3].request.prompt, /熔断复核。旧结论/);
   const summary = "页面测试未完成；平台维护方补齐隔离证据后点击继续。";
   env.mains[3].resolve(decisionJson({ status: "blocked", finalSummary: summary }));
   await flush();
@@ -1197,7 +1197,7 @@ for (const optionsOnFirstDecision of [true, false]) {
   });
 }
 
-for (const issue of ["missing constraint source", "repeated recovery options"]) {
+for (const issue of ["missing constraint source", "unchecked external prerequisite", "repeated recovery options"]) {
   test(`Loop+ corrects ${issue} and dispatches without pausing or opening a form`, async () => {
     const env = harness({ waitForClarification: () => assert.fail("no user choice required") });
     const run = env.host.tryRun({ displayPrompt: "生成本地预览" }, env.target, { schedulingMode: "event_driven" });
@@ -1205,14 +1205,17 @@ for (const issue of ["missing constraint source", "repeated recovery options"]) 
     await flush();
     const blocker = issue === "missing constraint source"
       ? { ...loopBlockerFixture(), constraintSource: undefined }
+      : issue === "unchecked external prerequisite"
+      ? { ...loopBlockerFixture("推测还需用户批准本地预览"), externalPrerequisite: undefined }
       : { ...loopBlockerFixture(), recoveryOptions: [{ label: "本地重建", action: "从仓库模板生成预览。", verification: "读取并校验预览。" }] };
     const proposed = decisionJson({ status: "blocked", blocker });
     env.mains[0].resolve(proposed);
     await flush();
-    assert.match(env.mains[1].request.prompt, /Bounded blocked review/);
+    assert.match(env.mains[1].request.prompt, /熔断复核。旧结论/);
     env.mains[1].resolve(proposed);
     await flush();
     assert.match(env.mains[2].request.prompt, /validation\.blocked\.invalid_blocker/);
+    assert.match(env.mains[2].request.prompt, /实际入口/);
     assert.equal(env.tasks.get(taskId)?.status, "running");
     assert.equal(env.messages.filter((key) => key === "loop-plus-block-review").length, 1);
     env.mains[2].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("preview", ["preview/"])] }));
@@ -1236,7 +1239,7 @@ test("incomplete blocker diagnostics are corrected before pause without confirmi
     progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } });
   env.mains[1].resolve(incomplete);
   await flush();
-  assert.match(env.mains[2].request.prompt, /Bounded blocked review/);
+  assert.match(env.mains[2].request.prompt, /熔断复核。旧结论/);
   env.mains[2].resolve(incomplete);
   await flush();
   assert.equal(env.tasks.get(run.taskId!)?.status, "running");
@@ -1430,7 +1433,7 @@ test("block review survives host reconstruction and cannot restart the same no-p
   env.tasks.set(pending.id, pending);
   const run = env.host.tryRun({ displayPrompt: "restore" }, env.target, { resumeTaskId: pending.id });
   await flush();
-  assert.match(env.mains[0].request.prompt, /Bounded blocked review/);
+  assert.match(env.mains[0].request.prompt, /熔断复核。旧结论/);
   env.mains[0].resolve(decisionJson({ status: "blocked" }));
   await flush();
   assert.equal(await isSettled(run.done), true);
@@ -1463,7 +1466,7 @@ test("new user input rearms one review while malformed answers continue beyond t
   assert.match(env.mains[2].request.prompt, /new platform evidence supplied/u);
   env.mains[2].resolve(decisionJson({ status: "blocked", finalSummary: "evidence still incomplete" }));
   await flush();
-  assert.match(env.mains[3].request.prompt, /Bounded blocked review/);
+  assert.match(env.mains[3].request.prompt, /熔断复核。旧结论/);
   assert.equal(env.mains[3].request.userMessageCount, 0);
   const boundedMessageSection = env.mains[3].request.prompt.split("New user messages, oldest first.")[1]?.split("Root request:")[0] ?? "";
   assert.doesNotMatch(boundedMessageSection, /new platform evidence supplied/u);
@@ -1560,7 +1563,7 @@ test("blocked frozen review exposes messages arriving after its captured prefix 
   second.resolve(decisionJson({ status: "blocked", finalSummary: "still blocked" }));
   await flush();
   const bounded = env.mains[2];
-  assert.match(bounded.request.prompt, /Bounded blocked review/u);
+  assert.match(bounded.request.prompt, /熔断复核。旧结论/u);
   assert.deepEqual(bounded.request.reviewEventIds, [eventId]);
   assert.equal(bounded.request.userMessageCount, 0);
   bounded.resolve(decisionJson({ status: "blocked", finalSummary: "still blocked" }));
@@ -1895,6 +1898,47 @@ function durableWakeHarness(options: Parameters<typeof harness>[0] = {}) {
   });
   return { ...env, closedTabs, controller: host, onClaim: (action: () => void) => { beforeClaim = action; } };
 }
+
+test("Loop+ 巡检复核旧熔断，确认外部前置缺失后等待新证据，显式继续可派发", async context => {
+  const env = durableWakeHarness();
+  const task = baseTask("legacy-then-external-blocker", createLoopPlusScheduler({ maxConcurrency: 6 }).snapshot());
+  task.status = "needs-review";
+  task.loopPlusInterruptedAt = Date.now();
+  task.finalSummary = buildLoopBlockerSummary({ ...loopBlockerFixture(), externalPrerequisite: undefined }, "event_driven");
+  const host = env.controller("external-review");
+  context.after(host.dispose);
+  env.tasks.set(task.id, task);
+  host.checkDurableMainTasks();
+  await flush();
+  assert.equal(env.mains.length, 1);
+  assert.match(env.mains[0].request.prompt, /在原执行环境检查前置条件的实际入口/);
+  env.mains[0].resolve(decisionJson({ status: "blocked", blocker: loopBlockerFixture() }));
+  await flush();
+
+  const paused = env.tasks.get(task.id);
+  assert.equal(paused?.status, "needs-review");
+  assert.deepEqual(paused?.loopExternalPrerequisite, loopBlockerFixture().externalPrerequisite);
+  host.checkDurableMainTasks();
+  host.checkDurableMainTasks();
+  await flush();
+  assert.equal(env.mains.length, 1);
+  assert.equal(env.tasks.get(task.id), paused);
+
+  const resumed = host.tryRun({ displayPrompt: "外部资料已更新，请继续" }, env.target, {
+    resumeTaskId: task.id, resumeRequested: true, resumeUserMessage: "最新接口契约已发布",
+  });
+  await flush();
+  assert.equal(env.mains.length, 2);
+  assert.match(env.mains[1].request.prompt, /最新接口契约已发布/);
+  assert.match(env.mains[1].request.prompt, /在原执行环境检查前置条件的实际入口/);
+  env.mains[1].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("integrate", ["src/client.ts"])] }));
+  await flush();
+  assert.equal(env.tasks.get(task.id)?.loopExternalPrerequisite, undefined);
+  assert.equal(env.tasks.get(task.id)?.status, "running");
+  assert.equal(env.attempts[0].request.subtaskId, "integrate");
+  host.stopParent(task.id);
+  await resumed.done;
+});
 
 test("重启后，关闭的 Loop+ 主标签连续两个周期都跳过，重新打开后才恢复原验收", async context => {
   let reads = 0;
@@ -7097,7 +7141,7 @@ test("十分钟巡检在阻塞复核转为等待后重提可验收批次，保�
   review.resolve(decisionJson({ status: "blocked", subtasks: [], finalSummary: "need a person" }));
   await flush();
   const blockReview = env.mains[2];
-  assert.match(blockReview.request.prompt, /Bounded blocked review/);
+  assert.match(blockReview.request.prompt, /熔断复核。旧结论/);
   assert.equal(env.tasks.get(run.taskId ?? "")?.status, "running");
   blockReview.resolve(decisionJson({ status: "blocked", subtasks: [], finalSummary: "need a person" }));
   await flush();
@@ -8802,7 +8846,7 @@ test("an unanswered form and missing historical receipts can lead to verified lo
   env.mains[1].resolve(JSON.stringify({ status: "blocked", finalSummary: "找不到两套预览的旧发布回执。",
     progressEstimate: { delivered: 0, implementation: 1, verification: 0, rework: 0 } }));
   await flush();
-  assert.match(env.mains[2].request.prompt, /regenerate scoped test outputs from repository templates/);
+  assert.match(env.mains[2].request.prompt, /用仓库模板重建指定产物/);
   env.mains[2].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("local-previews", ["previews/one/", "previews/two/"])] }));
   await flush();
   assert.equal(env.attempts[0].request.subtaskId, "local-previews");

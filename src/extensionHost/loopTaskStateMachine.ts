@@ -309,6 +309,7 @@ function applyBlockedLoopMainDecision(context: LoopMainDecisionContext): LoopMai
     patch: {
       status: "needs-review",
       ...clearedActiveSubtasks(),
+      loopExternalPrerequisite: context.decision.blocker?.externalPrerequisite,
       finalSummary: unresolvedNotices.length
         ? `${summary}\n未启动子任务 ${unresolvedNotices.map(notice => notice.subtaskId).join("、")} 仍保留为待办，等待明确依赖或按原 ID 重新派发。`
         : summary,
@@ -617,6 +618,7 @@ export function transitionLoopMainDecision(context: LoopMainDecisionContext): Lo
   if (context.deferTerminalStatus && (context.decision.status === "completed" || context.decision.status === "blocked")) {
     const snapshot = context.progressSnapshot ?? captureClassicProgress(context.task, false);
     transition.patch.status = "running";
+    delete transition.patch.loopExternalPrerequisite;
     Object.assign(transition.patch, classicReportProgressPatch(context.task, context.decision, snapshot));
     if (context.decision.status === "completed") transition.patch.loopProgressPercent = 100;
     return transition;

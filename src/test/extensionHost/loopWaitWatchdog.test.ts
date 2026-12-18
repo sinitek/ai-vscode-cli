@@ -756,6 +756,14 @@ test("经典 Loop 巡检唤醒合格熔断任务并保留主 Tab 和活动子任
   subtasksActive = true;
   env.host.checkWaitingTasks();
   assert.deepEqual(recoveries, [env.task().id]);
+
+  subtasksActive = false;
+  env.setTask({ loopExternalPrerequisite: {
+    kind: "environment", check: "在原测试环境读取联验接口。", observed: "目标服务返回 403。",
+  } });
+  env.host.checkWaitingTasks();
+  env.host.checkWaitingTasks();
+  assert.deepEqual(recoveries, [env.task().id], "确认外部前置缺失后保留等待");
 });
 
 test("经典 Loop 手动续跑成功后立即唤醒原批次，不等待下一次巡检", async (t) => {

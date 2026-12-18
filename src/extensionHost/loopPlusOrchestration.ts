@@ -1,4 +1,5 @@
 import { createLoopPlusReviewSlots } from "./loopPlusReviewSlots";
+import { getLoopBlockerPauseIssue, isLoopBlockerSummary } from "../loopBlocker";
 import type { LoopMainActivity } from "../loopConversationPresentation";
 import { findConflict } from "../loopPlusSchedulerRules";
 import { runningSubtaskTabsPrompt, type ReadRunningSubtaskTabs } from "../loopSubtaskActivity";
@@ -653,6 +654,7 @@ type ParentRuntime = {
   cli: LoopPlusPromptTarget["cli"];
   target: LoopPlusPromptTarget;
   prompt: LoopPlusRunInput;
+  resumedBlockerSummary?: string;
   scheduler: LoopPlusScheduler;
   createScheduler: (options: LoopPlusSchedulerOptions) => LoopPlusScheduler;
   meta: Map<string, SubtaskMeta>;
@@ -767,6 +769,10 @@ function ordinaryDecisionStore(receipt: { current: LoopTaskRecord }, commit: Non
 
 function mainFailureBlocker(code: string | undefined): Pick<LoopTaskRecord, "loopPlusBlockerKind"> {
   return code === "LOOP_PLUS_RUN_UNCONFIRMED" ? { loopPlusBlockerKind: "admin_required" } : {};
+}
+
+function pausedBusinessBlockerSummary(task: LoopTaskRecord): string | undefined {
+  return task.status === "needs-review" && isLoopBlockerSummary(task.finalSummary) ? task.finalSummary : undefined;
 }
 
 type PendingPause = {
@@ -1589,7 +1595,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           continue;
         }
         if (!isLoopPlusWakeEnabled(task)) {
-          diagnoseWake("interruption-not-wake-enabled", {
+          diagnoseWake(task.status === "needs-review" && task.loopExternalPrerequisite
+            ? "external-prerequisite-pending" : "interruption-not-wake-enabled", {
             ...withRecoveryWindow(), manualStop: Boolean(task.userStopSource),
           });
           if (!runtime) wake.release(id);
@@ -1681,6 +1688,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (manualStops.has(task.id) || saved.userStopSource || saved.status !== "running") return;
     cancelCloneReview(runtime);
     adoptResumeDraft(runtime, draft);
+    runtime.resumedBlockerSummary = pausedBusinessBlockerSummary(task);
     runtime.target = target;
     runtime.verifiedParentContext = saved;
     runtime.attemptSeq = Math.max(runtime.attemptSeq, fresh.attemptSeq);
@@ -2111,8 +2119,10 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const started = resumed?.started ?? draft.scheduler.promotePending().started;
     persistResumeTransition(runtime, before, "running", {
-      draft, resumeExpected: task, patch: { ...patch, finalSummary: undefined, loopPlusBlockerKind: undefined },
+      draft, resumeExpected: task,
+      patch: { ...patch, finalSummary: undefined, loopPlusBlockerKind: undefined, loopExternalPrerequisite: undefined },
     });
+    runtime.resumedBlockerSummary = pausedBusinessBlockerSummary(task);
     runtime.autoPaused = false;
     runtime.stopRequested = false;
     runtime.forcePrompt = options.wakeMainOnResume === true || isIdle(runtime);
@@ -2153,6 +2163,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       userStopSource: undefined,
       loopPlusBlockReview: undefined,
       loopPlusBlockerKind: undefined,
+      loopExternalPrerequisite: undefined,
       finalSummary: undefined,
       ...buildResetLoopMainAiFailureState(),
       mainAiLastFailureCode: undefined,
@@ -2167,6 +2178,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       runtime.checkRecoveryBinding = true;
     }
     adoptResumeDraft(runtime, draft);
+    runtime.resumedBlockerSummary = pausedBusinessBlockerSummary(task);
     runtime.supplementCommitBlocked = false;
     runtime.autoPaused = false;
     runtime.stopRequested = false;
@@ -2718,6 +2730,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
             finalSummary: undefined,
             loopPlusBlockReview: undefined,
             loopPlusBlockerKind: undefined,
+            loopExternalPrerequisite: undefined,
             loopPlusInterruptedAt: undefined,
             runtimeInterrupted: undefined,
             userStopSource: undefined,
@@ -4291,9 +4304,13 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         });
       },
       pauseForReview(message: string, finalSummary?: string) {
+        const blocker = decision.status === "blocked" ? decision.blocker : undefined;
         pause(runtime, "needs-review", message, message === "loop-plus-blocked"
           ? appendLoopSubtaskFailureEvidence(finalSummary, getLoopPlusFailureLines(runtime, step)) : finalSummary,
-          false, decision.status === "blocked" && decision.blocker?.kind === "admin_required" ? { loopPlusBlockerKind: "admin_required" } : {}, store);
+          false, blocker ? {
+            loopExternalPrerequisite: blocker.externalPrerequisite,
+            ...(blocker.kind === "admin_required" ? { loopPlusBlockerKind: "admin_required" as const } : {}),
+          } : {}, store);
       },
       armCloseout() {
         runtime.closeoutBudget = 1;
@@ -4764,13 +4781,16 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     }
     const task = deps.readTask(runtime.taskId);
     const blockReview = task?.loopPlusBlockReview;
+    const resumedBlockerSummary = runtime.resumedBlockerSummary;
+    runtime.resumedBlockerSummary = undefined;
     if (blockReview?.state === "pending") {
       updateTask(runtime.taskId, {
         loopPlusBlockReview: { ...blockReview, state: "reviewed" },
       });
     }
     const reviewRecoveryOptions = decision.blocker?.recoveryOptions;
-    if (decision.status === "blocked" && (!blockReview || (reviewRecoveryOptions?.length && !blockReview.recoveryOptions))) {
+    if (decision.status === "blocked" && ((!blockReview && resumedBlockerSummary === undefined)
+      || (reviewRecoveryOptions?.length && !blockReview?.recoveryOptions))) {
       const port = createDecisionPort(runtime, step, decision);
       if (!port.acknowledgeReports(step.reportEventIds, true)) return port.protocolMiss(Boolean(held));
       port.acknowledgeUserMessages(step.userMessageCount);
@@ -4806,8 +4826,11 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         port.noteWaiting(live.length);
         return "wait";
       }
-      if (!decision.blocker?.constraintSource || reviewRecoveryOptions?.length) {
-        return port.protocolMiss(Boolean(held), decision.blockerIssue, loopPlusProtocolBranchDiagnostic("validation.blocked.invalid_blocker"));
+      const issue = getLoopBlockerPauseIssue(decision.blocker);
+      if (issue) {
+        runtime.resumedBlockerSummary = resumedBlockerSummary
+          ?? (blockReview?.state === "pending" ? blockReview.summary ?? "" : undefined);
+        return port.protocolMiss(Boolean(held), decision.blockerIssue ?? issue, loopPlusProtocolBranchDiagnostic("validation.blocked.invalid_blocker"));
       }
     }
     const repairDecision = resolveAcceptanceRepairDecision(runtime, decision, snapshot);
@@ -6614,9 +6637,9 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       progressPercent: normalizeLoopPlusProgressPercent(task?.loopPlusProgressPercent) ?? 0,
       ...(routing.mode ? { loopSubtaskMode: routing.mode } : {}),
       routingSummary: routing.summary,
-      ...(task?.loopPlusBlockReview?.state === "pending"
-        ? { blockedReviewSummary: task.loopPlusBlockReview.summary ?? "" }
-        : {}),
+      blockedReviewSummary: task?.loopPlusBlockReview?.state === "pending"
+        ? task.loopPlusBlockReview.summary ?? ""
+        : runtime.resumedBlockerSummary,
       recoveryOptions: task?.loopPlusBlockReview?.recoveryOptions,
       decisionHelperScriptPath: helperScriptPath,
     };
@@ -6834,7 +6857,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     message: string,
     finalSummary?: string,
     preserveReservations = false,
-    patch: Pick<LoopTaskRecord, "loopPlusMainRecoveryFailureCount" | "loopPlusInterruptedAt" | "loopPlusBlockerKind"> = {},
+    patch: Pick<LoopTaskRecord, "loopPlusMainRecoveryFailureCount" | "loopPlusInterruptedAt" | "loopPlusBlockerKind" | "loopExternalPrerequisite"> = {},
     store: DecisionTaskStore = deps,
   ): void {
     runtime.autoPaused = true;

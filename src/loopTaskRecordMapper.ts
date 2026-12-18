@@ -1,7 +1,7 @@
 
 import { CLI_LIST, type CliName, type ThinkingMode } from "./cli/types";
 import { normalizeLoopOrphanNotices } from "./loopOrphanNotice";
-import { readLoopBlockerRecoveryOptions, type LoopBlocker } from "./loopBlocker";
+import { readLoopBlockerRecoveryOptions, readLoopExternalPrerequisite, type LoopBlocker } from "./loopBlocker";
 import { normalizeLoopAcceptanceChecks, normalizeLoopEstimatedRemainingRounds, normalizeLoopRoundSummaries } from "./loopCompletionFields";
 import { normalizeLoopMainAiFailureCount } from "./loopMainFailure";
 import { normalizeLoopTaskDispatchLimit } from "./loopDispatchLimit";
@@ -276,6 +276,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
     ...(normalizeLoopOrphanNotices(raw.loopOrphanNotices) ? { loopOrphanNotices: normalizeLoopOrphanNotices(raw.loopOrphanNotices) } : {}),
     answerConclusion: typeof raw.answerConclusion === "string" ? raw.answerConclusion : undefined,
     finalSummary: typeof raw.finalSummary === "string" ? raw.finalSummary : undefined,
+    loopExternalPrerequisite: status === "needs-review" ? readLoopExternalPrerequisite(raw.loopExternalPrerequisite) : undefined,
     estimatedRemainingRounds: normalizeLoopEstimatedRemainingRounds(
       (raw as { estimatedRemainingRounds?: unknown }).estimatedRemainingRounds
     ),

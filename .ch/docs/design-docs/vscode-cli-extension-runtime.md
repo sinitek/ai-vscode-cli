@@ -122,6 +122,12 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 - Pi canonical 包为 `@earendil-works/pi-coding-agent` 1.10.0，统一安装命令为 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest`。profile 由配置服务保存与选择，`resolvePiProfileConfig` / `buildPiRunArgs` 生成设置：Agent 目录通过 `PI_CODING_AGENT_DIR` 传入，Session 目录通过 `--session-dir` 传入，模型和 thinking 是可选参数。默认目录分别为 `~/.pi/agent` 和所选 Agent 目录下的 `sessions`。插件 profile 不持有 provider 凭据或认证字段，Pi 原生 Agent 配置负责认证。`PiInteractiveRunner` 追加 `--mode rpc`，恢复时可传 `--session <path>`，session file 和 native session ID 由 Pi 管理。面板已接入 profile launch/turn、steer/follow_up、模型/thinking、原生 stats、手动 compact 和成功后自动压缩。PI-10 已在两个隔离 Pi 进程中通过原生 RPC 完成模型调用。正常 Extension Development Host 面板联调仍由 PI-08 验证。
 - 这些读取的成功或失败只影响当前执行，展示数据由刷新入口和明确指定档案的编辑或恢复动作提交。跨窗口仍按实际读取和最后一次写入生效。
 
+## 上下文压缩运行时
+
+`src/contextCompactionRunner.ts` 是现有调用方的兼容入口，统一准备会话、配置、模型、思考模式和工作目录，并管理运行状态、停止、超时、持久化与清理。现有 CLI 执行策略继续提供压缩资格判断，类型安全的 Strategy registry 将请求分派给 `src/contextCompaction/` 下的 Codex、Claude、OpenCode、Grok、Kimi Code、ZCode 和 Pi 策略。Gemini 辅助 API 仍从原入口导出，独立于该 registry。
+
+各策略负责对应 CLI 的原生压缩、会话归属校验、映射及用量发布。Claude 的摘要回退与原生流程放在同一策略模块，OpenCode 的子进程和输出判定也由同一策略处理。交互式策略共享 runner 占用和释放的配对逻辑。原生完成信号沿用各 CLI 的现有契约，包括 Grok 和 Kimi Code 的同会话确认、ZCode 的同会话 `session_compacted` 终态及 Pi 对原 Tab、运行、配置、runner、原生会话和执行目录的校验。本次仅调整模块边界，手动与自动触发、会话行为及对外调用路径保持原样。
+
 ## Pi profile 与原生 Runner 责任
 
 普通 Pi 对话在启动前由宿主读取当前档案模型和原生默认设置。无共享选中项时使用配置目录顺序中的首个档案。用户在启动前做的显式选择与当前 Tab、会话和档案绑定，宿主在 runner 启动后、提交 prompt 前通过原生 RPC 应用一次；thinking 选择在原生会话确认应用后，按 Pi 档案和精确 provider/model 写入既有本机模型偏好存储，新建 Tab 读取该偏好并以当前档案模型能力复核，再在 prompt 前通过 RPC 应用。失效或不受支持的偏好回退到档案默认。会话随后按 Pi 公告的模型与思考档位更新界面，启动前的选择不改变后续复用 runner 的启动参数。
