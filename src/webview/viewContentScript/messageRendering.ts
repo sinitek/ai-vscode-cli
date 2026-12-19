@@ -2422,8 +2422,11 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
             tabItem.classList.add("active");
           }
           const mainTaskStatus = tab.loopTaskRole === "main" ? tab.loopTaskStatus : undefined;
-          if (getConversationRuntimeState(tab.id, { create: false })?.errorBubbleHighlight) {
+          const runtimeState = getConversationRuntimeState(tab.id, { create: false });
+          if (runtimeState?.errorBubbleHighlight) {
             tabItem.classList.add("errored");
+          } else if (runtimeState?.runStreamStalled) {
+            tabItem.classList.add("replay-stalled");
           } else if (isConversationTabRunning(tab)) {
             tabItem.classList.add("running");
           } else if (mainTaskStatus === "completed") {

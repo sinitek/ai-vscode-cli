@@ -190,6 +190,12 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         return Math.max(recordTimestamp, runtimeState.runStreamActivityAt || 0);
       }
 
+      function getLatestRunStreamReplayTimestamp(runtimeState) {
+        const records = Array.isArray(runtimeState?.runStreamRecords) ? runtimeState.runStreamRecords : [];
+        const latestRecord = records[records.length - 1];
+        return latestRecord && typeof latestRecord.createdAt === "number" ? latestRecord.createdAt : 0;
+      }
+
       function resolveRunStreamButtonStaleLevel(runtimeState, now = Date.now()) {
         const latestTimestamp = getLatestRunStreamRecordTimestamp(runtimeState);
         if (!latestTimestamp || now <= latestTimestamp) {
@@ -234,6 +240,18 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         }
       }
 
+      function hasRunStreamStaleMonitoringTarget() {
+        const tabs = Array.isArray(state.conversationTabs?.tabs) ? state.conversationTabs.tabs : [];
+        return tabs.some((tab) => {
+          const runtimeState = getConversationRuntimeState(tab.id, { create: false });
+          return Boolean(
+            runtimeState?.runStreamRecords.length
+            && isConversationTabRunning(tab)
+            && !isLoopMainTab(tab)
+          );
+        });
+      }
+
       function ensureRunStreamStaleTimer(shouldRun) {
         if (!shouldRun) {
           stopRunStreamStaleTimer();
@@ -243,8 +261,33 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
           return;
         }
         runStreamStaleTimer = window.setInterval(() => {
+          let stalledTabChanged = false;
+          const tabs = Array.isArray(state.conversationTabs?.tabs) ? state.conversationTabs.tabs : [];
+          let hasMonitoredTab = false;
+          tabs.forEach((tab) => {
+            const runtimeState = getConversationRuntimeState(tab.id, { create: false });
+            if (!runtimeState || !runtimeState.runStreamRecords.length || !isConversationTabRunning(tab) || isLoopMainTab(tab)) {
+              return;
+            }
+            hasMonitoredTab = true;
+            const latestTimestamp = getLatestRunStreamReplayTimestamp(runtimeState);
+            if (!runtimeState.runStreamStalled && latestTimestamp && Date.now() - latestTimestamp >= RUN_STREAM_TAB_STALLED_MS) {
+              runtimeState.runStreamStalled = true;
+              stalledTabChanged = true;
+            }
+          });
+          if (!hasMonitoredTab) {
+            stopRunStreamStaleTimer();
+          }
+          if (stalledTabChanged) {
+            renderConversationTabs();
+          }
           const runtimeState = getActiveConversationRuntimeState({ create: false });
-          applyRunStreamButtonStaleLevel(runtimeState);
+          const activeTab = getConversationTabSummary(getActiveConversationTabId());
+          const shouldHighlightStale = state.isRunning
+            && Boolean(runtimeState?.runStreamRecords.length)
+            && !isLoopMainTab(activeTab);
+          applyRunStreamButtonStaleLevel(shouldHighlightStale ? runtimeState : null);
         }, RUN_STREAM_STALE_REFRESH_INTERVAL_MS);
       }
 
@@ -379,6 +422,8 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         if (!runtimeState) {
           return;
         }
+        const wasRunStreamStalled = runtimeState.runStreamStalled;
+        runtimeState.runStreamStalled = false;
         const contentBytes = getRunStreamContentByteLength(normalizedRecord.content);
         if (normalizedRecord.truncated) {
           runtimeState.runStreamTruncatedRecordCount = (runtimeState.runStreamTruncatedRecordCount || 0) + 1;
@@ -392,6 +437,10 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
           createdAt: Date.now(),
         });
         runtimeState.runStreamRetainedBytes = (runtimeState.runStreamRetainedBytes || 0) + contentBytes;
+        if (wasRunStreamStalled) {
+          renderConversationTabs();
+        }
+        ensureRunStreamStaleTimer(hasRunStreamStaleMonitoringTarget());
         if (isRuntimeStateForActiveTab(tabId)) {
           updateRunStreamButton();
           if (runtimeState.overlays.runStream) {
@@ -418,7 +467,7 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         elements.runStreamButton.textContent = getRunStreamButtonLabel(recordCount);
         elements.runStreamButton.style.display = isButtonVisible ? "inline-flex" : "none";
         applyRunStreamButtonStaleLevel(shouldHighlightStale ? runtimeState : null);
-        ensureRunStreamStaleTimer(isButtonVisible && shouldHighlightStale);
+        ensureRunStreamStaleTimer(hasRunStreamStaleMonitoringTarget());
         updateRunStreamExportButton();
         updateRunWait();
       }

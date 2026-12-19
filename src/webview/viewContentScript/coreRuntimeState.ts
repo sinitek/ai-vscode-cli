@@ -40,6 +40,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           kimiAcpModeId: null,
           runStreamRecordCounter: 0,
           runStreamActivityAt: 0,
+          runStreamStalled: false,
           runStreamRecords: [],
           runStreamRetainedBytes: 0,
           runStreamDiscardedRecordCount: 0,
@@ -342,6 +343,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         if (!runtimeState) {
           return;
         }
+        const wasRunStreamStalled = runtimeState.runStreamStalled;
         clearConversationErrorHighlight(runtimeState);
         resetTaskListState(ensureRuntimeTaskList(runtimeState), 0);
         ensureRuntimeStateMessages(runtimeState).length = 0;
@@ -366,6 +368,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         runtimeState.kimiAcpModeId = null;
         runtimeState.runStreamRecordCounter = 0;
         runtimeState.runStreamActivityAt = 0;
+        runtimeState.runStreamStalled = false;
         runtimeState.runStreamRecords.length = 0;
         runtimeState.runStreamRetainedBytes = 0;
         runtimeState.runStreamDiscardedRecordCount = 0;
@@ -379,6 +382,9 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         if (isRuntimeStateForActiveTab(tabId)) {
           syncActiveMessagesFromRuntime();
           syncConversationControlsForActiveTab();
+        }
+        if (wasRunStreamStalled) {
+          renderConversationTabs();
         }
       }
 

@@ -2901,6 +2901,55 @@ test("filtered activity refreshes only its tab without adding replay records and
   assert.equal(active.runStreamActivityAt, 0);
 });
 
+test("marks each running tab red after replay stalls for three slow intervals and clears on its next replay record", () => {
+  const { api, document, window } = createRuntimeHarness();
+  window.dispatchMessage({
+    type: "state",
+    payload: createPanelState({
+      conversationTabs: {
+        activeTabId: "tab-1",
+        tabs: [{ id: "tab-1", cli: "codex" }, { id: "tab-2", cli: "claude" }],
+      },
+    }),
+  });
+
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-1", status: "start" });
+  api.appendRunRawStream("first replay", "stdout", "tab-1");
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-2", status: "start" });
+  api.appendRunRawStream("background replay", "stdout", "tab-2");
+
+  const active = api.getConversationRuntimeState("tab-1");
+  const background = api.getConversationRuntimeState("tab-2");
+  const tabElement = (tabId: string) => document.getElementById("conversationTabs")
+    .querySelector(`[data-conversation-tab-id="${tabId}"]`);
+  const staleTimer = () => {
+    const timers = window.timers as Map<number, Listener>;
+    const timerDelays = window.timerDelays as Map<number, number>;
+    const intervals = Array.from(timers.entries()).filter(([id]) => !timerDelays.has(id));
+    assert.ok(intervals.length, "Expected the replay-stall interval");
+    intervals.forEach(([, callback]) => callback());
+  };
+
+  active.runStreamRecords[0].createdAt = Date.now() - 134_000;
+  background.runStreamRecords[0].createdAt = Date.now() - 134_000;
+  staleTimer();
+  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), false);
+  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), false);
+
+  active.runStreamRecords[0].createdAt -= 1_001;
+  background.runStreamRecords[0].createdAt -= 1_001;
+  active.runStreamActivityAt = Date.now();
+  staleTimer();
+  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), true);
+  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), true);
+
+  api.appendRunRawStream("", "stdout", "tab-2");
+  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), true);
+  api.appendRunRawStream("replay resumed", "stdout", "tab-2");
+  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), false);
+  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), true);
+});
+
 test("hides stale run stream labels for Loop main tabs but keeps them for other runs", () => {
   const { api, document, window } = createRuntimeHarness();
   window.dispatchMessage({ type: "state", payload: createPanelState() });

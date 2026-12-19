@@ -311,7 +311,8 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
           color-mix(in srgb, var(--vscode-charts-green, var(--vscode-terminal-ansiGreen)) 20%, transparent)
         );
       }
-      .conversation-tab.errored {
+      .conversation-tab.errored,
+      .conversation-tab.replay-stalled {
         border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
         box-shadow: 0 0 0 1px var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
         z-index: 3;
