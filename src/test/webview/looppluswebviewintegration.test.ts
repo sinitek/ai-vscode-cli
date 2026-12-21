@@ -11,6 +11,7 @@ import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScri
 import { VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE } from "../../webview/viewContentScript/runStreamAndQueue";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
 import { VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI } from "../../webview/viewContentScript/taskListAndUi";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 
 type RoleMessage = {
@@ -460,6 +461,7 @@ function browserScript(): string {
     [VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS, "pauseAndSendConflictPrompt"],
   ];
   return [
+    buildWebviewCliModelStrategyRuntimeSource(),
     "var lastAutoInteractiveModeTabKey = \"\";",
     "var traceCollapsibleOpenKeys = new Set();",
     "var instructionGroupOpenKeys = new Set();",

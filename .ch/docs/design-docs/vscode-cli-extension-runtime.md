@@ -22,6 +22,12 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 面板 provider 在生产组合根创建并持有一个 `createPanelMessageDispatcher` 实例，其单个 Promise tail 仅串行 `updateSetting` 与 `refreshToolSettings`，覆盖动作保存、CLI 切换及状态发布的完成顺序。原动作拒绝仍交回调用者，内部 tail 消费拒绝后继续处理下一项；不同面板实例互不等待，发送、停止、人工回答和状态请求仍独立推进。每条消息保留新建 deps/registry，排队动作启动时才通过 getter 读取当前 CLI、工作区与配置，不保存这些上下文快照。registry 不再维护第二条队列；两参数异步 `handlePanelMessageWithDeps` 保留为单次兼容入口，长期接收方使用显式 dispatcher。
 
+### Worktree 写入任务选项
+
+聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在运行前按当前工作区设置给实际模型提示追加写入规则。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有子任务运行入口按该快照给子任务实际模型提示追加同一规则。旧任务记录缺少字段时按关闭处理。补充规则默认要求写入任务在当前工作区 `.worktree/<任务名>` 中创建并使用 worktree，完成前合并回当前工作区、核对结果，然后删除本任务创建的 worktree 目录释放空间。
+
+复选框与标签共用悬停区域。说明气泡使用现有的 Webview 浮层主题样式，定位在控件上方，窄面板内自动换行并限制在视口宽度内。键盘焦点也可触发，按 Escape 可关闭。
+
 ## Webview 弹窗关闭控件
 
 `renderChatModal`、`renderPanelDialog` 和原生 `dialog` 使用的 `renderModalHeader` 都要求提供关闭控件的 ID 和读屏名称，由共享标题栏生成右上角按钮及 SVG。CLI 配置管理把同一 SVG 路径接入 Ant Design 的 `ConfigProvider` 和确认弹窗入口。只负责退出的操作由关闭控件统一承接，适用的 Escape、焦点恢复和正在提交时的关闭限制由各弹窗处理。
@@ -75,6 +81,7 @@ Pi 的 Loop 角色在配置快照中读取档案模型及逐模型思考档位�
 - 重置会话先创建新标签再关闭旧标签，不能套用普通关闭的轻量确认：客户端尚无新标签，提前确认会暂时选中邻居并破坏待提交配置的保留判断。重置显式禁用提前确认，并在新标签仍活动时发布完整状态和空会话消息。回归见 `src/test/session/sessionTabCliSwitch.test.ts`、`src/test/webview/conversationTabClose.test.ts`。
 
 - Tab 展示先判断 `isConversationTabRunning`，再判断错误标记。运行中的 trace/system 错误可能来自可恢复工具失败，不直接判定任务终止；终态仍由宿主 `runStatus` 驱动。保留错误气泡和原有成功、重试、输出恢复逻辑。
+- 回放按钮和 Tab 红框共用每个 Tab 的回放速度分级。已有回放的运行中普通任务和 Loop 子任务，以最近一条非空 `rawStreamDelta` 或 `runActivity` 为准，静默满 45 秒显示“慢”，满 5 分钟显示“极慢”并加红框。前后台独立计时，恢复活动、结束运行或重置回放时清除停滞标记。回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`。
 - Loop 和 Loop+ 的非运行中主任务 Tab 从宿主快照的 `loopTaskStatus` 读取整体状态。`completed` 显示主题绿色背景，`needs-review` 复用现有红色边框，两个状态都有屏幕阅读器描述。回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts`。
 - Webview 每 Tab 的 `lastRunStatus` 仅保存在内存，宿主 `runStatus` 事件更新后，消息推断不得覆盖明确的成功终态 `end`，自动重试排队提示同样遵守此保护。新用户消息、新运行和会话重置释放上一轮成功保护；明确的 `error` 始终可标记失败，未收到成功终态的空闲错误仍可展示。关闭/工作区切换复用运行态回收，不新增持久化字段；回归见 `src/test/webview/tabRunStatus.test.ts`。
 - `SharedRuntimeConfig` 仅以原子快照同步当前档案选择，不提供跨窗口互斥锁或执行租约。各窗口独立执行操作，最后完成的共享选择写入生效；任务按启动准备时读取到的当前配置运行。
@@ -104,6 +111,20 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 ## 刷新契约
 
 主动刷新与心跳共用 `createConfigHeartbeatCoordinator` 的发布入口。每次请求捕获工作区、CLI 和窗口内序号。全量读取取得各 CLI 的档案 ID 和共享修订号，模型读取直接使用对应 CLI 的 ID。Codex、Grok、Kimi Code、ZCode、DSH 与 OpenCode 的角色数据先暂存。提交前复核共享档案 ID、修订号和本地配置写入代次，若变化则丢弃本批并重新读取一次。提交时核对窗口内请求仍有效，再同步提交工作区档案偏好、模型仓储和 OpenCode 角色状态，更新心跳基线并向 Webview 发布。心跳同时比较非当前 CLI 的共享修订号，同档案保存亦会刷新候选。聊天面板先收到新状态，再收到应用成功消息。
+
+### modelSettings 状态所有权
+
+`modelSettings.ts` 仍持有 `currentCli`、`modelStore`、`workspaceSettings`、`promptHistoryStore`、两份 OpenCode thinking 状态、OpenCode 模型投影、thinking 上下文键、配置 ID、精确模型、请求序号和工作区键这 12 个宿主字段及其事实 getter/setter。`modelSettingsStateOwnership.ts` 通过组合注入的字段访问器和本地状态投影协调快照、深克隆、结构相等比较、只提交本次拥有键的更新，以及按键异步锁。共享键按调用顺序收口，互不相交的键可以并发；提交前发现外部 getter 已被改写时保留外部值。正常完成和拒绝都会提交仍满足初始快照的独立变更并释放锁。刷新方法继续在业务层校验当前 CLI、工作区和请求身份，协调器不改变刷新顺序、公开 host 返回面或持久化格式。
+
+### interactiveTurnTracePresenter 展示边界
+
+`src/extensionHost/interactiveTurnTracePresenter.ts` 由 DSH、Grok、Kimi Code 的交互轮次 Strategy 显式组合，集中它们重复的 `onTrace` 与 `onEvent` 展示映射。工具调用按 `toolCallId` 复用 trace message ID，thinking trace 走 thinking 展示通道，原始 ACP event 保留原值用于 trace 和调试展示。Presenter 接收最小 `InteractiveTurnAttemptPort` 投影以及调用方提供的 run-ownership 谓词，并在分配 ID、发消息或记录事件前校验所有权。各 Strategy 负责 runner 启停与取消、CLI 特有事件、Kimi compaction/mode 通知、Grok/DSH 终态及 usage 来源。
+
+### openCodeExportDecoder 导出格式边界
+
+`src/cli/openCodeExportDecoder.ts` 是 `opencode export` 的纯输入 Decoder，负责检查导出 envelope、确定应消费的 assistant message，并将该 message 与其 parts 适配成 `openCodeRunOutput.ts` 累加器可消费的 records。存在多个 assistant 且没有可判定的目标时拒绝猜测；存在 message ID 时保留 last-known 和 later-stop 回退顺序。选择过程沿导出记录有界遍历，选择状态限于 ID 集合。Decoder 只接收导出值并调用格式转换辅助函数，进程输出捕获由 `commandRunner.ts` 管理。
+
+`src/cli/openCodeRunOutput.ts` 负责 JSONL/stdout 的既有解析、记录累计、错误与最终答复判定；导出记录由 Decoder 直接送入相同 accumulator，使 parts 归一化和 synthetic stop 复用 JSONL 终态规则。`parseOpenCodeExportStdout` 保持兼容签名，`commandRunner.ts` 持有 `opencode export` 捕获进程输出的副作用与 recovery facade；普通 stdout 继续使用原有解析路径。
 
 | CLI | 读取源与字段顺序 | 读取失败缓存 |
 | --- | --- | --- |

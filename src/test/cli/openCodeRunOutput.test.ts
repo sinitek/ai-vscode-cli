@@ -16,6 +16,7 @@ const {
   parseOpenCodeSessionId,
   parseOpenCodeVisibleStreamEvents,
 } = require("../../cli/openCodeRunOutput") as typeof import("../../cli/openCodeRunOutput");
+const { decodeOpenCodeExport } = require("../../cli/openCodeExportDecoder") as typeof import("../../cli/openCodeExportDecoder");
 
 const DEFAULT_MISSING_OUTPUT_MESSAGE = "OpenCode exited without returning an assistant answer or a provider error. Check the OpenCode provider/model config or run `opencode run --format json` to verify it.";
 
@@ -47,10 +48,12 @@ function assistantExportMessage(id: string, text: string, finish: "stop" | "tool
   };
 }
 
-test("loads the pure OpenCode output parser without a vscode stub", () => {
+test("loads the pure OpenCode output parser and export decoder without a vscode stub", () => {
   const parserSource = readRepoFile("src", "cli", "openCodeRunOutput.ts");
+  const decoderSource = readRepoFile("src", "cli", "openCodeExportDecoder.ts");
   const runnerSource = readRepoFile("src", "cli", "commandRunner.ts");
   const compiled = readRepoFile("dist", "cli", "openCodeRunOutput.js");
+  const compiledDecoder = readRepoFile("dist", "cli", "openCodeExportDecoder.js");
   const forbiddenSource = [
     /from\s+["']vscode["']/,
     /from\s+["'][^"']*commandRunner["']/,
@@ -63,10 +66,12 @@ test("loads the pure OpenCode output parser without a vscode stub", () => {
   ];
   for (const pattern of forbiddenSource) {
     assert.equal(pattern.test(parserSource), false, pattern.source);
+    assert.equal(pattern.test(decoderSource), false, pattern.source);
   }
   assert.match(parserSource, /from\s+["']\.\.\/thinkingMarkup["']/);
   assert.match(parserSource, /from\s+["']\.\.\/boundedText["']/);
   assert.match(parserSource, /from\s+["']\.\/openCodeTaskList["']/);
+  assert.match(parserSource, /from\s+["']\.\/openCodeExportDecoder["']/);
   assert.match(parserSource, /from\s+["']\.\/opencodewatchdog["']/);
   assert.match(parserSource, /export const OPENCODE_ACTIVITY_PENDING_LINE_MAX_BYTES = 64 \* 1024;/);
   assert.equal(/OPENCODE_EXPORT_RECOVERY_TIMEOUT_MS/.test(parserSource), false);
@@ -74,6 +79,8 @@ test("loads the pure OpenCode output parser without a vscode stub", () => {
 
   assert.equal(/require\(["']vscode["']\)/.test(compiled), false);
   assert.equal(/commandRunner|child_process|node:fs|require\(["']fs["']\)/.test(compiled), false);
+  assert.equal(/require\(["']vscode["']\)/.test(compiledDecoder), false);
+  assert.equal(/commandRunner|child_process|node:fs|require\(["']fs["']\)/.test(compiledDecoder), false);
   assert.match(compiled, /require\(["']\.\.\/thinkingMarkup["']\)/);
   assert.match(compiled, /require\(["']\.\.\/boundedText["']\)/);
   assert.match(compiled, /require\(["']\.\/openCodeTaskList["']\)/);
@@ -94,6 +101,7 @@ test("loads the pure OpenCode output parser without a vscode stub", () => {
   assert.equal(OPENCODE_ACTIVITY_PENDING_LINE_MAX_BYTES, 64 * 1024);
   assert.equal(typeof parseOpenCodeRunOutput, "function");
   assert.equal(typeof parseOpenCodeExportStdout, "function");
+  assert.equal(typeof decodeOpenCodeExport, "function");
 });
 
 test("parses visible events in assistant, tool, then reasoning order", () => {
@@ -521,6 +529,33 @@ test("caps pending activity lines at 64 KiB and keeps long-line activity classes
     hasStatus: false,
     hasProgress: false,
   });
+});
+
+test("decodes only a selected export assistant into accumulator records", () => {
+  assert.equal(decodeOpenCodeExport("not-json"), null);
+  const ambiguous = decodeOpenCodeExport(JSON.stringify({
+    messages: [
+      assistantExportMessage("msg_old", "Old reply", "stop"),
+      assistantExportMessage("msg_new", "New reply", "stop"),
+    ],
+  }));
+  assert.ok(ambiguous);
+  assert.deepEqual([...ambiguous.records], []);
+
+  const decoded = decodeOpenCodeExport(JSON.stringify({
+    messages: [
+      assistantExportMessage("msg_old", "Old reply", "stop"),
+      assistantExportMessage("msg_new", "New reply", "stop"),
+    ],
+  }), ["msg_new"]);
+  assert.ok(decoded);
+  assert.deepEqual([...decoded.records].map((record) => record.type), ["text", "step_finish"]);
+  assert.equal(
+    ([...decodeOpenCodeExport(JSON.stringify({
+      messages: [assistantExportMessage("msg_old", "Old reply", "stop")],
+    }), ["msg_missing"])!.records][0].part as Record<string, unknown>).text,
+    "Old reply",
+  );
 });
 
 test("selects the current export assistant and rejects ambiguous transcripts", (context) => {

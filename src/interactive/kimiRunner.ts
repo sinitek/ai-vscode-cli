@@ -1,17 +1,10 @@
-import type { ChildProcess } from "child_process";
-import type { Readable } from "stream";
-import { spawn } from "cross-spawn";
-import {
-  createCodexAppServerNdjsonReader,
-  serializeCodexAppServerMessage,
-  type CodexAppServerNdjsonReader,
-} from "./codexAppServerNdjson";
-import { killProcessTree, resolveSpawnCommand } from "./codexRunnerProcess";
-import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
-import { createProcessTerminationController } from "../cli/processTermination";
-import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
 import { dispatchAcpInbound } from "./acpInboundDispatcher";
-import { AcpRequestBroker } from "./acpRequestBroker";
+import {
+  AcpStdioTransport,
+  type AcpStdioChild,
+  type AcpStdioKillTree,
+  type AcpStdioSpawn,
+} from "./acpStdioTransport";
 import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import { KimiReplayStream } from "./kimiReplayStream";
@@ -75,35 +68,9 @@ export {
   type KimiTokenUsageUpdate,
 };
 
-export type KimiChild = {
-  stdin: {
-    write: (chunk: string) => unknown;
-    end: () => unknown;
-    destroyed?: boolean;
-    writableEnded?: boolean;
-  } | null;
-  stdout: Readable | null;
-  stderr: Readable | null;
-  pid?: number;
-  exitCode: number | null;
-  signalCode: NodeJS.Signals | null;
-  kill: (signal?: NodeJS.Signals) => boolean;
-  once(event: "error" | "close" | "exit" | "spawn", listener: (...args: unknown[]) => void): unknown;
-  on?: (event: "error" | "close", listener: (...args: unknown[]) => void) => unknown;
-};
-
-export type KimiSpawn = (
-  command: string,
-  args: readonly string[],
-  options: {
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    detached?: boolean;
-    windowsHide?: boolean;
-  },
-) => KimiChild;
-
-export type KimiKillTree = (child: KimiChild, signal: NodeJS.Signals | number) => boolean;
+export type KimiChild = AcpStdioChild;
+export type KimiSpawn = AcpStdioSpawn<KimiChild>;
+export type KimiKillTree = AcpStdioKillTree<KimiChild>;
 
 export type KimiTraceKind = "thinking" | "normal" | "tool-use" | "error";
 
@@ -180,11 +147,7 @@ export type KimiConfigSnapshot = {
 };
 
 export class KimiInteractiveRunner {
-  private child: KimiChild | null = null;
-  private reader: CodexAppServerNdjsonReader | null = null;
-  private childClose: Promise<void> = Promise.resolve();
-  private termination: ReturnType<typeof createProcessTerminationController> | null = null;
-  private readonly requestBroker = new AcpRequestBroker();
+  private readonly transport: AcpStdioTransport<KimiChild>;
   private sessionId: string | null = null;
   private retainedLocalSessionId: string | null = null;
   private lastResumed = false;
@@ -207,12 +170,32 @@ export class KimiInteractiveRunner {
   private currentModeId: string | null = null;
   private requestedThinkingMode: string | null = null;
   private readonly turnOutput = new AcpTurnOutputState<KimiToolProjection>();
-  private stderrTextBuffer = "";
-  private childEnv: NodeJS.ProcessEnv = {};
   private readonly configRevision: number;
 
   public constructor(private readonly options: KimiRunnerOptions) {
     this.configRevision = getKimiCodeConfigRevision(options.env);
+    this.transport = new AcpStdioTransport({
+      providerName: "Kimi Code",
+      command: options.command ?? KIMI_DEFAULT_COMMAND,
+      cwd: options.cwd,
+      buildArgs: () => buildKimiLaunchArgs(options.agentArgs ?? []),
+      buildEnv: () => buildKimiChildEnv(options.env, process.env),
+      platform: options.platform,
+      shutdownGraceMs: options.shutdownGraceMs,
+      defaultShutdownGraceMs: KIMI_SHUTDOWN_GRACE_MS,
+      spawnImpl: options.spawnImpl,
+      killTreeImpl: options.killTreeImpl,
+      createError: (message, code) => new KimiProtocolError(message, code),
+      findForbiddenWire: findKimiForbiddenWire,
+      redactDiagnostic: redactKimiDiagnostic,
+      boundDiagnostic: boundKimiDiagnostic,
+      diagnosticLimit: KIMI_STDERR_REPORT_LIMIT,
+      onFailure: (error) => this.fail(error),
+    });
+  }
+
+  private get requestBroker() {
+    return this.transport.requestBroker;
   }
 
   public isReusable(): boolean {
@@ -251,7 +234,7 @@ export class KimiInteractiveRunner {
         "config-reload-required",
       );
     }
-    if (this.sessionId && this.child && this.isReusable()) {
+    if (this.sessionId && this.transport.hasChild && this.isReusable()) {
       return {
         acpSessionId: this.sessionId,
         resumed: true,
@@ -553,7 +536,7 @@ export class KimiInteractiveRunner {
   /** Observe native stdio closure after requesting the existing shutdown path. */
   public async disposeAndWait(): Promise<void> {
     if (!this.closed) this.dispose();
-    await this.childClose;
+    await this.transport.childClose;
   }
 
   public dispose(): void {
@@ -567,64 +550,7 @@ export class KimiInteractiveRunner {
   }
 
   private launch(): void {
-    const command = (this.options.command ?? KIMI_DEFAULT_COMMAND).trim();
-    if (!command) {
-      throw new KimiProtocolError("Kimi Code command is empty", "empty-command");
-    }
-    const launchArgs = buildKimiLaunchArgs(this.options.agentArgs ?? []);
-    const platform = this.options.platform ?? process.platform;
-    const resolved = resolveSpawnCommand(command, launchArgs, platform);
-    this.childEnv = buildKimiChildEnv(this.options.env, process.env);
-    const spawnImpl = this.options.spawnImpl ?? defaultKimiSpawn;
-    let child: KimiChild;
-    try {
-      const spawnOptions = createCliProcessPolicy(platform).spawnOptions(resolved.command, {
-        cwd: this.options.cwd,
-        baseEnvironment: this.childEnv,
-      });
-      child = spawnImpl(resolved.command, resolved.args, {
-        cwd: this.options.cwd, env: spawnOptions.env, detached: spawnOptions.detached, windowsHide: true,
-      });
-    } catch (error) {
-      const spawnError = error instanceof Error ? error : new Error(String(error));
-      this.fail(spawnError);
-      throw spawnError;
-    }
-    const killTree = this.options.killTreeImpl ?? ((target, signal) =>
-      killProcessTree(target as ChildProcess, signal, { platform }));
-    this.child = child;
-    const lifecycle = createAcpRunnerLifecycle({
-      child,
-      stdout: child.stdout,
-      createTermination: (target) => createProcessTerminationController(target, {
-        platform,
-        graceMs: this.options.shutdownGraceMs ?? KIMI_SHUTDOWN_GRACE_MS,
-        requestStop: (signal) => killTree(target, signal),
-      }),
-      createReader: createCodexAppServerNdjsonReader,
-      onChildError: (error) => this.fail(error),
-      onChildClose: () => {
-        if (!this.closed) {
-          const detail = String(child.exitCode ?? child.signalCode ?? "closed");
-          const stderr = this.stderrText();
-          this.fail(new KimiProtocolError(
-            stderr ? `Kimi Code process exited (${detail}): ${stderr}` : `Kimi Code process exited (${detail})`,
-            "exited",
-          ));
-        }
-      },
-    });
-    this.termination = lifecycle.termination;
-    this.childClose = lifecycle.childClose;
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      this.appendStderr(chunk);
-    });
-    if (!lifecycle.reader) {
-      const error = new KimiProtocolError("Kimi Code stdout is unavailable", "stdio");
-      this.fail(error);
-      throw error;
-    }
-    this.reader = lifecycle.reader;
+    this.transport.launch();
     void this.readLoop();
   }
 
@@ -731,11 +657,12 @@ export class KimiInteractiveRunner {
   }
 
   private async readLoop(): Promise<void> {
-    if (!this.reader) {
+    const lines = this.transport.lines;
+    if (!lines) {
       return;
     }
     await dispatchAcpInbound({
-      lines: this.reader.lines,
+      lines,
       parseLine: parseKimiJsonRpcLine,
       requestBroker: this.requestBroker,
       formatRpcError: formatKimiRpcError,
@@ -932,64 +859,31 @@ export class KimiInteractiveRunner {
   }
 
   private reply(id: unknown, result?: unknown, error?: unknown): void {
-    if (!this.canWrite()) {
-      return;
-    }
-    if (error !== undefined) {
-      this.write({ jsonrpc: "2.0", id, error });
-      return;
-    }
-    this.write({ jsonrpc: "2.0", id, result });
+    this.transport.reply(id, result, error, this.closed);
   }
 
   private request(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.failed || this.closed) {
       return Promise.reject(this.failed ?? new KimiProtocolError("Kimi Code runner is closed", "closed"));
     }
-    return this.requestBroker.request((id) => {
-      this.write({ jsonrpc: "2.0", id, method, params });
-    });
+    return this.transport.request(method, params, this.closed);
   }
 
   private write(message: Record<string, unknown>): void {
-    const forbidden = findKimiForbiddenWire(message);
-    if (forbidden) {
-      throw new KimiProtocolError(`refusing forbidden ACP wire ${forbidden}`, "forbidden-method");
-    }
-    if (!this.canWrite() || !this.child?.stdin) {
-      throw new KimiProtocolError("Kimi Code stdin is unavailable", "stdin");
-    }
-    this.child.stdin.write(serializeCodexAppServerMessage(message));
+    this.transport.write(message, this.closed);
   }
 
   private writeShutdownAttempts(): void {
-    if (!this.sessionId || !this.canWrite()) {
-      return;
-    }
-    try {
-      this.write({
-        jsonrpc: "2.0",
-        method: "session/cancel",
-        params: buildKimiSessionCancelParams(this.sessionId),
-      });
-    } catch {
-      return;
-    }
-    try {
-      this.write({
-        jsonrpc: "2.0",
-        id: this.requestBroker.allocateId(),
-        method: "session/close",
-        params: buildKimiSessionCloseParams(this.sessionId),
-      });
-    } catch {
-      // Closing stdin still proceeds after a failed close write.
-    }
+    this.transport.writeShutdownAttempts({
+      sessionId: this.sessionId,
+      runnerClosed: this.closed,
+      buildCancelParams: buildKimiSessionCancelParams,
+      buildCloseParams: buildKimiSessionCloseParams,
+    });
   }
 
   private canWrite(): boolean {
-    const stdin = this.child?.stdin;
-    return Boolean(stdin && !stdin.destroyed && !stdin.writableEnded && !this.closed);
+    return this.transport.canWrite(this.closed);
   }
 
   private replaceConfigOptions(options: KimiConfigOption[]): void {
@@ -1013,20 +907,8 @@ export class KimiInteractiveRunner {
     }
   }
 
-  private appendStderr(chunk: Buffer | string): void {
-    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    this.stderrTextBuffer = boundKimiDiagnostic(
-      redactKimiDiagnostic(this.stderrTextBuffer + text, this.childEnv),
-      KIMI_STDERR_REPORT_LIMIT,
-    );
-  }
-
-  private stderrText(): string {
-    return this.stderrTextBuffer.trim();
-  }
-
   private redactTrace(text: string): string {
-    return boundKimiDiagnostic(redactKimiDiagnostic(text, this.childEnv), KIMI_STDERR_REPORT_LIMIT);
+    return this.transport.redactTrace(text);
   }
 
   private fail(error: Error): void {
@@ -1041,24 +923,6 @@ export class KimiInteractiveRunner {
     this.settledReplayStream?.finish();
     this.settledReplayStream = null;
     this.promptInFlight = false;
-    this.reader?.close();
-    this.requestBroker.rejectAll(this.failed);
-    this.termination?.shutdown();
+    this.transport.shutdown(this.failed);
   }
-}
-
-function defaultKimiSpawn(
-  command: string,
-  args: readonly string[],
-  options: {
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    detached?: boolean;
-    windowsHide?: boolean;
-  },
-): KimiChild {
-  return spawn(command, [...args], createCliProcessPolicy(options.detached === false ? "win32" : undefined).spawnOptions(command, {
-    cwd: options.cwd, baseEnvironment: options.env, processGroup: options.detached,
-    stdio: ["pipe", "pipe", "pipe"],
-  })) as KimiChild;
 }

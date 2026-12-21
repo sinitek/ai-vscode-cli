@@ -1,6 +1,7 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 function extract(name: string): string {
   const source = VIEW_CONTENT_SCRIPT_MODEL_MANAGER;
@@ -26,6 +27,7 @@ test("kimi opens the existing model manager and reads managed config models", ()
     managedModelsByCli: { "kimi-code": ["kimi-one", "kimi-two"] },
   };
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     extract("canOpenModelManagerDialog"),
     extract("getManagedModelsForCurrentCli"),
     "return { canOpenModelManagerDialog, getManagedModelsForCurrentCli };",

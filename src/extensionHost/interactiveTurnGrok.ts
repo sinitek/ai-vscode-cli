@@ -1,6 +1,6 @@
 import { isGrokCompletedStopReason, resolveGrokResumeSessionId } from "../interactive/grokAppServerProtocol";
 import { GrokInteractiveRunner } from "../interactive/grokRunner";
-import { normalizeRawStreamContent } from "../promptRunState";
+import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 
 export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
@@ -76,7 +76,7 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         let grokStopReason: string | null = null;
         let grokPromptCompleted = false;
         let lastGrokActivityAt = 0;
-        const grokToolMessageIds = new Map<string, string>();
+        const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitGrokPresentation);
         await runner.prompt(port.attemptPrompt, {
           onRequest: port.handleStructuredHumanInteractionRequest,
           onActivity: () => {
@@ -124,31 +124,8 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
             port.appendAssistantChunkForTab(chunk);
             port.appendDebugStdout(chunk);
           },
-          onTrace: (content, kind, meta) => {
-            if (!canEmitGrokPresentation()) {
-              return;
-            }
-            if (kind === "thinking") {
-              port.appendAssistantChunkForTab(content, "thinking");
-              port.appendTraceLog(content);
-              return;
-            }
-            let id: string | undefined;
-            if (meta?.toolCallId) {
-              id = grokToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
-              grokToolMessageIds.set(meta.toolCallId, id);
-            }
-            port.appendTraceMessageForTab(content, undefined, { id, merge: false });
-            port.appendTraceLog(content);
-          },
-          onEvent: (event) => {
-            if (!canEmitGrokPresentation()) {
-              return;
-            }
-            const content = normalizeRawStreamContent(event);
-            port.sendPanelMessage({ type: "rawStreamDelta", content: content + (content.endsWith("\n") ? "" : "\n"), stream: "event", tabId: port.tabId });
-            port.appendDebugEvent(event);
-          },
+          onTrace: tracePresenter.onTrace,
+          onEvent: tracePresenter.onEvent,
           onComplete: ({ stopReason }) => {
             if (!port.isCurrentRunActive()) {
               return;

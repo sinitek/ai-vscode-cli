@@ -180,24 +180,10 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         elements.runStreamContent.scrollTop = elements.runStreamContent.scrollHeight;
       }
 
-      function getLatestRunStreamRecordTimestamp(runtimeState) {
-        if (!runtimeState) {
-          return 0;
-        }
-        const records = Array.isArray(runtimeState.runStreamRecords) ? runtimeState.runStreamRecords : [];
+      function resolveRunStreamStaleLevel(runtimeState, now = Date.now()) {
+        const records = runtimeState.runStreamRecords;
         const latestRecord = records[records.length - 1];
-        const recordTimestamp = latestRecord && typeof latestRecord.createdAt === "number" ? latestRecord.createdAt : 0;
-        return Math.max(recordTimestamp, runtimeState.runStreamActivityAt || 0);
-      }
-
-      function getLatestRunStreamReplayTimestamp(runtimeState) {
-        const records = Array.isArray(runtimeState?.runStreamRecords) ? runtimeState.runStreamRecords : [];
-        const latestRecord = records[records.length - 1];
-        return latestRecord && typeof latestRecord.createdAt === "number" ? latestRecord.createdAt : 0;
-      }
-
-      function resolveRunStreamButtonStaleLevel(runtimeState, now = Date.now()) {
-        const latestTimestamp = getLatestRunStreamRecordTimestamp(runtimeState);
+        const latestTimestamp = Math.max(latestRecord?.createdAt || 0, runtimeState.runStreamActivityAt || 0);
         if (!latestTimestamp || now <= latestTimestamp) {
           return "normal";
         }
@@ -221,11 +207,10 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         return "";
       }
 
-      function applyRunStreamButtonStaleLevel(runtimeState) {
+      function applyRunStreamButtonStaleLevel(staleLevel) {
         if (!elements.runStreamStaleBadge) {
           return;
         }
-        const staleLevel = resolveRunStreamButtonStaleLevel(runtimeState);
         const isVisible = staleLevel !== "normal";
         elements.runStreamStaleBadge.textContent = getRunStreamStaleBadgeLabel(staleLevel);
         elements.runStreamStaleBadge.style.display = isVisible ? "inline-flex" : "none";
@@ -240,16 +225,13 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         }
       }
 
+      function shouldMonitorRunStreamStaleness(tab, runtimeState) {
+        return Boolean(runtimeState?.runStreamRecords.length && isConversationTabRunning(tab) && !isLoopMainTab(tab));
+      }
+
       function hasRunStreamStaleMonitoringTarget() {
         const tabs = Array.isArray(state.conversationTabs?.tabs) ? state.conversationTabs.tabs : [];
-        return tabs.some((tab) => {
-          const runtimeState = getConversationRuntimeState(tab.id, { create: false });
-          return Boolean(
-            runtimeState?.runStreamRecords.length
-            && isConversationTabRunning(tab)
-            && !isLoopMainTab(tab)
-          );
-        });
+        return tabs.some((tab) => shouldMonitorRunStreamStaleness(tab, getConversationRuntimeState(tab.id, { create: false })));
       }
 
       function ensureRunStreamStaleTimer(shouldRun) {
@@ -261,18 +243,26 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
           return;
         }
         runStreamStaleTimer = window.setInterval(() => {
+          const now = Date.now();
+          const activeTabId = getActiveConversationTabId();
+          let activeStaleLevel = "normal";
           let stalledTabChanged = false;
-          const tabs = Array.isArray(state.conversationTabs?.tabs) ? state.conversationTabs.tabs : [];
           let hasMonitoredTab = false;
+          const tabs = Array.isArray(state.conversationTabs?.tabs) ? state.conversationTabs.tabs : [];
           tabs.forEach((tab) => {
             const runtimeState = getConversationRuntimeState(tab.id, { create: false });
-            if (!runtimeState || !runtimeState.runStreamRecords.length || !isConversationTabRunning(tab) || isLoopMainTab(tab)) {
+            if (!runtimeState) {
               return;
             }
-            hasMonitoredTab = true;
-            const latestTimestamp = getLatestRunStreamReplayTimestamp(runtimeState);
-            if (!runtimeState.runStreamStalled && latestTimestamp && Date.now() - latestTimestamp >= RUN_STREAM_TAB_STALLED_MS) {
-              runtimeState.runStreamStalled = true;
+            const monitored = shouldMonitorRunStreamStaleness(tab, runtimeState);
+            hasMonitoredTab ||= monitored;
+            const staleLevel = monitored ? resolveRunStreamStaleLevel(runtimeState, now) : "normal";
+            if (tab.id === activeTabId) {
+              activeStaleLevel = staleLevel;
+            }
+            const stalled = staleLevel === "critical";
+            if (runtimeState.runStreamStalled !== stalled) {
+              runtimeState.runStreamStalled = stalled;
               stalledTabChanged = true;
             }
           });
@@ -282,13 +272,15 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
           if (stalledTabChanged) {
             renderConversationTabs();
           }
-          const runtimeState = getActiveConversationRuntimeState({ create: false });
-          const activeTab = getConversationTabSummary(getActiveConversationTabId());
-          const shouldHighlightStale = state.isRunning
-            && Boolean(runtimeState?.runStreamRecords.length)
-            && !isLoopMainTab(activeTab);
-          applyRunStreamButtonStaleLevel(shouldHighlightStale ? runtimeState : null);
+          applyRunStreamButtonStaleLevel(activeStaleLevel);
         }, RUN_STREAM_STALE_REFRESH_INTERVAL_MS);
+      }
+
+      function clearRunStreamStall(runtimeState) {
+        if (runtimeState.runStreamStalled) {
+          runtimeState.runStreamStalled = false;
+          renderConversationTabs();
+        }
       }
 
       function getRunStreamButtonLabel(recordCount) {
@@ -404,6 +396,7 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         runtimeState.runStreamOpenRecordIds.clear();
         runtimeState.overlays.runStream = false;
         runStreamExportPending = false;
+        clearRunStreamStall(runtimeState);
         if (isRuntimeStateForActiveTab(tabId)) {
           updateRunStreamContent();
           updateRunStreamButton();
@@ -422,8 +415,6 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         if (!runtimeState) {
           return;
         }
-        const wasRunStreamStalled = runtimeState.runStreamStalled;
-        runtimeState.runStreamStalled = false;
         const contentBytes = getRunStreamContentByteLength(normalizedRecord.content);
         if (normalizedRecord.truncated) {
           runtimeState.runStreamTruncatedRecordCount = (runtimeState.runStreamTruncatedRecordCount || 0) + 1;
@@ -437,9 +428,7 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
           createdAt: Date.now(),
         });
         runtimeState.runStreamRetainedBytes = (runtimeState.runStreamRetainedBytes || 0) + contentBytes;
-        if (wasRunStreamStalled) {
-          renderConversationTabs();
-        }
+        clearRunStreamStall(runtimeState);
         ensureRunStreamStaleTimer(hasRunStreamStaleMonitoringTarget());
         if (isRuntimeStateForActiveTab(tabId)) {
           updateRunStreamButton();
@@ -463,10 +452,12 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         const canShowForActiveTab = isRunArtifactsVisibleForActiveTab();
         const isButtonVisible = canShowForActiveTab && (state.isRunning || hasRecords);
         const activeTab = getConversationTabSummary(getActiveConversationTabId());
-        const shouldHighlightStale = state.isRunning && hasRecords && !isLoopMainTab(activeTab);
         elements.runStreamButton.textContent = getRunStreamButtonLabel(recordCount);
         elements.runStreamButton.style.display = isButtonVisible ? "inline-flex" : "none";
-        applyRunStreamButtonStaleLevel(shouldHighlightStale ? runtimeState : null);
+        const staleLevel = shouldMonitorRunStreamStaleness(activeTab, runtimeState)
+          ? resolveRunStreamStaleLevel(runtimeState)
+          : "normal";
+        applyRunStreamButtonStaleLevel(staleLevel);
         ensureRunStreamStaleTimer(hasRunStreamStaleMonitoringTarget());
         updateRunStreamExportButton();
         updateRunWait();

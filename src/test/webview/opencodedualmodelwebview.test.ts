@@ -5,6 +5,7 @@ import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { VIEW_CONTENT_SCRIPT_EVENT_BINDINGS } from "../../webview/viewContentScript/eventBindings";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 import { INPUT_CONTROLS_STYLES } from "../../webview/viewContentStyles/inputControls";
 
@@ -218,7 +219,7 @@ function createVisibilityElement() {
 }
 
 function buildVisibilityHarness() {
-  const functionSource = [
+  const functionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + [
     "cliSupportsManagedModelSelection",
     "cliSupportsModelSelection",
     "cliSupportsLoopRoleModelSelection",

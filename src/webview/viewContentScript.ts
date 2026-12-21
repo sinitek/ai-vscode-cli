@@ -30,6 +30,7 @@ import {
   normalizeChatMessageLimit,
 } from "../chatMessageLimit";
 import { PROMPT_INPUT_MIN_HEIGHT } from "../promptInputHeight";
+import { buildWebviewCliModelStrategyRuntimeSource } from "./viewContentScript/cliModelStrategies";
 
 export type BuildWebviewRuntimeScriptInput = {
   i18n: unknown;
@@ -47,7 +48,10 @@ export type BuildWebviewRuntimeScriptInput = {
   finalAnswerTextMarker: string;
 };
 
+const VIEW_CONTENT_SCRIPT_CLI_MODEL_STRATEGIES = `      ${buildWebviewCliModelStrategyRuntimeSource()}\n`;
+
 const RUNTIME_SCRIPT_PARTS = [
+  VIEW_CONTENT_SCRIPT_CLI_MODEL_STRATEGIES,
   VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP,
   VIEW_CONTENT_SCRIPT_CHAT_SEARCH,
   VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE,

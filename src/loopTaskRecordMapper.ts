@@ -234,6 +234,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
     workspaceKey,
     taskStoreFile,
     rootPrompt: raw.rootPrompt,
+    ...(typeof raw.worktreeEnabled === "boolean" ? { worktreeEnabled: raw.worktreeEnabled } : {}),
     ...(taskKind ? { taskKind } : {}),
     ...(schedulingMode ? { schedulingMode } : {}),
     ...(loopPlus !== undefined ? { loopPlus } : {}),

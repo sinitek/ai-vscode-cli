@@ -211,6 +211,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         autoAddEditorContextTags: false,
         longTermMemoryEnabled: false,
         workspaceMemoryEnabled: false,
+        worktreeEnabled: false,
         workspaceHarnessInstalled: false,
         codeGraphInstalled: false,
         codeGraphInstalling: false,
@@ -452,6 +453,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         macTaskShellRow: document.getElementById("macTaskShellRow"),
         macTaskShell: document.getElementById("macTaskShell"),
         commonCommandButton: document.getElementById("commonCommandButton"),
+        worktreeEnabled: document.getElementById("worktreeEnabled"),
         pathPickerButton: document.getElementById("pathPickerButton"),
         attachmentButton: document.getElementById("attachmentButton"),
         attachmentInput: document.getElementById("attachmentInput"),
@@ -622,12 +624,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
       const RUN_STREAM_PREVIEW_MAX_LENGTH = 220;
       const RUN_STREAM_AUTO_SCROLL_THRESHOLD_PX = 50;
       const RUN_STREAM_MAX_RECORD_BYTES = 256 * 1024;
-      const RUN_STREAM_STALE_THRESHOLD_MULTIPLIER = 1.5;
-      const RUN_STREAM_STALE_WARNING_BASE_MS = 30 * 1000;
-      const RUN_STREAM_STALE_CRITICAL_BASE_MS = 2 * 60 * 1000;
-      const RUN_STREAM_STALE_WARNING_MS = RUN_STREAM_STALE_WARNING_BASE_MS * RUN_STREAM_STALE_THRESHOLD_MULTIPLIER;
-      const RUN_STREAM_STALE_CRITICAL_MS = RUN_STREAM_STALE_CRITICAL_BASE_MS * RUN_STREAM_STALE_THRESHOLD_MULTIPLIER;
-      const RUN_STREAM_TAB_STALLED_MS = RUN_STREAM_STALE_WARNING_MS * 3;
+      const RUN_STREAM_STALE_WARNING_MS = 45 * 1000;
+      const RUN_STREAM_STALE_CRITICAL_MS = 5 * 60 * 1000;
       const RUN_STREAM_STALE_REFRESH_INTERVAL_MS = 1000;
       const ASSISTANT_DELTA_MARKDOWN_IDLE_MS = 180;
       const ASSISTANT_FINAL_MARKDOWN_IDLE_MS = 3000;

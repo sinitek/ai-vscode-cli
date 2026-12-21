@@ -4,6 +4,8 @@ import assert = require("node:assert/strict");
 import { VIEW_CONTENT_SCRIPT_EVENT_BINDINGS } from "../../webview/viewContentScript/eventBindings";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
+import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 
 type ThinkingOption = {
@@ -104,7 +106,7 @@ function buildThinkingSync() {
     "getLoopRoleModelsForCli",
     "getSelectedLoopRoleModelForCli",
   ]);
-  const functionSource = functionNames
+  const functionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + functionNames
     .map((name) => extractFunctionSource(
       modelManagerFunctions.has(name)
         ? VIEW_CONTENT_SCRIPT_MODEL_MANAGER
@@ -173,6 +175,7 @@ function buildThinkingChangeHandler(
   ].map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_EVENT_BINDINGS, name)).join("\n");
   const state = {
     currentCli,
+    conversationTabs: { activeTabId: "thinking-tab" },
     thinkingMode: "medium",
     openCodeThinking: {
       selectedVariant: "low" as string | null,
@@ -188,7 +191,7 @@ function buildThinkingChangeHandler(
   const handler = new Function(
     "state",
     "vscode",
-    `${functionSource}; return handleThinkingModeChange;`,
+    `${extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getActiveConversationTabId")}\n${functionSource}; return handleThinkingModeChange;`,
   )(state, vscode) as (value: string) => void;
   return { handler, messages, state };
 }
@@ -316,8 +319,8 @@ test("routes OpenCode variant changes separately from generic thinking settings"
   codex.handler("xhigh");
   codex.handler("ultra");
   assert.deepEqual(codex.messages, [
-    { type: "updateSetting", key: "thinkingMode", value: "xhigh" },
-    { type: "updateSetting", key: "thinkingMode", value: "ultra" },
+    { type: "updateSetting", key: "thinkingMode", value: "xhigh", tabId: "thinking-tab" },
+    { type: "updateSetting", key: "thinkingMode", value: "ultra", tabId: "thinking-tab" },
   ]);
   assert.equal(codex.state.thinkingMode, "ultra");
 });

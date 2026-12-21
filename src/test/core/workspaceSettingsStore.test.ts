@@ -42,7 +42,7 @@ test("workspace setting patches reload and preserve concurrent fields", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-workspace-patch-"));
   const options = createOptions(directory);
   try {
-    saveWorkspaceSettings({ workspaceMemoryEnabled: true, loopPlusDecisionSubtaskMax: 4 }, options);
+    saveWorkspaceSettings({ workspaceMemoryEnabled: true, worktreeEnabled: true, loopPlusDecisionSubtaskMax: 4 }, options);
     assert.equal(tryUpdateWorkspaceSettings((settings) => {
       settings.loopPlusDecisionSubtaskMax = 9;
       return settings;
@@ -53,6 +53,7 @@ test("workspace setting patches reload and preserve concurrent fields", () => {
     }, options).ok, true);
     assert.deepEqual(loadWorkspaceSettings(options), {
       workspaceMemoryEnabled: true,
+      worktreeEnabled: true,
       activeConfigIdByCli: { codex: "profile" },
     });
   } finally {

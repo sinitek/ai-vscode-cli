@@ -92,7 +92,7 @@
       "id": "plugin.chat_panel",
       "name": "AI 对话面板",
       "kind": "capability",
-      "description": "VS Code 内的用户交互入口，展示多 CLI 对话、运行状态、配置入口和不同执行模式的可见反馈，并提供当前回放查看与 JSONL 导出。运行状态“提示词”弹窗在每条提示词正文开头以 [模型名] 正文… 展示本次执行模型快照，区分无法确认名称的 CLI 默认模型与旧记录“模型未记录”。错误 trace 气泡追加或更新时标记所属前台/后台 Tab 为错误；折叠、展开和切换 Tab 保持标记，恢复输出、成功结束或手动停止清除，警告不标错。运行中的普通任务或 Loop 子任务超过“慢”提示阈值 3 倍仍未收到回放记录时，对应前台或后台 Tab 显示独立红框状态，直到收到下一条非空回放记录；不改变任务错误状态。Grok 回放过滤命令目录和会话标题通知，连续同源文本按固定 1 秒或 32 KiB 合并，保留工具变化、未知事件和完成/错误结果；JSONL 使用同一批降噪记录，聊天气泡仍实时更新。首次加载使用 VS Code 1.104+ 的 secondarySidebar 辅助栏；不再重复声明同 ID 的 Activity Bar 容器，避免开发宿主重载时复用主侧栏；沿用原容器和视图 ID，既有布局由 VS Code 恢复，不强制移动。 所有 CLI 的指令气泡仅保留主标题、用途标签及折叠/正文区，不生成命令副标题；完整命令、路径与工具输出仍保留在折叠摘要或展开正文中。",
+      "description": "VS Code 内的用户交互入口，展示多 CLI 对话、运行状态、配置入口和不同执行模式的可见反馈，并提供当前回放查看与 JSONL 导出。运行状态“提示词”弹窗在每条提示词正文开头以 [模型名] 正文… 展示本次执行模型快照，区分无法确认名称的 CLI 默认模型与旧记录“模型未记录”。错误 trace 气泡追加或更新时标记所属前台/后台 Tab 为错误；折叠、展开和切换 Tab 保持标记，恢复输出、成功结束或手动停止清除，警告不标错。已有回放的运行中普通任务和 Loop 子任务以最近回放或运行活动独立计时。静默满 45 秒显示“慢”，满 5 分钟显示“极慢”并为对应前台或后台 Tab 加红框。回放、运行活动或任务结束会清除停滞标记，任务错误状态独立显示。Grok 回放过滤命令目录和会话标题通知，连续同源文本按固定 1 秒或 32 KiB 合并，保留工具变化、未知事件和完成/错误结果；JSONL 使用同一批降噪记录，聊天气泡仍实时更新。首次加载使用 VS Code 1.104+ 的 secondarySidebar 辅助栏；不再重复声明同 ID 的 Activity Bar 容器，避免开发宿主重载时复用主侧栏；沿用原容器和视图 ID，既有布局由 VS Code 恢复，不强制移动。 所有 CLI 的指令气泡仅保留主标题、用途标签及折叠/正文区，不生成命令副标题；完整命令、路径与工具输出仍保留在折叠摘要或展开正文中。",
       "status": "active",
       "aliases": [
         "Webview",
@@ -941,6 +941,44 @@
     }
   ],
   "rules": [
+    {
+      "id": "plugin.rule.worktree_task_execution",
+      "name": "工作区 Worktree 写入任务设置",
+      "kind": "business_rule",
+      "description": "AI 对话输入区 worktree 复选框按工作区设置保存，默认关闭。开启时 Vibe 的写入任务提示要求开始改动前创建独立 Git worktree；用户未指定目录时使用当前工作区根目录下 `.worktree/<任务名>`，完成前将变更合并回当前工作区、核对结果，再删除本任务创建的 worktree 目录释放空间。新建 Loop / Loop+ 父任务保存工作区开关快照，并只在写入子任务提示中应用相同要求；旧任务缺少快照时按关闭处理。",
+      "status": "active",
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.loop_task",
+        "plugin.extension_host"
+      ],
+      "source_refs": [
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Worktree 写入任务选项"
+        },
+        {
+          "path": "src/workspaceSettingsStore.ts",
+          "anchor": "WorkspaceSettings"
+        },
+        {
+          "path": "src/worktreeTaskRule.ts",
+          "anchor": "WORKTREE_TASK_RULE"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "runPrompt"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "createLoopTaskRecord"
+        }
+      ]
+    },
     {
       "id": "plugin.rule.codex_active_turn_steer",
       "name": "Codex 活动主回合原生追加",

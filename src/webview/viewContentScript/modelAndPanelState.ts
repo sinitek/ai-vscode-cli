@@ -55,44 +55,15 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
       }
 
       function normalizeThinkingModeSelection(value) {
-        const normalized = typeof value === "string" ? value.trim() : "";
-        if (state.currentCli === "kimi-code") {
-          // Kimi Code 的 off/on 表示“沿用配置里的 effort”，不是可选档位；只有 ultra 在
-          // 界面上按 max 展示（与 resolveKimiThinkingValue 的 ultra→配置档位一致）。
-          if (normalized === "ultra") {
-            return "max";
-          }
-          return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
-        }
-        if (normalized === "off") {
-          return state.currentCli === "grok" ? "off" : "low";
-        }
-        return ["low", "medium", "high", "xhigh", "max", "ultra"].includes(normalized)
-          ? normalized
-          : "";
+        return getWebviewCliModelStrategy(state.currentCli).normalizeThinkingValue(value, "generic");
       }
 
       function normalizeLoopRoleThinkingPayload(payload, cli) {
         const targetCli = typeof cli === "string" && cli ? cli : state.currentCli;
-        const normalizeRole = (value) => {
-          const normalized = typeof value === "string" ? value.trim() : "";
-          if (targetCli === "kimi-code") {
-            if (normalized === "ultra") {
-              return "max";
-            }
-            return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
-          }
-          if (normalized === "off") {
-            if (targetCli === "pi") return "";
-            return targetCli === "grok" || targetCli === "claude" ? "off" : "low";
-          }
-          return ["low", "medium", "high", "xhigh", "max", "ultra"].includes(normalized)
-            ? normalized
-            : "";
-        };
+        const strategy = getWebviewCliModelStrategy(targetCli);
         return {
-          main: normalizeRole(payload && payload.main),
-          subtask: normalizeRole(payload && payload.subtask),
+          main: strategy.normalizeThinkingValue(payload && payload.main, "role-payload"),
+          subtask: strategy.normalizeThinkingValue(payload && payload.subtask, "role-payload"),
         };
       }
 
@@ -101,40 +72,28 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         const options = optionsByModel && typeof optionsByModel === "object" && model
           ? optionsByModel[model]
           : null;
-        return Array.isArray(options)
-          ? options.filter((option) => typeof option === "string" && ["low", "medium", "high", "xhigh", "max"].includes(option))
-          : [];
+        return getWebviewCliModelStrategy("dsh").getThinkingOptions({ scope: "loop-role", modelOptions: options });
       }
 
       function getPiLoopThinkingOptions(model) {
-        return state.piLoopThinkingOptionsByModel?.[model] || [];
+        return getWebviewCliModelStrategy("pi").getThinkingOptions({
+          scope: "loop-role",
+          modelOptions: state.piLoopThinkingOptionsByModel?.[model],
+        });
       }
 
       function getLoopRoleThinkingOptionsForCli(cli, role) {
-        if (cli === "pi") return getPiLoopThinkingOptions(getSelectedLoopRoleModelForCli(cli, role));
-        if (cli === "dsh") {
-          const model = typeof getSelectedLoopRoleModelForCli === "function"
-            ? getSelectedLoopRoleModelForCli(cli, role)
-            : "";
-          return getDshReasoningOptionsForModel(model);
-        }
-        if (cli === "kimi-code") {
-          // 优先用 ACP 公布的档位；未公布时回落到官方默认五档，
-          // 不能把 off / on / ultra 当成真实档位下发。
-          const advertised = Array.isArray(state.kimiThinkingOptions)
-            ? state.kimiThinkingOptions.filter((option) =>
-              typeof option === "string"
-              && ["low", "medium", "high", "xhigh", "max"].includes(option),
-            )
-            : [];
-          return advertised.length > 0 ? advertised : ["low", "medium", "high", "xhigh", "max"];
-        }
-        const options = [];
-        if (cli === "grok") {
-          options.push("off");
-        }
-        options.push("low", "medium", "high", "xhigh", "max", "ultra");
-        return options;
+        const model = (cli === "pi" || cli === "dsh") && typeof getSelectedLoopRoleModelForCli === "function"
+          ? getSelectedLoopRoleModelForCli(cli, role)
+          : "";
+        return getWebviewCliModelStrategy(cli).getThinkingOptions({
+          scope: "loop-role",
+          advertisedOptions: state.kimiThinkingOptions,
+          optionsAdvertised: state.kimiThinkingOptionsAdvertised,
+          modelOptions: cli === "pi"
+            ? getPiLoopThinkingOptions(model)
+            : cli === "dsh" ? getDshReasoningOptionsForModel(model) : undefined,
+        });
       }
 
       function normalizeLoopRoleThinkingSelection(cli, role, value) {
@@ -639,6 +598,10 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         state.autoAddEditorContextTags = settingValueFromPanel("autoAddEditorContextTags", "autoAddEditorContextTags", Boolean(panelState.autoAddEditorContextTags));
         state.longTermMemoryEnabled = panelState.longTermMemoryEnabled === true;
         state.workspaceMemoryEnabled = panelState.workspaceMemoryEnabled === true;
+        state.worktreeEnabled = panelState.worktreeEnabled === true;
+        if (elements.worktreeEnabled) {
+          elements.worktreeEnabled.checked = state.worktreeEnabled;
+        }
         state.workspaceHarnessInstalled = panelState.workspaceHarnessInstalled === true;
         state.codeGraphInstalled = panelState.codeGraphInstalled === true;
         state.codeGraphInstalling = panelState.codeGraphInstalling === true;
@@ -865,14 +828,12 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
 
       function getVisibleLoopRoleThinkingModeForCli(cli, role) {
         const selected = getSelectedLoopRoleThinkingModeForCli(cli, role);
-        if (cli === "pi") return selected;
-        if (cli === "dsh" || cli === "kimi-code") {
-          const options = getLoopRoleThinkingOptionsForCli(cli, role);
-          return options.includes(selected)
-            ? selected
-            : options.includes(state.thinkingMode) ? state.thinkingMode : (options[0] || "");
-        }
-        return selected || normalizeThinkingModeSelection(state.thinkingMode) || "medium";
+        return getWebviewCliModelStrategy(cli).getDefaultThinkingValue({
+          scope: "loop-role",
+          selectedValue: selected,
+          currentValue: state.thinkingMode,
+          options: getLoopRoleThinkingOptionsForCli(cli, role),
+        });
       }
 
       function getCliLoopThinkingAria(cli, role) {
@@ -958,7 +919,8 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           const levels = options?.thinkingLevels || [];
           elements.thinkingMode.innerHTML = "";
           elements.thinkingMode.title = t("thinkingModeAria");
-          appendCodexThinkingOptions(elements.thinkingMode);
+          getWebviewCliModelStrategy("pi").getThinkingOptions({ scope: "generic" })
+            .forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
           const choices = Array.from(elements.thinkingMode.options);
           choices.forEach((option) => {
             const nativeLevel = option.value === "ultra" ? "max" : option.value;
@@ -971,15 +933,16 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           return;
         }
         if (state.currentCli === "zcode" && Array.isArray(state.zcodeThinkingOptions)) {
-          const advertised = state.zcodeThinkingOptions;
+          const strategy = getWebviewCliModelStrategy("zcode");
+          const advertised = strategy.getThinkingOptions({ scope: "generic", advertisedOptions: state.zcodeThinkingOptions });
           elements.thinkingMode.innerHTML = "";
           elements.thinkingMode.title = t("thinkingModeAria");
           elements.thinkingMode.disabled = advertised.length === 0;
           advertised.forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
           if (advertised.length > 0) {
-            const selected = advertised.includes(state.thinkingMode)
-              ? state.thinkingMode
-              : advertised.includes("high") ? "high" : advertised[0];
+            const selected = strategy.getDefaultThinkingValue({
+              scope: "generic", currentValue: state.thinkingMode, options: advertised,
+            });
             elements.thinkingMode.value = selected;
             if (selected !== state.thinkingMode) {
               updateThinkingMode(selected);
@@ -988,14 +951,8 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           return;
         }
         if (state.currentCli === "dsh") {
-          const advertised = Array.isArray(state.dshReasoningOptions)
-            ? state.dshReasoningOptions.filter((option) =>
-              typeof option === "string"
-              && option.trim()
-              && option !== "off"
-              && ["low", "medium", "high", "xhigh", "max"].includes(option),
-            )
-            : [];
+          const strategy = getWebviewCliModelStrategy("dsh");
+          const advertised = strategy.getThinkingOptions({ scope: "generic", advertisedOptions: state.dshReasoningOptions });
           elements.thinkingMode.innerHTML = "";
           elements.thinkingMode.title = t("thinkingModeAria");
           if (advertised.length === 0) {
@@ -1006,11 +963,9 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           advertised.forEach((option) => {
             appendThinkingOption(elements.thinkingMode, option, option);
           });
-          const selected = advertised.includes(state.thinkingMode)
-            ? state.thinkingMode
-            : advertised.includes("high")
-            ? "high"
-            : advertised[0];
+          const selected = strategy.getDefaultThinkingValue({
+            scope: "generic", currentValue: state.thinkingMode, options: advertised,
+          });
           elements.thinkingMode.value = selected;
           if (selected !== state.thinkingMode) {
             updateThinkingMode(selected);
@@ -1020,17 +975,12 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         if (state.currentCli === "kimi-code") {
           // Kimi Code 的可用档位由 ACP 会话公布（取决于 config.toml 的 capabilities /
           // support_efforts）；没有公布时保留官方默认五档，绝不发未公布值。
-          const advertised = Array.isArray(state.kimiThinkingOptions)
-            ? state.kimiThinkingOptions.filter((option) =>
-              typeof option === "string"
-              && ["low", "medium", "high", "xhigh", "max"].includes(option),
-            )
-            : [];
-          const kimiOptions = advertised.length > 0
-            ? advertised
-            : state.kimiThinkingOptionsAdvertised
-            ? []
-            : ["low", "medium", "high", "xhigh", "max"];
+          const strategy = getWebviewCliModelStrategy("kimi-code");
+          const kimiOptions = strategy.getThinkingOptions({
+            scope: "generic",
+            advertisedOptions: state.kimiThinkingOptions,
+            optionsAdvertised: state.kimiThinkingOptionsAdvertised,
+          });
           elements.thinkingMode.innerHTML = "";
           elements.thinkingMode.title = t("thinkingModeAria");
           if (kimiOptions.length === 0) {
@@ -1045,29 +995,20 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           if (!kimiOptions.includes(state.thinkingMode)) {
             // 只调整界面值，不写回 workspace 设置：用户原本可能选择了“沿用配置 effort”，
             // 这里擅自持久化会把那个意图覆盖掉。下一轮 ACP 确认值会再对齐一次。
-            state.thinkingMode = kimiOptions.includes("high") ? "high" : kimiOptions[0];
+            state.thinkingMode = strategy.getDefaultThinkingValue({
+              scope: "generic", currentValue: state.thinkingMode, options: kimiOptions,
+            });
           }
           elements.thinkingMode.value = state.thinkingMode;
           return;
         }
         const isCodex = state.currentCli === "codex";
-        const isClaude = state.currentCli === "claude";
-        const isGrok = state.currentCli === "grok";
-        const keepsExtendedThinking = isCodex || isClaude || isGrok || state.currentCli === "zcode";
+        const options = getWebviewCliModelStrategy(state.currentCli).getThinkingOptions({ scope: "generic" });
+        const keepsExtendedThinking = options.includes("ultra");
         elements.thinkingMode.innerHTML = "";
         elements.thinkingMode.disabled = false;
         elements.thinkingMode.title = t("thinkingModeAria");
-        if (!isCodex) {
-          appendThinkingOption(elements.thinkingMode, "off", "off");
-        }
-        appendThinkingOption(elements.thinkingMode, "low", "low");
-        appendThinkingOption(elements.thinkingMode, "medium", "medium");
-        appendThinkingOption(elements.thinkingMode, "high", "high");
-        if (keepsExtendedThinking) {
-          appendThinkingOption(elements.thinkingMode, "xhigh", "xhigh");
-          appendThinkingOption(elements.thinkingMode, "max", "max");
-          appendThinkingOption(elements.thinkingMode, "ultra", "ultra");
-        }
+        options.forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
         if (isCodex && state.thinkingMode === "off") {
           updateThinkingMode("low");
         }

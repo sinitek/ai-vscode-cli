@@ -9,6 +9,7 @@ import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 import { VIEW_CONTENT_SCRIPT_EVENT_BINDINGS } from "../../webview/viewContentScript/eventBindings";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI } from "../../webview/viewContentScript/taskListAndUi";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 function html(): string {
   return buildWebviewStaticHtml({
@@ -56,7 +57,7 @@ for (const role of ["frontend", "fullstack"]) {
 }
 
 test("DSH role controls retain the advertised medium thinking level", () => {
-  const normalize = new Function(extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "normalizeSubtaskThinkingValue") + "\nreturn normalizeSubtaskThinkingValue;")();
+  const normalize = new Function(buildWebviewCliModelStrategyRuntimeSource() + "\n" + extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "normalizeSubtaskThinkingValue") + "\nreturn normalizeSubtaskThinkingValue;")();
   assert.equal(normalize("dsh", "medium"), "medium");
   assert.equal(normalize("dsh", "off"), "");
 });

@@ -136,6 +136,7 @@ function createHarness(options: {
     // The completed-tab binding is the product import, not a constant stub.
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",
+    workspaceSettings: {},
     completedLoopSubtaskTabs,
     loopSubtaskTabStartupTracker: createLoopSubtaskTabStartupTracker(),
     createPerformanceTrace: () => ({

@@ -419,6 +419,41 @@ export const VIEW_CONTENT_SCRIPT_EVENT_BINDINGS = `      if (elements.messages) 
       window.addEventListener("scroll", hideLoopRoleHelpTooltip, true);
       window.addEventListener("resize", hideLoopRoleHelpTooltip);
 
+      const worktreeAnchor = document.getElementById("worktreeToggleAnchor");
+      const worktreeTooltip = document.getElementById("worktreeTooltip");
+      const worktreeCheckbox = elements.worktreeEnabled;
+      if (worktreeAnchor && worktreeTooltip && worktreeCheckbox) {
+        function positionWorktreeTooltip() {
+          if (worktreeTooltip.hidden) return;
+          const anchor = worktreeAnchor.getBoundingClientRect();
+          const width = worktreeTooltip.offsetWidth;
+          const margin = 8;
+          const centered = anchor.left + (anchor.width - width) / 2;
+          const left = Math.max(margin, Math.min(centered, window.innerWidth - margin - width));
+          worktreeTooltip.style.left = (left - anchor.left) + "px";
+        }
+
+        function showWorktreeTooltip() {
+          worktreeTooltip.hidden = false;
+          positionWorktreeTooltip();
+        }
+
+        worktreeAnchor.addEventListener("pointerenter", showWorktreeTooltip);
+        worktreeAnchor.addEventListener("pointerleave", () => {
+          if (!worktreeCheckbox.matches(":focus-visible")) worktreeTooltip.hidden = true;
+        });
+        worktreeCheckbox.addEventListener("focus", () => {
+          if (worktreeCheckbox.matches(":focus-visible")) showWorktreeTooltip();
+        });
+        worktreeCheckbox.addEventListener("blur", () => {
+          if (!worktreeAnchor.matches(":hover")) worktreeTooltip.hidden = true;
+        });
+        document.addEventListener("keydown", (event) => {
+          if (event.key === "Escape") worktreeTooltip.hidden = true;
+        });
+        window.addEventListener("resize", positionWorktreeTooltip);
+      }
+
       // Model selection management
       const MODEL_MANAGE_OPTION_VALUE = "__manage__";
       let editingModelName = "";

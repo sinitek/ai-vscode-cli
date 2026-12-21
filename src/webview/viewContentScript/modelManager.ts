@@ -2,8 +2,9 @@
 export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget = null;
 
       function cliUsesConfigDeclaredModels(cli = state.currentCli) {
-        return cli === "grok" || cli === "kimi-code" || cli === "zcode" || cli === "dsh" || cli === "pi"
-          || (cli === "codex" && Boolean(state.configuredDefaultModelsByCli && state.configuredDefaultModelsByCli.codex));
+        return getWebviewCliModelStrategy(cli).describeModelOptions({
+          configuredDefaultModel: state.configuredDefaultModelsByCli && state.configuredDefaultModelsByCli[cli],
+        }).usesConfigDeclaredModels;
       }
 
       function getCliLoopModelSelectAria(cli, role) {
@@ -23,29 +24,20 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function getNoConfiguredModelLabel(cli) {
-        if (cli === "pi") return "当前 Pi 配置无可用模型";
-        if (cli === "dsh") {
-          return t("dshNoConfiguredModel");
-        }
-        if (cli === "zcode") {
-          return t("zcodeNoConfiguredModel");
-        }
-        if (cli === "kimi-code") {
-          return t("kimiCodeNoConfiguredModel");
-        }
-        return t(cli === "grok" ? "grokNoConfiguredModel" : "modelOptionDefault");
+        const description = getWebviewCliModelStrategy(cli).describeModelOptions();
+        return description.noConfiguredModelText || t(description.noConfiguredModelLabelKey);
       }
 
       function cliSupportsManagedModelSelection(cli = state.currentCli) {
-        return cli === "codex" || cli === "grok" || cli === "kimi-code";
+        return getWebviewCliModelStrategy(cli).describeModelOptions().supportsManagedModelSelection;
       }
 
       function cliSupportsModelSelection(cli = state.currentCli) {
-        return cliSupportsManagedModelSelection(cli) || cli === "dsh" || cli === "zcode" || cli === "pi";
+        return getWebviewCliModelStrategy(cli).describeModelOptions().supportsModelSelection;
       }
 
       function canOpenModelManagerDialog(cli = state.currentCli) {
-        return cli === "codex" || cli === "kimi-code";
+        return getWebviewCliModelStrategy(cli).describeModelOptions().canOpenModelManagerDialog;
       }
 
       function getModelsForCurrentCli(cli = state.currentCli) {
@@ -338,7 +330,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function cliSupportsLoopRoleModelSelection(cli = state.currentCli) {
-        return cli === "codex" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode" || cli === "pi";
+        return getWebviewCliModelStrategy(cli).describeModelOptions().supportsLoopRoleModelSelection;
       }
 
       function isLoopRoleModelMode(cli = state.currentCli, interactiveMode = state.interactiveMode) {
@@ -854,15 +846,17 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         }
         if (route.subtaskCli === "dsh") {
           const model = readLoopSubtaskModelSelection(route);
-          const options = typeof getDshReasoningOptionsForModel === "function"
-            ? getDshReasoningOptionsForModel(model)
-            : [];
+          const strategy = getWebviewCliModelStrategy("dsh");
+          const options = strategy.getThinkingOptions({
+            scope: "subtask",
+            modelOptions: typeof getDshReasoningOptionsForModel === "function" ? getDshReasoningOptionsForModel(model) : [],
+          });
           options.forEach((option) => appendThinkingOption(selectElement, option, option));
           const requested = readLoopSubtaskThinkingSelection(route);
           const fallback = state.thinkingModeByCli && state.thinkingModeByCli.dsh;
-          selectElement.value = options.includes(requested)
-            ? requested
-            : options.includes(fallback) ? fallback : (options[0] || "");
+          selectElement.value = strategy.getDefaultThinkingValue({
+            scope: "subtask", selectedValue: requested, currentValue: fallback, options,
+          });
           selectElement.disabled = options.length === 0;
           selectElement.title = t("dshLoopSubtaskThinkingModeAria");
           if (typeof selectElement.setAttribute === "function") {
@@ -871,12 +865,15 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           return;
         }
         if (route.subtaskCli === "kimi-code") {
-          // Kimi Code 的思考档只有 low/medium/high/xhigh/max，没有 off/on/ultra。
-          ["low", "medium", "high", "xhigh", "max"].forEach((option) => {
+          const strategy = getWebviewCliModelStrategy("kimi-code");
+          const options = strategy.getThinkingOptions({ scope: "subtask" });
+          options.forEach((option) => {
             appendThinkingOption(selectElement, option, option);
           });
           const requested = readLoopSubtaskThinkingSelection(route);
-          selectElement.value = ["low", "medium", "high", "xhigh", "max"].includes(requested) ? requested : "medium";
+          selectElement.value = strategy.getDefaultThinkingValue({
+            scope: "subtask", selectedValue: requested, currentValue: "medium", options,
+          });
           selectElement.disabled = false;
           selectElement.title = t("kimiCodeLoopSubtaskThinkingModeAria");
           if (typeof selectElement.setAttribute === "function") {
@@ -884,10 +881,8 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           }
           return;
         }
-        if (route.subtaskCli === "grok" || route.subtaskCli === "claude") {
-          appendThinkingOption(selectElement, "off", "off");
-        }
-        appendCodexThinkingOptions(selectElement);
+        const options = getWebviewCliModelStrategy(route.subtaskCli).getThinkingOptions({ scope: "subtask" });
+        options.forEach((option) => appendThinkingOption(selectElement, option, option));
         let value = "";
         if (route.subtaskCli === "opencode") {
           const models = getLoopSubtaskOpenCodeModelState();
@@ -1283,18 +1278,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
 
 
       function normalizeSubtaskThinkingValue(cli, rawValue) {
-        const normalized = typeof rawValue === "string" ? rawValue.trim() : "";
-        if (cli === "dsh") {
-          return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
-        }
-        if (cli === "kimi-code") {
-          return ["low", "medium", "high", "xhigh", "max"].includes(normalized) ? normalized : "";
-        }
-        if (normalized === "off") {
-          if (cli === "pi") return "";
-          return cli === "grok" || cli === "claude" ? "off" : "low";
-        }
-        return ["low", "medium", "high", "xhigh", "max", "ultra"].indexOf(normalized) >= 0 ? normalized : "";
+        return getWebviewCliModelStrategy(cli).normalizeThinkingValue(rawValue, "subtask");
       }
 
       function readLoopSubtaskModelSelection(route) {
@@ -1735,6 +1719,17 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
             type: "updateSetting",
             key: "workspaceMemoryEnabled",
             value: false,
+          });
+        });
+      }
+      if (elements.worktreeEnabled) {
+        elements.worktreeEnabled.addEventListener("change", (event) => {
+          const enabled = Boolean(event.target.checked);
+          state.worktreeEnabled = enabled;
+          vscode.postMessage({
+            type: "updateSetting",
+            key: "worktreeEnabled",
+            value: enabled,
           });
         });
       }

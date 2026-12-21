@@ -170,6 +170,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               const runtimeState = getConversationRuntimeState(eventTabId);
               if (runtimeState) {
                 runtimeState.runStreamActivityAt = Date.now();
+                clearRunStreamStall(runtimeState);
                 if (isRuntimeStateForActiveTab(eventTabId)) {
                   updateRunStreamButton();
                 }
@@ -256,6 +257,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               }
               if (runtimeState) {
                 runtimeState.activeRunActivity = "";
+                runtimeState.runStreamStalled = false;
               }
               if (eventTabId) {
                 delete runningTabStartedAtById[eventTabId];

@@ -17,6 +17,7 @@ import { VIEW_CONTENT_SCRIPT_TRACE_RENDERING } from "../../webview/viewContentSc
 import { VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH } from "../../webview/viewContentScript/windowMessageDispatch";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 import { OVERLAYS_MODALS_STYLES } from "../../webview/viewContentStyles/overlaysModals";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 type Listener = (event?: any) => void;
 
@@ -2884,7 +2885,7 @@ test("filtered activity refreshes only its tab without adding replay records and
   const { api, document, window } = createRuntimeHarness();
   window.dispatchMessage({ type: "state", payload: createPanelState() });
   api.state.conversationTabs.activeTabId = "tab-2";
-  api.state.isRunning = true;
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-2", status: "start" });
   api.appendRunRawStream("started", "event", "tab-2");
   const active = api.getConversationRuntimeState("tab-2");
   active.runStreamRecords[0].createdAt = Date.now() - 4 * 60 * 1000;
@@ -2901,27 +2902,36 @@ test("filtered activity refreshes only its tab without adding replay records and
   assert.equal(active.runStreamActivityAt, 0);
 });
 
-test("marks each running tab red after replay stalls for three slow intervals and clears on its next replay record", () => {
-  const { api, document, window } = createRuntimeHarness();
+test("marks each running tab red only at five minutes without replay or activity", (t) => {
+  const startedAt = 1_700_000_000_000;
+  let now = startedAt;
+  t.mock.method(Date, "now", () => now);
+  const { document, window } = createRuntimeHarness();
   window.dispatchMessage({
     type: "state",
     payload: createPanelState({
       conversationTabs: {
         activeTabId: "tab-1",
-        tabs: [{ id: "tab-1", cli: "codex" }, { id: "tab-2", cli: "claude" }],
+        tabs: [
+          { id: "tab-1", cli: "codex" },
+          { id: "tab-2", cli: "claude", loopTaskRole: "subtask", loopTaskId: "task-1" },
+        ],
       },
     }),
   });
 
+  const replay = (tabId: string, content: string) => {
+    window.dispatchMessage({ type: "rawStreamDelta", tabId, stream: "stdout", content });
+  };
   window.dispatchMessage({ type: "runStatus", tabId: "tab-1", status: "start" });
-  api.appendRunRawStream("first replay", "stdout", "tab-1");
+  replay("tab-1", "first replay");
   window.dispatchMessage({ type: "runStatus", tabId: "tab-2", status: "start" });
-  api.appendRunRawStream("background replay", "stdout", "tab-2");
+  replay("tab-2", "background replay");
 
-  const active = api.getConversationRuntimeState("tab-1");
-  const background = api.getConversationRuntimeState("tab-2");
+  const badge = document.getElementById("runStreamStaleBadge");
   const tabElement = (tabId: string) => document.getElementById("conversationTabs")
     .querySelector(`[data-conversation-tab-id="${tabId}"]`);
+  const isStalled = (tabId: string) => tabElement(tabId)?.classList.contains("replay-stalled");
   const staleTimer = () => {
     const timers = window.timers as Map<number, Listener>;
     const timerDelays = window.timerDelays as Map<number, number>;
@@ -2930,34 +2940,50 @@ test("marks each running tab red after replay stalls for three slow intervals an
     intervals.forEach(([, callback]) => callback());
   };
 
-  active.runStreamRecords[0].createdAt = Date.now() - 134_000;
-  background.runStreamRecords[0].createdAt = Date.now() - 134_000;
-  staleTimer();
-  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), false);
-  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), false);
+  for (const [elapsed, label] of [[44_999, ""], [45_000, "慢"], [135_000, "慢"], [299_999, "慢"]] as const) {
+    now = startedAt + elapsed;
+    staleTimer();
+    assert.equal(badge.textContent, label);
+    assert.equal(isStalled("tab-1"), false);
+    assert.equal(isStalled("tab-2"), false);
+  }
 
-  active.runStreamRecords[0].createdAt -= 1_001;
-  background.runStreamRecords[0].createdAt -= 1_001;
-  active.runStreamActivityAt = Date.now();
+  window.dispatchMessage({ type: "runActivity", tabId: "tab-2" });
+  now = startedAt + 300_000;
   staleTimer();
-  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), true);
-  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), true);
+  assert.equal(badge.textContent, "极慢");
+  assert.equal(isStalled("tab-1"), true);
+  assert.equal(tabElement("tab-1")?.classList.contains("errored"), false);
+  assert.equal(isStalled("tab-2"), false);
+  replay("tab-1", "");
+  assert.equal(isStalled("tab-1"), true);
 
-  api.appendRunRawStream("", "stdout", "tab-2");
-  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), true);
-  api.appendRunRawStream("replay resumed", "stdout", "tab-2");
-  assert.equal(tabElement("tab-2")?.classList.contains("replay-stalled"), false);
-  assert.equal(tabElement("tab-1")?.classList.contains("replay-stalled"), true);
+  window.dispatchMessage({ type: "runActivity", tabId: "tab-1" });
+  assert.equal(badge.style.display, "none");
+  assert.equal(isStalled("tab-1"), false);
+  now = startedAt + 599_999;
+  staleTimer();
+  assert.equal(badge.textContent, "慢");
+  assert.equal(isStalled("tab-1"), false);
+  assert.equal(isStalled("tab-2"), true);
+  replay("tab-2", "replay resumed");
+  assert.equal(isStalled("tab-2"), false);
+
+  now = startedAt + 600_000;
+  staleTimer();
+  assert.equal(isStalled("tab-1"), true);
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-1", status: "end" });
+  assert.equal(badge.style.display, "none");
+  assert.equal(isStalled("tab-1"), false);
 });
 
 test("hides stale run stream labels for Loop main tabs but keeps them for other runs", () => {
   const { api, document, window } = createRuntimeHarness();
   window.dispatchMessage({ type: "state", payload: createPanelState() });
-  api.state.isRunning = true;
 
   api.appendRunRawStream("Loop main output", "stdout", "tab-1");
   const loopMainRuntime = api.getConversationRuntimeState("tab-1");
-  loopMainRuntime.runStreamRecords[0].createdAt = Date.now() - 4 * 60 * 1000;
+  loopMainRuntime.runStreamRecords[0].createdAt = Date.now() - 6 * 60 * 1000;
   api.updateRunStreamButton();
 
   const staleBadge = document.getElementById("runStreamStaleBadge");
@@ -2966,6 +2992,7 @@ test("hides stale run stream labels for Loop main tabs but keeps them for other 
   assert.equal(staleBadge.style.display, "none");
 
   api.state.conversationTabs.activeTabId = "tab-2";
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-2", status: "start" });
   api.appendRunRawStream("regular output", "stdout", "tab-2");
   const regularRuntime = api.getConversationRuntimeState("tab-2");
   regularRuntime.runStreamRecords[0].createdAt = Date.now() - 60 * 1000;
@@ -2981,9 +3008,10 @@ test("hides stale run stream labels for Loop main tabs but keeps them for other 
     loopTaskStatus: "running",
   });
   api.state.conversationTabs.activeTabId = "tab-3";
+  window.dispatchMessage({ type: "runStatus", tabId: "tab-3", status: "start" });
   api.appendRunRawStream("Loop subtask output", "stdout", "tab-3");
   const loopSubtaskRuntime = api.getConversationRuntimeState("tab-3");
-  loopSubtaskRuntime.runStreamRecords[0].createdAt = Date.now() - 4 * 60 * 1000;
+  loopSubtaskRuntime.runStreamRecords[0].createdAt = Date.now() - 6 * 60 * 1000;
   api.updateRunStreamButton();
   assert.equal(staleBadge.style.display, "inline-flex");
   assert.equal(staleBadge.textContent, "极慢");
@@ -5696,7 +5724,7 @@ test("applies model, panel, and selector state without preserving invalid snapsh
     cliList: ["codex", "claude", "opencode"],
     finalAnswerTextMarker: "<FINAL>",
   });
-  const functionSource = [
+  const functionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + [
     "normalizeModelNameList",
     "normalizeModelSelection",
     "normalizeLoopRoleModelsPayload",

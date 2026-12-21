@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { getWebviewStrings } from "../../webview/viewContentStrings";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
+import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { DISABLED_BUTTON_STYLES } from "../../webview/viewContentStyles/disabledButtons";
 import { WEBVIEW_STYLES } from "../../webview/viewContentStyles";
 import { BASE_STYLES } from "../../webview/viewContentStyles/base";
@@ -244,6 +245,7 @@ test("renders the main conversation, Loop, task-list, and input DOM anchors", ()
     'id="codexLoopSubtaskModelSelect"',
     'id="modelSelect"',
     'id="thinkingMode"',
+    'id="worktreeEnabled"',
     'id="commonCommandButton"',
     'id="pathPickerButton"',
     'id="attachmentButton"',
@@ -263,6 +265,16 @@ test("renders the main conversation, Loop, task-list, and input DOM anchors", ()
     /<select id="scheduledTaskMode" class="interactive-mode-select"[\s\S]*?<option value="coding">Vibe<\/option>\s*<option value="loop">Loop<\/option>\s*<option value="loop_plus" title="单个子任务执行结束后立即验收，其它完成进入队列。">Loop\+<\/option>/,
   );
   assert.doesNotMatch(html, /loopExecutionModeSelect|debate_multi_agent|红蓝辩论/);
+});
+
+test("worktree checkbox sits before common commands and links to its usage tooltip", () => {
+  const html = buildHtml();
+  const checkbox = html.indexOf('id="worktreeEnabled"');
+  const commonCommand = html.indexOf('id="commonCommandButton"');
+  assert.ok(checkbox >= 0 && checkbox < commonCommand);
+  assert.match(html, /<label class="worktree-toggle" for="worktreeEnabled">\s*<input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip"\s*\/>\s*<span>worktree<\/span>/u);
+  assert.match(html, /id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>[^<]*独立的 Git 工作树[^<]*减少[^<]*合并[^<]*删除临时工作树/u);
+  assert.match(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, /key: "worktreeEnabled"/u);
 });
 
 test("renders model-selection, Codex role-model, and OpenCode role-model anchors", () => {

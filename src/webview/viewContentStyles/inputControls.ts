@@ -239,6 +239,39 @@ export const INPUT_CONTROLS_STYLES = `      /* Input Area */
       .loop-fullstack-toggle input {
         margin: 0;
       }
+      .worktree-toggle-anchor {
+        position: relative;
+        display: flex;
+      }
+      .worktree-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--vscode-foreground);
+      }
+      .worktree-toggle input {
+        margin: 0;
+      }
+      .worktree-tooltip {
+        top: auto;
+        bottom: calc(100% + 6px);
+        left: 0;
+        transform: none;
+        box-sizing: border-box;
+        width: max-content;
+        max-width: min(300px, calc(100vw - 16px));
+        white-space: normal;
+        overflow-wrap: anywhere;
+        pointer-events: auto;
+      }
+      .worktree-tooltip::after {
+        content: "";
+        position: absolute;
+        inset: 100% 0 auto;
+        height: 7px;
+      }
       .loop-role-label {
         display: inline-flex;
         align-items: center;

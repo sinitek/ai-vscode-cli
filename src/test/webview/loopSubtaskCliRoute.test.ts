@@ -4,7 +4,9 @@ import assert = require("node:assert/strict");
 import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
+import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
 import { VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI } from "../../webview/viewContentScript/taskListAndUi";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 
 function extractFunctionSource(source: string, functionName: string): string {
@@ -49,8 +51,10 @@ function extractFunctionSource(source: string, functionName: string): string {
 function createRouteApi(state: Record<string, any>) {
   const posted: Array<Record<string, unknown>> = [];
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     'const MODEL_MANAGE_OPTION_VALUE = "__manage__";',
     "const CLI_NAMES = ['codex', 'claude', 'opencode', 'grok', 'dsh', 'kimi-code', 'zcode'];",
+    extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getActiveConversationTabId"),
     ...[
       "normalizeModelSelection",
       "normalizeThinkingModeSelection",
@@ -98,6 +102,7 @@ function createRouteApi(state: Record<string, any>) {
 function baseState() {
   return {
     currentCli: "codex",
+    conversationTabs: { activeTabId: "loop-tab" },
     interactiveMode: "loop",
     selectedConfigId: "codex-config",
     configState: { activeConfigId: "codex-config" },
@@ -181,6 +186,7 @@ test("subtask CLI choices stay on the main config and do not rewrite main or tar
   assert.equal(thinkingMessage.type, "updateSetting");
   assert.equal(thinkingMessage.key, "selectedLoopThinkingMode.claude.subtask");
   assert.equal(thinkingMessage.value, "off");
+  assert.equal(thinkingMessage.tabId, "loop-tab");
   assert.equal(state.selectedLoopThinkingByCli.codex.subtask, "low");
   assert.equal(state.selectedLoopThinkingByCli.claude.main, "medium");
 
@@ -191,6 +197,7 @@ test("subtask CLI choices stay on the main config and do not rewrite main or tar
   assert.equal(modelMessage.cli, "grok");
   assert.equal(modelMessage.role, "subtask");
   assert.equal(modelMessage.configId, "grok-config");
+  assert.equal(modelMessage.tabId, "loop-tab");
   assert.equal(state.selectedLoopModelsByCli.grok.main, "grok-main");
   assert.equal(state.selectedLoopModelsByCli.codex.main, "gpt-main");
   assert.equal(state.selectedLoopModelsByCli.codex.subtask, "gpt-sub");

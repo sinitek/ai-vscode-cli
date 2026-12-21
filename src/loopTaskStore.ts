@@ -242,6 +242,8 @@ export type LoopTaskRecord = {
   workspaceKey: string;
   taskStoreFile: string;
   rootPrompt: string;
+  /** Worktree execution preference captured when this task was created. */
+  worktreeEnabled?: boolean;
   taskKind?: LoopTaskKind;
   schedulingMode?: LoopSchedulingMode;
   /** 当前父任务的派发/生产并发覆盖，1–30；缺省继承当前全局设置。 */

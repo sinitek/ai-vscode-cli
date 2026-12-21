@@ -47,6 +47,7 @@ export type WorkspaceSettings = {
   /** @deprecated Before-run context compaction is a legacy global migration input. */
   autoCompactContextBeforeRun?: boolean;
   workspaceMemoryEnabled?: boolean;
+  worktreeEnabled?: boolean;
   /** @deprecated Loop max rounds is global; keep only for legacy reads. */
   loopMaxRounds?: number;
   /** @deprecated Ignored legacy workspace key; task records own overrides. */
@@ -132,6 +133,10 @@ function readWorkspaceSettings(filePath: string, options: WorkspaceSettingsStore
     const workspaceMemoryEnabled = (parsed as WorkspaceSettings).workspaceMemoryEnabled;
     if (typeof workspaceMemoryEnabled === "boolean") {
       result.workspaceMemoryEnabled = workspaceMemoryEnabled;
+    }
+    const worktreeEnabled = (parsed as WorkspaceSettings).worktreeEnabled;
+    if (typeof worktreeEnabled === "boolean") {
+      result.worktreeEnabled = worktreeEnabled;
     }
     const activeConfigIdByCli = (parsed as WorkspaceSettings).activeConfigIdByCli;
     if (activeConfigIdByCli && typeof activeConfigIdByCli === "object") {

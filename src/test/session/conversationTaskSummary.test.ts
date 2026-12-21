@@ -14,6 +14,7 @@ import {
 } from "../../conversationTaskSummary";
 import { createSessionTabsController, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft } from "../../sessionTabs";
 import { createCliRecord } from "../../cli/types";
+import { createConversationTabSelectionDrafts } from "../../conversationTabConfiguration";
 import type { SessionStore } from "../../sessionStore";
 import type { WorkspaceSettings } from "../../workspaceSettingsStore";
 import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
@@ -102,6 +103,7 @@ test("extension captures Vibe and Loop main summaries without summarizing intern
   let messageSequence = 0;
   const runtime = vm.runInNewContext(`${script}\n({ preloadUserMessageForPrompt, rememberConversationTaskSummarySubmission });`, {
     activeWorkspaceKey: "workspace",
+    conversationTabSelectionDrafts: createConversationTabSelectionDrafts(),
     pendingConversationTaskSummarySubmissions: submissions,
     completedLoopSubtaskTabs: { forgetRestoredTab: (restoredTab: typeof tab) => assert.equal(restoredTab, tab) },
     getConversationTabById: () => tab,

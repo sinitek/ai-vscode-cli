@@ -11,6 +11,7 @@ import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScri
 import { VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE } from "../../webview/viewContentScript/runStreamAndQueue";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
 import { VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI } from "../../webview/viewContentScript/taskListAndUi";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 
 function extractFunctionSource(script: string, name: string): string {
@@ -176,6 +177,7 @@ test("restores Loop+, posts the setting, and keeps role selectors in sync", () =
   };
   const posted: Array<{ type?: string; key?: string; value?: string }> = [];
   const modelSource = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     ...[
       "cliSupportsManagedModelSelection",
       "cliSupportsModelSelection",
@@ -320,6 +322,7 @@ test("switches classic and Loop+ main tabs from loopSchedulingMode without cross
     "getActiveConversationTabId",
     "getConversationTabSummary",
     [
+      buildWebviewCliModelStrategyRuntimeSource(),
       "var lastAutoInteractiveModeTabKey = \"\";",
       "function syncConversationTabRunningFlowWatch() {}",
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
@@ -427,6 +430,7 @@ test("restores each main tab mode from its summary after a fresh page load", () 
       "getActiveConversationTabId",
       "getConversationTabSummary",
       [
+        buildWebviewCliModelStrategyRuntimeSource(),
         "var lastAutoInteractiveModeTabKey = \"\";",
         "function syncConversationTabRunningFlowWatch() {}",
         extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
@@ -504,6 +508,7 @@ function buildDispatchHarness() {
   let activeTabId = "tab-active";
   const posted: SendMessage[] = [];
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     "function getLoopMetaForTabSummary() { return null; }",
     "function syncPendingPromptQueueState() {}",
     "function syncPromptSubmissionWait() {}",
@@ -812,6 +817,7 @@ test("retains a rejected Loop+ busy-overlay snapshot and permits explicit pause 
   let loopMainRunning = false;
   let activeTabId = "tab-active";
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     "function getLoopMetaForTabSummary() { return null; }",
     "function syncPendingPromptQueueState() {}",
     "function syncPromptSubmissionWait() {}",

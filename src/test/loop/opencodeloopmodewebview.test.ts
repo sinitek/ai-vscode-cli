@@ -5,6 +5,7 @@ import { buildWebviewRuntimeScript } from "../../webview/viewContentScript";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS } from "../../webview/viewContentScript/settingsAndOverlays";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 const runtimeScript = buildWebviewRuntimeScript({
   i18n: {},
@@ -139,7 +140,7 @@ function buildHarness() {
   const normalizeInteractiveMode = (value: string) => (
     value === "loop" || value === "loop_plus" ? value : "coding"
   );
-  const modelFunctionSource = [
+  const modelFunctionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + [
     "cliSupportsManagedModelSelection",
     "cliSupportsModelSelection",
     "cliSupportsLoopRoleModelSelection",

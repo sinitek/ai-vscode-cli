@@ -198,6 +198,7 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     autoAddEditorContextTags: deps.getAutoAddEditorContextTags(),
     longTermMemoryEnabled: deps.getEffectiveLongTermMemoryEnabled(),
     workspaceMemoryEnabled: deps.workspaceSettings.workspaceMemoryEnabled === true,
+    worktreeEnabled: deps.workspaceSettings.worktreeEnabled === true,
     workspaceHarnessInstalled: deps.workspaceHarnessInstalled === true,
     codeGraphInstalled: deps.codeGraphInstalled === true,
     codeGraphInstalling: deps.codeGraphInstalling === true,

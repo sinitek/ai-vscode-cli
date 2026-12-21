@@ -1114,6 +1114,29 @@ test("persists human interaction globally", async () => {
   assert.equal(calls.postPanelState, 1);
 });
 
+test("worktree 开关只更新当前工作区并回传设置", async () => {
+  const { deps, calls, state } = createSendPromptHarness();
+  state.workspaceSettings = { workspaceMemoryEnabled: true };
+  for (const enabled of [true, false]) {
+    await handlePanelMessageWithDeps({ type: "updateSetting", key: "worktreeEnabled", value: enabled }, deps);
+    assert.equal(state.workspaceSettings.worktreeEnabled, enabled);
+    assert.equal(state.workspaceSettings.workspaceMemoryEnabled, true);
+  }
+  assert.equal(calls.savedSettings.length, 2);
+  assert.deepEqual(calls.toolSettingsPatches, []);
+  assert.equal(calls.postPanelState, 2);
+});
+
+test("worktree 工作区保存失败时提示并保留原配置", async () => {
+  const { deps, calls, state } = createSendPromptHarness();
+  deps.updateWorkspaceSettings = () => false;
+  await handlePanelMessageWithDeps({ type: "updateSetting", key: "worktreeEnabled", value: true }, deps);
+  assert.equal(state.workspaceSettings.worktreeEnabled, undefined);
+  assert.equal(calls.savedSettings.length, 0);
+  assert.equal(calls.webviewErrors.length, 1);
+  assert.equal(calls.postPanelState, 1);
+});
+
 test("通知开关分别写入全局工具设置，不修改工作区设置", async () => {
   const { deps, calls, state } = createSendPromptHarness();
   for (const key of ["taskCompletionNotifications", "humanInteractionNotifications", "taskCompletionWindowAttention", "humanInteractionWindowAttention"]) {

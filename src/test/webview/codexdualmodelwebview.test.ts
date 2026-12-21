@@ -5,6 +5,7 @@ import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { VIEW_CONTENT_SCRIPT_EVENT_BINDINGS } from "../../webview/viewContentScript/eventBindings";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
 
 type FakeOption = {
@@ -145,7 +146,7 @@ function optionPairs(select: FakeSelect): Array<[string, string]> {
 }
 
 function buildCodexModelHarness() {
-  const functionSource = [
+  const functionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + [
     "normalizeModelNameList",
     "normalizeModelSelection",
     "normalizeLoopRoleModelsPayload",
@@ -263,7 +264,7 @@ function buildCodexModelHarness() {
 }
 
 function buildVisibilityHarness() {
-  const functionSource = [
+  const functionSource = buildWebviewCliModelStrategyRuntimeSource() + "\n" + [
     "cliUsesConfigDeclaredModels",
     "cliSupportsModelSelection",
     "cliSupportsManagedModelSelection",

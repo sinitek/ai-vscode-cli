@@ -1,10 +1,10 @@
 import * as path from "path";
 import { isDshCompletedStopReason, resolveDshHostResumeId } from "../interactive/dshAppServerProtocol";
 import { DshInteractiveRunner } from "../interactive/dshRunner";
-import { normalizeRawStreamContent } from "../promptRunState";
 import { DSH_REASONING_OPTIONS } from "../cli/dshConfigModels";
 import { createLoopSubtaskExecutionRoot, LOOP_SUBTASK_SAME_VOLUME_TEMP_DIR_NAME } from "../loopSubtaskExecutionRoot";
 import { persistDshSessionHome, type DshInteractiveLaunch } from "./dshInteractiveLaunch";
+import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 
 const HIDDEN_DSH_REASONING_VALUES = new Set(["off"]);
@@ -165,7 +165,7 @@ async function runDshAttempt(
     let dshStopReason: string | null = null;
     let dshPromptCompleted = false;
     let lastDshActivityAt = 0;
-    const dshToolMessageIds = new Map<string, string>();
+    const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitDshPresentation);
     await runner.prompt(port.attemptPrompt, {
       onRequest: async () => null,
       onTaskListUpdate: (items) => {
@@ -217,36 +217,8 @@ async function runDshAttempt(
         port.appendAssistantChunkForTab(chunk);
         port.appendDebugStdout(chunk);
       },
-      onTrace: (content, kind, meta) => {
-        if (!canEmitDshPresentation()) {
-          return;
-        }
-        if (kind === "thinking") {
-          port.appendAssistantChunkForTab(content, "thinking");
-          port.appendTraceLog(content);
-          return;
-        }
-        let id: string | undefined;
-        if (meta?.toolCallId) {
-          id = dshToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
-          dshToolMessageIds.set(meta.toolCallId, id);
-        }
-        port.appendTraceMessageForTab(content, undefined, { id, merge: false });
-        port.appendTraceLog(content);
-      },
-      onEvent: (event) => {
-        if (!canEmitDshPresentation()) {
-          return;
-        }
-        const content = normalizeRawStreamContent(event);
-        port.sendPanelMessage({
-          type: "rawStreamDelta",
-          content: content + (content.endsWith("\n") ? "" : "\n"),
-          stream: "event",
-          tabId: port.tabId,
-        });
-        port.appendDebugEvent(event);
-      },
+      onTrace: tracePresenter.onTrace,
+      onEvent: tracePresenter.onEvent,
       onComplete: ({ stopReason }) => {
         if (!port.isCurrentRunActive()) {
           return;

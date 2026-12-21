@@ -4,8 +4,8 @@ import {
   resolveKimiHostResumeId,
 } from "../interactive/kimiAppServerProtocol";
 import { KimiInteractiveRunner } from "../interactive/kimiRunner";
-import { normalizeRawStreamContent } from "../promptRunState";
 import type { KimiInteractiveLaunch } from "./kimiInteractiveLaunch";
+import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 
 function isRealTokenCount(value: unknown): value is number {
@@ -128,7 +128,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
         }
         let kimiStopReason: string | null = null;
         let lastKimiActivityAt = 0;
-        const kimiToolMessageIds = new Map<string, string>();
+        const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitKimiPresentation);
         await runner.prompt(port.attemptPrompt, {
           onRequest: async () => null,
           onTaskListUpdate: (items) => {
@@ -196,36 +196,8 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
               port.appendTraceLog(update.text);
             }
           },
-          onTrace: (content, kind, meta) => {
-            if (!canEmitKimiPresentation()) {
-              return;
-            }
-            if (kind === "thinking") {
-              port.appendAssistantChunkForTab(content, "thinking");
-              port.appendTraceLog(content);
-              return;
-            }
-            let id: string | undefined;
-            if (meta?.toolCallId) {
-              id = kimiToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
-              kimiToolMessageIds.set(meta.toolCallId, id);
-            }
-            port.appendTraceMessageForTab(content, undefined, { id, merge: false });
-            port.appendTraceLog(content);
-          },
-          onEvent: (event) => {
-            if (!canEmitKimiPresentation()) {
-              return;
-            }
-            const content = normalizeRawStreamContent(event);
-            port.sendPanelMessage({
-              type: "rawStreamDelta",
-              content: content + (content.endsWith("\n") ? "" : "\n"),
-              stream: "event",
-              tabId: port.tabId,
-            });
-            port.appendDebugEvent(event);
-          },
+          onTrace: tracePresenter.onTrace,
+          onEvent: tracePresenter.onEvent,
           onModeUpdate: (modeId) => {
             if (!canEmitKimiPresentation()) {
               return;

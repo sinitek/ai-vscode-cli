@@ -357,6 +357,13 @@ ${webviewStyles}    </style>
               <input id="loopPlusFullstackToggle" type="checkbox" checked />
               <span>${i18n.loopPlusFullstackToggle}</span>
             </label>
+            <div id="worktreeToggleAnchor" class="worktree-toggle-anchor">
+              <label class="worktree-toggle" for="worktreeEnabled">
+                <input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip" />
+                <span>worktree</span>
+              </label>
+              <span id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>勾选后，AI 会按要求在独立的 Git 工作树中修改文件，减少对当前工作区和其他任务的干扰。完成前，AI 需将改动合并回当前工作区并核对，再删除临时工作树。</span>
+            </div>
             <svg id="commonCommandButton" class="icon icon-action" role="button" tabindex="0" title="${i18n.commonCommandButton}" aria-label="${i18n.commonCommandButton}" viewBox="0 0 24 24" fill="currentColor">
               <text x="12" y="17" text-anchor="middle" font-size="15.6" font-family="monospace" font-weight="700">&gt;_</text>
             </svg>

@@ -2425,10 +2425,8 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           const runtimeState = getConversationRuntimeState(tab.id, { create: false });
           if (runtimeState?.errorBubbleHighlight) {
             tabItem.classList.add("errored");
-          } else if (runtimeState?.runStreamStalled) {
-            tabItem.classList.add("replay-stalled");
           } else if (isConversationTabRunning(tab)) {
-            tabItem.classList.add("running");
+            tabItem.classList.add(runtimeState?.runStreamStalled && !isLoopMainTab(tab) ? "replay-stalled" : "running");
           } else if (mainTaskStatus === "completed") {
             tabItem.classList.add("completed");
             tabItem.setAttribute("aria-description", t("conversationTabTaskCompleted"));

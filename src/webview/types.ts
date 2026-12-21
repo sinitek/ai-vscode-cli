@@ -394,6 +394,7 @@ export type PanelState = {
   autoAddEditorContextTags: boolean;
   longTermMemoryEnabled: boolean;
   workspaceMemoryEnabled: boolean;
+  worktreeEnabled: boolean;
   workspaceHarnessInstalled: boolean;
   codeGraphInstalled: boolean;
   codeGraphInstalling: boolean;

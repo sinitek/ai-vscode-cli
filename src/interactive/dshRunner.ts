@@ -1,18 +1,10 @@
-import type { ChildProcess } from "child_process";
-import type { Readable } from "stream";
-import { spawn } from "cross-spawn";
-import {
-  createCodexAppServerNdjsonReader,
-  serializeCodexAppServerMessage,
-  type CodexAppServerNdjsonReader,
-} from "./codexAppServerNdjson";
-import { killProcessTree } from "./codexRunnerProcess";
-import { resolveSpawnCommand } from "./codexRunnerProcess";
-import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
-import { createProcessTerminationController } from "../cli/processTermination";
-import { createAcpRunnerLifecycle } from "./acpRunnerLifecycle";
 import { dispatchAcpInbound } from "./acpInboundDispatcher";
-import { AcpRequestBroker } from "./acpRequestBroker";
+import {
+  AcpStdioTransport,
+  type AcpStdioChild,
+  type AcpStdioKillTree,
+  type AcpStdioSpawn,
+} from "./acpStdioTransport";
 import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
 import {
@@ -68,35 +60,9 @@ export {
   type DshTokenUsageUpdate,
 };
 
-export type DshChild = {
-  stdin: {
-    write: (chunk: string) => unknown;
-    end: () => unknown;
-    destroyed?: boolean;
-    writableEnded?: boolean;
-  } | null;
-  stdout: Readable | null;
-  stderr: Readable | null;
-  pid?: number;
-  exitCode: number | null;
-  signalCode: NodeJS.Signals | null;
-  kill: (signal?: NodeJS.Signals) => boolean;
-  once(event: "error" | "close" | "exit" | "spawn", listener: (...args: unknown[]) => void): unknown;
-  on?: (event: "error" | "close", listener: (...args: unknown[]) => void) => unknown;
-};
-
-export type DshSpawn = (
-  command: string,
-  args: readonly string[],
-  options: {
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    detached?: boolean;
-    windowsHide?: boolean;
-  },
-) => DshChild;
-
-export type DshKillTree = (child: DshChild, signal: NodeJS.Signals | number) => boolean;
+export type DshChild = AcpStdioChild;
+export type DshSpawn = AcpStdioSpawn<DshChild>;
+export type DshKillTree = AcpStdioKillTree<DshChild>;
 
 export type DshTraceKind = "thinking" | "normal" | "tool-use" | "error";
 
@@ -151,11 +117,7 @@ export type DshConfigSnapshot = {
 };
 
 export class DshInteractiveRunner {
-  private child: DshChild | null = null;
-  private reader: CodexAppServerNdjsonReader | null = null;
-  private childClose: Promise<void> = Promise.resolve();
-  private termination: ReturnType<typeof createProcessTerminationController> | null = null;
-  private readonly requestBroker = new AcpRequestBroker();
+  private readonly transport: AcpStdioTransport<DshChild>;
   private sessionId: string | null = null;
   private retainedLocalSessionId: string | null = null;
   private lastResumed = false;
@@ -170,10 +132,30 @@ export class DshInteractiveRunner {
   private configOptions: DshConfigOption[] = [];
   private requestedThinkingMode: string | null = null;
   private readonly turnOutput = new AcpTurnOutputState<DshToolProjection>();
-  private stderrTextBuffer = "";
-  private childEnv: NodeJS.ProcessEnv = {};
+  public constructor(private readonly options: DshRunnerOptions) {
+    this.transport = new AcpStdioTransport({
+      providerName: "DSH",
+      command: options.command ?? DSH_DEFAULT_COMMAND,
+      cwd: options.cwd,
+      buildArgs: () => buildDshLaunchArgs(options.agentArgs ?? []),
+      buildEnv: () => buildDshChildEnv(options.env, process.env),
+      platform: options.platform,
+      shutdownGraceMs: options.shutdownGraceMs,
+      defaultShutdownGraceMs: DSH_SHUTDOWN_GRACE_MS,
+      spawnImpl: options.spawnImpl,
+      killTreeImpl: options.killTreeImpl,
+      createError: (message, code) => new DshProtocolError(message, code),
+      findForbiddenWire: findDshForbiddenWire,
+      redactDiagnostic: redactDshDiagnostic,
+      boundDiagnostic: boundDshDiagnostic,
+      diagnosticLimit: DSH_STDERR_REPORT_LIMIT,
+      onFailure: (error) => this.fail(error),
+    });
+  }
 
-  public constructor(private readonly options: DshRunnerOptions) {}
+  private get requestBroker() {
+    return this.transport.requestBroker;
+  }
 
   public isReusable(): boolean {
     return !this.closed && !this.failed;
@@ -202,7 +184,7 @@ export class DshInteractiveRunner {
   }
 
   public async start(options: DshStartOptions = {}): Promise<DshSessionInfo> {
-    if (this.sessionId && this.child && this.isReusable()) {
+    if (this.sessionId && this.transport.hasChild && this.isReusable()) {
       return {
         acpSessionId: this.sessionId,
         resumed: true,
@@ -367,7 +349,7 @@ export class DshInteractiveRunner {
   /** Observe native stdio closure after requesting the existing shutdown path. */
   public async disposeAndWait(): Promise<void> {
     if (!this.closed) this.dispose();
-    await this.childClose;
+    await this.transport.childClose;
   }
 
   public dispose(): void {
@@ -377,64 +359,7 @@ export class DshInteractiveRunner {
   }
 
   private launch(): void {
-    const command = (this.options.command ?? DSH_DEFAULT_COMMAND).trim();
-    if (!command) {
-      throw new DshProtocolError("DSH command is empty", "empty-command");
-    }
-    const launchArgs = buildDshLaunchArgs(this.options.agentArgs ?? []);
-    const platform = this.options.platform ?? process.platform;
-    const resolved = resolveSpawnCommand(command, launchArgs, platform);
-    this.childEnv = buildDshChildEnv(this.options.env, process.env);
-    const spawnImpl = this.options.spawnImpl ?? defaultDshSpawn;
-    let child: DshChild;
-    try {
-      const spawnOptions = createCliProcessPolicy(platform).spawnOptions(resolved.command, {
-        cwd: this.options.cwd,
-        baseEnvironment: this.childEnv,
-      });
-      child = spawnImpl(resolved.command, resolved.args, {
-        cwd: this.options.cwd, env: spawnOptions.env, detached: spawnOptions.detached, windowsHide: true,
-      });
-    } catch (error) {
-      const spawnError = error instanceof Error ? error : new Error(String(error));
-      this.fail(spawnError);
-      throw spawnError;
-    }
-    const killTree = this.options.killTreeImpl ?? ((target, signal) =>
-      killProcessTree(target as ChildProcess, signal, { platform }));
-    this.child = child;
-    const lifecycle = createAcpRunnerLifecycle({
-      child,
-      stdout: child.stdout,
-      createTermination: (target) => createProcessTerminationController(target, {
-        platform,
-        graceMs: this.options.shutdownGraceMs ?? DSH_SHUTDOWN_GRACE_MS,
-        requestStop: (signal) => killTree(target, signal),
-      }),
-      createReader: createCodexAppServerNdjsonReader,
-      onChildError: (error) => this.fail(error),
-      onChildClose: () => {
-        if (!this.closed) {
-          const detail = String(child.exitCode ?? child.signalCode ?? "closed");
-          const stderr = this.stderrText();
-          this.fail(new DshProtocolError(
-            stderr ? `DSH process exited (${detail}): ${stderr}` : `DSH process exited (${detail})`,
-            "exited",
-          ));
-        }
-      },
-    });
-    this.termination = lifecycle.termination;
-    this.childClose = lifecycle.childClose;
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      this.appendStderr(chunk);
-    });
-    if (!lifecycle.reader) {
-      const error = new DshProtocolError("DSH stdout is unavailable", "stdio");
-      this.fail(error);
-      throw error;
-    }
-    this.reader = lifecycle.reader;
+    this.transport.launch();
     void this.readLoop();
   }
 
@@ -520,11 +445,12 @@ export class DshInteractiveRunner {
   }
 
   private async readLoop(): Promise<void> {
-    if (!this.reader) {
+    const lines = this.transport.lines;
+    if (!lines) {
       return;
     }
     await dispatchAcpInbound({
-      lines: this.reader.lines,
+      lines,
       parseLine: parseDshJsonRpcLine,
       requestBroker: this.requestBroker,
       formatRpcError: formatDshRpcError,
@@ -655,64 +581,31 @@ export class DshInteractiveRunner {
   }
 
   private reply(id: unknown, result?: unknown, error?: unknown): void {
-    if (!this.canWrite()) {
-      return;
-    }
-    if (error !== undefined) {
-      this.write({ jsonrpc: "2.0", id, error });
-      return;
-    }
-    this.write({ jsonrpc: "2.0", id, result });
+    this.transport.reply(id, result, error, this.closed);
   }
 
   private request(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.failed || this.closed) {
       return Promise.reject(this.failed ?? new DshProtocolError("DSH runner is closed", "closed"));
     }
-    return this.requestBroker.request((id) => {
-      this.write({ jsonrpc: "2.0", id, method, params });
-    });
+    return this.transport.request(method, params, this.closed);
   }
 
   private write(message: Record<string, unknown>): void {
-    const forbidden = findDshForbiddenWire(message);
-    if (forbidden) {
-      throw new DshProtocolError(`refusing forbidden ACP wire ${forbidden}`, "forbidden-method");
-    }
-    if (!this.canWrite() || !this.child?.stdin) {
-      throw new DshProtocolError("DSH stdin is unavailable", "stdin");
-    }
-    this.child.stdin.write(serializeCodexAppServerMessage(message));
+    this.transport.write(message, this.closed);
   }
 
   private writeShutdownAttempts(): void {
-    if (!this.sessionId || !this.canWrite()) {
-      return;
-    }
-    try {
-      this.write({
-        jsonrpc: "2.0",
-        method: "session/cancel",
-        params: buildDshSessionCancelParams(this.sessionId),
-      });
-    } catch {
-      return;
-    }
-    try {
-      this.write({
-        jsonrpc: "2.0",
-        id: this.requestBroker.allocateId(),
-        method: "session/close",
-        params: buildDshSessionCloseParams(this.sessionId),
-      });
-    } catch {
-      // Closing stdin still proceeds after a failed close write.
-    }
+    this.transport.writeShutdownAttempts({
+      sessionId: this.sessionId,
+      runnerClosed: this.closed,
+      buildCancelParams: buildDshSessionCancelParams,
+      buildCloseParams: buildDshSessionCloseParams,
+    });
   }
 
   private canWrite(): boolean {
-    const stdin = this.child?.stdin;
-    return Boolean(stdin && !stdin.destroyed && !stdin.writableEnded && !this.closed);
+    return this.transport.canWrite(this.closed);
   }
 
   private replaceConfigOptions(options: DshConfigOption[]): void {
@@ -722,20 +615,8 @@ export class DshInteractiveRunner {
     this.configOptions = options;
   }
 
-  private appendStderr(chunk: Buffer | string): void {
-    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    this.stderrTextBuffer = boundDshDiagnostic(
-      redactDshDiagnostic(this.stderrTextBuffer + text, this.childEnv),
-      DSH_STDERR_REPORT_LIMIT,
-    );
-  }
-
-  private stderrText(): string {
-    return this.stderrTextBuffer.trim();
-  }
-
   private redactTrace(text: string): string {
-    return boundDshDiagnostic(redactDshDiagnostic(text, this.childEnv), DSH_STDERR_REPORT_LIMIT);
+    return this.transport.redactTrace(text);
   }
 
   private fail(error: Error): void {
@@ -746,24 +627,6 @@ export class DshInteractiveRunner {
     this.turnOpen = false;
     this.activeHandlers = null;
     this.promptInFlight = false;
-    this.reader?.close();
-    this.requestBroker.rejectAll(this.failed);
-    this.termination?.shutdown();
+    this.transport.shutdown(this.failed);
   }
-}
-
-function defaultDshSpawn(
-  command: string,
-  args: readonly string[],
-  options: {
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    detached?: boolean;
-    windowsHide?: boolean;
-  },
-): DshChild {
-  return spawn(command, [...args], createCliProcessPolicy(options.detached === false ? "win32" : undefined).spawnOptions(command, {
-    cwd: options.cwd, baseEnvironment: options.env, processGroup: options.detached,
-    stdio: ["pipe", "pipe", "pipe"],
-  })) as DshChild;
 }

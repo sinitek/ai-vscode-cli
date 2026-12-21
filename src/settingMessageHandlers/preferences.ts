@@ -150,6 +150,17 @@ export const preferenceSettingCommands: readonly SettingCommand<PreferenceSettin
     workspaceSettings.workspaceMemoryEnabled = message.value === true;
     deps.saveWorkspaceSettings(workspaceSettings);
   }),
+  command("worktreeEnabled", (message, deps, { workspaceSettings }) => {
+    const enabled = message.value === true;
+    if (deps.updateWorkspaceSettings) {
+      if (!deps.updateWorkspaceSettings((settings) => ({ ...settings, worktreeEnabled: enabled }))) {
+        deps.showWebviewError("worktree 设置", "保存工作区 worktree 设置失败，请重试。");
+      }
+      return;
+    }
+    workspaceSettings.worktreeEnabled = enabled;
+    deps.saveWorkspaceSettings(workspaceSettings);
+  }),
   command("macTaskShell", (message, deps) => {
     if (process.platform === "darwin" && deps.isMacTaskShell(message.value)) {
       deps.updateStoredToolSettings({ macTaskShell: message.value });

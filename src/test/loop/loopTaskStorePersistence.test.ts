@@ -52,13 +52,19 @@ function createTask(): LoopTaskRecord {
   return {
     id, cli: "codex", workspaceKey: id, sessionId: null,
     taskStoreFile: store.buildLoopTaskStoreFile("codex", id, null, id),
-    rootPrompt: "Persist a Loop task.", status: "running",
+    rootPrompt: "Persist a Loop task.", worktreeEnabled: true, status: "running",
     createdAt: now, updatedAt: now, maxRounds: 5, currentRound: 0,
     communicationDir: communication.dir, mainCommunicationFile: communication.mainFile,
     activeSubtaskId: null, activeSubtaskIds: [], subTasks: [], rounds: [],
     supplementalRequirements: [], completionRoundSummaries: [], completionRequirementCoverage: [],
   };
 }
+
+test("Loop task worktree preference survives task-store persistence", () => {
+  const task = createTask();
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [task] });
+  assert.equal(store.readLoopTaskStore(task.taskStoreFile).tasks[0].worktreeEnabled, true);
+});
 
 function coldStore(): StoreModule {
   delete require.cache[storeModulePath];

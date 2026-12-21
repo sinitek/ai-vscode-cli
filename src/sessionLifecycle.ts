@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import { buildProcessLabel, parseOpenCodeSessionId } from "./cli/commandRunner";
-import { CliName, CLI_LIST, createCliRecord, isOpenCodeCli } from "./cli/types";
+import { CliName, CLI_LIST, isOpenCodeCli } from "./cli/types";
 import { buildErrorDetail } from "./errorDisplay";
 import {
   getCodexMappedSelection,
@@ -14,20 +14,13 @@ import type { CodexRunSelection } from "./interactive/codexThreadSelection";
 import { createSessionMessageRepository } from "./sessionMessageRepository";
 import { createSessionMigrationService } from "./sessionMigrationService";
 import { buildSessionMessagePruningPlan } from "./sessionMessagePruningPolicy";
+import { createSessionRetentionService } from "./sessionRetentionService";
+import { createSessionStoreGateway } from "./sessionStoreGateway";
 import { isLocalSessionId } from "./interactive/sessionHistoryRepair";
 import {
   cleanupMessageStorage,
-  cleanupWorkspaceMessageFiles,
-  collectStaleSessionIds,
-  collectWorkspaceKeysForSessionCleanup,
-  deleteSessionFile,
   ensureSessionStore,
   getMessageFile,
-  isSessionStoreEmpty,
-  readSessionFileResult,
-  validateSessionStore,
-  writeSessionFile,
-  type SessionRecord,
   type SessionStore,
 } from "./sessionStore";
 import {
@@ -219,13 +212,6 @@ export function createSessionLifecycleController(deps: {
     return `${deps.localSessionPrefix}${Date.now()}_${Math.random().toString(16).slice(2)}`;
   };
 
-  const sessionPathOptions = () => ({
-    workspaceKeyFallback: deps.workspaceKeyFallback,
-    legacySessionFile: deps.legacySessionFile,
-    sessionDir: deps.sessionDir,
-    logError: (event: string, payload: Record<string, unknown>) => deps.logError(event, payload),
-  });
-
   const normalizeSessionStore = (sourceStore: SessionStore | undefined): SessionStore => ensureSessionStore(sourceStore, {
     cliList: CLI_LIST,
     unnamedLabel: deps.t("session.unnamed"),
@@ -234,114 +220,19 @@ export function createSessionLifecycleController(deps: {
     shouldUseFallbackSessionLabel: deps.shouldUseFallbackSessionLabel,
   });
 
-  const deleteSessionMetaStoreFile = (workspaceKey: string): void => {
-    try {
-      const filePath = deps.getSessionMetaFilePath(workspaceKey);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-    } catch (error) {
-      deps.logError("session-meta-delete-error", {
-        workspace: workspaceKey,
-        error: String(error),
-      });
-    }
-  };
-
-  const isSessionMetaStoreEmpty = (meta: ReturnType<typeof readSessionMeta>): boolean => {
-    return !meta.byCli || Object.keys(meta.byCli).length === 0;
-  };
-
-  const pruneStaleSessionMetaMappings = (
-    meta: ReturnType<typeof readSessionMeta>,
-    retainedStore: SessionStore
-  ): boolean => {
-    let changed = false;
-    const retainedIds = {
-      codex: new Set(retainedStore.codex.sessions.map((session) => session.id)),
-      claude: new Set(retainedStore.claude.sessions.map((session) => session.id)),
-    };
-
-    if (meta.byCli?.codex) {
-      Object.keys(meta.byCli.codex).forEach((sessionId) => {
-        if (!retainedIds.codex.has(sessionId)) {
-          delete meta.byCli?.codex?.[sessionId];
-          changed = true;
-        }
-      });
-      if (Object.keys(meta.byCli.codex).length === 0) {
-        delete meta.byCli.codex;
-        changed = true;
-      }
-    }
-
-    if (meta.byCli?.claude) {
-      Object.keys(meta.byCli.claude).forEach((sessionId) => {
-        if (!retainedIds.claude.has(sessionId)) {
-          delete meta.byCli?.claude?.[sessionId];
-          changed = true;
-        }
-      });
-      if (Object.keys(meta.byCli.claude).length === 0) {
-        delete meta.byCli.claude;
-        changed = true;
-      }
-    }
-
-    if (meta.byCli && Object.keys(meta.byCli).length === 0) {
-      delete meta.byCli;
-      changed = true;
-    }
-
-    return changed;
-  };
-
-  const cleanupStaleSessionArtifacts = (
-    sourceStore: SessionStore | undefined,
-    retainedStore: SessionStore,
-    workspaceKey: string = deps.activeWorkspaceKey()
-  ): void => {
-    const staleSessionIds = collectStaleSessionIds(sourceStore, retainedStore, CLI_LIST);
-
-    for (const cli of CLI_LIST) {
-      for (const sessionId of staleSessionIds[cli]) {
-        messageRepository.evictSession(cli, sessionId, { workspaceKey, clearLoadError: true });
-        try {
-          const filePath = getMessageFile(cli, sessionId, workspaceKey, messagePathOptions());
-          if (fs.existsSync(filePath)) {
-            fs.unlinkSync(filePath);
-          }
-        } catch (error) {
-          deps.logError("session-messages-retention-delete-error", {
-            cli,
-            sessionId,
-            error: String(error),
-          });
-        }
-      }
-    }
-
-    const meta = deps.readSessionMetaStore(workspaceKey);
-    if (pruneStaleSessionMetaMappings(meta, retainedStore)) {
-      if (isSessionMetaStoreEmpty(meta)) {
-        deleteSessionMetaStoreFile(workspaceKey);
-      } else {
-        deps.writeSessionMetaStore(meta, workspaceKey);
-      }
-    }
-
-    const removedCount = CLI_LIST.reduce((total, cli) => total + staleSessionIds[cli].length, 0);
-    if (removedCount > 0) {
-      deps.logInfo("session-history-retention-pruned", {
-        workspace: workspaceKey,
-        retentionDays: typeof deps.historyRetentionDays === "function"
-          ? deps.historyRetentionDays()
-          : deps.historyRetentionDays,
-        removedCount,
-        removedByCli: staleSessionIds,
-      });
-    }
-  };
+  const sessionStoreGateway = createSessionStoreGateway({
+    workspaceKeyFallback: deps.workspaceKeyFallback,
+    legacySessionFile: deps.legacySessionFile,
+    sessionDir: deps.sessionDir,
+    sessionStoreKey: deps.sessionStoreKey,
+    globalStateGet: deps.globalStateGet,
+    globalStateUpdate: deps.globalStateUpdate,
+    getSessionStoreKey: deps.getSessionStoreKey,
+    normalizeSessionStore,
+    persistSessionStore: deps.persistSessionStore,
+    logInfo: deps.logInfo,
+    logError: deps.logError,
+  });
 
   const updateSessionHealth = (cli: CliName, sessionId: string, messages: ChatMessage[]): SessionHealth => {
     const store = deps.sessionStore();
@@ -367,6 +258,24 @@ export function createSessionLifecycleController(deps: {
     logError: (event, payload) => deps.logError(event, payload),
   });
   const { loadMessages, saveMessages } = messageRepository;
+  const sessionRetentionService = createSessionRetentionService({
+    gateway: sessionStoreGateway,
+    workspaceKeyFallback: deps.workspaceKeyFallback,
+    legacySessionFile: deps.legacySessionFile,
+    legacyMessageDir: deps.legacyMessageDir,
+    messageDirRoot: deps.messageDirRoot,
+    sessionDir: deps.sessionDir,
+    sessionStoreKey: deps.sessionStoreKey,
+    historyRetentionDays: deps.historyRetentionDays,
+    globalStateKeys: deps.globalStateKeys,
+    readSessionMetaStore: deps.readSessionMetaStore,
+    writeSessionMetaStore: deps.writeSessionMetaStore,
+    getSessionMetaFilePath: deps.getSessionMetaFilePath,
+    messageRepository,
+    normalizeSessionStore,
+    logInfo: deps.logInfo,
+    logError: deps.logError,
+  });
 
   const pruneChatMessages = (request: Extract<PanelMessage, { type: "pruneChatMessages" }>): void => {
     const respond = (messages?: ChatMessage[], error?: string): void => deps.sendPanelMessage({
@@ -724,134 +633,8 @@ export function createSessionLifecycleController(deps: {
     findSupersedingLocalSessionTarget: sessionMigration.findSupersedingLocalSessionTarget,
     loadSessionMessages: loadMessages,
     pruneChatMessages,
-    loadSessionStore: () => {
-      const disk = readSessionFileResult(deps.activeWorkspaceKey(), sessionPathOptions());
-      const globalStore = deps.globalStateGet<SessionStore>(deps.getSessionStoreKey());
-      const hasValidGlobalStore = validateSessionStore(globalStore);
-      if (disk.status !== "valid" && disk.status !== "missing") {
-        if (hasValidGlobalStore) {
-          deps.logInfo("session-store-recovered-from-global-state", {
-            workspace: deps.activeWorkspaceKey(),
-            diskStatus: disk.status,
-          });
-          return normalizeSessionStore(globalStore);
-        }
-        deps.logError("session-store-recovery-unavailable", {
-          workspace: deps.activeWorkspaceKey(),
-          diskStatus: disk.status,
-          globalStateValid: false,
-        });
-        return normalizeSessionStore(undefined);
-      }
-      if (disk.status === "missing" && globalStore !== undefined && !hasValidGlobalStore) {
-        deps.logError("session-store-recovery-unavailable", {
-          workspace: deps.activeWorkspaceKey(),
-          diskStatus: disk.status,
-          globalStateValid: false,
-        });
-        return normalizeSessionStore(undefined);
-      }
-      if (disk.status === "valid" && hasValidGlobalStore && JSON.stringify(disk.store) !== JSON.stringify(globalStore)) {
-        const merged = createCliRecord(() => ({ currentId: null as string | null, sessions: [] as SessionRecord[] }));
-        for (const cli of CLI_LIST) {
-          const byId = new Map<string, SessionRecord>();
-          for (const record of [...(globalStore[cli]?.sessions ?? []), ...(disk.store[cli]?.sessions ?? [])]) {
-            const existing = byId.get(record.id);
-            if (!existing || (record.lastUsedAt ?? record.createdAt) >= (existing.lastUsedAt ?? existing.createdAt)) {
-              byId.set(record.id, record);
-            }
-          }
-          merged[cli] = {
-            currentId: disk.store[cli]?.currentId ?? globalStore[cli]?.currentId ?? null,
-            sessions: Array.from(byId.values()),
-          };
-        }
-        deps.logInfo("session-store-divergent-snapshots-merged", { workspace: deps.activeWorkspaceKey() });
-        return normalizeSessionStore(merged);
-      }
-      const stored = disk.status === "valid"
-        ? disk.store
-        : hasValidGlobalStore ? globalStore : undefined;
-      const normalized = normalizeSessionStore(stored);
-      deps.persistSessionStore(normalized);
-      return normalized;
-    },
-    cleanupSessionRetentionAcrossWorkspaces: async () => {
-      const workspaceKeys = collectWorkspaceKeysForSessionCleanup({
-        cliList: CLI_LIST,
-        legacySessionFile: deps.legacySessionFile,
-        messageDirRoot: deps.messageDirRoot,
-        sessionDir: deps.sessionDir,
-        sessionStoreKey: deps.sessionStoreKey,
-        workspaceKeyFallback: deps.workspaceKeyFallback,
-        globalStateKeys: deps.globalStateKeys(),
-      });
-      for (const workspaceKey of workspaceKeys) {
-        const disk = readSessionFileResult(workspaceKey, sessionPathOptions());
-        if (disk.status !== "valid" && disk.status !== "missing") {
-          deps.logError("session-retention-workspace-skipped", {
-            workspace: workspaceKey,
-            diskStatus: disk.status,
-            reason: "session index cannot be confirmed",
-          });
-          continue;
-        }
-        const globalStore = deps.globalStateGet<SessionStore>(deps.getSessionStoreKey(workspaceKey));
-        if (disk.status === "missing" && globalStore !== undefined && !validateSessionStore(globalStore)) {
-          deps.logError("session-retention-workspace-skipped", {
-            workspace: workspaceKey,
-            diskStatus: disk.status,
-            reason: "global state session index is invalid",
-          });
-          continue;
-        }
-        if (disk.status === "valid" && validateSessionStore(globalStore)
-          && JSON.stringify(disk.store) !== JSON.stringify(globalStore)) {
-          deps.logError("session-retention-workspace-skipped", {
-            workspace: workspaceKey,
-            diskStatus: disk.status,
-            reason: "disk and global state session indexes diverge",
-          });
-          continue;
-        }
-        const sourceStore = disk.status === "valid" ? disk.store : globalStore as SessionStore | undefined;
-        const normalized = normalizeSessionStore(sourceStore);
-        let fileCommitted: boolean;
-        if (isSessionStoreEmpty(normalized, CLI_LIST)) {
-          fileCommitted = deleteSessionFile(workspaceKey, sessionPathOptions());
-        } else {
-          fileCommitted = writeSessionFile(normalized, workspaceKey, sessionPathOptions());
-        }
-        let globalStateCommitted = false;
-        try {
-          await deps.globalStateUpdate(
-            deps.getSessionStoreKey(workspaceKey),
-            isSessionStoreEmpty(normalized, CLI_LIST) ? undefined : normalized
-          );
-          globalStateCommitted = true;
-        } catch (error) {
-          deps.logError("session-store-global-state-write-error", {
-            workspace: workspaceKey,
-            error: String(error),
-          });
-        }
-        if (!fileCommitted && !globalStateCommitted) {
-          deps.logError("session-retention-cleanup-skipped", {
-            workspace: workspaceKey,
-            reason: "session index persistence failed",
-          });
-          continue;
-        }
-        cleanupStaleSessionArtifacts(sourceStore, normalized, workspaceKey);
-        cleanupWorkspaceMessageFiles(workspaceKey, normalized, {
-          cliList: CLI_LIST,
-          workspaceKeyFallback: deps.workspaceKeyFallback,
-          legacyMessageDir: deps.legacyMessageDir,
-          messageDirRoot: deps.messageDirRoot,
-          logError: (event, payload) => deps.logError(event, payload),
-        });
-      }
-    },
+    loadSessionStore: () => sessionStoreGateway.load(deps.activeWorkspaceKey()),
+    cleanupSessionRetentionAcrossWorkspaces: () => sessionRetentionService.cleanupAcrossWorkspaces(),
     migrateLocalSessionToTargetSession: sessionMigration.migrateLocalSessionToTargetSession,
     repairSupersededLocalSession: sessionMigration.repairSupersededLocalSession,
     repairSupersededLocalSessions: (options) => sessionMigration.repairSupersededLocalSessions(CLI_LIST, options),

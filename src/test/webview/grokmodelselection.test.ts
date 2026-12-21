@@ -8,6 +8,7 @@ import { VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP } from "../../webview/viewContentScr
 import { buildWebviewStaticHtml } from "../../webview/viewContentHtml";
 import { INPUT_CONTROLS_STYLES } from "../../webview/viewContentStyles/inputControls";
 import { WEBVIEW_STRINGS } from "../../webview/viewContentStrings";
+import { buildWebviewCliModelStrategyRuntimeSource } from "../../webview/viewContentScript/cliModelStrategies";
 
 type ThinkingOption = { value: string; textContent: string };
 type ThinkingSelect = {
@@ -81,6 +82,7 @@ test("Grok dropdowns expose only configured models and retain Codex default/mana
     configuredDefaultModelsByCli: { codex: "gpt-6.1-sol" },
   };
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getModelsForCurrentCli"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getModelOptionLabel"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "cliUsesConfigDeclaredModels"),
@@ -139,6 +141,7 @@ test("DSH dropdown exposes ordered configured models without the generic manager
   const messages: Array<Record<string, unknown>> = [];
   const state = {
     currentCli: "dsh",
+    conversationTabs: { activeTabId: "dsh-tab" },
     selectedModel: "vendor/second-model",
     selectedModelsByCli: { dsh: "vendor/second-model" },
     selectedConfigId: "dsh-profile",
@@ -147,6 +150,7 @@ test("DSH dropdown exposes ordered configured models without the generic manager
     modelLabelsByCli: { dsh: { "vendor/first-model": "vendor/first-model", "vendor/second-model": "vendor/second-model" } },
   };
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getModelsForCurrentCli"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getModelOptionLabel"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "cliUsesConfigDeclaredModels"),
@@ -156,6 +160,7 @@ test("DSH dropdown exposes ordered configured models without the generic manager
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getCurrentModelConfigId"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getCliLoopModelSelectAria"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getNoConfiguredModelLabel"),
+    extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getActiveConversationTabId"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "handleModelSelectChange"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "updateModelSelectOptions"),
     "return { handleModelSelectChange, updateModelSelectOptions };",
@@ -185,6 +190,7 @@ test("DSH dropdown exposes ordered configured models without the generic manager
     cli: "dsh",
     model: "vendor/first-model",
     configId: "dsh-profile",
+    tabId: "dsh-tab",
   }]);
   assert.equal(modelSelect.options.some((option) => option.value === "__manage__"), false);
 
@@ -223,7 +229,7 @@ test("Grok label snapshots refresh with their config and clear when models are r
     "shouldPreserveCurrentCliModelsOnEmptySnapshot",
     "applyModelState",
   ];
-  const source = functionNames
+  const source = buildWebviewCliModelStrategyRuntimeSource() + "\n" + functionNames
     .map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, name))
     .join("\n");
   const applyModelState = new Function("state", "CLI_NAMES", `${source}\nreturn applyModelState;`)(state, ["grok"]) as
@@ -276,6 +282,7 @@ function buildThinkingSync(cli: string, thinkingMode: string, interactiveMode = 
     "syncThinkingOptions",
   ];
   const functionSource = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "cliSupportsLoopRoleModelSelection"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "isLoopRoleModelMode"),
@@ -410,6 +417,7 @@ function styleTarget() {
 
 test("Grok uses role model rows in Loop and Loop+, and the single select in coding", () => {
   const source = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     "let hidden = false;",
     "function hideAddModelDialog() { hidden = true; }",
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "normalizeInteractiveMode"),
@@ -543,6 +551,8 @@ test("Grok uses role model rows in Loop and Loop+, and the single select in codi
 
 test("Grok role thinking changes keep off and role model aria follows the CLI", () => {
   const thinkingSource = [
+    buildWebviewCliModelStrategyRuntimeSource(),
+    extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "getActiveConversationTabId"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE, "normalizeThinkingModeSelection"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "handleCodexLoopRoleThinkingChange"),
     "return handleCodexLoopRoleThinkingChange;",
@@ -550,6 +560,7 @@ test("Grok role thinking changes keep off and role model aria follows the CLI", 
   const runThinkingChange = (cli: string, role: "main" | "subtask", value: string) => {
     const state = {
       currentCli: cli,
+      conversationTabs: { activeTabId: "role-tab" },
       selectedLoopThinkingByCli: {} as Record<string, { main: string; subtask: string }>,
     };
     const messages: unknown[] = [];
@@ -571,6 +582,7 @@ test("Grok role thinking changes keep off and role model aria follows the CLI", 
     type: "updateSetting",
     key: "selectedLoopThinkingMode.grok.main",
     value: "off",
+    tabId: "role-tab",
   }]);
   const codexOff = runThinkingChange("codex", "subtask", "off");
   assert.equal(codexOff.state.selectedLoopThinkingByCli.codex.subtask, "low");
@@ -578,9 +590,11 @@ test("Grok role thinking changes keep off and role model aria follows the CLI", 
     type: "updateSetting",
     key: "selectedLoopThinkingMode.codex.subtask",
     value: "low",
+    tabId: "role-tab",
   }]);
 
   const modelSource = [
+    buildWebviewCliModelStrategyRuntimeSource(),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getModelOptionLabel"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getLoopRoleModelsForCli"),
     extractFunctionSource(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, "getSelectedLoopRoleModelForCli"),
