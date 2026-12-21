@@ -39,6 +39,7 @@ import type { LoopTaskRecord } from "../loopTaskStore";
 import { getConversationTabSessionIdForCli, type ConversationTabRecord } from "../sessionTabs";
 import { isCliName } from "../panelStateBuilder";
 import { resolveDshActivePatchPath, resolveGrokConfigPath, resolveKimiCodeConfigPath } from "../shared/userHomePaths";
+import { createKeyedStateOwnershipCoordinator, type StateOwnershipFields } from "./modelSettingsStateOwnership";
 
 export type ModelSettingsHostDeps = {
   getCurrentCli: () => CliName; setCurrentCli: (cli: CliName) => void;
@@ -195,129 +196,35 @@ type HostState = {
   activeWorkspaceKey: string;
 };
 
-const hostStateKeys = [
-  "currentCli", "modelStore", "workspaceSettings", "promptHistoryStore", "openCodeThinkingState",
-  "openCodeSmallThinkingState", "openCodeModelsState", "openCodeThinkingContextKey",
-  "openCodeThinkingConfigId", "openCodeThinkingExactModels", "openCodeThinkingRequestId", "activeWorkspaceKey",
-] as const;
-type HostStateKey = typeof hostStateKeys[number];
-const stateLocks = new Map<HostStateKey, Promise<void>>();
-function readHostField(key: HostStateKey): unknown {
-  switch (key) {
-    case "currentCli": return deps.getCurrentCli();
-    case "modelStore": return deps.getModelStore();
-    case "workspaceSettings": return deps.getWorkspaceSettings();
-    case "promptHistoryStore": return deps.getPromptHistoryStore();
-    case "openCodeThinkingState": return deps.getOpenCodeThinkingState();
-    case "openCodeSmallThinkingState": return deps.getOpenCodeSmallThinkingState();
-    case "openCodeModelsState": return deps.getOpenCodeModelsState();
-    case "openCodeThinkingContextKey": return deps.getOpenCodeThinkingContextKey();
-    case "openCodeThinkingConfigId": return deps.getOpenCodeThinkingConfigId();
-    case "openCodeThinkingExactModels": return deps.getOpenCodeThinkingExactModels();
-    case "openCodeThinkingRequestId": return deps.getOpenCodeThinkingRequestId();
-    case "activeWorkspaceKey": return deps.getActiveWorkspaceKey();
-  }
-}
-function writeHostField(key: HostStateKey, state: HostState): void {
-  switch (key) {
-    case "currentCli": deps.setCurrentCli(state.currentCli); break;
-    case "modelStore": deps.setModelStore(state.modelStore); break;
-    case "workspaceSettings": deps.setWorkspaceSettings(state.workspaceSettings); break;
-    case "promptHistoryStore": deps.setPromptHistoryStore(state.promptHistoryStore); break;
-    case "openCodeThinkingState": deps.setOpenCodeThinkingState(state.openCodeThinkingState); break;
-    case "openCodeSmallThinkingState": deps.setOpenCodeSmallThinkingState(state.openCodeSmallThinkingState); break;
-    case "openCodeModelsState": deps.setOpenCodeModelsState(state.openCodeModelsState); break;
-    case "openCodeThinkingContextKey": deps.setOpenCodeThinkingContextKey(state.openCodeThinkingContextKey); break;
-    case "openCodeThinkingConfigId": deps.setOpenCodeThinkingConfigId(state.openCodeThinkingConfigId); break;
-    case "openCodeThinkingExactModels": deps.setOpenCodeThinkingExactModels(state.openCodeThinkingExactModels); break;
-    case "openCodeThinkingRequestId": deps.setOpenCodeThinkingRequestId(state.openCodeThinkingRequestId); break;
-  }
-}
-function sameValue(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-  try { return JSON.stringify(left) === JSON.stringify(right); } catch { return false; }
-}
-function cloneOperationValue<T>(value: T): T {
-  if (!value || typeof value !== "object") return value;
-  try { return structuredClone(value); } catch {
-    try { return JSON.parse(JSON.stringify(value)) as T; } catch { return value; }
-  }
-}
-function readHostState(keys: readonly HostStateKey[]): HostState {
-  const values: Partial<HostState> = {};
-  for (const key of keys) {
-    const hostValue = readHostField(key);
-    (values as any)[key] = cloneOperationValue(hostValue);
-    // Model selection helpers use immutable top-level updates and intentionally retain
-    // nested option/config references. Keep the host-owned store as the operation input.
-    if (key === "modelStore") modelStore = hostValue as CliModelStore;
-  }
-  const state = values as HostState;
-  if (keys.includes("currentCli")) currentCli = state.currentCli;
-  if (keys.includes("workspaceSettings")) workspaceSettings = state.workspaceSettings;
-  if (keys.includes("promptHistoryStore")) promptHistoryStore = state.promptHistoryStore;
-  if (keys.includes("openCodeThinkingState")) openCodeThinkingState = state.openCodeThinkingState;
-  if (keys.includes("openCodeSmallThinkingState")) openCodeSmallThinkingState = state.openCodeSmallThinkingState;
-  if (keys.includes("openCodeModelsState")) openCodeModelsState = state.openCodeModelsState;
-  if (keys.includes("openCodeThinkingContextKey")) openCodeThinkingContextKey = state.openCodeThinkingContextKey;
-  if (keys.includes("openCodeThinkingConfigId")) openCodeThinkingConfigId = state.openCodeThinkingConfigId;
-  if (keys.includes("openCodeThinkingExactModels")) openCodeThinkingExactModels = state.openCodeThinkingExactModels;
-  if (keys.includes("openCodeThinkingRequestId")) openCodeThinkingRequestId = state.openCodeThinkingRequestId;
-  if (keys.includes("activeWorkspaceKey")) activeWorkspaceKey = state.activeWorkspaceKey;
-  return state;
-}
-function currentOwnedState(keys: readonly HostStateKey[]): HostState {
-  const values: Partial<HostState> = {};
-  for (const key of keys) (values as any)[key] = ({
+type HostStateKey = keyof HostState & string;
+const hostStateFields: StateOwnershipFields<HostState, HostStateKey> = {
+  currentCli: { read: deps.getCurrentCli, write: deps.setCurrentCli, adopt: (_external, snapshot) => { currentCli = snapshot; } },
+  modelStore: {
+    read: deps.getModelStore,
+    write: deps.setModelStore,
+    // Model selection helpers retain nested option/config references. Keep the host-owned store as the operation input.
+    adopt: (external) => { modelStore = external; },
+  },
+  workspaceSettings: { read: deps.getWorkspaceSettings, write: deps.setWorkspaceSettings, adopt: (_external, snapshot) => { workspaceSettings = snapshot; } },
+  promptHistoryStore: { read: deps.getPromptHistoryStore, write: deps.setPromptHistoryStore, adopt: (_external, snapshot) => { promptHistoryStore = snapshot; } },
+  openCodeThinkingState: { read: deps.getOpenCodeThinkingState, write: deps.setOpenCodeThinkingState, adopt: (_external, snapshot) => { openCodeThinkingState = snapshot; } },
+  openCodeSmallThinkingState: { read: deps.getOpenCodeSmallThinkingState, write: deps.setOpenCodeSmallThinkingState, adopt: (_external, snapshot) => { openCodeSmallThinkingState = snapshot; } },
+  openCodeModelsState: { read: deps.getOpenCodeModelsState, write: deps.setOpenCodeModelsState, adopt: (_external, snapshot) => { openCodeModelsState = snapshot; } },
+  openCodeThinkingContextKey: { read: deps.getOpenCodeThinkingContextKey, write: deps.setOpenCodeThinkingContextKey, adopt: (_external, snapshot) => { openCodeThinkingContextKey = snapshot; } },
+  openCodeThinkingConfigId: { read: deps.getOpenCodeThinkingConfigId, write: deps.setOpenCodeThinkingConfigId, adopt: (_external, snapshot) => { openCodeThinkingConfigId = snapshot; } },
+  openCodeThinkingExactModels: { read: deps.getOpenCodeThinkingExactModels, write: deps.setOpenCodeThinkingExactModels, adopt: (_external, snapshot) => { openCodeThinkingExactModels = snapshot; } },
+  openCodeThinkingRequestId: { read: deps.getOpenCodeThinkingRequestId, write: deps.setOpenCodeThinkingRequestId, adopt: (_external, snapshot) => { openCodeThinkingRequestId = snapshot; } },
+  activeWorkspaceKey: { read: deps.getActiveWorkspaceKey, adopt: (_external, snapshot) => { activeWorkspaceKey = snapshot; } },
+};
+const stateOwnership = createKeyedStateOwnershipCoordinator({
+  fields: hostStateFields,
+  getOwnedState: () => ({
     currentCli, modelStore, workspaceSettings, promptHistoryStore, openCodeThinkingState, openCodeSmallThinkingState,
     openCodeModelsState, openCodeThinkingContextKey, openCodeThinkingConfigId, openCodeThinkingExactModels,
     openCodeThinkingRequestId, activeWorkspaceKey,
-  } as HostState)[key];
-  return values as HostState;
-}
-function commitHostState(keys: readonly HostStateKey[], before: HostState): void {
-  const after = currentOwnedState(keys);
-  for (const key of keys) {
-    if (key === "activeWorkspaceKey" || sameValue(before[key], after[key])) continue;
-    // Commit only state this operation changed and only while the host still has its input value.
-    if (sameValue(readHostField(key), before[key])) writeHostField(key, after);
-  }
-}
-function withStateLocks<T>(keys: readonly HostStateKey[], operation: () => T | Promise<T>): Promise<T> {
-  const orderedKeys = [...new Set(keys)].sort();
-  const previous = orderedKeys.map((key) => stateLocks.get(key)).filter((lock): lock is Promise<void> => Boolean(lock));
-  let release!: () => void;
-  const ownLock = new Promise<void>((resolve) => { release = resolve; });
-  for (const key of orderedKeys) stateLocks.set(key, ownLock);
-  const finish = () => {
-    for (const key of orderedKeys) if (stateLocks.get(key) === ownLock) stateLocks.delete(key);
-    release();
-  };
-  if (previous.length === 0) {
-    try { return Promise.resolve(operation()).finally(finish); }
-    catch (error) { finish(); return Promise.reject(error); }
-  }
-  return Promise.all(previous).then(operation).finally(finish);
-}
-type HostStateOwnership = readonly HostStateKey[] | ((...args: any[]) => readonly HostStateKey[]);
-function wrap<T extends (...args: any[]) => any>(fn: T, ownership: HostStateOwnership = []): T {
-  const invoke = (...args: Parameters<T>): ReturnType<T> => {
-    const keys = typeof ownership === "function" ? ownership(...args) : ownership;
-    const before = readHostState(keys);
-    const result = fn(...args);
-    if (result && typeof (result as unknown as Promise<unknown>).then === "function") {
-      return (result as unknown as Promise<unknown>).then((value) => { commitHostState(keys, before); return value; }, (error) => { commitHostState(keys, before); throw error; }) as ReturnType<T>;
-    }
-    commitHostState(keys, before);
-    return result;
-  };
-  if (fn.constructor.name !== "AsyncFunction") return invoke as T;
-  return ((...args: Parameters<T>) => {
-    const keys = typeof ownership === "function" ? ownership(...args) : ownership;
-    return withStateLocks(keys, () => invoke(...args));
-  }) as T;
-}
+  }),
+});
+const wrap = stateOwnership.wrap;
 
 function buildDefaultOpenCodeThinkingState(
   messageKey: OpenCodeThinkingMessageKey = "follow-default",

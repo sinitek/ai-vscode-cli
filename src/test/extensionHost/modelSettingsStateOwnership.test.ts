@@ -1,0 +1,174 @@
+import test = require("node:test");
+import assert = require("node:assert/strict");
+import { createKeyedStateOwnershipCoordinator, type StateOwnershipFields } from "../../extensionHost/modelSettingsStateOwnership";
+
+type FixtureState = {
+  primary: { value: number };
+  secondary: { value: number };
+};
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
+
+function createFixture() {
+  let external: FixtureState = {
+    primary: { value: 0 },
+    secondary: { value: 0 },
+  };
+  let owned: FixtureState = structuredClone(external);
+  const commits: string[] = [];
+  const fields: StateOwnershipFields<FixtureState, keyof FixtureState> = {
+    primary: {
+      read: () => external.primary,
+      write: (value) => { commits.push("primary"); external = { ...external, primary: value }; },
+      adopt: (_external, snapshot) => { owned = { ...owned, primary: snapshot }; },
+    },
+    secondary: {
+      read: () => external.secondary,
+      write: (value) => { commits.push("secondary"); external = { ...external, secondary: value }; },
+      adopt: (_external, snapshot) => { owned = { ...owned, secondary: snapshot }; },
+    },
+  };
+  const coordinator = createKeyedStateOwnershipCoordinator({
+    fields,
+    getOwnedState: () => owned,
+  });
+  return {
+    coordinator,
+    get external() { return external; },
+    get owned() { return owned; },
+    commits,
+    setExternal(next: FixtureState) { external = next; },
+  };
+}
+
+test("captures a cloned owned value before committing a changed key", () => {
+  const fixture = createFixture();
+  const update = fixture.coordinator.wrap(() => {
+    fixture.owned.primary.value = 2;
+    assert.equal(fixture.external.primary.value, 0, "the operation mutates its clone");
+  }, ["primary"]);
+
+  update();
+
+  assert.deepEqual(fixture.external.primary, { value: 2 });
+  assert.deepEqual(fixture.commits, ["primary"]);
+});
+
+test("does not overwrite an external write made during an async operation", async () => {
+  const fixture = createFixture();
+  const wait = deferred();
+  const update = fixture.coordinator.wrap(async () => {
+    fixture.owned.primary.value = 4;
+    await wait.promise;
+  }, ["primary"]);
+
+  const running = update();
+  await Promise.resolve();
+  fixture.setExternal({ ...fixture.external, primary: { value: 99 } });
+  wait.resolve();
+  await running;
+
+  assert.equal(fixture.external.primary.value, 99);
+  assert.deepEqual(fixture.commits, []);
+});
+
+test("runs independent keys in parallel", async () => {
+  const fixture = createFixture();
+  const primaryWait = deferred();
+  const secondaryWait = deferred();
+  let active = 0;
+  let maximumActive = 0;
+  const updatePrimary = fixture.coordinator.wrap(async () => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    fixture.owned.primary.value = 1;
+    await primaryWait.promise;
+    active -= 1;
+  }, ["primary"]);
+  const updateSecondary = fixture.coordinator.wrap(async () => {
+    active += 1;
+    maximumActive = Math.max(maximumActive, active);
+    fixture.owned.secondary.value = 2;
+    await secondaryWait.promise;
+    active -= 1;
+  }, ["secondary"]);
+
+  const primary = updatePrimary();
+  await Promise.resolve();
+  const secondary = updateSecondary();
+  await Promise.resolve();
+  assert.equal(maximumActive, 2);
+
+  primaryWait.resolve();
+  secondaryWait.resolve();
+  await Promise.all([primary, secondary]);
+  assert.deepEqual(fixture.external, { primary: { value: 1 }, secondary: { value: 2 } });
+});
+
+test("serializes operations that own a shared key in call order", async () => {
+  const fixture = createFixture();
+  const firstWait = deferred();
+  const secondWait = deferred();
+  const events: string[] = [];
+  const first = fixture.coordinator.wrap(async () => {
+    events.push("first-start");
+    fixture.owned.primary.value = 1;
+    await firstWait.promise;
+    events.push("first-end");
+  }, ["primary"]);
+  const second = fixture.coordinator.wrap(async () => {
+    events.push("second-start");
+    fixture.owned.primary.value = 2;
+    await secondWait.promise;
+    events.push("second-end");
+  }, ["primary"]);
+
+  const firstRun = first();
+  await Promise.resolve();
+  const secondRun = second();
+  await Promise.resolve();
+  assert.deepEqual(events, ["first-start"]);
+
+  firstWait.resolve();
+  await firstRun;
+  await Promise.resolve();
+  assert.deepEqual(events, ["first-start", "first-end", "second-start"]);
+
+  secondWait.resolve();
+  await secondRun;
+  assert.deepEqual(fixture.external.primary, { value: 2 });
+});
+
+test("commits changed values on rejection and releases the key lock", async () => {
+  const fixture = createFixture();
+  const failing = fixture.coordinator.wrap(async () => {
+    fixture.owned.primary.value = 3;
+    throw new Error("operation failed");
+  }, ["primary"]);
+
+  await assert.rejects(failing(), /operation failed/);
+  assert.deepEqual(fixture.external.primary, { value: 3 });
+
+  const following = fixture.coordinator.wrap(async () => {
+    fixture.owned.primary.value = 4;
+  }, ["primary"]);
+  await following();
+  assert.deepEqual(fixture.external.primary, { value: 4 });
+});
+
+test("commits only keys owned by the operation", () => {
+  const fixture = createFixture();
+  const update = fixture.coordinator.wrap(() => {
+    fixture.owned.primary.value = 5;
+    fixture.owned.secondary.value = 6;
+  }, ["primary"]);
+
+  update();
+
+  assert.deepEqual(fixture.external, { primary: { value: 5 }, secondary: { value: 0 } });
+  assert.deepEqual(fixture.commits, ["primary"]);
+});
