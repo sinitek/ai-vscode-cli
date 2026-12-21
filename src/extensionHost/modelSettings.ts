@@ -198,23 +198,23 @@ type HostState = {
 
 type HostStateKey = keyof HostState & string;
 const hostStateFields: StateOwnershipFields<HostState, HostStateKey> = {
-  currentCli: { read: deps.getCurrentCli, write: deps.setCurrentCli, adopt: (_external, snapshot) => { currentCli = snapshot; } },
+  currentCli: { read: deps.getCurrentCli, write: deps.setCurrentCli, adopt: (_external, cloneOperationValue) => { currentCli = cloneOperationValue(); } },
   modelStore: {
     read: deps.getModelStore,
     write: deps.setModelStore,
     // Model selection helpers retain nested option/config references. Keep the host-owned store as the operation input.
     adopt: (external) => { modelStore = external; },
   },
-  workspaceSettings: { read: deps.getWorkspaceSettings, write: deps.setWorkspaceSettings, adopt: (_external, snapshot) => { workspaceSettings = snapshot; } },
-  promptHistoryStore: { read: deps.getPromptHistoryStore, write: deps.setPromptHistoryStore, adopt: (_external, snapshot) => { promptHistoryStore = snapshot; } },
-  openCodeThinkingState: { read: deps.getOpenCodeThinkingState, write: deps.setOpenCodeThinkingState, adopt: (_external, snapshot) => { openCodeThinkingState = snapshot; } },
-  openCodeSmallThinkingState: { read: deps.getOpenCodeSmallThinkingState, write: deps.setOpenCodeSmallThinkingState, adopt: (_external, snapshot) => { openCodeSmallThinkingState = snapshot; } },
-  openCodeModelsState: { read: deps.getOpenCodeModelsState, write: deps.setOpenCodeModelsState, adopt: (_external, snapshot) => { openCodeModelsState = snapshot; } },
-  openCodeThinkingContextKey: { read: deps.getOpenCodeThinkingContextKey, write: deps.setOpenCodeThinkingContextKey, adopt: (_external, snapshot) => { openCodeThinkingContextKey = snapshot; } },
-  openCodeThinkingConfigId: { read: deps.getOpenCodeThinkingConfigId, write: deps.setOpenCodeThinkingConfigId, adopt: (_external, snapshot) => { openCodeThinkingConfigId = snapshot; } },
-  openCodeThinkingExactModels: { read: deps.getOpenCodeThinkingExactModels, write: deps.setOpenCodeThinkingExactModels, adopt: (_external, snapshot) => { openCodeThinkingExactModels = snapshot; } },
-  openCodeThinkingRequestId: { read: deps.getOpenCodeThinkingRequestId, write: deps.setOpenCodeThinkingRequestId, adopt: (_external, snapshot) => { openCodeThinkingRequestId = snapshot; } },
-  activeWorkspaceKey: { read: deps.getActiveWorkspaceKey, adopt: (_external, snapshot) => { activeWorkspaceKey = snapshot; } },
+  workspaceSettings: { read: deps.getWorkspaceSettings, write: deps.setWorkspaceSettings, adopt: (_external, cloneOperationValue) => { workspaceSettings = cloneOperationValue(); } },
+  promptHistoryStore: { read: deps.getPromptHistoryStore, write: deps.setPromptHistoryStore, adopt: (_external, cloneOperationValue) => { promptHistoryStore = cloneOperationValue(); } },
+  openCodeThinkingState: { read: deps.getOpenCodeThinkingState, write: deps.setOpenCodeThinkingState, adopt: (_external, cloneOperationValue) => { openCodeThinkingState = cloneOperationValue(); } },
+  openCodeSmallThinkingState: { read: deps.getOpenCodeSmallThinkingState, write: deps.setOpenCodeSmallThinkingState, adopt: (_external, cloneOperationValue) => { openCodeSmallThinkingState = cloneOperationValue(); } },
+  openCodeModelsState: { read: deps.getOpenCodeModelsState, write: deps.setOpenCodeModelsState, adopt: (_external, cloneOperationValue) => { openCodeModelsState = cloneOperationValue(); } },
+  openCodeThinkingContextKey: { read: deps.getOpenCodeThinkingContextKey, write: deps.setOpenCodeThinkingContextKey, adopt: (_external, cloneOperationValue) => { openCodeThinkingContextKey = cloneOperationValue(); } },
+  openCodeThinkingConfigId: { read: deps.getOpenCodeThinkingConfigId, write: deps.setOpenCodeThinkingConfigId, adopt: (_external, cloneOperationValue) => { openCodeThinkingConfigId = cloneOperationValue(); } },
+  openCodeThinkingExactModels: { read: deps.getOpenCodeThinkingExactModels, write: deps.setOpenCodeThinkingExactModels, adopt: (_external, cloneOperationValue) => { openCodeThinkingExactModels = cloneOperationValue(); } },
+  openCodeThinkingRequestId: { read: deps.getOpenCodeThinkingRequestId, write: deps.setOpenCodeThinkingRequestId, adopt: (_external, cloneOperationValue) => { openCodeThinkingRequestId = cloneOperationValue(); } },
+  activeWorkspaceKey: { read: deps.getActiveWorkspaceKey, adopt: (_external, cloneOperationValue) => { activeWorkspaceKey = cloneOperationValue(); } },
 };
 const stateOwnership = createKeyedStateOwnershipCoordinator({
   fields: hostStateFields,

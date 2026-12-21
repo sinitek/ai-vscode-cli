@@ -1,7 +1,7 @@
 export type StateOwnershipField<State, Key extends keyof State> = {
   read: () => State[Key];
   write?: (value: State[Key]) => void;
-  adopt?: (externalValue: State[Key], snapshotValue: State[Key]) => void;
+  adopt?: (externalValue: State[Key], cloneOperationValue: () => State[Key]) => void;
 };
 
 export type StateOwnershipFields<State, Key extends keyof State & string> = {
@@ -45,10 +45,10 @@ export function createKeyedStateOwnershipCoordinator<State, Key extends keyof St
     const snapshot = {} as StateSnapshot<State, Key>;
     for (const key of keys) {
       const externalValue = options.fields[key].read();
-      // Keep the comparison baseline independent from the operation mirror. A field may intentionally retain external identity when adopted.
+      // Capture an independent comparison baseline before the field adopts its operation value.
+      // Fields retaining external identity can skip the operation clone.
       const beforeValue = clone(externalValue);
-      const operationValue = clone(externalValue);
-      options.fields[key].adopt?.(externalValue, operationValue);
+      options.fields[key].adopt?.(externalValue, () => clone(externalValue));
       snapshot[key] = beforeValue;
     }
     return snapshot;

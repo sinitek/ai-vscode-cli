@@ -24,12 +24,12 @@ function createFixture() {
     primary: {
       read: () => external.primary,
       write: (value) => { commits.push("primary"); external = { ...external, primary: value }; },
-      adopt: (_external, snapshot) => { owned = { ...owned, primary: snapshot }; },
+      adopt: (_external, cloneOperationValue) => { owned = { ...owned, primary: cloneOperationValue() }; },
     },
     secondary: {
       read: () => external.secondary,
       write: (value) => { commits.push("secondary"); external = { ...external, secondary: value }; },
-      adopt: (_external, snapshot) => { owned = { ...owned, secondary: snapshot }; },
+      adopt: (_external, cloneOperationValue) => { owned = { ...owned, secondary: cloneOperationValue() }; },
     },
   };
   const coordinator = createKeyedStateOwnershipCoordinator({
@@ -188,8 +188,8 @@ test("commits an in-place workspace settings update through its setter", () => {
           setterCalls += 1;
           external = { workspaceSettings: value };
         },
-        adopt: (_external, operationValue) => {
-          owned = { workspaceSettings: operationValue };
+        adopt: (_external, cloneOperationValue) => {
+          owned = { workspaceSettings: cloneOperationValue() };
         },
       },
     } satisfies StateOwnershipFields<WorkspaceFixture, keyof WorkspaceFixture>,
@@ -203,4 +203,49 @@ test("commits an in-place workspace settings update through its setter", () => {
 
   assert.equal(setterCalls, 1);
   assert.equal(external.workspaceSettings.interactiveModeByCli.codex, "coding");
+});
+
+test("captures only a comparison baseline when a field retains external identity", () => {
+  type StoreFixture = {
+    store: { models: string[] };
+  };
+  let external: StoreFixture = { store: { models: ["original"] } };
+  let owned = external;
+  let cloneCalls = 0;
+  let setterCalls = 0;
+  const coordinator = createKeyedStateOwnershipCoordinator({
+    fields: {
+      store: {
+        read: () => external.store,
+        write: (value) => {
+          setterCalls += 1;
+          external = { store: value };
+        },
+        adopt: (value) => { owned = { store: value }; },
+      },
+    } satisfies StateOwnershipFields<StoreFixture, keyof StoreFixture>,
+    getOwnedState: () => owned,
+    clone: <T>(value: T): T => {
+      cloneCalls += 1;
+      return structuredClone(value);
+    },
+  });
+  const read = coordinator.wrap(() => owned.store, ["store"]);
+
+  assert.strictEqual(read(), external.store);
+  assert.equal(cloneCalls, 1);
+  assert.strictEqual(read(), external.store);
+  assert.equal(cloneCalls, 2);
+  assert.equal(setterCalls, 0);
+
+  const update = coordinator.wrap(() => {
+    owned = { store: { models: ["stale"] } };
+    external.store.models.push("concurrent");
+  }, ["store"]);
+
+  update();
+
+  assert.equal(cloneCalls, 3);
+  assert.equal(setterCalls, 0);
+  assert.deepEqual(external.store.models, ["original", "concurrent"]);
 });
