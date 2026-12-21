@@ -93,7 +93,7 @@ cli / interactive / config 服务层
 - Webview 以 `pendingPromptQueueChanged` 同步所有 Tab 是否存在待发送提示词，只传布尔值。宿主记录该状态供 `taskCompletionAttention.ts` 静默 Vibe 的中间完成提醒；删除、出队、重置、关页及 Webview 替换/释放清理状态。`canQueuePrompt` 统一限制提示词队列只接受普通 Vibe，覆盖冲突入口和出队入口；Loop / Loop+ 群聊及调度器内部队列独立。
 - 位于 `src/extensionHost/`
 - `scheduledTaskExecution.ts` 的 `createScheduledTaskExecutor` 执行单条到期任务，核对工作区与模式，解析执行配置并等待目标 CLI 配置就绪。现有 Tab 的 CLI 匹配时复用该 Tab，否则新建目标 Tab 并恢复此前的活动 Tab 和当前 CLI。执行器准备提示词并交给 Vibe、Loop 或 Loop+ 入口。定时记录、到期调度与状态流转由 `src/scheduledTaskStore.ts` 管理。
-- `modelSettings.ts` 保留模型选择、Loop 角色/推理力度、档案与工作区身份解析、面板构建及状态同步编排；`cliModelSelectionStrategies.ts` 只负责基于模型存储和实时缓存读取端口的选择规则，不负责配置 I/O。
+- `modelSettings.ts` 保留模型选择、Loop 角色/推理力度、档案与工作区身份解析、面板构建及状态同步编排；`modelSettingsStateOwnership.ts` 只承接宿主注入的字段 getter/setter、本地状态投影、深克隆、外部值比较、按键提交和异步 keyed lock，不导入 VS Code 或领域运行时；`cliModelSelectionStrategies.ts` 只负责基于模型存储和实时缓存读取端口的选择规则，不负责配置 I/O。
 - `src/config/configuredModelRepository.ts` 通过最小读取/错误端口隔离 Codex、Grok、DSH、Kimi Code、ZCode 的配置读取、已有解析器调用、实例级档案缓存与读取失败降级。构造无 I/O，宿主以活 getter 接入已有选择策略，编辑后也写入同一仓储；仓储不依赖 VS Code、配置服务运行时单例或宿主。刷新由宿主先建立全部 CLI 身份再按原顺序并发调用；运行前仍重新读取配置，不以展示缓存替代执行配置。时序和边界见 `.ch/docs/design-docs/vscode-cli-extension-runtime.md`。
 - DSH profile 的 JSON 校验、规范化、扩展字段保留和序列化集中在 `src/cli/dshProfileDocument.ts` 的纯 Codec；`src/cli/dshConfigModels.ts` 保留既有导出作为兼容 Facade，并承接模型列表视图、选择/wire 适配和 patch YAML 编译。Codec 不引入 IO、运行时注册或新的配置框架，DSH 字段闭合、旧 reasoning 兼容、密钥与 URL 规则保持单一事实来源。
 - `loopGroupChatPanelCoordinator.ts` 承接群聊面板状态构建及 `createLoopGroupChatPanelCoordinator` 工厂，保留显式依赖回调，协调继续模型来源/原配置恢复、补充需求、独立提问、澄清、验收方案、停止、刷新、文件预览与释放。组合根直接装配该模块；它不反向导入 `panelDiagnostics.ts` 或 `extension.ts`，也不重新定义消息路由、调度或 Webview 展示。
