@@ -27,4 +27,4 @@
 
 ## 当前结论
 
-代码和产品语义文档已同步。验证通过 `npm run build`、`node --test dist/test/session/conversationTabConfiguration.test.js dist/test/session/sessionMessageActions.test.js dist/test/session/sessionMessageHandlersCoreCoverage.test.js dist/test/session/sessionTabCliSwitch.test.js dist/test/webview/clipagescriptruntimecoverage.test.js dist/test/webview/codexdualmodelwebview.test.js`（426/426）、ontology `--validate`、JSON parse 和 `npm run validate:whitespace`。初次测试运行中 5 条旧断言依赖 Codex 标签恢复会回写共享偏好，按新的读取优先级更新后复跑通过。
+代码和产品语义文档已同步。最终基于工作区当前分支代码通过 `npm run build`、`node --test dist/test/session/conversationTabConfiguration.test.js dist/test/session/sessionMessageActions.test.js dist/test/session/sessionMessageHandlersCoreCoverage.test.js dist/test/session/sessionTabCliSwitch.test.js dist/test/webview/clipagescriptruntimecoverage.test.js dist/test/webview/codexdualmodelwebview.test.js dist/test/extensionHost/modelSettingsStateOwnership.test.js`（434/434）、ontology `--validate`、JSON parse 和 `npm run validate:whitespace`。初次测试运行中 5 条旧断言依赖 Codex 标签恢复会回写共享偏好，按新的读取优先级更新后复跑通过。
