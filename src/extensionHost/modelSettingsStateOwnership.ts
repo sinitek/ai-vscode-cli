@@ -45,9 +45,11 @@ export function createKeyedStateOwnershipCoordinator<State, Key extends keyof St
     const snapshot = {} as StateSnapshot<State, Key>;
     for (const key of keys) {
       const externalValue = options.fields[key].read();
-      const snapshotValue = clone(externalValue);
-      options.fields[key].adopt?.(externalValue, snapshotValue);
-      snapshot[key] = snapshotValue;
+      // Keep the comparison baseline independent from the operation mirror. A field may intentionally retain external identity when adopted.
+      const beforeValue = clone(externalValue);
+      const operationValue = clone(externalValue);
+      options.fields[key].adopt?.(externalValue, operationValue);
+      snapshot[key] = beforeValue;
     }
     return snapshot;
   }

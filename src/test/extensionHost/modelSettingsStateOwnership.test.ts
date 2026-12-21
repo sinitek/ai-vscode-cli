@@ -172,3 +172,35 @@ test("commits only keys owned by the operation", () => {
   assert.deepEqual(fixture.external, { primary: { value: 5 }, secondary: { value: 0 } });
   assert.deepEqual(fixture.commits, ["primary"]);
 });
+
+test("commits an in-place workspace settings update through its setter", () => {
+  type WorkspaceFixture = {
+    workspaceSettings: { interactiveModeByCli: { codex?: string } };
+  };
+  let external: WorkspaceFixture = { workspaceSettings: { interactiveModeByCli: {} } };
+  let owned: WorkspaceFixture = structuredClone(external);
+  let setterCalls = 0;
+  const coordinator = createKeyedStateOwnershipCoordinator({
+    fields: {
+      workspaceSettings: {
+        read: () => external.workspaceSettings,
+        write: (value) => {
+          setterCalls += 1;
+          external = { workspaceSettings: value };
+        },
+        adopt: (_external, operationValue) => {
+          owned = { workspaceSettings: operationValue };
+        },
+      },
+    } satisfies StateOwnershipFields<WorkspaceFixture, keyof WorkspaceFixture>,
+    getOwnedState: () => owned,
+  });
+  const update = coordinator.wrap(() => {
+    owned.workspaceSettings.interactiveModeByCli.codex = "coding";
+  }, ["workspaceSettings"]);
+
+  update();
+
+  assert.equal(setterCalls, 1);
+  assert.equal(external.workspaceSettings.interactiveModeByCli.codex, "coding");
+});
