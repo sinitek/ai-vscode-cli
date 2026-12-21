@@ -275,6 +275,7 @@ export const VIEW_CONTENT_SCRIPT_EVENT_BINDINGS = `      if (elements.messages) 
           type: "updateSetting",
           key: "thinkingMode",
           value: nextMode,
+          tabId: getActiveConversationTabId(),
         });
       }
 

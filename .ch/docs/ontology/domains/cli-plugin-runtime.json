@@ -2524,6 +2524,21 @@
           "path": "src/sessionMessageActions.ts"
         },
         {
+          "path": "src/settingMessageRouter.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/eventBindings.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/modelManager.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/modelAndPanelState.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/taskListAndUi.ts"
+        },
+        {
           "path": "src/settingMessageHandlers/model.ts"
         },
         {
@@ -4723,7 +4738,7 @@
     {
       "id": "plugin.rule.conversation_tab_execution_configuration",
       "name": "对话标签恢复实际执行配置模型与思考力度",
-      "description": "切换对话标签、关闭活动标签后回退或打开已有会话时不应用历史档案；仅当历史路由与当前激活配置一致时恢复模型、思考和跨 CLI 子路由，档案不同则保留当前选择。Loop 主标签读取任务路由，子标签优先读取实际执行快照；executionProfile 保存档案 ID、原始模型 ID、思考档位与 OpenCode variant，executionModel 仅展示。缺失档案、模型或可靠记录不重建模型；异步恢复检查标签、请求序号与工作区，防止旧快照覆盖当前上下文。显式重置会话保留待提交的用户配置选择，不借普通标签恢复回写旧档案。",
+      "description": "切换对话标签、关闭活动标签后回退或打开已有会话时不应用历史档案；仅当历史路由与当前激活配置一致时恢复模型、思考和跨 CLI 子路由，档案不同则保留当前选择。Codex 标签优先投影最近一次已执行消息的 executionProfile（档案 ID、原始模型 ID、思考档位），包括 Loop 主标签；executionModel 仅展示。普通标签恢复不写回全局模型偏好，工作区切换按当前工作区标签快照重新投影，缺少快照时仍用现有偏好。用户明确选择保存在按工作区、Tab、角色和配置 ID 隔离的当前执行草稿，新回合实际预载后由执行快照接管。缺失档案或配置不匹配不应用历史配置；异步恢复检查标签、请求序号与工作区，防止旧快照覆盖当前上下文。显式重置会话保留待提交的用户配置选择，不借普通标签恢复回写旧档案。",
       "status": "active",
       "applies_to": [
         "plugin.cli_session",
@@ -4736,7 +4751,13 @@
           "path": "src/conversationTabConfiguration.ts"
         },
         {
+          "path": "src/extension.ts"
+        },
+        {
           "path": "src/panelMessageHandlers/session.ts"
+        },
+        {
+          "path": "src/sessionMessageActions.ts"
         },
         {
           "path": "src/extensionHost/sessionTabs.ts"
@@ -4752,6 +4773,12 @@
         },
         {
           "path": "src/webview/types.ts"
+        },
+        {
+          "path": "src/test/session/conversationTabConfiguration.test.ts"
+        },
+        {
+          "path": "src/test/session/sessionMessageActions.test.ts"
         },
         {
           "path": ".ch/docs/references/cli-runtime-reference.md",

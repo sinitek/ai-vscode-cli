@@ -1,7 +1,8 @@
 import type { CliName, ThinkingMode } from "./cli/types";
 import type { ConfigApplyResult } from "./config/configApplyQueue";
 import type { LoopTaskRecord } from "./loopTaskStore";
-import type { ChatMessage, ConversationExecutionProfile } from "./webview/types";
+import { isThinkingMode } from "./promptRunState";
+import type { ChatMessage, ConversationExecutionProfile, PanelState } from "./webview/types";
 
 export type ConversationModelRole = "vibe" | "main" | "subtask";
 
@@ -42,22 +43,25 @@ export function resolveConversationTabConfiguration(input: {
   task?: Pick<LoopTaskRecord, "cli" | "modelRouting" | "originProfile"> | null;
   messages: readonly ChatMessage[];
 }): ConversationTabConfiguration | null {
-  const latestUserMessage = [...input.messages].reverse().find((message) => message.role === "user");
-  const snapshot = latestUserMessage?.executionProfile;
+  const reversedMessages = [...input.messages].reverse();
+  const latestUserMessage = reversedMessages.find((message) => message.role === "user");
+  const snapshot = input.cli === "codex"
+    ? reversedMessages.find((message) => message.role === "user" && message.executionProfile)?.executionProfile
+    : latestUserMessage?.executionProfile;
   const task = input.task;
   if (input.taskRole === "main" && task?.cli === input.cli) {
     const routing = task.modelRouting;
     const origin = task.originProfile;
-    const configId = routing?.main.configId ?? origin?.configId ?? snapshot?.configId ?? null;
+    const configId = snapshot?.configId ?? routing?.main.configId ?? origin?.configId ?? null;
     const subtaskCli = routing?.subtask.cli ?? task.cli;
     return {
       mainRole: "main",
       main: {
         cli: task.cli,
         configId,
-        model: routing?.main.model ?? routing?.main.fallback ?? snapshot?.model,
-        thinkingMode: origin?.mainThinkingMode ?? snapshot?.thinkingMode,
-        openCodeVariant: origin?.mainOpenCodeVariant ?? snapshot?.openCodeVariant,
+        model: snapshot ? snapshot.model : routing?.main.model ?? routing?.main.fallback,
+        thinkingMode: snapshot?.thinkingMode ?? origin?.mainThinkingMode,
+        openCodeVariant: snapshot?.openCodeVariant ?? origin?.mainOpenCodeVariant,
       },
       ...(routing ? {
         subtask: {
@@ -96,6 +100,92 @@ export function resolveConversationTabConfiguration(input: {
   return null;
 }
 
+export type CodexTabSelection = { model?: string | null; thinkingMode?: ThinkingMode };
+
+export type CodexTabSelectionDraft = CodexTabSelection & { configId: string | null };
+
+export function createConversationTabSelectionDrafts() {
+  const drafts = new Map<string, CodexTabSelectionDraft>();
+  const keyFor = (workspaceKey: string, tabId: string, role: ConversationModelRole): string => (
+    `${workspaceKey}\u0000${tabId}\u0000${role}`
+  );
+  return {
+    set(
+      workspaceKey: string,
+      tabId: string,
+      role: ConversationModelRole,
+      configId: string | null,
+      patch: CodexTabSelection,
+    ): void {
+      const key = keyFor(workspaceKey, tabId, role);
+      const previous = drafts.get(key);
+      drafts.set(key, {
+        ...(previous?.configId === configId ? previous : { configId }),
+        ...patch,
+        configId,
+      });
+    },
+    get(workspaceKey: string, tabId: string, role: ConversationModelRole, configId: string | null): CodexTabSelection | undefined {
+      const draft = drafts.get(keyFor(workspaceKey, tabId, role));
+      return draft?.configId === configId ? draft : undefined;
+    },
+    clear(workspaceKey: string, tabId: string): void {
+      for (const role of ["vibe", "main", "subtask"] as const) {
+        drafts.delete(keyFor(workspaceKey, tabId, role));
+      }
+    },
+  };
+}
+
+export function resolveCodexTabSelection(
+  route: ConversationModelRoute | undefined,
+  configId: string | null,
+  draft?: CodexTabSelection,
+): CodexTabSelection | undefined {
+  if (route?.cli !== "codex") return undefined;
+  const routeMatchesConfig = route.configId === configId;
+  if (!routeMatchesConfig && !draft) return undefined;
+  const model = draft?.model !== undefined ? draft.model : routeMatchesConfig ? route.model : undefined;
+  const thinkingMode = draft?.thinkingMode
+    ?? (routeMatchesConfig && model === route.model ? route.thinkingMode : undefined);
+  return {
+    model: model === null ? null : model?.trim() || undefined,
+    thinkingMode: isThinkingMode(thinkingMode) && thinkingMode !== "off" ? thinkingMode : undefined,
+  };
+}
+
+export function projectCodexTabSelection(
+  state: PanelState,
+  role: ConversationModelRole,
+  selection: CodexTabSelection,
+  fallbackThinking: (model: string | null) => ThinkingMode | null,
+): void {
+  const models = state.modelState;
+  const { model, thinkingMode } = selection;
+  if (role === "vibe") {
+    if (model !== undefined) {
+      models.selectedByCli.codex = model;
+      if (model && !models.optionsByCli.codex.includes(model)) {
+        models.optionsByCli.codex = [...models.optionsByCli.codex, model];
+      }
+    }
+    const effort = thinkingMode ?? fallbackThinking(models.selectedByCli.codex);
+    if (effort) {
+      state.thinkingMode = effort;
+      (models.thinkingModeByCli ??= {}).codex = effort;
+    }
+    return;
+  }
+  const selected = ((models.selectedLoopByCli ??= {}).codex ??= {});
+  if (model !== undefined) {
+    selected[role] = model;
+    const options = ((models.loopOptionsByCli ??= {}).codex ??= { main: [], subtask: [] });
+    if (model && !options[role].includes(model)) options[role] = [...options[role], model];
+  }
+  const effort = thinkingMode ?? fallbackThinking(selected[role] ?? null);
+  if (effort) (((models.selectedLoopThinkingByCli ??= {}).codex ??= {}))[role] = effort;
+}
+
 export function createConversationTabConfigurationRestorer(deps: {
   getActiveTabId: () => string | null;
   getWorkspaceKey: () => string;
@@ -129,7 +219,7 @@ export function createConversationTabConfigurationRestorer(deps: {
       if (deps.getActiveConfigId(route.cli) !== configId) {
         return false;
       }
-      if (route.model !== undefined && route.cli !== "claude") {
+      if (route.model !== undefined && route.cli !== "claude" && route.cli !== "codex") {
         const options = route.model === null ? [] : await deps.getModelOptions(route.cli, configId, role);
         if (!isCurrent()) {
           return false;
@@ -139,7 +229,7 @@ export function createConversationTabConfigurationRestorer(deps: {
         }
         deps.selectModel(route, role);
       }
-      if (isCurrent() && (route.model !== undefined || route.cli === "claude")) {
+      if (isCurrent() && route.cli !== "codex" && (route.model !== undefined || route.cli === "claude")) {
         deps.restoreThinking(route, role);
       }
       return isCurrent();

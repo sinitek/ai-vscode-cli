@@ -3,8 +3,11 @@ import assert = require("node:assert/strict");
 import type { CliName } from "../../cli/types";
 import {
   buildConversationExecutionProfile,
+  createConversationTabSelectionDrafts,
   createConversationTabConfigurationRestorer,
+  projectCodexTabSelection,
   resolveConversationTabConfiguration,
+  resolveCodexTabSelection,
   type ConversationModelRole,
   type ConversationModelRoute,
   type ConversationTabConfiguration,
@@ -67,7 +70,7 @@ test("records raw model IDs and thinking without inventing missing configuration
   assert.deepEqual(buildConversationExecutionProfile("config", null), { configId: "config", model: null });
 });
 
-test("Loop main tabs use the current bound pair instead of an earlier execution snapshot", () => {
+test("Loop main tabs prefer the latest executed profile over the original route", () => {
   const configuration = resolveConversationTabConfiguration({
     cli: "codex",
     taskRole: "main",
@@ -82,9 +85,9 @@ test("Loop main tabs use the current bound pair instead of an earlier execution 
     messages: [userMessage({ configId: "old-config", model: "old-model", thinkingMode: "low" })],
   });
   assert.deepEqual(configuration, {
-    ...loopConfiguration,
-    main: { ...loopConfiguration.main, openCodeVariant: undefined },
-    subtask: { ...loopConfiguration.subtask, openCodeVariant: undefined },
+    mainRole: "main",
+    main: { cli: "codex", configId: "old-config", model: "old-model", thinkingMode: "low", openCodeVariant: undefined },
+    subtask: { cli: "grok", configId: "sub-config", model: "sub-model", thinkingMode: "high", openCodeVariant: undefined },
   });
 });
 
@@ -129,29 +132,96 @@ test("legacy child tabs use the saved route and recorded execution model without
   assert.equal(resolveConversationTabConfiguration({ cli: "opencode", taskRole: "subtask", task, messages: [] }), null);
 });
 
-test("ordinary tabs only use the latest user execution profile and preserve legacy unknown state", () => {
+test("Codex tabs retain their latest executed profile when a later user message has no snapshot", () => {
   const snapshot = { configId: "main-config", model: null, thinkingMode: "low" as const };
   assert.deepEqual(resolveConversationTabConfiguration({ cli: "codex", messages: [userMessage(snapshot)] }), {
     main: { cli: "codex", ...snapshot },
   });
-  assert.equal(resolveConversationTabConfiguration({ cli: "codex", messages: [userMessage(snapshot), userMessage()] }), null);
+  assert.deepEqual(resolveConversationTabConfiguration({ cli: "codex", messages: [userMessage(snapshot), userMessage()] }), {
+    main: { cli: "codex", ...snapshot },
+  });
   assert.equal(resolveConversationTabConfiguration({ cli: "codex", messages: [] }), null);
+  assert.equal(resolveConversationTabConfiguration({ cli: "grok", messages: [userMessage(snapshot), userMessage()] }), null);
+});
+
+test("Loop routes preserve an explicit default-model execution snapshot", () => {
+  const configuration = resolveConversationTabConfiguration({
+    cli: "codex",
+    taskRole: "main",
+    task: {
+      cli: "codex",
+      originProfile: { configId: "main-config", mainThinkingMode: "xhigh" },
+      modelRouting: { main: { model: "configured-model" }, subtask: { model: "subtask-model" } },
+    },
+    messages: [userMessage({ configId: "main-config", model: null, thinkingMode: "low" })],
+  });
+  assert.equal(configuration?.main.model, null);
+  assert.equal(configuration?.main.thinkingMode, "low");
+});
+
+test("Codex tab projection overrides only matching-profile panel state and does not persist shared settings", () => {
+  const panelState = {
+    currentCli: "codex",
+    thinkingMode: "medium",
+    configState: { configs: [], activeConfigId: "main-config" },
+    modelState: {
+      selectedByCli: { codex: "shared-model" },
+      optionsByCli: { codex: ["shared-model"] },
+      managedByCli: { codex: [] },
+      selectedLoopByCli: {},
+    },
+  } as unknown as import("../../webview/types").PanelState;
+  const persistedSelection = { selectedByCli: { ...panelState.modelState.selectedByCli } };
+  const configuration: ConversationTabConfiguration = {
+    main: { cli: "codex", configId: "main-config", model: "executed-model", thinkingMode: "xhigh" },
+  };
+  const selection = resolveCodexTabSelection(configuration.main, "main-config");
+  assert.ok(selection);
+  projectCodexTabSelection(panelState, "vibe", selection, () => "medium");
+  assert.equal(panelState.modelState.selectedByCli.codex, "executed-model");
+  assert.equal(panelState.thinkingMode, "xhigh");
+  assert.deepEqual(persistedSelection.selectedByCli, { codex: "shared-model" });
+  assert.equal(resolveCodexTabSelection(configuration.main, "other-config"), undefined);
+  assert.deepEqual(resolveCodexTabSelection(
+    { ...configuration.main, configId: "old-config" },
+    "other-config",
+    { model: "new-model" },
+  ), { model: "new-model", thinkingMode: undefined });
+});
+
+test("explicit model and thinking choices are isolated to a workspace, tab, role and config", () => {
+  const drafts = createConversationTabSelectionDrafts();
+  drafts.set("workspace-a", "tab-1", "main", "main-config", { model: "draft-model" });
+  drafts.set("workspace-a", "tab-1", "main", "main-config", { thinkingMode: "high" });
+  assert.deepEqual(drafts.get("workspace-a", "tab-1", "main", "main-config"), {
+    model: "draft-model", thinkingMode: "high", configId: "main-config",
+  });
+  assert.equal(drafts.get("workspace-b", "tab-1", "main", "main-config"), undefined);
+  assert.equal(drafts.get("workspace-a", "tab-1", "subtask", "main-config"), undefined);
+  assert.equal(drafts.get("workspace-a", "tab-1", "main", "new-config"), undefined);
+  drafts.clear("workspace-a", "tab-1");
+  assert.equal(drafts.get("workspace-a", "tab-1", "main", "main-config"), undefined);
 });
 
 test("restores both Loop config routes, models and thinking without changing a target CLI main role", async () => {
   const harness = createHarness(loopConfiguration);
   await harness.restore("tab-main");
   assert.deepEqual(harness.calls.applied, []);
-  assert.deepEqual(harness.calls.selected, [
-    { route: loopConfiguration.main, role: "main" },
-    { route: loopConfiguration.subtask, role: "subtask" },
-  ]);
-  assert.deepEqual(harness.calls.thinking, harness.calls.selected);
+  assert.deepEqual(harness.calls.selected, [{ route: loopConfiguration.subtask, role: "subtask" }]);
+  assert.deepEqual(harness.calls.thinking, [{ route: loopConfiguration.subtask, role: "subtask" }]);
   assert.deepEqual(harness.calls.subtaskClis, ["main-config:grok"]);
   assert.equal(harness.calls.errors.length, 0);
 });
 
-test("Vibe restores a child execution model and its thinking as the single model selection", async () => {
+test("Codex execution snapshots never write their model or thinking into the shared model store", async () => {
+  const route: ConversationModelRoute = { cli: "codex", configId: "main-config", model: "main-model", thinkingMode: "xhigh" };
+  const harness = createHarness({ main: route });
+  await harness.restore("tab-main");
+  assert.deepEqual(harness.calls.selected, []);
+  assert.deepEqual(harness.calls.thinking, []);
+});
+
+test("Vibe restores a non-Codex child execution model and its thinking through the existing route", async () => {
   const route: ConversationModelRoute = { cli: "opencode", configId: "open-config", model: "provider/model", openCodeVariant: "high" };
   const harness = createHarness({ main: route });
   await harness.restore("tab-main");
@@ -185,7 +255,7 @@ test("a missing child config preserves the child CLI selection while restoring t
   harness.state.configs.delete("grok:sub-config");
   harness.state.activeConfigs.grok = "other";
   await harness.restore("tab-main");
-  assert.deepEqual(harness.calls.selected.map(({ role }) => role), ["main"]);
+  assert.deepEqual(harness.calls.selected, []);
   assert.deepEqual(harness.calls.subtaskClis, []);
   assert.equal(harness.state.activeConfigs.grok, "other");
 });
@@ -194,11 +264,11 @@ test("default model snapshots can clear a selection, while unknown models remain
   const route: ConversationModelRoute = { cli: "codex", configId: "main-config", model: null, thinkingMode: "low" };
   const harness = createHarness({ main: route });
   await harness.restore("tab-main");
-  assert.deepEqual(harness.calls.selected, [{ route, role: "vibe" }]);
+  assert.deepEqual(harness.calls.selected, []);
   harness.state.configurations.set("tab-main", { main: { cli: "codex", configId: "main-config" } });
   await harness.restore("tab-main");
-  assert.equal(harness.calls.selected.length, 1);
-  assert.equal(harness.calls.thinking.length, 1);
+  assert.equal(harness.calls.selected.length, 0);
+  assert.equal(harness.calls.thinking.length, 0);
 });
 
 test("Claude routes restore their thinking even though Claude has no model picker", async () => {
@@ -214,7 +284,7 @@ test("does not reapply an already active config", async () => {
   harness.state.activeConfigs.codex = "main-config";
   await harness.restore("tab-main");
   assert.deepEqual(harness.calls.applied, []);
-  assert.equal(harness.calls.selected.length, 1);
+  assert.equal(harness.calls.selected.length, 0);
 });
 
 test("history never applies a different profile or restores its stale models", async () => {
@@ -264,7 +334,7 @@ test("leaving and returning to a tab cancels the older request even if the tab I
   await harness.restore("tab-main");
   finishFirstRead(true);
   await firstRestore;
-  assert.equal(harness.calls.selected.length, 1);
+  assert.equal(harness.calls.selected.length, 0);
 });
 
 test("workspace changes and delayed model catalogs cannot overwrite the new active context", async () => {

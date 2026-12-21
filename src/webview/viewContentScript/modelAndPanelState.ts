@@ -1157,6 +1157,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
           type: "updateSetting",
           key: "thinkingMode",
           value: nextMode,
+          tabId: getActiveConversationTabId(),
         });
       }
 

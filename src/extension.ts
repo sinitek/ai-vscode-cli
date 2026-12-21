@@ -65,8 +65,13 @@ import { parseGrokConfigModels } from "./cli/grokConfigModels";
 import { parseKimiCodeConfigModels } from "./config/kimiCodeConfig";
 import {
   buildConversationExecutionProfile,
+  createConversationTabSelectionDrafts,
   createConversationTabConfigurationRestorer,
+  projectCodexTabSelection,
   resolveConversationTabConfiguration,
+  resolveCodexTabSelection,
+  type CodexTabSelection,
+  type ConversationModelRole,
 } from "./conversationTabConfiguration";
 import { getCliDisplayName, getCliInstallCommand } from "./cli/installer";
 import { t } from "./i18n";
@@ -314,6 +319,7 @@ let sessionStore: SessionStore;
 let promptHistoryStore: PromptHistoryStore;
 let modelStore: CliModelStore;
 let workspaceSettings: WorkspaceSettings = {};
+const conversationTabSelectionDrafts = createConversationTabSelectionDrafts();
 let configManagerPanel: ConfigManagerPanel | undefined;
 const loopGroupChatChatPanelsByTaskId = new Map<string, LoopGroupChatPanel>();
 let activeWorkspaceKey: string;
@@ -1216,6 +1222,7 @@ async function handlePanelMessage(
     getActiveConfigIdForCli,
     isRetiredDepartmentTab: isRetiredDepartmentContinuation,
     selectCliModel,
+    recordConversationTabModelSelection,
     getPiSessionOptions: (tabId, sessionId, configId) => handlePiSessionOptions(tabId, sessionId, configId),
     setPiSessionModel: (tabId, sessionId, configId, model) => changePiSessionOptions(tabId, sessionId, configId, { model }),
     setPiThinkingLevel: (tabId, sessionId, configId, level) => changePiSessionOptions(tabId, sessionId, configId, { level }),
@@ -2282,6 +2289,7 @@ const configHeartbeatCoordinator = createConfigHeartbeatCoordinator({
   resolveModelConfigIdForCli,
   preparePanelState,
   postState: (state) => {
+    applyCodexConversationTabConfiguration(state);
     viewProvider?.postState(state);
     replayOpenCodeTaskLists();
     reconcileRunningConversationTabs();
@@ -4291,24 +4299,64 @@ function reconcileRunningConversationTabs(requestedAt?: number): void {
   });
 }
 
+function getConversationTabModelConfiguration(tabId: string) {
+  const tab = getConversationTabById(tabId);
+  if (!tab || tab.loopReview) return null;
+  const context = resolveConversationTabLoopContext(tab);
+  const sessionId = getConversationTabSessionIdForCli(tab, tab.cli);
+  return resolveConversationTabConfiguration({
+    cli: tab.cli,
+    taskRole: context.taskRole,
+    task: context.loopTaskId ? readLoopTaskRecord(context.loopTaskId) : null,
+    messages: getLiveMessagesForTab(tabId)
+      ?? (sessionId ? loadSessionMessages(tab.cli, sessionId) : getPendingSessionDraft(tabId, tab.cli).messages),
+  });
+}
+
+function recordConversationTabModelSelection(
+  role: ConversationModelRole,
+  configId: string | null,
+  selection: CodexTabSelection,
+): void {
+  const tab = getActiveConversationTab();
+  if (tab?.cli !== "codex") return;
+  conversationTabSelectionDrafts.set(activeWorkspaceKey, tab.id, role, configId, selection);
+}
+
+function applyCodexConversationTabConfiguration(state: PanelState): void {
+  if (state.currentCli !== "codex") return;
+  const tab = getActiveConversationTab();
+  if (!tab || tab.cli !== "codex") return;
+  const configuration = getConversationTabModelConfiguration(tab.id);
+  if (!configuration) return;
+  const configId = state.modelState.activeConfigIdByCli?.codex
+    ?? state.configStateByCli?.codex?.activeConfigId
+    ?? state.configState.activeConfigId;
+  const mainRole = configuration.mainRole ?? "vibe";
+  const mainSelection = resolveCodexTabSelection(
+    configuration.main,
+    configId,
+    conversationTabSelectionDrafts.get(activeWorkspaceKey, tab.id, mainRole, configId),
+  );
+  if (mainSelection) {
+    projectCodexTabSelection(state, mainRole, mainSelection, (model) => getEffectiveThinkingMode("codex", model));
+  }
+  if (configuration.subtask?.cli === "codex") {
+    const subtaskSelection = resolveCodexTabSelection(
+      configuration.subtask,
+      configId,
+      conversationTabSelectionDrafts.get(activeWorkspaceKey, tab.id, "subtask", configId),
+    );
+    if (subtaskSelection) {
+      projectCodexTabSelection(state, "subtask", subtaskSelection, (model) => getEffectiveThinkingMode("codex", model));
+    }
+  }
+}
+
 const restoreConversationTabConfiguration = createConversationTabConfigurationRestorer({
   getActiveTabId: getActiveConversationTabId,
   getWorkspaceKey: () => activeWorkspaceKey,
-  getConfiguration: (tabId) => {
-    const tab = getConversationTabById(tabId);
-    if (!tab || tab.loopReview) {
-      return null;
-    }
-    const context = resolveConversationTabLoopContext(tab);
-    const sessionId = getConversationTabSessionIdForCli(tab, tab.cli);
-    return resolveConversationTabConfiguration({
-      cli: tab.cli,
-      taskRole: context.taskRole,
-      task: context.loopTaskId ? readLoopTaskRecord(context.loopTaskId) : null,
-      messages: getLiveMessagesForTab(tabId)
-        ?? (sessionId ? loadSessionMessages(tab.cli, sessionId) : getPendingSessionDraft(tabId, tab.cli).messages),
-    });
-  },
+  getConfiguration: getConversationTabModelConfiguration,
   configExists: async (cli, configId) => Boolean(await configService.getConfigById(cli, configId)),
   waitForConfigApply: (cli) => configApplyQueue.waitForIdle(cli),
   getActiveConfigId: getActiveConfigIdForCli,
@@ -6301,15 +6349,17 @@ function preloadUserMessageForPrompt(input: PromptRunInput, target: PromptRunTar
     : firstExecutionDisplayModel;
   const createdAt = Date.now();
   const messageId = options.messageId ?? createMessageId();
+  const executionProfile = buildConversationExecutionProfile(
+    input.taskRole === "subtask" ? input.loopSubtaskConfigId ?? getActiveConfigIdForCli(target.cli) : getActiveConfigIdForCli(target.cli),
+    firstExecutionModel,
+    input.thinkingModeOverride ?? getEffectiveThinkingMode(target.cli, input.model ?? getSelectedCliModel(target.cli)),
+  );
   const message = buildUserChatMessage({
     ...input,
     executionModel,
-    executionProfile: buildConversationExecutionProfile(
-      input.taskRole === "subtask" ? input.loopSubtaskConfigId ?? getActiveConfigIdForCli(target.cli) : getActiveConfigIdForCli(target.cli),
-      firstExecutionModel,
-      input.thinkingModeOverride ?? getEffectiveThinkingMode(target.cli, input.model ?? getSelectedCliModel(target.cli)),
-    ),
+    executionProfile,
   }, createdAt, messageId);
+  conversationTabSelectionDrafts.clear(activeWorkspaceKey, target.tabId);
   if (tab) completedLoopSubtaskTabs.forgetRestoredTab(tab);
   const messageTarget = target.sessionId
     ? loadSessionMessages(target.cli, target.sessionId)

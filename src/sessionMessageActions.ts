@@ -482,6 +482,10 @@ async function executeSendPromptMessage(
     model: promptModels.model,
     imagePaths: imagePaths.length ? imagePaths : undefined,
   };
+  const thinkingModeOverride = targetCli === "codex"
+    ? normalizePromptThinkingMode(message.thinkingModeOverride, targetCli, deps)
+    : undefined;
+  if (thinkingModeOverride) promptInput.thinkingModeOverride = thinkingModeOverride;
   if (promptModels.loopMainModel) {
     promptInput.loopMainModel = promptModels.loopMainModel;
   }

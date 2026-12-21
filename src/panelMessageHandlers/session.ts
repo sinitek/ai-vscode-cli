@@ -26,6 +26,7 @@ type SessionPanelMessageDeps = Pick<
   | "syncCurrentSessionWithActiveTab"
   | "getActiveConfigIdForCli"
   | "selectCliModel"
+  | "recordConversationTabModelSelection"
   | "getPiSessionOptions"
   | "setPiSessionModel"
   | "setPiThinkingLevel"
@@ -102,10 +103,14 @@ export function createSessionPanelMessageHandlers(
     },
 
     selectCliModel: async (message) => {
+      if (message.tabId && message.tabId !== deps.getActiveConversationTabId()) return;
       const configId = typeof message.configId === "string" && message.configId
         ? message.configId
         : deps.getActiveConfigIdForCli(message.cli);
       deps.selectCliModel(message.cli, message.model ?? null, configId);
+      if (message.cli === "codex") {
+        deps.recordConversationTabModelSelection?.("vibe", configId, { model: message.model ?? null });
+      }
       await deps.postPanelState();
     },
 
@@ -130,11 +135,15 @@ export function createSessionPanelMessageHandlers(
     },
 
     selectCliLoopModel: async (message) => {
+      if (message.tabId && message.tabId !== deps.getActiveConversationTabId()) return;
       const role = message.role === "subtask" ? "subtask" : "main";
       const configId = typeof message.configId === "string" && message.configId
         ? message.configId
         : deps.getActiveConfigIdForCli(message.cli);
       deps.selectCliLoopModel?.(message.cli, role, message.model ?? null, configId);
+      if (message.cli === "codex") {
+        deps.recordConversationTabModelSelection?.(role, configId, { model: message.model ?? null });
+      }
       await deps.postPanelState();
     },
 

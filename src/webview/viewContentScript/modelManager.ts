@@ -121,6 +121,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           cli: state.currentCli,
           model: model || null,
           configId: getCurrentModelConfigId(),
+          tabId: getActiveConversationTabId(),
         });
       }
 
@@ -1416,6 +1417,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           role: "subtask",
           model: value || null,
           configId: route.subtaskConfigId,
+          tabId: getActiveConversationTabId(),
         });
       }
 
@@ -1464,6 +1466,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           type: "updateSetting",
           key: "selectedLoopThinkingMode." + route.subtaskCli + ".subtask",
           value,
+          tabId: getActiveConversationTabId(),
         });
       }
 
@@ -1499,6 +1502,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           role,
           model: value || null,
           configId: getCurrentModelConfigId(),
+          tabId: getActiveConversationTabId(),
         });
       }
 
@@ -1631,6 +1635,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           type: "updateSetting",
           key: "selectedLoopThinkingMode." + cli + "." + role,
           value,
+          tabId: getActiveConversationTabId(),
         });
       }
 

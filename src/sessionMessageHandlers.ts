@@ -37,6 +37,7 @@ export type PromptRunInputForPanel = {
   loopPlusAcceptancePlan?: import("./loopPlusAcceptancePlan").LoopPlusAcceptancePlanSnapshot;
   loopPlusReviewScope?: import("./loopPlusReviewScope").LoopPlusReviewScope;
   imagePaths?: string[];
+  thinkingModeOverride?: ThinkingMode;
   taskRole?: "main" | "subtask";
   loopTaskId?: string;
   loopRound?: number;
@@ -78,6 +79,11 @@ export type PanelMessageHandlerDeps = {
   syncCurrentSessionWithActiveTab: () => string | null;
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   selectCliModel: (cli: CliName, model: string | null, configId?: string | null) => void;
+  recordConversationTabModelSelection?: (
+    role: "vibe" | "main" | "subtask",
+    configId: string | null,
+    selection: { model?: string | null; thinkingMode?: ThinkingMode },
+  ) => void;
   getPiSessionOptions?: (tabId: string, sessionId: string | null, configId: string | null) => Promise<void>;
   setPiSessionModel?: (tabId: string, sessionId: string | null, configId: string | null, model: string) => Promise<void>;
   setPiThinkingLevel?: (tabId: string, sessionId: string | null, configId: string | null, level: string) => Promise<void>;

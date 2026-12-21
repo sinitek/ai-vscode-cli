@@ -1223,11 +1223,18 @@ test("updates the active CLI through session and tab selection fallbacks", async
 test("restores CLI after a canceled switch and accepts model changes for an executed tab", async (t) => {
   const harness = createHarness();
   t.after(harness.restore);
+  const tabSelections: Array<{ role: string; configId: string | null; model?: string | null }> = [];
+  harness.deps.recordConversationTabModelSelection = (role, configId, selection) => {
+    tabSelections.push({ role, configId, model: selection.model });
+  };
   harness.deps.getActiveConversationTabBinding = (cli) => (
     cli === "codex" ? { cli, sessionId: "codex-session" } : null
   );
 
   await handlePanelMessageWithDeps({ type: "selectCli", cli: "claude" }, harness.deps);
+  await handlePanelMessageWithDeps({
+    type: "selectCliModel", cli: "codex", model: "stale-tab-model", configId: "config-codex", tabId: "stale-tab",
+  }, harness.deps);
   await handlePanelMessageWithDeps({ type: "selectCliModel", cli: "codex", model: "new-model" }, harness.deps);
   await handlePanelMessageWithDeps({ type: "selectCliLoopModel", cli: "codex", role: "main", model: "new-loop-model" }, harness.deps);
   await handlePanelMessageWithDeps({ type: "updateOpenCodeRoleModel", role: "primary", value: "new-opencode-model" }, harness.deps);
@@ -1235,6 +1242,10 @@ test("restores CLI after a canceled switch and accepts model changes for an exec
   assert.equal(harness.state.currentCli, "codex");
   assert.deepEqual(harness.calls.selectedModels, [
     { cli: "codex", model: "new-model", configId: "config-codex" },
+  ]);
+  assert.deepEqual(tabSelections, [
+    { role: "vibe", configId: "config-codex", model: "new-model" },
+    { role: "main", configId: "config-codex", model: "new-loop-model" },
   ]);
   assert.equal(harness.calls.panelStates, 4);
 });

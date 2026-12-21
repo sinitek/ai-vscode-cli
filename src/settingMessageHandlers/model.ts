@@ -23,6 +23,7 @@ export type ModelSettingDeps = Pick<
   | "selectCliLoopModel"
   | "getSelectedLoopCliModel"
   | "setSelectedLoopThinkingMode"
+  | "recordConversationTabModelSelection"
 >;
 
 const command = settingCommand<ModelSettingDeps>;
@@ -35,6 +36,13 @@ export const modelSettingCommands: readonly SettingCommand<ModelSettingDeps>[] =
       workspaceSettings.thinkingMode = normalizedThinkingMode;
       deps.saveWorkspaceSettings(workspaceSettings);
       deps.setCliModelThinkingMode(currentCli, deps.getSelectedCliModel(currentCli) ?? "", normalizedThinkingMode);
+      if (currentCli === "codex") {
+        deps.recordConversationTabModelSelection?.(
+          "vibe",
+          deps.getActiveConfigIdForCli(currentCli),
+          { thinkingMode: normalizedThinkingMode },
+        );
+      }
     }
   }),
   prefixCommand("selectedModel.", (message, deps) => {
@@ -150,6 +158,9 @@ export const modelSettingCommands: readonly SettingCommand<ModelSettingDeps>[] =
         ? deps.normalizeThinkingModeForCli(cli, message.value)
         : null;
       deps.setSelectedLoopThinkingMode?.(cli, roleValue, roleModel, thinkingMode, configId);
+      if (cli === "codex" && thinkingMode) {
+        deps.recordConversationTabModelSelection?.(roleValue, configId, { thinkingMode });
+      }
       deps.loadModelStore();
     }
   }),

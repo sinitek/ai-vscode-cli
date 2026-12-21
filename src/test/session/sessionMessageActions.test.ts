@@ -407,6 +407,22 @@ test("ignores stale cross-CLI subtask routing in Vibe mode", async () => {
   assert.deepEqual(calls.configSyncRetryDelays, []);
 });
 
+test("sends the displayed Codex tab effort with the next Vibe execution", async () => {
+  const { deps, calls } = createSendPromptHarness("codex");
+  deps.getActiveConfigIdForCli = () => "codex-config";
+  await handlePanelMessageWithDeps({
+    type: "sendPrompt",
+    prompt: "use the saved tab configuration",
+    interactiveMode: "coding",
+    model: "executed-model",
+    thinkingModeOverride: "xhigh",
+  }, deps);
+
+  assert.equal(calls.runPrompt.length, 1);
+  assert.equal(calls.runPrompt[0].input.model, "executed-model");
+  assert.equal(calls.runPrompt[0].input.thinkingModeOverride, "xhigh");
+});
+
 test("retries cross-CLI config synchronization before dispatching Loop", async () => {
   const { deps, calls } = createSendPromptHarness();
   let activeClaudeConfigId: string | null = null;
@@ -1186,6 +1202,10 @@ test("keeps legacy automatic-compaction values when the global save fails", asyn
 
 test("persists ultra and declares it in the VS Code thinking settings schema", async () => {
   const { deps, calls, state } = createSendPromptHarness("codex");
+  const tabSelections: Array<{ role: string; configId: string | null; thinkingMode?: ThinkingMode }> = [];
+  deps.recordConversationTabModelSelection = (role, configId, selection) => {
+    tabSelections.push({ role, configId, thinkingMode: selection.thinkingMode });
+  };
 
   await handlePanelMessageWithDeps({
     type: "updateSetting",
@@ -1194,6 +1214,7 @@ test("persists ultra and declares it in the VS Code thinking settings schema", a
   }, deps);
 
   assert.equal(state.workspaceSettings.thinkingMode, "ultra");
+  assert.deepEqual(tabSelections, [{ role: "vibe", configId: "config-opencode", thinkingMode: "ultra" }]);
   assert.deepEqual(calls.savedSettings, [{ thinkingMode: "ultra" }]);
   assert.equal(calls.postPanelState, 1);
 

@@ -240,6 +240,7 @@ function buildCodexModelHarness() {
     "CLI_NAMES",
     "t",
     "vscode",
+    "getActiveConversationTabId",
     `const MODEL_MANAGE_OPTION_VALUE = "__manage__"; ${functionSource}; return { applyModelState, updateCodexLoopModelSelectOptions, updateCodexLoopThinkingSelectOptions, handleCodexLoopRoleModelChange, handleCodexLoopRoleThinkingChange, handleLoopSubtaskModelChange, handleLoopSubtaskThinkingChange };`,
   )(
     state,
@@ -248,6 +249,7 @@ function buildCodexModelHarness() {
     ["codex", "claude", "opencode", "grok", "dsh"],
     (key: keyof typeof strings): string => strings[key],
     { postMessage: (message: unknown) => postedMessages.push(message) },
+    () => "tab-codex",
   ) as {
     applyModelState(modelState: unknown, panelCurrentCli: string): void;
     updateCodexLoopModelSelectOptions(): void;
@@ -521,6 +523,7 @@ test("posts Codex role model and thinking changes with role, cli, and config id"
       role: "subtask",
       model: "sub-large",
       configId: "cfg-1",
+      tabId: "tab-codex",
     },
     {
       type: "selectCliLoopModel",
@@ -528,16 +531,19 @@ test("posts Codex role model and thinking changes with role, cli, and config id"
       role: "main",
       model: null,
       configId: "cfg-1",
+      tabId: "tab-codex",
     },
     {
       type: "updateSetting",
       key: "selectedLoopThinkingMode.codex.main",
       value: "xhigh",
+      tabId: "tab-codex",
     },
     {
       type: "updateSetting",
       key: "selectedLoopThinkingMode.codex.subtask",
       value: "ultra",
+      tabId: "tab-codex",
     },
   ]);
 });
@@ -608,11 +614,13 @@ test("renders and posts DSH Loop and Loop+ role model and thinking selections", 
       role: "main",
       model: "main-fallback",
       configId: "cfg-1",
+      tabId: "tab-codex",
     },
     {
       type: "updateSetting",
       key: "selectedLoopThinkingMode.dsh.main",
       value: "max",
+      tabId: "tab-codex",
     },
     {
       type: "selectCliLoopModel",
@@ -620,11 +628,13 @@ test("renders and posts DSH Loop and Loop+ role model and thinking selections", 
       role: "subtask",
       model: "subtask-fallback",
       configId: "cfg-1",
+      tabId: "tab-codex",
     },
     {
       type: "updateSetting",
       key: "selectedLoopThinkingMode.dsh.subtask",
       value: "max",
+      tabId: "tab-codex",
     },
   ]);
 });

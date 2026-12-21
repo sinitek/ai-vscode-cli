@@ -1256,6 +1256,9 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           cli: targetCli,
           model: normalizedPayload.loopMainModel || targetModel || undefined,
           preserveActiveTab: Boolean(options.preserveActiveTab && isBackgroundDispatch),
+          ...(targetCli === "codex" && normalizeThinkingModeSelection(state.thinkingMode)
+            ? { thinkingModeOverride: normalizeThinkingModeSelection(state.thinkingMode) }
+            : {}),
         };
         if (normalizedPayload.loopMainModel) {
           sendPromptMessage.loopMainModel = normalizedPayload.loopMainModel;

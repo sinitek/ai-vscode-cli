@@ -39,11 +39,11 @@ export type PanelMessage =
   | { type: "reconcileRunningConversationTabs"; requestedAt?: number }
   | { type: "pendingPromptQueueChanged"; hasPendingPrompts: boolean }
   | { type: "selectCli"; cli: CliName }
-  | { type: "selectCliModel"; cli: CliName; model: string | null; configId?: string | null }
+  | { type: "selectCliModel"; cli: CliName; model: string | null; configId?: string | null; tabId?: string }
   | { type: "getPiSessionOptions"; tabId: string; sessionId: string | null; configId: string | null }
   | { type: "setPiSessionModel"; tabId: string; sessionId: string | null; configId: string | null; model: string }
   | { type: "setPiThinkingLevel"; tabId: string; sessionId: string | null; configId: string | null; level: string }
-  | { type: "selectCliLoopModel"; cli: CliName; role: "main" | "subtask"; model: string | null; configId?: string | null }
+  | { type: "selectCliLoopModel"; cli: CliName; role: "main" | "subtask"; model: string | null; configId?: string | null; tabId?: string }
   | { type: "selectLoopSubtaskCli"; cli: CliName; configId?: string | null }
   | { type: "addCliModel"; cli: CliName; model: string; configId?: string | null }
   | { type: "renameCliModel"; cli: CliName; previousModel: string; nextModel: string; configId?: string | null }
@@ -69,7 +69,7 @@ export type PanelMessage =
   | { type: "togglePromptHistoryGlobal"; id: string; global?: boolean }
   | { type: "refreshPromptHistory" }
   | { type: "sessionHistoryClosed" }
-  | { type: "updateSetting"; key: string; value: unknown }
+  | { type: "updateSetting"; key: string; value: unknown; tabId?: string }
   | {
       type: "humanInteractionResponse";
       interactionId: string;
@@ -93,6 +93,7 @@ export type PanelMessage =
       tabId?: string;
       cli?: CliName;
       model?: string;
+      thinkingModeOverride?: ThinkingMode;
       loopMainModel?: string;
       loopSubtaskModel?: string;
       loopMainThinkingMode?: ThinkingMode;

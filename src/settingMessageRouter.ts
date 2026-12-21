@@ -5,13 +5,16 @@ import type { SettingMessage } from "./settingMessageHandlers/types";
 
 type SettingMessageRouterDeps = Pick<
   PanelMessageHandlerDeps,
-  keyof ModelSettingDeps | keyof PreferenceSettingDeps | "getWorkspaceSettings" | "postPanelState"
+  keyof ModelSettingDeps | keyof PreferenceSettingDeps | "getWorkspaceSettings" | "postPanelState" | "getActiveConversationTabId"
 >;
 
 export async function routeSettingMessage(
   message: SettingMessage,
   deps: SettingMessageRouterDeps
 ): Promise<void> {
+  if (message.tabId && message.tabId !== deps.getActiveConversationTabId()) {
+    return;
+  }
   const currentCli = deps.getCurrentCli();
   const workspaceSettings = deps.getWorkspaceSettings();
   const context = { currentCli, workspaceSettings };
@@ -37,6 +40,7 @@ export async function routeSettingMessage(
       selectCliLoopModel: deps.selectCliLoopModel,
       getSelectedLoopCliModel: deps.getSelectedLoopCliModel,
       setSelectedLoopThinkingMode: deps.setSelectedLoopThinkingMode,
+      recordConversationTabModelSelection: deps.recordConversationTabModelSelection,
     }, context);
   } else {
     const preferenceCommand = preferenceSettingCommands.find((command) => command.matches(message));
