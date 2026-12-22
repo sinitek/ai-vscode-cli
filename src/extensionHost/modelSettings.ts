@@ -1,7 +1,9 @@
+import * as fs from "node:fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import { createHash } from "crypto";
+import { parse as parseToml } from "@iarna/toml";
 import { getCliCommand, getThinkingMode } from "../cli/config";
 import { createCodeGraphInstallController } from "./codeGraphInstallController";
 import { inspectCodeGraphStatus } from "../cli/codegraphStatus";
@@ -38,6 +40,7 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import { getConversationTabSessionIdForCli, type ConversationTabRecord } from "../sessionTabs";
 import { isCliName } from "../panelStateBuilder";
+import { isPlainObject, parseJsonObjectText, type JsonObject } from "../shared/jsonObject";
 import { resolveDshActivePatchPath, resolveGrokConfigPath, resolveKimiCodeConfigPath } from "../shared/userHomePaths";
 import { createKeyedStateOwnershipCoordinator, type StateOwnershipFields } from "./modelSettingsStateOwnership";
 
@@ -104,6 +107,174 @@ function projectConfiguredModelPanel(
     loopOptions: { main: [...models], subtask: [...models] },
     selectedLoop: { main, subtask },
   };
+}
+
+type ArchitectureProjectEvidence = {
+  family: "Node.js" | "Python" | "Go";
+  type: string;
+  files: string[];
+  verification?: string;
+};
+
+const ARCHITECTURE_PACKAGE_MANAGERS = [
+  { name: "npm", lockfiles: ["package-lock.json", "npm-shrinkwrap.json"] },
+  { name: "pnpm", lockfiles: ["pnpm-lock.yaml"] },
+  { name: "yarn", lockfiles: ["yarn.lock"] },
+  { name: "bun", lockfiles: ["bun.lock", "bun.lockb"] },
+];
+const ARCHITECTURE_MODULE_CONTAINERS = new Set(["apps", "packages", "services"]);
+const ARCHITECTURE_IGNORED_DIRECTORIES = new Set([
+  "node_modules", "vendor", "dist", "build", "out", "venv", "docs", "examples", "test", "tests", "fixtures",
+]);
+
+function readArchitectureDirectory(directory: string): fs.Dirent[] {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+function readArchitectureManifest(
+  directory: string,
+  file: string,
+  parse: (text: string) => JsonObject,
+): JsonObject | undefined {
+  try {
+    const text = fs.readFileSync(path.join(directory, file), "utf8").replace(/^\uFEFF/u, "");
+    return text.trim() ? parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveArchitecturePackageManager(manifest: JsonObject | undefined, files: ReadonlySet<string>) {
+  const declared = manifest?.packageManager;
+  if (typeof declared === "string" && declared.trim()) {
+    return ARCHITECTURE_PACKAGE_MANAGERS.find(({ name }) => declared.startsWith(`${name}@`))?.name ?? null;
+  }
+  const managers = ARCHITECTURE_PACKAGE_MANAGERS.filter(({ lockfiles }) => lockfiles.some((file) => files.has(file)));
+  return managers.length > 1 ? null : managers[0]?.name;
+}
+
+function inspectArchitectureProject(
+  directory: string,
+  files: ReadonlySet<string>,
+  workspacePackageManager?: string | null,
+) {
+  const projects: ArchitectureProjectEvidence[] = [];
+  const packageJson = files.has("package.json")
+    ? readArchitectureManifest(directory, "package.json", (text) => parseJsonObjectText(text, { mode: "strict" }))
+    : undefined;
+  const packageManager = resolveArchitecturePackageManager(packageJson, files);
+  const tsconfig = files.has("tsconfig.json") ? "tsconfig.json"
+    : [...files].sort().find((file) => /^tsconfig\.[\w.-]+\.json$/u.test(file));
+  if (packageJson || tsconfig) {
+    const engines = packageJson?.engines;
+    const isExtension = isPlainObject(engines) && typeof engines.vscode === "string" && Boolean(engines.vscode.trim());
+    const packageType = tsconfig ? "TypeScript" : "Node.js 工具链";
+    const scripts = packageJson?.scripts;
+    const script = isPlainObject(scripts)
+      ? ["build", "test", "typecheck", "check", "lint", "compile"].find((name) =>
+        typeof scripts[name] === "string" && scripts[name].trim().length > 0)
+      : undefined;
+    const manager = packageManager === undefined ? workspacePackageManager : packageManager;
+    projects.push({
+      family: "Node.js",
+      type: isExtension ? (tsconfig ? "TypeScript / VS Code 插件" : "VS Code 插件") : packageType,
+      files: [
+        ...(packageJson ? [isExtension ? "`package.json` 的 `engines.vscode`" : "`package.json`"] : []),
+        ...(tsconfig ? [`\`${tsconfig}\``] : []),
+      ],
+      verification: script && (manager === null
+        ? `查阅 \`package.json\` 的 \`${script}\` 脚本并确认包管理器`
+        : `\`${manager ?? "npm"} run ${script}\`（\`package.json\`）`),
+    });
+  }
+
+  const pythonFiles = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "pytest.ini"]
+    .filter((file) => files.has(file));
+  if (pythonFiles.length > 0) {
+    const pyproject = files.has("pyproject.toml")
+      ? readArchitectureManifest(directory, "pyproject.toml", parseToml)
+      : undefined;
+    const tools = pyproject?.tool;
+    const pytestConfig = files.has("pytest.ini") ? "pytest.ini"
+      : isPlainObject(tools) && isPlainObject(tools.pytest) && isPlainObject(tools.pytest.ini_options)
+        ? "pyproject.toml"
+        : undefined;
+    projects.push({
+      family: "Python",
+      type: "Python",
+      files: pythonFiles.map((file) => `\`${file}\``),
+      verification: pytestConfig && `\`python -m pytest\`（\`${pytestConfig}\`）`,
+    });
+  }
+
+  const goFiles = ["go.mod", "go.work"].filter((file) => files.has(file));
+  if (goFiles.length > 0) {
+    projects.push({
+      family: "Go",
+      type: "Go",
+      files: goFiles.map((file) => `\`${file}\``),
+      verification: files.has("go.mod") ? "`go test ./...`（`go.mod`）" : undefined,
+    });
+  }
+  return { projects, packageManager };
+}
+
+function buildArchitectureProjectEvidence(workspaceRoot: string): string[] {
+  const rootEntries = readArchitectureDirectory(workspaceRoot);
+  const moduleDirectories = (entries: fs.Dirent[]) => entries
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && !ARCHITECTURE_IGNORED_DIRECTORIES.has(entry.name))
+    .map((entry) => entry.name).sort();
+  const modules = moduleDirectories(rootEntries).flatMap((name) =>
+    ARCHITECTURE_MODULE_CONTAINERS.has(name)
+      ? [name, ...moduleDirectories(readArchitectureDirectory(path.join(workspaceRoot, name))).map((child) => `${name}/${child}`)]
+      : [name]);
+  const projectTypes = new Set<string>();
+  const families = new Set<ArchitectureProjectEvidence["family"]>();
+  const projectLines: string[] = [];
+  const verificationLines: string[] = [];
+  const documents: string[] = [];
+  let workspacePackageManager: string | null | undefined;
+  let hasVerification = false;
+  for (const location of [".", ...modules]) {
+    const directory = path.join(workspaceRoot, location);
+    const entries = location === "." ? rootEntries : readArchitectureDirectory(directory);
+    const files = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
+    const { projects, packageManager } = inspectArchitectureProject(directory, files, workspacePackageManager);
+    if (location === ".") {
+      workspacePackageManager = packageManager;
+    } else if (projects.length === 0) {
+      continue;
+    }
+
+    for (const project of projects) {
+      families.add(project.family);
+      projectTypes.add(project.type);
+      projectLines.push(`- \`${location}\`：${project.type}（${project.files.join("、")}）`);
+      hasVerification ||= Boolean(project.verification);
+      verificationLines.push(`- \`${location}\`：${project.type}，${project.verification ?? "验证入口未知"}`);
+    }
+
+    const docs = ["docs", ".ch/docs"].flatMap((docDirectory) => readArchitectureDirectory(path.join(directory, docDirectory))
+      .filter((entry) => entry.isFile()).map((entry) => `${docDirectory}/${entry.name}`));
+    for (const file of [...files, ...docs].sort()) {
+      if (!/^(?:README|CONTRIBUTING|TESTING)(?:\.(?:md|rst|txt))?$/iu.test(path.posix.basename(file))) {
+        continue;
+      }
+      documents.push(`\`${location === "." ? file : `${location}/${file}`}\``);
+    }
+  }
+  const projectType = families.size > 1 ? "多语言项目" : ([...projectTypes].join("、") || "未知");
+  return [
+    `项目类型线索：${projectType}`,
+    ...projectLines,
+    `项目文档入口：${documents.length ? documents.join("、") : "未发现常见入口"}`,
+    hasVerification ? "验证入口线索：" : "验证入口线索：未知",
+    ...(hasVerification ? verificationLines : []),
+  ];
 }
 
 export function createModelSettingsHost(deps: ModelSettingsHostDeps) {
@@ -762,8 +933,10 @@ function buildArchitectureInitializationModelPrompt(workspaceRoot: string): stri
   return [
     "你正在当前 VS Code 工作区执行 Harness 骨架初始化后的 ARCHITECTURE.md 初始化任务。",
     "",
+    ...buildArchitectureProjectEvidence(workspaceRoot),
+    "",
     "目标：",
-    "- 阅读当前项目的真实目录、README、package/config、现有文档和关键源码入口。",
+    "- 阅读当前项目的真实目录、清单、项目文档和关键源码入口，核对以上线索。",
     "- 按当前项目实际架构更新根级 ARCHITECTURE.md。",
     "- 保留 Harness 模板要求的结构化、可导航、AI 友好风格，但不要写成通用模板或安装说明。",
     "- 内容应覆盖项目使命、运行边界、主要模块、数据/配置存储、关键流程、扩展点、验证方式和维护注意事项。",
@@ -772,13 +945,14 @@ function buildArchitectureInitializationModelPrompt(workspaceRoot: string): stri
     "- 只修改当前工作区根级 ARCHITECTURE.md；除非发现事实来源文档必须同步，否则不要改其他文件。",
     "- 不要替换技术栈，不要做无关重构，不要提交密钥、账号或机器私有信息。",
     "- 如果现有 ARCHITECTURE.md 已有项目特有内容，先保留有价值事实，再补齐缺失结构。",
-    "- 如果某些架构事实无法自动确认，在 ARCHITECTURE.md 中明确标为待确认，不要编造。",
+    "- 以当前项目的文档、清单和源码为事实来源。骨架示例不能用作项目事实依据。",
+    "- 无法从工作区确认的项目类型、业务事实或验证入口，在 ARCHITECTURE.md 中明确标为未知。",
     "",
     "执行步骤：",
-    "1. 快速读取 README.md、package.json、src/、media/、docs/、.ch/docs/ 中与插件运行相关的事实来源。",
-    "2. 识别这是 VS Code 插件项目，并归纳 UI webview、extension host、CLI 调用、配置/历史/任务数据、Harness/记忆骨架等边界。",
+    "1. 从实际存在的项目文档、配置和源码入口核实项目类型及验证方式，必要时继续查看子目录。",
+    "2. 归纳有证据支持的模块职责、依赖方向和运行边界；多语言项目按各模块分别说明。",
     "3. 更新 ARCHITECTURE.md，使后续 AI 进入仓库时可以据此理解项目结构和修改边界。",
-    "4. 运行最小相关验证；Node/TypeScript 项目至少执行 npm run build，若失败需说明原因和影响。",
+    "4. 优先按项目文档确认命令与运行目录，结合清单选择最小相关验证。入口或运行条件无法确认时，记录实际核对的文件和缺失项；验证失败时说明原因和影响。",
     "",
     `工作区：${workspaceRoot}`,
   ].join("\n");
