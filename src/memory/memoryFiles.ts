@@ -352,7 +352,7 @@ function appendRecordSection(lines: string[], title: string, items?: string[]): 
 export function appendPitfallRecord(
   paths: WorkspaceMemoryPaths,
   input: PitfallRecordInput,
-): string {
+): string | null {
   ensureMemoryWorkspaceScaffold(paths);
   const filePath = paths.pitfallsFile;
   const existing = readFileSafe(filePath).trimEnd();
@@ -384,7 +384,13 @@ export function appendPitfallRecord(
   appendRecordSection(lines, "Verification", input.verification);
   appendRecordSection(lines, "Related Info", input.relatedInfo);
 
-  fs.writeFileSync(filePath, `${nextContent.trimEnd()}${lines.join("\n").trimEnd()}\n`, "utf8");
+  const record = lines.join("\n");
+  const withoutDate = (value: string) => value.replace(/^- First seen: .*$/mu, "").trim();
+  if (existing.split(/(?=^## )/mu).some((section) => withoutDate(section) === withoutDate(record))) {
+    return null;
+  }
+
+  fs.writeFileSync(filePath, `${nextContent.trimEnd()}${record.trimEnd()}\n`, "utf8");
   return filePath;
 }
 

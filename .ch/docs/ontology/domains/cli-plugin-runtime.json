@@ -942,6 +942,20 @@
   ],
   "rules": [
     {
+      "id": "plugin.rule.memory_capture_evidence",
+      "name": "自动记忆准入需要可追溯观察证据",
+      "kind": "business_rule",
+      "description": "自动提炼在同一候选段落识别具体场景、可复用措施、实际观察结果和测试命令、证据文件或链接等来源。正常结束的肯定事件可写 EVENT_MEMORY.md，实际踩坑可写 PITFALLS.md。否定描述、待验证根因、单独错误码或仅有验证计划时跳过；有观察证据的踩坑仅在错误结束且报告给出明确根因时为 active，其余为 needs-observation。保留 CLI 和已有 Loop 来源字段。",
+      "status": "active",
+      "applies_to": ["plugin.chat_panel", "plugin.loop_task"],
+      "source_refs": [
+        {"path": "docs/LONG_TERM_MEMORY_DESIGN.md", "anchor": "7.1 入口不是“直接写长期记忆”"},
+        {"path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "当前清单"},
+        {"path": "src/memory/memoryConsolidator.ts", "anchor": "persistPromptRunSummary"},
+        {"path": "src/test/memory/memoryConsolidator.test.ts"}
+      ]
+    },
+    {
       "id": "plugin.rule.worktree_task_execution",
       "name": "工作区 Worktree 写入任务设置",
       "kind": "business_rule",

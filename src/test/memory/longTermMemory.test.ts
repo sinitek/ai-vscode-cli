@@ -151,7 +151,7 @@ test("records pitfall summaries as structured workspace-local memory", () => {
         "Pitfall: workspace scaffold install failed because AGENTS.md was appended without an idempotent marker.",
         "Root cause: the append logic lacked a stable marker block.",
         "Avoid duplicate AGENTS.md append blocks by checking the harness marker before writing.",
-        "Verification: rerun workspace scaffold installation twice and confirm the marker appears once.",
+        "Verification: `node --test dist/test/memory/longTermMemory.test.js` passed after two installs, with the harness marker appearing once.",
       ].join(" "),
     });
 
@@ -164,7 +164,7 @@ test("records pitfall summaries as structured workspace-local memory", () => {
     assert.match(content, /### Phenomenon/);
     assert.match(content, /### Root Cause/);
     assert.match(content, /### Long-Term Avoidance/);
-    assert.match(content, /marker appears once/);
+    assert.match(content, /marker appearing once/);
 
     const index = buildWorkspaceMemoryIndex(paths);
     assert.ok(index.observations.some((item) => item.fileId === "pitfalls"));
@@ -206,7 +206,13 @@ test("stores reusable decisions only in event memory", () => {
     const input: PromptRunMemoryCaptureInput = {
       cli: "codex",
       prompt: "Split harness rolling summary and event memory.",
-      assistantResponse: "关键决策：后续只把可复用事件写入事件记忆，滚动摘要不自动写入。\n普通完成结果不落盘。",
+      assistantResponse: [
+        "场景：工作区 Harness 自动提炼任务完成总结时需要避免滚动摘要堆积。",
+        "关键决策：后续只把可复用事件写入事件记忆，滚动摘要不自动写入。",
+        "验证：`node --test dist/test/memory/longTermMemory.test.js` 通过，断言只有事件记忆增加条目。",
+        "",
+        "普通完成结果不落盘。",
+      ].join("\n"),
       loopTaskId: "loop-456",
     };
     const result = persistPromptRunSummary(paths, input);
