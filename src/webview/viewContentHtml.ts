@@ -362,7 +362,7 @@ ${webviewStyles}    </style>
                 <input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip" />
                 <span>worktree</span>
               </label>
-              <span id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>勾选后，AI 会先检查改动范围。只涉及少数文件的小改动，确认无冲突后直接在当前工作区修改。其他改动使用独立的 Git 工作树，合并回当前工作区并核对后，再删除临时工作树。</span>
+              <span id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>只涉及少数文件的小改动，确认无冲突后直接在当前工作区修改。其他改动使用独立的 Git 工作树，回写文件并核对后再删除临时工作树。默认不暂存、不提交、不合并分支、不推送。</span>
             </div>
             <svg id="commonCommandButton" class="icon icon-action" role="button" tabindex="0" title="${i18n.commonCommandButton}" aria-label="${i18n.commonCommandButton}" viewBox="0 0 24 24" fill="currentColor">
               <text x="12" y="17" text-anchor="middle" font-size="15.6" font-family="monospace" font-weight="700">&gt;_</text>
