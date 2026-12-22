@@ -424,7 +424,7 @@ Use this memory only when relevant. Current user request overrides stale memory.
 
 ## 9. 用户可见能力
 
-工具设置“工作区”页中的 harness 骨架开关默认关闭。若当前工作区已存在 `.ch` 目录，则视为已安装，开关展示为已勾选且禁用。尚未安装时，即使当前对话或 Loop 主任务处于运行态，开关仍可点击；开启必须先弹窗确认是否初始化工作区骨架。用户确认后，扩展安装 `media/workspace-scaffold` 对应的 `.ch/`、`.agents/`、`ARCHITECTURE.md`、`AGENTS.md`、`CLAUDE.md`，并创建或补充根级 `.gitignore` 以忽略 `.codegraph/`；骨架初始化不会自动安装 CodeGraph、注册 MCP 或初始化索引；用户取消时保持关闭，不写入启用状态。工具设置“工作区”页还提供独立 CodeGraph 开关，可不启用 harness 骨架而按当前状态补齐 CodeGraph：未安装 CLI 时安装并注册 MCP；CLI 已安装但 MCP 未注册时只注册 MCP；CLI 与 MCP 都已就绪但工作区未索引时只初始化索引。开关默认关闭；没有 `.codegraph/` 索引时，对话或 Loop 主任务运行态也不会禁用该开关。点击后弹窗确认并在终端执行缺失步骤，完成后根据检测脚本自动勾选且禁用。骨架安装成功后，扩展会再弹窗询问是否由 AI 初始化 `ARCHITECTURE.md`，确认后当前 AI 对话会切到 Vibe 模式并使用当前选择的 CLI 分组、配置和模型发起项目架构分析任务。
+工具设置“工作区”页中的 harness 骨架开关默认关闭。当根级 `AGENTS.md` 带有一对完整的受管标记或沿用原样旧模板，且配套骨架文件和 CodeGraph 忽略项齐备时，开关展示为已勾选且禁用。空 `.ch`、局部缺项及来源无法确认的项目可通过开关确认补齐。尚未安装时，即使当前对话或 Loop 主任务处于运行态，开关仍可点击；开启必须先弹窗确认是否初始化工作区骨架。用户确认后，扩展安装 `media/workspace-scaffold` 对应的 `.ch/`、`.agents/`、`ARCHITECTURE.md`、`AGENTS.md`、`CLAUDE.md`，并创建或补充根级 `.gitignore` 以忽略 `.codegraph/`。新装或首次追加的根规则使用成对标记。已有 Harness 中来源不明的根规则、独立 Ontology 和现有项目文件按原样保留，补齐操作只创建缺项或追加所需的忽略项；骨架初始化不会自动安装 CodeGraph、注册 MCP 或初始化索引；用户取消时保持关闭，不写入启用状态。工具设置“工作区”页还提供独立 CodeGraph 开关，可不启用 harness 骨架而按当前状态补齐 CodeGraph：未安装 CLI 时安装并注册 MCP；CLI 已安装但 MCP 未注册时只注册 MCP；CLI 与 MCP 都已就绪但工作区未索引时只初始化索引。开关默认关闭；没有 `.codegraph/` 索引时，对话或 Loop 主任务运行态也不会禁用该开关。点击后弹窗确认并在终端执行缺失步骤，完成后根据检测脚本自动勾选且禁用。骨架安装成功后，扩展会再弹窗询问是否由 AI 初始化 `ARCHITECTURE.md`，确认后当前 AI 对话会切到 Vibe 模式并使用当前选择的 CLI 分组、配置和模型发起项目架构分析任务。
 
 该开关同时控制“插件侧记忆系统是否参与本次任务”。
 
