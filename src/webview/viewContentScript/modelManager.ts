@@ -1700,26 +1700,14 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
       if (elements.longTermMemoryEnabled) {
         elements.longTermMemoryEnabled.addEventListener("change", (event) => {
-          if (state.workspaceHarnessInstalled) {
-            syncLongTermMemoryWorkspaceControl();
-            return;
-          }
-          const enabled = Boolean(event.target.checked);
-          state.longTermMemoryEnabled = enabled;
-          state.workspaceMemoryEnabled = enabled;
+          const shouldInitialize = event.target.checked && !state.workspaceHarnessInstalled;
           syncLongTermMemoryWorkspaceControl();
-          if (enabled) {
+          if (shouldInitialize) {
             vscode.postMessage({
               type: "initializeWorkspaceHarness",
               enabled: true,
             });
-            return;
           }
-          vscode.postMessage({
-            type: "updateSetting",
-            key: "workspaceMemoryEnabled",
-            value: false,
-          });
         });
       }
       if (elements.worktreeEnabled) {

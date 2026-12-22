@@ -608,7 +608,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
       function syncLongTermMemoryWorkspaceControl() {
         const installed = Boolean(state.workspaceHarnessInstalled);
         if (elements.longTermMemoryEnabled) {
-          elements.longTermMemoryEnabled.checked = installed || Boolean(state.workspaceMemoryEnabled);
+          elements.longTermMemoryEnabled.checked = installed;
           elements.longTermMemoryEnabled.disabled = installed;
         }
         if (elements.longTermMemoryNote) {

@@ -14,6 +14,7 @@ const { createModelSettingsHost } = require("../../extensionHost/modelSettings")
 const { ensureCliModelStore } = require("../../modelSelectionStore") as typeof import("../../modelSelectionStore");
 const { t } = require("../../i18n") as typeof import("../../i18n");
 const configService = require("../../config/configService") as typeof import("../../config/configService");
+const { isWorkspaceHarnessInstalled } = require("../../workspaceScaffold") as typeof import("../../workspaceScaffold");
 
 function createHarnessHost(
   workspaceRoot?: string,
@@ -142,6 +143,41 @@ for (const scenario of ["confirmed", "cancelled", "no-workspace", "scaffold-erro
     }
   });
 }
+
+test("a previously installed Harness with a missing file can be cancelled and repaired through the host", async (context) => {
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek harness repair-"));
+  context.after(() => fs.rmSync(workspaceRoot, { recursive: true, force: true }));
+  const agents = path.join(workspaceRoot, "AGENTS.md");
+  const readme = path.join(workspaceRoot, ".ch", "docs", "README.md");
+  const authoredRules = "# 项目自定义规则\r\n";
+  fs.writeFileSync(agents, authoredRules);
+  const host = createHarnessHost(workspaceRoot, () => ({ workspaceMemoryEnabled: true }));
+  assert.equal(host.ensureActiveWorkspaceHarnessScaffold(), true);
+  assert.equal(isWorkspaceHarnessInstalled(workspaceRoot), true);
+  const installedRules = fs.readFileSync(agents, "utf8");
+  assert.ok(installedRules.startsWith(authoredRules));
+  const originalReadme = fs.readFileSync(readme);
+  fs.unlinkSync(readme);
+  assert.equal(isWorkspaceHarnessInstalled(workspaceRoot), false);
+
+  const confirmLabel = t("workspaceHarness.confirmInitializeAction");
+  const confirmPrompt = t("workspaceHarness.confirmInitialize", { workspace: workspaceRoot });
+  let confirmed = false;
+  const warnings = context.mock.method(vscode.window, "showWarningMessage", async (message: string) =>
+    message === confirmPrompt && confirmed ? confirmLabel : undefined);
+
+  assert.equal(await host.confirmAndInitializeWorkspaceHarness(), false);
+  assert.deepEqual(warnings.mock.calls[0].arguments, [confirmPrompt, { modal: true }, confirmLabel]);
+  assert.equal(fs.existsSync(readme), false);
+  assert.equal(fs.readFileSync(agents, "utf8"), installedRules);
+
+  confirmed = true;
+  assert.equal(await host.confirmAndInitializeWorkspaceHarness(), true);
+  assert.ok(isWorkspaceHarnessInstalled(workspaceRoot));
+  assert.deepEqual(fs.readFileSync(readme), originalReadme);
+  assert.equal(fs.readFileSync(agents, "utf8"), installedRules);
+  assert.equal(fs.existsSync(path.join(workspaceRoot, ".codegraph")), false);
+});
 
 test("a pending workspace confirmation does not block an independent model refresh", async (context) => {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek harness pending-"));

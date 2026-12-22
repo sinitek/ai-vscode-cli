@@ -94,7 +94,7 @@
       "id": "harness.workspace_scaffold",
       "name": "Workspace Scaffold",
       "kind": "resource",
-      "description": "插件内置的新工作区 harness 模板，承载通用 AGENTS、必要 skills、轻量 `.ch/docs` 和 ontology 骨架。初始化只安装骨架。工作区根规则可识别为受管区块或旧版原样模板，且配套文件齐备时，才确认已安装。空目录、局部缺项和来源无法确认的项目可走显式保留式补齐。CodeGraph 由工作区设置中的独立复选框触发安装。",
+      "description": "插件内置的新工作区 harness 模板，承载通用 AGENTS、必要 skills、轻量 `.ch/docs` 和 ontology 骨架。初始化只安装骨架。工作区根规则可识别为受管区块或旧版原样模板，且配套文件齐备时，才确认已安装。空目录、局部缺项和来源无法确认的项目首次点击复选框即可请求显式保留式补齐；勾选和禁用由实际安装状态决定，取消确认保留已有工作区记忆偏好。CodeGraph 由工作区设置中的独立复选框触发安装。",
       "status": "active",
       "aliases": ["media/workspace-scaffold", "workspace-scaffold", "scaffold"],
       "implementation_paths": ["media/workspace-scaffold", "src/workspaceScaffold.ts"],

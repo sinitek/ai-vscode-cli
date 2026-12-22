@@ -1371,7 +1371,7 @@ test("Vibe 成功完成后标签复用绿色背景并在新任务开始时清除
   assert.equal(tab()?.classList.contains("completed"), false);
 });
 
-test("shows the workspace harness toggle as checked and disabled when .ch already exists", () => {
+test("shows the workspace harness toggle as checked and disabled when the scaffold is complete", () => {
   const { document, window } = createRuntimeHarness();
   const idleTabs = { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "codex" }] };
   window.dispatchMessage({
@@ -1406,6 +1406,34 @@ test("shows the workspace harness toggle as checked and disabled when .ch alread
     document.getElementById("longTermMemoryNote").textContent,
     WEBVIEW_STRINGS.toolSettingsLongTermMemoryHint,
   );
+});
+
+test("requests Harness repair on the first click with a persisted preference and missing scaffold files", () => {
+  const { api, document, posted, window } = createRuntimeHarness();
+  const payload = createPanelState({
+    longTermMemoryEnabled: true,
+    workspaceMemoryEnabled: true,
+    workspaceHarnessInstalled: false,
+    conversationTabs: { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "codex" }] },
+  });
+  window.dispatchMessage({ type: "state", payload });
+  const toggle = document.getElementById("longTermMemoryEnabled");
+  assert.equal(toggle.disabled, false);
+
+  const beforeClick = posted.length;
+  toggle.checked = !toggle.checked;
+  toggle.dispatchEvent({ type: "change" });
+  assert.deepEqual(posted.slice(beforeClick), [{ type: "initializeWorkspaceHarness", enabled: true }]);
+  assert.equal(toggle.checked, false, "installation is displayed only once the host reports completion");
+  assert.equal(api.state.workspaceMemoryEnabled, true);
+
+  window.dispatchMessage({ type: "state", payload });
+  assert.equal(toggle.checked, false, "cancelling leaves repair available with the persisted preference");
+  assert.equal(toggle.disabled, false);
+
+  window.dispatchMessage({ type: "state", payload: { ...payload, workspaceHarnessInstalled: true } });
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, true);
 });
 
 test("shows the CodeGraph toggle as checked and disabled when the workspace is ready", () => {
