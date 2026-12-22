@@ -3,7 +3,6 @@ import { createHash } from "crypto";
 import {
   readMemoryHotFiles,
   readPitfallsMemoryFile,
-  type MemoryHotFileId,
   type MemoryLayer,
   type MemoryHotFileSnapshot,
   type MemorySourceFileId,
@@ -45,13 +44,7 @@ type MemorySection = {
   body: string;
 };
 
-type MemorySourceSnapshot = Pick<
-  MemoryHotFileSnapshot,
-  "id" | "title" | "layer" | "relativePath" | "updatedAt" | "sanitizedContent"
-> | Pick<
-  SupplementalMemoryFileSnapshot,
-  "id" | "title" | "layer" | "relativePath" | "updatedAt" | "sanitizedContent"
->;
+type MemorySourceSnapshot = MemoryHotFileSnapshot | SupplementalMemoryFileSnapshot;
 
 function compactWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
@@ -68,14 +61,14 @@ function stripPrimaryHeading(content: string): string {
   return content.replace(/^#\s+[^\n]+\n?/u, "").trim();
 }
 
-function parseMemorySections(file: MemorySourceSnapshot): MemorySection[] {
-  const body = stripPrimaryHeading(file.sanitizedContent);
+function parseMemorySections(title: string, content: string): MemorySection[] {
+  const body = stripPrimaryHeading(content);
   if (!body) {
     return [];
   }
   const lines = body.split(/\r?\n/);
   const sections: MemorySection[] = [];
-  let currentTitle = file.title;
+  let currentTitle = title;
   let currentLines: string[] = [];
   let sawSectionHeading = false;
 
@@ -93,7 +86,7 @@ function parseMemorySections(file: MemorySourceSnapshot): MemorySection[] {
     const matchedHeading = line.match(/^##\s+(.+)$/u);
     if (matchedHeading) {
       pushCurrent();
-      currentTitle = matchedHeading[1].trim() || file.title;
+      currentTitle = matchedHeading[1].trim() || title;
       sawSectionHeading = true;
       return;
     }
@@ -103,7 +96,7 @@ function parseMemorySections(file: MemorySourceSnapshot): MemorySection[] {
 
   if (!sawSectionHeading && sections.length > 0) {
     return sections.map((section) => ({
-      title: file.title,
+      title,
       body: section.body,
     }));
   }
@@ -140,31 +133,7 @@ function estimateReadCost(value: string): number {
   return Math.max(1, Math.ceil(value.length / 4));
 }
 
-function buildObservation(file: MemoryHotFileSnapshot, section: MemorySection): MemoryObservation {
-  const summary = shorten(section.body, 320);
-  const anchor = slugifyAnchor(section.title);
-  const sourcePath = anchor
-    ? `${file.relativePath}#${anchor}`
-    : file.relativePath;
-  const contentHash = buildHash(`${section.title}\n${summary}`);
-  return {
-    id: `mem-${contentHash.slice(0, 12)}`,
-    fileId: file.id,
-    layer: file.layer,
-    title: section.title,
-    summary,
-    sourcePath,
-    contentHash,
-    readCost: estimateReadCost(summary),
-    updatedAt: file.updatedAt,
-    keywords: extractKeywords(`${section.title}\n${summary}`),
-  };
-}
-
-function buildSupplementalObservation(
-  file: SupplementalMemoryFileSnapshot,
-  section: MemorySection,
-): MemoryObservation {
+function buildObservation(file: MemorySourceSnapshot, section: MemorySection): MemoryObservation {
   const summary = shorten(section.body, 320);
   const anchor = slugifyAnchor(section.title);
   const sourcePath = anchor
@@ -186,28 +155,25 @@ function buildSupplementalObservation(
 }
 
 export function buildWorkspaceMemoryIndex(paths: WorkspaceMemoryPaths): WorkspaceMemoryIndex {
-  const files = readMemoryHotFiles(paths);
-  const pitfallsFile = readPitfallsMemoryFile(paths);
-  const observations = [
-    ...files.flatMap((file) => parseMemorySections(file).map((section) => buildObservation(file, section))),
-    ...parseMemorySections(pitfallsFile).map((section) =>
-      buildSupplementalObservation(pitfallsFile, section),
-    ),
-  ];
-  const sourceFiles: WorkspaceMemorySourceFile[] = files.map((file) => ({
-    fileId: file.id,
-    title: file.title,
-    relativePath: file.relativePath,
-    updatedAt: file.updatedAt,
-    observationCount: observations.filter((item) => item.fileId === file.id).length,
-  }));
-  sourceFiles.push({
-    fileId: pitfallsFile.id,
-    title: pitfallsFile.title,
-    relativePath: pitfallsFile.relativePath,
-    updatedAt: pitfallsFile.updatedAt,
-    observationCount: observations.filter((item) => item.fileId === pitfallsFile.id).length,
-  });
+  const files = [...readMemoryHotFiles(paths), readPitfallsMemoryFile(paths)];
+  const sourceFiles: WorkspaceMemorySourceFile[] = [];
+  const observations: MemoryObservation[] = [];
+  for (const file of files) {
+    if (file.sanitizedContent === null) {
+      continue;
+    }
+    const sections = parseMemorySections(file.title, file.sanitizedContent);
+    for (const section of sections) {
+      observations.push(buildObservation(file, section));
+    }
+    sourceFiles.push({
+      fileId: file.id,
+      title: file.title,
+      relativePath: file.relativePath,
+      updatedAt: file.updatedAt,
+      observationCount: sections.length,
+    });
+  }
   return {
     generatedAt: new Date().toISOString(),
     sourceFiles,

@@ -203,7 +203,8 @@ related_paths: []
 规则：
 
 - 标签内内容不会进入 `memory-indexer` 生成的 recall index、observation registry、timeline 或 topic corpus。
-- 如果整份文档不应进入记忆索引，可在 front matter 中写 `memory_visibility: private` 或 `private: true`。
+- 如果整份文档不应进入记忆索引，可在 front matter 中写 `private: true`、`memory_visibility: private` 或 `memory_visibility: no-memory`。
+- 插件运行时对热区文档和 `PITFALLS.md` 执行整文档可见性检查。缺失字段兼容旧文档。显式字段只允许 `private: false`（兼容 `no`、`0`）、`memory_visibility: public` 和 `status: active` 进入索引。因此无效隐私声明、冲突声明以及已归档、已替代或待验证的文档均退出运行时默认召回。
 - 隐私标签不是密钥管理方案；密钥、令牌、生产地址、客户数据仍不应写入仓库。
 - 如果某条记忆的来源包含被剥离的隐私段，应保留非敏感摘要和事实来源，不要把敏感内容改写进摘要。
 
