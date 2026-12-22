@@ -12,6 +12,10 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+INDEXER_SCRIPT = Path(__file__).resolve().parents[2] / "memory-indexer" / "scripts" / "generate_memory_index.py"
+sys.path.insert(0, str(INDEXER_SCRIPT.parent))
+from generate_memory_index import load_indexable_markdown
+
 GENERATOR_NAME = "memory-recall"
 GENERATOR_VERSION = "0.3.0"
 DEFAULT_OUTPUT_DIR = ".ch/docs/generated/memory-index/.local"
@@ -28,19 +32,6 @@ STARTER_HINTS = (
     "starter 默认留空",
     "starter 默认不预置",
     "当前为模板初始状态",
-)
-PRIVATE_TAG_NAMES = (
-    "private",
-    "no-memory",
-    "memory-private",
-    "system_instruction",
-    "system-instruction",
-    "system-reminder",
-    "persisted-output",
-)
-PRIVATE_TAG_RE = re.compile(
-    rf"<({'|'.join(re.escape(name) for name in PRIVATE_TAG_NAMES)})\b[^>]*>[\s\S]*?</\1>",
-    re.IGNORECASE,
 )
 HOT_ZONE_PRIORITY = {
     ".ch/docs/memory/ROLLING_SUMMARY.md": 0,
@@ -186,14 +177,13 @@ def main() -> int:
         display_output_dir = str(output_dir)
 
     run_memory_indexer(root, output_dir, args.stale_days)
-    memory_summary = load_json(output_dir / "summary.json")
-    consolidation_summary = load_optional_json(output_dir / "consolidation-summary.json")
-    claims = load_optional_claims(output_dir, memory_summary)
-    claim_index = build_claim_index(claims)
+    memory_summary = json.loads((output_dir / "summary.json").read_text(encoding="utf-8"))
+    # Use one freshly generated snapshot for both observations and claims.
+    claim_index = build_claim_index(memory_summary)
     focus_terms = tokenize_focus(args.focus)
 
     generated_at = normalize_generated_at(str(memory_summary.get("generated_at", "") or ""))
-    generated_docs = build_generated_entries(display_output_dir, memory_summary, consolidation_summary, generated_at)
+    generated_docs = build_generated_entries(display_output_dir, memory_summary, generated_at)
     observations, selection_debug = select_observations(
         memory_summary,
         focus_terms,
@@ -221,7 +211,7 @@ def main() -> int:
         excluded=RUNBOOK_EXCLUDED_FILES,
     )
     selected_claims = build_selected_claims(observations, claim_index)
-    watch_items = build_watch_items(memory_summary, consolidation_summary, selected_claims)
+    watch_items = build_watch_items(memory_summary, selected_claims)
     selected_source_paths = unique_selected_source_paths(observations)
     selected_source_kinds = dedupe_preserve_order(item.source_kind for item in observations if item.source_kind)
     matched_terms = collect_selected_matched_terms(observations)
@@ -343,15 +333,9 @@ def resolve_output_dir(root: Path, output_dir_arg: str) -> Path:
 
 
 def run_memory_indexer(root: Path, output_dir: Path, stale_days: int) -> None:
-    script_path = (
-        Path(__file__).resolve().parents[2]
-        / "memory-indexer"
-        / "scripts"
-        / "generate_memory_index.py"
-    )
     command = [
         sys.executable,
-        str(script_path),
+        str(INDEXER_SCRIPT),
         "--root",
         str(root),
         "--output-dir",
@@ -362,41 +346,14 @@ def run_memory_indexer(root: Path, output_dir: Path, stale_days: int) -> None:
     subprocess.run(command, check=True, capture_output=True, text=True)
 
 
-def load_json(path: Path) -> dict[str, object]:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def load_optional_json(path: Path) -> dict[str, object] | None:
-    if not path.exists():
-        return None
-    return load_json(path)
-
-
-def load_optional_claims(output_dir: Path, memory_summary: dict[str, object]) -> list[dict[str, object]]:
-    claims_path = output_dir / "claims.jsonl"
-    if claims_path.exists():
-        claims: list[dict[str, object]] = []
-        for line in claims_path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                payload = json.loads(stripped)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(payload, dict):
-                claims.append(payload)
-        if claims:
-            return claims
-    raw_claims = memory_summary.get("claims", [])
-    if not isinstance(raw_claims, list):
-        return []
-    return [claim for claim in raw_claims if isinstance(claim, dict)]
-
-
-def build_claim_index(claims: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
+def build_claim_index(memory_summary: dict[str, object]) -> dict[str, list[dict[str, object]]]:
+    claims = memory_summary.get("claims", [])
+    if not isinstance(claims, list):
+        return {}
     claim_index: dict[str, list[dict[str, object]]] = {}
     for raw_claim in claims:
+        if not isinstance(raw_claim, dict):
+            continue
         observation_id = str(raw_claim.get("source_observation_id", "")).strip()
         if not observation_id:
             continue
@@ -426,7 +383,6 @@ def tokenize_focus(text: str) -> list[str]:
 def build_generated_entries(
     display_output_dir: str,
     memory_summary: dict[str, object],
-    consolidation_summary: dict[str, object] | None,
     generated_at: str,
 ) -> list[SelectedDoc]:
     open_loops = memory_summary.get("open_loops", {})
@@ -540,20 +496,6 @@ def build_generated_entries(
             )
         )
 
-    if consolidation_summary and should_include_consolidation(consolidation_summary):
-        docs.append(
-            SelectedDoc(
-                path=f"{display_output_dir}/consolidation-report.md",
-                title="Consolidation Report",
-                kind="generated",
-                reason="当前存在上提候选或 coverage gaps，适合先看 consolidation backlog。",
-                score=88,
-                modified_at=generated_at,
-                matched_terms=[],
-                summary="查看哪些 open loops、risks、lessons 或 design decisions 仍未上提。",
-            )
-        )
-
     docs.sort(key=lambda item: (-item.score, item.path))
     return docs
 
@@ -563,12 +505,6 @@ def has_stale_memory(memory_summary: dict[str, object]) -> bool:
     if not isinstance(memory_docs, list):
         return False
     return any(isinstance(doc, dict) and str(doc.get("freshness")) == "stale" for doc in memory_docs)
-
-
-def should_include_consolidation(consolidation_summary: dict[str, object]) -> bool:
-    suggestions = consolidation_summary.get("suggestions", [])
-    coverage_gaps = consolidation_summary.get("coverage_gaps", [])
-    return bool(suggestions or coverage_gaps)
 
 
 def select_observations(
@@ -983,12 +919,15 @@ def collect_related_docs(
         return []
 
     docs: list[SelectedDoc] = []
+    skipped_sources: dict[str, set[str]] = {"private": set(), "invalid": set(), "status": set()}
     for path in sorted(base_dir.rglob("*.md")):
         if not path.is_file() or path.name in excluded:
             continue
-        body = load_public_markdown_body(path)
-        if body is None:
+        rel_path = path.relative_to(root).as_posix()
+        document = load_indexable_markdown(root, rel_path, skipped_sources)
+        if document is None:
             continue
+        _, body, _ = document
         if is_starter_text(body):
             continue
         title = extract_title(body, path.stem)
@@ -996,14 +935,14 @@ def collect_related_docs(
         headings = extract_headings(body)
         matched_terms = find_matched_terms(
             focus_terms,
-            " ".join([path.relative_to(root).as_posix(), title, summary, " ".join(headings), body[:1500]]),
+            " ".join([rel_path, title, summary, " ".join(headings), body[:1500]]),
         )
         if not matched_terms:
             continue
-        score = compute_focus_score(path.relative_to(root).as_posix(), title, headings, summary, body, matched_terms)
+        score = compute_focus_score(rel_path, title, headings, summary, body, matched_terms)
         docs.append(
             SelectedDoc(
-                path=path.relative_to(root).as_posix(),
+                path=rel_path,
                 title=title,
                 kind=kind,
                 reason=related_reason(kind, matched_terms),
@@ -1055,7 +994,6 @@ def compute_focus_score(
 
 def build_watch_items(
     memory_summary: dict[str, object],
-    consolidation_summary: dict[str, object] | None,
     selected_claims: list[dict[str, object]],
 ) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
@@ -1157,24 +1095,12 @@ def build_watch_items(
             }
         )
 
-    if consolidation_summary:
-        coverage_gaps = consolidation_summary.get("coverage_gaps", [])
-        if isinstance(coverage_gaps, list) and coverage_gaps:
-            for gap in coverage_gaps[:5]:
-                items.append(
-                    {
-                        "kind": "consolidation_gap",
-                        "severity": "medium",
-                        "message": f"Consolidation gap: {gap}",
-                    }
-                )
-
     if not items:
         items.append(
             {
                 "kind": "clear",
                 "severity": "info",
-                "message": "当前没有明显的 open loops、stale docs 或 consolidation gaps。",
+                "message": "当前没有明显的 open loops 或 stale docs。",
             }
         )
     return items
@@ -1314,64 +1240,6 @@ def dedupe_preserve_order(items) -> list[str]:
         seen.add(item)
         ordered.append(item)
     return ordered
-
-
-def strip_front_matter(text: str) -> str:
-    return split_front_matter(text)[1]
-
-
-def split_front_matter(text: str) -> tuple[dict[str, str], str]:
-    if not text.startswith("---\n"):
-        return {}, text
-    parts = text.split("\n---\n", 1)
-    if len(parts) != 2:
-        return {}, text
-    raw_meta = parts[0].splitlines()[1:]
-    metadata: dict[str, str] = {}
-    for line in raw_meta:
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        metadata[key.strip()] = value.strip()
-    return metadata, parts[1]
-
-
-def is_private_document(metadata: dict[str, str]) -> bool:
-    visibility = metadata.get("memory_visibility", "").strip().lower()
-    private = metadata.get("private", "").strip().lower()
-    return visibility in {"private", "no-memory"} or private in {"true", "yes", "1"}
-
-
-def strip_private_blocks(text: str) -> tuple[str, int]:
-    count = 0
-
-    def replace(_match: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
-        return ""
-
-    parts = re.split(r"(```[\s\S]*?```)", text)
-    stripped_parts: list[str] = []
-    for part in parts:
-        if part.startswith("```"):
-            stripped_parts.append(part)
-            continue
-        inline_parts = re.split(r"(`[^`\n]*`)", part)
-        for inline_part in inline_parts:
-            if inline_part.startswith("`") and inline_part.endswith("`"):
-                stripped_parts.append(inline_part)
-            else:
-                stripped_parts.append(PRIVATE_TAG_RE.sub(replace, inline_part))
-    return "".join(stripped_parts), count
-
-
-def load_public_markdown_body(path: Path) -> str | None:
-    text = path.read_text(encoding="utf-8")
-    metadata, body = split_front_matter(text)
-    if is_private_document(metadata):
-        return None
-    stripped, _strip_count = strip_private_blocks(body)
-    return stripped
 
 
 def extract_title(text: str, fallback: str) -> str:

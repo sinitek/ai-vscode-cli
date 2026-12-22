@@ -29,7 +29,7 @@ description: Use when you need a bounded, prioritized recall path for a complex 
    - `.ch/docs/generated/memory-index/.local/recall-pack.md`
    - `.ch/docs/generated/memory-index/.local/retrieval-debug.md`
    - `.ch/docs/generated/memory-index/.local/recall-summary.json`
-3. 按建议顺序展开：
+3. 生成成功后，从本次输出目录按建议顺序展开：
    - 本文件里的 Observation Index
    - 少量 Expanded Observation Details
    - `recall-index.md`
@@ -39,7 +39,7 @@ description: Use when you need a bounded, prioritized recall path for a complex 
    - active plans
    - 相关 `design-docs/`
    - 相关 `runbooks/`
-4. 如果 recall pack 暴露了 stale 文档、open loops 或 consolidation gaps，再决定是否继续运行：
+4. 如果 recall pack 暴露了 stale 文档或 open loops，再决定是否继续运行：
    - `memory-consolidator`
    - 手动检查对应事实来源的 freshness 字段和 open loops
 
@@ -61,6 +61,8 @@ description: Use when you need a bounded, prioritized recall path for a complex 
 
 - `recall-pack.md`、`recall-summary.json`、`retrieval-debug.md` 都是 generated-only 的召回辅助层。
 - 默认输出到 ignored 的 `.ch/docs/generated/memory-index/.local/`，避免个人任务 focus 覆盖团队共享索引。
+- 每次运行重新生成索引，observation 和 claim 使用本次生成的 `summary.json`。设计文档和 runbook 使用 memory-indexer 的可见性检查读取。
+- 既有 consolidation 摘要及报告可独立保留。需要查看上提候选时，按需运行 memory-consolidator。
 - 它们用于帮助 agent 做 bounded recall 和人工审阅召回理由。
 - 它们不是新的长期事实来源，不替代原始 Markdown、`observation-registry.md`、`claim-registry.md`、设计文档或 runbook。
 - debug / summary 可以预留 claim 状态、unsupported / stale watch items 等 future-proof 字段，但不应引入外部检索 provider、向量库或数据库。
