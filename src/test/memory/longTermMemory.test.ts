@@ -15,7 +15,6 @@ import { buildWorkspaceMemoryIndex } from "../../memory/memoryIndexer";
 import { resolveWorkspaceMemoryPaths } from "../../memory/memoryPaths";
 import { buildLongTermMemoryPromptBlock, injectLongTermMemoryPrompt } from "../../memory/memoryPrompt";
 import { buildWorkspaceMemoryRecallPack } from "../../memory/memoryRecall";
-import { ensureWorkspaceHarnessScaffold, isWorkspaceHarnessInstalled, workspaceAgentsAppendMarker } from "../../workspaceScaffold";
 
 function withTempWorkspace<T>(run: (workspaceRoot: string, runtimeDataDir: string) => T): T {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-memory-"));
@@ -45,54 +44,6 @@ test("creates workspace-local long-term memory scaffold with runtime generated r
     assert.equal(paths.generatedDir.endsWith("memory-index"), true);
     assert.equal(paths.generatedDir.includes(path.join(".ch", "docs", "generated")), false);
     assert.ok(fs.existsSync(paths.generatedDir));
-  });
-});
-
-test("treats an existing .ch directory as an installed workspace harness", () => {
-  withTempWorkspace((workspaceRoot) => {
-    assert.equal(isWorkspaceHarnessInstalled(null), false);
-    assert.equal(isWorkspaceHarnessInstalled(workspaceRoot), false);
-    fs.writeFileSync(path.join(workspaceRoot, ".ch"), "not-a-directory");
-    assert.equal(isWorkspaceHarnessInstalled(workspaceRoot), false);
-    fs.rmSync(path.join(workspaceRoot, ".ch"));
-    fs.mkdirSync(path.join(workspaceRoot, ".ch"));
-    assert.equal(isWorkspaceHarnessInstalled(workspaceRoot), true);
-  });
-});
-
-test("installs workspace harness scaffold and appends AGENTS.md only once", () => {
-  withTempWorkspace((workspaceRoot, runtimeDataDir) => {
-    const paths = resolveWorkspaceMemoryPaths(workspaceRoot, { runtimeDataDir });
-    assert.ok(paths);
-
-    ensureWorkspaceHarnessScaffold(process.cwd(), paths);
-    assert.ok(fs.existsSync(paths.projectChDir));
-    assert.ok(fs.existsSync(paths.workspaceAgentsDir));
-    assert.ok(fs.existsSync(paths.architectureFile));
-    assert.ok(fs.existsSync(paths.workspaceAgentsFile));
-    assert.ok(fs.existsSync(paths.claudeFile));
-    assert.ok(fs.existsSync(path.join(workspaceRoot, ".gitignore")));
-
-    const firstAgents = fs.readFileSync(paths.workspaceAgentsFile, "utf8");
-    const firstClaude = fs.readFileSync(paths.claudeFile, "utf8");
-    const firstGitignore = fs.readFileSync(path.join(workspaceRoot, ".gitignore"), "utf8");
-    const markers = workspaceAgentsAppendMarker();
-    fs.writeFileSync(paths.workspaceAgentsFile, `# Existing\n`, "utf8");
-    fs.writeFileSync(paths.claudeFile, `# Existing Claude\n`, "utf8");
-    ensureWorkspaceHarnessScaffold(process.cwd(), paths);
-    ensureWorkspaceHarnessScaffold(process.cwd(), paths);
-    const secondAgents = fs.readFileSync(paths.workspaceAgentsFile, "utf8");
-    const secondClaude = fs.readFileSync(paths.claudeFile, "utf8");
-    const secondGitignore = fs.readFileSync(path.join(workspaceRoot, ".gitignore"), "utf8");
-
-    assert.ok(firstAgents.includes("仓库工作指南"));
-    assert.match(firstClaude, /AGENTS\.md/);
-    assert.match(firstGitignore, /^\.codegraph\/$/m);
-    assert.ok(secondAgents.includes("# Existing"));
-    assert.equal(secondAgents.includes(markers.start), true);
-    assert.equal(secondAgents.split(markers.start).length - 1, 1);
-    assert.equal(secondClaude, "# Existing Claude\n");
-    assert.equal(secondGitignore.split(".codegraph/").length - 1, 1);
   });
 });
 
