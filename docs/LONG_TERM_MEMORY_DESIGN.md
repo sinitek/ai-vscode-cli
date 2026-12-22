@@ -232,6 +232,7 @@ Working 层不是长期记忆正文的最终落盘位置。它的职责是作为
 - `generated/recall-index.md`
 - `generated/observations.jsonl`
 - `generated/recall-pack.md`
+- `generated/recall-summary.json`
 - `generated/consolidation-report.md`
 - `generated/manifest.json`
 
@@ -548,11 +549,9 @@ Loop 主从执行和红蓝辩论会产生很多高价值结构化结论。
 - 生产地址
 - 只适用于当前会话的临时敏感说明
 
-建议在记忆文件与 generated 索引生成时都支持忽略标记，例如：
+TypeScript 运行时在读取热区文件和 `PITFALLS.md` 时统一处理 [front matter 和内联私有区块](../.ch/docs/MEMORY.md#32-隐私与禁止入记忆)。索引器只对通过检查的正文建立 observation，召回、提示注入和运行时生成文件都消费该索引。当前提示词和上下文提示中显式标注的私有片段也会从召回查询和生成摘要的 focus 中剥离。
 
-- `<private>...</private>`
-- `<no-memory>...</no-memory>`
-- `memory_visibility: private`
+运行时每次召回从源文件重建索引、召回包和摘要。修改文档可见性后，下次召回会覆盖对应的旧派生文件。历史对话和先前已发送的提示词属于各自的存储和生命周期。
 
 ## 13. 分阶段落地建议
 

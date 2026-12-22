@@ -3,6 +3,7 @@ import {
   type MemoryHotFileId,
   type MemoryLayer,
   type MemorySourceFileId,
+  stripMemoryPrivateBlocks,
   writeGeneratedMemoryArtifact,
   writeGeneratedMemoryJson,
 } from "./memoryFiles";
@@ -191,7 +192,9 @@ export function buildWorkspaceMemoryRecallPack(
   const index = buildWorkspaceMemoryIndex(paths);
   writeWorkspaceMemoryIndex(paths, index);
 
-  const focus = compactWhitespace([options.prompt, ...(options.focusHints ?? [])].filter(Boolean).join(" "));
+  const focus = compactWhitespace(
+    [options.prompt, ...(options.focusHints ?? [])].filter(Boolean).map(stripMemoryPrivateBlocks).join(" "),
+  );
   const focusTokens = extractFocusTokens(focus);
   const scored = index.observations
     .map((item) => ({

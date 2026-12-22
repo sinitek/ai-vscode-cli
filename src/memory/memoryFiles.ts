@@ -26,7 +26,7 @@ export type MemoryHotFileSnapshot = MemoryHotFileDefinition & {
   absolutePath: string;
   relativePath: string;
   content: string;
-  sanitizedContent: string;
+  sanitizedContent: string | null;
   updatedAt: string | null;
   exists: boolean;
 };
@@ -39,7 +39,7 @@ export type SupplementalMemoryFileSnapshot = {
   absolutePath: string;
   relativePath: string;
   content: string;
-  sanitizedContent: string;
+  sanitizedContent: string | null;
   updatedAt: string | null;
   exists: boolean;
 };
@@ -83,6 +83,16 @@ const PRIVATE_BLOCK_PATTERNS = [
   /<persisted-output>[\s\S]*?<\/persisted-output>/gi,
   /<!--[\s\S]*?-->/g,
 ];
+
+const MEMORY_FRONT_MATTER_OPEN = /^\uFEFF?(?:[ \t]*\r?\n)*---[ \t]*\r?\n/u;
+const MEMORY_FRONT_MATTER_CLOSE = /^---[ \t]*(?:\r?\n|$)/mu;
+const MEMORY_POLICY_KEY = /^(?:"([a-z_]+)"|'([a-z_]+)'|([a-z_]+))(?=[ \t:=]|$)(.*)$/u;
+const MEMORY_POLICY_VALUE = /^[ \t]*:[ \t]*(?:"([a-z0-9_-]+)"|'([a-z0-9_-]+)'|([a-z0-9_-]+))(?:[ \t]+#.*)?[ \t]*$/u;
+const MEMORY_RECALLABLE_VALUES = new Map<string, readonly string[]>([
+  ["private", ["false", "no", "0"]],
+  ["memory_visibility", ["public"]],
+  ["status", ["active"]],
+]);
 
 function currentDateStamp(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10);
@@ -160,16 +170,64 @@ export function ensureMemoryWorkspaceScaffold(paths: WorkspaceMemoryPaths): void
   });
 }
 
-export function stripMemoryFrontMatter(content: string): string {
-  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/u, "");
+function splitMemoryFrontMatter(content: string): { metadata: string; body: string } {
+  const opening = MEMORY_FRONT_MATTER_OPEN.exec(content);
+  if (!opening) {
+    return { metadata: "", body: content };
+  }
+  const afterOpening = content.slice(opening[0].length);
+  const closing = MEMORY_FRONT_MATTER_CLOSE.exec(afterOpening);
+  if (!closing) {
+    // A leading Markdown rule can stand alone. Keep checking for explicit policy fields.
+    return { metadata: afterOpening, body: content };
+  }
+  return {
+    metadata: afterOpening.slice(0, closing.index),
+    body: afterOpening.slice(closing.index + closing[0].length),
+  };
 }
 
-export function stripMemoryPrivateBlocks(content: string): string {
-  let normalized = stripMemoryFrontMatter(content);
+function excludesMemoryDocument(line: string): boolean {
+  const field = MEMORY_POLICY_KEY.exec(line.toLowerCase());
+  if (!field) {
+    return false;
+  }
+  const [, doubleQuotedKey, singleQuotedKey, plainKey, rest] = field;
+  const allowed = MEMORY_RECALLABLE_VALUES.get(doubleQuotedKey ?? singleQuotedKey ?? plainKey);
+  if (!allowed) {
+    return false;
+  }
+  const value = MEMORY_POLICY_VALUE.exec(rest);
+  return !value || !allowed.includes(value[1] ?? value[2] ?? value[3]);
+}
+
+function hasExcludedMemoryMetadata(metadata: string): boolean {
+  const firstField = /^[ \t]*[^#\s]/mu.exec(metadata);
+  const rootIndent = firstField ? firstField[0].length - 1 : 0;
+  return metadata.split(/\r?\n/).some((line) => {
+    const field = line.trimStart();
+    return line.length - field.length <= rootIndent && excludesMemoryDocument(field);
+  });
+}
+
+export function stripMemoryFrontMatter(content: string): string {
+  return splitMemoryFrontMatter(content).body;
+}
+
+function sanitizeMemoryDocument(content: string): string | null {
+  const { metadata, body } = splitMemoryFrontMatter(content);
+  if (hasExcludedMemoryMetadata(metadata)) {
+    return null;
+  }
+  let normalized = body;
   PRIVATE_BLOCK_PATTERNS.forEach((pattern) => {
     normalized = normalized.replace(pattern, "");
   });
   return normalized.trim();
+}
+
+export function stripMemoryPrivateBlocks(content: string): string {
+  return sanitizeMemoryDocument(content) ?? "";
 }
 
 function readFileSafe(filePath: string): string {
@@ -193,7 +251,7 @@ export function readMemoryHotFiles(paths: WorkspaceMemoryPaths): MemoryHotFileSn
       absolutePath,
       relativePath: path.relative(paths.workspaceRoot, absolutePath).replace(/\\/g, "/"),
       content,
-      sanitizedContent: stripMemoryPrivateBlocks(content),
+      sanitizedContent: sanitizeMemoryDocument(content),
       updatedAt,
       exists,
     };
@@ -215,7 +273,7 @@ export function readPitfallsMemoryFile(paths: WorkspaceMemoryPaths): Supplementa
     absolutePath,
     relativePath: path.relative(paths.workspaceRoot, absolutePath).replace(/\\/g, "/"),
     content,
-    sanitizedContent: stripMemoryPrivateBlocks(content),
+    sanitizedContent: sanitizeMemoryDocument(content),
     updatedAt,
     exists,
   };

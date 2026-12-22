@@ -219,6 +219,19 @@
       ]
     },
     {
+      "id": "harness.rule.runtime_memory_visibility",
+      "name": "运行时长期记忆可见性",
+      "description": "热区和踩坑文档在构造 observation 前检查文档可见性及状态，剥离公开文档中的内联私有区块。显式且不可确认可见的文档整份排除，缺少字段的旧文档按公开文档处理。召回、提示注入及其派生文件使用过滤后的索引。",
+      "aliases": ["memory_visibility", "private", "no-memory", "记忆隐私", "默认召回"],
+      "status": "active",
+      "applies_to": ["harness.memory"],
+      "source_refs": [
+        {"path": ".ch/docs/MEMORY.md", "anchor": "隐私与禁止入记忆"},
+        {"path": "src/memory/memoryFiles.ts"},
+        {"path": "src/memory/memoryIndexer.ts"}
+      ]
+    },
+    {
       "id": "harness.rule.exec_plan_monthly_archive",
       "name": "执行计划按月归档",
       "description": "完成计划归档到 `.ch/docs/exec-plans/completed/YYYY-MM/`，不得平铺在 `completed/` 根目录；枚举历史计划时递归扫描 `completed/**/*.md` 并保留完整相对路径。",
