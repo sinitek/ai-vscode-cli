@@ -193,9 +193,10 @@ export function createWorkspacePanelMessageHandlers(
         await deps.postPanelState();
         return;
       }
-      const initialized = await deps.confirmAndInitializeWorkspaceHarness();
-      workspaceSettings.workspaceMemoryEnabled = initialized;
-      deps.saveWorkspaceSettings(workspaceSettings);
+      if (await deps.confirmAndInitializeWorkspaceHarness()) {
+        workspaceSettings.workspaceMemoryEnabled = true;
+        deps.saveWorkspaceSettings(workspaceSettings);
+      }
       await deps.postPanelState();
     },
 

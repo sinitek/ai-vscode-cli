@@ -1198,6 +1198,24 @@ test("covers model, session, workspace, and command routing through isolated ada
   assert.ok(harness.calls.webviewMessages.some((message) => message.type === "pickWorkspacePathResult" && message.canceled === true));
 });
 
+test("cancelling Harness repair preserves the saved preference and refreshes the panel", async (t) => {
+  const harness = createHarness();
+  t.after(harness.restore);
+  harness.state.workspaceSettings.workspaceMemoryEnabled = true;
+  harness.state.initializedHarness = false;
+  const request = { type: "initializeWorkspaceHarness", enabled: true } as const;
+
+  await handlePanelMessageWithDeps(request, harness.deps);
+  assert.equal(harness.state.workspaceSettings.workspaceMemoryEnabled, true);
+  assert.deepEqual(harness.calls.savedSettings, []);
+  assert.equal(harness.calls.panelStates, 1);
+
+  harness.state.initializedHarness = true;
+  await handlePanelMessageWithDeps(request, harness.deps);
+  assert.deepEqual(harness.calls.savedSettings, [{ workspaceMemoryEnabled: true }]);
+  assert.equal(harness.calls.panelStates, 2);
+});
+
 test("updates the active CLI through session and tab selection fallbacks", async (t) => {
   const harness = createHarness();
   t.after(harness.restore);
