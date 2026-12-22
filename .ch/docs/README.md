@@ -10,7 +10,7 @@
 - 设计专题：[`design-docs/index.md`](design-docs/index.md) 汇总全部 15 份专题；新设计按索引中的边界和相邻文档组织。本目录当前没有 `TEMPLATE.md` 或 `core-beliefs.md`。
 - CLI 运行事实：[`references/index.md`](references/index.md) 是参考资料导航；[CLI 接入参考](references/cli-runtime-reference.md)记录当前支持矩阵和公共运行时契约，协议/版本专题从参考索引进入。
 - 执行计划与收尾：[`exec-plans/README.md`](exec-plans/README.md)；计划模板：[`exec-plans/TEMPLATE.md`](exec-plans/TEMPLATE.md)。
-- 记忆规则与优先召回：[`MEMORY.md`](MEMORY.md)；记忆热区说明：[`memory/README.md`](memory/README.md)。
+- 记忆规则与优先召回：[`MEMORY.md`](MEMORY.md)；记忆热区说明：[`memory/README.md`](memory/README.md)；填写字段与示例见[热区记忆维护指南](runbooks/memory-maintenance.md)。
 - 运行、发布与排障：[`runbooks/README.md`](runbooks/README.md)；真实踩坑按症状查 [`runbooks/PITFALLS.md`](runbooks/PITFALLS.md)。
 - ToB / 前端体验入口：[`FRONTEND.md`](FRONTEND.md)；用户可见行为和验收仍登记在功能总表。
 - AI 开发业务本体：[`ontology/README.md`](ontology/README.md)，用于业务语义导航，不替代产品规格、设计、代码或测试。

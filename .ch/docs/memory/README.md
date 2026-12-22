@@ -53,4 +53,4 @@ related_paths:
 
 ## 相关流程
 
-热区文件是可审阅的 Markdown 事实来源。需要生成索引或召回包时，使用 `memory-indexer`、`memory-recall` 或 `memory-consolidator`；生成物的位置、隐私过滤和重建规则见[记忆流转规则](../MEMORY.md)。
+热区文件是可审阅的 Markdown 事实来源。需要生成索引或召回包时，使用 `memory-indexer`、`memory-recall` 或 `memory-consolidator`；生成物的位置、隐私过滤和重建规则见[记忆流转规则](../MEMORY.md)。条目字段和填写示例见[热区记忆维护指南](../runbooks/memory-maintenance.md)。

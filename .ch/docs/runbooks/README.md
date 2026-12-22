@@ -16,6 +16,7 @@
 - [PITFALLS.md](./PITFALLS.md)：仍有行动价值的故障判据、根因、处理和验证证据。
 - [PITFALLS_HISTORY.md](./PITFALLS_HISTORY.md)：已修复、废弃、仅历史版本有效或已下线模式的完整记录。
 - [local-development.md](./local-development.md)：开发与本地验证操作。
+- [热区记忆维护指南](./memory-maintenance.md)提供条目字段、填写示例和复核步骤。
 - [cli-process-stop-lifecycle.md](./cli-process-stop-lifecycle.md)：停止、排空和清理证据合同。
 - [loop-plus-stop-diagnosis.md](./loop-plus-stop-diagnosis.md)：Loop+ 暂停与恢复诊断。
 - [grok-model-config.md](./grok-model-config.md)：Grok 模型配置和运行行为排障。
