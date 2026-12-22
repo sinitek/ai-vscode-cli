@@ -85,19 +85,19 @@ P0/P1 完成后，将已经验证的通用约定保留式同步到插件仓库�
 - 单元测试新增/更新：实施时扩展上列既有测试，加入隐私与模板反例、自动提炼准入、中文查询、项目识别和安装保留式重跑的回归夹具。
 - 单元自测结果：复用下表的历史定向验证。所有用例数均对应各报告的源码和夹具范围，有重叠覆盖。仓库自身 Harness 升级、最终组合验证和计划余项待执行。
 - 失败处理记录：已汇报的基线反例复现了原缺陷。隔离构建的资源布局、mock 和落盘夹具问题在各任务修正后定向复跑。准入实现将计划式验证措辞误作观察结果，修正后通过。后续失败按 `.ch/docs/TESTING.md` 分类并记录重跑。
-- 功能清单：上述已合入的隐私、随包模板、自动准入、架构识别和安装状态均已同步 `.ch/docs/product-specs/FEATURE_INVENTORY.md` 的「AI 对话 / 记忆｜Harness 骨架开关与踩坑记录」条目。待中文召回结果明确后再按实际用户行为核对。仓库自身的指南和导航同步若仅调整开发协作方式，在升级报告记录产品清单无需改动的依据。
+- 功能清单：已合入的隐私、随包模板、自动准入、架构识别和安装状态均已同步 `.ch/docs/product-specs/FEATURE_INVENTORY.md` 的「AI 对话 / 记忆｜Harness 骨架开关与踩坑记录」条目。中文召回提交在同一文件补充了行为说明。仓库自身的指南和导航同步若仅调整开发协作方式，在升级报告记录产品清单无需改动的依据。
 - 相关文档同步：已合入的改动包含 `docs/LONG_TERM_MEMORY_DESIGN.md`、`.ch/docs/MEMORY.md` 和相关 Ontology 规则。仓库升级按上表仅补实际缺项，所有受影响的事实来源和引用一并核对。
 
 ### 已合入实现与验证边界
 
-以下核对以原工作区 `aa8e6a91`、合入提交和同一经典 Loop 任务的已完成子任务报告为依据。实现合入与整个验收项通过分别记录。
+以下核对以原工作区 `1fa6312a`、合入提交和同一经典 Loop 任务的已完成子任务报告为依据。实现合入与整个验收项通过分别记录。
 
 | 工作 | 实施状态 | 已报告的命令及结果边界 |
 | --- | --- | --- |
 | P0 TypeScript / Python 索引隐私 | `906fe038`、`981d8097` 已合入。热区可见性和非活动文档过滤已落地，报告确认从公开改为受限后按当前源重建对应的隔离产物。 | TypeScript 报告 `npm run build` 和 `node --preserve-symlinks --preserve-symlinks-main --test dist/test/memory/*.test.js dist/test/extensionHost/promptRuntime.test.js dist/test/extensionHost/promptRuntimeCoreCoverage.test.js` 通过，合计 58 项，其中 24 项为隐私用例。Python `python3 -B -m unittest discover -s .agents/skills/memory-indexer/tests -p 'test_*.py' -v` 通过 2 项，覆盖 14 个生成产物和同目录重建。独立 Python 召回读取既有派生输入的兼容项还需合入及证据。 |
 | P0 随包模板说明分离 | `a5114291` 已合入。七份空热区及 `PITFALLS.md` 的填写说明搬入 runbooks。 | 在 `41aeb5a4` 上 `npm run build` 通过，`node --test` 的模板、隐私、初始化与记忆定向套件 61/61。合同测试另建的同一组 11 条查询旧模板 9/11 追加、39 条 observation，新模板 0/11、0 条。有效经验和坑点命中。Python 合成经验命中，空骨架仍含文档级摘要和规则导航记录。这个结果覆盖新模板，存量旧说明过滤需另行对照。根与随包 Ontology 校验通过，单测分别 9/9。 |
 | P1 自动记忆准入 | `bd78456c` 已合入。肯定场景、措施、观察结果和来源为准，重复捕获去重，证据引用来自任务回复。 | `npm run build` 与 `node --test dist/test/memory/*.test.js dist/test/shared/workspaceScaffoldSkillPaths.test.js dist/test/extensionHost/workspaceHarnessInitialization.test.js` 通过，70/70，含否定、错误码、待验证、正例和去重。该阶段定向验收项已核对。 |
-| P1 中文召回 | 截至此基线，仓库尚无对应合入提交或完成报告。 | 等待固定对照、词元边界与预算的结果。 |
+| P1 中文召回 | `f62cac07` 通过 `1fa6312a` 已合入。提交包含 `memoryRecall.ts`、`memoryRecallCjk.test.ts` 和功能清单说明。 | 合入已核对，固定对照的命中、误召回和追加字符数等待完成报告。 |
 | P1 架构初始化 | `5bec4a48` 已合入。按根和子项目清单提供验证候选，未知项目依事实补查，二次确认保留。 | `npm run build` 和 `node --test` 的 `architectureInitialization`、`workspaceHarnessInitialization` 与模型设置宿主夹具共 47/47，含 9 个架构初始化用例。真实架构正文与图形宿主仍待覆盖。 |
 | P1 安装器幂等性 | `0d7c2da6` 已合入，整合基线为 `3e235024`。完整度检查和补缺共用逻辑，现有项目内容保留。 | 隔离 `npm run build` 及 `node --test --test-reporter=tap` 的安装器、模板、记忆、宿主、Webview 与 CodeGraph 定向套件共 397/397。含真实文件系统上的两次安装、并发与恢复夹具。根 Ontology 校验及 9 项单测通过。该阶段安装器定向验收项已核对。 |
 
@@ -108,6 +108,7 @@ P0/P1 完成后，将已经验证的通用约定保留式同步到插件仓库�
 - [x] 核对 Harness² 调研和当前入口，形成 P0/P1 验收矩阵。
 - [x] 合入 P0 TypeScript/Python 索引隐私过滤与随包模板分离，收录各阶段定向结果。
 - [x] 合入 P1 自动记忆准入、架构项目识别和安装器幂等修复，收录定向结果与已同步事实来源。
+- [x] 核对 P1 中文召回实现和功能清单已合入。
 - [x] 对比仓库 Harness 和随包模板，列明保留式升级路径、保护项和依赖。
 - [ ] 收齐 P1 中文召回和 P0 Python 旧派生输入的实现与验证，核对存量旧说明的对照缺口及最终组合结果。
 - [ ] P0/P1 完成后实施仓库自身 Harness 保留式升级，补齐链接与必要的事实来源同步，验证受保护内容。
