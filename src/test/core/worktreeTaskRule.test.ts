@@ -7,9 +7,18 @@ import * as ts from "typescript";
 
 import { appendWorktreeTaskRule, WORKTREE_TASK_RULE } from "../../worktreeTaskRule";
 
-test("worktree 任务规则使用工作区默认目录并要求完成前合并", () => {
+test("worktree 规则要求写入前检查改动范围，仅对简单且无冲突的小改动直接写入", () => {
+  assert.match(WORKTREE_TASK_RULE, /写入前[^。]*目标文件[^。]*git status --short/u);
+  assert.match(WORKTREE_TASK_RULE, /未提交改动、未跟踪文件和并行任务的写入范围/u);
+  assert.match(WORKTREE_TASK_RULE, /少数文件[^。]*少量[^。]*确认无冲突[^。]*直接在原工作区修改，无需创建 worktree/u);
+  assert.match(WORKTREE_TASK_RULE, /范围或风险变化[^。]*重新判断/u);
+  assert.doesNotMatch(WORKTREE_TASK_RULE, /本轮若涉及写入文件，开始任何改动前，必须/u);
+});
+
+test("明确要求隔离或无法确认安全时必须创建 worktree，合并核对后清理", () => {
+  assert.match(WORKTREE_TASK_RULE, /用户明确要求使用 worktree[^。]*无法排除冲突[^。]*必须在写入前[^。]*创建独立 worktree/u);
   assert.match(WORKTREE_TASK_RULE, /当前工作区根目录的 `\.worktree\/<任务名>` 子目录/u);
-  assert.match(WORKTREE_TASK_RULE, /合并回当前工作区/u);
+  assert.match(WORKTREE_TASK_RULE, /合并回当前工作区[^。]*核对[^。]*git worktree remove/u);
   assert.match(WORKTREE_TASK_RULE, /删除本任务创建的 worktree 目录以释放空间/u);
   assert.match(WORKTREE_TASK_RULE, /未合并的 worktree 变更不能报告为已完成/u);
   assert.equal(appendWorktreeTaskRule("原始任务"), `原始任务\n\n${WORKTREE_TASK_RULE}`);

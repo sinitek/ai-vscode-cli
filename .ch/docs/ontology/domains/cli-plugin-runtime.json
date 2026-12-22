@@ -945,7 +945,7 @@
       "id": "plugin.rule.worktree_task_execution",
       "name": "工作区 Worktree 写入任务设置",
       "kind": "business_rule",
-      "description": "AI 对话输入区 worktree 复选框按工作区设置保存，默认关闭。开启时 Vibe 的写入任务提示要求开始改动前创建独立 Git worktree；用户未指定目录时使用当前工作区根目录下 `.worktree/<任务名>`，完成前将变更合并回当前工作区、核对结果，再删除本任务创建的 worktree 目录释放空间。新建 Loop / Loop+ 父任务保存工作区开关快照，并只在写入子任务提示中应用相同要求；旧任务缺少快照时按关闭处理。",
+      "description": "AI 对话输入区 worktree 复选框按工作区保存，默认关闭。开启后 Vibe 提示要求模型写入前核对目标文件、Git 状态和并行写入。仅少数文件的简单小改动且确认无冲突时直接在原工作区修改，范围或风险变化时重新判断。用户明确要求隔离或不满足直接修改条件时，先创建独立 worktree（默认 `.worktree/<任务名>`），完成前合并回原工作区、核对并清理。新建 Loop / Loop+ 父任务保存开关快照，仅子任务按快照应用相同规则。旧任务缺少快照时按关闭处理。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",

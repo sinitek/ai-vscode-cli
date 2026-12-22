@@ -24,7 +24,9 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 ### Worktree 写入任务选项
 
-聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在运行前按当前工作区设置给实际模型提示追加写入规则。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有子任务运行入口按该快照给子任务实际模型提示追加同一规则。旧任务记录缺少字段时按关闭处理。补充规则默认要求写入任务在当前工作区 `.worktree/<任务名>` 中创建并使用 worktree，完成前合并回当前工作区、核对结果，然后删除本任务创建的 worktree 目录释放空间。
+聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在运行前按当前工作区设置给实际模型提示追加写入规则。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有子任务运行入口按该快照给子任务实际模型提示追加同一规则。旧任务记录缺少字段时按关闭处理。
+
+`runPrompt` 通过 `appendWorktreeTaskRule` 将原工作区路径和共享规则追加到 `modelPrompt`。执行模型在写入前结合目标文件、原工作区 `git status --short` 结果和并行写入范围判断。只有简单、局部且确认无冲突的小改动可以直接写入原工作区，范围或风险变化时重新判断。用户明确要求隔离、改动较大或无法排除冲突时，模型负责创建独立 worktree、合并回原工作区、核对和清理。宿主不执行 Git 操作。
 
 复选框与标签共用悬停区域。说明气泡使用现有的 Webview 浮层主题样式，定位在控件上方，窄面板内自动换行并限制在视口宽度内。键盘焦点也可触发，按 Escape 可关闭。
 

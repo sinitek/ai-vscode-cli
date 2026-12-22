@@ -273,7 +273,9 @@ test("worktree checkbox sits before common commands and links to its usage toolt
   const commonCommand = html.indexOf('id="commonCommandButton"');
   assert.ok(checkbox >= 0 && checkbox < commonCommand);
   assert.match(html, /<label class="worktree-toggle" for="worktreeEnabled">\s*<input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip"\s*\/>\s*<span>worktree<\/span>/u);
-  assert.match(html, /id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>[^<]*独立的 Git 工作树[^<]*减少[^<]*合并[^<]*删除临时工作树/u);
+  const tooltip = html.match(/id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>([^<]*)/u)?.[1] ?? "";
+  assert.match(tooltip, /少数文件.*小改动.*无冲突.*直接在当前工作区修改/u);
+  assert.match(tooltip, /独立的 Git 工作树.*合并.*核对.*删除临时工作树/u);
   assert.match(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, /key: "worktreeEnabled"/u);
 });
 
