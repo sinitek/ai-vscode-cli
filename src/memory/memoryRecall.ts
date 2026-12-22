@@ -81,31 +81,94 @@ function compactWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-function extractFocusTokens(value: string): string[] {
+type FocusTokens = {
+  keywords: string[];
+  shortCjk: string[];
+  embeddedCjkShort: string[];
+  cjkFourgrams: string[];
+};
+
+type TextTokens = {
+  keywords: Set<string>;
+  cjkBigrams: Set<string>;
+  cjkTrigrams: Set<string>;
+  cjkFourgrams: Set<string>;
+  shortCjk: Set<string>;
+};
+
+function extractTextTokens(value: string): TextTokens {
+  const keywords = new Set<string>();
+  const cjkBigrams = new Set<string>();
+  const cjkTrigrams = new Set<string>();
+  const cjkFourgrams = new Set<string>();
+  const shortCjk = new Set<string>();
   const matched = value.match(/[\p{L}\p{N}_-]+/gu) ?? [];
-  const seen = new Set<string>();
+
   matched.forEach((token) => {
-    const normalized = token.toLowerCase();
-    const hasHan = /\p{Script=Han}/u.test(normalized);
-    if (!hasHan && normalized.length < 2) {
-      return;
-    }
-    if (STOP_WORDS.has(normalized)) {
-      return;
-    }
-    seen.add(normalized);
+    const parts = token.match(/\p{Script=Han}+|[^\p{Script=Han}]+/gu) ?? [];
+    parts.forEach((part) => {
+      if (/^\p{Script=Han}+$/u.test(part)) {
+        if (part.length >= 2 && part.length <= 3 && !STOP_WORDS.has(part)) {
+          shortCjk.add(part);
+        }
+        for (let index = 0; index <= part.length - 2; index += 1) {
+          const bigram = part.slice(index, index + 2);
+          if (!STOP_WORDS.has(bigram)) {
+            cjkBigrams.add(bigram);
+          }
+        }
+        for (let index = 0; index <= part.length - 3; index += 1) {
+          const trigram = part.slice(index, index + 3);
+          if (!STOP_WORDS.has(trigram)) {
+            cjkTrigrams.add(trigram);
+          }
+        }
+        for (let index = 0; index <= part.length - 4; index += 1) {
+          cjkFourgrams.add(part.slice(index, index + 4));
+        }
+        return;
+      }
+
+      const normalized = part.toLowerCase();
+      if (normalized.length >= 2 && !STOP_WORDS.has(normalized)) {
+        keywords.add(normalized);
+      }
+    });
   });
-  return [...seen];
+
+  return { keywords, cjkBigrams, cjkTrigrams, cjkFourgrams, shortCjk };
 }
 
-function scoreObservation(observation: MemoryObservation, focusTokens: string[], focusText: string): number {
-  const keywordSet = new Set(observation.keywords);
+function extractFocusTokens(value: string): FocusTokens {
+  const tokens = extractTextTokens(value);
+  return {
+    keywords: [...tokens.keywords],
+    shortCjk: [...tokens.shortCjk],
+    embeddedCjkShort: [...tokens.cjkBigrams, ...tokens.cjkTrigrams],
+    cjkFourgrams: [...tokens.cjkFourgrams],
+  };
+}
+
+function scoreObservation(observation: MemoryObservation, focusTokens: FocusTokens, focusText: string): number {
+  const textTokens = extractTextTokens(`${observation.title}\n${observation.summary}`);
+  const keywordSet = new Set([...observation.keywords, ...textTokens.keywords]);
   let matchedCount = 0;
-  focusTokens.forEach((token) => {
+  focusTokens.keywords.forEach((token) => {
     if (keywordSet.has(token)) {
       matchedCount += 1;
     }
   });
+
+  const titleTokens = extractTextTokens(observation.title);
+  const hasCjkMatch = focusTokens.shortCjk.some((token) => token.length === 2
+    ? textTokens.cjkBigrams.has(token)
+    : textTokens.cjkTrigrams.has(token))
+    || focusTokens.cjkFourgrams.some((token) => textTokens.cjkFourgrams.has(token))
+    || focusTokens.embeddedCjkShort.some((token) => titleTokens.shortCjk.has(token));
+  if (hasCjkMatch) {
+    matchedCount += 1;
+  }
+
   if (matchedCount === 0) {
     const normalizedFocus = focusText.toLowerCase();
     if (normalizedFocus.length < 4) {
