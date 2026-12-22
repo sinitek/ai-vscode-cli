@@ -37,6 +37,6 @@
 - `FEATURE_INVENTORY.md` 是能力索引；验证细节留在执行计划、测试报告或对应规格中。
 - product specs 可以保持很薄，但不能被 ontology 或执行计划替代；ontology 只压缩概念关系，执行计划只记录本次执行范围、验收与验证。
 - `memory/` 只保留跨会话优先需要知道的短信息；长过程回到执行计划或规格。
-- 真实踩坑先按 `.ch/docs/runbooks/PITFALLS.md` 的模板记录；尚未形成稳定规避法的风险仍留在 `memory/ACTIVE_RISKS.md`。
+- 真实踩坑按[坑点条目示例](runbooks/README.md#坑点条目示例)写入[避坑指南索引](runbooks/PITFALLS.md)。尚未形成稳定规避法的风险仍留在 `memory/ACTIVE_RISKS.md`。
 - ontology 只做语义压缩和事实来源导航，冲突时回到 source refs 核对。
 - 新增目录前，优先判断是否能放进现有分类；确需新增时要说明为什么现有入口不足。

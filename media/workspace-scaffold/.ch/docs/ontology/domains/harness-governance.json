@@ -224,8 +224,8 @@
       "applies_to": ["harness.runbook", "harness.memory", "harness.agent_rules"],
       "source_refs": [
         {"path": "AGENTS.md", "anchor": "工作方式"},
-        {"path": ".ch/docs/runbooks/README.md", "anchor": "维护规则"},
-        {"path": ".ch/docs/runbooks/PITFALLS.md", "anchor": "记录原则"}
+        {"path": ".ch/docs/runbooks/README.md", "anchor": "记录原则"},
+        {"path": ".ch/docs/runbooks/PITFALLS.md", "anchor": "当前有效条目"}
       ]
     }
   ]
