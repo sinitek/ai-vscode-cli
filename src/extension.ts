@@ -1,5 +1,5 @@
 import { hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions, type PiLaunchSelection, type PiSessionOptionsChange } from "./extensionHost/piSessionOptions";
-import { isPiThinkingLevel, isPiThinkingPreference, resolvePiAgentDirectory, toPiNativeThinkingLevel, type PiThinkingPreference } from "./config/piConfig";
+import { isPiThinkingLevel, isPiThinkingPreference, resolvePiAgentDirectory, type PiThinkingPreference } from "./config/piConfig";
 import { resolvePiGlobalRulesPath } from "./config/piAgentConfig";
 import { splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
@@ -245,16 +245,14 @@ import {
   resolveLoopTaskAtCreationBoundary,
 } from "./extensionHost/loopOrchestration";
 import { createLoopPlusRuntimeAdapter, selectLoopPlusContinuationDetail } from "./extensionHost/loopPlusRuntimeAdapter";
-import { createGrokReviewTransport, grokReviewRoute } from "./extensionHost/loopPlusGrokReviewTransport";
+import { createGrokReviewTransport } from "./extensionHost/loopPlusGrokReviewTransport";
 import { createPiReviewTransport, readPiReviewBinding, verifyPiReviewBinding } from "./extensionHost/loopPlusPiReviewTransport";
 import { readGrokReviewProvider } from "./interactive/grokReviewProvider";
-import { createCodexReviewTransport, type CodexReviewBinding } from "./extensionHost/loopplusclonereviewcodextransport";
+import { createCodexReviewTransport } from "./extensionHost/loopplusclonereviewcodextransport";
 import { createLoopPlusReviewMaterials } from "./extensionHost/loopPlusReviewMaterials";
 import { prepareLoopPlusReviewPermit, reviewTaskReadFailure } from "./extensionHost/loopPlusReviewPermit";
-import { readLoopPlusMainReviewBinding, readLoopPlusMainReviewIdentity, waitForLoopPlusReviewCompaction, type ReviewMainTarget } from "./extensionHost/loopPlusMainReviewBinding";
+import { createLoopPlusReviewRoutes } from "./extensionHost/loopPlusReviewRoutes";
 import { supportsLoopPlusCloneReview } from "./loopplusclonereview";
-import { CodexReviewBindingTrace, type BindingReporter } from "./interactive/codexReviewBindingTrace";
-import type { CloneReviewBindingDiagnosticReason, CloneReviewRoute } from "./loopplusclonereview";
 import type { CloneReviewOwner } from "./extensionHost/loopPlusOrchestration";
 import type { LoopPlusPromptTarget } from "./extensionHost/loopPlusOrchestration";
 import { logLoopPlusRuntimeEvent } from "./extensionHost/loopPlusDiagnostics";
@@ -3653,10 +3651,10 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
           && readToolSettings().loopPlusCloneReviewEnabled !== false
           ? readLoopTaskRecord(task.id, { waitForIdentityLock: true }) : null;
         const identity = main?.status === "running" && target
-          ? readLoopPlusMainReviewIdentity(main, target, mainReviewDependencies(target.cli)) : undefined;
+          ? loopPlusReviewRoutes.readIdentity(main, target) : undefined;
         let questionInput: PromptRunInput = input;
         if (main && target && identity?.model) {
-          const thinking = main.originProfile?.mainThinkingMode ?? currentCloneReviewRoute(main, target)?.route.thinking;
+          const thinking = main.originProfile?.mainThinkingMode ?? loopPlusReviewRoutes.readRoute(main, target)?.route.thinking;
           const configId = main.modelRouting?.main.configId ?? main.originProfile?.configId;
           questionInput = { ...input, loopPlusReviewBinding: true, model: identity.model, thinkingModeOverride: thinking,
             executionProfile: buildConversationExecutionProfile(configId, identity.model, thinking) };
@@ -4861,191 +4859,35 @@ function canAutoResumeLoopPlusMain(task: LoopTaskRecord, target: LoopPlusPromptT
   return thread === nativeSessionId;
 }
 
-function mainReviewDependencies(cli: ReviewMainTarget["cli"] = "codex", trace?: CodexReviewBindingTrace): Parameters<typeof readLoopPlusMainReviewBinding>[2] {
-  return {
-    workspaceKey: activeWorkspaceKey,
-    getTab: (id) => getConversationTabById(id),
-    tabContext: trace ? tab => trace.measureSync("tab-context", () => resolveConversationTabRunContext(tab)) : resolveConversationTabRunContext,
-    selection: (session) => {
-      if (cli === "pi") {
-        const binding = readPiReviewBinding(interactiveRunnerManager.getPiRunner(session));
-        return binding ? { configId: binding.launch.configId, model: binding.launch.selectedModel } : null;
-      }
-      if (cli !== "grok") return interactiveRunnerManager.getCodexRunnerSelection(session);
-      const entry = interactiveRunnerManager.getGrokReviewEntry(session);
-      return entry ? { configId: entry.configId ?? null, model: entry.model } : null;
-    },
-    mappedThread: (session) => resolveInteractiveMappedId(cli, session),
-    readBinding: (session, thread) => interactiveRunnerManager.getCodexRunner(session)?.readCloneReviewBinding(thread),
-  };
-}
+const loopPlusReviewRoutes = createLoopPlusReviewRoutes({
+  workspaceKey: () => activeWorkspaceKey,
+  workspaceRoot: resolveWorkspaceCwd,
+  getTab: getConversationTabById,
+  tabContext: resolveConversationTabRunContext,
+  mappedThread: resolveInteractiveMappedId,
+  readTask: readLoopTaskRecord,
+  isDeactivating: () => isExtensionDeactivating,
+  reviewEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
+  activeCompaction: tabId => loopMainQuestionQueue.getActiveCompaction(tabId),
+  compactionTimeoutMs: AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS,
+}, {
+  codex: {
+    runner: session => interactiveRunnerManager.getCodexRunner(session),
+    selection: session => interactiveRunnerManager.getCodexRunnerSelection(session),
+  },
+  grok: {
+    entry: session => interactiveRunnerManager.getGrokReviewEntry(session),
+    readProvider: (model, onReadError) => readGrokReviewProvider(model, process.env, onReadError),
+  },
+  pi: {
+    runner: session => interactiveRunnerManager.getPiRunner(session),
+    readBinding: readPiReviewBinding,
+    verifyBinding: verifyPiReviewBinding,
+    realpath: root => fs.promises.realpath(root),
+  },
+});
 
 const loopPlusReviewMaterials = createLoopPlusReviewMaterials({ readRuns: () => readTaskStore().runs, readMessages: loadSessionMessages });
-
-function currentCloneReviewRoute(task: LoopTaskRecord, target: ReviewMainTarget, report?: BindingReporter) {
-  if (target.cli === "pi") {
-    const main = readLoopPlusMainReviewIdentity(task, target, mainReviewDependencies("pi"), report);
-    if (!main) return;
-    const runner = interactiveRunnerManager.getPiRunner(main.sessionId);
-    const binding = readPiReviewBinding(runner);
-    if (!binding || !runner) { report?.("binding-context-missing"); return; }
-    if (binding.sessionFile !== main.thread || binding.uiSessionId !== main.sessionId) {
-      report?.("thread-mismatch");
-      return;
-    }
-    const taskThinking = task.originProfile?.mainThinkingMode;
-    if (taskThinking && toPiNativeThinkingLevel(taskThinking) !== toPiNativeThinkingLevel(binding.route.thinking)) {
-      report?.("route-changed");
-      return;
-    }
-    return { cli: "pi" as const, runner, binding, route: binding.route };
-  }
-  if (target.cli === "grok") {
-    const main = readLoopPlusMainReviewIdentity(task, target, mainReviewDependencies("grok"), report);
-    if (!main) return;
-    const entry = interactiveRunnerManager.getGrokReviewEntry(target.sessionId);
-    if (!entry) { report?.("runner-unavailable"); return; }
-    if (entry.cwd !== resolveWorkspaceCwd()) { report?.("permit-workspace-changed"); return; }
-    const binding = entry.runner.readReviewIdentity(main.thread);
-    if (!binding) { report?.("binding-context-missing"); return; }
-    if (binding.model !== main.model || task.originProfile?.mainThinkingMode && entry.thinkingMode !== task.originProfile.mainThinkingMode) {
-      report?.("route-changed");
-      return;
-    }
-    return { cli: "grok" as const, binding, route: grokReviewRoute(binding, entry.configId, entry.thinkingMode) };
-  }
-  const binding = readLoopPlusMainReviewBinding(task, target, mainReviewDependencies(), report);
-  if (!binding) return undefined;
-  const route: CloneReviewRoute = Object.freeze({ cli: "codex", configId: binding.configurationId,
-    model: binding.model, thinking: binding.thinking, mainSessionId: binding.mainSessionId });
-  return { cli: "codex" as const, route, binding };
-}
-
-async function awaitCurrentCloneReviewBinding(
-  owner: CloneReviewOwner, reportDiagnostic?: BindingReporter, signal?: AbortSignal,
-  expected?: { binding: CodexReviewBinding; root: string; runner: ReturnType<typeof interactiveRunnerManager.getCodexRunner> },
-) {
-  const trace = new CodexReviewBindingTrace();
-  let outcome: CloneReviewBindingDiagnosticReason = "binding-refresh-failed";
-  const report = (reason: CloneReviewBindingDiagnosticReason) => {
-    if (reason === "compaction-finished") reportDiagnostic?.(reason);
-    else if (outcome === "binding-refresh-failed" || (reason !== "binding-refresh-failed" && reason !== "identity-changed")) outcome = reason;
-  };
-  const interrupted = () => trace.interrupted();
-  signal?.addEventListener("abort", interrupted, { once: true });
-  try {
-    const session = owner.target.sessionId;
-    if (!session) {
-      report("session-unavailable");
-      return undefined;
-    }
-    const thread = resolveInteractiveMappedId("codex", session) ?? session;
-    const root = expected?.root ?? resolveWorkspaceCwd();
-    const result = await trace.measure("compaction", () => waitForLoopPlusReviewCompaction(
-      () => loopMainQuestionQueue.getActiveCompaction(owner.target.tabId), signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS));
-    if (result) {
-      report(result);
-      if (result !== "compaction-finished") return undefined;
-    }
-    // Compaction can register a replacement while admission is waiting. A fork,
-    // however, must still use the runner that authorized its frozen route.
-    const runner = interactiveRunnerManager.getCodexRunner(session);
-    if (expected && expected.runner !== runner) {
-      report("runner-replaced");
-      return undefined;
-    }
-    if (!runner) {
-      report("runner-unavailable");
-      return undefined;
-    }
-    const current = () => trace.measureSync("task-identity", () => {
-      if (signal?.aborted) { report("binding-refresh-cancelled"); return false; }
-      if (!root || resolveWorkspaceCwd() !== root) { report("permit-workspace-changed"); return false; }
-      if (isExtensionDeactivating) { report("host-deactivating"); return false; }
-      if (!owner.reviewEnabledAtTrigger && readToolSettings().loopPlusCloneReviewEnabled === false) { report("disabled"); return false; }
-      if (interactiveRunnerManager.getCodexRunner(session) !== runner) {
-        report("runner-replaced");
-        return false;
-      }
-      const task = trace.measureSync("task-read", () => readLoopTaskRecord(owner.taskId, {
-        waitForIdentityLock: true,
-        onUnavailable: reason => report(reviewTaskReadFailure(reason)),
-      }));
-      if (!task) { trace.reject("task-read"); return false; }
-      if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) {
-        report("task-inactive");
-        return false;
-      }
-      const identity = readLoopPlusMainReviewIdentity(task, owner.target, mainReviewDependencies("codex", trace), report, thread);
-      if (!identity) return false;
-      if (expected && expected.binding.mainSessionId !== thread) { report("thread-mismatch"); return false; }
-      if (expected && (identity.model !== expected.binding.model
-        || task.originProfile?.mainThinkingMode && task.originProfile.mainThinkingMode !== expected.binding.thinking)) {
-        report("route-changed");
-        return false;
-      }
-      return true;
-    });
-    if (!await runner.refreshCloneReviewBindingForReview(thread, report, { current, expectedProvider: expected?.binding, signal, trace })
-      || !current()) return undefined;
-    const binding = runner.readCloneReviewBinding(thread);
-    if (binding) outcome = "binding-refreshed";
-    else report(runner.cloneReviewContextFailure(thread) ?? "binding-context-missing");
-    return binding;
-  } finally {
-    signal?.removeEventListener("abort", interrupted);
-    reportDiagnostic?.(signal?.aborted ? "binding-refresh-cancelled" : outcome, trace.snapshot());
-  }
-}
-
-async function refreshMainReviewBinding(owner: CloneReviewOwner, report?: BindingReporter, signal?: AbortSignal) {
-  if (owner.target.cli === "codex") return awaitCurrentCloneReviewBinding(owner, report, signal);
-  if (owner.target.cli !== "grok" && owner.target.cli !== "pi") return undefined;
-  const wait = await waitForLoopPlusReviewCompaction(() => loopMainQuestionQueue.getActiveCompaction(owner.target.tabId),
-    signal, AUTO_COMPACT_AFTER_RUN_TIMEOUT_MS);
-  if (wait) { report?.(wait); if (wait !== "compaction-finished") return undefined; }
-  const current = () => {
-    if (signal?.aborted) { report?.("binding-refresh-cancelled"); return undefined; }
-    if (isExtensionDeactivating) { report?.("host-deactivating"); return undefined; }
-    if (!owner.reviewEnabledAtTrigger && readToolSettings().loopPlusCloneReviewEnabled === false) { report?.("disabled"); return undefined; }
-    let missing: CloneReviewBindingDiagnosticReason = "task-read-unavailable";
-    const task = readLoopTaskRecord(owner.taskId, { waitForIdentityLock: true,
-      onUnavailable: reason => { missing = reviewTaskReadFailure(reason); } });
-    if (!task) { report?.(missing); return; }
-    if (task.status !== "running" || task.runtimeInterrupted || task.userStopSource) {
-      report?.("task-inactive");
-      return undefined;
-    }
-    const verified = currentCloneReviewRoute(task, owner.target, report);
-    return verified?.cli === owner.target.cli && verified.cli !== "codex" ? verified : undefined;
-  };
-  const verified = current();
-  if (!verified) return;
-  const { binding } = verified;
-  if (verified.cli === "pi") {
-    const root = resolveWorkspaceCwd();
-    if (!root || await fs.promises.realpath(root).catch(() => undefined) !== verified.binding.launch.cwd) {
-      report?.("permit-workspace-changed");
-      return;
-    }
-    if (!await verifyPiReviewBinding(verified.runner, verified.binding) || current()?.binding !== binding) {
-      report?.("route-changed");
-      return;
-    }
-    return verified.binding;
-  }
-  const grokBinding = verified.binding;
-  let unreadable = false;
-  const provider = await readGrokReviewProvider(grokBinding.model, process.env, () => { unreadable = true; });
-  if (!provider || provider.providerIdentity !== grokBinding.providerIdentity || provider.apiKey !== grokBinding.apiKey) {
-    report?.(unreadable ? "provider-unavailable" : provider ? "route-changed" : "unverified-route");
-    return;
-  }
-  const latest = current();
-  if (!latest) return;
-  if (latest.binding !== grokBinding) { report?.("route-changed"); return; }
-  return grokBinding;
-}
 
 function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAdapter> {
   if (!loopPlusRuntimeAdapter) {
@@ -5057,11 +4899,9 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
         readTask: readLoopTaskRecord,
         resolveTarget: parent => resolveLoopMainPromptTarget(parent, { createIfMissing: false }),
         thread: main => resolveInteractiveMappedId(main.cli, main.sessionId) ?? main.sessionId,
-        runner: main => main.cli === "codex" ? interactiveRunnerManager.getCodexRunner(main.sessionId)
-          : main.cli === "pi" ? interactiveRunnerManager.getPiRunner(main.sessionId)
-            : interactiveRunnerManager.getGrokReviewEntry(main.sessionId)?.runner,
-        currentRoute: currentCloneReviewRoute,
-        refresh: refreshMainReviewBinding,
+        runner: loopPlusReviewRoutes.readPermitRunner,
+        currentRoute: loopPlusReviewRoutes.readRoute,
+        refresh: loopPlusReviewRoutes.refresh,
         materials: loopPlusReviewMaterials,
       }, task, target, scope),
       observeNativeCloneReviewCompletion: (request, run) => {
@@ -5080,10 +4920,10 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
         },
         observeVersion: true,
         diagnosticSink: logLoopPlusCloneReviewDiagnostic,
-        awaitRouteVerification: async (owner, reportDiagnostic, signal) => !!await refreshMainReviewBinding(owner, reportDiagnostic, signal),
+        awaitRouteVerification: async (owner, reportDiagnostic, signal) => !!await loopPlusReviewRoutes.refresh(owner, reportDiagnostic, signal),
         readEnabled: () => readToolSettings().loopPlusCloneReviewEnabled !== false,
         refreshRoute: async (owner, reportDiagnostic, signal, onVerified) => {
-          const binding = await refreshMainReviewBinding(owner, reportDiagnostic, signal);
+          const binding = await loopPlusReviewRoutes.refresh(owner, reportDiagnostic, signal);
           if (binding) onVerified?.(binding);
           return !!binding;
         },
@@ -5096,26 +4936,15 @@ function getLoopPlusRuntimeAdapter(): ReturnType<typeof createLoopPlusRuntimeAda
           if (!workspaceRoot) { report?.("permit-workspace-changed"); return; }
           if (!owner.target.sessionId) { report?.("session-unavailable"); return; }
           const mainTarget = owner.target;
-          const verified = currentCloneReviewRoute(task, mainTarget, report);
+          const verified = loopPlusReviewRoutes.readRoute(task, mainTarget, report);
           if (!verified) return;
           const { route } = verified;
-          const runner = verified.cli === "codex" ? interactiveRunnerManager.getCodexRunner(owner.target.sessionId) : null;
           const transport = verified.cli === "pi" ? createPiReviewTransport(verified.binding, {
             readEvidence: loopPlusReviewMaterials.readEvidence,
-            beforeFork: async (signal, reportDiagnostic) => {
-              const refreshed = await refreshMainReviewBinding(owner, reportDiagnostic, signal);
-              return refreshed === verified.binding && resolveWorkspaceCwd() === workspaceRoot;
-            },
+            beforeFork: loopPlusReviewRoutes.preparePiFork(owner, verified, workspaceRoot),
           }) : verified.cli === "grok" ? createGrokReviewTransport(verified.binding, route, loopPlusReviewMaterials.readEvidence) : createCodexReviewTransport(verified.binding, {
             readEvidence: loopPlusReviewMaterials.readEvidence,
-            beforeFork: async (signal, reportDiagnostic) => {
-              const refreshed = await awaitCurrentCloneReviewBinding(owner, reportDiagnostic, signal,
-                { binding: verified.binding, root: workspaceRoot, runner });
-              if (signal.aborted || !refreshed) return false;
-              if (refreshed.configurationId === route.configId) return true;
-              reportDiagnostic?.("route-changed");
-              return false;
-            },
+            beforeFork: loopPlusReviewRoutes.prepareCodexFork(owner, verified, workspaceRoot),
           });
           return {
             taskId: task.id, currentRoute: route, verified: { route, confinement: "frozen-input-only/no-writes" as const }, transport,

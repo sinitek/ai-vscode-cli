@@ -598,6 +598,7 @@
       ],
       "implementation_paths": [
         "src/loopTaskStore.ts",
+        "src/classicLoopSubtaskMerge.ts",
         "src/loopGroupChat.ts",
         "src/loopSubtaskExecutionRoot.ts",
         "src/loopSubtaskLifecycle.ts",
@@ -612,6 +613,10 @@
         {
           "path": "ARCHITECTURE.md",
           "anchor": "Loop 子任务执行隔离"
+        },
+        {
+          "path": "src/classicLoopSubtaskMerge.ts",
+          "anchor": "rebaseClassicSubtaskPatch"
         },
         {
           "path": "src/loopMainDecision.ts"
@@ -6580,8 +6585,12 @@
           "path": "src/sessionLifecycle.ts"
         },
         {
-          "path": "src/extension.ts",
-          "anchor": "currentCloneReviewRoute"
+          "path": "src/extensionHost/loopPlusReviewRoutes.ts",
+          "anchor": "readPiRoute"
+        },
+        {
+          "path": "src/extensionHost/loopPlusPiReviewTransport.ts",
+          "anchor": "verifyPiReviewBinding"
         },
         {
           "path": "src/test/session/sessionLifecycleCoreCoverage.test.ts"
@@ -6624,7 +6633,12 @@
       ],
       "source_refs": [
         {
-          "path": "src/extensionHost/loopPlusMainReviewBinding.ts"
+          "path": "src/extensionHost/loopPlusMainReviewBinding.ts",
+          "anchor": "readLoopPlusMainReviewIdentity"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewRoutes.ts",
+          "anchor": "createLoopPlusReviewRoutes"
         },
         {
           "path": "src/extensionHost/loopPlusReviewPermit.ts",
@@ -6633,6 +6647,14 @@
         {
           "path": "src/extensionHost/loopPlusOrchestration.ts",
           "anchor": "startParallelReview"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "prepareParallelReview"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewProbe.ts",
+          "anchor": "createLoopPlusReviewProbe"
         },
         {
           "path": "src/loopPlusScheduler.ts",

@@ -1,4 +1,5 @@
 import { createLoopPlusReviewSlots } from "./loopPlusReviewSlots";
+import { createLoopPlusReviewProbe } from "./loopPlusReviewProbe";
 import { getLoopBlockerPauseIssue, isLoopBlockerSummary } from "../loopBlocker";
 import type { LoopMainActivity } from "../loopConversationPresentation";
 import { findConflict } from "../loopPlusSchedulerRules";
@@ -27,8 +28,7 @@ import { isLoopMainStartupConfigLockTimeout, RUNTIME_CONFIG_LOCK_TIMEOUT } from 
 import { applyLoopModelRoutingToPrompt } from "../loopModelSwitch";
 import { appendLoopSubtaskFailureEvidence, getLoopSubtaskFailureLines, normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import { getLoopSubtaskDisplayTitle, normalizeLoopTaskId } from "../loopConversationPresentation";
-import { setTimeout as waitForProbeRetry } from "node:timers/promises";
-import { isRetryableCloneReviewProbe, type CloneReviewBindingDiagnosticReason, type CloneReviewMaterialVersion, type CloneReviewPhase, type CloneReviewProgress, type CloneReviewRoute } from "../loopplusclonereview";
+import type { CloneReviewMaterialVersion, CloneReviewPhase, CloneReviewProgress, CloneReviewRoute } from "../loopplusclonereview";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import type { LoopPlusReviewScope } from "../loopPlusReviewScope";
 import { reviewPermitReady, reviewTaskReadFailure, type NativeReviewPermit } from "./loopPlusReviewPermit";
@@ -171,8 +171,6 @@ export type { LoopPlusSupplementSubmission } from "./loopPlusUserMessages";
 
 const LOOP_PLUS_ATTEMPT_ROUND = 1;
 const LAUNCH_PERSIST_ATTEMPTS = 3;
-const REVIEW_PROBE_MAX_RETRIES = 1;
-const REVIEW_PROBE_RETRY_INTERVAL_MS = 1_000;
 const LAUNCH_PERSIST_RETRY_DELAYS_MS = [100, 200];
 const decisionCommitRetryDelaysMs = [100, 400, 1000];
 const pauseCommitRetryDelaysMs = [100, 400, 1000, 2000, 5000, 10000, 30000];
@@ -3161,38 +3159,12 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       return { deliveries: clone?.batch.events.length ?? items.length, slots: clone ? Math.min(CLONE_REVIEW_SESSION_MAX, reviewerItems.length) : 0,
         started: startedSlots, startedEventIds: [...startedEventIds], fallback };
     };
-    let probeRetries = 0;
-    const verifyBinding = async (phase: "admission" | "start" | "fork" | "confirm", signal: AbortSignal,
-      check: (report: BindingReporter) => Promise<boolean | void>, reportSlot?: BindingReporter) => {
-      for (;;) {
-        if (signal.aborted) return false;
-        let cause: CloneReviewBindingDiagnosticReason | undefined;
-        const report: BindingReporter = (code, timing, providerDiagnostic) => {
-          if (phase === "fork" && !isRetryableCloneReviewProbe(code)) reportSlot?.(code, timing, providerDiagnostic);
-          else diagnostics.record("binding", code, reviewerIds.length, 0, undefined, timing && { ...timing, phase }, providerDiagnostic);
-          if (code === "compaction-finished" || code === "binding-refreshed") return;
-          // A generic failure may follow the specific cause from the runner.
-          if (!cause || (code !== "binding-refresh-failed" && code !== "identity-changed")) cause = code;
-        };
-        try {
-          const result = await check(report);
-          if (result === true || (result === undefined && (phase === "start" || phase === "confirm"))) return true;
-        } catch {}
-        if (!isRetryableCloneReviewProbe(cause) || probeRetries >= REVIEW_PROBE_MAX_RETRIES) {
-          if (phase !== "fork") setReason(cause ?? "route-refresh-failed");
-          else if (cause && isRetryableCloneReviewProbe(cause)) reportSlot?.(cause);
-          return false;
-        }
-        if (!selectionCurrent()) return false;
-
-        probeRetries++;
-        diagnostics.record("binding", "binding-retry-requested", reviewerIds.length, 0, undefined, undefined, { probeRetry: probeRetries, phase });
-        try {
-          await waitForProbeRetry(REVIEW_PROBE_RETRY_INTERVAL_MS, undefined, { signal });
-        } catch { if (phase !== "fork") setReason("cancelled"); return false; }
-        if (!selectionCurrent()) return false;
-      }
-    };
+    const verifyBinding = createLoopPlusReviewProbe({
+      reviewerCount: reviewerIds.length,
+      isSelectionCurrent: selectionCurrent,
+      record: diagnostics.record.bind(diagnostics),
+      setReason,
+    });
     const setReviewPhase = (next: CloneReviewPhase) => {
       if (phase === next) return;
       if (phase === "running" || next === "running") {
@@ -3268,7 +3240,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       transport: { openVerifiedSession: (route, signal, report) => capability.transport.openVerifiedSession(route, signal, owner, report,
         (forkSignal, check, slotReport) => verifyBinding("fork", forkSignal, check, slotReport)) }, timeoutMs,
     });
-    const selectionCurrent = () => {
+    function selectionCurrent(): boolean {
       const latest = runtime.scheduler.snapshot();
       if (abort.signal.aborted) { setReason("cancelled"); return false; }
       let readFailure: ReviewDiagnosticReason = "task-read-unavailable";
@@ -3283,8 +3255,8 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         && sameLoopPlusMainParent(parent, task) && task.status === "running"
         && !task.runtimeInterrupted && !task.userStopSource;
       if (!valid) setReason("batch-changed");
-      return valid;
-    };
+      return !!valid;
+    }
     let admissionBinding: object | undefined;
     const initialGate = capability.readGate(owner);
     const canRefreshRoute = initialGate.enabled === true && initialGate.unavailable !== "unverified-cli";

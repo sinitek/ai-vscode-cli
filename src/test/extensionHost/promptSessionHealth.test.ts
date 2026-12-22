@@ -20,6 +20,7 @@ import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
 import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../../retiredDepartmentIdentity";
 import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, resolveCompletedLoopSubtaskTabBinding } from "../../extensionHost/loopSubtaskTabs";
+import { appendWorkspaceWriteRule } from "../../worktreeTaskRule";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { ChatMessage } from "../../webview/types";
 import { installVscodeMock } from "../vscodeMock";
@@ -77,6 +78,8 @@ function createHarness(options: {
   cli: CliName;
   health: "normal" | "abnormal";
   runtime: "interactive" | "parallel" | "one-shot";
+  worktreeEnabled?: boolean;
+  workspaceCwd?: string;
   sessionIdAfterWait?: string | null;
   waitForSubtaskCompact?: (cli: CliName, sessionId: string | null) => Promise<void>;
   failures?: Error[];
@@ -136,7 +139,8 @@ function createHarness(options: {
     // The completed-tab binding is the product import, not a constant stub.
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",
-    workspaceSettings: {},
+    workspaceSettings: { worktreeEnabled: options.worktreeEnabled ?? false },
+    appendWorkspaceWriteRule,
     completedLoopSubtaskTabs,
     loopSubtaskTabStartupTracker: createLoopSubtaskTabStartupTracker(),
     createPerformanceTrace: () => ({
@@ -210,7 +214,7 @@ function createHarness(options: {
       getConfigById: async () => options.configExists === false ? null : {},
     },
     planBoundSubtaskConfigApply,
-    resolveWorkspaceCwd: () => null,
+    resolveWorkspaceCwd: () => options.workspaceCwd,
     t: (key: string) => key,
     logInfo: () => undefined,
     logError: (event: string, payload: Record<string, unknown>) => { errorLogs.push({ event, payload }); },
@@ -320,33 +324,36 @@ test("a rejected model prompt preparation prevents runner dispatch and start not
 
 test("dispatches a Vibe mode transition in the model prompt for every runtime reusing an orchestrated session", async () => {
   const input = { displayPrompt: "继续完成", modelPrompt: "继续完成并检查附加上下文", contextTags: [], preloadedUserMessageId: "current" };
+  const workspaceCwd = path.resolve("test-workspace");
   const sessionMessages: ChatMessage[] = [
     { id: "previous", role: "assistant", content: '{"action":"done"}', taskRole: "main", loopTaskId: "previous-task" },
     { id: "current", role: "user", content: input.displayPrompt },
   ];
   for (const runtime of ["interactive", "parallel", "one-shot"] as const) {
-    const harness = createHarness({ cli: runtime === "interactive" ? "codex" : "opencode", health: "normal", runtime, sessionMessages });
+    const harness = createHarness({ cli: runtime === "interactive" ? "codex" : "opencode", health: "normal", runtime, sessionMessages,
+      worktreeEnabled: true, workspaceCwd });
     await harness.runPrompt(input);
 
     assert.equal(harness.dispatched.length, 1);
     assert.equal(harness.dispatched[0].target.sessionId, "previous-session");
     assert.equal(harness.dispatched[0].input.displayPrompt, input.displayPrompt);
-    assert.ok(harness.dispatched[0].input.modelPrompt.startsWith(input.modelPrompt));
+    assert.ok(harness.dispatched[0].input.modelPrompt.startsWith(appendWorkspaceWriteRule(input.modelPrompt, true, workspaceCwd)));
     assert.match(harness.dispatched[0].input.modelPrompt, /当前执行模式是 Vibe/);
   }
 });
 
-test("preserves the original prompt for replacement sessions and Loop questions", async () => {
+test("adds only the write rule for replacement Vibe sessions and preserves the original prompt for Loop questions", async () => {
   const input = { displayPrompt: "继续", modelPrompt: "继续", contextTags: [] };
+  const workspaceCwd = path.resolve("test-workspace");
   const sessionMessages: ChatMessage[] = [
     { id: "previous", role: "assistant", content: "编排结果", taskRole: "main", loopTaskId: "previous-task" },
   ];
-  const replacement = createHarness({ cli: "codex", health: "abnormal", runtime: "interactive", sessionMessages });
+  const replacement = createHarness({ cli: "codex", health: "abnormal", runtime: "interactive", sessionMessages, workspaceCwd });
   await replacement.runPrompt(input);
   assert.equal(replacement.dispatched[0]?.target.sessionId, null);
-  assert.equal(replacement.dispatched[0]?.input.modelPrompt, input.modelPrompt);
+  assert.equal(replacement.dispatched[0]?.input.modelPrompt, appendWorkspaceWriteRule(input.modelPrompt, false, workspaceCwd));
 
-  const question = createHarness({ cli: "codex", health: "normal", runtime: "interactive", sessionMessages });
+  const question = createHarness({ cli: "codex", health: "normal", runtime: "interactive", sessionMessages, workspaceCwd });
   await question.runPrompt({ ...input, loopAsk: true });
   assert.equal(question.dispatched[0]?.input.modelPrompt, input.modelPrompt);
 });

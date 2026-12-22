@@ -110,6 +110,8 @@ cli / interactive / config 服务层
 - `src/modelSelectionStore.ts` 是模型存储的兼容 Facade：保留既有公共名称、同步签名和调用方导入路径，负责原有文件读写、错误状态/日志、模型业务操作与 PanelState 组装；Loop 子任务、前端和全栈 CLI 选择共用按字段参数化的桶存取，前端与全栈 thinking 选择也共用同一读写算法，公开 Facade 各自指定持久化字段，结构和落盘键不变。`src/modelSelectionStoreTypes.ts` 集中定义18字段持久化结构、角色和存储选项，旧入口以具名 type 导出兼容。`src/modelSelectionStoreNormalization.ts` 负责一次既有 legacy 迁移及纯规范化，复用配置到CLI、前端/全栈独立思考映射；原有公共规范化辅助由 Facade 显式重导出并共享同一实现。依赖方向为 Facade → normalization/types，normalization → types/既有迁移与解析辅助；不反向依赖 Facade、组合根、VS Code 或文件读写，不引入持久化副作用。OpenCode模型的nullish别名回退与variant的首个有效别名优先级、显式空模型及注入思考规则保持不变。事实来源见 `.ch/docs/exec-plans/completed/2026-11/2026-11-06-refactor-model-store-normalization.md`，特征测试为 `src/test/core/modelSelectionStoreNormalization.test.ts`。
 - `loopOrchestration.ts` 承载 Loop 主从编排 host，依赖注入类型必须显式、可搜索，不使用宽泛 `Record<string, any>` 作为事实边界
 - `loopPlusUserMessages.ts` 的 `createLoopPlusUserMessages` 通过父编排器提供的端口处理用户消息入队、持久化和唤醒。`loopPlusOrchestration.ts` 持有父运行实例，负责活动回合原生追加、冻结及确认 FIFO 前缀、完成事务，以及成功提交后的验收反馈和完成通知。详见 [Loop+ 子任务调度](.ch/docs/design-docs/loop-plus-scheduling.md)。
+- Loop+ 并行验收的 `createLoopPlusReviewRoutes` 由扩展入口装配，接收工作区、主任务、Tab、会话归属、压缩状态及各 CLI 的 runner 和绑定读取能力。Codex、Grok 和 Pi 各自的策略负责同步读取当前路由及异步刷新绑定。扩展入口把策略接入独立提问、并行验收许可与传输装配。见 [扩展入口](src/extension.ts) 和 [路由策略](src/extensionHost/loopPlusReviewRoutes.ts)。
+- `loopPlusOrchestration.ts` 的 `prepareParallelReview` 为每个并行验收批次创建一次 `createLoopPlusReviewProbe`。准入、启动、各槽位原生 fork 前和回执确认四个阶段共用一次追加探测额度。编排器负责冻结批次、提供当前选择校验、启动 reviewer、确认回执及回退普通验收。见 [验收编排](src/extensionHost/loopPlusOrchestration.ts)、[批次探测](src/extensionHost/loopPlusReviewProbe.ts) 和 [验收时序](.ch/docs/design-docs/loop-plus-scheduling.md#两批流水线)。
 - `openCodeSubagentRuntime.ts` 承载 OpenCode 子代理 server attach / managed startup / ready wait / Basic auth env override / unavailable fallback 和 disabled monitor；当前 201 行
 - `primaryPromptRunController.ts` 集中维护主 Prompt 的运行身份、进程、停止回调、会话目标、消息目标、trace 和任务状态；`extension.ts` 只负责组合根副作用与显式接线，避免 One-shot、上下文压缩、停止和 deactivate 分散读写同一组模块级状态
 - `promptExecutionShared.ts` 只保存提示运行 host 共享的窄类型；当前 59 行
@@ -168,6 +170,7 @@ cli / interactive / config 服务层
 - `src/shared/fileLock.ts` 的 `withFileLockSync` 为运行记录、工作区设置和全局工具设置提供同步跨进程互斥。锁文件排他创建，记录平台与主机名、PID、进程启动身份和代次 token。只有可验证的同主机原持有进程已退出或 PID 已复用时，才以排他创建争取该旧锁代次的恢复认领。恢复者在核对设备、inode 和内容并删除旧锁前保留已退出的祖先认领。正常释放也核对文件身份和内容。任务身份目录的 `transaction.lock` 由 `src/loopTaskIdentityCatalog.ts` 和 `src/loopTaskIdentityLockRecovery.ts` 管理。共享文件锁的人工处置见[开发手册](.ch/docs/runbooks/local-development.md#共享文件锁恢复)。
 - 包括 `~/.sinitek_cli/`、`~/.codex/`、`~/.claude/`、`~/.opencode/` 和 OpenCode 官方全局 MCP 配置 `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json`；`~/.gemini/` 仅作历史迁移参考
 - Loop 模式的任务记录位于 `~/.sinitek_cli/loop-tasks/`；主子任务沟通与群聊 transcript 位于 `~/.sinitek_cli/loop-communications/`
+- 经典 Loop 的子任务来源快照由 `rememberClassicSubtaskSource` 以仅存于内存的 Symbol 随成员传递。`rebaseClassicSubtaskPatch` 依据来源快照、最新记录和传入补丁做三方合并。`mergeLoopTaskRecordPatch` 在 Store 内分流经典成员合并、Loop+ 更新和带预期版本的写入。锁、事务和持久化由 Store 负责。见 [经典成员合并](src/classicLoopSubtaskMerge.ts) 和 [任务 Store](src/loopTaskStore.ts)。
 - 首次枚举 Loop 任务时，`src/loopLegacyMigration.ts` 与 `src/loopTaskStore.ts` 会把旧 Lobster 任务存储和通信目录迁入上述 Loop 路径；新写入不再使用旧命名，冲突 artifact 以 `.pre-loop-migration` 后缀保留
 - 属于运行时依赖或本地状态，不属于 UI 和业务编排层
 

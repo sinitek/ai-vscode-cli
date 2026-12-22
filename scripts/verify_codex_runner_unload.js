@@ -102,10 +102,6 @@ async function main(args = process.argv.slice(2)) {
   const capabilityModule = require(path.join(moduleRoot, "interactive/codexAppServerCapabilitiesCore"));
   const originalCapability = capabilityModule.resolveCodexThreadUnloadCapability;
   const originalSpawn = crossSpawn.spawn;
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-codex-runner-")));
-  const home = path.join(root, "home");
-  const workspace = path.join(root, "workspace");
-  fs.mkdirSync(home); fs.mkdirSync(workspace);
   const evidence = { environment: { platform: process.platform, arch: process.arch, node: process.version },
     processes: [], probes: [], capabilities: [], events: [], localRequests: 0 };
   let sequence = 0;
@@ -183,8 +179,14 @@ async function main(args = process.argv.slice(2)) {
   };
   const { CodexInteractiveRunner } = require(path.join(moduleRoot, "interactive/codexRunner"));
   const { shutdownCodexAppServerPool } = require(path.join(moduleRoot, "interactive/codexAppServerPool"));
+  // Keep generated paths short and remove all three directories with one cleanup.
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "scr-"));
+  const home = path.join(root, "h");
+  const workspace = path.join(root, "w");
+  const temporary = path.join(root, "t");
   let failure;
   try {
+    for (const directory of [home, workspace, temporary]) fs.mkdirSync(directory);
     await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
     fs.writeFileSync(path.join(home, "config.toml"), [
       'model = "local-test"', 'model_provider = "local_test"', '[features]', 'plugins = false',
@@ -195,7 +197,9 @@ async function main(args = process.argv.slice(2)) {
     for (const [key, value] of Object.entries(process.env)) {
       if (["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC"].includes(key.toUpperCase())) env[key] = value;
     }
-    for (const key of ["HOME", "USERPROFILE", "CODEX_HOME", "CODEX_HOME_DIR", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP"]) env[key] = home;
+    for (const key of ["HOME", "USERPROFILE", "CODEX_HOME", "CODEX_HOME_DIR", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) env[key] = home;
+    // Codex cannot create helper binaries when CODEX_HOME is inside its temp directory.
+    Object.assign(env, { TMPDIR: temporary, TMP: temporary, TEMP: temporary });
     const options = { command: process.env.CODEX_COMMAND || "codex", args: [], cwd: workspace, env,
       thinkingMode: "medium", interactiveMode: "coding", readOnly: true, threadId: null, configFingerprint: "isolated-before" };
     const target = new CodexInteractiveRunner(options);

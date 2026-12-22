@@ -2314,11 +2314,11 @@ rm -r "$result_directory"
 - 区分宿主暂缓与提交时，比较同一任务的前后快照及主沟通记录。正常 `continue` 提交通过当前调用/版本门禁后，在任务记录中一起持久化 `estimatedRemainingRounds` 与新 `pending` 成员，再写主沟通及群聊决策；因此仅有群聊 `continue` JSON 或 helper 回执不足以证明提交。暂缓分支可保留父任务运行、写入进度或确认已读汇报水位，却不更新预计剩余数或候选成员；`estimatedRemainingRounds` 是估算值，单独不表示候选数量或是否启动。查看同一批成员是否进入任务快照、同一时点是否出现暂缓系统提示，以及汇报 ID 是否仍未读。
 - 区分已提交与实际启动，按成员 ID 对齐任务快照、主沟通、子任务沟通文件、attempt/启动记录和 Tab/runner。新成员已持久化为 `pending` 表示已提交，排队占位仍不代表执行器已启动；出现匹配 attempt 和 runner/Tab 启动记录后，若很快终止，再按同一 attempt 的结束回执和成员终态判断为启动后退出。只看面板状态、`continue` 文案或剩余轮次不能区分这些阶段；缺少后续记录时保留未知，不据此重派。
 - 没有 attempt、启动时间且不在活动索引中的 `pending` 也可能已经成功交付。按 task/subtask 定向查运行回执、结束回合和自动关闭 Tab 日志，避免把显示状态当成从未启动的证明。有派发后的成功回执和唯一匹配结束回合，且没有活动执行或后续同 ID 派发时，巡检可按 CAS 补回原 attempt 到 `finishing` 并复用完成结算。证据不足保留原状，不手工改真实任务文件或重跑已交付工作。
-- 核对“最新代码”时同时检查宿主实际使用的安装产物与工作区构建。版本号相同也可能缺少最后一次源码改动。普通存储更新返回的成员仍需携带 `rememberClassicSubtaskSource` 来源信息，供后续并发写入合并。升级不会自动修复此前已经回退且无法通过原巡检条件的历史快照。
+- 核对“最新代码”时同时检查宿主实际使用的安装产物与工作区构建。版本号相同也可能缺少最后一次源码改动。普通存储更新返回的经典成员仍需携带 `rememberClassicSubtaskSource` 附加的内存来源标记，供后续并发写入合并。升级不会自动修复此前已经回退且无法通过原巡检条件的历史快照。见 [经典来源快照](../../../src/classicLoopSubtaskMerge.ts)。
 - 对长期“等待中”成员，按任务 ID 和 `attemptId` 对齐最新执行记录。有效的同 attempt `end` 回执可能早于成员更新时间启动；核对回执结束时间不早于成员时间戳且不早于该回执的开始时间，不能只用开始时间与成员更新时间比较来拒绝回执。
 - 历史失败复现是 CLI 已为精确 task/subtask/round/attempt 写入成功 `TaskRunRecord`，随后 `finalizeLoopSubtaskRun` 抛错，成员进入 `finishing` 而巡检未结算。当前修复已让巡检对 `running/finishing` 成员按成功回执对账，仅匹配 attempt 的回执进入带 attempt 校验的终态写回。
 - 匹配成功结算会清理活动成员 ID、推进持久版本且不重复运行 CLI；缺失或不匹配回执继续保留 `finishing`，用户停止优先。仍需区分该项结算恢复与中止后新会话的执行权、外部 claim 及真实宿主交接门禁。
-- 并发补位若只在内存测试中偶发 `pending`，先核对 `onStarted` 是否已为该 attempt 提交 `running`，再检查夹具 `updateTask` 是否把不含持久化来源标记的成员快照重复传入 `mergeLoopTaskRecordPatch`。若 runner 已启动且生产 `onStarted` 已提交 `running`，但夹具二次合并又保留旧 `pending`，应归类为夹具与来源标记契约不匹配；按真实存储路径保留任务级合并，并让该内存夹具使用传入的完整成员快照。不要因此放宽生产存储保护。只有真实存储读写或宿主运行也观察到状态未推进，才按调度失败继续追踪，并按 task ID、成员及 attempt 对齐派发、runner、持久写入和通知时间线。
+- 并发补位若只在内存测试中偶发 `pending`，先核对 `onStarted` 是否已为该 attempt 提交 `running`，再检查夹具 `updateTask` 是否把缺少内存来源标记的成员快照重复传入 `mergeLoopTaskRecordPatch`。经典成员合并由 Store 委托 `rebaseClassicSubtaskPatch`。若 runner 已启动且生产 `onStarted` 已提交 `running`，但夹具二次合并又保留旧 `pending`，应归类为夹具与来源标记契约不匹配；按真实存储路径保留任务级合并，并让该内存夹具使用传入的完整成员快照。不要因此放宽生产存储保护。只有真实存储读写或宿主运行也观察到状态未推进，才按调度失败继续追踪，并按 task ID、成员及 attempt 对齐派发、runner、持久写入和通知时间线。见 [Store 合并入口](../../../src/loopTaskStore.ts)。
 - 新会话的外部 claim 释放后仅派发一次、持续占用超时不创建，以及配置恢复期间目标 Tab 转忙不派发，已有隔离协调器回归 8/8 和隔离构建证据。该测试证明受控夹具覆盖的入口分支，不能代替 Extension Development Host、真实 CLI 或跨进程 claim 联调；真实宿主验证仍是开放项。
 - 把实际任务因果建立在同任务 ID、attempt、任务记录迁移与 runner/回执时间线上。当前这些回归发现不能反推某个未提供记录的历史任务由其中任一原因导致。
 
