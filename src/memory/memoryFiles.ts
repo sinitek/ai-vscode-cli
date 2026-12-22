@@ -73,16 +73,16 @@ export const MEMORY_HOT_FILES: readonly MemoryHotFileDefinition[] = [
   { id: "lessonsLearned", fileName: "LESSONS_LEARNED.md", title: "Lessons Learned", layer: "procedural", memoryType: "lesson" },
 ];
 
-const PRIVATE_BLOCK_PATTERNS = [
-  /<private>[\s\S]*?<\/private>/gi,
-  /<no-memory>[\s\S]*?<\/no-memory>/gi,
-  /<memory-private>[\s\S]*?<\/memory-private>/gi,
-  /<system_instruction>[\s\S]*?<\/system_instruction>/gi,
-  /<system-instruction>[\s\S]*?<\/system-instruction>/gi,
-  /<system-reminder>[\s\S]*?<\/system-reminder>/gi,
-  /<persisted-output>[\s\S]*?<\/persisted-output>/gi,
-  /<!--[\s\S]*?-->/g,
-];
+const PRIVATE_MARKDOWN_TOKENS = new RegExp([
+  // Fences take precedence over code spans and tag examples on their lines.
+  /^ {0,3}(?<backtickFence>`{3,})[^`\r\n]*(?:\r?\n|$)[\s\S]*?(?:^ {0,3}\k<backtickFence>`*[ \t]*(?=\r?$)|(?![\s\S]))/.source,
+  /^ {0,3}(?<tildeFence>~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^ {0,3}\k<tildeFence>~*[ \t]*(?=\r?$)|(?![\s\S]))/.source,
+  /\\[\\`]/.source,
+  // Code spans use matching backtick runs and can wrap within a paragraph.
+  /(?<!`)(?<ticks>`+)(?!`)(?:[^\r\n]|\r?\n(?![ \t]*(?:\r?$|`{3,}|~{3,}|#{1,6}(?:[ \t]|$))))*?(?<!`)\k<ticks>(?!`)/.source,
+  /(?<comment><!--)[\s\S]*?(?:-->|(?![\s\S]))/.source,
+  /<(?<closing>\/)?(?<tag>private|no-memory|memory-private|system_instruction|system-instruction|system-reminder|persisted-output)(?=[\s/>])(?<suffix>(?:[^<>"']|"[^"]*"|'[^']*')*)>/.source,
+].join("|"), "gimu");
 
 const MEMORY_FRONT_MATTER_OPEN = /^\uFEFF?(?:[ \t]*\r?\n)*---[ \t]*\r?\n/u;
 const MEMORY_FRONT_MATTER_CLOSE = /^---[ \t]*(?:\r?\n|$)/mu;
@@ -214,16 +214,49 @@ export function stripMemoryFrontMatter(content: string): string {
   return splitMemoryFrontMatter(content).body;
 }
 
+function stripPrivateMarkdownRegions(body: string): string {
+  const publicParts: string[] = [];
+  const openTags: string[] = [];
+  let publicStart = 0;
+  for (const token of body.matchAll(PRIVATE_MARKDOWN_TOKENS)) {
+    const { tag, closing, suffix, comment } = token.groups!;
+    if (comment) {
+      if (openTags.length === 0) {
+        publicParts.push(body.slice(publicStart, token.index));
+        publicStart = token.index + token[0].length;
+      }
+      continue;
+    }
+    if (!tag) {
+      continue;
+    }
+    const name = tag.toLowerCase();
+    if (closing) {
+      if (suffix.trim() === "" && openTags[openTags.length - 1] === name) {
+        openTags.pop();
+        if (openTags.length === 0) {
+          publicStart = token.index + token[0].length;
+        }
+      }
+    } else {
+      if (openTags.length === 0) {
+        publicParts.push(body.slice(publicStart, token.index));
+      }
+      openTags.push(name);
+    }
+  }
+  if (openTags.length === 0) {
+    publicParts.push(body.slice(publicStart));
+  }
+  return publicParts.join("").trim();
+}
+
 function sanitizeMemoryDocument(content: string): string | null {
   const { metadata, body } = splitMemoryFrontMatter(content);
   if (hasExcludedMemoryMetadata(metadata)) {
     return null;
   }
-  let normalized = body;
-  PRIVATE_BLOCK_PATTERNS.forEach((pattern) => {
-    normalized = normalized.replace(pattern, "");
-  });
-  return normalized.trim();
+  return stripPrivateMarkdownRegions(body);
 }
 
 export function stripMemoryPrivateBlocks(content: string): string {

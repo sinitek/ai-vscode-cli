@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
-import { ensureMemoryWorkspaceScaffold, getMemoryHotFilePath } from "../../memory/memoryFiles";
+import { ensureMemoryWorkspaceScaffold, getMemoryHotFilePath, stripMemoryPrivateBlocks } from "../../memory/memoryFiles";
 import { buildWorkspaceMemoryIndex } from "../../memory/memoryIndexer";
 import { resolveWorkspaceMemoryPaths, type WorkspaceMemoryPaths } from "../../memory/memoryPaths";
 import { buildWorkspaceMemoryRecallPack } from "../../memory/memoryRecall";
@@ -140,3 +140,81 @@ for (const [name, frontMatter] of publicMetadata) {
     });
   });
 }
+
+test("nested and unfinished private regions stay out of observations, recall artifacts and the model prompt", () => {
+  withMemoryWorkspace((paths) => {
+    const hotFile = getMemoryHotFilePath(paths, "projectContext");
+    const hotContent = [
+      "## Shared notes",
+      "shared PUBLIC_BEFORE",
+      '<PRIVATE reason="example > details">EXCLUDED_OUTER',
+      "<private>EXCLUDED_SAME_TAG</private> EXCLUDED_AFTER_INNER",
+      "<no-memory>EXCLUDED_OTHER_TAG `</no-memory>` EXCLUDED_AFTER_SPAN</no-memory>",
+      "````xml",
+      "```",
+      "</PRIVATE> EXCLUDED_FENCED",
+      "`````",
+      "## EXCLUDED_HEADING",
+      "EXCLUDED_AFTER_FENCE</PRIVATE>",
+      'PUBLIC_AFTER with `` `<private>PUBLIC_SPAN</private>` ``',
+      "~~~xml",
+      "<private>PUBLIC_FENCE</private>",
+      "~~~",
+      "PUBLIC_LAST",
+    ].join("\r\n");
+    const pitfallContent = [
+      "## Shared pitfall",
+      "shared PUBLIC_PITFALL",
+      "<private><memory-private>EXCLUDED_NESTED_TAIL</private>",
+      "~~~xml",
+      "</memory-private> EXCLUDED_TILDE",
+      "~~~",
+      "EXCLUDED_END_OF_FILE",
+    ].join("\n");
+    fs.writeFileSync(hotFile, hotContent);
+    fs.writeFileSync(paths.pitfallsFile, pitfallContent);
+
+    const expectedPublic = ["PUBLIC_BEFORE", "PUBLIC_AFTER", "PUBLIC_SPAN", "PUBLIC_FENCE", "PUBLIC_LAST", "PUBLIC_PITFALL"];
+    const index = buildWorkspaceMemoryIndex(paths);
+    const pack = buildWorkspaceMemoryRecallPack(paths, {
+      prompt: "shared <private>EXCLUDED_FOCUS <private>EXCLUDED_FOCUS_NESTED</private> EXCLUDED_FOCUS_TAIL",
+      focusHints: ["shared <no-memory>EXCLUDED_HINT"],
+    });
+    assert.equal(pack.focus, "shared shared");
+    const prompt = buildModelPrompt(paths, "shared");
+    for (const output of [JSON.stringify(index), JSON.stringify(pack), prompt]) {
+      assert.doesNotMatch(output, /EXCLUDED_/);
+      for (const marker of expectedPublic) {
+        assert.ok(output.includes(marker), marker);
+      }
+    }
+    for (const file of fs.readdirSync(paths.generatedDir)) {
+      assert.doesNotMatch(fs.readFileSync(path.join(paths.generatedDir, file), "utf8"), /EXCLUDED_/, file);
+    }
+    assert.equal(fs.readFileSync(hotFile, "utf8"), hotContent);
+    assert.equal(fs.readFileSync(paths.pitfallsFile, "utf8"), pitfallContent);
+  });
+});
+
+test("a code example is literal and cannot close an enclosing private region", () => {
+  const publicExample = "`<private>`\n\n```xml\n<no-memory>\n```\n\nPUBLIC_TEXT";
+  assert.equal(stripMemoryPrivateBlocks(publicExample), publicExample);
+  assert.equal(stripMemoryPrivateBlocks([
+    "PUBLIC_BEFORE",
+    "<private>EXCLUDED_BEFORE_CODE",
+    "This `multiline code",
+    "</private>` is a literal example.",
+    "EXCLUDED_AFTER_CODE",
+    "</private>",
+    "PUBLIC_AFTER",
+  ].join("\n")), "PUBLIC_BEFORE\n\nPUBLIC_AFTER");
+});
+
+test("HTML comments remain private and cannot close an enclosing private region", () => {
+  assert.equal(stripMemoryPrivateBlocks([
+    "PUBLIC_BEFORE",
+    "<private><!-- </private> --> EXCLUDED_AFTER_COMMENT</private>",
+    "PUBLIC_AFTER",
+    "<!-- EXCLUDED_UNFINISHED_COMMENT",
+  ].join("\n")), "PUBLIC_BEFORE\n\nPUBLIC_AFTER");
+});
