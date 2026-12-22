@@ -242,7 +242,7 @@ export type LoopTaskRecord = {
   workspaceKey: string;
   taskStoreFile: string;
   rootPrompt: string;
-  /** Worktree execution preference captured when this task was created. */
+  /** Worktree preference when this task was created, retained as historical metadata. */
   worktreeEnabled?: boolean;
   taskKind?: LoopTaskKind;
   schedulingMode?: LoopSchedulingMode;

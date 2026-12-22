@@ -6448,10 +6448,11 @@ async function runPrompt(
   const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
   const mode = options.performanceMode ?? (task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
   const isVibeTurn = mode === "vibe" && !input.loopAsk && !input.loopTaskId;
-  const worktreeEnabled = isVibeTurn
-    ? workspaceSettings.worktreeEnabled === true
-    : input.taskRole === "subtask" && task?.worktreeEnabled === true;
-  if (isVibeTurn || worktreeEnabled) {
+  const isLoopSubtaskTurn = mode !== "vibe" && input.taskRole === "subtask"
+    && task?.workspaceKey === activeWorkspaceKey;
+  const appliesWorkspaceWriteRule = isVibeTurn || isLoopSubtaskTurn;
+  const worktreeEnabled = appliesWorkspaceWriteRule && workspaceSettings.worktreeEnabled === true;
+  if (appliesWorkspaceWriteRule) {
     input = { ...input, modelPrompt: appendWorkspaceWriteRule(input.modelPrompt, worktreeEnabled, resolveWorkspaceCwd()) };
   }
   const tabId = options.targetTabId ?? getActiveConversationTabId();

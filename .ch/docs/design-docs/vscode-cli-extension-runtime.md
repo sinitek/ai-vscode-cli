@@ -24,7 +24,7 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 ### Worktree 写入任务选项
 
-聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在每轮运行前按当前工作区设置选择写入规则。关闭或缺省时，提示给出当前工作区作为默认写入位置，要求同一会话以本轮设置为准，并保留本轮明确指定 Worktree 的例外。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有快照开启的子任务追加 Worktree 规则。旧任务记录缺少字段时按关闭处理。
+聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 每轮在发送模型提示前读取当前工作区设置并选择写入规则。Loop / Loop+ 任务记录保留父任务创建时的 `worktreeEnabled` 值作为历史元数据。每次派发或续跑子任务时，宿主按任务所属的当前工作区设置生成 Worktree 或直接写入规则，父任务运行期间的切换即刻作用于之后提交给 CLI 的子任务提示。已经发出的提示不受后续切换影响。旧任务记录也使用当前设置；这不会要求它们预先包含历史快照字段。
 
 `runPrompt` 通过 `appendWorkspaceWriteRule` 将工作区路径和对应的规则追加到 `modelPrompt`，聊天记录继续使用原始 `displayPrompt`。开启 Worktree 时，执行模型在写入前结合目标文件、原工作区 `git status --short` 结果和并行写入范围判断。只有简单、局部且确认无冲突的小改动可以直接写入原工作区，范围或风险变化时重新判断。需要隔离时，模型默认基于原工作区 HEAD 使用 `git worktree add --detach`，完成后仅回写本任务的文件差异。宿主不执行 Git 操作。
 

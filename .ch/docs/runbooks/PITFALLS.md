@@ -10,6 +10,10 @@
 
 勾选 Worktree 跑过一轮后，取消勾选并复用同一 Tab。若模型仍在隔离目录写入，核对提交给 CLI 的本轮提示是否包含关闭规则和当前工作区路径。旧实现关闭时省略写入规则，上一轮的提示仍留在会话上下文。每轮应从当前设置生成写入规则，同一 Tab 的开关切换由 `worktreeTaskRule.test.ts` 覆盖。[运行时设计](../design-docs/vscode-cli-extension-runtime.md#worktree-写入任务选项)
 
+## Loop 或 Loop+ 运行期间切换 Worktree 未影响后续子任务
+
+复选框已保存新值，但已有 Loop / Loop+ 任务的子任务仍使用创建父任务时的状态时，检查子任务本次实际提交给 CLI 的 `modelPrompt`。父任务记录中的 `worktreeEnabled` 是创建时的历史元数据，不能决定后续执行；每次子任务派发或续跑都应按所属工作区当前设置附加 Worktree 或直接写入规则，包括关闭后的直接写入规则，以覆盖同一子任务会话中遗留的旧指令。双向切换由 `worktreeTaskRule.test.ts` 回归。[运行时设计](../design-docs/vscode-cli-extension-runtime.md#worktree-写入任务选项)
+
 ## Loop 巡检后很快再次熔断
 
 同一任务连续出现 `loop-task-resumed` 后再进入 `needs-review`，按时间对照主调用和本轮决策。若回放只有重复读旧汇报，定位主任务是否漏查原环境、登记或收件入口，以及是否遗漏可独立推进的工作。两种模式在最终业务暂停前核查实际外部前置。已留下 `loopExternalPrerequisite` 的任务等待补充或显式继续。详见[熔断排查](loop-plus-stop-diagnosis.md#熔断说明不完整或环境缺依赖)。
