@@ -2,7 +2,7 @@
 
 - 日期：2026-12-22
 - 类型：bugfix
-- 关联计划：`.ch/docs/exec-plans/active/2026-12-22-bugfix-harness-memory-scaffold-integrity.md`，本计划记录其中 TypeScript 运行时隐私的实施与验证。
+- 关联计划：[Harness 记忆与骨架修复](2026-12-22-bugfix-harness-memory-scaffold-integrity.md)，本计划记录其中 TypeScript 运行时隐私的实施与验证。
 - 状态：completed
 - 负责人：Codex
 
