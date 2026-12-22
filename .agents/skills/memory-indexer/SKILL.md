@@ -50,9 +50,15 @@ description: Use when you need to generate or refresh low-noise memory recall ar
 - `claim-registry.md` / `claims.jsonl` 必须提供最小 `MemoryClaimLite` 字段集：claim 文本、类型、状态、source evidence、hash、confidence、review_after
 - `timeline.md` 必须支持围绕 ID 的后续 recall
 - `topic-corpus.md` 必须按 topic 聚合可复用知识，但不替代原始事实来源
-- `<private>`、`<no-memory>`、`memory_visibility: private` 等内容必须从 generated 结果中跳过或剥离
+- 整文档隐私与标签约定见 [记忆流转规则](../../../.ch/docs/MEMORY.md#32-隐私与禁止入记忆)。`private: true`、`memory_visibility: private` 和 `memory_visibility: no-memory` 会使文档退出索引。两种标记任一为私有即生效。缺少 front matter 的旧文档仍可索引。
+- 已声明的 front matter 使用平铺字段和列表。隐私和状态字段要求受支持的单一值，可带引号或尾部注释。重复字段、无法解析的 front matter 和无效的隐私或状态声明会跳过整文档，并在 `summary.json` 的 `invalid_metadata_docs_skipped` 中记录路径。
+- 标为 `archived`、`superseded` 或 `needs_verification` 的整文档退出默认生成索引，跳过路径记录在 `docs_skipped_by_status`。正文内的私有标签仅剥离对应内容，未闭合的私有标签剥离至文档末尾。Markdown 代码中作为示例的标签按字面处理。
 - claim 抽取必须保守、零依赖、可解释；优先 front matter、表格行、标题下短 bullet，内容不足时宁可少生成
 - generated claim 只做 claim-aware recall/debug，不做 entity/relation/ontology，也不引入 SQLite、DuckDB、向量缓存或二进制索引
+
+## 回归测试
+
+`python3 -B -m unittest discover -s .agents/skills/memory-indexer/tests -p 'test_*.py'`
 
 ## 不要这样做
 

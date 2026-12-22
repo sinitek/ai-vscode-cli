@@ -45,10 +45,31 @@ PRIVATE_TAG_NAMES = (
     "system-reminder",
     "persisted-output",
 )
-PRIVATE_TAG_RE = re.compile(
-    rf"<({'|'.join(re.escape(name) for name in PRIVATE_TAG_NAMES)})\b[^>]*>[\s\S]*?</\1>",
-    re.IGNORECASE,
+PRIVATE_TOKEN_RE = re.compile(
+    # A fence can close with a longer run of the same delimiter or end at EOF.
+    r"^ {0,3}(?:(?P<backtick_fence>`{3,})[^`\n]*|(?P<tilde_fence>~{3,})[^\n]*)"
+    r"(?:\n|\Z)[\s\S]*?(?:^ {0,3}(?(backtick_fence)(?P=backtick_fence)`*|(?P=tilde_fence)~*)[ \t]*$|\Z)"
+    r"|(?<!`)(?P<ticks>`+)(?!`)[^\n]*?(?<!`)(?P=ticks)(?!`)"
+    rf"|<(?P<close>/)?(?P<tag>{'|'.join(PRIVATE_TAG_NAMES)})(?=[\s/>])"
+    r"""(?:[^<>"']|"[^"]*"|'[^']*')*>""",
+    re.IGNORECASE | re.MULTILINE,
 )
+FRONT_MATTER_START_RE = re.compile(r"\A(?:[ \t]*\n)*[ \t]*---(?:[ \t]+#[^\n]*)?[ \t]*(?:\n|$)")
+FRONT_MATTER_END_RE = re.compile(r"^(?:---|\.\.\.)(?:[ \t]+#[^\n]*)?[ \t]*(?:\n|$)", re.MULTILINE)
+FRONT_MATTER_FIELD_RE = re.compile(r"""(?P<key>[\w-]+|'[\w-]+'|"[\w-]+")[ \t]*:(?P<value>[ \t]+.*|)$""")
+POLICY_SCALAR_RE = re.compile(r"""(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))(?:[ \t]+#.*)?""")
+METADATA_QUOTED_OR_LIST_RE = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|\[[^\[\]{}]*\])(?:[ \t]+#.*)?""")
+PRIVATE_VALUES = {"true", "yes", "1"}
+PRIVATE_VISIBILITIES = {"private", "no-memory"}
+DOCUMENT_STATUSES_EXCLUDED_FROM_INDEX = {"archived", "superseded", "needs_verification"}
+DOCUMENT_POLICY_VALUES = {
+    "private": PRIVATE_VALUES | {"false", "no", "0"},
+    "memory_visibility": PRIVATE_VISIBILITIES | {"public"},
+    "status": DOCUMENT_STATUSES_EXCLUDED_FROM_INDEX | {
+        "active", "disputed", "stale", "unknown",
+        "open", "todo", "pending", "in_progress", "in-progress", "draft", "blocked", "completed",
+    },
+}
 PYRAMID_LEVEL_BY_MEMORY_TYPE = {
     "rolling_summary": "L1 rolling_summary",
     "event_memory": "L2 event_memory",
@@ -281,27 +302,26 @@ def main() -> int:
     display_output_dir = display_path(root, output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    memory_docs, privacy_skips, claim_source_docs = collect_memory_docs(root, args.stale_days)
-    active_plans, active_plan_privacy_skips = collect_active_plans(root)
-    pending_items, pending_privacy_skip, pending_strip_count, pending_review_reference = load_named_table(
-        root / MEMORY_DIR / "PENDING_ITEMS.md",
-        ("事项", "状态", "Owner", "来源", "下一步"),
+    skipped_sources: dict[str, set[str]] = {"private": set(), "invalid": set(), "status": set()}
+    memory_docs, claim_source_docs = collect_memory_docs(root, args.stale_days, skipped_sources)
+    active_plans = collect_active_plans(root, skipped_sources)
+    pending_items, pending_strip_count, pending_review_reference = load_named_table(
+        root,
         f"{MEMORY_DIR}/PENDING_ITEMS.md",
+        ("事项", "状态", "Owner", "来源", "下一步"),
+        skipped_sources,
     )
-    active_risks, risk_privacy_skip, risk_strip_count, risk_review_reference = load_named_table(
-        root / MEMORY_DIR / "ACTIVE_RISKS.md",
-        ("风险", "影响", "当前缓解", "来源"),
+    active_risks, risk_strip_count, risk_review_reference = load_named_table(
+        root,
         f"{MEMORY_DIR}/ACTIVE_RISKS.md",
+        ("风险", "影响", "当前缓解", "来源"),
+        skipped_sources,
     )
-    lessons, lesson_privacy_skip, lesson_strip_count, lesson_review_reference = load_named_table(
-        root / MEMORY_DIR / "LESSONS_LEARNED.md",
-        ("场景", "推荐动作", "来源"),
+    lessons, lesson_strip_count, lesson_review_reference = load_named_table(
+        root,
         f"{MEMORY_DIR}/LESSONS_LEARNED.md",
-    )
-    privacy_skips = dedupe_preserve_order(
-        privacy_skips
-        + active_plan_privacy_skips
-        + [path for path in (pending_privacy_skip, risk_privacy_skip, lesson_privacy_skip) if path]
+        ("场景", "推荐动作", "来源"),
+        skipped_sources,
     )
     observations = build_observations(memory_docs, active_plans, pending_items, active_risks, lessons)
     claims = build_claims(
@@ -350,11 +370,13 @@ def main() -> int:
         "total_read_tokens": total_read_tokens,
         "topics": topic_summary,
         "privacy": {
-            "private_docs_skipped": privacy_skips,
-            "private_doc_skip_count": len(privacy_skips),
+            "private_docs_skipped": sorted(skipped_sources["private"]),
+            "private_doc_skip_count": len(skipped_sources["private"]),
             "private_blocks_stripped": private_blocks_stripped,
             "supported_tags": list(PRIVATE_TAG_NAMES),
         },
+        "invalid_metadata_docs_skipped": sorted(skipped_sources["invalid"]),
+        "docs_skipped_by_status": sorted(skipped_sources["status"]),
     }
     manifest = {
         "generator": GENERATOR_NAME,
@@ -428,9 +450,10 @@ def display_path(root: Path, path: Path) -> str:
         return str(path)
 
 
-def collect_memory_docs(root: Path, stale_days: int) -> tuple[list[MemoryDoc], list[str], list[ClaimSourceDoc]]:
+def collect_memory_docs(
+    root: Path, stale_days: int, skipped_sources: dict[str, set[str]],
+) -> tuple[list[MemoryDoc], list[ClaimSourceDoc]]:
     docs: list[MemoryDoc] = []
-    privacy_skips: list[str] = []
     claim_source_docs: list[ClaimSourceDoc] = []
     candidates = [root / MEMORY_RULES]
     memory_dir = root / MEMORY_DIR
@@ -440,13 +463,11 @@ def collect_memory_docs(root: Path, stale_days: int) -> tuple[list[MemoryDoc], l
     for path in candidates:
         if not path.exists():
             continue
-        text = path.read_text(encoding="utf-8")
-        metadata, body = split_front_matter(text)
         rel_path = path.relative_to(root).as_posix()
-        if is_private_document(metadata):
-            privacy_skips.append(rel_path)
+        document = load_indexable_markdown(root, rel_path, skipped_sources)
+        if document is None:
             continue
-        stripped_body, strip_count = strip_private_blocks(body)
+        metadata, stripped_body, strip_count = document
         modified_at = iso_from_timestamp(path.stat().st_mtime)
         last_verified = metadata.get("last_verified_at")
         status = metadata.get("status")
@@ -455,7 +476,7 @@ def collect_memory_docs(root: Path, stale_days: int) -> tuple[list[MemoryDoc], l
         headings = extract_headings(stripped_body)
         summary = extract_summary(stripped_body)
         references = extract_references(stripped_body)
-        starter = is_starter_text(text)
+        starter = is_starter_text(stripped_body)
         freshness = classify_freshness(modified_at, last_verified, starter, stale_days)
         docs.append(
             MemoryDoc(
@@ -491,26 +512,23 @@ def collect_memory_docs(root: Path, stale_days: int) -> tuple[list[MemoryDoc], l
                 stripped_body=stripped_body,
             )
         )
-    return docs, privacy_skips, claim_source_docs
+    return docs, claim_source_docs
 
 
-def collect_active_plans(root: Path) -> tuple[list[ActivePlan], list[str]]:
+def collect_active_plans(root: Path, skipped_sources: dict[str, set[str]]) -> list[ActivePlan]:
     plans_dir = root / ACTIVE_PLANS_DIR
     if not plans_dir.exists():
-        return [], []
+        return []
 
     plans: list[ActivePlan] = []
-    privacy_skips: list[str] = []
     for path in sorted(plans_dir.glob("*.md")):
         if path.name.startswith("."):
             continue
-        text = path.read_text(encoding="utf-8")
-        metadata, body = split_front_matter(text)
         rel_path = path.relative_to(root).as_posix()
-        if is_private_document(metadata):
-            privacy_skips.append(rel_path)
+        document = load_indexable_markdown(root, rel_path, skipped_sources)
+        if document is None:
             continue
-        stripped, strip_count = strip_private_blocks(body)
+        _, stripped, strip_count = document
         plans.append(
             ActivePlan(
                 path=rel_path,
@@ -522,7 +540,7 @@ def collect_active_plans(root: Path) -> tuple[list[ActivePlan], list[str]]:
                 privacy_stripped_count=strip_count,
             )
         )
-    return plans, privacy_skips
+    return plans
 
 
 def build_observations(
@@ -995,48 +1013,105 @@ def observation_sort_key(item: MemoryObservation) -> tuple[int, str, str]:
     return (-priority, modified, item.source_path)
 
 
+def load_indexable_markdown(
+    root: Path, rel_path: str, skipped_sources: dict[str, set[str]],
+) -> tuple[dict[str, str], str, int] | None:
+    try:
+        metadata, body = split_front_matter((root / rel_path).read_text(encoding="utf-8-sig"))
+    except ValueError:
+        skipped_sources["invalid"].add(rel_path)
+        return None
+    if is_private_document(metadata):
+        skipped_sources["private"].add(rel_path)
+        return None
+    if normalize_claim_status(metadata.get("status", "active")) in DOCUMENT_STATUSES_EXCLUDED_FROM_INDEX:
+        skipped_sources["status"].add(rel_path)
+        return None
+    stripped, strip_count = strip_private_blocks(body)
+    return metadata, stripped, strip_count
+
+
 def split_front_matter(text: str) -> tuple[dict[str, str], str]:
-    if not text.startswith("---\n"):
+    """Read the repository's flat metadata format and reject ambiguous declarations."""
+    opening = FRONT_MATTER_START_RE.match(text)
+    if opening is None:
         return {}, text
-    parts = text.split("\n---\n", 1)
-    if len(parts) != 2:
-        return {}, text
-    raw_meta = parts[0].splitlines()[1:]
+    closing = FRONT_MATTER_END_RE.search(text, opening.end())
+    if closing is None:
+        raise ValueError("Unclosed front matter")
+    raw_meta = text[opening.end():closing.start()]
+    if strip_private_blocks(raw_meta)[1]:
+        raise ValueError("Private blocks in front matter")
+
     metadata: dict[str, str] = {}
-    for line in raw_meta:
-        if ":" not in line:
+    allow_list_items = False
+    for line in raw_meta.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        key, value = line.split(":", 1)
-        metadata[key.strip()] = value.strip()
-    return metadata, parts[1]
+        list_item = re.fullmatch(r"[ \t]*-[ \t]+(\S.*)", line)
+        if allow_list_items and list_item is not None:
+            validate_metadata_value(list_item[1].strip())
+            continue
+        field = FRONT_MATTER_FIELD_RE.fullmatch(line)
+        if field is None:
+            raise ValueError("Unsupported front matter field")
+        key = field["key"].strip("\"'").lower()
+        if key in metadata:
+            raise ValueError("Duplicate front matter field")
+        value = field["value"].strip()
+        allow_list_items = not value or value.startswith("#")
+        if key in DOCUMENT_POLICY_VALUES:
+            scalar = POLICY_SCALAR_RE.fullmatch(value)
+            if scalar is None:
+                raise ValueError("Expected a front matter policy scalar")
+            value = next(group for group in scalar.groups() if group is not None).lower()
+            if value not in DOCUMENT_POLICY_VALUES[key]:
+                raise ValueError("Unsupported front matter policy value")
+        else:
+            validate_metadata_value(value)
+        metadata[key] = value
+    return metadata, text[closing.end():]
+
+
+def validate_metadata_value(value: str) -> None:
+    if not value or value.startswith("#"):
+        return
+    if value[0] in "\"'[":
+        if METADATA_QUOTED_OR_LIST_RE.fullmatch(value) is None:
+            raise ValueError("Invalid quoted scalar or inline list")
+        return
+    plain = re.split(r"[ \t]+#", value, maxsplit=1)[0]
+    if plain[0] in "{}]&*!|>%@`" or re.search(r":(?:[ \t]|$)", plain):
+        raise ValueError("Unsupported front matter value")
 
 
 def is_private_document(metadata: dict[str, str]) -> bool:
-    visibility = metadata.get("memory_visibility", "").strip().lower()
-    private = metadata.get("private", "").strip().lower()
-    return visibility in {"private", "no-memory"} or private in {"true", "yes", "1"}
+    return metadata.get("memory_visibility") in PRIVATE_VISIBILITIES or metadata.get("private") in PRIVATE_VALUES
 
 
 def strip_private_blocks(text: str) -> tuple[str, int]:
-    count = 0
-
-    def replace(_match: re.Match[str]) -> str:
-        nonlocal count
-        count += 1
-        return ""
-
-    parts = re.split(r"(```[\s\S]*?```)", text)
+    """Strip private regions without interpreting examples inside Markdown code."""
     stripped_parts: list[str] = []
-    for part in parts:
-        if part.startswith("```"):
-            stripped_parts.append(part)
+    open_tags: list[str] = []
+    public_start = 0
+    count = 0
+    for token in PRIVATE_TOKEN_RE.finditer(text):
+        tag = token["tag"]
+        if tag is None:
             continue
-        inline_parts = re.split(r"(`[^`\n]*`)", part)
-        for inline_part in inline_parts:
-            if inline_part.startswith("`") and inline_part.endswith("`"):
-                stripped_parts.append(inline_part)
-            else:
-                stripped_parts.append(PRIVATE_TAG_RE.sub(replace, inline_part))
+        tag = tag.lower()
+        if token["close"]:
+            if open_tags and open_tags[-1] == tag:
+                open_tags.pop()
+                if not open_tags:
+                    public_start = token.end()
+        else:
+            if not open_tags:
+                stripped_parts.append(text[public_start:token.start()])
+                count += 1
+            open_tags.append(tag)
+    if not open_tags:
+        stripped_parts.append(text[public_start:])
     return "".join(stripped_parts), count
 
 
@@ -1155,18 +1230,19 @@ def classify_freshness(
 
 
 def load_named_table(
-    path: Path,
-    headers: tuple[str, ...],
+    root: Path,
     rel_path: str,
-) -> tuple[list[dict[str, str]], str | None, int, str]:
+    headers: tuple[str, ...],
+    skipped_sources: dict[str, set[str]],
+) -> tuple[list[dict[str, str]], int, str]:
+    path = root / rel_path
     if not path.exists():
-        return [], None, 0, ""
+        return [], 0, ""
+    document = load_indexable_markdown(root, rel_path, skipped_sources)
+    if document is None:
+        return [], 0, ""
+    metadata, text, strip_count = document
     modified_at = iso_from_timestamp(path.stat().st_mtime)
-    text = path.read_text(encoding="utf-8")
-    metadata, body = split_front_matter(text)
-    if is_private_document(metadata):
-        return [], rel_path, 0, metadata.get("last_verified_at", "").strip() or modified_at
-    text, strip_count = strip_private_blocks(body)
     review_reference = metadata.get("last_verified_at", "").strip() or modified_at
     lines = text.splitlines()
     for index in range(len(lines) - 1):
@@ -1187,8 +1263,8 @@ def load_named_table(
             if is_placeholder_row(mapped):
                 continue
             rows.append(mapped)
-        return rows, None, strip_count, review_reference
-    return [], None, strip_count, review_reference
+        return rows, strip_count, review_reference
+    return [], strip_count, review_reference
 
 
 def resolve_table_row_anchor(row: dict[str, str], source_kind: str) -> str:
