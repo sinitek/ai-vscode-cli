@@ -17,7 +17,7 @@ PLAN_DIR = ".ch/docs/exec-plans/active"
 FIXTURE_MTIME = 1_767_225_600
 
 
-class MemoryIndexerPrivacyTest(unittest.TestCase):
+class MemoryIndexerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
@@ -150,6 +150,120 @@ class MemoryIndexerPrivacyTest(unittest.TestCase):
                          [f"{PLAN_DIR}/plan.md", f"{MEMORY_DIR}/PENDING_ITEMS.md"])
         self.assertEqual(summary["invalid_metadata_docs_skipped"], [f"{MEMORY_DIR}/ACTIVE_RISKS.md"])
         self.assertEqual(summary["docs_skipped_by_status"], [f"{MEMORY_DIR}/LESSONS_LEARNED.md"])
+
+    def test_empty_memory_keeps_navigation_without_fact_observations(self) -> None:
+        self.write_source(".ch/docs/MEMORY.md", """---
+doc_type: memory_rules
+---
+# 记忆规则
+
+已确认的事实应能回溯到对应文档。
+""")
+        self.write_source(f"{MEMORY_DIR}/README.md", """# 热区入口
+
+导航说明仅供填写参考。
+
+- [项目上下文](./PROJECT_CONTEXT.md)
+""")
+        for name in ("ACTIVE_RISKS", "EVENT_MEMORY", "LESSONS_LEARNED", "PENDING_ITEMS",
+                     "PROJECT_CONTEXT", "ROLLING_SUMMARY", "USER_PREFERENCES"):
+            self.write_source(f"{MEMORY_DIR}/{name}.md", f"""---
+memory_type: project_context
+status: active
+---
+# {name}
+
+## 条目
+
+<!-- 空白说明 -->
+
+- [ ] TODO
+
+***
+
+| 项目 | 来源 |
+| --- | --- |
+| TODO | 待填写 |
+""")
+
+        outputs = self.generate()
+        summary = json.loads(outputs["summary.json"])
+        self.assertEqual([row["source_path"] for row in summary["observations"]], [".ch/docs/MEMORY.md"])
+        self.assertEqual({row["source_path"] for row in summary["claims"]}, {".ch/docs/MEMORY.md"})
+        empty_docs = [doc for doc in summary["memory_docs"] if doc["starter"]]
+        self.assertEqual(len(empty_docs), 7)
+        self.assertTrue(all(doc["summary"] == "" and doc["freshness"] == "starter" for doc in empty_docs))
+        self.assertEqual(len(summary["memory_docs"]), 9)
+        self.assertIn("热区入口", outputs["by-topic.md"])
+        self.assertIn(f"{MEMORY_DIR}/PROJECT_CONTEXT.md", outputs["freshness-report.md"])
+        self.assertIn("PROJECT_CONTEXT.md", outputs["by-source.md"])
+        for name, content in outputs.items():
+            with self.subTest(artifact=name):
+                self.assertNotIn("TODO", content)
+                self.assertNotIn("暂无摘要。", content)
+                self.assertNotIn("导航说明仅供填写参考", content)
+
+    def test_legacy_template_preserves_custom_content_and_table_anchors(self) -> None:
+        example = "starter 默认留空；接入真实项目后补充 build、test、dev、lint 等最小命令集。"
+        note = "frostledger 已验证批次编号校验，仓库日志中的 starter 默认模式应保留。"
+        pending = (FIXTURES / "pending.md").read_text(encoding="utf-8").replace(
+            "| Public pending row", "| TODO | 待填写 | - | - | - |\n| Public pending row"
+        )
+        documents = {
+            f"{MEMORY_DIR}/PROJECT_CONTEXT.md": f"""# 项目上下文
+
+这个文件只保留**跨会话优先需要知道**、且相对稳定的项目级事实。
+
+## 什么时候更新
+
+- 项目目标结构发生稳定变化
+
+## 核心命令
+
+- {example}
+- {note}
+- [批次验证来源](.ch/docs/TESTING.md#批次验证)
+""",
+            f"{MEMORY_DIR}/PENDING_ITEMS.md": pending.replace(
+                "# Public pending fixture",
+                "# Public pending fixture\n\n这个文件只保留**跨会话仍然开放**、且需要后续继续跟进的事项。",
+            ),
+            f"{MEMORY_DIR}/EVENT_MEMORY.md": """# 事件记忆
+
+| 日期 | 事件 | 来源 |
+| --- | --- | --- |
+| 2026-12-20 | indigoqueue 重放确认 | [重放证据](.ch/docs/TESTING.md#重放) |
+""",
+        }
+        for path, content in documents.items():
+            self.write_source(path, content)
+
+        outputs = self.generate()
+        self.assert_no_excluded_content(outputs)
+        for name, content in outputs.items():
+            with self.subTest(artifact=name):
+                self.assertNotIn(example, content)
+                self.assertNotIn("项目目标结构发生稳定变化", content)
+                self.assertNotIn("TODO", content)
+        observations = {
+            (row["source_path"], row["source_kind"]): row
+            for row in json.loads(outputs["summary.json"])["observations"]
+        }
+        project = observations[(f"{MEMORY_DIR}/PROJECT_CONTEXT.md", "memory_doc")]
+        self.assertIn(note, project["narrative"])
+        self.assertIn(".ch/docs/TESTING.md#批次验证", project["files"])
+        self.assertEqual(project["source_anchor"], "项目上下文")
+        pending_row = observations[(f"{MEMORY_DIR}/PENDING_ITEMS.md", "pending_item")]
+        self.assertEqual(pending_row["source_anchor"], "Public pending row")
+        self.assertIn("Public pending action", pending_row["narrative"])
+        event = observations[(f"{MEMORY_DIR}/EVENT_MEMORY.md", "memory_doc")]
+        self.assertIn("indigoqueue 重放确认", event["narrative"])
+        self.assertIn(".ch/docs/TESTING.md#重放", event["files"])
+        claims = [json.loads(line) for line in outputs["claims.jsonl"].splitlines()]
+        self.assertTrue(any(claim["text"] == note and claim["source_anchor"] == "核心命令" for claim in claims))
+        self.assertTrue(any(claim["source_observation_id"] == pending_row["id"] for claim in claims))
+        for path, content in documents.items():
+            self.assertEqual((self.root / path).read_bytes(), content.encode("utf-8"))
 
 
 if __name__ == "__main__":

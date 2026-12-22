@@ -50,6 +50,8 @@ description: Use when you need to generate or refresh low-noise memory recall ar
 - `claim-registry.md` / `claims.jsonl` 必须提供最小 `MemoryClaimLite` 字段集：claim 文本、类型、状态、source evidence、hash、confidence、review_after
 - `timeline.md` 必须支持围绕 ID 的后续 recall
 - `topic-corpus.md` 必须按 topic 聚合可复用知识，但不替代原始事实来源
+- 空热区继续列在来源和 freshness 导航中，`summary.json` 保留 `starter` 标记，跳过 observation 和 claim。热区 README 仅提供路径和导航，`.ch/docs/MEMORY.md` 的治理规则继续进入规则索引。
+- `references/legacy-scaffold-lines.json` 保存从首版骨架到说明分离前的已发布文案，以及本仓库同源的旧热区说明。生成时按热区文件名和原文逐行匹配，保留同文件中的自定义记录、表格和来源。模板规则见 [P0 实施依据](../../../docs/HARNESS2_WORKSPACE_SCAFFOLD_PROPOSAL.md#阶段一--p0-统一隐私契约并消除空模板噪音)。
 - 整文档隐私与标签约定见 [记忆流转规则](../../../.ch/docs/MEMORY.md#32-隐私与禁止入记忆)。`private: true`、`memory_visibility: private` 和 `memory_visibility: no-memory` 会使文档退出索引。两种标记任一为私有即生效。缺少 front matter 的旧文档仍可索引。
 - 已声明的 front matter 使用平铺字段和列表。隐私和状态字段要求受支持的单一值，可带引号或尾部注释。重复字段、无法解析的 front matter 和无效的隐私或状态声明会跳过整文档，并在 `summary.json` 的 `invalid_metadata_docs_skipped` 中记录路径。
 - 标为 `archived`、`superseded` 或 `needs_verification` 的整文档退出默认生成索引，跳过路径记录在 `docs_skipped_by_status`。正文内的私有标签仅剥离对应内容，未闭合的私有标签剥离至文档末尾。Markdown 代码中作为示例的标签按字面处理。

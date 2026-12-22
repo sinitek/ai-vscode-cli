@@ -19,12 +19,9 @@ MEMORY_DIR = ".ch/docs/memory"
 MEMORY_RULES = ".ch/docs/MEMORY.md"
 ACTIVE_PLANS_DIR = ".ch/docs/exec-plans/active"
 CHARS_PER_TOKEN_ESTIMATE = 4
-STARTER_HINTS = (
-    "starter 默认",
-    "starter 状态",
-    "starter 默认留空",
-    "starter 默认不预置",
-)
+MEMORY_NAVIGATION = f"{MEMORY_DIR}/README.md"
+LEGACY_SCAFFOLD_LINES = Path(__file__).resolve().parents[1] / "references" / "legacy-scaffold-lines.json"
+MEMORY_PLACEHOLDERS = {"todo", "待填写", "暂无摘要。"}
 PATH_PREFIXES = (
     ".ch/",
     "src/",
@@ -87,10 +84,6 @@ OBSERVATION_TYPE_BY_MEMORY_TYPE = {
     "lesson": "lesson",
     "memory_rules": "rule",
     "memory_index_rules": "rule",
-}
-STARTER_DOC_ALLOWLIST = {
-    ".ch/docs/MEMORY.md",
-    ".ch/docs/memory/README.md",
 }
 OBSERVATION_TYPE_PRIORITY = {
     "risk": 95,
@@ -241,7 +234,6 @@ class ClaimSourceDoc:
     source_of_truth: str | None
     modified_at: str
     last_verified_at: str | None
-    starter: bool
     metadata: dict[str, str]
     stripped_body: str
 
@@ -459,6 +451,9 @@ def collect_memory_docs(
     memory_dir = root / MEMORY_DIR
     if memory_dir.exists():
         candidates.extend(sorted(memory_dir.glob("*.md")))
+    legacy_lines = {
+        name: set(lines) for name, lines in json.loads(LEGACY_SCAFFOLD_LINES.read_text(encoding="utf-8")).items()
+    }
 
     for path in candidates:
         if not path.exists():
@@ -473,15 +468,26 @@ def collect_memory_docs(
         status = metadata.get("status")
         source_of_truth = metadata.get("source_of_truth")
         memory_type = metadata.get("memory_type") or metadata.get("doc_type") or ""
-        headings = extract_headings(stripped_body)
-        summary = extract_summary(stripped_body)
+        if rel_path == MEMORY_NAVIGATION:
+            headings = extract_headings(stripped_body)
+            summary = ""
+            starter = False
+        elif rel_path == MEMORY_RULES:
+            headings = extract_headings(stripped_body)
+            summary = extract_summary(stripped_body)
+            starter = not summary
+        else:
+            stripped_body = strip_memory_placeholders(stripped_body, legacy_lines.get(path.name, set()))
+            summary = extract_memory_summary(stripped_body)
+            starter = not summary
+            headings = extract_headings(stripped_body) if starter else extract_memory_headings(stripped_body)
         references = extract_references(stripped_body)
-        starter = is_starter_text(stripped_body)
         freshness = classify_freshness(modified_at, last_verified, starter, stale_days)
+        title = extract_title(stripped_body, path.stem)
         docs.append(
             MemoryDoc(
                 path=rel_path,
-                title=extract_title(stripped_body, path.stem),
+                title=title,
                 category=detect_category(path, memory_type),
                 pyramid_level=detect_pyramid_level(memory_type),
                 memory_type=memory_type,
@@ -498,16 +504,17 @@ def collect_memory_docs(
                 privacy_stripped_count=strip_count,
             )
         )
+        if starter or rel_path == MEMORY_NAVIGATION:
+            continue
         claim_source_docs.append(
             ClaimSourceDoc(
                 path=rel_path,
-                title=extract_title(stripped_body, path.stem),
+                title=title,
                 memory_type=memory_type,
                 status=status,
                 source_of_truth=source_of_truth,
                 modified_at=modified_at,
                 last_verified_at=last_verified,
-                starter=starter,
                 metadata=metadata,
                 stripped_body=stripped_body,
             )
@@ -534,7 +541,7 @@ def collect_active_plans(root: Path, skipped_sources: dict[str, set[str]]) -> li
                 path=rel_path,
                 title=extract_title(stripped, path.stem),
                 modified_at=iso_from_timestamp(path.stat().st_mtime),
-                summary=extract_summary(stripped),
+                summary=extract_summary(stripped) or "暂无摘要。",
                 references=extract_references(stripped),
                 read_tokens=estimate_tokens(stripped),
                 privacy_stripped_count=strip_count,
@@ -553,7 +560,7 @@ def build_observations(
     observations: list[MemoryObservation] = []
 
     for doc in memory_docs:
-        if doc.starter and doc.path not in STARTER_DOC_ALLOWLIST:
+        if doc.starter or doc.path == MEMORY_NAVIGATION:
             continue
         obs_type = OBSERVATION_TYPE_BY_MEMORY_TYPE.get(doc.memory_type, "memory_doc")
         facts = [doc.summary]
@@ -700,8 +707,6 @@ def build_claims(
     observation_by_source = build_observation_lookup(observations)
 
     for doc in sorted(claim_source_docs, key=lambda item: item.path):
-        if doc.starter and doc.path not in STARTER_DOC_ALLOWLIST:
-            continue
         observation = observation_by_source.get((doc.path, doc.title))
         if not observation:
             continue
@@ -1146,8 +1151,53 @@ def extract_summary(text: str) -> str:
             lines.append(normalized)
         if len(" ".join(lines)) >= 180:
             break
-    summary = " ".join(lines).strip()
-    return shorten(summary, 220) if summary else "暂无摘要。"
+    return shorten(" ".join(lines), 220)
+
+
+def is_memory_placeholder(text: str) -> bool:
+    return clean_inline(text).strip("`").casefold() in MEMORY_PLACEHOLDERS
+
+
+def strip_memory_placeholders(text: str, legacy_lines: set[str]) -> str:
+    # Match the released wording per filename, never an entire section or a keyword in a fact.
+    text = re.sub(r"(?m)^[ \t]*<!--(?:(?!-->)[\s\S])*-->[ \t]*(?=\n|$)", "", text)
+    return "\n".join(
+        line if (
+            line.strip() not in legacy_lines
+            and not is_memory_placeholder(strip_list_prefix(re.sub(r"^#{1,6}\s+", "", line.strip())))
+            and not re.fullmatch(r" {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})", line)
+        )
+        else ""
+        for line in text.splitlines()
+    )
+
+
+def extract_memory_summary(text: str) -> str:
+    summary = extract_summary(text)
+    if summary:
+        return summary
+    previous_row: list[str] | None = None
+    column_count = 0
+    for line in text.splitlines():
+        row = parse_table_row(line)
+        if row is None:
+            column_count = 0
+        elif not column_count:
+            if previous_row is not None and len(previous_row) == len(row) and is_table_divider(row):
+                column_count = len(row)
+        elif len(row) == column_count and not is_placeholder_row(row):
+            return shorten(" | ".join(cell for cell in row if cell), 220)
+        previous_row = row
+    return ""
+
+
+def extract_memory_headings(text: str) -> list[str]:
+    # Retain the title and headings that anchor real content in mixed templates.
+    sections = re.split(r"(?m)(?=^#{2,6}[ \t]+)", text)
+    return extract_headings("\n".join(
+        section for index, section in enumerate(sections)
+        if index == 0 or extract_memory_summary(section)
+    ))
 
 
 def extract_references(text: str) -> list[str]:
@@ -1207,11 +1257,6 @@ def build_topic_summary(observations: list[MemoryObservation]) -> dict[str, dict
     return dict(sorted(summary.items(), key=lambda item: (-int(item[1]["count"]), item[0])))
 
 
-def is_starter_text(text: str) -> bool:
-    lowered = text.lower()
-    return any(hint in lowered for hint in STARTER_HINTS)
-
-
 def classify_freshness(
     modified_at: str,
     last_verified_at: str | None,
@@ -1248,7 +1293,7 @@ def load_named_table(
     for index in range(len(lines) - 1):
         header = parse_table_row(lines[index])
         divider = parse_table_row(lines[index + 1])
-        if not header or not divider:
+        if not header or not divider or len(divider) != len(header) or not is_table_divider(divider):
             continue
         if tuple(header) != headers:
             continue
@@ -1260,7 +1305,7 @@ def load_named_table(
             if len(row) != len(header):
                 continue
             mapped = {header[col]: row[col].strip() for col in range(len(header))}
-            if is_placeholder_row(mapped):
+            if is_placeholder_row(row):
                 continue
             rows.append(mapped)
         return rows, strip_count, review_reference
@@ -1315,17 +1360,15 @@ def parse_table_row(line: str) -> list[str] | None:
     stripped = line.strip()
     if not stripped.startswith("|") or not stripped.endswith("|"):
         return None
-    cells = [cell.strip() for cell in stripped.strip("|").split("|")]
-    if not cells:
-        return None
-    if all(set(cell) <= {"-", ":"} for cell in cells):
-        return cells
-    return cells
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", stripped[1:-1])]
 
 
-def is_placeholder_row(row: dict[str, str]) -> bool:
-    combined = " ".join(row.values())
-    return not combined or "starter 默认" in combined or combined == "---"
+def is_table_divider(row: list[str]) -> bool:
+    return all(re.fullmatch(r":?-{3,}:?", cell) for cell in row)
+
+
+def is_placeholder_row(row: list[str]) -> bool:
+    return all(not cell or is_memory_placeholder(cell) or cell == "-" for cell in row) or is_table_divider(row)
 
 
 def render_index(
@@ -1395,7 +1438,7 @@ def render_index(
             "## 判定规则",
             "",
             f"- freshness 超过 `{stale_days}` 天未验证时标记为 `stale`",
-            "- 带 starter 占位语义的热区文档不生成 observation entry，除非它是记忆规则或热区说明入口",
+            "- 空热区和热区 README 保留导航，正文或真实表格行才生成事实索引",
             "- `<private>` / `<no-memory>` 等隐私标签内的内容会从 generated 结果中剥离",
             "- claim 抽取只覆盖 front matter、表格行和标题下的短 bullet；内容不足以稳定抽取时宁可跳过",
             "- generated memory index 只做召回压缩，不替代原始事实来源",
@@ -1615,9 +1658,10 @@ def render_by_topic(memory_docs: list[MemoryDoc], observations: list[MemoryObser
                 f"- 状态：`{doc.status or 'unknown'}`",
                 f"- Freshness：`{doc.freshness}`",
                 f"- Read：~{doc.read_tokens} tokens",
-                f"- 摘要：{doc.summary}",
             ]
         )
+        if doc.summary:
+            lines.append(f"- 摘要：{doc.summary}")
         ids = observation_ids_by_source.get(doc.path, [])
         if ids:
             lines.append(f"- Observation IDs：{', '.join(f'`{item_id}`' for item_id in ids)}")
@@ -1840,7 +1884,7 @@ def should_skip_claim_text(text: str) -> bool:
     lowered = text.lower()
     if len(text) < 8:
         return True
-    if "starter 默认" in text or "当前没有" in text:
+    if is_memory_placeholder(text) or "当前没有" in text:
         return True
     if text.startswith("`") and text.endswith("`"):
         return True
