@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 
+import { LEGACY_SCAFFOLD_MEMORY_TEMPLATES } from "./legacyScaffoldMemoryTemplates";
 import {
   readMemoryHotFiles,
   readPitfallsMemoryFile,
@@ -7,6 +8,7 @@ import {
   type MemoryHotFileSnapshot,
   type MemorySourceFileId,
   type SupplementalMemoryFileSnapshot,
+  stripMemoryFrontMatter,
   writeGeneratedMemoryArtifact,
   writeGeneratedMemoryJson,
 } from "./memoryFiles";
@@ -45,6 +47,116 @@ type MemorySection = {
 };
 
 type MemorySourceSnapshot = MemoryHotFileSnapshot | SupplementalMemoryFileSnapshot;
+
+type MarkdownBlock = { lines: string[]; fenced: boolean };
+type MarkdownSection = { heading: string; level: number; scope: string; blocks: MarkdownBlock[] };
+
+function splitMarkdownSections(content: string): MarkdownSection[] {
+  const headings: string[] = [];
+  let section: MarkdownSection = { heading: "", level: 0, scope: "", blocks: [] };
+  const sections = [section];
+  let lines: string[] = [];
+  let fence: string | undefined;
+  const flush = (fenced = false): void => {
+    if (lines.length > 0) {
+      section.blocks.push({ lines, fenced });
+      lines = [];
+    }
+  };
+
+  for (const line of content.split(/\r?\n/u)) {
+    const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      lines.push(line);
+      if (fenceLine && fenceLine[1].startsWith(fence) && !fenceLine[2].trim()) {
+        flush(true);
+        fence = undefined;
+      }
+      continue;
+    }
+    if (fenceLine) {
+      flush();
+      fence = fenceLine[1];
+      lines.push(line);
+      continue;
+    }
+
+    const heading = /^(#{1,6})[ \t]+(\S.*)$/u.exec(line);
+    if (heading) {
+      flush();
+      const level = heading[1].length;
+      headings.length = level;
+      headings[level - 1] = heading[2].trim();
+      section = { heading: line, level, scope: JSON.stringify(headings), blocks: [] };
+      sections.push(section);
+    } else if (line.trim()) {
+      lines.push(line);
+    } else {
+      flush();
+    }
+  }
+  flush(Boolean(fence));
+  return sections;
+}
+
+const LEGACY_SECTIONS = new Map(
+  Object.entries(LEGACY_SCAFFOLD_MEMORY_TEMPLATES).map(([fileId, template]) => [
+    fileId,
+    new Map(splitMarkdownSections(stripMemoryFrontMatter(template)).map((section) => [section.scope, section])),
+  ]),
+);
+
+function withoutTemplateBlock(block: MarkdownBlock, known: MarkdownBlock): MarkdownBlock {
+  const { lines, fenced } = block;
+  if (fenced !== known.fenced || (fenced && lines.length !== known.lines.length)) {
+    return block;
+  }
+  const start = lines.findIndex((_, offset) =>
+    known.lines.every((line, lineIndex) => lines[offset + lineIndex] === line),
+  );
+  if (start >= 0) {
+    return { ...block, lines: [...lines.slice(0, start), ...lines.slice(start + known.lines.length)] };
+  }
+  if (known.lines.length < 2 || !known.lines.every((line) => line.startsWith("- "))) {
+    return block;
+  }
+
+  // A project may add its own bullets between the old bullets. Require the complete old list.
+  const matched = new Set<number>();
+  for (const [index, line] of lines.entries()) {
+    if (line === known.lines[matched.size]) {
+      matched.add(index);
+    }
+  }
+  return matched.size === known.lines.length
+    ? { ...block, lines: lines.filter((_, index) => !matched.has(index)) }
+    : block;
+}
+
+function stripLegacyScaffoldGuidance(fileId: MemorySourceFileId, content: string): string {
+  const legacy = LEGACY_SECTIONS.get(fileId);
+  const sections = splitMarkdownSections(content);
+  const retained: string[] = [];
+  let changed = false;
+
+  for (const [index, section] of sections.entries()) {
+    const template = legacy?.get(section.scope);
+    const blocks = section.blocks.map((block) => {
+      const remainder = template?.blocks.reduce(withoutTemplateBlock, block) ?? block;
+      changed ||= remainder !== block;
+      return remainder.lines.join("\n");
+    }).filter(Boolean);
+
+    // Empty third-level template headings would become text in the parent observation.
+    const next = sections[index + 1];
+    if (template && section.level === 3 && !blocks.length && (!next || next.level <= section.level)) {
+      changed = true;
+      continue;
+    }
+    retained.push(section.heading, ...blocks);
+  }
+  return changed ? retained.filter(Boolean).join("\n\n") : content;
+}
 
 function compactWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
@@ -162,7 +274,8 @@ export function buildWorkspaceMemoryIndex(paths: WorkspaceMemoryPaths): Workspac
     if (file.sanitizedContent === null) {
       continue;
     }
-    const sections = parseMemorySections(file.title, file.sanitizedContent);
+    const body = stripLegacyScaffoldGuidance(file.id, file.sanitizedContent);
+    const sections = parseMemorySections(file.title, body);
     for (const section of sections) {
       observations.push(buildObservation(file, section));
     }
