@@ -2,6 +2,10 @@
 
 按症状检索相关条目；每条应保留触发条件、判据、根因、处置和可用证据。历史版本与已下线模式见文末归档入口。
 
+## 同一 Vibe Tab 取消 Worktree 后仍沿用隔离目录
+
+勾选 Worktree 跑过一轮后，取消勾选并复用同一 Tab。若模型仍在隔离目录写入，核对提交给 CLI 的本轮提示是否包含关闭规则和当前工作区路径。旧实现关闭时省略写入规则，上一轮的提示仍留在会话上下文。每轮应从当前设置生成写入规则，同一 Tab 的开关切换由 `worktreeTaskRule.test.ts` 覆盖。[运行时设计](../design-docs/vscode-cli-extension-runtime.md#worktree-写入任务选项)
+
 ## Loop 巡检后很快再次熔断
 
 同一任务连续出现 `loop-task-resumed` 后再进入 `needs-review`，按时间对照主调用和本轮决策。若回放只有重复读旧汇报，定位主任务是否漏查原环境、登记或收件入口，以及是否遗漏可独立推进的工作。两种模式在最终业务暂停前核查实际外部前置。已留下 `loopExternalPrerequisite` 的任务等待补充或显式继续。详见[熔断排查](loop-plus-stop-diagnosis.md#熔断说明不完整或环境缺依赖)。

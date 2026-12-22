@@ -945,7 +945,7 @@
       "id": "plugin.rule.worktree_task_execution",
       "name": "工作区 Worktree 写入任务设置",
       "kind": "business_rule",
-      "description": "AI 对话输入区 worktree 复选框按工作区保存，默认关闭。开启后 Vibe 提示要求模型写入前核对目标文件、Git 状态和并行写入。仅少数文件的简单小改动且确认无冲突时直接修改，范围或风险变化时重新判断。用户要求隔离或不满足直接修改条件时，创建独立 worktree（默认 `.worktree/<任务名>`），只回写本任务的文件差异，核对后清理，冲突时保留现场。两种路径均默认保留原工作区已有改动和暂存区，新变更未暂存、未提交。暂存、提交、合并分支、移动原分支或推送须分别获得用户明确授权。新建 Loop / Loop+ 父任务保存开关快照，仅子任务按快照应用相同规则。旧任务缺少快照时按关闭处理。",
+      "description": "AI 对话输入区 worktree 复选框按工作区保存，默认关闭。Vibe 每轮按当前设置生成写入提示。关闭时除非本轮明确要求使用 Git worktree，否则默认直接写入当前工作区。同一会话以当前轮为准。开启时提示要求模型写入前核对目标文件、Git 状态和并行写入。仅少数文件的简单小改动且确认无冲突时直接修改，范围或风险变化时重新判断。用户要求隔离或不满足直接修改条件时，创建独立 worktree（默认 `.worktree/<任务名>`），只回写本任务的文件差异，核对后清理，冲突时保留现场。开启规则中的两种路径均默认保留原工作区已有改动和暂存区，新变更未暂存、未提交。暂存、提交、合并分支、移动原分支或推送须分别获得用户明确授权。新建 Loop / Loop+ 父任务保存开关快照，仅快照开启的子任务追加 Worktree 规则。旧任务缺少快照时按关闭处理。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -967,7 +967,7 @@
         },
         {
           "path": "src/worktreeTaskRule.ts",
-          "anchor": "WORKTREE_TASK_RULE"
+          "anchor": "appendWorkspaceWriteRule"
         },
         {
           "path": "src/extension.ts",

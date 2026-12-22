@@ -206,7 +206,7 @@ import {
   runContextCompactionWithDeps,
 } from "./contextCompactionRunner";
 import { buildHiddenRetryPrompt, buildThinkingPrompt, collectCodexImagePathsFromPrompt, resolveRecordedExecutionModel } from "./promptRuntime";
-import { appendWorktreeTaskRule } from "./worktreeTaskRule";
+import { appendWorkspaceWriteRule } from "./worktreeTaskRule";
 import { configurePromptRuleIndex, type PromptRuleDelivery } from "./promptRuleIndex";
 import { createTraceLineFilterState, getTraceSegmentKind, isTraceSegmentStart, projectTraceMessage, resetTraceLineFilterState, shouldIgnoreTraceLine, type TraceMessageKind } from "./traceDisplay";
 import { getSessionKey, writeSessionFile, type SessionStore } from "./sessionStore";
@@ -6618,9 +6618,12 @@ async function runPrompt(
   assertPromptTargetAvailable(options.targetTabId ?? getActiveConversationTabId(), input.loopTaskId);
   const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
   const mode = options.performanceMode ?? (task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
-  if ((!input.loopAsk && !input.loopTaskId && mode === "vibe" && workspaceSettings.worktreeEnabled === true)
-    || (input.taskRole === "subtask" && task?.worktreeEnabled === true)) {
-    input = { ...input, modelPrompt: appendWorktreeTaskRule(input.modelPrompt, resolveWorkspaceCwd()) };
+  const isVibeTurn = mode === "vibe" && !input.loopAsk && !input.loopTaskId;
+  const worktreeEnabled = isVibeTurn
+    ? workspaceSettings.worktreeEnabled === true
+    : input.taskRole === "subtask" && task?.worktreeEnabled === true;
+  if (isVibeTurn || worktreeEnabled) {
+    input = { ...input, modelPrompt: appendWorkspaceWriteRule(input.modelPrompt, worktreeEnabled, resolveWorkspaceCwd()) };
   }
   const tabId = options.targetTabId ?? getActiveConversationTabId();
   const tab = tabId ? getConversationTabById(tabId) : null;

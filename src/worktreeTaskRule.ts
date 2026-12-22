@@ -8,7 +8,18 @@ export const WORKTREE_TASK_RULE = [
   "逐项核对回写结果，确认原工作区 HEAD 和暂存区无未授权变化，且临时工作树中没有遗漏或他人的改动后，才可清理临时副本并用 `git worktree remove` 删除本任务创建的 worktree。汇报路径、回写和清理结果。",
 ].join("\n");
 
+const DIRECT_WORKSPACE_TASK_RULE = [
+  "本轮 worktree 选项已关闭。除非本轮任务明确要求使用 Git worktree，否则需要写入时直接修改当前工作区的文件，不创建、复用或继续在其他 worktree 中写入。",
+  "以本轮设置为准，先前轮次的 worktree 规则、会话记忆和已有 worktree 不决定本轮的写入位置。",
+].join("\n");
+
+export function appendWorkspaceWriteRule(prompt: string, worktreeEnabled: boolean, workspaceCwd?: string): string {
+  const workspaceRole = worktreeEnabled ? "原工作区（创建基准与文件回写目标）" : "当前工作区（本轮默认写入位置）";
+  const workspace = workspaceCwd ? `${workspaceRole}为 ${JSON.stringify(workspaceCwd)}。` : "";
+  const rule = worktreeEnabled ? WORKTREE_TASK_RULE : DIRECT_WORKSPACE_TASK_RULE;
+  return `${prompt}\n\n${workspace}${rule}`;
+}
+
 export function appendWorktreeTaskRule(prompt: string, workspaceCwd?: string): string {
-  const workspace = workspaceCwd ? `原工作区（创建基准与文件回写目标）为 ${JSON.stringify(workspaceCwd)}。` : "";
-  return `${prompt}\n\n${workspace}${WORKTREE_TASK_RULE}`;
+  return appendWorkspaceWriteRule(prompt, true, workspaceCwd);
 }

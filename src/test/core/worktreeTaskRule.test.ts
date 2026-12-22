@@ -5,7 +5,7 @@ import * as path from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
 
-import { appendWorktreeTaskRule, WORKTREE_TASK_RULE } from "../../worktreeTaskRule";
+import { appendWorkspaceWriteRule, WORKTREE_TASK_RULE } from "../../worktreeTaskRule";
 
 test("worktree 规则要求写入前检查改动范围，仅对简单且无冲突的小改动直接写入", () => {
   assert.match(WORKTREE_TASK_RULE, /写入前[^。]*目标文件[^。]*git status --short/u);
@@ -36,18 +36,29 @@ test("隔离开发只回写本任务的文件差异，核对成功后才能清�
   assert.match(WORKTREE_TASK_RULE, /保留原有的暂存、未暂存和未跟踪内容/u);
   assert.match(WORKTREE_TASK_RULE, /冲突[^。]*保留 worktree[^。]*不得报告完成/u);
   assert.match(WORKTREE_TASK_RULE, /核对[^。]*HEAD[^。]*暂存区[^。]*git worktree remove[^。]*本任务创建的 worktree/u);
-  assert.equal(appendWorktreeTaskRule("原始任务"), `原始任务\n\n${WORKTREE_TASK_RULE}`);
+  assert.equal(appendWorkspaceWriteRule("原始任务", true), `原始任务\n\n${WORKTREE_TASK_RULE}`);
 });
 
 test("worktree 规则保留原工作区路径，包括 Windows 路径", () => {
   for (const cwd of ["/workspace/project", "C:\\workspace\\project"]) {
-    const prompt = appendWorktreeTaskRule("任务", cwd);
+    const prompt = appendWorkspaceWriteRule("任务", true, cwd);
     assert.ok(prompt.includes(`文件回写目标）为 ${JSON.stringify(cwd)}`));
     assert.doesNotMatch(prompt, /合并目标/u);
   }
 });
 
-test("实际 runPrompt 只按 Vibe 设置或 Loop 子任务快照追加规则", async () => {
+test("关闭 worktree 时默认直接写入当前工作区，保留本轮明确指定 worktree 的例外", () => {
+  for (const cwd of [undefined, "/workspace/project", "C:\\workspace\\project"]) {
+    const prompt = appendWorkspaceWriteRule("原始任务", false, cwd);
+    assert.ok(prompt.startsWith("原始任务\n\n"));
+    if (cwd) assert.ok(prompt.includes(`当前工作区（本轮默认写入位置）为 ${JSON.stringify(cwd)}`));
+    assert.match(prompt, /除非本轮任务明确要求使用 Git worktree[^。]*直接修改当前工作区[^。]*不创建、复用或继续在其他 worktree 中写入/u);
+    assert.match(prompt, /以本轮设置为准[^。]*先前轮次[^。]*会话记忆/u);
+    assert.ok(!prompt.includes(WORKTREE_TASK_RULE));
+  }
+});
+
+test("实际 runPrompt 在同一 Vibe Tab 切换规则，Loop 子任务仍由快照决定", async () => {
   const source = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
   const file = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.Latest, true);
   const declaration = file.statements.find((node): node is ts.FunctionDeclaration =>
@@ -55,33 +66,47 @@ test("实际 runPrompt 只按 Vibe 设置或 Loop 子任务快照追加规则", 
   assert.ok(declaration?.body);
   const code = ts.transpileModule(`async function runPrompt(input, options = {}) ${declaration.body.getText(file)}; runPrompt;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const cases: Array<{ mode: string; enabled: boolean; role?: string; snapshot?: boolean; expected: boolean }> = [
-    { mode: "vibe", enabled: false, expected: false },
-    { mode: "vibe", enabled: true, expected: true },
+  const cases: Array<{ mode: string; enabled?: boolean; role?: string; snapshot?: boolean; question?: boolean;
+    expected: "direct" | "worktree" | "unchanged" }> = [
+    { mode: "vibe", expected: "direct" },
+    { mode: "vibe", enabled: true, expected: "worktree" },
+    { mode: "vibe", enabled: false, expected: "direct" },
+    { mode: "vibe", enabled: false, question: true, expected: "unchanged" },
     ...["loop", "loop_plus"].flatMap(mode => [
-      { mode, enabled: true, role: "main", snapshot: true, expected: false },
-      { mode, enabled: true, role: "subtask", expected: false },
-      { mode, enabled: true, role: "subtask", snapshot: false, expected: false },
-      { mode, enabled: false, role: "subtask", snapshot: true, expected: true },
-    ]),
+      { mode, enabled: true, role: "main", snapshot: true, expected: "unchanged" },
+      { mode, enabled: true, role: "subtask", expected: "unchanged" },
+      { mode, enabled: true, role: "subtask", snapshot: false, expected: "unchanged" },
+      { mode, enabled: false, role: "subtask", snapshot: true, expected: "worktree" },
+    ] as const),
   ];
+  const tab = { id: "same-tab", cli: "codex" };
+  const workspaceSettings: { worktreeEnabled?: boolean } = {};
+  const task: { worktreeEnabled?: boolean } = {};
+  const dispatched: Array<{ modelPrompt: string; displayPrompt: string }> = [];
+  const runtime = vm.runInNewContext(code, {
+    assertPromptTargetAvailable: () => undefined,
+    getActiveConversationTabId: () => tab.id,
+    activeWorkspaceKey: "workspace",
+    readLoopTaskRecord: () => task,
+    workspaceSettings,
+    appendWorkspaceWriteRule,
+    resolveWorkspaceCwd: () => "/original-workspace",
+    getConversationTabById: (id: string) => id === tab.id ? tab : null,
+    resolveCompletedLoopSubtaskTabBinding: () => null,
+    completedLoopSubtaskTabs: { bindPrompt: () => undefined },
+    createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_: string, run: () => unknown) => run() }),
+    runPromptQueued: async (input: (typeof dispatched)[number]) => { dispatched.push(input); },
+    loopSubtaskTabStartupTracker: { clear: () => undefined },
+  });
   for (const scenario of cases) {
-    let actual = "";
-    const runtime = vm.runInNewContext(code, {
-      assertPromptTargetAvailable: () => undefined,
-      getActiveConversationTabId: () => null,
-      readLoopTaskRecord: () => ({ worktreeEnabled: scenario.snapshot }),
-      workspaceSettings: { worktreeEnabled: scenario.enabled },
-      appendWorktreeTaskRule,
-      resolveWorkspaceCwd: () => "/original-workspace",
-      getConversationTabById: () => null,
-      createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_: string, run: () => unknown) => run() }),
-      runPromptQueued: async (input: { modelPrompt: string }) => { actual = input.modelPrompt; },
-      loopSubtaskTabStartupTracker: { clear: () => undefined },
-    });
-    await runtime({ modelPrompt: "原始任务", displayPrompt: "原始任务", taskRole: scenario.role,
-      loopTaskId: scenario.mode === "vibe" ? undefined : "task" }, { performanceMode: scenario.mode });
-    assert.equal(actual.includes(WORKTREE_TASK_RULE), scenario.expected, JSON.stringify(scenario));
-    if (scenario.expected) assert.ok(actual.includes('"/original-workspace"'));
+    workspaceSettings.worktreeEnabled = scenario.enabled;
+    task.worktreeEnabled = scenario.snapshot;
+    const input = { modelPrompt: "原始任务", displayPrompt: "原始任务", taskRole: scenario.role, loopAsk: scenario.question,
+      loopTaskId: scenario.mode === "vibe" ? undefined : "task" };
+    await runtime(input, { performanceMode: scenario.mode });
+    const expectedPrompt = scenario.expected === "unchanged" ? input.modelPrompt
+      : appendWorkspaceWriteRule(input.modelPrompt, scenario.expected === "worktree", "/original-workspace");
+    assert.equal(dispatched.length, 1, JSON.stringify(scenario));
+    assert.deepEqual({ ...dispatched.pop() }, { ...input, modelPrompt: expectedPrompt }, JSON.stringify(scenario));
   }
 });

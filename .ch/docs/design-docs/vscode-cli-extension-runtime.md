@@ -24,9 +24,9 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 ### Worktree 写入任务选项
 
-聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在运行前按当前工作区设置给实际模型提示追加写入规则。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有子任务运行入口按该快照给子任务实际模型提示追加同一规则。旧任务记录缺少字段时按关闭处理。
+聊天输入区 `worktreeEnabled` 复选框属于工作区设置，默认关闭。设置沿用 `workspaceSettingsStore` 按工作区键读写并通过 PanelState 恢复。Vibe 在每轮运行前按当前工作区设置选择写入规则。关闭或缺省时，提示给出当前工作区作为默认写入位置，要求同一会话以本轮设置为准，并保留本轮明确指定 Worktree 的例外。新建 Loop / Loop+ 父任务在任务记录中保存 `worktreeEnabled` 快照，只有快照开启的子任务追加 Worktree 规则。旧任务记录缺少字段时按关闭处理。
 
-`runPrompt` 通过 `appendWorktreeTaskRule` 将原工作区路径和共享规则追加到 `modelPrompt`。执行模型在写入前结合目标文件、原工作区 `git status --short` 结果和并行写入范围判断。只有简单、局部且确认无冲突的小改动可以直接写入原工作区，范围或风险变化时重新判断。需要隔离时，模型默认基于原工作区 HEAD 使用 `git worktree add --detach`，完成后仅回写本任务的文件差异。宿主不执行 Git 操作。
+`runPrompt` 通过 `appendWorkspaceWriteRule` 将工作区路径和对应的规则追加到 `modelPrompt`，聊天记录继续使用原始 `displayPrompt`。开启 Worktree 时，执行模型在写入前结合目标文件、原工作区 `git status --short` 结果和并行写入范围判断。只有简单、局部且确认无冲突的小改动可以直接写入原工作区，范围或风险变化时重新判断。需要隔离时，模型默认基于原工作区 HEAD 使用 `git worktree add --detach`，完成后仅回写本任务的文件差异。宿主不执行 Git 操作。
 
 原工作区路径标明文件回写目标。将其称为“合并目标”容易使模型主动提交并执行 `git merge --ff-only`，推进当前分支。共享规则对直接修改和隔离开发均要求默认保留未暂存、未提交的变更，授权范围按具体 Git 操作区分。模型清理临时工作树前须核对文件差异、HEAD 和暂存区，遇冲突或无法核实时保留现场。详见[功能清单](../product-specs/FEATURE_INVENTORY.md#当前清单)。
 
