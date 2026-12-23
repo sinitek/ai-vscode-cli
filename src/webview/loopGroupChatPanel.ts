@@ -127,11 +127,6 @@ export class LoopGroupChatPanel {
     private reconnectToken?: string,
   ) {}
 
-  public disableReconnect(): void {
-    this.reconnectToken = undefined;
-    if (this.panel) this.panel.webview.options = { ...this.panel.webview.options, enableCommandUris: [] };
-  }
-
   public get binding(): LoopGroupChatBinding | undefined {
     return this.panelBinding;
   }
@@ -158,7 +153,6 @@ export class LoopGroupChatPanel {
       const options: vscode.WebviewOptions = {
         enableScripts: true,
         localResourceRoots: [this.extensionUri],
-        ...(this.reconnectToken ? { enableCommandUris: [RECONNECT_CLASSIC_GROUP_CHAT_COMMAND] } : {}),
       };
       if (restoredPanel) restoredPanel.webview.options = options;
       this.panel = restoredPanel ?? vscode.window.createWebviewPanel(
@@ -218,9 +212,6 @@ export class LoopGroupChatPanel {
         if (message?.type === "loopGroupChatChat:domReady") {
           this.handleDomReady(typeof message.generation === "number" ? message.generation : 0);
           return;
-        }
-        if (this.reconnectToken && message?.type === "loopGroupChatChat:refresh") {
-          this.post({ type: "loopGroupChatChat:refreshReceived" });
         }
         this.handlers.onMessage(message);
       });
@@ -286,7 +277,7 @@ export class LoopGroupChatPanel {
         this.askThread,
         this.renderGeneration,
         this.bubbleWindow,
-        { nonce: this.documentNonce, binding: this.binding, reconnectToken: this.reconnectToken },
+        { nonce: this.documentNonce, binding: this.binding },
       );
       this.htmlInstalled = true;
       if (isLoopPlusReviewingState(state)) this.handlers.onLoopPlusReviewPanelUpdate?.(state, "html-installed");
@@ -541,16 +532,12 @@ export function buildLoopGroupChatPanelHtml(
   askThread: LoopAskThread = createEmptyLoopAskThread(),
   generation = 0,
   bubbleWindow?: LoopGroupChatBubbleWindow,
-  options: { nonce?: string; binding?: LoopGroupChatBinding; reconnectToken?: string } = {},
+  options: { nonce?: string; binding?: LoopGroupChatBinding } = {},
 ): string {
   const nonce = options.nonce ?? getNonce();
   const strings = getStrings();
   const patch = buildLoopGroupChatPanelContentPatch(state, generation, bubbleWindow);
   const heading = patch.headingText;
-  const reconnectHref = !state.loopPlus && options.reconnectToken
-    ? `command:${RECONNECT_CLASSIC_GROUP_CHAT_COMMAND}?${encodeURIComponent(JSON.stringify([state.task.id, options.reconnectToken]))}`
-    : undefined;
-
   return `<!DOCTYPE html>
 <html lang="zh-CN">
   <head>
@@ -580,7 +567,6 @@ ${ACCEPTANCE_REVIEW_TABLE_STYLES}
           <div class="action-slot" id="progressControlsSlot">${patch.progressControlsHtml}</div>
           <div class="action-slot" id="taskActionsSlot">${patch.actionsHtml}</div>
           <div class="action-slot" id="continueActionSlot">${patch.continueAction.html}</div>
-          ${reconnectHref ? `<span id="groupChatReconnect" hidden><a href="${escapeAttribute(reconnectHref)}" title="重新打开此任务群聊，保留任务和会话">重新连接群聊</a></span>` : ""}
         </div>
       </header>
 ${renderPanelDialog({
@@ -1937,17 +1923,10 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	        }
 	        autoRefreshTimer = window.setInterval(() => {
 	          if (shouldAutoRefresh()) {
-              checkRefreshConnection();
 	            requestRefresh();
 	          }
 	        }, AUTO_REFRESH_INTERVAL_MS);
 	      }
-
-          const reconnectControl = document.getElementById("groupChatReconnect");
-          let unansweredRefreshes = 0;
-          function checkRefreshConnection() {
-            if (reconnectControl && ++unansweredRefreshes >= 2) reconnectControl.hidden = false;
-          }
 
 	      document.addEventListener("change", (event) => {
             const control = event.target;
@@ -2095,11 +2074,6 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      window.addEventListener("message", (event) => {
             if (!isLoopGroupChatHostMessage(event)) return;
 	        const message = event.data;
-            if (message.type === "loopGroupChatChat:refreshReceived") {
-              unansweredRefreshes = 0;
-              if (reconnectControl) reconnectControl.hidden = true;
-              return;
-            }
             if (message.type === "loopGroupChatChat:exportLogsSettled") {
               if (message.taskId !== document.body.dataset.taskId) return;
               exportLogsPending = false;

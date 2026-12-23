@@ -2305,8 +2305,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (loadHistoryAfterFirstPaint && targetPanel.getState()) return refresh(task.id);
     const loading = (async () => {
       if (reconnectSaved) {
-        try { await reconnectSaved; }
-        catch { targetPanel.disableReconnect(); }
+        try { await reconnectSaved; } catch { /* Opening the panel can continue without saving reconnect state. */ }
       }
       if (!await ready || deps.panelsByTaskId.get(task.id) !== targetPanel) return;
       try {

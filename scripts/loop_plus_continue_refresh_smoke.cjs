@@ -45,8 +45,7 @@ async function openGroupChat(context, initialState = state, viewport, options = 
   page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
   page.on("requestfailed", (request) => errors.push(request.url()));
   page.on("response", (response) => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
-  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, options.askThread, 1, undefined,
-    options.reconnectToken ? { reconnectToken: options.reconnectToken } : undefined);
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "'self'" }, initialState, options.askThread, 1);
   await page.route("https://group-chat.test/**", (route) => route.fulfill({ contentType: "text/html; charset=utf-8", body: html }));
   await page.addInitScript((initialStoredState) => {
     let stored = JSON.parse(sessionStorage.getItem("group-chat-state")) ?? initialStoredState;
@@ -170,34 +169,16 @@ for (const mode of ["Loop", "Loop+"]) {
   }
 }
 
-test("经典群聊重连入口在连续漏收两次刷新回执后显示，收执后隐藏并从零计数", async (context) => {
-  const reconnectToken = "refresh-reconnect-token";
+test("经典 Loop 与 Loop+ 群聊不显示重新连接群聊入口", async (context) => {
   const classicState = { ...state, loopPlus: undefined, task: { ...task, status: "running" } };
-  const { page, deliver } = await openGroupChat(context, classicState, undefined, { reconnectToken, controlClock: true });
-  const reconnect = page.locator("#groupChatReconnect");
-
-  assert.equal(await reconnect.count(), 1);
-  assert.equal(await reconnect.isHidden(), true);
-  await page.clock.runFor(5000);
-  assert.equal(await reconnect.isHidden(), true, "一次定时刷新未收到回执时入口保持隐藏");
-  assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:refresh").length), 1);
-
-  await page.clock.runFor(5000);
-  assert.equal(await reconnect.isVisible(), true, "连续两次无回执后显示入口");
-  assert.equal(await page.evaluate(() => window.posted.filter(message => message.type === "loopGroupChatChat:refresh").length), 2);
-
-  await deliver({ type: "loopGroupChatChat:refreshReceived" });
-  assert.equal(await reconnect.isHidden(), true, "收到宿主回执后重新隐藏入口");
-  await page.clock.runFor(5000);
-  assert.equal(await reconnect.isHidden(), true, "清零后下一次无回执仍保持隐藏");
-  await page.clock.runFor(5000);
-  assert.equal(await reconnect.isVisible(), true, "清零后连续两次无回执再次显示入口");
+  const classic = await openGroupChat(context, classicState);
+  assert.equal(await classic.page.getByText("重新连接群聊", { exact: true }).count(), 0);
+  assert.equal(await classic.page.locator("#groupChatReconnect").count(), 0);
 
   const loopPlusState = { ...state, task: { ...task, status: "running" } };
-  const loopPlus = await openGroupChat(context, loopPlusState, undefined, { reconnectToken, controlClock: true });
-  assert.equal(await loopPlus.page.locator("#groupChatReconnect").count(), 0, "Loop+ 不生成经典群聊重连入口");
-  await loopPlus.page.clock.runFor(10000);
-  assert.equal(await loopPlus.page.locator("#groupChatReconnect").count(), 0, "Loop+ 定时刷新不会生成重连入口");
+  const loopPlus = await openGroupChat(context, loopPlusState);
+  assert.equal(await loopPlus.page.getByText("重新连接群聊", { exact: true }).count(), 0);
+  assert.equal(await loopPlus.page.locator("#groupChatReconnect").count(), 0);
 });
 
 for (const mode of ["Loop", "Loop+"]) {

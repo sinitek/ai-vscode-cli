@@ -181,13 +181,6 @@ const SCENARIOS = [
     failure: "工作台退出、扩展宿主未恢复、原群聊或任务身份变化、要求先打开主任务 Tab、续跑次数或会话不符。",
   },
   {
-    id: "classic-group-continue-host-only-explicit-reconnect",
-    lane: "group-continue-host", timeoutMs: 240000,
-    input: "经典 Loop 主调用期间只终止隔离工作台中的扩展宿主进程。保留原 iframe，等待其显示重新连接入口，以可信 Enter 显式重连后继续原任务。",
-    expected: "工作台存活且无关对话保留。旧 iframe 被替换为唯一精确原任务群聊；重连前后 DSH 续跑为零，显式继续后原会话恰好续跑一次。",
-    failure: "工作台/宿主交接不符、重连身份或唯一群聊断言失败、重连前发生续跑、重复操作增调、原任务/会话/账本不符或进程未清理。",
-  },
-  {
     id: "classic-group-continue-crash-missing-main-auto-restore",
     lane: "group-continue-host", timeoutMs: 240000,
     input: "经典 Loop 主调用期间终止隔离 VS Code。进程组排空后移除原主任务标签记录，保留原群聊、原生会话及消息。若启动时提前重建标签，从侧栏关闭该空闲标签。",
