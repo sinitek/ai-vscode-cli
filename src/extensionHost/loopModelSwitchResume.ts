@@ -3,12 +3,14 @@ import type { TaskRunStatus } from "../promptRunState";
 import { shouldWakeLoopMainAfterSubtaskCompletion } from "../loopSubtaskLifecycle";
 import { buildLoopSubtaskExecutionPlan } from "../loopParallel";
 import { createLoopOrchestrationOwnershipTracker } from "../loopOrchestrationOwnership";
+import { isSameLoopOrphanNoticeTask } from "./loopOrphanNoticeReceiver";
 
 export type ResumeClassicLoopMain = (onTaskStarted: () => void) => void | Promise<void>;
 
 /** Holds the interrupted task until its main controller can observe and launch the original batch. */
 export type ClassicLoopRecoveryBatch = {
   subtaskIds: string[];
+  activeSubtaskIds: string[];
   isCurrent: (candidate: LoopTaskRecord) => boolean;
   release: () => void;
 };
@@ -28,6 +30,7 @@ export type LoopModelSwitchResumeDeps = {
 export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResumeDeps) {
   const ownership = createLoopOrchestrationOwnershipTracker();
   const singleResumeTasks = new Set<string>();
+  const pendingBatches = new Set<string>();
 
   async function resumeSubtask(taskId: string, subtaskId: string, round: number): Promise<boolean> {
     if (singleResumeTasks.has(taskId)) return false;
@@ -70,6 +73,7 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
     const task = deps.readTask(taskId);
     if (!task || task.status === "completed") return true;
     if (task.schedulingMode === "event_driven") return deps.resumeEventDrivenSubtasks(taskId);
+    if (pendingBatches.has(taskId)) return true;
     if (task.status === "stopped" && (deps.hasClassicController(taskId) || ownership.getCount(taskId))) {
       // An interrupted run can still write its final status until its controller exits.
       return Promise.all([deps.waitForClassicIdle(taskId), ownership.waitForIdle(taskId)]).then(() =>
@@ -88,6 +92,27 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
     }
     subtasks.forEach((subtask) => activeIds.add(subtask.id));
     const release = ownership.acquire(taskId);
+    if (!deps.hasClassicController(taskId)) {
+      // Only reserve locally. The new controller commits running after it owns
+      // the cross-window claim and has checked the original session and version.
+      const source = { ...task };
+      let held = true;
+      pendingBatches.add(taskId);
+      return {
+        subtaskIds: subtasks.map(child => child.id),
+        activeSubtaskIds: [...activeIds],
+        isCurrent: candidate => held && !deps.hasClassicController(taskId)
+          && isSameLoopOrphanNoticeTask(source, candidate)
+          && candidate.status === source.status && candidate.updatedAt === source.updatedAt
+          && candidate.userStopSource === source.userStopSource,
+        release: () => {
+          if (!held) return;
+          held = false;
+          pendingBatches.delete(taskId);
+          release();
+        },
+      };
+    }
     let updated: LoopTaskRecord | null;
     try {
       updated = deps.updateTask(taskId, {
@@ -102,17 +127,6 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
     } catch (error) {
       release();
       throw error;
-    }
-    if (!deps.hasClassicController(taskId)) {
-      let held = true;
-      return {
-        subtaskIds: subtasks.map(child => child.id),
-        isCurrent: candidate => held && candidate.status === "running" && !candidate.userStopSource
-          && candidate.id === task.id && candidate.workspaceKey === task.workspaceKey
-          && candidate.createdAt === task.createdAt && candidate.taskStoreFile === updated.taskStoreFile
-          && !deps.hasClassicController(taskId),
-        release: () => { held = false; release(); },
-      };
     }
     void (async () => {
       try {

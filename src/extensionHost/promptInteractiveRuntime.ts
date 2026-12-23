@@ -127,7 +127,9 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
     loopSubtaskId?: string;
     skip?: boolean;
   }) => void;
-  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string) => void;
+  migrateLocalSessionToTargetSession: (
+    cli: CliName, localSessionId: string, targetSessionId: string, options?: { sourceMessages?: ChatMessage[] }
+  ) => boolean;
   persistMessagesForTab: (cli: CliName, sessionId: string | null, tabId: string, messages: ChatMessage[]) => void;
   preparePendingLabel: (cli: CliName, tabId: string, prompt: string) => void;
   resolveClaudeInteractiveEntrypoint?: (command: string | undefined) => string | undefined;
@@ -1157,21 +1159,25 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         : (isLocalSessionId(uiSessionId) ? uiSessionId : null);
 
       if (!uiSessionId || localSessionIdToPromote) {
+        if (localSessionIdToPromote && localSessionIdToPromote !== newId
+          && !migrateLocalSessionToTargetSession(cli, localSessionIdToPromote, newId, {
+            sourceMessages: uiSessionId === localSessionIdToPromote ? messageTarget : undefined,
+          })) return;
+
+        const originalDraft = !uiSessionId ? executionOptions.loopMainDraftSessionId : undefined;
+        const loopMainTaskId = input.taskRole === "main" && !isLocalSessionId(newId)
+          && deps.getWorkspaceKey?.() === preparingWorkspace && getConversationTabById(tabId) === preparingTab
+          ? input.loopTaskId : undefined;
+        if (loopMainTaskId && originalDraft && originalDraft !== localSessionIdToPromote
+          && !migrateLocalSessionToTargetSession(cli, originalDraft, newId)) return;
+
         adoptSessionId(cli, newId, tabId);
         upsertInteractiveMapping(cli, newId, newId, {
           freezePrevious: options.freezePrevious ?? undefined,
           codexSelection: options.codexSelection,
         });
-        if (localSessionIdToPromote && localSessionIdToPromote !== newId) {
-          migrateLocalSessionToTargetSession(cli, localSessionIdToPromote, newId);
-        }
-        if (input.taskRole === "main" && input.loopTaskId && !isLocalSessionId(newId)
-          && deps.getWorkspaceKey?.() === preparingWorkspace && getConversationTabById(tabId) === preparingTab) {
-          const originalDraft = !uiSessionId ? executionOptions.loopMainDraftSessionId : undefined;
-          if (originalDraft && originalDraft !== localSessionIdToPromote) {
-            migrateLocalSessionToTargetSession(cli, originalDraft, newId);
-          }
-          deps.bindOrdinaryLoopMainSession?.(input.loopTaskId, cli, originalDraft ?? localSessionIdToPromote ?? null, newId);
+        if (loopMainTaskId) {
+          deps.bindOrdinaryLoopMainSession?.(loopMainTaskId, cli, originalDraft ?? localSessionIdToPromote ?? null, newId);
         }
         uiSessionId = newId;
         refreshMessageTargetFromSession();

@@ -41,6 +41,8 @@ type LifecycleHarness = {
     isTimestampWithinHistoryRetention: (timestamp: number) => boolean;
     recoveredClaudeMessages: (sessionId: string, messages: ChatMessage[]) => ChatMessage[] | null;
     failGlobalStateUpdates: boolean;
+    updateBackupBeforeFailure?: boolean;
+    activeWorkspaceKey: string;
   };
   calls: {
     messageCacheReads: number;
@@ -100,6 +102,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     isTimestampWithinHistoryRetention: () => true,
     recoveredClaudeMessages: () => null,
     failGlobalStateUpdates: false,
+    activeWorkspaceKey: workspaceKey,
   };
   const calls: LifecycleHarness["calls"] = {
     messageCacheReads: 0,
@@ -127,7 +130,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
 
   const sessionMessageCache = new Map<string, ChatMessage[]>();
   const deps: LifecycleDeps = {
-    activeWorkspaceKey: () => workspaceKey,
+    activeWorkspaceKey: () => state.activeWorkspaceKey,
     workspaceKeyFallback: "default-workspace",
     legacyMessageDir: path.join(root, "legacy-messages"),
     messageDirRoot,
@@ -141,14 +144,11 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
     globalStateGet: <T>(key: string): T | undefined => state.globalState.get(key) as T | undefined,
     globalStateKeys: () => Array.from(state.globalState.keys()),
     globalStateUpdate: async (key: string, value: unknown): Promise<void> => {
-      if (state.failGlobalStateUpdates) {
-        throw new Error("mock global state update failure");
+      if (!state.failGlobalStateUpdates || state.updateBackupBeforeFailure) {
+        if (value === undefined) state.globalState.delete(key);
+        else state.globalState.set(key, value);
       }
-      if (value === undefined) {
-        state.globalState.delete(key);
-      } else {
-        state.globalState.set(key, value);
-      }
+      if (state.failGlobalStateUpdates) throw new Error("mock global state update failure");
     },
     get sessionMessageCache() {
       calls.messageCacheReads += 1;
@@ -160,7 +160,7 @@ function createLifecycleHarness(options: { messageDirIsFile?: boolean } = {}): L
       state.meta = meta;
     },
     getSessionMetaFilePath: (key) => path.join(root, `${key ?? workspaceKey}.meta.json`),
-    getSessionStoreKey: (key) => `session-store:${key ?? workspaceKey}`,
+    getSessionStoreKey: (key) => `session-store:${key ?? state.activeWorkspaceKey}`,
     getCurrentSessionId: (cli) => state.store[cli].currentId,
     setCurrentSession: (cli, sessionId) => {
       state.store[cli].currentId = sessionId;
@@ -840,7 +840,7 @@ test("adopting a server session advances tabs, active runs, labels, and runtime 
   }
 });
 
-test("migrates a local session into its remote target without losing messages or bindings", () => {
+test("migrates a local session into its remote target without losing messages or bindings", async () => {
   const harness = createLifecycleHarness();
   try {
     const localId = "local_100_abc";
@@ -854,7 +854,13 @@ test("migrates a local session into its remote target without losing messages or
     harness.controller.saveSessionMessages("codex", localId, [createMessage("local-message", "user", "Local work")]);
     harness.controller.saveSessionMessages("codex", targetId, [createMessage("target-message", "assistant", "Remote work")]);
 
-    harness.controller.migrateLocalSessionToTargetSession("codex", localId, targetId);
+    const sourcePath = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${localId}.json`);
+    harness.controller.upsertInteractiveMapping("codex", localId, targetId);
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", localId, targetId), true);
+    assert.equal(fs.existsSync(sourcePath), true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(sourcePath), false);
+    assert.equal(harness.state.meta.byCli?.codex?.[localId], undefined);
 
     assert.deepEqual(harness.state.store.codex.sessions.map((session) => session.id), [targetId]);
     assert.equal(harness.state.store.codex.currentId, targetId);
@@ -868,6 +874,239 @@ test("migrates a local session into its remote target without losing messages or
     const persistedCount = harness.calls.persistedStores;
     harness.controller.migrateLocalSessionToTargetSession("codex", "", targetId);
     assert.equal(harness.calls.persistedStores, persistedCount);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("unreadable source or target history blocks migration even when both histories are cached", (t) => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_read_error";
+    const target = "native-read-error";
+    const messagePath = (id: string) => path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${id}.json`);
+    harness.state.store.codex.sessions.push(createRecord(source), createRecord(target));
+    harness.state.store.codex.currentId = source;
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    harness.controller.saveSessionMessages("codex", source, [createMessage("local", "user", "Local")]);
+    harness.controller.saveSessionMessages("codex", target, [createMessage("remote", "assistant", "Remote")]);
+
+    for (const [id, invalid] of [[source, "{ broken"], [target, '{"messages":[null]}']]) {
+      const previous = fs.readFileSync(messagePath(id), "utf8");
+      fs.writeFileSync(messagePath(id), invalid);
+      assert.equal(harness.controller.repairSupersededLocalSession("codex", source), source);
+      assert.equal(fs.readFileSync(messagePath(id), "utf8"), invalid);
+      fs.writeFileSync(messagePath(id), previous);
+    }
+    const realFs = require("node:fs") as typeof fs;
+    const readFileSync = realFs.readFileSync;
+    let blockedPath = messagePath(source);
+    t.mock.method(realFs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+      if (args[0] === blockedPath) throw Object.assign(new Error("synthetic EACCES"), { code: "EACCES" });
+      return readFileSync(...args);
+    });
+    assert.equal(harness.controller.repairSupersededLocalSession("codex", source), source);
+    blockedPath = messagePath(target);
+    assert.equal(harness.controller.repairSupersededLocalSession("codex", source), source);
+    assert.equal(harness.state.store.codex.currentId, source);
+    assert.deepEqual(harness.state.store.codex.sessions.map((record) => record.id), [source, target]);
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+    assert.equal(harness.calls.logs.some((entry) => entry.event === "session-local-promoted"), false);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("migration preserves the source across target and index write failures and retries from disk without duplicates", async (t) => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_write_error";
+    const target = "native-write-error";
+    const messagePath = (id: string) => path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${id}.json`);
+    const indexPath = path.join(harness.paths.root, "sessions", `${harness.paths.workspaceKey}.json`);
+    const backupKey = `session-store:${harness.paths.workspaceKey}`;
+    harness.state.store.codex.sessions.push(createRecord(source), createRecord(target));
+    harness.state.store.codex.currentId = source;
+    harness.state.tabs[0].sessionId = source;
+    harness.state.tabs[0].sessionIdByCli.codex = source;
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    harness.controller.saveSessionMessages("codex", source, [
+      createMessage("local", "user", "Local"),
+      createMessage("", "trace", "same legacy entry"),
+      createMessage("", "trace", "same legacy entry"),
+    ]);
+    harness.controller.saveSessionMessages("codex", target, [createMessage("remote", "assistant", "Remote")]);
+    fs.mkdirSync(path.dirname(indexPath));
+    fs.writeFileSync(indexPath, JSON.stringify(harness.state.store));
+    harness.state.globalState.set(backupKey, structuredClone(harness.state.store));
+    const originalIndex = fs.readFileSync(indexPath, "utf8");
+    const originalSource = fs.readFileSync(messagePath(source), "utf8");
+    const originalTarget = fs.readFileSync(messagePath(target), "utf8");
+
+    const realFs = require("node:fs") as typeof fs;
+    const realRename = realFs.renameSync;
+    let blockedPath = messagePath(target);
+    const rename = t.mock.method(realFs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === blockedPath) throw Object.assign(new Error("synthetic ENOSPC"), { code: "ENOSPC" });
+      realRename(from, to);
+    });
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target), false);
+    assert.equal(fs.readFileSync(messagePath(target), "utf8"), originalTarget);
+    blockedPath = indexPath;
+    assert.equal(harness.controller.repairSupersededLocalSession("codex", source), source);
+    assert.equal(fs.readFileSync(indexPath, "utf8"), originalIndex);
+    assert.equal(fs.readFileSync(messagePath(source), "utf8"), originalSource);
+    assert.equal(harness.state.tabs[0].sessionId, source);
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+    assert.equal(harness.calls.logs.some((entry) => entry.event === "session-local-promoted"), false);
+    rename.mock.restore();
+
+    const restarted = harness.restart();
+    harness.state.store = restarted.loadSessionStore();
+    assert.equal(restarted.repairSupersededLocalSession("codex", source), target);
+    assert.equal(JSON.parse(fs.readFileSync(indexPath, "utf8")).codex.currentId, target);
+    assert.equal(harness.state.tabs[0].sessionId, target);
+    assert.deepEqual(harness.restart().loadSessionMessages("codex", target).map((message) => message.content),
+      ["Remote", "Local", "same legacy entry", "same legacy entry"]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(messagePath(source)), false);
+    assert.equal(harness.state.meta.byCli?.codex?.[source], undefined);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("a live-only source remains recoverable when the target write fails", (t) => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_only_in_memory";
+    const target = "native-unwritable";
+    const sessionDir = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex");
+    const sourcePath = path.join(sessionDir, `${source}.json`);
+    const targetPath = path.join(sessionDir, `${target}.json`);
+    harness.state.store.codex.sessions.push(createRecord(source));
+    harness.state.store.codex.currentId = source;
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    const sourceMessages = [createMessage("live", "user", "Still recoverable")];
+    const realFs = require("node:fs") as typeof fs;
+    const renameSync = realFs.renameSync;
+    t.mock.method(realFs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === targetPath) throw Object.assign(new Error("synthetic ENOSPC"), { code: "ENOSPC" });
+      renameSync(from, to);
+    });
+
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target, { sourceMessages }), false);
+    assert.equal(JSON.parse(fs.readFileSync(sourcePath, "utf8")).messages[0].id, "live");
+    assert.equal(harness.state.store.codex.currentId, source);
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("a failed backup update retains the old history and mapping for recovery", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_backup_error";
+    const target = "native-backup-error";
+    const messagePath = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${source}.json`);
+    const backupKey = `session-store:${harness.paths.workspaceKey}`;
+    harness.state.store.codex.sessions.push(createRecord(source));
+    harness.state.store.codex.currentId = source;
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    harness.controller.saveSessionMessages("codex", source, [createMessage("local", "user", "Local")]);
+    harness.state.globalState.set(backupKey, structuredClone(harness.state.store));
+    harness.state.failGlobalStateUpdates = true;
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target), true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(messagePath), true);
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+    assert.equal(harness.calls.logs.some((entry) => entry.event === "session-migration-cleanup-deferred"), true);
+
+    harness.state.failGlobalStateUpdates = false;
+    const restarted = harness.restart();
+    harness.state.store = restarted.loadSessionStore();
+    assert.equal(restarted.repairSupersededLocalSession("codex", source), target);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(messagePath), false);
+    assert.deepEqual(harness.restart().loadSessionMessages("codex", target).map((message) => message.id), ["local"]);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("an optimistic backup update cannot let retention remove a recovery source", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_optimistic_backup";
+    const target = "native-optimistic-backup";
+    const sourcePath = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${source}.json`);
+    harness.state.store.codex.sessions.push(createRecord(source));
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    harness.controller.saveSessionMessages("codex", source, [createMessage("local", "user", "Local")]);
+    harness.state.updateBackupBeforeFailure = true;
+    harness.state.failGlobalStateUpdates = true;
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target), true);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    harness.state.failGlobalStateUpdates = false;
+
+    await harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+
+    assert.equal(fs.existsSync(sourcePath), true);
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-workspace-skipped"));
+
+    assert.equal(harness.controller.repairSupersededLocalSession("codex", source), target);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(sourcePath), false);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("backup completion after a workspace switch leaves both workspaces' source files alone", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_switch";
+    const target = "native-switch";
+    const messagePath = (workspace: string) => path.join(harness.paths.messageDirRoot, workspace, "codex", `${source}.json`);
+    harness.state.store.codex.sessions.push(createRecord(source));
+    harness.controller.upsertInteractiveMapping("codex", source, target);
+    harness.controller.saveSessionMessages("codex", source, [createMessage("a", "user", "A")]);
+    harness.state.activeWorkspaceKey = "workspace-b";
+    harness.controller.saveSessionMessages("codex", source, [createMessage("b", "user", "B")]);
+    harness.state.activeWorkspaceKey = harness.paths.workspaceKey;
+
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target), true);
+    harness.state.activeWorkspaceKey = "workspace-b";
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(fs.existsSync(messagePath(harness.paths.workspaceKey)), true);
+    assert.equal(JSON.parse(fs.readFileSync(messagePath("workspace-b"), "utf8")).messages[0].content, "B");
+    assert.equal(harness.state.meta.byCli?.codex?.[source]?.threadId, target);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("a retention commit overtaken by migration does not delete the new target", async () => {
+  const harness = createLifecycleHarness();
+  try {
+    const source = "local_retention_race";
+    const target = "native-retention-race";
+    const indexPath = path.join(harness.paths.root, "sessions", `${harness.paths.workspaceKey}.json`);
+    const targetPath = path.join(harness.paths.messageDirRoot, harness.paths.workspaceKey, "codex", `${target}.json`);
+    harness.state.store.codex.sessions.push(createRecord(source));
+    harness.controller.saveSessionMessages("codex", source, [createMessage("local", "user", "Local")]);
+    fs.mkdirSync(path.dirname(indexPath), { recursive: true });
+    fs.writeFileSync(indexPath, JSON.stringify(harness.state.store), "utf8");
+
+    const retention = harness.controller.cleanupSessionRetentionAcrossWorkspaces();
+    assert.equal(harness.controller.migrateLocalSessionToTargetSession("codex", source, target), true);
+    await retention;
+
+    assert.equal(JSON.parse(fs.readFileSync(targetPath, "utf8")).messages[0].id, "local");
+    assert.ok(harness.calls.logs.some((entry) => entry.event === "session-retention-cleanup-skipped"));
   } finally {
     harness.cleanup();
   }

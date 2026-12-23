@@ -15,7 +15,7 @@ export type SessionStoreRetentionSnapshot =
   | {
     status: "skip";
     diskStatus: SessionFileReadResult["status"];
-    reason: "session index cannot be confirmed" | "global state session index is invalid" | "disk and global state session indexes diverge";
+    reason: "session migration backup is unconfirmed" | "session index cannot be confirmed" | "global state session index is invalid" | "disk and global state session indexes diverge";
   };
 
 export type SessionStoreRetentionCommit = {
@@ -61,6 +61,8 @@ export function createSessionStoreGateway(deps: {
     logError: (event: string, payload: Record<string, unknown>) => deps.logError(event, payload),
   });
 
+  const migrationRevisions = new Map<string, { backupConfirmed: boolean }>();
+
   const load = (workspaceKey: string): SessionStore => {
     const disk = readSessionFileResult(workspaceKey, sessionPathOptions());
     const globalStore = deps.globalStateGet<SessionStore>(deps.getSessionStoreKey(workspaceKey));
@@ -102,6 +104,9 @@ export function createSessionStoreGateway(deps: {
 
   const readRetentionSnapshot = (workspaceKey: string): SessionStoreRetentionSnapshot => {
     const disk = readSessionFileResult(workspaceKey, sessionPathOptions());
+    if (migrationRevisions.get(workspaceKey)?.backupConfirmed === false) {
+      return { status: "skip", diskStatus: disk.status, reason: "session migration backup is unconfirmed" };
+    }
     if (disk.status !== "valid" && disk.status !== "missing") {
       return { status: "skip", diskStatus: disk.status, reason: "session index cannot be confirmed" };
     }
@@ -137,7 +142,41 @@ export function createSessionStoreGateway(deps: {
     return { fileCommitted, globalStateCommitted };
   };
 
-  return { load, readRetentionSnapshot, commitRetention };
+  const commitMigrationIndex = (workspaceKey: string, store: SessionStore): boolean => {
+    if (!writeSessionFile(store, workspaceKey, sessionPathOptions())) return false;
+    migrationRevisions.set(workspaceKey, { backupConfirmed: false });
+    return true;
+  };
+
+  const confirmMigrationBackup = async (
+    workspaceKey: string,
+    store: SessionStore,
+    confirmsMigration: (store: SessionStore | undefined) => boolean,
+  ): Promise<boolean> => {
+    const revision = migrationRevisions.get(workspaceKey);
+    const key = deps.getSessionStoreKey(workspaceKey);
+    try {
+      await deps.globalStateUpdate(key, structuredClone(store));
+    } catch (error) {
+      deps.logError("session-migration-cleanup-deferred", { workspace: workspaceKey, error: String(error) });
+      return false;
+    }
+    const disk = readSessionFileResult(workspaceKey, sessionPathOptions());
+    const backup = deps.globalStateGet<SessionStore>(key);
+    if (disk.status !== "valid" || !confirmsMigration(disk.store)
+      || !validateSessionStore(backup) || !confirmsMigration(backup)) return false;
+    if (revision) revision.backupConfirmed = true;
+    return true;
+  };
+
+  return {
+    load,
+    readRetentionSnapshot,
+    commitRetention,
+    commitMigrationIndex,
+    confirmMigrationBackup,
+    getMigrationRevision: (workspaceKey: string): object | undefined => migrationRevisions.get(workspaceKey),
+  };
 }
 
 export type SessionStoreGateway = ReturnType<typeof createSessionStoreGateway>;

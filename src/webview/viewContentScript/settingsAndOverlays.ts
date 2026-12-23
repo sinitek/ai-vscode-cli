@@ -1484,9 +1484,8 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         if (!queuePromptForLater(promptPayload)) {
           return false;
         }
-        elements.promptInput.value = "";
+        clearSubmittedPromptDraft(runtimeState.pendingRunDraft);
         closeRunConflictOverlay();
-        resetPromptContextForNextPrompt();
         return true;
       }
 
@@ -1497,12 +1496,13 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           closeRunConflictOverlay();
           return false;
         }
+        const draft = runtimeState.pendingRunDraft;
         closeRunConflictOverlay();
         if (isLoopMainConversationTabRunning(getActiveConversationTabId())) {
           showToast(t("toastLoopQueueUnsupported"));
           return false;
         }
-        return dispatchPrompt(promptPayload, { pauseBeforeSend: true });
+        return dispatchPrompt(promptPayload, { pauseBeforeSend: true, draft });
       }
 
       function appendConflictPrompt() {
@@ -1513,7 +1513,7 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         const tab = getConversationTabSummary(tabId);
         const request = { type: "appendPrompt", requestId: createMessageId(), tabId, sessionId: tab.sessionId,
           startedAt: getTabRunStartedAt(tabId), prompt: payload.prompt, contextOptions: payload.contextOptions };
-        runtime.promptAppendRequest = request;
+        runtime.promptAppendRequest = { ...request, draft: runtime.pendingRunDraft };
         postWebviewDebug("prompt-append-ui-submit", { requestId: request.requestId, tabId, sessionId: request.sessionId, startedAt: request.startedAt });
         syncRunConflictOverlay();
         try {
@@ -1536,13 +1536,13 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           if (isRuntimeStateForActiveTab(data.tabId)) { showToast(data.error); syncRunConflictOverlay(); }
           return;
         }
-        runtime.overlays.runConflict = false;
-        runtime.pendingRunPrompt = null;
+        if (runtime.pendingRunDraft === pending.draft) {
+          runtime.overlays.runConflict = false;
+          runtime.pendingRunPrompt = null;
+          runtime.pendingRunDraft = null;
+        }
         if (isRuntimeStateForActiveTab(data.tabId)) {
-          const tab = getConversationTabSummary(data.tabId);
-          if (tab && tab.sessionId === data.sessionId && elements.promptInput.value.trim() === pending.prompt.trim()) {
-            clearPromptInputAfterSend(pending.prompt.trim());
-          }
+          clearSubmittedPromptDraft(pending.draft);
           syncRunConflictOverlay();
           showToast(t("toastPromptAppended"));
         }
@@ -1804,6 +1804,10 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         window.addEventListener("resize", syncHandle);
         syncHandle();
       }
+
+      elements.promptInput.addEventListener("input", () => {
+        promptInputRevision += 1;
+      });
 
       elements.promptInput.addEventListener("compositionstart", () => {
         isComposing = true;

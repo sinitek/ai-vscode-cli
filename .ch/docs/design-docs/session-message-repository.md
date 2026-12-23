@@ -35,18 +35,25 @@ Repository 不接受任意外部 Set/WeakSet，也不将集合暴露给 lifecycl
 | --- | --- |
 | `persistPrunedMessages` | 对已授权的剩余集合调用原写入函数，携带 `retentionPruned: true`，返回 boolean，不先动缓存或标记 |
 | `markPrunedArray` | 在成功删除后记录一个原地修改数组的来源；草稿无磁盘会话时也使用此端口 |
-| `inheritPruning` | 新数组从明确列出的来源数组继承裁剪来源，用于草稿拼接和 `mergeSessionMessages` 结果 |
+| `inheritPruning` | 新数组从明确列出的来源数组继承裁剪来源，用于草稿拼接 |
 | `rememberPrunedSession` | 成功删除后关联会话标记并缓存原 live 数组 |
 | `evictSession` | 按显式 workspace 或当前 workspace 删除缓存及会话标记；只有过期清理传 `clearLoadError` |
 | `clearCachedSessions` | 保持原 clear-all 范围：清 Map/Set，保留 WeakSet 来源及 loadErrors |
 
 生命周期的 `pruneChatMessages` 继续检查 Tab/CLI/session 精确匹配、id+content 快照、用户消息、应保护的最终答复、活动消息及运行引用。持久化失败立即回执错误，原 stored/live/primary/runtime 数组和活动索引不动。写成功后由 lifecycle 原地压缩全部目标数组、记录来源、更新缓存及活动索引，再回执。Repository 不接管授权或 UI。
 
-草稿绑定仍由 lifecycle 创建合并数组，并通过 repository 的 `inheritPruning` 保留草稿来源。local→target 会话迁移及 superseding-session 查找由 lifecycle 构造时只创建一次的 `SessionMigrationService` 执行；service 使用同一个 `SessionMessageRepository` 的 `inheritPruning`，不创建另一个 repository、controller 或缓存。每次迁移仍通过 repository 闭包在操作时读取当前 workspace，而不是在构造时固定 workspace。
+草稿绑定由 lifecycle 创建合并数组，并用 `inheritPruning` 保留草稿来源。
 
-迁移事务顺序保持为：读取 local 与 target 消息 → `mergeSessionMessages(target, local)` → 从两个输入数组继承 pruning provenance → 保存合并后的 target 消息 → 合并 target/local session records（或把 local record 转为 target id）并移除 local record → 若当前 CLI session 指向 local 则更新当前 session → 替换 Tab session 引用 → 替换 runtime session 引用 → 删除 local 消息、缓存及映射等 artifacts → 持久化 session store → 按选项通知 panel → 发出 `session-local-promoted` essential log。service 只拥有迁移/repair 顺序，Tab 草稿绑定、生命周期 Facade 的其它职责和 repository 私有裁剪集合仍在各自原有边界内。保存时裁剪来源继续沿现有会话键和规范化结果传播，磁盘标记由 sessionStore 原有 JSON 格式写入，重启读取后继续阻止 transcript 复活；没有额外序列化格式或裁剪业务规则副本。
+### 本地会话迁移的提交顺序
 
-## 兼容性证据与限制
+1. `SessionMigrationService` 为每次迁移固定工作区和 CLI，同一工作区的激活、历史修复、续接和原生 ID 接管调用同一迁移入口。显式映射优先，旧记录仍可按原有历史匹配查找目标。
+2. Repository 用 `readMessageFileResult` 重读源和目标。缺少文件可用空历史或当前内存快照，读盘失败及结构无效中止迁移，即使缓存命中。保留已有目标历史和有效的内存消息，携带两个输入的 `retentionPruned`。按消息 ID 去重，缺 ID 的旧消息按内容、类型、时间与出现次数匹配，原有顺序依据保留。只有内存有来源消息时，先补写来源以便旧索引可读。
+3. 目标消息按既有 JSON 格式原子写入，再通过 SessionStoreGateway 确认该工作区磁盘索引提交。仅此后发布目标缓存并切换当前会话、标签和运行引用。任一步失败均保留源文件和映射，调用者继续使用原会话。若仅目标消息已经提交，下一次仍可从两份历史重新合并。
+4. 确认 `globalState` 更新后复查磁盘索引、备份索引和当前工作区内存索引，三者都确认目标且无来源才允许清理。备份失败或工作区变更时保留来源和映射。保留期清理跳过备份未确认的工作区，也放弃已被迁移提交取代的清理快照。旧备份仍引用来源时，重启可以恢复来源并重试；只有备份更新失败的那一侧需要重新确认。
+
+冷读取继续使用原 Claude transcript 恢复门槛。已持久化的永久裁剪标记会阻止旧过程消息从 transcript 复活。常规保存的失败仍可读内存缓存。
+
+## 2026-11-13 仓储抽取验证记录
 
 静态 AST 核对公开工厂参数及返回类型与 HEAD 相同，三个迁出函数除健康回调限定外正文相同；sessionStore 和与平台失败有关的旧测试/模块未修改。
 

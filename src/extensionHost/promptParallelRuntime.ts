@@ -67,7 +67,7 @@ type PromptParallelRuntimeRequiredHostDeps = {
     sessionId: string,
     tabId: string | null,
     previousSessionId: string | null,
-  ) => void;
+  ) => boolean;
   adoptFreshOpenCodeLoopRecoverySession: (options: {
     sessionId: string;
     previousSessionId: string | null;
@@ -857,8 +857,8 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
             current.sessionId = sessionId;
             current.messageTarget = messageTarget;
           }
-        } else if ((!sessionId || isLocalSessionId(sessionId)) && detectedSessionId) {
-          adoptDetectedSessionId(runCli, detectedSessionId, target.tabId, sessionId ?? executionOptions.loopMainDraftSessionId ?? null);
+        } else if ((!sessionId || isLocalSessionId(sessionId)) && detectedSessionId
+          && adoptDetectedSessionId(runCli, detectedSessionId, target.tabId, sessionId ?? executionOptions.loopMainDraftSessionId ?? null)) {
           sessionId = detectedSessionId;
           messageTarget = loadSessionMessages(runCli, detectedSessionId);
         }

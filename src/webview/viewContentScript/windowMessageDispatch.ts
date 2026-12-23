@@ -10,15 +10,13 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           }
           if (data.type === "promptPauseReady") {
             const runtimeState = getConversationRuntimeState(data.tabId, { create: false });
-            if (runtimeState && runtimeState.promptSubmission && runtimeState.promptSubmission.requestId === data.requestId) {
-              runtimeState.promptSubmission.pausing = false;
-              runtimeState.promptSubmission.pauseReady = true;
+            const submission = runtimeState && runtimeState.promptSubmission;
+            if (submission && submission.pausing && submission.requestId === data.requestId) {
+              submission.pausing = false;
+              submission.pauseReady = true;
               if (isRuntimeStateForActiveTab(data.tabId)) {
                 syncPromptSubmissionWait();
-                if (typeof data.prompt === "string" && elements.promptInput.value.trim() === data.prompt.trim()) {
-                  elements.promptInput.value = "";
-                  resetPromptContextForNextPrompt();
-                }
+                clearSubmittedPromptDraft(submission.draft);
               }
             }
           }

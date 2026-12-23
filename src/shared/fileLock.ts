@@ -60,7 +60,7 @@ function processStartIdentity(pid: number, timeoutMs: number): string | null {
   return null;
 }
 
-function currentOwner(timeoutMs: number): LockOwner {
+export function currentProcessStartIdentity(timeoutMs = PROCESS_QUERY_TIMEOUT_MS): string | null {
   if (cachedCurrentProcessStart?.platform !== process.platform || performance.now() >= cachedCurrentProcessStart.retryAt) {
     const identity = processStartIdentity(process.pid, timeoutMs);
     const validIdentity = identity && isValidProcessStartIdentity(identity) ? identity : null;
@@ -70,11 +70,15 @@ function currentOwner(timeoutMs: number): LockOwner {
       retryAt: validIdentity ? Infinity : performance.now() + PROCESS_QUERY_RETRY_MS,
     };
   }
+  return cachedCurrentProcessStart.identity;
+}
+
+function currentOwner(timeoutMs: number): LockOwner {
   return {
     version: LOCK_VERSION,
     host: `${process.platform}:${os.hostname()}`,
     pid: process.pid,
-    processStart: cachedCurrentProcessStart.identity,
+    processStart: currentProcessStartIdentity(timeoutMs),
     token: randomBytes(16).toString("hex"),
   };
 }
@@ -87,6 +91,15 @@ function isValidProcessStartIdentity(value: string): boolean {
 }
 
 type RecoverableLockOwner = LockOwner & { processStart: string };
+
+/** Call only after verifying the marker belongs to this machine and PID namespace. */
+export function isReusedProcessId(pid: number, recorded: unknown): boolean {
+  if (typeof recorded !== "string" || !isValidProcessStartIdentity(recorded)) return false;
+  const actual = pid === process.pid ? currentProcessStartIdentity() : processStartIdentity(pid, PROCESS_QUERY_TIMEOUT_MS);
+  if (!actual || !isValidProcessStartIdentity(actual)) return false;
+  if (process.platform === "linux" && actual.slice(0, actual.lastIndexOf(":")) !== recorded.slice(0, recorded.lastIndexOf(":"))) return false;
+  return actual !== recorded;
+}
 
 function parseOwner(bytes: string): RecoverableLockOwner | null {
   try {

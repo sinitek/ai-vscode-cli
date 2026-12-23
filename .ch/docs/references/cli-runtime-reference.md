@@ -103,6 +103,11 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 - 主动取消、目标 CLI 无可用子任务档案或 OpenCode 配置预检失败均阻止派发；子任务会话绑定记录启动准备阶段读取到的当前档案。Tab/历史恢复不调用配置应用入口，仅在历史路由与当前档案一致时恢复模型；用户明确点击“恢复原分组和配置”是允许的主动切换。
 - 常驻交互 runner 的复用判定包含由当前档案 ID 与原生配置/认证文本生成的 SHA-256 指纹，包含 Claude settings/MCP 与 Codex config/auth。这只用于连接复用隔离，不作为配置切换检查或配置漂移阻断。指纹不记录密钥明文；同档案内容改变也会重建对应 runner。Codex app-server 共享池 key 同时包含该指纹，新回合不取得其它 Tab 保留的旧连接；不中断其它 Tab 在途回合，不迁移正在运行的请求。回归入口为 `promptSessionHealth`、`runtimeConfigVerification`、`cliruntimeconfigstrategies`、`configService`、`currentConfigOwnership`、`configApplyQueue`、`manager` 与 `codexAppServerPool` 单测；真实 Node 协议子进程验证池隔离，不发送供应商请求。
 
+### 思考档位配置的优先顺序
+
+- 普通对话优先使用显式本轮覆盖，其次是已保存的模型偏好、插件工作区档位和 VS Code 设置。Loop / Loop+ 按各角色的显式与已保存选择解析。VS Code 统一键 `thinkingMode` 返回非空值时优先使用，包含其注册默认值 `medium`。统一键缺值时依次读取历史的 `thinkingMode<Cli>` 和 `thinkingMode.<cli>`，两者均缺值时使用 `medium`。
+- VS Code 配置和插件偏好使用同一套归一规则，并保留 DSH、OpenCode、Pi 的历史来源差异。OpenCode 执行使用模型和角色的原生 variant，Pi 无显式覆盖时继续继承档案或原生默认值。ZCode 的 `xhigh` 从任一偏好来源读取时都原样进入候选调用选项，由当次模型公布的能力决定是否采用。无该档位公告时继续遵循原生档案或会话档位。
+
 ## 1. 当前支持矩阵
 
 工具设置 UI 保留“常规配置”“AI任务配置”“工作区”三个 Tab；“常规配置”包含全局常规偏好及 `historyRetentionDays`，“AI任务配置”包含 AI 行为与 Loop 参数，“工作区”包含项目级设置。旧“全局”和“自动清理”Tab 已移除，设置字段和持久化位置不变。

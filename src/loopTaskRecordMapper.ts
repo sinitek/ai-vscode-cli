@@ -131,9 +131,13 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
   const createdAt = typeof raw.createdAt === "number" ? raw.createdAt : environment.now();
   const updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : createdAt;
   const status = normalizeLoopTaskStatus(raw.status);
+  const legacyStop = raw.finalSummary === "用户已从 AI 面板 中止任务。" ? "ai-panel"
+    : raw.finalSummary === "用户已从 Loop 群聊 中止任务。" ? "group-chat" : undefined;
   const userStopSource = raw.userStopSource === "ai-panel" || raw.userStopSource === "group-chat" ? raw.userStopSource
-    : status === "stopped" && raw.finalSummary === "用户已从 AI 面板 中止任务。" ? "ai-panel"
-    : status === "stopped" && raw.finalSummary === "用户已从 Loop 群聊 中止任务。" ? "group-chat" : undefined;
+    : status === "stopped" ? legacyStop : undefined;
+  // Older classic resumes cleared the flag but carried the old stop text into
+  // running. Do not infer a second user stop when reconciling that run.
+  const staleStopSummary = status === "running" && raw.schedulingMode !== "event_driven" && !userStopSource && legacyStop;
   const loopPlusInterruption = readLoopPlusInterruptionSource(
     (raw as { loopPlusInterruption?: unknown }).loopPlusInterruption,
   );
@@ -276,7 +280,7 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
     rounds,
     ...(normalizeLoopOrphanNotices(raw.loopOrphanNotices) ? { loopOrphanNotices: normalizeLoopOrphanNotices(raw.loopOrphanNotices) } : {}),
     answerConclusion: typeof raw.answerConclusion === "string" ? raw.answerConclusion : undefined,
-    finalSummary: typeof raw.finalSummary === "string" ? raw.finalSummary : undefined,
+    finalSummary: !staleStopSummary && typeof raw.finalSummary === "string" ? raw.finalSummary : undefined,
     loopExternalPrerequisite: status === "needs-review" ? readLoopExternalPrerequisite(raw.loopExternalPrerequisite) : undefined,
     estimatedRemainingRounds: normalizeLoopEstimatedRemainingRounds(
       (raw as { estimatedRemainingRounds?: unknown }).estimatedRemainingRounds

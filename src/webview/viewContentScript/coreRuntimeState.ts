@@ -22,6 +22,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
           queueEditingIndex: -1,
           queueEditingDraft: "",
           pendingRunPrompt: null,
+          pendingRunDraft: null,
           promptAppendRequest: null,
           promptAppendAvailable: false,
           promptSubmission: null,
@@ -354,6 +355,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         runtimeState.queueEditingIndex = -1;
         runtimeState.queueEditingDraft = "";
         runtimeState.pendingRunPrompt = null;
+        runtimeState.pendingRunDraft = null;
         runtimeState.promptAppendRequest = null;
         runtimeState.promptAppendAvailable = false;
         runtimeState.suppressQueueFlushOnce = false;
@@ -582,17 +584,46 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         renderPromptContextTags();
       }
 
-      function buildPromptPayload(prompt) {
+      // Tracks later edits even when the user types the same text again.
+      let promptInputRevision = 0;
+
+      function getPromptContextOptions() {
         const autoAddEditorContextTags = Boolean(state.autoAddEditorContextTags);
         const includeCurrentFile = Boolean(autoAddEditorContextTags && state.promptContext.includeCurrentFile && getCurrentFileTagKey());
         const includeSelection = Boolean(autoAddEditorContextTags && state.promptContext.includeSelection && state.editorContext.hasSelection);
+        return { includeCurrentFile, includeSelection };
+      }
+
+      function buildPromptPayload(prompt) {
+        return { prompt, contextOptions: getPromptContextOptions() };
+      }
+
+      function capturePromptDraft(contextOptions = getPromptContextOptions()) {
+        const tabId = getActiveConversationTabId();
+        const tab = getConversationTabSummary(tabId);
+        const text = elements.promptInput.value;
+        const context = state.promptContext;
         return {
-          prompt,
-          contextOptions: {
-            includeCurrentFile,
-            includeSelection,
-          },
+          tabId,
+          sessionId: tab?.sessionId || null,
+          cli: tab?.cli || state.currentCli,
+          text,
+          inputRevision: promptInputRevision,
+          fileKey: contextOptions.includeCurrentFile ? getCurrentFileTagKey() : "",
+          selectionKey: contextOptions.includeSelection ? getSelectionTagKey() : "",
+          dismissedFileKey: state.autoAddEditorContextTags ? context.dismissedFileKey : "",
+          dismissedSelectionKey: state.autoAddEditorContextTags ? context.dismissedSelectionKey : "",
         };
+      }
+
+      function clearSubmittedPromptDraft(draft) {
+        if (!draft) return;
+        const current = capturePromptDraft();
+        if (Object.keys(draft).every((key) => draft[key] === current[key])) {
+          elements.promptInput.value = "";
+          promptInputRevision += 1;
+          resetPromptContextForNextPrompt();
+        }
       }
 
       function normalizePromptPayload(payload) {

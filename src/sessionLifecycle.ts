@@ -12,7 +12,7 @@ import {
 } from "./interactive/metaStore";
 import type { CodexRunSelection } from "./interactive/codexThreadSelection";
 import { createSessionMessageRepository } from "./sessionMessageRepository";
-import { createSessionMigrationService } from "./sessionMigrationService";
+import { createSessionMigrationService, type SessionMigrationOptions } from "./sessionMigrationService";
 import { buildSessionMessagePruningPlan } from "./sessionMessagePruningPolicy";
 import { createSessionRetentionService } from "./sessionRetentionService";
 import { createSessionStoreGateway } from "./sessionStoreGateway";
@@ -21,6 +21,7 @@ import {
   cleanupMessageStorage,
   ensureSessionStore,
   getMessageFile,
+  readMessageFileResult,
   type SessionStore,
 } from "./sessionStore";
 import {
@@ -109,10 +110,7 @@ function getSessionIdPatterns(cli: CliName): RegExp[] {
   return base;
 }
 
-export type SessionPromotionOptions = {
-  notifyPanel?: boolean;
-  source?: "activation" | "workspace-switch" | "resume" | "history-repair" | "session-adoption";
-};
+export type SessionPromotionOptions = SessionMigrationOptions;
 
 export function createSessionLifecycleController(deps: {
   activeWorkspaceKey: () => string;
@@ -178,7 +176,7 @@ export function createSessionLifecycleController(deps: {
   loadSessionMessages: (cli: CliName, sessionId: string) => ChatMessage[];
   loadSessionStore: () => SessionStore;
   cleanupSessionRetentionAcrossWorkspaces: () => Promise<void>;
-  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string, options?: SessionPromotionOptions) => void;
+  migrateLocalSessionToTargetSession: (cli: CliName, localSessionId: string, targetSessionId: string, options?: SessionPromotionOptions) => boolean;
   repairSupersededLocalSession: (cli: CliName, sessionId: string, options?: SessionPromotionOptions) => string;
   repairSupersededLocalSessions: (options?: SessionPromotionOptions) => void;
   persistActiveMessages: () => void;
@@ -427,17 +425,40 @@ export function createSessionLifecycleController(deps: {
   };
 
   const sessionMigration = createSessionMigrationService({
+    activeWorkspaceKey: deps.activeWorkspaceKey,
     sessionStore: deps.sessionStore,
     readSessionMetaStore: () => deps.readSessionMetaStore(),
-    loadMessages,
-    saveMessages,
+    getLiveSourceMessages: (cli, sessionId) => {
+      const primary = deps.getPrimaryRunSessionState();
+      if (primary.cli === cli && primary.sessionId === sessionId && primary.messageTarget?.length) {
+        return primary.messageTarget;
+      }
+      return deps.getRuntimeSessionReferences().find((run) =>
+        run.cli === cli && run.sessionId === sessionId && run.messageTarget.length > 0)?.messageTarget;
+    },
     messageRepository,
-    getCurrentSessionId: deps.getCurrentSessionId,
-    setCurrentSession: deps.setCurrentSession,
+    commitSessionMigrationIndex: sessionStoreGateway.commitMigrationIndex,
+    cleanupCommittedSource: (workspace, store, cli, sourceId, targetId) => {
+      const activeStore = deps.sessionStore();
+      const confirmsMigration = (index: SessionStore | undefined): boolean => {
+        const records = index?.[cli]?.sessions;
+        return Boolean(records?.some((record) => record.id === targetId)
+          && !records.some((record) => record.id === sourceId));
+      };
+      void sessionStoreGateway.confirmMigrationBackup(workspace, store, confirmsMigration).then((confirmed) => {
+        if (!confirmed || deps.activeWorkspaceKey() !== workspace
+          || deps.sessionStore() !== activeStore || !confirmsMigration(activeStore)) return;
+        const target = readMessageFileResult(cli, targetId, {
+          ...messagePathOptions(),
+          activeWorkspaceKey: workspace,
+        });
+        if (target.status === "valid") deleteArtifacts(cli, sourceId);
+      }).catch((error: unknown) => {
+        deps.logError("session-migration-cleanup-deferred", { workspace, cli, sourceId, targetId, error: String(error) });
+      });
+    },
     replaceTabSessionReferences,
     replaceRuntimeSessionReferences,
-    deleteArtifacts,
-    persistSessionStore: deps.persistSessionStore,
     postPanelState: deps.postPanelState,
     logEssential: deps.logEssential,
   });

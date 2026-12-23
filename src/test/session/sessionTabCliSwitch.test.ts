@@ -42,6 +42,7 @@ function createHost(initial: {
   onSendMessages?: (tabId: string | null, messages: readonly ChatMessage[]) => void;
   onCleanup?: () => Promise<void>;
   onLoadSessionStore?: () => SessionStore;
+  migrateSession?: () => boolean;
 }) {
   let currentCli = initial.currentCli;
   const modes = { ...initial.modes };
@@ -57,6 +58,7 @@ function createHost(initial: {
   const essentialLogs: Array<{ event: string; payload: Record<string, unknown> }> = [];
   const cliWrites: CliName[] = [];
   const storeWrites: SessionStore[] = [];
+  const adoptedSessions: string[] = [];
   const setCurrentCli = (cli: CliName) => { cliWrites.push(cli); currentCli = cli; };
   const contextFor = (tab: ConversationTabRecord | null) => {
     if (tab?.loopReview) return { taskRole: "subtask" as const, loopTaskId: tab.loopTaskId ?? null };
@@ -151,16 +153,16 @@ function createHost(initial: {
       ?? ((tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding"),
     getNewTaskInteractiveMode: () => initial.newTaskInteractiveMode,
     extractSessionId: () => null,
-    isLocalSessionId: () => false,
-    migrateLocalSessionToTargetSession: () => undefined,
-    adoptSessionId: () => undefined,
+    isLocalSessionId: (sessionId) => sessionId.startsWith("local_"),
+    migrateLocalSessionToTargetSession: () => initial.migrateSession?.() ?? true,
+    adoptSessionId: (_cli, sessionId) => { adoptedSessions.push(sessionId); },
     getActiveTaskRunMutable: () => null,
     resolveConversationTabLoopContext: contextFor,
     logEssential: (event, payload) => { essentialLogs.push({ event, payload: payload as Record<string, unknown> }); },
     logInfo: () => undefined,
     activeData: { WORKSPACE_KEY_FALLBACK: "fallback", LEGACY_SESSION_FILE: "legacy", SESSION_DIR: "sessions", SESSION_BUFFER_LIMIT: 1 },
   });
-  return { host, modes, settings, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs,
+  return { host, adoptedSessions, modes, settings, postedClis, postedTabIds, restoredTabIds, sentTabIds, closedTabs, selectedSessions, disposedTabIds, essentialLogs,
     cliWrites, storeWrites, currentCli: () => currentCli, sessionStore: () => sessionStore,
     replaceRootState: (cli: CliName, store: SessionStore) => { currentCli = cli; sessionStore = store; },
   };
@@ -1388,4 +1390,19 @@ test("no-acceptance close uses the completed-tab host after provisional identity
   await prepared();
   assert.equal(state.tabs.length, 1);
   assert.deepEqual(env.disposedTabIds, [target.id]);
+});
+
+test("detected native ID is adopted only after the local migration succeeds", () => {
+  let ready = false;
+  const { host, adoptedSessions } = createHost({
+    currentCli: "opencode",
+    state: { tabs: [], activeTabId: null },
+    modes: {},
+    migrateSession: () => ready,
+  });
+  assert.equal(host.adoptDetectedSessionId("opencode", "native", "tab", "local_source"), false);
+  assert.deepEqual(adoptedSessions, []);
+  ready = true;
+  assert.equal(host.adoptDetectedSessionId("opencode", "native", "tab", "local_source"), true);
+  assert.deepEqual(adoptedSessions, ["native"]);
 });

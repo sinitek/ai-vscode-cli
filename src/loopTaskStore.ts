@@ -1161,7 +1161,8 @@ function updateLoopTaskRecordOnce(
   const classicNeedsReviewWake = patch.status === "running" && isClassicLoopBlockedReviewDue(existing);
   if (expected && (existing.status !== (expected.explicitResumeFrom ?? expected.wakeFrom ?? expected.retainedStatus ?? "running")
     || (expected.wakeFrom && (!(isLoopPlusWakeEnabled(existing) || classicNeedsReviewWake) || patch.status !== "running"))
-    || (expected.explicitResumeFrom && ((existing.schedulingMode !== "event_driven" && existing.status !== "needs-review") || existing.status === "completed"
+    || (expected.explicitResumeFrom && (existing.status === "completed"
+      || (existing.userStopSource && !Object.prototype.hasOwnProperty.call(patch, "userStopSource"))
       || patch.status !== "running" || patch.userStopSource !== undefined))
     || (expected.retainedStatus && patch.status !== undefined && patch.status !== expected.retainedStatus)
     || existing.updatedAt !== expected.updatedAt || storeFile !== expected.taskStoreFile)) return null;

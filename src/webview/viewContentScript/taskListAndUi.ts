@@ -1317,6 +1317,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           runtimeState.promptSubmission = {
             requestId, prompt, interactiveMode: targetInteractiveMode,
             started: false, pausing: options.pauseBeforeSend === true,
+            draft: options.pauseBeforeSend ? options.draft : null,
           };
           sendPromptMessage.requestId = requestId;
           if (isRuntimeStateForActiveTab(targetTabId)) {
@@ -1376,7 +1377,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         elements.runConflictOverlay.classList.toggle("visible", visible);
       }
 
-      function openRunConflictOverlay(payload) {
+      function openRunConflictOverlay(payload, draft) {
         const normalizedPayload = snapshotPromptPayloadForQueue(payload);
         if (!normalizedPayload) {
           return;
@@ -1384,7 +1385,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         if (!elements.runConflictOverlay) {
           const sent = dispatchPrompt(normalizedPayload);
           if (sent) {
-            resetPromptContextForNextPrompt();
+            clearSubmittedPromptDraft(draft);
           }
           return;
         }
@@ -1393,6 +1394,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           return;
         }
         runtimeState.pendingRunPrompt = normalizedPayload;
+        runtimeState.pendingRunDraft = draft;
         runtimeState.overlays.runConflict = true;
         syncRunConflictOverlay();
       }
@@ -1403,6 +1405,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
           runtimeState.overlays.runConflict = false;
           if (options.clearPending !== false) {
             runtimeState.pendingRunPrompt = null;
+            runtimeState.pendingRunDraft = null;
           }
         }
         syncRunConflictOverlay();

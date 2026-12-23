@@ -14,6 +14,7 @@ export const VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN = `      const ACCEPTANCE_PLAN_
       const acceptancePlanDialog = {
         open: false,
         payload: null,
+        promptDraft: null,
         tabId: "",
         planId: ACCEPTANCE_PLAN_SYSTEM_ID,
         name: "",
@@ -610,13 +611,12 @@ export const VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN = `      const ACCEPTANCE_PLAN_
         return true;
       }
 
-      function openAcceptancePlanDialog(payload, tabId, initialDraft) {
+      function openAcceptancePlanDialog(payload, tabId, initialDraft, promptDraft) {
         const overlay = getAcceptancePlanElement("acceptancePlanOverlay");
         if (!overlay) {
           const sent = dispatchPrompt(payload);
-          if (sent) {
-            elements.promptInput.value = "";
-            resetPromptContextForNextPrompt();
+          if (sent && promptDraft) {
+            clearSubmittedPromptDraft(promptDraft);
           }
           return;
         }
@@ -624,6 +624,7 @@ export const VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN = `      const ACCEPTANCE_PLAN_
         acceptancePlanDialog.submitting = false;
         acceptancePlanDialog.saving = false;
         acceptancePlanDialog.payload = payload;
+        acceptancePlanDialog.promptDraft = promptDraft;
         acceptancePlanDialog.tabId = typeof tabId === "string" ? tabId : "";
         // 焦点回到输入框，用户取消后可以继续编辑原有草稿。
         acceptancePlanDialog.returnFocus = typeof elements !== "undefined" && elements && elements.promptInput
@@ -662,6 +663,7 @@ export const VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN = `      const ACCEPTANCE_PLAN_
         closeAcceptancePlanDeleteDialog({ restoreFocus: false });
         acceptancePlanDialog.open = false;
         acceptancePlanDialog.payload = null;
+        acceptancePlanDialog.promptDraft = null;
         acceptancePlanDialog.tabId = "";
         acceptancePlanDialog.submitting = false;
         setAcceptancePlanSaving(false);
@@ -727,7 +729,7 @@ export const VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN = `      const ACCEPTANCE_PLAN_
         // 先加锁再关闭弹窗，确保重复点击只产生一次发送。
         acceptancePlanDialog.submitting = true;
         const outcome = typeof sendPromptWithAcceptancePlan === "function"
-          ? sendPromptWithAcceptancePlan(nextPayload, capturedTabId)
+          ? sendPromptWithAcceptancePlan(nextPayload, capturedTabId, acceptancePlanDialog.promptDraft)
           : "failed";
         if (outcome === "awaitingTaskSave") {
           setAcceptancePlanSaving(true);

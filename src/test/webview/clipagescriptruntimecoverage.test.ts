@@ -605,6 +605,7 @@ function createRuntimeHarness(
         applyExternalTaskListUpdate,
         buildInsertText,
         buildPromptPayload,
+        capturePromptDraft,
         buildRunStreamExportPayload,
         closeHistorySessionMessages,
         continueQueuedPrompts,
@@ -975,18 +976,18 @@ test("Vibe pause keeps input until host confirmation and ignores stale acknowled
     conversationTabs: { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "codex" }] } }) });
   const input = document.getElementById("promptInput");
   input.value = "补充需求";
-  assert.equal(api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true }), true);
+  assert.equal(api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true, draft: api.capturePromptDraft() }), true);
   const request = posted.filter((message) => message.type === "sendPrompt").at(-1);
   assert.equal(request.pauseBeforeSend, true);
   assert.equal(document.getElementById("promptSubmissionWaitText").textContent, "正在等待原任务完全暂停");
-  assert.equal(api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true }), false);
+  assert.equal(api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true, draft: api.capturePromptDraft() }), false);
   window.dispatchMessage({ type: "runStatus", tabId: "tab-1", status: "stopped" });
   assert.equal(input.value, "补充需求");
   window.dispatchMessage({ type: "promptPauseReady", tabId: "tab-1", requestId: "old", prompt: input.value });
   assert.equal(input.value, "补充需求");
   window.dispatchMessage({ type: "promptSubmissionSettled", tabId: "tab-1", requestId: request.requestId });
   assert.equal(input.value, "补充需求", "failure keeps input");
-  api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true });
+  api.dispatchPrompt({ prompt: input.value }, { pauseBeforeSend: true, draft: api.capturePromptDraft() });
   const retry = posted.filter((message) => message.type === "sendPrompt").at(-1);
   window.dispatchMessage({ type: "promptPauseReady", tabId: "tab-1", requestId: retry.requestId, prompt: input.value });
   assert.equal(input.value, "");
@@ -1000,13 +1001,85 @@ test("pause acknowledgement preserves newer input and updates a background tab",
   const show = (activeTabId: string) => window.dispatchMessage({ type: "state",
     payload: createPanelState({ interactiveMode: "coding", conversationTabs: { activeTabId, tabs } }) });
   show("tab-1");
-  api.dispatchPrompt({ prompt: "补充需求" }, { pauseBeforeSend: true });
+  api.dispatchPrompt({ prompt: "补充需求" }, { pauseBeforeSend: true, draft: api.capturePromptDraft() });
   const request = posted.filter((message) => message.type === "sendPrompt").at(-1);
   show("tab-2");
   document.getElementById("promptInput").value = "新输入";
   window.dispatchMessage({ type: "promptPauseReady", tabId: "tab-1", requestId: request.requestId, prompt: "补充需求" });
   assert.equal(api.getConversationRuntimeState("tab-1").promptSubmission.pausing, false);
   assert.equal(document.getElementById("promptInput").value, "新输入");
+});
+
+test("conflict queue submits the preview and preserves a later path and context", () => {
+  const { api, document, window, posted } = createRuntimeHarness();
+  const tabId = "tab-1";
+  window.dispatchMessage({ type: "state", payload: createPanelState({ interactiveMode: "coding",
+    conversationTabs: { activeTabId: tabId, tabs: [{ id: tabId, cli: "codex", sessionId: "session-1" }] } }) });
+  window.dispatchMessage({ type: "runStatus", tabId, status: "start" });
+  const input = document.getElementById("promptInput");
+  input.value = "原草稿";
+  api.sendPrompt();
+  assert.equal(document.getElementById("runConflictOverlay").classList.contains("visible"), true);
+  input.selectionStart = input.selectionEnd = input.value.length;
+  window.dispatchMessage({ type: "insertPromptPaths", paths: ["新 文件.ts"] });
+  window.dispatchMessage({ type: "editorContext", payload: { filePath: "new.ts", fileLabel: "new.ts" } });
+  document.getElementById("queuePrompt").click();
+  assert.equal(api.getConversationRuntimeState(tabId).pendingPromptQueue[0].prompt, "原草稿");
+  assert.equal(input.value, '原草稿@"新 文件.ts" ');
+  assert.equal(api.buildPromptPayload(input.value).contextOptions.includeCurrentFile, true);
+  window.dispatchMessage({ type: "runStatus", tabId, status: "end" });
+  assert.equal(posted.filter((message) => message.type === "sendPrompt").at(-1).prompt, "原草稿");
+  assert.equal(input.value, '原草稿@"新 文件.ts" ');
+});
+
+test("pause readiness checks file, selection, manual removal, session and new edits of the same text", () => {
+  for (const change of ["file", "selection", "dismissed", "session", "input"]) {
+    const { api, document, window, posted } = createRuntimeHarness();
+    const tabId = "tab-1";
+    const editorContext = { filePath: "a.ts", fileLabel: "a.ts", hasSelection: true, selectionLabel: "L1:1-3" };
+    const show = (sessionId: string) => window.dispatchMessage({ type: "state", payload: createPanelState({
+      interactiveMode: "coding", editorContext, conversationTabs: { activeTabId: tabId, tabs: [{ id: tabId, cli: "codex", sessionId }] },
+    }) });
+    show("original");
+    const input = document.getElementById("promptInput");
+    input.value = "相同正文";
+    api.dispatchPrompt(api.buildPromptPayload(input.value), { pauseBeforeSend: true, draft: api.capturePromptDraft() });
+    const request = posted.filter((message) => message.type === "sendPrompt").at(-1);
+    if (change === "file") {
+      window.dispatchMessage({ type: "editorContext", payload: { ...editorContext, filePath: "b.ts" } });
+    } else if (change === "selection") {
+      window.dispatchMessage({ type: "editorContext", payload: { ...editorContext, selectionLabel: "L2:1-3" } });
+    } else if (change === "dismissed") {
+      api.removePromptContextTag("editorContext");
+    } else if (change === "session") {
+      show("replacement");
+    } else {
+      input.dispatchEvent({ type: "input" });
+    }
+    const current = api.capturePromptDraft();
+    window.dispatchMessage({ type: "promptPauseReady", tabId, requestId: request.requestId, prompt: request.prompt });
+    assert.deepEqual(api.capturePromptDraft(), current, change);
+  }
+});
+
+test("Loop+ confirm sends the original plan payload and retains later changes to editor context", () => {
+  const { api, document, window, posted } = createRuntimeHarness();
+  window.dispatchMessage({ type: "state", payload: createPanelState({ interactiveMode: "loop_plus",
+    conversationTabs: { activeTabId: "new", tabs: [{ id: "new", cli: "codex" }] } }) });
+  const input = document.getElementById("promptInput");
+  input.value = "创建任务";
+  api.sendPrompt();
+  assert.equal(document.getElementById("acceptancePlanOverlay").classList.contains("visible"), true);
+  window.dispatchMessage({ type: "editorContext", payload: { filePath: "other.ts", fileLabel: "other.ts" } });
+  const current = api.capturePromptDraft();
+  document.getElementById("confirmAcceptancePlan").click();
+  document.getElementById("confirmAcceptancePlan").click();
+  const sends = posted.filter((message) => message.type === "sendPrompt");
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].prompt, "创建任务");
+  assert.equal(sends[0].contextOptions.includeSelection, true);
+  assert.ok(sends[0].loopPlusAcceptancePlan);
+  assert.deepEqual(api.capturePromptDraft(), current);
 });
 
 test("Loop+ waiting state follows its tab and only the matching receipt clears a newer submission", () => {

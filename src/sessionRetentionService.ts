@@ -152,6 +152,7 @@ export function createSessionRetentionService(deps: {
       globalStateKeys: deps.globalStateKeys(),
     });
     for (const workspaceKey of workspaceKeys) {
+      const migrationRevision = deps.gateway.getMigrationRevision(workspaceKey);
       const snapshot = deps.gateway.readRetentionSnapshot(workspaceKey);
       if (snapshot.status === "skip") {
         deps.logError("session-retention-workspace-skipped", {
@@ -163,10 +164,12 @@ export function createSessionRetentionService(deps: {
       }
       const normalized = deps.normalizeSessionStore(snapshot.sourceStore);
       const commit = await deps.gateway.commitRetention(workspaceKey, normalized);
-      if (!commit.fileCommitted && !commit.globalStateCommitted) {
+      // A migration can publish a new target before retention resumes from the backup write.
+      const superseded = deps.gateway.getMigrationRevision(workspaceKey) !== migrationRevision;
+      if (superseded || (!commit.fileCommitted && !commit.globalStateCommitted)) {
         deps.logError("session-retention-cleanup-skipped", {
           workspace: workspaceKey,
-          reason: "session index persistence failed",
+          reason: superseded ? "session index superseded by migration" : "session index persistence failed",
         });
         continue;
       }

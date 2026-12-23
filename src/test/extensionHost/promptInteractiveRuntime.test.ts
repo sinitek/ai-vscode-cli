@@ -239,6 +239,7 @@ function createInteractiveRuntimeHarness(options: {
     },
     migrateLocalSessionToTargetSession: (cli, localSessionId, targetSessionId) => {
       migratedSessions.push({ cli, localSessionId, targetSessionId });
+      return true;
     },
     persistMessagesForTab: (cli, sessionId, tabId, messages) => {
       persistedMessages.push({ cli, sessionId, tabId, messages: cloneMessages(messages) });
@@ -621,6 +622,28 @@ for (const activeDraft of [null, "local_display-draft"] as const) {
     assert.deepEqual(bound, [["original", target.cli, source, "thread-default"]]);
   });
 }
+
+test("a failed local migration keeps the interactive transcript on the old session", async () => {
+  const local = "local_uncommitted";
+  const attempts: Array<{ source: string; target: string }> = [];
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onThreadId("thread-uncommitted");
+      handlers.onAssistantDelta("[final_answer] 本地保留", { codexFinalAnswer: true });
+    },
+    runtimeDeps: {
+      migrateLocalSessionToTargetSession: (_cli, source, target) => {
+        attempts.push({ source, target });
+        return false;
+      },
+    },
+  });
+  await harness.host.runPromptInteractive(createPromptInput(), createTarget({ sessionId: local }));
+  assert.deepEqual(attempts, [{ source: local, target: "thread-uncommitted" }]);
+  assert.deepEqual(harness.adoptedSessions, []);
+  assert.equal(harness.persistedMessages.at(-1)?.sessionId, local);
+  assert.ok(harness.persistedMessages.at(-1)?.messages.some((message) => message.content.includes("本地保留")));
+});
 
 test("Loop+ completion text receives the current subtask reply before messages are flushed", async () => {
   const reply = "[final_answer] 本轮子任务已执行完成";

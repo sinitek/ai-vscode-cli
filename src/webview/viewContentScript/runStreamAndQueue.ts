@@ -1057,15 +1057,8 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         }
       }
 
-      function clearPromptInputAfterSend(prompt) {
-        if (elements.promptInput && elements.promptInput.value.trim() === prompt) {
-          elements.promptInput.value = "";
-        }
-        resetPromptContextForNextPrompt();
-      }
-
       // 既有排队/冲突/发送逻辑，验收方案确认后与直接发送走完全相同的分支。
-      function dispatchPromptPayload(payload, tabId) {
+      function dispatchPromptPayload(payload, tabId, draft) {
         const promptPayload = payload;
         const targetTabId = typeof tabId === "string" && tabId ? tabId : getActiveConversationTabId();
         if (isCreatingConversationTab(targetTabId)) return "blocked";
@@ -1075,12 +1068,12 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
             return "blocked";
           }
         } else if (isConversationTabBusy(targetTabId)) {
-          openRunConflictOverlay(promptPayload);
+          openRunConflictOverlay(promptPayload, draft);
           return "conflict";
         }
         const sent = dispatchPrompt(promptPayload);
         if (sent) {
-          clearPromptInputAfterSend(promptPayload.prompt);
+          clearSubmittedPromptDraft(draft);
           return "sent";
         }
         return "failed";
@@ -1094,20 +1087,21 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         const activeTabId = getActiveConversationTabId();
         if (isCreatingConversationTab(activeTabId)) return;
         const promptPayload = buildPromptPayload(prompt);
+        const draft = capturePromptDraft(promptPayload.contextOptions);
         // 仅新建 Loop+ 根任务需要先确认验收方案；续跑/恢复/补充与其它模式保持原样。
         if (
           typeof isAcceptancePlanRequiredForPayload === "function"
           && isAcceptancePlanRequiredForPayload(promptPayload, activeTabId)
         ) {
-          openAcceptancePlanDialog(promptPayload, activeTabId);
+          openAcceptancePlanDialog(promptPayload, activeTabId, undefined, draft);
           return;
         }
-        dispatchPromptPayload(promptPayload, activeTabId);
+        dispatchPromptPayload(promptPayload, activeTabId, draft);
       }
 
       // 验收方案确认入口：调用方已完成会话校验与快照组装。
-      function sendPromptWithAcceptancePlan(payload, tabId) {
-        return dispatchPromptPayload(payload, tabId);
+      function sendPromptWithAcceptancePlan(payload, tabId, draft) {
+        return dispatchPromptPayload(payload, tabId, draft);
       }
 
       function revealPromptCaret(input, position) {
@@ -1161,6 +1155,7 @@ export const VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE = `      function updateCu
         const selectionStart = typeof input.selectionStart === "number" ? input.selectionStart : value.length;
         const selectionEnd = typeof input.selectionEnd === "number" ? input.selectionEnd : value.length;
         input.value = value.slice(0, selectionStart) + text + value.slice(selectionEnd);
+        promptInputRevision += 1;
         const nextPos = selectionStart + text.length;
         input.focus();
         input.setSelectionRange(nextPos, nextPos);

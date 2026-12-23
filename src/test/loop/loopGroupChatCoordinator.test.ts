@@ -3615,3 +3615,147 @@ test("parallel review switch persists globally, refreshes state and reports a fa
   assert.deepEqual(writes, [false, true, false]);
   assert.equal(env.runs, 0);
 });
+
+test("经典 Loop 旧宿主占用时保留补充和重试入口，释放后同一次继续只启动一次", async () => {
+  const env = createContinuationRecoveryHarness();
+  const { deps, task, coordinator } = env;
+  task.schedulingMode = "classic";
+  task.status = "running";
+  task.activeSubtaskIds = ["child"];
+  task.subTasks = [{ id: "child", title: "待恢复", status: "blocked" }];
+  deps.normalizeSupplementalRequirement = value => String(value);
+  deps.appendSupplementalRequirement = (items, text) => [...(items ?? []), text];
+  deps.updateTaskRecord = (_id, patch) => Object.assign(task, patch);
+  let occupied = true;
+  deps.hasForeignLoopPlusClaim = () => occupied;
+  deps.reconcileInterruptedTask = observed => occupied ? observed : Object.assign(task, {
+    status: "stopped" as const, runtimeInterrupted: true, updatedAt: task.updatedAt + 1,
+  });
+  deps.recoverClassicOwner = async () => { throw new Error("旧宿主仍占用任务"); };
+  const projected = buildLoopGroupChatPanelState(task, deps);
+  assert.equal(projected.task.canContinue, true);
+  assert.equal(projected.task.canStop, false);
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:supplementTask", prompt: "补充内容" });
+  await delay(0);
+  assert.deepEqual(task.supplementalRequirements, ["补充内容"]);
+  assert.match(env.warnings[0], /补充需求已保存.*仍占用/);
+  assert.equal(env.runs, 0);
+  assert.equal(env.messages.at(-1)?.canContinue, true);
+
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  deps.recoverClassicOwner = async (_, current) => {
+    await waiting;
+    assert.ok(current());
+    occupied = false;
+  };
+  const request = { type: "loopGroupChatChat:continueTask", requestId: "retry" } as const;
+  const first = coordinator.handleMessage(task.id, request);
+  await coordinator.handleMessage(task.id, { ...request, requestId: "duplicate" });
+  assert.equal(env.runs, 0);
+  release();
+  await first;
+  assert.equal(env.runs, 1);
+  assert.deepEqual(task.supplementalRequirements, ["补充内容"]);
+  assert.equal(env.warnings.length, 1);
+});
+
+test("经典 Loop 补充保存后原配置不可用，告知保存结果且允许按原任务重试", async () => {
+  const env = createContinuationRecoveryHarness();
+  const { deps, task, coordinator } = env;
+  task.schedulingMode = "classic";
+  deps.normalizeSupplementalRequirement = value => String(value);
+  deps.appendSupplementalRequirement = (items, text) => [...(items ?? []), text];
+  deps.updateTaskRecord = (_id, patch) => Object.assign(task, patch);
+  deps.restoreOriginalLoopRuntime = async () => ({ ok: false, message: "原配置不可用" });
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:supplementTask", prompt: "保留本次补充" });
+  await delay(0);
+  assert.deepEqual(task.supplementalRequirements, ["保留本次补充"]);
+  assert.match(env.warnings[0], /补充需求已保存.*原配置不可用/);
+  assert.equal(env.messages.at(-1)?.canContinue, true);
+  assert.equal(env.runs, 0);
+});
+
+test("经典 Loop 等待旧宿主退出期间再次停止或切换绑定时放弃续跑", async () => {
+  for (const changed of [{ userStopSource: "group-chat" as const }, { sessionId: "replacement" }]) {
+    const { deps, task, coordinator, warnings } = createContinuationRecoveryHarness();
+    task.schedulingMode = "classic";
+    deps.hasForeignLoopPlusClaim = () => true;
+    deps.recoverClassicOwner = async (_, current) => {
+      assert.ok(current());
+      Object.assign(task, changed);
+      assert.equal(current(), false);
+    };
+    deps.runLoopPrompt = async () => assert.fail("旧请求不能执行");
+    await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "stale" });
+    assert.match(warnings[0], /已变化/);
+  }
+});
+
+test("经典 Loop 冷恢复未收到启动回调时释放预留并拒绝误报成功", async () => {
+  const env = createContinuationRecoveryHarness();
+  const { deps, task } = env;
+  task.schedulingMode = "classic";
+  task.runtimeInterrupted = true;
+  task.subTasks = [{ id: "child", title: "待恢复", status: "blocked" }];
+  const { createLoopModelSwitchResumeCoordinator } = await import("../../extensionHost/loopModelSwitchResume");
+  const resume = createLoopModelSwitchResumeCoordinator({
+    readTask: () => task, updateTask: () => assert.fail("执行前不能写成运行中"),
+    resumeEventDrivenSubtasks: () => false, hasClassicController: () => false,
+    waitForClassicIdle: async () => undefined, isSubtaskRunning: () => false,
+    runClassicSubtask: async () => assert.fail("主控制器尚未接手"),
+    onError: error => assert.fail(String(error)),
+  });
+  deps.collectRunningTaskIds = resume.collectRunningTaskIds;
+  deps.resumeLoopSubtasks = resume.resume;
+  const stages: Record<string, unknown>[] = [];
+  deps.logEvent = (_, entry) => { if (entry.stage === "run_loop_prompt" && entry.boundary === "end") stages.push(entry); };
+  await env.coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "rejected" });
+  assert.deepEqual([...deps.collectRunningTaskIds()], []);
+  assert.equal(stages[0].result, "failed");
+  assert.equal(task.status, "stopped");
+  assert.ok(task.runtimeInterrupted);
+  assert.match(env.warnings[0], /未能接管/);
+  assert.equal(env.messages.at(-1)?.canContinue, true);
+  deps.runLoopPrompt = async (_, options) => {
+    assert.deepEqual(options.recoveredClassicBatch?.activeSubtaskIds, ["child"]);
+    task.runtimeInterrupted = undefined;
+    task.status = "running";
+    options.onTaskStarted?.();
+  };
+  await env.coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "accepted" });
+  assert.equal(stages[1].result, "ok");
+  assert.equal(env.warnings.length, 1);
+});
+
+for (const childStatus of ["none", "pending", "running", "blocked"] as const) {
+  test(`经典 Loop 外部执行权核验与成员形态无关，原成员状态 ${childStatus}`, async () => {
+    const { task, deps, coordinator } = createContinuationRecoveryHarness();
+    task.schedulingMode = undefined;
+    task.status = "running";
+    if (childStatus === "none") task.originProfile = undefined;
+    if (childStatus !== "none") task.subTasks = [{ id: "worker", title: "子任务", status: childStatus }];
+    let busy = true;
+    deps.hasForeignLoopPlusClaim = () => busy;
+    deps.reconcileInterruptedTask = () => {
+      if (!busy) { task.status = "stopped"; task.runtimeInterrupted = true; }
+      return task;
+    };
+    deps.recoverClassicOwner = async () => { busy = false; };
+    deps.collectRunningTaskIds = () => new Set([task.id]);
+    assert.equal(buildLoopGroupChatPanelState(task, deps).task.canContinue, false);
+    deps.collectRunningTaskIds = () => new Set();
+    deps.isTabRunActive = () => true;
+    assert.equal(buildLoopGroupChatPanelState(task, deps).task.canContinue, false);
+    deps.isTabRunActive = () => false;
+    assert.equal(buildLoopGroupChatPanelState(task, deps).task.canContinue, true);
+    let attempts = 0;
+    deps.runLoopPrompt = async (_input, options) => {
+      attempts++;
+      assert.equal(options.classicResumeSource?.status, "stopped");
+      assert.equal(options.resumeTaskId, task.id);
+    };
+    await coordinator.continueTask(task.id);
+    assert.equal(attempts, 1);
+  });
+}

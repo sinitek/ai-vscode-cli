@@ -32,6 +32,10 @@ Webview 每次打开工具设置时发送 `refreshToolSettings`，宿主绕过�
 
 复选框与标签共用悬停区域。说明气泡使用现有的 Webview 浮层主题样式，定位在控件上方，窄面板内自动换行并限制在视口宽度内。键盘焦点也可触发，按 Escape 可关闭。
 
+## 对话草稿提交快照
+
+Webview 初次提交时捕获当前 Tab、CLI、会话、原始正文、输入修订号、实际参与提交的文件与选区标识，以及自动上下文的手动移除状态。冲突弹窗、Loop+ 验收弹窗和暂停、追加请求的本地在途状态沿用该快照。直接发送及入队成功、暂停就绪、追加确认分别调用同一比较和清理逻辑。清理时对比当前草稿，匹配后同时清除正文和引用。宿主消息、队列和持久化格式沿用既有契约。回归见 `src/test/webview/clipagescriptruntimecoverage.test.ts` 与 `src/test/webview/promptQueuePolicy.test.ts`。
+
 ## Webview 弹窗关闭控件
 
 `renderChatModal`、`renderPanelDialog` 和原生 `dialog` 使用的 `renderModalHeader` 都要求提供关闭控件的 ID 和读屏名称，由共享标题栏生成右上角按钮及 SVG。CLI 配置管理把同一 SVG 路径接入 Ant Design 的 `ConfigProvider` 和确认弹窗入口。只负责退出的操作由关闭控件统一承接，适用的 Escape、焦点恢复和正在提交时的关闭限制由各弹窗处理。

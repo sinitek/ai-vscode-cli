@@ -226,6 +226,9 @@ macOS 自动化模拟宿主（含 VSIX 安装后的首次打开和重启）使�
 - `interactive-session-resume-blocked` 的 `reason=missing-remote-id` 表示本地历史缺少可续接的原生会话 ID。不要手工补写映射绕过拒绝。
 - `session-local-promoted` 记录本地会话、目标会话、迁移来源和受影响的 `updatedTabIds`，用于核对任务与标签是否仍对应预期会话。
 
+- `session-messages-read-error`、`session-messages-write-error` 或 `session-file-write-error` 出现在迁移期间时，分别核对来源与目标消息、消息写入和工作区索引。保留原文件与映射，恢复读写后用原会话重试。
+- `session-migration-cleanup-deferred` 表示备份更新或后续清理未确认。磁盘索引可能已接管，保留来源供旧备份恢复。`session-retention-workspace-skipped` 会记录未确认备份导致的跳过。验证故障恢复时使用隔离夹具重启并检查目标历史完整性，不手工删除来源。[本地会话迁移的提交顺序](../design-docs/session-message-repository.md#本地会话迁移的提交顺序)
+
 ### 共享文件锁恢复
 
 运行记录 `~/.sinitek_cli/tasks.json.lock`、工作区设置文件旁的 `.lock` 及全局工具设置 `~/.sinitek_cli/settings.json.lock` 使用 `src/shared/fileLock.ts`。采集故障时先核对报错来自运行记录、工作区设置或工具设置。Loop/Loop+ 任务身份目录另有 `loop-task-identities/transaction.lock` 和 `catalog.json`，诊断见下节。

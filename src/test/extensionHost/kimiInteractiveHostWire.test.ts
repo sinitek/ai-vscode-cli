@@ -184,6 +184,7 @@ function createHostHarness(options: FakeRunnerOptions = {}) {
     maybePersistLongTermMemoryFromRun: () => undefined,
     migrateLocalSessionToTargetSession: (_cli: CliName, previousSessionId: string, newSessionId: string) => {
       messagesBySession.set(newSessionId, messagesBySession.get(previousSessionId) ?? []);
+      return true;
     },
     persistMessagesForTab: (_cli: CliName, sessionId: string | null, tabId: string, messages: ChatMessage[]) => {
       if (!sessionId) {

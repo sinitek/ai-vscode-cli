@@ -1,7 +1,8 @@
 import type { CliName } from "./cli/types";
 import { buildErrorDetail } from "./errorDisplay";
 import { collapseGrokConsecutiveThinkingMessages } from "./interactive/grokThinkingBubbles";
-import { getSessionKey, readMessageFile, sanitizeMessages, writeMessageFile } from "./sessionStore";
+import { mergeSessionMessages } from "./interactive/sessionHistoryRepair";
+import { getSessionKey, readMessageFile, readMessageFileResult, sanitizeMessages, writeMessageFile } from "./sessionStore";
 import type { ChatMessage } from "./webview/types";
 
 export type SessionMessageRepository = ReturnType<typeof createSessionMessageRepository>;
@@ -26,6 +27,11 @@ export function createSessionMessageRepository(deps: {
     legacyMessageDir: deps.legacyMessageDir,
     messageDirRoot: deps.messageDirRoot,
   });
+  const messageIoOptions = (workspace = deps.activeWorkspaceKey()) => ({
+    activeWorkspaceKey: workspace,
+    ...messagePathOptions(),
+    logError: deps.logError,
+  });
 
   const loadMessages = (cli: CliName, sessionId: string): ChatMessage[] => {
     const key = getSessionKey(deps.activeWorkspaceKey(), cli, sessionId);
@@ -42,16 +48,9 @@ export function createSessionMessageRepository(deps: {
       logError: (event, payload) => deps.logError(event, payload),
       onRetentionPruned: () => retentionPrunedSessions.add(key),
     });
-    const sanitized = sanitizeMessages(messages, cli);
-    const recovered = retentionPrunedSessions.has(key)
-      ? null
-      : maybeRecoverClaudeSessionMessages(cli, sessionId, sanitized.messages);
-    const resolvedMessages = recovered ?? sanitized.messages;
-    const collapsed = cli === "grok"
-      ? collapseGrokConsecutiveThinkingMessages(resolvedMessages)
-      : { messages: resolvedMessages, changed: false };
-    const storedMessages = collapsed.messages;
-    if (recovered || sanitized.changed || collapsed.changed) {
+    const pruned = retentionPrunedSessions.has(key);
+    const { messages: storedMessages, changed } = restoreMessages(cli, sessionId, messages, !pruned);
+    if (changed) {
       writeMessageFile(cli, sessionId, storedMessages, {
         activeWorkspaceKey: deps.activeWorkspaceKey(),
         ...messagePathOptions(),
@@ -67,6 +66,16 @@ export function createSessionMessageRepository(deps: {
     return storedMessages;
   };
 
+  const restoreMessages = (cli: CliName, sessionId: string, messages: ChatMessage[], recoverClaude: boolean) => {
+    const sanitized = sanitizeMessages(messages, cli);
+    const recovered = recoverClaude ? maybeRecoverClaudeSessionMessages(cli, sessionId, sanitized.messages) : null;
+    const resolved = recovered ?? sanitized.messages;
+    const collapsed = cli === "grok"
+      ? collapseGrokConsecutiveThinkingMessages(resolved)
+      : { messages: resolved, changed: false };
+    return { messages: collapsed.messages, changed: !!recovered || sanitized.changed || collapsed.changed };
+  };
+
   const maybeRecoverClaudeSessionMessages = (
     cli: CliName,
     sessionId: string,
@@ -79,7 +88,8 @@ export function createSessionMessageRepository(deps: {
     if (hasConversationContent) {
       return null;
     }
-    const hasAnyUserMessage = messages.some((message) => message.role === "user" && message.content.trim());
+    const hasAnyUserMessage = messages.some((message) =>
+      message.role === "user" && typeof message.content === "string" && message.content.trim());
     if (!hasAnyUserMessage) {
       return null;
     }
@@ -100,6 +110,59 @@ export function createSessionMessageRepository(deps: {
       });
       return null;
     }
+  };
+
+  // Read the file even with a live snapshot, so cached state cannot conceal unreadable input.
+  const readMigrationHistory = (cli: CliName, sessionId: string, live?: ChatMessage[]) => {
+    const options = messageIoOptions();
+    const key = getSessionKey(options.activeWorkspaceKey, cli, sessionId);
+    const result = readMessageFileResult(cli, sessionId, {
+      ...options,
+      buildErrorDetail,
+      loadErrors: deps.sessionMessageLoadErrors,
+    });
+    if (result.status === "error") return null;
+    if (result.status === "valid" && result.messages.some((message) =>
+      !message || typeof message !== "object" || Array.isArray(message) || typeof message.role !== "string")) {
+      deps.logError("session-migration-invalid-messages", { cli, sessionId });
+      return null;
+    }
+    const cached = live ?? deps.sessionMessageCache.get(key);
+    const diskPruned = result.status === "valid" && result.retentionPruned;
+    const cachedPruned = cached !== undefined
+      && (retentionPrunedArrays.has(cached) || retentionPrunedSessions.has(key));
+    const retentionPruned = diskPruned || cachedPruned;
+    const missing = result.status === "missing";
+    const diskMessages = result.status === "valid" ? result.messages : [];
+
+    // When only one snapshot records pruning, the other can still contain deleted messages.
+    if (!cached || (diskPruned && !cachedPruned)) {
+      return { messages: restoreMessages(cli, sessionId, diskMessages, !retentionPruned).messages, retentionPruned, missing };
+    }
+    if (missing || (cachedPruned && !diskPruned)) {
+      return { messages: cached.map((message) => ({ ...message })), retentionPruned, missing };
+    }
+    const sanitizedDisk = restoreMessages(cli, sessionId, diskMessages, false).messages;
+    return { messages: mergeSessionMessages(cached, sanitizedDisk), retentionPruned, missing };
+  };
+
+  const persistMigrationHistory = (
+    workspace: string, cli: CliName, sessionId: string, messages: ChatMessage[], retentionPruned: boolean,
+  ) => {
+    const options = messageIoOptions(workspace);
+    const key = getSessionKey(workspace, cli, sessionId);
+    const sanitized = sanitizeMessages(messages, cli).messages;
+    if (!writeMessageFile(cli, sessionId, sanitized, { ...options, atomic: true, retentionPruned })) return null;
+    return {
+      messages: sanitized,
+      publish: () => {
+        if (retentionPruned) {
+          retentionPrunedSessions.add(key);
+          retentionPrunedArrays.add(sanitized);
+        }
+        deps.sessionMessageCache.set(key, sanitized);
+      },
+    };
   };
 
   const saveMessages = (cli: CliName, sessionId: string, messages: ChatMessage[]): void => {
@@ -124,6 +187,8 @@ export function createSessionMessageRepository(deps: {
   return {
     loadMessages,
     saveMessages,
+    readMigrationHistory,
+    persistMigrationHistory,
     // Call only after lifecycle has authorized deletion; failure leaves all memory untouched.
     persistPrunedMessages: (cli: CliName, sessionId: string, messages: ChatMessage[]): boolean => writeMessageFile(cli, sessionId, messages, {
       activeWorkspaceKey: deps.activeWorkspaceKey(),

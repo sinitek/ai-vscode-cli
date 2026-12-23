@@ -17,10 +17,14 @@ function functions(source: string, names: string[]): string {
 function harness() {
   const posted: Array<Record<string, any>> = [];
   const runtime = { pendingPromptQueue: [] as any[], queueEditingIndex: -1, overlays: { runConflict: false },
-    pendingRunPrompt: null as any, promptAppendRequest: null as any, promptAppendAvailable: true };
+    pendingRunPrompt: null as any, pendingRunDraft: null as any, promptAppendRequest: null as any, promptAppendAvailable: true };
   const tabs: Record<string, any> = { active: { id: "active", cli: "codex", sessionId: "session" }, background: { id: "background", cli: "codex" } };
   const context: Record<string, any> = {
-    state: { currentCli: "codex", interactiveMode: "coding" },
+    state: { currentCli: "codex", interactiveMode: "coding", autoAddEditorContextTags: true,
+      editorContext: { filePath: "a.ts", fileLabel: "a.ts", hasSelection: false },
+      promptContext: { autoIncludeArmed: true, includeCurrentFile: true, includeSelection: false,
+        dismissedFileKey: "", dismissedSelectionKey: "" } },
+    promptInputRevision: 0,
     conversationRuntimeByTabId: { active: runtime },
     TAB_RUNTIME_DEFAULT_KEY: "__default__", runningTabStartedAtById: {}, erroredTabIds: new Set(), loopMetaByTabId: {},
     vscode: { postMessage: (message: any) => posted.push(message) },
@@ -39,13 +43,15 @@ function harness() {
     isTabRunning: () => true, getTabRunStartedAt: () => 123, createMessageId: () => "append-request",
     resetTaskListState: () => undefined, ensureRuntimeTaskList: () => ({}), ensureRuntimeStateMessages: () => [],
     syncActiveMessagesFromRuntime: () => undefined, syncConversationControlsForActiveTab: () => undefined,
-    resetPromptContextForNextPrompt: () => undefined,
+    renderPromptContextTags: () => undefined,
     dispatchPrompt: () => { posted.push({ type: "sendPrompt" }); return true; },
   };
   vm.createContext(context);
   vm.runInContext([
-    functions(core, ["syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState", "clearConversationErrorHighlight"]),
-    functions(queue, ["canQueuePrompt", "canAppendPrompt", "applyPromptAppendAvailability", "clearPromptInputAfterSend", "queuePromptForLater", "updateQueueIndicator", "clearQueuedPromptIndex", "flushPendingPromptQueue"]),
+    functions(core, ["syncPendingPromptQueueState", "pruneConversationRuntimeStates", "resetConversationRuntimeState", "clearConversationErrorHighlight",
+      "getFileTagKeyFor", "getSelectionTagKeyFor", "getCurrentFileTagKey", "getSelectionTagKey",
+      "getPromptContextOptions", "capturePromptDraft", "clearSubmittedPromptDraft", "resetPromptContextForNextPrompt"]),
+    functions(queue, ["canQueuePrompt", "canAppendPrompt", "applyPromptAppendAvailability", "queuePromptForLater", "updateQueueIndicator", "clearQueuedPromptIndex", "flushPendingPromptQueue"]),
     functions(ui, ["syncRunConflictOverlay", "closeRunConflictOverlay"]),
     functions(overlays, ["queueConflictPromptForLater", "appendConflictPrompt", "applyPromptAppendResult"]),
   ].join("\n"), context);
@@ -57,6 +63,7 @@ test("不中断追加只发送原会话追加消息，确认前保留输入并�
   Object.assign(env.context.elements, { appendPrompt: {}, runConflictAppendDesc: {}, pauseAndSend: {} });
   env.runtime.pendingRunPrompt = { prompt: "保留草稿", interactiveMode: "coding", contextOptions: { includeCurrentFile: true } };
   env.runtime.overlays.runConflict = true;
+  env.runtime.pendingRunDraft = env.context.capturePromptDraft();
   assert.equal(env.context.appendConflictPrompt(), true);
   assert.equal(env.context.appendConflictPrompt(), false);
   assert.equal(env.context.elements.appendPrompt.disabled, true);
@@ -88,6 +95,24 @@ test("追加失败保留草稿和弹窗，忽略迟到回执；成功不清除�
   env.context.elements.promptInput.value = "下一条新草稿";
   env.context.applyPromptAppendResult(env.posted[1]);
   assert.equal(env.context.elements.promptInput.value, "下一条新草稿");
+});
+
+test("追加确认保留同一正文的新引用及其待确认操作", () => {
+  const env = harness();
+  env.runtime.pendingRunPrompt = { prompt: "保留草稿", contextOptions: { includeCurrentFile: true } };
+  env.runtime.pendingRunDraft = env.context.capturePromptDraft();
+  env.runtime.overlays.runConflict = true;
+  assert.equal(env.context.appendConflictPrompt(), true);
+
+  env.context.state.editorContext.filePath = "b.ts";
+  env.runtime.pendingRunDraft = env.context.capturePromptDraft();
+  env.context.applyPromptAppendResult(env.posted[0]);
+
+  assert.equal(env.context.elements.promptInput.value, "保留草稿");
+  assert.equal(env.context.state.promptContext.includeCurrentFile, true);
+  assert.equal(env.runtime.overlays.runConflict, true);
+  assert.equal(env.runtime.pendingRunDraft.fileKey, "b.ts");
+  assert.equal(env.runtime.promptAppendRequest, null);
 });
 
 test("非 Codex、Loop、准备中、压缩中和停止后不显示可用的追加操作", () => {
@@ -149,6 +174,7 @@ test("the conflict queue button disables for Loop roles and rejected enqueue pre
   const env = harness();
   env.tabs.active.loopTaskRole = "subtask";
   env.runtime.pendingRunPrompt = { prompt: "保留草稿", interactiveMode: "coding" };
+  env.runtime.pendingRunDraft = env.context.capturePromptDraft();
   env.context.syncRunConflictOverlay();
   assert.equal(env.context.elements.queuePrompt.disabled, true);
   assert.equal(env.context.queueConflictPromptForLater(), false);

@@ -832,7 +832,10 @@ function createSendPromptSandbox(options: { required?: boolean; running?: boolea
       captured.dispatched.push(payload);
       return true;
     },
-    resetPromptContextForNextPrompt: () => undefined,
+    capturePromptDraft: () => ({ text: sandbox.elements.promptInput.value }),
+    clearSubmittedPromptDraft: (draft: { text: string }) => {
+      if (draft.text === sandbox.elements.promptInput.value) sandbox.elements.promptInput.value = "";
+    },
     showToast: () => undefined,
     t: (key: string) => key,
   };
@@ -840,7 +843,6 @@ function createSendPromptSandbox(options: { required?: boolean; running?: boolea
   vm.runInContext(
     [
       extractFunctionSource(VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING, "isCreatingConversationTab"),
-      extractFunctionSource(VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE, "clearPromptInputAfterSend"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE, "dispatchPromptPayload"),
       extractFunctionSource(VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE, "sendPrompt"),
       "this.api = { sendPrompt: sendPrompt, dispatchPromptPayload: dispatchPromptPayload };",

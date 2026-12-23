@@ -132,7 +132,7 @@ function createParallelRuntimeHarness(options: {
     AI_TASK_RAW_OUTPUT_MAX_BYTES: 1024 * 1024,
     HIDDEN_RETRY_MAX_RETRIES: options.maxRetries ?? 0,
     OPENCODE_SUBAGENT_POLL_INTERVAL_MS: 100,
-    adoptDetectedSessionId: () => undefined,
+    adoptDetectedSessionId: () => true,
     adoptFreshOpenCodeLoopRecoverySession: ({ messageTarget }) => messageTarget,
     appendBoundedUtf8Text,
     appendHiddenRetryErrorTraceMessage: () => undefined,

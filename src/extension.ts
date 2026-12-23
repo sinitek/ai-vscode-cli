@@ -9,6 +9,7 @@ import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
 import { createClassicLoopOrphanWakeHandoff, createLoopOrphanNoticeReceiver, isSameLoopOrphanNoticeTask } from "./extensionHost/loopOrphanNoticeReceiver";
 import type { LoopOrphanNotice } from "./loopOrphanNotice";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
+import { recoverClassicLoopOwner } from "./extensionHost/classicLoopOwnerRecovery";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
 import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
@@ -3463,6 +3464,12 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     return task?.workspaceKey === activeWorkspaceKey ? task : null;
   },
   reconcileInterruptedTask: task => reconcileUnownedLoopTask(task, "group-chat"),
+  recoverClassicOwner: (task, isCurrent) => recoverClassicLoopOwner(task, loopPlusHostOwnership,
+    () => !isExtensionDeactivating && task.workspaceKey === activeWorkspaceKey && isCurrent(),
+    buildProcessLabel(task.cli, task.sessionId), async message => {
+      const action = "请求原宿主退出并继续";
+      return await vscode.window.showWarningMessage(message, { modal: true }, action) === action;
+    }),
   hasForeignLoopPlusClaim: loopPlusHostOwnership.hasForeignClaim,
   recordPromptHistory,
 
@@ -3591,7 +3598,15 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     return matches.length === 1 && matches[0].taskStoreFile === taskStoreFile ? matches[0] : null;
   },
   resumeLoopSubtasks: (taskId, resumeMain) => loopModelSwitchResumeCoordinator.resume(taskId, resumeMain),
-  runLoopPrompt,
+  runLoopPrompt: async (input, options) => {
+    if (!options.classicResumeSource) return runLoopPrompt(input, options);
+    let started = false;
+    await runLoopPrompt(input, {
+      ...options,
+      onTaskStarted: () => { started = true; options.onTaskStarted?.(); },
+    });
+    if (!started) throw new Error("主任务未启动。请检查原窗口和会话状态后重试。");
+  },
   stopRunsForTask: (id, compactionOnly) => stopLoopRunsForTask(id, "group-chat", compactionOnly),
   markTaskStoppedByUser: markLoopTaskStoppedByUser,
   notifyLoopPlusUserMessage: (taskId, text) => getLoopPlusOrchestrationHost().submitUserMessage(taskId, text),
@@ -5496,6 +5511,7 @@ async function deliverLoopOrphanNotice(task: LoopTaskRecord, notice: LoopOrphanN
 type LoopPromptOptions = { targetTabId?: string | null; resumeTaskId?: string | null; resumeRequested?: boolean;
   resumeFromClassicChildren?: boolean;
   recoveredClassicBatch?: ClassicLoopRecoveryBatch;
+  classicResumeSource?: LoopTaskRecord;
   resumeCandidate?: LoopTaskRecord | null;
   wakeMainOnResume?: boolean;
   resumeUserMessage?: string; preserveLoopOrigin?: boolean; schedulingMode?: "classic" | "event_driven";
@@ -5701,11 +5717,19 @@ async function runLoopPromptOrchestration(
 
   let task: LoopTaskRecord | null = null;
   let blockedReviewSummary: string | undefined;
+  let commitClassicResume: (() => LoopTaskRecord | null) | undefined;
   let round = 1;
   let resumeReadUnavailableReason: string | undefined;
   const canTakeOverResumedChildren = (candidate: LoopTaskRecord) => shouldWakeLoopMainAfterSubtaskCompletion(candidate)
     && !loopOrchestrationOwnership.getCount(candidate.id) && !isTabRunActive(target.tabId);
   const childHandoff = options.resumeFromClassicChildren || Boolean(options.recoveredClassicBatch);
+  const explicitClassic = !!(options.recoveredClassicBatch || options.classicResumeSource);
+  const matchesClassicSource = (candidate: LoopTaskRecord) => {
+    const source = options.classicResumeSource;
+    return !source || (isSameLoopOrphanNoticeTask(source, candidate)
+      && source.status === candidate.status && source.updatedAt === candidate.updatedAt
+      && source.userStopSource === candidate.userStopSource);
+  };
   const canResumeMainDecision = (candidate: LoopTaskRecord) => options.recoveredClassicBatch
     ? options.recoveredClassicBatch.isCurrent(candidate) && !isTabRunActive(target.tabId)
     : canTakeOverResumedChildren(candidate);
@@ -5722,6 +5746,8 @@ async function runLoopPromptOrchestration(
     // before any of those writes, as well as at the execution handoff.
     if (existingTask && existingTask.schedulingMode !== "event_driven"
       && loopPlusHostOwnership.hasForeignClaim(existingTask.id)) return;
+    if (explicitClassic && (!existingTask || !matchesClassicSource(existingTask)
+      || existingTask.status === "completed" || isTabRunActive(target.tabId))) return;
     if (childHandoff
       && (!existingTask || !canResumeMainDecision(existingTask)
       || !isLoopTaskCompatibleWithTarget(existingTask, target, { allowMissingTaskSessionId: true }))) return;
@@ -5749,6 +5775,7 @@ async function runLoopPromptOrchestration(
       existingTask
       && resumeRequested
       && !preserveLoopOrigin
+      && !explicitClassic
       && existingTask.workspaceKey === activeWorkspaceKey
       && (existingTask.cli !== target.cli || existingTask.sessionId !== targetSessionId)
     ) {
@@ -5774,47 +5801,65 @@ async function runLoopPromptOrchestration(
     ) {
       const resumeConfigId = getActiveConfigIdForCli(target.cli);
       blockedReviewSummary = isClassicLoopNeedsReviewRecoveryEligible(existingTask) ? existingTask.finalSummary : undefined;
-      const resumedTask = updateLoopTaskRecord(existingTask.id, {
-        status: "running",
-        ...(blockedReviewSummary !== undefined ? { finalSummary: undefined, loopExternalPrerequisite: undefined } : {}),
-        runtimeInterrupted: undefined,
-        userStopSource: undefined,
-        ...(!options.recoveredClassicBatch ? { activeSubtaskId: null, activeSubtaskIds: [] } : {}),
-        ...(resumeRequested && !preserveLoopOrigin ? {
-          modelRouting: loopModelRoutingFromPromptInput(input, { mainCli: target.cli }) ?? undefined,
-          ...(resumeConfigId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...existingTask.originProfile, configId: resumeConfigId }, input) } : {}),
-        } : {}),
-        updatedAt: Date.now(),
-      }, {
-        allowCompletedToRunning: shouldResumeCompletedWithoutCompletionMessages,
-        ...(existingTask.status === "needs-review" ? {
-          expectedOrdinaryRun: {
-            taskStoreFile: existingTask.taskStoreFile,
-            updatedAt: existingTask.updatedAt,
-            ...(resumeRequested && !options.blockedReviewVersion
-              ? { explicitResumeFrom: "needs-review" as const } : { wakeFrom: "needs-review" as const }),
-          },
-        } : {}),
-      });
-      if (!resumedTask) return;
-      task = resumedTask;
-      round = resolveLoopResumeRound(task);
-      appendSystemMessageForLoop(target, buildLoopTaskResumedText(task, round), (
-        {
-          taskRole: "main",
-          loopTaskId: task.id,
-          loopRound: round,
-          merge: false,
-          actions: [buildLoopGroupChatMessageAction(task.id, round)],
-        }
-      ));
-      void logInfo("loop-task-resumed", {
-        taskId: task.id,
-        round,
-        tabId: target.tabId,
-        cli: target.cli,
-        completedWithoutCompletionMessages: shouldResumeCompletedWithoutCompletionMessages,
-      });
+      const recoveredIds = options.recoveredClassicBatch?.activeSubtaskIds;
+      const source = existingTask;
+      const commitResume = () => {
+        const task = updateLoopTaskRecord(source.id, {
+          status: "running",
+          ...(source.userStopSource || blockedReviewSummary !== undefined ? { finalSummary: undefined, loopExternalPrerequisite: undefined } : {}),
+          runtimeInterrupted: undefined,
+          userStopSource: undefined,
+          activeSubtaskId: recoveredIds?.[0] ?? null,
+          activeSubtaskIds: recoveredIds ?? [],
+          ...(resumeRequested && !preserveLoopOrigin ? {
+            modelRouting: loopModelRoutingFromPromptInput(input, { mainCli: target.cli }) ?? undefined,
+            ...(resumeConfigId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...source.originProfile, configId: resumeConfigId }, input) } : {}),
+          } : {}),
+          updatedAt: Date.now(),
+        }, {
+          allowCompletedToRunning: shouldResumeCompletedWithoutCompletionMessages,
+          ...(explicitClassic ? {
+            expectedOrdinaryRun: {
+              taskStoreFile: source.taskStoreFile,
+              updatedAt: source.updatedAt,
+              explicitResumeFrom: source.status,
+            },
+          } : source.status === "needs-review" ? {
+            expectedOrdinaryRun: {
+              taskStoreFile: source.taskStoreFile,
+              updatedAt: source.updatedAt,
+              ...(resumeRequested && !options.blockedReviewVersion
+                ? { explicitResumeFrom: "needs-review" as const } : { wakeFrom: "needs-review" as const }),
+            },
+          } : {}),
+        });
+        if (!task) return null;
+        const round = resolveLoopResumeRound(task);
+        appendSystemMessageForLoop(target, buildLoopTaskResumedText(task, round), (
+          {
+            taskRole: "main",
+            loopTaskId: task.id,
+            loopRound: round,
+            merge: false,
+            actions: [buildLoopGroupChatMessageAction(task.id, round)],
+          }
+        ));
+        void logInfo("loop-task-resumed", {
+          taskId: task.id,
+          round,
+          tabId: target.tabId,
+          cli: target.cli,
+          completedWithoutCompletionMessages: shouldResumeCompletedWithoutCompletionMessages,
+        });
+        return task;
+      };
+      if (explicitClassic) {
+        task = source;
+        commitClassicResume = commitResume;
+      } else {
+        task = commitResume();
+        if (!task) return;
+      }
       if (!input.loopContinuePrompt) {
         input = {
           ...input,
@@ -5824,7 +5869,7 @@ async function runLoopPromptOrchestration(
     }
   }
 
-  if (!task && resumeRequested && preserveLoopOrigin) {
+  if (!task && resumeRequested && (preserveLoopOrigin || explicitClassic)) {
     appendSystemMessageForLoop(target, t("loopGroupChatChat.originalRuntimeUnavailable"));
     void logInfo("loop-task-resume-not-found", { tabId: target.tabId, cli: target.cli, preserveLoopOrigin });
     return;
@@ -5848,7 +5893,7 @@ async function runLoopPromptOrchestration(
       && (!isLoopTaskCompleted(candidate)
         || (candidate.status === "completed" && !hasCompleteLoopCompletionMessagesForTask(target, candidate.id)))
     ),
-    allowFallbackCreation: !preserveLoopOrigin && !childHandoff,
+    allowFallbackCreation: !preserveLoopOrigin && !childHandoff && !explicitClassic,
     isMissingCandidateFallbackAllowed: (taskId) => {
       const ownership = inspectLoopTaskIdentityOwnership(taskId);
       return ownership === "ordinary" && (!resumeReadUnavailableReason || resumeReadUnavailableReason === "task-not-found");
@@ -5912,6 +5957,12 @@ async function runLoopPromptOrchestration(
   if (!task) {
     if (!options.automaticClassicWake) appendSystemMessageForLoop(target, t("loopGroupChatChat.originalRuntimeUnavailable"));
     return;
+  }
+  if (commitClassicResume) {
+    if (!loopPlusHostOwnership.owns(task.id) || !matchesClassicSource(task) || isTabRunActive(target.tabId)
+      || (childHandoff && !canResumeMainDecision(task))) return;
+    task = commitClassicResume();
+    if (!task) return;
   }
   if (!loopTaskEntry.created) {
     round = resolveLoopResumeRound(task);
@@ -7936,9 +7987,9 @@ function migrateLocalSessionToTargetSession(
   cli: CliName,
   localSessionId: string,
   targetSessionId: string,
-  options: { notifyPanel?: boolean } = {}
-): void {
-  sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
+  options: SessionPromotionOptions = {}
+): boolean {
+  return sessionLifecycleController.migrateLocalSessionToTargetSession(cli, localSessionId, targetSessionId, options);
 }
 
 function findSupersedingLocalSessionTarget(cli: CliName, sessionId: string): string | null {

@@ -649,6 +649,7 @@ export const VIEW_CONTENT_SCRIPT_HISTORY_PANELS = `      function buildHistorySe
       function applyPromptHistory(prompt) {
         const content = String(prompt || "");
         elements.promptInput.value = content;
+        promptInputRevision += 1;
         const end = content.length;
         elements.promptInput.selectionStart = end;
         elements.promptInput.selectionEnd = end;

@@ -241,3 +241,24 @@ test("并发宿主竞争同一旧版空锁时仅一个宿主完成回收", { ski
   assert.equal(fs.existsSync(lock), false);
   assert.deepEqual(fs.readdirSync(fixture), []);
 });
+
+test("执行权区分同号新进程与在用进程，旧格式和不完整启动身份仍保守处理", context => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "loop-owner-pid-"));
+  context.after(() => { configureLoopTaskLockHost(undefined); fs.rmSync(root, { recursive: true, force: true }); });
+  configureLoopTaskLockHost("owner-fixture");
+  const file = path.join(root, "fixture.owner");
+  const descriptor = fs.openSync(file, "wx");
+  try { recordLoopTaskLockOwner(descriptor, true); } finally { fs.closeSync(descriptor); }
+  const owner = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(recoverExitedLoopTaskLock(file), false);
+  for (const processStart of [undefined, null, "invalid"]) {
+    fs.writeFileSync(file, JSON.stringify({ ...owner, processStart }));
+    assert.equal(recoverExitedLoopTaskLock(file), false);
+  }
+  if (!owner.processStart) return context.skip("系统未提供可验证的进程启动身份");
+  const prior = process.platform === "darwin" ? "darwin:Sun Jan  1 01:02:03 2023"
+    : owner.processStart.replace(/:\d+$/u, ":1");
+  fs.writeFileSync(file, JSON.stringify({ ...owner, processStart: prior }));
+  assert.equal(recoverExitedLoopTaskLock(file), true);
+  assert.equal(fs.existsSync(file), false);
+});

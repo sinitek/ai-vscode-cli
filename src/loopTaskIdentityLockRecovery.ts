@@ -3,21 +3,31 @@ import * as os from "os";
 import * as path from "path";
 import { spawnSync } from "child_process";
 import { createHash, randomBytes } from "crypto";
+import { currentProcessStartIdentity, isReusedProcessId } from "./shared/fileLock";
 
 let localHostScope: string | undefined;
+let linuxScopeForBoot: ((bootId: string) => string) | undefined;
 
 export function configureLoopTaskLockHost(machineId: string | undefined): void {
   localHostScope = undefined;
+  linuxScopeForBoot = undefined;
   if (!machineId?.trim()) return;
   try {
     const host = [machineId, os.hostname(), process.platform];
-    if (process.platform === "linux") host.push(fs.readlinkSync("/proc/self/ns/pid"), fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
-    localHostScope = createHash("sha256").update(JSON.stringify(host)).digest("hex");
+    const scope = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+    if (process.platform === "linux") {
+      const namespace = fs.readlinkSync("/proc/self/ns/pid");
+      linuxScopeForBoot = bootId => scope([...host, namespace, bootId]);
+      localHostScope = linuxScopeForBoot(fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
+    } else localHostScope = scope(host);
   } catch { return; }
 }
 
-export function recordLoopTaskLockOwner(fd: number): void {
-  if (localHostScope) fs.writeFileSync(fd, JSON.stringify({ version: 1, host: localHostScope, pid: process.pid, token: randomBytes(16).toString("hex") }));
+export function recordLoopTaskLockOwner(fd: number, executionOwner = false): void {
+  if (localHostScope) fs.writeFileSync(fd, JSON.stringify({
+    version: 1, host: localHostScope, pid: process.pid, token: randomBytes(16).toString("hex"),
+    ...(executionOwner ? { processStart: currentProcessStartIdentity() } : {}),
+  }));
 }
 
 function readLock(lockFile: string) {
@@ -242,10 +252,22 @@ export function recoverExitedLoopTaskLock(lockFile: string): boolean {
       return empty ? recoverUnownedEmptyLoopTaskLock(lockFile, empty) : false;
     }
     const marker = JSON.parse(original.bytes);
-    if (marker?.version !== 1 || marker.host !== localHostScope || typeof marker.token !== "string"
-      || !/^[a-f0-9]{32}$/u.test(marker.token) || !Number.isSafeInteger(marker.pid) || marker.pid <= 0) return false;
-    try { process.kill(marker.pid, 0); return false; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false; }
+    if (marker?.version !== 1 || typeof marker.token !== "string" || !/^[a-f0-9]{32}$/u.test(marker.token)
+      || !Number.isSafeInteger(marker.pid) || marker.pid <= 0 || marker.pid > 0x7fffffff) return false;
+    const executionOwner = lockFile.endsWith(".owner");
+    const processStart = typeof marker.processStart === "string" ? marker.processStart : undefined;
+    if (marker.host !== localHostScope) {
+      // Reconstruct the prior Linux scope using this machine and namespace.
+      // A boot change retires every process, even if its number is in use again.
+      const bootId = typeof marker.processStart === "string"
+        && /^linux:([a-f0-9-]{36}):pid:\[\d+\]:\d+$/u.exec(marker.processStart)?.[1];
+      if (!executionOwner || !processStart || !linuxScopeForBoot || !bootId || linuxScopeForBoot(bootId) !== marker.host) return false;
+    } else {
+      try {
+        process.kill(marker.pid, 0);
+        if (!executionOwner || !processStart || !isReusedProcessId(marker.pid, processStart)) return false;
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false; }
+    }
 
     const claim = `${lockFile}.${marker.token}.recover`;
     fs.mkdirSync(claim, { mode: 0o700 });

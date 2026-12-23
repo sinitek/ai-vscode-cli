@@ -5,6 +5,7 @@ import * as vscode from "vscode";
 import { createHash } from "crypto";
 import { parse as parseToml } from "@iarna/toml";
 import { getCliCommand, getThinkingMode } from "../cli/config";
+import { normalizeThinkingModeForCli } from "../cli/thinkingMode";
 import { createCodeGraphInstallController } from "./codeGraphInstallController";
 import { inspectCodeGraphStatus } from "../cli/codegraphStatus";
 import { resolveOpenCodeModelForConfig } from "../cli/modelArgs";
@@ -746,30 +747,6 @@ function isLoopTaskBlockedByMainAiFailureLimit(
 ): boolean {
   if (task.schedulingMode === "event_driven") return false;
   return isLoopTaskBlockedByMainAiFailureLimitWithLimit(task, LOOP_MAIN_AI_FAILURE_LIMIT);
-}
-
-function normalizeThinkingModeForCli(cli: CliName, mode: ThinkingMode): ThinkingMode {
-  if (cli === "dsh" && mode === "off") {
-    return "high";
-  }
-  if (cli === "grok" || cli === "dsh" || cli === "zcode" || cli === "opencode" || cli === "pi") {
-    return mode;
-  }
-  if (cli === "kimi-code") {
-    // kimi-code 支持 max，且不使用 codex 风格的 off→low 归一。
-    // 非超集取值不在此处改写：真实可用档位由 ACP 会话公布，运行期只应用公布值。
-    return mode;
-  }
-  if (cli !== "codex" && cli !== "claude" && mode === "max") {
-    return "high";
-  }
-  if (cli !== "codex" && cli !== "claude" && mode === "xhigh") {
-    return "high";
-  }
-  if (cli === "codex" && mode === "off") {
-    return "low";
-  }
-  return mode;
 }
 
 function getWorkspaceThinkingMode(cli: CliName): ThinkingMode {

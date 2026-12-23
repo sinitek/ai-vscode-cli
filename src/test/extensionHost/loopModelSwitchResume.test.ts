@@ -89,10 +89,15 @@ test("runtime-interrupted classic parent resumes its blocked child without a liv
   env.running.clear();
   const batch = await env.resume();
   assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
-  assert.equal(env.task.status, "running");
-  assert.equal(env.task.runtimeInterrupted, undefined);
+  assert.equal(env.task.status, "stopped");
+  assert.equal(env.task.runtimeInterrupted, true);
   assert.deepEqual(batch.subtaskIds, ["blocked"]);
-  assert.deepEqual(env.task.activeSubtaskIds, ["blocked"]);
+  assert.deepEqual(batch.activeSubtaskIds, ["blocked"]);
+  assert.deepEqual(env.task.activeSubtaskIds, []);
+  assert.equal(env.resume(), true, "重复点击不能等待自己释放执行权");
+  for (const patch of [{ sessionId: "other" }, { updatedAt: 2 }, { status: "completed" as const }]) {
+    assert.equal(batch.isCurrent({ ...env.task, ...patch }), false);
+  }
   batch.release();
   assert.equal(batch.isCurrent(env.task), false);
 });
@@ -111,8 +116,8 @@ test("runtime-interrupted classic parent hands a managed live child to the recov
 
   assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
   assert.deepEqual(batch.subtaskIds, ["blocked"]);
-  assert.equal(env.task.status, "running");
-  assert.equal(env.task.runtimeInterrupted, undefined);
+  assert.equal(env.task.status, "stopped");
+  assert.equal(env.task.runtimeInterrupted, true);
   assert.deepEqual(env.task.activeSubtaskIds, ["blocked"]);
   assert.deepEqual(env.calls, [], "the recovered controller attaches to the existing invocation");
   assert.deepEqual(env.errors, []);
@@ -146,7 +151,7 @@ test("继续等待已中止的旧主控制器写完停止状态，再从最新�
   const batch = await pending;
   assert.ok(typeof batch === "object");
   assert.deepEqual(batch.subtaskIds, ["blocked"]);
-  assert.equal(env.task.status, "running");
+  assert.equal(env.task.status, "stopped");
   batch.release();
 });
 
@@ -185,7 +190,7 @@ test("a later user stop is preserved when resumed children settle", async () => 
   env.task.userStopSource = "ai-panel";
   const batch = await env.resume();
   assert.ok(typeof batch === "object" && batch.isCurrent(env.task));
-  assert.equal(env.task.userStopSource, undefined);
+  assert.equal(env.task.userStopSource, "ai-panel");
   env.task.status = "stopped";
   env.task.userStopSource = "group-chat";
   assert.equal(batch.isCurrent(env.task), false);
@@ -195,13 +200,13 @@ test("a later user stop is preserved when resumed children settle", async () => 
 
 test("a failed write releases resume ownership without starting children", () => {
   const env = harness();
+  env.setController(true);
   const update = env.deps.updateTask;
   env.deps.updateTask = () => null;
   assert.throws(env.resume, /任务恢复失败/);
   assert.equal(env.host.collectRunningTaskIds().size, 0);
   assert.deepEqual(env.calls, []);
   env.deps.updateTask = update;
-  env.setController(true);
   assert.equal(env.resume(), true);
   env.releases[0]("stopped");
 });

@@ -2,21 +2,28 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as fs from "fs";
 import { installVscodeMock } from "../vscodeMock";
+import { FakeZcode } from "../interactive/zcodeProcessFixture";
 import type { DshConfigModels } from "../../cli/dshConfigModels";
 import type { GrokConfigModels } from "../../cli/grokConfigModels";
 import type { KimiCodeConfigModels } from "../../config/kimiCodeConfig";
 import type { ZcodeConfigModels } from "../../config/zcodeConfig";
-import { CLI_LIST, type CliName } from "../../cli/types";
+import { CLI_LIST, type CliName, type ThinkingMode } from "../../cli/types";
 import type { CliModelSelectionStrategyDeps } from "../../extensionHost/cliModelSelectionStrategies";
 import type { ModelSettingsHostDeps } from "../../extensionHost/modelSettings";
 import type { CliModelStore } from "../../modelSelectionStore";
 import type { ConfigHeartbeatSnapshot } from "../../webviewCommandCoordinator";
 import type { PanelState } from "../../webview/types";
+import type { WorkspaceSettings } from "../../workspaceSettingsStore";
 import { createDshExampleProfileText } from "../../cli/dshConfigModels";
 import { createKimiCodeDefaultConfigText } from "../../config/kimiCodeConfig";
 import { createZcodeExampleText } from "../../config/zcodeConfig";
 
 installVscodeMock();
+
+const vscode = require("vscode") as typeof import("vscode");
+const zcodeConfig = require("../../config/zcodeConfig") as typeof import("../../config/zcodeConfig");
+const { ZcodeInteractiveRunner } = require("../../interactive/zcodeRunner") as typeof import("../../interactive/zcodeRunner");
+const { createInteractiveLaunchStrategies } = require("../../extensionHost/interactiveLaunchStrategy") as typeof import("../../extensionHost/interactiveLaunchStrategy");
 
 const {
   createCliModelSelectionStrategies,
@@ -443,6 +450,7 @@ function thinkingState(): ReturnType<ModelSettingsHostDeps["getOpenCodeThinkingS
 function createHost(options: {
   store: CliModelStore;
   currentCli?: CliName;
+  workspaceSettings?: WorkspaceSettings;
   preferredConfigId?: (cli: CliName) => string | null;
   heartbeat?: ConfigHeartbeatSnapshot | null;
   resolveModelConfigIdForCli?: ModelSettingsHostDeps["resolveModelConfigIdForCli"];
@@ -457,7 +465,7 @@ function createHost(options: {
     setModelStore: (value) => {
       store = value;
     },
-    getWorkspaceSettings: () => ({}),
+    getWorkspaceSettings: () => options.workspaceSettings ?? {},
     setWorkspaceSettings: () => undefined,
     getPromptHistoryStore: () => ({ items: [] }),
     setPromptHistoryStore: () => undefined,
@@ -505,6 +513,74 @@ test("ZCode preserves native reasoning levels without generic max downgrades", (
   assert.equal(host.normalizeThinkingModeForCli("zcode", "max"), "max");
   assert.equal(host.normalizeThinkingModeForCli("zcode", "medium"), "medium");
   assert.equal(host.normalizeThinkingModeForCli("zcode", "off"), "off");
+});
+
+test("ZCode config sources produce the same xhigh request while the native model decides what to apply", async (context) => {
+  const model = "local-glm/glm-5.3-flash";
+  const wireModel = `${model}$max`;
+  context.mock.method(zcodeConfig, "readZcodeProviderConfigText", async () => "");
+  let vscodeMode: ThinkingMode = "xhigh";
+  context.mock.method(vscode.workspace, "getConfiguration", () => ({
+    get: (key: string) => key === "thinkingMode" ? vscodeMode : undefined,
+  }));
+  const strategies = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    resolveZcodeModelWireForRun: async () => wireModel,
+  });
+
+  const sources: Array<{
+    name: string;
+    vscodeMode: ThinkingMode;
+    workspaceMode?: ThinkingMode;
+    modelMode?: ThinkingMode;
+  }> = [
+    { name: "VS Code", vscodeMode: "xhigh" },
+    { name: "workspace", vscodeMode: "low", workspaceMode: "xhigh" },
+    { name: "model", vscodeMode: "low", workspaceMode: "medium", modelMode: "xhigh" },
+  ];
+
+  for (const source of sources) {
+    vscodeMode = source.vscodeMode;
+    const store = ensureCliModelStore();
+    if (source.modelMode) store.thinkingByCliAndModel.zcode = { [model]: source.modelMode };
+    const { host } = createHost({ store, workspaceSettings: { thinkingMode: source.workspaceMode } });
+    const launch = await strategies.zcode.prepare({
+      requestedModel: model,
+      selectedModel: model,
+      thinkingMode: host.getEffectiveThinkingMode("zcode", model),
+      interactiveMode: "coding",
+      imagePaths: [],
+      sessionId: null,
+      tabId: "zcode-tab",
+    });
+    assert.equal(launch.zcodeLaunch.thinkingValue, "xhigh", source.name);
+
+    for (const [available, expected] of [
+      [["low", "high", "max"], "max"],
+      [["low", "high", "xhigh", "max"], "xhigh"],
+    ] as const) {
+      const child = new FakeZcode([...available]);
+      const runner: InstanceType<typeof ZcodeInteractiveRunner> = new ZcodeInteractiveRunner({
+        cwd: process.cwd(),
+        model: launch.zcodeLaunch.modelRef,
+        thinkingMode: launch.zcodeLaunch.thinkingValue,
+        spawnImpl: () => child,
+        killTreeImpl: (target) => { target.kill(); },
+      });
+      try {
+        const started = await runner.start();
+        assert.equal(child.requests.find((request) => request.method === "session/create")?.params.thoughtLevel, "max");
+        assert.equal(started.settings.thinking, expected, source.name);
+        assert.deepEqual(
+          child.requests.filter((request) => request.method === "session/setThoughtLevel").map((request) => request.params.thoughtLevel),
+          [expected],
+          source.name,
+        );
+      } finally {
+        await runner.dispose();
+      }
+    }
+  }
 });
 
 test("Loop reasoning normalization preserves DSH medium and native OpenCode variants", () => {

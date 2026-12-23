@@ -1942,3 +1942,21 @@ test("Loop+ preserves historical and archived reports while materializing commit
   assert.equal(rename.mock.callCount(), 1);
   assert.equal(fs.readFileSync(committed, "utf8"), committedBody);
 });
+
+test("经典 Loop 旧版续跑残留中止摘要不会在失联核对时变成新停止，提交须命中同一版本", () => {
+  const original = { ...createTask(), finalSummary: "用户已从 Loop 群聊 中止任务。" };
+  assert.equal(store.normalizeLoopTaskRecord({ ...original, status: "stopped" })?.userStopSource, "group-chat");
+  store.writeLoopTaskStore(original.taskStoreFile, { tasks: [original] });
+  const current = store.readLoopTaskRecord(original.id)!;
+  assert.equal(current.finalSummary, undefined);
+  const interrupted = store.updateLoopTaskRecord(original.id, { status: "stopped", runtimeInterrupted: true },
+    { expectedOrdinaryRun: current })!;
+  assert.equal(store.readLoopTaskRecord(original.id)?.userStopSource, undefined);
+  const stop = store.updateLoopTaskRecord(original.id, { status: "stopped", userStopSource: "ai-panel" })!;
+  const resume = (version: LoopTaskRecord) => store.updateLoopTaskRecord(original.id,
+    { status: "running", runtimeInterrupted: undefined, userStopSource: undefined },
+    { expectedOrdinaryRun: { ...version, explicitResumeFrom: "stopped" } });
+  assert.equal(resume(interrupted), null);
+  assert.equal(store.readLoopTaskRecord(original.id)?.userStopSource, "ai-panel");
+  assert.equal(resume(stop)?.status, "running");
+});

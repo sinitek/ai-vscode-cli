@@ -10,6 +10,7 @@ import { createLoopOrphanNoticeDrainer, loopUnstartedSubtaskNotice } from "../..
 import { settleAutoCompactAfterPrompt } from "../../loopMainAutoCompact";
 import { createLoopMainQuestionQueue } from "../../loopMainQuestionQueue";
 import { createLoopOrchestrationOwnershipTracker } from "../../loopOrchestrationOwnership";
+import { createLoopModelSwitchResumeCoordinator } from "../../extensionHost/loopModelSwitchResume";
 import type { LoopTaskRecord } from "../../loopTaskStore";
 import type { TaskRunStatus } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
@@ -145,7 +146,7 @@ function handoffFixture() {
   const js = ts.transpileModule(snippets.join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInContext(js, context);
   return {
-    task, messages, prompts, notice, recovery, recoveryStarts: () => recoveryStarts,
+    task, messages, prompts, notice, recovery, context, recoveryStarts: () => recoveryStarts,
     flushLiveMessages: () => messages.splice(0, messages.length, ...liveMessages),
     signals: () => signals, resumed: () => resumed,
     setOutcome: (status: TaskRunStatus | null) => { outcome = status; },
@@ -421,4 +422,100 @@ test("面板核对同步触发巡检后，保留刚开始准备恢复的主任�
   assert.equal(env.recoveryStarts(), 1);
   env.recovery.resolve();
   assert.equal(await delivery, true);
+});
+
+for (const size of [0, 1, 19]) {
+  test(`经典 Loop 群聊恢复在取得跨窗口执行权、配置就绪且版本一致后才提交，开放成员数 ${size}`, async () => {
+    const { task, context, recovery, resumed } = handoffFixture();
+    const ids = Array.from({ length: size }, (_, i) => "worker-" + i);
+    task.status = "stopped";
+    task.userStopSource = "group-chat";
+    task.updatedAt = 10;
+    task.activeSubtaskIds = ids;
+    task.subTasks = ids.map(id => ({ id, title: id, status: "blocked" }));
+    task.subTasks.push({ id: "done", title: "已完成", status: "completed" });
+    const resume = createLoopModelSwitchResumeCoordinator({
+      readTask: () => task, updateTask: () => assert.fail("等待取得执行权"),
+      resumeEventDrivenSubtasks: () => false, hasClassicController: () => false,
+      waitForClassicIdle: async () => undefined, isSubtaskRunning: () => false,
+      runClassicSubtask: async () => assert.fail("只能由主控制器启动"),
+      onError: error => assert.fail(String(error)),
+    });
+    let allowed = false;
+    let writes = 0;
+    let starts = 0;
+    const prepared = deferred();
+    const launched: string[] = [];
+    context.loopPlusHostOwnership.acquire = () => allowed;
+    context.loopPlusHostOwnership.owns = () => allowed;
+    context.getActiveConfigIdForCli = () => "original";
+    context.isClassicLoopNeedsReviewRecoveryEligible = () => false;
+    context.logInfo = () => undefined;
+    context.errorToMessage = String;
+    context.showErrorWithActions = (title: string, message: string) => assert.fail(title + message);
+    context.configApplyQueue.waitForIdle = async () => {
+      prepared.resolve();
+      await recovery.promise;
+      return true;
+    };
+    context.runLoopSubtasksBatchWithRetry = async ({ subtasks }: { subtasks: LoopTaskRecord["subTasks"] }) => {
+      launched.push(...subtasks.map(member => member.id));
+      return [];
+    };
+    context.updateLoopTaskRecord = (_: string, patch: Partial<LoopTaskRecord>, options: { expectedOrdinaryRun: LoopTaskRecord }) => {
+      assert.equal(options.expectedOrdinaryRun.updatedAt, task.updatedAt);
+      assert.equal(options.expectedOrdinaryRun.taskStoreFile, task.taskStoreFile);
+      assert.equal(patch.status, "running");
+      assert.deepEqual(Array.from(patch.activeSubtaskIds ?? []), ids);
+      writes++;
+      return Object.assign(task, patch);
+    };
+    const run = async () => {
+      const batch = await resume.resume(task.id, () => assert.fail());
+      assert.equal(typeof batch === "object", size > 0);
+      try {
+        await context.runLoopPrompt({ displayPrompt: "继续", loopContinuePrompt: "继续" }, {
+          targetTabId: "main", resumeTaskId: task.id, resumeRequested: true, preserveLoopOrigin: true,
+          ...(typeof batch === "object" ? { recoveredClassicBatch: batch } : { classicResumeSource: { ...task } }),
+          onTaskStarted: () => { starts++; },
+        });
+      } finally { if (typeof batch === "object") batch.release(); }
+    };
+    await run();
+    assert.equal(writes, 0);
+    assert.equal(task.status, "stopped");
+    allowed = true;
+    const pending = run();
+    await prepared.promise;
+    assert.equal(writes, 0);
+    task.updatedAt++;
+    recovery.resolve();
+    await pending;
+    assert.equal(task.userStopSource, "group-chat");
+    assert.equal(writes, 0);
+    assert.equal(resumed(), 0);
+    assert.equal(starts, 0);
+    await run();
+    assert.equal(writes, 1);
+    assert.equal(resumed(), 1);
+    assert.equal(starts, 1);
+    assert.equal(task.status, "running");
+    assert.equal(task.userStopSource, undefined);
+    assert.deepEqual(launched, ids);
+  });
+}
+
+test("无原配置的群聊续跑不能把原任务迁移到已切换的会话", async () => {
+  const { task, context, resumed } = handoffFixture();
+  task.status = "stopped";
+  const original = { ...task };
+  context.resolveLoopTaskSessionId = () => "different-session";
+  context.isLoopTaskCompatibleWithTarget = () => false;
+  context.bindLoopTaskToRuntimeTarget = () => assert.fail("旧请求不能迁移任务");
+  context.logInfo = () => undefined;
+  await context.runRecoveredOrchestration({ displayPrompt: "继续" }, {
+    targetTabId: "main", resumeTaskId: task.id, resumeRequested: true, classicResumeSource: original,
+  }, () => assert.fail("旧请求不能启动模型"));
+  assert.deepEqual(task, original);
+  assert.equal(resumed(), 0);
 });

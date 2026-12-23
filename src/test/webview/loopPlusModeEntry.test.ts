@@ -866,7 +866,7 @@ test("retains a rejected Loop+ busy-overlay snapshot and permits explicit pause 
     "showToast",
     "updateQueueIndicator",
     "renderQueueOverlay",
-    "resetPromptContextForNextPrompt",
+    "clearSubmittedPromptDraft",
     "resetTaskListForRunStart",
     "appendMessage",
     "createMessageId",

@@ -4,9 +4,10 @@ import { buildDshLaunchArgs } from "../interactive/dshAppServerProtocol";
 import { KIMI_DEFAULT_COMMAND, readKimiAcpAgentArgs } from "../interactive/kimiAppServerProtocol";
 import { ZCODE_DEFAULT_COMMAND } from "../interactive/zcodeAppServerProtocol";
 import { applyModelArg, stripModelArgs } from "./modelArgs";
-import { CLI_LIST, CliName, isOpenCodeCli, MacTaskShell, ThinkingMode, ThinkingWorkspaceFile } from "./types";
+import { CLI_LIST, CliName, MacTaskShell, ThinkingMode, ThinkingWorkspaceFile } from "./types";
 import { DEBUG_LOGGING_DEFAULT, readToolSettings } from "../toolSettings";
 import { isInteractiveCli } from "./cliExecutionPolicy";
+import { normalizeThinkingModeForCli } from "./thinkingMode";
 
 export const CONFIG_NAMESPACE = "sinitek-cli-tools";
 const MAC_TASK_SHELL_KEY = "macTaskShell";
@@ -111,33 +112,11 @@ export function getThinkingArgs(cli: CliName, mode: ThinkingMode): string[] {
 
 export function getThinkingMode(cli: CliName): ThinkingMode {
   const config = vscode.workspace.getConfiguration(CONFIG_NAMESPACE);
-  const usesCodexLikeThinking = cli === "codex" || isOpenCodeCli(cli);
   const globalMode = config.get<ThinkingMode>("thinkingMode");
-  if (globalMode) {
-    if (cli !== "codex" && cli !== "claude" && cli !== "grok" && cli !== "dsh" && cli !== "kimi-code" && cli !== "zcode" && globalMode === "max") {
-      return "high";
-    }
-    if (!usesCodexLikeThinking && cli !== "claude" && cli !== "grok" && cli !== "dsh" && cli !== "kimi-code" && globalMode === "xhigh") {
-      return "high";
-    }
-    if (usesCodexLikeThinking && globalMode === "off") {
-      return "low";
-    }
-    return globalMode;
-  }
   const perCliKey = `thinkingMode${cli.charAt(0).toUpperCase()}${cli.slice(1)}`;
-  const mode = config.get<ThinkingMode>(perCliKey)
-    ?? config.get<ThinkingMode>(`thinkingMode.${cli}`, "medium");
-  if (cli !== "codex" && cli !== "claude" && cli !== "grok" && cli !== "dsh" && cli !== "kimi-code" && cli !== "zcode" && mode === "max") {
-    return "high";
-  }
-  if (!usesCodexLikeThinking && cli !== "claude" && cli !== "grok" && cli !== "dsh" && cli !== "kimi-code" && mode === "xhigh") {
-    return "high";
-  }
-  if (usesCodexLikeThinking && mode === "off") {
-    return "low";
-  }
-  return mode;
+  const mode = globalMode || (config.get<ThinkingMode>(perCliKey)
+    ?? config.get<ThinkingMode>(`thinkingMode.${cli}`, "medium"));
+  return normalizeThinkingModeForCli(cli, mode, "vscode");
 }
 
 export function getThinkingPromptPrefix(cli: CliName, mode: ThinkingMode): string {

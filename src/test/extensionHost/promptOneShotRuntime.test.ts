@@ -156,7 +156,7 @@ function createOneShotRuntimeHarness(options: {
       loopRound: input.loopRound,
       loopSubtaskId: input.loopSubtaskId,
     }),
-    captureSessionFromBuffer: options.captureSessionFromBuffer ?? (() => undefined),
+    captureSessionFromBuffer: options.captureSessionFromBuffer ?? (() => false),
     cancelHumanInteractionForTab: (tabId, statusText) => {
       canceledHumanInteractionTabs.push({ tabId, statusText });
     },
@@ -662,11 +662,12 @@ test("one-shot runtime host refreshes OpenCode session target before natural cla
     captureSessionFromBuffer: (_cli, buffer) => {
       const sessionId = buffer.match(/"sessionID":"([^"]+)"/)?.[1];
       if (!sessionId || adoptedSession) {
-        return;
+        return false;
       }
       adoptedSession = true;
       sessionMessagesById.set(sessionId, harness.messages.slice());
       harness.messages.splice(1);
+      return true;
     },
     humanInteractionSubmission: (request) => ({
       interactionId: request.interactionId,

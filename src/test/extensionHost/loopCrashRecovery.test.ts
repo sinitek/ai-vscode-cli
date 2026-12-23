@@ -645,6 +645,12 @@ test("经典 Loop 中断后继续在子任务准备、收尾和主任务接手�
   assert.deepEqual(batch.subtaskIds, ["alpha", "beta"]);
   assert.deepEqual(starts, []);
   assert.equal(coordinator.resume(env.id, () => assert.fail("重复继续")), true);
+  const source = env.read();
+  assert.equal(source.status, "stopped", "跨宿主交接前不得改变原状态");
+  assert.ok(store.updateLoopTaskRecord(env.id, {
+    status: "running", runtimeInterrupted: undefined, userStopSource: undefined,
+    activeSubtaskIds: batch.activeSubtaskIds, activeSubtaskId: batch.activeSubtaskIds[0],
+  }, { expectedOrdinaryRun: { ...source, explicitResumeFrom: source.status } }));
   refresh();
   mainOwned = true;
   batch.release();

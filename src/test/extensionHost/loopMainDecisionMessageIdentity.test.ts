@@ -115,7 +115,7 @@ function createFixture(context: TestContext, taskId: string) {
     getGlobalHumanInteractionEnabled: () => false, getPendingSessionDraft: draft, getSelectedCliModel: () => null,
     getWorkspaceInteractiveMode: () => "coding", getInteractiveRunnerManager: () => manager,
     loadSessionMessages: readMessages, logCliStartup: noop, maybeAutoCompactContextAfterPromptSuccess: asyncNoop,
-    maybePersistLongTermMemoryFromRun: noop, migrateLocalSessionToTargetSession: noop,
+    maybePersistLongTermMemoryFromRun: noop, migrateLocalSessionToTargetSession: () => true,
     persistMessagesForTab: persistMessages, preparePendingLabel: noop, resolveCodexInteractiveSelection: () => null,
     resolveInteractiveMappedId: () => target.sessionId, resolveInteractiveSessionForResume: async () => target.sessionId,
     resolveWorkspaceCwd: () => home, requestHumanInteraction: async () => assert.fail("合成回合不需要用户交互"),
