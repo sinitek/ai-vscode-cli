@@ -8,6 +8,7 @@ import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
 import { buildLoopTaskStoreFile } from "../../loopTaskStore";
 import { LOOP_GROUP_CHAT_VIEW_TYPE } from "../../loopGroupChatBinding";
+import { LoopOwnerRecoveryError } from "../../extensionHost/loopOwnerRecovery";
 import {
   loadPromptHistoryStore,
   recordPromptHistoryInStore,
@@ -1224,7 +1225,7 @@ test("persisted-source port refuses a foreign workspace or task without discover
   assert.equal(read(task.id, { ...binding, taskId: "other-task" }), null);
 });
 
-test("missing, legacy, foreign-workspace and mismatched restore identities cannot bind a different task", async () => {
+test("missing, legacy, foreign-workspace and mismatched restore identities cannot bind a different task", { timeout: 5000 }, async () => {
   const { coordinator, deps, task, warnings } = createContinuationRecoveryHarness();
   deps.panelsByTaskId.clear();
   deps.getActiveConversationTaskId = () => assert.fail("no implicit task");
@@ -1237,8 +1238,12 @@ test("missing, legacy, foreign-workspace and mismatched restore identities canno
   }
   deps.readTaskRecord = () => null;
   const missing = createRestoredEditor();
+  const disposed = new Promise<void>(resolve => {
+    const dispose = missing.editor.dispose;
+    missing.editor.dispose = () => { dispose(); resolve(); };
+  });
   coordinator.restore(missing.native, { loopGroupChat: binding }, task.workspaceKey);
-  await delay(350);
+  await disposed;
   assert.equal(missing.editor.disposed, true);
   assert.equal(deps.panelsByTaskId.size, 0);
   assert.equal(warnings.length, 6);
@@ -2115,6 +2120,153 @@ test("其他窗口仍持有 Loop+ 时，本窗口没有执行 Tab 不代表任�
   env.deps.getLiveSubtaskRuns = () => [];
   env.deps.hasForeignLoopPlusClaim = () => true;
   assert.equal(buildLoopGroupChatPanelState(env.task, env.deps).task.status, "running");
+});
+
+function createOccupiedLoopPlus() {
+  const env = createContinuationRecoveryHarness();
+  const { task, deps } = env;
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ subtaskId: "worker", attemptId: "attempt-1" }]);
+  Object.assign(task, { status: "running", loopPlus: scheduler.snapshot(), activeSubtaskIds: ["worker"],
+    subTasks: [{ id: "worker", title: "原子任务", status: "running" }] });
+  let occupied = true;
+  deps.getLiveSubtaskRuns = () => [];
+  deps.hasForeignLoopPlusClaim = () => occupied;
+  deps.reconcileInterruptedTask = observed => occupied ? observed : Object.assign(task, {
+    status: "stopped" as const, runtimeInterrupted: true, updatedAt: task.updatedAt + 1,
+    subTasks: task.subTasks.map(member => ({ ...member, status: "blocked" as const })),
+  });
+  deps.recoverLoopOwner = async () => { occupied = false; };
+  return { env, release: () => { occupied = false; } };
+}
+
+test("Loop+ 遗留运行中的子任务允许核验旧宿主，释放后同一请求只续跑一次", async () => {
+  const { env, release } = createOccupiedLoopPlus();
+  const { task, deps, coordinator } = env;
+  const projected = buildLoopGroupChatPanelState(task, deps).task;
+  assert.equal(projected.status, "running");
+  assert.equal(projected.canContinue, true);
+  assert.equal(projected.canStop, false);
+  let finish!: () => void;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  let checks = 0;
+  deps.recoverLoopOwner = async (_, current) => {
+    checks++;
+    await waiting;
+    assert.ok(current());
+    release();
+  };
+  const calls: Parameters<typeof deps.runLoopPrompt>[1][] = [];
+  deps.runLoopPrompt = async (_, options) => { calls.push(options); };
+  const request = { type: "loopGroupChatChat:continueTask", requestId: "first", prompt: "保留原进度" } as const;
+  const first = coordinator.handleMessage(task.id, request);
+  await coordinator.handleMessage(task.id, { ...request, requestId: "duplicate" });
+  assert.equal(calls.length, 0);
+  finish();
+  await first;
+  assert.equal(checks, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].resumeTaskId, task.id);
+  assert.equal(calls[0].schedulingMode, "event_driven");
+  assert.equal(calls[0].resumeUserMessage, request.prompt);
+  assert.equal(task.runtimeInterrupted, true);
+  assert.equal(createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot().running[0].attemptId, "attempt-1");
+});
+
+test("Loop+ 补充唤醒等待超时保留队列与重试入口，重试不会重新提交", async () => {
+  const { env, release } = createOccupiedLoopPlus();
+  const { task, deps, coordinator } = env;
+  const logs: Record<string, unknown>[] = [];
+  deps.logEvent = (event, entry) => logs.push({ event, ...entry });
+  deps.normalizeSupplementalRequirement = value => String(value);
+  deps.submitLoopPlusSupplement = (_, text) => {
+    const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
+    scheduler.enqueueUserMessage(text);
+    task.loopPlus = scheduler.snapshot();
+    task.updatedAt++;
+    return "stored";
+  };
+  deps.recoverLoopOwner = async () => { throw new LoopOwnerRecoveryError("owner_exit_timeout", "原宿主尚未退出"); };
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:supplementTask", prompt: "PRIVATE_TEXT" });
+  await delay(0);
+  assert.equal(env.runs, 0);
+  assert.match(env.warnings[0], /补充需求已保存.*原宿主/);
+  assert.equal(env.messages.at(-1)?.canContinue, true);
+  const failure = logs.find(row => row.stage === "recover_loop_plus_owner" && row.boundary === "end");
+  assert.equal(failure?.path, "loop_plus");
+  assert.equal(failure?.reason, "owner_exit_timeout");
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE_TEXT/);
+  deps.recoverLoopOwner = async () => { release(); };
+  await coordinator.continueTask(task.id);
+  assert.equal(env.runs, 1);
+  assert.deepEqual(createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot().userMessageQueue, ["PRIVATE_TEXT"]);
+});
+
+test("Loop+ 等待期间主会话被占用、停止、版本变化或其他宿主接管时放弃旧请求", async () => {
+  for (const change of ["busy", "stop", "version", "owner"]) {
+    const { env, release } = createOccupiedLoopPlus();
+    const { task, deps } = env;
+    task.status = "stopped";
+    let checked = false;
+    deps.recoverLoopOwner = async (_, current) => {
+      checked = current();
+      if (change === "owner") return;
+      release();
+      if (change === "busy") deps.isTabRunActive = () => true;
+      if (change === "stop") task.userStopSource = "group-chat";
+      if (change === "version") task.updatedAt++;
+      assert.equal(current(), false);
+    };
+    await env.coordinator.continueTask(task.id);
+    assert.equal(checked, true, change);
+    assert.equal(env.runs, 0, change);
+    assert.match(env.warnings[0], /变化/);
+  }
+});
+
+test("Loop+ 活动主任务、子任务、验收或无效快照不请求原宿主退出", async () => {
+  for (const reason of ["local", "child", "review", "busy", "compacting", "invalid", "failure", "completed"]) {
+    const { env } = createOccupiedLoopPlus();
+    const { task, deps } = env;
+    let checks = 0;
+    deps.recoverLoopOwner = async () => { checks++; };
+    if (reason === "local") deps.collectRunningTaskIds = () => new Set([task.id]);
+    if (reason === "child") deps.getLiveSubtaskRuns = () => [{ taskRole: "subtask", loopTaskId: task.id,
+      loopSubtaskId: "worker", loopAttemptId: "attempt-1", loopRound: 1, startedAt: 5, stopped: false }];
+    if (reason === "review") deps.getParallelReviewPhase = () => "running";
+    if (reason === "busy") deps.isTabRunActive = () => true;
+    if (reason === "compacting") deps.getActiveMainActivity = () => "compacting";
+    if (reason === "invalid") task.loopPlus = { invalid: true };
+    if (reason === "failure") Object.assign(task, { status: "needs-review", mainAiFailureLimitReached: true });
+    if (reason === "completed") task.status = "completed";
+    assert.equal(buildLoopGroupChatPanelState(task, deps).task.canContinue, false, reason);
+    await env.coordinator.continueTask(task.id);
+    assert.equal(checks, 0, reason);
+    assert.equal(env.runs, 0, reason);
+  }
+});
+
+test("Loop+ 补充唤醒在释放后直接消费已存消息，恢复会话时被接管则停止", async () => {
+  for (const replaced of [true, false]) {
+    const { env } = createOccupiedLoopPlus();
+    const { task, deps } = env;
+    deps.normalizeSupplementalRequirement = value => String(value);
+    let submissions = 0;
+    deps.submitLoopPlusSupplement = () => { submissions++; return "stored"; };
+    deps.restoreOriginalLoopRuntime = async () => {
+      assert.equal(deps.hasForeignLoopPlusClaim?.(task.id), false);
+      if (replaced) deps.hasForeignLoopPlusClaim = () => true;
+      return { ok: true, target: { tabId: "main-tab", cli: "codex" } };
+    };
+    const calls: Parameters<typeof deps.runLoopPrompt>[1][] = [];
+    deps.runLoopPrompt = async (_, options) => { calls.push(options); };
+    await env.coordinator.handleMessage(task.id, { type: "loopGroupChatChat:supplementTask", prompt: "新要求" });
+    await delay(0);
+    assert.equal(submissions, 1);
+    assert.equal(calls.length, replaced ? 0 : 1);
+    if (replaced) assert.match(env.warnings[0], /补充需求已保存.*执行权已变化/);
+    else assert.equal(calls[0].resumeUserMessage, undefined);
+  }
 });
 
 test("普通 Loop+ 无控制器且无实际子任务时，遗留运行状态允许群聊继续验收", async () => {
@@ -3616,6 +3768,20 @@ test("parallel review switch persists globally, refreshes state and reports a fa
   assert.equal(env.runs, 0);
 });
 
+test("经典 Loop 续跑日志区分原宿主退出超时，不记录错误正文或用户输入", async () => {
+  const { deps, task, coordinator } = createContinuationRecoveryHarness();
+  task.schedulingMode = "classic";
+  deps.hasForeignLoopPlusClaim = () => true;
+  deps.recoverLoopOwner = async () => { throw new LoopOwnerRecoveryError("owner_exit_timeout", "PRIVATE_ERROR"); };
+  const logs: Record<string, unknown>[] = [];
+  deps.logEvent = (event, entry) => logs.push({ event, ...entry });
+  await coordinator.handleMessage(task.id, { type: "loopGroupChatChat:continueTask", requestId: "slow", prompt: "PRIVATE_PROMPT" });
+  const failure = logs.find(row => row.stage === "recover_classic_owner" && row.boundary === "end");
+  assert.equal(failure?.reason, "owner_exit_timeout");
+  assert.equal(logs.find(row => row.event === "loop-group-chat-continue-failed")?.reason, "owner_exit_timeout");
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE_/);
+});
+
 test("经典 Loop 旧宿主占用时保留补充和重试入口，释放后同一次继续只启动一次", async () => {
   const env = createContinuationRecoveryHarness();
   const { deps, task, coordinator } = env;
@@ -3631,7 +3797,7 @@ test("经典 Loop 旧宿主占用时保留补充和重试入口，释放后同�
   deps.reconcileInterruptedTask = observed => occupied ? observed : Object.assign(task, {
     status: "stopped" as const, runtimeInterrupted: true, updatedAt: task.updatedAt + 1,
   });
-  deps.recoverClassicOwner = async () => { throw new Error("旧宿主仍占用任务"); };
+  deps.recoverLoopOwner = async () => { throw new Error("旧宿主仍占用任务"); };
   const projected = buildLoopGroupChatPanelState(task, deps);
   assert.equal(projected.task.canContinue, true);
   assert.equal(projected.task.canStop, false);
@@ -3644,7 +3810,7 @@ test("经典 Loop 旧宿主占用时保留补充和重试入口，释放后同�
 
   let release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  deps.recoverClassicOwner = async (_, current) => {
+  deps.recoverLoopOwner = async (_, current) => {
     await waiting;
     assert.ok(current());
     occupied = false;
@@ -3681,7 +3847,7 @@ test("经典 Loop 等待旧宿主退出期间再次停止或切换绑定时放�
     const { deps, task, coordinator, warnings } = createContinuationRecoveryHarness();
     task.schedulingMode = "classic";
     deps.hasForeignLoopPlusClaim = () => true;
-    deps.recoverClassicOwner = async (_, current) => {
+    deps.recoverLoopOwner = async (_, current) => {
       assert.ok(current());
       Object.assign(task, changed);
       assert.equal(current(), false);
@@ -3741,7 +3907,7 @@ for (const childStatus of ["none", "pending", "running", "blocked"] as const) {
       if (!busy) { task.status = "stopped"; task.runtimeInterrupted = true; }
       return task;
     };
-    deps.recoverClassicOwner = async () => { busy = false; };
+    deps.recoverLoopOwner = async () => { busy = false; };
     deps.collectRunningTaskIds = () => new Set([task.id]);
     assert.equal(buildLoopGroupChatPanelState(task, deps).task.canContinue, false);
     deps.collectRunningTaskIds = () => new Set();

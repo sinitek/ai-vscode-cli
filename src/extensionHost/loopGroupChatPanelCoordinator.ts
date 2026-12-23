@@ -2,6 +2,7 @@ import { normalizeLoopTaskDispatchLimit, resolveEffectiveLoopTaskDispatchLimit }
 import * as fs from "fs";
 import type { CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { LoopOwnerRecoveryError, loopOwnerFailureReasons } from "./loopOwnerRecovery";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import * as path from "path";
@@ -146,7 +147,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   readTaskRecord: (taskId: string, binding?: LoopGroupChatBinding) => LoopTaskRecord | null;
   readDisplaySnapshot?: (taskId: string, binding?: LoopGroupChatBinding) => LoopTaskRecord | null;
   reconcileInterruptedTask?: (task: LoopTaskRecord) => LoopTaskRecord | null;
-  recoverClassicOwner?: (task: LoopTaskRecord, isCurrent: () => boolean) => Promise<void>;
+  recoverLoopOwner?: (task: LoopTaskRecord, isCurrent: () => boolean) => Promise<void>;
   hasForeignLoopPlusClaim?: (taskId: string) => boolean;
   readConfigLockResumeTask?: (taskId: string, taskStoreFile: string) => LoopTaskRecord | null;
   updateTaskRecord: (taskId: string, patch: Partial<LoopTaskRecord>) => LoopTaskRecord | null;
@@ -420,13 +421,26 @@ function projectUnownedLoopPlusTask(task: LoopTaskRecord, deps: LoopGroupChatPan
     subTasks: task.subTasks.map(member => member.status === "running" ? { ...member, status: "blocked" } : member) };
 }
 
-function canCheckClassicOwner(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps, local: ReadonlySet<string>): boolean {
-  if (task.schedulingMode === "event_driven" || !deps.recoverClassicOwner || task.status === "completed"
-    || hasRetiredDepartmentIdentity(task) || isLoopMainAiFailureLimitReached(task) || local.has(task.id)
-    || deps.getLiveSubtaskRuns?.(task.id).some(run => !run.stopped)
-    || !deps.hasForeignLoopPlusClaim?.(task.id)) return false;
+function hasLocalLoopActivity(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps, local: ReadonlySet<string>): boolean {
+  if (local.has(task.id) || deps.getLiveSubtaskRuns?.(task.id).some(run => !run.stopped)
+    || (task.schedulingMode === "event_driven" && isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id)))) return true;
   const target = deps.resolveMainPromptTarget(task, { createIfMissing: false });
-  return !target?.tabId || !deps.isTabRunActive(target.tabId);
+  return !!target?.tabId && (deps.isTabRunActive(target.tabId) || !!deps.getActiveMainActivity?.(task, target.tabId));
+}
+
+function canCheckLoopOwner(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps, local: ReadonlySet<string>, fromPanel = false): boolean {
+  if (!deps.recoverLoopOwner || !deps.hasForeignLoopPlusClaim?.(task.id) || task.status === "completed"
+    || hasRetiredDepartmentIdentity(task) || hasLocalLoopActivity(task, deps, local)) return false;
+  if (task.schedulingMode !== "event_driven") return !isLoopMainAiFailureLimitReached(task);
+  // Never offer to end a detached host for a task the scheduler cannot resume.
+  if (isLoopMainStartupConfigLockTimeout(task)) return fromPanel && canResumeLoopPlusConfigLockPause(task, deps);
+  if (!task.loopPlus || task.loopSubtaskModeInvalid || task.pendingClarification
+    || (task.status === "needs-review" && task.loopPlusBlockerKind !== "admin_required" && isLoopMainAiFailureLimitReached(task))) return false;
+  try {
+    return !createLoopPlusScheduler({ snapshot: task.loopPlus }).snapshot().completed;
+  } catch {
+    return false;
+  }
 }
 
 function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPanelDeps,
@@ -446,7 +460,7 @@ function canContinueLoopTaskWithDeps(task: LoopTaskRecord, deps: LoopGroupChatPa
   if (!observed) task = projectUnownedLoopPlusTask(task, deps, runningTaskIds);
   // An explicit check never authorizes dispatch. The host must still obtain
   // the claim and reconcile the original task before restoring a controller.
-  if (isLoopTaskRunOrphaned(task, runningTaskIds) && canCheckClassicOwner(task, deps, runningTaskIds)) return true;
+  if (isLoopTaskRunOrphaned(task, runningTaskIds) && canCheckLoopOwner(task, deps, runningTaskIds)) return true;
   if (resolveLoopSchedulingMode(task.schedulingMode) === "event_driven"
     && task.status === "running" && (hasLoopPlusRunningSubtasks(task, "active") || isCloneReviewInProgress(deps.getParallelReviewPhase?.(task.id)))) return false;
   if (resolveLoopTaskRunControlState(task, runningTaskIds).canContinue) {
@@ -510,7 +524,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   const obsoleteRequest = new Error("群聊请求已失效");
   const guardedPorts = new Set<keyof LoopGroupChatPanelDeps>([
     "updateTaskRecord", "notifyDispatchLimitChanged", "appendSupplementalRequirementToCommunication", "notifyLoopPlusUserMessage", "submitLoopPlusSupplement", "appendSupplementToActiveMain", "runLoopPrompt",
-    "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "resumeInterruptedSubtask", "restoreOriginalLoopRuntime", "recoverClassicOwner",
+    "stopRunsForTask", "markTaskStoppedByUser", "resumeLoopSubtasks", "resumeInterruptedSubtask", "restoreOriginalLoopRuntime", "recoverLoopOwner",
     "revealPanelView", "switchVisibleConversationTabForLoop", "resolveMainPromptTarget",
   ]);
   const deps = new Proxy(originalDeps, {
@@ -524,9 +538,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     },
   });
   type ContinuePath = "loop" | "loop_plus";
-  type ContinueStage = "recover_classic_owner" | "wait_main_compaction" | "reveal_panel" | "restore_original_runtime" | "switch_tab" | "run_loop_prompt" | "refresh" | "settled_refresh";
+  type ContinueStage = "recover_classic_owner" | "recover_loop_plus_owner" | "wait_main_compaction" | "reveal_panel" | "restore_original_runtime" | "switch_tab" | "run_loop_prompt" | "refresh" | "settled_refresh";
   const continueLogKeys = new Set(["taskId", "requestId", "reason", "path", "cli", "source", "status", "schedulingMode", "runningTask", "taskStatus", "canContinue", "isRunning", "canResumeIdle", "failureLimited", "configLockRecovery", "panelMatchesTask", "errorName", "stage", "boundary", "result", "elapsedMs"]);
-  const continueReasons = new Set(["none", "task_missing", "task_record_unavailable", "retired_task_mode", "continuation_already_active", "active_subtasks", "failure_limit", "control_state", "original_runtime_unavailable", "restored_tab_active", "resume_routing_unavailable", "main_prompt_target_unavailable", "main_tab_active", "model_unavailable", "obsolete_request", "unexpected_failure", "task_interrupted"]);
+  const continueReasons = new Set([...loopOwnerFailureReasons, "none", "task_missing", "task_record_unavailable", "retired_task_mode", "continuation_already_active", "active_subtasks", "failure_limit", "control_state", "original_runtime_unavailable", "restored_tab_active", "resume_routing_unavailable", "main_prompt_target_unavailable", "main_tab_active", "model_unavailable", "obsolete_request", "unexpected_failure", "task_interrupted"]);
   const continueResults = new Set(["ok", "rejected", "failed"]);
   const continueErrorNames = new Set(["Error", "TypeError", "RangeError", "AbortError"]);
   const safeContinueId = (value: unknown): string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : "invalid-id";
@@ -545,6 +559,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
   const continueFailureReason = (error: unknown): string => {
     if (error === obsoleteRequest) return "obsolete_request";
+    if (error instanceof LoopOwnerRecoveryError) return error.reason;
     return "unexpected_failure";
   };
   const continueTrace = (taskId: string, requestId: string | undefined, pathName: ContinuePath) => {
@@ -885,26 +900,32 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const pathName: ContinuePath = resolveLoopSchedulingMode(task.schedulingMode) === "event_driven" ? "loop_plus" : "loop";
     options.notePath?.(pathName);
     const trace = continueTrace(task.id, options.requestId, pathName);
-    if (!options.resumeFromClassicChildren && !options.recoveredClassicBatch
-      && canCheckClassicOwner(task, deps, deps.collectRunningTaskIds())) {
+    const assertOwnerReleased = () => {
+      if (deps.hasForeignLoopPlusClaim?.(normalizedTaskId)) {
+        throw new LoopOwnerRecoveryError("owner_changed", "原宿主或执行权已变化，请刷新群聊后重试。");
+      }
+    };
+    if (!options.resumeFromClassicChildren && !options.recoveredClassicBatch && !options.wakeMainOnResume
+      && canCheckLoopOwner(task, deps, deps.collectRunningTaskIds(), Boolean(options.panel))) {
       const before = { ...task };
       const current = () => {
-        if (!scopeValid() || deps.panelsByTaskId.get(before.id) !== panel || deps.collectRunningTaskIds().has(before.id)
-          || deps.getLiveSubtaskRuns?.(before.id).some(run => !run.stopped)) return false;
-        const target = deps.resolveMainPromptTarget(before, { createIfMissing: false });
-        if (target?.tabId && deps.isTabRunActive(target.tabId)) return false;
+        if (!scopeValid() || deps.panelsByTaskId.get(before.id) !== panel
+          || hasLocalLoopActivity(before, deps, deps.collectRunningTaskIds())) return false;
         const latest = readAuthoritativeTask(before.id, binding);
         return !!latest && !hasRetiredDepartmentIdentity(latest) && isSameLoopOrphanNoticeTask(before, latest)
           && latest.status === before.status && latest.updatedAt === before.updatedAt && latest.userStopSource === before.userStopSource;
       };
-      await trace("recover_classic_owner", () => deps.recoverClassicOwner!(before, current));
-      if (!current()) throw new Error("原任务状态已变化，请刷新群聊后重试。");
+      await trace(pathName === "loop_plus" ? "recover_loop_plus_owner" : "recover_classic_owner", async () => {
+        await deps.recoverLoopOwner!(before, current);
+        if (!current()) throw new LoopOwnerRecoveryError("owner_task_changed", "原任务状态已变化，请刷新群聊后重试。");
+        assertOwnerReleased();
+      });
       read = readAuthoritativeTaskResult(before.id, binding, true);
       task = read.task;
       if (!task || !isSameLoopOrphanNoticeTask(before, task) || hasRetiredDepartmentIdentity(task)
         || (task.status !== before.status && !(before.status === "running" && task.status === "stopped" && task.runtimeInterrupted))
         || (task.userStopSource && task.userStopSource !== before.userStopSource)) {
-        throw new Error("原任务状态已变化，请刷新群聊后重试。");
+        throw new LoopOwnerRecoveryError("owner_task_changed", "原任务状态已变化，请刷新群聊后重试。");
       }
     }
     const continuationTask = task;
@@ -991,6 +1012,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     };
     const queued = continueAfterCompaction(availabilityTarget);
     if (queued) return queued;
+    if (isLoopPlus) assertOwnerReleased();
     const recoveryIdentity = configLockRecovery ? structuredClone(configLockResumeIdentity(task)) : null;
     const originalTabId = availabilityTarget?.tabId ?? undefined;
     const readRecoveryTask = (restoredTabId?: string): LoopTaskRecord | null => {
@@ -1027,6 +1049,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       return result === true;
     };
     const runMain = async (input: LoopPromptRunInput, runOptions: LoopPromptRunOptions) => {
+      // Restoring a tab can yield to another window. The scheduler still takes
+      // the exclusive claim itself at admission.
+      if (isLoopPlus) assertOwnerReleased();
       if (!recoveredBatch) return deps.runLoopPrompt(input, isLoopPlus ? runOptions : {
         ...runOptions, classicResumeSource: continuationTask,
       });
@@ -1237,7 +1262,8 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         } } : {}),
       });
     } catch (error) {
-      logContinue("loop-group-chat-continue-failed", { taskId: normalizedTaskId, requestId: options.requestId, errorName: error instanceof Error ? error.name : "UnknownError" });
+      logContinue("loop-group-chat-continue-failed", { taskId: normalizedTaskId, requestId: options.requestId,
+        reason: continueFailureReason(error), errorName: error instanceof Error ? error.name : "UnknownError" });
       if (error !== obsoleteRequest) {
         const message = error instanceof Error ? error.message : String(error);
         warnContinuationFailure(options, message);
@@ -1546,43 +1572,16 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         deps.logEvent?.("loop-supplement-append-fallback", { taskId: task.id, error: String(error) });
       }
     }
-    if (submission === "stored") {
-      const owner = requestScope.getStore();
-      const resumeMain = () => {
-        if (owner) {
-          if (scopeValid(owner)) requestScope.run(owner, () => {
-            void continueTask(task.id, undefined, undefined, {
-              resumeIdle: true,
-              resumeSubtasks: false,
-              resumeStoredUserMessages: true,
-            });
-          });
-        } else {
-          void continueTask(task.id, undefined, undefined, {
-            resumeIdle: true,
-            resumeSubtasks: false,
-            resumeStoredUserMessages: true,
-          });
-        }
-      };
-      resumeMain();
-    } else if (submission === undefined) {
-      if (deps.collectRunningTaskIds().has(task.id)) {
-        deps.wakeClassicLoop?.(task.id);
-      } else {
-        const owner = requestScope.getStore();
-        const resumeMain = () => {
-          const run = () => {
-            void continueTask(task.id, undefined, undefined, {
-              resumeIdle: true,
-              supplementSaved: true,
-            });
-          };
-          if (!owner) run();
-          else if (scopeValid(owner)) requestScope.run(owner, run);
-        };
-        resumeMain();
-      }
+    if (submission === undefined && deps.collectRunningTaskIds().has(task.id)) {
+      deps.wakeClassicLoop?.(task.id);
+    } else if (submission !== "live" && scopeValid()) {
+      // The current panel scope follows this asynchronous continuation. Loop+
+      // already queued the message and must not enqueue a second copy.
+      void continueTask(task.id, undefined, undefined, {
+        resumeIdle: true,
+        supplementSaved: true,
+        ...(submission === "stored" ? { resumeSubtasks: false, resumeStoredUserMessages: true } : {}),
+      });
     }
     await deps.postPanelState();
     await refresh(normalizedTaskId);

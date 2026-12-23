@@ -45,7 +45,7 @@
 - 按实际到达的阶段定位。按 ID 场景在强杀前须等关闭群聊的布局落盘，重启命令前群聊编辑器应为零。若整应用崩溃前等待布局持久化出现 `workspaceId=null`、`layoutSaved=false`，已验证的原因是隔离运行根通过符号链接传入后，VS Code 保存的工作区 URI 与夹具解析出的实体路径不一致。对此使用短实体运行根，并保留短 `TMPDIR` 后通过；不要把符号链接短别名当作布局场景的通用解法。若尚未到布局保存阶段，先检查扩展宿主是否启动，不要把该布局诊断套用到 socket 错误。若已重启，分别检查原群聊编辑器是否恢复、Webview 是否完成绑定，以及精确匹配原任务后是否写回 `stopped + runtimeInterrupted:true`。两条路径的布局与页面判据见[测试基线](../TESTING.md#当前定位)。
 - 点击后停在 `restore_original_runtime` 且报告 `original_runtime_unavailable` 时，分别核对原配置和原主标签准备结果。`originalMessagesPresent` 只证明先前记录的消息 ID 留存。主角色身份需要原会话内同一条消息同时携带 `taskRole=main` 和精确的原任务 `loopTaskId`。若较新的同会话任务遮蔽该标记，按权威记录核对较新任务状态、两条标记的顺序、目标标签的归属与空闲情况。字段缺失时保留未知。[显式恢复准入](../design-docs/loop-crash-recovery.md#恢复边界)
 - 按钮启用、点击送达或恢复目标成功各有对应证据。实际投递以替身账本为准，排空写入后 `continueCalls` 须恰为 1，`continueSessions` 须只含原会话，重复请求后计数保持不变，较新对照仍为 `stopped`。同一 macOS 候选已用本地 DSH 替身在自动恢复和按 ID 打开两条路径验证这些判据。[强崩溃验收](../TESTING.md#当前定位)
-- 如果任务显示 `running`、群聊没有活动调用，但执行权文件仍存在，先看 `loop-group-chat-continue-stage` 是否到达 `recover_classic_owner`。插件只会核对双文件标记、任务版本、会话和宿主进程。父进程已退出的同一扩展宿主可在用户确认后被请求退出，旧宿主仍存活、标记不一致或身份无法证明时会保留任务并允许重试。不要手工删除 `~/.sinitek_cli/loop-main-owners/` 下的标记。
+- 如果任务显示 `running`、群聊没有活动调用，但执行权文件仍存在，查看 `loop-group-chat-continue-stage` 的 `recover_classic_owner`（经典 Loop）或 `recover_loop_plus_owner`（Loop+）。按同一 `requestId` 查看阶段结束的 `reason`。补充唤醒没有请求编号时，按任务 ID、时间和 `path` 核对。Loop+ 已提示补充保存时，直接继续即可。旧版 `unexpected_failure` 和总耗时无法区分确认耗时与退出超时。新版本在请求退出后最多等 30 秒，`owner_exit_timeout` 表示仍未取得执行权，`owner_exit_cancelled` 表示用户取消，`owner_exit_failed` 表示发送退出请求失败。遇到 `owner_changed` 或 `owner_task_changed` 先核对是否已有窗口接管或任务已停止。`owner_unverified` 和 `owner_active` 分别表示标记无法核实和原宿主仍占用。父进程已退出的同一扩展宿主可在用户确认后被请求退出，旧宿主仍存活、标记不一致或身份无法证明时会保留任务并允许重试。不要手工删除 `~/.sinitek_cli/loop-main-owners/` 下的标记。
 
 ## Loop+ 主会话压缩后整批转主审
 

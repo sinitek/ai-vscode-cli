@@ -9,7 +9,7 @@ import { startLoopWaitWatchdog } from "./loopWaitWatchdog";
 import { createClassicLoopOrphanWakeHandoff, createLoopOrphanNoticeReceiver, isSameLoopOrphanNoticeTask } from "./extensionHost/loopOrphanNoticeReceiver";
 import type { LoopOrphanNotice } from "./loopOrphanNotice";
 import { createLoopPlusHostOwnership } from "./loopPlusHostOwnership";
-import { recoverClassicLoopOwner } from "./extensionHost/classicLoopOwnerRecovery";
+import { recoverLoopOwner } from "./extensionHost/loopOwnerRecovery";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
 import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
@@ -3464,7 +3464,7 @@ const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
     return task?.workspaceKey === activeWorkspaceKey ? task : null;
   },
   reconcileInterruptedTask: task => reconcileUnownedLoopTask(task, "group-chat"),
-  recoverClassicOwner: (task, isCurrent) => recoverClassicLoopOwner(task, loopPlusHostOwnership,
+  recoverLoopOwner: (task, isCurrent) => recoverLoopOwner(task, loopPlusHostOwnership,
     () => !isExtensionDeactivating && task.workspaceKey === activeWorkspaceKey && isCurrent(),
     buildProcessLabel(task.cli, task.sessionId), async message => {
       const action = "请求原宿主退出并继续";
