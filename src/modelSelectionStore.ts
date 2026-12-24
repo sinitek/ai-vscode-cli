@@ -322,14 +322,26 @@ export function getCliModelLoopRoleFlagsFromStore(
     return { main: true, subtask: true };
   }
   const rolesByModel = store?.loopRolesByConfigId?.[configId];
-  if (!rolesByModel || typeof rolesByModel !== "object") {
-    return { main: true, subtask: true };
+  const matchedKey = findCaseInsensitiveRecordKey(rolesByModel, normalizedModel);
+  return normalizeLoopModelRoleFlags(matchedKey ? rolesByModel[matchedKey] : undefined);
+}
+
+function createLoopModelRoleFlagsLookup(store: CliModelStore, configId: string) {
+  const rolesByModel = store?.loopRolesByConfigId?.[configId];
+  const firstKeyByModel = new Map<string, string>();
+  if (rolesByModel && typeof rolesByModel === "object") {
+    // Preserve the first match in raw key order, including whitespace in keys.
+    for (const key of Object.keys(rolesByModel)) {
+      const lowerKey = key.toLowerCase();
+      if (!firstKeyByModel.has(lowerKey)) {
+        firstKeyByModel.set(lowerKey, key);
+      }
+    }
   }
-  const matchedKey = Object.keys(rolesByModel).find((key) => key.toLowerCase() === normalizedModel.toLowerCase());
-  if (!matchedKey) {
-    return { main: true, subtask: true };
-  }
-  return normalizeLoopModelRoleFlags(rolesByModel[matchedKey]);
+  return (modelName: string) => {
+    const matchedKey = firstKeyByModel.get(modelName.toLowerCase());
+    return normalizeLoopModelRoleFlags(matchedKey ? rolesByModel[matchedKey] : undefined);
+  };
 }
 
 export function getModelOptionsForCliFromStore(
@@ -360,10 +372,36 @@ export function getLoopModelOptionsForCliFromStore(
     return [];
   }
   const options = getModelOptionsForCliFromStore(store, cli, configId);
+  if (options.length === 0) {
+    return options;
+  }
+  const getRoleFlags = createLoopModelRoleFlagsLookup(store, configId);
   return options.filter((modelName) => {
-    const roleFlags = getCliModelLoopRoleFlagsFromStore(store, cli, modelName, configId);
+    const roleFlags = getRoleFlags(modelName);
     return role === "main" ? roleFlags.main : roleFlags.subtask;
   });
+}
+
+function getLoopModelOptionsByRole(
+  store: CliModelStore,
+  options: readonly string[],
+  configId: string | null,
+): Record<LoopTaskRoleForModelSelection, string[]> {
+  const main: string[] = [];
+  const subtask: string[] = [];
+  if (configId && options.length > 0) {
+    const getRoleFlags = createLoopModelRoleFlagsLookup(store, configId);
+    for (const modelName of options) {
+      const flags = getRoleFlags(modelName);
+      if (flags.main) {
+        main.push(modelName);
+      }
+      if (flags.subtask) {
+        subtask.push(modelName);
+      }
+    }
+  }
+  return { main, subtask };
 }
 
 export function getSelectedLoopCliModelFromStore(
@@ -375,41 +413,30 @@ export function getSelectedLoopCliModelFromStore(
   if (cli === "opencode") {
     return getOpenCodeRoleModelFromStore(store, configId, role);
   }
-  return getSelectedLoopCliModelFromNormalizedStore(store, cli, role, configId);
-}
-
-function getSelectedLoopCliModelFromNormalizedStore(
-  store: CliModelStore,
-  cli: CliName,
-  role: LoopTaskRoleForModelSelection,
-  configId: string | null
-): string | null {
-  if (cli === "opencode") {
-    return normalizeCliModelName(store.openCodeRoleModelsByConfigId[configId ?? ""]?.[role]);
-  }
   if (!configId || !supportsLoopRoleModelStorage(cli)) {
     return null;
   }
-  const optionsForRole = getLoopModelOptionsForCliFromStore(store, cli, role, configId);
-  if (optionsForRole.length === 0) {
-    return null;
+  return getSelectedLoopModelFromOptions(
+    getLoopModelOptionsForCliFromStore(store, cli, role, configId),
+    store?.selectedLoopByConfigId?.[configId]?.[role],
+    getSelectedCliModelFromStore(store, cli, configId),
+  );
+}
+
+function getSelectedLoopModelFromOptions(
+  options: readonly string[],
+  selectedByRole: string | undefined,
+  selectedModel: string | null,
+): string | null {
+  for (const selected of [normalizeCliModelName(selectedByRole), selectedModel]) {
+    if (selected) {
+      const lowerSelected = selected.toLowerCase();
+      if (options.some((modelName) => modelName.toLowerCase() === lowerSelected)) {
+        return selected;
+      }
+    }
   }
-  const selectedByRole = store?.selectedLoopByConfigId?.[configId]?.[role];
-  const normalizedSelectedByRole = normalizeCliModelName(selectedByRole);
-  if (
-    normalizedSelectedByRole
-    && optionsForRole.some((modelName) => modelName.toLowerCase() === normalizedSelectedByRole.toLowerCase())
-  ) {
-    return normalizedSelectedByRole;
-  }
-  const selectedModel = getSelectedCliModelFromStore(store, cli, configId);
-  if (
-    selectedModel
-    && optionsForRole.some((modelName) => modelName.toLowerCase() === selectedModel.toLowerCase())
-  ) {
-    return selectedModel;
-  }
-  return optionsForRole[0] ?? null;
+  return options[0] ?? null;
 }
 
 function loopThinkingStorageKey(cli: CliName, model: string | null | undefined): string | null {
@@ -1077,14 +1104,13 @@ export function buildModelState(
     optionsByCli[cli] = getModelOptionsForCliFromStore(store, cli, activeConfigId);
     managedByCli[cli] = managedModels;
     if (supportsLoopRoleModelStorage(cli)) {
-      const loopMainModel = getSelectedLoopCliModelFromStore(store, cli, "main", activeConfigId);
-      const loopSubtaskModel = getSelectedLoopCliModelFromStore(store, cli, "subtask", activeConfigId);
+      const roleOptions = getLoopModelOptionsByRole(store, optionsByCli[cli], activeConfigId);
+      const roleSelections = activeConfigId ? store?.selectedLoopByConfigId?.[activeConfigId] : undefined;
+      const loopMainModel = getSelectedLoopModelFromOptions(roleOptions.main, roleSelections?.main, selectedByCli[cli]);
+      const loopSubtaskModel = getSelectedLoopModelFromOptions(roleOptions.subtask, roleSelections?.subtask, selectedByCli[cli]);
       const loopMainThinkingMode = getSelectedLoopThinkingModeFromStore(store, cli, "main", loopMainModel, activeConfigId);
       const loopSubtaskThinkingMode = getSelectedLoopThinkingModeFromStore(store, cli, "subtask", loopSubtaskModel, activeConfigId);
-      loopOptionsByCli[cli] = {
-        main: getLoopModelOptionsForCliFromStore(store, cli, "main", activeConfigId),
-        subtask: getLoopModelOptionsForCliFromStore(store, cli, "subtask", activeConfigId),
-      };
+      loopOptionsByCli[cli] = roleOptions;
       selectedLoopByCli[cli] = {
         main: loopMainModel,
         subtask: loopSubtaskModel,
@@ -1096,8 +1122,9 @@ export function buildModelState(
         };
       }
     } else if (cli === "opencode") {
-      const openCodeMain = getSelectedLoopCliModelFromNormalizedStore(normalizedStore, cli, "main", activeConfigId);
-      const openCodeSubtask = getSelectedLoopCliModelFromNormalizedStore(normalizedStore, cli, "subtask", activeConfigId);
+      const openCodeRoleModels = normalizedStore.openCodeRoleModelsByConfigId[activeConfigId ?? ""];
+      const openCodeMain = normalizeCliModelName(openCodeRoleModels?.main);
+      const openCodeSubtask = normalizeCliModelName(openCodeRoleModels?.subtask);
       if (openCodeMain || openCodeSubtask) {
         selectedLoopByCli[cli] = {
           main: openCodeMain,

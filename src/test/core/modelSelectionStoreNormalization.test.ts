@@ -205,6 +205,114 @@ test("model projections normalize once without changing multi-config, role, lega
   assert.deepEqual(collisionState.selectedLoopByCli?.codex, { main: "Beta", subtask: null });
 });
 
+test("Loop role projections preserve raw role keys and resolve selections for the current config", () => {
+  installVscodeMock();
+  const {
+    buildModelState,
+    getLoopModelOptionsForCliFromStore,
+    getSelectedLoopCliModelFromStore,
+  } = require("../../modelSelectionStore") as typeof import("../../modelSelectionStore");
+  const store = {
+    ...emptyStore(),
+    optionsByConfigId: {
+      alpha: [" First ", "fIRST", "Pinned", "Spaced", "Partial", "Both"],
+      beta: ["Pinned"],
+    },
+    selectedByConfigId: { alpha: " bOTH " },
+    selectedLoopByConfigId: { alpha: { main: " pINNED ", subtask: "First" } },
+    loopRolesByConfigId: {
+      alpha: {
+        fIrSt: { main: true, subtask: false },
+        First: { main: false, subtask: true },
+        Pinned: { main: true, subtask: false },
+        " Spaced ": { main: false, subtask: true },
+        Partial: { subtask: false },
+        Both: { main: false, subtask: false },
+      },
+      beta: { Pinned: { main: false, subtask: true } },
+    },
+    loopThinkingByConfigId: { alpha: { main: { Pinned: "high" }, subtask: { Both: "low" } } },
+  } as unknown as CliModelStore;
+  const configIds: Partial<Record<CliName, string>> = { codex: "alpha", grok: "beta" };
+  const getActiveConfig = (cli: CliName) => configIds[cli] ?? null;
+
+  function assertProjection(
+    state: ReturnType<typeof buildModelState>,
+    cli: CliName,
+    configId: string | null,
+    options: { main: string[]; subtask: string[] },
+    selected: { main: string | null; subtask: string | null }
+  ): void {
+    for (const role of ["main", "subtask"] as const) {
+      assert.deepEqual(getLoopModelOptionsForCliFromStore(store, cli, role, configId), options[role], `${cli} ${role} options`);
+      assert.equal(getSelectedLoopCliModelFromStore(store, cli, role, configId), selected[role], `${cli} ${role} selection`);
+    }
+    assert.deepEqual(state.loopOptionsByCli?.[cli], options, `${cli} projected options`);
+    assert.deepEqual(state.selectedLoopByCli?.[cli], selected, `${cli} projected selection`);
+  }
+
+  const initial = buildModelState(store, getActiveConfig);
+  assertProjection(initial, "codex", "alpha", {
+    main: ["First", "Pinned", "Spaced", "Partial", "Both"],
+    subtask: ["Spaced", "Both"],
+  }, { main: "pINNED", subtask: "bOTH" });
+  assertProjection(initial, "grok", "beta", { main: [], subtask: ["Pinned"] }, { main: null, subtask: "Pinned" });
+  assertProjection(initial, "kimi-code", null, { main: [], subtask: [] }, { main: null, subtask: null });
+  assert.deepEqual(initial.selectedLoopThinkingByCli?.codex, { main: "high", subtask: "low" });
+
+  store.loopRolesByConfigId.alpha.Pinned = { main: false, subtask: true };
+  store.selectedByConfigId.alpha = " partial ";
+  const updated = buildModelState(store, getActiveConfig, { "kimi-code": "beta" });
+  assertProjection(updated, "codex", "alpha", {
+    main: ["First", "Spaced", "Partial", "Both"],
+    subtask: ["Pinned", "Spaced", "Both"],
+  }, { main: "partial", subtask: "Pinned" });
+  assertProjection(updated, "kimi-code", "beta", { main: [], subtask: ["Pinned"] }, { main: null, subtask: "Pinned" });
+  assert.equal(updated.selectedLoopThinkingByCli?.codex, undefined);
+});
+
+test("Loop role queries and panel state keep role key enumerations bounded as candidates grow", () => {
+  installVscodeMock();
+  const { buildModelState, getLoopModelOptionsForCliFromStore } =
+    require("../../modelSelectionStore") as typeof import("../../modelSelectionStore");
+  // Leave room for store normalization and a bounded number of role table passes.
+  const maxRoleKeyEnumerations = 8;
+
+  for (const modelCount of [16, 256]) {
+    const store = ensureCliModelStore();
+    const models = Array.from({ length: modelCount }, (_, index) => `Model-${index + 1}`);
+    const roles = Object.fromEntries(models.map((model, index) => [model, {
+      main: index % 2 === 0,
+      subtask: index % 2 === 1,
+    }]));
+    let roleKeyEnumerations = 0;
+    store.optionsByConfigId.p = models;
+    store.loopRolesByConfigId.p = new Proxy(roles, {
+      ownKeys(target) {
+        roleKeyEnumerations += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+
+    const mainOptions = getLoopModelOptionsForCliFromStore(store, "codex", "main", "p");
+    assert.equal(mainOptions.length, modelCount / 2);
+    assert.equal(mainOptions[0], "Model-1");
+    assert.ok(roleKeyEnumerations <= maxRoleKeyEnumerations,
+      `Loop options for ${modelCount} candidates enumerated role keys ${roleKeyEnumerations} times`);
+
+    roleKeyEnumerations = 0;
+    const state = buildModelState(store, (cli) => cli === "codex" ? "p" : null);
+    const options = state.loopOptionsByCli?.codex;
+    assert.equal(options?.main.length, modelCount / 2);
+    assert.equal(options?.subtask.length, modelCount / 2);
+    assert.equal(options?.main[0], "Model-1");
+    assert.equal(options?.subtask[0], "Model-2");
+    assert.deepEqual(state.selectedLoopByCli?.codex, { main: "Model-1", subtask: "Model-2" });
+    assert.ok(roleKeyEnumerations <= maxRoleKeyEnumerations,
+      `Panel state for ${modelCount} candidates enumerated role keys ${roleKeyEnumerations} times`);
+  }
+});
+
 test("OpenCode model aliases use nullish fallback, not first valid string", () => {
   const actual = normalizeRaw({ openCodeRoleModelsByConfigId: {
     emptyCanonical: { main: " ", primary: "fallback", subtask: "", small: "fallback" },
