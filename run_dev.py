@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""跨平台安装依赖、构建插件并启动 VS Code 开发宿主。"""
+"""跨平台安装依赖并启动 VS Code 开发宿主。"""
 from __future__ import annotations
 
 import argparse
@@ -58,8 +58,8 @@ def install_workspace_node_modules(npm: str, root: Path | None = None) -> None:
     run_process([npm, "install", "--no-fund"], cwd=root)
 
 
-def run_dev(*, code_command: str | None, skip_install: bool, skip_build: bool) -> None:
-    npm = require_tool("npm") if not (skip_install and skip_build) else None
+def run_dev(*, code_command: str | None, skip_install: bool) -> None:
+    npm = require_tool("npm") if not skip_install else None
     resolved_code = code_command or find_vscode_command()
     if not resolved_code:
         raise RuntimeError(
@@ -70,8 +70,6 @@ def run_dev(*, code_command: str | None, skip_install: bool, skip_build: bool) -
 
     if not skip_install:
         install_workspace_node_modules(npm)
-    if not skip_build:
-        run_process([npm, "run", "build"], cwd=ROOT_DIR)
     run_process(
         [resolved_code, "--new-window", f"--extensionDevelopmentPath={ROOT_DIR}"],
         cwd=ROOT_DIR,
@@ -82,7 +80,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--code", dest="code_command", help="指定 VS Code code/code.cmd 命令路径。")
     parser.add_argument("--skip-install", action="store_true", help="跳过依赖安装。")
-    parser.add_argument("--skip-build", action="store_true", help="跳过插件构建。")
     args = parser.parse_args(argv)
     try:
         run_dev(**vars(args))

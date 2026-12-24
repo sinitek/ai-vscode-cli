@@ -1831,6 +1831,7 @@ const { loadSessionStore, cleanupSessionRetentionAcrossWorkspaces, buildSessionS
 
 loopOrchestrationHost = createLoopOrchestrationHost({
   loadedExtensionInstallPath: () => extensionContext.extensionPath,
+  sendRunStatusForTab,
   isTabRunActive,
   isSubtaskInvocationActive: isLoopSubtaskTabRunActive,
   isSubtaskRunActive: hasActiveLoopSubtask,

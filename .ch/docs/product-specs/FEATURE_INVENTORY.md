@@ -169,6 +169,7 @@ AI 对话、群聊和 CLI 配置管理弹窗统一在右上角显示可键盘操
 - 经典 Loop 每完成一个子任务或收到补充需求，就唤醒同一主循环。唤醒时已经提交且尚未核对的多份子任务汇报会在同一次主调用中汇总审阅，主任务据此按剩余名额决定是否补派；主调用或 JSON 纠错期间新到的汇报排队留给下一次调用，不中止当前主模型。当前有效 JSON 决策完成校验后仍会写入决策结论和本轮已读报告水位；若有晚到未读汇报，`completed` 或 `blocked` 的业务字段和群聊发言保留，但任务状态在同一原子更新中保持运行，避免过早发布终态或群聊收束。原控制器随即唤醒，并由下一次主调用集中读取队列；只有队列处理完后才可最终结束。晚到汇报保持未读至下一次判断；同 ID 重派须先处理该项未读报告。若本次 `continue` 的任一候选复用主调用期间到达且尚未读取的汇报所属 ID，宿主保留该成员已完成状态和汇报，不提交本批任何候选、不启动子任务；本次 `continue` JSON 决策仍以群聊决策气泡展示，父任务保持运行并返回等待，由后续主调用读取该汇报后重新评估整批。群聊另显示暂缓说明，列出命中的子任务 ID，说明本批未派发、汇报已保留和后续重新评估。该整批暂缓仅由候选 ID 与未读报告 ID 重合触发；无关 ID 的晚到汇报不阻断独立候选提交。补充需求会使当前决策失效并中止主模型调用，返回 `pending-requirements` 后同轮重新决策。未读报告处理前不因 `waiting` 误暂停；仍在执行或待启动的子任务继续占用名额。仅增派与在途工作写入范围、冲突组及续接来源均无冲突的任务，无需补派时返回 `waiting`。群聊可单独取消运行中的子任务，等待真实 CLI 退出后记为 `skipped`，迟到完成回调不能覆盖取消状态；普通 Loop+ 的调度与 roster 不受影响。
 - 经典 Loop 主调用与同轮 JSON 纠错只读取本次调用回传的主回复消息身份。宿主按该消息 ID 和 session 定位，并核对 assistant 角色、`taskRole=main`、当前主任务 ID 与轮次；移除无效回复及将回执规范 JSON 写回气泡时都只操作该次调用的消息，不凭正文相同或消息先后推断归属。当前调用没有可读正文时进入本轮缺正文纠错及既有失败处理，不沿用此前有效决定。回执的 invocation ID、文件引用与摘要校验仍单独约束回执提交，不能替代消息归属核验。回归来源为 `src/test/extensionHost/loopMainDecisionMessageIdentity.test.ts`、`src/test/extensionHost/loopMainDecisionParsing.test.ts`、`src/test/loop/loopMainDecisionReceipt.test.ts` 与 `src/test/loop/loopMainDecisionHelperContract.test.ts`。
 - 经典 Loop 唤醒主任务时遇到短时任务身份事务锁，保留当前轮次并在锁释放后自动继续。已返回的主模型决策保留到写入成功，避免重复发起模型调用。等待期间已保存的停止操作仍然生效。
+- 经典 Loop 巡检暂时读不到父任务时保留运行批次。补报成功后放行对应执行的会话压缩，同会话后继在压缩结束后继续。取消或改派等待中的子任务会清除启动标记，保留前驱及其他成员的执行权。已启动的调用仍须等实际退出才能改派。
 - 经典 Loop 的巡检通知在原主会话只追加一次。包含通知的主调用取得成功回执后才确认投递。在途调用优先由原控制器串行处理，若控制器先退出，宿主按原主 Tab 的身份和执行状态接续。用户中止、任务结束或原身份变化时停止该次自动恢复。
 - 准备交接、会话锁、压缩、隐藏重试和收尾计入对应调用。尚未认领的启动预留显示为待启动。Loop+ 按原主会话恢复，跨窗口只启动一个主调用。等待澄清的任务恢复原问题，暂时无法核对身份或写盘时留到下一次巡检。用户从群聊或 AI 面板中止后，巡检仍整理待验收队列，主任务等待显式继续。完成的任务结束巡检。经典 Loop 保留原有恢复流程。
 - 实现：`src/loopWaitWatchdog.ts`、`src/extension.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusOrchestration.ts`、`src/extensionHost/loopPlusRuntimeAdapter.ts`。回归：巡检时钟、两种模式等待/失联/续跑/迟到回调，以及本机子进程异常退出隔离集成测试。
@@ -800,7 +801,7 @@ AI 对话输入区在“常用指令”左侧提供默认关闭的 `worktree` �
 - 直接修改和隔离开发默认均只在原工作区留下未暂存、未提交的文件变更。“合回工作区”仅指回写文件。原工作区和临时 worktree 中的暂存、提交（含临时提交）、合并分支（含快进）、拣选提交、切换或移动原分支、推送均需用户明确授权相应操作。
 - 隔离开发完成后，先复查原工作区，仅按差异回写本任务的新增、修改、删除和重命名，保留用户已有的暂存、未暂存和未跟踪内容。核对回写结果、原工作区 HEAD 和暂存区，确认无遗漏且无其他改动需保留后才能删除本任务创建的 worktree，并汇报路径、回写和清理结果。遇到冲突或无法核实时保留 worktree 并说明原因，不得报告完成。
 
-鼠标停在复选框或 `worktree` 标签上，或使用键盘聚焦复选框时，控件上方显示说明气泡，介绍直接修改的条件、隔离开发后的文件回写和清理流程，并提示默认不暂存、不提交、不合并分支、不推送。
+鼠标停在复选框或 `worktree` 标签上，或使用键盘聚焦复选框时，控件上方显示说明气泡，说明 worktree 为多任务提供独立工作区，减少并行修改的冲突和相互干扰，并在核对后回写到当前工作区。
 
 历史会话模式筛选：“历史记录 → 历史会话”按“全部、Vibe、Loop、Loop+”标签筛选，并可与关键词搜索叠加。分类按同 CLI 的可信会话/任务绑定确定：Loop/Loop+ 标签仅显示各自主任务；全部保留 Vibe 和各模式主任务，隐藏 Loop/Loop+ 子任务。未绑定的旧记录保守归入 Vibe，不按标题猜测；模式选择在弹窗内切换页签和重开时保留，重新初始化默认“全部”。Loop+ reviewer 内部协议提示不作为会话标题；旧记录优先从同 CLI 的任务 `rootPrompt` / 子任务提示词恢复，否则读取同会话消息，跳过内部协议、“我要提问”和空白用户消息，恢复首条有效用户提示并持久化补齐 `firstPrompt` 与空/未命名/协议标签；保留自定义标题，无法恢复时隐藏协议并回退到“未命名会话”。协议提示不进入首提示或角色缓存。角色缓存按 CLI/主子任务身份和消息数量校验，能识别同一消息数组原位追加。实现见 `src/historySessionMode.ts`、`src/extensionHost/sessionTabs.ts`、`src/webview/viewContentHtml.ts`、`src/webview/viewContentScript/historyPanels.ts`、`src/webview/viewContentScript/settingsAndOverlays.ts`、`src/test/session/historySessionMode.test.ts`、`src/test/session/historySessionProjection.test.ts`、`src/test/webview/clipagescriptruntimecoverage.test.ts`；验证：`npm run build` 及本计划记录的定向单测。
 

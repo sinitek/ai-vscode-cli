@@ -452,8 +452,8 @@ export const WEBVIEW_STRINGS = {
     helpModesMarkdown: `| 模式 | 使用说明 |
 | --- | --- |
 | **Vibe** | 直接执行目标 CLI 任务。 |
-| **Loop** | 主模型作为项目经理分发任务，调度多个子模型共同完成任务。 |
-| **Loop+** | 主模型除分发任务外，还作为组长进行功能验收；发现缺陷时，会再次发起整改。 |
+| **Loop ✅** | 主模型作为项目经理，依据项目规则分发任务并调度多个子模型共同完成。 |
+| **Loop+** | 主模型除分发任务外，还作为组长验收功能。发现缺陷后会发起整改。模式更严格、更注重质量，整体速度会比 Loop 慢一些。 |
 
 [《携宁 CLI 助手 - 教程》：点击进入详细教程](https://www.yuque.com/hunjfang/ul749m/pkxei0ie9gc8bmim?singleDoc#)`,
     noConfigOption: "暂无配置",

@@ -430,7 +430,9 @@ test("runner 登记前失败会沿 retry 收敛为 blocked 并唤醒主任务", 
   });
   const invocations: PromptRunInput[] = [];
   let wakeCount = 0;
+  const exits: string[] = [];
   const host = createLoopOrchestrationHost({
+    sendRunStatusForTab: (tabId: string, status: string) => { exits.push(`${tabId}:${status}`); },
     readLoopTaskRecord: () => task,
     updateLoopTaskRecord: (_id: string, patch: Partial<LoopTaskRecord>) => { task = { ...task, ...patch }; return task; },
     getActiveLoopSubtaskIds: (current: LoopTaskRecord) => current.activeSubtaskIds ?? [],
@@ -497,5 +499,6 @@ test("runner 登记前失败会沿 retry 收敛为 blocked 并唤醒主任务", 
   assert.equal(results[0].status, "error");
   assert.equal(task.subTasks[0].status, "blocked");
   assert.match(task.subTasks[0].executionFailure ?? "", /runner registration failed/u);
+  assert.deepEqual(exits, ["child-tab:error"]);
   assert.equal(wakeCount, 1);
 });

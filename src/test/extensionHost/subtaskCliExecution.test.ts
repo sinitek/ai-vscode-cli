@@ -448,6 +448,7 @@ test(`classic Loop ${focusScenario} focus while ${reuseSession ? "restoring a co
     appendMessageToStore: (messages: unknown[], message: unknown) => { (messages as unknown[]).push(message); },
     persistLoopMessagesForTarget: () => undefined,
     sendPanelMessage: () => undefined,
+    sendRunStatusForTab: () => undefined,
     buildSubagentProgressLabels: () => ({ title: "subtask", waiting: "waiting", completed: "done", failed: "failed", interrupted: "stopped" }),
     createSubagentProgressController: () => ({ getMessage: () => null, update: () => undefined }),
     createLoopSubtaskProgressMonitor: () => ({ start: () => undefined, sync: () => undefined, finish: () => undefined }),

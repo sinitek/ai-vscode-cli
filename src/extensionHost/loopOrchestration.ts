@@ -26,6 +26,8 @@ import {
   type LoopTaskRecord,
 } from "../loopTaskStore";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
+import { completeReportedLoopSubtask } from "../loopSubtaskLifecycle";
+import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import { LOOP_MAIN_STALE_TASK_LIST_RULE_ZH } from "../loopMainTaskListPolicy";
 import { LOOP_DIRECT_EXECUTION_RULE_ZH } from "../loopDirectExecutionPolicy";
 import { LOOP_SUBTASK_PROMPT_MIN_LENGTH } from "../loopPromptBuilders";
@@ -288,6 +290,7 @@ type LoopOrchestrationRequiredHostDeps =
         onClassicSubtaskRunnerObserved?: (evidence: ClassicSubtaskRunnerEvidence) => void;
       },
     ) => Promise<void>;
+    sendRunStatusForTab: (tabId: string, status: "stopped" | "error") => void;
     sendPanelMessage: (payload: Record<string, unknown>) => void;
     switchVisibleConversationTabForLoop: (tabId: string) => Promise<{ cli: CliName; sessionId: string | null } | null>;
     t: (key: I18nKey, params?: Record<string, string | number | boolean>) => string;
@@ -362,7 +365,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     settled: Map<string, Omit<LoopSubtaskRunResult, "subtask">>;
     executing: boolean;
     watchdogRecovered: boolean;
-    recover: (recovered: boolean) => void;
+    recover: (recovered: boolean, task?: LoopTaskRecord | null) => void;
   }>();
   const wakeListeners = new Map<string, () => void>();
   const batchKey = (taskId: string, round: number) => JSON.stringify([taskId, round]);
@@ -422,6 +425,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     resolvePromptRunThinkingModeForRole,
     runPrompt,
     sendPanelMessage,
+    sendRunStatusForTab,
     switchVisibleConversationTabForLoop,
     t,
     updateLoopTaskRecord,
@@ -1465,9 +1469,8 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       settled,
       executing: true,
       watchdogRecovered: false,
-      recover: (recovered: boolean): void => {
+      recover: (recovered: boolean, task = readLoopTaskRecord(options.task.id)): void => {
         if (waitingBatches.get(key) !== waiting) return;
-        const task = readLoopTaskRecord(options.task.id);
         waitingBatches.delete(key);
         controller.abort();
         resolveRecovery(options.subtasks.map((subtask) => ({
@@ -1503,15 +1506,20 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     checkPersistedClassicNeedsReviewTasks();
     for (const waiting of [...waitingBatches.values()]) {
       try {
-        const task = readLoopTaskRecord(waiting.taskId);
+        let missing = false;
+        const task = readLoopTaskRecord(waiting.taskId, {
+          onUnavailable: reason => { missing = reason === "task-not-found"; },
+        });
+        // An identity lock or failed read is not evidence that the parent disappeared.
+        if (!task && !missing) continue;
         if (isHistoricalDepartmentTask(task)) {
-          waiting.recover(false);
+          waiting.recover(false, task);
           continue;
         }
         if (task?.status === "stopped" && task.runtimeInterrupted === true) continue;
         if (!task || task.status !== "running"
           || isLoopMainAiFailureLimitReached(task)) {
-          waiting.recover(false);
+          waiting.recover(false, task);
           continue;
         }
         if (!waiting.subtasks.length || task.pendingClarification || task.userStopSource || deps.isTabRunActive?.(waiting.target.tabId)
@@ -1727,23 +1735,21 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             // normal in-memory callback may have been lost during host reload.
             const report = markLoopSubtaskRunFinished(candidate.id, item.id, "end", null, undefined, attemptId);
             if (report === "committed") {
+              // Release this attempt even if the next store read fails or its tab is gone.
+              void completeReportedLoopSubtask(candidate.id, item.id, attemptId, async () => {
+                const tabId = deps.resolveSubtaskTabId?.(latest, item.id, attemptId);
+                if (tabId) await deps.closeControlledSubtaskTab?.(candidate.id, item.id, tabId, attemptId);
+              }).catch(error => {
+                void logError("loop-persisted-completed-subtask-tab-close-failed", {
+                  taskId: candidate.id, subtaskId: item.id, attemptId, error: errorToMessage(error),
+                });
+              });
+              batch?.settled.set(item.id, { status: "end" });
+              if (batch && !batch.subtasks.length) batch.recover(true, latest);
               const saved = readLoopTaskRecord(candidate.id);
-              if (saved) {
-                observed = saved;
-                batch?.settled.set(item.id, { status: "end" });
-                if (batch && !batch.subtasks.length) batch.recover(true);
-                const tabId = deps.resolveSubtaskTabId?.(saved, item.id, attemptId);
-                if (tabId) {
-                  const close = deps.closeControlledSubtaskTab?.(saved.id, item.id, tabId, attemptId);
-                  void close?.catch(error => {
-                    void logError("loop-persisted-completed-subtask-tab-close-failed", {
-                      taskId: saved.id, subtaskId: item.id, attemptId, tabId, error: errorToMessage(error),
-                    });
-                  });
-                }
-                wakeClassicLoop(saved.id);
-                refreshOpenLoopGroupChatPanelForTask(saved.id);
-              }
+              if (saved) observed = saved;
+              wakeClassicLoop(candidate.id);
+              refreshOpenLoopGroupChatPanelForTask(candidate.id);
             }
             continue;
           }
@@ -2372,7 +2378,12 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             failureDetail ??= describeLoopSubtaskError(getErrorInfo(error));
           }
         } finally {
-          if (!options.signal?.aborted) progressMonitor.sync();
+          if (options.signal.aborted) {
+            // Cancellation skips finalizeLoopSubtaskRun, including its negative acknowledgement.
+            loopSubtaskAutoCompactions.notify(task.id, subtask.id, false, undefined, attemptId);
+          } else {
+            progressMonitor.sync();
+          }
           if (shouldSwitchVisible && !options.signal?.aborted && currentSubtaskTarget
             && (!deps.getActiveConversationTabId || deps.getActiveConversationTabId() === currentSubtaskTarget.tabId)) {
             try {
@@ -2433,11 +2444,9 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       }
     } finally {
       if (subtaskTarget && !invocationStarted) {
-        sendPanelMessage({
-          type: "runStatus",
-          tabId: subtaskTarget.tabId,
-          status: options.signal?.aborted || terminalProgressStatus === "interrupted" ? "stopped" : "error",
-        });
+        // A cancelled lease waiter never reaches runPrompt's startup cleanup.
+        sendRunStatusForTab(subtaskTarget.tabId,
+          options.signal?.aborted || terminalProgressStatus === "interrupted" ? "stopped" : "error");
       }
       progressMonitor.finish(terminalProgressStatus ?? "interrupted");
     }
@@ -2552,7 +2561,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
           return true;
         }
       } : undefined;
-      await waitForLoopInvocation(runPrompt({
+      const invocation = runPrompt({
         ...routedInput,
         displayPrompt,
         modelPrompt,
@@ -2588,7 +2597,19 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         }
         if (role === "subtask") refreshOpenLoopGroupChatPanelForTask(task.id);
         options.onStarted?.();
-      } }), options.signal);
+      } });
+      try {
+        await waitForLoopInvocation(invocation, options.signal);
+      } catch (error) {
+        if (options.signal?.aborted && role === "subtask" && subtaskId && options.attemptId) {
+          // runPrompt can still enqueue compaction after the cancelled waiter has unwound.
+          const discardLateCompaction = () => {
+            loopSubtaskAutoCompactions.notify(task.id, subtaskId, false, undefined, options.attemptId);
+          };
+          void invocation.then(discardLateCompaction, discardLateCompaction);
+        }
+        throw error;
+      }
       if (admissionBusy && !runnerRegistered && !getCurrentRun()) throw admissionBusy;
     };
     try {

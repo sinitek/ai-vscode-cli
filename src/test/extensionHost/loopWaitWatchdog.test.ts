@@ -18,6 +18,8 @@ import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput } from "../../promptRunTypes";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createLoopSubtaskTabStartupTracker } from "../../extensionHost/loopSubtaskTabs";
+import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { withLoopSubtaskSession } from "../../loopSubtaskSession";
 import type { ClassicSubtaskRunnerEvidence } from "../../extensionHost/promptExecutionShared";
 import logger = require("../../logger");
@@ -187,7 +189,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   }> = [];
   const messages: string[] = [];
   const wakes: string[] = [];
-  const statuses: Array<{ tabId?: string; status?: string }> = [];
+  const statuses: Array<{ type: string; tabId: string; status: string }> = [];
   let finalized = 0;
   let roundReports = 0;
   let manualActive = false;
@@ -213,7 +215,8 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     getLoopMessagesForTarget: () => [],
     appendMessageToStore: () => undefined,
     persistLoopMessagesForTarget: () => undefined,
-    sendPanelMessage: (message) => { if (message.type === "runStatus") statuses.push(message); },
+    sendPanelMessage: () => undefined,
+    sendRunStatusForTab: (tabId, status) => { statuses.push({ type: "runStatus", tabId, status }); },
     buildSubagentProgressLabels: () => ({} as never),
     createSubagentProgressController: () => ({ getMessage: () => null, update: () => undefined } as never),
     createLoopSubtaskProgressMonitor: () => ({ start: () => undefined, sync: () => undefined, finish: () => undefined } as never),
@@ -672,6 +675,112 @@ test("经典 Loop 只回收同批失联子任务并保留仍运行的兄弟", as
   assert.equal(env.task().status, "running");
 });
 
+test("经典 Loop 改派等待会话的成员时清除宿主启动标记，不等待前驱或误停兄弟", async t => {
+  const tracker = createLoopSubtaskTabStartupTracker();
+  const closed: string[] = [];
+  const env = classicHarness(t, undefined, false, {
+    createLoopSubtaskRunTarget: (cli, options) => {
+      tracker.markStarting("waiting", { taskId: options!.loopTaskId!, subtaskId: options!.loopSubtaskId! });
+      return { cli, tabId: "waiting", sessionId: null };
+    },
+    isTabRunActive: tabId => tracker.isStarting(tabId),
+    sendRunStatusForTab: (tabId, status) => {
+      assert.equal(status, "stopped");
+      tracker.clear(tabId);
+    },
+    closeControlledSubtaskTab: async (_task, _child, tabId) => { closed.push(tabId); },
+  });
+  env.setTask({ activeSubtaskIds: ["A", "B"], activeSubtaskId: "A" });
+  const task = env.task();
+  const subtask = task.subTasks[0];
+  let release!: () => void;
+  const owner = withLoopSubtaskSession("codex", null, () => new Promise<void>(resolve => { release = resolve; }),
+    { taskId: task.id, subtaskId: subtask.id });
+  await flush();
+  try {
+    const batch = env.run();
+    await flush();
+    assert.ok(tracker.isStarting("waiting"));
+    const control = env.host.cancelClassicSubtask(task.id, subtask.id, {
+      control: { id: subtask.id, action: "reprompt", title: "新标题", prompt: "新指令" },
+      expected: subtask, isCurrent: () => true,
+    });
+    await flush();
+    assert.equal(tracker.isStarting("waiting"), false);
+    assert.equal(await control, true);
+    assert.equal((await batch)[0].skipped, true);
+    assert.equal(env.calls.length, 0);
+    assert.equal(env.task().subTasks[0].prompt, "新指令");
+    assert.deepEqual(env.task().activeSubtaskIds, ["A", "B"]);
+    assert.deepEqual(closed, ["waiting"]);
+  } finally {
+    tracker.clear("waiting");
+    release();
+    await owner;
+  }
+});
+
+test("经典 Loop 取消后仍等待真实进程退出，并清理迟到的压缩登记", async t => {
+  const env = classicHarness(t);
+  const taskId = env.task().id;
+  env.setTask({ activeSubtaskId: "A", activeSubtaskIds: ["A"] });
+  const batch = env.run();
+  await flush();
+  const call = env.calls[0];
+  call.start();
+  const target = { cli: "codex" as const, sessionId: "late-session", tabId: "child-0" };
+  env.active.add(target.tabId);
+  let compressed = false;
+  const cancel = env.host.cancelClassicSubtask(taskId, "A");
+  try {
+    await flush();
+    assert.ok(call.isAborted());
+    assert.notEqual(env.task().subTasks[0].status, "skipped");
+    assert.ok(loopSubtaskAutoCompactions.defer(call.input, target, async () => { compressed = true; }));
+    call.finish();
+    await flush();
+    assert.equal(loopSubtaskAutoCompactions.has(target.cli, target.sessionId), false);
+    assert.equal(compressed, false);
+    assert.notEqual(env.task().subTasks[0].status, "skipped");
+  } finally {
+    env.active.delete(target.tabId);
+    call.finish();
+    loopSubtaskAutoCompactions.notify(taskId, "A", false, undefined, call.input.loopAttemptId);
+  }
+  assert.ok(await cancel);
+  assert.equal((await batch)[0].skipped, true);
+  assert.equal(env.task().subTasks[0].status, "skipped");
+});
+
+test("经典 Loop 巡检暂时读不到任务时保留活动批次，确认任务删除后再释放", async t => {
+  let unavailable: "identity-lock-present" | "store-read-rejected" | "task-not-found" | undefined;
+  const env = classicHarness(t, undefined, false, {
+    readLoopTaskRecord: (_id, options): LoopTaskRecord | null => {
+      if (!unavailable) return env.task();
+      options?.onUnavailable?.(unavailable);
+      return null;
+    },
+  });
+  const batch = env.run();
+  await flush();
+  const call = env.calls[0];
+  call.start();
+  try {
+    for (unavailable of ["identity-lock-present", "store-read-rejected"] as const) {
+      env.host.checkWaitingTasks();
+      await flush();
+      assert.equal(call.isAborted(), false);
+    }
+    unavailable = "task-not-found";
+    env.host.checkWaitingTasks();
+    await batch;
+    assert.equal(call.isAborted(), true);
+  } finally {
+    call.finish();
+    await flush();
+  }
+});
+
 test("经典 Loop 在 CLI 启动前停止会清除派发时的运行状态", async (t) => {
   const env = classicHarness(t);
   const pending = env.run();
@@ -946,6 +1055,7 @@ function persistedClassic(t: TestContext, allowUnstartedSubtask = false) {
     },
     onClassicTaskWake: () => { classicWakes++; },
     markLoopSubtaskRunFinished: (_taskId, subtaskId, status) => {
+      if (!writesAvailable) return "unconfirmed";
       const current = read();
       const activeSubtaskIds = (current.activeSubtaskIds ?? []).filter(id => id !== subtaskId);
       save({ ...current, activeSubtaskId: activeSubtaskIds[0] ?? null, activeSubtaskIds,
@@ -1034,6 +1144,53 @@ test("需求12 classic: 五分钟启动宽限、旧 attempt 标签、主任务�
   assert.match(env.inbox()[0].content, /结果未知[\s\S]*报告和产物/);
   assert.equal(env.read().supplementalRequirements?.length, 1);
   assert.equal(env.read().loopOrphanNotices?.[0].delivered, true);
+});
+
+test("经典 Loop 巡检补报只放行对应 attempt 的压缩，续接需等压缩结束", async t => {
+  const env = persistedClassic(t);
+  const host = env.createHost();
+  const target = { tabId: "tab-A", cli: "codex" as const, sessionId: "session-A" };
+  const taskId = env.read().id;
+  const attempt = "attempt-current";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const steps: string[] = [];
+  loopSubtaskAutoCompactions.defer({
+    displayPrompt: "A", modelPrompt: "A", contextTags: [], taskRole: "subtask",
+    loopTaskId: taskId, loopSubtaskId: "A", loopAttemptId: attempt,
+  }, target, async () => { steps.push("compress"); await gate; });
+  const next = withLoopSubtaskSession(target.cli, target.sessionId, async () => { steps.push("resume"); });
+  const receipt: TaskRunRecord = {
+    id: "done", cli: "codex", prompt: "A", sessionId: target.sessionId,
+    startedAt: 1_000, endedAt: 2_000, durationMs: 1_000, status: "end",
+    loopTaskId: taskId, loopRound: 1, taskRole: "subtask", loopSubtaskId: "A", loopAttemptId: attempt,
+  };
+  try {
+    env.controls({ receipt: { ...receipt, loopAttemptId: "old" } });
+    host.checkWaitingTasks();
+    await flush();
+    assert.deepEqual(steps, []);
+    assert.ok(loopSubtaskAutoCompactions.getPendingFlight(taskId, "A", attempt));
+    env.controls({ receipt, writesAvailable: false });
+    host.checkWaitingTasks();
+    await flush();
+    assert.equal(env.read().subTasks[0].status, "running");
+    assert.ok(loopSubtaskAutoCompactions.getPendingFlight(taskId, "A", attempt));
+    env.controls({ writesAvailable: true });
+    host.checkWaitingTasks();
+    host.checkWaitingTasks();
+    await flush();
+    assert.equal(env.read().subTasks[0].status, "completed");
+    assert.deepEqual(steps, ["compress"]);
+    release();
+    await next;
+    assert.deepEqual(steps, ["compress", "resume"]);
+    assert.equal(env.classicWakes(), 1);
+  } finally {
+    release();
+    loopSubtaskAutoCompactions.notify(taskId, "A", false, undefined, attempt);
+    await next;
+  }
 });
 
 test("需求12 classic: 宿主重建消费成功回执并唤醒主任务", async t => {

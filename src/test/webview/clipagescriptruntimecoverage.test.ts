@@ -898,6 +898,27 @@ test("Vibe, Loop and Loop+ immediately preview the prompt until the matching per
   }
 });
 
+test("Vibe, Loop and Loop+ ignore a repeated prompt while its first submission is pending", () => {
+  for (const mode of ["coding", "loop", "loop_plus"]) {
+    const { api, window, posted } = createRuntimeHarness();
+    const panel = createPanelState({ interactiveMode: mode,
+      conversationTabs: { activeTabId: "tab-1", tabs: [{ id: "tab-1", cli: "codex" }] } });
+    window.dispatchMessage({ type: "state", payload: panel });
+    const prompt = "只发送一次";
+    assert.equal(api.dispatchPrompt({ prompt, interactiveMode: mode }), true);
+    const firstSubmission = api.getConversationRuntimeState("tab-1").promptSubmission;
+    assert.ok(firstSubmission);
+    assert.equal(api.dispatchPrompt({ prompt, interactiveMode: mode }), false);
+    const sends = posted.filter((message) => message.type === "sendPrompt");
+    assert.equal(sends.length, 1);
+    assert.equal(api.getConversationRuntimeState("tab-1").promptSubmission, firstSubmission);
+    window.dispatchMessage({ type: "appendMessage", tabId: "tab-1",
+      message: { id: firstSubmission.requestId, role: "user", content: prompt, merge: false } });
+    assert.equal(api.dispatchPrompt({ prompt, interactiveMode: mode }), true);
+    assert.equal(posted.filter((message) => message.type === "sendPrompt").length, 2);
+  }
+});
+
 test("Vibe preview follows its tab and a rejection clears only the matching submission", () => {
   const { api, document, window, posted } = createRuntimeHarness();
   const tabs = [{ id: "tab-1", cli: "codex" }, { id: "tab-2", cli: "codex" }];

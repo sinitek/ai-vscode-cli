@@ -93,6 +93,12 @@
 - 子进程已接收请求且 Tab 正在执行时，按 task、subtask、round、attempt 检查子 Tab 首条用户消息。经典子请求若继承主请求的 `preloadedUserMessageId`，交互运行器会跳过子任务消息，运行查询在首次助手输出前缺少匹配身份。子请求派生时清除该 ID，由自身 Tab 创建任务消息。回归断言同时检查父请求仍保留其消息 ID。
 - 窄侧栏采用 Tab 分页，核对数量时需遍历前后页。真实宿主模拟应在首次输出前挂起四个 CLI 请求，核对群聊四项运行中及四个实际子 Tab，并进一步验证冲突待启动依赖和自然巡检失联恢复。证据见[首条消息身份修复记录](../exec-plans/completed/2026-12/2026-12-10-bugfix-classic-subtask-message-identity.md)。
 
+## 经典 Loop 续接与改派停在会话等待
+
+- 主模型成功返回且决策已校验，派发迟迟没有结果时，先核对同一宿主进程是否仍在巡检。按子任务和 attempt 对照 `waiting-lease`、`lease-acquired`、`exited-before-confirmation` 及取消结果。单独看到租约等待也可能是前驱正常在执行。
+- 若来源已由巡检补记完成，核对其成功回执与压缩通知是否对应同一 attempt。取消等待者后再核对启动标记与实际 CLI 占用。面板显示停止不能证明宿主已清除启动标记。不要强行解除同会话前驱的锁。
+- 回归见 `src/test/extensionHost/loopWaitWatchdog.test.ts`，覆盖补报、取消改派、迟到回调及父任务读取失败。
+
 ## 经典 Loop 已完成的子任务标签仍保留
 
 - 按父任务、轮次和子任务核对任务记录的 `completed`、沟通文件的完成回报，再用同一 `tabId` 查普通日志及其分卷中的 `loop-subtask-tab-auto-close-error`。`conversation-tab-close` 的 `closeTarget=user` 表示手动关闭。

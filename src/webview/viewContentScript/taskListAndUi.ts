@@ -1224,6 +1224,10 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         if (options.pauseBeforeSend && targetRuntimeState && targetRuntimeState.promptSubmission) {
           return false;
         }
+        if (targetRuntimeState?.promptSubmission?.accepted !== true
+          && targetRuntimeState?.promptSubmission?.prompt === prompt) {
+          return false;
+        }
         const shouldSuppressFlush = isTabRunning(targetTabId);
         if (isConfigApplyPendingForCli(targetCli)) {
           showToast(t("toastConfigApplyPending"));

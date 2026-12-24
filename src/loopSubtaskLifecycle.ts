@@ -45,9 +45,15 @@ export function shouldWakeLoopMainAfterSubtaskCompletion(
     && task.mainAiFailureLimitReached !== true;
 }
 
-/**
- * Applies the shared terminal cleanup for automatic retries and manual resumes.
- */
+/** A committed report unblocks the session. Only a standalone tab close delays the caller. */
+export async function completeReportedLoopSubtask(
+  taskId: string, subtaskId: string, attemptId: string | undefined, closeCompletedTab: () => Promise<void>,
+): Promise<void> {
+  const flight = loopSubtaskAutoCompactions.notify(taskId, subtaskId, true, closeCompletedTab, attemptId);
+  if (!flight) await closeCompletedTab();
+}
+
+/** Applies the shared terminal cleanup for automatic retries and manual resumes. */
 export async function finalizeLoopSubtaskRun(
   options: LoopSubtaskCompletionOptions,
   deps: LoopSubtaskCompletionDeps,
@@ -81,19 +87,14 @@ export async function finalizeLoopSubtaskRun(
     }
   };
   let reported = false;
-  let cleanup: Promise<void> | undefined;
   try {
     const report = deps.markSubtaskRunFinished(taskId, subtaskId, runStatus, assistantContent, options.failureDetail, attemptId);
     reported = runStatus === "end" && report === "committed";
   } finally {
-    cleanup = loopSubtaskAutoCompactions.notify(taskId, subtaskId, reported, reported ? closeCompletedTab : undefined, attemptId);
+    if (!reported) loopSubtaskAutoCompactions.notify(taskId, subtaskId, false, undefined, attemptId);
   }
 
-  if (runStatus !== "end" || !tabId) {
-    return;
-  }
-
-  if (reported && !cleanup) await closeCompletedTab();
+  if (reported) await completeReportedLoopSubtask(taskId, subtaskId, attemptId, closeCompletedTab);
 }
 
 export function shouldDelegateSubtaskContinuationToLoopPlus(

@@ -171,12 +171,12 @@ python3 run_dev.py
 
 - 按本机 `node_modules` 布局安装依赖：已有 pnpm 布局且本机有 pnpm 时用 `pnpm install`，否则用 `npm install --no-fund`（仅关闭赞助提示，保留警告和错误）
 - 若本机是 pnpm 布局但没有 pnpm，会删除该 `node_modules` 后改走 `npm install`，避免直接混用
-- 自动执行 `npm run build`
+- 不自动执行构建，直接启动 VS Code 开发宿主；需要更新 `dist/` 时请单独运行 `npm run build` 或 `npm run watch`
 - 以 `--new-window --extensionDevelopmentPath` 方式在独立窗口启动 VS Code
 
 脚本始终以脚本所在仓库为工作目录，支持从其他目录启动。macOS 优先使用 `/Applications/Visual Studio Code.app` 内置的 `code`；其他情况查找 PATH，Windows 还会查找用户安装目录和 Program Files 中的 `code.cmd`。
 
-可用 `--code` 指定 VS Code 命令路径；依赖和构建结果已准备好时可用 `--skip-install`、`--skip-build` 跳过相应步骤：
+可用 `--code` 指定 VS Code 命令路径；依赖已准备好时可用 `--skip-install` 跳过依赖安装：
 
 ```powershell
 python run_dev.py --skip-install

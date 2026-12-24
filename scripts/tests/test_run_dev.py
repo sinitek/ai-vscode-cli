@@ -32,11 +32,10 @@ class RunDevTests(unittest.TestCase):
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
 
-    def test_default_installs_builds_and_launches_from_script_directory(self):
+    def test_default_installs_and_launches_from_script_directory(self):
         self.assertEqual(run_dev.main([]), 0)
         self.assertEqual(self.process.call_args_list, [
             call(["npm", "install", "--no-fund"], cwd=self.root),
-            call(["npm", "run", "build"], cwd=self.root),
             call(["code", "--new-window", f"--extensionDevelopmentPath={self.root}"], cwd=self.root),
         ])
 
@@ -71,23 +70,20 @@ class RunDevTests(unittest.TestCase):
         run_dev.install_workspace_node_modules("npm")
         self.process.assert_called_once_with(["npm", "install", "--no-fund"], cwd=self.root)
 
-    def test_install_or_build_failure_stops_before_launch(self):
-        for failing_step in (0, 1):
-            with self.subTest(failing_step=failing_step):
-                self.process.reset_mock()
-                self.process.side_effect = [None] * failing_step + [subprocess.CalledProcessError(7, "npm")]
-                self.assertEqual(run_dev.main([]), 7)
-                self.assertEqual(self.process.call_count, failing_step + 1)
+    def test_install_failure_stops_before_launch(self):
+        self.process.side_effect = subprocess.CalledProcessError(7, "npm")
+        self.assertEqual(run_dev.main([]), 7)
+        self.assertEqual(self.process.call_count, 1)
 
     def test_missing_vscode_stops_before_dependency_changes(self):
         with patch.object(run_dev, "find_vscode_command", return_value=None):
             self.assertEqual(run_dev.main([]), 1)
         self.process.assert_not_called()
 
-    def test_custom_vscode_and_skips_only_launch_existing_build(self):
+    def test_custom_vscode_and_skips_install(self):
         code = str(self.root / "VS Code" / "bin" / "code.cmd")
         with patch.object(run_dev, "require_tool", side_effect=AssertionError("无需 npm")):
-            self.assertEqual(run_dev.main(["--code", code, "--skip-install", "--skip-build"]), 0)
+            self.assertEqual(run_dev.main(["--code", code, "--skip-install"]), 0)
         self.process.assert_called_once_with(
             [code, "--new-window", f"--extensionDevelopmentPath={self.root}"], cwd=self.root,
         )
