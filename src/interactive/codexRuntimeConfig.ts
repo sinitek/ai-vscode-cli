@@ -1,5 +1,6 @@
 import * as fs from "fs/promises";
 import * as path from "path";
+import * as TOML from "@iarna/toml";
 import { expandHomePath, resolveCodexHomeDir } from "../shared/userHomePaths";
 import { writeFileAtomically } from "../shared/atomicWrite";
 
@@ -157,6 +158,11 @@ export async function ensureCodexProjectTrusted(input: {
   const ensuredContent = ensureCodexProjectTrustedContent(existingContent, projectRoot);
   if (ensuredContent.status !== "updated") {
     return { status: ensuredContent.status, configPath, projectRoot };
+  }
+  try {
+    TOML.parse(ensuredContent.content);
+  } catch {
+    throw new Error("Codex 项目信任更新会使 config.toml 无效，已保留原文件。");
   }
   await fs.mkdir(path.dirname(configPath), { recursive: true });
   await writeFileAtomically(configPath, ensuredContent.content);

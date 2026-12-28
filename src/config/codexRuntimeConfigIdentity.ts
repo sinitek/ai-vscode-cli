@@ -110,13 +110,18 @@ async function readCodexRuntimeConfigSnapshot(workingDirectory?: string, codexHo
     readOptionalFile(initialSources?.[2][1] ?? authPath),
   ]);
   let config: Record<string, unknown>;
-  let auth: unknown;
   try {
     config = TOML.parse(configText ?? "");
+  } catch {
+    throw new Error("Codex config.toml 格式无效，已停止复用连接。");
+  }
+
+  let auth: unknown;
+  try {
     auth = authText === null ? null : JSON.parse(authText);
     if (authText !== null && !isPlainObject(auth)) throw new Error();
   } catch {
-    throw new Error("Codex 运行配置格式无效，已停止复用连接。");
+    throw new Error("Codex auth.json 格式无效，已停止复用连接。");
   }
   await effectiveProjectConfig(config, workingDirectory);
   const providers = config.model_providers;

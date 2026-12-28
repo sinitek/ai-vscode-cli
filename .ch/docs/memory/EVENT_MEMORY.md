@@ -2,7 +2,7 @@
 memory_type: event_memory
 scope: project
 status: active
-last_verified_at: 2026-12-24
+last_verified_at: 2026-12-28
 source_of_truth: .ch/docs/memory/EVENT_MEMORY.md
 derived_from: []
 supersedes: []
@@ -41,6 +41,7 @@ related_paths: []
 
 | 日期 | 类型 | 事件 | 结果/原因 | 可复用结论 | 来源 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | 可复现配置损坏风险 / 修复 | Codex Loop runner 持久化 workspace trust 时可能损坏合法 TOML | 旧文本更新按整行匹配 table header，带尾随注释的既有 section 会被误判为不存在并重复追加；已用 parser 写前校验阻止写坏。事故原文件被配置切换覆盖，无法确认这是否为历史写入者 | Loop 启动会写配置，即使任务主体无配置操作也存在此路径；排障要区分“启动前读到坏配置”和“runner 启动时写配置”，且不能只凭复现认定历史来源 | [Codex 运行配置完整性计划](../exec-plans/completed/2026-12/2026-12-28-bugfix-codex-runtime-config-integrity.md) |
 | 2026-12-24 | 失败原因 | 经典 Loop 主决策已返回，改派仍阻塞 | 巡检补报漏发压缩通知，取消等待者又遗留启动标记 | 同时检查成功回执、会话等待和宿主启动状态 | [续接与改派排查](../runbooks/PITFALLS.md#经典-loop-续接与改派停在会话等待) |
 | 2026-12-18 | 失败原因 / 成功方案 | 经典 Loop 反复巡检后仍显示熔断 | 主调用成功恢复，每次只核对历史汇报便再次返回阻塞，漏查实际外部条件 | 对齐日志与群聊决策，复核原环境并派发可执行工作，确认缺外部前置后持久等待 | [反复熔断排查](../runbooks/PITFALLS.md#loop-巡检后很快再次熔断) |
 | 2026-12-17 | 失败原因 / 成功方案 | Loop 与 Loop+ 新任务在身份目录提交前报锁忙 | 两种模式共用的 `transaction.lock` 遗留 0 字节空锁且没有进程句柄；仓库原始锁逻辑在真实 UI 对照中保留空锁并未创建经典 Loop。空锁最初为何留下仍未证实 | 不删除锁保护；仅在确认是本机文件系统、系统句柄查询成功且无人持有，并复核文件身份不变后自动回收。修复后真实 UI 与本地 DSH 替身验证两种模式新任务启动 | [身份事务锁恢复计划](../exec-plans/completed/2026-12/2026-12-17-bugfix-loop-identity-lock-recovery.md)；[本地开发手册](../runbooks/local-development.md#共享文件锁恢复) |

@@ -151,15 +151,23 @@ test("source HOME changes and symlink retargets isolate equal config values", as
 
 test("invalid or unreadable config refuses identity without leaking parser content", async () => {
   await withCodexIdentityFixture(async (f) => {
-    for (const invalid of ['secret="synthetic-secret"\ninvalid=[', 'projects=1', section(f.a, 'trust_level=7')]) {
-      await f.writeConfig(invalid);
-      await assert.rejects(f.fingerprint("codex", null, f.a), (error: Error) => !error.message.includes("synthetic-secret"));
-      await assert.rejects(f.fingerprint("codex", null), (error: Error) => !error.message.includes("synthetic-secret"));
-    }
+    await f.writeConfig('secret="synthetic-secret"\ninvalid=[');
+    await assert.rejects(f.fingerprint("codex", null, f.a), (error: Error) => (
+      /config\.toml/.test(error.message) && !error.message.includes("synthetic-secret")
+    ));
+    await assert.rejects(f.fingerprint("codex", null), /config\.toml/);
+
+    await f.writeConfig("projects=1");
+    await assert.rejects(f.fingerprint("codex", null, f.a), /项目配置无效/);
+    await f.writeConfig(section(f.a, "trust_level=7"));
+    await assert.rejects(f.fingerprint("codex", null, f.a), /项目配置无效/);
+
     await f.writeConfig("");
     for (const auth of ['{"token":"synthetic-secret",', '', 'null', '[]']) {
       await fs.writeFile(f.authPath, auth);
-      await assert.rejects(f.fingerprint("codex", null, f.a), (error: Error) => !error.message.includes("synthetic-secret"));
+      await assert.rejects(f.fingerprint("codex", null, f.a), (error: Error) => (
+        /auth\.json/.test(error.message) && !error.message.includes("synthetic-secret")
+      ));
     }
     await fs.rm(f.authPath);
     await fs.rm(f.configPath);

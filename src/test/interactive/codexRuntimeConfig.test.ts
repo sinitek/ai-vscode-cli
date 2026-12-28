@@ -3,6 +3,7 @@ import assert = require("node:assert/strict");
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import * as TOML from "@iarna/toml";
 
 import { ensureCodexProjectTrusted, resolveCodexModelProvider } from "../../interactive/codexRuntimeConfig";
 
@@ -34,7 +35,30 @@ test("new-session project trust writes without waiting for a cross-window mutex"
     const trust = ensureCodexProjectTrusted({ projectRoot, codexHomeDir });
     const persisted = await trust;
     assert.equal(persisted.status, "updated");
-    assert.match(await fs.readFile(configPath, "utf8"), /trust_level = "trusted"/);
+    const written = await fs.readFile(configPath, "utf8");
+    assert.match(written, /trust_level = "trusted"/);
+    assert.doesNotThrow(() => TOML.parse(written));
+  } finally {
+    await fs.rm(codexHomeDir, { recursive: true, force: true });
+    await fs.rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("keeps config.toml intact when a commented project header would become a duplicate table", async () => {
+  const codexHomeDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-trust-commented-header-"));
+  const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), "codex-trust-project-"));
+  const configPath = path.join(codexHomeDir, "config.toml");
+  const original = `[projects.${JSON.stringify(projectRoot)}] # existing project note\ntrust_level = "untrusted"\n`;
+  try {
+    assert.doesNotThrow(() => TOML.parse(original));
+    await fs.writeFile(configPath, original);
+
+    await assert.rejects(
+      ensureCodexProjectTrusted({ projectRoot, codexHomeDir }),
+      /Codex 项目信任更新会使 config\.toml 无效/,
+    );
+
+    assert.equal(await fs.readFile(configPath, "utf8"), original);
   } finally {
     await fs.rm(codexHomeDir, { recursive: true, force: true });
     await fs.rm(projectRoot, { recursive: true, force: true });
