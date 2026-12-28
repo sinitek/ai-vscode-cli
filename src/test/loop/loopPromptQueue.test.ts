@@ -49,7 +49,7 @@ function createSendPromptHarness(options: {
   tabBusy?: boolean;
   requiresAcceptancePlan?: boolean;
 }) {
-  const sources = ["clearPromptInputAfterSend", "dispatchPromptPayload", "sendPrompt"]
+  const sources = ["dispatchPromptPayload", "sendPrompt"]
     .map((name) => extractFunctionSource(VIEW_CONTENT_SCRIPT_RUN_STREAM_AND_QUEUE, name))
     .join("\n");
   const elements = { promptInput: { value: " next task " } };
@@ -61,6 +61,8 @@ function createSendPromptHarness(options: {
   const api = new Function(
     "elements",
     "buildPromptPayload",
+    "capturePromptDraft",
+    "clearSubmittedPromptDraft",
     "getActiveConversationTabId",
     "getConversationTabSummary",
     "isLoopMainTab",
@@ -78,6 +80,12 @@ function createSendPromptHarness(options: {
   )(
     elements,
     (prompt: string) => ({ prompt }),
+    () => ({ captured: true }),
+    (draft: unknown) => {
+      if (!draft) return;
+      elements.promptInput.value = "";
+      resetCount += 1;
+    },
     () => "tab-1",
     () => ({ id: "tab-1" }),
     () => options.loopMainTab === true,
@@ -262,7 +270,7 @@ test("prevents the conflict overlay from bypassing a running Loop main tab", () 
       assert.equal(result, false);
     } else {
       assert.deepEqual(queued, []);
-      assert.deepEqual(dispatched, [{ value: payload, options: { pauseBeforeSend: true } }]);
+      assert.deepEqual(dispatched, [{ value: payload, options: { pauseBeforeSend: true, draft: undefined } }]);
       assert.equal(elements.promptInput.value, "pending task", "pause/send waits for matching acknowledgement");
       assert.equal(reset, 0);
       assert.equal(result, true);

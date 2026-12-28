@@ -243,13 +243,12 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
       }
       .conversation-tab {
         display: inline-flex;
-        flex: 1 1 0;
+        flex: 0 1 auto;
         box-sizing: border-box;
         align-items: center;
         justify-content: center;
         gap: 3px;
         min-width: 0;
-        max-width: 86px;
         min-height: 22px;
         margin-bottom: -1px;
         margin-left: -1px;
@@ -318,7 +317,8 @@ export const HEADER_TABS_STYLES = `      /* Header - Minimalist */
         z-index: 3;
       }
       .conversation-tab-label {
-        width: 100%;
+        width: max-content;
+        max-width: 100%;
         min-width: 0;
         display: grid;
         grid-template-columns: minmax(0, 1fr);

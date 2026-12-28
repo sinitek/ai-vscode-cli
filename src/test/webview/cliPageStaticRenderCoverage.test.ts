@@ -114,13 +114,15 @@ test("group chat limit reuses the AI task settings card with its own accessible 
   assert.match(html, /id="loopGroupChatMessageLimitNote"[^>]*>全局设置，默认 500.*达到上限时移除最旧的 25% 普通气泡.*默认 125 个.*保留任务发起提示词和全部补充需求.*不删除聊天记录或任务数据/u);
 });
 
-test("conversation tabs use compact horizontal padding and close-button spacing", () => {
+test("conversation tabs preserve intrinsic labels and compact close-button spacing", () => {
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*gap:\s*3px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*padding:\s*2\.5px 5px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab-close\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tabs-nav\s*\{[^}]*flex:\s*none;[^}]*width:\s*22px;/);
   assert.doesNotMatch(HEADER_TABS_STYLES, /\.conversation-tabs-nav:disabled/);
-  assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*flex:\s*1 1 0;[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*0;[^}]*max-width:\s*86px;/);
+  assert.match(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*flex:\s*0 1 auto;[^}]*box-sizing:\s*border-box;[^}]*min-width:\s*0;/);
+  assert.match(HEADER_TABS_STYLES, /\.conversation-tab-label\s*\{[^}]*width:\s*max-content;[^}]*max-width:\s*100%;/);
+  assert.doesNotMatch(HEADER_TABS_STYLES, /\.conversation-tab\s*\{[^}]*max-width:\s*86px;/);
   assert.match(HEADER_TABS_STYLES, /\.conversation-tab-label-text\s*\{[^}]*overflow:\s*hidden;/);
 });
 
