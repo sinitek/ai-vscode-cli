@@ -162,8 +162,8 @@ const SCENARIOS = [
   {
     id: "classic-group-continue-crash-auto-restore",
     lane: "group-continue-host", timeoutMs: 240000,
-    input: "经典 Loop 主调用期间强制终止隔离 VS Code，重启后只观察 VS Code 对原群聊编辑器的自动恢复，不主动按任务 ID 打开群聊。",
-    expected: "报告恢复路径为 vscode-auto-restore，原任务、主会话与群聊页面保持一致，恢复可继续后只发起一次原会话续跑，进程组排空。",
+    input: "经典 Loop 主调用期间强制终止隔离 VS Code，重启后观察原群聊编辑器恢复并由群聊自动检测中断、沿原任务会话续跑，不主动按任务 ID 打开群聊或点击继续。",
+    expected: "报告恢复路径为 vscode-auto-restore，原任务、主会话与群聊页面保持一致；中断自动对账后恰好续跑一次原会话，进程组排空。",
     failure: "自动恢复未复用原群聊、退化到要求主任务 Tab 的提示、任务/会话/页面变化、重复续跑或进程未清理。",
   },
   {

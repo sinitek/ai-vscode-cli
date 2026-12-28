@@ -197,7 +197,22 @@ function assessGroupContinuePass(input) {
   const repeat = input.repeat || {};
   if (input.sampleFailed === true) problems.push("process sample failed");
   if (input.ledgerMissing === true || input.ledgerCorrupt === true) problems.push("continue ledger is missing or corrupt");
-  if (input.automaticWake) {
+  if (input.automaticResume) {
+    const resume = input.automaticResume;
+    const stopped = input.afterAutomaticStop || {};
+    if (resume.recoveryPath !== "vscode-auto-restore") problems.push("crash recovery did not use the restored group editor");
+    if (input.expectedTaskId && resume.taskId !== input.expectedTaskId) problems.push("automatic resume changed the original task");
+    if (input.expectedSessionId && resume.sessionId !== input.expectedSessionId) problems.push("automatic resume changed the original main session");
+    if (resume.status !== "running") problems.push("task was not running during automatic resume");
+    if (resume.runtimeInterruptedCleared !== true) problems.push("automatic resume did not clear the interrupted runtime state");
+    if (resume.continueCalls !== 1 || !Array.isArray(resume.continueSessions)
+      || resume.continueSessions.length !== 1 || resume.continueSessions[0] !== resume.sessionId) {
+      problems.push("automatic resume did not call the original main session exactly once");
+    }
+    if (stopped.status !== "stopped" || stopped.userStopSource !== "ai-panel" || stopped.sessionMatches !== true) {
+      problems.push("manual stop after automatic resume did not complete on the original task session");
+    }
+  } else if (input.automaticWake) {
     if (!(input.automaticWake.elapsedMs >= 600_000) || input.automaticWake.stopSource !== "group-chat") problems.push("watchdog interval or manual stop not confirmed");
   } else {
     if (repeat.before?.disabled !== true && repeat.before?.replacedByStop !== true) problems.push("repeat click left the continue action available or the running controls missing");
@@ -239,6 +254,7 @@ function sameGroupPage(before, after, taskId) {
 }
 
 function runRound747SyntheticChecks() {
+  const gateChecks = runSyntheticGateSelfCheck();
   const errors = [];
   const check = (condition, message) => { if (!condition) errors.push(message); };
   const repeat = { before: { disabled: true }, openedAfterRepeat: false, dialogStillOpen: false };
@@ -276,7 +292,7 @@ function runRound747SyntheticChecks() {
   check(!sameGroupPage(page, { ...page, groupWebviewTargetIds: ["other-frame"] }, "original"), "a replacement frame must fail page continuity during continue");
   check(!sameGroupPage(page, { ...page, groupWebviewTargetIds: ["original-frame", "other-frame"] }, "original"), "a duplicate frame must fail page identity");
   if (errors.length) throw new Error(errors.join("; "));
-  return { ok: true, checks: 12 };
+  return { ok: true, checks: 12 + gateChecks.checks };
 }
 
 function runSyntheticGateSelfCheck() {
@@ -303,6 +319,28 @@ function runSyntheticGateSelfCheck() {
   check(assessGroupContinuePass({ ...clean, continueCalls: summed.continueCalls }).passed === false, "two held calls must fail");
   check(assessGroupContinuePass({ ...clean, exit: { exitCode: null, signal: "SIGTERM" }, cleanup: { result: "drained", signaled: true } }).passed === false, "signaled exit must fail");
   check(assessGroupContinuePass({ ...clean, sampleFailed: true, cleanup: { result: "unverified", signaled: false } }).passed === false, "sample failure must fail");
+  const automaticResume = {
+    recoveryPath: "vscode-auto-restore",
+    taskId: "original-task",
+    status: "running",
+    sessionId: "original-session",
+    continueCalls: 1,
+    continueSessions: ["original-session"],
+    runtimeInterruptedCleared: true,
+  };
+  const automaticStop = { status: "stopped", userStopSource: "ai-panel", sessionMatches: true };
+  const automaticInput = {
+    automaticResume,
+    afterAutomaticStop: automaticStop,
+    expectedTaskId: "original-task",
+    expectedSessionId: "original-session",
+    continueCalls: 1,
+    checkExit: false,
+  };
+  check(assessGroupContinuePass(automaticInput).passed === true, "automatic crash resume should pass without a manual-repeat UI sample");
+  check(assessGroupContinuePass({ ...automaticInput, automaticResume: { ...automaticResume, continueCalls: 2, continueSessions: ["original-session", "original-session"] }, continueCalls: 2 }).passed === false, "duplicate automatic resumes must fail");
+  check(assessGroupContinuePass({ ...automaticInput, automaticResume: { ...automaticResume, sessionId: "other-session" } }).passed === false, "automatic resume on another session must fail");
+  check(assessGroupContinuePass({ ...automaticInput, afterAutomaticStop: { ...automaticStop, userStopSource: "other" } }).passed === false, "automatic resume must retain an explicit user-stop check");
   const samplePlan = planCleanupAction({ blockSignal: false, sampleOk: false, stable: false, ownedCount: 1, exited: false, escalate: false });
   check(samplePlan.signal === null && samplePlan.retain === true, "sample failure must not signal");
   const identityPlan = planCleanupAction({ blockSignal: true, sampleOk: true, stable: true, ownedCount: 1, exited: false, escalate: false });
@@ -314,7 +352,7 @@ function runSyntheticGateSelfCheck() {
   const origin = debugAllowOrigin(9);
   check(origin === "http://127.0.0.1:9" && !origin.includes("*"), "debug origin is loopback only");
   if (errors.length) throw new Error(errors.join("; "));
-  return { ok: true, checks: 10 };
+  return { ok: true, checks: 14 };
 }
 
 function listTasks(home) {
@@ -532,13 +570,14 @@ function collectHostNotes(home, userData) {
   };
 }
 
-function cliFixtureSource(root) {
+function cliFixtureSource(root, automaticCrashResume = false) {
   return `#!/usr/bin/env node
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const root = ${JSON.stringify(root)};
 const marker = ${JSON.stringify(CONTINUE_MARKER)};
+const automaticCrashResume = ${JSON.stringify(automaticCrashResume)};
 const eventsFile = path.join(root, "fixture-events.jsonl");
 const releaseFile = path.join(root, "release-continue");
 let sessionId;
@@ -608,7 +647,17 @@ function handle(message) {
     if (!sessionId || message.params.sessionId !== sessionId) throw new Error("prompt targeted an unopened session");
     const text = promptText(message.params);
     const decision = text.includes("You are the Loop+") || text.includes("上一次决策被拒绝") || text.includes("Loop+ 继续执行") || text.includes("经典 Loop 主任务");
-    if (text.includes(marker) || (decision && fs.existsSync(path.join(root, "await-watchdog")))) {
+    let previouslyStartedSession = false;
+    if (automaticCrashResume && decision && fs.existsSync(eventsFile)) {
+      previouslyStartedSession = fs.readFileSync(eventsFile, "utf8").split("\\n").some((line) => {
+        if (!line.trim()) return false;
+        try {
+          const event = JSON.parse(line);
+          return event.kind === "setup" && event.sessionId === sessionId;
+        } catch { return false; }
+      });
+    }
+    if (text.includes(marker) || (decision && fs.existsSync(path.join(root, "await-watchdog"))) || previouslyStartedSession) {
       if (fs.existsSync(releaseFile)) {
         publish("continue", "echo");
         reply(id, message.params, "SYNTHETIC_INVALID_DECISION");
@@ -1113,9 +1162,10 @@ async function waitForLedgerWriters(root) {
   return { ok: false, ledger: readFixtureLedger(root), reason: "ledger writers still running" };
 }
 
-async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, shadowMissingMain, crashApplication, crashExtensionHostOnly, explicitReconnectAfterHostCrash, automaticWake, recoveryMode = "task-id", evidenceDir, classicLoop = false, seedUnownedEmptyIdentityLock = false }) {
+async function drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch, dropMainTab, shadowMissingMain, crashApplication, crashExtensionHostOnly, explicitReconnectAfterHostCrash, automaticWake, recoveryMode = "task-id", scenarioName, evidenceDir, classicLoop = false, seedUnownedEmptyIdentityLock = false }) {
   const crashes = crashApplication || crashExtensionHostOnly;
   const classicAutoRestore = classicLoop && crashApplication && recoveryMode === "auto-restore";
+  const automaticCrashResume = scenarioName === "classic-group-continue-crash-auto-restore";
   const classicTaskIdCrash = classicLoop && crashApplication && recoveryMode === "task-id";
   const verifyMainTab = crashExtensionHostOnly || (classicAutoRestore && dropMainTab);
   const readyDeadline = Date.now() + 70000;
@@ -1466,17 +1516,19 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
           await checkRestoredMainTab();
         }
         if (verifyMainTab) report.nativeMainMessageEvidence = readClassicMainMessageEvidence(home, report.task, report.restart);
-        try {
-          await waitUntil(() => groupEvaluate(`!!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "enabled continue on the restored original group chat", 20000);
-        } catch (error) {
-          if (verifyMainTab) {
-            report.recoveredGroupControls = await groupEvaluate(`({
-              taskMatches: document.body?.dataset.taskId === ${JSON.stringify(task.id)},
-              continueDisabled: document.querySelector('[data-action="continueTask"]')?.disabled ?? null,
-              hasStop: Boolean(document.querySelector('[data-action="stopTask"]'))
-            })`).catch(() => null);
+        if (!automaticCrashResume) {
+          try {
+            await waitUntil(() => groupEvaluate(`!!document.querySelector('[data-action="continueTask"]:not(:disabled)')`), "enabled continue on the restored original group chat", 20000);
+          } catch (error) {
+            if (verifyMainTab) {
+              report.recoveredGroupControls = await groupEvaluate(`({
+                taskMatches: document.body?.dataset.taskId === ${JSON.stringify(task.id)},
+                continueDisabled: document.querySelector('[data-action="continueTask"]')?.disabled ?? null,
+                hasStop: Boolean(document.querySelector('[data-action="stopTask"]'))
+              })`).catch(() => null);
+            }
+            throw error;
           }
-          throw error;
         }
         if (classicTaskIdCrash || verifyMainTab) {
           const interrupted = listTasks(home).find(item => item.id === task.id);
@@ -1490,8 +1542,9 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
         }
         await groupEvaluate('document.body.dataset.restartSmoke = "restored"');
       }
-      assert.equal(readFixtureLedger(root).continueCalls, 0);
-      assert.equal(readJson(restartSettingsFile).conversationTabs.activeTabId, otherTabId);
+      if (!automaticCrashResume) assert.equal(readFixtureLedger(root).continueCalls, 0);
+      const selectedAfterRestore = readJson(restartSettingsFile).conversationTabs.activeTabId;
+      assert.equal(selectedAfterRestore, automaticCrashResume ? mainTabId : otherTabId);
     }
     if (automaticWake) {
       const startedAt = Number(fs.readFileSync(path.join(root, "await-watchdog"), "utf8"));
@@ -1545,6 +1598,87 @@ async function drive({ root, port, home, candidate, extensionId, report, restore
       assert.equal(identity.taskId, task.id);
       assert.equal(report.pagesBefore.groupChatTabs.length, 1);
       assert.equal(report.pagesBefore.groupWebviewTargets, 1);
+    }
+    if (automaticCrashResume) {
+      const during = await waitUntil(() => {
+        const state = readFixtureLedger(root);
+        return state.continueCalls === 1 ? state : null;
+      }, "one automatic continuation after restored group-chat reconciliation", 30000);
+      await pause(700);
+      const afterRepeat = readFixtureLedger(root);
+      const resumed = listTasks(home).find(item => item.id === task.id);
+      assert.equal(afterRepeat.continueCalls, 1, "restored editor activity must not start a duplicate continuation");
+      assert.deepEqual(during.continueSessions, [report.restart.sessionId], "automatic continuation must use the original native main session");
+      assert.equal(resumed?.status, "running", "the original task must be running while the stub holds automatic continuation");
+      assert.equal(resumed?.runtimeInterrupted, undefined);
+      assert.equal(resumed?.sessionId, report.restart.sessionId);
+      report.automaticResume = {
+        recoveryPath: report.recoveryPath,
+        taskId: resumed.id,
+        status: resumed.status,
+        sessionId: resumed.sessionId,
+        continueCalls: afterRepeat.continueCalls,
+        continueSessions: afterRepeat.continueSessions,
+        runtimeInterruptedCleared: resumed.runtimeInterrupted === undefined,
+      };
+      report.repeat = { automaticResume: true, continueCallsBefore: during.continueCalls, continueCallsAfter: afterRepeat.continueCalls };
+      report.identityAfter = await groupEvaluate(`(() => ({
+        taskId: document.body?.getAttribute("data-task-id") || "",
+        title: document.title || "",
+        hasStop: Boolean(document.querySelector('[data-action="stopTask"]')),
+      }))()`);
+      const pagesAfterRaw = readJson(path.join(root, "workbench-focus.json"))?.latest || null;
+      const targetsAfter = (await listTargets(port)).filter((item) => item.type === "iframe" && /webview/i.test(item.url) && !String(item.url).includes("purpose=webviewView"));
+      report.pagesAfter = {
+        taskId: report.identityAfter.taskId,
+        editorTabs: pagesAfterRaw?.count ?? null,
+        groupChatTabs: pagesAfterRaw?.groupChat || [],
+        groupWebviewTargets: targetsAfter.length,
+        groupWebviewTargetIds: targetsAfter.map(target => target.id),
+      };
+      report.webviewErrors = pageErrors(groupSession);
+      assert.equal(report.identityAfter.taskId, task.id);
+      assert.equal(report.identityAfter.hasStop, true);
+      assert.equal(report.pagesAfter.groupChatTabs.length, 1);
+      assert.equal(report.pagesAfter.groupWebviewTargets, 1);
+      assert.deepEqual(report.webviewErrors, []);
+
+      const stopSidebar = await waitForTarget(port, item => item.type === "iframe" && item.url.includes("purpose=webviewView") && item.url.includes(extensionId), 15000);
+      const stopEvaluate = await bindFrame(browser, await attach(browser, stopSidebar));
+      report.shutdownStop = await stopEvaluate(`(() => {
+        const button = document.querySelector('#stopRun:not(:disabled)');
+        if (!button) return false;
+        button.click();
+        return true;
+      })()`);
+      assert.equal(report.shutdownStop, true, "active main conversation must expose stop during automatic continuation");
+      const stoppedTask = await waitUntil(() => listTasks(home).find(item => item.id === task.id && item.status === "stopped"
+        && item.userStopSource === "ai-panel"), "committed stop before releasing automatic continuation", 15000);
+      fs.writeFileSync(path.join(root, "release-continue"), "release\n");
+      const settled = await waitForLedgerWriters(root);
+      assert.ok(settled.ok, settled.reason);
+      const finalLedger = settled.ledger || readFixtureLedger(root);
+      assert.equal(finalLedger.continueCalls, 1);
+      assert.deepEqual(finalLedger.continueSessions, [report.restart.sessionId]);
+      report.taskLifecycle = {
+        afterAutomaticResume: report.automaticResume,
+        afterExplicitStop: {
+          status: stoppedTask.status,
+          userStopSource: stoppedTask.userStopSource,
+          sessionMatches: stoppedTask.sessionId === report.restart.sessionId,
+        },
+      };
+      report.mainCalls = { during, afterRepeat, final: finalLedger };
+      report.assertions = {
+        passed: true,
+        recoveryPath: report.recoveryPath,
+        originalTaskId: task.id,
+        originalSession: report.restart.sessionId,
+        mainContinueCalls: finalLedger.continueCalls,
+        oneGroupEditor: report.pagesAfter.groupChatTabs.length === 1,
+        noWebviewErrors: report.webviewErrors.length === 0,
+      };
+      return;
     }
     if (shadowMissingMain) await checkRestoredMainTab();
     if (verifyMainTab || ((classicAutoRestore || classicTaskIdCrash) && report.restart?.laterMainId)) {
@@ -1965,7 +2099,7 @@ async function runGroupContinueHost(options) {
   }
   fs.writeFileSync(path.join(workspace, "unrelated.txt"), "unrelated editor tab\n");
   const fixturePath = path.join(root, "dsh-fixture.cjs");
-  fs.writeFileSync(fixturePath, cliFixtureSource(root));
+  fs.writeFileSync(fixturePath, cliFixtureSource(root, options.scenarioName === "classic-group-continue-crash-auto-restore"));
   fs.chmodSync(fixturePath, 0o755);
   const clis = ["codex", "claude", "opencode", "grok", "dsh", "kimi-code", "zcode"];
   fs.writeFileSync(path.join(home, ".sinitek_cli/settings.json"), JSON.stringify({
@@ -2177,7 +2311,7 @@ async function runGroupContinueHost(options) {
     assert.notEqual(child.pid, firstLaunch.pid);
   };
   try {
-    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication || options.crashExtensionHostOnly ? relaunch : undefined, dropMainTab: options.dropMainTab, shadowMissingMain: options.shadowMissingMain, crashApplication: options.crashApplication, crashExtensionHostOnly: options.crashExtensionHostOnly, explicitReconnectAfterHostCrash: options.explicitReconnectAfterHostCrash, automaticWake: options.automaticWake, recoveryMode, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop, seedUnownedEmptyIdentityLock: options.seedUnownedEmptyIdentityLock });
+    await drive({ root, port, home, candidate, extensionId, report, restoreEditor, relaunch: options.restartApplication || options.crashExtensionHostOnly ? relaunch : undefined, dropMainTab: options.dropMainTab, shadowMissingMain: options.shadowMissingMain, crashApplication: options.crashApplication, crashExtensionHostOnly: options.crashExtensionHostOnly, explicitReconnectAfterHostCrash: options.explicitReconnectAfterHostCrash, automaticWake: options.automaticWake, recoveryMode, scenarioName: options.scenarioName, evidenceDir: options.evidenceDir, classicLoop: options.classicLoop, seedUnownedEmptyIdentityLock: options.seedUnownedEmptyIdentityLock });
     report.ok = true;
   } catch (error) {
     report.ok = false;
@@ -2229,6 +2363,10 @@ async function runGroupContinueHost(options) {
     }
     const exitGate = assessGroupContinuePass({
       automaticWake: report.automaticWake,
+      automaticResume: report.automaticResume,
+      afterAutomaticStop: report.taskLifecycle?.afterExplicitStop,
+      expectedTaskId: report.task?.id,
+      expectedSessionId: report.restart?.sessionId,
       repeat: report.repeat,
       continueCalls: report.mainCalls?.final?.continueCalls,
       ledgerMissing: report.mainCalls?.final?.missing === true,

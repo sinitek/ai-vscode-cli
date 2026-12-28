@@ -58,7 +58,7 @@ import {
   collectLoopCommunicationPreviewRoots,
   readLoopCommunicationFilePreview,
 } from "../loopCommunicationFilePreview";
-import { readLoopPlusInterruptionSource } from "../loopPlusInterruptionSource";
+import { isLoopPlusWakeEnabled, isRecentLoopPlusInterruption, readLoopPlusInterruptionSource } from "../loopPlusInterruptionSource";
 import { waitForLoopInvocation } from "../loopWaitWatchdog";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, readLoopGroupChatBinding, type LoopGroupChatBinding } from "../loopGroupChatBinding";
 import { resolveLoopSchedulingMode, type LoopTaskOriginProfile, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
@@ -691,7 +691,12 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   const bindingsMatch = (left: LoopGroupChatBinding | undefined, right: LoopGroupChatBinding): boolean => Boolean(left
     && left.taskId === right.taskId && left.workspaceKey === right.workspaceKey && left.cli === right.cli
     && left.sessionId === right.sessionId);
-  type AuthoritativeTaskRead = { task: LoopTaskRecord | null; unavailable: boolean; reconciliationPending?: boolean };
+  type AuthoritativeTaskRead = {
+    task: LoopTaskRecord | null;
+    unavailable: boolean;
+    reconciliationPending?: boolean;
+    runtimeInterruptedNow?: boolean;
+  };
   const matchesBoundTaskIdentity = (task: LoopTaskRecord, taskId: string, binding?: LoopGroupChatBinding): boolean => {
     if (task.id !== taskId) return false;
     if (!binding) return true;
@@ -712,8 +717,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     }
     if (!task) return { task: null, unavailable: true };
     if (!matchesBoundTaskIdentity(task, taskId, binding)) return { task: null, unavailable: false };
+    let runtimeInterruptedNow = false;
     if (reconcile && !hasRetiredDepartmentIdentity(task) && deps.reconcileInterruptedTask
       && isLoopTaskRunOrphaned(task, deps.collectRunningTaskIds())) {
+      const wasRunning = task.status === "running";
       const observed = { taskId, workspaceKey: task.workspaceKey, cli: task.cli, sessionId: task.sessionId ?? null };
       try {
         task = deps.reconcileInterruptedTask(task);
@@ -722,13 +729,14 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
       }
       if (!task) return { task: null, unavailable: true };
       if (!exactBindingMatches(task, taskId, observed)) return { task: null, unavailable: false };
+      runtimeInterruptedNow = wasRunning && task.status === "stopped" && task.runtimeInterrupted === true && !task.userStopSource;
       // Claim contention can leave a valid record running. Only the runtime
       // owns the decision to mark it interrupted.
       if (task.schedulingMode !== "event_driven" && isLoopTaskRunOrphaned(task, deps.collectRunningTaskIds())) {
         return { task, unavailable: false, reconciliationPending: true };
       }
     }
-    return { task, unavailable: false };
+    return { task, unavailable: false, ...(runtimeInterruptedNow ? { runtimeInterruptedNow: true } : {}) };
   };
   const applyAuthoritativeBinding = (task: LoopTaskRecord, panel: LoopGroupChatPanel | undefined, binding?: LoopGroupChatBinding): boolean => {
     if (!panel || !binding) return true;
@@ -744,7 +752,13 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
   };
   const classicPanels = new WeakSet<LoopGroupChatPanel>();
   const panelsAwaitingRecovery = new WeakSet<LoopGroupChatPanel>();
-  const renderRecord = (taskId: string, panel: LoopGroupChatPanel, workspaceKey?: string, history?: LoopGroupChatHistoryInput): boolean => {
+  const renderRecord = (
+    taskId: string,
+    panel: LoopGroupChatPanel,
+    workspaceKey?: string,
+    history?: LoopGroupChatHistoryInput,
+    onRuntimeInterrupted?: (task: LoopTaskRecord) => void,
+  ): boolean => {
     const binding = panel.binding;
     const read = readAuthoritativeTaskResult(taskId, binding, true);
     const record = read.task;
@@ -764,6 +778,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     if (!record && task.schedulingMode !== "event_driven") state.task.canContinue = false;
     if (waitingCompactionContinuations.has(task.id)) state.task = { ...state.task, canContinue: false, canStop: true };
     panel.update(state);
+    if (read.runtimeInterruptedNow && restoredPanels.has(panel)) onRuntimeInterrupted?.(task);
     return true;
   };
   type PendingRefresh = { repeat: boolean; done: Promise<void> };
@@ -783,7 +798,9 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         task ? deps.prepareModelSwitchOptions?.(task) : undefined,
       ]);
       if (!current()) return;
-      const rendered = renderRecord(normalizedTaskId, panel, undefined, file && content !== undefined ? { file, content } : undefined);
+      const rendered = renderRecord(normalizedTaskId, panel, undefined,
+        file && content !== undefined ? { file, content } : undefined,
+        (task) => { void automaticallyResumeRestoredTask(task, panel).catch(warnRefreshFailure); });
       if (!rendered && before?.historyLoading) throw new Error("无法读取原任务，请从原任务标签重新打开群聊。");
       if (rendered && before?.historyLoading) panel.publishAskThread();
     } catch (error) {
@@ -2315,7 +2332,10 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
         }
         await deps.prepareModelSwitchOptions?.(task);
         if (deps.panelsByTaskId.get(task.id) !== targetPanel) return;
-        if (!renderRecord(task.id, targetPanel, task.workspaceKey)) {
+        if (!renderRecord(task.id, targetPanel, task.workspaceKey, undefined,
+          (runtimeInterruptedTask) => {
+            void automaticallyResumeRestoredTask(runtimeInterruptedTask, targetPanel).catch(warnRefreshFailure);
+          })) {
           targetPanel.showLoadingError("暂时无法读取原任务，请稍后刷新群聊。");
         }
       } catch (error) {
@@ -2445,15 +2465,50 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     const read = readAuthoritativeTaskResult(binding.taskId, binding);
     return read.unavailable ? { ...read, task: boundSnapshot } : read;
   };
+  const automaticRestoreResumptions = new Set<string>();
+  const canAutomaticallyResumeRestoredTask = (task: LoopTaskRecord): boolean => {
+    if (task.status !== "stopped" || task.runtimeInterrupted !== true || task.userStopSource) return false;
+    if (resolveLoopSchedulingMode(task.schedulingMode) !== "event_driven") return true;
+    if (!isLoopPlusWakeEnabled(task)) return false;
+    const interruption = readLoopPlusInterruptionSource(task.loopPlusInterruption);
+    if (interruption?.reason !== "runtime-interrupted"
+      || task.loopPlusInterruptedAt === undefined
+      || !isRecentLoopPlusInterruption(task.loopPlusInterruptedAt, Date.now())) return false;
+    const originalTarget = deps.resolveMainPromptTarget(task, { createIfMissing: false });
+    return Boolean(originalTarget?.tabId && originalTarget.cli === task.cli);
+  };
+  const automaticallyResumeRestoredTask = async (task: LoopTaskRecord, restoredPanel: LoopGroupChatPanel): Promise<void> => {
+    if (!restoredPanels.has(restoredPanel) || !canAutomaticallyResumeRestoredTask(task)
+      || automaticRestoreResumptions.has(task.id)) return;
+    if (deps.groupChatRecovery && deps.groupChatRecovery.workspaceKey() !== task.workspaceKey) return;
+    if (!restoredPanel.binding || !exactBindingMatches(task, task.id, restoredPanel.binding)
+      || restoredPanel.getState()?.task.id !== task.id) return;
+    automaticRestoreResumptions.add(task.id);
+    logContinue("loop-group-chat-auto-resume-after-restore", {
+      taskId: task.id,
+      schedulingMode: resolveLoopSchedulingMode(task.schedulingMode),
+    });
+    await continueTask(task.id, undefined, undefined, { panel: restoredPanel });
+  };
   const restore = (panel: vscode.WebviewPanel, state: unknown, workspaceKey: string): void => {
     const binding = readLoopGroupChatBinding(state, workspaceKey);
     const initialRead = binding && readRestoredTaskResult(binding);
-    const task = initialRead?.task;
+    const observedTask = initialRead?.task;
+    const observedWasRunning = observedTask?.status === "running";
+    const checkedRead = binding && observedWasRunning
+      ? readAuthoritativeTaskResult(binding.taskId, binding, true)
+      : initialRead;
+    const task = checkedRead?.task ?? (checkedRead?.unavailable ? observedTask : null);
+    const reconciledRuntimeInterruption = checkedRead?.runtimeInterruptedNow === true;
     if (task) {
-      void present(task, false, panel).catch(warnRefreshFailure);
+      void present(task, false, panel).then(async () => {
+        if (!reconciledRuntimeInterruption) return;
+        const restoredPanel = deps.panelsByTaskId.get(task.id);
+        if (restoredPanel) await automaticallyResumeRestoredTask(task, restoredPanel);
+      }).catch(warnRefreshFailure);
       return;
     }
-    if (binding && initialRead && !initialRead.unavailable) {
+    if (binding && checkedRead && !checkedRead.unavailable) {
       panel.dispose();
       deps.showWarningMessage("群聊无法恢复原任务，请确认任务 ID 和身份记录匹配。");
       return;

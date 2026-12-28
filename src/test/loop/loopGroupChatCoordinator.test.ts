@@ -1321,6 +1321,118 @@ test("restoring an ordinary editor reconciles only its lost runtime before accep
   }
 });
 
+for (const mode of ["classic", "event_driven"] as const) {
+  test(`${mode}: 群聊 serializer 确认宿主中断后沿现有继续路径自动续跑一次`, async () => {
+    const env = createContinuationRecoveryHarness();
+    const { task, deps, coordinator } = env;
+    task.status = "running";
+    task.schedulingMode = mode;
+    deps.panelsByTaskId.clear();
+    deps.collectRunningTaskIds = () => new Set();
+    if (mode === "event_driven") {
+      deps.readDisplaySnapshot = () => ({ ...task, status: "stopped", runtimeInterrupted: false });
+    }
+    let reconciliations = 0;
+    deps.reconcileInterruptedTask = (observed) => {
+      reconciliations += 1;
+      assert.equal(observed.status, "running");
+      task.status = "stopped";
+      task.runtimeInterrupted = true;
+      if (mode === "event_driven") {
+        task.loopPlusInterruptedAt = Date.now();
+        task.loopPlusInterruption = { phase: "idle", reason: "runtime-interrupted" };
+      }
+      return task;
+    };
+    const editor = createRestoredEditor();
+    try {
+      coordinator.restore(editor.native, { loopGroupChat: {
+        workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null,
+      } }, task.workspaceKey);
+      editor.send({ type: "loopGroupChatChat:loadingReady" });
+      await delay(0);
+      await delay(0);
+      assert.equal(reconciliations, 1);
+      assert.equal(env.runs, 1);
+      assert.equal(task.status, "stopped", "dispatch remains owned by the existing run coordinator");
+      assert.deepEqual(deps.panelsByTaskId.get(task.id)?.binding, {
+        workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null,
+      });
+    } finally {
+      editor.editor.dispose();
+    }
+  });
+}
+
+test("Loop+ 群聊恢复不越过一小时、原主 Tab、用户停止和管理员阻塞门禁自动续跑", async () => {
+  for (const obstacle of ["expired", "missing-main-tab", "user-stop", "admin-blocker"] as const) {
+    const env = createContinuationRecoveryHarness();
+    const { task, deps, coordinator } = env;
+    task.schedulingMode = "event_driven";
+    deps.panelsByTaskId.clear();
+    deps.collectRunningTaskIds = () => new Set();
+    if (obstacle === "user-stop") {
+      task.status = "stopped";
+      task.runtimeInterrupted = true;
+      task.userStopSource = "group-chat";
+      task.loopPlusInterruptedAt = Date.now();
+      task.loopPlusInterruption = { phase: "stopped", reason: "user-stop" };
+    } else if (obstacle === "admin-blocker") {
+      task.status = "stopped";
+      task.runtimeInterrupted = true;
+      task.loopPlusInterruptedAt = Date.now();
+      task.loopPlusInterruption = { phase: "idle", reason: "runtime-interrupted" };
+      task.loopPlusBlockerKind = "admin_required";
+    } else {
+      task.status = "running";
+      deps.reconcileInterruptedTask = () => {
+        task.status = "stopped";
+        task.runtimeInterrupted = true;
+        task.loopPlusInterruptedAt = obstacle === "expired" ? Date.now() - 60 * 60 * 1000 - 1 : Date.now();
+        task.loopPlusInterruption = { phase: "idle", reason: "runtime-interrupted" };
+        return task;
+      };
+      if (obstacle === "missing-main-tab") deps.resolveMainPromptTarget = () => null;
+    }
+    const editor = createRestoredEditor();
+    try {
+      coordinator.restore(editor.native, { loopGroupChat: {
+        workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null,
+      } }, task.workspaceKey);
+      editor.send({ type: "loopGroupChatChat:loadingReady" });
+      await delay(0);
+      await delay(0);
+      assert.equal(env.runs, 0, obstacle);
+    } finally {
+      editor.editor.dispose();
+    }
+  }
+});
+
+test("群聊恢复在任务身份或失联对账仍不确定时不自动续跑", async () => {
+  const env = createContinuationRecoveryHarness();
+  const { task, deps, coordinator } = env;
+  task.status = "running";
+  task.schedulingMode = "classic";
+  deps.panelsByTaskId.clear();
+  deps.collectRunningTaskIds = () => new Set();
+  deps.reconcileInterruptedTask = (observed) => observed;
+  const editor = createRestoredEditor();
+  try {
+    coordinator.restore(editor.native, { loopGroupChat: {
+      workspaceKey: task.workspaceKey, taskId: task.id, cli: task.cli, sessionId: task.sessionId ?? null,
+    } }, task.workspaceKey);
+    editor.send({ type: "loopGroupChatChat:loadingReady" });
+    await delay(0);
+    await delay(0);
+    assert.equal(task.status, "running");
+    assert.equal(env.runs, 0);
+    assert.equal(deps.panelsByTaskId.get(task.id)?.getState()?.task.status, "running");
+  } finally {
+    editor.editor.dispose();
+  }
+});
+
 for (const obstacle of ["task-record", "execution-claim"] as const) {
 test(`按任务 ID 打开经典群聊在 ${obstacle} 暂不可用后刷新原页`, async () => {
   const vscode = require("vscode") as typeof import("vscode");

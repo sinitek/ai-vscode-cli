@@ -55,7 +55,7 @@ macOS 下过长的 `user-data` 路径可能使 VS Code 创建单实例 socket �
 
   判读时按同一 `taskKey`、`subtaskKey`、`attemptId` 和 `tabId` 关联宿主事件。`waiting-lease`、`lease-acquired`、`attempt-reserved` 与 `interactive-runner-registered` 分别说明等待、取租、宿主预留和 runner 登记；再核对持久任务终态的 `classicAttemptId` 与该 `attemptId` 一致。仅看到某子任务 `completed`，若没有相同 attempt 的预留和 runner 登记序列，不能据此补齐完整启动链。`localStubDispatchObserved` 只证明合成 prompt 到达本地 DSH 替身；`opencode-process-handle` 只证明观察到进程句柄。这些证据不代表外部 CLI 原生 ACK 或第三方服务受理。日志中的 attempt 预留、runner 登记、本地替身收件、持久终态和外部 CLI 接受应分别报告，不把它们合并成同一种证据。
 
-经典 Loop 群聊重启和强崩溃入口包括 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`、`--scenario=classic-group-continue-crash-auto-restore` 与 `--scenario=classic-group-continue-crash-task-id`。场景复用隔离的 Extension Development Host、HOME、任务存储和本地 DSH stdio 替身。正常重启场景要求首轮和末轮自然退出。强崩溃验收检查原任务 ID、原主会话、页面状态、重复请求去重和恰好一次续跑，并要求末轮自然退出及测试进程排空。Windows/Linux 原生与真实模型不在此 macOS 证据范围。
+经典 Loop 群聊重启和强崩溃入口包括 `node scripts/loop_plus_protocol_regression_smoke.cjs --scenario=classic-group-continue-restart`、`--scenario=classic-group-continue-crash-auto-restore` 与 `--scenario=classic-group-continue-crash-task-id`。场景复用隔离的 Extension Development Host、HOME、任务存储和本地 DSH stdio 替身。正常重启与按任务 ID 路径仍检查显式继续；强崩溃 serializer 场景检查宿主中断对账后自动沿原主会话续跑一次，不需要用户点击继续。场景还核对原任务、群聊页面、会话身份、重复调用、用户停止收尾和进程排空。Windows/Linux 原生与真实模型不在此 macOS 证据范围。
 
 - **运行隔离**。在 `~/work/tmp/YYYYMMDD/` 下使用独立的短路径源码和构建副本（例如 `r13/p`），宿主运行根也用短路径。CLI 入口会把证据写进运行副本。直接调用 `runGroupContinueHost` 时可用 `temporaryRoot` 指定短路径运行根，并用绝对 `evidenceDir` 指定证据目录。确认测试进程排空后清理专用目录。
 - **强杀前置条件**。两种强崩溃场景均确认原任务仍为 `running`，通过 `node:sqlite` 只读轮询隔离工作区 `state.vscdb` 中的 `memento/workbench.parts.editor`，最多等待 90 秒，等 VS Code 自然保存各场景所需的布局后才执行 `SIGKILL`。布局等待超时属于强杀前的夹具准备失败。
