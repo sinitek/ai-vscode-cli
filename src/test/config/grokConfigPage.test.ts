@@ -42,6 +42,8 @@ function loadGrokVisualUtils(sandbox: Record<string, unknown> = {}): {
   parseContent: (content: string) => { ok: boolean; error?: string; state: { fieldError?: string; source: Record<string, unknown>; defaultModel?: string; model?: string; envKey?: string; apiBackend?: string } | null };
   updateState: (state: unknown, patch: Record<string, unknown>) => { fieldError: string; source: Record<string, unknown>; model?: string; envKey?: string };
   serializeState: (state: unknown) => { ok: boolean; content?: string; error?: string };
+  findNonGrokResponses: (source: unknown) => Array<{ configId: string; model: string }>;
+  convertNonGrokResponses: (source: unknown) => Record<string, unknown>;
   addModel: (state: unknown, id: string) => { ok: boolean; error?: string; state: unknown };
   deleteModel: (state: unknown, id: string) => unknown;
 } {
@@ -536,6 +538,27 @@ trust_level = "trusted"
   assert.equal(invalid.state, null);
 });
 
+test("Grok Responses compatibility warns for non-Grok model names and converts only those models", () => {
+  const utils = loadGrokVisualUtils();
+  const parsed = utils.parseContent(`[models]\ndefault = "gpt"\n\n[model.gpt]\nmodel = "GPT-6.3-ASTRA-JW"\napi_backend = "responses"\ncustom = "keep"\n\n[model.grok]\nmodel = "GROK-4.7"\napi_backend = "responses"\n\n[model.fallback-gpt]\napi_backend = "responses"\n\n[model.chat]\nmodel = "other"\napi_backend = "chat_completions"\n`);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.deepEqual(JSON.parse(JSON.stringify(utils.findNonGrokResponses(parsed.state!.source))), [
+    { configId: "gpt", model: "GPT-6.3-ASTRA-JW" },
+    { configId: "fallback-gpt", model: "fallback-gpt" },
+  ]);
+  const converted = utils.convertNonGrokResponses(parsed.state!.source);
+  const convertedModels = converted.model as Record<string, Record<string, unknown>>;
+  const originalModels = parsed.state!.source.model as Record<string, Record<string, unknown>>;
+  assert.equal(convertedModels.gpt.api_backend, "chat_completions");
+  assert.equal(convertedModels["fallback-gpt"].api_backend, "chat_completions");
+  assert.equal(convertedModels.grok.api_backend, "responses");
+  assert.equal(convertedModels.chat.api_backend, "chat_completions");
+  assert.equal(convertedModels.gpt.custom, "keep");
+  assert.equal(originalModels.gpt.api_backend, "responses");
+});
+
 test("Grok TOML saving does not apply Kimi Code model validation", async () => {
   const source = read(uiPath);
   const saveStart = source.indexOf("saveGrokConfigCard = async () => {");
@@ -561,6 +584,9 @@ test("Grok TOML saving does not apply Kimi Code model validation", async () => {
     setKimiCodeVisualError: (value: string) => { errors.push(value); },
     grokVisualParseContent: (value: string) => grokUtils.parseContent(value),
     grokVisualSerializeState: (value: unknown) => grokUtils.serializeState(value),
+    grokVisualFindNonGrokResponses: (value: unknown) => grokUtils.findNonGrokResponses(value),
+    grokVisualConvertNonGrokResponses: (value: unknown) => grokUtils.convertNonGrokResponses(value),
+    confirmGrokResponsesCompatibility: async () => false,
     r: async (id: string, fields: Record<string, string>) => { saveCalls.push({ id, fields }); },
     A: async (fields: Record<string, string>) => { applyCalls.push(fields); },
     Kt: { warning: () => undefined, success: () => undefined },
@@ -585,4 +611,75 @@ test("Grok TOML saving does not apply Kimi Code model validation", async () => {
   assert.equal(saveCalls[0].fields.content, content);
   assert.equal(saveCalls[0].fields.configContent, content);
   assert.equal(applyCalls.length, 0);
+});
+
+async function runGrokSaveWithResponsesDecision(content: string, convert: boolean): Promise<{
+  saveCalls: Array<{ id: string; fields: Record<string, string> }>;
+  warnedModels: Array<Array<{ configId: string; model: string }>>;
+  errors: string[];
+}> {
+  const source = read(uiPath);
+  const saveStart = source.indexOf("saveGrokConfigCard = async () => {");
+  const saveEnd = source.indexOf("\n      },\n      kimiCodeSaveDisabled", saveStart);
+  assert.ok(saveStart >= 0 && saveEnd > saveStart);
+  const saveCalls: Array<{ id: string; fields: Record<string, string> }> = [];
+  const warnedModels: Array<Array<{ configId: string; model: string }>> = [];
+  const errors: string[] = [];
+  const sandbox: Record<string, any> = {
+    O: { id: "grok-profile", platform: "grok" },
+    grokSaveDisabled: false,
+    grokTextDraft: content,
+    grokValidContent: content,
+    grokEditorMode: "toml",
+    grokVisualError: "",
+    GROK_EMPTY_TEXT_ERROR: "空文本不会覆盖上一份有效内容。",
+    setGrokVisualError: (value: string) => { sandbox.grokVisualError = value; },
+    setGrokTextDraft: (value: string) => { sandbox.grokTextDraft = value; },
+    setGrokValidContent: (value: string) => { sandbox.grokValidContent = value; },
+    setGrokVisualState: (value: unknown) => { sandbox.grokVisualState = value; },
+    grokVisualParseContent: (value: string) => grokUtils.parseContent(value),
+    grokVisualSerializeState: (value: unknown) => grokUtils.serializeState(value),
+    grokVisualFindNonGrokResponses: (value: unknown) => grokUtils.findNonGrokResponses(value),
+    grokVisualConvertNonGrokResponses: (value: unknown) => grokUtils.convertNonGrokResponses(value),
+    confirmGrokResponsesCompatibility: async (models: Array<{ configId: string; model: string }>) => {
+      warnedModels.push(models);
+      return convert;
+    },
+    r: async (id: string, fields: Record<string, string>) => { saveCalls.push({ id, fields }); },
+    Kt: { warning: () => undefined, success: () => undefined },
+    showConfigSaveError: (error: unknown) => { errors.push(String(error)); },
+  };
+  const grokUtils = loadGrokVisualUtils(sandbox);
+  vm.runInNewContext(
+    `const ${source.slice(saveStart, saveEnd).trim()}\n}; globalThis.__save = saveGrokConfigCard;`,
+    sandbox,
+  );
+  await sandbox.__save();
+  return { saveCalls, warnedModels, errors };
+}
+
+test("Grok save keeps Responses when the user chooses the compatibility warning's second action", async () => {
+  const content = `[model.gpt]\nmodel = "gpt-6.3-astra-jw"\napi_backend = "responses"\n`;
+  const result = await runGrokSaveWithResponsesDecision(content, false);
+  assert.equal(result.errors.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.warnedModels)), [[{ configId: "gpt", model: "gpt-6.3-astra-jw" }]]);
+  assert.equal(result.saveCalls.length, 1);
+  assert.equal(result.saveCalls[0].fields.content, content);
+  assert.equal(result.saveCalls[0].fields.configContent, content);
+});
+
+test("Grok save converts incompatible Responses models after confirmation and preserves Grok Responses", async () => {
+  const content = `[model.gpt]\nmodel = "gpt-6.3-astra-jw"\napi_backend = "responses"\ncustom = "keep"\n\n[model.grok]\nmodel = "grok-4.7"\napi_backend = "responses"\n`;
+  const result = await runGrokSaveWithResponsesDecision(content, true);
+  assert.equal(result.errors.length, 0);
+  assert.equal(result.warnedModels.length, 1);
+  assert.equal(result.saveCalls.length, 1);
+  const saved = loadGrokVisualUtils().parseContent(result.saveCalls[0].fields.content);
+  assert.equal(saved.ok, true);
+  if (!saved.ok) return;
+  const models = saved.state!.source.model as Record<string, Record<string, unknown>>;
+  assert.equal(models.gpt.api_backend, "chat_completions");
+  assert.equal(models.gpt.custom, "keep");
+  assert.equal(models.grok.api_backend, "responses");
+  assert.equal(result.saveCalls[0].fields.content, result.saveCalls[0].fields.configContent);
 });

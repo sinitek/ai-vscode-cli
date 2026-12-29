@@ -699,6 +699,35 @@ function showConfigConfirmation(options) {
   return xr.confirm({ ...options, closable: configModalClose, okCancel: false, autoFocusButton: null });
 }
 
+function confirmGrokResponsesCompatibility(models) {
+  const names = models.map((item) => item.model || item.configId).join("、");
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (convert) => {
+      if (settled) return;
+      settled = true;
+      resolve(convert);
+    };
+    xr.confirm({
+      title: "Grok 接口协议兼容性提醒",
+      content: be.jsxs("div", {
+        style: { display: "flex", flexDirection: "column", gap: "8px" },
+        children: [
+          be.jsx("div", { children: `以下模型名称不包含“grok”，使用 responses 可能导致流事件无法解析：${names}` }),
+          be.jsx("div", { children: "建议改为 chat_completions。若服务确实支持 Responses，也可以继续保留当前设置。" }),
+        ],
+      }),
+      okText: "自动改为 chat_completions",
+      cancelText: "仍然使用 responses",
+      okCancel: true,
+      onOk: () => finish(true),
+      onCancel: () => finish(false),
+      closable: configModalClose,
+      autoFocusButton: null,
+    });
+  });
+}
+
 const isConfigPlatformEnabled = (platform, enabledByName) => {
   if (!enabledByName || typeof enabledByName !== "object") {
     return true;
@@ -4887,6 +4916,26 @@ const grokVisualReadModelFields = (source, modelId) => {
   };
 };
 
+const grokVisualFindNonGrokResponses = (source) => {
+  const table = grokVisualIsTable(source?.model) ? source.model : {};
+  return Object.entries(table).flatMap(([configId, value]) => {
+    if (!grokVisualIsTable(value)) return [];
+    const backend = grokVisualReadString(value.api_backend).trim().toLowerCase();
+    if (backend !== "responses") return [];
+    const model = grokVisualReadString(value.model).trim() || configId;
+    return model.toLowerCase().includes("grok") ? [] : [{ configId, model }];
+  });
+};
+
+const grokVisualConvertNonGrokResponses = (source) => {
+  const next = grokVisualClone(source);
+  const table = grokVisualIsTable(next?.model) ? next.model : {};
+  for (const { configId } of grokVisualFindNonGrokResponses(source)) {
+    if (grokVisualIsTable(table[configId])) table[configId].api_backend = "chat_completions";
+  }
+  return next;
+};
+
 const grokVisualValidateSource = (source) => {
   if (!grokVisualIsTable(source)) return "Grok 配置不可用。";
   const models = source.models;
@@ -5140,6 +5189,8 @@ const GrokConfigVisualEditorUtils = Object.freeze({
   updateState: grokVisualUpdateState,
   serializeState: grokVisualSerializeState,
   validateSource: grokVisualValidateSource,
+  findNonGrokResponses: grokVisualFindNonGrokResponses,
+  convertNonGrokResponses: grokVisualConvertNonGrokResponses,
   addModel: grokVisualAddModel,
   deleteModel: grokVisualDeleteModel,
 });
@@ -8522,6 +8573,23 @@ const ConfigEditorPanel = () => {
             setGrokVisualError(grokVisualError || GROK_EMPTY_TEXT_ERROR);
             showConfigSaveError(`config.toml：TOML 格式或字段错误：${grokVisualError || GROK_EMPTY_TEXT_ERROR}`);
             return;
+          }
+          const compatibility = grokVisualParseContent(W);
+          const incompatibleModels = compatibility.ok && compatibility.state && !compatibility.state.fieldError
+            ? grokVisualFindNonGrokResponses(compatibility.state.source)
+            : [];
+          if (incompatibleModels.length > 0) {
+            const convertToChatCompletions = await confirmGrokResponsesCompatibility(incompatibleModels);
+            if (convertToChatCompletions) {
+              const convertedSource = grokVisualConvertNonGrokResponses(compatibility.state.source);
+              const converted = grokVisualSerializeState({ ...compatibility.state, source: convertedSource });
+              if (!converted.ok || !String(converted.content || "").trim()) {
+                const error = converted.ok ? GROK_EMPTY_TEXT_ERROR : converted.error;
+                setGrokVisualError(error), showConfigSaveError(error);
+                return;
+              }
+              W = converted.content;
+            }
           }
           await r(O.id, { content: W, configContent: W });
           setGrokTextDraft(W), setGrokValidContent(W);

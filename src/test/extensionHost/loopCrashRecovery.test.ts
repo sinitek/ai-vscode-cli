@@ -90,6 +90,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     id: tabId, cli: "codex", sessionId: tabId, sessionIdByCli: { codex: tabId }, createdAt: 1,
   }));
   const messages = new Map<string, ChatMessage[]>();
+  const sessionMessageLoads = new Map<string, number>();
   messages.set("main", [{ id, role: "user", content: task.rootPrompt, taskRole: "main", loopTaskId: id }]);
   for (const child of ["alpha", "beta"]) messages.set(child, [{
     id: child, role: "assistant", content: `${child} 已完成，修改和结果已写入沟通文件。`,
@@ -106,7 +107,10 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
     resumeWaitingClassicBatch,
     getActiveWorkspaceKey: () => "workspace", getConversationTabById: (tabId) => tabs.find((tab) => tab.id === tabId) ?? null,
     getConversationTabs: () => tabs, createConversationTabId: () => "restored-main", persistConversationTabsToWorkspaceSettings: () => undefined,
-    postPanelState: async () => undefined, loadSessionMessages: (_cli, sessionId) => messages.get(sessionId) ?? [],
+    postPanelState: async () => undefined, loadSessionMessages: (_cli, sessionId) => {
+      sessionMessageLoads.set(sessionId, (sessionMessageLoads.get(sessionId) ?? 0) + 1);
+      return messages.get(sessionId) ?? [];
+    },
     persistMessagesForTab: (_cli, sessionId, tabId, next) => { messages.set(sessionId ?? tabId, next); },
     getPendingSessionDraft: () => ({ messages: [] }), updatePendingSessionDraft: () => undefined,
     sendPanelMessage: () => undefined, createMessageId: () => "notice", readTaskStore: () => taskStore,
@@ -123,6 +127,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
   host = createHost();
   return {
     id, task, tabs, messages, reports, wakeups, taskStore, createHost, read: () => store.readLoopTaskRecord(id)!, host,
+    sessionMessageLoads: (sessionId: string) => sessionMessageLoads.get(sessionId) ?? 0,
     reconcileOnClose: () => { reconcileOnClose = true; }, releaseWake: () => releaseWake!(),
     finish: (child: string, runtime = host) => {
       taskStore.runs.push({ id: `${child}-run`, cli: "codex", sessionId: child, prompt: "继续", startedAt: 10, endedAt: 20,
@@ -342,6 +347,31 @@ test("显式恢复可定位被较新已停止主任务消息覆盖的原任务 s
   assert.equal(foreignOwnerRuntime.prepareLoopOriginContinuationTarget(foreignOwnerTask, { recoverInterruptedTaskMainSession: true }), null,
     "a tab owned by another task cannot be bypassed with a fresh session");
   assert.equal(foreignOwnerEnv.tabs.length, foreignOwnerTabCount);
+});
+
+test("经典恢复在多个候选 Tab 中只读取一次同一 session 消息快照", () => {
+  const env = harness();
+  const original = {
+    ...env.read(),
+    sessionId: "shared-classic-session",
+    status: "stopped" as const,
+    runtimeInterrupted: true,
+  };
+  const [firstTab, secondTab] = env.tabs;
+  for (const tab of [firstTab, secondTab]) {
+    tab.sessionId = original.sessionId;
+    tab.sessionIdByCli = { codex: original.sessionId };
+    tab.loopTaskId = undefined;
+    tab.pendingLoopMainTaskId = undefined;
+    tab.loopSubtaskId = undefined;
+    tab.loopReview = undefined;
+  }
+  env.messages.set(original.sessionId, [{
+    id: `${original.id}-main`, role: "system", content: "原任务主消息", taskRole: "main", loopTaskId: original.id,
+  }]);
+
+  assert.equal(env.host.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), null);
+  assert.equal(env.sessionMessageLoads(original.sessionId), 1);
 });
 
 test("显式恢复在共享会话占用或停止记录无法精确确认时不借用或新建主标签", () => {

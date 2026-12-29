@@ -64,8 +64,8 @@
 - 根因：此版本 Grok 的 Responses SSE 解析器拒绝 `response.metadata`，错误数据包含 `serialization error: unknown variant response.metadata`。同一接口的非流式 Responses 请求可以成功，不代表 Grok 流式链路兼容。
 - 正文后报错：2026-10-18 再次从真实会话 `updates.jsonl` 与 `events.jsonl` 确认，正文分片之后收到上述序列化错误、`turn_ended/outcome=error`，不是插件误判成功。旧 runner 丢弃 RPC `error.data`，导致只显示 `Internal error` 并反复重试。现从错误数据或 `_x.ai/session/update` 的失败 `retry_state` 识别不支持的 Responses 事件，显示协议修复指引、停止自动重试并淘汰故障 runner；其他错误沿用既有策略。
 - 规避：当服务同时支持 Chat Completions 时，仅将受影响模型的 `api_backend` 设为 `chat_completions`；其他模型可继续使用原协议。不要全局切换、改密钥或在插件内代理改写服务流。
-- 验证：在仓库外创建临时 `GROK_HOME`，复用用户已有连接但不输出凭据，保留另一个默认模型；用真实 `GrokInteractiveRunner` 显式选择 `gpt-6.1-sol`。ACP 返回 `currentModelId=gpt-6.1-sol`，短提示回复 `GROK_SOL_MODEL_OK`。测试结束先等待 CLI 退出再重试清理目录，避免会话落盘与删除竞争。
-- 修正正式配置时同时检查配置中心档案的 `configContent` 与 `content`，只修改受影响模型的 `api_backend`，否则后续应用旧档案会恢复错误协议。先保存仓库外受限权限备份；不修改其他模型、连接或密钥。2026-10-18 修正后，以实际配置的隔离副本连续两轮短提示均取得 `end_turn`。插件不自动按 GPT 等名称推断协议；新增复制也按原样继承，请按实际服务兼容性检查。
+- 配置页保存 Grok 档案时会检查全部 `model.<配置名>`。模型字段不包含 `grok`（大小写不敏感，缺失时回退配置表键）且 `api_backend = "responses"` 时弹出兼容性警告。选择“自动改为 chat_completions”只改写这些模型，并同步保存 `content` 与 `configContent`；选择“仍然使用 responses”保留原值。该提示只发生在配置页保存，运行时不会按模型名称静默改写协议；新增复制仍按原样继承。
+- 修正正式配置时同时检查配置中心档案的 `configContent` 与 `content`，只修改受影响模型的 `api_backend`，否则后续应用旧档案会恢复错误协议。先保存仓库外受限权限备份；不修改其他模型、连接或密钥。2026-10-18 修正后，以实际配置的隔离副本连续两轮短提示均取得 `end_turn`。
 
 配置片段仅用于展示结构，连接和凭据按本机真实配置填写，并保留文件中其他模型：
 
@@ -77,4 +77,4 @@ api_backend = "chat_completions"
 env_key = "MY_MODEL_API_KEY"
 ```
 
-事实来源：`src/cli/grokConfigModels.ts`、`src/extensionHost/modelSettings.ts`、`src/config/grokConfig.ts`、`.ch/docs/references/cli-runtime-reference.md` 的 Grok Build 节。
+事实来源：`src/cli/grokConfigModels.ts`、`src/extensionHost/modelSettings.ts`、`src/config/grokConfig.ts`、`media/config/assets/config-app-ui.js`、`src/test/config/grokConfigPage.test.ts`、`.ch/docs/references/cli-runtime-reference.md` 的 Grok Build 节。
