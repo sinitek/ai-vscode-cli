@@ -165,7 +165,7 @@ export async function preparePiAgentConfig(content: string, profileId: string | 
   }
 }
 
-export type PiSessionLaunch = { sessionDir: string; sessionPath: string | null; fork: boolean; newSessionId?: string };
+export type PiSessionLaunch = { sessionDir: string; sessionPath: string | null; fork: boolean };
 
 export async function preparePiSession(scope: PiSessionScope, options: PiPathOptions = {}): Promise<PiSessionLaunch> {
   const proposed = resolvePiSessionBinding(scope, options);
@@ -178,7 +178,7 @@ export async function preparePiSession(scope: PiSessionScope, options: PiPathOpt
   const preferred = proposed.sessionPath ? path.basename(proposed.sessionPath) : null;
   const filename = preferred && files.includes(preferred) ? preferred : files[0];
   if (!filename) {
-    return { sessionDir: proposed.sessionDir, sessionPath: null, fork: false, newSessionId: scope.newSessionId };
+    return { sessionDir: proposed.sessionDir, sessionPath: null, fork: false };
   }
   const sessionPath = path.join(proposed.sessionDir, filename);
   // An explicit Pi --session path adopts the file's cwd. When Loop+ recreated

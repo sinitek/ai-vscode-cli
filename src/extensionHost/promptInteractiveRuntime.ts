@@ -317,7 +317,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     });
     const debugLogging = getDebugLogging();
     input.onLoopPlusInteractiveStage?.("prepare-launch");
-    const newPiSessionId = cli === "pi" && (!uiSessionId || isLocalSessionId(uiSessionId)) ? randomUUID() : undefined;
+    const piConversationId = cli === "pi" && (!uiSessionId || isLocalSessionId(uiSessionId)) ? randomUUID() : undefined;
     const preparation = launchStrategy.prepare({
       requestedModel,
       selectedModel,
@@ -334,8 +334,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         cwd: cwd ?? process.cwd(),
         workspace: piWorkspace,
         task: input.loopTaskId ? [input.loopTaskId, input.taskRole ?? "", input.loopSubtaskId ?? "", input.loopAttemptId ?? ""] : undefined,
-        conversationId: newPiSessionId ?? uiSessionId ?? tabId,
-        newSessionId: newPiSessionId,
+        conversationId: piConversationId ?? uiSessionId ?? tabId,
         mappedSessionPath: uiSessionId ? resolveInteractiveMappedId("pi", uiSessionId) : null,
       } : undefined,
     });

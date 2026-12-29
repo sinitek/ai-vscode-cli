@@ -79,6 +79,7 @@ type ActivePrompt = {
   lastStopElapsedMs?: number;
   error?: Error;
   trace?: PromptTrace;
+  agentEndFallbackTimer?: ReturnType<typeof setTimeout>;
 };
 type ActiveCompaction = {
   started: Deferred;
@@ -279,8 +280,10 @@ export class PiInteractiveRunner {
       }
     });
     try {
-      const result = dataOf(await this.request("prompt", { message: "/mcp" }));
-      if (result.disposition !== "handled" || !received) throw new Error("Pi did not return MCP status.");
+      // Pi's current RPC prompt acknowledgement intentionally has no data
+      // payload. The notify event is the authoritative MCP status response.
+      await this.request("prompt", { message: "/mcp" });
+      if (!received) throw new Error("Pi did not return MCP status.");
       return { available, invalidConfig, servers };
     } finally {
       unsubscribe();
@@ -290,11 +293,6 @@ export class PiInteractiveRunner {
   async getAvailableModels(): Promise<PiModel[]> {
     const data = dataOf(await this.request("get_available_models"));
     return Array.isArray(data.models) ? data.models as PiModel[] : [];
-  }
-
-  async getAvailableThinkingLevels(): Promise<string[]> {
-    const data = dataOf(await this.request("get_available_thinking_levels"));
-    return Array.isArray(data.levels) ? data.levels.filter((level): level is string => typeof level === "string") : [];
   }
 
   async setModel(model: Pick<PiModel, "provider" | "id">): Promise<PiModel> {
@@ -517,6 +515,7 @@ export class PiInteractiveRunner {
     this.statusValue = { kind: "disposed" };
     this.retiringPromptTrace ??= this.activeTurn?.trace;
     const failure = new Error("Pi runner disposed.");
+    if (this.activeTurn) this.clearAgentEndFallback(this.activeTurn);
     this.client?.dispose(failure);
     this.activeTurn?.completion.reject(failure);
     this.activeTurn = null;
@@ -537,6 +536,8 @@ export class PiInteractiveRunner {
   private receiveEvent(event: PiRpcRecord): void {
     const turn = this.activeTurn;
     if (turn) recordPromptOutcome(turn, event);
+    if (turn && event.type === "agent_start") this.clearAgentEndFallback(turn);
+    if (turn && event.type === "compaction_start") this.clearAgentEndFallback(turn);
     if (turn?.trace && (event.type === "compaction_start" || event.type === "compaction_end")) {
       const result = event.type === "compaction_start" ? "started"
         : event.aborted === true ? "aborted"
@@ -565,15 +566,42 @@ export class PiInteractiveRunner {
       }
     }
     if (event.type === "agent_settled" && this.activeTurn) {
+      this.clearAgentEndFallback(this.activeTurn);
       if (this.activeTurn.error) this.activeTurn.completion.reject(this.activeTurn.error);
       else this.activeTurn.completion.resolve();
+    } else if (event.type === "agent_end" && this.activeTurn && event.willRetry !== true) {
+      // Pi 0.73.x ends a prompt with agent_end and does not emit the newer
+      // agent_settled event. Give queued retry/compaction work a microtask turn
+      // to announce itself, then confirm native idle state before settling.
+      this.scheduleAgentEndFallback(this.activeTurn);
     }
+  }
+
+  private clearAgentEndFallback(turn: ActivePrompt): void {
+    if (turn.agentEndFallbackTimer) {
+      this.clearTimer(turn.agentEndFallbackTimer);
+      turn.agentEndFallbackTimer = undefined;
+    }
+  }
+
+  private scheduleAgentEndFallback(turn: ActivePrompt): void {
+    this.clearAgentEndFallback(turn);
+    turn.agentEndFallbackTimer = this.setTimer(() => {
+      turn.agentEndFallbackTimer = undefined;
+      if (this.activeTurn !== turn) return;
+      void this.getState().then((state) => {
+        if (this.activeTurn !== turn || state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) return;
+        if (turn.error) turn.completion.reject(turn.error);
+        else turn.completion.resolve();
+      }).catch(() => undefined);
+    }, 0);
   }
 
   private fail(error: Error): void {
     if (this.statusValue.kind === "disposed" || this.statusValue.kind === "failed") return;
     this.statusValue = { kind: "failed", error: error.message };
     this.retiringPromptTrace = this.activeTurn?.trace;
+    if (this.activeTurn) this.clearAgentEndFallback(this.activeTurn);
     this.client?.dispose(error);
     this.activeTurn?.completion.reject(error);
     this.activeTurn = null;

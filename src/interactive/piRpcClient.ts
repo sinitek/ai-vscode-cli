@@ -57,6 +57,11 @@ type PendingRequest = {
 };
 
 export function readPiPromptDisposition(response: PiRpcRecord): "started" | "handled" | "invalid" {
+  // Current Pi RPC returns an acknowledgement-only success response after
+  // prompt preflight. Older Pi versions included data.disposition, so keep
+  // accepting both shapes while treating the official no-data success as an
+  // admitted, running prompt.
+  if (response.command === "prompt" && response.success === true && response.data === undefined) return "started";
   const disposition = (response.data as PiRpcRecord | undefined)?.disposition;
   return disposition === "started" || disposition === "handled" ? disposition : "invalid";
 }

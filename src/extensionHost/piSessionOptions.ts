@@ -1,5 +1,5 @@
 import type { PiInteractiveRunner } from "../interactive/piRunner";
-import type { PiThinkingLevel } from "../config/piConfig";
+import { PI_THINKING_LEVELS, type PiThinkingLevel } from "../config/piConfig";
 export { resolvePiProfileOptions } from "../config/piConfig";
 
 export type PiSessionBinding = {
@@ -76,7 +76,10 @@ export function syncPiSessionOptions(
     const models = await runner.getAvailableModels();
     const currentModel = state.model ? modelRef(state.model) : null;
     const available = models.some((model) => modelRef(model) === currentModel);
-    const thinkingLevels = available ? await runner.getAvailableThinkingLevels() : [];
+    // Pi versions differ in whether they implement the discovery RPC. Keep the
+    // extension's stable native levels instead of making the model panel depend
+    // on get_available_thinking_levels completing.
+    const thinkingLevels = available ? [...PI_THINKING_LEVELS] : [];
     if (!isCurrent()) return;
     publish({
       type: "piSessionOptions", ...binding,
@@ -95,8 +98,9 @@ export function syncPiSessionOptions(
       if ("model" in change) {
         await selectPiModel(runner, change.model, assertCurrent);
       } else {
-        const levels = await runner.getAvailableThinkingLevels();
-        if (!levels.includes(change.level)) throw new Error("Pi 当前模型未公告所选思考力度。");
+        if (!PI_THINKING_LEVELS.includes(change.level as PiThinkingLevel)) {
+          throw new Error("Pi 当前模型未公告所选思考力度。");
+        }
         assertCurrent();
         await runner.setThinkingLevel(change.level);
         const selectedModel = await runner.getState();

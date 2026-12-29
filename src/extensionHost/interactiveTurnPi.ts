@@ -14,7 +14,6 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const sessionPath = session?.fork ? null : session?.sessionPath ?? null;
       const args = [...port.args];
       if (session?.fork && session.sessionPath) args.push("--fork", session.sessionPath);
-      if (session?.newSessionId) args.push("--session-id", session.newSessionId);
       const manager = port.interactiveRunnerManager;
       const configFingerprint = JSON.stringify([port.configFingerprint, profile.globalRulesFingerprint]);
       const cwd = port.cwd ?? process.cwd();
@@ -82,7 +81,7 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const managerSessionId = uiSessionIdAtStart ?? port.runId;
       if (managerSessionId !== activeSessionId) manager.detachRunner("pi", managerSessionId, runner);
       const bindSession = (file: string | null) => {
-        // The live process has already consumed the one-time --fork / --session-id arguments.
+        // The live process has already consumed the one-time --fork argument.
         manager.setRunner("pi", activeSessionId, runner, port.thinkingMode, port.interactiveMode, port.selectedModel, {
           configFingerprint,
           command: port.commandForRunner,

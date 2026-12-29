@@ -96,7 +96,6 @@ function fixture() {
       return { model, thinkingLevel: effectiveLevel };
     },
     async getAvailableModels() { return [model]; },
-    async getAvailableThinkingLevels() { return ["off", "low"]; },
     async setModel(choice: typeof model) { calls.push("model"); assert.equal(choice, model); },
     async setThinkingLevel(level: string) { calls.push(level); effectiveLevel = level; },
   } as unknown as PiInteractiveRunner;
@@ -118,14 +117,14 @@ test("Pi session serializes mutations and publishes native values before the nex
   assert.deepEqual(messages.at(-1), {
     type: "piSessionOptions", ...binding,
     models: [{ value: "provider/team/model", provider: "provider", id: "team/model", label: "Team Model" }],
-    currentModel: "provider/team/model", thinkingLevels: ["off", "low"], currentThinking: "low",
+    currentModel: "provider/team/model", thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], currentThinking: "low",
   });
 });
 
 test("Pi session rejects unannounced values and skips mutations after a binding change", async () => {
   const { sync, calls, messages, stale } = fixture();
   await assert.rejects(sync({ model: "team/model" }), /未公告所选模型/);
-  await assert.rejects(sync({ level: "high" }), /未公告所选思考力度/);
+  await assert.rejects(sync({ level: "unsupported" }), /未公告所选思考力度/);
   assert.deepEqual(calls, ["state", "state"]);
   assert.deepEqual(messages.map((value) => value.currentThinking), ["off", "off"]);
   const pending = sync({ level: "low" });

@@ -33,7 +33,6 @@ test("Pi turn delivers its final answer after compaction failure, ignores stale 
     getState: async () => ({ sessionId, sessionFile, model: appliedModel, thinkingLevel, isStreaming: true, isCompacting: false,
       steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 1, pendingMessageCount }),
     getAvailableModels: async () => [selectedModel],
-    getAvailableThinkingLevels: async () => ["off", "minimal", "low", "medium"],
     setModel: async (value: typeof selectedModel) => { appliedModel = value; launch.push("set model"); },
     setThinkingLevel: async (level: string) => { thinkingLevel = level; launch.push(level); },
     setAutoCompaction: async (enabled: boolean) => { assert.equal(enabled, true); },
@@ -68,7 +67,7 @@ test("Pi turn delivers its final answer after compaction failure, ignores stale 
     cli: "pi", tabId: "tab-1", runId: "run-1", attemptPrompt: "hello", commandForRunner: "pi", command: "pi", args: [],
     grokAgentArgs: [], dshModelWire: null, dshLaunch: null, kimiModelWire: null, kimiLaunch: null, zcodeModelWire: null,
     zcodeLaunch: null, piProfile: { agentDir: "/profile/agent", sessionDir: "/profile/sessions", globalRulesFingerprint: "rules-1" },
-    piSession: { sessionPath: null, newSessionId: "native-session" },
+    piSession: { sessionPath: null },
     piSelection: { model: "gateway/team/model", thinking: "minimal", applied: () => launch.push("applied") },
     piEnvOverrides: { PI_CODING_AGENT_DIR: "/profile/agent" }, cwd: "/workspace",
     thinkingMode: "medium", interactiveMode: "coding", selectedModel: null, activeConfigId: "profile-1",
@@ -102,7 +101,7 @@ test("Pi turn delivers its final answer after compaction failure, ignores stale 
   assert.deepEqual(launch, ["set model", "minimal", "applied", "prompt"]);
   assert.equal(events.find((event) => event.type === "piSessionOptions")?.currentThinking, "minimal");
   assert.equal(runnerOptions[0].sessionPath, null);
-  assert.deepEqual(runnerOptions[0].args, ["--session-id", "native-session"]);
+  assert.deepEqual(runnerOptions[0].args, [], "new Pi sessions use the native session created by RPC startup");
   assert.equal((runnerOptions[0].env as NodeJS.ProcessEnv).PI_CODING_AGENT_DIR, "/profile/agent");
   assert.deepEqual(JSON.parse(String(runnerOptions[0].configFingerprint)), ["fingerprint-1", "rules-1"]);
   assert.deepEqual(registrations[0].options.args, []);
@@ -253,7 +252,7 @@ test("Pi turn hides fabricated model and thinking options when no model is authe
     start: async () => ({ sessionId, thinkingLevel: "off" }),
     getState: async () => ({ sessionId, thinkingLevel: "off", isStreaming: true, isCompacting: false,
       steeringMode: "all", followUpMode: "all", autoCompactionEnabled: false, messageCount: 0, pendingMessageCount: 0 }),
-    getAvailableModels: async () => [], getAvailableThinkingLevels: async () => { throw new Error("no model should produce no thinking query"); },
+    getAvailableModels: async () => [],
     setAutoCompaction: async () => undefined, getSessionStats: async () => ({ contextUsage: null }), getContextUsage: async () => null,
     onEvent: (listener: (event: Record<string, unknown>) => void) => { eventListener = listener; return () => undefined; },
     prompt: async () => new Promise<void>((resolve) => { finish = resolve; }), abort: async () => undefined,

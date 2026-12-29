@@ -147,7 +147,6 @@ export type PiSessionScope = {
   profileId?: string | null;
   task?: readonly string[];
   conversationId: string;
-  newSessionId?: string;
   mappedSessionPath?: string | null;
 };
 

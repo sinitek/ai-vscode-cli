@@ -33,8 +33,10 @@ class FakePi extends EventEmitter {
   holdCompact = false;
   failCompactEvent = false;
   promptDisposition = "started";
+  promptResponseWithoutData = false;
   failMethod: string | undefined;
   autoSettle = true;
+  omitAgentSettled = false;
   holdInitialState = false;
   reverseDiscoveryReplies = false;
 
@@ -68,7 +70,9 @@ class FakePi extends EventEmitter {
           assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "嗨 你好 Pi" } });
         if (this.autoSettle) this.settle();
       }
-      this.write({ id: request.id, type: "response", command: "prompt", success: true, data: { disposition: this.promptDisposition } });
+      this.write(this.promptResponseWithoutData
+        ? { id: request.id, type: "response", command: "prompt", success: true }
+        : { id: request.id, type: "response", command: "prompt", success: true, data: { disposition: this.promptDisposition } });
       return;
     }
     if (request.type === "compact") {
@@ -87,9 +91,8 @@ class FakePi extends EventEmitter {
     const data = request.type === "steer" || request.type === "follow_up" ? { disposition: "queued" }
       : request.type === "get_state" ? this.state
       : request.type === "get_available_models" ? { models: [{ provider: "test", id: "model" }] }
-        : request.type === "get_available_thinking_levels" ? { levels: ["low", "high"] }
-          : request.type === "set_model" ? { provider: request.provider, id: request.modelId }
-            : request.type === "get_session_stats" ? { tokens: { total: 9999 }, contextUsage: this.contextUsage } : {};
+      : request.type === "set_model" ? { provider: request.provider, id: request.modelId }
+      : request.type === "get_session_stats" ? { tokens: { total: 9999 }, contextUsage: this.contextUsage } : {};
     const response = { id: request.id, type: "response", command: request.type, success: true, data };
     if (this.reverseDiscoveryReplies && request.type === "get_available_models") setTimeout(() => this.write(response), 5);
     else this.write(response);
@@ -98,11 +101,16 @@ class FakePi extends EventEmitter {
   releasePromptAdmission(): void {
     const request = this.pendingPromptAdmission;
     this.pendingPromptAdmission = null;
-    if (request) this.write({ id: request.id, type: "response", command: "prompt", success: true,
-      data: { disposition: this.promptDisposition } });
+    if (request) this.write(this.promptResponseWithoutData
+      ? { id: request.id, type: "response", command: "prompt", success: true }
+      : { id: request.id, type: "response", command: "prompt", success: true, data: { disposition: this.promptDisposition } });
   }
   write(value: unknown): void { this.stdout.write(`${JSON.stringify(value)}\n`); }
-  settle(): void { this.state.isStreaming = false; this.emitEvent({ type: "agent_end", messages: [] }); this.emitEvent({ type: "agent_settled", aborted: false }); }
+  settle(): void {
+    this.state.isStreaming = false;
+    this.emitEvent({ type: "agent_end", messages: [] });
+    if (!this.omitAgentSettled) this.emitEvent({ type: "agent_settled", aborted: false });
+  }
   emitEvent(event: PiRpcRecord): void { this.events.push(event); this.write(event); }
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
     this.signals.push(signal);
@@ -181,7 +189,6 @@ test("Pi starts in RPC mode, discovers models, preserves LF-only Unicode frames,
     assert.equal((await runner.start()).sessionId, "pi-session");
     assert.deepEqual(launch[0]?.slice(0, 2), ["/opt/pi", ["--provider", "test", "--mode", "rpc", "--session", "/sessions/existing.jsonl"]]);
     assert.deepEqual(await runner.getAvailableModels(), [{ provider: "test", id: "model" }]);
-    assert.deepEqual(await runner.getAvailableThinkingLevels(), ["low", "high"]);
     assert.deepEqual(await runner.setModel({ provider: "test", id: "next" }), { provider: "test", id: "next" });
     await runner.setThinkingLevel("high");
     await runner.setAutoCompaction(false);
@@ -259,13 +266,13 @@ test("Pi runner terminates the child when an RPC frame exceeds the configured li
   } finally { await runner.dispose(); }
 });
 
-test("Pi correlates overlapping discovery requests by ID when responses arrive out of order", async () => {
+test("Pi correlates overlapping model discovery requests by ID when responses arrive out of order", async () => {
   const { child, runner } = setup((candidate) => { candidate.reverseDiscoveryReplies = true; });
   try {
     await runner.start();
-    const [models, levels] = await Promise.all([runner.getAvailableModels(), runner.getAvailableThinkingLevels()]);
+    const [models, secondModels] = await Promise.all([runner.getAvailableModels(), runner.getAvailableModels()]);
     assert.deepEqual(models.map((model) => model.id), ["model"]);
-    assert.deepEqual(levels, ["low", "high"]);
+    assert.deepEqual(secondModels.map((model) => model.id), ["model"]);
   } finally { await runner.dispose(); }
 });
 
@@ -691,6 +698,22 @@ test("Pi prompt handled disposition completes without waiting for agent_settled"
   const { runner } = setup((candidate) => { candidate.promptDisposition = "handled"; candidate.holdPrompt = true; });
   try { await runner.start(); assert.equal((await runner.prompt("/command")).disposition, "handled"); }
   finally { await runner.dispose(); }
+});
+
+test("Pi accepts the official prompt success response without a disposition payload", async () => {
+  const { runner } = setup((candidate) => { candidate.promptResponseWithoutData = true; });
+  try {
+    await runner.start();
+    assert.deepEqual(await runner.prompt("use the official acknowledgement shape"), { disposition: "started" });
+  } finally { await runner.dispose(); }
+});
+
+test("Pi settles on agent_end when the runtime omits agent_settled", async () => {
+  const { runner } = setup((candidate) => { candidate.omitAgentSettled = true; });
+  try {
+    await runner.start();
+    assert.deepEqual(await runner.prompt("runtime only emits agent_end"), { disposition: "started" });
+  } finally { await runner.dispose(); }
 });
 
 test("Pi rejects a prompt on child exit during compaction", async (context) => {
