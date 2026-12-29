@@ -53,7 +53,7 @@ import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
 import { collectRecentLoopTaskIdsFromMessages, detectLoopVerificationSignals, formatLoopVerificationState, hasCompleteLoopCompletionMessages, isCompleteLoopFinalSummaryContent, isLoopAnswerConclusionMessageForTask, isLoopFinalSummaryMessageForTask, isLoopTaskPromptResumeCandidate, isLoopTaskSessionCompatible } from "../loopTaskMessagePolicy";
 import { findConversationTabForLoopResume, getConversationTabSessionIdForCli, sanitizeConversationTabSessionIdMap, setConversationTabSessionIdForCli, switchConversationTabCli, type ConversationTabRecord } from "../sessionTabs";
 import { extractJsonObjectText, extractJsonObjectTexts } from "../shared/jsonObjectText";
-import { resolveLoopConversationTabContextFromMessages } from "../loopConversationPresentation";
+import { normalizeLoopTaskId, resolveLoopConversationTabContextFromMessages } from "../loopConversationPresentation";
 import { resolveLoopRuntimeDecisionSubtaskMax } from "../loopPlusDecision";
 import { hasRetiredDepartmentIdentity } from "../retiredDepartmentIdentity";
 
@@ -316,6 +316,7 @@ export type LoopMainTargetOptions = {
   createIfMissing?: boolean;
   reuseSharedMainSession?: boolean;
   recoverInterruptedTaskMainSession?: boolean;
+  forceBlankSession?: boolean;
 };
 
 export type PromptRunRuntimeHostDeps = {
@@ -1071,6 +1072,30 @@ function hasLoopMainSessionIdentity(
     .some((message) => message.taskRole === "main" && message.loopTaskId === task.id);
 }
 
+function hasUnownedUserTurnAfterLoopMain(task: LoopTaskRecord, sessionId: string): boolean {
+  const messages = loadSessionMessages(task.cli, sessionId);
+  let lastUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.loopAsk || message?.role !== "user" || !String(message.content || "").trim()) continue;
+    lastUserIndex = index;
+    break;
+  }
+  if (lastUserIndex < 1) return false;
+
+  const latestUser = messages[lastUserIndex];
+  if (latestUser.taskRole === "main" || latestUser.taskRole === "subtask" || normalizeLoopTaskId(latestUser.loopTaskId)) {
+    return false;
+  }
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.loopAsk || message?.taskRole !== "main") continue;
+    const loopTaskId = normalizeLoopTaskId(message.loopTaskId);
+    if (loopTaskId) return loopTaskId === task.id;
+  }
+  return false;
+}
+
 function findLoopMainContinuationTab(
   tabs: readonly ConversationTabRecord[],
   task: LoopTaskRecord,
@@ -1117,11 +1142,44 @@ function findLoopMainContinuationTab(
 }
 
 function prepareLoopOriginContinuationTarget(task: LoopTaskRecord, options: LoopMainTargetOptions = {}): PromptRunTarget | null {
-  const chosen = findLoopMainContinuationTab(ensureConversationTabs().tabs, task, options);
+  const tabs = ensureConversationTabs().tabs;
+  const chosen = findLoopMainContinuationTab(tabs, task, options);
   if (chosen) {
     alignConversationTabToLoopTask(chosen, task);
     persistConversationTabsToWorkspaceSettings();
     return resolvePromptRunTargetFromConversationTab(chosen);
+  }
+
+  const interruptedClassicTask = options.recoverInterruptedTaskMainSession === true
+    && task.schedulingMode !== "event_driven" && task.status === "stopped" && task.runtimeInterrupted === true
+    && !task.userStopSource && task.workspaceKey === activeWorkspaceKey;
+  if (interruptedClassicTask) {
+    const pendingTaskTabs = tabs.filter((tab) => tab.cli === task.cli
+      && tab.pendingLoopMainTaskId === task.id && !getConversationTabSessionIdForCli(tab, task.cli)
+      && !tab.loopSubtaskId && !tab.loopReview && (!tab.loopTaskId || tab.loopTaskId === task.id));
+    if (pendingTaskTabs.length > 1) return null;
+    if (pendingTaskTabs.length === 1) {
+      const pendingTaskTab = pendingTaskTabs[0];
+      return deps.isTabRunActive(pendingTaskTab.id) ? null : resolvePromptRunTargetFromConversationTab(pendingTaskTab);
+    }
+  }
+
+  const originalSessionId = task.sessionId;
+  if (interruptedClassicTask && originalSessionId && hasUnownedUserTurnAfterLoopMain(task, originalSessionId)) {
+    const matchingSessionTabs = tabs.filter((tab) => getConversationTabSessionIdForCli(tab, task.cli) === originalSessionId);
+    if (matchingSessionTabs.length === 1 && matchingSessionTabs[0].cli === task.cli
+      && !matchingSessionTabs[0].loopSubtaskId && !matchingSessionTabs[0].loopReview
+      && (!matchingSessionTabs[0].loopTaskId || matchingSessionTabs[0].loopTaskId === task.id)
+      && (!matchingSessionTabs[0].pendingLoopMainTaskId || matchingSessionTabs[0].pendingLoopMainTaskId === task.id)
+      && !deps.isTabRunActive(matchingSessionTabs[0].id)) {
+      // Keep a later ordinary user turn isolated. Reconstruct this Loop in a fresh
+      // task-bound tab instead of borrowing the session whose ownership changed.
+      return resolveLoopMainPromptTarget({ ...task, sessionId: null }, {
+        ...options,
+        createIfMissing: true,
+        forceBlankSession: true,
+      });
+    }
   }
   return resolveLoopMainPromptTarget(task, { ...options, createIfMissing: true });
 }
@@ -1152,8 +1210,8 @@ function resolveLoopMainPromptTarget(
     return null;
   }
 
-  let sessionId = task.sessionId;
-  if (!sessionId && options.createIfMissing) {
+  let sessionId = options.forceBlankSession ? null : task.sessionId;
+  if (!sessionId && options.createIfMissing && !options.forceBlankSession) {
     const runs = readTaskStore().runs;
     for (let index = runs.length - 1; index >= 0; index -= 1) {
       const run = runs[index];

@@ -122,7 +122,7 @@ function harness(mode: "classic" | "event_driven" = "classic", resumeWaitingClas
   });
   host = createHost();
   return {
-    id, task, tabs, messages, reports, wakeups, createHost, read: () => store.readLoopTaskRecord(id)!, host,
+    id, task, tabs, messages, reports, wakeups, taskStore, createHost, read: () => store.readLoopTaskRecord(id)!, host,
     reconcileOnClose: () => { reconcileOnClose = true; }, releaseWake: () => releaseWake!(),
     finish: (child: string, runtime = host) => {
       taskStore.runs.push({ id: `${child}-run`, cli: "codex", sessionId: child, prompt: "继续", startedAt: 10, endedAt: 20,
@@ -257,6 +257,91 @@ test("显式恢复可定位被较新已停止主任务消息覆盖的原任务 s
   env.messages.set(original.sessionId, [newerMainMessage]);
   assert.equal(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), null,
     "the later control message without the exact original main identity remains insufficient");
+
+  const ordinaryUserTurn = {
+    id: "ordinary-user-turn", role: "user", content: "检查当前进度并告诉我阻塞原因",
+  } satisfies ChatMessage;
+  env.taskStore.runs.push({
+    id: "interrupted-original-main-run", cli: original.cli, sessionId: original.sessionId, prompt: original.rootPrompt,
+    startedAt: original.createdAt, endedAt: original.updatedAt, durationMs: 1, status: "end",
+    taskRole: "main", loopTaskId: original.id,
+  });
+  env.messages.set(original.sessionId, [originalMainMessage, ordinaryUserTurn, {
+    id: "ordinary-assistant-reply", role: "assistant", content: "当前会话已由普通对话接管。",
+  }]);
+  const isolatedTarget = runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true });
+  assert.deepEqual(isolatedTarget, { tabId: "restored-main", cli: original.cli, sessionId: null },
+    "a stopped task resumes in a task-bound blank session after an ordinary user turn changes session context");
+  assert.equal(mainTab.sessionId, original.sessionId, "the user's existing conversation remains untouched");
+  assert.equal(env.tabs.at(-1)?.pendingLoopMainTaskId, original.id);
+  assert.equal(env.tabs.at(-1)?.sessionId, null);
+
+  const tabsAfterRecovery = env.tabs.length;
+  const isolatedRestore = await restorer.restoreOriginalLoopRuntime(original);
+  assert.equal(isolatedRestore.ok, true, isolatedRestore.message);
+  assert.equal(isolatedRestore.target?.tabId, "restored-main");
+  assert.equal(env.tabs.length, tabsAfterRecovery);
+  assert.deepEqual(runtime.prepareLoopOriginContinuationTarget(original, { recoverInterruptedTaskMainSession: true }), isolatedTarget,
+    "a retry reuses the task-bound blank session instead of creating another main tab");
+  assert.equal(env.tabs.length, tabsAfterRecovery);
+
+  const activeEnv = harness();
+  const activeTask = { ...activeEnv.read(), cli: "dsh" as const, sessionId: "active-native-session", status: "stopped" as const,
+    runtimeInterrupted: true };
+  activeEnv.tabs[0].cli = activeTask.cli;
+  activeEnv.tabs[0].sessionId = activeTask.sessionId;
+  activeEnv.tabs[0].sessionIdByCli = { dsh: activeTask.sessionId };
+  activeEnv.messages.set(activeTask.sessionId, [{ ...originalMainMessage, loopTaskId: activeTask.id }, ordinaryUserTurn]);
+  const activeSessionRuntime = activeEnv.createHost({ isTabRunActive: (tabId) => tabId === activeEnv.tabs[0].id });
+  const activeTabCount = activeEnv.tabs.length;
+  assert.equal(activeSessionRuntime.prepareLoopOriginContinuationTarget(activeTask, { recoverInterruptedTaskMainSession: true }), null,
+    "an active original session cannot be bypassed by starting a fresh main session");
+  assert.equal(activeEnv.tabs.length, activeTabCount);
+  assert.equal(runtime.prepareLoopOriginContinuationTarget({ ...original, userStopSource: "group-chat" }, {
+    recoverInterruptedTaskMainSession: true,
+  }), null, "an explicit user stop cannot use the interrupted-session fallback");
+  assert.equal(env.tabs.length, tabsAfterRecovery);
+
+  const otherWorkspaceEnv = harness();
+  const otherWorkspaceTask = { ...otherWorkspaceEnv.read(), cli: "dsh" as const, sessionId: "other-workspace-session",
+    status: "stopped" as const, runtimeInterrupted: true };
+  otherWorkspaceEnv.tabs[0].cli = otherWorkspaceTask.cli;
+  otherWorkspaceEnv.tabs[0].sessionId = otherWorkspaceTask.sessionId;
+  otherWorkspaceEnv.tabs[0].sessionIdByCli = { dsh: otherWorkspaceTask.sessionId };
+  otherWorkspaceEnv.messages.set(otherWorkspaceTask.sessionId, [{ ...originalMainMessage, loopTaskId: otherWorkspaceTask.id }, ordinaryUserTurn]);
+  const otherWorkspaceRuntime = otherWorkspaceEnv.createHost({ getActiveWorkspaceKey: () => "other-workspace" });
+  const otherWorkspaceTabCount = otherWorkspaceEnv.tabs.length;
+  assert.equal(otherWorkspaceRuntime.prepareLoopOriginContinuationTarget(otherWorkspaceTask, { recoverInterruptedTaskMainSession: true }), null,
+    "an interrupted task cannot create a fresh session in another workspace");
+  assert.equal(otherWorkspaceEnv.tabs.length, otherWorkspaceTabCount);
+
+  const duplicateEnv = harness();
+  const duplicateTask = { ...duplicateEnv.read(), cli: "dsh" as const, sessionId: "duplicate-native-session", status: "stopped" as const,
+    runtimeInterrupted: true };
+  duplicateEnv.tabs[0].cli = duplicateTask.cli;
+  duplicateEnv.tabs[0].sessionId = duplicateTask.sessionId;
+  duplicateEnv.tabs[0].sessionIdByCli = { dsh: duplicateTask.sessionId };
+  duplicateEnv.tabs.push({ ...duplicateEnv.tabs[0], id: "duplicate-main-label" });
+  duplicateEnv.messages.set(duplicateTask.sessionId, [{ ...originalMainMessage, loopTaskId: duplicateTask.id }, ordinaryUserTurn]);
+  const duplicateRuntime = duplicateEnv.createHost();
+  const duplicateTabCount = duplicateEnv.tabs.length;
+  assert.equal(duplicateRuntime.prepareLoopOriginContinuationTarget(duplicateTask, { recoverInterruptedTaskMainSession: true }), null,
+    "duplicate tabs for the old session are ambiguous and cannot trigger a fresh main session");
+  assert.equal(duplicateEnv.tabs.length, duplicateTabCount);
+
+  const foreignOwnerEnv = harness();
+  const foreignOwnerTask = { ...foreignOwnerEnv.read(), cli: "dsh" as const, sessionId: "foreign-owned-session", status: "stopped" as const,
+    runtimeInterrupted: true };
+  foreignOwnerEnv.tabs[0].cli = foreignOwnerTask.cli;
+  foreignOwnerEnv.tabs[0].sessionId = foreignOwnerTask.sessionId;
+  foreignOwnerEnv.tabs[0].sessionIdByCli = { dsh: foreignOwnerTask.sessionId };
+  foreignOwnerEnv.tabs[0].loopTaskId = `${foreignOwnerTask.id}-another`;
+  foreignOwnerEnv.messages.set(foreignOwnerTask.sessionId, [{ ...originalMainMessage, loopTaskId: foreignOwnerTask.id }, ordinaryUserTurn]);
+  const foreignOwnerRuntime = foreignOwnerEnv.createHost();
+  const foreignOwnerTabCount = foreignOwnerEnv.tabs.length;
+  assert.equal(foreignOwnerRuntime.prepareLoopOriginContinuationTarget(foreignOwnerTask, { recoverInterruptedTaskMainSession: true }), null,
+    "a tab owned by another task cannot be bypassed with a fresh session");
+  assert.equal(foreignOwnerEnv.tabs.length, foreignOwnerTabCount);
 });
 
 test("显式恢复在共享会话占用或停止记录无法精确确认时不借用或新建主标签", () => {
